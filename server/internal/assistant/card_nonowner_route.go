@@ -131,6 +131,9 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 	if cfg.supervisorConversation(ix.SessionID) && s.ownerStartedSupervisorPermission(ctx, ix) {
 		return false
 	}
+	if s.wasEscalated(ctx, ix) {
+		return false
+	}
 	to, home := s.internalReviewer(ctx, ix)
 	if to != "" && to == ix.SessionID {
 		return false // never a reviewer of its own card: the owner's (#18719)

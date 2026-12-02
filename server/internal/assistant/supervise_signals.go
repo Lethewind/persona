@@ -1510,6 +1510,7 @@ func (s *Service) superviseWatch(ctx context.Context, now time.Time) {
 	s.askTick(now)                 // cards held past their time go up a rung (ask_route.go)
 	s.handOverUnreviewed(ctx, now) // a review a side conversation left waiting goes to the main one's follow-up (side_handover.go)
 	routed := s.routedSessions()
+	escalated := s.escalatedUserSessions()
 	s.pruneTurns(ctx) // the turns' ledger: read before the first signal (what was told before a restart is not told again), closed tasks off it
 	s.recoverTaskInboxEvents(ctx)
 	// Only the open tasks: everything below passes the finished ones by, and there can be thousands of them.
@@ -1618,8 +1619,8 @@ func (s *Service) superviseWatch(ctx context.Context, now time.Time) {
 					continue
 				}
 			}
-			if g.Kind == sigNeedsYou && routed[[2]string{g.Machine, g.Session}] {
-				continue // its card is with the supervisor as an ask already
+			if g.Kind == sigNeedsYou && (routed[[2]string{g.Machine, g.Session}] || escalated[[2]string{g.Machine, g.Session}]) {
+				continue // its card is with the supervisor as an ask or already escalated to the user
 			}
 			s.signal(g)
 		}

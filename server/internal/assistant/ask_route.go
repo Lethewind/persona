@@ -2,6 +2,8 @@ package assistant
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,9 +96,12 @@ func (r *askRoute) at() string {
 	return r.ladder[r.step]
 }
 
-// escalationBook keeps which cards the user got through an escalation, so their answers become the task's decisions.
+// escalationBook keeps which cards the user got through an escalation, so their answers become the task's decisions
+// and a manager restart or recreated terminal dialog does not re-lock the card under a supervisor.
 type escalationBook struct {
-	escalated map[string]escalatedCard // by interaction id
+	loaded       bool
+	escalated    map[string]escalatedCard // by interaction id
+	fingerprints map[string]time.Time     // by canonical machine|session|kind|hash for recreated dialogs
 }
 
 type escalatedCard struct {
@@ -104,11 +109,162 @@ type escalatedCard struct {
 	at   time.Time
 }
 
+type persistedEscalatedCard struct {
+	Todo string    `json:"todo,omitempty"`
+	At   time.Time `json:"at"`
+}
+
+type persistedEscalatedState struct {
+	IDs          map[string]persistedEscalatedCard `json:"ids,omitempty"`
+	Fingerprints map[string]time.Time              `json:"fingerprints,omitempty"`
+}
+
 // maxDialogChoices is how many of a terminal dialog's choices its text names (the bot's card shows as many buttons).
 const maxDialogChoices = 8
 
 // escalatedKeep bounds how long an escalated card is remembered unanswered (it expired, was cancelled or its node went).
-const escalatedKeep = 48 * time.Hour
+const (
+	escalatedKeep    = 48 * time.Hour
+	escalatedFPKeep  = 2 * time.Hour
+	escalatedAsksKey = "assistant.escalated_asks.v1"
+)
+
+func (s *Service) escalatedFingerprint(ix proto.Interaction) string {
+	if ix.Kind != proto.IxScreen && ix.Kind != proto.IxQuestion {
+		return ""
+	}
+	machine := ix.MachineID
+	if s.devs != nil && machine != "" {
+		machine = s.devs.Canonical(machine)
+	}
+	h := sha256.New()
+	switch ix.Kind {
+	case proto.IxScreen:
+		if ix.Dialog == nil {
+			return ""
+		}
+		h.Write([]byte(strings.TrimSpace(ix.Dialog.Question)))
+		h.Write([]byte{'\n'})
+		h.Write([]byte(strings.TrimSpace(ix.Dialog.Command)))
+		for _, o := range ix.Dialog.Options {
+			h.Write([]byte{'\n'})
+			h.Write([]byte(strings.TrimSpace(o.Label)))
+		}
+	case proto.IxQuestion:
+		if len(ix.Questions) == 0 {
+			return ""
+		}
+		for _, q := range ix.Questions {
+			h.Write([]byte(strings.TrimSpace(q.Question)))
+			h.Write([]byte{'\n'})
+			for _, o := range q.Options {
+				h.Write([]byte(strings.TrimSpace(o.Label)))
+				h.Write([]byte{'\n'})
+			}
+		}
+	}
+	return machine + "|" + ix.SessionID + "|" + ix.Kind + "|" + hex.EncodeToString(h.Sum(nil)[:8])
+}
+
+func (s *Service) ensureEscalatedLoaded(ctx context.Context) {
+	s.fleet.mu.Lock()
+	if s.askUp.loaded {
+		s.fleet.mu.Unlock()
+		return
+	}
+	s.fleet.mu.Unlock()
+
+	var stored persistedEscalatedState
+	if st := s.store(); st != nil {
+		if _, err := st.Setting(ctx, escalatedAsksKey, &stored); err != nil {
+			s.logf("load escalated asks: %v", err)
+			return
+		}
+	}
+	now := time.Now()
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	if s.askUp.loaded {
+		return
+	}
+	if s.askUp.escalated == nil {
+		s.askUp.escalated = map[string]escalatedCard{}
+	}
+	if s.askUp.fingerprints == nil {
+		s.askUp.fingerprints = map[string]time.Time{}
+	}
+	for id, c := range stored.IDs {
+		if now.Sub(c.At) <= escalatedKeep {
+			if _, exists := s.askUp.escalated[id]; !exists {
+				s.askUp.escalated[id] = escalatedCard{todo: c.Todo, at: c.At}
+			}
+		}
+	}
+	for fp, at := range stored.Fingerprints {
+		if now.Sub(at) <= escalatedFPKeep {
+			if _, exists := s.askUp.fingerprints[fp]; !exists {
+				s.askUp.fingerprints[fp] = at
+			}
+		}
+	}
+	s.askUp.loaded = true
+}
+
+func (s *Service) snapshotEscalatedLocked(now time.Time) persistedEscalatedState {
+	for id, c := range s.askUp.escalated {
+		if now.Sub(c.at) > escalatedKeep {
+			delete(s.askUp.escalated, id)
+		}
+	}
+	for fp, at := range s.askUp.fingerprints {
+		if now.Sub(at) > escalatedFPKeep {
+			delete(s.askUp.fingerprints, fp)
+		}
+	}
+	snap := persistedEscalatedState{}
+	if len(s.askUp.escalated) > 0 {
+		snap.IDs = make(map[string]persistedEscalatedCard, len(s.askUp.escalated))
+		for id, c := range s.askUp.escalated {
+			snap.IDs[id] = persistedEscalatedCard{Todo: c.todo, At: c.at}
+		}
+	}
+	if len(s.askUp.fingerprints) > 0 {
+		snap.Fingerprints = make(map[string]time.Time, len(s.askUp.fingerprints))
+		for fp, at := range s.askUp.fingerprints {
+			snap.Fingerprints[fp] = at
+		}
+	}
+	return snap
+}
+
+func (s *Service) saveEscalatedAsks(ctx context.Context, snap persistedEscalatedState) {
+	st := s.store()
+	if st == nil {
+		return
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := st.PutSetting(writeCtx, escalatedAsksKey, snap); err != nil {
+		s.logf("save escalated asks: %v", err)
+	}
+}
+
+func (s *Service) wasEscalated(ctx context.Context, ix proto.Interaction) bool {
+	s.ensureEscalatedLoaded(ctx)
+	fp := s.escalatedFingerprint(ix)
+	now := time.Now()
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	if c, ok := s.askUp.escalated[ix.ID]; ok && now.Sub(c.at) <= escalatedKeep {
+		return true
+	}
+	if fp != "" {
+		if at, ok := s.askUp.fingerprints[fp]; ok && now.Sub(at) <= escalatedFPKeep {
+			return true
+		}
+	}
+	return false
+}
 
 // terminalQuestion is a parsed ordinary choice: a question with plain options and nothing about a command, a warning
 // or a countdown (the bot's and the main conversation's wording of it). Never forward the raw screen, typed values or
@@ -513,6 +669,9 @@ func (s *Service) routeAsk(ix proto.Interaction) bool {
 	defer s.supervise.routingMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	if s.wasEscalated(ctx, ix) {
+		return false
+	}
 	ladder, todo, home, ok := s.askLadder(ctx, ix)
 	if !ok {
 		return false
@@ -590,6 +749,28 @@ func (s *Service) routedSessions() map[[2]string]bool {
 		if p.route != nil && !p.claimed {
 			out[[2]string{p.ix.MachineID, p.ix.SessionID}] = true
 			if s.devs != nil { // the watch has the task's agents under their canonical machine
+				out[[2]string{s.devs.Canonical(p.ix.MachineID), p.ix.SessionID}] = true
+			}
+		}
+	}
+	return out
+}
+
+// escalatedUserSessions are the agents whose pending interaction was already escalated to the user
+// (told == true with escalation context or recorded in askUp.escalated). Their card is already on the
+// user's apps/channels, so superviseWatch must not raise sigNeedsYou claiming the user was not notified.
+func (s *Service) escalatedUserSessions() map[[2]string]bool {
+	out := map[[2]string]bool{}
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	for _, p := range s.fleet.interactions {
+		if p.claimed || !p.told {
+			continue
+		}
+		_, wasEsc := s.askUp.escalated[p.ix.ID]
+		if p.ix.Delegate != nil || wasEsc {
+			out[[2]string{p.ix.MachineID, p.ix.SessionID}] = true
+			if s.devs != nil {
 				out[[2]string{s.devs.Canonical(p.ix.MachineID), p.ix.SessionID}] = true
 			}
 		}
@@ -753,19 +934,28 @@ func (s *Service) ringAsks(todo string, ids []string, d *proto.Delegate, esc esc
 		}
 		list = append(list, p.ix)
 	}
-	if len(list) > 0 && s.askUp.escalated == nil {
-		s.askUp.escalated = map[string]escalatedCard{}
-	}
-	now := time.Now()
-	for id, c := range s.askUp.escalated {
-		if now.Sub(c.at) > escalatedKeep {
-			delete(s.askUp.escalated, id)
+	var persistSnap *persistedEscalatedState
+	if len(list) > 0 {
+		if s.askUp.escalated == nil {
+			s.askUp.escalated = map[string]escalatedCard{}
 		}
-	}
-	for _, ix := range list {
-		s.askUp.escalated[ix.ID] = escalatedCard{todo: todo, at: now}
+		if s.askUp.fingerprints == nil {
+			s.askUp.fingerprints = map[string]time.Time{}
+		}
+		now := time.Now()
+		for _, ix := range list {
+			s.askUp.escalated[ix.ID] = escalatedCard{todo: todo, at: now}
+			if fp := s.escalatedFingerprint(ix); fp != "" {
+				s.askUp.fingerprints[fp] = now
+			}
+		}
+		snap := s.snapshotEscalatedLocked(now)
+		persistSnap = &snap
 	}
 	s.fleet.mu.Unlock()
+	if persistSnap != nil {
+		s.saveEscalatedAsks(context.Background(), *persistSnap)
+	}
 	sort.Slice(list, func(i, j int) bool { return list[i].CreatedAt.Before(list[j].CreatedAt) })
 	s.tellRungAsks(list, d != nil, maybeTold, esc)
 	return list
@@ -1204,10 +1394,26 @@ func (s *Service) escalatedResolved(ctx context.Context, ix proto.Interaction, r
 	if status == "failed" {
 		return // a Codex card the node could not answer is open again: its next answer counts
 	}
+	fp := s.escalatedFingerprint(ix)
+	var persistSnap *persistedEscalatedState
 	s.fleet.mu.Lock()
 	card, ok := s.askUp.escalated[ix.ID]
+	changed := ok
 	delete(s.askUp.escalated, ix.ID)
+	if status == "resolved" && fp != "" {
+		if _, hasFP := s.askUp.fingerprints[fp]; hasFP {
+			delete(s.askUp.fingerprints, fp)
+			changed = true
+		}
+	}
+	if changed {
+		snap := s.snapshotEscalatedLocked(time.Now())
+		persistSnap = &snap
+	}
 	s.fleet.mu.Unlock()
+	if persistSnap != nil {
+		s.saveEscalatedAsks(ctx, *persistSnap)
+	}
 	todo := card.todo
 	st := s.todoDB()
 	if !ok || st == nil || status != "resolved" || r.Dismiss || ix.Kind == proto.IxQuestion {
