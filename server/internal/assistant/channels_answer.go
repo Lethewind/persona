@@ -13,7 +13,11 @@ import (
 )
 
 // hasPending: a card of the conversation's turn waits for an answer. A question asked without waiting is no such
-// card: its turn ended when it went up, and that turn's closing words are the answer to send (ask_later.go).
+// card: its turn ended when it went up, and that turn's closing words are the answer to send (ask_later.go). Nor is
+// a detachable command card whose initial wait has already released its tool call (approval_detached.go, keepWaiting):
+// the card stays up for a day while the turn has ended. While its initial hook still blocks, or while local coordinator
+// state is absent/unprepared (e.g. during a restart or handover before journal restoration completes), the card holds
+// the run conservatively.
 func (s *Service) hasPending(ctx context.Context, machine, session string) bool {
 	var res struct {
 		Interactions []proto.Interaction `json:"interactions"`
@@ -22,8 +26,22 @@ func (s *Service) hasPending(ctx context.Context, machine, session string) bool 
 		return false
 	}
 	return slices.ContainsFunc(res.Interactions, func(ix proto.Interaction) bool {
-		return ix.MachineID == machine && ix.SessionID == session && !ix.AskedWithoutWaiting()
+		return ix.MachineID == machine && ix.SessionID == session && !ix.AskedWithoutWaiting() &&
+			!s.detachedCommandCard(ix)
 	})
+}
+
+func (s *Service) detachedCommandCard(ix proto.Interaction) bool {
+	if ix.Kind != proto.IxPermission || !ix.Detachable {
+		return false
+	}
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	p := s.fleet.interactions[ix.ID]
+	if p == nil || p.prepared == nil {
+		return false
+	}
+	return p.prepared.waiting || p.prepared.terminal
 }
 
 // pendingIDs maps each waiting card's ID to its occurrence timestamp (nil when the hub could not be asked).
