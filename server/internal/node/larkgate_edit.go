@@ -84,7 +84,7 @@ func (n *Node) editableLarkCall(cfg proto.AssistantLark, command, cwd string) (l
 	if !larkLoneGateCall(command, cfg.Gates) {
 		return larkCall{}, larkBodySpan{}, "", false
 	}
-	v := classifyLarkWith(command, cfg.Gates, cwd, n.larkCLIRisk(cfg), n.larkLoginPATH)
+	v := classifyLarkWith(command, cfg.Gates, cwd, n.larkCLIRisk(cfg), n.larkTrustedPATH(cfg))
 	if v.deny != "" || v.other || v.unparsed || v.unknown || v.unsure || len(v.calls) != 1 {
 		return larkCall{}, larkBodySpan{}, "", false
 	}
@@ -178,7 +178,7 @@ func (n *Node) applyLarkEdit(ctx context.Context, oldCfg proto.AssistantLark, se
 	if freshGate < 0 {
 		return "", fmt.Errorf("the edited command has no authenticated gate")
 	}
-	v := classifyLarkWith(command, freshCfg.Gates, cwd, n.larkCLIRisk(freshCfg), n.larkLoginPATH)
+	v := classifyLarkWith(command, freshCfg.Gates, cwd, n.larkCLIRisk(freshCfg), n.larkTrustedPATH(freshCfg))
 	if v.deny != "" || v.other || v.unparsed || v.unknown || v.unsure || len(v.calls) != 1 {
 		return "", fmt.Errorf("the edited command is no longer one standalone gated call")
 	}

@@ -560,6 +560,21 @@ func (n *Node) larkLoginPATH() []string {
 	return dirs
 }
 
+// larkTrustedPATH returns the login shell's PATH directories plus the directory of the configured or resolved
+// lark-cli binary, so explicit PATH prefixes pointing at lark-cli's bin directory stay trusted even when the login
+// shell defaults to another version or accesses HOME through a symlink.
+func (n *Node) larkTrustedPATH(cfg proto.AssistantLark) larkExtraPATH {
+	return func() []string {
+		dirs := append([]string(nil), n.larkLoginPATH()...)
+		if cfg.CLI != nil {
+			if bin := n.larkCLIBin(cfg.CLI); filepath.IsAbs(bin) {
+				dirs = append(dirs, filepath.Dir(bin))
+			}
+		}
+		return dirs
+	}
+}
+
 // parseLoginPATH reads the last marked line of a login shell's output: its PATH directories. Anything else the shell
 // printed (a profile's greeting) counts for nothing, and only absolute directories are kept. nil when the line is not
 // there, so the ask is tried again later.
