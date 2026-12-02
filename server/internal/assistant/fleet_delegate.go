@@ -43,6 +43,9 @@ func (s *Service) delegable(ix proto.Interaction) (forget func()) {
 	if s.ownerKeepsAgentCard(ctx, ix) {
 		return nil // the owner answers their Agents' questions themselves (ask_owner.go, #20354)
 	}
+	if ownerAuthLinkQuestion(ix) {
+		return nil // external login / OAuth / SSO authorization links go straight to the owner
+	}
 	c, hasSession := s.session(ctx, ix.MachineID, ix.SessionID)
 	var sessionPtr *proto.Session
 	if hasSession {

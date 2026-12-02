@@ -108,6 +108,9 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 	if s.ownerKeepsAgentCard(context.Background(), ix) {
 		return false // the owner answers their Agents' cards themselves (ask_owner.go); private cards kept their boundary above
 	}
+	if ownerAuthLinkQuestion(ix) {
+		return false // external login / OAuth / SSO authorization links go straight to the owner; private cards kept their boundary above
+	}
 	if !s.internalCard(ix) {
 		return false
 	}
