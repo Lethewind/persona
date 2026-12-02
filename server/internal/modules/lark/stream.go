@@ -140,8 +140,13 @@ func (f feishuSink) kitProgress(ctx context.Context, r *channel.Run, prog *runLi
 		return false
 	}
 	words, _ := el["content"].(string)
-	if shape := kitShape(c); shape != k.shape {
-		el["content"] = k.streamed // the rest is streamed below
+	clearing := words == "" && k.streamed != ""
+	if shape := kitShape(c); shape != k.shape || clearing {
+		if clearing {
+			el["content"] = ""
+		} else {
+			el["content"] = k.streamed // the rest is streamed below
+		}
 		err := f.kitWrite(ctx, k, assistantwire.FeishuCardUpdate, func(seq int64) map[string]any {
 			return map[string]any{"card_id": k.id, "card": c.JSON(), "sequence": seq}
 		})
@@ -150,8 +155,11 @@ func (f feishuSink) kitProgress(ctx context.Context, r *channel.Run, prog *runLi
 			return f.kitFailed(k, err)
 		}
 		k.shape = shape
+		if clearing {
+			k.streamed = ""
+		}
 	}
-	if words != k.streamed {
+	if words != "" && words != k.streamed {
 		err := f.kitWrite(ctx, k, assistantwire.FeishuCardStream, func(seq int64) map[string]any {
 			return map[string]any{"card_id": k.id, "element": botcard.ProgressLiveID, "text": words, "sequence": seq}
 		})
