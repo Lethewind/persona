@@ -161,6 +161,7 @@
   "source_report_notice": "Will be posted under the original message in {minutes} minutes: {text} (send /noreply to cancel)",
   "source_report_notice_chat": "Will be posted under the original message in {minutes} minutes: {text} (reply to this with /noreply to cancel)",
   "answer_below": "Answered below",
+  "answer_not_delivered": "Couldn't deliver this answer to Lark; see the full answer in the app.",
   "source_report_full_notice": "This answer will go under the original message in {minutes} minutes. Send /noreply here to cancel.\n\n{text}",
   "source_report_full_notice_chat": "This answer will go under the original message in {minutes} minutes. Reply with /noreply to cancel.\n\n{text}",
   "source_report_file_notice": "The attached answer will go under the original message in {minutes} minutes. Send /noreply here to cancel.",

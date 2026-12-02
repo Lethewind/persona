@@ -161,6 +161,7 @@
   "source_report_notice": "将在 {minutes} 分钟后回复到原消息下：{text}（发 /noreply 取消）",
   "source_report_notice_chat": "将在 {minutes} 分钟后回复到原消息下：{text}（回复这条并发 /noreply 取消）",
   "answer_below": "回复见下方",
+  "answer_not_delivered": "回答未能发到飞书，完整内容请在 App 里看。",
   "source_report_full_notice": "将在 {minutes} 分钟后把这份答复发到原消息下。在本话题发 /noreply 可以取消。\n\n{text}",
   "source_report_full_notice_chat": "将在 {minutes} 分钟后把这份答复发到原消息下。回复并发 /noreply 可以取消。\n\n{text}",
   "source_report_file_notice": "将在 {minutes} 分钟后把附件里的答复发到原消息下。在本话题发 /noreply 可以取消。",

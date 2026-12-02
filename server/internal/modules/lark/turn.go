@@ -371,10 +371,14 @@ func (f feishuSink) answer(ctx context.Context, r *channel.Run, answer, note str
 		var mid string
 		var err error
 		answerPostedNew := false
+		cardUpdated := false
+		cardGone := false
+		cardRateLimited := false
 		if i == 0 && newCard {
 			// Under a key of the progress card's: a retry after an unreachable failure lands once.
 			if mid, err = s.botPostTo(ctx, to, r.ReplyTo, c, piece, answerKey(r.ID, card)); err == nil {
 				answerPostedNew = true
+				cardUpdated = true
 				if worker != nil && native && !read {
 					repair = &cotFallback{message: card, card: s.foldedProgressCard(l, all)}
 				}
@@ -393,7 +397,10 @@ func (f feishuSink) answer(ctx context.Context, r *channel.Run, answer, note str
 		if i == 0 && card != "" && mid == "" {
 			if err = s.botUpdateAnswerCard(ctx, card, c); err == nil {
 				mid = card
+				cardUpdated = true
 			} else {
+				cardGone = botcard.MessageGone(err)
+				cardRateLimited = botcard.RateLimited(err)
 				delivery.AllRefused = delivery.AllRefused && s.h.AnswerDefinitelyRejected(err)
 				s.logf("bots: answer into the progress card: %v; sending it", err)
 			}
@@ -414,6 +421,23 @@ func (f feishuSink) answer(ctx context.Context, r *channel.Run, answer, note str
 			}
 			s.logf("bots: answer: %v", err)
 			missing = append(missing, i+1)
+			if i == 0 && card != "" && !cardUpdated && !cardGone {
+				// Piece 1 neither replaced the progress card nor folded it via newCard, and the fallback send
+				// also failed. Best-effort close out the progress card so the chat is not left with a stale
+				// "Working" badge and red Stop button forever.
+				closeCard := s.closedProgressCard(l, steps, foot, end)
+				var cerr error
+				if cardRateLimited {
+					cerr = s.botUpdateCard(ctx, card, closeCard)
+				} else {
+					cerr = s.botUpdateAnswerCard(ctx, card, closeCard)
+				}
+				if cerr != nil {
+					s.logf("bots: close the progress card: %v", cerr)
+				} else if worker != nil && native && !read {
+					repair = &cotFallback{message: card, card: s.closedProgressCard(l, all, foot, end)}
+				}
+			}
 			continue
 		}
 		if i == 0 && fallback != nil && !answerPostedNew {
@@ -495,6 +519,17 @@ func (s core) foldedProgressCard(l i18n.Lang, steps []string) *botcard.Card {
 	c := botcard.NewCard("", "", below)
 	processPanel(l, c, steps)
 	return c.Note("↓ " + below)
+}
+
+// closedProgressCard is what a progress card becomes when the answer's first piece could not be delivered into it or
+// as a new message: no Stop button, the process folded, and notes stating how the run ended and that the full answer
+// is in the app.
+func (s core) closedProgressCard(l i18n.Lang, steps []string, foot string, end channel.End) *botcard.Card {
+	note := i18n.T(l, "assistant-feishu.answer_not_delivered")
+	c := botcard.NewCard("", "", note)
+	endHeader(l, c, end)
+	processPanel(l, c, steps)
+	return c.Note(note).Note(foot)
 }
 
 // endKey is the key a run's quiet ending goes out under when it is posted as a card of its own: a retry after an

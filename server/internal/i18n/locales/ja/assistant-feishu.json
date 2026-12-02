@@ -161,6 +161,7 @@
   "source_report_notice": "{minutes}分後に元のメッセージの下へ投稿します：{text}（取り消すには /noreply を送ってください）",
   "source_report_notice_chat": "{minutes}分後に元のメッセージの下へ投稿します：{text}（取り消すにはこのメッセージに /noreply と返信してください）",
   "answer_below": "回答は下にあります",
+  "answer_not_delivered": "回答を Lark に送れませんでした。全文は App で確認してください。",
   "source_report_full_notice": "{minutes} 分後に元のメッセージにこの回答を返信します。取り消すにはここで /noreply を送ってください。\n\n{text}",
   "source_report_full_notice_chat": "{minutes} 分後に元のメッセージにこの回答を返信します。取り消すには /noreply と返信してください。\n\n{text}",
   "source_report_file_notice": "{minutes} 分後に元のメッセージに添付の回答を返信します。取り消すにはここで /noreply を送ってください。",
