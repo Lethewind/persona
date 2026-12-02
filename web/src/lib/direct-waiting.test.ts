@@ -21,6 +21,8 @@ describe("main conversation direct-user waiting", () => {
     expect(directUserInteraction(card("question", "question"))).toBe(true);
     expect(directUserInteraction(card("form", "elicitation"))).toBe(true);
     expect(directUserInteraction(card("owner", "permission", { owner_proposal: true }))).toBe(true);
+    expect(directUserInteraction(card("detachable", "permission", { detachable: true }))).toBe(true);
+    expect(directUserInteraction(card("detachable-held", "permission", { detachable: true, delegating: true }))).toBe(false);
     expect(directUserInteraction(card("permission", "permission"))).toBe(false);
     expect(directUserInteraction(card("plan", "plan"))).toBe(false);
     expect(directUserInteraction(card("screen", "screen"))).toBe(false);

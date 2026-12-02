@@ -248,6 +248,8 @@ func TestDirectUserInteraction(t *testing.T) {
 		{name: "question", ix: proto.Interaction{Kind: proto.IxQuestion}, want: true},
 		{name: "elicitation", ix: proto.Interaction{Kind: proto.IxElicitation}, want: true},
 		{name: "owner proposal", ix: proto.Interaction{Kind: proto.IxPermission, OwnerProposal: true}, want: true},
+		{name: "detachable command permission", ix: proto.Interaction{Kind: proto.IxPermission, Detachable: true}, want: true},
+		{name: "delegating detachable permission", ix: proto.Interaction{Kind: proto.IxPermission, Detachable: true, Delegating: true}},
 		{name: "agent permission", ix: proto.Interaction{Kind: proto.IxPermission}},
 		{name: "plan", ix: proto.Interaction{Kind: proto.IxPlan}},
 		{name: "terminal dialog", ix: proto.Interaction{Kind: proto.IxScreen}},
