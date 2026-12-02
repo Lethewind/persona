@@ -709,10 +709,22 @@ func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput)
 	return s.postAsk(ctx, t, a)
 }
 
-// lastAgent is the agent that worked on t last (none: zero).
+// lastAgent is the primary agent that worked on t last, falling back to the
+// last spawned subagent only when no primary agent is attached (none: zero).
 func lastAgent(t Todo) TodoAgent {
 	if len(t.Agents) == 0 {
 		return TodoAgent{}
+	}
+	for i := len(t.Agents) - 1; i >= 0; i-- {
+		a := t.Agents[i]
+		if a.Source != sourceSpawned && a.ReleasedAt == nil && a.DismissedAt == nil {
+			return a
+		}
+	}
+	for i := len(t.Agents) - 1; i >= 0; i-- {
+		if t.Agents[i].Source != sourceSpawned {
+			return t.Agents[i]
+		}
 	}
 	return t.Agents[len(t.Agents)-1]
 }

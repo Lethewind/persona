@@ -1287,46 +1287,80 @@ func (s *Service) reportLater(ctx context.Context, t Todo, machine, session, tex
 		"Nobody is woken and nobody answers right away: go on with other work. " + retry, true
 }
 
+// isSpawnedSubagentWithActivePrimary reports whether (machine, session) is a spawned subagent on t while at least one
+// non-spawned primary agent of t is still active. Such a subagent's kind=done report finishes only its sub-part and
+// must not close or mark the parent task as completed.
+func (s *Service) isSpawnedSubagentWithActivePrimary(t Todo, machine, session string) bool {
+	if machine != "" && s.devs != nil {
+		machine = s.devs.Canonical(machine)
+	}
+	spawned := false
+	hasActivePrimary := false
+	for _, a := range t.Agents {
+		if a.ReleasedAt != nil || a.DismissedAt != nil {
+			continue
+		}
+		if a.MachineID == machine && a.SessionID == session {
+			if a.Source == sourceSpawned {
+				spawned = true
+			}
+			continue
+		}
+		if a.Source != sourceSpawned {
+			hasActivePrimary = true
+		}
+	}
+	return spawned && hasActivePrimary
+}
+
 // reportNow sends a report to the supervisor of task t as a signal, and shows it in its conversation.
 func (s *Service) reportNow(ctx context.Context, t Todo, machine, session, kind, text string, evidence []string, step, steps int, now time.Time, immediate bool) (string, error) {
 	current, _ := s.todoNow(t.ID)
-	done := kind == upReportDone && (current.Phase != assistantwire.TaskPhaseWaiting || current.WaitState == nil)
+	subagentDone := kind == upReportDone && s.isSpawnedSubagentWithActivePrimary(t, machine, session)
+	effectiveKind := kind
+	if subagentDone {
+		effectiveKind = upReportProgress
+	}
+	done := effectiveKind == upReportDone && (current.Phase != assistantwire.TaskPhaseWaiting || current.WaitState == nil)
 	if done {
 		s.recordBriefCompletion(ctx, t, briefCompletionReport, now)
 	}
 	s.progressReported(machine, session, len(evidence), step, now) // evidence or a later step is progress (supervise_progress.go)
 	g := superviseSignal{Todo: t.ID, Kind: sigReport, Key: now.UTC().Format(time.RFC3339Nano), At: now, Machine: machine,
-		Session: session, Report: kind, Detail: text, Evidence: evidence, Step: step, Steps: steps, SourcePermission: devicewire.SourcePermissionFrom(ctx)}
-	if !immediate && kind != upReportProgress && s.reportsMidTurn(ctx, machine, session) {
+		Session: session, Report: effectiveKind, Detail: text, Evidence: evidence, Step: step, Steps: steps, SourcePermission: devicewire.SourcePermissionFrom(ctx)}
+	if !immediate && effectiveKind != upReportProgress && s.reportsMidTurn(ctx, machine, session) {
 		g.NotBefore = now.Add(reportStopHold) // it waits for its Agent's stop, to go out with it (releaseReportsLocked)
 	}
 	if !s.deliverReportingReport(ctx, t, g) {
 		s.signal(g)
 	}
-	progress := TaskProgress{Kind: kind, Step: step, Steps: steps, Text: clip(oneLine(text), 200), At: now.UTC(),
+	progress := TaskProgress{Kind: effectiveKind, Step: step, Steps: steps, Text: clip(oneLine(text), 200), At: now.UTC(),
 		machine: machine, session: session}
 	if text != progress.Text {
 		progress.Detail = text
 	}
 	if s.noteProgress(ctx, t.ID, progress) {
-		s.goReportLine(t, progress.At, kind, text) // off the tool call: it answers right away
+		s.goReportLine(t, progress.At, effectiveKind, text) // off the tool call: it answers right away
 	}
 	if !current.hasTaskRuntime() {
 		s.advanceTaskReply(ctx, t, machine, session, strings.Join(append([]string{text}, evidence...), "\n"))
 	}
 	// What it asks, what blocks it and its finish show in the supervisor's conversation too, so the user can follow
 	// the handoff; progress reports only update the card (the stream stays quiet).
-	if kind != upReportProgress {
-		body := reportBody{Kind: kind, Text: text, Evidence: evidence, Step: step, Steps: steps}
+	if effectiveKind != upReportProgress {
+		body := reportBody{Kind: effectiveKind, Text: text, Evidence: evidence, Step: step, Steps: steps}
 		if _, err := s.appendFeed(ctx, t.Supervision.Supervisor, feedReport, t.ID, body); err != nil {
 			s.logf("task %s: report feed: %v", t.ID, err)
 		}
 	}
-	s.logf("task %s: %s reports %s", t.ID, short(session), kind)
+	s.logf("task %s: %s reports %s", t.ID, short(session), effectiveKind)
 	if done {
 		s.goRecordWorkerReport(ctx, t, machine, session, text, evidence, now)
 	}
-	if kind == upReportProgress {
+	if subagentDone {
+		return "Noted as subagent progress for your supervisor (the primary agent is still active on this task).", nil
+	}
+	if effectiveKind == upReportProgress {
 		return "Noted for your supervisor: it reads it with its next supervision message. Go on with the work.", nil
 	}
 	return "Sent to your supervisor: it reads it within minutes and answers you by message. Don't wait idle for it if there is " +
