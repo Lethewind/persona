@@ -216,6 +216,49 @@ describe("the running bar's speed (#5312)", () => {
     }
     expect(q("[data-running-rate]")?.textContent).toBe("50 tok/s");
   });
+
+  it("pauses speed on live.paused even without a tool step, and resumes without dragging down tok/s or spiking on zero-gap calibration", async () => {
+    const liveAt = (ms: number, tokens: number, extra: Partial<SessionLive> = {}): SessionLive => ({
+      verb: extra.paused ? "Working" : "Generating",
+      elapsed_s: Math.floor(ms / 1000),
+      tokens_down: tokens,
+      at: new Date(T0 + ms).toISOString(),
+      ...extra,
+    });
+    // Initial burst: 60 tok/s (36 tokens per 600ms) for agy/agy2 style millisecond pushes.
+    draw(bar(liveAt(0, 36), true, "m/agy2-1"));
+    await loaded();
+    for (let i = 1; i <= 6; i++) {
+      const ms = i * 600;
+      vi.setSystemTime(T0 + ms);
+      draw(bar(liveAt(ms, 36 + i * 36), true, "m/agy2-1"));
+    }
+    expect(q("[data-running-rate]")?.textContent).toBe("60 tok/s");
+
+    // External runtime signals live.paused=true during a 10s tool execution (even when step is still "after").
+    vi.setSystemTime(T0 + 4000);
+    draw(bar(liveAt(4000, 252, { paused: true }), true, "m/agy2-1", false, { kind: "after" }));
+    expect(q("[data-running-rate]")).toBeNull();
+    expect(q("[data-running-tokens]")).not.toBeNull();
+
+    // Step-end transcript calibration jumps tokens_down with the same timestamp while paused: updates output, no spike.
+    vi.setSystemTime(T0 + 6000);
+    draw(bar(liveAt(4000, 340, { paused: true }), true, "m/agy2-1", false, { kind: "after" }));
+    expect(q("[data-running-rate]")).toBeNull();
+
+    // Generation resumes at 14s at 40 tok/s (24 tokens per 600ms): tool wait is excluded from both latest rate and turn average.
+    for (let i = 0; i <= 5; i++) {
+      const ms = 14_000 + i * 600;
+      vi.setSystemTime(T0 + ms);
+      draw(bar(liveAt(ms, 364 + i * 24), true, "m/agy2-1", false, { kind: "streaming" }));
+    }
+    expect(q("[data-running-rate]")?.textContent).toBe("40 tok/s");
+    click(speed()!);
+    expect(q("[data-speed-latest]")?.textContent).toBe("40");
+    expect(q("[data-speed-average]")?.textContent).toBe("50 tok/s");
+    expect(q("[data-speed-peak]")?.textContent).toBe("60 tok/s");
+    expect(q("[data-speed-output]")?.textContent).toBe("484 tok");
+  });
 });
 
 describe("the end of a turn", () => {

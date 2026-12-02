@@ -33,6 +33,8 @@ type runtimeRegistry struct {
 	lastHistory map[string]string // the history each watched cursor belongs to
 	// watchParents: the hub connection each watch belongs to, including a runtime-only watch before its transcript exists.
 	watchParents map[string]context.Context
+	// live: session id -> last non-nil SessionLive pushed to the hub by an external runtime (runtimes_live.go).
+	live map[string]runtimeLiveEntry
 	// known: session id -> the runtime that listed it or said it has it, kept after it leaves the list. A runtime
 	// lists only its recent sessions (DSH: the latest 80 of thousands), but an older one is still its own: calls
 	// about it go to that runtime, never to the terminal host as a Claude session to resume (that sent a DSH
@@ -594,6 +596,7 @@ func (b *runtimeRegistry) resetWatches() {
 	b.watching = map[string]int{}
 	b.lastHistory = map[string]string{}
 	b.watchParents = map[string]context.Context{}
+	b.live = nil
 	for _, h := range b.conns {
 		h.mu.Lock()
 		h.watched = map[string]bool{}

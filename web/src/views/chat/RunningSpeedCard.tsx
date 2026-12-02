@@ -301,9 +301,10 @@ export function RunningSpeed({ speedKey, turn, live, working, paused, offline, n
   count: ReactNode;
   onPinned: (pinned: boolean) => void;
 }) {
-  const history = useRateHistory(speedKey, turn, live?.tokens_down, live?.at, working && !offline, paused);
+  const isPaused = Boolean(paused || live?.paused);
+  const history = useRateHistory(speedKey, turn, live?.tokens_down, live?.at, working && !offline, isPaused);
   // a turn that is over generates nothing: its tokens stand where its speed was
-  const rate = working && !offline ? shownRate(history, now, paused) : null;
+  const rate = working && !offline ? shownRate(history, now, isPaused) : null;
   const [engaged, setEngaged] = useState(false);
   const speed = rate !== null ? <span data-running-rate>{rateText(rate)}</span> : count;
   const shown = (

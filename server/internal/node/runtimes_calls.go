@@ -358,6 +358,9 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		return okResult(err), err, true
 	case "session.unwatch":
 		n.runtimes.unwatch(p.SessionID)
+		if n.runtimes.clearLive(p.SessionID) {
+			n.pushLive(p.SessionID, nil)
+		}
 		_, err := call("session.unwatch", map[string]any{"session_id": p.SessionID})
 		return okResult(err), err, true
 	case "session.send", proto.MethodSessionSendUnseen:

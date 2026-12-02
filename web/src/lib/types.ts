@@ -1408,6 +1408,8 @@ export interface SessionLive {
   thinking?: boolean;
   /** It just thought for this many seconds ("thought for 3s"). */
   thought_s?: number;
+  /** Generation is paused (for example, while a tool call executes), so token-rate measuring pauses. */
+  paused?: boolean;
   /** The model request error Claude is retrying, without the countdown or attempt suffix. */
   retry_error?: string;
   /** Current model request attempt, as shown on screen. */

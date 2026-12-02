@@ -1,10 +1,11 @@
 package proto
 
 // SessionLive is what a working Claude's status line says right now ("✻ Frosting… (16m 15s · ↓ 22.8k tokens ·
-// thinking with xhigh effort)"), or the main-loop compaction Persona's plugin reports for a pane-less session. The
-// node sends it while a client watches the session as the notification "session.live" {session_id, live}; the hub
-// passes it to subscribers that asked for "session_live" as {type: "live", machine_id, session_id, live}. A nil live
-// means the turn is over, compaction ended, or the line is gone (docs/protocol/protocol.md "Live status").
+// thinking with xhigh effort)"), a connected runtime's live progress for a working session, or the main-loop
+// compaction Persona's plugin reports for a pane-less session. The node sends it while a client watches the session as
+// the notification "session.live" {session_id, live}; the hub passes it to subscribers that asked for "session_live" as
+// {type: "live", machine_id, session_id, live}. A nil live means the turn is over, compaction ended, or the line is
+// gone (docs/protocol/protocol.md "Live status").
 type SessionLive struct {
 	// Verb is the spinner's word without the ellipsis ("Frosting").
 	Verb string `json:"verb,omitempty"`
@@ -16,13 +17,15 @@ type SessionLive struct {
 	Thinking bool `json:"thinking,omitempty"`
 	// ThoughtS: it just thought for this many seconds ("thought for 3s").
 	ThoughtS int `json:"thought_s,omitempty"`
+	// Paused: generation is paused (for example, while a tool call executes), so token-rate measuring pauses.
+	Paused bool `json:"paused,omitempty"`
 	// RetryError is the model request error Claude says it is retrying, without its countdown or attempt suffix.
 	RetryError string `json:"retry_error,omitempty"`
 	// RetryAttempt is the current model request attempt, as shown on screen.
 	RetryAttempt int `json:"retry_attempt,omitempty"`
 	// RetryMax is the maximum number of attempts, as shown on screen.
 	RetryMax int `json:"retry_max,omitempty"`
-	// At is when the node read it (RFC 3339).
+	// At is when the status was read (RFC 3339 / RFC 3339 Nano).
 	At string `json:"at,omitempty"`
 }
 

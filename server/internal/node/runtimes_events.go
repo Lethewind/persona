@@ -126,6 +126,8 @@ func (n *Node) runtimeEvent(h *runtimeConn, event string, params json.RawMessage
 		n.deltaMu.Lock()
 		_ = n.peer.Notify("session.delta", params)
 		n.deltaMu.Unlock()
+	case "session.live":
+		n.runtimeLiveEvent(h, params)
 	case "interaction.cancel":
 		if n.peer != nil {
 			_ = n.peer.Notify("interaction.cancel", params)

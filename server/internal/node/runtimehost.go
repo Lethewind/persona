@@ -540,7 +540,11 @@ func (rh *RuntimeHost) serveConn(ctx context.Context, c io.ReadWriteCloser, daem
 		}
 		rh.logger.Printf("runtime %s #%d left: %v", id, h.serial, err)
 	}
+	clearedLive := rh.reg.reconcileLive()
 	if n := rh.current(); n != nil {
+		for _, sid := range clearedLive {
+			n.pushLive(sid, nil)
+		}
 		n.notifySessions()
 		if rh.autoCompanions && n.peer != nil {
 			_ = n.peer.Notify("launchers.changed", map[string]any{})
@@ -754,7 +758,7 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		// caps.workspaces that is the machine's engine, listed as its catalog and asked to make worktrees
 		// (runtimeworkspaces.go). codex_claims: hello's codex_claims name Codex app-server instances the node leaves
 		// to the runtime (codex_instance_claims.go), a runtime on the socket's only.
-		features := []string{"prefer_running", "resume_argv", "handover", "transcript", "launchers", "start_params", "modes", "resume", "codex_thread", "unlisted_transcripts", "workspaces", "usage"}
+		features := []string{"prefer_running", "resume_argv", "handover", "transcript", "launchers", "start_params", "modes", "resume", "codex_thread", "unlisted_transcripts", "workspaces", "usage", "session_live"}
 		if !h.isDaemon() {
 			features = append(features, "usage_windows", "leader_tools", "supervision_policy", "a2a_mcp", "remote_agent", "memory_tools", "codex_claims", "input")
 			if hello.Caps.Assistant {
@@ -1049,7 +1053,11 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 			}
 		}
 		if n == nil {
+			_ = rh.reg.reconcileLive()
 			return
+		}
+		for _, id := range rh.reg.reconcileLive() {
+			n.pushLive(id, nil)
 		}
 		if !h.isDaemon() {
 			for _, s := range list {
