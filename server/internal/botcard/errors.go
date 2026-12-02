@@ -93,16 +93,69 @@ func ErrorCode(err error) int {
 	return n
 }
 
-// CardRejected: Feishu refused a card's content (a field it does not take, Markdown it cannot read, too large); the
-// hub sends the text as rich text instead.
+// nonContentAPIError reports whether e is a Feishu delivery/access/rate-limit/lifecycle error unrelated to the card
+// or message body itself (e.g. bot not in chat 230002, message recalled/deleted 230011/230110, rate limit
+// 230020/230429/99991400, token expired, or missing permission).
+func nonContentAPIError(e *APIError) bool {
+	if ChatRefused(e) || MessageGone(e) || RateLimited(e) || TokenGone(e.Code) {
+		return true
+	}
+	switch e.Code {
+	case 230006, 230013, 230027, 99991672, 99991679:
+		return true
+	}
+	return false
+}
+
+// isNonContentInvalidParam reports whether a 230001 ("invalid request parameter") error clearly points at the target
+// message/chat/recipient or message type rather than the card/post content payload.
+func isNonContentInvalidParam(lowerMsg string) bool {
+	for _, needle := range []string{"only interactive messages", "message_id", "receive_id", "chat_id"} {
+		if strings.Contains(lowerMsg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// CardRejected: Feishu refused a card's content or parameters (a field it does not take, invalid open_url/parameter
+// validation, Markdown it cannot read, too large); the hub retries without link buttons or falls back to rich text.
+// Non-content failures (not in chat, recalled/deleted, rate-limited, permissions, token expired) are strictly excluded.
 func CardRejected(err error) bool {
 	var e *APIError
 	if !errors.As(err, &e) {
 		return false
 	}
-	switch e.Code {
-	case 230099, 230025, 200621, 200830:
-		return true
+	if nonContentAPIError(e) {
+		return false
 	}
-	return strings.Contains(strings.ToLower(e.Msg), "card")
+	lowerMsg := strings.ToLower(e.Msg)
+	switch e.Code {
+	case 230099, 230025, 200621, 200830, 99992402:
+		return true
+	case 230001:
+		return !isNonContentInvalidParam(lowerMsg)
+	}
+	return strings.Contains(lowerMsg, "card")
+}
+
+// PostRejected: Feishu refused a rich-text (post) fallback payload due to parameter/field validation or size limits,
+// so the hub can degrade one last time to plain text. Card-only codes (230099/200621/200830) and non-content errors
+// are excluded.
+func PostRejected(err error) bool {
+	var e *APIError
+	if !errors.As(err, &e) {
+		return false
+	}
+	if nonContentAPIError(e) {
+		return false
+	}
+	lowerMsg := strings.ToLower(e.Msg)
+	switch e.Code {
+	case 230025, 99992402:
+		return true
+	case 230001:
+		return !isNonContentInvalidParam(lowerMsg)
+	}
+	return strings.Contains(lowerMsg, "post") || strings.Contains(lowerMsg, "markdown")
 }

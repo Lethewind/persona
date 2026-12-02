@@ -306,7 +306,14 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 		return map[string]any{}, h.endGuest(ctx, a.Guest, a.Outcome)
 	case assistantwire.FeishuUpdateCard:
 		card := h.decorateFeishuDMCard(ctx, set, h.messageChat(a.MessageID), a.Card)
-		return map[string]any{}, api.UpdateCard(ctx, a.MessageID, card)
+		err := api.UpdateCard(ctx, a.MessageID, card)
+		if err != nil && botcard.CardRejected(err) {
+			if stripped, ok := botcard.StripLinkButtons(card); ok {
+				h.logf("bots: card update refused (code=%d: %v); retrying without link buttons", botcard.ErrorCode(err), err)
+				err = api.UpdateCard(ctx, a.MessageID, stripped)
+			}
+		}
+		return map[string]any{}, err
 	case assistantwire.FeishuCardCreate:
 		if a.Card == "" {
 			return nil, errors.New("feishu.card_create needs a card")

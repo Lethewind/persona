@@ -611,14 +611,19 @@ func lineStatus(t string) string {
 	return ""
 }
 
-// addLink adds a link opening u (http(s) only, each address once, at most answerMaxLinks); one without words of its
-// own is named by name, else by its host.
+// addLink adds a link opening u (http(s) only, normalized for open_url buttons, each address once, at most
+// answerMaxLinks); one without words of its own is named by name, else by its host. Links that cannot be safely
+// normalized (or exceed maxOpenURLLen) are omitted from the button row while staying readable in prose.
 func addLink(links []linkItem, seen map[string]bool, u, label string, name func(*url.URL) string) []linkItem {
-	p, err := url.Parse(u)
-	if err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Host == "" || seen[u] || len(links) >= answerMaxLinks {
+	norm, ok := normalizeOpenURL(u)
+	if !ok || seen[norm] || len(links) >= answerMaxLinks {
 		return links
 	}
-	seen[u] = true
+	p, err := url.Parse(norm)
+	if err != nil {
+		return links
+	}
+	seen[norm] = true
 	label = strings.TrimSpace(strings.Trim(stripBold(label), "`"))
 	if label == "" || strings.HasPrefix(label, "http") {
 		label = ""
@@ -629,7 +634,7 @@ func addLink(links []linkItem, seen map[string]bool, u, label string, name func(
 			label = p.Host
 		}
 	}
-	return append(links, linkItem{clipRunes(label, answerMaxLabel), u, u})
+	return append(links, linkItem{clipRunes(label, answerMaxLabel), norm, norm})
 }
 
 func orSpace(s string) string {

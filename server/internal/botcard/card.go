@@ -170,9 +170,18 @@ func (c *Card) Link(label, u string) *Card { return c.addLink(linkItem{label, u,
 func (c *Card) PageLink(label, u string) *Card { return c.addLink(linkItem{label, u, SidebarURL(u)}) }
 
 func (c *Card) addLink(it linkItem) *Card {
-	if it.label = strings.TrimSpace(it.label); it.label == "" || !linkOK(it.url) {
+	norm, ok := normalizeOpenURL(it.url)
+	if it.label = strings.TrimSpace(it.label); it.label == "" || !ok {
 		return c
 	}
+	if it.pc == "" || it.pc == it.url {
+		it.pc = norm
+	} else if normPC, okPC := normalizeOpenURL(it.pc); okPC {
+		it.pc = normPC
+	} else {
+		it.pc = norm
+	}
+	it.url = norm
 	if i := c.linkRowAt(); i >= 0 {
 		items, _ := linkRowItems(c.Body.Elements[i])
 		for _, x := range items {
@@ -351,6 +360,114 @@ func (c *Card) JSON() string {
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(c)
 	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// StripLinkButtons removes open_url link buttons (and any column / column_set left empty by their removal) from a
+// rendered Card JSON 2.0 payload while preserving prose Markdown, tables, panels, headers, notes, and callback
+// buttons. It returns (cardJSON, false) when the card contains no open_url buttons or cannot be parsed.
+func StripLinkButtons(cardJSON string) (string, bool) {
+	var root map[string]any
+	if err := json.Unmarshal([]byte(cardJSON), &root); err != nil {
+		return cardJSON, false
+	}
+	body, ok := root["body"].(map[string]any)
+	if !ok {
+		return cardJSON, false
+	}
+	els, ok := body["elements"].([]any)
+	if !ok || len(els) == 0 {
+		return cardJSON, false
+	}
+	next, changed := stripLinkButtonsInElements(els)
+	if !changed {
+		return cardJSON, false
+	}
+	body["elements"] = next
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(root); err != nil {
+		return cardJSON, false
+	}
+	return strings.TrimSuffix(b.String(), "\n"), true
+}
+
+func stripLinkButtonsInElements(els []any) ([]any, bool) {
+	changed := false
+	out := make([]any, 0, len(els))
+	for _, raw := range els {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			out = append(out, raw)
+			continue
+		}
+		if isOpenURLButton(m) {
+			changed = true
+			continue
+		}
+		switch m["tag"] {
+		case "column_set":
+			cols, _ := m["columns"].([]any)
+			keptCols := make([]any, 0, len(cols))
+			setChanged := false
+			for _, rawCol := range cols {
+				col, ok := rawCol.(map[string]any)
+				if !ok {
+					keptCols = append(keptCols, rawCol)
+					continue
+				}
+				colEls, _ := col["elements"].([]any)
+				keptEls, colChanged := stripLinkButtonsInElements(colEls)
+				if colChanged {
+					setChanged = true
+				}
+				if len(keptEls) == 0 && len(colEls) > 0 {
+					setChanged = true
+					continue
+				}
+				if colChanged {
+					col["elements"] = keptEls
+				}
+				keptCols = append(keptCols, col)
+			}
+			if setChanged {
+				changed = true
+				if len(keptCols) == 0 {
+					continue
+				}
+				m["columns"] = keptCols
+			}
+		case "collapsible_panel", "form":
+			if sub, ok := m["elements"].([]any); ok {
+				keptSub, subChanged := stripLinkButtonsInElements(sub)
+				if subChanged {
+					changed = true
+					m["elements"] = keptSub
+				}
+			}
+		}
+		out = append(out, m)
+	}
+	return out, changed
+}
+
+func isOpenURLButton(m map[string]any) bool {
+	if m["tag"] != "button" {
+		return false
+	}
+	if _, ok := m["multi_url"]; ok {
+		return true
+	}
+	if _, ok := m["url"]; ok {
+		return true
+	}
+	behs, _ := m["behaviors"].([]any)
+	for _, raw := range behs {
+		if b, ok := raw.(map[string]any); ok && b["type"] == "open_url" {
+			return true
+		}
+	}
+	return false
 }
 
 // Raw is the card as a callback's new card (CardResponse.Card).
