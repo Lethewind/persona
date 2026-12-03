@@ -44,6 +44,7 @@ var configureEvents = []string{
 	EventP2PEntered,
 	EventMeetingInvited,
 	EventMeetingEnded,
+	EventBotMenu,
 }
 
 // AutoConfigure opens the scopes and events with the long-connection subscription mode, then submits the

@@ -45,6 +45,7 @@ const (
 	Default             = botcard.Default
 	DomainFeishu        = botcard.DomainFeishu
 	DomainLark          = botcard.DomainLark
+	EventBotMenu        = botcard.EventBotMenu
 	EventCardAction     = botcard.EventCardAction
 	EventMeetingEnded   = botcard.EventMeetingEnded
 	EventMeetingInvited = botcard.EventMeetingInvited
