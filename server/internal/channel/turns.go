@@ -295,6 +295,9 @@ type Reading struct {
 	Stopped string
 	// Words: the turn's items end in the assistant's words (else its last words may not be written yet).
 	Words bool
+	// Completed: the last answered turn's items end in the assistant's words and carry a closing turn_duration
+	// marker belonging to that turn, proving it finished cleanly before a subsequent restart or offline blip.
+	Completed bool
 	// Unrelated: an ordinary user turn followed a held run, rather than the background wake it was waiting for.
 	Unrelated bool
 }
@@ -361,6 +364,9 @@ func endOf(rd Reading, l Look) End {
 	case strings.HasPrefix(rd.Stopped, transcript.APIErrorPrefix) || l.Failed:
 		return EndError
 	case l.Offline:
+		if rd.Completed && strings.TrimSpace(rd.Answer) != "" {
+			return EndDone // the turn already completed and wrote its answer before the machine went offline/restarted
+		}
 		return EndOffline // cut off by its machine going offline, words or not
 	}
 	return EndDone

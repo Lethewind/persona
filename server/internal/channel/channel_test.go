@@ -272,6 +272,9 @@ func TestRunDecide(t *testing.T) {
 	if res := (&Run{Started: t0, Seen: true}).Decide(Reading{Answer: "写了一半", Found: true}, Look{Now: t0.Add(time.Minute), Offline: true}); res.End != EndOffline {
 		t.Fatalf("offline with words: %+v", res)
 	}
+	if res := (&Run{Started: t0, Seen: true}).Decide(Reading{Answer: "已经写完", Found: true, Words: true, Completed: true}, Look{Now: t0.Add(time.Minute), Offline: true}); res.End != EndDone {
+		t.Fatalf("offline after completed turn: %+v", res)
+	}
 	if res := r.Decide(Reading{Found: true, Last: 21}, Look{Now: t0.Add(2 * time.Minute)}); res != nil {
 		t.Fatalf("held, quiet, soon: %+v", res)
 	}
