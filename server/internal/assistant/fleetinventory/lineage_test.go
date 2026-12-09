@@ -134,3 +134,63 @@ func TestRestoreSavedAsideParent(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeAssistantSubagent(t *testing.T) {
+	dir := "/home/u/.persona/assistant"
+	repoDir := "/home/u/repo"
+
+	// 1. Backfilled OriginSubagent clears Origin and marks IsSubagent + AgentIntroduced even when
+	//    IsAssistantSession already set Assistant=false (closing the #26170 reverse-leak gap).
+	originSubNonAsst := proto.Session{SessionID: "sub-origin-nonasst", Cwd: dir, Assistant: false, Origin: "subagent"}
+	fleetinventory.NormalizeAssistantSubagent(&originSubNonAsst, dir, "", true)
+	if !originSubNonAsst.IsSubagent || originSubNonAsst.Origin != "" || !originSubNonAsst.AgentIntroduced() {
+		t.Fatalf("OriginSubagent with Assistant=false not normalized: %+v", originSubNonAsst)
+	}
+
+	// 2. Backfilled OriginSubagent with Assistant=true preserves existing #25360 behavior.
+	originSubAsst := proto.Session{SessionID: "sub-origin-asst", Cwd: dir, Assistant: true, Origin: "subagent"}
+	fleetinventory.NormalizeAssistantSubagent(&originSubAsst, dir, "", true)
+	if !originSubAsst.IsSubagent || originSubAsst.Origin != "" || !originSubAsst.AgentIntroduced() {
+		t.Fatalf("OriginSubagent with Assistant=true not normalized: %+v", originSubAsst)
+	}
+
+	// 3. Un-restarted older companion: unowned agent_introduced row in assistant dir normalizes to IsSubagent=true.
+	oldComp := proto.Session{SessionID: "sub-old", Cwd: dir, Assistant: false}
+	oldComp.SetAgentIntroduced(true)
+	fleetinventory.NormalizeAssistantSubagent(&oldComp, dir, "", false)
+	if !oldComp.IsSubagent {
+		t.Fatalf("old-companion assistant subagent must normalize to IsSubagent=true: %+v", oldComp)
+	}
+
+	// 4. Non-assistant coding Agent with agent_introduced=true keeps #19545 contract (IsSubagent stays false).
+	codingIntro := proto.Session{SessionID: "coding-intro", Cwd: repoDir, Assistant: false}
+	codingIntro.SetAgentIntroduced(true)
+	fleetinventory.NormalizeAssistantSubagent(&codingIntro, dir, "", false)
+	if codingIntro.IsSubagent || !codingIntro.AgentIntroduced() {
+		t.Fatalf("non-assistant coding Agent regressed: %+v", codingIntro)
+	}
+
+	// 5. Pane-backed terminal session in assistant dir is not rewritten to IsSubagent.
+	paneSess := proto.Session{SessionID: "pane-1", Cwd: dir, PaneID: "%1", Assistant: false}
+	paneSess.SetAgentIntroduced(true)
+	fleetinventory.NormalizeAssistantSubagent(&paneSess, dir, "", false)
+	if paneSess.IsSubagent {
+		t.Fatalf("pane-backed session must not be rewritten to IsSubagent: %+v", paneSess)
+	}
+
+	// 6. Legitimate assistant conversation is untouched, and a new-companion subagent folds under it.
+	parent := proto.Session{SessionID: "agy2-parent", Cwd: dir, Assistant: true, StartedByPersona: true}
+	fleetinventory.NormalizeAssistantSubagent(&parent, dir, "", false)
+	if !parent.Assistant || parent.IsSubagent {
+		t.Fatalf("legitimate assistant conversation altered: %+v", parent)
+	}
+	newSub := proto.Session{
+		SessionID: "agy2-sub-new", Cwd: dir, Assistant: false, IsSubagent: true, ParentSessionID: parent.SessionID,
+	}
+	newSub.SetAgentIntroduced(true)
+	fleetinventory.NormalizeAssistantSubagent(&newSub, dir, "", false)
+	folded := fleetinventory.FoldSessions([]proto.Session{parent, newSub}, nil)
+	if _, under, _, _ := folded.Placement(newSub.SessionID); under != parent.SessionID {
+		t.Fatalf("newSub folded under %q, want %q", under, parent.SessionID)
+	}
+}

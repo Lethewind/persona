@@ -371,7 +371,7 @@ func overlayManagerState(o Options, c proto.Session) proto.Session {
 // historyRowAllowed applies the visibility, deletion and archive contract to a row fetched from node history.
 // It returns the (possibly archive-overlaid) row and whether it may enter the merged list.
 func historyRowAllowed(ctx context.Context, o Options, machine string, c proto.Session) (proto.Session, bool) {
-	if c.IsDeleted() {
+	if c.IsDeleted() || c.IsAssistantSubagent() {
 		return c, false
 	}
 	if o.isDeleted != nil && o.isDeleted(ctx, machine, c.SessionID) {

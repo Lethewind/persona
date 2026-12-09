@@ -53,7 +53,7 @@ func isMeetingRoomCwd(cwd string) bool {
 // or a meeting room guest conversation (guest-meeting/<id>, #6048). A host pane is stronger evidence than
 // a shared working directory.
 func isAssistantOf(s proto.Session, dir, owner string) bool {
-	if s.PaneID != "" || s.Cwd == "" {
+	if s.PaneID != "" || s.Cwd == "" || s.IsAssistantSubagent() {
 		return false
 	}
 	if isMeetingRoomCwd(s.Cwd) || s.Origin == "meeting" {

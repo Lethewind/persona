@@ -703,12 +703,9 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			list[i].Channels = ch // where its messages came from (docs/extensions/channels.md "Source markers")
 		}
 		list[i].Origin, list[i].OriginRef, list[i].OpenedBy = v.Origin, v.OriginRef, v.OpenedBy // origins.go
+		fleetinventory.NormalizeAssistantSubagent(&list[i], dir, m.manager, v.Origin == OriginSubagent)
 		if list[i].Assistant {
 			list[i].Archived, list[i].Tags = v.Archived, convtags.RowTags(v.Tags)
-			if v.Origin == OriginSubagent {
-				list[i].IsSubagent, list[i].Origin = true, ""
-				list[i].SetAgentIntroduced(true)
-			}
 			fleetinventory.RestoreAsideParent(&list[i])
 			list[i].ModelPick = v.ModelPick // what its next messages run on (model_pick.go)
 			models.FillRequestedModel(&list[i])

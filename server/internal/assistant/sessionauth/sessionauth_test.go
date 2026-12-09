@@ -220,3 +220,55 @@ func TestIsAssistantSessionManagerIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestIsAssistantSessionExcludesSubagentsAndUnownedAgentIntroduced(t *testing.T) {
+	dir := "/home/me/.persona/assistant"
+	meetingDir := "/home/me/.persona/guest-meeting/550e8400-e29b-41d4-a716-446655440000"
+
+	// New companion built-in subagent in assistant dir.
+	newSub := proto.Session{SessionID: "agy2-img-1", Cwd: dir, IsSubagent: true, ParentSessionID: "agy2-parent"}
+	newSub.SetAgentIntroduced(true)
+	if sessionauth.IsAssistantSession(&newSub, dir, "") {
+		t.Error("new-companion subagent in assistant dir must not be classified as assistant")
+	}
+
+	// Old companion built-in subagent in assistant dir (agent_introduced=true, started_by_persona=false, no is_subagent).
+	oldSub := proto.Session{SessionID: "agy2-img-old", Cwd: dir}
+	oldSub.SetAgentIntroduced(true)
+	if sessionauth.IsAssistantSession(&oldSub, dir, "") {
+		t.Error("old-companion unowned agent_introduced session in assistant dir must not be classified as assistant")
+	}
+
+	// Blocked subagent whose parent moved into asking_parent_session_id (#4494).
+	blockedSub := proto.Session{SessionID: "agy2-img-blocked", Cwd: dir}
+	blockedSub.SetAskingParentSessionID("agy2-parent")
+	if sessionauth.IsAssistantSession(&blockedSub, dir, "") {
+		t.Error("blocked subagent with asking_parent_session_id must not be classified as assistant")
+	}
+
+	// Subagent spawned inside a meeting room dir must also be rejected.
+	meetingSub := proto.Session{SessionID: "agy2-meet-sub", Cwd: meetingDir, IsSubagent: true, ParentSessionID: "agy2-meet"}
+	if sessionauth.IsAssistantSession(&meetingSub, dir, "") {
+		t.Error("subagent inside meeting room dir must not be classified as assistant")
+	}
+
+	// Legitimate assistant sessions: main/normal, meeting room, /aside (ParentAgentID), forked/started.
+	aside := proto.Session{SessionID: "aside-1", Cwd: dir, StartedByPersona: true, Origin: "aside"}
+	aside.SetParentAgentID("agy2-parent")
+	forked := proto.Session{SessionID: "agy2-fork", Cwd: dir, StartedByPersona: true}
+	meeting := proto.Session{SessionID: "agy2-meet", Cwd: meetingDir, Origin: sessionauth.OriginMeeting}
+	for _, tc := range []struct {
+		name string
+		sess proto.Session
+	}{
+		{"normal", proto.Session{SessionID: "agy2-parent", Cwd: dir, StartedByPersona: true}},
+		{"legacy_unowned", proto.Session{SessionID: "agy2-legacy", Cwd: dir}},
+		{"aside", aside},
+		{"forked", forked},
+		{"meeting", meeting},
+	} {
+		if !sessionauth.IsAssistantSession(&tc.sess, dir, "") {
+			t.Errorf("%s: expected IsAssistantSession = true", tc.name)
+		}
+	}
+}

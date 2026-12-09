@@ -79,6 +79,9 @@ func (n *Node) assistantSessionsHistory(ctx context.Context, q sessionhistory.Qu
 // decides (the same identity the live list and assistant routing use). A host pane is stronger evidence of a
 // terminal Agent session and excludes the row.
 func (n *Node) assistantHistoryRuntimeKeep(s *proto.Session) bool {
+	if s.IsAssistantSubagent() {
+		return false
+	}
 	if s.Assistant {
 		return true
 	}

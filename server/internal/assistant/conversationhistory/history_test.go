@@ -414,3 +414,33 @@ func containsID(xs []string, want string) bool {
 	}
 	return false
 }
+
+func TestRunExcludesAssistantSubagents(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	call := func(_ context.Context, _ string, _ string, _ any, out any) error {
+		ans := out.(*sessionhistory.Answer)
+		ans.Rows = []sessionhistory.Row{
+			testRow("agy2-legit", now.Add(-15*24*time.Hour), func(r *sessionhistory.Row) {
+				r.Session.Assistant = true
+				r.Session.Title = "Legit old chat"
+			}),
+			testRow("agy2-sub-new", now.Add(-14*24*time.Hour), func(r *sessionhistory.Row) {
+				r.Session.Assistant = true
+				r.Session.IsSubagent = true
+				r.Session.ParentSessionID = "agy2-legit"
+				r.Session.SetAgentIntroduced(true)
+			}),
+			testRow("agy2-sub-old", now.Add(-13*24*time.Hour), func(r *sessionhistory.Row) {
+				r.Session.Assistant = true
+				r.Session.SetAgentIntroduced(true)
+			}),
+		}
+		return nil
+	}
+	opts := NewOptions(false, []string{"m1"}, nil, call, func() time.Time { return now }).
+		Read(now.Add(-30*24*time.Hour), now, 50, 0, "")
+	res := Run(context.Background(), opts, nil)
+	if res.Total != 1 || len(res.Items) != 1 || res.Items[0].ID != "agy2-legit" {
+		t.Fatalf("Run leaked subagents from history scan: %+v", res.Items)
+	}
+}

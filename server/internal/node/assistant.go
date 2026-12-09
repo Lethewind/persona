@@ -384,7 +384,7 @@ func (n *Node) assistantSessionRoute(id string, pass *codexListPass) (bool, stri
 		return true, ""
 	}
 	// A conversation an agent runtime runs (assistant_runtime.go), listed before this node kept its state.
-	if s, _, ok := n.runtimes.rowOf(id); ok && identity.IsAssistantDir(s.Cwd) {
+	if s, _, ok := n.runtimes.rowOf(id); ok && identity.IsAssistantDir(s.Cwd) && !s.IsAssistantSubagent() {
 		return true, ""
 	}
 	return false, ""

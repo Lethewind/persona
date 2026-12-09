@@ -557,3 +557,52 @@ func TestSessionActivityPartsWire(t *testing.T) {
 		t.Fatalf("no parts and no other rare field left a hierarchy: %+v", s.Hierarchy)
 	}
 }
+
+func TestSessionIsAssistantSubagent(t *testing.T) {
+	// Legitimate top-level assistant conversations (main, normal, scheduled, direction, guest, /aside, fork).
+	normal := Session{SessionID: "agy2-parent", Cwd: "/home/u/.persona/assistant", StartedByPersona: true}
+	unpersisted := Session{SessionID: "agy2-legacy", Cwd: "/home/u/.persona/assistant"}
+	aside := Session{SessionID: "aside-1", Cwd: "/home/u/.persona/assistant", StartedByPersona: true, Origin: "aside"}
+	aside.SetParentAgentID("agy2-parent")
+	startedIntro := Session{SessionID: "agy2-started", Cwd: "/home/u/.persona/assistant", StartedByPersona: true}
+	startedIntro.SetAgentIntroduced(true)
+	selfRoot := Session{SessionID: "agy2-self", RootSessionID: "agy2-self"}
+	for _, tc := range []struct {
+		name string
+		s    Session
+	}{
+		{"normal", normal},
+		{"unpersisted", unpersisted},
+		{"aside", aside},
+		{"started_by_persona_with_intro", startedIntro},
+		{"self_root", selfRoot},
+	} {
+		if tc.s.IsAssistantSubagent() {
+			t.Errorf("%s: IsAssistantSubagent() = true, want false", tc.name)
+		}
+	}
+
+	// Subagents and unowned agent-introduced rows must never be classified as assistant conversations.
+	newComp := Session{SessionID: "agy2-sub-1", Cwd: "/home/u/.persona/assistant", IsSubagent: true, ParentSessionID: "agy2-parent"}
+	newComp.SetAgentIntroduced(true)
+	oldComp := Session{SessionID: "agy2-sub-old", Cwd: "/home/u/.persona/assistant"}
+	oldComp.SetAgentIntroduced(true)
+	blockedSub := Session{SessionID: "agy2-sub-blocked", Cwd: "/home/u/.persona/assistant"}
+	blockedSub.SetAskingParentSessionID("agy2-parent")
+	nestedRoot := Session{SessionID: "agy2-sub-root", Cwd: "/home/u/.persona/assistant", RootSessionID: "agy2-parent"}
+	parentOnly := Session{SessionID: "agy2-sub-parent", Cwd: "/home/u/.persona/assistant", ParentSessionID: "agy2-parent"}
+	for _, tc := range []struct {
+		name string
+		s    Session
+	}{
+		{"new_companion_subagent", newComp},
+		{"old_companion_unowned_agent_introduced", oldComp},
+		{"blocked_subagent_asking_parent", blockedSub},
+		{"nested_root_session", nestedRoot},
+		{"parent_session_only", parentOnly},
+	} {
+		if !tc.s.IsAssistantSubagent() {
+			t.Errorf("%s: IsAssistantSubagent() = false, want true", tc.name)
+		}
+	}
+}

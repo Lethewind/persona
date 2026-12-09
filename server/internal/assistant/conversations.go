@@ -2202,7 +2202,7 @@ func (s *Service) conversationsInScope(ctx context.Context, withArchived bool, c
 		}
 		all, _ := s.sessions(ctx, machine)
 		for _, c := range all {
-			if !c.Assistant || c.IsDeleted() || (!withArchived && c.Archived) {
+			if !c.Assistant || c.IsAssistantSubagent() || c.IsDeleted() || (!withArchived && c.Archived) {
 				continue
 			}
 			targetSpace := spaceOf(c)

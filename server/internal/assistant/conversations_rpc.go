@@ -124,7 +124,7 @@ func (s *Service) ownConversations(ctx context.Context, archived bool) ([]proto.
 	addList := func(machine string, list []proto.Session) {
 		for _, c := range list {
 			mid := cmp.Or(c.MachineID, machine)
-			if !c.Assistant || c.IsDeleted() || c.Archived && !archived || s.isGuest(ctx, mid, c.SessionID) ||
+			if !c.Assistant || c.IsAssistantSubagent() || c.IsDeleted() || c.Archived && !archived || s.isGuest(ctx, mid, c.SessionID) ||
 				s.extensionHidesConversation(ctx, c) {
 				continue
 			}
