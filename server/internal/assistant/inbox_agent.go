@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -655,19 +656,18 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 	}
 }
 
-// kbChatOf is the knowledge base's chat of an item: its Feishu chat, or the mail's correspondent; "" for none.
+// kbChatOf is the knowledge base's chat of an item: Feishu, mail, subscription archive, or connector chat.
 func (b *inboxBook) kbChatOf(it *InboxItem) string {
 	switch {
 	case it.Lark != nil:
 		return kb.ChatID("lark", it.Lark.FeedID)
 	case it.Mail != nil:
 		return kb.ChatID("mail", it.Mail.AccountID+"-"+strings.ToLower(it.Mail.From.Email))
-	case it.Connector != nil: // a subscription's row, while its knowledge base is on (#6222)
+	case it.Connector != nil:
 		b.srcMu.RLock()
 		defer b.srcMu.RUnlock()
-		if chat := b.vias[it.Source].chats[it.Connector.Thread]; chat != "" {
-			return kb.ChatID(it.Source, chat)
-		}
+		via, isSub := b.vias[it.Source]
+		return inboxview.ConnectorKBChat(it.Source, it.Connector.Thread, it.Connector.Tags, via.chats[it.Connector.Thread], isSub)
 	}
 	return ""
 }
