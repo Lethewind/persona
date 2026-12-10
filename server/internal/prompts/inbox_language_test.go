@@ -126,3 +126,54 @@ func TestInboxReplyPolicyPromptLanguages(t *testing.T) {
 		})
 	}
 }
+
+func TestInboxAgentAutoStartPromptLanguages(t *testing.T) {
+	for _, tc := range []struct {
+		lang      string
+		wantOff   string
+		wantZero  string
+		wantDelay string
+		wantNote  string
+	}{
+		{"", "点「开始」才开", "立即自动启动", "5 分钟后自动启动", "自动启动设置自动开启"},
+		{"English", "starts only when Example owner presses Start.", "starts automatically right away", "starts automatically after 5 minutes", "started automatically per Example owner's auto-start setting"},
+		{"日本語", "「開始」を押すまで起動しません", "すぐに自動起動されます", "5 分後に自動起動されます", "自動起動設定により Agent が起動しました"},
+	} {
+		t.Run("lang="+tc.lang, func(t *testing.T) {
+			base := InboxAgent{
+				Language: tc.lang,
+				Owner:    "Example owner",
+				EventID:  "lark:f1:100",
+				Title:    "Data request",
+				Item:     InboxItem{Language: tc.lang, Kind: "group", Context: "Please pull the weekly metrics"},
+			}
+			off := RenderInboxAgent(base)
+			if !strings.Contains(off, tc.wantOff) {
+				t.Fatalf("off prompt missing %q:\n%s", tc.wantOff, off)
+			}
+			zero := base
+			zero.AutoStartAgent = true
+			zero.AutoStartDelayMinutes = 0
+			if got := RenderInboxAgent(zero); !strings.Contains(got, tc.wantZero) {
+				t.Fatalf("zero-delay prompt missing %q:\n%s", tc.wantZero, got)
+			}
+			delayed := base
+			delayed.AutoStartAgent = true
+			delayed.AutoStartDelayMinutes = 5
+			if got := RenderInboxAgent(delayed); !strings.Contains(got, tc.wantDelay) {
+				t.Fatalf("delayed prompt missing %q:\n%s", tc.wantDelay, got)
+			}
+			note := RenderInboxHandlingNote(NoteAgentStarted, InboxHandlingNote{
+				Language:    tc.lang,
+				Owner:       "Example owner",
+				Text:        "Query weekly metrics",
+				Machine:     "box",
+				Session:     "s-auto",
+				AutoStarted: true,
+			})
+			if !strings.Contains(note, tc.wantNote) || !strings.Contains(note, "Query weekly metrics") {
+				t.Fatalf("auto-started note missing %q:\n%s", tc.wantNote, note)
+			}
+		})
+	}
+}

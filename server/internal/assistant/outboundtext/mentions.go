@@ -1369,3 +1369,310 @@ func SurvivingMentions(edited string, bindings []Binding) []connectorwire.Outbou
 	}
 	return out
 }
+
+const maxInboxMentionRefBytes = 128
+
+// ValidInboxMentionRef reports whether raw is a safe non-empty mention reference token without whitespace or controls.
+func ValidInboxMentionRef(raw string) bool {
+	if raw == "" || len(raw) > maxInboxMentionRefBytes || !utf8.ValidString(raw) || strings.TrimSpace(raw) != raw {
+		return false
+	}
+	for _, r := range raw {
+		if r <= 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.IsSpace(r) || r == 0x2028 || r == 0x2029 || unicode.Is(unicode.Cf, r) {
+			return false
+		}
+	}
+	return true
+}
+
+// HasInboxFormatControlRune reports whether s contains any Unicode format-control character (category Cf).
+func HasInboxFormatControlRune(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Cf, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// MentionPresentInText reports whether @name appears as a complete mention token in prose outside protected spans.
+func MentionPresentInText(text, name string) bool {
+	if text == "" || name == "" {
+		return false
+	}
+	return len(FindProseMentionHits(text, []ProseMentionCandidate{{Name: name, Order: 0}})) > 0
+}
+
+// NormalizeReplyMentions validates and deduplicates explicit mention bindings submitted with a reply suggestion,
+// enforcing the exact same validation, leading/trailing boundary, protected-span, and single-pass longest-first
+// rules as the outbound send path so any accepted mention is guaranteed bindable.
+func NormalizeReplyMentions(text string, raw []connectorwire.InboxMention) ([]connectorwire.InboxMention, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > MaxMentions {
+		return nil, fmt.Errorf("mentions must contain at most %d entries", MaxMentions)
+	}
+	if RawAtTagRe.MatchString(text) {
+		return nil, errors.New("use plain @name in text with mentions instead of raw <at> tags")
+	}
+	out := make([]connectorwire.InboxMention, 0, len(raw))
+	byID := make(map[string]string, len(raw))
+	byName := make(map[string]string, len(raw))
+	for _, m := range raw {
+		id := strings.TrimSpace(string(m.ID))
+		if !ValidInboxMentionRef(id) {
+			return nil, errors.New("each mention requires a valid non-empty id without whitespace or control characters")
+		}
+		name := m.Name
+		if name == "" || strings.TrimSpace(name) != name || !utf8.ValidString(name) ||
+			HasUnsafeDisplay(name, false) || HasInboxFormatControlRune(name) ||
+			strings.ContainsAny(name, "@\r\n") || utf8.RuneCountInString(name) > MaxMentionNameRunes {
+			return nil, fmt.Errorf("each mention name must be one clean trimmed non-empty line without @ (at most %d characters)", MaxMentionNameRunes)
+		}
+		dedupeKey := id
+		if canon, _, isLark := NormalizeLarkCLIAtUserID(id); isLark {
+			dedupeKey = canon
+		}
+		if prevName, exists := byID[dedupeKey]; exists {
+			if prevName != name {
+				return nil, errors.New("duplicate mention id has conflicting names")
+			}
+			continue
+		}
+		if prevID, exists := byName[name]; exists && prevID != dedupeKey {
+			return nil, errors.New("two mentioned people cannot share the same name")
+		}
+		byID[dedupeKey] = name
+		byName[name] = dedupeKey
+		out = append(out, connectorwire.InboxMention{ID: connectorwire.MentionUserID(id), Name: name})
+	}
+	candidates := make([]ProseMentionCandidate, len(out))
+	for i, m := range out {
+		candidates[i] = ProseMentionCandidate{Name: m.Name, Order: i}
+	}
+	hits := FindProseMentionHits(text, candidates)
+	matched := make(map[int]bool, len(hits))
+	for _, h := range hits {
+		matched[h.Order] = true
+	}
+	for i, m := range out {
+		if !matched[i] {
+			if strings.Contains(text, "@"+m.Name) {
+				return nil, fmt.Errorf("mention %q must appear as a standalone @%s in prose (add a space before @ after letters, digits, or email characters, and keep it outside code, links, or URLs)", m.Name, m.Name)
+			}
+			return nil, fmt.Errorf("mention %q must appear as @%s in text", m.Name, m.Name)
+		}
+	}
+	return out, nil
+}
+
+// ActiveReplyMentions retains only bound mentions whose complete @name token still appears in prose after user edits.
+func ActiveReplyMentions(text string, mentions []connectorwire.InboxMention) []connectorwire.InboxMention {
+	if len(mentions) == 0 || text == "" {
+		return nil
+	}
+	candidates := make([]ProseMentionCandidate, 0, len(mentions))
+	for i, m := range mentions {
+		if m.ID != "" && m.Name != "" {
+			candidates = append(candidates, ProseMentionCandidate{Name: m.Name, Order: i})
+		}
+	}
+	hits := FindProseMentionHits(text, candidates)
+	if len(hits) == 0 {
+		return nil
+	}
+	survivedNames := make(map[string]bool, len(hits))
+	for _, h := range hits {
+		survivedNames[mentions[h.Order].Name] = true
+	}
+	out := make([]connectorwire.InboxMention, 0, len(mentions))
+	for _, m := range mentions {
+		if m.ID != "" && survivedNames[m.Name] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// ValidatedInboxMention is one validated structured Inbox mention (unexported fields).
+type ValidatedInboxMention struct {
+	ref       string
+	name      string
+	larkCanon string
+}
+
+// ValidateInboxMentions strictly validates structured mentions, rejecting invalid tokens and conflicting mappings.
+func ValidateInboxMentions(mentions []connectorwire.InboxMention) ([]ValidatedInboxMention, error) {
+	if len(mentions) == 0 {
+		return nil, nil
+	}
+	if len(mentions) > MaxMentions {
+		return nil, ErrMentionBad
+	}
+	byRef := make(map[string]string, len(mentions))
+	byName := make(map[string]string, len(mentions))
+	out := make([]ValidatedInboxMention, 0, len(mentions))
+	for _, m := range mentions {
+		ref := string(m.ID)
+		name := m.Name
+		if !ValidInboxMentionRef(ref) {
+			return nil, ErrMentionBad
+		}
+		if name == "" || strings.TrimSpace(name) != name || !utf8.ValidString(name) ||
+			HasUnsafeDisplay(name, false) || HasInboxFormatControlRune(name) ||
+			strings.Contains(name, "@") || utf8.RuneCountInString(name) > MaxMentionNameRunes {
+			return nil, ErrMentionBad
+		}
+		canon, _, isLark := NormalizeLarkCLIAtUserID(ref)
+		dedupeKey := ref
+		if isLark {
+			dedupeKey = canon
+		}
+		if prevName, exists := byRef[dedupeKey]; exists {
+			if prevName != name {
+				return nil, ErrMentionBad
+			}
+			continue
+		}
+		if prevRef, exists := byName[name]; exists && prevRef != dedupeKey {
+			return nil, ErrMentionBad
+		}
+		byRef[dedupeKey] = name
+		byName[name] = dedupeKey
+		vm := ValidatedInboxMention{ref: ref, name: name}
+		if isLark {
+			vm.larkCanon = canon
+		}
+		out = append(out, vm)
+	}
+	return out, nil
+}
+
+// ScanInboxProseMentions performs a single-pass prose scan over rawText using FindProseMentionHits.
+func ScanInboxProseMentions(rawText string, validated []ValidatedInboxMention, emitLarkXML bool) (string, []connectorwire.OutboundMention, error) {
+	if len(validated) == 0 || !strings.ContainsRune(rawText, '@') {
+		return rawText, nil, nil
+	}
+	candidates := make([]ProseMentionCandidate, len(validated))
+	for i, c := range validated {
+		candidates[i] = ProseMentionCandidate{Name: c.name, Order: i}
+	}
+	hits := FindProseMentionHits(rawText, candidates)
+	if len(hits) == 0 {
+		return rawText, nil, nil
+	}
+	tags := make(map[string]string, len(validated))
+	if emitLarkXML {
+		for _, c := range validated {
+			if c.larkCanon == "" {
+				continue
+			}
+			tag, err := FormatAtTag(c.larkCanon, c.name)
+			if err != nil {
+				return "", nil, err
+			}
+			tags[c.ref] = tag
+		}
+	}
+	var (
+		b       strings.Builder
+		matched []connectorwire.OutboundMention
+		seen    = map[string]struct{}{}
+	)
+	b.Grow(len(rawText))
+	pos := 0
+	for _, h := range hits {
+		b.WriteString(rawText[pos:h.Start])
+		c := validated[h.Order]
+		if emitLarkXML {
+			if tag, ok := tags[c.ref]; ok {
+				b.WriteString(tag)
+				if _, dup := seen[c.larkCanon]; !dup {
+					seen[c.larkCanon] = struct{}{}
+					matched = append(matched, connectorwire.OutboundMention{Ref: c.larkCanon, Name: c.name})
+				}
+			} else {
+				b.WriteString(rawText[h.Start:h.End])
+				if _, dup := seen[c.ref]; !dup {
+					seen[c.ref] = struct{}{}
+					matched = append(matched, connectorwire.OutboundMention{Ref: c.ref, Name: c.name})
+				}
+			}
+		} else {
+			b.WriteString(rawText[h.Start:h.End])
+			if _, dup := seen[c.ref]; !dup {
+				seen[c.ref] = struct{}{}
+				matched = append(matched, connectorwire.OutboundMention{Ref: c.ref, Name: c.name})
+			}
+		}
+		pos = h.End
+	}
+	b.WriteString(rawText[pos:])
+	return b.String(), matched, nil
+}
+
+// InboxMentionsForPrepareDetail computes surviving prose-matched mentions and unmatched plain @Name labels.
+func InboxMentionsForPrepareDetail(text string, mentions []connectorwire.InboxMention) (surviving []connectorwire.OutboundMention, unmatchedPlain []string) {
+	if text == "" || len(mentions) == 0 || RawAtTagRe.MatchString(text) {
+		return nil, nil
+	}
+	validated, err := ValidateInboxMentions(mentions)
+	if err != nil || len(validated) == 0 {
+		return nil, nil
+	}
+	_, surviving, err = ScanInboxProseMentions(text, validated, false)
+	if err != nil {
+		return nil, nil
+	}
+	matchedRef := make(map[string]bool, len(surviving))
+	for _, m := range surviving {
+		matchedRef[m.Ref] = true
+	}
+	seenUnmatched := make(map[string]struct{}, len(validated))
+	for _, v := range validated {
+		if matchedRef[v.ref] || !strings.Contains(text, "@"+v.name) {
+			continue
+		}
+		name := SanitizeDisplay(v.name, MaxMentionNameRunes)
+		if name == "" {
+			continue
+		}
+		label := "@" + strings.TrimPrefix(name, "@")
+		if _, dup := seenUnmatched[label]; dup {
+			continue
+		}
+		seenUnmatched[label] = struct{}{}
+		unmatchedPlain = append(unmatchedPlain, label)
+	}
+	return surviving, unmatchedPlain
+}
+
+// PrepareInboxOutboundPayload converts raw inbox reply text and structured InboxMention entries into wire text and surviving mentions.
+func PrepareInboxOutboundPayload(rawText string, mentions []connectorwire.InboxMention, targetConnector string) (sendText, auditText string, wireMentions []connectorwire.OutboundMention, err error) {
+	if !utf8.ValidString(rawText) {
+		return "", "", nil, ErrEditedUTF8
+	}
+	if strings.TrimSpace(rawText) == "" {
+		return "", "", nil, ErrEditedEmpty
+	}
+	if RawAtTagRe.MatchString(rawText) {
+		return "", "", nil, ErrMentionBad
+	}
+	validated, err := ValidateInboxMentions(mentions)
+	if err != nil {
+		return "", "", nil, err
+	}
+	sendText, wireMentions, err = ScanInboxProseMentions(rawText, validated, targetConnector == "larkcli")
+	if err != nil {
+		return "", "", nil, err
+	}
+	auditText = sendText
+	if strings.TrimSpace(sendText) == "" {
+		return "", "", nil, ErrEditedEmpty
+	}
+	if len(sendText) > MaxMessageBytes {
+		return "", "", nil, ErrEditedLimit
+	}
+	return sendText, auditText, wireMentions, nil
+}

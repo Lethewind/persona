@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/task/links"
 	"github.com/nwverse/persona/server/internal/assistant/task/links/linksadapt"
@@ -27,17 +28,18 @@ import (
 
 // inboxNote is something waiting to be told an event's conversation (prompts/inbox/handling/<Name>.md).
 type inboxNote struct {
-	Name    string               `json:"name"`
-	Text    string               `json:"text,omitempty"`
-	Edited  bool                 `json:"edited,omitempty"`
-	Failed  bool                 `json:"failed,omitempty"`
-	Context string               `json:"context,omitempty"`
-	Machine string               `json:"machine,omitempty"`
-	Session string               `json:"session,omitempty"`
-	Who     string               `json:"who,omitempty"`
-	Next    string               `json:"next,omitempty"`
-	TaskID  assistantwire.TaskID `json:"task_id,omitempty"`
-	Checks  int                  `json:"checks,omitempty"`
+	Name        string               `json:"name"`
+	Text        string               `json:"text,omitempty"`
+	Edited      bool                 `json:"edited,omitempty"`
+	AutoStarted bool                 `json:"auto_started,omitempty"`
+	Failed      bool                 `json:"failed,omitempty"`
+	Context     string               `json:"context,omitempty"`
+	Machine     string               `json:"machine,omitempty"`
+	Session     string               `json:"session,omitempty"`
+	Who         string               `json:"who,omitempty"`
+	Next        string               `json:"next,omitempty"`
+	TaskID      assistantwire.TaskID `json:"task_id,omitempty"`
+	Checks      int                  `json:"checks,omitempty"`
 	// Deferred holds this programmatic wake out of every direct delivery path until the unified scheduler admits it.
 	// Pending is persisted but never listed, so this is durable internal bookkeeping rather than client wire state.
 	Deferred bool `json:"deferred,omitempty"`
@@ -49,7 +51,7 @@ func renderNote(n inboxNote, owner string) string {
 }
 
 func renderNoteIn(n inboxNote, owner, language string) string {
-	return prompts.RenderInboxHandlingNote(n.Name, prompts.InboxHandlingNote{Language: language, Owner: owner, Text: n.Text, Edited: n.Edited, Failed: n.Failed,
+	return prompts.RenderInboxHandlingNote(n.Name, prompts.InboxHandlingNote{Language: language, Owner: owner, Text: n.Text, Edited: n.Edited, AutoStarted: n.AutoStarted, Failed: n.Failed,
 		Context: n.Context, Machine: n.Machine, Session: n.Session, Who: n.Who, Next: n.Next, TaskID: string(n.TaskID), Checks: n.Checks})
 }
 
@@ -297,6 +299,7 @@ func (b *inboxBook) closeHandling(it *InboxItem, why string, now time.Time) bool
 	it.Suggestion = nil
 	a.Wake, a.Pending, a.Lost, a.RecoveryAttempts = false, nil, nil, 0
 	a.DeferredAt, a.WakeSlot = nil, false
+	a.AutoAgentNotify = nil
 	a.deliveryFails, a.deliveryAfter = 0, time.Time{}
 	b.setHandling(it, HandlingDone, "", now)
 	if !active || a.SessionID == "" {
@@ -596,7 +599,7 @@ func (s *Service) inboxAgentStarted(ctx context.Context, self, machine, session,
 	}
 	now := time.Now()
 	b.chainAdd(it, InboxChainEntry{Kind: ChainAgent, At: now.UTC(), Text: i18n.T(b.userLang(), "assistant-inbox_chain.agent",
-		i18n.Args{"title": clip(oneLine(prompt), 40)}), Link: &InboxChainLink{Type: LinkSession, MachineID: machine, SessionID: session}})
+		i18n.Args{"title": clip(oneLine(inboxautoagent.StripPromptGuardrail(prompt)), 40)}), Link: &InboxChainLink{Type: LinkSession, MachineID: machine, SessionID: session}})
 	if enabled && it.Suggestion == nil {
 		t := now.UTC()
 		it.Agent.StartedAt = &t

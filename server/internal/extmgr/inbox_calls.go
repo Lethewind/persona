@@ -401,6 +401,9 @@ func (h *Manager) inboxConfigView(ctx context.Context) (assistantwire.InboxConfi
 		out.Visibility = h.cfg.Inbox.Visibility
 	}
 	out.Agent.Enabled = twin.Enabled
+	out.Agent.AutoStartAgent = twin.AutoStartAgent
+	delay := twin.AutoStartDelayMinutes
+	out.Agent.AutoStartDelayMinutes = &delay
 	out.LarkAccount = h.inboxLarkAccount(ctx)
 	out.AgentPrefixes, out.AgentPrefixesUnreadable = h.inboxAgentPrefixes()
 	if h.mail != nil {

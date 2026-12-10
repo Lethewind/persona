@@ -68,6 +68,8 @@ export interface InboxSuggestion extends InboxSuggestionOffers {
   target_title?: string;
   changes?: DocChange[];
   at?: string;
+  /** When the server will automatically start this kind="agent" suggestion unless the user acts first. */
+  auto_start_at?: string;
   /** The conversation the item was handed to that handed it in (Hand to AI); absent for the item's own AI twin. */
   conversation?: { machine_id: string; session_id: string };
   /** Server-computed deterministic voice and fact lint report for reply suggestions. */
@@ -250,6 +252,15 @@ export function chainTime(iso?: string, now = new Date()): string {
   const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   const same = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
   return same ? hm : t("lib-inbox-events.day_time", { month: d.getMonth() + 1, day: d.getDate(), time: hm });
+}
+
+/** Localized countdown notice for an auto-scheduled kind="agent" suggestion; empty when not scheduled. */
+export function autoStartNotice(s: Pick<InboxSuggestion, "kind" | "handback" | "conversation" | "auto_start_at">, now = new Date()): string {
+  if (s.kind !== "agent" || s.handback || s.conversation || !s.auto_start_at) return "";
+  const d = new Date(s.auto_start_at);
+  if (Number.isNaN(d.getTime())) return "";
+  if (d.getTime() <= now.getTime()) return t("inbox-inboxevent.auto_start_soon");
+  return t("inbox-inboxevent.auto_start_at", { time: chainTime(s.auto_start_at, now) });
 }
 
 /** The item with its mail thread cut at `uid`, so the mail body opens that mail (the body shows a thread's last). */

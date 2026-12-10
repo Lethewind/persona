@@ -9,5 +9,15 @@
   "save_failed": "AI 分身の設定を保存できませんでした。もう一度お試しください。",
   "off": "AI 分身はオフです。",
   "enable": "設定を開いてオンにする",
-  "open_settings": "AI 分身の設定を開く"
+  "open_settings": "AI 分身の設定を開く",
+  "auto_start_agent_title": "Agent を自動起動",
+  "auto_start_agent_hint": "AI 分身が Agent の起動を提案した際、待機時間中に操作がなければ自動で起動し、完了後に通知してお知らせします。",
+  "auto_start_agent_requires_twin": "自動起動を使うには、先に AI 分身をオンにしてください。",
+  "auto_start_delay_title": "自動起動までの待機時間",
+  "auto_start_delay_hint": "自分で返信・編集・キャンセルできる待機時間を設定します。0 分にするとすぐ起動します（0〜60 分）。",
+  "auto_start_delay_immediate": "すぐ起動（0 分）",
+  "auto_start_delay_minutes": "{minutes} 分",
+  "auto_start_delay_custom": "カスタム",
+  "auto_start_delay_unit": "分",
+  "auto_start_delay_range_error": "0 から 60 の整数を入力してください。"
 }

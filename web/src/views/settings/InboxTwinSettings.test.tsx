@@ -90,3 +90,73 @@ it("keeps the last known value if an older Hub only supports reading", async () 
   expect(toggle()?.disabled).toBe(true);
   expect(host.textContent).toContain("can only show the current setting");
 });
+
+const fullState = (enabled: boolean, auto_start_agent: boolean, auto_start_delay_minutes: number, writable = true) =>
+  Response.json({ enabled, auto_start_agent, auto_start_delay_minutes, writable });
+
+it("renders auto-start switch and wait time controls, supports 0 min immediate and custom 0-60 min values", async () => {
+  fetcher
+    .mockResolvedValueOnce(fullState(false, false, 5))
+    .mockResolvedValueOnce(fullState(true, false, 5))
+    .mockResolvedValueOnce(fullState(true, true, 5))
+    .mockResolvedValueOnce(fullState(true, true, 0))
+    .mockResolvedValueOnce(fullState(true, true, 12));
+  await render();
+
+  const switches = () => [...host.querySelectorAll<HTMLButtonElement>('[role="switch"]')];
+  expect(switches()).toHaveLength(2);
+  // Auto-start switch stays disabled while AI twin is off.
+  expect(switches()[1].disabled).toBe(true);
+  expect(host.querySelector("[data-auto-start-delay-select]")).toBeNull();
+
+  // Turn on AI twin.
+  await act(async () => switches()[0].click());
+  expect(switches()[1].disabled).toBe(false);
+
+  // Turn on Auto-start Agent -> reveals wait-time selector defaulted to 5 min.
+  await act(async () => switches()[1].click());
+  const select = () => host.querySelector<HTMLSelectElement>("[data-auto-start-delay-select]")!;
+  expect(select().value).toBe("5");
+
+  // Select 0 min (immediate).
+  await act(async () => {
+    select().value = "0";
+    select().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(select().value).toBe("0");
+
+  // Switch to custom and validate range before committing 12 min.
+  await act(async () => {
+    select().value = "custom";
+    select().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const input = () => host.querySelector<HTMLInputElement>("[data-auto-start-delay-input]")!;
+  const setInput = (value: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+    input().dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  await act(async () => {
+    setInput("61");
+  });
+  await act(async () => {
+    input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("0 to 60");
+  expect(fetcher).toHaveBeenCalledTimes(4);
+
+  await act(async () => {
+    setInput("12");
+  });
+  await act(async () => {
+    input().dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+  });
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+
+  const patches = fetcher.mock.calls.slice(1).map(([, init]) => JSON.parse(init.body));
+  expect(patches).toEqual([
+    { enabled: true },
+    { auto_start_agent: true },
+    { auto_start_delay_minutes: 0 },
+    { auto_start_delay_minutes: 12 },
+  ]);
+});

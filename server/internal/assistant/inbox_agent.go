@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -81,6 +83,14 @@ var errNoInboxMachine = errors.New("no machine for the inbox agent")
 // errInboxStartAuthorization means the final fence stopped a start before any outward session was created.
 var errInboxStartAuthorization = errors.New("inbox agent start authorization changed")
 
+type inboxAutoAgentNotify struct {
+	TriggerVersion int    `json:"trigger_version"`
+	MachineID      string `json:"machine_id,omitempty"`
+	SessionID      string `json:"session_id,omitempty"`
+	AgentStopped   bool   `json:"agent_stopped,omitempty"`
+	AgentFailed    bool   `json:"agent_failed,omitempty"`
+}
+
 // InboxAgent is the AI twin's work on one item.
 type InboxAgent struct {
 	State     string `json:"state"`
@@ -128,6 +138,9 @@ type InboxAgent struct {
 	// Back is the handling state a waking note interrupted (waiting, done…): a turn that only updates the recap
 	// goes back to it.
 	Back string `json:"back,omitempty"`
+	// AutoAgentNotify and AutoStartOf track auto-started Agent runs (persisted, stripped from listed items).
+	AutoAgentNotify *inboxAutoAgentNotify `json:"auto_agent_notify,omitempty"`
+	AutoStartOf     string                `json:"auto_start_of,omitempty"`
 	// savingRetry keeps workers off an explicit retry until its row is committed.
 	savingRetry bool
 	// told counts the notes queued into Pending (in memory only): a message made of Pending carried those queued up
@@ -238,13 +251,22 @@ func (s *Service) handInbox(ctx context.Context) {
 func (s *Service) inboxTwinChangedCall(ctx context.Context, change assistantwire.InboxTwinChanged) (assistantwire.InboxAck, error) {
 	b := &s.inbox
 	b.cfgMu.Lock()
-	b.cfg.Agent.Enabled, b.cfgAt = change.Enabled, time.Time{}
+	b.cfg.Agent.Enabled = change.Enabled
+	b.cfg.Agent.AutoStartAgent = change.AutoStartAgent
+	if change.AutoStartDelayMinutes != nil {
+		d := *change.AutoStartDelayMinutes
+		b.cfg.Agent.AutoStartDelayMinutes = &d
+	}
+	b.cfgAt = time.Time{}
 	b.cfgMu.Unlock()
 	if err := s.inboxReady(ctx); err != nil {
 		return assistantwire.InboxAck{}, err
 	}
 	if !change.Enabled {
 		s.releaseInboxAgents(ctx)
+	}
+	if !change.Enabled || !change.AutoStartAgent {
+		clearInboxAutoStarts(ctx, s)
 	}
 	s.handInbox(ctx)
 	return assistantwire.InboxAck{}, nil
@@ -278,6 +300,7 @@ func (s *Service) handPass(ctx context.Context) {
 	}
 	now := time.Now()
 	s.sweepInboxAgents(ctx, cfg, now)
+	checkInboxAutoAgents(ctx, s, now)
 	s.gateReplyPolicyQueue(ctx, policy, now.Add(-agentMaxAge(cfg)))
 	escalated := b.escalateWithPolicy(now.Add(-agentMaxAge(cfg)), now, policy)
 	// The legacy queue gate runs in startInboxAgents below because escalateWithPolicy consumes compiled snapshots. Keep
@@ -370,6 +393,7 @@ func (b *inboxBook) releaseInboxAgent(it *InboxItem, state, reason string, now t
 		a.InterruptedByDisable = byDisable && active
 		a.Pending, a.Wake, a.Back, a.RetryAfter = nil, false, "", nil
 		a.DeferredAt, a.WakeSlot = nil, false
+		a.AutoAgentNotify = nil
 		a.deliveryFails, a.deliveryAfter, a.RecoveryAttempts = 0, time.Time{}, 0
 	}
 	b.settle(w)
@@ -557,6 +581,8 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 				// policy scope captured in the prompt.
 				promptAgent := b.inboxAgentForIn(j.it, owner, linked[a.TodoID], larkDefault, loc, language)
 				promptAgent.ReplyPolicy = replyPolicyItemApplies(jobCfg.ReplyPolicy, j.it)
+				promptAgent.AutoStartAgent = jobCfg.Agent.AutoStartAgent
+				promptAgent.AutoStartDelayMinutes = jobCfg.Agent.EffectiveAutoStartDelayMinutes()
 				if allowKBContext {
 					promptAgent.KnowledgeDir = s.knowledge.Dir()
 				}
@@ -770,6 +796,7 @@ func (s *Service) sweepInboxAgents(ctx context.Context, cfg InboxAgentConfig, no
 	b.mu.Lock()
 	var running []*InboxItem
 	var changed []*inboxWrite
+	var failNotifies map[*inboxWrite]assistantwire.Notification
 	for _, it := range b.items {
 		a, h := it.Agent, it.Handling
 		switch {
@@ -874,6 +901,16 @@ func (s *Service) sweepInboxAgents(ctx context.Context, cfg InboxAgentConfig, no
 			} else if returnToWaiting && it.Agent.Back == HandlingWaiting {
 				b.resumeInboxWaiting(it, now)
 			} else {
+				if it.Agent.AutoAgentNotify != nil {
+					if failNotifies == nil {
+						failNotifies = map[*inboxWrite]assistantwire.Notification{}
+					}
+					failNotifies[w] = inboxautoagent.BuildFailedNotification(b.userLang(), it.ID, it.Title, reason,
+						cmp.Or(it.Agent.MachineID, it.Agent.AutoAgentNotify.MachineID),
+						cmp.Or(it.Agent.SessionID, it.Agent.AutoAgentNotify.SessionID),
+						it.Agent.AutoAgentNotify.TriggerVersion)
+					it.Agent.AutoAgentNotify = nil
+				}
 				b.failHandling(it, reason, now)
 			}
 			b.settle(w)
@@ -883,6 +920,11 @@ func (s *Service) sweepInboxAgents(ctx context.Context, cfg InboxAgentConfig, no
 	}
 	// Undone, a settled conversation is still running in memory: the next sweep settles it again.
 	s.saveWrites(ctx, changed, "its settled conversation")
+	for w, n := range failNotifies {
+		if !w.undone {
+			sendInboxAutoAgentNotification(ctx, s, n)
+		}
+	}
 }
 
 // inboxAgentFor is what the AI twin's first message is made of, but the knowledge base's part.

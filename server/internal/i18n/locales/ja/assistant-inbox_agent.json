@@ -7,5 +7,11 @@
   "start_failed": "起動できず、処理されませんでした",
   "start_gave_up": "何度か起動を試みましたが、開始できませんでした",
   "launcher_incompatible": "設定されているランチャーは AI分身の実行に対応していません。「設定 › モデル構成 › AI分身の実行」で対応するランチャーを選んでください。",
-  "reply_policy_blocked": "返信ポリシーにより AI 下書きの対象外になりました"
+  "reply_policy_blocked": "返信ポリシーにより AI 下書きの対象外になりました",
+  "auto_agent_ready_title": "受信トレイの Agent が完了しました",
+  "auto_agent_ready_body": "{title}\n{summary}\n{path}",
+  "auto_agent_ready_fallback_summary": "受信トレイに新しい提案が届いています。確認してください。",
+  "auto_agent_failed_title": "受信トレイの Agent が完了できませんでした",
+  "auto_agent_failed_body": "{title}\n{reason}\n{path}",
+  "auto_agent_failed_fallback_reason": "自動起動した Agent の処理が完了しませんでした。受信トレイで確認してください。"
 }

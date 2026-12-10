@@ -34,5 +34,7 @@
   "waiting_external": "等待外部进展：{target}",
   "waiting_fallback_check": " · {time} 兜底检查",
   "thread_state_merged": "已合并",
-  "thread_state_closed": "已关闭"
+  "thread_state_closed": "已关闭",
+  "auto_start_at": "将于 {time} 自动启动 Agent",
+  "auto_start_soon": "即将自动启动 Agent"
 }

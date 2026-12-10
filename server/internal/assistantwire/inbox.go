@@ -637,9 +637,20 @@ func (c *InboxVisibilityConfig) AppliesTo(source string) bool {
 	return false
 }
 
+const (
+	// DefaultInboxAutoStartDelayMinutes is the default wait window before auto-starting a kind="agent" suggestion.
+	DefaultInboxAutoStartDelayMinutes = 5
+	// MaxInboxAutoStartDelayMinutes is the upper bound for the configurable auto-start wait window.
+	MaxInboxAutoStartDelayMinutes = 60
+)
+
 // InboxAgentConfig is manager.json's inbox.agent: the AI twin (docs/assistant/inbox.md).
 type InboxAgentConfig struct {
 	Enabled bool `json:"enabled"`
+	// AutoStartAgent automatically starts kind="agent" suggestions after AutoStartDelayMinutes when Enabled is true.
+	AutoStartAgent bool `json:"auto_start_agent,omitempty"`
+	// AutoStartDelayMinutes is how many minutes to wait before auto-starting (0 starts immediately; nil defaults to 5; range 0..60).
+	AutoStartDelayMinutes *int `json:"auto_start_delay_minutes,omitempty"`
 	// Machine and Launcher run the agent; default: the assistant's.
 	Machine  string `json:"machine,omitempty"`
 	Launcher string `json:"launcher,omitempty"`
@@ -658,6 +669,15 @@ type InboxAgentConfig struct {
 	// (extmgr/self_settings.go inboxAgentRules). The database value wins once set; without either, what the twin takes on
 	// is set by inbox policies. Kept so older hub.json files still parse.
 	Rules string `json:"rules,omitempty"`
+}
+
+// EffectiveAutoStartDelayMinutes returns the clamped wait window in minutes, preserving an explicit 0 while defaulting
+// nil (unset) to DefaultInboxAutoStartDelayMinutes.
+func (c InboxAgentConfig) EffectiveAutoStartDelayMinutes() int {
+	if c.AutoStartDelayMinutes == nil {
+		return DefaultInboxAutoStartDelayMinutes
+	}
+	return min(max(*c.AutoStartDelayMinutes, 0), MaxInboxAutoStartDelayMinutes)
 }
 
 // InboxReplyPolicyConfig is manager.json's opt-in inbox.reply_policy configuration.

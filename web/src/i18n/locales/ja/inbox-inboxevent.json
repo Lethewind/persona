@@ -34,5 +34,7 @@
   "waiting_external": "外部の進展待ち：{target}",
   "waiting_fallback_check": " · {time}に予備確認",
   "thread_state_merged": "マージ済み",
-  "thread_state_closed": "クローズ済み"
+  "thread_state_closed": "クローズ済み",
+  "auto_start_at": "{time} に Agent を自動起動します",
+  "auto_start_soon": "まもなく Agent を自動起動します"
 }

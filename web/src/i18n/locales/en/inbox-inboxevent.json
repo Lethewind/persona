@@ -34,5 +34,7 @@
   "waiting_external": "Waiting on external update: {target}",
   "waiting_fallback_check": " · fallback check {time}",
   "thread_state_merged": "Merged",
-  "thread_state_closed": "Closed"
+  "thread_state_closed": "Closed",
+  "auto_start_at": "Auto-starts Agent at {time}",
+  "auto_start_soon": "Auto-starting Agent shortly"
 }

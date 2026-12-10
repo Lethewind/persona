@@ -36,9 +36,11 @@ type InboxMuteID string
 // InboxAck is an empty answer to an Inbox method.
 type InboxAck struct{}
 
-// InboxTwinChanged carries the committed switch value from the extension manager in this process.
+// InboxTwinChanged carries the committed AI twin settings from the extension manager in this process.
 type InboxTwinChanged struct {
-	Enabled bool `json:"enabled"`
+	Enabled               bool `json:"enabled"`
+	AutoStartAgent        bool `json:"auto_start_agent,omitempty"`
+	AutoStartDelayMinutes *int `json:"auto_start_delay_minutes,omitempty"`
 }
 
 // InboxItemParams are MethodInboxItem's params: the item's id.

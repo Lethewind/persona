@@ -137,6 +137,8 @@ func TestInternalFleetAllowlistAndHardLocks(t *testing.T) {
 		"assistant.autopull_idle_directions",
 		"assistant.autopull_replenish_idle_directions",
 		"inbox.agent.enabled",
+		"inbox.agent.auto_start_agent",
+		"inbox.agent.auto_start_delay_minutes",
 	}
 	for _, key := range hardLocked {
 		if InternalFleetAutoApproved(key) {

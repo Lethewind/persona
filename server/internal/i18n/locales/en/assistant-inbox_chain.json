@@ -57,6 +57,7 @@
   "suggested_todo": "Assistant suggests adding a to-do",
   "suggested_handback": "Assistant suggests a next step for you to decide",
   "confirmed_agent": "You confirmed: an Agent started",
+  "auto_started_agent": "Auto-started Agent",
   "failed_agent": "The Agent couldn’t start",
   "failed_handoff": "Couldn’t hand off to that conversation",
   "handed_main": "Handed to Persona’s main chat",

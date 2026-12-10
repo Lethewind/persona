@@ -53,6 +53,7 @@
   "suggested_todo": "助手建议加一个待办",
   "suggested_handback": "助手给了建议，等你拿主意",
   "confirmed_agent": "你确认了，开了 Agent",
+  "auto_started_agent": "已自动启动 Agent",
   "failed_agent": "Agent 没有开起来",
   "failed_handoff": "没有交给那个对话",
   "handed_main": "交给了 Persona 主对话",

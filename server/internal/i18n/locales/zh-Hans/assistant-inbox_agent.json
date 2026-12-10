@@ -7,5 +7,11 @@
   "start_failed": "没能启动，未开始处理",
   "start_gave_up": "多次启动都没成功",
   "launcher_incompatible": "当前启动器不支持运行 AI 分身，请在「设置 › 模型配置 › AI 分身执行」单独选择兼容的启动器。",
-  "reply_policy_blocked": "已按回复策略留给你处理，不交给 AI 起草"
+  "reply_policy_blocked": "已按回复策略留给你处理，不交给 AI 起草",
+  "auto_agent_ready_title": "收件箱 Agent 已完成，待审核",
+  "auto_agent_ready_body": "{title}\n{summary}\n{path}",
+  "auto_agent_ready_fallback_summary": "收件箱已生成新的处理建议，请查看并决定是否发送。",
+  "auto_agent_failed_title": "收件箱 Agent 未能完成",
+  "auto_agent_failed_body": "{title}\n{reason}\n{path}",
+  "auto_agent_failed_fallback_reason": "自动启动的 Agent 未能完成处理，请打开收件箱事项查看。"
 }

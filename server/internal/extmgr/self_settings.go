@@ -71,7 +71,23 @@ func (h *Manager) selfSettings(ctx context.Context) []selfSetting {
 				state, err := h.inboxTwin(ctx)
 				return strconv.FormatBool(state.Enabled), err
 			},
-			set: h.setInboxTwinSetting})
+			set: h.setInboxTwinSetting},
+		selfSetting{key: inboxTwinAutoStartAgentKey, title: ss(l, "title_inbox_twin_auto_start_agent"),
+			about: "whether the AI twin automatically starts suggested Agents after the configured wait window (default off); requires the AI twin to be enabled",
+			value: "a boolean (true turns it on, false turns it off)",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.FormatBool(state.AutoStartAgent), err
+			},
+			set: h.setInboxTwinAutoStartAgentSetting},
+		selfSetting{key: inboxTwinAutoStartDelayKey, title: ss(l, "title_inbox_twin_auto_start_delay"),
+			about: "minutes to wait before automatically starting an AI twin Agent suggestion (0 starts immediately; default 5; range 0–60)",
+			value: "an integer from 0 to 60",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.Itoa(state.AutoStartDelayMinutes), err
+			},
+			set: h.setInboxTwinAutoStartDelaySetting})
 	if h.mail != nil {
 		out = append(out, selfSetting{key: "mail.accounts", title: ss(l, "title_mail"),
 			about: "the user's mail accounts: Persona reads them in the inbox and mail_* use them. add connects (IMAP and SMTP) before saving; " +

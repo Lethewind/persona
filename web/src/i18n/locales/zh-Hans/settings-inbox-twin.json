@@ -9,5 +9,15 @@
   "save_failed": "未能保存 AI 分身设置，请重试。",
   "off": "AI 分身未开启。",
   "enable": "前往开启",
-  "open_settings": "查看 AI 分身设置"
+  "open_settings": "查看 AI 分身设置",
+  "auto_start_agent_title": "自动启动 Agent",
+  "auto_start_agent_hint": "当 AI 分身提出交由 Agent 处理的建议时，若等待期间你未提前介入，将自动启动并在完成后推送提醒你审核。",
+  "auto_start_agent_requires_twin": "请先开启 AI 分身后再启用自动启动。",
+  "auto_start_delay_title": "启动前等待时间",
+  "auto_start_delay_hint": "留出等待窗口，便于你先自行回复、修改或取消；设为 0 分钟则立即启动（0–60 分钟）。",
+  "auto_start_delay_immediate": "立即（0 分钟）",
+  "auto_start_delay_minutes": "{minutes} 分钟",
+  "auto_start_delay_custom": "自定义",
+  "auto_start_delay_unit": "分钟",
+  "auto_start_delay_range_error": "请输入 0 到 60 之间的整数。"
 }

@@ -53,6 +53,7 @@
   "suggested_todo": "アシスタントがToDoの追加を提案しています",
   "suggested_handback": "アシスタントが提案、判断をお願いします",
   "confirmed_agent": "確認しました：Agent を起動",
+  "auto_started_agent": "Agent を自動起動しました",
   "failed_agent": "Agent を起動できませんでした",
   "failed_handoff": "その会話へ引き継げませんでした",
   "handed_main": "Persona のメインチャットに渡しました",

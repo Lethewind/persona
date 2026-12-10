@@ -7,5 +7,11 @@
   "start_failed": "Could not start, so it was not handled",
   "start_gave_up": "Could not start after retrying",
   "launcher_incompatible": "The configured launcher can’t run AI twin runs. Choose a compatible launcher in Settings › Model configuration › AI twin runs.",
-  "reply_policy_blocked": "Kept out of AI drafting by reply policy"
+  "reply_policy_blocked": "Kept out of AI drafting by reply policy",
+  "auto_agent_ready_title": "Inbox Agent finished — ready to review",
+  "auto_agent_ready_body": "{title}\n{summary}\n{path}",
+  "auto_agent_ready_fallback_summary": "A new suggestion is ready in your Inbox.",
+  "auto_agent_failed_title": "Inbox Agent couldn’t finish",
+  "auto_agent_failed_body": "{title}\n{reason}\n{path}",
+  "auto_agent_failed_fallback_reason": "The auto-started Agent did not finish. Open the Inbox item to review."
 }

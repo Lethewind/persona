@@ -484,3 +484,78 @@ func HasEnabledOption(options []assistantwire.InboxOutboundOption) bool {
 	}
 	return false
 }
+
+const maxSelectedSenderKeyBytes = 200
+
+// ValidSelectedSenderKey reports whether raw is a safe non-empty selected sender key.
+func ValidSelectedSenderKey(raw proto.SenderKey) bool {
+	s := string(raw)
+	if s == "" || len(s) > maxSelectedSenderKeyBytes || !utf8.ValidString(s) || strings.TrimSpace(s) != s {
+		return false
+	}
+	for _, r := range s {
+		if r <= 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.IsSpace(r) || r == 0x2028 || r == 0x2029 || unicode.Is(unicode.Cf, r) {
+			return false
+		}
+	}
+	return true
+}
+
+// OptionMatchesSourceAccount reports whether an outbound option key belongs to account.
+func OptionMatchesSourceAccount(optionKey, account string) bool {
+	if account == "" {
+		return false
+	}
+	return optionKey == account || optionKey == "acct:"+account || strings.HasPrefix(optionKey, "acct:"+account+":")
+}
+
+// EnforceCrossChannelThreadGuard marks cross-connector options disabled when replying inside a thread/topic
+// whose reply_to belongs to sourceChannel.
+func EnforceCrossChannelThreadGuard(opts []assistantwire.InboxOutboundOption, sourceChannel string, replyInThread bool, lang i18n.Lang) {
+	if !replyInThread || sourceChannel == "" {
+		return
+	}
+	reason := i18n.T(lang, "assistant-outbound.larkcli_cross_channel_thread_unsupported")
+	for i := range opts {
+		if opts[i].Connector != sourceChannel && !opts[i].Disabled {
+			opts[i].Disabled = true
+			opts[i].UnavailableReason = reason
+			opts[i].Hint = ""
+		}
+	}
+}
+
+// ChooseInboxDefaultSender picks an inbox item's default sender without silent auto-promotion.
+func ChooseInboxDefaultSender(options []assistantwire.InboxOutboundOption, channel, sourceAccount, ownerIdentity string) proto.SenderKey {
+	if len(options) == 0 {
+		return ""
+	}
+	if channel == "larkcli" {
+		return ChooseDefaultSender(options, "larkcli", ownerIdentity)
+	}
+	var sameConn []assistantwire.InboxOutboundOption
+	for _, opt := range options {
+		if opt.Connector == channel {
+			sameConn = append(sameConn, opt)
+		}
+	}
+	if len(sameConn) == 0 {
+		return ""
+	}
+	if sourceAccount != "" {
+		var matched []assistantwire.InboxOutboundOption
+		for _, opt := range sameConn {
+			if OptionMatchesSourceAccount(opt.OptionKey, sourceAccount) {
+				matched = append(matched, opt)
+			}
+		}
+		if len(matched) == 1 {
+			return matched[0].Key
+		}
+		return ""
+	}
+	if len(sameConn) == 1 {
+		return sameConn[0].Key
+	}
+	return ""
+}

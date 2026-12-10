@@ -221,6 +221,10 @@ type InboxAgent struct {
 	// ReplyPolicy adds the drafting restrictions only when this item is in an enabled policy's scope. False leaves the
 	// legacy prompt byte-identical when the feature is absent or disabled.
 	ReplyPolicy bool
+	// AutoStartAgent adds auto-start guidance to kind="agent" instructions only when the feature is enabled. False
+	// leaves the legacy prompt byte-identical.
+	AutoStartAgent        bool
+	AutoStartDelayMinutes int
 	// Resumed: the conversation that handled the event is gone; Recap and Chain are where it got to.
 	Resumed bool
 	Recap   string
@@ -347,6 +351,7 @@ type InboxHandlingNote struct {
 	Owner            string
 	Text             string
 	Edited           bool
+	AutoStarted      bool
 	Failed           bool
 	Context          string
 	Who              string // who or what a due check waits on; "" means the other side's reply

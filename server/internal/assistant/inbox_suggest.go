@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
@@ -362,11 +362,13 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 					b.mu.Unlock()
 					return itemID, nil, nil, false, nil, errCannotReply
 				}
+				cfg = freshCfg
 				visibility = freshCfg.Visibility
 				if !reflect.DeepEqual(policy, freshCfg.ReplyPolicy) {
 					b.mu.Unlock()
 					return itemID, nil, nil, false, nil, errReplyPolicyDenied
 				}
+				cfg = freshCfg
 				replyPolicy = freshCfg.ReplyPolicy
 				if classifyErr != nil || replyRoute(category, policy) != ReplyRouteOwnerDraft {
 					b.mu.Unlock()
@@ -426,6 +428,7 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 			b.mu.Unlock()
 			return "", nil, nil, false, nil, errCannotReply
 		}
+		cfg = freshCfg
 		visibility = freshCfg.Visibility
 		if !livePolicy.appliesToItem(it) || livePolicy.revision != policy.revision || replyPolicyContentVersion(it) != itemData.contentVersion ||
 			livePolicy.allowsOwnerDraft(snap, itemData.contentVersion) != nil {
@@ -569,7 +572,8 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 	}
 	var card *MessageCard
 	var handed *handoffCard
-	stop := false
+	stop, autoStartNow, autoNotifyReady := false, false, false
+	autoNotifyTrigger := 0
 	if from == nil && in.Kind == "" && in.Follow == nil && it.open() && it.Handling != nil && it.Handling.State == HandlingLooking &&
 		(in.TaskLink == nil || strings.TrimSpace(in.Recap) != "" || in.Reported != nil) {
 		// No kind or follow: this turn offers nothing new to confirm, so the event goes back to where it was.
@@ -623,6 +627,13 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 			if m, ok := s.machineByName(ctx, strings.TrimSpace(in.Machine)); ok {
 				g.MachineID = m.ID
 			}
+			lastAuto := ""
+			if it.Agent != nil {
+				lastAuto = it.Agent.AutoStartOf
+			}
+			if inboxautoagent.ShouldSchedule(cfg.Agent, in.Kind, in.Handback, from != nil, it.open(), it.Last, lastAuto) {
+				g.AutoStartAt = inboxautoagent.ScheduleAt(cfg.Agent, now)
+			}
 		}
 		if in.Kind == SuggestHandoff {
 			g.MachineID = handoffTarget.MachineID
@@ -636,6 +647,14 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 		}
 		it.SuggestSeq++
 		it.Suggestion = g
+		autoStartNow = g.AutoStartAt != nil && !g.AutoStartAt.After(now)
+		if from == nil && it.Agent != nil && it.Agent.AutoAgentNotify != nil && it.Agent.AutoAgentNotify.AgentStopped {
+			if inboxautoagent.ShouldNotifyOnSuggestion(in.Kind, in.Outcome, in.Handback) {
+				autoNotifyReady, autoNotifyTrigger = true, it.Agent.AutoAgentNotify.TriggerVersion
+			} else {
+				it.Agent.AutoAgentNotify = nil
+			}
+		}
 		inheritReplyUncertainty(it, g, g.Text)
 		var link *InboxChainLink
 		if from == nil {
@@ -716,6 +735,12 @@ suggestionKept:
 	if sent, err := s.autoSendSuggestion(ctx, id, version); sent || err != nil {
 		return id, nil, from, titleIgnored, linkRes, err
 	}
+	if autoNotifyReady {
+		notifyAutoAgentReady(ctx, s, id, version, autoNotifyTrigger)
+	}
+	if autoStartNow {
+		go checkInboxAutoAgents(context.WithoutCancel(ctx), s, time.Now())
+	}
 	if card != nil {
 		s.messageCard(ctx, id, *card)
 	}
@@ -793,111 +818,18 @@ func currentSuggestion(it *InboxItem) *InboxSuggestion {
 	return legacySuggestion(it)
 }
 
-// mentionPresentInText reports whether @name appears as a complete mention token
-// in prose outside fenced code blocks, inline code spans, Markdown HTTP(S) links,
-// bare HTTP(S) URLs, and <at> tags, enforcing the unified leading and trailing
-// mention boundaries shared with inbox_senders_api and outboundtext.
 func mentionPresentInText(text, name string) bool {
-	if text == "" || name == "" {
-		return false
-	}
-	return len(outboundtext.FindProseMentionHits(text, []outboundtext.ProseMentionCandidate{{Name: name, Order: 0}})) > 0
+	return outboundtext.MentionPresentInText(text, name)
 }
 
-// normalizeReplyMentions validates and deduplicates explicit mention bindings
-// submitted with a reply suggestion, enforcing the exact same validation,
-// leading/trailing boundary, protected-span, and single-pass longest-first
-// rules as the outbound send path so any accepted mention is guaranteed bindable.
 func normalizeReplyMentions(text string, raw []InboxMention) ([]InboxMention, error) {
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	if len(raw) > outboundtext.MaxMentions {
-		return nil, errSuggestion{fmt.Sprintf("mentions must contain at most %d entries", outboundtext.MaxMentions)}
-	}
-	if inboxRawAtTagRe.MatchString(text) {
-		return nil, errSuggestion{"use plain @name in text with mentions instead of raw <at> tags"}
-	}
-	out := make([]InboxMention, 0, len(raw))
-	byID := make(map[string]string, len(raw))
-	byName := make(map[string]string, len(raw))
-	for _, m := range raw {
-		id := strings.TrimSpace(string(m.ID))
-		if !validInboxMentionRef(id) {
-			return nil, errSuggestion{"each mention requires a valid non-empty id without whitespace or control characters"}
-		}
-		name := m.Name
-		if name == "" || strings.TrimSpace(name) != name || !utf8.ValidString(name) ||
-			outboundtext.HasUnsafeDisplay(name, false) || hasInboxFormatControlRune(name) ||
-			strings.ContainsAny(name, "@\r\n") || utf8.RuneCountInString(name) > outboundtext.MaxMentionNameRunes {
-			return nil, errSuggestion{fmt.Sprintf("each mention name must be one clean trimmed non-empty line without @ (at most %d characters)", outboundtext.MaxMentionNameRunes)}
-		}
-		dedupeKey := id
-		if canon, _, isLark := outboundtext.NormalizeLarkCLIAtUserID(id); isLark {
-			dedupeKey = canon
-		}
-		if prevName, exists := byID[dedupeKey]; exists {
-			if prevName != name {
-				return nil, errSuggestion{"duplicate mention id has conflicting names"}
-			}
-			continue
-		}
-		if prevID, exists := byName[name]; exists && prevID != dedupeKey {
-			return nil, errSuggestion{"two mentioned people cannot share the same name"}
-		}
-		byID[dedupeKey] = name
-		byName[name] = dedupeKey
-		out = append(out, InboxMention{ID: InboxMentionUserID(id), Name: name})
-	}
-	candidates := make([]outboundtext.ProseMentionCandidate, len(out))
-	for i, m := range out {
-		candidates[i] = outboundtext.ProseMentionCandidate{Name: m.Name, Order: i}
-	}
-	hits := outboundtext.FindProseMentionHits(text, candidates)
-	matched := make(map[int]bool, len(hits))
-	for _, h := range hits {
-		matched[h.Order] = true
-	}
-	for i, m := range out {
-		if !matched[i] {
-			if strings.Contains(text, "@"+m.Name) {
-				return nil, errSuggestion{fmt.Sprintf("mention %q must appear as a standalone @%s in prose (add a space before @ after letters, digits, or email characters, and keep it outside code, links, or URLs)", m.Name, m.Name)}
-			}
-			return nil, errSuggestion{fmt.Sprintf("mention %q must appear as @%s in text", m.Name, m.Name)}
-		}
+	out, err := outboundtext.NormalizeReplyMentions(text, raw)
+	if err != nil {
+		return nil, errSuggestion{err.Error()}
 	}
 	return out, nil
 }
 
-// activeReplyMentions retains only bound mentions whose complete @name token
-// still appears in prose after user edits, using the shared single-pass
-// longest-first scanner and unified leading/trailing boundaries.
 func activeReplyMentions(text string, mentions []InboxMention) []InboxMention {
-	if len(mentions) == 0 || text == "" {
-		return nil
-	}
-	candidates := make([]outboundtext.ProseMentionCandidate, 0, len(mentions))
-	for i, m := range mentions {
-		if m.ID != "" && m.Name != "" {
-			candidates = append(candidates, outboundtext.ProseMentionCandidate{Name: m.Name, Order: i})
-		}
-	}
-	hits := outboundtext.FindProseMentionHits(text, candidates)
-	if len(hits) == 0 {
-		return nil
-	}
-	// Track matched names (not just first candidate index) so duplicate-name
-	// conflicts remain visible to downstream fail-closed validation while
-	// longest-first matching still prevents "@Alice Smith" from activating "@Alice".
-	survivedNames := make(map[string]bool, len(hits))
-	for _, h := range hits {
-		survivedNames[mentions[h.Order].Name] = true
-	}
-	out := make([]InboxMention, 0, len(mentions))
-	for _, m := range mentions {
-		if m.ID != "" && survivedNames[m.Name] {
-			out = append(out, m)
-		}
-	}
-	return out
+	return outboundtext.ActiveReplyMentions(text, mentions)
 }
