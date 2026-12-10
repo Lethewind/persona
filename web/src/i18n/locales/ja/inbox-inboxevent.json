@@ -39,5 +39,12 @@
   "auto_start_soon": "まもなく Agent を自動起動します",
   "suggestion_links": "関連リンク",
   "auto_start_paused_work_hours": "営業時間中のため自動起動は一時停止中（営業時間外のみ有効）— 手動で「開始」できます",
-  "auto_start_paused_manual": "ルールで提案のみに設定されているため、Agent は自動起動しません"
+  "auto_start_paused_manual": "ルールで提案のみに設定されているため、Agent は自動起動しません",
+  "agent_mode_continue": "既存 Agent を続行",
+  "agent_mode_new": "新規 Agent",
+  "agent_readonly": "読み取り専用",
+  "agent_tier": "プリセット：{tier}",
+  "agent_model": "モデル：{model}",
+  "agent_switch_new": "代わりに新規 Agent を起動",
+  "agent_readonly_toggle": "読み取り専用モード"
 }

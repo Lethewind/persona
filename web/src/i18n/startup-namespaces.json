@@ -196,6 +196,7 @@
   "lib-format",
   "lib-hubs",
   "lib-inbox",
+  "lib-inbox-events.agent_continued",
   "lib-inbox-events.agent_started",
   "lib-inbox-events.filed",
   "lib-inbox-events.handed_back",

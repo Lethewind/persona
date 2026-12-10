@@ -453,6 +453,7 @@
   "lib-hub-update.state_",
   "lib-inbox-events.add_todo",
   "lib-inbox-events.confirm",
+  "lib-inbox-events.continue",
   "lib-inbox-events.day_time",
   "lib-inbox-events.got_it",
   "lib-inbox-events.hand_off",

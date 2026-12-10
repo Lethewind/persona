@@ -245,10 +245,13 @@ type InboxAgent struct {
 	// HandoffTargets are the eligible existing conversations on this manager (main, leaders, linked task)
 	// that kind "handoff" may propose handing the item to (#13562).
 	HandoffTargets []InboxHandoffTarget
-	Lark           *InboxAgentLark
-	Doc            *InboxAgentDoc
-	Moment         *InboxAgentMoment
-	Mail           *InboxAgentMail
+	// LinkedAgents lists non-deleted ChainAgent sessions already started for this item so kind "agent"
+	// can pass machine and session to continue them with context instead of starting over.
+	LinkedAgents []InboxLinkedAgent
+	Lark         *InboxAgentLark
+	Doc          *InboxAgentDoc
+	Moment       *InboxAgentMoment
+	Mail         *InboxAgentMail
 	// Connector: an item of a connector's (GitHub…).
 	Connector *InboxAgentConnector
 	KB        *KBContext // what the knowledge base knows about the item's chat
@@ -307,6 +310,13 @@ type InboxHandoffTarget struct {
 	Machine string
 	Session string
 	Role    string // main | leader | task
+	Title   string
+}
+
+// InboxLinkedAgent is a previously linked ChainAgent session on the current item listed in inbox/agent.
+type InboxLinkedAgent struct {
+	Machine string
+	Session string
 	Title   string
 }
 
@@ -396,6 +406,7 @@ type InboxHandlingNote struct {
 	Next             string // the next step to consider on a due check
 	Checks           int    // the consecutive due check's number, starting at 1
 	Machine, Session string
+	Continued        bool   // true when NoteAgentStarted reports continuing an existing Agent via agent_send
 	TaskID           string // linked task id for NoteTaskEvent
 	Handoff          bool   // the note goes to a conversation the event was handed to (wrapped by inbox/handoff_note)
 }

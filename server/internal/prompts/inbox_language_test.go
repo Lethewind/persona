@@ -177,3 +177,61 @@ func TestInboxAgentAutoStartPromptLanguages(t *testing.T) {
 		})
 	}
 }
+
+func TestInboxAgentPromptListsLinkedAgentsAndRoutingInAllLanguages(t *testing.T) {
+	linked := []InboxLinkedAgent{
+		{Machine: "box", Session: "ag-1", Title: "Check release metrics"},
+	}
+	for _, tc := range []struct {
+		lang string
+		want []string
+	}{
+		{"", []string{"本事项已关联的现有 Agent", "Check release metrics（machine: box, session: ag-1）", "readonly: true", "model_profiles_list", "machine 和 session 续跑复用上下文"}},
+		{"English", []string{"Existing Agents already linked to this matter", "Check release metrics (machine: box, session: ag-1)", "readonly: true", "model_profiles_list", "machine and session to continue with its existing context"}},
+		{"日本語", []string{"この件でこれまでに起動した既存の Agent", "Check release metrics（machine: box, session: ag-1）", "readonly: true", "model_profiles_list", "machine と session を渡して文脈を引き継ぐ"}},
+	} {
+		t.Run("lang="+tc.lang, func(t *testing.T) {
+			got := RenderInboxAgent(InboxAgent{
+				Language:     tc.lang,
+				Owner:        "Example owner",
+				EventID:      "lark:f1:100",
+				Title:        "Metrics question",
+				Item:         InboxItem{Language: tc.lang, Kind: "dm", Context: "Please update the chart"},
+				LinkedAgents: linked,
+			})
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("missing %q in:\n%s", w, got)
+				}
+			}
+		})
+	}
+}
+
+func TestInboxHandlingNotesContinueAndInstructedInAllLanguages(t *testing.T) {
+	for _, tc := range []struct {
+		lang           string
+		wantInstructed string
+		wantContinued  string
+		wantFreshStart string
+	}{
+		{"", "原 Agent 的 machine 和 session", "已向原 Agent 发送后续指令", "Agent 已经开了"},
+		{"English", "that Agent's machine and session", "follow-up instructions were sent to the existing Agent", "the Agent has started"},
+		{"日本語", "その Agent の machine と session", "既存の Agent に続行指示を送りました", "Agent が起動しました"},
+	} {
+		t.Run("lang="+tc.lang, func(t *testing.T) {
+			inst := RenderInboxHandlingNote(NoteInstructed, InboxHandlingNote{Language: tc.lang, Owner: "Owner", Text: "Adjust the table"})
+			if !strings.Contains(inst, tc.wantInstructed) || !strings.Contains(inst, "readonly: true") {
+				t.Errorf("instructed note (%q) missing guidance:\n%s", tc.lang, inst)
+			}
+			cont := RenderInboxHandlingNote(NoteAgentStarted, InboxHandlingNote{Language: tc.lang, Owner: "Owner", Machine: "box", Session: "ag-1", Text: "Adjust", Continued: true})
+			if !strings.Contains(cont, tc.wantContinued) || !strings.Contains(cont, "ag-1") {
+				t.Errorf("continued agent_started note (%q) mismatch:\n%s", tc.lang, cont)
+			}
+			fresh := RenderInboxHandlingNote(NoteAgentStarted, InboxHandlingNote{Language: tc.lang, Owner: "Owner", Machine: "box", Session: "ag-2", Text: "Inspect", Continued: false})
+			if !strings.Contains(fresh, tc.wantFreshStart) || !strings.Contains(fresh, "ag-2") {
+				t.Errorf("fresh agent_started note (%q) mismatch:\n%s", tc.lang, fresh)
+			}
+		})
+	}
+}

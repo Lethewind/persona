@@ -4,8 +4,8 @@
 // Drawn only for an item that carries this phase's fields (lib/inbox-events.ts `hasEvent`).
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
-  actOnSuggestion, autoStartNotice, canExpand, chainRows, chainTap, chainTime, firstLine, handlingFailed, handlingWord, preparing, safeSuggestionLinks, suggestionButtons, suggestionTitle,
-  type ChainEntry, type ChainTap, type InboxSuggestion, type InboxSuggestionLink,
+  actOnSuggestion, autoStartNotice, canExpand, chainRows, chainTap, chainTime, firstLine, handlingFailed, handlingWord, isContinueAgentSuggestion, preparing, safeSuggestionLinks, suggestionButtons, suggestionTitle,
+  type AgentConfirmOptions, type ChainEntry, type ChainTap, type InboxSuggestion, type InboxSuggestionLink,
 } from "../../lib/inbox-events";
 import { getInbox, handOffToMain, isDone, itemKey, itemPath, itemRequest, itemRoute, reloadInbox, replaceItem, sameItem, suggestionAct, uncertainReplyKey, useInbox, type InboxItem } from "../../lib/inbox";
 import { conversationRoute } from "../../lib/conversation-page";
@@ -752,6 +752,34 @@ export function dueOf(day: string, time: string): string | undefined {
   return Number.isNaN(d.getTime()) ? day : d.toISOString();
 }
 
+function AgentSuggestionBadges({ continueMode, readonly, tier, model }: { continueMode: boolean; readonly: boolean; tier?: string; model?: string }) {
+  const pill = "inline-flex shrink-0 items-center gap-1 rounded-chip px-1.5 py-0.5 text-submeta font-medium whitespace-nowrap";
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1.5" data-agent-meta>
+      <span className={cx(pill, continueMode ? "bg-accent-tint text-accent-ink" : "bg-field text-ink-2")} data-agent-mode={continueMode ? "continue" : "new"}>
+        <Icon name={continueMode ? "chat" : "code"} size={11} stroke={2.2} className="shrink-0" />
+        <span>{t(continueMode ? "inbox-inboxevent.agent_mode_continue" : "inbox-inboxevent.agent_mode_new")}</span>
+      </span>
+      {readonly && (
+        <span className={cx(pill, "bg-field text-ink-2")} data-agent-readonly>
+          <Icon name="lock" size={11} stroke={2.2} className="shrink-0" />
+          <span>{t("inbox-inboxevent.agent_readonly")}</span>
+        </span>
+      )}
+      {tier && (
+        <span className={cx(pill, "bg-field text-ink-2")} data-agent-tier={tier}>
+          {t("inbox-inboxevent.agent_tier", { tier })}
+        </span>
+      )}
+      {model && (
+        <span className={cx(pill, "bg-field text-ink-2")} data-agent-model={model}>
+          {t("inbox-inboxevent.agent_model", { model })}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function TextSuggestion({ item, suggestion: s, onSource }: SuggestionCardProps) {
   const busy = useInbox((st) => st.sending.includes(itemKey(item)));
   const uncertain = useInbox((st) => st.uncertainReplies[uncertainReplyKey(item, s.version)]);
@@ -792,7 +820,25 @@ function TextSuggestion({ item, suggestion: s, onSource }: SuggestionCardProps) 
   const [text, setText] = useState(s.text);
   const [say, setSay] = useState("");
   const [acting, setActing] = useState<"" | "confirm" | "reject" | "instruct" | "redraft">("");
+  const isAgentSuggestion = s.kind === "agent" && !s.handback;
+  const proposedContinue = isContinueAgentSuggestion(s);
+  const [startNew, setStartNew] = useState(false);
+  const [agentReadonly, setAgentReadonly] = useState(Boolean(s.readonly));
+  const effectiveContinue = proposedContinue && !startNew;
+  const effectiveReadonly = !effectiveContinue && agentReadonly;
+  const effectiveTier = !effectiveContinue ? s.tier?.trim() : undefined;
+  const effectiveModel = !effectiveContinue ? s.model?.trim() : undefined;
   const b = suggestionButtons(s);
+  const confirmLabel = isAgentSuggestion && proposedContinue && startNew ? t("lib-inbox-events.start") : b.confirm;
+  const buildAgentConfirmOptions = (): AgentConfirmOptions | undefined => {
+    if (!isAgentSuggestion) return undefined;
+    const opts: AgentConfirmOptions = {};
+    if (proposedContinue && startNew) opts.startNew = true;
+    if (!effectiveContinue && (effectiveReadonly !== Boolean(s.readonly) || (proposedContinue && startNew && effectiveReadonly))) {
+      opts.readonly = effectiveReadonly;
+    }
+    return opts.startNew !== undefined || opts.readonly !== undefined ? opts : undefined;
+  };
   const tone = useOutboundToneAdapt(sender, {
     scopeKey: senderScope,
     enabled: showSenderPicker && !attempt && !targetStale && !replyReadOnly && Boolean(b.edit),
@@ -842,7 +888,7 @@ function TextSuggestion({ item, suggestion: s, onSource }: SuggestionCardProps) 
               }
             : undefined,
         )
-        : await suggestionAct(item, action, body);
+        : await suggestionAct(item, action, body, undefined, s.version, undefined, undefined, action === "confirm" ? buildAgentConfirmOptions() : undefined);
       if (ok && mountedRef.current) {
         setEditing(false);
         if (action === "instruct") setSay("");
@@ -903,6 +949,9 @@ function TextSuggestion({ item, suggestion: s, onSource }: SuggestionCardProps) 
         <span className="min-w-0 wrap-anywhere"><Spark /><SuggestionLabel item={item} suggestion={s} /></span>
         {s.handback && <span className="text-ink-3">· {t("inbox-inboxevent.handback")}</span>}
       </p>
+      {s.kind === "agent" && (
+        <AgentSuggestionBadges continueMode={effectiveContinue} readonly={effectiveReadonly} tier={effectiveTier} model={effectiveModel} />
+      )}
       {autoStartText && (
         <p role="status" data-auto-start-hint="" className="mt-1.5 flex items-center gap-1.5 text-label text-ink-2">
           <Icon name="clock" size={12} className="shrink-0 text-accent-ink" />
@@ -921,6 +970,22 @@ function TextSuggestion({ item, suggestion: s, onSource }: SuggestionCardProps) 
             className="text-meta leading-relaxed"
             data-suggestion-editor
           />
+          {isAgentSuggestion && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5" data-agent-controls>
+              {proposedContinue && (
+                <label className="flex items-center gap-2 text-submeta whitespace-nowrap text-ink-2">
+                  <Switch on={startNew} onChange={(next) => { setStartNew(next); if (!next) setAgentReadonly(false); }} label={t("inbox-inboxevent.agent_switch_new")} />
+                  <span>{t("inbox-inboxevent.agent_switch_new")}</span>
+                </label>
+              )}
+              {!effectiveContinue && (
+                <label className="flex items-center gap-2 text-submeta whitespace-nowrap text-ink-2">
+                  <Switch on={agentReadonly} onChange={setAgentReadonly} label={t("inbox-inboxevent.agent_readonly_toggle")} />
+                  <span>{t("inbox-inboxevent.agent_readonly_toggle")}</span>
+                </label>
+              )}
+            </div>
+          )}
           <BoundMentions text={text} mentions={s.mentions} />
           {showSenderPicker && <OutboundSenderPicker selection={sender} tone={tone} className="mt-0" />}
           {!replyReadOnly && !targetStale && (
@@ -946,14 +1011,14 @@ function TextSuggestion({ item, suggestion: s, onSource }: SuggestionCardProps) 
             </label>
           )}
           {!targetStale && <div className="flex flex-wrap justify-end gap-2">
-            <Button tone="quiet" disabled={busy} onClick={() => { if (inFlightRef.current) return; setEditing(false); setText(s.text); setSay(""); tone.reset(); }}>{t("common.cancel")}</Button>
+            <Button tone="quiet" disabled={busy} onClick={() => { if (inFlightRef.current) return; setEditing(false); setText(s.text); setSay(""); setStartNew(false); setAgentReadonly(Boolean(s.readonly)); tone.reset(); }}>{t("common.cancel")}</Button>
             {!replyReadOnly && (
               <>
                 <Button tone={say.trim() ? "accent" : "secondary"} icon="spark" disabled={!say.trim() || (busy && acting !== "instruct")} busy={acting === "instruct"} onClick={() => void act("instruct", say.trim())}>
                   {t("inbox-inboxevent.say")}
                 </Button>
                 <Button tone={say.trim() ? "secondary" : "accent"} icon={s.kind === "reply" && !s.handback ? "send" : "check"} disabled={!text.trim() || !sender.canSend || tone.converting || (busy && acting !== "confirm")} busy={acting === "confirm"} onClick={() => void act("confirm", edited)}>
-                  {b.confirm}
+                  {confirmLabel}
                 </Button>
               </>
             )}
@@ -977,7 +1042,7 @@ function TextSuggestion({ item, suggestion: s, onSource }: SuggestionCardProps) 
             {!replyReadOnly && b.edit && <Button tone="secondary" icon="pencil" disabled={busy} onClick={() => { if (inFlightRef.current) return; setText(s.text); setEditing(true); }}>{t("inbox-inboxevent.edit")}</Button>}
             {!replyReadOnly && (
               <Button tone="accent" icon={s.kind === "reply" && !s.handback ? "send" : "check"} disabled={!sender.canSend || tone.converting || (busy && acting !== "confirm")} busy={acting === "confirm"} onClick={() => void act("confirm")}>
-                {b.confirm}
+                {confirmLabel}
               </Button>
             )}
           </div>}

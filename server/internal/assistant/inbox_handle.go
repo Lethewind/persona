@@ -40,6 +40,7 @@ type inboxNote struct {
 	Context     string               `json:"context,omitempty"`
 	Machine     string               `json:"machine,omitempty"`
 	Session     string               `json:"session,omitempty"`
+	Continued   bool                 `json:"continued,omitempty"`
 	Who         string               `json:"who,omitempty"`
 	Next        string               `json:"next,omitempty"`
 	TaskID      assistantwire.TaskID `json:"task_id,omitempty"`
@@ -56,7 +57,7 @@ func renderNote(n inboxNote, owner string) string {
 
 func renderNoteIn(n inboxNote, owner, language string) string {
 	return prompts.RenderInboxHandlingNote(n.Name, prompts.InboxHandlingNote{Language: language, Owner: owner, Text: n.Text, Edited: n.Edited, AutoStarted: n.AutoStarted, Failed: n.Failed,
-		Context: n.Context, Machine: n.Machine, Session: n.Session, Who: n.Who, Next: n.Next, TaskID: string(n.TaskID), Checks: n.Checks})
+		Context: n.Context, Machine: n.Machine, Session: n.Session, Continued: n.Continued, Who: n.Who, Next: n.Next, TaskID: string(n.TaskID), Checks: n.Checks})
 }
 
 // chainLine is a chain entry as the conversation reads it, its time in loc (the user's zone).

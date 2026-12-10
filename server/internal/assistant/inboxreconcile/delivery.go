@@ -492,24 +492,28 @@ func DropNotes[T any](pending []T, keep func(T) bool, onDrop func(T)) []T {
 }
 
 // AgentStopDuplicate inspects chain entries for a linked child session to determine whether it is linked
-// and whether a stop for updatedAt was already recorded after the latest agent assignment.
-func AgentStopDuplicate[T any](chain []T, match func(T) bool, isAgent func(T) bool, stopTurnAt func(T) (*time.Time, bool), updatedAt time.Time) (linked, duplicate bool) {
+// and whether a stop for updatedAt was already recorded after the latest agent assignment (or predates a
+// continued assignment's TurnAt floor).
+func AgentStopDuplicate[T any](chain []T, match func(T) bool, agentTurnAt func(T) (*time.Time, bool), stopTurnAt func(T) (*time.Time, bool), updatedAt time.Time) (linked, duplicate bool) {
 	agentAt, stoppedAt := -1, -1
-	var turnAt *time.Time
+	var agentFloor, stopTurn *time.Time
 	for i, e := range chain {
 		if !match(e) {
 			continue
 		}
-		if isAgent(e) {
-			agentAt = i
+		if floor, ok := agentTurnAt(e); ok {
+			agentAt, agentFloor = i, floor
 		} else if t, ok := stopTurnAt(e); ok {
-			stoppedAt, turnAt = i, t
+			stoppedAt, stopTurn = i, t
 		}
 	}
 	if agentAt < 0 {
 		return false, false
 	}
-	if stoppedAt > agentAt && turnAt != nil && !updatedAt.After(*turnAt) {
+	if stoppedAt > agentAt && stopTurn != nil && !updatedAt.After(*stopTurn) {
+		return true, true
+	}
+	if agentAt > stoppedAt && agentFloor != nil && !updatedAt.After(*agentFloor) {
 		return true, true
 	}
 	return true, false

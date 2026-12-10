@@ -436,9 +436,9 @@ func TestInboxVisibilityAgentUsesFreshConfig(t *testing.T) {
 			g := &InboxSuggestion{Version: 1, Kind: SuggestAgent, Text: "Inspect the synthetic private request", At: time.Now(), MachineID: "server"}
 			var err error
 			if handed {
-				_, err = h.Service.confirmHandedAgent(context.Background(), it, g, g.Text, false, SessionRef{MachineID: "server", SessionID: "handoff-session"}, "Synthetic")
+				_, err = h.Service.confirmHandedAgent(context.Background(), it, g, g.Text, false, nil, nil, SessionRef{MachineID: "server", SessionID: "handoff-session"}, "Synthetic")
 			} else {
-				_, err = h.Service.confirmAgent(context.Background(), it, g, g.Text, false)
+				_, err = h.Service.confirmAgent(context.Background(), it, g, g.Text, false, nil, nil)
 			}
 			if err == nil {
 				t.Fatal("the Agent bypassed fresh visibility")

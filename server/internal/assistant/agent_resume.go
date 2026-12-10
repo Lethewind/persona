@@ -46,14 +46,25 @@ func (s *Service) resumePrecheck(ctx context.Context, self string, am Device, c 
 	return taskapp.CheckResumePrecheck(c, agentLabel(c), am.Name, cause, why, ok && d.Reachable, machineOffline(am.Name), codexAppSpace, stoppedAgent(c))
 }
 
+type inboxAgentResumeKey struct{}
+
+func withInboxAgentResume(ctx context.Context) context.Context {
+	return context.WithValue(ctx, inboxAgentResumeKey{}, true)
+}
+
+func inboxAgentResumeAuthorized(ctx context.Context) bool {
+	ok, _ := ctx.Value(inboxAgentResumeKey{}).(bool)
+	return ok
+}
+
 // resumeAllowed checks a resume before anything is asked or started: stop cause, reason, reachability, compactability,
 // and a task of self's it will be on (one it is on, or task, which the send's checks go on with).
 func (s *Service) resumeAllowed(ctx context.Context, self string, am Device, c proto.Session, why string, task *sendTask, review resumeReview) error {
 	if err := s.resumePrecheck(ctx, self, am, c, why, review); err != nil {
 		return err
 	}
-	if task != nil {
-		return nil // sendTaskAllowed checks it next, as for any hand-off
+	if task != nil || inboxAgentResumeAuthorized(ctx) {
+		return nil // sendTaskAllowed checks task next; owner-confirmed Inbox follow-ups are tracked by the Inbox item
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return err

@@ -172,7 +172,7 @@ func inboxItemLinksAgent(it *InboxItem, machine, sid string) bool {
 func inboxAgentStopDuplicate(it *InboxItem, sess proto.Session) (linked, duplicate bool) {
 	return inboxreconcile.AgentStopDuplicate(it.Chain,
 		func(e InboxChainEntry) bool { return inboxChainSession(e, sess.MachineID, sess.SessionID) },
-		func(e InboxChainEntry) bool { return e.Kind == ChainAgent },
+		func(e InboxChainEntry) (*time.Time, bool) { return e.TurnAt, e.Kind == ChainAgent },
 		func(e InboxChainEntry) (*time.Time, bool) { return e.TurnAt, e.Kind == ChainAgentStopped },
 		sess.UpdatedAt)
 }

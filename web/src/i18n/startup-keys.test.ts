@@ -117,6 +117,8 @@ describe("startupMatcher", () => {
     for (const key of [
       "waiting_task", "waiting_external", "waiting_fallback_check",
       "thread_state_merged", "thread_state_closed",
+      "agent_mode_continue", "agent_mode_new", "agent_readonly",
+      "agent_tier", "agent_model", "agent_switch_new", "agent_readonly_toggle",
     ] as const) {
       expect(configured(`inbox-inboxevent.${key}`), key).toBe(false);
       for (const catalog of [inboxEventEn, inboxEventJa, inboxEventZh]) expect(catalog[key], key).toMatch(/\S/);

@@ -110,8 +110,8 @@ func TestInboxSuggestHandoffRefusesIneligibleTargets(t *testing.T) {
 	for _, tc := range []struct{ name, args, wantErr string }{
 		{"missing session", `{"kind":"handoff","machine":"server","text":"Note"}`, "requires both machine and session"},
 		{"missing machine", `{"kind":"handoff","session":"m1","text":"Note"}`, "requires both machine and session"},
-		{"session on reply", `{"kind":"reply","session":"m1","text":"Hi"}`, "kind handoff only"},
-		{"session on recap", `{"recap":"Updated","session":"m1"}`, "kind handoff only"},
+		{"session on reply", `{"kind":"reply","session":"m1","text":"Hi"}`, "kind handoff or agent only"},
+		{"session on recap", `{"recap":"Updated","session":"m1"}`, "kind handoff or agent only"},
 		{"archived in settings", `{"kind":"handoff","machine":"server","session":"lead-arch","text":"Note"}`, "archived"},
 		{"archived on node", `{"kind":"handoff","machine":"server","session":"lead-node-arch","text":"Note"}`, "archived"},
 		{"deleted", `{"kind":"handoff","machine":"server","session":"lead-deleted","text":"Note"}`, "deleted"},

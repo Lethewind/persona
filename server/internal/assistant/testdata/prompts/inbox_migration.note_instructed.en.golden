@@ -1,3 +1,3 @@
 Example owner says: 原文 instruction
 
-Reconsider the matter as Example owner directed and call inbox_suggest with a new suggestion.
+Reconsider the matter as Example owner directed and call inbox_suggest with a new suggestion. If this matter already has a linked Agent and Example owner is asking to revise or build on its output, prefer kind agent with that Agent's machine and session to continue with its existing context; when starting a new Agent for a read-only lookup, prefer readonly: true and a lightweight tier.

@@ -535,7 +535,7 @@ func TestInboxReplyPolicyAgentConfirmationGateLegacySchema(t *testing.T) {
 		g := &InboxSuggestion{Version: 1, Kind: SuggestAgent, Text: "Inspect the synthetic request", At: time.Now(), MachineID: "server"}
 		snapshotReplyPolicy(g, it, legacyReplyPolicyTestConfig())
 		it.ReplyCategory, it.ReplyMode = "approval_permission", "owner_only"
-		_, err := h.Service.confirmHandedAgent(context.Background(), it, g, g.Text, false, SessionRef{MachineID: "server", SessionID: "handoff-session"}, "Synthetic")
+		_, err := h.Service.confirmHandedAgent(context.Background(), it, g, g.Text, false, nil, nil, SessionRef{MachineID: "server", SessionID: "handoff-session"}, "Synthetic")
 		if !errors.Is(err, errReplyPolicyDenied) {
 			t.Fatalf("handed-off restricted Agent error = %v", err)
 		}
@@ -3165,11 +3165,11 @@ func replyPolicyAgentStartPolicyChangeDuringSettings(t *testing.T, handed bool) 
 	done := make(chan error, 1)
 	go func() {
 		if handed {
-			_, err := h.Service.confirmHandedAgent(t.Context(), it, g, g.Text, false, SessionRef{MachineID: "server", SessionID: "handoff-session"}, "Synthetic")
+			_, err := h.Service.confirmHandedAgent(t.Context(), it, g, g.Text, false, nil, nil, SessionRef{MachineID: "server", SessionID: "handoff-session"}, "Synthetic")
 			done <- err
 			return
 		}
-		_, err := h.Service.confirmAgent(t.Context(), it, g, g.Text, false)
+		_, err := h.Service.confirmAgent(t.Context(), it, g, g.Text, false, nil, nil)
 		done <- err
 	}()
 	select {

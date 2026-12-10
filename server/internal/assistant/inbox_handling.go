@@ -55,14 +55,19 @@ type InboxSuggestion struct {
 	// Due is when a to-do suggestion is due: a day (2006-01-02, all day) or a moment (RFC 3339); "" none.
 	Due       string `json:"due,omitempty"`
 	MachineID string `json:"machine_id,omitempty"`
-	// SessionID and TargetTitle name the existing conversation a handoff suggestion targets (#13562).
+	// SessionID and TargetTitle name the existing conversation a handoff suggestion targets (#13562),
+	// or the existing ChainAgent session an agent suggestion proposes continuing.
 	// Conversation remains the author conversation that submitted a write-back suggestion.
-	SessionID   string                `json:"session_id,omitempty"`
-	TargetTitle string                `json:"target_title,omitempty"`
-	Mentions    []InboxMention        `json:"mentions,omitempty"`
-	Changes     []DocChange           `json:"changes,omitempty"`
-	Links       []InboxSuggestionLink `json:"links,omitempty"`
-	At          time.Time             `json:"at"`
+	SessionID   string `json:"session_id,omitempty"`
+	TargetTitle string `json:"target_title,omitempty"`
+	// Tier, Model, and Readonly are optional launch routing metadata for a new kind="agent" suggestion.
+	Tier     string                `json:"tier,omitempty"`
+	Model    string                `json:"model,omitempty"`
+	Readonly bool                  `json:"readonly,omitempty"`
+	Mentions []InboxMention        `json:"mentions,omitempty"`
+	Changes  []DocChange           `json:"changes,omitempty"`
+	Links    []InboxSuggestionLink `json:"links,omitempty"`
+	At       time.Time             `json:"at"`
 	// AutoStartAt is when the server will automatically start a kind="agent" suggestion if the owner does not act first.
 	AutoStartAt *time.Time `json:"auto_start_at,omitempty"`
 	// AutoStartPaused explains why auto-start did not schedule ("work_hours" or "manual").

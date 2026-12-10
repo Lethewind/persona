@@ -11,7 +11,7 @@ import { initI18n, t } from "../i18n";
 import { toast } from "../ui/atoms";
 import { badgeCount, getInbox, handOffToMain, reloadInbox, replaceItem, resetInboxForTests, sections, suggestionAct, uncertainReplyKey, TIERS, type InboxItem } from "./inbox";
 import {
-  actedText, activeMentions, actOnSuggestion, canExpand, chainRows, chainTap, chainTime, firstLine, handlingWord, hasEvent, itemAtUid, preparing, statusOf, suggestionButtons, suggestionTitle,
+  actedText, activeMentions, actOnSuggestion, canExpand, chainRows, chainTap, chainTime, firstLine, handlingWord, hasEvent, isContinueAgentSuggestion, itemAtUid, preparing, statusOf, suggestionButtons, suggestionTitle, type InboxSuggestion,
 } from "./inbox-events";
 
 const fixture = JSON.parse(readFileSync(join(__dirname, "../../../scripts/mock/inbox_events.json"), "utf8")) as { items: InboxItem[] };
@@ -480,6 +480,27 @@ describe("收件箱事件：确认 / 驳回 / 说一句话", () => {
     fetcher.mockResolvedValueOnce(res(200, { ...reply, suggestion: undefined }));
     expect(await suggestionAct(reply, "confirm")).toBe(true);
     expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+  it("distinguishes new vs continue agent suggestions in titles, buttons, payloads, and toasts", async () => {
+    const fresh: InboxSuggestion = { version: 2, kind: "agent", text: "Check metrics", tier: "bulk", readonly: true };
+    const contNamed: InboxSuggestion = { version: 3, kind: "agent", text: "Adjust table", machine_id: "box", session_id: "ag-1", target_title: "Release report" };
+    const contUnnamed: InboxSuggestion = { version: 4, kind: "agent", text: "Adjust table", machine_id: "box", session_id: "ag-1" };
+    expect(isContinueAgentSuggestion(fresh)).toBe(false);
+    expect(isContinueAgentSuggestion(contNamed)).toBe(true);
+    expect(suggestionTitle(fresh)).toBe("建议启动 Agent");
+    expect(suggestionTitle(contNamed)).toBe("建议继续 Agent「Release report」");
+    expect(suggestionTitle(contUnnamed)).toBe("建议继续原 Agent");
+    expect(suggestionButtons(fresh)).toEqual({ confirm: "开始", edit: true });
+    expect(suggestionButtons(contNamed)).toEqual({ confirm: "继续", edit: true });
+    expect(actedText(fresh, "confirm")).toBe("Agent 已启动");
+    expect(actedText(contNamed, "confirm")).toBe("已向原 Agent 发送指令");
+    expect(actedText(contNamed, "confirm", { startNew: true })).toBe("Agent 已启动");
+
+    fetcher.mockResolvedValueOnce(res(200, reply));
+    await actOnSuggestion("/inbox/x", 3, "confirm", "Edited", "cid-2", undefined, undefined, undefined, { startNew: true, readonly: true });
+    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({
+      version: 3, action: "confirm", text: "Edited", client_id: "cid-2", start_new: true, readonly: true,
+    });
   });
 });
 

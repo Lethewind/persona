@@ -1,3 +1,3 @@
 Example ownerの発言：原文 instruction
 
-Example ownerの指示に沿って対応を考え直し、inbox_suggest で新しい提案を提出してください。
+Example ownerの指示に沿って対応を考え直し、inbox_suggest で新しい提案を提出してください。この件の対応履歴に既存の Agent があり、その成果物への修正や追加の指示であれば、kind agent にその Agent の machine と session を渡して文脈を引き継ぐことを優先してください。新規に読み取り専用の調査・確認だけを行う場合は、readonly: true と軽量な tier を優先します。

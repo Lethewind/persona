@@ -39,5 +39,12 @@
   "auto_start_soon": "Auto-starting Agent shortly",
   "suggestion_links": "Related links",
   "auto_start_paused_work_hours": "Work hours (off-hours auto-start only) — click Start to launch manually",
-  "auto_start_paused_manual": "Rule set to proposal only — won’t auto-start Agent"
+  "auto_start_paused_manual": "Rule set to proposal only — won’t auto-start Agent",
+  "agent_mode_continue": "Continue Agent",
+  "agent_mode_new": "New Agent",
+  "agent_readonly": "Read-only",
+  "agent_tier": "Preset: {tier}",
+  "agent_model": "Model: {model}",
+  "agent_switch_new": "Start a new Agent instead",
+  "agent_readonly_toggle": "Read-only mode"
 }

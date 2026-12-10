@@ -1582,7 +1582,7 @@
   },
   {
     "name": "inbox_suggest",
-    "description": "Submit recap \u0026 1 suggestion (replaces prior; runs verbatim on confirm). `kind`: `reply` user draft (no 【…】; unknowns in `note`; Feishu @: `mentions` `{id,name}`+`@name` in `text`; sheet `changes`: ref/field/value); `agent` prompt in `text` (`machine`,`cwd` opt); `handoff` main/leader/linked task (`machine`,`session`,`text`; processing chat); `todo` verb `text`, `due` (`2006-01-02`/RFC3339+tz); `conclusion` (`text`,`outcome` `fyi`|`done`). `handback:true` returns here. Pass `recap` (≤600c, progress here), `title` (no chats/people; skip mail/docs/PRs/issues), `summary` (1 line, external ask), `note` (1-2 lines), `links` (≤5 `{title,url}` http(s)), `related` (ids). No `kind`: `follow` (`target_kind`: `counterparty`|`task`|`external_entity`; confirmed `task_id` def `72h`; `external_ref`,`who`,`next`,`check_at` RFC3339+tz/`check_in` `4h`/`2d`, def `24h`, 30m-14d). `reported` `{text,by}`: done external action (`agent`|`assistant`, ≤120c, open, deduped). `task_link` (processing chat): `confirm`/`reject` (`task_id`), `rebind` (`to_task_id`, opt `task_id`). Handed-off: `item`. Call at turn end.",
+    "description": "Submit recap \u0026 1 suggestion (replaces prior; verbatim on confirm). `kind`: `reply` user draft (no 【…】; unknowns in `note`; Feishu @ `mentions` `{id,name}`+`@name`; sheet `changes`); `agent` prompt `text` (new: `machine`,`cwd`,`tier`,`model`,`readonly`; reuse: `machine`,`session`); `handoff` (`machine`,`session`,`text`; processing chat; main/leader/linked task); `todo` verb `text`, `due` (`2006-01-02`/RFC3339+tz); `conclusion` (`text`,`outcome` `fyi`|`done`). `handback:true` returns here. Pass `recap` (≤600c), `title` (no chats/people; skip mail/docs/PRs/issues), `summary` (1 line, external ask), `note` (1-2 lines), `links` (≤5 `{title,url}` http(s)), `related`. No `kind`: `follow` (`target_kind`: `counterparty`|`task`|`external_entity`; `task_id` def 72h; `external_ref`,`who`,`next`,`check_at`/`check_in` 30m-14d, def 24h). `reported` `{text,by}`: done action (`agent`|`assistant`, ≤120c, open). `task_link`: `confirm`/`reject` (`task_id`), `rebind` (`to_task_id`, `task_id`). Handed-off: `item`.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -1704,6 +1704,15 @@
         },
         "cwd": {
           "type": "string"
+        },
+        "tier": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "readonly": {
+          "type": "boolean"
         },
         "due": {
           "type": "string"

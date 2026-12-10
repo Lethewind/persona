@@ -7,11 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -73,20 +73,12 @@ type inboxTodoUndoItem struct {
 	Todo string `json:"todo_id"`
 }
 
-// todoFromItem is the title and notes a row gives its to-do.
 func todoFromItem(it *InboxItem, title string) (string, string) {
-	title = strings.TrimSpace(title)
-	if title == "" {
-		title = strings.TrimSpace(it.Title)
+	openURL := ""
+	if it.Connector != nil && it.Connector.OwnerPromise != nil {
+		openURL = it.Connector.OpenURL
 	}
-	notes := strings.TrimSpace(it.Summary)
-	if notes == "" {
-		notes = strings.TrimSpace(it.Preview)
-	}
-	if it.Connector != nil && it.Connector.OwnerPromise != nil && it.Connector.OpenURL != "" {
-		notes += "\n\n" + it.Connector.OpenURL
-	}
-	return clipRunesTo(title, inboxTodoTitleMax), notes
+	return inboxreconcile.TodoFromItem(title, it.Title, it.Summary, it.Preview, openURL, inboxTodoTitleMax)
 }
 
 // addInboxTodos makes a to-do of each open target (one each, sharing plan) and files the rows. A row that cannot be filed
@@ -173,12 +165,7 @@ func (s *Service) undoInboxTodos(ctx context.Context, items []inboxTodoUndoItem,
 		}
 	}
 	res := s.setInboxBulk(ctx, bulkReopen, back, nil, time.Time{}, now)
-	for id := range failed {
-		if !slices.Contains(res.Failed, id) {
-			res.Failed = append(res.Failed, id)
-		}
-	}
-	slices.Sort(res.Failed)
+	res.Failed = inboxreconcile.MergeSortedFailed(res.Failed, failed)
 	return res
 }
 
@@ -256,41 +243,11 @@ func (s *Service) inboxTodoRoutes() {
 	})
 }
 
-// checkSuggestedDue holds a to-do suggestion's due time to its two forms: a day (2006-01-02) or a moment (RFC 3339).
-func checkSuggestedDue(due string) error {
-	if due == "" {
-		return nil
-	}
-	if _, err := time.Parse(dayLayout, due); err == nil {
-		return nil
-	}
-	if _, err := time.Parse(time.RFC3339, due); err == nil {
-		return nil
-	}
-	return errSuggestion{"due is a day (2006-01-02, all day) or a moment (RFC 3339 with its offset), or leave it out"}
-}
-
-// planOfDue is the due part of a to-do from a suggestion's due time.
-func planOfDue(due string) db.TodoEdit {
-	var e db.TodoEdit
-	if due == "" {
-		return e
-	}
-	e.SetDue = true
-	if d, err := time.Parse(dayLayout, due); err == nil {
-		e.DueDate = &d
-	} else if at, err := time.Parse(time.RFC3339, due); err == nil {
-		u := at.UTC()
-		e.DueAt = &u
-	}
-	return e
-}
-
 // confirmTodo adds the confirmed to-do suggestion (title text, due as the user left it) and files the row as turned into
 // it, as the manual way does: one tap, nothing more to ask.
 func (s *Service) confirmTodo(ctx context.Context, it *InboxItem, text, due string, fields db.PersonalTodoFieldsEdit, sourceNote *string) (InboxItem, error) {
 	title := clipRunesTo(strings.TrimSpace(text), inboxTodoTitleMax)
-	if err := checkSuggestedDue(due); err != nil || title == "" {
+	if err := inboxreconcile.CheckSuggestedDue(due); err != nil || title == "" {
 		return InboxItem{}, errTodoSuggestion
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
@@ -310,7 +267,7 @@ func (s *Service) confirmTodo(ctx context.Context, it *InboxItem, text, due stri
 		promise = it.Connector.OwnerPromise
 	}
 	b.mu.Unlock()
-	td, newTodo, err := s.createTodoForInbox(ctx, it.ID, title, notes, planOfDue(due), fields, promise, message)
+	td, newTodo, err := s.createTodoForInbox(ctx, it.ID, title, notes, inboxreconcile.PlanOfDue(due), fields, promise, message)
 	if err != nil {
 		return InboxItem{}, err
 	}

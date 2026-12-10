@@ -14,7 +14,7 @@ import type { VoiceLintReport } from "./voice-lint-wire";
 import { countProseMentionNames } from "./lark-people";
 import type { Route } from "./router";
 
-export { actedText, actOnSuggestion, statusOf, type SuggestionResult } from "./inbox-suggestion";
+export { actedText, actOnSuggestion, statusOf, type AgentConfirmOptions, type SuggestionResult } from "./inbox-suggestion";
 
 // ── wire types ───────────────────────────────────────────
 
@@ -103,9 +103,15 @@ export interface InboxSuggestion extends InboxSuggestionOffers {
   /** The Hub has newer conversation content than this reply answers. */
   target_stale?: boolean;
   machine_id?: string;
-  /** The existing conversation proposed by a handoff suggestion. */
+  /** The existing conversation proposed by a handoff suggestion, or the linked Agent session an agent suggestion proposes continuing. */
   session_id?: string;
   target_title?: string;
+  /** Optional model preset tier for a new agent suggestion. */
+  tier?: string;
+  /** Optional model identifier for a new agent suggestion. */
+  model?: string;
+  /** Whether a new agent suggestion runs in read-only mode. */
+  readonly?: boolean;
   changes?: DocChange[];
   links?: InboxSuggestionLink[];
   at?: string;
@@ -199,6 +205,11 @@ export function handlingFailed(it: InboxItem): boolean {
   return it.handling?.state === "failed";
 }
 
+/** Whether an agent suggestion targets an existing linked Agent session instead of starting a new one. */
+export function isContinueAgentSuggestion(s: Pick<InboxSuggestion, "kind" | "session_id">): boolean {
+  return s.kind === "agent" && Boolean(s.session_id?.trim());
+}
+
 /** The suggestion's name: "Suggested reply" / "Suggested Agent" / "Conclusion" (an unknown kind: "Suggestion"). */
 export function suggestionTitle(s: InboxSuggestion, isMainTarget = false): string {
   switch (s.kind) {
@@ -207,6 +218,10 @@ export function suggestionTitle(s: InboxSuggestion, isMainTarget = false): strin
     case "handoff":
       return t("lib-inbox-events.kind_handoff", { target: s.target_title || (isMainTarget ? t("sidebar.main_chat") : t("lib-format.untitled_session")) });
     case "agent":
+      if (isContinueAgentSuggestion(s)) {
+        const target = s.target_title?.trim();
+        return target ? t("lib-inbox-events.kind_agent_continue_named", { target }) : t("lib-inbox-events.kind_agent_continue");
+      }
       return t("lib-inbox-events.kind_agent");
     case "conclusion":
       return t("lib-inbox-events.kind_conclusion");
@@ -237,7 +252,7 @@ function ownSuggestionButtons(s: InboxSuggestion): { confirm: string; edit: bool
     case "handoff":
       return { confirm: t("lib-inbox-events.hand_off"), edit: true };
     case "agent":
-      return { confirm: t("lib-inbox-events.start"), edit: true };
+      return { confirm: t(isContinueAgentSuggestion(s) ? "lib-inbox-events.continue" : "lib-inbox-events.start"), edit: true };
     case "conclusion":
       return { confirm: t("lib-inbox-events.got_it"), edit: false };
     case "todo":

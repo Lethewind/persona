@@ -1070,3 +1070,75 @@ describe("收件箱事件：列表", () => {
     expect(host.querySelector(`[data-item="${reply.id}"]`)?.textContent).toContain("AI 分身草拟的回复");
   });
 });
+
+describe("kind=agent suggestion metadata badges and edit overrides", () => {
+  it("shows new-agent, readonly, tier, and model badges and lets the user toggle readonly before confirming", async () => {
+    const suggestion = {
+      version: 5, kind: "agent" as const, text: "Inspect release dashboard metrics",
+      tier: "bulk", model: "claude-haiku-4-5", readonly: true,
+    };
+    const item = { ...plain(reply), now: "confirm_agent", suggestion };
+    replaceItem(item);
+    await act(async () => root.render(<EventBody item={item} onSource={() => {}} />));
+
+    expect(host.querySelector('[data-agent-mode="new"]')?.textContent).toContain("新开 Agent");
+    expect(host.querySelector("[data-agent-readonly]")?.textContent).toContain("只读");
+    expect(host.querySelector('[data-agent-tier="bulk"]')?.textContent).toContain("bulk");
+    expect(host.querySelector('[data-agent-model="claude-haiku-4-5"]')?.textContent).toContain("claude-haiku-4-5");
+    expect(buttons()).toContain("开始");
+
+    // Open Edit, toggle readonly off, edit prompt, and confirm.
+    const editBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "修改")!;
+    act(() => editBtn.click());
+    const toggle = host.querySelector<HTMLButtonElement>('[data-agent-controls] button[role="switch"]')!;
+    act(() => toggle.click());
+    expect(host.querySelector("[data-agent-readonly]")).toBeNull();
+
+    calls.list = [];
+    calls.suggestion = async () => ({ ...item, suggestion: undefined });
+    const confirmBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "开始")!;
+    await act(async () => confirmBtn.click());
+    expect(calls.list).toEqual([expect.objectContaining({
+      method: "POST",
+      json: expect.objectContaining({ version: 5, action: "confirm", readonly: false }),
+    })]);
+  });
+
+  it("shows continue-agent badge and lets the user confirm directly or switch to starting a new readonly Agent", async () => {
+    const suggestion = {
+      version: 8, kind: "agent" as const, text: "Add summary column to the table",
+      machine_id: "box", session_id: "ag-existing-1", target_title: "Weekly report",
+    };
+    const item = { ...plain(reply), now: "confirm_agent", suggestion };
+    replaceItem(item);
+    await act(async () => root.render(<EventBody item={item} onSource={() => {}} />));
+
+    expect(host.querySelector("[data-suggestion]")?.textContent).toContain("Weekly report");
+    expect(host.querySelector('[data-agent-mode="continue"]')?.textContent).toContain("继续原 Agent");
+    expect(host.querySelector("[data-agent-readonly]")).toBeNull();
+    expect(buttons()).toContain("继续");
+
+    // Open Edit -> toggle "改为新开 Agent" -> readonly switch appears -> confirm sends start_new=true & readonly=true.
+    const editBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "修改")!;
+    act(() => editBtn.click());
+    const switches1 = host.querySelectorAll<HTMLButtonElement>('[data-agent-controls] button[role="switch"]');
+    expect(switches1).toHaveLength(1);
+    act(() => switches1[0].click());
+    expect(host.querySelector('[data-agent-mode="new"]')).not.toBeNull();
+    expect(buttons()).toContain("开始");
+    const switches2 = host.querySelectorAll<HTMLButtonElement>('[data-agent-controls] button[role="switch"]');
+    expect(switches2).toHaveLength(2);
+    act(() => switches2[1].click());
+    expect(host.querySelector("[data-agent-readonly]")).not.toBeNull();
+
+    calls.list = [];
+    calls.suggestion = async () => ({ ...item, suggestion: undefined });
+    const confirmBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "开始")!;
+    await act(async () => confirmBtn.click());
+    expect(calls.list).toEqual([expect.objectContaining({
+      method: "POST",
+      json: expect.objectContaining({ version: 8, action: "confirm", start_new: true, readonly: true }),
+    })]);
+    expect(toast).toHaveBeenCalledWith("Agent 已启动", "ok");
+  });
+});

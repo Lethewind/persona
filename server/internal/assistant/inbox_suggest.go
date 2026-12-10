@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,12 +14,15 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // ---- the suggestion tool (inbox_suggest; inbox_draft is its older name for a reply) ----
@@ -42,6 +46,9 @@ type suggestIn struct {
 	Machine   string                           `json:"machine"`
 	Session   string                           `json:"session"`
 	Cwd       string                           `json:"cwd"`
+	Tier      string                           `json:"tier"`
+	Model     string                           `json:"model"`
+	Readonly  bool                             `json:"readonly"`
 	Due       string                           `json:"due"`
 	Related   []string                         `json:"related"`
 	Links     []InboxSuggestionLink            `json:"links,omitempty"`
@@ -70,25 +77,25 @@ var errReportedFiled = errSuggestion{"this inbox item is already filed, so the r
 var errTodoFromHandoff = errSuggestion{"a to-do is suggested by the conversation that processes the item, not one it was handed to"}
 
 func (in *suggestIn) check() error {
-	var repText, repBy string
+	repText, repBy := "", ""
 	if in.Reported != nil {
-		in.Reported.Text = clip(oneLine(strings.TrimSpace(in.Reported.Text)), 120)
 		repText, repBy = in.Reported.Text, in.Reported.By
 	}
 	var validateLink func() error
 	if in.TaskLink != nil {
 		validateLink = func() error { return taskapp.ValidateTwinTaskLink(in.TaskLink) }
 	}
-	var rBy, errMsg string
-	in.Kind, in.Text, in.Outcome, in.Machine, in.Session, in.Due, rBy, errMsg = inboxautoagent.ValidateSuggestionFields(
-		in.Kind, in.Text, in.Outcome, in.Machine, in.Session, in.Item, in.Due, in.Recap,
-		in.Handback, in.Follow != nil, in.Reported != nil, in.TaskLink != nil,
-		repText, repBy, len(in.Changes), len(in.Mentions), validateLink, draftPlaceholder, checkSuggestedDue)
-	if in.Reported != nil {
-		in.Reported.By = rBy
+	kind, text, outcome, machine, session, due, tier, model, rText, rBy, err := inboxreconcile.CheckSuggestCore(
+		in.Kind, in.Text, in.Outcome, in.Machine, in.Session, in.Item, in.Due, in.Recap, in.Tier, in.Model,
+		in.Handback, in.Readonly, in.Follow != nil, in.TaskLink != nil, len(in.Changes) > 0, len(in.Mentions) > 0,
+		in.Reported != nil, repText, repBy, validateLink, draftPlaceholder,
+	)
+	if err != nil {
+		return errSuggestion{err.Error()}
 	}
-	if errMsg != "" {
-		return errSuggestion{errMsg}
+	in.Kind, in.Text, in.Outcome, in.Machine, in.Session, in.Due, in.Tier, in.Model = kind, text, outcome, machine, session, due, tier, model
+	if in.Reported != nil {
+		in.Reported.Text, in.Reported.By = rText, rBy
 	}
 	if len(in.Mentions) > 0 {
 		normalized, err := normalizeReplyMentions(in.Text, in.Mentions)
@@ -395,6 +402,45 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 		}
 		return cur, nil
 	}
+	var agentTarget inboxreconcile.ChainAgentTarget
+	agentTargetTitle, resolvedTier := "", in.Tier
+	if in.Kind == SuggestAgent && in.Session != "" {
+		itemID, chainAgents := it.ID, collectInboxChainAgents(it)
+		b.mu.Unlock()
+		var err error
+		agentTarget, agentTargetTitle, err = validateReusableInboxAgent(ctx, s, sessionID, chainAgents, in.Machine, in.Session)
+		if err != nil {
+			return "", nil, nil, false, nil, err
+		}
+		b.mu.Lock()
+		if it, err = reacquire(itemID, from == nil); err != nil {
+			b.mu.Unlock()
+			return "", nil, nil, false, nil, err
+		}
+		if !inboxItemLinksAgent(it, agentTarget.MachineID(), agentTarget.SessionID()) {
+			b.mu.Unlock()
+			return "", nil, nil, false, nil, errSuggestion{"the linked Agent is no longer on this inbox item: omit session to start a new Agent"}
+		}
+	} else if in.Kind == SuggestAgent && in.Tier != "" {
+		itemID := it.ID
+		b.mu.Unlock()
+		targetMachine := ""
+		if m, ok := s.machineByName(ctx, in.Machine); ok {
+			targetMachine = m.ID
+		}
+		pick, err := s.models().PickTierCandidate(ctx, in.Tier, models.TierFacts{
+			Machine: targetMachine, Model: in.Model, TaskDispatch: s.collaborationRolesEnabled(ctx),
+		})
+		if err != nil {
+			return "", nil, nil, false, nil, errSuggestion{err.Error()}
+		}
+		resolvedTier = cmp.Or(pick.Name, in.Tier)
+		b.mu.Lock()
+		if it, err = reacquire(itemID, from == nil); err != nil {
+			b.mu.Unlock()
+			return "", nil, nil, false, nil, err
+		}
+	}
 	var handoffTarget inboxHandoffTarget
 	prospectiveTodoID := ""
 	if in.Kind == SuggestHandoff {
@@ -484,15 +530,7 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 	now := time.Now().UTC()
 	w := beginWrite(it)
 	if r := in.Reported; r != nil {
-		duplicate := false
-		for i := len(it.Chain) - 1; i >= 0; i-- {
-			if it.Chain[i].Kind != ChainReported {
-				continue
-			}
-			duplicate = it.Chain[i].Detail == r.Text
-			break
-		}
-		if !duplicate {
+		if !inboxreconcile.IsDuplicateReported(it.Chain, func(e InboxChainEntry) (bool, string) { return e.Kind == ChainReported, e.Detail }, r.Text) {
 			b.chainAdd(it, InboxChainEntry{Kind: ChainReported, At: now,
 				Text:   i18n.T(b.userLang(), "assistant-inbox_chain.reported", i18n.Args{"text": r.Text}),
 				Detail: r.Text, Via: r.By})
@@ -563,15 +601,19 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 			g.Owner, g.ToneCard = &SessionRef{MachineID: it.Agent.MachineID, SessionID: it.Agent.SessionID}, s.tonecards().SpokenOr(it.Agent.SessionID, it.Agent.ToneCard)
 		}
 		g.SourceOf = suggestionReplyTarget(it)
-		g.ReplyInstruction = instructionID
 		snapshotReplyPolicy(g, it, replyPolicy)
 		if in.Kind == SuggestReply && !in.Handback {
 			g.MailTarget = mailTarget(*it)
 			g.LintReport, g.TelemetryLintReport = outboundvoice.LintInboxReplyReports(outboundVoiceGateMode(s, ctx), g.Text, it.Context, "")
 		}
 		if in.Kind == SuggestAgent {
-			if m, ok := s.machineByName(ctx, strings.TrimSpace(in.Machine)); ok {
-				g.MachineID = m.ID
+			if agentTarget.SessionID() != "" {
+				g.MachineID, g.SessionID, g.TargetTitle, g.Cwd = agentTarget.MachineID(), agentTarget.SessionID(), agentTargetTitle, ""
+			} else {
+				if m, ok := s.machineByName(ctx, in.Machine); ok {
+					g.MachineID = m.ID
+				}
+				g.Tier, g.Model, g.Readonly = resolvedTier, in.Model, in.Readonly
 			}
 			lastAuto := ""
 			if it.Agent != nil {
@@ -629,7 +671,7 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 				it.Tier = TierFYI
 			}
 		default:
-			chainText := inboxautoagent.SuggestionChainText(l, in.Kind, in.Handback, handoffTarget.Main, clip(oneLine(handoffTarget.Title), 40))
+			chainText := inboxreconcile.SuggestionChainText(l, in.Kind, in.Handback, handoffTarget.Main, handoffTarget.Title, g.SessionID, g.TargetTitle)
 			b.chainAdd(it, InboxChainEntry{Kind: ChainHandling, At: now, Text: chainText, Detail: clip(in.Text, 600), Link: link})
 		}
 		if in.Kind == SuggestReply && from == nil {
@@ -750,8 +792,31 @@ func currentSuggestion(it *InboxItem) *InboxSuggestion {
 	return legacySuggestion(it)
 }
 
-func mentionPresentInText(text, name string) bool {
-	return outboundtext.MentionPresentInText(text, name)
+func collectInboxChainAgents(it *InboxItem) []inboxreconcile.ChainAgentTarget {
+	return inboxreconcile.CollectChainAgents(it.Chain, func(e InboxChainEntry) (string, string, string, bool) {
+		if e.Kind != ChainAgent || e.Link == nil || e.Link.Type != LinkSession {
+			return "", "", "", false
+		}
+		return e.Link.MachineID, e.Link.SessionID, e.Text, true
+	})
+}
+
+func validateReusableInboxAgent(ctx context.Context, s *Service, selfSid string, chainAgents []inboxreconcile.ChainAgentTarget, rawMachine, rawSession string) (inboxreconcile.ChainAgentTarget, string, error) {
+	target, title, err := inboxreconcile.ResolveReusableAgentTarget(chainAgents, rawMachine, rawSession, selfSid,
+		func(raw string) string {
+			if m, ok := s.deviceByMachine(s.devices(ctx), raw); ok {
+				return m.ID
+			}
+			return ""
+		},
+		s.sameMachine,
+		func(m, sid string) bool { return inboxSessionDeleted(ctx, s, m, sid) },
+		func(m, sid string) (proto.Session, bool, bool) { return s.inboxAgentSession(ctx, m, sid) },
+		stoppedAgent, ownTitle)
+	if err != nil {
+		return inboxreconcile.ChainAgentTarget{}, "", errSuggestion{err.Error()}
+	}
+	return target, title, nil
 }
 
 func normalizeReplyMentions(text string, raw []InboxMention) ([]InboxMention, error) {

@@ -1,3 +1,3 @@
 Example owner说：原文 instruction
 
-照Example owner说的重新处理，调 inbox_suggest 交一条新的建议。
+照Example owner说的重新处理，调 inbox_suggest 交一条新的建议。若本事项处理链条上已有派出的 Agent 且Example owner是在对其产物提修改或补充意见，优先用 kind agent 传入原 Agent 的 machine 和 session 续跑复用上下文；若只需只读查数或核查，新开 Agent 时优先传 readonly: true 与轻量档位 tier。
