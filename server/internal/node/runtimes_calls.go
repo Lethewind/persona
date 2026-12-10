@@ -691,13 +691,17 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		if isGuest {
 			sendMode = proto.ModeDefault
 		}
-		modeParams := map[string]any{"session_id": p.SessionID, "permission_mode": sendMode, "effort": p.Effort, "model": p.Model}
-		if orch := p.Orchestrator.Normalized(); orch != nil {
-			modeParams["orchestrator"] = orch
-		}
 		var st sessionState
 		if n.state != nil {
 			st, _ = n.state.get(p.SessionID)
+		}
+		sendModel, sendEffort := p.Model, p.Effort
+		if h.agent() == agyAgent && sendModel != "" && sendEffort != "" {
+			sendModel, sendEffort = n.agyRuntimeModelEffort(st.Launcher, sendModel, sendEffort)
+		}
+		modeParams := map[string]any{"session_id": p.SessionID, "permission_mode": sendMode, "effort": sendEffort, "model": sendModel}
+		if orch := p.Orchestrator.Normalized(); orch != nil {
+			modeParams["orchestrator"] = orch
 		}
 		if isGuest {
 			if !n.runtimeSupportsGuest(h) {

@@ -157,7 +157,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const modes = settings().availableModes ? { currentModeId: mode, availableModes: settings().availableModes } : { currentModeId: mode }
     result = {
       sessionId: id,
-      models: { availableModels: settings().models, currentModelId: model },
+      models: { ...(settings().omitAvailableModels ? {} : { availableModels: settings().models }), currentModelId: model },
       ...(method === 'session/resume' && settings().omitResumeModes ? {} : { modes }),
       ...(method === 'session/resume' && settings().omitResumeConfig ? {} : { configOptions: configuration() }),
     }

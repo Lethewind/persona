@@ -791,22 +791,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	return s.deletionRows(context.Background(), machine, list, false)
 }
 
-// reconcileFoldedEffort aligns row.Effort with the active folded suffix effort when the session is already running a
-// model ID carrying that suffix (for example gemini-4-neon-high with model_pick {model: "gemini-4-neon", effort: "high"}),
-// preventing an older node or stale transcript mode from displaying the previous model's effort.
-func reconcileFoldedEffort(row *proto.Session) {
-	if row == nil || row.ModelPick == nil || row.ModelPick.Effort == "" || row.Model == "" {
-		return
-	}
-	base, suffixEffort, ok := models.SplitEffortSuffix(proto.TrimModelWindow(row.Model))
-	if !ok || suffixEffort != row.ModelPick.Effort {
-		return
-	}
-	pickModel := proto.TrimModelWindow(row.ModelPick.Model)
-	if pickModel == base || pickModel == proto.TrimModelWindow(row.Model) {
-		row.Effort = suffixEffort
-	}
-}
+func reconcileFoldedEffort(row *proto.Session) { models.ReconcileFoldedEffort(row) }
 
 // decoratedSession is one of the machine's sessions as the apps get it. Each row is decorated on its own, so the one
 // the node lists is decorated alone (listedSession, as readinessMain does), not the machine's whole list for each

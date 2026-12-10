@@ -331,10 +331,14 @@ func (c *Component) pickEffortSet(ctx context.Context, machine, sid, effort stri
 		return
 	}
 	err := c.UpdateModelPick(ctx, sid, func(p ModelPick, had bool) (*ModelPick, bool) {
-		if !had || p.MachineID != machine || p.Effort == effort {
+		if !had || p.MachineID != machine {
 			return nil, false
 		}
-		p.Effort, p.At = effort, time.Now().UTC()
+		nextModel, nextEffort := c.normalizeAgyVariantOn(ctx, machine, p.Launcher, p.Runtime, p.Model, effort, false)
+		if nextModel == p.Model && nextEffort == p.Effort {
+			return nil, false
+		}
+		p.Model, p.Effort, p.At = nextModel, nextEffort, time.Now().UTC()
 		return &p, true
 	})
 	if err != nil {
@@ -827,14 +831,24 @@ func (c *Component) fixedChannelModelRefusal(ctx context.Context, machine, launc
 }
 
 // FillRequestedModel sets sess.RequestedModel from sess.ModelPick when the conversation was explicitly given a model
-// and the node has not yet reported a non-empty requested_model or transcript model.
+// and the node has not yet reported a non-empty requested_model or transcript model, resolving legacy misaligned
+// Antigravity variant picks and folded canonical picks via EffectiveRequestedModel.
 func FillRequestedModel(sess *proto.Session) {
 	if sess == nil || sess.ModelPick == nil || sess.ModelPick.Model == "" {
 		return
 	}
+	eff := EffectiveRequestedModel(sess.Agent, sess.Model, sess.ModelPick)
+	if eff == "" {
+		return
+	}
 	if sess.RequestedModel == nil || (*sess.RequestedModel == "" && sess.Model == "") {
-		m := sess.ModelPick.Model
-		sess.RequestedModel = &m
+		sess.RequestedModel = &eff
+		return
+	}
+	if *sess.RequestedModel != "" && sess.ModelPick.Effort != "" &&
+		strings.EqualFold(strings.TrimSpace(*sess.RequestedModel), strings.TrimSpace(sess.ModelPick.Model)) &&
+		!strings.EqualFold(eff, *sess.RequestedModel) {
+		sess.RequestedModel = &eff
 	}
 }
 
@@ -1041,6 +1055,7 @@ func (c *Component) KeepStartPick(ctx context.Context, sess *proto.Session, laun
 	if !hasRoute {
 		model = ranModel
 	}
+	model, effort = c.normalizeAgyVariantOn(ctx, sess.MachineID, sess.Launcher, cmp.Or(runtime, sess.Agent), model, effort, false)
 	p := ModelPick{MachineID: sess.MachineID, Launcher: sess.Launcher, Model: model, Effort: effort, Runtime: runtime, Channel: channel, At: time.Now().UTC()}
 	if err := c.SetModelPick(ctx, sess.SessionID, &p); err != nil {
 		c.host.Logf("[%s] %s: keep the model it started on: %v", sess.MachineID, textfmt.Short(sess.SessionID), err)
@@ -1060,6 +1075,10 @@ func startModelMatches(asked, effort, ran string) bool {
 		if base == proto.TrimModelWindow(asked) && (effort == "" || effort == suffixEffort) {
 			return true
 		}
+	}
+	if resolved, ok := proto.ResolveEffortVariantModel(asked, effort); ok &&
+		strings.EqualFold(proto.TrimModelWindow(resolved), proto.TrimModelWindow(ran)) {
+		return true
 	}
 	return false
 }

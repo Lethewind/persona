@@ -9,11 +9,13 @@ import { createAgyRuntime } from '../lib/runtime.js'
 
 const CARBON = 'gemini-4-carbon-high'
 const CARBON_MEDIUM = 'gemini-4-carbon-medium'
+const NEON_MEDIUM = 'gemini-4-neon-medium'
 const NEON = 'gemini-4-neon-high'
 const NEON_XHIGH = 'gemini-4-neon-xhigh'
 const models = [
   { modelId: CARBON, name: 'Gemini 4 Carbon (High)' },
   { modelId: CARBON_MEDIUM, name: 'Gemini 4 Carbon (Medium)' },
+  { modelId: NEON_MEDIUM, name: 'Gemini 4 Neon (Medium)' },
   { modelId: NEON, name: 'Gemini 4 Neon (High)' },
   { modelId: NEON_XHIGH, name: 'Gemini 4 Neon (Extra High)' },
 ]
@@ -21,12 +23,12 @@ const rawId = '11111111-2222-3333-4444-555555555555'
 const sessionId = `agy-${rawId}`
 const fake = fileURLToPath(new URL('./fake-acp-models.mjs', import.meta.url))
 
-async function fixture(t, { transcriptModel, effortFallback, omitSetModelConfigUpdate } = {}) {
+async function fixture(t, { transcriptModel, effortFallback, omitSetModelConfigUpdate, catalogError, omitAvailableModels } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'agy-legacy-effort-'))
   const agyDir = join(home, 'settings')
   mkdirSync(agyDir)
   writeFileSync(join(agyDir, 'settings.json'), JSON.stringify({ model: NEON }))
-  writeFileSync(join(home, 'catalog.json'), JSON.stringify({ models, resumeModel: NEON, effortFallback, omitSetModelConfigUpdate }))
+  writeFileSync(join(home, 'catalog.json'), JSON.stringify({ models, resumeModel: NEON, effortFallback, omitSetModelConfigUpdate, error: catalogError, omitAvailableModels }))
   writeFileSync(join(home, 'calls.jsonl'), '')
   const agyBin = join(home, 'agy')
   writeFileSync(agyBin, `#!/bin/sh\nexec '${process.execPath}' '${fake}' '${home}' "$@"\n`, { mode: 0o700 })
@@ -112,4 +114,51 @@ test('family switch revert still re-applies remembered model when set_model emit
   assert.deepEqual(setModels(), [CARBON, CARBON])
   await withSession('send', { text: 'Keep the original family' })
   assert.equal(await promptModel(), CARBON)
+})
+
+test('start and send with a folded model plus explicit effort resolve the sibling variant and persist it', async (t) => {
+  const { brainDir, calls, promptModels, session, setModels, start, withSession } = await fixture(t)
+  const started = await start({ assistant: true, model: NEON_MEDIUM, effort: 'xhigh' })
+  assert.deepEqual(setModels(), [NEON_XHIGH])
+  assert.ok(!calls().some(call => call.method === 'session/set_config_option'))
+  assert.equal(started.session.model, NEON_XHIGH)
+  assert.equal(started.session.effort, 'xhigh')
+
+  mkdirSync(brainDir, { recursive: true })
+  await withSession('send', { assistant: true, text: 'First prompt', model: NEON_MEDIUM, effort: 'xhigh' })
+  await until('first turn finishes', () => session()?.status === 'done')
+  assert.deepEqual(promptModels(), [NEON_XHIGH])
+  assert.ok(setModels().every(id => id === NEON_XHIGH), 'must never select medium when effort is xhigh')
+  assert.ok(!calls().some(call => call.method === 'session/set_config_option'))
+  assert.equal(readFileSync(join(brainDir, '.persona-model'), 'utf8').trim(), NEON_XHIGH)
+  const saved = JSON.parse(readFileSync(join(brainDir, '.persona-session.json'), 'utf8'))
+  assert.equal(saved.model, NEON_XHIGH)
+  assert.equal(saved.explicit_model, NEON_XHIGH)
+
+  await withSession('send', { assistant: true, text: 'Second prompt', model: NEON_MEDIUM, effort: 'xhigh' })
+  await until('second turn finishes', () => promptModels().length === 2)
+  assert.deepEqual(promptModels(), [NEON_XHIGH, NEON_XHIGH])
+  assert.ok(setModels().every(id => id === NEON_XHIGH), 'follow-up send must never flip back to medium')
+  assert.ok(!calls().some(call => call.method === 'session/set_config_option'))
+})
+
+test('cold-catalog thought_level variant shift syncs .persona-model and explicit_model without follow-up churn', async (t) => {
+  const { brainDir, calls, promptModels, session, setModels, start, withSession } = await fixture(t, {
+    catalogError: 'cold catalog',
+    omitAvailableModels: true,
+  })
+  mkdirSync(brainDir, { recursive: true })
+  const started = await start({ assistant: true, model: NEON_MEDIUM, effort: 'xhigh' })
+  assert.deepEqual(calls().filter(call => call.method === 'session/set_config_option').map(call => call.params.value), ['xhigh'])
+  assert.equal(started.session.model, NEON_XHIGH)
+  assert.equal(started.session.effort, 'xhigh')
+  assert.equal(readFileSync(join(brainDir, '.persona-model'), 'utf8').trim(), NEON_XHIGH)
+  const saved = JSON.parse(readFileSync(join(brainDir, '.persona-session.json'), 'utf8'))
+  assert.equal(saved.model, NEON_XHIGH)
+  assert.equal(saved.explicit_model, NEON_XHIGH)
+
+  await withSession('send', { assistant: true, text: 'Second turn', model: NEON_XHIGH })
+  await until('turn finishes', () => session()?.status === 'done')
+  assert.deepEqual(promptModels(), [NEON_XHIGH])
+  assert.deepEqual(setModels(), [NEON_MEDIUM], 'synced appliedModel avoids redundant set_model on follow-up')
 })

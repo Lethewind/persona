@@ -372,6 +372,10 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if isAgy && proto.IsOrchestratorModelID(pickedModel) {
 		pickedEffort = ""
 	}
+	recordedEffort := pickedEffort
+	if isAgy && pickedModel != "" && pickedEffort != "" {
+		pickedModel, pickedEffort = n.agyRuntimeModelEffort(launcher, pickedModel, pickedEffort)
+	}
 	var memDir string
 	if !isGuest {
 		n.assistantRuntimeSkillsForSend(cwd)
@@ -604,7 +608,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			}
 		}
 	} else {
-		n.noteModes(id, mode, pickedEffort)
+		n.noteModes(id, mode, recordedEffort)
 		if m := n.assistantModeOf(id); m != "" {
 			turn["mode"] = m
 		}
@@ -633,7 +637,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		n.state.put(id, st)
 	}
 	if !deferOriginPersist {
-		n.persistModes(id, mode, pickedEffort, modeExplicit && origin != originInbox)
+		n.persistModes(id, mode, recordedEffort, modeExplicit && origin != originInbox)
 		if startedNew {
 			if st.AutoDegraded {
 				n.setAutoDegraded(id, true)
@@ -826,7 +830,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		params["mode"] = mode
 		sendAutoDegraded = true
 		if !deferOriginPersist {
-			n.noteModes(id, mode, pickedEffort)
+			n.noteModes(id, mode, recordedEffort)
 			n.persistModes(id, mode, pickedEffort, modeExplicit)
 			n.setAutoDegraded(id, true)
 		}
@@ -855,7 +859,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			mode = proto.ModeBypass
 			sendAutoDegraded = true
 			if !deferOriginPersist {
-				n.noteModes(id, mode, pickedEffort)
+				n.noteModes(id, mode, recordedEffort)
 				n.persistModes(id, mode, pickedEffort, modeExplicit)
 				n.setAutoDegraded(id, true)
 			}
@@ -905,8 +909,8 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			cur.RuntimeAssistant = true
 			return true
 		})
-		n.noteModes(id, mode, pickedEffort)
-		n.persistModes(id, mode, pickedEffort, modeExplicit && origin != originInbox)
+		n.noteModes(id, mode, recordedEffort)
+		n.persistModes(id, mode, recordedEffort, modeExplicit && origin != originInbox)
 		if sendAutoDegraded {
 			n.setAutoDegraded(id, true)
 		} else if modeExplicit && mode != "" && mode != "auto" {

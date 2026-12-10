@@ -11,6 +11,7 @@ import {
   copySetup,
   effortColor,
   effortColorAt,
+  engineSetup,
   flyoutPlace,
   followDefaultRow,
   levelSetup,
@@ -531,6 +532,22 @@ describe("a model listed per thinking level (#12315)", () => {
     const odd = [level("m", "One", "low"), { ...level("m", "Two", "high") }];
     const [row] = rowsOf({ providers: [agy({ models: odd })] });
     expect(row.model.name).toBe("m");
+  });
+
+  it("reconciles a legacy misaligned current setup (medium + xhigh) to the matching xhigh level", () => {
+    const [row] = rowsOf({ state: { current: { provider: "agy", model: "gemini-4-neon-medium", effort: "xhigh" }, recommended: [] } });
+    expect(row.current).toBe(true);
+    expect(row.model.id).toBe("gemini-4-neon-xhigh");
+    expect(row.model.defaultEffort).toBe("xhigh");
+    expect(row.setup).toEqual({ provider: "agy", model: "gemini-4-neon-xhigh" });
+  });
+
+  it("engineSetup resolves a folded variant row to the matching effort ID without a separate effort", () => {
+    const [row] = rowsOf();
+    expect(engineSetup({ provider: row.provider, model: row.model }, { provider: "claude", model: "claude-opus-5-5", effort: "xhigh" }))
+      .toEqual({ provider: "agy", model: "gemini-4-neon-xhigh" });
+    expect(engineSetup({ provider: row.provider, model: row.model }, { provider: "claude", model: "claude-opus-5-5", effort: "max" }))
+      .toEqual({ provider: "agy", model: "gemini-4-neon-medium" });
   });
 });
 

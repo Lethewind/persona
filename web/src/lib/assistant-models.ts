@@ -11,6 +11,7 @@ import { agentId, isMarked, providerAgent, sessionAgent } from "./agent-kind";
 import { explicitLauncherModel } from "./compatibility";
 import { conversationKey, NEW_CONVERSATION, pickedExecutionRoute, pickedEffort, pickedLauncher, pickedModel, pickedServiceTier, type AssistantLauncher } from "./assistant-chat";
 import { effortOfModel, LAUNCHER_DEFAULT_MODEL_ID, type LauncherDefault } from "./launcher-models";
+import { resolveAgyEffortVariant } from "./model-variant-groups";
 import { providerTitle } from "./provider-names";
 import { AUTO_EFFORT, currentModelRow, defaultRunsName, pillModel, sessionModelHost, type AssistantLaunchers, type ModelList, type PillView } from "./session-models";
 import { speedId, startSpeedTier } from "./session-speed";
@@ -232,7 +233,14 @@ export function assistantSetup(c: AssistantChat, info: AssistantLaunchers | unde
   const speed = tier ? { speed: speedId(tier) } : {};
   // An Antigravity variant pick carries its effort in the new model ID.
   const sessionEffort = (model?: string) => s?.agent === "agy" && model && model !== s.model ? undefined : s?.effort;
-  if (pick) return { provider: pick.launcher || (pick.runtime && pick.channel ? executionProviderId(pick.channel, pick.runtime) : pick.channel || pick.runtime || ""), ...(pick.runtime ? { runtime: pick.runtime } : {}), ...(pick.channel ? { channel: pick.channel } : {}), model: pick.model, effort: pick.effort ?? sessionEffort(pick.model), ...speed, source: "pick" };
+  if (pick) {
+    const isAgyPick = s?.agent === "agy" || pick.runtime === "agy" || pick.launcher === "agy";
+    const resolved = isAgyPick ? resolveAgyEffortVariant(pick.model, pick.effort) : undefined;
+    const misaligned = Boolean(resolved && pick.model && resolved.toLowerCase() !== pick.model.trim().toLowerCase());
+    const model = misaligned ? resolved : pick.model;
+    const effort = misaligned ? undefined : (pick.effort ?? sessionEffort(pick.model));
+    return { provider: pick.launcher || (pick.runtime && pick.channel ? executionProviderId(pick.channel, pick.runtime) : pick.channel || pick.runtime || ""), ...(pick.runtime ? { runtime: pick.runtime } : {}), ...(pick.channel ? { channel: pick.channel } : {}), model, effort, ...speed, source: "pick" };
+  }
   const def = c.def === undefined ? info?.def : c.def;
   const mismatch = mainChatAgentMismatch(c, info);
   if (s && mismatch) return { provider: mismatch.actualLauncher, model: s.model || s.requested_model || undefined, effort: s.effort, ...speed, source: "own" };
@@ -290,7 +298,15 @@ export function assistantPillView(c: AssistantChat, setup: AssistantSetup, info:
   // entry, which the list names). The echo only where nothing says what was asked (an older node), and then by name.
   // The setup itself (what the panel ticks and a pick sends) stays as assistantSetup says.
   const s = c.session;
-  const asked = s?.requested_model;
+  const rawAsked = s?.requested_model;
+  const asked =
+    rawAsked &&
+    s?.model_pick?.model &&
+    s.model_pick.effort &&
+    sameId(rawAsked, s.model_pick.model) &&
+    (s.agent === "agy" || s.launcher === "agy" || s.model_pick.runtime === "agy" || s.model_pick.launcher === "agy")
+      ? (resolveAgyEffortVariant(rawAsked, s.model_pick.effort) ?? rawAsked)
+      : rawAsked;
   const shownSetupModel = setup.model && s?.model && setup.model === s.model && asked !== undefined ? asked || undefined : setup.model;
   const sessionModel = setup.source !== "pick" && matchesSession ? (asked !== undefined ? asked || undefined : s?.model) : undefined;
   // a pick with no model runs the model the chat's default names on its launcher, if any

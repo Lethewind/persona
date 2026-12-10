@@ -547,7 +547,8 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 					}
 					return nil
 				}
-				e = modes.SetConversationSegmentModes(ctx, machine, id, current.Epoch, active.ID, value("model"), value("effort"), value("permission_mode"))
+				reqModel, reqEffort := s.models().ResolveSegmentModeUpdate(ctx, active.MachineID, active.Launcher, active.Engine, active.Model, value("model"), value("effort"))
+				e = modes.SetConversationSegmentModes(ctx, machine, id, current.Epoch, active.ID, reqModel, reqEffort, value("permission_mode"))
 				s.logicalChanged()
 			}
 		}

@@ -4,9 +4,12 @@
 
 import { legacyEngineSwitch } from "./engine-switch";
 import { cleanModelRef, modelDisplayName, sameModelId } from "./model-display";
+import { resolveAgyEffortVariant, splitAgyEffortVariant } from "./model-variant-groups";
 import { isOrchestratorModelId } from "./orchestrator-models";
 import type { ChatLine, ChatLinesOptions, Segment } from "./turns";
-import type { Item } from "./types";
+import type { Item, Session } from "./types";
+
+export { resolveAgyEffortVariant };
 
 /** The model the replies were written by before an exchange (`from`) and in it (`to`), as the transcript names them.
  *  `refusal`: the switch was an upstream refusal's fallback (#23233), the refusal record's category with it. */
@@ -150,6 +153,39 @@ const switchOf = (item: Item | undefined): string | undefined =>
 
 const orchestratorSelection = (agent: string | undefined, pick: string | undefined) =>
   agent === "agy" && isOrchestratorModelId(cleanModelRef(pick));
+
+const VARIANT_EFFORT_LEVELS = new Set(["low", "medium", "high", "xhigh", "max"]);
+
+/** Effective requested model for reply-model mismatch detection: folds a persisted `model_pick.effort` into a legacy
+ *  misaligned Antigravity variant pick (e.g. `requested_model="...-medium"`, `model_pick={model:"...-medium",
+ *  effort:"xhigh"}` -> `"...-xhigh"`) or a canonical folded base pick when the session answers with a suffixed variant
+ *  of that base. Never reads `session.effort` on its own, so genuine downgrades from `xhigh` to `medium` still warn. */
+export function effectiveRequestedModel(
+  session: Pick<Session, "agent" | "launcher" | "model" | "requested_model" | "model_pick"> | undefined,
+): string | undefined {
+  const requested = session?.requested_model;
+  if (!requested) return requested;
+  const pick = session?.model_pick;
+  const effort = pick?.effort?.trim().toLowerCase();
+  if (!pick?.model || !effort || !VARIANT_EFFORT_LEVELS.has(effort)) return requested;
+  if (!sameModelId(requested, pick.model)) return requested;
+  const isAgy =
+    session.agent === "agy" ||
+    session.launcher === "agy" ||
+    pick.runtime === "agy" ||
+    pick.launcher === "agy";
+  if (isAgy) {
+    const resolved = resolveAgyEffortVariant(requested, effort);
+    if (resolved) return resolved;
+  }
+  const actualParts = splitAgyEffortVariant(session.model);
+  if (actualParts && sameModelId(requested, actualParts.base)) {
+    const windowMatch = /\[1m\]$/i.exec(requested.trim());
+    const window = windowMatch ? windowMatch[0] : "";
+    return `${actualParts.base}-${effort}${window}`;
+  }
+  return requested;
+}
 
 /** A recorded Orchestrator pick stays attached across answering model changes until a recorded switch. For ordinary
  *  picks, an unexplained model change still ends the known run. Live `asked` can name the pick in the latest ordinary

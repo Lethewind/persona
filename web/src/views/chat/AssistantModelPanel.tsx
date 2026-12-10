@@ -12,6 +12,7 @@ import { pickExecutionRoute, pickEffort, pickLauncher, pickModel, pickServiceTie
 import { conversationModelBody, conversationModelPath, dropConversationPick } from "../../lib/assistant-pick";
 import { chosenManager, useChosenManager } from "../../lib/manager-choice";
 import type { PanelConfig, PanelOverride } from "../../lib/model-panel";
+import { resolveAgyEffortVariant } from "../../lib/model-variant-groups";
 import { usePanelQuotas } from "../../lib/panel-quotas";
 import { TYPED_MODELS_FEATURE } from "../../lib/model-id";
 import { providerTitle } from "../../lib/provider-names";
@@ -519,7 +520,15 @@ function AssistantModelPanelView({
       }
     }
     if (patch.effort === undefined || effortApplied) return true;
-    const pick = pickForConfig({ ...now, effort: patch.effort }, null);
+    const nowProvider = providers.find((p) => p.id === now.provider);
+    const resolvedVariant =
+      nowProvider?.engine === "agy" ? resolveAgyEffortVariant(now.model, patch.effort) : undefined;
+    const listedVariant = resolvedVariant && nowList?.models.some((m) => m.id.toLowerCase() === resolvedVariant.toLowerCase());
+    const nextConfig: PanelConfig =
+      listedVariant || (resolvedVariant && !nowList?.models.length)
+        ? { ...now, model: resolvedVariant, effort: undefined }
+        : { ...now, effort: patch.effort };
+    const pick = pickForConfig(nextConfig, null);
     return pick ? apply(pick, now.provider) : false;
   };
   const back = () => {
@@ -613,14 +622,18 @@ function AssistantModelPanelView({
   const startMachineSwitch = (nextMachineId: string) => {
     const s = latest();
     if (!s || !nextMachineId || nextMachineId === executionMachineId(s)) return;
+    const rawModel = s.model_pick?.model || (state.current?.model && state.current.model !== "default" ? state.current.model : undefined);
+    const rawEffort = s.model_pick?.effort || state.current?.effort;
+    const isAgyTarget = s.agent === "agy" || s.model_pick?.runtime === "agy" || s.model_pick?.launcher === "agy" || launcher?.agent === "agy";
+    const resolvedModel = isAgyTarget ? resolveAgyEffortVariant(rawModel, rawEffort) : undefined;
+    const switchModel = resolvedModel ?? rawModel;
+    const switchEffort = resolvedModel ? undefined : rawEffort;
     const pick: ModelPick = {
       launcher: s.model_pick?.launcher || launcher?.name || s.launcher || setup.provider || "claude",
       ...(s.model_pick?.runtime ? { runtime: s.model_pick.runtime } : {}),
       ...(s.model_pick?.channel ? { channel: s.model_pick.channel } : {}),
-      ...(s.model_pick?.model || (state.current?.model && state.current.model !== "default")
-        ? { model: s.model_pick?.model || state.current?.model }
-        : {}),
-      ...(s.model_pick?.effort || state.current?.effort ? { effort: s.model_pick?.effort || state.current?.effort } : {}),
+      ...(switchModel ? { model: switchModel } : {}),
+      ...(switchEffort ? { effort: switchEffort } : {}),
     };
     setTargetMachineId(nextMachineId);
     setSwitchPick(pick);

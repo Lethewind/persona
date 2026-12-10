@@ -1,6 +1,9 @@
 package proto
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // MaxModelIDLen bounds a model id Persona passes to an agent (a Bedrock inference-profile ARN is under 200).
 const MaxModelIDLen = 256
@@ -164,4 +167,26 @@ func hasSuffixAtSlash(s, suffix string) bool {
 // isPlaceholder: a bracketed stand-in such as "<synthetic>" rather than a model id.
 func isPlaceholder(s string) bool {
 	return strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">")
+}
+
+// ResolveEffortVariantModel maps an effort-suffixed model ID (such as "gemini-4-neon-medium" or
+// "gemini-4-neon-medium[1m]") together with an explicit effort level in EffortLevels to the concrete sibling variant ID
+// ("gemini-4-neon-xhigh" / "gemini-4-neon-xhigh[1m]"). Returns (trimmedModel, false) when model is empty, an
+// Orchestrator ID, carries no recognized effort suffix, or effort is not a concrete EffortLevels value.
+func ResolveEffortVariantModel(model, effort string) (string, bool) {
+	trimmed := strings.TrimSpace(model)
+	eff := strings.ToLower(strings.TrimSpace(effort))
+	if trimmed == "" || eff == "" || IsOrchestratorModelID(trimmed) || !slices.Contains(EffortLevels, eff) {
+		return trimmed, false
+	}
+	core := TrimModelWindow(trimmed)
+	window := trimmed[len(core):]
+	lower := strings.ToLower(core)
+	for _, level := range EffortLevels {
+		suffix := "-" + level
+		if strings.HasSuffix(lower, suffix) && len(core) > len(suffix) {
+			return core[:len(core)-len(suffix)] + "-" + eff + window, true
+		}
+	}
+	return trimmed, false
 }

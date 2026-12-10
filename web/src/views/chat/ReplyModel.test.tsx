@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
+import { effectiveRequestedModel } from "../../lib/model-change";
 import { chatLines, type ChatLinesOptions } from "../../lib/turns";
 import type { Item } from "../../lib/types";
 import { ReplyModelLabel, replyModelText } from "./ReplyModel";
@@ -217,5 +218,66 @@ describe("Orchestrator reply attribution", () => {
       ...answers.slice(0, -1).map((answered) => ({ answered })),
       { ...pair, answered: other, off: true },
     ]);
+  });
+});
+
+describe("Antigravity folded variant reply attribution", () => {
+  const NEON_MEDIUM = "gemini-test-neon-medium";
+  const NEON_XHIGH = "gemini-test-neon-xhigh";
+  const HYDROGEN_LOW = "gemini-test-hydrogen-low";
+
+  it("does not falsely warn when a legacy misaligned agy pick (medium + xhigh) answers with xhigh", () => {
+    const asked = effectiveRequestedModel({
+      agent: "agy",
+      launcher: "agy",
+      model: NEON_XHIGH,
+      requested_model: NEON_MEDIUM,
+      model_pick: { launcher: "agy", model: NEON_MEDIUM, effort: "xhigh" },
+    });
+    const html = draw(exchange(1, NEON_XHIGH), asked, "agy");
+    expect(html).not.toContain('data-reply-model="off"');
+    expect(replyModels(exchange(1, NEON_XHIGH), { asked, replyModelAgent: "agy" })).toEqual([
+      { answered: NEON_XHIGH, picked: NEON_XHIGH },
+    ]);
+  });
+
+  it("still warns on a genuine effort downgrade from xhigh to medium (both legacy misaligned and clean picks)", () => {
+    const legacyAsked = effectiveRequestedModel({
+      agent: "agy",
+      launcher: "agy",
+      model: NEON_MEDIUM,
+      requested_model: NEON_MEDIUM,
+      model_pick: { launcher: "agy", model: NEON_MEDIUM, effort: "xhigh" },
+    });
+    expect(replyModels(exchange(1, NEON_MEDIUM), { asked: legacyAsked, replyModelAgent: "agy" })).toEqual([
+      { answered: NEON_MEDIUM, picked: NEON_XHIGH, off: true },
+    ]);
+    expect(draw(exchange(1, NEON_MEDIUM), legacyAsked, "agy")).toContain('data-reply-model="off"');
+
+    const cleanAsked = effectiveRequestedModel({
+      agent: "agy",
+      launcher: "agy",
+      model: NEON_MEDIUM,
+      requested_model: NEON_XHIGH,
+      model_pick: { launcher: "agy", model: NEON_XHIGH },
+    });
+    expect(replyModels(exchange(1, NEON_MEDIUM), { asked: cleanAsked, replyModelAgent: "agy" })).toEqual([
+      { answered: NEON_MEDIUM, picked: NEON_XHIGH, off: true },
+    ]);
+    expect(draw(exchange(1, NEON_MEDIUM), cleanAsked, "agy")).toContain('data-reply-model="off"');
+  });
+
+  it("still warns on a genuine cross-family fallback", () => {
+    const asked = effectiveRequestedModel({
+      agent: "agy",
+      launcher: "agy",
+      model: HYDROGEN_LOW,
+      requested_model: NEON_MEDIUM,
+      model_pick: { launcher: "agy", model: NEON_MEDIUM, effort: "xhigh" },
+    });
+    expect(replyModels(exchange(1, HYDROGEN_LOW), { asked, replyModelAgent: "agy" })).toEqual([
+      { answered: HYDROGEN_LOW, picked: NEON_XHIGH, off: true },
+    ]);
+    expect(draw(exchange(1, HYDROGEN_LOW), asked, "agy")).toContain('data-reply-model="off"');
   });
 });

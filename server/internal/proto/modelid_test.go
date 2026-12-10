@@ -110,3 +110,29 @@ func TestSameLauncherModel(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveEffortVariantModel(t *testing.T) {
+	for _, c := range []struct {
+		name, model, effort, want string
+		wantOK                    bool
+	}{
+		{"replaces effort suffix with target level", "gemini-test-neon-medium", "xhigh", "gemini-test-neon-xhigh", true},
+		{"preserves 1m window marker", "gemini-test-neon-medium[1m]", "xhigh", "gemini-test-neon-xhigh[1m]", true},
+		{"case insensitive suffix and effort", "GEMINI-TEST-NEON-MEDIUM", "XHIGH", "GEMINI-TEST-NEON-xhigh", true},
+		{"matching suffix still reports variant", "gemini-test-neon-xhigh", "xhigh", "gemini-test-neon-xhigh", true},
+		{"ignores empty effort", "gemini-test-neon-medium", "", "gemini-test-neon-medium", false},
+		{"ignores auto effort", "gemini-test-neon-medium", "auto", "gemini-test-neon-medium", false},
+		{"ignores unknown effort word", "gemini-test-neon-medium", "bogus", "gemini-test-neon-medium", false},
+		{"ignores codex-only effort word", "gemini-test-neon-medium", "minimal", "gemini-test-neon-medium", false},
+		{"ignores orchestrator models", "gemini-pro-orchestrator-neon", "xhigh", "gemini-pro-orchestrator-neon", false},
+		{"ignores unsuffixed base model", "gemini-test-neon", "xhigh", "gemini-test-neon", false},
+		{"ignores empty base before hyphen", "-medium", "xhigh", "-medium", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := ResolveEffortVariantModel(c.model, c.effort)
+			if got != c.want || ok != c.wantOK {
+				t.Fatalf("ResolveEffortVariantModel(%q, %q) = (%q, %v), want (%q, %v)", c.model, c.effort, got, ok, c.want, c.wantOK)
+			}
+		})
+	}
+}

@@ -662,3 +662,36 @@ describe("resolveSpaceDispatchDefault", () => {
     });
   });
 });
+
+it("resolves a legacy misaligned agy variant pick (medium + xhigh) in assistantSetup and assistantPillView", () => {
+  const agyInfo: AssistantLaunchers = {
+    launchers: [{ name: "agy", agent: "agy", source: "agy", assistant: true }],
+    unavailable: [],
+  };
+  const agyCatalog: ModelList = {
+    list: {
+      agent: "agy",
+      models: [
+        { id: "gemini-test-neon-medium", name: "Gemini Test Neon (Medium)", efforts: ["low", "medium", "high", "xhigh"], default_effort: "medium" },
+        { id: "gemini-test-neon-xhigh", name: "Gemini Test Neon (XHigh)", efforts: ["low", "medium", "high", "xhigh"], default_effort: "xhigh" },
+      ],
+    },
+  };
+  const c = chat({
+    session: session({
+      agent: "agy",
+      launcher: "agy",
+      model: "gemini-test-neon-xhigh",
+      requested_model: "gemini-test-neon-medium",
+      effort: "xhigh",
+      model_pick: { launcher: "agy", model: "gemini-test-neon-medium", effort: "xhigh" },
+    }),
+  });
+  const setup = assistantSetup(c, agyInfo);
+  expect(setup).toEqual({ provider: "agy", model: "gemini-test-neon-xhigh", source: "pick" });
+  expect(assistantPillView(c, setup, agyInfo, agyCatalog)).toMatchObject({
+    engine: "agy",
+    model: "Gemini Test Neon",
+    effort: "xhigh",
+  });
+});

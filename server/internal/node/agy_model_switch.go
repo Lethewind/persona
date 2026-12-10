@@ -160,6 +160,89 @@ func agyModelEffort(model string) string {
 	return ""
 }
 
+func (n *Node) agyCatalogModels(launcher string) []proto.AgentModel {
+	if n == nil {
+		return nil
+	}
+	name := cmp.Or(strings.TrimSpace(launcher), agyAgent)
+	key := n.home + "\x00" + name + "\x00" + agyAgent + "\x00" + n.catalogFingerprint(name)
+	launcherModelsCache.Lock()
+	cached, ok := launcherModelsCache.got[key]
+	launcherModelsCache.Unlock()
+	if ok && len(cached.Models) > 0 {
+		return cached.Models
+	}
+	if n.runtimes != nil {
+		if res, ok := launcherModelsOf(n.runtimes.launcherRuntime(name), name); ok && (res.Agent == "" || res.Agent == agyAgent) && len(res.Models) > 0 {
+			return res.Models
+		}
+		if name != agyAgent {
+			if res, ok := launcherModelsOf(n.runtimes.launcherRuntime(agyAgent), agyAgent); ok && len(res.Models) > 0 {
+				return res.Models
+			}
+		}
+	}
+	return nil
+}
+
+// agyRuntimeModelEffort folds an explicit effort into the concrete Antigravity sibling variant model ID before
+// forwarding options to the ACP runtime, preventing misaligned (model="...-medium", effort="xhigh") dispatches.
+func (n *Node) agyRuntimeModelEffort(launcher, model, effort string) (string, string) {
+	model = strings.TrimSpace(model)
+	effort = strings.TrimSpace(effort)
+	if model == "" || effort == "" || strings.EqualFold(effort, "auto") || proto.IsOrchestratorModelID(model) {
+		return model, effort
+	}
+	eff := strings.ToLower(effort)
+	if !slices.Contains(proto.EffortLevels, eff) {
+		return model, effort
+	}
+	modelCore := proto.TrimModelWindow(model)
+	window := model[len(modelCore):]
+	resolvedSuffix, hasSuffix := proto.ResolveEffortVariantModel(model, eff)
+	base := modelCore
+	if hasSuffix {
+		if b := trimAgyEffortSuffix(modelCore); b != "" {
+			base = b
+		}
+	}
+	if catalog := n.agyCatalogModels(launcher); len(catalog) > 0 {
+		variants := map[string]string{}
+		for _, row := range catalog {
+			id := strings.TrimSpace(row.ID)
+			if row.Custom || id == "" || proto.IsOrchestratorModelID(id) {
+				continue
+			}
+			idCore := proto.TrimModelWindow(id)
+			lvl := agyModelEffort(idCore)
+			if lvl == "" {
+				continue
+			}
+			if rb := trimAgyEffortSuffix(idCore); rb != "" && strings.EqualFold(rb, base) {
+				if _, exists := variants[lvl]; !exists {
+					variants[lvl] = id
+				}
+			}
+		}
+		isVariantGroup := len(variants) > 1 || (!hasSuffix && len(variants) >= 1)
+		if !isVariantGroup {
+			return model, effort
+		}
+		target, ok := variants[eff]
+		if !ok {
+			return model, effort
+		}
+		if window != "" && !strings.HasSuffix(strings.ToLower(target), proto.OneMillionSuffix) {
+			target += window
+		}
+		return target, ""
+	}
+	if hasSuffix {
+		return resolvedSuffix, ""
+	}
+	return model, effort
+}
+
 func agySameModel(a, b string) bool {
 	a = strings.TrimSpace(proto.TrimModelWindow(a))
 	b = strings.TrimSpace(proto.TrimModelWindow(b))

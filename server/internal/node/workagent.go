@@ -162,15 +162,8 @@ func workAgentCommandWithSettings(launcher, program, model, effort, mode, settin
 // A suffixed model is a concrete native variant. Select the sibling variant
 // for an explicit effort so the two CLI options agree, including on restore.
 func agyEffortModel(model, effort string) string {
-	if effort == "" || proto.IsOrchestratorModelID(model) {
-		return model
-	}
-	for _, level := range proto.EffortLevels {
-		if base, ok := strings.CutSuffix(model, "-"+level); ok {
-			return base + "-" + effort
-		}
-	}
-	return model
+	resolved, _ := proto.ResolveEffortVariantModel(model, effort)
+	return resolved
 }
 
 func (n *Node) agyPaneStartModel(ctx context.Context, launcher, model, effort string) (string, error) {

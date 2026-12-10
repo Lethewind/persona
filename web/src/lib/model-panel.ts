@@ -391,10 +391,26 @@ export function foldVariants(levels: PanelModel[], chosen: PanelModel): PanelMod
  *  last chosen for it (`override.effort`), else its default level (defaultLevel). */
 function chosenLevel(provider: PanelProvider, levels: PanelModel[], state: Pick<PanelState, "current" | "pending">, override: PanelOverride | undefined): PanelModel {
   const now = levels.find((m) => runsNow(provider, m, state.current));
+  if (now) {
+    const eff = state.current?.effort;
+    if (eff && eff !== now.defaultEffort) {
+      const matched = levels.find((m) => m.defaultEffort === eff);
+      if (matched) return matched;
+    }
+    return now;
+  }
   const pending = state.pending;
   const waiting = pending && pending.provider === provider.id ? levels.find((m) => isCurrentModel(m, pending.model)) : undefined;
+  if (waiting) {
+    const eff = pending?.effort;
+    if (eff && eff !== waiting.defaultEffort) {
+      const matched = levels.find((m) => m.defaultEffort === eff);
+      if (matched) return matched;
+    }
+    return waiting;
+  }
   const picked = override?.effort ? levels.find((m) => m.defaultEffort === override.effort) : undefined;
-  return now ?? waiting ?? picked ?? defaultLevel(levels);
+  return picked ?? defaultLevel(levels);
 }
 
 /** A provider's model rows (the search applied): one row per model, a model's levels folded into one (#12315). A
@@ -411,8 +427,9 @@ function modelRows(p: PanelProvider, models: PanelModel[], state: PanelState, ov
     const override = overrides[overrideKey(p.id, base)];
     const chosen = chosenLevel(p, levels, state, override);
     const model = foldVariants(levels, chosen);
+    const current = levels.some((m) => runsNow(p, m, state.current));
     const setup = rowSetup(p, { ...chosen, efforts: [] }, state, override);
-    return { key: `model:${p.id}\n${base}`, kind: "model" as const, provider: p, model, setup, current: runsNow(p, chosen, state.current), customized: Boolean(override) };
+    return { key: `model:${p.id}\n${base}`, kind: "model" as const, provider: p, model, setup, current, customized: Boolean(override) };
   });
 }
 
@@ -664,6 +681,10 @@ export function engineChoices(providers: PanelProvider[], row: Pick<PanelRow, "k
 /** What choosing another engine in a row's flyout applies: that provider's model, with the effort `from` has when the
  *  model takes it (Cindy keeps the effort in use when only the engine changes). */
 export function engineSetup(choice: Pick<EngineChoice, "provider" | "model">, from: PanelConfig): PanelConfig {
+  if (choice.model.variants) {
+    const level = from.effort ? choice.model.variants.levels.find((l) => l.effort === from.effort) : undefined;
+    return cleanSetup({ provider: choice.provider.id, model: level?.id ?? choice.model.id });
+  }
   return cleanSetup({ provider: choice.provider.id, model: choice.model.id, effort: takes(choice.model, from.effort) });
 }
 

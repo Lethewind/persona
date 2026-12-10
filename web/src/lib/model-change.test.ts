@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bareModel, markModelChanges, modelIdentity, replyModel, replyModelName } from "./model-change";
+import { bareModel, effectiveRequestedModel, markModelChanges, modelIdentity, replyModel, replyModelName, resolveAgyEffortVariant } from "./model-change";
 import { chatLines, type ChatLine } from "./turns";
 import type { Item } from "./types";
 
@@ -187,5 +187,85 @@ describe("an upstream refusal's fallback and the model divider (#23233)", () => 
     const lines = markModelChanges(chatLines([user(1, "first"), said(2, OPUS), refused(3, { subtype: "model_refusal", fallback_model: undefined })]));
     expect(notice(lines).onDivider).toBeUndefined();
     expect(marks(lines)).toEqual(["first", "notice"]);
+  });
+});
+
+describe("Antigravity folded variant effort resolution", () => {
+  it("resolveAgyEffortVariant rewrites suffixed variants and preserves [1m], while skipping orchestrators and invalid efforts", () => {
+    expect(resolveAgyEffortVariant("gemini-test-neon-medium", "xhigh")).toBe("gemini-test-neon-xhigh");
+    expect(resolveAgyEffortVariant("gemini-test-neon-medium[1m]", "xhigh")).toBe("gemini-test-neon-xhigh[1m]");
+    expect(resolveAgyEffortVariant("GEMINI-TEST-NEON-MEDIUM", "XHIGH")).toBe("GEMINI-TEST-NEON-xhigh");
+    expect(resolveAgyEffortVariant("gemini-test-neon-xhigh", "xhigh")).toBe("gemini-test-neon-xhigh");
+    expect(resolveAgyEffortVariant("gemini-test-neon-medium", "auto")).toBeUndefined();
+    expect(resolveAgyEffortVariant("gemini-test-neon-medium", "")).toBeUndefined();
+    expect(resolveAgyEffortVariant("gemini-test-neon-medium", "minimal")).toBeUndefined();
+    expect(resolveAgyEffortVariant("gemini-pro-orchestrator-neon", "xhigh")).toBeUndefined();
+    expect(resolveAgyEffortVariant("gemini-test-neon", "xhigh")).toBeUndefined();
+  });
+
+  it("effectiveRequestedModel resolves legacy misaligned agy picks while strictly preserving real downgrades", () => {
+    // Legacy persisted misaligned pick (medium + xhigh) answering with xhigh -> effective asked is xhigh.
+    expect(effectiveRequestedModel({
+      agent: "agy",
+      launcher: "agy",
+      model: "gemini-test-neon-xhigh",
+      requested_model: "gemini-test-neon-medium",
+      model_pick: { launcher: "agy", model: "gemini-test-neon-medium", effort: "xhigh" },
+    })).toBe("gemini-test-neon-xhigh");
+
+    // Real downgrade on a legacy misaligned row (asked xhigh via pick.effort, answered medium) -> STILL resolves to xhigh!
+    expect(effectiveRequestedModel({
+      agent: "agy",
+      launcher: "agy",
+      model: "gemini-test-neon-medium",
+      requested_model: "gemini-test-neon-medium",
+      model_pick: { launcher: "agy", model: "gemini-test-neon-medium", effort: "xhigh" },
+    })).toBe("gemini-test-neon-xhigh");
+
+    // Real downgrade on a clean variant pick (asked xhigh, answered medium with no pick.effort) -> stays xhigh!
+    expect(effectiveRequestedModel({
+      agent: "agy",
+      launcher: "agy",
+      model: "gemini-test-neon-medium",
+      requested_model: "gemini-test-neon-xhigh",
+      model_pick: { launcher: "agy", model: "gemini-test-neon-xhigh" },
+    })).toBe("gemini-test-neon-xhigh");
+
+    // Pick already changed for the next turn (different from requested_model) -> must not rewrite prior requested_model.
+    expect(effectiveRequestedModel({
+      agent: "agy",
+      launcher: "agy",
+      model: "gemini-test-carbon-high",
+      requested_model: "gemini-test-carbon-high",
+      model_pick: { launcher: "agy", model: "gemini-test-neon-medium", effort: "xhigh" },
+    })).toBe("gemini-test-carbon-high");
+
+    // Folded canonical base pick ("gemini-test-neon" + "xhigh") resolves for both match and downgrade.
+    expect(effectiveRequestedModel({
+      agent: "claude",
+      model: "gemini-test-neon-xhigh",
+      requested_model: "gemini-test-neon",
+      model_pick: { runtime: "claude", channel: "gw", model: "gemini-test-neon", effort: "xhigh" },
+    })).toBe("gemini-test-neon-xhigh");
+    expect(effectiveRequestedModel({
+      agent: "claude",
+      model: "gemini-test-neon-medium",
+      requested_model: "gemini-test-neon",
+      model_pick: { runtime: "claude", channel: "gw", model: "gemini-test-neon", effort: "xhigh" },
+    })).toBe("gemini-test-neon-xhigh");
+
+    // Empty requested_model (launcher default) stays empty; non-variant Claude stays untouched.
+    expect(effectiveRequestedModel({
+      agent: "agy",
+      model: "gemini-test-neon-xhigh",
+      requested_model: "",
+      model_pick: { launcher: "agy", model: "gemini-test-neon-medium", effort: "xhigh" },
+    })).toBe("");
+    expect(effectiveRequestedModel({
+      agent: "claude",
+      model: OPUS,
+      requested_model: OPUS,
+      model_pick: { launcher: "claude", model: OPUS, effort: "high" },
+    })).toBe(OPUS);
   });
 });
