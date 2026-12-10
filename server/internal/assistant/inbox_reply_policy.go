@@ -7,15 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"maps"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -121,21 +119,8 @@ func replyPolicyApplies(input any, source string) bool {
 	return false
 }
 
-// replyPolicySourceUnion is the durable set of sources whose text a row still carries. It includes the empty source:
-// an enabled policy with no source list applies to it too. Sorting makes the authorization content version stable.
 func replyPolicySourceUnion(groups ...[]string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, group := range groups {
-		for _, source := range group {
-			if !seen[source] {
-				seen[source] = true
-				out = append(out, source)
-			}
-		}
-	}
-	sort.Strings(out)
-	return out
+	return inboxcontext.ReplyPolicySourceUnion(groups...)
 }
 
 func replyPolicySourceSet(it *InboxItem) []string {
@@ -439,47 +424,8 @@ func snapshotReplyPolicy(g *InboxSuggestion, it *InboxItem, input any) {
 	g.ReplyClassifiedOf, g.ReplyPolicyRev, g.ReplyReviewed = it.ReplyClassifiedOf, it.ReplyPolicyRev, it.ReplyReviewed
 }
 
-// strictReplyPolicyCategory accepts exactly one flat JSON object with no duplicate keys. Authorization must never
-// depend on JSON's first-object-wins extraction or last-duplicate-wins unmarshalling.
 func strictReplyPolicyCategory(raw string) (string, error) {
-	dec := json.NewDecoder(strings.NewReader(strings.TrimSpace(raw)))
-	opening, err := dec.Token()
-	if err != nil || opening != json.Delim('{') {
-		return "", errors.New("reply policy response is not one JSON object")
-	}
-	seen := map[string]bool{}
-	category := ""
-	for dec.More() {
-		token, err := dec.Token()
-		if err != nil {
-			return "", err
-		}
-		key, ok := token.(string)
-		if !ok || seen[key] {
-			return "", errors.New("ambiguous duplicate reply policy key")
-		}
-		if key != "category" {
-			return "", errors.New("unexpected reply policy key")
-		}
-		seen[key] = true
-		var value json.RawMessage
-		if err := dec.Decode(&value); err != nil {
-			return "", err
-		}
-		if key == "category" {
-			if err := json.Unmarshal(value, &category); err != nil {
-				return "", errors.New("invalid reply policy category")
-			}
-		}
-	}
-	if _, err := dec.Token(); err != nil {
-		return "", err
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return "", errors.New("multiple reply policy JSON values")
-	}
-	return strings.TrimSpace(category), nil
+	return inboxcontext.StrictReplyPolicyCategory(raw)
 }
 
 // classifyReplyPolicyInput returns only a category. The server, not the model, maps it to a route. Independent review
@@ -795,83 +741,16 @@ type replyPolicySpec struct {
 	timeout                  time.Duration
 }
 
-func validReplyPolicyRoute(route string) bool {
-	switch route {
-	case assistantwire.ReplyRouteOwnerDraft,
-		assistantwire.ReplyRouteBot,
-		assistantwire.ReplyRouteOwnerOnly,
-		assistantwire.ReplyRouteNoReply:
-		return true
-	default:
-		return false
-	}
-}
+func validReplyPolicyRoute(route string) bool { return inboxcontext.ValidReplyPolicyRoute(route) }
 
 // compileReplyPolicy normalizes inbox.reply_policy and derives a deterministic effective policy revision.
 // Disabled or zero-value configuration returns an inactive spec so existing behavior stays byte-for-byte identical.
 func compileReplyPolicy(input any) replyPolicySpec {
-	var cfg assistantwire.InboxReplyPolicyConfig
-	switch value := input.(type) {
-	case assistantwire.InboxReplyPolicyConfig:
-		cfg = value
-	case *assistantwire.InboxReplyPolicyConfig:
-		if value == nil {
-			return replyPolicySpec{}
-		}
-		cfg = *value
-	default:
+	cfg := replyPolicyConfigOf(input)
+	if cfg == nil || !cfg.Enabled || legacyReplyPolicyConfig(cfg) {
 		return replyPolicySpec{}
 	}
-	if !cfg.Enabled || legacyReplyPolicyConfig(&cfg) {
-		return replyPolicySpec{}
-	}
-	rawCats := cfg.Categories
-	if len(rawCats) == 0 {
-		rawCats = DefaultReplyPolicyCategories()
-	}
-	cats := make(map[string]string, len(rawCats))
-	// Sort raw keys so duplicate case/whitespace collisions resolve deterministically to invalid (fail closed).
-	rawKeys := slices.Sorted(maps.Keys(rawCats))
-	for _, k := range rawKeys {
-		normKey := strings.ToLower(strings.TrimSpace(k))
-		if normKey == "" {
-			continue
-		}
-		normVal := strings.ToLower(strings.TrimSpace(rawCats[k]))
-		if prev, exists := cats[normKey]; exists && prev != normVal {
-			cats[normKey] = "" // ambiguous config fails closed
-			continue
-		}
-		cats[normKey] = normVal
-	}
-	names := slices.Sorted(maps.Keys(cats))
-	sources := map[string]bool{}
-	for _, source := range cfg.Sources {
-		if source = strings.TrimSpace(source); source != "" {
-			sources[source] = true
-		}
-	}
-	sourceNames := slices.Sorted(maps.Keys(sources))
-	rules := strings.TrimSpace(cfg.Rules)
-	timeout := defaultReplyPolicyTimeout
-	if cfg.TimeoutSeconds > 0 {
-		timeout = time.Duration(cfg.TimeoutSeconds) * time.Second
-	}
-
-	h := sha256.New()
-	explicitRev := strings.TrimSpace(cfg.Revision)
-	fmt.Fprintf(h, "rev=%s\nrules=%s\ntimeout=%d\nindependent_review=%t\n", explicitRev, rules, int(timeout/time.Second), cfg.RequireIndependentReview)
-	for _, source := range sourceNames {
-		fmt.Fprintf(h, "source=%s\n", source)
-	}
-	for _, name := range names {
-		fmt.Fprintf(h, "%s=%s\n", name, cats[name])
-	}
-	digest := hex.EncodeToString(h.Sum(nil))
-	rev := "sha256:" + digest[:16]
-	if explicitRev != "" {
-		rev = explicitRev + "@" + digest[:12]
-	}
+	rev, cats, names, sources, rules, timeout := inboxcontext.CompileReplyPolicyFields(*cfg, DefaultReplyPolicyCategories(), defaultReplyPolicyTimeout)
 	return replyPolicySpec{
 		enabled:                  true,
 		revision:                 rev,
@@ -978,59 +857,8 @@ func replyPolicyItemWithInstruction(item replyPolicyItemData, instruction *Inbox
 	return item
 }
 
-// strictReplyPolicyClassifierOutput accepts exactly one flat JSON object with no duplicate or unexpected keys.
-// Authorization must not depend on first-object extraction or last-duplicate-wins unmarshalling.
 func strictReplyPolicyClassifierOutput(raw string) (category, reason string, err error) {
-	dec := json.NewDecoder(strings.NewReader(raw))
-	opening, err := dec.Token()
-	if err != nil || opening != json.Delim('{') {
-		return "", "", errors.New("reply policy response is not one JSON object")
-	}
-	seen := map[string]bool{}
-	routeSeen := false
-	for dec.More() {
-		token, err := dec.Token()
-		if err != nil {
-			return "", "", err
-		}
-		key, ok := token.(string)
-		if !ok || seen[key] {
-			return "", "", errors.New("ambiguous duplicate reply policy key")
-		}
-		if key != "category" && key != "reason" && key != "route" {
-			return "", "", errors.New("unexpected reply policy key")
-		}
-		seen[key] = true
-		var value json.RawMessage
-		if err := dec.Decode(&value); err != nil {
-			return "", "", err
-		}
-		if key == "route" {
-			// Parse the whole object so the failed attempt can retain the server-resolved category, but never accept the
-			// model's route or use it as authorization.
-			routeSeen = true
-			continue
-		}
-		target := &category
-		if key == "reason" {
-			target = &reason
-		}
-		if err := json.Unmarshal(value, target); err != nil {
-			return "", "", fmt.Errorf("invalid reply policy %s", key)
-		}
-	}
-	closing, err := dec.Token()
-	if err != nil || closing != json.Delim('}') {
-		return "", "", errors.New("unterminated reply policy JSON object")
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return "", "", errors.New("multiple reply policy JSON values")
-	}
-	if routeSeen {
-		return category, reason, errors.New("unexpected reply policy key")
-	}
-	return category, reason, nil
+	return inboxcontext.StrictReplyPolicyClassifierOutput(raw)
 }
 
 // classifyReplyPolicy invokes the small-task classifier model to obtain a category name and maps it to a route

@@ -85,6 +85,7 @@ func TestDefaultIdentityPromptsUnchanged(t *testing.T) {
 var identityAdded = []string{
 	"Assistant", "ToneCard", "OwnerToneCard", "AssistantContext.Language",
 	"AssistantClaudeMD.SOTAToolSurface", "AssistantClaudeMD.WriteBoundary",
+	"InboxAgent.RichContext",
 }
 
 // identityWords are the strings fillIdentity picks from: the values the prompts branch on, and text that tests escaping.

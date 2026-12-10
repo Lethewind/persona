@@ -1,4 +1,4 @@
-Submit recap & one suggestion (replaces prior; runs verbatim on confirm). `kind`: `reply` ready draft in user's voice (no 【…】; omit unknowns, put in `note`; Feishu @: `mentions` `{id,name}`+`@name` in `text`; sheet/Base `changes`: ref/field/listed value); `agent` prompt in `text` (opt `machine`,`cwd`); `handoff` to own main/active leader/linked task (`machine`,`session`,`text`; processing chat only; no archived/unknown/other-manager); `todo` verb title in `text`, `due` stated deadline (`2006-01-02`/RFC3339+tz), confirm files it; `conclusion` (`text`,`outcome` `fyi`|`done`). `handback:true` returns here. Include `recap` (≤600c; progress goes here), `title` (no chats/people; not mail/docs/PRs/issues), `summary` (1 sentence, external arrival only), `note` (1-2 lines), `related` (ids). No `kind`: `follow` waits (`target_kind`: `counterparty`|`task`|`external_entity`; `task_id` open confirmed, default `72h`; `external_ref`, `who`, `next`, `check_at` RFC3339+tz/`check_in` `4h`,`2d`, default `24h`, 30m-14d). `reported` `{text,by}`: done external action, not plans (`agent`|`assistant`, ≤120c, open only, deduped). `task_link` (processing chat only, alone/combined): `confirm`/`reject` (`task_id`) or `rebind` (`to_task_id`, opt `task_id`). Handed-off chats pass `item`. Call at turn end.{{template "shared/mcp_language" .}}
+Submit recap & 1 suggestion (replaces prior; runs verbatim on confirm). `kind`: `reply` user draft (no 【…】; unknowns in `note`; Feishu @: `mentions` `{id,name}`+`@name` in `text`; sheet `changes`: ref/field/value); `agent` prompt in `text` (`machine`,`cwd` opt); `handoff` main/leader/linked task (`machine`,`session`,`text`; processing chat); `todo` verb `text`, `due` (`2006-01-02`/RFC3339+tz); `conclusion` (`text`,`outcome` `fyi`|`done`). `handback:true` returns here. Pass `recap` (≤600c, progress here), `title` (no chats/people; skip mail/docs/PRs/issues), `summary` (1 line, external ask), `note` (1-2 lines), `links` (≤5 `{title,url}` http(s)), `related` (ids). No `kind`: `follow` (`target_kind`: `counterparty`|`task`|`external_entity`; confirmed `task_id` def `72h`; `external_ref`,`who`,`next`,`check_at` RFC3339+tz/`check_in` `4h`/`2d`, def `24h`, 30m-14d). `reported` `{text,by}`: done external action (`agent`|`assistant`, ≤120c, open, deduped). `task_link` (processing chat): `confirm`/`reject` (`task_id`), `rebind` (`to_task_id`, opt `task_id`). Handed-off: `item`. Call at turn end.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -19,6 +19,22 @@ Submit recap & one suggestion (replaces prior; runs verbatim on confirm). `kind`
     },
     "note": {
       "type": "string"
+    },
+    "links": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "required": ["url"],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      }
     },
     "handback": {
       "type": "boolean"

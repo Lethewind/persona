@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -772,5 +773,116 @@ func TestInboxForgottenItemsDropTheirDeliveryLocks(t *testing.T) {
 	h.Service.deliverNotes(ctx, items[0])
 	if got, now := tellingLocks(h), sentCount(); got != 0 || now != sent {
 		t.Fatalf("a late delivery to a forgotten item: %d locks, %d sent (was %d)", got, now, sent)
+	}
+}
+
+func TestInboxSpawnedTodoAutoSettlesOnReplyArchiveAndGuards(t *testing.T) {
+	ctx := context.Background()
+	h, _, it := handledHub(t)
+	h.Service.originSet(ctx, "server", "s1", OriginInbox, it.ID, "")
+	mkTodo := func(title, origin, sid string) Todo {
+		td, err := h.Service.createTodo(ctx, title, "prep", origin, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = h.Service.linkTodoAgent(ctx, td.ID, "server", sid, title, "~", "claude"); err != nil {
+			t.Fatal(err)
+		}
+		return td
+	}
+	prep, working := mkTodo("Draft rollout metrics", "s1", "sub-idle"), mkTodo("Running investigation", "s1", "sub-work")
+	prTask, mainTask, shared := mkTodo("Ship hotfix PR", "s1", "sub-pr"), mkTodo("Independent main task", "main", "sub-main"), mkTodo("Shared prep task", "s1", "sub-shared")
+	for _, pair := range [][2]string{{prep.ID, "sub-idle"}, {working.ID, "sub-work"}, {prTask.ID, "sub-pr"}, {mainTask.ID, "sub-main"}, {shared.ID, "sub-shared"}} {
+		h.Service.inboxAgentStarted(ctx, "s1", "server", pair[1], "prep", pair[0])
+	}
+	h.f.setSessions("server", proto.Session{SessionID: "s1", Status: proto.StatusIdle}, proto.Session{SessionID: "sub-idle", Status: proto.StatusIdle}, proto.Session{SessionID: "sub-work", Status: proto.StatusWorking},
+		proto.Session{SessionID: "sub-pr", Status: proto.StatusIdle}, proto.Session{SessionID: "sub-main", Status: proto.StatusIdle}, proto.Session{SessionID: "sub-shared", Status: proto.StatusIdle})
+	h.Service.todos.mu.Lock()
+	h.Service.todos.todos[prep.ID].Supervision, h.Service.todos.todos[prTask.ID].PRStatus = &Supervision{State: reviewUserCheck}, &TodoPRStatus{URL: "https://github.com/org/repo/pull/7", State: "open"}
+	h.Service.todos.mu.Unlock()
+	other := actionItem("other-open", time.Now())
+	other.Agent = &InboxAgent{State: AgentRunning, TodoID: shared.ID}
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[other.ID] = other
+	h.Service.inbox.mu.Unlock()
+	if _, err := suggestTool(t, h, `{"kind":"reply","text":"Shared the rollout metrics."}`); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := suggestionCall(t, h, it.ID, `{"version":1,"action":"confirm"}`); code != 200 {
+		t.Fatalf("confirm reply = %d %v", code, out)
+	}
+	if gotPrep, _ := h.Service.todoNow(prep.ID); gotPrep.DoneAt == nil || gotPrep.DoneBy != "" || gotPrep.DoneReason == "" || (gotPrep.Supervision != nil && gotPrep.Supervision.State != reviewAccepted) {
+		t.Fatalf("exclusive prep todo not cleanly settled: %+v", gotPrep)
+	}
+	for _, keepID := range []string{working.ID, prTask.ID, mainTask.ID, shared.ID} {
+		if td, _ := h.Service.todoNow(keepID); td.DoneAt != nil {
+			t.Fatalf("guarded todo %s was wrongly closed: %+v", keepID, td)
+		}
+	}
+	h.Service.inbox.mu.Lock()
+	delete(h.Service.inbox.items, other.ID)
+	h.Service.inbox.mu.Unlock()
+	if _, err := h.Service.setInboxDone(ctx, it.ID, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if gotShared, _ := h.Service.todoNow(shared.ID); gotShared.DoneAt == nil || gotShared.DoneReason == "" {
+		t.Fatalf("archive did not settle exclusive prep todo: %+v", gotShared)
+	}
+}
+
+func TestInboxSuggestLinksAndAutoAgentRichContext(t *testing.T) {
+	ctx := context.Background()
+	h, _, it := handledHub(t)
+	longNote := strings.Repeat("Detailed findings. ", 40) + "[Rollout Sheet](https://docs.example.com/sheet/1) and https://github.com/org/repo/pull/42"
+	raw, _ := json.Marshal(map[string]any{"kind": "reply", "text": "Ready.", "note": longNote})
+	if _, err := suggestTool(t, h, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	h.Service.inbox.mu.Lock()
+	listed := it.listed()
+	h.Service.inbox.mu.Unlock()
+	if listed.Suggestion == nil || len(listed.Suggestion.Links) != 2 || listed.Suggestion.Links[0].Title != "Rollout Sheet" {
+		t.Fatalf("fallback links = %+v", listed.Suggestion)
+	}
+	if _, err := suggestTool(t, h, `{"kind":"reply","text":"Updated.","artifacts":[{"title":"Board","url":"https://board.example.com/1"},{"title":"Bad","url":"javascript:alert(1)"}]}`); err != nil {
+		t.Fatal(err)
+	}
+	h.Service.inbox.mu.Lock()
+	listed = it.listed()
+	h.Service.inbox.mu.Unlock()
+	if len(listed.Suggestion.Links) != 1 || listed.Suggestion.Links[0].URL != "https://board.example.com/1" {
+		t.Fatalf("explicit alias links = %+v", listed.Suggestion.Links)
+	}
+	kh, eng := newInboxHubKB(t)
+	kh.enableTwin()
+	_ = kh.Service.inboxReady(ctx)
+	waitNeedsYouIdle(t, kh.Service)
+	goldenKB(t, eng)
+	_ = eng.Store.PutPerson(&kb.Person{ID: kb.PersonID("lark", "u_sam"), Source: "lark", SourceID: "u_sam", Name: "Sam", Note: "Release PM", Status: "active"})
+	_ = eng.Store.PutSummary(kb.KindPerson, kb.PersonID("lark", "u_sam"), "PRIVATE_DM_SECRET")
+	_ = eng.Store.AppendLog("demo-release", time.Now().UTC().Add(-time.Hour), "chat", "Canary rollout passed")
+	if td, err := kh.Service.createTaskTodo(ctx, "Publish demo-release rollout metrics", "ready todo_secret7", "main", "", "demo-release"); err != nil || td.ID == "" {
+		t.Fatalf("createTaskTodo: %v", err)
+	}
+	item := *goldenItems(t)["mention"]
+	item.Lark.SenderID, item.Agent = "u_sam", &InboxAgent{State: AgentQueued}
+	kh.Service.inbox.mu.Lock()
+	kh.Service.inbox.items[item.ID] = &item
+	kh.Service.inbox.mu.Unlock()
+	kh.Service.startInboxAgents(ctx, InboxAgentConfig{Enabled: true})
+	if first := kh.f.lastSend(t)["text"].(string); !strings.Contains(first, "Release PM") || !strings.Contains(first, "Canary rollout passed") || !strings.Contains(first, "Publish demo-release rollout metrics") || strings.Contains(first, "PRIVATE_DM_SECRET") || strings.Contains(first, "todo_secret7") {
+		t.Fatalf("unexpected first-turn rich context:\n%s", first)
+	}
+	item2 := *goldenItems(t)["mention"]
+	item2.ID, item2.Lark.SenderID, item2.Agent = "lark:f1:2", "u_sam", &InboxAgent{State: AgentQueued}
+	kh.Service.inbox.mu.Lock()
+	kh.Service.inbox.items[item2.ID] = &item2
+	kh.Service.inbox.mu.Unlock()
+	kh.setConfig(func(c *assistantwire.InboxConfig) {
+		c.Agent.Enabled, c.Agent.Concurrency, c.Agent.ReadProfile = true, 2, "source_only"
+	})
+	kh.Service.startInboxAgents(ctx, InboxAgentConfig{Enabled: true, Concurrency: 2, ReadProfile: "source_only"})
+	if restricted := kh.f.lastSend(t)["text"].(string); !strings.Contains(restricted, "lark:f1:2") || strings.Contains(restricted, "Release PM") || strings.Contains(restricted, "本地补充上下文") {
+		t.Fatalf("source_only profile leaked rich context:\n%s", restricted)
 	}
 }

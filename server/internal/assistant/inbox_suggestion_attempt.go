@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -231,6 +232,7 @@ func sameReplySuggestionMode(a, b *InboxSuggestion, ignoreDraftingProvenance boo
 	}
 	x.Changes, y.Changes = nil, nil
 	x.Mentions, y.Mentions = nil, nil
+	x.Links, y.Links = nil, nil
 	x.ReplyPolicy, y.ReplyPolicy = nil, nil
 	x.LintReport, y.LintReport, x.TelemetryLintReport, y.TelemetryLintReport = nil, nil, nil, nil
 	x.Version, y.Version, x.At, y.At = 0, 0, time.Time{}, time.Time{}
@@ -1101,6 +1103,7 @@ func (s *Service) finishSuggestionReply(ctx context.Context, it *InboxItem, a *I
 		if tellProcessing {
 			s.tellSoon(ctx, it)
 		}
+		settleInboxSpawnedTodos(ctx, s, it.ID, inboxcontext.TriggerReplied)
 	}
 	return out, err
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -436,6 +437,9 @@ func (s *Service) actOnSuggestion(ctx context.Context, id string, in suggestionR
 		if enabled && it.Agent != nil && len(it.Agent.Pending) > 0 {
 			s.tellSoon(ctx, it)
 		}
+		if execute && g.Kind == SuggestConclusion {
+			settleInboxSpawnedTodos(ctx, s, it.ID, inboxcontext.TriggerArchived)
+		}
 		b.mu.Lock()
 		out := it.listed()
 		b.mu.Unlock()
@@ -531,6 +535,7 @@ func (s *Service) confirmReply(ctx context.Context, it *InboxItem, g *InboxSugge
 	s.saveInbox(ctx, []*InboxItem{it})
 	if err == nil {
 		s.tellSoon(ctx, it)
+		settleInboxSpawnedTodos(ctx, s, it.ID, inboxcontext.TriggerReplied)
 	}
 	return out, err
 }

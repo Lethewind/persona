@@ -36,5 +36,6 @@
   "thread_state_merged": "Merged",
   "thread_state_closed": "Closed",
   "auto_start_at": "Auto-starts Agent at {time}",
-  "auto_start_soon": "Auto-starting Agent shortly"
+  "auto_start_soon": "Auto-starting Agent shortly",
+  "suggestion_links": "Related links"
 }

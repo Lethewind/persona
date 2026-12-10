@@ -32,5 +32,7 @@
   "topology_changed": "待办有更新。请刷新待办列表后重试。",
   "workspace_parent_required": "请选择父任务。",
   "split_children_changed": "这次拆分生成的部分待办已移动或删除。请刷新待办列表，再尝试拆分。",
-  "outside_decision_pending": "请先处理这条待定事项，再完成或删除。"
+  "outside_decision_pending": "请先处理这条待定事项，再完成或删除。",
+  "inbox_settled_replied": "关联收件箱事项已回复，自动收口备稿待办",
+  "inbox_settled_archived": "关联收件箱事项已归档，自动收口备稿待办"
 }

@@ -195,3 +195,10 @@ type InboxGroup struct {
 	Connector string `json:"connector"`
 	Thread    string `json:"thread"`
 }
+
+// InboxSuggestionLink is one structured clickable artifact or reference link surfaced on an Inbox suggestion card
+// (such as a Feishu sheet/doc, dashboard, or PR), preserved independently of the 600-rune note limit.
+type InboxSuggestionLink struct {
+	Title string `json:"title,omitempty"`
+	URL   string `json:"url"`
+}

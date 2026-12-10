@@ -32,5 +32,7 @@
   "topology_changed": "The to-do changed. Refresh your to-dos and try again.",
   "workspace_parent_required": "Choose a parent task.",
   "split_children_changed": "Some to-dos from this split were moved or removed. Refresh your to-dos before splitting again.",
-  "outside_decision_pending": "Answer this decision before closing or deleting it."
+  "outside_decision_pending": "Answer this decision before closing or deleting it.",
+  "inbox_settled_replied": "Settled automatically after the linked Inbox item was replied to",
+  "inbox_settled_archived": "Settled automatically after the linked Inbox item was archived"
 }

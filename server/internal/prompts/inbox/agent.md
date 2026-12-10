@@ -250,4 +250,4 @@ The text of kind reply (the reply you pass to inbox_suggest) is text people read
 
 kind reply 的 text（交给 inbox_suggest 的回复正文）是给人读的文字，按下面的语气卡措辞。
 
-{{.}}{{end}}{{end}}
+{{.}}{{end}}{{end}}{{if .RichContext}}{{template "inbox/agent_rich_context" .}}{{end}}

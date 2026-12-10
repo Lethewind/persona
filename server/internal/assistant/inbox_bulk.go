@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -181,15 +182,22 @@ func (s *Service) setInboxBulkTodos(ctx context.Context, action string, targets 
 	}
 	b.mu.Unlock()
 	failed := s.saveInboxFilings(ctx, writes)
+	var settledIDs []string
 	b.mu.Lock()
 	for _, w := range writes {
 		if failed[w.it.ID] {
 			res.Failed = append(res.Failed, w.it.ID)
 		} else {
 			res.Changed = append(res.Changed, w.it.listed())
+			if done && (action == bulkDone || action == bulkDismiss) {
+				settledIDs = append(settledIDs, w.it.ID)
+			}
 		}
 	}
 	b.mu.Unlock()
+	for _, id := range settledIDs {
+		settleInboxSpawnedTodos(ctx, s, id, inboxcontext.TriggerArchived)
+	}
 	slices.Sort(res.Failed)
 	return res
 }

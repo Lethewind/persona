@@ -269,6 +269,37 @@ type InboxAgent struct {
 	// ToneCard is the owner's tone card bound where the reply goes, already inside its guardrail (RenderToneCard, as
 	// the owner), in its own section after the style sections; empty renders the message as it was before cards.
 	ToneCard string
+	// RichContext carries bounded, privacy-filtered local background for the AI twin's first turn
+	// (sender metadata without private DM summaries, project progress logs, active/recent tasks
+	// without internal IDs, and earlier same-chat history). Nil leaves the rendered prompt byte-identical.
+	RichContext *InboxAgentRichContext
+}
+
+// InboxAgentRichContext holds bounded, privacy-filtered local context for the automatic Inbox AI twin
+// (inbox/agent_rich_context). All fields are optional; nil omits the entire block.
+type InboxAgentRichContext struct {
+	Now          string                  // latest message timestamp in the owner's timezone
+	ReplyTarget  string                  // latest sender and preview anchor
+	ReplyTo      string                  // destination label when known
+	PersonName   string                  // sender display name from KB metadata
+	PersonInfo   string                  // bounded sender metadata (never private DM summary sections)
+	Projects     []InboxAgentRichProject // relevant project updates / recent logs
+	Tasks        []InboxAgentRichTask    // active & recently completed relevant tasks (internal IDs stripped)
+	ExtraHistory string                  // bounded earlier messages from the same conversation only
+}
+
+// InboxAgentRichProject is one relevant project update for the automatic Inbox AI twin.
+type InboxAgentRichProject struct {
+	Name    string
+	Summary string   // omitted when already rendered in KBContext.Projects
+	Recent  []string // latest timeline log lines
+}
+
+// InboxAgentRichTask is one active or recently completed task summary for the automatic Inbox AI twin.
+type InboxAgentRichTask struct {
+	Title  string
+	State  string
+	Detail string
 }
 
 // InboxHandoffTarget is an eligible existing conversation on this manager listed in inbox/agent (#13562).

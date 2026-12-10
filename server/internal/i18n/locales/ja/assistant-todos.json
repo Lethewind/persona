@@ -32,5 +32,7 @@
   "topology_changed": "ToDoが変更されました。ToDo一覧を更新してから、もう一度お試しください。",
   "workspace_parent_required": "親タスクを選択してください。",
   "split_children_changed": "分割で作成されたToDoの一部が移動または削除されました。ToDo一覧を更新してから、もう一度お試しください。",
-  "outside_decision_pending": "この判断に回答してから完了または削除してください。"
+  "outside_decision_pending": "この判断に回答してから完了または削除してください。",
+  "inbox_settled_replied": "関連する受信箱の案件に返信したため、下書き準備タスクを自動完了しました",
+  "inbox_settled_archived": "関連する受信箱の案件を完了したため、下書き準備タスクを自動完了しました"
 }

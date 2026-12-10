@@ -88,6 +88,9 @@ var listedDrops = map[string]string{
 	"agent.task_match_of":          "#18841: the item's Last the task judge's match answers, so an older match never routes a newer event",
 	"agent.task_match_high":        "#18841: whether that match was an evidenced high-confidence one that may forward",
 	"agent.recovery_attempts":      "#27422: server-side backoff counter for recovering a dead processing conversation; listed() strips it and no client reads it",
+	"agent.auto_start_of":          "#29074: server-side item Last watermark preventing repeat auto-starts; listed() strips it",
+	"agent.auto_agent_notify":      "#29074: server-side pending auto-start Agent completion notification state; listed() strips it",
+	"agent.spawned_todo_ids":       "server-side tracked prep to-dos spawned by this item's processing conversation; listed() strips it",
 	// Deterministic PR/Issue to-do auto-forward bookkeeping (inbox_forward.go: InboxTodoForward).
 	"todo_forward.last": "bookkeeping: the item's Last when deterministic auto-forward last acted",
 	// Each handoff's request bookkeeping (inbox_handling.go: InboxHandoff).

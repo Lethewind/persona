@@ -4,8 +4,8 @@
 // Drawn only for an item that carries this phase's fields (lib/inbox-events.ts `hasEvent`).
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
-  actOnSuggestion, autoStartNotice, canExpand, chainRows, chainTap, chainTime, firstLine, handlingFailed, handlingWord, preparing, suggestionButtons, suggestionTitle,
-  type ChainEntry, type ChainTap, type InboxSuggestion,
+  actOnSuggestion, autoStartNotice, canExpand, chainRows, chainTap, chainTime, firstLine, handlingFailed, handlingWord, preparing, safeSuggestionLinks, suggestionButtons, suggestionTitle,
+  type ChainEntry, type ChainTap, type InboxSuggestion, type InboxSuggestionLink,
 } from "../../lib/inbox-events";
 import { getInbox, handOffToMain, isDone, itemKey, itemPath, itemRequest, itemRoute, reloadInbox, replaceItem, sameItem, suggestionAct, uncertainReplyKey, useInbox, type InboxItem } from "../../lib/inbox";
 import { conversationRoute } from "../../lib/conversation-page";
@@ -646,6 +646,32 @@ export function SuggestionCard({ item, suggestion: s, onSource }: SuggestionCard
   return <TextSuggestion key={cardKey} item={item} suggestion={s} onSource={onSource} />;
 }
 
+function SuggestionLinks({ links }: { links?: InboxSuggestionLink[] }) {
+  const safe = safeSuggestionLinks(links);
+  if (safe.length === 0) return null;
+  return (
+    <div className="mt-2 flex flex-col gap-1" data-suggestion-links>
+      <p className="text-submeta text-ink-3">{t("inbox-inboxevent.suggestion_links")}</p>
+      <div className="flex flex-wrap gap-1.5">
+        {safe.map((link) => (
+          <a
+            key={link.url}
+            href={link.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={link.url}
+            className="inline-flex max-w-full items-center gap-1 rounded-control bg-inset px-2 py-1 text-label font-medium text-accent-ink shadow-hairline transition-colors hover:bg-hover"
+            data-suggestion-link
+          >
+            <span className="min-w-0 truncate">{link.title}</span>
+            <Icon name="arrowUpRight" size={11} stroke={2.2} className="shrink-0" />
+          </a>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /**
  * A to-do suggestion (#6480): the title and the due day (and time) are fields right in the card, so one tap on "Add to to-dos" takes
  * them as they stand; a day alone is all day.
@@ -699,6 +725,7 @@ function TodoSuggestion({ item, suggestion: s }: { item: InboxItem; suggestion: 
         </>
       ) : <p className="mt-2 text-meta text-ink">{title}</p>}
       {s.note && <p className="mt-1.5 text-label leading-relaxed text-ink-3">{s.note}</p>}
+      <SuggestionLinks links={s.links} />
       <div className="mt-3 flex flex-wrap justify-end gap-2">
         <Button tone="quiet" disabled={busy && acting !== "reject"} busy={acting === "reject"} onClick={() => void act("reject")}>{t("inbox-inboxevent.reject")}</Button>
         {canAdd && <Button tone="accent" icon="check" disabled={!title.trim() || (busy && acting !== "confirm")} busy={acting === "confirm"} onClick={() => void act("confirm")}>{t("lib-inbox-events.add_todo")}</Button>}
@@ -849,6 +876,7 @@ function TextSuggestion({ item, suggestion: s, onSource }: SuggestionCardProps) 
         <p className={cx("text-submeta font-medium", label === "failed" ? "text-red" : "text-ink-2")}>{t(`assistant-handoffcard.${label}`)}</p>
         <ReplyRichText text={attempt.text} className="mt-1.5 text-meta leading-relaxed text-ink" dataSuggestionText />
         <BoundMentions text={attempt.text} mentions={attempt.mentions ?? s.mentions} sent={attempt.status === "sent"} className="mt-1.5" />
+        <SuggestionLinks links={s.links} />
         {Number.isFinite(Date.parse(attempt.at)) && <time dateTime={attempt.at} className="mt-1 block text-submeta text-ink-3">{chainTime(attempt.at)}</time>}
         {label !== "sent" && <p role="status" className="mt-2 text-meta text-ink-2">
           {t(`assistant-handoffcard.${label === "failed" ? retryable ? "retry_hint" : "failed_hint" : label + "_hint"}`)}
@@ -942,6 +970,7 @@ function TextSuggestion({ item, suggestion: s, onSource }: SuggestionCardProps) 
             </p>
           ))}
           {s.note && <p className="mt-1.5 text-label leading-relaxed text-ink-3">{s.note}</p>}
+          <SuggestionLinks links={s.links} />
           {showSenderPicker && <OutboundSenderPicker selection={sender} tone={tone} />}
           {!targetStale && <div className="mt-3 flex flex-wrap justify-end gap-2">
             <Button tone="quiet" disabled={busy && acting !== "reject"} busy={acting === "reject"} onClick={() => void act("reject")}>{t("inbox-inboxevent.reject")}</Button>

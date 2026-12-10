@@ -14,6 +14,9 @@ type InboxMention = connector.InboxMention
 // InboxMentionUserID is the verified external user ID an InboxMention binds.
 type InboxMentionUserID = connector.MentionUserID
 
+// InboxSuggestionLink is one structured external artifact link shown on a suggestion card.
+type InboxSuggestionLink = assistantwire.InboxSuggestionLink
+
 // The processing conversation bound to an event (InboxItem.Handling) and the manager's suggestion on it
 // (InboxItem.Suggestion), docs/assistant/inbox.md "Events and handling chain".
 
@@ -54,11 +57,12 @@ type InboxSuggestion struct {
 	MachineID string `json:"machine_id,omitempty"`
 	// SessionID and TargetTitle name the existing conversation a handoff suggestion targets (#13562).
 	// Conversation remains the author conversation that submitted a write-back suggestion.
-	SessionID   string         `json:"session_id,omitempty"`
-	TargetTitle string         `json:"target_title,omitempty"`
-	Mentions    []InboxMention `json:"mentions,omitempty"`
-	Changes     []DocChange    `json:"changes,omitempty"`
-	At          time.Time      `json:"at"`
+	SessionID   string                `json:"session_id,omitempty"`
+	TargetTitle string                `json:"target_title,omitempty"`
+	Mentions    []InboxMention        `json:"mentions,omitempty"`
+	Changes     []DocChange           `json:"changes,omitempty"`
+	Links       []InboxSuggestionLink `json:"links,omitempty"`
+	At          time.Time             `json:"at"`
 	// AutoStartAt is when the server will automatically start a kind="agent" suggestion if the owner does not act first.
 	AutoStartAt *time.Time `json:"auto_start_at,omitempty"`
 	// TargetStale is set on the listed copy when this non-mail reply answers an earlier source position or destination.

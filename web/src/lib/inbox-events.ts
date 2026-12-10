@@ -38,6 +38,46 @@ export interface InboxMention {
   name: string;
 }
 
+export interface InboxSuggestionLink {
+  title?: string;
+  url: string;
+}
+
+const MAX_SUGGESTION_LINKS = 5;
+
+/** Validate, deduplicate, and cap structured suggestion artifact links (http/https only, no credentials). */
+export function safeSuggestionLinks(links?: InboxSuggestionLink[]): { title: string; url: string }[] {
+  if (!links?.length) return [];
+  const out: { title: string; url: string }[] = [];
+  const seen = new Set<string>();
+  for (const item of links) {
+    if (out.length >= MAX_SUGGESTION_LINKS) break;
+    const raw = item?.url?.trim();
+    if (!raw || raw.length > 2048 || /[\u0000-\u0020\u007f-\u009f]/.test(raw)) continue;
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      continue;
+    }
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname || parsed.username || parsed.password) {
+      continue;
+    }
+    const key = `${parsed.protocol}//${parsed.host.toLowerCase()}${parsed.pathname === "/" ? "" : parsed.pathname}${parsed.search}${parsed.hash}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const cleanTitle = (item.title ?? "").replace(/\s+/g, " ").trim();
+    let title = cleanTitle;
+    if (!title) {
+      const segs = parsed.pathname.split("/").filter(Boolean);
+      const host = parsed.hostname.toLowerCase();
+      title = segs.length >= 2 ? `${host}/${segs[segs.length - 2]}/${segs[segs.length - 1]}` : segs.length === 1 ? `${host}/${segs[0]}` : host;
+    }
+    out.push({ title: title.slice(0, 80), url: raw });
+  }
+  return out;
+}
+
 export function activeMentions(text: string, mentions?: InboxMention[]): InboxMention[] {
   if (!text || !mentions?.length || !text.includes("@")) return [];
   const names: string[] = [];
@@ -67,6 +107,7 @@ export interface InboxSuggestion extends InboxSuggestionOffers {
   session_id?: string;
   target_title?: string;
   changes?: DocChange[];
+  links?: InboxSuggestionLink[];
   at?: string;
   /** When the server will automatically start this kind="agent" suggestion unless the user acts first. */
   auto_start_at?: string;

@@ -9,11 +9,9 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 // Matching owns no source actions: it only proposes a reversible task link from this manager's snapshot.
@@ -73,70 +71,11 @@ func (s *Service) matchPlannedInbox(ctx context.Context, machine, conversation s
 
 func softTaskText(t PlanTask) string { return t.Title + "\n" + t.Prompt + "\n" + t.InboxMatchText }
 
-func softNormalize(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
-
-// Names are whole normalized phrases, never substrings of a different group or person's name.
-func softPhrase(text, phrase string) bool {
-	text, phrase = softNormalize(text), softNormalize(phrase)
-	if phrase == "" {
-		return false
-	}
-	for start := 0; start <= len(text); {
-		i := strings.Index(text[start:], phrase)
-		if i < 0 {
-			return false
-		}
-		i += start
-		end := i + len(phrase)
-		before, after := true, true
-		if i > 0 {
-			r, _ := utf8.DecodeLastRuneInString(text[:i])
-			before = !unicode.IsLetter(r) && !unicode.IsDigit(r)
-		}
-		if end < len(text) {
-			r, _ := utf8.DecodeRuneInString(text[end:])
-			after = !unicode.IsLetter(r) && !unicode.IsDigit(r)
-		}
-		if before && after {
-			return true
-		}
-		start = end
-	}
-	return false
-}
-
-var softURL = lazyre.New(`https?://[^\s<>"\x60]+`)
-
-func softURLs(text string) []string {
-	var out []string
-	for _, u := range softURL.FindAllString(text, -1) {
-		// A bare origin is not a discriminating URL.
-		rest := u[strings.Index(u, "://")+3:]
-		if i := strings.IndexByte(rest, '/'); i >= 0 && len(rest[i:]) > 1 {
-			out = append(out, u)
-		}
-	}
-	return out
-}
-func softSharedURL(a, b string) bool {
-	urls := softURLs(a)
-	for _, u := range softURLs(b) {
-		if slices.Contains(urls, u) {
-			return true
-		}
-	}
-	return false
-}
-func softDistinct(text string) bool {
-	text = softNormalize(text)
-	chars := map[rune]bool{}
-	for _, r := range text {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			chars[r] = true
-		}
-	}
-	return utf8.RuneCountInString(text) >= 32 && len(chars) >= 12
-}
+func softNormalize(s string) string          { return inboxcontext.SoftNormalize(s) }
+func softPhrase(text, phrase string) bool    { return inboxcontext.SoftPhrase(text, phrase) }
+func softSharedURL(a, b string) bool         { return inboxcontext.SoftSharedURL(a, b) }
+func softDistinct(text string) bool          { return inboxcontext.SoftDistinct(text) }
+func softGroupPhrase(text, name string) bool { return inboxcontext.SoftGroupPhrase(text, name) }
 func softMessages(it *InboxItem) []InboxChainMessage {
 	var out []InboxChainMessage
 	for _, e := range it.Chain {
@@ -157,31 +96,6 @@ func softStrong(text string, it *InboxItem) bool {
 	}
 	// Preview is source text, unlike the generated summary and surrounding Context.
 	return softSharedURL(text, it.Preview) || softDistinct(it.Preview) && strings.Contains(softNormalize(text), softNormalize(it.Preview))
-}
-
-// A group name must end at a source-style delimiter or its own line, not inside a longer name.
-func softGroupPhrase(text, name string) bool {
-	name = softNormalize(name)
-	if name == "" {
-		return false
-	}
-	for _, line := range strings.Split(text, "\n") {
-		line = softNormalize(line)
-		for start := 0; start < len(line); {
-			i := strings.Index(line[start:], name)
-			if i < 0 {
-				break
-			}
-			i += start
-			tail := strings.TrimSpace(line[i+len(name):])
-			// i18n-ignore: delimiters in source group names and user messages, not displayed text.
-			if softPhrase(line, name) && (tail == "" || strings.ContainsRune(":,;.!?\"'[]()：，；。！？【】（）", []rune(tail)[0])) {
-				return true
-			}
-			start = i + len(name)
-		}
-	}
-	return false
 }
 
 func softPlace(it *InboxItem) string {

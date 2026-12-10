@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -543,6 +544,9 @@ func (s *Service) setInboxDone(ctx context.Context, id string, done, dismiss boo
 	failed := s.saveInboxFilings(ctx, []*inboxFiling{w})
 	if failed[id] {
 		return InboxItem{}, errInboxNotPersisted
+	}
+	if done {
+		settleInboxSpawnedTodos(ctx, s, id, inboxcontext.TriggerArchived)
 	}
 	b.mu.Lock()
 	out := it.listed()

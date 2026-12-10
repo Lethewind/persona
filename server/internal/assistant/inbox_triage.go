@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -1361,6 +1362,7 @@ func (s *Service) replyInboxDoFull(ctx context.Context, id, text, clientID strin
 		out := it.listed()
 		b.mu.Unlock()
 		s.markCardsSent(ctx, id, now, text, true)
+		settleInboxSpawnedTodos(ctx, s, id, inboxcontext.TriggerReplied)
 		return out, nil
 	}
 	var loc *time.Location
@@ -1407,6 +1409,7 @@ func (s *Service) replyInboxDoFull(ctx context.Context, id, text, clientID strin
 	}
 	// The item's cards in the assistant's conversations show it sent, wherever it was sent from.
 	s.markCardsSent(ctx, id, now, text, true)
+	settleInboxSpawnedTodos(ctx, s, id, inboxcontext.TriggerReplied)
 	return out, nil
 }
 

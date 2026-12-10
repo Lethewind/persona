@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
@@ -30,24 +31,26 @@ type suggestReported struct {
 }
 
 type suggestIn struct {
-	Kind     string                           `json:"kind"`
-	Text     string                           `json:"text"`
-	Note     string                           `json:"note"`
-	Handback bool                             `json:"handback"`
-	Outcome  string                           `json:"outcome"`
-	Recap    string                           `json:"recap"`
-	Title    string                           `json:"title"`
-	Summary  string                           `json:"summary"`
-	Machine  string                           `json:"machine"`
-	Session  string                           `json:"session"`
-	Cwd      string                           `json:"cwd"`
-	Due      string                           `json:"due"`
-	Related  []string                         `json:"related"`
-	Mentions []InboxMention                   `json:"mentions"`
-	Changes  []DocChange                      `json:"changes"`
-	Follow   *suggestFollow                   `json:"follow"`
-	Reported *suggestReported                 `json:"reported"`
-	TaskLink *assistantwire.TwinTaskLinkInput `json:"task_link,omitempty"`
+	Kind      string                           `json:"kind"`
+	Text      string                           `json:"text"`
+	Note      string                           `json:"note"`
+	Handback  bool                             `json:"handback"`
+	Outcome   string                           `json:"outcome"`
+	Recap     string                           `json:"recap"`
+	Title     string                           `json:"title"`
+	Summary   string                           `json:"summary"`
+	Machine   string                           `json:"machine"`
+	Session   string                           `json:"session"`
+	Cwd       string                           `json:"cwd"`
+	Due       string                           `json:"due"`
+	Related   []string                         `json:"related"`
+	Links     []InboxSuggestionLink            `json:"links,omitempty"`
+	Artifacts []InboxSuggestionLink            `json:"artifacts,omitempty"`
+	Mentions  []InboxMention                   `json:"mentions"`
+	Changes   []DocChange                      `json:"changes"`
+	Follow    *suggestFollow                   `json:"follow"`
+	Reported  *suggestReported                 `json:"reported"`
+	TaskLink  *assistantwire.TwinTaskLinkInput `json:"task_link,omitempty"`
 	// Item names the event: needed from a conversation it was handed to (Hand to AI, inbox_handoff.go).
 	Item           string `json:"item"`
 	ProcessingTurn string `json:"processing_turn"`
@@ -604,8 +607,9 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 		if legacySuggestion(it) != nil {
 			it.SuggestSeq = max(it.SuggestSeq, 1)
 		}
+		resolvedLinks := inboxcontext.ResolveSuggestionLinks(in.Links, in.Artifacts, in.Text, in.Note)
 		g := &InboxSuggestion{Version: it.SuggestSeq + 1, Kind: in.Kind, Text: in.Text, Note: clip(strings.TrimSpace(in.Note), 600),
-			Handback: in.Handback, Due: in.Due, Mentions: slices.Clone(in.Mentions), Changes: in.Changes, At: now, Cwd: strings.TrimSpace(in.Cwd), Conversation: from,
+			Handback: in.Handback, Due: in.Due, Mentions: slices.Clone(in.Mentions), Changes: in.Changes, Links: resolvedLinks, At: now, Cwd: strings.TrimSpace(in.Cwd), Conversation: from,
 			ReplyPolicy: cloneReplyPolicySnapshot(policySnap), ReplyInstruction: instructionID}
 		if policySnap != nil {
 			it.ReplyPolicy = cloneReplyPolicySnapshot(policySnap)
@@ -641,6 +645,9 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 			g.TargetTitle = handoffTarget.Title
 		}
 		if samePendingReply(it, g) {
+			if it.Suggestion != nil && len(it.Suggestion.Links) == 0 && len(g.Links) > 0 && suggestionAttempt(it, it.Suggestion.Version) == nil {
+				it.Suggestion.Links = g.Links
+			}
 			// The reply and its authority/target are unchanged. Keep its card/version and any failed or uncertain
 			// attempt, while still saving this call's independently supplied recap/title/relationship updates.
 			goto suggestionKept
