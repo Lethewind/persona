@@ -15,10 +15,8 @@ import (
 )
 
 // listedDrops are what listed() leaves out of an item with every exported field set (TestListedKeys), as JSON key
-// paths ("agent.pending", "chain[].turn_at"; a map's one key is "x"), each with why. A path covers the paths under it.
-// The list carries everything else the item encodes. The plan's step S8 moves InboxItem into a package of its own;
-// this test and TestWireSamples are how that move shows the list did not change
-// (docs/plans/plan-inbox-vertical-slice.md, section 3.2).
+// paths ("agent.pending", "chain[].turn_at"; a map's one key is "x"), each with why; a path covers paths under it.
+// Together with TestWireSamples this locks the listed() shape (docs/plans/plan-inbox-vertical-slice.md, section 3.2).
 var listedDrops = map[string]string{
 	// The item's bookkeeping, persisted, not listed (inbox.go: InboxItem).
 	"context":                 "the conversation as text, for triage and Hand to AI; GET /api/v1/inbox/{id} returns it",
@@ -94,6 +92,7 @@ var listedDrops = map[string]string{
 	"agent.auto_start_of":          "#29074: server-side item Last watermark preventing repeat auto-starts; listed() strips it",
 	"agent.auto_agent_notify":      "#29074: server-side pending auto-start Agent completion notification state; listed() strips it",
 	"agent.spawned_todo_ids":       "server-side tracked prep to-dos spawned by this item's processing conversation; listed() strips it",
+	"agent.debounce_until":         "server-side group chat debounce deadline; listed() strips it",
 	// Deterministic PR/Issue to-do auto-forward bookkeeping (inbox_forward.go: InboxTodoForward).
 	"todo_forward.last": "bookkeeping: the item's Last when deterministic auto-forward last acted",
 	// Each handoff's request bookkeeping (inbox_handling.go: InboxHandoff).
@@ -108,8 +107,7 @@ var listedDrops = map[string]string{
 	"translations.x.model_fingerprint": "which model translated it",
 }
 
-// listedDropsOpenPRs are paths open PRs add to the item and leave out of the list: listed here so those PRs merge
-// without touching this file. Move an entry to listedDrops when its PR lands; drop it when the PR closes.
+// listedDropsOpenPRs are paths open PRs leave out of listed() without touching this file; move to listedDrops on merge.
 var listedDropsOpenPRs = map[string]string{
 	"visibility_content_refs": "#11902: internal visibility provenance for merged and undone content, not client content",
 	"tier_was":                "#4512: what the item had before the user moved it, for Undo",

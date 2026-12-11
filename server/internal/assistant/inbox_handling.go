@@ -65,6 +65,8 @@ type InboxSuggestion struct {
 	At          time.Time             `json:"at"`
 	// AutoStartAt is when the server will automatically start a kind="agent" suggestion if the owner does not act first.
 	AutoStartAt *time.Time `json:"auto_start_at,omitempty"`
+	// AutoStartPaused explains why auto-start did not schedule ("work_hours" or "manual").
+	AutoStartPaused string `json:"auto_start_paused,omitempty"`
 	// TargetStale is set on the listed copy when this non-mail reply answers an earlier source position or destination.
 	TargetStale bool `json:"target_stale,omitempty"`
 	// Cwd is where an agent suggestion's Agent starts (the tool's cwd; "" home): kept, not listed.

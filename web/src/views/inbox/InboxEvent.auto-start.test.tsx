@@ -78,4 +78,26 @@ describe("auto-start agent suggestion hint", () => {
     expect(autoStartNotice({ kind: "agent", conversation: { machine_id: "m", session_id: "s" }, auto_start_at: future })).toBe("");
     expect(autoStartNotice({ kind: "agent", auto_start_at: new Date(Date.now() - 10_000).toISOString() })).toBe("Auto-starting Agent shortly");
   });
+
+  it("explains work_hours and manual pause reasons clearly on kind=agent cards", () => {
+    expect(autoStartNotice({ kind: "agent", auto_start_paused: "work_hours" })).toContain("Work hours");
+    expect(autoStartNotice({ kind: "agent", auto_start_paused: "manual" })).toContain("proposal only");
+    expect(autoStartNotice({ kind: "reply", auto_start_paused: "work_hours" })).toBe("");
+
+    const item = {
+      id: "i2",
+      source: "lark",
+      title: "Support Group",
+      suggestion: {
+        version: 1,
+        kind: "agent",
+        text: "Investigate intermittent latency",
+        auto_start_paused: "work_hours",
+      },
+    } as unknown as InboxItem;
+    act(() => root.render(<SuggestionCard item={item} suggestion={item.suggestion!} />));
+    const hint = host.querySelector("[data-auto-start-hint]");
+    expect(hint?.textContent).toContain("Work hours");
+    expect([...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Start")).toBeTruthy();
+  });
 });

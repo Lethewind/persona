@@ -51,6 +51,7 @@
   "cannot_policy": "这条内容不能按该选项设置规则。",
   "policy_tier": "档位只能是 action、fyi、noise 或留空。",
   "policy_twin": "AI 分身只能是 first、never 或留空。",
+  "policy_auto_agent": "自动启动策略只能是 auto、manual 或留空。",
   "no_policy": "没有这条收件箱规则。",
   "history_limit": "limit 必须是 1–{max} 之间的数字。",
   "group_min_items": "min_items 必须是 1–{max} 之间的数字。",

@@ -30,5 +30,8 @@
   "policy_tier_noise": "收起",
   "policy_twin_none": "按默认设置",
   "policy_twin_first": "分身优先",
-  "policy_twin_never": "不交由分身"
+  "policy_twin_never": "不交由分身",
+  "policy_auto_agent_none": "跟随全局",
+  "policy_auto_agent_auto": "始终自动启动",
+  "policy_auto_agent_manual": "仅出提案"
 }

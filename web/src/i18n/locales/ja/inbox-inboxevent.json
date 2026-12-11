@@ -37,5 +37,7 @@
   "thread_state_closed": "クローズ済み",
   "auto_start_at": "{time} に Agent を自動起動します",
   "auto_start_soon": "まもなく Agent を自動起動します",
-  "suggestion_links": "関連リンク"
+  "suggestion_links": "関連リンク",
+  "auto_start_paused_work_hours": "営業時間中のため自動起動は一時停止中（営業時間外のみ有効）— 手動で「開始」できます",
+  "auto_start_paused_manual": "ルールで提案のみに設定されているため、Agent は自動起動しません"
 }

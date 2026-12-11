@@ -345,6 +345,8 @@
   "herdr-notice.timeout",
   "home.session",
   "inbox-inboxevent.auto_start_at",
+  "inbox-inboxevent.auto_start_paused_manual",
+  "inbox-inboxevent.auto_start_paused_work_hours",
   "inbox-inboxevent.auto_start_soon",
   "inbox-inboxevent.reply_target_changed",
   "language.other_tab",

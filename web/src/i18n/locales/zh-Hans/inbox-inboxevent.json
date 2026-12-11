@@ -37,5 +37,7 @@
   "thread_state_closed": "已关闭",
   "auto_start_at": "将于 {time} 自动启动 Agent",
   "auto_start_soon": "即将自动启动 Agent",
-  "suggestion_links": "产物链接"
+  "suggestion_links": "产物链接",
+  "auto_start_paused_work_hours": "当前处于工作时段（仅非工作时间自动启动），可手动点击「开始」",
+  "auto_start_paused_manual": "已按规则设为仅出提案，不会自动启动 Agent"
 }

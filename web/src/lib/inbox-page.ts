@@ -18,7 +18,7 @@ import { displayInteractionTitle } from "./interaction-title";
 import type { Route } from "./router";
 import { getSession, getState } from "./store";
 import type { Interaction, Session } from "./types";
-import { type DocChange, type InboxDoc, type InboxItem, type InboxMute, type InboxMuteOption, type InboxParent, type InboxParentKind, type InboxPolicy, type InboxTree, type InboxTriage, type LarkMention, type LarkMessage, type LarkPart, type MailAccount, type MomentContent, type PolicyTier, type PolicyTwin, agentDraft, connectorReference, docTypeName, isLark, isLarkSource, itemKey, itemPath, itemRequest, itemRoute, kindLabel, sourceMailbox, unsentReplies } from "./inbox";
+import { type DocChange, type InboxDoc, type InboxItem, type InboxMute, type InboxMuteOption, type InboxParent, type InboxParentKind, type InboxPolicy, type InboxTree, type InboxTriage, type LarkMention, type LarkMessage, type LarkPart, type MailAccount, type MomentContent, type PolicyAutoAgent, type PolicyTier, type PolicyTwin, agentDraft, connectorReference, docTypeName, isLark, isLarkSource, itemKey, itemPath, itemRequest, itemRoute, kindLabel, sourceMailbox, unsentReplies } from "./inbox";
 
 const AT_ME = t("lib-inbox.kind_at_me");
 
@@ -385,11 +385,17 @@ export function policyTwinName(twin: PolicyTwin): string {
   return t(twin === "first" ? "lib-inbox-page.policy_twin_first" : twin === "never" ? "lib-inbox-page.policy_twin_never" : "lib-inbox-page.policy_twin_none");
 }
 
-/** What a policy does, for people: "Always Needs you · AI twin first", one part when it sets one. */
-export function policySummary(p: Pick<InboxPolicy, "tier" | "twin">): string {
+/** A policy auto-agent rule's words: "Always auto-start" / "Proposal only"; "" is "Follow global". */
+export function policyAutoAgentName(autoAgent: PolicyAutoAgent): string {
+  return t(autoAgent === "auto" ? "lib-inbox-page.policy_auto_agent_auto" : autoAgent === "manual" ? "lib-inbox-page.policy_auto_agent_manual" : "lib-inbox-page.policy_auto_agent_none");
+}
+
+/** What a policy does, for people: "Always Needs you · AI twin first · Always auto-start". */
+export function policySummary(p: Pick<InboxPolicy, "tier" | "twin" | "auto_agent">): string {
   const parts: string[] = [];
   if (p.tier) parts.push(policyTierName(p.tier));
   if (p.twin) parts.push(policyTwinName(p.twin));
+  if (p.auto_agent) parts.push(policyAutoAgentName(p.auto_agent));
   return parts.join(" · ");
 }
 

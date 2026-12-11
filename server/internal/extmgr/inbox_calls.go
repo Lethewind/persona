@@ -404,6 +404,15 @@ func (h *Manager) inboxConfigView(ctx context.Context) (assistantwire.InboxConfi
 	out.Agent.AutoStartAgent = twin.AutoStartAgent
 	delay := twin.AutoStartDelayMinutes
 	out.Agent.AutoStartDelayMinutes = &delay
+	out.Agent.AutoStartOffHoursOnly = twin.AutoStartOffHoursOnly
+	if twin.AutoStartOffHoursDelayMinutes != nil {
+		offDelay := *twin.AutoStartOffHoursDelayMinutes
+		out.Agent.AutoStartOffHoursDelayMinutes = &offDelay
+	} else {
+		out.Agent.AutoStartOffHoursDelayMinutes = nil
+	}
+	out.Agent.Concurrency = twin.Concurrency
+	out.Agent.GroupDebounceSeconds = twin.GroupDebounceSeconds
 	out.LarkAccount = h.inboxLarkAccount(ctx)
 	out.AgentPrefixes, out.AgentPrefixesUnreadable = h.inboxAgentPrefixes()
 	if h.mail != nil {

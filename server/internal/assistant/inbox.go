@@ -409,7 +409,7 @@ func (it *InboxItem) listed() InboxItem {
 		a.ProcessingTurn, a.ToneCard = "", proto.ToneCardRef{}
 		a.InterruptedByDisable = false
 		a.DeferredAt, a.WakeSlot = nil, false
-		a.AutoAgentNotify, a.AutoStartOf = nil, ""
+		a.AutoAgentNotify, a.AutoStartOf, a.DebounceUntil = nil, "", time.Time{}
 		c.Agent = &a
 	}
 	if it.TodoForward != nil {

@@ -4,6 +4,8 @@
   "tier": "Where it goes",
   "twin": "AI twin",
   "twin_note": "To use these rules, turn on AI twin for this assistant in Settings › Assistant preferences.",
+  "auto_agent": "Auto-start Agent",
+  "auto_agent_note": "Choose whether Agent proposals from here auto-start. “Never AI twin” and safety rules always take precedence.",
   "save": "Save",
   "cancel": "Cancel",
   "remove": "Remove",

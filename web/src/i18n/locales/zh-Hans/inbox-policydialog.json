@@ -4,6 +4,8 @@
   "tier": "归类位置",
   "twin": "AI 分身",
   "twin_note": "要使用这些规则，请在「设置 › 助手偏好」中为此助手开启 AI 分身。",
+  "auto_agent": "自动启动 Agent",
+  "auto_agent_note": "设置此来源的 Agent 提案是否自动启动。「不交由分身」及安全拦截规则始终优先。",
   "save": "保存",
   "cancel": "取消",
   "remove": "移除",

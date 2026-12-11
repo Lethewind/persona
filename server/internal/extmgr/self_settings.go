@@ -87,7 +87,42 @@ func (h *Manager) selfSettings(ctx context.Context) []selfSetting {
 				state, err := h.inboxTwin(ctx)
 				return strconv.Itoa(state.AutoStartDelayMinutes), err
 			},
-			set: h.setInboxTwinAutoStartDelaySetting})
+			set: h.setInboxTwinAutoStartDelaySetting},
+		selfSetting{key: inboxTwinAutoStartOffHoursOnlyKey, title: ss(l, "title_inbox_twin_off_hours_only"),
+			about: "whether global AI twin auto-start runs only during off-hours (outside Mon–Fri 09:00–19:00 in the user's timezone; default false)",
+			value: "a boolean (true restricts global auto-start to off-hours, false allows any time)",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.FormatBool(state.AutoStartOffHoursOnly), err
+			},
+			set: h.setInboxTwinOffHoursOnlySetting},
+		selfSetting{key: inboxTwinAutoStartOffHoursDelayKey, title: ss(l, "title_inbox_twin_off_hours_delay"),
+			about: "optional wait time in minutes during off-hours before auto-starting an Agent (null uses the normal delay; range 0–60)",
+			value: "an integer from 0 to 60, or null to use the normal delay",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				if state.AutoStartOffHoursDelayMinutes == nil {
+					return ss(l, "none"), err
+				}
+				return strconv.Itoa(*state.AutoStartOffHoursDelayMinutes), err
+			},
+			set: h.setInboxTwinOffHoursDelaySetting},
+		selfSetting{key: inboxTwinConcurrencyKey, title: ss(l, "title_inbox_twin_concurrency"),
+			about: "how many Inbox AI twin conversations or auto-started Agents may run at the same time (default 1; range 1–5)",
+			value: "an integer from 1 to 5",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.Itoa(state.Concurrency), err
+			},
+			set: h.setInboxTwinConcurrencySetting},
+		selfSetting{key: inboxTwinGroupDebounceKey, title: ss(l, "title_inbox_twin_group_debounce"),
+			about: "seconds to wait for rapid consecutive group chat messages to settle before starting or waking an AI twin turn (0 disables debounce; range 0–120)",
+			value: "an integer from 0 to 120",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.Itoa(state.GroupDebounceSeconds), err
+			},
+			set: h.setInboxTwinGroupDebounceSetting})
 	if h.mail != nil {
 		out = append(out, selfSetting{key: "mail.accounts", title: ss(l, "title_mail"),
 			about: "the user's mail accounts: Persona reads them in the inbox and mail_* use them. add connects (IMAP and SMTP) before saving; " +

@@ -69,77 +69,26 @@ var errSuggestFiled = errSuggestion{"this inbox item is already filed, so the su
 var errReportedFiled = errSuggestion{"this inbox item is already filed, so the reported step was not recorded; end this turn"}
 var errTodoFromHandoff = errSuggestion{"a to-do is suggested by the conversation that processes the item, not one it was handed to"}
 
-// check holds a suggestion to the rules before anything is kept.
 func (in *suggestIn) check() error {
-	in.Kind, in.Text, in.Outcome = strings.TrimSpace(in.Kind), strings.TrimSpace(in.Text), strings.TrimSpace(in.Outcome)
-	in.Machine, in.Session = strings.TrimSpace(in.Machine), strings.TrimSpace(in.Session)
-	if in.Kind != "" && in.Follow != nil {
-		return errSuggestion{"give either kind (reply, agent, handoff, conclusion or todo) or follow, not both: follow says this turn only waits on the other side"}
-	}
+	var repText, repBy string
 	if in.Reported != nil {
 		in.Reported.Text = clip(oneLine(strings.TrimSpace(in.Reported.Text)), 120)
-		in.Reported.By = strings.TrimSpace(in.Reported.By)
-		if in.Reported.Text == "" {
-			return errSuggestion{"reported.text is required: say one thing that was actually done"}
-		}
-		switch in.Reported.By {
-		case "":
-			in.Reported.By = ViaAssistant
-		case ViaAgent, ViaAssistant:
-		default:
-			return errSuggestion{fmt.Sprintf("reported.by %q: one of agent, assistant", in.Reported.By)}
-		}
+		repText, repBy = in.Reported.Text, in.Reported.By
 	}
+	var validateLink func() error
 	if in.TaskLink != nil {
-		if err := taskapp.ValidateTwinTaskLink(in.TaskLink); err != nil {
-			return errSuggestion{err.Error()}
-		}
+		validateLink = func() error { return taskapp.ValidateTwinTaskLink(in.TaskLink) }
 	}
-	switch in.Kind {
-	case "":
-		if strings.TrimSpace(in.Recap) == "" && in.Reported == nil && in.TaskLink == nil && in.Follow == nil {
-			return errSuggestion{"give kind (reply, agent, handoff, conclusion or todo) with text, at least recap, a reported step, follow, or task_link"}
-		}
-		if in.Session != "" {
-			return errSuggestion{"session goes with kind handoff only"}
-		}
-		return nil
-	case SuggestReply, SuggestAgent, SuggestHandoff, SuggestConclusion, SuggestTodo:
-	default:
-		return errSuggestion{fmt.Sprintf("kind %q: one of reply, agent, handoff, conclusion, todo", in.Kind)}
+	var rBy, errMsg string
+	in.Kind, in.Text, in.Outcome, in.Machine, in.Session, in.Due, rBy, errMsg = inboxautoagent.ValidateSuggestionFields(
+		in.Kind, in.Text, in.Outcome, in.Machine, in.Session, in.Item, in.Due, in.Recap,
+		in.Handback, in.Follow != nil, in.Reported != nil, in.TaskLink != nil,
+		repText, repBy, len(in.Changes), len(in.Mentions), validateLink, draftPlaceholder, checkSuggestedDue)
+	if in.Reported != nil {
+		in.Reported.By = rBy
 	}
-	if in.Text == "" {
-		return errSuggestion{"text is required"}
-	}
-	if in.Kind == SuggestReply && !in.Handback {
-		// The user sends it with one tap: a blank left to fill in (<expected completion time>) would go out as it is.
-		if p := draftPlaceholder(in.Text); p != "" {
-			return errSuggestion{fmt.Sprintf("the reply leaves %s to fill in, and it goes out as it is: leave out what you could not find (say so in note) and submit again", p)}
-		}
-	}
-	if in.Kind == SuggestHandoff {
-		if strings.TrimSpace(in.Item) != "" {
-			return errSuggestion{"a handoff is suggested by the conversation that processes the item, not one it was handed to"}
-		}
-		if in.Machine == "" || in.Session == "" {
-			return errSuggestion{"handoff requires both machine and session: choose an eligible conversation listed in the prompt, or fall back to reply/agent"}
-		}
-	} else if in.Session != "" {
-		return errSuggestion{"session goes with kind handoff only"}
-	}
-	in.Due = strings.TrimSpace(in.Due)
-	if in.Kind == SuggestTodo {
-		if err := checkSuggestedDue(in.Due); err != nil {
-			return err
-		}
-	} else if in.Due != "" {
-		return errSuggestion{"due goes with a to-do only"}
-	}
-	if in.Kind != SuggestReply && len(in.Changes) > 0 {
-		return errSuggestion{"changes go with a reply only"}
-	}
-	if in.Kind != SuggestReply && len(in.Mentions) > 0 {
-		return errSuggestion{"mentions go with a reply only"}
+	if errMsg != "" {
+		return errSuggestion{errMsg}
 	}
 	if len(in.Mentions) > 0 {
 		normalized, err := normalizeReplyMentions(in.Text, in.Mentions)
@@ -147,15 +96,6 @@ func (in *suggestIn) check() error {
 			return err
 		}
 		in.Mentions = normalized
-	}
-	if in.Kind == SuggestConclusion {
-		switch in.Outcome {
-		case "":
-			in.Outcome = TierFYI
-		case TierFYI, "done":
-		default:
-			return errSuggestion{fmt.Sprintf("outcome %q: fyi or done", in.Outcome)}
-		}
 	}
 	return nil
 }
@@ -186,6 +126,8 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 		if err != nil {
 			return "", nil, nil, false, nil, err
 		}
+		loc = s.location(ctx)
+	} else if in.Kind == SuggestAgent {
 		loc = s.location(ctx)
 	}
 	if s.inboxReady(ctx) != nil {
@@ -635,8 +577,9 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 			if it.Agent != nil {
 				lastAuto = it.Agent.AutoStartOf
 			}
-			if inboxautoagent.ShouldSchedule(cfg.Agent, in.Kind, in.Handback, from != nil, it.open(), it.Last, lastAuto) {
-				g.AutoStartAt = inboxautoagent.ScheduleAt(cfg.Agent, now)
+			if b.policyTwin(it) != TwinNever {
+				g.AutoStartAt, g.AutoStartPaused = inboxautoagent.PlanSchedule(
+					cfg.Agent, b.policyAutoAgent(it), in.Kind, in.Handback, from != nil, it.open(), it.Last, lastAuto, now, loc)
 			}
 		}
 		if in.Kind == SuggestHandoff {
@@ -686,25 +629,7 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 				it.Tier = TierFYI
 			}
 		default:
-			var chainText string
-			switch {
-			case in.Handback:
-				chainText = i18n.T(l, "assistant-inbox_chain.suggested_handback")
-			case in.Kind == SuggestHandoff:
-				if handoffTarget.Main {
-					chainText = i18n.T(l, "assistant-inbox_chain.suggested_handoff_main")
-				} else if title := clip(oneLine(handoffTarget.Title), 40); title != "" {
-					chainText = i18n.T(l, "assistant-inbox_chain.suggested_handoff", i18n.Args{"title": title})
-				} else {
-					chainText = i18n.T(l, "assistant-inbox_chain.suggested_handoff_generic")
-				}
-			case in.Kind == SuggestAgent:
-				chainText = i18n.T(l, "assistant-inbox_chain.suggested_agent")
-			case in.Kind == SuggestTodo:
-				chainText = i18n.T(l, "assistant-inbox_chain.suggested_todo")
-			default:
-				chainText = i18n.T(l, "assistant-inbox_chain.suggested_reply")
-			}
+			chainText := inboxautoagent.SuggestionChainText(l, in.Kind, in.Handback, handoffTarget.Main, clip(oneLine(handoffTarget.Title), 40))
 			b.chainAdd(it, InboxChainEntry{Kind: ChainHandling, At: now, Text: chainText, Detail: clip(in.Text, 600), Link: link})
 		}
 		if in.Kind == SuggestReply && from == nil {

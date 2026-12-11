@@ -160,3 +160,138 @@ it("renders auto-start switch and wait time controls, supports 0 min immediate a
     { auto_start_delay_minutes: 12 },
   ]);
 });
+
+const extendedState = (over: Record<string, unknown> = {}) =>
+  Response.json({
+    enabled: true,
+    auto_start_agent: true,
+    auto_start_delay_minutes: 5,
+    auto_start_off_hours_only: false,
+    auto_start_off_hours_delay_minutes: null,
+    concurrency: 1,
+    group_debounce_seconds: 0,
+    writable: true,
+    ...over,
+  });
+
+it("folds advanced timing & parallel options by default, summarizes non-default values, and persists changes", async () => {
+  fetcher
+    .mockResolvedValueOnce(extendedState())
+    .mockResolvedValueOnce(extendedState({ auto_start_off_hours_only: true }))
+    .mockResolvedValueOnce(extendedState({ auto_start_off_hours_only: true, auto_start_off_hours_delay_minutes: 1 }))
+    .mockResolvedValueOnce(extendedState({ auto_start_off_hours_only: true, auto_start_off_hours_delay_minutes: null }))
+    .mockResolvedValueOnce(extendedState({ auto_start_off_hours_only: true, concurrency: 3 }))
+    .mockResolvedValueOnce(extendedState({ auto_start_off_hours_only: true, concurrency: 3, group_debounce_seconds: 30 }))
+    .mockResolvedValueOnce(extendedState({ auto_start_off_hours_only: true, concurrency: 3, group_debounce_seconds: 45 }));
+  await render();
+
+  const switches = () => [...host.querySelectorAll<HTMLButtonElement>('[role="switch"]')];
+  expect(switches()).toHaveLength(3); // AI twin, Auto-start Agent, Off-hours only
+
+  const advancedToggle = () => host.querySelector<HTMLButtonElement>('[data-inbox-twin-advanced] button[aria-expanded]')!;
+  const advancedSummary = () => host.querySelector<HTMLElement>("[data-inbox-twin-advanced-summary]")!;
+
+  // Advanced timing & parallel options start folded with default summary.
+  expect(advancedToggle().getAttribute("aria-expanded")).toBe("false");
+  expect(advancedSummary().textContent).toBe("Using defaults");
+  expect(advancedToggle().textContent).not.toContain("Customized");
+  expect(host.querySelector("[data-off-hours-delay-select]")).toBeNull();
+  expect(host.querySelector("[data-concurrency-select]")).toBeNull();
+  expect(host.querySelector("[data-group-debounce-select]")).toBeNull();
+
+  // Toggle off-hours only ON from the primary section.
+  await act(async () => switches()[2].click());
+
+  // Expand the progressive disclosure section to configure off-hours wait, parallel tasks, and rapid group wait.
+  await act(async () => advancedToggle().click());
+  expect(advancedToggle().getAttribute("aria-expanded")).toBe("true");
+  expect(host.textContent).toContain("Parallel tasks");
+  expect(host.textContent).toContain("Wait for rapid group messages");
+
+  // Set off-hours wait time to 1 min, then back to same as normal (null).
+  const offSelect = () => host.querySelector<HTMLSelectElement>("[data-off-hours-delay-select]")!;
+  expect(offSelect().value).toBe("same");
+  await act(async () => {
+    offSelect().value = "1";
+    offSelect().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(advancedToggle().textContent).toContain("Customized");
+  expect(advancedSummary().textContent).toContain("Off-hours wait: 1 min");
+
+  await act(async () => {
+    offSelect().value = "same";
+    offSelect().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(advancedSummary().textContent).toBe("Using defaults");
+
+  // Set parallel tasks to 3.
+  const concSelect = () => host.querySelector<HTMLSelectElement>("[data-concurrency-select]")!;
+  expect(concSelect().value).toBe("1");
+  await act(async () => {
+    concSelect().value = "3";
+    concSelect().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(advancedSummary().textContent).toContain("3 at once");
+
+  // Set rapid group message wait to recommended 30 s, then custom with invalid 121 and valid 45 s.
+  const debSelect = () => host.querySelector<HTMLSelectElement>("[data-group-debounce-select]")!;
+  expect(debSelect().value).toBe("0");
+  await act(async () => {
+    debSelect().value = "30";
+    debSelect().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(advancedSummary().textContent).toBe("3 at once · Group wait: 30 s");
+
+  await act(async () => {
+    debSelect().value = "custom";
+    debSelect().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const debInput = () => host.querySelector<HTMLInputElement>("[data-group-debounce-input]")!;
+  const setDebInput = (value: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(debInput(), value);
+    debInput().dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  await act(async () => setDebInput("121"));
+  await act(async () => debInput().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("0 to 120");
+  expect(fetcher).toHaveBeenCalledTimes(6);
+
+  await act(async () => setDebInput("45"));
+  await act(async () => debInput().dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(advancedSummary().textContent).toBe("3 at once · Group wait: 45 s");
+
+  // Folding keeps the live summary visible on the collapsed header.
+  await act(async () => advancedToggle().click());
+  expect(advancedToggle().getAttribute("aria-expanded")).toBe("false");
+  expect(advancedToggle().textContent).toContain("Customized");
+  expect(advancedSummary().textContent).toBe("3 at once · Group wait: 45 s");
+
+  const patches = fetcher.mock.calls.slice(1).map(([, init]) => JSON.parse(init.body));
+  expect(patches).toEqual([
+    { auto_start_off_hours_only: true },
+    { auto_start_off_hours_delay_minutes: 1 },
+    { auto_start_off_hours_delay_minutes: null },
+    { concurrency: 3 },
+    { group_debounce_seconds: 30 },
+    { group_debounce_seconds: 45 },
+  ]);
+});
+
+it("highlights non-default advanced values on the collapsed disclosure header on initial load", async () => {
+  fetcher.mockResolvedValueOnce(
+    extendedState({
+      auto_start_off_hours_only: true,
+      auto_start_off_hours_delay_minutes: 0,
+      concurrency: 2,
+      group_debounce_seconds: 30,
+    }),
+  );
+  await render();
+
+  const toggleBtn = host.querySelector<HTMLButtonElement>('[data-inbox-twin-advanced] button[aria-expanded]')!;
+  const summary = host.querySelector<HTMLElement>("[data-inbox-twin-advanced-summary]")!;
+  expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+  expect(toggleBtn.textContent).toContain("Customized");
+  expect(summary.textContent).toBe("Off-hours wait: immediate · 2 at once · Group wait: 30 s");
+});

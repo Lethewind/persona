@@ -30,5 +30,8 @@
   "policy_tier_noise": "折りたたみ",
   "policy_twin_none": "設定どおり",
   "policy_twin_first": "分身を優先",
-  "policy_twin_never": "分身は触れない"
+  "policy_twin_never": "分身は触れない",
+  "policy_auto_agent_none": "全体設定に従う",
+  "policy_auto_agent_auto": "常に自動起動",
+  "policy_auto_agent_manual": "提案のみ"
 }

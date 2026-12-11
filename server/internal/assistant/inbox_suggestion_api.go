@@ -558,6 +558,7 @@ func startConfirmedInboxAgent(ctx context.Context, s *Service, it *InboxItem, g 
 		launchPrompt = inboxautoagent.WrapPrompt(text)
 	}
 	args, _ := json.Marshal(map[string]string{"machine": machine, "cwd": cwd, "prompt": launchPrompt})
+	loc := s.location(ctx)
 	// Settings resolution can block. Reauthorize the live item and exact suggestion immediately before agent_start.
 	freshCfg, err := s.queryInboxConfig(ctx)
 	if err != nil {
@@ -572,13 +573,14 @@ func startConfirmedInboxAgent(ctx context.Context, s *Service, it *InboxItem, g 
 				b.mu.Unlock()
 				return InboxItem{}, nil
 			}
-			if !freshCfg.Agent.Enabled || !freshCfg.Agent.AutoStartAgent {
+			allowed, pauseReason := inboxautoagent.AllowsAutoStartAt(freshCfg.Agent, b.policyAutoAgent(it), time.Now(), loc)
+			if !freshCfg.Agent.Enabled || !allowed {
 				if it.Agent != nil {
 					it.Agent.AutoAgentNotify = nil
 				}
 				if freshCfg.Agent.Enabled && it.Suggestion == nil && it.SuggestSeq == g.Version {
 					restored := *g
-					restored.AutoStartAt = nil
+					restored.AutoStartAt, restored.AutoStartPaused = nil, pauseReason
 					it.Suggestion = &restored
 				} else if !freshCfg.Agent.Enabled {
 					b.releaseInboxAgent(it, HandlingFailed, i18n.T(b.userLang(), "assistant-inbox_agent.disabled"), time.Now(), false)
@@ -657,23 +659,75 @@ func startConfirmedInboxAgent(ctx context.Context, s *Service, it *InboxItem, g 
 	return out, err
 }
 
-func clearInboxAutoStarts(ctx context.Context, s *Service) {
+func reconcileInboxAutoStarts(ctx context.Context, s *Service) {
 	b := &s.inbox
 	if !b.loaded.Load() {
 		return
 	}
+	cfg, err := s.inboxConfigFresh(ctx)
+	if err != nil {
+		cfg = s.inboxConfig(ctx)
+	}
+	loc, now := s.location(ctx), time.Now()
 	b.mu.Lock()
 	var writes []*inboxWrite
 	for _, it := range b.items {
-		if it != nil && it.Suggestion != nil && it.Suggestion.AutoStartAt != nil {
+		if it == nil || it.Suggestion == nil || it.Suggestion.Kind != SuggestAgent || it.Suggestion.Handback || it.Suggestion.Conversation != nil {
+			continue
+		}
+		allowed, pause := inboxautoagent.AllowsAutoStartAt(cfg.Agent, b.policyAutoAgent(it), now, loc)
+		clearDeadline, nextPaused, changed := inboxautoagent.ReconcileSuggestionAutoStart(
+			allowed, b.policyTwin(it) == TwinNever, pause, it.Suggestion.AutoStartAt != nil, it.Suggestion.AutoStartPaused)
+		if changed {
 			w := beginWrite(it)
-			it.Suggestion.AutoStartAt = nil
+			if clearDeadline {
+				it.Suggestion.AutoStartAt = nil
+			}
+			it.Suggestion.AutoStartPaused = nextPaused
 			b.settle(w)
 			writes = append(writes, w)
 		}
 	}
 	b.mu.Unlock()
-	s.saveWrites(ctx, writes, "cleared auto-start deadlines")
+	s.saveWrites(ctx, writes, "reconciled auto-start deadlines")
+}
+
+func clearInboxDebouncesAt(ctx context.Context, s *Service, now time.Time, all bool, only ...inboxMove) {
+	b := &s.inbox
+	if all {
+		b.debounceWake.Stop()
+	}
+	b.mu.Lock()
+	var writes []*inboxWrite
+	for _, it := range b.items {
+		if it == nil || it.Agent == nil || it.Agent.DebounceUntil.IsZero() || (!all && it.Agent.DebounceUntil.After(now)) ||
+			(len(only) > 0 && !slices.Contains(only, inboxMove{it.ID, it.Last})) {
+			continue
+		}
+		w := beginWrite(it)
+		it.Agent.DebounceUntil = time.Time{}
+		b.settle(w)
+		writes = append(writes, w)
+	}
+	b.mu.Unlock()
+	s.saveWrites(ctx, writes, "cleared group debounce deadlines")
+}
+
+func syncInboxDebounceWake(s *Service, cfg InboxAgentConfig, now time.Time) {
+	b := &s.inbox
+	if !b.loaded.Load() || !cfg.Enabled || inboxautoagent.EffectiveGroupDebounce(cfg) <= 0 {
+		b.debounceWake.Stop()
+		return
+	}
+	b.mu.Lock()
+	var deadlines []time.Time
+	for _, it := range b.items {
+		if it != nil && it.open() && it.Agent != nil && !it.Agent.DebounceUntil.IsZero() {
+			deadlines = append(deadlines, it.Agent.DebounceUntil)
+		}
+	}
+	b.mu.Unlock()
+	inboxautoagent.SyncFutureDebounceWake(&b.debounceWake, deadlines, now, func() { s.handInbox(s.runCtx()) })
 }
 
 type autoAgentCandidate struct {
@@ -682,34 +736,15 @@ type autoAgentCandidate struct {
 	at      time.Time
 }
 
-func checkInboxAutoAgents(ctx context.Context, s *Service, now time.Time) {
+func checkInboxAutoAgents(ctx context.Context, s *Service, now time.Time, wakeDebounced ...bool) {
 	b := &s.inbox
 	if !b.loaded.Load() {
 		return
 	}
 	b.mu.Lock()
-	hasScheduled := false
-	for _, it := range b.items {
-		if it != nil && it.open() && it.Suggestion != nil && it.Suggestion.Kind == SuggestAgent && it.Suggestion.AutoStartAt != nil {
-			hasScheduled = true
-			break
-		}
-	}
-	b.mu.Unlock()
-	if !hasScheduled {
-		return
-	}
-	freshCfg, err := s.inboxConfigFresh(ctx)
-	if err != nil {
-		return
-	}
-	if !freshCfg.Agent.Enabled || !freshCfg.Agent.AutoStartAgent {
-		clearInboxAutoStarts(ctx, s)
-		return
-	}
-	b.mu.Lock()
-	running := 0
 	var cands []autoAgentCandidate
+	var debounceDeadlines []time.Time
+	running := 0
 	for _, it := range b.items {
 		if it == nil || !it.open() {
 			continue
@@ -720,22 +755,36 @@ func checkInboxAutoAgents(ctx context.Context, s *Service, now time.Time) {
 		if g := it.Suggestion; g != nil && g.Kind == SuggestAgent && !g.Handback && g.Conversation == nil && g.AutoStartAt != nil {
 			cands = append(cands, autoAgentCandidate{id: it.ID, version: g.Version, at: *g.AutoStartAt})
 		}
+		if it.Agent != nil && !it.Agent.DebounceUntil.IsZero() {
+			debounceDeadlines = append(debounceDeadlines, it.Agent.DebounceUntil)
+		}
 	}
-	due := inboxautoagent.DueCandidates(cands,
-		func(c autoAgentCandidate) time.Time { return c.at },
-		func(c autoAgentCandidate) string { return c.id },
-		now, running, inboxautoagent.AutoAgentConcurrency(freshCfg.Agent), inboxautoagent.MaxPerSweep)
 	b.mu.Unlock()
+	if (len(wakeDebounced) == 0 || wakeDebounced[0]) && len(debounceDeadlines) > 0 {
+		inboxautoagent.CollectDebounceWake(&b.debounceWake, debounceDeadlines, now, func() { s.handInbox(s.runCtx()) })
+	}
+	if len(cands) == 0 {
+		return
+	}
+	freshCfg, err := s.inboxConfigFresh(ctx)
+	if err != nil {
+		return
+	}
+	if !freshCfg.Agent.Enabled {
+		reconcileInboxAutoStarts(ctx, s)
+		return
+	}
+	loc := s.location(ctx)
+	due := inboxautoagent.DueCandidates(cands, func(c autoAgentCandidate) time.Time { return c.at },
+		func(c autoAgentCandidate) string { return c.id }, now, running, inboxautoagent.AutoAgentConcurrency(freshCfg.Agent), inboxautoagent.MaxPerSweep)
 	for i, cand := range due {
 		stepCfg := freshCfg
 		if i > 0 {
-			var cfgErr error
-			stepCfg, cfgErr = s.inboxConfigFresh(ctx)
-			if cfgErr != nil {
+			if stepCfg, err = s.inboxConfigFresh(ctx); err != nil {
 				return
 			}
-			if !stepCfg.Agent.Enabled || !stepCfg.Agent.AutoStartAgent {
-				clearInboxAutoStarts(ctx, s)
+			if !stepCfg.Agent.Enabled {
+				reconcileInboxAutoStarts(ctx, s)
 				return
 			}
 		}
@@ -746,16 +795,18 @@ func checkInboxAutoAgents(ctx context.Context, s *Service, now time.Time) {
 		b.mu.Lock()
 		live := b.items[cand.id]
 		if live != nil && live.open() && !b.autoStarting[cand.id] && (live.Handling == nil || live.Handling.State != HandlingAgent) {
-			g := live.Suggestion
-			if g != nil && g.Version == cand.version && g.Kind == SuggestAgent && !g.Handback && g.Conversation == nil && g.AutoStartAt != nil && !g.AutoStartAt.After(now) {
-				blocked := inboxVisibilityWithMembersExcludedLocked(b, live, stepCfg.Visibility) ||
-					b.policyTwin(live) == TwinNever ||
+			if g := live.Suggestion; g != nil && g.Version == cand.version && g.Kind == SuggestAgent && !g.Handback && g.Conversation == nil && g.AutoStartAt != nil && !g.AutoStartAt.After(now) {
+				allowed, pauseReason := inboxautoagent.AllowsAutoStartAt(stepCfg.Agent, b.policyAutoAgent(live), now, loc)
+				twinNever := b.policyTwin(live) == TwinNever
+				blocked := !allowed || twinNever || inboxVisibilityWithMembersExcludedLocked(b, live, stepCfg.Visibility) ||
 					(legacyReplyPolicyConfig(stepCfg.ReplyPolicy) && replyPolicyActionGate(live, g, stepCfg.ReplyPolicy) != nil) ||
-					verifyReplyPolicySuggestionLocked(live, g, nil, policy) != nil ||
-					(live.Last != "" && live.Agent != nil && live.Agent.AutoStartOf == live.Last)
+					verifyReplyPolicySuggestionLocked(live, g, nil, policy) != nil || (live.Last != "" && live.Agent != nil && live.Agent.AutoStartOf == live.Last)
 				if blocked {
 					clearWrite = beginWrite(live)
-					g.AutoStartAt = nil
+					g.AutoStartAt, g.AutoStartPaused = nil, ""
+					if !allowed && !twinNever {
+						g.AutoStartPaused = pauseReason
+					}
 					b.settle(clearWrite)
 				} else {
 					w = beginWrite(live)
@@ -768,16 +819,14 @@ func checkInboxAutoAgents(ctx context.Context, s *Service, now time.Time) {
 					if live.Agent.State == AgentDrafted {
 						live.Agent.State = AgentSkipped
 					}
-					live.Agent.AutoStartOf = live.Last
-					live.Agent.AutoAgentNotify = &inboxAutoAgentNotify{TriggerVersion: gCopy.Version}
+					live.Agent.AutoStartOf, live.Agent.AutoAgentNotify = live.Last, &inboxAutoAgentNotify{TriggerVersion: gCopy.Version}
 					b.chainAdd(live, InboxChainEntry{Kind: ChainConfirmed, At: now.UTC(), Via: ViaAssistant,
 						Text: i18n.T(b.userLang(), "assistant-inbox_chain.auto_started_agent"), Detail: gCopy.Text})
 					b.settle(w)
 					if b.autoStarting == nil {
 						b.autoStarting = map[string]bool{}
 					}
-					b.autoStarting[cand.id] = true
-					it = live
+					b.autoStarting[cand.id], it = true, live
 				}
 			}
 		}

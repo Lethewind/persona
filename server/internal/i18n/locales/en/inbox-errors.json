@@ -51,6 +51,7 @@
   "cannot_policy": "this item cannot get a rule by that",
   "policy_tier": "tier must be action, fyi, noise or empty",
   "policy_twin": "twin must be first, never or empty",
+  "policy_auto_agent": "auto_agent must be auto, manual or empty",
   "no_policy": "no such inbox rule",
   "history_limit": "limit must be a number from 1 to {max}",
   "group_min_items": "min_items must be a number from 1 to {max}",

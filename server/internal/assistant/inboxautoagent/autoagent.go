@@ -42,7 +42,7 @@ func EffectiveDelay(cfg assistantwire.InboxAgentConfig) time.Duration {
 // AutoAgentConcurrency returns the maximum number of auto-started Inbox Agents allowed to run
 // concurrently under cfg.
 func AutoAgentConcurrency(cfg assistantwire.InboxAgentConfig) int {
-	return max(cfg.Concurrency, 1)
+	return cfg.EffectiveConcurrency()
 }
 
 // ShouldSchedule reports whether a newly submitted Inbox suggestion is eligible to receive an

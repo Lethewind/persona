@@ -7,11 +7,23 @@ const path = "/settings/inbox-twin";
 export const DEFAULT_AUTO_START_DELAY_MINUTES = 5;
 export const MAX_AUTO_START_DELAY_MINUTES = 60;
 export const AUTO_START_DELAY_PRESETS = [0, 3, 5, 10, 15, 30] as const;
+export const OFF_HOURS_DELAY_PRESETS = [0, 1, 3, 5, 10] as const;
+export const DEFAULT_CONCURRENCY = 1;
+export const MIN_CONCURRENCY = 1;
+export const MAX_CONCURRENCY = 5;
+export const CONCURRENCY_OPTIONS = [1, 2, 3, 4, 5] as const;
+export const DEFAULT_GROUP_DEBOUNCE_SECONDS = 0;
+export const MAX_GROUP_DEBOUNCE_SECONDS = 120;
+export const GROUP_DEBOUNCE_PRESETS = [0, 15, 30, 60] as const;
 
 type TwinView = {
   enabled?: boolean;
   auto_start_agent?: boolean;
   auto_start_delay_minutes?: number;
+  auto_start_off_hours_only?: boolean;
+  auto_start_off_hours_delay_minutes?: number | null;
+  concurrency?: number;
+  group_debounce_seconds?: number;
   writable?: boolean;
 };
 
@@ -19,6 +31,10 @@ export type TwinPatch = {
   enabled?: boolean;
   auto_start_agent?: boolean;
   auto_start_delay_minutes?: number;
+  auto_start_off_hours_only?: boolean;
+  auto_start_off_hours_delay_minutes?: number | null;
+  concurrency?: number;
+  group_debounce_seconds?: number;
 };
 
 export type TwinState =
@@ -27,7 +43,14 @@ export type TwinState =
       enabled: boolean;
       autoStartAgent: boolean;
       autoStartDelayMinutes: number;
+      autoStartOffHoursOnly: boolean;
+      autoStartOffHoursDelayMinutes: number | null;
+      concurrency: number;
+      groupDebounceSeconds: number;
       supportsAutoStart: boolean;
+      supportsOffHours: boolean;
+      supportsConcurrency: boolean;
+      supportsGroupDebounce: boolean;
       writable: boolean;
     }
   | { kind: "legacy" }
@@ -45,15 +68,47 @@ function normalizeDelay(raw: unknown): number {
   return raw;
 }
 
+function normalizeOffHoursDelay(raw: unknown): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0 || raw > MAX_AUTO_START_DELAY_MINUTES) {
+    return null;
+  }
+  return raw;
+}
+
+function normalizeConcurrency(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < MIN_CONCURRENCY || raw > MAX_CONCURRENCY) {
+    return DEFAULT_CONCURRENCY;
+  }
+  return raw;
+}
+
+function normalizeDebounce(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0 || raw > MAX_GROUP_DEBOUNCE_SECONDS) {
+    return DEFAULT_GROUP_DEBOUNCE_SECONDS;
+  }
+  return raw;
+}
+
 function twinState(view: TwinView): TwinState {
   if (typeof view?.enabled !== "boolean") return { kind: "legacy" };
   const supportsAutoStart = typeof view.auto_start_agent === "boolean";
+  const supportsOffHours = typeof view.auto_start_off_hours_only === "boolean";
+  const supportsConcurrency = typeof view.concurrency === "number";
+  const supportsGroupDebounce = typeof view.group_debounce_seconds === "number";
   return {
     kind: "ready",
     enabled: view.enabled,
     autoStartAgent: supportsAutoStart ? view.auto_start_agent === true : false,
     autoStartDelayMinutes: normalizeDelay(view.auto_start_delay_minutes),
+    autoStartOffHoursOnly: supportsOffHours ? view.auto_start_off_hours_only === true : false,
+    autoStartOffHoursDelayMinutes: supportsOffHours ? normalizeOffHoursDelay(view.auto_start_off_hours_delay_minutes) : null,
+    concurrency: normalizeConcurrency(view.concurrency),
+    groupDebounceSeconds: normalizeDebounce(view.group_debounce_seconds),
     supportsAutoStart,
+    supportsOffHours,
+    supportsConcurrency,
+    supportsGroupDebounce,
     writable: view.writable === true,
   };
 }

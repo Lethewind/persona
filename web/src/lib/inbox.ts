@@ -1354,14 +1354,17 @@ export async function muteItem(item: InboxItem, o: InboxMuteOption): Promise<voi
 export type PolicyTier = "" | "action" | "fyi" | "noise";
 /** What a policy does with the AI twin: "first" hands it over first (even when not Needs you), "never" keeps it away; "" as configured. */
 export type PolicyTwin = "" | "first" | "never";
+/** What a policy does with auto-starting suggested Agents: "auto" always auto-starts, "manual" keeps proposals manual; "" follows global. */
+export type PolicyAutoAgent = "" | "auto" | "manual";
 
-/** A policy the user set (GET /api/v1/inbox/policies): items of `source` with `value` under `tag` get its tier and twin. */
+/** A policy the user set (GET /api/v1/inbox/policies): items of `source` with `value` under `tag` get its tier, twin, and auto-agent rule. */
 export interface InboxPolicy extends InboxMuteOption {
   id: string;
   source: string;
   source_name?: string;
   tier?: PolicyTier;
   twin?: PolicyTwin;
+  auto_agent?: PolicyAutoAgent;
   created_at?: string;
   updated_at?: string;
   /** Whose rule it is (several managers: each one keeps its own; listInboxPolicies stamps it); none: the default's. */
@@ -1377,10 +1380,15 @@ function policyReaches(source: string, o: InboxMuteOption, it: InboxItem, manage
 /**
  * Set the policy of what an item has under an option's tag (POST /api/v1/inbox/policies), or change it (PATCH, with
  * `id`): the open items it covers take its tier at once ("Your rule: <name>"); the hub does the same and the next
- * push confirms it; a failure puts them back. Setting neither part removes the policy. Resolves to the policy, or null
- * when the hub refused. `stamped`: name `manager` even when it is the default (a rule a list read from each manager).
+ * push confirms it; a failure puts them back. Setting none of tier/twin/auto_agent removes the policy. Resolves to the
+ * policy, or null when the hub refused. `stamped`: name `manager` even when it is the default (a rule a list read from each manager).
  */
-export async function saveInboxPolicy(target: { item?: InboxItem; option: InboxMuteOption; source: string; id?: string; manager?: string; stamped?: boolean }, tier: PolicyTier, twin: PolicyTwin): Promise<InboxPolicy | null> {
+export async function saveInboxPolicy(
+  target: { item?: InboxItem; option: InboxMuteOption; source: string; id?: string; manager?: string; stamped?: boolean },
+  tier: PolicyTier,
+  twin: PolicyTwin,
+  autoAgent: PolicyAutoAgent = "",
+): Promise<InboxPolicy | null> {
   const { option: o, source } = target;
   // the rule is the manager's whose item (or rule) it is: it reaches that manager's items only
   const owner = { manager: target.manager ?? target.item?.manager };
@@ -1391,9 +1399,9 @@ export async function saveInboxPolicy(target: { item?: InboxItem; option: InboxM
   const headers = target.stamped ? stampedHeaders(owner.manager) : itemHeaders(owner.manager);
   try {
     const r = target.id
-      ? await api<{ policy: InboxPolicy }>(`/inbox/policies/${enc(target.id)}`, { method: "PATCH", json: { tier, twin }, headers })
-      : await api<{ policy: InboxPolicy }>("/inbox/policies", { method: "POST", json: { item_id: target.item?.id, tag: o.tag, tier, twin }, headers });
-    toast(tier || twin ? t("lib-inbox.policy_saved", { name: o.name }) : t("lib-inbox.policy_removed", { name: o.name }), "ok");
+      ? await api<{ policy: InboxPolicy }>(`/inbox/policies/${enc(target.id)}`, { method: "PATCH", json: { tier, twin, auto_agent: autoAgent }, headers })
+      : await api<{ policy: InboxPolicy }>("/inbox/policies", { method: "POST", json: { item_id: target.item?.id, tag: o.tag, tier, twin, auto_agent: autoAgent }, headers });
+    toast(tier || twin || autoAgent ? t("lib-inbox.policy_saved", { name: o.name }) : t("lib-inbox.policy_removed", { name: o.name }), "ok");
     return r.policy && owner.manager ? { ...r.policy, manager: owner.manager } : r.policy;
   } catch (e) {
     set({ items: state.items.map((it) => before.get(itemKey(it)) ?? it) });

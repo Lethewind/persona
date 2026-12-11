@@ -35,7 +35,7 @@ import (
 // InboxAgentConfig is manager.json's inbox.agent (the hub hands it over in InboxConfig).
 type InboxAgentConfig = assistantwire.InboxAgentConfig
 
-func agentConcurrency(c InboxAgentConfig) int { return max(c.Concurrency, 1) }
+func agentConcurrency(c InboxAgentConfig) int { return c.EffectiveConcurrency() }
 
 // inboxOrdinaryRunning is the processing-conversation count that looking state already represents. A deferred row is
 // deliberately invisible here until the unified wake scheduler admits it. The caller holds inbox.mu.
@@ -143,9 +143,10 @@ type InboxAgent struct {
 	// Back is the handling state a waking note interrupted (waiting, done…): a turn that only updates the recap
 	// goes back to it.
 	Back string `json:"back,omitempty"`
-	// AutoAgentNotify and AutoStartOf track auto-started Agent runs (persisted, stripped from listed items).
+	// AutoAgentNotify, AutoStartOf, and DebounceUntil track auto-started Agent runs and group debounce (persisted, not listed).
 	AutoAgentNotify *inboxAutoAgentNotify `json:"auto_agent_notify,omitempty"`
 	AutoStartOf     string                `json:"auto_start_of,omitempty"`
+	DebounceUntil   time.Time             `json:"debounce_until,omitzero"`
 	// savingRetry keeps workers off an explicit retry until its row is committed.
 	savingRetry bool
 	// told counts the notes queued into Pending (in memory only): a message made of Pending carried those queued up
@@ -183,9 +184,9 @@ func (a *InboxAgent) keepToldOthers(delivered []inboxNote) {
 // lost: conversation sid was found gone.
 func (a *InboxAgent) lost(sid string) bool { return slices.Contains(a.Lost, sid) }
 
-// startDue says a queued agent waits for no backoff (a fresh judge's agent has no RetryAfter).
+// startDue says a queued agent waits for no backoff or active group debounce.
 func (a *InboxAgent) startDue(now time.Time) bool {
-	return a.RetryAfter == nil || !a.RetryAfter.After(now)
+	return (a.RetryAfter == nil || !a.RetryAfter.After(now)) && (a.DebounceUntil.IsZero() || !a.DebounceUntil.After(now))
 }
 
 func (a *InboxAgent) hasRetryNote() bool {
@@ -256,23 +257,20 @@ func (s *Service) handInbox(ctx context.Context) {
 func (s *Service) inboxTwinChangedCall(ctx context.Context, change assistantwire.InboxTwinChanged) (assistantwire.InboxAck, error) {
 	b := &s.inbox
 	b.cfgMu.Lock()
-	b.cfg.Agent.Enabled = change.Enabled
-	b.cfg.Agent.AutoStartAgent = change.AutoStartAgent
-	if change.AutoStartDelayMinutes != nil {
-		d := *change.AutoStartDelayMinutes
-		b.cfg.Agent.AutoStartDelayMinutes = &d
-	}
+	inboxautoagent.ApplyTwinChanged(&b.cfg.Agent, change)
 	b.cfgAt = time.Time{}
 	b.cfgMu.Unlock()
 	if err := s.inboxReady(ctx); err != nil {
 		return assistantwire.InboxAck{}, err
 	}
 	if !change.Enabled {
+		b.debounceWake.Stop()
 		s.releaseInboxAgents(ctx)
 	}
-	if !change.Enabled || !change.AutoStartAgent {
-		clearInboxAutoStarts(ctx, s)
+	if change.GroupDebounceSeconds != nil && *change.GroupDebounceSeconds == 0 {
+		clearInboxDebouncesAt(ctx, s, time.Time{}, true)
 	}
+	reconcileInboxAutoStarts(ctx, s)
 	s.handInbox(ctx)
 	return assistantwire.InboxAck{}, nil
 }
@@ -305,9 +303,10 @@ func (s *Service) handPass(ctx context.Context) {
 	}
 	now := time.Now()
 	s.sweepInboxAgents(ctx, cfg, now)
-	checkInboxAutoAgents(ctx, s, now)
+	clearInboxDebouncesAt(ctx, s, now, inboxautoagent.EffectiveGroupDebounce(cfg) <= 0)
+	checkInboxAutoAgents(ctx, s, now, false)
 	s.gateReplyPolicyQueue(ctx, policy, now.Add(-agentMaxAge(cfg)))
-	escalated := b.escalateWithPolicy(now.Add(-agentMaxAge(cfg)), now, policy)
+	escalated := b.escalateWithPolicyAndDebounce(now.Add(-agentMaxAge(cfg)), now, policy, cfg)
 	// The legacy queue gate runs in startInboxAgents below because escalateWithPolicy consumes compiled snapshots. Keep
 	// rows that gate will hold or release away from task judging and supervision first; their writes still persist and
 	// startInboxAgents still performs the same pending wait or release. Compiled rows were admitted by policy above.
@@ -344,6 +343,9 @@ func (s *Service) handPass(ctx context.Context) {
 	}
 	// A failed row gives the event back its old state: the next pass escalates it again.
 	s.saveWrites(ctx, escalated, "its escalation")
+	if len(escalated) > 0 {
+		syncInboxDebounceWake(s, cfg, time.Now())
+	}
 	if len(linked) > 0 {
 		s.forwardInboxToTodos(ctx) // newly judged input uses the same destination and receipt as an exact link
 	}
@@ -354,6 +356,7 @@ func (s *Service) handPass(ctx context.Context) {
 	s.superviseInbox(ctx, items, linked) // a supervised task's supervisor hears of its new messages (supervise_inbox.go)
 	s.deliverPending(ctx)
 	s.startInboxAgents(ctx, cfg)
+	syncInboxDebounceWake(s, cfg, time.Now())
 }
 
 // releaseInboxAgents returns unfinished twin work to the user even while promotion and starts are disabled.
@@ -396,7 +399,7 @@ func (b *inboxBook) releaseInboxAgent(it *InboxItem, state, reason string, now t
 			}
 		}
 		a.InterruptedByDisable = byDisable && active
-		a.Pending, a.Wake, a.Back, a.RetryAfter = nil, false, "", nil
+		a.Pending, a.Wake, a.Back, a.RetryAfter, a.DebounceUntil = nil, false, "", nil, time.Time{}
 		a.DeferredAt, a.WakeSlot = nil, false
 		a.AutoAgentNotify = nil
 		a.deliveryFails, a.deliveryAfter, a.RecoveryAttempts = 0, time.Time{}, 0
@@ -410,7 +413,7 @@ func inboxAgentReleaseState(it *InboxItem) (active, pending bool) {
 	a, h := it.Agent, it.Handling
 	active = it.open() && (h != nil && (h.State == HandlingLooking || h.State == HandlingAgent) ||
 		h == nil && a != nil && (a.State == AgentQueued || a.State == AgentRunning))
-	pending = a != nil && (len(a.Pending) > 0 || a.Wake || a.Back != "" || a.RetryAfter != nil || a.DeferredAt != nil || a.WakeSlot)
+	pending = a != nil && (len(a.Pending) > 0 || a.Wake || a.Back != "" || a.RetryAfter != nil || !a.DebounceUntil.IsZero() || a.DeferredAt != nil || a.WakeSlot)
 	return active, pending
 }
 
@@ -442,6 +445,7 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 	// Tests and internal callers may start a queue pass without a preceding handPass. Apply the same fresh visibility
 	// configuration as reply-policy admission, so a newly listed stored chat cannot start or keep an AI session.
 	s.quarantineInboxVisibility(ctx, fullCfg.Visibility)
+	clearInboxDebouncesAt(ctx, s, now, inboxautoagent.EffectiveGroupDebounce(fullCfg.Agent) <= 0, only...)
 	b.mu.Lock()
 	running := 0
 	var queued []*InboxItem
@@ -522,7 +526,7 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 		}
 		previousState, previousStarted, previousAttempts := it.Agent.State, it.Agent.StartedAt, it.Agent.Attempts
 		previousRetry, previousTurn := it.Agent.RetryAfter, it.Agent.ProcessingTurn
-		it.Agent.State, it.Agent.StartedAt, it.Agent.Attempts, it.Agent.RetryAfter = AgentRunning, &now, it.Agent.Attempts+1, nil
+		it.Agent.State, it.Agent.StartedAt, it.Agent.Attempts, it.Agent.RetryAfter, it.Agent.DebounceUntil = AgentRunning, &now, it.Agent.Attempts+1, nil, time.Time{}
 		delete(b.listMemo.kept, it.ID) // saved once the start returns: listed as running meanwhile (inbox_list_memo.go)
 		turn := rand.Text()
 		it.Agent.ProcessingTurn = turn
@@ -587,8 +591,7 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 				// policy scope captured in the prompt.
 				promptAgent := b.inboxAgentForIn(j.it, owner, linked[a.TodoID], larkDefault, loc, language)
 				promptAgent.ReplyPolicy = replyPolicyItemApplies(jobCfg.ReplyPolicy, j.it)
-				promptAgent.AutoStartAgent = jobCfg.Agent.AutoStartAgent
-				promptAgent.AutoStartDelayMinutes = jobCfg.Agent.EffectiveAutoStartDelayMinutes()
+				promptAgent.AutoStartAgent, promptAgent.AutoStartDelayMinutes = inboxautoagent.PromptAutoStart(jobCfg.Agent, b.policyAutoAgent(j.it), now, loc)
 				if allowKBContext {
 					promptAgent.KnowledgeDir = s.knowledge.Dir()
 				}
@@ -703,6 +706,9 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 	if len(jobs) > 0 {
 		s.publish(ctx) // the hub knows the agents' conversations (no finished push for them)
 	}
+	if len(only) == 0 {
+		syncInboxDebounceWake(s, fullCfg.Agent, time.Now())
+	}
 }
 
 // kbChatOf is the knowledge base's chat of an item: Feishu, mail, subscription archive, or connector chat.
@@ -813,7 +819,7 @@ func (s *Service) sweepInboxAgents(ctx context.Context, cfg InboxAgentConfig, no
 	for _, it := range b.items {
 		a, h := it.Agent, it.Handling
 		switch {
-		case a == nil || a.savingRetry:
+		case a == nil || a.savingRetry || (!a.DebounceUntil.IsZero() && now.Before(a.DebounceUntil)):
 		case a.DeferredAt != nil && (h == nil || h.State != HandlingAgent || inboxDeferredAgentStop(it)):
 			// A held wake has not started a processing turn. Replied-while-Agent keeps its current Agent's supervision
 			// only until that Agent's settled stop is itself deferred; a known-settled stop must never time out as running.

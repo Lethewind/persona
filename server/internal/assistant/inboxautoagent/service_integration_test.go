@@ -109,7 +109,9 @@ type autoAgentHub struct {
 	starts        []map[string]any
 	sends         []map[string]any
 	notifications []assistantwire.Notification
+	configCalls   int
 	startErr      error
+	sendErr       error
 	startGate     chan struct{}
 	startEntered  chan struct{}
 	startDone     chan map[string]any
@@ -128,6 +130,18 @@ func newAutoAgentHub(cfg assistantwire.InboxConfig) *autoAgentHub {
 		sendDone:   make(chan map[string]any, 32),
 		notifyDone: make(chan assistantwire.Notification, 16),
 	}
+}
+
+func (h *autoAgentHub) setSendErr(err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sendErr = err
+}
+
+func (h *autoAgentHub) configCallCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.configCalls
 }
 
 func (h *autoAgentHub) setConfig(fn func(*assistantwire.InboxConfig)) {
@@ -156,6 +170,12 @@ func (h *autoAgentHub) startCount() int {
 	return len(h.starts)
 }
 
+func (h *autoAgentHub) sendCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.sends)
+}
+
 func (h *autoAgentHub) notifyList() []assistantwire.Notification {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -173,6 +193,7 @@ func (h *autoAgentHub) Hello(context.Context) (assistant.Hello, error) {
 func (h *autoAgentHub) AppCall(_ context.Context, call assistant.AppCall) (json.RawMessage, error) {
 	if call.Method == assistantwire.InboxConfigMethod {
 		h.mu.Lock()
+		h.configCalls++
 		cfg := h.cfg
 		h.mu.Unlock()
 		return json.Marshal(cfg)
@@ -290,13 +311,40 @@ func (h *autoAgentHub) DeviceCall(ctx context.Context, call assistant.DeviceCall
 		default:
 		}
 		return json.Marshal(map[string]any{"session": sess})
-	case assistant.DeviceAssistantSend, assistant.DeviceSessionSend, assistant.DeviceSessionSendOnce:
+	case assistant.DeviceAssistantSend:
 		h.mu.Lock()
 		h.sends = append(h.sends, a)
+		sid, _ := a["session_id"].(string)
+		if sid == "" {
+			h.nextAgent++
+			sid = fmt.Sprintf("twin-%d", h.nextAgent)
+			h.sessions[call.Device] = append(h.sessions[call.Device], proto.Session{
+				SessionID: sid,
+				MachineID: call.Device,
+				Cwd:       "/tmp/assistant",
+				Agent:     "claude",
+				Assistant: true,
+				Status:    proto.StatusWorking,
+				UpdatedAt: time.Now().UTC(),
+			})
+		}
 		h.mu.Unlock()
 		select {
 		case h.sendDone <- a:
 		default:
+		}
+		return json.Marshal(map[string]any{"session_id": sid})
+	case assistant.DeviceSessionSend, assistant.DeviceSessionSendOnce:
+		h.mu.Lock()
+		h.sends = append(h.sends, a)
+		err := h.sendErr
+		h.mu.Unlock()
+		select {
+		case h.sendDone <- a:
+		default:
+		}
+		if err != nil {
+			return nil, err
 		}
 		return json.RawMessage(`{}`), nil
 	case assistant.DeviceSessionRename, assistantwire.DeviceSessionRenameTabIfCurrent:

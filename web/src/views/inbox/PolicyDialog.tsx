@@ -2,8 +2,8 @@
 // PolicyDialog (the tier its items get, what the AI twin does with them); "Rules" in the Inbox's ⋯ menu lists them
 // (RulesDialog) with Edit and Remove. The hub decides in code; this only sets and lists.
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { saveInboxPolicy, type InboxItem, type InboxMuteOption, type InboxPolicy, type PolicyTier, type PolicyTwin } from "../../lib/inbox";
-import { listInboxPolicies, muteLine, muteShortName, policySummary, policyTierName, policyTwinName, removeInboxPolicy } from "../../lib/inbox-page";
+import { saveInboxPolicy, type InboxItem, type InboxMuteOption, type InboxPolicy, type PolicyAutoAgent, type PolicyTier, type PolicyTwin } from "../../lib/inbox";
+import { listInboxPolicies, muteLine, muteShortName, policyAutoAgentName, policySummary, policyTierName, policyTwinName, removeInboxPolicy } from "../../lib/inbox-page";
 import { errorText } from "../../lib/api";
 import { otherManager, useKnownDefault } from "../../lib/manager-choice";
 import { onDemand } from "../../lib/on-demand";
@@ -50,14 +50,16 @@ export function PolicyDialogHost() {
 
 const TIERS: PolicyTier[] = ["", "action", "fyi", "noise"];
 const TWINS: PolicyTwin[] = ["", "first", "never"];
+const AUTO_AGENTS: PolicyAutoAgent[] = ["", "auto", "manual"];
 
-/** The rule of one chat / sender / repository: its tier and what the AI twin does; prefilled from the rule it has. */
+/** The rule of one chat / sender / repository: its tier, AI twin, and auto-start Agent behavior; prefilled from the rule it has. */
 export function PolicyDialog({ target, onClose }: { target: PolicyTarget; onClose: () => void }) {
   const defaultManager = useKnownDefault();
   const [policy, setPolicy] = useState<InboxPolicy | undefined>(target.policy);
   const [loaded, setLoaded] = useState(Boolean(target.policy));
   const [tier, setTier] = useState<PolicyTier>(target.policy?.tier ?? "");
   const [twin, setTwin] = useState<PolicyTwin>(target.policy?.twin ?? "");
+  const [autoAgent, setAutoAgent] = useState<PolicyAutoAgent>(target.policy?.auto_agent ?? "");
   const [busy, setBusy] = useState(false);
   const Notice = twinNotice.useModule(loaded)?.InboxTwinNotice;
   useEffect(() => {
@@ -69,16 +71,17 @@ export function PolicyDialog({ target, onClose }: { target: PolicyTarget; onClos
         setPolicy(same);
         setTier(same?.tier ?? "");
         setTwin(same?.twin ?? "");
+        setAutoAgent(same?.auto_agent ?? "");
         setLoaded(true);
       },
       () => setLoaded(true), // no list (an older hub): start from nothing
     );
   }, [target]);
-  const save = async (nextTier: PolicyTier, nextTwin: PolicyTwin) => {
+  const save = async (nextTier: PolicyTier, nextTwin: PolicyTwin, nextAutoAgent: PolicyAutoAgent) => {
     setBusy(true);
     // removing a rule opened from the Rules list names the manager the list read it from, even when that is the default now
-    const stamped = !target.item && !nextTier && !nextTwin;
-    const ok = await saveInboxPolicy({ item: target.item, option: target.option, source: target.source, id: policy?.id, manager: ownerOf(target), stamped }, nextTier, nextTwin);
+    const stamped = !target.item && !nextTier && !nextTwin && !nextAutoAgent;
+    const ok = await saveInboxPolicy({ item: target.item, option: target.option, source: target.source, id: policy?.id, manager: ownerOf(target), stamped }, nextTier, nextTwin, nextAutoAgent);
     setBusy(false);
     if (ok !== null) onClose();
   };
@@ -86,10 +89,10 @@ export function PolicyDialog({ target, onClose }: { target: PolicyTarget; onClos
     <Dialog open onClose={onClose} title={t("inbox-policydialog.title", { name: muteShortName(target.option) })} width={440}
       footer={
         <>
-          {policy && <Button tone="quiet" disabled={busy} onClick={() => void save("", "")}>{t("inbox-policydialog.remove")}</Button>}
+          {policy && <Button tone="quiet" disabled={busy} onClick={() => void save("", "", "")}>{t("inbox-policydialog.remove")}</Button>}
           <span className="flex-1" />
           <Button tone="secondary" onClick={onClose}>{t("inbox-policydialog.cancel")}</Button>
-          <Button tone="primary" busy={busy} disabled={!loaded || (!policy && !tier && !twin)} onClick={() => void save(tier, twin)}>{t("inbox-policydialog.save")}</Button>
+          <Button tone="primary" busy={busy} disabled={!loaded || (!policy && !tier && !twin && !autoAgent)} onClick={() => void save(tier, twin, autoAgent)}>{t("inbox-policydialog.save")}</Button>
         </>
       }>
       {!loaded ? (
@@ -106,6 +109,11 @@ export function PolicyDialog({ target, onClose }: { target: PolicyTarget; onClos
             <span className="text-[12px] font-medium text-ink-2">{t("inbox-policydialog.twin")}</span>
             <Segmented label={t("inbox-policydialog.twin")} value={twin} onChange={setTwin} options={TWINS.map((v) => ({ v, label: policyTwinName(v) }))} compact wrap />
             <p className="text-[11.5px] leading-relaxed text-ink-3">{t("inbox-policydialog.twin_note")}</p>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <span className="text-label font-medium text-ink-2">{t("inbox-policydialog.auto_agent")}</span>
+            <Segmented label={t("inbox-policydialog.auto_agent")} value={autoAgent} onChange={setAutoAgent} options={AUTO_AGENTS.map((v) => ({ v, label: policyAutoAgentName(v) }))} compact wrap />
+            <p className="text-submeta leading-relaxed text-ink-3">{t("inbox-policydialog.auto_agent_note")}</p>
           </div>
         </div>
       )}

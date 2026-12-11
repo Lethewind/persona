@@ -91,7 +91,7 @@ func (s *Service) retryInboxHandling(ctx context.Context, id string) (InboxItem,
 	// The superseded turn cannot write suggestions or finish an in-flight delivery against the new attempt.
 	a.ProcessingTurn = rand.Text()
 	a.Back, a.Wake, a.DeferredAt, a.WakeSlot = "", false, nil, false
-	a.Attempts, a.RetryAfter, a.StartedAt, a.DraftedAt, a.RecoveryAttempts = 0, nil, &now, nil, 0
+	a.Attempts, a.RetryAfter, a.DebounceUntil, a.StartedAt, a.DraftedAt, a.RecoveryAttempts = 0, nil, time.Time{}, &now, nil, 0
 	a.Lost = inboxreconcile.TrimLostSessions(a.Lost)
 	a.deliveryFails, a.deliveryAfter, a.savingRetry = 0, time.Time{}, true
 	it.Agent = a

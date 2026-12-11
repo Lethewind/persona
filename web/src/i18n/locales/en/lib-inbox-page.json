@@ -31,5 +31,8 @@
   "policy_tier_noise": "Collapsed",
   "policy_twin_none": "As set",
   "policy_twin_first": "AI twin first",
-  "policy_twin_never": "Never AI twin"
+  "policy_twin_never": "Never AI twin",
+  "policy_auto_agent_none": "Follow global",
+  "policy_auto_agent_auto": "Always auto-start",
+  "policy_auto_agent_manual": "Proposal only"
 }

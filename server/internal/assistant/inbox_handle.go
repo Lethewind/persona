@@ -89,6 +89,7 @@ func (b *inboxBook) wakeInboxConversation(it *InboxItem, now time.Time) {
 	}
 	t := now.UTC()
 	a.StartedAt = &t
+	a.DebounceUntil = time.Time{}
 	if a.SessionID == "" {
 		a.State, a.Attempts, a.RetryAfter, a.Error = AgentQueued, 0, nil, ""
 	}
@@ -303,7 +304,7 @@ func (b *inboxBook) closeHandling(it *InboxItem, why string, now time.Time) bool
 	it.Suggestion = nil
 	a.Wake, a.Pending, a.Lost, a.RecoveryAttempts = false, nil, nil, 0
 	a.DeferredAt, a.WakeSlot = nil, false
-	a.AutoAgentNotify = nil
+	a.AutoAgentNotify, a.DebounceUntil = nil, time.Time{}
 	a.deliveryFails, a.deliveryAfter = 0, time.Time{}
 	b.setHandling(it, HandlingDone, "", now)
 	if !active || a.SessionID == "" {
@@ -329,6 +330,10 @@ func (b *inboxBook) escalate(since, now time.Time) []*inboxWrite {
 }
 
 func (b *inboxBook) escalateWithPolicy(since, now time.Time, policy replyPolicySpec, only ...inboxMove) []*inboxWrite {
+	return b.escalateWithPolicyAndDebounce(since, now, policy, InboxAgentConfig{}, only...)
+}
+
+func (b *inboxBook) escalateWithPolicyAndDebounce(since, now time.Time, policy replyPolicySpec, cfg InboxAgentConfig, only ...inboxMove) []*inboxWrite {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var changed []*inboxWrite
@@ -352,8 +357,6 @@ func (b *inboxBook) escalateWithPolicy(since, now time.Time, policy replyPolicyS
 		if !replyPolicyAllowsQueueLocked(it, policy) {
 			continue
 		}
-		// A URL-only link has an Agent record but has never asked the twin to work. It follows the same age
-		// limit as an unlinked item; an established conversation can still receive its later messages.
 		if (a == nil || a.Of == "" && a.StartedAt == nil && a.SessionID == "") && !it.UpdatedAt.After(since) {
 			continue
 		}
@@ -366,9 +369,21 @@ func (b *inboxBook) escalateWithPolicy(since, now time.Time, policy replyPolicyS
 			it.Agent = a
 		}
 		a.Of, a.Task, a.Reason = it.Last, it.Summary, it.Reason
-		// (a first message has the item's content: startInboxAgents leaves this one out of it)
 		b.flushInboxWakes(it, now)
-		b.tell(it, inboxNote{Name: prompts.NoteNewMessages, Context: it.Context}, true, now)
+		note := inboxNote{Name: prompts.NoteNewMessages, Context: it.Context}
+		hasUserPending := slices.ContainsFunc(a.Pending, func(n inboxNote) bool { return !n.Deferred && n.Name != prompts.NoteNewMessages })
+		deadline, coalesced := time.Time{}, false
+		a.Pending, deadline, coalesced = inboxautoagent.PlanGroupMessageNote(a.Pending, note,
+			func(n inboxNote) bool { return !n.Deferred && n.Name == prompts.NoteNewMessages },
+			hasUserPending, len(only) > 0, it.Kind, it.Lark != nil, it.Lark != nil && it.Lark.IsGroup,
+			it.Group != nil, it.Mail != nil, it.Doc != nil, it.Moment != nil, it.UpdatedAt, it.ArrivedAt, now, cfg)
+		if coalesced {
+			a.told++
+			b.wakeInboxConversation(it, now)
+		} else {
+			b.tell(it, note, true, now)
+		}
+		a.DebounceUntil = deadline
 		b.setHandling(it, HandlingLooking, "", now)
 		b.settle(w)
 		changed = append(changed, w)
@@ -423,12 +438,15 @@ func inboxOriginDeleted(s *Service, rows map[string]deletedConversation, ids map
 // deliverPending delivers what waits for the events' conversations.
 func (s *Service) deliverPending(ctx context.Context) {
 	b := &s.inbox
+	cfg := s.inboxConfig(ctx).Agent
 	now := time.Now()
+	clearInboxDebouncesAt(ctx, s, now, inboxautoagent.EffectiveGroupDebounce(cfg) <= 0)
 	b.mu.Lock()
 	var todo []*InboxItem
 	for _, it := range b.items {
 		if a := it.Agent; !it.VisibilityExcluded && a != nil && a.SessionID != "" && a.hasReadyPending() &&
-			inboxreconcile.DeliveryReady(now, a.deliveryAfter) {
+			inboxreconcile.DeliveryReady(now, a.deliveryAfter) &&
+			(inboxautoagent.DebounceReady(a.DebounceUntil, now, cfg) || slices.ContainsFunc(a.Pending, func(n inboxNote) bool { return !n.Deferred && n.Name != prompts.NoteNewMessages })) {
 			todo = append(todo, it)
 		}
 	}
@@ -475,6 +493,12 @@ func (s *Service) deliverNotes(ctx context.Context, it *InboxItem) {
 	replyPolicy := fullCfg.ReplyPolicy
 	policy := compileReplyPolicy(fullCfg.ReplyPolicy)
 	owner, language := inboxPromptOwner(hello), answerLanguage(hello.Locale)
+	debounceCleared := false
+	defer func() {
+		if debounceCleared {
+			s.saveInbox(ctx, []*InboxItem{it})
+		}
+	}()
 	b.mu.Lock()
 	if cur := b.items[it.ID]; cur != it {
 		// Forgotten (drop) while this was on its way: nothing goes, and the lock this may have put back goes again. One
@@ -493,16 +517,20 @@ func (s *Service) deliverNotes(ctx context.Context, it *InboxItem) {
 		}
 		return
 	}
-	a := it.Agent
+	a, nowCheck := it.Agent, time.Now()
+	if a != nil && inboxautoagent.DebounceExpired(a.DebounceUntil, nowCheck, fullCfg.Agent) {
+		a.DebounceUntil, debounceCleared = time.Time{}, true
+	}
 	if a == nil || a.SessionID == "" || len(a.Pending) == 0 || a.savingRetry ||
-		!inboxreconcile.DeliveryReady(time.Now(), a.deliveryAfter) ||
+		!inboxreconcile.DeliveryReady(nowCheck, a.deliveryAfter) ||
 		it.Handling != nil && it.Handling.State == HandlingAgent && a.hasRetryNote() {
 		b.mu.Unlock()
 		return
 	}
 	machine, sid, wake := a.MachineID, a.SessionID, a.Wake
 	notes := inboxreconcile.FilterReadyNotes(a.Pending, func(n inboxNote) bool { return n.Deferred })
-	if len(notes) == 0 {
+	if len(notes) == 0 || (!inboxautoagent.DebounceReady(a.DebounceUntil, nowCheck, fullCfg.Agent) &&
+		!slices.ContainsFunc(notes, func(n inboxNote) bool { return n.Name != prompts.NoteNewMessages })) {
 		b.mu.Unlock()
 		return
 	}
@@ -548,7 +576,7 @@ func (s *Service) deliverNotes(ctx context.Context, it *InboxItem) {
 	if it.Agent == a && a.SessionID == sid {
 		switch {
 		case err == nil:
-			a.deliveryFails, a.deliveryAfter, a.RecoveryAttempts = 0, time.Time{}, 0
+			a.deliveryFails, a.deliveryAfter, a.RecoveryAttempts, a.DebounceUntil = 0, time.Time{}, 0, time.Time{}
 			a.keepToldOthers(notes) // notes queued while it was sent, including held ones, go next time
 			if wake {
 				a.Wake = false
@@ -567,6 +595,7 @@ func (s *Service) deliverNotes(ctx context.Context, it *InboxItem) {
 	}
 	b.mu.Unlock()
 	if err == nil || gone {
+		debounceCleared = false
 		s.saveInbox(ctx, []*InboxItem{it})
 	}
 	if gone && retryNow {

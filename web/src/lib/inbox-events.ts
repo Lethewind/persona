@@ -111,6 +111,8 @@ export interface InboxSuggestion extends InboxSuggestionOffers {
   at?: string;
   /** When the server will automatically start this kind="agent" suggestion unless the user acts first. */
   auto_start_at?: string;
+  /** Why auto-start was skipped/paused for this kind="agent" suggestion ("work_hours" or "manual"). */
+  auto_start_paused?: "work_hours" | "manual" | string;
   /** The conversation the item was handed to that handed it in (Hand to AI); absent for the item's own AI twin. */
   conversation?: { machine_id: string; session_id: string };
   /** Server-computed deterministic voice and fact lint report for reply suggestions. */
@@ -295,13 +297,21 @@ export function chainTime(iso?: string, now = new Date()): string {
   return same ? hm : t("lib-inbox-events.day_time", { month: d.getMonth() + 1, day: d.getDate(), time: hm });
 }
 
-/** Localized countdown notice for an auto-scheduled kind="agent" suggestion; empty when not scheduled. */
-export function autoStartNotice(s: Pick<InboxSuggestion, "kind" | "handback" | "conversation" | "auto_start_at">, now = new Date()): string {
-  if (s.kind !== "agent" || s.handback || s.conversation || !s.auto_start_at) return "";
-  const d = new Date(s.auto_start_at);
-  if (Number.isNaN(d.getTime())) return "";
-  if (d.getTime() <= now.getTime()) return t("inbox-inboxevent.auto_start_soon");
-  return t("inbox-inboxevent.auto_start_at", { time: chainTime(s.auto_start_at, now) });
+/** Localized countdown or policy-pause notice for a kind="agent" suggestion; empty when neither applies. */
+export function autoStartNotice(
+  s: Pick<InboxSuggestion, "kind" | "handback" | "conversation" | "auto_start_at" | "auto_start_paused">,
+  now = new Date(),
+): string {
+  if (s.kind !== "agent" || s.handback || s.conversation) return "";
+  if (s.auto_start_at) {
+    const d = new Date(s.auto_start_at);
+    if (Number.isNaN(d.getTime())) return "";
+    if (d.getTime() <= now.getTime()) return t("inbox-inboxevent.auto_start_soon");
+    return t("inbox-inboxevent.auto_start_at", { time: chainTime(s.auto_start_at, now) });
+  }
+  if (s.auto_start_paused === "work_hours") return t("inbox-inboxevent.auto_start_paused_work_hours");
+  if (s.auto_start_paused === "manual") return t("inbox-inboxevent.auto_start_paused_manual");
+  return "";
 }
 
 /** The item with its mail thread cut at `uid`, so the mail body opens that mail (the body shows a thread's last). */

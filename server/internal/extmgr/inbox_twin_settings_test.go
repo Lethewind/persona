@@ -321,3 +321,158 @@ func TestInboxTwinAutoStartSelfSettingsRequireApproval(t *testing.T) {
 		t.Fatalf("get auto_start_delay_minutes = %q, err=%v", gotDelay, err)
 	}
 }
+
+func TestInboxTwinOffHoursConcurrencyDebounceHTTP(t *testing.T) {
+	h := newTestManager(t)
+	h.store = newMemStore()
+	cfgOffDelay := 2
+	h.cfg.Inbox.Agent.Enabled = true
+	h.cfg.Inbox.Agent.Concurrency = 3
+	h.cfg.Inbox.Agent.AutoStartOffHoursDelayMinutes = &cfgOffDelay
+	var notifications []assistantwire.InboxTwinChanged
+	h.opts.Assistant = func(_ context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
+		if method != assistantwire.MethodInboxTwinChanged {
+			t.Fatalf("unexpected assistant call %s", method)
+		}
+		var change assistantwire.InboxTwinChanged
+		if err := json.Unmarshal(params, &change); err != nil {
+			t.Fatal(err)
+		}
+		notifications = append(notifications, change)
+		return json.RawMessage(`{}`), nil
+	}
+	mux := h.routes()
+	ctx := t.Context()
+
+	// Initial GET exposes config defaults including concurrency=3 and off-hours delay=2.
+	code, out := call(t, mux, http.MethodGet, inboxTwinPath, h.cfg.Token, "")
+	if code != http.StatusOK || out["auto_start_off_hours_only"] != false ||
+		out["auto_start_off_hours_delay_minutes"] != float64(2) ||
+		out["concurrency"] != float64(3) || out["group_debounce_seconds"] != float64(0) {
+		t.Fatalf("initial GET = %d %v", code, out)
+	}
+
+	// Partial PUT updates off-hours, concurrency, and group debounce.
+	code, out = call(t, mux, http.MethodPut, inboxTwinPath, h.cfg.Token,
+		`{"auto_start_agent":true,"auto_start_off_hours_only":true,"auto_start_off_hours_delay_minutes":1,"concurrency":5,"group_debounce_seconds":30}`)
+	if code != http.StatusOK || out["auto_start_off_hours_only"] != true ||
+		out["auto_start_off_hours_delay_minutes"] != float64(1) ||
+		out["concurrency"] != float64(5) || out["group_debounce_seconds"] != float64(30) {
+		t.Fatalf("PUT all new fields = %d %v", code, out)
+	}
+	cfg, err := h.inboxConfigView(ctx)
+	if err != nil || !cfg.Agent.AutoStartOffHoursOnly || cfg.Agent.AutoStartOffHoursDelayMinutes == nil ||
+		*cfg.Agent.AutoStartOffHoursDelayMinutes != 1 || cfg.Agent.Concurrency != 5 || cfg.Agent.GroupDebounceSeconds != 30 {
+		t.Fatalf("inboxConfigView = %+v, err=%v", cfg.Agent, err)
+	}
+
+	// Clearing auto_start_off_hours_delay_minutes with null overrides manager.json config back to nil.
+	code, out = call(t, mux, http.MethodPut, inboxTwinPath, h.cfg.Token, `{"auto_start_off_hours_delay_minutes":null}`)
+	if code != http.StatusOK || out["auto_start_off_hours_delay_minutes"] != nil || out["concurrency"] != float64(5) {
+		t.Fatalf("PUT clear off-hours delay = %d %v", code, out)
+	}
+	cfg, err = h.inboxConfigView(ctx)
+	if err != nil || cfg.Agent.AutoStartOffHoursDelayMinutes != nil {
+		t.Fatalf("expected nil off-hours delay after null clear, got %+v err=%v", cfg.Agent, err)
+	}
+
+	// Boundary values: off-hours delay 0, concurrency 1, debounce 120 and 0.
+	code, out = call(t, mux, http.MethodPut, inboxTwinPath, h.cfg.Token,
+		`{"auto_start_off_hours_delay_minutes":0,"concurrency":1,"group_debounce_seconds":120}`)
+	if code != http.StatusOK || out["auto_start_off_hours_delay_minutes"] != float64(0) ||
+		out["concurrency"] != float64(1) || out["group_debounce_seconds"] != float64(120) {
+		t.Fatalf("PUT boundary values = %d %v", code, out)
+	}
+
+	if len(notifications) != 3 {
+		t.Fatalf("notifications = %d, want 3", len(notifications))
+	}
+	if !notifications[0].AutoStartOffHoursOnly || notifications[0].Concurrency != 5 ||
+		notifications[0].GroupDebounceSeconds == nil || *notifications[0].GroupDebounceSeconds != 30 {
+		t.Fatalf("first notification mismatch: %+v", notifications[0])
+	}
+	if notifications[1].AutoStartOffHoursDelayMinutes != nil {
+		t.Fatalf("second notification should carry nil off-hours delay: %+v", notifications[1])
+	}
+	if notifications[2].AutoStartOffHoursDelayMinutes == nil || *notifications[2].AutoStartOffHoursDelayMinutes != 0 ||
+		notifications[2].Concurrency != 1 || notifications[2].GroupDebounceSeconds == nil || *notifications[2].GroupDebounceSeconds != 120 {
+		t.Fatalf("third notification mismatch: %+v", notifications[2])
+	}
+
+	// Reject invalid values for all new fields.
+	for _, body := range []string{
+		`{"auto_start_off_hours_only":null}`,
+		`{"auto_start_off_hours_only":"true"}`,
+		`{"auto_start_off_hours_delay_minutes":-1}`,
+		`{"auto_start_off_hours_delay_minutes":61}`,
+		`{"auto_start_off_hours_delay_minutes":"1"}`,
+		`{"concurrency":null}`,
+		`{"concurrency":0}`,
+		`{"concurrency":6}`,
+		`{"concurrency":"2"}`,
+		`{"group_debounce_seconds":null}`,
+		`{"group_debounce_seconds":-1}`,
+		`{"group_debounce_seconds":121}`,
+		`{"group_debounce_seconds":"30"}`,
+	} {
+		code, out = call(t, mux, http.MethodPut, inboxTwinPath, h.cfg.Token, body)
+		if code != http.StatusBadRequest {
+			t.Errorf("accepted invalid body %s: %d %v", body, code, out)
+		}
+	}
+	if len(notifications) != 3 {
+		t.Fatalf("invalid requests emitted notifications: %+v", notifications)
+	}
+
+	// Corrupt stored values fail closed.
+	for key, bad := range map[string]any{
+		inboxTwinConcurrencyKey:            99,
+		inboxTwinGroupDebounceKey:          999,
+		inboxTwinAutoStartOffHoursDelayKey: 99,
+	} {
+		corrupt := newTestManager(t)
+		corrupt.store = newMemStore()
+		if err := corrupt.store.PutSetting(ctx, key, bad); err != nil {
+			t.Fatal(err)
+		}
+		c, resp := call(t, corrupt.routes(), http.MethodGet, inboxTwinPath, corrupt.cfg.Token, "")
+		if c != http.StatusServiceUnavailable || resp["code"] != "inbox_twin_unavailable" {
+			t.Fatalf("corrupt %s returned %d %v", key, c, resp)
+		}
+	}
+}
+
+func TestInboxTwinPolicyConcurrencySelfSettingsRequireApproval(t *testing.T) {
+	h := newTestManager(t)
+	h.store = newMemStore()
+	var cards []proto.Interaction
+	hubOf(h).answer = func(ix proto.Interaction) proto.Resolution {
+		cards = append(cards, ix)
+		allow := true
+		return proto.Resolution{Allow: &allow}
+	}
+	for _, payload := range []string{
+		`{"action":"set","key":"inbox.agent.auto_start_off_hours_only","value":true}`,
+		`{"action":"set","key":"inbox.agent.auto_start_off_hours_delay_minutes","value":1}`,
+		`{"action":"set","key":"inbox.agent.concurrency","value":4}`,
+		`{"action":"set","key":"inbox.agent.group_debounce_seconds","value":30}`,
+		`{"action":"set","key":"inbox.agent.auto_start_off_hours_delay_minutes","value":null}`,
+	} {
+		if _, err := h.personaSettings(t.Context(), "example", "example", json.RawMessage(payload)); err != nil {
+			t.Fatalf("personaSettings %s: %v", payload, err)
+		}
+	}
+	if len(cards) != 5 {
+		t.Fatalf("approval cards = %d, want 5", len(cards))
+	}
+	for i, c := range cards {
+		if c.ToolName != "persona_settings" || c.Kind != proto.IxPermission || c.DecisionClass != proto.DecisionDirection {
+			t.Fatalf("card %d = %+v, want DecisionDirection", i, c)
+		}
+	}
+	state, err := h.inboxTwin(t.Context())
+	if err != nil || !state.AutoStartOffHoursOnly || state.AutoStartOffHoursDelayMinutes != nil ||
+		state.Concurrency != 4 || state.GroupDebounceSeconds != 30 {
+		t.Fatalf("final state = %+v, err=%v", state, err)
+	}
+}

@@ -37,5 +37,7 @@
   "thread_state_closed": "Closed",
   "auto_start_at": "Auto-starts Agent at {time}",
   "auto_start_soon": "Auto-starting Agent shortly",
-  "suggestion_links": "Related links"
+  "suggestion_links": "Related links",
+  "auto_start_paused_work_hours": "Work hours (off-hours auto-start only) — click Start to launch manually",
+  "auto_start_paused_manual": "Rule set to proposal only — won’t auto-start Agent"
 }

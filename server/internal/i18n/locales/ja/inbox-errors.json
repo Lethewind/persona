@@ -51,6 +51,7 @@
   "cannot_policy": "この項目にはその条件でルールを設定できません。",
   "policy_tier": "tier は action・fyi・noise または空にしてください。",
   "policy_twin": "twin は first・never または空にしてください。",
+  "policy_auto_agent": "auto_agent は auto・manual または空にしてください。",
   "no_policy": "その受信箱ルールはありません。",
   "history_limit": "limit は1〜{max}の数値にしてください。",
   "group_min_items": "min_items は1〜{max}の数値にしてください。",
