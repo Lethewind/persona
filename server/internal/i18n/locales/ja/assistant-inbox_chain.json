@@ -57,6 +57,8 @@
   "suggested_handback": "アシスタントが提案、判断をお願いします",
   "confirmed_agent": "確認しました：Agent を起動",
   "auto_started_agent": "Agent を自動起動しました",
+  "auto_agent_stopped_replied": "返信を確認したため自動起動した Agent を停止しました",
+  "auto_agent_stopped_closed": "処理済みになったため自動起動した Agent を停止しました",
   "failed_agent": "Agent を起動できませんでした",
   "failed_agent_continue": "既存の Agent に続行指示を送れませんでした",
   "failed_handoff": "その会話へ引き継げませんでした",

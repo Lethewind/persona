@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -34,7 +35,7 @@ import (
 // deferOwnerReply says whether a "replied" thing for open should wait for the settle pass instead of filing open now
 // (deferred), and keeps its evidence on the item when so; changed is true only when that evidence is new, since the
 // connector reports the same reply on every collect. Under b.mu.
-func (b *inboxBook) deferOwnerReply(open *InboxItem, t connector.InboxThing) (deferred, changed bool) {
+func (b *inboxBook) deferOwnerReply(open *InboxItem, t connector.InboxThing, now time.Time) (deferred, changed bool) {
 	r := t.OwnerResponse
 	if t.Done != connector.DoneReplied || r == nil || r.Kind != connectorwire.OwnerResponseReply || r.Position == "" ||
 		!open.open() {
@@ -49,13 +50,21 @@ func (b *inboxBook) deferOwnerReply(open *InboxItem, t connector.InboxThing) (de
 		return true, false // filed on this reply once and reopened by hand: the same reply never files it again
 	}
 	if open.Tier == TierAction &&
-		(open.OwnerResponse != nil && open.OwnerResponse.Position == r.Position ||
-			b.settleSeen[open.ID] == r.Position ||
-			blocksOwnerReplyFiling(open)) {
-		// Once it is held, already judged at this position, or holding a non-replaceable suggestion/tombstone/attempt,
-		// the settle pass or user/conversation workflow owns it — even while a rejection or rewrite turn runs — and a
-		// repeated DoneReplied report must not file past that.
+		(open.OwnerResponse != nil && open.OwnerResponse.Position == r.Position || b.settleSeen[open.ID] == r.Position) {
 		return true, false
+	}
+	b.noteOwnerChatActive(open, r.At, now)
+	canceledDebounce := false
+	if a := open.Agent; a != nil && a.SessionID == "" && !a.DebounceUntil.IsZero() && !a.savingRetry {
+		b.roundWrite(open)
+		a.Pending, a.Wake, a.Back, a.RetryAfter, a.DebounceUntil, a.DeferredAt, a.WakeSlot = nil, false, "", nil, time.Time{}, nil, false
+		b.setHandling(open, HandlingDone, "", now)
+		canceledDebounce = true
+	}
+	if open.Tier == TierAction && blocksOwnerReplyFiling(open) {
+		// Holding a non-replaceable suggestion/tombstone/attempt: the user/conversation workflow owns it, and a
+		// repeated DoneReplied report must not file past that.
+		return true, canceledDebounce
 	}
 	if open.Tier == TierAction && !open.VisibilityExcluded && !open.externallyRouted() &&
 		!ownSend(open, "") && conversationHandles(open) {
@@ -65,12 +74,12 @@ func (b *inboxBook) deferOwnerReply(open *InboxItem, t connector.InboxThing) (de
 		if open.Agent != nil && open.Agent.savingRetry {
 			return true, false
 		}
-		return true, b.keepOwnerResponse(open, r)
+		return true, b.keepOwnerResponse(open, r) || canceledDebounce
 	}
 	if !ownerResponseJudged(open) {
-		return false, false
+		return false, canceledDebounce
 	}
-	return true, b.keepOwnerResponse(open, r)
+	return true, b.keepOwnerResponse(open, r) || canceledDebounce
 }
 
 // takeOwnerResponse records the evidence an ordinary (not done) move of open carries: a reaction is kept for the
@@ -121,36 +130,18 @@ func suggestionVersion(it *InboxItem) int {
 	return 0
 }
 
-// replaceableReplyDraft reports whether g is a waiting reply draft that an owner's own response in the source may
-// supersede: a published, non-handback SuggestReply whose version has no active, uncertain, or completed delivery
-// attempt. Fail-closed on-demand publication tombstones (pending or failed) are never superseded. Under b.mu.
 func replaceableReplyDraft(it *InboxItem, g *InboxSuggestion) bool {
-	if g == nil || g.Kind != SuggestReply || g.Handback || g.ReplyPublicationPending || g.ReplyPublicationFailed {
+	if g == nil {
 		return false
 	}
-	if a := suggestionAttempt(it, g.Version); a != nil && a.Status != suggestionFailed {
-		return false
-	}
-	return true
+	a := suggestionAttempt(it, g.Version)
+	return inboxreconcile.ReplaceableReplyDraft(true, g.Kind, SuggestReply, g.Handback, g.ReplyPublicationPending, g.ReplyPublicationFailed, a != nil && a.Status != suggestionFailed)
 }
-
-// settleSuggestionAllowed reports whether the item has no suggestion blocking owner-response settlement (none, or only
-// a replaceable reply draft). To-do, Agent, handoff, conclusion, handback, publication tombstones, and active/uncertain
-// reply attempts are never superseded. Under b.mu.
 func settleSuggestionAllowed(it *InboxItem) bool {
 	g := currentSuggestion(it)
 	return g == nil || replaceableReplyDraft(it, g)
 }
-
-// blocksOwnerReplyFiling reports whether the item holds any non-replaceable suggestion (to-do, Agent, handoff,
-// conclusion, handback, publication tombstone, or active/uncertain/sent reply attempt) that a DoneReplied report
-// must not file past. Under b.mu.
-func blocksOwnerReplyFiling(it *InboxItem) bool {
-	return !settleSuggestionAllowed(it)
-}
-
-// settledAtOrAfter reports whether pos is the same evidence (or an older conversation position) that already settled
-// the item before a hand reopen.
+func blocksOwnerReplyFiling(it *InboxItem) bool { return !settleSuggestionAllowed(it) }
 func settledAtOrAfter(settledOf, pos string) bool {
 	return pos != "" && settledOf != "" && (pos == settledOf || positionAfter(settledOf, pos))
 }
@@ -185,24 +176,18 @@ func ownerResponseJudged(it *InboxItem) bool {
 		it.Tier == TierAction && !conversationHandles(it) && !ownSend(it, "") && settleSuggestionAllowed(it)
 }
 
-// conversationHandles: a processing conversation (the AI twin) actively works on, waits on, or is queued to wake for
-// it; a settled waiting suggestion alone does not count. Under b.mu.
 func conversationHandles(it *InboxItem) bool {
-	if h := it.Handling; h != nil {
-		switch h.State {
-		case HandlingLooking, HandlingAgent, HandlingWaiting:
-			return true
-		}
+	h, a := it.Handling, it.Agent
+	hState, aState := "", ""
+	if h != nil {
+		hState = h.State
 	}
-	if a := it.Agent; a != nil {
-		if it.Handling == nil && (a.State == AgentQueued || a.State == AgentRunning) {
-			return true
-		}
-		if a.Wake || a.DeferredAt != nil || a.WakeSlot || a.savingRetry {
-			return true
-		}
+	var wake, hasDef, wakeSlot, savingRetry bool
+	if a != nil {
+		aState, wake, hasDef, wakeSlot, savingRetry = a.State, a.Wake, a.DeferredAt != nil, a.WakeSlot, a.savingRetry
 	}
-	return false
+	return inboxreconcile.ConversationActivelyHandles(h != nil, hState, HandlingLooking, HandlingAgent, HandlingWaiting,
+		a != nil, aState, AgentQueued, AgentRunning, wake, hasDef, wakeSlot, savingRetry)
 }
 
 // ownerResponseCandidate: an item the settle pass should judge now. Under b.mu.
@@ -289,6 +274,7 @@ func (b *inboxBook) settleAgain(it *InboxItem) {
 // notice for a processing conversation. Under b.mu.
 func (b *inboxBook) settleOwnerResponse(it *InboxItem, r connectorwire.OwnerResponse, why string, now time.Time) bool {
 	if r.Kind != connectorwire.OwnerResponseReaction {
+		b.noteOwnerChatActive(it, r.At, now)
 		return b.settleItem(it, SettledReplied, why, r.Position, r.Position, now)
 	}
 	closed := b.clearSupersededReplyDraft(it, "self_replied", true, now)
@@ -322,12 +308,4 @@ func (b *inboxBook) offerFollowUpTodo(it *InboxItem, text string, now time.Time)
 	return true
 }
 
-// cmpText is the first non-blank of texts.
-func cmpText(texts ...string) string {
-	for _, t := range texts {
-		if t = strings.TrimSpace(t); t != "" {
-			return t
-		}
-	}
-	return ""
-}
+func cmpText(texts ...string) string { return inboxreconcile.FirstNonBlank(texts...) }

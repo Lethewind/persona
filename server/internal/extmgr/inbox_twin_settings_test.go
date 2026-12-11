@@ -476,3 +476,126 @@ func TestInboxTwinPolicyConcurrencySelfSettingsRequireApproval(t *testing.T) {
 		t.Fatalf("final state = %+v, err=%v", state, err)
 	}
 }
+
+func TestInboxTwinSecondLevelDelayDMDebounceAndActiveCooldown(t *testing.T) {
+	ctx := t.Context()
+	h := newTestManager(t)
+	h.store = newMemStore()
+	var notifications []assistantwire.InboxTwinChanged
+	h.opts.Assistant = func(_ context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
+		if method == assistantwire.MethodInboxTwinChanged {
+			var ch assistantwire.InboxTwinChanged
+			if err := json.Unmarshal(params, &ch); err != nil {
+				t.Errorf("unmarshal InboxTwinChanged: %v", err)
+			}
+			notifications = append(notifications, ch)
+			return json.RawMessage(`{}`), nil
+		}
+		return json.RawMessage(`{}`), nil
+	}
+	mux := h.routes()
+
+	// Defaults: 300s / 5m delay, 0s DM debounce, 180s active chat cooldown.
+	code, out := call(t, mux, http.MethodGet, inboxTwinPath, h.cfg.Token, "")
+	if code != http.StatusOK || out["auto_start_delay_seconds"] != float64(300) || out["auto_start_delay_minutes"] != float64(5) ||
+		out["dm_debounce_seconds"] != float64(0) || out["active_chat_cooldown_seconds"] != float64(180) {
+		t.Fatalf("defaults = %d %v", code, out)
+	}
+
+	// Set 30s sub-minute auto-start delay, 15s DM debounce, and 240s active chat cooldown.
+	code, out = call(t, mux, http.MethodPut, inboxTwinPath, h.cfg.Token,
+		`{"auto_start_delay_seconds":30,"dm_debounce_seconds":15,"active_chat_cooldown_seconds":240}`)
+	if code != http.StatusOK || out["auto_start_delay_seconds"] != float64(30) || out["auto_start_delay_minutes"] != float64(0) ||
+		out["dm_debounce_seconds"] != float64(15) || out["active_chat_cooldown_seconds"] != float64(240) {
+		t.Fatalf("PUT 30s/15s/240s = %d %v", code, out)
+	}
+	if len(notifications) != 1 || notifications[0].AutoStartDelaySeconds == nil || *notifications[0].AutoStartDelaySeconds != 30 ||
+		notifications[0].DMDebounceSeconds == nil || *notifications[0].DMDebounceSeconds != 15 ||
+		notifications[0].ActiveChatCooldownSeconds == nil || *notifications[0].ActiveChatCooldownSeconds != 240 {
+		t.Fatalf("notification = %+v", notifications)
+	}
+
+	// Verify inbox.config propagates all three new fields.
+	cfgView, err := h.inboxConfigView(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfgView.Agent.EffectiveAutoStartDelaySeconds() != 30 || cfgView.Agent.EffectiveDMDebounceSeconds() != 15 ||
+		cfgView.Agent.EffectiveActiveChatCooldownSeconds() != 240 {
+		t.Fatalf("inboxConfigView.Agent = %+v", cfgView.Agent)
+	}
+
+	// Legacy minutes-only PUT syncs auto_start_delay_seconds back to minutes * 60.
+	code, out = call(t, mux, http.MethodPut, inboxTwinPath, h.cfg.Token, `{"auto_start_delay_minutes":2}`)
+	if code != http.StatusOK || out["auto_start_delay_minutes"] != float64(2) || out["auto_start_delay_seconds"] != float64(120) {
+		t.Fatalf("legacy minutes PUT = %d %v", code, out)
+	}
+
+	// Setting 0 disables active chat cooldown cleanly.
+	code, out = call(t, mux, http.MethodPut, inboxTwinPath, h.cfg.Token, `{"active_chat_cooldown_seconds":0}`)
+	if code != http.StatusOK || out["active_chat_cooldown_seconds"] != float64(0) {
+		t.Fatalf("disable cooldown PUT = %d %v", code, out)
+	}
+
+	// Reject out-of-range and bad types for all three new fields.
+	for _, body := range []string{
+		`{"auto_start_delay_seconds":null}`,
+		`{"auto_start_delay_seconds":-1}`,
+		`{"auto_start_delay_seconds":3601}`,
+		`{"auto_start_delay_seconds":"30"}`,
+		`{"dm_debounce_seconds":null}`,
+		`{"dm_debounce_seconds":-1}`,
+		`{"dm_debounce_seconds":121}`,
+		`{"active_chat_cooldown_seconds":null}`,
+		`{"active_chat_cooldown_seconds":-1}`,
+		`{"active_chat_cooldown_seconds":1801}`,
+	} {
+		code, out = call(t, mux, http.MethodPut, inboxTwinPath, h.cfg.Token, body)
+		if code != http.StatusBadRequest {
+			t.Errorf("accepted invalid body %s: %d %v", body, code, out)
+		}
+	}
+
+	// Corrupt stored values fail closed.
+	for key, bad := range map[string]any{
+		inboxTwinAutoStartDelaySecondsKey: 9999,
+		inboxTwinDMDebounceKey:            999,
+		inboxTwinActiveChatCooldownKey:    9999,
+	} {
+		corrupt := newTestManager(t)
+		corrupt.store = newMemStore()
+		if err := corrupt.store.PutSetting(ctx, key, bad); err != nil {
+			t.Fatal(err)
+		}
+		c, resp := call(t, corrupt.routes(), http.MethodGet, inboxTwinPath, corrupt.cfg.Token, "")
+		if c != http.StatusServiceUnavailable || resp["code"] != "inbox_twin_unavailable" {
+			t.Fatalf("corrupt %s returned %d %v", key, c, resp)
+		}
+	}
+
+	// persona_settings requires owner approval for all three new keys and handles 30s -> 0m transition cleanly.
+	var cards []proto.Interaction
+	hubOf(h).answer = func(ix proto.Interaction) proto.Resolution {
+		cards = append(cards, ix)
+		allow := true
+		return proto.Resolution{Allow: &allow}
+	}
+	for _, payload := range []string{
+		`{"action":"set","key":"inbox.agent.auto_start_delay_seconds","value":30}`,
+		`{"action":"set","key":"inbox.agent.dm_debounce_seconds","value":20}`,
+		`{"action":"set","key":"inbox.agent.active_chat_cooldown_seconds","value":300}`,
+		`{"action":"set","key":"inbox.agent.auto_start_delay_minutes","value":0}`,
+	} {
+		if _, err := h.personaSettings(ctx, "example", "example", json.RawMessage(payload)); err != nil {
+			t.Fatalf("personaSettings %s: %v", payload, err)
+		}
+	}
+	if len(cards) != 4 {
+		t.Fatalf("approval cards = %d, want 4", len(cards))
+	}
+	state, err := h.inboxTwin(ctx)
+	if err != nil || state.AutoStartDelaySeconds != 0 || state.AutoStartDelayMinutes != 0 ||
+		state.DMDebounceSeconds != 20 || state.ActiveChatCooldownSeconds != 300 {
+		t.Fatalf("final self-settings state = %+v, err=%v", state, err)
+	}
+}

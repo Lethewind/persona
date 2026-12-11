@@ -19,31 +19,40 @@ const (
 	inboxTwinKey                       = "inbox.agent.enabled"
 	inboxTwinAutoStartAgentKey         = "inbox.agent.auto_start_agent"
 	inboxTwinAutoStartDelayKey         = "inbox.agent.auto_start_delay_minutes"
+	inboxTwinAutoStartDelaySecondsKey  = "inbox.agent.auto_start_delay_seconds"
 	inboxTwinAutoStartOffHoursOnlyKey  = "inbox.agent.auto_start_off_hours_only"
 	inboxTwinAutoStartOffHoursDelayKey = "inbox.agent.auto_start_off_hours_delay_minutes"
 	inboxTwinConcurrencyKey            = "inbox.agent.concurrency"
 	inboxTwinGroupDebounceKey          = "inbox.agent.group_debounce_seconds"
+	inboxTwinDMDebounceKey             = "inbox.agent.dm_debounce_seconds"
+	inboxTwinActiveChatCooldownKey     = "inbox.agent.active_chat_cooldown_seconds"
 )
 
 var (
-	errInboxTwinReadOnly          = i18n.Err("hub-self_settings.inbox_twin_read_only")
-	errInboxTwinValue             = i18n.Err("hub-self_settings.inbox_twin_value")
-	errInboxTwinAutoStartValue    = i18n.Err("hub-self_settings.inbox_twin_auto_start_value")
-	errInboxTwinDelayValue        = i18n.Err("hub-self_settings.inbox_twin_auto_start_delay_value")
-	errInboxTwinOffHoursOnlyValue = i18n.Err("hub-self_settings.inbox_twin_off_hours_only_value")
-	errInboxTwinOffHoursDelay     = i18n.Err("hub-self_settings.inbox_twin_off_hours_delay_value")
-	errInboxTwinConcurrencyValue  = i18n.Err("hub-self_settings.inbox_twin_concurrency_value")
-	errInboxTwinDebounceValue     = i18n.Err("hub-self_settings.inbox_twin_group_debounce_value")
+	errInboxTwinReadOnly              = i18n.Err("hub-self_settings.inbox_twin_read_only")
+	errInboxTwinValue                 = i18n.Err("hub-self_settings.inbox_twin_value")
+	errInboxTwinAutoStartValue        = i18n.Err("hub-self_settings.inbox_twin_auto_start_value")
+	errInboxTwinDelayValue            = i18n.Err("hub-self_settings.inbox_twin_auto_start_delay_value")
+	errInboxTwinDelaySecondsValue     = i18n.Err("hub-self_settings.inbox_twin_auto_start_delay_seconds_value")
+	errInboxTwinOffHoursOnlyValue     = i18n.Err("hub-self_settings.inbox_twin_off_hours_only_value")
+	errInboxTwinOffHoursDelay         = i18n.Err("hub-self_settings.inbox_twin_off_hours_delay_value")
+	errInboxTwinConcurrencyValue      = i18n.Err("hub-self_settings.inbox_twin_concurrency_value")
+	errInboxTwinDebounceValue         = i18n.Err("hub-self_settings.inbox_twin_group_debounce_value")
+	errInboxTwinDMDebounceValue       = i18n.Err("hub-self_settings.inbox_twin_dm_debounce_value")
+	errInboxTwinActiveChatCooldownVal = i18n.Err("hub-self_settings.inbox_twin_active_chat_cooldown_value")
 )
 
 type inboxTwinSetting struct {
 	Enabled                       bool   `json:"enabled"`
 	AutoStartAgent                bool   `json:"auto_start_agent"`
 	AutoStartDelayMinutes         int    `json:"auto_start_delay_minutes"`
+	AutoStartDelaySeconds         int    `json:"auto_start_delay_seconds"`
 	AutoStartOffHoursOnly         bool   `json:"auto_start_off_hours_only"`
 	AutoStartOffHoursDelayMinutes *int   `json:"auto_start_off_hours_delay_minutes"`
 	Concurrency                   int    `json:"concurrency"`
 	GroupDebounceSeconds          int    `json:"group_debounce_seconds"`
+	DMDebounceSeconds             int    `json:"dm_debounce_seconds"`
+	ActiveChatCooldownSeconds     int    `json:"active_chat_cooldown_seconds"`
 	Source                        string `json:"source"`
 	Writable                      bool   `json:"writable"`
 	RestartRequired               bool   `json:"restart_required"`
@@ -53,15 +62,22 @@ type inboxTwinPatch struct {
 	Enabled                       *bool
 	AutoStartAgent                *bool
 	AutoStartDelayMinutes         *int
+	AutoStartDelaySeconds         *int
 	AutoStartOffHoursOnly         *bool
 	AutoStartOffHoursDelaySet     bool
 	AutoStartOffHoursDelayMinutes *int
 	Concurrency                   *int
 	GroupDebounceSeconds          *int
+	DMDebounceSeconds             *int
+	ActiveChatCooldownSeconds     *int
 }
 
 func validInboxAutoStartDelay(minutes int) bool {
 	return minutes >= 0 && minutes <= assistantwire.MaxInboxAutoStartDelayMinutes
+}
+
+func validInboxAutoStartDelaySeconds(seconds int) bool {
+	return seconds >= 0 && seconds <= assistantwire.MaxInboxAutoStartDelaySeconds
 }
 
 func validInboxConcurrency(n int) bool {
@@ -72,22 +88,36 @@ func validInboxGroupDebounce(seconds int) bool {
 	return seconds >= 0 && seconds <= assistantwire.MaxInboxGroupDebounceSeconds
 }
 
+func validInboxDMDebounce(seconds int) bool {
+	return seconds >= 0 && seconds <= assistantwire.MaxInboxDMDebounceSeconds
+}
+
+func validInboxActiveChatCooldown(seconds int) bool {
+	return seconds >= 0 && seconds <= assistantwire.MaxInboxActiveChatCooldownSeconds
+}
+
 func (h *Manager) inboxTwin(ctx context.Context) (inboxTwinSetting, error) {
 	out := inboxTwinSetting{
-		AutoStartDelayMinutes: assistantwire.DefaultInboxAutoStartDelayMinutes,
-		Concurrency:           assistantwire.DefaultInboxAgentConcurrency,
-		GroupDebounceSeconds:  assistantwire.DefaultInboxGroupDebounceSeconds,
-		Source:                "config",
-		Writable:              h.store != nil,
+		AutoStartDelayMinutes:     assistantwire.DefaultInboxAutoStartDelayMinutes,
+		AutoStartDelaySeconds:     assistantwire.DefaultInboxAutoStartDelaySeconds,
+		Concurrency:               assistantwire.DefaultInboxAgentConcurrency,
+		GroupDebounceSeconds:      assistantwire.DefaultInboxGroupDebounceSeconds,
+		DMDebounceSeconds:         assistantwire.DefaultInboxDMDebounceSeconds,
+		ActiveChatCooldownSeconds: assistantwire.DefaultInboxActiveChatCooldownSeconds,
+		Source:                    "config",
+		Writable:                  h.store != nil,
 	}
 	if h.cfg != nil {
 		out.Enabled = h.cfg.Inbox.Agent.Enabled
 		out.AutoStartAgent = h.cfg.Inbox.Agent.AutoStartAgent
+		out.AutoStartDelaySeconds = h.cfg.Inbox.Agent.EffectiveAutoStartDelaySeconds()
 		out.AutoStartDelayMinutes = h.cfg.Inbox.Agent.EffectiveAutoStartDelayMinutes()
 		out.AutoStartOffHoursOnly = h.cfg.Inbox.Agent.AutoStartOffHoursOnly
 		out.AutoStartOffHoursDelayMinutes = h.cfg.Inbox.Agent.EffectiveAutoStartOffHoursDelayMinutes()
 		out.Concurrency = h.cfg.Inbox.Agent.EffectiveConcurrency()
 		out.GroupDebounceSeconds = h.cfg.Inbox.Agent.EffectiveGroupDebounceSeconds()
+		out.DMDebounceSeconds = h.cfg.Inbox.Agent.EffectiveDMDebounceSeconds()
+		out.ActiveChatCooldownSeconds = h.cfg.Inbox.Agent.EffectiveActiveChatCooldownSeconds()
 	}
 	if h.store != nil {
 		var override *bool
@@ -115,7 +145,18 @@ func (h *Manager) inboxTwin(ctx context.Context) (inboxTwinSetting, error) {
 			if !validInboxAutoStartDelay(*delay) {
 				return inboxTwinSetting{}, fmt.Errorf("%s out of range: %d", inboxTwinAutoStartDelayKey, *delay)
 			}
-			out.AutoStartDelayMinutes, out.Source = *delay, "database"
+			out.AutoStartDelayMinutes, out.AutoStartDelaySeconds, out.Source = *delay, *delay*60, "database"
+		}
+		var delaySec *int
+		found, err = h.store.Setting(ctx, inboxTwinAutoStartDelaySecondsKey, &delaySec)
+		if err != nil {
+			return inboxTwinSetting{}, err
+		}
+		if found && delaySec != nil {
+			if !validInboxAutoStartDelaySeconds(*delaySec) {
+				return inboxTwinSetting{}, fmt.Errorf("%s out of range: %d", inboxTwinAutoStartDelaySecondsKey, *delaySec)
+			}
+			out.AutoStartDelaySeconds, out.AutoStartDelayMinutes, out.Source = *delaySec, *delaySec/60, "database"
 		}
 		var offHoursOnly *bool
 		found, err = h.store.Setting(ctx, inboxTwinAutoStartOffHoursOnlyKey, &offHoursOnly)
@@ -158,6 +199,28 @@ func (h *Manager) inboxTwin(ctx context.Context) (inboxTwinSetting, error) {
 			}
 			out.GroupDebounceSeconds, out.Source = *debounce, "database"
 		}
+		var dmDebounce *int
+		found, err = h.store.Setting(ctx, inboxTwinDMDebounceKey, &dmDebounce)
+		if err != nil {
+			return inboxTwinSetting{}, err
+		}
+		if found && dmDebounce != nil {
+			if !validInboxDMDebounce(*dmDebounce) {
+				return inboxTwinSetting{}, fmt.Errorf("%s out of range: %d", inboxTwinDMDebounceKey, *dmDebounce)
+			}
+			out.DMDebounceSeconds, out.Source = *dmDebounce, "database"
+		}
+		var cooldown *int
+		found, err = h.store.Setting(ctx, inboxTwinActiveChatCooldownKey, &cooldown)
+		if err != nil {
+			return inboxTwinSetting{}, err
+		}
+		if found && cooldown != nil {
+			if !validInboxActiveChatCooldown(*cooldown) {
+				return inboxTwinSetting{}, fmt.Errorf("%s out of range: %d", inboxTwinActiveChatCooldownKey, *cooldown)
+			}
+			out.ActiveChatCooldownSeconds, out.Source = *cooldown, "database"
+		}
 	}
 	return out, nil
 }
@@ -174,6 +237,9 @@ func (h *Manager) setInboxTwinPatch(ctx context.Context, patch inboxTwinPatch) (
 	if patch.AutoStartDelayMinutes != nil && !validInboxAutoStartDelay(*patch.AutoStartDelayMinutes) {
 		return inboxTwinSetting{}, errInboxTwinDelayValue
 	}
+	if patch.AutoStartDelaySeconds != nil && !validInboxAutoStartDelaySeconds(*patch.AutoStartDelaySeconds) {
+		return inboxTwinSetting{}, errInboxTwinDelaySecondsValue
+	}
 	if patch.AutoStartOffHoursDelaySet && patch.AutoStartOffHoursDelayMinutes != nil && !validInboxAutoStartDelay(*patch.AutoStartOffHoursDelayMinutes) {
 		return inboxTwinSetting{}, errInboxTwinOffHoursDelay
 	}
@@ -182,6 +248,12 @@ func (h *Manager) setInboxTwinPatch(ctx context.Context, patch inboxTwinPatch) (
 	}
 	if patch.GroupDebounceSeconds != nil && !validInboxGroupDebounce(*patch.GroupDebounceSeconds) {
 		return inboxTwinSetting{}, errInboxTwinDebounceValue
+	}
+	if patch.DMDebounceSeconds != nil && !validInboxDMDebounce(*patch.DMDebounceSeconds) {
+		return inboxTwinSetting{}, errInboxTwinDMDebounceValue
+	}
+	if patch.ActiveChatCooldownSeconds != nil && !validInboxActiveChatCooldown(*patch.ActiveChatCooldownSeconds) {
+		return inboxTwinSetting{}, errInboxTwinActiveChatCooldownVal
 	}
 	h.inbox.twinMu.Lock()
 	defer h.inbox.twinMu.Unlock()
@@ -201,11 +273,26 @@ func (h *Manager) setInboxTwinPatch(ctx context.Context, patch inboxTwinPatch) (
 		}
 		state.AutoStartAgent = *patch.AutoStartAgent
 	}
-	if patch.AutoStartDelayMinutes != nil {
-		if err := h.store.PutSetting(ctx, inboxTwinAutoStartDelayKey, *patch.AutoStartDelayMinutes); err != nil {
+	if patch.AutoStartDelaySeconds != nil {
+		sec := *patch.AutoStartDelaySeconds
+		mins := sec / 60
+		if err := h.store.PutSetting(ctx, inboxTwinAutoStartDelaySecondsKey, sec); err != nil {
 			return inboxTwinSetting{}, err
 		}
-		state.AutoStartDelayMinutes = *patch.AutoStartDelayMinutes
+		if err := h.store.PutSetting(ctx, inboxTwinAutoStartDelayKey, mins); err != nil {
+			return inboxTwinSetting{}, err
+		}
+		state.AutoStartDelaySeconds, state.AutoStartDelayMinutes = sec, mins
+	} else if patch.AutoStartDelayMinutes != nil {
+		mins := *patch.AutoStartDelayMinutes
+		sec := mins * 60
+		if err := h.store.PutSetting(ctx, inboxTwinAutoStartDelayKey, mins); err != nil {
+			return inboxTwinSetting{}, err
+		}
+		if err := h.store.PutSetting(ctx, inboxTwinAutoStartDelaySecondsKey, sec); err != nil {
+			return inboxTwinSetting{}, err
+		}
+		state.AutoStartDelayMinutes, state.AutoStartDelaySeconds = mins, sec
 	}
 	if patch.AutoStartOffHoursOnly != nil {
 		if err := h.store.PutSetting(ctx, inboxTwinAutoStartOffHoursOnlyKey, *patch.AutoStartOffHoursOnly); err != nil {
@@ -236,9 +323,24 @@ func (h *Manager) setInboxTwinPatch(ctx context.Context, patch inboxTwinPatch) (
 		}
 		state.GroupDebounceSeconds = *patch.GroupDebounceSeconds
 	}
+	if patch.DMDebounceSeconds != nil {
+		if err := h.store.PutSetting(ctx, inboxTwinDMDebounceKey, *patch.DMDebounceSeconds); err != nil {
+			return inboxTwinSetting{}, err
+		}
+		state.DMDebounceSeconds = *patch.DMDebounceSeconds
+	}
+	if patch.ActiveChatCooldownSeconds != nil {
+		if err := h.store.PutSetting(ctx, inboxTwinActiveChatCooldownKey, *patch.ActiveChatCooldownSeconds); err != nil {
+			return inboxTwinSetting{}, err
+		}
+		state.ActiveChatCooldownSeconds = *patch.ActiveChatCooldownSeconds
+	}
 	state.Source, state.Writable = "database", true
 	delay := state.AutoStartDelayMinutes
+	delaySec := state.AutoStartDelaySeconds
 	debounce := state.GroupDebounceSeconds
+	dmDebounce := state.DMDebounceSeconds
+	cooldown := state.ActiveChatCooldownSeconds
 	var offHoursDelay *int
 	if state.AutoStartOffHoursDelayMinutes != nil {
 		v := *state.AutoStartOffHoursDelayMinutes
@@ -252,10 +354,13 @@ func (h *Manager) setInboxTwinPatch(ctx context.Context, patch inboxTwinPatch) (
 			Enabled:                       state.Enabled,
 			AutoStartAgent:                state.AutoStartAgent,
 			AutoStartDelayMinutes:         &delay,
+			AutoStartDelaySeconds:         &delaySec,
 			AutoStartOffHoursOnly:         state.AutoStartOffHoursOnly,
 			AutoStartOffHoursDelayMinutes: offHoursDelay,
 			Concurrency:                   state.Concurrency,
 			GroupDebounceSeconds:          &debounce,
+			DMDebounceSeconds:             &dmDebounce,
+			ActiveChatCooldownSeconds:     &cooldown,
 		}); err != nil {
 		h.logf("inbox: notifying the assistant of the AI twin setting: %v", err)
 		h.kickInbox()
@@ -273,10 +378,13 @@ func decodeInboxTwinPatch(r *http.Request, w http.ResponseWriter) (inboxTwinPatc
 		Enabled                       json.RawMessage `json:"enabled"`
 		AutoStartAgent                json.RawMessage `json:"auto_start_agent"`
 		AutoStartDelayMinutes         json.RawMessage `json:"auto_start_delay_minutes"`
+		AutoStartDelaySeconds         json.RawMessage `json:"auto_start_delay_seconds"`
 		AutoStartOffHoursOnly         json.RawMessage `json:"auto_start_off_hours_only"`
 		AutoStartOffHoursDelayMinutes json.RawMessage `json:"auto_start_off_hours_delay_minutes"`
 		Concurrency                   json.RawMessage `json:"concurrency"`
 		GroupDebounceSeconds          json.RawMessage `json:"group_debounce_seconds"`
+		DMDebounceSeconds             json.RawMessage `json:"dm_debounce_seconds"`
+		ActiveChatCooldownSeconds     json.RawMessage `json:"active_chat_cooldown_seconds"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 	dec.DisallowUnknownFields()
@@ -291,8 +399,10 @@ func decodeInboxTwinPatch(r *http.Request, w http.ResponseWriter) (inboxTwinPatc
 		return inboxTwinPatch{}, err
 	}
 	if len(in.Enabled) == 0 && len(in.AutoStartAgent) == 0 && len(in.AutoStartDelayMinutes) == 0 &&
-		len(in.AutoStartOffHoursOnly) == 0 && len(in.AutoStartOffHoursDelayMinutes) == 0 &&
-		len(in.Concurrency) == 0 && len(in.GroupDebounceSeconds) == 0 {
+		len(in.AutoStartDelaySeconds) == 0 && len(in.AutoStartOffHoursOnly) == 0 &&
+		len(in.AutoStartOffHoursDelayMinutes) == 0 && len(in.Concurrency) == 0 &&
+		len(in.GroupDebounceSeconds) == 0 && len(in.DMDebounceSeconds) == 0 &&
+		len(in.ActiveChatCooldownSeconds) == 0 {
 		return inboxTwinPatch{}, errInboxTwinValue
 	}
 	var patch inboxTwinPatch
@@ -316,6 +426,13 @@ func decodeInboxTwinPatch(r *http.Request, w http.ResponseWriter) (inboxTwinPatc
 			return inboxTwinPatch{}, errInboxTwinValue
 		}
 		patch.AutoStartDelayMinutes = v
+	}
+	if len(in.AutoStartDelaySeconds) > 0 {
+		var v *int
+		if err := json.Unmarshal(in.AutoStartDelaySeconds, &v); err != nil || v == nil || !validInboxAutoStartDelaySeconds(*v) {
+			return inboxTwinPatch{}, errInboxTwinValue
+		}
+		patch.AutoStartDelaySeconds = v
 	}
 	if len(in.AutoStartOffHoursOnly) > 0 {
 		var v *bool
@@ -348,6 +465,20 @@ func decodeInboxTwinPatch(r *http.Request, w http.ResponseWriter) (inboxTwinPatc
 			return inboxTwinPatch{}, errInboxTwinValue
 		}
 		patch.GroupDebounceSeconds = v
+	}
+	if len(in.DMDebounceSeconds) > 0 {
+		var v *int
+		if err := json.Unmarshal(in.DMDebounceSeconds, &v); err != nil || v == nil || !validInboxDMDebounce(*v) {
+			return inboxTwinPatch{}, errInboxTwinValue
+		}
+		patch.DMDebounceSeconds = v
+	}
+	if len(in.ActiveChatCooldownSeconds) > 0 {
+		var v *int
+		if err := json.Unmarshal(in.ActiveChatCooldownSeconds, &v); err != nil || v == nil || !validInboxActiveChatCooldown(*v) {
+			return inboxTwinPatch{}, errInboxTwinValue
+		}
+		patch.ActiveChatCooldownSeconds = v
 	}
 	return patch, nil
 }
@@ -456,7 +587,7 @@ func (h *Manager) setInboxTwinAutoStartDelaySetting(ctx context.Context, v json.
 	if err != nil {
 		return nil, err
 	}
-	if current.AutoStartDelayMinutes == *minutes {
+	if current.AutoStartDelaySeconds == *minutes*60 {
 		return &selfChange{summary: ss(l, "no_change", i18n.Args{"title": title})}, nil
 	}
 	if !current.Writable {
@@ -604,6 +735,99 @@ func (h *Manager) setInboxTwinGroupDebounceSetting(ctx context.Context, v json.R
 		proposalDigest: settingProposalDigest(inboxTwinGroupDebounceKey, "set", before, after),
 		apply: func(ctx context.Context, _ map[string]string) (string, error) {
 			if _, err := h.setInboxTwinPatch(ctx, inboxTwinPatch{GroupDebounceSeconds: seconds}); err != nil {
+				return "", err
+			}
+			return ss(l, "inbox_twin_saved"), nil
+		},
+	}, nil
+}
+
+func (h *Manager) setInboxTwinAutoStartDelaySecondsSetting(ctx context.Context, v json.RawMessage) (*selfChange, error) {
+	var seconds *int
+	if err := json.Unmarshal(v, &seconds); err != nil || seconds == nil || !validInboxAutoStartDelaySeconds(*seconds) {
+		return nil, errInboxTwinDelaySecondsValue
+	}
+	l := h.userLang()
+	title := ss(l, "title_inbox_twin_auto_start_delay_seconds")
+	current, err := h.inboxTwin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if current.AutoStartDelaySeconds == *seconds {
+		return &selfChange{summary: ss(l, "no_change", i18n.Args{"title": title})}, nil
+	}
+	if !current.Writable {
+		return nil, errInboxTwinReadOnly
+	}
+	before, after := strconv.Itoa(current.AutoStartDelaySeconds), strconv.Itoa(*seconds)
+	return &selfChange{
+		summary:        changeSummary(l, title, before, after),
+		preview:        &settingPreview{before: before, after: after},
+		proposalDigest: settingProposalDigest(inboxTwinAutoStartDelaySecondsKey, "set", before, after),
+		apply: func(ctx context.Context, _ map[string]string) (string, error) {
+			if _, err := h.setInboxTwinPatch(ctx, inboxTwinPatch{AutoStartDelaySeconds: seconds}); err != nil {
+				return "", err
+			}
+			return ss(l, "inbox_twin_saved"), nil
+		},
+	}, nil
+}
+
+func (h *Manager) setInboxTwinDMDebounceSetting(ctx context.Context, v json.RawMessage) (*selfChange, error) {
+	var seconds *int
+	if err := json.Unmarshal(v, &seconds); err != nil || seconds == nil || !validInboxDMDebounce(*seconds) {
+		return nil, errInboxTwinDMDebounceValue
+	}
+	l := h.userLang()
+	title := ss(l, "title_inbox_twin_dm_debounce")
+	current, err := h.inboxTwin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if current.DMDebounceSeconds == *seconds {
+		return &selfChange{summary: ss(l, "no_change", i18n.Args{"title": title})}, nil
+	}
+	if !current.Writable {
+		return nil, errInboxTwinReadOnly
+	}
+	before, after := strconv.Itoa(current.DMDebounceSeconds), strconv.Itoa(*seconds)
+	return &selfChange{
+		summary:        changeSummary(l, title, before, after),
+		preview:        &settingPreview{before: before, after: after},
+		proposalDigest: settingProposalDigest(inboxTwinDMDebounceKey, "set", before, after),
+		apply: func(ctx context.Context, _ map[string]string) (string, error) {
+			if _, err := h.setInboxTwinPatch(ctx, inboxTwinPatch{DMDebounceSeconds: seconds}); err != nil {
+				return "", err
+			}
+			return ss(l, "inbox_twin_saved"), nil
+		},
+	}, nil
+}
+
+func (h *Manager) setInboxTwinActiveChatCooldownSetting(ctx context.Context, v json.RawMessage) (*selfChange, error) {
+	var seconds *int
+	if err := json.Unmarshal(v, &seconds); err != nil || seconds == nil || !validInboxActiveChatCooldown(*seconds) {
+		return nil, errInboxTwinActiveChatCooldownVal
+	}
+	l := h.userLang()
+	title := ss(l, "title_inbox_twin_active_chat_cooldown")
+	current, err := h.inboxTwin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if current.ActiveChatCooldownSeconds == *seconds {
+		return &selfChange{summary: ss(l, "no_change", i18n.Args{"title": title})}, nil
+	}
+	if !current.Writable {
+		return nil, errInboxTwinReadOnly
+	}
+	before, after := strconv.Itoa(current.ActiveChatCooldownSeconds), strconv.Itoa(*seconds)
+	return &selfChange{
+		summary:        changeSummary(l, title, before, after),
+		preview:        &settingPreview{before: before, after: after},
+		proposalDigest: settingProposalDigest(inboxTwinActiveChatCooldownKey, "set", before, after),
+		apply: func(ctx context.Context, _ map[string]string) (string, error) {
+			if _, err := h.setInboxTwinPatch(ctx, inboxTwinPatch{ActiveChatCooldownSeconds: seconds}); err != nil {
 				return "", err
 			}
 			return ss(l, "inbox_twin_saved"), nil

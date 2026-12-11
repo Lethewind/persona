@@ -3,12 +3,21 @@ import { t } from "../../i18n";
 import { cx, Loading, Pill, Switch } from "../../ui/atoms";
 import { DisclosureBody, DisclosureHeader } from "../../ui/DisclosureSection";
 import {
+  ACTIVE_CHAT_COOLDOWN_PRESETS,
   AUTO_START_DELAY_PRESETS,
+  AUTO_START_DELAY_SECONDS_PRESETS,
   CONCURRENCY_OPTIONS,
+  DEFAULT_ACTIVE_CHAT_COOLDOWN_SECONDS,
+  DEFAULT_AUTO_START_DELAY_MINUTES,
+  DEFAULT_AUTO_START_DELAY_SECONDS,
+  DM_DEBOUNCE_PRESETS,
   GROUP_DEBOUNCE_PRESETS,
   inboxTwinReadOnly,
+  MAX_ACTIVE_CHAT_COOLDOWN_SECONDS,
   MAX_AUTO_START_DELAY_MINUTES,
+  MAX_AUTO_START_DELAY_SECONDS,
   MAX_CONCURRENCY,
+  MAX_DM_DEBOUNCE_SECONDS,
   MAX_GROUP_DEBOUNCE_SECONDS,
   MIN_CONCURRENCY,
   OFF_HOURS_DELAY_PRESETS,
@@ -18,8 +27,11 @@ import {
 import { Group, Row, RowFailed, settingsFieldClass } from "./SettingsParts";
 
 const PRESET_SET = new Set<number>(AUTO_START_DELAY_PRESETS);
+const PRESET_SECONDS_SET = new Set<number>(AUTO_START_DELAY_SECONDS_PRESETS);
 const OFF_HOURS_PRESET_SET = new Set<number>(OFF_HOURS_DELAY_PRESETS);
 const DEBOUNCE_PRESET_SET = new Set<number>(GROUP_DEBOUNCE_PRESETS);
+const DM_DEBOUNCE_PRESET_SET = new Set<number>(DM_DEBOUNCE_PRESETS);
+const COOLDOWN_PRESET_SET = new Set<number>(ACTIVE_CHAT_COOLDOWN_PRESETS);
 
 export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
   manager: string;
@@ -38,6 +50,12 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
   const [debounceCustomOpen, setDebounceCustomOpen] = useState(false);
   const [debounceCustomDraft, setDebounceCustomDraft] = useState("");
   const [debounceInvalid, setDebounceInvalid] = useState(false);
+  const [dmDebounceCustomOpen, setDMDebounceCustomOpen] = useState(false);
+  const [dmDebounceCustomDraft, setDMDebounceCustomDraft] = useState("");
+  const [dmDebounceInvalid, setDMDebounceInvalid] = useState(false);
+  const [cooldownCustomOpen, setCooldownCustomOpen] = useState(false);
+  const [cooldownCustomDraft, setCooldownCustomDraft] = useState("");
+  const [cooldownInvalid, setCooldownInvalid] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const description = useId();
   const autoStartDescription = useId();
@@ -46,17 +64,26 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
   const offHoursDelayDescription = useId();
   const concurrencyDescription = useId();
   const debounceDescription = useId();
+  const dmDebounceDescription = useId();
+  const cooldownDescription = useId();
   const advancedPanelId = useId();
   const ready = state?.kind === "ready" ? state : undefined;
   const enabled = ready && (pending?.enabled ?? ready.enabled);
   const autoStartAgent = ready && (pending?.auto_start_agent ?? ready.autoStartAgent);
-  const autoStartDelay = ready ? (pending?.auto_start_delay_minutes ?? ready.autoStartDelayMinutes) : undefined;
+  const supportsDelaySeconds = Boolean(ready?.supportsAutoStartSeconds);
+  const autoStartDelay = ready
+    ? supportsDelaySeconds
+      ? (pending?.auto_start_delay_seconds ?? ready.autoStartDelaySeconds)
+      : (pending?.auto_start_delay_minutes ?? ready.autoStartDelayMinutes)
+    : undefined;
   const offHoursOnly = ready && (pending?.auto_start_off_hours_only ?? ready.autoStartOffHoursOnly);
   const offHoursDelay = ready
     ? (pending && "auto_start_off_hours_delay_minutes" in pending ? pending.auto_start_off_hours_delay_minutes ?? null : ready.autoStartOffHoursDelayMinutes)
     : null;
   const concurrency = ready ? (pending?.concurrency ?? ready.concurrency) : undefined;
   const groupDebounce = ready ? (pending?.group_debounce_seconds ?? ready.groupDebounceSeconds) : undefined;
+  const dmDebounce = ready ? (pending?.dm_debounce_seconds ?? ready.dmDebounceSeconds) : undefined;
+  const activeChatCooldown = ready ? (pending?.active_chat_cooldown_seconds ?? ready.activeChatCooldownSeconds) : undefined;
   const busy = pending !== null;
 
   useEffect(() => {
@@ -65,12 +92,14 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
 
   useEffect(() => {
     if (ready?.supportsAutoStart) {
-      const nonPreset = !PRESET_SET.has(ready.autoStartDelayMinutes);
+      const current = ready.supportsAutoStartSeconds ? ready.autoStartDelaySeconds : ready.autoStartDelayMinutes;
+      const presetSet = ready.supportsAutoStartSeconds ? PRESET_SECONDS_SET : PRESET_SET;
+      const nonPreset = !presetSet.has(current);
       setCustomOpen(nonPreset);
-      setCustomDraft(String(ready.autoStartDelayMinutes));
+      setCustomDraft(String(current));
       setDelayInvalid(false);
     }
-  }, [ready?.supportsAutoStart, ready?.autoStartDelayMinutes]);
+  }, [ready?.supportsAutoStart, ready?.supportsAutoStartSeconds, ready?.autoStartDelayMinutes, ready?.autoStartDelaySeconds]);
 
   useEffect(() => {
     if (ready?.supportsOffHours) {
@@ -91,6 +120,24 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
     }
   }, [ready?.supportsGroupDebounce, ready?.groupDebounceSeconds]);
 
+  useEffect(() => {
+    if (ready?.supportsDMDebounce) {
+      const nonPreset = !DM_DEBOUNCE_PRESET_SET.has(ready.dmDebounceSeconds);
+      setDMDebounceCustomOpen(nonPreset);
+      setDMDebounceCustomDraft(String(ready.dmDebounceSeconds));
+      setDMDebounceInvalid(false);
+    }
+  }, [ready?.supportsDMDebounce, ready?.dmDebounceSeconds]);
+
+  useEffect(() => {
+    if (ready?.supportsActiveChatCooldown) {
+      const nonPreset = !COOLDOWN_PRESET_SET.has(ready.activeChatCooldownSeconds);
+      setCooldownCustomOpen(nonPreset);
+      setCooldownCustomDraft(String(ready.activeChatCooldownSeconds));
+      setCooldownInvalid(false);
+    }
+  }, [ready?.supportsActiveChatCooldown, ready?.activeChatCooldownSeconds]);
+
   const applyPatch = async (patch: TwinPatch) => {
     if (!ready?.writable || busy) return;
     setPending(patch);
@@ -105,18 +152,22 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
     }
   };
 
+  const delayMax = supportsDelaySeconds ? MAX_AUTO_START_DELAY_SECONDS : MAX_AUTO_START_DELAY_MINUTES;
+  const delayPresetSet = supportsDelaySeconds ? PRESET_SECONDS_SET : PRESET_SET;
+  const delayDefault = supportsDelaySeconds ? DEFAULT_AUTO_START_DELAY_SECONDS : DEFAULT_AUTO_START_DELAY_MINUTES;
+
   const selectDelay = (value: string) => {
     if (value === "custom") {
       setCustomOpen(true);
-      setCustomDraft(String(autoStartDelay ?? 5));
+      setCustomDraft(String(autoStartDelay ?? delayDefault));
       setDelayInvalid(false);
       return;
     }
     const parsed = Number(value);
-    if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_AUTO_START_DELAY_MINUTES) return;
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > delayMax) return;
     setCustomOpen(false);
     setDelayInvalid(false);
-    void applyPatch({ auto_start_delay_minutes: parsed });
+    void applyPatch(supportsDelaySeconds ? { auto_start_delay_seconds: parsed } : { auto_start_delay_minutes: parsed });
   };
 
   const commitCustomDelay = () => {
@@ -126,16 +177,17 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
       return;
     }
     const parsed = Number(trimmed);
-    if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_AUTO_START_DELAY_MINUTES) {
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > delayMax) {
       setDelayInvalid(true);
       return;
     }
     setDelayInvalid(false);
-    if (ready && parsed === ready.autoStartDelayMinutes) {
-      if (PRESET_SET.has(parsed)) setCustomOpen(false);
+    const saved = ready ? (supportsDelaySeconds ? ready.autoStartDelaySeconds : ready.autoStartDelayMinutes) : undefined;
+    if (saved !== undefined && parsed === saved) {
+      if (delayPresetSet.has(parsed)) setCustomOpen(false);
       return;
     }
-    void applyPatch({ auto_start_delay_minutes: parsed });
+    void applyPatch(supportsDelaySeconds ? { auto_start_delay_seconds: parsed } : { auto_start_delay_minutes: parsed });
   };
 
   const selectOffHoursDelay = (value: string) => {
@@ -216,6 +268,72 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
     void applyPatch({ group_debounce_seconds: parsed });
   };
 
+  const selectDMDebounce = (value: string) => {
+    if (value === "custom") {
+      setDMDebounceCustomOpen(true);
+      setDMDebounceCustomDraft(String(dmDebounce ?? 15));
+      setDMDebounceInvalid(false);
+      return;
+    }
+    const parsed = Number(value);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_DM_DEBOUNCE_SECONDS) return;
+    setDMDebounceCustomOpen(false);
+    setDMDebounceInvalid(false);
+    void applyPatch({ dm_debounce_seconds: parsed });
+  };
+
+  const commitCustomDMDebounce = () => {
+    const trimmed = dmDebounceCustomDraft.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      setDMDebounceInvalid(true);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_DM_DEBOUNCE_SECONDS) {
+      setDMDebounceInvalid(true);
+      return;
+    }
+    setDMDebounceInvalid(false);
+    if (ready && parsed === ready.dmDebounceSeconds) {
+      if (DM_DEBOUNCE_PRESET_SET.has(parsed)) setDMDebounceCustomOpen(false);
+      return;
+    }
+    void applyPatch({ dm_debounce_seconds: parsed });
+  };
+
+  const selectCooldown = (value: string) => {
+    if (value === "custom") {
+      setCooldownCustomOpen(true);
+      setCooldownCustomDraft(String(activeChatCooldown ?? DEFAULT_ACTIVE_CHAT_COOLDOWN_SECONDS));
+      setCooldownInvalid(false);
+      return;
+    }
+    const parsed = Number(value);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_ACTIVE_CHAT_COOLDOWN_SECONDS) return;
+    setCooldownCustomOpen(false);
+    setCooldownInvalid(false);
+    void applyPatch({ active_chat_cooldown_seconds: parsed });
+  };
+
+  const commitCustomCooldown = () => {
+    const trimmed = cooldownCustomDraft.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      setCooldownInvalid(true);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_ACTIVE_CHAT_COOLDOWN_SECONDS) {
+      setCooldownInvalid(true);
+      return;
+    }
+    setCooldownInvalid(false);
+    if (ready && parsed === ready.activeChatCooldownSeconds) {
+      if (COOLDOWN_PRESET_SET.has(parsed)) setCooldownCustomOpen(false);
+      return;
+    }
+    void applyPatch({ active_chat_cooldown_seconds: parsed });
+  };
+
   const readOnlyHint = ready && !ready.writable ? t("settings-inbox-twin.read_only") : undefined;
   const bareHint = readOnlyHint
     ? `${readOnlyHint} ${t("settings-inbox-twin.description")}`
@@ -223,9 +341,9 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
   const autoStartHint = enabled
     ? t("settings-inbox-twin.auto_start_agent_hint")
     : t("settings-inbox-twin.auto_start_agent_requires_twin");
-  const selectValue = customOpen || (autoStartDelay !== undefined && !PRESET_SET.has(autoStartDelay))
+  const selectValue = customOpen || (autoStartDelay !== undefined && !delayPresetSet.has(autoStartDelay))
     ? "custom"
-    : String(autoStartDelay ?? 5);
+    : String(autoStartDelay ?? delayDefault);
   const offSelectValue = offCustomOpen || (offHoursDelay !== null && !OFF_HOURS_PRESET_SET.has(offHoursDelay))
     ? "custom"
     : offHoursDelay === null
@@ -234,10 +352,18 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
   const debounceSelectValue = debounceCustomOpen || (groupDebounce !== undefined && !DEBOUNCE_PRESET_SET.has(groupDebounce))
     ? "custom"
     : String(groupDebounce ?? 0);
+  const dmDebounceSelectValue = dmDebounceCustomOpen || (dmDebounce !== undefined && !DM_DEBOUNCE_PRESET_SET.has(dmDebounce))
+    ? "custom"
+    : String(dmDebounce ?? 0);
+  const cooldownSelectValue = cooldownCustomOpen || (activeChatCooldown !== undefined && !COOLDOWN_PRESET_SET.has(activeChatCooldown))
+    ? "custom"
+    : String(activeChatCooldown ?? DEFAULT_ACTIVE_CHAT_COOLDOWN_SECONDS);
   const hasOffHoursDelayControl = Boolean(ready?.supportsOffHours && enabled && autoStartAgent);
   const hasConcurrencyControl = Boolean(ready?.supportsConcurrency && enabled);
   const hasGroupDebounceControl = Boolean(ready?.supportsGroupDebounce && enabled);
-  const hasAdvancedControls = hasOffHoursDelayControl || hasConcurrencyControl || hasGroupDebounceControl;
+  const hasDMDebounceControl = Boolean(ready?.supportsDMDebounce && enabled);
+  const hasActiveChatCooldownControl = Boolean(ready?.supportsActiveChatCooldown && enabled);
+  const hasAdvancedControls = hasOffHoursDelayControl || hasConcurrencyControl || hasGroupDebounceControl || hasDMDebounceControl || hasActiveChatCooldownControl;
   const customSummaryParts: string[] = [];
   if (hasOffHoursDelayControl && offHoursDelay !== null) {
     customSummaryParts.push(
@@ -251,6 +377,18 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
   }
   if (hasGroupDebounceControl && groupDebounce !== undefined && groupDebounce > 0) {
     customSummaryParts.push(t("settings-inbox-twin.advanced_summary_group_wait", { seconds: groupDebounce }));
+  }
+  if (hasDMDebounceControl && dmDebounce !== undefined && dmDebounce > 0) {
+    customSummaryParts.push(t("settings-inbox-twin.advanced_summary_dm_wait", { seconds: dmDebounce }));
+  }
+  if (hasActiveChatCooldownControl && activeChatCooldown !== undefined && activeChatCooldown !== DEFAULT_ACTIVE_CHAT_COOLDOWN_SECONDS) {
+    if (activeChatCooldown === 0) {
+      customSummaryParts.push(t("settings-inbox-twin.advanced_summary_cooldown_off"));
+    } else if (activeChatCooldown % 60 === 0) {
+      customSummaryParts.push(t("settings-inbox-twin.advanced_summary_cooldown_minutes", { minutes: activeChatCooldown / 60 }));
+    } else {
+      customSummaryParts.push(t("settings-inbox-twin.advanced_summary_cooldown_seconds", { seconds: activeChatCooldown }));
+    }
   }
   const hasCustomAdvanced = customSummaryParts.length > 0;
   const advancedSummary = hasCustomAdvanced
@@ -291,7 +429,7 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
           anchor="inbox-twin-auto-start-delay"
           label={t("settings-inbox-twin.auto_start_delay_title")}
           wrapHint
-          hint={<span id={delayDescription}>{t("settings-inbox-twin.auto_start_delay_hint")}</span>}
+          hint={<span id={delayDescription}>{t(supportsDelaySeconds ? "settings-inbox-twin.auto_start_delay_seconds_hint" : "settings-inbox-twin.auto_start_delay_hint")}</span>}
         >
           <div className="flex flex-wrap items-center justify-end gap-2">
             <select
@@ -303,13 +441,23 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
               onChange={(e) => selectDelay(e.target.value)}
               data-auto-start-delay-select=""
             >
-              {AUTO_START_DELAY_PRESETS.map((minutes) => (
-                <option key={minutes} value={String(minutes)}>
-                  {minutes === 0
-                    ? t("settings-inbox-twin.auto_start_delay_immediate")
-                    : t("settings-inbox-twin.auto_start_delay_minutes", { minutes })}
-                </option>
-              ))}
+              {supportsDelaySeconds
+                ? AUTO_START_DELAY_SECONDS_PRESETS.map((seconds) => (
+                    <option key={seconds} value={String(seconds)}>
+                      {seconds === 0
+                        ? t("settings-inbox-twin.auto_start_delay_immediate_seconds")
+                        : seconds % 60 === 0
+                          ? t("settings-inbox-twin.auto_start_delay_minutes", { minutes: seconds / 60 })
+                          : t("settings-inbox-twin.auto_start_delay_seconds", { seconds })}
+                    </option>
+                  ))
+                : AUTO_START_DELAY_PRESETS.map((minutes) => (
+                    <option key={minutes} value={String(minutes)}>
+                      {minutes === 0
+                        ? t("settings-inbox-twin.auto_start_delay_immediate")
+                        : t("settings-inbox-twin.auto_start_delay_minutes", { minutes })}
+                    </option>
+                  ))}
               <option value="custom">{t("settings-inbox-twin.auto_start_delay_custom")}</option>
             </select>
             {selectValue === "custom" && (
@@ -318,7 +466,7 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
                   type="number"
                   inputMode="numeric"
                   min={0}
-                  max={MAX_AUTO_START_DELAY_MINUTES}
+                  max={delayMax}
                   step={1}
                   value={customDraft}
                   disabled={busy || !ready.writable}
@@ -339,13 +487,13 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
                     }
                   }}
                 />
-                <span className="text-label text-ink-3">{t("settings-inbox-twin.auto_start_delay_unit")}</span>
+                <span className="text-label text-ink-3">{t(supportsDelaySeconds ? "settings-inbox-twin.auto_start_delay_seconds_unit" : "settings-inbox-twin.auto_start_delay_unit")}</span>
               </div>
             )}
           </div>
         </Row>
       )}
-      {delayInvalid && <p role="alert" className="px-4 py-2 text-label text-red">{t("settings-inbox-twin.auto_start_delay_range_error")}</p>}
+      {delayInvalid && <p role="alert" className="px-4 py-2 text-label text-red">{t(supportsDelaySeconds ? "settings-inbox-twin.auto_start_delay_seconds_range_error" : "settings-inbox-twin.auto_start_delay_range_error")}</p>}
       {ready?.supportsOffHours && enabled && autoStartAgent && (
         <Row
           anchor="inbox-twin-off-hours-only"
@@ -529,6 +677,132 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
               </Row>
             )}
             {debounceInvalid && <p role="alert" className="px-4 py-2 text-label text-red">{t("settings-inbox-twin.group_debounce_range_error")}</p>}
+            {hasDMDebounceControl && (
+              <Row
+                anchor="inbox-twin-dm-debounce"
+                label={t("settings-inbox-twin.dm_debounce_title")}
+                wrapHint
+                hint={<span id={dmDebounceDescription}>{t("settings-inbox-twin.dm_debounce_hint")}</span>}
+              >
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <select
+                    aria-label={t("settings-inbox-twin.dm_debounce_title")}
+                    aria-describedby={dmDebounceDescription}
+                    className={settingsFieldClass}
+                    value={dmDebounceSelectValue}
+                    disabled={busy || !ready?.writable}
+                    onChange={(e) => selectDMDebounce(e.target.value)}
+                    data-dm-debounce-select=""
+                  >
+                    {DM_DEBOUNCE_PRESETS.map((seconds) => (
+                      <option key={seconds} value={String(seconds)}>
+                        {seconds === 0
+                          ? t("settings-inbox-twin.dm_debounce_off")
+                          : seconds === 15
+                            ? t("settings-inbox-twin.dm_debounce_recommended", { seconds })
+                            : t("settings-inbox-twin.group_debounce_seconds", { seconds })}
+                      </option>
+                    ))}
+                    <option value="custom">{t("settings-inbox-twin.auto_start_delay_custom")}</option>
+                  </select>
+                  {dmDebounceSelectValue === "custom" && (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        max={MAX_DM_DEBOUNCE_SECONDS}
+                        step={1}
+                        value={dmDebounceCustomDraft}
+                        disabled={busy || !ready?.writable}
+                        aria-label={t("settings-inbox-twin.auto_start_delay_custom")}
+                        aria-describedby={dmDebounceDescription}
+                        aria-invalid={dmDebounceInvalid || undefined}
+                        className={cx(settingsFieldClass, "w-20 text-right tabular-nums")}
+                        data-dm-debounce-input=""
+                        onChange={(e) => {
+                          setDMDebounceCustomDraft(e.target.value);
+                          if (dmDebounceInvalid) setDMDebounceInvalid(false);
+                        }}
+                        onBlur={commitCustomDMDebounce}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            commitCustomDMDebounce();
+                          }
+                        }}
+                      />
+                      <span className="text-label text-ink-3">{t("settings-inbox-twin.group_debounce_unit")}</span>
+                    </div>
+                  )}
+                </div>
+              </Row>
+            )}
+            {dmDebounceInvalid && <p role="alert" className="px-4 py-2 text-label text-red">{t("settings-inbox-twin.group_debounce_range_error")}</p>}
+            {hasActiveChatCooldownControl && (
+              <Row
+                anchor="inbox-twin-active-chat-cooldown"
+                label={t("settings-inbox-twin.active_chat_cooldown_title")}
+                wrapHint
+                hint={<span id={cooldownDescription}>{t("settings-inbox-twin.active_chat_cooldown_hint")}</span>}
+              >
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <select
+                    aria-label={t("settings-inbox-twin.active_chat_cooldown_title")}
+                    aria-describedby={cooldownDescription}
+                    className={settingsFieldClass}
+                    value={cooldownSelectValue}
+                    disabled={busy || !ready?.writable}
+                    onChange={(e) => selectCooldown(e.target.value)}
+                    data-active-chat-cooldown-select=""
+                  >
+                    {ACTIVE_CHAT_COOLDOWN_PRESETS.map((seconds) => (
+                      <option key={seconds} value={String(seconds)}>
+                        {seconds === 0
+                          ? t("settings-inbox-twin.active_chat_cooldown_off")
+                          : seconds === DEFAULT_ACTIVE_CHAT_COOLDOWN_SECONDS
+                            ? t("settings-inbox-twin.active_chat_cooldown_recommended", { minutes: seconds / 60 })
+                            : seconds % 60 === 0
+                              ? t("settings-inbox-twin.active_chat_cooldown_minutes", { minutes: seconds / 60 })
+                              : t("settings-inbox-twin.group_debounce_seconds", { seconds })}
+                      </option>
+                    ))}
+                    <option value="custom">{t("settings-inbox-twin.auto_start_delay_custom")}</option>
+                  </select>
+                  {cooldownSelectValue === "custom" && (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        max={MAX_ACTIVE_CHAT_COOLDOWN_SECONDS}
+                        step={1}
+                        value={cooldownCustomDraft}
+                        disabled={busy || !ready?.writable}
+                        aria-label={t("settings-inbox-twin.auto_start_delay_custom")}
+                        aria-describedby={cooldownDescription}
+                        aria-invalid={cooldownInvalid || undefined}
+                        className={cx(settingsFieldClass, "w-20 text-right tabular-nums")}
+                        data-active-chat-cooldown-input=""
+                        onChange={(e) => {
+                          setCooldownCustomDraft(e.target.value);
+                          if (cooldownInvalid) setCooldownInvalid(false);
+                        }}
+                        onBlur={commitCustomCooldown}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            commitCustomCooldown();
+                          }
+                        }}
+                      />
+                      <span className="text-label text-ink-3">{t("settings-inbox-twin.group_debounce_unit")}</span>
+                    </div>
+                  )}
+                </div>
+              </Row>
+            )}
+            {cooldownInvalid && <p role="alert" className="px-4 py-2 text-label text-red">{t("settings-inbox-twin.active_chat_cooldown_range_error")}</p>}
           </DisclosureBody>
         </div>
       )}

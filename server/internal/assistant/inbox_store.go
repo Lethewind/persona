@@ -266,6 +266,7 @@ func (s *Service) saveInboxPrepared(ctx context.Context, changed []*InboxItem, p
 		b.mu.Unlock()
 	}
 	b.saving.Unlock()
+	flushInboxHardBrakes(ctx, s, changed, failed)
 	if len(failed) > 0 {
 		// What was not stored is not announced: the apps would otherwise drop items the database still holds open.
 		told = slices.DeleteFunc(told, func(i assistantwire.InboxChangedItem) bool { return failed[i.ID] })

@@ -258,6 +258,7 @@ func (s *Service) inboxTwinChangedCall(ctx context.Context, change assistantwire
 	b := &s.inbox
 	b.cfgMu.Lock()
 	inboxautoagent.ApplyTwinChanged(&b.cfg.Agent, change)
+	cfg := b.cfg.Agent
 	b.cfgAt = time.Time{}
 	b.cfgMu.Unlock()
 	if err := s.inboxReady(ctx); err != nil {
@@ -265,10 +266,11 @@ func (s *Service) inboxTwinChangedCall(ctx context.Context, change assistantwire
 	}
 	if !change.Enabled {
 		b.debounceWake.Stop()
+		b.autoStartWake.Stop()
 		s.releaseInboxAgents(ctx)
 	}
-	if change.GroupDebounceSeconds != nil && *change.GroupDebounceSeconds == 0 {
-		clearInboxDebouncesAt(ctx, s, time.Time{}, true)
+	if change.GroupDebounceSeconds != nil || change.DMDebounceSeconds != nil || change.ActiveChatCooldownSeconds != nil {
+		clearInboxDebouncesForCfg(ctx, s, cfg, time.Now())
 	}
 	reconcileInboxAutoStarts(ctx, s)
 	s.handInbox(ctx)
@@ -303,7 +305,7 @@ func (s *Service) handPass(ctx context.Context) {
 	}
 	now := time.Now()
 	s.sweepInboxAgents(ctx, cfg, now)
-	clearInboxDebouncesAt(ctx, s, now, inboxautoagent.EffectiveGroupDebounce(cfg) <= 0)
+	clearInboxDebouncesForCfg(ctx, s, cfg, now)
 	checkInboxAutoAgents(ctx, s, now, false)
 	s.gateReplyPolicyQueue(ctx, policy, now.Add(-agentMaxAge(cfg)))
 	escalated := b.escalateWithPolicyAndDebounce(now.Add(-agentMaxAge(cfg)), now, policy, cfg)
@@ -445,7 +447,7 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 	// Tests and internal callers may start a queue pass without a preceding handPass. Apply the same fresh visibility
 	// configuration as reply-policy admission, so a newly listed stored chat cannot start or keep an AI session.
 	s.quarantineInboxVisibility(ctx, fullCfg.Visibility)
-	clearInboxDebouncesAt(ctx, s, now, inboxautoagent.EffectiveGroupDebounce(fullCfg.Agent) <= 0, only...)
+	clearInboxDebouncesForCfg(ctx, s, fullCfg.Agent, now, only...)
 	b.mu.Lock()
 	running := 0
 	var queued []*InboxItem
@@ -592,7 +594,7 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 				// policy scope captured in the prompt.
 				promptAgent := b.inboxAgentForIn(j.it, owner, linked[a.TodoID], larkDefault, loc, language)
 				promptAgent.ReplyPolicy = replyPolicyItemApplies(jobCfg.ReplyPolicy, j.it)
-				promptAgent.AutoStartAgent, promptAgent.AutoStartDelayMinutes = inboxautoagent.PromptAutoStart(jobCfg.Agent, b.policyAutoAgent(j.it), now, loc)
+				promptAgent.AutoStartAgent, promptAgent.AutoStartDelayMinutes, promptAgent.AutoStartDelaySeconds = inboxautoagent.PromptAutoStartDelay(jobCfg.Agent, b.policyAutoAgent(j.it), now, loc)
 				if allowKBContext {
 					promptAgent.KnowledgeDir = s.knowledge.Dir()
 				}
@@ -677,7 +679,7 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 		// A note that asks for work while the start was on its way queued the event again (tell, no conversation yet):
 		// the conversation that started is that work, and the note goes into it (#5366).
 		woken := a != nil && a.State == AgentQueued && a.Wake && a.SessionID == "" && err == nil
-		tellNow := false
+		tellNow, lateClosed := false, false
 		if a != nil && (a.State == AgentRunning || woken) && a.SessionID == "" {
 			if err != nil {
 				// The item may have been replied to or filed while the start was in flight: it never queues again.
@@ -700,8 +702,16 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 				b.noteHandling(j.it, machineID, sessionID)
 				b.setHandling(j.it, HandlingLooking, "", time.Now())
 			}
+		} else if err == nil && !j.it.open() && sessionID != "" {
+			lateClosed = true
 		}
 		b.mu.Unlock()
+		if lateClosed {
+			go executeInboxHardBrakes(context.WithoutCancel(ctx), s, []inboxautoagent.HardBrakeTarget{
+				inboxautoagent.NewHardBrakeTarget(j.it.ID, "self_replied", machineID, sessionID, "", ""),
+			})
+			continue
+		}
 		// No rollback here: the start had its effect on a machine (a live conversation, or a refused start counted in
 		// the attempts). Undone, the next pass would start a second conversation with a fresh attempt budget, and the
 		// live one's suggestion would find no event. The row catches up at the item's next save.
@@ -1072,42 +1082,34 @@ func (s *Service) inboxCardDoneAt(ctx context.Context, ids []string, sentOnly bo
 	if s.inboxReady(ctx) != nil {
 		return out
 	}
+	lookup := func(id string) (*InboxItem, bool) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		it := b.items[id]
+		return it, it != nil
+	}
 	record := func(it *InboxItem) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
 		if it.DoneAt != nil && (!sentOnly || it.DoneBy == "replied" && it.hasChainEventAt(ChainSent, *it.DoneAt)) {
 			out[it.ID] = *it.DoneAt
 		}
 	}
-	var missing []string
-	b.mu.Lock()
-	for _, id := range ids {
-		if it := b.items[id]; it != nil {
-			record(it)
-		} else {
-			missing = append(missing, id)
-		}
-	}
-	b.mu.Unlock()
-
-	if st := s.inboxDB(); len(missing) > 0 && st != nil {
-		rows, err := st.DoneInboxItemsByID(ctx, missing)
-		if err != nil {
-			s.logf("inbox: read card history: %v", err)
-			return out
-		}
-		for _, raw := range rows {
+	if err := inboxreconcile.ResolveCachedOrStored(ids, lookup, record,
+		func(missing []string) ([][]byte, error) {
+			if st := s.inboxDB(); st != nil {
+				return st.DoneInboxItemsByID(ctx, missing)
+			}
+			return nil, nil
+		},
+		func(raw []byte) (string, *InboxItem, bool) {
 			var it InboxItem
 			if json.Unmarshal(raw, &it) != nil || it.ID == "" {
-				continue
+				return "", nil, false
 			}
-			b.mu.Lock()
-			// A reopen or a new message may have brought the item back during the query.
-			if live := b.items[it.ID]; live != nil {
-				record(live)
-			} else {
-				record(&it)
-			}
-			b.mu.Unlock()
-		}
+			return it.ID, &it, true
+		}); err != nil {
+		s.logf("inbox: read card history: %v", err)
 	}
 	return out
 }

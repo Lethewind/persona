@@ -232,6 +232,7 @@ type InboxAgent struct {
 	// leaves the legacy prompt byte-identical.
 	AutoStartAgent        bool
 	AutoStartDelayMinutes int
+	AutoStartDelaySeconds int
 	// Resumed: the conversation that handled the event is gone; Recap and Chain are where it got to.
 	Resumed bool
 	Recap   string
@@ -276,6 +277,28 @@ type InboxAgent struct {
 	// (sender metadata without private DM summaries, project progress logs, active/recent tasks
 	// without internal IDs, and earlier same-chat history). Nil leaves the rendered prompt byte-identical.
 	RichContext *InboxAgentRichContext
+}
+
+// EffectiveAutoStartDelaySeconds returns AutoStartDelaySeconds when set, falling back to AutoStartDelayMinutes*60.
+func (a InboxAgent) EffectiveAutoStartDelaySeconds() int {
+	if a.AutoStartDelaySeconds > 0 {
+		return a.AutoStartDelaySeconds
+	}
+	if a.AutoStartDelayMinutes > 0 {
+		return a.AutoStartDelayMinutes * 60
+	}
+	return 0
+}
+
+// AutoStartDelayIsWholeMinutes reports whether the effective auto-start delay is a positive exact multiple of 60 seconds.
+func (a InboxAgent) AutoStartDelayIsWholeMinutes() bool {
+	s := a.EffectiveAutoStartDelaySeconds()
+	return s > 0 && s%60 == 0
+}
+
+// AutoStartDelayDisplayMinutes returns the effective auto-start delay in whole minutes.
+func (a InboxAgent) AutoStartDelayDisplayMinutes() int {
+	return a.EffectiveAutoStartDelaySeconds() / 60
 }
 
 // InboxAgentRichContext holds bounded, privacy-filtered local context for the automatic Inbox AI twin

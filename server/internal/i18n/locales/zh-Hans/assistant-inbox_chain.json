@@ -57,6 +57,8 @@
   "suggested_handback": "助手给了建议，等你拿主意",
   "confirmed_agent": "你确认了，开了 Agent",
   "auto_started_agent": "已自动启动 Agent",
+  "auto_agent_stopped_replied": "检测到你已回复，已中止自动启动的 Agent",
+  "auto_agent_stopped_closed": "事项已结束，已中止自动启动的 Agent",
   "failed_agent": "Agent 没有开起来",
   "failed_agent_continue": "未能向原 Agent 发送后续指令",
   "failed_handoff": "没有交给那个对话",

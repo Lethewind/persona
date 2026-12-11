@@ -1,14 +1,22 @@
 package inboxautoagent
 
 import (
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-// IsGroupChatItem reports whether an Inbox item represents a group chat eligible for inbound message debouncing.
-// Direct chats (1:1 DMs), bot chats, mail, docs, and moments are never debounced.
+const (
+	// ActiveChatMinDebounceSeconds is the minimum start buffer applied while a chat is within the owner's
+	// active-chat cooldown window (capped by the remaining cooldown duration and max chat debounce).
+	ActiveChatMinDebounceSeconds = 60
+)
+
+// IsGroupChatItem reports whether an Inbox item represents a group chat eligible for group inbound debouncing.
+// Direct chats (1:1 DMs), bot chats, mail, docs, and moments return false.
 func IsGroupChatItem(kind string, hasLark, larkIsGroup, hasGroup, hasMail, hasDoc, hasMoment bool) bool {
 	if hasMail || hasDoc || hasMoment {
 		return false
@@ -25,15 +33,98 @@ func IsGroupChatItem(kind string, hasLark, larkIsGroup, hasGroup, hasMail, hasDo
 	return hasGroup
 }
 
+// IsDirectChatItem reports whether an Inbox item represents a 1:1 direct chat eligible for DM inbound debouncing
+// and active-chat cooldown. Group chats, bot chats, mail, docs, and moments return false.
+func IsDirectChatItem(kind string, hasLark, larkIsGroup, hasGroup, hasMail, hasDoc, hasMoment bool) bool {
+	if hasMail || hasDoc || hasMoment {
+		return false
+	}
+	if kind == "bot" || kind == "group" || kind == "mention" {
+		return false
+	}
+	if kind == "dm" {
+		return true
+	}
+	return hasLark && !larkIsGroup && !hasGroup
+}
+
 // EffectiveGroupDebounce returns the configured group chat inbound debounce window as a Duration.
 func EffectiveGroupDebounce(cfg assistantwire.InboxAgentConfig) time.Duration {
 	return time.Duration(cfg.EffectiveGroupDebounceSeconds()) * time.Second
 }
 
-// GroupDebounceDeadline computes the UTC deadline until which an inbound group chat message should wait for
-// rapid follow-up messages to settle. Returns zero time when debounce is disabled or the window already elapsed.
-func GroupDebounceDeadline(itemUpdatedAt, itemArrivedAt, now time.Time, cfg assistantwire.InboxAgentConfig) time.Time {
-	d := EffectiveGroupDebounce(cfg)
+// EffectiveDMDebounce returns the configured direct chat inbound debounce window as a Duration.
+func EffectiveDMDebounce(cfg assistantwire.InboxAgentConfig) time.Duration {
+	return time.Duration(cfg.EffectiveDMDebounceSeconds()) * time.Second
+}
+
+// EffectiveActiveChatCooldown returns the configured active-chat cooldown window as a Duration.
+func EffectiveActiveChatCooldown(cfg assistantwire.InboxAgentConfig) time.Duration {
+	return time.Duration(cfg.EffectiveActiveChatCooldownSeconds()) * time.Second
+}
+
+// HasAnyChatDebounce reports whether group debounce, DM debounce, or active-chat cooldown is enabled.
+func HasAnyChatDebounce(cfg assistantwire.InboxAgentConfig) bool {
+	return EffectiveGroupDebounce(cfg) > 0 || EffectiveDMDebounce(cfg) > 0 || EffectiveActiveChatCooldown(cfg) > 0
+}
+
+// ChatCooldownKey derives a canonical per-chat key for active-chat cooldown tracking, or "" when the item
+// is not a chat or lacks a stable chat/thread identifier.
+func ChatCooldownKey(source, kind string, larkAccount int, larkFeedID, groupThread, connectorThread string, hasLark, larkIsGroup, hasGroup, hasMail, hasDoc, hasMoment bool) string {
+	if !IsGroupChatItem(kind, hasLark, larkIsGroup, hasGroup, hasMail, hasDoc, hasMoment) &&
+		!IsDirectChatItem(kind, hasLark, larkIsGroup, hasGroup, hasMail, hasDoc, hasMoment) {
+		return ""
+	}
+	source = strings.TrimSpace(source)
+	if source == "" {
+		return ""
+	}
+	if feed := strings.TrimSpace(larkFeedID); feed != "" {
+		if larkAccount > 0 {
+			return fmt.Sprintf("%s\x00lark:%d:%s", source, larkAccount, feed)
+		}
+		return source + "\x00lark:" + feed
+	}
+	if thread := strings.TrimSpace(groupThread); thread != "" {
+		return source + "\x00thread:" + thread
+	}
+	if thread := strings.TrimSpace(connectorThread); thread != "" {
+		return source + "\x00thread:" + thread
+	}
+	return ""
+}
+
+// ChatDebounceDuration returns the effective start buffer for an inbound chat item, incorporating
+// DM/group debounce and active-chat cooldown extension when cooldownRemaining > 0.
+func ChatDebounceDuration(kind string, hasLark, larkIsGroup, hasGroup, hasMail, hasDoc, hasMoment bool, cooldownRemaining time.Duration, cfg assistantwire.InboxAgentConfig) time.Duration {
+	var base time.Duration
+	switch {
+	case IsGroupChatItem(kind, hasLark, larkIsGroup, hasGroup, hasMail, hasDoc, hasMoment):
+		base = EffectiveGroupDebounce(cfg)
+	case IsDirectChatItem(kind, hasLark, larkIsGroup, hasGroup, hasMail, hasDoc, hasMoment):
+		base = EffectiveDMDebounce(cfg)
+	default:
+		return 0
+	}
+	if cooldownRemaining > 0 {
+		boost := max(base*2, time.Duration(ActiveChatMinDebounceSeconds)*time.Second)
+		maxBoost := time.Duration(max(assistantwire.MaxInboxGroupDebounceSeconds, assistantwire.MaxInboxDMDebounceSeconds)) * time.Second
+		if boost > maxBoost {
+			boost = maxBoost
+		}
+		if cooldownRemaining < boost {
+			boost = cooldownRemaining
+		}
+		if boost > base {
+			return boost
+		}
+	}
+	return base
+}
+
+// ChatDebounceDeadline computes the UTC deadline for an inbound chat message given a debounce duration.
+// Returns zero time when duration <= 0 or the window already elapsed.
+func ChatDebounceDeadline(itemUpdatedAt, itemArrivedAt, now time.Time, d time.Duration) time.Time {
 	if d <= 0 {
 		return time.Time{}
 	}
@@ -52,21 +143,38 @@ func GroupDebounceDeadline(itemUpdatedAt, itemArrivedAt, now time.Time, cfg assi
 	return deadline
 }
 
-// DebounceReady reports whether an item's debounce deadline has elapsed or debounce is disabled.
-func DebounceReady(debounceUntil, now time.Time, cfg assistantwire.InboxAgentConfig) bool {
-	if EffectiveGroupDebounce(cfg) <= 0 || debounceUntil.IsZero() {
+// GroupDebounceDeadline computes the UTC deadline until which an inbound group chat message should wait for
+// rapid follow-up messages to settle. Returns zero time when debounce is disabled or the window already elapsed.
+func GroupDebounceDeadline(itemUpdatedAt, itemArrivedAt, now time.Time, cfg assistantwire.InboxAgentConfig) time.Time {
+	return ChatDebounceDeadline(itemUpdatedAt, itemArrivedAt, now, EffectiveGroupDebounce(cfg))
+}
+
+// ChatDebounceReady reports whether an item's debounce deadline has elapsed or debounce is disabled for this item.
+func ChatDebounceReady(debounceUntil, now time.Time, enabled bool) bool {
+	if !enabled || debounceUntil.IsZero() {
 		return true
 	}
 	return !debounceUntil.After(now)
 }
 
-// DebounceExpired reports whether a non-zero debounce deadline has elapsed (or debounce is disabled)
+// ChatDebounceExpired reports whether a non-zero debounce deadline has elapsed (or debounce is disabled for this item)
 // and should be cleared once observed by a handling, start, or delivery pass.
-func DebounceExpired(debounceUntil, now time.Time, cfg assistantwire.InboxAgentConfig) bool {
+func ChatDebounceExpired(debounceUntil, now time.Time, enabled bool) bool {
 	if debounceUntil.IsZero() {
 		return false
 	}
-	return EffectiveGroupDebounce(cfg) <= 0 || !debounceUntil.After(now)
+	return !enabled || !debounceUntil.After(now)
+}
+
+// DebounceReady reports whether an item's debounce deadline has elapsed or group debounce is disabled.
+func DebounceReady(debounceUntil, now time.Time, cfg assistantwire.InboxAgentConfig) bool {
+	return ChatDebounceReady(debounceUntil, now, EffectiveGroupDebounce(cfg) > 0)
+}
+
+// DebounceExpired reports whether a non-zero debounce deadline has elapsed (or group debounce is disabled)
+// and should be cleared once observed by a handling, start, or delivery pass.
+func DebounceExpired(debounceUntil, now time.Time, cfg assistantwire.InboxAgentConfig) bool {
+	return ChatDebounceExpired(debounceUntil, now, EffectiveGroupDebounce(cfg) > 0)
 }
 
 // NextDebounceWake inspects active debounce deadlines and returns whether at least one is already due now,
@@ -98,6 +206,30 @@ func CoalesceTrailingNewMessage[T any](pending []T, incoming T, isReadyNewMsg fu
 	return pending, false
 }
 
+// PlanChatMessageNote computes a DM or group chat debounce deadline (including active-chat cooldown extension)
+// when eligible and, if debouncing, coalesces a trailing ready new-messages note into incoming.
+func PlanChatMessageNote[T any](
+	pending []T, incoming T, isReadyNewMsg func(T) bool,
+	hasUserPending, scopedOnly bool,
+	kind string, hasLark, larkIsGroup, hasGroup, hasMail, hasDoc, hasMoment bool,
+	cooldownRemaining time.Duration,
+	itemUpdatedAt, itemArrivedAt, now time.Time, cfg assistantwire.InboxAgentConfig,
+) (out []T, deadline time.Time, coalesced bool) {
+	if scopedOnly || hasUserPending {
+		return pending, time.Time{}, false
+	}
+	d := ChatDebounceDuration(kind, hasLark, larkIsGroup, hasGroup, hasMail, hasDoc, hasMoment, cooldownRemaining, cfg)
+	if d <= 0 {
+		return pending, time.Time{}, false
+	}
+	deadline = ChatDebounceDeadline(itemUpdatedAt, itemArrivedAt, now, d)
+	if deadline.IsZero() {
+		return pending, time.Time{}, false
+	}
+	out, coalesced = CoalesceTrailingNewMessage(pending, incoming, isReadyNewMsg)
+	return out, deadline, coalesced
+}
+
 // PlanGroupMessageNote computes a group-chat debounce deadline when eligible and, if debouncing,
 // coalesces a trailing ready new-messages note into incoming.
 func PlanGroupMessageNote[T any](
@@ -106,15 +238,11 @@ func PlanGroupMessageNote[T any](
 	kind string, hasLark, larkIsGroup, hasGroup, hasMail, hasDoc, hasMoment bool,
 	itemUpdatedAt, itemArrivedAt, now time.Time, cfg assistantwire.InboxAgentConfig,
 ) (out []T, deadline time.Time, coalesced bool) {
-	if scopedOnly || hasUserPending || !IsGroupChatItem(kind, hasLark, larkIsGroup, hasGroup, hasMail, hasDoc, hasMoment) {
+	if !IsGroupChatItem(kind, hasLark, larkIsGroup, hasGroup, hasMail, hasDoc, hasMoment) {
 		return pending, time.Time{}, false
 	}
-	deadline = GroupDebounceDeadline(itemUpdatedAt, itemArrivedAt, now, cfg)
-	if deadline.IsZero() {
-		return pending, time.Time{}, false
-	}
-	out, coalesced = CoalesceTrailingNewMessage(pending, incoming, isReadyNewMsg)
-	return out, deadline, coalesced
+	return PlanChatMessageNote(pending, incoming, isReadyNewMsg, hasUserPending, scopedOnly,
+		kind, hasLark, larkIsGroup, hasGroup, hasMail, hasDoc, hasMoment, 0, itemUpdatedAt, itemArrivedAt, now, cfg)
 }
 
 // WakeAlarm maintains a single coalesced timer that fires onFire at the earliest scheduled deadline.

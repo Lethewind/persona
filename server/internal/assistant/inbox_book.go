@@ -129,8 +129,11 @@ type inboxBook struct {
 	forwardPending  map[string]inboxTodoForwardRecord
 	forwardInFlight map[string]bool
 	taskTerm        taskapp.TerminalQueue
-	autoStarting    map[string]bool          // due auto-start Agent launches in flight by item id, under mu
-	debounceWake    inboxautoagent.WakeAlarm // single coalesced timer waking handInbox when group debounce elapses
+	autoStarting    map[string]bool                  // due auto-start Agent launches in flight by item id, under mu
+	debounceWake    inboxautoagent.WakeAlarm         // single coalesced timer waking handInbox when chat debounce elapses
+	autoStartWake   inboxautoagent.WakeAlarm         // single coalesced timer waking checkInboxAutoAgents for sub-minute delays
+	activeChats     inboxautoagent.ActiveChatTracker // recent owner direct replies per chat for active-chat cooldown
+	hardBrakes      inboxautoagent.HardBrakeQueue    // post-commit interrupt / auto-agent stop queue & approval suppression
 }
 
 // inboxVia is what the last round said a subscription reads (the connector's id and the source's name), for the AI

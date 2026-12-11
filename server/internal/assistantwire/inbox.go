@@ -642,6 +642,10 @@ const (
 	DefaultInboxAutoStartDelayMinutes = 5
 	// MaxInboxAutoStartDelayMinutes is the upper bound for the configurable auto-start wait window.
 	MaxInboxAutoStartDelayMinutes = 60
+	// DefaultInboxAutoStartDelaySeconds is the default wait window in seconds (5 min = 300 s).
+	DefaultInboxAutoStartDelaySeconds = DefaultInboxAutoStartDelayMinutes * 60
+	// MaxInboxAutoStartDelaySeconds is the upper bound for the configurable auto-start wait window in seconds (60 min = 3600 s).
+	MaxInboxAutoStartDelaySeconds = MaxInboxAutoStartDelayMinutes * 60
 	// DefaultInboxAgentConcurrency is the default number of Inbox AI twin agents running concurrently.
 	DefaultInboxAgentConcurrency = 1
 	// MinInboxAgentConcurrency is the lower bound for configurable Inbox AI twin concurrency.
@@ -652,15 +656,25 @@ const (
 	DefaultInboxGroupDebounceSeconds = 0
 	// MaxInboxGroupDebounceSeconds is the upper bound for configurable group chat inbound debounce in seconds.
 	MaxInboxGroupDebounceSeconds = 120
+	// DefaultInboxDMDebounceSeconds is the default inbound debounce window for direct chats (0 = disabled).
+	DefaultInboxDMDebounceSeconds = 0
+	// MaxInboxDMDebounceSeconds is the upper bound for configurable direct chat inbound debounce in seconds.
+	MaxInboxDMDebounceSeconds = 120
+	// DefaultInboxActiveChatCooldownSeconds is the default cooldown window after the owner's own reply in a chat.
+	DefaultInboxActiveChatCooldownSeconds = 180
+	// MaxInboxActiveChatCooldownSeconds is the upper bound for configurable active-chat cooldown in seconds (30 min).
+	MaxInboxActiveChatCooldownSeconds = 1800
 )
 
 // InboxAgentConfig is manager.json's inbox.agent: the AI twin (docs/assistant/inbox.md).
 type InboxAgentConfig struct {
 	Enabled bool `json:"enabled"`
-	// AutoStartAgent automatically starts kind="agent" suggestions after AutoStartDelayMinutes when Enabled is true.
+	// AutoStartAgent automatically starts kind="agent" suggestions after the configured delay when Enabled is true.
 	AutoStartAgent bool `json:"auto_start_agent,omitempty"`
 	// AutoStartDelayMinutes is how many minutes to wait before auto-starting (0 starts immediately; nil defaults to 5; range 0..60).
 	AutoStartDelayMinutes *int `json:"auto_start_delay_minutes,omitempty"`
+	// AutoStartDelaySeconds is how many seconds to wait before auto-starting (0..3600; takes precedence over AutoStartDelayMinutes when set).
+	AutoStartDelaySeconds *int `json:"auto_start_delay_seconds,omitempty"`
 	// AutoStartOffHoursOnly restricts global auto-start to off-hours (outside Mon–Fri 09:00–19:00 in the user's timezone).
 	AutoStartOffHoursOnly bool `json:"auto_start_off_hours_only,omitempty"`
 	// AutoStartOffHoursDelayMinutes overrides the auto-start wait window during off-hours (nil uses AutoStartDelayMinutes; range 0..60).
@@ -672,6 +686,10 @@ type InboxAgentConfig struct {
 	Concurrency int `json:"concurrency,omitempty"`
 	// GroupDebounceSeconds delays starting/delivering inbound group chat turns until rapid messages settle (default 0; range 0..120).
 	GroupDebounceSeconds int `json:"group_debounce_seconds,omitempty"`
+	// DMDebounceSeconds delays starting/delivering inbound 1:1 direct chat turns until rapid messages settle (default 0; range 0..120).
+	DMDebounceSeconds int `json:"dm_debounce_seconds,omitempty"`
+	// ActiveChatCooldownSeconds extends the start buffer when a chat receives a new message shortly after the owner's own reply (nil defaults to 180; 0 disables; range 0..1800).
+	ActiveChatCooldownSeconds *int `json:"active_chat_cooldown_seconds,omitempty"`
 	// TimeoutMinutes gives up on an agent that has not drafted by then (default 15).
 	TimeoutMinutes int `json:"timeout_minutes,omitempty"`
 	// MaxAgeHours: items whose newest message is older are not handed over (default 24), so turning this on does
@@ -687,9 +705,24 @@ type InboxAgentConfig struct {
 	Rules string `json:"rules,omitempty"`
 }
 
-// EffectiveAutoStartDelayMinutes returns the clamped wait window in minutes, preserving an explicit 0 while defaulting
-// nil (unset) to DefaultInboxAutoStartDelayMinutes.
+// EffectiveAutoStartDelaySeconds returns the clamped wait window in seconds, preferring AutoStartDelaySeconds when set,
+// falling back to AutoStartDelayMinutes * 60, and defaulting unset pointers to DefaultInboxAutoStartDelaySeconds.
+func (c InboxAgentConfig) EffectiveAutoStartDelaySeconds() int {
+	if c.AutoStartDelaySeconds != nil {
+		return min(max(*c.AutoStartDelaySeconds, 0), MaxInboxAutoStartDelaySeconds)
+	}
+	if c.AutoStartDelayMinutes != nil {
+		return min(max(*c.AutoStartDelayMinutes, 0), MaxInboxAutoStartDelayMinutes) * 60
+	}
+	return DefaultInboxAutoStartDelaySeconds
+}
+
+// EffectiveAutoStartDelayMinutes returns the clamped wait window in whole minutes, preserving an explicit 0 while
+// defaulting nil (unset) to DefaultInboxAutoStartDelayMinutes.
 func (c InboxAgentConfig) EffectiveAutoStartDelayMinutes() int {
+	if c.AutoStartDelaySeconds != nil {
+		return c.EffectiveAutoStartDelaySeconds() / 60
+	}
 	if c.AutoStartDelayMinutes == nil {
 		return DefaultInboxAutoStartDelayMinutes
 	}
@@ -716,6 +749,19 @@ func (c InboxAgentConfig) EffectiveConcurrency() int {
 // EffectiveGroupDebounceSeconds returns the clamped group inbound debounce window in seconds (default 0, range 0..120).
 func (c InboxAgentConfig) EffectiveGroupDebounceSeconds() int {
 	return min(max(c.GroupDebounceSeconds, 0), MaxInboxGroupDebounceSeconds)
+}
+
+// EffectiveDMDebounceSeconds returns the clamped direct chat inbound debounce window in seconds (default 0, range 0..120).
+func (c InboxAgentConfig) EffectiveDMDebounceSeconds() int {
+	return min(max(c.DMDebounceSeconds, 0), MaxInboxDMDebounceSeconds)
+}
+
+// EffectiveActiveChatCooldownSeconds returns the clamped active-chat cooldown window in seconds (default 180, range 0..1800; 0 disables).
+func (c InboxAgentConfig) EffectiveActiveChatCooldownSeconds() int {
+	if c.ActiveChatCooldownSeconds == nil {
+		return DefaultInboxActiveChatCooldownSeconds
+	}
+	return min(max(*c.ActiveChatCooldownSeconds, 0), MaxInboxActiveChatCooldownSeconds)
 }
 
 // InboxReplyPolicyConfig is manager.json's opt-in inbox.reply_policy configuration.

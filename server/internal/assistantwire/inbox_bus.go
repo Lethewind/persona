@@ -41,10 +41,13 @@ type InboxTwinChanged struct {
 	Enabled                       bool `json:"enabled"`
 	AutoStartAgent                bool `json:"auto_start_agent,omitempty"`
 	AutoStartDelayMinutes         *int `json:"auto_start_delay_minutes,omitempty"`
+	AutoStartDelaySeconds         *int `json:"auto_start_delay_seconds,omitempty"`
 	AutoStartOffHoursOnly         bool `json:"auto_start_off_hours_only,omitempty"`
 	AutoStartOffHoursDelayMinutes *int `json:"auto_start_off_hours_delay_minutes,omitempty"`
 	Concurrency                   int  `json:"concurrency,omitempty"`
 	GroupDebounceSeconds          *int `json:"group_debounce_seconds,omitempty"`
+	DMDebounceSeconds             *int `json:"dm_debounce_seconds,omitempty"`
+	ActiveChatCooldownSeconds     *int `json:"active_chat_cooldown_seconds,omitempty"`
 }
 
 // InboxItemParams are MethodInboxItem's params: the item's id.

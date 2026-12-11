@@ -555,7 +555,7 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 	}
 	var card *MessageCard
 	var handed *handoffCard
-	stop, autoStartNow, autoNotifyReady := false, false, false
+	stop, autoStartNow, autoStartFuture, autoNotifyReady := false, false, false, false
 	autoNotifyTrigger := 0
 	if from == nil && in.Kind == "" && in.Follow == nil && it.open() && it.Handling != nil && it.Handling.State == HandlingLooking &&
 		(in.TaskLink == nil || strings.TrimSpace(in.Recap) != "" || in.Reported != nil) {
@@ -640,6 +640,7 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 		it.SuggestSeq++
 		it.Suggestion = g
 		autoStartNow = g.AutoStartAt != nil && !g.AutoStartAt.After(now)
+		autoStartFuture = g.AutoStartAt != nil && g.AutoStartAt.After(now)
 		if from == nil && it.Agent != nil && it.Agent.AutoAgentNotify != nil && it.Agent.AutoAgentNotify.AgentStopped {
 			if inboxautoagent.ShouldNotifyOnSuggestion(in.Kind, in.Outcome, in.Handback) {
 				autoNotifyReady, autoNotifyTrigger = true, it.Agent.AutoAgentNotify.TriggerVersion
@@ -714,6 +715,8 @@ suggestionKept:
 	}
 	if autoStartNow {
 		go checkInboxAutoAgents(context.WithoutCancel(ctx), s, time.Now())
+	} else if autoStartFuture {
+		syncInboxAutoStartWake(s, cfg.Agent, time.Now())
 	}
 	if card != nil {
 		s.messageCard(ctx, id, *card)

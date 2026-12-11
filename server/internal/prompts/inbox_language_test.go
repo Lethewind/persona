@@ -133,11 +133,13 @@ func TestInboxAgentAutoStartPromptLanguages(t *testing.T) {
 		wantOff   string
 		wantZero  string
 		wantDelay string
+		want30Sec string
+		want90Sec string
 		wantNote  string
 	}{
-		{"", "点「开始」才开", "立即自动启动", "5 分钟后自动启动", "自动启动设置自动开启"},
-		{"English", "starts only when Example owner presses Start.", "starts automatically right away", "starts automatically after 5 minutes", "started automatically per Example owner's auto-start setting"},
-		{"日本語", "「開始」を押すまで起動しません", "すぐに自動起動されます", "5 分後に自動起動されます", "自動起動設定により Agent が起動しました"},
+		{"", "点「开始」才开", "立即自动启动", "5 分钟后自动启动", "30 秒后自动启动", "90 秒后自动启动", "自动启动设置自动开启"},
+		{"English", "starts only when Example owner presses Start.", "starts automatically right away", "starts automatically after 5 minutes", "starts automatically after 30 seconds", "starts automatically after 90 seconds", "started automatically per Example owner's auto-start setting"},
+		{"日本語", "「開始」を押すまで起動しません", "すぐに自動起動されます", "5 分後に自動起動されます", "30 秒後に自動起動されます", "90 秒後に自動起動されます", "自動起動設定により Agent が起動しました"},
 	} {
 		t.Run("lang="+tc.lang, func(t *testing.T) {
 			base := InboxAgent{
@@ -162,6 +164,18 @@ func TestInboxAgentAutoStartPromptLanguages(t *testing.T) {
 			delayed.AutoStartDelayMinutes = 5
 			if got := RenderInboxAgent(delayed); !strings.Contains(got, tc.wantDelay) {
 				t.Fatalf("delayed prompt missing %q:\n%s", tc.wantDelay, got)
+			}
+			sec30 := base
+			sec30.AutoStartAgent = true
+			sec30.AutoStartDelaySeconds = 30
+			if got := RenderInboxAgent(sec30); !strings.Contains(got, tc.want30Sec) {
+				t.Fatalf("30s prompt missing %q:\n%s", tc.want30Sec, got)
+			}
+			sec90 := base
+			sec90.AutoStartAgent = true
+			sec90.AutoStartDelaySeconds = 90
+			if got := RenderInboxAgent(sec90); !strings.Contains(got, tc.want90Sec) {
+				t.Fatalf("90s prompt missing %q:\n%s", tc.want90Sec, got)
 			}
 			note := RenderInboxHandlingNote(NoteAgentStarted, InboxHandlingNote{
 				Language:    tc.lang,

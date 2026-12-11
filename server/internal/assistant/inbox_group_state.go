@@ -63,6 +63,7 @@ func (s *Service) applyGroupStates(ctx context.Context, src assistantwire.InboxS
 			if groupStateHasSelfReply(it, t.Last) {
 				continue
 			}
+			b.noteOwnerChatActive(it, t.At, now)
 			b.roundWrite(it)
 			b.noteSelfReplied(it, now)
 			entry := &it.Chain[len(it.Chain)-1]

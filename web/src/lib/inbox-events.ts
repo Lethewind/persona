@@ -321,7 +321,12 @@ export function autoStartNotice(
   if (s.auto_start_at) {
     const d = new Date(s.auto_start_at);
     if (Number.isNaN(d.getTime())) return "";
-    if (d.getTime() <= now.getTime()) return t("inbox-inboxevent.auto_start_soon");
+    const remMs = d.getTime() - now.getTime();
+    if (remMs <= 0) return t("inbox-inboxevent.auto_start_soon");
+    if (remMs < 2 * 60_000) {
+      const hms = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+      return t("inbox-inboxevent.auto_start_at", { time: hms });
+    }
     return t("inbox-inboxevent.auto_start_at", { time: chainTime(s.auto_start_at, now) });
   }
   if (s.auto_start_paused === "work_hours") return t("inbox-inboxevent.auto_start_paused_work_hours");

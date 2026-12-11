@@ -100,4 +100,10 @@ describe("auto-start agent suggestion hint", () => {
     expect(hint?.textContent).toContain("Work hours");
     expect([...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Start")).toBeTruthy();
   });
+
+  it("shows second-level HH:MM:SS precision for sub-minute auto_start_at deadlines", () => {
+    const now = new Date(2026, 11, 11, 10, 5, 10);
+    const soon = new Date(2026, 11, 11, 10, 5, 40).toISOString();
+    expect(autoStartNotice({ kind: "agent", auto_start_at: soon }, now)).toContain("10:05:40");
+  });
 });

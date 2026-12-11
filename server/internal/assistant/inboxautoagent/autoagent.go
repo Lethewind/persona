@@ -33,10 +33,10 @@ const (
 		guardrailEnd
 )
 
-// EffectiveDelay returns the configured wait window as a Duration, preserving explicit 0 minutes
-// (immediate) while defaulting unset pointers to DefaultInboxAutoStartDelayMinutes.
+// EffectiveDelay returns the configured wait window as a Duration, preferring AutoStartDelaySeconds when set
+// and preserving explicit 0 (immediate) while defaulting unset pointers to DefaultInboxAutoStartDelaySeconds.
 func EffectiveDelay(cfg assistantwire.InboxAgentConfig) time.Duration {
-	return time.Duration(cfg.EffectiveAutoStartDelayMinutes()) * time.Minute
+	return time.Duration(cfg.EffectiveAutoStartDelaySeconds()) * time.Second
 }
 
 // AutoAgentConcurrency returns the maximum number of auto-started Inbox Agents allowed to run

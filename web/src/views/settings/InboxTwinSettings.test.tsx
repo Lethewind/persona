@@ -295,3 +295,105 @@ it("highlights non-default advanced values on the collapsed disclosure header on
   expect(toggleBtn.textContent).toContain("Customized");
   expect(summary.textContent).toBe("Off-hours wait: immediate · 2 at once · Group wait: 30 s");
 });
+
+const fullSecondsState = (over: Record<string, unknown> = {}) =>
+  Response.json({
+    enabled: true,
+    auto_start_agent: true,
+    auto_start_delay_minutes: 5,
+    auto_start_delay_seconds: 300,
+    auto_start_off_hours_only: false,
+    auto_start_off_hours_delay_minutes: null,
+    concurrency: 1,
+    group_debounce_seconds: 0,
+    dm_debounce_seconds: 0,
+    active_chat_cooldown_seconds: 180,
+    writable: true,
+    ...over,
+  });
+
+it("supports second-level auto-start delay (30 s preset and custom 0-3600 s), DM debounce, and active chat cooldown", async () => {
+  fetcher
+    .mockResolvedValueOnce(fullSecondsState())
+    .mockResolvedValueOnce(fullSecondsState({ auto_start_delay_minutes: 0, auto_start_delay_seconds: 30 }))
+    .mockResolvedValueOnce(fullSecondsState({ auto_start_delay_minutes: 0, auto_start_delay_seconds: 45 }))
+    .mockResolvedValueOnce(fullSecondsState({ auto_start_delay_minutes: 0, auto_start_delay_seconds: 45, dm_debounce_seconds: 15 }))
+    .mockResolvedValueOnce(fullSecondsState({ auto_start_delay_minutes: 0, auto_start_delay_seconds: 45, dm_debounce_seconds: 15, active_chat_cooldown_seconds: 0 }))
+    .mockResolvedValueOnce(fullSecondsState({ auto_start_delay_minutes: 0, auto_start_delay_seconds: 45, dm_debounce_seconds: 15, active_chat_cooldown_seconds: 240 }));
+  await render();
+
+  const advancedToggle = () => host.querySelector<HTMLButtonElement>('[data-inbox-twin-advanced] button[aria-expanded]')!;
+  const advancedSummary = () => host.querySelector<HTMLElement>("[data-inbox-twin-advanced-summary]")!;
+
+  // Default 180s active chat cooldown counts as default, not Customized.
+  expect(advancedSummary().textContent).toBe("Using defaults");
+  expect(advancedToggle().textContent).not.toContain("Customized");
+
+  // Select 30 s preset on second-level auto-start delay selector.
+  const delaySelect = () => host.querySelector<HTMLSelectElement>("[data-auto-start-delay-select]")!;
+  expect(delaySelect().value).toBe("300");
+  await act(async () => {
+    delaySelect().value = "30";
+    delaySelect().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(delaySelect().value).toBe("30");
+
+  // Custom second-level input rejects > 3600 and commits 45 s.
+  await act(async () => {
+    delaySelect().value = "custom";
+    delaySelect().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const delayInput = () => host.querySelector<HTMLInputElement>("[data-auto-start-delay-input]")!;
+  const setVal = (el: HTMLInputElement, value: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  await act(async () => setVal(delayInput(), "3601"));
+  await act(async () => delayInput().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("0 to 3600");
+
+  await act(async () => setVal(delayInput(), "45"));
+  await act(async () => delayInput().dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+
+  // Expand Advanced to configure DM debounce (15 s) and active chat cooldown (0 s, then custom 240 s).
+  await act(async () => advancedToggle().click());
+  const dmSelect = () => host.querySelector<HTMLSelectElement>("[data-dm-debounce-select]")!;
+  expect(dmSelect().value).toBe("0");
+  await act(async () => {
+    dmSelect().value = "15";
+    dmSelect().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(advancedSummary().textContent).toBe("DM wait: 15 s");
+
+  const cooldownSelect = () => host.querySelector<HTMLSelectElement>("[data-active-chat-cooldown-select]")!;
+  expect(cooldownSelect().value).toBe("180");
+  await act(async () => {
+    cooldownSelect().value = "0";
+    cooldownSelect().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(advancedSummary().textContent).toBe("DM wait: 15 s · Active cooldown: off");
+
+  await act(async () => {
+    cooldownSelect().value = "custom";
+    cooldownSelect().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const cooldownInput = () => host.querySelector<HTMLInputElement>("[data-active-chat-cooldown-input]")!;
+  await act(async () => setVal(cooldownInput(), "1801"));
+  await act(async () => cooldownInput().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("0 to 1800");
+
+  await act(async () => setVal(cooldownInput(), "240"));
+  await act(async () => cooldownInput().dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(advancedSummary().textContent).toBe("DM wait: 15 s · Active cooldown: 4 min");
+
+  const patches = fetcher.mock.calls.slice(1).map(([, init]) => JSON.parse(init.body));
+  expect(patches).toEqual([
+    { auto_start_delay_seconds: 30 },
+    { auto_start_delay_seconds: 45 },
+    { dm_debounce_seconds: 15 },
+    { active_chat_cooldown_seconds: 0 },
+    { active_chat_cooldown_seconds: 240 },
+  ]);
+});

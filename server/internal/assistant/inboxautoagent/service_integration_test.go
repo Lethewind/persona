@@ -108,6 +108,7 @@ type autoAgentHub struct {
 	sessions      map[string][]proto.Session
 	starts        []map[string]any
 	sends         []map[string]any
+	interrupts    []string
 	notifications []assistantwire.Notification
 	configCalls   int
 	startErr      error
@@ -116,6 +117,7 @@ type autoAgentHub struct {
 	startEntered  chan struct{}
 	startDone     chan map[string]any
 	sendDone      chan map[string]any
+	interruptDone chan string
 	notifyDone    chan assistantwire.Notification
 	nextAgent     int
 }
@@ -126,9 +128,10 @@ func newAutoAgentHub(cfg assistantwire.InboxConfig) *autoAgentHub {
 		sessions: map[string][]proto.Session{
 			"server": {{SessionID: "s1", MachineID: "server", Status: proto.StatusWorking, UpdatedAt: time.Now().UTC()}},
 		},
-		startDone:  make(chan map[string]any, 16),
-		sendDone:   make(chan map[string]any, 32),
-		notifyDone: make(chan assistantwire.Notification, 16),
+		startDone:     make(chan map[string]any, 16),
+		sendDone:      make(chan map[string]any, 32),
+		interruptDone: make(chan string, 16),
+		notifyDone:    make(chan assistantwire.Notification, 16),
 	}
 }
 
@@ -174,6 +177,12 @@ func (h *autoAgentHub) sendCount() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.sends)
+}
+
+func (h *autoAgentHub) interruptList() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.interrupts)
 }
 
 func (h *autoAgentHub) notifyList() []assistantwire.Notification {
@@ -264,6 +273,24 @@ func (h *autoAgentHub) DeviceCall(ctx context.Context, call assistant.DeviceCall
 			}
 		}
 		return json.Marshal(map[string]any{"ok": false})
+	case "session.interrupt":
+		sid, _ := a["session_id"].(string)
+		h.mu.Lock()
+		h.interrupts = append(h.interrupts, sid)
+		list := h.sessions[call.Device]
+		for i := range list {
+			if list[i].SessionID == sid {
+				list[i].Status = proto.StatusIdle
+				list[i].PendingInteractions = 0
+			}
+		}
+		h.sessions[call.Device] = list
+		h.mu.Unlock()
+		select {
+		case h.interruptDone <- sid:
+		default:
+		}
+		return json.Marshal(map[string]any{"settled": true})
 	case assistant.DeviceSessionStart:
 		h.mu.Lock()
 		gate := h.startGate

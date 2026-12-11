@@ -179,7 +179,7 @@ func (b *inboxBook) applyConnector(id, name string, things []connector.InboxThin
 		if t.Done != "" {
 			if open != nil {
 				// The user's reply is evidence for the settle pass, not a filing (inbox_owner_response.go).
-				if deferred, moved := b.deferOwnerReply(open, t); deferred {
+				if deferred, moved := b.deferOwnerReply(open, t, now); deferred {
 					if moved && !containsItem(changed, open) {
 						changed = append(changed, open)
 					}
@@ -402,6 +402,11 @@ func (b *inboxBook) settleThing(open *InboxItem, t connector.InboxThing, now tim
 		open.Connector.HeadOID = t.HeadOID
 	}
 	if t.Done == connector.DoneReplied {
+		replyAt := now
+		if t.OwnerResponse != nil && !t.OwnerResponse.At.IsZero() && !t.OwnerResponse.At.After(now) {
+			replyAt = t.OwnerResponse.At
+		}
+		b.noteOwnerChatActive(open, replyAt, now)
 		b.noteSelfReplied(open, now)
 		open.done(now, t.Done)
 		if replaceableReplyDraft(open, currentSuggestion(open)) {

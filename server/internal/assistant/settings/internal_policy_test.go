@@ -139,10 +139,13 @@ func TestInternalFleetAllowlistAndHardLocks(t *testing.T) {
 		"inbox.agent.enabled",
 		"inbox.agent.auto_start_agent",
 		"inbox.agent.auto_start_delay_minutes",
+		"inbox.agent.auto_start_delay_seconds",
 		"inbox.agent.auto_start_off_hours_only",
 		"inbox.agent.auto_start_off_hours_delay_minutes",
 		"inbox.agent.concurrency",
 		"inbox.agent.group_debounce_seconds",
+		"inbox.agent.dm_debounce_seconds",
+		"inbox.agent.active_chat_cooldown_seconds",
 	}
 	for _, key := range hardLocked {
 		if InternalFleetAutoApproved(key) {

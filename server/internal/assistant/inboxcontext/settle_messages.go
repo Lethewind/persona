@@ -5,13 +5,19 @@ import (
 	"math/big"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/prompts"
 )
 
 const (
 	// SettledReplied indicates the owner answered the item in the source conversation.
 	SettledReplied = "replied"
+	// SettledOver indicates the matter is over for another reason.
+	SettledOver = "over"
+	// SettledCommitted indicates the owner took on follow-up work.
+	SettledCommitted = "committed"
 	// RecalledMessageText is how the Lark plugin writes a recalled message: it says nothing.
 	RecalledMessageText = "(撤回了一条消息)" // i18n-ignore: the connector's own words, matched, never shown
 )
@@ -155,4 +161,85 @@ func EvalSettleVerdict(anchor, contextText, last, start, settledOf string, group
 		}
 	}
 	return how, at, newest
+}
+
+// BuildSettlePromptLines converts messages strictly after floor (excluding owner recalls) into
+// settle prompt lines, returning the newest later position and the owner's first later position.
+func BuildSettlePromptLines(floor string, msgs []SettleMessage) (later []prompts.InboxSettledLine, newestPos, firstMinePos string) {
+	for _, m := range msgs {
+		if !PositionAfter(m.pos, floor) || m.mine && m.text == RecalledMessageText {
+			continue
+		}
+		line := prompts.InboxSettledLine{Sender: m.sender, Text: m.text, Mine: m.mine, ReplyTo: m.replyTo, Thread: m.thread}
+		if t, err := time.Parse(time.RFC3339, m.at); err == nil {
+			line.At = t.Format("01-02 15:04")
+		}
+		later = append(later, line)
+		newestPos = m.pos
+		if m.mine && firstMinePos == "" {
+			firstMinePos = m.pos
+		}
+	}
+	return later, newestPos, firstMinePos
+}
+
+// MapSettledVerdict normalizes a model settle verdict against observed positions so "replied"
+// and "committed" only apply when the owner actually wrote a later message.
+func MapSettledVerdict(state, why, todo, firstMinePos, newestPos string) (how, outWhy, outTodo, at string) {
+	switch {
+	case state == SettledReplied && firstMinePos != "":
+		return SettledReplied, why, "", firstMinePos
+	case state == SettledReplied || state == SettledOver:
+		return SettledOver, why, "", newestPos
+	case state == SettledCommitted && firstMinePos != "":
+		return SettledCommitted, why, todo, firstMinePos
+	default:
+		return "", "", "", ""
+	}
+}
+
+// SelectSettleBatch prunes stale settleAsked/settleSeen keys, collects due candidates, sorts by oldest asked
+// then newest updated, caps to limit, and stamps settleAsked with now.
+func SelectSettleBatch[I any](
+	items map[string]I,
+	settleAsked map[string]time.Time,
+	settleSeen map[string]string,
+	now time.Time,
+	every time.Duration,
+	limit int,
+	idOf func(I) string,
+	openOf func(I) bool,
+	updatedOf func(I) time.Time,
+	isCandidate func(I) bool,
+	isDueEvidence func(I) bool,
+) []I {
+	for id := range settleAsked {
+		it, ok := items[id]
+		if !ok || !isCandidate(it) {
+			delete(settleAsked, id)
+		}
+	}
+	for id := range settleSeen {
+		it, ok := items[id]
+		if !ok || !openOf(it) {
+			delete(settleSeen, id)
+		}
+	}
+	var todo []I
+	for _, it := range items {
+		if isDueEvidence(it) && now.Sub(settleAsked[idOf(it)]) >= every {
+			todo = append(todo, it)
+		}
+	}
+	slices.SortFunc(todo, func(x, y I) int {
+		if c := settleAsked[idOf(x)].Compare(settleAsked[idOf(y)]); c != 0 {
+			return c
+		}
+		return updatedOf(y).Compare(updatedOf(x))
+	})
+	todo = todo[:min(len(todo), limit)]
+	for _, it := range todo {
+		settleAsked[idOf(it)] = now
+	}
+	return todo
 }

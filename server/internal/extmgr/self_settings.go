@@ -88,6 +88,14 @@ func (h *Manager) selfSettings(ctx context.Context) []selfSetting {
 				return strconv.Itoa(state.AutoStartDelayMinutes), err
 			},
 			set: h.setInboxTwinAutoStartDelaySetting},
+		selfSetting{key: inboxTwinAutoStartDelaySecondsKey, title: ss(l, "title_inbox_twin_auto_start_delay_seconds"),
+			about: "wait time in seconds before auto-starting a kind=agent suggestion (0 starts immediately; default 300; range 0–3600; syncs with auto_start_delay_minutes)",
+			value: "an integer from 0 to 3600",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.Itoa(state.AutoStartDelaySeconds), err
+			},
+			set: h.setInboxTwinAutoStartDelaySecondsSetting},
 		selfSetting{key: inboxTwinAutoStartOffHoursOnlyKey, title: ss(l, "title_inbox_twin_off_hours_only"),
 			about: "whether global AI twin auto-start runs only during off-hours (outside Mon–Fri 09:00–19:00 in the user's timezone; default false)",
 			value: "a boolean (true restricts global auto-start to off-hours, false allows any time)",
@@ -122,7 +130,23 @@ func (h *Manager) selfSettings(ctx context.Context) []selfSetting {
 				state, err := h.inboxTwin(ctx)
 				return strconv.Itoa(state.GroupDebounceSeconds), err
 			},
-			set: h.setInboxTwinGroupDebounceSetting})
+			set: h.setInboxTwinGroupDebounceSetting},
+		selfSetting{key: inboxTwinDMDebounceKey, title: ss(l, "title_inbox_twin_dm_debounce"),
+			about: "seconds to wait for rapid consecutive direct chat messages to settle before starting or waking an AI twin turn (0 disables DM debounce; range 0–120)",
+			value: "an integer from 0 to 120",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.Itoa(state.DMDebounceSeconds), err
+			},
+			set: h.setInboxTwinDMDebounceSetting},
+		selfSetting{key: inboxTwinActiveChatCooldownKey, title: ss(l, "title_inbox_twin_active_chat_cooldown"),
+			about: "cooldown window in seconds after the owner replies directly in a chat during which new messages wait longer before waking the AI twin (default 180; 0 disables; range 0–1800)",
+			value: "an integer from 0 to 1800",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.Itoa(state.ActiveChatCooldownSeconds), err
+			},
+			set: h.setInboxTwinActiveChatCooldownSetting})
 	if h.mail != nil {
 		out = append(out, selfSetting{key: "mail.accounts", title: ss(l, "title_mail"),
 			about: "the user's mail accounts: Persona reads them in the inbox and mail_* use them. add connects (IMAP and SMTP) before saving; " +

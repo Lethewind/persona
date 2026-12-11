@@ -108,6 +108,8 @@ const SHARED_INDEX: SearchGroup[] = [
       t("settings-inbox-twin.off_hours_delay_title"),
       t("settings-inbox-twin.concurrency_title"),
       t("settings-inbox-twin.group_debounce_title"),
+      t("settings-inbox-twin.dm_debounce_title"),
+      t("settings-inbox-twin.active_chat_cooldown_title"),
       t("settings-inbox-twin.advanced_title"),
     ),
     anchor: "inbox-twin",

@@ -229,7 +229,7 @@ func (b *inboxBook) applyMigrated(id string, things []connector.InboxThing, now 
 		if t.Done != "" {
 			if open != nil {
 				// The user's reply is evidence for the settle pass, not a filing (inbox_owner_response.go).
-				if deferred, moved := b.deferOwnerReply(open, t); deferred {
+				if deferred, moved := b.deferOwnerReply(open, t, now); deferred {
 					if moved && !containsItem(changed, open) {
 						changed = append(changed, open)
 					}

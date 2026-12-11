@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"slices"
 	"strings"
 	"time"
 
@@ -52,6 +51,7 @@ func (b *inboxBook) settleItem(it *InboxItem, how, why, position, evidence strin
 	closed := false
 	switch how {
 	case SettledReplied:
+		b.noteOwnerChatActive(it, now, now)
 		closed = b.clearSupersededReplyDraft(it, "self_replied", true, now)
 		link := &InboxChainLink{Type: LinkSource, Position: position}
 		b.chainAdd(it, InboxChainEntry{Kind: ChainSelfReplied, At: now.UTC(), Via: it.Source, Detail: why, Link: link,
@@ -187,34 +187,14 @@ func (s *Service) settleInbox(ctx context.Context) {
 		return
 	}
 	b.settlePass = now
-	for id := range b.settleAsked { // what is no longer a candidate is forgotten (asked again if it becomes one)
-		if it := b.items[id]; it == nil || !b.settleCandidateLocked(it) && !ownerResponseCandidate(it) {
-			delete(b.settleAsked, id)
-		}
-	}
-	for id := range b.settleSeen { // keep seen positions while open so dismissing a committed to-do does not re-ask
-		if it := b.items[id]; it == nil || !it.open() {
-			delete(b.settleSeen, id)
-		}
-	}
-	var todo []*InboxItem
-	for _, it := range b.items {
-		cand := b.settleCandidateLocked(it)
-		ev := ownerResponseCandidate(it) && b.settleSeen[it.ID] != it.OwnerResponse.Position
-		if (cand || ev) && now.Sub(b.settleAsked[it.ID]) >= settleEvery {
-			todo = append(todo, it)
-		}
-	}
-	slices.SortFunc(todo, func(x, y *InboxItem) int {
-		if c := b.settleAsked[x.ID].Compare(b.settleAsked[y.ID]); c != 0 {
-			return c
-		}
-		return y.UpdatedAt.Compare(x.UpdatedAt)
-	})
-	todo = todo[:min(len(todo), settlePerPass)]
-	for _, it := range todo {
-		b.settleAsked[it.ID] = now
-	}
+	todo := inboxcontext.SelectSettleBatch(b.items, b.settleAsked, b.settleSeen, now, settleEvery, settlePerPass,
+		func(it *InboxItem) string { return it.ID },
+		func(it *InboxItem) bool { return it.open() },
+		func(it *InboxItem) time.Time { return it.UpdatedAt },
+		func(it *InboxItem) bool { return b.settleCandidateLocked(it) || ownerResponseCandidate(it) },
+		func(it *InboxItem) bool {
+			return b.settleCandidateLocked(it) || (ownerResponseCandidate(it) && b.settleSeen[it.ID] != it.OwnerResponse.Position)
+		})
 	b.mu.Unlock()
 	if len(todo) == 0 {
 		b.settling.Unlock()
@@ -394,23 +374,11 @@ func settleVerdict(snap settleSnapshot, msgs []settleMsg) (how, at, newest strin
 // message of the owner's after the event is taken as "over": the chain never says the owner replied when they didn't.
 // A "committed" (the owner took on more work) comes back as how settledCommitted, with todo the follow-up to offer.
 func (s *Service) askSettled(ctx context.Context, snap settleSnapshot, msgs []settleMsg) (how, why, todo, at string, answered bool) {
-	floor := settleFloor(snap)
-	var later []prompts.InboxSettledLine
-	mine := ""
-	for _, m := range msgs {
-		if !positionAfter(m.Pos, floor) || m.Mine && m.Text == recalledText {
-			continue
-		}
-		line := prompts.InboxSettledLine{Sender: m.Sender, Text: m.Text, Mine: m.Mine, ReplyTo: m.ReplyTo, Thread: m.Thread}
-		if t, err := time.Parse(time.RFC3339, m.At); err == nil {
-			line.At = t.Format("01-02 15:04")
-		}
-		later = append(later, line)
-		at = m.Pos
-		if m.Mine && mine == "" {
-			mine = m.Pos
-		}
+	in := make([]inboxcontext.SettleMessage, len(msgs))
+	for i, m := range msgs {
+		in[i] = inboxcontext.NewSettleMessage(m.ID, m.Pos, m.At, m.Sender, m.Text, m.ReplyTo, m.Thread, m.Mine)
 	}
+	later, newestPos, mine := inboxcontext.BuildSettlePromptLines(settleFloor(snap), in)
 	if len(later) == 0 {
 		return "", "", "", "", false
 	}
@@ -418,15 +386,8 @@ func (s *Service) askSettled(ctx context.Context, snap settleSnapshot, msgs []se
 	if !ok {
 		return "", "", "", "", false
 	}
-	switch {
-	case v.state == SettledReplied && mine != "":
-		return SettledReplied, v.why, "", mine, true
-	case v.state == SettledReplied || v.state == SettledOver:
-		return SettledOver, v.why, "", at, true
-	case v.state == settledCommitted && mine != "":
-		return settledCommitted, v.why, v.todo, mine, true
-	}
-	return "", "", "", "", true // open, or a commitment nobody but the owner could make
+	how, why, todo, at = inboxcontext.MapSettledVerdict(v.state, v.why, v.todo, mine, newestPos)
+	return how, why, todo, at, true
 }
 
 // settledVerdict is the settle model's answer: state replied, over, committed or open; why its short reason; todo

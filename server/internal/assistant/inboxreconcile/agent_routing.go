@@ -712,3 +712,214 @@ func MergeSortedFailed(existing []string, failed map[string]bool) []string {
 	slices.Sort(existing)
 	return existing
 }
+
+// SelectNewestLiveOrigins chooses the newest non-deleted session reference per origin ref.
+func SelectNewestLiveOrigins[C any, R any](
+	cands []C,
+	refOf func(C) string,
+	atOf func(C) time.Time,
+	deleted func(C) bool,
+	build func(C) R,
+) map[string]R {
+	out, at := map[string]R{}, map[string]time.Time{}
+	for _, c := range cands {
+		if deleted(c) {
+			continue
+		}
+		ref, ts := refOf(c), atOf(c)
+		if at[ref].IsZero() || ts.After(at[ref]) {
+			out[ref], at[ref] = build(c), ts
+		}
+	}
+	return out
+}
+
+// ClassifySuggestionRouteError maps known suggestion API sentinel errors to HTTP status, wire code,
+// localized key, and whether the response carries a structured retryable/delivered/item payload.
+func ClassifySuggestionRouteError(
+	err, errNotFound, errStale, errDone, errInvalidSender, errSenderChanged, errAnswerOnly, errTodoSection, errMailTarget, errReplyPolicy error,
+	isSuggestionErr bool,
+) (status int, code, key string, withItem, structured bool) {
+	switch {
+	case errors.Is(err, errNotFound):
+		return 404, "", "", false, false
+	case errors.Is(err, errStale):
+		return 409, "suggestion_stale", "assistant-inbox.suggestion_stale", true, false
+	case errors.Is(err, errDone):
+		return 409, "inbox_item_done", "assistant-inbox.item_done", false, true
+	case errors.Is(err, errInvalidSender):
+		return 400, "invalid_sender_selection", "assistant-outbound.invalid_sender_selection", true, true
+	case errors.Is(err, errSenderChanged):
+		return 409, "outbound_sender_changed", "assistant-outbound.scope_changed", true, true
+	case errors.Is(err, errAnswerOnly):
+		return 403, "", "", false, false
+	case errors.Is(err, errTodoSection):
+		return 400, "", "", false, false
+	case errors.Is(err, errMailTarget):
+		return 409, "mail_reply_target_changed", "assistant-inbox.mail_target_changed", true, true
+	case isSuggestionErr:
+		return 409, "handoff_target_unavailable", "", true, true
+	case errors.Is(err, errReplyPolicy):
+		return 409, assistantwire.CodeInboxReplyPolicyBlocked, "assistant-inbox.reply_policy_blocked", true, true
+	default:
+		return 0, "", "", false, false
+	}
+}
+
+// DispatchAgentConfirm executes the continue (agent_send) vs new-start (agent_start) RPC dispatch
+// after authorization has passed.
+func DispatchAgentConfirm(
+	continueSession bool,
+	machine, cwd, session, launchPrompt, tier, model string,
+	readonly, linked bool,
+	priorStopTurnAt *time.Time,
+	isDeleted func(machine, session string) bool,
+	probeSession func(machine, session string) (proto.Session, bool, bool),
+	sendContinue func(args json.RawMessage) error,
+	sendStart func(args json.RawMessage) error,
+) (continued bool, outMachine, outSession string, turnFloor *time.Time, err error) {
+	if continueSession {
+		deleted := linked && isDeleted(machine, session)
+		var sess proto.Session
+		var found, reachable bool
+		if linked && !deleted {
+			sess, found, reachable = probeSession(machine, session)
+		}
+		var args json.RawMessage
+		if turnFloor, args, err = PrepareAgentContinueDispatch(machine, session, launchPrompt, linked, deleted, found, reachable, sess, priorStopTurnAt); err != nil {
+			return true, machine, session, nil, err
+		}
+		return true, machine, session, turnFloor, sendContinue(args)
+	}
+	args := BuildAgentStartArgs(machine, cwd, launchPrompt, tier, model, readonly)
+	return false, machine, "", nil, sendStart(args)
+}
+
+// ReplayDeferredNotes replays deferred source notes in order via caller hooks, clearing deferred markers.
+func ReplayDeferredNotes[N any](
+	pending []N,
+	isDeferred func(*N) bool,
+	clearDeferred func(*N),
+	handle func(N, *bool),
+) {
+	progressChecked := false
+	for i := range pending {
+		if !isDeferred(&pending[i]) {
+			continue
+		}
+		handle(pending[i], &progressChecked)
+		clearDeferred(&pending[i])
+	}
+}
+
+// ReplaceableReplyDraft reports whether a suggestion is a replaceable reply draft.
+func ReplaceableReplyDraft(hasSuggestion bool, kind, suggestReplyKind string, handback, pubPending, pubFailed, hasBlockingAttempt bool) bool {
+	return hasSuggestion && kind == suggestReplyKind && !handback && !pubPending && !pubFailed && !hasBlockingAttempt
+}
+
+// ConversationActivelyHandles reports whether an item's handling/agent state indicates active twin ownership.
+func ConversationActivelyHandles(hasHandling bool, handlingState, looking, agent, waiting string, hasAgent bool, agentState, queued, running string, wake, hasDeferred, wakeSlot, savingRetry bool) bool {
+	if hasHandling && (handlingState == looking || handlingState == agent || handlingState == waiting) {
+		return true
+	}
+	if hasAgent {
+		if !hasHandling && (agentState == queued || agentState == running) {
+			return true
+		}
+		return wake || hasDeferred || wakeSlot || savingRetry
+	}
+	return false
+}
+
+// FirstNonBlank returns the first non-empty trimmed string from texts.
+func FirstNonBlank(texts ...string) string {
+	for _, t := range texts {
+		if t = strings.TrimSpace(t); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+// MirrorAgentState computes the legacy InboxAgent.State and Error mirror for a non-drafted handling state.
+func MirrorAgentState(handlingState, currentAgentState, errText, looking, agent, failed, queued, running, agentFailed, skipped string) (string, string) {
+	switch handlingState {
+	case looking, agent:
+		if currentAgentState != queued {
+			return running, ""
+		}
+		return currentAgentState, ""
+	case failed:
+		return agentFailed, errText
+	default:
+		return skipped, ""
+	}
+}
+
+// ResolveCachedOrStored splits ids into cached hits vs missing IDs, fetches raw rows for missing IDs,
+// and applies decode+record cleanly (used for inbox card history lookups).
+func ResolveCachedOrStored[T any](
+	ids []string,
+	lookupLive func(id string) (T, bool),
+	record func(T),
+	fetchRaw func(missing []string) ([][]byte, error),
+	decode func(raw []byte) (string, T, bool),
+) error {
+	var missing []string
+	for _, id := range ids {
+		if it, ok := lookupLive(id); ok {
+			record(it)
+		} else {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	rows, err := fetchRaw(missing)
+	if err != nil {
+		return err
+	}
+	for _, raw := range rows {
+		id, it, ok := decode(raw)
+		if !ok {
+			continue
+		}
+		if live, ok := lookupLive(id); ok {
+			record(live)
+		} else {
+			record(it)
+		}
+	}
+	return nil
+}
+
+// MatchJudgedTask validates the model's chosen task ID against tasks, evidence, PR delivery, and routing confidence.
+func MatchJudgedTask[T any](
+	tasks []T,
+	idOf func(T) string,
+	chosenID, evidence, confidence, eventQuote, eventText, pr string,
+	routing bool,
+	minQuoteRunes int,
+	evidenceOK func(T, string) bool,
+	prDelivers func(taskID, pr string) bool,
+	onNoEvidence func(taskID string),
+) (taskID, conf string, high bool, err error) {
+	chosenID = strings.TrimSpace(chosenID)
+	for _, t := range tasks {
+		id := idOf(t)
+		if id != chosenID {
+			continue
+		}
+		if !evidenceOK(t, evidence) {
+			onNoEvidence(id)
+			return "", "", false, nil
+		}
+		if pr != "" && !prDelivers(id, pr) {
+			return "", "", false, nil
+		}
+		high = routing && confidence == "high" && len([]rune(eventQuote)) >= minQuoteRunes && strings.Contains(eventText, eventQuote)
+		return id, confidence, high, nil
+	}
+	return "", "", false, nil
+}

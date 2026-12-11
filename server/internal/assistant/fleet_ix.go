@@ -573,6 +573,9 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 	if ix.Kind == proto.IxQuestion && proto.HasDuplicateQuestionText(ix.Questions) {
 		return proto.Resolution{}, i18n.Err("hub-hub.duplicate_question")
 	}
+	if r, closed := inboxClosedSessionInteraction(s, ix); closed {
+		return r, nil
+	}
 	// Step 1 of a card's route (card_route.go): the level of the session that raised it decides first. Within it a
 	// report, a read, a web read and a strictly read-only inspection command run without a card; past a read-only
 	// level a write or leaving plan mode is refused with the reason. Neither registers a card or grants permissions;
