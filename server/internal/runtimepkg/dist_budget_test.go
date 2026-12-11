@@ -492,7 +492,12 @@ func TestDistBudget(t *testing.T) {
 	// Counting a Swarm coordinator's running workers as live work for the agy prompt watchdog and the stalled-worker
 	// replacement in `integrations/antigravity/lib/runtime.js` (#29258) adds 441 B packed (454,089 B -> 454,530 B),
 	// measured after merging main 0ec0fb6d02.
-	const budget = 454_530
+	// Adding strict `isInboxPersonaMcpEnvelope` verification with three-channel (`rawInput`/`input`/`args`) parity
+	// in `integrations/antigravity/lib/{inbox-policy,runtime}.js` (preventing Inbox `bypassPermissions` from
+	// misclassifying verified Persona MCP envelopes as shell commands on `kind: "execute"` while validating
+	// `agy 1.5.29` `toolCall.args` consistently across Inbox and Guest gates) measures 454,907 B packed on main
+	// b9c15936bd (+404 B over clean base 454,503 B; +377 B over the 454,530 B ceiling, Go 1.27.1).
+	const budget = 454_907
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

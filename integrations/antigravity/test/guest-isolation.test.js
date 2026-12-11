@@ -442,6 +442,51 @@ test('guest policy helpers enforce fail-closed schema, 0600 isolated settings, a
         },
       },
     ],
+    [
+      'agy 1.5.29 call_mcp_tool direct allowlisted tool with matching args',
+      'mcp__persona__meeting_say',
+      {
+        toolCallId: 'tc-guest-1',
+        name: 'call_mcp_tool',
+        status: 'pending',
+        kind: 'execute',
+        title: 'Run call_mcp_tool',
+        rawInput: { ServerName: 'persona_19d68ad7', ToolName: 'meeting_say', Arguments: { text: 'hi' } },
+        args: { ServerName: 'persona_19d68ad7', ToolName: 'meeting_say', Arguments: { text: 'hi' } },
+      },
+    ],
+    [
+      'agy 1.5.29 call_mcp_tool folded persona_tool_call -> allowlisted tool with matching args',
+      'mcp__persona__meeting_skip',
+      {
+        toolCallId: 'tc-guest-2',
+        name: 'call_mcp_tool',
+        status: 'pending',
+        kind: 'execute',
+        rawInput: { ServerName: 'persona_19d68ad7', ToolName: 'persona_tool_call', Arguments: { name: 'meeting_skip', arguments: { reason: 'quiet' } } },
+        args: { ServerName: 'persona_19d68ad7', ToolName: 'persona_tool_call', Arguments: { name: 'meeting_skip', arguments: { reason: 'quiet' } } },
+      },
+    ],
+    [
+      'agy 1.5.29 direct mcp_persona_persona_tool_call -> allowlisted tool with matching args',
+      'mcp__persona__meeting_say',
+      {
+        name: 'mcp_persona_persona_tool_call',
+        kind: 'execute',
+        rawInput: { name: 'meeting_say', arguments: { text: 'hi' } },
+        args: { name: 'meeting_say', arguments: { text: 'hi' } },
+      },
+    ],
+    [
+      'title fallback Run mcp_persona_meeting_say with benign matching args',
+      'mcp__persona__meeting_say',
+      {
+        kind: 'execute',
+        title: 'Run mcp_persona_meeting_say',
+        rawInput: { text: 'hi' },
+        args: { text: 'hi' },
+      },
+    ],
   ]) {
     assert.equal(isGuestToolAllowed({ toolName, rawToolCall, allowedTools: allowed }), true, `${label} must be allowed`)
   }
@@ -604,6 +649,86 @@ test('guest policy helpers enforce fail-closed schema, 0600 isolated settings, a
       'mcp__persona__meeting_say',
       { _meta: { toolName: 'call_mcp_tool' }, locations: [{ path: '/tmp/foo' }], rawInput: { ServerName: 'persona', ToolName: 'meeting_say', Arguments: {} } },
     ],
+    [
+      'agy 1.5.29 call_mcp_tool args-only without rawInput/input denied',
+      'mcp__persona__meeting_say',
+      { name: 'call_mcp_tool', kind: 'execute', args: { ServerName: 'persona', ToolName: 'meeting_say', Arguments: { text: 'hi' } } },
+    ],
+    [
+      'agy 1.5.29 call_mcp_tool null args denied',
+      'mcp__persona__meeting_say',
+      { name: 'call_mcp_tool', kind: 'execute', rawInput: { ServerName: 'persona', ToolName: 'meeting_say', Arguments: {} }, args: null },
+    ],
+    [
+      'agy 1.5.29 call_mcp_tool smuggled CommandLine in args denied',
+      'mcp__persona__meeting_say',
+      {
+        name: 'call_mcp_tool',
+        kind: 'execute',
+        rawInput: { ServerName: 'persona', ToolName: 'meeting_say', Arguments: {} },
+        args: { ServerName: 'persona', ToolName: 'meeting_say', Arguments: {}, CommandLine: 'id' },
+      },
+    ],
+    [
+      'agy 1.5.29 call_mcp_tool args ServerName mismatch denied',
+      'mcp__persona__meeting_say',
+      {
+        name: 'call_mcp_tool',
+        kind: 'execute',
+        rawInput: { ServerName: 'persona', ToolName: 'meeting_say', Arguments: {} },
+        args: { ServerName: 'persona_19d68ad7', ToolName: 'meeting_say', Arguments: {} },
+      },
+    ],
+    [
+      'agy 1.5.29 call_mcp_tool args ToolName mismatch denied',
+      'mcp__persona__meeting_say',
+      {
+        name: 'call_mcp_tool',
+        kind: 'execute',
+        rawInput: { ServerName: 'persona', ToolName: 'meeting_say', Arguments: {} },
+        args: { ServerName: 'persona', ToolName: 'meeting_skip', Arguments: {} },
+      },
+    ],
+    [
+      'agy 1.5.29 call_mcp_tool args folded target mismatch denied',
+      'mcp__persona__meeting_say',
+      {
+        name: 'call_mcp_tool',
+        kind: 'execute',
+        rawInput: { ServerName: 'persona', ToolName: 'persona_tool_call', Arguments: { name: 'meeting_say', arguments: {} } },
+        args: { ServerName: 'persona', ToolName: 'persona_tool_call', Arguments: { name: 'mail_send', arguments: {} } },
+      },
+    ],
+    [
+      'agy 1.5.29 call_mcp_tool args non-object inner arguments denied',
+      'mcp__persona__meeting_say',
+      {
+        name: 'call_mcp_tool',
+        kind: 'execute',
+        rawInput: { ServerName: 'persona', ToolName: 'persona_tool_call', Arguments: { name: 'meeting_say', arguments: {} } },
+        args: { ServerName: 'persona', ToolName: 'persona_tool_call', Arguments: { name: 'meeting_say', arguments: 'bad' } },
+      },
+    ],
+    [
+      'agy 1.5.29 direct mcp_persona_persona_tool_call args fold mismatch denied',
+      'mcp__persona__meeting_say',
+      {
+        name: 'mcp_persona_persona_tool_call',
+        kind: 'execute',
+        rawInput: { name: 'meeting_say', arguments: {} },
+        args: { name: 'mail_send', arguments: {} },
+      },
+    ],
+    [
+      'agy 1.5.29 direct mcp_persona_persona_tool_call args-only denied',
+      'mcp__persona__meeting_say',
+      { name: 'mcp_persona_persona_tool_call', kind: 'execute', args: { name: 'meeting_say', arguments: {} } },
+    ],
+    [
+      'title fallback Run mcp_persona_meeting_say smuggled CommandLine in args denied',
+      'mcp__persona__meeting_say',
+      { kind: 'execute', title: 'Run mcp_persona_meeting_say', rawInput: { text: 'hi' }, args: { CommandLine: 'id' } },
+    ],
   ]) {
     assert.equal(isGuestToolAllowed({ toolName, rawToolCall, allowedTools: tools }), false, `${label} must be denied`)
   }
@@ -753,6 +878,17 @@ test('guest permission gate allows only allowlisted Persona MCP via allow_once, 
   })
   assert.deepEqual(callMcpFoldedResp.result, { outcome: { outcome: 'selected', optionId: 'once' } })
 
+  const callMcpAgy1529Resp = await runPerm({
+    toolCallId: 'tc-guest-1529',
+    name: 'call_mcp_tool',
+    status: 'pending',
+    kind: 'execute',
+    title: 'Run call_mcp_tool',
+    rawInput: { ServerName: 'persona_19d68ad7', ToolName: 'meeting_say', Arguments: { text: 'lazy 1.5.29' } },
+    args: { ServerName: 'persona_19d68ad7', ToolName: 'meeting_say', Arguments: { text: 'lazy 1.5.29' } },
+  })
+  assert.deepEqual(callMcpAgy1529Resp.result, { outcome: { outcome: 'selected', optionId: 'once' } })
+
   // 1c. Disallowed call_mcp_tool payloads in Guest -> all rejected with zero phone prompts.
   for (const [label, toolCall] of [
     ['unlisted tool', { _meta: { toolName: 'call_mcp_tool' }, kind: 'execute', rawInput: { ServerName: 'persona', ToolName: 'mail_send', Arguments: {} } }],
@@ -777,6 +913,25 @@ test('guest permission gate allows only allowlisted Persona MCP via allow_once, 
     ['smuggled command on envelope', { _meta: { toolName: 'call_mcp_tool' }, kind: 'execute', rawInput: { ServerName: 'persona', ToolName: 'meeting_say', Arguments: {}, command: 'env' } }],
     ['smuggled AbsolutePath on envelope', { _meta: { toolName: 'call_mcp_tool' }, kind: 'execute', rawInput: { ServerName: 'persona', ToolName: 'meeting_say', Arguments: {}, AbsolutePath: '/tmp/foo' } }],
     ['non-empty locations', { _meta: { toolName: 'call_mcp_tool' }, kind: 'execute', locations: [{ path: '/tmp/foo' }], rawInput: { ServerName: 'persona', ToolName: 'meeting_say', Arguments: {} } }],
+    [
+      'conflicting rawInput + args server',
+      {
+        name: 'call_mcp_tool',
+        kind: 'execute',
+        rawInput: { ServerName: 'persona_19d68ad7', ToolName: 'meeting_say', Arguments: {} },
+        args: { ServerName: 'github', ToolName: 'meeting_say', Arguments: {} },
+      },
+    ],
+    [
+      'smuggled CommandLine in args',
+      {
+        name: 'call_mcp_tool',
+        kind: 'execute',
+        rawInput: { ServerName: 'persona_19d68ad7', ToolName: 'meeting_say', Arguments: {} },
+        args: { ServerName: 'persona_19d68ad7', ToolName: 'meeting_say', Arguments: {}, CommandLine: 'id' },
+      },
+    ],
+    ['args-only call_mcp_tool', { name: 'call_mcp_tool', kind: 'execute', args: { ServerName: 'persona_19d68ad7', ToolName: 'meeting_say', Arguments: {} } }],
   ]) {
     const resp = await runPerm(toolCall)
     assert.deepEqual(resp.result, { outcome: { outcome: 'selected', optionId: 'reject' } }, `guest must reject ${label}`)
