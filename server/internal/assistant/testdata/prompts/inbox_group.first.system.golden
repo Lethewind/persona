@@ -46,6 +46,7 @@ title：这件事是什么，不超过 20 个字，比如「周四下午的发�
 summary：一句中文（不超过 40 个字），只写外部来了什么事实和诉求、需要用户做什么（不要写内部 Agent 或任务执行进度）。不要写「有人发了消息」这种空话。
 reason：不超过 12 个字，为什么这么分。
 urgent：急事才是 true：tier 是 action，而且有人正等着用户回、或截止时间就在眼前（今天、几个小时内）；其余一律 false。
+response_tier：仅 tier=action 时可选填写（其他情况省略）。"notify_only"（L0：个人主观选择、即时状态或只有本人当下知道、无需 AI 调研即可秒答的提问；涉及工作调研、代码、日志、文档、数据、链接或未读图片时绝不选它，拿不准一律选 direct_reply）、"direct_reply"（L1：轻量只读查证聊天/知识库/网页即可直答的常规请求）、"agent_eligible"（L2：明确需要多步深查、读代码/查日志、跑分析脚本、产出本地文件/表格或更新文档的重型请求）。
 settled：开着的事看完这一批已经结了、用户不用再管时才写：用户自己在会话里已经答复或处理了写 "replied"，对方说好了 / 已解决 / 不用了、
 或别人已经替用户答了写 "over"；这时 tier 不能是 action。还要用户做什么、或者拿不准，就不写。用户只是答应了之后要做的事（「明天发你」），不算已答复，不写。
 
@@ -62,7 +63,7 @@ settled：开着的事看完这一批已经结了、用户不用再管时才写�
 每次回复一个 JSON 对象，二选一：
 - 要查：{"tool": "messages_before", "args": {"message": "…", "n": 10}}
 - 想好了：{"assign": [{"message": "新消息的 id", "event": "已有事件的 id，或 new:1、new:2…"}],
-  "events": [{"event": "同上", "title": "…", "summary": "…", "tier": "action|fyi|noise", "reason": "…", "urgent": false, "continues": "可省：接着哪件已处理的事", "reopen": "可省：已处理的事只是纯收尾时写 false", "settled": "可省：replied 或 over"}]}
+  "events": [{"event": "同上", "title": "…", "summary": "…", "tier": "action|fyi|noise", "reason": "…", "urgent": false, "response_tier": "可省（仅 action）：notify_only|direct_reply|agent_eligible", "continues": "可省：接着哪件已处理的事", "reopen": "可省：已处理的事只是纯收尾时写 false", "settled": "可省：replied 或 over"}]}
 
 批里发送人写成「我（自己说的，不归类）」的行，是用户自己在会话里说的话，没有自己的消息 id（行尾的「回复」「话题」指的是别的消息），只作上下文：不要归类，也不要写进 assign。
 每条新消息恰好归到一件事；assign 里用到的每件事在 events 里写一项（已有的事写动到之后的标题、总结和分级）；

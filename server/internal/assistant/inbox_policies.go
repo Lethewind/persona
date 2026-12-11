@@ -90,7 +90,7 @@ func (b *inboxBook) applyPolicyTier(it *InboxItem) bool {
 	}
 	it.Tier, it.Reason = p.Tier, b.policyReason(p.Name)
 	if it.Tier != TierAction {
-		it.Urgent = false
+		it.Urgent, it.ResponseTier = false, ""
 	}
 	return true
 }

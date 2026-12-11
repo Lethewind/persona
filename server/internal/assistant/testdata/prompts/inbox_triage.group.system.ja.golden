@@ -32,7 +32,8 @@ summary：日本語の一文（40 文字以内）で、外部から何が届き�
 「誰かがメッセージを送った」のような空疎な表現は避け、引用符や句読点以外の装飾を付けない。
 reason：分類理由を 12 文字以内で。
 urgent：tier が action で、誰かが本人の返事を待っているか、締切が目前（今日、数時間以内）の場合だけ true。それ以外は false。
+response_tier：tier が action のときだけ指定（それ以外は省略）。"notify_only"（L0：本人の現在の状況・個人的な選択・即答できる主観的な質問で、AI 調査なしに本人がすぐ答えられるもの。仕事調査・コード・ログ・文書・データ・URL・画像確認が絡む場合は使わず、迷ったら direct_reply）、"direct_reply"（L1：チャット・ナレッジベース・ウェブの軽い読み取り確認だけで返信案を出せる通常の仕事連絡）、"agent_eligible"（L2：多段階の詳細調査、コード読解/ログ確認、分析スクリプト実行、ローカルファイル/表の作成、文書更新が明確に必要な依頼）。
 
-JSON で回答：{"tier":"action|fyi|noise","summary":"…","reason":"…","urgent":false}
+JSON で回答：{"tier":"action|fyi|noise","summary":"…","reason":"…","urgent":false,"response_tier":"notify_only|direct_reply|agent_eligible"}
 
 Reply with a single JSON object only, no prose, no code fences.

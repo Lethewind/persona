@@ -11,7 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -160,7 +162,7 @@ func (s *Service) triage(ctx context.Context, it *InboxItem, onlyLast ...string)
 		// The model's connection is held (quota used up, busy): not triaged, so a pass after it is back asks again.
 		// Meanwhile an untriaged item sits in its rule tier rather than in "Needs you".
 		if it.Tier == "" && fallback != "" {
-			it.Tier, it.Reason, it.TriageRev = fallback, b.byRules(), inboxTriageRev
+			it.Tier, it.Reason, it.TriageRev, it.ResponseTier = fallback, b.byRules(), inboxTriageRev, ""
 			b.applyPolicyTier(it)
 			return settled()
 		}
@@ -176,6 +178,7 @@ func (s *Service) triage(ctx context.Context, it *InboxItem, onlyLast ...string)
 		}
 		it.Tier, it.Reason = v.tier, v.reason
 		it.Urgent = v.urgent && v.tier == TierAction
+		it.ResponseTier = inboxautoagent.ResolveTriageResponseTier(it.Tier, string(v.responseTier), it.Title, it.Summary, it.Preview, it.Context, it.Doc != nil, it.Mail != nil, it.Moment != nil)
 		if it.Group != nil { // an event sorted again: its tier is the model's now, not its connector's rule
 			it.TriagedBy = "model"
 		}
@@ -186,7 +189,7 @@ func (s *Service) triage(ctx context.Context, it *InboxItem, onlyLast ...string)
 		if v.err != nil {
 			s.logf("inbox: triage %s: %v", it.ID, v.err)
 		}
-		it.Tier, it.Reason = fallback, b.byRules()
+		it.Tier, it.Reason, it.ResponseTier = fallback, b.byRules(), ""
 	}
 	b.applyPolicyTier(it) // the user's policy has the last word on the tier (inbox_policies.go)
 	b.liftMerged(it)      // a merged row stays at its rows' highest tier (inbox_merge.go, #7230)
@@ -276,6 +279,7 @@ var triageStates = []string{triageUnconfigured, triagePaused, triageFailed, tria
 // triageVerdict is the model's answer about one item, or (state) why there is none.
 type triageVerdict struct {
 	tier, summary, reason string
+	responseTier          assistantwire.InboxResponseTier
 	urgent                bool   // someone waits, a deadline is near (action only)
 	state                 string // "" when answered
 	why                   string // the state for people: "model out of quota"
@@ -324,10 +328,11 @@ func (s *Service) triageModelIn(ctx context.Context, input, rules string, timeou
 	system := prompts.RenderInboxTriage(prompts.InboxTriage{Owner: hello.Owner, Rules: rules, Language: answerLanguage(hello.Locale),
 		Context: extContext})
 	var out struct {
-		Tier    string `json:"tier"`
-		Summary string `json:"summary"`
-		Reason  string `json:"reason"`
-		Urgent  bool   `json:"urgent"`
+		Tier         string `json:"tier"`
+		ResponseTier string `json:"response_tier"`
+		Summary      string `json:"summary"`
+		Reason       string `json:"reason"`
+		Urgent       bool   `json:"urgent"`
 	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	err := s.inboxModelJSON(cctx, purposeTriage, system, input, 0, &out)
@@ -344,6 +349,9 @@ func (s *Service) triageModelIn(ctx context.Context, input, rules string, timeou
 	case out.Tier == TierAction || out.Tier == TierFYI || out.Tier == TierNoise:
 		v.tier, v.summary, v.reason = out.Tier, clip(oneLine(out.Summary), 80), clip(oneLine(out.Reason), 30)
 		v.urgent = out.Urgent && out.Tier == TierAction
+		if out.Tier == TierAction {
+			v.responseTier = inboxautoagent.NormalizeResponseTier(out.ResponseTier)
+		}
 	case modelUnconfigured(err):
 		v.state, v.why = triageUnconfigured, i18n.T(l, "assistant-inbox_triage.unconfigured")
 	case slow:
@@ -415,39 +423,10 @@ func (b *inboxBook) triagePromptItem(it *InboxItem, language string) prompts.Inb
 	switch {
 	case it.Source == "larkcli" && it.Kind == KindDM:
 		p.Latest = it.Preview
-	case it.Source != "larkcli" && isConnectorChatKind(it.Kind) && strings.TrimSpace(it.Context) != "":
-		p.Latest = triageConnectorLatestLine(it)
+	case it.Source != "larkcli" && inboxreconcile.IsConnectorChatKind(it.Kind) && strings.TrimSpace(it.Context) != "":
+		p.Latest = inboxreconcile.TriageConnectorLatestLine(it.Preview, it.Sender, oneLine, clipRunesTo)
 	}
 	return p
-}
-
-// isConnectorChatKind reports whether a connector item is a person-to-person or
-// group chat whose Context can bundle earlier messages around the newest one.
-func isConnectorChatKind(kind string) bool {
-	switch kind {
-	case KindDM, KindGroup, KindMention:
-		return true
-	default:
-		return false
-	}
-}
-
-// triageConnectorLatestLine renders the newest-message boundary for a non-larkcli
-// connector chat: the item's Preview is the newest message text and Sender is its
-// author (the connector fills both from the latest batch message). Prefix the
-// sender so the model can attribute the current turn separately from the older
-// lines in Context. The preview is already one-line/clipped at ingestion; the
-// rune cap is a defensive bound for connectors that send longer fields.
-func triageConnectorLatestLine(it *InboxItem) string {
-	preview := strings.TrimSpace(oneLine(it.Preview))
-	if preview == "" {
-		return ""
-	}
-	sender := strings.TrimSpace(oneLine(it.Sender))
-	if sender != "" && !strings.HasPrefix(preview, sender) {
-		return clipRunesTo(sender+": "+preview, 400)
-	}
-	return clipRunesTo(preview, 400)
 }
 
 func (b *inboxBook) promptItem(it *InboxItem) prompts.InboxItem {

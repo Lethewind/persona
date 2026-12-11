@@ -249,3 +249,97 @@ func TestInboxHandlingNotesContinueAndInstructedInAllLanguages(t *testing.T) {
 		})
 	}
 }
+
+func TestInboxTieringAndReusePromptContractsInAllLanguages(t *testing.T) {
+	for _, tc := range []struct {
+		lang       string
+		triageWant []string
+		groupWant  []string
+		l1Want     []string
+		l2Want     []string
+		reuseWant  []string
+	}{
+		{
+			lang:       "",
+			triageWant: []string{"response_tier", "notify_only", "direct_reply", "agent_eligible"},
+			groupWant:  []string{"response_tier", "notify_only", "direct_reply", "agent_eligible"},
+			l1Want:     []string{"轻量分身直答（L1）", `禁止提交 kind="agent"`},
+			l2Want:     []string{"允许深查任务（L2）", `kind="agent"`},
+			reuseWant:  []string{"复用本会话刚才已查证", "Quota question", "同一聊天近期刚结案的事项", "Confirmed quota details"},
+		},
+		{
+			lang:       "English",
+			triageWant: []string{"response_tier", "notify_only", "direct_reply", "agent_eligible"},
+			groupWant:  []string{"response_tier", "notify_only", "direct_reply", "agent_eligible"},
+			l1Want:     []string{"Lightweight direct reply (L1)", `Do NOT submit kind="agent"`},
+			l2Want:     []string{"Deep work eligible (L2)", `submit kind="agent" only when`},
+			reuseWant:  []string{"switching to a NEW independent Inbox matter", "Quota question", "Recently closed matters in this same chat", "Confirmed quota details"},
+		},
+		{
+			lang:       "日本語",
+			triageWant: []string{"response_tier", "notify_only", "direct_reply", "agent_eligible"},
+			groupWant:  []string{"response_tier", "notify_only", "direct_reply", "agent_eligible"},
+			l1Want:     []string{"軽量ダイレクト返信（L1）", `kind="agent"`},
+			l2Want:     []string{"詳細作業可（L2）", `kind="agent"`},
+			reuseWant:  []string{"独立した新しい受信箱案件", "Quota question", "同じチャットで直近に処理済みとなった案件", "Confirmed quota details"},
+		},
+	} {
+		t.Run("lang="+tc.lang, func(t *testing.T) {
+			triage := RenderInboxTriage(InboxTriage{Owner: "Alice", Language: tc.lang})
+			for _, w := range tc.triageWant {
+				if !strings.Contains(triage, w) {
+					t.Errorf("triage prompt (%q) missing %q", tc.lang, w)
+				}
+			}
+			group := RenderInboxGroup(InboxGroup{Owner: "Alice", Language: tc.lang, MaxCalls: 3, NewMax: 3, OpenMax: 5, DoneMax: 5, DoneDays: 7})
+			for _, w := range tc.groupWant {
+				if !strings.Contains(group, w) {
+					t.Errorf("group prompt (%q) missing %q", tc.lang, w)
+				}
+			}
+			l1 := RenderInboxAgent(InboxAgent{
+				Language:     tc.lang,
+				Owner:        "Alice",
+				EventID:      "ev1",
+				Title:        "Policy question",
+				ResponseTier: "direct_reply",
+				Item:         InboxItem{Language: tc.lang, Kind: "dm", Context: "What is the policy?"},
+			})
+			for _, w := range tc.l1Want {
+				if !strings.Contains(l1, w) {
+					t.Errorf("agent L1 prompt (%q) missing %q", tc.lang, w)
+				}
+			}
+			l2 := RenderInboxAgent(InboxAgent{
+				Language:     tc.lang,
+				Owner:        "Alice",
+				EventID:      "ev2",
+				Title:        "Debug regression",
+				ResponseTier: "agent_eligible",
+				Item:         InboxItem{Language: tc.lang, Kind: "dm", Context: "Please inspect logs and code."},
+			})
+			for _, w := range tc.l2Want {
+				if !strings.Contains(l2, w) {
+					t.Errorf("agent L2 prompt (%q) missing %q", tc.lang, w)
+				}
+			}
+			reused := RenderInboxAgent(InboxAgent{
+				Language:       tc.lang,
+				Owner:          "Alice",
+				EventID:        "ev3",
+				Title:          "Follow-up question",
+				ReusedFromChat: true,
+				PreviousTitle:  "Quota question",
+				RecentChatMatters: []InboxRecentChatMatter{
+					{Title: "Quota question", Summary: "Asked quota", Recap: "Confirmed quota details", Outcome: "replied", Closed: "11:55"},
+				},
+				Item: InboxItem{Language: tc.lang, Kind: "dm", Context: "And next quarter?"},
+			})
+			for _, w := range tc.reuseWant {
+				if !strings.Contains(reused, w) {
+					t.Errorf("agent reuse prompt (%q) missing %q in:\n%s", tc.lang, w, reused)
+				}
+			}
+		})
+	}
+}

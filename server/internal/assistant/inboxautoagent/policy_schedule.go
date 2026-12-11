@@ -96,6 +96,10 @@ func ApplyTwinChanged(cfg *assistantwire.InboxAgentConfig, change assistantwire.
 		d := *change.ActiveChatCooldownSeconds
 		cfg.ActiveChatCooldownSeconds = &d
 	}
+	if change.SessionReuseWindowMinutes != nil {
+		m := *change.SessionReuseWindowMinutes
+		cfg.SessionReuseWindowMinutes = &m
+	}
 }
 
 // SelectPolicy picks the most specific matching policy according to tagRank (e.g. sender > chat > repo).

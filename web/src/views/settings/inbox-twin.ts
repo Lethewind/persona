@@ -24,6 +24,9 @@ export const DM_DEBOUNCE_PRESETS = [0, 10, 15, 30, 60] as const;
 export const DEFAULT_ACTIVE_CHAT_COOLDOWN_SECONDS = 180;
 export const MAX_ACTIVE_CHAT_COOLDOWN_SECONDS = 1800;
 export const ACTIVE_CHAT_COOLDOWN_PRESETS = [0, 60, 180, 300, 600] as const;
+export const DEFAULT_SESSION_REUSE_MINUTES = 20;
+export const MAX_SESSION_REUSE_MINUTES = 60;
+export const SESSION_REUSE_PRESETS = [0, 15, 20, 30] as const;
 
 type TwinView = {
   enabled?: boolean;
@@ -36,6 +39,7 @@ type TwinView = {
   group_debounce_seconds?: number;
   dm_debounce_seconds?: number;
   active_chat_cooldown_seconds?: number;
+  session_reuse_window_minutes?: number;
   writable?: boolean;
 };
 
@@ -50,6 +54,7 @@ export type TwinPatch = {
   group_debounce_seconds?: number;
   dm_debounce_seconds?: number;
   active_chat_cooldown_seconds?: number;
+  session_reuse_window_minutes?: number;
 };
 
 export type TwinState =
@@ -65,6 +70,7 @@ export type TwinState =
       groupDebounceSeconds: number;
       dmDebounceSeconds: number;
       activeChatCooldownSeconds: number;
+      sessionReuseWindowMinutes: number;
       supportsAutoStart: boolean;
       supportsAutoStartSeconds: boolean;
       supportsOffHours: boolean;
@@ -72,6 +78,7 @@ export type TwinState =
       supportsGroupDebounce: boolean;
       supportsDMDebounce: boolean;
       supportsActiveChatCooldown: boolean;
+      supportsSessionReuse: boolean;
       writable: boolean;
     }
   | { kind: "legacy" }
@@ -132,6 +139,13 @@ function normalizeActiveChatCooldown(raw: unknown): number {
   return raw;
 }
 
+function normalizeSessionReuse(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0 || raw > MAX_SESSION_REUSE_MINUTES) {
+    return DEFAULT_SESSION_REUSE_MINUTES;
+  }
+  return raw;
+}
+
 function twinState(view: TwinView): TwinState {
   if (typeof view?.enabled !== "boolean") return { kind: "legacy" };
   const supportsAutoStart = typeof view.auto_start_agent === "boolean";
@@ -141,6 +155,7 @@ function twinState(view: TwinView): TwinState {
   const supportsGroupDebounce = typeof view.group_debounce_seconds === "number";
   const supportsDMDebounce = typeof view.dm_debounce_seconds === "number";
   const supportsActiveChatCooldown = typeof view.active_chat_cooldown_seconds === "number";
+  const supportsSessionReuse = typeof view.session_reuse_window_minutes === "number";
   const autoStartDelayMinutes = normalizeDelay(view.auto_start_delay_minutes);
   const autoStartDelaySeconds = supportsAutoStartSeconds
     ? normalizeDelaySeconds(view.auto_start_delay_seconds, autoStartDelayMinutes)
@@ -157,6 +172,7 @@ function twinState(view: TwinView): TwinState {
     groupDebounceSeconds: normalizeDebounce(view.group_debounce_seconds),
     dmDebounceSeconds: normalizeDMDebounce(view.dm_debounce_seconds),
     activeChatCooldownSeconds: normalizeActiveChatCooldown(view.active_chat_cooldown_seconds),
+    sessionReuseWindowMinutes: normalizeSessionReuse(view.session_reuse_window_minutes),
     supportsAutoStart,
     supportsAutoStartSeconds,
     supportsOffHours,
@@ -164,6 +180,7 @@ function twinState(view: TwinView): TwinState {
     supportsGroupDebounce,
     supportsDMDebounce,
     supportsActiveChatCooldown,
+    supportsSessionReuse,
     writable: view.writable === true,
   };
 }

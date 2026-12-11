@@ -32,7 +32,8 @@ summary: one sentence in English (at most 40 characters), saying only what arriv
 Avoid empty phrases like “someone sent a message”; no embellishment beyond punctuation, and no quotation marks.
 reason: at most 12 characters, explaining the tier.
 urgent: true only if tier is action and someone is waiting for the user's reply or the deadline is imminent (today, within hours); false otherwise.
+response_tier: set only when tier is action (omit otherwise). "notify_only" (L0: personal/subjective/live-status Q&A that only the user knows right now and can answer in seconds without AI research; NEVER use when work investigation, code, logs, docs, data, URLs, or unread images are involved — when unsure, choose "direct_reply"), "direct_reply" (L1: normal work request answerable directly after lightweight read-only lookup in chat/KB/web), "agent_eligible" (L2: explicitly requires multi-step deep investigation, reading code/checking logs, running analysis scripts, producing local files/tables, or updating docs).
 
-Reply with JSON: {"tier":"action|fyi|noise","summary":"…","reason":"…","urgent":false}
+Reply with JSON: {"tier":"action|fyi|noise","summary":"…","reason":"…","urgent":false,"response_tier":"notify_only|direct_reply|agent_eligible"}
 
 Reply with a single JSON object only, no prose, no code fences.

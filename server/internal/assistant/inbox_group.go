@@ -8,13 +8,13 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -152,6 +152,7 @@ type plannedEvent struct {
 	ruleFloorDefault bool
 	// The model's words for it; under the fallback only a new one's title and rule tier (the connector's).
 	title, summary, tier, reason string
+	responseTier                 assistantwire.InboxResponseTier
 	urgent                       bool
 	// settled: the model says this batch closed the open event (SettledReplied, SettledOver; inbox_settle.go).
 	settled string
@@ -270,38 +271,33 @@ func (s *Service) groupEventsWithVisibility(connectorID, thread, query string, v
 	return out
 }
 
-// sameConversation: an event's thread is the conversation's, or one under it (the conversation's thread followed by
-// a separator, not more of its id).
 func sameConversation(event, thread string) bool {
-	if event == thread {
-		return true
-	}
-	if !strings.HasPrefix(event, thread) {
-		return false
-	}
-	c := event[len(thread)]
-	return !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '_' || c == '-')
+	return inboxreconcile.SameConversation(event, thread)
+}
+
+type groupAssign struct {
+	Message string `json:"message"`
+	Event   string `json:"event"`
+}
+type groupEventDesc struct {
+	Event        string `json:"event"`
+	Title        string `json:"title"`
+	Summary      string `json:"summary"`
+	Tier         string `json:"tier"`
+	ResponseTier string `json:"response_tier"`
+	Reason       string `json:"reason"`
+	Urgent       bool   `json:"urgent"`
+	Reopen       *bool  `json:"reopen"`
+	Continues    string `json:"continues"`
+	Settled      any    `json:"settled"` // "replied" | "over"; anything else (false, null…) is ignored
 }
 
 // groupAnswer is one model reply: a tool call, or the answer.
 type groupAnswer struct {
-	Tool   string          `json:"tool"`
-	Args   json.RawMessage `json:"args"`
-	Assign []struct {
-		Message string `json:"message"`
-		Event   string `json:"event"`
-	} `json:"assign"`
-	Events []struct {
-		Event     string `json:"event"`
-		Title     string `json:"title"`
-		Summary   string `json:"summary"`
-		Tier      string `json:"tier"`
-		Reason    string `json:"reason"`
-		Urgent    bool   `json:"urgent"`
-		Reopen    *bool  `json:"reopen"`
-		Continues string `json:"continues"`
-		Settled   any    `json:"settled"` // "replied" | "over"; anything else (false, null…) is ignored
-	} `json:"events"`
+	Tool   string           `json:"tool"`
+	Args   json.RawMessage  `json:"args"`
+	Assign []groupAssign    `json:"assign"`
+	Events []groupEventDesc `json:"events"`
 }
 
 // askGroup has the model relate the batch, calling tools at most groupCalls times, within groupTimeout. One invalid
@@ -348,7 +344,7 @@ func (s *Service) askGroup(ctx context.Context, c assistantwire.InboxSource, t c
 			return nil, "没有配置分拣模型"
 		case paused:
 			return nil, "模型暂时不可用：" + err.Error()
-		case err != nil && groupJSONProblem(err):
+		case err != nil && inboxreconcile.GroupJSONProblem(err, ai.ErrNoObject, ai.ErrUnterminated, ai.ErrTruncated):
 			problem = err
 		case err != nil:
 			return nil, why + err.Error()
@@ -373,7 +369,7 @@ func (s *Service) askGroup(ctx context.Context, c assistantwire.InboxSource, t c
 			continue
 		}
 		result := s.groupTool(ctx, c.ID, t.Thread, out.Tool, out.Args, seen)
-		in.Calls = append(in.Calls, prompts.InboxGroupCall{Tool: out.Tool, Args: argsText(out.Args), Result: result})
+		in.Calls = append(in.Calls, prompts.InboxGroupCall{Tool: out.Tool, Args: inboxreconcile.ArgsText(out.Args), Result: result})
 	}
 }
 
@@ -381,16 +377,6 @@ func (s *Service) askGroup(ctx context.Context, c assistantwire.InboxSource, t c
 // usual 1024-token floor and a 4096-token ceiling.
 func groupOutputBudget(fresh, candidates int) int {
 	return max(1024, min(4096, 256+48*fresh+160*min(fresh, candidates+groupNewMax)))
-}
-
-// groupJSONProblem is a malformed model answer that one correction may fix, not a transport or availability failure.
-func groupJSONProblem(err error) bool {
-	if errors.Is(err, ai.ErrNoObject) || errors.Is(err, ai.ErrUnterminated) || errors.Is(err, ai.ErrTruncated) {
-		return true
-	}
-	var syntax *json.SyntaxError
-	var valueType *json.UnmarshalTypeError
-	return errors.As(err, &syntax) || errors.As(err, &valueType)
 }
 
 // groupTool runs one tool for the model: events here, the conversation's through the connector (at the hub). A
@@ -441,89 +427,41 @@ func (s *Service) groupTool(ctx context.Context, connectorID, thread, name strin
 // used described, with a known tier and a title. Reopen is retained only for an event shown done. The prompt's
 // new-event limit is guidance, not a validation failure.
 func checkGroupAnswer(out groupAnswer, fresh []string, seen map[string]groupEvent) (*groupPlan, error) {
-	want := map[string]bool{}
-	for _, m := range fresh {
-		want[m] = true
-	}
-	byEvent := map[string][]string{}
-	var order []string
-	for _, a := range out.Assign {
-		if !want[a.Message] {
-			return nil, fmt.Errorf("消息 %q 不是这一批的，或者归了两次", a.Message)
-		}
-		delete(want, a.Message)
-		if _, ok := byEvent[a.Event]; !ok {
-			order = append(order, a.Event)
-		}
-		byEvent[a.Event] = append(byEvent[a.Event], a.Message)
-	}
-	if len(want) > 0 {
-		var left []string
-		for _, m := range fresh {
-			if want[m] {
-				left = append(left, m)
+	events, err := inboxreconcile.ValidateGroupAnswer(fresh, out.Assign,
+		func(a groupAssign) (string, string) { return a.Message, a.Event },
+		out.Events, func(d groupEventDesc) string { return d.Event },
+		seen, func(s groupEvent) bool { return s.Done },
+		func(ev string, msgs []string, d groupEventDesc, isNew bool, s groupEvent, _ bool) (plannedEvent, error) {
+			if !connector.Tier(d.Tier).Known() {
+				return plannedEvent{}, fmt.Errorf("事件 %q 的分级 %q 不对", ev, d.Tier)
 			}
-		}
-		return nil, fmt.Errorf("消息 %s 没有归到事件", strings.Join(left, "、"))
-	}
-	described := map[string]int{}
-	for i, e := range out.Events {
-		if _, twice := described[e.Event]; twice {
-			return nil, fmt.Errorf("事件 %q 写了两次", e.Event)
-		}
-		described[e.Event] = i
-	}
-	plan := &groupPlan{model: true}
-	for _, ev := range order {
-		i, ok := described[ev]
-		if !ok {
-			return nil, fmt.Errorf("事件 %q 没有标题和分级", ev)
-		}
-		d := out.Events[i]
-		if !connector.Tier(d.Tier).Known() {
-			return nil, fmt.Errorf("事件 %q 的分级 %q 不对", ev, d.Tier)
-		}
-		if strings.TrimSpace(d.Title) == "" {
-			return nil, fmt.Errorf("事件 %q 没有标题", ev)
-		}
-		pe := plannedEvent{messages: byEvent[ev], title: d.Title, summary: d.Summary, tier: d.Tier, reason: d.Reason,
-			urgent: d.Urgent && d.Tier == TierAction}
-		if isNewEvent(ev) {
-			if d.Continues != "" {
-				if s, ok := seen[d.Continues]; !ok || !s.Done {
-					return nil, fmt.Errorf("事件 %q 接着的 %q 不是查到的已处理的事", ev, d.Continues)
+			if strings.TrimSpace(d.Title) == "" {
+				return plannedEvent{}, fmt.Errorf("事件 %q 没有标题", ev)
+			}
+			pe := plannedEvent{messages: msgs, title: d.Title, summary: d.Summary, tier: d.Tier, reason: d.Reason,
+				responseTier: inboxautoagent.NormalizeResponseTier(d.ResponseTier), urgent: d.Urgent && d.Tier == TierAction}
+			if isNew {
+				if d.Continues != "" {
+					if cs, ok := seen[d.Continues]; !ok || !cs.Done {
+						return plannedEvent{}, fmt.Errorf("事件 %q 接着的 %q 不是查到的已处理的事", ev, d.Continues)
+					}
+					pe.continues = d.Continues
 				}
-				pe.continues = d.Continues
+			} else {
+				if s.Done {
+					pe.reopen = d.Reopen
+				}
+				pe.existing = ev
 			}
-		} else {
-			s, ok := seen[ev]
-			if !ok {
-				return nil, fmt.Errorf("事件 %q 不是查到的事", ev)
+			if how, _ := d.Settled.(string); (how == SettledReplied || how == SettledOver) && d.Tier != TierAction && pe.existing != "" && !s.Done {
+				pe.settled = how
 			}
-			if s.Done {
-				pe.reopen = d.Reopen
-			}
-			pe.existing = ev
-		}
-		// Settled only means something for an existing event left open and not in "Needs you" (a new one the owner never
-		// saw is not filed unseen; its tier says what it is); any other value is ignored.
-		if how, _ := d.Settled.(string); (how == SettledReplied || how == SettledOver) && d.Tier != TierAction && pe.existing != "" &&
-			!seen[ev].Done {
-			pe.settled = how
-		}
-		plan.events = append(plan.events, pe)
+			return pe, nil
+		})
+	if err != nil {
+		return nil, err
 	}
-	return plan, nil
-}
-
-// isNewEvent: new:<n>, the model's name for an event it opens.
-func isNewEvent(ev string) bool {
-	n, ok := strings.CutPrefix(ev, "new:")
-	if !ok || n == "" {
-		return false
-	}
-	_, err := strconv.ParseUint(n, 10, 32)
-	return err == nil
+	return &groupPlan{model: true, events: events}, nil
 }
 
 // fallbackGroup has the connector group the batch by structure, with the same events the model would have seen,
@@ -547,55 +485,22 @@ func (s *Service) fallbackGroup(ctx context.Context, c assistantwire.InboxSource
 	if err != nil {
 		return nil, err
 	}
-	want := map[string]bool{}
-	for _, m := range t.Group.New {
-		want[m] = true
-	}
-	take := func(m string) error {
-		if !want[m] {
-			return fmt.Errorf("message %q is not one of the batch's, or placed twice", m)
-		}
-		delete(want, m)
-		return nil
-	}
-	plan := &groupPlan{fallbackCandidates: candidateIDs}
-	at := map[string]int{}
-	for _, a := range res.Assign {
-		if !listed[a.Event] {
-			return nil, fmt.Errorf("event %q is not one of those it was given", a.Event)
-		}
-		if err := take(a.Message); err != nil {
-			return nil, err
-		}
-		i, ok := at[a.Event]
-		if !ok {
-			i = len(plan.events)
-			at[a.Event] = i
-			plan.events = append(plan.events, plannedEvent{existing: a.Event})
-		}
-		plan.events[i].messages = append(plan.events[i].messages, a.Message)
-	}
-	keys := map[string]bool{}
-	for _, n := range res.New {
-		if n.Key == "" || keys[n.Key] || len(n.Messages) == 0 {
-			return nil, fmt.Errorf("new event %q: no key, a key twice, or no messages", n.Key)
-		}
-		keys[n.Key] = true
-		for _, m := range n.Messages {
-			if err := take(m); err != nil {
-				return nil, err
+	planned, err := inboxreconcile.ValidateFallbackGroup(t.Group.New, listed, res.Assign,
+		func(a connector.GroupAssign) (string, string) { return a.Message, a.Event },
+		res.New, func(n connector.GroupNew) (string, []string) { return n.Key, n.Messages },
+		func(ev string) plannedEvent { return plannedEvent{existing: ev} },
+		func(dst *plannedEvent, msg string) { dst.messages = append(dst.messages, msg) },
+		func(n connector.GroupNew) plannedEvent {
+			pe := plannedEvent{messages: n.Messages, title: n.Title}
+			if n.RuleTier.Known() {
+				pe.tier = string(n.RuleTier)
 			}
-		}
-		pe := plannedEvent{messages: n.Messages, title: n.Title}
-		if n.RuleTier.Known() {
-			pe.tier = string(n.RuleTier)
-		}
-		plan.events = append(plan.events, pe)
+			return pe
+		})
+	if err != nil {
+		return nil, err
 	}
-	if len(want) > 0 {
-		return nil, fmt.Errorf("%d message(s) placed nowhere", len(want))
-	}
-	return plan, nil
+	return &groupPlan{fallbackCandidates: candidateIDs, events: planned}, nil
 }
 
 // writeGroup writes each event of the plan and keeps it: through the connector when it keeps the events' meta (w; an
@@ -629,7 +534,7 @@ func (s *Service) writeGroup(ctx context.Context, c assistantwire.InboxSource, t
 			thing = s.composeEvent(c.ID, t, a)
 		}
 		if err != nil {
-			s.logf("inbox: %s: batch %s: writing %s: %v", c.ID, t.Group.Batch, orNew(a.Event), err)
+			s.logf("inbox: %s: batch %s: writing %s: %v", c.ID, t.Group.Batch, inboxreconcile.OrNewEvent(a.Event), err)
 			continue
 		}
 		e.continues = a.Continues // a done event's follow-up continues it (above)
@@ -679,13 +584,6 @@ func (s *Service) writeGroup(ctx context.Context, c assistantwire.InboxSource, t
 	if len(saved) > 0 {
 		s.handInbox(ctx) // a new "Needs you" may be the AI twin's
 	}
-}
-
-func orNew(event string) string {
-	if event == "" {
-		return "a new event"
-	}
-	return event
 }
 
 // appendEvent is one group.append (at the hub), tried groupAttempts times; an answer without an id is a failure. The
@@ -766,7 +664,7 @@ func (s *Service) putEvent(c assistantwire.InboxSource, thread string, e planned
 	count, started, title := it.Count, it.StartedAt, it.Title
 	doneAt, doneBy := it.DoneAt, it.DoneBy
 	triagedAt, triageRev := it.TriagedAt, it.TriageRev
-	summary, tier, reason, triagedBy, urgent := it.Summary, it.Tier, it.Reason, it.TriagedBy, it.Urgent
+	summary, tier, reason, triagedBy, urgent, responseTier := it.Summary, it.Tier, it.Reason, it.TriagedBy, it.Urgent, it.ResponseTier
 	if thing.Extra != nil {
 		fillMigrated(it, thing)
 	} else {
@@ -822,7 +720,7 @@ func (s *Service) putEvent(c assistantwire.InboxSource, thread string, e planned
 		}
 		if higherTier(tier, floor) != tier {
 			// The existing triager and urgency deliberately stay unchanged.
-			it.Tier, it.Reason = floor, b.byRules()
+			it.Tier, it.Reason, it.ResponseTier = floor, b.byRules(), ""
 			fallbackFloorRaised = true
 		}
 	}
@@ -831,7 +729,7 @@ func (s *Service) putEvent(c assistantwire.InboxSource, thread string, e planned
 		// A wrap-up-only update advances the messages without retriaging or reopening the event. A fallback append still
 		// takes its rule floor, including when a mute keeps the target done; a model closeout has no rule floor.
 		it.Title, it.Summary, it.Tier, it.Reason, it.TriagedBy = title, summary, tier, reason, triagedBy
-		it.Urgent = urgent
+		it.Urgent, it.ResponseTier = urgent, responseTier
 		it.DoneAt, it.DoneBy = doneAt, doneBy
 		tierBefore = tier
 		if !byModel {
@@ -843,7 +741,7 @@ func (s *Service) putEvent(c assistantwire.InboxSource, thread string, e planned
 		// model reopen takes the model's triage; raiseFallbackFloor keeps a fallback reopen's handled triage unchanged.
 		it.Title, it.Summary, it.Tier, it.Reason = title, summary, tier, reason
 		it.TriagedBy = cmp.Or(it.TriagedBy, "model")
-		it.Urgent = urgent
+		it.Urgent, it.ResponseTier = urgent, responseTier
 		tierBefore = tier // The fill's provisional rule tier is not a triage change.
 	case byModel:
 		if !keepsWords(it) {
@@ -855,12 +753,13 @@ func (s *Service) putEvent(c assistantwire.InboxSource, thread string, e planned
 		it.Title, it.Summary = title, summary
 		it.Tier, it.Reason, it.TriagedBy = e.tier, clip(oneLine(e.reason), 30), "model"
 		it.Urgent = e.urgent && e.tier == TierAction
+		it.ResponseTier = inboxautoagent.ResolveTriageResponseTier(it.Tier, string(e.responseTier), it.Title, it.Summary, it.Preview, it.Context, it.Doc != nil, it.Mail != nil, it.Moment != nil)
 		it.TriageRev = inboxTriageRev // decided now; a fallback append keeps the tier it had, and that tier's criteria
 	case prev.last != "":
 		// The fallback adds messages to an existing event; its structural title is only for new events. The saved tier,
 		// not the fill's provisional rule tier, is the original against which this batch's floor may raise it.
 		it.Title, it.Summary, it.Tier, it.Reason, it.TriagedBy = title, summary, tier, reason, triagedBy
-		it.Urgent = urgent
+		it.Urgent, it.ResponseTier = urgent, responseTier
 		tierBefore = tier
 		raiseFallbackFloor()
 	default:
@@ -871,7 +770,7 @@ func (s *Service) putEvent(c assistantwire.InboxSource, thread string, e planned
 		if t := inboxreconcile.FallbackEventTitle(e.title, it.Where); t != "" {
 			it.Title = t
 		}
-		it.Summary, it.Tier, it.Reason, it.TriagedBy, it.TitleBy = "", tier, b.byRules(), "rules", TitleByRules
+		it.Summary, it.Tier, it.Reason, it.TriagedBy, it.TitleBy, it.ResponseTier = "", tier, b.byRules(), "rules", TitleByRules, ""
 		it.TriageRev = inboxTriageRev
 	}
 	policyChanged := false
@@ -953,85 +852,50 @@ func (b *inboxBook) joinDMFallback(connectorID string, t connector.InboxThing, p
 	if !direct || target == nil {
 		return
 	}
-
-	// Keep the first participating entry's place in the plan and append later messages in plan order. An ordinary
-	// assignment to the target joins the same append and contributes the returned thing's rule floor in putEvent.
-	out := plan.events[:0]
-	joined := -1
-	for _, e := range plan.events {
-		fresh := e.existing == ""
-		if !fresh && e.existing != target.ID {
-			out = append(out, e)
-			continue
-		}
-		if joined < 0 {
-			e.existing = target.ID
-			joined = len(out)
-			out = append(out, e)
-		} else {
-			out[joined].messages = append(out[joined].messages, e.messages...)
-		}
-		if fresh {
-			if e.tier == "" {
-				out[joined].ruleFloorDefault = true
+	plan.events = inboxreconcile.JoinDMFallbackEvents(plan.events, target.ID,
+		func(e *plannedEvent) string { return e.existing },
+		func(e *plannedEvent, id string) { e.existing = id },
+		func(dst, src *plannedEvent) { dst.messages = append(dst.messages, src.messages...) },
+		func(dst, src *plannedEvent) {
+			if src.tier == "" {
+				dst.ruleFloorDefault = true
 			} else {
-				out[joined].ruleFloor = higherTier(out[joined].ruleFloor, e.tier)
+				dst.ruleFloor = higherTier(dst.ruleFloor, src.tier)
 			}
-		} else {
-			out[joined].dmAssigned = true
-		}
-	}
-	joinedEvent := &out[joined]
-	joinedEvent.continues = ""
-	joinedEvent.reopen = nil // a done target follows putEvent's default reopen path
-	joinedEvent.title, joinedEvent.summary, joinedEvent.tier, joinedEvent.reason = "", "", "", ""
-	joinedEvent.urgent = false
-	joinedEvent.dmJoined = true
-	plan.events = out
+		},
+		func(dst *plannedEvent) { dst.dmAssigned = true },
+		func(dst *plannedEvent) {
+			dst.continues, dst.reopen = "", nil
+			dst.title, dst.summary, dst.tier, dst.reason, dst.responseTier, dst.urgent, dst.dmJoined = "", "", "", "", "", false, true
+		})
 }
 
-// foldNoise keeps noise one event per atom (docs/assistant/inbox.md "Events and handling chain"): the noise a plan opens goes into the
-// conversation's open noise event, or into one new event for all of it; an existing noise event never takes what
-// the model sorts higher (that opens its own event instead). A rewritten direct-chat join and a planned existing done
-// event pass through unchanged. Under b.mu.
 func (b *inboxBook) foldNoise(connectorID, thread string, plan *groupPlan) {
-	var open *InboxItem // the conversation's open noise event
+	openID := ""
+	var open *InboxItem
 	for _, it := range b.items {
 		if it.Group != nil && it.Group.Connector == connectorID && it.Group.Thread == thread && it.open() && it.Tier == TierNoise &&
 			(open == nil || newerItem(it, open)) {
-			open = it
+			open, openID = it, it.ID
 		}
 	}
-	out := plan.events[:0:0]
-	noise := -1
-	for _, e := range plan.events {
-		cur := ""
-		if e.existing != "" {
-			if it := b.items[e.existing]; it != nil {
-				if e.dmJoined || !it.open() || e.settled != "" { // a settled event is filed as itself (putEvent)
-					out = append(out, e)
-					continue
+	plan.events = inboxreconcile.FoldNoiseEvents(plan.events, openID, TierNoise,
+		func(e *plannedEvent) string { return e.existing },
+		func(e *plannedEvent, id string) { e.existing = id },
+		func(e *plannedEvent) { e.continues = "" },
+		func(e *plannedEvent) string { return e.tier },
+		func(e *plannedEvent) (string, bool) {
+			if e.existing != "" {
+				if it := b.items[e.existing]; it != nil {
+					if e.dmJoined || !it.open() || e.settled != "" {
+						return "", true
+					}
+					return it.Tier, false
 				}
-				cur = it.Tier
 			}
-		}
-		if cur == TierNoise && e.tier != "" && e.tier != TierNoise {
-			e.existing = "" // a noise event is not escalated: the rest is an event of its own
-		}
-		isNoise := e.tier == TierNoise || e.tier == "" && cur == TierNoise
-		if isNoise {
-			if noise >= 0 {
-				out[noise].messages = append(out[noise].messages, e.messages...)
-				continue
-			}
-			if e.existing == "" && open != nil {
-				e.existing, e.continues = open.ID, ""
-			}
-			noise = len(out)
-		}
-		out = append(out, e)
-	}
-	plan.events = out
+			return "", false
+		},
+		func(dst, src *plannedEvent) { dst.messages = append(dst.messages, src.messages...) })
 }
 
 // eventRuleTier is the tier the connector's rules give an event it wrote: extra's rule_tier, else its tier.
@@ -1061,25 +925,5 @@ func (b *inboxBook) fallbackEventTier(thing connector.InboxThing, it *InboxItem)
 	return tier
 }
 
-// higherTier compares rule floors as noise < fyi < action, keeping a on an equal or unknown rank.
-func higherTier(a, b string) string {
-	if tierRank(b) > tierRank(a) {
-		return b
-	}
-	return a
-}
-
-// jsonText is v as compact JSON for a prompt.
-func jsonText(v any) string {
-	b, _ := json.Marshal(v)
-	return string(b)
-}
-
-// argsText is a tool call's arguments as one line of JSON ({} when there are none).
-func argsText(raw json.RawMessage) string {
-	var v any
-	if json.Unmarshal(raw, &v) != nil {
-		return "{}"
-	}
-	return jsonText(v)
-}
+func higherTier(a, b string) string { return inboxreconcile.HigherTier(a, b, tierRank) }
+func jsonText(v any) string         { return inboxreconcile.JSONText(v) }

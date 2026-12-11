@@ -598,4 +598,50 @@ func TestInboxTwinSecondLevelDelayDMDebounceAndActiveCooldown(t *testing.T) {
 		state.DMDebounceSeconds != 20 || state.ActiveChatCooldownSeconds != 300 {
 		t.Fatalf("final self-settings state = %+v, err=%v", state, err)
 	}
+
+	// Same-chat session reuse window defaults to 20 min, accepts 0..60, rejects out-of-range, and requires approval via persona_settings.
+	if state.SessionReuseWindowMinutes != assistantwire.DefaultInboxSessionReuseMinutes {
+		t.Fatalf("default SessionReuseWindowMinutes = %d, want %d", state.SessionReuseWindowMinutes, assistantwire.DefaultInboxSessionReuseMinutes)
+	}
+	code, out = call(t, mux, http.MethodPut, inboxTwinPath, h.cfg.Token, `{"session_reuse_window_minutes":30}`)
+	if code != http.StatusOK || out["session_reuse_window_minutes"] != float64(30) {
+		t.Fatalf("PUT session_reuse_window_minutes=30 -> %d %v", code, out)
+	}
+	cfgView, err = h.inboxConfigView(ctx)
+	if err != nil || cfgView.Agent.EffectiveSessionReuseWindowMinutes() != 30 {
+		t.Fatalf("inboxConfigView.Agent.SessionReuseWindowMinutes = %+v, err=%v", cfgView.Agent.SessionReuseWindowMinutes, err)
+	}
+	code, out = call(t, mux, http.MethodPut, inboxTwinPath, h.cfg.Token, `{"session_reuse_window_minutes":0}`)
+	if code != http.StatusOK || out["session_reuse_window_minutes"] != float64(0) {
+		t.Fatalf("PUT session_reuse_window_minutes=0 -> %d %v", code, out)
+	}
+	for _, body := range []string{
+		`{"session_reuse_window_minutes":null}`,
+		`{"session_reuse_window_minutes":-1}`,
+		`{"session_reuse_window_minutes":61}`,
+		`{"session_reuse_window_minutes":"20"}`,
+	} {
+		code, out = call(t, mux, http.MethodPut, inboxTwinPath, h.cfg.Token, body)
+		if code != http.StatusBadRequest {
+			t.Errorf("accepted invalid session_reuse_window_minutes body %s: %d %v", body, code, out)
+		}
+	}
+	corruptReuse := newTestManager(t)
+	corruptReuse.store = newMemStore()
+	if err := corruptReuse.store.PutSetting(ctx, inboxTwinSessionReuseKey, 99); err != nil {
+		t.Fatal(err)
+	}
+	if c, resp := call(t, corruptReuse.routes(), http.MethodGet, inboxTwinPath, corruptReuse.cfg.Token, ""); c != http.StatusServiceUnavailable || resp["code"] != "inbox_twin_unavailable" {
+		t.Fatalf("corrupt %s returned %d %v", inboxTwinSessionReuseKey, c, resp)
+	}
+	if _, err := h.personaSettings(ctx, "example", "example", json.RawMessage(`{"action":"set","key":"inbox.agent.session_reuse_window_minutes","value":25}`)); err != nil {
+		t.Fatalf("personaSettings session_reuse_window_minutes: %v", err)
+	}
+	if len(cards) != 5 {
+		t.Fatalf("approval cards after session reuse = %d, want 5", len(cards))
+	}
+	state, err = h.inboxTwin(ctx)
+	if err != nil || state.SessionReuseWindowMinutes != 25 {
+		t.Fatalf("final SessionReuseWindowMinutes = %d, err=%v", state.SessionReuseWindowMinutes, err)
+	}
 }

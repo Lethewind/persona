@@ -258,6 +258,11 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 		b.mu.Unlock()
 		return "", nil, nil, false, nil, errSuggestion{"this inbox item is not eligible for task links"}
 	}
+	if err := inboxautoagent.CheckAgentTierAdmission(it.ResponseTier, in.Kind, in.Text, in.Session, in.Cwd,
+		in.Handback, from != nil, it.ReplyInstruction != nil || chainReplyInstruction(it.Chain) != nil); err != nil {
+		b.mu.Unlock()
+		return "", nil, nil, false, nil, errSuggestion{err.Error()}
+	}
 	if in.Reported != nil && !it.open() {
 		b.mu.Unlock()
 		return "", nil, nil, false, nil, errReportedFiled
@@ -620,8 +625,8 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 				lastAuto = it.Agent.AutoStartOf
 			}
 			if b.policyTwin(it) != TwinNever {
-				g.AutoStartAt, g.AutoStartPaused = inboxautoagent.PlanSchedule(
-					cfg.Agent, b.policyAutoAgent(it), in.Kind, in.Handback, from != nil, it.open(), it.Last, lastAuto, now, loc)
+				g.AutoStartAt, g.AutoStartPaused = inboxautoagent.PlanScheduleForTier(
+					cfg.Agent, b.policyAutoAgent(it), it.ResponseTier, in.Kind, in.Handback, from != nil, it.open(), it.Last, lastAuto, now, loc)
 			}
 		}
 		if in.Kind == SuggestHandoff {

@@ -146,7 +146,15 @@ func (h *Manager) selfSettings(ctx context.Context) []selfSetting {
 				state, err := h.inboxTwin(ctx)
 				return strconv.Itoa(state.ActiveChatCooldownSeconds), err
 			},
-			set: h.setInboxTwinActiveChatCooldownSetting})
+			set: h.setInboxTwinActiveChatCooldownSetting},
+		selfSetting{key: inboxTwinSessionReuseKey, title: ss(l, "title_inbox_twin_session_reuse"),
+			about: "minutes within which consecutive matters in the same chat reuse the healthy AI twin context/session instead of starting from scratch (default 20; 0 disables; range 0–60)",
+			value: "an integer from 0 to 60",
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return strconv.Itoa(state.SessionReuseWindowMinutes), err
+			},
+			set: h.setInboxTwinSessionReuseSetting})
 	if h.mail != nil {
 		out = append(out, selfSetting{key: "mail.accounts", title: ss(l, "title_mail"),
 			about: "the user's mail accounts: Persona reads them in the inbox and mail_* use them. add connects (IMAP and SMTP) before saving; " +

@@ -385,7 +385,8 @@ func (b *inboxBook) escalateWithPolicyAndDebounce(since, now time.Time, policy r
 			continue
 		}
 		if !it.handlesNewMessages() &&
-			(!it.tiered() || twin == TwinNever || !it.handled() && it.Tier != TierAction && twin != TwinFirst) {
+			(!it.tiered() || twin == TwinNever || !it.handled() && it.Tier != TierAction && twin != TwinFirst) ||
+			!inboxautoagent.ShouldAutoEscalate(it.ResponseTier, twin, it.handlesNewMessages(), len(only) > 0) {
 			continue
 		}
 		if !replyPolicyAllowsQueueLocked(it, policy) {
@@ -705,7 +706,15 @@ func executeInboxHardBrakes(ctx context.Context, s *Service, plans []inboxautoag
 				s.saveInbox(cctx, []*InboxItem{toSave})
 			}
 		},
-		func(itemID, trigger string) { settleInboxSpawnedTodos(cctx, s, itemID, trigger) })
+		func(itemID, trigger string) { settleInboxSpawnedTodos(cctx, s, itemID, trigger) },
+		func(_, twinMachine, twinSid string) bool {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			return inboxautoagent.SessionSharedByOtherOpen(b.items, "", func(o *InboxItem) bool {
+				return o != nil && o.open() && o.Agent != nil && o.Agent.SessionID == twinSid &&
+					(twinMachine == "" || o.Agent.MachineID == "" || s.sameMachine(o.Agent.MachineID, twinMachine))
+			})
+		})
 }
 
 func inboxClosedSessionInteraction(s *Service, ix proto.Interaction) (proto.Resolution, bool) {

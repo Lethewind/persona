@@ -418,6 +418,8 @@ func (h *Manager) inboxConfigView(ctx context.Context) (assistantwire.InboxConfi
 	out.Agent.DMDebounceSeconds = twin.DMDebounceSeconds
 	cooldown := twin.ActiveChatCooldownSeconds
 	out.Agent.ActiveChatCooldownSeconds = &cooldown
+	reuseMins := twin.SessionReuseWindowMinutes
+	out.Agent.SessionReuseWindowMinutes = &reuseMins
 	out.LarkAccount = h.inboxLarkAccount(ctx)
 	out.AgentPrefixes, out.AgentPrefixesUnreadable = h.inboxAgentPrefixes()
 	if h.mail != nil {

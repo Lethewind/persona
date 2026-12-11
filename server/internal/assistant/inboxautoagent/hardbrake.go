@@ -58,6 +58,7 @@ type HardBrakeQueue struct {
 	mu         sync.Mutex
 	pending    map[string]HardBrakeTarget
 	suppressed map[string]time.Time
+	inFlight   map[string]int
 }
 
 // Enqueue stages target for itemID, merging with any existing staged target so neither twin nor auto-agent info is lost.
@@ -304,6 +305,45 @@ func SessionSharedByOtherOpen[K comparable, I any](items map[K]I, itemID string,
 	return false
 }
 
+// IsSessionBraking reports whether a post-commit hard brake is actively executing for (machineID, sessionID).
+func (q *HardBrakeQueue) IsSessionBraking(machineID, sessionID string) bool {
+	if q == nil || sessionID == "" {
+		return false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.inFlight[suppressKey(machineID, sessionID)] > 0 {
+		return true
+	}
+	return machineID != "" && q.inFlight[suppressKey("", sessionID)] > 0
+}
+
+func (q *HardBrakeQueue) beginBrake(machineID, sessionID string) {
+	if q == nil || sessionID == "" {
+		return
+	}
+	q.mu.Lock()
+	if q.inFlight == nil {
+		q.inFlight = make(map[string]int)
+	}
+	q.inFlight[suppressKey(machineID, sessionID)]++
+	q.mu.Unlock()
+}
+
+func (q *HardBrakeQueue) endBrake(machineID, sessionID string) {
+	if q == nil || sessionID == "" {
+		return
+	}
+	q.mu.Lock()
+	k := suppressKey(machineID, sessionID)
+	if q.inFlight[k] <= 1 {
+		delete(q.inFlight, k)
+	} else {
+		q.inFlight[k]--
+	}
+	q.mu.Unlock()
+}
+
 // RunHardBrakes executes post-commit twin interruptions and auto-started downstream Agent stops via caller hooks.
 func RunHardBrakes(
 	plans []HardBrakeTarget,
@@ -317,17 +357,28 @@ func RunHardBrakes(
 	hasBlockingTodo func(itemID, twinSession, autoMachine, autoSession string) bool,
 	recordChainStop func(itemID, why, autoMachine, autoSession string),
 	settleSpawned func(itemID, trigger string),
+	twinOwnedByOpen ...func(itemID, twinMachine, twinSession string) bool,
 ) {
+	var checkTwinOwned func(itemID, twinMachine, twinSession string) bool
+	if len(twinOwnedByOpen) > 0 {
+		checkTwinOwned = twinOwnedByOpen[0]
+	}
 	for _, p := range plans {
 		if sid := p.TwinSession(); sid != "" {
 			machine := cmp.Or(p.TwinMachine(), defaultMachine())
-			q.Suppress(machine, sid, time.Now(), DefaultHardBrakeSuppressionTTL)
-			rejectPending(machine, sid)
-			if hasHub {
-				if sess, found, reachable := probeSession(machine, sid); reachable && found && !sess.Assistant {
-					stopSession(machine, sid, sess)
+			q.beginBrake(machine, sid)
+			if checkTwinOwned == nil || !checkTwinOwned(p.ItemID(), machine, sid) {
+				q.Suppress(machine, sid, time.Now(), DefaultHardBrakeSuppressionTTL)
+				rejectPending(machine, sid)
+				if hasHub {
+					if sess, found, reachable := probeSession(machine, sid); reachable && found && !sess.Assistant {
+						if checkTwinOwned == nil || !checkTwinOwned(p.ItemID(), machine, sid) {
+							stopSession(machine, sid, sess)
+						}
+					}
 				}
 			}
+			q.endBrake(machine, sid)
 		}
 		autoSid := p.AutoSession()
 		if autoSid == "" {

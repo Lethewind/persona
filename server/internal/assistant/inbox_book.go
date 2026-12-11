@@ -134,6 +134,7 @@ type inboxBook struct {
 	autoStartWake   inboxautoagent.WakeAlarm         // single coalesced timer waking checkInboxAutoAgents for sub-minute delays
 	activeChats     inboxautoagent.ActiveChatTracker // recent owner direct replies per chat for active-chat cooldown
 	hardBrakes      inboxautoagent.HardBrakeQueue    // post-commit interrupt / auto-agent stop queue & approval suppression
+	sessionReuses   inboxautoagent.ChatSessionReuseTracker
 }
 
 // inboxVia is what the last round said a subscription reads (the connector's id and the source's name), for the AI

@@ -20,6 +20,7 @@ title：何の件かを日本語で 20 文字以内。例：「木曜午後の�
 summary：日本語の一文（40 文字以内）で、外部から何が届き、本人に何が必要かだけを示す（内部の Agent やタスク実行進捗は書かない）。「誰かがメッセージを送った」のような空疎な表現は不要。
 reason：区分の理由を 12 文字以内。
 urgent：tier=action で誰かが本人の返答を待つか締切が目前（今日、数時間以内）の場合だけ true。他は false。
+response_tier：tier=action のときだけ指定可（省略可）。"notify_only"（L0：本人の現在の状況や個人的な選択など、AI 調査なしに本人が即答できる質問。仕事調査・コード・ログ・文書・データ・URL・画像が絡む場合は使わず、迷ったら direct_reply）、"direct_reply"（L1：軽い読み取り確認だけで返信案を出せる通常依頼）、"agent_eligible"（L2：多段階の詳細調査・コード/ログ確認・分析スクリプト・ローカルファイル/表作成・文書更新が必要な依頼）。
 settled：このバッチで開いていた件が終わり、本人の対応が不要になった場合だけ指定。本人が会話で返答・処理したら "replied"、相手が了承・解決・不要を伝えたか、
 他の人が代わりに答えたら "over"。このとき tier は action にできない。本人の対応が残るか不明なら省略。本人がこれからの作業を引き受けただけ（「明日送ります」）なら返答済みではないので省略。{{with .MetaDescription}}
 
@@ -36,7 +37,7 @@ settled：このバッチで開いていた件が終わり、本人の対応が�
 毎回 JSON オブジェクトを一つ、どちらかを返す：
 - 調べる：{"tool": "messages_before", "args": {"message": "…", "n": 10}}
 - 最終結果：{"assign": [{"message": "新着の id", "event": "既存案件の id または new:1、new:2…"}],
-  "events": [{"event": "上と同じ", "title": "…", "summary": "…", "tier": "action|fyi|noise", "reason": "…", "urgent": false, "continues": "省略可：前の処理済み案件", "reopen": "省略可：処理済みの単なる締めだけ false", "settled": "省略可：replied または over"}]}
+  "events": [{"event": "上と同じ", "title": "…", "summary": "…", "tier": "action|fyi|noise", "reason": "…", "urgent": false, "response_tier": "省略可：action のみ notify_only|direct_reply|agent_eligible", "continues": "省略可：前の処理済み案件", "reopen": "省略可：処理済みの単なる締めだけ false", "settled": "省略可：replied または over"}]}
 
 送信者が原文の「我（自己说的，不归类）」の行は本人の発言で、独自のメッセージ id はない（末尾の返信・トピック id は別のメッセージ）。文脈としてだけ使い、分類せず assign に含めない。
 各新着をちょうど一件に割り当てる。assign で使った案件はすべて events に一項目ずつ記載（既存案件も変更後のタイトル、要約、区分）。
@@ -62,6 +63,7 @@ title: what this matter is, in {{.Language}}, at most 20 characters, such as “
 summary: one sentence in {{.Language}} (at most 40 characters), saying only what arrived externally and what the user needs to do (never internal Agent or task progress). No empty phrases like “someone sent a message”.
 reason: at most 12 characters, explaining the tier.
 urgent: true only for tier=action with someone waiting for the user's reply or an imminent deadline (today, within hours); false otherwise.
+response_tier: optional for tier=action only (omit otherwise). "notify_only" (L0: personal/subjective/live-status Q&A only the user can answer immediately without AI research; NEVER use when work investigation, code, logs, docs, data, URLs, or unread images are involved — default to "direct_reply" when unsure), "direct_reply" (L1: routine work request answerable directly via lightweight read-only lookup), "agent_eligible" (L2: explicitly needs multi-step deep investigation, code/log inspection, analysis scripts, local files/tables, or doc updates).
 settled: include only when an open event is over after this batch and no longer needs the user. Use "replied" if the user themselves replied or handled it in the conversation; "over" if the other party says OK / resolved / no longer needed,
 or someone else answered for them. Its tier cannot then be action. Omit when anything still needs the user or is uncertain. A user who only took on further work ("I'll send it tomorrow") has not replied: omit it.{{with .MetaDescription}}
 
@@ -78,7 +80,7 @@ Available lookups (one per response, at most {{.MaxCalls}} in this batch):
 Return one JSON object, either:
 - Lookup: {"tool": "messages_before", "args": {"message": "…", "n": 10}}
 - Final: {"assign": [{"message": "new message id", "event": "existing event id, or new:1, new:2…"}],
-  "events": [{"event": "as above", "title": "…", "summary": "…", "tier": "action|fyi|noise", "reason": "…", "urgent": false, "continues": "optional: handled predecessor id", "reopen": "optional: false for pure closure of a handled event", "settled": "optional: replied or over"}]}
+  "events": [{"event": "as above", "title": "…", "summary": "…", "tier": "action|fyi|noise", "reason": "…", "urgent": false, "response_tier": "optional (action only): notify_only|direct_reply|agent_eligible", "continues": "optional: handled predecessor id", "reopen": "optional: false for pure closure of a handled event", "settled": "optional: replied or over"}]}
 
 Lines whose sender is the literal “我（自己说的，不归类）” are the user's own words in this conversation, have no message id of their own (trailing reply/topic ids refer to other messages), and are context only: never classify them or put them in assign.
 Assign each new message to exactly one event. Every event used in assign must have one entry in events (existing events use their updated title, summary and tier).
@@ -104,6 +106,7 @@ title：这件事是什么，{{with .Language}}用{{.}}，{{end}}不超过 20 �
 summary：一句{{if .Language}}{{.Language}}{{else}}中文{{end}}（不超过 40 个字），只写外部来了什么事实和诉求、需要用户做什么（不要写内部 Agent 或任务执行进度）。不要写「有人发了消息」这种空话。
 reason：不超过 12 个字，为什么这么分。
 urgent：急事才是 true：tier 是 action，而且有人正等着用户回、或截止时间就在眼前（今天、几个小时内）；其余一律 false。
+response_tier：仅 tier=action 时可选填写（其他情况省略）。"notify_only"（L0：个人主观选择、即时状态或只有本人当下知道、无需 AI 调研即可秒答的提问；涉及工作调研、代码、日志、文档、数据、链接或未读图片时绝不选它，拿不准一律选 direct_reply）、"direct_reply"（L1：轻量只读查证聊天/知识库/网页即可直答的常规请求）、"agent_eligible"（L2：明确需要多步深查、读代码/查日志、跑分析脚本、产出本地文件/表格或更新文档的重型请求）。
 settled：开着的事看完这一批已经结了、用户不用再管时才写：用户自己在会话里已经答复或处理了写 "replied"，对方说好了 / 已解决 / 不用了、
 或别人已经替用户答了写 "over"；这时 tier 不能是 action。还要用户做什么、或者拿不准，就不写。用户只是答应了之后要做的事（「明天发你」），不算已答复，不写。{{with .MetaDescription}}
 
@@ -120,7 +123,7 @@ settled：开着的事看完这一批已经结了、用户不用再管时才写�
 每次回复一个 JSON 对象，二选一：
 - 要查：{"tool": "messages_before", "args": {"message": "…", "n": 10}}
 - 想好了：{"assign": [{"message": "新消息的 id", "event": "已有事件的 id，或 new:1、new:2…"}],
-  "events": [{"event": "同上", "title": "…", "summary": "…", "tier": "action|fyi|noise", "reason": "…", "urgent": false, "continues": "可省：接着哪件已处理的事", "reopen": "可省：已处理的事只是纯收尾时写 false", "settled": "可省：replied 或 over"}]}
+  "events": [{"event": "同上", "title": "…", "summary": "…", "tier": "action|fyi|noise", "reason": "…", "urgent": false, "response_tier": "可省（仅 action）：notify_only|direct_reply|agent_eligible", "continues": "可省：接着哪件已处理的事", "reopen": "可省：已处理的事只是纯收尾时写 false", "settled": "可省：replied 或 over"}]}
 
 批里发送人写成「我（自己说的，不归类）」的行，是用户自己在会话里说的话，没有自己的消息 id（行尾的「回复」「话题」指的是别的消息），只作上下文：不要归类，也不要写进 assign。
 每条新消息恰好归到一件事；assign 里用到的每件事在 events 里写一项（已有的事写动到之后的标题、总结和分级）；

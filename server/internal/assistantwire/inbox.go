@@ -664,7 +664,29 @@ const (
 	DefaultInboxActiveChatCooldownSeconds = 180
 	// MaxInboxActiveChatCooldownSeconds is the upper bound for configurable active-chat cooldown in seconds (30 min).
 	MaxInboxActiveChatCooldownSeconds = 1800
+	// DefaultInboxSessionReuseMinutes is the default short window (in minutes) for same-chat AI twin context/session reuse.
+	DefaultInboxSessionReuseMinutes = 20
+	// MaxInboxSessionReuseMinutes is the upper bound for configurable same-chat AI twin reuse window in minutes.
+	MaxInboxSessionReuseMinutes = 60
 )
+
+// InboxResponseTier classifies how an action Inbox item should be handled by the AI twin:
+// L0 ("notify_only"): notify owner only, do not auto-start AI twin (owner may still manually draft/instruct).
+// L1 ("direct_reply"): lightweight AI twin direct reply only; forbids starting a downstream Agent.
+// L2 ("agent_eligible"): allows suggesting kind="agent" (and auto-start per policy) for genuine multi-step work.
+// Empty preserves legacy default behavior.
+type InboxResponseTier string
+
+const (
+	ResponseTierNotifyOnly    InboxResponseTier = "notify_only"
+	ResponseTierDirectReply   InboxResponseTier = "direct_reply"
+	ResponseTierAgentEligible InboxResponseTier = "agent_eligible"
+)
+
+// Valid reports whether t is empty or one of the closed response tier values.
+func (t InboxResponseTier) Valid() bool {
+	return t == "" || t == ResponseTierNotifyOnly || t == ResponseTierDirectReply || t == ResponseTierAgentEligible
+}
 
 // InboxAgentConfig is manager.json's inbox.agent: the AI twin (docs/assistant/inbox.md).
 type InboxAgentConfig struct {
@@ -690,6 +712,8 @@ type InboxAgentConfig struct {
 	DMDebounceSeconds int `json:"dm_debounce_seconds,omitempty"`
 	// ActiveChatCooldownSeconds extends the start buffer when a chat receives a new message shortly after the owner's own reply (nil defaults to 180; 0 disables; range 0..1800).
 	ActiveChatCooldownSeconds *int `json:"active_chat_cooldown_seconds,omitempty"`
+	// SessionReuseWindowMinutes bounds the short window in minutes for same-chat AI twin context and healthy session reuse (nil defaults to 20; 0 disables; range 0..60).
+	SessionReuseWindowMinutes *int `json:"session_reuse_window_minutes,omitempty"`
 	// TimeoutMinutes gives up on an agent that has not drafted by then (default 15).
 	TimeoutMinutes int `json:"timeout_minutes,omitempty"`
 	// MaxAgeHours: items whose newest message is older are not handed over (default 24), so turning this on does
@@ -762,6 +786,14 @@ func (c InboxAgentConfig) EffectiveActiveChatCooldownSeconds() int {
 		return DefaultInboxActiveChatCooldownSeconds
 	}
 	return min(max(*c.ActiveChatCooldownSeconds, 0), MaxInboxActiveChatCooldownSeconds)
+}
+
+// EffectiveSessionReuseWindowMinutes returns the clamped same-chat reuse window in minutes (default 20, range 0..60; 0 disables).
+func (c InboxAgentConfig) EffectiveSessionReuseWindowMinutes() int {
+	if c.SessionReuseWindowMinutes == nil {
+		return DefaultInboxSessionReuseMinutes
+	}
+	return min(max(*c.SessionReuseWindowMinutes, 0), MaxInboxSessionReuseMinutes)
 }
 
 // InboxReplyPolicyConfig is manager.json's opt-in inbox.reply_policy configuration.

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -139,12 +140,13 @@ func (s *Service) admit(ctx context.Context, batch *inboxBatch, todo []*InboxIte
 			// An older source can hand in an excluded item before the source-side veto is installed. Keep it visible to
 			// the owner, but admit it without triage and persist the same retroactive boundary as an existing item.
 			it.VisibilityExcluded = true
-			it.Tier, it.Reason = TierAction, i18n.T(b.userLang(), "assistant-inbox_agent.never")
+			it.Tier, it.Reason, it.ResponseTier = TierAction, i18n.T(b.userLang(), "assistant-inbox_agent.never"), ""
 		case v.state == "":
 			it.Tier, it.Summary, it.Reason = v.tier, v.summary, v.reason
+			it.ResponseTier = inboxautoagent.ResolveTriageResponseTier(it.Tier, string(v.responseTier), it.Title, it.Summary, it.Preview, it.Context, it.Doc != nil, it.Mail != nil, it.Moment != nil)
 			b.ruledAnswered()
 		case v.state != triageBehind && fallback != "":
-			it.Tier, it.Reason = fallback, b.byRules()
+			it.Tier, it.Reason, it.ResponseTier = fallback, b.byRules(), ""
 		default:
 			src := batch.from[it.ID]
 			x := held[src]

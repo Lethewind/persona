@@ -52,28 +52,29 @@ const (
 )
 
 type InboxItem struct {
-	ID          string     `json:"id"`
-	Source      string     `json:"source"` // lark | mail
-	SourceLabel string     `json:"source_label,omitempty"`
-	Kind        string     `json:"kind"`
-	Account     string     `json:"account"`      // "feishu" or a mail account id
-	AccountName string     `json:"account_name"` // Lark (Feishu) / the mail address
-	Title       string     `json:"title"`        // chat name / mail subject
-	Sender      string     `json:"sender,omitempty"`
-	Avatar      string     `json:"avatar,omitempty"`
-	AvatarURL   string     `json:"avatar_url,omitempty"` // listed only, for Feishu; the stored avatar stays readable by older clients
-	Preview     string     `json:"preview"`
-	Count       int        `json:"count"`
-	StartedAt   time.Time  `json:"started_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
-	Tier        string     `json:"tier,omitempty"` // empty until triaged
-	Summary     string     `json:"summary,omitempty"`
-	Body        string     `json:"body,omitempty"` // an assistant row's text as Markdown (inbox_post.go, #9041)
-	Reason      string     `json:"reason,omitempty"`
-	Read        bool       `json:"read,omitempty"` // read somewhere else (Feishu, another mail client)
-	DoneAt      *time.Time `json:"done_at,omitempty"`
-	DoneBy      string     `json:"done_by,omitempty"` // user | dismissed | read | replied | superseded | aged_out
-	Lark        *InboxLark `json:"lark,omitempty"`
+	ID           string                          `json:"id"`
+	Source       string                          `json:"source"` // lark | mail
+	SourceLabel  string                          `json:"source_label,omitempty"`
+	Kind         string                          `json:"kind"`
+	Account      string                          `json:"account"`      // "feishu" or a mail account id
+	AccountName  string                          `json:"account_name"` // Lark (Feishu) / the mail address
+	Title        string                          `json:"title"`        // chat name / mail subject
+	Sender       string                          `json:"sender,omitempty"`
+	Avatar       string                          `json:"avatar,omitempty"`
+	AvatarURL    string                          `json:"avatar_url,omitempty"` // listed only, for Feishu; the stored avatar stays readable by older clients
+	Preview      string                          `json:"preview"`
+	Count        int                             `json:"count"`
+	StartedAt    time.Time                       `json:"started_at"`
+	UpdatedAt    time.Time                       `json:"updated_at"`
+	Tier         string                          `json:"tier,omitempty"` // empty until triaged
+	ResponseTier assistantwire.InboxResponseTier `json:"response_tier,omitempty"`
+	Summary      string                          `json:"summary,omitempty"`
+	Body         string                          `json:"body,omitempty"` // an assistant row's text as Markdown (inbox_post.go, #9041)
+	Reason       string                          `json:"reason,omitempty"`
+	Read         bool                            `json:"read,omitempty"` // read somewhere else (Feishu, another mail client)
+	DoneAt       *time.Time                      `json:"done_at,omitempty"`
+	DoneBy       string                          `json:"done_by,omitempty"` // user | dismissed | read | replied | superseded | aged_out
+	Lark         *InboxLark                      `json:"lark,omitempty"`
 	// Conversation is where the item opens in a messaging source (docs/extensions/extension-messaging.md "9", #2138): listed
 	// only, from Lark; an app with the source opens it there, an older one uses Lark.
 	Conversation *wire.MessagingConversationRef `json:"conversation,omitempty"`

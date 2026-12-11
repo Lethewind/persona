@@ -2,7 +2,7 @@
   "chapter": "受信トレイの処理",
   "title": "AI 分身",
   "description": "オンにすると、このアシスタントが受信トレイの新着メッセージに返信案を作ります。オフにすると、作成途中の下書きは「要対応」に戻ります。変更はすぐに反映されます。",
-  "search": "受信トレイの処理、返信の下書き、AI ツインの切り替え、同時に処理する件数、連続するグループメッセージ、DM 連投待機、アクティブ会話クールダウン、営業時間外",
+  "search": "受信トレイの処理、返信の下書き、AI ツインの切り替え、同時に処理する件数、連続するグループメッセージ、DM 連投待機、アクティブ会話クールダウン、同じチャットの文脈引き継ぎ、営業時間外",
   "read_only": "この Persona サーバーでは現在の設定を確認できます。",
   "legacy": "Persona サーバーを更新すると、この設定を確認、変更できます。",
   "load_failed": "AI 分身の設定を読み込めませんでした。",
@@ -50,6 +50,12 @@
   "active_chat_cooldown_minutes": "{minutes} 分",
   "active_chat_cooldown_recommended": "{minutes} 分（既定）",
   "active_chat_cooldown_range_error": "0 から 1800 の整数を入力してください。",
+  "session_reuse_title": "同じチャットの文脈引き継ぎ",
+  "session_reuse_hint": "同じチャットで続けてやり取りがあるとき、この時間内なら直前の AI 分身の文脈を引き継いで重複調査を減らします（0〜60 分、既定 20 分、0 でオフ）。",
+  "session_reuse_off": "オフ（毎回新しく開始）",
+  "session_reuse_minutes": "{minutes} 分",
+  "session_reuse_recommended": "{minutes} 分（既定）",
+  "session_reuse_range_error": "0 から 60 の整数を入力してください。",
   "advanced_title": "タイミングと同時処理の詳細",
   "advanced_default": "デフォルト設定",
   "advanced_customized": "カスタム",
@@ -59,5 +65,7 @@
   "advanced_summary_dm_wait": "DM 連投待機 {seconds} 秒",
   "advanced_summary_cooldown_off": "会話クールダウン オフ",
   "advanced_summary_cooldown_minutes": "会話クールダウン {minutes} 分",
-  "advanced_summary_cooldown_seconds": "会話クールダウン {seconds} 秒"
+  "advanced_summary_cooldown_seconds": "会話クールダウン {seconds} 秒",
+  "advanced_summary_session_reuse_off": "文脈引き継ぎ オフ",
+  "advanced_summary_session_reuse_minutes": "文脈引き継ぎ {minutes} 分"
 }

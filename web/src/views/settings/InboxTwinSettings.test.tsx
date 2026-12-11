@@ -397,3 +397,52 @@ it("supports second-level auto-start delay (30 s preset and custom 0-3600 s), DM
     { active_chat_cooldown_seconds: 240 },
   ]);
 });
+
+it("configures same-chat context reuse window (presets, custom validation, and default summary)", async () => {
+  fetcher
+    .mockResolvedValueOnce(fullSecondsState({ session_reuse_window_minutes: 20 }))
+    .mockResolvedValueOnce(fullSecondsState({ session_reuse_window_minutes: 0 }))
+    .mockResolvedValueOnce(fullSecondsState({ session_reuse_window_minutes: 25 }));
+  await render();
+
+  const advancedToggle = () => host.querySelector<HTMLButtonElement>('[data-inbox-twin-advanced] button[aria-expanded]')!;
+  const advancedSummary = () => host.querySelector<HTMLElement>("[data-inbox-twin-advanced-summary]")!;
+
+  // Default 20 min counts as default, not Customized.
+  expect(advancedSummary().textContent).toBe("Using defaults");
+  expect(advancedToggle().textContent).not.toContain("Customized");
+
+  await act(async () => advancedToggle().click());
+  const reuseSelect = () => host.querySelector<HTMLSelectElement>("[data-session-reuse-select]")!;
+  expect(reuseSelect().value).toBe("20");
+
+  await act(async () => {
+    reuseSelect().value = "0";
+    reuseSelect().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(advancedSummary().textContent).toBe("Same-chat reuse: off");
+
+  await act(async () => {
+    reuseSelect().value = "custom";
+    reuseSelect().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const reuseInput = () => host.querySelector<HTMLInputElement>("[data-session-reuse-input]")!;
+  const setVal = (el: HTMLInputElement, value: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  await act(async () => setVal(reuseInput(), "61"));
+  await act(async () => reuseInput().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("0 to 60");
+
+  await act(async () => setVal(reuseInput(), "25"));
+  await act(async () => reuseInput().dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(advancedSummary().textContent).toBe("Same-chat reuse: 25 min");
+
+  const patches = fetcher.mock.calls.slice(1).map(([, init]) => JSON.parse(init.body));
+  expect(patches).toEqual([
+    { session_reuse_window_minutes: 0 },
+    { session_reuse_window_minutes: 25 },
+  ]);
+});

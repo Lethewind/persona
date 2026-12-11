@@ -2,7 +2,7 @@
   "chapter": "收件箱处理",
   "title": "AI 分身",
   "description": "开启后，此助手会为收件箱的新消息起草回复。关闭时，未完成的草稿会退回「需要你」，等你处理。更改立即生效。",
-  "search": "收件箱处理、起草回复、分身总开关、同时处理任务数、等待连续群消息、等待连续私聊消息、活跃聊天冷却、非工作时间",
+  "search": "收件箱处理、起草回复、分身总开关、同时处理任务数、等待连续群消息、等待连续私聊消息、活跃聊天冷却、同聊天上下文复用、非工作时间",
   "read_only": "此 Persona 服务器只能显示当前设置。",
   "legacy": "更新 Persona 服务器后即可查看和更改此设置。",
   "load_failed": "暂时无法读取 AI 分身设置。",
@@ -50,6 +50,12 @@
   "active_chat_cooldown_minutes": "{minutes} 分钟",
   "active_chat_cooldown_recommended": "{minutes} 分钟（默认）",
   "active_chat_cooldown_range_error": "请输入 0 到 1800 之间的整数。",
+  "session_reuse_title": "同聊天上下文复用窗口",
+  "session_reuse_hint": "同一聊天在窗口期内出现连续追问时，复用近期分身上下文而非从零重查（0–60 分钟，默认 20 分钟；0 为关闭）。",
+  "session_reuse_off": "关闭（每次从零开始）",
+  "session_reuse_minutes": "{minutes} 分钟",
+  "session_reuse_recommended": "{minutes} 分钟（默认）",
+  "session_reuse_range_error": "请输入 0 到 60 之间的整数。",
   "advanced_title": "更多定时与处理节奏",
   "advanced_default": "默认设置",
   "advanced_customized": "已自定义",
@@ -59,5 +65,7 @@
   "advanced_summary_dm_wait": "连续私聊等待 {seconds} 秒",
   "advanced_summary_cooldown_off": "活跃冷却已关闭",
   "advanced_summary_cooldown_minutes": "活跃冷却 {minutes} 分钟",
-  "advanced_summary_cooldown_seconds": "活跃冷却 {seconds} 秒"
+  "advanced_summary_cooldown_seconds": "活跃冷却 {seconds} 秒",
+  "advanced_summary_session_reuse_off": "同聊天复用已关闭",
+  "advanced_summary_session_reuse_minutes": "同聊天复用 {minutes} 分钟"
 }

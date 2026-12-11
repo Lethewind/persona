@@ -175,6 +175,7 @@ export interface InboxItem extends InboxItemOffers {
   started_at?: string;
   updated_at?: string;
   tier?: string;
+  response_tier?: "notify_only" | "direct_reply" | "agent_eligible" | string;
   summary?: string;
   /** An assistant row's text as Markdown, its line breaks kept (#9041): the detail draws it; `summary` and `preview`
    *  are the same words without the marks. Older hubs leave it out. */

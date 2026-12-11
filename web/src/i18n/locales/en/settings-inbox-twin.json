@@ -2,7 +2,7 @@
   "chapter": "Inbox handling",
   "title": "AI twin",
   "description": "On: This assistant drafts replies to new Inbox messages. Turning it off returns unfinished draft work to Needs you for you to handle. Changes take effect immediately.",
-  "search": "Inbox handling, draft replies, AI twin switch, parallel tasks, rapid group messages, direct message wait, active chat cooldown, off-hours",
+  "search": "Inbox handling, draft replies, AI twin switch, parallel tasks, rapid group messages, direct message wait, active chat cooldown, same-chat context window, off-hours",
   "read_only": "This Persona server can only show the current setting.",
   "legacy": "Update your Persona server to see and change this setting.",
   "load_failed": "Couldn’t load the AI twin setting.",
@@ -50,6 +50,12 @@
   "active_chat_cooldown_minutes": "{minutes} min",
   "active_chat_cooldown_recommended": "{minutes} min (default)",
   "active_chat_cooldown_range_error": "Enter a whole number from 0 to 1800.",
+  "session_reuse_title": "Same-chat context window",
+  "session_reuse_hint": "Keep the AI twin's context across consecutive messages in the same chat within this window instead of starting over (0–60 min; default 20 min).",
+  "session_reuse_off": "Off (start fresh each time)",
+  "session_reuse_minutes": "{minutes} min",
+  "session_reuse_recommended": "{minutes} min (default)",
+  "session_reuse_range_error": "Enter a whole number from 0 to 60.",
   "advanced_title": "Timing & parallel options",
   "advanced_default": "Using defaults",
   "advanced_customized": "Customized",
@@ -59,5 +65,7 @@
   "advanced_summary_dm_wait": "DM wait: {seconds} s",
   "advanced_summary_cooldown_off": "Active cooldown: off",
   "advanced_summary_cooldown_minutes": "Active cooldown: {minutes} min",
-  "advanced_summary_cooldown_seconds": "Active cooldown: {seconds} s"
+  "advanced_summary_cooldown_seconds": "Active cooldown: {seconds} s",
+  "advanced_summary_session_reuse_off": "Same-chat reuse: off",
+  "advanced_summary_session_reuse_minutes": "Same-chat reuse: {minutes} min"
 }

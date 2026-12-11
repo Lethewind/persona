@@ -46,6 +46,7 @@ title: what this matter is, in English, at most 20 characters, such as “Thursd
 summary: one sentence in English (at most 40 characters), saying only what arrived externally and what the user needs to do (never internal Agent or task progress). No empty phrases like “someone sent a message”.
 reason: at most 12 characters, explaining the tier.
 urgent: true only for tier=action with someone waiting for the user's reply or an imminent deadline (today, within hours); false otherwise.
+response_tier: optional for tier=action only (omit otherwise). "notify_only" (L0: personal/subjective/live-status Q&A only the user can answer immediately without AI research; NEVER use when work investigation, code, logs, docs, data, URLs, or unread images are involved — default to "direct_reply" when unsure), "direct_reply" (L1: routine work request answerable directly via lightweight read-only lookup), "agent_eligible" (L2: explicitly needs multi-step deep investigation, code/log inspection, analysis scripts, local files/tables, or doc updates).
 settled: include only when an open event is over after this batch and no longer needs the user. Use "replied" if the user themselves replied or handled it in the conversation; "over" if the other party says OK / resolved / no longer needed,
 or someone else answered for them. Its tier cannot then be action. Omit when anything still needs the user or is uncertain. A user who only took on further work ("I'll send it tomorrow") has not replied: omit it.
 
@@ -62,7 +63,7 @@ Available lookups (one per response, at most 4 in this batch):
 Return one JSON object, either:
 - Lookup: {"tool": "messages_before", "args": {"message": "…", "n": 10}}
 - Final: {"assign": [{"message": "new message id", "event": "existing event id, or new:1, new:2…"}],
-  "events": [{"event": "as above", "title": "…", "summary": "…", "tier": "action|fyi|noise", "reason": "…", "urgent": false, "continues": "optional: handled predecessor id", "reopen": "optional: false for pure closure of a handled event", "settled": "optional: replied or over"}]}
+  "events": [{"event": "as above", "title": "…", "summary": "…", "tier": "action|fyi|noise", "reason": "…", "urgent": false, "response_tier": "optional (action only): notify_only|direct_reply|agent_eligible", "continues": "optional: handled predecessor id", "reopen": "optional: false for pure closure of a handled event", "settled": "optional: replied or over"}]}
 
 Lines whose sender is the literal “我（自己说的，不归类）” are the user's own words in this conversation, have no message id of their own (trailing reply/topic ids refer to other messages), and are context only: never classify them or put them in assign.
 Assign each new message to exactly one event. Every event used in assign must have one entry in events (existing events use their updated title, summary and tier).

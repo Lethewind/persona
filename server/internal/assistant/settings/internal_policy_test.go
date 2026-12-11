@@ -146,6 +146,7 @@ func TestInternalFleetAllowlistAndHardLocks(t *testing.T) {
 		"inbox.agent.group_debounce_seconds",
 		"inbox.agent.dm_debounce_seconds",
 		"inbox.agent.active_chat_cooldown_seconds",
+		"inbox.agent.session_reuse_window_minutes",
 	}
 	for _, key := range hardLocked {
 		if InternalFleetAutoApproved(key) {

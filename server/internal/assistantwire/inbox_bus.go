@@ -48,6 +48,7 @@ type InboxTwinChanged struct {
 	GroupDebounceSeconds          *int `json:"group_debounce_seconds,omitempty"`
 	DMDebounceSeconds             *int `json:"dm_debounce_seconds,omitempty"`
 	ActiveChatCooldownSeconds     *int `json:"active_chat_cooldown_seconds,omitempty"`
+	SessionReuseWindowMinutes     *int `json:"session_reuse_window_minutes,omitempty"`
 }
 
 // InboxItemParams are MethodInboxItem's params: the item's id.

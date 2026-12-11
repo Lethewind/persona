@@ -539,7 +539,7 @@ func executeInboxAgentConfirm(ctx context.Context, s *Service, it *InboxItem, g 
 	} else {
 		b.mu.Lock()
 		if auto {
-			allowed, pauseReason := inboxautoagent.AllowsAutoStartAt(freshCfg.Agent, b.policyAutoAgent(it), time.Now(), loc)
+			allowed, pauseReason := inboxautoagent.AllowsAutoStartForTierAt(freshCfg.Agent, b.policyAutoAgent(it), it.ResponseTier, time.Now(), loc)
 			abortedNow, saveNow := inboxautoagent.CheckAutoConfirmGuard(b.items[it.ID] == it, it.open(), freshCfg.Agent.Enabled, allowed, pauseReason,
 				func() {
 					if it.Agent != nil {
@@ -708,7 +708,7 @@ func reconcileInboxAutoStarts(ctx context.Context, s *Service) {
 		if it == nil || it.Suggestion == nil || it.Suggestion.Kind != SuggestAgent || it.Suggestion.Handback || it.Suggestion.Conversation != nil {
 			return nil, false
 		}
-		allowed, pause := inboxautoagent.AllowsAutoStartAt(cfg.Agent, b.policyAutoAgent(it), now, loc)
+		allowed, pause := inboxautoagent.AllowsAutoStartForTierAt(cfg.Agent, b.policyAutoAgent(it), it.ResponseTier, now, loc)
 		clearDeadline, nextPaused, changed := inboxautoagent.ReconcileSuggestionAutoStart(
 			allowed, b.policyTwin(it) == TwinNever, pause, it.Suggestion.AutoStartAt != nil, it.Suggestion.AutoStartPaused)
 		if !changed {
@@ -830,7 +830,7 @@ func checkInboxAutoAgents(ctx context.Context, s *Service, now time.Time, wakeDe
 					if g == nil || g.Version != cand.version || g.Kind != SuggestAgent || g.Handback || g.Conversation != nil || g.AutoStartAt == nil || g.AutoStartAt.After(now) {
 						return nil, nil, false, false
 					}
-					allowed, pauseReason := inboxautoagent.AllowsAutoStartAt(stepCfg.Agent, b.policyAutoAgent(live), now, loc)
+					allowed, pauseReason := inboxautoagent.AllowsAutoStartForTierAt(stepCfg.Agent, b.policyAutoAgent(live), live.ResponseTier, now, loc)
 					lastAuto := ""
 					if live.Agent != nil {
 						lastAuto = live.Agent.AutoStartOf

@@ -26,6 +26,7 @@ const (
 	inboxTwinGroupDebounceKey          = "inbox.agent.group_debounce_seconds"
 	inboxTwinDMDebounceKey             = "inbox.agent.dm_debounce_seconds"
 	inboxTwinActiveChatCooldownKey     = "inbox.agent.active_chat_cooldown_seconds"
+	inboxTwinSessionReuseKey           = "inbox.agent.session_reuse_window_minutes"
 )
 
 var (
@@ -40,6 +41,7 @@ var (
 	errInboxTwinDebounceValue         = i18n.Err("hub-self_settings.inbox_twin_group_debounce_value")
 	errInboxTwinDMDebounceValue       = i18n.Err("hub-self_settings.inbox_twin_dm_debounce_value")
 	errInboxTwinActiveChatCooldownVal = i18n.Err("hub-self_settings.inbox_twin_active_chat_cooldown_value")
+	errInboxTwinSessionReuseVal       = i18n.Err("hub-self_settings.inbox_twin_session_reuse_value")
 )
 
 type inboxTwinSetting struct {
@@ -53,6 +55,7 @@ type inboxTwinSetting struct {
 	GroupDebounceSeconds          int    `json:"group_debounce_seconds"`
 	DMDebounceSeconds             int    `json:"dm_debounce_seconds"`
 	ActiveChatCooldownSeconds     int    `json:"active_chat_cooldown_seconds"`
+	SessionReuseWindowMinutes     int    `json:"session_reuse_window_minutes"`
 	Source                        string `json:"source"`
 	Writable                      bool   `json:"writable"`
 	RestartRequired               bool   `json:"restart_required"`
@@ -70,6 +73,7 @@ type inboxTwinPatch struct {
 	GroupDebounceSeconds          *int
 	DMDebounceSeconds             *int
 	ActiveChatCooldownSeconds     *int
+	SessionReuseWindowMinutes     *int
 }
 
 func validInboxAutoStartDelay(minutes int) bool {
@@ -96,6 +100,10 @@ func validInboxActiveChatCooldown(seconds int) bool {
 	return seconds >= 0 && seconds <= assistantwire.MaxInboxActiveChatCooldownSeconds
 }
 
+func validInboxSessionReuse(minutes int) bool {
+	return minutes >= 0 && minutes <= assistantwire.MaxInboxSessionReuseMinutes
+}
+
 func (h *Manager) inboxTwin(ctx context.Context) (inboxTwinSetting, error) {
 	out := inboxTwinSetting{
 		AutoStartDelayMinutes:     assistantwire.DefaultInboxAutoStartDelayMinutes,
@@ -104,6 +112,7 @@ func (h *Manager) inboxTwin(ctx context.Context) (inboxTwinSetting, error) {
 		GroupDebounceSeconds:      assistantwire.DefaultInboxGroupDebounceSeconds,
 		DMDebounceSeconds:         assistantwire.DefaultInboxDMDebounceSeconds,
 		ActiveChatCooldownSeconds: assistantwire.DefaultInboxActiveChatCooldownSeconds,
+		SessionReuseWindowMinutes: assistantwire.DefaultInboxSessionReuseMinutes,
 		Source:                    "config",
 		Writable:                  h.store != nil,
 	}
@@ -118,6 +127,7 @@ func (h *Manager) inboxTwin(ctx context.Context) (inboxTwinSetting, error) {
 		out.GroupDebounceSeconds = h.cfg.Inbox.Agent.EffectiveGroupDebounceSeconds()
 		out.DMDebounceSeconds = h.cfg.Inbox.Agent.EffectiveDMDebounceSeconds()
 		out.ActiveChatCooldownSeconds = h.cfg.Inbox.Agent.EffectiveActiveChatCooldownSeconds()
+		out.SessionReuseWindowMinutes = h.cfg.Inbox.Agent.EffectiveSessionReuseWindowMinutes()
 	}
 	if h.store != nil {
 		var override *bool
@@ -221,6 +231,17 @@ func (h *Manager) inboxTwin(ctx context.Context) (inboxTwinSetting, error) {
 			}
 			out.ActiveChatCooldownSeconds, out.Source = *cooldown, "database"
 		}
+		var reuseMins *int
+		found, err = h.store.Setting(ctx, inboxTwinSessionReuseKey, &reuseMins)
+		if err != nil {
+			return inboxTwinSetting{}, err
+		}
+		if found && reuseMins != nil {
+			if !validInboxSessionReuse(*reuseMins) {
+				return inboxTwinSetting{}, fmt.Errorf("%s out of range: %d", inboxTwinSessionReuseKey, *reuseMins)
+			}
+			out.SessionReuseWindowMinutes, out.Source = *reuseMins, "database"
+		}
 	}
 	return out, nil
 }
@@ -254,6 +275,9 @@ func (h *Manager) setInboxTwinPatch(ctx context.Context, patch inboxTwinPatch) (
 	}
 	if patch.ActiveChatCooldownSeconds != nil && !validInboxActiveChatCooldown(*patch.ActiveChatCooldownSeconds) {
 		return inboxTwinSetting{}, errInboxTwinActiveChatCooldownVal
+	}
+	if patch.SessionReuseWindowMinutes != nil && !validInboxSessionReuse(*patch.SessionReuseWindowMinutes) {
+		return inboxTwinSetting{}, errInboxTwinSessionReuseVal
 	}
 	h.inbox.twinMu.Lock()
 	defer h.inbox.twinMu.Unlock()
@@ -335,12 +359,19 @@ func (h *Manager) setInboxTwinPatch(ctx context.Context, patch inboxTwinPatch) (
 		}
 		state.ActiveChatCooldownSeconds = *patch.ActiveChatCooldownSeconds
 	}
+	if patch.SessionReuseWindowMinutes != nil {
+		if err := h.store.PutSetting(ctx, inboxTwinSessionReuseKey, *patch.SessionReuseWindowMinutes); err != nil {
+			return inboxTwinSetting{}, err
+		}
+		state.SessionReuseWindowMinutes = *patch.SessionReuseWindowMinutes
+	}
 	state.Source, state.Writable = "database", true
 	delay := state.AutoStartDelayMinutes
 	delaySec := state.AutoStartDelaySeconds
 	debounce := state.GroupDebounceSeconds
 	dmDebounce := state.DMDebounceSeconds
 	cooldown := state.ActiveChatCooldownSeconds
+	reuseMins := state.SessionReuseWindowMinutes
 	var offHoursDelay *int
 	if state.AutoStartOffHoursDelayMinutes != nil {
 		v := *state.AutoStartOffHoursDelayMinutes
@@ -361,6 +392,7 @@ func (h *Manager) setInboxTwinPatch(ctx context.Context, patch inboxTwinPatch) (
 			GroupDebounceSeconds:          &debounce,
 			DMDebounceSeconds:             &dmDebounce,
 			ActiveChatCooldownSeconds:     &cooldown,
+			SessionReuseWindowMinutes:     &reuseMins,
 		}); err != nil {
 		h.logf("inbox: notifying the assistant of the AI twin setting: %v", err)
 		h.kickInbox()
@@ -385,6 +417,7 @@ func decodeInboxTwinPatch(r *http.Request, w http.ResponseWriter) (inboxTwinPatc
 		GroupDebounceSeconds          json.RawMessage `json:"group_debounce_seconds"`
 		DMDebounceSeconds             json.RawMessage `json:"dm_debounce_seconds"`
 		ActiveChatCooldownSeconds     json.RawMessage `json:"active_chat_cooldown_seconds"`
+		SessionReuseWindowMinutes     json.RawMessage `json:"session_reuse_window_minutes"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 	dec.DisallowUnknownFields()
@@ -402,7 +435,7 @@ func decodeInboxTwinPatch(r *http.Request, w http.ResponseWriter) (inboxTwinPatc
 		len(in.AutoStartDelaySeconds) == 0 && len(in.AutoStartOffHoursOnly) == 0 &&
 		len(in.AutoStartOffHoursDelayMinutes) == 0 && len(in.Concurrency) == 0 &&
 		len(in.GroupDebounceSeconds) == 0 && len(in.DMDebounceSeconds) == 0 &&
-		len(in.ActiveChatCooldownSeconds) == 0 {
+		len(in.ActiveChatCooldownSeconds) == 0 && len(in.SessionReuseWindowMinutes) == 0 {
 		return inboxTwinPatch{}, errInboxTwinValue
 	}
 	var patch inboxTwinPatch
@@ -479,6 +512,13 @@ func decodeInboxTwinPatch(r *http.Request, w http.ResponseWriter) (inboxTwinPatc
 			return inboxTwinPatch{}, errInboxTwinValue
 		}
 		patch.ActiveChatCooldownSeconds = v
+	}
+	if len(in.SessionReuseWindowMinutes) > 0 {
+		var v *int
+		if err := json.Unmarshal(in.SessionReuseWindowMinutes, &v); err != nil || v == nil || !validInboxSessionReuse(*v) {
+			return inboxTwinPatch{}, errInboxTwinValue
+		}
+		patch.SessionReuseWindowMinutes = v
 	}
 	return patch, nil
 }
@@ -828,6 +868,37 @@ func (h *Manager) setInboxTwinActiveChatCooldownSetting(ctx context.Context, v j
 		proposalDigest: settingProposalDigest(inboxTwinActiveChatCooldownKey, "set", before, after),
 		apply: func(ctx context.Context, _ map[string]string) (string, error) {
 			if _, err := h.setInboxTwinPatch(ctx, inboxTwinPatch{ActiveChatCooldownSeconds: seconds}); err != nil {
+				return "", err
+			}
+			return ss(l, "inbox_twin_saved"), nil
+		},
+	}, nil
+}
+
+func (h *Manager) setInboxTwinSessionReuseSetting(ctx context.Context, v json.RawMessage) (*selfChange, error) {
+	var minutes *int
+	if err := json.Unmarshal(v, &minutes); err != nil || minutes == nil || !validInboxSessionReuse(*minutes) {
+		return nil, errInboxTwinSessionReuseVal
+	}
+	l := h.userLang()
+	title := ss(l, "title_inbox_twin_session_reuse")
+	current, err := h.inboxTwin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if current.SessionReuseWindowMinutes == *minutes {
+		return &selfChange{summary: ss(l, "no_change", i18n.Args{"title": title})}, nil
+	}
+	if !current.Writable {
+		return nil, errInboxTwinReadOnly
+	}
+	before, after := strconv.Itoa(current.SessionReuseWindowMinutes), strconv.Itoa(*minutes)
+	return &selfChange{
+		summary:        changeSummary(l, title, before, after),
+		preview:        &settingPreview{before: before, after: after},
+		proposalDigest: settingProposalDigest(inboxTwinSessionReuseKey, "set", before, after),
+		apply: func(ctx context.Context, _ map[string]string) (string, error) {
+			if _, err := h.setInboxTwinPatch(ctx, inboxTwinPatch{SessionReuseWindowMinutes: minutes}); err != nil {
 				return "", err
 			}
 			return ss(l, "inbox_twin_saved"), nil

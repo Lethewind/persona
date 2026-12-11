@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxage"
+	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -211,10 +212,7 @@ func tierWord(l i18n.Lang, tier string) string {
 
 func triagedEntry(l i18n.Lang, it *InboxItem) InboxChainEntry {
 	tier := tierWord(l, it.Tier)
-	key := "assistant-inbox_chain.triaged"
-	if it.Urgent && it.Tier == TierAction {
-		key = "assistant-inbox_chain.triaged_urgent"
-	}
+	key := inboxautoagent.TriagedChainKey(it.Tier, it.Urgent, it.ResponseTier)
 	e := InboxChainEntry{Kind: ChainTriaged, Text: i18n.T(l, key, i18n.Args{"tier": tier}), Detail: tier, Via: ViaAssistant}
 	if r := strings.TrimSpace(it.Reason); r != "" {
 		e.Detail = i18n.T(l, "assistant-inbox_chain.triaged_detail", i18n.Args{"tier": tier, "reason": r})
@@ -444,13 +442,17 @@ func sentLink(it *InboxItem) *InboxChainLink {
 }
 
 // noteHandling records that a processing conversation took the item. Under b.mu.
-func (b *inboxBook) noteHandling(it *InboxItem, machineID, sessionID string) {
+func (b *inboxBook) noteHandling(it *InboxItem, machineID, sessionID string, reused ...bool) {
 	for _, e := range it.Chain { // one entry per conversation
 		if e.Kind == ChainHandling && e.Link != nil && e.Link.SessionID == sessionID {
 			return
 		}
 	}
-	b.chainAdd(it, InboxChainEntry{Kind: ChainHandling, Text: i18n.T(b.userLang(), "assistant-inbox_chain.handling"),
+	key := "assistant-inbox_chain.handling"
+	if len(reused) > 0 && reused[0] {
+		key = "assistant-inbox_chain.handling_reused"
+	}
+	b.chainAdd(it, InboxChainEntry{Kind: ChainHandling, Text: i18n.T(b.userLang(), key),
 		Link: &InboxChainLink{Type: LinkSession, MachineID: machineID, SessionID: sessionID}})
 }
 

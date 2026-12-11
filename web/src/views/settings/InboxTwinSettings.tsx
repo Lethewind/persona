@@ -10,6 +10,7 @@ import {
   DEFAULT_ACTIVE_CHAT_COOLDOWN_SECONDS,
   DEFAULT_AUTO_START_DELAY_MINUTES,
   DEFAULT_AUTO_START_DELAY_SECONDS,
+  DEFAULT_SESSION_REUSE_MINUTES,
   DM_DEBOUNCE_PRESETS,
   GROUP_DEBOUNCE_PRESETS,
   inboxTwinReadOnly,
@@ -19,8 +20,10 @@ import {
   MAX_CONCURRENCY,
   MAX_DM_DEBOUNCE_SECONDS,
   MAX_GROUP_DEBOUNCE_SECONDS,
+  MAX_SESSION_REUSE_MINUTES,
   MIN_CONCURRENCY,
   OFF_HOURS_DELAY_PRESETS,
+  SESSION_REUSE_PRESETS,
   type TwinPatch,
   useInboxTwin,
 } from "./inbox-twin";
@@ -32,6 +35,7 @@ const OFF_HOURS_PRESET_SET = new Set<number>(OFF_HOURS_DELAY_PRESETS);
 const DEBOUNCE_PRESET_SET = new Set<number>(GROUP_DEBOUNCE_PRESETS);
 const DM_DEBOUNCE_PRESET_SET = new Set<number>(DM_DEBOUNCE_PRESETS);
 const COOLDOWN_PRESET_SET = new Set<number>(ACTIVE_CHAT_COOLDOWN_PRESETS);
+const SESSION_REUSE_PRESET_SET = new Set<number>(SESSION_REUSE_PRESETS);
 
 export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
   manager: string;
@@ -56,6 +60,9 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
   const [cooldownCustomOpen, setCooldownCustomOpen] = useState(false);
   const [cooldownCustomDraft, setCooldownCustomDraft] = useState("");
   const [cooldownInvalid, setCooldownInvalid] = useState(false);
+  const [reuseCustomOpen, setReuseCustomOpen] = useState(false);
+  const [reuseCustomDraft, setReuseCustomDraft] = useState("");
+  const [reuseInvalid, setReuseInvalid] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const description = useId();
   const autoStartDescription = useId();
@@ -66,6 +73,7 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
   const debounceDescription = useId();
   const dmDebounceDescription = useId();
   const cooldownDescription = useId();
+  const reuseDescription = useId();
   const advancedPanelId = useId();
   const ready = state?.kind === "ready" ? state : undefined;
   const enabled = ready && (pending?.enabled ?? ready.enabled);
@@ -84,6 +92,7 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
   const groupDebounce = ready ? (pending?.group_debounce_seconds ?? ready.groupDebounceSeconds) : undefined;
   const dmDebounce = ready ? (pending?.dm_debounce_seconds ?? ready.dmDebounceSeconds) : undefined;
   const activeChatCooldown = ready ? (pending?.active_chat_cooldown_seconds ?? ready.activeChatCooldownSeconds) : undefined;
+  const sessionReuseWindow = ready ? (pending?.session_reuse_window_minutes ?? ready.sessionReuseWindowMinutes) : undefined;
   const busy = pending !== null;
 
   useEffect(() => {
@@ -137,6 +146,15 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
       setCooldownInvalid(false);
     }
   }, [ready?.supportsActiveChatCooldown, ready?.activeChatCooldownSeconds]);
+
+  useEffect(() => {
+    if (ready?.supportsSessionReuse) {
+      const nonPreset = !SESSION_REUSE_PRESET_SET.has(ready.sessionReuseWindowMinutes);
+      setReuseCustomOpen(nonPreset);
+      setReuseCustomDraft(String(ready.sessionReuseWindowMinutes));
+      setReuseInvalid(false);
+    }
+  }, [ready?.supportsSessionReuse, ready?.sessionReuseWindowMinutes]);
 
   const applyPatch = async (patch: TwinPatch) => {
     if (!ready?.writable || busy) return;
@@ -334,6 +352,39 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
     void applyPatch({ active_chat_cooldown_seconds: parsed });
   };
 
+  const selectSessionReuse = (value: string) => {
+    if (value === "custom") {
+      setReuseCustomOpen(true);
+      setReuseCustomDraft(String(sessionReuseWindow ?? DEFAULT_SESSION_REUSE_MINUTES));
+      setReuseInvalid(false);
+      return;
+    }
+    const parsed = Number(value);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_SESSION_REUSE_MINUTES) return;
+    setReuseCustomOpen(false);
+    setReuseInvalid(false);
+    void applyPatch({ session_reuse_window_minutes: parsed });
+  };
+
+  const commitCustomSessionReuse = () => {
+    const trimmed = reuseCustomDraft.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      setReuseInvalid(true);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_SESSION_REUSE_MINUTES) {
+      setReuseInvalid(true);
+      return;
+    }
+    setReuseInvalid(false);
+    if (ready && parsed === ready.sessionReuseWindowMinutes) {
+      if (SESSION_REUSE_PRESET_SET.has(parsed)) setReuseCustomOpen(false);
+      return;
+    }
+    void applyPatch({ session_reuse_window_minutes: parsed });
+  };
+
   const readOnlyHint = ready && !ready.writable ? t("settings-inbox-twin.read_only") : undefined;
   const bareHint = readOnlyHint
     ? `${readOnlyHint} ${t("settings-inbox-twin.description")}`
@@ -358,12 +409,16 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
   const cooldownSelectValue = cooldownCustomOpen || (activeChatCooldown !== undefined && !COOLDOWN_PRESET_SET.has(activeChatCooldown))
     ? "custom"
     : String(activeChatCooldown ?? DEFAULT_ACTIVE_CHAT_COOLDOWN_SECONDS);
+  const reuseSelectValue = reuseCustomOpen || (sessionReuseWindow !== undefined && !SESSION_REUSE_PRESET_SET.has(sessionReuseWindow))
+    ? "custom"
+    : String(sessionReuseWindow ?? DEFAULT_SESSION_REUSE_MINUTES);
   const hasOffHoursDelayControl = Boolean(ready?.supportsOffHours && enabled && autoStartAgent);
   const hasConcurrencyControl = Boolean(ready?.supportsConcurrency && enabled);
   const hasGroupDebounceControl = Boolean(ready?.supportsGroupDebounce && enabled);
   const hasDMDebounceControl = Boolean(ready?.supportsDMDebounce && enabled);
   const hasActiveChatCooldownControl = Boolean(ready?.supportsActiveChatCooldown && enabled);
-  const hasAdvancedControls = hasOffHoursDelayControl || hasConcurrencyControl || hasGroupDebounceControl || hasDMDebounceControl || hasActiveChatCooldownControl;
+  const hasSessionReuseControl = Boolean(ready?.supportsSessionReuse && enabled);
+  const hasAdvancedControls = hasOffHoursDelayControl || hasConcurrencyControl || hasGroupDebounceControl || hasDMDebounceControl || hasActiveChatCooldownControl || hasSessionReuseControl;
   const customSummaryParts: string[] = [];
   if (hasOffHoursDelayControl && offHoursDelay !== null) {
     customSummaryParts.push(
@@ -388,6 +443,13 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
       customSummaryParts.push(t("settings-inbox-twin.advanced_summary_cooldown_minutes", { minutes: activeChatCooldown / 60 }));
     } else {
       customSummaryParts.push(t("settings-inbox-twin.advanced_summary_cooldown_seconds", { seconds: activeChatCooldown }));
+    }
+  }
+  if (hasSessionReuseControl && sessionReuseWindow !== undefined && sessionReuseWindow !== DEFAULT_SESSION_REUSE_MINUTES) {
+    if (sessionReuseWindow === 0) {
+      customSummaryParts.push(t("settings-inbox-twin.advanced_summary_session_reuse_off"));
+    } else {
+      customSummaryParts.push(t("settings-inbox-twin.advanced_summary_session_reuse_minutes", { minutes: sessionReuseWindow }));
     }
   }
   const hasCustomAdvanced = customSummaryParts.length > 0;
@@ -803,6 +865,68 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
               </Row>
             )}
             {cooldownInvalid && <p role="alert" className="px-4 py-2 text-label text-red">{t("settings-inbox-twin.active_chat_cooldown_range_error")}</p>}
+            {hasSessionReuseControl && (
+              <Row
+                anchor="inbox-twin-session-reuse"
+                label={t("settings-inbox-twin.session_reuse_title")}
+                wrapHint
+                hint={<span id={reuseDescription}>{t("settings-inbox-twin.session_reuse_hint")}</span>}
+              >
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <select
+                    aria-label={t("settings-inbox-twin.session_reuse_title")}
+                    aria-describedby={reuseDescription}
+                    className={settingsFieldClass}
+                    value={reuseSelectValue}
+                    disabled={busy || !ready?.writable}
+                    onChange={(e) => selectSessionReuse(e.target.value)}
+                    data-session-reuse-select=""
+                  >
+                    {SESSION_REUSE_PRESETS.map((minutes) => (
+                      <option key={minutes} value={String(minutes)}>
+                        {minutes === 0
+                          ? t("settings-inbox-twin.session_reuse_off")
+                          : minutes === DEFAULT_SESSION_REUSE_MINUTES
+                            ? t("settings-inbox-twin.session_reuse_recommended", { minutes })
+                            : t("settings-inbox-twin.session_reuse_minutes", { minutes })}
+                      </option>
+                    ))}
+                    <option value="custom">{t("settings-inbox-twin.auto_start_delay_custom")}</option>
+                  </select>
+                  {reuseSelectValue === "custom" && (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        max={MAX_SESSION_REUSE_MINUTES}
+                        step={1}
+                        value={reuseCustomDraft}
+                        disabled={busy || !ready?.writable}
+                        aria-label={t("settings-inbox-twin.auto_start_delay_custom")}
+                        aria-describedby={reuseDescription}
+                        aria-invalid={reuseInvalid || undefined}
+                        className={cx(settingsFieldClass, "w-20 text-right tabular-nums")}
+                        data-session-reuse-input=""
+                        onChange={(e) => {
+                          setReuseCustomDraft(e.target.value);
+                          if (reuseInvalid) setReuseInvalid(false);
+                        }}
+                        onBlur={commitCustomSessionReuse}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            commitCustomSessionReuse();
+                          }
+                        }}
+                      />
+                      <span className="text-label text-ink-3">{t("settings-inbox-twin.auto_start_delay_unit")}</span>
+                    </div>
+                  )}
+                </div>
+              </Row>
+            )}
+            {reuseInvalid && <p role="alert" className="px-4 py-2 text-label text-red">{t("settings-inbox-twin.session_reuse_range_error")}</p>}
           </DisclosureBody>
         </div>
       )}
