@@ -31,13 +31,13 @@ const (
 )
 
 var (
-	internalIDRe = lazyre.New(`\b(?:todo_[a-zA-Z0-9_-]+|session_id=[a-zA-Z0-9_-]+|ix_[a-zA-Z0-9_-]+)\b`)
-	// i18n-ignore: filters archived Chinese AI self-introduction lines in KB messages
-	aiSelfIntroRe = lazyre.New(`我是.{0,12}(?:AI\s*助手|人工智能|Agent)|借用.{0,12}飞书账号|等我本人看到再说|得我本人来|I am an AI assistant|as an AI assistant`)
+	internalIDRe = lazyre.New(`\b(?:todo_[a-zA-Z0-9_-]*[a-zA-Z0-9_]|plan_[a-zA-Z0-9_-]*[a-zA-Z0-9_]|ix_[a-zA-Z0-9_-]*[a-zA-Z0-9_]|tc_[0-9a-fA-F]{8,}|session_id=[a-zA-Z0-9_-]*[a-zA-Z0-9_]|session=[a-zA-Z0-9_-]*[a-zA-Z0-9_]|sess_[a-zA-Z0-9_-]*[a-zA-Z0-9_]|mcp__persona__[a-zA-Z0-9_]+|inbox_(?:suggest|draft|move|post|replay|folders)|todo_(?:create|update|complete|delete|list|get|reopen|merge|split|evidence_add|external_run|workspace|repositories_get|repositories_set)|kb_(?:search|get|list|update|history_(?:plan|status|resume|stop))|agent_(?:start|send|read|interrupt|supervise|switch|transfer|archive|unarchive|modes|autoname)|agents_(?:list|switch)|ask_(?:user|escalate|user_withdraw)|interaction_answer|secret_run)\b`)
+	// i18n-ignore: filters archived AI self-introduction or third-person disclaimer lines across zh/en/ja
+	aiSelfIntroRe = lazyre.New(`(?i)我是.{0,12}(?:AI\s*助手|人工智能|Agent)|借用.{0,12}飞书账号|等我本人看到再说|得我本人来|\b(?:i am an ai assistant|i'm an ai assistant|as an ai assistant|wait until i see it myself)\b|AI\s*アシスタント|本人が確認してから|自分では決められないので本人`)
 	// i18n-ignore: parses KB archived message lines with ASCII or full-width colon
 	kbMsgLineRe = lazyre.New(`^- (\d{2}:\d{2}) ([^:：]+)[:：]\s*(.*)$`)
-	// i18n-ignore: detects media-only placeholders in archived chat lines
-	mediaPlaceholderRe = lazyre.New(`^(?:\[(?:图片|表情|语音|视频|文件|卡片|image|sticker|audio|video|file|card|attachment)\]\s*)+$`)
+	// i18n-ignore: detects media/system/recalled placeholders (and optional attachment suffix) in archived chat lines
+	mediaPlaceholderRe = lazyre.New(`(?i)^(?:\[(?:图片|表情|语音|视频|文件|卡片|系统|已撤回|附件|image|sticker|audio|video|file|card|system|recalled|attachment)\]\s*)+$`)
 )
 
 // ItemSnapshot holds the immutable InboxItem slice needed to assemble local rich context
@@ -66,23 +66,60 @@ func (s ItemSnapshot) HistorySince(now time.Time) time.Time {
 	return anchor.AddDate(0, 0, -richHistoryWindowDays)
 }
 
+// DraftHistorySince is where the on-demand draft earlier-conversation history starts reading for this item
+// (including a 1-day pad for sent-as-user ledger queries).
+func (s ItemSnapshot) DraftHistorySince(now time.Time) time.Time {
+	anchor := s.updatedAt
+	if anchor.IsZero() {
+		anchor = now
+	}
+	return anchor.AddDate(0, 0, -(draftHistoryWindowDays + 1))
+}
+
+// DraftHistoryUntil is the upper bound for sent-as-user ledger queries covering both the item's anchor and now.
+func (s ItemSnapshot) DraftHistoryUntil(now time.Time) time.Time {
+	if !s.updatedAt.IsZero() && (now.IsZero() || s.updatedAt.After(now)) {
+		return s.updatedAt
+	}
+	return now
+}
+
 // AgentSends is what an Agent sent as the owner into the item's conversation (the sent-as-user ledger), keyed the way
-// the earlier-conversation history compares its lines so those lines stay out of it. The zero value filters nothing.
+// the earlier-conversation history and local style extraction compare lines so AI-sent lines stay out. The zero value
+// filters nothing.
 type AgentSends struct {
-	keys   map[string]bool
-	unread bool
+	keys        map[string]bool
+	compactKeys map[string]bool
+	unread      bool
 }
 
 // NewAgentSends keys texts read from the ledger. read false (the ledger could not be read) leaves the
-// earlier-conversation history out rather than risk showing an Agent's line as the owner's.
+// earlier-conversation history and style samples out rather than risk showing an Agent's line as the owner's.
 func NewAgentSends(texts []string, read bool) AgentSends {
 	keys := make(map[string]bool, len(texts))
+	compact := make(map[string]bool, len(texts))
 	for _, t := range texts {
 		if k := normalizeForContains(t); k != "" {
 			keys[k] = true
 		}
+		if ck := compactMatchKey(t); ck != "" {
+			compact[ck] = true
+		}
 	}
-	return AgentSends{keys: keys, unread: !read}
+	return AgentSends{keys: keys, compactKeys: compact, unread: !read}
+}
+
+func (a AgentSends) matches(text string) bool {
+	if len(a.keys) == 0 && len(a.compactKeys) == 0 {
+		return false
+	}
+	if k := normalizeForContains(text); k != "" && a.keys[k] {
+		return true
+	}
+	if ck := compactMatchKey(text); ck != "" && a.compactKeys[ck] {
+		return true
+	}
+	return false
 }
 
 // NewItemSnapshot creates an ItemSnapshot from raw item fields.
@@ -222,7 +259,7 @@ func BuildRichContext(
 		selectedProjectSlugs = slugs
 
 		if chat != nil && chat.ID != "" && !agentSent.unread {
-			rc.ExtraHistory = extractSameChatHistory(e.Store, chat.ID, snap.contextText, tokens, owner, anchor, agentSent.keys)
+			rc.ExtraHistory = extractSameChatHistory(e.Store, chat.ID, snap.contextText, tokens, owner, anchor, agentSent)
 		}
 	}
 
@@ -251,6 +288,56 @@ func BuildRichContext(
 	return rc
 }
 
+// resolveKBChat resolves the KB chat for snap. When snap carries an explicit chatID, only that exact ID is queried
+// (never falling back to name matching, which could pull in a different chat with the same display name). Name fallback
+// applies only when chatID is empty, requires matching source + kind + title, and returns nil on ambiguity.
+func resolveKBChat(store *kb.Store, snap ItemSnapshot) (chat *kb.Chat, exactID bool) {
+	if store == nil {
+		return nil, false
+	}
+	if snap.chatID != "" {
+		if c, ok := store.Chat(snap.chatID); ok && c != nil {
+			return c, true
+		}
+		return nil, false
+	}
+	if snap.source == "" || snap.title == "" {
+		return nil, false
+	}
+	var match *kb.Chat
+	for _, c := range store.Chats() {
+		if c == nil || c.Source != snap.source || c.Name != snap.title {
+			continue
+		}
+		if !kbChatKindMatches(c.Kind, snap.kind) {
+			continue
+		}
+		if match != nil {
+			return nil, false // ambiguous name
+		}
+		match = c
+	}
+	return match, false
+}
+
+func kbChatKindMatches(chatKind, itemKind string) bool {
+	if chatKind == "" || itemKind == "" {
+		return true
+	}
+	switch itemKind {
+	case "dm":
+		return chatKind == "dm"
+	case "group", "mention", "reply":
+		return chatKind == "group"
+	case "mail":
+		return chatKind == "mail"
+	case "bot":
+		return chatKind == "bot"
+	default:
+		return chatKind == itemKind
+	}
+}
+
 func resolveSenderPerson(store *kb.Store, snap ItemSnapshot, chat *kb.Chat) *kb.Person {
 	if snap.personID != "" {
 		if p, ok := store.Person(snap.personID); ok {
@@ -261,20 +348,29 @@ func resolveSenderPerson(store *kb.Store, snap ItemSnapshot, chat *kb.Chat) *kb.
 		return nil
 	}
 	senderLower := strings.ToLower(strings.TrimSpace(snap.sender))
+	var nameMatch *kb.Person
+	nameCount := 0
 	var dmCandidate *kb.Person
 	dmCount := 0
 	for _, pid := range chat.People {
 		p, ok := store.Person(pid)
-		if !ok || p.Status == "ignored" || p.Status == "self" {
+		if !ok || p == nil || p.Status == "ignored" || p.Status == "self" {
 			continue
 		}
 		if senderLower != "" && strings.EqualFold(strings.TrimSpace(p.Name), senderLower) {
-			return p
+			nameMatch = p
+			nameCount++
 		}
 		if chat.Kind == "dm" {
 			dmCandidate = p
 			dmCount++
 		}
+	}
+	if nameCount == 1 {
+		return nameMatch
+	}
+	if nameCount > 1 {
+		return nil // ambiguous display name in group
 	}
 	if chat.Kind == "dm" && dmCount == 1 {
 		return dmCandidate
@@ -572,13 +668,46 @@ func defaultTaskStateLabel(open bool, language string) string {
 	}
 }
 
+type kbChatEntry struct {
+	day    string
+	clock  string
+	sender string
+	text   string
+}
+
+func parseKBSinceEntries(raw string) []kbChatEntry {
+	var out []kbChatEntry
+	day := ""
+	for _, line := range strings.Split(raw, "\n") {
+		if strings.HasPrefix(line, "## ") {
+			day = strings.TrimSpace(strings.TrimPrefix(line, "## "))
+			continue
+		}
+		if m := kbMsgLineRe.FindStringSubmatch(line); len(m) == 4 {
+			out = append(out, kbChatEntry{
+				day:    day,
+				clock:  m[1],
+				sender: strings.TrimSpace(m[2]),
+				text:   strings.TrimSpace(m[3]),
+			})
+			continue
+		}
+		if strings.HasPrefix(line, "  ") && len(out) > 0 {
+			if cont := strings.TrimSpace(line); cont != "" {
+				out[len(out)-1].text += "\n" + cont
+			}
+		}
+	}
+	return out
+}
+
 func extractSameChatHistory(
 	store *kb.Store,
 	chatID, itemContext string,
 	tokens []string,
 	owner string,
 	anchor time.Time,
-	agentSentKeys map[string]bool,
+	agentSent AgentSends,
 ) string {
 	if store == nil || chatID == "" || anchor.IsZero() {
 		return ""
@@ -597,24 +726,15 @@ func extractSameChatHistory(
 		score   int
 		ordinal int
 	}
+	entries := parseKBSinceEntries(raw)
 	var parsed []histLine
-	curDay := ""
 	ordinal := 0
-	for _, rawLine := range strings.Split(raw, "\n") {
-		line := strings.TrimSpace(rawLine)
-		if day, ok := strings.CutPrefix(line, "## "); ok {
-			curDay = strings.TrimSpace(day)
-			continue
-		}
-		m := kbMsgLineRe.FindStringSubmatch(line)
-		if len(m) != 4 {
-			continue
-		}
-		hhmm, sender, body := m[1], strings.TrimSpace(m[2]), strings.TrimSpace(m[3])
+	for _, en := range entries {
+		body := en.text
 		if body == "" || mediaPlaceholderRe.MatchString(body) || aiSelfIntroRe.MatchString(body) {
 			continue
 		}
-		if len(agentSentKeys) > 0 && agentSentKeys[normalizeForContains(body)] {
+		if agentSent.matches(body) {
 			continue
 		}
 		bodyNorm := normalizeForContains(body)
@@ -628,17 +748,17 @@ func extractSameChatHistory(
 		score := 1
 		bodyLower := strings.ToLower(cleanBody)
 		for _, tok := range tokens {
-			if strings.Contains(bodyLower, tok) {
+			if containsTerm(bodyLower, tok) {
 				score += 3
 			}
 		}
-		if owner != "" && strings.EqualFold(sender, owner) {
+		if owner != "" && strings.EqualFold(en.sender, owner) {
 			score++
 		}
 		parsed = append(parsed, histLine{
-			day:     curDay,
-			hhmm:    hhmm,
-			sender:  sender,
+			day:     en.day,
+			hhmm:    en.clock,
+			sender:  en.sender,
 			text:    cleanBody,
 			score:   score,
 			ordinal: ordinal,
@@ -709,40 +829,67 @@ func isBroadWorkQuery(s string) bool {
 	return false
 }
 
+func isCJKRune(r rune) bool {
+	return unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r)
+}
+
 func extractQueryTokens(s string) []string {
 	lower := strings.ToLower(s)
 	seen := map[string]bool{}
 	var out []string
 	var cur []rune
+	curCJK := false
 	flush := func() {
 		if len(cur) == 0 {
 			return
 		}
-		tok := string(cur)
+		tok := strings.Trim(string(cur), "-_")
+		wasCJK := curCJK
 		cur = cur[:0]
-		isCJK := false
-		for _, r := range tok {
-			if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) {
-				isCJK = true
-				break
-			}
+		curCJK = false
+		if tok == "" {
+			return
 		}
 		minLen := 3
-		if isCJK {
+		if wasCJK {
 			minLen = 2
 		}
-		if utf8.RuneCountInString(tok) < minLen || isStopToken(tok) || seen[tok] {
+		rc := utf8.RuneCountInString(tok)
+		if rc < minLen || rc > 32 || isStopToken(tok) || seen[tok] {
 			return
+		}
+		if !wasCJK {
+			hasLetter := false
+			for _, r := range tok {
+				if unicode.IsLetter(r) {
+					hasLetter = true
+					break
+				}
+			}
+			if !hasLetter {
+				return
+			}
 		}
 		seen[tok] = true
 		out = append(out, tok)
 	}
 	for _, r := range lower {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' {
+		if isCJKRune(r) {
+			if len(cur) > 0 && !curCJK {
+				flush()
+			}
+			curCJK = true
 			cur = append(cur, r)
-		} else {
-			flush()
+			continue
 		}
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' {
+			if len(cur) > 0 && curCJK {
+				flush()
+			}
+			cur = append(cur, r)
+			continue
+		}
+		flush()
 	}
 	flush()
 	if len(out) > 16 {
@@ -751,9 +898,49 @@ func extractQueryTokens(s string) []string {
 	return out
 }
 
+// containsTerm checks whether term occurs in textLower; pure-ASCII terms require ASCII word boundaries so short terms
+// such as "ai", "cp", or "ray" do not match inside unrelated words like "email", "accepted", or "array".
+func containsTerm(textLower, term string) bool {
+	if term == "" || textLower == "" {
+		return false
+	}
+	if !isPureASCII(term) {
+		return strings.Contains(textLower, term)
+	}
+	for start := 0; start < len(textLower); {
+		idx := strings.Index(textLower[start:], term)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(term)
+		leftOK := pos == 0 || !isASCIIWordByte(textLower[pos-1])
+		rightOK := end == len(textLower) || !isASCIIWordByte(textLower[end])
+		if leftOK && rightOK {
+			return true
+		}
+		start = pos + 1
+	}
+	return false
+}
+
+func isPureASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 128 {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIWordByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
+}
+
 func isStopToken(tok string) bool {
 	switch tok {
-	case "the", "and", "for", "with", "that", "this", "from", "have", "please", "thanks", "hello", "check", "about", "what", "when", "can", "you",
+	case "the", "and", "for", "with", "that", "this", "from", "have", "please", "thanks", "hello", "check", "about",
+		"what", "when", "can", "you", "are", "not", "will", "just", "yes", "http", "https", "com", "net", "org", "www",
 		"你好", "谢谢", "请问", "帮忙", "麻烦", "一下", "我们", "今天", "明天", "这个", "那个": // i18n-ignore: CJK stop words excluded from query token matching
 		return true
 	}
@@ -764,33 +951,49 @@ func normalizeForContains(s string) string {
 	return strings.ToLower(collapseSpaces(s))
 }
 
+func compactMatchKey(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), ""))
+}
+
 func collapseSpaces(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+// clipLines keeps whole lines from s within maxRunes, adding "\n…" if truncated while strictly staying <= maxRunes.
 func clipLines(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if maxRunes <= 0 {
+		return ""
+	}
 	if utf8.RuneCountInString(s) <= maxRunes {
 		return s
 	}
-	var out []string
+	if maxRunes <= 2 {
+		return clipRunes(s, maxRunes)
+	}
+	budget := maxRunes - 2 // reserve "\n…"
+	var b strings.Builder
 	used := 0
-	for _, raw := range strings.Split(s, "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" {
-			continue
+	for _, line := range strings.Split(s, "\n") {
+		add := utf8.RuneCountInString(line)
+		if b.Len() > 0 {
+			add++
 		}
-		n := utf8.RuneCountInString(line)
-		if used > 0 && used+1+n > maxRunes {
+		if used+add > budget {
+			if b.Len() == 0 {
+				return clipRunes(line, maxRunes)
+			}
 			break
 		}
-		if used == 0 && n > maxRunes {
-			return clipRunes(line, maxRunes)
+		if b.Len() > 0 {
+			b.WriteByte('\n')
 		}
-		out = append(out, line)
-		if used > 0 {
-			used++
-		}
-		used += n
+		b.WriteString(line)
+		used += add
 	}
-	return strings.Join(out, "\n")
+	out := strings.TrimRightFunc(b.String(), unicode.IsSpace)
+	if out == "" {
+		return clipRunes(s, maxRunes)
+	}
+	return out + "\n…"
 }

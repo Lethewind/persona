@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
+	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
 	"github.com/nwverse/persona/server/internal/assistant/task/links"
 	"github.com/nwverse/persona/server/internal/assistant/task/links/linksadapt"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
@@ -940,16 +941,48 @@ func (b *inboxBook) richContextSnapshotLocked(it *InboxItem, chatID string) inbo
 	)
 }
 
-func inboxAgentRichContext(ctx context.Context, s *Service, snap inboxcontext.ItemSnapshot, sent inboxcontext.AgentSends, kbc *prompts.KBContext, owner, language string, loc *time.Location, now time.Time) *prompts.InboxAgentRichContext {
-	e, _ := s.knowledge.Get(ctx)
-	tasks := inboxcontext.BuildRichTaskInputs(s.todosOf(ctx, "*"), func(t Todo) bool { return t.Cancelled() }, func(t Todo) inboxcontext.TaskInput {
+func inboxContextTasks(raw []Todo) ([]inboxcontext.TaskInput, map[string]Todo) {
+	byID := make(map[string]Todo, len(raw))
+	tasks := inboxcontext.BuildRichTaskInputs(raw, func(t Todo) bool { return t.Cancelled() }, func(t Todo) inboxcontext.TaskInput {
+		byID[t.ID] = t
 		var doneAt time.Time
 		if t.DoneAt != nil {
 			doneAt = *t.DoneAt
 		}
 		return inboxcontext.NewTaskInput(t.ID, t.Title, "", t.Notes, t.Project, t.DoneAt == nil, t.ItemType == "personal", t.isConcern(), doneAt, t.UpdatedAt)
 	})
+	return tasks, byID
+}
+
+func inboxAgentRichContext(ctx context.Context, s *Service, snap inboxcontext.ItemSnapshot, sent inboxcontext.AgentSends, kbc *prompts.KBContext, owner, language string, loc *time.Location, now time.Time) *prompts.InboxAgentRichContext {
+	e, _ := s.knowledge.Get(ctx)
+	tasks, _ := inboxContextTasks(s.todosOf(ctx, "*"))
 	return inboxcontext.BuildRichContext(e, snap, kbc, tasks, owner, language, loc, now, false, sent)
+}
+
+// inboxDraftContext assembles bounded local KB, project, task, same-chat history, and optional owner style context
+// for on-demand drafting (POST /api/v1/inbox/{id}/draft).
+func inboxDraftContext(ctx context.Context, s *Service, snap inboxcontext.ItemSnapshot, styleTarget ownerstyle.Target, owner, language, instruction string, loc *time.Location, now time.Time, visibilityExcluded, includeOwnerStyle bool) *prompts.InboxDraftContext {
+	if visibilityExcluded {
+		return nil
+	}
+	e, _ := s.knowledge.Get(ctx)
+	sent := inboxcontext.NewAgentSends(s.ownerstyle().AgentSentTexts(ctx, styleTarget, snap.DraftHistorySince(now), snap.DraftHistoryUntil(now)))
+	tasks, byID := inboxContextTasks(append(s.todosOf(ctx, "*"), s.todosOf(ctx, "")...))
+	var lists machineSessions
+	enrich := func(todoID string) (string, string) {
+		t, ok := byID[todoID]
+		if !ok || t.DoneAt != nil || t.Origin == "" {
+			return "", ""
+		}
+		if lists == nil {
+			lists = machineSessions{}
+		}
+		agents := s.taskAgentsIn(ctx, t, lists)
+		st := taskState(t, agents)
+		return st, snapshotTask(t, st, agents, now).Last
+	}
+	return inboxcontext.BuildDraftContext(e, snap, tasks, enrich, owner, language, instruction, loc, now, visibilityExcluded, includeOwnerStyle, sent)
 }
 
 // linkTaskFor asks the judge (model 2) which of the user's tasks going on the event is about

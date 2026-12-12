@@ -152,10 +152,11 @@ type InboxDraft struct {
 
 func RenderInboxDraft(d InboxDraft) string { return render("inbox/draft", d) }
 
-// InboxDraftInput is the item and how the user wants to answer (inbox/draft_input).
+// InboxDraftInput is the item, optional internal background context, and how the user wants to answer (inbox/draft_input).
 type InboxDraftInput struct {
 	Language    string // Native language name; empty preserves the legacy Chinese output.
 	Item        InboxItem
+	Background  *InboxDraftContext // nil when no KB, task, or reply-target enrichment is available
 	Instruction string
 	// OwnerStyleSamples are recent pure human-typed messages written by the owner in this
 	// conversation, wrapped as untrusted style-only reference inside <OwnerStyleTag>.
@@ -169,6 +170,36 @@ type InboxDraftInput struct {
 	// OwnerStyleProfileTag is the matching delimiter tag name (defaults to "owner-style-profile"
 	// when OwnerStyleProfile is non-empty and OwnerStyleProfileTag is unset).
 	OwnerStyleProfileTag string
+}
+
+// InboxDraftContext carries bounded internal background from the knowledge base and tasks for drafting a reply.
+// Every field is internal reference only and must be escaped with ctx/attr in templates.
+type InboxDraftContext struct {
+	Now          string              // Latest message time in the user's timezone, e.g. "2026-11-25 11:21 (Wed)"
+	ReplyTarget  string              // Who and which latest message the reply directly answers
+	ReplyTo      string              // Where the reply will be sent
+	ChatName     string              // KB chat name
+	ChatSummary  string              // KB chat summary.md (clipped and sanitized)
+	PersonName   string              // KB sender name
+	PersonInfo   string              // Compact sender profile (note, pinned facts, importance, tags; no private DM summaries)
+	Projects     []InboxDraftProject // Relevant KB projects with summary and recent timeline lines
+	Tasks        []InboxDraftTask    // Relevant active or recently completed tasks (internal IDs stripped)
+	ExtraHistory string              // Earlier same-chat messages from KB beyond the connector window
+	OwnerStyle   []string            // Owner's own recent messages in this chat as tone/style samples
+}
+
+// InboxDraftProject is one KB project's bounded context for drafting a reply.
+type InboxDraftProject struct {
+	Name    string
+	Summary string
+	Recent  []string
+}
+
+// InboxDraftTask is one active or recently completed task's bounded context for drafting a reply.
+type InboxDraftTask struct {
+	Title  string
+	State  string
+	Detail string
 }
 
 func RenderInboxDraftInput(in InboxDraftInput) string {

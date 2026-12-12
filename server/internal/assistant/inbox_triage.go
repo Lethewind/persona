@@ -367,45 +367,18 @@ func (s *Service) triageModelIn(ctx context.Context, input, rules string, timeou
 // noise; a connector's item has the tier its rules gave, else noise; a plugin's connector's none ("": only the model
 // sorts it, inbox_admit.go), nor one's whose source is not known yet to be built in (the manager just started).
 func (b *inboxBook) ruleTier(it *InboxItem) string {
+	var connRule, docNotice, momentNotice string
 	if it.Connector != nil {
-		switch {
-		case it.Connector.RuleTier != "":
-			return it.Connector.RuleTier
-		case b.fromExtension(it.Source) || !b.builtinSource(it.Source):
-			return ""
-		}
-		return TierNoise
+		connRule = it.Connector.RuleTier
 	}
-	switch it.Kind {
-	case KindMention:
-		// Only an unread @me (not only @all, and not merely a name mentioned somewhere in the body) is aimed at me.
-		if it.Lark != nil && it.Lark.AtMe {
-			return TierAction
-		}
-		return TierFYI
-	case KindDM:
-		return TierAction
-	case KindDoc:
-		// mention: someone @ed me in the document. comment/reply/share and anything unlabeled may not be about me
-		// at all (the doc may not even involve me) — see docs/assistant/inbox.md "Docs: mentions in sheets, bases,
-		// and documents".
-		if it.Doc != nil && it.Doc.Notice == "mention" {
-			return TierAction
-		}
-		return TierFYI
-	case KindMoment: // an @ asks for me; a comment or a reply is mostly chatter
-		if it.Moment != nil && strings.HasPrefix(it.Moment.Notice, "atIn") {
-			return TierAction
-		}
-		return TierFYI
-	case KindGroup:
-		return TierFYI
-	case KindMail:
-		if it.Mail != nil && it.Mail.Direct {
-			return TierFYI
-		}
+	if it.Doc != nil {
+		docNotice = it.Doc.Notice
 	}
-	return TierNoise
+	if it.Moment != nil {
+		momentNotice = it.Moment.Notice
+	}
+	return inboxcontext.RuleTier(it.Connector != nil, connRule, b.fromExtension(it.Source), b.builtinSource(it.Source),
+		it.Kind, it.Lark != nil && it.Lark.AtMe, docNotice, momentNotice, it.Mail != nil && it.Mail.Direct)
 }
 
 // triagePromptItem separates the newest message from the older conversation
@@ -513,6 +486,7 @@ func (s *Service) draftReplyVersionMode(ctx context.Context, id, instruction str
 	it, ok = b.items[id]
 	var item prompts.InboxItem
 	var styleTarget ownerstyle.Target
+	var draftSnap inboxcontext.ItemSnapshot
 	var authorization onDemandDraftAuthorization
 	var policyItem replyPolicyItemData
 	var existingSnap *InboxReplyPolicySnapshot
@@ -547,6 +521,7 @@ func (s *Service) draftReplyVersionMode(ctx context.Context, id, instruction str
 		item = b.promptItemIn(it, language)
 		styleTarget = b.ownerStyleTargetLocked(it)
 		styleTarget.TargetLang = outboundvoice.InferTargetLang(it.Context, it.Summary, it.Title, instruction)
+		draftSnap = b.richContextSnapshotLocked(it, styleTarget.KbChat)
 		if policy.enabled {
 			policyItem = snapshotItemForReplyPolicyLocked(it)
 			existingSnap = cloneReplyPolicySnapshot(it.ReplyPolicy)
@@ -561,31 +536,32 @@ func (s *Service) draftReplyVersionMode(ctx context.Context, id, instruction str
 			return "", errReplyPolicyBlocked
 		}
 	}
-	extContext, neverQuote := s.inboxExtensionContext(ctx)
-	// Always re-read fresh Visibility config right before extracting style samples / cold-start profile / tone card
-	// (avoiding TOCTOU across earlier reply-policy classification LLM calls).
-	style := s.ownerstyle().GuidanceForTarget(ctx, styleTarget, nil, false)
-	authorization.card = style.Tone
-	// About me as the user last edited it in the app, else the config file's (notes), as the main chat has it.
-	d := prompts.InboxDraft{Owner: hello.Owner, Notes: s.notes(ctx), Language: answerLanguage(hello.Locale), Context: extContext, ToneCard: style.Card}
-	draftIn := prompts.InboxDraftInput{Language: language, Item: item, Instruction: strings.TrimSpace(instruction)}
-	memoryQuery := prompts.RenderInboxDraftInput(draftIn)
-	input := memoryQuery
-	if !style.Empty() {
-		if len(style.Samples) > 0 {
-			styleTag := ownerstyle.NewTag(style.Samples, style.Profile)
-			d.OwnerStyleTag = styleTag
-			draftIn.OwnerStyleSamples = style.Samples
-			draftIn.OwnerStyleTag = styleTag
-		}
-		if style.Profile != "" {
-			profileTag := ownerstyle.NewProfileTag(d.OwnerStyleTag, style.Samples, style.Profile)
-			d.OwnerStyleProfileTag = profileTag
-			draftIn.OwnerStyleProfile = style.Profile
-			draftIn.OwnerStyleProfileTag = profileTag
-		}
-		input = prompts.RenderInboxDraftInput(draftIn)
+	trimmedInstruction := strings.TrimSpace(instruction)
+	freshCfg, freshErr := s.inboxConfigFresh(ctx)
+	if freshErr != nil {
+		return "", errReplyPolicyDenied
 	}
+	b.mu.Lock()
+	live := b.items[id]
+	visExcluded := live != nil && inboxVisibilityWithMembersExcludedLocked(b, live, freshCfg.Visibility)
+	b.mu.Unlock()
+	if live == nil {
+		return "", errNoInboxItem
+	}
+	if visExcluded {
+		s.quarantineInboxVisibility(ctx, freshCfg.Visibility)
+		return "", errCannotReply
+	}
+	extContext, neverQuote := s.inboxExtensionContext(ctx)
+	// Always pass fresh Visibility config right before extracting style samples / cold-start profile / tone card
+	// and local KB/task draft context (avoiding TOCTOU across earlier reply-policy classification LLM calls).
+	style := s.ownerstyle().GuidanceWithVisibility(ctx, styleTarget, freshCfg.Visibility)
+	authorization.card = style.Tone
+	styleSamples := inboxcontext.FilterOwnerStyleSamples(style.Samples)
+	// About me as the user last edited it in the app, else the config file's (notes), as the main chat has it.
+	d := prompts.InboxDraft{Owner: hello.Owner, Notes: s.notes(ctx), Language: language, Context: extContext, ToneCard: style.Card}
+	bg := inboxDraftContext(ctx, s, draftSnap, styleTarget, hello.Owner, language, trimmedInstruction, s.location(ctx), time.Now(), false, len(styleSamples) == 0)
+	input, memoryQuery := inboxcontext.RenderDraftInputWithStyle(&d, item, bg, language, trimmedInstruction, styleSamples, style.Profile, ownerstyle.NewTag, ownerstyle.NewProfileTag)
 	d.Context = append(d.Context, s.inboxMemoryContext(ctx, memoryQuery)...) // memory_extension_source.go
 	cctx, cancel := context.WithTimeout(ctx, draftModelWait)
 	defer cancel()
@@ -1434,15 +1410,5 @@ func (s *Service) replyMail(ctx context.Context, r inboxReplyReq) (bool, error) 
 
 // inboxPromptOwner keeps the legacy default while naming the owner in new prompt languages.
 func inboxPromptOwner(hello Hello) string {
-	if owner := strings.TrimSpace(hello.Owner); owner != "" {
-		return owner
-	}
-	switch answerLanguage(hello.Locale) {
-	case i18n.Ja.Name():
-		return "ユーザー" // i18n-ignore: the owner's name inside a Japanese model prompt, not interface text
-	case "":
-		return "用户" // i18n-ignore: the legacy prompt's owner word, kept byte for byte
-	default:
-		return "the user"
-	}
+	return inboxcontext.PromptOwner(hello.Owner, answerLanguage(hello.Locale))
 }
