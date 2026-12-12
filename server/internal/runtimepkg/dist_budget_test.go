@@ -501,7 +501,11 @@ func TestDistBudget(t *testing.T) {
 	// the requested explicit mode across a real drift in `integrations/antigravity/lib/runtime.js` (regression of
 	// #29431) adds 101 B packed on clean main 99e83f91dc (454,826 B -> 454,927 B, Go 1.27.1). The previous ceiling
 	// had 81 B of headroom, so raise it by the measured 20 B rather than weakening the check.
-	const budget = 454_927
+	// Refreshing idle dedicated assistant ACP workers on assistant env changes (with canonical env normalization,
+	// monotonic pending-env ordering across busy/protected/steered turns, and fresh token checks for attested
+	// inbox/guest workers) in `integrations/antigravity/lib/runtime.js` adds 861 B packed on clean main de8e09b501
+	// (454,923 B -> 455,784 B, +857 B over the 454,927 B ceiling, Go 1.27.1).
+	const budget = 455_784
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
