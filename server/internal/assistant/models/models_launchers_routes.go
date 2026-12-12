@@ -471,6 +471,10 @@ type PickerTier struct {
 // (agy > Claude family > other non-Codex > Codex fallback). Tiers with no candidate the machine has (a direct API
 // provider is in no machine's list) or whose latest check failed are omitted.
 func (s *Component) PickerTiers(ctx context.Context, machine string, launchers []assistantwire.ConfiguredLauncher) (*ModelProfile, []PickerTier) {
+	return s.pickerTiersForPurpose(ctx, machine, launchers, "")
+}
+
+func (s *Component) pickerTiersForPurpose(ctx context.Context, machine string, launchers []assistantwire.ConfiguredLauncher, purpose string) (*ModelProfile, []PickerTier) {
 	p, err := s.ActiveTiers(ctx)
 	if err != nil || p == nil {
 		return nil, nil
@@ -507,6 +511,11 @@ func (s *Component) PickerTiers(ctx context.Context, machine string, launchers [
 			}
 			if slices.Contains(hidden, c.Launcher) {
 				if hiddenList, known, usable := s.hiddenLauncherInventory(ctx, machine, c.Launcher); usable { // hidden still runs (#4661)
+					if purpose == PurposeAgent {
+						if fit, _ := s.MainChatFit(context.WithValue(ctx, InboxAssistantFitKey{}, true), machine, c.Launcher); fit != MainChatFits {
+							continue
+						}
+					}
 					agent := s.CandidateAgentLookup(ctx, machine, hiddenList, known)(c.Launcher)
 					matched = append(matched, matchedCandidate{index: i, cand: c, agent: agent})
 					if t.Policy() == CandidatePolicyOrdered || len(list) <= 1 {
@@ -620,6 +629,18 @@ func (c *Component) MachineLauncherRoutes() {
 					unavailable = c.mainChatUnavailable(ctx, mid, all, list, c.host.RequestLang(r))
 				}
 			}
+		case PurposeAgent:
+			callCtx := ctx
+			if refresh {
+				callCtx = WithLauncherRefresh(ctx)
+			}
+			all, err = c.PickerLaunchersOn(callCtx, mid, "")
+			if err == nil {
+				list, err = c.inboxLaunchersOf(ctx, mid, all)
+				if err == nil {
+					unavailable = c.purposeUnavailable(ctx, mid, PurposeAgent, all, list, c.host.RequestLang(r))
+				}
+			}
 		default:
 			callCtx := ctx
 			if refresh {
@@ -689,24 +710,27 @@ func (c *Component) MachineLauncherRoutes() {
 		if unavailable != nil {
 			out["unavailable"] = unavailable
 		}
-		if purpose == "" || purpose == "agent.new" {
-			// where a start that keeps the default opens, when the computer starts New Agents as Orca chats (#17650)
-			if opens := c.orcaChatDefault(ctx, d, def, r.URL.Query().Get("host")); opens != nil {
-				out["default_opens"] = opens
+		if purpose == "" || purpose == "agent.new" || purpose == PurposeAgent {
+			if purpose == "" || purpose == "agent.new" {
+				// where a start that keeps the default opens, when the computer starts New Agents as Orca chats (#17650)
+				if opens := c.orcaChatDefault(ctx, d, def, r.URL.Query().Get("host")); opens != nil {
+					out["default_opens"] = opens
+				}
 			}
 			usable := make([]assistantwire.ConfiguredLauncher, 0, len(shown))
 			for _, l := range shown {
 				usable = append(usable, l.ConfiguredLauncher)
 			}
-			if p, tiers := c.PickerTiers(ctx, mid, usable); len(tiers) > 0 {
+			if p, tiers := c.pickerTiersForPurpose(ctx, mid, usable, purpose); len(tiers) > 0 {
 				out["tiers"], out["tiers_profile"] = tiers, map[string]string{"id": p.ID, "name": p.Name}
 			}
 		}
-		if purpose == "" || purpose == "agent.new" || purpose == "assistant" || purpose == PurposeSupervise {
+		if purpose == "" || purpose == "agent.new" || purpose == "assistant" || purpose == PurposeSupervise || purpose == PurposeAgent {
 			// The launchers whose latest check failed, and the providers left out here for their
 			// own-service rule (#8109), as the main chat's has them: listed off, with why
 			lang := c.host.RequestLang(r)
-			skipped := append(unavailable, UnhealthyUnavailable(lang, textfmt.FirstNonEmpty(d.Name, mid), left)...)
+			skipped := slices.Clone(unavailable)
+			skipped = append(skipped, UnhealthyUnavailable(lang, textfmt.FirstNonEmpty(d.Name, mid), left)...)
 			if purpose == "" || purpose == "agent.new" {
 				skipped = append(skipped, c.ownServiceSkipped(ctx, mid, list, lang)...)
 			}

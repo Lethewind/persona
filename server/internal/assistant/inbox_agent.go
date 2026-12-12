@@ -1111,26 +1111,7 @@ func (b *inboxBook) inboxAgentForIn(it *InboxItem, owner string, linked *prompts
 	a.Notes = inboxreconcile.CollectFiltered(it.Agent.Pending,
 		func(n inboxNote) bool { return !n.Deferred && n.Name != prompts.NoteNewMessages },
 		func(n inboxNote) string { return renderNoteIn(n, owner, language) })
-	switch {
-	case it.Lark != nil:
-		a.Lark = &prompts.InboxAgentLark{FeedID: it.Lark.FeedID}
-		if account := larkItemAccount(it); account != larkDefault {
-			a.Lark.Account = account
-		}
-	case it.Doc != nil:
-		a.Doc = &prompts.InboxAgentDoc{URL: it.Doc.URL, Rows: len(it.Doc.Rows) > 0}
-	case it.Moment != nil:
-		a.Moment = &prompts.InboxAgentMoment{PostID: it.Moment.PostID}
-	case it.Connector != nil:
-		a.Connector = &prompts.InboxAgentConnector{Source: it.Source, URL: it.Connector.URL, ReplyTo: it.Connector.ReplyTo}
-		b.srcMu.RLock()
-		if v, ok := b.vias[it.Source]; ok { // a subscription's: what it reads (#6222)
-			a.Connector.Name, a.Connector.Via, a.Connector.ViaSource = b.names[it.Source], v.connector, v.source
-		}
-		b.srcMu.RUnlock()
-	case it.Mail != nil && len(it.Mail.UIDs) > 0:
-		a.Mail = &prompts.InboxAgentMail{Account: it.Mail.AccountID, Mailbox: it.Mail.Mailbox, UID: it.Mail.UIDs[len(it.Mail.UIDs)-1]}
-	}
+	b.agentSourceRefLocked(it, larkDefault).ApplyToInboxAgent(&a)
 	return a
 }
 

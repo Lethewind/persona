@@ -84,6 +84,7 @@ var startOptOuts = map[string]string{
 	"startChatAgent":            "the Lark bot's start card: the user started the Agent by hand in the chat",
 	"handoffMain":               "the machine handoff reserves the user's own main conversation on a fresh installation, without a turn: the main conversation is the supervisor",
 	"startInboxAgentAuthorized": "an inbox event's policy-authorized agent: its result is the draft in the inbox, which the user reviews",
+	"draftReplyWithAgent":       "an inbox event's on-demand drafting agent: its result is the draft in the inbox, which the user reviews",
 	"runTaskOnce":               "a scheduled task's own conversation: its runs report through notify_user, and the schedule follows them (schedule/schedule.go)",
 	"runAutoReview":             "an independent reviewer of a supervised task: the review is part of that task's supervision",
 	"startSessionReview":        "an explicit independent reviewer: its source session's owner asked for it and answers its result card",

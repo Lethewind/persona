@@ -73,6 +73,8 @@
   "handed_agent_generic": "Handed to an Agent",
   "handed_conversation": "Handed to “{title}”",
   "handed_conversation_generic": "Handed to a conversation",
+  "draft_agent": "Asked an Agent to draft a reply",
+  "draft_agent_model": "Asked an Agent ({model}) to draft a reply",
   "waiting_who": "Waiting for {who} · look again {at}",
   "waiting_reply": "Waiting for a reply · look again {at}",
   "check_due_next": "Time to look again: {next}",

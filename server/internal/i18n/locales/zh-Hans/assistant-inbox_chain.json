@@ -69,6 +69,8 @@
   "handed_agent_generic": "交给了 Agent",
   "handed_conversation": "交给了「{title}」",
   "handed_conversation_generic": "交给了一个对话",
+  "draft_agent": "交给 Agent 起草回复",
+  "draft_agent_model": "交给 Agent（{model}）起草回复",
   "waiting_who": "等{who} · {at} 再看",
   "waiting_reply": "等对方回复 · {at} 再看",
   "check_due_next": "到了再看的时间：{next}",

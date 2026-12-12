@@ -231,17 +231,9 @@ func (b *inboxBook) deferRuled(now time.Time) {
 // else the newest retriagePerPass; the next ones wait twice as long as these did, unless the model answers meanwhile
 // (triage resets it). Under b.mu.
 func (b *inboxBook) ruledDue(ruled []*InboxItem, now time.Time) []*InboxItem {
-	if len(ruled) == 0 || now.Before(b.ruledRetryAt) {
-		return nil
-	}
-	slices.SortFunc(ruled, func(x, y *InboxItem) int { return y.UpdatedAt.Compare(x.UpdatedAt) })
-	wait := ruledBackoffMin << min(b.ruledFails, 16)
-	if wait <= 0 || wait > ruledBackoffMax {
-		wait = ruledBackoffMax
-	}
-	b.ruledFails++
-	b.ruledRetryAt = now.Add(wait)
-	return ruled[:min(len(ruled), retriagePerPass)]
+	var batch []*InboxItem
+	batch, b.ruledFails, b.ruledRetryAt = inboxcontext.RuledDueBatch(ruled, now, b.ruledRetryAt, b.ruledFails, ruledBackoffMin, ruledBackoffMax, retriagePerPass, func(it *InboxItem) time.Time { return it.UpdatedAt })
+	return batch
 }
 
 // retriageStale: an open "Needs you" item whose tier was given under older criteria (inboxTriageRev), not yet sorted
@@ -250,18 +242,10 @@ func (b *inboxBook) ruledDue(ruled []*InboxItem, now time.Time) []*InboxItem {
 // suggestion, a due check, its agent record: their Needs you is theirs), a tier a policy sets (it would set it again),
 // and items without text. Under b.mu.
 func (b *inboxBook) retriageStale(it *InboxItem, asked bool) bool {
-	if !it.open() || it.Tier != TierAction || it.TriageRev >= inboxTriageRev || it.Context == "" || it.TriagedAt != it.Last ||
-		it.handled() || currentSuggestion(it) != nil || it.Handling != nil || it.Follow != nil || it.Agent != nil ||
-		!asked && b.retriaged[it.ID] {
-		return false
-	}
-	if it.Connector != nil && it.Group == nil {
-		return false
-	}
-	if p := b.policyOf(it); p != nil && p.Tier != "" {
-		return false
-	}
-	return true
+	p := b.policyOf(it)
+	return inboxcontext.ShouldRetriageStale(it.open(), it.Tier, it.TriageRev, inboxTriageRev, it.Context, it.TriagedAt, it.Last,
+		it.handled(), currentSuggestion(it) != nil, it.Handling != nil, it.Follow != nil, it.Agent != nil,
+		!asked && b.retriaged[it.ID], it.Connector != nil, it.Group != nil, p != nil && p.Tier != "")
 }
 
 // Why the model gave no tier (a triage verdict's state, GET /api/v1/inbox triage.state), the most telling first.
@@ -339,25 +323,9 @@ func (s *Service) triageModelIn(ctx context.Context, input, rules string, timeou
 	slow := errors.Is(cctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	cancel()
 	paused, quota := modelPaused(err)
-	l := s.lang(ctx)
-	switch {
-	case paused:
-		v.state, v.why = triagePaused, i18n.T(l, "assistant-inbox_triage.busy")
-		if quota {
-			v.why = i18n.T(l, "assistant-inbox_triage.no_quota")
-		}
-	case out.Tier == TierAction || out.Tier == TierFYI || out.Tier == TierNoise:
-		v.tier, v.summary, v.reason = out.Tier, clip(oneLine(out.Summary), 80), clip(oneLine(out.Reason), 30)
-		v.urgent = out.Urgent && out.Tier == TierAction
-		if out.Tier == TierAction {
-			v.responseTier = inboxautoagent.NormalizeResponseTier(out.ResponseTier)
-		}
-	case modelUnconfigured(err):
-		v.state, v.why = triageUnconfigured, i18n.T(l, "assistant-inbox_triage.unconfigured")
-	case slow:
-		v.state, v.why = triageTimeout, i18n.T(l, "assistant-inbox_triage.slow")
-	default:
-		v.state, v.why = triageFailed, i18n.T(l, "assistant-inbox_triage.failed")
+	v.state, v.why, v.tier, v.summary, v.reason, v.urgent = inboxcontext.TriageOutcome(s.lang(ctx), paused, quota, modelUnconfigured(err), slow, out.Tier, out.Summary, out.Reason, out.Urgent, func(s string, n int) string { return clip(oneLine(s), n) })
+	if v.tier == TierAction {
+		v.responseTier = inboxautoagent.NormalizeResponseTier(out.ResponseTier)
 	}
 	v.err = err
 	return v
@@ -457,17 +425,11 @@ func (s *Service) draftReplyVersion(ctx context.Context, id, instruction string,
 func (s *Service) draftReplyVersionMode(ctx context.Context, id, instruction string, expectedVersion int, strictVersion bool, publishedVersion *int) (string, error) {
 	hello := s.hello(ctx)
 	language := answerLanguage(hello.Locale)
-	initialCfg, err := s.inboxConfigFresh(ctx)
+	initialCfg, policy, err := inboxDraftPolicyInit(s, ctx, id)
 	if err != nil {
-		return "", errReplyPolicyDenied
-	}
-	if legacyReplyPolicyConfig(initialCfg.ReplyPolicy) {
-		if err := s.classifyInboxReplyPolicyForDraft(ctx, id, initialCfg.ReplyPolicy); err != nil {
-			return "", errReplyPolicyDenied
-		}
+		return "", err
 	}
 	policyCfg := initialCfg.ReplyPolicy
-	policy := compileReplyPolicy(policyCfg)
 	b := &s.inbox
 	b.mu.Lock()
 	it, ok := b.items[id]
@@ -552,15 +514,10 @@ func (s *Service) draftReplyVersionMode(ctx context.Context, id, instruction str
 		s.quarantineInboxVisibility(ctx, freshCfg.Visibility)
 		return "", errCannotReply
 	}
-	extContext, neverQuote := s.inboxExtensionContext(ctx)
-	// Always pass fresh Visibility config right before extracting style samples / cold-start profile / tone card
-	// and local KB/task draft context (avoiding TOCTOU across earlier reply-policy classification LLM calls).
-	style := s.ownerstyle().GuidanceWithVisibility(ctx, styleTarget, freshCfg.Visibility)
+	extContext, neverQuote, style, styleSamples, bg := inboxDraftContextBundle(s, ctx, hello.Owner, language, trimmedInstruction, styleTarget, draftSnap, freshCfg.Visibility)
 	authorization.card = style.Tone
-	styleSamples := inboxcontext.FilterOwnerStyleSamples(style.Samples)
 	// About me as the user last edited it in the app, else the config file's (notes), as the main chat has it.
 	d := prompts.InboxDraft{Owner: hello.Owner, Notes: s.notes(ctx), Language: language, Context: extContext, ToneCard: style.Card}
-	bg := inboxDraftContext(ctx, s, draftSnap, styleTarget, hello.Owner, language, trimmedInstruction, s.location(ctx), time.Now(), false, len(styleSamples) == 0)
 	input, memoryQuery := inboxcontext.RenderDraftInputWithStyle(&d, item, bg, language, trimmedInstruction, styleSamples, style.Profile, ownerstyle.NewTag, ownerstyle.NewProfileTag)
 	d.Context = append(d.Context, s.inboxMemoryContext(ctx, memoryQuery)...) // memory_extension_source.go
 	cctx, cancel := context.WithTimeout(ctx, draftModelWait)
@@ -894,15 +851,35 @@ type inboxReplyReq struct {
 // moves (the same reply asked again is the same send). Not the message it answers: a retry after new messages came
 // into the item (it stayed open, replyInboxFrom) would go out again (#1828), as the derived Feishu clientId is.
 func replySendID(id, text, clientID string, changes []DocChange, mentions ...InboxMention) string {
-	if validClientID(clientID) {
-		return namedClientID("send\n" + id + "\n" + strings.ToLower(clientID))
+	var moves, ms []byte
+	if !validClientID(clientID) {
+		moves, _ = json.Marshal(changes)
+		if len(mentions) > 0 {
+			ms, _ = json.Marshal(mentions)
+		}
 	}
-	moves, _ := json.Marshal(changes)
-	if len(mentions) > 0 {
-		ms, _ := json.Marshal(mentions)
-		return namedClientID("send\n" + id + "\n" + text + "\n" + string(moves) + "\n" + string(ms))
+	return namedClientID(inboxcontext.ReplySendIDSeed(id, text, clientID, validClientID(clientID), moves, ms))
+}
+
+func inboxDraftPolicyInit(s *Service, ctx context.Context, id string) (assistantwire.InboxConfig, replyPolicySpec, error) {
+	cfg, err := s.inboxConfigFresh(ctx)
+	if err != nil {
+		return assistantwire.InboxConfig{}, replyPolicySpec{}, errReplyPolicyDenied
 	}
-	return namedClientID("send\n" + id + "\n" + text + "\n" + string(moves))
+	if legacyReplyPolicyConfig(cfg.ReplyPolicy) {
+		if err := s.classifyInboxReplyPolicyForDraft(ctx, id, cfg.ReplyPolicy); err != nil {
+			return assistantwire.InboxConfig{}, replyPolicySpec{}, errReplyPolicyDenied
+		}
+	}
+	return cfg, compileReplyPolicy(cfg.ReplyPolicy), nil
+}
+
+func inboxDraftContextBundle(s *Service, ctx context.Context, owner, language, instruction string, styleTarget ownerstyle.Target, snap inboxcontext.ItemSnapshot, vis *assistantwire.InboxVisibilityConfig) ([]prompts.ExtensionContext, []string, ownerstyle.Guidance, []string, *prompts.InboxDraftContext) {
+	extContext, neverQuote := s.inboxExtensionContext(ctx)
+	style := s.ownerstyle().GuidanceWithVisibility(ctx, styleTarget, vis)
+	styleSamples := inboxcontext.FilterOwnerStyleSamples(style.Samples)
+	bg := inboxDraftContext(ctx, s, snap, styleTarget, owner, language, instruction, s.location(ctx), time.Now(), false, len(styleSamples) == 0)
+	return extContext, neverQuote, style, styleSamples, bg
 }
 
 // replyInDoubt: the reply may have gone out though no answer said so: the link to the hub dropped while it was out,

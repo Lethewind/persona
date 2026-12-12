@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxtranslate"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -119,23 +120,24 @@ type inboxBook struct {
 	externalWake    chan struct{}
 
 	// Deterministic PR/Issue to-do auto-forwarding state (inbox_forward.go).
-	forwarding      sync.Mutex
-	forwardAgain    atomic.Bool
-	forwardStoreMu  sync.Mutex // serializes ledger DB load and save (lock order: forwardStoreMu -> forwardMu)
-	forwardMu       sync.Mutex
-	forwardLoaded   bool
-	forwardGen      uint64
-	forwardLedger   map[string]inboxTodoForwardRecord
-	forwardPending  map[string]inboxTodoForwardRecord
-	forwardInFlight map[string]bool
-	taskTerm        taskapp.TerminalQueue
-	autoStarting    map[string]bool                  // due auto-start Agent launches in flight by item id, under mu
-	debounceWake    inboxautoagent.WakeAlarm         // single coalesced timer waking handInbox when chat debounce elapses
-	autoStartWake   inboxautoagent.WakeAlarm         // single coalesced timer waking checkInboxAutoAgents for sub-minute delays
-	deliveryWake    inboxautoagent.WakeAlarm         // single coalesced timer waking handInbox when deliveryAfter backoff elapses
-	activeChats     inboxautoagent.ActiveChatTracker // recent owner direct replies per chat for active-chat cooldown
-	hardBrakes      inboxautoagent.HardBrakeQueue    // post-commit interrupt / auto-agent stop queue & approval suppression
-	sessionReuses   inboxautoagent.ChatSessionReuseTracker
+	forwarding         sync.Mutex
+	forwardAgain       atomic.Bool
+	forwardStoreMu     sync.Mutex // serializes ledger DB load and save (lock order: forwardStoreMu -> forwardMu)
+	forwardMu          sync.Mutex
+	forwardLoaded      bool
+	forwardGen         uint64
+	forwardLedger      map[string]inboxTodoForwardRecord
+	forwardPending     map[string]inboxTodoForwardRecord
+	forwardInFlight    map[string]bool
+	taskTerm           taskapp.TerminalQueue
+	autoStarting       map[string]bool                  // due auto-start Agent launches in flight by item id, under mu
+	debounceWake       inboxautoagent.WakeAlarm         // single coalesced timer waking handInbox when chat debounce elapses
+	autoStartWake      inboxautoagent.WakeAlarm         // single coalesced timer waking checkInboxAutoAgents for sub-minute delays
+	deliveryWake       inboxautoagent.WakeAlarm         // single coalesced timer waking handInbox when deliveryAfter backoff elapses
+	activeChats        inboxautoagent.ActiveChatTracker // recent owner direct replies per chat for active-chat cooldown
+	hardBrakes         inboxautoagent.HardBrakeQueue    // post-commit interrupt / auto-agent stop queue & approval suppression
+	sessionReuses      inboxautoagent.ChatSessionReuseTracker
+	draftAgentStarting inboxcontext.DraftAgentTracker
 }
 
 // inboxVia is what the last round said a subscription reads (the connector's id and the source's name), for the AI
@@ -208,18 +210,10 @@ func (b *inboxBook) mutedReason(name string) string {
 
 // sourceName is an inbox source for people: Lark (Feishu), mail, a connector's name as the hub last said it.
 func (b *inboxBook) sourceName(source string) string {
-	switch source {
-	case "lark":
-		return i18n.T(b.userLang(), "assistant-inbox.source_lark")
-	case "mail":
-		return i18n.T(b.userLang(), "assistant-inbox.source_mail")
-	}
 	b.srcMu.RLock()
-	defer b.srcMu.RUnlock()
-	if n := b.names[source]; n != "" {
-		return n
-	}
-	return source
+	name := b.names[source]
+	b.srcMu.RUnlock()
+	return inboxcontext.CleanSourceName(b.userLang(), source, name)
 }
 
 // drop forgets an item, under b.mu, with its reply and delivery locks: they would otherwise stay for the life of the
@@ -229,6 +223,7 @@ func (b *inboxBook) drop(id string) {
 	delete(b.listMemo.kept, id)
 	delete(b.filing, id)
 	delete(b.autoStarting, id)
+	b.draftAgentStarting.Drop(id)
 	b.replies.Delete(id)
 	b.telling.Delete(id)
 	b.handingOff.Delete(id)

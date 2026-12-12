@@ -69,6 +69,8 @@
   "handed_agent_generic": "Agent に渡しました",
   "handed_conversation": "「{title}」に渡しました",
   "handed_conversation_generic": "会話に渡しました",
+  "draft_agent": "Agent に返信の下書きを依頼",
+  "draft_agent_model": "Agent（{model}）に返信の下書きを依頼",
   "waiting_who": "{who}待ち · {at}に再確認",
   "waiting_reply": "返信待ち · {at}に再確認",
   "check_due_next": "再確認の時間です：{next}",

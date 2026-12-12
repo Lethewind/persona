@@ -653,6 +653,34 @@ export function handOffToMain(item: InboxItem, text: string, clientID: string, r
   return request;
 }
 
+export interface DraftAgentOptions {
+  instruction?: string;
+  tier?: string;
+  launcher?: string;
+  model?: string;
+  effort?: string;
+  machine_id?: string;
+}
+
+/** On-demand Agent drafting (POST /api/v1/inbox/{id}/draft-agent): starts a read-only OriginInbox Agent with the
+ *  chosen launcher/model/tier (or Settings › Models › AI twin default) to research and write a reply suggestion back. */
+export function draftWithAgent(item: InboxItem, opts: DraftAgentOptions): Promise<{ session: InboxHandoff; item?: InboxItem }> {
+  const snapshot = suggestionSnapshot(item);
+  const observed = state.uncertainReplies;
+  const body: Record<string, string> = { instruction: (opts.instruction ?? "").trim() };
+  if (opts.tier) body.tier = opts.tier;
+  if (opts.launcher) body.launcher = opts.launcher;
+  if (opts.model) body.model = opts.model;
+  if (opts.effort) body.effort = opts.effort;
+  if (opts.machine_id) body.machine_id = opts.machine_id;
+  return api<{ session: InboxHandoff; item?: InboxItem }>(`${itemPath(item.id)}/draft-agent`, {
+    method: "POST", json: body, headers: itemRequest(item),
+  }).then((r) => {
+    if (r.item?.id === item.id) reconcileSuggestionItem(snapshot, r.item, observed);
+    return r;
+  });
+}
+
 // ── Moments ──────────────────────────────────────────────
 
 export interface MomentContent {

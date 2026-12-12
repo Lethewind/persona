@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -168,25 +167,19 @@ func (s *Service) inboxRoutes() {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		text, err := s.draftReply(r.Context(), r.PathValue("id"), in.Instruction)
-		switch {
-		case errors.Is(err, errNoInboxItem):
-			apierr.Write(w, http.StatusNotFound, err)
-		case errors.Is(err, errReplyPolicyDenied):
-			apierr.Write(w, http.StatusForbidden, err)
-		case errors.Is(err, errSuggestionStale), errors.Is(err, errInboxItemDone):
-			apierr.Write(w, http.StatusConflict, err)
-		case modelUnconfigured(err):
-			// Nothing the hub can call is set up for drafting: a coded answer the apps can explain, not a bare 502
-			// (an internal error's text never reaches the screen).
-			apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeModelUnavailable, i18n.Err("assistant-inbox.draft_no_model"))
-		case errors.Is(err, errDraftWithheld): // the drafts kept repeating what an extension marked never to quote
-			apierr.WriteCode(w, http.StatusUnprocessableEntity, "draft_withheld", err)
-		case errors.Is(err, errReplyPolicyBlocked):
-			apierr.WriteCode(w, http.StatusUnprocessableEntity, assistantwire.CodeInboxReplyPolicyBlocked, err)
-		case err != nil:
-			apierr.Write(w, http.StatusBadGateway, err)
-		default:
+		if err == nil {
 			apierr.WriteJSON(w, map[string]any{"text": text})
+			return
+		}
+		status, code := inboxcontext.DraftQuickHTTPStatus(errors.Is(err, errNoInboxItem), errors.Is(err, errReplyPolicyDenied),
+			errors.Is(err, errSuggestionStale) || errors.Is(err, errInboxItemDone), modelUnconfigured(err),
+			errors.Is(err, errDraftWithheld), errors.Is(err, errReplyPolicyBlocked))
+		if code == assistantwire.CodeModelUnavailable {
+			apierr.WriteCode(w, status, code, i18n.Err("assistant-inbox.draft_no_model"))
+		} else if code != "" {
+			apierr.WriteCode(w, status, code, err)
+		} else {
+			apierr.Write(w, status, err)
 		}
 	})
 	s.handle("POST /api/v1/inbox/{id}/reply", func(w http.ResponseWriter, r *http.Request) {
@@ -225,12 +218,8 @@ func (s *Service) inboxRoutes() {
 				return
 			}
 			if len(in.Changes) > 0 || !validSelectedSenderKey(in.SelectedSender) || !utf8.ValidString(in.Text) || len(strings.TrimSpace(in.Text)) > outboundtext.MaxMessageBytes {
-				apierr.WriteBody(w, http.StatusBadRequest, map[string]any{
-					"code":      "invalid_sender_selection",
-					"error":     i18n.T(i18n.OfWriter(w), "assistant-outbound.invalid_sender_selection"),
-					"retryable": false,
-					"delivered": "none",
-				})
+				status, code, msg, _ := inboxcontext.ReplyCodedError(i18n.OfWriter(w), true, false, false, false, false)
+				apierr.WriteBody(w, status, map[string]any{"code": code, "error": msg, "retryable": false, "delivered": "none"})
 				return
 			}
 		}
@@ -260,19 +249,15 @@ func (s *Service) inboxRoutes() {
 		} else {
 			it, err = send()
 		}
+		if status, code, msg, ok := inboxcontext.ReplyCodedError(i18n.OfWriter(w), errors.Is(err, errInboxInvalidSender),
+			errors.Is(err, errInboxSenderChanged), errors.Is(err, errMailReplyTargetChanged),
+			errors.Is(err, errDraftDismissed), errors.Is(err, errInboxItemDone)); ok {
+			apierr.WriteBody(w, status, map[string]any{"code": code, "error": msg, "retryable": false, "delivered": "none"})
+			return
+		}
 		switch {
-		case errors.Is(err, errInboxInvalidSender):
-			apierr.WriteBody(w, http.StatusBadRequest, map[string]any{"code": "invalid_sender_selection", "error": i18n.T(i18n.OfWriter(w), "assistant-outbound.invalid_sender_selection"), "retryable": false, "delivered": "none"})
-		case errors.Is(err, errInboxSenderChanged):
-			apierr.WriteBody(w, http.StatusConflict, map[string]any{"code": "outbound_sender_changed", "error": i18n.T(i18n.OfWriter(w), "assistant-outbound.scope_changed"), "retryable": false, "delivered": "none"})
-		case errors.Is(err, errMailReplyTargetChanged):
-			apierr.WriteBody(w, http.StatusConflict, map[string]any{"code": "mail_reply_target_changed", "error": i18n.T(i18n.OfWriter(w), "assistant-inbox.mail_target_changed"), "retryable": false, "delivered": "none"})
 		case errors.Is(err, errReplyTargetChanged):
 			s.writeInboxSendError(w, r, "reply", r.PathValue("id"), err, it)
-		case errors.Is(err, errDraftDismissed):
-			apierr.WriteBody(w, http.StatusConflict, map[string]any{"code": "task_draft_dismissed", "error": i18n.T(i18n.OfWriter(w), "assistant-tasks.draft_dismissed"), "retryable": false, "delivered": "none"})
-		case errors.Is(err, errInboxItemDone):
-			apierr.WriteBody(w, http.StatusConflict, map[string]any{"code": "inbox_item_done", "error": i18n.T(i18n.OfWriter(w), "assistant-inbox.item_done"), "retryable": false, "delivered": "none"})
 		case errors.Is(err, errNoInboxItem):
 			apierr.Write(w, http.StatusNotFound, err)
 		case errors.Is(err, errAnswerOnly):
@@ -313,26 +298,10 @@ func (s *Service) inboxRoutes() {
 		if !s.inboxUp(w, r) {
 			return
 		}
-		var body struct {
-			LarkReplay json.RawMessage `json:"lark_replay"`
-		}
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		in, err := inboxcontext.DecodeRefreshRequest(http.MaxBytesReader(w, r.Body, 8192))
+		if err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
-		}
-		if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
-			apierr.Write(w, http.StatusBadRequest, errors.New("expected one JSON object"))
-			return
-		}
-		in := assistantwire.InboxCollectRequest{Round: assistantwire.RoundFull}
-		if len(body.LarkReplay) > 0 {
-			if err := json.Unmarshal(body.LarkReplay, &in.LarkReplay); err != nil || in.LarkReplay == nil {
-				apierr.Write(w, http.StatusBadRequest, errors.New("lark_replay must be an object"))
-				return
-			}
-			in.Round = ""
 		}
 		if err := s.appCall(r.Context(), AppInbox, assistantwire.InboxCollect, in, nil); err != nil {
 			s.logf("inbox: refresh: %v", err)

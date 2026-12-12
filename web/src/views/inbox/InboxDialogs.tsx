@@ -1,25 +1,34 @@
 // What can be done with one item besides reading it (docs/assistant/inbox.md "Item actions"): "AI draft reply" (a reply in the
 // user's voice, edited and sent from here) and "Hand to AI" (the item as <persona-context> to Persona or a running agent;
 // Persona's main conversation may then write back to the item).
-import { defaultManager } from "../../lib/manager-choice";
+import { defaultManager, otherManager } from "../../lib/manager-choice";
 import { BindingDialog } from "../../features/external-sources/BindingDialog";
 import type { ExternalSourceBindingEditorProps } from "../../features/external-sources/ExternalSourceBindingEditor";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, errorText } from "../../lib/api";
-import { sendToSession } from "../../lib/outbox";
+import { api, ApiError, errorText } from "../../lib/api";
+import { adoptConversation, sendToSession } from "../../lib/outbox";
 import { baseName, sessionTitle, stateOf } from "../../lib/format";
-import { agentDraft, connectorReference, isLark, itemKey, itemPath, itemRequest, keepDropped, sendReply, useDroppedChanges, setDone, unsentReplies, type InboxItem } from "../../lib/inbox";
+import { agentDraft, connectorReference, draftWithAgent, isLark, itemKey, itemPath, itemRequest, keepDropped, sendReply, useDroppedChanges, setDone, unsentReplies, type InboxHandoff, type InboxItem } from "../../lib/inbox";
 import { conversationChoices, conversationChoicesInMenu, sessionTargetPath, startTarget, storedHandOffTarget, type ConversationChoice, type HandOffTarget } from "../../lib/inbox-handoff";
 import { docChangeKey, docChangeLine, HANDOFF_PRESETS, handOffContext, handOffMessage, keptChanges, openInboxConversation, recordHandOff } from "../../lib/inbox-page";
 import { hasFinePointer } from "../../lib/viewport";
 import { machineWithHub } from "../../lib/mesh";
 import { navigate } from "../../lib/router";
 import { openNewAgent } from "../../lib/new-agent";
-import { useStore } from "../../lib/store";
-import type { Machine, Session } from "../../lib/types";
+import { followedBinding, machineLaunchers, pickerLauncher, type PickerTier, type UnavailableLauncher } from "../../lib/launcher-models";
+import { modelPurpose, modelSummary, type ModelBinding } from "../../lib/model-config";
+import { formatFollowDetail, resolveFollowBinding } from "../../lib/new-agent-follow";
+import type { ModelChoice } from "../../lib/new-agent-panel";
+import { readModels } from "../../lib/session-models";
+import { launcherBlock } from "../../lib/launcher-health";
+import { providersPath } from "../../lib/readiness";
+import { settingsHref } from "../settings/nav";
+import { NewAgentModel } from "../NewAgentModel";
+import { refreshAssistant, useStore } from "../../lib/store";
+import type { Launcher, Machine, Session } from "../../lib/types";
 import { agentTarget, storedConversationPath } from "../../lib/handoff-memory";
 import { t } from "../../i18n";
-import { Button, cx, Dialog, Loading, Spinner } from "../../ui/atoms";
+import { Button, cx, Dialog, Loading, Spinner, toast } from "../../ui/atoms";
 import { StatusMark } from "../../ui/StatusMark";
 import { Icon } from "../../ui/icons";
 import { Spark } from "./InboxParts";
@@ -61,8 +70,11 @@ export function DraftDialog(props: { item: InboxItem; onClose: () => void }) {
 
 function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }) {
   const readOnly = useItemReadOnly(item);
+  const machines = useStore((s) => s.machines);
+  const assistant = useStore((s) => s.assistant);
   const key = itemKey(item);
   const agentText = agentDraft(item);
+  const [draftMode, setDraftMode] = useState<"quick" | "agent">("quick");
   const [text, setText] = useState(() => unsentReplies.get(key) ?? agentText ?? "");
   const [instruction, setInstruction] = useState("");
   // with nothing to show yet it drafts as it opens (below): busy from the first frame, so the text is not offered before it
@@ -91,6 +103,113 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
   const sid = agent?.session_id;
   const box = useRef<HTMLTextAreaElement>(null);
   const focused = useRef(false);
+  const mounted = useRef(true);
+  const quickTabRef = useRef<HTMLButtonElement>(null);
+  const agentTabRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  // On-demand Agent drafting state (lazily loads inbox.agent launchers & profile tiers only when switched to "agent" mode).
+  // Prefer assistant.machine_id only when online (or not yet listed); otherwise fall back to an online machine.
+  const agentMachine = useMemo(() => {
+    const preferred = assistant?.machine_id;
+    if (preferred) {
+      const matched = machines.find((m) => m.id === preferred);
+      if (!matched || matched.online) return preferred;
+    }
+    return machines.find((m) => m.online)?.id ?? "";
+  }, [assistant?.machine_id, machines]);
+
+  const [agentInstruction, setAgentInstruction] = useState("");
+  const [agentLaunchers, setAgentLaunchers] = useState<Launcher[]>([]);
+  const [agentUnavailable, setAgentUnavailable] = useState<UnavailableLauncher[]>([]);
+  const [agentTiers, setAgentTiers] = useState<PickerTier[]>([]);
+  const [agentConfigured, setAgentConfigured] = useState<ModelBinding | null>(null);
+  const [agentDefaultLabel, setAgentDefaultLabel] = useState("");
+  const [agentLaunchersReady, setAgentLaunchersReady] = useState(false);
+  const [agentLaunchersErr, setAgentLaunchersErr] = useState("");
+  const [agentReloadSeq, setAgentReloadSeq] = useState(0);
+  const [agentChoice, setAgentChoice] = useState<ModelChoice>({ launcher: "", model: "", effort: "" });
+  const [agentTier, setAgentTier] = useState<PickerTier | null>(null);
+  const [agentSubmitting, setAgentSubmitting] = useState(false);
+  const [agentStarted, setAgentStarted] = useState<InboxHandoff | null>(null);
+  const [agentError, setAgentError] = useState("");
+
+  useEffect(() => {
+    setAgentChoice({ launcher: "", model: "", effort: "" });
+    setAgentTier(null);
+    setAgentLaunchers([]);
+    setAgentUnavailable([]);
+    setAgentTiers([]);
+    setAgentConfigured(null);
+    setAgentDefaultLabel("");
+    setAgentLaunchersReady(false);
+    setAgentLaunchersErr("");
+    setAgentError("");
+  }, [agentMachine, item.manager]);
+
+  useEffect(() => {
+    if (draftMode !== "agent" || !agentMachine) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setAgentLaunchersReady(false);
+    setAgentLaunchersErr("");
+    const mgr = otherManager(item.manager);
+    Promise.all([
+      machineLaunchers(agentMachine, { purpose: "inbox.agent", manager: mgr, signal }),
+      modelPurpose("inbox.agent", mgr).catch((e) => {
+        if (e instanceof ApiError && e.status === 404) return null;
+        throw e;
+      }),
+    ])
+      .then(([r, config]) => {
+        if (signal.aborted) return;
+        const ls = r.launchers ?? [];
+        const hasUnified = config !== null || Boolean(r.default);
+        const effective = hasUnified ? resolveFollowBinding(r.default, config ? (config.purpose.effective ?? {}) : null) : null;
+        setAgentLaunchers(ls);
+        setAgentUnavailable(r.unavailable ?? []);
+        setAgentTiers(r.tiers ?? []);
+        setAgentConfigured(effective);
+        setAgentDefaultLabel(config ? modelSummary(config.purpose, config.providers) : "");
+        setAgentLaunchersReady(true);
+      })
+      .catch((e) => {
+        if (!signal.aborted) {
+          setAgentLaunchersErr(errorText(e));
+          setAgentLaunchersReady(true);
+        }
+      });
+    return () => controller.abort();
+  }, [draftMode, agentMachine, item.manager, agentReloadSeq]);
+
+  const agentFollowed = followedBinding(agentChoice.launcher, agentConfigured);
+  const agentRuns = agentLaunchersReady ? pickerLauncher(agentChoice.launcher, agentFollowed) : "";
+  useEffect(() => {
+    if (draftMode !== "agent" || !agentMachine || !agentRuns) return;
+    void readModels(agentMachine, agentRuns, { first: true });
+  }, [draftMode, agentMachine, agentRuns]);
+
+  const agentDefaultLauncher = agentConfigured?.provider?.startsWith("launcher.") ? agentConfigured.provider.slice("launcher.".length) : "";
+  const agentDefaultBlock = agentDefaultLauncher ? launcherBlock(agentLaunchers.find((l) => l.name === agentDefaultLauncher)) : undefined;
+  const agentFollowDetail = agentConfigured ? formatFollowDetail(agentConfigured, agentDefaultLauncher, undefined, agentLaunchers) : "";
+  const noUsableLaunchers = Boolean(agentMachine && agentLaunchersReady && !agentLaunchersErr && agentLaunchers.length === 0);
+  const canStartAgent = !readOnly && Boolean(agentMachine) && !agentSubmitting && !noUsableLaunchers;
+
+  const pickAgentChoice = (c: ModelChoice, preset: PickerTier | null = null) => {
+    const changed = c.launcher !== agentChoice.launcher || c.model !== agentChoice.model || c.effort !== agentChoice.effort || c.runtime !== agentChoice.runtime || c.channel !== agentChoice.channel;
+    if (preset || changed) setAgentTier(preset);
+    setAgentChoice(c);
+  };
+  const pickAgentTier = (x: PickerTier) => {
+    pickAgentChoice({ launcher: x.launcher, model: x.model ?? "", effort: x.effort ?? "" }, x);
+  };
+  const followAgentDefault = () => pickAgentChoice({ launcher: "", model: "", effort: "" }, null);
 
   // Save as text changes (the draft card shows it): navigation can unmount without onClose, and sendReply owns
   // clearing/restoring on send.
@@ -137,7 +256,7 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
   // "Edit" is for changing the words: once they are in, the caret waits at their end (audit item 16). The dialog itself
   // takes the focus first (ui/atoms Dialog), which keeps a phone's keyboard down: a touch screen alone still taps in.
   useEffect(() => {
-    if (loading || focused.current) return;
+    if (draftMode !== "quick" || loading || focused.current) return;
     focused.current = true;
     const el = box.current;
     // not over a field taken meanwhile (the instruction, typed while it drafted)
@@ -145,7 +264,52 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
     if (!el || !hasFinePointer() || (at && at !== document.body && at !== el.closest("[role=dialog]"))) return;
     el.focus({ preventScroll: true });
     el.setSelectionRange(el.value.length, el.value.length);
-  }, [loading]);
+  }, [draftMode, loading]);
+
+  const switchMode = (next: "quick" | "agent") => {
+    if (next === draftMode) return;
+    if (next === "agent" && loading) {
+      generation.current++;
+      setLoading(false);
+    }
+    setDraftMode(next);
+  };
+
+  const onTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === "ArrowLeft" || e.key === "Home") {
+      e.preventDefault();
+      switchMode("quick");
+      quickTabRef.current?.focus();
+    } else if (e.key === "ArrowRight" || e.key === "End") {
+      e.preventDefault();
+      switchMode("agent");
+      agentTabRef.current?.focus();
+    }
+  };
+
+  const startAgentDraft = async () => {
+    if (!canStartAgent) return;
+    setAgentSubmitting(true);
+    setAgentError("");
+    try {
+      const r = await draftWithAgent(item, {
+        instruction: agentInstruction,
+        tier: agentTier?.name,
+        launcher: agentChoice.launcher,
+        model: agentChoice.model,
+        effort: agentChoice.effort,
+        machine_id: agentMachine || undefined,
+      });
+      adoptConversation(item.manager, r.session.session_id, r.session.machine_id);
+      void refreshAssistant().catch(() => {});
+      toast(t("inbox-inboxdialogs.agent_started"), "ok");
+      if (mounted.current) setAgentStarted(r.session);
+    } catch (e) {
+      if (mounted.current) setAgentError(errorText(e));
+    } finally {
+      if (mounted.current) setAgentSubmitting(false);
+    }
+  };
 
   const cancel = () => {
     // Like manual mail, Cancel discards; incidental dismissal keeps the reply and the unticked changes.
@@ -179,85 +343,230 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
       title={<span className="block max-w-[420px] truncate">{draftTitle(item)}</span>}
       width={580}
       footer={
-        <>
-          <Button tone="quiet" onClick={cancel}>{t("common.cancel")}</Button>
-          {!readOnly && <Button tone="accent" icon="send" disabled={!canSend} onClick={send}>{t("inbox-inboxdialogs.send")}</Button>}
-        </>
+        draftMode === "agent" ? (
+          agentStarted ? (
+            <>
+              <Button tone="quiet" onClick={onClose}>{t("ui-atoms.close")}</Button>
+              <Button
+                tone="accent"
+                icon="list"
+                onClick={() => {
+                  onClose();
+                  openInboxConversation(agentStarted.machine_id, agentStarted.session_id, item.manager);
+                }}
+              >
+                {t("inbox-inboxdialogs.agent_open_session")}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button tone="quiet" onClick={onClose}>{t("common.cancel")}</Button>
+              {!readOnly && (
+                <Button tone="accent" icon="spark" disabled={!canStartAgent} busy={agentSubmitting} onClick={() => void startAgentDraft()} testId="draft-agent-submit">
+                  {t("inbox-inboxdialogs.agent_submit")}
+                </Button>
+              )}
+            </>
+          )
+        ) : (
+          <>
+            <Button tone="quiet" onClick={cancel}>{t("common.cancel")}</Button>
+            {!readOnly && <Button tone="accent" icon="send" disabled={!canSend} onClick={send}>{t("inbox-inboxdialogs.send")}</Button>}
+          </>
+        )
       }
     >
-      {agentText && agent && (agent.note || agent.session_id) && (
-        <div className="mb-3 rounded-[10px] bg-accent-tint px-3 py-2.5">
-          {agent.note && <p className="text-[12px] leading-relaxed text-ink-2"><Spark />{agent.note}</p>}
-          {mid && sid && (
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                openInboxConversation(mid, sid, item.manager);
-              }}
-              className="mt-1.5 flex items-center gap-1 text-[12px] font-medium whitespace-nowrap text-accent-ink hover:underline"
-            >
-              <Icon name="list" size={12} stroke={2.2} />
-              {t("inbox-inboxdialogs.view_process")}
-            </button>
+      {!readOnly && (
+        <div role="tablist" className="mb-3 inline-flex rounded-control bg-field p-0.5 text-xs" data-testid="draft-mode-tabs">
+          <button
+            ref={quickTabRef}
+            id="draft-tab-quick"
+            type="button"
+            role="tab"
+            aria-selected={draftMode === "quick"}
+            aria-controls="draft-panel-quick"
+            tabIndex={draftMode === "quick" ? 0 : -1}
+            onClick={() => switchMode("quick")}
+            onKeyDown={onTabKeyDown}
+            className={cx("rounded-[6px] px-2.5 py-1 font-medium transition-colors", draftMode === "quick" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink")}
+          >
+            {t("inbox-inboxdialogs.mode_quick")}
+          </button>
+          <button
+            ref={agentTabRef}
+            id="draft-tab-agent"
+            type="button"
+            role="tab"
+            aria-selected={draftMode === "agent"}
+            aria-controls="draft-panel-agent"
+            tabIndex={draftMode === "agent" ? 0 : -1}
+            onClick={() => switchMode("agent")}
+            onKeyDown={onTabKeyDown}
+            className={cx("rounded-[6px] px-2.5 py-1 font-medium transition-colors", draftMode === "agent" ? "bg-surface text-ink shadow-hairline" : "text-ink-3 hover:text-ink")}
+          >
+            {t("inbox-inboxdialogs.mode_agent")}
+          </button>
+        </div>
+      )}
+      {draftMode === "agent" ? (
+        <div id="draft-panel-agent" role="tabpanel" aria-labelledby="draft-tab-agent">
+          {agentStarted ? (
+            <div role="status" className="rounded-[10px] bg-accent-tint px-3.5 py-3 text-xs leading-relaxed text-ink" data-testid="draft-agent-started">
+              <p className="font-medium text-accent-ink"><Spark />{t("inbox-inboxdialogs.agent_started")}</p>
+              <p className="mt-1 text-ink-2">{t("inbox-inboxdialogs.agent_started_hint")}</p>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3" data-testid="draft-agent-panel">
+              <p className="text-xs leading-relaxed text-ink-2">{t("inbox-inboxdialogs.agent_hint")}</p>
+              {!agentMachine ? (
+                <p role="alert" className={ERROR}>{t("inbox-inboxdialogs.agent_no_machine")}</p>
+              ) : (
+                <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-control bg-field px-3 py-2">
+                  <span className="text-xs font-medium text-ink-2">{t("inbox-inboxdialogs.agent_model_label")}</span>
+                  <span className="min-w-0 max-w-full" data-testid="draft-agent-model">
+                    <NewAgentModel
+                      mid={agentMachine}
+                      startHost=""
+                      launchers={agentLaunchers}
+                      ready={agentLaunchersReady}
+                      onRetry={agentLaunchersErr ? () => setAgentReloadSeq((n) => n + 1) : undefined}
+                      choice={agentChoice}
+                      runs={agentRuns}
+                      configured={agentConfigured}
+                      tiers={agentTiers}
+                      unavailable={agentUnavailable}
+                      follow={agentConfigured ? { label: t("inbox-inboxdialogs.agent_follow_row"), active: agentChoice.launcher === "" && !agentChoice.runtime && !agentChoice.channel, detail: agentFollowDetail, warning: agentDefaultBlock?.reason } : undefined}
+                      fallback={agentDefaultLabel || t("chat-modelpill.default_model")}
+                      onChoice={(c) => pickAgentChoice(c, null)}
+                      onPreset={(name) => {
+                        const x = agentTiers.find((v) => v.name === name);
+                        if (x) pickAgentTier(x);
+                      }}
+                      onFollow={followAgentDefault}
+                      onHelp={(name) => {
+                        onClose();
+                        navigate(providersPath(name));
+                      }}
+                      onConfigure={() => {
+                        onClose();
+                        navigate(settingsHref("models", null, false, null, "providers"));
+                      }}
+                    />
+                  </span>
+                </div>
+              )}
+              {noUsableLaunchers && (
+                <p role="alert" className={ERROR} data-testid="draft-agent-no-launchers">{t("inbox-inboxdialogs.agent_no_launchers")}</p>
+              )}
+              {agentLaunchersErr && (
+                <p role="alert" className="text-xs text-orange">
+                  {t("inbox-inboxdialogs.agent_launchers_failed")}{" "}
+                  <button type="button" onClick={() => setAgentReloadSeq((n) => n + 1)} className="text-accent-ink hover:underline">
+                    {t("inbox-inboxdialogs.agent_retry")}
+                  </button>
+                </p>
+              )}
+              <div>
+                <label className="mb-1 block text-xs font-medium text-ink-2" htmlFor="draft-agent-instruction">
+                  {t("inbox-inboxdialogs.agent_instruction_label")}
+                </label>
+                <textarea
+                  id="draft-agent-instruction"
+                  value={agentInstruction}
+                  onChange={(e) => setAgentInstruction(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                      e.preventDefault();
+                      void startAgentDraft();
+                    }
+                  }}
+                  disabled={agentSubmitting}
+                  rows={4}
+                  placeholder={t("inbox-inboxdialogs.agent_instruction_placeholder")}
+                  className="block w-full resize-y rounded-control bg-field px-3 py-2 text-sm leading-relaxed text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-50"
+                />
+              </div>
+              {agentError && <p role="alert" className={ERROR}>{agentError}</p>}
+            </div>
           )}
         </div>
-      )}
-      {proposed.length > 0 && (
-        <div className="mb-3">
-          <p className="mb-1 text-[11.5px] font-medium text-ink-3">{t("inbox-inboxdialogs.changes_on_send")}</p>
-          {proposed.map((c) => {
-            const on = !dropped.includes(docChangeKey(c));
-            return (
-              <label key={docChangeKey(c)} className="flex cursor-pointer items-center gap-2 py-1 text-[12.5px] text-ink">
-                <input
-                  type="checkbox"
-                  checked={on}
-                  onChange={() => keepDropped(key, on ? [...dropped, docChangeKey(c)] : dropped.filter((k) => k !== docChangeKey(c)))}
-                  className="size-3.5 accent-[var(--accent)]"
-                />
-                <span className={cx("truncate", !on && "text-ink-3 line-through")}>{docChangeLine(c, item.doc)}</span>
-              </label>
-            );
-          })}
+      ) : (
+        <div id="draft-panel-quick" role="tabpanel" aria-labelledby="draft-tab-quick">
+          {agentText && agent && (agent.note || agent.session_id) && (
+            <div className="mb-3 rounded-[10px] bg-accent-tint px-3 py-2.5">
+              {agent.note && <p className="text-[12px] leading-relaxed text-ink-2"><Spark />{agent.note}</p>}
+              {mid && sid && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    openInboxConversation(mid, sid, item.manager);
+                  }}
+                  className="mt-1.5 flex items-center gap-1 text-[12px] font-medium whitespace-nowrap text-accent-ink hover:underline"
+                >
+                  <Icon name="list" size={12} stroke={2.2} />
+                  {t("inbox-inboxdialogs.view_process")}
+                </button>
+              )}
+            </div>
+          )}
+          {proposed.length > 0 && (
+            <div className="mb-3">
+              <p className="mb-1 text-[11.5px] font-medium text-ink-3">{t("inbox-inboxdialogs.changes_on_send")}</p>
+              {proposed.map((c) => {
+                const on = !dropped.includes(docChangeKey(c));
+                return (
+                  <label key={docChangeKey(c)} className="flex cursor-pointer items-center gap-2 py-1 text-[12.5px] text-ink">
+                    <input
+                      type="checkbox"
+                      checked={on}
+                      onChange={() => keepDropped(key, on ? [...dropped, docChangeKey(c)] : dropped.filter((k) => k !== docChangeKey(c)))}
+                      className="size-3.5 accent-[var(--accent)]"
+                    />
+                    <span className={cx("truncate", !on && "text-ink-3 line-through")}>{docChangeLine(c, item.doc)}</span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          {eligibleSenders && <OutboundSenderPicker selection={sender} tone={tone} className="mb-3" />}
+          {replyNote && <p className="mb-2 text-[11.5px] leading-relaxed text-ink-3">{replyNote}</p>}
+          <div className="relative">
+            <textarea
+              ref={box}
+              value={text}
+              onChange={(e) => keepText(e.target.value)}
+              disabled={loading}
+              rows={8}
+              aria-label={t("inbox-inboxdialogs.reply_label")}
+              placeholder={loading ? "" : t("inbox-inboxdialogs.reply_placeholder")}
+              className="block w-full resize-y rounded-control bg-field px-3 py-2.5 text-[13.5px] leading-relaxed text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-50"
+            />
+            {loading && (
+              <div className="pointer-events-none absolute top-3 left-3">
+                <Loading label={t("inbox-inboxdialogs.drafting")} />
+              </div>
+            )}
+          </div>
+          {error && <p className={ERROR}>{error}</p>}
+          <form
+            className="mt-3 flex items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!loading) void load(instruction);
+            }}
+          >
+            <input
+              value={instruction}
+              onChange={(e) => setInstruction(e.target.value)}
+              placeholder={t("inbox-inboxdialogs.instruction_placeholder")}
+              aria-label={t("inbox-inboxdialogs.instruction_label")}
+              className="h-8 min-w-0 flex-1 rounded-control bg-field px-3 text-[12.5px] text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
+            />
+            <Button type="submit" tone="secondary" icon="retry" busy={loading}>{t("inbox-inboxdialogs.rewrite")}</Button>
+          </form>
         </div>
       )}
-      {eligibleSenders && <OutboundSenderPicker selection={sender} tone={tone} className="mb-3" />}
-      {replyNote && <p className="mb-2 text-[11.5px] leading-relaxed text-ink-3">{replyNote}</p>}
-      <div className="relative">
-        <textarea
-          ref={box}
-          value={text}
-          onChange={(e) => keepText(e.target.value)}
-          disabled={loading}
-          rows={8}
-          aria-label={t("inbox-inboxdialogs.reply_label")}
-          placeholder={loading ? "" : t("inbox-inboxdialogs.reply_placeholder")}
-          className="block w-full resize-y rounded-control bg-field px-3 py-2.5 text-[13.5px] leading-relaxed text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-50"
-        />
-        {loading && (
-          <div className="pointer-events-none absolute top-3 left-3">
-            <Loading label={t("inbox-inboxdialogs.drafting")} />
-          </div>
-        )}
-      </div>
-      {error && <p className={ERROR}>{error}</p>}
-      <form
-        className="mt-3 flex items-center gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!loading) void load(instruction);
-        }}
-      >
-        <input
-          value={instruction}
-          onChange={(e) => setInstruction(e.target.value)}
-          placeholder={t("inbox-inboxdialogs.instruction_placeholder")}
-          aria-label={t("inbox-inboxdialogs.instruction_label")}
-          className="h-8 min-w-0 flex-1 rounded-control bg-field px-3 text-[12.5px] text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
-        />
-        <Button type="submit" tone="secondary" icon="retry" busy={loading}>{t("inbox-inboxdialogs.rewrite")}</Button>
-      </form>
     </Dialog>
   );
 }

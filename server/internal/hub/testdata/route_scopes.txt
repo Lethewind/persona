@@ -960,6 +960,7 @@ inbox.write          POST /api/v1/inbox/todo/undo
 inbox.write          POST /api/v1/inbox/{id}/doc/status
 inbox.write          POST /api/v1/inbox/{id}/done
 inbox.write          POST /api/v1/inbox/{id}/draft
+inbox.write          POST /api/v1/inbox/{id}/draft-agent
 inbox.write          POST /api/v1/inbox/{id}/handoff
 -                    POST /api/v1/inbox/{id}/handoff/queue
 inbox.write          POST /api/v1/inbox/{id}/reply

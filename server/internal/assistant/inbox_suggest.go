@@ -163,7 +163,7 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 			// While the item's own agent is still starting (SessionID not yet recorded), both a lookup error and a
 			// hand-off match are provisional: once Agent.SessionID is populated, handedItem gives the item's own
 			// processing conversation precedence over any recorded hand-off to the same session.
-			return got, ref, sessionID != "" && (err != nil || ref != nil) && b.itemAgentStarting(item), err
+			return got, ref, sessionID != "" && (((err != nil || ref != nil) && b.itemAgentStarting(item)) || (err != nil && b.draftAgentStarting.Active(item))), err
 		}
 		got := b.itemOfAgent(sessionID)
 		if got == nil {

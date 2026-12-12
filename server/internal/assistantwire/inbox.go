@@ -35,6 +35,7 @@ var InboxRoutes = []string{
 	"GET /api/v1/inbox/{id}/senders",
 	"POST /api/v1/inbox/{id}/done",
 	"POST /api/v1/inbox/{id}/draft",
+	"POST /api/v1/inbox/{id}/draft-agent",
 	"POST /api/v1/inbox/{id}/reply",
 	"POST /api/v1/inbox/{id}/retry",
 	"POST /api/v1/inbox/{id}/suggestion",

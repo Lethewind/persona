@@ -212,6 +212,42 @@ func RenderInboxDraftInput(in InboxDraftInput) string {
 	return render("inbox/draft_input", in)
 }
 
+// InboxDraftAgent is the first message of an on-demand drafting Agent session (POST /api/v1/inbox/{id}/draft-agent).
+// The session runs under OriginInbox (read-only sandbox) and writes its drafted reply back via inbox_suggest(item, kind="reply").
+type InboxDraftAgent struct {
+	Language             string // Native language name; empty preserves the legacy Chinese output.
+	Owner                string
+	EventID              string
+	Title                string
+	Item                 InboxItem
+	Background           *InboxDraftContext
+	OwnerStyleSamples    []string
+	OwnerStyleTag        string
+	OwnerStyleProfile    string
+	OwnerStyleProfileTag string
+	ToneCard             string
+	Notes                string
+	Context              []ExtensionContext
+	Instruction          string
+	KnowledgeDir         string
+	ChatID               string
+	Lark                 *InboxAgentLark
+	Doc                  *InboxAgentDoc
+	Moment               *InboxAgentMoment
+	Mail                 *InboxAgentMail
+	Connector            *InboxAgentConnector
+}
+
+func RenderInboxDraftAgent(a InboxDraftAgent) string {
+	if len(a.OwnerStyleSamples) > 0 && a.OwnerStyleTag == "" {
+		a.OwnerStyleTag = "owner-style-samples"
+	}
+	if a.OwnerStyleProfile != "" && a.OwnerStyleProfileTag == "" {
+		a.OwnerStyleProfileTag = "owner-style-profile"
+	}
+	return render("inbox/draft_agent", a)
+}
+
 // InboxJudge is the system prompt that links an item to one of the user's tasks (inbox/judge): since phase 1 every
 // Needs you item goes to the manager, so only its task_id is used.
 type InboxJudge struct {

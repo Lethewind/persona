@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/inboxage"
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -138,30 +138,7 @@ func (b *inboxBook) chainAdd(it *InboxItem, e InboxChainEntry) {
 	it.ChainSeq++
 	e.ID = "c" + strconv.Itoa(it.ChainSeq)
 	it.Chain = append(it.Chain, e)
-	if n := len(it.Chain); n > chainMax {
-		start := n - chainMax
-		instruction := -1
-	scan:
-		for i := n - 1; i >= 0; i-- {
-			switch it.Chain[i].Kind {
-			case ChainConfirmed, ChainRejected:
-				break scan // a later owner decision consumed every earlier instruction
-			case ChainInstructed:
-				instruction = i
-				break scan
-			}
-		}
-		if instruction >= 0 && instruction < start {
-			// Reported progress must not evict the owner instruction that a still-current replacement relies on. Keep that
-			// one older entry plus the newest entries; a later owner decision or instruction makes it ordinary history again.
-			kept := make([]InboxChainEntry, 0, chainMax)
-			kept = append(kept, it.Chain[instruction])
-			kept = append(kept, it.Chain[n-chainMax+1:]...)
-			it.Chain = kept
-		} else {
-			it.Chain = slices.Clone(it.Chain[start:])
-		}
-	}
+	it.Chain = inboxcontext.TrimChain(it.Chain, chainMax, func(e InboxChainEntry) string { return e.Kind }, ChainConfirmed, ChainRejected, ChainInstructed)
 }
 
 // synthesizedChain is what an item from before chains shows: received and triaged, from its fields.
@@ -192,58 +169,32 @@ func listedChain(it *InboxItem) []InboxChainEntry {
 	if len(it.Chain) == 0 {
 		return synthesizedChain(i18n.Default, it)
 	}
-	out := slices.Clone(it.Chain)
-	for i := range out {
-		out[i].TurnAt = nil // node-side dedup bookkeeping, never sent to the apps
-		if out[i].Kind == ChainConcluded {
-			out[i].Link = nil
+	return inboxcontext.CloneSanitizedChain(it.Chain, func(e *InboxChainEntry) {
+		e.TurnAt = nil // node-side dedup bookkeeping, never sent to the apps
+		if e.Kind == ChainConcluded {
+			e.Link = nil
 		}
-	}
-	return out
+	})
 }
 
-func tierWord(l i18n.Lang, tier string) string {
-	switch tier {
-	case TierFYI, TierNoise:
-		return i18n.T(l, "assistant-inbox_chain.tier_"+tier)
-	}
-	return i18n.T(l, "assistant-inbox_chain.tier_action")
-}
+func tierWord(l i18n.Lang, tier string) string { return inboxcontext.TierWord(l, tier) }
 
 func triagedEntry(l i18n.Lang, it *InboxItem) InboxChainEntry {
-	tier := tierWord(l, it.Tier)
-	key := inboxautoagent.TriagedChainKey(it.Tier, it.Urgent, it.ResponseTier)
-	e := InboxChainEntry{Kind: ChainTriaged, Text: i18n.T(l, key, i18n.Args{"tier": tier}), Detail: tier, Via: ViaAssistant}
-	if r := strings.TrimSpace(it.Reason); r != "" {
-		e.Detail = i18n.T(l, "assistant-inbox_chain.triaged_detail", i18n.Args{"tier": tier, "reason": r})
-	}
-	return e
+	text, detail := inboxcontext.TriagedEntryCopy(l, inboxautoagent.TriagedChainKey(it.Tier, it.Urgent, it.ResponseTier), it.Tier, it.Reason)
+	return InboxChainEntry{Kind: ChainTriaged, Text: text, Detail: detail, Via: ViaAssistant}
 }
 
 // noteTriaged records that the item was sorted at its current content. A re-triage that lands on the same tier (and
 // urgency) adds nothing: the chain holds key calls, not every pass. Under b.mu.
 func (b *inboxBook) noteTriaged(it *InboxItem) {
-	for i := len(it.Chain) - 1; i >= 0; i-- {
-		e := it.Chain[i]
-		if e.Kind == ChainTriaged {
-			if e.Text == triagedEntry(b.userLang(), it).Text {
-				return
-			}
-			break
-		}
+	e := triagedEntry(b.userLang(), it)
+	if inboxcontext.NeedsTriagedEntry(it.Chain, ChainTriaged, e.Text, func(c InboxChainEntry) string { return c.Kind }, func(c InboxChainEntry) string { return c.Text }) {
+		b.chainAdd(it, e)
 	}
-	b.chainAdd(it, triagedEntry(b.userLang(), it))
 }
 
 func receivedText(l i18n.Lang, it *InboxItem, count int, sender string) string {
-	key := "assistant-inbox_chain.received"
-	if it.Mail != nil {
-		key = "assistant-inbox_chain.received_mail"
-	}
-	if sender != "" {
-		key += "_from"
-	}
-	return i18n.T(l, key, i18n.Args{"count": count, "sender": sender})
+	return inboxcontext.ReceivedText(l, it.Mail != nil, count, sender)
 }
 
 // firstLink is where the item's first message is in its source.
@@ -259,14 +210,14 @@ func firstLink(it *InboxItem) *InboxChainLink {
 
 // sourceLink is the item's own source page, at its URL when it has one.
 func sourceLink(it *InboxItem) *InboxChainLink {
-	l := &InboxChainLink{Type: LinkSource}
-	switch {
-	case it.Connector != nil && it.Connector.URL != "":
-		l.URL = it.Connector.URL
-	case it.Doc != nil && it.Doc.URL != "":
-		l.URL = it.Doc.URL
+	var connURL, docURL string
+	if it.Connector != nil {
+		connURL = it.Connector.URL
 	}
-	return l
+	if it.Doc != nil {
+		docURL = it.Doc.URL
+	}
+	return &InboxChainLink{Type: LinkSource, URL: inboxcontext.SourceLinkURL(connURL, docURL)}
 }
 
 // inboxSeen is what an item held before a collection moved it: received entries say what came in since.
@@ -299,33 +250,21 @@ func (b *inboxBook) noteReceived(it *InboxItem, prev inboxSeen, messages []Inbox
 	it.receivedInCollection = true
 	b.captureExternalInbox(it, sourceEvent)
 	fresh := prev.last == "" && len(it.Chain) == 0
-	n := it.Count - prev.count
+	n := max(it.Count-prev.count, 1)
 	if fresh {
-		n = it.Count
+		n = max(it.Count, 1)
 	}
-	n = max(n, 1)
-	e := InboxChainEntry{Kind: ChainReceived, Count: n, Sender: it.Sender, At: it.UpdatedAt.UTC(), Via: it.Source}
-	if e.At.IsZero() || e.At.After(time.Now().Add(time.Minute)) {
-		e.At = time.Now().UTC()
+	var lastAt time.Time
+	if len(it.Chain) > 0 {
+		lastAt = it.Chain[len(it.Chain)-1].At
 	}
-	if len(it.Chain) > 0 && e.At.Before(it.Chain[len(it.Chain)-1].At) {
-		e.At = it.Chain[len(it.Chain)-1].At
-	}
+	e := InboxChainEntry{Kind: ChainReceived, Count: n, Sender: it.Sender, At: inboxcontext.ClampReceivedAt(it.UpdatedAt, time.Now(), lastAt), Via: it.Source}
 	e.Text = receivedText(b.userLang(), it, n, e.Sender)
 	switch {
 	case it.Lark != nil:
 		e.Link = &InboxChainLink{Type: LinkSource, Position: batchStart(it, prev, n, fresh)}
 	case it.Mail != nil:
-		e.Link = &InboxChainLink{Type: LinkSource}
-		for _, uid := range it.Mail.UIDs {
-			if !slices.Contains(prev.uids, uid) {
-				e.Link.UID = uid
-				break
-			}
-		}
-		if e.Link.UID == 0 && len(it.Mail.UIDs) > 0 {
-			e.Link.UID = it.Mail.UIDs[len(it.Mail.UIDs)-1]
-		}
+		e.Link = &InboxChainLink{Type: LinkSource, UID: inboxcontext.FirstNewMailUID(it.Mail.UIDs, prev.uids)}
 	default:
 		e.Link = sourceLink(it)
 	}
@@ -335,27 +274,18 @@ func (b *inboxBook) noteReceived(it *InboxItem, prev inboxSeen, messages []Inbox
 	if len(messages) == 0 && strings.TrimSpace(it.Preview) != "" && n == 1 {
 		messages = []InboxChainMessage{{Sender: it.Sender, Text: clip(oneLine(it.Preview), chainMessageText)}}
 	}
-	if len(messages) > chainMessagesMax {
-		messages = messages[len(messages)-chainMessagesMax:]
-	}
-	e.Messages = messages
-	if len(it.Chain) > 0 {
+	e.Messages = inboxcontext.TailSlice(messages, chainMessagesMax)
+	if len(it.Chain) > 0 && it.Chain[len(it.Chain)-1].Kind == ChainReceived {
 		last := &it.Chain[len(it.Chain)-1]
-		if last.Kind == ChainReceived {
-			delete(b.listMemo.kept, it.ID)
-			last.Count += e.Count
-			last.At = e.At
-			if last.Sender != e.Sender {
-				last.Sender = ""
-			}
-			last.Text = receivedText(b.userLang(), it, last.Count, last.Sender)
-			last.Via = e.Via
-			last.Messages = append(slices.Clone(last.Messages), e.Messages...)
-			if len(last.Messages) > chainMessagesMax {
-				last.Messages = last.Messages[len(last.Messages)-chainMessagesMax:]
-			}
-			return
+		delete(b.listMemo.kept, it.ID)
+		last.Count += e.Count
+		last.At, last.Via = e.At, e.Via
+		if last.Sender != e.Sender {
+			last.Sender = ""
 		}
+		last.Text = receivedText(b.userLang(), it, last.Count, last.Sender)
+		last.Messages = inboxcontext.TailSlice(append(slices.Clone(last.Messages), e.Messages...), chainMessagesMax)
+		return
 	}
 	b.chainAdd(it, e)
 }
@@ -365,36 +295,15 @@ func batchStart(it *InboxItem, prev inboxSeen, n int, fresh bool) string {
 }
 
 func contextMessages(context string, n int) []InboxChainMessage {
-	pairs := inboxview.ParseContextMessages(context, n, chainMessageText)
-	if len(pairs) == 0 {
-		return nil
-	}
-	out := make([]InboxChainMessage, len(pairs))
-	for i, p := range pairs {
-		out[i] = InboxChainMessage{Sender: p[0], Text: p[1]}
-	}
-	return out
+	return inboxcontext.MapSlice(inboxview.ParseContextMessages(context, n, chainMessageText), func(p [2]string) InboxChainMessage {
+		return InboxChainMessage{Sender: p[0], Text: p[1]}
+	})
 }
 
 // file files an item (done_by by) and records it on the chain. Under b.mu.
 func (b *inboxBook) file(it *InboxItem, at time.Time, by string) {
 	it.done(at, by)
-	key := ""
-	switch by {
-	case "user":
-		key = "done_user"
-	case "dismissed":
-		key = "done_dismissed"
-	case inboxage.Reason:
-		key = NowDoneAgedOut
-	case "read":
-		key = "done_read"
-	case doneByManager:
-		key = "done_manager"
-	case "superseded":
-		key = NowDoneSuperseded
-	}
-	if key != "" {
+	if key := inboxcontext.DoneChainKey(by, doneByManager, NowDoneAgedOut, NowDoneSuperseded); key != "" {
 		b.chainAdd(it, InboxChainEntry{Kind: ChainDone, At: at.UTC(), Text: i18n.T(b.userLang(), "assistant-inbox_chain."+key), By: by})
 	}
 }
@@ -417,15 +326,7 @@ func (b *inboxBook) noteSelfReplied(it *InboxItem, at time.Time) {
 
 // noteSent records a message Persona sent for the item. Under b.mu.
 func (b *inboxBook) noteSent(it *InboxItem, at time.Time) {
-	key := "sent_reply"
-	switch {
-	case it.Lark != nil:
-		key = "sent_lark"
-	case it.Mail != nil:
-		key = "sent_mail"
-	case it.Doc != nil, it.Moment != nil, it.Connector != nil:
-		key = "sent_comment"
-	}
+	key := inboxcontext.SentChainKey(it.Lark != nil, it.Mail != nil, it.Doc != nil || it.Moment != nil || it.Connector != nil)
 	b.chainAdd(it, InboxChainEntry{Kind: ChainSent, At: at.UTC(), Text: i18n.T(b.userLang(), "assistant-inbox_chain."+key), Link: sentLink(it)})
 	it.HandedDrafts, it.HandedCards = nil, nil // a draft handed the composer is the next send's at most, never a later one's (#28305)
 }
@@ -443,16 +344,12 @@ func sentLink(it *InboxItem) *InboxChainLink {
 
 // noteHandling records that a processing conversation took the item. Under b.mu.
 func (b *inboxBook) noteHandling(it *InboxItem, machineID, sessionID string, reused ...bool) {
-	for _, e := range it.Chain { // one entry per conversation
-		if e.Kind == ChainHandling && e.Link != nil && e.Link.SessionID == sessionID {
-			return
-		}
+	if slices.ContainsFunc(it.Chain, func(e InboxChainEntry) bool {
+		return e.Kind == ChainHandling && e.Link != nil && e.Link.SessionID == sessionID
+	}) {
+		return
 	}
-	key := "assistant-inbox_chain.handling"
-	if len(reused) > 0 && reused[0] {
-		key = "assistant-inbox_chain.handling_reused"
-	}
-	b.chainAdd(it, InboxChainEntry{Kind: ChainHandling, Text: i18n.T(b.userLang(), key),
+	b.chainAdd(it, InboxChainEntry{Kind: ChainHandling, Text: i18n.T(b.userLang(), inboxcontext.HandlingChainKey(reused)),
 		Link: &InboxChainLink{Type: LinkSession, MachineID: machineID, SessionID: sessionID}})
 }
 
@@ -474,19 +371,9 @@ func relate(a, c *InboxItem) bool {
 	if a == nil || c == nil || a == c || atomOf(a) == atomOf(c) {
 		return false
 	}
-	add := func(x, y *InboxItem) bool {
-		for _, r := range x.Related {
-			if r.ID == y.ID {
-				return false
-			}
-		}
-		if len(x.Related) >= 10 {
-			return false
-		}
-		x.Related = append(x.Related, InboxRelated{ID: y.ID, Title: y.Title, Source: y.Source})
-		return true
-	}
-	one, two := add(a, c), add(c, a)
+	var one, two bool
+	a.Related, one = inboxcontext.AppendUniqueCapped(a.Related, 10, func(r InboxRelated) bool { return r.ID == c.ID }, InboxRelated{ID: c.ID, Title: c.Title, Source: c.Source})
+	c.Related, two = inboxcontext.AppendUniqueCapped(c.Related, 10, func(r InboxRelated) bool { return r.ID == a.ID }, InboxRelated{ID: a.ID, Title: a.Title, Source: a.Source})
 	return one || two
 }
 
@@ -494,32 +381,14 @@ func relate(a, c *InboxItem) bool {
 // the manager is still preparing is "Needs you"; the manager or its agent working, or a confirmed action waiting for the
 // other side, is "In progress"; else the tier's.
 func (it *InboxItem) status() string {
-	if !it.open() {
-		return ""
+	var sugKind, handState string
+	if it.Suggestion != nil {
+		sugKind = it.Suggestion.Kind
 	}
-	if it.Tier == TierNoise {
-		return StatusNoise
+	if it.Handling != nil {
+		handState = it.Handling.State
 	}
-	if s := it.Suggestion; s != nil && s.Kind != SuggestConclusion {
-		return StatusAction
-	}
-	if h := it.Handling; h != nil && it.Suggestion == nil {
-		switch h.State {
-		case HandlingLooking, HandlingAgent:
-			if it.Urgent {
-				return StatusAction
-			}
-			return StatusWorking
-		case HandlingWaiting:
-			return StatusWorking
-		case HandlingFailed:
-			return StatusAction
-		}
-	}
-	if it.Tier == TierFYI {
-		return StatusFYI
-	}
-	return StatusAction
+	return inboxcontext.ItemStatus(it.open(), it.Tier, it.Suggestion != nil, sugKind, it.Handling != nil, handState, it.Urgent)
 }
 
 // handled protects active work and pending decisions when filing or applying rules.

@@ -123,3 +123,108 @@ func TestInboxDraftInputNilBackgroundMatchesLegacy(t *testing.T) {
 		t.Fatalf("nil background altered legacy output:\ngot:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+func TestInboxDraftAgentPromptLanguagesAndRules(t *testing.T) {
+	bg := &InboxDraftContext{
+		Now:         "2026-11-25 11:21 (Wed)",
+		ReplyTarget: "Jordan: What are you working on lately?",
+		ReplyTo:     "Reply to Jordan",
+		ChatName:    "Jordan",
+		ChatSummary: "# Jordan\nDirect sync chat",
+		PersonName:  "Jordan",
+		PersonInfo:  "Manager (Jordan) (P0)",
+		Projects: []InboxDraftProject{
+			{Name: "search-index", Summary: "Export throughput optimization landed"},
+		},
+		OwnerStyle: []string{"OK", "On it"},
+	}
+
+	for _, tc := range []struct {
+		lang    string
+		markers []string
+	}{
+		{
+			lang: "",
+			markers: []string{
+				`item: "chatconn:123"`,
+				`kind: "reply"`,
+				"inbox_suggest",
+				"严禁自己发送任何外部消息",
+				"绝不自称 AI/助手/分身",
+				"## 对方信息 · Jordan",
+				"## 用户在本会话的历史回复样本",
+				"用户对本次起草的要求：Keep it concise",
+				"<owner-style-samples>",
+				"Tone guide: direct",
+			},
+		},
+		{
+			lang: "English",
+			markers: []string{
+				`item: "chatconn:123"`,
+				`kind: "reply"`,
+				"inbox_suggest",
+				"Never send, post, delegate, or mutate external state yourself",
+				"Never self-identify as an AI/assistant/twin",
+				"## About the sender · Jordan",
+				"User's drafting instruction: Keep it concise",
+				"<owner-style-samples>",
+				"Tone guide: direct",
+			},
+		},
+		{
+			lang: "日本語",
+			markers: []string{
+				`item: "chatconn:123"`,
+				`kind: "reply"`,
+				"inbox_suggest",
+				"自分で送信・投稿・委派・外部変更をしない",
+				"AI・アシスタント・分身とは名乗らず",
+				"## 相手の情報 · Jordan",
+				"ユーザーからの起草指示：Keep it concise",
+				"<owner-style-samples>",
+				"Tone guide: direct",
+			},
+		},
+	} {
+		t.Run("lang="+tc.lang, func(t *testing.T) {
+			got := RenderInboxDraftAgent(InboxDraftAgent{
+				Language:          tc.lang,
+				Owner:             "Alex",
+				EventID:           "chatconn:123",
+				Title:             "Jordan",
+				Item:              InboxItem{Language: tc.lang, Kind: "dm", Context: "Jordan: What are you working on lately?"},
+				Background:        bg,
+				OwnerStyleSamples: []string{"Sure, looking now"},
+				ToneCard:          "Tone guide: direct",
+				Instruction:       "Keep it concise",
+				KnowledgeDir:      "~/.persona/data",
+				ChatID:            "chatconn-chat_1001",
+				Connector:         &InboxAgentConnector{Source: "chatconn", ReplyTo: "Reply to Jordan"},
+			})
+			for _, m := range tc.markers {
+				if !strings.Contains(got, m) {
+					t.Errorf("draft_agent prompt missing %q:\n%s", m, got)
+				}
+			}
+			if strings.Count(got, "</persona-context>") != 2 {
+				t.Errorf("expected exactly 2 </persona-context> tags (item + draft_context), got %d:\n%s", strings.Count(got, "</persona-context>"), got)
+			}
+		})
+	}
+
+	// Source-only read profile omits KnowledgeDir and Background cleanly.
+	restricted := RenderInboxDraftAgent(InboxDraftAgent{
+		Language: "English",
+		Owner:    "Alex",
+		EventID:  "chatconn:456",
+		Title:    "Jordan",
+		Item:     InboxItem{Language: "English", Kind: "dm", Context: "Jordan: ping"},
+	})
+	if strings.Contains(restricted, "kb_search") {
+		t.Errorf("restricted draft_agent prompt without KnowledgeDir should not suggest kb_search:\n%s", restricted)
+	}
+	if strings.Count(restricted, "</persona-context>") != 1 {
+		t.Errorf("expected 1 </persona-context> when Background is nil, got %d:\n%s", strings.Count(restricted, "</persona-context>"), restricted)
+	}
+}
