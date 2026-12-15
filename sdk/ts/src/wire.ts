@@ -7735,6 +7735,41 @@ export interface ConnectorArchiveMessage {
   media?: string[];
   /** Raw identity clues; the hub keeps only their HMAC. */
   sender_handles?: KBHandle[];
+  /** Current emoji reactions on this message when reported by the source. */
+  reactions?: ConnectorMessageReaction[];
+  /**
+   * When true on an already-archived message ID, instructs the knowledge base to refresh the message's reaction
+   * continuation line in place.
+   */
+  reactions_updated?: boolean;
+}
+
+/**
+ * A person's user ID on the connector's own service, as reported on an emoji reaction.
+ */
+export type ConnectorReactionUserID = string & { readonly __brand: "ConnectorReactionUserID" };
+/** A ConnectorReactionUserID from its raw string. */
+export function connectorReactionUserID(raw: string): ConnectorReactionUserID {
+  return raw as ConnectorReactionUserID;
+}
+
+/**
+ * One person who placed an emoji reaction on an archived message.
+ */
+export interface ConnectorReactionOperator {
+  user_id?: ConnectorReactionUserID;
+  user_name?: string;
+  at?: string;
+}
+
+/**
+ * One emoji reaction type and its operators on an archived message.
+ */
+export interface ConnectorMessageReaction {
+  key: string;
+  label?: string;
+  count?: number;
+  operators?: ConnectorReactionOperator[];
 }
 
 /**

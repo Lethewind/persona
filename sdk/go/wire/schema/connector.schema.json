@@ -1331,9 +1331,36 @@
         "text": {"type": "string"},
         "at": {"type": "string", "format": "date-time"},
         "media": {"type": "array", "items": {"type": "string"}, "description": "Refs for archive.media."},
-        "sender_handles": {"type": "array", "items": {"$ref": "kb.schema.json#/$defs/KBHandle"}, "description": "Raw identity clues; the hub keeps only their HMAC."}
+        "sender_handles": {"type": "array", "items": {"$ref": "kb.schema.json#/$defs/KBHandle"}, "description": "Raw identity clues; the hub keeps only their HMAC."},
+        "reactions": {"type": "array", "items": {"$ref": "#/$defs/ConnectorMessageReaction"}, "description": "Current emoji reactions on this message when reported by the source."},
+        "reactions_updated": {"type": "boolean", "description": "When true on an already-archived message ID, instructs the knowledge base to refresh the message's reaction continuation line in place."}
       },
       "required": ["id"]
+    },
+    "ConnectorReactionUserID": {
+      "type": "string",
+      "x-id": "ConnectorReactionUserID",
+      "description": "A person's user ID on the connector's own service, as reported on an emoji reaction."
+    },
+    "ConnectorReactionOperator": {
+      "description": "One person who placed an emoji reaction on an archived message.",
+      "type": "object",
+      "properties": {
+        "user_id": {"type": "string", "x-id": "ConnectorReactionUserID"},
+        "user_name": {"type": "string"},
+        "at": {"type": "string", "format": "date-time"}
+      }
+    },
+    "ConnectorMessageReaction": {
+      "description": "One emoji reaction type and its operators on an archived message.",
+      "type": "object",
+      "properties": {
+        "key": {"type": "string"},
+        "label": {"type": "string"},
+        "count": {"type": "integer", "minimum": 0},
+        "operators": {"type": "array", "items": {"$ref": "#/$defs/ConnectorReactionOperator"}}
+      },
+      "required": ["key"]
     },
     "ConnectorArchiveSenderType": {
       "description": "An archived message's sender class as the source reports it: \"user\" is a person, \"bot\" is a bot/app account and \"agent\" is an AI agent.",

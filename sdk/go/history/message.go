@@ -8,6 +8,24 @@ type Handle struct {
 	Value string `json:"value"`
 }
 
+// ReactionUserID is the source's identifier for a person who placed an emoji reaction.
+type ReactionUserID string
+
+// ReactionOperator is one person who placed an emoji reaction on a message.
+type ReactionOperator struct {
+	UserID   ReactionUserID `json:"user_id,omitempty"`
+	UserName string         `json:"user_name,omitempty"`
+	At       time.Time      `json:"at,omitempty"`
+}
+
+// SourceReaction summarizes one emoji reaction type on a source message.
+type SourceReaction struct {
+	Key       string             `json:"key"`
+	Label     string             `json:"label,omitempty"`
+	Count     int                `json:"count,omitempty"`
+	Operators []ReactionOperator `json:"operators,omitempty"`
+}
+
 // SourceMessage is one message as a source returns it. ID is stable within its
 // source and chat; Engine.Ingest keeps the first durable version of each ID.
 // Position is an opaque pagination token, not an identity. Missing IDs retain
@@ -38,6 +56,11 @@ type SourceMessage struct {
 	// SenderHandles are hints of who the sender is (their address, number, login: handles.go), raw and in memory
 	// only: the person keeps them hashed.
 	SenderHandles []Handle `json:"sender_handles,omitempty"`
+	// Reactions are the current emoji reactions on this message when the source reports them.
+	Reactions []SourceReaction `json:"reactions,omitempty"`
+	// ReactionsUpdated signals that this re-emitted message carries updated emoji reactions for an already-archived
+	// ID so the knowledge base can refresh its reaction continuation line in place without duplicating the message.
+	ReactionsUpdated bool `json:"reactions_updated,omitempty"`
 }
 
 // SourceSenderType is a SourceMessage's sender class as the source reports it (SenderType); "" when it does not.

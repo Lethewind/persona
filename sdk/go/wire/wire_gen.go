@@ -7556,6 +7556,32 @@ type ConnectorArchiveMessage struct {
 	Media []string `json:"media,omitempty"`
 	// Raw identity clues; the hub keeps only their HMAC.
 	SenderHandles []KBHandle `json:"sender_handles,omitempty"`
+	// Current emoji reactions on this message when reported by the source.
+	Reactions []ConnectorMessageReaction `json:"reactions,omitempty"`
+	// When true on an already-archived message ID, instructs the knowledge base to refresh the message's reaction
+	// continuation line in place.
+	ReactionsUpdated bool `json:"reactions_updated,omitempty"`
+}
+
+// ConnectorReactionUserID: A person's user ID on the connector's own service, as reported on an emoji reaction.
+type ConnectorReactionUserID string
+
+// String returns the ID as it is on the wire.
+func (v ConnectorReactionUserID) String() string { return string(v) }
+
+// ConnectorReactionOperator: one person who placed an emoji reaction on an archived message.
+type ConnectorReactionOperator struct {
+	UserID   ConnectorReactionUserID `json:"user_id,omitempty"`
+	UserName string                  `json:"user_name,omitempty"`
+	At       time.Time               `json:"at,omitzero"`
+}
+
+// ConnectorMessageReaction: one emoji reaction type and its operators on an archived message.
+type ConnectorMessageReaction struct {
+	Key       string                      `json:"key"`
+	Label     string                      `json:"label,omitempty"`
+	Count     int                         `json:"count,omitempty"`
+	Operators []ConnectorReactionOperator `json:"operators,omitempty"`
 }
 
 // ConnectorArchiveSenderType: an archived message's sender class as the source reports it: "user" is a person, "bot"
@@ -15645,6 +15671,8 @@ var newDef = map[string]func() any{
 	"ConnectorChatBatch":                  func() any { return new(ConnectorChatBatch) },
 	"ConnectorArchiveChat":                func() any { return new(ConnectorArchiveChat) },
 	"ConnectorArchiveMessage":             func() any { return new(ConnectorArchiveMessage) },
+	"ConnectorReactionOperator":           func() any { return new(ConnectorReactionOperator) },
+	"ConnectorMessageReaction":            func() any { return new(ConnectorMessageReaction) },
 	"ConnectorHistoryChats":               func() any { return new(ConnectorHistoryChats) },
 	"ConnectorHistoryChat":                func() any { return new(ConnectorHistoryChat) },
 	"ConnectorHistoryParams":              func() any { return new(ConnectorHistoryParams) },

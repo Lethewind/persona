@@ -470,13 +470,13 @@ func (e *Engine) buildLine(ctx context.Context, download DownloadFunc, c *Chat, 
 			}
 			text += " " + e.attach(ctx, download, c, m, i, media, day, recent)
 		}
-		return Line{At: m.At, Sender: sender, Text: strings.TrimSpace(text)}
+		return Line{At: m.At, Sender: sender, Text: appendFallbackReactions(strings.TrimSpace(text), m)}
 	}
 	if !recent {
 		if len(m.Media) > 0 {
 			text += " " + attachmentPlaceholder
 		}
-		return Line{At: m.At, Sender: sender, Text: strings.TrimSpace(text)}
+		return Line{At: m.At, Sender: sender, Text: appendFallbackReactions(strings.TrimSpace(text), m)}
 	}
 	for i, media := range m.Media {
 		text += " " + e.attach(ctx, download, c, m, i, media, day, true)
@@ -484,7 +484,7 @@ func (e *Engine) buildLine(ctx context.Context, download DownloadFunc, c *Chat, 
 	for _, u := range docLink.FindAllString(text, 5) {
 		e.noteDoc(u, c, m.At)
 	}
-	return Line{At: m.At, Sender: sender, Text: text}
+	return Line{At: m.At, Sender: sender, Text: appendFallbackReactions(text, m)}
 }
 
 // attachmentPlaceholder stands for an attachment that is not saved (too old, not downloaded, or failed).
