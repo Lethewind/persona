@@ -631,7 +631,7 @@ func (s *Service) confirmHandedAgent(ctx context.Context, it *InboxItem, g *Inbo
 	switch {
 	case err != nil:
 		b.chainAdd(it, InboxChainEntry{Kind: ChainFailed, At: now, Text: i18n.T(l, "assistant-inbox_chain.failed"),
-			Detail: i18n.T(l, inboxreconcile.AgentConfirmFailKey(continued))})
+			Detail: inboxreconcile.FormatAgentConfirmFailureReason(l, continued, err)})
 	case continued:
 		b.chainAdd(it, InboxChainEntry{Kind: ChainAgent, At: now, TurnAt: turnFloor,
 			Text: inboxreconcile.AgentConfirmText(l, true, text), Detail: text, Link: &InboxChainLink{Type: LinkSession, MachineID: machine, SessionID: session}})

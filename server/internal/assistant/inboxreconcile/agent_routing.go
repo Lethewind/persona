@@ -765,7 +765,7 @@ func ClassifySuggestionRouteError(
 	case errors.Is(err, errReplyPolicy):
 		return 409, assistantwire.CodeInboxReplyPolicyBlocked, "assistant-inbox.reply_policy_blocked", true, true
 	default:
-		return 0, "", "", false, false
+		return classifyDeterministicWorkspaceError(err)
 	}
 }
 
