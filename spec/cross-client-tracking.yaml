@@ -2686,3 +2686,41 @@ items:
         - docs/protocol/protocol.md
         - harmony/entry/src/main/ets/core/LarkMeetingJoin.ts
         - harmony/entry/src/main/ets/models/LarkMeetingJoinModel.ets
+
+  - id: live-swarm-board
+    title: Read-only Live Swarm Board for Antigravity Swarms
+    priority: P2
+    kind: feature
+    client_changes:
+      - Show a compact native top-bar Swarm entry (with live status dot and worker count) only when a Coding Agent session or Persona Assistant conversation has Swarm state; render zero chrome when absent.
+      - Open a read-only Live Swarm Board view showing goal/threads, member roster (with jump-to-worker session navigation), and incremental board.jsonl message feed via GET /api/v1/sessions/{machine_id}/{session_id}/swarm and GET /api/v1/assistant/conversations/{id}/swarm.
+    impact: People running multi-agent Antigravity Swarms can follow goals, worker progress, and live board messages directly from Persona without switching to a terminal TUI.
+    rollout: Additive read-only endpoints and optional SessionInfo.swarm summary alongside existing swarm_workers; older hubs omit Swarm endpoints and clients gracefully hide the entry.
+    clients:
+      server:
+        status: shipped
+        note: "Typed proto Swarm Board contracts, multi-account Antigravity discovery in server/internal/node/agyswarm, and read-only session & assistant Swarm routes (#34448)."
+      web:
+        status: shipped
+        note: "Lazy-loaded Live Swarm Board dialog and native header entry across ChatView, SplitStage, TaskPanel, SubagentPanel, and Messages; en, zh-Hans, and ja catalogs (#34448)."
+      ios:
+        status: gap
+        note: "Not yet implemented on Apple clients; planned as a follow-up using the same read-only Swarm Board routes."
+      android:
+        status: shipped
+        note: "Native Compose Live Swarm Board sheet, multi-hub GroupTranslation routing, and top-bar entry across :feature:chat and :feature:assistant; en, zh, and ja resources (#34448)."
+      harmony:
+        status: gap
+        note: "Not yet implemented on HarmonyOS."
+    exit_bar: Every client supporting Coding Agent sessions and Assistant conversations exposes the read-only Live Swarm Board with consistent member states and incremental message sync.
+    evidence:
+      issues: [34448]
+      paths:
+        - server/internal/proto/swarm.go
+        - server/internal/node/agyswarm/swarm.go
+        - server/internal/hub/swarmhttp/swarmhttp.go
+        - server/internal/assistant/swarmboard/routes.go
+        - web/src/lib/swarm-board.ts
+        - web/src/views/chat/SwarmBoardDialog.tsx
+        - android/core/contracts/src/main/kotlin/persona/core/contracts/SwarmBoard.kt
+        - android/feature/chat/src/main/kotlin/persona/feature/chat/SwarmBoardSheet.kt
