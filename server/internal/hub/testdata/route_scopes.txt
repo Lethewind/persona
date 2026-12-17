@@ -265,6 +265,7 @@ assistant.ask        GET /api/v1/assistant/conversations/{id}/feed
 -                    GET /api/v1/assistant/conversations/{id}/model/last-good
 -                    GET /api/v1/assistant/conversations/{id}/project
 -                    GET /api/v1/assistant/conversations/{id}/segments
+assistant.ask        GET /api/v1/assistant/conversations/{id}/swarm
 -                    GET /api/v1/assistant/conversations/{id}/switch/{operation}
 -                    GET /api/v1/assistant/conversations/{id}/topics
 -                    GET /api/v1/assistant/conversations/{mid}/{sid}/branches/{branch_id}
@@ -659,6 +660,7 @@ agents.read          GET /api/v1/sessions/{mid}/{sid}/screen
 -                    GET /api/v1/sessions/{mid}/{sid}/share-catalog
 -                    GET /api/v1/sessions/{mid}/{sid}/share-preview/{preview_id}
 -                    GET /api/v1/sessions/{mid}/{sid}/skills
+agents.read          GET /api/v1/sessions/{mid}/{sid}/swarm
 -                    GET /api/v1/settings/account-language
 -                    GET /api/v1/settings/collab
 -                    GET /api/v1/settings/collab/lark

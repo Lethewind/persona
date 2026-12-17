@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionlist"
 )
@@ -113,7 +112,6 @@ func (h *Hub) archivedSearchItems(manager string, allowedMachines []string) []se
 func (h *Hub) sessionInfo(w http.ResponseWriter, r *http.Request, m *Machine) {
 	sid := r.PathValue("sid")
 	archivedRow, hasArchived := h.decoratedArchivedSession(m, sid)
-	w = apierr.WithMachine(w, m.name())
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	var out json.RawMessage
@@ -138,24 +136,21 @@ func (h *Hub) sessionInfo(w http.ResponseWriter, r *http.Request, m *Machine) {
 		writeRawJSON(w, out)
 		return
 	}
+	setIfEmpty := func(k, v string) {
+		if v != "" && (obj[k] == nil || obj[k] == "") {
+			obj[k] = v
+		}
+	}
 	obj["archived"] = true
-	if obj["machine_id"] == nil || obj["machine_id"] == "" {
-		obj["machine_id"] = m.cfg.ID
-	}
-	if obj["session_id"] == nil || obj["session_id"] == "" {
-		obj["session_id"] = sid
-	}
-	if (obj["title"] == nil || obj["title"] == "") && archivedRow.Title != "" {
-		obj["title"] = archivedRow.Title
-	}
+	setIfEmpty("machine_id", m.cfg.ID)
+	setIfEmpty("session_id", sid)
+	setIfEmpty("title", archivedRow.Title)
 	if archivedRow.ArchiveChangedAt != nil && !archivedRow.ArchiveChangedAt.IsZero() {
 		obj["archive_changed_at"] = archivedRow.ArchiveChangedAt
 	}
 	if src := archivedRow.ArchiveSource(); src != nil {
 		obj["archive_source"] = src
 	}
-	if (obj["read_only_reason"] == nil || obj["read_only_reason"] == "") && archivedRow.ReadOnlyReason != "" {
-		obj["read_only_reason"] = archivedRow.ReadOnlyReason
-	}
+	setIfEmpty("read_only_reason", archivedRow.ReadOnlyReason)
 	writeJSON(w, obj)
 }

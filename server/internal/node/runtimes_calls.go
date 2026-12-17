@@ -29,7 +29,7 @@ var claimMethods = map[string]bool{"session.send": true, proto.MethodSessionSend
 	"session.items": true, "session.item": true, "session.image": true,
 	proto.MethodSessionInputPreviews: true, proto.MethodSessionItemsWindow: true,
 	"session.visualization": true, "session.fork": true,
-	"session.watch": true, "session.info": true, "session.interrupt": true}
+	"session.watch": true, "session.info": true, proto.MethodSessionSwarm: true, "session.interrupt": true}
 
 // awayReads are the calls the node answers itself for a session of a runtime that is away whose conversation is a
 // Claude transcript here (runtimeaway.go): its content, its info and the watch of its transcript.
@@ -71,6 +71,9 @@ func (n *Node) runtimeFor(ctx context.Context, method, id string) (*runtimeConn,
 		}
 		if awayReads[method] && n.runtimeTranscript(id) != "" {
 			return nil, nil // the node reads the transcript (n.file), as it does while the runtime lists the session
+		}
+		if method == proto.MethodSessionSwarm && n.hasLocalAgyConversation(id) {
+			return nil, nil
 		}
 		if claimMethods[method] || method == "session.rename" || method == "session.close" || method == "session.rewind" || method == "session.archive" || method == "session.unarchive" ||
 			method == "session.queue.edit" || method == "session.queue.send_now" {
@@ -626,6 +629,9 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 			status = n.agyRuntimeReadRow(h, row).Status
 		}
 		return map[string]any{"text": "", "status": status}, nil, true
+	case proto.MethodSessionSwarm:
+		res, err := n.runtimeSessionSwarm(ctx, h, p.SessionID, params)
+		return res, err, true
 	case "session.info":
 		// The counts a transcript gives are unknown here, and usage_unknown says so: the apps leave them out rather than
 		// show "0 tokens, 0 turns" (#8261). They stay zero for the apps older than that, which decode them as required
@@ -655,11 +661,6 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				}
 				info["permission_mode"], info["effort"] = mode, s.Effort
 				if h.agent() == agyAgent {
-					if conversation, ok := strings.CutPrefix(s.SessionID, agyAgent+"-"); ok {
-						if workers := n.agySwarmWorkers(conversation); len(workers) > 0 {
-							info["swarm_workers"] = workers
-						}
-					}
 					if s.ContextTokens > 0 || s.OutputTokensValue() > 0 {
 						info["context_tokens"] = int(s.ContextTokens)
 						info["output_tokens"] = int(s.OutputTokensValue())
@@ -670,6 +671,15 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 						info["context_breakdown"] = bd
 					}
 				}
+			}
+		}
+		if conv, _, ok := n.agyRuntimeConversation(h, p.SessionID); ok {
+			workers, summary := n.agySwarmInfoFor(n.agyRootForRuntime(h, conv), conv)
+			if len(workers) > 0 {
+				info["swarm_workers"] = workers
+			}
+			if summary != nil {
+				info["swarm"] = summary
 			}
 		}
 		// Not in its list (an older session it still has): what the node knows without the list.

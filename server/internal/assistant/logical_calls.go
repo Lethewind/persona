@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/swarmboard"
 	"github.com/nwverse/persona/server/internal/assistant/turnresume"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -622,6 +623,9 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 	if method == "session.fork" || method == DeviceAssistantAside {
 		// The response identifies the newly created branch (or side chat), not its source.
 		return out, true, nil
+	}
+	if method == proto.MethodSessionSwarm {
+		return swarmboard.RewriteLogicalBoard(out, c.MachineID, c.SessionID, active.MachineID, active.SessionID), true, nil
 	}
 	// Control replies may contain the physical session row. Only the public root
 	// is returned to the application; source references stay inside the manager.

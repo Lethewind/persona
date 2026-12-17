@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/agysubagent"
+	"github.com/nwverse/persona/server/internal/node/agyswarm"
 	"github.com/nwverse/persona/server/internal/node/vizguard"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -770,7 +771,7 @@ func (n *Node) agySubagentCall(ctx context.Context, method, id string, raw json.
 	var parentConv string
 	if a, live := n.agent(parent); live && a.Agent == agyAgent {
 		parentConv = n.agyConversation(parent, a.PaneID)
-	} else if conv, isAgy := agyConversationID(parent); isAgy {
+	} else if conv, isAgy := n.agyAnyConversationID(parent); isAgy {
 		parentConv = conv
 	} else {
 		if method == "session.unwatch" {
@@ -790,12 +791,19 @@ func (n *Node) agySubagentCall(ctx context.Context, method, id string, raw json.
 		return okResult(nil), nil, true
 	}
 	switch method {
-	case "session.info", "session.items", "session.item", "session.image", "session.visualization", "session.watch", proto.MethodSessionInputPreviews, proto.MethodSessionItemsWindow:
+	case "session.info", proto.MethodSessionSwarm, "session.items", "session.item", "session.image", "session.visualization", "session.watch", proto.MethodSessionInputPreviews, proto.MethodSessionItemsWindow:
 	default:
 		return nil, nil, false
 	}
 	if parentConv == "" || !n.agyParentSubagents(n.agyRootFor(parentConv), parentConv).children[sub] {
 		return nil, &rpc.Error{Code: codeNotFound, Message: "subagent not found"}, true
+	}
+	if method == proto.MethodSessionSwarm {
+		q, err := agyswarm.ParseRPCQuery(raw)
+		if err != nil {
+			return nil, err, true
+		}
+		return n.agySwarmBoardFor(nil, id, sub, "", n.agyRootFor(sub), q), nil, true
 	}
 	if method == "session.info" {
 		info := map[string]any{"session_id": id, "agent": agyAgent, "is_subagent": true, "parent_session_id": parent}
@@ -817,6 +825,9 @@ func (n *Node) agyPaneCall(ctx context.Context, method, id, pane string, raw jso
 		return okResult(nil), nil, true
 	case "session.info":
 		return n.agyPaneSessionInfo(id, pane), nil, true
+	case proto.MethodSessionSwarm:
+		res, err := n.sessionSwarm(ctx, id, raw)
+		return res, err, true
 	case "session.items", "session.item", "session.image", "session.visualization", "session.watch", proto.MethodSessionInputPreviews, proto.MethodSessionItemsWindow:
 	default:
 		return nil, nil, false
@@ -940,8 +951,13 @@ func (n *Node) agyPaneSessionInfo(id, pane string) map[string]any {
 		}
 	}
 	if conversation := n.agyConversation(id, pane); conversation != "" {
-		if workers := n.agySwarmWorkers(conversation); len(workers) > 0 {
-			info["swarm_workers"] = workers
+		if workers, summary := n.agySwarmInfoFor(n.agyRootFor(conversation), conversation); len(workers) > 0 || summary != nil {
+			if len(workers) > 0 {
+				info["swarm_workers"] = workers
+			}
+			if summary != nil {
+				info["swarm"] = summary
+			}
 		}
 		var breakdown *proto.ContextBreakdown
 		if runtimeRow, _, ok := n.runtimes.rowOf(agyAgent + "-" + conversation); ok {

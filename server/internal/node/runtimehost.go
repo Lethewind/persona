@@ -940,6 +940,9 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 	if hello.Runtime == agyRuntimeID {
 		rh.wakeAgyBridge()
 	}
+	if r, ok := rh.current().(interface{ rememberAgyRoot(string) }); ok && !h.isDaemon() && !hello.Caps.RemoteAgent && hello.DataDir != "" && (hello.Agent == agyAgent || (hello.Agent == "" && hello.Runtime == agyAgent)) {
+		r.rememberAgyRoot(hello.DataDir)
+	}
 	if !h.isDaemon() && isAgyDesktopRuntimeHello(hello) {
 		rh.wakeAgyDesktopBridge()
 		if n := rh.current(); n != nil {

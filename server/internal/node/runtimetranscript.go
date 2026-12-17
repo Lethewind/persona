@@ -261,6 +261,8 @@ func (n *Node) runtimeTranscriptCall(ctx context.Context, h *runtimeConn, method
 			_, _ = call("session.unwatch", map[string]any{"session_id": p.SessionID})
 		}
 		return okResult(nil), nil, true
+	case method == proto.MethodSessionSwarm:
+		return proto.EmptySwarmBoard(p.SessionID), nil, true
 	case method == "session.info":
 		info, err := n.sessionInfo(ctx, p.SessionID)
 		if err != nil || sub {

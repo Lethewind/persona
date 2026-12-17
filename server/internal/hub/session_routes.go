@@ -2,6 +2,8 @@ package hub
 
 import (
 	"net/http"
+
+	"github.com/nwverse/persona/server/internal/hub/swarmhttp"
 )
 
 // sessionRoutes are the conversations: the list, starting one, its items, and what the user does in it.
@@ -38,6 +40,9 @@ func (h *Hub) sessionRoutes(api *http.ServeMux) {
 	api.HandleFunc("POST /api/v1/sessions/{mid}/{sid}/modes", h.withClientOp("modes", h.withMachine(h.sessionModes)))
 	api.HandleFunc("POST /api/v1/machines/{mid}/spaces/{wid}/rename", h.withMachine(h.renameSpace))
 	api.HandleFunc("GET /api/v1/sessions/{mid}/{sid}/info", h.extensionReadable(h.withMachine(h.sessionInfo)))
+	api.HandleFunc("GET /api/v1/sessions/{mid}/{sid}/swarm", h.extensionReadable(h.withMachine(func(w http.ResponseWriter, r *http.Request, m *Machine) {
+		swarmhttp.Serve(w, r, m.cfg.ID, r.PathValue("sid"), m.call, readCallErr)
+	})))
 	api.HandleFunc("POST /api/v1/sessions/{mid}/{sid}/screen/before", paneAddressFullOnly(h.proxyBody("session.screen.before")))
 	api.HandleFunc("GET /api/v1/sessions/{mid}/{sid}/screen", h.extensionReadable(paneAddressFullOnly(h.proxy("session.screen", func(r *http.Request) any {
 		q := r.URL.Query()

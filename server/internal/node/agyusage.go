@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/agentexec/agy/promptnotice"
 	agytranscript "github.com/nwverse/persona/server/internal/agentexec/agy/transcript"
 	"github.com/nwverse/persona/server/internal/node/agysubagent"
+	"github.com/nwverse/persona/server/internal/node/agyswarm"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -376,7 +377,10 @@ func (n *Node) resolveAgyContextWindowIn(s *proto.Session, pass *codexListPass) 
 	if s == nil {
 		return
 	}
-	conversation, _ := strings.CutPrefix(s.SessionID, agyAgent+"-")
+	var conversation string
+	if s.SourceInstanceID != agyRemoteRuntimeID {
+		conversation, _, _ = agyswarm.ExtractConversationID(s.SessionID, s.SourceInstanceID)
+	}
 	n.resolveAgyContextIn(s, conversation, pass)
 }
 

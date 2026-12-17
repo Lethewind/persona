@@ -128,6 +128,7 @@ GET /api/v1/sessions/{mid}/{sid}/items/{iid}/full
 GET /api/v1/sessions/{mid}/{sid}/items/{iid}/image
 GET /api/v1/sessions/{mid}/{sid}/items/{iid}/visualization
 GET /api/v1/sessions/{mid}/{sid}/screen
+GET /api/v1/sessions/{mid}/{sid}/swarm
 GET /api/v1/settings/account-language # account-wide assistant/hub language, full credentials only (locale_http.go)
 GET /api/v1/settings/fleet-autonomy # the owner's own switch in the built-in manager's manager.json, owner's signed-in device only (settings_fleet_autonomy.go)
 GET /api/v1/skills
