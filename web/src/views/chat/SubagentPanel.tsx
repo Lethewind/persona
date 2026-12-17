@@ -23,6 +23,7 @@ import { Button, IconButton, Menu, toast, useMenu, type MenuItem } from "../../u
 import { Icon } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
 import { ChatView } from "./ChatView";
+import { SwarmBoardSlot, SwarmHeaderOwnerContext } from "./SwarmBoardSlot";
 import { openExpanded } from "./expanded";
 import {
   embeddedSubagentStatus,
@@ -455,6 +456,13 @@ function SubagentPanelView({
             <span className="text-ink-3">{t("chat-sessionoverview.ended")}</span>
           )}
         </span>
+        <SwarmBoardSlot
+          mid={mid}
+          sid={sid}
+          session={child}
+          working={status === "running"}
+          variant="header"
+        />
         {canStop && (
           <Button
             tone="danger"
@@ -484,7 +492,9 @@ function SubagentPanelView({
         {renderChat ? (
           renderChat({ mid, sid, embedded: true })
         ) : (
-          <ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} embedded embeddedPanel="subagent" />
+          <SwarmHeaderOwnerContext.Provider value={true}>
+            <ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} embedded embeddedPanel="subagent" />
+          </SwarmHeaderOwnerContext.Provider>
         )}
       </div>
     </div>

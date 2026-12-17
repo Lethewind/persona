@@ -3,7 +3,7 @@
 // (lib/store.ts). Smoothly falls back to legacy /api/v1/lark when connected to an older hub without /api/v1/messaging.
 // Controlled by the independent Settings › Messages page (/settings?tab=messaging), with no dependency on any
 // single connector extension.
-import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { providerLabel, refreshAgentSessions, togglePin, updateAgentPrefs, useAgentList, useAgentPrefs, type AgentSession } from "../../lib/agents";
 import { flipPin } from "../../lib/agent-actions";
 import { awaitsReply, justFinished, type AgentMutes } from "../../lib/agent-groups";
@@ -50,6 +50,7 @@ import { AgentAvatar } from "../agents/AgentAvatar";
 import { QuotaBattery, QuotaRing } from "../agents/AgentQuota";
 import { AgentConversation } from "../agents/AgentsView";
 import { useChatSurface } from "../chat/chat-surface";
+import { SwarmBoardSlot } from "../chat/SwarmBoardSlot";
 import { useMessagesHome } from "../../lib/messages-home";
 import {
   arrangeConversations, conversationPreview, larkChatsFor, unreadBadge, useLarkChats, type LarkChatsStore, type LarkConversation,
@@ -173,6 +174,18 @@ export function Messages({ id: larkId, sourceTarget, agent, coding, onToggleSide
   // Keep the existing placement and both opt-ins. A missing source can be off at the hub or hidden in this browser.
   const credential = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   const [setupOwner, setSetupOwner] = useState<string>();
+  const shellRef = useRef<HTMLDivElement>(null);
+  const [wideShell, setWideShell] = useState(false);
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el) return;
+    const sync = () => setWideShell(el.offsetWidth >= 896);
+    sync();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const headerMoreMenu = useMenu();
   const publicPlacements = usePublicUIPlacements();
   const narrow = useMedia(NARROW);
@@ -429,8 +442,19 @@ export function Messages({ id: larkId, sourceTarget, agent, coding, onToggleSide
     }
   }
 
+  const swarmInCodingHeader = Boolean(coding && codingSession && wideShell);
+  const codingSwarmSlot = coding ? (
+    <SwarmBoardSlot
+      mid={coding.mid}
+      sid={coding.sid}
+      session={codingSession}
+      working={codingSession ? stateOf(codingSession) === "working" : false}
+      variant="header"
+    />
+  ) : null;
+
   return (
-    <div className="@container flex h-full flex-col">
+    <div ref={shellRef} className="@container flex h-full flex-col">
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-4">
         {/* host-owned sidebar navigation toggle */}
         <IconButton icon="sidebar" label={t("messages.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
@@ -447,6 +471,7 @@ export function Messages({ id: larkId, sourceTarget, agent, coding, onToggleSide
           {open ? <><span className="@4xl:hidden">{title}</span><span className="hidden @4xl:inline">{t("messages.title")}</span></> : t("messages.title")}
         </h1>
         {anyLoading && <Spinner />}
+        {!swarmInCodingHeader && codingSwarmSlot}
         {toolbarPlacement.headerPinned.map((actionId) => {
           if (actionId === MESSAGES_PIN) {
             if (id) {
@@ -569,9 +594,9 @@ export function Messages({ id: larkId, sourceTarget, agent, coding, onToggleSide
         <section aria-label={t("messages.chat")} className={cx("min-h-0 min-w-0 flex-1 flex-col @4xl:flex", open ? "flex" : "hidden")}>
           {coding ? (
             <div className="flex h-full min-h-0 flex-col">
-              <CodingAgentHeader session={codingSession} machines={storeMachines} />
+              <CodingAgentHeader session={codingSession} machines={storeMachines} swarm={swarmInCodingHeader ? codingSwarmSlot : undefined} />
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                <ChatView key={`${coding.mid}/${coding.sid}`} mid={coding.mid} sid={coding.sid} embedded />
+                <ChatView key={`${coding.mid}/${coding.sid}`} mid={coding.mid} sid={coding.sid} embedded swarmInHeader />
               </div>
             </div>
           ) : agent ? (
@@ -703,7 +728,7 @@ function AgentHeader({ session }: { session?: AgentSession }) {
   );
 }
 
-function CodingAgentHeader({ session, machines }: { session?: Session; machines: readonly Machine[] }) {
+function CodingAgentHeader({ session, machines, swarm }: { session?: Session; machines: readonly Machine[]; swarm?: ReactNode }) {
   if (!session) return null;
   const machine = machines.find((m) => m.id === session.machine_id);
   const engine = resolveHostingEngine(session, machine);
@@ -715,6 +740,7 @@ function CodingAgentHeader({ session, machines }: { session?: Session; machines:
         <p className="truncate text-meta font-semibold text-ink">{sessionTitle(session)}</p>
         <p className="truncate text-submeta text-ink-3">{[t("messages.kind_coding"), engine?.name, machineLabel].filter(Boolean).join(" · ")}</p>
       </div>
+      {swarm}
     </div>
   );
 }

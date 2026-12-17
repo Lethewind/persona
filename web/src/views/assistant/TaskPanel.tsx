@@ -24,6 +24,7 @@ import { Button, cx, Dialog, IconButton, Loading, Menu, useMenu, toast, type Men
 import { Icon } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
 import { useChatSurface } from "../chat/chat-surface";
+import { SwarmBoardSlot } from "../chat/SwarmBoardSlot";
 import { PanelHeader } from "../../ui/PanelHeader";
 import { place, TaskMark, useTaskLookup, useTaskNow, useTodo } from "./Tasks";
 import { NeedsYouBody, removeTaskNow, retryTaskNow, taskMeterLabel, useRetrying, useTaskState } from "./TaskRows";
@@ -272,15 +273,24 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
     </>
   ) : undefined;
   if (target && compact) {
+    const shownSession = shown ?? getSession(target.mid, target.sid);
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <PanelHeader icon="todo" title={todo.title} onClose={onClose} actions={<>
           {detailsButton}
+          <SwarmBoardSlot
+            mid={target.mid}
+            sid={target.sid}
+            session={shownSession}
+            agentHint={chosen?.agent}
+            working={shownSession ? stateOf(shownSession) === "working" : st.status === "working"}
+            variant="header"
+          />
           {page && <OpenAgentPage page={page} onClose={onClose} />}
           <PanelMore items={taskItems} />
         </>} />
         {banner}
-        <ChatView key={`${target.mid}/${target.sid}`} mid={target.mid} sid={target.sid} embedded embeddedPanel="task" />
+        <ChatView key={`${target.mid}/${target.sid}`} mid={target.mid} sid={target.sid} embedded embeddedPanel="task" swarmInHeader />
         {pipelineDialogElement}
       </div>
     );
@@ -540,9 +550,19 @@ export function AgentPanel({ mid, sid, onClose }: { mid: string; sid: string; on
   if (compact) return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PanelHeader icon="robot" title={session ? sessionTitle(session) : t("sidepanel.agent")} onClose={onClose}
-        actions={<><OpenAgentPage page={page} onClose={onClose} /><PanelMore items={[openInWindow(page)]} /></>} />
+        actions={<>
+          <SwarmBoardSlot
+            mid={mid}
+            sid={sid}
+            session={session}
+            working={session ? stateOf(session) === "working" : false}
+            variant="header"
+          />
+          <OpenAgentPage page={page} onClose={onClose} />
+          <PanelMore items={[openInWindow(page)]} />
+        </>} />
       {pipelineRail}
-      <ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} embedded embeddedPanel="agent" />
+      <ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} embedded embeddedPanel="agent" swarmInHeader />
     </div>
   );
   return (

@@ -74,6 +74,7 @@ import { Icon } from "../ui/icons";
 import { SEARCH_FOCUS } from "../ui/SearchField";
 import { StatusMark } from "../ui/StatusMark";
 import { ChatView } from "./chat/ChatView";
+import { SwarmBoardSlot } from "./chat/SwarmBoardSlot";
 import { spaceLabel } from "../lib/space-name";
 import { sidebarConversations } from "./SidebarDirections";
 
@@ -545,6 +546,18 @@ const SplitPaneCard = memo(function SplitPaneCard({
               />
             )}
           </div>
+          {pane.target && (
+            <SwarmBoardSlot
+              mid={pane.target.mid}
+              sid={pane.target.sid}
+              assistant={session?.assistant}
+              manager={session?.manager}
+              session={session}
+              working={session ? stateOf(session) === "working" : false}
+              variant="header"
+              dense
+            />
+          )}
           <IconButton
             icon={maximized ? "collapse" : "expand"}
             size={24}
@@ -594,6 +607,7 @@ const SplitPaneCard = memo(function SplitPaneCard({
               assistant={session?.assistant}
               assistantManager={session?.manager}
               embedded
+              swarmInHeader
             />
           </ComposerSurfaceContext.Provider>
         ) : (
