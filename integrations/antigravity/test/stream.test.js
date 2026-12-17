@@ -264,6 +264,51 @@ test('AGY normalizes closed local file:// links while streaming without rewritin
   await until('live text cleared at completion', () => node.last('session.delta')?.text === '', 15_000)
 })
 
+test('AGY strips standalone Swarm open_board hint consistently across chunked live stream and cold history', { timeout: 20_000 }, async (t) => {
+  const HINT = 'Run /swarm board (default shortcut alt+s) to open the live board.'
+  const { node, directory, update, chunk, promptCount } = await fixture(t)
+  const row = () => node.last('runtime.sessions')?.sessions.find((s) => s.session_id === SESSION)
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Start the swarm.' })
+  await promptCount(1)
+
+  const body = `Swarm launched.\n\n\`\`\`\n${HINT}\n\`\`\`\n\nYou can run "${HINT}" in CLI.`
+  const rawFull = `${body}\r\n\r\n  ${HINT}  \r\n`
+  const beforeDeltas = node.all('session.delta').length
+  // First token streams with zero extra delay.
+  await chunk('Swarm ', 'Swarm ')
+  await chunk(`launched.\n\n\`\`\`\n${HINT}\n\`\`\`\n\nYou can run "${HINT}" in CLI.`, body)
+  // Split the leaked standalone TUI hint across arbitrary chunk boundaries (including CRLF).
+  for (const part of ['\r\n\r\n  Run /sw', 'arm board (default ', 'shortcut alt+s) to ', 'open the live board.  \r', '\n']) {
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: part } })
+  }
+  // Export the raw transcript (carrying the leaked hint) just as native agy writes it.
+  const exported = [
+    userStep(0, 'Start the swarm.'),
+    replyStep(1, rawFull),
+  ]
+  transcripts(directory, exported, exported)
+  update({ end: true })
+
+  await until('turn settles cleanly with live text cleared', () =>
+    row()?.status === 'done' && node.last('session.delta')?.text === '', 15_000)
+  assert.equal(row()?.turn_error, undefined)
+
+  // Verify no streamed delta ever leaked the standalone trailing hint line.
+  const emittedDeltas = node.all('session.delta').slice(beforeDeltas).map((d) => d.text)
+  for (const text of emittedDeltas) {
+    assert.ok(!text.endsWith('Run /sw') && !text.endsWith(HINT), `delta leaked standalone hint: ${JSON.stringify(text)}`)
+  }
+  assert.ok(emittedDeltas.includes(body), 'cleaned body was streamed live')
+
+  // Verify cold history read and session summary match the cleaned live text identically.
+  const page = await node.peer.call('session.items', { session_id: SESSION })
+  assert.match(page.history, /:swarm-hint(?::|$)/)
+  const assistant = page.items.filter((it) => it.role === 'assistant' && it.kind === 'text')
+  assert.equal(assistant.length, 1)
+  assert.equal(assistant[0].text, body)
+  assert.equal(row()?.last_text, `Swarm launched. \`\`\` ${HINT} \`\`\` You can run "${HINT}" in CLI.`)
+})
+
 test('a queued prompt does not receive the executing prompt text and starts with an empty stream', { timeout: 20_000 }, async (t) => {
   const { node, update, chunk, promptCount } = await fixture(t)
   await node.peer.call('session.send', { session_id: SESSION, text: 'First request.' })

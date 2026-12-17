@@ -710,7 +710,11 @@ func TestDistBudget(t *testing.T) {
 	// Normalizing Antigravity `multi_replace_file_content` ReplacementChunks and batch `edit_file` Edits
 	// to canonical `MultiEdit` `edits` in `integrations/antigravity/lib/map.js` (#34307) raises the packed
 	// total to 523,555 B (+121 B over 523,434 B, exact measured size with Go 1.27.4).
-	const budget = 523_555
+	// Stripping standalone Antigravity Swarm TUI `open_board` hint lines across live streaming and cold history
+	// while protecting fenced code blocks and inline prose (`integrations/antigravity/src/file-links.ts`,
+	// `integrations/antigravity/lib/{file-links,map,runtime,desktop}.js`) adds 292 B packed
+	// (523,555 B -> 523,847 B, exact measured size with Go 1.27.1).
+	const budget = 523_847
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

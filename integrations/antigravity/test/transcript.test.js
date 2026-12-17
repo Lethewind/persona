@@ -770,3 +770,54 @@ for (const where of ['head', 'boundary']) {
     }
   })
 }
+
+test('cold-history session reads strip standalone Swarm open_board hints and reset pre-fix history cursors', async (t) => {
+  const HINT = 'Run /swarm board (default shortcut alt+s) to open the live board.'
+  const home = mkdtempSync(join(tmpdir(), 'agy-cold-swarm-hint-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const agyDir = join(home, '.gemini', 'antigravity-cli')
+  const rawId = '12f2aeda-46d8-46ff-92f7-599db774d105'
+  const logsDir = join(agyDir, 'brain', rawId, '.system_generated', 'logs')
+  mkdirSync(logsDir, { recursive: true })
+  const body = `Started a 5-worker read-only Swarm.\n\n~~~text\n${HINT}\n~~~\n\nYou can run "${HINT}" in CLI.`
+  const rawReply = `${body}\r\n\r\n  ${HINT}  \r\n`
+  const file = join(logsDir, 'transcript_full.jsonl')
+  writeFileSync(file, [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: '2026-12-17T06:52:00Z', content: 'Audit pipeline' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: '2026-12-17T06:53:29Z', content: rawReply },
+  ].map((s) => JSON.stringify(s)).join('\n') + '\n')
+  const settled = new Date(Date.now() - 20_000)
+  utimesSync(file, settled, settled)
+
+  const node = await startFakeNode(t)
+  const runtime = createAgyRuntime({ home, agyDir, agyBin: 'agy', socketPath: node.path, log: () => {}, coldStartGateMs: 0 })
+  t.after(() => runtime.stop())
+  runtime.start()
+  await node.ready
+
+  const session_id = `agy-${rawId}`
+  const page = await node.peer.call('session.items', { session_id })
+  assert.match(page.history, /:swarm-hint(?::|$)/)
+  const reply = page.items.find((it) => it.role === 'assistant' && it.kind === 'text')
+  assert.ok(reply)
+  assert.equal(reply.text, body)
+
+  const single = await node.peer.call('session.item', { session_id, item_id: reply.id })
+  assert.equal(single.text, body)
+
+  // Resubscribing with a pre-fix history cursor (without :swarm-hint) forces a reset with cleaned content.
+  const preFixHistory = page.history.replace(':swarm-hint', '')
+  assert.notEqual(preFixHistory, page.history)
+  const before = node.all('session.items').length
+  await node.peer.call('session.watch', { session_id, since_seq: 2, history: preFixHistory })
+  const deadline = Date.now() + 5_000
+  while (Date.now() < deadline && !node.all('session.items').slice(before).some((m) => m.history === page.history)) {
+    await new Promise((r) => setTimeout(r, 25))
+  }
+  const reset = node.all('session.items').slice(before).find((m) => m.history === page.history)
+  assert.ok(reset, 'stale pre-fix cursor triggered a history reset')
+  // Re-reading after the reset returns the cleaned cold history.
+  const reloaded = await node.peer.call('session.items', { session_id })
+  assert.equal(reloaded.history, page.history)
+  assert.equal(reloaded.items.find((it) => it.role === 'assistant' && it.kind === 'text')?.text, body)
+})

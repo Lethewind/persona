@@ -943,6 +943,110 @@ describe('antigravity transcript and tool mapping', () => {
     assert.equal(lastText, 'Opened [notes.md](/work/notes.md#L12) and ![img](/work/img.png).')
   })
 
+  it('strips standalone Swarm TUI open_board hints while protecting fenced code, inline prose, and streaming chunks', () => {
+    const HINT = 'Run /swarm board (default shortcut alt+s) to open the live board.'
+    const cases = [
+      ['trailing blank line + standalone hint', `Started a 5-worker read-only Swarm.\n\n${HINT}`, 'Started a 5-worker read-only Swarm.'],
+      ['single newline + standalone hint', `Summary.\n${HINT}`, 'Summary.'],
+      ['multiple blank lines + trailing spaces/tabs + CRLF', `Line 1\r\nLine 2\r\n\r\n  \t${HINT}\t  \r\n\r\n`, 'Line 1\r\nLine 2'],
+      ['whitespace-only blank line before hint', `Summary.\n   \n${HINT}\n`, 'Summary.'],
+      ['standalone hint at start removes leading blank lines', `${HINT}\n\nHello world.`, 'Hello world.'],
+      ['standalone hint between paragraphs collapses extra blank line', `Para 1.\n\n${HINT}\n\nPara 2.`, 'Para 1.\n\nPara 2.'],
+      ['standalone hint between paragraphs with CRLF', `Para 1.\r\n\r\n${HINT}\r\n\r\nPara 2.`, 'Para 1.\r\n\r\nPara 2.'],
+      ['standalone hint between adjacent lines keeps adjacency', `Para 1.\n${HINT}\nPara 2.`, 'Para 1.\nPara 2.'],
+      ['duplicate standalone hints at end', `Done.\n\n${HINT}\n\n${HINT}\n`, 'Done.'],
+      ['hint-only reply becomes empty', `  \n  ${HINT}  \r\n`, ''],
+      ['4-space/tab indented standalone hint stripped', `Done.\n\n    ${HINT}`, 'Done.'],
+      ['tab indented standalone hint stripped', `Done.\n\n\t${HINT}\t`, 'Done.'],
+      ['combined with file:// link rewrite', `See [notes.md](file:///work/notes.md).\n\n${HINT}`, 'See [notes.md](/work/notes.md).'],
+      ['backtick fenced code block protected', `Example:\n\n\`\`\`sh\n${HINT}\n\`\`\``, `Example:\n\n\`\`\`sh\n${HINT}\n\`\`\``],
+      ['tilde fenced code block protected', `Example:\n\n~~~text\n${HINT}\n~~~`, `Example:\n\n~~~text\n${HINT}\n~~~`],
+      ['4-backtick outer fence with nested 3-backtick fence protected', `\`\`\`\`md\n\`\`\`\n\`\`\`\n${HINT}\n\`\`\`\``, `\`\`\`\`md\n\`\`\`\n\`\`\`\n${HINT}\n\`\`\`\``],
+      ['blockquote fenced code block protected', `> \`\`\`\n> ${HINT}\n> \`\`\``, `> \`\`\`\n> ${HINT}\n> \`\`\``],
+      ['fenced code block protected while trailing standalone hint outside fence is stripped', `\`\`\`sh\n${HINT}\n\`\`\`\n\n~~~\n${HINT}\n~~~\n\n${HINT}`, `\`\`\`sh\n${HINT}\n\`\`\`\n\n~~~\n${HINT}\n~~~`],
+      ['indented code block continuation protected while hint after exit is stripped', `Example:\n\n    # CLI usage\n    ${HINT}\n\n${HINT}`, `Example:\n\n    # CLI usage\n    ${HINT}`],
+      ['inline prose quote protected', `You can run "${HINT}" in CLI`, `You can run "${HINT}" in CLI`],
+      ['inline code span protected', `Use \`${HINT}\` in terminal.`, `Use \`${HINT}\` in terminal.`],
+      ['blockquote line protected', `> ${HINT}`, `> ${HINT}`],
+      ['list item line protected', `- ${HINT}`, `- ${HINT}`],
+      ['trailing text on same line protected', `${HINT} (TUI shortcut)`, `${HINT} (TUI shortcut)`],
+      ['prefix text on same line protected', `Tip: ${HINT}`, `Tip: ${HINT}`],
+      ['ordinary text trailing blank lines untouched when no hint present', 'Hello world.\n\n', 'Hello world.\n\n'],
+      ['file:// rewrite without hint preserves trailing blank lines', '[notes](file:///work/notes.md)\n\n', '[notes](/work/notes.md)\n\n'],
+    ]
+    for (const [name, input, expected] of cases) {
+      assert.equal(cleanAssistantText(input), expected, name)
+    }
+
+    // Streaming chunk-boundary holdback: never leaks any partial hint while keeping zero latency for normal prose.
+    for (const full of [
+      `Done.\n\n${HINT}`,
+      `Done.\r\n\r\n  ${HINT}  \r\n`,
+    ]) {
+      let acc = ''
+      for (const ch of full) {
+        acc += ch
+        const cleaned = cleanAssistantText(acc, true)
+        assert.ok(!cleaned.includes('Run /swarm'), `stream leaked partial hint at ${JSON.stringify(acc)} -> ${JSON.stringify(cleaned)}`)
+        assert.ok(!cleaned.includes('/swarm board'), `stream leaked board cmd at ${JSON.stringify(acc)}`)
+        if (acc === 'D') assert.equal(cleaned, 'D', 'first token latency preserved')
+        if (acc === 'Done.') assert.equal(cleaned, 'Done.', 'body preserved immediately')
+      }
+      assert.equal(cleanAssistantText(acc, true), 'Done.')
+      assert.equal(cleanAssistantText(acc, false), 'Done.')
+    }
+
+    // Streaming prefix that later diverges from the hint flushes intact immediately.
+    assert.equal(cleanAssistantText('Done.\n\nRun /swarm ', true), 'Done.')
+    assert.equal(cleanAssistantText('Done.\n\nRun /swarm status to inspect.', true), 'Done.\n\nRun /swarm status to inspect.')
+    // Streaming full hint followed by inline prose on the same line flushes intact once prose arrives.
+    assert.equal(cleanAssistantText(`Done.\n\n${HINT}`, true), 'Done.')
+    assert.equal(cleanAssistantText(`Done.\n\n${HINT} is the TUI command.`, true), `Done.\n\n${HINT} is the TUI command.`)
+    // Partial prefix inside an unclosed fenced code block is never held back during streaming.
+    assert.equal(cleanAssistantText('```sh\nRun /swarm ', true), '```sh\nRun /swarm ')
+    // Non-hint partial reply is preserved when finalized (streaming=false).
+    assert.equal(cleanAssistantText('Run', true), '')
+    assert.equal(cleanAssistantText('Run', false), 'Run')
+
+    // Cold history mapping (full + summaryOnly): strips from PLANNER_RESPONSE only, guards empty reply, keeps tool/user/thinking intact.
+    const steps = [
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: HINT },
+      {
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        thinking: HINT,
+        content: `Workers ready, see [report.md](file:///work/report.md).\n\n\`\`\`\n${HINT}\n\`\`\`\n\n${HINT}`,
+        tool_calls: [{ name: 'swarm', args: { action: 'add' } }],
+      },
+      {
+        step_index: 2,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'DONE',
+        content: `{"status":"added","open_board":"${HINT}"}`,
+      },
+      {
+        step_index: 3,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        content: `  ${HINT}  `,
+      },
+    ]
+    const mapped = stepsToItems(steps)
+    const summary = stepsToItems(steps, { summaryOnly: true })
+    const expectedReply = `Workers ready, see [report.md](/work/report.md).\n\n\`\`\`\n${HINT}\n\`\`\``
+    assert.equal(mapped.items[0].text, HINT, 'user input untouched')
+    assert.equal(mapped.items[1].text, HINT, 'thinking untouched')
+    assert.equal(mapped.items[2].text, expectedReply, 'assistant reply cleaned while preserving fenced code & file link')
+    assert.equal(mapped.items[4].text, `{"status":"added","open_board":"${HINT}"}`, 'GENERIC tool result untouched')
+    assert.equal(mapped.items.filter((it) => it.role === 'assistant' && it.kind === 'text').length, 1, 'hint-only step emits no empty text bubble')
+    assert.equal(mapped.lastText, summary.lastText, 'full and summaryOnly lastText stay identical')
+    assert.ok(mapped.lastText.startsWith('Workers ready, see [report.md](/work/report.md).'), 'hint-only later step does not clobber lastText')
+  })
+
   it('maps modes between Persona and Antigravity ACP', () => {
     assert.equal(personaModeToAgy('plan'), 'plan')
     assert.equal(personaModeToAgy('acceptEdits'), 'accept-edits')

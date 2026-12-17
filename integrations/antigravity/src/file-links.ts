@@ -129,19 +129,31 @@ function rewriteLine(line: string): string {
   return out;
 }
 
-export function cleanAssistantText(raw: unknown): string {
-  if (typeof raw !== "string" || !raw.toLowerCase().includes("file://")) return typeof raw === "string" ? raw : String(raw ?? "");
+const SWARM_HINT = "Run /swarm board (default shortcut alt+s) to open the live board.";
+
+function isSwarmHintLine(line: string, partial: boolean): boolean {
+  const s = line.replace(/^[ \t]+/, "").replace(/\r$/, "");
+  return !!s && (s.replace(/[ \t]+$/, "") === SWARM_HINT || (partial && SWARM_HINT.startsWith(s)));
+}
+
+export function cleanAssistantText(raw: unknown, streaming = false): string {
+  if (typeof raw !== "string") return String(raw ?? "");
+  const hasFile = /file:\/\//i.test(raw);
+  const hasHint = raw.includes(SWARM_HINT) || (streaming && isSwarmHintLine(raw.slice(raw.lastIndexOf("\n") + 1), true));
+  if (!hasFile && !hasHint) return raw;
   const lines = raw.split("\n");
   let fence: { ch: string; len: number } | null = null;
   let blank = true;
   let inList = false;
   let inIndented = false;
-  const out = new Array<string>(lines.length);
+  let removedHere = false;
+  let gap: string | null = null;
+  const out: string[] = [];
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? "";
+    const line = lines[i]!;
     const trimmed = line.trim();
     if (fence) {
-      out[i] = line;
+      out.push(line);
       const rest = line.replace(/^(?:[ \t]*>[ \t]?)+/, "").trim();
       if (rest.length >= fence.len && rest[0] === fence.ch && /^(`+|~+)$/.test(rest)) {
         fence = null;
@@ -149,12 +161,31 @@ export function cleanAssistantText(raw: unknown): string {
       blank = false;
       continue;
     }
-    if (inIndented) {
-      if (!trimmed || /^(?: {4}|\t)/.test(line)) {
-        out[i] = line;
+    if (inIndented && trimmed && !/^(?: {4}|\t)/.test(line)) {
+      inIndented = false;
+    }
+    if (!inIndented && isSwarmHintLine(line, streaming && i === lines.length - 1)) {
+      while (out.length && !out[out.length - 1]!.trim()) {
+        const prev = out.pop()!;
+        gap ??= prev.endsWith("\r") ? "\r" : "";
+      }
+      if (!out.length) gap = null;
+      removedHere = true;
+      continue;
+    }
+    if (removedHere) {
+      if (!trimmed) {
+        if (out.length) gap ??= line.endsWith("\r") ? "\r" : "";
         continue;
       }
-      inIndented = false;
+      if (out.length && gap !== null) out.push(gap);
+      blank = !out.length || gap !== null;
+      removedHere = false;
+      gap = null;
+    }
+    if (inIndented) {
+      out.push(line);
+      continue;
     }
     if (trimmed && !/^[ \t]/.test(line)) {
       inList = LIST_ITEM_RE.test(line) || (inList && !blank);
@@ -164,17 +195,20 @@ export function cleanAssistantText(raw: unknown): string {
     const fenceInfo = open?.[3] ?? "";
     if (fenceMarker && !(fenceMarker[0] === "`" && fenceInfo.includes("`"))) {
       fence = { ch: fenceMarker[0] ?? "`", len: fenceMarker.length };
-      out[i] = line;
+      out.push(line);
       blank = false;
       continue;
     }
     if (blank && !inList && trimmed && /^(?: {4}|\t)/.test(line)) {
       inIndented = true;
-      out[i] = line;
+      out.push(line);
       continue;
     }
     blank = !trimmed;
-    out[i] = rewriteLine(line);
+    out.push(hasFile ? rewriteLine(line) : line);
+  }
+  if (removedHere && out.length && out[out.length - 1]!.endsWith("\r")) {
+    out[out.length - 1] = out[out.length - 1]!.slice(0, -1);
   }
   return out.join("\n");
 }
