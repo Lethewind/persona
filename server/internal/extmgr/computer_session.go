@@ -170,8 +170,21 @@ func cuaConversationLabel(session string) string { return "persona-" + convID(se
 // above): then nothing runs and the error tells the model to ask the user first. conversation "" is the manager's own
 // call.
 func (h *Manager) computerCall(ctx context.Context, m *Machine, session, conversation, tool string, args map[string]any) (*proto.ComputerResult, error) {
-	res, err := h.computerCallOnce(ctx, m, session, conversation, tool, args)
-	if session == "" || h.callBackend(m) == "lcu" {
+	return h.computerCallMore(ctx, m, session, conversation, tool, args, nil)
+}
+
+// computerCallMore is computerCall with optional extra top-level params (e.g. diff, zoom_region) forwarded to
+// computer.call.
+func (h *Manager) computerCallMore(ctx context.Context, m *Machine, session, conversation, tool string, args, more map[string]any) (*proto.ComputerResult, error) {
+	return h.withCuaSession(ctx, m, session, conversation, func() (*proto.ComputerResult, error) {
+		return h.computerCallWith(ctx, m, session, conversation, tool, args, more)
+	})
+}
+
+// withCuaSession preserves the owner's stop decision for both reads and actions.
+func (h *Manager) withCuaSession(ctx context.Context, m *Machine, session, conversation string, callOnce func() (*proto.ComputerResult, error)) (*proto.ComputerResult, error) {
+	res, err := callOnce()
+	if session == "" || h.callBackend(m) == "lcu" || errors.Is(err, errComputerInspectUnsupported) {
 		return res, err
 	}
 	if !cuaSessionEnded(err) {
@@ -189,11 +202,30 @@ func (h *Manager) computerCall(ctx context.Context, m *Machine, session, convers
 		return nil, fmt.Errorf("%w (Persona could not start it again: %v)", err, serr)
 	}
 	h.logf("[%s] Cua Driver session %s had ended: started again", m.cfg.ID, session)
-	res, err = h.computerCallOnce(ctx, m, session, conversation, tool, args)
+	res, err = callOnce()
 	if err == nil || cuaAnswered(err) && !cuaSessionEnded(err) {
 		h.cuaSessions.used(m.cfg.ID, session, time.Now())
 	}
 	return res, err
+}
+
+var errComputerInspectUnsupported = errors.New("computer.inspect unsupported")
+
+// computerInspect invokes single-hop computer.inspect on a capable node with the same Cua Driver session-ended
+// handling as computerCall. Returns errComputerInspectUnsupported if the node reports unknown method so callers can
+// seamlessly fall back to legacy multi-hop computer.call RPCs.
+func (h *Manager) computerInspect(ctx context.Context, m *Machine, session, conversation string, req proto.ComputerInspectRequest) (*proto.ComputerResult, error) {
+	callOnce := func() (*proto.ComputerResult, error) {
+		var res proto.ComputerResult
+		if err := m.callBuiltin(ctx, "computer.inspect", req, &res); err != nil {
+			if strings.Contains(err.Error(), "unknown method") {
+				return nil, errComputerInspectUnsupported
+			}
+			return nil, err
+		}
+		return &res, nil
+	}
+	return h.withCuaSession(ctx, m, session, conversation, callOnce)
 }
 
 // cuaStoppedErr is what the model is told when the user stopped operating m on its screen: nothing was done, ask the

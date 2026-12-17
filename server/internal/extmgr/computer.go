@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lcuconfirm"
 	"github.com/nwverse/persona/server/internal/mcpwait"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/protectedapps"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -401,20 +402,26 @@ func (h *Manager) callComputerTool(ctx context.Context, sessionID, name string, 
 
 func (h *Manager) callComputerToolFrom(ctx context.Context, callerMachine, sessionID, name string, args json.RawMessage) proto.ToolResult {
 	var a struct {
-		Machine    string          `json:"machine"`
-		App        string          `json:"app"`
-		Query      string          `json:"query"`
-		Screenshot *bool           `json:"screenshot"`
-		Script     string          `json:"script"`
-		Steps      json.RawMessage `json:"steps"`
-		Observe    json.RawMessage `json:"observe"`
-		TimeoutMS  int             `json:"timeout_ms"`
+		Machine     string           `json:"machine"`
+		App         string           `json:"app"`
+		Query       string           `json:"query"`
+		Screenshot  *bool            `json:"screenshot"`
+		Diff        bool             `json:"diff"`
+		ZoomRegion  *proto.ImageRect `json:"zoom_region"`
+		ObserveDiff bool             `json:"observe_diff"`
+		Script      string           `json:"script"`
+		Steps       json.RawMessage  `json:"steps"`
+		Observe     json.RawMessage  `json:"observe"`
+		TimeoutMS   int              `json:"timeout_ms"`
 		// PID and WindowID name the process and window when app has more than one (computer_window.go, #7591).
 		PID      int `json:"pid"`
 		WindowID int `json:"window_id"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return proto.TextResult("bad arguments: "+err.Error(), true)
+	}
+	if a.ZoomRegion != nil && (a.ZoomRegion.X < 0 || a.ZoomRegion.Y < 0 || a.ZoomRegion.Width <= 0 || a.ZoomRegion.Height <= 0) {
+		return proto.TextResult("bad zoom_region: x and y must be >= 0 and width and height must be > 0", true)
 	}
 	m, err := h.computerMachine(a.Machine)
 	if err != nil {
@@ -462,7 +469,7 @@ func (h *Manager) callComputerToolFrom(ctx context.Context, callerMachine, sessi
 			return declined("look", r)
 		}
 		shot := a.Screenshot == nil || *a.Screenshot
-		return h.computerState(ctx, m, session, sessionID, a.App, a.Query, shot, a.PID, a.WindowID)
+		return h.computerState(ctx, m, session, sessionID, a.App, a.Query, shot, a.PID, a.WindowID, a.Diff, a.ZoomRegion)
 	}
 	var tool string
 	in := map[string]any{}
@@ -555,12 +562,17 @@ func (h *Manager) callComputerToolFrom(ctx context.Context, callerMachine, sessi
 	start := time.Now()
 	var res *proto.ComputerResult
 	var stopped string
+	var callMore map[string]any
+	if !lcu && a.ObserveDiff {
+		callMore = map[string]any{"diff": true}
+	}
+
 	if !lcu && tool == "run_steps" && unnamedSteps(a.App, a.Steps) {
-		res, stopped, err = h.runStepsOneByOne(ctx, m, session, sessionID, a.Steps, a.Observe, func(step json.RawMessage) protectedapps.Verdict {
+		res, stopped, err = h.runStepsOneByOne(ctx, m, session, sessionID, a.Steps, a.Observe, callMore, func(step json.RawMessage) protectedapps.Verdict {
 			return guard("run_steps", map[string]any{"steps": []json.RawMessage{step}})
 		})
 	} else {
-		res, err = h.computerCall(ctx, m, session, sessionID, tool, in)
+		res, err = h.computerCallMore(ctx, m, session, sessionID, tool, in, callMore)
 	}
 	h.logf("[%s] computer_run for %s: %s, %v, %s", m.cfg.ID, convID(sessionID), computerLogWhat(tool, a.Script, a.Steps),
 		time.Since(start).Round(time.Millisecond), map[bool]string{true: "failed", false: "ok"}[err != nil || stopped != ""])
@@ -596,9 +608,50 @@ func (h *Manager) computerMachineIDs() string {
 	return strings.Join(ids, ", ")
 }
 
+// computerInspectCapable: m's node supports single-hop computer.inspect (nodeproto.ComputerInspect).
+func (m *Machine) computerInspectCapable() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.info.Protocol > 0 && slices.Contains(m.info.Capabilities, nodeproto.ComputerInspect)
+}
+
+func visualCallOptions(diff bool, zoomRegion *proto.ImageRect) map[string]any {
+	if !diff && zoomRegion == nil {
+		return nil
+	}
+	more := make(map[string]any, 2)
+	if diff {
+		more["diff"] = true
+	}
+	if zoomRegion != nil {
+		more["zoom_region"] = zoomRegion
+	}
+	return more
+}
+
+func inspectAmbiguousResult(app string, amb *proto.ComputerInspectAmbiguous) proto.ToolResult {
+	pick := windowPick{
+		Processes:  amb.Processes,
+		Candidates: make([]windowCandidate, 0, len(amb.Candidates)),
+	}
+	for _, c := range amb.Candidates {
+		pick.Candidates = append(pick.Candidates, windowCandidate{
+			PID:          c.PID,
+			WindowID:     c.WindowID,
+			App:          c.App,
+			Title:        c.Title,
+			Width:        c.Width,
+			Height:       c.Height,
+			CurrentSpace: c.CurrentSpace,
+		})
+	}
+	return ambiguousWindows(app, "computer_state", pick, false)
+}
+
 // computerState: one window of app (its accessibility tree, and its screenshot), or without app the whole screen and
-// the apps and windows on it.
-func (h *Manager) computerState(ctx context.Context, m *Machine, session, conversation, app, query string, shot bool, pid, windowID int) proto.ToolResult {
+// the apps and windows on it. When the node announces nodeproto.ComputerInspect (and backend is not LCU), merges the
+// 2-3 hop lookup+read into a single computer.inspect RPC with automatic fallback to legacy multi-hop RPCs.
+func (h *Manager) computerState(ctx context.Context, m *Machine, session, conversation, app, query string, shot bool, pid, windowID int, diff bool, zoomRegion *proto.ImageRect) proto.ToolResult {
 	if h.callBackend(m) == "lcu" {
 		res, err := h.computerCall(ctx, m, session, conversation, "js", map[string]any{"code": lcuconfirm.StateJS(app, query)})
 		if err != nil {
@@ -610,20 +663,48 @@ func (h *Manager) computerState(ctx context.Context, m *Machine, session, conver
 		return computerResult(res)
 	}
 
-	if app == "" && pid == 0 {
+	if m.computerInspectCapable() {
+		req := proto.ComputerInspectRequest{
+			Session:    session,
+			Backend:    h.callBackend(m),
+			App:        app,
+			PID:        pid,
+			WindowID:   windowID,
+			Query:      query,
+			Screenshot: shot,
+			Diff:       diff,
+			ZoomRegion: zoomRegion,
+			KeepAwake:  h.cua().awake(),
+		}
+		res, err := h.computerInspect(ctx, m, session, conversation, req)
+		if err == nil {
+			if res.Ambiguous != nil {
+				return inspectAmbiguousResult(app, res.Ambiguous)
+			}
+			if !shot {
+				res.Image = nil
+			}
+			return computerResult(res)
+		}
+		if !errors.Is(err, errComputerInspectUnsupported) {
+			return proto.TextResult(err.Error(), true)
+		}
+		// Node returned unknown method: seamlessly fall back to legacy multi-hop path below.
+	}
+
+	visualMore := visualCallOptions(diff, zoomRegion)
+	if app == "" && pid == 0 && windowID == 0 {
 		tree, err := h.computerCall(ctx, m, session, conversation, "get_accessibility_tree", map[string]any{})
 		if err != nil {
 			return proto.TextResult(err.Error(), true)
 		}
 		out := computerResult(tree)
 		if shot {
-			desk, err := h.computerCall(ctx, m, session, conversation, "get_desktop_state", map[string]any{})
+			desk, err := h.computerCallMore(ctx, m, session, conversation, "get_desktop_state", map[string]any{}, visualMore)
 			if err != nil {
 				return proto.TextResult(err.Error(), true)
 			}
-			if desk.Image != nil {
-				out.Content = append(out.Content, proto.Content{Type: "image", Data: desk.Image.Data, MimeType: desk.Image.Mime})
-			}
+			appendVisualMeta(&out, desk)
 		}
 		return out
 	}
@@ -668,7 +749,7 @@ func (h *Manager) computerState(ctx context.Context, m *Machine, session, conver
 	if query != "" {
 		in["query"] = query
 	}
-	state, err := h.computerCall(ctx, m, session, conversation, "get_window_state", in)
+	state, err := h.computerCallMore(ctx, m, session, conversation, "get_window_state", in, visualMore)
 	if err != nil {
 		return proto.TextResult(err.Error(), true)
 	}
@@ -727,7 +808,50 @@ func (h *Manager) computerCallWith(ctx context.Context, m *Machine, session, con
 	return &res, nil
 }
 
-// computerResult is a tool's answer for the model: its JSON (cut at computerMost), then its screenshot.
+// computerVisualHint returns a compact visual-delta line when Unchanged or DirtyRect metadata is present, and ""
+// otherwise so results without visual-delta fields remain byte-for-byte identical.
+func computerVisualHint(r *proto.ComputerResult) string {
+	if r == nil {
+		return ""
+	}
+	if r.Unchanged {
+		return "[visual: unchanged]"
+	}
+	if r.DirtyRect != nil {
+		if r.FullWidth > 0 && r.FullHeight > 0 {
+			return fmt.Sprintf("[visual: dirty_rect=(%d,%d,%d,%d) full=%dx%d]",
+				r.DirtyRect.X, r.DirtyRect.Y, r.DirtyRect.Width, r.DirtyRect.Height, r.FullWidth, r.FullHeight)
+		}
+		return fmt.Sprintf("[visual: dirty_rect=(%d,%d,%d,%d)]",
+			r.DirtyRect.X, r.DirtyRect.Y, r.DirtyRect.Width, r.DirtyRect.Height)
+	}
+	return ""
+}
+
+// appendVisualMeta appends a desktop screenshot's visual delta hint and optional image payload onto an existing
+// tool result (used by the legacy full-screen fallback path).
+func appendVisualMeta(out *proto.ToolResult, r *proto.ComputerResult) {
+	if r == nil {
+		return
+	}
+	if hint := computerVisualHint(r); hint != "" {
+		if len(out.Content) > 0 && out.Content[0].Type == "text" {
+			if out.Content[0].Text == "" {
+				out.Content[0].Text = hint
+			} else {
+				out.Content[0].Text += "\n" + hint
+			}
+		} else {
+			out.Content = append([]proto.Content{{Type: "text", Text: hint}}, out.Content...)
+		}
+	}
+	if !r.Unchanged && r.Image != nil {
+		out.Content = append(out.Content, proto.Content{Type: "image", Data: r.Image.Data, MimeType: r.Image.Mime})
+	}
+}
+
+// computerResult is a tool's answer for the model: its JSON (cut at computerMost), optional compact visual-delta
+// metadata, then its screenshot (omitted when Unchanged is true).
 func computerResult(r *proto.ComputerResult) proto.ToolResult {
 	text := r.Text
 	if len(r.Output) > 0 {
@@ -741,9 +865,7 @@ func computerResult(r *proto.ComputerResult) proto.ToolResult {
 		text = text[:cut] + fmt.Sprintf("\n… (%d more bytes: narrow it with query)", len(text)-cut)
 	}
 	out := proto.TextResult(text, false)
-	if r.Image != nil {
-		out.Content = append(out.Content, proto.Content{Type: "image", Data: r.Image.Data, MimeType: r.Image.Mime})
-	}
+	appendVisualMeta(&out, r)
 	return out
 }
 

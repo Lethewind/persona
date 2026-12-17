@@ -105,12 +105,14 @@ In these cases tools still attempt the call, returning Cua Driver's original err
 
 The assistant's two tools (descriptions in `server/internal/prompts/mcp/computer/`):
 
-- **`computer_state {machine, app?, pid?, window_id?, query?, screenshot?}`**
-  - With `app`: `list_windows` for the app's windows. With one process, `cua.getApp(app)` in `run_script` finds its frontmost window (Cua Driver's own lookup); with several, the manager chooses (below). Then `get_window_state`: accessibility tree (markdown) plus screenshot.
+- **`computer_state {machine, app?, pid?, window_id?, query?, screenshot?, diff?, zoom_region?}`**
+  - On a node announcing `computer_inspect_v1` (`nodeproto.ComputerInspect`, non-LCU), the manager merges window disambiguation, state capture, and optional visual diff/zoom into a single `computer.inspect` RPC (built-in `cua`/`inspect`). If the node omits the capability or returns `unknown method`, the manager falls back to the legacy 2–3 hop `computer.call` flow below.
+  - With `app` (legacy fallback): `list_windows` for the app's windows. With one process, `cua.getApp(app)` in `run_script` finds its frontmost window (Cua Driver's own lookup); with several, the manager chooses (below). Then `get_window_state`: accessibility tree (markdown) plus screenshot.
   - With `pid` or `window_id`: that process's best window, or that window.
   - Without any: `get_accessibility_tree` (on-screen Apps and windows) plus `get_desktop_state` (full-screen screenshot).
-- **`computer_run {machine, steps | script, app?, pid?, window_id?, observe?, timeout_ms?}`**
-  - `steps` → `run_steps`: a sequence of actions, finding targets by role and name or `element_token`; stops on the first failure. `pid` / `window_id` (or the process chosen of an app with several) go to `run_steps` as the default window of steps that name none.
+  - With `diff: true`: the node compares pixels against the session's previous frame (64×64 Tile Diff in `node/nodekit/screenshot_diff.go`). An unchanged screen omits the image (`unchanged: true`, appended `[visual: unchanged]`); a localized change crops and encodes only the padded `dirty_rect` (`[visual: dirty_rect=(x,y,w,h) full=WxH]`). A `zoom_region: {x, y, width, height}` request takes precedence over diff and returns a PNG crop clipped to the screenshot. An empty intersection returns the full image. Zoom does not update the comparison frame.
+- **`computer_run {machine, steps | script, app?, pid?, window_id?, observe?, observe_diff?, timeout_ms?}`**
+  - `steps` → `run_steps`: a sequence of actions, finding targets by role and name or `element_token`; stops on the first failure. `pid` / `window_id` (or the process chosen of an app with several) go to `run_steps` as the default window of steps that name none. Passing `observe_diff: true` forwards top-level `diff: true` on `computer.call` to compare any screenshot the driver returns with the last observation. A first frame, a resize or a large change returns a full image.
   - `script` → `run_script`: JS with loops and conditions, up to 120 seconds. Not with `pid` / `window_id`.
 - **An app with several processes (#7591)** (`extmgr/computer_window.go`): two processes can share an app's name and
   bundle id (the user's browser and another copy of it with its own profile). Cua Driver's own lookup takes whichever it
@@ -154,7 +156,12 @@ The assistant's two tools (descriptions in `server/internal/prompts/mcp/computer
     comes 5 minutes or more after that restart with no word from the owner since. That call is taken for an
     idled-out session.
   - The node takes `start_session` only for the call's own label and with no other arguments.
-- **Why not keep a `cua-driver mcp` child resident on the node**: a session name already preserves tokens. One `call` per invocation is stateless: node restarts, hub redeployments and two concurrent chats don't affect it. It costs one extra process per call (tens of milliseconds), negligible next to Cua Driver operations (about 0.3 seconds per click, 1.3 seconds to find a window).
+- **Resident `cua-driver mcp` pool and daemon health cache (`node/nodekit/cua_mcp.go`, `node/computer.go`)**:
+  - Instead of spawning `cua-driver status` + `cua-driver call` on every step and round-tripping PNGs through temp files, the node caches daemon liveness for a short TTL (invalidated immediately on any failure) and reuses a resident `cua-driver mcp` stdio JSON-RPC client per binary (auto-initializing, recovering on crash, and reaping after idle timeout).
+  - Older `cua-driver` binaries that lack `mcp` or fail `initialize` fall back automatically to stateless `cua-driver call --screenshot-out-file`, retaining the old transport. After a disconnect, only read-only tools can be replayed. Secret fills always use the one-shot transport.
+- **Visual deltas, ROI zoom, and backward compatibility (`node/nodekit/screenshot_diff.go`, `extmgr/computer.go`)**:
+  - `proto.ComputerResult` adds `omitempty` fields (`unchanged`, `dirty_rect`, `full_width`, `full_height`, `pid`, `window_id`, `ambiguous`). When absent, hub output is byte-for-byte identical to previous releases.
+  - When `diff: true` / `observe_diff: true` or `zoom_region` is used, `computerResult` omits the image on `unchanged: true` (appending `[visual: unchanged]`) or attaches the cropped ROI image with `[visual: dirty_rect=(x,y,w,h) full=WxH]`, keeping assistant turns append-only for prompt prefix/KV-cache efficiency.
 
 **Arguments and tools**:
 - Arguments go to `cua-driver call` through stdin: no length limit, and absent from process listings.
