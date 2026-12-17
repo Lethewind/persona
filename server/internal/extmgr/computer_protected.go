@@ -7,8 +7,8 @@ package extmgr
 // (node/cua_gate.go), before any card and again after one: a call that names one of these apps or would reach one is
 // refused; while a prompt is on the screen everything is; while System Settings is open only what could reach it is
 // (its element tokens, a point where it is on top, keys while it is in front, and scripts, which cannot be checked
-// beforehand), #7560. Steps naming no app run one at a time, each checked the same way just before it runs, so a
-// prompt an earlier step brought up stops the rest. Reading the screen (computer_state) stays as it was: asked every
+// beforehand), #7560. Steps naming no app run one at a time except for a checked token sequence (Look.CanBatch).
+// Each new check stops at prompts an earlier step brought up. Reading the screen (computer_state) stays as it was: asked every
 // time. LCU asks before it touches an app, and those questions are refused for these (computer_lcu.go).
 
 import (

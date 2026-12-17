@@ -395,6 +395,8 @@ func isComputerTool(name string) bool { return name == "computer_state" || name 
 // computerMost: the most of a tool's JSON the model gets back (a window's tree runs long; it can narrow with query).
 const computerMost = 60000
 
+var computerInputGuard = protectedapps.NewInputGuard()
+
 // callComputerTool runs computer_state or computer_run for the assistant's conversation sessionID.
 func (h *Manager) callComputerTool(ctx context.Context, sessionID, name string, args json.RawMessage) proto.ToolResult {
 	return h.callComputerToolFrom(ctx, "", sessionID, name, args)
@@ -518,6 +520,7 @@ func (h *Manager) callComputerToolFrom(ctx context.Context, callerMachine, sessi
 		return proto.TextResult(protectedapps.UnreadableScript, true)
 	}
 	var known []protectedapps.App
+	var lastLook *protectedapps.Look
 	// guard checks this call, or one of its steps alone, on the Mac as it is now (protectedapps.Look.Check). LCU asks
 	// before touching any app, and those questions are refused for these (computer_lcu.go): it only checks names here.
 	guard := func(string, map[string]any) protectedapps.Verdict { return protectedapps.Verdict{} }
@@ -531,7 +534,8 @@ func (h *Manager) callComputerToolFrom(ctx context.Context, callerMachine, sessi
 	} else {
 		guard = func(tool string, in map[string]any) protectedapps.Verdict {
 			raw, _ := json.Marshal(in)
-			look := h.protectedLook(ctx, m, known)
+			look := h.protectedLook(ctx, m, nil)
+			lastLook = look
 			v := look.Check(m.name(), tool, raw)
 			known = look.Apps()
 			return v
@@ -542,6 +546,16 @@ func (h *Manager) callComputerToolFrom(ctx context.Context, callerMachine, sessi
 		return proto.TextResult(v.Why, true)
 	}
 	if v := guard(tool, in); v.Why != "" {
+		return refuse(v)
+	}
+	// A declined card must not advance the input history. Scope it to this
+	// machine as well as the conversation, including when labels coincide.
+	key := m.cfg.ID + "\x00" + session
+	rawIn, err := json.Marshal(in)
+	if err != nil {
+		return proto.TextResult("invalid computer input", true)
+	}
+	if v := computerInputGuard.CheckCallDryRun(m.name(), key, tool, rawIn, known); v.Why != "" {
 		return refuse(v)
 	}
 	what := computerSummary(h.userLang(), m.name(), tool, a.Script, a.Steps)
@@ -559,6 +573,9 @@ func (h *Manager) callComputerToolFrom(ctx context.Context, callerMachine, sessi
 			return refuse(v)
 		}
 	}
+	if v := computerInputGuard.CheckCall(m.name(), key, tool, rawIn, known); v.Why != "" {
+		return refuse(v)
+	}
 	start := time.Now()
 	var res *proto.ComputerResult
 	var stopped string
@@ -567,7 +584,7 @@ func (h *Manager) callComputerToolFrom(ctx context.Context, callerMachine, sessi
 		callMore = map[string]any{"diff": true}
 	}
 
-	if !lcu && tool == "run_steps" && unnamedSteps(a.App, a.Steps) {
+	if !lcu && tool == "run_steps" && unnamedSteps(a.App, a.Steps) && !lastLook.CanBatch(a.Steps) {
 		res, stopped, err = h.runStepsOneByOne(ctx, m, session, sessionID, a.Steps, a.Observe, callMore, func(step json.RawMessage) protectedapps.Verdict {
 			return guard("run_steps", map[string]any{"steps": []json.RawMessage{step}})
 		})

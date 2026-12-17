@@ -50,20 +50,16 @@ var cuaRead = func(ctx context.Context, tool string, args map[string]any) (json.
 // everything go.
 var cuaGateOS = runtime.GOOS
 
-// cuaVerdict is why a Cua Driver tool call is refused, "" to let it go (protectedapps.Look.Check, the same rules as
-// the assistant's computer_run). args nil: they could not be read (a `cua-driver call` given its input some other
-// way), so it is refused unless the tool only reads.
+var cuaInputGuard = protectedapps.NewInputGuard()
+
+// cuaVerdict checks direct Cua Driver calls made by agents on a Mac.
 func cuaVerdict(ctx context.Context, tool string, args json.RawMessage) string {
-	if cuaGateOS != "darwin" || !protectedapps.Acts(tool) {
+	if cuaGateOS != "darwin" {
 		return ""
 	}
-	var object map[string]json.RawMessage
-	if args == nil || json.Unmarshal(args, &object) != nil {
-		return "Refused: Persona could not read this cua-driver call's arguments to check them. Give them as one JSON " +
-			"object after the tool's name, or use the Cua Driver MCP tools."
-	}
-	look := protectedapps.NewLook(func(tool string, in map[string]any) (json.RawMessage, bool) { return cuaRead(ctx, tool, in) }, nil)
-	return look.Check("this Mac", tool, args).Why
+	return cuaInputGuard.CheckDriverCall(tool, args, func(tool string, in map[string]any) (json.RawMessage, bool) {
+		return cuaRead(ctx, tool, in)
+	})
 }
 
 // cuaCall is one `cua-driver call <tool> [json]` of a Bash command; args nil when it has none there (read from stdin).

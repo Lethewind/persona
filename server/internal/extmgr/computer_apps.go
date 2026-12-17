@@ -41,12 +41,19 @@ type approvedApp struct {
 var computerAppsMu sync.Mutex
 
 // askedEveryTime: terminals, System Settings, Keychain Access, password managers and Persona, by bundle id or by the
-// name macOS shows (English or Chinese), case aside.
+// name macOS shows (English or Chinese), case aside, normalized against Unicode confusable spoofing.
 func askedEveryTime(a approvedApp) bool {
 	if askedEveryTimeIDs[strings.ToLower(a.BundleID)] {
 		return true
 	}
-	return slices.Contains(askedEveryTimeNames, strings.ToLower(strings.TrimSpace(a.Name)))
+	if slices.Contains(askedEveryTimeNames, strings.ToLower(strings.TrimSpace(a.Name))) {
+		return true
+	}
+	if protectedapps.IsSensitiveApp(a.BundleID, a.Name) {
+		return true
+	}
+	skel := protectedapps.AppNameSkeleton(a.Name)
+	return skel != "" && slices.Contains(askedEveryTimeNames, skel)
 }
 
 var askedEveryTimeIDs = map[string]bool{

@@ -835,3 +835,43 @@ func stepsTargets(call json.RawMessage) []target {
 	}
 	return out
 }
+
+// CanBatch reports whether an unnamed sequence can use the same checked
+// snapshot. A focus change, click or key can raise a permission dialog, so
+// only a final action may activate a control. Never rely on inherited focus.
+func (l *Look) CanBatch(steps json.RawMessage) bool {
+	if l == nil || !l.windowsRead || !l.windowsOK || len(l.windows) == 0 || len(l.listed(prompt, true)) != 0 || len(l.listed(settings, false)) != 0 {
+		return false
+	}
+	var list []map[string]json.RawMessage
+	if json.Unmarshal(steps, &list) != nil || len(list) < 2 {
+		return false
+	}
+	var snapshot string
+	for i, step := range list {
+		actions := stepActions(step)
+		if len(actions) != 1 || len(step) != 1 {
+			return false
+		}
+		a := actions[0]
+		switch a.tool {
+		case "scroll", "move_cursor":
+		case "click", "type_text", "set_value":
+			if i != len(list)-1 {
+				return false
+			}
+		default:
+			return false
+		}
+		t := targetOf(a.tool, a.raw)
+		if t.desktop || t.zoom || t.nonPrimaryDisplay || len(t.points) > 0 || len(t.pids) > 0 || len(t.wids) > 0 || t.app != "" {
+			return false
+		}
+		snap, row, ok := strings.Cut(t.token, ":")
+		if !ok || !isSnapshotID(snap) || !isBareRow(row) || (i > 0 && snap != snapshot) {
+			return false
+		}
+		snapshot = snap
+	}
+	return true
+}
