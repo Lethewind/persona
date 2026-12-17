@@ -25,6 +25,9 @@ import persona.feature.chat.ConversationTopicsActions
 import persona.feature.chat.ConversationTopicsBlock
 import persona.feature.chat.ConversationTopicsController
 import persona.feature.chat.ConversationTopicsUiState
+import persona.feature.chat.SwarmBoardFilter
+import persona.feature.chat.SwarmOverviewBlock
+import persona.feature.chat.SwarmProbeState
 import persona.feature.chat.rememberConversationTopicsController
 import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
@@ -105,6 +108,9 @@ internal fun AssistantSessionInfoSheet(
     management: AssistantManagement,
     topicsController: ConversationTopicsController? = null,
     onOpenTodo: ((String) -> Unit)? = null,
+    swarmProbe: SwarmProbeState = SwarmProbeState.Hidden,
+    onOpenSwarmBoard: ((SwarmBoardFilter) -> Unit)? = null,
+    onOpenWorkerSession: ((SessionKey) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val res = LocalResources.current
@@ -124,6 +130,26 @@ internal fun AssistantSessionInfoSheet(
                 onOpenTodo = onOpenTodo,
                 onDismissSheet = onDismiss,
             )
+            val swarmPresent = swarmProbe as? SwarmProbeState.Present
+            if (swarmPresent != null && onOpenSwarmBoard != null) {
+                SwarmOverviewBlock(
+                    summary = swarmPresent.summary,
+                    members = swarmPresent.members,
+                    boardMachineId = swarmPresent.boardMachineId,
+                    fallbackMachineId = session.machineId,
+                    currentSessionKey = session,
+                    onOpenBoard = { filter ->
+                        onDismiss()
+                        onOpenSwarmBoard(filter)
+                    },
+                    onOpenWorkerSession = onOpenWorkerSession?.let { open ->
+                        { workerKey ->
+                            onDismiss()
+                            open(workerKey)
+                        }
+                    },
+                )
+            }
             Text(stringResource(R.string.assistant_info_session_text, session.sessionId), style = PersonaTheme.type.callout,
                 color = PersonaTheme.palette.ink2)
             if (!state.unavailable) AlwaysGrantsSection(state, onRetry = { scope.launch { model.load() } }, onRevoke = { confirming = it })

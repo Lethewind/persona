@@ -1529,6 +1529,20 @@ private fun ChatPageTopBar(
     val onOpenSibling = chrome.onOpenSession
     val pageFolds = ctx.pageFolds
     val pageHeaderFold = ctx.pageHeaderFold
+    var swarmBoardFilter by remember(session?.key) { mutableStateOf<SwarmBoardFilter?>(null) }
+    val swarmProbeTarget = remember(inputs.showTopBar, session?.key, session?.assistant, session?.manager, session?.agent, session?.sourceKind, session?.deleted) {
+        if (inputs.showTopBar && session != null && shouldProbeSwarm(session)) swarmBoardTargetOf(session) else null
+    }
+    val swarmOnline = ctx.connection == null || ctx.connection == ConnectionState.Online
+    val swarmWorking = session?.isForegroundWorking == true
+    val swarmProbe by rememberSwarmProbe(
+        target = swarmProbeTarget,
+        api = chrome.swarmBoard,
+        online = swarmOnline,
+        working = swarmWorking,
+        paused = swarmBoardFilter != null,
+        refreshKey = session?.agentState,
+    )
     Column(Modifier.onSizeChanged { flags.topBarHeight.intValue = it.height }) {
         val header: @Composable () -> Unit = {
             Column {
@@ -1567,6 +1581,9 @@ private fun ChatPageTopBar(
                     pendingInteractions = ctx.pageRequests.requests,
                     withdrawnTail = ctx.pageAwait.withdrawnTail,
                     onInspectContext = { openContextInspector(ctx) },
+                    swarmProbe = swarmProbe,
+                    swarmBoardOpen = swarmBoardFilter != null,
+                    onOpenSwarmBoard = if (chrome.swarmBoard != null && session != null) ({ filter -> swarmBoardFilter = filter }) else null,
                 )
                 if (tabs && session != null && onOpenSibling != null) {
                     ChatSiblingTabs(session, siblingSessions, onOpenSibling, trailing = activityPill)
@@ -1574,6 +1591,20 @@ private fun ChatPageTopBar(
                 if (inputs.showTopBar && inputs.renderStyle != ChatRenderStyle.Assistant) ChatPortChips(session?.ports)
                 if (inputs.showTopBar) ChatGoalBar(session?.goal)
             }
+        }
+        val activeSwarmFilter = swarmBoardFilter
+        val activeSwarmApi = chrome.swarmBoard
+        if (activeSwarmFilter != null && activeSwarmApi != null && session != null) {
+            val openTarget = remember(session.key, session.assistant, session.manager) { swarmBoardTargetOf(session) }
+            LiveSwarmBoardSheet(
+                target = openTarget,
+                api = activeSwarmApi,
+                initialFilter = activeSwarmFilter,
+                fallbackMachineId = session.machineId,
+                currentSessionKey = session.key,
+                onOpenWorkerSession = chrome.onOpenSubagent ?: chrome.onOpenSession,
+                onDismiss = { swarmBoardFilter = null },
+            )
         }
         val headerFold = pageHeaderFold.headerFold
         if (pageHeaderFold.foldsHeader) JFoldingHeader(

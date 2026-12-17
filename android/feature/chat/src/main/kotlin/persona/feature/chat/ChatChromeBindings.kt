@@ -111,6 +111,8 @@ data class ChatChromeBindings(
     val onArchivedRestored: ((SessionKey) -> Unit)? = null,
     /** Skill catalog queries scoped to this conversation's hub group; null when unavailable. */
     val skillCatalog: persona.core.contracts.api.SkillCatalogApi? = null,
+    /** Read-only Live Swarm Board API scoped to this conversation's hub group; null when unavailable. */
+    val swarmBoard: persona.core.contracts.api.SwarmBoardApi? = null,
     /** Mentionable Assistant directions projected from the loaded snapshot for this manager; empty outside Assistant chats. */
     val directionMentions: List<DirectionMention> = emptyList(),
     /** Home-space terminal panes API for Put in terminal on shell code blocks; null when unavailable. */

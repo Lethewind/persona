@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_swarm_entry_title">Swarm Board</string>
+    <plurals name="chat_swarm_entry_workers_count">
+        <item quantity="one">%1$d worker</item>
+        <item quantity="other">%1$d workers</item>
+    </plurals>
+    <string name="chat_swarm_entry_open_desc">Open live swarm board</string>
+    <string name="chat_swarm_topbar_a11y_with_workers">%1$s, %2$s, %3$s</string>
+    <string name="chat_swarm_topbar_a11y_no_workers">%1$s, %2$s</string>
+    <string name="chat_swarm_workers_working_summary">%1$s (%2$d working)</string>
+    <plurals name="chat_swarm_new_messages_jump">
+        <item quantity="one">%1$d new message</item>
+        <item quantity="other">%1$d new messages</item>
+    </plurals>
+    <string name="chat_swarm_overview_section">Swarm</string>
+    <string name="chat_swarm_overview_open_board">Open live board</string>
+    <string name="chat_swarm_overview_members_summary">%1$s · %2$s</string>
+
+    <string name="chat_swarm_status_active">Running</string>
+    <string name="chat_swarm_status_waiting">Waiting</string>
+    <string name="chat_swarm_status_ended">Ended</string>
+    <string name="chat_swarm_member_state_working">Working</string>
+    <string name="chat_swarm_member_state_waiting">Waiting</string>
+    <string name="chat_swarm_member_state_stopped">Stopped</string>
+    <string name="chat_swarm_member_state_unknown">Unknown</string>
+    <string name="chat_swarm_role_coordinator">Coordinator</string>
+    <string name="chat_swarm_role_worker">Worker</string>
+
+    <string name="chat_swarm_board_title">Swarm Board</string>
+    <string name="chat_swarm_board_refresh">Refresh swarm board</string>
+    <string name="chat_swarm_board_readonly_ended">Ended · Read-only</string>
+    <string name="chat_swarm_board_live_badge">Live</string>
+    <string name="chat_swarm_filter_all">All</string>
+    <string name="chat_swarm_threads_label">Threads</string>
+    <string name="chat_swarm_goal_label">Goal</string>
+    <string name="chat_swarm_members_label">Members</string>
+    <string name="chat_swarm_messages_label">Board</string>
+    <string name="chat_swarm_open_worker_session">Open session</string>
+    <string name="chat_swarm_member_seq_progress">Read #%1$d · Posted #%2$d</string>
+    <string name="chat_swarm_member_read_seq">Read #%1$d</string>
+
+    <string name="chat_swarm_message_expand">Show more</string>
+    <string name="chat_swarm_message_collapse">Show less</string>
+    <string name="chat_swarm_kind_brief">Brief</string>
+    <string name="chat_swarm_history_trimmed">Showing the latest messages.</string>
+    <string name="chat_swarm_content_truncated">Some long messages were truncated to keep loading fast.</string>
+
+    <string name="chat_swarm_empty_title">No board messages yet</string>
+    <string name="chat_swarm_empty_text">Updates from the coordinator and workers will appear here.</string>
+    <string name="chat_swarm_filtered_empty_title">No messages in this filter</string>
+    <string name="chat_swarm_filtered_empty_text">Switch back to All to see the full board.</string>
+    <string name="chat_swarm_show_all_action">Show all</string>
+    <string name="chat_swarm_load_failed">Unable to load swarm board.</string>
+    <string name="chat_swarm_forbidden">You do not have permission to view this swarm board.</string>
+    <string name="chat_swarm_unavailable">Swarm board is unavailable for this conversation.</string>
+</resources>

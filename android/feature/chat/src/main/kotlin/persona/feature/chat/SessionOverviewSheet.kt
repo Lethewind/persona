@@ -50,6 +50,7 @@ import persona.core.contracts.Session
 import persona.core.contracts.SessionInfo
 import persona.core.contracts.SessionKey
 import persona.core.contracts.archiveReason
+import persona.core.contracts.effectiveSwarmSummary
 import persona.core.contracts.localizedArchiveLabel
 import persona.core.designsystem.resolve
 import persona.core.contracts.api.ChatActions
@@ -122,6 +123,8 @@ internal fun SessionOverviewSheet(
     topicsActions: ConversationTopicsActions = ConversationTopicsActions(),
     onJumpToMessage: ((String) -> Unit)? = null,
     onInspectContext: (() -> Unit)? = null,
+    swarmProbe: SwarmProbeState = SwarmProbeState.Hidden,
+    onOpenSwarmBoard: ((SwarmBoardFilter) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val copyText = rememberCopy()
@@ -206,12 +209,16 @@ internal fun SessionOverviewSheet(
     val loadingEmbeddedSubagents = subagents.isEmpty && completeDetail.loading && session.waiting != null
     val failedEmbeddedSubagents = subagents.isEmpty && completeDetail.failed && session.waiting != null && completeDetail.row == null
     val subagentsSectionMounted = !subagents.isEmpty || loadingEmbeddedSubagents || failedEmbeddedSubagents
+    val probePresent = swarmProbe as? SwarmProbeState.Present
+    val effectiveSwarmSummary = probePresent?.summary ?: info?.effectiveSwarmSummary()
+    val swarmItemCount = remember(effectiveSwarmSummary) { swarmOverviewItemCount(effectiveSwarmSummary) }
 
     // Keep the scroll request pending until the Subagents section header is actually mounted in the list.
-    LaunchedEffect(scrollToSubagents, subagentsSectionMounted, topicsItemCount, envRows.size, totalContextRowCount, info != null, infoError != null) {
+    LaunchedEffect(scrollToSubagents, subagentsSectionMounted, topicsItemCount, swarmItemCount, envRows.size, totalContextRowCount, info != null, infoError != null) {
         if (!scrollToSubagents || !subagentsSectionMounted) return@LaunchedEffect
         val index = computeSubagentsHeaderIndex(
             topicsItemCount = topicsItemCount,
+            swarmItemCount = swarmItemCount,
             hasExternalLink = effectiveSession.externalLink != null,
             hasDelegated = !effectiveSession.assistant,
             hasAgentCommGrants = !effectiveSession.assistant,
@@ -275,6 +282,26 @@ internal fun SessionOverviewSheet(
                 onJumpToMessage = onJumpToMessage,
                 onOpenTodo = onOpenTodo,
                 onDismissSheet = onDismiss,
+            )
+
+            // 0.5 Swarm roster & Live Swarm Board entry (zero presence when absent)
+            swarmOverviewSection(
+                summary = effectiveSwarmSummary,
+                members = probePresent?.members.orEmpty(),
+                fallbackWorkers = info?.swarmWorkers.orEmpty(),
+                boardMachineId = probePresent?.boardMachineId,
+                fallbackMachineId = session.machineId,
+                currentSessionKey = session.key,
+                onOpenBoard = { filter ->
+                    onDismiss()
+                    onOpenSwarmBoard?.invoke(filter)
+                },
+                onOpenWorkerSession = onOpenSubagent?.let { open ->
+                    { workerKey ->
+                        onDismiss()
+                        open(workerKey)
+                    }
+                },
             )
 
             session.externalLink?.let { url ->
@@ -529,6 +556,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.overviewContextSectio
 
 private fun computeSubagentsHeaderIndex(
     topicsItemCount: Int,
+    swarmItemCount: Int = 0,
     hasExternalLink: Boolean,
     hasDelegated: Boolean,
     hasAgentCommGrants: Boolean,
@@ -537,7 +565,7 @@ private fun computeSubagentsHeaderIndex(
     hasInfoLoading: Boolean,
     contextRowCount: Int,
 ): Int {
-    var idx = 1 + topicsItemCount // header + Conversation Topics items (0 when empty)
+    var idx = 1 + topicsItemCount + swarmItemCount // header + Conversation Topics + Swarm items (0 when empty)
     if (hasExternalLink) idx++
     if (hasDelegated) idx++
     if (hasAgentCommGrants) idx++

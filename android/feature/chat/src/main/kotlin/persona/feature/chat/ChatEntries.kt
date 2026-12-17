@@ -91,6 +91,8 @@ data class ChatAppBindings(
     val translationSettings: TranslationSettings? = null,
     /** Skill catalog queries scoped to this hub group's connection; null when unavailable. */
     val skillCatalog: SkillCatalogApi? = null,
+    /** Read-only Live Swarm Board API scoped to this hub group's connection; null when unavailable. */
+    val swarmBoard: SwarmBoardApi? = null,
     /** Terminal panes API for Put in terminal on shell code blocks; null when unavailable. */
     val terminalPanes: TerminalPanes? = null,
     /** Web Publishing API scoped to this hub group's connection; null when unavailable. */
@@ -421,6 +423,7 @@ fun ChatDestination(
                     review = wiring?.review.takeUnless { historyReadOnly },
                     translation = wiring?.translation,
                     skillCatalog = wiring?.skillCatalog.takeUnless { historyReadOnly },
+                    swarmBoard = wiring?.swarmBoard,
                     directionMentions = directionMentions,
                     replyTranslationMode = translationPrefs?.replyMode ?: ReplyTranslationMode.Bilingual,
                     onReplyTranslationModeChange = translationSettings?.let { settings ->

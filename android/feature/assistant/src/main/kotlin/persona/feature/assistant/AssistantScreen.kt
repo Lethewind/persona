@@ -214,6 +214,7 @@ fun AssistantScreen(
     composerState: persona.feature.chat.ChatComposerState? = null,
     agentShares: persona.core.contracts.api.AgentSharesProvider? = LocalAssistantHost.current?.agentShares,
     knowledge: persona.core.contracts.api.KnowledgeConnection? = LocalAssistantHost.current?.knowledge,
+    swarmBoard: persona.core.contracts.api.SwarmBoardApi? = LocalAssistantHost.current?.swarmBoard,
 ) = PersonaTheme {
     AssistantScreenContent(
         AssistantScreenInputs(
@@ -256,6 +257,7 @@ fun AssistantScreen(
             composerState = composerState,
             agentShares = agentShares,
             knowledge = knowledge,
+            swarmBoard = swarmBoard,
         ),
     )
 }
@@ -301,6 +303,7 @@ private class AssistantScreenInputs(
     val composerState: persona.feature.chat.ChatComposerState?,
     val agentShares: persona.core.contracts.api.AgentSharesProvider?,
     val knowledge: persona.core.contracts.api.KnowledgeConnection?,
+    val swarmBoard: persona.core.contracts.api.SwarmBoardApi?,
 )
 
 @Stable
@@ -324,6 +327,7 @@ private class AssistantPageFlags {
     val mentionOpen = mutableStateOf(false)
     val starterCallError = mutableStateOf<String?>(null)
     val starterHeld = mutableStateOf(false)
+    val swarmBoardFilter = mutableStateOf<persona.feature.chat.SwarmBoardFilter?>(null)
 }
 
 @Stable
@@ -453,6 +457,8 @@ private class AssistantPageContext(
     val focusTarget: State<ChatComposerState>,
     val latestMain: State<SessionKey?>,
     val hubFeatures: Set<String> = emptySet(),
+    val swarmTarget: persona.feature.chat.SwarmBoardTarget? = null,
+    val swarmProbe: persona.feature.chat.SwarmProbeState = persona.feature.chat.SwarmProbeState.Hidden,
 ) {
     val hasChat: Boolean get() = inputs.chatContent != null || inputs.assistantChatContent != null
     val active: SessionKey? get() = view.activeSession.value?.let { SessionKey(view.activeMachine.value.orEmpty(), it) }
@@ -917,6 +923,25 @@ private fun AssistantScreenContent(inputs: AssistantScreenInputs) {
     val needsRoom = remember { NeedsRoom() }
     val focusTarget = rememberUpdatedState(composerState.composer)
     val latestMain = rememberUpdatedState(snapshot.mainSession)
+    val activeConversationRow = remember(active, snapshot.conversations) {
+        active?.let { key -> snapshot.conversations.firstOrNull { it.key == key } }
+    }
+    val swarmTarget = remember(active, inputs.demo, activeConversationRow?.manager) {
+        if (inputs.demo || active == null) null
+        else persona.feature.chat.SwarmBoardTarget.AssistantTarget(
+            conversationId = active.sessionId,
+            machineId = active.machineId.takeIf(String::isNotBlank),
+            manager = activeConversationRow?.manager?.takeIf(String::isNotBlank),
+        )
+    }
+    val swarmProbe by persona.feature.chat.rememberSwarmProbe(
+        target = swarmTarget,
+        api = inputs.swarmBoard,
+        online = inputs.hubOnline && managers.offline == null,
+        working = activeConversationRow?.isForegroundWorking == true,
+        paused = flags.swarmBoardFilter.value != null,
+        refreshKey = activeConversationRow?.agentState,
+    )
     val ctx = AssistantPageContext(
         inputs = inputs, view = view, flags = flags, composerState = composerState,
         firstMessageFlight = firstMessageFlight, managerChoice = managerChoice, snapshot = snapshot,
@@ -934,6 +959,7 @@ private fun AssistantScreenContent(inputs: AssistantScreenInputs) {
         faceState = faceState, navigationActions = navigationActions, mainChatClear = mainChatClear,
         mutations = mutations, needsRoom = needsRoom, focusTarget = focusTarget, latestMain = latestMain,
         onLatestItemChanged = onLatestItemChanged, hubFeatures = hubFeatures,
+        swarmTarget = swarmTarget, swarmProbe = swarmProbe,
     )
     latestPerformClearHolder.value = { onFailed -> ctx.performClearMain(onFailed) }
     SideEffect {
@@ -1342,6 +1368,15 @@ private fun AssistantTopBar(ctx: AssistantPageContext, headerActions: AssistantH
                 if (HeaderAction.Topics in headerActions.pinned) {
                     ConversationTopicsEntryButton(headerActions.topics, onClick = headerActions.actions.getValue(HeaderAction.Topics).onClick)
                 }
+                val swarmPresent = (ctx.swarmProbe as? persona.feature.chat.SwarmProbeState.Present)
+                    ?.takeIf { !inputs.demo && inputs.swarmBoard != null }
+                if (swarmPresent != null) {
+                    persona.feature.chat.SwarmTopBarButton(
+                        summary = swarmPresent.summary,
+                        selected = flags.swarmBoardFilter.value != null,
+                        onClick = { flags.swarmBoardFilter.value = persona.feature.chat.SwarmBoardFilter.All },
+                    )
+                }
                 if (ctx.spacePage && ctx.spacesApi != null && ctx.spaces?.track(homeSpace.orEmpty())?.builtin == false) Box {
                     JIconButton(PersonaIcons.more, stringResource(R.string.assistant_spaces_actions), { flags.spaceMenu.value = true })
                     JMenu(flags.spaceMenu.value, { flags.spaceMenu.value = false }, listOf(
@@ -1385,11 +1420,6 @@ private fun assistantHeaderActions(ctx: AssistantPageContext): AssistantHeaderAc
     val showNew = health || inSpace != null || LocalHomeChrome.current?.showSwitch != false
     val views = persona.core.moduleapi.LocalModulePlaces.current
     val actions = buildMap {
-        if (topics.shown) {
-            put(HeaderAction.Topics, JAction(stringResource(HeaderAction.Topics.label), HeaderAction.Topics.icon) {
-                ctx.view.info.value = AssistantInfo.Session
-            })
-        }
         if (showNew) {
             put(HeaderAction.NewChat, JAction(
                 stringResource(when {
@@ -1406,6 +1436,11 @@ private fun assistantHeaderActions(ctx: AssistantPageContext): AssistantHeaderAc
                 else ctx.startNewConversation()
             })
         }
+        if (topics.shown) {
+            put(HeaderAction.Topics, JAction(stringResource(HeaderAction.Topics.label), HeaderAction.Topics.icon) {
+                ctx.view.info.value = AssistantInfo.Session
+            })
+        }
         if (ctx.active != null) {
             put(HeaderAction.Overview, JAction(stringResource(R.string.assistant_info_session), HeaderAction.Overview.icon) {
                 ctx.view.info.value = AssistantInfo.Session
@@ -1417,7 +1452,10 @@ private fun assistantHeaderActions(ctx: AssistantPageContext): AssistantHeaderAc
             })
         }
     }
-    val room = if (LocalWindowLayout.current.regular) actions.size else 2
+    val swarmPresent = (ctx.swarmProbe as? persona.feature.chat.SwarmProbeState.Present)
+        ?.takeIf { !ctx.inputs.demo && ctx.inputs.swarmBoard != null } != null
+    val compactRoom = (2 - if (swarmPresent) 1 else 0).coerceAtLeast(1)
+    val room = if (LocalWindowLayout.current.regular) actions.size else compactRoom
     return AssistantHeaderActions(placement, topics, actions, room)
 }
 
@@ -1950,8 +1988,33 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
         onReadinessAction = { ctx.runReadinessAction(it) },
         info = view.info.value, demo = inputs.demo, topicsController = ctx.topicsController,
         onOpenTodo = { id -> inputs.navigator.navigate(TodoDetailRoute(id)) },
+        swarmProbe = ctx.swarmProbe,
+        onOpenSwarmBoard = if (inputs.swarmBoard != null) ({ filter ->
+            view.info.value = null
+            flags.swarmBoardFilter.value = filter
+        }) else null,
+        onOpenWorkerSession = { workerKey ->
+            view.info.value = null
+            inputs.navigator.navigate(ChatRoute(workerKey.machineId, workerKey.sessionId, ConversationKind.Agent))
+        },
         onInfoDismiss = { view.info.value = null },
     )
+    val openSwarmFilter = flags.swarmBoardFilter.value
+    val openSwarmApi = inputs.swarmBoard
+    val openSwarmTarget = ctx.swarmTarget
+    if (openSwarmFilter != null && openSwarmApi != null && openSwarmTarget != null) {
+        persona.feature.chat.LiveSwarmBoardSheet(
+            target = openSwarmTarget,
+            api = openSwarmApi,
+            initialFilter = openSwarmFilter,
+            fallbackMachineId = ctx.active?.machineId,
+            currentSessionKey = ctx.active,
+            onOpenWorkerSession = { workerKey ->
+                inputs.navigator.navigate(ChatRoute(workerKey.machineId, workerKey.sessionId, ConversationKind.Agent))
+            },
+            onDismiss = { flags.swarmBoardFilter.value = null },
+        )
+    }
     DirectionMembershipSheet(
         session = flags.directionMembership.value,
         snapshot = ctx.snapshot,
@@ -2067,6 +2130,9 @@ private fun AssistantPageDialogs(
     demo: Boolean,
     topicsController: persona.feature.chat.ConversationTopicsController? = null,
     onOpenTodo: ((String) -> Unit)? = null,
+    swarmProbe: persona.feature.chat.SwarmProbeState = persona.feature.chat.SwarmProbeState.Hidden,
+    onOpenSwarmBoard: ((persona.feature.chat.SwarmBoardFilter) -> Unit)? = null,
+    onOpenWorkerSession: ((SessionKey) -> Unit)? = null,
     onInfoDismiss: () -> Unit,
 ) {
     if (mainConversation.newMainOpen) {
@@ -2124,7 +2190,16 @@ private fun AssistantPageDialogs(
     }
     // An open conversation's "Session info" also lists what it was always allowed (#890); the rest explain in a dialog.
     val infoSession = active?.takeIf { info == AssistantInfo.Session && !demo }
-    if (infoSession != null && pageManagement != null) AssistantSessionInfoSheet(infoSession, pageManagement, topicsController, onOpenTodo, onDismiss = onInfoDismiss)
+    if (infoSession != null && pageManagement != null) AssistantSessionInfoSheet(
+        session = infoSession,
+        management = pageManagement,
+        topicsController = topicsController,
+        onOpenTodo = onOpenTodo,
+        swarmProbe = swarmProbe,
+        onOpenSwarmBoard = onOpenSwarmBoard,
+        onOpenWorkerSession = onOpenWorkerSession,
+        onDismiss = onInfoDismiss,
+    )
     else info?.let { topic ->
         JDialog(onDismiss = onInfoDismiss, title = stringResource(topic.title),
             text = when (topic) {

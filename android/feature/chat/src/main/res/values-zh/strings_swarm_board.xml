@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_swarm_entry_title">Swarm 看板</string>
+    <plurals name="chat_swarm_entry_workers_count">
+        <item quantity="other">%1$d 个 Worker</item>
+    </plurals>
+    <string name="chat_swarm_entry_open_desc">打开实时 Swarm 看板</string>
+    <string name="chat_swarm_topbar_a11y_with_workers">%1$s，%2$s，%3$s</string>
+    <string name="chat_swarm_topbar_a11y_no_workers">%1$s，%2$s</string>
+    <string name="chat_swarm_workers_working_summary">%1$s（%2$d 运行中）</string>
+    <plurals name="chat_swarm_new_messages_jump">
+        <item quantity="other">%1$d 条新消息</item>
+    </plurals>
+    <string name="chat_swarm_overview_section">Swarm 协作</string>
+    <string name="chat_swarm_overview_open_board">打开实时看板</string>
+    <string name="chat_swarm_overview_members_summary">%1$s · %2$s</string>
+
+    <string name="chat_swarm_status_active">运行中</string>
+    <string name="chat_swarm_status_waiting">等待中</string>
+    <string name="chat_swarm_status_ended">已结束</string>
+    <string name="chat_swarm_member_state_working">运行中</string>
+    <string name="chat_swarm_member_state_waiting">等待中</string>
+    <string name="chat_swarm_member_state_stopped">已停止</string>
+    <string name="chat_swarm_member_state_unknown">未知</string>
+    <string name="chat_swarm_role_coordinator">协调者</string>
+    <string name="chat_swarm_role_worker">Worker</string>
+
+    <string name="chat_swarm_board_title">Swarm 看板</string>
+    <string name="chat_swarm_board_refresh">刷新看板</string>
+    <string name="chat_swarm_board_readonly_ended">已结束 · 只读回看</string>
+    <string name="chat_swarm_board_live_badge">实时同步中</string>
+    <string name="chat_swarm_filter_all">全部</string>
+    <string name="chat_swarm_threads_label">分组</string>
+    <string name="chat_swarm_goal_label">目标</string>
+    <string name="chat_swarm_members_label">成员</string>
+    <string name="chat_swarm_messages_label">共享看板</string>
+    <string name="chat_swarm_open_worker_session">打开子会话</string>
+    <string name="chat_swarm_member_seq_progress">已读 #%1$d · 发言 #%2$d</string>
+    <string name="chat_swarm_member_read_seq">已读 #%1$d</string>
+
+    <string name="chat_swarm_message_expand">展开全文</string>
+    <string name="chat_swarm_message_collapse">收起</string>
+    <string name="chat_swarm_kind_brief">任务</string>
+    <string name="chat_swarm_history_trimmed">当前展示最新一段消息。</string>
+    <string name="chat_swarm_content_truncated">部分超长消息已按上限截断。</string>
+
+    <string name="chat_swarm_empty_title">暂无看板消息</string>
+    <string name="chat_swarm_empty_text">协调者与 Worker 的进展消息会显示在这里。</string>
+    <string name="chat_swarm_filtered_empty_title">当前筛选下暂无消息</string>
+    <string name="chat_swarm_filtered_empty_text">可切换回“全部”查看完整看板消息。</string>
+    <string name="chat_swarm_show_all_action">查看全部</string>
+    <string name="chat_swarm_load_failed">无法加载 Swarm 看板。</string>
+    <string name="chat_swarm_forbidden">当前权限无法查看该 Swarm 看板。</string>
+    <string name="chat_swarm_unavailable">当前对话暂无可用的 Swarm 看板。</string>
+</resources>

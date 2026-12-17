@@ -38,6 +38,10 @@ data class SessionInfo(
     @WireTime @SerialName("archive_changed_at") val archiveChangedAt: String? = null,
     @SerialName("archive_source") val archiveSource: ArchiveSource? = null,
     @SerialName("read_only_reason") val readOnlyReason: String? = null,
+    /** Legacy worker roster from Antigravity swarms (`[{name, state}]`); empty when absent or on older hubs. */
+    @SerialName("swarm_workers") val swarmWorkers: List<SwarmWorker> = emptyList(),
+    /** Lightweight Swarm summary (`omitempty` when absent or on older hubs). */
+    @SerialName("swarm") val swarm: SwarmSummary? = null,
 )
 
 object SessionInfoSerializer : WireSerializer<SessionInfo>(SessionInfo.generatedSerializer())
