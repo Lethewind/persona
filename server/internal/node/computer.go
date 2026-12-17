@@ -4,7 +4,6 @@ package node
 // asks only about a machine the user turned it on for: a node never looks for cua-driver by itself.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,13 +55,8 @@ func findCua() string {
 	return ""
 }
 
-// cuaRun runs cua-driver with args and returns what it printed (stdout and stderr together).
-func cuaRun(ctx context.Context, bin string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, args...).CombinedOutput()
-	return string(out), err
-}
+var cuaRun = nodekit.CuaRun
+var driver = nodekit.CuaStarter(startCua)
 
 // computerStatus is what this Mac has of Cua Driver now (proto.Computer; Enabled is the hub's to say).
 func computerStatus(ctx context.Context) proto.Computer {
@@ -70,14 +64,14 @@ func computerStatus(ctx context.Context) proto.Computer {
 	if bin := cuaBin(); bin != "" {
 		c.Installed = true
 		if out, err := cuaRun(ctx, bin, "--version"); err == nil {
-			c.Version = parseCuaVersion(out)
+			c.Version = nodekit.ParseCuaVersion(out)
 		}
 		out, _ := cuaRun(ctx, bin, "status")
-		c.Daemon = cuaDaemonRunning(out)
+		c.Daemon = nodekit.CuaDaemonRunning(out)
 		c.Accessibility, c.ScreenRecording = "unknown", "unknown"
 		if c.Daemon {
 			if out, err := cuaRun(ctx, bin, "permissions", "status", "--json"); err == nil {
-				c.Accessibility, c.ScreenRecording = parseCuaPermissions(out)
+				c.Accessibility, c.ScreenRecording = nodekit.ParseCuaPermissions(out)
 			}
 		}
 	}
@@ -120,39 +114,6 @@ func answersRFB(ctx context.Context, addr string) bool {
 	greeting := make([]byte, 4)
 	_, err = io.ReadFull(c, greeting)
 	return err == nil && string(greeting) == "RFB "
-}
-
-// parseCuaVersion: "cua-driver 0.38.0" → "0.38.0".
-func parseCuaVersion(out string) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
-	if f := strings.Fields(line); len(f) > 0 {
-		return f[len(f)-1]
-	}
-	return ""
-}
-
-// cuaDaemonRunning reads `cua-driver status`: "Cua Driver daemon is running" (or "… is not running").
-func cuaDaemonRunning(out string) bool {
-	return strings.Contains(out, "daemon is running")
-}
-
-// parseCuaPermissions reads `cua-driver permissions status --json`: booleans when the daemon answered; without it
-// (daemon_running false) neither can be told.
-func parseCuaPermissions(out string) (accessibility, screenRecording string) {
-	var p map[string]json.RawMessage
-	if json.Unmarshal([]byte(out), &p) != nil {
-		return "unknown", "unknown"
-	}
-	grant := func(raw json.RawMessage) string {
-		switch strings.TrimSpace(string(raw)) {
-		case "true":
-			return "granted"
-		case "false":
-			return "missing"
-		}
-		return "unknown"
-	}
-	return grant(p["accessibility"]), grant(p["screen_recording"])
 }
 
 var consoleLocked = lazyre.New(`"IOConsoleLocked" = Yes`)
@@ -212,21 +173,12 @@ var computerTools = map[string]bool{
 	"run_script": true, "run_steps": true, "start_session": true,
 }
 
-// nodeSessions are the labels the node reads the screen under for itself (cua_gate.go). Cua Driver ends a named
-// session after 5 minutes without a call, and then refuses every call under it ("session has ended") until
-// start_session; no one stops these from the screen (they only read: no cursor, no bar), so one that ended is started
-// again and the call retried once (#7590).
-var nodeSessions = map[string]bool{"persona-gate": true}
-
 // openPath opens an app (startCua); a test's stand-in records what it was asked.
 var openPath = "/usr/bin/open"
 
-// computerCallTimeout: a run_script may take up to 120 s (its timeout_ms); a read is a few seconds.
-const computerCallTimeout = 150 * time.Second
-
-// computerCall runs one Cua Driver tool (computer.call): args go to `cua-driver call` with the hub's session label,
-// so element tokens from one call work in the next one of the same conversation; a screenshot comes back as an image
-// beside the tool's JSON, not inside it.
+// computerCall runs one Cua Driver tool (computer.call): args go to persistent `cua-driver mcp` (or fallback
+// `cua-driver call`) with the hub's session label, so element tokens from one call work in the next one of the same
+// conversation; a screenshot comes back as an image beside the tool's JSON, optionally diffed or zoom-cropped.
 func computerCall(ctx context.Context, params json.RawMessage) (*proto.ComputerResult, error) {
 	var p struct {
 		Session string          `json:"session"`
@@ -239,6 +191,10 @@ func computerCall(ctx context.Context, params json.RawMessage) (*proto.ComputerR
 		// Secrets are run_steps' fills, staged after the user approved them (computer_fill.go); a node without
 		// nodeproto.ComputerSecretFill is never sent them.
 		Secrets *proto.ComputerSecretFill `json:"secrets"`
+		// Diff enables static-frame dedup and dirty-rect ROI cropping on any screenshot this call returns.
+		Diff bool `json:"diff,omitempty"`
+		// ZoomRegion crops a lossless high-fidelity region from any screenshot this call returns.
+		ZoomRegion *proto.ImageRect `json:"zoom_region,omitempty"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return nil, err
@@ -280,17 +236,7 @@ func computerCall(ctx context.Context, params json.RawMessage) (*proto.ComputerR
 		res, err = computerFillCall(ctx, bin, p.Session, p.ClickSound, *p.Secrets, args)
 	} else {
 		playClicks(p.ClickSound, p.Tool, args)
-		if out, _ := cuaRun(ctx, bin, "status"); !cuaDaemonRunning(out) {
-			startCua(ctx, bin)
-		}
-		input, _ := json.Marshal(args)
-		res, err = cuaInvoke(ctx, bin, p.Tool, input)
-		if err != nil && nodeSessions[p.Session] && cuaEnded(err) {
-			start, _ := json.Marshal(map[string]any{"session": p.Session})
-			if _, serr := cuaInvoke(ctx, bin, "start_session", start); serr == nil {
-				res, err = cuaInvoke(ctx, bin, p.Tool, input)
-			}
-		}
+		res, err = driver.Call(ctx, bin, p.Session, p.Tool, args, p.Diff, p.ZoomRegion)
 	}
 	if scrub := computerFillMemory.scrubber(p.Session); scrub != nil {
 		scrubComputer(scrub, res)
@@ -322,57 +268,14 @@ func computerFillCall(ctx context.Context, bin, session, sound string, sec proto
 	for _, v := range slices.Concat(fill.values, fill.used) {
 		computerFillMemory.remember(session, fillForms(v)...)
 	}
-	if out, _ := cuaRun(ctx, bin, "status"); !cuaDaemonRunning(out) {
-		startCua(ctx, bin)
-	}
 	playClicks(sound, "run_steps", args)
 	return fill.run(func(tool string, input []byte) (*proto.ComputerResult, error) {
-		return cuaInvoke(ctx, bin, tool, input)
+		return driver.InvokeFill(ctx, bin, tool, input)
 	},
 		args, nonce, fills)
 }
 
 // cuaEnded: Cua Driver refused a call because its session had ended.
-func cuaEnded(err error) bool { return strings.Contains(err.Error(), "session has ended") }
-
-// cuaInvoke runs `cua-driver call tool` with input on stdin: its JSON, or what it said on failure as
-// "cua-driver <tool>: …" (the hub tells Cua Driver's own answers by that), and the screenshot it wrote.
-func cuaInvoke(ctx context.Context, bin, tool string, input []byte) (*proto.ComputerResult, error) {
-	dir, err := os.MkdirTemp("", "persona-computer-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(dir)
-	shot := filepath.Join(dir, "screenshot")
-	cctx, cancel := context.WithTimeout(ctx, computerCallTimeout)
-	defer cancel()
-	// The input on stdin: no length limit, and not in the process list for anyone to read.
-	cmd := exec.CommandContext(cctx, bin, "call", "--screenshot-out-file", shot, tool)
-	cmd.Stdin = bytes.NewReader(input)
-	cmd.Dir = dir
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	runErr := cmd.Run()
-	res := &proto.ComputerResult{}
-	switch out := bytes.TrimSpace(stdout.Bytes()); {
-	case len(out) > 0 && json.Valid(out):
-		res.Output = json.RawMessage(out) // refusals too: they say what to do next
-	case runErr != nil:
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = runErr.Error()
-		}
-		if cctx.Err() != nil {
-			msg = "超时（" + computerCallTimeout.String() + "）"
-		}
-		return nil, fmt.Errorf("cua-driver %s: %s", tool, firstLine(msg))
-	default:
-		res.Text = string(out)
-	}
-	res.Image = screenshotImage(shot)
-	return res, nil
-}
-
 // startCua opens CuaDriver.app in the background (its daemon, under its own permissions) and waits for it a little;
 // without the agent cursor while this node has turned that off (cua_extras.go).
 func startCua(ctx context.Context, bin string) {
@@ -384,7 +287,7 @@ func startCua(ctx context.Context, bin string) {
 		return
 	}
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
-		if out, _ := cuaRun(ctx, bin, "status"); cuaDaemonRunning(out) {
+		if out, _ := cuaRun(ctx, bin, "status"); nodekit.CuaDaemonRunning(out) {
 			return
 		}
 		select {
@@ -397,3 +300,33 @@ func startCua(ctx context.Context, bin string) {
 
 // screenshotImage lives in nodekit, shared with the subpackages.
 var screenshotImage = nodekit.ScreenshotImage
+
+// computerInspect uses the same per-session output scrubbing as computer.call.
+func computerInspect(ctx context.Context, params json.RawMessage) (*proto.ComputerResult, error) {
+	var req proto.ComputerInspectRequest
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, err
+	}
+	if req.KeepAwake {
+		awake.operated()
+	}
+	bin := cuaBin()
+	if bin == "" {
+		return nil, &rpc.Error{Code: "not_installed", Message: "Cua Driver is not installed on this Mac"}
+	}
+	res, err := driver.Inspect(ctx, bin, req)
+	if scrub := computerFillMemory.scrubber(req.Session); scrub != nil {
+		scrubComputer(scrub, res)
+		if res != nil && res.Ambiguous != nil {
+			for i := range res.Ambiguous.Candidates {
+				w := &res.Ambiguous.Candidates[i]
+				w.Title = scrubText(scrub, w.Title)
+				w.App = scrubText(scrub, w.App)
+			}
+		}
+		if err != nil {
+			err = errors.New(scrubText(scrub, err.Error()))
+		}
+	}
+	return res, err
+}

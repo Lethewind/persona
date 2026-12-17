@@ -19,21 +19,6 @@ import (
 	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
-func TestCuaParsing(t *testing.T) {
-	if v := parseCuaVersion("cua-driver 0.38.0\n"); v != "0.38.0" {
-		t.Fatal(v)
-	}
-	if !cuaDaemonRunning("Cua Driver daemon is running\n  socket: …") || cuaDaemonRunning("Cua Driver daemon is not running") {
-		t.Fatal("status")
-	}
-	if a, s := parseCuaPermissions(`{"accessibility": true, "screen_recording": false, "source": {}}`); a != "granted" || s != "missing" {
-		t.Fatal(a, s)
-	}
-	if a, s := parseCuaPermissions(`{"daemon_running": false, "reason": "No CuaDriver daemon is running"}`); a != "unknown" || s != "unknown" {
-		t.Fatal("without the daemon neither is known:", a, s)
-	}
-}
-
 // ioreg's console: whose desktop is on screen and whether it is locked.
 func TestParseConsole(t *testing.T) {
 	user := func(uid string, extra string) string {

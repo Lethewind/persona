@@ -28,6 +28,7 @@ func TestBuiltinProgramsAnswerLikeTheirOldNames(t *testing.T) {
 		{"computer.status", "cua", "status", map[string]any{}},
 		{"computer.call", "cua", "call", map[string]any{"session": "s", "tool": "not_a_tool", "args": map[string]any{}}},
 		{"computer.call", "cua", "call", map[string]any{"session": "s", "tool": "click", "args": "not an object"}},
+		{"computer.inspect", "cua", "inspect", map[string]any{"backend": "cua", "session": false}},
 		{"computer.nolock", "cua", "nolock", map[string]any{"on": false}},
 		{"browser.status", "ego", "status", map[string]any{}},
 		{"browser.call", "ego", "call", map[string]any{}},
@@ -81,7 +82,7 @@ func TestEveryOldNameIsABuiltinMethod(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, row := range []struct{ prefix, id, methods string }{
-		{"computer.", "cua", "status call install grant cancel clipboard cursor nolock lock"},
+		{"computer.", "cua", "status call inspect install grant cancel clipboard cursor nolock lock"},
 		{"browser.", "ego", "status install open cancel call download_info download_chunk cookies.list cookies.import cookies.clear"},
 		{"", "imessage", "connector.list connector.chats connector.older connector.changes connector.search"},
 	} {

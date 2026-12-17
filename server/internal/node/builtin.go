@@ -60,7 +60,7 @@ var errNoBuiltinMethod = errors.New("no such method")
 // iphoneBridgeFor returns the active phone-extra bridge; tests may override it.
 var iphoneBridgeFor = iphoneport.Get
 
-// builtinCall answers method of the built-in program id (cua: status, call, install, grant, cancel, clipboard, cursor,
+// builtinCall answers method of the built-in program id (cua: status, call, inspect, install, grant, cancel, clipboard, cursor,
 // nolock, lock; ego: status, install, open, cancel, call, cookies.list, cookies.import, cookies.clear; iphone: status,
 // call, pair, forget, cancel).
 // lcuCaller runs one computer.call on LCU, with the node's elicitations going to Persona's confirmation cards (lcu_mcp.go).
@@ -81,6 +81,11 @@ func builtinCall(ctx context.Context, id, method string, params json.RawMessage,
 				return lcu(ctx, params)
 			}
 			return computerCall(ctx, params)
+		case "inspect":
+			if useLCU(backend) {
+				return nil, errNoBuiltinMethod
+			}
+			return computerInspect(ctx, params)
 		case "install", "grant": // background jobs; their state comes back with status
 			if backend == "lcu" && method == "grant" {
 				return nil, fmt.Errorf("LCU 用 ChatGPT 应用自己的权限，第一次使用时在这台 Mac 上允许，不用单独授权")

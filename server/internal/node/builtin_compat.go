@@ -14,7 +14,7 @@ import (
 // fixed so adding a program method never exposes another direct RPC.
 func legacyBuiltinMethod(name string) (id, method string) {
 	switch name {
-	case "computer.status", "computer.call", "computer.install", "computer.grant", "computer.cancel",
+	case "computer.status", "computer.call", "computer.inspect", "computer.install", "computer.grant", "computer.cancel",
 		"computer.clipboard", "computer.cursor", "computer.nolock", "computer.lock":
 		return "cua", strings.TrimPrefix(name, "computer.")
 	case "browser.status", "browser.install", "browser.open", "browser.cancel", "browser.call",

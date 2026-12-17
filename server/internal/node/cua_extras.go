@@ -7,6 +7,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"os/exec"
 	"strings"
 	"sync/atomic"
@@ -121,6 +122,7 @@ func setCursor(ctx context.Context, params json.RawMessage) (any, error) {
 	if !running || strings.Contains(args, "--no-overlay") == !p.On {
 		return map[string]any{"restarted": false}, nil
 	}
+	nodekit.InvalidateCua(bin)
 	_, _ = cuaRun(ctx, bin, "stop")
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
 		if _, still := cuaDaemonArgs(ctx); !still {
