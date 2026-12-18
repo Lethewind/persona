@@ -385,7 +385,7 @@ func extractVarAssignments(text string, vars *map[string]string) {
 	}
 }
 
-func appendStagedScriptCandidates(st *safetySessionState, cmd string, candidates *[]string) {
+func appendStagedScriptCandidates(st *shellBuffer, cmd string, candidates *[]string) {
 	if len(st.stagedScripts) == 0 {
 		return
 	}
@@ -412,7 +412,7 @@ func appendStagedScriptCandidates(st *safetySessionState, cmd string, candidates
 	}
 }
 
-func recordCompletedLine(st *safetySessionState, fullLine string, candidates *[]string) {
+func recordCompletedLine(st *shellBuffer, fullLine string, candidates *[]string) {
 	if hm := rxHeredoc.FindStringSubmatch(fullLine); len(hm) >= 2 {
 		st.heredocActive = true
 		st.heredocDelimiter = hm[1]
@@ -443,7 +443,26 @@ func recordCompletedLine(st *safetySessionState, fullLine string, candidates *[]
 	}
 }
 
+func (s *safetySessionState) advance(update func(*shellBuffer, string) []string, input string) []string {
+	if len(s.buffers) == 0 {
+		s.buffers = []shellBuffer{{}}
+	}
+	candidates := update(&s.buffers[0], input)
+	for i := 1; i < len(s.buffers); i++ {
+		candidates = append(candidates, update(&s.buffers[i], input)...)
+	}
+	return candidates
+}
+
 func updateShellBufferText(st *safetySessionState, text string) []string {
+	return st.advance((*shellBuffer).typeText, text)
+}
+
+func updateShellBufferKey(st *safetySessionState, key string) []string {
+	return st.advance((*shellBuffer).pressKey, key)
+}
+
+func (st *shellBuffer) typeText(text string) []string {
 	if text == "" {
 		return nil
 	}
@@ -524,15 +543,15 @@ func updateShellBufferText(st *safetySessionState, text string) []string {
 	return candidates
 }
 
-func updateShellBufferKey(st *safetySessionState, key string) []string {
+func (st *shellBuffer) pressKey(key string) []string {
 	k := strings.ToLower(strings.TrimSpace(key))
 	switch k {
 	case "return", "enter", "kp_enter":
-		return updateShellBufferText(st, "\n")
+		return st.typeText("\n")
 	case "space":
-		return updateShellBufferText(st, " ")
+		return st.typeText(" ")
 	case "tab":
-		return updateShellBufferText(st, "\t")
+		return st.typeText("\t")
 	case "backspace", "delete":
 		if len(st.currentLine) > 0 {
 			runes := []rune(st.currentLine)
@@ -545,7 +564,7 @@ func updateShellBufferKey(st *safetySessionState, key string) []string {
 		// Single printable character pressed as press_key (e.g. "r", "m", "-", "/")
 		runes := []rune(key)
 		if len(runes) == 1 && runes[0] >= 0x20 {
-			return updateShellBufferText(st, key)
+			return st.typeText(key)
 		}
 	}
 	return nil
