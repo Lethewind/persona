@@ -1,5 +1,10 @@
 # Lessons: assistant (headless Claude / Codex)
 
+- An empty Codex start can have a thread ID before it has a rollout. Recording the owner after
+  `assistant.send` returns can add `extension_discover` to the catalog. Check resumability before
+  replacing that live process for a catalog change. Keep its original digest so an idle send after
+  the first turn can still pick up the change. A registry entry alone cannot authorize a cold resume.
+
 - Putting a supervision signal back untold must carry its own wait (#34505). `restoreDigest` restores the
   last-message time and forgets the told key, so a restored signal with no hold is due at once: the watch raises it
   again, the timer fires immediately, and the same recheck runs many times a second for as long as the wake or the

@@ -22,6 +22,18 @@ func CodexThreadConfig(compactLimit int, compactPrompt string) map[string]any {
 	return config
 }
 
+func CodexAssistantConfig(config map[string]any, servers []string, binary string, env map[string]string, timeout int) map[string]any {
+	for _, server := range servers {
+		prefix := "mcp_servers." + server + "."
+		config[prefix+"command"] = binary
+		config[prefix+"args"] = []string{"mcp"}
+		config[prefix+"env"] = env
+		config[prefix+"tool_timeout_sec"] = timeout
+		config[prefix+"startup_timeout_sec"] = 30
+	}
+	return config
+}
+
 // DefaultMainToolOutput bounds model-visible results in the long-lived main thread.
 // Ask the running server so launcher, profile and workspace overrides all win.
 // An unsupported or delayed config read leaves the runtime's policy alone.

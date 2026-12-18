@@ -35,16 +35,8 @@ func (c *codexConn) assistantMCPNames() []string {
 }
 
 func (n *Node) codexAssistantConfig(key string, servers []string, opts codexThreadOptions) map[string]any {
-	config := nodekit.CodexThreadConfig(opts.compactLimit, opts.compactPrompt)
-	for _, server := range servers {
-		prefix := "mcp_servers." + server + "."
-		config[prefix+"command"] = n.bin
-		config[prefix+"args"] = []string{"mcp"}
-		config[prefix+"env"] = assistantMCPEnv(key, n.dir)
-		config[prefix+"tool_timeout_sec"] = codexToolTimeout
-		config[prefix+"startup_timeout_sec"] = 30
-	}
-	return config
+	return nodekit.CodexAssistantConfig(nodekit.CodexThreadConfig(opts.compactLimit, opts.compactPrompt),
+		servers, n.bin, assistantMCPEnv(key, n.dir), codexToolTimeout)
 }
 
 // start does the handshake and opens the thread: thread/start for a new conversation (Codex picks the id),

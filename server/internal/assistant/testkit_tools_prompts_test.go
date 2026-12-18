@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/mcpdiscovery/mcpdiscoverytest"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -439,28 +440,12 @@ func (r *changeWhileReading) Read(p []byte) (int, error) {
 
 func visibilityDiscovery(t *testing.T, s *Service, ctx context.Context, input string) assistantwire.MCPToolsReply {
 	t.Helper()
-	out := requestVisibilityDiscovery(t, s, ctx, input)
-	if out.Error != "" {
-		t.Fatalf("discovery: %s", out.Error)
-	}
-	return out
+	return mcpdiscoverytest.Success(t, requestVisibilityDiscovery(t, s, ctx, input))
 }
 
 func requestVisibilityDiscovery(t *testing.T, s *Service, ctx context.Context, input string) assistantwire.MCPToolsReply {
 	t.Helper()
-	res, handled, err := s.NodeRequest(ctx, "mac", assistantwire.NodeMCPTools, json.RawMessage(input))
-	if err != nil || !handled {
-		t.Fatalf("discovery handled=%t: %v", handled, err)
-	}
-	raw, err := json.Marshal(res)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out assistantwire.MCPToolsReply
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatalf("discovery: %s (%v)", raw, err)
-	}
-	return out
+	return mcpdiscoverytest.Request(t, ctx, s.NodeRequest, "mac", input)
 }
 
 // runTool runs one of the assistant's tools for conversation self on machine mac: its text, or the error it said.
@@ -519,28 +504,10 @@ func agentStartTimeoutOf(t *testing.T, d time.Duration) {
 
 func discoveryTools(t *testing.T, out map[string]any) ([]proto.Tool, string) {
 	t.Helper()
-	if out["unchanged"] == true {
-		t.Fatalf("watch stayed unchanged: %+v", out)
-	}
-	tools, ok := out["tools"].([]proto.Tool)
-	if !ok {
-		t.Fatalf("watch returned no full tool list: %+v", out)
-	}
-	revision, _ := out["revision"].(string)
-	if revision == "" {
-		t.Fatalf("watch returned no revision: %+v", out)
-	}
-	return tools, revision
+	return mcpdiscoverytest.Tools(t, out)
 }
 
 func requireWatchEvent(t *testing.T, events chan string, want string) {
 	t.Helper()
-	select {
-	case got := <-events:
-		if got != want {
-			t.Fatalf("watch event %q, want %q", got, want)
-		}
-	case <-time.After(time.Second):
-		t.Fatalf("watch did not emit %q", want)
-	}
+	mcpdiscoverytest.WatchEvent(t, events, want)
 }

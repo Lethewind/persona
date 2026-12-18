@@ -320,3 +320,35 @@ func checkWorkerRead(t *testing.T, s *Service, mid, sid string, want bool) {
 		t.Fatalf("%s/%s: want read=%v, listed=%v, call=%+v", mid, sid, want, listed, got)
 	}
 }
+
+// A catalog probe during assistant.send cannot assume the conversation belongs to
+// the owner. The manager records its origin only after the node returns its ID.
+func TestOwnerRegistrationChangesAssistantCatalog(t *testing.T) {
+	s := newFleetTest(t).s
+	s.SetExtensions(&extToolsBoundaryExt{guestExt: &guestExt{}})
+	ctx := t.Context()
+	const query = `{"session_id":"personal","assistant":true,"catalog_only":true,"with_visibility":true}`
+	probe := func() string {
+		t.Helper()
+		reply := visibilityDiscovery(t, s, ctx, query)
+		if reply.CatalogDigest == "" || reply.Tools != nil {
+			t.Fatal("expected a nonempty digest without tool definitions")
+		}
+		return reply.CatalogDigest
+	}
+	listed := func() bool {
+		return toolListed(s.sessionMCPTools(ctx, "mac", "personal", true, false), "extension_discover")
+	}
+	finish := s.beginAssistantStart("mac")
+	before := probe()
+	if listed() {
+		t.Fatal("unregistered conversation received owner discovery")
+	}
+	s.originSet(ctx, "mac", "personal", OriginUser, "", "")
+	finish()
+	after := probe()
+	if !listed() || before == after || probe() != after {
+		t.Fatal("registering a personal conversation should change its visible catalog once")
+	}
+	t.Logf("owner registration changed catalog %s -> %s", before, after)
+}

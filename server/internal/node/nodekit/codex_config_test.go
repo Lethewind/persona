@@ -4,8 +4,32 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 )
+
+func TestCodexAssistantConfig(t *testing.T) {
+	env := map[string]string{"PERSONA_SESSION_ID": "thread"}
+	config := CodexThreadConfig(8192, "compact")
+	got := CodexAssistantConfig(config, []string{"persona", "compatible"}, "/example/personad", env, 86400)
+	want := map[string]any{
+		"shell_environment_policy.inherit":                 "all",
+		"shell_environment_policy.ignore_default_excludes": true,
+		"model_auto_compact_token_limit":                   8192,
+		"compact_prompt":                                   "compact",
+	}
+	for _, server := range []string{"persona", "compatible"} {
+		prefix := "mcp_servers." + server + "."
+		want[prefix+"command"], want[prefix+"args"], want[prefix+"env"] = "/example/personad", []string{"mcp"}, env
+		want[prefix+"tool_timeout_sec"], want[prefix+"startup_timeout_sec"] = 86400, 30
+	}
+	if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(config, want) {
+		t.Fatalf("assistant config = %#v, want %#v", got, want)
+	}
+	if empty := CodexAssistantConfig(CodexThreadConfig(0, ""), nil, "", nil, 0); len(empty) != 2 {
+		t.Fatalf("empty server list changed defaults: %#v", empty)
+	}
+}
 
 func TestCodexMainToolOutputBudget(t *testing.T) {
 	for _, tc := range []struct {
