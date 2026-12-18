@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/botcard"
-	"github.com/nwverse/persona/server/internal/collab"
+	"github.com/nwverse/persona/server/internal/collabport"
 	"github.com/nwverse/persona/server/internal/collabwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -110,7 +110,7 @@ func (h *Manager) collabLarkPreview(ctx context.Context, b collabLarkBinding) *c
 	return &collabLarkSummaryPreview{ID: id, Text: text}
 }
 
-func collabLarkChair(ctx context.Context, eng *collab.Engine, b collabLarkBinding, m collabwire.GroupMessage) bool {
+func collabLarkChair(ctx context.Context, eng collabport.Engine, b collabLarkBinding, m collabwire.GroupMessage) bool {
 	if m.Kind != collabwire.GroupMessageKindChairSummary || m.GroupID != b.GroupID || m.RunID != b.RunID ||
 		m.SenderID == collabOwnerID || m.SenderKind == collabwire.ParticipantKindHuman || m.ReturnedAfterTakeover {
 		return false
@@ -280,7 +280,7 @@ func (h *Manager) collabLarkRelay(out collabLarkOut) {
 
 // Reconcile committed changes missed between engine persistence and the event
 // listener. Never repeat an attempted external write or restart an Agent turn.
-func (h *Manager) collabLarkRecover(eng *collab.Engine) {
+func (h *Manager) collabLarkRecover(eng collabport.Engine) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	st, err := h.collabLarkLoad(ctx)
@@ -291,7 +291,7 @@ func (h *Manager) collabLarkRecover(eng *collab.Engine) {
 	go h.collabLarkReconcile(eng, st.Bindings)
 }
 
-func (h *Manager) collabLarkReconcile(eng *collab.Engine, bindings []collabLarkBinding) {
+func (h *Manager) collabLarkReconcile(eng collabport.Engine, bindings []collabLarkBinding) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	for _, b := range bindings {

@@ -23,6 +23,7 @@ func TestNewSegment(t *testing.T) {
 		change               func(*proto.Session)
 	}{
 		{"summary", "lead-multi", request, "", nil},
+		{"reference", "lead-multi", strings.Replace(request, "summary", "reference", 1), "", nil},
 		{"none", "lead-multi", strings.Replace(request, "summary", "none", 1), "", nil},
 		{"working", "lead-multi", request, "", func(s *proto.Session) { s.Status = proto.StatusWorking }},
 		{"compacting", "lead-multi", request, "", func(s *proto.Session) { s.Compaction = &proto.Compaction{State: proto.CompactionRunning} }},
@@ -51,7 +52,7 @@ func TestNewSegment(t *testing.T) {
 			}
 			w := post(tc.body)
 			ops := store.startedSwitches()
-			if tc.name != "summary" && tc.name != "none" {
+			if tc.name != "reference" && tc.name != "summary" && tc.name != "none" {
 				if w.Code < 400 || len(ops) != 0 {
 					t.Fatalf("unexpected rotation: %d %s %+v", w.Code, w.Body, ops)
 				}
@@ -115,10 +116,26 @@ func TestNewSegmentReplayAfterActivation(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("active")
+	checkBoundary := func() {
+		t.Helper()
+		w := httptest.NewRecorder()
+		svc.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/assistant/conversations/chat/segments?machine_id=server", nil))
+		var state struct {
+			Reference bool                      `json:"reference_carry"`
+			Sections  []db.FreshSessionBoundary `json:"fresh_sessions"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &state) != nil || !state.Reference ||
+			len(state.Sections) != 1 || state.Sections[0].Ordinal != 2 || state.Sections[0].AfterSeq != 1 ||
+			state.Sections[0].Kind != "summary" || state.Sections[0].StartedAt.IsZero() {
+			t.Fatalf("missing manual boundary: %d %s", w.Code, w.Body)
+		}
+	}
+	checkBoundary()
 	if ok, err := store.AcceptIdleConversationSwitch(ctx, "server", "chat", "rotate", 1); err != nil || !ok {
 		t.Fatalf("accept: %v, %v", ok, err)
 	}
 	check("accepted")
+	checkBoundary()
 	for _, changed := range []string{strings.Replace(body, "summary", "none", 1), strings.Replace(body, `epoch":1`, `epoch":2`, 1)} {
 		if w := post(changed); w.Code < 400 {
 			t.Fatalf("accepted changed intent: %s", changed)

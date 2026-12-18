@@ -304,10 +304,10 @@ func TestCardLedgerSkipsHeldPushes(t *testing.T) {
 		t.Fatalf("remindReply held: %v", err)
 	}
 	recNote := Notification{ID: "ntf_minutes_rec1_1", Kind: NotifyPush, Title: "Minutes", SessionID: "conv1"}
-	if err := (recordingHost{s}).Notify(ctx, recNote); err != nil {
+	if err := (recordingHost{s: s}).Notify(ctx, recNote); err != nil {
 		t.Fatalf("recordingHost.Notify held: %v", err)
 	}
-	(recordingHost{s}).NoteCard(ctx, cardMinutesReady, recNote)
+	(recordingHost{s: s}).NoteCard(ctx, cardMinutesReady, recNote)
 	got := cardsToday(t, s)
 	for _, src := range []string{cardAskHeld, cardAgentDone, cardDecisionDirection, cardHealthWater, cardAgentReply, cardMinutesReady} {
 		c := got[src]

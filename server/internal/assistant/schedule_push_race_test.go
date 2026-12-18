@@ -84,7 +84,7 @@ func (e *patrolEnv) done(items []proto.Item, lastText string) {
 func (e *patrolEnv) pushes(want int) int {
 	deciding, delivering := funcName((*Service).notifyFinishedNow)+"(", "\ncreated by "+funcName((*Service).deliverCardThen)+" in goroutine "
 	waitFor(e.t, "the finished push's decision and delivery", func() bool {
-		return e.ft.s.turnsBook().startOf("mac/"+e.sess.SessionID).IsZero() && !slices.ContainsFunc(goroutineStacks(), func(stack string) bool {
+		return e.ft.s.turnsBook().StartOf("mac/"+e.sess.SessionID).IsZero() && !slices.ContainsFunc(goroutineStacks(), func(stack string) bool {
 			return strings.Contains(stack, deciding) || strings.Contains(stack, delivering)
 		})
 	})

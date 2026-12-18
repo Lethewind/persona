@@ -202,14 +202,17 @@ func (s *Service) briefListed(f *briefFacts) {
 // a stopped sibling awaiting review is not running, and a session whose state cannot be checked
 // fails closed as running.
 func (s *Service) directionWakeCheck(ctx context.Context, leader, excludeTodoID string, now time.Time) (directionwake.State, bool) {
-	tasks, _, _, err := s.schedule().PeekSchedule(ctx)
+	tasks, runs, _, err := s.schedule().PeekSchedule(ctx)
 	if err != nil {
 		return directionwake.State{}, false
 	}
+	// FreshEachRun tasks start a new conversation per run; the run record keeps the originating
+	// session, so follow-ups are matched by source rather than the current SessionID (#33595).
+	origins := schedule.OriginSessions(runs)
 	loc := s.location(ctx)
 	followups := 0
 	for _, t := range tasks {
-		if strings.TrimSpace(t.SessionID) == leader && t.NextRunActive(now, loc, false) {
+		if directionwake.FollowupFromLeader(t.SessionID, origins[t.ID], leader) && t.NextRunActive(now, loc, false) {
 			followups++
 		}
 	}
@@ -276,6 +279,28 @@ func (s *Service) directionWakeCheck(ctx context.Context, leader, excludeTodoID 
 	w = w.WithActive(s.admission.directionClaims[leader])
 	s.admission.mu.Unlock()
 	return w, true
+}
+
+// directionIdleReceiptHint appends the #33595 A sentence to a closing tool receipt when the call
+// succeeded, the tool is one of the closing triggers, the caller is a direction lead, and the
+// post-call wake state is fully empty (no task, follow-up, watch, park or open decision). It runs
+// in runTool's defer after the call committed, so the just-finished task/follow-up is already
+// gone from the check. Any unreadable state stays silent (fail closed).
+func (s *Service) directionIdleReceiptHint(ctx context.Context, self, name string, args []byte, receipt string, callErr error) string {
+	if callErr != nil || receipt == "" {
+		return receipt
+	}
+	if !directionwake.ReceiptAppliesArgs(name, args) { // pure condition first
+		return receipt
+	}
+	if strings.TrimSpace(self) == "" || !s.supervisionRoleOf(ctx, self).IsLeader() {
+		return receipt
+	}
+	wake, ok := s.directionWakeCheck(ctx, self, "", time.Now())
+	if !ok || !wake.FullyEmpty() {
+		return receipt
+	}
+	return directionwake.AppendReceiptHint(receipt, directionwake.ReceiptHint)
 }
 
 // directionLeadIDs are the direction seats in the supervisor registry; false when it cannot be read.

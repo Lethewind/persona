@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/actionbatchhost"
 	"github.com/nwverse/persona/server/internal/assistant/agentprefs"
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
+	"github.com/nwverse/persona/server/internal/assistant/donealert"
 	"github.com/nwverse/persona/server/internal/assistant/fleetcount/fleetcountadapt"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
@@ -107,7 +108,7 @@ type fleetBook struct {
 	// stopSig: the signature of the reply each session's latest Stop ended its turn with; pushedSig: the one a
 	// "finished" push was already sent for, cleared when the next prompt comes (stopDuplicate).
 	stopSig, pushedSig map[[2]string]string
-	turns              *turnTracker // "machine/session" -> the turn in progress, for the finished push
+	turns              *donealert.Turns // "machine/session" -> the turn in progress, for the finished push
 	clients            assistantwire.Clients
 	prev               map[string]map[string]turnPrev // each machine's list setSessions saw last, by session id
 	// prevConn: the node connection (devices' ConnectedAt) each machine's prev list came on.

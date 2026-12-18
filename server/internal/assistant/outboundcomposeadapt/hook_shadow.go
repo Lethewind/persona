@@ -203,6 +203,45 @@ func (h *HookShadow) runPrepare(ctx context.Context, req outboundhookwire.Prepar
 	return h.disp.PrepareShadow(prepareCtx, req)
 }
 
+// hookEnforceBudget is the whole-fan-out parent budget for an enforced prepare.
+// The dispatcher additionally isolates each provider with its own
+// DefaultEnforceTimeout (4s); this parent bound keeps a chain of providers from
+// accumulating beyond the send path's deadline.
+const hookEnforceBudget = outboundhook.DefaultEnforceTimeout
+
+// EnforcePrepare runs the authoritative enforced prepare fan-out (4s per
+// provider) and returns successful candidates in registration order. It never
+// returns an error: timeout/error/panic providers are skipped by the dispatcher.
+func (h *HookShadow) EnforcePrepare(ctx context.Context, req outboundhookwire.PrepareRequest) []outboundhookwire.PrepareResult {
+	if h == nil || h.disp == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	prepareCtx, cancel := context.WithTimeout(ctx, hookEnforceBudget)
+	defer cancel()
+	h.stats.prepareCalls.Add(1)
+	results := h.disp.Prepare(prepareCtx, req)
+	h.stats.prepareCandidates.Add(int64(len(results)))
+	for _, res := range results {
+		if strings.TrimSpace(res.Text) != "" {
+			h.stats.prepareRewrites.Add(1)
+		}
+	}
+	return results
+}
+
+// ProviderCount returns the current live provider count (including sourced
+// providers). It is used only to choose an anonymous no-provider classification;
+// it never inspects provider text or identity values beyond the count.
+func (h *HookShadow) ProviderCount() int {
+	if h == nil || h.disp == nil {
+		return 0
+	}
+	return len(h.disp.Providers())
+}
+
 // ObserveSentShadow records one successful message send. The dispatcher makes
 // the observation asynchronously with its own 5s budget; this method returns
 // immediately and carries only anonymous metadata.
@@ -253,6 +292,7 @@ func (c *Component) HookPrepareInbox(ctx context.Context, snap InboxShadowSnapsh
 	if c == nil || c.hook == nil || !snap.Valid() {
 		return
 	}
+	c.runModeBridge(ctx)
 	// Classify with the same canonical table as ComposeInboxReply so the hook
 	// carries the real Core PrivacyScope instead of an empty string.
 	_, internalWS := ResolveInboxShadowTarget(snap.source, snap.larkFeedID, snap.larkIsGroup, snap.connThread, snap.mailThread, snap.mailFrom)
@@ -285,6 +325,7 @@ func (c *Component) HookPrepareMessageSend(ctx context.Context, channel, account
 	if c == nil || c.hook == nil {
 		return
 	}
+	c.runModeBridge(ctx)
 	c.hook.PrepareMessageShadow(ctx, outboundhookwire.PrepareRequest{
 		Surface:      outboundhookwire.SurfaceMessage,
 		Purpose:      HookPurpose(purpose),

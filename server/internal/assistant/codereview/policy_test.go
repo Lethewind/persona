@@ -249,4 +249,45 @@ func TestIsActivelyRunningGuardAndFormatters(t *testing.T) {
 	if s := codereview.FormatTodoGetSection(doneIn, time.UTC, 30*time.Minute); !strings.Contains(s, "outcome=rework_cap_reached") || !strings.Contains(s, "turns=8 tool_calls=14") {
 		t.Fatalf("FormatTodoGetSection(done) = %q", s)
 	}
+
+	// Failed and same-model warnings surface clearly in both line suffix and todo_get section.
+	failedSame := assistantwire.AutoReviewViewInput{
+		TodoID:           wireids.TodoID("t2"),
+		RunState:         assistantwire.AutoReviewRunStateFailed,
+		Outcome:          assistantwire.AutoReviewOutcomeTimedOut,
+		Launcher:         "claude",
+		Model:            "claude-opus-5-5",
+		WorkerLauncher:   "claude",
+		WorkerModel:      "claude-opus-5-5",
+		SameModelWarning: true,
+		FailureText:      codereview.WhyTimeout,
+	}
+	if s := codereview.FormatTodoLineSuffix(failedSame, 30*time.Minute); !strings.Contains(s, "[review_failed]") || !strings.Contains(s, "[same_model_review]") {
+		t.Fatalf("FormatTodoLineSuffix(failed+same) = %q", s)
+	}
+	if s := codereview.FormatTodoGetSection(failedSame, time.UTC, 30*time.Minute); !strings.Contains(s, `warning="independent automatic review failed; do NOT treat as passed or self-merge"`) ||
+		!strings.Contains(s, "same_model_warning=true") || !strings.Contains(s, "claude (claude-opus-5-5)") {
+		t.Fatalf("FormatTodoGetSection(failed+same) = %q", s)
+	}
+
+	// Running with same-model warning also flags [same_model_review] and same_model_warning=true.
+	runningSame := in
+	runningSame.WorkerLauncher = "codex"
+	runningSame.WorkerModel = "gpt-5"
+	runningSame.SameModelWarning = true
+	if s := codereview.FormatTodoLineSuffix(runningSame, 30*time.Minute); !strings.Contains(s, "[same_model_review]") || strings.Contains(s, "[review_failed]") {
+		t.Fatalf("FormatTodoLineSuffix(running+same) = %q", s)
+	}
+	if s := codereview.FormatTodoGetSection(runningSame, time.UTC, 30*time.Minute); !strings.Contains(s, "same_model_warning=true") || !strings.Contains(s, "codex (gpt-5)") {
+		t.Fatalf("FormatTodoGetSection(running+same) = %q", s)
+	}
+
+	// Clean without SameModelWarning emits neither warning.
+	clean := assistantwire.AutoReviewViewInput{TodoID: wireids.TodoID("t3"), RunState: assistantwire.AutoReviewRunStateClean, Outcome: assistantwire.AutoReviewOutcomeClean}
+	if s := codereview.FormatTodoLineSuffix(clean, 30*time.Minute); strings.Contains(s, "[review_failed]") || strings.Contains(s, "[same_model_review]") {
+		t.Fatalf("FormatTodoLineSuffix(clean) leaked warning: %q", s)
+	}
+	if s := codereview.FormatTodoGetSection(clean, time.UTC, 30*time.Minute); strings.Contains(s, "warning=") || strings.Contains(s, "same_model_warning=") {
+		t.Fatalf("FormatTodoGetSection(clean) leaked warning: %q", s)
+	}
 }

@@ -37,12 +37,6 @@ func attentionTestItems(visibleAt, silentAt time.Time) []proto.Item {
 	}
 }
 
-func attentionTestReads(f *fakeHub) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.itemReads
-}
-
 func attentionTestRenumber(items []proto.Item) []proto.Item {
 	out := append([]proto.Item(nil), items...)
 	for i := range out {
@@ -70,11 +64,11 @@ func TestMainConversationAttentionPrecomputedOnSessionList(t *testing.T) {
 	if row.State != proto.StateIdle {
 		t.Fatalf("the cached silent classification was not applied: %s", row.State)
 	}
-	if reads := attentionTestReads(f); reads != 1 {
+	if reads := itemReads(f); reads != 1 {
 		t.Fatalf("setSessions read the transcript %d times, want once", reads)
 	}
 	s.setSessions("server", []proto.Session{row})
-	if reads := attentionTestReads(f); reads != 1 {
+	if reads := itemReads(f); reads != 1 {
 		t.Fatalf("the same revision was scanned again: %d reads", reads)
 	}
 }

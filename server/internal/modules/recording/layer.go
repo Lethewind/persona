@@ -79,44 +79,9 @@ func (s *Recordings) TranscriptionChanged() {
 
 func (s *Recordings) TranscriptionJobsCheck(ctx context.Context) { s.transcriptionJobsCheck(ctx) }
 
-// MeetingTurnSent marks that a meeting's batch went to machine's session (recording's; persona: an assistant
-// conversation): its turn, once started, is the meeting's (meeting_turns.go).
-func (s *Recordings) MeetingTurnSent(machine, session, recording string, persona bool) (time.Time, error) {
-	return s.meetingTurnSent(machine, session, recording, persona)
-}
-
-func (s *Recordings) JustMeNow(machine, session string) bool { return s.justMeNow(machine, session) }
-func (s *Recordings) JustMeSent(machine, session string)     { s.justMeSent(machine, session) }
-func (s *Recordings) JustMeStarted(machine, session string, newTurn, woken bool) {
-	s.justMeStarted(machine, session, newTurn, woken)
-}
-func (s *Recordings) JustMeEnded(machine, session string, held bool) {
-	s.justMeEnded(machine, session, held)
-}
-func (s *Recordings) MeetingTurnNow(machine, session string) bool {
-	return s.meetingTurnNow(machine, session)
-}
-func (s *Recordings) MeetingTurnStarted(machine, session string, newTurn bool) bool {
-	return s.meetingTurnStarted(machine, session, newTurn)
-}
-func (s *Recordings) MeetingTurnEnded(machine, session string) bool {
-	return s.meetingTurnEnded(machine, session)
-}
-func (s *Recordings) MeetingTurnStopped(machine, session string, row proto.Session, restarted bool) bool {
-	return s.meetingTurnStopped(machine, session, row, restarted)
-}
-func (s *Recordings) MeetingTurnPrompt(machine, session string, p map[string]any) {
-	s.meetingTurnPrompt(machine, session, p)
-}
-func (s *Recordings) MeetingTurnRunning(ctx context.Context, machine, session string) (bool, error) {
-	return s.meetingTurnRunning(ctx, machine, session)
-}
-func (s *Recordings) MeetingTurnAgentRunning(ctx context.Context, machine string) (bool, error) {
-	return s.meetingTurnAgentRunning(ctx, machine)
-}
-func (s *Recordings) MeetingTurnUserSpoke(machine, session string) {
-	s.meetingTurnUserSpoke(machine, session)
-}
+// MeetingRefuses is the one turn-state decision the core still asks the module for: the tool policy reads the
+// authoritative session book through Host's SessionPort inside meetingRefuses. The Just-me and meeting-turn marks
+// themselves are owned by the resident meetingsession service the core wires (PR-B3-2).
 func (s *Recordings) MeetingRefuses(ctx context.Context, machine, session, name string, assistant bool) (proto.ToolResult, bool) {
 	return s.meetingRefuses(ctx, machine, session, name, assistant)
 }

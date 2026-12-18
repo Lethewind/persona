@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -214,11 +215,26 @@ type Tee struct {
 	part []byte
 }
 
+// observer gets every message a Tee writes, nil while none is to (ObserveLines).
+var observer atomic.Pointer[func(message string)]
+
+// ObserveLines hands every message any Tee writes from now on, its time stamp cut off, to f: each line of a write,
+// or only the first of a Reported one. f runs inside the logging call, under the logger's lock, so it must not log or
+// block. nil stops it.
+func ObserveLines(f func(message string)) {
+	if f == nil {
+		observer.Store(nil)
+		return
+	}
+	observer.Store(&f)
+}
+
 // Write passes p on, then reports its error lines.
 func (t *Tee) Write(p []byte) (int, error) {
 	n, err := t.W.Write(p)
 	report := t.On != nil && t.Sink != nil && t.On()
-	if !report && t.Seen == nil {
+	observe := observer.Load()
+	if !report && t.Seen == nil && observe == nil {
 		t.mu.Lock()
 		t.part = t.part[:0]
 		t.mu.Unlock()
@@ -229,6 +245,9 @@ func (t *Tee) Write(p []byte) (int, error) {
 		if message := logMessage(string(first)); reportedMessage(message) {
 			if t.Seen != nil {
 				t.Seen(message)
+			}
+			if observe != nil {
+				(*observe)(message)
 			}
 			return n, err
 		}
@@ -250,6 +269,9 @@ func (t *Tee) Write(p []byte) (int, error) {
 	t.mu.Unlock()
 	for _, l := range lines {
 		message := logMessage(l)
+		if observe != nil {
+			(*observe)(message)
+		}
 		if reportedMessage(message) {
 			if t.Seen != nil {
 				t.Seen(message)

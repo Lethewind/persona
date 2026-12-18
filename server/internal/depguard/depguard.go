@@ -81,7 +81,7 @@ var Shared = []string{"internal/acceptloop", "internal/agentviewwire", "internal
 	"internal/netproxy", "internal/nodegraphwire", "internal/nodeproto", "internal/operations/backup", "internal/osproc", "internal/pgdocker", "internal/preview", "internal/procinfo", "internal/procs", "internal/prompts",
 	"internal/proto", "internal/recordingwire", "internal/repositorywire", "internal/rpc", "internal/screen", "internal/secretkey", "internal/sessionhandoff", "internal/sessionhistory",
 	"internal/sessionhistory/historyread", "internal/sessionhistory/historywire", "internal/sessionhost", "internal/sessionlist", "internal/sessionorigin", "internal/sessionsearch", "internal/streams",
-	"internal/textfmt", "internal/tokenuse", "internal/toolfold", "internal/toolschema", "internal/transcript", "internal/transcript/diskindex", "internal/update", "internal/upgrade", "internal/usagemeter", "internal/wireids", "internal/workspaceboard"}
+	"internal/telemetry", "internal/textfmt", "internal/tokenuse", "internal/toolfold", "internal/toolschema", "internal/transcript", "internal/transcript/diskindex", "internal/update", "internal/upgrade", "internal/usagemeter", "internal/wireids", "internal/workspaceboard"}
 
 // HubExceptions are manager-side packages the hub still links, and may only shrink: internal/extension (and what it
 // pulls in) for the looks the hub serves and the database's extension types, until extensions are a part of their own.

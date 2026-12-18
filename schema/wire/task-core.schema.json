@@ -60,6 +60,13 @@
       },
       "description": "Why an idle task is idle, worked out by the manager."
     },
+    "CoreTaskPriority": {
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": ["high", "normal", "low"],
+      "description": "The task's priority level. The todos.priority column stores only the empty string (the normal default), high or low (constraint todos_priority_known); the write parser also accepts the explicit alias normal and folds it to the empty string. The projection maps the empty stored value to the zero value so the field is omitted, and maps a literal historical normal to this member. Values outside the closed set are not forged into a known priority; a decoder keeps the raw string and counts it as unknown."
+    },
     "TaskSummary": {
       "type": "object",
       "additionalProperties": false,
@@ -82,7 +89,7 @@
         "effective_direction_name": {"type": "string", "description": "The label of effective_direction_id from the owner's direction settings; absent when no label is known."},
         "ask_pending": {"type": "boolean", "description": "Whether the task currently has an open ask awaiting the owner."},
         "quiet": {"type": "boolean", "description": "Whether the task is muted from supervision and digest nudges, aligned with PUT /api/v1/tasks/{id}/quiet and the committed TaskWritten.Quiet; absent when the task is not quiet."},
-        "priority": {"type": "string", "description": "The task's saved priority in the stored vocabulary high/normal/low (some newer rows also carry urgent or p0); absent when no priority is stored. The value is passed through as stored rather than normalized."}
+        "priority": {"$ref": "#/$defs/CoreTaskPriority", "description": "The task's priority level; absent when no priority is stored (the normal default is the empty stored value). The projection maps the stored vocabulary to the closed CoreTaskPriority set instead of passing a bare string through."}
       }
     },
     "TaskListCounts": {

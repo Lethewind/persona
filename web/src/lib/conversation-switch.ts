@@ -33,7 +33,10 @@ export interface ConversationSwitchOperationStatus {
   error?: string;
 }
 export const conversationAPIPath = (session: Pick<Session, "session_id">) => `/assistant/conversations/${encodeURIComponent(session.session_id)}`;
+export type FreshSessionBoundary = { ordinal: number; after_seq: number; started_at?: string; kind: "auto" | "summary" | "reference" | "none" };
 export interface ConversationSwitchState {
+  reference_carry?: boolean;
+  fresh_sessions?: FreshSessionBoundary[];
   enabled: boolean;
   epoch: number;
   supervision_required?: boolean;

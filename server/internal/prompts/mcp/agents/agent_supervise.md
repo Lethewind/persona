@@ -27,7 +27,7 @@
     "work_mode": {
       "type": "string",
       "enum": ["execute", "research", "coordinate"],
-      "description": "Default execute."
+      "description": "Default execute. Set \"research\" for writable acceptance, review, investigation or research workers that test or reference another PR; they must not report a delivery_pr. The role is not inferred from the prompt, so an undeclared worker keeps execute."
     },
     "completion_mode": {
       "type": "string",

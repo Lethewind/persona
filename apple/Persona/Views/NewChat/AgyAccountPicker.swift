@@ -57,7 +57,7 @@ nonisolated struct AgyAccounts: Sendable {
 
         var usage: String {
             func reading(_ percent: Double?) -> String {
-                percent.map { "\($0.formatted())%" } ?? String(localized: "Unknown [State Names]")
+                percent.map { "\($0.formatted())%" } ?? StateName.unknown.text
             }
             return "Gemini \(reading(profile?.gemini5h)) · Claude/GPT \(reading(profile?.claudeGPT5h))"
         }

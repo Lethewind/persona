@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"time"
 
@@ -100,13 +99,13 @@ func (d *historyDriver) completion(source string, p Plan, info *history.ArchiveS
 	if info != nil && info.HistoryAnchors {
 		u := unlistedNeed(sel, source)
 		if personal || u.Read {
-			cache, err := loadHistoryAnchors(d.data, source)
-			if err != nil || !cache.Done || (u.Read && u.Days > 0 && e != nil && !cache.covers(e.CutoffFor(u.Days))) {
+			summary, err := loadHistoryAnchorsSummary(d.data, source)
+			if err != nil || !summary.Done || (u.Read && u.Days > 0 && e != nil && !summary.covers(e.CutoffFor(u.Days))) {
 				return ""
 			}
 			// The last search page can be durable before the plan update,
 			// even if every listed chat already finished.
-			if u.Read && len(unlistedChats(p, cache.Anchors)) > 0 {
+			if u.Read && len(summary.unlistedChats(p)) > 0 {
 				return ""
 			}
 		}
@@ -418,6 +417,18 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 		if err != nil {
 			return halt(true, "anchors_unreadable")
 		}
+		defer func() {
+			anchors.releaseActiveChat()
+			if anchors.evicted {
+				var evictedChats, evictedEntries int64
+				if anchors.lru != nil {
+					evictedChats = anchors.lru.evictedChats
+					evictedEntries = anchors.lru.evictedEntries
+				}
+				d.logf("kbhistory: anchors lru resident_entries=%d resident_bytes=%d evicted_chats=%d evicted_entries=%d reloads=%d full_scans=%d",
+					anchors.residentAnchorCount(), anchors.residentAnchorBytes(), evictedChats, evictedEntries, anchors.reloadCount, anchors.fullScanReloads)
+			}
+		}()
 	}
 	work, days, err := d.sourceWork(ctx, e, anchors, requeueAll, info.HistoryFill)
 	if err != nil {
@@ -446,9 +457,21 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 			// Keep the full status mirror, scheduling whole chats plus personal chats that already have unread
 			// numeric anchor windows. Personal chats without ready anchors wait for stepAnchors to feed them or
 			// for finishSearch once the anchor search completes.
-			work = slices.DeleteFunc(work, func(w historyWork) bool {
-				return !w.need.Whole && !d.personalReadyDuringSearch(e, w, anchors)
-			})
+			filtered := work[:0]
+			for _, w := range work {
+				if w.need.Whole {
+					filtered = append(filtered, w)
+					continue
+				}
+				ready, err := d.personalReadyDuringSearch(e, w, anchors)
+				if err != nil {
+					return halt(true, "anchors_unreadable")
+				}
+				if ready {
+					filtered = append(filtered, w)
+				}
+			}
+			work = filtered
 		} else {
 			added, err := d.addUnlisted(ctx, anchors)
 			if err != nil {
@@ -544,7 +567,15 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 			return false, failed(ctx, "state_save_failed", err)
 		}
 		for _, w := range released {
-			if search == nil || w.need.Whole || d.personalReadyDuringSearch(e, w, anchors) {
+			if search == nil || w.need.Whole {
+				pending = append(pending, w)
+				continue
+			}
+			ready, err := d.personalReadyDuringSearch(e, w, anchors)
+			if err != nil {
+				return false, halt(true, "anchors_unreadable")
+			}
+			if ready {
 				pending = append(pending, w)
 			}
 		}
@@ -637,7 +668,11 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 						anchors.reach(d.now(), e.CutoffFor(need.Days), e.Zone())
 						search = &historyAnchorSearch{cache: anchors, zone: e.Zone()}
 					}
-					if !d.personalReadyDuringSearch(e, historyWork{chat: c, id: w.id, need: need}, anchors) {
+					ready, err := d.personalReadyDuringSearch(e, historyWork{chat: c, id: w.id, need: need}, anchors)
+					if err != nil {
+						return halt(true, "anchors_unreadable")
+					}
+					if !ready {
 						work = append(work[:i], work[i+1:]...)
 						continue
 					}
@@ -645,6 +680,9 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 				w.chat, w.need = c, need
 				d.beginTurn(w)
 				done, err := d.step(ctx, w, anchors)
+				if anchors != nil {
+					anchors.releaseActiveChat()
+				}
 				if err != nil {
 					return err
 				}
@@ -712,7 +750,11 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 					anchorTurn = true
 					restartedSearch = true
 				}
-				if !d.personalReadyDuringSearch(e, historyWork{chat: c, id: w.id, need: need}, anchors) {
+				ready, err := d.personalReadyDuringSearch(e, historyWork{chat: c, id: w.id, need: need}, anchors)
+				if err != nil {
+					return halt(true, "anchors_unreadable")
+				}
+				if !ready {
 					gone = true
 					break
 				}
@@ -746,6 +788,9 @@ func (d *historyDriver) runSource(ctx context.Context, src history.KBHistorySour
 			}
 		}
 		d.endTurn(w)
+		if anchors != nil {
+			anchors.releaseActiveChat()
+		}
 		if gone {
 			work = append(work[:i], work[i+1:]...)
 			continue
@@ -903,7 +948,11 @@ func (d *historyDriver) enqueueReadyPersonalChats(e Assets, work []historyWork, 
 		if err != nil {
 			return nil, halt(true, "state_unreadable", "chat", historyHash(d.key, w.chat.FiledAs, w.chat.ID))
 		}
-		if !d.personalStateReadyDuringSearch(e, w, st, anchors) {
+		ready, err := d.personalStateReadyDuringSearch(e, w, st, anchors)
+		if err != nil {
+			return nil, halt(true, "anchors_unreadable")
+		}
+		if !ready {
 			continue
 		}
 		w = queued(w, st, false)

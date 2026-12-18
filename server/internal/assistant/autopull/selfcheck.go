@@ -99,6 +99,13 @@ func (in DirectionStatusInput) WithHealth(anyReachable, quotaBlocked, anyHeadroo
 
 // BuildDirectionRow projects DirectionStatusInput onto the wire-level self-check row.
 func BuildDirectionRow(in DirectionStatusInput) assistantwire.SelfCheckAutopullDirection {
+	row, _ := BuildDirectionRowWithLive(in)
+	return row
+}
+
+// BuildDirectionRowWithLive projects DirectionStatusInput onto the wire-level self-check row and
+// also returns the live predicted outcome (independent of any recordedSweep on in).
+func BuildDirectionRowWithLive(in DirectionStatusInput) (assistantwire.SelfCheckAutopullDirection, assistantwire.SelfCheckAutopullOutcome) {
 	row := assistantwire.SelfCheckAutopullDirection{
 		DirectionID:         wireids.ConversationID(in.directionID),
 		Name:                in.name,
@@ -133,21 +140,20 @@ func BuildDirectionRow(in DirectionStatusInput) assistantwire.SelfCheckAutopullD
 	}
 	if !in.activeMode {
 		row.LastOutcome = assistantwire.SelfCheckAutopullDisabled
-		return row
+		return row, assistantwire.SelfCheckAutopullDisabled
 	}
+	live := PredictOutcome(in)
 	if row.LastOutcome == "" {
-		row.LastOutcome = PredictOutcome(in)
+		row.LastOutcome = live
 	}
-	return row
+	return row, live
 }
 
-// PredictOutcome mirrors the exact tick gate order when no sweep has recorded an outcome yet.
+// PredictOutcome mirrors the exact tick gate order when evaluating live direction readiness.
 func PredictOutcome(in DirectionStatusInput) assistantwire.SelfCheckAutopullOutcome {
 	switch {
 	case !in.anyReachable:
 		return assistantwire.SelfCheckAutopullLeaderOffline
-	case in.quotaBlocked:
-		return assistantwire.SelfCheckAutopullQuotaLimit
 	case !in.anyHeadroom:
 		return assistantwire.SelfCheckAutopullNoHeadroom
 	case !in.dirMachineOnline || !in.dirSessionReadOK:
@@ -160,6 +166,8 @@ func PredictOutcome(in DirectionStatusInput) assistantwire.SelfCheckAutopullOutc
 		return in.leaderStatus
 	case in.pickErr:
 		return assistantwire.SelfCheckAutopullLeaderBusy
+	case in.quotaBlocked:
+		return assistantwire.SelfCheckAutopullQuotaLimit
 	case in.readyCount > 0:
 		return assistantwire.SelfCheckAutopullNotYetSwept
 	case in.replenishActive && in.replenishStateLoaded && in.active == 0:
@@ -192,4 +200,90 @@ func SortDirections(rows []assistantwire.SelfCheckAutopullDirection) {
 	slices.SortFunc(rows, func(a, b assistantwire.SelfCheckAutopullDirection) int {
 		return strings.Compare(string(a.DirectionID), string(b.DirectionID))
 	})
+}
+
+// NewStatusShell initializes the read-only SelfCheckAutopullStatus header from mode flags and snap.
+func NewStatusShell(enabled, replenishEnabled, activeMode, replenishActive, replenishStateLoaded bool, policy, supMode string, snap StatusSnapshot) *assistantwire.SelfCheckAutopullStatus {
+	out := &assistantwire.SelfCheckAutopullStatus{
+		Enabled:             enabled,
+		ReplenishEnabled:    replenishEnabled,
+		OrchestrationPolicy: policy,
+		SupervisionMode:     supMode,
+		Active:              activeMode,
+		ReplenishActive:     replenishActive,
+		Unknown:             !replenishStateLoaded,
+		LastSweepAt:         snap.LastSweepAt(),
+		Directions:          []assistantwire.SelfCheckAutopullDirection{},
+	}
+	switch {
+	case !activeMode:
+		out.LastSweepOutcome = assistantwire.SelfCheckAutopullDisabled
+	case snap.LastSweepOutcome() != "":
+		out.LastSweepOutcome = snap.LastSweepOutcome()
+	default:
+		out.LastSweepOutcome = assistantwire.SelfCheckAutopullNotYetSwept
+	}
+	return out
+}
+
+// PolicyBlockedRow builds the self-check row for a direction whose leader is blocked by policy.
+func PolicyBlockedRow(dirID, name string, capLimit int, activeMode bool, snap StatusSnapshot) assistantwire.SelfCheckAutopullDirection {
+	row := assistantwire.SelfCheckAutopullDirection{
+		DirectionID: wireids.ConversationID(dirID),
+		Name:        name,
+		Cap:         capLimit,
+		LastWakeAt:  snap.LastWake(dirID),
+		LastOutcome: assistantwire.SelfCheckAutopullPolicyBlocked,
+	}
+	if !activeMode {
+		row.LastOutcome = assistantwire.SelfCheckAutopullDisabled
+	}
+	if _, recAt, hasRec := snap.LastDirOutcome(dirID); hasRec {
+		row.LastSweepAt = recAt
+	}
+	return row
+}
+
+// ResolveStatusQuotaDetail selects the diagnostic quota-limit detail shown on SelfCheckAutopullStatus,
+// dropping expired or live-recovered details and suppressing partial-limit detail when another direction
+// is currently wakeable.
+func ResolveStatusQuotaDetail(
+	activeMode bool,
+	outcome assistantwire.SelfCheckAutopullOutcome,
+	until time.Time,
+	snap StatusSnapshot,
+	live *assistantwire.SelfCheckAutopullQuotaLimitDetail,
+	hasLiveQuotaBlock, hasLiveWakeable, hasUnknownDir bool,
+) *assistantwire.SelfCheckAutopullQuotaLimitDetail {
+	if !activeMode {
+		return nil
+	}
+	nonExpired := func(d *assistantwire.SelfCheckAutopullQuotaLimitDetail) *assistantwire.SelfCheckAutopullQuotaLimitDetail {
+		if d == nil || (!d.ResetAt.IsZero() && !until.IsZero() && !d.ResetAt.After(until)) {
+			return nil
+		}
+		return CloneQuotaDetail(d)
+	}
+	switch outcome {
+	case assistantwire.SelfCheckAutopullNotYetSwept:
+		if hasLiveQuotaBlock && !hasLiveWakeable {
+			return nonExpired(live)
+		}
+		return nil
+	case assistantwire.SelfCheckAutopullQuotaLimit:
+		if hasLiveWakeable {
+			return nil
+		}
+		if hasLiveQuotaBlock {
+			if d := nonExpired(live); d != nil {
+				return d
+			}
+		}
+		if hasUnknownDir {
+			return nonExpired(snap.LastQuotaLimitDetail())
+		}
+		return nil
+	default:
+		return nil
+	}
 }

@@ -172,6 +172,52 @@ data class CoreTaskIdle(
     val since: String? = null,
 )
 
+/**
+ * The task's priority level. The todos.priority column stores only the empty string (the normal default), high or low
+ * (constraint todos_priority_known); the write parser also accepts the explicit alias normal and folds it to the
+ * empty string. The projection maps the empty stored value to the zero value so the field is omitted, and maps a
+ * literal historical normal to this member. Values outside the closed set are not forged into a known priority; a
+ * decoder keeps the raw string and counts it as unknown. A value this app does not know decodes to Unknown with the
+ * raw value, and encodes back as it came.
+ */
+@Serializable(with = CoreTaskPrioritySerializer::class)
+sealed interface CoreTaskPriority {
+    val raw: String
+
+    data object High : CoreTaskPriority { override val raw: String = "high" }
+    data object Normal : CoreTaskPriority { override val raw: String = "normal" }
+    data object Low : CoreTaskPriority { override val raw: String = "low" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : CoreTaskPriority
+
+    companion object {
+        val ALL: List<CoreTaskPriority> = listOf(CoreTaskPriority.High, CoreTaskPriority.Normal, CoreTaskPriority.Low)
+
+        fun of(raw: String): CoreTaskPriority = when (raw) {
+            "high" -> CoreTaskPriority.High
+            "normal" -> CoreTaskPriority.Normal
+            "low" -> CoreTaskPriority.Low
+            else -> CoreTaskPriority.Unknown(raw)
+        }
+    }
+}
+
+object CoreTaskPrioritySerializer : KSerializer<CoreTaskPriority> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.CoreTaskPriority", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): CoreTaskPriority {
+        val raw = decoder.decodeString()
+        val value = CoreTaskPriority.of(raw)
+        if (value is CoreTaskPriority.Unknown) TaskCoreWireDefects.unknownEnum?.invoke("CoreTaskPriority", raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: CoreTaskPriority) {
+        encoder.encodeString(value.raw)
+    }
+}
+
 @Serializable
 data class TaskSummary(
     val id: TaskID,
@@ -231,10 +277,11 @@ data class TaskSummary(
      */
     val quiet: Boolean? = null,
     /**
-     * The task's saved priority in the stored vocabulary high/normal/low (some newer rows also carry urgent or p0);
-     * absent when no priority is stored. The value is passed through as stored rather than normalized.
+     * The task's priority level; absent when no priority is stored (the normal default is the empty stored value).
+     * The projection maps the stored vocabulary to the closed CoreTaskPriority set instead of passing a bare string
+     * through.
      */
-    val priority: String? = null,
+    val priority: CoreTaskPriority? = null,
 )
 
 /**

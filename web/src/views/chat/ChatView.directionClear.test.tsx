@@ -15,6 +15,7 @@ vi.hoisted(() => {
 });
 
 const captured = vi.hoisted(() => ({
+  modern: false,
   onSend: undefined as ((out: Outgoing) => Promise<boolean>) | undefined,
   session: {
     machine_id: "hub",
@@ -35,7 +36,10 @@ vi.mock("../shell/chat/Composer", async (importOriginal) => ({
 }));
 vi.mock("./useTranscript", () => ({
   useTranscript: () => ({
-    items: [],
+    items: captured.modern ? [
+      { id: "earlier", seq: 1, role: "user", kind: "text", text: "Plan a visit." },
+      { id: "answer", seq: 2, role: "assistant", kind: "text", text: "I found two places." },
+    ] : [],
     loading: false,
     firstRead: true,
     error: "",
@@ -55,7 +59,7 @@ vi.mock("../../lib/store", async (importOriginal) => {
       select({
         ...store.getState(),
         sessions: { hub: [captured.session] },
-        features: ["assistant_direction_clear"],
+        features: captured.modern ? ["assistant_direction_clear", "assistant_new_segment", "assistant_compact"] : ["assistant_direction_clear"],
         assistant: {
           machine_id: "hub",
           main: "main-chat",
@@ -74,11 +78,11 @@ vi.mock("../../lib/router", async (importOriginal) => ({
   useRoute: () => ({ name: "persona", sid: "dir-1" }),
 }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
-vi.mock("../assistant/AssistantChat", () => ({
+vi.mock("../assistant/AssistantChat", async (original) => ({
+  ...await original<typeof import("../assistant/AssistantChat")>(),
   AssistantFace: () => null,
   AssistantLauncherChip: () => null,
   CompactionStrip: () => null,
-  useAssistantMenu: () => ({ items: [], dialogs: null }),
 }));
 vi.mock("../assistant/Tasks", () => ({
   DayLine: () => null,
@@ -99,6 +103,8 @@ describe("ChatView direction clear error banner", () => {
   let clearReplies: { status: number; body: Record<string, unknown> }[];
 
   beforeEach(() => {
+    captured.modern = false;
+    captured.session.session_id = "dir-1";
     captured.onSend = undefined;
     clearReplies = [];
     host = document.createElement("div");
@@ -130,6 +136,48 @@ describe("ChatView direction clear error banner", () => {
       await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
     }
   };
+
+  it.each(["dir-1", "side"])("opens the same dialog from /clear and folds the old messages immediately in %s", async (sid) => {
+    captured.modern = true;
+    captured.session.session_id = sid;
+    let activate!: () => void;
+    let active = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/segments?")) return Response.json({
+        enabled: true, reference_carry: true, direction_clear: true, epoch: active ? 3 : 2,
+        fresh_sessions: active ? [{ ordinal: 3, after_seq: 2, kind: "reference" }] : [],
+      });
+      if (url.endsWith("/new-segment")) {
+        expect(JSON.parse(String(init?.body)).carry).toBe("reference");
+        await new Promise<void>((resolve) => { activate = resolve; });
+        active = true;
+      }
+      return Response.json({ phase: "active" });
+    }));
+    await act(async () => { root.render(<ChatView mid="hub" sid={sid} assistant />); });
+    await flush();
+    const scroll = host.querySelector("[data-chat-scroll]")!;
+    expect(scroll.textContent).toContain("I found two places.");
+    await act(async () => { expect(await captured.onSend!({ text: "/clear", images: [] })).toBe(true); });
+    await flush();
+    const choice = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
+      .find((b) => b.textContent === t("assistant-assistantchat.segment_summary"));
+    expect(choice).toBeDefined();
+    await act(async () => choice!.click());
+    expect(scroll.textContent).not.toContain("I found two places.");
+    expect(scroll.textContent).toContain(t("assistant-assistantchat.segment_starting"));
+    await act(async () => activate());
+    await flush();
+    expect(scroll.textContent).toContain(t("assistant-assistantchat.segment_continued"));
+    const fold = scroll.querySelector<HTMLButtonElement>("button[aria-expanded=false]")!;
+    expect(fold.textContent).toContain(t("assistant-assistantchat.segment_earlier"));
+    await act(async () => fold.click());
+    expect(scroll.textContent).toContain("I found two places.");
+    expect(scroll.querySelector('[role="separator"]')?.textContent).toBe(t("assistant-assistantchat.segment_continued"));
+    await act(async () => fold.click());
+    expect(scroll.textContent).not.toContain("Plan a visit.");
+  });
 
   it("renders a visible dismissible error alert with the server Chinese message on 409 and non-409 failures", async () => {
     const refusal409 = "这台电脑无法安全地只中断这一轮。请等对话结束。";

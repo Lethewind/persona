@@ -2,3 +2,8 @@
 # module that still imports a stateful core package, as "<module id> <core package>" for any of its files or
 # "<module id> (test) <core package>" for its tests only. A line no import needs fails the test. Never add one to make
 # a new import pass when a contract, a leaf library or a port would do; no wildcards.
+
+# The recording module's own tests wire the real resident meetingsession book behind the fake Host's SessionPort so
+# the rewired call sites exercise the authoritative state machine; production code reaches it only through the port.
+recording (test) internal/meetingsession/meetingsessionadapt
+recording (test) internal/meetingsession/meetingsessionapp

@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -356,6 +357,7 @@ func runHub(ctx context.Context, b update.Build, cfg *Config, budget *shutdownBu
 	}
 	h.extLost.started = time.Now() // managers' extensions may call before their managers are back (extensions_proof.go)
 	h.teeErrors()                  // the log's error lines become reports while an extension takes them (error_reports.go)
+	defer telemetry.Start("persona-hub", b.Version, cfg.Telemetry, h.telemetryNames, h.logf).Stop()
 	h.builtinLooks = builtinPersonaFS()
 	h.live = newLiveActivities(h)
 	if err := cfg.checkPrivateNetworkOnly(); err != nil {

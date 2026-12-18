@@ -436,6 +436,10 @@ type Settings struct {
 	// DoneCloseMinutes: a done/idle Agent session with explicit completed work evidence may close after this many
 	// quiet minutes when no active open-to-do hold remains; 0 turns the completed tier off, nil is 30 (the default).
 	DoneCloseMinutes *int `json:"done_close_minutes,omitempty"`
+	// DirectionIdleHours: a direction lead whose round left nothing that will wake it is told once in the receipt
+	// (A), and after this many idle hours the main conversation gets one direction_idle line without a push (B,
+	// #33595); 0 turns the notice off, nil is 3 (the default).
+	DirectionIdleHours *int `json:"direction_idle_hours,omitempty"`
 	// ArchiveClosedDays: a closed session idle this many days, on no to-do or only on done ones, is archived by itself
 	// (agent_archive_auto.go, #3618); 0 turns it off, nil is 3 (the default).
 	ArchiveClosedDays *int `json:"archive_closed_days,omitempty"`

@@ -4,8 +4,8 @@ import SwiftUI
 // Settings › Appearance (2026-11-01): laid out like Connectors, one row per thing that changes how the app looks
 // (Avatar, Theme Color, Interface Style, Light & Dark on iPhone and iPad), each opening its own page; the first three are apart (docs/apple/ios.md「Design language」).
 // Glow While Replying is a switch in place, not a page: it is one on/off choice (iOS only, `ComposerGlow`); so are
-// Reply Animation after it (`ReplyMotion`, #26224) and Return Key Sends, the composer's other choice (iOS only,
-// `ReturnSends`, #8178).
+// Reply Animation after it (`ReplyMotion`, #26224), Return Key Sends (`ReturnSends`, #8178), and Hold to Transcribe
+// Input Box (`ComposerFieldHold`, #32910).
 // The home screen icon is the Avatar's, not a row of its own (#3203). Picking anything
 // there rebuilds the whole tree (`AppModel.look`); the settings path lives in AppModel, so the
 // rebuilt app is back on the same page.
@@ -23,6 +23,7 @@ struct AppearanceSection: View {
     @StoredValue(AgentIconPrefs.showEngineBadgeKey) private var agentEngineBadge = true
     #if os(iOS)
     @StoredValue(ReturnSends.enabledKey) private var returnSends = false
+    @StoredValue(ComposerFieldHold.enabledKey) private var holdFieldToTranscribe = ComposerFieldHold.enabledByDefault
     #endif
     @StoredValue(ScreenshotBannerPrefs.enabledKey) private var screenshotBanner = ScreenshotBannerPrefs.enabledByDefault
 
@@ -125,6 +126,10 @@ struct AppearanceSection: View {
                                   detail: String(localized: "Send with Return; Shift-Return starts a new line"),
                                   symbol: Theme.Icon.enter, tint: Theme.Hue.blue,
                                   accessibilityID: "settings-return-sends", isOn: $returnSends)
+                SettingsSwitchRow(title: String(localized: "Hold to Transcribe Input Box"),
+                                  detail: String(localized: "Hold unfocused input box to dictate; release to add to your draft, or slide left to cancel"),
+                                  symbol: Theme.Icon.dictate, tint: Theme.Hue.blue,
+                                  accessibilityID: "settings-hold-field-to-transcribe", isOn: $holdFieldToTranscribe)
                 // A chat's screenshots show the assistant's banner where the top bar is (#9508); not offered where the
                 // system has no layer to keep the bar out of a screenshot.
                 if ScreenshotBanner.isAvailable {

@@ -151,10 +151,12 @@ type runtimeHello struct {
 		VerifySession bool `json:"verify_session,omitempty"`
 		// ResolveCall: session.resolve_call correlates an active tool call to one live session when MCP _meta/OS env is unavailable; fails closed on zero/multiple matches.
 		ResolveCall bool `json:"resolve_call,omitempty"`
+		DriverSPI   bool `json:"driver_spi,omitempty"` // W7 driver.* namespace (invoke/usage/checkpoint/restore)
 	} `json:"caps"`
 	// CodexClaims are the Codex app-server instances the runtime serves itself, which the node leaves to it
 	// (codex_instance_claims.go): a runtime on the socket's, never a daemon's.
-	CodexClaims []runtimeCodexClaim `json:"codex_claims,omitempty"`
+	CodexClaims []runtimeCodexClaim         `json:"codex_claims,omitempty"`
+	Driver      *proto.DriverDescriptorWire `json:"driver,omitempty"` // optional W7 driver descriptor block
 }
 
 // runtimeConn is one connected runtime.

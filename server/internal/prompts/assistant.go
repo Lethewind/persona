@@ -1149,9 +1149,12 @@ func RenderEstimateDue(p EstimateDue) string { return render("assistant/estimate
 // SuperviseReviewed is the independent review of a task waiting for review: State clean (nothing blocking), blocking
 // (blocking findings left once the rework rounds ran out) or failed (Error says why), its counts and report.
 type SuperviseReviewed struct {
-	State           string
-	Count, Blocking int
-	Findings, Error string
+	State            string
+	Count, Blocking  int
+	Findings, Error  string
+	SameModelWarning bool
+	ReviewerModel    string
+	WorkerModel      string
 }
 
 // SuperviseRework is what a task's agent is sent when its supervisor sends the work back.

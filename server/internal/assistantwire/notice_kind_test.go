@@ -75,6 +75,64 @@ func TestSelfCheckAutopullOutcomeValid(t *testing.T) {
 	}
 }
 
+func TestSelfCheckRecCodeValid(t *testing.T) {
+	valid := []SelfCheckRecCode{
+		SelfCheckRecStandingAuthBot,
+		SelfCheckRecModelFallback,
+		SelfCheckRecCardLedgerBugs,
+		SelfCheckRecStalledBacklog,
+		SelfCheckRecAutoReviewBlocked,
+		SelfCheckRecKeepManualBoundary,
+		SelfCheckRecHealthyDay,
+		SelfCheckRecInstructionBloat,
+		SelfCheckRecAutopullInactive,
+		SelfCheckRecAutopullQuotaLimit,
+	}
+	for _, c := range valid {
+		if !c.Valid() {
+			t.Fatalf("recommendation code %q should be valid", c)
+		}
+	}
+	for _, bad := range []SelfCheckRecCode{"", "unknown_rec"} {
+		if bad.Valid() {
+			t.Fatalf("recommendation code %q should be invalid", bad)
+		}
+	}
+}
+
+func TestNativeAccountAndGatewayQuotaText(t *testing.T) {
+	gwFull := "API Error: Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at 2026-12-18 15:04 UTC (in 60m) with extra trailing detail past 160 bytes"
+	gwTrunc := gwFull[:160]
+	if !GatewayQuotaText(gwFull) || !GatewayQuotaText(gwTrunc) {
+		t.Fatalf("GatewayQuotaText should match full and 160-byte truncated error")
+	}
+	for _, text := range []string{
+		"You've hit your session limit · resets 4:20pm (UTC)",
+		"You’ve hit your weekly limit · resets Sep 28, 4pm (UTC)",
+		"You've hit your usage limit.",
+		"  You've hit your session limit " + "extra detail beyond 160 chars",
+	} {
+		if !NativeAccountUsageLimitText(text) {
+			t.Errorf("NativeAccountUsageLimitText(%q) = false, want true", text)
+		}
+	}
+	for _, text := range []string{
+		"",
+		"You've hit your Opus limit · resets 4:20pm",
+		"You've hit your sonnet limit · resets 4:20pm",
+		"You've hit your Haiku 4 limit",
+		"You've hit your target of 90%. Next, the rate limit applies.",
+		gwFull,
+		gwTrunc,
+		"RESOURCE_EXHAUSTED: Individual quota reached",
+		"Quoted: You've hit your session limit",
+	} {
+		if NativeAccountUsageLimitText(text) {
+			t.Errorf("NativeAccountUsageLimitText(%q) = true, want false", text)
+		}
+	}
+}
+
 func TestResolvedLaunchWireSwappedLauncher(t *testing.T) {
 	for _, kind := range []LaunchNoticeKind{
 		LaunchNoticeLauncherSwapped,

@@ -166,6 +166,18 @@ func (n *Node) recordStartOpState(s *proto.Session, opID string) {
 	}
 }
 
+// startRequestStatus is what the start receipts say of key, with the session this node's state says a start with key
+// opened.
+func (n *Node) startRequestStatus(ctx context.Context, key proto.StartIdempotencyKey) (proto.StartStatus, error) {
+	return n.switches().starts.Status(ctx, n.dir, key, func(ctx context.Context) (string, bool, error) {
+		if err := n.state.loaded(ctx); err != nil {
+			return "", false, err
+		}
+		sid, _, ok := n.state.byStartOp(string(key))
+		return sid, ok, nil
+	})
+}
+
 // startStatus answers proto.MethodStartStatus ("start.status"): whether a new-Agent start carrying op_id already
 // started, is currently in flight, or is unknown on this node.
 func (n *Node) startStatus(ctx context.Context, raw json.RawMessage) (any, error) {

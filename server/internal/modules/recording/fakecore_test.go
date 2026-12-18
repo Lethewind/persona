@@ -20,6 +20,8 @@ import (
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/meetingsession/meetingsessionadapt"
+	"github.com/nwverse/persona/server/internal/meetingsession/meetingsessionapp"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/recordingwire"
@@ -85,6 +87,9 @@ type Service struct {
 	ctx          context.Context
 	stop         context.CancelFunc
 	logs         []string
+	// session is the real resident meeting-session book the fake Host's SessionPort delegates to; tests drive the
+	// same service the production wiring shares with the assistant.
+	session *meetingsessionapp.Service
 }
 
 // newCore installs the module on a fresh host with scratch space for the writers.
@@ -121,6 +126,11 @@ func newServiceOn(t testing.TB, f *fakeHub, st *memStore) *Service {
 		s.set = *f.settings
 	}
 	f.mu.Unlock()
+	s.session = meetingsessionapp.NewService(s,
+		meetingsessionapp.WithNow(s.sessionClock),
+		meetingsessionapp.WithCanonicalMachine(s.CanonicalMachine),
+		meetingsessionapp.WithSameMachine(s.SameMachine),
+		meetingsessionapp.WithRoomCheck(s.IsRoom))
 	s.Recordings = New(s, s.knobs)
 	s.Recordings.Routes(s.engineFor)
 	// The production Core owns the read-only list beside these module routes; stand it in for the module's HTTP tests.
@@ -331,6 +341,34 @@ func (s *Service) PutSetting(_ context.Context, key string, v any) error {
 	s.st.rows[key] = raw
 	s.st.mu.Unlock()
 	return nil
+}
+
+// sessionClock follows the recording knobs test clock (recClock), else the real clock.
+func (s *Service) sessionClock() time.Time {
+	if now, _ := s.knobs.FeedClock(); now != nil {
+		return now()
+	}
+	return time.Now()
+}
+
+// SessionPort delegates to the real meetingsession service the fake host owns.
+func (s *Service) SessionTurnSent(ctx context.Context, machine, session, domain string, persona bool) (time.Time, error) {
+	return s.session.TurnSent(ctx, machine, session, domain, persona)
+}
+func (s *Service) SessionTurnUnsent(machine, session string, at time.Time) {
+	s.session.TurnUnsent(machine, session, at)
+}
+func (s *Service) SessionTurnStopped(machine, session string, row proto.Session, restarted bool) bool {
+	return s.session.TurnStopped(machine, session, meetingsessionadapt.StopStatusFromSessionStatus(row.Status), row.UpdatedAt, restarted)
+}
+func (s *Service) SessionTurnRunning(ctx context.Context, machine, session string) (bool, error) {
+	return s.session.TurnRunning(ctx, machine, session)
+}
+func (s *Service) SessionTurnAgentRunning(ctx context.Context, machine string) (bool, error) {
+	return s.session.TurnAgentRunning(ctx, machine)
+}
+func (s *Service) SessionJustMeMark(machine, session string) func() {
+	return s.session.JustMeMark(machine, session)
 }
 
 func (s *Service) Notify(ctx context.Context, n assistantwire.Notification) error {

@@ -145,16 +145,16 @@ func (s *Service) logicalSwitchRoutes() {
 			}
 		}
 		enabled := s.segmentsEnabled(ctx)
-		view := map[string]any{"enabled": enabled, "epoch": epoch, "switch": operation,
+		view := map[string]any{"enabled": enabled, "reference_carry": enabled, "epoch": epoch, "switch": operation,
 			"supervision_required": role, "blocked_input": s.logicalBlockedInput(ctx, st, c),
 			"direction_clear": enabled && s.directionClearEligible(ctx, id) && s.supportsDirectionClear(physicalMachine)}
 		if enabled && c != nil {
 			if r.URL.Query().Get("agy_fallback_status") == "1" && s.convswitch().AgyFallbackHandoffPending(ctx, machine, id, epoch) {
 				view["agy_fallback_handoff_pending"] = true
 			}
-			if segment, ok := s.autoFresh().LastSegment(ctx, c); ok {
-				view["last_auto_fresh_segment"] = segment.Ordinal
-				view["last_auto_fresh_segment_after_seq"] = segment.Offset
+			if err := s.autoFresh().AddSessionBoundaries(ctx, c, view); err != nil {
+				apierr.Call(w, err)
+				return
 			}
 		}
 		apierr.WriteJSON(w, view)
@@ -888,7 +888,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 				}
 			}
 			if len(handoff) == 0 {
-				h, err := s.logicalSwitchHandoff(ctx, st, c, p.MachineID)
+				h, err := s.logicalSwitchHandoff(ctx, st, c, p.MachineID, p.Carry)
 				if err != nil {
 					return err
 				}
@@ -1616,8 +1616,23 @@ func (h *mainHandoff) setPreviousSession(a logwire.Segment, target string, sourc
 	h.TranscriptPath = source.TranscriptPath
 }
 
-func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStore, c *db.LogicalConversation, target string) (mainHandoff, error) {
+func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStore, c *db.LogicalConversation, target string, carry assistantwire.SegmentCarry) (mainHandoff, error) {
 	var h mainHandoff
+	readSource := func(a logwire.Segment, referenceOnly bool) string {
+		var source mainHandoff
+		if err := s.logicalHistory().ReadHandoffSource(ctx, a, target, referenceOnly, &source); err != nil {
+			source = mainHandoff{}
+		}
+		h.setPreviousSession(a, target, source)
+		return source.Summary
+	}
+	if carry == assistantwire.SegmentCarryReference {
+		if a, ok := c.Active(); ok {
+			readSource(a, true)
+		}
+		h.SummarySource = proto.HandoffSummaryNone
+		return h, nil
+	}
 	raw, err := s.logicalHistory().Call(ctx, st, c, DeviceAssistantHandoff, json.RawMessage(`{}`))
 	if err != nil {
 		// When the active source machine is offline and Postgres has no covered page yet,
@@ -1671,25 +1686,10 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 			}
 		}
 
-		// A cached summary needs only the local reference. Otherwise fetch both in the existing live read.
-		local := a.MachineID != "" && a.MachineID == target
-		if h.Summary == "" || local {
-			params := map[string]any{"session_id": a.SessionID}
+		if summary := readSource(a, h.Summary != ""); h.Summary == "" {
+			h.Summary = segmentrotate.SanitizeText(summary)
 			if h.Summary != "" {
-				params["reference_only"] = true
-			} else if local {
-				params["include_reference"] = true
-			}
-			var source mainHandoff
-			if err := s.logicalHistory().PhysicalCall(withLiveHistoryRead(ctx), a.MachineID, DeviceAssistantHandoff, params, &source); err != nil {
-				source = mainHandoff{}
-			}
-			h.setPreviousSession(a, target, source)
-			if h.Summary == "" {
-				if clean := segmentrotate.SanitizeText(source.Summary); clean != "" {
-					h.Summary = clean
-					h.SummarySource = proto.HandoffSummaryRuntime
-				}
+				h.SummarySource = proto.HandoffSummaryRuntime
 			}
 		}
 		if h.Summary != "" {
@@ -1702,7 +1702,7 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 		h.SummarySource = proto.HandoffSummaryNone
 		return boundLogicalHandoff(h), nil
 	}
-	page, err := s.logicalHistory().Page(ctx, st, c, historyParams{Limit: 500, LazyImages: true})
+	page, err := s.logicalHistory().HandoffPage(ctx, st, c, historyParams{Limit: 500, LazyImages: true})
 	if err != nil {
 		return h, err
 	}

@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec"
 	"github.com/nwverse/persona/server/internal/agentexec/remotedriver"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/node/bridgehub"
@@ -66,7 +67,8 @@ type RuntimeHost struct {
 	socketCheck chan<- struct{}
 	// bridges indexes every driver capability bridge by AdapterKey; adding a
 	// driver is one bridgeDrivers row, not a RuntimeHost field (bridgehub).
-	bridges bridgehub.Registry
+	bridges      bridgehub.Registry
+	remoteBridge *remotedriver.Bridge // W7-2c dynamic relay drivers; nil until SetDriverRegistry
 	// orcaBots is what the Orca bridge last learned of the computer's bots for the session list (orcabots.go); nil
 	// while it runs no bridge or knows of no bot with a listed Home Chat.
 	orcaBots atomic.Pointer[orcaBotHomes]
@@ -705,33 +707,21 @@ func (rh *RuntimeHost) dialPath() string {
 	return rh.path
 }
 
-// remoteDriverConn adapts one hello'd runtimeConn to remotedriver.Conn; W7-2c builds the Driver and registers its tables.
-type remoteDriverConn struct{ h *runtimeConn }
-
-var _ remotedriver.Conn = remoteDriverConn{}
-
-func (c remoteDriverConn) Call(ctx context.Context, method string, params, out any) error {
-	if c.h == nil || c.h.peer == nil {
-		return remotedriver.ErrRuntimeAway
-	}
-	return c.h.peer.Call(ctx, method, params, out)
+// SetDriverRegistry shares the process capability registry with relay drivers.
+func (rh *RuntimeHost) SetDriverRegistry(r *agentexec.Registry) {
+	rh.remoteBridge = remotedriver.NewBridge(r)
 }
 
-func (c remoteDriverConn) Done() <-chan struct{} {
-	if c.h == nil || c.h.peer == nil {
-		return closedDriverDone
+// attachRuntimeDriver bridges a relay-origin hello into the dynamic registry.
+// Direct/daemon/builtin conns keep native adapters; the Table gives builtins priority.
+func (rh *RuntimeHost) attachRuntimeDriver(h *runtimeConn, hello runtimeHello) {
+	if rh.remoteBridge == nil || h.relayExt == "" || h.peer == nil {
+		return
 	}
-	return c.h.peer.Done()
-}
-
-func (c remoteDriverConn) Info() remotedriver.Info {
-	if c.h == nil {
-		return remotedriver.Info{}
+	if _, err := rh.remoteBridge.AttachNode(remotedriver.NewNodeHello(h.peer, hello.Runtime, hello.Agent, hello.Name, hello.Caps.Start, hello.Caps.Send, hello.Caps.Interrupt, hello.Caps.Close, hello.Caps.DriverSPI, hello.Driver)); err != nil {
+		rh.logger.Printf("runtime %s #%d driver registry failed: %v", hello.Runtime, h.serial, err)
 	}
-	return remotedriver.NewInfo(c.h.hello.Runtime, "", c.h.hello.Agent)
 }
-
-var closedDriverDone = func() <-chan struct{} { ch := make(chan struct{}); close(ch); return ch }()
 
 func (rh *RuntimeHost) mcpConfig() string {
 	return filepath.Join(rh.dataDir, "mcp.json")
@@ -785,6 +775,7 @@ func (rh *RuntimeHost) serveConn(ctx context.Context, c io.ReadWriteCloser, daem
 	released := rh.reg.remove(h)
 	peer.Close(err)
 	cancel()
+	rh.remoteBridge.DetachPeer(h.peer)
 	h.mu.Lock()
 	h.hubClosed = true
 	h.mu.Unlock()
@@ -1103,7 +1094,7 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		// launchers/start_params/modes, resume (runtimecontrol.go), workspaces (runtimeworkspaces.go), runtime_pools (socket only), codex_claims.
 		features := []string{"prefer_running", "resume_argv", "handover", "transcript", "launchers", "start_params", "modes", "resume", "codex_thread", "unlisted_transcripts", "workspaces", "usage", "session_live"}
 		if !h.isDaemon() {
-			features = append(features, "usage_windows", "leader_tools", "supervision_policy", "a2a_mcp", "remote_agent", "memory_tools", "codex_claims", "input", "runtime_pools", "keep_sessions", "agy_conversation")
+			features = append(features, append([]string{"usage_windows", "leader_tools", "supervision_policy", "a2a_mcp", "remote_agent", "memory_tools", "codex_claims", "input", "runtime_pools", "keep_sessions", "agy_conversation"}, rh.remoteBridge.DriverSPIFeatures()...)...)
 			if hello.Caps.Assistant {
 				features = append(features, "assistant_pids")
 				if hello.Caps.AssistantEnvironment && !hello.Caps.RemoteAgent {
@@ -1123,6 +1114,7 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 			}
 			return res, nil
 		}
+		rh.attachRuntimeDriver(h, hello)
 		rh.logger.Printf("runtime %s %s #%d connected", hello.Runtime, hello.Version, h.serial)
 		rh.claimCodex(h, hello.CodexClaims)
 		if rh.autoCompanions && (hello.Launcher != "" || len(hello.Launchers) > 0) {
@@ -1302,6 +1294,7 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 		if json.Unmarshal(params, &p) != nil {
 			return
 		}
+		rh.remoteBridge.ObserveSessions(h.peer, p.Sessions)
 		var moved []string
 		var agy agyRowExtras
 		var waits map[runtimeInputKey]runtimeInputReport

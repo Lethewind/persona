@@ -842,7 +842,22 @@ describe("core/conversation.header full runtime projection (#28869 Phase 3-a1)",
     }
   });
 
-  it.each([500, 900])("shows New segment after Compact by default and respects a hidden override at width %i", (width) => {
+  it.each([true, false])("offers one fresh session action in the context menu (direction %s)", async (direction) => {
+    applyCompleteSessions([assistantSession], [], {
+      assistant: { main: "main", machine_id: "hub", conversations: [assistantSession], leaders: direction ? [assistantSession.session_id] : [] },
+      features: [COMPACT_FEATURE, "assistant_direction_clear", "assistant_new_segment"],
+    });
+    managed.value = makeSnapshot();
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ enabled: true, epoch: 2, direction_clear: true })));
+    act(() => root.render(<ChatView mid="hub" sid={assistantSession.session_id} assistant inPage />));
+    await flush();
+    await openMoreMenu();
+    act(() => menuRows().find((row) => row.textContent === t("assistant-assistantchat.context_menu"))!.click());
+    expect(allMenuLabels().filter((label) => label === t("assistant-assistantchat.segment_menu"))).toHaveLength(1);
+    expect(allMenuLabels()).not.toContain(t("assistant-assistantchat.clear"));
+  });
+
+  it.each([500, 900])("shows Start fresh session after Compact by default and respects a hidden override at width %i", (width) => {
     const offered = [
       { id: CONVERSATION_COMPACT, menuKey: "compact", onSelect: vi.fn() },
       { id: CONVERSATION_NEW_SEGMENT, menuKey: "new-segment", onSelect: vi.fn() },

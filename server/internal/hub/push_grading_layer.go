@@ -220,12 +220,10 @@ func decodePushGradingPreviewRequest(raw []byte) (pushGradingPreviewRequest, err
 	return req, nil
 }
 
-// previewPushGrading evaluates a notification against the owner's settings and
-// the manager-scoped singleton extension layer without writing or mutating any
-// push, intercept, delivered-push, dedup, or layer state. When draft is non-nil,
-// it substitutes for any persisted layer for this evaluation only and is never
-// stored; when dropLayer is true, any persisted layer is excluded for this
-// evaluation only.
+// previewPushGrading evaluates a notification against the owner's settings and the manager-scoped singleton extension
+// layer without writing or mutating any push, intercept, delivered-push, dedup, or layer state. When draft is non-nil,
+// it substitutes for any persisted layer for this evaluation only and is never stored; when dropLayer is true, any
+// persisted layer is excluded for this evaluation only.
 func (p *Pusher) previewPushGrading(
 	ctx context.Context,
 	policy pushPolicy,

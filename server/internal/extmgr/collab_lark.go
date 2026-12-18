@@ -15,7 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/botport"
 
-	"github.com/nwverse/persona/server/internal/collab"
+	"github.com/nwverse/persona/server/internal/collabport"
 	"github.com/nwverse/persona/server/internal/collabwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -302,7 +302,7 @@ func (h *Manager) collabLarkHTTP(w http.ResponseWriter, r *http.Request) {
 
 // collabLarkSeats are the template's members that sit at a roundtable opened from Feishu (the owner is added by the
 // hub): an error unless one of them is the chair and another speaks.
-func collabLarkSeats(ctx context.Context, eng *collab.Engine, template collabwire.GroupID) ([]collabwire.GroupMember, error) {
+func collabLarkSeats(ctx context.Context, eng collabport.Engine, template collabwire.GroupID) ([]collabwire.GroupMember, error) {
 	if template == "" {
 		return nil, errCollabLarkTemplate
 	}
@@ -316,7 +316,7 @@ func collabLarkSeats(ctx context.Context, eng *collab.Engine, template collabwir
 		if m.ParticipantID == collabOwnerID || m.Kind == collabwire.ParticipantKindHuman {
 			continue
 		}
-		if !collab.CanSpeakAtRoundtable(m) {
+		if !collabport.CanSpeakAtRoundtable(m) {
 			continue
 		}
 		seats = append(seats, m)
@@ -590,7 +590,7 @@ func (h *Manager) botCollabRoundtable(api botport.Client, set FeishuBotSettings,
 }
 
 // collabLarkInterject acts on the owner's words in a bound topic (#24839): stop, summary, ask, or a takeover.
-func (h *Manager) collabLarkInterject(ctx context.Context, eng *collab.Engine, binding collabLarkBinding, messageID, words string,
+func (h *Manager) collabLarkInterject(ctx context.Context, eng collabport.Engine, binding collabLarkBinding, messageID, words string,
 	lang i18n.Lang, note func(string)) {
 	group := binding.GroupID
 	g, err := eng.GetGroup(ctx, group)
@@ -709,16 +709,16 @@ func (h *Manager) collabLarkInterject(ctx context.Context, eng *collab.Engine, b
 
 // Reuse the existing group's history only when its endpoints still match the
 // template approved by the owner. A replaced template or pairing starts fresh.
-func (h *Manager) collabLarkGroup(ctx context.Context, eng *collab.Engine, template collabwire.GroupID, req collabLarkRequest) (collabwire.GroupID, bool, error) {
+func (h *Manager) collabLarkGroup(ctx context.Context, eng collabport.Engine, template collabwire.GroupID, req collabLarkRequest) (collabwire.GroupID, bool, error) {
 	if b, ok := h.collabLarkBindingFor(req.ChatID, req.RootID, req.Mode); ok {
 		// A topic with an active table stays reserved even when the requested
 		// roster changes. Only ordinary chats can replace their own active run.
 		g, err := eng.GetGroup(ctx, b.GroupID)
-		if err != nil && !errors.Is(err, collab.ErrNotFound) {
+		if err != nil && !errors.Is(err, collabport.ErrNotFound) {
 			return "", false, err
 		}
 		if g.ActiveRunID != "" && (req.Mode != collabLarkChat || !b.owns(g.ActiveRunID)) {
-			return "", false, collab.ErrInvalidTransition
+			return "", false, collabport.ErrInvalidTransition
 		}
 		if members, err := collabLarkSeats(ctx, eng, b.GroupID); err == nil && b.Pair == req.Pair && collabLarkRoster(members) == req.Roster {
 			if g.ActiveRunID != "" {
@@ -731,7 +731,7 @@ func (h *Manager) collabLarkGroup(ctx context.Context, eng *collab.Engine, templ
 	}
 	seats, err := collabLarkSeats(ctx, eng, template)
 	if err != nil {
-		if errors.Is(err, collab.ErrNotFound) {
+		if errors.Is(err, collabport.ErrNotFound) {
 			err = errCollabLarkTemplate
 		}
 		return "", false, err

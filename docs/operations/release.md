@@ -74,12 +74,22 @@ What `release.sh` does:
    really is `production`.
 6. `scripts/release/entitlements.py check`: in the archive (plus the exported ipa with `NO_UPLOAD=1`), every bundle carries its target's keychain groups, and the group name in Info.plist is among them; see "entitlements" below. It also fails when any binary in the app links CallKit; see "No CallKit" below.
 7. `scripts/release/check_mac_imports.py` checks the archived iPhone executable's strong imports against MacOSX.sdk TBD exports, preferring each framework's `System/iOSSupport` copy. An iPhone app on an Apple silicon Mac must not bind a symbol the Mac lacks: dyld otherwise ends its launch before app code. Weak imports pass; libraries with neither a Mac nor an iOS-support stub are outside this comparison. Run it by hand with `python3 scripts/release/check_mac_imports.py <path to Persona.app>/Persona`; findings are printed, a clean check prints nothing.
-8. `git tag -f testflight/<build number>`.
+8. `scripts/release/upload_symbols.py` uploads the archive's dSYMs to a Sentry-compatible backend when the releasing machine's environment names one (see "Debug symbols"); not with `NO_UPLOAD=1`, and a failed upload is reported without stopping the release.
+9. `git tag -f testflight/<build number>`.
 
 A build shows up in TestFlight about 10–30 minutes after archiving. `asc_testflight.py wait [minutes] [build number]` checks every 30 seconds until
 `processingState=VALID`, then writes the default What to Test and adds it to the `Internal` group; `INVALID` / `FAILED` exits with an error
 (the reason is on the build page in App Store Connect). **Pass the build number release.sh printed**: a just-uploaded build can't be found yet, and without the build number
 "the latest build" is the previous one (long since VALID), so What to Test gets written to the old build (hit on 2026-10-25).
+
+## Debug symbols
+
+iOS crash reports carry instruction addresses and image UUIDs (#34818); the backend that receives them through the error-reports extension turns them into function names and lines only with the matching debug symbols. `scripts/release/upload_symbols.py <xcarchive>` sends an archive's `dSYMs/` there with `sentry-cli debug-files upload --wait`, so any backend that speaks sentry-cli's debug-files API works (#34878).
+
+- **Configured only on the releasing machine**, never in the repository: `PERSONA_SYMBOLS_URL` (the backend's address), `PERSONA_SYMBOLS_ORG`, `PERSONA_SYMBOLS_PROJECT`, and `PERSONA_SYMBOLS_TOKEN` or `PERSONA_SYMBOLS_TOKEN_FILE` (a 0600 file holding a token allowed to upload debug files); `PERSONA_SYMBOLS_CLI` picks a `sentry-cli` other than the one on `PATH`.
+- The token, address, organization and project reach `sentry-cli` through its environment (`SENTRY_*`), never its arguments; the script prints neither the address nor the token: a failed upload's last lines from `sentry-cli` lose every value the configuration gives (the token, the address, its user information, its host with and without the port, and the addresses the host resolves to), matched as those values, not by a pattern.
+- Not configured, no `sentry-cli`, or no dSYMs in the archive: one line saying so, exit 0. A failed upload exits 1; `release.sh` prints a warning and goes on, so TestFlight never waits for symbols.
+- Another release script (an unattended one with its own archive) runs the same command after its archive.
 
 ## Unattended default-branch releases
 

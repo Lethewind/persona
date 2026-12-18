@@ -51,8 +51,85 @@ var (
 // resourceKeys are the resource's, in the order the allowlist shows them.
 var resourceKeys = []key{keyServiceName, keyServiceVersion, keyEnvironment, keyInstance}
 
-// spanNames are the span names telemetry may send besides "<METHOD> <route>" for a served route.
+// spanNames are the span names telemetry may send besides "<METHOD> <route>" for a route template; listedSpan fills it.
 var spanNames = map[string]bool{}
+
+func listedSpan(name string) string {
+	if spanNames[name] {
+		panic("telemetry: span " + name + " listed twice")
+	}
+	spanNames[name] = true
+	return name
+}
+
+// A message the hub sends to an Agent (sends.go): the whole send, and its phases.
+var (
+	spanSend       = listedSpan("message.send")
+	spanProcessing = listedSpan("message.processing")
+	spanAdmission  = listedSpan("message.admission")
+	spanPrepare    = listedSpan("message.prepare")
+	spanDeliver    = listedSpan("message.deliver")
+
+	keySendOutcome = listed(key{name: "persona.send.outcome", kind: kindEnum, values: []string{"failed", "ok", "unfinished"}})
+
+	metricFeedback = listedMetric(metricDef{name: "persona.message.feedback", unit: "ms", kind: "histogram",
+		desc: "Time from the hub receiving a message to telling the apps it is Processing (feedback latency)"})
+	metricExecution = listedMetric(metricDef{name: "persona.message.execution", unit: "ms", kind: "histogram",
+		desc: "Time from the hub receiving a message to the Agent having it (execution latency)"})
+)
+
+// metricDef is one instrument telemetry may send: its name, unit, kind and description, and the keys its points
+// may carry.
+type metricDef struct {
+	name, unit, kind, desc string
+	keys                   []key
+}
+
+// metricDefs are all the instruments, by name; listedMetric fills it.
+var metricDefs = map[string]metricDef{}
+
+func listedMetric(m metricDef) metricDef {
+	if _, dup := metricDefs[m.name]; dup {
+		panic("telemetry: metric " + m.name + " listed twice")
+	}
+	metricDefs[m.name] = m
+	return m
+}
+
+// carries says whether the metric's points may carry the attribute key name.
+func (m metricDef) carries(name string) bool {
+	return slices.ContainsFunc(m.keys, func(k key) bool { return k.name == name })
+}
+
+// The hub's traffic: its per-minute totals of requests and pushes, and of the frames on its bus to the managers.
+// Device identities, manager ids and generations are never sent.
+var (
+	keyRoute    = listed(key{name: "http.route", kind: kindRoute})
+	keyStatus   = listed(key{name: "http.response.status_code", kind: kindInt})
+	keyPlatform = listed(key{name: "persona.client.platform", kind: kindEnum,
+		values: []string{"android", "harmony", "ios", "macos", "unknown", "visionos", "watchos", "web"}})
+	keyEvent        = listed(key{name: "persona.traffic.event", kind: kindToken})
+	keyAction       = listed(key{name: "persona.traffic.action", kind: kindToken})
+	keyBusDirection = listed(key{name: "persona.bus.direction", kind: kindEnum, values: []string{"in", "out"}})
+	keyBusKind      = listed(key{name: "persona.bus.kind", kind: kindEnum, values: []string{"event", "method", "reply"}})
+	keyBusName      = listed(key{name: "persona.bus.name", kind: kindToken})
+
+	trafficKeys = []key{keyRoute, keyStatus, keyPlatform, keyEvent, keyAction}
+	busKeys     = []key{keyBusDirection, keyBusKind, keyBusName}
+
+	metricRequests = listedMetric(metricDef{name: "persona.hub.requests", unit: "{request}", kind: "counter",
+		desc: "Requests, socket frames and pushes the hub handled (its per-minute traffic totals)", keys: trafficKeys})
+	metricBodySize = listedMetric(metricDef{name: "persona.hub.body.size", unit: "By", kind: "counter",
+		desc: "Body bytes of those requests, frames and pushes", keys: trafficKeys})
+	metricTime = listedMetric(metricDef{name: "persona.hub.request.time", unit: "ms", kind: "counter",
+		desc: "Time spent on them, summed: divided by persona.hub.requests it is the mean", keys: trafficKeys})
+	metricBusFrames = listedMetric(metricDef{name: "persona.hub.bus.frames", unit: "{frame}", kind: "counter",
+		desc: "Frames on the bus between the hub and its managers (while PERSONA_BUS_STATS=1)", keys: busKeys})
+	metricBusSize = listedMetric(metricDef{name: "persona.hub.bus.size", unit: "By", kind: "counter",
+		desc: "Bytes of those frames", keys: busKeys})
+	metricFirstToken = listedMetric(metricDef{name: "persona.turn.first_token", unit: "ms", kind: "histogram",
+		desc: "Time from a message the hub handed to an Agent to the Agent's first streamed token"})
+)
 
 // allowlist is every name telemetry may send, one per line, sorted within its section: the file
 // testdata/allowlist.txt holds it.
@@ -74,6 +151,20 @@ func allowlist() string {
 	slices.Sort(names)
 	for _, name := range names {
 		b.WriteString(keyLine(keys[name]))
+	}
+	b.WriteString("\n[metrics]\n")
+	var metricNames []string
+	for name := range metricDefs {
+		metricNames = append(metricNames, name)
+	}
+	slices.Sort(metricNames)
+	for _, name := range metricNames {
+		m := metricDefs[name]
+		line := fmt.Sprintf("%s %s %s", m.name, m.kind, m.unit)
+		for _, k := range m.keys {
+			line += " " + k.name
+		}
+		b.WriteString(line + "\n")
 	}
 	b.WriteString("\n[spans]\n")
 	b.WriteString("<METHOD> <route>\n")

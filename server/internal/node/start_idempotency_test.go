@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/startreceipt"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -94,38 +95,11 @@ func TestStartIdempotencyDeduplicatesLiveAndRestartedRPCs(t *testing.T) {
 	next := &Node{dir: n.dir}
 	next.share.Store(n.switches())
 	live := proto.NewStartIdempotencyKey(time.Now())
-	b := &n.switches().starts
-	b.mu.Lock()
-	b.running[live] = make(chan struct{})
-	b.mu.Unlock()
+	if _, finish, err := n.switches().starts.Begin(t.Context(), n.dir, live); err != nil || finish == nil {
+		t.Fatalf("live key: begin replayed or failed: %v", err)
+	}
 	if st, err := next.startRequestStatus(t.Context(), live); err != nil || st.State != proto.StartStatusPending {
 		t.Fatalf("the next connection did not share the live waiter: %+v err=%v", st, err)
-	}
-}
-
-func TestStartIdempotencyUnconfirmedReservationAndExpiry(t *testing.T) {
-	dir := t.TempDir()
-	first := &Node{dir: dir}
-	key := proto.NewStartIdempotencyKey(time.Now())
-	if receipt, finish, err := first.beginStartRequest(t.Context(), key); receipt != nil || finish == nil || err != nil {
-		t.Fatalf("reserve: receipt=%v finish=%v err=%v", receipt, finish != nil, err)
-	}
-	// The first process crashed after it could have launched and before it
-	// could commit a receipt. A different process must not take its place.
-	restarted := &Node{dir: dir}
-	for _, tc := range []struct {
-		key  proto.StartIdempotencyKey
-		code string
-	}{
-		{key, proto.CodeStartOutcomeUnknown},
-		{proto.NewStartIdempotencyKey(time.Now().Add(-proto.StartIdempotencyKeep)), proto.CodeStartIdempotencyExpired},
-		{"../../invalid", "invalid_params"},
-	} {
-		_, finish, err := restarted.beginStartRequest(t.Context(), tc.key)
-		var coded *rpc.Error
-		if finish != nil || !errors.As(err, &coded) || coded.Code != tc.code {
-			t.Errorf("key %q: finish=%v err=%v, want %q", tc.key, finish != nil, err, tc.code)
-		}
 	}
 }
 
@@ -134,9 +108,9 @@ func TestStartIdempotencyPruningPreservesUncertaintyAndSessionIdentity(t *testin
 	now := time.Now()
 	old := proto.NewStartIdempotencyKey(now.Add(-proto.StartIdempotencyKeep - 2*time.Hour))
 	unseen := proto.NewStartIdempotencyKey(now.Add(-proto.StartIdempotencyKeep - time.Hour))
-	oldPath := filepath.Join(n.dir, startRequestsDir, string(old))
+	oldPath := filepath.Join(n.dir, startreceipt.DirName, string(old))
 	writeFile(t, oldPath, "")
-	if _, _, err := n.beginStartRequest(t.Context(), proto.NewStartIdempotencyKey(now)); err != nil {
+	if _, _, err := n.switches().starts.Begin(t.Context(), n.dir, proto.NewStartIdempotencyKey(now)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(oldPath); !errors.Is(err, os.ErrNotExist) {
@@ -163,5 +137,49 @@ func TestStartIdempotencyPruningPreservesUncertaintyAndSessionIdentity(t *testin
 	raw, err = nodeCall(t, restarted, proto.MethodStartStatus, proto.StartStatusParams{IdempotencyKey: old})
 	if err != nil || json.Unmarshal(raw, &status) != nil || status.State != proto.StartStatusStarted || status.SessionID != "original-session" {
 		t.Fatalf("persisted session no longer identifies the pruned operation: %s, %v", raw, err)
+	}
+}
+
+// A runtime that refuses a start for want of room ran nothing, and the hub starts the task again with the same key
+// until there is room (#33341). The node keeps the refusal on record, so its reply still says idempotency_recorded,
+// but a later start with that key reaches the runtime instead of getting the old refusal back.
+func TestStartIdempotencyRetriesARuntimeBusyRefusal(t *testing.T) {
+	n, hub := runtimeNode(t)
+	n.dir = t.TempDir()
+	assistantHub(hub)
+	rt := dialRuntime(t, n, dshHello())
+	var calls atomic.Int32
+	rt.answer = func(method string, _ json.RawMessage) (any, error) {
+		if method != "session.start" {
+			return map[string]any{"ok": true}, nil
+		}
+		if calls.Add(1) == 1 {
+			return nil, &rpc.Error{Code: proto.CodeAgyPoolFull, Message: "Antigravity shared worker pool is full (8/8 busy)",
+				Data: json.RawMessage(`{"delivered":"none","retryable":true}`)}
+		}
+		return map[string]any{"session": proto.Session{SessionID: "runtime-2", Cwd: n.home, Launcher: "dsh",
+			Status: proto.StatusIdle}}, nil
+	}
+	key := proto.NewStartIdempotencyKey(time.Now())
+	params := map[string]any{"idempotency_key": key, "cwd": n.home, "launcher": "dsh", "prompt": "hello"}
+	_, err := nodeCall(t, n, "session.start", params)
+	var coded *rpc.Error
+	var data struct {
+		Recorded bool `json:"idempotency_recorded"`
+	}
+	if !errors.As(err, &coded) || coded.Code != proto.CodeAgyPoolFull || json.Unmarshal(coded.Data, &data) != nil || !data.Recorded {
+		t.Fatalf("first start: %v, want the runtime's recorded %s refusal", err, proto.CodeAgyPoolFull)
+	}
+	out, err := nodeCall(t, n, "session.start", params)
+	var res struct{ Session proto.Session }
+	if err != nil || json.Unmarshal(out, &res) != nil || res.Session.SessionID != "runtime-2" {
+		t.Fatalf("same key after a busy refusal: %s, %v; want the runtime's new session", out, err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("runtime starts = %d, want the retry to reach the runtime", calls.Load())
+	}
+	// The started session is now the key's receipt.
+	if out, err := nodeCall(t, n, "session.start", params); err != nil || json.Unmarshal(out, &res) != nil || res.Session.SessionID != "runtime-2" || calls.Load() != 2 {
+		t.Fatalf("same key after the start: %s, %v, runtime starts = %d", out, err, calls.Load())
 	}
 }

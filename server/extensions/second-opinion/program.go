@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -33,6 +34,10 @@ const (
 	FindingSeverityConcern       = "concern"
 	FindingSeverityNote          = "note"
 )
+
+// errUnusableReply marks a model reply that is not a complete review (cut off at its output limit, or not the
+// review JSON). The HTTP route answers it with 422 so the host can tell it from an unavailable reviewer (#34734).
+var errUnusableReply = errors.New("reviewer reply is not a complete review")
 
 type request struct {
 	Kind         string   `json:"kind"`
@@ -73,12 +78,15 @@ type response struct {
 }
 
 func (input request) report(result wire.ReviewRunResult, lang string) (response, error) {
-	if result.Truncated || string(result.Snapshot.Kind) != input.Kind || result.Snapshot.ContentHash == "" {
+	if string(result.Snapshot.Kind) != input.Kind || result.Snapshot.ContentHash == "" {
 		return response{}, errors.New("incomplete review")
+	}
+	if result.Truncated {
+		return response{}, fmt.Errorf("%w: reply reached its output limit", errUnusableReply)
 	}
 	outcome, summary, findings, uncovered, err := parseModelReview(result.Text, lang)
 	if err != nil {
-		return response{}, err
+		return response{}, fmt.Errorf("%w: %w", errUnusableReply, err)
 	}
 	var id [12]byte
 	rand.Read(id[:])

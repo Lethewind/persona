@@ -95,6 +95,7 @@ import (
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/meetingsession/meetingsessionapp"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
@@ -282,6 +283,7 @@ type Service struct {
 		schedule        atomic.Pointer[schedule.Component]
 		memoryDream     atomic.Pointer[memorydream.Component]
 		outboundCompose atomic.Pointer[outboundcomposeadapt.Component]
+		meetingSession  atomic.Pointer[meetingsessionapp.Service]
 	}
 	// refs is the provider extensions' values for launcher keys that are references (launcher_secrets.go); nil: none.
 	refs models.LauncherSecrets

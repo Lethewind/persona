@@ -11,7 +11,7 @@
 {{end -}}
 {{if .UnderLeader}}リーダーが受け入れ条件を確認します。ほかの Persona タスクに再委任せず、自分で作業してください。{{if not .Readonly}}明示的な依頼がない限り、プッシュ、公開、デプロイ、外部への連絡、他者の PR の変更やマージにはユーザーの承認が必要です。{{end}}
 {{end -}}
-{{if .HasTodo}}`report_to_supervisor` で進捗、障害、結果と証拠を監督者に報告してください（`kind`: `progress|question|blocked|done`、`text`、`evidence`: `["..."]`）。決定は `todo_decisions` で確認し、`todo_decision_add` で記録してください。自分の作業が済み、外部の対応待ちなら `phase: "waiting"` と `wait_state`（`{"waiting_on":"user|external|dependency|date","wait_target":{"ref":"..."},"reason":"..."}`）を報告して、このターンを終了してください。{{if not .Readonly}}提出した PR は完全な URL を `delivery_pr` に入れて報告してください。{{end}}結果(`text`/要約)は平易に保ち、生内部ID/裸MR・PR番号/4段ビルド版/大文字コード・DB列挙値を避け、機械ID/URL/版は`evidence`/構造化参照へ。
+{{if .HasTodo}}`report_to_supervisor` で進捗、障害、結果と証拠を監督者に報告してください（`kind`: `progress|question|blocked|done`、`text`、`evidence`: `["..."]`）。決定は `todo_decisions` で確認し、`todo_decision_add` で記録してください。自分の作業が済み、外部の対応待ちなら `phase: "waiting"` と `wait_state`（`{"waiting_on":"user|external|dependency|date","wait_target":{"ref":"..."},"reason":"..."}`）を報告して、このターンを終了してください。{{if .DeliveryPRHint}}`delivery_pr` には本タスク自身の交付 PR の完全な URL だけを入れ、他 PR は除外してください。{{end}}結果(`text`/要約)は平易に保ち、生内部ID/裸MR・PR番号/4段ビルド版/大文字コード・DB列挙値を避け、機械ID/URL/版は`evidence`/構造化参照へ。
 {{end -}}
 {{if .Investigation}}調査報告には、未解決の各指摘の固定 ID、要約、次の対応、出典を `findings` に入れてください。該当がなければ空の配列を渡してください。
 {{end -}}
@@ -28,7 +28,7 @@ Reply in {{.Language}}. Keep temporary files outside the checkout. Use only Pers
 {{end -}}
 {{if .UnderLeader}}Do the work here. Your leader checks the acceptance criteria and decides whether to accept it.{{if not .Readonly}} Get the user's approval before pushing, deploying, releasing, contacting others, or changing or merging someone else's PR, unless explicitly authorized by the assignment.{{end}}
 {{end -}}
-{{if .HasTodo}}Use `report_to_supervisor` with `kind` (`progress|question|blocked|done`), `text` and `evidence` (`["..."]`) for progress, blockers and results. Read decisions with `todo_decisions` and record them with `todo_decision_add`. Once your work is ready and only an external step remains, report `phase: "waiting"` and `wait_state` (`{"waiting_on":"user|external|dependency|date","wait_target":{"ref":"..."},"reason":"..."}`), then end the turn.{{if not .Readonly}} For PR delivery, include the full URL as `delivery_pr`.{{end}} Keep human-facing outcome prose (`text` / summary) plain and free of raw internal IDs, bare MR/PR numbers, 4-part build versions, or ALL-CAPS code/DB enum tokens; put machine IDs, links, and versions in `evidence` (or structured refs).
+{{if .HasTodo}}Use `report_to_supervisor` with `kind` (`progress|question|blocked|done`), `text` and `evidence` (`["..."]`) for progress, blockers and results. Read decisions with `todo_decisions` and record them with `todo_decision_add`. Once your work is ready and only an external step remains, report `phase: "waiting"` and `wait_state` (`{"waiting_on":"user|external|dependency|date","wait_target":{"ref":"..."},"reason":"..."}`), then end the turn.{{if .DeliveryPRHint}} Put the full URL of this task's own delivery PR only in `delivery_pr`; omit tested/reference PRs.{{end}} Keep human-facing outcome prose (`text` / summary) plain and free of raw internal IDs, bare MR/PR numbers, 4-part build versions, or ALL-CAPS code/DB enum tokens; put machine IDs, links, and versions in `evidence` (or structured refs).
 {{end -}}
 {{if .Investigation}}Report each unresolved finding with a stable ID, summary, next action and source in `findings`, or send an empty list.
 {{end -}}
@@ -45,7 +45,7 @@ Reply in {{.Language}}. Keep temporary files outside the checkout. Use only Pers
 {{end -}}
 {{if .UnderLeader}}留在此会话完成任务，由组长逐项验收。{{if not .Readonly}}除非任务明确授权，推送、部署、发布、对外联系、修改或合并他人的 PR 前请征得用户同意。{{end}}
 {{end -}}
-{{if .HasTodo}}用 `report_to_supervisor` 向主管报告进度、阻塞、结果和证据（`kind`: `progress|question|blocked|done`、`text`、`evidence`: `["..."]`）。用 `todo_decisions` 读取决定，用 `todo_decision_add` 记录决定。自己的工作已完成且只剩外部步骤时，报告 `phase: "waiting"` 及 `wait_state`（`{"waiting_on":"user|external|dependency|date","wait_target":{"ref":"..."},"reason":"..."}`），随后结束本轮。{{if not .Readonly}}交付 PR 时将完整链接填入 `delivery_pr`。{{end}}汇报正文（`text`/摘要）保持白话易读，勿塞入原始内部 ID、裸 MR/PR 编号、4 段构建版本号或全大写代码/DB 枚举值；机器 ID、链接和版本号放入 `evidence` 或结构化引用。
+{{if .HasTodo}}用 `report_to_supervisor` 向主管报告进度、阻塞、结果和证据（`kind`: `progress|question|blocked|done`、`text`、`evidence`: `["..."]`）。用 `todo_decisions` 读取决定，用 `todo_decision_add` 记录决定。自己的工作已完成且只剩外部步骤时，报告 `phase: "waiting"` 及 `wait_state`（`{"waiting_on":"user|external|dependency|date","wait_target":{"ref":"..."},"reason":"..."}`），随后结束本轮。{{if .DeliveryPRHint}}`delivery_pr` 只填本任务自己交付 PR 的完整链接；受测/参考 PR 不填。{{end}}汇报正文（`text`/摘要）保持白话易读，勿塞入原始内部 ID、裸 MR/PR 编号、4 段构建版本号或全大写代码/DB 枚举值；机器 ID、链接和版本号放入 `evidence` 或结构化引用。
 {{end -}}
 {{if .Investigation}}把每条未解决的问题及其稳定 ID、摘要、下一步和来源写入 `findings`。没有待跟进的问题时提交空列表。
 {{end -}}

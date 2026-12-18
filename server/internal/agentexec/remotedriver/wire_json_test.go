@@ -113,7 +113,7 @@ func TestResultWireJSONShapes(t *testing.T) {
 		Instead: &proto.StartInstead{},
 	}), "instead", "session")
 
-	assertKeys(t, "send result", topLevelKeys(t, sendResultWire{OK: true, Queued: true, ContextReset: true}),
+	assertKeys(t, "send result", topLevelKeys(t, sendResultWire{OK: boolPtr(true), Queued: true, ContextReset: true}),
 		"context_reset", "ok", "queued")
 
 	assertKeys(t, "invoke result", topLevelKeys(t, invokeResultWire{OK: false, Model: "m", Text: "t", Error: "e", Code: "c"}),

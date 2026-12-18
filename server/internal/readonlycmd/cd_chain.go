@@ -28,6 +28,22 @@ func (policy scope) evaluateCDChain(segments [][]string, line, cwd string, exter
 	if !shellread.SequentialChain(line) {
 		return Verdict{Code: "deny_cd_chain", Subject: "cd"}, true
 	}
+	// Conditional-skip guard. Inside one ';' / newline statement, a `cd` is only
+	// guaranteed to run when every command to its left in the '&&' list is also a
+	// cd (those cds were themselves proven). A non-cd left side may fail and skip
+	// the cd. If such a conditional cd is followed by another top-level
+	// statement, that later statement runs regardless and would be checked against
+	// a cwd the shell may not have changed. Tracking every possible cwd is out of
+	// scope, so this mixed shape is refused. A conditional cd in the LAST
+	// statement stays provable: anything after it in the same '&&' list only runs
+	// when the cd succeeds.
+	groups, ok := shellread.SequentialChainGroups(line)
+	if !ok {
+		return Verdict{Code: "deny_cd_chain", Subject: "cd"}, true
+	}
+	if conditionalCDFollowedByStatement(groups) {
+		return Verdict{Code: "deny_cd_chain", Subject: "cd"}, true
+	}
 	physCwd := cwd
 	logicCwd := policy.logicalRoot
 	if logicCwd == "" {
@@ -81,6 +97,14 @@ func (policy scope) resolveCD(w []string, physCwd, logicCwd string) (string, str
 		// flags are not a single provable literal directory. Variable and
 		// command-substitution forms already fail CheckedPipeline with
 		// deny_shell_syntax before reaching this propagator.
+		return "", "", Verdict{Code: "deny_cd_chain", Subject: "cd"}
+	}
+	if !cdOperandCDPATHProvable(dir) {
+		// A bare relative operand (e.g. `sub`, `links/x`, `sub/..`) is resolved
+		// by bash against the caller's CDPATH before the current directory. The
+		// hook cannot observe or pin the interactive shell's CDPATH, so a same
+		// named tree elsewhere could be entered. Require a provable form and point
+		// the guidance at `./sub`.
 		return "", "", Verdict{Code: "deny_cd_chain", Subject: "cd"}
 	}
 
@@ -146,6 +170,41 @@ func lexicalJoin(base, arg string) string {
 		return filepath.Clean(arg)
 	}
 	return filepath.Clean(filepath.Join(base, arg))
+}
+
+// conditionalCDFollowedByStatement reports whether some `cd` in a top-level
+// statement has a non-cd command to its left in the same '&&' list while that
+// statement is not the final one. Such a cd may be skipped by a failed left
+// side, yet the following ';' / newline statement still runs in the old cwd.
+func conditionalCDFollowedByStatement(groups [][]string) bool {
+	for gi, names := range groups {
+		sawNonCD := false
+		for _, name := range names {
+			if name == "cd" {
+				if sawNonCD && gi < len(groups)-1 {
+					return true
+				}
+				continue
+			}
+			sawNonCD = true
+		}
+	}
+	return false
+}
+
+// cdOperandCDPATHProvable reports whether a literal cd operand is independent
+// of the caller's CDPATH lookup. Bash consults CDPATH for any relative operand
+// that is not exactly "." / ".." and does not start with "./" or "../"; an
+// absolute operand bypasses CDPATH entirely. This mirrors the same gate used
+// by the Lark literal-directory normalizer.
+func cdOperandCDPATHProvable(dir string) bool {
+	if filepath.IsAbs(dir) {
+		return true
+	}
+	if dir == "." || dir == ".." {
+		return true
+	}
+	return strings.HasPrefix(dir, "./") || strings.HasPrefix(dir, "../")
 }
 
 // parseLiteralCD accepts only a single literal cd directory with the supported

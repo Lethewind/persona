@@ -53,3 +53,66 @@ func sequentialStmt(st *syntax.Stmt) bool {
 		return false
 	}
 }
+
+// SequentialChainGroups returns the ordered command base names of a line that
+// SequentialChain accepts, grouped by top-level statement (';' or newline).
+// Each inner slice is the left-to-right flattening of that statement's '&&'
+// list. A cd inside an inner slice is guaranteed to run only when every command
+// before it in the same slice is also a cd; a non-cd predecessor makes it
+// conditional on that predecessor's success. The grouping lets a caller tell
+// such a conditional cd apart from one whose following ';' statement runs
+// regardless of the cd result.
+//
+// It is a structural view only; literalness/redirection safety are proven by
+// CheckedPipeline. It returns ok=false for any shape SequentialChain rejects.
+func SequentialChainGroups(line string) (groups [][]string, ok bool) {
+	if len(line) > maxCommandBytes || strings.ContainsAny(line, "\x00\r") || strings.Contains(line, "\\\n") {
+		return nil, false
+	}
+	file, err := syntax.NewParser().Parse(strings.NewReader(line), "")
+	if err != nil || len(file.Stmts) == 0 {
+		return nil, false
+	}
+	for _, st := range file.Stmts {
+		names, good := andChainNames(st)
+		if !good {
+			return nil, false
+		}
+		groups = append(groups, names)
+	}
+	return groups, true
+}
+
+// andChainNames flattens a sequential top-level statement into command names.
+// It enforces the same shape as sequentialStmt so the two views cannot diverge.
+func andChainNames(st *syntax.Stmt) ([]string, bool) {
+	if st == nil || st.Background || st.Coprocess || st.Negated {
+		return nil, false
+	}
+	switch c := st.Cmd.(type) {
+	case *syntax.CallExpr:
+		if len(c.Args) == 0 {
+			return nil, false
+		}
+		name, _, literalOK := literal(c.Args[0])
+		if !literalOK || name == "" {
+			return nil, false
+		}
+		return []string{name}, true
+	case *syntax.BinaryCmd:
+		if c.Op != syntax.AndStmt {
+			return nil, false
+		}
+		left, ok := andChainNames(c.X)
+		if !ok {
+			return nil, false
+		}
+		right, ok := andChainNames(c.Y)
+		if !ok {
+			return nil, false
+		}
+		return append(left, right...), true
+	default:
+		return nil, false
+	}
+}

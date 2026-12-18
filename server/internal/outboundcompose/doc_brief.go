@@ -662,6 +662,11 @@ type DocBriefResult struct {
 	inserted  bool
 	precheck  DocPrecheckReport
 	outcome   DocBriefOutcome
+	// hookCodes carries the legal, already-classified annotation/guard codes
+	// returned by an outbound hook provider that produced this candidate. They
+	// are advisory hint signals only and never enter Core's canonical outcome
+	// guard codes. Empty for the legacy Core-engine path.
+	hookCodes []string
 }
 
 func (r DocBriefResult) FinalDoc() string            { return r.finalDoc }
@@ -669,6 +674,9 @@ func (r DocBriefResult) BriefText() string           { return r.briefText }
 func (r DocBriefResult) Inserted() bool              { return r.inserted }
 func (r DocBriefResult) Precheck() DocPrecheckReport { return r.precheck }
 func (r DocBriefResult) Outcome() DocBriefOutcome    { return r.outcome }
+
+// HookCodes returns a defensive copy of the provider annotation/guard codes.
+func (r DocBriefResult) HookCodes() []string { return slices.Clone(r.hookCodes) }
 
 // DocBriefOption configures per-call options on ComposeDecisionBrief.
 type DocBriefOption func(*docBriefCallConfig)

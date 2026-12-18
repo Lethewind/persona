@@ -132,6 +132,27 @@ type SpacePort interface {
 	SpaceRecordingStates(ctx context.Context) (kept []recordingwire.RecordingState, deleted []string)
 }
 
+// SessionPort is the authoritative in-process meeting-session hot-state book the core owns (internal/meetingsession).
+// The recording module no longer keeps its own turn/Just-me maps: every command and read here reaches the one resident
+// service the assistant wires, so the core and the module share a single state instance. Calls are local (no RPC, no
+// serialization). The stopped row stays the core-neutral proto session row the module already names.
+type SessionPort interface {
+	// SessionTurnSent marks a meeting batch about to start in machine's session and returns the mark time; a book
+	// that cannot be read fails the send. domain is the linked recording id.
+	SessionTurnSent(ctx context.Context, machine, session, domain string, persona bool) (time.Time, error)
+	// SessionTurnUnsent takes back a mark sent at when the send was refused and the turn never started.
+	SessionTurnUnsent(machine, session string, at time.Time)
+	// SessionTurnStopped applies a shown stopped session row to an open mark; reports whether it ended a turn.
+	SessionTurnStopped(machine, session string, row proto.Session, restarted bool) bool
+	// SessionTurnRunning reports whether a meeting turn may be open now; a read error asks for conservative refusal.
+	SessionTurnRunning(ctx context.Context, machine, session string) (bool, error)
+	// SessionTurnAgentRunning reports whether an open non-Persona Agent turn runs on machine.
+	SessionTurnAgentRunning(ctx context.Context, machine string) (bool, error)
+	// SessionJustMeMark marks a provisional Just-me turn and returns the rollback the send path runs when it did not
+	// deliver and the turn never started.
+	SessionJustMeMark(machine, session string) func()
+}
+
 // Host is what the recording module asks of the core: the same methods as the module's own Host, segmented by domain.
 type Host interface {
 	RuntimePort
@@ -145,4 +166,5 @@ type Host interface {
 	GuestOriginPort
 	TranscriptionPort
 	SpacePort
+	SessionPort
 }

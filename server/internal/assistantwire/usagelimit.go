@@ -21,6 +21,18 @@ func UsageLimitText(text string) bool {
 	return usageLimitLine().MatchString(strings.TrimSpace(text)) || GatewayQuotaText(text) || AgyQuotaText(text)
 }
 
+var singleModelFamilyWord = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?i)\b(?:opus|sonnet|haiku)\b`)
+})
+
+// NativeAccountUsageLimitText reports whether text starts with a native subscription's
+// account-wide usage-limit line (excluding single-family Opus/Sonnet/Haiku limits).
+// Matching is anchored on the leading limit phrase so truncated 160-char summaries match identically.
+func NativeAccountUsageLimitText(text string) bool {
+	head := usageLimitLine().FindString(strings.TrimSpace(text))
+	return head != "" && !singleModelFamilyWord().MatchString(head)
+}
+
 var agyQuotaLine = sync.OnceValue(func() *regexp.Regexp {
 	return regexp.MustCompile(`^(?:⚠\x{FE0F}?[ \t]*)?(?:RESOURCE_EXHAUSTED(?: \(code 429\))?:[ \t]*)?(?:Individual|Third-party) quota reached\b`)
 })

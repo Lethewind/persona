@@ -181,47 +181,17 @@ class TodoHistoryUiTest {
         assertEquals(listOf(direct), api.historyReads)
     }
 
-    @Test fun directDetailLoadFailureCanRetryAnItemOutsideTheWindow() {
-        val waiting = CompletableDeferred<Todo?>()
-        val api = HistoryApi(TodoListSnapshot(listOf(recent))).apply {
-            detail = {
-                if (detailReads.size == 1) waiting.await()
-                else old
-            }
-        }
-        val store = TasksStore(api, StubConnection(), scope).also { it.reloadTodos() }
-        rule.setContent {
-            PersonaTheme(reduceMotion = true) {
-                val todos by store.todos.collectAsState()
-                TodoDetailScreen(old.id, todos, emptyList(), emptyList(), store, {}, {}, {})
-            }
-        }
-        rule.onNodeWithText("Loading to-do…").assertIsDisplayed()
-        rule.onNodeWithText("To-do no longer exists").assertDoesNotExist()
-        rule.runOnIdle { val _ = waiting.completeExceptionally(IllegalStateException("temporarily unavailable")) }
-        rule.onNodeWithText("Couldn't load this to-do.").assertIsDisplayed()
-        rule.onNodeWithText("Retry").performClick()
-        rule.onNodeWithText(old.title).assertIsDisplayed()
-        assertEquals(listOf(old.id, old.id), api.detailReads)
-    }
-
     private class HistoryApi(
         private val snapshot: TodoListSnapshot,
         private val page: suspend (TodoHistoryCursor) -> TodoHistoryPage = { error("unexpected history read") },
     ) : TasksApi {
         val historyReads = mutableListOf<TodoHistoryCursor>()
-        val detailReads = mutableListOf<String>()
-        var detail: suspend (String) -> Todo? = { null }
 
         override suspend fun todos() = snapshot.todos
         override suspend fun todoList() = snapshot
         override suspend fun todoHistory(cursor: TodoHistoryCursor): TodoHistoryPage {
             historyReads += cursor
             return page(cursor)
-        }
-        override suspend fun todo(id: String): Todo? {
-            detailReads += id
-            return detail(id)
         }
         override suspend fun feed(conversation: String, since: String?): FeedResponse = FeedResponse()
         override suspend fun startPlan(id: String, remember: Boolean): TaskPlan = error("unused")

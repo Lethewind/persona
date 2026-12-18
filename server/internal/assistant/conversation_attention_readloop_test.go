@@ -150,20 +150,20 @@ func TestMainConversationAttentionClassifiesEachRevision(t *testing.T) {
 		return ok && !e.Silent && e.HasVisible
 	})
 	ended("revision 2's run to end")
-	if n := attentionTestReads(ft.f); n != 2 {
+	if n := itemReads(ft.f); n != 2 {
 		t.Fatalf("%d session.items reads for two revisions, want one each", n)
 	}
 
 	// The same revision again: its verdict is cached.
 	list(2, history(silent(t0, true), visible(t0.Add(10*time.Minute))))
 	ended("a run for revision 2 again to end")
-	if n := attentionTestReads(ft.f); n != 2 {
+	if n := itemReads(ft.f); n != 2 {
 		t.Fatalf("revision 2 was read again although its verdict is cached: %d reads", n)
 	}
 
 	// The latest round has no end record yet: nothing to cache.
 	list(3, history(silent(t0, true), visible(t0.Add(10*time.Minute)), silent(t0.Add(20*time.Minute), false)))
-	waitFor(t, "revision 3's first read", func() bool { return attentionTestReads(ft.f) == 3 })
+	waitFor(t, "revision 3's first read", func() bool { return itemReads(ft.f) == 3 })
 	ended("revision 3's first run to end")
 	if e, ok := verdict(3); ok {
 		t.Fatalf("an open round was cached as revision 3's verdict: %+v", e)
@@ -174,7 +174,7 @@ func TestMainConversationAttentionClassifiesEachRevision(t *testing.T) {
 		e, ok := verdict(3)
 		return ok && e.Silent && e.HasVisible
 	})
-	if n := attentionTestReads(ft.f); n != 4 {
+	if n := itemReads(ft.f); n != 4 {
 		t.Fatalf("%d session.items reads, want 4: one for each revision and one more for the open round", n)
 	}
 }
@@ -207,7 +207,7 @@ func TestMainConversationAttentionSkipsWhileCompactionRunning(t *testing.T) {
 
 	ft.sessions("server", compacting(11, proto.StatusDone))
 	ft.sessions("server", compacting(12, proto.StatusIdle))
-	if got := attentionTestReads(ft.f); got != 0 {
+	if got := itemReads(ft.f); got != 0 {
 		t.Fatalf("the list's attention scan (Refresh) made %d session.items RPCs while CompactionRunning, want 0", got)
 	}
 	if _, cached := ft.s.conversationAttention().CachedVerdict("server", "conv1", 11); cached {
@@ -224,7 +224,7 @@ func TestMainConversationAttentionSkipsWhileCompactionRunning(t *testing.T) {
 		e, ok := ft.s.conversationAttention().CachedVerdict("server", "conv1", 12)
 		return ok && e.Silent && listedRow(ft.lastList("server"), "conv1").State == proto.StateIdle
 	})
-	if got := attentionTestReads(ft.f); got != 1 {
+	if got := itemReads(ft.f); got != 1 {
 		t.Fatalf("after compaction settled, got %d session.items RPCs, want 1", got)
 	}
 }

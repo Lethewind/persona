@@ -1054,7 +1054,7 @@ func waitAutopullTurnSettled(t *testing.T, s *Service, machine, sessionID string
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
 	for {
-		if s.turnsBook().startOf(key).IsZero() && !s.autopullQuietTurnActive(machine, sessionID) {
+		if s.turnsBook().StartOf(key).IsZero() && !s.autopullQuietTurnActive(machine, sessionID) {
 			return
 		}
 		select {
@@ -1093,7 +1093,7 @@ func simulateAutopullTurnEnd(t *testing.T, s *Service, f *fakeHub, machine strin
 		s.devs = d
 	}
 
-	s.turnsBook().working(machine+"/"+ended.SessionID, now.Add(-2*time.Minute))
+	s.turnsBook().Working(machine+"/"+ended.SessionID, now.Add(-2*time.Minute))
 	s.turnEndSeen(machine, ended, now)
 	waitAutopullTurnSettled(t, s, machine, ended.SessionID)
 }

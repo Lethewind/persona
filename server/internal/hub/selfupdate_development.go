@@ -140,13 +140,11 @@ func (u *updater) developmentUnavailableErr() error {
 	return nil
 }
 
-// developmentAvailable: the hub can prepare Web development updates. The hub
-// pauses its own writers for the snapshot by default (quiesceDevelopmentWriters)
-// when only the hub and built-in manager are snapshotted; hub.json's
-// quiesce/resume hooks are an optional override and are required as a pair
-// whenever extra databases, extra roots or another local manager are present.
-// The topology check is part of availability so the Web UI does not offer a
-// channel that its first check would refuse.
+// developmentAvailable: the hub can prepare Web development updates. The hub pauses its own writers for the snapshot by
+// default (quiesceDevelopmentWriters) when only the hub and built-in manager are snapshotted; hub.json's quiesce/resume
+// hooks are an optional override and are required as a pair whenever extra databases, extra roots or another local
+// manager are present. The topology check is part of availability so the Web UI does not offer a channel that its first
+// check would refuse.
 func (u *updater) developmentAvailable() bool {
 	return u.h.cfg != nil && u.developmentUnavailableErr() == nil
 }

@@ -45,6 +45,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/resident"
 	"github.com/nwverse/persona/server/internal/node/screenport"
+	"github.com/nwverse/persona/server/internal/node/startreceipt"
 	"github.com/nwverse/persona/server/internal/node/steerrest"
 	"github.com/nwverse/persona/server/internal/node/tailcatnode"
 	"github.com/nwverse/persona/server/internal/node/turnresume"
@@ -2391,20 +2392,17 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			if p.ResumeSessionID != "" || p.InPane != "" {
 				return nil, refusal("invalid_params", "idempotency_key requires a new Agent", nil)
 			}
-			receipt, finish, err := n.beginStartRequest(ctx, startKey)
+			replay, finish, err := n.switches().starts.Begin(ctx, n.dir, startKey)
 			if err != nil {
 				return nil, err
 			}
-			if receipt != nil {
-				if receipt.Error != nil {
-					return nil, receipt.Error
-				}
-				return receipt.Result, nil
+			if finish == nil {
+				return replay, nil
 			}
 			defer func() {
 				if err := finish(result, &resultErr); err != nil {
 					n.logf("could not finalize Agent start receipt: %v", err)
-					result, resultErr = nil, unknownStartOutcome()
+					result, resultErr = nil, startreceipt.UnknownOutcome()
 				}
 			}()
 		}

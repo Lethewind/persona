@@ -15,9 +15,9 @@ import { getState, subscribe } from "./store";
 
 export const CLEAR_MAIN_FEATURE = "assistant_main_clear";
 
-/** The main conversation's command list: /clear, worded as an Agent's /clear is. */
-export function mainCommands(): ComposerCommand[] {
-  return [{ word: "/clear", desc: t("chat-composer.cmd_clear_desc"), text: "/clear" }];
+/** Persona's /clear command describes the action offered in this conversation. */
+export function mainCommands(desc = t("chat-composer.cmd_clear_desc")): ComposerCommand[] {
+  return [{ word: "/clear", desc, text: "/clear" }];
 }
 
 /** A message that is the /clear command: the word alone, no pictures (anything more is words for Persona). */

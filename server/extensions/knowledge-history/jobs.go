@@ -56,8 +56,8 @@ func anchorsPending(data, source string, p Plan) bool {
 	if _, err := os.Stat(historyAnchorsPath(data, source)); errors.Is(err, os.ErrNotExist) {
 		return false
 	}
-	cache, err := loadHistoryAnchors(data, source)
-	return err != nil || !cache.Done || len(unlistedChats(p, cache.Anchors)) > 0
+	summary, err := loadHistoryAnchorsSummary(data, source)
+	return err != nil || !summary.Done || len(summary.unlistedChats(p)) > 0
 }
 
 func jobSnapshot(block string, st sourceStatus, stopped bool, heartbeat, now time.Time, provenance ...stopRecord) bgjobwire.JobSnapshot {

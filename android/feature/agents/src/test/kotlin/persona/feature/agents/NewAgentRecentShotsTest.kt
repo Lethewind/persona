@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -38,7 +39,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.Machine
 import persona.core.contracts.Session
-import persona.core.contracts.Todo
 import persona.core.contracts.api.*
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.PersonaTheme
@@ -171,7 +171,7 @@ class NewAgentRecentShotsTest {
         File(out(), "recent-from-workspace-glass-light.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    private enum class Scene { Cards, Picked, Menu, HandOff }
+    private enum class Scene { Cards, Picked, Menu }
 
     @Test fun everyStyleLightAndDark() {
         val store = preferences()
@@ -181,23 +181,23 @@ class NewAgentRecentShotsTest {
             listOf(pipeline, notes, persona).forEach { setup -> store.updateRecentSetups("hub/pairing") { RecentSetups.record(it, setup) } }
         }
         val service = Service()
-        val todo = Todo("t1", title = "发登录修复", notes = "先跑测试再提 PR。")
         var style by mutableStateOf(AppStyle.Glass)
         var dark by mutableStateOf(false)
-        var scene by mutableStateOf(Scene.Cards)
         var model by mutableStateOf(NewAgentViewModel(service, store, MutableStateFlow(machines)))
         rule.setContent {
             PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
-                Box(Modifier.testTag("shot").width(400.dp).height(2000.dp).background(PersonaTheme.palette.background)) {
-                    if (scene == Scene.HandOff) TodoHandOffSheet(todo, machines, emptyList(), onDismiss = {}, onHandOffNew = { _, _, _, _, _ -> },
-                        onHandOffExisting = { _, _ -> }, store = store, scope = service.scope)
-                    else NewAgentPage(model, machines, online = true, onBack = {})
+                // Recreate the page per style/theme pass so the Menu scene's card-owned action sheet (remembered in the
+                // card) is dropped; the removed HandOff scene used to unmount the page between passes.
+                key(style, dark) {
+                    Box(Modifier.testTag("shot").width(400.dp).height(2000.dp).background(PersonaTheme.palette.background)) {
+                        NewAgentPage(model, machines, online = true, onBack = {})
+                    }
                 }
             }
         }
         for (s in AppStyle.entries) for (d in listOf(false, true)) for (sc in Scene.entries) {
             rule.runOnIdle {
-                style = s; dark = d; scene = sc
+                style = s; dark = d
                 if (sc == Scene.Cards) model = NewAgentViewModel(service, store, MutableStateFlow(machines))
             }
             rule.waitForIdle()
@@ -225,12 +225,8 @@ class NewAgentRecentShotsTest {
                     rule.onNodeWithText("从最近中移除").assertExists()
                     rule.onNodeWithText("清除最近配置").assertExists()
                 }
-                Scene.HandOff -> {
-                    rule.onNodeWithText("/code/persona", useUnmergedTree = true).assertExists()
-                    rule.onNodeWithText("计划模式 (plan)", useUnmergedTree = true).assertExists()
-                }
             }
-            val node = if (sc == Scene.Menu || sc == Scene.HandOff) rule.onNode(isDialog()) else rule.onNodeWithTag("shot")
+            val node = if (sc == Scene.Menu) rule.onNode(isDialog()) else rule.onNodeWithTag("shot")
             val bitmap = node.captureToImage().asAndroidBitmap()
             File(out(), "recent-${sc.name.lowercase()}-${s.name.lowercase()}-${if (d) "dark" else "light"}.png").outputStream()
                 .use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }

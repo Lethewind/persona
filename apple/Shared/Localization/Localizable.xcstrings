@@ -109117,6 +109117,75 @@
         }
       }
     },
+    "Hold to Transcribe Input Box": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hold to Transcribe Input Box"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "入力欄の長押しで音声入力"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按住输入框听写"
+          }
+        }
+      }
+    },
+    "Hold to transcribe": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hold to transcribe"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可按住 转文字"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "長押しで文字起こし"
+          }
+        }
+      }
+    },
+    "Hold unfocused input box to dictate; release to add to your draft, or slide left to cancel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hold unfocused input box to dictate; release to add to your draft, or slide left to cancel"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未フォーカス時に入力欄のどこでも長押しして音声入力できます。指を離すと下書きに入り、左にスライドするとキャンセルします"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未聚焦时按住输入框任意位置即可听写；松手填入草稿，左滑取消"
+          }
+        }
+      }
+    },
     "Holds an agent's stop once to ask what's done, merged, deployed and missing": {
       "extractionState": "manual",
       "localizations": {
@@ -299405,19 +299474,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "appearance display color theme style text size layout dark light glow return enter keyboard send sidebar task tree icons navigation expand tasks agents"
+            "value": "appearance display color theme style text size layout dark light glow return enter keyboard send sidebar task tree icons navigation expand tasks agents hold dictate transcribe voice input mic"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "外观 显示 颜色 主题 风格 字号 布局 深色 浅色 发光 回车 键盘 发送 侧栏 展开 对话 任务 Agent 图标 导航"
+            "value": "外观 显示 颜色 主题 风格 字号 布局 深色 浅色 发光 回车 键盘 发送 侧栏 展开 对话 任务 Agent 图标 导航 按住 听写 语音 转文字 输入框 麦克风"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "外観 表示 色 テーマ スタイル 文字サイズ レイアウト ダーク ライト Return キーボード 送信 サイドバー タスク エージェント 展開 アイコン ナビゲーション"
+            "value": "外観 表示 色 テーマ スタイル 文字サイズ レイアウト ダーク ライト Return キーボード 送信 サイドバー タスク エージェント 展開 アイコン ナビゲーション 長押し 音声入力 文字起こし 入力欄 マイク"
           }
         }
       }

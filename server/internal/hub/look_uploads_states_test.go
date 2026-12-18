@@ -8,7 +8,6 @@ import (
 	"image"
 	"image/color"
 	"image/gif"
-	"math/rand"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -17,11 +16,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
+	"github.com/nwverse/persona/server/internal/hub/lookupload"
 	"github.com/nwverse/persona/server/internal/lookmedia"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 func solidRect(w, h int, c color.RGBA) *image.RGBA {
@@ -185,13 +183,13 @@ func checkColorsMeetFloors(t *testing.T, colors *lookmedia.LookColors) {
 	}
 }
 
-func readUploadedManifest(t *testing.T, dir string) uploadedLookManifest {
+func readUploadedManifest(t *testing.T, dir string) lookupload.Manifest {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(dir, "persona.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var m uploadedLookManifest
+	var m lookupload.Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
 	}
@@ -218,12 +216,12 @@ func TestLookUploadsStatesPostAnimatedAllFormatsAndCrop(t *testing.T) {
 	}
 	simpleID := out["look"].(map[string]any)["id"].(string)
 	simpleManifest := readUploadedManifest(t, filepath.Join(h.personasDir(), simpleID))
-	if len(simpleManifest.Dot.States) != 5 {
-		t.Fatalf("expected 5 states, got %d", len(simpleManifest.Dot.States))
+	if len(simpleManifest.DotStates()) != 5 {
+		t.Fatalf("expected 5 states, got %d", len(simpleManifest.DotStates()))
 	}
-	checkColorsMeetFloors(t, simpleManifest.Colors)
-	if simpleManifest.Source.Color == nil || !simpleManifest.Source.Color.Auto || simpleManifest.Source.Color.Seed != "#3A7BD5" {
-		t.Fatalf("unexpected auto color source: %+v", simpleManifest.Source.Color)
+	checkColorsMeetFloors(t, simpleManifest.Colors())
+	if c := simpleManifest.Source().Color(); c == nil || !c.Auto() || c.Seed() != "#3A7BD5" {
+		t.Fatalf("unexpected auto color source: %+v", c)
 	}
 
 	// 2. Full POST with animated GIF main, animated APNG working (marked), animated WebP needs_you (unmarked),
@@ -276,18 +274,18 @@ func TestLookUploadsStatesPostAnimatedAllFormatsAndCrop(t *testing.T) {
 	dir := filepath.Join(h.personasDir(), id)
 	m := readUploadedManifest(t, dir)
 
-	checkColorsMeetFloors(t, m.Colors)
-	if m.Source.Color == nil || m.Source.Color.Auto || m.Source.Color.Seed != "#E8A054" {
-		t.Fatalf("color source: %+v", m.Source.Color)
+	checkColorsMeetFloors(t, m.Colors())
+	if c := m.Source().Color(); c == nil || c.Auto() || c.Seed() != "#E8A054" {
+		t.Fatalf("color source: %+v", c)
 	}
-	if m.Source.States["idle"].Mark {
+	if m.Source().States()["idle"].Mark() {
 		t.Fatal("idle must have mark=false")
 	}
-	if !m.Source.States["working"].Own || !m.Source.States["working"].Mark {
-		t.Fatalf("working source state: %+v", m.Source.States["working"])
+	if w := m.Source().States()["working"]; !w.Own() || !w.Mark() {
+		t.Fatalf("working source state: %+v", w)
 	}
-	if !m.Source.States["needs_you"].Own || m.Source.States["needs_you"].Mark {
-		t.Fatalf("needs_you source state: %+v", m.Source.States["needs_you"])
+	if n := m.Source().States()["needs_you"]; !n.Own() || n.Mark() {
+		t.Fatalf("needs_you source state: %+v", n)
 	}
 	// Avatar 512 must be the cropped blue right half, still (not red left half).
 	av := readPNG(t, filepath.Join(dir, "avatar", "512.png"))
@@ -324,8 +322,8 @@ func TestLookUploadsStatesPostAnimatedAllFormatsAndCrop(t *testing.T) {
 		t.Fatalf(".edit/main.png missing: %v", err)
 	}
 	editAnim, err := lookmedia.Decode(editMain)
-	if err != nil || editAnim.Width() != lookUploadDotSide || editAnim.Height() != lookUploadDotSide {
-		t.Fatalf(".edit/main.png size = %dx%d, want %d", editAnim.Width(), editAnim.Height(), lookUploadDotSide)
+	if err != nil || editAnim.Width() != lookupload.DotSide || editAnim.Height() != lookupload.DotSide {
+		t.Fatalf(".edit/main.png size = %dx%d, want %d", editAnim.Width(), editAnim.Height(), lookupload.DotSide)
 	}
 	gifRaw, _ := base64.StdEncoding.DecodeString(gifState)
 	apngRaw, _ := base64.StdEncoding.DecodeString(apngState)
@@ -441,7 +439,7 @@ func TestLookUploadsPatchEveryKindAndLegacy(t *testing.T) {
 	if c := nrgba(workUnmarked, 140, 72); c.G < 160 || c.R > 100 {
 		t.Fatalf("working mark=false still has orange arc: %v", c)
 	}
-	if m := readUploadedManifest(t, dir); m.Source.States["working"].Mark {
+	if m := readUploadedManifest(t, dir); m.Source().States()["working"].Mark() {
 		t.Fatalf("manifest still says mark=true")
 	}
 
@@ -458,12 +456,12 @@ func TestLookUploadsPatchEveryKindAndLegacy(t *testing.T) {
 
 	// 5. Change color to chosen #E68C28, then back to auto.
 	patchOK(map[string]any{"color": "#E68C28"})
-	if m := readUploadedManifest(t, dir); m.Source.Color == nil || m.Source.Color.Auto || m.Source.Color.Seed != "#E68C28" {
-		t.Fatalf("chosen color: %+v", m.Source.Color)
+	if m := readUploadedManifest(t, dir); m.Source().Color() == nil || m.Source().Color().Auto() || m.Source().Color().Seed() != "#E68C28" {
+		t.Fatalf("chosen color: %+v", m.Source().Color())
 	}
 	patchOK(map[string]any{"color": "auto"})
-	if m := readUploadedManifest(t, dir); m.Source.Color == nil || !m.Source.Color.Auto {
-		t.Fatalf("auto color: %+v", m.Source.Color)
+	if m := readUploadedManifest(t, dir); m.Source().Color() == nil || !m.Source().Color().Auto() {
+		t.Fatalf("auto color: %+v", m.Source().Color())
 	}
 
 	// 6. Replace main picture with a cropped still red image (automatic states & auto color regenerate; own state untouched).
@@ -471,8 +469,8 @@ func TestLookUploadsPatchEveryKindAndLegacy(t *testing.T) {
 	wideRedBlue := pngBase64(t, bands(200, 100, 100)) // left 100x100 red (#DC2828), right 100x100 blue
 	patchOK(map[string]any{"image": wideRedBlue, "crop": map[string]any{"x": 0, "y": 0, "side": 100}})
 	m := readUploadedManifest(t, dir)
-	if m.Source.Color == nil || !m.Source.Color.Auto {
-		t.Fatalf("auto color did not update on new main image: %+v", m.Source.Color)
+	if m.Source().Color() == nil || !m.Source().Color().Auto() {
+		t.Fatalf("auto color did not update on new main image: %+v", m.Source().Color())
 	}
 	// Own thinking state stayed green; automatic idle became still red.
 	if c := nrgba(readPNG(t, filepath.Join(dir, "dot", "thinking.png")), 72, 72); c.G < 160 {
@@ -499,8 +497,8 @@ func TestLookUploadsPatchEveryKindAndLegacy(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(oldDir, "dot"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	stillBytes, _ := encodePNG(solidRect(128, 128, color.RGBA{58, 123, 213, 255}))
-	dotBytes, _ := encodePNG(solidRect(144, 144, color.RGBA{58, 123, 213, 255}))
+	stillBytes, _ := lookupload.EncodePNG(solidRect(128, 128, color.RGBA{58, 123, 213, 255}))
+	dotBytes, _ := lookupload.EncodePNG(solidRect(144, 144, color.RGBA{58, 123, 213, 255}))
 	for _, s := range []string{"64", "128", "256", "512"} {
 		_ = os.WriteFile(filepath.Join(oldDir, "avatar", s+".png"), stillBytes, 0o600)
 	}
@@ -519,9 +517,9 @@ func TestLookUploadsPatchEveryKindAndLegacy(t *testing.T) {
 		t.Fatalf("PATCH legacy color: %d %v", code, out)
 	}
 	legacyM := readUploadedManifest(t, oldDir)
-	checkColorsMeetFloors(t, legacyM.Colors)
-	if legacyM.Source.Color == nil || !legacyM.Source.Color.Auto || legacyM.Source.Color.Seed != "#3A7BD5" {
-		t.Fatalf("legacy auto color: %+v", legacyM.Source.Color)
+	checkColorsMeetFloors(t, legacyM.Colors())
+	if legacyM.Source().Color() == nil || !legacyM.Source().Color().Auto() || legacyM.Source().Color().Seed() != "#3A7BD5" {
+		t.Fatalf("legacy auto color: %+v", legacyM.Source().Color())
 	}
 }
 
@@ -628,47 +626,6 @@ func TestLookUploadsNewRefusalsLocalized(t *testing.T) {
 			})
 		}
 	}
-}
-
-func TestWorstCaseFiveAnimatedStatesStaysUnder16MB(t *testing.T) {
-	testkit.Slow(t, "encodes five worst-case animations to measure their size")
-	rng := rand.New(rand.NewSource(7))
-	noisyFrames := func(n int) []lookmedia.Frame {
-		out := make([]lookmedia.Frame, n)
-		for i := range n {
-			img := image.NewRGBA(image.Rect(0, 0, 160, 160))
-			for p := 0; p < len(img.Pix); p += 4 {
-				img.Pix[p] = uint8(rng.Intn(256))
-				img.Pix[p+1] = uint8(rng.Intn(256))
-				img.Pix[p+2] = uint8(rng.Intn(256))
-				img.Pix[p+3] = 255
-			}
-			out[i] = lookmedia.NewFrame(img, 120)
-		}
-		return out
-	}
-
-	mainFrames := noisyFrames(1)
-	own := make(map[string]ownStateInput, len(personaStates))
-	for _, st := range personaStates {
-		own[st] = ownStateInput{frames: noisyFrames(lookmedia.MaxOutputFrames), mark: st != "idle"}
-	}
-	files, err := buildUploadedLookFiles("u-worst001", "WorstCase", "", mainFrames, own, "auto", color.NRGBA{}, time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := newTestHub(t)
-	if err := h.writeUploadedLook("u-worst001", files); err != nil {
-		t.Fatalf("worst-case package rejected: %v", err)
-	}
-	pkg, err := openPersona(os.DirFS(filepath.Join(h.personasDir(), "u-worst001")), "u-worst001")
-	if err != nil {
-		t.Fatalf("openPersona worst case: %v", err)
-	}
-	if pkg.total > personaMaxTotal {
-		t.Fatalf("worst-case package total %d > %d (16 MB)", pkg.total, personaMaxTotal)
-	}
-	t.Logf("worst-case 5x36 animated noisy package total: %d bytes (%.2f MB)", pkg.total, float64(pkg.total)/(1<<20))
 }
 
 func TestWriteSamplePackageForMakePersonaCheck(t *testing.T) {

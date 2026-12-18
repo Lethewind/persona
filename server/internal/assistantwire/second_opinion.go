@@ -154,6 +154,10 @@ const (
 	SecondOpinionErrContextFileDenied      SecondOpinionErrorCode = "context_file_denied"
 	SecondOpinionErrQuotaExceeded          SecondOpinionErrorCode = "quota_exceeded"
 	SecondOpinionErrReviewerUnavailable    SecondOpinionErrorCode = "reviewer_unavailable"
+	// SecondOpinionErrReviewTruncated: the reviewer answered, but its reply reached the output limit before the review was complete.
+	SecondOpinionErrReviewTruncated SecondOpinionErrorCode = "review_truncated"
+	// SecondOpinionErrReviewIncomplete: the reviewer answered, but its reply was not a usable review (not the review JSON).
+	SecondOpinionErrReviewIncomplete SecondOpinionErrorCode = "review_incomplete"
 )
 
 // SecondOpinionAction records how the owner acted after viewing a second opinion.

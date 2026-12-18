@@ -11,16 +11,13 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-// The hub's built-in writer quiesce for a Web development snapshot
-// (docs/operations/hub-update.md "Web development updates"): the hub is the only
-// writer of its own database (with the built-in child manager), so it can pause
-// itself instead of requiring operator hooks. Requests that write are refused
-// for the duration, writes already under way are waited for, the built-in
-// manager is stopped, and the background writers (app registrations, extension
-// reports, device-session rows and pruning, the computer-trust sweep) leave
-// their work pending until resume. The database is then checked with the same
-// Quiesced rules the backup command uses, counting only the hub's own pool
-// connections as its own.
+// The hub's built-in writer quiesce for a Web development snapshot (docs/operations/hub-update.md "Web development
+// updates"): the hub is the only writer of its own database (with the built-in child manager), so it can pause itself
+// instead of requiring operator hooks. Requests that write are refused for the duration, writes already under way are
+// waited for, the built-in manager is stopped, and the background writers (app registrations, extension reports,
+// device-session rows and pruning, the computer-trust sweep) leave their work pending until resume. The database is
+// then checked with the same Quiesced rules the backup command uses, counting only the hub's own pool connections as
+// its own.
 
 // writeQuiescer counts request and background writes and stops them.
 type writeQuiescer struct {
@@ -36,10 +33,8 @@ type writeQuiescer struct {
 
 type quiesceHeldKey struct{}
 
-// withQuiesceHeld marks ctx as already holding a writeQuiescer turn (for
-// example, an HTTP handler admitted through quiesceGate) so inner helpers do
-// not re-enter begin() and fail if a pause started while the request was in
-// flight.
+// withQuiesceHeld marks ctx as already holding a writeQuiescer turn (for example, an HTTP handler admitted through
+// quiesceGate) so inner helpers do not re-enter begin() and fail if a pause started while the request was in flight.
 func withQuiesceHeld(ctx context.Context) context.Context {
 	return context.WithValue(ctx, quiesceHeldKey{}, true)
 }

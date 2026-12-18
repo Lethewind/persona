@@ -229,10 +229,9 @@ func (h *Hub) sendMessage(w http.ResponseWriter, r *http.Request, m *Machine) {
 		h.sendMessageOnce(w, r, m, p)
 		return
 	}
-	// Join before manager preparation, not just terminal delivery. A duplicate must
-	// neither prepare another turn nor reset an already executing turn's state.
-	// The annotation entry already single-flights through its target-bound client
-	// operation. Never borrow a plain send's result as proof of annotation delivery.
+	// Join before manager preparation, not just terminal delivery. A duplicate must neither prepare another turn nor
+	// reset an already executing turn's state. The annotation entry already single-flights through its target-bound
+	// client operation. Never borrow a plain send's result as proof of annotation delivery.
 	var f *sendFlight
 	first := true
 	if strict {
@@ -252,6 +251,7 @@ func (h *Hub) sendMessage(w http.ResponseWriter, r *http.Request, m *Machine) {
 	}
 	h.toSubscribers(m.cfg.ID, sid, proto.MessageSendState{Type: proto.MessageSendStateEventType, MachineID: wireids.MachineID(m.cfg.ID),
 		SessionID: wireids.SessionID(sid), ClientMsgID: wireids.ClientMsgID(id), State: proto.MessageSendProcessing, At: time.Now().UTC()})
+	timing.mark("processing_sent", true) // the feedback latency ends here (telemetry's persona.message.feedback)
 	// Receipt is not durable delivery. Keep the original flight alive even when
 	// the HTTP caller disconnects during manager preparation.
 	row, _ := m.session(sid)

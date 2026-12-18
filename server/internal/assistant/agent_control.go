@@ -1368,7 +1368,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 					return "", errors.Join(err, readErr)
 				}
 				if found && notified {
-					return "", err
+					return "", taskapp.DeliveryPRAgentError(err, t.ID, a.PR)
 				}
 				if writeErr := st.PutSetting(ctx, rejectionKey, true); writeErr != nil {
 					return "", errors.Join(err, writeErr)
@@ -1376,9 +1376,10 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			}
 			detail, associationPR := err.Error(), ""
 			if errors.Is(err, errRuntimeDeliveryAssociation) {
-				repair, _ := json.Marshal(map[string]any{"id": t.ID, "role": "delivery", "urls": []string{a.PR}})
-				detail = i18n.T(s.lang(ctx), "assistant-tasks.delivery_pr_unlinked") + "\n" + clip(a.PR, 2048) + "\n" + err.Error() + "\ntodo_repository_links_add " + string(repair)
 				associationPR = a.PR
+				if errors.Is(err, taskapp.ErrDeliveryUnbound) {
+					detail = i18n.T(s.lang(ctx), "assistant-tasks.delivery_pr_unlinked") + "\n" + clip(a.PR, 2048) + "\n" + err.Error() + "\n" + taskapp.DeliveryPRRepairCommand(t.ID, a.PR)
+				}
 			}
 			if rejectionKey != "" {
 				ctx = context.WithValue(ctx, queuedReportDeliveryKey{}, rejectionKey)
@@ -1388,7 +1389,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 				return "", errors.Join(err, signalErr)
 			}
 		}
-		return "", err
+		return "", taskapp.DeliveryPRAgentError(err, t.ID, a.PR)
 	}
 	receipt := ""
 	if a.PR != "" {

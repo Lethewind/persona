@@ -17,11 +17,8 @@ import (
 // EngineOption configures an Engine instance.
 type EngineOption func(*Engine)
 
-// EventListener receives structured CollabEvents emitted during group, run, and org transitions.
-type EventListener func(collabwire.CollabEvent)
-
-// MessagingChangedSink receives contributes.messaging change notifications for the "collab" source.
-type MessagingChangedSink func(wire.MessagingChanged)
+// EventListener and MessagingChangedSink are aliases of the collabport contract
+// types in port.go, so *Engine satisfies collabport.Engine across the boundary.
 
 // WithClock overrides the wall clock used for timestamps, TurnPermit expiry, and timeout guardrails.
 func WithClock(clock func() time.Time) EngineOption {

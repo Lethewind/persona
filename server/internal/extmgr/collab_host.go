@@ -15,7 +15,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/agents"
-	"github.com/nwverse/persona/server/internal/collab"
+	"github.com/nwverse/persona/server/internal/collabport"
 	"github.com/nwverse/persona/server/internal/collabwire"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -28,7 +28,7 @@ import (
 // (PUT /api/v1/settings/collab), and only then does GET /api/v1/messaging list it.
 //
 // Its state is one snapshot in the settings table (collabStateKey), saved on every change and rolled back when a save
-// fails (collab.NewKVStore). Without a database (a hub with no Postgres, the tests) it lives in memory only.
+// fails (collabport.NewKVStore). Without a database (a hub with no Postgres, the tests) it lives in memory only.
 
 const (
 	collabEnabledKey = "collab.enabled"
@@ -47,20 +47,28 @@ var (
 	errCollabNeedsDevice = i18n.Err("hub-collab.needs_device")
 )
 
-// collabHost is the engine and its Messages adapter, made on first use.
+// collabPortFactory resolves the registered concrete engine factory. It is a
+// variable so a test can simulate a trimmed build in which internal/collab is
+// absent; production always uses collabport.Factory.
+var collabPortFactory = collabport.Factory
+
+// collabHost is the engine and its Messages adapter, made on first use. The
+// concrete engine lives behind collabport so this package never imports
+// internal/collab; when the seam has no factory (a trimmed build), every collab
+// entry point degrades to the same unavailable/off response.
 type collabHost struct {
 	settingsMu sync.Mutex // serialize disable, lease revocation and re-enable
 	relayMu    sync.Mutex // a draft has at most one in-flight send
 	mu         sync.Mutex
 	known      bool // enabled was read from the store
 	enabled    bool
-	engine     *collab.Engine
-	adapter    *collab.MessagingAdapter
+	engine     collabport.Engine
+	adapter    collabport.MessagingAdapter
 	handler    http.Handler
 	// executor hands issued turns to the members (collab_executor.go).
-	executor *collab.Executor
+	executor collabport.Executor
 	// transport, when set, reaches the members instead of the real transports (the tests).
-	transport collab.TurnTransport
+	transport collabport.TurnTransport
 
 	// Coalesced messaging.changed pushes for the source, as an extension's are (extension_messaging.go).
 	pushMu  sync.Mutex
@@ -144,20 +152,27 @@ func (h *Manager) setCollab(ctx context.Context, enabled bool) (collabSetting, e
 	return collabSetting{Enabled: enabled, Writable: true}, nil
 }
 
-// collabEngine is the engine, made on first use from the saved snapshot.
-func (h *Manager) collabEngine(ctx context.Context) (*collab.Engine, *collab.MessagingAdapter, http.Handler, error) {
+// collabEngine is the engine, made on first use from the saved snapshot. It goes
+// through the collabport factory so extmgr never imports internal/collab.
+func (h *Manager) collabEngine(ctx context.Context) (collabport.Engine, collabport.MessagingAdapter, http.Handler, error) {
 	c := &h.collab
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.engine != nil {
 		return c.engine, c.adapter, c.handler, nil
 	}
-	var store collab.Store
+	factory := collabPortFactory() // the composition-root registry (nil in a trimmed build)
+	if factory == nil {
+		// The concrete engine is not part of this build (a trimmed composition).
+		// The route layer maps this to the same 503 collab_unavailable as a start failure.
+		return nil, nil, nil, errCollabUnavailable
+	}
+	var engine collabport.Engine
 	if h.store == nil {
-		store = collab.NewMemoryStore()
+		engine = factory.NewMemoryEngine(h.pushCollabChanged)
 	} else {
 		st := h.store
-		kv, err := collab.NewKVStore(func() ([]byte, error) {
+		eng, err := factory.NewKVEngine(func() ([]byte, error) {
 			var raw json.RawMessage
 			if _, err := st.Setting(ctx, collabStateKey, &raw); err != nil {
 				return nil, err
@@ -168,31 +183,30 @@ func (h *Manager) collabEngine(ctx context.Context) (*collab.Engine, *collab.Mes
 			saveCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			return st.PutSetting(saveCtx, collabStateKey, json.RawMessage(raw))
-		})
+		}, h.pushCollabChanged)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		store = kv
+		engine = eng
 	}
-	engine := collab.NewEngine(store, collab.WithMessagingChangedSink(h.pushCollabChanged))
 	if err := engine.InterruptDeliveries(ctx); err != nil {
 		return nil, nil, nil, err
 	}
 	c.engine = engine
-	c.adapter = collab.NewMessagingAdapter(c.engine, collab.WithOwnerParticipant(collabOwnerID, h.collabOwnerName()))
+	c.adapter = factory.NewMessagingAdapter(c.engine, collabOwnerID, h.collabOwnerName())
 	c.handler = c.adapter.Handler()
-	h.collabStarted(c.engine)
+	h.collabStarted(c.engine, factory)
 	return c.engine, c.adapter, c.handler, nil
 }
 
 // collabStarted attaches the member executor to a new engine (called under collab.mu).
-func (h *Manager) collabStarted(eng *collab.Engine) {
+func (h *Manager) collabStarted(eng collabport.Engine, factory collabport.EngineFactory) {
 	eng.SubscribeEvents(h.collabLarkEvent) // the Feishu liaison (collab_lark.go)
 	tr := h.collab.transport
 	if tr == nil {
 		tr = h.newCollabTransport()
 	}
-	x := collab.NewExecutor(eng, tr, h.logf)
+	x := factory.NewExecutor(eng, tr, h.logf)
 	x.Start()
 	h.collab.executor = x
 	h.collabLarkRecover(eng)
@@ -257,7 +271,7 @@ func (h *Manager) flushCollabChanged() {
 
 // collabMessagingSource is the source as GET /api/v1/messaging lists it.
 func collabMessagingSource() wire.MessagingSource {
-	it := collab.CollabMessagingItem()
+	it := collabport.CollabMessagingItem()
 	return wire.MessagingSource{Extension: collabwire.MessagingExtensionID, ID: it.ID, Name: it.Name, Icon: it.Icon,
 		Capabilities: it.Capabilities}
 }
@@ -366,7 +380,7 @@ func (h *Manager) collabSettingsHTTP(w http.ResponseWriter, r *http.Request) {
 
 // collabAPI is a group collaboration route: the owner's full-access apps only, collaboration on, and every write
 // from one of the owner's own signed-in devices (a group's writes reach Agents, as a messaging send does).
-func (h *Manager) collabAPI(fn func(http.ResponseWriter, *http.Request, *collab.Engine)) http.HandlerFunc {
+func (h *Manager) collabAPI(fn func(http.ResponseWriter, *http.Request, collabport.Engine)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p := principalOf(r.Context())
 		if p.Role != roleFull || p.Paired || p.Extension != "" {
@@ -393,15 +407,15 @@ func (h *Manager) collabAPI(fn func(http.ResponseWriter, *http.Request, *collab.
 // writeCollabErr maps the engine's errors onto HTTP.
 func (h *Manager) writeCollabErr(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, collab.ErrNotFound), errors.Is(err, collab.ErrNotGroupMember):
+	case errors.Is(err, collabport.ErrNotFound), errors.Is(err, collabport.ErrNotGroupMember):
 		writeErrCode(w, http.StatusNotFound, "not_found", err)
-	case errors.Is(err, collab.ErrInvalidInput), errors.Is(err, collab.ErrInvalidPolicy), errors.Is(err, collab.ErrDuplicateEntity):
+	case errors.Is(err, collabport.ErrInvalidInput), errors.Is(err, collabport.ErrInvalidPolicy), errors.Is(err, collabport.ErrDuplicateEntity):
 		writeErrCode(w, http.StatusBadRequest, "invalid", err)
-	case errors.Is(err, collab.ErrInvalidTransition), errors.Is(err, collab.ErrStaleTurnPermit):
+	case errors.Is(err, collabport.ErrInvalidTransition), errors.Is(err, collabport.ErrStaleTurnPermit):
 		writeErrCode(w, http.StatusConflict, "conflict", err)
-	case errors.Is(err, collab.ErrUnauthorizedSpeaker):
+	case errors.Is(err, collabport.ErrUnauthorizedSpeaker):
 		writeErrCode(w, http.StatusForbidden, "forbidden", err)
-	case errors.Is(err, collab.ErrGuardrailTripped):
+	case errors.Is(err, collabport.ErrGuardrailTripped):
 		writeErrCode(w, http.StatusConflict, "guardrail", err)
 	default:
 		h.logf("collab: %v", err)
@@ -483,7 +497,7 @@ func decodeCollabBody(w http.ResponseWriter, r *http.Request, out any) bool {
 	return true
 }
 
-func (h *Manager) listCollabGroups(w http.ResponseWriter, r *http.Request, eng *collab.Engine) {
+func (h *Manager) listCollabGroups(w http.ResponseWriter, r *http.Request, eng collabport.Engine) {
 	groups, err := eng.ListGroups(r.Context())
 	if err != nil {
 		h.writeCollabErr(w, err)
@@ -495,7 +509,7 @@ func (h *Manager) listCollabGroups(w http.ResponseWriter, r *http.Request, eng *
 	writeJSON(w, collabwire.GroupsResult{Groups: groups})
 }
 
-func (h *Manager) createCollabGroup(w http.ResponseWriter, r *http.Request, eng *collab.Engine) {
+func (h *Manager) createCollabGroup(w http.ResponseWriter, r *http.Request, eng collabport.Engine) {
 	var in struct {
 		Name    string               `json:"name"`
 		Topic   string               `json:"topic"`
@@ -542,7 +556,7 @@ func (h *Manager) createCollabGroup(w http.ResponseWriter, r *http.Request, eng 
 	_ = json.NewEncoder(w).Encode(detail)
 }
 
-func (h *Manager) getCollabGroup(w http.ResponseWriter, r *http.Request, eng *collab.Engine) {
+func (h *Manager) getCollabGroup(w http.ResponseWriter, r *http.Request, eng collabport.Engine) {
 	detail, err := collabDetail(r.Context(), eng, collabwire.GroupID(r.PathValue("id")))
 	if err != nil {
 		h.writeCollabErr(w, err)
@@ -551,7 +565,7 @@ func (h *Manager) getCollabGroup(w http.ResponseWriter, r *http.Request, eng *co
 	writeJSON(w, detail)
 }
 
-func (h *Manager) addCollabMember(w http.ResponseWriter, r *http.Request, eng *collab.Engine) {
+func (h *Manager) addCollabMember(w http.ResponseWriter, r *http.Request, eng collabport.Engine) {
 	var in collabMemberIn
 	if !decodeCollabBody(w, r, &in) {
 		return
@@ -574,7 +588,7 @@ func (h *Manager) addCollabMember(w http.ResponseWriter, r *http.Request, eng *c
 }
 
 // collabDetail is a group with its members, runs and latest messages, for the group's own page.
-func collabDetail(ctx context.Context, eng *collab.Engine, id collabwire.GroupID) (collabGroupDetail, error) {
+func collabDetail(ctx context.Context, eng collabport.Engine, id collabwire.GroupID) (collabGroupDetail, error) {
 	g, err := eng.GetGroup(ctx, id)
 	if err != nil {
 		return collabGroupDetail{}, err
@@ -618,8 +632,8 @@ func collabDetail(ctx context.Context, eng *collab.Engine, id collabwire.GroupID
 
 // collabRunControl is the owner's pause, takeover and end: each bumps the group's epoch, revokes the turn in flight
 // (its member is told to stop) and files any answer that still arrives as a late reply that wakes nobody.
-func (h *Manager) collabRunControl(action string) func(http.ResponseWriter, *http.Request, *collab.Engine) {
-	return func(w http.ResponseWriter, r *http.Request, eng *collab.Engine) {
+func (h *Manager) collabRunControl(action string) func(http.ResponseWriter, *http.Request, collabport.Engine) {
+	return func(w http.ResponseWriter, r *http.Request, eng collabport.Engine) {
 		var in struct {
 			Reason string `json:"reason"`
 		}
@@ -650,7 +664,7 @@ func (h *Manager) collabRunControl(action string) func(http.ResponseWriter, *htt
 
 // postCollabRelay forwards a relay draft to the personal Agent it is for, by the owner's own hand: a member that has not
 // negotiated safe sends never gets group context any other way (#18605 section 1).
-func (h *Manager) postCollabRelay(w http.ResponseWriter, r *http.Request, eng *collab.Engine) {
+func (h *Manager) postCollabRelay(w http.ResponseWriter, r *http.Request, eng collabport.Engine) {
 	var in struct {
 		Text string `json:"text"`
 	}
@@ -710,7 +724,7 @@ func (h *Manager) postCollabRelay(w http.ResponseWriter, r *http.Request, eng *c
 
 // startCollabRoundtable opens a chaired roundtable on a topic: the chair (the member seated as chair) runs it, every
 // other answering member speaks once per round in order, one turn at a time.
-func (h *Manager) startCollabRoundtable(w http.ResponseWriter, r *http.Request, eng *collab.Engine) {
+func (h *Manager) startCollabRoundtable(w http.ResponseWriter, r *http.Request, eng collabport.Engine) {
 	var in struct {
 		Topic  string   `json:"topic"`
 		Agenda []string `json:"agenda"`
@@ -734,18 +748,18 @@ func (h *Manager) startCollabRoundtable(w http.ResponseWriter, r *http.Request, 
 
 // requestCollabSummary schedules the same private chair approval as a paired owner request.
 // The 202 only acknowledges the request. The run carries its eventual answer or failure.
-func (h *Manager) requestCollabSummary(w http.ResponseWriter, r *http.Request, eng *collab.Engine) {
+func (h *Manager) requestCollabSummary(w http.ResponseWriter, r *http.Request, eng collabport.Engine) {
 	if !decodeCollabBody(w, r, &struct{}{}) {
 		return
 	}
 	groupID, runID := collabwire.GroupID(r.PathValue("id")), collabwire.GroupRunID(r.PathValue("run"))
 	run, err := eng.GetRun(r.Context(), runID)
 	if err != nil || run.GroupID != groupID {
-		h.writeCollabErr(w, collab.ErrNotFound)
+		h.writeCollabErr(w, collabport.ErrNotFound)
 		return
 	}
 	if run.Status != collabwire.GroupRunStatusRunning || run.RoundtablePhase != collabwire.RoundtablePhaseFeedbackWindow || run.ActiveTurn != nil {
-		h.writeCollabErr(w, collab.ErrInvalidTransition)
+		h.writeCollabErr(w, collabport.ErrInvalidTransition)
 		return
 	}
 	h.collab.mu.Lock()
@@ -765,7 +779,7 @@ func (h *Manager) requestCollabSummary(w http.ResponseWriter, r *http.Request, e
 
 // annotateCollabMessage pins the owner's comment, critique, evidence or objection to a message's current revision.
 // It wakes nobody: an annotation is read when the message goes back to its author (requestCollabRevision).
-func (h *Manager) annotateCollabMessage(w http.ResponseWriter, r *http.Request, eng *collab.Engine) {
+func (h *Manager) annotateCollabMessage(w http.ResponseWriter, r *http.Request, eng collabport.Engine) {
 	var in struct {
 		Kind           collabwire.AnnotationKind `json:"kind"`
 		Text           string                    `json:"text"`
@@ -791,7 +805,7 @@ func (h *Manager) annotateCollabMessage(w http.ResponseWriter, r *http.Request, 
 // requestCollabRevision sends an annotated message back to the Agent that wrote it, in one step: the owner's explicit
 // @ of the author, as a reply to the message, with an optional note. The author's turn gets the message at its current
 // revision and that revision's annotations, each with where it came from.
-func (h *Manager) requestCollabRevision(w http.ResponseWriter, r *http.Request, eng *collab.Engine) {
+func (h *Manager) requestCollabRevision(w http.ResponseWriter, r *http.Request, eng collabport.Engine) {
 	var in struct {
 		Note     string `json:"note"`
 		ClientID string `json:"client_id"`

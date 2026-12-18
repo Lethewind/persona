@@ -889,6 +889,33 @@ func (d *DB) NoteConversationSwitchError(ctx context.Context, machine, session, 
 	return err
 }
 
+// FreshSessionBoundary marks a deliberate restart, excluding ordinary execution switches.
+type FreshSessionBoundary struct {
+	Ordinal   int       `json:"ordinal"`
+	AfterSeq  int       `json:"after_seq"`
+	Kind      string    `json:"kind"`
+	StartedAt time.Time `json:"started_at"`
+}
+
+// FreshSessionBoundaries reads the committed offsets, including empty sessions with equal offsets.
+// Manual switches are visible on activation. Automatic switches wait for acceptance.
+func (d *DB) FreshSessionBoundaries(ctx context.Context, machine, session string, floor, active int) ([]FreshSessionBoundary, error) {
+	rows, err := d.pool.Query(ctx, `SELECT seg.ordinal,seg.seq_offset,
+	 CASE WHEN req->'auto_fresh_segment' = 'true'::jsonb THEN 'auto' ELSE req->>'carry' END,op.created_at
+	 FROM conversation_switches op JOIN conversation_segments seg ON seg.id=op.target_segment
+	 CROSS JOIN LATERAL (SELECT convert_from(op.request,'UTF8')::jsonb AS req) AS intent
+	 WHERE op.logical_machine=$1 AND op.logical_session=$2
+	 AND seg.state IN ('active','retired') AND seg.ordinal > $3 AND seg.ordinal <= $4
+	 AND ((op.phase='accepted' AND req->'auto_fresh_segment' = 'true'::jsonb)
+	      OR (op.phase IN ('active','accepted') AND req->'fresh_segment' = 'true'::jsonb
+	          AND req->>'carry' IN ('reference','summary','none')))
+	 ORDER BY seg.ordinal`, machine, session, floor, active)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[FreshSessionBoundary])
+}
+
 // LastAutoFreshSegment is the last automatically opened and accepted section still in the visible history.
 // Old accepted operations can be identified by a retained batch receipt when the request has no origin marker.
 func (d *DB) LastAutoFreshSegment(ctx context.Context, machine, session string, floor, active int, legacyOperations []string) (int, error) {

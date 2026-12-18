@@ -55,6 +55,13 @@ func (c *Component) ProbeLauncherHealth(ctx context.Context, machine, launcher s
 	if res.Agent == "" {
 		res.Agent = observed.Agent
 	}
+	if res.OK && res.QuotaScope == "" {
+		observedScope := observed.QuotaScope
+		if len(observed.Endpoints) > 1 {
+			observedScope = ""
+		}
+		res.QuotaScope = c.probeFallbackQuotaScope(ctx, machine, launcher, observedScope)
+	}
 	return HealthResult{Ok: res.OK, NotLoggedIn: res.NotLoggedIn, quotaRefreshed: res.QuotaRefreshed, Agent: res.Agent, Model: res.Model, Scope: res.QuotaScope, Millis: res.Millis, Err: res.Error, Source: HealthSourceCheck, Observed: &observed}, true
 }
 

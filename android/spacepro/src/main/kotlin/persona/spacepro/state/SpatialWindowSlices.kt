@@ -100,17 +100,48 @@ internal data class DetachedAgentWindowSlice(
     val terminalSnapshot: TerminalSnapshot?,
     val starredMessages: SpatialStarredMessagesState = SpatialStarredMessagesState(),
     val highlightedTarget: HighlightedMessageTarget? = null,
+    val isPinned: Boolean = false,
+    val isMuted: Boolean = false,
+    val archivesSupported: Boolean = false,
+    val hasAnyPendingInteraction: Boolean = false,
+    val lifecycleBusy: Boolean = false,
+    val lifecycleError: String? = null,
+    val lifecycleSuccessSeq: Long = 0L,
+    val uncertainOpsForSession: Set<String> = emptySet(),
 ) {
     /** Builds a minimal [SpatialUiState] view containing strictly this window's scoped fields. */
     fun toScopedUiState(): SpatialUiState {
         val key = targetKey
+        val scopedPins = if (key != null && isPinned) {
+            persona.core.contracts.api.AgentOperationPreferences(sessions = listOf(key.path))
+        } else {
+            persona.core.contracts.api.AgentOperationPreferences()
+        }
+        val scopedMutes = if (key != null && isMuted) {
+            persona.core.contracts.api.AgentOperationPreferences(sessions = listOf(key.path))
+        } else {
+            persona.core.contracts.api.AgentOperationPreferences()
+        }
+        val scopedPending = if (hasAnyPendingInteraction && pendingForSession.isEmpty() && key != null) {
+            listOf(
+                Interaction(
+                    id = "held-${key.path}",
+                    machineId = key.machineId,
+                    sessionId = key.sessionId,
+                    kind = "approval",
+                    delegating = true,
+                ),
+            )
+        } else {
+            pendingForSession
+        }
         return SpatialUiState(
             workspaceMode = workspaceMode,
             selectedLanguageTag = selectedLanguageTag,
             hubFeatures = hubFeatures,
             machines = listOfNotNull(computer),
             sessions = listOfNotNull(session),
-            pendingInteractions = pendingForSession,
+            pendingInteractions = scopedPending,
             reviewedPlanIds = reviewedPlanIds,
             resolvingInteractionIds = resolvingInteractionIds,
             interactionAckResetGenerations = interactionAckResetGenerations,
@@ -128,6 +159,15 @@ internal data class DetachedAgentWindowSlice(
             terminalSnapshots = if (key != null && terminalSnapshot != null) mapOf(key to terminalSnapshot) else emptyMap(),
             starredMessages = starredMessages,
             highlightedMessageTarget = highlightedTarget,
+            agentLifecycle = SpatialAgentLifecycleState(
+                pins = scopedPins,
+                mutes = scopedMutes,
+                archivesSupported = archivesSupported,
+                busySessionKeys = if (key != null && lifecycleBusy) setOf(key) else emptySet(),
+                uncertainOperations = uncertainOpsForSession,
+                errorsBySession = if (key != null && lifecycleError != null) mapOf(key to lifecycleError) else emptyMap(),
+                successSeqBySession = if (key != null && lifecycleSuccessSeq > 0L) mapOf(key to lifecycleSuccessSeq) else emptyMap(),
+            ),
             bannerNotice = bannerNotice,
             approvalReceipt = approvalReceipt,
         )
@@ -135,15 +175,24 @@ internal data class DetachedAgentWindowSlice(
 }
 
 internal fun SpatialUiState.toDetachedAgentWindowSlice(targetKey: SessionKey?): DetachedAgentWindowSlice {
-    val session = targetKey?.let { key -> sessions.firstOrNull { it.key == key } }
+    val rawSession = targetKey?.let { key -> sessions.firstOrNull { it.key == key } }
+        ?.takeIf { !it.archived && it.key !in agentLifecycle.pendingRemovals }
+    val session = rawSession?.let(agentLifecycle::effectiveSession)
     val computer = session?.let { s -> machines.firstOrNull { it.id == s.machineId } }
     val pending = if (targetKey != null) actionableInteractions.filter { it.sessionKey == targetKey } else emptyList()
+    val hasAnyPending = targetKey != null && pendingInteractions.any { it.sessionKey == targetKey }
     val pendingIds = pending.mapTo(HashSet(pending.size)) { it.id }
     val pendingOccurrenceKeys = pending.mapTo(HashSet(pending.size)) {
         persona.core.domain.tasks.SessionReviewPresentation.occurrenceKey(it)
     }
     val dictatingHere = targetKey != null && activeDictationSessionKey == targetKey
     val scopedReceipt = approvalReceipt?.takeIf { targetKey != null && it.sessionKey == targetKey }
+    val scopedUncertain = if (targetKey != null && agentLifecycle.uncertainOperations.isNotEmpty()) {
+        val suffix = ":${targetKey.path}"
+        agentLifecycle.uncertainOperations.filterTo(HashSet()) { it.endsWith(suffix) }
+    } else {
+        emptySet()
+    }
     return DetachedAgentWindowSlice(
         targetKey = targetKey,
         workspaceMode = workspaceMode,
@@ -186,5 +235,13 @@ internal fun SpatialUiState.toDetachedAgentWindowSlice(targetKey: SessionKey?): 
             pendingSources = if (targetKey != null) starredMessages.pendingSources.filterTo(HashSet()) { it.sessionKey == targetKey } else emptySet(),
         ),
         highlightedTarget = highlightedMessageTarget?.takeIf { targetKey != null && it.sessionKey == targetKey },
+        isPinned = session?.let(agentLifecycle::isPinned) ?: false,
+        isMuted = session?.let(agentLifecycle::isMuted) ?: false,
+        archivesSupported = agentLifecycle.archivesSupported,
+        hasAnyPendingInteraction = hasAnyPending,
+        lifecycleBusy = targetKey != null && targetKey in agentLifecycle.busySessionKeys,
+        lifecycleError = agentLifecycle.errorFor(targetKey),
+        lifecycleSuccessSeq = agentLifecycle.successSeqFor(targetKey),
+        uncertainOpsForSession = scopedUncertain,
     )
 }

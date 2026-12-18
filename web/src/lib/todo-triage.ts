@@ -472,10 +472,16 @@ export function workIdentityKeys(todo: Todo): string[] {
   if (pr) keys.push("pr:" + pr);
   const issue = ISSUE_REF.exec(todo.title);
   if (issue) keys.push("issue:" + issue[1]);
-  const title = todo.title.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
-  // long enough that two short generic titles ("test it") do not merge
-  if ([...title].length >= 6) keys.push("title:" + title);
+  const title = workTitleKey(todo.title);
+  if (title) keys.push("title:" + title);
   return keys;
+}
+
+/** A title as work identity: case, spaces and punctuation dropped; undefined when too short to tell work apart. */
+export function workTitleKey(title: string): string | undefined {
+  const key = title.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
+  // long enough that two short generic titles ("test it") do not merge
+  return [...key].length >= 6 ? key : undefined;
 }
 
 /** The keys that make two to-dos the same piece of work: the same PR, the same issue number in the title, the same

@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { api, errorText } from "../../lib/api";
 import { conversationAPIPath, conversationSwitchState, waitForConversationSwitch } from "../../lib/conversation-switch";
+import { FRESH_SESSION_EVENT, type FreshSessionChange } from "../../lib/compaction";
 import { uuid } from "../../lib/format";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
 import { useStore } from "../../lib/store";
@@ -17,7 +18,8 @@ export function NewSegmentDialog({ open, session, blocked, onClose }: {
 }) {
   const { machine_id, session_id, manager } = session;
   const direction = useStore((s) => s.assistant?.leaders?.includes(session_id));
-  const [carry, setCarry] = useState<"summary" | "none">();
+  const [carry, setCarry] = useState<"continue" | "none">();
+  const [reference, setReference] = useState(false);
   const [epoch, setEpoch] = useState<number>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -36,13 +38,14 @@ export function NewSegmentDialog({ open, session, blocked, onClose }: {
       } else if (state.switch) {
         setError(t("assistant-assistantchat.segment_busy"));
       } else {
+        setReference(state.reference_carry === true);
         setEpoch(state.epoch);
       }
     }).catch((e) => { if (!signal.aborted) setError(errorText(e)); });
     return () => request.abort();
   }, [machine_id, session_id, manager]);
 
-  async function confirm(mode: "summary" | "none") {
+  async function confirm(mode: "continue" | "none") {
     const signal = controller.current?.signal;
     if (!signal || signal.aborted || !epoch || submitting.current || blocked) return;
     submitting.current = true;
@@ -51,16 +54,23 @@ export function NewSegmentDialog({ open, session, blocked, onClose }: {
     const id = operation || uuid();
     setOperation(id);
     setCarry(mode);
+    const choice = mode === "none" ? "none" : reference ? "reference" : "summary";
+    const notify = (phase: FreshSessionChange["phase"]) => window.dispatchEvent(new CustomEvent<FreshSessionChange>(
+      FRESH_SESSION_EVENT, { detail: { mid: machine_id, sid: session_id, manager, operation: id, epoch, carry: choice, phase } },
+    ));
+    notify("starting");
     try {
       await api(`${conversationAPIPath(session)}/new-segment`, {
         method: "POST", signal, headers: manager ? { [MANAGER_HEADER]: manager } : undefined,
-        json: { machine_id, expected_epoch: epoch, operation_id: id, carry: mode },
+        json: { machine_id, expected_epoch: epoch, operation_id: id, carry: choice },
       });
       await waitForConversationSwitch(session, id, signal, { manager });
       if (signal.aborted) return;
+      notify("ready");
       onClose();
       toast(t("assistant-assistantchat.segment_done"), "ok");
     } catch (e) {
+      notify("failed");
       if (!signal.aborted) setError(errorText(e));
     } finally {
       submitting.current = false;
@@ -69,22 +79,22 @@ export function NewSegmentDialog({ open, session, blocked, onClose }: {
   }
 
   return (
-    <Dialog open={open} title={t("assistant-assistantchat.segment_title")} onClose={() => !busy && onClose()}
+    <Dialog open={open && !busy} title={t("assistant-assistantchat.segment_title")} onClose={() => !busy && onClose()}
       footer={<Button tone="quiet" disabled={busy} onClick={onClose}>{t("common.cancel")}</Button>}>
       <p className="text-sm leading-relaxed text-ink-2">
         {direction ? t("assistant-assistantchat.segment_direction") : t("assistant-assistantchat.segment_body")}
       </p>
       <div className="mt-4 space-y-4">
-        {(["summary", "none"] as const).map((mode) => (
+        {(["continue", "none"] as const).map((mode) => (
           <div key={mode}>
-            <Button tone={mode === "summary" ? "primary" : "secondary"} className="w-full"
-              busy={busy && carry === mode} disabled={!epoch || blocked || busy || Boolean(carry && carry !== mode)}
+            <Button tone={mode === "continue" ? "primary" : "secondary"} className="w-full"
+              disabled={!epoch || blocked || busy || Boolean(carry && carry !== mode)}
               onClick={() => void confirm(mode)}>
               {operation && !busy && carry === mode ? t("personaassistant.retry")
-                : mode === "summary" ? t("assistant-assistantchat.segment_summary") : t("assistant-assistantchat.segment_none")}
+                : mode === "continue" ? t("assistant-assistantchat.segment_summary") : t("assistant-assistantchat.segment_none")}
             </Button>
             <p className="mt-1 text-center text-xs leading-relaxed text-ink-3">
-              {mode === "summary" ? t("assistant-assistantchat.segment_summary_hint") : t("assistant-assistantchat.segment_none_hint")}
+              {mode === "continue" ? t("assistant-assistantchat.segment_summary_hint") : t("assistant-assistantchat.segment_none_hint")}
             </p>
           </div>
         ))}

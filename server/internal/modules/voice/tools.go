@@ -103,10 +103,7 @@ func runTool(ctx context.Context, hub *hubClient, l i18n.Lang, name, args string
 			res.Code, res.Reason = "failed", hubReason(err)
 			break
 		}
-		for i, r := range hits {
-			if i == searchMost {
-				break
-			}
+		for _, r := range hits[:min(len(hits), searchMost)] {
 			res.Hits = append(res.Hits, searchHit(r))
 		}
 	case "list_agents":
@@ -180,21 +177,16 @@ func searchHit(r kbResult) prompts.VoiceHit {
 	if o := strings.TrimSpace(r.Entry.OneLine); o != "" {
 		lines = append(lines, o)
 	}
-	for i, h := range r.Hits {
-		if i == hitLines {
-			break
-		}
+	for _, h := range r.Hits[:min(len(r.Hits), hitLines)] {
 		lines = append(lines, oneLine(h.Line))
 	}
-	line := clipRunes(oneLine(strings.Join(lines, " / ")), 300)
-	if r.Entry.ID == "" {
-		path := ""
-		if len(r.Hits) > 0 {
-			path = r.Hits[0].Path
-		}
-		return prompts.VoiceHit{Path: path, Line: line}
+	var path string
+	if r.Entry.ID != "" {
+		path = r.Entry.Kind + "/" + r.Entry.ID + " " + clipRunes(oneLine(r.Entry.Name), 80)
+	} else if len(r.Hits) > 0 {
+		path = r.Hits[0].Path
 	}
-	return prompts.VoiceHit{Path: r.Entry.Kind + "/" + r.Entry.ID + " " + clipRunes(oneLine(r.Entry.Name), 80), Line: line}
+	return prompts.VoiceHit{Path: path, Line: clipRunes(oneLine(strings.Join(lines, " / ")), 300)}
 }
 
 // readTool runs one of the quick tools that only read and are answered by voice/read_result (#33179): kb_get (kind,
@@ -208,15 +200,21 @@ func readTool(ctx context.Context, hub *hubClient, name, kind, id, query string)
 			break
 		}
 		d, err := hub.kbGet(ctx, kind, id)
-		var he *hubError
-		switch {
-		case errors.As(err, &he) && he.Status == http.StatusNotFound:
+		if he, ok := errors.AsType[*hubError](err); ok && he.Status == http.StatusNotFound {
 			res.Code = "not_found"
-		case err != nil:
+		} else if err != nil {
 			res.Code, res.Reason = "failed", hubReason(err)
-		default:
-			res.Entry = &prompts.VoiceEntry{Kind: firstNonEmpty(d.Kind, kind), Title: clipRunes(oneLine(entryTitle(d, id)), 120),
-				Summary: clipRunes(oneLine(d.Summary), 600), Text: clipRunes(strings.TrimSpace(d.Recent), readRunes)}
+		} else {
+			var meta struct{ Name, Title, Content string }
+			_ = json.Unmarshal(d.Meta, &meta)
+			kind = firstNonEmpty(d.Kind, kind)
+			title := firstNonEmpty(meta.Name, meta.Title, d.ID, id)
+			// These entries store their body in meta.content. Chats and recordings use recent.
+			if slices.Contains([]string{"docs", "meetings", "events"}, kind) {
+				d.Recent = cmp.Or(strings.TrimSpace(meta.Content), d.Recent)
+			}
+			res.Entry = &prompts.VoiceEntry{Kind: kind, Title: clipRunes(oneLine(title), 120),
+				Summary: clipRunes(oneLine(d.Summary), 600), Text: clipRunes(d.Recent, readRunes)}
 		}
 	case "todo_list":
 		todos, err := hub.openTodos(ctx)
@@ -255,16 +253,6 @@ func readTool(ctx context.Context, hub *hubClient, name, kind, id, query string)
 		}
 	}
 	return prompts.RenderVoiceReadResult(res)
-}
-
-// entryTitle is what an entry is called: its meta's name or title, else its id.
-func entryTitle(d kbEntry, id string) string {
-	var meta struct {
-		Name  string `json:"name"`
-		Title string `json:"title"`
-	}
-	_ = json.Unmarshal(d.Meta, &meta)
-	return firstNonEmpty(meta.Name, meta.Title, d.ID, id)
 }
 
 // voiceTodos are at most most of todos (open, newest first) whose title has every word of query ("" all), as the

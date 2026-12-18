@@ -135,7 +135,8 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
           },
           "work_mode": {
             "type": "string",
-            "enum": ["execute", "research", "coordinate"]
+            "enum": ["execute", "research", "coordinate"],
+            "description": "How the task is carried out. You MUST set \"research\" for every writable acceptance, review, investigation or research ticket that tests or references another PR (such work must not report a delivery_pr); set \"coordinate\" for coordination. Omitted defaults to \"execute\", which is correct only for an implementation ticket that produces this task's own delivery PR. The server does not infer the role from the prompt, so an undeclared acceptance ticket keeps the legacy execute behaviour and may still be asked for delivery_pr."
           },
           "completion_mode": {
             "type": "string",

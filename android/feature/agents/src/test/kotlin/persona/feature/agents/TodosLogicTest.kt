@@ -107,10 +107,5 @@ class TodosLogicTest {
         assertEquals(TodoUrgentSummary.Words("我先跑一下测试"), summary(waiting, null))
         assertEquals(TodoUrgentSummary.Words("我先跑一下测试"), summary(waiting.copy(state = "working"), card))
         assertEquals(TodoUrgentSummary.StartFailed("no claude"), summary(waiting, card, failed = true))
-        // the to-do page's agent row: the card while it waits, else its last words, nothing without a session
-        assertEquals(CoreText.Key.AskLine, todoAgentPreview(waiting, card)?.key)
-        assertEquals(CoreText.plain("我先跑一下测试"), todoAgentPreview(waiting, null))
-        assertEquals(CoreText.plain("我先跑一下测试"), todoAgentPreview(waiting.copy(state = "working"), card))
-        assertNull(todoAgentPreview(null, card))
     }
 }

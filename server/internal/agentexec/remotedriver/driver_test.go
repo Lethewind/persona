@@ -30,6 +30,8 @@ type fakeConn struct {
 
 func newFakeConn() *fakeConn { return &fakeConn{done: make(chan struct{})} }
 
+func boolPtr(v bool) *bool { return &v }
+
 func (f *fakeConn) Call(ctx context.Context, method string, params, out any) error {
 	f.mu.Lock()
 	f.calls = append(f.calls, recordedCall{method: method, params: params})
@@ -74,7 +76,7 @@ func echoHandler(_ context.Context, method string, _ any, out any) error {
 	case *sessionStartResultWire:
 		o.Session = proto.Session{SessionID: "sess-1", Launcher: "traex"}
 	case *sendResultWire:
-		o.OK = true
+		o.OK = boolPtr(true)
 	case *invokeResultWire:
 		o.OK = true
 		o.Text = "ok"

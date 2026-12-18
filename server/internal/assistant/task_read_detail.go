@@ -44,6 +44,7 @@ type taskDetailRow struct {
 	StartError      string                           `json:"start_error,omitempty"`
 	StartFailure    *startfailure.Failure            `json:"start_failure,omitempty"`
 	RetryWith       []string                         `json:"retry_with,omitempty"`
+	Quiet           bool                             `json:"quiet"` // always present: strict detail decoders require the key, even when false
 	Agents          []TodoAgent                      `json:"agents"`
 	Images          []TodoImage                      `json:"images,omitempty"`
 	Brief           *TaskBrief                       `json:"brief,omitempty"`
@@ -149,7 +150,7 @@ func taskDetailOf(t listedTodo, ext bool) taskDetailRow {
 	row := taskDetailRow{
 		TaskSummary: *t.taskSummary, Notes: t.Notes, Origin: t.Origin, PlanID: t.PlanID,
 		DoneBy: t.DoneBy, DoneReason: t.DoneReason, CancelledReason: t.CancelledReason,
-		ReopenedAt: t.ReopenedAt, SeenAt: t.SeenAt, StartError: t.StartError,
+		ReopenedAt: t.ReopenedAt, SeenAt: t.SeenAt, StartError: t.StartError, Quiet: t.Quiet,
 		Agents: nonNilSlice(t.Agents), Brief: t.Brief, Supervision: t.Supervision,
 		Stage: t.Stage, StageKind: t.StageKind, RuntimePhase: t.Phase, WaitState: t.WaitState,
 		Ask: t.Ask, DecisionReview: t.DecisionReview, Delivery: t.Delivery, Check: t.Check, ResultReport: t.ResultReport, ExternalRun: taskview.ExternalRun(t.ExternalRun),
@@ -193,10 +194,9 @@ func (s *Service) readTaskGates(ctx context.Context, id string) ([]assistantwire
 	for _, row := range rows {
 		gates = append(gates, taskGateRecord(row))
 	}
-	edge := func(i int) (string, string, string, string) {
+	return taskview.NameGateTargets(gates, s.resolveBlockerTodos(ctx, taskview.TodoDoneTargets(len(rows), func(i int) (string, string, string, string) {
 		return rows[i].TodoID, rows[i].Kind, rows[i].TargetRef, rows[i].State
-	}
-	return taskview.NameGateTargets(gates, s.resolveBlockerTodos(ctx, taskview.TodoDoneTargets(len(rows), edge))), nil
+	}))), nil
 }
 
 // readTaskBlocks is the open tasks waiting for task id to be done, for its page's Blocks (#26743).

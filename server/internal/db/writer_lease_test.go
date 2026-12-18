@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -400,7 +401,7 @@ func TestManagerWriterLeasePhaseDiagnostics(t *testing.T) {
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
 		var one int
-		if err := tx.QueryRow(ctx, `SELECT 1 FROM settings WHERE key = $1 FOR UPDATE`, ManagerWriterLeaseKey).Scan(&one); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT 1 FROM `+managerWriterLeasesTable+` WHERE lease_key = $1 FOR UPDATE`, ManagerWriterLeaseKey).Scan(&one); err != nil {
 			t.Fatal(err)
 		}
 		err = d.RenewManagerWriterLease(ctx, lease, ttl)
@@ -456,4 +457,332 @@ func waitForWriterLeaseExpiry(t *testing.T, ctx context.Context, d *DB, expiry t
 			t.Fatal("lease did not expire")
 		}
 	}
+}
+
+func TestManagerWriterLeaseMigratesFromLegacySettings(t *testing.T) {
+	d := open(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	// Simulate an N-1 manager holding a live lease in the legacy settings table while
+	// manager_writer_leases has no row yet.
+	if _, err := d.pool.Exec(ctx, `DELETE FROM `+managerWriterLeasesTable+` WHERE lease_key = $1`, ManagerWriterLeaseKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, `INSERT INTO settings (key, value, updated_at)
+		VALUES ($1, jsonb_build_object(
+			'epoch', 7,
+			'holder', 'legacy-mgr',
+			'token', 'legacy-tok',
+			'acquired_at', to_jsonb(clock_timestamp()),
+			'expires_at', to_jsonb(clock_timestamp() + interval '30 seconds'),
+			'released', false
+		), now())
+		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, ManagerWriterLeaseKey); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-force Acquire must respect the live legacy holder.
+	if got, err := d.AcquireManagerWriterLease(ctx, "new-mgr", 5*time.Second); err != nil || got != nil {
+		t.Fatalf("acquire while legacy live = %+v, %v; want nil, nil", got, err)
+	}
+
+	// Once the legacy holder releases, Acquire continues strictly monotonically at epoch 8 in the dedicated table.
+	if _, err := d.pool.Exec(ctx, `UPDATE settings SET value = jsonb_set(value, '{released}', 'true'::jsonb), updated_at = now() WHERE key = $1`, ManagerWriterLeaseKey); err != nil {
+		t.Fatal(err)
+	}
+	l8, err := d.AcquireManagerWriterLease(ctx, "new-mgr", 5*time.Second)
+	if err != nil || l8 == nil || l8.Epoch != 8 {
+		t.Fatalf("acquire after legacy release = %+v, %v; want epoch 8", l8, err)
+	}
+	d.SetWriterLease(l8)
+
+	// Confirm the active lease lives in manager_writer_leases and a fail-closed sentinel mirror is written to settings.
+	var tableEpoch int64
+	if err := d.pool.QueryRow(ctx, `SELECT epoch FROM `+managerWriterLeasesTable+` WHERE lease_key = $1`, ManagerWriterLeaseKey).Scan(&tableEpoch); err != nil || tableEpoch != 8 {
+		t.Fatalf("dedicated table epoch = %d, %v; want 8", tableEpoch, err)
+	}
+	var legacyEpoch int64
+	var legacyExpires string
+	var legacyReleased, legacyMirror bool
+	if err := d.pool.QueryRow(ctx, `SELECT
+		(value->>'epoch')::bigint,
+		value->>'expires_at',
+		(value->>'released')::boolean,
+		(value->>'mirror')::boolean
+		FROM settings WHERE key = $1`, ManagerWriterLeaseKey).Scan(&legacyEpoch, &legacyExpires, &legacyReleased, &legacyMirror); err != nil {
+		t.Fatalf("read legacy mirror: %v", err)
+	}
+	if legacyEpoch != 8 || legacyExpires != "infinity" || legacyReleased || !legacyMirror {
+		t.Fatalf("legacy mirror = epoch=%d expires=%q released=%v mirror=%v; want epoch=8 expires=infinity released=false mirror=true",
+			legacyEpoch, legacyExpires, legacyReleased, legacyMirror)
+	}
+
+	// Subsequent non-force acquire from a second contender must still be blocked by live epoch 8.
+	if got, err := d.AcquireManagerWriterLease(ctx, "contender", 5*time.Second); err != nil || got != nil {
+		t.Fatalf("contender acquire while epoch 8 live = %+v, %v; want nil, nil", got, err)
+	}
+}
+
+func TestManagerWriterLeaseN1RollbackAndCoexistence(t *testing.T) {
+	d := open(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	// Exact N-1 legacy acquire/release SQL operating solely on settings.
+	n1Acquire := func(holder, token string, ttl time.Duration) (int64, bool) {
+		t.Helper()
+		var epoch int64
+		err := d.pool.QueryRow(ctx, `INSERT INTO settings AS s (key, value, updated_at)
+		VALUES ($1, jsonb_build_object(
+			'epoch', 1,
+			'holder', $2::text,
+			'token', $3::text,
+			'acquired_at', to_jsonb(clock_timestamp()),
+			'expires_at', to_jsonb(clock_timestamp() + make_interval(secs => $4)),
+			'released', false
+		), now())
+		ON CONFLICT (key) DO UPDATE SET
+			value = jsonb_build_object(
+				'epoch', COALESCE((s.value->>'epoch')::bigint, 0) + 1,
+				'holder', $2::text,
+				'token', $3::text,
+				'acquired_at', to_jsonb(clock_timestamp()),
+				'expires_at', to_jsonb(clock_timestamp() + make_interval(secs => $4)),
+				'released', false
+			),
+			updated_at = now()
+		WHERE COALESCE((s.value->>'released')::boolean, false) = true
+			OR (s.value->>'expires_at')::timestamptz <= clock_timestamp()
+			OR s.value->>'holder' = $2::text
+		RETURNING (value->>'epoch')::bigint`,
+			ManagerWriterLeaseKey, holder, token, ttl.Seconds()).Scan(&epoch)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, false
+		}
+		if err != nil {
+			t.Fatalf("n-1 acquire: %v", err)
+		}
+		return epoch, true
+	}
+	n1Release := func(holder, token string, epoch int64) {
+		t.Helper()
+		if _, err := d.pool.Exec(ctx, `UPDATE settings
+		SET value = jsonb_set(value, '{released}', 'true'::jsonb), updated_at = now()
+		WHERE key = $1 AND value->>'holder' = $2 AND value->>'token' = $3 AND (value->>'epoch')::bigint = $4`,
+			ManagerWriterLeaseKey, holder, token, epoch); err != nil {
+			t.Fatalf("n-1 release: %v", err)
+		}
+	}
+
+	// 1. N acquires epoch 1; N-1 must be blocked (fail-closed mirror prevents split-brain).
+	lN1, err := d.AcquireManagerWriterLease(ctx, "mgr-n-1", 120*time.Millisecond)
+	if err != nil || lN1 == nil || lN1.Epoch != 1 {
+		t.Fatalf("N acquire = %+v, %v; want epoch 1", lN1, err)
+	}
+	if ep, ok := n1Acquire("mgr-old", "tok-old-1", 5*time.Second); ok {
+		t.Fatalf("N-1 acquired epoch %d while N holds epoch %d (split-brain!)", ep, lN1.Epoch)
+	}
+
+	// 2. N crashes (expires without releasing): another N instance MUST recover after TTL
+	// (not locked out by N's own infinity mirror), while N-1 still fails closed.
+	waitForWriterLeaseExpiry(t, ctx, d, lN1.ExpiresAt)
+	if ep, ok := n1Acquire("mgr-old", "tok-old-2", 5*time.Second); ok {
+		t.Fatalf("N-1 auto-acquired epoch %d across unreleased N mirror", ep)
+	}
+	lN2, err := d.AcquireManagerWriterLease(ctx, "mgr-n-2", 5*time.Second)
+	if err != nil || lN2 == nil || lN2.Epoch != 2 {
+		t.Fatalf("N recovery acquire after crash = %+v, %v; want epoch 2", lN2, err)
+	}
+
+	// 3. After N cleanly releases epoch 2, N-1 rollback acquires epoch 3 strictly monotonically.
+	if err := d.ReleaseManagerWriterLease(ctx, lN2); err != nil {
+		t.Fatalf("N release: %v", err)
+	}
+	epOld, ok := n1Acquire("mgr-old", "tok-old-3", 5*time.Second)
+	if !ok || epOld != 3 {
+		t.Fatalf("N-1 acquire after N release = (%d, %v), want (3, true)", epOld, ok)
+	}
+
+	// 4. While N-1 holds epoch 3 in settings, N non-force acquire MUST fail.
+	if got, err := d.AcquireManagerWriterLease(ctx, "mgr-n-3", 5*time.Second); err != nil || got != nil {
+		t.Fatalf("N acquire while N-1 holds epoch 3 = %+v, %v; want nil, nil", got, err)
+	}
+
+	// 5. After N-1 releases epoch 3, N takes over cleanly at epoch 4 and re-arms the mirror.
+	n1Release("mgr-old", "tok-old-3", epOld)
+	lN4, err := d.AcquireManagerWriterLease(ctx, "mgr-n-3", 5*time.Second)
+	if err != nil || lN4 == nil || lN4.Epoch != 4 {
+		t.Fatalf("N acquire after N-1 release = %+v, %v; want epoch 4", lN4, err)
+	}
+	if ep, ok := n1Acquire("mgr-old", "tok-old-4", 5*time.Second); ok {
+		t.Fatalf("N-1 acquired epoch %d while N holds epoch 4", ep)
+	}
+}
+
+func TestManagerWriterLeaseMigrationBackfillsLegacySettings(t *testing.T) {
+	d := open(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	sqlBytes, err := migrations.ReadFile("migrations/manager/20261218061808_manager_writer_leases.sql")
+	if err != nil {
+		t.Fatalf("read migration: %v", err)
+	}
+	sqlText := string(sqlBytes)
+
+	// Case 1: Existing valid legacy row in settings before the table exists.
+	if _, err := d.pool.Exec(ctx, `DROP TABLE IF EXISTS `+managerWriterLeasesTable); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, `INSERT INTO settings (key, value, updated_at)
+		VALUES ($1, jsonb_build_object(
+			'epoch', 19,
+			'holder', 'pre-upgrade-mgr',
+			'token', 'pre-upgrade-tok',
+			'acquired_at', '2026-12-18T01:02:03Z',
+			'expires_at', '2026-12-18T01:02:18Z',
+			'released', true
+		), now())
+		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, ManagerWriterLeaseKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, sqlText); err != nil {
+		t.Fatalf("run migration on legacy settings: %v", err)
+	}
+	// Re-running the migration must be idempotent.
+	if _, err := d.pool.Exec(ctx, sqlText); err != nil {
+		t.Fatalf("re-run migration: %v", err)
+	}
+	var epoch int64
+	var holder, token string
+	var released bool
+	var acquiredAt, expiresAt time.Time
+	if err := d.pool.QueryRow(ctx, `SELECT epoch, holder, token, acquired_at, expires_at, released
+		FROM `+managerWriterLeasesTable+` WHERE lease_key = $1`, ManagerWriterLeaseKey).
+		Scan(&epoch, &holder, &token, &acquiredAt, &expiresAt, &released); err != nil {
+		t.Fatalf("select backfilled row: %v", err)
+	}
+	if epoch != 19 || holder != "pre-upgrade-mgr" || token != "pre-upgrade-tok" || !released {
+		t.Fatalf("backfilled row = epoch=%d holder=%q token=%q released=%v", epoch, holder, token, released)
+	}
+	if !expiresAt.Equal(time.Date(2026, 12, 18, 1, 2, 18, 0, time.UTC)) {
+		t.Fatalf("backfilled expires_at = %v, want 2026-12-18T01:02:18Z", expiresAt)
+	}
+
+	// Case 2: Malformed timestamp in legacy settings must not fail the migration.
+	if _, err := d.pool.Exec(ctx, `DROP TABLE IF EXISTS `+managerWriterLeasesTable); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, `INSERT INTO settings (key, value, updated_at)
+		VALUES ($1, '{"epoch": 20, "holder": "bad", "token": "bad", "acquired_at": "2026-13-45T99:99:99Z", "expires_at": "2026-13-45T99:99:99Z", "released": false}'::jsonb, now())
+		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, ManagerWriterLeaseKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, sqlText); err != nil {
+		t.Fatalf("migration failed on malformed legacy timestamp: %v", err)
+	}
+	var count int
+	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM `+managerWriterLeasesTable+` WHERE lease_key = $1`, ManagerWriterLeaseKey).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("malformed legacy row count = %d, %v; want 0", count, err)
+	}
+}
+
+func TestManagerWriterLeaseRenewDecoupledFromWriteFenceAndSettingsLocks(t *testing.T) {
+	_ = open(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	d, _ := guardedTestDB(t, ManagerSet,
+		WithPoolRole(PoolForeground), WithMaxConns(3),
+		WithRolePool(PoolBackground, 2),
+		WithRolePool(PoolControl, 2),
+		WithSessionTimeouts(5*time.Second, 150*time.Millisecond),
+	)
+	other := connectTestDB(t)
+
+	lease, err := d.AcquireManagerWriterLease(ctx, "mgr-lock-iso", 5*time.Second)
+	if err != nil || lease == nil {
+		t.Fatalf("acquire: %+v %v", lease, err)
+	}
+	d.SetWriterLease(lease)
+
+	t.Run("same-holder renew succeeds while write tx holds lease fence, takeover and release still serialize", func(t *testing.T) {
+		writeTx, err := d.pool.Begin(Background(ctx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = writeTx.Rollback(context.Background()) }()
+
+		if err := d.checkWriterLeaseTx(ctx, writeTx, lease); err != nil {
+			t.Fatalf("checkWriterLeaseTx: %v", err)
+		}
+
+		// Renewal updates only expires_at/updated_at (FOR NO KEY UPDATE), so it must not block on
+		// the in-flight write transaction's FOR KEY SHARE lock.
+		before := lease.ExpiresAt
+		if err := d.RenewManagerWriterLease(ctx, lease, 10*time.Second); err != nil {
+			t.Fatalf("renew blocked by same-holder write fence: %v", err)
+		}
+		if !lease.ExpiresAt.After(before) {
+			t.Fatalf("renew did not extend expiry: before=%v after=%v", before, lease.ExpiresAt)
+		}
+
+		// Even after the concurrent renew committed a new tuple version, Takeover and Release modify
+		// unique-indexed fence columns (epoch/released) and must still serialize against writeTx.
+		_, err = d.TakeoverManagerWriterLease(ctx, "mgr-takeover", 5*time.Second)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+			t.Fatalf("takeover while writeTx open = %v, want SQLSTATE 55P03", err)
+		}
+		err = d.ReleaseManagerWriterLease(ctx, lease)
+		pgErr = nil
+		if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+			t.Fatalf("release while writeTx open = %v, want SQLSTATE 55P03", err)
+		}
+
+		if err := writeTx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		// Once writeTx commits, Takeover succeeds immediately and advances epoch.
+		next, err := d.TakeoverManagerWriterLease(ctx, "mgr-takeover", 5*time.Second)
+		if err != nil || next == nil || next.Epoch != lease.Epoch+1 {
+			t.Fatalf("takeover after writeTx commit = %+v, %v; want epoch %d", next, err, lease.Epoch+1)
+		}
+		lease = next
+		d.SetWriterLease(lease)
+	})
+
+	t.Run("settings ACCESS EXCLUSIVE lock does not block renew, reclaim, or write fence", func(t *testing.T) {
+		lockTx, err := other.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = lockTx.Rollback(context.Background()) }()
+		if _, err := lockTx.Exec(ctx, `LOCK TABLE settings IN ACCESS EXCLUSIVE MODE`); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := d.RenewManagerWriterLease(ctx, lease, 10*time.Second); err != nil {
+			t.Fatalf("renew blocked by settings table lock: %v", err)
+		}
+		if err := d.ReclaimManagerWriterLease(ctx, lease, 10*time.Second); err != nil {
+			t.Fatalf("reclaim blocked by settings table lock: %v", err)
+		}
+		if err := d.Transaction(ctx, func(tx pgx.Tx) error {
+			return checkProjectionWriter(ctx, tx)
+		}); err != nil {
+			t.Fatalf("write fence blocked by settings table lock: %v", err)
+		}
+		if err := lockTx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.ReleaseManagerWriterLease(ctx, lease); err != nil {
+			t.Fatalf("release after settings unlock: %v", err)
+		}
+		var mirrorReleased bool
+		if err := d.pool.QueryRow(ctx, `SELECT (value->>'released')::boolean FROM settings WHERE key = $1`, ManagerWriterLeaseKey).Scan(&mirrorReleased); err != nil || !mirrorReleased {
+			t.Fatalf("mirror released = %v, %v; want true", mirrorReleased, err)
+		}
+	})
 }

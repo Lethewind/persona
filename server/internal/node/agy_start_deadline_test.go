@@ -2,10 +2,7 @@ package node
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -140,70 +137,5 @@ func TestSessionStartAgyNeverRegistersReturnsCodedStartTimeout(t *testing.T) {
 	closeTrace := strings.Join(f.trace("tab.close", "pane.close"), "\n")
 	if !strings.Contains(closeTrace, `"tab_id":"w1:t2"`) && !strings.Contains(closeTrace, `"pane_id":"w1:p2"`) {
 		t.Fatalf("the timed-out agy tab w1:t2 / pane w1:p2 must be closed; close trace: %s; all calls: %v", closeTrace, f.calls())
-	}
-}
-
-// The post-dispatch agy_start_timeout refusal is a definitive after-dispatch reply: finishStartRequest records it in
-// the idempotency receipt (with the replay marker) so a same-key redelivery replays it instead of opening a second tab.
-func TestFinishStartRequestAgyStartTimeoutRecordsReceipt(t *testing.T) {
-	n := &Node{dir: t.TempDir()}
-	dir := filepath.Join(n.dir, startRequestsDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "start-receipt-test")
-	// The start-request reservation receipt exists before dispatch finishes, as in the real flow.
-	if err := os.WriteFile(path, []byte(`{"idempotency_key":"test"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	post := refusal(proto.CodeAgyStartTimeout, "registration timed out", map[string]any{
-		"last_error": "carries no Antigravity runtime package",
-	})
-	var postErr error = post
-	if err := n.finishStartRequest(path, nil, &postErr); err != nil {
-		t.Fatalf("finish: %v", err)
-	}
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("receipt should be kept for replay: %v", err)
-	}
-	var receipt startRequestReceipt
-	if err := json.Unmarshal(body, &receipt); err != nil {
-		t.Fatalf("receipt unmarshal: %v", err)
-	}
-	if receipt.Error == nil || receipt.Error.Code != proto.CodeAgyStartTimeout {
-		t.Fatalf("recorded receipt error = %+v", receipt.Error)
-	}
-	if !strings.Contains(string(receipt.Error.Data), `"idempotency_recorded":true`) {
-		t.Fatalf("receipt error must carry the replay marker: %s", receipt.Error.Data)
-	}
-	if !strings.Contains(string(receipt.Error.Data), "carries no Antigravity runtime package") {
-		t.Fatalf("bridge reason must survive in the receipt: %s", receipt.Error.Data)
-	}
-	if refusalCode(postErr) != proto.CodeAgyStartTimeout {
-		t.Fatalf("startErr should be rewritten to the recorded coded error, got %v", postErr)
-	}
-}
-
-// The pre-dispatch agy_companion_offline refusal (no tab opened) still removes the reservation receipt so an adjusted
-// resend runs; the new post-dispatch code must not join that delete list.
-func TestFinishStartRequestAgyCompanionOfflineRemovesReceipt(t *testing.T) {
-	n := &Node{dir: t.TempDir()}
-	dir := filepath.Join(n.dir, startRequestsDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "start-receipt-test")
-	if err := os.WriteFile(path, []byte(`{"idempotency_key":"test"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	pre := refusal(proto.CodeAgyCompanionOffline, "companion not connected", nil)
-	var preErr error = pre
-	if err := n.finishStartRequest(path, nil, &preErr); err != nil {
-		t.Fatalf("pre-dispatch finish: %v", err)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("pre-dispatch receipt should be removed for an adjusted resend, stat err=%v", err)
 	}
 }

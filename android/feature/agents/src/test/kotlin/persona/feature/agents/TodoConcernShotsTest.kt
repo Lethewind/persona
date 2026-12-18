@@ -303,38 +303,4 @@ class TodoConcernShotsTest {
         assertEquals("only the draft PR stays Not started", 1,
             rule.onAllNodesWithText("Not started", useUnmergedTree = true).fetchSemanticsNodes().size)
     }
-
-    @Test fun detailScreenShowsTrackingForOpenConcernAndMergeStatusForOpenPr() {
-        val checked = ago(2)
-        val prTodo = Todo(
-            "detail-pr",
-            title = "PR detail item",
-            createdAt = ago(60), updatedAt = ago(5), origin = "conv",
-            prUrl = "https://github.com/org/repo/pull/205",
-            prStatus = TodoPRStatus(
-                url = "https://github.com/org/repo/pull/205",
-                state = "open", draft = false, review = "required", checks = "success", conflicts = false, checkedAt = checked,
-            ),
-        )
-        rule.setContent {
-            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
-                Box(Modifier.width(400.dp).height(1000.dp).background(PersonaTheme.palette.background)) {
-                    TodoDetailScreen(
-                        todoId = prTodo.id,
-                        todos = listOf(prTodo),
-                        machines = emptyList(),
-                        sessions = emptyList(),
-                        tasks = null,
-                        onBack = {},
-                        onOpenSession = {},
-                        onHandOff = {},
-                        now = now,
-                    )
-                }
-            }
-        }
-        rule.waitForIdle()
-        rule.onNodeWithText("In review", useUnmergedTree = true).assertIsDisplayed()
-        assertFalse("detail screen must not show Not started for open PR", has("Not started"))
-    }
 }

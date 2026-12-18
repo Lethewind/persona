@@ -405,8 +405,11 @@ func TestSelfCheckHTTPEfficiencyAndInstructionBloatIntegration(t *testing.T) {
 		eff := rep.Throughput.Efficiency
 		if eff.Unknown || eff.TodosCompleted24h != 2 || eff.TodosCompleted7d != 3 ||
 			eff.PRDeliverables24h != 1 || eff.PRDeliverables7d != 2 ||
+			eff.UniquePRDeliverables24h != 2 || eff.UniquePRDeliverables7d != 3 ||
 			eff.AutoReviewClean7d != 1 || eff.AutoReviewBlocking7d != 1 || eff.AutoReviewFailed7d != 1 ||
 			math.Abs(eff.AutoReviewCleanRate7d-0.5) > 1e-9 ||
+			eff.AutoReviewEffectivePassRate7d == nil || math.Abs(*eff.AutoReviewEffectivePassRate7d-1.0/3.0) > 1e-9 ||
+			eff.AutoReviewCoverage7d == nil || math.Abs(*eff.AutoReviewCoverage7d-1.0) > 1e-9 ||
 			eff.TokensPerCompletedTodo7d != 100_000 {
 			t.Fatalf("[%s] unexpected efficiency = %+v", lang, eff)
 		}
@@ -459,6 +462,79 @@ func TestSelfCheckHTTPEfficiencyAndInstructionBloatIntegration(t *testing.T) {
 		if !strings.Contains(joined, "100K") {
 			t.Fatalf("[%s] expected efficiency summary line with 100K tokens/todo:\n%s", lang, joined)
 		}
+	}
+}
+
+func TestSelfCheckHTTPUniquePRDedupAndCrossTodoCoverageIntegration(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	in24h := now.Add(-2 * time.Hour)
+	in7d := now.Add(-48 * time.Hour)
+	marshalAR := func(v map[string]any) json.RawMessage {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	st := &integrationStore{
+		MemStore: &platformtest.MemStore{},
+		todoRows: []db.TodoRow{
+			// 3 completed todos referencing the SAME canonical GitLab MR via stored CanonicalURL, notes, and PRURL.
+			{ID: "t-mr-stored", Title: "MR via stored link", DoneAt: &in24h, CreatedAt: in24h.Add(-time.Hour), UpdatedAt: in24h},
+			{ID: "t-mr-notes", Title: "MR via notes", Notes: "Merged https://gitlab.example.com/Team/App/merge_requests/12/diffs", DoneAt: &in24h, CreatedAt: in24h.Add(-time.Hour), UpdatedAt: in24h},
+			{ID: "t-mr-prurl", Title: "MR via DoneReason", DoneReason: "http://gitlab.example.com/team/app/-/merge_requests/12?w=1", DoneAt: &in7d, CreatedAt: in7d.Add(-time.Hour), UpdatedAt: in7d},
+			// 1 completed todo with GitHub PR #42 and a failed review -> covered ONLY because open sibling reviewed #42 cleanly.
+			{ID: "t-gh-42", Title: "Ship PR 42", Notes: "https://github.com/org/repo/pull/42", DoneAt: &in24h, CreatedAt: in24h.Add(-time.Hour), UpdatedAt: in24h},
+			// Open sibling todo with stored delivery PR #42 link and clean review -> credits coverage for #42!
+			{ID: "t-gh-42-open-review", Title: "Review PR 42", CreatedAt: in24h.Add(-time.Hour), UpdatedAt: in24h},
+			// Completed todo with only a LinkRoleReference PR repeated in Notes -> MUST NOT count as a deliverable.
+			{ID: "t-ref-only", Title: "Docs referencing PR 88", Notes: "See https://github.com/org/repo/pull/88", DoneAt: &in24h, CreatedAt: in24h.Add(-time.Hour), UpdatedAt: in24h},
+			// Unlinked open todo with clean review casually mentioning MR 12 in Notes -> MUST NOT credit coverage for MR 12!
+			{ID: "t-open-mention-mr12", Title: "Unrelated open task", Notes: "Mentions https://gitlab.example.com/team/app/-/merge_requests/12", CreatedAt: in24h.Add(-time.Hour), UpdatedAt: in24h},
+		},
+		supRows: []db.TodoSupervisionRow{
+			{TodoID: "t-gh-42", AutoReview: marshalAR(map[string]any{"id": "rv_fail", "state": "failed", "outcome": "timed_out", "started_at": in24h, "ended_at": in24h})},
+			{TodoID: "t-gh-42-open-review", AutoReview: marshalAR(map[string]any{"id": "rv_clean", "state": "clean", "started_at": in24h, "ended_at": in24h})},
+			{TodoID: "t-open-mention-mr12", AutoReview: marshalAR(map[string]any{"id": "rv_clean2", "state": "clean", "started_at": in24h, "ended_at": in24h})},
+		},
+		repoByTodo: map[string][]repository.TaskRepository{
+			"t-mr-stored": {{
+				RepoID: "repo_gl",
+				Links:  []repository.TaskLink{{Kind: "pull_request", Number: "12", CanonicalURL: "https://gitlab.example.com/team/app/-/merge_requests/12", Role: repositorywire.LinkRoleDelivery}},
+			}},
+			"t-gh-42-open-review": {{
+				RepoID: "repo_gh",
+				Links:  []repository.TaskLink{{Kind: "pull_request", Number: "42", CanonicalURL: "https://www.github.com/Org/Repo/pull/42/files", Role: repositorywire.LinkRoleDelivery}},
+			}},
+			"t-ref-only": {{
+				RepoID: "repo_gh",
+				Links:  []repository.TaskLink{{Kind: "pull_request", Number: "88", CanonicalURL: "https://github.com/org/repo/pull/88", Role: repositorywire.LinkRoleReference}},
+			}},
+		},
+	}
+	svc := assistant.New(assistant.Options{
+		Hub:   &stubHub{hello: assistant.Hello{Owner: "owner", Locale: "en", Assistant: assistantwire.Placement{MachineID: "m1"}}},
+		Store: func() assistant.Store { return st },
+		Logf:  func(string, ...any) {},
+	})
+	w := httptest.NewRecorder()
+	svc.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/assistant/self-check?hours=24&lang=en", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	var rep assistantwire.SelfCheckReport
+	if err := json.Unmarshal(w.Body.Bytes(), &rep); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	eff := rep.Throughput.Efficiency
+	if eff == nil || eff.PRDeliverables7d != 4 || eff.UniquePRDeliverables7d != 2 || eff.UniquePRDeliverables24h != 2 {
+		t.Fatalf("unexpected PR dedup efficiency: %+v", eff)
+	}
+	if eff.AutoReviewEffectivePassRate7d == nil || math.Abs(*eff.AutoReviewEffectivePassRate7d-2.0/3.0) > 1e-9 {
+		t.Fatalf("effective pass rate = %v, want 2/3 (2 clean / 3 total)", eff.AutoReviewEffectivePassRate7d)
+	}
+	if eff.AutoReviewCoverage7d == nil || math.Abs(*eff.AutoReviewCoverage7d-0.5) > 1e-9 {
+		t.Fatalf("coverage = %v, want 0.5 (PR 42 covered by open sibling, MR 12 uncovered)", eff.AutoReviewCoverage7d)
 	}
 }
 

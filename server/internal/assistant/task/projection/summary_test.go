@@ -3,6 +3,7 @@ package projection
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -249,8 +250,8 @@ func TestSummaryProjectsAdditiveFields(t *testing.T) {
 	if !got.Quiet {
 		t.Error("quiet = false, want true from facts")
 	}
-	if got.Priority != "high" {
-		t.Errorf("priority = %q, want %q stored verbatim", got.Priority, "high")
+	if got.Priority != assistantwire.CoreTaskPriorityHigh {
+		t.Errorf("priority = %q, want %q", got.Priority, assistantwire.CoreTaskPriorityHigh)
 	}
 
 	raw, err := json.Marshal(got)
@@ -295,6 +296,63 @@ func TestSummaryOmitsEmptyAdditiveFields(t *testing.T) {
 		if _, ok := wire[key]; ok {
 			t.Errorf("wire should omit %q, got %v", key, wire[key])
 		}
+	}
+}
+
+// TestPriorityOfMapsStorageToClosedSet pins the P2 strong-type contract: the stored todos.priority vocabulary maps to
+// the generated CoreTaskPriority closed enum, the empty normal default and unexpected dirty values become the zero
+// value (so omitempty drops them rather than forging a legal priority), and the explicit historical "normal" alias is
+// still represented.
+func TestPriorityOfMapsStorageToClosedSet(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want assistantwire.CoreTaskPriority
+	}{
+		{"", ""},
+		{"high", assistantwire.CoreTaskPriorityHigh},
+		{"normal", assistantwire.CoreTaskPriorityNormal},
+		{"low", assistantwire.CoreTaskPriorityLow},
+		// Values outside todos_priority_known are not legal storage for this column; they must not become a member.
+		{"urgent", ""},
+		{"p0", ""},
+		{"HIGH", ""}, // the adapter is exact; tododir.Priority normalizes case/space on the write path
+		{" high ", ""},
+	}
+	for _, tc := range cases {
+		if got := priorityOf(tc.raw); got != tc.want {
+			t.Errorf("priorityOf(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
+// TestPriorityWireSerialization verifies the typed field emits the enum's raw string for a known level and is absent
+// for the zero value, including a dirty storage value the adapter reduced to zero.
+func TestPriorityWireSerialization(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		p    assistantwire.CoreTaskPriority
+		want string // the raw JSON fragment for the priority key; "" means the key must be absent
+	}{
+		{"high", assistantwire.CoreTaskPriorityHigh, `"priority":"high"`},
+		{"normal", assistantwire.CoreTaskPriorityNormal, `"priority":"normal"`},
+		{"low", assistantwire.CoreTaskPriorityLow, `"priority":"low"`},
+		{"zero omitted", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(assistantwire.TaskSummary{ID: "todo_p", Title: "P", Phase: assistantwire.CoreTaskPhaseIdle, Priority: tc.p})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if strings.Contains(string(raw), `"priority"`) {
+					t.Fatalf("zero priority must be omitted, got %s", raw)
+				}
+				return
+			}
+			if !strings.Contains(string(raw), tc.want) {
+				t.Fatalf("marshal %s missing %s: %s", raw, tc.want, raw)
+			}
+		})
 	}
 }
 

@@ -1250,6 +1250,11 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 			ev := leaderdown.NewEvent(g.Report, g.To, g.RaisedBy, g.SpaceSlug, g.Machine, g.Session, g.Launcher, g.Key, g.Detail, g.At)
 			return leaderdown.Entry(ev, leaderdown.NewInfo(false, "", "", name, g.SpaceSlug, s.privateSupervisor(ctx, g.SpaceSlug)), s.privateSpaceName(ctx)), true, false
 		}
+	case sigDirectionIdle: // direction-level, no to-do: one line in main that nothing will wake the direction (#33595)
+		if s.privateSupervisor(ctx, g.SpaceSlug) {
+			return prompts.SuperviseEntry{Kind: g.Kind, Title: s.privateSpaceName(ctx), Detail: g.Kind}, g.To != "", false
+		}
+		return prompts.SuperviseEntry{Kind: g.Kind, Title: s.originDisplayName(ctx, s.settings(ctx), g.RaisedBy), Detail: g.Detail}, g.To != "", false
 	}
 	t, ok := s.todoNow(g.Todo)
 	acceptedFeedback := g.Kind == sigInbox && g.Inbox != nil && g.Inbox.AfterAcceptance
@@ -1675,7 +1680,8 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		return e, true, false // the reply's exact session is in AgentReply; no arbitrary last Agent is evidence
 	}
 	if a := v.AutoReview; g.Kind == sigReview && a != nil && a.Round == v.Round && (a.State == autoClean || a.State == autoBlocking || a.State == autoFailed) {
-		e.Review = &prompts.SuperviseReviewed{State: a.State, Count: a.Count, Blocking: a.Blocking, Findings: a.Findings, Error: a.Error}
+		e.Review = &prompts.SuperviseReviewed{State: a.State, Count: a.Count, Blocking: a.Blocking, Findings: a.Findings, Error: a.Error,
+			SameModelWarning: a.SameModelWarning, ReviewerModel: codereview.ReviewerDisplayLabel(a.Launcher, a.Model), WorkerModel: codereview.ReviewerDisplayLabel(a.WorkerLauncher, a.WorkerModel)}
 	}
 	s.briefEntry(ctx, t.ID, &e) // what was asked, in the owner's words (task_brief_digest.go)
 	if g.Kind == sigEscalated {

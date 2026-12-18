@@ -8540,6 +8540,7 @@ struct Composer: View, Equatable {
                 // The shell's composer (docs/apple/ios.md「New shell」), whatever the style: the assistant's and an agent's (#1091).
                 ShellComposerBar(placeholder: showQueueHint ? String(localized: "Add a note (queued)")
                                      : (suggestion ?? (shellChat ? String(localized: "Ask \(model.assistantShownName)") : placeholder ?? String(localized: "Message Claude"))),
+                                 showsFieldHoldPrompt: !showQueueHint && suggestion == nil && (shellChat || placeholder == nil),
                                  text: textBinding, selection: $selection,
                                  focused: {
                                      #if os(iOS)

@@ -87,4 +87,61 @@ func TestBuildDirectionRowAndPredictOutcome(t *testing.T) {
 	if outcomesEmpty.LastOutcome != assistantwire.SelfCheckAutopullNoReadyTodos {
 		t.Fatalf("outcomes empty repo-bound outcome = %q, want no_ready_todos", outcomesEmpty.LastOutcome)
 	}
+
+	// Gate order parity with tick: headroom/offline/at_cap/cooldown/leaderStatus/pickErr precede quota_limit,
+	// while quota_limit precedes readyCount > 0 (P2-4).
+	baseIn := DirectionStatusInput{
+		effectiveCap: 1, readyCount: 1, anyReachable: true, anyHeadroom: true,
+		dirMachineOnline: true, dirSessionReadOK: true, quotaBlocked: true, until: now, cooldown: 30 * time.Minute,
+	}
+	if got := PredictOutcome(baseIn); got != assistantwire.SelfCheckAutopullQuotaLimit {
+		t.Fatalf("quotaBlocked with readyCount=1 = %q, want quota_limit", got)
+	}
+	atCap := baseIn
+	atCap.active = 1
+	if got := PredictOutcome(atCap); got != assistantwire.SelfCheckAutopullAtCap {
+		t.Fatalf("atCap + quotaBlocked = %q, want at_cap", got)
+	}
+	inCD := baseIn
+	inCD.lastWakeAt = now.Add(-5 * time.Minute)
+	if got := PredictOutcome(inCD); got != assistantwire.SelfCheckAutopullCooldown {
+		t.Fatalf("cooldown + quotaBlocked = %q, want cooldown", got)
+	}
+	busy := baseIn
+	busy.leaderStatus = assistantwire.SelfCheckAutopullLeaderBusy
+	if got := PredictOutcome(busy); got != assistantwire.SelfCheckAutopullLeaderBusy {
+		t.Fatalf("leaderBusy + quotaBlocked = %q, want leader_busy", got)
+	}
+	noHeadroom := baseIn
+	noHeadroom.anyHeadroom = false
+	if got := PredictOutcome(noHeadroom); got != assistantwire.SelfCheckAutopullNoHeadroom {
+		t.Fatalf("noHeadroom + quotaBlocked = %q, want no_headroom", got)
+	}
+
+	// ResolveStatusQuotaDetail staleness and partial-limit rules (P1-6).
+	future := now.Add(time.Hour)
+	expired := now.Add(-time.Minute)
+	snap := StatusSnapshot{lastQuotaLimitDetail: &assistantwire.SelfCheckAutopullQuotaLimitDetail{Launcher: "relay", Model: "m-old", ResetAt: future}}
+	live := &assistantwire.SelfCheckAutopullQuotaLimitDetail{Launcher: "relay", Model: "m-live", ResetAt: future}
+	// not_yet_swept with a wakeable direction suppresses partial-limit detail.
+	if got := ResolveStatusQuotaDetail(true, assistantwire.SelfCheckAutopullNotYetSwept, now, snap, live, true, true, false); got != nil {
+		t.Fatalf("not_yet_swept with wakeable dir should suppress detail, got %+v", got)
+	}
+	// not_yet_swept with no wakeable direction returns live detail.
+	if got := ResolveStatusQuotaDetail(true, assistantwire.SelfCheckAutopullNotYetSwept, now, snap, live, true, false, false); got == nil || got.Model != "m-live" {
+		t.Fatalf("not_yet_swept all blocked = %+v, want m-live", got)
+	}
+	// quota_limit recovered live (no live quota, no unknown dir) returns nil.
+	if got := ResolveStatusQuotaDetail(true, assistantwire.SelfCheckAutopullQuotaLimit, now, snap, nil, false, false, false); got != nil {
+		t.Fatalf("live-recovered quota_limit should return nil, got %+v", got)
+	}
+	// quota_limit with expired snap detail returns nil even when hasUnknownDir.
+	expSnap := StatusSnapshot{lastQuotaLimitDetail: &assistantwire.SelfCheckAutopullQuotaLimitDetail{Launcher: "relay", Model: "m-exp", ResetAt: expired}}
+	if got := ResolveStatusQuotaDetail(true, assistantwire.SelfCheckAutopullQuotaLimit, now, expSnap, nil, false, false, true); got != nil {
+		t.Fatalf("expired snap detail should return nil, got %+v", got)
+	}
+	// quota_limit with non-expired snap detail preserved when hasUnknownDir and nothing wakeable.
+	if got := ResolveStatusQuotaDetail(true, assistantwire.SelfCheckAutopullQuotaLimit, now, snap, nil, false, false, true); got == nil || got.Model != "m-old" {
+		t.Fatalf("unknown dir quota_limit = %+v, want m-old", got)
+	}
 }

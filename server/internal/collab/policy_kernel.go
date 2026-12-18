@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/collabport"
 	"github.com/nwverse/persona/server/internal/collabwire"
 )
 
@@ -30,16 +31,10 @@ func defaultPolicyRegistry() map[collabwire.RunPolicyMode]PolicyKernel {
 }
 
 // requiresOwnerDraftRelay reports whether member is an Ensemble personal agent lacking structured reply correlation or
-// safe non-impersonating send capability, requiring owner-confirmed draft relay (#18605 section 1).
+// safe non-impersonating send capability, requiring owner-confirmed draft relay (#18605 section 1). The rule lives in
+// collabport so the manager's Feishu seat preview shares the scheduler's exact predicate.
 func requiresOwnerDraftRelay(m collabwire.GroupMember) bool {
-	if collabwire.HasBindingCapability(m.Binding, collabwire.BindingCapabilityDraftRelayOnly) {
-		return true
-	}
-	if m.Kind != collabwire.ParticipantKindPersonalAgent && m.Binding.EndpointKind != collabwire.BindingEndpointKindEnsembleRelay {
-		return false
-	}
-	return !collabwire.HasBindingCapability(m.Binding, collabwire.BindingCapabilityStructuredReply) ||
-		!collabwire.HasBindingCapability(m.Binding, collabwire.BindingCapabilityNonImpersonatingSend)
+	return collabport.RequiresOwnerDraftRelay(m)
 }
 
 func isAutonomousAgent(m collabwire.GroupMember) bool {

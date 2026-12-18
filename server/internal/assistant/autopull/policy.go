@@ -538,7 +538,7 @@ func SessionUsageLimited(sess proto.Session, now time.Time) bool {
 	}
 	// AGY uses independent per-model cooldowns; one exhausted AGY model must not
 	// globally lock non-AGY or other-model directions.
-	if sess.Agent == "agy" || sess.Launcher == "agy" {
+	if sess.Agent == "agy" || proto.IsAgyAccountLauncher(sess.Launcher) {
 		return false
 	}
 	reset := sess.TurnErrorResetsAt
@@ -551,11 +551,60 @@ func SessionUsageLimited(sess proto.Session, now time.Time) bool {
 			return false
 		}
 		if reset.Sub(now) <= HealthLimitMax {
-			return strings.TrimSpace(sess.Model) == "" || !assistantwire.GatewayQuotaText(sess.TurnError)
+			return SessionModel(sess) == "" || !assistantwire.GatewayQuotaText(sess.TurnError)
 		}
 		return WithinRecentWindow(sess.UpdatedAt, now, UsageLimitWindow)
 	}
 	return WithinRecentWindow(sess.UpdatedAt, now, UsageLimitWindow)
+}
+
+// InQuietHours reports whether now falls inside the parsed quiet-hours window in loc.
+func InQuietHours(rawQuietHours string, loc *time.Location, now time.Time) (string, bool) {
+	if rawQuietHours == "" {
+		return "", false
+	}
+	win, ok := settings.ParseQuietHours(rawQuietHours)
+	if !ok {
+		return "", false
+	}
+	if loc == nil {
+		loc = time.UTC
+	}
+	return rawQuietHours, win.Contains(now.In(loc))
+}
+
+// EffectiveCap returns capLimit when positive, otherwise DefaultDirectionCap.
+func EffectiveCap(capLimit int) int {
+	if capLimit <= 0 {
+		return DefaultDirectionCap
+	}
+	return capLimit
+}
+
+// BoundMachine returns the first non-empty trimmed machine ID in candidates that is not "auto".
+func BoundMachine(candidates ...string) string {
+	for _, raw := range candidates {
+		m := strings.TrimSpace(raw)
+		if m != "" && !strings.EqualFold(m, "auto") {
+			return m
+		}
+	}
+	return ""
+}
+
+// ReachableDevices indexes reachable devices with non-empty IDs by canonical ID.
+func ReachableDevices(devices []assistantwire.Device, canonical func(string) string) map[string]assistantwire.Device {
+	out := make(map[string]assistantwire.Device, len(devices))
+	for _, d := range devices {
+		if d.Reachable && d.ID != "" {
+			key := d.ID
+			if canonical != nil {
+				key = canonical(d.ID)
+			}
+			out[key] = d
+		}
+	}
+	return out
 }
 
 // HealthUsageLimited reports whether a launcher health record carries an active non-AGY usage limit.

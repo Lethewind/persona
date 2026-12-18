@@ -226,11 +226,9 @@ type liveActivities struct {
 	answerMu  sync.Mutex
 	answers   []phoneAnswer
 	answering bool
-	// quiescedStart, deferredHolds and deferredSaves hold writes refused while
-	// a development snapshot pauses hub writers (quiesce.go). holdReplayMu
-	// serializes deferred hold replay ahead of newer holds/lifts and start
-	// claims, and saveMu serializes SaveLiveActivity per device so resumed
-	// saves cannot overwrite newer state.
+	// quiescedStart, deferredHolds and deferredSaves hold writes refused while a development snapshot pauses hub
+	// writers (quiesce.go). holdReplayMu serializes deferred hold replay ahead of newer holds/lifts and start claims,
+	// and saveMu serializes SaveLiveActivity per device so resumed saves cannot overwrite newer state.
 	holdReplayMu  sync.Mutex
 	holdReplaying bool
 	quiescedStart bool

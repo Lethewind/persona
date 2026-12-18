@@ -1,0 +1,31 @@
+{
+  "manifest_version": 1,
+  "id": "recording",
+  "name": "Recording",
+  "description": "Recording domain standard extension. Transitional skeleton for the Wave B recording extraction (Tracking #34719, PR-B2-3a): the domain-neutral kbport store contract and its Core adapter ship first; the recording writers move here in later PRs. Bundled and off by default until the migration completes.",
+  "version": "0.1.0",
+  "engines": {
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/recording-linux-amd64",
+      "linux-arm64": "bin/recording-linux-arm64",
+      "darwin-amd64": "bin/recording-darwin-amd64",
+      "darwin-arm64": "bin/recording-darwin-arm64"
+    },
+    "rpc": "stdio"
+  },
+  "activation_events": ["on_startup"],
+  "permissions": {
+    "hub": ["kb.read"]
+  },
+  "contributes": {
+    "events": [
+      {
+        "id": "recording",
+        "subscribe": ["kb.changed"]
+      }
+    ]
+  }
+}

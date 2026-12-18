@@ -331,6 +331,31 @@ func autoFreshPersistedCoolingDown(state convswitch.ConversationSwitchState, mac
 	return segmentrotate.PersistedCooldownActive(settled, now, policy.Cooldown(), policy.FailureCooldown())
 }
 
+type sessionBoundaryStore interface {
+	FreshSessionBoundaries(context.Context, string, string, int, int) ([]db.FreshSessionBoundary, error)
+}
+
+// AddSessionBoundaries includes manual and automatic rotations, even with the idle policy off.
+// Keep the last automatic receipt for older clients and pre-marker batches.
+func (s *Component) AddSessionBoundaries(ctx context.Context, c *db.LogicalConversation, view map[string]any) error {
+	active, ok := c.Active()
+	if !ok || active.Ordinal <= max(1, c.ClearFloorOrdinal) {
+		return nil
+	}
+	if history, ok := s.host.Store().(sessionBoundaryStore); ok {
+		boundaries, err := history.FreshSessionBoundaries(ctx, c.MachineID, c.SessionID, c.ClearFloorOrdinal, active.Ordinal)
+		if err != nil {
+			return err
+		}
+		view["fresh_sessions"] = boundaries
+	}
+	if segment, ok := s.LastSegment(ctx, c); ok {
+		view["last_auto_fresh_segment"] = segment.Ordinal
+		view["last_auto_fresh_segment_after_seq"] = segment.Offset
+	}
+	return nil
+}
+
 type autoFreshSegmentReceiptStore interface {
 	LastAutoFreshSegment(context.Context, string, string, int, int, []string) (int, error)
 }

@@ -1246,7 +1246,7 @@ A cap can cut a label the uncapped bar showed whole: in a fixed 560dp the Japane
 the text size in Glass, 1.5 in Brief and Board (every label was whole at 370dp). Scale the cap with `LocalDensity.current.fontScale`, as `ToolDetails` does its `box120`.
 
 Test it with a method-level `@Config(qualifiers = "en-w840dp-h700dp-xhdpi")` (the window is what `PageFrame` measures) and the
-buttons' `getUnclippedBoundsInRoot()`, in every style and with a one-button state too (`TodoBottomBarWidthTest`). A label's cut is
+buttons' `getUnclippedBoundsInRoot()`, in every style and with a one-button state too. A label's cut is
 `isLineEllipsized(0)` on its text node's layout under `@GraphicsMode(NATIVE)`: `hasVisualOverflow` was true for every `JButton` label
 (`softWrap = false`), cut or not. Draw each language at each text size (`LocalDensity` with the font scale, not the configuration). To
 draw `main` for a side-by-side, run a shots test that does not name the new token in a worktree of `main`: the same file draws both

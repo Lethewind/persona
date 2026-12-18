@@ -160,7 +160,6 @@ class TodoSeenScreenTest {
     private var shotStyle by mutableStateOf(AppStyle.Glass)
     private var shotDark by mutableStateOf(false)
     private var shotHeight by mutableStateOf(900)
-    private var detailId by mutableStateOf<String?>(null)
 
     private fun openList(api: Api, style: AppStyle = AppStyle.Glass, dark: Boolean = false, height: Int = 900,
                          directions: DirectionTree? = null, showToast: Boolean = false, fontScale: Float? = null) {
@@ -169,7 +168,6 @@ class TodoSeenScreenTest {
         shotStyle = style
         shotDark = dark
         shotHeight = height
-        detailId = null
         rule.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides (fontScale?.let { Density(density.density, it) } ?: density)) {
@@ -177,10 +175,7 @@ class TodoSeenScreenTest {
                     CompositionLocalProvider(LocalAppFeedback provides feedback) {
                         val todos by store.todos.collectAsState()
                         Box(Modifier.testTag("shot").width(400.dp).height(shotHeight.dp).background(PersonaTheme.palette.background)) {
-                            detailId?.let { id ->
-                                TodoDetailScreen(id, todos, emptyList(), listOf(noteSession), store, onBack = {}, onOpenSession = {},
-                                    onHandOff = {}, now = now)
-                            } ?: TodosScreen(todos, listOf(noteSession), store, onBack = {}, onOpenTodo = {}, now = now,
+                            TodosScreen(todos, listOf(noteSession), store, onBack = {}, onOpenTodo = {}, now = now,
                                 directions = directions)
                             if (showToast) JToastHost(feedback.toast, Modifier.align(Alignment.TopCenter).padding(top = ToastTopBarClearance))
                         }
@@ -188,12 +183,6 @@ class TodoSeenScreenTest {
                 }
             }
         }
-        rule.waitForIdle()
-    }
-
-    private fun openDetail(api: Api, id: String) {
-        openList(api)
-        rule.runOnIdle { detailId = id }
         rule.waitForIdle()
     }
 
@@ -217,9 +206,6 @@ class TodoSeenScreenTest {
         swipeDone()
         assertTrue(store.todos.value.single().doneAt != null)
         assertEquals(listOf("open" to true), api.doneWrites)
-        rule.runOnIdle { detailId = open.id }
-        rule.waitForIdle()
-        assertEquals(listOf("open" to true), api.sent)
         assertNotNull(store.todos.value.single().doneAt)
         rule.onNodeWithText("Undo").performClick()
         assertEquals(listOf("open" to true), api.doneWrites)
@@ -228,24 +214,6 @@ class TodoSeenScreenTest {
         assertEquals(listOf("open" to true, "open" to false), api.doneWrites)
         assertEquals(null, store.todos.value.single().doneAt)
         assertTrue(api.deleted.isEmpty())
-    }
-
-    @Test fun permanentDeletionAsksFirstAndCancelKeepsTheTodo() {
-        val api = Api(listOf(open))
-        openDetail(api, open.id)
-        fun ask() {
-            rule.onNodeWithContentDescription("More").performClick()
-            rule.onNodeWithText("Delete to-do").performClick()
-            rule.onNodeWithText("Delete").assertExists()
-        }
-        ask()
-        assertTrue(api.deleted.isEmpty())
-        rule.onNodeWithText("Cancel").performClick()
-        assertTrue(api.deleted.isEmpty())
-        ask()
-        rule.onNodeWithText("Delete").performClick()
-        rule.waitForIdle()
-        assertEquals(listOf("open"), api.deleted)
     }
 
     @Test fun undoToastShotsInEveryStyleAndTheme() {
@@ -334,32 +302,20 @@ class TodoSeenScreenTest {
         val api = Api(listOf(notes), supported = false)
         openList(api)
         assertTrue(sectionAbsent("Got it"))
-        rule.runOnIdle { detailId = notes.id }
-        rule.waitForIdle()
         assertTrue(api.sent.isEmpty())
-    }
-
-    @Test fun openingJustFinishedMarksItSeenSilently() {
-        val api = Api(listOf(notes))
-        openDetail(api, notes.id)
-        assertEquals(listOf("notes" to true), api.sent)
-        assertNotNull(store.todos.value.single().seenAt)
-        assertTrue(feedback.notices.isEmpty())
-        assertTrue(feedback.failures.isEmpty())
     }
 
     @Test fun openingAnotherSectionDoesNotMarkItSeen() {
         val api = Api(listOf(open))
-        openDetail(api, open.id)
+        openList(api)
         assertTrue(api.sent.isEmpty())
     }
 
     @Test fun supervisedDeliveryOffersNoFalseDoneAction() {
         val supervised = notes.copy(supervision = Supervision(supervisor = "main", state = "pending_review"))
         val api = Api(listOf(supervised))
-        openDetail(api, notes.id)
+        openList(api)
         assertTrue("Seen is not acceptance", sectionAbsent("Got it"))
-        assertEquals(listOf("notes" to true), api.sent)
         assertTrue("still awaiting review", !sectionAbsent("Delivered · awaiting review"))
     }
 

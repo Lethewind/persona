@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/collab"
+	"github.com/nwverse/persona/server/internal/collabport"
 	"github.com/nwverse/persona/server/internal/collabwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -15,10 +15,10 @@ import (
 
 type collabTransport struct {
 	h   *Manager
-	eng *collab.Engine
+	eng collabport.Engine
 }
 
-func (h *Manager) newCollabTransport() collab.TurnTransport {
+func (h *Manager) newCollabTransport() collabport.TurnTransport {
 	return collabTransport{h: h, eng: h.collab.engine}
 }
 
@@ -35,7 +35,7 @@ func (t collabTransport) checkTurn(ctx context.Context, req collabwire.TurnDispa
 	p := req.Permit
 	g, err := t.eng.GetGroup(ctx, p.GroupID)
 	if err != nil || g.ActiveRunID != p.RunID || g.Epoch != p.Epoch {
-		return collab.ErrStaleTurnPermit
+		return collabport.ErrStaleTurnPermit
 	}
 	members, err := t.eng.ListMembers(ctx, p.GroupID)
 	if err != nil {
@@ -56,7 +56,7 @@ func (t collabTransport) checkTurn(ctx context.Context, req collabwire.TurnDispa
 		}
 		return ctx.Err()
 	}
-	return collab.ErrStaleTurnPermit
+	return collabport.ErrStaleTurnPermit
 }
 
 func (t collabTransport) DispatchTurn(ctx context.Context, req collabwire.TurnDispatchRequest) (collabwire.TurnDispatchOutput, error) {
@@ -85,10 +85,10 @@ func (t collabTransport) DispatchTurn(ctx context.Context, req collabwire.TurnDi
 		}
 		target = string(a.Machine) + "/" + string(a.Session)
 	default:
-		return empty, collab.ErrUnreachableMember
+		return empty, collabport.ErrUnreachableMember
 	}
 	if send == nil || strings.TrimSpace(target) == "" || !collabwire.PermitMatches(req.Context.Permit, req.Permit) {
-		return empty, collab.ErrUnreachableMember
+		return empty, collabport.ErrUnreachableMember
 	}
 	// The interaction is private: its preview contains the exact scoped prompt,
 	// and must not be mirrored to a channel or auto-approved by an Agent.
@@ -118,7 +118,7 @@ func (t collabTransport) DispatchTurn(ctx context.Context, req collabwire.TurnDi
 		return empty, err
 	}
 	if r.UserDenied() && !r.Remembered {
-		return empty, collab.ErrDispatchDenied
+		return empty, collabport.ErrDispatchDenied
 	}
 	if !r.UserAllowed() || r.Remembered || r.Always || r.AlwaysAllow != nil || r.Reason != "" || r.EditedText != "" {
 		return empty, errCollabUnavailable

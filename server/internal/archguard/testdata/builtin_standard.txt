@@ -19,6 +19,12 @@ mail
 openai-speech
 outbound-style
 proposal-brief
+# Recording extraction, Wave B (Tracking #34719, PR-B2-3a): the standalone
+# recording extension skeleton plus the kbport store contract and the Core
+# kbdocadapt adapter ship first. It is registered EnabledByDefault=false and
+# stays inert until PR-B2-3b..B2-5 move the recording writers out of
+# internal/modules/recording; the existing recordinghost seam remains active.
+recording
 second-opinion
 volc
 web-publishing

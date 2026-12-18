@@ -9,9 +9,6 @@
       "lines": 836,
       "remembers": 47
     },
-    "android/feature/agents/src/main/kotlin/persona/feature/agents/TodoDetailScreen.kt::TodoDetailScreen": {
-      "lines": 533
-    },
     "android/feature/agents/src/main/kotlin/persona/feature/agents/TodosScreen.kt::TodosScreen": {
       "remembers": 33
     },

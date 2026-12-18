@@ -11,6 +11,7 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -578,8 +579,10 @@ func (s *Service) waitDetachedCard(ctx context.Context, ix proto.Interaction) (p
 	return res, nil
 }
 
+// detachedWaitingResolution and detachedContinuationText are the root forwarders
+// of the approval wording rules in cardpolicy (#34788).
 func detachedWaitingResolution(id string) proto.Resolution {
-	return proto.Resolution{Dismiss: true, Pending: true, ApprovalID: id, Message: approvalops.WaitingText + " The command was not executed."}
+	return cardpolicy.WaitingResolution(id)
 }
 
 const detachedApprovalResultSummary = "Terminal"
@@ -587,11 +590,5 @@ const detachedApprovalResultSummary = "Terminal"
 // detachedContinuationText is the exact retry instruction. The approval journal
 // adds display metadata at relay delivery, outside these model-facing words.
 func detachedContinuationText(ix proto.Interaction, r proto.Resolution) string {
-	if r.EditedText != "" {
-		if displayInput, _, ok := commandgate.EditedToolInput(ix.ToolInput, ix.EditableText, r.EditedText); ok {
-			return fmt.Sprintf("The owner approved one retry of this exact tool call with edited text: %s. Nothing has run yet. Retry the same tool now with exactly this input: %s. The one-time grant is consumed by that retry; do not repeat the call after it.", r.EditedText, displayInput)
-		}
-		return fmt.Sprintf("The owner approved one retry of this exact tool call with edited text: %s. Nothing has run yet. Retry the same tool now with exactly the original unmodified input so the approval gate applies the edited text automatically: %s. The one-time grant is consumed by that retry; do not repeat the call after it.", r.EditedText, ix.ToolInput)
-	}
-	return fmt.Sprintf("The owner approved one retry of this exact tool call. Nothing has run yet. Retry the same tool now with exactly this input: %s. The one-time grant is consumed by that retry; do not repeat the call after it.", ix.ToolInput)
+	return cardpolicy.DetachedContinuationText(ix, r)
 }

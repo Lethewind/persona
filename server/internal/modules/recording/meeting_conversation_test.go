@@ -7,10 +7,30 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/meetingsession/meetingsessionapp"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+// testJustMeAfter is the ended mark's retention window the resident service preserves (meetingsession policy).
+const testJustMeAfter = 2 * time.Minute
+
+// storedJustMeCount counts the Just-me marks persisted in the shared settings rows, the durable book the resident
+// service writes. It replaces the old direct map inspection of the deleted module book.
+func storedJustMeCount(s *Service) int {
+	s.st.mu.Lock()
+	raw, ok := s.st.rows[meetingsessionapp.JustMeKey]
+	s.st.mu.Unlock()
+	if !ok {
+		return 0
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return -1
+	}
+	return len(m)
+}
 
 // The seed of a long transcript keeps its start and its end.
 func TestCutMiddle(t *testing.T) {
@@ -128,7 +148,7 @@ func TestJustMeRefusedOrOfflineDoesNotMarkMainChat(t *testing.T) {
 		"id":   "11111111-1111-4111-8111-111111111111",
 		"text": "Should I push back?",
 	}, http.StatusServiceUnavailable)
-	if m.s.JustMeNow("server", "c-main") {
+	if m.s.session.JustMeNow("server", "c-main") {
 		t.Fatal("offline Just me send left main chat marked private")
 	}
 
@@ -136,8 +156,8 @@ func TestJustMeRefusedOrOfflineDoesNotMarkMainChat(t *testing.T) {
 	m.f.mu.Lock()
 	m.f.failSendOnce = nil
 	m.f.mu.Unlock()
-	m.s.JustMeStarted("server", "c-main", true, false)
-	if m.s.JustMeNow("server", "c-main") {
+	m.s.session.JustMeStarted("server", "c-main", true, false)
+	if m.s.session.JustMeNow("server", "c-main") {
 		t.Fatal("ordinary main-chat turn inherited a stale Just me mark")
 	}
 
@@ -149,7 +169,7 @@ func TestJustMeRefusedOrOfflineDoesNotMarkMainChat(t *testing.T) {
 		"id":   "22222222-2222-4222-8222-222222222222",
 		"text": "Check this slide",
 	}, http.StatusBadRequest)
-	if m.s.JustMeNow("server", "c-main") {
+	if m.s.session.JustMeNow("server", "c-main") {
 		t.Fatal("refused Just me send left main chat marked private")
 	}
 	m.f.mu.Lock()
@@ -162,9 +182,9 @@ func TestJustMeRefusedOrOfflineDoesNotMarkMainChat(t *testing.T) {
 		"id":   "33333333-3333-4333-8333-333333333333",
 		"text": "Real private note",
 	}, http.StatusOK)
-	m.s.JustMeStarted("server", "c-main", true, false)
-	m.s.JustMeEnded("server", "c-main", false)
-	if !m.s.JustMeNow("server", "c-main") {
+	m.s.session.JustMeStarted("server", "c-main", true, false)
+	m.s.session.JustMeEnded("server", "c-main", false)
+	if !m.s.session.JustMeNow("server", "c-main") {
 		t.Fatal("ended Just me turn should stay marked during justMeAfter")
 	}
 	m.f.mu.Lock()
@@ -175,9 +195,9 @@ func TestJustMeRefusedOrOfflineDoesNotMarkMainChat(t *testing.T) {
 		"text": "Offline follow-up",
 	}, http.StatusServiceUnavailable)
 	clkMu.Lock()
-	now = now.Add(justMeAfter + time.Second)
+	now = now.Add(testJustMeAfter + time.Second)
 	clkMu.Unlock()
-	if m.s.JustMeNow("server", "c-main") {
+	if m.s.session.JustMeNow("server", "c-main") {
 		t.Fatal("failed offline send replaced ended mark with an unstarted 3-hour mark")
 	}
 	m.f.mu.Lock()
@@ -195,10 +215,7 @@ func TestJustMeRefusedOrOfflineDoesNotMarkMainChat(t *testing.T) {
 		"id":   "55555555-5555-4555-8555-555555555555",
 		"text": "Offline initial main start",
 	}, http.StatusServiceUnavailable)
-	m.s.justMe.mu.Lock()
-	leftAfterOfflineStart := len(m.s.justMe.m)
-	m.s.justMe.mu.Unlock()
-	if leftAfterOfflineStart != 0 {
+	if leftAfterOfflineStart := storedJustMeCount(m.s); leftAfterOfflineStart != 0 {
 		t.Fatalf("offline initial start left %d orphan justMe mark(s)", leftAfterOfflineStart)
 	}
 
@@ -213,13 +230,10 @@ func TestJustMeRefusedOrOfflineDoesNotMarkMainChat(t *testing.T) {
 		"id":   "66666666-6666-4666-8666-666666666666",
 		"text": "Node picked its own main session ID",
 	}, http.StatusOK)
-	if !m.s.JustMeNow("server", "node-picked-main") {
+	if !m.s.session.JustMeNow("server", "node-picked-main") {
 		t.Fatal("node-picked main session was not marked")
 	}
-	m.s.justMe.mu.Lock()
-	totalMarks := len(m.s.justMe.m)
-	m.s.justMe.mu.Unlock()
-	if totalMarks != 1 {
+	if totalMarks := storedJustMeCount(m.s); totalMarks != 1 {
 		t.Fatalf("expected only 1 active justMe mark after node-picked session ID, got %d", totalMarks)
 	}
 }

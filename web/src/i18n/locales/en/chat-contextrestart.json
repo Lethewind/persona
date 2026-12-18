@@ -1,8 +1,8 @@
 {
   "main": "This chat still has a lot of context after compaction. Start a new main chat with a summary.",
-  "direction": "This chat is still long after compaction. Start a new segment here to keep your direction and chat history.",
-  "direction_unavailable": "This chat is still long after compaction. You can keep chatting here. Starting a new segment in this direction isn’t available yet.",
-  "new_segment": "New segment…",
+  "direction": "This chat is still long after compaction. Start a fresh session here to keep your direction and chat history.",
+  "direction_unavailable": "This chat is still long after compaction. You can keep chatting here while new sessions are unavailable.",
+  "new_segment": "Start fresh session…",
   "regular": "This chat still has a lot of context after compaction. Continue in a new chat with its background.",
   "continue": "Continue in a new chat",
   "dismiss": "Dismiss context notice",

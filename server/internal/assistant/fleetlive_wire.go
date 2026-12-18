@@ -113,7 +113,7 @@ func (h fleetLiveHost) TodoCounts() opt.Option[assistantwire.TodoCounts] {
 	return h.s.fleet.live.counts.todos.kept()
 }
 
-func (h fleetLiveHost) TurnStarts() func(key string) time.Time { return h.s.turnsBook().startOf }
+func (h fleetLiveHost) TurnStarts() func(key string) time.Time { return h.s.turnsBook().StartOf }
 
 func (r *liveInventory) VisiblePendingCards() ([]proto.Interaction, map[string]bool) {
 	return r.s.visiblePendingCards(inventoryOption{round: r})

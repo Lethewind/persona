@@ -314,3 +314,46 @@ func TestBookReplenishDirSnapshotConcurrentNoRace(t *testing.T) {
 	close(start)
 	wg.Wait()
 }
+
+func TestBookRecordSweepWithQuotaDefensiveCopyAndReset(t *testing.T) {
+	base := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	reset := base.Add(time.Hour)
+	var b Book
+
+	in := &assistantwire.SelfCheckAutopullQuotaLimitDetail{
+		Launcher: "relay",
+		Model:    "provider/deprecated-model",
+		ResetAt:  reset,
+	}
+	b.RecordSweepWithQuota(base, assistantwire.SelfCheckAutopullQuotaLimit, map[string]assistantwire.SelfCheckAutopullOutcome{
+		"dir1": assistantwire.SelfCheckAutopullQuotaLimit,
+	}, in)
+	// Mutating caller input must not mutate stored detail.
+	in.Model = "mutated"
+
+	snap := b.StatusSnapshot()
+	got := snap.LastQuotaLimitDetail()
+	if got == nil || got.Launcher != "relay" || got.Model != "provider/deprecated-model" || !got.ResetAt.Equal(reset) {
+		t.Fatalf("unexpected stored quota detail: %+v", got)
+	}
+	// Mutating snapshot copy must not mutate stored detail.
+	got.Launcher = "other"
+	if again := b.StatusSnapshot().LastQuotaLimitDetail(); again == nil || again.Launcher != "relay" {
+		t.Fatalf("snapshot detail leaked internal pointer: %+v", again)
+	}
+
+	// Non-quota sweep clears detail to nil.
+	b.RecordSweepWithQuota(base.Add(time.Minute), assistantwire.SelfCheckAutopullWoken, map[string]assistantwire.SelfCheckAutopullOutcome{
+		"dir1": assistantwire.SelfCheckAutopullWoken,
+	}, in)
+	if cleared := b.StatusSnapshot().LastQuotaLimitDetail(); cleared != nil {
+		t.Fatalf("expected nil quota detail after woken sweep, got %+v", cleared)
+	}
+
+	// Plain RecordSweep also clears detail.
+	b.RecordSweepWithQuota(base.Add(2*time.Minute), assistantwire.SelfCheckAutopullQuotaLimit, nil, in)
+	b.RecordSweep(base.Add(3*time.Minute), assistantwire.SelfCheckAutopullNoReadyTodos, nil)
+	if cleared := b.StatusSnapshot().LastQuotaLimitDetail(); cleared != nil {
+		t.Fatalf("expected nil quota detail after RecordSweep, got %+v", cleared)
+	}
+}

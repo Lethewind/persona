@@ -233,7 +233,88 @@ func BuildRecommendations(
 
 	// 6. Observational instruction / notes bloat advisory (never suppresses healthy_day or flips Actionable()).
 	recs = AppendBloatRecommendation(lang, recs, rep.InstructionBloat)
+	// 7. Observational outcome-driven autopull advisory (never suppresses healthy_day or flips Actionable()).
+	recs = AppendAutopullRecommendations(lang, recs, rep.AutopullStatus, rep.Until)
 	return recs
+}
+
+// AppendAutopullRecommendations appends at most one low-noise, outcome-driven recommendation when
+// autopull is enabled but inactive due to policy/supervision, or active and blocked by a non-expired quota limit.
+// It never suppresses healthy_day / keep_manual_boundary and never alters SelfCheckReport.Actionable().
+func AppendAutopullRecommendations(
+	lang i18n.Lang,
+	recs []assistantwire.SelfCheckRecommendation,
+	st *assistantwire.SelfCheckAutopullStatus,
+	until time.Time,
+) []assistantwire.SelfCheckRecommendation {
+	if st == nil {
+		return recs
+	}
+	if st.Enabled && !st.Active {
+		policy := strings.TrimSpace(st.OrchestrationPolicy)
+		if policy != "autonomous" {
+			return append(recs, assistantwire.SelfCheckRecommendation{
+				Code:   assistantwire.SelfCheckRecAutopullInactive,
+				Target: "assistant.orchestration_policy",
+				Message: i18n.T(lang, "assistant-self_check.rec_autopull_inactive_policy", i18n.Args{
+					"policy": cmp.Or(policy, "guided"),
+				}),
+			})
+		}
+		mode := strings.TrimSpace(st.SupervisionMode)
+		if mode != "all" && mode != "outcomes" {
+			return append(recs, assistantwire.SelfCheckRecommendation{
+				Code:   assistantwire.SelfCheckRecAutopullInactive,
+				Target: "assistant.auto_supervision_mode",
+				Message: i18n.T(lang, "assistant-self_check.rec_autopull_inactive_supervision", i18n.Args{
+					"mode": cmp.Or(mode, "off"),
+				}),
+			})
+		}
+		return recs
+	}
+	if !st.Active {
+		return recs
+	}
+	if st.LastSweepOutcome != assistantwire.SelfCheckAutopullQuotaLimit &&
+		!(st.LastSweepOutcome == assistantwire.SelfCheckAutopullNotYetSwept && st.QuotaLimitDetail != nil) {
+		return recs
+	}
+	d := st.QuotaLimitDetail
+	if d == nil && (!st.LastSweepAt.IsZero() || len(st.Directions) > 0) && !st.Unknown {
+		return recs
+	}
+	if d != nil && !d.ResetAt.IsZero() && !until.IsZero() && !d.ResetAt.After(until) {
+		return recs
+	}
+	var target string
+	if d != nil {
+		launcher, model := strings.TrimSpace(d.Launcher), strings.TrimSpace(d.Model)
+		if launcher != "" && model != "" {
+			target = launcher + "/" + model
+		} else {
+			target = cmp.Or(launcher, model)
+		}
+	}
+	var msg string
+	switch {
+	case target != "" && d != nil && !d.ResetAt.IsZero():
+		msg = i18n.T(lang, "assistant-self_check.rec_autopull_quota_limit_detail", i18n.Args{
+			"target":   target,
+			"reset_at": d.ResetAt.UTC().Format(time.RFC3339),
+		})
+	case target != "":
+		msg = i18n.T(lang, "assistant-self_check.rec_autopull_quota_limit_target", i18n.Args{
+			"target": target,
+		})
+	default:
+		msg = i18n.T(lang, "assistant-self_check.rec_autopull_quota_limit")
+	}
+	return append(recs, assistantwire.SelfCheckRecommendation{
+		Code:    assistantwire.SelfCheckRecAutopullQuotaLimit,
+		Target:  target,
+		Message: msg,
+	})
 }
 
 // AppendBloatRecommendation appends at most one localized SelfCheckRecInstructionBloat recommendation
@@ -328,13 +409,24 @@ func RenderEfficiencyLine(lang i18n.Lang, tp *assistantwire.SelfCheckThroughput)
 	}
 	eff := tp.Efficiency
 	var parts []string
-	if eff.TodosCompleted24h > 0 || eff.TodosCompleted7d > 0 || eff.PRDeliverables24h > 0 || eff.PRDeliverables7d > 0 {
-		parts = append(parts, i18n.T(lang, "assistant-self_check.efficiency_todos", i18n.Args{
-			"todos_24h": eff.TodosCompleted24h,
-			"prs_24h":   eff.PRDeliverables24h,
-			"todos_7d":  eff.TodosCompleted7d,
-			"prs_7d":    eff.PRDeliverables7d,
-		}))
+	if eff.TodosCompleted24h > 0 || eff.TodosCompleted7d > 0 ||
+		eff.UniquePRDeliverables24h > 0 || eff.UniquePRDeliverables7d > 0 ||
+		eff.PRDeliverables24h > 0 || eff.PRDeliverables7d > 0 {
+		if eff.UniquePRDeliverables24h == 0 && eff.UniquePRDeliverables7d == 0 && (eff.PRDeliverables24h > 0 || eff.PRDeliverables7d > 0) {
+			parts = append(parts, i18n.T(lang, "assistant-self_check.efficiency_todos", i18n.Args{
+				"todos_24h": eff.TodosCompleted24h,
+				"prs_24h":   eff.PRDeliverables24h,
+				"todos_7d":  eff.TodosCompleted7d,
+				"prs_7d":    eff.PRDeliverables7d,
+			}))
+		} else {
+			parts = append(parts, i18n.T(lang, "assistant-self_check.efficiency_todos_unique_prs", i18n.Args{
+				"todos_24h": eff.TodosCompleted24h,
+				"prs_24h":   eff.UniquePRDeliverables24h,
+				"todos_7d":  eff.TodosCompleted7d,
+				"prs_7d":    eff.UniquePRDeliverables7d,
+			}))
+		}
 	}
 	if eff.TokensPerCompletedTodo7d > 0 {
 		parts = append(parts, i18n.T(lang, "assistant-self_check.efficiency_tokens", i18n.Args{
@@ -343,6 +435,14 @@ func RenderEfficiencyLine(lang i18n.Lang, tp *assistantwire.SelfCheckThroughput)
 	}
 	reviewDecided := eff.AutoReviewClean7d + eff.AutoReviewBlocking7d
 	switch {
+	case reviewDecided > 0 && eff.AutoReviewFailed7d > 0 && eff.AutoReviewEffectivePassRate7d != nil:
+		parts = append(parts, i18n.T(lang, "assistant-self_check.efficiency_autoreview_failed_effective", i18n.Args{
+			"clean":          eff.AutoReviewClean7d,
+			"blocking":       eff.AutoReviewBlocking7d,
+			"failed":         eff.AutoReviewFailed7d,
+			"rate":           Percent(eff.AutoReviewCleanRate7d),
+			"effective_rate": Percent(*eff.AutoReviewEffectivePassRate7d),
+		}))
 	case reviewDecided > 0 && eff.AutoReviewFailed7d > 0:
 		parts = append(parts, i18n.T(lang, "assistant-self_check.efficiency_autoreview_failed", i18n.Args{
 			"clean":    eff.AutoReviewClean7d,
@@ -356,9 +456,19 @@ func RenderEfficiencyLine(lang i18n.Lang, tp *assistantwire.SelfCheckThroughput)
 			"blocking": eff.AutoReviewBlocking7d,
 			"rate":     Percent(eff.AutoReviewCleanRate7d),
 		}))
+	case eff.AutoReviewFailed7d > 0 && eff.AutoReviewEffectivePassRate7d != nil:
+		parts = append(parts, i18n.T(lang, "assistant-self_check.efficiency_autoreview_only_failed_effective", i18n.Args{
+			"failed":         eff.AutoReviewFailed7d,
+			"effective_rate": Percent(*eff.AutoReviewEffectivePassRate7d),
+		}))
 	case eff.AutoReviewFailed7d > 0:
 		parts = append(parts, i18n.T(lang, "assistant-self_check.efficiency_autoreview_only_failed", i18n.Args{
 			"failed": eff.AutoReviewFailed7d,
+		}))
+	}
+	if eff.AutoReviewCoverage7d != nil {
+		parts = append(parts, i18n.T(lang, "assistant-self_check.efficiency_autoreview_coverage", i18n.Args{
+			"coverage": Percent(*eff.AutoReviewCoverage7d),
 		}))
 	}
 	if len(parts) == 0 {

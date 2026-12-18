@@ -28,7 +28,7 @@ Revise title, criteria, modes or estimate. The owner digest keeps the original b
     "work_mode": {
       "type": "string",
       "enum": ["execute", "research", "coordinate"],
-      "description": "New work mode; omit to keep."
+      "description": "New work mode; omit to keep. Set \"research\" for writable acceptance, review, investigation or research work that checks or references another PR; such tasks must not claim a delivery_pr. The server does not infer the role from the prompt, so leaving it undeclared keeps the legacy execute behaviour."
     },
     "decision_id": {
       "type": "string",

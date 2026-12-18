@@ -587,42 +587,17 @@ func collectSelfCheckEfficiency(
 	}
 	s.todos.mu.RLock()
 	entries := make([]indexedSample, 0, len(s.todos.todos))
-	var completedIDs []string
+	var repoQueryIDs []string
 	for _, t := range s.todos.todos {
 		if t == nil || t.isConcern() {
 			continue
 		}
 		probe := isProbeTodo(t)
 		sample := selfcheck.NewTodoSample(probe)
+		extractPRs := false
 		if t.DoneAt != nil && !t.DoneAt.IsZero() && !t.Cancelled() && t.DoneBy != db.DoneByCancelled && t.StartError == "" {
 			sample = sample.WithCompleted(*t.DoneAt)
-			if !probe && !t.DoneAt.Before(win7dStart) && t.DoneAt.Before(until) {
-				if t.ID != "" {
-					completedIDs = append(completedIDs, t.ID)
-				}
-				urls := make([]string, 0, 2+len(t.PRs)+len(t.OtherPRs))
-				urls = append(urls, t.PRURL)
-				urls = append(urls, t.PRs...)
-				if t.PRStatus != nil {
-					urls = append(urls, t.PRStatus.URL)
-				}
-				for _, p := range t.OtherPRs {
-					urls = append(urls, p.URL)
-				}
-				for _, a := range registeredDeliverables(*t) {
-					urls = append(urls, a.URL)
-				}
-				texts := []string{t.Notes, t.DoneReason}
-				if t.Check != nil {
-					texts = append(texts, t.Check.Reason)
-				}
-				if t.Supervision != nil && t.Supervision.Progress != nil {
-					p := t.Supervision.Progress
-					texts = append(texts, p.Text, p.Detail)
-					texts = append(texts, p.Evidence...)
-				}
-				sample = sample.WithURLs(urls...).WithTexts(texts...)
-			}
+			extractPRs = !probe && !t.DoneAt.Before(win7dStart) && t.DoneAt.Before(until)
 		}
 		if t.Supervision != nil && t.Supervision.AutoReview != nil {
 			ar := t.Supervision.AutoReview
@@ -630,30 +605,60 @@ func collectSelfCheckEfficiency(
 			if ar.EndedAt != nil && !ar.EndedAt.IsZero() {
 				at = *ar.EndedAt
 			}
-			sample = sample.WithAutoReview(
-				at,
-				probeDir(ar.Cwd) || probeDir(ar.RepoRoot),
-				assistantwire.AutoReviewRunState(ar.State),
-				ar.Outcome,
-				ar.Blocking,
-			)
+			rProbe := probeDir(ar.Cwd) || probeDir(ar.RepoRoot)
+			rState := assistantwire.AutoReviewRunState(ar.State)
+			sample = sample.WithAutoReview(at, rProbe, rState, ar.Outcome, ar.Blocking)
+			if !extractPRs && !probe && !rProbe && !at.IsZero() && !at.Before(win7dStart) && at.Before(until) && selfcheck.IsValidTerminalReview(rState, ar.Outcome, ar.Blocking) {
+				extractPRs = true
+			}
+		}
+		if extractPRs {
+			if t.ID != "" {
+				repoQueryIDs = append(repoQueryIDs, t.ID)
+			}
+			urls := make([]string, 0, 2+len(t.PRs)+len(t.OtherPRs))
+			urls = append(urls, t.PRURL)
+			urls = append(urls, t.PRs...)
+			if t.PRStatus != nil {
+				urls = append(urls, t.PRStatus.URL)
+			}
+			for _, p := range t.OtherPRs {
+				urls = append(urls, p.URL)
+			}
+			for _, a := range registeredDeliverables(*t) {
+				urls = append(urls, a.URL)
+			}
+			texts := []string{t.Notes, t.DoneReason}
+			if t.Check != nil {
+				texts = append(texts, t.Check.Reason)
+			}
+			if t.Supervision != nil && t.Supervision.Progress != nil {
+				p := t.Supervision.Progress
+				texts = append(texts, p.Text, p.Detail)
+				texts = append(texts, p.Evidence...)
+			}
+			sample = sample.WithURLs(urls...).WithTexts(texts...)
 		}
 		entries = append(entries, indexedSample{todoID: t.ID, sample: sample})
 	}
 	s.todos.mu.RUnlock()
 
-	if len(completedIDs) > 0 {
+	if len(repoQueryIDs) > 0 {
 		if batchStore, ok := s.store().(todoRepositoryBatchStore); ok {
-			if byTodo, err := batchStore.ListTodoRepositories(ctx, completedIDs); err == nil {
+			if byTodo, err := batchStore.ListTodoRepositories(ctx, repoQueryIDs); err == nil {
 				for i := range entries {
 					for _, repo := range byTodo[entries[i].todoID] {
 						for _, link := range repo.Links {
 							if link.Role == repositorywire.LinkRoleReference {
+								if link.CanonicalURL != "" {
+									entries[i].sample = entries[i].sample.WithExcludedURLs(link.CanonicalURL)
+								}
 								continue
 							}
 							if link.Kind == "pull_request" {
 								entries[i].sample = entries[i].sample.WithKnownPR(true)
-							} else if link.CanonicalURL != "" {
+							}
+							if link.CanonicalURL != "" {
 								entries[i].sample = entries[i].sample.WithURLs(link.CanonicalURL)
 							}
 						}

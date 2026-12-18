@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/lifecycle"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/stallpolicy"
@@ -507,7 +508,7 @@ func (s *Service) editTodoChecked(ctx context.Context, id string, e db.TodoEdit,
 			runningReviewID = cur.Supervision.AutoReview.ID
 		}
 		if runningReviewID != "" {
-			go s.endAutoReview(context.WithoutCancel(ctx), id, runningReviewID, reviewEnd{cancelled: whyTodoDone})
+			go s.endAutoReview(context.WithoutCancel(ctx), id, runningReviewID, reviewEnd{cancelled: codereview.WhyTodoDone})
 		}
 		s.goRecordTaskOutcome(cur, *row.DoneAt)
 		s.todoPushOver(id)

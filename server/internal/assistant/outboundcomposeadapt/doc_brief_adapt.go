@@ -288,13 +288,22 @@ func (c *Component) RunProposalDecisionBrief(ctx context.Context, req DocBriefRe
 	}
 	precheck := outboundcompose.PrecheckProposalDoc(req.rawBody, humanCorpus, localRecPtr, c.now())
 
-	res := c.docBrief.ComposeDecisionBrief(
-		ctx, env, req.operation, req.rawBody, pack, precheck,
-		outboundcompose.WithDocBriefMode(mode),
-		outboundcompose.WithDocBriefTitle(req.docTitle),
-		outboundcompose.WithDocBriefVerbatim(req.verbatim),
-		outboundcompose.WithDocBriefUserEdited(req.userEdited),
-	)
+	// Enforce/shadow main route: when a hook dispatcher is wired (always in
+	// production), the proposal-brief provider supplies the candidate and Core
+	// re-validates/re-assembles it through the doc airlock. A nil hook keeps the
+	// historical direct generator seam for tests/embedding.
+	var res outboundcompose.DocBriefResult
+	if c.hook != nil {
+		res = c.composeDocBriefViaHook(ctx, mode, env, req, pack, precheck)
+	} else {
+		res = c.docBrief.ComposeDecisionBrief(
+			ctx, env, req.operation, req.rawBody, pack, precheck,
+			outboundcompose.WithDocBriefMode(mode),
+			outboundcompose.WithDocBriefTitle(req.docTitle),
+			outboundcompose.WithDocBriefVerbatim(req.verbatim),
+			outboundcompose.WithDocBriefUserEdited(req.userEdited),
+		)
+	}
 
 	if mode == outboundcompose.ModeEnforce && res.Inserted() && req.docKey != "" && c.docLedger != nil {
 		c.docLedger.Record(req.docKey, c.now(), "", visiblewrite.ProvenanceAgent, "doc_brief", req.accountScope, scope)
@@ -339,10 +348,18 @@ func (c *Component) CheckLocalDocLinks(
 			staleCount++
 		}
 	}
-	if staleCount == 0 {
+
+	// The document provider maintains its own anonymous reference ledger and can
+	// emit brief.referenced_doc_stale. Core's account+scope ledger remains the
+	// authoritative count (I6); the provider signal only additionally qualifies
+	// the generic localized hint and never carries document identity into the
+	// response.
+	hookStale := hookReferencesStaleDoc(c.prepareDocStaleAnnotations(ctx, text, scope))
+
+	if staleCount == 0 && !hookStale {
 		return 0, ""
 	}
-	if ls, ok := c.sink.(*LogAndFileSink); ok {
+	if ls, ok := c.sink.(*LogAndFileSink); ok && staleCount > 0 {
 		ls.RecordDocLinkStaleCheck(
 			mode,
 			hashNormalizedAccountScope(accountScope),

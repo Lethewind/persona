@@ -67,6 +67,9 @@ var (
 	reviewDenied      = &rpc.Error{Code: "permission_denied", Message: "review source is not available to this caller"}
 	reviewUnavailable = &rpc.Error{Code: "review_unavailable", Message: "review is unavailable"}
 	reviewTooLarge    = &rpc.Error{Code: "review_budget_exceeded", Message: "review exceeds its size or token limit"}
+	// reviewTruncated is a reply that reached its output limit before any review text, for example one that spent
+	// its whole budget on thinking: the reviewer answered, so it is not an unavailable reviewer (#34734).
+	reviewTruncated = &rpc.Error{Code: "review_truncated", Message: "review reply reached its output limit before any review text"}
 )
 
 func validInstructions(request wire.ReviewRunParams) bool {
@@ -179,10 +182,15 @@ func (p *Client) runModel(ctx context.Context, scope *ReviewScope, target review
 	}, p.host.AIClient)
 	reply, err := reviewer.Review(ctx, assistantwire.IsolatedReviewRequest{
 		System: request.Instructions, User: target.document, BoundOutput: true,
-		MaxTokens: min(request.MaxOutputTokens, isolatedreview.DynamicMaxTokens(cfg, 4096, 16384)),
+		// An unknown model limit (common behind relays) keeps the extension's budget; only a reported smaller
+		// limit lowers it (#34734).
+		MaxTokens: min(request.MaxOutputTokens, isolatedreview.DynamicMaxTokens(cfg, request.MaxOutputTokens, 16384)),
 	})
 	if !current() {
 		return empty, reviewDenied
+	}
+	if err == nil && strings.TrimSpace(reply.Text) == "" && reply.Truncated {
+		return empty, reviewTruncated
 	}
 	if err != nil || strings.TrimSpace(reply.Text) == "" {
 		return empty, reviewUnavailable

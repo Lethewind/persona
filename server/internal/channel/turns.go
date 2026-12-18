@@ -534,6 +534,10 @@ func (r *Run) Find(items []proto.Item, holds func(proto.Item) bool) (int, bool) 
 func Answer(items []proto.Item) []proto.Item {
 	var texts []proto.Item
 	var parts []transcript.AnswerPart
+	// placeholderMarks indexes texts/parts that are a terminal whole-reply sentinel
+	// projected as folded thinking. Indices are per reset segment, so a notice or a
+	// new user input clears the segment and the marks together.
+	placeholderMarks := map[int]bool{}
 	var last *proto.Item
 	for i, it := range items {
 		switch {
@@ -544,17 +548,21 @@ func Answer(items []proto.Item) []proto.Item {
 		case it.Role == "assistant" && it.Kind == proto.KindThinking && it.FullSize == 0 &&
 			transcript.ReplyPlaceholder(it.Text):
 			// The node projects a whole-reply sentinel (foreground work or a background round) as folded
-			// thinking. Keep it as the terminal placeholder answer so channel recovery still asks again and
-			// names the sentinel instead of mistaking an earlier progress line for the final reply.
+			// thinking. Keep it as the terminal placeholder answer for a bare turn so channel recovery still
+			// asks again and names the sentinel. When AnswerParts also retains substantive text, the sentinel
+			// is terminal classification only: appending it would join the runtime words onto the report,
+			// stop Placeholder matching the whole answer and leak the sentinel into the channel message.
 			last = &items[i]
+			idx := len(texts)
 			texts = append(texts, it)
 			parts = append(parts, transcript.AnswerPart{Text: it.Text})
+			placeholderMarks[idx] = true
 		case it.Kind == proto.KindToolUse:
 			if n := len(parts); n > 0 {
 				parts[n-1].BeforeTool = true
 			}
 		case it.Kind == proto.KindNotice || it.Role == "user" && it.Kind == proto.KindText:
-			texts, parts = nil, nil
+			texts, parts, placeholderMarks = nil, nil, map[int]bool{}
 		}
 	}
 	if len(texts) == 0 {
@@ -564,6 +572,17 @@ func Answer(items []proto.Item) []proto.Item {
 		return nil
 	}
 	keep := transcript.AnswerParts(parts)
+	// Drop the sentinel only when real text survives; a turn whose only retained block is the sentinel
+	// keeps it so the placeholder classification and recovery path are unchanged.
+	substantive := make([]int, 0, len(keep))
+	for _, i := range keep {
+		if !placeholderMarks[i] {
+			substantive = append(substantive, i)
+		}
+	}
+	if len(substantive) > 0 {
+		keep = substantive
+	}
 	out := make([]proto.Item, 0, len(keep))
 	for _, i := range keep {
 		out = append(out, texts[i])

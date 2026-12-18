@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/donealert"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -276,52 +277,52 @@ func TestTurnTrackerSeenBackgroundReply(t *testing.T) {
 	for _, tc := range []struct {
 		name                  string
 		wokeByTask, finalSeen bool
-		want                  finishVerdict
+		want                  donealert.Verdict
 	}{
-		{"short follow-up", false, false, finishPush},
-		{"task wake", true, false, finishPush},
-		{"seen final reply", true, true, finishDrop},
+		{"short follow-up", false, false, donealert.FinishPush},
+		{"task wake", true, false, donealert.FinishPush},
+		{"seen final reply", true, true, donealert.FinishDrop},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tr := newTurnTracker()
-			tr.working("k", start)
+			tr := donealert.NewTurns()
+			tr.Working("k", start)
 			// The delayed check is the first snapshot showing the background task.
-			gen := tr.ended("k", start.Add(10*time.Second), false)
-			v, _ := tr.settle("k", gen, busy, true, false, false, start.Add(70*time.Second), hold)
-			if v != finishHold || !tr.startOf("k").Equal(start) {
-				t.Fatalf("interim verdict %v, start %v", v, tr.startOf("k"))
+			gen := tr.Ended("k", start.Add(10*time.Second), false)
+			v, _ := tr.Settle("k", gen, busy, true, false, false, start.Add(70*time.Second), hold)
+			if v != donealert.FinishHold || !tr.StartOf("k").Equal(start) {
+				t.Fatalf("interim verdict %v, start %v", v, tr.StartOf("k"))
 			}
 
 			// Only the full turn clears the default one-minute threshold.
-			tr.working("k", start.Add(2*time.Minute))
-			gen = tr.ended("k", start.Add(140*time.Second), false)
+			tr.Working("k", start.Add(2*time.Minute))
+			gen = tr.Ended("k", start.Add(140*time.Second), false)
 			done := proto.Session{Status: proto.StatusDone, WokeByTask: tc.wokeByTask, Background: []proto.BackgroundTask{{Kind: "shell", Daemon: true}}}
-			v, took := tr.settle("k", gen, done, tc.finalSeen, false, false, start.Add(200*time.Second), hold)
-			if v != tc.want || took != 140*time.Second || !tr.startOf("k").IsZero() {
-				t.Fatalf("final verdict %v, duration %v, remaining start %v", v, took, tr.startOf("k"))
+			v, took := tr.Settle("k", gen, done, tc.finalSeen, false, false, start.Add(200*time.Second), hold)
+			if v != tc.want || took != 140*time.Second || !tr.StartOf("k").IsZero() {
+				t.Fatalf("final verdict %v, duration %v, remaining start %v", v, took, tr.StartOf("k"))
 			}
 		})
 	}
 
 	t.Run("archived session", func(t *testing.T) {
-		tr := newTurnTracker()
-		tr.working("k", start)
-		gen := tr.ended("k", start.Add(10*time.Second), true)
+		tr := donealert.NewTurns()
+		tr.Working("k", start)
+		gen := tr.Ended("k", start.Add(10*time.Second), true)
 		archived := busy
 		archived.Archived = true
-		v, _ := tr.settle("k", gen, archived, true, false, false, start.Add(70*time.Second), hold)
-		if v != finishDrop || !tr.startOf("k").IsZero() {
-			t.Fatalf("archived verdict %v, remaining start %v", v, tr.startOf("k"))
+		v, _ := tr.Settle("k", gen, archived, true, false, false, start.Add(70*time.Second), hold)
+		if v != donealert.FinishDrop || !tr.StartOf("k").IsZero() {
+			t.Fatalf("archived verdict %v, remaining start %v", v, tr.StartOf("k"))
 		}
 	})
 
 	t.Run("expired hold", func(t *testing.T) {
-		tr := newTurnTracker()
-		tr.working("k", start)
-		gen := tr.ended("k", start.Add(10*time.Second), true)
-		v, _ := tr.settle("k", gen, busy, true, false, false, start.Add(hold+time.Second), hold)
-		if v != finishDrop || !tr.startOf("k").IsZero() {
-			t.Fatalf("expired verdict %v, remaining start %v", v, tr.startOf("k"))
+		tr := donealert.NewTurns()
+		tr.Working("k", start)
+		gen := tr.Ended("k", start.Add(10*time.Second), true)
+		v, _ := tr.Settle("k", gen, busy, true, false, false, start.Add(hold+time.Second), hold)
+		if v != donealert.FinishDrop || !tr.StartOf("k").IsZero() {
+			t.Fatalf("expired verdict %v, remaining start %v", v, tr.StartOf("k"))
 		}
 	})
 }
@@ -559,10 +560,7 @@ func TestReportTurnPushedHoweverShort(t *testing.T) {
 		// A run sent a minute into a turn of the user's: that turn is not the run's, the next one is.
 		work.UpdatedAt = time.Now()
 		ft.sessions("mac", work)
-		tb := ft.s.turnsBook()
-		tb.mu.Lock()
-		tb.turns["mac/s1"].start = time.Now().Add(-time.Minute)
-		tb.mu.Unlock()
+		donealert.SetTurnStart(ft.s.turnsBook(), "mac/s1", time.Now().Add(-time.Minute))
 		ft.s.noteReportTurn("s1")
 		done.LastText, done.UpdatedAt = "改好了", time.Now()
 		ft.sessions("mac", done)
@@ -611,14 +609,11 @@ func TestToldElsewhereTurnDoesNotLendItsStart(t *testing.T) {
 			done.Status, done.LastText = proto.StatusDone, "好了"
 			ft.s.fleetTakeSnapshot(c.elsewhere)
 			ft.sessions("mac", work)
-			tb := ft.s.turnsBook()
-			tb.mu.Lock()
-			tb.turns["mac/"+c.id].start = time.Now().Add(-2 * time.Hour) // a long turn, told elsewhere
-			tb.mu.Unlock()
+			donealert.SetTurnStart(ft.s.turnsBook(), "mac/"+c.id, time.Now().Add(-2*time.Hour)) // a long turn, told elsewhere
 			ft.sessions("mac", done)
-			for deadline := time.Now().Add(2 * time.Second); !tb.startOf("mac/" + c.id).IsZero(); time.Sleep(10 * time.Millisecond) { // sleep-ok: a deadline loop's poll, on the bubble's clock
+			for deadline := time.Now().Add(2 * time.Second); !ft.s.turnsBook().StartOf("mac/" + c.id).IsZero(); time.Sleep(10 * time.Millisecond) { // sleep-ok: a deadline loop's poll, on the bubble's clock
 				if time.Now().After(deadline) {
-					t.Fatalf("%s: the turn told elsewhere is still tracked from %v", c.id, tb.startOf("mac/"+c.id))
+					t.Fatalf("%s: the turn told elsewhere is still tracked from %v", c.id, ft.s.turnsBook().StartOf("mac/"+c.id))
 				}
 			}
 			if got := ft.pushesOf(assistantwire.NotifyDone, i+1, 0); len(got) != i {
@@ -650,8 +645,7 @@ func TestToldElsewhereTurnUsesUpItsReportMark(t *testing.T) {
 		ft.s.noteReportTurn("c1")
 		ft.sessions("mac", work)
 		ft.sessions("mac", done)
-		tb := ft.s.turnsBook()
-		for deadline := time.Now().Add(2 * time.Second); !tb.startOf("mac/c1").IsZero(); time.Sleep(10 * time.Millisecond) { // sleep-ok: a deadline loop's poll, on the bubble's clock
+		for deadline := time.Now().Add(2 * time.Second); !ft.s.turnsBook().StartOf("mac/c1").IsZero(); time.Sleep(10 * time.Millisecond) { // sleep-ok: a deadline loop's poll, on the bubble's clock
 			if time.Now().After(deadline) {
 				t.Fatal("the turn told elsewhere is still tracked")
 			}

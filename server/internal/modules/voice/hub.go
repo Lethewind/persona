@@ -241,9 +241,7 @@ func (h *hubClient) searchKnowledge(ctx context.Context, query, kind string) ([]
 	err := h.call(ctx, "GET", "/api/v1/kb-search?"+q.Encode(), nil, &out)
 	if err == nil && out.Results == nil {
 		for _, hit := range out.Hits {
-			var r kbResult
-			r.Hits = []kbHit{hit}
-			out.Results = append(out.Results, r)
+			out.Results = append(out.Results, kbResult{Hits: []kbHit{hit}})
 		}
 	}
 	return out.Results, err

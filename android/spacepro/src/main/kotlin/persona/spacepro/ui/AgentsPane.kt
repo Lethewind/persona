@@ -115,9 +115,11 @@ fun AgentsPane(
     loadLaunchers: suspend (String) -> List<AgentLauncher>,
     onStartQuickAgent: (String, AgentLauncher) -> Unit,
     onOpenConnectionSettings: () -> Unit,
+    onRefreshArchivedSessions: () -> Unit = {},
+    onRestoreArchivedSession: (SessionKey) -> Unit = {},
 ) {
     val palette = LocalSpatialPalette.current
-    val sessions = remember(state.sessions, state.selectedMachineFilterId, state.agentFilter) {
+    val sessions = remember(state.sessions, state.selectedMachineFilterId, state.agentFilter, state.agentLifecycle) {
         state.filteredAgentSessions
     }
     val machines = remember(state.machines) { state.machines.associateBy { it.id } }
@@ -125,6 +127,17 @@ fun AgentsPane(
     val live = state.workspaceMode as? WorkspaceMode.Live
     val livePresentation = live?.connectionState?.spatialPresentation()
     var choosingLauncher by remember(live?.hubId, target?.id, live?.connectionState) { mutableStateOf(false) }
+    var archivedExpanded by remember(live?.hubId) { mutableStateOf(false) }
+    val archivedForFilter = remember(state.agentLifecycle.archivedSessions, state.selectedMachineFilterId) {
+        state.agentLifecycle.archivedSessions.filter { session ->
+            state.selectedMachineFilterId == null || session.machineId == state.selectedMachineFilterId
+        }
+    }
+    LaunchedEffect(archivedExpanded, state.agentLifecycle.archivesSupported) {
+        if (archivedExpanded && state.agentLifecycle.archivesSupported && !state.agentLifecycle.archivesLoading) {
+            onRefreshArchivedSessions()
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 12.dp),
@@ -174,60 +187,122 @@ fun AgentsPane(
                 onStartQuickAgent(target.id, launcher)
             }
         } else if (sessions.isEmpty()) {
-            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
-                ) {
-                    val disconnected = live != null && live.connectionState != ConnectionState.Online
-                    val message = when {
-                        disconnected && livePresentation != null -> livePresentation.statusRes
-                        state.agentFilter != AgentQuickFilter.All -> R.string.spacepro_no_agents
-                        else -> R.string.spacepro_no_sessions_yet
-                    }
-                    SessionMark(R.drawable.ic_lucide_messages_square)
-                    if (disconnected && livePresentation != null && livePresentation.isCompatibilityBlocked) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(bottom = 72.dp),
+                verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy),
+            ) {
+                item(key = "agents_empty_hero") {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
                         ) {
-                            StatusDot(
-                                color = livePresentation.tone.dotColor(palette, PicoTheme.colorScheme),
-                                size = 9.dp,
-                            )
-                            Text(
-                                text = stringResource(message),
-                                style = spatialSubtitleStyle(),
-                                color = palette.cautionText,
-                            )
-                        }
-                        livePresentation.guidanceRes?.let { guidanceRes ->
-                            Box(
-                                modifier = Modifier
-                                    .readingSurface(fill = palette.cautionContainer, radius = SpatialTokens.ControlRadius)
-                                    .padding(horizontal = 18.dp, vertical = 12.dp),
-                            ) {
+                            val disconnected = live != null && live.connectionState != ConnectionState.Online
+                            val message = when {
+                                disconnected && livePresentation != null -> livePresentation.statusRes
+                                state.agentFilter != AgentQuickFilter.All -> R.string.spacepro_no_agents
+                                else -> R.string.spacepro_no_sessions_yet
+                            }
+                            SessionMark(R.drawable.ic_lucide_messages_square)
+                            if (disconnected && livePresentation != null && livePresentation.isCompatibilityBlocked) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    StatusDot(
+                                        color = livePresentation.tone.dotColor(palette, PicoTheme.colorScheme),
+                                        size = 9.dp,
+                                    )
+                                    Text(
+                                        text = stringResource(message),
+                                        style = spatialSubtitleStyle(),
+                                        color = palette.cautionText,
+                                    )
+                                }
+                                livePresentation.guidanceRes?.let { guidanceRes ->
+                                    Box(
+                                        modifier = Modifier
+                                            .readingSurface(fill = palette.cautionContainer, radius = SpatialTokens.ControlRadius)
+                                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(guidanceRes),
+                                            style = spatialBodyStyle(),
+                                            color = PicoTheme.colorScheme.labelPrimary,
+                                        )
+                                    }
+                                }
+                            } else {
                                 Text(
-                                    text = stringResource(guidanceRes),
-                                    style = spatialBodyStyle(),
+                                    text = stringResource(message),
+                                    style = spatialSubtitleStyle(),
                                     color = PicoTheme.colorScheme.labelPrimary,
                                 )
                             }
+                            if (disconnected) {
+                                Button(onClick = onOpenConnectionSettings, modifier = Modifier.spatialHitTarget()) {
+                                    Text(stringResource(R.string.spacepro_settings_connection), maxLines = 1)
+                                }
+                            } else if (state.agentFilter != AgentQuickFilter.All) {
+                                Button(onClick = { onSelectFilter(AgentQuickFilter.All) }, modifier = Modifier.spatialHitTarget()) {
+                                    Text(stringResource(R.string.spacepro_all_sessions), maxLines = 1)
+                                }
+                            }
                         }
-                    } else {
-                        Text(
-                            text = stringResource(message),
-                            style = spatialSubtitleStyle(),
-                            color = PicoTheme.colorScheme.labelPrimary,
+                    }
+                }
+                if (state.agentLifecycle.archivesSupported) {
+                    item(key = "empty_archived_agents_header") {
+                        SpatialArchivedAgentsHeader(
+                            lifecycle = state.agentLifecycle,
+                            expanded = archivedExpanded,
+                            onToggleExpanded = { archivedExpanded = !archivedExpanded },
                         )
                     }
-                    if (disconnected) {
-                        Button(onClick = onOpenConnectionSettings, modifier = Modifier.spatialHitTarget()) {
-                            Text(stringResource(R.string.spacepro_settings_connection), maxLines = 1)
+                    if (archivedExpanded) {
+                        if (!state.agentLifecycle.archivesError.isNullOrBlank()) {
+                            item(key = "empty_archived_agents_error") {
+                                SpatialArchivedAgentsErrorRow(
+                                    error = state.agentLifecycle.archivesError,
+                                    onRetry = onRefreshArchivedSessions,
+                                )
+                            }
                         }
-                    } else if (state.agentFilter != AgentQuickFilter.All) {
-                        Button(onClick = { onSelectFilter(AgentQuickFilter.All) }, modifier = Modifier.spatialHitTarget()) {
-                            Text(stringResource(R.string.spacepro_all_sessions), maxLines = 1)
+                        if (state.agentLifecycle.archivesLoading && archivedForFilter.isEmpty()) {
+                            item(key = "empty_archived_agents_loading") {
+                                Text(
+                                    text = stringResource(R.string.spacepro_agent_archived_loading),
+                                    style = spatialMetaStyle(),
+                                    color = PicoTheme.colorScheme.labelSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        } else if (archivedForFilter.isEmpty() && state.agentLifecycle.archivesError.isNullOrBlank()) {
+                            item(key = "empty_archived_agents_empty") {
+                                Text(
+                                    text = stringResource(R.string.spacepro_agent_archived_empty),
+                                    style = spatialMetaStyle(),
+                                    color = PicoTheme.colorScheme.labelSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        } else if (archivedForFilter.isNotEmpty()) {
+                            items(archivedForFilter, key = { "empty-archived:${it.key.path}" }) { archivedSession ->
+                                SpatialArchivedAgentRow(
+                                    session = archivedSession,
+                                    machine = machines[archivedSession.machineId],
+                                    busy = state.agentLifecycle.isBusy(archivedSession.key) ||
+                                        state.agentLifecycle.isUncertain(
+                                            persona.spacepro.state.SpatialAgentLifecycleModel.OP_RESTORE,
+                                            archivedSession.key,
+                                        ),
+                                    onRestore = { onRestoreArchivedSession(archivedSession.key) },
+                                )
+                            }
                         }
                     }
                 }
@@ -275,6 +350,8 @@ fun AgentsPane(
                                 AgentSessionRow(
                                     session = session,
                                     machine = machine,
+                                    isPinned = state.agentLifecycle.isPinned(session),
+                                    isMuted = state.agentLifecycle.isMuted(session),
                                     onOpen = { onInspectSession(session.key) },
                                     onPopOut = { onPopOutSession(session.key) },
                                     onOpenRemoteScreen = machine?.takeIf { it.online && AgentToolbar.Row.remoteScreen }?.let { m -> { onOpenRemoteScreen(m) } },
@@ -298,10 +375,63 @@ fun AgentsPane(
                         AgentSessionRow(
                             session = session,
                             machine = machine,
+                            isPinned = state.agentLifecycle.isPinned(session),
+                            isMuted = state.agentLifecycle.isMuted(session),
                             onOpen = { onInspectSession(session.key) },
                             onPopOut = { onPopOutSession(session.key) },
                             onOpenRemoteScreen = machine?.takeIf { it.online && AgentToolbar.Row.remoteScreen }?.let { m -> { onOpenRemoteScreen(m) } },
                         )
+                    }
+                }
+                if (state.agentLifecycle.archivesSupported) {
+                    item(key = "archived_agents_header") {
+                        SpatialArchivedAgentsHeader(
+                            lifecycle = state.agentLifecycle,
+                            expanded = archivedExpanded,
+                            onToggleExpanded = { archivedExpanded = !archivedExpanded },
+                        )
+                    }
+                    if (archivedExpanded) {
+                        if (!state.agentLifecycle.archivesError.isNullOrBlank()) {
+                            item(key = "archived_agents_error") {
+                                SpatialArchivedAgentsErrorRow(
+                                    error = state.agentLifecycle.archivesError,
+                                    onRetry = onRefreshArchivedSessions,
+                                )
+                            }
+                        }
+                        if (state.agentLifecycle.archivesLoading && archivedForFilter.isEmpty()) {
+                            item(key = "archived_agents_loading") {
+                                Text(
+                                    text = stringResource(R.string.spacepro_agent_archived_loading),
+                                    style = spatialMetaStyle(),
+                                    color = PicoTheme.colorScheme.labelSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        } else if (archivedForFilter.isEmpty() && state.agentLifecycle.archivesError.isNullOrBlank()) {
+                            item(key = "archived_agents_empty") {
+                                Text(
+                                    text = stringResource(R.string.spacepro_agent_archived_empty),
+                                    style = spatialMetaStyle(),
+                                    color = PicoTheme.colorScheme.labelSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        } else if (archivedForFilter.isNotEmpty()) {
+                            items(archivedForFilter, key = { "archived:${it.key.path}" }) { archivedSession ->
+                                SpatialArchivedAgentRow(
+                                    session = archivedSession,
+                                    machine = machines[archivedSession.machineId],
+                                    busy = state.agentLifecycle.isBusy(archivedSession.key) ||
+                                        state.agentLifecycle.isUncertain(
+                                            persona.spacepro.state.SpatialAgentLifecycleModel.OP_RESTORE,
+                                            archivedSession.key,
+                                        ),
+                                    onRestore = { onRestoreArchivedSession(archivedSession.key) },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -327,7 +457,7 @@ private fun AgentRepoGroupHeader(
             .clip(RoundedCornerShape(SpatialTokens.ControlRadius))
             .background(palette.readingInset)
             .spatialControlFocus()
-            .spatialHoverEffect()
+            .then(if (palette.isDark) Modifier else Modifier.spatialHoverEffect())
             .semantics { stateDescription = expandedStateLabel }
             .clickable(role = Role.Button, onClick = toggleExpanded)
             .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -382,6 +512,8 @@ private fun AgentRepoGroupHeader(
 private fun AgentSessionRow(
     session: Session,
     machine: Machine?,
+    isPinned: Boolean = false,
+    isMuted: Boolean = false,
     onOpen: () -> Unit,
     onPopOut: () -> Unit,
     onOpenRemoteScreen: (() -> Unit)?,
@@ -394,7 +526,7 @@ private fun AgentSessionRow(
             .clip(RoundedCornerShape(SpatialTokens.CardRadius))
             .background(palette.cardSurface)
             .spatialControlFocus(SpatialTokens.CardRadius)
-            .spatialHoverEffect()
+            .then(if (palette.isDark) Modifier else Modifier.spatialHoverEffect())
             .clickable(role = Role.Button, onClick = onOpen)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -402,7 +534,43 @@ private fun AgentSessionRow(
     ) {
         SessionMark(R.drawable.ic_lucide_terminal)
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(session.displayTitle, style = spatialSubtitleStyle(), color = PicoTheme.colorScheme.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    session.displayTitle,
+                    style = spatialSubtitleStyle(),
+                    color = PicoTheme.colorScheme.labelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (isPinned) {
+                    Text(
+                        text = stringResource(R.string.spacepro_agent_pinned_badge),
+                        style = spatialMetaStyle().copy(fontWeight = FontWeight.Medium),
+                        color = palette.accent,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(SpatialTokens.PillRadius))
+                            .background(palette.accent.copy(alpha = 0.14f))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+                if (isMuted) {
+                    Text(
+                        text = stringResource(R.string.spacepro_agent_muted_badge),
+                        style = spatialMetaStyle(),
+                        color = palette.tertiaryInk,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(SpatialTokens.PillRadius))
+                            .background(palette.controlFill)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            }
             val context = listOfNotNull(
                 session.agentLabel.takeIf(String::isNotBlank),
                 machine?.displayName,

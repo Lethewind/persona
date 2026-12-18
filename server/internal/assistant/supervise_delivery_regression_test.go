@@ -166,8 +166,8 @@ func TestRuntimeAssociationRecheckedBeforeDelivery(t *testing.T) {
 			a := todo.Agents[0]
 			f.answerNode("git.pr", func(string, json.RawMessage) (any, error) { return map[string]any{}, nil })
 			raw, _ := json.Marshal(map[string]any{"kind": "progress", "text": "Ready for review", "delivery_pr": artifactPR})
-			if _, err := s.reportToSupervisor(t.Context(), a.MachineID, a.SessionID, raw, time.Now()); !errors.Is(err, errRuntimeDeliveryAssociation) {
-				t.Fatalf("expected association rejection: %v", err)
+			if _, err := s.reportToSupervisor(t.Context(), a.MachineID, a.SessionID, raw, time.Now()); !errors.Is(err, errRuntimeDeliveryAssociation) || !strings.Contains(err.Error(), "todo_repository_links_add") || !strings.Contains(err.Error(), "acceptance or research") {
+				t.Fatalf("expected association rejection with Agent repair hint: %v", err)
 			}
 			var report superviseSignal
 			for _, g := range storedSupervisePending(t, s) {
@@ -443,4 +443,84 @@ func TestMissingDeliverySourceHonorsLegacyAcknowledgment(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDeliveryPRRepairRootWiringMem is the Postgres-independent root wiring test for m5 and S1. It
+// drives the real reportToSupervisor on the in-memory repository store with a fresh service per case so
+// queued signals cannot merge across reports.
+func TestReportToSupervisorDeliveryPRRepairMem(t *testing.T) {
+	setup := func(t *testing.T, seedReference bool) (*Service, *fakeHub, Todo, TodoAgent) {
+		t.Helper()
+		mem := newMemRepoStore()
+		s, f := newQuietServiceOn(t, mem)
+		todo := artifactTask(t, s, f)
+		s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+		a := todo.Agents[0]
+		f.answerNode("git.pr", func(string, json.RawMessage) (any, error) { return map[string]any{}, nil })
+		if seedReference {
+			mem.sets[todo.ID] = repository.TaskSet{SchemaVersion: 1, TodoID: todo.ID, Revision: 1,
+				Repositories: []repository.TaskRepository{{RepoID: "repo-mem-1", Links: []repository.TaskLink{{
+					Kind: "pull_request", CanonicalURL: artifactPR, Role: repository.LinkRoleReference,
+				}}}}}
+		}
+		return s, f, todo, a
+	}
+	raw, _ := json.Marshal(map[string]any{"kind": "progress", "text": "Ready for review", "delivery_pr": artifactPR})
+
+	t.Run("unbound carries decodable command to agent and detail", func(t *testing.T) {
+		s, _, todo, a := setup(t, false)
+		_, err := s.reportToSupervisor(t.Context(), a.MachineID, a.SessionID, raw, time.Now())
+		if !errors.Is(err, errRuntimeDeliveryAssociation) {
+			t.Fatalf("want association error: %v", err)
+		}
+		msg := err.Error()
+		i := strings.Index(msg, "todo_repository_links_add ")
+		if i < 0 {
+			t.Fatalf("Agent error lacks repair command: %v", err)
+		}
+		var args json.RawMessage
+		if decErr := json.NewDecoder(strings.NewReader(msg[i+len("todo_repository_links_add "):])).Decode(&args); decErr != nil {
+			t.Fatalf("repair JSON not parseable: %v", decErr)
+		}
+		var in struct {
+			ID   string   `json:"id"`
+			Role string   `json:"role"`
+			URLs []string `json:"urls"`
+		}
+		if decErr := decodeTaskRepositoryInput(args, &in); decErr != nil || in.ID != todo.ID || in.Role != "delivery" || len(in.URLs) != 1 || in.URLs[0] != artifactPR {
+			t.Fatalf("repair JSON rejected or wrong target: %+v %v", in, decErr)
+		}
+		var detail string
+		for _, g := range storedSupervisePending(t, s) {
+			if g.Kind == sigReport {
+				detail += g.Detail + "\n"
+			}
+		}
+		if !strings.Contains(detail, "todo_repository_links_add") {
+			t.Fatalf("unbound supervisor detail should carry the repair command: %q", detail)
+		}
+	})
+
+	t.Run("reference omits command from agent and detail", func(t *testing.T) {
+		s, _, _, a := setup(t, true)
+		_, err := s.reportToSupervisor(t.Context(), a.MachineID, a.SessionID, raw, time.Now())
+		if !errors.Is(err, errRuntimeDeliveryAssociation) {
+			t.Fatalf("want reference association error: %v", err)
+		}
+		if strings.Contains(err.Error(), "todo_repository_links_add") || !strings.Contains(err.Error(), "acceptance or research") {
+			t.Fatalf("reference Agent error must omit the add command but keep role guidance: %v", err)
+		}
+		var detail string
+		for _, g := range storedSupervisePending(t, s) {
+			if g.Kind == sigReport {
+				detail += g.Detail + "\n"
+			}
+		}
+		if !strings.Contains(detail, "recorded as a reference") {
+			t.Fatalf("reference detail should record the reference role: %q", detail)
+		}
+		if strings.Contains(detail, "todo_repository_links_add") {
+			t.Fatalf("reference supervisor detail must not append a delivery add command: %q", detail)
+		}
+	})
 }

@@ -240,8 +240,15 @@ func (s *Component) ModelProfileCandidates(ctx context.Context, id string, machi
 			target, here := launcherInSnapshot(seen, machine, c.Launcher)
 			agent := cmp.Or(target.Agent, s.LauncherProvider(ctx, machine, c.Launcher))
 			health, known := s.LauncherHealth(ctx, machine, c.Launcher)
-			bad := known && health.Unusable() && !health.AgyQuota()
-			limited := !s.cachedQuota(ctx, machine, c.Launcher, target.QuotaScope, c.Model, health, avail.now).Reset.IsZero()
+			multiModel := s.IsMultiModelQuotaLauncher(ctx, machine, c.Launcher, agent)
+			effModel := c.Model
+			if effModel == "" && multiModel {
+				effModel = s.DefaultLauncherModel(ctx, machine, c.Launcher)
+			}
+			aliases := s.LauncherModelAliases(ctx, machine, c.Launcher, effModel)
+			obsOpt := s.recoveryOptForHealth(ctx, health, c.Launcher, effModel)
+			bad := known && health.Unusable() && !health.AgyQuota() && !multiModelUsageIgnored(multiModel, health, effModel, aliases)
+			limited := !s.cachedQuota(ctx, machine, c.Launcher, target.QuotaScope, effModel, aliases, multiModel, health, obsOpt, avail.now).Reset.IsZero()
 			if health.AgyQuota() {
 				_, limited = s.agyModelQuotaUnavailable(ctx, machine, c.Launcher, c.Model, health)
 			}

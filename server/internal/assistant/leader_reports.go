@@ -10,6 +10,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/directionidle"
+	"github.com/nwverse/persona/server/internal/assistant/directionwake"
+	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -130,6 +134,10 @@ func (s *Service) leaderReportsSync(ctx context.Context, now time.Time, stuckToo
 	b := &s.lreports
 	b.run.Lock()
 	defer b.run.Unlock()
+	// #33595 B: direction-level idle sweep, serialized by b.run so its own settings-key book
+	// read-modify-write needs no mutex. Placed before the task/plan empty early return so a
+	// direction with no task or plan is still checked.
+	s.directionIdleSync(ctx, now)
 	b.mu.Lock()
 	ok := s.leaderReportsLocked(ctx) // read (and started) before anything else, so Since is the first read's
 	b.mu.Unlock()
@@ -496,4 +504,78 @@ func leaderReportText(l i18n.Lang, kind string, t Todo, note, section string) st
 		return i18n.T(l, "assistant-reports.leader_stuck_waiting", i18n.Args{"task": task})
 	}
 	return i18n.T(l, "assistant-reports.leader_stuck_stopped", i18n.Args{"task": task})
+}
+
+// directionIdleSync runs the #33595 B sweep through directionidle; the dedup book lives in that
+// component's own settings key and the sweep is serialized by leaderReports' run lock.
+func (s *Service) directionIdleSync(ctx context.Context, now time.Time) {
+	cfg := s.settings(ctx)
+	_, quiet := autopullInQuietHours(cfg, now)
+	h := &directionIdleHost{Base: s, s: s, names: map[string]string{}}
+	if leads, ok := s.directionLeadIDs(ctx); ok {
+		h.names = s.leaderNames(ctx, leads)
+	}
+	directionidle.Run(ctx, now, directionidle.NewConfig(cfg.DirectionIdleHours, quiet,
+		cfg.Main, cfg.BackgroundSupervisor), h)
+}
+
+type directionIdleHost struct {
+	platform.Base
+	s     *Service
+	names map[string]string
+}
+
+func (h *directionIdleHost) Leads(ctx context.Context) ([]string, bool) {
+	return h.s.directionLeadIDs(ctx)
+}
+
+// Closed merges the archived-conversation and ended-direction checks. An unreadable archive set
+// or direction record returns ok=false, so that lead is skipped fail closed.
+func (h *directionIdleHost) Closed(ctx context.Context, lead string) (bool, bool) {
+	archived, err := h.s.archiveSnapshot(ctx)
+	if err != nil {
+		h.Logf("direction idle: archive snapshot: %v", err)
+		return false, false
+	}
+	if archived[lead] != nil {
+		return true, true
+	}
+	d, _, loaded := h.s.directionSnapshot(ctx, lead)
+	if !loaded {
+		return false, false
+	}
+	return d.EndedAt != nil, true
+}
+
+func (h *directionIdleHost) Wake(ctx context.Context, lead string, now time.Time) (directionwake.State, bool) {
+	return h.s.directionWakeCheck(ctx, lead, "", now)
+}
+
+// LastTurnEnd reads the live session's triaged work-turn time, else its update time.
+func (h *directionIdleHost) LastTurnEnd(ctx context.Context, lead string) (time.Time, bool) {
+	machine := h.s.directionMachine(ctx, h.s.settings(ctx), lead)
+	if machine == "" {
+		return time.Time{}, false
+	}
+	sess, ok := h.s.session(ctx, machine, lead)
+	if !ok {
+		return time.Time{}, false
+	}
+	return fleetstate.EndedAt(sess), true // the root endedAt helper moved into fleetstate (#34556)
+}
+
+func (h *directionIdleHost) Seat(ctx context.Context, lead string) (string, string) {
+	seat, _ := h.s.activeSupervisor(ctx, lead)
+	space := seat.Space
+	if !seat.IsSpace() {
+		// A direction seat carries no space_slug (assistant_supervisors CHECK); its space is the conversation's own,
+		// resolved the same way the tools resolve a caller's space (#33595 privacy).
+		space = h.s.agentCallerSpace(ctx, h.s.directionMachine(ctx, h.s.settings(ctx), lead), lead)
+	}
+	return h.names[lead], space
+}
+
+func (h *directionIdleHost) Raise(lead, space, key, detail string) {
+	h.s.signal(superviseSignal{To: h.s.settings(context.Background()).Main, RaisedBy: lead,
+		SpaceSlug: space, Kind: sigDirectionIdle, Key: key, Detail: detail})
 }

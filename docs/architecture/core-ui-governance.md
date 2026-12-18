@@ -459,6 +459,64 @@ land on `main` first. Ship the mechanism and its tests alone in the first change
 reject); add the records together with the source deletions in a later change once the new checker is
 the trusted base. Core owners review the checker behavior and each retirement record.
 
+## Merge gate and branch protection
+
+Core UI Governance is enforced at two independent layers. The [merge hook](../../scripts/hooks/merge-pr.sh) runs the
+full [change checker](../../scripts/ci/changed_ratchets.py) in its default mode on the exact fetched base and head
+before any squash merge; the full mode includes the same `ui_governance_failures` checks as `--ui-only`, plus the
+other ratchets. A finding or an input the checker cannot verify exits non-zero and refuses the merge.
+`PERSONA_MERGE_SKIP_VERIFY=1` bypasses only the separate build/test stage in
+[merge_verify.py](../../scripts/ci/merge_verify.py); it never skips privacy, issue/text, changed-ratchet, docs,
+gofmt, wire-type or Core UI Governance checks. The watcher's `semantic_only` profile additionally runs
+`changed_ratchets.py --ui-only`: exit 1 is a hard `VerificationError`, while any other non-zero exit is a retryable
+"could not run" error, never a warning. The local gate is authoritative for the automated watcher and for
+`merge-pr.sh`, so a remote check that is pending, red or absent cannot open a scripted merge when the local gate
+fails.
+
+The hosted layer is the [Core UI Governance workflow](../../.github/workflows/ui-governance.yml). Both its workflow
+name and its job name are **Core UI Governance**, so the required status check context is exactly
+`Core UI Governance`. It triggers on every `pull_request` (there is no `paths` filter) and on manual
+`workflow_dispatch`; a PR that touches no UI file still receives a completed success, so a required-check rule cannot
+hang pending because of a path filter. The job checks the synthetic two-parent merge with the first parent's trusted
+guards: exit 0 means no new violation, exit 1 means a violation, and exit 2 means the merge could not be verified
+(the check is red and must be retried, not waived).
+
+### Administrator checklist: require Core UI Governance on `main`
+
+The repository's active `main` ruleset currently requires only `All available release-PR checks passed`;
+`Core UI Governance` is not yet a required check there. Until an administrator adds it, a merge performed directly
+on GitHub (the merge button or API) is not blocked by the hosted UI check, although `merge-pr.sh` still refuses a red
+or unverifiable gate.
+
+With a repository ruleset (preferred; **Settings → Rules → Rulesets** → the active `main` ruleset):
+
+1. Edit the branch ruleset that targets `refs/heads/main`.
+2. Enable **Require a status check to pass** under **Branch rules**.
+3. Add `Core UI Governance` to **Required checks**. The name must match the check run exactly; it becomes
+   selectable after the workflow has run once on any PR.
+4. Optionally enable **Require branches to be up to date before merging**, then save and enforce the ruleset.
+
+With classic branch protection (**Settings → Branches** → the `main` rule):
+
+1. Enable **Require status checks to pass before merging**.
+2. Search **Status checks that are required** for `Core UI Governance` and select it.
+3. Save changes.
+
+Verify the configuration and the check itself:
+
+- A clean PR — including a docs-only or other non-UI PR — completes a green `Core UI Governance` check; it must not
+  remain pending.
+- A PR that adds an unregistered control makes `Core UI Governance` red and the ruleset blocks the merge.
+- Read the check runs for a head SHA from a terminal:
+  `gh api repos/nwverse/persona/commits/<head-sha>/check-runs --jq '.check_runs[] | .name + " " + (.conclusion // .status)'`
+  and confirm `Core UI Governance success` on a clean head.
+- The equivalent ruleset API change is a `required_status_checks` rule whose
+  `parameters.required_status_checks[].context` is `Core UI Governance` (update the existing `main` ruleset by its
+  id; repository administrators only).
+
+The required check is the backstop for merges made outside `merge-pr.sh`; the local exact-head gate remains the
+authoritative enforcement for the automated merge path.
+
 ## Maintaining a change
 
 1. Identify the audience, owner, affected clients and surfaces. If claiming an exclusion, name the exact

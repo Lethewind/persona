@@ -104,7 +104,7 @@ func TestExternalRuntimeSessionControlFailsClosedOnTodoReadError(t *testing.T) {
 			}
 		})
 	}
-	if len(sentToAgent(f)) != 0 || len(f.interrupted()) != 0 || taskCount(s) != 0 {
+	if len(sentToAgent(f)) != 0 || len(f.interrupted()) != 0 || todoCount(s) != 0 {
 		t.Fatal("control went through without access to task assignments")
 	}
 }

@@ -36,6 +36,7 @@ type Service struct {
 
 	canonicalMachine func(string) string
 	sameMachine      func(a, b string) bool
+	roomCheck        func(session string) bool
 	onSaveError      func(error)
 
 	// loadTimeout bounds a first settings read; NewService sets it to loadTimeout.

@@ -84,7 +84,7 @@ func TestPrepareReviewChecksPreservesDeployEvidence(t *testing.T) {
 	deploy := []assistantwire.CriterionArtifact{{Kind: assistantwire.CriterionArtifactKindDeploy, Build: "local-build"}}
 	returned := []db.TodoCriterion{{Criterion: "Keep deployment", State: "met", Evidence: "old proof", Artifacts: deploy}}
 	clean := func(artifacts []assistantwire.CriterionArtifact) ([]assistantwire.CriterionArtifact, error) {
-		return CleanCriterionArtifacts(artifacts, nil, nil)
+		return CleanCriterionArtifacts(artifacts, "", nil, nil)
 	}
 	checks := []assistantwire.ReviewCheck{{Criterion: "Keep deployment"}, {Criterion: " ", Artifacts: deploy}}
 	checks = append(checks, assistantwire.ReviewCheck{Criterion: "Verify deployment", Artifacts: deploy})

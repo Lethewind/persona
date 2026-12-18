@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -370,22 +369,6 @@ func TestEscalateLevel(t *testing.T) {
 		if got := escalateLevel(why, true); got != "P0" {
 			t.Errorf("%q with p0: %s", why, got)
 		}
-	}
-}
-
-// The supervision message says what the switch changes: never to the user on a timeout, why_owner on escalations.
-func TestSuperviseMessageUnderTheSwitch(t *testing.T) {
-	on := prompts.RenderSupervise(prompts.Supervise{Leader: true, Background: true, Asked: true, AskMinutes: 5, PushGrading: true,
-		Entries: []prompts.SuperviseEntry{{Kind: sigAsk, ID: "todo_1", Title: "修登录崩溃",
-			Asks: []prompts.SuperviseAsk{{ID: "ix1", Kind: "permission", Session: "w1", Text: "Bash", Reminded: true}}}}})
-	for _, want := range []string{"signal=ask", "Question routing: timeout_minutes=5", "low_distraction=true", "session_id=w1"} {
-		if !strings.Contains(on, want) {
-			t.Errorf("lacks %q:\n%s", want, on)
-		}
-	}
-	off := prompts.RenderSupervise(prompts.Supervise{Leader: true, Background: true, Asked: true, AskMinutes: 5})
-	if strings.Contains(off, "low_distraction=true") || !strings.Contains(off, "low_distraction=false") {
-		t.Fatalf("the message changed with the switch off:\n%s", off)
 	}
 }
 

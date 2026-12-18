@@ -84,6 +84,13 @@ describe('antigravity transcript and tool mapping', () => {
       const raw = `<USER_REQUEST>\n${body}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n<persona-context>live</persona-context>\n</ADDITIONAL_METADATA>`
       assert.equal(cleanUserText(raw), user)
     }
+    const handoff = `<persona-context>Previous${refs}</persona-context>`
+    for (const legacyCompat of [false, true]) {
+      assert.equal(cleanUserText(`<USER_REQUEST>Fix /compact handling${refs}\n/compact</USER_REQUEST>`, { legacyCompat }), 'Fix /compact handling')
+      assert.equal(cleanUserText(`<USER_REQUEST>${handoff}${user}${refs}</USER_REQUEST>`, { legacyCompat }), user)
+    }
+    assert.equal(cleanUserText(`<USER_REQUEST>CheckContent of persona-context:///snapshot.txt:\n${handoff}${refs}</USER_REQUEST>`), 'Check')
+    assert.equal(cleanUserText(`<USER_REQUEST>Explain ${refs} here</USER_REQUEST>`), `Explain ${refs} here`)
     assert.equal(cleanUserText('Example ' + refs), 'Example ' + refs)
   })
 

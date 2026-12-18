@@ -2,6 +2,7 @@ package secondopinion
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 
@@ -38,6 +39,10 @@ func routes() http.Handler {
 			return
 		}
 		report, err := input.report(*data.Result, lang)
+		if errors.Is(err, errUnusableReply) {
+			out.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
 		if err != nil {
 			out.WriteHeader(http.StatusBadGateway)
 			return

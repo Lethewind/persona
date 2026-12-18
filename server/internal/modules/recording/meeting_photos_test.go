@@ -417,7 +417,7 @@ func TestMeetingPhotoIntoTheRoom(t *testing.T) {
 		!strings.Contains(text, "Q3 budget") || !strings.Contains(text, "meeting_photo_note") {
 		t.Fatalf("photo message %v", msg)
 	}
-	if running, _ := r.s.meetingTurnRunning(context.Background(), "server", sid); running {
+	if running, _ := r.s.session.TurnRunning(context.Background(), "server", sid); running {
 		t.Fatal("a meeting-turn mark on the room")
 	}
 	if ps := r.photosOf(meetingRec); ps[0]["forwarded"] != true {

@@ -1388,7 +1388,7 @@
             "research",
             "coordinate"
           ],
-          "description": "Default execute."
+          "description": "Default execute. Set \"research\" for writable acceptance, review, investigation or research workers that test or reference another PR; they must not report a delivery_pr. The role is not inferred from the prompt, so an undeclared worker keeps execute."
         },
         "completion_mode": {
           "type": "string",
@@ -3854,7 +3854,8 @@
                   "execute",
                   "research",
                   "coordinate"
-                ]
+                ],
+                "description": "How the task is carried out. You MUST set \"research\" for every writable acceptance, review, investigation or research ticket that tests or references another PR (such work must not report a delivery_pr); set \"coordinate\" for coordination. Omitted defaults to \"execute\", which is correct only for an implementation ticket that produces this task's own delivery PR. The server does not infer the role from the prompt, so an undeclared acceptance ticket keeps the legacy execute behaviour and may still be asked for delivery_pr."
               },
               "completion_mode": {
                 "type": "string",
@@ -4712,7 +4713,7 @@
             "research",
             "coordinate"
           ],
-          "description": "New work mode; omit to keep."
+          "description": "New work mode; omit to keep. Set \"research\" for writable acceptance, review, investigation or research work that checks or references another PR; such tasks must not claim a delivery_pr. The server does not infer the role from the prompt, so leaving it undeclared keeps the legacy execute behaviour."
         },
         "decision_id": {
           "type": "string",

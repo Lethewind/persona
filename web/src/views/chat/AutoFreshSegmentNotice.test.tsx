@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { t } from "../../i18n";
+import { FRESH_SESSION_EVENT, type FreshSessionChange } from "../../lib/compaction";
 import { ApiError } from "../../lib/api";
 import type { ItemsEvent } from "../../lib/store";
 import { watchAutoFreshSegment, type AutoFreshSection } from "./AutoFreshSegmentNotice";
@@ -49,6 +52,41 @@ it("only exposes a confirmed section with a valid boundary and scopes the read t
   reconnected();
   await Promise.resolve();
   expect(result).toBeUndefined();
+});
+
+it("keeps manual and automatic dividers in order, including an empty session and a legacy duplicate", async () => {
+  read.mockResolvedValueOnce({ ...section, epoch: 4, fresh_sessions: [
+    { ordinal: 2, after_seq: 12, kind: "reference" },
+    { ordinal: 3, after_seq: 30, kind: "auto" },
+    { ordinal: 4, after_seq: 30, kind: "none" },
+  ] });
+  await watch();
+  const labels = (oldest: number, collapsed = false) => result!.insertDivider([], oldest, result!, collapsed)
+    .map((line) => {
+      const div = document.createElement("div");
+      if (line.kind === "auto_section") div.innerHTML = renderToStaticMarkup(line.divider);
+      return div.querySelector('[role="separator"]')?.textContent;
+    });
+  const fresh = t("assistant-assistantchat.segment_fresh");
+  expect(labels(0)).toEqual([t("assistant-assistantchat.segment_continued"),
+    t("assistant-assistantchat.fresh_section_notice", { number: 3 }), fresh]);
+  expect(labels(0, true)).toEqual([fresh]);
+  expect(labels(32)).toEqual([]);
+});
+
+it("restores the previous section on failure and ignores events from other chats", async () => {
+  read.mockResolvedValue(section);
+  await watch();
+  const change = (phase: FreshSessionChange["phase"], sid = "main") => window.dispatchEvent(new CustomEvent<FreshSessionChange>(
+    FRESH_SESSION_EVENT, { detail: { mid: "demo", sid, manager: "personal", operation: "switch", carry: "none", epoch: 3, phase } },
+  ));
+  change("starting", "another");
+  expect(result?.pending).toBe(false);
+  change("starting");
+  expect(result).toMatchObject({ pending: true, manual: { kind: "none" } });
+  change("failed");
+  expect(result?.manual).toBeUndefined();
+  expect(result).toMatchObject({ ordinal: 3, pending: false });
 });
 
 it("refreshes an empty-section bridge under the same history and waits for acceptance", async () => {

@@ -4277,6 +4277,40 @@ class VerifyTests(unittest.TestCase):
             self.assertEqual(pr_watch_verify.extension_checks(".", pr(), 1),
                              [("extension repository CI", [host_bash.bash(), "scripts/ci.sh"])])
 
+    def test_core_ui_governance_exit_code_contract(self):
+        """0 passes; 1 is a violation result; any other exit means the check could not run and must retry."""
+        for code in (0, 1):
+            proc = subprocess.CompletedProcess(["changed_ratchets.py", "--ui-only"], code, "",
+                                                "Core UI Governance finding" if code else "")
+            with patch.object(pr_watch_verify, "run", return_value=proc):
+                result = pr_watch_verify.run_check("Core UI Governance", ["python3", "x"], ".", 1)
+            self.assertEqual(result["ok"], code == 0)
+            if code == 1:
+                self.assertIn("Core UI Governance finding", result["summary"])
+        for code in (2, 3):
+            proc = subprocess.CompletedProcess(["changed_ratchets.py", "--ui-only"], code, "", "could not verify")
+            with patch.object(pr_watch_verify, "run", return_value=proc):
+                with self.assertRaisesRegex(pr_watch_common.WatchError, "Core UI Governance.*retry"):
+                    pr_watch_verify.run_check("Core UI Governance", ["python3", "x"], ".", 1)
+        # The retryable special case is specific to the UI gate: another checker's exit 2 is a plain failure.
+        proc = subprocess.CompletedProcess(["web.sh"], 2, "", "lane broken")
+        with patch.object(pr_watch_verify, "run", return_value=proc):
+            result = pr_watch_verify.run_check("CI web", ["bash", "web.sh"], ".", 1)
+        self.assertFalse(result["ok"])
+
+    def test_core_ui_governance_violation_is_a_hard_verification_error_not_a_warning(self):
+        """A UI gate exit 1 must surface as VerificationError (hard block), never a skipped/warning result."""
+        def fake_run(argv, **kwargs):
+            if "--ui-only" in argv:
+                return subprocess.CompletedProcess(argv, 1, "", "web/src/x.tsx: new unregistered Button")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with patch.object(pr_watch_verify, "run", side_effect=fake_run):
+            with self.assertRaises(pr_watch_common.VerificationError) as caught:
+                pr_watch_verify.verify("nwverse/persona", pr(), ".", {"profile": "semantic_only"})
+        self.assertIn("Core UI Governance failed", str(caught.exception))
+        self.assertIn("new unregistered Button", str(caught.exception))
+
 
 class MergeTests(unittest.TestCase):
     def test_generic_merge_retains_exact_refs_for_the_privacy_scanner(self):

@@ -92,6 +92,10 @@ python3 scripts/release/check_mac_imports.py "$APP/Persona"
 # Static archives linked without -force_load can silently drop cross-file Swift conformances such as
 # MarkdownUI.BlockNode: SwiftUI.View (#17178), causing swift_getAssociatedTypeWitnessSlow to abort at runtime.
 python3 scripts/release/check_swift_conformances.py "$APP/Persona"
+# The archive's debug symbols to the Sentry-compatible backend that symbolicates the apps' crash reports, when this
+# machine's environment names one (PERSONA_SYMBOLS_*, docs/operations/release.md "Debug symbols"); not for NO_UPLOAD
+# builds, and a release goes on when the upload fails.
+[ -n "${NO_UPLOAD:-}" ] || python3 scripts/release/upload_symbols.py "$ARCHIVE" || echo "warning: the debug symbols were not uploaded (see above)" >&2
 
 OPTS_DIR=""
 IPA_DIR=""

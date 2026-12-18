@@ -923,7 +923,7 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
         id: "core/conversation.new-segment",
         titleKey: "settings-ui-layout.item_header_new_segment",
         descKey: "settings-ui-layout.item_header_new_segment_desc",
-        icon: "retry",
+        icon: "plus",
         defaultVisibility: "more",
       },
       {

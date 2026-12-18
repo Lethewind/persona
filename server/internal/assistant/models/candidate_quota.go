@@ -37,9 +37,19 @@ func (c *Component) candidateHealth(ctx context.Context, machine, launcher, scop
 	if proto.IsAgyAccountLauncher(launcher) || health.Agent == "agy" {
 		return health, false
 	}
+	multiModel := c.IsMultiModelQuotaLauncher(ctx, machine, launcher, health.Agent)
+	var aliases []string
+	if model != "" {
+		aliases = c.LauncherModelAliases(ctx, machine, launcher, model)
+	}
+	if bad && multiModelUsageIgnored(multiModel, health, model, aliases) {
+		bad = false
+	}
 	now := time.Now()
-	limited, _ := c.host.NodeSessionsWhere(machine, func(sess *proto.Session) bool {
-		if !accountQuotaEvidence(sess, now) {
+	rawLimited, _ := c.host.NodeSessionsWhere(machine, func(sess *proto.Session) bool {
+		if sess.Archived || sess.IsDeleted() || sess.Agent == "agy" || proto.IsAgyAccountLauncher(sess.Launcher) ||
+			sess.TurnErrorKind != proto.TurnErrorUsageLimit || sess.TurnError == "" ||
+			sess.TurnErrorResetsAt == nil || !sess.TurnErrorResetsAt.After(now) || sess.TurnErrorResetsAt.Sub(now) > HealthLimitMax {
 			return false
 		}
 		if scope != "" {
@@ -47,17 +57,40 @@ func (c *Component) candidateHealth(ctx context.Context, machine, launcher, scop
 		}
 		return sess.Launcher == launcher
 	})
+	sessMultiMap := make(map[[2]string]bool, len(rawLimited))
+	var limited []proto.Session
+	for _, sess := range rawLimited {
+		mk := [2]string{sess.Launcher, sess.Agent}
+		sm, seen := sessMultiMap[mk]
+		if !seen {
+			sm = c.IsMultiModelQuotaLauncher(ctx, machine, sess.Launcher, sess.Agent)
+			sessMultiMap[mk] = sm
+		}
+		if accountQuotaEvidenceFor(&sess, now, sm) &&
+			(scope == "" || c.launchersShareScope(ctx, machine, sess.Launcher, sm, launcher, multiModel)) {
+			limited = append(limited, sess)
+		}
+	}
 	observed := health
+	obsOpt := c.recoveryOptForHealth(ctx, observed, launcher, model)
 	if scope != "" && len(limited) > 0 {
 		c.recordAccountQuota(ctx, machine, limited, now)
 	}
 	if scope == "" {
 		for _, sess := range limited {
-			key := sessionQuotaKey(machine, &sess)
-			if key.Model != "" && key.Model != model {
+			sm := sessMultiMap[[2]string{sess.Launcher, sess.Agent}]
+			m := sessionQuotaModel(&sess, sm)
+			if sm && m == "" && !assistantwire.NativeAccountUsageLimitText(sess.TurnError) {
 				continue
 			}
-			if !quotaRecovered(observed, key, sess.Launcher, sess.UpdatedAt) {
+			if m != "" && model != "" && !matchesModelAliases(m, model, aliases) {
+				continue
+			}
+			if m != "" && model == "" {
+				continue
+			}
+			key := quotaKey(machine, sess.QuotaScope(), sess.Launcher, m)
+			if !quotaRecoveredWith(observed, key, sess.Launcher, sess.UpdatedAt, obsOpt) {
 				health, bad = mergeQuotaHealth(health, bad, machine, launcher, now, *sess.TurnErrorResetsAt, sess.TurnError)
 			}
 		}
@@ -65,30 +98,75 @@ func (c *Component) candidateHealth(ctx context.Context, machine, launcher, scop
 	if scope == "" && model == "" {
 		return health, bad
 	}
-	if limit := c.cachedQuota(ctx, machine, launcher, scope, model, observed, now); !limit.Reset.IsZero() {
+	if limit := c.cachedQuota(ctx, machine, launcher, scope, model, aliases, multiModel, observed, obsOpt, now); !limit.Reset.IsZero() {
 		return mergeQuotaHealth(health, bad, machine, launcher, now, limit.Reset, limit.Error)
 	}
 	return health, bad
 }
 
 // A candidate must wait for both the shared and model-specific limits to expire.
-func (c *Component) cachedQuota(ctx context.Context, machine, launcher, scope, model string, observed LauncherHealth, now time.Time) AccountQuotaLimit {
+func (c *Component) cachedQuota(ctx context.Context, machine, launcher, scope, model string, aliases []string, multiModel bool, observed LauncherHealth, obsOpt quotaRecoveryOpt, now time.Time) AccountQuotaLimit {
 	model = strings.ToLower(strings.TrimSpace(model))
 	book := &c.health
 	book.Mu.Lock()
 	c.HealthLoadLocked(ctx)
-	var shared, specific AccountQuotaLimit
+	var shared AccountQuotaLimit
 	if scope != "" {
 		shared = book.QuotaLimits[AccountQuotaKey{Machine: machine, Scope: scope}]
 	}
+	var candidates []AccountQuotaLimit
 	if model != "" {
-		specific = book.QuotaLimits[quotaKey(machine, scope, launcher, model)]
+		for k, lim := range book.QuotaLimits {
+			if k.Machine == machine && k.Model != "" && lim.Reset.After(now) {
+				candidates = append(candidates, lim)
+			}
+		}
 	}
 	book.Mu.Unlock()
-	if shared.active(observed, now) && (!specific.active(observed, now) || !specific.Reset.After(shared.Reset)) {
+
+	if !shared.Reset.IsZero() {
+		sharedLauncher := cmp.Or(shared.Launcher, shared.FallbackLauncher)
+		sharedMulti := c.IsMultiModelQuotaLauncher(ctx, machine, sharedLauncher, "")
+		if (sharedMulti || multiModel) && !assistantwire.NativeAccountUsageLimitText(shared.Error) {
+			shared = AccountQuotaLimit{}
+		} else if sharedLauncher != "" && !c.launchersShareScope(ctx, machine, sharedLauncher, sharedMulti, launcher, multiModel) {
+			shared = AccountQuotaLimit{}
+		}
+	}
+	var specific AccountQuotaLimit
+	if model != "" && len(candidates) > 0 {
+		multiCache := map[string]bool{}
+		for _, lim := range candidates {
+			k := lim.AccountQuotaKey
+			limLauncher := cmp.Or(lim.Launcher, lim.FallbackLauncher)
+			limMulti, seen := multiCache[limLauncher]
+			if !seen {
+				limMulti = c.IsMultiModelQuotaLauncher(ctx, machine, limLauncher, "")
+				multiCache[limLauncher] = limMulti
+			}
+			if scope != "" {
+				if (k.Scope != scope && !(multiModel && limMulti && k.Scope == "")) || !c.launchersShareScope(ctx, machine, limLauncher, limMulti, launcher, multiModel) {
+					continue
+				}
+			} else {
+				sameFallback := k.Scope == "" && k.FallbackLauncher == launcher
+				sameMultiScoped := multiModel && limMulti && k.Scope != "" && c.launchersShareScope(ctx, machine, limLauncher, limMulti, launcher, multiModel)
+				if !sameFallback && !sameMultiScoped {
+					continue
+				}
+			}
+			if matchesModelAliases(k.Model, model, aliases) && !quotaRecoveredWith(observed, k, limLauncher, lim.At, obsOpt) &&
+				(specific.Reset.IsZero() || lim.Reset.After(specific.Reset)) {
+				specific = lim
+			}
+		}
+	}
+	sharedActive := shared.Reset.After(now) && !quotaRecoveredWith(observed, shared.AccountQuotaKey, cmp.Or(shared.Launcher, shared.FallbackLauncher), shared.At, obsOpt)
+	specificActive := !specific.Reset.IsZero()
+	if sharedActive && (!specificActive || !specific.Reset.After(shared.Reset)) {
 		return shared
 	}
-	if specific.active(observed, now) {
+	if specificActive {
 		return specific
 	}
 	return AccountQuotaLimit{}
@@ -120,32 +198,22 @@ func quotaKey(machine, scope, launcher, model string) AccountQuotaKey {
 }
 
 func gatewayQuotaModel(s *proto.Session) string {
-	if assistantwire.GatewayQuotaText(s.TurnError) {
-		return strings.ToLower(strings.TrimSpace(s.Model))
-	}
-	return ""
-}
-
-func sessionQuotaKey(machine string, s *proto.Session) AccountQuotaKey {
-	return quotaKey(machine, s.QuotaScope(), s.Launcher, gatewayQuotaModel(s))
-}
-
-func (l AccountQuotaLimit) active(h LauncherHealth, now time.Time) bool {
-	return l.Reset.After(now) && !quotaRecovered(h, l.AccountQuotaKey, l.Launcher, l.At)
-}
-
-func quotaRecovered(h LauncherHealth, key AccountQuotaKey, launcher string, at time.Time) bool {
-	return (key.Model == "" || strings.EqualFold(h.Model, key.Model)) && QuotaCheckedSince(h, launcher, key.Scope, at)
+	return sessionQuotaModel(s, false)
 }
 
 func accountQuotaEvidence(s *proto.Session, now time.Time) bool {
-	return s.Agent != "agy" && !proto.IsAgyAccountLauncher(s.Launcher) && s.TurnErrorKind == proto.TurnErrorUsageLimit && s.TurnError != "" &&
+	return accountQuotaEvidenceFor(s, now, false)
+}
+
+func accountQuotaEvidenceFor(s *proto.Session, now time.Time, multiModel bool) bool {
+	return !s.Archived && !s.IsDeleted() &&
+		s.Agent != "agy" && !proto.IsAgyAccountLauncher(s.Launcher) && s.TurnErrorKind == proto.TurnErrorUsageLimit && s.TurnError != "" &&
 		s.TurnErrorResetsAt != nil && s.TurnErrorResetsAt.After(now) && s.TurnErrorResetsAt.Sub(now) <= HealthLimitMax &&
-		(s.QuotaScope() != "" || gatewayQuotaModel(s) != "")
+		(s.QuotaScope() != "" || sessionQuotaModel(s, multiModel) != "")
 }
 
 func QuotaCheckedSince(h LauncherHealth, launcher, scope string, at time.Time) bool {
-	return h.State == HealthOK && h.Launcher == launcher && h.QuotaScope == scope && !at.After(h.CheckedAt)
+	return quotaRecoveredWith(h, AccountQuotaKey{Scope: scope}, launcher, at, quotaRecoveryOpt{allowEmptyScope: h.ChannelKind == proto.ChannelManaged})
 }
 
 func mergeQuotaHealth(h LauncherHealth, bad bool, machine, launcher string, now, reset time.Time, reason string) (LauncherHealth, bool) {
@@ -158,12 +226,29 @@ func mergeQuotaHealth(h LauncherHealth, bad bool, machine, launcher string, now,
 
 func (c *Component) recordAccountQuota(ctx context.Context, machine string, sessions []proto.Session, now time.Time) {
 	targets := make(map[string]healthTarget, len(sessions))
+	recOpts := make(map[[2]string]quotaRecoveryOpt, len(sessions))
+	multi := make(map[[2]string]bool, len(sessions))
 	for _, sess := range sessions {
-		if !accountQuotaEvidence(&sess, now) {
+		if sess.Archived || sess.IsDeleted() || sess.Agent == "agy" || proto.IsAgyAccountLauncher(sess.Launcher) {
+			continue
+		}
+		mk := [2]string{sess.Launcher, sess.Agent}
+		mm, seenMM := multi[mk]
+		if !seenMM {
+			mm = c.IsMultiModelQuotaLauncher(ctx, machine, sess.Launcher, sess.Agent)
+			multi[mk] = mm
+		}
+		if !accountQuotaEvidenceFor(&sess, now, mm) {
 			continue
 		}
 		if _, seen := targets[sess.Launcher]; !seen {
 			targets[sess.Launcher] = c.ResolveHealthTarget(ctx, machine, sess.Launcher)
+		}
+		m := sessionQuotaModel(&sess, mm)
+		okKey := [2]string{sess.Launcher, m}
+		if _, seen := recOpts[okKey]; !seen {
+			cur, _ := c.LauncherHealth(ctx, machine, sess.Launcher)
+			recOpts[okKey] = c.recoveryOptForHealth(ctx, cur, sess.Launcher, m)
 		}
 	}
 	book := &c.health
@@ -172,12 +257,20 @@ func (c *Component) recordAccountQuota(ctx context.Context, machine string, sess
 	c.HealthLoadLocked(ctx)
 	changed := false
 	for _, sess := range sessions {
-		if !accountQuotaEvidence(&sess, now) {
+		mm := multi[[2]string{sess.Launcher, sess.Agent}]
+		if !accountQuotaEvidenceFor(&sess, now, mm) {
 			continue
 		}
-		key := sessionQuotaKey(machine, &sess)
-		if current, _ := book.RecordFor(machine, sess.Launcher, targets[sess.Launcher]); current != nil && quotaRecovered(*current, key, sess.Launcher, sess.UpdatedAt) {
+		m := sessionQuotaModel(&sess, mm)
+		if mm && m == "" && !assistantwire.NativeAccountUsageLimitText(sess.TurnError) {
 			continue
+		}
+		key := quotaKey(machine, sess.QuotaScope(), sess.Launcher, m)
+		if current, _ := book.RecordFor(machine, sess.Launcher, targets[sess.Launcher]); current != nil {
+			if proj, ok := projectEndpointHealth(*current, targets[sess.Launcher]); ok &&
+				quotaRecoveredWith(proj, key, sess.Launcher, sess.UpdatedAt, recOpts[[2]string{sess.Launcher, m}]) {
+				continue
+			}
 		}
 		previous := book.QuotaLimits[key]
 		if sess.TurnErrorResetsAt.Before(previous.Reset) ||

@@ -6,7 +6,7 @@ import (
 )
 
 func TestSegmentCarry(t *testing.T) {
-	for _, mode := range []SegmentCarry{SegmentCarrySummary, SegmentCarryNone} {
+	for _, mode := range []SegmentCarry{SegmentCarryReference, SegmentCarrySummary, SegmentCarryNone} {
 		b, err := json.Marshal(NewSegmentRequest{Carry: mode})
 		if err != nil {
 			t.Fatal(err)

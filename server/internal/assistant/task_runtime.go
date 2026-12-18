@@ -18,7 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-var errRuntimeDeliveryAssociation = errors.New("delivery_pr association failed")
+var errRuntimeDeliveryAssociation = taskapp.ErrDeliveryAssociation
 
 const unobservedExternalWait = 2 * time.Hour
 
@@ -205,7 +205,7 @@ func (s *Service) reportedRuntimeDeliveryPR(ctx context.Context, t Todo, machine
 	if accepted := taskReplyAcceptedPR(pr, links); accepted.canonical != "" {
 		return accepted.canonical, nil
 	}
-	return "", fmt.Errorf("%w: delivery_pr needs a bound delivery link or proof from the Agent's checkout", errRuntimeDeliveryAssociation)
+	return "", fmt.Errorf("%w: delivery_pr needs a bound delivery link or proof from the Agent's checkout: %w", errRuntimeDeliveryAssociation, taskapp.ErrDeliveryUnbound)
 }
 
 func (st *todoStage) advanceRuntimeStage() {

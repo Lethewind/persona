@@ -475,33 +475,22 @@ func TestExternalPRParkWakesOnMergeConflict(t *testing.T) {
 					t.Fatal(err)
 				}
 				now := time.Now().UTC().Truncate(time.Second)
-
+				sweep := func(pr12 TodoPRStatus, after time.Duration) {
+					s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{12: pr12, 99: {State: "open", HeadOID: "other-head"}}}
+					s.sweepPRStatuses(ctx, now.Add(after))
+				}
 				// Open without conflicts stays parked.
-				s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{
-					12: {State: "open", HeadOID: "head-clean", Conflicts: false},
-					99: {State: "open", HeadOID: "other-head"},
-				}}
-				s.sweepPRStatuses(ctx, now)
+				sweep(TodoPRStatus{State: "open", HeadOID: "head-clean", Conflicts: false}, 0)
 				if got := todoNow(s, task.ID); got.Supervision.State != reviewParked || pendingReviewSignal(s, task.ID) {
 					t.Fatalf("clean open PR woke external park: state=%q pending=%v", got.Supervision.State, pendingKinds(s, task.ID))
 				}
-
 				// Conflicting without head OID stays parked.
-				s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{
-					12: {State: "open", Conflicts: true},
-					99: {State: "open", HeadOID: "other-head"},
-				}}
-				s.sweepPRStatuses(ctx, now.Add(deployRecheck))
+				sweep(TodoPRStatus{State: "open", Conflicts: true}, deployRecheck)
 				if got := todoNow(s, task.ID); got.Supervision.State != reviewParked || pendingReviewSignal(s, task.ID) {
 					t.Fatalf("conflict without head woke external park: state=%q pending=%v", got.Supervision.State, pendingKinds(s, task.ID))
 				}
-
 				// Open with conflicts + head wakes the external park once, without duplicating sigPRConflict.
-				s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{
-					12: {State: "open", HeadOID: "head-conflict-1", Conflicts: true},
-					99: {State: "open", HeadOID: "other-head"},
-				}}
-				s.sweepPRStatuses(ctx, now.Add(2*deployRecheck))
+				sweep(TodoPRStatus{State: "open", HeadOID: "head-conflict-1", Conflicts: true}, 2*deployRecheck)
 				got := todoNow(s, task.ID)
 				if got.Supervision.State != reviewPending || !slices.Equal(pendingKinds(s, task.ID), []string{sigReview}) {
 					t.Fatalf("conflicting bound PR did not wake once via sigReview: state=%q pending=%v", got.Supervision.State, pendingKinds(s, task.ID))
@@ -518,7 +507,6 @@ func TestExternalPRParkWakesOnMergeConflict(t *testing.T) {
 				if !ok || !strings.Contains(entry.Detail, "merge conflicts") || !strings.Contains(entry.Detail, "head-conflict-1") || !strings.Contains(entry.Detail, externalPRSource) || strings.Contains(entry.Detail, "pullrequestreview-0") {
 					t.Fatalf("conflict wake detail = %q (ok=%v)", entry.Detail, ok)
 				}
-
 				// Repeated sweep on the same conflicting head must not emit a duplicate sigPRConflict.
 				s.sweepPRStatuses(ctx, now.Add(3*deployRecheck))
 				if !slices.Equal(pendingKinds(s, task.ID), []string{sigReview}) {
@@ -537,27 +525,20 @@ func TestExternalPRParkConflictRespectsAgentRoutingAndFallback(t *testing.T) {
 			turnPREventsRouteOn(t, s)
 			ctx := context.Background()
 			if !agentOnline {
-				f.devices = []Device{
-					{ID: "server", Name: "server", Online: true, Reachable: true},
-					{ID: "box", Name: "box", Online: false, Reachable: false},
-				}
+				f.devices = []Device{{ID: "server", Name: "server", Online: true, Reachable: true}, {ID: "box", Name: "box", Online: false, Reachable: false}}
 			}
 			if _, err := reviewErr(s, task.ID, externalPRParkArgs(externalPRSource)); err != nil {
 				t.Fatal(err)
 			}
 			now := time.Now().UTC().Truncate(time.Second)
-			s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{
-				12: {State: "open", HeadOID: "head-ext-1", Conflicts: true},
-			}}
+			s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{12: {State: "open", HeadOID: "head-ext-1", Conflicts: true}}}
 			before := len(sentToAgent(f))
 			s.sweepPRStatuses(ctx, now)
 			got := todoNow(s, task.ID)
 			if agentOnline {
-				if sent := sentToAgent(f)[before:]; len(sent) != 1 || !strings.Contains(sent[0], "Event: pr_conflict") || !strings.Contains(sent[0], "head-ext-1") {
-					t.Fatalf("expected 1 routed conflict to Agent, got %q", sent)
-				}
-				if got.Supervision.State != reviewParked || len(pendingKinds(s, task.ID)) != 0 {
-					t.Fatalf("routed conflict unexpectedly woke supervisor: state=%q pending=%v", got.Supervision.State, pendingKinds(s, task.ID))
+				if sent := sentToAgent(f)[before:]; len(sent) != 1 || !strings.Contains(sent[0], "Event: pr_conflict") || !strings.Contains(sent[0], "head-ext-1") ||
+					got.Supervision.State != reviewParked || len(pendingKinds(s, task.ID)) != 0 {
+					t.Fatalf("expected 1 routed conflict to Agent and no supervisor wake, got %q: state=%q pending=%v", sent, got.Supervision.State, pendingKinds(s, task.ID))
 				}
 				// Repeated sweep on the same head must dedup without sending or waking supervisor.
 				s.sweepPRStatuses(ctx, now.Add(deployRecheck))
@@ -567,11 +548,8 @@ func TestExternalPRParkConflictRespectsAgentRoutingAndFallback(t *testing.T) {
 				return
 			}
 			// Agent offline: fallback must wake external park once via sigReview, without duplicate sigPRConflict.
-			if len(sentToAgent(f))-before != 0 {
-				t.Fatalf("offline Agent unexpectedly received sends")
-			}
-			if got.Supervision.State != reviewPending || !slices.Equal(pendingKinds(s, task.ID), []string{sigReview}) {
-				t.Fatalf("fallback did not wake external park cleanly: state=%q pending=%v", got.Supervision.State, pendingKinds(s, task.ID))
+			if sends := len(sentToAgent(f)) - before; sends != 0 || got.Supervision.State != reviewPending || !slices.Equal(pendingKinds(s, task.ID), []string{sigReview}) {
+				t.Fatalf("fallback did not wake external park cleanly: sends=%d state=%q pending=%v", sends, got.Supervision.State, pendingKinds(s, task.ID))
 			}
 			// Repeated sweep on same head does not add a duplicate sigPRConflict.
 			s.sweepPRStatuses(ctx, now.Add(deployRecheck))

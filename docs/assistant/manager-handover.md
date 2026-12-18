@@ -78,8 +78,10 @@ This was checked against `main` at `e2d04c1791`.
 
 These were checked against the current code.
 
-- **One lease row.** The lease is the `settings` row `ManagerWriterLeaseKey` in the manager database
-  (`server/internal/db/writer_lease.go`): `{epoch, holder, token, acquired_at, expires_at, released}`.
+- **One lease row.** The lease lives in the dedicated `manager_writer_leases` table (`lease_key = ManagerWriterLeaseKey`,
+  `server/internal/db/writer_lease.go`): `{epoch, holder, token, acquired_at, expires_at, released}`, with acquire,
+  takeover, and release mirroring a fail-closed sentinel to `settings` for N-1 rolling-upgrade/rollback compatibility
+  while steady-state renewals and write fences never touch `settings`.
   - Each acquire increments `epoch`.
   - Acquire succeeds only when the row is released, expired, or already held by the same holder.
   - The TTL is 15 s, renewed every TTL/3 (`server/internal/assistant/writer_lease.go`).
@@ -92,8 +94,9 @@ These were checked against the current code.
   waits up to 5 s for tracked work. Then devices stop (they hand machines over through `hub.warm_machines`), then
   extensions (the manager's child processes). The renewal stops and the lease is released last.
 - **Lost lease.** A renewal or a fenced write that finds the lease lost stops the manager (`onLost`).
-- **What the DB fence covers.** `checkWriterLeaseTx` locks the lease row `FOR SHARE` inside the write transaction. It is
-  called from:
+- **What the DB fence covers.** `checkWriterLeaseTx` locks the lease row `FOR KEY SHARE` inside the write transaction
+  (compatible with same-holder `FOR NO KEY UPDATE` expiry renewals while still serializing with `FOR UPDATE` epoch/release
+  transitions). It is called from:
   - every settings write in `server/internal/db/settings.go` (`PutSetting`, `UpdateSetting`, `PutSettings`,
     `CompareSetting`, `CompareSettingRevision`, `CompareSettingsRevisions`);
   - `server/internal/db/assistant_relay_later.go`;

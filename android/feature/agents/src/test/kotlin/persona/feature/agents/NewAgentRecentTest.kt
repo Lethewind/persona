@@ -237,41 +237,6 @@ class NewAgentRecentTest {
         }
     }
 
-    @Test fun theToDoHandOffStartsFromNewAgentsMemory() = test {
-        val store = MemoryStore(last = "second").apply {
-            saved["second"] = AgentDefaults("/code/notes-app", "", "plan", "high")
-            saved["third"] = AgentDefaults("/code/data-pipeline", "codex", "", "")
-        }
-        val machines = listOf(Machine("first", online = true), Machine("second", online = true), Machine("third", online = true))
-        assertEquals("second", handOffMachine(store, "hub", machines)?.id)
-        assertEquals(HandOffDefaults("/code/notes-app", "", "plan"), handOffDefaults(store, "hub", "second"))
-        assertEquals(HandOffDefaults("/code/data-pipeline", "codex", "default"), handOffDefaults(store, "hub", "third"))
-        assertEquals("Nothing remembered: as before", HandOffDefaults("~", "claude", "default"), handOffDefaults(store, "hub", "first"))
-
-        val offline = machines.map { if (it.id == "second") it.copy(online = false) else it }
-        assertEquals("first", handOffMachine(store, "hub", offline)?.id)
-        assertEquals("second", handOffMachine(store, "hub", listOf(Machine("second", online = false)))?.id)
-        assertEquals("first", handOffMachine(null, "", machines)?.id)
-        assertEquals(HandOffDefaults(), handOffDefaults(null, "", "second"))
-    }
-
-    @Test fun theHandOffKeepsThePickedAgentWhileTheListReSorts() {
-        val a = Session(machineId = "m", sessionId = "a")
-        val b = Session(machineId = "m", sessionId = "b")
-        val c = Session(machineId = "other", sessionId = "c")
-        assertEquals("Nothing picked: the first", a.key, handOffTarget(listOf(a, b, c), null))
-        assertEquals(b.key, handOffTarget(listOf(a, b, c), b.key))
-        assertEquals("Another agent updated and moved up: the pick stays", b.key, handOffTarget(listOf(c, a, b), b.key))
-        assertEquals("The picked agent stopped: the first", c.key, handOffTarget(listOf(c, a), b.key))
-        assertEquals(null, handOffTarget(emptyList(), b.key))
-
-        // The list is empty for a moment (a refresh, a reconnect): the pick survives and comes back with B.
-        val kept = handOffPick(b.key, handOffTarget(emptyList(), b.key))
-        assertEquals(b.key, kept)
-        assertEquals(b.key, handOffTarget(listOf(a, b), kept))
-        assertEquals(c.key, handOffPick(b.key, c.key))
-    }
-
     private class MemoryStore(var last: String = "first") : AgentCreationStore {
         var operation: AgentStartOperation? = null
         val saved = mutableMapOf<String, AgentDefaults>()

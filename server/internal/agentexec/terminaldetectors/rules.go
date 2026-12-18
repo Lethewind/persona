@@ -129,6 +129,11 @@ func envCommandIndex(argv []string) int {
 		a := argv[i]
 		if a == "--" {
 			i++
+			// A trailing bare "--" has no command after it: return -1 rather
+			// than the out-of-range index len(argv).
+			if i >= len(argv) {
+				return -1
+			}
 			return i
 		}
 		if strings.HasPrefix(a, "-") && a != "-" {

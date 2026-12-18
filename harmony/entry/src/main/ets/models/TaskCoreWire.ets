@@ -108,6 +108,35 @@ export interface CoreTaskIdle {
   since?: string;
 }
 
+/**
+ * The task's priority level. The todos.priority column stores only the empty string (the normal default), high or low
+ * (constraint todos_priority_known); the write parser also accepts the explicit alias normal and folds it to the
+ * empty string. The projection maps the empty stored value to the zero value so the field is omitted, and maps a
+ * literal historical normal to this member. Values outside the closed set are not forged into a known priority; a
+ * decoder keeps the raw string and counts it as unknown.
+ */
+export type CoreTaskPriority = "high" | "normal" | "low";
+export const CORE_TASK_PRIORITIES: readonly CoreTaskPriority[] = ["high", "normal", "low"];
+
+/** A CoreTaskPriority this app does not know, kept as it came. */
+export interface UnknownCoreTaskPriority {
+  unknown: string;
+}
+
+/** A raw CoreTaskPriority: one this app knows, or UnknownCoreTaskPriority with the raw value. */
+export function parseCoreTaskPriority(raw: string): CoreTaskPriority | UnknownCoreTaskPriority {
+  const known = CORE_TASK_PRIORITIES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const hook = TaskCoreWireDefects.unknownEnum;
+  if (hook !== null) {
+    hook("CoreTaskPriority", raw);
+  }
+  const unknown: UnknownCoreTaskPriority = { unknown: raw };
+  return unknown;
+}
+
 export interface TaskSummary {
   id: TaskID;
   manager: TaskManagerID;
@@ -148,10 +177,11 @@ export interface TaskSummary {
    */
   quiet?: boolean;
   /**
-   * The task's saved priority in the stored vocabulary high/normal/low (some newer rows also carry urgent or p0);
-   * absent when no priority is stored. The value is passed through as stored rather than normalized.
+   * The task's priority level; absent when no priority is stored (the normal default is the empty stored value). The
+   * projection maps the stored vocabulary to the closed CoreTaskPriority set instead of passing a bare string
+   * through.
    */
-  priority?: string;
+  priority?: CoreTaskPriority;
 }
 
 /**

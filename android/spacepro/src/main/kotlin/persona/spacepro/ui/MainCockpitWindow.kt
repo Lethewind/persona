@@ -430,7 +430,9 @@ private fun CockpitContent(
                                     SavedPromptActions(
                                         onRefresh = controller::refreshSavedPrompts,
                                         onSave = controller::saveSavedPrompt,
-                                        onDelete = controller::deleteSavedPrompt,
+                                        onDelete = { id, expectedName, expectedText ->
+                                            controller.deleteSavedPrompt(id, expectedName, expectedText)
+                                        },
                                         onMove = controller::moveSavedPrompt,
                                     )
                                 },
@@ -449,6 +451,8 @@ private fun CockpitContent(
                                     controller.startQuickAgentSession(machineId, launcher.agentType, launcherName = launcher.name)
                                 },
                                 onOpenConnectionSettings = controller::openManualPairingSettings,
+                                onRefreshArchivedSessions = { controller.refreshArchivedAgentSessions() },
+                                onRestoreArchivedSession = controller::restoreArchivedAgentSession,
                             )
                         }
                     }
@@ -623,6 +627,21 @@ private fun CockpitDetail(
         onCloseSessionReviewPicker = controller::closeSessionReviewPicker,
         onRefreshSessionFiles = controller::refreshSessionFiles,
         onToggleSessionFileDiff = controller::toggleSessionFileDiff,
+        agentLifecycleActions = remember(controller) {
+            AgentLifecycleActions(
+                onTogglePin = controller::toggleAgentPin,
+                onToggleMute = controller::toggleAgentMute,
+                onRename = controller::renameAgentSession,
+                onFork = controller::forkAgentSession,
+                onArchive = controller::archiveAgentSession,
+                onCloseSession = controller::closeAgentSession,
+                onDeleteSession = controller::deleteAgentSession,
+                onRefreshArchived = { controller.refreshArchivedAgentSessions() },
+                onRestoreArchived = controller::restoreArchivedAgentSession,
+                onRefreshSnapshot = controller::verifyUncertainAgentSession,
+                onDismissError = controller::dismissAgentLifecycleError,
+            )
+        },
     )
 }
 

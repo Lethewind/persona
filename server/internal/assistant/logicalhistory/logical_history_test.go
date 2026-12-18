@@ -12,9 +12,11 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
+	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -164,6 +166,49 @@ func logicalPageJSON(history string, from, to int, items []proto.Item) string {
 		panic(err)
 	}
 	return string(raw)
+}
+
+func (narrowPageHost) Handoff(_ string, recent []prompts.HandoffTurn, _ bool) (json.RawMessage, error) {
+	return json.Marshal(recent)
+}
+
+func TestAgyHandoffUserText(t *testing.T) {
+	for _, engine := range []string{"agy", "antigravity", "agy|runtime:agy", "agy|external:" + proto.ExternalLauncherName("agy", "test")} {
+		t.Run(engine, func(t *testing.T) { checkAgyHandoffUserText(t, engine) })
+	}
+}
+
+func checkAgyHandoffUserText(t *testing.T, engine string) {
+	t.Helper()
+	const refs = "@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]"
+	const raw = `<USER_REQUEST><persona-context kind="context" title="Conversation continuity">Previous` + refs + "</persona-context>Review @[report.pdf]" + refs + "</USER_REQUEST>"
+	conv := &db.LogicalConversation{
+		MachineID: "server", SessionID: "main-chat", History: "logical:h1",
+		Segments: []logwire.Segment{{ID: "one", Ordinal: 1, MachineID: "server", SessionID: "live", Engine: engine, SourceHistory: "h1", State: "active"}},
+	}
+	host := narrowPageHost{fakeHost{platformtest.NewBase(t)}, map[string]string{
+		"live": logicalPageJSON("h1", 0, 3, []proto.Item{
+			{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: raw},
+			{ID: "a1", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Example " + refs},
+			{ID: "u2", Seq: 3, Role: "user", Kind: proto.KindText, Text: "Continue" + refs},
+		}),
+	}}
+	component, st := New(host), &narrowLogicalStore{conv: conv}
+	got, err := component.Call(t.Context(), st, conv, assistantwire.DeviceAssistantHandoff, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var turns []prompts.HandoffTurn
+	if err := json.Unmarshal(got, &turns); err != nil || len(turns) != 3 || turns[0].Text != "Review @[report.pdf]" || turns[1].Text != "Example "+refs || turns[2].Text != "Continue" {
+		t.Fatalf("unexpected handoff: %s (%v)", got, err)
+	}
+	page, err := component.HandoffPage(t.Context(), st, conv, durablehistory.Params{Limit: 500, LazyImages: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary, partial := segmentrotate.SummaryTurns(page.Items, 120000); partial || !slices.Equal(summary, turns) {
+		t.Fatalf("summary input differs from recent turns: %+v", summary)
+	}
 }
 
 func TestLogicalPageEquivalentSourceUpdateKeepsFrozenPrefixAndExposesRewindBoundary(t *testing.T) {

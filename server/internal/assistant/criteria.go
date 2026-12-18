@@ -63,9 +63,9 @@ func (s *Service) recordCriterionReports(ctx context.Context, t Todo, machine, s
 	}
 	for i := range reports {
 		var err error
-		reports[i].Artifacts, err = cleanCriterionArtifacts(t, reports[i].Artifacts)
+		reports[i].Artifacts, err = cleanCriterionArtifacts(t, machine, reports[i].Artifacts)
 		if err != nil {
-			return err
+			return fmt.Errorf("criteria[%d].%w", reports[i].Number, err)
 		}
 	}
 	moved := false // a reading changed: progress (supervise_progress.go)

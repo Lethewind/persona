@@ -254,9 +254,9 @@ func TestBotMentionCheckpointKeepsMine(t *testing.T) {
 	w.chat.Bot, w.need.IgnoreBotSenders = true, true
 	st.Positions.Anchors = append(st.Positions.Anchors, history.PositionAnchor{Pos: 160})
 	cache := historyAnchorsCache{Done: true}
-	changed, _ := cache.syncPositions(ht.e, w, st, nil)
-	if !changed || len(st.Positions.Anchors) != 1 || !st.Positions.Anchors[0].Mine {
-		t.Fatalf("restored anchors %+v", st.Positions.Anchors)
+	changed, _, err := cache.syncPositions(ht.e, w, st, nil)
+	if err != nil || !changed || len(st.Positions.Anchors) != 1 || !st.Positions.Anchors[0].Mine {
+		t.Fatalf("restored anchors %+v err=%v", st.Positions.Anchors, err)
 	}
 }
 

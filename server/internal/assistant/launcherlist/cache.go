@@ -482,6 +482,14 @@ func (c *Cache) Seed(key Key, raw json.RawMessage, at, connectedAt time.Time) {
 	c.entries[key] = entry{raw: raw, at: at, connectedAt: connectedAt}
 }
 
+// Peek decodes a cached (including stale) entry for (machine, host) into out without fetching from the node.
+func (c *Cache) Peek(machine, host string, connAt time.Time, out any) bool {
+	c.mu.Lock()
+	raw, _ := c.getLocked(Key{machine: machine, host: host}, connAt)
+	c.mu.Unlock()
+	return len(raw) > 0 && unmarshal(raw, out) == nil
+}
+
 // Len is how many answers the cache holds (tests).
 func (c *Cache) Len() int {
 	c.mu.Lock()

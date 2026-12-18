@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/telemetry"
 )
 
 const (
@@ -125,6 +126,7 @@ func (t *Tracker) FirstToken(machineID, sessionID string, now time.Time) (int64,
 		st.awaitingItemID = ""
 		return 0, false
 	}
+	telemetry.FirstToken(ms)
 	st.touchedAt = now
 	// If the turn's first assistant item already arrived before this delta, bind it immediately so
 	// subsequent latest-page or history reads return the observed ttft_ms without re-binding later items.

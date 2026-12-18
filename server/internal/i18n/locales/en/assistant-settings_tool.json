@@ -1,7 +1,7 @@
 {
   "title_ui_placements": "Interface Layout",
   "layout_conversation_header": "Conversation header",
-  "layout_conversation_new_segment": "New segment",
+  "layout_conversation_new_segment": "Start fresh session",
   "layout_conversation_tasks": "Tasks",
   "layout_composer_actions": "Composer",
   "layout_composer_model": "Model",

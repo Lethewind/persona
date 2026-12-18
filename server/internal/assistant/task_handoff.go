@@ -22,7 +22,7 @@ func (s *Service) taskHandoff(ctx context.Context, machine string, fit models.St
 	if !s.promptWorkerSlimOn(ctx) {
 		return prompts.RenderTaskHandoff(entry)
 	}
-	handoff := prompts.RenderSlimTaskHandoff(prompts.SlimTaskHandoff{TaskHandoff: entry, HasTodo: true})
+	handoff := prompts.RenderSlimTaskHandoff(prompts.SlimTaskHandoff{TaskHandoff: entry, HasTodo: true, DeliveryPRHint: !task.Readonly})
 	return handoff + "\n\n" + slimWorkerTaskFiles(task, entry.Language)
 }
 

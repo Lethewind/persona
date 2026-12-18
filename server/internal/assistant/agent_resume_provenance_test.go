@@ -105,7 +105,7 @@ func TestAssistantResumeRejectsIneligibleProvenance(t *testing.T) {
 			s, f := newQuietService(t)
 			f.setSessions("box", tc.session)
 			resumingNode(f)
-			before := taskCount(s)
+			before := todoCount(s)
 			_, err := runJSON(t, s, "conv1", "agent_send", map[string]any{
 				"machine": "box", "session_id": tc.session.SessionID, "text": "Continue",
 				"resume": true, "resume_why": "Continue with the existing context",
@@ -115,7 +115,7 @@ func TestAssistantResumeRejectsIneligibleProvenance(t *testing.T) {
 				t.Fatal("ineligible session resumed")
 			}
 			assertNoResumeSideEffects(t, f)
-			if got := taskCount(s); got != before {
+			if got := todoCount(s); got != before {
 				t.Fatalf("task count changed from %d to %d", before, got)
 			}
 		})
@@ -172,12 +172,6 @@ func assertNoResumeSideEffects(t *testing.T, f *fakeHub) {
 	if len(f.starts) != 0 {
 		t.Fatalf("replacement agent starts = %v", f.starts)
 	}
-}
-
-func taskCount(s *Service) int {
-	s.todos.mu.RLock()
-	defer s.todos.mu.RUnlock()
-	return len(s.todos.todos)
 }
 
 func TestAssistantResumeIdleUnownedCodexAppHistoryAndLinkedTodo(t *testing.T) {

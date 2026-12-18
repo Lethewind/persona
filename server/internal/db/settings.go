@@ -600,7 +600,7 @@ func (d *DB) settingsRevisionTransaction(ctx context.Context, expected map[strin
 		if checkAbsent {
 			// PostgreSQL has no row to lock for a missing key. Only a read-only absence check needs this fence:
 			// inserts (including older binaries) take ROW EXCLUSIVE, and a checked *write* of a missing row
-			// uses the primary key instead. Acquire before even the writer lease (FOR SHARE). EXCLUSIVE also
+			// uses the primary key instead. Acquire before even the writer lease (FOR KEY SHARE). EXCLUSIVE also
 			// orders against row lockers that can later write; plain reads still run. Check on a fresh snapshot.
 			if _, err := tx.Exec(ctx, `LOCK TABLE `+table+` IN EXCLUSIVE MODE`); err != nil {
 				return err

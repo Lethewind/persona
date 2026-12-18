@@ -618,10 +618,11 @@ func ExtractTranscriptWithResults(items []proto.Item) (files, commands, failed [
 	return files, commands, failed, turns, results
 }
 
-// CleanText strips system reminders, inline image data URIs, trailing line whitespace, and
-// invalid UTF-8 bytes while preserving multi-line formatting.
+// CleanText strips system reminders, inline image data URIs, trailing line whitespace, NUL and
+// invalid UTF-8 bytes while preserving multi-line formatting. NUL is valid UTF-8, but the saved
+// snapshot's PostgreSQL TEXT column refuses it (SQLSTATE 22021, #34869).
 func CleanText(s string) string {
-	s = strings.ToValidUTF8(s, "")
+	s = strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "")
 	if strings.Contains(s, "<system-reminder") {
 		s = reminderRe.ReplaceAllString(s, "")
 	}

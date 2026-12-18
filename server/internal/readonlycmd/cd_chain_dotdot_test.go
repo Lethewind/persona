@@ -99,15 +99,15 @@ func TestCDChainLogicalPhysicalDotDotGuard(t *testing.T) {
 		cmd  string
 		code string // "" = any deny code
 	}{
-		{"B01-link-dotdot", "cd lnk/.. && cat deep.txt", "deny_cd_chain"},
-		{"B02-link-then-dotdot", "cd lnk && cd .. && cat deep.txt", "deny_cd_chain"},
-		{"B03-L-link-dotdot", "cd -L lnk/.. && cat deep.txt", "deny_cd_chain"},
-		{"B04-ext-link-then-dotdot", "cd extlnk && cd .. && cat deep.txt", "deny_cd_chain"},
-		{"B05-semicolon-variant", "cd lnk; cd ..; sed -n 1p deep.txt", "deny_cd_chain"},
-		{"B07-inside-dir-dotdot", "cd links/inside-dir/.. && cat deep.txt", "deny_cd_chain"},
+		{"B01-link-dotdot", "cd ./lnk/.. && cat deep.txt", "deny_cd_chain"},
+		{"B02-link-then-dotdot", "cd ./lnk && cd .. && cat deep.txt", "deny_cd_chain"},
+		{"B03-L-link-dotdot", "cd -L ./lnk/.. && cat deep.txt", "deny_cd_chain"},
+		{"B04-ext-link-then-dotdot", "cd ./extlnk && cd .. && cat deep.txt", "deny_cd_chain"},
+		{"B05-semicolon-variant", "cd ./lnk; cd ..; sed -n 1p deep.txt", "deny_cd_chain"},
+		{"B07-inside-dir-dotdot", "cd ./links/inside-dir/.. && cat deep.txt", "deny_cd_chain"},
 		// A nonexistent component before ".." is rejected by the path gate.
-		{"missing-component-dotdot", "cd nope/.. && cat deep.txt", ""},
-		{"negated", "! cd sub && cat deep.txt", "deny_cd_chain"},
+		{"missing-component-dotdot", "cd ./nope/.. && cat deep.txt", ""},
+		{"negated", "! cd ./sub && cat deep.txt", "deny_cd_chain"},
 	}
 	for _, tc := range denyCases {
 		t.Run(tc.id, func(t *testing.T) {
@@ -126,13 +126,13 @@ func TestCDChainLogicalPhysicalDotDotGuard(t *testing.T) {
 		cmd string
 	}{
 		// -P resolves ".." physically and stays on the safe a/b directory.
-		{"B06-P-consistent", "cd -P lnk/.. && cat deep.txt"},
+		{"B06-P-consistent", "cd -P ./lnk/.. && cat deep.txt"},
 		// ".." through a real directory is lexically and physically identical.
-		{"real-dir-dotdot", "cd sub/.. && cat README.md"},
-		{"real-dir-separate-dotdot", "cd sub && cd .. && cat README.md"},
+		{"real-dir-dotdot", "cd ./sub/.. && cat README.md"},
+		{"real-dir-separate-dotdot", "cd ./sub && cd .. && cat README.md"},
 		// Entering a symlink without a following ".." is unambiguous.
-		{"plain-symlink-entry", "cd lnk && cat a.go"},
-		{"inside-dir-entry", "cd links/inside-dir && cat deep.txt"},
+		{"plain-symlink-entry", "cd ./lnk && cat a.go"},
+		{"inside-dir-entry", "cd ./links/inside-dir && cat deep.txt"},
 	}
 	for _, tc := range allowCases {
 		t.Run(tc.id, func(t *testing.T) {
@@ -160,7 +160,7 @@ func TestCDChainStartCwdSymlinkDotDot(t *testing.T) {
 
 	// A direct alias root (same parent) keeps lexical and physical parents equal,
 	// so a normal relative cd remains provable.
-	v = evalDotDot(t, f, filepath.Join(f.base, "alias-root"), "cd sub && cat deep.txt")
+	v = evalDotDot(t, f, filepath.Join(f.base, "alias-root"), "cd ./sub && cat deep.txt")
 	if !v.Allowed {
 		t.Fatalf("alias-root start with plain cd = deny code=%s, want allow", v.Code)
 	}
@@ -171,7 +171,7 @@ func TestCDChainStartCwdSymlinkDotDot(t *testing.T) {
 // the following segment is not checked against a cwd the shell would not use.
 func TestCDChainInaccessibleSemicolon(t *testing.T) {
 	f := setupDotDotFixture(t)
-	v := evalDotDot(t, f, f.root, "cd noperm; cat deep.txt")
+	v := evalDotDot(t, f, f.root, "cd ./noperm; cat deep.txt")
 	if v.Allowed {
 		t.Fatalf("inaccessible cd with ';' = ALLOW, want deny")
 	}
@@ -208,13 +208,13 @@ func TestDirSearchableReflectsMode(t *testing.T) {
 func TestCDChainOptionOrderLastWins(t *testing.T) {
 	f := setupDotDotFixture(t)
 	deny := []string{
-		"cd -P -L lnk/.. && cat deep.txt",       // V01: last -L
-		"cd -P -L -- lnk/.. && cat deep.txt",    // V21: last -L before --
-		"cd lnk && cd -P -L .. && cat deep.txt", // V22: trailing last -L
-		"cd -L -P -L lnk/.. && cat deep.txt",    // V23: last -L
-		"cd -P -L -L lnk/.. && cat deep.txt",    // repeated -L
-		"cd -PL lnk/.. && cat deep.txt",         // cluster P then L
-		"cd -L -P -L -P -L lnk/.. && cat deep.txt",
+		"cd -P -L ./lnk/.. && cat deep.txt",       // V01: last -L
+		"cd -P -L -- ./lnk/.. && cat deep.txt",    // V21: last -L before --
+		"cd ./lnk && cd -P -L .. && cat deep.txt", // V22: trailing last -L
+		"cd -L -P -L ./lnk/.. && cat deep.txt",    // V23: last -L
+		"cd -P -L -L ./lnk/.. && cat deep.txt",    // repeated -L
+		"cd -PL ./lnk/.. && cat deep.txt",         // cluster P then L
+		"cd -L -P -L -P -L ./lnk/.. && cat deep.txt",
 	}
 	for _, cmd := range deny {
 		v := evalDotDot(t, f, f.root, cmd)
@@ -227,10 +227,10 @@ func TestCDChainOptionOrderLastWins(t *testing.T) {
 	}
 
 	allow := []string{
-		"cd -L -P lnk/.. && cat deep.txt",    // V02: last -P, physical landing
-		"cd -P -L -P lnk/.. && cat deep.txt", // V24: last -P
-		"cd -LP lnk/.. && cat deep.txt",      // cluster L then P
-		"cd -L -P -P lnk/.. && cat deep.txt",
+		"cd -L -P ./lnk/.. && cat deep.txt",    // V02: last -P, physical landing
+		"cd -P -L -P ./lnk/.. && cat deep.txt", // V24: last -P
+		"cd -LP ./lnk/.. && cat deep.txt",      // cluster L then P
+		"cd -L -P -P ./lnk/.. && cat deep.txt",
 	}
 	for _, cmd := range allow {
 		v := evalDotDot(t, f, f.root, cmd)

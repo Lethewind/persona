@@ -837,6 +837,7 @@ internal fun coreOrHubErrorRes(lower: String): Int? = when (lower) {
     "saved_prompt_err_text" -> R.string.spacepro_saved_prompts_err_text
     "saved_prompt_err_too_many" -> R.string.spacepro_saved_prompts_err_too_many
     "starred_original_unavailable" -> R.string.spacepro_starred_original_unavailable
+    "agent_op_uncertain" -> R.string.spacepro_agent_op_uncertain
     else -> null
 }
 

@@ -197,7 +197,30 @@ type FrozenPublishResult struct {
 	rendererVersion         string
 	canonicalPayloadHash    string
 	outcome                 outboundcompose.ComposeOutcome
+	// hookAnnotations/hookGuardCodes carry the legal, classified signals from the
+	// outboundhook provider whose candidate was screened. They are advisory
+	// hints only; Core's own Group Review / airlock evaluation stays authoritative.
+	hookAnnotations []HookAnnotation
+	hookGuardCodes  []string
 }
+
+// HookAnnotation is the adapter-local, body-free view of a provider annotation.
+// Only the closed code and severity survive; provider prose is dropped so a
+// provider-controlled message can never reach logs or card text unchanged.
+type HookAnnotation struct {
+	code     string
+	severity string
+}
+
+func newHookAnnotation(code, severity string) HookAnnotation {
+	return HookAnnotation{code: code, severity: severity}
+}
+
+// Code returns the allowlisted annotation classification code.
+func (a HookAnnotation) Code() string { return a.code }
+
+// Severity returns the closed severity token (for example "soft").
+func (a HookAnnotation) Severity() string { return a.severity }
 
 func (f FrozenPublishResult) PendingActionID() string   { return f.pendingActionID }
 func (f FrozenPublishResult) FinalText() string         { return f.finalText }
@@ -228,6 +251,16 @@ func (f FrozenPublishResult) EffectiveAnnotations(applied bool) (missingDecision
 func (f FrozenPublishResult) RendererVersion() string                 { return f.rendererVersion }
 func (f FrozenPublishResult) CanonicalPayloadHash() string            { return f.canonicalPayloadHash }
 func (f FrozenPublishResult) Outcome() outboundcompose.ComposeOutcome { return f.outcome }
+
+// HookAnnotations returns a defensive copy of the classified provider annotations.
+func (f FrozenPublishResult) HookAnnotations() []HookAnnotation {
+	return slices.Clone(f.hookAnnotations)
+}
+
+// HookGuardCodes returns a defensive copy of the provider guard codes.
+func (f FrozenPublishResult) HookGuardCodes() []string {
+	return slices.Clone(f.hookGuardCodes)
+}
 
 // ComponentOption configures a Component instance.
 type ComponentOption func(*Component)
@@ -578,6 +611,7 @@ type Component struct {
 	inFlightMu      sync.Mutex
 	inFlightPublish map[string]*inFlightPublishEntry
 	hook            *HookShadow
+	bridge          modeBridgeState
 }
 
 // New constructs a Component wired to Host's model_config.outbound.compose slot and anonymous
@@ -1016,6 +1050,15 @@ func (c *Component) ComposeSync(ctx context.Context, req AsyncPublishRequest) Fr
 	runCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	pack := c.AssembleContextPack(runCtx, req.contextReq)
+	// Enforce main route: when an outboundhook dispatcher is wired (always in
+	// production via WithHookProviders, including core-only with zero providers),
+	// candidates come from providers and are re-screened by the visiblewrite
+	// airlock. Any failure fails open to the deterministic baseline; the legacy
+	// Core LLM engine is never invoked on this route. A nil hook is the
+	// test/embedding seam that keeps the historical direct-composer path.
+	if req.mode == outboundcompose.ModeEnforce && c.hook != nil {
+		return c.composeEnforceViaHook(runCtx, pendingID, env, pack, req)
+	}
 	res := c.composer.Compose(
 		runCtx,
 		env,
@@ -1269,20 +1312,26 @@ func (c *Component) runAsyncDetachedInternal(
 		runCtx, cancel := context.WithTimeout(baseCtx, deadline)
 		defer cancel()
 		pack := c.AssembleContextPack(runCtx, req.contextReq)
-		res := c.composer.Compose(
-			runCtx,
-			env,
-			pack,
-			outboundcompose.WithComposeMode(req.mode),
-			outboundcompose.WithVerbatimRequest(req.verbatim),
-			outboundcompose.WithUserEdited(req.userEdited),
-		)
 		var frozen FrozenPublishResult
-		if req.mode == outboundcompose.ModeShadow {
-			// Shadow mode NEVER exposes composed text to the publisher; freeze baseline while preserving telemetry.
-			frozen = freezeShadowBaselineResult(pendingID, env, pack, res)
+		if req.mode == outboundcompose.ModeEnforce && c.hook != nil {
+			// Authoritative provider route with Core airlock re-screening and
+			// strict fail-open baseline (never the legacy LLM engine).
+			frozen = c.composeEnforceViaHook(runCtx, pendingID, env, pack, req)
 		} else {
-			frozen = freezePublishResult(pendingID, env, pack, res)
+			res := c.composer.Compose(
+				runCtx,
+				env,
+				pack,
+				outboundcompose.WithComposeMode(req.mode),
+				outboundcompose.WithVerbatimRequest(req.verbatim),
+				outboundcompose.WithUserEdited(req.userEdited),
+			)
+			if req.mode == outboundcompose.ModeShadow {
+				// Shadow mode NEVER exposes composed text to the publisher; freeze baseline while preserving telemetry.
+				frozen = freezeShadowBaselineResult(pendingID, env, pack, res)
+			} else {
+				frozen = freezePublishResult(pendingID, env, pack, res)
+			}
 		}
 		published = true
 		publishFn(baseCtx, frozen)

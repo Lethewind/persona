@@ -1,14 +1,6 @@
 package persona.feature.agents
 
 import java.nio.ByteBuffer
-import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -16,12 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.TODO_IMAGE_MAX_BYTES
 import persona.core.contracts.TODO_IMAGE_MAX_SOURCE_BYTES
-import persona.core.contracts.Todo
-import persona.core.contracts.TodoImage
-import persona.core.contracts.TodoImageUpload
-import persona.core.domain.tasks.TodoImagesSource
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class TodoImagePreparationAndStateTest {
     private fun fakePng(width: Int, height: Int, totalSize: Int = 64): ByteArray {
         val out = ByteArray(maxOf(24, totalSize))
@@ -112,75 +99,6 @@ class TodoImagePreparationAndStateTest {
         assertEquals("capture.jpg", ready.fileName)
         assertEquals(4096, ready.width)
         assertEquals(listOf(Triple(4096, true, 100), Triple(4096, false, 80)), attempts)
-    }
-
-    @Test
-    fun storedImagesStateBoundsConcurrencyRetriesAndIsolatesScopeSwitches() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val scope = CoroutineScope(dispatcher)
-        val inFlight = AtomicInteger(0)
-        val maxInFlight = AtomicInteger(0)
-        val gate = CompletableDeferred<Unit>()
-        var failImg1 = true
-        val calls = mutableListOf<String>()
-
-        val source = object : TodoImagesSource {
-            override suspend fun todoImageBytes(todoId: String, imageId: String, manager: String?): ByteArray {
-                calls += "$todoId/$imageId/$manager"
-                val now = inFlight.incrementAndGet()
-                maxInFlight.accumulateAndGet(now, ::maxOf)
-                try {
-                    gate.await()
-                    if (imageId == "img-1" && failImg1) error("transient")
-                    return fakePng(10, 10)
-                } finally {
-                    inFlight.decrementAndGet()
-                }
-            }
-
-            override suspend fun createTodoWithImages(
-                title: String,
-                notes: String,
-                due: persona.core.contracts.TodoDue?,
-                images: List<TodoImageUpload>,
-                operationId: String?,
-            ): Todo = error("unused")
-        }
-
-        val images = (1..5).map { idx ->
-            TodoImage(id = "img-$idx", mime = MIME_PNG, width = 10, height = 10, url = "/api/v1/todos/t1/images/img-$idx")
-        } + TodoImage(id = "bad", mime = MIME_PNG, width = 10, height = 10, url = "https://evil.example/bad.png")
-        val todo = Todo(id = "t1", title = "With images", manager = "mgr-a", images = images)
-
-        val state = TodoImagesState(source, decodeThumb = { null })
-        state.sync(todo, scope)
-        advanceUntilIdle()
-        // Bad URL filtered out; only 3 running concurrently while gate is held.
-        assertEquals(5, state.entries.size)
-        assertEquals(3, maxInFlight.get())
-
-        gate.complete(Unit)
-        advanceUntilIdle()
-        assertEquals(StoredImageLoadState.Failed, state.entries.first { it.image.id == "img-1" }.state)
-        assertEquals(4, state.entries.count { it.state == StoredImageLoadState.Ready })
-
-        // Re-sync with same metadata does not re-fetch already-ready entries.
-        val beforeCalls = calls.size
-        state.sync(todo.copy(title = "Updated title"), scope)
-        advanceUntilIdle()
-        assertEquals(beforeCalls, calls.size)
-
-        // Retry failed image recovers it.
-        failImg1 = false
-        state.retry("img-1", scope)
-        advanceUntilIdle()
-        assertEquals(StoredImageLoadState.Ready, state.entries.first { it.image.id == "img-1" }.state)
-        assertTrue(calls.all { it.endsWith("/mgr-a") })
-
-        // Scope switch to another manager resets entries cleanly.
-        state.sync(Todo(id = "t2", title = "Other", manager = "mgr-b", images = emptyList()), scope)
-        advanceUntilIdle()
-        assertTrue(state.entries.isEmpty())
     }
 
     @Test

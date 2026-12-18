@@ -46,11 +46,16 @@ type sendWire struct {
 	ClientMsgID string        `json:"client_msg_id,omitempty"`
 }
 
-// sendResultWire is the session.send reply ({ok, queued, context_reset}).
+// sendResultWire is the session.send reply ({ok?, queued, context_reset}).
+// OK is a pointer so the bridge can distinguish an explicit false from an
+// omitted ok field. The runtime protocol treats a successful object that
+// omits ok (for example {queued:true}) as success; only an explicit
+// ok:false is a rejection, matching node/runtimes_calls.go's answer-flag
+// handling.
 type sendResultWire struct {
-	OK           bool `json:"ok"`
-	Queued       bool `json:"queued,omitempty"`
-	ContextReset bool `json:"context_reset,omitempty"`
+	OK           *bool `json:"ok,omitempty"`
+	Queued       bool  `json:"queued,omitempty"`
+	ContextReset bool  `json:"context_reset,omitempty"`
 }
 
 // sessionIDWire is the flat {session_id} payload for session.interrupt and

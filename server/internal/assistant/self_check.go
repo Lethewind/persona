@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/selfcheck"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -552,7 +553,7 @@ func (s *Service) collectSelfCheckAutoReviewBlocked(ctx context.Context, since, 
 			continue
 		}
 		switch {
-		case a.State == autoFailed && isAutoReviewPermissionBlockError(a.Error):
+		case a.State == autoFailed && codereview.IsAutoReviewPermissionBlockError(a.Error):
 			count++
 			if a.EndedAt.After(latestBlocked) {
 				latestBlocked = *a.EndedAt

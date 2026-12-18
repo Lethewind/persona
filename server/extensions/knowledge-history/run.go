@@ -55,7 +55,10 @@ func (d *historyDriver) step(ctx context.Context, work *historyWork, anchors *hi
 	case d.info.HistoryAnchors:
 		searching := anchors != nil && !anchors.Done
 		if anchors != nil && (st.Positions != nil || st.Filter == nil) {
-			changed, nonNumeric := anchors.syncPositions(e, w, &st, d.droppedMentionsFor(w.chat.ID))
+			changed, nonNumeric, err := anchors.syncPositions(e, w, &st, d.droppedMentionsFor(w.chat.ID))
+			if err != nil {
+				return false, halt(true, "anchors_unreadable")
+			}
 			if nonNumeric && searching {
 				// Non-numeric positions fall back to backward AnchorFilter once anchor search completes.
 				return true, nil

@@ -1053,7 +1053,8 @@ Limits: 8 files, 64 KiB each and 192 KiB together; 8 KiB of instructions and 256
 512–16,384 requested output tokens (also capped by the configured model), and 128 KiB of reply text. The host charges
 the direction's daily allowance (default 10, range 1–100) before dispatch, even if the call subsequently fails. It
 resets at the owner's local midnight. `review_quota_exceeded` means wait for the next day; `review_budget_exceeded`
-means reduce the input or requested output. `permission_denied` does not reveal whether another caller's target exists.
+means reduce the input or requested output; `review_truncated` means the model reached its output limit before any
+review text (for example, by spending it on thinking). `permission_denied` does not reveal whether another caller's target exists.
 
 ### Model calls (#6102)
 

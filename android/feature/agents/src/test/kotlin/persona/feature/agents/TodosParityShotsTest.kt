@@ -26,7 +26,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import persona.core.contracts.Machine
 import persona.core.contracts.Session
 import persona.core.contracts.Supervision
 import persona.core.contracts.TaskReview
@@ -57,7 +56,6 @@ class TodosParityShotsTest {
 
     private val now = Instant.parse("2026-11-05T09:30:00Z")
     private fun ago(minutes: Long) = now.minusSeconds(minutes * 60).toString()
-    private val machines = listOf(Machine("mac", "工作笔记本", online = true), Machine("box", "构建服务器", online = true))
     private val sessions = listOf(
         Session("mac", "s1", title = "修登录页", cwd = "/code/app", state = "needs_you", spaceId = "w1", spaceName = "app", slotName = "1",
             lastText = "要跑一下测试吗？", updatedAt = ago(2)),
@@ -126,13 +124,8 @@ class TodosParityShotsTest {
                         "empty" -> TodosScreen(emptyList(), emptyList(), null, onBack = {}, onOpenTodo = {}, now = now)
                         // The current assistant offline (the hub's list leaves it out): offline, not "no to-dos" (#3374 follow-up).
                         "offline" -> TodosScreen(emptyList(), emptyList(), null, onBack = {}, onOpenTodo = {}, now = now, assistant = offline)
-                        "held" -> TodoDetailScreen("t2", todos, machines, sessions, null, onBack = {}, onOpenSession = {}, onHandOff = {}, now = now)
-                        "detail" -> TodoDetailScreen("t1", todos, machines, sessions, null, onBack = {}, onOpenSession = {}, onHandOff = {}, now = now)
                         "cancelled-list" -> TodosScreen(listOf(cancelled), sessions, null, onBack = {}, onOpenTodo = {}, now = now)
-                        "lineage" -> TodoDetailScreen("new", listOf(cancelled), machines, sessions, null, onBack = {}, onOpenSession = {}, onHandOff = {}, now = now)
                         "accepted-owner-list" -> TodosScreen(listOf(acceptedOwner), emptyList(), null, onBack = {}, onOpenTodo = {}, now = now)
-                        "accepted-owner-detail" -> TodoDetailScreen("accepted-owner", listOf(acceptedOwner), machines, emptyList(), null,
-                            onBack = {}, onOpenSession = {}, onHandOff = {}, now = now)
                         "picker" -> TodoPickerSheet(todos, { k -> sessions.firstOrNull { it.key == k } }, onDismiss = {}, onPick = {},
                             onCreate = {}, unlink = "移出待办" to {})
                     }
@@ -164,13 +157,6 @@ class TodosParityShotsTest {
     @Test fun listHeldGlass() = shot("list", AppStyle.Glass, false, "停留在 PR 阶段 · 受阻于「等你批准合并」 · 要你点头")
     @Test fun listHeldBoardDark() = shot("list", AppStyle.Board, true, "停留在 PR 阶段 · 受阻于「等你批准合并」 · 要你点头")
 
-    @Test fun heldGlass() = shot("held", AppStyle.Glass, false, "受阻于「等你批准合并」")
-    @Test fun heldGlassDark() = shot("held", AppStyle.Glass, true, "受阻于「等你批准合并」")
-    @Test fun heldBrief() = shot("held", AppStyle.Brief, false, "受阻于「等你批准合并」")
-    @Test fun heldBriefDark() = shot("held", AppStyle.Brief, true, "受阻于「等你批准合并」")
-    @Test fun heldBoard() = shot("held", AppStyle.Board, false, "受阻于「等你批准合并」")
-    @Test fun heldBoardDark() = shot("held", AppStyle.Board, true, "受阻于「等你批准合并」")
-
     @Test fun listSectionsGlass() = shot("list-sections", AppStyle.Glass, false, "PR 待合并")
     @Test fun listSectionsGlassDark() = shot("list-sections", AppStyle.Glass, true, "已交付·待看")
 
@@ -189,29 +175,12 @@ class TodosParityShotsTest {
     @Test fun offlineGlass() = shot("offline", AppStyle.Glass, false, "最后同步于 3 小时前。它上线后这里会更新。")
     @Test fun offlineGlassDark() = shot("offline", AppStyle.Glass, true, "家里 离线")
 
-    @Test fun detailGlass() = shot("detail", AppStyle.Glass, false, "由 修登录页 派出")
-    @Test fun detailGlassDark() = shot("detail", AppStyle.Glass, true, "由 修登录页 派出")
-    @Test fun detailBrief() = shot("detail", AppStyle.Brief, false, "由 修登录页 派出")
-    @Test fun detailBriefDark() = shot("detail", AppStyle.Brief, true, "由 修登录页 派出")
-    @Test fun detailBoard() = shot("detail", AppStyle.Board, false, "由 修登录页 派出")
-    @Test fun detailBoardDark() = shot("detail", AppStyle.Board, true, "由 修登录页 派出")
-
     @Test fun cancelledListGlass() = shot("cancelled-list", AppStyle.Glass, false, "已取消：需求调整，按新方案重新验证")
     @Test fun cancelledListGlassDark() = shot("cancelled-list", AppStyle.Glass, true, "已取消：需求调整，按新方案重新验证")
     @Test fun cancelledListBrief() = shot("cancelled-list", AppStyle.Brief, false, "已取消：需求调整，按新方案重新验证")
     @Test fun cancelledListBriefDark() = shot("cancelled-list", AppStyle.Brief, true, "已取消：需求调整，按新方案重新验证")
     @Test fun cancelledListBoard() = shot("cancelled-list", AppStyle.Board, false, "已取消：需求调整，按新方案重新验证")
     @Test fun cancelledListBoardDark() = shot("cancelled-list", AppStyle.Board, true, "已取消：需求调整，按新方案重新验证")
-
-    @Test fun lineageGlass() = shot("lineage", AppStyle.Glass, false, "接手自 验证原方案")
-    @Test fun lineageGlassDark() = shot("lineage", AppStyle.Glass, true, "接手自 验证原方案")
-    @Test fun lineageBrief() = shot("lineage", AppStyle.Brief, false, "接手自 验证原方案")
-    @Test fun lineageBriefDark() = shot("lineage", AppStyle.Brief, true, "接手自 验证原方案")
-    @Test fun lineageBoard() = shot("lineage", AppStyle.Board, false, "接手自 验证原方案")
-    @Test fun lineageBoardDark() = shot("lineage", AppStyle.Board, true, "接手自 验证原方案")
-
-    @Test @Config(fontScale = 1.3f)
-    fun lineageLargeFont() = shot("lineage", AppStyle.Glass, false, "接手自 验证原方案", suffix = "-large")
 
     @Test @Config(fontScale = 1.3f)
     fun cancelledListLargeFontDark() = shot("cancelled-list", AppStyle.Glass, true, "已取消：需求调整，按新方案重新验证", suffix = "-large")
@@ -222,13 +191,6 @@ class TodosParityShotsTest {
     @Test fun acceptedOwnerListBriefDark() = shot("accepted-owner-list", AppStyle.Brief, true, "等你回复")
     @Test fun acceptedOwnerListBoard() = shot("accepted-owner-list", AppStyle.Board, false, "等你回复")
     @Test fun acceptedOwnerListBoardDark() = shot("accepted-owner-list", AppStyle.Board, true, "等你回复")
-
-    @Test fun acceptedOwnerDetailGlass() = shot("accepted-owner-detail", AppStyle.Glass, false, "等你回复")
-    @Test fun acceptedOwnerDetailGlassDark() = shot("accepted-owner-detail", AppStyle.Glass, true, "等你回复")
-    @Test fun acceptedOwnerDetailBrief() = shot("accepted-owner-detail", AppStyle.Brief, false, "等你回复")
-    @Test fun acceptedOwnerDetailBriefDark() = shot("accepted-owner-detail", AppStyle.Brief, true, "等你回复")
-    @Test fun acceptedOwnerDetailBoard() = shot("accepted-owner-detail", AppStyle.Board, false, "等你回复")
-    @Test fun acceptedOwnerDetailBoardDark() = shot("accepted-owner-detail", AppStyle.Board, true, "等你回复")
 
     @Test fun pickerGlass() = shot("picker", AppStyle.Glass, false, "创建并挂上")
     @Test fun pickerGlassDark() = shot("picker", AppStyle.Glass, true, "创建并挂上")

@@ -10,7 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/botport"
 	"github.com/nwverse/persona/server/internal/channel"
-	"github.com/nwverse/persona/server/internal/collab"
+	"github.com/nwverse/persona/server/internal/collabport"
 	"github.com/nwverse/persona/server/internal/collabwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -133,7 +133,7 @@ func (r collabLarkRequest) selected(seats []collabwire.GroupMember) []collabwire
 	})
 }
 
-func newCollabLarkRequest(ctx context.Context, eng *collab.Engine, template collabwire.GroupID, topic string, names []string) (collabLarkRequest, error) {
+func newCollabLarkRequest(ctx context.Context, eng collabport.Engine, template collabwire.GroupID, topic string, names []string) (collabLarkRequest, error) {
 	var req collabLarkRequest
 	seats, err := collabLarkSeats(ctx, eng, template)
 	if err != nil {

@@ -6,6 +6,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import persona.core.contracts.HubScope
 import persona.core.contracts.ImageLimitsTable
+import persona.core.contracts.Interaction
+import persona.core.contracts.Item
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.ChatComposerService
@@ -59,6 +61,93 @@ internal class SpatialHubRuntime(
 
     /** Monotonic hub-lifecycle generation guarded by [hubStorageLock]. */
     var lifecycleGen: Long = 0L
+
+    /** Monotonic counter bumped on every live `SessionsEvent` / `SessionRowEvent` under [hubStorageLock]. */
+    var sessionsEventSeq: Long = 0L
+
+    /** Monotonic counter bumped on every live `InteractionEvent` / `InteractionResolvedEvent` / `InteractionReansweredEvent` under [hubStorageLock]. */
+    var interactionsEventSeq: Long = 0L
+
+    sealed interface SessionWsMutation {
+        data class MachineSnapshot(val machineId: String, val sessions: List<Session>) : SessionWsMutation
+        data class RowUpsert(val session: Session) : SessionWsMutation
+    }
+
+    data class InteractionWsMutation(
+        val id: String,
+        val replacement: Interaction?,
+    )
+
+    private val recentSessionMutations = ArrayDeque<Pair<Long, SessionWsMutation>>()
+    private val recentInteractionMutations = ArrayDeque<Pair<Long, InteractionWsMutation>>()
+
+    /** Synthetic Demo sessions created locally by Demo Fork/Restore (never known to `DemoHub`). */
+    val demoSyntheticItems = LinkedHashMap<SessionKey, MutableList<Item>>()
+
+    fun recordSessionsEventLocked(machineId: String, sessions: List<Session>) {
+        sessionsEventSeq += 1L
+        recentSessionMutations.addLast(sessionsEventSeq to SessionWsMutation.MachineSnapshot(machineId, sessions))
+        while (recentSessionMutations.size > MAX_WAL_MUTATIONS) recentSessionMutations.removeFirst()
+    }
+
+    fun recordSessionRowEventLocked(session: Session) {
+        sessionsEventSeq += 1L
+        recentSessionMutations.addLast(sessionsEventSeq to SessionWsMutation.RowUpsert(session))
+        while (recentSessionMutations.size > MAX_WAL_MUTATIONS) recentSessionMutations.removeFirst()
+    }
+
+    fun recordInteractionMutationLocked(interactionId: String, replacement: Interaction?) {
+        interactionsEventSeq += 1L
+        recentInteractionMutations.addLast(interactionsEventSeq to InteractionWsMutation(interactionId, replacement))
+        while (recentInteractionMutations.size > MAX_WAL_MUTATIONS) recentInteractionMutations.removeFirst()
+    }
+
+    fun recordInteractionReansweredLocked() {
+        interactionsEventSeq += 1L
+    }
+
+    /**
+     * Replays any WebSocket session events received after [startEventSeq] onto the HTTP [snapshot],
+     * preserving newer live updates without discarding other machines' sessions.
+     * Returns null only when the bounded WAL overflowed (caller schedules a replacement refresh).
+     * Caller MUST hold [hubStorageLock].
+     */
+    fun replaySessionsSinceLocked(snapshot: List<Session>, startEventSeq: Long): List<Session>? {
+        if (sessionsEventSeq == startEventSeq) return snapshot
+        val firstKeptSeq = recentSessionMutations.firstOrNull()?.first
+        if (firstKeptSeq == null || firstKeptSeq > startEventSeq + 1L) return null
+        var merged = snapshot
+        for ((seq, mutation) in recentSessionMutations) {
+            if (seq <= startEventSeq) continue
+            merged = when (mutation) {
+                is SessionWsMutation.MachineSnapshot ->
+                    merged.filterNot { it.machineId == mutation.machineId } + mutation.sessions
+                is SessionWsMutation.RowUpsert ->
+                    SpatialServerEventProjection.upsertSessionRow(merged, mutation.session)
+            }
+        }
+        return merged
+    }
+
+    /**
+     * Replays any WebSocket interaction mutations received after [startInteractionsSeq] onto [snapshot],
+     * preserving newer live approvals/resolutions without dropping unrelated pending approvals.
+     * Returns null only when the bounded WAL overflowed (caller schedules a replacement refresh).
+     * Caller MUST hold [hubStorageLock].
+     */
+    fun replayInteractionsSinceLocked(snapshot: List<Interaction>, startInteractionsSeq: Long): List<Interaction>? {
+        if (interactionsEventSeq == startInteractionsSeq) return snapshot
+        val after = recentInteractionMutations.filter { it.first > startInteractionsSeq }
+        if (after.isEmpty()) return snapshot
+        val oldestKept = recentInteractionMutations.firstOrNull()?.first ?: return null
+        if (recentInteractionMutations.size >= MAX_WAL_MUTATIONS && oldestKept > startInteractionsSeq + 1L) return null
+        var merged = snapshot
+        for ((_, mutation) in after) {
+            val remaining = merged.filterNot { it.id == mutation.id }
+            merged = if (mutation.replacement == null) remaining else remaining + mutation.replacement
+        }
+        return merged
+    }
 
     /**
      * Archived or otherwise unlisted assistant sessions opened via Hub chat search. Preserved across
@@ -178,7 +267,16 @@ internal class SpatialHubRuntime(
         activeToken = null
         activeFingerprint = null
         activeSystemOrigins = emptySet()
+        sessionsEventSeq = 0L
+        interactionsEventSeq = 0L
+        recentSessionMutations.clear()
+        recentInteractionMutations.clear()
+        demoSyntheticItems.clear()
         searchOpenedSessions.clear()
         return previousDemo to previousLive
+    }
+
+    companion object {
+        private const val MAX_WAL_MUTATIONS = 64
     }
 }

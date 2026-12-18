@@ -11,6 +11,7 @@ import (
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -20,8 +21,6 @@ import (
 const (
 	approvalJournalKey           = "assistant.approval_clarifications"
 	approvalRestartCancelledText = prompts.ApprovalRestartCancelledText
-	invalidationSummaryRunes     = 200
-	invalidationLabelRunes       = 80
 )
 
 var (
@@ -64,30 +63,10 @@ type approvalJournalEntry struct {
 	live bool
 }
 
-// safeInteractionSummary extracts only the minimum safe human-readable context
-// needed for a terminal or invalidation notice. It never reads ToolInput,
-// EditableText, Screen, full Plan text, or secret prompt/field content.
+// safeInteractionSummary is the root's one-line forwarder of the pure summary
+// rule that moved to cardpolicy.SafeInteractionSummary (#34788).
 func safeInteractionSummary(ix proto.Interaction) string {
-	if ix.Secret || hasSecretField(ix) {
-		return clip(oneLine(cmp.Or(ix.ToolTitle, ix.ToolName, "secret confirmation")), invalidationLabelRunes)
-	}
-	if ix.Kind == proto.IxQuestion && len(ix.Questions) > 0 {
-		if line := strings.TrimSpace(questionLine(ix)); line != "" {
-			return clip(oneLine(line), invalidationSummaryRunes)
-		}
-	}
-	if summary := strings.TrimSpace(ix.Summary); summary != "" {
-		return clip(oneLine(summary), invalidationSummaryRunes)
-	}
-	if ix.Kind == proto.IxPlan && strings.TrimSpace(ix.Plan) != "" {
-		if title := strings.TrimSpace(planTitle(ix.Plan)); title != "" {
-			return clip(oneLine(title), invalidationSummaryRunes)
-		}
-	}
-	if ix.Kind == proto.IxElicitation && ix.Elicitation != nil && strings.TrimSpace(ix.Elicitation.Message) != "" {
-		return clip(oneLine(ix.Elicitation.Message), invalidationSummaryRunes)
-	}
-	return clip(oneLine(cmp.Or(ix.ToolTitle, ix.ToolName)), invalidationLabelRunes)
+	return cardpolicy.SafeInteractionSummary(ix)
 }
 
 func (s *Service) loadApprovalJournalLocked(ctx context.Context) bool {
@@ -256,30 +235,17 @@ func (s *Service) approvalJournalAborted(ctx context.Context, ix proto.Interacti
 
 // approvalResultText always names the literal interaction ID and says that the
 // original card is no longer waiting, including when execution is uncertain.
+// The wording rule lives in cardpolicy (#34788); this is the root forwarder.
 func approvalResultText(id, status, text string) string {
-	return approvalResultTextWithSummary(id, status, "", text)
+	return cardpolicy.ApprovalResultText(id, status, text)
 }
 
 func approvalResultTextWithSummary(id, status, summary, text string) string {
-	word := map[string]string{
-		"resolved": "applied", "approved": "approved", "covered": "covered by a newer Always allow", "denied": "denied", "expired": "expired",
-		"replaced": "replaced", "stale": "stale and cancelled", "cancelled": "cancelled", "dismissed": "dismissed",
-		"failed": "left with an uncertain execution outcome",
-	}[status]
-	if word == "" {
-		word = "finished"
-	}
-	if summary != "" {
-		return fmt.Sprintf("Approval %s is %s and is no longer pending. Original request: %s. %s", id, word, summary, text)
-	}
-	return fmt.Sprintf("Approval %s is %s and is no longer pending. %s", id, word, text)
+	return cardpolicy.ApprovalResultTextWithSummary(id, status, summary, text)
 }
 
 func questionInvalidationResultText(id, summary string) string {
-	if summary != "" {
-		return fmt.Sprintf("Question %s was cancelled by a restart or upgrade and is no longer pending. Original question: %s. Nothing was applied. Create a fresh ask_user card if you still need the user's answer.", id, summary)
-	}
-	return fmt.Sprintf("Question %s was cancelled by a restart or upgrade and is no longer pending. Nothing was applied. Create a fresh ask_user card if you still need the user's answer.", id)
+	return cardpolicy.QuestionInvalidationText(id, summary)
 }
 
 func (b *approvalBook) upsertJournalOccurrenceLocked(ix proto.Interaction, createdAt time.Time, fingerprint string) (*approvalJournalEntry, string) {
@@ -406,20 +372,7 @@ func (s *Service) approvalJournalFinalized(ctx context.Context, entry approvalJo
 }
 
 func recoveredTerminalJournalStatus(ix proto.Interaction, status string, resolution *proto.Resolution) string {
-	if status != "resolved" {
-		return status
-	}
-	if resolution != nil {
-		switch {
-		case ix.Detachable && resolution.UserAllowed() && resolution.Remembered:
-			return "covered"
-		case ix.Detachable && resolution.UserAllowed():
-			return "approved"
-		case resolution.UserDenied():
-			return "denied"
-		}
-	}
-	return "resolved"
+	return cardpolicy.RecoveredTerminalStatus(ix, status, resolution)
 }
 
 // adoptRecoveredTerminal reconciles a stale restart-delivery entry with the
@@ -676,7 +629,7 @@ func (a approvalJournalEntry) resultMarker() string {
 }
 
 func consumedContinuationText(id string) string {
-	return fmt.Sprintf("Approval %s is no longer pending. Its one-time continuation was already consumed or is no longer available. Do not retry it automatically; check whether the exact call already ran.", id)
+	return cardpolicy.ConsumedContinuationText(id)
 }
 
 // tryQueuedApprovalRelay rechecks a detached continuation at the last possible
@@ -793,10 +746,7 @@ func (s *Service) lookupInteractionSummary(ctx context.Context, id string) strin
 // needs a safe invalidation notice to issue a fresh card. Resumable cards keep
 // their existing restart behavior, and coding-agent / one-shot cards are untouched.
 func shouldNotifyRestartInvalidated(ix proto.Interaction) bool {
-	if ix.Resumable || ix.MachineID == "" || ix.SessionID == "" {
-		return false
-	}
-	return ix.ToolName == "ask_user" || ix.CanClarify
+	return cardpolicy.RestartInvalidationNotified(ix)
 }
 
 // recordRestartInvalidation queues one contextual invalidation notice on the

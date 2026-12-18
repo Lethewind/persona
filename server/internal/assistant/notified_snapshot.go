@@ -2,11 +2,10 @@ package assistant
 
 import (
 	"context"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/notifylog"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -22,9 +21,9 @@ import (
 // watch's mail subject). So the section lists only the records of the sources whose title the assistant or a routine
 // wrote (notifiedSource), and renders every title as a quoted, escaped, unmistakably untrusted string.
 const (
-	notifiedSnapshotWindow = 12 * time.Hour // the delivery dedup window: older ones no longer suppress anything
-	notifiedSnapshotMax    = 5
-	notifiedSnapshotTitle  = 60 // runes of a title: enough to recognise the matter
+	notifiedSnapshotWindow = notifylog.SnapshotWindow // the delivery dedup window: older ones no longer suppress anything
+	notifiedSnapshotMax    = notifylog.SnapshotMax
+	notifiedSnapshotTitle  = notifylog.SnapshotTitle // runes of a title: enough to recognise the matter
 	// notifiedColdWait is how long a message waits for the log's first read after a restart before it says the list
 	// is unavailable. The read itself runs on, off the message's way.
 	notifiedColdWait = 300 * time.Millisecond
@@ -113,35 +112,10 @@ func (s *Service) readNotified(ctx context.Context, now time.Time) ([]prompts.Sn
 	return list, total, true
 }
 
-// notifiedForSnapshot applies the section's filters to the log's records: notifications of a source the section
-// lists (notifiedSource) that were sent in the main space (positively: a record whose space could not be told is of
-// no space we know), inside the window, whose delivery did not fail (a failed push told nobody; the failure has its
-// own follow-up).
+// notifiedForSnapshot keeps the root call sites and the combination Filters test on the real root allowlist; the
+// filter/window/clip/truncation implementation is the pure notifylog.SnapshotList (B2 extraction).
 func notifiedForSnapshot(items []assistantwire.NotificationRecord, now time.Time, loc *time.Location) ([]prompts.SnapshotNotified, int) {
-	var all []prompts.SnapshotNotified
-	for _, it := range items {
-		if !it.SpaceKnown || it.Space != "" || it.DeliveryFailed || it.At.IsZero() || it.At.After(now) || now.Sub(it.At) > notifiedSnapshotWindow {
-			continue
-		}
-		if !notifiedSource(it.Kind, it.Source) {
-			continue
-		}
-		title := clip(oneLine(strings.TrimSpace(it.Title)), notifiedSnapshotTitle-1) // clip adds an ellipsis: at most notifiedSnapshotTitle in all
-		if title == "" {
-			continue
-		}
-		level := it.PushLevel
-		if level != assistantwire.LevelP0 && level != assistantwire.LevelP1 && level != assistantwire.LevelP2 {
-			level = ""
-		}
-		all = append(all, prompts.SnapshotNotified{At: it.At.In(loc), Level: level, Title: title, Held: it.Held})
-	}
-	slices.SortStableFunc(all, func(a, b prompts.SnapshotNotified) int { return a.At.Compare(b.At) })
-	total := len(all)
-	if len(all) > notifiedSnapshotMax {
-		all = all[len(all)-notifiedSnapshotMax:]
-	}
-	return all, total
+	return notifylog.SnapshotList(items, now, loc, notifiedSource)
 }
 
 // contextRevisions numbers the snapshots the hub makes, in the order their live parts were read: a node that has

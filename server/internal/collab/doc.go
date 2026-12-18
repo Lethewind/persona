@@ -20,16 +20,9 @@ package collab
 import "errors"
 
 // Sentinel errors returned by collab store, org graph, orchestration state machine, and messaging adapter operations.
+// The orchestration/group errors are aliased to the neutral collabport values in port.go so extmgr maps them without
+// importing this package; the organization graph's own errors stay here.
 var (
-	ErrNotFound                 = errors.New("collab: entity not found")
-	ErrDuplicateEntity          = errors.New("collab: duplicate entity")
-	ErrInvalidInput             = errors.New("collab: invalid input")
-	ErrInvalidPolicy            = errors.New("collab: invalid or unsupported run policy")
-	ErrInvalidTransition        = errors.New("collab: invalid run state transition")
-	ErrNotGroupMember           = errors.New("collab: participant is not a member of the group")
-	ErrUnauthorizedSpeaker      = errors.New("collab: participant does not hold authorization for this action")
-	ErrStaleTurnPermit          = errors.New("collab: stale or mismatched single-turn permit")
-	ErrGuardrailTripped         = errors.New("collab: run stopped by safety guardrail")
 	ErrSelfReportingEdge        = errors.New("collab: org node cannot report to itself")
 	ErrDuplicateReportingParent = errors.New("collab: org node already has an active reporting parent in this cycle")
 	ErrCycleDetected            = errors.New("collab: edge creates a cycle in the organization graph")

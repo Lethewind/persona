@@ -65,6 +65,9 @@ const (
 	sigLeaderStuck = "leader_stuck"
 	// sigLeaderDown: a direction lead's launcher cannot fall back (#33594); the kind and wording live in leaderdown.
 	sigLeaderDown = leaderdown.Kind
+	// sigDirectionIdle: a direction's round left nothing that will wake it and it has sat idle past
+	// assistant.direction_idle_hours (leader_reports.go, #33595): one line in main, no push. Direction-level, no to-do.
+	sigDirectionIdle = "direction_idle"
 	// sigCheck: a recurring schedule linked to the task (schedule_todo.go) has news of it, the hub's and never its
 	// Agent's (#11587). Report says which: its check saw no progress, could not save what it saw, or the owner
 	// answered the decision it raised (checkDecided), which did not go to the Agent.
@@ -404,6 +407,10 @@ func (g superviseSignal) id() string {
 	if g.Kind == sigNeedsUserExternalInfo {
 		// The key includes the source event ID and the decision round, so feedback can share a digest.
 		return g.Todo + "|" + g.Kind + "@" + g.Key
+	}
+	if g.Kind == sigDirectionIdle {
+		// Direction-level (no to-do): the key already names the lead and the idle stretch, so leads never collide.
+		return g.Kind + "@" + g.Key
 	}
 	return g.Todo + "|" + g.Kind
 }

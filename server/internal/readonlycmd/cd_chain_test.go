@@ -92,20 +92,20 @@ func TestCDChainPropagationAllow(t *testing.T) {
 		id  string
 		cmd string
 	}{
-		{"C01-cd-and-sed-rel", "cd sub && sed -n '1,10p' deep.txt"},
+		{"C01-cd-and-sed-rel", "cd ./sub && sed -n '1,10p' deep.txt"},
 		{"C02-cd-and-sed-abs", "cd " + f.sub + " && sed -n '1,10p' deep.txt"},
-		{"C03-cd-and-cat", "cd sub && cat deep.txt"},
-		{"C04-cd-semicolon", "cd sub; sed -n '1,10p' deep.txt"},
-		{"C05-cd-node-modules", "cd node_modules/pkg && sed -n '1,5p' index.js"},
-		{"C06-cd-symlink-dir", "cd links/inside-dir && sed -n '1,5p' a.go"},
-		{"C09-cd-pwd", "cd sub && pwd"},
+		{"C03-cd-and-cat", "cd ./sub && cat deep.txt"},
+		{"C04-cd-semicolon", "cd ./sub; sed -n '1,10p' deep.txt"},
+		{"C05-cd-node-modules", "cd ./node_modules/pkg && sed -n '1,5p' index.js"},
+		{"C06-cd-symlink-dir", "cd ./links/inside-dir && sed -n '1,5p' a.go"},
+		{"C09-cd-pwd", "cd ./sub && pwd"},
 		{"C10-cd-sibling-git", "cd " + f.sib + " && git status"},
-		{"C11-cd-bare", "cd sub"},
-		{"C13-cd-then-abs-sed", "cd sub && sed -n '1,10p' " + filepath.Join(f.sub, "deep.txt")},
-		{"multi-cd-dotdot", "cd sub && cd .. && cat README.md"},
-		{"multi-cd-forward", "cd sub && cd ../node_modules/pkg && sed -n '1,3p' index.js"},
-		{"cd-dash-P", "cd -P sub && cat deep.txt"},
-		{"cd-dash-dash", "cd -- sub && cat deep.txt"},
+		{"C11-cd-dotslash", "cd ./sub"},
+		{"C13-cd-then-abs-sed", "cd ./sub && sed -n '1,10p' " + filepath.Join(f.sub, "deep.txt")},
+		{"multi-cd-dotdot", "cd ./sub && cd .. && cat README.md"},
+		{"multi-cd-forward", "cd ./sub && cd ../node_modules/pkg && sed -n '1,3p' index.js"},
+		{"cd-dash-P", "cd -P ./sub && cat deep.txt"},
+		{"cd-dash-dash", "cd -- ./sub && cat deep.txt"},
 		{"external-ordinary-dir-bare", "cd " + f.outside},
 		{"external-ordinary-dir-read", "cd " + f.outside + " && cat secret.txt"},
 		{"no-cd-reader-still-works", "sed -n '1,5p' src/a.go"},
@@ -133,8 +133,9 @@ func TestCDChainPropagationDeny(t *testing.T) {
 		{"cd-credential-dir", "cd " + filepath.Join(f.root, ".ssh") + " && cat id_rsa", "deny_protected_path"},
 		{"cd-state-dir", "cd " + f.state + " && cat state.txt", "deny_protected_path"},
 		// Missing / non-directory cd targets must not be accepted as effective cwd.
-		{"cd-missing", "cd does-not-exist && cat deep.txt", "deny_cd_chain"},
-		{"cd-to-file", "cd src/a.go", "deny_cd_chain"},
+		// The operands use "./" so the CDPATH guard passes and the target checks run.
+		{"cd-missing", "cd ./does-not-exist && cat deep.txt", "deny_cd_chain"},
+		{"cd-to-file", "cd ./src/a.go", "deny_cd_chain"},
 		// Non-static / multi-arg / unsupported cd forms stay fail-closed.
 		{"cd-bare-home", "cd", "deny_cd_chain"},
 		{"cd-dash-oldpwd", "cd -", "deny_cd_chain"},
@@ -150,12 +151,13 @@ func TestCDChainPropagationDeny(t *testing.T) {
 		// Subshells remain the pre-existing conservative syntax denial.
 		{"C07-subshell-and", "(cd sub && sed -n '1,10p' deep.txt)", "deny_shell_syntax"},
 		{"C08-subshell-semi", "(cd sub; sed -n '1,10p' deep.txt)", "deny_shell_syntax"},
-		// Writes / redirections are not relaxed by propagation.
-		{"cd-sed-inplace", "cd sub && sed -i 's/a/b/' deep.txt", ""},
-		{"cd-rm", "cd sub && rm deep.txt", ""},
-		{"cd-redirect", "cd sub && cat deep.txt > out.txt", "deny_shell_syntax"},
-		{"cd-echo-redirect", "cd sub && echo x > deep.txt", "deny_shell_syntax"},
-		{"cd-rm-rf", "cd sub && rm -rf .", ""},
+		// Writes / redirections are not relaxed by propagation. Use "./" operands
+		// so the cd reaches propagation and the write guard still decides.
+		{"cd-sed-inplace", "cd ./sub && sed -i 's/a/b/' deep.txt", ""},
+		{"cd-rm", "cd ./sub && rm deep.txt", ""},
+		{"cd-redirect", "cd ./sub && cat deep.txt > out.txt", "deny_shell_syntax"},
+		{"cd-echo-redirect", "cd ./sub && echo x > deep.txt", "deny_shell_syntax"},
+		{"cd-rm-rf", "cd ./sub && rm -rf .", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.id, func(t *testing.T) {
@@ -184,7 +186,7 @@ func TestCDChainMissingRelativeToleranceLocksZ01(t *testing.T) {
 // historical conservative path: cd stays denied without a local filesystem.
 func TestCDChainCardScopeDoesNotPropagate(t *testing.T) {
 	f := setupCDFixture(t)
-	raw, _ := json.Marshal(map[string]string{"command": "cd sub && cat deep.txt"})
+	raw, _ := json.Marshal(map[string]string{"command": "cd ./sub && cat deep.txt"})
 	if Safe(raw, f.root) {
 		t.Fatal("card Safe must remain conservative for cd chains (no local resolution)")
 	}
@@ -202,7 +204,7 @@ func TestCDChainExternalReceivesEffectiveCwd(t *testing.T) {
 		}
 		return false, false
 	}
-	v := evalCDDispatch(t, f, "cd sub && probeext x", ext)
+	v := evalCDDispatch(t, f, "cd ./sub && probeext x", ext)
 	if !v.Allowed {
 		t.Fatalf("external handled segment should allow, got code=%s", v.Code)
 	}

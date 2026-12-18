@@ -52,11 +52,8 @@ func NewEndpointMux(persona, coding, ensemble TurnTransport) *EndpointMux {
 // filing its answer, stopping its run.
 const cancelTimeout = 10 * time.Second
 
-// ErrDispatchDenied marks an owner refusal, distinct from a delivery failure.
-var ErrDispatchDenied = errors.New("collab: owner declined this dispatch")
-
-// ErrUnreachableMember is a turn for a member no transport reaches.
-var ErrUnreachableMember = errors.New("collab: no transport reaches this member")
+// ErrDispatchDenied and ErrUnreachableMember are the collabport sentinel aliases
+// declared in port.go.
 
 // DispatchTurn implements TurnTransport.
 func (m *EndpointMux) DispatchTurn(ctx context.Context, req collabwire.TurnDispatchRequest) (collabwire.TurnDispatchOutput, error) {

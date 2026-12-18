@@ -1,7 +1,10 @@
 package secondopinion
 
 import (
+	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -77,5 +80,31 @@ func TestAdvisoryReportLocales(test *testing.T) {
 				test.Errorf("%s: missing %s", lang, key)
 			}
 		}
+	}
+}
+
+// The review route answers a reply that is not a complete review with 422, so the host can tell it from an
+// unavailable reviewer; a mismatched snapshot stays a 502 (#34734).
+func TestReviewRouteStatus(test *testing.T) {
+	plan := wire.ReviewSnapshot{Kind: wire.ReviewSourceKindPlan, ContentHash: "sha256:" + strings.Repeat("a", 64)}
+	const good = `{"outcome":"no_blocking_found","summary":"Fine","findings":[],"uncovered_scope":[]}`
+	for _, tc := range []struct {
+		name   string
+		result wire.ReviewRunResult
+		status int
+	}{
+		{"complete", wire.ReviewRunResult{Snapshot: plan, Text: good}, http.StatusOK},
+		{"truncated", wire.ReviewRunResult{Snapshot: plan, Text: good, Truncated: true}, http.StatusUnprocessableEntity},
+		{"not JSON", wire.ReviewRunResult{Snapshot: plan, Text: "The plan looks fine but"}, http.StatusUnprocessableEntity},
+		{"mismatched snapshot", wire.ReviewRunResult{Snapshot: wire.ReviewSnapshot{Kind: wire.ReviewSourceKindDecision, ContentHash: plan.ContentHash}, Text: good}, http.StatusBadGateway},
+	} {
+		test.Run(tc.name, func(test *testing.T) {
+			raw, _ := json.Marshal(card{Kind: "plan", PlanID: "plan", Lang: "en", Result: &tc.result})
+			out := httptest.NewRecorder()
+			routes().ServeHTTP(out, httptest.NewRequest(http.MethodPost, "/api/v1/modules/second-opinion/review", bytes.NewReader(raw)))
+			if out.Code != tc.status {
+				test.Fatalf("status %d, want %d: %s", out.Code, tc.status, out.Body)
+			}
+		})
 	}
 }

@@ -2280,7 +2280,8 @@ struct StarterComposer: View {
                 dialing
                     .transition(.opacity)
             } else if let shell {
-                ShellComposerBar(placeholder: placeholder ?? String(localized: "Ask \(model.assistantShownName)"), text: textBinding, selection: $selection,
+                ShellComposerBar(placeholder: placeholder ?? String(localized: "Ask \(model.assistantShownName)"),
+                                 showsFieldHoldPrompt: placeholder == nil, text: textBinding, selection: $selection,
                                  focused: {
                                      #if os(iOS)
                                      $shellFocused

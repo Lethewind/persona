@@ -125,6 +125,14 @@ func (s *Component) TurnEnded(ctx context.Context, machine, sid string) {
 }
 
 func (s *Component) completeSessionReviewFlight(ctx context.Context, run Review, res assistantwire.CodeReviewResult) {
+	if codereview.CleanModelID(res.Model) == "" && run.ReviewerID != "" {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		if c, ok := s.host.Session(sctx, run.MachineID, run.ReviewerID); ok {
+			res.Model = codereview.CleanModelID(c.Model)
+		}
+		cancel()
+	}
+	res.Model = cmp.Or(codereview.CleanModelID(res.Model), codereview.CleanModelID(run.Model))
 	attempted, cleaned := s.host.CodeReviewCoord().CompleteAndClean(ctx, s.host.CodeReviewHost(), run.ID, run.MachineID, run.ReviewerID, run.Worktree, res)
 	if cleaned {
 		now := time.Now().UTC()

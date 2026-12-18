@@ -44,8 +44,7 @@ const (
 
 // attendState is the Service's part for attended meetings.
 type attendState struct {
-	feed  attendFeeder
-	turns meetingTurnBook // meeting_turns.go
+	feed attendFeeder
 }
 
 type attendFeeder struct {
@@ -451,7 +450,7 @@ func (s *Recordings) feedSend(ctx context.Context, t attendeeTarget, r recording
 	var marked time.Time
 	if !b.room { // a room's every turn is a side exchange already (meeting_turns.go): no mark to lift
 		var err error
-		if marked, err = s.meetingTurnSent(t.ref.MachineID, t.ref.SessionID, string(r.ID), t.persona); err != nil {
+		if marked, err = s.h.SessionTurnSent(ctx, t.ref.MachineID, t.ref.SessionID, string(r.ID), t.persona); err != nil {
 			return time.Time{}, err
 		}
 	}
@@ -463,7 +462,7 @@ func (s *Recordings) feedSend(ctx context.Context, t attendeeTarget, r recording
 	defer cancel()
 	if err := s.call(sctx, t.ref.MachineID, method, params, nil); err != nil {
 		if !b.room && (feedRefused(err) || !errors.Is(err, context.DeadlineExceeded)) {
-			s.meetingTurnUnsent(t.ref.MachineID, t.ref.SessionID, marked) // no turn comes of it (one that timed out may have gone)
+			s.h.SessionTurnUnsent(t.ref.MachineID, t.ref.SessionID, marked) // no turn comes of it (one that timed out may have gone)
 		}
 		return time.Time{}, err
 	}

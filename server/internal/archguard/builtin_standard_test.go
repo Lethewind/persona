@@ -41,6 +41,7 @@ func TestBuiltinStandardRegistrations(t *testing.T) {
 		"internal/modules/all/lark.go botport.Provide":                      1,
 		"internal/modules/all/lark.go cliport.Provide":                      1,
 		"internal/modules/all/lark.go larkhost.Provide":                     1,
+		"internal/modules/all/collab.go collabport.Provide":                 1,
 		"internal/modules/all/provide.go kernel.Provide":                    1,
 		"internal/modules/all/recording.go recordinghost.Provide":           1,
 		"internal/extmgr/standard_builtin.go addStandardBuiltin":            1,

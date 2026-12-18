@@ -55,7 +55,7 @@ import persona.spacepro.state.SpatialSavedPromptsState
 class SavedPromptActions(
     val onRefresh: () -> Unit,
     val onSave: (id: String?, name: String, text: String) -> Unit,
-    val onDelete: (id: String) -> Unit,
+    val onDelete: (id: String, expectedName: String, expectedText: String) -> Unit,
     val onMove: (id: String, delta: Int) -> Unit,
 )
 
@@ -81,11 +81,19 @@ internal fun SpatialSavedPromptsPalette(
     val confirmHaptic = rememberSpatialConfirmHaptic()
     val playSound = rememberSpatialAudioFeedback()
     var managing by remember(sessionKey) { mutableStateOf(false) }
+    var pendingDeletePrompt by remember(sessionKey) { mutableStateOf<persona.core.contracts.api.SavedPrompt?>(null) }
     var draftName by remember(sessionKey) { mutableStateOf("") }
     var draftBody by remember(sessionKey) { mutableStateOf("") }
     var submittedName by remember(sessionKey) { mutableStateOf<String?>(null) }
     var submittedBody by remember(sessionKey) { mutableStateOf<String?>(null) }
     var lastHandledSaveSeq by remember(sessionKey) { mutableLongStateOf(promptsState.saveSuccessSeq) }
+
+    LaunchedEffect(visible, managing, promptsState.activeManager, promptsState.prompts) {
+        val armed = pendingDeletePrompt
+        if (!visible || !managing || (armed != null && promptsState.prompts.none { it.id == armed.id && it.name == armed.name && it.text == armed.text })) {
+            pendingDeletePrompt = null
+        }
+    }
 
     LaunchedEffect(promptsState.saveSuccessSeq) {
         if (promptsState.saveSuccessSeq > lastHandledSaveSeq) {
@@ -398,10 +406,13 @@ internal fun SpatialSavedPromptsPalette(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                if (idx > 0) {
-                                    val back: () -> Unit = { actions.onMove(prompt.id, -1) }
+                                if (pendingDeletePrompt?.id == prompt.id &&
+                                    pendingDeletePrompt?.name == prompt.name &&
+                                    pendingDeletePrompt?.text == prompt.text
+                                ) {
+                                    val cancel: () -> Unit = { pendingDeletePrompt = null }
                                     Button(
-                                        onClick = back,
+                                        onClick = cancel,
                                         enabled = !busy,
                                         size = ButtonDefaults.Regular,
                                         modifier = Modifier.spatialCompactHitTarget(),
@@ -410,25 +421,63 @@ internal fun SpatialSavedPromptsPalette(
                                             contentColor = palette.primaryInk,
                                         ),
                                     ) {
-                                        Text(stringResource(R.string.spacepro_saved_prompts_move_up), style = spatialMetaStyle(), maxLines = 1)
+                                        Text(stringResource(R.string.spacepro_cancel), style = spatialMetaStyle(), maxLines = 1)
                                     }
                                     Spacer(Modifier.width(SpatialTokens.DestructiveGap - SpatialTokens.GapMin))
-                                }
-                                val dismiss: () -> Unit = {
-                                    confirmHaptic()
-                                    actions.onDelete(prompt.id)
-                                }
-                                Button(
-                                    onClick = dismiss,
-                                    enabled = !busy,
-                                    size = ButtonDefaults.Regular,
-                                    modifier = Modifier.spatialCompactHitTarget(),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = palette.dangerContainer,
-                                        contentColor = palette.dangerAccent,
-                                    ),
-                                ) {
-                                    Text(stringResource(R.string.spacepro_saved_prompts_delete), style = spatialMetaStyle(), maxLines = 1)
+                                    val confirmedSnapshot = pendingDeletePrompt
+                                    val confirm: () -> Unit = {
+                                        confirmHaptic()
+                                        pendingDeletePrompt = null
+                                        val target = confirmedSnapshot ?: prompt
+                                        actions.onDelete(target.id, target.name, target.text)
+                                    }
+                                    Button(
+                                        onClick = confirm,
+                                        enabled = !busy,
+                                        size = ButtonDefaults.Regular,
+                                        modifier = Modifier.spatialCompactHitTarget(),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = palette.dangerAccent,
+                                            contentColor = Color.White,
+                                        ),
+                                    ) {
+                                        Text(stringResource(R.string.spacepro_saved_prompts_confirm_delete), style = spatialMetaStyle(), maxLines = 1)
+                                    }
+                                } else {
+                                    if (idx > 0) {
+                                        val back: () -> Unit = {
+                                            pendingDeletePrompt = null
+                                            actions.onMove(prompt.id, -1)
+                                        }
+                                        Button(
+                                            onClick = back,
+                                            enabled = !busy,
+                                            size = ButtonDefaults.Regular,
+                                            modifier = Modifier.spatialCompactHitTarget(),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = palette.controlFill,
+                                                contentColor = palette.primaryInk,
+                                            ),
+                                        ) {
+                                            Text(stringResource(R.string.spacepro_saved_prompts_move_up), style = spatialMetaStyle(), maxLines = 1)
+                                        }
+                                        Spacer(Modifier.width(SpatialTokens.DestructiveGap - SpatialTokens.GapMin))
+                                    }
+                                    val dismiss: () -> Unit = {
+                                        pendingDeletePrompt = prompt
+                                    }
+                                    Button(
+                                        onClick = dismiss,
+                                        enabled = !busy,
+                                        size = ButtonDefaults.Regular,
+                                        modifier = Modifier.spatialCompactHitTarget(),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = palette.dangerContainer,
+                                            contentColor = palette.dangerAccent,
+                                        ),
+                                    ) {
+                                        Text(stringResource(R.string.spacepro_saved_prompts_delete), style = spatialMetaStyle(), maxLines = 1)
+                                    }
                                 }
                             }
                         }

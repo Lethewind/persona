@@ -1,7 +1,7 @@
 {
   "title_ui_placements": "画面レイアウト",
   "layout_conversation_header": "会話ヘッダー",
-  "layout_conversation_new_segment": "新しい区切り",
+  "layout_conversation_new_segment": "新しいセッション",
   "layout_conversation_tasks": "タスク",
   "layout_composer_actions": "入力欄",
   "layout_composer_model": "モデル",

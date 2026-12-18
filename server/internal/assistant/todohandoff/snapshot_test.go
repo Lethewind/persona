@@ -357,6 +357,19 @@ func TestClipWithNoticeExactUTF8Boundaries(t *testing.T) {
 	}
 }
 
+// A predecessor's tool output can carry NUL bytes (/proc/*/environ, printf 'a\0b'): U+0000 is valid UTF-8, but the
+// summary's PostgreSQL TEXT column refuses it with SQLSTATE 22021 (#34869).
+func TestCleanTextStripsNULKeepingUTF8AndLines(t *testing.T) {
+	got := CleanText("\x00PATH=/usr/bin\x00HOME=/root\x00\n第二行 🚀\x00  \n\tindented\x00 tail\x00")
+	want := "PATH=/usr/binHOME=/root\n第二行 🚀\n\tindented tail"
+	if got != want {
+		t.Fatalf("CleanText = %q, want %q", got, want)
+	}
+	if got := CleanText("plain line\n  kept indent"); got != "plain line\n  kept indent" {
+		t.Fatalf("CleanText changed NUL-free text: %q", got)
+	}
+}
+
 func buildPromptOfRunes(targetRunes int, chunk, suffix string) string {
 	suffixRunes := utf8.RuneCountInString(suffix)
 	if targetRunes <= suffixRunes {

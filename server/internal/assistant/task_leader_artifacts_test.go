@@ -30,7 +30,7 @@ func TestTaskLeaderReviewValidatesArtifacts(t *testing.T) {
 				checks := completeReviewChecks(before)
 				checks[0].Artifacts = artifacts
 				res := s.mcpCall(context.Background(), "box", "s1", "task_review", mustJSON(map[string]any{"todo_id": w.ID, "verdict": "rework", "note": "Recheck this evidence", "checks": checks}), false)
-				if res.IsError && !strings.Contains(res.Content[0].Text, "artifacts:") {
+				if res.IsError && !strings.Contains(res.Content[0].Text, "artifacts[") && !strings.Contains(res.Content[0].Text, "artifacts:") {
 					t.Fatalf("unexpected refusal: %+v", res)
 				}
 				return res.IsError

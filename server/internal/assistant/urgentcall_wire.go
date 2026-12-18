@@ -49,10 +49,8 @@ func (h urgentcallHost) Presence(ctx context.Context, now time.Time, itemKey str
 	desktop := h.s.fleet.clients.DesktopActive
 	h.s.fleet.mu.Unlock()
 	activeRec := false
-	if h.s.rec != nil {
-		if m := h.s.settings(ctx).MachineID; m != "" {
-			activeRec, _ = h.s.rec.MeetingTurnAgentRunning(ctx, m)
-		}
+	if m := h.s.settings(ctx).MachineID; m != "" {
+		activeRec, _ = h.s.meetingTurnAgentRunning(ctx, m)
 	}
 	return urgentcall.PresenceOf(desktop, snapshotCalendar(h.s.connectorSnapshots(ctx), now), activeRec, h.s.inboxItemHandled(itemKey), now)
 }

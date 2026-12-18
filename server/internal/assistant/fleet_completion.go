@@ -4,23 +4,16 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/donealert"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// Completion policy uses source ancestry, never a title, workspace or task category.
-// Claude's native subagents are carried in Subagents; independent child sessions
-// from a runtime can carry the same explicit ancestry as Codex.
-func completionChild(sess proto.Session) bool {
-	return sess.IsSubagent || sess.ParentSessionID != "" || sess.ParentThreadID != "" ||
-		(sess.RootSessionID != "" && sess.RootSessionID != sess.SessionID)
-}
 
 // Codex children are separate sessions, unlike Claude's embedded Subagents.
 // Follow public, machine-scoped IDs, including nested children and missing
 // intermediate parents whose source supplied the root. Raw thread IDs are not
 // enough to join sessions: two Codex homes can contain the same raw ID.
 func (s *Service) completionChildrenRunning(machine string, root proto.Session) bool {
-	if completionChild(root) {
+	if donealert.CompletionChild(root) {
 		return false
 	}
 	// Only the running children are copied out of the machine's list; of each row only its parent is kept, the last
@@ -32,7 +25,7 @@ func (s *Service) completionChildrenRunning(machine string, root proto.Session) 
 		} else {
 			delete(parentOf, sess.SessionID)
 		}
-		return sess.SessionID != root.SessionID && completionChild(*sess) &&
+		return sess.SessionID != root.SessionID && donealert.CompletionChild(*sess) &&
 			(sess.Status == proto.StatusWorking || sess.Status == proto.StatusBlocked || backgroundRunning(*sess))
 	})
 	for _, child := range running {

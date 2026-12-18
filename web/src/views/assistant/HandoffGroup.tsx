@@ -3,8 +3,8 @@ import { useRpgRoleIcons } from "../../ui/RpgRoleIcon";
 // Loaded with task feed entries, keeping the grouping and its copy off the cold first screen.
 import { Fragment, memo, useContext, useEffect, useId, useMemo, useState } from "react";
 import { feedItemManager, field, itemPlan, useFeed, type FeedItem, type PlanTask, type TaskPlan } from "../../lib/feed";
-import { interruption, isSupersededFailedStart, todoStatus, type Todo, type TodoAgent } from "../../lib/todos";
-import { supersededFailedStarts, supersededFailedStartTargets, type SupersededTarget } from "../../lib/todo-triage";
+import { interruption, isCancelled, isSupersededFailedStart, todoStatus, type Todo, type TodoAgent } from "../../lib/todos";
+import { supersededFailedStarts, supersededFailedStartTargets, workTitleKey, type SupersededTarget } from "../../lib/todo-triage";
 import { stateOf } from "../../lib/format";
 import { stateCount } from "../../lib/state-labels";
 import { conversationManager, defaultManager, routedConversationManager } from "../../lib/manager-choice";
@@ -516,6 +516,32 @@ function DispatchGroup({ handoffs, groupKey }: { handoffs: Handoff[]; groupKey: 
   );
 }
 
+/** The retry covering plan task i, a start that failed before its to-do was written (#34869), so no to-do of it can
+ *  be superseded: a task of a later plan in the same conversation (or later in this one) for the same work, by title
+ *  as supersededFailedStartTargets matches it and continuing the same to-do when both continue one, started on a to-do
+ *  that has not itself failed to start or been cancelled. */
+function retriedFailedStart(plan: TaskPlan, i: number, plans: Record<string, TaskPlan>, todos: Todo[]): SupersededTarget | undefined {
+  const failed = plan.tasks[i];
+  const key = failed?.error ? workTitleKey(failed.title) : undefined;
+  if (!failed || !key) return undefined;
+  const from = Date.parse(plan.created_at ?? "");
+  const continued = failed.continues || failed.reuse_todo;
+  for (const p of Object.values(plans)) {
+    // an unknown order is not a retry: a failed start after a task that ran stays a failure
+    if (p.conversation !== plan.conversation || p.state !== "started" || (p.id !== plan.id && !(Date.parse(p.created_at ?? "") > from))) continue;
+    for (const [j, task] of p.tasks.entries()) {
+      if ((p.id === plan.id && j <= i) || task.error || workTitleKey(task.title) !== key) continue;
+      const retryContinues = task.continues || task.reuse_todo;
+      if (continued && retryContinues && retryContinues !== continued) continue;
+      const id = planTaskTodo(p, j, todos);
+      const todo = id ? todos.find((x) => x.id === id) : undefined;
+      if (!id || (todo && (todo.start_error || isCancelled(todo) || isSupersededFailedStart(todo)))) continue;
+      return { id, title: todo?.title || task.title };
+    }
+  }
+  return undefined;
+}
+
 function planHandoffs(plan: TaskPlan, plans: Record<string, TaskPlan>, state: State, since?: string, supersededTargets?: ReadonlyMap<string, SupersededTarget>): Handoff[] {
   const targets = supersededTargets ?? supersededFailedStartTargets(state.todos, Date.now());
   return plan.tasks.flatMap((task, i) => {
@@ -547,7 +573,7 @@ function planHandoffs(plan: TaskPlan, plans: Record<string, TaskPlan>, state: St
     const id = planTaskTodo(plan, i, state.todos);
     const todo = id ? state.todos.find((x) => x.id === id) : undefined;
     const superseded = Boolean(id && !task.todo_id && Object.values(plans).some((p) => p.id !== plan.id && p.tasks.some((x) => x.todo_id === id)));
-    const coveredBy = todo ? targets.get(todo.id) : undefined;
+    const coveredBy = todo ? targets.get(todo.id) : !id ? retriedFailedStart(plan, i, plans, state.todos) : undefined;
     const prereq = resolveHandoffPrerequisites(todo, task, plan, state.todos);
     const placementWait = taskPlacementWait(task);
     const startingFromQueue = Boolean(task.queue?.claimed)

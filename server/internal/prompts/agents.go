@@ -534,9 +534,21 @@ type SlimTaskHandoff struct {
 	Continues     string
 	Investigation bool
 	PlanFirst     bool
+	// DeliveryPRHint enables the delivery_pr sentence for implementation work. It is false for
+	// read-only, research/coordinate and acceptance/review assignments, which must not name a PR
+	// under test or reference as their delivery. The sentence itself limits the URL to this task's
+	// own delivery PR.
+	DeliveryPRHint bool
 }
 
 func RenderSlimTaskHandoff(h SlimTaskHandoff) string { return render("agents/task_handoff_slim", h) }
+
+// DeliveryPRHintAllowed reports whether a work mode is implementation work that may produce this
+// task's own delivery PR. An empty mode is a legacy brief that defaulted to execute; research and
+// coordinate (acceptance/investigation-shaped) and unknown modes do not get the delivery_pr hint.
+func DeliveryPRHintAllowed(workMode string) bool {
+	return workMode == "" || workMode == "execute"
+}
 
 // RenderWorkerSupervise is the supervision message a task leader's agent gets about its workers (agents/worker_supervise,
 // assistant/task_leader.go): what each task of its own needs, from the same entries a conversation's message lists.

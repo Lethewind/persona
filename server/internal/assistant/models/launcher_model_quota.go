@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -42,7 +43,7 @@ func (r LauncherHealth) AgyModelQuota(model string) (*time.Time, bool) {
 
 func (c *Component) FallbackRestoreBlocked(ctx context.Context, machine, launcher, model string) (LauncherHealth, bool) {
 	h, found := c.LauncherHealth(ctx, machine, launcher)
-	if model != "" && (h.AgyQuota() || !found || !h.Unusable()) {
+	if model != "" && (h.AgyQuota() || !found || !h.Unusable() || (h.Kind == ErrKindUsageLimit && c.IsMultiModelQuotaLauncher(ctx, machine, launcher, h.Agent))) {
 		return c.ModelQuotaUnavailable(ctx, machine, launcher, model)
 	}
 	return h, found && h.Unusable()
@@ -63,32 +64,82 @@ func (c *Component) modelQuotaUnavailable(ctx context.Context, machine, launcher
 	}
 	// Explicit starts have no candidate inventory. Resolve the current account
 	// only when a live limit could apply to the requested model.
+	multiModel := c.IsMultiModelQuotaLauncher(ctx, machine, launcher, h.Agent)
+	aliases := c.LauncherModelAliases(ctx, machine, launcher, model)
+	hOpt := c.recoveryOptForHealth(ctx, h, launcher, model)
 	now := time.Now()
-	if h.Kind == ErrKindUsageLimit && h.QuotaScope == "" && h.Unusable() {
+	if h.Kind == ErrKindUsageLimit && h.QuotaScope == "" && h.Unusable() &&
+		!multiModelUsageIgnored(multiModel, h, model, aliases) {
 		return h, true
 	}
 	book := &c.health
 	book.Mu.Lock()
-	possible := false
+	c.HealthLoadLocked(ctx)
+	var limitRows []AccountQuotaLimit
 	for key, limit := range book.QuotaLimits {
-		if key.Machine == machine && (key.Model == "" || key.Model == model) && limit.active(h, now) {
+		if key.Machine == machine && limit.Reset.After(now) {
+			limitRows = append(limitRows, limit)
+		}
+	}
+	book.Mu.Unlock()
+	possible := false
+	for _, limit := range limitRows {
+		key := limit.AccountQuotaKey
+		limLauncher := limit.Launcher
+		if limLauncher == "" {
+			limLauncher = key.FallbackLauncher
+		}
+		if key.Scope == "" && key.FallbackLauncher != "" && key.FallbackLauncher != launcher {
+			continue
+		}
+		limMulti := c.IsMultiModelQuotaLauncher(ctx, machine, limLauncher, "")
+		if key.Scope != "" && !c.launchersShareScope(ctx, machine, limLauncher, limMulti, launcher, multiModel) {
+			continue
+		}
+		if quotaRecoveredWith(h, key, limLauncher, limit.At, hOpt) {
+			continue
+		}
+		if key.Model == "" {
+			if (limMulti || multiModel) && !assistantwire.NativeAccountUsageLimitText(limit.Error) {
+				continue
+			}
+			possible = true
+			break
+		}
+		if matchesModelAliases(key.Model, model, aliases) {
 			possible = true
 			break
 		}
 	}
-	book.Mu.Unlock()
 	if !possible {
 		sessions, _ := c.host.NodeSessionsWhere(machine, func(sess *proto.Session) bool {
+			if sess.Archived || sess.IsDeleted() || sess.Agent == "agy" || proto.IsAgyAccountLauncher(sess.Launcher) {
+				return false
+			}
 			if sess.TurnErrorKind != proto.TurnErrorUsageLimit || sess.TurnErrorResetsAt == nil || !sess.TurnErrorResetsAt.After(now) {
 				return false
 			}
-			if sess.QuotaScope() == "" && sess.Launcher != launcher {
-				return false
-			}
-			m := gatewayQuotaModel(sess)
-			return m == "" || m == model
+			return sess.QuotaScope() != "" || sess.Launcher == launcher
 		})
-		if len(sessions) == 0 {
+		for _, sess := range sessions {
+			sm := c.IsMultiModelQuotaLauncher(ctx, machine, sess.Launcher, sess.Agent)
+			if sess.QuotaScope() != "" && !c.launchersShareScope(ctx, machine, sess.Launcher, sm, launcher, multiModel) {
+				continue
+			}
+			m := sessionQuotaModel(&sess, sm)
+			if m == "" {
+				if !sm || assistantwire.NativeAccountUsageLimitText(sess.TurnError) {
+					possible = true
+					break
+				}
+				continue
+			}
+			if matchesModelAliases(m, model, aliases) {
+				possible = true
+				break
+			}
+		}
+		if !possible {
 			return h, false
 		}
 	}

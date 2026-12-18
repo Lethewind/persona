@@ -27,6 +27,8 @@ enum ComposerPresentation: Equatable {
 /// The callers keep their own state (drafts, uploads, SendSafety in `Composer`; the starter's text in StarterComposer).
 struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View {
     var placeholder: String
+    /// Preserves a contextual prompt, such as a queued note, instead of the idle gesture hint.
+    var showsFieldHoldPrompt = true
     @Binding var text: String
     @Binding var selection: TextSelection?
     #if os(iOS)
@@ -107,6 +109,8 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
     @State private var enlargeWidth: CGFloat = Theme.Size.tapTarget
     /// The full-page editor is up (`ComposerPageEditor`), on the same draft.
     @State private var enlarged = false
+    /// Opt-in gesture setting (#32910): touch and hold anywhere on the unfocused input field to dictate.
+    @StoredValue(ComposerFieldHold.enabledKey) private var holdFieldToTranscribe = ComposerFieldHold.enabledByDefault
     /// It went down because its Send sent: the keyboard does not come back to the emptied field.
     @State private var sentFromPage = false
     /// What the box's field is bound to while the page is up, so it cannot move the caller's `selection` under the
@@ -324,8 +328,8 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
                     .contentShape(.rect(cornerRadius: Theme.Shell.composerRadius))
                     .onTapGesture {
                         #if os(iOS)
-                        // A held mic ends as the finger lifts: that lift is not a tap that raises the keyboard.
-                        guard !hold.holding else { return }
+                        // A held mic or field hold ends as the finger lifts (or settles on the hub): not a keyboard tap.
+                        guard !hold.holding, !hold.transcribing else { return }
                         #endif
                         if !barOn { focused.wrappedValue = true }
                     }
@@ -434,11 +438,12 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
     /// The draft's field: one view in both shapes, so focus and the IME's marked text survive the change.
     private var field: some View {
         #if os(iOS)
-        BoundedComposerEditor(
+        let prompt = fieldPrompt
+        return BoundedComposerEditor(
             text: $text,
             selection: fieldSelection.fitting($text),
             focused: focused,
-            placeholder: placeholder,
+            placeholder: prompt,
             accessibilityIdentifier: "shell-composer-field",
             maximumLines: expanded ? maximumLines : 1,
             reservedTrailingWidth: offersEnlarge ? enlargeWidth : 0,
@@ -462,7 +467,7 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
             // clear of the top-trailing expand button.
             if text.isEmpty {
                 ComposerPastePlaceholder(
-                    placeholder: placeholder,
+                    placeholder: prompt,
                     focused: focused.wrappedValue && !barOn,
                     pasteText: { pasted in
                         text = text.isEmpty ? pasted : text + pasted
@@ -477,6 +482,11 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
         .padding(.trailing, fieldRightInset)
         .padding(.top, expanded ? Theme.Space.l : 0)
         .scaledFrame(minHeight: fieldMinimumHeight)
+        .overlay {
+            if holdFieldToTranscribe {
+                fieldHoldCatcher
+            }
+        }
         // A long draft's expand button in the field's corner.
         .overlay(alignment: .topTrailing) {
             if offersEnlarge {
@@ -578,6 +588,35 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
         .accessibilityLabel("Expand the message box")
         .accessibilityIdentifier("shell-composer-expand")
         .transition(.opacity)
+    }
+
+    /// True while the unfocused composer field accepts press-and-hold dictation (`ComposerFieldHoldCatcher`, #32910):
+    /// only when opted in, unfocused, and neither covered by the dictation bar nor open in the full-page editor.
+    private var holdCatches: Bool {
+        holdFieldToTranscribe && !focused.wrappedValue && !barOn && !enlarged
+    }
+
+    /// Use the old wording in the ordinary placeholder, not a second mic or centered hold surface.
+    private var fieldPrompt: String {
+        guard showsFieldHoldPrompt, holdCatches, !expanded, text.isEmpty,
+              !hold.holding, !hold.transcribing else { return placeholder }
+        return String(localized: "Hold to transcribe")
+    }
+
+    @inline(never) private var fieldHoldCatcher: AnyView {
+        ComposerFieldHoldCatcher(
+            enabled: holdCatches,
+            hold: hold,
+            dictation: dictation,
+            text: $text,
+            hints: dictationHints,
+            tap: {
+                guard !hold.holding, !hold.transcribing else { return }
+                focused.wrappedValue = true
+            }
+        )
+        .padding(.vertical, presentation == .line ? -Theme.Space.xxs : 0)
+        .stackSegment()
     }
 
     private func enlarge() {
@@ -818,7 +857,7 @@ struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View 
 
 extension ShellComposerBar where Top == EmptyView {
     #if os(iOS)
-    init(placeholder: String, text: Binding<String>, selection: Binding<TextSelection?>,
+    init(placeholder: String, showsFieldHoldPrompt: Bool = true, text: Binding<String>, selection: Binding<TextSelection?>,
          focused: Binding<Bool>, canSend: Bool, hasAttachments: Bool = false,
          stop: (() -> Void)? = nil, voice: (() -> Void)? = nil, voiceLabel: String? = nil,
          modesTitle: SessionModes.ComposerTitle? = nil, modesDisclosure: Bool = false,
@@ -830,7 +869,8 @@ extension ShellComposerBar where Top == EmptyView {
          send: @escaping () -> Void,
          @ViewBuilder attach: @escaping () -> Attach,
          modes: @escaping () -> Modes) {
-        self.init(placeholder: placeholder, text: text, selection: selection, focused: focused, canSend: canSend,
+        self.init(placeholder: placeholder, showsFieldHoldPrompt: showsFieldHoldPrompt, text: text,
+                  selection: selection, focused: focused, canSend: canSend,
                   hasAttachments: hasAttachments, stop: stop, voice: voice, voiceLabel: voiceLabel,
                   modesTitle: modesTitle, modesDisclosure: modesDisclosure, quotes: quotes, gate: gate,
                   openAttach: openAttach, glows: glows, dictationHints: dictationHints,
@@ -838,7 +878,7 @@ extension ShellComposerBar where Top == EmptyView {
                   attach: attach, modes: modes, top: { EmptyView() })
     }
     #else
-    init(placeholder: String, text: Binding<String>, selection: Binding<TextSelection?>,
+    init(placeholder: String, showsFieldHoldPrompt: Bool = true, text: Binding<String>, selection: Binding<TextSelection?>,
          focused: FocusState<Bool>.Binding, canSend: Bool, hasAttachments: Bool = false,
          stop: (() -> Void)? = nil, voice: (() -> Void)? = nil, voiceLabel: String? = nil,
          modesTitle: SessionModes.ComposerTitle? = nil, modesDisclosure: Bool = false,
@@ -850,7 +890,8 @@ extension ShellComposerBar where Top == EmptyView {
          send: @escaping () -> Void,
          @ViewBuilder attach: @escaping () -> Attach,
          modes: @escaping () -> Modes) {
-        self.init(placeholder: placeholder, text: text, selection: selection, focused: focused, canSend: canSend,
+        self.init(placeholder: placeholder, showsFieldHoldPrompt: showsFieldHoldPrompt, text: text,
+                  selection: selection, focused: focused, canSend: canSend,
                   hasAttachments: hasAttachments, stop: stop, voice: voice, voiceLabel: voiceLabel,
                   modesTitle: modesTitle, modesDisclosure: modesDisclosure, quotes: quotes, gate: gate,
                   openAttach: openAttach, glows: glows, dictationHints: dictationHints,

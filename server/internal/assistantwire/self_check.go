@@ -26,6 +26,8 @@ const (
 	SelfCheckRecKeepManualBoundary SelfCheckRecCode = "keep_manual_boundary"
 	SelfCheckRecHealthyDay         SelfCheckRecCode = "healthy_day"
 	SelfCheckRecInstructionBloat   SelfCheckRecCode = "instruction_bloat"
+	SelfCheckRecAutopullInactive   SelfCheckRecCode = "autopull_inactive"
+	SelfCheckRecAutopullQuotaLimit SelfCheckRecCode = "autopull_quota_limit"
 )
 
 // Valid reports whether c is a supported self-check recommendation code.
@@ -33,7 +35,8 @@ func (c SelfCheckRecCode) Valid() bool {
 	switch c {
 	case SelfCheckRecStandingAuthBot, SelfCheckRecModelFallback, SelfCheckRecCardLedgerBugs,
 		SelfCheckRecStalledBacklog, SelfCheckRecAutoReviewBlocked, SelfCheckRecKeepManualBoundary,
-		SelfCheckRecHealthyDay, SelfCheckRecInstructionBloat:
+		SelfCheckRecHealthyDay, SelfCheckRecInstructionBloat,
+		SelfCheckRecAutopullInactive, SelfCheckRecAutopullQuotaLimit:
 		return true
 	default:
 		return false
@@ -175,18 +178,24 @@ type SelfCheckDayNightSplit struct {
 }
 
 // SelfCheckEfficiency summarizes read-only 24h and 7d output and token efficiency derived from existing todos,
-// independent auto-review outcomes, and usage totals. It never affects SelfCheckReport.Actionable().
+// terminal auto-review outcomes, and usage totals. AutoReviewEffectivePassRate7d and AutoReviewCoverage7d count valid
+// terminal auto-reviews (clean or blocking), including same-model fallback reviews (surfaced separately via
+// same_model_warning). It never affects SelfCheckReport.Actionable().
 type SelfCheckEfficiency struct {
-	Unknown                  bool    `json:"unknown,omitempty"`
-	TodosCompleted24h        int     `json:"todos_completed_24h"`
-	TodosCompleted7d         int     `json:"todos_completed_7d"`
-	PRDeliverables24h        int     `json:"pr_deliverables_24h"`
-	PRDeliverables7d         int     `json:"pr_deliverables_7d"`
-	AutoReviewClean7d        int     `json:"auto_review_clean_7d"`
-	AutoReviewBlocking7d     int     `json:"auto_review_blocking_7d"`
-	AutoReviewFailed7d       int     `json:"auto_review_failed_7d"`
-	AutoReviewCleanRate7d    float64 `json:"auto_review_clean_rate_7d"`
-	TokensPerCompletedTodo7d int64   `json:"tokens_per_completed_todo_7d"`
+	Unknown                       bool     `json:"unknown,omitempty"`
+	TodosCompleted24h             int      `json:"todos_completed_24h"`
+	TodosCompleted7d              int      `json:"todos_completed_7d"`
+	PRDeliverables24h             int      `json:"pr_deliverables_24h"`
+	PRDeliverables7d              int      `json:"pr_deliverables_7d"`
+	UniquePRDeliverables24h       int      `json:"unique_pr_deliverables_24h"`
+	UniquePRDeliverables7d        int      `json:"unique_pr_deliverables_7d"`
+	AutoReviewClean7d             int      `json:"auto_review_clean_7d"`
+	AutoReviewBlocking7d          int      `json:"auto_review_blocking_7d"`
+	AutoReviewFailed7d            int      `json:"auto_review_failed_7d"`
+	AutoReviewCleanRate7d         float64  `json:"auto_review_clean_rate_7d"`
+	AutoReviewEffectivePassRate7d *float64 `json:"auto_review_effective_pass_rate_7d,omitempty"`
+	AutoReviewCoverage7d          *float64 `json:"auto_review_coverage_7d,omitempty"`
+	TokensPerCompletedTodo7d      int64    `json:"tokens_per_completed_todo_7d"`
 }
 
 // SelfCheckThroughput is the read-only, observational 24h/7d throughput dashboard attached to SelfCheckReport.
@@ -278,20 +287,29 @@ type SelfCheckAutopullDirection struct {
 	LastReplenishWakeAt     time.Time                `json:"last_replenish_wake_at,omitzero"`
 }
 
+// SelfCheckAutopullQuotaLimitDetail identifies the launcher, model, and optional reset time
+// when autopull is blocked by a quota limit. It never carries raw error text or credentials.
+type SelfCheckAutopullQuotaLimitDetail struct {
+	Launcher string    `json:"launcher,omitempty"`
+	Model    string    `json:"model,omitempty"`
+	ResetAt  time.Time `json:"reset_at,omitzero"`
+}
+
 // SelfCheckAutopullStatus is the read-only, fail-open idle-direction autopull and
 // replenishment observability summary attached to SelfCheckReport.
 // It never affects SelfCheckReport.Actionable().
 type SelfCheckAutopullStatus struct {
-	Enabled             bool                         `json:"enabled"`
-	ReplenishEnabled    bool                         `json:"replenish_enabled"`
-	OrchestrationPolicy string                       `json:"orchestration_policy"`
-	SupervisionMode     string                       `json:"supervision_mode"`
-	Active              bool                         `json:"active"`
-	ReplenishActive     bool                         `json:"replenish_active"`
-	Unknown             bool                         `json:"unknown,omitempty"`
-	LastSweepAt         time.Time                    `json:"last_sweep_at,omitzero"`
-	LastSweepOutcome    SelfCheckAutopullOutcome     `json:"last_sweep_outcome,omitempty"`
-	Directions          []SelfCheckAutopullDirection `json:"directions"`
+	Enabled             bool                               `json:"enabled"`
+	ReplenishEnabled    bool                               `json:"replenish_enabled"`
+	OrchestrationPolicy string                             `json:"orchestration_policy"`
+	SupervisionMode     string                             `json:"supervision_mode"`
+	Active              bool                               `json:"active"`
+	ReplenishActive     bool                               `json:"replenish_active"`
+	Unknown             bool                               `json:"unknown,omitempty"`
+	LastSweepAt         time.Time                          `json:"last_sweep_at,omitzero"`
+	LastSweepOutcome    SelfCheckAutopullOutcome           `json:"last_sweep_outcome,omitempty"`
+	QuotaLimitDetail    *SelfCheckAutopullQuotaLimitDetail `json:"quota_limit_detail,omitempty"`
+	Directions          []SelfCheckAutopullDirection       `json:"directions"`
 }
 
 // SelfCheckBloatSeverity classifies one audited notes or instruction file against its byte thresholds.

@@ -233,17 +233,22 @@ in the provider picker; the model decodes `link_kinds` but the settings page doe
 same `state` in its provider contract but its settings screen never reads it; its repository row badge falls back to
 the saved `provider_name`.
 
-Android's to-do detail has a native **Repositories & Links** section (`TodoRepositoryBindings`): its read-only cards
-label each link with the source's own `link_kinds` words, falling back to the built-in PR / Issue labels, and a
-repository whose `provider_state` is `off` or `missing` shows that state only as a status tag on its card. The edit
-sheet's link rows use the built-in `PR #N` / `Issue #N` labels instead of `link_kinds`. The Assistant
-and Agents can still add a provider's repositories and links with their tools whichever device you talk from.
+Android's current taskskernel to-do detail has a native **Links** section
+(`android/feature/agents/src/main/kotlin/persona/feature/agents/taskskernel/CoreTaskDetailWrites.kt`,
+`coreTaskLinksSection` / `CoreTaskLinkRow`, with `CoreTaskAddLinkSheet`): each link opens at its stored address and
+shows its detected kind (the built-in PR / Issue / MR labels) and delivery role; the add sheet takes an HTTP(S)
+address, an optional label and a role, and writable, non-managed links can be removed. The provider-aware
+**Repositories & Links** cards and editor described for the web above — the source's own `link_kinds` wording, a
+repository's `provider_state` `off` / `missing` status tag and the repository picker — are not yet ported to the
+taskskernel Android detail. The Assistant and Agents can still add a provider's repositories and links with their
+tools whichever device you talk from.
 
 What remains not native yet: the Android Settings › Repositories screen decodes each source's `state` but never uses
-it, so an `off` source in the provider chips is neither marked nor disabled. The Android editor does not draw the
-saved source name — the card name is the matched catalog name, then the saved repository path, then the repository id
-— and it does not disable adding a link when `provider_state` is `off` or `missing`; the add button is gated only on a
-non-empty input and no save in flight. The iPhone app has no to-do repository-binding editor either (it only shows the
+it, so an `off` source in the provider chips is neither marked nor disabled. The taskskernel Android link editor does
+not draw the saved source name — the web card name is the matched catalog name, then the saved repository path, then
+the repository id — and it has no `provider_state` concept, so it neither marks nor disables adding a link for an
+`off` or `missing` source; its add action is gated on a parseable HTTP(S) address and no save in flight. The iPhone
+app has no to-do repository-binding editor either (it only shows the
 PR link and the waits on pull requests that the hub returns), and the web's **Ask assistant to connect** / **Ask
 assistant to add a source** drafts are not part of either mobile screen. When these land, they read the same providers
 route and fields and follow the web's rules above.

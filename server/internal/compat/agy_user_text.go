@@ -180,8 +180,7 @@ func CleanAgyUserText(raw string) string {
 		wrapped = true
 		phantomCompact = strings.HasSuffix(inner, "/compact") &&
 			(strings.Contains(inner[:len(inner)-len("/compact")], "/compact") || agyTruncatedRe().MatchString(inner))
-		// Remove only the companion's paired editor buffer mentions inside USER_REQUEST, preserving ordinary file references.
-		body = strings.Replace(inner, agyVirtualSnapshotRefs, "", 1)
+		body = inner
 	}
 	for {
 		clean := agyStripContextResources(body, wrapped, phantomCompact)
@@ -194,11 +193,29 @@ func CleanAgyUserText(raw string) string {
 		}
 		body = clean
 	}
-	body = agyTrimJSSpace(body)
 	if phantomCompact {
-		body = agyStripPhantomCompactTail(body)
+		body = agyStripPhantomCompactTail(agyTrimJSSpace(body))
 	}
-	return body
+	// Old references in a handoff must not consume the current turn's pair.
+	// Older exports put it before the request instead of after it.
+	if wrapped {
+		if text, ok := strings.CutSuffix(body, agyVirtualSnapshotRefs); ok {
+			body = text
+		} else {
+			body = strings.TrimPrefix(body, agyVirtualSnapshotRefs)
+		}
+	}
+	return agyTrimJSSpace(body)
+}
+
+// CleanAgyHandoffUserText also handles history that older companions already
+// unwrapped but left with the virtual editor pair at the end of the turn.
+func CleanAgyHandoffUserText(raw string) string {
+	text := CleanAgyUserText(raw)
+	if strings.Contains(raw, "<USER_REQUEST>") {
+		return text
+	}
+	return strings.TrimSuffix(text, agyVirtualSnapshotRefs)
 }
 
 type agyContextTag struct {
@@ -370,7 +387,7 @@ func agyStripContextResources(text string, allowFusedTrailing, allowTrailingComp
 				}
 				p += size
 			}
-			if p >= len(text) {
+			if p >= len(text) || (allowFusedTrailing && text[p:] == agyVirtualSnapshotRefs) {
 				result = true
 				break
 			}

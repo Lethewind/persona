@@ -55,6 +55,17 @@ func (h *Hub) errorBuild() errreport.Build {
 	return b
 }
 
+// telemetryNames are what the computers and their users are called, which telemetry never sends (telemetry.Start).
+func (h *Hub) telemetryNames() (names []string) {
+	for _, m := range h.machinesNow() {
+		m.mu.Lock()
+		home := m.info.Home
+		names = append(names, m.name(), m.cfg.ID, m.cfg.SSHHost, m.info.Hostname, home[strings.LastIndexAny(home, `/\`)+1:])
+		m.mu.Unlock()
+	}
+	return names
+}
+
 // teeErrors makes the hub's log also report its error lines, and count them (process_status.go).
 func (h *Hub) teeErrors() {
 	h.logger.SetOutput(&errreport.Tee{W: h.logger.Writer(), Build: h.errorBuild(), On: h.errorReportsOn, Sink: h.reportError,

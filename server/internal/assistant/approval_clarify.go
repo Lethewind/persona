@@ -7,9 +7,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -90,14 +90,16 @@ var (
 	errClarifyUnavailable = errors.New("this approval cannot take a question")
 	// clarificationPauseBudget is cumulative per card, not per question.
 	clarificationPauseBudget = 24 * time.Hour
-	clarifyQuestionRunes     = 1000
+	// clarifyQuestionRunes is the root name for the cardpolicy validation bound
+	// (#34788); the deny-note sanitizer and white-box tests name it here.
+	clarifyQuestionRunes = cardpolicy.ClarifyQuestionRunes
 	// approvalInitialWait bounds how long a prepared tool call holds its conversation's turn before returning the
 	// non-final waiting result. The owner still has the much longer waiting window to answer the retained card.
 	approvalInitialWait = 75 * time.Second
 	// approvalWaitingWindow is how long a prepared card stays pending after the original tool call returned unanswered.
 	approvalWaitingWindow = 24 * time.Hour
 	// approvalStaleNoticeAfter is how old a drafted prepared approval card must be before showing its drafted-age notice.
-	approvalStaleNoticeAfter = time.Hour
+	approvalStaleNoticeAfter = cardpolicy.DraftAgeAfter
 )
 
 // waitPreparedCard registers an authoritative prepared approval. The original
@@ -588,31 +590,11 @@ func (s *Service) refreshPreparedStaleness(p *pending) {
 }
 
 func approvalDraftAgeNotice(lang i18n.Lang, createdAt, now time.Time) string {
-	if createdAt.IsZero() || approvalStaleNoticeAfter <= 0 {
-		return ""
-	}
-	age := now.Sub(createdAt)
-	if age < approvalStaleNoticeAfter {
-		return ""
-	}
-	hours := max(1, int(age/time.Hour))
-	return i18n.T(lang, "assistant-outbound.drafted_hours_ago", i18n.Args{"count": hours})
+	return cardpolicy.DraftAgeNotice(lang, createdAt, now)
 }
 
 func applyPreparedStalenessNotice(ix proto.Interaction, lang i18n.Lang, now time.Time) proto.Interaction {
-	notice := approvalDraftAgeNotice(lang, ix.CreatedAt, now)
-	if notice == "" {
-		return ix
-	}
-	if ix.Summary == "" {
-		ix.Summary = notice
-		return ix
-	}
-	if ix.Summary == notice || strings.HasPrefix(ix.Summary, notice+"\n") {
-		return ix
-	}
-	ix.Summary = notice + "\n\n" + ix.Summary
-	return ix
+	return cardpolicy.ApplyStalenessNotice(ix, lang, now)
 }
 
 func (s *Service) withPreparedStaleness(ix proto.Interaction) proto.Interaction {
@@ -861,14 +843,7 @@ func clarificationOriginKey(origin *clarificationOrigin) string {
 }
 
 func validateClarifyQuestion(text string) error {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return errors.New("question must not be blank")
-	}
-	if utf8.RuneCountInString(trimmed) > clarifyQuestionRunes {
-		return fmt.Errorf("question is too long (at most %d characters)", clarifyQuestionRunes)
-	}
-	return nil
+	return cardpolicy.ValidateClarifyQuestion(text)
 }
 
 // clarify delivers verbatim owner text to the exact originating conversation.

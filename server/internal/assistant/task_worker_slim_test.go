@@ -351,3 +351,34 @@ func TestPromptSlimPersonaSettingsAndStoredValues(t *testing.T) {
 		}
 	}
 }
+
+// TestPromptWorkerSlimRoleWiring pins the placement-level role decision through the real task_plan
+// path. It kills a mutation that drops the work_mode gate (m3). The undeclared-mode acceptance case
+// is intentionally not asserted here: per the F1 ruling it keeps the legacy execute behaviour.
+func TestPromptWorkerSlimRoleWiring(t *testing.T) {
+	render := func(workMode string) string {
+		t.Helper()
+		s, f, _ := taskHandoffTestFixture(t, "codex")
+		f.hello.Locale = "zh-Hans"
+		on := true
+		setSettings(t, s, func(v *Settings) { v.PromptWorkerSlim = &on })
+		task := PlanTask{Title: "实现任务", Machine: "box", Cwd: "/code/app", Role: "worker", UserRequested: true,
+			Permission: "bypassPermissions", Prompt: "实现 issue 并开本单 PR。", DoneWhen: []string{"测试通过"}}
+		input := struct {
+			PlanTask
+			WorkMode string `json:"work_mode,omitempty"`
+		}{PlanTask: task, WorkMode: workMode}
+		args, err := json.Marshal(map[string]any{"tasks": []any{input}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return taskHandoffTestCall(t, s, f, "task_plan", args)
+	}
+	if got := render("research"); strings.Contains(got, "delivery_pr") {
+		t.Fatalf("writable research task must omit delivery_pr at the task_plan wiring:\n%s", got)
+	}
+	got := render("execute")
+	if !strings.Contains(got, "delivery_pr") || !strings.Contains(got, "本任务自己交付 PR 的完整链接") {
+		t.Fatalf("writable execute task must show the scoped full-URL sentence:\n%s", got)
+	}
+}

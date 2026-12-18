@@ -21,7 +21,6 @@ type Recordings struct {
 	attend    attendState       // meeting_feed.go: feeding the meetings Persona attends, and their turns
 	room      roomState         // meeting_room_tools.go: the meetings' rooms, their asks and sources
 	meetLive  meetingLiveEvents // meeting_events.go: the meeting_live events, at most one a second per recording
-	justMe    justMeBook        // meeting_justme.go: the Just me turns
 	meetLocks meetingLocks      // meeting_followup.go: one creation at a time per recording
 	// asks are the questions of attended meetings being answered (meeting_ask.go).
 	asks meetingAsks
@@ -42,9 +41,6 @@ type Recordings struct {
 // the real clock).
 func New(h Host, knobs *recordingwire.Knobs) *Recordings {
 	s := &Recordings{h: h, knobs: knobs}
-	// The meeting turns' clock is the feeder's, and the Just me turns' the knobs' (a test's, else the real one).
-	s.attend.turns.now = s.attendNow
-	s.justMe.now = s.hostNow
 	if h != nil {
 		one, lists := knobs.Timings()
 		timingsWith(one, lists, h.Logf) // says once what it does not know

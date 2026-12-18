@@ -5,6 +5,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,12 +16,12 @@ import (
 func TestCriterionArtifactsCaptureObservedHead(t *testing.T) {
 	task := Todo{PRStatus: &TodoPRStatus{URL: "https://github.com/example/demo/pull/12", HeadOID: "observed-head"}}
 	input := []assistantwire.CriterionArtifact{{Kind: assistantwire.CriterionArtifactKindPr, URL: task.PRStatus.URL}}
-	got, err := cleanCriterionArtifacts(task, input)
+	got, err := cleanCriterionArtifacts(task, "", input)
 	if err != nil || got[0].HeadOid != "observed-head" {
 		t.Fatalf("registered: %+v, %v", got, err)
 	}
 	input[0].HeadOid = "checked-head"
-	got, err = cleanCriterionArtifacts(task, input)
+	got, err = cleanCriterionArtifacts(task, "", input)
 	if err != nil || got[0].HeadOid != "checked-head" {
 		t.Fatalf("overwrote checked head: %+v, %v", got, err)
 	}
@@ -94,5 +95,41 @@ func TestCriterionArtifactsThroughReportingTools(t *testing.T) {
 	sup := todoNow(s, task.ID).Supervision
 	if sup.Criteria[0].Artifacts[0].Build != "build-reviewed" || sup.Reviews[len(sup.Reviews)-1].Checks[0].Artifacts[0].Build != "build-reviewed" {
 		t.Fatal("review tool lost artifacts")
+	}
+}
+
+// TestCriterionArtifactsReportMachineWiring is the root wiring counterexample for the caller-machine
+// default: a real report_to_supervisor path accepts file/image artifacts that omit machine_id and
+// stores the reporting agent's machine. It kills a mutation that stops passing the caller machine.
+func TestCriterionArtifactsReportMachineWiring(t *testing.T) {
+	s, f, task := newSupervisedService(t)
+	agentTurn(s, f, proto.StatusWorking, "", 0)
+	a := todoNow(s, task.ID).Agents[0]
+	raw, _ := json.Marshal(map[string]any{"kind": "progress", "text": "checked", "criteria": []map[string]any{{
+		"number": 1, "state": "met",
+		"artifacts": []map[string]any{{"kind": "file", "path": "/tmp/u2-a.log"}, {"kind": "image", "path": "/tmp/u2-b.png"}},
+	}}})
+	if _, err := s.reportToSupervisor(context.Background(), a.MachineID, a.SessionID, raw, time.Now()); err != nil {
+		t.Fatalf("omitted machine_id should default to the caller machine: %v", err)
+	}
+	got := todoNow(s, task.ID).Supervision.Criteria[0].Artifacts
+	if len(got) != 2 || string(got[0].MachineID) != a.MachineID || string(got[1].MachineID) != a.MachineID {
+		t.Fatalf("machine not defaulted to caller %q: %+v", a.MachineID, got)
+	}
+	// A forged explicit machine is rejected with a 1-based criteria number and the artifact index.
+	secret := "/secret/u2-wiring/do-not-leak-77.png"
+	bad, _ := json.Marshal(map[string]any{"kind": "progress", "text": "checked", "criteria": []map[string]any{{
+		"number": 1, "state": "met",
+		"artifacts": []map[string]any{
+			{"kind": "file", "path": "/tmp/u2-a.log"},
+			{"kind": "image", "machine_id": "forged-machine", "path": secret},
+		},
+	}}})
+	_, err := s.reportToSupervisor(context.Background(), a.MachineID, a.SessionID, bad, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "criteria[1].artifacts[1]") || !strings.Contains(err.Error(), "not linked") {
+		t.Fatalf("forged machine should locate criteria[1].artifacts[1]: %v", err)
+	}
+	if strings.Contains(err.Error(), "do-not-leak-77") || strings.Contains(err.Error(), "/secret/") {
+		t.Fatalf("error leaked path content: %v", err)
 	}
 }

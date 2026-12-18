@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/collabport"
 	"github.com/nwverse/persona/server/internal/collabwire"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -68,21 +69,10 @@ func NewMessagingAdapter(engine *Engine, opts ...MessagingAdapterOption) *Messag
 	return a
 }
 
-// CollabMessagingItem returns the contributes.messaging manifest item for the first-party "collab" source.
+// CollabMessagingItem returns the contributes.messaging manifest item for the first-party "collab" source. The single
+// definition lives in collabport so the manager's source listing and this package's golden test share it.
 func CollabMessagingItem() wire.MessagingItem {
-	return wire.MessagingItem{
-		ID:   collabwire.MessagingSourceID,
-		Name: collabwire.MessagingSourceName,
-		Icon: "chat",
-		Capabilities: []string{
-			wire.MessagingCapabilitySend,
-			wire.MessagingCapabilityRead,
-			wire.MessagingCapabilityPinned,
-			wire.MessagingCapabilityMentions,
-			wire.MessagingCapabilityReactions,
-			wire.MessagingCapabilityEditHistory,
-		},
-	}
+	return collabport.CollabMessagingItem()
 }
 
 // Status implements ext.MessagingProvider (GET /api/v1/messaging/collab/status).

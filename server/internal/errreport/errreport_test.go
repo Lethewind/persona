@@ -616,3 +616,21 @@ func TestGatePruneTeePartialAndRuntimePanicFrames(t *testing.T) {
 		}
 	})
 }
+
+// An observer gets every message any Tee writes, its time stamp cut off, whether or not reports are taken; of a
+// Reported write only the first line (a stack's paths stay out). Once stopped it gets nothing.
+func TestObserveLines(t *testing.T) {
+	var got []string
+	ObserveLines(func(message string) { got = append(got, message) })
+	defer ObserveLines(nil)
+	tee := &Tee{W: &bytes.Buffer{}}
+	fmt.Fprint(tee, "2026/12/18 10:00:00 hub: one\n2026/12/18 10:00:00 hub: two failed\n2026/12/18 10:00:00 hub: th")
+	fmt.Fprint(tee, "ree\n")
+	fmt.Fprintf(tee, "2026/12/18 10:00:00 %s handler GET /x: boom\ngoroutine 1 [running]:\n", Reported)
+	ObserveLines(nil)
+	fmt.Fprint(tee, "2026/12/18 10:00:00 hub: four\n")
+	want := []string{"hub: one", "hub: two failed", "hub: three", Reported + " handler GET /x: boom"}
+	if !slices.Equal(got, want) {
+		t.Errorf("observed %q, want %q", got, want)
+	}
+}

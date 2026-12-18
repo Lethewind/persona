@@ -125,7 +125,10 @@ func (d *Driver) Send(ctx context.Context, b agentexec.Binding, delivery agentex
 	if err := d.call(ctx, CapSend, methodSend, wire, &out); err != nil {
 		return "", err
 	}
-	if !out.OK {
+	// A missing ok is a successful answer (older/simpler runtimes reply
+	// {queued:true} or another ok-less success object); only an explicit
+	// ok:false rejects the send.
+	if out.OK != nil && !*out.OK {
 		return proto.MessageSendFailed, newCallError(methodSend, fmt.Errorf("runtime rejected session.send"))
 	}
 	if out.Queued {

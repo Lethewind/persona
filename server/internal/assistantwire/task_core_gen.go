@@ -126,6 +126,45 @@ type CoreTaskIdle struct {
 	Since time.Time `json:"since,omitzero"`
 }
 
+// CoreTaskPriority: the task's priority level. The todos.priority column stores only the empty string (the normal
+// default), high or low (constraint todos_priority_known); the write parser also accepts the explicit alias normal
+// and folds it to the empty string. The projection maps the empty stored value to the zero value so the field is
+// omitted, and maps a literal historical normal to this member. Values outside the closed set are not forged into a
+// known priority; a decoder keeps the raw string and counts it as unknown.
+// A value this side does not know keeps its raw string and is not Valid.
+type CoreTaskPriority string
+
+const (
+	CoreTaskPriorityHigh   CoreTaskPriority = "high"
+	CoreTaskPriorityNormal CoreTaskPriority = "normal"
+	CoreTaskPriorityLow    CoreTaskPriority = "low"
+)
+
+// CoreTaskPriorities are the values of CoreTaskPriority, in order.
+var CoreTaskPriorities = []CoreTaskPriority{CoreTaskPriorityHigh, CoreTaskPriorityNormal, CoreTaskPriorityLow}
+
+// Valid reports whether v is one of CoreTaskPriorities.
+func (v CoreTaskPriority) Valid() bool {
+	switch v {
+	case CoreTaskPriorityHigh, CoreTaskPriorityNormal, CoreTaskPriorityLow:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TaskCoreWireUnknownEnum.
+func (v *CoreTaskPriority) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = CoreTaskPriority(raw)
+	if !v.Valid() && TaskCoreWireUnknownEnum != nil {
+		TaskCoreWireUnknownEnum("CoreTaskPriority", raw)
+	}
+	return nil
+}
+
 type TaskSummary struct {
 	ID        TaskID        `json:"id"`
 	Manager   TaskManagerID `json:"manager"`
@@ -159,9 +198,9 @@ type TaskSummary struct {
 	// Whether the task is muted from supervision and digest nudges, aligned with PUT /api/v1/tasks/{id}/quiet and the
 	// committed TaskWritten.Quiet; absent when the task is not quiet.
 	Quiet bool `json:"quiet,omitempty"`
-	// The task's saved priority in the stored vocabulary high/normal/low (some newer rows also carry urgent or p0);
-	// absent when no priority is stored. The value is passed through as stored rather than normalized.
-	Priority string `json:"priority,omitempty"`
+	// The task's priority level; absent when no priority is stored (the normal default is the empty stored value). The
+	// projection maps the stored vocabulary to the closed CoreTaskPriority set instead of passing a bare string through.
+	Priority CoreTaskPriority `json:"priority,omitempty"`
 }
 
 // TaskListCounts: server-computed counts over the matching, visible tasks before pagination. Needs you is part of

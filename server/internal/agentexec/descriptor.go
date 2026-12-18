@@ -417,18 +417,21 @@ func DescriptorByFamily(table *Table[DriverDescriptor], family string) (DriverDe
 		return DriverDescriptor{}, false
 	}
 	want := normalizeFamilyID(family)
-	// Scan in the table's deterministic key order and read the stored value
-	// directly (no per-probe copy); the matched descriptor is deep-copied on
-	// return so callers cannot mutate the registry.
+	// Scan in the table's deterministic key order. Lookup takes the table
+	// lock and returns a deep copy, so the dynamic table is safe to read while
+	// another connection registers or revokes.
 	for _, key := range table.Keys() {
-		d := table.entries[key]
+		d, ok := table.Lookup(key)
+		if !ok {
+			continue
+		}
 		if normalizeFamilyID(string(d.Identity.Family)) == want {
-			return d.Clone(), true
+			return d, true
 		}
 		if slices.ContainsFunc(d.Presentation.Aliases, func(alias string) bool {
 			return normalizeFamilyID(alias) == want
 		}) {
-			return d.Clone(), true
+			return d, true
 		}
 	}
 	return DriverDescriptor{}, false

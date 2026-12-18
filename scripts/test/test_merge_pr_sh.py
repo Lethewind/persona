@@ -322,6 +322,25 @@ class MergePrTests(unittest.TestCase):
         self.assertIn("new Button", result.stderr)
         self.assertEqual(self.merges(calls), [])
 
+    def test_core_ui_governance_is_a_hard_block_even_with_verify_bypass_and_no_remote_check(self):
+        """6D: the Core UI Governance gate is part of the unconditional changed-ratchets step, so
+        PERSONA_MERGE_SKIP_VERIFY=1 (which only skips merge_verify.py) cannot bypass it. merge-pr.sh trusts its own
+        exact-head gate and never polls remote check statuses; a missing/pending remote check therefore cannot open
+        the merge, and a local violation still refuses it."""
+        self.assertEqual(self.env.get("PERSONA_MERGE_SKIP_VERIFY"), "1")
+        head = self.open_pr(files={"harmony/entry/src/main/ets/pages/Index.ets":
+                                   "@Builder phoneHeader() { Button(label).onClick(open) }"})
+        result, calls = self.merge_pr(self.view(head))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("new Button", result.stderr)
+        self.assertIn("not merged: fix the ratchet failures", result.stderr)
+        self.assertEqual(self.merges(calls), [])
+        # No remote check-status/read call may substitute for or override the local gate.
+        self.assertFalse(
+            [c for c in calls if c["argv"][:1] == ["api"] and
+             any("check-runs" in a or a.endswith("/statuses") or "/checks" in a for a in c["argv"])],
+            [c["argv"] for c in calls if c["argv"][:1] == ["api"]])
+
     def test_an_unformatted_go_file_blocks_the_merge(self):
         """The Go files the PR changes under server/ must be gofmt-formatted (merge_gofmt.py); formatted, it merges."""
         path = "server/internal/demo/demo.go"

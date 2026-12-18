@@ -240,6 +240,51 @@ public nonisolated struct CoreTaskIdle: Codable, Hashable, Sendable {
     }
 }
 
+/// The task's priority level. The todos.priority column stores only the empty string (the normal default), high or
+/// low (constraint todos_priority_known); the write parser also accepts the explicit alias normal and folds it to the
+/// empty string. The projection maps the empty stored value to the zero value so the field is omitted, and maps a
+/// literal historical normal to this member. Values outside the closed set are not forged into a known priority; a
+/// decoder keeps the raw string and counts it as unknown.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum CoreTaskPriority: Codable, Hashable, Sendable {
+    case high
+    case normal
+    case low
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [CoreTaskPriority] = [.high, .normal, .low]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "high": self = .high
+        case "normal": self = .normal
+        case "low": self = .low
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .high: "high"
+        case .normal: "normal"
+        case .low: "low"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+        if case .unknown = self { TaskCoreWireDefects.unknownEnum?("CoreTaskPriority", raw) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
 public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
     public var id: TaskID
     public var manager: TaskManagerID
@@ -273,11 +318,12 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
     /// Whether the task is muted from supervision and digest nudges, aligned with PUT /api/v1/tasks/{id}/quiet and
     /// the committed TaskWritten.Quiet; absent when the task is not quiet.
     public var quiet: Bool?
-    /// The task's saved priority in the stored vocabulary high/normal/low (some newer rows also carry urgent or p0);
-    /// absent when no priority is stored. The value is passed through as stored rather than normalized.
-    public var priority: String?
+    /// The task's priority level; absent when no priority is stored (the normal default is the empty stored value).
+    /// The projection maps the stored vocabulary to the closed CoreTaskPriority set instead of passing a bare string
+    /// through.
+    public var priority: CoreTaskPriority?
 
-    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), phase: CoreTaskPhase = .unknown(""), updatedAt: String = "", wait: CoreTaskWait? = nil, idle: CoreTaskIdle? = nil, rolePipeline: RolePipelineSummary? = nil, createdAt: String? = nil, doneAt: String? = nil, cancelledAt: String? = nil, dueAt: String? = nil, project: String? = nil, effectiveDirectionId: ConversationID? = nil, effectiveDirectionName: String? = nil, askPending: Bool? = nil, quiet: Bool? = nil, priority: String? = nil) {
+    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), phase: CoreTaskPhase = .unknown(""), updatedAt: String = "", wait: CoreTaskWait? = nil, idle: CoreTaskIdle? = nil, rolePipeline: RolePipelineSummary? = nil, createdAt: String? = nil, doneAt: String? = nil, cancelledAt: String? = nil, dueAt: String? = nil, project: String? = nil, effectiveDirectionId: ConversationID? = nil, effectiveDirectionName: String? = nil, askPending: Bool? = nil, quiet: Bool? = nil, priority: CoreTaskPriority? = nil) {
         self.id = id
         self.manager = manager
         self.title = title
@@ -338,7 +384,7 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         self.effectiveDirectionName = try c.decodeIfPresent(String.self, forKey: .effectiveDirectionName)
         self.askPending = try c.decodeIfPresent(Bool.self, forKey: .askPending)
         self.quiet = try c.decodeIfPresent(Bool.self, forKey: .quiet)
-        self.priority = try c.decodeIfPresent(String.self, forKey: .priority)
+        self.priority = try c.decodeIfPresent(CoreTaskPriority.self, forKey: .priority)
     }
 }
 

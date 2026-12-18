@@ -200,6 +200,15 @@ func unavailableReviewer() *assistantwire.SecondOpinionError {
 	return &assistantwire.SecondOpinionError{Code: assistantwire.SecondOpinionErrReviewerUnavailable, Message: "review unavailable", HTTPStatus: http.StatusServiceUnavailable}
 }
 
+// unusableReview is a reply the reviewer did give that cannot become a second opinion.
+func unusableReview(code assistantwire.SecondOpinionErrorCode, message string) *assistantwire.SecondOpinionError {
+	return &assistantwire.SecondOpinionError{Code: code, Message: message, HTTPStatus: http.StatusBadGateway}
+}
+
+func truncatedReview() *assistantwire.SecondOpinionError {
+	return unusableReview(assistantwire.SecondOpinionErrReviewTruncated, "the reviewer's reply reached its output limit before the review was complete")
+}
+
 func (client *Client) Review(ctx context.Context, caller assistantwire.SecondOpinionCaller, input assistantwire.SecondOpinionRequest) (assistantwire.SecondOpinionResponse, error) {
 	var report assistantwire.SecondOpinionResponse
 	if !caller.FromHTTP || len(input.ContextFiles) != 0 {
@@ -245,9 +254,16 @@ func (client *Client) Review(ctx context.Context, caller assistantwire.SecondOpi
 	if err != nil {
 		return report, cardFailure(err, record.quota)
 	}
+	// The reviewer answered: a cut-off or unparseable reply is not an unavailable reviewer (#34734).
+	if result.Truncated {
+		return report, truncatedReview()
+	}
 	card["result"] = result
 	raw, _ = json.Marshal(card)
 	if _, err = slot.CallJSON(ctx, http.MethodPost, reviewPath, raw, "", &report); err != nil {
+		if status, ok := extmgr.AnswerStatus(err); ok && status == http.StatusUnprocessableEntity {
+			return assistantwire.SecondOpinionResponse{}, unusableReview(assistantwire.SecondOpinionErrReviewIncomplete, "the reviewer's reply was not a complete review")
+		}
 		return assistantwire.SecondOpinionResponse{}, unavailableReviewer()
 	}
 	record.bind(result)
@@ -262,6 +278,9 @@ func cardFailure(err error, quota assistantwire.SecondOpinionQuota) error {
 	}
 	if err == reviewTooLarge {
 		return invalidRequest(reviewTooLarge.Message)
+	}
+	if err == reviewTruncated {
+		return truncatedReview()
 	}
 	return &assistantwire.SecondOpinionError{Code: assistantwire.SecondOpinionErrReviewerUnavailable, Message: "review unavailable", HTTPStatus: http.StatusBadGateway}
 }

@@ -9,8 +9,8 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-func cleanCriterionArtifacts(t Todo, input []assistantwire.CriterionArtifact) ([]assistantwire.CriterionArtifact, error) {
-	return taskapp.CleanCriterionArtifacts(input, t.bindCriterionPRArtifact, func(machine wireids.MachineID) bool {
+func cleanCriterionArtifacts(t Todo, callerMachine string, input []assistantwire.CriterionArtifact) ([]assistantwire.CriterionArtifact, error) {
+	return taskapp.CleanCriterionArtifacts(input, wireids.MachineID(callerMachine), t.bindCriterionPRArtifact, func(machine wireids.MachineID) bool {
 		return slices.ContainsFunc(t.Agents, func(agent TodoAgent) bool {
 			return agent.MachineID == string(machine) && agent.DismissedAt == nil
 		})

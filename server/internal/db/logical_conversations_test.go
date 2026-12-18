@@ -77,12 +77,22 @@ func TestLastAutoFreshSegmentRequiresAcceptedVisibleOperation(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(0, 3, nil, 0)
+	if rows, err := d.FreshSessionBoundaries(ctx, machine, session, 0, 3); err != nil || len(rows) != 0 {
+		t.Fatalf("unconfirmed auto or unrelated switch exposed: %+v %v", rows, err)
+	}
 	if ok, err := d.AcceptIdleConversationSwitch(ctx, machine, session, op.OperationID, 2); err != nil || !ok {
 		t.Fatalf("accept marked operation = %v, %v", ok, err)
 	}
 	check(0, 3, []string{legacy.OperationID}, 3)
 	check(0, 3, nil, 3)
 	check(3, 3, nil, 0)
+	if rows, err := d.FreshSessionBoundaries(ctx, machine, session, 0, 3); err != nil || len(rows) != 1 ||
+		rows[0].Kind != "auto" || rows[0].Ordinal != 3 || rows[0].AfterSeq != 220 {
+		t.Fatalf("unexpected automatic boundary: %+v %v", rows, err)
+	}
+	if rows, err := d.FreshSessionBoundaries(ctx, machine, session, 3, 3); err != nil || len(rows) != 0 {
+		t.Fatalf("old section survived clear: %+v %v", rows, err)
+	}
 }
 
 func TestLogicalConversationActivationCASAcrossDatabaseConnections(t *testing.T) {

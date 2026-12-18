@@ -22,6 +22,8 @@ import okhttp3.Request
 import persona.core.contracts.Endpoint
 import persona.core.contracts.HubScope
 import persona.core.contracts.Interaction
+import persona.core.contracts.Item
+import persona.core.contracts.ItemsResponse
 import persona.core.contracts.Machine
 import persona.core.contracts.MetricSample
 import persona.core.contracts.Session
@@ -30,7 +32,11 @@ import persona.core.contracts.Todo
 import persona.core.contracts.api.ChatTransport
 import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.ItemsErrorKind
+import persona.core.contracts.api.ItemsQuery
 import persona.core.contracts.api.KnowledgeKind
+import persona.core.contracts.api.MessageRequest
+import persona.core.contracts.api.MessageTransport
+import persona.core.contracts.api.MessageTransportResult
 import persona.core.contracts.api.PairingStage
 import persona.core.contracts.api.SshHostKey
 import persona.core.demo.DemoHub
@@ -82,6 +88,7 @@ internal class SpatialConnectionCoordinator(
     private val knowledgeAndFilesCoordinator: SpatialKnowledgeAndFilesCoordinator,
     private val savedPromptsCoordinator: SpatialSavedPromptsCoordinator,
     private val starredMessagesCoordinator: SpatialStarredMessagesCoordinator,
+    private val agentLifecycleCoordinator: SpatialAgentLifecycleCoordinator,
     private val messageSendCoordinator: SpatialMessageSendCoordinator,
     private val sessionStreamCoordinator: SpatialSessionStreamCoordinator,
     private val onCancelVoiceListening: () -> Unit,
@@ -96,6 +103,8 @@ internal class SpatialConnectionCoordinator(
     private var routeStateJob: Job? = null
     private var featureStateJob: Job? = null
     private var tunnelStatusJob: Job? = null
+    private var snapshotRefreshJob: Job? = null
+    private var snapshotSeq: Long = 0L
 
     private val localProbeHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -121,10 +130,50 @@ internal class SpatialConnectionCoordinator(
         val nextReviewerKey: SessionKey?,
         val sessionsToSubscribe: List<SessionKey>,
         val terminalsToResubscribe: List<SessionKey>,
+        val confirmedRemovalKeys: List<SessionKey> = emptyList(),
     )
 
     fun reconnectHub() {
         synchronized(runtime.hubStorageLock) { runtime.activeLiveConnection }?.reconnect()
+    }
+
+    fun requestLiveSnapshotRefresh(
+        expectedHubGen: Long? = null,
+        onComplete: ((Boolean) -> Unit)? = null,
+    ) {
+        val launched = synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return@synchronized false
+            val hubGen = runtime.lifecycleGen
+            val connection = runtime.activeLiveConnection ?: return@synchronized false
+            val hubScope = runtime.activeHubScope ?: return@synchronized false
+            val childScope = runtime.hubCoroutineScope ?: defaultScope
+            val chatTransport = runtime.activeChatTransport ?: return@synchronized false
+            val messageTransport = runtime.activeMessageTransport as? HttpMessageTransport ?: return@synchronized false
+            val terminalTransport = runtime.activeTerminalTransport ?: return@synchronized false
+            val inboxTransport = runtime.activeInboxTransport as? HttpInboxAssistantTransport ?: return@synchronized false
+            snapshotRefreshJob?.cancel()
+            snapshotRefreshJob = childScope.launch {
+                var succeeded = false
+                try {
+                    succeeded = refreshLiveSnapshot(
+                        hubGen = hubGen,
+                        connection = connection,
+                        hubScope = hubScope,
+                        childScope = childScope,
+                        chatTransport = chatTransport,
+                        messageTransport = messageTransport,
+                        terminalTransport = terminalTransport,
+                        inboxTransport = inboxTransport,
+                    )
+                } finally {
+                    onComplete?.invoke(succeeded)
+                }
+            }
+            true
+        }
+        if (!launched) {
+            onComplete?.invoke(false)
+        }
     }
 
     suspend fun prepareWebViewSession(
@@ -266,13 +315,21 @@ internal class SpatialConnectionCoordinator(
         val localizedContext = SpatialLocale.wrapContext(context)
         childScope.launch {
             val demo = DemoHub.fromAssets(localizedContext, childScope)
+            val demoReplyText = localizedContext.getString(R.string.spacepro_demo_synthetic_reply)
+            val demoTransport = SpaceProDemoTransport(
+                delegate = demo,
+                hubStorageLock = runtime.hubStorageLock,
+                syntheticItems = runtime.demoSyntheticItems,
+                state = state,
+                replyText = demoReplyText,
+            )
             val attached = synchronized(runtime.hubStorageLock) {
                 if (runtime.lifecycleGen != demoGen) {
                     false
                 } else {
                     runtime.activeDemoHub = demo
-                    runtime.activeChatTransport = demo
-                    runtime.activeMessageTransport = demo
+                    runtime.activeChatTransport = demoTransport
+                    runtime.activeMessageTransport = demoTransport
                     runtime.activeHubScope = demo.hubScope
                     runtime.activeHubId = null
                     runtime.activeHubUrl = null
@@ -392,6 +449,12 @@ internal class SpatialConnectionCoordinator(
                             supported = true,
                         ),
                         starredMessages = demoStarred,
+                        agentLifecycle = SpatialAgentLifecycleState(
+                            prefsLoaded = true,
+                            archivesSupported = true,
+                            archivedSessions = SpatialAgentLifecycleModel.demoArchivedSessions(machines, localizedContext),
+                            archivesLoaded = true,
+                        ),
                     )
                 }
                 sessionStreamCoordinator.attachHubCollectorsLocked(
@@ -841,6 +904,7 @@ internal class SpatialConnectionCoordinator(
                     state.update { it.copy(hubFeatures = features) }
                 }
                 starredMessagesCoordinator.onHubFeaturesChanged()
+                agentLifecycleCoordinator.onHubFeaturesChanged(features, hubGen)
             }
         }
         tunnelStatusJob?.cancel()
@@ -890,6 +954,15 @@ internal class SpatialConnectionCoordinator(
         var departedReviewerKey: SessionKey? = null
         var nextReviewerKey: SessionKey? = null
         var reviewerChanged = false
+        // Reconcile against RAW authoritative Hub sessions first so preserved Starred stubs cannot mask removals (P1-#5).
+        val confirmedRemovals = if (sessions != null) {
+            agentLifecycleCoordinator.reconcileSessionsLocked(sessions, complete = true)
+        } else {
+            emptyList()
+        }
+        if (confirmedRemovals.isNotEmpty()) {
+            confirmedRemovals.forEach { runtime.searchOpenedSessions.remove(it) }
+        }
         val mergedSessions = sessions?.let { runtime.mergePreservedSearchSessionsLocked(it) }
         val effectiveMainId = mainAssistantId?.takeIf(String::isNotBlank) ?: state.value.mainAssistantSessionId
         val initialAssistant = mergedSessions?.firstOrNull { it.assistant && it.sessionId == effectiveMainId }
@@ -926,6 +999,7 @@ internal class SpatialConnectionCoordinator(
             nextReviewerKey = nextReviewerKey,
             sessionsToSubscribe = subPair.first,
             terminalsToResubscribe = subPair.second,
+            confirmedRemovalKeys = confirmedRemovals,
         )
     }
 
@@ -938,8 +1012,13 @@ internal class SpatialConnectionCoordinator(
         messageTransport: HttpMessageTransport,
         terminalTransport: HubTerminalTransport,
         inboxTransport: HttpInboxAssistantTransport,
-    ) {
-        if (!runtime.isCurrentLiveConnection(hubGen, connection)) return
+        driftRetryAttempt: Int = 0,
+    ): Boolean {
+        val (fetchSnapshotSeq, startEventSeq, startInteractionsSeq) = synchronized(runtime.hubStorageLock) {
+            if (runtime.lifecycleGen != hubGen || runtime.activeLiveConnection !== connection) return false
+            snapshotSeq += 1L
+            Triple(snapshotSeq, runtime.sessionsEventSeq, runtime.interactionsEventSeq)
+        }
         // Parallel snapshot hydration cuts reconnect latency up to 4x vs sequential fetches.
         val (machines, sessions, interactions, assistantInfo) = coroutineScope {
             val m = async { runCatching { chatTransport.machines() }.onFailure { if (it is CancellationException) throw it }.getOrNull() }
@@ -950,19 +1029,39 @@ internal class SpatialConnectionCoordinator(
         }
         val mainAssistantId: String? = (assistantInfo?.get("main") as? JsonPrimitive)?.contentOrNull
         val dictationSettings: HubDictationSettings? = assistantInfo?.let(SpatialParityCodecs::parseHubDictationSettings)
+        var needDriftRetry = false
+        var sessionsReconciled = false
         val reconciled = synchronized(runtime.hubStorageLock) {
-            if (runtime.lifecycleGen != hubGen || runtime.activeLiveConnection !== connection) return
+            if (runtime.lifecycleGen != hubGen || runtime.activeLiveConnection !== connection) return false
+            // Drop stale overlapping snapshot fetch when a newer snapshot was already started.
+            if (snapshotSeq != fetchSnapshotSeq) return false
             if (dictationSettings != null) {
                 state.update { it.copy(dictationSettings = dictationSettings) }
             }
+            // Replay any concurrent WebSocket session/interaction deltas onto the HTTP snapshot so neither
+            // newer live updates nor other machines' sessions/approvals are dropped.
+            val authoritativeSessions = sessions?.let { raw ->
+                val replayed = runtime.replaySessionsSinceLocked(raw, startEventSeq)
+                if (replayed == null) needDriftRetry = true
+                replayed
+            }
+            val authoritativeInteractions = interactions?.let { raw ->
+                val replayed = runtime.replayInteractionsSinceLocked(raw, startInteractionsSeq)
+                if (replayed == null) needDriftRetry = true
+                replayed
+            }
+            sessionsReconciled = authoritativeSessions != null
             reconcileLiveSnapshotLocked(
                 machines = machines,
-                sessions = sessions,
-                interactions = interactions,
+                sessions = authoritativeSessions,
+                interactions = authoritativeInteractions,
                 mainAssistantId = mainAssistantId,
             )
         }
-        if (!runtime.isCurrentLiveConnection(hubGen, connection)) return
+        if (!runtime.isCurrentLiveConnection(hubGen, connection)) return false
+        reconciled.confirmedRemovalKeys.forEach { key ->
+            sessionStreamCoordinator.closeSubwindowIfInspecting(hubGen, key)
+        }
         messageTransport.onReady()
         reconciled.departedSubscriptions?.let(sessionStreamCoordinator::dispatchWireDelta)
         reconciled.newlySelectedAssistant?.let { key ->
@@ -990,7 +1089,7 @@ internal class SpatialConnectionCoordinator(
             if (reconciled.reviewerChanged) reconciled.nextReviewerKey?.let(::add)
         }
         reconciled.sessionsToSubscribe.forEach { key ->
-            if (!runtime.isCurrentLiveConnection(hubGen, connection)) return
+            if (!runtime.isCurrentLiveConnection(hubGen, connection)) return false
             sessionStreamCoordinator.sendSessionSubscribeIfStillTracked(connection, key, hubGen)
             val needsReconnectRecovery = synchronized(runtime.hubStorageLock) {
                 runtime.lifecycleGen == hubGen && runtime.activeHubScope === hubScope &&
@@ -1009,7 +1108,7 @@ internal class SpatialConnectionCoordinator(
             }
         }
         reconciled.terminalsToResubscribe.forEach { key ->
-            if (!runtime.isCurrentLiveConnection(hubGen, connection)) return
+            if (!runtime.isCurrentLiveConnection(hubGen, connection)) return false
             sessionStreamCoordinator.subscribeTerminalIfStillTracked(
                 hubGen = hubGen,
                 connection = connection,
@@ -1020,6 +1119,21 @@ internal class SpatialConnectionCoordinator(
         parityCoordinator.refreshHubParityFor(hubGen, connection, childScope)
         savedPromptsCoordinator.refreshSavedPrompts()
         starredMessagesCoordinator.refreshStarredOnReconnect()
+        agentLifecycleCoordinator.refreshPreferences()
+        if (needDriftRetry && driftRetryAttempt < 1) {
+            return refreshLiveSnapshot(
+                hubGen = hubGen,
+                connection = connection,
+                hubScope = hubScope,
+                childScope = childScope,
+                chatTransport = chatTransport,
+                messageTransport = messageTransport,
+                terminalTransport = terminalTransport,
+                inboxTransport = inboxTransport,
+                driftRetryAttempt = driftRetryAttempt + 1,
+            )
+        }
+        return sessionsReconciled
     }
 
     /** Caller MUST hold `runtime.hubStorageLock`. */
@@ -1036,6 +1150,9 @@ internal class SpatialConnectionCoordinator(
         routeStateJob?.cancel()
         featureStateJob?.cancel()
         tunnelStatusJob?.cancel()
+        snapshotRefreshJob?.cancel()
+        snapshotRefreshJob = null
+        snapshotSeq += 1L
         runtime.cancelHubScopeLocked()
         tunnelStatusJob = null
         sshTunnel.show(null)
@@ -1053,6 +1170,7 @@ internal class SpatialConnectionCoordinator(
         knowledgeAndFilesCoordinator.clearLocked()
         savedPromptsCoordinator.clearLocked()
         starredMessagesCoordinator.clearLocked()
+        agentLifecycleCoordinator.clearLocked()
         state.update {
             it.copy(
                 approvalReceipt = null,
@@ -1062,6 +1180,7 @@ internal class SpatialConnectionCoordinator(
                 savedPrompts = SpatialSavedPromptsState(),
                 starredMessages = SpatialStarredMessagesState(),
                 highlightedMessageTarget = null,
+                agentLifecycle = SpatialAgentLifecycleState(),
                 inboxThreads = emptyMap(),
                 inboxDoneHistory = emptyList(),
                 inboxDoneHistoryLoading = false,
@@ -1128,5 +1247,98 @@ internal class SpatialConnectionCoordinator(
             activation.connection.reconnect()
         }
         return true
+    }
+}
+
+/**
+ * Wraps [DemoHub] so locally forked or restored Demo Agent sessions support transcript hydration and
+ * interactive message sending without failing with `demo_missing` (strictly local to SpacePro Demo mode).
+ */
+internal class SpaceProDemoTransport(
+    private val delegate: DemoHub,
+    private val hubStorageLock: Any,
+    private val syntheticItems: MutableMap<SessionKey, MutableList<Item>>,
+    private val state: MutableStateFlow<SpatialUiState>,
+    private val replyText: String,
+) : ChatTransport by delegate, MessageTransport by delegate {
+    private val seenClientMessageIds = HashMap<String, Unit>()
+
+    override suspend fun items(session: SessionKey, query: ItemsQuery): ItemsResponse {
+        val local = synchronized(hubStorageLock) { syntheticItems[session]?.toList() }
+        if (local == null) return delegate.items(session, query)
+        val before = query.beforeSeq
+        val after = query.afterSeq
+        val from = query.fromSeq
+        val matches = local.filter {
+            (before == null || it.seq < before) &&
+                (after == null || it.seq > after) &&
+                (from == null || it.seq in from..query.throughSeq!!)
+        }
+        val forward = query.afterSeq != null || query.fromSeq != null
+        val selected = if (forward) matches.take(50) else matches.takeLast(50)
+        return ItemsResponse(
+            items = selected,
+            history = "demo-local",
+            fromSeq = query.afterSeq ?: selected.firstOrNull()?.seq,
+            toSeq = selected.lastOrNull()?.seq ?: query.afterSeq,
+            hasMore = !forward && matches.size > selected.size,
+            moreAfter = forward && matches.size > selected.size,
+        )
+    }
+
+    override suspend fun fullItem(session: SessionKey, itemId: String): Item {
+        val local = synchronized(hubStorageLock) { syntheticItems[session]?.firstOrNull { it.id == itemId } }
+        return local ?: delegate.fullItem(session, itemId)
+    }
+
+    override suspend fun send(request: MessageRequest): MessageTransportResult {
+        val localResult = synchronized(hubStorageLock) {
+            val list = syntheticItems[request.session] ?: return@synchronized null
+            if (request.text.isBlank() || request.clientMessageId.isBlank()) {
+                return@synchronized MessageTransportResult.HubError(
+                    code = "invalid_request",
+                    delivered = "no",
+                    error = "Empty message",
+                )
+            }
+            if (seenClientMessageIds.put(request.clientMessageId, Unit) != null) {
+                return@synchronized MessageTransportResult.Accepted
+            }
+            val prevSeq = list.lastOrNull()?.seq ?: 0
+            val now = Instant.now().toString()
+            val userItem = Item(
+                id = request.clientMessageId,
+                seq = prevSeq + 1,
+                ts = now,
+                role = "user",
+                kind = "text",
+                text = request.text,
+            )
+            val replyItem = Item(
+                id = UUID.randomUUID().toString(),
+                seq = prevSeq + 2,
+                ts = now,
+                role = "assistant",
+                kind = "text",
+                text = replyText,
+            )
+            list.add(userItem)
+            list.add(replyItem)
+            val updatedList = list.toList()
+            state.update { current ->
+                current.copy(
+                    itemsBySession = current.itemsBySession + (request.session to updatedList),
+                    sessions = current.sessions.map { row ->
+                        if (row.key == request.session) {
+                            row.copy(updatedAt = now, lastText = replyText, status = "done")
+                        } else {
+                            row
+                        }
+                    },
+                )
+            }
+            MessageTransportResult.Accepted
+        }
+        return localResult ?: delegate.send(request)
     }
 }

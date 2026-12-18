@@ -79,6 +79,7 @@ internal class SpatialSessionStreamCoordinator(
     private val onActiveAssistantChanged: () -> Unit = {},
     private val onSavedPromptsEvent: (manager: String?, hubGen: Long) -> Unit = { _, _ -> },
     private val onStarredMessagesEvent: (manager: String?, hubGen: Long) -> Unit = { _, _ -> },
+    private val onReconcileSessionsLocked: (incoming: List<Session>, complete: Boolean, machineId: String?) -> List<SessionKey> = { _, _, _ -> emptyList() },
 ) {
     private val subscribedSessions = mutableSetOf<SessionKey>()
     private val activeTerminalSessions = mutableSetOf<SessionKey>()
@@ -219,8 +220,17 @@ internal class SpatialSessionStreamCoordinator(
         selectAssistantSession(sessionKey)
     }
 
-    fun openAgentInSubwindow(sessionKey: SessionKey, tab: SubwindowTab = SubwindowTab.Chat) {
+    fun openAgentInSubwindow(sessionKey: SessionKey, tab: SubwindowTab = SubwindowTab.Chat, expectedHubGen: Long? = null) {
+        val capturedHubGen: Long
+        val transport: ChatTransport?
+        val hubScope: HubScope?
+        val activeScope: CoroutineScope
         val delta = synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
+            capturedHubGen = runtime.lifecycleGen
+            transport = runtime.activeChatTransport
+            hubScope = runtime.activeHubScope
+            activeScope = runtime.hubCoroutineScope ?: defaultScope
             val previous = subwindowSessionKey(state.value)
             state.update {
                 it.copy(
@@ -237,9 +247,42 @@ internal class SpatialSessionStreamCoordinator(
             )
         }
         dispatchWireDelta(delta)
-        loadSessionItems(sessionKey)
-        if (tab == SubwindowTab.Terminal) onEnsureTerminalPreview(sessionKey)
-        if (tab == SubwindowTab.Changes) onRefreshSessionFiles(sessionKey)
+        if (transport != null && hubScope != null) {
+            loadSessionItemsFor(
+                sessionKey = sessionKey,
+                hubGen = capturedHubGen,
+                transport = transport,
+                hubScope = hubScope,
+                activeScope = activeScope,
+            )
+        }
+        if (runtime.isCurrentHubGen(capturedHubGen)) {
+            if (tab == SubwindowTab.Terminal) onEnsureTerminalPreview(sessionKey)
+            if (tab == SubwindowTab.Changes) onRefreshSessionFiles(sessionKey)
+        }
+    }
+
+    /** Atomically closes the Agent inspector ONLY when still on [expectedHubGen] and inspecting [sessionKey]. */
+    fun closeSubwindowIfInspecting(expectedHubGen: Long, sessionKey: SessionKey) {
+        val delta = synchronized(runtime.hubStorageLock) {
+            if (runtime.lifecycleGen != expectedHubGen) return
+            val current = state.value
+            val inspectingRemoved = (current.subwindowMode as? SubwindowMode.AgentInspector)?.sessionKey == sessionKey
+            val selectedRemoved = current.selectedAgentSessionKey == sessionKey
+            if (!inspectingRemoved && !selectedRemoved) return
+            state.update { ui ->
+                ui.copy(
+                    subwindowMode = if ((ui.subwindowMode as? SubwindowMode.AgentInspector)?.sessionKey == sessionKey) {
+                        SubwindowMode.None
+                    } else {
+                        ui.subwindowMode
+                    },
+                    selectedAgentSessionKey = if (ui.selectedAgentSessionKey == sessionKey) null else ui.selectedAgentSessionKey,
+                )
+            }
+            if (inspectingRemoved) buildCleanupDeltaLocked(listOf(sessionKey)) else null
+        }
+        delta?.let(::dispatchWireDelta)
     }
 
     fun switchSubwindowTab(tab: SubwindowTab) {
@@ -789,6 +832,7 @@ internal class SpatialSessionStreamCoordinator(
         val delta = synchronized(runtime.hubStorageLock) {
             if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
             if (expectedHubScope != null && runtime.activeHubScope !== expectedHubScope) return
+            runtime.recordInteractionMutationLocked(interactionId, replacement)
             var removedSessionKey: SessionKey? = null
             var previousSubwindowKey: SessionKey? = null
             var nextSubwindowKey: SessionKey? = null
@@ -917,9 +961,17 @@ internal class SpatialSessionStreamCoordinator(
             }
             is SessionsEvent -> {
                 var assistantManagerChanged = false
+                var confirmedRemovals: List<SessionKey> = emptyList()
                 synchronized(runtime.hubStorageLock) {
                     if (runtime.lifecycleGen != hubGen) return
+                    runtime.recordSessionsEventLocked(event.machineId, event.sessions)
                     val prevManager = SpatialServerEventProjection.normalizeManager(state.value.activeAssistantSession?.manager)
+                    // Reconcile against raw authoritative machine rows BEFORE merging preserved search stubs so
+                    // confirmed removals drop stale stubs while authoritative offline rows in event.sessions stay visible.
+                    confirmedRemovals = onReconcileSessionsLocked(event.sessions, false, event.machineId)
+                    if (confirmedRemovals.isNotEmpty()) {
+                        confirmedRemovals.forEach { runtime.searchOpenedSessions.remove(it) }
+                    }
                     state.update { current ->
                         val combined = runtime.mergeMachineSessionsEventLocked(current.sessions, event.machineId, event.sessions)
                         current.copy(sessions = combined)
@@ -927,21 +979,26 @@ internal class SpatialSessionStreamCoordinator(
                     val nextManager = SpatialServerEventProjection.normalizeManager(state.value.activeAssistantSession?.manager)
                     assistantManagerChanged = prevManager != nextManager
                 }
+                confirmedRemovals.forEach { closeSubwindowIfInspecting(hubGen, it) }
                 if (assistantManagerChanged) onActiveAssistantChanged()
             }
             is SessionRowEvent -> {
                 var assistantManagerChanged = false
+                var confirmedRemovals: List<SessionKey> = emptyList()
                 synchronized(runtime.hubStorageLock) {
                     if (runtime.lifecycleGen != hubGen) return
+                    runtime.recordSessionRowEventLocked(event.session)
                     val prevManager = SpatialServerEventProjection.normalizeManager(state.value.activeAssistantSession?.manager)
                     runtime.searchOpenedSessions.remove(event.session.key)
                     state.update { current ->
                         val nextSessions = SpatialServerEventProjection.upsertSessionRow(current.sessions, event.session)
                         if (nextSessions === current.sessions) current else current.copy(sessions = nextSessions)
                     }
+                    confirmedRemovals = onReconcileSessionsLocked(listOf(event.session), false, null)
                     val nextManager = SpatialServerEventProjection.normalizeManager(state.value.activeAssistantSession?.manager)
                     assistantManagerChanged = prevManager != nextManager
                 }
+                confirmedRemovals.forEach { closeSubwindowIfInspecting(hubGen, it) }
                 if (assistantManagerChanged) onActiveAssistantChanged()
             }
             is ItemsEvent -> synchronized(runtime.hubStorageLock) {
@@ -1014,6 +1071,7 @@ internal class SpatialSessionStreamCoordinator(
             )
             is InteractionReansweredEvent -> synchronized(runtime.hubStorageLock) {
                 if (runtime.lifecycleGen != hubGen) return
+                runtime.recordInteractionReansweredLocked()
                 state.update { current -> SpatialServerEventProjection.applyInteractionReanswered(current, event) }
             }
             is TerminalEvent -> onApplyTerminalEvent(event, hubGen)

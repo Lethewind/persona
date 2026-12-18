@@ -29,6 +29,19 @@ type Host interface {
 	GuestOriginPort
 	TranscriptionPort
 	SpacePort
+	SessionPort
+}
+
+// SessionPort is the core's authoritative meeting-session hot-state book (the same methods as recordinghost.SessionPort,
+// kept identical so the two Host interfaces align). The module delegates turn and Just-me marks here instead of
+// owning duplicate maps.
+type SessionPort interface {
+	SessionTurnSent(ctx context.Context, machine, session, domain string, persona bool) (time.Time, error)
+	SessionTurnUnsent(machine, session string, at time.Time)
+	SessionTurnStopped(machine, session string, row proto.Session, restarted bool) bool
+	SessionTurnRunning(ctx context.Context, machine, session string) (bool, error)
+	SessionTurnAgentRunning(ctx context.Context, machine string) (bool, error)
+	SessionJustMeMark(machine, session string) func()
 }
 
 // RuntimePort is logging, routes, the service's life and its event feed.

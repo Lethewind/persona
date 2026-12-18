@@ -535,7 +535,11 @@ internal class SpatialSavedPromptsCoordinator(
         }
     }
 
-    fun deleteSavedPrompt(id: String) {
+    fun deleteSavedPrompt(
+        id: String,
+        expectedName: String? = null,
+        expectedText: String? = null,
+    ) {
         if (id.isBlank()) return
         val hubGen: Long
         val manager: String?
@@ -553,7 +557,12 @@ internal class SpatialSavedPromptsCoordinator(
             if (!isDemo && api == null) return
             activeScope = activeScopeLocked() ?: defaultScope
             previous = state.value.savedPrompts.prompts
-            if (previous.none { it.id == id }) return
+            val existing = previous.firstOrNull { it.id == id } ?: return
+            if ((expectedName != null && existing.name != expectedName) ||
+                (expectedText != null && existing.text != expectedText)
+            ) {
+                return
+            }
             invalidateInFlightLoadLocked(preserveAsPending = !isDemo)
             mutationSeq += 1L
             opSeq = mutationSeq

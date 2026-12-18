@@ -79,11 +79,12 @@ it("disables rotation during a turn or compaction", () => {
   expect(api).not.toHaveBeenCalled();
 });
 
-it.each(["summary", "none"])("confirms %s for the current epoch and waits for activation", async (mode) => {
+it.each(["reference", "summary", "none"])("confirms %s for the current epoch and waits for activation", async (mode) => {
+  if (mode !== "summary") api.mockResolvedValueOnce({ enabled: true, epoch: 4, reference_carry: true });
   await open();
   expect(submit().disabled).toBe(false);
   expect(api).toHaveBeenCalledTimes(1);
-  const button = submit(mode);
+  const button = submit(mode === "reference" ? "summary" : mode);
   await act(async () => { button.click(); button.click(); });
   const body = api.mock.calls[1][1].json;
   expect(body).toEqual({ machine_id: "home", expected_epoch: 4, operation_id: expect.any(String), carry: mode });

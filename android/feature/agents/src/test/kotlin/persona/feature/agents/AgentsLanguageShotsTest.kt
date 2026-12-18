@@ -171,7 +171,7 @@ class AgentsLanguageShotsTest {
         return AgentsPreferences(store, hub)
     }
 
-    private enum class Page { List, Requests, NewSession, Todos, Todo }
+    private enum class Page { List, Requests, NewSession, Todos }
 
     private fun shots(language: String, listTexts: List<String>, otherTexts: List<String>) {
         var style by mutableStateOf(AppStyle.Glass)
@@ -194,7 +194,6 @@ class AgentsLanguageShotsTest {
                         }
                         Page.NewSession -> NewAgentPage(creation, machines, online = true, onBack = {})
                         Page.Todos -> TodosScreen(todos, sessions, null, onBack = {}, onOpenTodo = {}, now = now)
-                        Page.Todo -> TodoDetailScreen("t1", todos, machines, sessions, null, onBack = {}, onOpenSession = {}, onHandOff = {})
                     }
                 }
             }
@@ -207,7 +206,6 @@ class AgentsLanguageShotsTest {
             val expected = when (p) {
                 Page.List -> listTexts
                 Page.Todos -> listOf(otherTexts[0])
-                Page.Todo -> listOf(otherTexts[1])
                 Page.NewSession -> listOf(otherTexts[2])
                 Page.Requests -> emptyList()
             }

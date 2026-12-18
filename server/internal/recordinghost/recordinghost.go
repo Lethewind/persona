@@ -13,7 +13,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -48,20 +47,8 @@ type Layer interface {
 	TranscriptionChanged()
 	TranscriptionJobsCheck(ctx context.Context)
 
-	// The Just me turns and the meeting turns of the conversations Persona attends meetings in.
-	JustMeNow(machine, session string) bool
-	JustMeSent(machine, session string)
-	JustMeStarted(machine, session string, newTurn, woken bool)
-	JustMeEnded(machine, session string, held bool)
-	MeetingTurnSent(machine, session, recording string, persona bool) (time.Time, error)
-	MeetingTurnNow(machine, session string) bool
-	MeetingTurnStarted(machine, session string, newTurn bool) bool
-	MeetingTurnEnded(machine, session string) bool
-	MeetingTurnStopped(machine, session string, row proto.Session, restarted bool) bool
-	MeetingTurnPrompt(machine, session string, p map[string]any)
-	MeetingTurnRunning(ctx context.Context, machine, session string) (bool, error)
-	MeetingTurnAgentRunning(ctx context.Context, machine string) (bool, error)
-	MeetingTurnUserSpoke(machine, session string)
+	// The meeting turns' and Just-me marks are owned by the resident meetingsession service the core wires and reaches
+	// the module through Host's SessionPort; the module keeps only the tool-policy refusal that reads them.
 	MeetingRefuses(ctx context.Context, machine, session, name string, assistant bool) (proto.ToolResult, bool)
 
 	// The meeting rooms: their tools and their refusal of what is not theirs.

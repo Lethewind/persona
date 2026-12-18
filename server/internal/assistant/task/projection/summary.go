@@ -27,7 +27,7 @@ func Summary(manager assistantwire.TaskManagerID, facts *todoview.Facts, view as
 		EffectiveDirectionName: facts.EffectiveDirectionName,
 		AskPending:             facts.Ask != nil,
 		Quiet:                  facts.Quiet,
-		Priority:               facts.Priority,
+		Priority:               priorityOf(facts.Priority),
 	}
 	switch task.Phase {
 	case assistantwire.CoreTaskPhaseWaiting:
@@ -76,6 +76,24 @@ func cancelledAtOf(facts *todoview.Facts, phase assistantwire.CoreTaskPhase) *ti
 		return facts.DoneAt
 	}
 	return nil
+}
+
+// priorityOf maps the stored todos.priority vocabulary to the closed CoreTaskPriority set. The column constraint
+// allows only the empty string (the normal default), "high" and "low"; tododir.Priority additionally accepts the
+// explicit alias "normal" and folds it to the empty string, but a historical or raw row may still carry "normal".
+// The empty default and any value outside the closed set return the zero value so the optional field is omitted; a
+// dirty value is never forged into a known priority (clients keep and count unknown values on decode instead).
+func priorityOf(raw string) assistantwire.CoreTaskPriority {
+	switch raw {
+	case "high":
+		return assistantwire.CoreTaskPriorityHigh
+	case "normal":
+		return assistantwire.CoreTaskPriorityNormal
+	case "low":
+		return assistantwire.CoreTaskPriorityLow
+	default:
+		return ""
+	}
 }
 
 // idleOf says why an idle task is idle, so a client does not call work an Agent already did "not started" (#24266):

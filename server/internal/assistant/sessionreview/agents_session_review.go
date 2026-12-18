@@ -465,10 +465,11 @@ func (s *Component) startSessionReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e.ReviewerID = started.SessionID // a node that assigned its own id is correlated by this acknowledged answer
+	actualModel := cmp.Or(codereview.CleanModelID(started.Model), codereview.CleanModelID(e.Model))
 	published = true
 	if info, clean := coord.Flights().PublishStart(fl, assistantwire.CodeReviewStartInfo{
 		MachineID: wireids.MachineID(machine), ReviewerSessionID: wireids.SessionID(e.ReviewerID), Worktree: snap.Path,
-		Launcher: e.Launcher, Model: e.Model, Effort: e.Effort, CloseAction: assistantwire.CodeReviewCloseSessionStop,
+		Launcher: e.Launcher, Model: actualModel, Effort: e.Effort, CloseAction: assistantwire.CodeReviewCloseSessionStop,
 	}); clean {
 		coord.CleanResources(ctx, host, fl, info)
 	}
@@ -477,6 +478,7 @@ func (s *Component) startSessionReview(w http.ResponseWriter, r *http.Request) {
 			return errGone(v.ID)
 		}
 		v.ReviewerID = e.ReviewerID
+		v.Model = cmp.Or(actualModel, v.Model)
 		return nil
 	}); err != nil {
 		coord.ReleaseOrClean(ctx, host, e.ID, machine, e.ReviewerID, e.Worktree)

@@ -47,12 +47,13 @@ type turnMark struct {
 
 // StatusSnapshot is a point-in-time read-only copy of Book fields for self-check.
 type StatusSnapshot struct {
-	firstSweepAt     time.Time
-	lastSweepAt      time.Time
-	lastSweepOutcome assistantwire.SelfCheckAutopullOutcome
-	lastWake         map[string]time.Time
-	lastDirOutcome   map[string]dirSweep
-	cooldown         time.Duration
+	firstSweepAt         time.Time
+	lastSweepAt          time.Time
+	lastSweepOutcome     assistantwire.SelfCheckAutopullOutcome
+	lastQuotaLimitDetail *assistantwire.SelfCheckAutopullQuotaLimitDetail
+	lastWake             map[string]time.Time
+	lastDirOutcome       map[string]dirSweep
+	cooldown             time.Duration
 }
 
 // FirstSweepAt returns the timestamp of the first sweep this process recorded; zero before any sweep.
@@ -64,6 +65,11 @@ func (s StatusSnapshot) LastSweepAt() time.Time { return s.lastSweepAt }
 // LastSweepOutcome returns the global outcome of the most recent sweep.
 func (s StatusSnapshot) LastSweepOutcome() assistantwire.SelfCheckAutopullOutcome {
 	return s.lastSweepOutcome
+}
+
+// LastQuotaLimitDetail returns a defensive copy of the latest recorded quota-limit detail, if any.
+func (s StatusSnapshot) LastQuotaLimitDetail() *assistantwire.SelfCheckAutopullQuotaLimitDetail {
+	return CloneQuotaDetail(s.lastQuotaLimitDetail)
 }
 
 // LastWake returns the last wake timestamp recorded for dirID.
@@ -117,25 +123,26 @@ func NewDeletedTodoEvent(id, notes, directionID, supervisor, origin string, land
 // replenish state cache, sweep outcomes, and fair round-robin cursor.
 // Book.mu is a strict leaf lock: never held across store, RPC, or logging I/O.
 type Book struct {
-	mu                  sync.Mutex
-	persistMu           sync.Mutex
-	lastWake            map[string]time.Time
-	quietTurns          map[string]turnMark
-	replenishTurns      map[string]turnMark
-	replenishState      map[string]replenishDirState
-	replenishLoaded     bool
-	firstSweepAt        time.Time
-	lastSweepAt         time.Time
-	lastSweepOutcome    assistantwire.SelfCheckAutopullOutcome
-	lastDirOutcome      map[string]dirSweep
-	cursor              int
-	running             bool
-	now                 func() time.Time
-	interval            time.Duration
-	cooldown            time.Duration
-	maxPerTick          int
-	replenishCooldown   time.Duration
-	replenishMaxPerTick int
+	mu                   sync.Mutex
+	persistMu            sync.Mutex
+	lastWake             map[string]time.Time
+	quietTurns           map[string]turnMark
+	replenishTurns       map[string]turnMark
+	replenishState       map[string]replenishDirState
+	replenishLoaded      bool
+	firstSweepAt         time.Time
+	lastSweepAt          time.Time
+	lastSweepOutcome     assistantwire.SelfCheckAutopullOutcome
+	lastQuotaLimitDetail *assistantwire.SelfCheckAutopullQuotaLimitDetail
+	lastDirOutcome       map[string]dirSweep
+	cursor               int
+	running              bool
+	now                  func() time.Time
+	interval             time.Duration
+	cooldown             time.Duration
+	maxPerTick           int
+	replenishCooldown    time.Duration
+	replenishMaxPerTick  int
 }
 
 // Now returns the current time using any injected clock or time.Now.
@@ -696,12 +703,13 @@ func (b *Book) StatusSnapshot() StatusSnapshot {
 		cd = DirectionCooldown
 	}
 	return StatusSnapshot{
-		firstSweepAt:     b.firstSweepAt,
-		lastSweepAt:      b.lastSweepAt,
-		lastSweepOutcome: b.lastSweepOutcome,
-		lastWake:         lastWake,
-		lastDirOutcome:   lastDir,
-		cooldown:         cd,
+		firstSweepAt:         b.firstSweepAt,
+		lastSweepAt:          b.lastSweepAt,
+		lastSweepOutcome:     b.lastSweepOutcome,
+		lastQuotaLimitDetail: CloneQuotaDetail(b.lastQuotaLimitDetail),
+		lastWake:             lastWake,
+		lastDirOutcome:       lastDir,
+		cooldown:             cd,
 	}
 }
 
@@ -1066,6 +1074,12 @@ func (b *Book) ConsumeQuietTurn(canonMachine, sessionID string) bool {
 
 // RecordSweep stores the latest overall and per-direction sweep outcomes.
 func (b *Book) RecordSweep(now time.Time, globalOutcome assistantwire.SelfCheckAutopullOutcome, dirOutcomes map[string]assistantwire.SelfCheckAutopullOutcome) {
+	b.RecordSweepWithQuota(now, globalOutcome, dirOutcomes, nil)
+}
+
+// RecordSweepWithQuota stores the latest overall and per-direction sweep outcomes along with
+// a defensive copy of detail when globalOutcome is SelfCheckAutopullQuotaLimit (clearing it otherwise).
+func (b *Book) RecordSweepWithQuota(now time.Time, globalOutcome assistantwire.SelfCheckAutopullOutcome, dirOutcomes map[string]assistantwire.SelfCheckAutopullOutcome, detail *assistantwire.SelfCheckAutopullQuotaLimitDetail) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	at := now.UTC()
@@ -1074,6 +1088,11 @@ func (b *Book) RecordSweep(now time.Time, globalOutcome assistantwire.SelfCheckA
 	}
 	b.lastSweepAt = at
 	b.lastSweepOutcome = globalOutcome
+	if globalOutcome == assistantwire.SelfCheckAutopullQuotaLimit {
+		b.lastQuotaLimitDetail = CloneQuotaDetail(detail)
+	} else {
+		b.lastQuotaLimitDetail = nil
+	}
 	if len(dirOutcomes) > 0 {
 		if b.lastDirOutcome == nil {
 			b.lastDirOutcome = make(map[string]dirSweep, len(dirOutcomes))

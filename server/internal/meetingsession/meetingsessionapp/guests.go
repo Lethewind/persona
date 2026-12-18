@@ -18,6 +18,11 @@ func (s *Service) IsRoom(session string) bool {
 	if session == "" {
 		return false
 	}
+	// The host supplies the live room book until guests move into this domain (PR-B3-3). It is read without this
+	// service's mutex: the turn callers invoke IsRoom before taking that lock, and the host book has its own lock.
+	if s.roomCheck != nil {
+		return s.roomCheck(session)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.loadGuestsLocked(context.Background()); err != nil {

@@ -180,7 +180,7 @@ func (failedReviewStore) PutSetting(context.Context, string, any) error {
 }
 
 func TestScopedReviewWithholdsUnusableResults(t *testing.T) {
-	for _, reason := range []string{"revoked", "oversize", "upstream"} {
+	for _, reason := range []string{"revoked", "oversize", "upstream", "thinking only", "empty"} {
 		t.Run(reason, func(t *testing.T) {
 			var revoked atomic.Bool
 			host, port := reviewFixture(t, func(response http.ResponseWriter, request *http.Request) {
@@ -193,6 +193,12 @@ func TestScopedReviewWithholdsUnusableResults(t *testing.T) {
 				case "upstream":
 					http.Error(response, text, http.StatusBadRequest)
 					return
+				case "thinking only":
+					// The whole output budget went on thinking: no text, stopped at max_tokens (#34734).
+					fmt.Fprint(response, `{"model":"review-model","stop_reason":"max_tokens","content":[{"type":"thinking","thinking":"private reply"}]}`)
+					return
+				case "empty":
+					text = " "
 				}
 				fmt.Fprintf(response, `{"model":"review-model","stop_reason":"end_turn","content":[{"type":"text","text":%q}]}`, text)
 			})
@@ -201,7 +207,7 @@ func TestScopedReviewWithholdsUnusableResults(t *testing.T) {
 			}
 			source := wire.ReviewSource{PlanID: "plan"}
 			result, err := port.RunScopedReview(t.Context(), "local", "conversation", true, source, reviewRequest(), func() bool { return !revoked.Load() })
-			requireReviewError(t, err, map[string]string{"revoked": "permission_denied", "oversize": "review_budget_exceeded", "upstream": "review_unavailable"}[reason])
+			requireReviewError(t, err, map[string]string{"revoked": "permission_denied", "oversize": "review_budget_exceeded", "upstream": "review_unavailable", "thinking only": "review_truncated", "empty": "review_unavailable"}[reason])
 			if result.Text != "" || strings.Contains(err.Error(), "private reply") || len(host.events) != 0 {
 				t.Fatal("released or recorded a rejected result")
 			}
@@ -247,5 +253,43 @@ func TestScopedReviewQuotaFailsClosed(t *testing.T) {
 	group.Wait()
 	if admitted.Load() != 1 || calls.Load() != 1 {
 		t.Fatalf("admitted %d, dispatched %d", admitted.Load(), calls.Load())
+	}
+}
+
+// An unknown model output limit (a relay's model list without max_output_tokens) keeps the extension's requested
+// budget; only a limit the provider reports lowers it (#34734).
+func TestScopedReviewOutputBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		modelMax  int
+		requested int
+		want      int
+	}{
+		{"unknown limit keeps the request", 0, 16384, 16384},
+		{"reported smaller limit lowers it", 8192, 16384, 8192},
+		{"reported larger limit keeps the request", 32000, 16384, 16384},
+		{"smaller request stays", 0, 1024, 1024},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sent := make(chan int, 1)
+			host, port := reviewFixture(t, func(response http.ResponseWriter, request *http.Request) {
+				var body struct {
+					MaxTokens int `json:"max_tokens"`
+				}
+				raw, _ := io.ReadAll(request.Body)
+				_ = json.Unmarshal(raw, &body)
+				sent <- body.MaxTokens
+				fmt.Fprint(response, `{"model":"review-model","stop_reason":"end_turn","content":[{"type":"text","text":"Review result"}]}`)
+			})
+			host.cfg.ModelMaxOutputTokens = tc.modelMax
+			request := reviewRequest()
+			request.MaxOutputTokens = tc.requested
+			if _, err := port.RunScopedReview(t.Context(), "local", "conversation", true, wire.ReviewSource{PlanID: "plan"}, request, activeReview); err != nil {
+				t.Fatal(err)
+			}
+			if got := <-sent; got != tc.want {
+				t.Fatalf("max_tokens = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }

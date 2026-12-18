@@ -215,8 +215,8 @@ func TestNotificationsLogDeduplicatesLongRoutineRuns(t *testing.T) {
 
 	// Simulate the 20-minute turn for r-long starting right after r-long.At and finishing now.
 	tb := s.turnsBook()
-	tb.working("mac/sess-long", now.Add(-20*time.Minute+5*time.Second))
-	gen := tb.ended("mac/sess-long", now.Add(-time.Minute), false)
+	tb.Working("mac/sess-long", now.Add(-20*time.Minute+5*time.Second))
+	gen := tb.Ended("mac/sess-long", now.Add(-time.Minute), false)
 	s.notifyFinishedNow("mac", "sess-long", gen, s.notifyTimings(), supervisionEnd{})
 	// The routine's record is written once the hub has answered its push (off the caller's way).
 	waitFor(t, "the routine's notification", func() bool {

@@ -197,6 +197,10 @@ python3 "$root/scripts/ci/merge_assistant_root.py" --root "$root" --base "$base_
   || { echo "merge-pr: #$pr not merged: fix the assistant root package failures above in the PR first" >&2; exit 1; }
 # Build and test what the PR touches on a detached temporary worktree merged onto the latest fetched base
 # (scripts/ci/merge_verify.py). Enabled by default; set PERSONA_MERGE_SKIP_VERIFY=1 only for an emergency bypass.
+# That bypass covers ONLY this build/test stage. The privacy, issue/text, changed-ratchets (including the full
+# Core UI Governance host/page/slot checks), docs, gofmt, wire-type and core gates above always run and refuse the
+# merge on failure; nothing in them reads PERSONA_MERGE_SKIP_VERIFY. The local trusted gate is authoritative even
+# when the remote Core UI Governance check is pending, red or absent.
 if [ "${PERSONA_MERGE_SKIP_VERIFY:-0}" = "1" ]; then
   echo "merge-pr: WARNING: skipping pre-merge build/test verification for #$pr (PERSONA_MERGE_SKIP_VERIFY=1)" >&2
 else

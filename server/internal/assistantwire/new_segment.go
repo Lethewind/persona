@@ -17,15 +17,16 @@ type SegmentOperationID string
 type SegmentCarry string
 
 const (
-	SegmentCarryUnset   SegmentCarry = ""
-	SegmentCarrySummary SegmentCarry = "summary"
-	SegmentCarryNone    SegmentCarry = "none"
-	SegmentCarryUnknown SegmentCarry = "unknown"
+	SegmentCarryUnset     SegmentCarry = ""
+	SegmentCarryReference SegmentCarry = "reference"
+	SegmentCarrySummary   SegmentCarry = "summary"
+	SegmentCarryNone      SegmentCarry = "none"
+	SegmentCarryUnknown   SegmentCarry = "unknown"
 )
 
 // Valid reports whether the owner chose a supported carry mode.
 func (c SegmentCarry) Valid() bool {
-	return c == SegmentCarrySummary || c == SegmentCarryNone
+	return c == SegmentCarryReference || c == SegmentCarrySummary || c == SegmentCarryNone
 }
 
 // MarshalJSON prevents an invalid internal mode from entering a durable request.

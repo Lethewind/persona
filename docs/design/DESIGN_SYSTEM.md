@@ -6016,9 +6016,9 @@ picker shows the same mark and the source's name after the host. The
 associations an agent keeps show without an editor. Editing is
 the existing `Dialog` with a compact text button (**Manage links**), never an
 always-open form. `TaskRepositoryBindingsEditor` is the controlled editor;
-`TodoRepositoryBindings` owns existing-todo reads and writes and
-`NewTodoRepositoryBindings` contributes a draft to the parent's single creation
-request. These reuse `Group`, `Row`, `Pill`, `Button`, `IconButton`, `Menu`,
+on Android the taskskernel detail's `coreTaskLinksSection` / `CoreTaskLinkRow` and
+`CoreTaskAddLinkSheet` own existing-link reads and writes through `CoreTasksController`
+(the new-task sheet has no repository-binding draft). These reuse `Group`, `Row`, `Pill`, `Button`, `IconButton`, `Menu`,
 `Dialog`, `Collapse`, `SearchField`, `Loading`, `RowFailed`, shared settings
 inputs, semantic tokens and toast Undo for draft removal. There is no new page
 or workspace control.

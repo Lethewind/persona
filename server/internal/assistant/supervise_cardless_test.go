@@ -18,7 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -464,19 +463,6 @@ func TestCardlessDigestDropsWhenAWorkerResumes(t *testing.T) {
 	}
 	if _, ok := s.digestEntry(ctx, g, ""); ok {
 		t.Fatal("the stale card-less entry rendered after its worker resumed")
-	}
-}
-
-// A task leader's supervision message is rendered from worker_supervise.md, not the assistant supervise.md template:
-// the cardless_wait entry must carry an explanation and the required review action there too, instead of rendering as
-// an unexplained numbered line (#12648 P2).
-func TestCardlessWaitRenderedForTaskLeader(t *testing.T) {
-	e := prompts.SuperviseEntry{ID: "todo_1", Title: "Fix the build", Kind: sigCardlessWait, Minutes: 12}
-	got := prompts.RenderWorkerSupervise([]prompts.SuperviseEntry{e})
-	for _, want := range []string{"12 minutes for your review", "no card anyone can answer", "review it now", "Fix the build"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("worker cardless_wait render lacks %q:\n%s", want, got)
-		}
 	}
 }
 

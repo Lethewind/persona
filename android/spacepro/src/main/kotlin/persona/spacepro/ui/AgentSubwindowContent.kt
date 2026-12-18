@@ -134,6 +134,7 @@ fun CompanionSubwindowContent(
     onCloseSessionReviewPicker: ((SessionKey) -> Unit)? = null,
     onRefreshSessionFiles: ((SessionKey) -> Unit)? = null,
     onToggleSessionFileDiff: ((SessionKey, String, Boolean) -> Unit)? = null,
+    agentLifecycleActions: AgentLifecycleActions? = null,
 ) {
     val palette = LocalSpatialPalette.current
     Column(
@@ -144,9 +145,11 @@ fun CompanionSubwindowContent(
         verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
     ) {
         if (mode == SubwindowMode.None || mode == SubwindowMode.PicoHooks) return
-        val inspectedSession = (mode as? SubwindowMode.AgentInspector)?.let { inspector ->
-            state.sessions.firstOrNull { it.key == inspector.sessionKey }
+        val inspectedKey = (mode as? SubwindowMode.AgentInspector)?.sessionKey
+        val inspectedSession = inspectedKey?.let { key ->
+            state.sessions.firstOrNull { it.key == key }?.let(state.agentLifecycle::effectiveSession)
         }
+        var lifecycleTrayOpen by remember(inspectedKey) { mutableStateOf(false) }
         val headerTitle = when (mode) {
             is SubwindowMode.AgentInspector ->
                 inspectedSession?.displayTitle ?: stringResource(R.string.spacepro_computer_sessions)
@@ -167,6 +170,13 @@ fun CompanionSubwindowContent(
             trailingActions = if (mode is SubwindowMode.AgentInspector) {
                 {
                     Row(horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin)) {
+                        if (agentLifecycleActions != null) {
+                            SpatialAgentLifecycleHeaderAction(
+                                session = inspectedSession,
+                                expanded = lifecycleTrayOpen,
+                                onToggleExpanded = { lifecycleTrayOpen = !lifecycleTrayOpen },
+                            )
+                        }
                         if (onToggleSessionReviewPicker != null) {
                             SpatialSessionReviewHeaderAction(
                                 toolbar = AgentToolbar.Inspector,
@@ -242,6 +252,8 @@ fun CompanionSubwindowContent(
                 onCloseSessionReviewPicker = onCloseSessionReviewPicker,
                 onRefreshSessionFiles = onRefreshSessionFiles,
                 onToggleSessionFileDiff = onToggleSessionFileDiff,
+                agentLifecycleActions = agentLifecycleActions,
+                lifecycleTrayOpen = lifecycleTrayOpen,
             )
             is SubwindowMode.NeedsYouReviewer -> NeedsYouSubwindow(
                 state = state,
@@ -283,9 +295,20 @@ private fun ColumnScope.AgentInspectorSubwindow(
     onCloseSessionReviewPicker: ((SessionKey) -> Unit)? = null,
     onRefreshSessionFiles: ((SessionKey) -> Unit)? = null,
     onToggleSessionFileDiff: ((SessionKey, String, Boolean) -> Unit)? = null,
+    agentLifecycleActions: AgentLifecycleActions? = null,
+    lifecycleTrayOpen: Boolean = false,
 ) {
     val palette = LocalSpatialPalette.current
-    val session = state.sessions.firstOrNull { it.key == mode.sessionKey }
+    val session = state.sessions.firstOrNull { it.key == mode.sessionKey }?.let(state.agentLifecycle::effectiveSession)
+
+    if (agentLifecycleActions != null) {
+        SpatialAgentLifecycleTray(
+            expanded = lifecycleTrayOpen,
+            state = state,
+            session = session,
+            actions = agentLifecycleActions,
+        )
+    }
 
     if (onRefreshSessionReview != null && onStartSessionReview != null && onCloseSessionReviewPicker != null) {
         SpatialSessionReviewPickerBar(

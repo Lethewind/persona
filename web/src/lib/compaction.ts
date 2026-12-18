@@ -3,7 +3,8 @@
 import { formatDate, t } from "../i18n";
 import { enc } from "./api";
 import { formatTokens } from "./token-count";
-import type { Compaction, Item } from "./types";
+import { isBackgroundSupervisor } from "./background-supervisor";
+import type { AssistantInfo, Compaction, Item, Session } from "./types";
 
 // ── the actions ─────────────────────────────────────────
 
@@ -11,6 +12,17 @@ export const COMPACT_FEATURE = "assistant_compact";
 export const ASSISTANT_SEGMENTS_FEATURE = "assistant_segments";
 export const NEW_MAIN_FEATURE = "assistant_main_new";
 export const COMPACT_REQUESTED_EVENT = "persona:compact-requested";
+
+export const FRESH_SESSION_EVENT = "persona:fresh-session";
+export type FreshSessionChange = {
+  mid: string; sid: string; manager?: string; operation: string; epoch: number;
+  carry: "reference" | "summary" | "none"; phase: "starting" | "ready" | "failed";
+};
+
+export function canStartFreshSession(assistant: AssistantInfo | null | undefined, session: Session | undefined) {
+  return Boolean(assistant && session?.assistant && assistant.main !== session.session_id &&
+    !isBackgroundSupervisor(assistant, session.session_id) && !session.archived && !session.guest && !session.pane_id);
+}
 
 /** POST …/compact: where it goes. */
 export function compactPath(sid: string): string {

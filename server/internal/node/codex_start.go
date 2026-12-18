@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/launchhook"
+	"github.com/nwverse/persona/server/internal/node/startreceipt"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -279,7 +280,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 			prompt, err = deliverCompactHandoff(ctx, prompt, execution.CompactHandoffID, prepared.injectHandoff)
 			if err != nil {
 				n.logf("could not confirm compact handoff import: %v", err)
-				return nil, unknownStartOutcome()
+				return nil, startreceipt.UnknownOutcome()
 			}
 		}
 		argv = prepared.attachArgs(argv)
