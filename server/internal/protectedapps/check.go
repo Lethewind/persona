@@ -661,6 +661,7 @@ func above(a, b Window) bool {
 // target is where one action acts, as its arguments say; in steps, a step that names no window has the call's or
 // the step before's.
 type target struct {
+	raw     json.RawMessage // original action, before inheriting a target
 	tool    string
 	app     string // an app by name or bundle id
 	title   string // a window by its title
@@ -698,7 +699,7 @@ func (t target) placed() bool {
 func targetOf(tool string, raw json.RawMessage) target {
 	var a map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &a)
-	t := target{tool: tool}
+	t := target{tool: tool, raw: raw}
 	text := func(k string) string {
 		var s string
 		_ = json.Unmarshal(a[k], &s)
@@ -782,6 +783,10 @@ func carriesFocusTarget(tool string) bool {
 // one naming no window has the call's default (app, window, pid, window_id), or the window of a previous single-action
 // step that carries a matching pointer or focus target. A step that is only a check (wait_for, expect) acts on nothing.
 func stepsTargets(call json.RawMessage) []target {
+	return actionTargets(call, targetOf)
+}
+
+func actionTargets(call json.RawMessage, parse func(string, json.RawMessage) target) []target {
 	var top map[string]json.RawMessage
 	_ = json.Unmarshal(call, &top)
 	var steps []map[string]json.RawMessage
@@ -799,7 +804,7 @@ func stepsTargets(call json.RawMessage) []target {
 			if a.tool == "kill_app" {
 				clearFocus = true
 			}
-			t := targetOf(a.tool, a.raw)
+			t := parse(a.tool, a.raw)
 			if t.placed() || t.desktop {
 				if !t.hasZoom && topTarget.zoom {
 					t.zoom = true

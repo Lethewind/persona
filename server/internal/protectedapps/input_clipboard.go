@@ -88,9 +88,22 @@ func normalizeHotkey(keys []string) []string {
 
 func isPasteHotkey(keys []string) bool {
 	n := normalizeHotkey(keys)
-	return slices.Equal(n, []string{"CMD", "V"}) ||
-		slices.Equal(n, []string{"CTRL", "V"}) ||
-		slices.Equal(n, []string{"INSERT", "SHIFT"})
+	if slices.Equal(n, []string{"INSERT", "SHIFT"}) {
+		return true
+	}
+	var modifier, v bool
+	for _, k := range n {
+		switch k {
+		case "CMD", "CTRL":
+			modifier = true
+		case "ALT", "SHIFT":
+		case "V":
+			v = true
+		default:
+			return false
+		}
+	}
+	return modifier && v
 }
 
 func isCopyHotkey(keys []string) bool {
@@ -126,7 +139,7 @@ func checkPasteTaint(where string, st *safetySessionState, targetApp, freshClip 
 		}
 	}
 	// Sink B: Untrusted external clipboard -> Terminal / Shell (pastejacking / command injection).
-	if isTerminalApp("", targetApp) {
+	if targetApp == "" || isTerminalApp("", targetApp) {
 		if clip.taintSource == "untrusted_external" && (clip.hasCommandPayload || clip.hasHiddenNewlineCmd || clip.hasUnicodeTrap) {
 			return Verdict{
 				Why:  fmt.Sprintf("Refused on %s (input_guard/clipboard_cmd_injection): blocked pasting tainted untrusted clipboard payload into terminal.", where),

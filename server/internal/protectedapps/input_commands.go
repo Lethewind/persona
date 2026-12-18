@@ -25,16 +25,26 @@ var (
 	rxAnsiC     = lazyre.New(`\$'([^'\n]{1,256})'`)
 	rxQuoteJoin = lazyre.New(`([A-Za-z0-9_/-])(?:''|"")([A-Za-z0-9_/-])`)
 	rxBslashCmd = lazyre.New(`([A-Za-z])\\([A-Za-z])`)
-	rxSecretRef = lazyre.New(`^[a-z][a-z0-9+.-]{1,15}://[^\s]+$`)
+	// Plain text has no provider registry or ticket. Only exempt the documented
+	// vault/item/[section/]field shape. Structured fills use their own approval path.
+	rxSecretRef = lazyre.New(`^op://[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:[A-Za-z0-9_.-]+/)?[A-Za-z0-9_.-]+$`)
 	rxHTTPURL   = lazyre.New(`(?i)https?://[^\s'"<>]+`)
 	rxClipMeta  = lazyre.New(`(?:\|\s*(?:ba|z|da)?sh\b|&&|;|\$\(|` + "`" + `|\bsudo\b)`)
+)
+
+// Require both options before the end of the option list, in either order.
+const (
+	rmRecursive = `(?:--recursive|-[a-z]*r[a-z]*)`
+	rmForce     = `(?:--force|-[a-z]*f[a-z]*)`
+	rmGap       = `(?:\s+-[a-z]+)*\s+`
 )
 
 // Shell patterns are heuristics. They cannot model a shell or prove a command is safe.
 var shellBlockRules = []namedRule{
 	{
 		id: "cmd_rm_rf",
-		re: lazyre.New(`(?i)\brm\s+(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|--recursive\s+--force|--force\s+--recursive|-r\s+-f|-f\s+-r)\b`),
+		re: lazyre.New(`(?i)\brm` + rmGap + `(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|` +
+			rmRecursive + rmGap + rmForce + `|` + rmForce + rmGap + rmRecursive + `)\b`),
 	},
 	{
 		id: "cmd_curl_pipe_sh",
@@ -104,7 +114,7 @@ var secretPatterns = []namedRule{
 	},
 	{
 		id: "secret_env_credential",
-		re: lazyre.New(`(?i)(?:^|[\n\s])(?:AWS_SECRET_ACCESS_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|DATABASE_URL|PRIVATE_KEY|SECRET_KEY|AUTH_TOKEN)\s*=\s*['"]?([A-Za-z0-9/+_.:@-]{16,})`),
+		re: lazyre.New(`(?i)(?:^|[\s;?&#])(?:AWS_SECRET_ACCESS_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|DATABASE_URL|PRIVATE_KEY|SECRET_KEY|AUTH_TOKEN)\s*=\s*['"]?([A-Za-z][A-Za-z0-9+.-]*://[^\s'";]+|[A-Za-z0-9/+_.:@-]{16,})`),
 	},
 }
 
@@ -165,12 +175,14 @@ func detectSecretKind(text string) string {
 			if !hasEq {
 				continue
 			}
-			m := r.re.FindStringSubmatch(text)
-			if len(m) >= 2 {
-				val := strings.ToLower(m[1])
-				if rxSecretRef.MatchString(m[1]) && !strings.HasPrefix(val, "http://") && !strings.HasPrefix(val, "https://") {
+			for _, m := range r.re.FindAllStringSubmatch(text, -1) {
+				if rxSecretRef.MatchString(m[1]) {
 					continue
 				}
+				if strings.Contains(m[1], "://") {
+					return r.id
+				}
+				val := strings.ToLower(m[1])
 				if strings.Contains(val, "example") || strings.Contains(val, "placeholder") || strings.Contains(val, "changeme") || strings.Contains(val, "your_") || strings.HasPrefix(val, "xxx") {
 					continue
 				}

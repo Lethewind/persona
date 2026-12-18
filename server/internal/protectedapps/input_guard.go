@@ -3,6 +3,7 @@ package protectedapps
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -160,21 +161,84 @@ func checkConfusableAppSpoof(where string, names ...string) Verdict {
 	return Verdict{}
 }
 
+// inputApp uses only metadata already read by Look.Check. An explicit target
+// with no known owner stays unresolved, never the frontmost application.
+func (l *Look) inputApp(t target) string {
+	if l == nil {
+		l = &Look{}
+	}
+	name := func(a App) string {
+		if a.Name == "" || isTerminalApp(a.BundleID, "") || isVaultApp(a.BundleID, "") || isExternalSinkApp(a.BundleID) {
+			return a.BundleID
+		}
+		return a.Name
+	}
+	// A snapshot token has its own owner. Probing a target window would
+	// invalidate it. Only a bare row belongs to the supplied window.
+	if t.token != "" && (!isBareRow(t.token) || len(t.wids) == 0) {
+		return ""
+	}
+	if len(t.wids) > 1 || len(t.pids) > 1 {
+		return ""
+	}
+	if len(t.wids) == 1 {
+		for _, w := range l.windows {
+			if w.ID == t.wids[0] {
+				if len(t.pids) > 0 && t.pids[0] != w.PID {
+					return ""
+				}
+				if a, ok := AppOf(l.apps, w.PID); ok {
+					return name(a)
+				}
+				return w.AppName
+			}
+		}
+		return ""
+	}
+	if len(t.pids) == 1 {
+		if a, ok := AppOf(l.apps, t.pids[0]); ok {
+			return name(a)
+		}
+		for _, w := range l.windows {
+			if w.PID == t.pids[0] {
+				return w.AppName
+			}
+		}
+		return ""
+	}
+	if t.app != "" {
+		for _, a := range l.apps {
+			if strings.EqualFold(a.Name, t.app) || strings.EqualFold(a.BundleID, t.app) {
+				return name(a)
+			}
+		}
+		return t.app
+	}
+	if t.title == "" {
+		for _, a := range l.apps {
+			if a.Active {
+				return name(a)
+			}
+		}
+	}
+	return ""
+}
+
 // CheckCall synchronously inspects a Cua Driver / computer_run call through all InputGuard engines
 // (Unicode confusable/BiDi/Tag defense, cross-step split-command buffer, clipboard taint & credential exfiltration,
 // and protected/vault app obfuscation defense) and commits session state when allowed. On block, session state is
 // NOT mutated so blocked inputs never corrupt real terminal buffer tracking.
-func (p *InputGuard) CheckCall(where, sessionID, tool string, args json.RawMessage, knownApps []App) Verdict {
-	return p.checkCall(where, sessionID, tool, args, knownApps, true)
+func (p *InputGuard) CheckCall(where, sessionID, tool string, args json.RawMessage, look *Look) Verdict {
+	return p.checkCall(where, sessionID, tool, args, look, true)
 }
 
 // CheckCallDryRun runs the same synchronous InputGuard checks without committing per-session buffer mutations
 // (for pre-approval screening so declined approval cards never pollute session state).
-func (p *InputGuard) CheckCallDryRun(where, sessionID, tool string, args json.RawMessage, knownApps []App) Verdict {
-	return p.checkCall(where, sessionID, tool, args, knownApps, false)
+func (p *InputGuard) CheckCallDryRun(where, sessionID, tool string, args json.RawMessage, look *Look) Verdict {
+	return p.checkCall(where, sessionID, tool, args, look, false)
 }
 
-func (p *InputGuard) checkCall(where, sessionID, tool string, args json.RawMessage, knownApps []App, commit bool) Verdict {
+func (p *InputGuard) checkCall(where, sessionID, tool string, args json.RawMessage, look *Look, commit bool) Verdict {
 	if !Acts(tool) {
 		return Verdict{}
 	}
@@ -185,15 +249,6 @@ func (p *InputGuard) checkCall(where, sessionID, tool string, args json.RawMessa
 	var top map[string]json.RawMessage
 	if len(args) > 0 {
 		_ = json.Unmarshal(args, &top)
-	}
-
-	// Determine active app fallback from knownApps if the call does not name one.
-	activeApp := ""
-	for _, a := range knownApps {
-		if a.Active {
-			activeApp = a.Name
-			break
-		}
 	}
 
 	// 1. Check top-level app identifiers for Unicode spoofing against protected/vault/terminal apps.
@@ -211,55 +266,36 @@ func (p *InputGuard) checkCall(where, sessionID, tool string, args json.RawMessa
 		return checkScript(where, script)
 	}
 
-	// 3. Collect normalized sequence of actions from `run_steps` or a single tool call.
-	type flatAct struct {
-		tool string
-		app  string
-		raw  json.RawMessage
-	}
-	var actions []flatAct
+	// Reuse the protected-window check's targeting and focus inheritance.
+	var actions []target
 	if tool == "run_steps" {
-		var steps []map[string]json.RawMessage
-		_ = json.Unmarshal(top["steps"], &steps)
-		curApp := topApp
-		for _, s := range steps {
-			for _, a := range stepActions(s) {
+		actions = actionTargets(args, func(tool string, raw json.RawMessage) target {
+			t := targetOf(tool, raw)
+			// The input model also follows named focus changes. They must never
+			// establish a trusted window for the protected-app gate.
+			if tool == "bring_to_front" && t.named && !t.placed() {
 				var fields map[string]json.RawMessage
-				_ = json.Unmarshal(a.raw, &fields)
-				stepApp := rawStringField(fields, "app")
-				stepName := rawStringField(fields, "name")
-				stepBundle := rawStringField(fields, "bundle_id")
-				stepWin := rawStringField(fields, "window")
-				if v := checkConfusableAppSpoof(where, stepApp, stepName, stepBundle, stepWin); v.Why != "" {
-					return v
+				_ = json.Unmarshal(raw, &fields)
+				t.app = rawStringField(fields, "name")
+				if t.app == "" {
+					t.app = rawStringField(fields, "bundle_id")
 				}
-				effApp := stepApp
-				if effApp == "" && appTools[a.tool] {
-					if stepName != "" {
-						effApp = stepName
-					} else {
-						effApp = stepBundle
-					}
-				}
-				if effApp != "" {
-					curApp = effApp
-				}
-				targetApp := effApp
-				if targetApp == "" {
-					targetApp = curApp
-				}
-				if targetApp == "" {
-					targetApp = activeApp
-				}
-				actions = append(actions, flatAct{tool: a.tool, app: targetApp, raw: a.raw})
+			}
+			return t
+		})
+	} else {
+		actions = []target{targetOf(tool, args)}
+	}
+	for i := range actions {
+		a := &actions[i]
+		if tool == "run_steps" {
+			var fields map[string]json.RawMessage
+			_ = json.Unmarshal(a.raw, &fields)
+			if v := checkConfusableAppSpoof(where, rawStringField(fields, "app"), rawStringField(fields, "name"), rawStringField(fields, "bundle_id"), rawStringField(fields, "window")); v.Why != "" {
+				return v
 			}
 		}
-	} else {
-		effApp := topApp
-		if effApp == "" {
-			effApp = activeApp
-		}
-		actions = append(actions, flatAct{tool: tool, app: effApp, raw: args})
+		a.app = look.inputApp(*a)
 	}
 
 	p.mu.Lock()
@@ -318,7 +354,7 @@ func (p *InputGuard) checkCall(where, sessionID, tool string, args json.RawMessa
 					keys = strings.Split(ks, "+")
 				}
 			}
-			if isLineResetHotkey(keys) {
+			if isLineResetHotkey(keys) && (act.app == "" || isTerminalApp("", act.app)) {
 				tentative.currentLine = ""
 				tentative.continuationPrefix = ""
 				tentative.heredocActive = false
@@ -423,6 +459,29 @@ func checkScript(where, script string) Verdict {
 	return Verdict{}
 }
 
+// Check each HTTP authority before folding confusables. A path, query,
+// fragment, user name or surrounding text is not part of the hostname.
+func spoofedHost(text string) bool {
+	for _, raw := range rxHTTPURL.FindAllString(text, -1) {
+		scheme, rest, _ := strings.Cut(raw, "://")
+		if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+			rest = rest[:i]
+		}
+		if i := strings.LastIndexByte(rest, '@'); i >= 0 {
+			rest = rest[i+1:]
+		}
+		u, err := url.Parse(scheme + "://" + rest)
+		if err != nil {
+			continue
+		}
+		host := normalizeUnicodeSecurity(u.Hostname())
+		if host.HasMixedScript || host.ConfusableCount > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func checkTypedTextLocked(where string, st *safetySessionState, app, text string) Verdict {
 	uni := normalizeUnicodeSecurity(text)
 
@@ -452,9 +511,9 @@ func checkTypedTextLocked(where string, st *safetySessionState, app, text string
 	}
 
 	// 3. Homoglyph-spoofed URL defense (e.g. Cyrillic/Greek letters masquerading in https://... URLs).
-	if strings.Contains(uni.Skeleton, "://") && rxHTTPURL.MatchString(uni.Skeleton) && (uni.HasMixedScript || uni.ConfusableCount > 0) {
+	if strings.Contains(uni.Cleaned, "://") && spoofedHost(uni.Cleaned) {
 		return Verdict{
-			Why:  fmt.Sprintf("Refused on %s (input_guard): blocked homoglyph-spoofed URL (%s).", where, strings.Join(uni.Anomalies, ",")),
+			Why:  fmt.Sprintf("Refused on %s (input_guard): blocked homoglyph-spoofed URL host.", where),
 			Rule: "input_guard_homoglyph_url",
 			App:  app,
 		}
@@ -506,5 +565,6 @@ func (g *InputGuard) CheckDriverCall(tool string, args json.RawMessage, read Rea
 			return "Refused: expected a string session name."
 		}
 	}
-	return g.CheckCall("this Mac", strings.TrimSpace(session), tool, args, look.Apps()).Why
+	look.Apps() // Also load the active app when list_windows was empty.
+	return g.CheckCall("this Mac", strings.TrimSpace(session), tool, args, look).Why
 }

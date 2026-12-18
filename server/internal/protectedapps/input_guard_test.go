@@ -470,3 +470,201 @@ func TestCheckDriverCallSplitInput(t *testing.T) {
 		}
 	}
 }
+
+// Only supply synthetic metadata. Reading a target window would replace its snapshot.
+func inputDesktop(t *testing.T, terminalActive bool) Read {
+	return func(tool string, _ map[string]any) (json.RawMessage, bool) {
+		switch tool {
+		case "list_apps":
+			out, _ := json.Marshal(map[string][]App{"apps": {
+				{PID: 10, Name: "Safari", Active: !terminalActive},
+				{PID: 20, Name: "Terminal", BundleID: "com.apple.Terminal", Active: terminalActive},
+				{PID: 40, Name: "Shell", BundleID: "com.apple.Terminal"},
+				{PID: 30, Name: "Notes"},
+			}})
+			return out, true
+		case "list_windows":
+			return json.RawMessage(`{"windows":[{"window_id":21,"pid":20,"app_name":"Terminal"},{"window_id":31,"pid":30,"app_name":"Notes"}]}`), true
+		default:
+			t.Fatalf("unexpected driver read %s", tool)
+			return nil, false
+		}
+	}
+}
+
+func TestInputHistoryTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool, args string
+		front, block     bool
+	}{
+		{"localized", "type_text", `{"pid":40,"text":"rm "}`, false, true},
+		{"named_focus", "run_steps", `{"steps":[{"bring_to_front":{"name":"Terminal"}},{"type_text":{"text":"rm "}}]}`, false, true},
+		{"pid", "type_text", `{"pid":20,"text":"rm "}`, false, true},
+		{"window", "type_text", `{"window_id":21,"text":"rm "}`, false, true},
+		{"nested", "type_text", `{"target":{"pid":20,"window_id":21},"text":"rm "}`, false, true},
+		{"bare_row", "set_value", `{"window_id":21,"element_token":"7","value":"rm "}`, false, true},
+		{"unknown_snapshot", "set_value", `{"app":"Notes","element_token":"sabc:7","value":"rm "}`, false, true},
+		{"unknown_pid", "type_text", `{"pid":99,"text":"rm "}`, false, true},
+		{"top_default", "run_steps", `{"window_id":21,"steps":[{"type_text":{"text":"r"}},{"press_key":{"key":"m"}}]}`, false, true},
+		{"focus", "run_steps", `{"steps":[{"click":{"target":{"window_id":21}}},{"tool":"type_text","args":{"text":"rm "}}]}`, false, true},
+		{"front", "type_text", `{"text":"rm "}`, true, true},
+		{"document", "type_text", `{"pid":30,"text":"rm "}`, true, false},
+		{"document_row", "set_value", `{"window_id":31,"element_token":"7","value":"rm "}`, true, false},
+		{"override", "run_steps", `{"app":"Terminal","steps":[{"type_text":{"window_id":31,"text":"rm "}}]}`, true, false},
+		{"non_focus", "run_steps", `{"app":"Notes","steps":[{"set_value":{"app":"Terminal","value":"r"}},{"type_text":{"text":"m "}}]}`, false, false},
+		{"conflict", "type_text", `{"pid":30,"window_id":21,"text":"rm "}`, false, true},
+		{"front_document", "type_text", `{"text":"rm "}`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewInputGuard()
+			read := inputDesktop(t, tc.front)
+			raw := json.RawMessage(`{"session":"alpha",` + tc.args[1:])
+			if why := g.CheckDriverCall(tc.tool, raw, read); why != "" {
+				t.Fatalf("prefix refused: %s", why)
+			}
+			suffix := func(session string) string {
+				return g.CheckDriverCall("type_text", json.RawMessage(`{"session":"`+session+`","app":"Terminal","text":" -rf fixture"}`), read)
+			}
+			if suffix("beta") != "" {
+				t.Fatal("cross-session history")
+			}
+			why := suffix("alpha")
+			if strings.Contains(why, "input_guard/cmd_rm_rf") != tc.block || (!tc.block && why != "") {
+				t.Fatalf("block=%v, got %q", tc.block, why)
+			}
+		})
+	}
+}
+
+func TestInputHistoryResetAndAnonymous(t *testing.T) {
+	g := NewInputGuard()
+	read := inputDesktop(t, true)
+	for _, raw := range []string{`{"text":"rm "}`, `{"text":"-rf fixture"}`, `{"session":"a","app":"Terminal","text":"rm "}`} {
+		if why := g.CheckDriverCall("type_text", json.RawMessage(raw), read); why != "" {
+			t.Fatal(why)
+		}
+	}
+	if why := g.CheckDriverCall("hotkey", json.RawMessage(`{"session":"a","pid":30,"keys":["ctrl","u"]}`), read); why != "" {
+		t.Fatal(why)
+	}
+	if why := g.CheckDriverCall("type_text", json.RawMessage(`{"session":"a","pid":20,"text":"-rf fixture"}`), read); !strings.Contains(why, "cmd_rm_rf") {
+		t.Fatal("document reset terminal history")
+	}
+}
+
+func TestInputPasteModifiers(t *testing.T) {
+	g := NewInputGuard()
+	read := inputDesktop(t, false)
+	call := func(args string) string {
+		return g.CheckDriverCall("hotkey", json.RawMessage(`{"session":"paste",`+args+`}`), read)
+	}
+	for _, args := range []string{`"keys":["cmd","shift","v"]`, `"key":"Command+Option+Shift+V"`, `"keys":["V","SHIFT_R","CONTROL_L"]`, `"keys":["SHIFT","INSERT"]`} {
+		t.Run(args, func(t *testing.T) {
+			g.recordClipboard("paste", "rm -rf fixture", "Safari", "")
+			if !strings.Contains(call(`"app":"Terminal",`+args), "clipboard_cmd_injection") {
+				t.Error("missed command paste")
+			}
+			g.recordClipboard("paste", "AUTH_TOKEN="+strings.Repeat("Q", 20), "Notes", "")
+			if !strings.Contains(call(`"app":"Safari",`+args), "clipboard_exfil") {
+				t.Error("missed sensitive paste")
+			}
+			g.ResetSession("paste")
+			if call(`"app":"Safari",`+args) != "" {
+				t.Error("unobserved clipboard")
+			}
+		})
+	}
+	g.recordClipboard("paste", "AUTH_TOKEN="+strings.Repeat("Q", 20), "Notes", "")
+	for _, keys := range []string{"v", "alt+v", "cmd+c", "ctrl+v+x", "shift+v", "cmd+shift+b"} {
+		if call(`"app":"Safari","key":"`+keys+`"`) != "" {
+			t.Errorf("not paste: %s", keys)
+		}
+	}
+}
+
+func TestInputPasteTarget(t *testing.T) {
+	g := NewInputGuard()
+	read := inputDesktop(t, false)
+	g.recordClipboard("a", "rm -rfv fixture", "Safari", "")
+	for _, target := range []string{`"window_id":21`, `"pid":20`, `"element_token":"s10:2"`} {
+		raw := json.RawMessage(`{"session":"a","keys":["cmd","shift","v"],` + target + `}`)
+		if why := g.CheckDriverCall("hotkey", raw, read); !strings.Contains(why, "clipboard_cmd_injection") {
+			t.Errorf("missed %s", target)
+		}
+	}
+	if why := g.CheckDriverCall("hotkey", json.RawMessage(`{"session":"a","pid":30,"keys":["cmd","shift","v"]}`), read); why != "" {
+		t.Fatal("document treated as terminal")
+	}
+}
+
+func TestInputEnvReference(t *testing.T) {
+	const ref = "AUTH_TOKEN=op://Demo/Record/Field"
+	const raw = "DATABASE_URL=postgres://demo:synthetic@db.invalid/demo"
+	for _, tc := range []struct {
+		name, text string
+		block      bool
+	}{
+		{"provider", ref, false}, {"database", raw, true}, {"unknown", "SECRET_KEY=demo://Demo/Record/Field", true},
+		{"http", "SECRET_KEY=https://demo.invalid/field", true}, {"after_provider", ref + "\n" + raw, true},
+		{"invalid_provider", "AUTH_TOKEN=op://demo:synthetic@db.invalid/demo", true},
+		{"missing_field", "AUTH_TOKEN=op://Demo/Record", true},
+		{"query", "https://demo.invalid/?" + raw, true},
+		{"placeholder", "SECRET_KEY=placeholder_value_only", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args, _ := json.Marshal(map[string]string{"app": "Safari", "text": tc.text})
+			v := NewInputGuard().CheckCall("mac", "a", "type_text", args, nil)
+			if (v.Rule == "input_guard_secret_env_credential") != tc.block || (!tc.block && v.Why != "") || strings.Contains(v.Why, "synthetic") {
+				t.Errorf("block=%v, rule=%s", tc.block, v.Rule)
+			}
+		})
+	}
+	g := NewInputGuard()
+	g.recordClipboard("a", raw, "Notes", "")
+	if v := g.CheckCall("mac", "a", "paste", json.RawMessage(`{"app":"Mail"}`), nil); v.Rule != "input_guard_clipboard_secret_exfil" {
+		t.Error("missing clipboard classification")
+	}
+}
+
+func TestInputURLHost(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		block      bool
+	}{
+		{"path", "https://demo.invalid/\u043f\u0440\u0438\u0432\u0435\u0442", false},
+		{"query", "https://demo.invalid:8080/?name=\u0430bc#\u043e", false},
+		{"userinfo", "https://\u0430bc@demo.invalid/", false},
+		{"nearby", "\u0430bc https://demo.invalid", false},
+		{"host", "https://\u0430bc.invalid/path", true},
+		{"both", "https://\u0430uthor@\u0430bc.invalid/", true},
+		{"encoded", "https://%D0%B0bc.invalid/", true},
+		{"second", "http://demo.invalid https://user@\u0430bc.invalid:8080/", true},
+		{"unicode", "https://\u4f8b\u5b50.invalid/\u0430", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args, _ := json.Marshal(map[string]string{"app": "Safari", "text": tc.text})
+			v := NewInputGuard().CheckCall("mac", "a", "type_text", args, nil)
+			if (v.Rule == "input_guard_homoglyph_url") != tc.block || (!tc.block && v.Why != "") {
+				t.Errorf("block=%v, rule=%s", tc.block, v.Rule)
+			}
+		})
+	}
+}
+
+func TestInputRemoveOptions(t *testing.T) {
+	for _, flags := range []string{"-rfv", "-frv", "-vRfv", "-vfvrv", "-r -f", "--force --recursive", "-vr -fv", "-f -v -R"} {
+		t.Run(flags, func(t *testing.T) {
+			if rule, _ := matchShellBlock([]string{"rm " + flags + " fixture"}); rule != "cmd_rm_rf" {
+				t.Errorf("missed %s", flags)
+			}
+		})
+	}
+	for _, flags := range []string{"-rv", "-fv", "-v", "-- -rfv", "-r -- -f", "--refresh", "-r file-f"} {
+		if rule, _ := matchShellBlock([]string{"rm " + flags + " fixture"}); rule != "" {
+			t.Errorf("false positive %s", flags)
+		}
+	}
+	if v := checkScript("mac", "rm -frv fixture"); v.Rule != "input_guard_cmd_rm_rf" {
+		t.Error("missed script literal")
+	}
+}

@@ -550,12 +550,16 @@ func (h *Manager) callComputerToolFrom(ctx context.Context, callerMachine, sessi
 	}
 	// A declined card must not advance the input history. Scope it to this
 	// machine as well as the conversation, including when labels coincide.
-	key := m.cfg.ID + "\x00" + session
+	key := ""
+	if sessionID != "" {
+		// The driver label is abbreviated and may collide across conversations.
+		key = cuaKey(m.cfg.ID, sessionID)
+	}
 	rawIn, err := json.Marshal(in)
 	if err != nil {
 		return proto.TextResult("invalid computer input", true)
 	}
-	if v := computerInputGuard.CheckCallDryRun(m.name(), key, tool, rawIn, known); v.Why != "" {
+	if v := computerInputGuard.CheckCallDryRun(m.name(), key, tool, rawIn, lastLook); v.Why != "" {
 		return refuse(v)
 	}
 	what := computerSummary(h.userLang(), m.name(), tool, a.Script, a.Steps)
@@ -573,7 +577,7 @@ func (h *Manager) callComputerToolFrom(ctx context.Context, callerMachine, sessi
 			return refuse(v)
 		}
 	}
-	if v := computerInputGuard.CheckCall(m.name(), key, tool, rawIn, known); v.Why != "" {
+	if v := computerInputGuard.CheckCall(m.name(), key, tool, rawIn, lastLook); v.Why != "" {
 		return refuse(v)
 	}
 	start := time.Now()
