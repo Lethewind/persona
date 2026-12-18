@@ -125,7 +125,7 @@ func (c Catalog) loadingStates(scene toolfold.Scene, p pins, declared func(strin
 	plan := toolfold.Decide(toolfold.NewInput(scene, foldadapt.Names(tools),
 		toolfold.WithFolding(c.folding), toolfold.WithLoadAll(c.loadAll), toolfold.WithDeferring(!c.loadAll),
 		toolfold.WithLeader(scene == toolfold.SceneLeader), toolfold.WithTaskKernel(true),
-		toolfold.WithSizes(foldadapt.Sizes(tools)), toolfold.WithSensitivity(declared), p.option(scene)))
+		toolfold.WithSizes(foldadapt.BudgetSizes(tools, scene, c.folding, c.loadAll)), toolfold.WithSensitivity(declared), p.option(scene)))
 	states := make(map[string]assistantwire.CapabilityLoadingState, len(tools))
 	for i, tool := range tools {
 		state := assistantwire.CapabilityStateEager
