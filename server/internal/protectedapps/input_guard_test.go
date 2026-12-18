@@ -668,3 +668,160 @@ func TestInputRemoveOptions(t *testing.T) {
 		t.Error("missed script literal")
 	}
 }
+
+func TestInputReviewReference(t *testing.T) {
+	const ref = "op://Personal/Example Login/one-time password"
+	const raw = "SECRET_KEY=synthetic_value_1234"
+	for _, tc := range []struct {
+		name, value string
+		block       bool
+	}{
+		{"single", "'" + ref + "'", false},
+		{"double", `"op://Personal/Example Login/username"`, false},
+		{"section", `"op://Demo/Example Login/More Fields/one-time password"`, false},
+		{"unquoted", ref, true},
+		{"open", `"op://Demo/Record/Field`, true},
+		{"mismatched", `'op://Demo/Record/Field"`, true},
+		{"suffix", `"op://Demo/Record/Field"extra`, true},
+		{"empty", `"op://Demo/ /Field"`, true},
+		{"nested", `"op://Demo/Example Login/field SECRET_KEY=synthetic_value_1234"`, true},
+		{"next", "'" + ref + "' " + raw, true},
+		{"next_line", "'" + ref + "'\n" + raw, true},
+		{"two_refs", "'" + ref + "'; " + "AUTH_TOKEN=op://Demo/Record/Field", false},
+		{"embedded_key", "'op://Demo/Example Login/sk-" + strings.Repeat("a", 32) + "'", true},
+		{"bare_key", "'" + ref + "' sk-" + strings.Repeat("a", 32), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := "AUTH_TOKEN=" + tc.value
+			if got := detectSecretKind(text); (got != "") != tc.block {
+				t.Errorf("classification %q, want sensitive=%v", got, tc.block)
+			}
+			if clip := analyzeClipboardContent(text, "Notes", "", time.Now()); clip.isSensitive != tc.block {
+				t.Errorf("clipboard sensitivity=%v, want %v", clip.isSensitive, tc.block)
+			}
+			args, _ := json.Marshal(map[string]string{"text": text, "app": "Safari"})
+			why := NewInputGuard().CheckDriverCall("type_text", args, inputDesktop(t, false))
+			if strings.Contains(why, "input_guard/secret_") != tc.block || !tc.block && why != "" {
+				t.Errorf("refusal=%v, want %v", why != "", tc.block)
+			}
+		})
+	}
+}
+
+func TestInputReviewHost(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		block      bool
+	}{
+		{"backslash", "https://\u0430bc.invalid\\path", true},
+		{"at_in_path", "http://\u0430bc.invalid\\@demo.invalid", true},
+		{"extra_slash", "https:///\u0430bc.invalid/path", true},
+		{"port_only", "https://demo.invalid:\u0430", false},
+		{"bad_port", "https://\u0430bc.invalid:bad/path", true},
+		{"escaped_bad_port", "https://%D0%B0bc.invalid:bad", true},
+		{"bad_escape", "https://\u0430bc.invalid%zz", true},
+		{"path", "https://demo.invalid\\@\u0430bc.invalid", false},
+		{"userinfo", "https://\u0430:@demo.invalid:bad/?q=\u0430", false},
+		{"query", "https://demo.invalid?q=\u0430bc\\path", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args, _ := json.Marshal(map[string]string{"text": tc.text})
+			why := NewInputGuard().CheckDriverCall("type_text", args, inputDesktop(t, false))
+			if strings.Contains(why, "homoglyph") != tc.block || !tc.block && why != "" {
+				t.Errorf("want block=%v, got %q", tc.block, why)
+			}
+		})
+	}
+}
+
+func TestInputReviewTitle(t *testing.T) {
+	read := func(tool string, args map[string]any) (json.RawMessage, bool) {
+		if tool != "list_windows" {
+			return inputDesktop(t, true)(tool, args)
+		}
+		return json.RawMessage(`{"windows":[
+			{"window_id":21,"pid":20,"app_name":"Terminal","title":"Shared shell"},
+			{"window_id":31,"pid":30,"app_name":"Notes","title":"Shared project plan"},
+			{"window_id":32,"pid":20,"app_name":"Notes","title":"Conflict"},
+			{"window_id":42,"pid":30,"app_name":"Notes","title":"Duplicate id"},
+			{"window_id":42,"pid":20,"app_name":"Terminal","title":"Other"}
+		]}`), true
+	}
+	for _, tc := range []struct {
+		name, target string
+		block        bool
+	}{
+		{"substring", `"window":"PROject"`, false},
+		{"app_filter", `"window":"Shared","app":"not"`, false},
+		{"pid_filter", `"window":"Shared","pid":30`, false},
+		{"duplicate_id", `"window":"Duplicate id"`, true},
+		{"ambiguous", `"window":"Shared"`, true},
+		{"missing", `"window":"absent"`, true},
+		{"conflict", `"window":"Conflict"`, true},
+		{"app_mismatch", `"window":"shell","app":"Notes"`, true},
+		{"pid_mismatch", `"window":"shell","pid":30`, true},
+		{"window_mismatch", `"window":"shell","window_id":31`, true},
+		{"snapshot", `"window":"project","element_token":"sabc:7"`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewInputGuard()
+			g.recordClipboard("a", "SECRET_KEY=synthetic_value_1234", "Notes", "")
+			raw := json.RawMessage(`{"session":"a","steps":[{"hotkey":{` + tc.target + `,"keys":["cmd","v"]}}]}`)
+			why := g.CheckDriverCall("run_steps", raw, read)
+			if strings.Contains(why, "clipboard_exfil") != tc.block || !tc.block && why != "" {
+				t.Errorf("want block=%v, got %q", tc.block, why)
+			}
+		})
+	}
+}
+
+func TestInputReviewTitleFocus(t *testing.T) {
+	look := &Look{
+		apps:    []App{{PID: 20, Name: "Shell", BundleID: "com.apple.Terminal"}, {PID: 30, Name: "Notes", BundleID: "com.apple.Notes"}},
+		windows: []Window{{ID: 21, PID: 20, AppName: "Shell", Title: "Work"}, {ID: 31, PID: 30, AppName: "Notes", Title: "Work"}},
+	}
+	steps := json.RawMessage(`{"steps":[{"click":{"app":"com.apple.Notes","window":"work"}},{"type_text":{"text":"rm "}}]}`)
+	g := NewInputGuard()
+	if v := g.CheckCall("test", "a", "run_steps", steps, look); v.Why != "" {
+		t.Fatal(v.Why)
+	}
+	if v := g.CheckCall("test", "a", "type_text", json.RawMessage(`{"pid":20,"text":"-rf fixture"}`), look); v.Why != "" {
+		t.Fatal("inherited document input reached terminal history")
+	}
+	look.apps = append(look.apps, App{PID: 30, Name: "Shell"})
+	if got := look.inputApp(target{title: "Work", pids: []int{30}}); got != "" {
+		t.Error("trusted conflicting process metadata")
+	}
+}
+
+func TestInputReviewReset(t *testing.T) {
+	for _, tc := range []struct {
+		name, reset string
+		block       bool
+	}{
+		{"snapshot", `"app":"Terminal","element_token":"sabc:2","keys":["ctrl","c"]`, true},
+		{"missing", `"pid":99,"key":"ctrl+u"`, true},
+		{"conflict", `"pid":30,"window_id":21,"key":"ctrl+c"`, true},
+		{"document", `"pid":30,"key":"ctrl+c"`, true},
+		{"front", `"key":"ctrl+u"`, false},
+		{"terminal", `"window_id":21,"keys":["ctrl","c"]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewInputGuard()
+			read := inputDesktop(t, true)
+			call := func(tool, fields string) string {
+				return g.CheckDriverCall(tool, json.RawMessage(`{"session":"a",`+fields+`}`), read)
+			}
+			if why := call("type_text", `"pid":20,"text":"rm "`); why != "" {
+				t.Fatal(why)
+			}
+			if why := call("hotkey", tc.reset); why != "" {
+				t.Fatal(why)
+			}
+			why := call("type_text", `"pid":20,"text":"-rf fixture"`)
+			if strings.Contains(why, "cmd_rm_rf") != tc.block || !tc.block && why != "" {
+				t.Errorf("want block=%v, got %q", tc.block, why)
+			}
+		})
+	}
+}

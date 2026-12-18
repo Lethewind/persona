@@ -15,6 +15,8 @@ type namedRule struct {
 	re *lazyre.Regexp
 }
 
+const refPart = `[A-Za-z0-9_.-]+(?: +[A-Za-z0-9_.-]+)*`
+
 var (
 	rxVarAssign = lazyre.New(`(?:^|[;&\n]\s*)(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)(\+?=)((?:\$'[^'\n]*'|"[^"\n]*"|'[^'\n]*'|[^\s;&|\n])+)`)
 	rxVarRef    = lazyre.New(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
@@ -27,7 +29,7 @@ var (
 	rxBslashCmd = lazyre.New(`([A-Za-z])\\([A-Za-z])`)
 	// Plain text has no provider registry or ticket. Only exempt the documented
 	// vault/item/[section/]field shape. Structured fills use their own approval path.
-	rxSecretRef = lazyre.New(`^op://[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:[A-Za-z0-9_.-]+/)?[A-Za-z0-9_.-]+$`)
+	rxSecretRef = lazyre.New(`^op://` + refPart + `(?:/` + refPart + `){2,3}$`)
 	rxHTTPURL   = lazyre.New(`(?i)https?://[^\s'"<>]+`)
 	rxClipMeta  = lazyre.New(`(?:\|\s*(?:ba|z|da)?sh\b|&&|;|\$\(|` + "`" + `|\bsudo\b)`)
 )
@@ -126,6 +128,27 @@ func rawExactStringField(m map[string]json.RawMessage, key string) string {
 	return ""
 }
 
+// The assignment matcher stops at whitespace. Extend only a quoted value
+// to its matching quote, without consuming any later assignments.
+func plainSecretRef(text string, start, end int) bool {
+	if !strings.HasPrefix(text[start:end], "op://") {
+		return false
+	}
+	if q := text[start-1]; q == '\'' || q == '"' {
+		i := strings.IndexByte(text[start:], q)
+		if i < 0 {
+			return false
+		}
+		end = start + i
+		if tail := text[end+1:]; tail != "" && strings.IndexByte(" \t\r\n\f;", tail[0]) < 0 {
+			return false
+		}
+	} else if end < len(text) && (text[end] == '\'' || text[end] == '"') {
+		return false
+	}
+	return rxSecretRef.MatchString(text[start:end])
+}
+
 func detectSecretKind(text string) string {
 	if text == "" {
 		return ""
@@ -175,14 +198,15 @@ func detectSecretKind(text string) string {
 			if !hasEq {
 				continue
 			}
-			for _, m := range r.re.FindAllStringSubmatch(text, -1) {
-				if rxSecretRef.MatchString(m[1]) {
+			for _, m := range r.re.FindAllStringSubmatchIndex(text, -1) {
+				value := text[m[2]:m[3]]
+				if plainSecretRef(text, m[2], m[3]) {
 					continue
 				}
-				if strings.Contains(m[1], "://") {
+				if strings.Contains(value, "://") {
 					return r.id
 				}
-				val := strings.ToLower(m[1])
+				val := strings.ToLower(value)
 				if strings.Contains(val, "example") || strings.Contains(val, "placeholder") || strings.Contains(val, "changeme") || strings.Contains(val, "your_") || strings.HasPrefix(val, "xxx") {
 					continue
 				}

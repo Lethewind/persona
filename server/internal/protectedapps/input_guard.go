@@ -161,6 +161,54 @@ func checkConfusableAppSpoof(where string, names ...string) Verdict {
 	return Verdict{}
 }
 
+// Match run_steps window selectors against the checked list. The driver
+// prefers app_name matches over list_apps fallback and ranks windows, but
+// we must not infer a safe destination from the order of ambiguous matches.
+func (l *Look) inputTitle(t target) App {
+	title, app := strings.ToLower(t.title), strings.ToLower(t.app)
+	inScope := func(w Window) bool { return len(t.pids) == 0 || t.pids[0] == w.PID }
+	byName := app != "" && slices.ContainsFunc(l.windows, func(w Window) bool {
+		return inScope(w) && strings.Contains(strings.ToLower(w.AppName), app)
+	})
+	var owner App
+	for _, w := range l.windows {
+		if !inScope(w) || len(t.wids) != 0 && w.ID != t.wids[0] || !strings.Contains(strings.ToLower(w.Title), title) {
+			continue
+		}
+		var a App
+		for _, candidate := range l.apps {
+			if candidate.PID == w.PID {
+				if a.PID != 0 {
+					return App{}
+				}
+				a = candidate
+			}
+		}
+		if byName {
+			if !strings.Contains(strings.ToLower(w.AppName), app) {
+				continue
+			}
+		} else if app != "" && !strings.EqualFold(a.BundleID, app) && !strings.Contains(strings.ToLower(a.Name), app) {
+			continue
+		}
+		if owner.PID != 0 || w.PID <= 0 || w.ID <= 0 {
+			return App{}
+		}
+		if a.Name != "" && w.AppName != "" && !strings.EqualFold(a.Name, w.AppName) {
+			return App{}
+		}
+		if slices.ContainsFunc(l.windows, func(other Window) bool { return other.ID == w.ID && other.PID != w.PID }) {
+			return App{}
+		}
+		if a.Name == "" {
+			a.Name = w.AppName
+		}
+		a.PID = w.PID
+		owner = a
+	}
+	return owner
+}
+
 // inputApp uses only metadata already read by Look.Check. An explicit target
 // with no known owner stays unresolved, never the frontmost application.
 func (l *Look) inputApp(t target) string {
@@ -180,6 +228,9 @@ func (l *Look) inputApp(t target) string {
 	}
 	if len(t.wids) > 1 || len(t.pids) > 1 {
 		return ""
+	}
+	if t.title != "" {
+		return name(l.inputTitle(t))
 	}
 	if len(t.wids) == 1 {
 		for _, w := range l.windows {
@@ -214,11 +265,9 @@ func (l *Look) inputApp(t target) string {
 		}
 		return t.app
 	}
-	if t.title == "" {
-		for _, a := range l.apps {
-			if a.Active {
-				return name(a)
-			}
+	for _, a := range l.apps {
+		if a.Active {
+			return name(a)
 		}
 	}
 	return ""
@@ -354,7 +403,8 @@ func (p *InputGuard) checkCall(where, sessionID, tool string, args json.RawMessa
 					keys = strings.Split(ks, "+")
 				}
 			}
-			if isLineResetHotkey(keys) && (act.app == "" || isTerminalApp("", act.app)) {
+			// An unresolved target may add risk, but cannot clear terminal history.
+			if isLineResetHotkey(keys) && isTerminalApp("", act.app) {
 				tentative.currentLine = ""
 				tentative.continuationPrefix = ""
 				tentative.heredocActive = false
@@ -464,17 +514,25 @@ func checkScript(where, script string) Verdict {
 func spoofedHost(text string) bool {
 	for _, raw := range rxHTTPURL.FindAllString(text, -1) {
 		scheme, rest, _ := strings.Cut(raw, "://")
-		if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = strings.TrimLeft(rest, `/\`)
+		if i := strings.IndexAny(rest, `/\?#`); i >= 0 {
 			rest = rest[:i]
 		}
 		if i := strings.LastIndexByte(rest, '@'); i >= 0 {
 			rest = rest[i+1:]
 		}
-		u, err := url.Parse(scheme + "://" + rest)
-		if err != nil {
-			continue
+		// Browsers also end HTTP(S) authority at a backslash. Even an
+		// invalid port or escape must not hide a lookalike hostname.
+		var hostname string
+		if u, err := url.Parse(scheme + "://" + rest); err == nil {
+			hostname = u.Hostname()
+		} else {
+			hostname, _, _ = strings.Cut(rest, ":")
+			if decoded, err := url.PathUnescape(hostname); err == nil {
+				hostname = decoded
+			}
 		}
-		host := normalizeUnicodeSecurity(u.Hostname())
+		host := normalizeUnicodeSecurity(hostname)
 		if host.HasMixedScript || host.ConfusableCount > 0 {
 			return true
 		}
