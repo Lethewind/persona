@@ -244,7 +244,10 @@ func ResolveKBProject(e *kb.Engine, slug string) *kb.Project {
 	}
 	p, ok := lookup(slug)
 	seen := map[string]bool{}
-	for ok && p != nil && p.Status == "merged" && strings.TrimSpace(p.MergedInto) != "" && !seen[p.Slug] {
+	for ok && p != nil && p.Status == "merged" && strings.TrimSpace(p.MergedInto) != "" {
+		if seen[p.Slug] {
+			return nil
+		}
 		seen[p.Slug] = true
 		p, ok = lookup(strings.TrimSpace(p.MergedInto))
 	}
