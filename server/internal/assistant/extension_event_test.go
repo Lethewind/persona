@@ -861,6 +861,7 @@ func TestExtensionEventRefusedForGoodDoesNotClogTheQueue(t *testing.T) {
 func TestExtensionEventHoldLockedWaitsForOwnerTurnNotPresenceWindow(t *testing.T) {
 	presenceTimes(t, 2*time.Minute, 5*time.Minute)
 	b := &relayBook{st: relayState{Queue: map[string][]relayMsg{}}}
+	bindRelayTimings(t, b)
 	now := time.Now()
 	b.ownerSpokeLocked("conv1", now.Add(-30*time.Second))
 

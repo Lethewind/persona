@@ -78,7 +78,7 @@ func TestOwnerTurnGateSafetyStartWait(t *testing.T) {
 	s.drainRelays("server", []proto.Session{session})
 	// The gate holds until at least spoke+ownerTurnStartWait: a count read before then must be 0. A machine that
 	// stalled past the limit before the read proves nothing either way (#7643).
-	if sent := f.sentTo("conv1"); time.Since(spoke) < ownerTurnStartWait && sent != 0 {
+	if sent := f.sentTo("conv1"); time.Since(spoke) < s.relays.timings().start && sent != 0 {
 		t.Fatalf("the gate let a message out at once: %d", sent)
 	}
 	// The drain pops the queue only once the send returns: wait for both, never for the moment between them (#7643).
@@ -110,7 +110,7 @@ func TestOwnerTurnGateHardCapAndRefresh(t *testing.T) {
 	s.UserSpoke(ctx, SessionRef{MachineID: "server", SessionID: "conv1"})
 	s.drainRelays("server", []proto.Session{{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusWorking}})
 	// Read before spoke+ownerTurnMax, the count must be 0; past it, a stalled machine proves nothing (#7643).
-	if sent := f.sentTo("conv1"); time.Since(spoke) < ownerTurnMax && sent != 0 {
+	if sent := f.sentTo("conv1"); time.Since(spoke) < s.relays.timings().maxTurn && sent != 0 {
 		t.Fatalf("the refreshed gate let a message out: %d", sent)
 	}
 	// The list never shows the round stop; the hard cap releases it.

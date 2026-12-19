@@ -253,6 +253,7 @@ func TestOwnerTurnGateReleasesWhenConversationGoesOffline(t *testing.T) {
 	presenceTimes(t, 0, time.Hour)
 
 	b := relayBook{}
+	bindRelayTimings(t, &b)
 	now := time.Now().UTC()
 	b.ownerSpokeLocked("conv1", now)
 	b.ownerRoundsSeenLocked([]proto.Session{{SessionID: "conv1", Status: proto.StatusWorking}}, now.Add(time.Second))
@@ -385,7 +386,7 @@ func TestDigestRetriesAdvanceIdleRelaysAcrossTurns(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			presenceTimes(t, 0, time.Hour)
 			if tc.quiet {
-				ownerPresentFor = time.Hour
+				presenceTimes(t, time.Hour, time.Hour)
 			}
 			s, f, task := newPRConflictTask(t, &memStore{})
 			t.Cleanup(func() { stopRelayTimer(s, "conv1") })

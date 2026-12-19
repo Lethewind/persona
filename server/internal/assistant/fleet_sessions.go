@@ -181,7 +181,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 		s.conversationAttention().Refresh(sess, mainSession, mainMachine)
 	}
 	if len(list) > 0 && (len(before) == 0 || reconnected) {
-		go s.missingReply().Recheck(context.Background(), machine, list, ownerTurnMax)
+		go s.missingReply().Recheck(context.Background(), machine, list, s.relays.timings().maxTurn)
 	}
 	if len(list) > 0 && reconnected {
 		s.invalidateMachineProofs(machine)

@@ -250,7 +250,7 @@ func TestScheduledRunWaitsForTheOwner(t *testing.T) {
 		{"into another conversation", schedule.Task{SessionID: "conv9"}, at, 0},
 		{"into a new conversation", schedule.Task{}, at, 0},
 	} {
-		if got := runHold(present, tc.t, tc.due, at); got != tc.want {
+		if got := s.relays.timings().runHold(present, tc.t, tc.due, at); got != tc.want {
 			t.Errorf("%s: held %s, want %s", tc.name, got, tc.want)
 		}
 	}
@@ -330,6 +330,7 @@ func TestPresenceHoldsOnlyTheConversationSpokenIn(t *testing.T) {
 func TestRelayHoldEndsWithOwnerTurn(t *testing.T) {
 	presenceTimes(t, 2*time.Minute, 5*time.Minute)
 	b := &relayBook{st: relayState{Queue: map[string][]relayMsg{}}}
+	bindRelayTimings(t, b)
 	now := time.Now()
 	b.ownerSpokeLocked("conv1", now.Add(-30*time.Second))
 	// While the owner's round is on, the gate holds every rank alike until its safety limit; the owner's own answer
@@ -830,5 +831,22 @@ func TestRelayQueueTimeoutAlertOnce(t *testing.T) {
 	}
 	if !sameRelayHeadContent(relayMsg{From: "conv1", Tool: "conversation_send", Text: "x", At: t0}, relayMsg{From: "conv1", Tool: "conversation_send", Text: "x", At: t0, QueueAlerted: true}) {
 		t.Fatal("sameRelayHeadContent must ignore QueueAlerted")
+	}
+}
+
+func TestRelayTimingScopes(t *testing.T) {
+	var a, b, bare relayBook
+	ownerTurnTimes(t, 0, time.Hour)
+	bindRelayTimings(t, &a)
+	t.Run("overlap", func(t *testing.T) {
+		bindRelayTimings(t, &b)
+		presenceTimes(t, 0, 0)
+		ownerTurnTimes(t, 0, 0)
+		if b.timings() != (relayTimings{}) || a.timings() != (relayTimings{2 * time.Minute, 5 * time.Minute, 0, time.Hour}) {
+			t.Fatal("relay overrides crossed fixture boundaries")
+		}
+	})
+	if bare.timings() != (relayTimings{2 * time.Minute, 5 * time.Minute, time.Minute, 30 * time.Minute}) {
+		t.Fatal("production relay timing defaults changed")
 	}
 }

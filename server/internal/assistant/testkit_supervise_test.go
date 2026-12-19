@@ -2061,7 +2061,6 @@ func heldSuperviseTimings() superviseTimings {
 func superviseTimed(t testing.TB, s *Service, times superviseTimings) {
 	t.Helper()
 	s.superviseTimes = times
-	trackTestTimers(t, s)
 	t.Cleanup(s.stopSuperviseTimers)
 }
 

@@ -15,20 +15,25 @@ import (
 	"time"
 )
 
-// The owner comes first (#4925, docs/assistant/assistant.md "Messages from the system wait for the owner"): what the
+type relayTimings struct{ present, decision, start, maxTurn time.Duration }
+
+// A nil snapshot uses production limits. A zero test duration disables that gate.
+func (b *relayBook) timings() relayTimings {
+	if v := b.timingOverride.Load(); v != nil {
+		return *v
+	}
+	return defaultRelayTimings()
+}
+
+func defaultRelayTimings() relayTimings {
+	return relayTimings{present: ownerPresentFor, decision: relayDecisionMax, start: ownerTurnStartWait, maxTurn: ownerTurnMax}
+}
+
 var (
-	// ownerPresentFor is the scheduled-run presence window after the owner's last message.
-	ownerPresentFor = 2 * time.Minute
 	// relayRankMaxWait bounds priority overtaking so new automatic input cannot consume every idle boundary ahead of an older relay.
 	relayRankMaxWait = 5 * time.Minute
-	// relayDecisionMax is the longest a decision-waiting message is held for a present owner, from when it queued (askHoldFor).
-	relayDecisionMax = 5 * time.Minute
 	// relaySupervisionMax caps how long a non-decision supervision digest (completed reports, reviews) is held for a
 	relaySupervisionMax = 10 * time.Minute
-	// ownerTurnStartWait is the safety cap for an owner-turn gate no session list shows working (refused send, dropped list).
-	ownerTurnStartWait = time.Minute
-	// ownerTurnMax is the hard cap for a gate whose round stays working without an end (reconnect, stuck node); a new owner message refreshes it.
-	ownerTurnMax = 30 * time.Minute
 	// relayRetryGap is how long a conversation that did not take a message (relayBook.failedAt) waits for the next try.
 	relayRetryGap = 30 * time.Second
 	// relaySetupBackoffMax caps exponential backoff for setup-class relay failures (e.g. launcher_missing, claude_missing).
@@ -40,6 +45,11 @@ var (
 )
 
 const (
+	ownerPresentFor    = 2 * time.Minute  // scheduled-run presence window after the owner's last message
+	relayDecisionMax   = 5 * time.Minute  // maximum scheduled hold from the due time
+	ownerTurnStartWait = time.Minute      // no working session observed after owner input
+	ownerTurnMax       = 30 * time.Minute // working without a turn end, refreshed by new input
+
 	relayRankAnswer   = supervisequeue.RankAnswer
 	relayRankDecision = supervisequeue.RankDecision
 	relayRankUrgentP0 = supervisequeue.RankUrgentP0
@@ -125,9 +135,10 @@ func (msg relayMsg) queuedSince() time.Time {
 	return supervisequeue.QueuedSince(msg.QueuedAt, msg.At)
 }
 func (b *relayBook) holdLocked(to string, msg relayMsg, now time.Time, urgentRelay bool) time.Duration {
+	limits := b.timings()
 	turn, turnActive := b.ownerTurns[to]
 	spoke, hasSpoke := b.st.Spoke[to]
-	wait, expired := supervisequeue.RelayHoldWith(msg.Due, now, msg.Owner, turnActive, turn.working, turn.agyStatusUnknown, msg.failedStartWake(), msg.Tool == extensionEventTool, hasSpoke, turn.at, spoke, ownerTurnStartWait, ownerTurnMax, ownerPresentFor, msg.decisionWaiting(), msg.decisionSince(), relayDecisionMax,
+	wait, expired := supervisequeue.RelayHoldWith(msg.Due, now, msg.Owner, turnActive, turn.working, turn.agyStatusUnknown, msg.failedStartWake(), msg.Tool == extensionEventTool, hasSpoke, turn.at, spoke, limits.start, limits.maxTurn, limits.present, msg.decisionWaiting(), msg.decisionSince(), limits.decision,
 		msg.Tool == superviseTool, msg.queuedSince(), relaySupervisionMax, msg.Tool == "conversation_send" && relaypriority.RelaySkipsPresence(urgentRelay, msg.Priority), msg.Quote != nil)
 	if expired {
 		delete(b.ownerTurns, to)
@@ -152,14 +163,8 @@ func (b *relayBook) clock() time.Time {
 	}
 	return time.Now()
 }
-func (b *relayBook) stopHoldLocked(id string) {
-	if t := b.holds[id]; t != nil {
-		t.Stop()
-		delete(b.holds, id)
-	}
-}
 func (b *relayBook) clearRetryLocked(id string) {
-	b.stopHoldLocked(id)
+	b.holds.StopLocked(id)
 	delete(b.stuck, id)
 	delete(b.failedAt, id)
 	delete(b.msgFailedAt, id)
@@ -228,15 +233,14 @@ func (s *Service) ownerRoundsSeen(list []proto.Session) {
 
 // ownerRoundsSeenLocked is ownerRoundsSeen with b.mu held and the clock given (the unit tests construct a bare
 func (b *relayBook) ownerRoundsSeenLocked(list []proto.Session, now time.Time) {
+	limits := b.timings()
 	b.drainTurns.Observe(list, now)
 	if len(b.ownerTurns) == 0 {
 		return
 	}
-	for id, turn := range b.ownerTurns {
-		if now.Sub(turn.at) > ownerTurnMax {
-			delete(b.ownerTurns, id)
-		}
-	}
+	maps.DeleteFunc(b.ownerTurns, func(_ string, turn ownerTurn) bool {
+		return now.Sub(turn.at) > limits.maxTurn
+	})
 	for i := range list { // by index: a range value copies every (large) session it passes
 		c := &list[i]
 		id, status := c.SessionID, c.Status
@@ -249,7 +253,7 @@ func (b *relayBook) ownerRoundsSeenLocked(list []proto.Session, now time.Time) {
 			turn.working = true
 			turn.workingSinceInput = true
 		case status == proto.StatusDone || status == proto.StatusIdle || status == proto.StatusInterrupted || status == proto.StatusOffline:
-			if turn.working || now.Sub(turn.at) > ownerTurnStartWait {
+			if turn.working || now.Sub(turn.at) > limits.start {
 				delete(b.ownerTurns, id)
 				continue
 			}
@@ -262,6 +266,7 @@ func (b *relayBook) ownerRoundsSeenLocked(list []proto.Session, now time.Time) {
 // ownersPresent is when the owner last spoke in each conversation they are present in at now: the 2-minute spoke
 func (s *Service) ownersPresent(now time.Time) map[string]time.Time {
 	b := &s.relays
+	limits := b.timings()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !s.relayLocked(context.Background()) {
@@ -269,18 +274,18 @@ func (s *Service) ownersPresent(now time.Time) map[string]time.Time {
 	}
 	present := map[string]time.Time{}
 	for id, spoke := range b.st.Spoke {
-		if now.Sub(spoke) < ownerPresentFor {
+		if now.Sub(spoke) < limits.present {
 			present[id] = spoke
 		}
 	}
 	for id, turn := range b.ownerTurns {
-		if now.Sub(turn.at) < ownerTurnMax && turn.at.After(present[id]) {
+		if now.Sub(turn.at) < limits.maxTurn && turn.at.After(present[id]) {
 			present[id] = turn.at
 		}
 	}
 	return present
 }
-func runHold(present map[string]time.Time, t schedule.Task, due, now time.Time) time.Duration {
+func (limits relayTimings) runHold(present map[string]time.Time, t schedule.Task, due, now time.Time) time.Duration {
 	id := t.RunSessionID
 	if t.ContinuesSource() {
 		id = t.SessionID
@@ -289,7 +294,7 @@ func runHold(present map[string]time.Time, t schedule.Task, due, now time.Time) 
 		return 0
 	}
 	spoke, ok := present[id]
-	return supervisequeue.RunHold(spoke, ok, due, now, ownerPresentFor, relayDecisionMax)
+	return supervisequeue.RunHold(spoke, ok, due, now, limits.present, limits.decision)
 }
 
 // relayWaits: msg can't go into conversation to right now even though it is not running: others wait in its queue
@@ -1096,22 +1101,11 @@ func (s *Service) drainAfterLocked(machine, id string, wait time.Duration) {
 		return
 	}
 	b := &s.relays
-	if t := b.holds[id]; t != nil {
-		t.Stop()
-	}
-	var t *time.Timer
-	t = time.AfterFunc(wait, func() {
-		b.mu.Lock()
-		if b.holds[id] == t {
-			delete(b.holds, id)
+	b.holdCallbacks.ScheduleLocked(&b.mu, b.holds, id, wait, func() {
+		if !s.stopping.Load() {
+			s.drainConversations(machine, []string{id})
 		}
-		b.mu.Unlock()
-		if s.stopping.Load() {
-			return
-		}
-		s.drainConversations(machine, []string{id})
 	})
-	b.holds[id] = t
 }
 
 // drainConversations drains the queues of machine's conversations ids as its list has them now. A list that can't
@@ -1139,6 +1133,7 @@ func (s *Service) drainHeldRelays(ctx context.Context, now time.Time) {
 	here := s.settings(ctx)
 	leads := s.queueLeads(ctx)
 	b := &s.relays
+	limits := b.timings()
 	b.mu.Lock()
 	if !s.relayLocked(ctx) {
 		b.mu.Unlock()
@@ -1202,7 +1197,7 @@ func (s *Service) drainHeldRelays(ctx context.Context, now time.Time) {
 		}
 	}
 	for id, spoke := range b.st.Spoke {
-		if len(b.st.Queue[id]) == 0 && now.Sub(spoke) >= ownerPresentFor {
+		if len(b.st.Queue[id]) == 0 && now.Sub(spoke) >= limits.present {
 			delete(b.st.Spoke, id)
 		}
 	}
@@ -1237,7 +1232,7 @@ func (s *Service) drainHeldRelays(ctx context.Context, now time.Time) {
 				if _, turning := b.ownerTurns[id]; turning {
 					continue
 				}
-				if spoke, ok := b.st.Spoke[id]; ok && now.Sub(spoke) >= ownerPresentFor {
+				if spoke, ok := b.st.Spoke[id]; ok && now.Sub(spoke) >= limits.present {
 					delete(b.st.Spoke, id) // handed on: a delivery that fails waits for the list to change, as ever
 				}
 			}
@@ -1261,6 +1256,7 @@ func (s *Service) sweepRelayQueueAlerts(ctx context.Context, now time.Time) {
 		ownerTurn, ownerPres, rateLimit bool
 	}
 	b := &s.relays
+	limits := b.timings()
 	b.mu.Lock()
 	if !s.relayLocked(ctx) || len(b.st.Queue) == 0 {
 		b.mu.Unlock()
@@ -1270,7 +1266,7 @@ func (s *Service) sweepRelayQueueAlerts(ctx context.Context, now time.Time) {
 	for to, q := range b.st.Queue {
 		_, ownerTurn := b.ownerTurns[to]
 		spoke, hasSpoke := b.st.Spoke[to]
-		ownerPres := hasSpoke && now.Sub(spoke) < ownerPresentFor
+		ownerPres := hasSpoke && now.Sub(spoke) < limits.present
 		for j := range q {
 			if j == 0 && b.draining[to] {
 				continue

@@ -52,7 +52,7 @@ func TestSupervisorFollowUpDecisionQuestionAfterReplyNotice(t *testing.T) {
 				t.Fatalf("unanswered decision lost after reply notice: %+v", signals)
 			}
 			g := signals[0]
-			if !g.immediate() || supervisionTriageEligible(g) || turnSignalKind(g) || routineSupervisionSuppressed(todo, g, fixture.CheckAt) {
+			if !g.immediate() || supervisionTriageEligible(g) || turnSignalKind(g) || defaultRelayTimings().routineSupervisionSuppressed(todo, g, fixture.CheckAt) {
 				t.Fatal("decision question was delayed, triaged, judged, or muted")
 			}
 			if out, _, _, err := s.reserveSupervision(t.Context(), []prompts.SuperviseEntry{{ID: todo.ID, Kind: g.Kind, AgentID: g.Session, Last: worker.LastText}}, signals, fixture.CheckAt); err != nil || len(out) != 1 {
@@ -169,7 +169,7 @@ func TestSupervisorFollowUpSurvivesUserCheckAndRestart(t *testing.T) {
 			if supervisionTriageEligible(signals[0]) || !signals[0].immediate() || turnSignalKind(signals[0]) {
 				t.Fatal("decision backstop treated as routine or a judged turn")
 			}
-			if routineSupervisionSuppressed(todo, signals[0], now) {
+			if defaultRelayTimings().routineSupervisionSuppressed(todo, signals[0], now) {
 				t.Fatal("follow-up wake muted")
 			}
 			if todo.Supervision.State != state {
@@ -219,7 +219,7 @@ func TestFreshUserCheckJudgmentStillWakesSupervisor(t *testing.T) {
 	s.stopSuperviseTimers()
 	work := time.Now().Add(time.Second)
 	s.applyTaskDone(t.Context(), todo, work, true, taskDoneCheck{Verdict: verdictWaiting, Reason: "Awaiting supervisor decision"}, nil)
-	if g, ok := pendingSuperviseSignal(s, todo.ID, sigIdle); !ok || routineSupervisionSuppressed(todo, g, work) {
+	if g, ok := pendingSuperviseSignal(s, todo.ID, sigIdle); !ok || defaultRelayTimings().routineSupervisionSuppressed(todo, g, work) {
 		t.Fatalf("fresh work lost: %+v, %v", g, ok)
 	}
 	if cur := todoNow(s, todo.ID); cur.Supervision.State != reviewUserCheck || cur.DoneAt != nil {
@@ -283,7 +283,7 @@ func TestAgentSendWithoutTaskWakesDuringUserCheck(t *testing.T) {
 	row.UpdatedAt = time.Now().Add(time.Second)
 	s.noteAgentSendReplyObserved(a.MachineID, row, row.UpdatedAt)
 	wake := expectAgentSendWake(t, s, "conv1", todo.ID)
-	if routineSupervisionSuppressed(todo, wake, row.UpdatedAt) {
+	if defaultRelayTimings().routineSupervisionSuppressed(todo, wake, row.UpdatedAt) {
 		t.Fatal("fresh reply muted by user_check")
 	}
 	current := todoNow(s, todo.ID)

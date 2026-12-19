@@ -2178,93 +2178,71 @@ func savedRelay(t *testing.T, store *memStore, to string) relayMsg {
 	return state.Queue[to][0]
 }
 
-var testTimerServices struct {
-	mu sync.Mutex
-	m  map[testing.TB][]*Service
+// Timings can be set before constructing a service (including restarts),
+// or after it. Only this test's fixtures receive the immutable snapshots.
+// Callbacks never consult testing.TB or the registry.
+type testRelayFixtures struct {
+	mu     sync.Mutex
+	limits relayTimings
+	books  []*relayBook
 }
 
-// trackTestTimers records a Service whose background timers read package-level relay timing globals so
-// presenceTimes/ownerTurnTimes cleanups drain those timers before restoring globals even if registered later.
-func trackTestTimers(t testing.TB, s *Service) {
-	testTimerServices.mu.Lock()
-	if testTimerServices.m == nil {
-		testTimerServices.m = map[testing.TB][]*Service{}
+var relayFixtures sync.Map // testing.TB -> *testRelayFixtures
+
+func relayFixturesFor(t testing.TB) *testRelayFixtures {
+	v, loaded := relayFixtures.LoadOrStore(t, &testRelayFixtures{limits: defaultRelayTimings()})
+	if !loaded {
+		t.Cleanup(func() { relayFixtures.Delete(t) })
 	}
-	testTimerServices.m[t] = append(testTimerServices.m[t], s)
-	testTimerServices.mu.Unlock()
-	t.Cleanup(func() {
-		testTimerServices.mu.Lock()
-		list := slices.DeleteFunc(testTimerServices.m[t], func(cur *Service) bool { return cur == s })
-		if len(list) == 0 {
-			delete(testTimerServices.m, t)
-		} else {
-			testTimerServices.m[t] = list
-		}
-		testTimerServices.mu.Unlock()
-	})
+	return v.(*testRelayFixtures)
 }
 
-func stopTrackedTimers(t testing.TB) {
-	testTimerServices.mu.Lock()
-	services := slices.Clone(testTimerServices.m[t])
-	testTimerServices.mu.Unlock()
-	for _, s := range services {
-		s.stopSuperviseTimers()
-		s.stopQuietTimers()
-		waitAnsweredCardHooks(t, s)
+func bindRelayTimings(t testing.TB, b *relayBook) {
+	f := relayFixturesFor(t)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	limits := f.limits
+	b.timingOverride.Store(&limits)
+	f.books = append(f.books, b)
+}
+
+func updateRelayTimings(t testing.TB, change func(*relayTimings)) {
+	f := relayFixturesFor(t)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change(&f.limits)
+	limits := f.limits
+	for _, b := range f.books {
+		b.timingOverride.Store(&limits)
 	}
 }
 
-// presenceTimes sets how long the owner counts as present and the longest a decision waits, for a test.
 func presenceTimes(t testing.TB, present, decision time.Duration) {
 	t.Helper()
-	oldPresent, oldDecision := ownerPresentFor, relayDecisionMax
-	ownerPresentFor, relayDecisionMax = present, decision
-	t.Cleanup(func() {
-		stopTrackedTimers(t)
-		ownerPresentFor, relayDecisionMax = oldPresent, oldDecision
-	})
+	updateRelayTimings(t, func(l *relayTimings) { l.present, l.decision = present, decision })
 }
 
-// ownerTurnTimes sets the owner-turn gate's safety limits for a test (#6394).
 func ownerTurnTimes(t *testing.T, startWait, max time.Duration) {
 	t.Helper()
-	oldStart, oldMax := ownerTurnStartWait, ownerTurnMax
-	ownerTurnStartWait, ownerTurnMax = startWait, max
-	t.Cleanup(func() {
-		stopTrackedTimers(t)
-		ownerTurnStartWait, ownerTurnMax = oldStart, oldMax
-	})
+	updateRelayTimings(t, func(l *relayTimings) { l.start, l.maxTurn = startWait, max })
 }
 
-// stopHolds stops the timers a test's held queues left.
 func stopHolds(t *testing.T, s *Service) {
 	t.Helper()
-	t.Cleanup(func() {
-		b := &s.relays
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		for id, tm := range b.holds {
-			tm.Stop()
-			delete(b.holds, id)
-		}
-	})
+	t.Cleanup(func() { stopRelayCallbacks(&s.relays) })
 }
 
-// quiesceRelaysBeforeRestore, at the test's end, waits for s's relay drains to end and stops the timers they and the test
-// armed (holds), so no drain of s runs on into the package vars a later cleanup or test writes.
+func stopRelayCallbacks(b *relayBook) {
+	b.holdCallbacks.Close(&b.mu, &b.holds)
+}
+
 func quiesceRelaysBeforeRestore(t testing.TB, s *Service) {
 	t.Helper()
 	t.Cleanup(func() {
+		stopRelayCallbacks(&s.relays)
 		waitFor(t, "relay drains to finish", func() bool {
 			s.relays.mu.Lock()
 			defer s.relays.mu.Unlock()
-			for id, timer := range s.relays.holds {
-				if timer != nil {
-					timer.Stop()
-				}
-				delete(s.relays.holds, id)
-			}
 			for _, active := range s.relays.draining {
 				if active {
 					return false

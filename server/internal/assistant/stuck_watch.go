@@ -147,7 +147,7 @@ func (s *Service) stuckWakeDelivery(ctx context.Context, cfg Settings, escalatio
 		} else {
 			c, _ := s.session(ctx, machine, inc.Supervisor)
 			blocker := relaypriority.DescribeRelayWait(lang, c.Status == proto.StatusWorking, c.Starting,
-				!turn.at.IsZero() && now.Sub(turn.at) < ownerTurnMax, false, msg.Due.After(now),
+				!turn.at.IsZero() && now.Sub(turn.at) < s.relays.timings().maxTurn, false, msg.Due.After(now),
 				c.Status == proto.StatusOffline || s.a2aTargetMachineOffline(ctx, a2aRef{Machine: machine, Session: inc.Supervisor}), pos, total)
 			return stuckWakeDelivery{Phase: supervisequeue.WakeQueued(), QueueAgeSeconds: int64(max(now.Sub(since), 0) / time.Second), Blocker: blocker}
 		}

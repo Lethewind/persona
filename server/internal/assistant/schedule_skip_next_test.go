@@ -197,7 +197,7 @@ func TestScheduleSkipNextConcurrentMarksArmOnceAndConsumeBeforeOwnerHold(t *test
 	s.relays.mu.Lock()
 	s.relays.ownerSpokeLocked(task.SessionID, at.Add(-time.Second))
 	s.relays.mu.Unlock()
-	if h := runHold(s.ownersPresent(at), task, at, at); h <= 0 {
+	if h := s.relays.timings().runHold(s.ownersPresent(at), task, at, at); h <= 0 {
 		t.Fatal("fixture does not exercise the owner-presence hold")
 	}
 	s.schedule().RunDue(ctx, at)

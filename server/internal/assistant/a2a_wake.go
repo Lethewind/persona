@@ -247,9 +247,10 @@ func (s *Service) a2aOwnerTurnActive(sessionID string, now time.Time) bool {
 	if !ok {
 		return false
 	}
-	limit := turn.at.Add(ownerTurnStartWait)
+	limits := b.timings()
+	limit := turn.at.Add(limits.start)
 	if turn.working {
-		limit = turn.at.Add(ownerTurnMax)
+		limit = turn.at.Add(limits.maxTurn)
 	}
 	if now.Before(limit) {
 		return true

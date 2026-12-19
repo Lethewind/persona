@@ -235,7 +235,7 @@ func (s *Service) ownerAppeared(ctx context.Context, source, excludeConv string)
 			continue
 		}
 		key, detail, ok := ownerPresentTodoWait(t)
-		if !ok || recentOwnerInput(t, now) {
+		if !ok || s.relays.timings().recentOwnerInput(t, now) {
 			continue
 		}
 		if s.ownerCardAlreadyPending(t) {

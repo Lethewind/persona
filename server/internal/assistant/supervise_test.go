@@ -763,7 +763,7 @@ func TestRoutineSupervisionSignalRules(t *testing.T) {
 	now := time.Now()
 	todo := Todo{ID: "todo_example", Supervision: &Supervision{State: reviewUserCheck}}
 	for _, kind := range []string{sigOrphaned, sigEstimateDue, sigOverdue, sigStalled, sigNoProgress, sigIdle, sigInterrupted} {
-		if !routineSupervisionSuppressed(todo, superviseSignal{Kind: kind}, now) {
+		if !defaultRelayTimings().routineSupervisionSuppressed(todo, superviseSignal{Kind: kind}, now) {
 			t.Errorf("%s can wake a task waiting for acceptance", kind)
 		}
 	}
@@ -772,7 +772,7 @@ func TestRoutineSupervisionSignalRules(t *testing.T) {
 		{Kind: sigFailed}, {Kind: sigEscalated}, {Kind: sigOwnerCannot}, {Kind: sigPRConflict},
 		{Kind: sigNeedsUserExternalInfo}, {Kind: sigIdle, Handoff: true}, {Kind: sigPREvent, Report: prEventKindConflict},
 	} {
-		if routineSupervisionSuppressed(todo, g, now) || supervisionTriageEligible(g) {
+		if defaultRelayTimings().routineSupervisionSuppressed(todo, g, now) || supervisionTriageEligible(g) {
 			t.Errorf("%+v must take the direct path", g)
 		}
 	}

@@ -1270,7 +1270,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		}
 		v = &Supervision{} // a failed start or reporting conversation has no ledger and grants no acceptance authority
 	}
-	if !triedQueued && routineSupervisionSuppressed(t, g, time.Now()) {
+	if !triedQueued && s.relays.timings().routineSupervisionSuppressed(t, g, time.Now()) {
 		return prompts.SuperviseEntry{}, false, false
 	}
 	if s.ownerCardSuppressesIdle(t, g) {
