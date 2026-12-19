@@ -242,10 +242,10 @@ func (s *Service) saveInboxFilings(ctx context.Context, ws []*inboxFiling) map[s
 				}
 			}
 			if !w.failed && w.prepared && w.staged != nil && w.sameHandling(w.staged) {
-				// A concurrent handling update owns its next save. Publish only the closure actually stored, on the
-				// same conversation; a replaced agent or a new suggestion must not be stopped by this older row.
+				// Publish only committed changes to the same handling. A queued filing owns the done marker,
+				// but its rollback cannot restore the turn saved by a reopen still in its chain.
 				if c := w.reopened; c != nil {
-					if owned {
+					if latest := b.filing[w.it.ID]; owned || pending && latest != nil && b.holdsFiling(latest) {
 						w.it.Agent, w.it.Handling, w.it.Suggestion = c.Agent, c.Handling, c.Suggestion
 					}
 					continue
