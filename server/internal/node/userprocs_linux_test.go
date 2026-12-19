@@ -36,7 +36,7 @@ func fakeProc(t *testing.T, procs map[string][]byte) string {
 
 func TestReadProcArgv(t *testing.T) {
 	root := fakeProc(t, map[string][]byte{
-		"101":  []byte("claude\x00--resume\x00abc\x00"),
+		"101":  []byte("claude\x00--resume\x00abc\x00\x00\x00"),
 		"102":  []byte("node\x00/usr/lib/codex/bin/codex.js\x00app-server\x00"),
 		"103":  {},  // zombie or kernel thread
 		"104":  nil, // exited between ReadDir and the read
@@ -45,7 +45,7 @@ func TestReadProcArgv(t *testing.T) {
 	uid := uint32(os.Getuid())
 	got := readProcArgv(root, uid)
 	want := map[int][]string{
-		101: {"claude", "--resume", "abc"},
+		101: {"claude", "--resume", "abc", "", ""},
 		102: {"node", "/usr/lib/codex/bin/codex.js", "app-server"},
 	}
 	if !reflect.DeepEqual(got, want) {

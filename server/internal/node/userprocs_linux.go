@@ -5,15 +5,15 @@ package node
 import (
 	"bytes"
 	"errors"
-	"io"
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // readProcArgv walks a procfs root and returns pid -> argv for the processes owned by uid. Other users' processes
-// are skipped before their cmdline is read (one lstat each); this matches `ps -U <uid>` on macOS, and their environ
+// are skipped before their cmdline is read (one fstatat each); this matches `ps -U <uid>` on macOS, and their environ
 // could not be read anyway. Processes with an empty cmdline (zombies, kernel threads) are left out.
 //
 // The walk runs every 30 s over every process on the machine, so it allocates only what it returns: the names, not a
@@ -25,7 +25,7 @@ func readProcArgv(root string, uid uint32) map[int][]string {
 }
 
 // readProcArgvChecked is readProcArgv and whether every entry of this user's processes was readable. A process that
-// exits while the walk reads it is complete knowledge (it cannot be a live process); any other lstat or cmdline
+// exits while the walk reads it is complete knowledge (it cannot be a live process); any other stat or cmdline
 // failure is not, as an unread process could be a claude.
 func readProcArgvChecked(root string, uid uint32) (map[int][]string, bool) {
 	out := map[int][]string{}
@@ -34,20 +34,22 @@ func readProcArgvChecked(root string, uid uint32) (map[int][]string, bool) {
 	if err != nil {
 		return out, false
 	}
+	defer d.Close()
 	names, err := d.Readdirnames(-1)
-	_ = d.Close()
 	if err != nil {
 		return out, false
 	}
-	var st syscall.Stat_t
-	buf := make([]byte, 0, 4096)
+	// Resolve names relative to the directory we already opened. Building full paths
+	// would also copy the root into both NUL-terminated syscall arguments per PID.
+	dirfd := int(d.Fd())
+	var st unix.Stat_t
+	var buf bytes.Buffer
 	for _, name := range names {
 		pid, err := strconv.Atoi(name)
 		if err != nil {
 			continue
 		}
-		path := root + "/" + name + "/cmdline"
-		if err := syscall.Lstat(path[:len(path)-len("/cmdline")], &st); err != nil {
+		if err := unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				complete = false
 			}
@@ -56,41 +58,35 @@ func readProcArgvChecked(root string, uid uint32) (map[int][]string, bool) {
 		if st.Uid != uid {
 			continue // another user's
 		}
-		if buf, err = readInto(buf[:0], path); err != nil {
+		if err := readInto(&buf, dirfd, name+"/cmdline"); err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				complete = false
 			}
 			continue // exited while being read, or unreadable
 		}
-		if len(buf) == 0 {
+		if buf.Len() == 0 {
 			continue
 		}
-		out[pid] = strings.Split(string(bytes.TrimRight(buf, "\x00")), "\x00")
+		// Strip one terminator, preserving any trailing empty arguments.
+		out[pid] = strings.Split(strings.TrimSuffix(buf.String(), "\x00"), "\x00")
 	}
 	return out, complete
 }
 
-// readInto reads the file at path into buf, as os.ReadFile does into a new slice, and returns buf, grown if the file
-// did not fit. procfs files say they are empty, so it reads until EOF.
-func readInto(buf []byte, path string) ([]byte, error) {
-	f, err := os.Open(path)
+// Procfs reports a size of zero. Read until EOF, reusing the buffer across processes.
+func readInto(buf *bytes.Buffer, dirfd int, path string) error {
+	fd, err := unix.Openat(dirfd, path, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	for err == unix.EINTR {
+		fd, err = unix.Openat(dirfd, path, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	}
 	if err != nil {
-		return buf, err
+		return err
 	}
+	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
-	for {
-		if len(buf) == cap(buf) {
-			buf = append(buf, 0)[:len(buf)]
-		}
-		n, err := f.Read(buf[len(buf):cap(buf)])
-		buf = buf[:len(buf)+n]
-		if err == io.EOF {
-			return buf, nil
-		}
-		if err != nil {
-			return buf, err
-		}
-	}
+	buf.Reset()
+	_, err = buf.ReadFrom(f)
+	return err
 }
 
 // readProcEnviron is pid's environment as /proc/<pid>/environ holds it (NAME=value strings, each ending in a NUL);
