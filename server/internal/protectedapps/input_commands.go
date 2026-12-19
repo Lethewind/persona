@@ -31,6 +31,7 @@ var (
 	// vault/item/[section/]field shape. Structured fills use their own approval path.
 	rxSecretRef = lazyre.New(`^op://` + refPart + `(?:/` + refPart + `){2,3}$`)
 	rxHTTPURL   = lazyre.New(`(?i)https?://[^\s'"<>]+`)
+	rxHostHex   = lazyre.New(`(?:%[0-9a-fA-F]{2})+`)
 	rxClipMeta  = lazyre.New(`(?:\|\s*(?:ba|z|da)?sh\b|&&|;|\$\(|` + "`" + `|\bsudo\b)`)
 )
 
@@ -116,7 +117,7 @@ var secretPatterns = []namedRule{
 	},
 	{
 		id: "secret_env_credential",
-		re: lazyre.New(`(?i)(?:^|[\s;?&#])(?:AWS_SECRET_ACCESS_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|DATABASE_URL|PRIVATE_KEY|SECRET_KEY|AUTH_TOKEN)\s*=\s*['"]?([A-Za-z][A-Za-z0-9+.-]*://[^\s'";]+|[A-Za-z0-9/+_.:@-]{16,})`),
+		re: lazyre.New(`(?i)(?:^|[\s;?&#|<>])(?:AWS_SECRET_ACCESS_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|DATABASE_URL|PRIVATE_KEY|SECRET_KEY|AUTH_TOKEN)\s*=\s*['"]?([A-Za-z][A-Za-z0-9+.-]*://[^\s'";]+|[A-Za-z0-9/+_.:@-]{16,})`),
 	},
 }
 
@@ -140,7 +141,13 @@ func plainSecretRef(text string, start, end int) bool {
 			return false
 		}
 		end = start + i
-		if tail := text[end+1:]; tail != "" && strings.IndexByte(" \t\r\n\f;", tail[0]) < 0 {
+		// A control or redirection operator ends the word. An adjacent
+		// process substitution can instead extend it.
+		tail := text[end+1:]
+		if strings.HasPrefix(tail, "<(") || strings.HasPrefix(tail, ">(") {
+			return false
+		}
+		if tail != "" && strings.IndexByte(" \t\r\n\f;&|<>", tail[0]) < 0 {
 			return false
 		}
 	} else if end < len(text) && (text[end] == '\'' || text[end] == '"') {

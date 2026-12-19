@@ -574,6 +574,16 @@ func spoofedHost(text string) bool {
 			hostname, _, _ = strings.Cut(rest, ":")
 			if decoded, err := url.PathUnescape(hostname); err == nil {
 				hostname = decoded
+			} else {
+				// Keep the raw check and decode intact runs once, even
+				// when a different escape in this hostname is malformed.
+				if raw := normalizeUnicodeSecurity(hostname); raw.HasMixedScript || raw.ConfusableCount > 0 {
+					return true
+				}
+				hostname = rxHostHex.ReplaceAllStringFunc(hostname, func(run string) string {
+					decoded, _ := url.PathUnescape(run)
+					return decoded
+				})
 			}
 		}
 		host := normalizeUnicodeSecurity(hostname)
