@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -21,31 +22,28 @@ type trackSettingsStore struct {
 
 func (s *trackSettingsStore) Tracks(context.Context) ([]db.Track, error) { return s.tracks, nil }
 
-type ledgerRow struct {
-	Source   string `json:"source"`
-	Category int    `json:"category"`
-	N        int    `json:"n"`
+type ledgerKey struct {
+	source   string
+	category int
+	owner    string
 }
 
-func readCardLedgerCounts(t *testing.T, st *settingsStore) map[string]ledgerRow {
+func readCardLedgerCounts(t *testing.T, st *settingsStore) map[ledgerKey]int {
 	t.Helper()
-	var byDay map[string][]ledgerRow
-	ok, err := st.Setting(context.Background(), "assistant.card_ledger", &byDay)
-	if err != nil {
+	var byDay map[string][]assistantwire.CardLedgerCount
+	if _, err := st.Setting(context.Background(), "assistant.card_ledger", &byDay); err != nil {
 		t.Fatalf("read assistant.card_ledger: %v", err)
 	}
-	out := map[string]ledgerRow{}
-	if !ok {
-		return out
-	}
+	counts := map[ledgerKey]int{}
 	for _, rows := range byDay {
 		for _, r := range rows {
-			cur := out[r.Source]
-			cur.Source, cur.Category, cur.N = r.Source, r.Category, cur.N+r.N
-			out[r.Source] = cur
+			if r.Held != 0 || r.N <= 0 {
+				t.Fatalf("unexpected held or empty ledger row: %+v", r)
+			}
+			counts[ledgerKey{r.Source, r.Category, r.Owner}] += r.N
 		}
 	}
-	return out
+	return counts
 }
 
 // End-to-end verification of unified device_control routing over the real hub bus and assistant service:
@@ -119,6 +117,19 @@ func TestDeviceControlUnifiedEscalationChainOverBus(t *testing.T) {
 		})
 	}
 
+	type outcome struct {
+		proto.Resolution
+		err error
+	}
+	ask := func(ix proto.Interaction) <-chan outcome {
+		done := make(chan outcome, 1)
+		go func() {
+			res, err := a.svc.AskCard(t.Context(), ix)
+			done <- outcome{res, err}
+		}()
+		return done
+	}
+
 	// 1. Space conversation (chat-ops) -> space supervisor (lead-ops) -> climbs to main (main-1) via ask_escalate
 	// without why_owner (never pushing to the owner); main cannot escalate to the owner without why_owner; main
 	// approves via interaction_answer and receives AnsweredByAssistant.
@@ -129,11 +140,7 @@ func TestDeviceControlUnifiedEscalationChainOverBus(t *testing.T) {
 		ToolInput: json.RawMessage(`{"machine":"mac","steps":[{"click":{"app":"Calculator","name":"7"}}]}`),
 		CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute),
 	}
-	spaceDone := make(chan proto.Resolution, 1)
-	go func() {
-		r, _ := a.svc.AskCard(ctx, spaceCard)
-		spaceDone <- r
-	}()
+	spaceDone := ask(spaceCard)
 	eventually(t, 5*time.Second, "space device_control relayed to space supervisor lead-ops", func() bool {
 		return hasRelayTo("lead-ops", spaceCard.ID)
 	})
@@ -162,7 +169,7 @@ func TestDeviceControlUnifiedEscalationChainOverBus(t *testing.T) {
 		t.Fatalf("main-1 could not approve climbed device_control card: %+v", res)
 	}
 	gotSpace := <-spaceDone
-	if gotSpace.Allow == nil || !*gotSpace.Allow || gotSpace.AnsweredBy != proto.AnsweredByAssistant {
+	if gotSpace.err != nil || gotSpace.Allow == nil || !*gotSpace.Allow || gotSpace.AnsweredBy != proto.AnsweredByAssistant {
 		t.Fatalf("space card resolution = %+v, want assistant allow", gotSpace)
 	}
 
@@ -175,11 +182,7 @@ func TestDeviceControlUnifiedEscalationChainOverBus(t *testing.T) {
 		ToolInput: json.RawMessage(`{"machine":"mac","app":"UserNotificationCenter"}`),
 		CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().UTC().Add(15 * time.Minute),
 	}
-	leadDone := make(chan proto.Resolution, 1)
-	go func() {
-		r, _ := a.svc.AskCard(ctx, leadCard)
-		leadDone <- r
-	}()
+	leadDone := ask(leadCard)
 	eventually(t, 5*time.Second, "lead computer_state relayed to main-1", func() bool {
 		return hasRelayTo("main-1", leadCard.ID)
 	})
@@ -187,7 +190,7 @@ func TestDeviceControlUnifiedEscalationChainOverBus(t *testing.T) {
 		t.Fatalf("main-1 could not deny lead device_control card: %+v", res)
 	}
 	gotLead := <-leadDone
-	if gotLead.Allow == nil || *gotLead.Allow || gotLead.AnsweredBy != proto.AnsweredByAssistant || !strings.Contains(gotLead.Reason, "not needed") {
+	if gotLead.err != nil || gotLead.Allow == nil || *gotLead.Allow || gotLead.AnsweredBy != proto.AnsweredByAssistant || !strings.Contains(gotLead.Reason, "not needed") {
 		t.Fatalf("lead card resolution = %+v, want assistant deny with reason", gotLead)
 	}
 
@@ -200,11 +203,7 @@ func TestDeviceControlUnifiedEscalationChainOverBus(t *testing.T) {
 		ToolInput: json.RawMessage(`{"machine":"mac"}`),
 		CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().UTC().Add(15 * time.Minute),
 	}
-	mainDone := make(chan proto.Resolution, 1)
-	go func() {
-		r, _ := a.svc.AskCard(ctx, mainCard)
-		mainDone <- r
-	}()
+	mainDone := ask(mainCard)
 	eventually(t, 5*time.Second, "main device_control relayed to bg-1", func() bool {
 		return hasRelayTo("bg-1", mainCard.ID)
 	})
@@ -215,13 +214,31 @@ func TestDeviceControlUnifiedEscalationChainOverBus(t *testing.T) {
 		t.Fatalf("bg-1 could not approve main-1 device_control card: %+v", res)
 	}
 	gotMain := <-mainDone
-	if gotMain.Allow == nil || !*gotMain.Allow || gotMain.AnsweredBy != proto.AnsweredByAssistant {
+	if gotMain.err != nil || gotMain.Allow == nil || !*gotMain.Allow || gotMain.AnsweredBy != proto.AnsweredByAssistant {
 		t.Fatalf("main card resolution = %+v, want bg-1 assistant allow", gotMain)
 	}
 
-	// Zero owner pushes and zero device_control ledger bugs across all three non-owner chains.
-	if ledger := readCardLedgerCounts(t, st.settingsStore); ledger["device_control"].N != 0 {
-		t.Fatalf("non-owner device_control cards leaked into card_ledger: %+v", ledger)
+	// The three supervised cards must leave the ledger empty.
+	want := map[ledgerKey]int{}
+	checkLedger := func(id string) {
+		t.Helper()
+		if got := readCardLedgerCounts(t, st.settingsStore); !maps.Equal(got, want) {
+			t.Fatalf("%s: ledger = %v, want %v", id, got, want)
+		}
+	}
+	checkLedger(mainCard.ID)
+
+	// Pending is visible before the asynchronous notify request. The hub
+	// rejects a push for a resolved card, so wait for this card's entry first.
+	awaitPush := func(ix proto.Interaction, source string, category int) {
+		t.Helper()
+		want[ledgerKey{source, category, ix.SessionID}]++
+		eventually(t, 5*time.Second, "ledger entry for "+ix.ID+" ("+source+")", func() bool {
+			return maps.Equal(readCardLedgerCounts(t, st.settingsStore), want)
+		})
+		if p, ok := h.pendingInteraction(ix.ID); !ok || p.Delegating || !p.CreatedAt.Equal(ix.CreatedAt) {
+			t.Fatalf("%s no longer pending for the owner", ix.ID)
+		}
 	}
 
 	// 4. Owner-six-class exceptions go straight to the owner (Delegating=false), refuse supervisor Allow,
@@ -258,19 +275,8 @@ func TestDeviceControlUnifiedEscalationChainOverBus(t *testing.T) {
 			Summary: tc.summary, ToolInput: json.RawMessage(tc.input), DecisionClass: tc.class,
 			CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().UTC().Add(15 * time.Minute),
 		}
-		done := make(chan proto.Resolution, 1)
-		go func() {
-			r, _ := a.svc.AskCard(ctx, ix)
-			done <- r
-		}()
-		eventually(t, 5*time.Second, "owner six-class card "+tc.id+" pending and not delegated", func() bool {
-			for _, p := range h.pendingInteractions() {
-				if p.ID == tc.id && !p.Delegating {
-					return true
-				}
-			}
-			return false
-		})
+		done := ask(ix)
+		awaitPush(ix, tc.wantSrc, tc.wantCat)
 		if res := answerAs("main-1", "lead-ops", tc.id, true, "try allow owner card"); !res.IsError {
 			t.Fatalf("main-1 was allowed to approve owner six-class card %s: %+v", tc.id, res)
 		}
@@ -281,10 +287,10 @@ func TestDeviceControlUnifiedEscalationChainOverBus(t *testing.T) {
 		if err := h.resolve(tc.id, proto.Resolution{Allow: &no}); err != nil {
 			t.Fatalf("owner resolve %s: %v", tc.id, err)
 		}
-		<-done
-		eventually(t, 5*time.Second, "ledger recorded "+tc.wantSrc, func() bool {
-			return readCardLedgerCounts(t, st.settingsStore)[tc.wantSrc].N >= 1
-		})
+		if got := <-done; got.err != nil || got.Allow == nil || *got.Allow {
+			t.Fatalf("%s: expected owner denial, got %+v, err=%v", ix.ID, got.Resolution, got.err)
+		}
+		checkLedger(ix.ID)
 	}
 
 	// 5. External OAuth auth-link question pushes straight to owner and counts as category 6 (owner_in_person),
@@ -298,31 +304,22 @@ func TestDeviceControlUnifiedEscalationChainOverBus(t *testing.T) {
 		}},
 		CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().UTC().Add(15 * time.Minute),
 	}
-	authDone := make(chan proto.Resolution, 1)
-	go func() {
-		r, _ := a.svc.AskCard(ctx, authCard)
-		authDone <- r
-	}()
-	eventually(t, 5*time.Second, "auth link question pending for owner", func() bool {
-		for _, p := range h.pendingInteractions() {
-			if p.ID == authCard.ID && !p.Delegating {
-				return true
-			}
-		}
-		return false
+	authDone := ask(authCard)
+	awaitPush(authCard, "owner_in_person", 6)
+	answers := map[string]string{authCard.Questions[0].Question: "Done"}
+	raw, _ := json.Marshal(map[string]any{
+		"machine": "server", "session_id": authCard.SessionID, "interaction_id": authCard.ID, "answers": answers,
 	})
-	if err := h.resolve(authCard.ID, proto.Resolution{Answers: map[string]string{authCard.Questions[0].Question: "Done"}}); err != nil {
+	if res := a.svc.Tool(ctx, assistantwire.ToolCall{
+		Name: "interaction_answer", MachineID: "server", SessionID: "main-1", Arguments: raw,
+	}); !res.IsError {
+		t.Fatal("main-1 answered an owner auth question")
+	}
+	if err := h.resolve(authCard.ID, proto.Resolution{Answers: answers}); err != nil {
 		t.Fatal(err)
 	}
-	<-authDone
-	eventually(t, 5*time.Second, "auth link question counted as owner_in_person", func() bool {
-		return readCardLedgerCounts(t, st.settingsStore)["owner_in_person"].N >= 2
-	})
-
-	finalLedger := readCardLedgerCounts(t, st.settingsStore)
-	for _, bug := range []string{"device_control", "agent_question", "agent_permission", "agent_plan"} {
-		if finalLedger[bug].N != 0 {
-			t.Fatalf("category-0 ledger bug recorded for %s: %+v", bug, finalLedger)
-		}
+	if got := <-authDone; got.err != nil || !maps.Equal(got.Answers, answers) {
+		t.Fatalf("expected owner answers, got %+v, err=%v", got.Resolution, got.err)
 	}
+	checkLedger(authCard.ID)
 }
