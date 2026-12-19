@@ -233,15 +233,23 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
     [displayedPinnedChats, assistantMachine],
   );
   const taskChats = useTaskChatFallback(allConversations, assistant?.main, background);
-  const mainline = useMemo(() => allConversations.filter((c) => !autoOrigin(c, background, taskChats) && !isContinuation(c)), [allConversations, background, taskChats]);
-  const { continuations, tasks } = useMemo(() => {
+  const { mainline, continuations, tasks } = useMemo(() => {
     const live = new Map(liveChats.filter((c) => c.assistant && sameManager(c.manager, manager)).map((c) => [c.session_id, c]));
     const current = (c: Session) => ({ ...c, ...live.get(c.session_id) });
-    const others = allConversations.filter((c) => c.session_id !== assistant?.main && (orthogonal || !leaders.includes(c.session_id)) && !displayedPinIds.has(c.session_id));
-    return {
-      continuations: newestFirst(others.filter((c) => isContinuation(c) && autoOrigin(c, background, taskChats) !== "task").map(current)),
-      tasks: newestFirst(others.filter((c) => autoOrigin(c, background, taskChats) === "task").map(current)),
-    };
+    const leaderIds = new Set(leaders);
+    const mainline: Session[] = [];
+    const continuations: Session[] = [];
+    const tasks: Session[] = [];
+    for (const c of allConversations) {
+      const leader = leaderIds.has(c.session_id);
+      if (c.session_id === assistant?.main || displayedPinIds.has(c.session_id) || (leader && !orthogonal)) continue;
+      // A direction belongs in Mine regardless of how its conversation was created.
+      const origin = leader ? undefined : autoOrigin(c, background, taskChats);
+      if (origin !== "task" && isContinuation(c)) continuations.push(current(c));
+      else if (origin) tasks.push(current(c));
+      else mainline.push(c);
+    }
+    return { mainline, continuations: newestFirst(continuations), tasks: newestFirst(tasks) };
   }, [allConversations, liveChats, manager, assistant?.main, background, taskChats, leaders, displayedPinIds, orthogonal]);
   const conversationById = useMemo(
     () => new Map(allConversations.map((c) => [c.session_id, c])),
@@ -387,7 +395,7 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
     assistant?.main,
     orthogonal ? [] : leaders,
     background,
-    false,
+    true, // Already classified above. Keep directions that started as scheduled tasks.
     canArrangeRecent ? assistant?.conversation_order : undefined,
     heldMainline.timeOf,
     displayedPinIds,
@@ -489,8 +497,7 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
           storeValue(SIDEBAR_PRIMARY_TAB_KEY, "chats");
           setSavedPrimaryTab("chats");
         }
-        if (directions.some((d) => d.id === sid || d.conversation?.session_id === sid) || displayedPinnedChats.some((c) => c.session_id === sid)) setChatSubTab("mine");
-        else if (continuations.some((c) => c.session_id === sid)) setChatSubTab("continuations");
+        if (continuations.some((c) => c.session_id === sid)) setChatSubTab("continuations");
         else if (tasks.some((c) => c.session_id === sid)) setChatSubTab("tasks");
         else setChatSubTab("mine");
         return;
