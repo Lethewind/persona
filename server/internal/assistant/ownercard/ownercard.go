@@ -249,6 +249,93 @@ func stripLocalTerminalInputToolInput(raw json.RawMessage) string {
 	return string(normalized)
 }
 
+// stripShellComments removes unquoted shell comments (# ...) from each line of a Bash command
+// while preserving quoted strings and inline tokens like https://example.com/#frag.
+func stripShellComments(cmd string) string {
+	var out strings.Builder
+	out.Grow(len(cmd))
+	inSingle, inDouble, escaped := false, false, false
+	atWordStart := true
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if c == '\n' {
+			inSingle, inDouble, escaped = false, false, false
+			atWordStart = true
+			out.WriteByte(c)
+			continue
+		}
+		if escaped {
+			escaped = false
+			atWordStart = false
+			out.WriteByte(c)
+			continue
+		}
+		if !inSingle && c == '\\' {
+			escaped = true
+			atWordStart = false
+			out.WriteByte(c)
+			continue
+		}
+		if !inDouble && c == '\'' {
+			inSingle = !inSingle
+			atWordStart = false
+			out.WriteByte(c)
+			continue
+		}
+		if !inSingle && c == '"' {
+			inDouble = !inDouble
+			atWordStart = false
+			out.WriteByte(c)
+			continue
+		}
+		if !inSingle && !inDouble && c == '#' && atWordStart {
+			for i+1 < len(cmd) && cmd[i+1] != '\n' {
+				i++
+			}
+			continue
+		}
+		atWordStart = !inSingle && !inDouble && (c == ' ' || c == '\t' || c == ';' || c == '&' || c == '|' || c == '(')
+		out.WriteByte(c)
+	}
+	return out.String()
+}
+
+// bashCommandFromInput extracts the executable command from a structured Bash ToolInput JSON object,
+// excluding metadata prose fields such as "description" and stripping unquoted shell comments.
+func bashCommandFromInput(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 {
+		return "", false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return "", false
+	}
+	rawCmd, ok := fields["command"]
+	if !ok {
+		return "", false
+	}
+	var cmd string
+	if err := json.Unmarshal(rawCmd, &cmd); err != nil || strings.TrimSpace(cmd) == "" {
+		return "", false
+	}
+	return stripShellComments(cmd), true
+}
+
+// structuredNonShellTool reports whether ix invokes a structured MCP or reversible internal tool
+// whose risk is governed by its explicit tool verb and structured metadata rather than prose keyword
+// scanning over free-form JSON arguments.
+func structuredNonShellTool(toolName string) bool {
+	lower := strings.ToLower(strings.TrimSpace(toolName))
+	if strings.HasPrefix(lower, "mcp__") {
+		return true
+	}
+	switch lower {
+	case "todo_complete", "todo_reopen", "todo_update", "kb_search", "kb_agent_search", "persona_tools_search", "persona_settings":
+		return true
+	}
+	return false
+}
+
 // permissionRiskTextContext is shared verbatim by Approval and PermissionClass so routing and the
 // trusted DecisionClass cannot disagree about either the matched text or its boundary policy. Text preserves
 // original casing so command-execution contexts (!allowSourceFilename) can detect camelCase action boundaries
@@ -256,6 +343,11 @@ func stripLocalTerminalInputToolInput(raw json.RawMessage) string {
 // than fed into English inflected-word matching, keeping plural read-only tools such as list_comments and
 // get_comments with the supervisor while preserving non-ASCII tool-name matching.
 func permissionRiskTextContext(ix proto.Interaction) (text string, allowSourceFilename bool) {
+	if ix.ToolName == "Bash" {
+		if cmd, ok := bashCommandFromInput(ix.ToolInput); ok {
+			return cmd, false
+		}
+	}
 	parts := []string{stripLocalTerminalInputPrompt(ix.ToolTitle), stripLocalTerminalInputPrompt(ix.Summary),
 		stripLocalTerminalInputPrompt(ix.Reason), ix.Plan, ix.EditableText, stripLocalTerminalInputToolInput(ix.ToolInput)}
 	if nonASCII := nonASCIIOnly(ix.ToolName); nonASCII != "" {
@@ -522,6 +614,9 @@ func Approval(ix proto.Interaction) string {
 	if verb, _ := toolApprovalAction(ix.ToolName); verb != "" {
 		return fmt.Sprintf("would send, reply or comment in the user's name, spend money or delete (tool action %s)", verb)
 	}
+	if ix.Kind == proto.IxPermission && structuredNonShellTool(ix.ToolName) {
+		return ""
+	}
 	text, allowSourceFilename := permissionRiskTextContext(ix)
 	var hit []string
 	for _, w := range userApprovalMatchWords {
@@ -577,6 +672,9 @@ func PermissionClass(ix proto.Interaction) proto.DecisionClass {
 	}
 	if _, class := toolApprovalAction(ix.ToolName); class.Valid() {
 		return class
+	}
+	if structuredNonShellTool(ix.ToolName) {
+		return ""
 	}
 	text, allowSourceFilename := permissionRiskTextContext(ix)
 	return approvalWordsDecisionClass(text, allowSourceFilename)

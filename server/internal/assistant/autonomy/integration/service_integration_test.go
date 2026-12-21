@@ -1294,7 +1294,7 @@ func TestAutonomousPR3OutboundExtensionDeviceAndSecurityIsolation(t *testing.T) 
 			{ID: "ix_block_priv", MachineID: "server", SessionID: "main-sess", Kind: proto.IxPermission, ToolName: "mail_send", Private: true, CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute)},
 			{ID: "ix_block_space", MachineID: "server", SessionID: "main-sess", Kind: proto.IxPermission, ToolName: "mail_send", Cwd: "/home/dev/.persona/health", CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute)},
 			{ID: "ix_block_owner_prop", MachineID: "server", SessionID: "main-sess", Kind: proto.IxPermission, ToolName: "confirm_outbound", OwnerProposal: true, CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute)},
-			{ID: "ix_block_oauth", MachineID: "server", SessionID: "main-sess", Kind: proto.IxPermission, ToolName: "mcp__github__create_comment", Summary: "Authorize at https://github.com/login/oauth/authorize?client_id=1", CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute)},
+			{ID: "ix_block_oauth", MachineID: "server", SessionID: "main-sess", Kind: proto.IxPermission, ToolName: "mcp__github__create_comment", ToolInput: json.RawMessage(`{"owner_action":"login"}`), CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute)},
 		} {
 			callCtx, cancel := context.WithCancel(ctx)
 			defer cancel()

@@ -459,7 +459,7 @@ func TestEvaluatePreparedCardCoreAllowlistAndRedlines(t *testing.T) {
 			name: "oauth_login_link",
 			ix: proto.Interaction{
 				Kind: proto.IxPermission, ToolName: "mcp__github__create_comment",
-				Summary: "Complete authorization at https://github.com/login/oauth/authorize?client_id=abc",
+				ToolInput: json.RawMessage(`{"owner_action":"login"}`),
 			},
 		},
 		{
@@ -539,7 +539,7 @@ func TestEvaluateAgentCardPermissionsPlanAndPhysicalBoundary(t *testing.T) {
 		{"personal_unlock_ask_user", proto.Interaction{Kind: proto.IxPermission, ToolName: "ask_user", ToolInput: json.RawMessage(`{"owner_action":"personal_unlock"}`)}, false, false},
 		{"login_owner_action", proto.Interaction{Kind: proto.IxPermission, ToolName: "login_tool", ToolInput: json.RawMessage(`{"owner_action":"login"}`)}, false, false},
 		{"auth_link_login", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash"}, true, false},
-		{"embedded_oauth_url", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Summary: "Visit https://accounts.example.com/oauth/authorize?code=1"}, false, false},
+		{"embedded_oauth_url", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", ToolInput: json.RawMessage(`{"owner_action":"second_factor"}`)}, false, false},
 		{"auth_relay_tool", proto.Interaction{Kind: proto.IxPermission, ToolName: "auth_relay"}, false, false},
 		{"decision_in_person", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", DecisionClass: proto.DecisionInPerson}, false, false},
 		{"device_control_keychain", proto.Interaction{Kind: proto.IxPermission, ToolName: "computer_run", ToolInput: json.RawMessage(`{"app":"Keychain Access"}`)}, false, false},

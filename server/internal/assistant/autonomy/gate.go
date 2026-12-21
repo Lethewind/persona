@@ -16,11 +16,8 @@ import (
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/devicecontrol"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-var authURLRe = lazyre.New(`https?://\S+`)
 
 // GateDecision is the outcome of a core-action autonomous cardless gate check.
 type GateDecision struct {
@@ -90,48 +87,29 @@ func credentialOrLockWrite(inner string) bool {
 	return false
 }
 
-// HasAuthLink reports whether ix contains an OAuth/SSO/login authorization URL or interactive login prompt.
+// HasAuthLink reports whether ix represents a structured login, second-factor, or interactive
+// authentication challenge (delegated to proto.HasStructuredAuthChallenge without prose/URL scanning).
 func HasAuthLink(ix proto.Interaction) bool {
-	parts := []string{ix.Summary, ix.Reason}
-	for _, q := range ix.Questions {
-		parts = append(parts, q.Header, q.Question)
-		for _, o := range q.Options {
-			parts = append(parts, o.Label, o.Description)
-		}
-	}
-	if ix.Dialog != nil {
-		parts = append(parts, ix.Dialog.Question, ix.Dialog.Detail, ix.Dialog.Description, ix.Dialog.Command)
-		for _, o := range ix.Dialog.Options {
-			parts = append(parts, o.Label)
-		}
-	}
-	if len(ix.ToolInput) > 0 {
-		parts = append(parts, string(ix.ToolInput))
-	}
-	joined := strings.Join(parts, "\n")
-	urls := authURLRe.FindAllString(joined, -1)
-	if len(urls) == 0 {
+	return proto.HasStructuredAuthChallenge(ix)
+}
+
+// isLowRiskInternalInteraction reports whether ix is a strictly local/internal/reversible action
+// eligible for the 2D action-risk × source-trust matrix under external-data taint: never outward,
+// never financial, never destructive/irreversible, never credential/lock, and never autonomous self-escalation.
+func isLowRiskInternalInteraction(ix proto.Interaction) bool {
+	if ix.OutwardWrite || len(ix.SenderOptions) > 0 {
 		return false
 	}
-	for _, u := range urls {
-		lu := strings.ToLower(u)
-		for _, marker := range []string{
-			"/auth/", "oauth", "/authorize", "auth-state=",
-			"verification_uri", "device_code", "user_code", "/sso/", "sso.",
-			"/login", "/signin", "passport.", "/authen/",
-		} {
-			if strings.Contains(lu, marker) {
-				return true
-			}
-		}
+	switch ix.DecisionClass {
+	case proto.DecisionOutward, proto.DecisionMoney, proto.DecisionIrreversible, proto.DecisionInPerson:
+		return false
 	}
-	lower := strings.ToLower(joined)
-	for _, hint := range []string{"授权链接", "完成授权", "浏览器打开", "扫码登录", "open in browser", "complete authorization", "sign in"} { // i18n-ignore: matched against external auth prompt
-		if strings.Contains(lower, hint) {
-			return true
-		}
+	inner := strings.ToLower(canonicalInnerTool(ix.ToolName))
+	switch inner {
+	case "", "message_send", "mail_send", "schedule_routine", "watch_source", "external_sources_write", "subscription_save", "todo_delete":
+		return false
 	}
-	return false
+	return !credentialOrLockWrite(inner) && !IsPhoneWriteTool(inner)
 }
 
 // EvaluatePreparedCard decides whether a prepared confirmation card in waitPreparedCard may execute
@@ -153,7 +131,8 @@ func HasAuthLink(ix proto.Interaction) bool {
 func EvaluatePreparedCard(caller TrustDecision, ix proto.Interaction, privacySpaceOutbound func() bool, routineCommandRisk func(string) string, prepared ...approval.Operation) GateDecision {
 	privacySpaceOutbound = sync.OnceValue(privacySpaceOutbound) // a phone_* card asks it again in EvaluatePhoneWrite
 	runtimePatch := len(prepared) == 1 && prepared[0].ExtensionConfig != nil && ix.ToolName == settings.ToolName && !ix.OutwardWrite
-	if !caller.Allowed() && !(caller.CanAudit() && (runtimePatch || len(prepared) == 0 && displayChange(ix))) {
+	taintedLowRisk := caller.AllowedForInternalLowRisk() && !caller.Allowed() && isLowRiskInternalInteraction(ix)
+	if !caller.Allowed() && !taintedLowRisk && !(caller.CanAudit() && (runtimePatch || len(prepared) == 0 && displayChange(ix))) {
 		return denyGate(caller.Reason())
 	}
 	if ix.Kind != proto.IxPermission {
@@ -231,7 +210,8 @@ func EvaluatePreparedCard(caller TrustDecision, ix proto.Interaction, privacySpa
 // may execute cardlessly under autonomous mode. privacySpaceOutbound is asked as EvaluatePreparedCard asks it.
 func EvaluateHubCard(caller TrustDecision, ix proto.Interaction, hasAuthLink bool, privacySpaceOutbound func() bool) GateDecision {
 	privacySpaceOutbound = sync.OnceValue(privacySpaceOutbound) // as in EvaluatePreparedCard
-	if !caller.Allowed() && !(caller.CanAudit() && displayChange(ix)) {
+	taintedLowRisk := caller.AllowedForInternalLowRisk() && !caller.Allowed() && isLowRiskInternalInteraction(ix)
+	if !caller.Allowed() && !taintedLowRisk && !(caller.CanAudit() && displayChange(ix)) {
 		return denyGate(caller.Reason())
 	}
 	if ix.Kind != proto.IxPermission {
@@ -447,7 +427,8 @@ func EvaluateAgentCard(
 	privacyConfirmOutbound func() bool,
 ) GateDecision {
 	privacyConfirmOutbound = sync.OnceValue(privacyConfirmOutbound) // as in EvaluatePreparedCard
-	if !caller.Allowed() {
+	taintedLowRisk := caller.AllowedForInternalLowRisk() && !caller.Allowed() && isLowRiskInternalInteraction(ix)
+	if !caller.Allowed() && !taintedLowRisk {
 		return denyGate(caller.Reason())
 	}
 	if ix.Kind != proto.IxPermission && ix.Kind != proto.IxPlan {

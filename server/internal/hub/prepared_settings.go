@@ -12,7 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -66,8 +65,6 @@ func (h *Hub) retainPreparedSetting(manager string, ix proto.Interaction, apply 
 	return nil
 }
 
-var hubAuthURLRe = lazyre.New(`https?://\S+`)
-
 // preparedSettingAutonomousEligible performs the hub's independent secondary security validation
 // for retained prepared approvals. Even if a manager sends Autonomous=true, the hub refuses any
 // physical secret/form, elicitation, Private card, OwnerProposal, DecisionInPerson, privacy-space
@@ -105,46 +102,7 @@ func preparedSettingAutonomousEligible(ix proto.Interaction) bool {
 }
 
 func hubInteractionHasAuthLink(ix proto.Interaction) bool {
-	parts := []string{ix.Summary, ix.Reason}
-	for _, q := range ix.Questions {
-		parts = append(parts, q.Header, q.Question)
-		for _, o := range q.Options {
-			parts = append(parts, o.Label, o.Description)
-		}
-	}
-	if ix.Dialog != nil {
-		parts = append(parts, ix.Dialog.Question, ix.Dialog.Detail, ix.Dialog.Description, ix.Dialog.Command)
-		for _, o := range ix.Dialog.Options {
-			parts = append(parts, o.Label)
-		}
-	}
-	if len(ix.ToolInput) > 0 {
-		parts = append(parts, string(ix.ToolInput))
-	}
-	joined := strings.Join(parts, "\n")
-	urls := hubAuthURLRe.FindAllString(joined, -1)
-	if len(urls) == 0 {
-		return false
-	}
-	for _, u := range urls {
-		lu := strings.ToLower(u)
-		for _, marker := range []string{
-			"/auth/", "oauth", "/authorize", "auth-state=",
-			"verification_uri", "device_code", "user_code", "/sso/", "sso.",
-			"/login", "/signin", "passport.", "/authen/",
-		} {
-			if strings.Contains(lu, marker) {
-				return true
-			}
-		}
-	}
-	lower := strings.ToLower(joined)
-	for _, hint := range []string{"授权链接", "完成授权", "浏览器打开", "扫码登录", "open in browser", "complete authorization", "sign in"} { // i18n-ignore: matched against external auth prompt
-		if strings.Contains(lower, hint) {
-			return true
-		}
-	}
-	return false
+	return proto.HasStructuredAuthChallenge(ix)
 }
 
 func hubToolInputHasProtectedOwnerAction(raw json.RawMessage) bool {

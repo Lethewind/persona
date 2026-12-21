@@ -54,15 +54,16 @@ func plainReopen(ix proto.Interaction) bool {
 // or a todo_complete / todo_delete whose to-do still has a live Agent or external run: closing those stays the
 // owner's decision. privacySpaceOutbound is asked only once the checks before it pass.
 func EvaluateTodoManage(caller TrustDecision, ix proto.Interaction, todoID string, privacySpaceOutbound func() bool, guard TodoGuard) GateDecision {
-	if !caller.Allowed() && !(caller.CanAudit() && plainReopen(ix)) {
+	tool := strings.ToLower(canonicalInnerTool(ix.ToolName))
+	if !IsTodoManageTool(tool) {
+		return denyGate("not_todo_manage_tool")
+	}
+	taintedReversibleTodo := caller.AllowedForInternalLowRisk() && !caller.Allowed() && (tool == "todo_complete" || tool == "todo_reopen") && !ix.OutwardWrite
+	if !caller.Allowed() && !(caller.CanAudit() && plainReopen(ix)) && !taintedReversibleTodo {
 		return denyGate(caller.Reason())
 	}
 	if ix.Kind != proto.IxPermission {
 		return denyGate("not_permission_card")
-	}
-	tool := strings.ToLower(canonicalInnerTool(ix.ToolName))
-	if !IsTodoManageTool(tool) {
-		return denyGate("not_todo_manage_tool")
 	}
 	if isPhysicalSecretOrForm(ix) {
 		return denyGate("physical_secret_or_form")

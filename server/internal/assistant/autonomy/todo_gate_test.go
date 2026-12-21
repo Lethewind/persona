@@ -95,8 +95,7 @@ func TestEvaluateTodoManageMatrix(t *testing.T) {
 			return ix
 		}(), "", noBoundary, plain, "physical_secret_or_form"},
 		{"auth_link", func() proto.Interaction {
-			ix := todoCard("todo_complete", `{"id":"t1"}`)
-			ix.Summary = "Sign in at https://example.com/oauth/authorize first"
+			ix := todoCard("todo_complete", `{"id":"t1","auth_challenge":true}`)
 			return ix
 		}(), "t1", noBoundary, plain, "login_or_auth_link_protected"},
 		{"not_permission", func() proto.Interaction {

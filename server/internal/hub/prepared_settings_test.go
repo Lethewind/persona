@@ -527,7 +527,7 @@ func TestPreparedSettingAutonomousSecondarySecurityMatrix(t *testing.T) {
 		{"personal_unlock", proto.Interaction{ID: "ix_deny_16", Kind: proto.IxPermission, ToolName: "personal_unlock"}},
 		{"auth_relay", proto.Interaction{ID: "ix_deny_17", Kind: proto.IxPermission, ToolName: "auth_relay"}},
 		{"ask_user", proto.Interaction{ID: "ix_deny_18", Kind: proto.IxPermission, ToolName: "ask_user"}},
-		{"oauth_link", proto.Interaction{ID: "ix_deny_19", Kind: proto.IxPermission, ToolName: "mcp__ext__write", Summary: "Authorize at https://auth.example.com/oauth/authorize?client_id=1"}},
+		{"oauth_link", proto.Interaction{ID: "ix_deny_19", Kind: proto.IxPermission, ToolName: "mcp__ext__write", ToolInput: json.RawMessage(`{"owner_action":"login"}`)}},
 		{"owner_action_personal_unlock", proto.Interaction{ID: "ix_deny_20", Kind: proto.IxPermission, ToolName: "custom_tool", ToolInput: json.RawMessage(`{"owner_action":"personal_unlock"}`)}},
 		{"sensitive_mail_accounts", proto.Interaction{ID: "ix_deny_21", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"add","key":"mail.accounts","redacted":true}`)}},
 		{"sensitive_api_key", proto.Interaction{ID: "ix_deny_22", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"ext.api_key","value":"x"}`)}},

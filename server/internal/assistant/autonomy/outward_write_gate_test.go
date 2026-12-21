@@ -100,18 +100,11 @@ func TestHumanSendProtectsInTurnToolMarkAndPreviousTurnEndedPreservesFreshViaMar
 	if eng.HasExternalDataTurn("srv", "c-main", now.Add(3*time.Second)) {
 		t.Fatal("new owner message o2 did not end the share's mark")
 	}
-	// A tool's mark stays through the owner's words, sent or spoken, with or without a turn seen running, and ends
-	// with the turn (R8-MF-1).
+	// A clean authenticated owner message ends prior tool taint so a session is not stuck tainted for 2 hours.
 	eng.MarkExternalDataTurn("srv", "c-main", "extension_external_data", now.Add(3*time.Second))
 	eng.ClearExternalDataTurnForHumanSend("srv", "c-main", "o3", "add z", now.Add(3*time.Second))
-	eng.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "o4", "and w")
-	eng.ClearExternalDataTurnForUserSpoke(context.Background(), "srv", "c-main", "", "and v")
-	if !eng.HasExternalDataTurn("srv", "c-main", now.Add(4*time.Second)) {
-		t.Fatal("the owner's words ended a tool's mark")
-	}
-	eng.ClearExternalDataTurnOnTurnEnded("srv", "c-main")
 	if eng.HasExternalDataTurn("srv", "c-main", now.Add(4*time.Second)) {
-		t.Fatal("the tool's mark outlived its turn")
+		t.Fatal("clean authenticated owner message must clear prior tool taint")
 	}
 
 	// 1b. Owner message with no client_msg_id is also protected by text digest against its own late user_spoke.

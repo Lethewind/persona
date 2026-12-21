@@ -102,17 +102,29 @@ func (c CallerContext) WithOwnerConversation(v bool) CallerContext {
 
 // TrustDecision is the fail-closed outcome of EvaluateCaller.
 type TrustDecision struct {
-	policy    string
-	allowed   bool
-	role      assistantwire.AutonomousCallerRole
-	reason    string
-	machineID string
-	sessionID string
+	policy      string
+	allowed     bool
+	role        assistantwire.AutonomousCallerRole
+	reason      string
+	originTaint string
+	machineID   string
+	sessionID   string
 }
 
-// Allowed reports whether the caller belongs to a trusted internal session chain under autonomous mode.
+// Allowed reports whether the caller belongs to a clean trusted internal session chain under autonomous mode.
 func (d TrustDecision) Allowed() bool {
 	return d.allowed && settings.IsAutonomousOrchestration(d.policy)
+}
+
+// OriginTaint returns the taint origin when a verified trusted role is operating under external-data taint.
+func (d TrustDecision) OriginTaint() string { return d.originTaint }
+
+// AllowedForInternalLowRisk reports whether a verified trusted internal role under autonomous mode
+// may execute strictly low-risk internal/local/reversible actions while carrying external-data taint.
+// High-risk actions (outward sends, money, irreversible deletes, credentials, orchestration escalation,
+// privacy-space writes) remain denied when Allowed() is false.
+func (d TrustDecision) AllowedForInternalLowRisk() bool {
+	return settings.IsAutonomousOrchestration(d.policy) && (d.allowed || (d.originTaint != "" && d.role != ""))
 }
 
 // Role returns the verified internal caller role when Allowed is true.
@@ -173,59 +185,46 @@ func verifyCaller(c CallerContext) TrustDecision {
 	if c.externalOrigin {
 		return deny("external_origin_session")
 	}
+	taintReason := ""
 	if c.externalDataTurn {
-		return deny("external_data_turn")
+		taintReason = "external_data_turn"
 	}
+	var role assistantwire.AutonomousCallerRole
+	var allowReason string
 	switch {
 	case c.isMain:
-		return TrustDecision{
-			allowed:   true,
-			role:      assistantwire.AutonomousCallerMain,
-			reason:    "trusted_main",
-			machineID: c.machineID,
-			sessionID: c.sessionID,
-		}
+		role, allowReason = assistantwire.AutonomousCallerMain, "trusted_main"
 	case c.isDirectionLeader:
-		return TrustDecision{
-			allowed:   true,
-			role:      assistantwire.AutonomousCallerDirectionLeader,
-			reason:    "trusted_direction_leader",
-			machineID: c.machineID,
-			sessionID: c.sessionID,
-		}
+		role, allowReason = assistantwire.AutonomousCallerDirectionLeader, "trusted_direction_leader"
 	case c.isBackgroundSupervisor:
-		return TrustDecision{
-			allowed:   true,
-			role:      assistantwire.AutonomousCallerBackgroundSupervisor,
-			reason:    "trusted_background_supervisor",
-			machineID: c.machineID,
-			sessionID: c.sessionID,
-		}
+		role, allowReason = assistantwire.AutonomousCallerBackgroundSupervisor, "trusted_background_supervisor"
 	case c.supervisedTaskTrusted:
-		return TrustDecision{
-			allowed:   true,
-			role:      assistantwire.AutonomousCallerSupervisedTask,
-			reason:    "trusted_supervised_task_chain",
-			machineID: c.machineID,
-			sessionID: c.sessionID,
-		}
+		role, allowReason = assistantwire.AutonomousCallerSupervisedTask, "trusted_supervised_task_chain"
 	case c.trustedSchedule:
-		return TrustDecision{
-			allowed:   true,
-			role:      assistantwire.AutonomousCallerTrustedSchedule,
-			reason:    "trusted_schedule_run",
-			machineID: c.machineID,
-			sessionID: c.sessionID,
-		}
+		role, allowReason = assistantwire.AutonomousCallerTrustedSchedule, "trusted_schedule_run"
 	case c.ownerConversation:
-		return TrustDecision{
-			allowed:   true,
-			role:      assistantwire.AutonomousCallerOwnerConversation,
-			reason:    "trusted_owner_conversation",
-			machineID: c.machineID,
-			sessionID: c.sessionID,
-		}
+		role, allowReason = assistantwire.AutonomousCallerOwnerConversation, "trusted_owner_conversation"
 	default:
+		if taintReason != "" {
+			return deny(taintReason)
+		}
 		return deny("untrusted_caller_role")
+	}
+	if taintReason != "" {
+		return TrustDecision{
+			allowed:     false,
+			role:        role,
+			reason:      taintReason,
+			originTaint: taintReason,
+			machineID:   c.machineID,
+			sessionID:   c.sessionID,
+		}
+	}
+	return TrustDecision{
+		allowed:   true,
+		role:      role,
+		reason:    allowReason,
+		machineID: c.machineID,
+		sessionID: c.sessionID,
 	}
 }
