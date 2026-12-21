@@ -150,24 +150,20 @@ func (r BoundRepos) Count() int {
 
 // HasReachableHeadroom checks whether at least one unpinned target or pinned-machine directory has headroom.
 func (r BoundRepos) HasReachableHeadroom(canonical func(string) string, headroomByMachine map[string]bool) bool {
-	if len(r.targets) == 0 {
-		return false
-	}
-	hasPinnedDir := false
-	for _, t := range r.targets {
+	return r.firstReachable(canonical, headroomByMachine) >= 0
+}
+
+func (r BoundRepos) firstReachable(canonical func(string) string, headroomByMachine map[string]bool) int {
+	return slices.IndexFunc(r.targets, func(t boundTarget) bool {
 		if !t.isDir || t.machine == "" {
 			return true
 		}
-		hasPinnedDir = true
 		m := t.machine
 		if canonical != nil {
 			m = canonical(m)
 		}
-		if headroomByMachine[m] {
-			return true
-		}
-	}
-	return !hasPinnedDir
+		return headroomByMachine[m]
+	})
 }
 
 // sort deterministically orders code directories before catalog URLs, then lexicographically by label.
