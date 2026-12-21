@@ -10,7 +10,7 @@ import { useEffect, useState, useSyncExternalStore, type MouseEvent as ReactMous
 import { t } from "../../i18n";
 import { closeoutClaim, shownCloseout, type Claim, type CloseoutStatus } from "../../lib/closeout";
 import { safeWebURL } from "../../lib/format";
-import { clickLink, linkHref } from "../../lib/links";
+import { clickLink, linkHref } from "../../lib/link-more";
 import type { Segment } from "../../lib/turns";
 import type { Closeout, Item, Session } from "../../lib/types";
 import { Collapse, cx } from "../../ui/atoms";

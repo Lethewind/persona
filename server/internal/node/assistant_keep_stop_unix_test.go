@@ -1,61 +1,12 @@
-//go:build !windows
+//go:build !windows && (!node_shard || node_assistant)
 
 package node
 
 import (
-	"bufio"
-	"os/exec"
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/osproc"
 )
-
-// keptShell starts script under /bin/sh as a kept conversation's process, leading its own process group as
-// spawnClaude's does, and returns once the script has printed its first line (whatever it set up is in place).
-func keptShell(t *testing.T, k *assistantKeeper, id, script string) *assistantProc {
-	t.Helper()
-	cmd := exec.Command("/bin/sh", "-c", script)
-	cmd.SysProcAttr = osproc.GroupAttr()
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := bufio.NewReader(stdout).ReadString('\n'); err != nil {
-		_ = osproc.StopGroup(cmd.Process.Pid, true)
-		_ = cmd.Wait()
-		t.Fatalf("%s did not start: %v", id, err)
-	}
-	p := &assistantProc{id: id, agent: "claude", cmd: cmd, stdin: stdin, exited: make(chan struct{}), born: time.Now()}
-	go func() { _ = cmd.Wait(); close(p.exited) }()
-	t.Cleanup(func() {
-		if p.alive() {
-			_ = osproc.StopGroup(cmd.Process.Pid, true)
-		}
-		select {
-		case <-p.exited:
-		case <-time.After(10 * time.Second):
-			t.Errorf("%s still running after SIGKILL", id)
-		}
-	})
-	k.registerSession(p)
-	return p
-}
-
-// shortenKeeperStop sets stopAll's waits for one test.
-func shortenKeeperStop(t *testing.T, grace, kill time.Duration) {
-	oldGrace, oldKill := keeperStopGrace, keeperKillWait
-	keeperStopGrace, keeperKillWait = grace, kill
-	t.Cleanup(func() { keeperStopGrace, keeperKillWait = oldGrace, oldKill })
-}
 
 // exitSignal is the signal that ended p, or 0 if it exited on its own; p has exited.
 func exitSignal(t *testing.T, p *assistantProc) syscall.Signal {

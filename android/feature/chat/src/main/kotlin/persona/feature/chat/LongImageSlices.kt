@@ -15,17 +15,14 @@ import persona.core.contracts.api.ChatComposerService
 import persona.core.contracts.api.DraftUploadState
 import persona.core.designsystem.jpegBytes
 import kotlin.math.roundToInt
-import kotlin.math.roundToLong
 
 /**
- * Long pictures (#35106, docs/protocol/protocol.md "Pictures in a message"): a tall screenshot scaled as a whole to
+ * Long pictures (#35106, docs/protocol/protocol.md "Long pictures"): a tall screenshot scaled as a whole to
  * `max_side` becomes an unreadable strip, so it is cut along its long side into ordered slices that keep the original
  * short side, each at most `max_side` long, with a small overlap so no line of text is cut in half. Ordinary pictures
- * never come here. The web composer (`web/src/lib/image-slices.ts`) uses the same numbers.
+ * never come here. The web composer (`web/src/lib/image-slices.ts`) uses the same three gates and numbers (#36170).
  */
 internal object LongImageSlicing {
-    /** A picture is long when its long side is more than this many times its short side. */
-    const val LONG_RATIO = 2
     /** Output pixels two neighbouring slices share. */
     const val OVERLAP = 48
     /** The budget steps never take the short side below this. */
@@ -48,16 +45,26 @@ internal data class SliceStep(val shortSide: Int, val quality: Int)
 
 /**
  * The short side a long picture of [width] × [height] is sliced at (its own, at most [maxSide]), or null when it is not
- * sliced: not more than [LongImageSlicing.LONG_RATIO] times as long as wide, or already within [maxSide] at that width.
+ * sliced (#36170). The same three gates as web `shouldSlice`, in exact integer math: an orientation-aware aspect past
+ * 2.5:1 tall (`2 * long > 5 * short`) or 3:1 wide (`long > 3 * short`); the whole picture scaled to [maxSide] would
+ * leave the short side below 600 px (`short * maxSide < 600 * long`); and at `s0 = min(short, maxSide)` the rounded
+ * long side is at least 1.5× [maxSide] (`2 * scaledLong >= 3 * maxSide`).
  */
 internal fun longImageShortSide(width: Int, height: Int, maxSide: Int): Int? {
     if (width <= 0 || height <= 0 || maxSide <= 0) return null
     val long = maxOf(width, height).toLong()
-    val short = minOf(width, height)
-    if (long <= LongImageSlicing.LONG_RATIO.toLong() * short) return null
-    val side = minOf(short, maxSide)
-    val scaledLong = (long.toDouble() * side / short).roundToLong()
-    return if (scaledLong > maxSide) side else null
+    val short = minOf(width, height).toLong()
+    // 1. Orientation-aware aspect ratio.
+    val aspectLong = if (height >= width) 2L * long > 5L * short else long > 3L * short
+    if (!aspectLong) return null
+    // 2. The whole picture scaled to maxSide must squeeze the short side below 600 px.
+    if (short * maxSide.toLong() >= 600L * long) return null
+    // 3. The slices at s0 must gain at least 1.5× maxSide of long side. scaledLong is round(long * s0 / short),
+    //    computed as exact integer half-up so it matches the web gate with no floating-point tie.
+    val side = minOf(short, maxSide.toLong()).toInt()
+    val scaledLong = (2L * long * side + short) / (2L * short)
+    if (2L * scaledLong < 3L * maxSide.toLong()) return null
+    return side
 }
 
 /**

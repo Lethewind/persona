@@ -37,6 +37,7 @@ type Config struct {
 	HubName     string     `json:"hub_name,omitempty"`
 	MachineName string     `json:"machine_name,omitempty"` // the last display name received from the hub
 	FP          string     `json:"fp"`                     // pins the hub's TLS SubjectPublicKeyInfo by its base64url SHA-256 digest
+	FPNext      string     `json:"fp_next,omitempty"`      // staged next SPKI pin during zero-downtime TLS rotation
 	Trust       string     `json:"trust,omitempty"`        // TrustSystem enables CA and hostname verification only when FP is empty
 	Token       string     `json:"token"`
 	Endpoints   []Endpoint `json:"endpoints"`

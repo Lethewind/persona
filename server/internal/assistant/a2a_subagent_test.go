@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -85,21 +84,8 @@ func TestA2ADefaultSubagentFlowWithoutPostgres(t *testing.T) {
 		t.Fatalf("same-machine launch permission_mode not honored: %+v", h.starts)
 	}
 
-	// 3. Permission policy: every proto.PermissionModes member is explicitly ranked; "auto" is never
-	// treated as "plan", unknown modes fail closed, and prompting attestation caps at "default".
-	for _, m := range proto.PermissionModes {
-		rank, ok := dispatchcap.PermissionModeRank(m)
-		if !ok {
-			t.Fatalf("proto.PermissionModes entry %q missing from a2aPermissionRank", m)
-		}
-		if (m == "plan") != (rank == 0) {
-			t.Fatalf("mode %q rank=%d, only plan may have rank 0", m, rank)
-		}
-	}
-	if _, ok := dispatchcap.PermissionModeRank("unknown_mode"); ok {
-		t.Fatal("unknown permission mode must fail closed")
-	}
-	// Prompting attestation allows "default" but rejects "acceptEdits", "auto", and "bypassPermissions".
+	// 3. Permission policy (each mode's rank: dispatchcap's TestPermissionModeRank): prompting attestation caps at
+	// "default", allowing it but rejecting "acceptEdits", "auto", and "bypassPermissions".
 	for _, mode := range []string{"acceptEdits", "auto", "bypassPermissions", "dontAsk"} {
 		rawMode, _ := json.Marshal(map[string]any{
 			"machine_id": "box", "cwd": "/code/app", "permission_mode": mode,
@@ -145,7 +131,7 @@ func TestA2ADefaultSubagentFlowWithoutPostgres(t *testing.T) {
 	st.rows[tk.ID] = oldRow
 	st.mu.Unlock()
 	restarted := New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)})
-	subRef := tk.target()
+	subRef := tk.Target()
 	boxRows := []proto.Session{
 		{MachineID: peer.Machine, SessionID: peer.Session, Status: proto.StatusIdle, Agent: "pi",
 			SourceKind: "runtime", Capabilities: &proto.SessionCapabilities{Send: true, Read: true}},
@@ -814,12 +800,12 @@ func TestInterruptConvergesWaitingA2ATask(t *testing.T) {
 	s, h, st, parent, peer := memA2AFixture(t)
 	ctx := t.Context()
 	task := &a2aTask{
-		A2ARow:  db.A2ARow{ID: randomHex(16), Owner: parent.Owner, Request: "req-interrupt-converge", Context: randomHex(16), TargetMachine: peer.Machine, TargetSession: peer.Session, SourceMachine: parent.Ref.Machine, SourceSession: parent.Ref.Session},
-		a2aBody: a2aBody{Wake: true, Launch: &a2aLaunch{CWD: "/code/app", Subagent: true, Pending: false}},
+		A2ARow:   db.A2ARow{ID: randomHex(16), Owner: parent.Owner, Request: "req-interrupt-converge", Context: randomHex(16), TargetMachine: peer.Machine, TargetSession: peer.Session, SourceMachine: parent.Ref.Machine, SourceSession: parent.Ref.Session},
+		TaskBody: a2aBody{Wake: true, Launch: &a2aLaunch{CWD: "/code/app", Subagent: true, Pending: false}},
 	}
-	task.append(a2aEvent{ID: "m1", Kind: "message", Text: "do the work", State: a2aSubmitted, Delivery: a2aDelivered})
-	task.append(a2aEvent{ID: "auth1", Kind: "status", State: a2aAuth, Text: "waiting for an interaction in Persona", Delivery: a2aQueued})
-	body, err := json.Marshal(task.a2aBody)
+	task.Append(a2aEvent{ID: "m1", Kind: "message", Text: "do the work", State: a2aSubmitted, Delivery: a2aDelivered})
+	task.Append(a2aEvent{ID: "auth1", Kind: "status", State: a2aAuth, Text: "waiting for an interaction in Persona", Delivery: a2aQueued})
+	body, err := json.Marshal(task.TaskBody)
 	if err != nil {
 		t.Fatal(err)
 	}

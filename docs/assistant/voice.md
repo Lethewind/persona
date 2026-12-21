@@ -313,7 +313,7 @@ ext  → run …"sent" → …"working" → {"type":"link","state":"paused"} →
 | Avatar poster (#29853) | An extension from before it sends no `poster` and has no `/avatar/poster`: the app shows its own avatar, as before. An app from before it ignores `poster`, and the `avatar` frame a poster change sends repeats the state it has. A service without `GET <avatar_url>/poster` gives no poster |
 | Hub and built-in extension | The built-in extension is personad itself, same binary, always matching versions |
 
-### 3.5 Extension calls to hub (hub token, `PERSONA_HUB_URL` / `PERSONA_HUB_TOKEN`)
+### 3.5 Extension calls to hub (`PERSONA_HUB_URL` / `PERSONA_HUB_TOKEN`)
 
 | Purpose | API | When |
 | --- | --- | --- |
@@ -328,9 +328,10 @@ ext  → run …"sent" → …"working" → {"type":"link","state":"paused"} →
 | Send | `POST …/messages {text, client_msg_id, clear_draft?, dismiss_notice?}` | Each delegation |
 | Stop | `POST …/interrupt` | `停止：…` (stop) |
 | Pending cards / answer | `GET /api/v1/interactions`; `POST /api/v1/interactions/{id}/resolve` | Opening, reconnect; voice answers |
-| Events | WS `/api/v1/ws`: `subscribe{machine_id, session_id, since_seq, lazy_images}`. Receives `hello` (for `locale`), `sessions`, `machines`, `items`, `delta`, `interaction`, `interaction_resolved`, `hook_event` | Throughout the call |
+| Events | WS `/api/v1/ws`: `subscribe{machine_id, session_id, since_seq, lazy_images}`. Receives `hello` (for `locale`), `sessions`, `machines`, `items`, `delta`, `interaction`, `interaction_resolved`, `hook_event`, `live_calls` | Throughout the call |
 
 - **The read loop must never block**: the hub disconnects clients whose queues fill (`hub/http.go`). Each call has a bounded channel; on overflow drop oldest and mark "dirty" to trigger Check. Check always rereads state, so dropped events do not affect correctness.
+- **On a relayed manager** the extension's token is its own (a token of every scope, since its manifest has the legacy `hub_api` grant). The hub opens the routes its scopes name: `agents.read` opens `GET /api/v1/ws`, projected to the extension's own manager's visible conversations and events (`hub/extterminal/extsocket`), and `agents.control` opens its call reports (`PUT` / `DELETE /api/v1/assistant/live-calls/{id}`).
 - **`subscribe` only accepts local machines** (`localMachine` in `http.go`; nonlocal requests are silently ignored). If the target is not on the extension's hub, use only 5-second fallback polling and log once.
 - **No new hub "wait for this round" API**: the extension is already a resident process, and tracking lasts as long as the call.
 
@@ -1081,7 +1082,7 @@ A call's lines kept as a file on one of the user's computers, so a voice chat ca
 
 ### 4.20 Calls going on now (#21320)
 
-Which of the owner's devices is on a call, so another one shows it ("On a call on iPhone · 03:12", opening that conversation) and asks before calling too ("End the call on iPhone and call here?"). The assistant manager keeps the list (`assistant/livecalls/live_calls.go`); this extension reports its calls to it (`voice/live_call.go`), with the hub token, as in 3.5. The manager takes reports from the hub's own token only, the built-in extension's on the hub's manager: no extension scope opens the routes, so a relayed manager's voice extension (whose token is its own) reports in vain and its calls are not listed.
+Which of the owner's devices is on a call, so another one shows it ("On a call on iPhone · 03:12", opening that conversation) and asks before calling too ("End the call on iPhone and call here?"). The assistant manager keeps the list (`assistant/livecalls/live_calls.go`); this extension reports its calls to it (`voice/live_call.go`), with the hub token (or, when the manager runs as a service of its own and the extension gets a token of its own holding `agents.control`, with that).
 
 - **Which calls**: a protocol 2 call bound to a conversation, meeting calls included, that came in on a device: the forward's `X-Persona-Device` (3.6) is not empty. Dictation (4.18), another extension's call (3.7) and the hub's own token report nothing. The call's id is `voice-` and 16 random hex digits, so a restarted extension never reuses one.
 - **Reports**: `PUT /api/v1/assistant/live-calls/{id}` `{device_id, machine_id, session_id, started_at}` as the call starts (after its start was taken, beside `ready`) and every 20 s while it lasts; the conversation is the bound target once it is known, else the start's. `DELETE` the same path as the conversation closes, with its own 5 s. The manager forgets a call not reported for 60 s, so one this extension could not end (it was stopped hard) is gone within a minute. A failed report is logged once (`live call: report failed …`) until one works; the call goes on regardless.

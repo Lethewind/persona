@@ -1,10 +1,34 @@
+import { classifyTranscriptRoundForDetach, roundPassesOptInDetachSafety } from './MainChatBackgroundDetach.ts';
+import type { ActivePendingSignals, MainChatDetachCategory } from './MainChatBackgroundDetach.ts';
+export { activePendingSignalsKey, BackgroundSeenStore, buildBackgroundSeenRequest, compareIsoNano, maxIsoNano, normalizeTimestampToIso, parseBackgroundSeen, roundPassesOptInDetachSafety } from './MainChatBackgroundDetach.ts';
+export type { ActivePendingSignals, BackgroundSeenState, MainChatDetachCategory } from './MainChatBackgroundDetach.ts';
 import { supervisionInput, supervisionRun } from './SupervisionActivity.ts';
 import type { SupervisionActivity } from './SupervisionActivity.ts';
 import type { JsonObject, JsonValue, TranscriptItem } from './Domain';
 import { legacyContextTag, legacyProduct } from './WireCompatibility.ts';
 import { sanitizeMarkdownForSpeech } from './ReplySpeechText.ts';
 import { isNoopReviewReceipt, parseInternalCardReviewItem } from './InternalCardReview.ts';
+import { projectUnifiedBackgroundGroups, summarizeUnifiedBackground, resolveToolCall, taskReviewEscalatedToOwner } from './UnifiedBackgroundFold.ts';
+import type { UnifiedBackgroundGroup, UnifiedBackgroundSummaryView } from './UnifiedBackgroundFold.ts';
 export * from './InternalCardReview.ts';
+export { summarizeUnifiedBackground, summarizeServerBackgroundFold, unifiedCategoryLabelKey, isServerBackgroundFold, BackgroundExpansionGeneration, selectStandaloneServerFolds } from './UnifiedBackgroundFold.ts';
+export type { UnifiedBackgroundGroup, UnifiedBackgroundSummaryView, UnifiedCategoryView } from './UnifiedBackgroundFold.ts';
+
+/**
+ * Phase 4C unified heterogeneous projection over the same transcript the audit sheet reads.
+ * Segments on real user boundaries and coalesces every non-user background round into one group per
+ * interval, applying the fail-visible rules (active cards / terminal errors / owner / live tail).
+ */
+export function unifiedBackgroundGroups(
+  items: readonly TranscriptItem[], running: boolean, active?: ActivePendingSignals
+): UnifiedBackgroundGroup[] {
+  return projectUnifiedBackgroundGroups(items, { running, active });
+}
+
+/** Compact total + category-breakdown view model for the single summary fold row. */
+export function unifiedBackgroundSummary(groups: readonly UnifiedBackgroundGroup[]): UnifiedBackgroundSummaryView {
+  return summarizeUnifiedBackground(groups);
+}
 
 export interface AuditTime {
   readonly at: number;
@@ -21,6 +45,7 @@ export interface BackgroundRound {
   readonly sourceKind?: string;
   readonly sourceTitle?: string;
   readonly internalCardReviewSource?: string;
+  readonly detachCategory?: MainChatDetachCategory;
 }
 
 export interface BackgroundSummary {
@@ -170,10 +195,20 @@ function completedSilent(items: readonly TranscriptItem[], results: ReadonlyMap<
     const result = id ? results.get(id) : undefined;
     if (!result || result.is_error === true) continue;
     const name = visibilityTool(item.tool_name);
+    const call = resolveToolCall(item);
     if (name === 'notify_user' || name === 'ask_user') return false;
-    if (name === 'task_review') {
-      const verdict = object(item.tool_input)?.verdict;
-      if (verdict === 'accepted' || verdict === 'needs_user') return false;
+    if (call.name === 'task_review') {
+      // Plan A (#36137): an autonomous accepted closeout is background even without a background marker; only an
+      // owner-confirming user_check, an explicit needs_user verdict or a server-escalated parked/rework receipt vetoes.
+      const verdict = call.input?.verdict;
+      if (verdict === 'needs_user') return false;
+      if (verdict === 'accepted') {
+        if (call.input?.user_check === true) return false;
+      } else if (verdict === 'parked' || verdict === 'rework') {
+        if (taskReviewEscalatedToOwner(result?.text)) return false;
+      } else if (!call.input) {
+        return false;
+      }
     }
     if (name === 'supervision_finish') {
       if (isNoopReviewReceipt(result)) continue;
@@ -236,7 +271,11 @@ function backgroundSummary(items: readonly TranscriptItem[], results: ReadonlyMa
 
 /** Only a completed, unpromoted round leaves Main. Results may arrive on a later history page. */
 export function splitBackgroundRounds(
-  items: readonly TranscriptItem[], running: boolean, collaborationRoles: boolean = false
+  items: readonly TranscriptItem[],
+  running: boolean,
+  collaborationRoles: boolean = false,
+  detachMainBackground: boolean = false,
+  activeSignals?: ActivePendingSignals
 ): BackgroundProjection {
   const results = new Map<string, TranscriptItem>();
   for (const item of items) {
@@ -251,7 +290,12 @@ export function splitBackgroundRounds(
     const input = items[start];
     const group = items.slice(start, end);
     const supervision = supervisionInput(input, collaborationRoles);
-    if ((!running || end < items.length) && (supervision || backgroundInput(input)) && completedSilent(group, results)) {
+    const optInSafe = !detachMainBackground || roundPassesOptInDetachSafety(group, running, end === items.length, activeSignals);
+    const legacyEligible = optInSafe && (!running || end < items.length) && (supervision || backgroundInput(input)) && completedSilent(group, results);
+    const detachCategory: MainChatDetachCategory = optInSafe && !legacyEligible && detachMainBackground
+      ? classifyTranscriptRoundForDetach(group, running, end === items.length, undefined, activeSignals)
+      : '';
+    if (legacyEligible || detachCategory !== '') {
       const source = object(input.source) || persistedSource(input.text || '');
       const injected = object(input.injected);
       const rawTitle = summaryText(source?.title ?? injected?.title);
@@ -260,6 +304,7 @@ export function splitBackgroundRounds(
       const cardReview = parseInternalCardReviewItem(input);
       rounds.push({ id: input.id, start: timeOf(input), until: end < items.length ? timeOf(items[end]) : undefined,
         items: group, sourceKind, sourceTitle, internalCardReviewSource: cardReview ? cardReview.source : undefined,
+        detachCategory: detachCategory !== '' ? detachCategory : undefined,
         summary: backgroundSummary(group, results, sourceTitle),
         ...(supervision ? { supervisionActivity: { ...supervision, ...supervisionRun(group, false) } } : {}) });
     } else {

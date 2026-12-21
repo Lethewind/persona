@@ -32,6 +32,10 @@ import (
 // TestMain doubles as a plugin: re-run with PERSONA_TEST_PLUGIN=1 the test binary serves on PERSONA_PLUGIN_SOCKET.
 // Otherwise the tests run on a database of their own (dbtest, #583).
 func TestMain(m *testing.M) {
+	if os.Getenv("PERSONA_TEST_PLUGIN") == "drain" {
+		serveDrainWorker()
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "run-fixture" {
 		builtinext.RegisterStandard(standardFixture())
 	}
@@ -62,6 +66,22 @@ func TestMain(m *testing.M) {
 	// A transcription contribution's program, also run as the built-in voice extension (transcription_test.go).
 	if os.Getenv("PERSONA_TEST_PLUGIN") == "transcription" {
 		serveTranscriptionExtensionForTest()
+		return
+	}
+	// Wave C2c bridge fixtures: the real transcribeport client in a separate process, and scripted providers
+	// (transcription_bridge_test.go).
+	switch os.Getenv("PERSONA_TEST_PLUGIN") {
+	case "c2ctranscript":
+		serveC2CTranscriptForTest()
+		return
+	case "c2creplay":
+		serveC2CReplayProviderForTest()
+		return
+	case "c2cflood":
+		serveC2CFloodProviderForTest()
+		return
+	case "c2cclosewatch":
+		serveC2CCloseWatchProviderForTest()
 		return
 	}
 	if run, ok := builtinext.LookupProgram("voice"); ok && len(os.Args) > 1 && os.Args[1] == "voice" { // the built-in voice extension run by the hub (voice_extension_test.go)

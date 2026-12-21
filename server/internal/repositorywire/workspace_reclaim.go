@@ -65,8 +65,10 @@ type WorkspaceReclaimClaim struct {
 }
 
 type WorkspaceReclaimRequest struct {
-	Attempt int64                 `json:"attempt"`
-	Abort   bool                  `json:"abort,omitempty"`
-	Merges  []WorkspaceMergeProof `json:"delivery_merges,omitempty"`
-	Targets []StorageTarget       `json:"targets,omitempty"`
+	// Only a closed task with no pending start may reconcile launch leases.
+	ReconcileLaunches bool                  `json:"reconcile_launches,omitempty"`
+	Attempt           int64                 `json:"attempt"`
+	Abort             bool                  `json:"abort,omitempty"`
+	Merges            []WorkspaceMergeProof `json:"delivery_merges,omitempty"`
+	Targets           []StorageTarget       `json:"targets,omitempty"`
 }

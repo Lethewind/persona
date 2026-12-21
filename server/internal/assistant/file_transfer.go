@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/attachments"
 	"github.com/nwverse/persona/server/internal/assistant/filetransfer"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -18,7 +19,7 @@ import (
 const fileTransferTool = "file_transfer"
 
 func (s *Service) fileTransferTools(ctx context.Context) []proto.Tool {
-	if s.physicalDevices() == nil || !s.hello(ctx).Agents.FileTransfer.On() {
+	if s.logicalHistory().PhysicalDevices() == nil || !s.hello(ctx).Agents.FileTransfer.On() {
 		return nil
 	}
 	return toolsNamed([]string{fileTransferTool})
@@ -35,8 +36,8 @@ func (s *Service) fileTransferToolCall(ctx context.Context, machine, session str
 // fileTransferCallerMachine returns the physical computer running this turn so logical conversations whose
 // public root moved or was removed still transfer from/to their active physical host.
 func (s *Service) fileTransferCallerMachine(ctx context.Context, machine, session string, assistant bool) string {
-	if caller, ok := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated); ok &&
-		caller.Machine == machine && caller.Session == session && caller.current() && caller.PhysicalMachine != "" {
+	if caller, ok := ctx.Value(logicalhistory.LogicalAuthenticatedKey{}).(logicalhistory.LogicalAuthenticated); ok &&
+		caller.Machine == machine && caller.Session == session && caller.Current() && caller.PhysicalMachine != "" {
 		return caller.PhysicalMachine
 	}
 	if assistant && machine != "" && session != "" {
@@ -49,7 +50,7 @@ func (s *Service) fileTransferCallerMachine(ctx context.Context, machine, sessio
 
 func (s *Service) fileTransfer(ctx context.Context, machine, session string, args json.RawMessage, assistant bool) (string, error) {
 	var phys filetransfer.Physical
-	if d := s.physicalDevices(); d != nil {
+	if d := s.logicalHistory().PhysicalDevices(); d != nil {
 		phys = d
 	}
 	raw := s.devices(ctx)

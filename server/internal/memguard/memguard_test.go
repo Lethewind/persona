@@ -243,3 +243,28 @@ func TestSnapshotStem(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedContainerBudget(t *testing.T) {
+	const size = 4000 * mib
+	for _, tc := range []struct {
+		e       env
+		percent int64
+		gc      int
+	}{
+		{env{EnvSharedExtensions: "1"}, 60, 0},
+		{env{EnvSharedExtensions: "2"}, 50, 50},
+		{env{EnvSharedExtensions: "3"}, 40, 50},
+		{env{EnvSharedExtensions: "3", "GOGC": "off"}, 40, 0},
+		{env{EnvSharedExtensions: "3", "GOGC": "80"}, 40, 0},
+		{env{EnvSharedExtensions: "3", EnvMemoryPercent: "55"}, 55, 0},
+		{env{EnvSharedExtensions: "3", EnvMemoryMB: "1000"}, 25, 0},
+		{env{EnvSharedExtensions: "3", EnvMemoryMB: "0"}, 0, 0},
+		{env{EnvSharedExtensions: "3", "GOMEMLIMIT": "1GiB"}, 0, 0},
+		{env{EnvSharedExtensions: "invalid"}, 60, 0},
+	} {
+		limit, policy := softLimit(tc.e.lookup, size, t.Logf)
+		if limit != size/100*tc.percent || sharedGC(tc.e.lookup, policy) != tc.gc {
+			t.Errorf("%v: limit=%d policy=%q", tc.e, limit, policy)
+		}
+	}
+}

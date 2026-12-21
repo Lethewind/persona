@@ -35,7 +35,7 @@ func historyMember(primary *Hub) *Hub {
 	member.mesh.group.Center = id
 	l := historyLink(member, id, "member", "current")
 	member.setupPeerHTTP(l)
-	l.proxy.Transport = registrationTransport(func(r *http.Request) (*http.Response, error) {
+	l.Proxy.Transport = registrationTransport(func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		primary.servePeerHTTP(w, r)
 		return w.Result(), nil
@@ -346,9 +346,9 @@ func TestPeerHistory(t *testing.T) {
 				t.Fatalf("transition %d registered: %v", transition, err)
 			}
 			if transition == 3 {
-				l.serial = 2
+				l.Serial = 2
 				late := historyLink(h, "other", "self", "current")
-				late.serial = 1
+				late.Serial = 1
 				if err := h.registerLink(late); !errors.Is(err, errDuplicateLink) || h.peerLinkTo("other") != l {
 					t.Fatalf("older hello displaced the published connection: %v", err)
 				}
@@ -488,7 +488,7 @@ func TestPeerPublicationUsesCommittedGeneration(t *testing.T) {
 		t.Fatal("uncommitted registry candidate authorized a link")
 	}
 	h.peerSaved(first)
-	if h.peerLinkTo("other") != winner || winner.ctx.Err() != nil {
+	if h.peerLinkTo("other") != winner || winner.Ctx.Err() != nil {
 		t.Fatal("late pairing callback closed the committed link")
 	}
 	current, ok := h.pairedWith("other")

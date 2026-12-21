@@ -708,7 +708,7 @@ export class DemoRepository extends HubRepository {
       launcher: string, model: string, lastText: string): DemoRecord => demoRecord(
       ['id', 'session_id', 'machine_id', 'manager', 'title', 'state', 'status', 'cwd', 'repo_root', 'worktree', 'branch', 'git_branch', 'space_name',
         'source_kind', 'capabilities', 'pane_id', 'slot_name', 'launcher', 'model', 'last_text', 'assistant', 'archived', 'read_only', 'can_fork', 'updated_at'],
-      [id, id, DEMO_MACHINE, DEMO_MANAGER, title, state, status, cwd, '/demo/ReleaseDesk', cwd, branch, branch, 'ReleaseDesk', 'live',
+      [id, id, DEMO_MACHINE, DEMO_MANAGER, title, state, status, cwd, (cwd === '/demo/Notes' ? '/demo/Notes' : '/demo/ReleaseDesk'), cwd, branch, branch, (cwd === '/demo/Notes' ? 'Notes' : 'ReleaseDesk'), 'live',
         cloneRecord(capabilities), 'demo:pane-' + id, title, launcher, model, lastText, false, false, false, true, '2026-11-27T09:00:00Z']);
     const changelog = session('demo-agent-changelog', 'Prepare the changelog', 'working', 'working', '/demo/ReleaseDesk', 'docs', 'codex', 'gpt-5.3-codex', 'Drafting v2.4 changelog & verifying diffs...');
     const coverageId = 'demo-agent-changelog@coverage';
@@ -754,6 +754,10 @@ export class DemoRepository extends HubRepository {
     changelog['queued_relayed'] = 0;
     changelog['context_tokens'] = 168000;
     changelog['context_window'] = 200000;
+    changelog['swarm'] = demoRecord(
+      ['present', 'swarm_id', 'title', 'active', 'worker_count', 'working_count', 'waiting_count', 'stopped_count', 'member_count'],
+      [true, 'demo-swarm-1', 'Harmony Fold Polish', true, 2, 2, 0, 0, 3]
+    );
     const archivedAgent = session('demo-agent-archived', 'Audit Q4 release tags', 'idle', 'offline', '/demo/ReleaseDesk', 'release/q4', 'claude', 'claude-sonnet-4-6', 'Archived release audit session from last week.');
     archivedAgent['archived'] = true;
     archivedAgent['updated_at'] = '2026-11-24T17:15:00Z';
@@ -770,8 +774,9 @@ export class DemoRepository extends HubRepository {
       demoRecord(['session_id', 'agent', 'until'], ['demo-agent-notes-prior', 'codex', '2026-11-27T08:40:00Z'])
     ];
     notesAgent['work'] = demoRecord(
-      ['kind', 'closeout', 'artifacts'],
+      ['phase', 'kind', 'closeout', 'artifacts'],
       [
+        'done',
         'work',
         demoRecord(
           ['status', 'delivery', 'unblock', 'did', 'merged', 'deployed', 'verified', 'next', 'missing', 'checked'],
@@ -790,8 +795,8 @@ export class DemoRepository extends HubRepository {
         ),
         [
           demoRecord(['kind', 'ref'], ['pr', 'https://github.com/nwverse/persona/pull/22043']),
-          demoRecord(['kind', 'commit'], ['9faede56d']),
-          demoRecord(['kind', 'branch'], ['feat/harmony-wave27c-code-diagrams-closeout'])
+          demoRecord(['kind', 'ref'], ['commit', '9faede56d']),
+          demoRecord(['kind', 'ref'], ['branch', 'feat/harmony-wave27c-code-diagrams-closeout'])
         ]
       ]
     );
@@ -3109,6 +3114,9 @@ export class DemoRepository extends HubRepository {
     if (parts.length === 6 && parts[1] === 'conversations' && parts[3] === 'views' && parts[5] === 'html-actions' && method === 'POST') {
       return this.demoHandleHTMLAction(parts[2], parts[4], query, body);
     }
+    if (parts.length === 4 && parts[1] === 'conversations' && parts[3] === 'swarm' && method === 'GET') {
+      return this.demoSwarmBoard(DEMO_MACHINE, parts[2], query, true);
+    }
     if (parts.length === 6 && parts[1] === 'conversations' && parts[3] === 'views' && parts[5] === 'actions' && method === 'POST') {
       return this.demoHandleViewAction(parts[2], parts[4], query, body);
     }
@@ -4537,12 +4545,16 @@ export class DemoRepository extends HubRepository {
   private workspacesRoute(parts: string[], method: string): DemoRecord {
     if (parts.length !== 1 || method !== 'GET') throw new HttpFailure(404, 'demo_unsupported');
     const rows: DemoRecord[] = [
-      demoRecord(['id', 'title', 'machine_id', 'cwd', 'branch', 'available'],
-        ['demo-ws-releasedesk', 'ReleaseDesk', DEMO_MACHINE, '/demo/ReleaseDesk', 'main', true]),
-      demoRecord(['id', 'title', 'machine_id', 'cwd', 'branch', 'available'],
-        ['demo-ws-notes', 'Notes', DEMO_MACHINE, '/demo/Notes', 'main', true])
+      demoRecord(
+        ['id', 'source', 'source_id', 'title', 'machine_id', 'cwd', 'branch', 'project_path', 'project_name', 'is_main', 'online', 'available'],
+        ['demo-ws-releasedesk', 'session-directory', 'demo-ws-releasedesk', 'ReleaseDesk', DEMO_MACHINE, '/demo/ReleaseDesk', 'main', '/demo/ReleaseDesk', 'ReleaseDesk', true, true, true]
+      ),
+      demoRecord(
+        ['id', 'source', 'source_id', 'title', 'machine_id', 'cwd', 'branch', 'project_path', 'project_name', 'is_main', 'online', 'available'],
+        ['demo-ws-notes', 'session-directory', 'demo-ws-notes', 'Notes', DEMO_MACHINE, '/demo/Notes', 'main', '/demo/Notes', 'Notes', true, true, true]
+      )
     ];
-    return demoRecord(['workspaces'], [rows]);
+    return demoRecord(['workspaces', 'errors', 'stale'], [rows, [], false]);
   }
 
   managerRecord(name: string): DemoRecord {
@@ -5914,6 +5926,9 @@ export class DemoRepository extends HubRepository {
     if (action === 'info' && parts.length === 4 && method === 'GET') {
       return this.demoSessionInfo(record, sessionId);
     }
+    if (action === 'swarm' && parts.length === 4 && method === 'GET') {
+      return this.demoSwarmBoard(parts[1] || DEMO_MACHINE, sessionId, query, false);
+    }
     if (action === 'items' && method === 'GET') {
       if (query['user_inputs'] === '1') {
         return this.demoUserInputsIndex(record, sessionId, query['highlights'] === '1', query['meta_only'] === '1');
@@ -6182,7 +6197,60 @@ export class DemoRepository extends HubRepository {
     if (Wire.has(record, 'context_tokens')) info['context_tokens'] = record['context_tokens'];
     if (Wire.has(record, 'context_window')) info['context_window'] = record['context_window'];
     if (Wire.has(record, 'prompt_cache')) info['prompt_cache'] = cloneRecord(Wire.object(record, 'prompt_cache'));
+    if (Wire.has(record, 'swarm')) info['swarm'] = cloneRecord(Wire.object(record, 'swarm'));
     return info;
+  }
+
+  private demoSwarmBoard(machineId: string, sessionId: string, query: Record<string, string>, assistant: boolean): DemoRecord {
+    const isDemoSwarm = !assistant && machineId === DEMO_MACHINE && sessionId === 'demo-agent-changelog';
+    if (!isDemoSwarm) {
+      return demoRecord(
+        ['present', 'active', 'machine_id', 'session_id', 'latest_seq', 'has_more', 'truncated', 'members', 'messages'],
+        [false, false, machineId, sessionId, 0, false, false, [], []]
+      );
+    }
+    const allMessages: DemoRecord[] = [
+      demoRecord(['seq', 'agent', 'text', 'time', 'kind'], [1, 'coordinator', 'Goal: polish dual/tri-fold inspector layout and verify 4-locale strings.', '2026-12-19T08:00:00Z', 'brief']),
+      demoRecord(['seq', 'agent', 'text', 'time', 'kind'], [2, 'fold-ui', 'Mounted SwarmBoardPanel cleanly inside Pulse tab with zero new controls.', '2026-12-19T08:01:30Z', 'status']),
+      demoRecord(['seq', 'agent', 'text', 'time', 'kind'], [3, 'i18n-check', 'Verified base, en_US, zh_CN, and ja_JP swarm_meetings strings.', '2026-12-19T08:02:45Z', 'status']),
+      demoRecord(['seq', 'agent', 'text', 'time', 'kind'], [4, 'fold-ui', 'Testing Mate XT tri-fold line clamps and dark surface contrast.', '2026-12-19T08:03:10Z', 'status'])
+    ];
+    const summaryOnly = query['summary'] === '1';
+    const rawSince = query['since_seq'] ? Number(query['since_seq']) : 0;
+    const sinceSeq = Number.isSafeInteger(rawSince) && rawSince > 0 ? rawSince : 0;
+    const rawLimit = query['limit'] !== undefined && query['limit'] !== '' ? Number(query['limit']) : 200;
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 0 ? Math.min(500, Math.floor(rawLimit)) : 200;
+    const filtered = summaryOnly || limit === 0
+      ? []
+      : allMessages.filter((m: DemoRecord) => Wire.number(m, 'seq', 0) > sinceSeq);
+    const sliced = sinceSeq > 0 ? filtered.slice(0, limit) : filtered.slice(Math.max(0, filtered.length - limit));
+    const hasMore = sinceSeq > 0 && !summaryOnly && limit > 0 && filtered.length > sliced.length;
+    const truncated = sinceSeq === 0 && !summaryOnly && limit > 0 && filtered.length > sliced.length;
+    const members: DemoRecord[] = [
+      demoRecord(['name', 'role', 'state', 'model', 'machine_id', 'session_id'], ['coordinator', 'coordinator', 'working', 'gemini-4-carbon', machineId, sessionId]),
+      demoRecord(['name', 'role', 'state', 'model', 'machine_id', 'session_id'], ['fold-ui', 'worker', 'working', 'claude-sonnet-4-6', machineId, 'demo-swarm-w1']),
+      demoRecord(['name', 'role', 'state', 'model', 'machine_id', 'session_id'], ['i18n-check', 'worker', 'working', 'gemini-4-flash', machineId, 'demo-swarm-w2'])
+    ];
+    const threads: DemoRecord[] = [
+      demoRecord(['id', 'title', 'goal', 'tasks'], ['t-fold', 'Fold Inspector', 'Mount read-only Swarm Board in Mate X7/XT', ['fold-ui']]),
+      demoRecord(['id', 'title', 'goal', 'tasks'], ['t-i18n', '4-Locale Copy', 'Verify EN/ZH/JA Swarm labels', ['i18n-check']])
+    ];
+    return demoRecord(
+      ['present', 'active', 'machine_id', 'session_id', 'latest_seq', 'has_more', 'truncated', 'swarm', 'plan', 'members', 'messages'],
+      [
+        true,
+        true,
+        machineId,
+        sessionId,
+        4,
+        hasMore,
+        truncated,
+        demoRecord(['swarm_id', 'title', 'backend'], ['demo-swarm-1', 'Harmony Fold Polish', 'antigravity']),
+        demoRecord(['goal', 'threads'], [demoRecord(['title', 'line'], ['Polish dual/tri-fold Swarm cockpit', 'Zero-chrome when absent; read-only live sync.']), threads]),
+        members,
+        sliced
+      ]
+    );
   }
 
   private demoRewind(record: DemoRecord, session: string, body: DemoRecord): DemoRecord {

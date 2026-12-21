@@ -2,17 +2,14 @@ package node
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
-	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/nwverse/persona/server/internal/agentexec/usagequota/orchestrator"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -142,48 +139,5 @@ func readCodexAppUsageWithEnv(ctx context.Context, cli, home string, proxyEnv []
 
 // Only label a current snapshot whose account matches the local login; never relabel historical rollouts.
 func codexUsageAccountLabel(home, accountID string) string {
-	if accountID == "" {
-		return ""
-	}
-	f, err := os.Open(filepath.Join(home, "auth.json"))
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 64*1024+1))
-	if err != nil || len(data) > 64*1024 {
-		return ""
-	}
-	var auth struct {
-		Tokens struct {
-			AccountID string `json:"account_id"`
-			IDToken   string `json:"id_token"`
-		} `json:"tokens"`
-	}
-	if json.Unmarshal(data, &auth) != nil || auth.Tokens.AccountID != accountID {
-		return ""
-	}
-	parts := strings.Split(auth.Tokens.IDToken, ".")
-	if len(parts) != 3 {
-		return ""
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return ""
-	}
-	var claims struct {
-		Email string `json:"email"`
-		Name  string `json:"name"`
-		Auth  struct {
-			AccountID string `json:"chatgpt_account_id"`
-		} `json:"https://api.openai.com/auth"`
-	}
-	// Claims are unverified display metadata, never authorization or deduplication evidence.
-	if json.Unmarshal(payload, &claims) != nil || (claims.Auth.AccountID != "" && claims.Auth.AccountID != accountID) {
-		return ""
-	}
-	if label := cleanAgyText(claims.Email, 128); label != "" {
-		return label
-	}
-	return cleanAgyText(claims.Name, 128)
+	return orchestrator.CodexUsageAccountLabel(home, accountID)
 }

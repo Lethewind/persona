@@ -173,6 +173,22 @@
       "value": "Swarm ボードを更新できませんでした"
     },
     {
+      "name": "swarm_threads_heading",
+      "value": "スレッド"
+    },
+    {
+      "name": "swarm_role_coordinator",
+      "value": "コーディネーター"
+    },
+    {
+      "name": "swarm_truncated_notice",
+      "value": "最新のメッセージを表示中"
+    },
+    {
+      "name": "swarm_fleet_active_tally",
+      "value": "{count} 件のアクティブ Swarm · {working}/{total} ワーカー"
+    },
+    {
       "name": "meetings_rule_title_pending",
       "value": "未保存 — キーワードを追加して保存すると有効になります"
     },

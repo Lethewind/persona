@@ -337,6 +337,9 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		if kind == "claude" && ps != nil && ps.Agent == "" {
 			n.leaveLimitQuestion(ctx, id, pane) // the switch moves it off its usage limit: Claude Code's question about it goes
 		}
+		if h, _ := n.hosts.Pane(pane); h != nil && !drivesScreen(h) {
+			opts.Steer = false // botmux queues it as a turn of its own: no Escape to press, no screen to read (#36072)
+		}
 		if opts.Steer || (kind == "claude" && host.ParsePane(pane).Kind == host.Tmux && ownerDeliveryOf(ctx) != nil) {
 			// Never press Escape or send an outside owner's go-ahead into an unseen dialog (#5965).
 			opts.readBox = true
@@ -522,7 +525,8 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 			}
 		}
 		n.execution().Input().Typed(pane, text)
-		telemetry.NodeSendOf(ctx).Mark("input_written", true)
+		// a Claude's send runs on to the look at the transcript below (#36087)
+		telemetry.NodeSendOf(ctx).Wrote(kind == "claude")
 		n.lostFirst.clear(id) // the message the start could not deliver went in now, or another one
 		if kind == "claude" {
 			confirmed, err := n.afterPrompt(ctx, id, pane, text, typedAt, watch) // sendsafe_submit.go
@@ -545,6 +549,7 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 			if handoff != nil && err == nil {
 				n.dropHandoff(id, handoff) // in with this message (not when that is not known: promptedSince tells then)
 			}
+			telemetry.NodeSendOf(ctx).Confirmed(confirmed, err)
 			return err
 		}
 	}
@@ -558,7 +563,7 @@ func (n *Node) refreshFinishedHerdrPane(pane string) {
 		n.panesChanged()
 		n.notifySessionsSoon()
 		if n.events != nil {
-			n.events.poke(false)
+			n.events.Poke(false)
 		}
 	}
 }

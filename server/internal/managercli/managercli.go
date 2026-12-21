@@ -11,8 +11,11 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/clitext"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -87,7 +90,40 @@ func Assistant(ctx context.Context, build update.Build, args []string, stdin io.
 			return err
 		}
 	}
-	return assistant.Main(ctx, build, stdin)
+	var stdinClosed <-chan struct{}
+	if stdin != nil && strings.TrimSpace(identity.Getenv("PERSONA_ASSISTANT_TOKEN")) == "" {
+		w := &eofNotifyReader{src: stdin, done: make(chan struct{})}
+		stdin = w
+		stdinClosed = w.done
+	}
+	err := runAssistantMain(ctx, build, stdin)
+	if errors.Is(err, bus.ErrSuperseded) {
+		log.Printf("assistant: superseded by a newer bus connection; standing by until stopped")
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-stdinClosed:
+			return nil
+		}
+	}
+	return err
+}
+
+// runAssistantMain runs the assistant process (overridden in tests).
+var runAssistantMain = assistant.Main
+
+type eofNotifyReader struct {
+	src  io.Reader
+	once sync.Once
+	done chan struct{}
+}
+
+func (r *eofNotifyReader) Read(p []byte) (int, error) {
+	n, err := r.src.Read(p)
+	if err != nil {
+		r.once.Do(func() { close(r.done) })
+	}
+	return n, err
 }
 
 // Manager is `manager join|run|install|uninstall|status …`: a manager made in the app (docs/assistant/managers.md).

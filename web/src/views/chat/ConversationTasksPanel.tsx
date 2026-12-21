@@ -7,7 +7,7 @@ import { useFeed } from "../../lib/feed";
 import { openTask } from "../../lib/handoff";
 import { defaultManager } from "../../lib/manager-choice";
 import { refreshTodos, useStore } from "../../lib/store";
-import { reportText } from "../../lib/supervision";
+import { reportText } from "../../lib/supervision-more";
 import { mostUrgentAgent, type Todo } from "../../lib/todos";
 import { Button, Loading } from "../../ui/atoms";
 import { PanelHeader } from "../../ui/PanelHeader";

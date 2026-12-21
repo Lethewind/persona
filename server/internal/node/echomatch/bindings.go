@@ -92,3 +92,29 @@ func (b Bindings) Apply(items []proto.Item) []proto.Item {
 	}
 	return out
 }
+
+// ApplyReadOnlySources attaches known message sources onto user items carrying explicit ClientMsgIDs without
+// mutating existing slices when nothing changes.
+func ApplyReadOnlySources(items []proto.Item, byClientMsgID map[string]*proto.MessageSource) []proto.Item {
+	if len(items) == 0 || len(byClientMsgID) == 0 {
+		return items
+	}
+	var out []proto.Item
+	for i, it := range items {
+		if it.Role != "user" || it.ClientMsgID == "" {
+			continue
+		}
+		src := byClientMsgID[it.ClientMsgID]
+		if src == nil || (it.Source != nil && *it.Source == *src) {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(items)
+		}
+		out[i].Source = src
+	}
+	if out == nil {
+		return items
+	}
+	return out
+}

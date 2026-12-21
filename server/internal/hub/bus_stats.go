@@ -3,7 +3,6 @@ package hub
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -12,7 +11,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hubhealth"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/telemetry"
 )
 
 const envBusStats = "PERSONA_BUS_STATS"
@@ -42,10 +43,17 @@ func newBusStats(logf func(string, ...any)) *busStats {
 }
 
 func (h *Hub) observeBus(c *busConn) {
-	if stats := h.bus.stats; stats != nil {
-		manager, generation := c.ident.ID, stats.generation.Add(1)
-		c.peer.ObserveFrame = func(frame rpc.FrameObservation) {
-			stats.record(manager, generation, frame)
+	stats, manager := h.bus.stats, c.ident.ID
+	var generation uint64
+	if stats != nil {
+		generation = stats.generation.Add(1)
+	}
+	c.peer.ObserveFrame = func(frame rpc.FrameObservation) {
+		kindName, safeName := busStatsKindName(frame.Kind), busStatsName(frame)
+		h.bus.counters.Record(frame.Inbound, kindName, safeName, frame.Bytes)
+		telemetry.BusFrame(frame.Inbound, kindName, safeName, frame.Bytes)
+		if stats != nil {
+			stats.record(manager, generation, safeName, frame)
 		}
 	}
 }
@@ -74,6 +82,17 @@ func busStatsDeviceOp(ctx context.Context, method string) string {
 	return ""
 }
 
+func busStatsKindName(k rpc.FrameKind) string {
+	switch k {
+	case rpc.FrameEvent:
+		return "event"
+	case rpc.FrameReply:
+		return "reply"
+	default:
+		return "method"
+	}
+}
+
 func busStatsName(f rpc.FrameObservation) string {
 	name := cmp.Or(f.Name, "unknown")
 	// A remote name is safe to log only when it is part of the hub's protocol.
@@ -90,9 +109,8 @@ func busStatsName(f rpc.FrameObservation) string {
 	return name
 }
 
-func (s *busStats) record(manager string, generation uint64, frame rpc.FrameObservation) {
-	key := busStatsKey{manager: manager, generation: generation, inbound: frame.Inbound,
-		kind: frame.Kind, name: busStatsName(frame), detail: frame.Detail}
+func (s *busStats) record(manager string, generation uint64, name string, frame rpc.FrameObservation) {
+	key := busStatsKey{manager: manager, generation: generation, inbound: frame.Inbound, kind: frame.Kind, name: name, detail: frame.Detail}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
@@ -142,30 +160,6 @@ func (s *busStats) flush(stop bool) {
 	}
 	s.mu.Unlock()
 	for key, row := range rows {
-		s.logRow(key, row)
+		s.logf("%s", hubhealth.FormatBusStatsRow(key.minute, key.manager, key.generation, key.inbound, busStatsKindName(key.kind), key.name, key.detail, row.count, row.bytes, row.maxBytes))
 	}
-}
-
-func (s *busStats) logRow(key busStatsKey, row trafficCount) {
-	direction := "out"
-	if key.inbound {
-		direction = "in"
-	}
-	field, name := "method", key.name
-	switch key.kind {
-	case rpc.FrameEvent:
-		field = "event"
-	case rpc.FrameReply:
-		name += ":resp"
-	}
-	var detail string
-	if key.detail != "" {
-		label := "op"
-		if key.name == assistantwire.MethodHTTP {
-			label = "route"
-		}
-		detail = fmt.Sprintf(" %s=%q", label, key.detail)
-	}
-	s.logf("INFO bus traffic minute=%s manager=%q generation=%d direction=%s %s=%q%s count=%d frame_bytes=%d max_frame_bytes=%d",
-		key.minute.Format(time.RFC3339), key.manager, key.generation, direction, field, name, detail, row.count, row.bytes, row.maxBytes)
 }

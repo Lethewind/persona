@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
@@ -605,53 +606,28 @@ func (p *assistantProc) compactionGenerationMatches(startedAt time.Time) bool {
 }
 
 // claudeCompactionCanceled is the local command source emitted in stream-json by Claude Code 2.1.326 and 2.1.329.
-const claudeCompactionCanceled = "<local-command-stdout>Compaction canceled.</local-command-stdout>"
+const claudeCompactionCanceled = assistant.CompactCanceledMarker
 
 // compactFailure describes a /compact that ended without a boundary.
 func compactFailure(lang i18n.Lang, canceled, isError bool, result string, details ...string) string {
-	result = strings.TrimSpace(result)
-	if result == "" {
-		if isError {
-			if detail := strings.TrimSpace(strings.Join(details, " ")); detail != "" {
-				return snippet(detail)
-			}
-			return "压缩出错了"
-		}
-		if canceled {
-			return i18n.T(lang, "node-assistant-compact.canceled")
-		}
-		return "没有压缩：对话太短，或者 Claude Code 没有执行 /compact"
-	}
-	return snippet(result)
+	return assistant.CompactFailure(lang, canceled, isError, result, details...)
 }
 
 // ---- what a new main conversation is told about the old one ----
 
 const handoffPageLimit = 400
 
-// HandoffTurn is the wire representation of a recent message.
-type HandoffTurn struct {
-	Role string `json:"role"`
-	Text string `json:"text"`
-}
+// HandoffTurn is the wire representation of a recent message. The node-free
+// shape and projection live in sessionexec/assistant.
+type HandoffTurn = assistant.HandoffTurn
 
 func recentTurns(items []proto.Item, after int, skipBackground bool) []HandoffTurn {
-	turns := compaction.RecentTurns(items, after, skipBackground)
-	out := make([]HandoffTurn, len(turns))
-	for i, turn := range turns {
-		out[i] = HandoffTurn(turn)
-	}
-	return out
+	return assistant.RecentTurns(items, after, skipBackground)
 }
 
 // Handoff is what assistant.handoff reads from a conversation: its latest compaction summary ("" when it was never
 // compacted) and the messages after it, the newest last.
-type Handoff struct {
-	NativeSessionID string        `json:"native_session_id,omitempty"`
-	TranscriptPath  string        `json:"transcript_path,omitempty"`
-	Summary         string        `json:"summary"`
-	Recent          []HandoffTurn `json:"recent"`
-}
+type Handoff = assistant.Handoff
 
 // handoffReference resolves a local file without reading its contents, even when the manager already has a summary.
 func (n *Node) handoffReference(id string) (string, string) {

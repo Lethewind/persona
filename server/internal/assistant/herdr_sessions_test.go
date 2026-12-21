@@ -56,7 +56,7 @@ func TestBlockedHerdrSessionsSetting(t *testing.T) {
 	ft.s.herdrSessions = hs
 
 	approve := func() {
-		go func() {
+		testGo(t, func() {
 			q, ok := awaitCard(ft.s)
 			if !ok {
 				t.Error("missing phone confirmation")
@@ -65,7 +65,7 @@ func TestBlockedHerdrSessionsSetting(t *testing.T) {
 			yes := true
 			raw, _ := json.Marshal(proto.Resolution{Allow: &yes})
 			_, _ = ft.s.Action(context.Background(), Action{Op: "answer", InteractionID: q.ID, Answer: raw})
-		}()
+		})
 	}
 
 	// get shows none blocked and detected sessions.

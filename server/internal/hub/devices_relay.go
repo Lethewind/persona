@@ -19,8 +19,10 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/link"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The relay to the manager (devicewire.RelayPath): connections the hub holds for it — a Persona Link and the streams
@@ -72,6 +74,7 @@ type relayTaken struct {
 type relayLink struct {
 	conn    *websocket.Conn // Persona Link's side
 	tokenID string
+	machine wireids.MachineID
 	stream  bool
 }
 
@@ -91,6 +94,10 @@ func (h *Hub) linkCaller(w http.ResponseWriter, r *http.Request) (principal, boo
 	p := principalOf(r.Context())
 	if p.Role != roleLink {
 		writeErr(w, http.StatusForbidden, errors.New("only a Persona Link credential opens a machine link"))
+		return p, false
+	}
+	if h.isMachineRevoked(wireids.MachineID(p.Machine), "") {
+		writeErrCode(w, http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
 		return p, false
 	}
 	if r.TLS == nil && !h.plainLinkAllowed(r) {
@@ -123,22 +130,7 @@ func (h *Hub) plainLinkAllowed(r *http.Request) bool {
 }
 
 // forwardedHTTPS: the proxy that passed r on says its client spoke HTTPS to it.
-func forwardedHTTPS(r *http.Request) bool {
-	if v := r.Header.Get("X-Forwarded-Proto"); v != "" {
-		first, _, _ := strings.Cut(v, ",")
-		return strings.EqualFold(strings.TrimSpace(first), "https")
-	}
-	for _, v := range r.Header.Values("Forwarded") {
-		element, _, _ := strings.Cut(v, ",")
-		for _, pair := range strings.Split(element, ";") {
-			k, val, ok := strings.Cut(strings.TrimSpace(pair), "=")
-			if ok && strings.EqualFold(strings.TrimSpace(k), "proto") {
-				return strings.EqualFold(strings.Trim(strings.TrimSpace(val), `"`), "https")
-			}
-		}
-	}
-	return false
-}
+func forwardedHTTPS(r *http.Request) bool { return httpauth.ForwardedHTTPS(r) }
 
 // linkPairable: a Persona Link can reach this hub, on its TLS port (pinned) or through the HTTPS reverse proxy
 // public_url names (the hub has no TLS of its own; the link checks the proxy's certificate with the system's CAs).
@@ -204,7 +196,9 @@ func (h *Hub) relayLinkConn(w http.ResponseWriter, r *http.Request, a devicewire
 	}
 	defer conn.CloseNow()
 	conn.SetReadLimit(limit)
-	l := &relayLink{conn: conn, tokenID: a.TokenID, stream: a.Kind == devicewire.AcceptLinkStream}
+	l := &relayLink{conn: conn, tokenID: a.TokenID, machine: wireids.MachineID(a.MachineID), stream: a.Kind == devicewire.AcceptLinkStream}
+	mid := wireids.MachineID(a.MachineID)
+	uid := h.machineUIDOf(mid)
 	rs := &h.relay
 	rs.mu.Lock()
 	if rs.stopping {
@@ -215,6 +209,11 @@ func (h *Hub) relayLinkConn(w http.ResponseWriter, r *http.Request, a devicewire
 	if h.isDeviceRevoked(a.TokenID) {
 		rs.mu.Unlock()
 		_ = conn.Close(link.CloseRevoked, "credential revoked")
+		return
+	}
+	if h.trust.revocations.IsRevoked(mid, uid) {
+		rs.mu.Unlock()
+		_ = conn.Close(link.CloseRevoked, "machine revoked")
 		return
 	}
 	if rs.links == nil {
@@ -233,12 +232,19 @@ func (h *Hub) relayLinkConn(w http.ResponseWriter, r *http.Request, a devicewire
 		return
 	}
 	defer close(taken.done)
+	uid = h.machineUIDOf(mid)
 	rs.mu.Lock()
 	wasCut := taken.cut.Load()
-	if !wasCut {
+	revokedNow := h.isDeviceRevoked(a.TokenID) || h.trust.revocations.IsRevoked(mid, uid)
+	if !wasCut && !revokedNow {
 		taken.outside = conn
 	}
 	rs.mu.Unlock()
+	if revokedNow {
+		_ = conn.Close(link.CloseRevoked, "machine revoked")
+		_ = taken.conn.Close(link.CloseRevoked, "machine revoked")
+		return
+	}
 	// Cut or moved meanwhile (before outside was set): to the new manager, from the start.
 	if wasCut || h.machineOwner(a.MachineID) != taken.handed.manager {
 		_ = conn.Close(websocket.StatusTryAgainLater, relayMoved)
@@ -440,6 +446,10 @@ func (h *Hub) relayOwner(q url.Values) string {
 
 // relayThroughHub opens a node stream through hub of the mesh for the manager and copies it to the relay.
 func (h *Hub) relayThroughHub(w http.ResponseWriter, r *http.Request, manager string, beforeAuth uint64, hub, mid string) {
+	if h.isMachineRevoked(wireids.MachineID(mid), "") {
+		writeErrCode(w, http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
+		return
+	}
 	octx, ocancel := context.WithCancel(context.Background())
 	defer ocancel()
 	pipe, err := h.openThroughHub(octx, hub, mid)
@@ -447,7 +457,7 @@ func (h *Hub) relayThroughHub(w http.ResponseWriter, r *http.Request, manager st
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
-	defer pipe.close()
+	defer pipe.Close()
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
@@ -462,10 +472,10 @@ func (h *Hub) relayThroughHub(w http.ResponseWriter, r *http.Request, manager st
 	defer h.letRelayGo(t)
 	nc := websocket.NetConn(octx, conn, websocket.MessageBinary)
 	done := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(pipe.w, nc); done <- struct{}{} }()
-	go func() { _, _ = io.Copy(nc, pipe.r); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(pipe.W, nc); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(nc, pipe.R); done <- struct{}{} }()
 	<-done
-	pipe.close()
+	pipe.Close()
 	_ = nc.Close()
 	<-done
 }
@@ -473,48 +483,7 @@ func (h *Hub) relayThroughHub(w http.ResponseWriter, r *http.Request, manager st
 // spliceWS copies messages between a (the outside's) and b (the manager's) until either ends; the close code and
 // reason of one go to the other. why is the hub's own reason when a went away without one (its heartbeat).
 func spliceWS(a, b *websocket.Conn, why func() string, cut func() bool) {
-	done := make(chan struct{}, 2)
-	pass := func(from, to *websocket.Conn) {
-		defer func() { done <- struct{}{} }()
-		for {
-			typ, data, err := from.Read(context.Background())
-			if err != nil {
-				code, reason := websocket.CloseStatus(err), ""
-				var ce websocket.CloseError
-				if errors.As(err, &ce) {
-					reason = ce.Reason
-				}
-				switch code {
-				case -1, websocket.StatusNoStatusRcvd, websocket.StatusAbnormalClosure, websocket.StatusTLSHandshake:
-					if cut != nil && cut() {
-						code, reason = websocket.StatusTryAgainLater, relayMoved
-					} else {
-						code, reason = websocket.StatusGoingAway, "the other side went away"
-						if w := why(); w != "" && from == a {
-							reason = w
-						}
-					}
-				}
-				_ = to.Close(code, reason)
-				return
-			}
-			wctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-			err = to.Write(wctx, typ, data)
-			cancel()
-			if err != nil {
-				if cut != nil && cut() {
-					_ = from.Close(websocket.StatusTryAgainLater, relayMoved)
-				} else {
-					_ = from.Close(websocket.StatusGoingAway, "the other side went away")
-				}
-				return
-			}
-		}
-	}
-	go pass(a, b)
-	go pass(b, a)
-	<-done
-	<-done
+	federation.SpliceWS(a, b, relayMoved, why, cut)
 }
 
 // relayMoved is why a relay is cut: its machine is another manager's now, or its manager is gone.
@@ -524,10 +493,19 @@ const relayMoved = "the machine's manager changed"
 // cut since beforeAuth; false: it is not, and t is not kept. Checked with t registered: a move's or hangup's cut,
 // which comes after the owner changed or the token was revoked, finds it, or the check sees the new owner or cutSeq.
 func (h *Hub) holdRelay(t *relayTaken, beforeAuth uint64) bool {
+	var mid wireids.MachineID
+	var uid devicewire.NodeUID
+	if t.handed.machine != "" {
+		mid = wireids.MachineID(t.handed.machine)
+		uid = h.machineUIDOf(mid)
+	}
 	rs := &h.relay
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if rs.lastCut[t.handed.manager] > beforeAuth {
+		return false
+	}
+	if mid != "" && h.trust.revocations.IsRevoked(mid, uid) {
 		return false
 	}
 	if t.handed.machine != "" && h.machineOwner(t.handed.machine) != t.handed.manager {
@@ -602,6 +580,32 @@ func (h *Hub) closeLinks(tokenID string) int {
 	return n
 }
 
+// closeMachineLinks closes all relayed Persona Link connections, streams, and taken relays bound to a revoked machine.
+func (h *Hub) closeMachineLinks(id wireids.MachineID) int {
+	rs := &h.relay
+	rs.mu.Lock()
+	var gone []*websocket.Conn
+	for l := range rs.links {
+		if l.machine == id {
+			gone = append(gone, l.conn)
+		}
+	}
+	for t := range rs.taken {
+		if wireids.MachineID(t.handed.machine) == id {
+			t.cut.Store(true)
+			if t.outside != nil {
+				gone = append(gone, t.outside)
+			}
+			gone = append(gone, t.conn)
+		}
+	}
+	rs.mu.Unlock()
+	for _, c := range gone {
+		go func(c *websocket.Conn) { _ = c.Close(link.CloseRevoked, "machine revoked") }(c)
+	}
+	return len(gone)
+}
+
 // stopLinks refuses new links and returns the open ones, for the shutdown to close (stopWebSockets):
 // every link gets a 1001 so Persona Link comes back to the next hub quickly.
 func (h *Hub) stopLinks() []*relayLink {
@@ -620,7 +624,8 @@ func (h *Hub) stopLinks() []*relayLink {
 // bar shows both, docs/operations/link.md); the manager tells Persona Link. Via always says the entry hubs to the
 // hub's tunnel address now, as a computer's pairing code names them: empty when there are none.
 func (h *Hub) linkEndpoints() link.Message {
-	msg := link.Message{Type: "endpoints", HubName: h.hubName(), MeshHubs: h.meshHubCount(), Via: new([]link.Entry{})}
+	_, fp, fpNext := h.tlsPins()
+	msg := link.Message{Type: "endpoints", HubName: h.hubName(), FP: fp, FPNext: fpNext, MeshHubs: h.meshHubCount(), Via: new([]link.Entry{})}
 	for _, e := range h.linkEndpointList() {
 		if e.Scheme == "https" {
 			msg.Endpoints = append(msg.Endpoints, link.Endpoint{URL: e.URL, Kind: e.Kind})
@@ -630,7 +635,7 @@ func (h *Hub) linkEndpoints() link.Message {
 		if !slices.ContainsFunc(msg.Endpoints, func(e link.Endpoint) bool { return e.URL == tunnelURL }) {
 			msg.Endpoints = append(msg.Endpoints, link.Endpoint{URL: tunnelURL, Kind: "name"})
 		}
-		*msg.Via = httpauth.LinkEntries(h.pairViaCandidates())
+		*msg.Via = httpauth.LinkEntriesWithNext(h.pairViaCandidates())
 	}
 	return msg
 }

@@ -38,7 +38,7 @@ func TestDecisionSchemaPolicy(t *testing.T) {
 				check := func(rec string) error {
 					switch name {
 					case "ask_user":
-						return ForAsk(ctx).CheckAskUser([]byte(`{"questions":[{"recommend":"`+rec+`","options":[{"label":"Proceed"}]}]}`), "owner", "")
+						return ForAsk(ctx).CheckAskUser([]byte(`{"questions":[{"question":"Proceed?","recommend":"`+rec+`","options":[{"label":"Proceed"}]}]}`), "owner", "")
 					case "task_review":
 						p := ForReview(ctx, true)
 						return p.Required(refuse(p.Missing("", "", rec)))

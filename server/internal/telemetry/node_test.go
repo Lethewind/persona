@@ -3,12 +3,14 @@ package telemetry
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	coltrace "go.opentelemetry.io/proto/otlp/collector/trace/v1"
@@ -223,5 +225,143 @@ func TestNodeSendCarriedOnTheWay(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("message.node spans:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A message typed into a terminal's Claude (Wrote(true)) keeps its span past input_written: the node answers only once its
+// look at the transcript is over (#36087), and transcript_confirmed (the transcript showed it) or transcript_unconfirmed
+// (the window ran out) ends the span, with how the send ended. The Handed after it and End make no second line or end.
+func TestNodeSendTypedRunsOnToTheTranscript(t *testing.T) {
+	quietEnv(t)
+	rc, url := newReceiver(t)
+	r := Start("persona-node", "v1", map[string]string{envEndpoint: url, envSampler: "parentbased_always_on"}, nil, t.Logf)
+	if r == nil {
+		t.Fatal("did not start")
+	}
+	key := new(int)
+	SendPhase(key, SendOrigin{}, phaseDispatched, 0, true)
+	parent := SendTrace(key)
+	var lines []string
+	logf := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+	for _, c := range []struct {
+		seen bool
+		err  error
+	}{{true, nil}, {false, nil}, {false, errors.New("stuck in the box")}} {
+		ctx := WithNodeSend(context.Background(), BeginNodeSend(logf, "a1b2c3d4e5f60718", parent))
+		timing := NodeSendOf(ctx).Via("terminal")
+		timing.Wrote(true)
+		if timing.span.ended.Load() {
+			t.Fatal("input_written ended the span of a send that awaits its transcript")
+		}
+		timing.Confirmed(c.seen, c.err)
+		_ = timing.Handed(c.err)
+		timing.End(c.err)
+	}
+	SendPhase(key, SendOrigin{}, phaseDelivered, time.Millisecond, true)
+	r.Stop()
+
+	if len(lines) != 6 || !strings.Contains(lines[0], "phase=input_written") || !strings.Contains(lines[1], "phase=transcript_confirmed ") ||
+		!strings.Contains(lines[3], "phase=transcript_unconfirmed ") || !strings.Contains(lines[5], "phase=transcript_unconfirmed elapsed_ms") ||
+		!strings.HasSuffix(lines[5], "ok=false") {
+		t.Errorf("send_timing lines %q; want input_written and the look's end, once each", lines)
+	}
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	got := []string{}
+	for _, body := range rc.bodies["/v1/traces"] {
+		var req coltrace.ExportTraceServiceRequest
+		if err := proto.Unmarshal(body, &req); err != nil {
+			t.Fatal(err)
+		}
+		for _, rs := range req.ResourceSpans {
+			for _, ss := range rs.ScopeSpans {
+				for _, s := range ss.Spans {
+					if s.Name != spanNode {
+						continue
+					}
+					line := s.Status.GetCode().String() + ":"
+					for _, a := range s.Attributes {
+						if v := a.Value.GetStringValue(); v != "" {
+							line += " " + a.Key + "=" + v
+						} else {
+							line += " " + a.Key
+						}
+					}
+					got = append(got, line)
+				}
+			}
+		}
+	}
+	slices.Sort(got)
+	want := []string{
+		"STATUS_CODE_ERROR: persona.node.route=terminal persona.node.t.input_written persona.node.t.transcript_unconfirmed persona.send.outcome=failed",
+		"STATUS_CODE_UNSET: persona.node.route=terminal persona.node.t.input_written persona.node.t.transcript_confirmed persona.send.outcome=ok",
+		"STATUS_CODE_UNSET: persona.node.route=terminal persona.node.t.input_written persona.node.t.transcript_unconfirmed persona.send.outcome=ok",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("message.node spans:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// Runtime marks runtime_called and runtime_answered around the node's call, and between them each mark the runtime gave
+// in its answer, placed back from runtime_answered by how long before its ready it came and never before the call
+// (#36136). A mark past ready or not one of runtimeMarks, an answer without ready or with a timing that is not numbers,
+// and a failed call give none; a context without a timing still makes the call.
+func TestNodeSendRuntimePlacesTheRuntimesMarks(t *testing.T) {
+	quietEnv(t)
+	for _, m := range runtimeMarks {
+		if _, ok := nodePhaseKeys[m.phase]; !ok {
+			t.Errorf("%s is not one of the span's phases", m.phase)
+		}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		var lines []string
+		logf := func(format string, args ...any) {
+			lines = append(lines, strings.TrimPrefix(fmt.Sprintf(format, args...), "send_timing trace=a1b2c3d4e5f60718 "))
+		}
+		timing := BeginNodeSend(logf, "a1b2c3d4e5f60718", "")
+		var said json.RawMessage
+		runtime := func(answer string, took time.Duration, err error) error {
+			return timing.Runtime(&said, func() error {
+				<-time.After(took)
+				said = json.RawMessage(answer)
+				return err
+			})
+		}
+		<-time.After(5 * time.Millisecond)
+		busy := errors.New("busy")
+		for _, c := range []struct {
+			answer string
+			took   time.Duration
+			err    error
+		}{
+			{`{"ok":true,"timing":{"turn":1,"credentials":2,"worker":5.5,"process":12,"session":18,"sent":25,"other":3,"ready":20}}`, 30 * time.Millisecond, nil},
+			{`{"ok":true,"timing":{"turn":0,"session":990,"ready":1000}}`, 10 * time.Millisecond, nil}, // longer than the call
+			{`{"ok":true,"timing":{"turn":3}}`, 0, nil},
+			{`{"ok":true,"timing":{"turn":"soon","ready":4}}`, 0, nil},
+			{`{"ok":true,"timing":{"turn":1,"ready":4}}`, 0, busy},
+		} {
+			if err := runtime(c.answer, c.took, c.err); err != c.err {
+				t.Errorf("Runtime returned %v, want %v", err, c.err)
+			}
+		}
+		want := []string{
+			"phase=runtime_called elapsed_ms=5 ok=true", "phase=runtime_answered elapsed_ms=35 ok=true",
+			"phase=runtime_turn elapsed_ms=16 ok=true", "phase=runtime_credentials elapsed_ms=17 ok=true",
+			"phase=runtime_worker elapsed_ms=20 ok=true", "phase=runtime_process elapsed_ms=27 ok=true",
+			"phase=runtime_session elapsed_ms=33 ok=true",
+			"phase=runtime_called elapsed_ms=35 ok=true", "phase=runtime_answered elapsed_ms=45 ok=true",
+			"phase=runtime_turn elapsed_ms=35 ok=true", "phase=runtime_session elapsed_ms=35 ok=true",
+			"phase=runtime_called elapsed_ms=45 ok=true", "phase=runtime_answered elapsed_ms=45 ok=true",
+			"phase=runtime_called elapsed_ms=45 ok=true", "phase=runtime_answered elapsed_ms=45 ok=true",
+			"phase=runtime_called elapsed_ms=45 ok=true", "phase=runtime_answered elapsed_ms=45 ok=false",
+		}
+		if !slices.Equal(lines, want) {
+			t.Errorf("logged\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+		}
+	})
+	called := false
+	if err := NodeSendOf(context.Background()).Runtime(nil, func() error { called = true; return errors.New("x") }); err == nil || !called {
+		t.Errorf("without a timing: called %t, err %v", called, err)
 	}
 }

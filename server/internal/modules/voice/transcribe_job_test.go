@@ -173,7 +173,10 @@ func dialTr(t *testing.T, srv *httptest.Server, cid string, header http.Header) 
 			tc.frames <- f
 		}
 	}()
-	t.Cleanup(func() { _ = c.CloseNow() })
+	t.Cleanup(func() {
+		_ = c.CloseNow()
+		<-tc.closed
+	})
 	return tc, res, nil
 }
 

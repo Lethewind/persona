@@ -217,7 +217,7 @@ describe("DecisionReply keyboard, IME safety, and error handling", () => {
       keyDown(textarea, { key: "Enter" });
       await flush();
       expect(requests).toEqual([{
-        url: `/api/v1/todos/todo-reply-1/asks/${encodeURIComponent(`todo:decision@${AT}`)}/answer`,
+        url: `/api/v1/tasks/todo-reply-1/asks/${encodeURIComponent(`todo:decision@${AT}`)}/answer`,
         body: { text: "Line 1" },
         manager: "ops",
       }]);

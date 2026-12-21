@@ -52,6 +52,11 @@ func (s Setting) Get(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// The canonical fold bool wins on read, matching the HTTP placement resource, so persona_settings shows the
+	// same background-activity visibility every client sees after a change from either surface.
+	if s.backgroundActivity != nil {
+		_ = s.backgroundActivity.Reconcile(ctx, &state)
+	}
 	defaults, err := recommended(state)
 	if err != nil {
 		return "", err

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -150,14 +151,15 @@ func (m *Machine) usageWindows() bool { return m.cfg.UsageWindows == nil || *m.c
 // stream their replies (live_replies.go), before the first session list. Older nodes do not know node.configure; they keep looking in ~/.claude only.
 // hub carries the feature and settings snapshot from devices.connected and the owning manager's configuration.
 func (m *Machine) configureNode(ctx context.Context, peer *rpc.Peer, hub *devicewire.ConnectedReply, own bool) error {
-	dirs, configured := m.claudeDirsParams(ctx)
+	bgCtx := db.Background(ctx)
+	dirs, configured := m.claudeDirsParams(bgCtx)
 	params := map[string]any{"machine_id": m.cfg.ID, "manager_id": nil, "claude_dirs": dirs, "claude_config_dirs": configured,
-		"claude_dirs_blocked": m.blockedClaudeDirsParam(ctx), "agent_dirs_blocked": m.blockedAgentDirsParam(ctx),
-		"herdr_sessions_blocked": m.blockedHerdrSessionsParam(ctx), "codex_dirs_blocked": m.blockedCodexDirsParam(ctx),
-		"botmux": m.botmux(ctx), "claude_start_dir": m.cfg.ClaudeStartDir,
-		"herdr_autostart": m.herdrAutostart(ctx), "herdr_autoinstall": m.cfg.HerdrAutoinstall, "claude_global_hooks": m.cfg.ClaudeGlobalHooks,
-		"usage_windows": m.usageWindows(), "claude_live_replies": m.liveReplies(ctx),
-		"live_replies": m.liveRepliesByEngine(ctx), "extra_path": m.extraPath()}
+		"claude_dirs_blocked": m.blockedClaudeDirsParam(bgCtx), "agent_dirs_blocked": m.blockedAgentDirsParam(bgCtx),
+		"herdr_sessions_blocked": m.blockedHerdrSessionsParam(bgCtx), "codex_dirs_blocked": m.blockedCodexDirsParam(bgCtx),
+		"botmux": m.botmux(bgCtx), "claude_start_dir": m.cfg.ClaudeStartDir,
+		"herdr_autostart": m.herdrAutostart(bgCtx), "herdr_autoinstall": m.cfg.HerdrAutoinstall, "claude_global_hooks": m.cfg.ClaudeGlobalHooks,
+		"usage_windows": m.usageWindows(), "claude_live_replies": m.liveReplies(bgCtx),
+		"live_replies": m.liveRepliesByEngine(bgCtx), "extra_path": m.extraPath()}
 	if own {
 		params["manager_id"] = m.d.opts.ManagerID
 	}
@@ -184,7 +186,7 @@ func (m *Machine) configureNode(ctx context.Context, peer *rpc.Peer, hub *device
 	if _, ok := params["hub_features"]; !ok {
 		params["hub_features"] = []string{}
 	}
-	return m.configureWithPersonaSessionFilter(ctx, peer, params)
+	return m.configureWithPersonaSessionFilter(bgCtx, peer, params)
 }
 
 // callAfterNodeConfigure sends the hub's retained echoes and the owning manager's launchers after configuration.
@@ -218,7 +220,8 @@ func (m *Machine) callAfterNodeConfigure(ctx context.Context, peer *rpc.Peer, hu
 }
 
 // rememberClaudeDirs stores the directories the node found (claude.dirs event), added to what was known; blocked ones
-// are not (an older node reports them all the same).
+// are not (an older node reports them all the same). Live Machines enqueue onto claudeDirsWriter so transient Store
+// errors retry with bounded backoff; bare Machines (m.ctx == nil) and sync kill-switch runs keep inline writes.
 func (m *Machine) rememberClaudeDirs(params json.RawMessage) {
 	var p struct {
 		Dirs []string `json:"dirs"`
@@ -226,12 +229,20 @@ func (m *Machine) rememberClaudeDirs(params json.RawMessage) {
 	if json.Unmarshal(params, &p) != nil || m.d.opts.Store == nil {
 		return
 	}
-	// On the node's read loop: the store calls are bounded like state.put's (nodeStoreWait), and the wait for
-	// claudeDirsMu counts against that bound, but the wait itself is not cut short: a blocked-patterns save holds the
-	// lock for its store calls, which only its request's context bounds. Dirs missed come again only with the node's
-	// next report (nodeStoreWait).
+	if m.ctx != nil && asyncEventQueueEnabled() {
+		if m.ensureClaudeDirsWriter().enqueue(p.Dirs) {
+			return
+		}
+	}
 	ctx, cancel := m.storeCtx()
 	defer cancel()
+	_ = m.rememberClaudeDirsWithCtx(db.Background(ctx), p.Dirs)
+}
+
+func (m *Machine) rememberClaudeDirsWithCtx(ctx context.Context, dirs []string) error {
+	if m.d.opts.Store == nil {
+		return nil
+	}
 	// Held across the reads and the write: a setBlockedClaudeDirs in between would have its pruning undone.
 	m.claudeDirsMu.Lock()
 	defer m.claudeDirsMu.Unlock()
@@ -239,17 +250,17 @@ func (m *Machine) rememberClaudeDirs(params json.RawMessage) {
 	// A failed read must not turn into an overwrite: the list would hold only this event's dirs.
 	if err != nil {
 		m.d.logf("[%s] remember claude dirs: read: %v", m.cfg.ID, err)
-		return
+		return err
 	}
 	// Nor is anything remembered without the blocked patterns, even ones that do not decode: it might be a dir the
 	// user keeps out. Saving the patterns again (storeBlockedClaudeDirs does not read them) mends them.
 	blocked, err := m.readBlockedClaudeDirs(ctx)
 	if err != nil {
 		m.d.logf("[%s] remember claude dirs: read blocked: %v", m.cfg.ID, err)
-		return
+		return err
 	}
 	home := m.nodeHome()
-	for _, d := range p.Dirs {
+	for _, d := range dirs {
 		if d != "" && !slices.Contains(seen, d) && !proto.ClaudeDirBlocked(d, home, blocked) {
 			seen = append(seen, d)
 			changed = true
@@ -258,8 +269,10 @@ func (m *Machine) rememberClaudeDirs(params json.RawMessage) {
 	if changed {
 		if err := m.d.opts.Store.PutSetting(ctx, claudeDirsKey(m.cfg.ID), seen); err != nil {
 			m.d.logf("[%s] remember claude dirs: %v", m.cfg.ID, err)
+			return err
 		}
 	}
+	return nil
 }
 
 // readRememberedClaudeDirs reads the dirs remembered for the machine. A stored value that does not decode is not an

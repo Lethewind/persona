@@ -11,10 +11,14 @@
 // it waits for has come (a send's receipt or echo, a switched chat's items) and the page has painted after that.
 // Typing in the composer is its own operation, composer.input: one a stretch of keys, with how many and each one's time
 // to the next frame painted (keyStats), never a key or a word. Every span carries the page's own build (entryBuild).
+// Every operation and page view also carries the connection as it was when it started (lib/rum/link.ts, which sends
+// the page's link spans itself), and an operation the number of its requests that were sent again.
 
 import type { Route } from "../router";
 import { hookFetch, type RequestHook } from "./fetch-hook";
 import { frameStats, keyStats, LONG_FRAME_MS, longFrameAttrs, MAX_FRAMES, type LongFrameEntry } from "./frames";
+import { pageCounts, probeLayout, ruleCounts, sheetCount, type RuleCounts } from "./layout-probe";
+import { startLink, type LinkDeps } from "./link";
 import { actionOf, chatOf, controlOf, inComposer, OP_BY_REQUEST, pageType, regionOf, REQUEST_OP, testidOp, typingTarget } from "./names";
 import { SpanSender, type SendReply, type WebSpan } from "./sender";
 import { newSpanId, newTraceId, traceparent } from "./trace";
@@ -46,6 +50,8 @@ export const TYPING_KEYS = 500;
 const MODIFIERS = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock", "Fn", "OS"]);
 /** Frame intervals are counted for an operation's first FRAMES_MS. */
 export const FRAMES_MS = 10_000;
+/** The layout probe (layout-probe.ts): at most once a minute, when the browser is next idle. */
+export const PROBE_MS = 60_000;
 /** An ended send still takes its late receipt, and a long frame its ended operation, this long. */
 const RECENT_MS = 60_000;
 const MAX_RECENT = 50;
@@ -88,6 +94,10 @@ interface Op {
   limit: unknown;
   nameTimer: unknown;
   requests: number;
+  /** Its requests that were sent again after they failed. */
+  retries: number;
+  /** The connection when it started (lib/rum/link.ts). */
+  net: Record<string, string | number>;
   replied?: boolean;
   /** A stretch of typing's times from a key to the next frame painted (composer.input). */
   keys?: number[];
@@ -106,6 +116,7 @@ interface View {
   longFrames: number;
   blocking: number;
   ops: number;
+  net: Record<string, string | number>;
 }
 
 export interface RumDeps {
@@ -124,6 +135,8 @@ export interface RumDeps {
   crumb?(op: string, status: string): void;
   /** What an error report reads of the operation running (its tags); null stops it. */
   errorContext?(fn: (() => Record<string, string> | null) | null): void;
+  /** The app's socket and reconnect state, the browser's navigator and window, for lib/rum/link.ts. */
+  link?: Pick<LinkDeps, "onAppSocket" | "socketLive" | "subscribe" | "link" | "nav" | "win">;
   /** Whether the Sentry SDK runs (lib/sentry/sentry-start.ts): it then traces the page loads, navigations and requests
    *  itself, so no page view or request span is sent here and no `traceparent` added; operations and long frames are. */
   sdk?(): boolean;
@@ -143,6 +156,8 @@ export interface RumDeps {
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (t: unknown) => void;
   observe?: (type: string, fn: (entries: LongFrameEntry[]) => void) => (() => void) | null;
+  /** Runs fn when the browser is idle (requestIdleCallback); without one the layout probe does not run. */
+  idle?: ((fn: () => void) => unknown) | null;
 }
 
 function observeEntries(type: string, fn: (entries: LongFrameEntry[]) => void): (() => void) | null {
@@ -194,6 +209,20 @@ export function startRum(deps: RumDeps): () => void {
     sender.push(deps.build ? { ...span, attrs: { ...span.attrs, build: deps.build } } : span);
   };
 
+  const link = startLink({
+    ...deps.link,
+    doc,
+    now,
+    epoch,
+    random,
+    ratio: () => (ratioKnown ? ratio : 0),
+    emit,
+    setTimer,
+    clearTimer,
+    crumb: deps.crumb,
+  });
+  stops.push(link.stop);
+
   function onReply(reply: SendReply) {
     if (reply.enabled === false) {
       stop();
@@ -218,7 +247,7 @@ export function startRum(deps: RumDeps): () => void {
   let view: View | null = null;
 
   function beginView(page: string) {
-    view = { trace: newTraceId(), span: newSpanId(), sampled: ratioKnown && random() < ratio, undecided: !ratioKnown, buffer: [], start: now(), page, longFrames: 0, blocking: 0, ops: 0 };
+    view = { trace: newTraceId(), span: newSpanId(), sampled: ratioKnown && random() < ratio, undecided: !ratioKnown, buffer: [], start: now(), page, longFrames: 0, blocking: 0, ops: 0, net: link.snapshot() };
   }
 
   function decideView(v: View) {
@@ -240,7 +269,7 @@ export function startRum(deps: RumDeps): () => void {
       start: epoch(v.start),
       duration: ms(now() - v.start),
       status,
-      attrs: { page: v.page, long_frames: v.longFrames, blocking: Math.round(v.blocking), ops: v.ops },
+      attrs: { page: v.page, long_frames: v.longFrames, blocking: Math.round(v.blocking), ops: v.ops, ...v.net },
     });
   }
 
@@ -272,6 +301,8 @@ export function startRum(deps: RumDeps): () => void {
       limit: null,
       nameTimer: null,
       requests: 0,
+      retries: 0,
+      net: link.snapshot(),
     };
     open.push(op);
     limit(op, opts.max ?? OP_MAX_MS);
@@ -355,8 +386,9 @@ export function startRum(deps: RumDeps): () => void {
       // a breadcrumb is never worth an error
     }
     if (!op.sampled) return;
-    const attrs: Record<string, string | number> = { page: op.page, input: op.input, requests: op.requests, ...frameStats(op.frames), ...(op.keys ? keyStats(op.keys) : {}) };
+    const attrs: Record<string, string | number> = { page: op.page, input: op.input, requests: op.requests, ...frameStats(op.frames), ...(op.keys ? keyStats(op.keys) : {}), ...op.net };
     if (op.from) attrs.from = op.from;
+    if (op.retries > 0) attrs.retries = op.retries;
     for (const [key, value] of Object.entries(op.marks)) attrs[`t.${key}`] = value;
     emit({ trace_id: op.trace, span_id: op.span, parent_id: op.parent, kind: "op", name: op.name, start: epoch(op.start), duration: ms(at - op.start), status, attrs });
   }
@@ -478,12 +510,13 @@ export function startRum(deps: RumDeps): () => void {
     return null;
   }
 
-  function onRequest(method: string, path: string, at: number): RequestHook | null {
+  function onRequest(method: string, path: string, at: number, opId: string): RequestHook | null {
     if (stopped || !deps.enabled()) return null;
     if (IGNORED.has(path)) return null;
     const pattern = deps.pathPattern(path);
+    const tried = link.request(method, path, pattern, opId, at);
     const op = attachTarget(at);
-    if (!op) return null;
+    if (!op) return { headers: {}, end: tried.end };
     const route = `${method} ${pattern}`;
     const byTable = Object.hasOwn(OP_BY_REQUEST, route) ? OP_BY_REQUEST[route]! : null;
     if (op.requests === 0 && byTable) rename(op, byTable, "table");
@@ -500,6 +533,10 @@ export function startRum(deps: RumDeps): () => void {
     }
     op.pending++;
     op.requests++;
+    if (tried.retry) {
+      op.retries++;
+      op.waits.delete(`retry ${tried.key}`);
+    }
     const span = newSpanId();
     // the SDK's own request spans and trace context while it runs
     const traced = op.sampled && !deps.sdk?.();
@@ -507,9 +544,22 @@ export function startRum(deps: RumDeps): () => void {
     return {
       headers,
       end(status, endAt) {
+        tried.end(status, endAt);
         op.pending--;
         if (!op.ended && !("response" in op.marks)) op.marks.response = ms(endAt - op.start);
-        if (status === 0 || status >= 500) op.failed = true;
+        // a request the app sends again (lib/api.ts, lib/ops.ts): the operation waits for that try, and fails only
+        // when none comes
+        const again = op.ended ? 0 : tried.retryWithin(status);
+        if (again > 0) {
+          const wait = `retry ${tried.key}`;
+          op.waits.add(wait);
+          op.attachUntil = Math.max(op.attachUntil, endAt + again);
+          setTimer(() => {
+            if (!op.waits.delete(wait)) return;
+            op.failed = true;
+            settle(op);
+          }, again);
+        } else if (status === 0 || status >= 500) op.failed = true;
         if (op.pending === 0) op.attachUntil = Math.max(op.attachUntil, endAt + CASCADE_MS);
         if (traced && !stopped) {
           emit({
@@ -542,12 +592,17 @@ export function startRum(deps: RumDeps): () => void {
       const sameChat = (prev.chat?.sid ?? "") === (next.chat?.sid ?? "");
       if (next.page === prev.page && sameChat) return;
       const at = now();
+      routeAt = at;
+      if (next.page === "inbox") inboxSeen = true;
       endView("ok");
       beginView(next.page);
       const name = next.chat && !sameChat ? "chat.switch" : "nav";
       const latest = open[open.length - 1];
       const op = latest && latest.attachUntil >= 0 && at - latest.start <= PRESS_MS ? latest : begin("route", at, { name, source: "route", page: next.page });
       rename(op, name, "route");
+      // A switch still waiting for its chat's data when the person goes on never gets it: it ends cancelled now, not
+      // at SWITCH_MAX_MS as a timeout that counts a wait nobody had.
+      for (const o of [...open]) if (o !== op && o.name === "chat.switch" && o.waits.has("data")) end(o, "cancelled", at);
       op.page = next.page;
       op.from = prev.page;
       if (op.nameTimer !== null) {
@@ -667,6 +722,45 @@ export function startRum(deps: RumDeps): () => void {
     }
   });
   if (stopFrames) stops.push(stopFrames);
+
+  // ── layout probe ───────────────────────────────────────
+
+  // Once a minute, at the browser's next idle moment, on a sampled page view that is shown and while no operation
+  // runs: one forced layout and one style pass, the composer's own measure, and the page's counts (layout-probe.ts).
+  const idle = deps.idle === undefined ? (typeof requestIdleCallback === "function" ? (fn: () => void) => requestIdleCallback(() => fn()) : null) : deps.idle;
+  let routeAt = now();
+  let inboxSeen = last.page === "inbox";
+  let rules: RuleCounts | null = null;
+  const probe = () => {
+    const v = view;
+    if (stopped || !v?.sampled || doc.visibilityState === "hidden" || open.some((o) => o.name)) return;
+    const at = now();
+    const measured = probeLayout(doc, now, true);
+    const counted = now();
+    if (rules?.sheets !== sheetCount(doc)) rules = ruleCounts(doc);
+    const counts = pageCounts(doc);
+    const end = now();
+    emit({
+      trace_id: v.trace,
+      span_id: newSpanId(),
+      parent_id: v.span,
+      kind: "probe",
+      name: "layout",
+      start: epoch(at),
+      duration: ms(end - at),
+      attrs: { page: v.page, ...measured, ...rules, ...counts, counts_us: Math.round((end - counted) * 1000), inbox: inboxSeen ? 1 : 0, since_route_s: Math.round((at - routeAt) / 1000), age_s: Math.round(at / 1000) },
+    });
+  };
+  if (idle) {
+    let probeTimer: unknown = null;
+    const tick = () => {
+      if (stopped) return;
+      probeTimer = setTimer(tick, PROBE_MS);
+      idle(probe);
+    };
+    probeTimer = setTimer(tick, PROBE_MS);
+    stops.push(() => clearTimer(probeTimer));
+  }
 
   // ── hidden, errors, start ──────────────────────────────
 

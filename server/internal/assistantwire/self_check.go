@@ -295,10 +295,33 @@ type SelfCheckAutopullQuotaLimitDetail struct {
 	ResetAt  time.Time `json:"reset_at,omitzero"`
 }
 
+// SelfCheckStallRecovery exposes counts and delivery times without card content.
+type SelfCheckStallRecovery struct {
+	EvaluatedAt      time.Time `json:"evaluated_at"`
+	Reason           string    `json:"reason"`
+	Guardrails       int       `json:"guardrails"`
+	TerminalCards    int       `json:"terminal_cards"`
+	LastWakeAt       time.Time `json:"last_wake_at,omitzero"`
+	LastEscalationAt time.Time `json:"last_escalation_at,omitzero"`
+}
+
+// SelfCheckIdleCapacity describes the most recent platform idle evaluation.
+type SelfCheckIdleCapacity struct {
+	EvaluatedAt  time.Time `json:"evaluated_at"`
+	Reason       string    `json:"reason"`
+	Candidates   int       `json:"candidates"`
+	Ready        int       `json:"ready"`
+	FreeMachines int       `json:"free_machines"`
+	LastWakeAt   time.Time `json:"last_wake_at,omitzero"`
+	LastTargets  int       `json:"last_targets"`
+}
+
 // SelfCheckAutopullStatus is the read-only, fail-open idle-direction autopull and
 // replenishment observability summary attached to SelfCheckReport.
 // It never affects SelfCheckReport.Actionable().
 type SelfCheckAutopullStatus struct {
+	StallRecovery       *SelfCheckStallRecovery            `json:"stall_recovery,omitempty"`
+	IdleCapacity        *SelfCheckIdleCapacity             `json:"idle_capacity,omitempty"`
 	Enabled             bool                               `json:"enabled"`
 	ReplenishEnabled    bool                               `json:"replenish_enabled"`
 	OrchestrationPolicy string                             `json:"orchestration_policy"`
@@ -377,6 +400,7 @@ type SelfCheckInstructionBloat struct {
 
 // SelfCheckReport is the structured daily self-check payload and its localized summary lines.
 type SelfCheckReport struct {
+	RuleAudit        *RuleAuditSummary          `json:"rule_audit,omitempty"`
 	WindowHours      int                        `json:"window_hours"`
 	Since            time.Time                  `json:"since"`
 	Until            time.Time                  `json:"until"`
@@ -405,4 +429,21 @@ func (r SelfCheckReport) Actionable() bool {
 		}
 	}
 	return false
+}
+
+// RuleAuditSummary counts unique sampled replies and their distinct rule violations in one window.
+type RuleAuditSummary struct {
+	Uncertain   int                `json:"uncertain,omitempty"`
+	Sampled     int                `json:"sampled,omitempty"`
+	Compliant   int                `json:"compliant,omitempty"`
+	Violations  int                `json:"violations,omitempty"`
+	TopRepeated []RuleAuditExample `json:"top_repeated,omitempty"`
+	Examples    []RuleAuditExample `json:"examples,omitempty"`
+}
+
+// RuleAuditExample is the latest short explanation for one rule in the window.
+type RuleAuditExample struct {
+	RuleID  LedgerEntryID `json:"rule_id,omitempty"`
+	Count   int           `json:"count,omitempty"`
+	Summary string        `json:"summary,omitempty"`
 }

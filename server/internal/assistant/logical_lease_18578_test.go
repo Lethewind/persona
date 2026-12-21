@@ -167,7 +167,7 @@ func TestLogicalLeaseMaxConns1ZeroIdleInTransaction(t *testing.T) {
 		done := make(chan error, 1)
 		raw := json.RawMessage(`{"session_id":"side-chat","name":"todo_list","args":{}}`)
 		go func() {
-			_, handled, err := s.logicalNodeRequest(ctx, "server", "mcp.call", raw, func(nctx context.Context, machine, _ string, _ json.RawMessage) (any, bool, error) {
+			_, handled, err := s.logicalHistory().LogicalNodeRequest(ctx, "server", "mcp.call", raw, func(nctx context.Context, machine, _ string, _ json.RawMessage) (any, bool, error) {
 				select {
 				case entered <- struct{}{}:
 				default:
@@ -225,14 +225,14 @@ func TestLogicalLeaseMaxConns1ZeroIdleInTransaction(t *testing.T) {
 		createDone := make(chan error, 1)
 
 		go func() {
-			_, handled, err := s.logicalNodeRequest(ctx, "server", "interaction.create", raw, func(nctx context.Context, _ string, _ string, projected json.RawMessage) (any, bool, error) {
+			_, handled, err := s.logicalHistory().LogicalNodeRequest(ctx, "server", "interaction.create", raw, func(nctx context.Context, _ string, _ string, projected json.RawMessage) (any, bool, error) {
 				var env struct {
 					Interaction proto.Interaction `json:"interaction"`
 				}
 				if err := json.Unmarshal(projected, &env); err != nil {
 					return nil, true, err
 				}
-				if _, err := s.logicalPublishInteraction(nctx, env.Interaction); err != nil {
+				if _, err := s.logicalHistory().LogicalPublishInteraction(nctx, env.Interaction); err != nil {
 					return nil, true, err
 				}
 				select {
@@ -288,7 +288,7 @@ func TestLogicalLeaseMaxConns1ZeroIdleInTransaction(t *testing.T) {
 		answerDone := make(chan error, 1)
 		allow := true
 		go func() {
-			answerDone <- s.logicalInteractionAnswer(ctx, ix.ID, proto.Resolution{Allow: &allow}, func() error {
+			answerDone <- s.logicalHistory().LogicalInteractionAnswer(ctx, ix.ID, proto.Resolution{Allow: &allow}, func() error {
 				select {
 				case answerEntered <- struct{}{}:
 				default:
@@ -401,14 +401,14 @@ func TestLogicalLeaseIncident1Plus7NoDeadlockAndFastRead(t *testing.T) {
 	errs := make(chan error, 8)
 
 	go func() {
-		_, handled, err := s.logicalNodeRequest(ctx, "server", "interaction.create", ixRaw, func(nctx context.Context, _ string, _ string, projected json.RawMessage) (any, bool, error) {
+		_, handled, err := s.logicalHistory().LogicalNodeRequest(ctx, "server", "interaction.create", ixRaw, func(nctx context.Context, _ string, _ string, projected json.RawMessage) (any, bool, error) {
 			var env struct {
 				Interaction proto.Interaction `json:"interaction"`
 			}
 			if err := json.Unmarshal(projected, &env); err != nil {
 				return nil, true, err
 			}
-			if _, err := s.logicalPublishInteraction(nctx, env.Interaction); err != nil {
+			if _, err := s.logicalHistory().LogicalPublishInteraction(nctx, env.Interaction); err != nil {
 				return nil, true, err
 			}
 			close(approvalEntered)

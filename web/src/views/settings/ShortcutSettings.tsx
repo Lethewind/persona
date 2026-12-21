@@ -5,25 +5,27 @@
 import { useEffect, useState } from "react";
 import {
   chordParts,
-  clearBinding,
-  conflictOf,
   currentPlatform,
   eventChord,
   getConfigured,
   holdShortcuts,
-  isDefault,
   modName,
+  useBindings,
+  type ShortcutDef,
+  type ShortcutScope,
+} from "../../lib/shortcuts";
+import {
+  clearBinding,
+  conflictOf,
+  isDefault,
   replaceBinding,
   resetAllBindings,
   resetBinding,
   setBinding,
   setShortcutEnabled,
   setShortcutsOn,
-  useBindings,
   useShortcutPrefs,
-  type ShortcutDef,
-  type ShortcutScope,
-} from "../../lib/shortcuts";
+} from "../../lib/shortcuts-edit";
 import { checkBinding, LOCAL_SHORTCUTS, SCOPE_LABEL, SHORTCUTS, shortcutDef } from "../../lib/shortcut-catalog";
 import { t } from "../../i18n";
 import { Button, cx, IconButton, Kbd } from "../../ui/atoms";

@@ -110,7 +110,7 @@ func TestLegacyWorkConfigHandoverKeepsMachine(t *testing.T) {
 		t.Fatalf("manager handover: %+v, %v", machine, err)
 	}
 	entries := h.recordEntries()
-	if len(entries) != 1 || entries[0].ID != "legacy-work" || entries[0].Cfg.Trust != "" || entries[0].Cfg.SSHHost != "" {
+	if len(entries) != 1 || entries[0].ID != "legacy-work" || entries[0].Cfg.(MachineConfig).Trust != "" || entries[0].Cfg.(MachineConfig).SSHHost != "" {
 		t.Fatalf("mesh handover: %+v", entries)
 	}
 }

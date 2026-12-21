@@ -9,6 +9,7 @@ import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { buildReadonlyAgyArgs, isReadonlyDeniedTool } from '../lib/inbox-policy.js'
 import { toPersonaId } from '../lib/map.js'
 import { createAgyRuntime } from '../lib/runtime.js'
+import { createSessionStateStore } from '../lib/session-state.js'
 
 const FAKE = fileURLToPath(new URL('./fake-acp-cancel.mjs', import.meta.url))
 const SESSION = '0c7d2c4e-5b1a-4f3e-9a6d-2f8b1c3d4e5f'
@@ -298,5 +299,43 @@ test('darwin sandbox-exec enforces read-only on workspace while permitting agy s
     assert.equal(existsSync(allowedTarget), true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('listing a restored read-only session without its worker preserves the entire list', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ro-list-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const ordinary = '22222222-3333-4444-8555-666666666666'
+  const store = createSessionStateStore(dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+  for (const raw of [ordinary, SESSION]) {
+    store.write(raw, {
+      created_at: Date.now(), cwd: dir, assistant: false, awaiting_first_message: false,
+      deferred: false, enforce_readonly: raw === SESSION,
+    })
+    const logs = join(dir, 'brain', raw, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    writeFileSync(join(logs, 'transcript.jsonl'), JSON.stringify({
+      step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', source: 'MODEL',
+      created_at: new Date().toISOString(), content: 'Done.',
+    }) + '\n')
+  }
+  const node = await startFakeNode(t, { features: ['input', 'enforce_readonly'] })
+  const errors = []
+  const runtime = createAgyRuntime({
+    home: dir, agyDir: dir, socketPath: node.path, agyBin: join(dir, 'no-worker'),
+    catalogEveryMs: 0, usageWindowsEveryMs: 0, refreshMs: 0,
+    log: (line) => { if (line.includes('list sessions:')) errors.push(line) },
+  })
+  try {
+    await runtime.start()
+    await node.ready
+    const sessions = () => node.last('runtime.sessions')?.sessions ?? []
+    await until('restored session list', () => errors.length || sessions().length === 2, SLOW)
+    assert.deepEqual(errors, [])
+    assert.deepEqual(sessions().map((row) => row.session_id).sort(), [SESSION, ordinary].map(toPersonaId).sort())
+    assert.equal(sessions().find((row) => row.session_id === toPersonaId(SESSION)).agy_acp_active, false)
+    assert.equal(store.read(SESSION).enforce_readonly, true)
+  } finally {
+    await runtime.stop()
   }
 })

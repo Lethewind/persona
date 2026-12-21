@@ -2,18 +2,22 @@ package rpc
 
 import "context"
 
-// A request may carry a trace: the W3C traceparent ("00-<trace id>-<span id>-<flags>") of the span it belongs to, in
-// the envelope's optional "trace" field, so the program answering it can start its own span under the caller's
-// (telemetry). The field is written only for a call whose context has one (WithTrace) and handed to a handler only
-// by a peer that accepts traces (Peer.AcceptTrace): the connection to the program whose trace this one continues.
-// It goes before params, so a peer from before it never reads the line through its fast path (canonicalEnvelope
-// wants params right after the method) and encoding/json skips it as an unknown field.
+// A request or event may carry a trace: the W3C traceparent ("00-<trace id>-<span id>-<flags>") of the span it
+// belongs to in the envelope's optional "trace" field, and an optional causal "lineage_id" correlating work across
+// hops and long-running workflows. Both fields are written only when explicitly placed on the call context (WithTrace,
+// WithLineage) and handed to a handler only by a peer that accepts traces (Peer.AcceptTrace): the connection to the
+// program whose trace this one continues. Both go before params, so an older peer never reads the line through its
+// fast path (canonicalEnvelope wants params right after the method/event) and encoding/json skips unknown fields.
 
-const traceMid = `","trace":"`
+const (
+	traceMid   = `","trace":"`
+	lineageMid = `","lineage_id":"`
+)
 
 type traceKey struct{}
-
 type callerTraceKey struct{}
+type lineageKey struct{}
+type callerLineageKey struct{}
 
 // WithTrace is ctx with the trace the calls made with it carry: traceparent, a W3C traceparent of version 00. Only a
 // Persona program's own span belongs here (the hub's send, a manager passing on what the hub sent), never a value a
@@ -28,9 +32,42 @@ func WithTrace(ctx context.Context, traceparent string) context.Context {
 	return context.WithValue(ctx, traceKey{}, traceparent)
 }
 
+// WithTraceIfUnset sets traceparent on ctx only when ctx does not already carry an explicit outbound trace.
+func WithTraceIfUnset(ctx context.Context, traceparent string) context.Context {
+	if traceOf(ctx) != "" || !validTraceparent(traceparent) {
+		return ctx
+	}
+	return context.WithValue(ctx, traceKey{}, traceparent)
+}
+
 func traceOf(ctx context.Context) string {
 	s, _ := ctx.Value(traceKey{}).(string)
 	return s
+}
+
+// WithLineage is ctx with the causal lineage_id outbound calls and events carry.
+// Invalid values are dropped (treated as "").
+func WithLineage(ctx context.Context, lineage LineageID) context.Context {
+	if !ValidLineageID(lineage) {
+		lineage = ""
+	}
+	if lineage == lineageOf(ctx) {
+		return ctx
+	}
+	return context.WithValue(ctx, lineageKey{}, lineage)
+}
+
+// WithLineageIfUnset sets lineage on ctx only when ctx does not already carry an explicit outbound lineage.
+func WithLineageIfUnset(ctx context.Context, lineage LineageID) context.Context {
+	if lineageOf(ctx) != "" || !ValidLineageID(lineage) {
+		return ctx
+	}
+	return context.WithValue(ctx, lineageKey{}, lineage)
+}
+
+func lineageOf(ctx context.Context) LineageID {
+	id, _ := ctx.Value(lineageKey{}).(LineageID)
+	return id
 }
 
 // CallerTrace is the trace the request a handler answers carried, when its peer accepts traces (Peer.AcceptTrace)
@@ -41,20 +78,58 @@ func CallerTrace(ctx context.Context) string {
 	return s
 }
 
-// withCallerTrace is the handler's context for m: with its trace when p accepts traces.
-func (p *Peer) withCallerTrace(ctx context.Context, m message) context.Context {
-	if !p.AcceptTrace || !validTraceparent(m.Trace) {
-		return ctx
-	}
-	return context.WithValue(ctx, callerTraceKey{}, m.Trace)
+// CallerLineage is the causal lineage_id the incoming request or event carried when its peer accepts traces
+// (Peer.AcceptTrace) and the value was valid; "" otherwise. It is not passed on automatically.
+func CallerLineage(ctx context.Context) LineageID {
+	id, _ := ctx.Value(callerLineageKey{}).(LineageID)
+	return id
 }
 
-// traceField is what goes between a call's method and its params: the trace field when it carries one.
-func traceField(trace string) string {
-	if trace == "" {
+// withCallerTrace is the handler's context for m: with its trace and lineage when p accepts traces.
+func (p *Peer) withCallerTrace(ctx context.Context, m message) context.Context {
+	if !p.AcceptTrace {
+		return ctx
+	}
+	if validTraceparent(m.Trace) {
+		ctx = context.WithValue(ctx, callerTraceKey{}, m.Trace)
+	}
+	if ValidLineageID(m.Lineage) {
+		ctx = context.WithValue(ctx, callerLineageKey{}, m.Lineage)
+	}
+	return ctx
+}
+
+// envelopeField formats the optional trace and lineage_id fields between method/event and params.
+// When both are empty it returns eventMid so untraced wire lines stay byte-for-byte identical.
+func envelopeField(trace string, lineage LineageID) string {
+	if trace == "" && lineage == "" {
 		return eventMid
 	}
-	return traceMid + trace + eventMid
+	var out string
+	if trace != "" {
+		out += traceMid + trace
+	}
+	if lineage != "" {
+		out += lineageMid + string(lineage)
+	}
+	return out + eventMid
+}
+
+// ValidLineageID reports whether id is 1..64 ASCII bytes from [a-zA-Z0-9._:-].
+// That guarantees plain(...) == true and zero JSON escaping inside rawEnvelope.
+func ValidLineageID(id LineageID) bool {
+	if len(id) == 0 || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == ':' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // validTraceparent says whether s is a W3C traceparent of version 00, lowercase, with ids that are not all zero:

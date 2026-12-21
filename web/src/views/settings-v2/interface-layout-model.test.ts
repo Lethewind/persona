@@ -64,9 +64,13 @@ describe("workbench catalog order", () => {
     ["core/navigation.sidebar-hover-card", "core/navigation.hover-preview", "core/navigation.hover-activity", "core/navigation.hover-todo"],
     ["core/usage.popover", "core/usage.pinned-bar", "core/usage.refresh", "core/usage.scale-toggle"],
     ["core/conversation.task-tray", "core/conversation.task-tray-bar", "core/conversation.task-tray-needs", "core/conversation.task-tray-review"],
+    ["core/message.process-blocks", "core/message.background-activity", "core/message.thinking-block", "core/message.turn-changes"],
   ])("only permutes the independently ordered controls of %s", (region, fixed, first, last) => {
     const { ids, resolved } = resolve(region, [last, fixed, first]);
     expect(ids).toEqual(resolved.region.items.map(({ id }) => id === first ? last : id === last ? first : id));
+    if (region === "core/message.process-blocks") {
+      expect(reorderableOrderOf(resolved).order).not.toContain(fixed);
+    }
   });
 });
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { boundedTranscriptCache, TRANSCRIPT_CACHE_BYTES, utf8Bytes } from '../entry/src/main/ets/core/TranscriptCache.ts';
+import { boundedTranscriptCache, TRANSCRIPT_CACHE_BYTES, utf8Bytes, alignContiguousTailStart } from '../entry/src/main/ets/core/TranscriptCache.ts';
 
 const snapshot = items => ({items, covered: 600, history: 'test-history', hasMore: false, loadedOnce: true});
 const item = (id, text) => ({id, kind: 'text', role: 'assistant', text});
@@ -30,4 +30,26 @@ test('cache bounds include escaped JSON and UTF-8 surrogate pairs', () => {
   const encoded = boundedTranscriptCache(snapshot(Array.from({length: 400}, (_, i) => item(String(i), '\n"\\🌍'.repeat(200)))));
   assert.ok(Buffer.byteLength(encoded) <= TRANSCRIPT_CACHE_BYTES);
   assert.ok(JSON.parse(encoded).items.length <= 256);
+});
+
+test('the oldest cut never splits a same-seq multi-part group and still forces hasMore', () => {
+  // alignContiguousTailStart advances past a retained item whose seq equals the dropped sibling.
+  const parts = [
+    { id: '0#0', seq: 0 }, { id: '1#0', seq: 1 }, { id: '1#1', seq: 1 },
+    { id: '2#0', seq: 2 }, { id: '3#0', seq: 3 },
+  ];
+  assert.equal(alignContiguousTailStart(parts, 2), 3); // cut at 2 splits seq 1 -> advance to 3
+  assert.equal(alignContiguousTailStart(parts, 3), 3); // boundary already at seq 2
+  // Missing numeric seq is left alone (legacy fixtures).
+  assert.equal(alignContiguousTailStart([{ id: 'a' }, { id: 'b' }], 1), 1);
+
+  // End-to-end invariant over paired-seq histories that force trimming.
+  const manyParts = Array.from({ length: 300 }, (_, i) => ({
+    id: i + '#0', seq: Math.floor(i / 2), kind: 'text', role: 'assistant', text: 'x'.repeat(900),
+  }));
+  const saved = JSON.parse(boundedTranscriptCache(snapshot(manyParts)));
+  assert.ok(saved.items.length > 0 && saved.items.length < manyParts.length);
+  assert.equal(saved.hasMore, true);
+  const firstIndex = manyParts.findIndex(i => i.id === saved.items[0].id);
+  if (firstIndex > 0) assert.notEqual(manyParts[firstIndex - 1].seq, saved.items[0].seq);
 });

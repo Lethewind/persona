@@ -127,3 +127,18 @@ func (a *Authorizer) Authorize(ctx context.Context, peer *rpc.Peer, ix proto.Int
 	}
 	return res, true, nil
 }
+
+type writeBoundaryVouchedKey struct{}
+
+// WithWriteBoundaryVouched marks ctx as vouched for the main conversation's write boundary.
+func WithWriteBoundaryVouched(ctx context.Context) context.Context {
+	return context.WithValue(ctx, writeBoundaryVouchedKey{}, true)
+}
+
+// ProtectedOrVouched reports whether ctx is protected by the main write boundary hook flag or vouched.
+func ProtectedOrVouched(ctx context.Context) bool {
+	if vouched, _ := ctx.Value(writeBoundaryVouchedKey{}).(bool); vouched {
+		return true
+	}
+	return Protected(ctx)
+}

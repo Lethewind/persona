@@ -23,15 +23,21 @@ export interface ClientCompatRefusal {
 }
 
 let compatRefusal: ClientCompatRefusal | null = null;
+let observedSelfToken: { owner: string; id: string } | null = null;
 const compatListeners = new Set<(refusal: ClientCompatRefusal) => void>();
 
 export function clientCompatRefusal(): ClientCompatRefusal | null {
   return compatRefusal;
 }
 
+/** True once the Hub has rejected this open tab with app_too_old; halts non-recovery requests and auto-retries. */
+export function isAppTooOld(): boolean {
+  return compatRefusal?.code === "app_too_old";
+}
+
 /** True once the Hub has rejected this open tab with app_too_old; halts new business writes and auto-retries. */
 export function isWriteBlockedByCompat(): boolean {
-  return compatRefusal?.code === "app_too_old";
+  return isAppTooOld();
 }
 
 export function onClientCompatRefusal(listener: (refusal: ClientCompatRefusal) => void): () => void {
@@ -41,6 +47,7 @@ export function onClientCompatRefusal(listener: (refusal: ClientCompatRefusal) =
 
 export function noteClientCompatRefusal(code: ClientCompatCode, message = ""): void {
   const trimmed = message.trim();
+  if (compatRefusal?.code === "app_too_old" && code !== "app_too_old") return;
   if (compatRefusal && compatRefusal.code === code && (!trimmed || compatRefusal.message === trimmed)) return;
   compatRefusal = { code, message: trimmed || compatRefusal?.message || "" };
   compatListeners.forEach((l) => l(compatRefusal!));
@@ -49,6 +56,7 @@ export function noteClientCompatRefusal(code: ClientCompatCode, message = ""): v
 /** Clears latched compatibility refusal (used on sign-out reset and in unit tests). */
 export function resetClientCompatRefusal(): void {
   compatRefusal = null;
+  observedSelfToken = null;
 }
 
 export function isCompatCode(v: unknown): v is ClientCompatCode {
@@ -59,7 +67,57 @@ function noteCompat409(status: number, data: Record<string, unknown>): void {
   if (status === 409 && isCompatCode(data.code)) noteClientCompatRefusal(data.code, typeof data.error === "string" ? data.error : "");
 }
 
-const RECOVERY_WRITE_RE = /^\/(?:auth\/(?:tokens|browser-login\/approve)|hub\/(?:recovery\/bundles\/[^/]+\/(?:inspect|verify)|update\/backups\/[^/]+\/apply))(?:\?|$)/;
+const RECOVERY_GET_RE = /^\/(?:health(?:\/deep)?|ready|auth\/(?:tokens|password\/state)|admin\/state|app\/android\/(?:latest|apk)|hub\/(?:recovery|update(?:\/(?:history|backup-scope|backups(?:\/[^/]+\/entries)?))?))$/;
+const RECOVERY_POST_RE = /^\/(?:auth\/(?:tokens|browser-login\/(?:start|poll|confirm|approve)|password\/(?:start|finish|exchange))|admin\/(?:setup-code|setup|login|logout|reload)|hub\/(?:recovery\/bundles\/[^/]+\/(?:inspect|verify)|update\/backups\/[^/]+\/apply))$/;
+const RECOVERY_SELF_TOKEN_DELETE_RE = /^\/auth\/tokens\/([^/]+)$/;
+
+function normalizedApiPath(requestPath: string): string {
+  try {
+    return new URL(requestPath, "http://persona.invalid").pathname;
+  } catch {
+    return requestPath.split(/[?#]/, 1)[0];
+  }
+}
+
+function noteObservedSelfToken(method: string, requestPath: string, owner: string | undefined, data: Record<string, unknown>): void {
+  if (method.toUpperCase() !== "GET" || normalizedApiPath(requestPath) !== "/auth/tokens") return;
+  if (typeof data.current === "string" && data.current) {
+    observedSelfToken = { owner: owner ?? credentialOwner(), id: data.current };
+  }
+}
+
+function knownSelfTokenId(): string {
+  const stored = storedCredentials().tokenId;
+  if (stored) return stored;
+  return observedSelfToken && observedSelfToken.owner === credentialOwner() ? observedSelfToken.id : "";
+}
+
+function isAllowedDuringAppTooOld(method: string, requestPath: string): boolean {
+  const verb = method.toUpperCase();
+  const pathname = normalizedApiPath(requestPath);
+  if (verb === "GET" || verb === "HEAD") return RECOVERY_GET_RE.test(pathname);
+  if (verb === "DELETE") {
+    const match = RECOVERY_SELF_TOKEN_DELETE_RE.exec(pathname);
+    if (!match) return false;
+    const currentId = knownSelfTokenId();
+    if (!currentId) return false;
+    try {
+      return decodeURIComponent(match[1]) === currentId;
+    } catch {
+      return match[1] === currentId;
+    }
+  }
+  if (verb === "POST") return RECOVERY_POST_RE.test(pathname);
+  return false;
+}
+
+function isRequestBlockedByCompat(method: string, requestPath: string): boolean {
+  return isAppTooOld() && !isAllowedDuringAppTooOld(method, requestPath);
+}
+
+function compatBlockedError(requestPath: string): ApiError {
+  return new ApiError(409, compatRefusal?.message ?? "", { code: "app_too_old" }, true, undefined, requestPath);
+}
 
 let ownerToken: string | undefined;
 let ownerEpoch: string | undefined;
@@ -433,9 +491,10 @@ export function apiBlob(path: string, init: CallOptions = {}): Promise<Blob> {
 async function call<T>(path: string, init: CallOptions, binary: boolean): Promise<T> {
   const { timeout, dedupe, lane, query, ...rest } = init;
   const requestPath = withQuery(path, query);
-  const read = (init.method ?? "GET").toUpperCase() === "GET";
-  if (!read && isWriteBlockedByCompat() && !RECOVERY_WRITE_RE.test(requestPath)) {
-    return Promise.reject(new ApiError(409, compatRefusal?.message ?? "", { code: "app_too_old" }, true, undefined, requestPath));
+  const method = (init.method ?? "GET").toUpperCase();
+  const read = method === "GET";
+  if (isRequestBlockedByCompat(method, requestPath)) {
+    return Promise.reject(compatBlockedError(requestPath));
   }
   if (!read) inFlightGets.clear();
   const limit = timeout ?? (read ? READ_TIMEOUT_MS : 0);
@@ -473,8 +532,10 @@ async function runRequest<T>(path: string, init: ApiOptions, binary: boolean, re
         checkContext?.();
         return await request<T>(path, { ...init, signal: controller.signal }, binary);
       } catch (e) {
+        if (isAbort(e)) throw e;
         // asking again is safe for a read: a gap gets a couple more tries, all inside the read's own time limit
         if (!read || tries >= readRetryMs().length || !isTransient(e)) throw e;
+        if (isRequestBlockedByCompat(init.method ?? "GET", path)) throw compatBlockedError(path);
         await pause(readRetryMs()[tries], controller.signal);
       }
     }
@@ -627,6 +688,7 @@ async function runSharedGet(key: string, entry: InFlightGet, path: string, init:
   try {
     for (let tries = 0; ; tries++) {
       checkContext?.();
+      if (isRequestBlockedByCompat(method, path)) throw compatBlockedError(path);
       try {
         let res: Response;
         try {
@@ -650,9 +712,12 @@ async function runSharedGet(key: string, entry: InFlightGet, path: string, init:
         if (!res.ok && !notModified) {
           throwHttpError(method, path, res, data, isJson, readFailed, owner, init.token);
         }
+        noteObservedSelfToken(method, path, owner, data);
         return { data: compatibleEnvelope(data), rawText: text, isJson, headers: res.headers, status: res.status };
       } catch (e) {
+        if (isAbort(e)) throw e;
         if (tries >= readRetryMs().length || !isTransient(e)) throw e;
+        if (isRequestBlockedByCompat(method, path)) throw compatBlockedError(path);
         await pause(readRetryMs()[tries], entry.controller.signal);
       }
     }
@@ -671,6 +736,7 @@ async function request<T>(path: string, init: ApiOptions, binary = false): Promi
     body = JSON.stringify(requestForHub(path, init.json));
   }
   const method = init.method ?? "GET";
+  if (isRequestBlockedByCompat(method, path)) throw compatBlockedError(path);
   let res: Response;
   try {
     // manual: a redirect (the sign-in layer in front of the hub has expired) arrives as one instead of being followed
@@ -700,6 +766,7 @@ async function request<T>(path: string, init: ApiOptions, binary = false): Promi
   if (!res.ok && !notModified) {
     throwHttpError(method, path, res, data, isJson, readFailed, owner, init.token, isAuthContextCurrent);
   }
+  noteObservedSelfToken(method, path, owner, data);
   onResponse?.(res.headers, res.status);
   return compatibleEnvelope(data) as T;
 }

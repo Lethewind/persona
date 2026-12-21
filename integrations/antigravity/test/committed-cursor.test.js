@@ -71,12 +71,12 @@ test('AGY session.items exposes committed_to_seq during active synthetic turns a
   update({ sessionUpdate: 'tool_call', toolCallId: 'tc2', title: 'read_file', rawInput: { AbsolutePath: '/tmp/b' } })
   update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc2', status: 'completed', rawOutput: 'contents-b' })
 
-  const liveTail = await until('synthetic liveSteps inflate to_seq past 8', async () => {
+  const liveTail = await until('synthetic liveSteps inflate to_seq past exported 6', async () => {
     const page = await node.peer.call('session.items', { session_id: SESSION, limit: 1, lazy_images: true })
-    return page.to_seq >= 9 ? page : null
+    return page.to_seq >= 7 ? page : null
   }, 5_000)
 
-  assert.ok(liveTail.to_seq >= 9, `expected inflated live to_seq >= 9, got ${liveTail.to_seq}`)
+  assert.ok(liveTail.to_seq >= 7, `expected inflated live to_seq >= 7, got ${liveTail.to_seq}`)
   assert.equal(liveTail.committed_to_seq, 2, 'committed_to_seq stays anchored at the exported prefix before liveSteps')
   assert.ok(liveTail.history, 'live tail reports a history generation')
 

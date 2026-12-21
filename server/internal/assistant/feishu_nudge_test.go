@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -583,7 +584,7 @@ func TestNudgeDeadlineWaitsForResume(t *testing.T) {
 	r.askExpiring(r.s, "ix_paused", 15*time.Minute)
 	r.s.fleet.mu.Lock()
 	p := r.s.fleet.interactions["ix_paused"]
-	p.prepared = &preparedApproval{paused: true}
+	p.prepared = &approvaldurable.Prepared{Paused: true}
 	r.s.fleet.mu.Unlock()
 	r.tick(r.s, 8*time.Minute)
 	wantNudges(t, r, 0, "the original deadline passed during a question pause")
@@ -591,8 +592,8 @@ func TestNudgeDeadlineWaitsForResume(t *testing.T) {
 	r.s.fleet.mu.Lock()
 	// Production resume publishes the decision deadline moved by the completed pause.
 	p.ix.ExpiresAt = p.ix.ExpiresAt.Add(10 * time.Minute)
-	p.prepared.paused = false
-	p.prepared.pausedTotal = 10 * time.Minute
+	p.prepared.Paused = false
+	p.prepared.PausedTotal = 10 * time.Minute
 	r.s.fleet.mu.Unlock()
 	r.tick(r.s, 4*time.Minute)
 	wantNudges(t, r, 0, "before half of the effective twenty-five minute window")
@@ -607,7 +608,7 @@ func TestNudgeDeadlineFollowsExtendedApprovalWindow(t *testing.T) {
 	r.askExpiring(r.s, "ix_extended", 15*time.Minute)
 	r.s.fleet.mu.Lock()
 	p := r.s.fleet.interactions["ix_extended"]
-	p.prepared = &preparedApproval{}
+	p.prepared = &approvaldurable.Prepared{}
 	p.ix.ExpiresAt = r.now.Add(24 * time.Hour)
 	r.s.fleet.mu.Unlock()
 

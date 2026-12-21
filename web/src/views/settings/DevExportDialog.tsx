@@ -7,7 +7,7 @@ import { buildPackage, DEV_CATEGORIES, thisDevice, type DevCategory } from "../.
 import { sendDraft } from "../../lib/drafts";
 import { bytes } from "../../lib/format";
 import { forwardBlocks, keyOf, targetTitle } from "../../lib/forward-targets";
-import { whenComposer } from "../../lib/links";
+import { whenComposer } from "../../lib/link-more";
 import { navigate } from "../../lib/router";
 import { getState } from "../../lib/store";
 import type { Session } from "../../lib/types";

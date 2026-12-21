@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
@@ -18,36 +18,9 @@ import (
 
 var defaultApprovalMirrorTools = settings.DefaultApprovalMirrorTools()
 
-// These reads stay out even if a malformed card claims write metadata or an
-// explicit custom allowlist names one. The allowlist selects among writes; it
-// is not a way to route read-only confirmations.
-var defaultApprovalMirrorReadTools = map[string]bool{
-	"Read": true, "Glob": true, "Grep": true, "WebFetch": true, "WebSearch": true,
-	"inbox_suggest": true, "kb_get": true, "kb_graph": true, "kb_list": true, "kb_search": true,
-	"lark_chats": true, "lark_messages": true, "lark_search": true,
-	"larkcli_chats": true, "larkcli_messages": true, "larkcli_search": true,
-}
-
-// Built-in read families that are not connector declarations or Inbox-policy entries.
-var approvalMirrorAssistantReadTools = map[string]bool{
-	"a2a_get": true, "a2a_read": true, "a2a_sessions": true,
-	expandEventTool: true,
-	"mail_accounts": true, "mail_read": true, "mail_search": true,
-	"resource_get": true, "resource_status": true, "todo_decisions": true,
-}
-
-func approvalMirrorKnownReadTool(name string) bool {
-	if defaultApprovalMirrorReadTools[name] || approvalMirrorAssistantReadTools[name] {
-		return true
-	}
-	// The Inbox policy deliberately permits a few internal writes (kb_update and task_scope).
-	// Approval routing's explicit write catalog wins for those; every other Inbox/phone read is
-	// still a read when a custom allowlist or forged write metadata names it.
-	if slices.Contains(defaultApprovalMirrorTools, name) {
-		return false
-	}
-	return inboxReadOnlyTools[name] || inboxReadOnlyPhoneTools[name]
-}
+// The read-only tool catalogues and the classification/copy rules moved to
+// approvaldurable/mirror.go (#34788, Stage 2 APPR-1); the root keeps the Inbox
+// policy catalogues and the *Service settings/extension gathering as the seam.
 
 func approvalMirrorToolName(name string) string { return settings.ApprovalMirrorToolName(name) }
 
@@ -65,38 +38,17 @@ func approvalMirrorToolNames(v Settings) []string {
 func (s *Service) approvalMirrorToolAllowed(ctx context.Context, ix proto.Interaction) bool {
 	v := s.settings(ctx)
 	name := approvalMirrorToolName(ix.ToolName)
-	if approvalMirrorKnownReadTool(name) {
-		return false
-	}
-	// A command gate's explicit classification wins over any configured name:
-	// an unknown or read-only command is not made a write by calling its card a
-	// write tool. Bypass-mode writes carry no Always keys and use the same bit.
-	if name == "Bash" || slices.ContainsFunc(ix.AlwaysKeys, func(key string) bool { return strings.HasPrefix(key, "lark:") }) {
-		if !ix.WriteOperation {
-			return false
-		}
-		if v.ApprovalMirrorTools != nil {
-			return name != "" && slices.Contains(cleanApprovalMirrorTools(*v.ApprovalMirrorTools), name)
-		}
-		return true
+	custom := []string(nil)
+	hasCustom := v.ApprovalMirrorTools != nil
+	if hasCustom {
+		custom = cleanApprovalMirrorTools(*v.ApprovalMirrorTools)
 	}
 	extensionKnown, extensionReadOnly := false, false
 	if name != "" && s.ext != nil {
 		extensionKnown, extensionReadOnly = s.ext.ToolAccess(name)
-		if extensionKnown && extensionReadOnly {
-			return false
-		}
 	}
-	if v.ApprovalMirrorTools != nil {
-		return name != "" && slices.Contains(cleanApprovalMirrorTools(*v.ApprovalMirrorTools), name)
-	}
-	if name != "" && slices.Contains(defaultApprovalMirrorTools, name) {
-		return true
-	}
-	if ix.WriteOperation {
-		return true
-	}
-	return extensionKnown && !extensionReadOnly
+	return approvaldurable.MirrorToolAllowed(name, ix, inboxReadOnlyTools, inboxReadOnlyPhoneTools,
+		custom, hasCustom, extensionKnown, extensionReadOnly)
 }
 
 // approvalMirrorMain controls display copies for new cards. Existing copies keep
@@ -117,8 +69,11 @@ func approvalMirrorID(ix proto.Interaction) string {
 // private, nested or server-owned exact proposal card. Exact replies must target
 // the authoritative owner-action book.
 func (s *Service) assistantApprovalMirrorEligible(ctx context.Context, ix proto.Interaction) bool {
-	return ix.Kind == proto.IxPermission && !ix.Private && !ix.OwnerProposal && ix.SessionID != "" && ix.MirrorOf == "" &&
-		!s.ixPolicy(ctx, ix).DenyMainRead && s.ixInAssistant(ctx, ix)
+	// Keep the structural short-circuit ahead of the policy lookups exactly as before.
+	if ix.Kind != proto.IxPermission || ix.Private || ix.OwnerProposal || ix.SessionID == "" || ix.MirrorOf != "" {
+		return false
+	}
+	return approvaldurable.MirrorEligible(ix, s.ixPolicy(ctx, ix).DenyMainRead, s.ixInAssistant(ctx, ix))
 }
 
 // nonMainAssistantPermission is the narrow routing boundary shared by the main
@@ -162,15 +117,7 @@ func (s *Service) mainApprovalMirror(ctx context.Context, ix proto.Interaction) 
 	if v.Main == "" || mainMachine == "" {
 		return proto.Interaction{}, false
 	}
-	mirror := ix
-	mirror.ID = approvalMirrorID(ix)
-	mirror.MirrorOf = ix.ID
-	mirror.MirrorMain = false
-	mirror.MachineID = mainMachine
-	mirror.SessionID = v.Main
-	mirror.FoldedUnder, mirror.FoldedAs, mirror.FoldedSide = "", "", ""
-	mirror.Muted = false
-	return mirror, true
+	return approvaldurable.BuildMirrorInteraction(ix, mainMachine, v.Main), true
 }
 
 // sameApprovalOccurrence distinguishes a resumed card from a later operation whose runtime reused its ID.

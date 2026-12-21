@@ -18,7 +18,8 @@ import { displayInteractionTitle } from "./interaction-title";
 import type { Route } from "./router";
 import { getSession, getState } from "./store";
 import type { Interaction, Session } from "./types";
-import { type DocChange, type InboxDoc, type InboxItem, type InboxMute, type InboxMuteOption, type InboxParent, type InboxParentKind, type InboxPolicy, type InboxTree, type InboxTriage, type LarkMention, type LarkMessage, type LarkPart, type MailAccount, type MomentContent, type PolicyAutoAgent, type PolicyTier, type PolicyTwin, agentDraft, connectorReference, docTypeName, isLark, isLarkSource, itemKey, itemPath, itemRequest, itemRoute, sourceMailbox, unsentReplies } from "./inbox";
+import { type DocChange, type InboxDoc, type InboxItem, type InboxMute, type InboxMuteOption, type InboxParent, type InboxParentKind, type InboxPolicy, type InboxTree, type InboxTriage, type LarkMention, type LarkMessage, type LarkPart, type MailAccount, type MomentContent, type PolicyAutoAgent, type PolicyTier, type PolicyTwin, itemKey, itemRoute, unsentReplies } from "./inbox";
+import { agentDraft, connectorReference, docTypeName, isLark, isLarkSource, itemPath, itemRequest, sourceMailbox } from "./inbox-more";
 import { kindLabel } from "./inbox-list";
 
 const AT_ME = t("lib-inbox.kind_at_me");

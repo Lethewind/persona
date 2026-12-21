@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/handoffstats"
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/relayfold"
+	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/db"
 	kitoutcome "github.com/nwverse/persona/server/internal/domainkit/outcome"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -70,6 +71,7 @@ func decodeRelayLaterRow(r db.RelayLaterRow) (relayMsg, error) {
 func relayMsgQueuedAt(m relayMsg) time.Time       { return m.QueuedAt }
 func relayMsgLaterID(m relayMsg) int64            { return m.laterID }
 func relayMsgOnceID(m relayMsg) string            { return m.OnceID }
+func relayMsgTool(m relayMsg) string              { return m.Tool }
 func relayLaterSendAt(c relayLaterSend) time.Time { return c.At }
 func isExternalQuietMsg(m relayMsg) bool          { return m.Tool == externalQuietTool }
 func relayMsgWakeSender(m relayMsg) string {
@@ -223,9 +225,14 @@ func (s *Service) keepRelayLaterWithStatus(to string, msg relayMsg, now time.Tim
 		s.deleteRelayLaterBestEffortLocked(ls, expiredIDs, nil, noted)
 		return len(q), now.Add(relayLaterKeep), true, nil
 	}
-	if msg.Tool == externalQuietTool && msg.OnceID != "" {
+	if (msg.Tool == externalQuietTool || msg.Tool == scheduledrun.CardRoutineDone || msg.Tool == cardScheduleFailed) && msg.OnceID != "" {
+		if scheduledrun.IsConclusionTool(msg.Tool) && scheduledrun.IsConsumedConclusion(b.st.ConsumedConclusions, msg.OnceID, now.Add(-relayLaterKeep)) {
+			s.deleteRelayLaterBestEffortLocked(ls, expiredIDs, nil, noted)
+			return len(q), now.Add(relayLaterKeep), true, nil
+		}
+		isSameTool := func(old relayMsg) bool { return old.Tool == msg.Tool }
 		if exp, dup := keptwatch.FindExternalDup(q, to, msg.OnceID, now, relayLaterKeep,
-			isExternalQuietMsg, relayMsgOnceID, relayMsgQueuedAt, &b.laterTrack); dup {
+			isSameTool, relayMsgOnceID, relayMsgQueuedAt, &b.laterTrack); dup {
 			s.deleteRelayLaterBestEffortLocked(ls, expiredIDs, nil, noted)
 			return len(q), exp, true, nil
 		}
@@ -450,7 +457,7 @@ func (s *Service) settleRelayLaterLocked(to, dropKey string, items []relayMsg) (
 		}
 		now := time.Now().UTC()
 		for _, m := range taken {
-			if m.Tool == externalQuietTool && m.OnceID != "" {
+			if (m.Tool == externalQuietTool || m.Tool == scheduledrun.CardRoutineDone || m.Tool == cardScheduleFailed) && m.OnceID != "" {
 				b.laterTrack.MarkConsumed(to, m.OnceID, now)
 			}
 		}
@@ -470,17 +477,45 @@ func (s *Service) settleRelayLaterLocked(to, dropKey string, items []relayMsg) (
 	return laterChanged, dropWakeSenders
 }
 
+func (s *Service) markConsumedConclusions(ctx context.Context, items []relayMsg) []string {
+	sched := s.backgroundComponents.schedule.Load()
+	var mark func(string) bool
+	if sched != nil {
+		bg := context.WithoutCancel(ctx)
+		mark = func(runID string) bool { return sched.MarkConclusionRelayed(bg, runID) }
+	}
+	return scheduledrun.MarkConsumedConclusionRuns(items, relayMsgTool, relayMsgOnceID, mark)
+}
+
+func (s *Service) settleWithConclusionEvidenceLocked(to, dropKey string, items []relayMsg, failedOnce []string) (bool, []string) {
+	if allOnce := scheduledrun.CollectConclusionOnceIDs(items, relayMsgTool, relayMsgOnceID); len(allOnce) > 0 {
+		now := time.Now().UTC()
+		prev := s.relays.st.ConsumedConclusions
+		s.relays.st.ConsumedConclusions = scheduledrun.RecordConsumedConclusions(prev, allOnce, now, now.Add(-relayLaterKeep))
+		if err := s.saveRelayLocked(); err != nil {
+			s.relays.st.ConsumedConclusions = prev
+			if keep, dropped := scheduledrun.ExcludeFailedConclusions(items, failedOnce, relayMsgTool, relayMsgOnceID); dropped {
+				dropKey, items = "", keep
+			}
+		}
+	}
+	return s.settleRelayLaterLocked(to, dropKey, items)
+}
+
 func (s *Service) settleRelayLater(ctx context.Context, to, dropKey string, items []relayMsg) bool {
 	if len(items) == 0 && dropKey == "" {
 		return false
 	}
+	// Persist durable ConclusionRelayed evidence before removing delivered conclusions from Later[main]
+	// so a crash between queue settlement and marker persistence cannot duplicate recovery delivery.
+	failedOnce := s.markConsumedConclusions(ctx, items)
 	b := &s.relays
 	b.mu.Lock()
 	if !s.relayLocked(ctx) {
 		b.mu.Unlock()
 		return false
 	}
-	laterChanged, dropWakeSenders := s.settleRelayLaterLocked(to, dropKey, items)
+	laterChanged, dropWakeSenders := s.settleWithConclusionEvidenceLocked(to, dropKey, items, failedOnce)
 	b.mu.Unlock()
 	if len(dropWakeSenders) > 0 {
 		s.cancelFanoutWakes(context.WithoutCancel(ctx), to, dropWakeSenders)
@@ -562,6 +597,9 @@ func (s *Service) withOwnerRelayLater(ctx context.Context, machine, sid, clientM
 	} else {
 		p["text"] = later
 	}
+	for _, it := range carry.Items {
+		s.autonomyEngine().AttachRelayCarryTaint(s.canonical(machine), sid, p, it.ContentTaint, time.Now())
+	}
 	s.humanSent.markReplyOnly(sid, clientMsgID)
 	return done, nil
 }
@@ -580,6 +618,18 @@ func (s *Service) relayLaterOwnerOutcome(ctx context.Context, sid, clientMsgID s
 	}
 	degraded := b.laterTrack.TakeOwnerDegraded(sid, clientMsgID, time.Now())
 	key := keptwatch.CarryKey(sid, keptwatch.OwnerOnce(clientMsgID))
+	var carryItems []relayMsg
+	if !degraded && s.relayLocked(context.WithoutCancel(ctx)) {
+		if carry, ok := b.st.LaterSends[key]; ok {
+			carryItems = slices.Clone(carry.Items)
+		}
+	}
+	b.mu.Unlock()
+	var failedOnce []string
+	if len(carryItems) > 0 {
+		failedOnce = s.markConsumedConclusions(ctx, carryItems)
+	}
+	b.mu.Lock()
 	laterChanged := false
 	var dropWakeSenders []string
 	if s.relayLocked(context.WithoutCancel(ctx)) {
@@ -587,7 +637,7 @@ func (s *Service) relayLaterOwnerOutcome(ctx context.Context, sid, clientMsgID s
 			if degraded {
 				_, _ = s.settleRelayLaterLocked(sid, key, nil)
 			} else {
-				laterChanged, dropWakeSenders = s.settleRelayLaterLocked(sid, key, carry.Items)
+				laterChanged, dropWakeSenders = s.settleWithConclusionEvidenceLocked(sid, key, carry.Items, failedOnce)
 			}
 		}
 	}
@@ -616,6 +666,9 @@ func (s *Service) withRelayLater(ctx context.Context, machine string, p map[stri
 		return done, err
 	}
 	p["text"] = later + "\n" + text
+	for _, it := range carry.Items {
+		s.autonomyEngine().AttachRelayCarryTaint(s.canonical(machine), id, p, it.ContentTaint, time.Now())
+	}
 	return done, nil
 }
 
@@ -672,18 +725,20 @@ func splitWakeCapHeld(items []relayMsg) (held, others []relayMsg) {
 }
 
 func (s *Service) pruneRelayLaterConvLocked(to string, now time.Time) ([]int64, bool) {
-	return keptwatch.PruneConv(s.relays.st.Later, to, now, relayLaterKeep, relayMsgQueuedAt, relayMsgLaterID, func(m relayMsg) bool {
+	ids, noted := keptwatch.PruneConv(s.relays.st.Later, to, now, relayLaterKeep, relayMsgQueuedAt, relayMsgLaterID, func(m relayMsg) bool {
 		s.noteKeptLocked(keptwatch.Expired, to, m, "")
 		return m.watchedKeptSend() && m.From != to
 	})
+	return append(ids, scheduledrun.PruneConsumedConclusions(s.relays.st.Later, to, s.relays.st.ConsumedConclusions, now.Add(-relayLaterKeep), relayMsgTool, relayMsgOnceID, relayMsgLaterID)...), noted
 }
 
 func (s *Service) pruneRelayLaterAllLocked(now time.Time) ([]int64, []string, bool) {
-	return keptwatch.PruneAll(s.relays.st.Later, s.relays.st.LaterSends, now, relayLaterKeep, ownerLaterKeep, relayLaterKeep,
+	ids, keys, noted := keptwatch.PruneAll(s.relays.st.Later, s.relays.st.LaterSends, now, relayLaterKeep, ownerLaterKeep, relayLaterKeep,
 		relayMsgQueuedAt, relayMsgLaterID, relayLaterSendAt, func(conv string, m relayMsg) bool {
 			s.noteKeptLocked(keptwatch.Expired, conv, m, "")
 			return m.watchedKeptSend() && m.From != conv
 		})
+	return append(ids, scheduledrun.PruneConsumedConclusions(s.relays.st.Later, "", s.relays.st.ConsumedConclusions, now.Add(-relayLaterKeep), relayMsgTool, relayMsgOnceID, relayMsgLaterID)...), keys, noted
 }
 
 func (s *Service) pruneRelayLaterLocked(now time.Time) {

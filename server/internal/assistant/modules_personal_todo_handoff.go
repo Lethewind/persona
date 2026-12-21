@@ -26,7 +26,7 @@ func (p personalTodoPort) HandoffOffers(ctx context.Context, id modapi.PersonalT
 		return modapi.PersonalTodoHandoffOffers{}, err
 	}
 	cfg := p.s.settings(ctx)
-	h := p.s.handoffTargets(ctx, cfg, nil)
+	h, _ := p.s.collectHandoffTargets(ctx, cfg, nil, false)
 	offers := h.Targets(allConversations)
 	lang := i18n.From(ctx).Or(p.s.lang(ctx))
 	offers.Presets = []assistantwire.InboxHandoffPreset{

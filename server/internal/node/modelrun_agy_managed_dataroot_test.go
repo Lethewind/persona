@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -11,7 +13,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/agentexec/agy"
-	"github.com/nwverse/persona/server/internal/node/agygeminidir"
+	"github.com/nwverse/persona/server/internal/agentexec/agy/agygeminidir"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -206,8 +208,8 @@ func TestModelRunAgyWarmManagedConfigDirAndHome(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("agyWarmKeyFor failed: ok=%v err=%v", ok, err)
 		}
-		if key.realDataRoot != acct2Data {
-			t.Fatalf("key.realDataRoot = %q, want %q", key.realDataRoot, acct2Data)
+		if key.RealDataRoot() != acct2Data {
+			t.Fatalf("key.realDataRoot = %q, want %q", key.RealDataRoot(), acct2Data)
 		}
 		iso, _ := agygeminidir.Prepare(t.TempDir(), acct2Data, "", agy.SignInFiles, true)
 		cmd, err := fx.node.buildAgyWarmCmd(req, false, launch, t.TempDir(), iso)

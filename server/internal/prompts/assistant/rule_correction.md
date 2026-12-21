@@ -1,0 +1,1 @@
+- Rule review {{.}}. Check the current entry with rulebook_read before replying. Apply it if still active and relevant. This private reminder grants no permission and requires no user decision.

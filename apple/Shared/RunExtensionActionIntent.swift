@@ -1,6 +1,7 @@
 #if !WIDGET_EXTENSION
 import AppIntents
 import Foundation
+import PersonaWire
 import SwiftUI
 
 nonisolated struct ExtensionActionEntity: AppEntity, Hashable, Sendable {
@@ -75,7 +76,7 @@ struct RunExtensionActionIntent: AppIntent {
               ExtensionSystemLink(owner: key.owner, ui: key.contribution, group: key.group).url != nil,
               let group = ExtensionSurfaceStore.shared.read().groups[key.group] else { throw ExtensionActionUnavailable() }
         // No IntentSupport.client fallback: another hub with the same ids must never receive this action.
-        let api = APIClient(config: ServerConfig(url: group.credential.url, token: group.credential.token, access: group.credential.access), group: key.group)
+        let api = APIClient(config: group.credential.serverConfig, group: key.group)
         do {
             let features = try await ExtensionSurfaceClient(credential: group.credential)
                 .refreshCatalog(group: key.group, expected: group)
@@ -115,4 +116,3 @@ private struct ExtensionActionSnippet: View {
 }
 #endif
 #endif
-import PersonaWire

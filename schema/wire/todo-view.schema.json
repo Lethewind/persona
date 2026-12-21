@@ -153,6 +153,25 @@
       "type": "string",
       "enum": ["answer", "open_only"]
     },
+    "TodoExecutionPermission": {
+      "description": "The manager's permission offer for a writable continuation of this specific read-only assignment. An empty allowed_modes blocks execution. Only the owner's explicit selection can authorize a new mode.",
+      "type": "object",
+      "required": ["mode", "source", "allowed_modes"],
+      "properties": {
+        "revision": {"type": "string"},
+        "role_handle": {"type": "string"},
+        "machine": {"type": "string"},
+        "agent": {"type": "string"},
+        "launcher": {"type": "string"},
+        "host": {"type": "string"},
+        "mode": {"type": "string"},
+        "source": {"type": "string"},
+        "allowed_modes": {"type": "array", "items": {"type": "string"}},
+        "reason": {"type": "string"},
+        "workspace": {"type": "string"},
+        "role_label": {"type": "string"}
+      }
+    },
     "OwnerAskOption": {
       "description": "One option of a decision, as its card lists it.",
       "type": "object",
@@ -165,6 +184,9 @@
         "leads_to": {
           "type": "string",
           "description": "What choosing it leads to, in one line; absent when the ask did not say."
+        },
+        "execution_permission": {
+          "$ref": "#/$defs/TodoExecutionPermission"
         }
       }
     },
@@ -636,6 +658,14 @@
         "option": {
           "type": "string",
           "description": "The label of one of a decision's options, as its ask lists it; the recommended one takes the recommendation."
+        },
+        "execution_mode": {
+          "type": "string",
+          "description": "With an option offering execution permission, the mode the owner chose for this continuation."
+        },
+        "execution_revision": {
+          "type": "string",
+          "description": "The displayed execution permission revision, to reject a stale offer before recording any decision."
         },
         "response": {
           "type": "string",

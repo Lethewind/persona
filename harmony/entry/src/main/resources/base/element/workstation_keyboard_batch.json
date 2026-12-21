@@ -42,9 +42,12 @@
     { "name": "hover_deck_approved_toast", "value": "Approval sent" },
     { "name": "hover_deck_denied_toast", "value": "Action denied" },
     { "name": "hover_deck_deny_confirm_title", "value": "Deny agent action?" },
+    { "name": "hover_deck_live_call", "value": "Live call · {elapsed}" },
     { "name": "hover_deck_live_caught_up", "value": "All agents idle" },
+    { "name": "hover_deck_live_recording", "value": "Recording · {title}" },
     { "name": "hover_deck_live_waiting", "value": "{count} waiting for approval" },
     { "name": "hover_deck_live_working", "value": "{count} working" },
+    { "name": "hover_deck_queue_more", "value": "+{count} more" },
     { "name": "hover_deck_quick_approve", "value": "Approve" },
     { "name": "hover_deck_quick_deny", "value": "Deny" },
     { "name": "hover_deck_quick_jump", "value": "Jump" },
@@ -91,6 +94,8 @@
     { "name": "workstation_shortcuts_cat_panes", "value": "Panes & Focus" },
     { "name": "workstation_shortcuts_cat_workbench", "value": "Code & Workbench" },
     { "name": "workstation_shortcuts_subtitle", "value": "Hardware keyboard & workstation controls" },
+    { "name": "workstation_shortcuts_filter_placeholder", "value": "Filter shortcuts" },
+    { "name": "workstation_shortcuts_filter_empty", "value": "No matching shortcuts" },
     { "name": "workstation_shortcuts_title", "value": "Keyboard Shortcuts" },
     { "name": "workstation_splitter_label", "value": "Resize workbench pane" }
   ]

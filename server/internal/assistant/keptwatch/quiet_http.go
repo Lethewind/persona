@@ -6,10 +6,83 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+const (
+	QuietMessageTextMost  = 4000 // runes, matching extEventBodyMost
+	QuietMessageTitleMost = 100  // runes, matching extEventNameMost
+)
+
+var quietIdempotencyRe = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$`)
+
+func ValidateQuietMessageInput(rawTargetID string, in assistantwire.QuietMessageRequest, validSession func(string) bool, canonical func(string) string) (targetID, text, fromTitle, idempotencyKey, fromMachine, fromSession string, qerr *QuietMessageError) {
+	text = Text(in.Text)
+	if text == "" {
+		return "", "", "", "", "", "", NewQuietMessageError(http.StatusBadRequest, "invalid_params", "text is required", 0)
+	}
+	if utf8.RuneCountInString(text) > QuietMessageTextMost {
+		return "", "", "", "", "", "", NewQuietMessageError(http.StatusBadRequest, "invalid_params", "text exceeds 4000 characters", 0)
+	}
+	fromTitle = Title(in.FromTitle)
+	if utf8.RuneCountInString(fromTitle) > QuietMessageTitleMost {
+		return "", "", "", "", "", "", NewQuietMessageError(http.StatusBadRequest, "invalid_params", "from_title exceeds 100 characters", 0)
+	}
+	idempotencyKey = strings.TrimSpace(in.IdempotencyKey)
+	if idempotencyKey != "" && !quietIdempotencyRe.MatchString(idempotencyKey) {
+		return "", "", "", "", "", "", NewQuietMessageError(http.StatusBadRequest, "invalid_params", "idempotency_key must be 1..128 characters of [A-Za-z0-9_.:/-] starting with an alphanumeric character", 0)
+	}
+	if in.FromSession != nil {
+		fm := strings.TrimSpace(in.FromSession.MachineID.String())
+		fs := strings.TrimSpace(in.FromSession.SessionID.String())
+		if (fm == "") != (fs == "") {
+			return "", "", "", "", "", "", NewQuietMessageError(http.StatusBadRequest, "invalid_params", "from_session.machine_id and from_session.session_id must be supplied together", 0)
+		}
+		if fm != "" {
+			if !validSession(fm) || !validSession(fs) {
+				return "", "", "", "", "", "", NewQuietMessageError(http.StatusBadRequest, "invalid_params", "from_session.machine_id or from_session.session_id is invalid", 0)
+			}
+			fromMachine = canonical(fm)
+			fromSession = fs
+		}
+	}
+	targetID = strings.TrimSpace(rawTargetID)
+	if targetID == "" {
+		return "", "", "", "", "", "", NewQuietMessageError(http.StatusBadRequest, "invalid_params", "conversation id is required", 0)
+	}
+	return targetID, text, fromTitle, idempotencyKey, fromMachine, fromSession, nil
+}
+
+func QuietSendToMessageRequest(in assistantwire.QuietSendRequest) assistantwire.QuietMessageRequest {
+	req := assistantwire.QuietMessageRequest{
+		Text:           in.Text,
+		FromTitle:      in.FromTitle,
+		IdempotencyKey: in.IdempotencyKey,
+	}
+	if in.FromMachineID != "" || in.FromSessionID != "" {
+		req.FromSession = &assistantwire.QuietMessageFromSession{
+			MachineID: in.FromMachineID,
+			SessionID: in.FromSessionID,
+		}
+	}
+	return req
+}
+
+func QuietReceipt(targetID string, qCount int, expAt time.Time, dedup bool) assistantwire.QuietMessageReceipt {
+	return assistantwire.QuietMessageReceipt{
+		Kept:           true,
+		Deduplicated:   dedup,
+		ConversationID: wireids.ConversationID(targetID),
+		QueuedCount:    qCount,
+		ExpiresAt:      Expiry(expAt),
+	}
+}
 
 type QuietCaller struct {
 	rateKey      string

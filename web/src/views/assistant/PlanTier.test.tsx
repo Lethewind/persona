@@ -44,6 +44,20 @@ afterEach(async () => {
   forgetProviderNames();
 });
 
+it("names the explicit tool approval mode, preserving inherited and read-only task labels", async () => {
+  await render(plan([
+    task({ permission: "default" }),
+    task({ title: "重构", permission: "auto" }),
+    task({ title: "记录" }),
+    task({ title: "审查", readonly: true, permission: "bypassPermissions" }),
+  ]));
+  expect(host.textContent).toContain("逐项确认");
+  expect(host.textContent).toContain("自动审批");
+  expect(host.textContent).toContain("默认权限");
+  expect(host.textContent).toContain("已要求只读");
+  expect(host.textContent).not.toContain("完全访问");
+});
+
 it("shows presets, explicit models and plain Claude without reading provider names", async () => {
   await render(plan([
     task({ tier: "review" }),

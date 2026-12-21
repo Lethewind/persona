@@ -1,6 +1,6 @@
 // Package roundbind binds a supervision round to the session link that stands for it: it owns where each link's round
 // starts (RoundBases), which clean end and session stand for the round next to an interrupted child (RoundProofs), and
-// the turn ends being judged (Judging).
+// the turn ends being judged (Judging), and whether saved acceptance proof still belongs to the current round.
 //
 //persona:layer application
 package roundbind

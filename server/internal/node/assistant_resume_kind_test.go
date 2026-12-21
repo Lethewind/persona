@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -6,9 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 const (
@@ -16,24 +15,6 @@ const (
 	codexKindLauncher  = "cx_kind"
 	claudeConversation = "5d0c1a52-3f0e-4b8a-9a51-6f2b7c9e0d14"
 )
-
-// probedLaunchers answers the launcher probe for these names (agent by name) for the test's length.
-func probedLaunchers(t *testing.T, agents map[string]string) {
-	t.Helper()
-	probeCache.Lock()
-	for name, agent := range agents {
-		probeCache.at[name], probeCache.got[name] = time.Now(), proto.LauncherDetail{Agent: agent}
-	}
-	probeCache.Unlock()
-	t.Cleanup(func() {
-		probeCache.Lock()
-		for name := range agents {
-			delete(probeCache.at, name)
-			delete(probeCache.got, name)
-		}
-		probeCache.Unlock()
-	})
-}
 
 // kindTestNode is a node with a Codex thread (testThread) and a Claude transcript (claudeConversation) on disk.
 func kindTestNode(t *testing.T) *Node {

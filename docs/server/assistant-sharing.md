@@ -117,7 +117,7 @@ than requiring per-conversation claims:
 | `DELETE /api/v1/admin/managers/{id}/owner` | `{expected_revision,reason}` unbinds the manager and writes `manager_owner_binding_audit` |
 
 The primary hub checks the current manager-owner binding for assistant management
-and public reads (`server/internal/hub/sharing_admin_assistant.go`).
+and public reads (`server/internal/hub/publicshare/sharing_admin_assistant.go`).
 
 - An unbound manager returns `manager_owner_unbound` for creation, `/link`, and widening
   (pointing to **Hub Admin › Sharing › Sharing owners › Assistants**). The recorded owner

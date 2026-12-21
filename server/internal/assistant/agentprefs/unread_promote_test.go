@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/platform"
@@ -270,6 +271,31 @@ func TestAutoPromoteCrossTurnRaceColdCacheAndFailOpen(t *testing.T) {
 	if _, stale := c.StaleSeenReceiptFor("mac", "folded-1", nil, time.Time{}, false); stale {
 		t.Fatal("legacy receipt without observed_at should still be accepted")
 	}
+}
+
+// Promotions loaded after a list was told republish it only when an unloaded snapshot answered one of its rows (fail
+// open): a list no promotion could change is already what the load would tell, and telling it again copies it whole.
+func TestPromotedLoadRepublishesOnlyAfterAFailOpenAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) { // Wait: the load runs on its own goroutine
+		unread := func(id string, child bool) proto.Session {
+			return proto.Session{SessionID: id, State: proto.StateUnread, IsSubagent: child}
+		}
+		for _, tc := range []struct {
+			name string
+			list []proto.Session
+			want int
+		}{
+			{"no row a promotion changes", []proto.Session{unread("top", false), {SessionID: "idle", State: proto.StateIdle, IsSubagent: true}}, 0},
+			{"an Agent-introduced unread row", []proto.Session{unread("top", false), unread("child", true)}, 1},
+		} {
+			c, h := newPrefs(t, &platformtest.MemStore{})
+			c.ProjectQuietUnread("mac", tc.list, time.Now(), nil, nil)
+			synctest.Wait()
+			if !c.promotedReady() || h.refreshes != tc.want {
+				t.Errorf("%s: loaded %v, republished %d times, want %d", tc.name, c.promotedReady(), h.refreshes, tc.want)
+			}
+		}
+	})
 }
 
 func TestUnreadPromoteHardCapAndCoalescing(t *testing.T) {

@@ -7,7 +7,7 @@ import { applyMachine, getState } from "../lib/store";
 import { credentialOwner, handleUnauthorized, setToken } from "../lib/api";
 import { onOpenNewAgent, openNewAgent, type NewAgentPreset, type WorkspaceTarget } from "../lib/new-agent";
 import { resetManagerChoice, setRosterDefault } from "../lib/manager-choice";
-import { refreshWorkspaceCatalog } from "../lib/workspace-catalog";
+import { refreshWorkspaceCatalog } from "../lib/workspace-catalog-more";
 import { NewAgent } from "./NewAgent";
 import { resetModelListsForTests } from "../lib/session-models";
 import type { LauncherModels, PickerTier } from "../lib/launcher-models";

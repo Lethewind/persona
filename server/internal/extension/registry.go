@@ -248,8 +248,11 @@ type Registry struct {
 	now            func() time.Time
 	// yields: built-in plugins an installed one of the same id takes the place of (Yields); yielded: those put aside.
 	handoffs map[string]bool
-	yields   map[string]bool
-	yielded  map[string]*Extension
+	// autoHandoffs are the built-in ids whose host explicitly opted into the
+	// unattended built-in-to-market handoff (AllowAutoBuiltinHandoff).
+	autoHandoffs map[string]bool
+	yields       map[string]bool
+	yielded      map[string]*Extension
 	// devSecrets are the secrets of the extensions being written (SourceDev), in memory only.
 	devSecrets map[string]map[string]string
 	// refSchemes: the schemes each extension's secrets reference, by id (secret_refs.go), noted at each read.
@@ -275,7 +278,7 @@ type keptOff struct {
 func NewRegistry(dir string, store Store, seal Sealer, build int64) *Registry {
 	return &Registry{dir: dir, store: store, seal: seal, build: build, platform: runtime.GOOS + "-" + runtime.GOARCH,
 		extensions: map[string]*Extension{}, reserved: map[string]map[string]string{}, previews: map[string]*Preview{}, now: time.Now,
-		handoffs: map[string]bool{}, yields: map[string]bool{}, yielded: map[string]*Extension{},
+		handoffs: map[string]bool{}, autoHandoffs: map[string]bool{}, yields: map[string]bool{}, yielded: map[string]*Extension{},
 		moduleHolds: map[string]moduleHold{}, dormant: map[string]Record{}}
 }
 

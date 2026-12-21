@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -11,7 +13,8 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/agentexec/agy"
-	"github.com/nwverse/persona/server/internal/node/agygeminidir"
+	"github.com/nwverse/persona/server/internal/agentexec/agy/agygeminidir"
+	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -79,7 +82,7 @@ func TestAgyWarmShellLauncherKeepsFileSignIn(t *testing.T) {
 	t.Setenv(agy.FileSignInEnv, "")
 	os.Unsetenv(agy.FileSignInEnv)
 	for _, token := range []bool{true, false} {
-		cmd, err := (&Node{}).buildAgyWarmCmd(proto.ModelRunParams{Launcher: "agy"}, false, agyWarmLaunch{}, t.TempDir(), agyTokenIso(t, token, token))
+		cmd, err := (&Node{}).buildAgyWarmCmd(proto.ModelRunParams{Launcher: "agy"}, false, modelpool.Launch{}, t.TempDir(), agyTokenIso(t, token, token))
 		if err != nil {
 			t.Fatal(err)
 		}

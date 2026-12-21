@@ -26,17 +26,22 @@ var (
 
 // UpgradeCheck reports whether this executable can start against the installation's current databases. It reads
 // the journal, configuration and ledgers without using any startup or installer entry point.
-func UpgradeCheck(ctx context.Context, out io.Writer) (bool, error) {
-	return updateprogram.CheckUpgrade(ctx, out)
+func UpgradeCheck(ctx context.Context, out io.Writer, allowClientIncompat bool) (bool, error) {
+	return updateprogram.CheckUpgrade(ctx, out, allowClientIncompat, decodeHubJSON)
+}
+
+// decodeHubJSON decodes hub.json into the whole Config, as the hub's start does: the upgrade check refuses what it would.
+func decodeHubJSON(raw []byte) error {
+	return json.Unmarshal(raw, new(Config))
 }
 
 func inspectUpgrade(ctx context.Context, home string, declaration func() (json.RawMessage, error),
 	compatibility func(db.MigrationTrack) db.CompatibilityPolicy) (upgradeVerdict, error) {
-	return updateprogram.InspectUpgrade(ctx, home, declaration, compatibility)
+	return updateprogram.InspectUpgrade(ctx, home, declaration, compatibility, decodeHubJSON)
 }
 
 func inspectUpgradeWithContract(ctx context.Context, home string, declaration func() (json.RawMessage, error),
 	compatibility func(db.MigrationTrack) db.CompatibilityPolicy,
 	contractCheck func(db.Sets) ([]db.MigrationContractViolation, error)) (upgradeVerdict, error) {
-	return updateprogram.InspectUpgradeWithContract(ctx, home, declaration, compatibility, contractCheck)
+	return updateprogram.InspectUpgradeWithContract(ctx, home, declaration, compatibility, contractCheck, decodeHubJSON)
 }

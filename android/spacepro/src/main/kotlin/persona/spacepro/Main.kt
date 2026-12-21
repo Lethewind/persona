@@ -32,8 +32,8 @@ const val OVERVIEW_WINDOW_ID = "persona_overview_window"
 
 /**
  * Multi-container Spatial Compose entry point for Persona on PICO Space Pro (PICO OS 6 / BOM 6.3.4).
- * Each container collects only `(spatialAppearance, selectedLanguageTag)` at its theme root so
- * message/terminal/voice updates never recompose unrelated sibling windows.
+ * Each container collects only `(spatialAppearance, selectedLanguageTag, spatialTypographyScale)` at its
+ * theme root so message/terminal/voice updates never recompose unrelated sibling windows.
  */
 fun personaSpatialApp(scope: SpatialAppScope) = with(scope) {
     val controller = SpatialAppController.shared
@@ -160,11 +160,17 @@ private fun ScopedSpatialTheme(
     content: @Composable () -> Unit,
 ) {
     val initial = remember(controller) {
-        controller.state.value.let { it.spatialAppearance to it.selectedLanguageTag }
+        controller.state.value.let { Triple(it.spatialAppearance, it.selectedLanguageTag, it.spatialTypographyScale) }
     }
     val prefsFlow = remember(controller) {
-        controller.state.map { it.spatialAppearance to it.selectedLanguageTag }.distinctUntilChanged()
+        controller.state.map { Triple(it.spatialAppearance, it.selectedLanguageTag, it.spatialTypographyScale) }
+            .distinctUntilChanged()
     }
     val prefs by prefsFlow.collectAsState(initial = initial)
-    SpatialWindowTheme(appearance = prefs.first, languageTag = prefs.second, content = content)
+    SpatialWindowTheme(
+        appearance = prefs.first,
+        languageTag = prefs.second,
+        typographyScale = prefs.third,
+        content = content,
+    )
 }

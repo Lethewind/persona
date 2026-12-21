@@ -1,3 +1,5 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -197,24 +200,24 @@ unset CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR ANTHROPIC_AUTH_TOKEN`)
 func TestClaudeResultOfACheck(t *testing.T) {
 	ok := "banner from zshrc\n" + `{"type":"result","subtype":"success","is_error":false,"duration_ms":2310,"result":"ok",` +
 		`"modelUsage":{"vendor/model-a":{"inputTokens":12},"m":{"inputTokens":3}}}`
-	r, found := claudeResult(ok)
-	if !found || r.isError || r.result != "ok" || r.millis != 2310 || r.model != "vendor/model-a" {
+	r, found := modelpool.ParseClaudeResult(ok)
+	if !found || r.IsError() || r.Result() != "ok" || r.Millis() != 2310 || r.Model() != "vendor/model-a" {
 		t.Fatalf("%+v %v", r, found)
 	}
 	bad := `{"type":"result","subtype":"success","is_error":true,"result":"API Error: 401 invalid API key","duration_ms":800}`
-	if r, found := claudeResult(bad); !found || !r.isError || !strings.Contains(r.result, "401") {
+	if r, found := modelpool.ParseClaudeResult(bad); !found || !r.IsError() || !strings.Contains(r.Result(), "401") {
 		t.Fatalf("%+v %v", r, found)
 	}
-	if _, found := claudeResult("zsh: command not found: cc_nope"); found {
+	if _, found := modelpool.ParseClaudeResult("zsh: command not found: cc_nope"); found {
 		t.Fatal("not a result")
 	}
 	// iTerm's shell integration prints its escape codes (with a "{"-free payload) right before the JSON, no newline.
 	marked := "GITSTATUS_LOG_LEVEL=DEBUG\n\x1b]1337;RemoteHost=me@box\x07\x1b]1337;CurrentDir=/Users/me\x07" +
 		`{"type":"result","subtype":"success","is_error":false,"duration_ms":3696,"result":"ok","modelUsage":{"m":{}}}`
-	if r, found := claudeResult(marked); !found || r.isError || r.result != "ok" {
+	if r, found := modelpool.ParseClaudeResult(marked); !found || r.IsError() || r.Result() != "ok" {
 		t.Fatalf("behind escape codes: %+v %v", r, found)
 	}
-	if _, found := claudeResult(`progress {"step":1}`); found {
+	if _, found := modelpool.ParseClaudeResult(`progress {"step":1}`); found {
 		t.Fatal("a JSON object that is no result")
 	}
 }
@@ -237,33 +240,33 @@ func TestClaudeResultOfAVerboseArray(t *testing.T) {
 			array(init, assistant, rate, resultOK) + "\x1b[0m\n",
 		"banner on the line": "last login today " + array(init, assistant, resultOK),
 	} {
-		r, found := claudeResult(out)
-		if !found || r.isError || r.result != "ok" || r.subtype != "success" || r.millis != 5502 || r.model != "vendor/model-a" || r.usage.InputTokens != 12 {
+		r, found := modelpool.ParseClaudeResult(out)
+		if !found || r.IsError() || r.Result() != "ok" || r.Subtype() != "success" || r.Millis() != 5502 || r.Model() != "vendor/model-a" || r.Usage().InputTokens != 12 {
 			t.Errorf("%s: %+v %v", name, r, found)
 		}
 	}
 
 	// The last result element is the answer; an error result is an error by the same rules as the single object.
 	failed := `{"type":"result","subtype":"success","is_error":true,"result":"API Error: 401 invalid API key","duration_ms":800}`
-	if r, found := claudeResult(array(init, assistant, failed)); !found || !r.isError || !strings.Contains(r.result, "401") {
+	if r, found := modelpool.ParseClaudeResult(array(init, assistant, failed)); !found || !r.IsError() || !strings.Contains(r.Result(), "401") {
 		t.Errorf("is_error: %+v %v", r, found)
 	}
 	maxTurns := `{"type":"result","subtype":"error_max_turns","is_error":false,"duration_ms":900}`
-	if r, found := claudeResult(array(init, assistant, maxTurns)); !found || !r.isError || r.subtype != "error_max_turns" || !r.bare {
+	if r, found := modelpool.ParseClaudeResult(array(init, assistant, maxTurns)); !found || !r.IsError() || r.Subtype() != "error_max_turns" || !r.Bare() {
 		t.Errorf("subtype: %+v %v", r, found)
 	}
-	if r, found := claudeResult(array(init, resultOK, failed)); !found || !r.isError {
+	if r, found := modelpool.ParseClaudeResult(array(init, resultOK, failed)); !found || !r.IsError() {
 		t.Errorf("last result wins: %+v %v", r, found)
 	}
 
 	// No result element, or no array at all: not an answer.
-	if _, found := claudeResult(array(init, assistant, rate)); found {
+	if _, found := modelpool.ParseClaudeResult(array(init, assistant, rate)); found {
 		t.Error("an array without a result element")
 	}
-	if _, found := claudeResult(`[{"type":"result","subtype":"success","result":"ok"`); found {
+	if _, found := modelpool.ParseClaudeResult(`[{"type":"result","subtype":"success","result":"ok"`); found {
 		t.Error("a truncated array")
 	}
-	if _, found := claudeResult(`progress [{"step":1}]`); found {
+	if _, found := modelpool.ParseClaudeResult(`progress [{"step":1}]`); found {
 		t.Error("an array that is no event list")
 	}
 }
@@ -360,25 +363,6 @@ func TestWithSettingsEnvNotesAPIKeyHelper(t *testing.T) {
 	if p := withSettingsEnv(Probe{Agent: "claude", Args: []string{"--settings", "~/helper-only.json"}, Env: map[string]string{}}, home); p.keyHelper != "print-key" {
 		t.Fatalf("helper-only settings: %q", p.keyHelper)
 	}
-}
-
-// inLoginShell runs script the way loginShell does (`<shell> -ic`), with defs as the shell's rc file and nothing else
-// from this machine: zsh reads $ZDOTDIR/.zshrc, bash ~/.bashrc.
-func inLoginShell(t *testing.T, shell, defs, script string) string {
-	t.Helper()
-	path, err := exec.LookPath(shell)
-	if err != nil {
-		t.Skip("no " + shell)
-	}
-	dir := t.TempDir()
-	rc := map[string]string{"zsh": ".zshrc", "bash": ".bashrc"}[shell]
-	if err := os.WriteFile(filepath.Join(dir, rc), []byte(defs), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(context.Background(), path, "-ic", script)
-	cmd.Env = []string{"HOME=" + dir, "ZDOTDIR=" + dir, "PATH=/usr/bin:/bin", "USER=tester", "TERM=dumb"}
-	out, _ := cmd.Output()
-	return string(out)
 }
 
 // Machines without zsh run the probe in bash (loginShellProgram), Windows in Git Bash: the harness has to parse there

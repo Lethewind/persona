@@ -35,9 +35,9 @@ func TestSnapshotCollaborationRoles(t *testing.T) {
 		heading        string
 		missingProfile string
 	}{
-		{"", "协作角色（按任务和角色描述选择 `tier`）", "模型方案已不存在"},
-		{"English", "Collaboration roles (choose `tier` by task and role description)", "Missing model profile"},
-		{"日本語", "協力ロール（タスクに合う説明から `tier` を選ぶ）", "モデルプロファイルが見つかりません"},
+		{"", "协作角色（单角色选 `tier`，多阶段交接/独立复核用 `role_pipeline`）", "模型方案已不存在"},
+		{"English", "Collaboration roles (choose `tier` for one worker, or `role_pipeline` for multi-stage handoffs)", "Missing model profile"},
+		{"日本語", "協力ロール（単独実行は `tier`、複数段階の引き継ぎ・独立レビューは `role_pipeline`）", "モデルプロファイルが見つかりません"},
 	} {
 		t.Run(lang.language, func(t *testing.T) {
 			snapshot := Snapshot{

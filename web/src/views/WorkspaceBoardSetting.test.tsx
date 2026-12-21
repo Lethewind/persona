@@ -101,7 +101,7 @@ describe("the workflow board switch", () => {
     expect(calls).toContainEqual({ method: "PUT", path: "/api/v1/workspace-board/settings", body: { enabled: true } });
     expect(sw.getAttribute("aria-checked")).toBe("true");
     expect(sidebarEntry()).not.toBeNull();
-    // turned on here, so on top of the page list, in no group and not under More (lib/sidebar-pages.ts showTurnedOnPage)
+    // turned on here, so on top of the page list, in no group and not under More (lib/sidebar-page-more.ts showTurnedOnPage)
     expect(sidebarEntry()!.closest("[data-page-group]")).toBeNull();
   });
 

@@ -10,12 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/node/workspace/deliveryrepo"
 	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -90,7 +91,7 @@ func loadDeliveryVerifierRegistry(path string) (*deliveryVerifierRegistry, error
 	}
 	reg := &deliveryVerifierRegistry{dir: filepath.Dir(canonical)}
 	for i, entry := range config.Verifiers {
-		repository := normalizeDeliveryRepository(entry.Repository)
+		repository := deliveryrepo.Normalize(entry.Repository)
 		if repository == "" {
 			return nil, fmt.Errorf("verifier %d has an invalid repository", i+1)
 		}
@@ -115,101 +116,14 @@ func loadDeliveryVerifierRegistry(path string) (*deliveryVerifierRegistry, error
 	return reg, nil
 }
 
-func normalizeDeliveryRepository(raw string) string {
-	raw = strings.ToLower(strings.TrimSpace(raw))
-	raw = strings.TrimSuffix(raw, ".git")
-	if raw == "" || strings.ContainsAny(raw, "?#\r\n\t ") {
-		return ""
-	}
-	if strings.Contains(raw, "://") {
-		raw = strings.TrimPrefix(raw, "https://")
-		raw = strings.TrimPrefix(raw, "http://")
-	}
-	raw = strings.Trim(raw, "/")
-	parts := strings.Split(raw, "/")
-	if len(parts) < 2 {
-		return ""
-	}
-	for i, part := range parts {
-		if part == "" || part == "." || part == ".." {
-			return ""
-		}
-		if i == 0 && strings.Contains(part, ":") {
-			host, portText, ok := strings.Cut(part, ":")
-			if !ok || host == "" || portText == "" || strings.Contains(portText, ":") || !validDeliveryHost(host) {
-				return ""
-			}
-			port, err := strconv.Atoi(portText)
-			if err != nil || port < 1 || port > 65535 {
-				return ""
-			}
-			continue
-		}
-		if !validDeliveryHost(part) {
-			return ""
-		}
-	}
-	return raw
-}
-
-func validDeliveryHost(part string) bool {
-	if part == "" || part == "." || part == ".." {
-		return false
-	}
-	for _, r := range part {
-		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || strings.ContainsRune("._-", r)) {
-			return false
-		}
-	}
-	return true
-}
-
-type deliveryRepoRef struct {
-	host string
-	path string
-}
-
-func splitDeliveryRepository(raw string) deliveryRepoRef {
-	normalized := normalizeDeliveryRepository(raw)
-	first, rest, ok := strings.Cut(normalized, "/")
-	if !ok {
-		return deliveryRepoRef{}
-	}
-	if strings.Contains(first, ".") || strings.Contains(first, ":") || first == "localhost" {
-		return deliveryRepoRef{host: first, path: rest}
-	}
-	return deliveryRepoRef{path: normalized}
-}
-
-func requestDeliveryRepo(repository, repositoryURL string) deliveryRepoRef {
-	if u, err := url.Parse(strings.TrimSpace(repositoryURL)); err == nil && u.Host != "" && u.User == nil &&
-		(u.Scheme == "https" || u.Scheme == "http") {
-		path := strings.Trim(strings.TrimSuffix(u.Path, ".git"), "/")
-		if path != "" {
-			return deliveryRepoRef{host: strings.ToLower(u.Host), path: strings.ToLower(path)}
-		}
-	}
-	return splitDeliveryRepository(repository)
-}
-
-func (r deliveryRepoRef) matches(configured deliveryRepoRef) bool {
-	if r.path == "" || configured.path == "" || r.path != configured.path {
-		return false
-	}
-	if configured.host == "" {
-		return true // an explicitly path-only registration deliberately applies to every host
-	}
-	return r.host != "" && r.host == configured.host
-}
-
 func (r *deliveryVerifierRegistry) match(repository, repositoryURL string) *deliveryVerifier {
 	if r == nil {
 		return nil
 	}
-	requested := requestDeliveryRepo(repository, repositoryURL)
+	requested := deliveryrepo.Requested(repository, repositoryURL)
 	for i := range r.verifiers {
-		configured := splitDeliveryRepository(r.verifiers[i].repository)
-		if requested.matches(configured) {
+		configured := deliveryrepo.Split(r.verifiers[i].repository)
+		if requested.Matches(configured) {
 			return &r.verifiers[i]
 		}
 	}
@@ -234,8 +148,8 @@ func (n *Node) deliveryGateStatus(ctx context.Context, p repositorywire.Delivery
 	if verifier == nil {
 		return repositorywire.DeliveryGateStatusResult{}, &rpc.Error{Code: "not_configured", Message: "no delivery gate verifier is configured for this repository"}
 	}
-	repo := requestDeliveryRepo(p.Repository, p.RepositoryURL)
-	return verifier.run(ctx, n.deliveryVerifiers.dir, repo.path, sha)
+	repo := deliveryrepo.Requested(p.Repository, p.RepositoryURL)
+	return verifier.run(ctx, n.deliveryVerifiers.dir, repo.Path(), sha)
 }
 
 func (v *deliveryVerifier) run(parent context.Context, dir, repository, sha string) (repositorywire.DeliveryGateStatusResult, error) {
@@ -314,15 +228,15 @@ func (n *Node) deliveryCommitExists(ctx context.Context, p repositorywire.Delive
 	defer releaseDeliveryVerifySlot()
 	root, err := n.deliveryCheckoutRoot(ctx, p.Cwd)
 	if err != nil {
-		return out, &rpc.Error{Code: "invalid_params", Message: "a trusted task checkout is required"}
+		return out, err
 	}
 	if origin, err := git(ctx, root, "config", "--get", "remote.origin.url"); err == nil {
 		canonical := canonicalGitOrigin(strings.TrimSpace(origin), root)
 		if !strings.HasPrefix(canonical, "file:") {
 			out.Origin = canonical
 		}
-		requested := requestDeliveryRepo(p.Repository, p.RepositoryURL)
-		if out.Origin != "" && requested.path != "" && !deliveryOriginMatches(out.Origin, requested) {
+		requested := deliveryrepo.Requested(p.Repository, p.RepositoryURL)
+		if out.Origin != "" && requested.Path() != "" && !requested.MatchesOrigin(out.Origin) {
 			return out, &rpc.Error{Code: "repository_mismatch", Message: "the task checkout belongs to a different repository"}
 		}
 	}
@@ -342,6 +256,8 @@ func (n *Node) deliveryCommitExists(ctx context.Context, p repositorywire.Delive
 	return out, nil
 }
 
+// deliveryCheckoutRoot is the repository root of the task checkout at cwd. Each way it refuses the checkout is an
+// *rpc.Error with a code and a sentence of its own, so the manager's delivery report can say which it was.
 func (n *Node) deliveryCheckoutRoot(ctx context.Context, cwd string) (string, error) {
 	cwd = strings.TrimSpace(cwd)
 	if cwd == "~" {
@@ -350,37 +266,39 @@ func (n *Node) deliveryCheckoutRoot(ctx context.Context, cwd string) (string, er
 		cwd = filepath.Join(n.home, strings.TrimPrefix(cwd, "~/"))
 	}
 	if !filepath.IsAbs(cwd) {
-		return "", errors.New("checkout path must be absolute")
+		return "", &rpc.Error{Code: repositorywire.DeliveryCheckoutNotAbsolute, Message: "the task checkout path is not absolute"}
 	}
 	dir, err := n.realPath(filepath.Clean(cwd))
 	if err != nil {
-		return "", err
+		return "", deliveryCheckoutRefusal(err)
 	}
 	if err := n.offLimitsResolved(dir); err != nil {
-		return "", err
+		return "", deliveryCheckoutRefusal(err)
 	}
 	rootText, err := git(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", errors.New("the task checkout is not a readable Git repository")
+		return "", &rpc.Error{Code: proto.CodeNotGit, Message: "the task checkout is not a readable Git repository"}
 	}
 	root, err := n.realPath(strings.TrimSpace(rootText))
 	if err != nil {
-		return "", err
+		return "", deliveryCheckoutRefusal(err)
 	}
 	if err := n.offLimitsResolved(root); err != nil {
-		return "", err
+		return "", deliveryCheckoutRefusal(err)
 	}
 	return root, nil
 }
 
-func deliveryOriginMatches(origin string, requested deliveryRepoRef) bool {
-	if strings.HasPrefix(strings.ToLower(origin), "file:") {
-		return false
+// deliveryCheckoutRefusal is the refusal for a checkout folder, or its repository root, that the path guard keeps off
+// limits (a secret, iCloud Drive) or that could not be resolved (not there, a loop of links, no permission).
+func deliveryCheckoutRefusal(err error) error {
+	switch {
+	case errors.Is(err, errOffLimits), errors.Is(err, errICloud):
+		return &rpc.Error{Code: repositorywire.DeliveryCheckoutOffLimits, Message: "the task checkout is off limits on this computer"}
+	case errors.Is(err, os.ErrNotExist):
+		return &rpc.Error{Code: proto.CodeNoFolder, Message: "the task checkout folder is not there"}
 	}
-	if at := strings.LastIndex(origin, "@"); at >= 0 {
-		origin = origin[at+1:]
-	}
-	return requested.matches(splitDeliveryRepository(origin))
+	return &rpc.Error{Code: proto.CodeNoFolder, Message: "the task checkout folder cannot be resolved"}
 }
 
 func safeDeliveryURL(raw string) string {

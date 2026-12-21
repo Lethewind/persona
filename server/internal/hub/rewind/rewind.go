@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // The body is read field by field: only the named fields reach the node, so a request cannot make it press anything
@@ -166,7 +167,14 @@ func Handler(d Port) http.HandlerFunc {
 // unsupported conversation rewind therefore touches no file.
 func checkpoint(d Port, w http.ResponseWriter, r *http.Request, sid string, body request) {
 	// 1. The target exists, before the conversation or a single file moves.
-	listOut, ok := d.CallNode(w, r, assistantwire.DeviceCheckpointList, map[string]any{"session_id": sid}, checkpointListTimeout, "hub-rewind.checkpoints_outdated", nil)
+	listOut, ok := d.CallNode(w, r, assistantwire.DeviceCheckpointList, map[string]any{"session_id": sid}, checkpointListTimeout, "hub-rewind.checkpoints_outdated",
+		func(err error) bool { // a folder outside Git has no checkpoint, as for a turn without one (#35821)
+			if re, ok := errors.AsType[*rpc.Error](err); !ok || re.Code != proto.CodeNotGit {
+				return false
+			}
+			d.WriteErrCode(w, http.StatusConflict, "checkpoint_not_found", errors.New("no checkpoint was captured for that turn"))
+			return true
+		})
 	if !ok {
 		return
 	}

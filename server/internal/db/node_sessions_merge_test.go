@@ -447,6 +447,12 @@ func TestNodeSessionMergeProjectionParity(t *testing.T) {
 			NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, SegmentRetired: false}, compareJSON},
 		{"tasks explicit overwrite", NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, Tasks: []string{"old"}},
 			NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start}, compareJSON},
+		{"content taint set newest wins", NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start},
+			NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, ContentTaint: proto.NewContentTaint(proto.TaintSourceInbox, "inbox:9", "lin-9", 3, true, start)}, compareJSON},
+		{"content taint explicit clear newest wins", NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, ContentTaint: proto.NewContentTaint(proto.TaintSourceInbox, "inbox:9", "lin-9", 3, true, start)},
+			NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, ContentTaint: nil}, compareJSON},
+		{"content taint inactive struct normalizes to nil", NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, ContentTaint: proto.NewContentTaint(proto.TaintSourceInbox, "inbox:9", "lin-9", 3, true, start)},
+			NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, ContentTaint: &proto.ContentTaint{}}, compareJSON},
 		{"started_at keeps older", NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start},
 			NodeSession{Launcher: "launcher", Cwd: "/cwd"}, compareJSON},
 		{"legacy observation unknown start", NodeSession{Launcher: "launcher", Cwd: "/cwd", UltracodeProcess: json.RawMessage(`{}`)},
@@ -885,5 +891,29 @@ func TestNodeSessionDiscussionLedgerOutOfOrder(t *testing.T) {
 		if err != nil || rows["room"].DiscussionLedger != want || pending.DiscussionLedger != want {
 			t.Fatalf("stale ledger won at step %d: %v", i, err)
 		}
+	}
+}
+
+func TestMergeNodeSessionContentTaintNewestWins(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	taint := proto.NewContentTaint(proto.TaintSourceInbox, "inbox:1", "lin-1", 3, true, now)
+	older := NodeSession{Launcher: "claude", Cwd: "/example", StartedAt: now, ContentTaint: taint}
+	// Newer snapshot that explicitly cleared taint (owner turn) must stay cleared (nil) after merge.
+	cleared := NodeSession{Launcher: "claude", Cwd: "/example", StartedAt: now, ContentTaint: nil}
+	MergeNodeSession(&cleared, older)
+	if cleared.ContentTaint.Active() {
+		t.Fatalf("cleared ContentTaint was resurrected by older snapshot: %+v", cleared.ContentTaint)
+	}
+	// Newer snapshot carrying taint preserves it across merge.
+	kept := NodeSession{Launcher: "claude", Cwd: "/example", StartedAt: now, ContentTaint: taint}
+	MergeNodeSession(&kept, NodeSession{Launcher: "claude", Cwd: "/example", StartedAt: now})
+	if !kept.ContentTaint.Active() || kept.ContentTaint.Hops != 3 || kept.ContentTaint.Lineage != "lin-1" {
+		t.Fatalf("active ContentTaint lost during merge: %+v", kept.ContentTaint)
+	}
+	// Inactive non-nil ContentTaint normalizes to nil (matching SQL NULL projection).
+	inactive := NodeSession{Launcher: "claude", Cwd: "/example", StartedAt: now, ContentTaint: &proto.ContentTaint{}}
+	MergeNodeSession(&inactive, older)
+	if inactive.ContentTaint != nil {
+		t.Fatalf("inactive ContentTaint should normalize to nil, got %+v", inactive.ContentTaint)
 	}
 }

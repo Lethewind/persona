@@ -465,6 +465,31 @@ type planTestHarness struct {
 	peer     *rpc.Peer
 }
 
+// keepTestPATH makes the node's login shell keep the PATH the test sets, so the fake claude in $HOME/.local/bin
+// answers. On macOS the node starts the account's login shell as a login shell (internal/node shellFlagFor), and
+// /etc/zprofile's path_helper puts /etc/paths and /etc/paths.d ahead of that PATH: Homebrew's /opt/homebrew/bin among
+// them, so a claude installed there would answer instead, signed in or not. As internal/node's fakeClaudeHomeFiles
+// does: ~/.zshenv, read before /etc/zprofile, keeps the PATH, and ~/.zprofile, read after, puts it back. Both are dated
+// back, as profiles nobody is editing. Elsewhere the shell is not a login shell, and neither path_helper nor
+// ~/.zprofile runs.
+func keepTestPATH(t *testing.T, home string) {
+	t.Helper()
+	old := time.Now().Add(-time.Hour)
+	for name, text := range map[string]string{
+		".zshenv":   "persona_test_path=$PATH\n",
+		".zprofile": "[[ -n $persona_test_path ]] && PATH=$persona_test_path\n",
+	} {
+		path := filepath.Join(home, name)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ZDOTDIR", home)
+}
+
 func newPlanTestHarness(t *testing.T, claudeVersion, cwd string) *planTestHarness {
 	return newPlanTestHarnessWithHub(t, claudeVersion, cwd, nil)
 }
@@ -505,6 +530,7 @@ func newPlanTestHarnessWithEvents(t *testing.T, claudeVersion, cwd string, onReq
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
 
+	keepTestPATH(t, home)
 	t.Setenv("HOME", home)
 	t.Setenv("SHELL", "/bin/sh")
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+"/bin"+string(os.PathListSeparator)+"/usr/bin")
@@ -1442,6 +1468,7 @@ func TestReadonlyClaudeSecretTicketSessionClearAndFork(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+		keepTestPATH(t, home)
 		t.Setenv("HOME", home)
 		t.Setenv("SHELL", "/bin/sh")
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+"/bin"+string(os.PathListSeparator)+"/usr/bin")

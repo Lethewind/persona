@@ -13,27 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-// Keep distinct nonempty capabilities up to the bound and report overflow.
-func TestCapabilityListBounds(t *testing.T) {
-	var in []string
-	for i := range maxManagerCapabilities + 1 {
-		in = append(in, fmt.Sprintf("cap.%d", i))
-	}
-	in = append([]string{"", "  ", strings.Repeat("x", 65), "cap.0"}, in...)
-	in = append(in, "cap.0", fmt.Sprintf("cap.%d", maxManagerCapabilities), "  ", strings.Repeat("y", 65), fmt.Sprintf("cap.%d", maxManagerCapabilities))
-	out, cut := capabilityList(in)
-	if len(out) != maxManagerCapabilities || out[0] != "cap.0" || out[len(out)-1] != fmt.Sprintf("cap.%d", maxManagerCapabilities-1) {
-		t.Fatalf("kept %d: first %q, last %q", len(out), out[0], out[len(out)-1])
-	}
-	// what is cut is only the well-formed names past the limit, each once: the ones the log names
-	if want := []string{fmt.Sprintf("cap.%d", maxManagerCapabilities)}; !slices.Equal(cut, want) {
-		t.Fatalf("cut %q, want %q", cut, want)
-	}
-	if _, cut := capabilityList(in[:maxManagerCapabilities]); len(cut) != 0 {
-		t.Fatalf("a hello within the limit cut %q", cut)
-	}
-}
-
 // Keep room in a real manager hello for the next capability.
 func TestManagerHelloCapabilitiesFit(t *testing.T) {
 	h, server, _ := newBusHub(t)

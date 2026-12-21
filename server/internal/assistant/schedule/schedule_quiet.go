@@ -10,10 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nwverse/persona/server/internal/assistant/schedulewatch"
+	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/compat"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
@@ -181,67 +179,8 @@ func (c *Component) scheduledQuietRoundOf(ctx context.Context, machine, session 
 	return t, r, true
 }
 
-// isScheduledPrompt reports whether it is a hub-sent scheduled run prompt (patrol or follow-up).
-func isScheduledPrompt(it proto.Item) bool {
-	if it.Role != "user" || it.Kind != proto.KindText {
-		return false
-	}
-	src := prompts.ItemSource(it)
-	return src != nil && (src.Kind == proto.SourcePatrol || src.Kind == proto.SourceFollowup)
-}
-
-// isAutomatedInput reports whether a user-role transcript item is a non-human message (another conversation's relay,
-// supervision, Persona notice, extension event, scheduled prompt, or cross-session peer message) rather than input sent
-// by the user.
-func isAutomatedInput(it proto.Item) bool {
-	if it.Role != "user" || it.Kind != proto.KindText {
-		return false
-	}
-	if it.From != "" {
-		return true
-	}
-	return prompts.ItemSource(it) != nil
-}
-
-// quietRoundSlice locates the latest scheduled prompt in items and checks that it belongs to label's round (written no
-// earlier than at-roundEarly) with no human user input or images in the enclosing turn or after it. Automated non-user
-// messages merged into the turn (conversation_send, supervision, notices, peer messages) are allowed.
 func quietRoundSlice(items []proto.Item, at time.Time, label string) ([]proto.Item, int, bool) {
-	start := -1
-	for i := len(items) - 1; i >= 0; i-- {
-		if isScheduledPrompt(items[i]) {
-			start = i
-			break
-		}
-	}
-	if start < 0 {
-		return nil, -1, false
-	}
-	prompt := items[start]
-	if !scheduledPrompt(prompt, label) || prompt.TS.IsZero() || prompt.TS.Before(at.Add(-roundEarly)) {
-		return nil, -1, false
-	}
-	turnStart := start
-	if prompt.Queued {
-		turnStart = 0
-		for i := start - 1; i >= 0; i-- {
-			if it := items[i]; it.Role == "user" && it.Kind == proto.KindText && !it.Queued && strings.TrimSpace(it.Text) != "" {
-				turnStart = i
-				break
-			}
-		}
-		for _, it := range items[turnStart:start] {
-			if it.Role == "user" && it.Kind != proto.KindToolResult && !schedulewatch.IsToolResultMedia(it) && !isAutomatedInput(it) {
-				return nil, -1, false
-			}
-		}
-	}
-	for _, it := range items[start+1:] {
-		if it.Role == "user" && it.Kind != proto.KindToolResult && !schedulewatch.IsToolResultMedia(it) && !isAutomatedInput(it) {
-			return nil, -1, false
-		}
-	}
-	return items[turnStart:], start - turnStart, true
+	return scheduledrun.QuietRoundSlice(items, at, roundEarly, label, scheduledPrompt)
 }
 
 // mayEndQuiet: a run of t may end as nothing to report. A briefing (facts, report) always reports, and a dashboard
@@ -274,71 +213,13 @@ func (c *Component) QuietRunTurn(ctx context.Context, machine string, sess proto
 	return call, true
 }
 
-// quietRunSession: the conversation, as listed, finished its turn normally (no error, cut-off or blocked work) and
-// waits for nothing from the user.
-func quietRunSession(sess proto.Session) bool {
-	return sess.Status == proto.StatusDone && sess.State != proto.StateNeedsYou && sess.PendingInteractions == 0 &&
-		!sess.AwaitsReply && assistantwire.NormalFinish(sess)
-}
+func quietRunSession(sess proto.Session) bool { return scheduledrun.QuietRunSession(sess) }
 
-// quietRunItems: items contain call's round (quietRoundSlice: automated non-user messages merged into the turn are
-// allowed, human user input is never hidden), it called schedule_run_quiet successfully after the scheduled prompt with
-// no new unqueued turn started after that call, and it told the user nothing (notify_user, ask_user, inbox_post).
 func quietRunItems(items []proto.Item, call quietRunCall) bool {
-	turn, promptIdx, ok := quietRoundSlice(items, call.round, call.label)
-	if !ok {
-		return false
-	}
-	uses := map[string]string{}
-	quietIdx := -1
-	for idx, it := range turn {
-		switch it.Kind {
-		case proto.KindToolUse:
-			uses[it.ToolUseID] = personaTool(it)
-		case proto.KindToolResult:
-			name, ok := uses[it.ToolUseID]
-			if !ok {
-				continue
-			}
-			switch {
-			case slices.Contains(quietRunReports, name):
-				return false // the run told the user something, or asked: not quiet, even when the call failed
-			case idx > promptIdx && name == ScheduleRunQuietTool && !it.IsError:
-				quietIdx = idx
-			}
-		}
-	}
-	if quietIdx < 0 {
-		return false
-	}
-	for _, it := range turn[quietIdx+1:] {
-		if it.Role == "user" && it.Kind == proto.KindText && !it.Queued && strings.TrimSpace(it.Text) != "" {
-			return false // a separate unqueued turn started after schedule_run_quiet finished
-		}
-	}
-	return true
+	return scheduledrun.QuietRunItems(items, call.round, roundEarly, call.label, ScheduleRunQuietTool, scheduledPrompt)
 }
 
-// quietRunReports are Persona's tools that put something in front of the user.
-var quietRunReports = []string{"notify_user", "ask_user", "inbox_post"}
-
-// personaTool reads the tool name from a recorded direct or folded Persona
-// call. A call in another MCP namespace yields an empty name.
-func personaTool(use proto.Item) string {
-	if inner, _, ok := compat.FoldInnerCall(use.ToolName, use.ToolInput); ok {
-		return inner
-	}
-	name := compat.CanonicalMCPToolName(use.ToolName)
-	rest, ok := strings.CutPrefix(name, "mcp__")
-	if !ok {
-		return name
-	}
-	i := strings.LastIndex(rest, "__")
-	if i <= 0 || !compat.IsMCPServer(strings.TrimPrefix(rest[:i], "plugin_")) {
-		return ""
-	}
-	return compat.Tool(rest[i+2:])
-}
+func personaTool(use proto.Item) string { return scheduledrun.PersonaTool(use) }
 
 // RecordQuietRun marks run, whose turn ended as sess, as quiet with call's summary in the history, and keeps sess's
 // conversation from reading unread at that turn.
@@ -352,11 +233,14 @@ func (c *Component) RecordQuietRun(run ScheduleRun, call quietRunCall, machine s
 		sc.Mu.Unlock()
 		return
 	}
+	needSave := !sc.Runs[i].Quiet || sc.Runs[i].Summary != call.Summary || sc.Runs[i].QuietRev != sess.Rev || !sc.Runs[i].QuietAt.Equal(sess.UpdatedAt.UTC())
 	sc.Runs[i].Quiet, sc.Runs[i].Summary = true, call.Summary
 	sc.Runs[i].QuietRev, sc.Runs[i].QuietAt = sess.Rev, sess.UpdatedAt.UTC()
-	if c.host.Store() != nil {
+	if needSave && c.host.Store() != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := c.saveRunsLocked(ctx, sc); err != nil {
+		if err := c.saveSingleRunPatchLocked(ctx, sc, func(x ScheduleRun) bool { return x.ID == run.ID }, func(x *ScheduleRun) {
+			x.Quiet, x.Summary, x.QuietRev, x.QuietAt = true, call.Summary, sess.Rev, sess.UpdatedAt.UTC()
+		}); err != nil {
 			c.host.Logf("save schedule runs: %v", err)
 		}
 		cancel()

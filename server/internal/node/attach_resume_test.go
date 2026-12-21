@@ -463,6 +463,11 @@ func TestAttachHookEventsDoNotWaitForAResume(t *testing.T) {
 	if err := next.Call(cctx, "ping", map[string]any{}, nil); err != nil {
 		t.Fatal(err)
 	}
+	// A manager's first call on a connection is node.info; its answer releases the stop-loss sync barrier.
+	var info proto.NodeInfo
+	if err := next.Call(cctx, "node.info", map[string]any{}, &info); err != nil {
+		t.Fatal(err)
+	}
 	waitFor(t, "the kept events on the next connection", func() bool { return len(replayed.all()) == 2 })
 	got := replayed.all()
 	if !slices.Equal(sessionsOf(got), []string{hookSessionID(4), hookSessionID(5)}) || got[0]["spool_id"] == nil {

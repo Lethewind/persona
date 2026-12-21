@@ -29,7 +29,8 @@ import {
 } from "./spaces/spaces-actions-placements";
 import { t } from "../i18n";
 import { markAllSeenLabel } from "../lib/state-labels";
-import { refreshWorkspaceCatalog, useWorkspaceCatalog, type WorkspaceCatalogSnapshot } from "../lib/workspace-catalog";
+import { useWorkspaceCatalog, type WorkspaceCatalogSnapshot } from "../lib/workspace-catalog";
+import { refreshWorkspaceCatalog } from "../lib/workspace-catalog-more";
 import { renamesRuntimeSpace, spaceWorktreeSources, worktreeActionKey } from "../lib/worktree-actions-context";
 import type { WorkspaceTarget } from "../lib/workspace-target";
 import { homeSession, spaceGroupLabel } from "../lib/space-name";

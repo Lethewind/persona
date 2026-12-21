@@ -17,6 +17,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/webasset"
 )
 
@@ -39,6 +40,16 @@ func TestWebAppServesFilesAndFallsBackToIndex(t *testing.T) {
 	}
 	if w := get("/assets/a-1.js"); w.Code != 200 || w.Body.String() != "js" || !strings.Contains(w.Header().Get("Cache-Control"), "immutable") {
 		t.Fatalf("asset: %d %q %q", w.Code, w.Body, w.Header().Get("Cache-Control"))
+	}
+	// The shell lets the web app's Sentry SDK profile the page only while the hub has a backend for it.
+	t.Setenv("PERSONA_SENTRY_DSN", "")
+	t.Setenv("OTEL_SDK_DISABLED", "true")
+	t.Cleanup(func() { telemetry.Start("persona-hub", "v1", nil, nil, t.Logf) })
+	for dsn, want := range map[string]string{"": "", "https://key@errors.example.com/2": "js-profiling"} {
+		telemetry.Start("persona-hub", "v1", map[string]string{"PERSONA_SENTRY_DSN": dsn}, nil, t.Logf)
+		if got := get("/").Header().Get("Document-Policy"); got != want {
+			t.Errorf("a DSN %q: Document-Policy %q, want %q", dsn, got, want)
+		}
 	}
 	for _, p := range []string{"/", "/s/laptop/abc", "/.secret", "/../../etc/passwd"} {
 		if w := get(p); w.Code != 200 || !strings.Contains(w.Body.String(), "app") || w.Header().Get("Cache-Control") != "no-cache" {
@@ -227,21 +238,8 @@ func TestWebAppWritesTheProxyPrefixIntoBase(t *testing.T) {
 	}{
 		{"/", "", `<base href="/" />`},
 		{"/s/laptop/abc", "/persona", `<base href="/persona/" />`},
-		{"/", "/persona/", `<base href="/persona/" />`},
-		{"/", "/a/b-c_d.e~f", `<base href="/a/b-c_d.e~f/" />`},
-		{"/", "/", `<base href="/" />`},
-		// not a plain path: ignored
-		{"/", "persona", `<base href="/" />`},
+		// not a plain path: ignored (every shape: webasset.TestForwardedPrefix)
 		{"/", `/x" onload="alert(1)`, `<base href="/" />`},
-		{"/", "/x><script>", `<base href="/" />`},
-		{"/", "/a b", `<base href="/" />`},
-		{"/", "/a\tb", `<base href="/" />`},
-		{"/", "/a/../b", `<base href="/" />`},
-		{"/", "/a/./b", `<base href="/" />`},
-		{"/", "/..", `<base href="/" />`},
-		{"/", "//evil.example.com", `<base href="/" />`},
-		{"/", "/a%2fb", `<base href="/" />`},
-		{"/", "/" + strings.Repeat("a", maxPrefix), `<base href="/" />`},
 	} {
 		w := get(c.path, c.prefix)
 		if w.Code != 200 || !strings.Contains(w.Body.String(), c.want) || strings.Count(w.Body.String(), "<base") != 1 {

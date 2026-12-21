@@ -73,7 +73,7 @@ func New(hub, token string, declaration Declaration, handler http.Handler, optio
 		handler:   cmp.Or(handler, http.NotFoundHandler()),
 		notifyURL: notifyURL,
 		client: bus.Client{
-			Hub: hub, Token: token, StopWhenRevoked: true, StopWhenRejected: true,
+			Hub: hub, Token: token, StopWhenRevoked: true, StopWhenRejected: true, StopWhenSuperseded: true,
 			HelloMethod: assistantwire.MethodHello,
 			HelloParams: func() any { return declaration },
 			OnHello: func(result json.RawMessage) error {

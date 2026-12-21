@@ -13,6 +13,7 @@ import { href, navigate } from "./router";
 import { getState, putLaunch, upsertSession } from "./store";
 import { ultracodeErrorText, ultracodeRefused } from "./ultracode";
 import type { AgentLaunch } from "./new-agent";
+import { forgetMissingFolder } from "./new-agent-start";
 import type { Session } from "./types";
 
 function launchOpIds() {
@@ -188,7 +189,12 @@ export async function deliverLaunch(id: string, clearDraft?: string) {
     // the hub won't start it with ultracode here (an old node, a CLI or engine that can't take it): asking again would
     // get the same answer, so "Retry" starts it without, and the card says so (#3428)
     const noUltracode = creating && launch.ultracode === true && ultracodeRefused(e);
-    update({ phase: "failed", handoffAt: undefined, uncertain, repeatOnly: creating && (gap || launch.workSession === true), ...(gap ? {} : launchOpIds()),
+    const correctFolder = creating && !partial && !gap && !uncertain && e instanceof ApiError
+      && e.body.delivered === "none" && (e.code === "directory_missing" || e.code === "directory_unavailable");
+    if (correctFolder && e.code === "directory_missing") {
+      forgetMissingFolder(launch.machineId, launch.cwd);
+    }
+    update({ phase: "failed", correctFolder, handoffAt: undefined, uncertain, repeatOnly: creating && (gap || launch.workSession === true), ...(gap ? {} : launchOpIds()),
       ...(noUltracode ? { ultracode: undefined } : {}),
       error: noUltracode ? t("lib-new-agent.start_refused", { error: ultracodeErrorText(e) }) : t(creating ? "lib-new-agent.start_failed" : sending ? "lib-new-agent.first_message_failed" : "lib-new-agent.attachments_failed", { error: errorText(e) }),
       clearable: e instanceof ApiError && e.code === "input_draft" && typeof e.body.clearable === "string" ? e.body.clearable : undefined,

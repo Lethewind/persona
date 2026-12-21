@@ -1,8 +1,8 @@
 import type { UIPlacementFormFactor } from '../core/UIPlacementProjection';
 import { SupervisionRoleActivity } from './SupervisionRoleActivity';
 import { resolveChatEntityNavigation } from '../models/SideSessions';
-import type { AuditTime, BackgroundRound } from '../core/BackgroundActivity';
-import { activityFeedRound, auditTime, compareAuditTime, splitBackgroundRounds, summarizeInternalReviewGroup } from '../core/BackgroundActivity';
+import type { AuditTime, BackgroundRound, UnifiedBackgroundGroup, UnifiedBackgroundSummaryView, UnifiedCategoryView } from '../core/BackgroundActivity';
+import { activityFeedRound, auditTime, BackgroundExpansionGeneration, compareAuditTime, compareIsoNano, isServerBackgroundFold, maxIsoNano, normalizeTimestampToIso, selectStandaloneServerFolds, splitBackgroundRounds, summarizeInternalReviewGroup, unifiedBackgroundGroups, unifiedBackgroundSummary } from '../core/BackgroundActivity';
 import { extractFeedPlansIndex, hydrateFeedItemsWithPlans, MAIN_FEED_TAIL_LIMIT, supportsFeedTail } from '../core/FeedTailProtocol';
 import {
   parsePrerequisiteTodoRaw,
@@ -132,14 +132,23 @@ export struct PhoneBackgroundActivity {
 
   @Local taskRows: ResourceRow[] = [];
   @Local private env: NativeEnvironment = nativeEnvironment;
-  @Local viewport: number = 0;
   @Local rounds: BoundRow<BackgroundRound>[] = [];
+  // Phase 4C: one coalesced heterogeneous summary row (total + category breakdown) and the
+  // session-memory expansions of server scope="background" placeholders (never persisted).
+  @Local unifiedSummary: UnifiedBackgroundSummaryView | undefined = undefined;
+  @Local backgroundExpansions: Map<string, TranscriptItem[]> = new Map();
+  // Server scope="background" folds that replace every loose round between owner messages and so
+  // are stranded in the timeline (no activity row). They still need a lazy-expand entry (#35940).
+  @Local standaloneServerFolds: TranscriptItem[] = [];
+  private backgroundExpansionGeneration: BackgroundExpansionGeneration = new BackgroundExpansionGeneration();
   @Local feed: Record<string, Object>[] = [];
   @Local private eventRows: BoundRow<Record<string, Object>>[] = [];
   @Local opened: string[] = [];
   @Local more: boolean = false;
   @Local cursor: string = '';
   @Local busy: boolean = true;
+  @Local private markingSeen: boolean = false;
+  @Local private markSeenError: string = '';
   @Local error: string = '';
   @Local private stallTickNow: number = Date.now();
 
@@ -153,6 +162,9 @@ export struct PhoneBackgroundActivity {
   private scope: string = '';
   private target: string = '';
   private stallTimer: number = -1;
+  private markSeenToken: number = 0;
+  private latestTranscriptItems: readonly TranscriptItem[] = [];
+  private latestTranscriptMore: boolean = false;
 
   private current(ticket: number): boolean {
     if (this.ticket !== ticket || this.owner !== this.model || !this.model.owns(this.generation, this.scope)) return false;
@@ -161,8 +173,79 @@ export struct PhoneBackgroundActivity {
       (main.manager || this.model.profile.manager) === this.manager && (this.row.manager || this.model.profile.manager) === this.manager;
   }
 
-  @Monitor('model.collaborationRolesEnabled')
-  rolesChanged(): void { if (this.current(this.ticket)) void this.load(); }
+  @Monitor('model.collaborationRolesEnabled', 'model.mainBackgroundToNotificationsRev', 'model.pendingSignalsRev')
+  rolesChanged(): void {
+    if (!this.current(this.ticket)) return;
+    if (this.transcript !== undefined) {
+      this.reprojectTranscript(this.latestTranscriptItems, this.latestTranscriptMore);
+    } else {
+      void this.load();
+    }
+  }
+
+  private mainDetachEnabled(): boolean {
+    return this.model.mainBackgroundToNotificationsFor(this.manager);
+  }
+
+  private roundTimestamps(): string[] {
+    const out: string[] = [];
+    for (let i = 0; i < this.rounds.length; i++) {
+      const items = this.rounds[i].value.items;
+      let best: string | undefined;
+      for (let j = 0; j < items.length; j++) {
+        const rawTs = items[j].ts;
+        const iso = (typeof rawTs === 'string' || typeof rawTs === 'number') ? normalizeTimestampToIso(rawTs) : undefined;
+        if (iso) {
+          best = maxIsoNano(best, iso);
+        }
+      }
+      if (best) out.push(best);
+    }
+    return out;
+  }
+
+  private unseenCount(): number {
+    if (!this.mainDetachEnabled()) return 0;
+    const _rev = this.model.backgroundSeenRev;
+    void _rev;
+    const sid = this.row.session || this.row.id;
+    return this.model.unseenMainBackgroundCount(sid, this.manager, this.roundTimestamps());
+  }
+
+  private latestRoundIso(): string {
+    const list = this.roundTimestamps();
+    let best = '';
+    for (let i = 0; i < list.length; i++) {
+      if (!best || compareIsoNano(list[i], best) > 0) best = list[i];
+    }
+    return best;
+  }
+
+  private markAllSeen(): void {
+    const ticket = this.ticket;
+    const sid = this.row.session || this.row.id;
+    const latest = this.latestRoundIso();
+    if (!this.current(ticket) || this.markingSeen || !sid || !latest || this.model.demo) return;
+    this.markingSeen = true;
+    this.markSeenError = '';
+    const token = ++this.markSeenToken;
+    void this.model.markBackgroundActivitySeen('main', latest, sid, this.manager)
+      .then((ok: boolean): void => {
+        if (this.current(ticket) && this.markSeenToken === token) {
+          this.markSeenError = ok ? '' : 'failed';
+        }
+      })
+      .catch((): void => {
+        if (this.current(ticket) && this.markSeenToken === token) {
+          this.markSeenError = 'failed';
+        }
+      })
+      .finally((): void => {
+        if (this.markSeenToken === token) {
+          this.markingSeen = false;
+        }
+      });
+  }
 
   private rolesEnabled(): boolean {
     return this.model.collaborationRolesEnabledFor(this.row.manager);
@@ -172,6 +255,7 @@ export struct PhoneBackgroundActivity {
   accountChanged(): void { if (!this.current(this.ticket)) this.onClose(); }
 
   aboutToAppear(): void {
+    this.model.setPlacementFormFactor(this.placementFormFactor);
     this.stallTickNow = Date.now();
     if (this.stallTimer !== -1) clearInterval(this.stallTimer);
     this.stallTimer = setInterval(() => {
@@ -196,17 +280,49 @@ export struct PhoneBackgroundActivity {
   }
   aboutToDisappear(): void {
     this.ticket++;
+    this.markSeenToken++;
+    this.markingSeen = false;
+    this.markSeenError = '';
     this.owner = undefined;
     this.transcript?.close();
     this.transcript = undefined;
+    this.latestTranscriptItems = [];
     if (this.stallTimer !== -1) {
       clearInterval(this.stallTimer);
       this.stallTimer = -1;
     }
   }
 
+  private reprojectTranscript(items: readonly TranscriptItem[], more: boolean): void {
+    this.latestTranscriptItems = items;
+    this.latestTranscriptMore = more;
+    const actual = this.model.mainActivityRow();
+    const baseRunning = actual?.state === 'working' || actual?.state === 'running' || Wire.bool(actual?.data() || {}, 'working');
+    const running = this.mainDetachEnabled() ? (baseRunning || !!this.transcript?.liveActive) : baseRunning;
+    const activeSignals = this.mainDetachEnabled()
+      ? this.model.activePendingSignalsFor(this.row)
+      : undefined;
+    const projection = splitBackgroundRounds(items, running, this.rolesEnabled(), this.mainDetachEnabled(), activeSignals);
+    const next = Array.from(projection.rounds);
+    this.rounds = reconcileBoundRows(this.rounds, next, (round: BackgroundRound) => round.id,
+      this.model, this.model, this.scope, this.scope);
+    // Heterogeneous coalescing across the whole loaded tail: one summary with a category tally.
+    const groups = unifiedBackgroundGroups(items, running);
+    this.unifiedSummary = unifiedBackgroundSummary(groups);
+    // Server folds stranded outside managed rounds still need a reachable lazy-expand entry.
+    const renderedFoldIds = new Set<string>();
+    for (const round of projection.rounds) {
+      for (const item of round.items) {
+        if (item.kind === 'fold') renderedFoldIds.add(item.id);
+      }
+    }
+    this.standaloneServerFolds = selectStandaloneServerFolds(items, groups, renderedFoldIds);
+    this.more = more;
+  }
+
   private async load(): Promise<void> {
     const ticket = ++this.ticket;
+    this.markSeenToken++;
     this.transcript?.close(); this.transcript = undefined;
     this.owner = this.model;
     this.generation = this.model.connectionGeneration(); this.scope = this.model.scope(); this.target = this.model.target(this.row);
@@ -214,17 +330,21 @@ export struct PhoneBackgroundActivity {
     const manager = this.model.managers.find((row: ResourceRow): boolean => row.id === this.manager);
     this.feedTail = supportsFeedTail(manager?.data());
     this.feedCursors.clear();
+    this.latestTranscriptItems = [];
+    this.latestTranscriptMore = false;
     this.taskRows = this.model.todos;
-    this.busy = true; this.error = ''; this.more = false; this.cursor = ''; this.feed = []; this.eventRows = []; this.rounds = []; this.opened = [];
+    this.busy = true; this.markingSeen = false; this.markSeenError = ''; this.error = ''; this.more = false; this.cursor = ''; this.feed = []; this.eventRows = []; this.rounds = []; this.opened = [];
+    this.unifiedSummary = undefined; this.backgroundExpansions = new Map();
+    this.standaloneServerFolds = []; this.backgroundExpansionGeneration.reset();
     try {
       this.transcript = this.model.readActivityTranscript(this.row, (items: readonly TranscriptItem[], more: boolean): void => {
         if (!this.current(ticket)) return;
-        const actual = this.model.mainActivityRow();
-        const running = actual?.state === 'working' || actual?.state === 'running' || Wire.bool(actual?.data() || {}, 'working');
-        const next = Array.from(splitBackgroundRounds(items, running, this.rolesEnabled()).rounds);
-        this.rounds = reconcileBoundRows(this.rounds, next, (round: BackgroundRound) => round.id,
-          this.model, this.model, this.scope, this.scope);
-        this.more = more;
+        // A transcript-file replacement can reuse session/seq/fold ids. Drop stale rendered
+        // expansions at the model's history-generation boundary (the model cache clears too).
+        if (this.backgroundExpansionGeneration.observe(this.transcript?.historyGeneration)) {
+          this.backgroundExpansions = new Map();
+        }
+        this.reprojectTranscript(items, more);
       }, (error: Error): void => { if (this.current(ticket)) this.error = error.message; });
       await Promise.all([this.transcript?.open(), this.openFeed(ticket), this.readTasks(ticket)]);
     } catch (error) {
@@ -234,8 +354,12 @@ export struct PhoneBackgroundActivity {
 
   private async readTasks(ticket: number): Promise<void> {
     if (!this.model.connected || this.model.demo) return;
-    const rows = await this.model.repo().todos();
-    if (this.current(ticket)) this.taskRows = rows;
+    const rows = await this.model.refreshTodosSnapshot(true);
+    if (!this.current(ticket)) return;
+    this.taskRows = rows;
+    if (this.latestTranscriptItems.length > 0 && this.mainDetachEnabled()) {
+      this.reprojectTranscript(this.latestTranscriptItems, this.latestTranscriptMore);
+    }
   }
 
   private async openFeed(ticket: number): Promise<void> {
@@ -249,6 +373,7 @@ export struct PhoneBackgroundActivity {
     const conversation = this.row.id, manager = this.manager, repo = this.model.repo();
     const path = this.feedTail ? conversationFeedPath(conversation, manager, '', '', cursor ?
       { olderCursor: cursor, plansRef: true } : { tail: MAIN_FEED_TAIL_LIMIT, plansRef: true }) : conversationFeedPath(conversation, manager, cursor);
+    let observedPlanSeq = this.model.currentPlanAuthoritySeq();
     let page = await repo.call(path);
     if (!this.current(ticket)) return;
     // Even an exhausted tail has a string older_cursor. Plans and watermarks also occur on non-tail responses.
@@ -256,6 +381,7 @@ export struct PhoneBackgroundActivity {
       this.feedTail = false;
       if (typeof page['next_cursor'] !== 'string') {
         // A manager that ignored tail may have sent an unpaged response. Establish a real forward boundary.
+        observedPlanSeq = this.model.currentPlanAuthoritySeq();
         page = await repo.call(conversationFeedPath(conversation, manager));
         if (!this.current(ticket)) return;
       }
@@ -267,7 +393,14 @@ export struct PhoneBackgroundActivity {
       const id = Wire.text(item, 'id');
       if (id && (!cursor || !items.has(id))) items.set(id, item);
     }
-    this.feed = hydrateFeedItemsWithPlans(Array.from(items.values()), extractFeedPlansIndex(page), conversation)
+    const planIndex = extractFeedPlansIndex(page);
+    if (Object.keys(planIndex).length > 0) {
+      this.model.recordFeedPlans(conversation, planIndex, this.manager, observedPlanSeq);
+      if (this.latestTranscriptItems.length > 0 && this.mainDetachEnabled()) {
+        this.reprojectTranscript(this.latestTranscriptItems, this.latestTranscriptMore);
+      }
+    }
+    this.feed = hydrateFeedItemsWithPlans(Array.from(items.values()), planIndex, conversation)
       .sort((left: Record<string, Object>, right: Record<string, Object>): number => {
         const leftTime = auditTime(Wire.text(left, 'at'));
         const rightTime = auditTime(Wire.text(right, 'at'));
@@ -430,8 +563,27 @@ export struct PhoneBackgroundActivity {
   }
 
   private changeFold(item: TranscriptItem): void {
+    if (isServerBackgroundFold(item)) { void this.expandBackgroundFold(item); return; }
     const ticket = this.ticket;
     this.transcript?.unfold(item.id).catch((error: Error): void => { if (this.current(ticket)) this.error = error.message; });
+  }
+
+  // Server scope="background" placeholders use the on-demand `from_seq..through_seq&fold_work=1`
+  // path and stay in session memory keyed by fold id (never the persistent history cache). Repeated
+  // taps continue a `more === true` page.
+  private async expandBackgroundFold(item: TranscriptItem): Promise<void> {
+    const ticket = this.ticket;
+    try {
+      const expansion = await this.transcript?.expandBackgroundFold(item.id);
+      if (!this.current(ticket) || !expansion) return;
+      const next = new Map(this.backgroundExpansions);
+      next.set(item.id, expansion.items.slice());
+      this.backgroundExpansions = next;
+    } catch (error) { if (this.current(ticket)) this.error = (error as Error).message; }
+  }
+
+  private backgroundExpansionItems(foldId: string): TranscriptItem[] {
+    return this.backgroundExpansions.get(foldId) ?? [];
   }
 
   private task(item: Record<string, Object>): ResourceRow | undefined {
@@ -594,6 +746,66 @@ export struct PhoneBackgroundActivity {
       viewId: identity,
       onToggle: () => this.toggle(key)
     })
+  }
+
+  private unifiedSummaryLabel(): string {
+    const summary = this.unifiedSummary;
+    if (!summary || summary.total <= 0) return tr('activity_record');
+    return tr('bg_unified_summary').replace('{count}', String(summary.total));
+  }
+
+  // One compact coalesced row for every heterogeneous background contribution in the loaded tail.
+  // Expanding it reveals the ordered category tally; the individual audit records remain below.
+  @Builder unifiedSummaryRow() {
+    if (this.unifiedSummary && this.unifiedSummary.total > 0) {
+      Column({ space: 8 }) {
+        this.disclosure(this.unifiedSummaryLabel(), 'unified-background', 'unified-background-summary')
+        if (this.opened.includes('unified-background')) {
+          Column({ space: 6 }) {
+            ForEach(this.unifiedSummary.categories.slice(), (category: UnifiedCategoryView) => {
+              Row() {
+                Text(tr(category.labelKey))
+                  .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontColor(Colors.secondary).layoutWeight(1)
+                Text(String(category.count))
+                  .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontFeature(Tokens.tabularNumerals).fontColor(Colors.activity)
+              }.width('100%')
+            }, (category: UnifiedCategoryView) => category.kind)
+          }.width('100%').padding({ left: Tokens.spaceM, right: Tokens.spaceM }).alignItems(HorizontalAlign.Start)
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }
+  }
+
+  // Server `scope="background"` folds that replaced every loose round between owner messages have
+  // no activity row (`splitBackgroundRounds` parks them in the timeline). Render their lazy-expand
+  // entry here with the drawer's governed Disclosure primitive (the same one every other expandable
+  // row uses) so the on-demand range loader stays reachable in that common top-level case (#35940).
+  @Builder standaloneServerFoldRows() {
+    ForEach(this.standaloneServerFolds, (fold: TranscriptItem) => {
+      Column({ space: 4 }) {
+        Disclosure({
+          open: this.backgroundExpansionItems(fold.id).length > 0,
+          label: tr('activity_expand'),
+          tint: Colors.secondary,
+          compact: false,
+          fullWidth: true,
+          viewId: 'activity.fold.' + fold.id,
+          onToggle: (): void => this.changeFold(fold)
+        })
+        ForEach(this.backgroundExpansionItems(fold.id), (expanded: TranscriptItem) => {
+          if (this.transcriptLabel(expanded)) {
+            Text(this.transcriptLabel(expanded)).width('100%')
+              .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
+              .fontColor(Colors.ink).textAlign(TextAlign.Start)
+          }
+        }, (expanded: TranscriptItem) => expanded.id)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }, (fold: TranscriptItem) => fold.id)
   }
 
   @Builder dispatch(item: Record<string, Object>, agent?: TodoWorkspaceAgent, disambiguate: boolean = false) {
@@ -823,12 +1035,25 @@ export struct PhoneBackgroundActivity {
         if (this.opened.includes('work:' + binding.value.id)) {
           ForEach(binding.value.items.slice(1), (item: TranscriptItem) => {
             if (item.kind === 'fold') {
-              Button(tr('activity_expand'))
-                .constraintSize({ minHeight: Tokens.controlBar })
-                .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
-                .minFontScale(Tokens.typeMinScale('buttonSecondary'))
-                .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
-                .accessibilityText(tr('activity_expand')).onClick(() => this.changeFold(item)).id('activity.fold.' + item.id)
+              Column({ space: 4 }) {
+                Button(tr('activity_expand'))
+                  .constraintSize({ minHeight: Tokens.controlBar })
+                  .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+                  .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+                  .accessibilityText(tr('activity_expand')).onClick(() => this.changeFold(item)).id('activity.fold.' + item.id)
+                if (isServerBackgroundFold(item)) {
+                  ForEach(this.backgroundExpansionItems(item.id), (expanded: TranscriptItem) => {
+                    if (this.transcriptLabel(expanded)) {
+                      Text(this.transcriptLabel(expanded)).width('100%')
+                        .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+                        .minFontScale(Tokens.typeMinScale('secondary'))
+                        .maxFontScale(Tokens.typeMaxScale('secondary'))
+                        .fontColor(Colors.ink).textAlign(TextAlign.Start)
+                    }
+                  }, (expanded: TranscriptItem) => expanded.id)
+                }
+              }.width('100%').alignItems(HorizontalAlign.Start)
             } else if (this.transcriptLabel(item)) {
               Text(this.transcriptLabel(item)).width('100%')
                 .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
@@ -867,9 +1092,24 @@ export struct PhoneBackgroundActivity {
       Row().width(60).height(4).borderRadius(2).backgroundColor($r('app.color.activity_grabber')).margin({ top: 5, bottom: 4 }).accessibilityLevel('no')
       PersonaSheetHeader({
         title: tr('background_activity'),
+        subtitle: this.unseenCount() > 0 && !this.model.demo
+          ? tr('background_activity_unseen_badge').replace('{count}', String(this.unseenCount()))
+          : '',
         closeIdentity: 'activity.close',
-        onClose: () => this.onClose()
+        trailingLabel: this.unseenCount() > 0 && !this.model.demo
+          ? (this.markingSeen ? tr('sending') : tr('background_activity_mark_seen'))
+          : '',
+        trailingIdentity: 'activity.mark_seen',
+        onClose: () => this.onClose(),
+        onTrailing: () => this.markAllSeen()
       })
+      if (this.markSeenError) {
+        Text(trError(this.markSeenError))
+          .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('secondary'))
+          .maxFontScale(Tokens.typeMaxScale('secondary'))
+          .fontColor(Colors.secondary).padding(12)
+      }
       if (this.error) {
         Text(trError(this.error))
           .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
@@ -902,14 +1142,49 @@ export struct PhoneBackgroundActivity {
           .fontColor(Colors.secondary).margin({ top: 6 }).id('background-activity-empty')
         Blank()
       } else {
-        Scroll() {
-          Column({ space: 16 }) {
-            ForEach(this.records, (record: BackgroundRecord) => {
-              if (record.reviewGroup) this.reviewGroupRecord(record)
-              else if (record.round) this.activity(record.round, record.at)
-              else if (record.event) this.auditRecord(record.event.value, record.at)
-            }, (record: BackgroundRecord): string => record.key)
-            if (this.more || this.cursor) {
+        List({ space: 16 }) {
+          if (this.unifiedSummary && this.unifiedSummary.total > 0) {
+            ListItem() {
+              this.unifiedSummaryRow()
+            }
+          }
+          if (this.standaloneServerFolds.length > 0) {
+            ListItem() {
+              this.standaloneServerFoldRows()
+            }
+          }
+          Repeat<BackgroundRecord>(this.records)
+            .each((row: RepeatItem<BackgroundRecord>) => {
+              ListItem() {
+                if (row.item.reviewGroup) this.reviewGroupRecord(row.item)
+                else if (row.item.round) this.activity(row.item.round, row.item.at)
+                else if (row.item.event) this.auditRecord(row.item.event.value, row.item.at)
+              }
+            })
+            .template('review', (row: RepeatItem<BackgroundRecord>) => {
+              ListItem() {
+                if (row.item.reviewGroup) this.reviewGroupRecord(row.item)
+              }
+            })
+            .template('round', (row: RepeatItem<BackgroundRecord>) => {
+              ListItem() {
+                if (row.item.round) this.activity(row.item.round, row.item.at)
+              }
+            })
+            .template('audit', (row: RepeatItem<BackgroundRecord>) => {
+              ListItem() {
+                if (row.item.event) this.auditRecord(row.item.event.value, row.item.at)
+              }
+            })
+            .templateId((record: BackgroundRecord): string =>
+              record.reviewGroup ? 'review' : (record.round ? 'round' : 'audit'))
+            .key((record: BackgroundRecord): string => record.key)
+            .virtualScroll({
+              totalCount: this.records.length,
+              reusable: false
+            })
+          if (this.more || this.cursor) {
+            ListItem() {
               Button(tr('load_more'))
                 .constraintSize({ minHeight: Tokens.controlBar })
                 .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
@@ -917,10 +1192,12 @@ export struct PhoneBackgroundActivity {
                 .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
                 .accessibilityText(tr('load_more')).enabled(!this.busy).onClick(() => this.older()).id('activity.older')
             }
-          }.width('100%').constraintSize({ minHeight: this.viewport }).justifyContent(FlexAlign.Start)
-            .padding({ left: 16, right: 16, top: 12, bottom: 82 })
-        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
-          .onAreaChange((_old: Area, area: Area) => { this.viewport = Number(area.height); }).id('activity.scroll')
+          }
+        }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+          .padding({ left: 16, right: 16, top: 12, bottom: 82 })
+          .cachedCount(this.model.listCachedCount('background_activity', this.env.activePaneCount))
+          .id('activity.scroll')
       }
     }.width('100%').height('100%').backgroundColor(Colors.stylePage || $r('app.color.activity_sheet_fill')).id('background-activity-page')
       .bindSheet($$this.taskSheet, this.taskDetail(), { height: SheetSize.LARGE, dragBar: true, showClose: false,

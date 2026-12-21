@@ -1,0 +1,9 @@
+{
+  "about": "Parent gates for managed UI regions and entries (#36134, part of #28869). A region or entry listed here may declare a non-hidden default (more/pinned) for newly supported sub-placements while its parent switch is objectively off by default. The gate state is always resolved from the trusted Git base: feature stages in spec/features.yaml (dev/beta are off on the default stable channel; stable/deprecated ship on; a removed feature ships on only when removed.graduated is true, while removed.graduated false stays off) and the opt-in module list in server/internal/modapi/modapi.go (modules with manifest default off). A PR cannot forge an off gate by editing features.yaml in its own head. When a gate graduates (stage moves on, its id disappears, or its binding is removed), the graduation gate enumerates every still-visible entry under it and blocks until the exposure is explicitly decided: lower the default to hidden, or keep a pinned default within the trusted-base region pinned budget in region-budgets.json. This manifest is the single source of truth for gate bindings; together with region-budgets.json it is the complete objective default-visibility model, with no separate whitelist.",
+  "gates": [
+    {
+      "region": "core/shell.side-workspace",
+      "parent_gate": {"kind": "feature", "id": "side_workspace"}
+    }
+  ]
+}

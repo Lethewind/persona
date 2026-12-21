@@ -141,15 +141,25 @@ var kiroBridgeCommand = func(ctx context.Context, rh *RuntimeHost, kiroBin, inst
 	if err != nil {
 		return nil, err
 	}
-	args := []string{filepath.Join(dir, "kiro", "companion.mjs"),
-		"--socket", rh.dialPath(), "--kiro-bin", kiroBin, "--parent-stdin"}
-	if instance != "" {
-		args = append(args, "--instance", instance)
-	}
+	args := kiroBridgeArgs(dir, rh.dialPath(), kiroBin, instance)
 	cmd := exec.Command(js.Path, args...)
 	cmd.Env = withOpGuardEnv(js.env(append(os.Environ(), "PERSONA_RUNTIME_SOCKET="+rh.dialPath())), rh.dataDir)
 	cmd.Dir = dir
 	return cmd, nil
+}
+
+func kiroBridgeArgs(dir, socket, kiroBin, instance string) []string {
+	args := []string{filepath.Join(dir, "kiro", "companion.mjs"),
+		"--socket", socket, "--kiro-bin", kiroBin, "--parent-stdin"}
+	if instance != "" {
+		args = append(args, "--instance", instance)
+	}
+	// The companion attaches `<this program> mcp` to its chats for Persona's tools, and is told which program that is:
+	// a Persona Link install calls it persona-node, which a lookup for personad does not find (#14582, #35857).
+	if bin := ownProgram(); bin != "" {
+		args = append(args, "--personad-bin", bin)
+	}
+	return args
 }
 
 func isKiroRuntimeHello(hello runtimeHello) bool { return hello.Runtime == kiroRuntimeID }

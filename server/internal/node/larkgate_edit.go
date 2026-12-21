@@ -1,16 +1,14 @@
 package node
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"maps"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/execpolicy"
+	larkgate "github.com/nwverse/persona/server/internal/larkgate"
 	"github.com/nwverse/persona/server/internal/proto"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -62,9 +60,9 @@ func (n *Node) larkGateWithEdit(ctx context.Context, in hookInput, ix proto.Inte
 }
 
 const (
-	editedCommandWrapPrefix = "{ "
-	editedCommandWrapMiddle = "\n} || (__persona_rc=$?; printf '\\n%s\\n' "
-	editedCommandWrapSuffix = " >&2; exit \"$__persona_rc\")"
+	editedCommandWrapPrefix = larkgate.EditedCommandWrapPrefix
+	editedCommandWrapMiddle = larkgate.EditedCommandWrapMiddle
+	editedCommandWrapSuffix = larkgate.EditedCommandWrapSuffix
 )
 
 // wrapEditedCommandWithErrorNotice wraps an already-validated rewritten Bash command so that
@@ -72,16 +70,10 @@ const (
 // approved edited_text notice to stderr and preserves the exact exit code without exiting a
 // persistent shell session.
 func wrapEditedCommandWithErrorNotice(command, editedText string) string {
-	notice := proto.EditedExecutionErrorNotice(editedText)
-	if notice == "" {
-		return command
-	}
-	return editedCommandWrapPrefix + command + editedCommandWrapMiddle + shellSingleQuote(notice) + editedCommandWrapSuffix
+	return larkgate.WrapEditedCommandWithErrorNotice(command, editedText)
 }
 
-func shellSingleQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
+func shellSingleQuote(s string) string { return larkgate.ShellSingleQuote(s) }
 
 type larkBodySpan struct{ start, end int }
 
@@ -127,42 +119,7 @@ func (n *Node) editableLarkCall(cfg proto.AssistantLark, command, cwd string) (l
 // editableTextFields accepts only a JSON object with one top-level text field. Every other field stays as raw JSON so
 // mentions and ids are not reserialized or converted through float64. Duplicate keys are not an editable object.
 func editableTextFields(body string) (map[string]json.RawMessage, string, bool) {
-	if !inspectableJSONObject([]byte(body)) {
-		return nil, "", false
-	}
-	dec := json.NewDecoder(strings.NewReader(body))
-	dec.UseNumber()
-	tok, err := dec.Token()
-	if err != nil || tok != json.Delim('{') {
-		return nil, "", false
-	}
-	fields := map[string]json.RawMessage{}
-	for dec.More() {
-		key, err := dec.Token()
-		if err != nil {
-			return nil, "", false
-		}
-		name, ok := key.(string)
-		if !ok || fields[name] != nil {
-			return nil, "", false
-		}
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); err != nil {
-			return nil, "", false
-		}
-		fields[name] = raw
-	}
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
-		return nil, "", false
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, "", false
-	}
-	var text string
-	if err := json.Unmarshal(fields["text"], &text); err != nil || strings.TrimSpace(text) == "" {
-		return nil, "", false
-	}
-	return fields, text, true
+	return larkgate.EditableTextFields(body)
 }
 
 func (n *Node) applyLarkEdit(ctx context.Context, oldCfg proto.AssistantLark, session string, card proto.LarkLetThrough, command, cwd string, old larkCall, span larkBodySpan, edited string) (string, error) {
@@ -245,76 +202,19 @@ func (n *Node) applyLarkProxyEdit(ctx context.Context, oldCfg proto.AssistantLar
 }
 
 func buildEditedLarkBody(oldBody, edited string) (map[string]json.RawMessage, string, []byte, error) {
-	oldFields, originalText, ok := editableTextFields(oldBody)
-	if !ok || strings.TrimSpace(edited) == "" {
-		return nil, "", nil, fmt.Errorf("edited text must not be empty")
-	}
-	newFields := maps.Clone(oldFields)
-	textJSON, err := json.Marshal(edited)
-	if err != nil {
-		return nil, "", nil, err
-	}
-	newFields["text"] = textJSON
-	rewrittenBody, err := json.Marshal(newFields)
-	if err != nil {
-		return nil, "", nil, err
-	}
-	if len(rewrittenBody) > gateBodyMax {
-		return nil, "", nil, fmt.Errorf("the edited body exceeds the maximum allowed size")
-	}
-	return oldFields, originalText, rewrittenBody, nil
+	return larkgate.BuildEditedLarkBody(oldBody, edited)
 }
 
 func verifyEditedLarkBody(oldFields map[string]json.RawMessage, newBody, edited string) error {
-	newFields, newText, ok := editableTextFields(newBody)
-	if !ok || newText != edited {
-		return fmt.Errorf("the edited body does not carry the requested text")
-	}
-	if len(newFields) != len(oldFields) {
-		return fmt.Errorf("the edited body changed a field other than text")
-	}
-	for key, before := range oldFields {
-		if key == "text" {
-			continue
-		}
-		after, present := newFields[key]
-		if !present || !compactJSONEqual(before, after) {
-			return fmt.Errorf("the edited body changed a field other than text")
-		}
-	}
-	return nil
+	return larkgate.VerifyEditedLarkBody(oldFields, newBody, edited)
 }
 
 func compactJSONEqual(a, b json.RawMessage) bool {
-	if bytes.Equal(a, b) {
-		return true
-	}
-	var ab, bb bytes.Buffer
-	if json.Compact(&ab, a) != nil || json.Compact(&bb, b) != nil {
-		return false
-	}
-	return bytes.Equal(ab.Bytes(), bb.Bytes())
+	return larkgate.CompactJSONEqual(a, b)
 }
 
 func editableSplice(command string, old larkCall, span larkBodySpan, body string) (string, bool) {
-	if span.start < 0 || span.end < span.start || span.end > len(command) {
-		return "", false
-	}
-	segment := command[span.start:span.end]
-	tree, err := syntax.NewParser().Parse(strings.NewReader(segment), "")
-	if err != nil || len(tree.Stmts) != 1 {
-		return "", false
-	}
-	stmt := tree.Stmts[0]
-	call, ok := stmt.Cmd.(*syntax.CallExpr)
-	if !ok || stmt.Background || stmt.Coprocess || stmt.Negated || len(stmt.Redirs) != 0 || len(call.Assigns) != 0 || len(call.Args) != 1 {
-		return "", false
-	}
-	value, dynamic := executionWord(call.Args[0])
-	if dynamic || value != old.Body {
-		return "", false
-	}
-	return command[:span.start] + shellQuote(body) + command[span.end:], true
+	return larkgate.EditableSplice(command, old, span.start, span.end, body)
 }
 
 // grantEdited always pins the exact JSON body, including when the edited text contains '$'. The ordinary grant path's

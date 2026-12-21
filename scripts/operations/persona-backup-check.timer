@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly check of the Persona hub backup repository
+
+[Timer]
+OnCalendar=Sun *-*-* 05:00:00
+RandomizedDelaySec=30m
+Persistent=true
+Unit=persona-backup-check.service
+
+[Install]
+WantedBy=timers.target

@@ -75,15 +75,21 @@ func (s *Store) putMineWindow(chatID string, w mineWindow) error {
 
 // seen: the window holds a message with this id already (a batch delivered again).
 func (w *mineWindow) seen(id string) bool {
+	_, _, ok := w.lookup(id)
+	return ok
+}
+
+// lookup returns the index and windowMessage for id if present in Before.
+func (w *mineWindow) lookup(id string) (int, windowMessage, bool) {
 	if id == "" {
-		return false
+		return -1, windowMessage{}, false
 	}
-	for _, x := range w.Before {
+	for i, x := range w.Before {
 		if x.M.ID == id {
-			return true
+			return i, x, true
 		}
 	}
-	return false
+	return -1, windowMessage{}, false
 }
 
 // push adds a message to the window, keeping the last n.

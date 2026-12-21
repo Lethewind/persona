@@ -344,8 +344,8 @@ class TasksStore(
                 next[id] = plan
             }
             while (next.size > maxPlans) {
-                // Open plans can still be waiting for the user to start them; unknown states are protected as well.
-                val victim = next.entries.firstOrNull { it.value.state == "started" || it.value.state == "dismissed" } ?: break
+                // Open plans and started plans with deferred tasks can still be waiting for confirmation.
+                val victim = next.entries.firstOrNull { !it.value.isPendingStart && (it.value.state == "started" || it.value.state == "dismissed") } ?: break
                 next.remove(victim.key)
             }
             next
@@ -1407,9 +1407,43 @@ class TasksStore(
         ).thenByDescending { it.updatedAt.orEmpty() })
     }
 
+    /** True when the connected hub supports plan permission preview and partial start. */
+    val supportsPlanPermissionPreview: Boolean
+        get() = persona.core.contracts.TASK_PLAN_PERMISSION_PREVIEW_FEATURE in features?.value.orEmpty()
+
+    /** Previews resolved per-task execution permissions before starting [plan] or resuming deferred tasks. */
+    suspend fun previewPlanPermissions(
+        plan: TaskPlan,
+        edits: List<PlanTask>? = null,
+        manager: String? = null,
+    ): persona.core.contracts.generated.PlanPermissionReview =
+        withContext(planOwner(plan, manager)) { api.previewPlanPermissions(plan.id, edits) }
+
     /** [edits] is "Edit": the plan's tasks as the user changed them, by index (null: as planned). */
     fun startPlan(plan: TaskPlan, remember: Boolean, onError: (Throwable) -> Unit, edits: List<PlanTask>? = null, manager: String? = null) = act(plan.id, onError) {
         val p = withContext(planOwner(plan, manager)) { if (edits == null) api.startPlan(plan.id, remember) else api.startPlan(plan.id, remember, edits) }
+        putPlans(mapOf(p.id to p)); reloadTodos()
+    }
+
+    /** Starts [plan] (or resumes deferred tasks) with a reviewed permission snapshot from [previewPlanPermissions]. */
+    fun startPlanWithPermissions(
+        plan: TaskPlan,
+        remember: Boolean,
+        onError: (Throwable) -> Unit,
+        edits: List<PlanTask>? = null,
+        permissions: List<persona.core.contracts.generated.TaskPermissionPreview> = emptyList(),
+        startReadyOnly: Boolean = false,
+        manager: String? = null,
+    ) = act(plan.id, onError) {
+        val p = withContext(planOwner(plan, manager)) {
+            if (supportsPlanPermissionPreview && permissions.isNotEmpty()) {
+                api.startPlanWithPermissions(plan.id, remember, edits, permissions, startReadyOnly)
+            } else if (edits == null) {
+                api.startPlan(plan.id, remember)
+            } else {
+                api.startPlan(plan.id, remember, edits)
+            }
+        }
         putPlans(mapOf(p.id to p)); reloadTodos()
     }
 
@@ -1435,7 +1469,12 @@ class TasksStore(
      * off (#1516) it is "Continue": the hub tells its agent to go on, once.
      */
     fun retryTask(todo: Todo, onError: (Throwable) -> Unit) = act(retryKey(todo.id), onError) {
-        val t = withManager(todo.manager) { api.retryTask(todo.id) }
+        val t = try {
+            withManager(todo.manager) { api.retryTask(todo.id) }
+        } catch (error: Throwable) {
+            if (isExecutionPermissionChanged(error)) reloadTodos()
+            throw error
+        }
         _todos.update { list -> list.map { if (it.id == t.id) t else it } }
         reloadTodos()
     }
@@ -1451,7 +1490,12 @@ class TasksStore(
             return
         }
         act(retryKey(todo.id), onError) {
-            val t = withManager(todo.manager) { api.retryTaskOnLauncher(todo.id, launcher) }
+            val t = try {
+                withManager(todo.manager) { api.retryTaskOnLauncher(todo.id, launcher) }
+            } catch (error: Throwable) {
+                if (isExecutionPermissionChanged(error)) reloadTodos()
+                throw error
+            }
             _todos.update { list -> list.map { if (it.id == t.id) t else it } }
             reloadTodos()
         }
@@ -1737,7 +1781,11 @@ class TasksStore(
                         try {
                             val askAnswer = when (answer) {
                                 is persona.core.contracts.api.AskAnswer.Option ->
-                                    persona.core.contracts.generated.TodoAskAnswer(option = answer.label)
+                                    persona.core.contracts.generated.TodoAskAnswer(
+                                        option = answer.label,
+                                        executionMode = answer.executionMode?.takeIf(String::isNotBlank),
+                                        executionRevision = answer.executionRevision?.takeIf(String::isNotBlank),
+                                    )
                                 is persona.core.contracts.api.AskAnswer.Response ->
                                     persona.core.contracts.generated.TodoAskAnswer(response = answer.code)
                             }
@@ -1762,6 +1810,10 @@ class TasksStore(
                 }
                 true to settled
             } catch (error: Throwable) {
+                if (isExecutionPermissionChanged(error)) {
+                    reloadTodos()
+                    throw error
+                }
                 if (isRecordedDeliveryRefusal(error)) {
                     recordRefusalOutcome(todo.id, askedAt, if (usedAskRoute) opId else "", chosenLabel, error)
                     reloadTodos()

@@ -219,10 +219,10 @@ func (s *Service) snapshotPendingMessageSendCards() []approvaldurable.PendingCar
 	}
 	cards := make([]approvaldurable.PendingCardMeta, 0, len(s.fleet.interactions))
 	for _, p := range s.fleet.interactions {
-		if p == nil || p.ix.ToolName != "message_send" || p.prepared == nil || p.prepared.terminal || p.claimed {
+		if p == nil || p.ix.ToolName != "message_send" || p.prepared == nil || p.prepared.Terminal || p.claimed {
 			continue
 		}
-		if meta, ok := approvaldurable.PendingMessageSendMeta(p.ix, cmp.Or(p.prepared.durable, p.prepared.op.Durable), p.prepared.waiting || p.prepared.clarified); ok {
+		if meta, ok := approvaldurable.PendingMessageSendMeta(p.ix, cmp.Or(p.prepared.Durable, p.prepared.Op.Durable), p.prepared.Waiting || p.prepared.Clarified); ok {
 			cards = append(cards, meta)
 		}
 	}
@@ -233,7 +233,7 @@ func (s *Service) logicalConversationKey(machine, session string) string {
 	if session == "" {
 		return ""
 	}
-	if _, index, err := s.logicalIndex(); err == nil && index != nil {
+	if _, index, err := s.logicalHistory().LogicalIndex(); err == nil && index != nil {
 		if c, lErr := s.physicalLogicalIndex(index, machine, session); lErr == nil && c != nil {
 			return c.MachineID + "/" + c.SessionID
 		}
@@ -313,7 +313,7 @@ func (s *Service) handleSettledSendFact(ev approvaldurable.SendFactEvent) {
 			s.fleet.mu.Lock()
 			defer s.fleet.mu.Unlock()
 			p := s.fleet.interactions[id]
-			if p == nil || p.claimed || p.prepared == nil || p.prepared.terminal || !p.ix.CreatedAt.Equal(createdAt) {
+			if p == nil || p.claimed || p.prepared == nil || p.prepared.Terminal || !p.ix.CreatedAt.Equal(createdAt) {
 				return false
 			}
 			applyNotice()

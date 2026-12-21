@@ -318,3 +318,20 @@ func TestOriginSendWakeTextMentionsCardAndWithdrawWithoutBody(t *testing.T) {
 		}
 	}
 }
+
+func TestInteractionEndedAndUserHandledResult(t *testing.T) {
+	for status, want := range map[string]string{"resolved": "interaction ix_1 was already answered",
+		"dismissed": "interaction ix_1 was dismissed", "expired": "interaction ix_1 expired",
+		"cancelled": "interaction ix_1 was cancelled", "": "no pending interaction ix_1 (use agents_list)"} {
+		if got := InteractionEnded("ix_1", status); got == nil || got.Error() != want {
+			t.Errorf("InteractionEnded(%q) = %v, want %q", status, got, want)
+		}
+	}
+	yes, no := true, false
+	for want, res := range map[string]proto.Resolution{"allowed": {Allow: &yes}, "denied": {Allow: &no},
+		"approved": {Approve: &yes}, "rejected": {Approve: &no}, "answered": {}} {
+		if got := UserHandledResult(res); got != want {
+			t.Errorf("UserHandledResult(%+v) = %q, want %q", res, got, want)
+		}
+	}
+}

@@ -367,39 +367,9 @@ type broadcastEnvelope struct {
 	Update json.RawMessage `json:"update"`
 }
 
-// RedactedEvent is the wire event written to broadcasts and replay after projection.
-type redactedEvent struct {
-	Redacted bool               `json:"redacted,omitempty"`
-	Type     proto.HubEventType `json:"type"`
-	Update   StatusView         `json:"update"`
-}
-
-// RedactEnvelope projects a raw hub_update envelope for broadcast/replay. It returns matched=false when the body is
-// not a hub_update envelope; the caller then leaves the body unchanged.
-func RedactEnvelope(body []byte, lang i18n.Lang) (redacted []byte, matched bool, err error) {
-	var envelope BroadcastEnvelope
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		return nil, false, err
-	}
-	if envelope.Type != string(proto.HubUpdateEventType) {
-		return nil, false, nil
-	}
-	var view StatusView
-	if err := json.Unmarshal(envelope.Update, &view); err != nil {
-		return nil, true, err
-	}
-	projected := RedactedEvent{Type: proto.HubUpdateEventType, Update: PublicUpdateView(view, lang)}
-	projected.Redacted = true
-	out, err := json.Marshal(projected)
-	return out, true, err
-}
-
 func updateText(lang i18n.Lang, name string, args ...i18n.Args) string {
 	return i18n.T(lang, "hub-selfupdate."+name, args...)
 }
 
-// Exported aliases to the envelope/event wire shapes used by the root broadcast and event-log adapters.
-type (
-	BroadcastEnvelope = broadcastEnvelope
-	RedactedEvent     = redactedEvent
-)
+// BroadcastEnvelope is the exported alias of the envelope the root broadcast and event-log adapters decode.
+type BroadcastEnvelope = broadcastEnvelope

@@ -4,7 +4,8 @@
 import { useEffect, useState } from "react";
 import { t } from "../i18n";
 import { clock, secondsLeft } from "../lib/connect-device";
-import { createManager, managerError, NAME_MAX, renewCode, validName, type InstallCode, type Manager } from "../lib/managers";
+import type { InstallCode, Manager } from "../lib/managers";
+import { createManager, managerError, NAME_MAX, renewCode, validName } from "../lib/managers-admin";
 import { Button, copyText, cx, Dialog, IconButton, toast, useNow } from "../ui/atoms";
 import { inputClass } from "./assistant/parts";
 

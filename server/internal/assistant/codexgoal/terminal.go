@@ -14,6 +14,7 @@ package codexgoal
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"sort"
 	"strings"
@@ -71,12 +72,21 @@ func (r *record) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// doc is keyed by machine + "\x00" + session id (Key).
+// doc uses Key for each machine and session pair.
 type doc map[string]record
 
 // Key is the document's key of one machine's session.
 func Key(machine, session string) string {
-	return machine + "\x00" + session
+	// A NUL separator is valid in memory but PostgreSQL rejects it in JSONB keys.
+	enc := base64.RawURLEncoding
+	return enc.EncodeToString([]byte(machine)) + "." + enc.EncodeToString([]byte(session))
+}
+
+func canonicalKey(key string) string {
+	if machine, session, legacy := strings.Cut(key, "\x00"); legacy {
+		return Key(machine, session)
+	}
+	return key
 }
 
 // Incarnation is the stable identity of one live Codex session generation. A reopened terminal that resumes the same
@@ -110,6 +120,22 @@ func (b *Book) loadLocked(ctx context.Context, st Store, logf func(string, ...an
 		defer cancel()
 		if _, err := st.Setting(cctx, SettingsKey, &d); err != nil {
 			logf("codex goal terminal suppression: load: %v", err)
+			d = nil // never migrate a partially decoded document
+		} else {
+			changed := false
+			for key, rec := range d {
+				if next := canonicalKey(key); next != key {
+					if cur, ok := d[next]; !ok || rec.at.After(cur.at) {
+						d[next] = rec
+					}
+					delete(d, key)
+					changed = true
+				}
+			}
+			if changed {
+				prune(d)
+				b.saveLocked(ctx, st, logf, d)
+			}
 		}
 	}
 	if d == nil {
@@ -168,6 +194,7 @@ func prune(d doc) {
 // predates incarnation capture adopts the incarnation the node now reports, instead of blocking a reopened session
 // forever.
 func (b *Book) Suppressed(ctx context.Context, st Store, logf func(string, ...any), key, incarnation string) bool {
+	key = canonicalKey(key)
 	b.mu.Lock()
 	d := b.loadLocked(ctx, st, logf)
 	rec, ok := d[key]
@@ -204,6 +231,7 @@ func (b *Book) Suppressed(ctx context.Context, st Store, logf func(string, ...an
 // record or a changed terminal class).
 func (b *Book) Remember(ctx context.Context, st Store, logf func(string, ...any), key string,
 	code assistantwire.GoalSyncErrorCode, detail, generation, incarnation string) bool {
+	key = canonicalKey(key)
 	alert := false
 	b.mutate(ctx, st, logf, func(d doc) bool {
 		cur, ok := d[key]
@@ -242,6 +270,7 @@ func (b *Book) Failed(ctx context.Context, st Store, logf func(string, ...any), 
 
 // Clear drops the record for a session after evidence it is usable again (a successful sync or a new task turn).
 func (b *Book) Clear(ctx context.Context, st Store, logf func(string, ...any), key string) {
+	key = canonicalKey(key)
 	b.mutate(ctx, st, logf, func(d doc) bool {
 		if _, ok := d[key]; !ok {
 			return false

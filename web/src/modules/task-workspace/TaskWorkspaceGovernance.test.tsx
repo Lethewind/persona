@@ -193,13 +193,13 @@ describe("TaskWorkspaceBoard governance cockpit (P4-7)", () => {
         if (url.pathname === "/api/v1/modules/task-workspace/decisions/groups") {
           groupsCalls++;
           return json({
-            total_pending: 2,
+            total_pending: 3,
             groups: [
               {
                 key: "shared_cause:release",
                 cause_kind: "shared_cause",
                 label: "When should we ship?",
-                count: 2,
+                count: 3,
                 items: [
                   {
                     task_id: "todo_a",
@@ -222,6 +222,19 @@ describe("TaskWorkspaceBoard governance cockpit (P4-7)", () => {
                       question: "When should we ship?",
                       asked_at: "2026-12-01T10:05:00Z",
                       options: [{ label: "Ship now" }, { label: "Wait" }],
+                    },
+                  },
+                  {
+                    task_id: "todo_c",
+                    ask_id: "todo:decision@2026-12-01T10:06:00Z",
+                    asked_at: "2026-12-01T10:06:00Z",
+                    ask: {
+                      verdict: "Begin fixes?",
+                      asked_at: "2026-12-01T10:06:00Z",
+                      options: [
+                        { label: "Start fixes", execution_permission: { mode: "auto", source: "agent", allowed_modes: ["auto"] } },
+                        { label: "Wait" },
+                      ],
                     },
                   },
                 ],
@@ -277,8 +290,11 @@ describe("TaskWorkspaceBoard governance cockpit (P4-7)", () => {
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="tw-tab-decisions"]')!.click());
     await flush();
 
-    expect(host.querySelectorAll('[data-testid="tw-decision-item"]').length).toBe(2);
-    // Select entire group
+    expect(host.querySelectorAll('[data-testid="tw-decision-item"]').length).toBe(3);
+    const repair = host.querySelector('[data-testid="tw-decision-item"][data-task-id="todo_c"]')!;
+    expect(repair.querySelector("input[type=checkbox]")).toBeNull();
+    expect(repair.textContent).not.toContain("Start fixes");
+    // Select the group. The repair must stay outside the batch even though it also has a Wait option.
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="tw-decision-select-group-shared_cause:release"]')!.click());
     await flush();
 

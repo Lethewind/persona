@@ -19,6 +19,8 @@ DELETE /api/v1/machines/{mid}/files/entry
 DELETE /api/v1/managers/{id}
 DELETE /api/v1/sessions/{mid}/{sid}
 GET /api/v1/admin/devices
+GET /api/v1/admin/dr/status # disaster-recovery quarantine, uncertain count, drill freshness, recent events
+GET /api/v1/admin/dr/uncertain # disaster-recovery uncertain side effects inventory
 GET /api/v1/admin/owner-subjects # trusted authentication subject enrollment
 GET /api/v1/admin/owner-subjects/overview # trusted owner inventory (devices, sessions, tokenless shares)
 GET /api/v1/read-settings # one Hub preference for relaying seen to any manager
@@ -32,15 +34,18 @@ PUT /api/v1/admin/managers/{id}/owner # manager-to-owner sharing binding
 DELETE /api/v1/admin/managers/{id}/owner # manager-to-owner sharing unbind
 DELETE /api/v1/admin/shares/{share_id} # audited administrator share revocation and owner notification
 GET /api/v1/admin/machines
+GET /api/v1/admin/machines/revoked # compromised-node revocation blacklist (admin_machines.go)
 GET /api/v1/admin/managers
 GET /api/v1/admin/mesh
 GET /api/v1/admin/network
+GET /api/v1/admin/nodes/revoked # loopback CLI compromised-node revocation list (admin.go)
 GET /api/v1/admin/overview
 GET /api/v1/admin/peers
 GET /api/v1/admin/routes
 GET /api/v1/admin/sessions # admin per-machine session list with sharing ownership status
 GET /api/v1/admin/sessions/{mid}/{sid}/ownership-inspection
 GET /api/v1/admin/state
+GET /api/v1/admin/tls/status # loopback CLI TLS rotation status (admin.go)
 GET /api/v1/app/android/apk
 GET /api/v1/app/android/latest
 GET /api/v1/auth/readonly-sessions
@@ -60,6 +65,8 @@ GET /api/v1/hub/changelog # deployed build history and derived release highlight
 GET /api/v1/hub/changelog/settings # Hub upgrade notification preference
 GET /api/v1/hub/errors/summary # hub process diagnostics
 GET /api/v1/hub/recovery # hub installation administration: read-only whole-install inventory
+GET /api/v1/hub/traces # hub causal trace ring inspection
+GET /api/v1/hub/traces/{id} # hub causal trace ring lookup by trace_id or lineage_id
 GET /api/v1/hub/update
 GET /api/v1/hub/update/backup-scope # hub installation administration: declared local backup metadata
 GET /api/v1/hub/update/backups # hub installation administration: owned local recovery snapshots
@@ -147,6 +154,8 @@ PATCH /api/v1/managers/{id}
 POST /api/v1/admin/cli/bus-token
 POST /api/v1/admin/devices/pair
 POST /api/v1/admin/doctor
+POST /api/v1/admin/dr/uncertain/{seq}/resolve # disaster-recovery uncertain side effect resolution
+POST /api/v1/admin/dr/unquarantine # disaster-recovery quarantine lift and hot reload
 POST /api/v1/admin/login
 POST /api/v1/admin/logout
 POST /api/v1/admin/machines
@@ -154,7 +163,11 @@ POST /api/v1/admin/machines/ssh/test
 POST /api/v1/admin/machines/{id}/connector
 POST /api/v1/admin/machines/{id}/link-pair
 POST /api/v1/admin/machines/{id}/reconnect
+POST /api/v1/admin/machines/{id}/revoke # compromised-node one-click revocation (admin_machines.go)
+POST /api/v1/admin/machines/{id}/unrevoke # compromised-node unrevoke without resurrecting old credentials (admin_machines.go)
 POST /api/v1/admin/machines/{mid}/link-switch # admin relay to the computer's manager (link_switch.go)
+POST /api/v1/admin/nodes/{id}/revoke # loopback CLI compromised-node revocation (admin.go)
+POST /api/v1/admin/nodes/{id}/unrevoke # loopback CLI compromised-node unrevoke (admin.go)
 POST /api/v1/admin/password
 POST /api/v1/admin/peers
 POST /api/v1/admin/peers/code
@@ -165,6 +178,7 @@ POST /api/v1/admin/restart
 POST /api/v1/admin/sessions/{mid}/{sid}/owner
 POST /api/v1/admin/setup
 POST /api/v1/admin/setup-code
+POST /api/v1/admin/tls/rotate # loopback CLI dual-key TLS rotation (admin.go)
 POST /api/v1/auth/pair-codes
 POST /api/v1/auth/readonly-sessions
 POST /api/v1/auth/tokens
@@ -189,6 +203,7 @@ POST /api/v1/machines/ssh # setup: the carrier probes before the hub registers t
 POST /api/v1/machines/ssh/test
 POST /api/v1/machines/{id}/confirm
 POST /api/v1/machines/{id}/reject
+POST /api/v1/machines/{id}/revoke # full-device compromised-node one-click revocation (machine_remove.go)
 POST /api/v1/machines/{mid}/doctor/fix
 POST /api/v1/machines/{mid}/files
 POST /api/v1/machines/{mid}/files/chmod

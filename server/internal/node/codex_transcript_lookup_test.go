@@ -95,3 +95,22 @@ func TestOldCodexOpaqueTranscriptRejectsOtherHomesAndEscapingSymlinks(t *testing
 		t.Fatalf("escaped home via symlink: %s", got)
 	}
 }
+
+// TestOldCodexLookupConcurrentInitSharesMap guards the locked first-use oldCache init against a race and split maps.
+func TestOldCodexLookupConcurrentInitSharesMap(t *testing.T) {
+	n := remoteTestNode(t)
+	start, done := make(chan struct{}), make(chan struct{}, 32)
+	write := func(i int) { n.opaqueTranscriptLookup().SetCacheEntry(string(rune('a'+i)), oldCodexLookup{}) }
+	for i := range 32 {
+		go func(i int) { <-start; write(i); done <- struct{}{} }(i)
+	}
+	close(start)
+	for range 32 {
+		<-done
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.oldCache) != 32 {
+		t.Fatalf("concurrent first-use lookups split oldCache: len=%d, want 32", len(n.oldCache))
+	}
+}

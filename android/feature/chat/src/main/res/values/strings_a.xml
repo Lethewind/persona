@@ -315,6 +315,12 @@
     <string name="chat_tasks_preset">Preset %1$s</string>
     <string name="chat_tasks_launcher_preset">%1$s · %2$s</string>
     <string name="chat_tasks_read_only">Read-only requested</string>
+    <string name="chat_plan_pipeline_kind_investigate">Investigate</string>
+    <string name="chat_plan_pipeline_kind_design">Design</string>
+    <string name="chat_plan_pipeline_kind_implement">Implement</string>
+    <string name="chat_plan_pipeline_kind_verify">Verify</string>
+    <string name="chat_plan_pipeline_kind_review">Review</string>
+    <string name="chat_plan_pipeline_kind_custom">Custom</string>
     <string name="chat_tasks_plan_remember">Start directly here and in subfolders</string>
     <plurals name="chat_tasks_plan_start_count">
         <item quantity="one">Start %1$d task</item>

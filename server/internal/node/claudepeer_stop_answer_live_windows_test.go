@@ -1,4 +1,4 @@
-//go:build peerlive && windows
+//go:build peerlive && windows && (!node_shard || node_claude)
 
 package node
 

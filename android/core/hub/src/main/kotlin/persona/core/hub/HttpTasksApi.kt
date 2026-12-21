@@ -1028,6 +1028,31 @@ class HttpTasksApi internal constructor(
             put("remember", remember)
         }))
 
+    override suspend fun previewPlanPermissions(
+        id: String,
+        tasks: List<PlanTask>?,
+    ): persona.core.contracts.generated.PlanPermissionReview =
+        JsonCodec.decodeFromJsonElement(
+            persona.core.contracts.generated.PlanPermissionReview.serializer(),
+            call(path("task-plans", id, "permission-preview"), "POST", buildJsonObject {
+                tasks?.let { put("tasks", JsonCodec.encodeToJsonElement(ListSerializer(PlanTask.serializer()), it)) }
+            }),
+        )
+
+    override suspend fun startPlanWithPermissions(
+        id: String,
+        remember: Boolean,
+        tasks: List<PlanTask>?,
+        permissions: List<persona.core.contracts.generated.TaskPermissionPreview>,
+        startReadyOnly: Boolean,
+    ): TaskPlan =
+        plan(call(path("task-plans", id, "permission-start"), "POST", buildJsonObject {
+            tasks?.let { put("tasks", JsonCodec.encodeToJsonElement(ListSerializer(PlanTask.serializer()), it)) }
+            put("remember", remember)
+            put("permissions", JsonCodec.encodeToJsonElement(ListSerializer(persona.core.contracts.generated.TaskPermissionPreview.serializer()), permissions))
+            if (startReadyOnly) put("start_ready_only", true)
+        }))
+
     override suspend fun dismissPlan(id: String): TaskPlan = plan(call(path("task-plans", id, "dismiss"), "POST", JsonObject(emptyMap())))
 
     override suspend fun retryTask(todoId: String): Todo =
@@ -1162,7 +1187,11 @@ class HttpTasksApi internal constructor(
             body = buildJsonObject {
                 put("asked_at", askedAt)
                 when (answer) {
-                    is persona.core.contracts.api.AskAnswer.Option -> put("option", answer.label)
+                    is persona.core.contracts.api.AskAnswer.Option -> {
+                        put("option", answer.label)
+                        answer.executionMode?.takeIf(String::isNotBlank)?.let { put("execution_mode", it) }
+                        answer.executionRevision?.takeIf(String::isNotBlank)?.let { put("execution_revision", it) }
+                    }
                     is persona.core.contracts.api.AskAnswer.Response -> put("response", answer.code)
                 }
             },

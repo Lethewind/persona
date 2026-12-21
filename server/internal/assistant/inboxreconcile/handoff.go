@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
-	"github.com/nwverse/persona/server/internal/assistant/inboxoffer/inboxofferadapt"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
@@ -43,17 +42,30 @@ func NewHandoffView(devs ports.Devices, archivedSet func() (map[string]string, b
 	return HandoffView{devs, archived, known, guestOf, excluded}
 }
 
+// HandoffTargetSink is the narrow write side of a hand-off target result.
+// Targets only ever marks resumable conversations and records one computer's
+// surviving sessions, so it depends on this port rather than on the concrete
+// inbox-offer adapter that ranks and renders the result. The assistant
+// composition root supplies that adapter (or a test double).
+type HandoffTargetSink interface {
+	// AllowResumableConversations includes offline conversations already checked for wake-on-send.
+	AllowResumableConversations()
+	// Computer adds one online computer with the sessions that survive filtering.
+	Computer(name string, online bool, sessions []proto.Session)
+}
+
 // Targets keeps the legacy lists for clients that do not opt into wake-on-send.
-func (v HandoffView) Targets(ctx context.Context, exclude *assistantwire.SessionRef, picker bool,
+// It writes the eligible computers into sink and returns the unavailable
+// conversations for the owner's opt-in detail response.
+func (v HandoffView) Targets(ctx context.Context, sink HandoffTargetSink, exclude *assistantwire.SessionRef, picker bool,
 	sameMachine func(string, string) bool, hidden func(string, proto.Session) bool,
-	isGuest func(context.Context, string, string) bool, rows func(string) []proto.Session) (inboxofferadapt.Handoff, UnavailableChats) {
-	var h inboxofferadapt.Handoff
+	isGuest func(context.Context, string, string) bool, rows func(string) []proto.Session) UnavailableChats {
 	var unavailable UnavailableChats
 	if v.devs == nil {
-		return h, nil
+		return nil
 	}
 	if picker {
-		h.AllowResumableConversations()
+		sink.AllowResumableConversations()
 	}
 	for _, d := range v.devs.List() {
 		if !d.Online {
@@ -78,9 +90,9 @@ func (v HandoffView) Targets(ctx context.Context, exclude *assistantwire.Session
 			}
 			return !send
 		})
-		h.Computer(cmp.Or(d.Name, d.ID), d.Online, sessions)
+		sink.Computer(cmp.Or(d.Name, d.ID), d.Online, sessions)
 	}
-	return h, unavailable
+	return unavailable
 }
 
 // Destination rechecks the selected conversation at delivery. session.get

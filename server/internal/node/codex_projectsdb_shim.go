@@ -3,17 +3,16 @@ package node
 import (
 	"context"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec/codex/appdb"
 )
 
 // The Codex Desktop project/global-state persistence core lives in
-// agentexec/codex/appdb (node-free). This file keeps the per-home refresh cache,
-// the test-injectable sqlite3 resolver seam and the historical node identifiers
-// as thin aliases/wrappers so the connection kernel and its integrated tests are
-// unchanged (#33387, Wave 4 Track 4-Codex).
+// agentexec/codex/appdb (node-free). This file keeps the per-home refresh cache
+// binding, the test-injectable sqlite3 resolver seam and the historical node
+// identifiers as thin aliases/wrappers so the connection kernel and its
+// integrated tests are unchanged (#33387, W10-1a3).
 
 const (
 	codexGlobalStateSQLiteName           = appdb.GlobalStateSQLiteName
@@ -56,54 +55,28 @@ func readCodexNativeProjects(ctx context.Context, db string) (map[string]codexAp
 	return appdb.ReadNativeProjects(ctx, db, codexSQLiteProgram)
 }
 
-type codexProjectCatalog struct {
-	sync.Mutex
-	at       time.Time
-	stamp    string
-	snapshot codexProjectSnapshot
-	err      error
-}
+// codexProjectCatalog is the per-home refresh cache. Its state machine lives
+// in appdb.Catalog; the node binds the source stamp, clock and sqlite
+// resolver. Nothing writes to any source. A failed refresh preserves the
+// entire last successful snapshot and its stamp.
+var codexProjectCatalog = appdb.NewCatalog(codexAppDBRefresh, time.Now,
+	func(ctx context.Context, home string) (appdb.Snapshot, error) {
+		stateDB := filepath.Join(home, codexGlobalStateSQLiteName)
+		stateJSON := filepath.Join(home, codexGlobalStateJSONName)
+		db := codexAppDBPath(home)
+		return readCodexDesktopProjectSnapshot(home, stateDB, stateJSON, db)
+	},
+	func(home string) string {
+		stateDB := filepath.Join(home, codexGlobalStateSQLiteName)
+		stateJSON := filepath.Join(home, codexGlobalStateJSONName)
+		db := codexAppDBPath(home)
+		return fileStamp(stateDB) + fileStamp(stateDB+"-wal") + fileStamp(stateJSON) + db +
+			fileStamp(db) + fileStamp(db+"-wal") + codexSQLiteStamp()
+	},
+)
 
-var codexProjectCatalogs = struct {
-	sync.Mutex
-	byHome map[string]*codexProjectCatalog
-}{byHome: map[string]*codexProjectCatalog{}}
-
-// Nothing writes to any source. A failed refresh preserves the entire last successful snapshot and its stamp.
-//
-// The sources are read again only when one of them changed (the SQLite or JSON global state file, the state database
-// or their WALs, by size and time) or the sqlite3 that reads the databases did (installed, removed, another one on
-// PATH), and a failed read is tried again after codexAppDBRefresh. Unchanged sources were read again every
-// codexAppDBRefresh before #19124: four sqlite3 runs and the state file parsed every ~5 s on every Mac with the
-// Codex App, though in practice the files go minutes without a change.
+// codexDesktopProjectSnapshot keeps the historical entry point; the cache and
+// its source-stamp/revision rules are appdb.Catalog.
 func codexDesktopProjectSnapshot(home string) (codexProjectSnapshot, error) {
-	if !filepath.IsAbs(home) {
-		return codexProjectSnapshot{}, nil
-	}
-	codexProjectCatalogs.Lock()
-	c := codexProjectCatalogs.byHome[home]
-	if c == nil {
-		c = &codexProjectCatalog{}
-		codexProjectCatalogs.byHome[home] = c
-	}
-	codexProjectCatalogs.Unlock()
-	c.Lock()
-	defer c.Unlock()
-
-	stateDB := filepath.Join(home, codexGlobalStateSQLiteName)
-	stateJSON := filepath.Join(home, codexGlobalStateJSONName)
-	db := codexAppDBPath(home)
-	stamp := fileStamp(stateDB) + fileStamp(stateDB+"-wal") + fileStamp(stateJSON) + db + fileStamp(db) + fileStamp(db+"-wal") + codexSQLiteStamp()
-	if stamp == c.stamp && (c.err == nil || time.Since(c.at) < codexAppDBRefresh) {
-		return c.snapshot, c.err
-	}
-	c.at, c.stamp = time.Now(), stamp
-	snapshot, err := readCodexDesktopProjectSnapshot(home, stateDB, stateJSON, db)
-	c.err = err
-	if err == nil {
-		snapshot.SetStamp(stamp)
-		snapshot.SetRevision(c.snapshot.Revision() + 1)
-		c.snapshot = snapshot
-	}
-	return c.snapshot, c.err
+	return codexProjectCatalog.Get(context.Background(), home)
 }

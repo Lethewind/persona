@@ -1,0 +1,28 @@
+<resources>
+    <string name="settings_agent_perm_default_header">Agent default permission</string>
+    <string name="settings_agent_perm_default_row">Default mode</string>
+    <string name="settings_agent_perm_default_caption">Applies to new Agents and any role that follows the default. Uses each Agent\'s built-in permission modes.</string>
+    <string name="settings_agent_perm_supervision_header">Who handles requests for confirmation?</string>
+    <string name="settings_agent_perm_supervision_row">Confirmation requests</string>
+    <string name="settings_agent_perm_supervision_main_only">Main chat tasks supervised; others to you</string>
+    <string name="settings_agent_perm_supervision_supervised">All supervised tasks; others to you</string>
+    <string name="settings_agent_perm_supervision_all">Supervisor tries all first</string>
+    <string name="settings_agent_perm_supervision_off">Always ask you directly</string>
+    <string name="settings_agent_perm_supervision_caption">Decides whether confirmation dialogs from running Agents are handled by the supervisor first or sent straight to you.</string>
+    <string name="settings_agent_perm_roles_header">Role permissions</string>
+    <string name="settings_agent_perm_role_follows">Follows default · %1$s</string>
+    <string name="settings_agent_perm_role_exception">Exception</string>
+    <string name="settings_agent_perm_role_stricter">Stricter than the default</string>
+    <string name="settings_agent_perm_role_follow_default">Follow default</string>
+    <string name="settings_agent_perm_role_readonly">Read-only role</string>
+    <string name="settings_agent_perm_persona_header">Persona\'s own permissions</string>
+    <string name="settings_agent_perm_persona_row">Persona default permission</string>
+    <string name="settings_agent_perm_persona_unset">Not set</string>
+    <string name="settings_agent_perm_persona_unset_warning">Persona\'s own default permission is not set yet. Choose a mode for new Persona conversations.</string>
+    <string name="settings_agent_perm_persona_caption">Controls Persona\'s own conversations separately from dispatched Agents.</string>
+    <string name="settings_agent_perm_conflict">Settings changed on another device. Reloaded latest values.</string>
+    <string name="settings_agent_perm_save_failed">Could not save permission setting.</string>
+    <string name="settings_agent_perm_sheet_role_title">Role permission: %1$s</string>
+    <string name="settings_agent_perm_sheet_default_title">Agent default permission</string>
+    <string name="settings_agent_perm_sheet_persona_title">Persona default permission</string>
+</resources>

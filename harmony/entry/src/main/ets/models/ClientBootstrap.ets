@@ -237,15 +237,50 @@ export class PhoneListRead {
 
 export class PendingContinuationDraft {
   readonly profileScope: string;
+  readonly managerId: string;
   readonly machineId: string;
   readonly sessionId: string;
   readonly draft: string;
-  constructor(profileScope: string, machineId: string, sessionId: string, draft: string) {
+  constructor(profileScope: string, machineId: string, sessionId: string, draft: string, managerId: string = '') {
     this.profileScope = profileScope;
+    this.managerId = managerId;
     this.machineId = machineId;
     this.sessionId = sessionId;
     this.draft = draft;
   }
+}
+
+export function matchesPendingContinuationDraft(
+  pending: PendingContinuationDraft,
+  currentScope: string,
+  currentManager: string,
+  rowMachine: string,
+  rowSessionId: string
+): boolean {
+  if (pending.profileScope !== currentScope) return false;
+  if (pending.managerId !== currentManager) return false;
+  if (pending.machineId && pending.machineId !== rowMachine) return false;
+  if (pending.sessionId && pending.sessionId !== rowSessionId) return false;
+  return true;
+}
+
+export function matchesPendingShareDraft(
+  pending: PendingContinuationDraft,
+  currentScope: string,
+  currentManager: string,
+  rowKind: string,
+  rowMachine: string,
+  rowId: string,
+  rowSessionId: string,
+  mainId: string
+): boolean {
+  if (pending.profileScope !== currentScope) return false;
+  if (pending.managerId !== currentManager) return false;
+  const matchesMain = !pending.machineId && !pending.sessionId &&
+    !!mainId && rowKind === 'conversation' && rowId === mainId;
+  const matchesSession = !!pending.machineId && !!pending.sessionId &&
+    pending.machineId === rowMachine && rowSessionId === pending.sessionId;
+  return matchesMain || matchesSession;
 }
 
 export type WidgetTodoToggleResult = 'applied' | 'drop' | 'retry';

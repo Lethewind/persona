@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Heterogeneous unified background fold (#35466): one compact summary for all non-user background activity. -->
+<resources>
+    <plurals name="chat_unified_background_count">
+        <item quantity="other">バックグラウンド更新 %1$d 件</item>
+    </plurals>
+    <string name="chat_unified_background_breakdown_sep">、</string>
+    <string name="chat_background_category_supervision">監督</string>
+    <string name="chat_background_category_conversation">会話</string>
+    <string name="chat_background_category_patrol">巡回</string>
+    <string name="chat_background_category_scheduled_task">定期タスク</string>
+    <string name="chat_background_category_internal_review">レビュー</string>
+    <string name="chat_background_category_settled_approval">承認</string>
+    <string name="chat_background_category_extension">拡張</string>
+    <string name="chat_background_category_notice">通知</string>
+    <string name="chat_background_category_auto_forward">自動転送</string>
+    <string name="chat_background_category_auto_routed">自動ルーティング</string>
+    <string name="chat_background_category_auto_section">自動整理</string>
+    <string name="chat_background_fold_loading">バックグラウンド活動を読み込み中…</string>
+    <string name="chat_background_fold_failed">バックグラウンド活動を読み込めませんでした</string>
+</resources>

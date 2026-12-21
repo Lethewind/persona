@@ -35,7 +35,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
@@ -43,7 +42,6 @@ import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Switch
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.TextField
-import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.DoneNotification
 import persona.core.contracts.api.HubUpdateStatus
@@ -78,14 +76,10 @@ class ServerSettingsActions(
     val onSaveQuietHours: (enabled: Boolean, start: String, end: String, expectedHubGen: Long) -> QuietHoursValidation,
     val onUpdateQuietHoursDraft: (draft: QuietHoursDraft?, expectedHubGen: Long) -> Unit = { _, _ -> },
     val onUpdateNotificationPrefs: (input: Boolean?, done: DoneNotification?, expectedHubGen: Long) -> Unit,
+    val assistantThreads: AssistantThreadsActions? = null,
+    val assistantRoutines: AssistantRoutinesActions? = null,
+    val assistantModels: AssistantModelsActions? = null,
 )
-
-private fun SpatialPalette.serverSettingsAccentFill(): Color =
-    if (isDark) Color(0xFF0A54B8) else Color(0xFF0056B8)
-
-@Composable
-private fun Modifier.serverSettingsHover(palette: SpatialPalette, radius: Dp = SpatialTokens.PillRadius): Modifier =
-    this.spatialControlFocus(radius).then(if (palette.isDark) Modifier else Modifier.spatialHoverEffect())
 
 /**
  * Collapsible Wave 19 Settings cards hosted inside `SettingsPane`'s `ConnectionSettingsCard`
@@ -102,9 +96,20 @@ fun SpatialServerSettingsSection(
     ) return
     val serverSettings = state.serverSettings
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = 84.dp),
         verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
     ) {
+        actions.assistantThreads?.let { threadsActions ->
+            SpatialAssistantThreadsSection(state = state, actions = threadsActions)
+        }
+        actions.assistantRoutines?.let { routinesActions ->
+            SpatialAssistantRoutinesSection(state = state, actions = routinesActions)
+        }
+        actions.assistantModels?.let { modelsActions ->
+            SpatialAssistantModelsSection(state = state, actions = modelsActions)
+        }
         ServerUpdatesCard(serverSettings = serverSettings, actions = actions)
         PairedDevicesCard(serverSettings = serverSettings, actions = actions)
         NotificationsAndQuietHoursCard(serverSettings = serverSettings, actions = actions)
@@ -112,7 +117,7 @@ fun SpatialServerSettingsSection(
 }
 
 @Composable
-private fun CollapsibleSettingsBlock(
+internal fun CollapsibleSettingsBlock(
     title: String,
     summary: String,
     expanded: Boolean,
@@ -130,7 +135,7 @@ private fun CollapsibleSettingsBlock(
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = SpatialTokens.HitMin)
-                .serverSettingsHover(palette, SpatialTokens.ControlRadius)
+                .spatialAdaptiveHover(SpatialTokens.ControlRadius)
                 .clickable(role = Role.Button, onClick = onToggle)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -409,7 +414,7 @@ private fun ServerUpdatesCard(
                         size = ButtonDefaults.Regular,
                         modifier = Modifier.spatialHitTarget(),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.serverSettingsAccentFill(),
+                            containerColor = palette.accentFill,
                             contentColor = Color.White,
                         ),
                     ) {
@@ -1203,9 +1208,9 @@ private fun NotificationsAndQuietHoursCard(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(SpatialTokens.PillRadius))
-                            .background(if (selected) palette.serverSettingsAccentFill() else palette.controlFill)
+                            .background(if (selected) palette.accentFill else palette.controlFill)
                             .spatialCompactHitTarget()
-                            .serverSettingsHover(palette)
+                            .spatialAdaptiveHover(SpatialTokens.PillRadius)
                             .selectable(
                                 selected = selected,
                                 enabled = prefsWriteEnabled,
@@ -1348,7 +1353,7 @@ private fun NotificationsAndQuietHoursCard(
                             .clip(RoundedCornerShape(SpatialTokens.PillRadius))
                             .background(palette.controlFill)
                             .spatialCompactHitTarget()
-                            .serverSettingsHover(palette)
+                            .spatialAdaptiveHover(SpatialTokens.PillRadius)
                             .clickable(enabled = notifInputEnabled, role = Role.Button) {
                                 actions.onUpdateQuietHoursDraft(
                                     QuietHoursDraft(
@@ -1391,7 +1396,7 @@ private fun NotificationsAndQuietHoursCard(
                     size = ButtonDefaults.Regular,
                     modifier = Modifier.spatialHitTarget(),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.serverSettingsAccentFill(),
+                        containerColor = palette.accentFill,
                         contentColor = Color.White,
                     ),
                 ) {

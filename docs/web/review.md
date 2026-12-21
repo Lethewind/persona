@@ -57,7 +57,7 @@ index. Restoring or undoing files is not part of this slice.
 ## Node: `git.review`
 
 `{cwd, scope, base?, session?, target?, live?, paths?}` → `GitReview` (`server/internal/proto/review.go`,
-`server/internal/node/gitreview.go`).
+`server/internal/node/workspace/gitops/gitreview.go`).
 
 The call is read only. It runs `git diff` / `ls-files` / `check-attr` through `gitCmd`, which never prompts and takes
 no optional locks, and it writes nothing (no index, no temporary files).

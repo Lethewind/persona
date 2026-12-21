@@ -2,9 +2,10 @@ package assistant
 
 import (
 	"context"
-	"slices"
 
+	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // a2aResolve is the session an Agent names, as its computer lists it now (#14395): ref itself when a row has its id,
@@ -18,22 +19,13 @@ func (s *Service) a2aResolve(ctx context.Context, cfg assistantwire.A2AConfig, r
 	if ref.Session == "" || !s.a2aMachineAllowed(ctx, cfg, ref.Machine) {
 		return ref
 	}
-	if _, listed := s.nodeSession(ref.Machine, ref.Session); listed {
-		return ref // the usual case, without copying the machine's list
+	_, listed, err := s.readNodeSession(ref.Machine, ref.Session)
+	if err != nil {
+		return ref // Never remap an address from an unreadable logical index.
 	}
-	found, twice := "", false
-	for _, sess := range s.a2aSessionsOn(ctx, ref.Machine) {
-		if sess.SessionID == ref.Session {
-			return ref
-		}
-		if slices.Contains(sess.Aliases(), ref.Session) {
-			twice = twice || found != "" && found != sess.SessionID
-			found = sess.SessionID
-		}
+	target := relaypriority.A2AAliasTarget(ref.Session, listed, func() []proto.Session { return s.a2aSessionsOn(ctx, ref.Machine) })
+	if target != ref.Session {
+		s.logf("a2a: %s on %s is listed as %s now", ref.Session, ref.Machine, target)
 	}
-	if found == "" || twice {
-		return ref
-	}
-	s.logf("a2a: %s on %s is listed as %s now", ref.Session, ref.Machine, found)
-	return a2aRef{Machine: ref.Machine, Session: found}
+	return a2aRef{Machine: ref.Machine, Session: target}
 }

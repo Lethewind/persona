@@ -19,20 +19,22 @@ const (
 	MethodSecretsResolve    = "secrets.resolve"
 	MethodSecretsStore      = "secrets.store"
 	// The lark_token_providers calls (docs/extensions/lark-token-providers.md): only the manager makes them.
-	MethodLarkTokensTenant   = "lark_tokens.tenant"
-	MethodLarkTokensUser     = "lark_tokens.user"
-	MethodLarkTokensEndpoint = "lark_tokens.endpoint"
-	MethodUIAction           = "ui.action"
-	MethodUIQuery            = "ui.query"
-	MethodUIImage            = "ui.image"
-	MethodSettingsCheck      = "settings.check"
-	MethodShortcutRun        = "shortcut.run"
-	MethodOffloadCancel      = "offload.cancel"
-	MethodMemoryEntries      = "memory.entries"
-	EventMemoryChanged       = "memory.changed"
-	MethodAuthStatus         = "auth.status"
-	MethodAuthStep           = "auth.step"
-	MethodAuthLogout         = "auth.logout"
+	MethodLarkTokensTenant     = "lark_tokens.tenant"
+	MethodLarkTokensUser       = "lark_tokens.user"
+	MethodLarkTokensEndpoint   = "lark_tokens.endpoint"
+	MethodUIAction             = "ui.action"
+	MethodUIQuery              = "ui.query"
+	MethodUIImage              = "ui.image"
+	MethodSettingsCheck        = "settings.check"
+	MethodShortcutRun          = "shortcut.run"
+	MethodOffloadCancel        = "offload.cancel"
+	MethodMemoryEntries        = "memory.entries"
+	MethodMemoryTensionBrief   = "memory.tension_brief"
+	MethodMemoryLedgerFeedback = "memory.ledger_feedback"
+	EventMemoryChanged         = "memory.changed"
+	MethodAuthStatus           = "auth.status"
+	MethodAuthStep             = "auth.step"
+	MethodAuthLogout           = "auth.logout"
 
 	MethodUIPageDispose        = "ui.page.dispose"
 	MethodUIPageSuspend        = "ui.page.suspend"
@@ -86,6 +88,12 @@ var (
 	OffloadCancelMethod      = buswire.Method[wire.OffloadJobParams, buswire.None]{Name: MethodOffloadCancel}
 	// The caller checks the raw page size and shape before decoding entries.
 	MemoryEntriesMethod = buswire.Method[wire.MemoryEntriesParams, json.RawMessage]{Name: MethodMemoryEntries}
+	// Strongly typed bindings for SDK and test consumers. The manager's transport uses the raw variants so it can
+	// enforce its response-byte ceiling before accepting a result.
+	MemoryTensionBriefMethod      = buswire.Method[wire.MemoryTensionBriefParams, wire.MemoryTensionBriefResult]{Name: MethodMemoryTensionBrief}
+	MemoryTensionBriefRawMethod   = buswire.Method[wire.MemoryTensionBriefParams, json.RawMessage]{Name: MethodMemoryTensionBrief}
+	MemoryLedgerFeedbackMethod    = buswire.Method[wire.MemoryLedgerFeedbackParams, wire.MemoryLedgerFeedbackResult]{Name: MethodMemoryLedgerFeedback}
+	MemoryLedgerFeedbackRawMethod = buswire.Method[wire.MemoryLedgerFeedbackParams, json.RawMessage]{Name: MethodMemoryLedgerFeedback}
 
 	AuthStatusMethod = buswire.Method[buswire.None, wire.AuthStatus]{Name: MethodAuthStatus}
 	AuthStepMethod   = buswire.Method[wire.AuthStepParams, wire.AuthPrompt]{Name: MethodAuthStep}

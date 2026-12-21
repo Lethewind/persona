@@ -1,3 +1,5 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
@@ -11,8 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-const agySwitchConv = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0001"
 
 // writeAgySwitchTranscript writes a native Antigravity transcript.jsonl under ~/.gemini/antigravity-cli/brain/<conv>.
 func writeAgySwitchTranscript(t *testing.T, home, conv string, lines ...map[string]any) {
@@ -30,57 +30,6 @@ func writeAgySwitchTranscript(t *testing.T, home, conv string, lines ...map[stri
 	if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), []byte(b.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// withAgyLauncher registers agy in the shell launcher cache alongside any extra launchers.
-func withAgyLauncher(t *testing.T) {
-	t.Helper()
-	launcherCache.Lock()
-	oldAt, oldList := launcherCache.at, launcherCache.list
-	launcherCache.at = time.Now()
-	launcherCache.list = append(append([]proto.Launcher(nil), oldList...), proto.Launcher{Name: agyAgent, Agent: agyAgent})
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = oldAt, oldList
-		launcherCache.Unlock()
-	})
-}
-
-// agyAgentRow builds a fake herdr snapshot entry for a terminal agy pane, optionally reporting a native conversation UUID.
-func agyAgentRow(status, pane, tab, ws, cwd, conv string) map[string]any {
-	row := agentOf(agyAgent, "", status, pane, tab, ws, cwd, agyAgent)
-	if conv != "" {
-		row["agent_session"] = map[string]any{
-			"source": "herdr:antigravity_cli",
-			"agent":  agyAgent,
-			"kind":   "id",
-			"value":  conv,
-		}
-	}
-	return row
-}
-
-// agyComesUp plays Antigravity CLI in pane w1:p1 when HERDR_AGENT=agy is typed into the shell.
-func agyComesUp(t *testing.T, f *fakeHerdr, cwd, conv string, up bool) func() []string {
-	t.Helper()
-	var cmds []string
-	f.after(func(c herdrCall) {
-		if c.Method != "pane.send_input" || str(c.Params["pane_id"]) != "w1:p1" {
-			return
-		}
-		typed := str(c.Params["text"])
-		if !strings.Contains(typed, "HERDR_AGENT=agy") {
-			return
-		}
-		cmds = append(cmds, typed)
-		if !up {
-			return
-		}
-		f.setScreens("w1:p1", "? for shortcuts\n", "? for shortcuts\n")
-		f.reply("session.snapshot", snapshot(nil, nil, []any{agyAgentRow(proto.StatusIdle, "w1:p1", "w1:t1", "w1", cwd, conv)}, nil))
-	})
-	return func() []string { return append([]string(nil), cmds...) }
 }
 
 func TestEngineSwitchClaudeToAgyOnNextMessage(t *testing.T) {

@@ -1,7 +1,6 @@
 package node
 
 import (
-	"strings"
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/hooks"
@@ -14,15 +13,7 @@ func newHookTurns() *hooks.Turns {
 // sameProcess says whether pid is still the process that was seen with that start. Where the start is known it is the
 // check against a reused pid (a different program with the old number); otherwise only whether the pid is alive.
 func sameProcess(pid int, start string) bool {
-	if pid <= 0 {
-		return false
-	}
-	if start != "" {
-		if cur := procStartMark(pid); cur != "" || strings.HasPrefix(start, "linux:") || strings.HasPrefix(start, "windows:") || strings.HasPrefix(start, "darwin:") {
-			return cur == start
-		}
-	}
-	return alive(pid)
+	return hooks.ProcessAlive(pid, start, procStartMark, alive)
 }
 
 // processAliveFn is sameProcess; guarded by processAliveMu so tests swapping it in cleanup never race with

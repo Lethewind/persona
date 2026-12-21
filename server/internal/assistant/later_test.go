@@ -42,9 +42,9 @@ func askSupervisor(s *Service, args string) proto.ToolResult {
 // A question with urgent false wakes nobody: no supervision signal, so no message into the main conversation, and the task
 // is not marked as asking.
 func TestLaterQuestionWakesNobody(t *testing.T) {
+	needsBriefingModule(t) // without the module nothing lists the question, so it is sent as urgent (TestLaterNeedsABriefingThatListsIt)
 	s, f, todo := laterTask(t)
-	if res := askSupervisor(s, `{"kind":"question","text":"新接口用 snake_case 还是 camelCase？","urgent":false}`); res.IsError ||
-		len(s.laterOpen(context.Background(), time.Now())) != 1 {
+	if res := askSupervisor(s, `{"kind":"question","text":"新接口用 snake_case 还是 camelCase？","urgent":false}`); res.IsError || len(s.laterOpen(context.Background(), time.Now())) != 1 {
 		t.Fatalf("report: %+v", res)
 	}
 	if n := pendingSignals(s); n != 0 {
@@ -62,6 +62,7 @@ func TestLaterQuestionWakesNobody(t *testing.T) {
 // It is kept in the queue (who asked, for which to-do, what, when) and shown in the supervisor's conversation as a report
 // marked as one that can wait, with its evidence.
 func TestLaterQuestionIsQueuedAndShownInTheChat(t *testing.T) {
+	needsBriefingModule(t)
 	s, _, todo := laterTask(t)
 	before := time.Now()
 	askSupervisor(s, `{"kind":"question","text":"新接口用 snake_case 还是 camelCase？","evidence":["https://github.com/o/r/pull/9"],"urgent":false}`)
@@ -70,13 +71,11 @@ func TestLaterQuestionIsQueuedAndShownInTheChat(t *testing.T) {
 		t.Fatalf("queue: %+v", open)
 	}
 	a := open[0]
-	if a.TodoID != todo.ID || a.MachineID != "box" || a.SessionID != "s1abcdef" || a.Text != "新接口用 snake_case 还是 camelCase？" ||
-		a.AskedAt.Before(before.UTC().Add(-time.Second)) || !strings.HasPrefix(a.ID, "lt_") {
+	if a.TodoID != todo.ID || a.MachineID != "box" || a.SessionID != "s1abcdef" || a.Text != "新接口用 snake_case 还是 camelCase？" || a.AskedAt.Before(before.UTC().Add(-time.Second)) || !strings.HasPrefix(a.ID, "lt_") {
 		t.Fatalf("entry: %+v", a)
 	}
 	items := reportItems(t, s)
-	if len(items) != 1 || !items[0].Later || items[0].Kind != "question" || items[0].Text != a.Text ||
-		len(items[0].Evidence) != 1 {
+	if len(items) != 1 || !items[0].Later || items[0].Kind != "question" || items[0].Text != a.Text || len(items[0].Evidence) != 1 {
 		t.Fatalf("report items: %+v", items)
 	}
 }
@@ -267,6 +266,7 @@ func TestLaterHandledStoreFailureIsNotHandled(t *testing.T) {
 // The same question of the same Agent asked again while it is in the queue is not put in twice, and is not shown in the chat
 // twice; the answer says it was there. A different question, or the same words from another Agent, is a new entry.
 func TestLaterSameQuestionIsQueuedOnce(t *testing.T) {
+	needsBriefingModule(t)
 	s, _, todo := laterTask(t)
 	ctx := context.Background()
 	first := askSupervisor(s, `{"kind":"question","text":"要不要先停写？","urgent":false}`)

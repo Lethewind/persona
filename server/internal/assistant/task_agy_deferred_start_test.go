@@ -179,9 +179,9 @@ func TestAgyDeferredStartAdoptedAfterLostAnswerStillActivates(t *testing.T) {
 	}
 }
 
-type deferredStartLinkFailStore struct{}
+type deferredStartLinkFailStore struct{} // fails a planned task's Agent link: the attempt-checked write since #35162
 
-func (s *deferredStartLinkFailStore) LinkTodoAgentWithSource(context.Context, string, string, string, string, string, string, string, string, string, time.Time, ...*db.TodoRun) ([]string, error) {
+func (s *deferredStartLinkFailStore) LinkTodoAgentForPlanTask(context.Context, string, string, string, string, string, string, string, string, string, bool, time.Time, string, int, string, ...*db.TodoRun) ([]string, error) {
 	return nil, errors.New("injected deferred-start link failure")
 }
 
@@ -432,4 +432,79 @@ func TestAgyDeferredStartPreservesTaskInstructionsAndAttachments(t *testing.T) {
 		t.Fatalf("deferred activation dropped task_instructions: sent=%q instructions=%q", sent, instructions)
 	}
 
+}
+
+func TestAgyDeferredReadonlyActivationUsesEnforcedMode(t *testing.T) {
+	for _, tc := range []struct {
+		name, requested, want string
+		readonly              bool
+	}{
+		{"protected worker", "plan", proto.ModeDefault, true},
+		{"legacy protected selection", "auto", proto.ModeDefault, true},
+		{"ordinary worker", "auto", "auto", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := newQuietService(t)
+			f.setSessions("box", proto.Session{SessionID: "s1", Agent: "agy", Launcher: "agy", Status: proto.StatusIdle})
+			f.answerNode(DeviceSessionSend, func(_ string, raw json.RawMessage) (any, error) {
+				var params map[string]any
+				if err := json.Unmarshal(raw, &params); err != nil {
+					return nil, err
+				}
+				if tc.readonly && params["permission_mode"] != proto.ModeDefault {
+					return nil, &rpc.Error{Code: proto.CodeModesUnsupported, Message: "cannot change mode during a protected send"}
+				}
+				if params["permission_mode"] != tc.want || params["client_msg_id"] != "first" || params["text"] != "review" {
+					t.Errorf("unexpected activation fields: %v", params)
+				}
+				f.agentSent = append(f.agentSent, params)
+				return map[string]any{}, nil
+			})
+			task := PlanTask{Readonly: tc.readonly, deferredStart: &deferredTaskStart{text: "review", clientMsgID: "first", permissionMode: tc.requested}}
+			if err := s.activateDeferredTaskStart(t.Context(), &task, "box", "s1"); err != nil {
+				t.Fatal(err)
+			}
+			if len(deliveredTo(f, "s1")) != 1 {
+				t.Fatal("expected exactly one first prompt")
+			}
+		})
+	}
+}
+
+func TestAgyDeferredReadonlyFirstPrompt(t *testing.T) {
+	for _, byCapability := range []bool{false, true} {
+		name := "legacy"
+		if byCapability {
+			name = "capability"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, f := newQuietService(t)
+			prepareDeferredAgy(f)
+			f.launcherList[1].EnforceReadonly = true
+			sid, index := "s1", 0
+			if byCapability {
+				planAgyLeaderWith(t, s, func(task map[string]any) { task["capability"], task["permission"] = "readonly", "" })
+			} else {
+				startAgyLeader(t, s, f)
+				waitFor(t, "leader activated", func() bool { return len(deliveredTo(f, "s1")) == 1 })
+				worker := planWorker(t, s, f, map[string]any{"launcher": "agy", "readonly": true, "permission": "", "goal": "Check this project without writing any files."})
+				sid, index = worker.Agents[0].SessionID, 1
+			}
+			waitFor(t, "read-only first prompt", func() bool { return len(deliveredTo(f, sid)) == 1 })
+			starts := f.started()
+			if len(starts) != index+1 || starts[index]["enforce_readonly"] != true || starts[index]["defer_mcp"] != true {
+				t.Fatal("task did not request deferred, protected execution")
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for _, send := range f.agentSent {
+				if send["session_id"] != sid {
+					continue
+				}
+				if send["client_msg_id"] != starts[index]["client_msg_id"] || send["permission_mode"] != proto.ModeDefault {
+					t.Fatalf("first send changed the delivery identity or tried to change the protected mode from default to %v (requested %v)", send["permission_mode"], starts[index]["permission_mode"])
+				}
+			}
+		})
+	}
 }

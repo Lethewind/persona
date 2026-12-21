@@ -232,9 +232,27 @@ func ChainSplit(managed []proto.ManagedLauncher, name, currentLauncher string) (
 	return suffix, earlier
 }
 
+// LimitFallbackOrder is the autonomous default of assistant.limit_fallbacks: the launchers available, in the order the
+// machine lists them, without current (the launcher that stopped), external adapters, blanks and repeats, at most limit.
+// A non-positive limit yields no entries because no candidate can satisfy len(out) >= limit from the start.
+func LimitFallbackOrder(available []proto.Launcher, current string, limit int) []string {
+	var out []string
+	seen := map[string]bool{strings.TrimSpace(current): true}
+	for _, l := range available {
+		name := strings.TrimSpace(l.Name)
+		if name == "" || seen[name] || proto.IsExternalLauncher(name) || len(out) >= limit {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
+}
+
 // ExpandLimitSuffix expands configured limit-fallback names into concrete launcher names.
 // When an entry is a composite fallback provider containing currentLauncher, only targets strictly
 // after currentLauncher are emitted so limit handoff never bounces backwards to exhausted primaries.
+// A plain launcher name stays as configured, as before composite providers existed.
 func ExpandLimitSuffix(managed []proto.ManagedLauncher, currentLauncher string, configured []string) []string {
 	currentLauncher = strings.TrimPrefix(strings.TrimSpace(currentLauncher), "launcher.")
 	byName := make(map[string]bool)
@@ -245,9 +263,9 @@ func ExpandLimitSuffix(managed []proto.ManagedLauncher, currentLauncher string, 
 	}
 	var out []string
 	seen := make(map[string]bool)
-	add := func(ln string) {
+	add := func(ln string, chained bool) {
 		ln = strings.TrimPrefix(strings.TrimSpace(ln), "launcher.")
-		if ln == "" || ln == currentLauncher || seen[ln] {
+		if ln == "" || chained && ln == currentLauncher || seen[ln] {
 			return
 		}
 		seen[ln] = true
@@ -261,17 +279,14 @@ func ExpandLimitSuffix(managed []proto.ManagedLauncher, currentLauncher string, 
 		if byName[name] {
 			chain := ExpandLauncherNames(managed, []string{name})
 			if idx := slices.Index(chain, currentLauncher); idx >= 0 {
-				for _, ln := range chain[idx+1:] {
-					add(ln)
-				}
-			} else {
-				for _, ln := range chain {
-					add(ln)
-				}
+				chain = chain[idx+1:]
+			}
+			for _, ln := range chain {
+				add(ln, true)
 			}
 			continue
 		}
-		add(name)
+		add(name, false)
 	}
 	return out
 }

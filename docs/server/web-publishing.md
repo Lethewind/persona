@@ -388,7 +388,7 @@ Revoking a published page (`DELETE /api/v1/artifacts/{id}` for owners, `POST /ap
     "notified_credentials": 2
   }
   ```
-- **Owner notification**: following the Hub Admin share-revocation pattern (`notifyShareRevokedByAdmin` in `server/internal/hub/sharing_admin_assistant.go`), the center Hub sends a high-priority (`P0` alert) push and WebSocket/Web Push notification (`kind: "artifact_deleted_by_admin"`, `artifact_id`) exclusively to active credentials belonging to the page's owner (`OwnerSubjectActiveCredentials` on registered hubs; active interactive human device credentials on single-user hubs).
+- **Owner notification**: following the Hub Admin share-revocation pattern (`notifyShareRevokedByAdmin` in `server/internal/hub/publicshare/sharing_admin_assistant.go`), the center Hub sends a high-priority (`P0` alert) push and WebSocket/Web Push notification (`kind: "artifact_deleted_by_admin"`, `artifact_id`) exclusively to active credentials belonging to the page's owner (`OwnerSubjectActiveCredentials` on registered hubs; active interactive human device credentials on single-user hubs).
 
 ### Atomicity, uniform 404, GC, and audit guarantees
 

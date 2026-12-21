@@ -379,7 +379,7 @@ fun assistantEntries(
             else -> null
         }.let(time)
     }
-    val plansWaiting = plans.filter { it.conversation == conversation && it.state == "open" }
+    val plansWaiting = plans.filter { it.conversation == conversation && it.isPendingStart }
         .sortedWith(compareBy<TaskPlan> { time(it.createdAt) }.thenBy { it.id }).map { NeedsYouEntry.Plan(it) }
     val messages = feed.filter { it.kind == "message" && it.canSend }.map { NeedsYouEntry.Message(it) }
     val runningList = open.sortedWith(compareBy<Pair<RunningEntry.Task, Int>> { it.second }.thenByDescending { time(it.first.todo.createdAt) }).map { it.first } +

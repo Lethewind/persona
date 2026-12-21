@@ -394,6 +394,8 @@ func TestLauncherHealthIgnoresRefusedStarts(t *testing.T) {
 		&rpc.Error{Code: "ultracode_unsupported", Message: "Claude Code 版本太旧"},
 		&rpc.Error{Code: "readonly_unsupported", Message: "This launcher cannot enforce read-only mode"},
 		&rpc.Error{Code: proto.CodeDirectoryUntypable, Message: "a directory name with a tab"},
+		&rpc.Error{Code: proto.CodeDirectoryMissing, Message: "missing directory"},
+		&rpc.Error{Code: proto.CodeDirectoryUnavailable, Message: "unavailable directory"},
 	} {
 		s.models().RecordStartFailure(ctx, "l4", "work", err)
 		if r, ok := s.models().LauncherHealth(ctx, "l4", "work"); ok {

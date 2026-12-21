@@ -56,7 +56,7 @@ const pendingCall = (path: string) => [...calls].reverse().find((c) => c.path ==
 /** The editor reads the catalog and the store in parallel: both are answered by their path, never by arrival order. */
 const answerEditor = async (catalogBody: unknown, setBody: unknown, path = catalogPath) => {
   await answer(pendingCall(path)!, catalogBody);
-  await answer(pendingCall("/todos/todo_example/repositories")!, setBody);
+  await answer(pendingCall("/modules/task-workspace/tasks/todo_example/repositories")!, setBody);
 };
 const legacy = (url: string) => ({ url, text: url.endsWith("/3211") ? "PR #3211" : "PR" });
 const render = async (manager = "assistant", todoId = "todo_example", prURL?: string, version?: unknown) => act(async () => root.render(<><TodoRepositoryBindings manager={manager} todoId={todoId} owner={credentialOwner()} legacyPRs={prURL ? [legacy(prURL)] : []} version={version} /><Toasts /></>));
@@ -91,14 +91,14 @@ afterEach(async () => { act(() => root.unmount()); host.remove(); document.body.
 
 it("shows the Agent's saved links without an editor, and the load rides on the detail's version", async () => {
   await render();
-  expect(calls.map((c) => c.path)).toEqual(["/todos/todo_example/repositories"]);
+  expect(calls.map((c) => c.path)).toEqual(["/modules/task-workspace/tasks/todo_example/repositories"]);
   await answer(calls[0], twoLinks);
   expect(document.querySelector("[data-todo-repositories]")!.textContent).toContain("#7");
   expect(document.querySelector("[data-todo-repositories]")!.textContent).toContain("#8");
   expect(document.querySelector("textarea")).toBeNull();
   // The revision to edit from is the one that was shown, not a guess.
   await click("Manage links");
-  expect(calls.slice(1).map((c) => c.path).sort()).toEqual([catalogPath, "/todos/todo_example/repositories"]);
+  expect(calls.slice(1).map((c) => c.path).sort()).toEqual([catalogPath, "/modules/task-workspace/tasks/todo_example/repositories"]);
   await answerEditor(catalog, twoLinks);
   const dialog = document.querySelector('[role="dialog"]')!;
   expect(dialog.textContent).toContain("#7");
@@ -146,7 +146,7 @@ it.each(["current", "earlier"])("refreshes a renamed %s PR in an open detail wit
   const renamed = { ...observedPR, title: "Renamed while reading", url: observedPR.url + "#discussion" };
   await show(renamed);
   expect(calls).toHaveLength(2);
-  expect(calls[1].path).toBe("/todos/todo_example/repositories");
+  expect(calls[1].path).toBe("/modules/task-workspace/tasks/todo_example/repositories");
   await answer(calls[1], savedWithTitle("Renamed while reading", 2));
   expect(link.textContent).toContain("Renamed while reading");
   expect(link.getAttribute("aria-label")).not.toContain("Original title");
@@ -254,7 +254,7 @@ it("holds a to-do version change until the editor closes, then saves from the ne
     { kind: "issue", number: "12", canonical_url: identity.canonical_url + "/issues/12" },
   ] }] };
   await click("Cancel");
-  await answer(pendingCall("/todos/todo_example/repositories")!, newer);
+  await answer(pendingCall("/modules/task-workspace/tasks/todo_example/repositories")!, newer);
   await settle();
   const section = document.querySelector("[data-todo-repositories]")!;
   expect(section.textContent).toContain("#12");
@@ -277,7 +277,7 @@ it("does not apply an older read that answers while the editor holds unsaved inp
   await answer(calls[0], set);
   // A version change starts a background read; keep it unanswered.
   await render("assistant", "todo_example", undefined, 2);
-  const background = pendingCall("/todos/todo_example/repositories")!;
+  const background = pendingCall("/modules/task-workspace/tasks/todo_example/repositories")!;
   expect(background).toBeTruthy();
   await click("Manage links");
   await answerEditor(catalog, set);
@@ -303,7 +303,7 @@ it("does not let an older read replace the saved result after the editor saves",
   await render("assistant", "todo_example", undefined, 1);
   await answer(calls[0], set);
   await render("assistant", "todo_example", undefined, 2);
-  const background = pendingCall("/todos/todo_example/repositories")!;
+  const background = pendingCall("/modules/task-workspace/tasks/todo_example/repositories")!;
   await click("Manage links");
   await answerEditor(catalog, set);
   await settle();
@@ -325,7 +325,7 @@ it("fetches a fresh store after closing instead of reusing the invalidated read"
   await answer(calls[0], set);
   // A version change starts background read B, which stays pending in the shared in-flight slot.
   await render("assistant", "todo_example", undefined, 2);
-  const background = pendingCall("/todos/todo_example/repositories")!;
+  const background = pendingCall("/modules/task-workspace/tasks/todo_example/repositories")!;
   expect(background).toBeTruthy();
   // Opening the editor reads the store again (rev2), invalidating B; B still stays pending.
   const rev2 = { ...twoLinks, revision: 2, repositories: [{ ...set.repositories[0], links: [
@@ -350,7 +350,7 @@ it("fetches a fresh store after closing instead of reusing the invalidated read"
   expect(dialog.textContent).not.toContain("#13");
   // Closing must start a genuinely new read, not join the invalidated B.
   await click("Cancel");
-  const fresh = pendingCall("/todos/todo_example/repositories");
+  const fresh = pendingCall("/modules/task-workspace/tasks/todo_example/repositories");
   expect(fresh).toBeTruthy();
   expect(fresh).not.toBe(background);
   // B answering while the fresh close-read is pending changes nothing.
@@ -401,7 +401,7 @@ it("holds a version change while the editor is opening, then refreshes after it 
     { kind: "issue", number: "12", canonical_url: identity.canonical_url + "/issues/12" },
   ] }] };
   await click("Cancel");
-  const fresh = pendingCall("/todos/todo_example/repositories");
+  const fresh = pendingCall("/modules/task-workspace/tasks/todo_example/repositories");
   expect(fresh).toBeTruthy();
   await answer(fresh!, rev2);
   await settle();
@@ -413,7 +413,7 @@ it("ignores a stale read's late failure after a successful save", async () => {
   await answer(calls[0], set);
   // A version change starts background read B; opening the editor invalidates it but leaves it pending.
   await render("assistant", "todo_example", undefined, 2);
-  const background = pendingCall("/todos/todo_example/repositories")!;
+  const background = pendingCall("/modules/task-workspace/tasks/todo_example/repositories")!;
   await click("Manage links");
   await answerEditor(catalog, set);
   await settle();
@@ -441,7 +441,13 @@ it("reports a current read failure normally", async () => {
 
 it("falls back to the legacy PR link on a hub without the association route", async () => {
   await render("assistant", "todo_example", "https://example.com/pull/3211");
+  // W2-S5b: the module twin is tried first. A standard route-miss 404 triggers the strict N-1 fallback to the
+  // legacy /todos route; a hub without the association route misses both, and the editor shows the legacy PR.
   await answer(calls[0], { code: "not_found", error: "Not Found" }, 404);
+  const legacyCall = pendingCall("/todos/todo_example/repositories")!;
+  expect(legacyCall).toBeTruthy();
+  await answer(legacyCall, { code: "not_found", error: "Not Found" }, 404);
+  await settle();
   const link = document.querySelector<HTMLAnchorElement>('[data-todo-repositories] a[href="https://example.com/pull/3211"]');
   expect(link).toBeTruthy();
   expect(link!.textContent).toBe("PR #3211");
@@ -619,7 +625,7 @@ it("selects an offline catalog reference as a repository source", async () => {
   expect(dialog.textContent).not.toContain("Add issue or PR");
   expect(button("Save").disabled).toBe(false);
   await click("Save");
-  const save = calls.find((call) => call.path === "/todos/todo_example/repositories" && call.init.method === "PUT")!;
+  const save = calls.find((call) => call.path === "/modules/task-workspace/tasks/todo_example/repositories" && call.init.method === "PUT")!;
   expect(save).toBeDefined();
   expect(JSON.parse(save.init.body as string)).toMatchObject({ repositories: [{ repo_id: "custom", requested_ref: { kind: "default" } }] });
   await answer(save, {
@@ -738,7 +744,7 @@ it("opens an extension's links at their stored addresses, in its own words, with
   await render();
   await answer(calls[0], acmeSet());
   // No request beyond the to-do's own read: the row carries its source's state and words.
-  expect(calls.map((c) => c.path)).toEqual(["/todos/todo_example/repositories"]);
+  expect(calls.map((c) => c.path)).toEqual(["/modules/task-workspace/tasks/todo_example/repositories"]);
   const section = document.querySelector("[data-todo-repositories]")!;
   const mark = section.querySelector('[data-repository-mark="extension"]')!;
   expect(mark.getAttribute("aria-hidden")).toBe("true");
@@ -815,7 +821,7 @@ it("adds a pasted address of an extension's repository as pending and sends it a
   expect(pendingRow.querySelector("a")!.getAttribute("href")).toBe(acme.canonical_url + "/reviews/13");
   await click("Save");
   const save = calls.at(-1)!;
-  expect(save.path).toBe("/todos/todo_example/repositories");
+  expect(save.path).toBe("/modules/task-workspace/tasks/todo_example/repositories");
   expect(JSON.parse(save.init.body as string).repositories[0].links).toEqual([
     { kind: "pull_request", number: "12" }, { kind: "issue", number: "4", title: "Login loops" }, { url: acme.canonical_url + "/reviews/13" },
   ]);
@@ -940,7 +946,7 @@ it("draws emptyAs instead of an empty section, its action opening the editor, an
   expect(document.querySelector("[data-todo-repositories]")).toBeNull();
   expect(document.body.textContent).not.toContain("No repositories linked");
   await act(async () => document.querySelector<HTMLButtonElement>("[data-testid=repo-chip]")!.click());
-  expect(calls.slice(1).map((c) => c.path).sort()).toEqual(["/assistant/repositories?include_references=true", "/todos/todo_example/repositories"]);
+  expect(calls.slice(1).map((c) => c.path).sort()).toEqual(["/assistant/repositories?include_references=true", "/modules/task-workspace/tasks/todo_example/repositories"]);
   await answerEditor(catalog, emptySet);
   expect(document.querySelector('[role="dialog"]')!.textContent).toContain("Add repository");
 

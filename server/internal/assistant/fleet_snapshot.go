@@ -114,7 +114,7 @@ func (s *Service) fleetKeepSnapshot(snap Snapshot) func() {
 			changed = append(changed, mid)
 		}
 	}
-	if oldOn != r.workOn || oldReady != (r.got && !r.stalePartial) || fleetinventory.ProfileProtectionChanged(oldProfile, r.profile) || fleetinventory.InboxChanged(oldInbox, r.inbox) {
+	if oldOn != r.workOn || fleetinventory.UnreadInputsChanged(s.agentPrefs().UnreadQuietPolicy().Any(), oldReady, r.got && !r.stalePartial, oldProfile, r.profile, oldInbox, r.inbox) {
 		for _, m := range s.fleetMachines() {
 			add(m.ID)
 		}

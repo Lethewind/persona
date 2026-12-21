@@ -98,3 +98,24 @@ func WriterOwners(home string) map[string]Owner {
 func (o Owner) Alive() bool {
 	return o.PID > 0 && ProcessAlive(o.PID)
 }
+
+// WritersQuiet checks all native writer records, including new turns with
+// no rollout yet. An unreadable record is not proof that its owner exited.
+func WritersQuiet(home string) bool {
+	dir := filepath.Join(home, "thread-writer-locks")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".owner.json") {
+			continue
+		}
+		var o ownerFile
+		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil || json.Unmarshal(raw, &o) != nil || o.PID <= 0 || ProcessAlive(o.PID) {
+			return false
+		}
+	}
+	return true
+}

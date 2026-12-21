@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
 	"github.com/nwverse/persona/server/internal/host"
 )
@@ -56,63 +57,15 @@ func herdrPaneFront(h *herdrHost, ctx context.Context, pane host.PaneRef) ([]str
 	if _, here := table[last]; !here {
 		return names, nil
 	}
-	below, ok := frontBelowProc(table, last)
+	below, ok := hostproc.FrontBelow(table, last)
 	if !ok {
 		return nil, nil
 	}
 	return append(names, below...), nil
 }
 
-// frontBelowProc is frontBelow over the typed hostproc projection the classic
-// host consumes.
-func frontBelowProc(procs map[int]hostproc.Proc, pid int) (names []string, ok bool) {
-	children := hostproc.Children(procs)
-	for seen := map[int]bool{pid: true}; ; {
-		kids := children[pid]
-		switch {
-		case len(kids) == 0:
-			return names, true
-		case len(kids) > 1:
-			return nil, false
-		case seen[kids[0]]:
-			return names, true
-		}
-		pid = kids[0]
-		seen[pid] = true
-		names = append(names, procs[pid].Cmd())
-	}
-}
-
-// frontBelow names the processes in procs below pid, outermost first: pid's only child, that one's only child, and so
-// on to a process with no child. ok is false when a process on the way, pid included, has more than one child.
-func frontBelow(procs map[int]proc, pid int) (names []string, ok bool) {
-	children := map[int][]int{}
-	for p, pr := range procs {
-		if pr.ppid != 0 && pr.ppid != p {
-			children[pr.ppid] = append(children[pr.ppid], p)
-		}
-	}
-	for seen := map[int]bool{pid: true}; ; {
-		kids := children[pid]
-		switch {
-		case len(kids) == 0:
-			return names, true
-		case len(kids) > 1:
-			return nil, false
-		case seen[kids[0]]:
-			return names, true
-		}
-		pid = kids[0]
-		seen[pid] = true
-		names = append(names, procs[pid].cmd)
-	}
-}
-
 // windowsPromptShell reports whether a program in front of a Windows herdr pane is a shell Run Agent Here starts an
 // Agent at the prompt of: the shared shells and Windows PowerShell, under any of their Windows names (case, a path,
 // .exe). herdr's default shell on Windows is powershell.exe, which the shared shellProgram does not know. cmd.exe is
 // not one: it reads neither the POSIX command nor the Git Bash handoff.
-func windowsPromptShell(name string) bool {
-	name = windowsShellName(name)
-	return name == "powershell" || shells[name]
-}
+func windowsPromptShell(name string) bool { return termhost.IsWindowsPromptShell(name) }

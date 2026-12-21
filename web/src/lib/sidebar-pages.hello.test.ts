@@ -15,7 +15,7 @@ afterEach(async () => { await flush(); vi.useRealTimers(); vi.unstubAllGlobals()
 async function setup() {
   const auth = await import("./api");
   auth.setPairedToken("test-owner");
-  const pages = await import("./sidebar-pages");
+  const pages = { ...(await import("./sidebar-pages")), ...(await import("./sidebar-page-more")) };
   await import("./start-page");
   pages.adoptSidebarPrefs(local);
   type Request = { body: { pages?: unknown }; resolve: (value: unknown) => void; reject: (error: Error) => void };

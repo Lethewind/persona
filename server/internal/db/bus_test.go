@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 )
@@ -198,5 +199,134 @@ func TestDeleteBusIdentityIsAtomic(t *testing.T) {
 	}
 	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM manager_install_codes WHERE manager_id = 'm-ccc333'`).Scan(&codes); err != nil || codes != 0 {
 		t.Fatalf("codes left after the delete: %d %v", codes, err)
+	}
+}
+
+func TestAdvanceBusEpochMonotonicAndPreservedAcrossRotation(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	clearBusTables(t, d)
+
+	// Unknown identity returns ok=false, err=nil.
+	if ep, ok, err := d.AdvanceBusEpoch(ctx, "missing", 0); err != nil || ok || ep != 0 {
+		t.Fatalf("missing identity: ep=%d ok=%v err=%v", ep, ok, err)
+	}
+
+	if err := d.SaveBusIdentity(ctx, BusIdentity{ID: "assistant", Role: "manager", Name: "助手"}, "tok-1"); err != nil {
+		t.Fatal(err)
+	}
+	ep1, ok, err := d.AdvanceBusEpoch(ctx, "assistant", 0)
+	if err != nil || !ok || ep1 != 1 {
+		t.Fatalf("first advance: ep=%d ok=%v err=%v", ep1, ok, err)
+	}
+	ep2, ok, err := d.AdvanceBusEpoch(ctx, "assistant", 0)
+	if err != nil || !ok || ep2 != 2 {
+		t.Fatalf("second advance: ep=%d ok=%v err=%v", ep2, ok, err)
+	}
+	// Higher floor advances strictly past floor.
+	ep3, ok, err := d.AdvanceBusEpoch(ctx, "assistant", 10)
+	if err != nil || !ok || ep3 != 11 {
+		t.Fatalf("floor advance: ep=%d ok=%v err=%v", ep3, ok, err)
+	}
+	// Lower floor never regresses.
+	ep4, ok, err := d.AdvanceBusEpoch(ctx, "assistant", 3)
+	if err != nil || !ok || ep4 != 12 {
+		t.Fatalf("lower floor advance: ep=%d ok=%v err=%v", ep4, ok, err)
+	}
+
+	// Concurrent callers receive strictly distinct monotonic epochs.
+	const workers, perWorker = 8, 5
+	results := make(chan int64, workers*perWorker)
+	errs := make(chan error, workers*perWorker)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for range perWorker {
+				ep, exists, err := d.AdvanceBusEpoch(ctx, "assistant", 0)
+				if err != nil || !exists {
+					errs <- err
+					return
+				}
+				results <- ep
+			}
+		})
+	}
+	wg.Wait()
+	close(results)
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent AdvanceBusEpoch failed: %v", err)
+	}
+	seen := map[int64]bool{}
+	maxEpoch := ep4
+	for ep := range results {
+		if seen[ep] || ep <= ep4 {
+			t.Fatalf("duplicate or non-monotonic epoch %d", ep)
+		}
+		seen[ep] = true
+		if ep > maxEpoch {
+			maxEpoch = ep
+		}
+	}
+	if len(seen) != workers*perWorker || maxEpoch != ep4+workers*perWorker {
+		t.Fatalf("got %d unique epochs max=%d, want %d max=%d", len(seen), maxEpoch, workers*perWorker, ep4+workers*perWorker)
+	}
+
+	// Token rotation (SaveBusIdentity, RotateBusIdentity, RedeemManagerInstallCode) never resets bus_epoch.
+	if err := d.SaveBusIdentity(ctx, BusIdentity{ID: "assistant", Role: "manager", Name: "助手2"}, "tok-2"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.RotateBusIdentity(ctx, BusIdentity{ID: "assistant", Role: "manager"}, "tok-3"); err != nil || !ok {
+		t.Fatalf("RotateBusIdentity: %v %v", ok, err)
+	}
+	if err := d.AddManagerInstallCode(ctx, "code-rot", ManagerInstallCode{ManagerID: "assistant", Name: "助手", ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, err := d.RedeemManagerInstallCode(ctx, "code-rot", "tok-4"); err != nil || c == nil {
+		t.Fatalf("RedeemManagerInstallCode: %v %v", c, err)
+	}
+	epAfterRot, ok, err := d.AdvanceBusEpoch(ctx, "assistant", 0)
+	if err != nil || !ok || epAfterRot != maxEpoch+1 {
+		t.Fatalf("after rotation: ep=%d ok=%v err=%v; want %d", epAfterRot, ok, err, maxEpoch+1)
+	}
+
+	// Deleted identity returns ok=false.
+	if ok, err := d.DeleteBusIdentity(ctx, "assistant"); err != nil || !ok {
+		t.Fatalf("delete: %v %v", ok, err)
+	}
+	if ep, ok, err := d.AdvanceBusEpoch(ctx, "assistant", 0); err != nil || ok || ep != 0 {
+		t.Fatalf("deleted advance: ep=%d ok=%v err=%v", ep, ok, err)
+	}
+}
+
+func TestSyncBusEpochFloor(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	clearBusTables(t, d)
+
+	if err := d.SaveBusIdentity(ctx, BusIdentity{ID: "comp-1", Role: "component", Name: "Comp"}, "tok-c1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SyncBusEpochFloor(ctx, "comp-1", 50); err != nil {
+		t.Fatal(err)
+	}
+	ep, ok, err := d.AdvanceBusEpoch(ctx, "comp-1", 0)
+	if err != nil || !ok || ep != 51 {
+		t.Fatalf("after floor sync 50: ep=%d ok=%v err=%v", ep, ok, err)
+	}
+	// Lower floor must never regress stored bus_epoch.
+	if err := d.SyncBusEpochFloor(ctx, "comp-1", 10); err != nil {
+		t.Fatal(err)
+	}
+	ep, ok, err = d.AdvanceBusEpoch(ctx, "comp-1", 0)
+	if err != nil || !ok || ep != 52 {
+		t.Fatalf("after lower floor sync 10: ep=%d ok=%v err=%v", ep, ok, err)
+	}
+	// Non-positive floor and missing identity are clean no-ops.
+	if err := d.SyncBusEpochFloor(ctx, "comp-1", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SyncBusEpochFloor(ctx, "missing", 100); err != nil {
+		t.Fatal(err)
 	}
 }

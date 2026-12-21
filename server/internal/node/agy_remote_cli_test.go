@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -125,10 +127,6 @@ func TestAgyRemoteCLIListedBesideAgy(t *testing.T) {
 	if n.agyUsageLaunchers(t.Context()) != nil {
 		t.Fatal("a list with agy and its remote row alone started a usage scan")
 	}
-}
-
-func builtinAgyRemoteRow() proto.Launcher {
-	return proto.Launcher{Name: agyRemoteCLILauncher, Agent: agyAgent, Source: "zshrc", DisplayName: agyRemoteCLIDisplayName, RemoteAgent: true}
 }
 
 func setLauncherList(t *testing.T, list []proto.Launcher) {

@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && (!node_shard || node_claude)
 
 package node
 
@@ -19,19 +19,6 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
 )
-
-// multiAsk is an AskUserQuestion of four questions, one of them multi-select, the shape Claude Code writes (made-up
-// words, the keys in the order the desktop app's Claude Code writes them).
-const multiAsk = `{"questions":[` +
-	`{"header":"Source","multiSelect":false,"options":[{"description":"The app's own setting","label":"App"},{"description":"The account's","label":"Account"}],"question":"Which setting wins?"},` +
-	`{"header":"Folding","multiSelect":false,"options":[{"description":"One line","label":"Fold"},{"description":"All of it","label":"Expand"}],"question":"How are long rows shown?"},` +
-	`{"header":"Badges","multiSelect":true,"options":[{"label":"Unread"},{"label":"Mentions"},{"label":"Drafts"}],"question":"Which counts show?"},` +
-	`{"header":"Alerts","multiSelect":false,"options":[{"label":"Always"},{"label":"Never"}],"question":"Alert on a mention?"}]}`
-
-func askCall(id, toolUse, input string) string {
-	return `{"type":"assistant","uuid":"a-` + toolUse + `","timestamp":"2026-11-04T09:00:09Z","sessionId":"` + id + `","message":{"role":"assistant",` +
-		`"content":[{"type":"tool_use","id":"` + toolUse + `","name":"AskUserQuestion","input":` + input + `}]}}`
-}
 
 func toolResult(id, toolUse, text string) string {
 	return `{"type":"user","uuid":"r-` + toolUse + `","timestamp":"2026-11-04T09:01:00Z","sessionId":"` + id + `","message":{"role":"user",` +
@@ -75,9 +62,9 @@ func TestOutsideAskPluginPermissionsOwnQuestionUntilInactive(t *testing.T) {
 				t.Fatalf("plugin permission authorization: %d %v", status, out)
 			}
 			assertFallback(false) // native ix_ owns the ask even before its permission request arrives
-			n.ccPlugins.mu.Lock()
-			n.ccPlugins.sessions[sidA].seen = time.Now().Add(-ccPluginStale - time.Second)
-			n.ccPlugins.mu.Unlock()
+			n.ccPlugins.Mu.Lock()
+			n.ccPlugins.Sessions[sidA].Seen = time.Now().Add(-ccPluginStale - time.Second)
+			n.ccPlugins.Mu.Unlock()
 			assertFallback(true)
 		})
 	}
@@ -253,21 +240,6 @@ func TestAnOutsideClaudesQuestionCardOnlyWhileAnswerable(t *testing.T) {
 	forgetMetas(n)
 	if s := byID(listSessions(t, n))[sidA]; s.Capabilities == nil || s.Capabilities.Approve {
 		t.Fatalf("a permission prompt can be approved from the phone: %+v", s.Capabilities)
-	}
-}
-
-// The answer message lists only the questions answered, in the card's order, and says so when the assistant answered.
-func TestOutsideAnswerText(t *testing.T) {
-	ix := proto.Interaction{Questions: []proto.Question{{Question: "First\nline?"}, {Question: "Second?"}}}
-	if got := outsideAnswerText(ix, proto.Resolution{Answers: map[string]string{"Second?": "yes", "First\nline?": " "}}); !strings.Contains(got, "Second? → yes") || strings.Contains(got, "First") {
-		t.Fatalf("%q", got)
-	}
-	if got := outsideAnswerText(ix, proto.Resolution{}); got != "" {
-		t.Fatalf("no answers: %q", got)
-	}
-	got := outsideAnswerText(ix, proto.Resolution{Answers: map[string]string{"First\nline?": "no"}, AnsweredBy: proto.AnsweredByAssistant, Reason: "your rule"})
-	if !strings.Contains(got, "First line? → no") || !strings.Contains(got, "your rule") {
-		t.Fatalf("by the assistant: %q", got)
 	}
 }
 
@@ -473,14 +445,14 @@ func TestOutsideAskCardChangesPokeSessionsAndSurviveFlicker(t *testing.T) {
 	n.publish(n.sessionList(context.Background(), false), false)
 	waitFor(t, "baseline sessions.changed", func() bool { return len(rec.snapshot()) >= 1 })
 	rec.clear()
-	n.events.drained()
+	n.events.Drained()
 
 	// New AskUserQuestion appears -> syncCodexCards must poke and push Approve=true BEFORE codex.interactions.
 	appendLines(t, p, askCall(sidA, "toolu_poke", `{"questions":[{"question":"Ship now?","header":"Release","options":[{"label":"Yes"},{"label":"Later"}],"multiSelect":false}]}`))
 	writeOutsideClaude(t, home, sidA, "claude-desktop-3p", "waiting", inbox, nil)
 	n.syncCodexCards(context.Background())
 
-	if !n.events.drained() {
+	if !n.events.Drained() {
 		t.Fatal("adding clq_ card did not poke session watcher")
 	}
 	waitFor(t, "add events on wire", func() bool { return len(rec.snapshot()) >= 2 })
@@ -505,13 +477,13 @@ func TestOutsideAskCardChangesPokeSessionsAndSurviveFlicker(t *testing.T) {
 	// Question ends and transitions to a computer-only Bash permission prompt -> syncCodexCards withdraws clq_ BEFORE
 	// pushing Approve=false and AttentionClaudeComputer.
 	rec.clear()
-	n.events.drained()
+	n.events.Drained()
 	appendLines(t, p, toolResult(sidA, "toolu_poke", "Yes"),
 		`{"type":"assistant","uuid":"a2","timestamp":"2026-11-04T09:02:00Z","sessionId":"`+sidA+`","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_bash","name":"Bash","input":{"command":"ls"}}]}}`)
 	writeOutsideClaude(t, home, sidA, "claude-desktop-3p", "waiting", inbox, nil)
 	n.syncCodexCards(context.Background())
 
-	if !n.events.drained() {
+	if !n.events.Drained() {
 		t.Fatal("removing clq_ card did not poke session watcher")
 	}
 	waitFor(t, "remove events on wire", func() bool { return len(rec.snapshot()) >= 2 })

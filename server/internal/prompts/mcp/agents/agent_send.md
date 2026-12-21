@@ -21,7 +21,7 @@ dialog_open: retry with dismiss_notice only when Enter alone closes it; permissi
 
 Resume stopped Agents with resume+resume_why (owner/exit stops need the owner; todo_id returns it to its own to-do). For `handoff`, give commit `head` or non-code `artifact_ref` (receiver confirms). Node ack starts result wait.
 
-`wait_seconds` observes ≤50s inline: completed(reply), question(interaction_id), timeout/cancelled/unavailable/interrupted/failed, input/session ids. Never answers questions, accepts tasks, resends, cancels. task_review supervision applies. Older nodes time out.{{template "shared/mcp_language" .}}
+`wait_seconds` observes ≤50s after dispatch, inline: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, input/session ids. Never answers questions, accepts tasks, resends, cancels. task_review still supervises. Older nodes time out, no wrong reply.{{template "shared/mcp_language" .}}
 
 ```json
 {

@@ -132,7 +132,7 @@ func (s *Service) taskCards(ctx context.Context, items []FeedItem, feedPlans map
 				TodoID: task.TodoID, At: p.CreatedAt, UpdatedAt: p.UpdatedAt, State: "not_started"}
 			if p.State == planDismissed {
 				card.State = "cancelled"
-			} else if p.State == planStarted && !task.Placement.isPending() {
+			} else if p.State == planStarted && !task.PermissionDeferred && !task.Placement.isPending() {
 				card.State = "working"
 			}
 			if task.Error != "" || task.Placement.isFailed() {

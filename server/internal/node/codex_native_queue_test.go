@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	cdx "github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/node/codexqueue"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -140,16 +141,14 @@ func TestCodexNativeQueueSurvivesUnavailableHomeAndRefresh(t *testing.T) {
 
 func TestCodexQueueExternalDeleteMarksWithdrawnAndFreesEcho(t *testing.T) {
 	sqlite := sqlite3WithJSON(t)
-	origLooks := codexQueueWithdrawLooks
-	codexQueueWithdrawLooks = []time.Duration{5 * time.Millisecond, 10 * time.Millisecond}
-	t.Cleanup(func() { codexQueueWithdrawLooks = origLooks })
-
+	origLooks := cdx.CodexQueueWithdrawLooks
+	cdx.CodexQueueWithdrawLooks = []time.Duration{5 * time.Millisecond, 10 * time.Millisecond}
+	t.Cleanup(func() { cdx.CodexQueueWithdrawLooks = origLooks })
 	n := remoteTestNode(t)
 	home := realPath(t.TempDir())
 	rollout := realPath(writeAppRollout(t, home, remoteRaw, t.TempDir(), time.Now()))
 	sid := n.registerCodex(home, remoteRaw, rollout)
 	connectRemoteFixture(t, n, home, "withdraw-owner", remoteRaw)
-
 	db := filepath.Join(home, "queue_1.sqlite")
 	sql := func(q string) {
 		t.Helper()
@@ -167,7 +166,6 @@ func TestCodexQueueExternalDeleteMarksWithdrawnAndFreesEcho(t *testing.T) {
 	n.noteCodexQueued(sid, home, remoteRaw, cidDeleted, codexqueue.SourceSQLite)
 	n.noteCodexQueued(sid, home, remoteRaw, cidConsumed, codexqueue.SourceSQLite)
 	_ = n.codexSessions(map[string]bool{})
-
 	// Delete q1 in Codex App without ever writing it to the rollout, while q2 runs into the rollout.
 	f, err := os.OpenFile(rollout, os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -177,11 +175,9 @@ func TestCodexQueueExternalDeleteMarksWithdrawnAndFreesEcho(t *testing.T) {
 	_ = f.Close()
 	sql("DELETE FROM queued_items")
 	_ = n.codexSessions(map[string]bool{})
-
 	waitNodeCond(t, "deleted queued ID withdrawn", func() bool {
 		return reflect.DeepEqual(n.withdrawnQueuedIDs(sid), []wireids.ClientMsgID{cidDeleted})
 	})
-
 	// Verify session projection carries withdrawn_queued_ids and skips withdrawn echo on a later same-text send.
 	var found bool
 	for _, row := range n.codexSessions(map[string]bool{}) {

@@ -537,7 +537,56 @@ private struct SettingsDestinations: ViewModifier {
         }
     }
 
+    // Keep routing exhaustive here, but build each family of destinations in its own Debug stack frame.
     @ViewBuilder private func page(for page: SettingsPage) -> some View {
+        switch page {
+        case .models, .advanced, .templates, .agents, .labs, .appearance, .about, .devExport, .meetingTapes,
+             .pairing, .computers, .persona, .themeColor, .style, .language, .layout, .conversationLayout,
+             .navigation, .sidebarPages, .knowledgeSelection, .colorScheme, .assistant, .assistantProfile,
+             .defaultPermissions, .claude, .codex, .agy:
+            preferencePage(page)
+        case .devices: DevicesView()
+        case .phoneData: PhoneDataView()
+        case .iphoneSetup:
+            #if os(iOS)
+            IPhoneSetupGate { IPhoneSetupView() }
+            #else
+            EmptyView()
+            #endif
+        case .mail: MailSettingsGate { MailAccountsView(inSheet: false) }
+        case .feishu(let manager): FeishuConnectorView(manager: manager)
+        case .connector(let id, let manager):
+            if id == "imessage" { MessagesConnectorView(manager: manager ?? model.assistantManagerID) } else { HubConnectorView(id: id, manager: manager) }
+        case .feishuBot: LarkBotGate { FeishuBotView() }
+        #if os(iOS)
+        case .health: WorkoutReportSettingsView()
+        case .meetings: MeetingSettingsView()
+        case .alarms: AlarmsPage()
+        case .v2Category(let category): SettingsV2CategoryView(category: category)
+        case .repositories: RepositoriesCatalogPage()
+        case .launcherQuota(let name):
+            SettingsForm { LauncherQuotaSection(name: name) }
+                .themedGroupedPage()
+                .detailTitle(String(localized: "Quota"))
+        #endif
+        case .module(let id): Modules.registry.settingsEntry(id: id)?.page()
+        case .messages: MessagesSettingsView()
+        case .notifications: NotificationSettingsView()
+        case .storage: StorageView()
+        case .translation: TranslationSettingsView()
+        case .triage: TriageSettingsView()
+        case .standingAuthorizations: StandingAuthorizationsView()
+        case .agentFollowUp: AgentFollowUpView()
+        case .modelConfiguration: ModelConfigurationView()
+        case .hubs, .sshTunnel, .inAppTunnel, .localProxy, .cloudflareAccess, .hubAddresses, .managers, .manager,
+             .integrations, .connectors, .sent, .hub, .sharingLinks, .publishedPages, .skills, .plugins, .plugin,
+             .extensionSlot, .pluginPage, .subscriptions, .inboxSources, .sourcesGraph, .pluginMarket,
+             .marketExtension, .pluginMarkets, .channels, .channel:
+            servicePage(page)
+        }
+    }
+
+    @ViewBuilder private func preferencePage(_ page: SettingsPage) -> some View {
         switch page {
         case .models: ModelConfigurationView()
         case .advanced: SettingsAdvancedPage()
@@ -594,39 +643,12 @@ private struct SettingsDestinations: ViewModifier {
         case .claude: ClaudeSettingsView()
         case .codex: ClaudeSettingsView(agent: .codex)
         case .agy: ClaudeSettingsView(agent: .agy)
-        case .devices: DevicesView()
-        case .phoneData: PhoneDataView()
-        case .iphoneSetup:
-            #if os(iOS)
-            IPhoneSetupGate { IPhoneSetupView() }
-            #else
-            EmptyView()
-            #endif
-        case .mail: MailSettingsGate { MailAccountsView(inSheet: false) }
-        case .feishu(let manager): FeishuConnectorView(manager: manager)
-        case .connector(let id, let manager):
-            if id == "imessage" { MessagesConnectorView(manager: manager ?? model.assistantManagerID) } else { HubConnectorView(id: id, manager: manager) }
-        case .feishuBot: LarkBotGate { FeishuBotView() }
-        #if os(iOS)
-        case .health: WorkoutReportSettingsView()
-        case .meetings: MeetingSettingsView()
-        case .alarms: AlarmsPage()
-        case .v2Category(let category): SettingsV2CategoryView(category: category)
-        case .repositories: RepositoriesCatalogPage()
-        case .launcherQuota(let name):
-            SettingsForm { LauncherQuotaSection(name: name) }
-                .themedGroupedPage()
-                .detailTitle(String(localized: "Quota"))
-        #endif
-        case .module(let id): Modules.registry.settingsEntry(id: id)?.page()
-        case .messages: MessagesSettingsView()
-        case .notifications: NotificationSettingsView()
-        case .storage: StorageView()
-        case .translation: TranslationSettingsView()
-        case .triage: TriageSettingsView()
-        case .standingAuthorizations: StandingAuthorizationsView()
-        case .agentFollowUp: AgentFollowUpView()
-        case .modelConfiguration: ModelConfigurationView()
+        default: EmptyView()
+        }
+    }
+
+    @ViewBuilder private func servicePage(_ page: SettingsPage) -> some View {
+        switch page {
         case .hubs: HubsView()
         case .sshTunnel(let id): HubSSHTunnelPage(hubID: id)
         case .inAppTunnel(let id): HubInAppTunnelPage(hubID: id)
@@ -669,6 +691,7 @@ private struct SettingsDestinations: ViewModifier {
         case .channel(let id, let manager):
             // The Lark bot's channel goes with the hub's Lark module (#15995); every other channel is as it was.
             if id == LarkBotEntry.channelID { LarkBotGate { ChannelDetailView(id: id, manager: manager) } } else { ChannelDetailView(id: id, manager: manager) }
+        default: EmptyView()
         }
     }
 
@@ -1448,7 +1471,9 @@ extension PairView {
         let trimmedURL = url.trimmingCharacters(in: .whitespaces)
         let trimmedToken = link?.config.token ?? token.trimmingCharacters(in: .whitespaces)
         guard let u = link?.config.url ?? URL(string: trimmedURL) else { return }
-        let config = ServerConfig(url: u, token: trimmedToken, access: HubAccess(clientID: accessID, clientSecret: accessSecret))
+        let preserved = link?.config ?? (scannedLink?.config.url == u && scannedLink?.config.token == trimmedToken ? scannedLink?.config : nil)
+        let config = ServerConfig(url: u, token: trimmedToken, access: HubAccess(clientID: accessID, clientSecret: accessSecret),
+                                  spkiPin: preserved?.spkiPin, spkiPinNext: preserved?.spkiPinNext)
         let effective: PairingLink
         if var given = link {
             given.config = config
@@ -1657,11 +1682,19 @@ struct SettingsSwitchRow: View {
     var titleLines: Int? = nil
     /// On the switch itself, where UI tests look for it (`app.switches[…]`).
     var accessibilityID: String? = nil
+    /// A Labs feature's stage, shown under the name (`FeatureStageMark`); none elsewhere.
+    var stage: FeatureStageMark? = nil
+    /// Set when the owner chose this one themselves: a person mark under the name, read as this.
+    var ownChoiceLabel: String? = nil
     @Binding var isOn: Bool
 
     var body: some View {
         if AppStyle.current.usesBeautifulUI {
-            BUIListRow(title, detail: detail, detailLines: .max) { IconTile(symbol, tint: tint) } trailing: {
+            BUIListRow(title, detail: detail, detailLines: .max,
+                       marks: stage.map { [BUIPill($0.text, tone: $0.inDevelopment ? .orange : .accent)] } ?? [],
+                       markSymbol: ownChoiceLabel == nil ? nil : Theme.Icon.user, markLabel: ownChoiceLabel) {
+                IconTile(symbol, tint: tint)
+            } trailing: {
                 Toggle(title, isOn: $isOn).labelsHidden().accessibilityIdentifier(accessibilityID ?? "")
             }
             .accessibilityElement(children: .contain)
@@ -1671,6 +1704,7 @@ struct SettingsSwitchRow: View {
                     if let detail {
                         VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                             Text(title).lineLimit(titleLines)
+                            if stage != nil || ownChoiceLabel != nil { marks }
                             Text(detail).font(Theme.Font.caption).foregroundStyle(.secondary)
                         }
                     } else {
@@ -1681,6 +1715,20 @@ struct SettingsSwitchRow: View {
                 }
             }
             .accessibilityIdentifier(accessibilityID ?? "")
+        }
+    }
+}
+
+extension SettingsSwitchRow {
+    /// The stage chip and the person mark, in the plain style.
+    private var marks: some View {
+        HStack(spacing: Theme.Space.xs) {
+            if let stage {
+                Chip(text: stage.text, look: stage.inDevelopment ? .tint(Theme.caution.opacity(0.14), text: Theme.cautionText) : .tint(Theme.accent))
+            }
+            if let ownChoiceLabel {
+                ThemedIcon(Theme.Icon.user).font(Theme.Font.caption).foregroundStyle(.secondary).accessibilityLabel(ownChoiceLabel)
+            }
         }
     }
 }

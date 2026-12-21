@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TimelinePositionIndex } from '../entry/src/main/ets/core/ConversationTimeline.ts';
 import { planPinned, planPosition } from '../entry/src/main/ets/core/ConversationPlan.ts';
-import { DirectionReadingCoordinator, DirectionReadingMemory, measuredReadingBoundary, parseReadingAnchor, readingAnchorIndex, readingSizeClassChanges } from '../entry/src/main/ets/core/ConversationReading.ts';
+import { AutoEarlierFillBudget, DirectionReadingCoordinator, DirectionReadingMemory, measuredReadingBoundary, parseReadingAnchor, readingAnchorIndex, readingSizeClassChanges } from '../entry/src/main/ets/core/ConversationReading.ts';
 
 test('a type change keeps the trailing edge of measured rows until the newest row is in range',()=>{
  const heights=[60,220,60,220,60,220,60,220];
@@ -115,9 +115,12 @@ const Reading = new Function('ConversationMarkdownCache', 'ConversationFrame', '
 )(class Cache {}, Frame, { Bottom: 1 }, { START: 1 }, { vp: value => value }, DirectionReadingCoordinator, DirectionReadingMemory);
 function fixture() {
   const v = new Reading(), frames = [], scrolls = [], readKeys = [];
-  Object.assign(v, { lineIndexCache: new TimelinePositionIndex(), linesPosVersion: 0, takeReturnAnchor:()=>undefined, active: true, hiddenProcessAnchors: new Map(), readingKey: '', readingEpoch: 0,
+  Object.assign(v, { lineIndexCache: new TimelinePositionIndex(), documents: { clear() {} }, linesPosVersion: 0, takeReturnAnchor:()=>undefined, active: true, hiddenProcessAnchors: new Map(), readingKey: '', readingEpoch: 0,
     readingGuard: new DirectionReadingCoordinator(new DirectionReadingMemory()),
     readingMotion: 0, inspectionRevision: 0, followEpoch: -1, lines: [], feed: { error: '', nextCursor: '' },
+    // The real component owns a bounded auto-fill budget; these extracted-method harnesses exercise
+    // reading/paging behaviour, so keep the gate permissive here (the cap is tested in its own suite).
+    autoEarlierBudget: { reset() {}, allowAutoFill: () => true },
     model: { selected: { kind: 'session', data: () => ({}) }, profile: { manager: '' }, scope: () => 'owner', target: () => 'chat', hasMoreMessages: false, transcriptHistory: () => v.lines,
       connected: true, captureView: key => { readKeys.push(key); return {read: async () => '', valid: () => true}; } },
     scroller: { scrollEdge: () => scrolls.push('bottom'), scrollBy: () => {} },
@@ -593,7 +596,8 @@ test('the next page is read once near the top, again after a failed read, and on
    ['readingPrefix','approachHistory','pullHistory','reachedEarliest','pageHistory'].map(method).join('\n')+'}'))(3000);
  const v=new Pager(),reads=[];
  Object.assign(v,{model:{selected:{kind:'session'},oldestTranscriptSeq:90,hasMoreMessages:true},feed:{},userScrolling:true,atEnd:false,
-   readingLoading:false,autoPageCursor:-1,earlierFailed:false,earlierFailedAt:0,firstVisibleIndex:6,loadEarlier:manual=>reads.push(manual)});
+   readingLoading:false,autoPageCursor:-1,earlierFailed:false,earlierFailedAt:0,firstVisibleIndex:6,
+   autoEarlierBudget:{allowAutoFill:()=>true,reset(){},rearmForGesture(){},observeUserScroll(){}},loadEarlier:manual=>reads.push(manual)});
  v.approachHistory(9);assert.deepEqual(reads,[],'moving toward the latest');
  v.approachHistory(5);assert.deepEqual(reads,[false]);
  v.firstVisibleIndex=5;v.approachHistory(4);assert.equal(reads.length,1,'one read per page');
@@ -602,6 +606,62 @@ test('the next page is read once near the top, again after a failed read, and on
  v.pullHistory(-12);assert.equal(reads.length,2,'a pull at the top reads the failed page again');
  v.earlierFailed=false;v.model.oldestTranscriptSeq=60;v.reachedEarliest();assert.equal(reads.length,3,'reaching the top reads the next page');
  v.userScrolling=false;v.model.oldestTranscriptSeq=30;v.reachedEarliest();assert.equal(reads.length,3,'the first layout at the top is not a pull');
+});
+
+test('the auto-fill burst budget rearms when the reader leaves the top or makes an explicit paging gesture',()=>{
+ // Pure episode semantics: the four-fill cap still holds inside one parked burst.
+ const budget=new AutoEarlierFillBudget();
+ assert.deepEqual([0,1,2,3].map(()=>budget.allowAutoFill()),[true,true,true,true]);
+ assert.equal(budget.allowAutoFill(),false,'burst exhausted');
+ // Scrolling toward newer rows (positive offset) ends the parked episode.
+ budget.observeUserScroll(24);
+ assert.equal(budget.allowAutoFill(),true,'leaving the top starts a fresh burst');
+ for(let i=0;i<3;i++) budget.allowAutoFill();
+ assert.equal(budget.allowAutoFill(),false,'four fills again cap the new burst');
+ // A negative (toward-top) scroll alone is not a leave signal.
+ budget.observeUserScroll(-12);
+ assert.equal(budget.allowAutoFill(),false,'toward-top movement does not reset the burst');
+ // An explicit gesture rearm unblocks the next page.
+ budget.rearmForGesture();
+ assert.equal(budget.allowAutoFill(),true);
+});
+
+test('an exhausted burst no longer rejects an explicit pull or reach-start page',()=>{
+ const Pager=new Function('historyRetryMs','return '+stripTypeScriptTypes('class Pager {'+
+   ['readingPrefix','pullHistory','reachedEarliest','pageHistory'].map(method).join('\n')+'}'))(3000);
+ const v=new Pager(), reads=[];
+ const budget=new AutoEarlierFillBudget();
+ for(let i=0;i<4;i++) assert.equal(budget.allowAutoFill(),true);
+ assert.equal(budget.allowAutoFill(),false);
+ Object.assign(v,{model:{selected:{kind:'session'},oldestTranscriptSeq:90,hasMoreMessages:true},feed:{},userScrolling:true,atEnd:false,
+   readingLoading:false,autoPageCursor:-1,earlierFailed:false,earlierFailedAt:0,firstVisibleIndex:1,
+   autoEarlierBudget:budget,loadEarlier:manual=>reads.push(manual)});
+ // Explicit pull-down at the top rearms and pages despite the spent cap.
+ v.pullHistory(-12);
+ assert.deepEqual(reads,[false],'an explicit pull pages after the burst is exhausted');
+ // The pull consumed one fill; advance the cursor (a real page moves it) and exhaust the rest.
+ v.model.oldestTranscriptSeq=60;
+ while(budget.allowAutoFill()) {}
+ assert.equal(budget.usedFills,4);
+ v.reachedEarliest();
+ assert.deepEqual(reads,[false,false],'an explicit reach-start pages after rearm');
+ // Without a gesture rearm, a plain near-top auto page is still capped.
+ v.model.oldestTranscriptSeq=30;
+ while(budget.allowAutoFill()) {}
+ v.pageHistory(1);
+ assert.deepEqual(reads,[false,false],'the cap still blocks a non-gesture auto page');
+});
+
+test('a user scroll away from the top resets the extracted scroll path budget',()=>{
+ const Scroller=new Function('ScrollSource','return '+stripTypeScriptTypes('class Scroller {'+
+   ['userScroll'].map(method).join('\n')+'}'))({DRAG:1,FLING:2,OTHER_USER_INPUT:3,SCROLL_BAR:4,SCROLL_BAR_FLING:5});
+ const budget=new AutoEarlierFillBudget();
+ for(let i=0;i<4;i++) budget.allowAutoFill();
+ const v=Object.assign(new Scroller(),{active:true,autoEarlierBudget:budget,userScrolling:false,
+   atEnd:false,relationAnchor:{},trackScrollMotion(){},trackHistoryRendering(){}});
+ v.userScroll(20,1 /* DRAG, toward newer/away from top */);
+ assert.equal(budget.usedFills,0,'leaving the top rearmed the burst');
+ assert.equal(budget.allowAutoFill(),true);
 });
 
 test('an earlier page that cannot be read stays on the Load more row unless pairing or permission is lost',async()=>{

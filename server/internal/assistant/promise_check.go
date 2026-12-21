@@ -34,9 +34,7 @@ func (s *Service) promiseCheckEligible(ctx context.Context, machine, sid string)
 }
 
 func (s *Service) promiseCheckQueue(ctx context.Context, machine, sid, text string) error {
-	_, err := s.queueRelayDurable(sid, relayMsg{
-		From: "promise_check", FromTitle: "Persona", Tool: "promise_check", Text: text, At: time.Now().UTC(),
-	})
+	_, err := s.QueueWake(ctx, sid, "promise_check", "Persona", "promise_check", "", text, time.Now().UTC())
 	return err
 }
 

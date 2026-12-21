@@ -2,13 +2,11 @@ package node
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
 
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/secgate"
 )
@@ -116,31 +114,15 @@ func (n *Node) setAgyLiveReplies(on bool) {
 		return
 	}
 	for _, sig := range n.signalSnapshot() {
-		sig.poke(false)
+		sig.Poke(false)
 	}
 }
 
-// pluginFiles is a plugin named name with hooks as files, by path under its directory; its version is the hooks' hash,
-// so it changes when they do.
-func pluginFiles(name, description string, hooks any) (map[string][]byte, error) {
-	b, err := json.Marshal(hooks)
-	if err != nil {
-		return nil, err
-	}
-	sum := sha256.Sum256(b)
-	manifest := map[string]any{"name": name, "version": "1.0.0-" + hex.EncodeToString(sum[:6]), "description": description}
-	mb, err := marshalJSON(manifest)
-	if err != nil {
-		return nil, err
-	}
-	hb, err := marshalJSON(map[string]any{"hooks": hooks})
-	if err != nil {
-		return nil, err
-	}
-	return map[string][]byte{
-		filepath.Join(".claude-plugin", "plugin.json"): mb,
-		filepath.Join("hooks", "hooks.json"):           hb,
-	}, nil
+// pluginFiles builds a hook plugin's manifest and hooks.json. The hashing and
+// file layout live in internal/hooks (PluginFiles); the node keeps its indented
+// JSON formatting via marshalJSON.
+func pluginFiles(name, description string, hooksPayload any) (map[string][]byte, error) {
+	return hooks.PluginFiles(name, description, hooksPayload, marshalJSON)
 }
 
 // claudeStartSettings is how a claude start of launcher gets Persona's hooks for kind ("claude" / "assistant") and a

@@ -64,6 +64,21 @@ func RegisterRoutes(handle func(string, http.HandlerFunc), host Host) {
 		}
 		apierr.WriteJSON(w, response)
 	})
+	handle(assistantwire.RouteMachineCapabilities, func(w http.ResponseWriter, r *http.Request) {
+		result, err := host.MachineResources(r.Context(), assistantwire.MachineResourcesQuery{
+			ExcludeSpaces: excludeSpaceSessions(r),
+			Capabilities:  true,
+		})
+		if err != nil {
+			apierr.Write(w, http.StatusServiceUnavailable, err)
+			return
+		}
+		response := result.Capabilities
+		if response.Machines == nil {
+			response.Machines = []assistantwire.MachineCapabilityEntry{}
+		}
+		apierr.WriteJSON(w, response)
+	})
 	handle("POST /api/v1/assistant/placement/recommend", func(w http.ResponseWriter, r *http.Request) {
 		var req assistantwire.PlacementRecommendRequest
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, placementBodyLimit))

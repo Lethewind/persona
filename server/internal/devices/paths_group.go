@@ -205,6 +205,9 @@ func (d *Devices) fleetRegroup() {
 			}
 			taken[id], cfg.ID, cfg.Kind, cfg.Name = true, id, kindHub, cmp.Or(cfg.Name, ps[0].mid)
 			m = newMachine(d, cfg)
+			if prev := f.derivedByID[id]; prev != nil {
+				m.advanceConnEpoch(prev.connEpoch.Load())
+			}
 			m.raw, m.derived = ps[0].rec.Cfg, true
 		} else {
 			var cfg struct{ Name string }
@@ -227,20 +230,25 @@ func (d *Devices) fleetRegroup() {
 	d.mu.Lock()
 	ctx := d.ctx
 	d.mu.Unlock()
-	var started [][2]string
+	type derivedStart struct {
+		m     *Machine
+		mctx  context.Context
+		hubID string
+	}
+	var started []derivedStart
 	for _, m := range newDerived {
 		if f.cancel[m] == nil {
 			var hubID string
 			if ps := newPaths[m]; len(ps) > 0 {
 				hubID = ps[0].hub
 			}
-			started = append(started, [2]string{m.cfg.ID, hubID})
+			var mctx context.Context
 			if ctx != nil {
-				mctx, cancel := context.WithCancel(ctx)
+				var cancel context.CancelFunc
+				mctx, cancel = context.WithCancel(ctx)
 				f.cancel[m], m.ctx = cancel, mctx
-				d.workers.Add(1)
-				go func(m *Machine, mctx context.Context) { defer d.workers.Done(); m.run(mctx) }(m, mctx)
 			}
+			started = append(started, derivedStart{m: m, mctx: mctx, hubID: hubID})
 		}
 	}
 	changed := len(gone) > 0 || len(started) > 0 || !maps.Equal(newAbsorbed, f.absorbed) || !samePaths(f.paths, newPaths)
@@ -263,13 +271,21 @@ func (d *Devices) fleetRegroup() {
 		if cancel != nil {
 			cancel()
 		}
+		d.metrics.raiseEpochFloor(m.cfg.ID, m.connEpoch.Load())
 		d.logf("[%s] no longer reachable through any hub of the group: removed", m.cfg.ID)
-		if d.machineByID(m.cfg.ID) == nil {
+		if cur := d.machineByID(m.cfg.ID); cur == nil {
 			d.forgetMachine(m.cfg.ID)
+		} else if cur != m {
+			cur.advanceConnEpoch(max(m.connEpoch.Load(), d.metrics.activeEpochOf(m.cfg.ID), d.metrics.activeEpochOf(cur.cfg.ID)))
 		}
 	}
 	for _, sd := range started {
-		d.logf("[%s] a member's computer: reached through %s", sd[0], hubNameCfg(cfgSnapshot, sd[1]))
+		d.logf("[%s] a member's computer: reached through %s", sd.m.cfg.ID, hubNameCfg(cfgSnapshot, sd.hubID))
+		if sd.mctx != nil {
+			sd.m.advanceConnEpoch(d.metrics.activeEpochOf(sd.m.cfg.ID))
+			d.workers.Add(1)
+			go func(m *Machine, mctx context.Context) { defer d.workers.Done(); m.run(mctx) }(sd.m, sd.mctx)
+		}
 	}
 	for _, m := range wake {
 		m.wake()
@@ -324,6 +340,9 @@ func (d *Devices) wakeOwnerOf(m *Machine) {
 	}
 }
 func (d *Devices) parkReason(m *Machine) string {
+	if d.isMachineRevoked(m) {
+		return "revoked"
+	}
 	if mesh := d.config().Mesh; mesh != nil && mesh.Member {
 		return "由中心 Persona 服务器「" + mesh.CenterName + "」连着"
 	}

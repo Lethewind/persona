@@ -15,7 +15,7 @@
 // - Every Core `/tasks` write names the task's owning manager through the same headers the legacy call used, so
 //   taskWriteRelay cannot send a non-default manager's mutation to the default manager (docs/assistant/todos.md,
 //   "Core Task write API"). Callers pass their existing `stampedHeaders(manager)`; this helper never guesses ownership.
-import { api, ApiError } from "./api";
+import { api, apiBlob, ApiError } from "./api";
 import { MANAGER_HEADER, managerHeaderFor } from "./manager-choice";
 
 export type TaskTwinCallOptions = Parameters<typeof api>[1];
@@ -100,6 +100,23 @@ export async function apiTaskTwin<T>(
   } catch (error) {
     if (!isPreHandlerRouteAbsent(error)) throw error;
     return api<T>(legacyPath, init);
+  }
+}
+
+/**
+ * Blob (raw-bytes) counterpart of {@link apiTaskTwin} for artifact reads such as the card report Markdown. It applies
+ * the identical strict pre-handler-absence rule: a genuine handler refusal or a transport error never replays.
+ */
+export async function apiTaskTwinBlob(
+  taskPath: string,
+  legacyPath: string,
+  init: TaskTwinCallOptions = {},
+): Promise<Blob> {
+  try {
+    return await apiBlob(taskPath, init);
+  } catch (error) {
+    if (!isPreHandlerRouteAbsent(error)) throw error;
+    return apiBlob(legacyPath, init);
   }
 }
 

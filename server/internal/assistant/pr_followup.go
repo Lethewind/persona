@@ -297,7 +297,7 @@ func (s *Service) sweepPRFollowups(ctx context.Context, now time.Time) {
 			if sub.WatchUpdatedAt != nil && (lastCheck == nil || sub.WatchUpdatedAt.After(*lastCheck)) {
 				lastCheck = sub.WatchUpdatedAt
 			}
-			if lastCheck != nil && now.Sub(*lastCheck) < followupRecheck {
+			if lastCheck != nil && now.Sub(*lastCheck) < sub.Recheck(followupRecheck) {
 				continue
 			}
 		}
@@ -306,6 +306,9 @@ func (s *Service) sweepPRFollowups(ctx context.Context, now time.Time) {
 		case followupTransient:
 			continue
 		case followupUnwatched:
+			if res.reason != sub.WatchReason { // once when it stops being watched or why changes, not on every poll (#36291)
+				s.logf("PR follow-up %s: not watched (%s)", sub.PRURL, res.reason)
+			}
 			if _, err := st.SavePRFollowupWatchStatus(ctx, sub.ID, repository.PRFollowupWatchHostNotConnected, res.reason, now); err != nil {
 				s.logf("PR follow-up %s: watch status not saved: %v", sub.PRURL, err)
 			}
@@ -359,7 +362,6 @@ func (s *Service) observeFollowupPR(ctx context.Context, url string, f prStatusF
 		if s.repoExt != nil && !s.providersListed() {
 			return followupObserveResult{outcome: followupTransient}
 		}
-		s.logf("PR follow-up %s: no code host reads it", url)
 		return followupObserveResult{outcome: followupUnwatched, reason: repository.PRFollowupReasonUnsupportedHost}
 	}
 	status, err := otherPRStatus(cctx, h, url)

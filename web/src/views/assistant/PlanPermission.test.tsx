@@ -6,12 +6,14 @@ import zhTasks from "../../i18n/locales/zh-Hans/assistant-tasks.json";
 import { permissionLabel } from "./PlanEdit";
 
 describe("a plan task's permission (#3026)", () => {
-  it("names Auto-review, which the hub may settle from Claude Code's default mode, instead of calling it 默认权限", () => {
+  it("distinguishes the explicit confirmation mode from an omitted permission", () => {
     expect(PLAN_PERMISSIONS).toContain("auto");
     expect(permissionLabel("auto")).toBe("自动审批");
-    expect(permissionLabel("default")).toBe("默认权限");
+    expect(permissionLabel("default")).toBe("逐项确认");
+    expect(permissionLabel("default", true)).toBe("默认权限");
+    expect(permissionLabel("bypassPermissions")).toBe("完全访问");
     // Every mode Edit offers reads differently.
-    expect(new Set(PLAN_PERMISSIONS.map(permissionLabel)).size).toBe(PLAN_PERMISSIONS.length);
+    expect(new Set(PLAN_PERMISSIONS.map((mode) => permissionLabel(mode))).size).toBe(PLAN_PERMISSIONS.length);
   });
 });
 

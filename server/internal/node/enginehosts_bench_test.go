@@ -1,3 +1,5 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
@@ -109,13 +111,6 @@ func dueLooks(n *Node, kind string) {
 			n.panePIDs[p] = c
 		}
 	}
-}
-
-// staleScan makes Orca's last process scan older than orcaProcsMaxAge: the next lookup scans.
-func staleScan(oh *orcaHost) {
-	oh.mu.Lock()
-	oh.procsAt = time.Now().Add(-time.Minute)
-	oh.mu.Unlock()
 }
 
 // PERSONA_BENCH_ENGINEHOSTS=1 measures what enabling Orca beside herdr costs herdr (#5816), on fakes: first the live

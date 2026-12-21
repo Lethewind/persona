@@ -366,3 +366,21 @@ func TestReleaseBetaPlanSuppliesChannel(t *testing.T) {
 		t.Fatalf("beta notes %s: %v", body, err)
 	}
 }
+
+// policy-check is the no-plan gate the independent build workflows run: the embedded ledger must verify
+// against the current snapshot and every verified release must reach HEAD through legal graph edges.
+func TestReleasePolicyCheck(t *testing.T) {
+	if err := runRelease([]string{"policy-check"}); err != nil {
+		t.Fatalf("policy-check: %v", err)
+	}
+	if err := runRelease([]string{"policy-check", "--json"}); err != nil {
+		t.Fatalf("policy-check --json: %v", err)
+	}
+	var ue usageError
+	if err := runRelease([]string{"policy-check", "extra"}); !errors.As(err, &ue) || !strings.Contains(err.Error(), `"extra"`) {
+		t.Fatalf("stray argument: want usageError naming extra, got %v", err)
+	}
+	if err := runRelease([]string{"policy-check", "--bogus"}); err == nil {
+		t.Fatal("unknown flag must fail")
+	}
+}

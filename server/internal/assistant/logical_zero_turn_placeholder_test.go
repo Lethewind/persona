@@ -248,7 +248,7 @@ func setupZeroTurnPlaceholderRig(t *testing.T, earlierFrozen int, missingMode st
 	f.answerNode(proto.MethodSessionItemsWindow, func(_ string, params json.RawMessage) (any, error) {
 		return nodeCall(proto.MethodSessionItemsWindow, params)
 	})
-	s.devs = &logicalDevices{Devices: physical, s: s}
+	s.devs = logicalTestDevices(physical, s)
 	s.logicalChanged()
 	return rig
 }
@@ -511,7 +511,7 @@ func TestMissingTranscriptWithRealHistoryRemainsProtected(t *testing.T) {
 						return map[string]bool{"ok": true}, nil
 					}
 				}
-				s.devs = &logicalDevices{Devices: physical, s: s}
+				s.devs = logicalTestDevices(physical, s)
 				s.logicalChanged()
 				return &zeroTurnPlaceholderRig{s: s, d: d, physical: physical}
 			},
@@ -788,7 +788,7 @@ func TestZeroTurnSlowListLagDoesNotRollbackOrTriggerRecovery(t *testing.T) {
 		if !ok {
 			t.Fatal("missing active segment")
 		}
-		if rig.s.physicalSegmentMissing(ctx, active) {
+		if rig.s.logicalHistory().PhysicalSegmentMissing(ctx, active) {
 			t.Fatal("grace window must remain uncertain and never report segment missing")
 		}
 	})
@@ -851,7 +851,7 @@ func TestZeroTurnPreparedEmptyGenerationNeedsExplicitStateAndNoDelivery(t *testi
 			}
 			c, _ := rig.d.LogicalConversation(ctx, "server", "side-chat")
 			active, _ := c.Active()
-			if got := rig.s.isZeroTurnPreparedSegment(ctx, c, active); got != tc.want {
+			if got := rig.s.logicalHistory().IsZeroTurnPreparedSegment(ctx, c, active); got != tc.want {
 				t.Fatalf("zero-turn=%v want %v: %+v", got, tc.want, active)
 			}
 			if tc.want {

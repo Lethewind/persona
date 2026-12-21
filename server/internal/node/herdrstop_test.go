@@ -1,3 +1,5 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
@@ -23,14 +25,14 @@ func TestStopUnusedHerdr(t *testing.T) {
 			f.reply("server.stop", map[string]any{"type": "ok"})
 			n, _ := testNode(t)
 			if tc.started {
-				n.hstart.started = f.sock
+				n.hstart.SetStartedSocket(f.sock)
 			}
 			n.StopUnusedHerdr(t.Context())
 			if got := len(f.trace("server.stop")); (got == 1) != tc.stop {
 				t.Fatalf("server.stop calls = %d, want stop %v (trace %q)", got, tc.stop, f.trace())
 			}
-			if tc.stop && n.hstart.started != "" {
-				t.Errorf("still recorded as started: %q", n.hstart.started)
+			if tc.stop && n.hstart.StartedSocket() != "" {
+				t.Errorf("still recorded as started: %q", n.hstart.StartedSocket())
 			}
 		})
 	}
@@ -39,9 +41,9 @@ func TestStopUnusedHerdr(t *testing.T) {
 // A server that does not answer is left alone.
 func TestStopUnusedHerdrLeavesSilentServer(t *testing.T) {
 	n, _ := testNode(t)
-	n.hstart.started = "/tmp/persona-no-such-herdr.sock"
+	n.hstart.SetStartedSocket("/tmp/persona-no-such-herdr.sock")
 	n.StopUnusedHerdr(t.Context())
-	if n.hstart.started == "" {
+	if n.hstart.StartedSocket() == "" {
 		t.Fatal("forgot a server it could not check")
 	}
 }

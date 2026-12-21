@@ -329,3 +329,49 @@ func TestTriageOperationDisable(t *testing.T) {
 		t.Fatalf("a switched-off use is usable: %+v %v", u, err)
 	}
 }
+
+// The Inbox triage switch off (the profile's inbox_triage_enabled false, which the root's ModelPurposeAllowed reads).
+func TestInboxTriageModelAllowed(t *testing.T) {
+	ctx := context.Background()
+	if !InboxTriageModelAllowed(ctx, false, "inbox.triage") {
+		t.Fatal("the shared legacy purpose outside the Inbox must keep working")
+	}
+	if InboxTriageModelAllowed(WithInboxTriageCall(ctx), false, "inbox.triage") {
+		t.Fatal("an Inbox legacy-purpose call was not blocked")
+	}
+	if InboxTriageModelAllowed(ctx, false, assistantwire.PurposeInboxTriageGroup) {
+		t.Fatal("group triage was not blocked")
+	}
+	if !InboxTriageModelAllowed(ctx, false, PurposeTranslate) || !InboxTriageModelAllowed(ctx, false, "inbox.draft") {
+		t.Fatal("translation and drafts must not follow the triage switch")
+	}
+}
+
+func TestInboxTriagePurposeGate(t *testing.T) {
+	for _, purpose := range []string{
+		"inbox.triage",
+		"inbox.judge",
+		assistantwire.PurposeInboxTriageItem,
+		assistantwire.PurposeInboxTriageGroup,
+		assistantwire.PurposeInboxTriageRecheck,
+		assistantwire.PurposeInboxTriagePromise,
+		assistantwire.PurposeInboxTriageTitle,
+		assistantwire.PurposeInboxTriageRoute,
+		"inbox.triage.future-operation",
+	} {
+		if !inboxTriagePurpose(purpose) {
+			t.Errorf("%s is not covered by the triage switch", purpose)
+		}
+	}
+	for _, purpose := range []string{
+		PurposeTranslate,
+		"inbox.draft",
+		assistantwire.PurposeAgentNaming,
+		assistantwire.PurposeOwnerWordsTriage,
+		"kb",
+	} {
+		if inboxTriagePurpose(purpose) {
+			t.Errorf("%s must not follow the inbox triage switch", purpose)
+		}
+	}
+}

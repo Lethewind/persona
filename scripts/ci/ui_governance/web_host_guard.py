@@ -4,6 +4,8 @@ Run with --base <commit> --head <commit> after npm ci --ignore-scripts in the tr
 The head can be a topic branch or a precomputed merge commit. Exit 1 means new entries,
 2 means the snapshots could not be verified. The incremental runner can call check(change, config).
 """
+from __future__ import annotations
+
 import argparse
 from collections import Counter
 from contextlib import contextmanager
@@ -24,7 +26,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import ui_placement_parity as parity
-from ui_governance import discovery, slots
+from ui_governance import budgets, discovery, gates, slots
 from ui_governance.slots import web_paths as web_graph_paths
 from ui_governance.lexical import source_without_comments
 
@@ -37,6 +39,7 @@ TYPESCRIPT = PARSER.resolve().parents[3] / "web/node_modules/typescript/lib/type
 EXTENSIONS = (".tsx", ".ts", ".jsx", ".js")
 MAX_DEPTH = 6
 CHAT_PREVIEW = "web/src/views/settings-v2/layout-workbench/preview/scenes/ChatScene.tsx"
+WINDOWED_ROWS = "web/src/views/WindowedRows.tsx"
 
 
 @dataclass(frozen=True)
@@ -51,6 +54,8 @@ class Entry:
     target: str = ""
     condition: str = ""
     via: tuple[str, ...] = field(default=(), compare=False)
+    moved_helper: tuple[bool, str, str] | None = field(default=None, compare=False)
+    managed: bool = field(default=False, compare=False)
 
 
 def violations(before, after, moved=(), canon=None):
@@ -66,6 +71,39 @@ def violations(before, after, moved=(), canon=None):
         moved = canon.reverse
     base, head = Counter(before), Counter(after)
     removed = base - head
+    added = head - base
+    # Pure cross-file moves of unchanged, non-UI helper functions stay neutral: pair unmatched
+    # entries across unregistered "Core UI in <path>" surfaces only when both carry the exact same
+    # enclosing helper fingerprint and entry fields, never from or into a managed host and never
+    # across ownership tiers.
+    if added and removed:
+        base_pool = Counter((entry, entry.moved_helper) for entry in before if entry.moved_helper is not None)
+        head_pool = Counter((entry, entry.moved_helper) for entry in after if entry.moved_helper is not None)
+        common = base_pool & head_pool
+        base_left = base_pool - common
+        head_left = head_pool - common
+        removed_by_sig = {}
+        for old_entry, helper in base_left:
+            if removed[old_entry] <= 0 or old_entry.managed or old_entry.surface != "Core UI in " + old_entry.path:
+                continue
+            sig = (helper, old_entry.identity, old_entry.guarded, old_entry.target, old_entry.condition)
+            removed_by_sig.setdefault(sig, []).append((old_entry, helper))
+        for new_entry, helper in list(head_left):
+            if added[new_entry] <= 0 or new_entry.managed or new_entry.surface != "Core UI in " + new_entry.path:
+                continue
+            sig = (helper, new_entry.identity, new_entry.guarded, new_entry.target, new_entry.condition)
+            for old_entry, old_helper in removed_by_sig.get(sig, ()):
+                if added[new_entry] <= 0 or head_left[(new_entry, helper)] <= 0:
+                    break
+                if old_entry.path == new_entry.path:
+                    continue
+                avail = min(added[new_entry], head_left[(new_entry, helper)],
+                            removed[old_entry], base_left[(old_entry, old_helper)])
+                if avail > 0:
+                    added[new_entry] -= avail
+                    head_left[(new_entry, helper)] -= avail
+                    removed[old_entry] -= avail
+                    base_left[(old_entry, old_helper)] -= avail
     offered = {entry.identity for entry in base if entry.surface == "offers"}
     mounted = {(entry.surface, entry.identity) for entry in base if entry.registered}
     failures = []
@@ -75,7 +113,9 @@ def violations(before, after, moved=(), canon=None):
                                      if e.path in moved or any(p in moved for p in e.via))
                              for entries in (before, after))
         failures.extend(f"{path}: migration loses {entry.identity} on {entry.surface}" for path, entry in previous - current)
-    for entry, count in (head - base).items():
+    for entry, count in added.items():
+        if count <= 0:
+            continue
         if entry.guarded:
             for old in removed:
                 if not count:
@@ -609,7 +649,12 @@ def projection_credit(item, path, module, summaries, parse, locate, read, facts)
     maps the exact projection field the control's positive gate reads from the same
     entry constant; the project function is imported from that same binding; and the
     trusted facts (Go catalog + Web registry) confirm the entry is hidden and the host
-    is an approved consumer. Returns the stable entry id, or None.
+    is a recognized consumer. An entry covered by a
+    trusted-base region pinned budget (budgets.py) may start at its pinned value on the
+    same terms. An entry covered by a parent gate proven off by default in the trusted
+    base (gates.py) may likewise start
+    at the non-hidden value the Go catalog and typed binding both declare. Returns the
+    stable entry id, or None.
     """
     ref = item.get("projectionRef")
     if not ref or not facts:
@@ -637,7 +682,18 @@ def projection_credit(item, path, module, summaries, parse, locate, read, facts)
     if not entry_id or not isinstance(entry_id, str) or not entry_id.startswith(("core/", "module/")):
         return None
     fact = facts.get(entry_id)
-    if not fact or not fact.get("hidden"):
+    if not fact:
+        return None
+    if fact.get("hidden"):
+        expected = "hidden"
+    elif fact.get("gate") and fact.get("default") in ("more", "pinned"):
+        # The parent gate is proven default-off by the trusted base; the catalog value it declares is the expected one.
+        expected = fact["default"]
+    elif fact.get("budget") and fact.get("default") == "pinned":
+        # The trusted-base region pinned budget objectively covers this entry's pinned default (a free low-density
+        # slot or a high-density swap); the catalog and typed binding both declare pinned.
+        expected = "pinned"
+    else:
         return None
     if path not in fact.get("hosts", ()):
         return None
@@ -646,8 +702,8 @@ def projection_credit(item, path, module, summaries, parse, locate, read, facts)
     if not declared:
         return None
     entry_decl = next(e for e in declared["entries"] if e["const"] == const_name)
-    # The typed binding and the trusted Go/registry facts must both say hidden.
-    if entry_decl.get("defaultVisibility") != "hidden":
+    # The typed binding and the trusted Go/registry facts must both say hidden or the objectively authorized value.
+    if entry_decl.get("defaultVisibility") != expected:
         return None
     gate = ref.get("gate") or {}
     field = gate.get("field")
@@ -664,10 +720,13 @@ def projection_credit(item, path, module, summaries, parse, locate, read, facts)
     return entry_id
 
 
-def projection_facts(registry_text, go_defaults):
-    """Build entry -> {hidden, hosts, region} from the Web registry and trusted Go defaults.
+def projection_facts(registry_text, go_defaults, gated=None, budget_entries=None):
+    """Build entry -> {hidden, default, gate, budget, hosts, region} from the Web registry and trusted Go defaults.
 
-    ``go_defaults`` maps ``(region, entry)`` to a parity ``Default``. Hosts are the
+    ``go_defaults`` maps ``(region, entry)`` to a parity ``Default``. ``gated`` is a
+    ``gates.Evaluation`` whose trusted-off region/entry bindings authorize the declared
+    non-hidden default. ``budget_entries`` is the frozenset of ``(region, entry)`` pairs
+    that ``budgets.covered_entries`` proves the trusted-base pinned budget covers. Hosts are the
     registry region declaration's explicit ``migratedHosts`` consumer paths: the
     official way a region names the pages allowed to render its controls. Parsing each
     ``items(...)``/``surface(...)`` declaration as one balanced unit keeps a host bound
@@ -700,10 +759,24 @@ def projection_facts(registry_text, go_defaults):
         # A malformed registry is already reported by the parity registry check; the
         # correspondence check simply grants no credit.
         return facts
+    # A gate that graduates in this same change must not keep crediting its non-hidden controls; the graduation gate
+    # in changed_ratchets reports the exposure, and the host guard withholds the projection credit too.
+    graduating_pairs = set()
+    for event in getattr(gated, "graduations", ()) or ():
+        graduating_pairs.add(event.binding.pair)
     for region, entry_id in parity.web_registry(registry, set()):
         default = go_defaults.get((region, entry_id))
+        gate_name = None
+        if gated is not None:
+            name = gated.gate_name(region, entry_id) or gated.gate_name(region, None)
+            pair_graduates = (region, entry_id) in graduating_pairs or (region, "") in graduating_pairs
+            if name and not pair_graduates:
+                gate_name = name
         facts[entry_id] = {
             "hidden": bool(default is not None and default.default_visibility == "hidden"),
+            "default": default.default_visibility if default is not None else None,
+            "gate": gate_name,
+            "budget": (region, entry_id) in (budget_entries or frozenset()),
             "hosts": hosts_by_region.get(region, frozenset()),
             "region": region,
         }
@@ -761,6 +834,16 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
             return previous_by_canon.get(canon.canon_path(path))
         return None
 
+    def is_windowed_rows_path(candidate):
+        return candidate == WINDOWED_ROWS or (canon is not None and canon.same_module(candidate, WINDOWED_ROWS))
+
+    def is_windowed_rows(path, module, name):
+        imported = module["imports"].get(name)
+        if not imported:
+            return False
+        specifier, symbol = imported
+        return symbol == "WindowedRows" and any(is_windowed_rows_path(p) for p in locate(path, specifier))
+
     row_ids = row_ids or {}
     # Registered managed core shell/conversation hosts (slot-role hosts plus the Web header graph)
     # use the narrow dismiss-only name rule. Ordinary unregistered pages keep the broad verb-name
@@ -793,7 +876,7 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
             continue
         for item in module["entries"]:
             local = item["local"]
-            if local in module["imports"]:
+            if local in module["imports"] and not item.get("shadowed"):
                 specifier, _ = module["imports"][local]
                 paths = locate(path, specifier)
                 child = next((p for p in paths if p in summaries), None)
@@ -861,7 +944,8 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
         prev_path = previous_key(path)
         if prev_path is not None:
             prior = parse(prev_path, previous[prev_path])
-            existing.update((item["local"], bind(prev_path, prior, item["local"], prior_locate), item["condition"])
+            existing.update((item["local"], bind(prev_path, prior, item["local"], prior_locate),
+                             item["condition"], bool(item.get("shadowed")))
                             for item in prior["entries"] if item["kind"] == "mount")
             if path == CHAT_PREVIEW and read:
                 regions = {item["preview"][0] for item in module["entries"] if item.get("preview")}
@@ -872,6 +956,11 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
         filters.update((path, value) for value in module["filters"])
         for item in module["entries"]:
             kind, local, target = item["kind"], item["local"], item["target"]
+            # WindowedRows lays out its caller's rows in slices and draws no control or feed of its own;
+            # its `items` prop is the row list, not an action/menu feed. Bind strictly to the real module.
+            feed_host = item.get("feedHost")
+            if kind == "feed items" and feed_host and not item.get("shadowed") and is_windowed_rows(path, module, feed_host):
+                continue
             # Expand and collapse on a mode switch change the timeline itself.
             switch = catalog.display_hosts.get(path, {}).get(item["owner"]) == "containers"
             if is_atomic(target or kind) and not switch:
@@ -896,6 +985,9 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
                     condition = " && ".join(filter(None, [frames[path][1]["condition"], condition]))
                 entries.append(Entry(surface, f"banner {identity}", bool(condition), path, item["line"],
                                      registered=registered, target=local if registered else "", condition=condition))
+            if item.get("inPlaceTitle"):
+                # The row's own title in another state (web_ast.mjs inPlaceTitleEditor, #36345), not a new entry.
+                continue
             if mark := item.get("mark"):
                 placement = mark["placement"]
                 imported = module["imports"].get(placement)
@@ -916,7 +1008,7 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
             if local in module["imports"]:
                 specifier, symbol = module["imports"][local]
                 paths = locate(path, specifier)
-                if any(p in extracted and extracted[p][1] is item for p in paths):
+                if not item.get("shadowed") and any(p in extracted and extracted[p][1] is item for p in paths):
                     continue
                 if kind == "mount":
                     if any(p in owners.pages or owners.internal(p) for p in paths):
@@ -925,16 +1017,23 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
                         kind = "slot " + local
                     elif read and paths:
                         # Only follow newly mounted direct imports, never a project-wide graph.
-                        key = local, bind(path, module, local, locate), item["condition"]
+                        key = local, bind(path, module, local, locate), item["condition"], bool(item.get("shadowed"))
                         if existing[key]:
                             existing[key] -= 1
                             continue
                         child = next(iter(read(paths).items()), None)
                         if not child:
                             continue
+                        child_path, _ = child
                         child_module = parse(*child)
                         exported = child_module["exports"].get(symbol, (None, symbol))[1]
+                        # WindowedRows builds its rendered ReactNode slice array in `out`; those target-less
+                        # `item out` entries are row layout, not controls. Any real control still counts.
+                        ignore_windowed_out = (not item.get("shadowed")
+                                               and is_windowed_rows_path(child_path)
+                                               and exported == "WindowedRows")
                         if not any(e["owner"] == exported and e["kind"] != "mount" and
+                                   not (ignore_windowed_out and e["kind"] == "item out" and not e["target"]) and
                                    not is_atomic(e["target"] or e["kind"]) for e in child_module["entries"]):
                             continue
                         kind = "control " + local
@@ -986,8 +1085,16 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
             label = " ".join(filter(None, (kind, item["id"], target, position)))
             surface = (catalog.location(path, item["owner"]) or catalog.location(owner, mount.get("owner"))
                        or "Core UI in " + owner)
+            helper = item.get("helper")
+            moved_helper = None
+            if (helper and not helper.get("ui") and not target and not registered
+                    and path not in managed_web
+                    and kind.startswith("item ") and not item["id"].startswith("role=")
+                    and owner == path and surface == "Core UI in " + path):
+                moved_helper = (owners.internal(path), helper["name"], helper["digest"])
             entries.append(Entry(surface, label, bool(condition), path, item["line"],
-                                 registered=registered, condition=condition, via=(owner,)))
+                                 registered=registered, condition=condition, via=(owner,),
+                                 moved_helper=moved_helper, managed=path in managed_web))
     return entries, filters
 
 
@@ -1094,13 +1201,26 @@ def check(change, config, discover=(), owners=None, catalog=None, *, exact=True,
             # snapshot/policy check that runs before this guard; here we only read
             # the effective Go defaults to corroborate the typed binding.
             go_defaults = {}
+            web_projection = {}
             if go_sources:
                 projection = parity.server_projection(go_sources)
+                web_projection = projection
                 for key, default in projection.items():
                     if key.host == "web":
                         go_defaults[(key.region, key.entry_id)] = default
-            facts_before = projection_facts(base_registry, go_defaults)
-            facts_after = projection_facts(merged_registry, go_defaults)
+            # Region pinned budgets are trusted-base only; they credit the pinned controls the capacity
+            # contract objectively admits (a free low-density slot or a high-density swap).
+            budget_table = budgets.parse(read([budgets.PATH]).get(budgets.PATH))
+            budget_entries = budgets.covered_entries(budget_table, web_projection)
+            # Parent gates: candidate bindings, trusted-base feature/module state. A malformed or conflicting gate
+            # input is a verification error here, matching the parity gate's fail-closed handling.
+            gate_evaluation = None
+            try:
+                gate_evaluation = gates.evaluate(*gates.context_from_change(change))
+            except (ValueError, KeyError, TypeError, AttributeError) as error:
+                raise ValueError(f"parent gate input cannot be verified ({error})") from error
+            facts_before = projection_facts(base_registry, go_defaults, gate_evaluation, budget_entries)
+            facts_after = projection_facts(merged_registry, go_defaults, gate_evaluation, budget_entries)
             prior = read(discover)
             rows = catalog.row_hosts.keys() & set(discover)
             banners = catalog.banner_hosts.keys() & set(discover)

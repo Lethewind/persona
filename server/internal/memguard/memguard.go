@@ -27,6 +27,8 @@ const (
 	EnvMemoryMB = "PERSONA_MANAGER_MEMORY_MB"
 	// EnvMemoryPercent is the share of the cgroup's memory limit the soft limit takes (1-95, default 60).
 	EnvMemoryPercent = "PERSONA_MANAGER_MEMORY_PERCENT"
+	// EnvSharedExtensions counts extension processes sharing this cgroup.
+	EnvSharedExtensions = "PERSONA_MANAGER_SHARED_EXTENSIONS"
 	// EnvSnapshotMB is the memory in use, in MiB, past which the guard writes a snapshot (default 75% of the soft
 	// limit, or half the cgroup's limit when there is no soft limit).
 	EnvSnapshotMB = "PERSONA_MANAGER_SNAPSHOT_MB"
@@ -51,6 +53,10 @@ func Start(ctx context.Context, role, dir string, logf func(string, ...any)) {
 	limit, why := softLimit(os.LookupEnv, cgroup, logf)
 	if limit > 0 {
 		debug.SetMemoryLimit(limit)
+		if gc := sharedGC(os.LookupEnv, why); gc > 0 {
+			debug.SetGCPercent(gc)
+			logf("memguard: shared cgroup, GC target %d%%", gc)
+		}
 	}
 	if current := debug.SetMemoryLimit(-1); current != math.MaxInt64 {
 		limit = current
@@ -81,13 +87,31 @@ func softLimit(lookupEnv func(string) (string, bool), cgroup int64, logf func(st
 	percent, set := envNumber(lookupEnv, EnvMemoryPercent, maxPercent, logf)
 	if !set {
 		percent = defaultPercent
+		if peers, ok := envNumber(lookupEnv, EnvSharedExtensions, math.MaxInt32, logf); ok && peers >= 2 {
+			// Give the manager two shares and each peer one, bounded by
+			// the same minimum usable heap as explicit percentages.
+			percent = max(1, 200/(2+peers))
+			return percentLimit(cgroup, percent), sharedDefault
+		}
 	}
 	if percent == 0 {
 		return 0, EnvMemoryPercent + "=0 turns it off"
 	}
+	return percentLimit(cgroup, percent), strconv.FormatInt(percent, 10) + "% of the cgroup limit"
+}
+
+const sharedDefault = "shared cgroup default"
+
+func sharedGC(lookup func(string) (string, bool), policy string) int {
+	if _, set := lookup("GOGC"); !set && policy == sharedDefault {
+		return 50
+	}
+	return 0
+}
+
+func percentLimit(cgroup, percent int64) int64 {
 	// A small container still gets a usable limit, never above 90% of the cgroup's.
-	limit := max(cgroup/100*percent, min(minSoftLimit, cgroup/10*9))
-	return limit, strconv.FormatInt(percent, 10) + "% of the cgroup limit"
+	return max(cgroup/100*percent, min(minSoftLimit, cgroup/10*9))
 }
 
 // snapshotThreshold is the memory in use, in bytes, past which a snapshot is written, and why; 0 writes none. soft is

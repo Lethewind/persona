@@ -39,19 +39,40 @@ private nonisolated struct ExtensionSurfaceHello: Decodable {
 
 private nonisolated struct ExtensionSurfaceAcknowledgement: Decodable {}
 
-/// System processes use only direct, system-trusted TLS (or the user's configured LAN URL), never app-only tunnels.
+/// System processes use direct TLS (with pinned SPKI trust when paired against a self-signed hub), never app-only tunnels.
 /// Redirects are refused so the shared device token cannot be forwarded to an unexpected host.
 nonisolated final class ExtensionSurfaceSession: NSObject, URLSessionTaskDelegate, Sendable {
-    static let delegate = ExtensionSurfaceSession()
-    static let session: URLSession = {
+    static let delegate = ExtensionSurfaceSession(origin: nil, pinSet: nil)
+    static let session: URLSession = makeSession(delegate: delegate)
+    private static let pinnedCache = SPKIPinSessionCache()
+    private let origin: URL?
+    private let pinSet: SPKIPinSet?
+
+    private init(origin: URL?, pinSet: SPKIPinSet?) { self.origin = origin; self.pinSet = pinSet }
+
+    private static func makeSession(delegate: ExtensionSurfaceSession) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 20
+        config.timeoutIntervalForRequest = 15; config.timeoutIntervalForResource = 20
         return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-    }()
+    }
+
+    static func session(for credential: ExtensionSurfaceCredential) -> URLSession {
+        guard let pinSet = credential.spkiPinSet else { return session }
+        return pinnedCache.session(for: credential.url, pinSet: pinSet) { makeSession(delegate: ExtensionSurfaceSession(origin: $0, pinSet: $1)) }
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) { completionHandler(nil) }
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) { decide(challenge, completionHandler) }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) { decide(challenge, completionHandler) }
+
+    private func decide(_ challenge: URLAuthenticationChallenge,
+                        _ completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard let pinSet else { completionHandler(.performDefaultHandling, nil); return }
+        let (disposition, credential) = pinSet.evaluate(challenge: challenge, pinnedOrigin: origin)
+        completionHandler(disposition, credential)
     }
 }
 
@@ -89,7 +110,7 @@ nonisolated struct ExtensionSurfaceClient: Sendable {
             let result = try await transport(request)
             data = result.0; response = result.1
         } else {
-            let result = try await ExtensionSurfaceSession.session.data(for: request)
+            let result = try await ExtensionSurfaceSession.session(for: credential).data(for: request)
             data = result.0; response = result.1
         }
         // Access, not the hub, turned it away (its own 403 included): not a revoked pairing.
@@ -160,7 +181,7 @@ nonisolated struct ExtensionSurfaceClient: Sendable {
         CloudflareAccess.apply(credential.access, to: &request, hub: credential.url)
         clientMetadata.apply(to: &request)
         if let helloTransport { return try await helloTransport(request) }
-        let socket = ExtensionSurfaceSession.session.webSocketTask(with: request)
+        let socket = ExtensionSurfaceSession.session(for: credential).webSocketTask(with: request)
         socket.resume()
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         let timeout = Task {

@@ -100,7 +100,7 @@ func TestRefreshEdgeAdmission(t *testing.T) {
 				ExecEdge: func(string, []*os.File) error { t.Fatal("unexpected exec"); return nil },
 				AdmitSwitch: func(request Msg) error {
 					attempts++
-					if request.Kind != KindDeploy || request.Binary != path {
+					if request.Kind != KindDeploy || request.Binary != path || request.AllowClientIncompat {
 						t.Fatalf("wrong preflight: %+v", request)
 					}
 					return invalid

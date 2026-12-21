@@ -150,9 +150,12 @@ func (w *md) references(refs []MinutesReference) {
 func RenderMinutes(m *Minutes, opts RenderOptions) string {
 	w := newMD(m, opts)
 	w.head(m)
-	if len(m.Points) > 0 {
-		w.b.WriteString("\n## " + opts.Labels.Points + "\n\n")
-		for _, p := range m.Points {
+	section := func(title string, items []BuiltPoint) {
+		if len(items) == 0 {
+			return
+		}
+		w.b.WriteString("\n## " + title + "\n\n")
+		for _, p := range items {
 			w.b.WriteString("- " + w.at(p.At) + opts.Escape(p.Text))
 			if p.Who != "" {
 				w.b.WriteString(opts.Labels.Who(p.Who))
@@ -160,7 +163,8 @@ func RenderMinutes(m *Minutes, opts RenderOptions) string {
 			w.end(p.Photo, p.Artifact)
 		}
 	}
-	w.section(opts.Labels.Decisions, m.Decisions)
+	section(opts.Labels.Points, m.Points)
+	section(opts.Labels.Decisions, m.Decisions)
 	w.tail(m, true)
 	return strings.TrimRight(w.b.String(), "\n")
 }

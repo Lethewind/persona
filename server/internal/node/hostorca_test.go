@@ -1,3 +1,9 @@
+// This file is intentionally shard-untagged: it owns the package's single TestMain and the process-wide test harness
+// (HOME isolation, child-mode dispatch and the partitioned re-execution). Every shard binary - including the empty
+// shard and the agy/claude/larkgate/cursoracp/t3codebridge shards - must link that entrypoint, or those shards run
+// without the isolation and child-mode handling the rest of the suite relies on. The host Orca tests in this file
+// therefore compile in every shard too; the permanent node-shard guard forbids moving TestMain/init into a tagged file.
+
 package node
 
 import (
@@ -10,7 +16,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -30,9 +35,6 @@ import (
 
 // Orca as the machine's engine (hostorca.go, engine.go), driven through the node's requests against a fake Orca
 // runtime socket (orcarttest) and a fake process table. No test here talks to a real Orca.
-
-// nodeTestHomeMarker carries the throw-away HOME across the partition children and the special re-exec modes.
-const nodeTestHomeMarker = "PERSONA_NODE_TEST_HOME"
 
 // isolateNodeTestHome points HOME at a throw-away directory for the whole test binary so a test reaching the
 // generated-config/hook installer can never rewrite the developer's real ~/.persona (the incident where a plain
@@ -77,9 +79,6 @@ func isolateNodeTestHome() (string, func()) {
 	}
 	return home, func() { _ = os.RemoveAll(home) }
 }
-
-// Set by the Unix external-adapter helper when it stages one copied test binary; empty on Windows and when unused.
-var externalAdapterStageDir string
 
 func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == "readonly-reports-mcp-test" {
@@ -244,66 +243,6 @@ func nodeTestMain(m *testing.M) int {
 	return m.Run()
 }
 
-const orcaCwd = "/tmp/orcaproj"
-
-// noHerdrSocket and noHerdrCoreSocket are where the package's tests find the user's herdr and herdr-core: nowhere
-// (TestMain).
-const (
-	noHerdrSocket     = "/tmp/persona-test-no-herdr/herdr.sock"
-	noHerdrCoreSocket = "/tmp/persona-test-no-herdr-core/default.sock"
-)
-
-// fakeProcs is the process table the Orca host scans: agent processes by pane key.
-type fakeProcs struct {
-	mu    sync.Mutex
-	procs map[string][]orcaProc
-	err   error
-	scans int
-}
-
-func (p *fakeProcs) scan() (map[string][]orcaProc, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.scans++
-	out := map[string][]orcaProc{}
-	for k, v := range p.procs {
-		out[k] = slices.Clone(v)
-	}
-	return out, p.err
-}
-
-func (p *fakeProcs) set(pane string, procs ...orcaProc) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.procs == nil {
-		p.procs = map[string][]orcaProc{}
-	}
-	if len(procs) == 0 {
-		delete(p.procs, pane)
-		return
-	}
-	p.procs[pane] = procs
-}
-
-// orcaNode is a Node whose engine is Orca, on a fake runtime and process table; the fake herdr it also gets
-// (herdrNode's) is not registered, so a call to it would show in its trace.
-func orcaNode(t *testing.T) (*Node, *fakeHerdr, *orcarttest.Fake, *fakeProcs, string) {
-	t.Helper()
-	n, f, home := herdrNode(t)
-	o := orcarttest.New(t)
-	procs := &fakeProcs{}
-	h := newOrcaHost(&orcart.Client{MetaPath: o.MetaPath})
-	h.scan = procs.scan
-	n.hosts = host.NewRegistry(h)
-	n.eng.name = proto.EngineOrca
-	t.Cleanup(n.starts.close) // before the fake Orca runtime closes
-	return n, f, o, procs, home
-}
-
-func orcaTerm(handle, tab, leaf, identity string) map[string]any {
-	return orcarttest.Terminal(handle, tab, leaf, "repo::"+orcaCwd, orcaCwd, "refs/heads/feature-x", "✳ "+handle, identity)
-}
-
 // The claude terminals are live sessions, each named by its claude process's sessions/<pid>.json (found by the pane key
 // in its environment); a terminal whose claude exited (Orca still says claude), a shell and another machine's terminal
 // are not; spaces are worktrees named by branch, slots their tabs; states come from worktree.ps (waiting → blocked).
@@ -369,28 +308,6 @@ func TestOrcaListsClaudeTerminals(t *testing.T) {
 	if tr := f.trace(); len(tr) != 0 {
 		t.Errorf("herdr called: %v", tr)
 	}
-}
-
-// orcaSession is a node with one claude session in Orca's terminal term_1 (pane tab1:leaf1).
-func orcaSession(t *testing.T) (*Node, *orcarttest.Fake, *fakeProcs) {
-	t.Helper()
-	return orcaSessionWithPID(t, 4242)
-}
-
-func orcaSessionWithPID(t *testing.T, pid int) (*Node, *orcarttest.Fake, *fakeProcs) {
-	t.Helper()
-	n, _, o, procs, home := orcaNode(t)
-	writeTranscript(t, home, orcaCwd, sidA, time.Now().Add(-time.Minute), `{"type":"custom-title","customTitle":"x"}`)
-	writeClaudePID(t, home, pid, sidA)
-	o.SetTerminals(orcaTerm("term_1", "tab1", "leaf1", "claude"))
-	o.SetWorktrees(orcarttest.Worktree("repo::"+orcaCwd, orcaCwd, "refs/heads/feature-x",
-		orcarttest.Agent("tab1:leaf1", "claude", "done")))
-	procs.set("tab1:leaf1", orcaProc{pid: pid, agent: "claude"})
-	if m := byID(listSessions(t, n)); m[sidA].PaneID != "orca:tab1:leaf1" {
-		t.Fatalf("not listed: %v", m)
-	}
-	o.Reset()
-	return n, o, procs
 }
 
 // A send reads the plain screen once (a dialog refuses it; text in Claude's box would be probed first:
@@ -833,14 +750,6 @@ func TestOrcaPollsEverySecond(t *testing.T) {
 	}
 }
 
-// withOrcaInstalled makes Orca installed (found, at version, "" for none) for one test, or not (TestMain's default).
-func withOrcaInstalled(t *testing.T, found bool, version string) {
-	t.Helper()
-	old := orcaInstalled
-	orcaInstalled = func() (bool, string) { return found, version }
-	t.Cleanup(func() { orcaInstalled = old })
-}
-
 // engine.use orca swaps the hosts for Orca's and lists its sessions; back to herdr drops them.
 func TestOrcaEngineUse(t *testing.T) {
 	n, _, home := herdrNode(t)
@@ -874,73 +783,6 @@ func TestOrcaEngineUse(t *testing.T) {
 	}
 	if _, ok := n.agent(sidB); ok {
 		t.Error("Orca's session kept after switching back")
-	}
-}
-
-// The process scan keeps the claude / codex processes in front (not suspended, not in the background), only the pane
-// key out of their environment (never the hook token), skips agents inside a herdr / herdr-core nested in an Orca
-// terminal, finds claude and codex under node too, falls back on ORCA_AGENT_PANE, and lists claude first.
-func TestOrcaProcessParsing(t *testing.T) {
-	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-	args := strings.Join([]string{
-		"  101 S+   01:00 /usr/local/bin/claude --resume x",
-		"  102 S+   1-02:03:04 node /opt/lib/node_modules/@anthropic-ai/claude-code/cli.js",
-		"  103 R+   00:05 /opt/bin/codex",
-		"  104 Ss+  00:05 -zsh",
-		"  105 T+   00:09 /usr/local/bin/claude", // suspended (ctrl+z)
-		"  106 S    00:09 /usr/local/bin/claude", // in the background (claude -p … &)
-		"  107 S+   00:09 /usr/local/bin/claude", // inside a herdr nested in the Orca terminal
-		"  108 S+   00:09 /usr/local/bin/claude", // inside herdr-core
-		"  100 S+   00:30 node /opt/lib/node_modules/@openai/codex/bin/codex.js",
-		"garbage",
-	}, "\n")
-	cands := parseOrcaPSArgs(args, now)
-	if _, ok := cands[105]; ok {
-		t.Error("a suspended claude counts")
-	}
-	if _, ok := cands[106]; ok {
-		t.Error("a background claude counts")
-	}
-	if p := cands[102]; p.start != now.Add(-(26*time.Hour + 3*time.Minute + 4*time.Second)) {
-		t.Errorf("start %v", p.start)
-	}
-	env := strings.Join([]string{
-		"  101 /usr/local/bin/claude --resume x TERM=xterm ORCA_AGENT_HOOK_TOKEN=secret ORCA_PANE_KEY=tab1:leaf1 HOME=/h",
-		"  102 node /opt/lib/node_modules/@anthropic-ai/claude-code/cli.js ORCA_AGENT_PANE=tab2:leaf2",
-		"  103 /opt/bin/codex ORCA_PANE_KEY=tab1:leaf1",
-		"  107 /usr/local/bin/claude ORCA_PANE_KEY=tab5:leaf5 HERDR_PANE_ID=w1:p1",
-		"  108 /usr/local/bin/claude ORCA_PANE_KEY=tab5:leaf5 HC_TERMINAL_ID=t3",
-		"  100 node /opt/lib/node_modules/@openai/codex/bin/codex.js ORCA_PANE_KEY=tab4:leaf4",
-		"  999 /usr/local/bin/claude ORCA_PANE_KEY=tab9:leaf9", // not a candidate
-	}, "\n")
-	got := parseOrcaPSEnv(env, cands, nil) // the pty owners: TestOrcaNestedPtysAreNotThePanes
-	pids := map[string][]int{}
-	for pane, ps := range got {
-		for _, p := range ps {
-			pids[pane] = append(pids[pane], p.pid)
-		}
-	}
-	want := map[string][]int{"tab1:leaf1": {101, 103}, "tab2:leaf2": {102}, "tab4:leaf4": {100}}
-	if fmt.Sprint(pids) != fmt.Sprint(want) {
-		t.Errorf("parsed %v\nwant %v", pids, want)
-	}
-	if strings.Contains(fmt.Sprintf("%+v", got), "secret") {
-		t.Error("the hook token was kept")
-	}
-	for stat, front := range map[string]bool{
-		"42 (claude) S 1 42 42 34816 42 4194304":      true,
-		"42 (claude code) S 1 42 42 34816 77 4194304": false, // background: another group has the terminal
-		"42 (claude) T 1 42 42 34816 42 4194304":      false, // stopped
-	} {
-		if procInFront(stat) != front {
-			t.Errorf("procInFront(%q) = %v", stat, !front)
-		}
-	}
-	for s, want := range map[string]time.Duration{"00:05": 5 * time.Second, "01:02:03": time.Hour + 2*time.Minute + 3*time.Second,
-		"2-00:00:01": 48*time.Hour + time.Second} {
-		if d, ok := parseEtime(s); !ok || d != want {
-			t.Errorf("parseEtime(%q) = %v", s, d)
-		}
 	}
 }
 

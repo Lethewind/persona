@@ -28,8 +28,8 @@ final class AgentFollowUpUITests: XCTestCase {
         try await reset()
     }
 
-    @MainActor private func request(_ method: String, _ body: [String: Any]? = nil) async throws -> [String: Any] {
-        var r = URLRequest(url: try XCTUnwrap(URL(string: hub + "/api/v1/assistant")))
+    @MainActor private func send(_ method: String, _ path: String, _ body: [String: Any]? = nil) async throws -> [String: Any] {
+        var r = URLRequest(url: try XCTUnwrap(URL(string: hub + path)))
         r.httpMethod = method
         r.setValue("Bearer mock", forHTTPHeaderField: "Authorization")
         r.setValue("assistant", forHTTPHeaderField: "X-Persona-Manager")
@@ -39,6 +39,10 @@ final class AgentFollowUpUITests: XCTestCase {
         }
         let data = try await URLSession.shared.data(for: r).0
         return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    @MainActor private func request(_ method: String, _ body: [String: Any]? = nil) async throws -> [String: Any] {
+        try await send(method, "/api/v1/assistant", body)
     }
 
     @MainActor private func assistant() async throws -> [String: Any] { try await request("GET") }
@@ -61,6 +65,18 @@ final class AgentFollowUpUITests: XCTestCase {
             now = try await assistant()[key] as? String
         }
         XCTAssertEqual(now, value, key, file: file, line: line)
+    }
+
+    /// Waits until the mock model configuration holds `value` for purpose `id`'s override field `key`.
+    @MainActor private func purposeHas(_ id: String, _ key: String, _ value: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+        var now: String?
+        for _ in 0..<40 {
+            let purpose = try await send("GET", "/api/v1/model-config/purposes/" + id)["purpose"] as? [String: Any]
+            now = (purpose?["override"] as? [String: Any])?[key] as? String
+            if now == value { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertEqual(now, value, "\(id).\(key)", file: file, line: line)
     }
 
     @MainActor private func launch(_ page: String? = nil) -> XCUIApplication {
@@ -181,7 +197,8 @@ final class AgentFollowUpUITests: XCTestCase {
         try await prepare()
         let app = launch()
         // The iPhone's Settings home is the categorized one (#27981), with no Advanced row; the new-conversation
-        // permission is under Automation & Safety › Default Permissions, and the Agents page there no longer repeats it.
+        // permission is under Automation & Safety › Default Permissions as the Agent default permission (#35900),
+        // and the Agents page there no longer repeats it.
         let automation = element(app, "settings-v2-category-automation")
         reveal(automation, in: app)
         XCTAssertTrue(automation.waitForExistence(timeout: 10), "the Settings home has no Automation & Safety row:\n\(app.debugDescription)")
@@ -190,11 +207,16 @@ final class AgentFollowUpUITests: XCTestCase {
         reveal(permissions, in: app)
         XCTAssertTrue(permissions.waitForExistence(timeout: 10), "Automation & Safety has no Default Permissions row:\n\(app.debugDescription)")
         permissions.tap()
-        let picker = element(app, "default-permission-mode")
-        XCTAssertTrue(picker.waitForExistence(timeout: 10), "Settings › Default Permissions has no new-conversation permission control:\n\(app.debugDescription)")
+        let full = element(app, "agent-default-permission.bypassPermissions")
+        reveal(full, in: app)
+        XCTAssertTrue(full.waitForExistence(timeout: 10), "Settings › Default Permissions has no new-conversation permission control:\n\(app.debugDescription)")
         try shot(app, "default-permissions")
-        try pick("default-permission-mode", ["完全访问", "Full access", "フルアクセス"], in: app)
-        try await hubHas("default_permission_mode", "bypassPermissions")
+        full.tap()
+        let save = element(app, "agent-default-permission.save")
+        reveal(save, in: app)
+        XCTAssertTrue(save.waitForExistence(timeout: 5), "Default Permissions has no Save for the Agent default permission:\n\(app.debugDescription)")
+        save.tap()
+        try await purposeHas("agent.new", "permission_mode", "bypassPermissions")
         try shot(app, "default-permissions-full-access")
     }
 

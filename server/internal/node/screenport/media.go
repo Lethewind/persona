@@ -78,6 +78,13 @@ type Media interface {
 	EndAll()
 }
 
+// HelperInstaller is an optional capability of a Media service: install the release's helper for this
+// computer (screen.helper_install). Kept separate from Media so a build or test double that only serves the
+// live screen does not have to provide it.
+type HelperInstaller interface {
+	InstallHelper(ctx context.Context, params json.RawMessage) (any, error)
+}
+
 // Status is the machine-wide screen status the computer/browser statuses read, without a Node receiver.
 type Status interface {
 	Video(ctx context.Context) *proto.ScreenVideo

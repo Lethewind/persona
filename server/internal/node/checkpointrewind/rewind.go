@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -59,6 +60,10 @@ type Port interface {
 func fail(code, format string, args ...any) error {
 	return &rpc.Error{Code: code, Message: fmt.Sprintf(format, args...)}
 }
+
+// notGit is the refusal for a folder outside a Git repository: typed (proto.CodeNotGit), so the caller can tell "this
+// session has no checkpoints" from a failure (#35821).
+func notGit() error { return &rpc.Error{Code: proto.CodeNotGit, Message: "not a Git repository"} }
 
 // List reads the turn refs of a session, oldest first. A ref whose object is missing is left out rather than listed
 // as restorable.
@@ -182,11 +187,11 @@ func repository(ctx context.Context, p Port, cwd string) (root, gitDir, commonDi
 		if ctx.Err() != nil {
 			return "", "", "", errors.New("timed out")
 		}
-		return "", "", "", errors.New("not a Git repository")
+		return "", "", "", notGit()
 	}
 	root = strings.TrimSpace(out)
 	if root == "" {
-		return "", "", "", errors.New("not a Git repository")
+		return "", "", "", notGit()
 	}
 	if gitDir, err = p.Git(ctx, root, nil, "rev-parse", "--absolute-git-dir"); err != nil {
 		return "", "", "", err

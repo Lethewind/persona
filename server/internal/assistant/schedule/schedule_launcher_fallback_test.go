@@ -76,6 +76,10 @@ func (h *fallbackHost) KeepNoticeLater(to, src, title, text string) (int, bool) 
 	return len(h.kept), true
 }
 
+func (h *fallbackHost) KeepConclusionLater(to, src, title, text, _ string) (int, bool) {
+	return h.KeepNoticeLater(to, src, title, text)
+}
+
 func (h *fallbackHost) PrepareSpace(context.Context, string, string) (string, error) { return "", nil }
 func (h *fallbackHost) MachineFallbackScheduleMachine(_ context.Context, def string, _ time.Time) string {
 	return def

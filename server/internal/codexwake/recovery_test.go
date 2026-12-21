@@ -296,3 +296,48 @@ func TestResumedOnlyUntilTheNextPauseAndInThisProcess(t *testing.T) {
 		t.Fatal("a restarted process claims the resume")
 	}
 }
+
+// A failure no later attempt can change, such as a terminal that has ended, ends the episode at the attempt that met it
+// and alerts at once, also at a later attempt of an episode a restart continued; other failures keep the budget of
+// three (#35534). The alert marker keeps the record from alerting again, and a later wake asks the node once more.
+func TestRecoverEndsTheEpisodeAtAFinalFailure(t *testing.T) {
+	ctx, store, k := context.Background(), &memoryStore{}, Key{Machine: "box", Session: "s1"}
+	calls := 0
+	ended := func(context.Context, int) error { calls++; return Final(errors.New("terminal finished")) }
+	result, err := new(Book).RecoverLive(ctx, store, k, "wake:park:a", time.Millisecond, true, ended)
+	if err == nil || calls != 1 || !result.Alert || !result.State.Done || result.State.Attempts != 1 || result.State.LastError != "terminal finished" {
+		t.Fatalf("final failure: calls=%d result=%+v err=%v, want one attempt, done and alerting", calls, result, err)
+	}
+	var b Book
+	if err := b.MarkAlerted(ctx, store, result.State); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := b.RecoverLive(ctx, store, k, "wake:park:a", time.Millisecond, true, ended); err == nil || calls != 1 || result.Alert {
+		t.Fatalf("the record of a reported final failure: calls=%d result=%+v err=%v", calls, result, err)
+	}
+	next, err := b.RetryGeneration(ctx, store, k, "park:a")
+	if err != nil || next != "wake:park:a:retry2" {
+		t.Fatalf("next generation=%q err=%v", next, err)
+	}
+	if result, err := b.RecoverLive(ctx, store, k, next, time.Millisecond, true, ended); err == nil || calls != 2 || !result.State.Done || result.State.Attempts != 1 {
+		t.Fatalf("a later wake: calls=%d result=%+v err=%v, want one more attempt", calls, result, err)
+	}
+
+	// The first attempt fails for a while and the caller gives up; after a restart the second finds the terminal ended.
+	k = Key{Machine: "box", Session: "s2"}
+	first, cancel := context.WithCancel(ctx)
+	if _, err := new(Book).RecoverLive(first, store, k, "wake:park:b", time.Hour, true, func(context.Context, int) error {
+		cancel()
+		return errors.New("dialog open")
+	}); err == nil {
+		t.Fatal("the failing attempt succeeded")
+	}
+	row, _, _ := store.GetCodexWakeRecovery(ctx, string(k.Machine), string(k.Session))
+	row.NextAttemptAt = time.Now().Add(-time.Second)
+	_ = store.PutCodexWakeRecovery(ctx, row)
+	calls = 0
+	result, err = new(Book).RecoverLive(ctx, store, k, "wake:park:b", time.Millisecond, true, ended)
+	if err == nil || calls != 1 || !result.Alert || !result.State.Done || result.State.Attempts != 2 || result.State.LastError != "terminal finished" {
+		t.Fatalf("final failure after a restart: calls=%d result=%+v err=%v", calls, result, err)
+	}
+}

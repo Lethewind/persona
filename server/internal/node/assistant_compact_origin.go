@@ -4,15 +4,18 @@ import (
 	"slices"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // automaticCompact is pending until a boundary after AfterSeq is observed. Boundaries
 // keep their exact ID so later manual commands and historical pages remain truthful.
-type automaticCompact struct {
-	AfterSeq int    `json:"after_seq"`
-	History  string `json:"history"`
-	Boundary string `json:"boundary,omitempty"`
+// The node-free record and projection rules live in sessionexec/assistant; this alias
+// keeps sessionState and the white-box tests on the root type.
+type automaticCompact = assistant.AutomaticCompact
+
+func newAutomaticCompact(afterSeq int, history string) automaticCompact {
+	return assistant.NewAutomaticCompact(afterSeq, history)
 }
 
 func (n *Node) beginAutomaticCompact(id string) {
@@ -28,7 +31,7 @@ func (n *Node) beginAutomaticCompact(id string) {
 	}
 	end := f.End()
 	n.state.update(id, func(st *sessionState) bool {
-		st.AutomaticCompacts = append(slices.Clone(st.AutomaticCompacts), automaticCompact{AfterSeq: end.To, History: end.History})
+		st.AutomaticCompacts = append(slices.Clone(st.AutomaticCompacts), newAutomaticCompact(end.To, end.History))
 		return true
 	})
 }
@@ -38,7 +41,7 @@ func (n *Node) finishAutomaticCompact(id string, success bool) {
 		return
 	}
 	st, _ := n.state.get(id)
-	if !slices.ContainsFunc(st.AutomaticCompacts, func(r automaticCompact) bool { return r.Boundary == "" }) {
+	if !assistant.PendingAutomaticCompacts(st.AutomaticCompacts) {
 		return
 	}
 	if success {
@@ -50,7 +53,7 @@ func (n *Node) finishAutomaticCompact(id string, success bool) {
 	}
 	n.state.update(id, func(st *sessionState) bool {
 		// A failed/interrupted request must never claim a later manual boundary.
-		st.AutomaticCompacts = slices.DeleteFunc(slices.Clone(st.AutomaticCompacts), func(r automaticCompact) bool { return r.Boundary == "" })
+		st.AutomaticCompacts = assistant.DropPendingAutomaticCompacts(st.AutomaticCompacts)
 		return true
 	})
 }
@@ -80,12 +83,11 @@ func (n *Node) automaticCompactItems(id string, f *transcript.File, items []prot
 			}
 			if boundary != "" {
 				n.state.update(id, func(st *sessionState) bool {
-					st.AutomaticCompacts = slices.Clone(st.AutomaticCompacts)
-					for i := range st.AutomaticCompacts {
-						if st.AutomaticCompacts[i] == r {
-							st.AutomaticCompacts[i].Boundary = boundary
-						}
+					next, changed := assistant.BindAutomaticCompactBoundary(st.AutomaticCompacts, r.AfterSeq, history, boundary)
+					if !changed {
+						return false
 					}
+					st.AutomaticCompacts = next
 					return true
 				})
 				break
@@ -96,24 +98,5 @@ func (n *Node) automaticCompactItems(id string, f *transcript.File, items []prot
 		}
 	}
 	st, _ = n.state.get(id)
-	var cloned bool
-	for i, it := range items {
-		// Codex ContextCompaction is a canonical notice without typed metadata.
-		if it.Compact == nil && (it.Role != "system" || it.Kind != proto.KindNotice || it.Text != transcript.CompactedNotice) {
-			continue
-		}
-		if !slices.ContainsFunc(st.AutomaticCompacts, func(r automaticCompact) bool { return r.History == history && r.Boundary != "" && r.Boundary == it.ID }) {
-			continue
-		}
-		if !cloned {
-			items, cloned = slices.Clone(items), true
-		}
-		compact := proto.Compact{}
-		if it.Compact != nil {
-			compact = *it.Compact
-		}
-		compact.Trigger = "auto"
-		items[i].Compact = &compact
-	}
-	return items
+	return assistant.TagAutomaticCompactItems(items, st.AutomaticCompacts, history)
 }

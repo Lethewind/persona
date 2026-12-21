@@ -1358,7 +1358,7 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
     const dirBadge = host.querySelector<HTMLElement>(`[data-direction-indicator][data-ui-placement="${NAV_CONVERSATION_ROW_DIRECTION_BADGE}"]`);
     expect(dirBadge).not.toBeNull();
     expect(dirBadge?.className).toContain("@max-[264px]:hidden");
-    expect(dirBadge?.className).toContain("group-hover/row:invisible");
+    expect(dirBadge?.className).toContain("group-hover/row:opacity-0");
     const disclosureBtn = host.querySelector<HTMLButtonElement>(`button[data-ui-placement="${NAV_CONVERSATION_DIRECTION_TODOS}"]`)!;
     expect(disclosureBtn).not.toBeNull();
     act(() => disclosureBtn.click());

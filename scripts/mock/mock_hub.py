@@ -15392,7 +15392,7 @@ def model_configuration(include_uses=False):
             purpose = dict(id=pid, category_id=category, name=name, group=group, kind=kind,
                            override=binding if pid == category else {}, effective=effective,
                            revision=stored["revision"], inherited_from="现有默认" if pid == category else group,
-                           fields=(["provider", "model"] if kind == "api" else ["provider", "model", "effort"]) if pid == category else [],
+                           fields=(["provider", "model"] if kind == "api" else ["provider", "model", "effort", "permission_mode"]) if pid == category else [],
                            provider_ids=[p["id"] for p in providers if p["kind"] == kind], status="未验证")
             if pid in MODEL_SCOPES:
                 purpose["uses"] = [{"name": use} for use in MODEL_SCOPES[pid] + (MEETING_USES.get(pid, []) if MEETING_MODELS else [])]

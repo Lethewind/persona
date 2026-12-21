@@ -13,7 +13,7 @@ import {
   useMessagesMix,
 } from "../../lib/messages-prefs";
 import { resolveMessagingCapabilities, useMessagingSources } from "../../lib/messaging-sources";
-import { showTurnedOnPage } from "../../lib/sidebar-pages";
+import { showTurnedOnPage } from "../../lib/sidebar-page-more";
 import { Icon } from "../../ui/icons";
 import { CollabSettingsRows } from "./CollabSettingsRows";
 import { Group, Pill, Switch } from "./SettingsParts";

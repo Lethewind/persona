@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // SettingsStore is the read/write persistence the settings route needs; platform.Store satisfies it. It extends the
@@ -90,4 +92,43 @@ func PutHandler(st SettingsStore) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(raw)
 	}
+}
+
+// OnOff returns the localized on/off label used in rework escalation setting confirmation cards.
+func OnOff(l i18n.Lang, on bool) string {
+	if on {
+		return i18n.T(l, "assistant-settings_tool.on")
+	}
+	return i18n.T(l, "assistant-settings_tool.off")
+}
+
+// PrepareToolChange validates a rework escalation document update against stored state.
+func PrepareToolChange(ctx context.Context, st SettingStore, raw json.RawMessage) (beforeRaw string, beforeOn, afterOn, unchanged bool, err error) {
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return "", false, false, false, errors.New("assistant.rework_escalation must be a JSON object")
+	}
+	afterCfg, err := Parse(raw)
+	if err != nil {
+		return "", false, false, false, err
+	}
+	beforeDoc, err := Document(ctx, st)
+	if err != nil {
+		return "", false, false, false, err
+	}
+	beforeCfg, err := Parse(beforeDoc)
+	if err != nil {
+		return "", false, false, false, err
+	}
+	return string(beforeDoc), beforeCfg.Enabled(), afterCfg.Enabled(), Equal(beforeCfg, afterCfg), nil
+}
+
+// SaveToolChange persists a validated rework escalation document and returns its confirmation summary.
+func SaveToolChange(ctx context.Context, st SettingsStore, raw json.RawMessage) (string, error) {
+	if st == nil {
+		return "", errors.New("no database on this hub")
+	}
+	if err := st.PutSetting(ctx, SettingKey, raw); err != nil {
+		return "", err
+	}
+	return "assistant.rework_escalation saved; the ladder applies to subsequent task reviews", nil
 }

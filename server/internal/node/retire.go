@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 )
@@ -56,137 +57,225 @@ var (
 // guarded idle close. When Active is true, the node refreshes the live host state under recovery+typing locks and
 // refuses with not_retirable if the session became active, opened a dialog, changed pane, or changed transcript version.
 type retireActivityGuard struct {
-	Active            bool
-	ExpectedRev       int64
-	HasExpectedRev    bool
-	ExpectedUpdatedAt time.Time
-	ExpectedPane      string
+	Active, RuntimeOnly bool
+	ExpectedRev         int64
+	HasExpectedRev      bool
+	ExpectedUpdatedAt   time.Time
+	ExpectedPane        string
+	LeasedRuntime       *runtimeConn
+	LeasedGen           uint64
+	HasLease            bool
 }
 
-func (n *Node) retire(ctx context.Context, id string, closeTerminal, afterExit bool, cause proto.StopCause, guards ...retireActivityGuard) (done bool, err error) {
+func (n *Node) retire(ctx context.Context, id string, closeTerminal, afterExit bool, cause proto.StopCause, guards ...retireActivityGuard) (done bool, token string, err error) {
 	var guard retireActivityGuard
 	if len(guards) > 0 {
 		guard = guards[0]
 	}
-	if !closeTerminal {
+	if !closeTerminal && !guard.RuntimeOnly {
 		if guard.Active {
-			return false, refusal(notRetirable, "guarded retire requires close_terminal", nil)
+			return false, "", refusal(notRetirable, "guarded retire requires close_terminal", nil)
 		}
-		return n.stopWithCause(ctx, id, true, proto.StopUnknown)
+		done, err = n.stopWithCause(ctx, id, true, proto.StopUnknown)
+		return done, "", err
 	}
 	if guard.Active && !guard.HasExpectedRev && guard.ExpectedUpdatedAt.IsZero() {
-		return false, refusal(notRetirable, "guarded retire requires activity version or timestamp", nil)
+		return false, "", refusal(notRetirable, "guarded retire requires activity version or timestamp", nil)
 	}
 	release := n.execution().Recovery().Take(id)
 	defer release()
 	if err := n.resolveStopRuntime(ctx, id); err != nil {
-		return false, err
+		return false, "", err
 	}
 	if !cause.AllowsSupervisorResume() || cause == proto.StopRestart || cause == proto.StopTimeout {
 		cause = proto.StopUser
 	}
 	if !guard.Active {
-		if h, ok := n.runtimeCloseTarget(id); ok {
-			return n.closeRuntimeWithCause(ctx, h, id, cause)
+		h, gen, memRev, _, ok, rerr := n.runtimeCloseTarget(ctx, id, false, nil, 0, false)
+		if rerr != nil {
+			return false, "", rerr
 		}
+		if ok {
+			dctx := runtimeextras.RetireDispatchCtx(ctx, isAgyDesktopSessionID(id), gen, false, memRev)
+			return n.closeRuntimeWithCauseToken(dctx, h, id, cause)
+		}
+	} else if guard.RuntimeOnly {
+		h, gen, memRev, _, ok, rerr := n.runtimeCloseTarget(ctx, id, true, guard.LeasedRuntime, guard.LeasedGen, guard.HasLease)
+		if rerr != nil {
+			return false, "", rerr
+		}
+		if !ok {
+			if guard.HasLease && !h.hasLiveRow(id) {
+				if route, has := sessionRouteFrom(ctx); has {
+					return false, "", routeUnavailable(route)
+				}
+			}
+			return false, "", refusal(notRetirable, "this runtime session is not retirable", nil)
+		}
+		return n.retireRuntimeGuarded(ctx, h, gen, memRev, id, cause, guard)
 	}
-	unlock, _, ok, err := n.stoppable(id, true)
+	unlock, _, ok, err := n.stoppable(ctx, id, true)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if !ok {
-		if !afterExit || guard.Active {
-			return false, nil
+		if guard.Active && guard.ExpectedPane != "" {
+			return false, "", refusal(notRetirable, "session pane changed", nil)
 		}
-		return n.closeExited(ctx, id)
+		if !afterExit || guard.Active {
+			return false, "", nil
+		}
+		done, err = n.closeExited(ctx, id)
+		return done, "", err
 	}
 	defer unlock()
 	if guard.Active {
 		stillRunning, guardErr := n.verifyRetireActivityGuardLocked(ctx, id, guard)
 		if guardErr != nil {
-			return false, guardErr
+			return false, "", guardErr
 		}
 		if !stillRunning {
-			return false, nil
+			return false, "", nil
 		}
 	}
 	if err := n.closeWithCause(ctx, id, cause); err != nil {
-		return false, err
+		return false, "", err
 	}
-	return true, nil
-}
-
-// runtimeCanClose is a runtime row the owner's close-on-end setting may release: it runs outside a terminal, is not
-// an assistant conversation, and explicitly advertises close.
-func runtimeCanClose(row proto.Session) bool {
-	return row.SourceKind == proto.SourceRuntime && !row.Assistant && row.PaneID == "" &&
-		row.Capabilities != nil && !row.Capabilities.Terminal &&
-		row.Capabilities.Close != nil && *row.Capabilities.Close
+	return true, "", nil
 }
 
 // runtimeCloseTarget returns the runtime that owns id when its listed row is closeable and still, without treating a
-// runtime's row as a terminal session. A row that is working, blocked, unknown, or starting keeps the refusal a terminal
-// retire would give it.
-func (n *Node) runtimeCloseTarget(id string) (*runtimeConn, bool) {
-	h, _, _ := n.runtimes.belongs(id)
+// runtime's row as a terminal session.
+func (n *Node) runtimeCloseTarget(ctx context.Context, id string, reversibleOnly bool, leased *runtimeConn, leasedGen uint64, hasLease bool) (*runtimeConn, uint64, uint64, proto.Session, bool, error) {
+	var h *runtimeConn
+	var expectGen uint64
+	if hasLease {
+		h, expectGen = leased, leasedGen
+	} else {
+		h, expectGen, _, _ = n.runtimes.belongsGen(id)
+	}
 	if h == nil {
-		return nil, false
+		return nil, 0, 0, proto.Session{}, false, nil
+	}
+	gen, memRev, err := n.validateDesktopTarget(ctx, id, h, expectGen, true, hasLease, true, true)
+	if err != nil {
+		return h, 0, 0, proto.Session{}, false, err
 	}
 	if a, ok := n.agent(id); ok && a.PaneID != "" {
-		return h, false
+		return nil, 0, 0, proto.Session{}, false, nil
 	}
 	h.mu.Lock()
 	pane := h.panes[id]
 	h.mu.Unlock()
 	if pane != "" {
-		return h, false
+		return nil, 0, 0, proto.Session{}, false, nil
 	}
 	row, ok := h.row(id)
-	if !ok || !runtimeCanClose(row) || n.isAssistantSession(id) || n.runtimeAssistant(id) {
-		return h, false
+	if !ok || !runtimeextras.RuntimeCloseRowEligible(row, reversibleOnly) || n.isAssistantSession(id) || n.runtimeAssistant(id) {
+		return h, gen, memRev, row, false, nil
 	}
-	switch row.Status {
-	case proto.StatusIdle, proto.StatusDone:
-	default:
-		return h, false
+	return h, gen, memRev, row, true, nil
+}
+
+func (n *Node) checkRetireRuntimeIdle(ctx context.Context, id string) error {
+	if err := n.checkAutomaticStop(ctx, id); err != nil {
+		return err
 	}
-	if row.Starting {
-		return h, false
+	if r := n.starts.get(id); r != nil && r.ended.IsZero() {
+		return refusal(notRetirable, "still starting", nil)
 	}
-	return h, true
+	if n.activeAskTable().Active(id) || n.hasPendingInteraction(id) || n.waitsForInput(id) {
+		return refusal(notRetirable, "session has pending interaction or input", nil)
+	}
+	return nil
+}
+
+func (n *Node) retireRuntimeGuarded(ctx context.Context, h *runtimeConn, expectGen, _ uint64, id string, cause proto.StopCause, guard retireActivityGuard) (bool, string, error) {
+	if n.restarting(id) {
+		return false, "", refusal(notRetirable, "still starting", nil)
+	}
+	rctx, rcancel := context.WithCancel(ctx)
+	defer rcancel()
+	unwatch := n.execution().Input().WatchArrival(id, rcancel)
+	defer unwatch()
+	retireErr := func(err error) (bool, string, error) {
+		if err != nil && ctx.Err() == nil && rctx.Err() != nil && !isRPCError(err) {
+			return false, "", refusal(notRetirable, "input is pending or was received within the last 10 minutes", nil)
+		}
+		return false, "", err
+	}
+	unlock, err := n.execution().Writes().Enter(rctx, id)
+	if err != nil {
+		return retireErr(err)
+	}
+	defer unlock()
+	if err := n.checkRetireRuntimeIdle(rctx, id); err != nil {
+		return retireErr(err)
+	}
+	if guard.HasLease {
+		if route, has := sessionRouteFrom(ctx); has {
+			if rh, targetSID, rgen, ok := n.runtimeForRouteGen(route); !ok || rh != h || targetSID != id || rgen != expectGen {
+				return false, "", routeUnavailable(route)
+			}
+		}
+	}
+	if _, _, err := n.validateDesktopTarget(rctx, id, h, expectGen, true, guard.HasLease, true, true); err != nil {
+		return retireErr(err)
+	}
+	h2, gen2, memRev2, row, ok, rerr := n.runtimeCloseTarget(rctx, id, true, guard.LeasedRuntime, guard.LeasedGen, guard.HasLease)
+	if rerr != nil {
+		return retireErr(rerr)
+	}
+	if !ok || h2 != h || gen2 != expectGen {
+		return false, "", refusal(notRetirable, "this runtime session is not retirable", nil)
+	}
+	if msg := runtimeextras.RetireRowVersionMismatch(row, guard.HasExpectedRev, guard.ExpectedRev, guard.ExpectedUpdatedAt); msg != "" {
+		return false, "", refusal(notRetirable, msg, nil)
+	}
+	extra := runtimeextras.BuildRetireExtra(guard.HasExpectedRev, guard.ExpectedRev, guard.ExpectedUpdatedAt)
+	dctx := runtimeextras.RetireDispatchCtx(rctx, isAgyDesktopSessionID(id), expectGen, guard.HasLease, memRev2)
+	closed, token, err := n.closeRuntimeWithCauseToken(dctx, h2, id, cause, extra)
+	if err != nil {
+		return retireErr(err)
+	}
+	return closed, token, nil
 }
 
 type runtimeRetireCloseKey struct{}
 
-// runtimeClose uses the runtime's own close for a live, terminal-less runtime session. The runtime's close is the
-// existing session.close path, including its capability check and gate release; retire reports it as closed only when
-// that call succeeds.
-func (n *Node) runtimeClose(ctx context.Context, h *runtimeConn, id string) (bool, error) {
-	params, err := json.Marshal(map[string]any{"session_id": id})
+func (n *Node) runtimeClose(ctx context.Context, h *runtimeConn, id string, extra ...map[string]any) (bool, string, error) {
+	payload, params, err := runtimeextras.MarshalRetirePayload(id, extra...)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
-	_, err, handled := n.runtimeHandle(context.WithValue(ctx, runtimeRetireCloseKey{}, true), h, "session.close", params)
+	dctx := runtimeDispatchFrom(ctx)
+	gen, memRev, err := n.validateDesktopTarget(ctx, id, h, dctx.Gen(), dctx.HasGen(), dctx.Leased(), true, true)
+	if err != nil {
+		return false, "", err
+	}
+	if _, idleRetire := payload["idle_retire"]; idleRetire {
+		if err := n.checkRetireRuntimeIdle(ctx, id); err != nil {
+			return false, "", err
+		}
+	}
+	dispatchCtx := runtimeextras.RetireDispatchCtx(ctx, isAgyDesktopSessionID(id), gen, dctx.Leased(), memRev)
+	callCtx := context.WithValue(dispatchCtx, runtimeRetireCloseKey{}, true)
+	res, err, handled := n.runtimeHandle(callCtx, h, "session.close", params)
 	if !handled {
-		return false, refusal(notRetirable, "this runtime session has no close", nil)
+		return false, "", refusal(notRetirable, "this runtime session has no close", nil)
 	}
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
-	return true, nil
+	return true, runtimeextras.RetireResultToken(res), nil
 }
 
-// closeRuntimeWithCause records provenance around the runtime's irreversible close. It mirrors
-// closeWithCauseChecked: an automatic close starts as unknown and becomes its requested cause only after the runtime
-// confirmed the close; a user close keeps the save/readback guarantee before the runtime is asked when Persona owns a
-// session record. Runtime-owned sessions Persona did not start keep their cause on this runtime connection, never in
-// the node's Persona-owned state.
-func (n *Node) closeRuntimeWithCause(ctx context.Context, h *runtimeConn, id string, cause proto.StopCause) (closed bool, err error) {
+func (n *Node) closeRuntimeWithCauseToken(ctx context.Context, h *runtimeConn, id string, cause proto.StopCause, extra ...map[string]any) (closed bool, token string, err error) {
 	if cause == proto.StopUser {
 		if err := n.runtimeStopCause(ctx, h, id, proto.StopUser, true); err != nil {
-			return false, err
+			return false, "", err
 		}
-		defer h.setStopCause(id, proto.StopUser)
+		defer func() { _ = n.runtimeStopCause(ctx, h, id, proto.StopUser, false) }()
 	} else {
 		_ = n.runtimeStopCause(ctx, h, id, proto.StopUnknown, false)
 		defer func() {
@@ -195,14 +284,21 @@ func (n *Node) closeRuntimeWithCause(ctx context.Context, h *runtimeConn, id str
 			}
 		}()
 	}
-	return n.runtimeClose(ctx, h, id)
+	return n.runtimeClose(ctx, h, id, extra...)
 }
 
 // runtimeStopCause records runtime close provenance. A session Persona started keeps its session record and the
 // durable save/readback path; a runtime-owned session Persona only observes has no record by design, so its cause is
 // kept on the connection rather than creating ownership.
 func (n *Node) runtimeStopCause(ctx context.Context, h *runtimeConn, id string, cause proto.StopCause, durable bool) error {
-	h.setStopCause(id, cause)
+	dctx := runtimeDispatchFrom(ctx)
+	if n.runtimes != nil {
+		if !n.runtimes.setStopCauseAtGen(h, id, dctx.Gen(), dctx.HasGen(), cause) {
+			return nil
+		}
+	} else {
+		h.setStopCause(id, cause)
+	}
 	if _, owned := n.state.get(id); !owned {
 		return nil
 	}
@@ -326,7 +422,7 @@ func (n *Node) closeIdleTerminal(ctx context.Context, id string, cause proto.Sto
 		return false, false, err
 	}
 	before := func() error { return n.checkAutomaticStop(ctx, id) }
-	unlock, _, running, err := n.stoppable(id, true)
+	unlock, _, running, err := n.stoppable(ctx, id, true)
 	if err != nil {
 		return false, false, err
 	}
@@ -475,7 +571,7 @@ func (n *Node) stopWithGuard(ctx context.Context, id string, retire bool, cause 
 		}
 		defer n.state.stopped(id, cause)
 	}
-	unlock, a, ok, err := n.stoppable(id, retire)
+	unlock, a, ok, err := n.stoppable(ctx, id, retire)
 	if err != nil {
 		return false, err
 	}
@@ -552,7 +648,7 @@ func (n *Node) confirmHerdrPaneGone(ctx context.Context, id, pane string) error 
 
 // stoppable checks that session id's agent may be stopped now (retire: only a still one) and holds its typing lock
 // (unlock releases it) when ok; ok false with no error when it is not running.
-func (n *Node) stoppable(id string, retire bool) (unlock func(), a host.Agent, ok bool, err error) {
+func (n *Node) stoppable(ctx context.Context, id string, retire bool) (unlock func(), a host.Agent, ok bool, err error) {
 	no := func(code, why string) (func(), host.Agent, bool, error) {
 		if retire {
 			code = notRetirable // what hubs before #4754 know
@@ -586,7 +682,7 @@ func (n *Node) stoppable(id string, retire bool) (unlock func(), a host.Agent, o
 				return no(notRetirable, "still starting")
 			}
 			if label, pending := n.pendingRuntimeForStop(id); pending {
-				return nil, a, false, errRuntimeAway(label)
+				return nil, a, false, n.runtimeAway(ctx, label)
 			}
 			return nil, a, false, nil
 		}
@@ -842,10 +938,10 @@ func (n *Node) fillResume(id string, asked resumed) resumed {
 	return out
 }
 
-// traexResumeWith is what a TRAE CLI session that is not running comes back with when a start leaves it out:
-// `<launcher> resume <id>` (startOtherAgent) on the launcher it ran on (the CLI by name for one Persona has no record
-// of), in its directory, on its task. Its model, effort and permission mode stay the CLI's own: a TRAE CLI takes them
-// only on a new session (control.go).
+// traexResumeWith pins a stopped TRAE session's identity for a bare Resume (the web's sends only the id): without the
+// launcher the generic resume guess would name Claude and the request would be misrouted. The active TRAE start itself
+// is retired and refused by the terminal/resume gates; this descriptor keeps the family closed so the refusal is
+// reported as TRAE rather than launching another agent. Its directory and title still come from the read-only history.
 func (n *Node) traexResumeWith(id string) resumed {
 	st, _ := n.state.get(id)
 	r := resumed{launcher: cmp.Or(st.Launcher, traexAgent), cwd: st.Cwd, taskID: st.TaskID, workspaceID: st.WorkspaceID,
@@ -894,31 +990,33 @@ func (n *Node) resumeOtherWith(ctx context.Context, id string, st sessionState, 
 	if fi, err := os.Stat(st.Cwd); err != nil || !fi.IsDir() {
 		return fmt.Errorf("directory %s does not exist", st.Cwd)
 	}
-	codex := n.codexPath(id) != ""
+	if n.codexPath(id) == "" {
+		// A non-Codex family reaching here is TRAE: its private terminal resume is retired, and active TRAE runs on
+		// the runtime/remote-driver extension. Historical threads remain readable through the read-only slice.
+		return unsupportedAgentTypeError(traexAgent)
+	}
 	var argv []string
-	if codex {
-		var ok bool
-		argv, ok = n.codexLauncher(ctx, st.Launcher)
-		if !ok {
-			return fmt.Errorf("启动器「%s」不再运行 Codex，没法接着这个会话", st.Launcher)
-		}
-		if st.AppMode == "" && stockOrcaCodexArgv(st.Launcher, argv) {
-			// Orca's own Codex launch profile, as a new start of the stock launcher there runs it: the resumed Codex
-			// gets the arguments it started with (codex_orca_launch_defaults.go). Herdr leaves the words as they are.
-			if argv, err = codexOrcaLaunchDefaults(ctx, launch, argv); err != nil {
-				return err
-			}
-		}
-		if argv, err = n.codexReadonlyArgs(st.Launcher, argv, st.AppMode); err != nil {
-			return err // Refuse conflicting permissions before creating a workspace, tab or attachment.
-		}
-		argv = codexTaskArgs(codexExecutionArgs(argv, n.codexOwnEffort(ctx, argv, codexPaneEnv(launch), st.Cwd, modelExecution{Model: st.Model, Effort: st.ModelEffort})), codexKeptTaskInstructions(st))
-		if src, ok := n.codexSource(id); ok {
-			argv = codexHomeArgv(argv, src.home, canonicalCodexHome(n.codexHome(), n.home))
-		}
-		if err := n.restoreArchivedCodex(ctx, id); err != nil {
+	var ok bool
+	argv, ok = n.codexLauncher(ctx, st.Launcher)
+	if !ok {
+		return fmt.Errorf("启动器「%s」不再运行 Codex，没法接着这个会话", st.Launcher)
+	}
+	if st.AppMode == "" && stockOrcaCodexArgv(st.Launcher, argv) {
+		// Orca's own Codex launch profile, as a new start of the stock launcher there runs it: the resumed Codex
+		// gets the arguments it started with (codex_orca_launch_defaults.go). Herdr leaves the words as they are.
+		if argv, err = codexOrcaLaunchDefaults(ctx, launch, argv); err != nil {
 			return err
 		}
+	}
+	if argv, err = n.codexReadonlyArgs(st.Launcher, argv, st.AppMode); err != nil {
+		return err // Refuse conflicting permissions before creating a workspace, tab or attachment.
+	}
+	argv = codexTaskArgs(codexExecutionArgs(argv, n.codexOwnEffort(ctx, argv, codexPaneEnv(launch), st.Cwd, modelExecution{Model: st.Model, Effort: st.ModelEffort})), codexKeptTaskInstructions(st))
+	if src, ok := n.codexSource(id); ok {
+		argv = codexHomeArgv(argv, src.home, canonicalCodexHome(n.codexHome(), n.home))
+	}
+	if err := n.restoreArchivedCodex(ctx, id); err != nil {
+		return err
 	}
 	paths, err := n.saveImages(images)
 	if err != nil {
@@ -932,10 +1030,6 @@ func (n *Node) resumeOtherWith(ctx context.Context, id string, st sessionState, 
 		return err
 	}
 	tab := n.resumeTabName(id)
-	if !codex { // a compatible CLI: `<launcher> resume <id> <message>`
-		_, err = n.startOtherAgent(ctx, launch, st.Cwd, st.Launcher, traexAgent, text, id, ws, tab)
-		return uncertain(err)
-	}
 	return uncertain(n.resumeCodex(ctx, launch, id, st, argv, text, ws, tab))
 }
 
@@ -1157,11 +1251,15 @@ func (n *Node) agyPaneRow(id string) bool {
 // connected without pushing its initial runtime.sessions list yet, so stop fails closed with runtime_away instead
 // of assuming the session is already gone.
 func (n *Node) pendingRuntimeForStop(id string) (string, bool) {
+	isDesktop := isAgyDesktopSessionID(id)
 	if n.runtimes != nil {
+		if isDesktop && n.runtimes.hasPreHelloConn() {
+			return agyDesktopRuntimeID, true
+		}
 		if label, pending := n.runtimes.unlistedRuntimeByPrefix(id); pending {
 			return label, true
 		}
-		if n.runtimes.hasListedRuntimePrefix(id) {
+		if !isDesktop && n.runtimes.hasListedRuntimePrefix(id) {
 			return "", false
 		}
 	}

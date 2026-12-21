@@ -112,8 +112,8 @@ func TestBestEffortShortBudgetTimeoutExemptFromFailuresAndCircuit(t *testing.T) 
 	if snaps := s.models().PurposeHealthState().Snapshots(models.PurposeInfoTag); len(snaps) != 0 {
 		t.Fatalf("short-budget timeouts recorded purpose_circuit entries: %+v", snaps)
 	}
-	if got := logs.String(); strings.Count(got, "result=timeout_fallback") != 5 {
-		t.Fatalf("expected 5 result=timeout_fallback log lines, got:\n%s", got)
+	if got := logs.String(); strings.Count(got, "WARN model_usage purpose=info.tag operation= route=cli provider=launcher.claude model=m-best-effort result=timeout_fallback ") != 5 {
+		t.Fatalf("expected 5 WARN result=timeout_fallback log lines with bare identifiers, got:\n%s", got)
 	}
 
 	// Half-open probe with a short-budget timeout releases the probe without leaking or re-tripping.

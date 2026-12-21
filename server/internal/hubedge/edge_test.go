@@ -86,6 +86,7 @@ func fakeSlot(name string) int {
 	}
 	var busy atomic.Bool
 	s.SetIdle(func() bool { return !busy.Load() })
+	s.SetReleaseCheck(func() bool { return true })
 	var websockets sync.WaitGroup
 	srv := &http.Server{ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 		return context.WithValue(ctx, localKey{}, c.LocalAddr().String())
@@ -122,7 +123,9 @@ func fakeSlot(name string) int {
 			q := r.URL.Query()
 			expect, _ := strconv.ParseInt(q.Get("expect"), 10, 64)
 			var err error
-			if q.Get("idle") == "1" {
+			if q.Get("controlled") == "1" {
+				err = s.SwitchControlled(context.Background(), q.Get("to"), expect, true)
+			} else if q.Get("idle") == "1" {
 				err = s.SwitchIfIdle(context.Background(), q.Get("to"), "", q.Get("kind"), expect)
 			} else {
 				err = s.Switch(context.Background(), q.Get("to"), "", q.Get("kind"), expect)
@@ -814,6 +817,39 @@ func TestShutdownDuringUpdateHandoverDoesNotRestoreUpdate(t *testing.T) {
 			t.Fatalf("RestoreUpdate called %d times when ctx already canceled, want 0", got)
 		}
 	})
+}
+
+func TestSwitchDeployForwardsAllowClientIncompatToAdmitSwitch(t *testing.T) {
+	var seen []bool
+	var mu sync.Mutex
+	te := startEdge(t, "v1", func(o *Options) {
+		o.AdmitStart = func(string) (bool, error) { return false, nil }
+		o.AdmitSwitch = func(m Msg) error {
+			mu.Lock()
+			seen = append(seen, m.AllowClientIncompat)
+			mu.Unlock()
+			if !m.AllowClientIncompat {
+				return errors.New("client_compat_warning")
+			}
+			return nil
+		}
+	})
+	st, err := Status(te.control)
+	if err != nil || !st.RecoveryGate || !st.ClientCompatOverride {
+		t.Fatalf("status = %+v, err = %v, want RecoveryGate=true ClientCompatOverride=true", st, err)
+	}
+	if _, err := Switch(te.control, te.binary("v2"), "", time.Minute, nil); err == nil || !strings.Contains(err.Error(), "client_compat_warning") {
+		t.Fatalf("default Switch err = %v, want client_compat_warning", err)
+	}
+	if _, err := SwitchDeploy(te.control, te.binary("v2"), "", true, time.Minute, nil); err != nil {
+		t.Fatalf("SwitchDeploy(allowClientIncompat=true) err = %v", err)
+	}
+	te.waitFor("v2")
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 || seen[0] || !seen[1] {
+		t.Fatalf("AdmitSwitch saw AllowClientIncompat=%v, want [false true]", seen)
+	}
 }
 
 // The HTTP accept loop starts before the control listener; a serving slot alone does not make Switch ready.

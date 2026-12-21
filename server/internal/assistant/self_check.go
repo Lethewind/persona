@@ -119,6 +119,7 @@ func (s *Service) selfCheckAtOpts(ctx context.Context, now time.Time, loc *time.
 			rep.AutopullStatus = s.collectSelfCheckAutopullStatus(ctx, until)
 		}
 		rep.InstructionBloat = collectSelfCheckInstructionBloat(ctx, s)
+		rep.RuleAudit = s.rulebooks().AuditSummary(ctx, since, until)
 	}
 	rep.Recommendations = selfcheck.BuildRecommendations(
 		lang, &rep, botCandidates, autoReviewBlocked, autoReviewMode,

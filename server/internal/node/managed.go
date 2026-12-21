@@ -427,8 +427,8 @@ func agentExecutable(bin string) (string, error) {
 	if p := agentExecutableOnDisk(bin); p != "" {
 		return p, nil
 	}
-	launcherCache.Lock() // a list read again (a refresh) or an extra PATH change looks in the login shell again
-	listed := launchhook.ListedAs(launcherCache.generation, launcherCache.invalidated)
+	launcherCache.Lock() // a changed or refreshed list, or an extra PATH change, looks in the login shell again
+	listed := launchhook.ListedAs(launcherCache.lookups, launcherCache.invalidated)
 	launcherCache.Unlock()
 	if path := agentExecutables.Find(bin, listed, time.Now(), shellAgentPathFunc); path != "" {
 		return path, nil

@@ -3,7 +3,7 @@ import SwiftUI
 
 struct WorkoutReportSettingsView: View {
     @Environment(AppModel.self) private var model
-    @State private var reports = WorkoutReports.shared
+    private var reports: WorkoutReports { model.workoutReports }
 
     var body: some View {
         SettingsForm {
@@ -11,9 +11,15 @@ struct WorkoutReportSettingsView: View {
             Section {
                 SettingsSwitchRow(title: String(localized: "Automatic workout reports"),
                                   symbol: Theme.Icon.health, isOn: Binding(
-                                    get: { reports.enabled },
-                                    set: { value in Task { await reports.setEnabled(value, model: model) } }))
-                .disabled(reports.busy || model.hub == nil || model.isDemo)
+                                    get: { reports.isEnabled(for: model) },
+                                    set: { value in
+                                        guard let scope = reports.verifiedScope(for: model) else { return }
+                                        Task {
+                                            guard scope == reports.verifiedScope(for: model) else { return }
+                                            await reports.setEnabled(value, model: model)
+                                        }
+                                    }))
+                .disabled(!reports.canToggle(for: model))
             } footer: {
                 // Which mode this build is in (#2526): right after a workout with HealthKit background delivery, else on opening.
                 if reports.immediate {
@@ -25,7 +31,7 @@ struct WorkoutReportSettingsView: View {
             Section {
                 Text("Reports contain measurement cards, heart-rate and pace charts when data is available, a comparison with your recent workouts of the same kind, and a brief summary. Health read permissions are managed in iOS Settings; an empty result can also mean access was not granted.")
             }
-            if let error = reports.error {
+            if let error = reports.error(for: model) {
                 Section { Text(error).foregroundStyle(Theme.caution) }
             }
         }

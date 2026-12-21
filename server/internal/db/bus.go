@@ -99,6 +99,38 @@ func (d *DB) RenameBusIdentity(ctx context.Context, id, name string) (bool, erro
 	return err == nil && tag.RowsAffected() > 0, err
 }
 
+// AdvanceBusEpoch atomically advances identity id's monotonic bus_epoch above both its persisted
+// value and floor. ok is false when identity id does not exist (revoked or deleted).
+func (d *DB) AdvanceBusEpoch(ctx context.Context, id string, floor int64) (epoch int64, ok bool, err error) {
+	if floor < 0 {
+		floor = 0
+	}
+	err = d.pool.QueryRow(ctx,
+		`UPDATE bus_identities SET bus_epoch = GREATEST(bus_epoch, $2::bigint) + 1 WHERE id = $1 RETURNING bus_epoch`,
+		id, floor,
+	).Scan(&epoch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return epoch, true, nil
+}
+
+// SyncBusEpochFloor raises identity id's persisted bus_epoch to at least floor when a hub advanced
+// epochs locally during quiesce or a transient database outage.
+func (d *DB) SyncBusEpochFloor(ctx context.Context, id string, floor int64) error {
+	if floor <= 0 {
+		return nil
+	}
+	_, err := d.pool.Exec(ctx,
+		`UPDATE bus_identities SET bus_epoch = GREATEST(bus_epoch, $2::bigint) WHERE id = $1 AND bus_epoch < $2::bigint`,
+		id, floor,
+	)
+	return err
+}
+
 // DeleteBusIdentity removes identity id, and its install codes; it reports whether there was one. One transaction, so
 // the codes never go without the identity, in two statements, codes first: a join in flight holds its code's row, so
 // the first waits for it to commit, and the second, with a snapshot taken after that, sees the identity the join

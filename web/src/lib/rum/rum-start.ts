@@ -5,7 +5,7 @@ import { registeredModules } from "../../core/module-host";
 import { api } from "../api";
 import { BASE, stripBase } from "../base";
 import { parse, subscribeRoute } from "../router";
-import { getState, onHubEvent } from "../store";
+import { appSocketReady, getState, onAppSocket, onHubEvent, subscribe } from "../store";
 import { entryBuild } from "./names";
 import { RUM_FEATURE, startRum, type RumDeps } from "./rum";
 import type { SendReply } from "./sender";
@@ -22,6 +22,7 @@ export function startPageRum(reports: Pick<RumDeps, "pathPattern" | "crumb" | "e
     subscribeRoute,
     onHubEvent: (type, fn) => onHubEvent(type, fn),
     modules: () => registeredModules().map((m) => m.id),
+    link: { onAppSocket, socketLive: appSocketReady, subscribe, link: () => getState().link },
     base: BASE,
     build: entryBuild(Array.from(document.querySelectorAll<HTMLScriptElement>('script[type="module"][src]'), (s) => s.src), location.href),
   });

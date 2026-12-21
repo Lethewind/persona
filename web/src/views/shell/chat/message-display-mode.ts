@@ -1,68 +1,50 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo } from "react";
 import type { ShellContribution } from "../../../core/ui-contracts";
-import { credentialOwner, subscribeCredentialOwner } from "../../../lib/api";
-import { leaderTimelineFullLog, leaderTimelineModeKey, setLeaderTimelineBarHidden, useLeaderTimelineBarHidden } from "../../../lib/leader-timeline-bar";
 import { foldsBackgroundRounds } from "../../../lib/background-fold";
-import { resolveLeaderTimelineMode } from "../../../lib/main-chat-fold";
 import type { AssistantInfo } from "../../../lib/types";
 import { usePublicUIPlacements } from "../../../lib/ui-placements-client";
 import { PHONE, useMedia } from "../../../lib/viewport";
-import type { ProjectedConversationChrome } from "../../chat/conversation-chrome-placements";
-import { useExpanded } from "../../chat/expanded";
 import type { ResolvedMessageFooterPlacements } from "../../chat/message-footer-placements";
-import { projectMessageProcessBlocks } from "../../chat/message-process-blocks-placements";
+import { projectBackgroundActivityFolded, projectMessageProcessBlocks } from "../../chat/message-process-blocks-placements";
 
 type Display = Extract<ShellContribution, { role: "display-mode" }>;
 
 interface ConversationDisplay {
-  chrome: ProjectedConversationChrome;
   assistantInfo: AssistantInfo | null;
   sid: string;
   isMain: boolean;
-  isDirectionLeader: boolean;
-  notFound: boolean;
 }
 
 export function projectMessageDisplayMode(
-  { chrome, assistantInfo, sid, isMain, isDirectionLeader, notFound }: ConversationDisplay, preferredFullLog: boolean,
+  { assistantInfo: rawAssistantInfo, sid, isMain: rawIsMain }: ConversationDisplay,
+  fullLog: boolean,
+  placementFolded?: boolean,
 ) {
-  // Before the hub replies, the cached main conversation already folds background rounds.
-  const foldBackground = assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain;
-  const foldRoutineRelayReplies = isMain && sid === assistantInfo?.main && assistantInfo.fold_routine_relay_replies;
-  // Hiding the switcher in Labs keeps an opted-in timeline focused without changing its saved choice.
-  const hidden = assistantInfo?.hide_leader_view_bar === true;
-  const leaderTimelineMode = resolveLeaderTimelineMode({
-    enabled: chrome.showLeaderTimeline, isDirectionLeader,
-    preferredFullLog: preferredFullLog && !hidden,
-  });
-  const leaderControls = leaderTimelineMode !== "legacy" && foldBackground && !notFound && !hidden
-    ? leaderTimelineMode : undefined;
-  return { foldBackground, foldRoutineRelayReplies, leaderTimelineMode, leaderControls };
+  const assistantInfo =
+    rawAssistantInfo && placementFolded !== undefined
+      ? { ...rawAssistantInfo, main_background_folded: placementFolded }
+      : rawAssistantInfo;
+  const isMain = rawIsMain && placementFolded !== false;
+  // Before the hub replies, the cached main conversation already folds background rounds. Main and direction
+  // conversations share one default-fold model; `core/message.background-activity` (falling back to
+  // `main_background_folded` on older hubs) is the single master switch. The session-temporary full-log override
+  // disables folding for this troubleshooting view only.
+  const foldBackground = !fullLog && (assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain);
+  return { foldBackground };
 }
 
-export function useMessageDisplayMode(sessionKey: string, conversation: ConversationDisplay) {
-  const credOwner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, () => "");
-  const barHidden = useLeaderTimelineBarHidden();
-  const leaderModeKey = leaderTimelineModeKey(sessionKey);
-  const [leaderPreferredFullLog, setLeaderPreferredFullLog] = useExpanded(`${credOwner}:${sessionKey}:leader-view`, leaderTimelineFullLog(sessionKey));
-  const { foldBackground, foldRoutineRelayReplies, leaderTimelineMode, leaderControls } =
-    projectMessageDisplayMode(conversation, leaderPreferredFullLog);
-  const leaderView = useMemo(() => {
-    if (!leaderControls) return;
-    const setLeaderTimeline = (full: boolean) => {
-      setLeaderPreferredFullLog(full);
-      try { localStorage.setItem(leaderModeKey, full ? "full" : "focused"); } catch { /* ignore storage errors */ }
-    };
-    return {
-      expanded: leaderControls === "full",
-      barHidden,
-      collapse: () => setLeaderTimeline(false),
-      expand: () => setLeaderTimeline(true),
-      dismiss: () => setLeaderTimelineBarHidden(true),
-      restore: () => setLeaderTimelineBarHidden(false),
-    };
-  }, [leaderControls, barHidden, leaderModeKey, setLeaderPreferredFullLog]);
-  return { foldBackground, foldRoutineRelayReplies, leaderTimelineMode, leaderView };
+export function useBackgroundActivityFolded(): boolean | undefined {
+  const placements = usePublicUIPlacements();
+  const phone = useMedia(PHONE);
+  return useMemo(
+    () => projectBackgroundActivityFolded(placements, phone ? "compact" : "regular"),
+    [placements, phone],
+  );
+}
+
+export function useMessageDisplayMode(conversation: ConversationDisplay, fullLog: boolean) {
+  const placementFolded = useBackgroundActivityFolded();
+  return projectMessageDisplayMode(conversation, fullLog, placementFolded);
 }
 
 // Rows also render outside the writer chat. Project just their own region in every host.

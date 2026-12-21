@@ -105,6 +105,14 @@ func ValidateCommit(c Commit) error {
 			return prefixField("docs["+strconv.Itoa(i)+"]", err)
 		}
 	}
+	if len(c.DeleteDocs) > MaxDocParts {
+		return invalidField("delete_docs", "has more than "+strconv.Itoa(MaxDocParts)+" parts")
+	}
+	for i, k := range c.DeleteDocs {
+		if !validDocKind(k) {
+			return prefixField("delete_docs["+strconv.Itoa(i)+"]", invalidField("kind", "must be one of the known document kinds"))
+		}
+	}
 	for i, a := range c.Assets {
 		if err := ValidateAssetPut(a); err != nil {
 			return prefixField("assets["+strconv.Itoa(i)+"]", err)

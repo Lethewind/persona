@@ -529,6 +529,11 @@ class GoDependenciesTests(unittest.TestCase):
                 self.assertEqual(cbp.public_archive_dependencies("other.exe", True), set())
                 self.assertEqual(cbp.public_archive_dependencies("other", True), set())
 
+    def test_the_windows_screen_helper_is_a_recognized_release_member(self):
+        """native/persona-screen: the Windows-only helper published beside the node builds is scanned like them."""
+        self.assertTrue(cbp.is_public_go_archive_member("persona-screen-windows-amd64.exe"))
+        self.assertTrue(cbp.is_public_go_archive_member("persona-screen-windows-arm64.exe"))
+
     def scan_dir(self, directory, words=(), public=True, config=None, dependencies=DEPENDENCIES):
         output = io.StringIO()
         args = ["check_bundle_privacy.py"] + (["--whole-short"] if public else []) + [str(directory)]

@@ -90,6 +90,8 @@ func startMockExternalSlot(t *testing.T, control, addr, name, version string, bu
 		cancel()
 		t.Fatalf("Register(%s): %v", name, err)
 	}
+	slot.SetIdle(func() bool { return true })
+	slot.SetReleaseCheck(func() bool { return true })
 	slot.Hello(version, build)
 
 	var srv *http.Server

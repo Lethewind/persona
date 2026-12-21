@@ -41,6 +41,12 @@ func ReleaseTokensValid(t int) bool  { return t >= MinReleaseTokens && t <= MaxR
 // MainCompactSessions names the current main and direction lead sessions on the receiving node. They, like every other
 // Assistant conversation on it (#24940), can also compact between turns at MainCompactWindow
 // (assistant.main_compact_window). Zero or an omitted window disables this trigger.
+//
+// AssistantMainLeadsOnly is the opt-in assistant.idle_auto_compact_main_leads_only switch: when true, proactive idle
+// compaction of Assistant conversations is limited to the sessions named in MainCompactSessions (main and direction
+// leads). Other Assistant conversations skip the idle backstop and are released as they would be without compaction;
+// the pre-input / warm compaction at MainCompactWindow is unaffected, as are task Agents' own thresholds. An older
+// manager leaves it false (omitted), preserving the default behaviour.
 type AgyIdleCompaction struct {
 	Enabled                bool     `json:"enabled"`
 	IdleMinutes            int      `json:"idle_minutes"`
@@ -50,6 +56,7 @@ type AgyIdleCompaction struct {
 	AssistantContextTokens int      `json:"assistant_context_tokens,omitempty"`
 	MainCompactWindow      int      `json:"main_compact_window,omitempty"`
 	MainCompactSessions    []string `json:"main_compact_sessions,omitempty"`
+	AssistantMainLeadsOnly bool     `json:"assistant_main_leads_only,omitempty"`
 }
 
 // AgyIdleThresholds is what one session is held to: AgyIdleCompaction.For picks the assistant's or the task Agents'.

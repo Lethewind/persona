@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/db/settingmap"
 )
 
 // decisionAskPrefix is projection.DecisionAskID's storage form. The db package cannot import the assistant projection,
@@ -51,7 +52,7 @@ func liveDecisionAsk(ctx context.Context, q queryRower, settingsTable string, ro
 	}
 
 	var raw []byte
-	err = q.QueryRow(ctx, `SELECT value->$1::text FROM `+settingsTable+` WHERE key = 'assistant.acceptance'`, row.id).Scan(&raw)
+	err = q.QueryRow(ctx, `SELECT `+settingmap.Entry("$1::text")+` FROM `+settingsTable+` WHERE key = 'assistant.acceptance'`, row.id).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) || len(raw) == 0 || string(raw) == "null" {
 		return false, nil
 	}

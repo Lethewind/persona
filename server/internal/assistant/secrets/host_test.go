@@ -143,8 +143,9 @@ func (h *fakeHost) MachineName(id string) string {
 	return id
 }
 
-func (h *fakeHost) ListedSession(machine, sid string) (proto.Session, bool) {
-	return h.Session(context.Background(), machine, sid)
+func (h *fakeHost) VerifySession(ctx context.Context, machine, sid string, _ bool) (proto.Session, bool, bool, error) {
+	row, ok := h.Session(ctx, machine, sid)
+	return row, ok, !ok, nil
 }
 
 func (h *fakeHost) AssistantCaller(context.Context, string, string) bool { return false }
@@ -190,6 +191,7 @@ type storageFake struct {
 	models.LauncherSecrets
 	mu     sync.Mutex
 	phases []string
+	err    error // the provider's failure, from the first phase
 }
 
 func (f *storageFake) SecretProviderOf(string) (extension.SecretProvider, bool) {
@@ -200,6 +202,9 @@ func (f *storageFake) StoreSecret(_ context.Context, _ extension.SecretProvider,
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.phases = append(f.phases, in.Phase)
+	if f.err != nil {
+		return wire.SecretStoreResult{}, f.err
+	}
 	out := wire.SecretStoreResult{Target: in.Target, VaultName: "Dev"}
 	switch in.Phase {
 	case "prepare":

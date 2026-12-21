@@ -102,11 +102,13 @@ func (r envelopeRecord) sameAttempt(e Envelope) bool {
 	return r.Attempt == e.record.Attempt && r.CreatedAt.Equal(e.record.CreatedAt)
 }
 
-func (e Envelope) Key() Key             { return e.record.Key }
-func (e Envelope) State() State         { return State{e.record.State} }
-func (e Envelope) Attempt() int         { return e.record.Attempt }
-func (e Envelope) Transport() Transport { return Transport{e.record.Transport} }
-func (e Envelope) Decode(out any) error { return json.Unmarshal(e.record.Payload, out) }
+// Predates reports whether a wait was recorded after this delivery was created.
+func (e Envelope) Predates(wait time.Time) bool { return e.record.CreatedAt.Before(wait) }
+func (e Envelope) Key() Key                     { return e.record.Key }
+func (e Envelope) State() State                 { return State{e.record.State} }
+func (e Envelope) Attempt() int                 { return e.record.Attempt }
+func (e Envelope) Transport() Transport         { return Transport{e.record.Transport} }
+func (e Envelope) Decode(out any) error         { return json.Unmarshal(e.record.Payload, out) }
 
 // Settings is the manager's PostgreSQL settings store. UpdateSetting serializes edits to a row,
 // including insertions of a previously missing row.

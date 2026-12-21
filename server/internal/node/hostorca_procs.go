@@ -102,13 +102,6 @@ func scanOrcaProcs() (map[string][]orcaProc, error) {
 	return orcaProcsFromDomain(procs), err
 }
 
-// psNode is the node-visible process tree node; it is the execution package's PSNode.
-type psNode = orca.PSNode
-
-func parsePSTree(s string) map[int]psNode { return orca.ParsePSTree(s) }
-
-func ptyOwner(tree map[int]psNode, pid int) int { return orca.PtyOwner(tree, pid) }
-
 func parseOrcaPSArgs(s string, now time.Time) map[int]orcaProc {
 	parsed := orca.ParsePSArgs(s, now)
 	out := make(map[int]orcaProc, len(parsed))

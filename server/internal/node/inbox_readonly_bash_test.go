@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -13,86 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-type inboxReadOnlyFixture struct {
-	n           *Node
-	fh          *fakeHub
-	home        string
-	repo        string
-	symlinkRoot string
-}
-
-func newInboxReadOnlyFixture(t *testing.T, enabled bool, mode string) inboxReadOnlyFixture {
-	t.Helper()
-	home := t.TempDir()
-	personaDir := filepath.Join(home, ".persona")
-	assistantDir := filepath.Join(personaDir, "assistant")
-	repo := filepath.Join(home, "repo")
-	srcDir := filepath.Join(repo, "server", "internal", "node")
-	for _, dir := range []string{
-		assistantDir,
-		srcDir,
-		filepath.Join(home, ".ssh"),
-		filepath.Join(home, ".config", "gh"),
-		filepath.Join(home, ".lark-cli"),
-	} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for path, data := range map[string]string{
-		filepath.Join(repo, "a.txt"):                      "hello\nworld\n",
-		filepath.Join(repo, "f"):                          "alpha\nbeta\n",
-		filepath.Join(repo, "data.json"):                  `{"env":"dev","items":[{"name":"a"}]}`,
-		filepath.Join(repo, ".env"):                       "SECRET=1\n",
-		filepath.Join(personaDir, "hub.json"):             `{"token":"tok"}`,
-		filepath.Join(personaDir, "secret.key"):           "top-secret\n",
-		filepath.Join(home, ".ssh", "id_rsa"):             "PRIVATE KEY\n",
-		filepath.Join(home, ".zshrc"):                     "export FOO=bar\n",
-		filepath.Join(home, ".bash_history"):              "secret-cmd\n",
-		filepath.Join(home, ".config", "gh", "hosts.yml"): "github.com:\n",
-	} {
-		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	symlinkRoot := t.TempDir()
-	if err := os.Symlink(assistantDir, filepath.Join(symlinkRoot, "link_to_persona")); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg := olCfg()
-	cfg.Gates[0].Rules = []proto.LarkRule{
-		{Method: "GET", Path: "/private", Action: "confirm"},
-		{Method: "GET", Path: "**", Action: "allow"},
-		{Method: "HEAD", Path: "**", Action: "allow"},
-		{Method: "*", Path: "**", Action: "confirm"},
-	}
-	cfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
-	cfg.Policy = proto.CommandGatePolicy{AllowInboxLocalReadOnlyBash: enabled}
-
-	n := codexTestNode(t)
-	fh := withFakeHub(t, n)
-	n.home = home
-	n.dir = personaDir
-	n.setPolicy(cfg, time.Now().Add(time.Hour))
-	n.larkRisks = map[string]string{
-		"\x00im +messages-send":               "write",
-		"\x00im +chat-messages-list":          "read",
-		"\x00im +chat-search":                 "read",
-		"\x00im +messages-resources-download": "write",
-	}
-	n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", origin: originInbox, cwd: repo, exited: make(chan struct{})})
-	if mode == "" {
-		mode = proto.ModeDefault
-	}
-	n.persistModes(testThread, mode, "")
-	fh.answer = func(proto.Interaction) proto.Resolution {
-		no := false
-		return proto.Resolution{Allow: &no}
-	}
-	return inboxReadOnlyFixture{n: n, fh: fh, home: home, repo: repo, symlinkRoot: symlinkRoot}
-}
 
 func TestInboxReadOnlyPolicyWireOmitZero(t *testing.T) {
 	raw, err := json.Marshal(proto.AssistantLark{})

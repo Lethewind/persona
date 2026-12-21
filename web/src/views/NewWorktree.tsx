@@ -5,7 +5,8 @@ import { defaultManager, useKnownDefault } from "../lib/manager-choice";
 import { openNewAgent } from "../lib/new-agent";
 import { getState, useStore } from "../lib/store";
 import type { Machine } from "../lib/types";
-import { useWorkspaceCatalog, workspaceTarget, type HostWorkspace, type WorkspaceCatalogSnapshot } from "../lib/workspace-catalog";
+import { useWorkspaceCatalog, type HostWorkspace, type WorkspaceCatalogSnapshot } from "../lib/workspace-catalog";
+import { workspaceTarget } from "../lib/workspace-catalog-more";
 import type { WorkspaceTarget } from "../lib/workspace-target";
 import { createdWorkspace, creationSession, repositoryDraft, samePlacement, sourceKey, unsupportedWorktreeParent,
   type CreationDraft, type CreationSnapshot, type RepositoryDraft } from "../lib/worktree-creation";

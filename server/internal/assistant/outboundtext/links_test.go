@@ -26,3 +26,16 @@ func TestSameWebURLAndFeishuDocLink(t *testing.T) {
 		t.Fatal("expected non-empty Feishu doc button label")
 	}
 }
+
+// The hub's own public_url wins over the manager's copy, which may be older (#36081); the copy serves an older hub.
+func TestWebBasePrefersTheHubsOwn(t *testing.T) {
+	for _, c := range []struct{ hub, own, want string }{
+		{" https://hub.example.com:18662/ ", "http://127.0.0.1:18660", "https://hub.example.com:18662"},
+		{"", " http://hub.example:18660/ ", "http://hub.example:18660"},
+		{" ", "", ""},
+	} {
+		if got := WebBase(c.hub, c.own); got != c.want {
+			t.Errorf("WebBase(%q, %q) = %q, want %q", c.hub, c.own, got, c.want)
+		}
+	}
+}

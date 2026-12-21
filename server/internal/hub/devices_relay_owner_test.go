@@ -110,10 +110,10 @@ func newRelayOwnerTestEnv(t *testing.T, storeOverride busStore, payload string) 
 	})
 	h.mesh.links = map[string]*peerLink{
 		"hub-member": {
-			h:         h,
-			hubID:     "hub-member",
-			ctx:       linkCtx,
-			transport: transport,
+			H:         h,
+			HubID:     "hub-member",
+			Ctx:       linkCtx,
+			Transport: transport,
 		},
 	}
 	env.h = h

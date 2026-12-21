@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -415,7 +416,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 
 	t.Run("direction clear rejection does not emit launcher-switch notice", func(t *testing.T) {
 		s, f, st, c := setupPreparing(t, "op-clear-refused", true)
-		clear := clearIntent(c.Switch)
+		clear := logicalhistory.ClearIntent(c.Switch)
 		f.answerNode("assistant.segment.prepare", func(string, json.RawMessage) (any, error) {
 			return nil, apierr.ErrOffline
 		})
@@ -539,7 +540,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.reconcileLogicalInput(context.Background(), st, snap, active, in); err != nil {
+		if err := s.logicalHistory().ReconcileLogicalInput(context.Background(), st, snap, active, in); err != nil {
 			t.Fatalf("reconcileLogicalInput: %v", err)
 		}
 		for _, conv := range []string{"main-chat", "fresh-chat"} {

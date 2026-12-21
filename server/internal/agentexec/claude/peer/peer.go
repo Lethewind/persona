@@ -607,3 +607,20 @@ func LineSeen(l []byte, needle string) bool {
 	}
 	return false
 }
+
+// EnvelopeRe is Claude Code 2.1.326's parser of the cross-session envelope
+// (its jl), with the attribute order it accepts. An envelope it does not match
+// carries no from-mode. The body group preserves escaped closing tags.
+var EnvelopeRe = lazyre.New(`^<cross-session-message(?: from="([A-Za-z0-9%:_/.\\-]+)")?(?: from-session="([A-Za-z0-9_-]{1,80})")?(?: hop-chain="([0-9a-f]{24}(?:,[0-9a-f]{24}){0,31})")?(?: from-name="([^"<>\n\r]+)")?(?: from-mode="(bypass|prompting)")?(?: from-plugin="([^"<>\n\r]+)")?>\n([\s\S]*)\n</cross-session-message>$`)
+
+// Takes reports whether a Claude Code session of class class (bypass /
+// prompting), with crossSessionInbound unset, takes a peer message: a stated
+// from-mode is taken only when it is the session's class; with none stated a
+// bypass session holds it and a prompting one takes it.
+func Takes(class, content string) bool {
+	m := EnvelopeRe.FindStringSubmatch(content)
+	if m != nil && m[5] != "" {
+		return m[5] == class
+	}
+	return class != ModeBypass
+}

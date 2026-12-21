@@ -192,7 +192,7 @@ func diffQueries(t *testing.T, e *Engine, rng *rand.Rand, n int) []string {
 	out := append([]string{}, diffFixed...)
 	var texts []string
 	for _, d := range e.files().all {
-		if raw, err := os.ReadFile(d.path); err == nil && len(raw) > 0 {
+		if raw, err := os.ReadFile(d.fullPath(e.Store.Dir)); err == nil && len(raw) > 0 {
 			texts = append(texts, string(raw))
 		}
 	}
@@ -731,9 +731,9 @@ func TestSearchesWithAnIndexOnTheGeneratedArchive(t *testing.T) {
 			for i, d := range days {
 				switch {
 				case i%10 == 3:
-					matchesWrite(t, d.path, "# day\n- 09:00 同事1: rewritten zqrewritten 周报 build\n")
+					matchesWrite(t, d.fullPath(e.Store.Dir), "# day\n- 09:00 sender: rewritten zqrewritten weekly build\n")
 				case i%10 == 7:
-					if err := os.Remove(d.path); err != nil {
+					if err := os.Remove(d.fullPath(e.Store.Dir)); err != nil {
 						t.Fatal(err)
 					}
 				}

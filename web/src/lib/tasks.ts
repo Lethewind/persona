@@ -1,8 +1,10 @@
 // Background work in a chat (iOS TaskIndex / TaskNoteText / NoticeRow.wakeSummary / ActivityChips): which call started
 // a background task, what its notices say in words, and how a /loop and the session's background tasks read.
+// The background panel's and the subagent cards' own reads (a task's title, status and duration, a subagent's summary)
+// are in lib/task-more.ts, which loads with them.
 
 import { formatDate, t } from "../i18n";
-import type { BackgroundTask, Item, LoopInfo, Subagent, TaskNote } from "./types";
+import type { Item, LoopInfo, Subagent, TaskNote } from "./types";
 import type { Step } from "./turns";
 import type { AgentStatus } from "./work-groups";
 import { launchedTaskID } from "./task-association";
@@ -162,12 +164,6 @@ function firstLine(s: string): string {
 
 // ── the session's /loop and background tasks ──
 
-/** The task, without the "/loop" command word. */
-export function loopTask(loop: LoopInfo): string {
-  const p = (loop.prompt ?? "").trim();
-  return p.startsWith("/loop") ? p.slice(5).trim() : p;
-}
-
 /** "Every 30 minutes" / "On schedule 33 17 * * *". */
 export function loopCadence(loop: LoopInfo): string {
   if (loop.kind === "cron" && loop.cron) return t("lib-tasks.cadence_cron", { cron: loop.cron });
@@ -217,29 +213,6 @@ export const STOP_LOOP_MESSAGE =
   // i18n-ignore: an instruction to the agent, not interface text
   "停止当前的 /loop：调用 ScheduleWakeup(stop: true) 结束循环（如果用 CronCreate 建过定时任务，用 CronDelete 删掉），不要再安排下一次唤醒，回复一句「循环已停止」即可。";
 
-/** A background task in one line: the description Claude gave, else the command. */
-export function backgroundTitle(task: BackgroundTask): string {
-  if (task.description) return task.description;
-  return task.command?.split("\n")[0] || (task.kind === "agent" ? t("lib-tasks.background_agent") : t("lib-tasks.kind_shell"));
-}
-
-/** A retained terminal outcome is authoritative; list membership is only the running fallback. */
-export function backgroundStatus(task: BackgroundTask, listedRunning: boolean): AgentStatus | undefined {
-  if (task.status === "killed" || task.status === "stopped") return "stopped";
-  if (task.status === "failed" || ((task.exit_code ?? 0) !== 0 && task.status !== "running")) return "failed";
-  if (["completed", "ended", "done"].includes(task.status ?? "") || (!listedRunning && task.exit_code === 0)) return "completed";
-  if (listedRunning || task.status === "running") return "running";
-  return undefined;
-}
-
-/** Elapsed time while running, or the recorded final duration. Never infer a final duration from the current clock. */
-export function backgroundDurationMs(task: BackgroundTask, running: boolean, now: number): number | null {
-  const started = Date.parse(task.started_at ?? "");
-  if (!Number.isFinite(started)) return null;
-  const end = running ? now : Date.parse(task.ended_at ?? "");
-  return Number.isFinite(end) ? Math.max(0, end - started) : null;
-}
-
 /** "40s" / "5m 12s" / "1h 5m". */
 export function elapsed(fromIso: string | undefined, now: number): string {
   const start = Date.parse(fromIso ?? "");
@@ -258,8 +231,6 @@ export function subagentTitle(a: Subagent): string {
 
 /** What an Agent / Task call returned when it only started the subagent in the background. */
 const LAUNCH_RECEIPT = /^\s*(?:Async agent launched|This is an internal ID for your use|Created the following subagent:|Subagent started:|Subagent conversationId:)/;
-/** The "agentId: …" line Claude Code appends to a subagent's report. */
-const AGENT_ID_LINE = /^\s*agentId:.*$/gm;
 
 /** The subagent an Agent / Task call launched, by the call's tool_use_id (a nested subagent's card: `subagentCall`). */
 export function subagentFor(all: Subagent[], use: Item): Subagent | undefined {
@@ -315,16 +286,6 @@ export function terminalCalls(items: Item[], index = buildTaskIndex(items)): Set
   return answered;
 }
 
-/** When a finished subagent ended (ms): at its result, but a background one's result is the launch receipt, written as
- *  it started, so at its last line (#5602: its card said it took no time). */
-export function subagentEnded(result: Item | undefined, meta: Subagent | undefined): number | undefined {
-  const at = (ts?: string) => {
-    const v = Date.parse(ts ?? "");
-    return Number.isFinite(v) ? v : undefined;
-  };
-  return isLaunchReceipt(result) ? (at(meta?.updated_at) ?? at(result?.ts)) : (at(result?.ts) ?? at(meta?.updated_at));
-}
-
 const sameTool = (x: Subagent["last_tool"], y: Subagent["last_tool"]) => x === y || (x?.id === y?.id && x?.name === y?.name && x?.summary === y?.summary);
 
 /** What of a subagent its card and list show: everything but `updated_at`, which moves with every line it writes. */
@@ -346,27 +307,6 @@ export function stableSubagents(prev: Subagent[] | undefined, next: Subagent[] |
     if (keys.length !== Object.keys(a).length || !keys.every(same)) return next;
   }
   return prev;
-}
-
-/** What the subagent reported, without its agentId line; a launch receipt says nothing yet (its latest words do). */
-export function agentSummary(result: Item | undefined, meta: Subagent | undefined): string {
-  const text = isLaunchReceipt(result) ? "" : (result?.text ?? "").replace(AGENT_ID_LINE, "").trim();
-  return text || meta?.last_text?.trim() || "";
-}
-
-/** A subagent's model as its card's chip says it (#5030): a Claude id as its family and version ("claude-haiku-4-5-20251001"
- *  → "Haiku 4.5", "claude-opus-4-8[1m]" → "Opus 4.8"), a GPT id as OpenAI writes it ("gpt-5.4-mini" → "GPT-5.4 Mini"),
- *  anything else in title case. A gateway's "<provider>/<model>" and a cloud route's "anthropic." prefix are dropped. */
-export function modelChipLabel(model: string | undefined): string {
-  let id = (model ?? "").trim().split("/").pop() ?? "";
-  id = id.replace(/\[1m\]$/i, "").replace(/-\d{8}$/, "").replace(/^(?:[a-z]{2}\.)?anthropic\./i, "");
-  if (!id) return "";
-  const word = (w: string) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
-  const claude = /^claude-([a-z]+)-(\d+)(?:-(\d+))?$/i.exec(id);
-  if (claude) return `${word(claude[1])} ${claude[3] ? `${claude[2]}.${claude[3]}` : claude[2]}`;
-  const gpt = /^gpt-([\d.]+)((?:-[a-z0-9]+)*)$/i.exec(id);
-  if (gpt) return `GPT-${gpt[1]}${gpt[2].split("-").filter(Boolean).map((w) => ` ${word(w)}`).join("")}`;
-  return id.split("-").filter(Boolean).map(word).join(" ");
 }
 
 /** A card for a subagent another subagent launched: its call is in that subagent's transcript, not in the chat's. */

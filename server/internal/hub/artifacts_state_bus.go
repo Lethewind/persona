@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -22,10 +21,12 @@ import (
 const (
 	meshMethodArtifactsStateSettled = "artifacts.state.settled"
 
-	artifactStateListDefaultLimit  = 50
-	artifactStateListMaxLimit      = 100
-	artifactStateAgentMaxReadBytes = 64 << 10 // 64 KiB max returned values for state_list and state_get truncation
-	artifactStateCardPreviewBytes  = 512      // compact value preview shown on owner confirmation cards
+	// The agent list/read caps and the card preview cap live in artifactrules; these aliases keep the root
+	// call sites and the bus truncation test naming the same constants.
+	artifactStateListDefaultLimit  = artifactrules.AgentListDefaultLimit
+	artifactStateListMaxLimit      = artifactrules.AgentListMaxLimit
+	artifactStateAgentMaxReadBytes = artifactrules.StateAgentMaxReadBytes
+	artifactStateCardPreviewBytes  = artifactrules.StateCardPreviewBytes
 	artifactStateConfirmTTL        = 30 * time.Minute
 )
 
@@ -93,59 +94,13 @@ func artifactMatchesCallerSession(
 	return false
 }
 
+// toWireArtifactStateItem is a one-line forwarder to artifactrules.WireStateItem.
 func toWireArtifactStateItem(it db.ArtifactStateItem, includeValue bool) assistantwire.ArtifactStateItem {
-	out := assistantwire.ArtifactStateItem{
-		Key:       it.Key,
-		Scope:     assistantwire.ArtifactStateScope(it.Scope),
-		Rev:       it.Revision,
-		Bytes:     it.Bytes,
-		UpdatedBy: it.UpdatedBy,
-		UpdatedAt: it.UpdatedAt,
-	}
-	if !includeValue || len(it.Value) == 0 {
-		return out
-	}
-	if len(it.Value) > artifactStateAgentMaxReadBytes {
-		out.Truncated = true
-		out.OriginalBytes = it.Bytes
-		if out.OriginalBytes == 0 {
-			out.OriginalBytes = len(it.Value)
-		}
-		out.ValuePreview = textfmt.CutBytes(string(it.Value), artifactStateAgentMaxReadBytes)
-		return out
-	}
-	out.Value = assistantwire.ArtifactStateValue(it.Value)
-	return out
+	return artifactrules.WireStateItem(it, includeValue)
 }
 
-func mapArtifactStateDBError(err error) error {
-	var ce *db.ArtifactStateConflictError
-	switch {
-	case errors.Is(err, db.ErrArtifactNotFound):
-		return &rpc.Error{Code: "not_found", Message: "published page not found"}
-	case errors.Is(err, db.ErrArtifactStateInvalidScope):
-		return &rpc.Error{Code: "invalid_scope", Message: "invalid state scope (use mine, public-read or guest-append)"}
-	case errors.Is(err, db.ErrArtifactStateAppendOnly):
-		return errArtifactGuestAppendWrite()
-	case errors.Is(err, db.ErrArtifactStateInvalidKey):
-		return &rpc.Error{Code: "invalid_key", Message: "invalid state key"}
-	case errors.Is(err, db.ErrArtifactStateInvalidValue):
-		return &rpc.Error{Code: "invalid_value", Message: "invalid JSON value for page state"}
-	case errors.Is(err, db.ErrArtifactStateValueTooLarge):
-		return &rpc.Error{Code: "value_too_large", Message: "page state value exceeds the maximum allowed size"}
-	case errors.Is(err, db.ErrArtifactStateQuotaExceeded):
-		return &rpc.Error{Code: "quota_exceeded", Message: "published page data quota exceeded"}
-	case errors.Is(err, db.ErrArtifactStateLocked):
-		return &rpc.Error{Code: "state_locked", Message: "published page data is read-only"}
-	case errors.As(err, &ce):
-		if ce.Current == nil {
-			return &rpc.Error{Code: "conflict", Message: "published page data changed (key does not exist)"}
-		}
-		return &rpc.Error{Code: "conflict", Message: fmt.Sprintf("published page data changed (current rev %d)", ce.Current.Revision)}
-	default:
-		return errArtifactBusUnavailable()
-	}
-}
+// mapArtifactStateDBError is a one-line forwarder to artifactrules.StateBusError.
+func mapArtifactStateDBError(err error) error { return artifactrules.StateBusError(err) }
 
 func (h *Hub) authorizeArtifactStateCaller(
 	ctx context.Context,
@@ -229,12 +184,7 @@ func (h *Hub) handleArtifactsStateList(ctx context.Context, caller artifactBusCa
 	if p.Limit < 0 {
 		return assistantwire.ArtifactStateListResult{}, &rpc.Error{Code: "invalid_request", Message: "limit must be non-negative"}
 	}
-	limit := p.Limit
-	if limit == 0 {
-		limit = artifactStateListDefaultLimit
-	} else if limit > artifactStateListMaxLimit {
-		limit = artifactStateListMaxLimit
-	}
+	limit := artifactrules.ClampAgentListLimit(p.Limit)
 	if !db.ValidArtifactStatePrefix(p.Prefix) || (p.Cursor != "" && !db.ValidArtifactStateKey(p.Cursor)) {
 		return assistantwire.ArtifactStateListResult{}, mapArtifactStateDBError(db.ErrArtifactStateInvalidKey)
 	}

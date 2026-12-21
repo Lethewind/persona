@@ -47,9 +47,6 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 		CodexHome string `json:"codexHome"`
 	}
 	clientName := codexAssistantClient
-	if c.p.agent == traexAgent {
-		clientName = "traex-persona"
-	}
 	if err := c.call(ctx, "initialize", map[string]any{
 		"clientInfo":   map[string]any{"name": clientName, "title": "Persona", "version": "1"},
 		"capabilities": map[string]any{"experimentalApi": true, "requestAttestation": false},
@@ -82,12 +79,6 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 	}
 	mode := firstNonEmpty(opts.mode, n.codexPermissionMode(id))
 	params := map[string]any{"cwd": cwd}
-	if c.p.agent == traexAgent {
-		mode = traexPermissionMode(c.p.origin, mode)
-		if mode != proto.ModeBypass {
-			params["approvalsReviewer"] = "user"
-		}
-	}
 	if mode != "" {
 		approval, sandbox := codexPolicy(mode)
 		params["approvalPolicy"], params["sandbox"] = approval, sandbox
@@ -207,22 +198,11 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 		sessionID = id
 	}
 	if resume && res.Thread.ID != rawID {
-		if c.p.agent == traexAgent {
-			return errors.New("TRAE CLI returned a different thread on resume")
-		}
 		if st, ok := n.state.get(id); ok && st.SegmentOperation != "" && st.AwaitingFirstMessage {
 			return missingSegmentGeneration(ctx)
 		}
 		if c.resumeSource.home != "" {
 			return errors.New("Codex returned a different thread on resume")
-		}
-	}
-	if c.p.agent == traexAgent {
-		wantApproval, _ := codexPolicy(mode)
-		wantSandbox := codexSandboxPolicy(mode, "")["type"]
-		var approval string
-		if err := json.Unmarshal(res.ApprovalPolicy, &approval); err != nil || approval != wantApproval || res.Sandbox.Type != wantSandbox {
-			return errors.New("TRAE CLI did not attest the requested approval and sandbox policy")
 		}
 	}
 	if c.p.runner != nil && sessionID != id {
@@ -370,13 +350,6 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 		effort = modelEffort
 	}
 	params := map[string]any{"threadId": thread, "input": input}
-	if c.p.agent == traexAgent {
-		mode = traexPermissionMode(c.p.origin, mode)
-		if mode != proto.ModeBypass {
-			params["approvalsReviewer"] = "user"
-		}
-		params["capabilities"] = map[string]any{"mcpServers": c.assistantMCPNames(), "skills": nil}
-	}
 	if mode != "" {
 		approval, _ := codexPolicy(mode)
 		params["approvalPolicy"], params["sandboxPolicy"] = approval, codexSandboxPolicy(mode, c.memDir)

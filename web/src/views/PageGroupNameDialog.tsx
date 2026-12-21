@@ -2,7 +2,8 @@
 // rename. Its own chunk, loaded when a menu asks for it.
 import { useState } from "react";
 import { t } from "../i18n";
-import { addPageGroup, renamePageGroup, setPageGroup, setPageShown } from "../lib/sidebar-pages";
+import { setPageGroup, setPageShown } from "../lib/sidebar-pages";
+import { addPageGroup, renamePageGroup } from "../lib/sidebar-page-more";
 import { Button, Dialog } from "../ui/atoms";
 
 export function PageGroupNameDialog({ open, onClose, ids, initial, rename, page }: { open: boolean; onClose: () => void; ids: readonly string[]; initial: string; /** The group renamed; none: a new one. */ rename?: string; /** A new group's first page. */ page?: string }) {

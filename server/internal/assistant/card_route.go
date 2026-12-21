@@ -40,8 +40,9 @@ import (
 //
 // "Agents' cards to me" sends step 3 to the owner. Supervised to-dos try their own ladder first (routeAsk).
 
-// capabilityDecide settles permission and plan requests before routing any unresolved cards.
-func (s *Service) capabilityDecide(ctx context.Context, ix proto.Interaction) (proto.Resolution, bool, error) {
+// capabilityDecide settles permission and plan requests before routing any unresolved cards. It sets *unconfirmed when
+// the card goes to a person only because its computer did not prove a read-only command.
+func (s *Service) capabilityDecide(ctx context.Context, ix proto.Interaction, unconfirmed *bool) (proto.Resolution, bool, error) {
 	if ix.Kind != proto.IxPermission && ix.Kind != proto.IxPlan {
 		return proto.Resolution{}, false, nil
 	}
@@ -58,14 +59,14 @@ func (s *Service) capabilityDecide(ctx context.Context, ix proto.Interaction) (p
 		return proto.Resolution{}, false, nil
 	}
 	sess, ok := s.nodeSession(s.canonical(ix.MachineID), ix.SessionID)
-	loop, write := dispatchcap.NativeClaims(ix)
+	loop, write, read := dispatchcap.NativeClaims(ix)
 	bound := ok && !persona && sess.Cwd != "" && sess.Cwd == ix.Cwd
 	safe := false
 	if ix.Kind == proto.IxPermission && !persona && tool == "Bash" {
-		if s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false) || bashCommand(ix.ToolInput) == "" {
+		var ask bool // an inspection its computer did not prove goes to a person at every level, never a denial
+		if safe, ask, *unconfirmed = dispatchcap.BashInspection(ix, bound && loop, read); ask || s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false) {
 			return proto.Resolution{}, false, nil
 		}
-		safe = !ix.OutwardWrite && ix.GatedCommand == nil && readonlycmd.SafeCard(ix.ToolInput, ix.Cwd, bound && loop)
 	}
 	verified := bound && write && sess.PermissionMode != proto.ModePlan && !s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false) && readonlycmd.WorkspaceShape(tool, ix.ToolInput, ix.Cwd)
 	delegated := false
@@ -636,7 +637,7 @@ func (s *Service) relayChainCard(ctx context.Context, ix proto.Interaction, to, 
 		return
 	}
 	// A rung on a turn sees it in its next tool call (a2aAttachInTurn), rather than once the turn ends.
-	s.a2aInTurn.Hold(to, "card:"+ix.ID, time.Now(), inTurnNote{card: ix.ID, at: msg.At, text: msg.Text, relayed: true})
+	s.a2aInTurn.Hold(to, "card:"+ix.ID, time.Now(), inTurnNote{Card: ix.ID, At: msg.At, Text: msg.Text, Relayed: true})
 	s.signalInTurn(ctx, machine, to)
 	s.drainAfter(machine, to, 0)
 	s.publish(ctx)
@@ -696,7 +697,7 @@ func (s *Service) chainCardToAgent(ctx context.Context, ix proto.Interaction, ta
 // card, which then goes to the agent as any reply.
 func (s *Service) answerChainCardOnA2A(ctx context.Context, st a2aStore, cfg assistantwire.A2AConfig, c a2aCaller, id, msgID, text string) (any, bool, error) {
 	t, err := s.a2aGet(ctx, st, cfg, c, id)
-	if err != nil || t.source() != c.Ref || t.State != a2aInput || len(t.Events) == 0 {
+	if err != nil || t.Source() != c.Ref || t.State != a2aInput || len(t.Events) == 0 {
 		return nil, false, nil
 	}
 	card, ok := strings.CutPrefix(t.Events[len(t.Events)-1].ID, "card-")
@@ -867,7 +868,7 @@ func (s *Service) escalateChainAskLocked(ctx context.Context, p *pending, self s
 	s.fleet.mu.Unlock()
 	s.retireRoutedCardWakes(ctx, self, p.ix.ID, before)
 	s.climbChainCards([]chainUp{up})
-	text, err := internalAskEscalateResult("The card went one level up its custody chain, to " + to + ".")
+	text, err := cardpolicy.EscalationResult("The card went one level up its custody chain, to " + to + ".")
 	return text, true, err
 }
 
@@ -917,30 +918,8 @@ func (s *Service) climbTaskAsks(ctx context.Context, todo, self string, ids []st
 			s.signalAsk(todo, up[0], u.ix, u.step)
 		}
 	}
-	return internalAskEscalateResult(fmt.Sprintf("%d card(s) of task %s went one level up, to %s, with your reason; the owner is not asked. "+
+	return cardpolicy.EscalationResult(fmt.Sprintf("%d card(s) of task %s went one level up, to %s, with your reason; the owner is not asked. "+
 		"Tell the main conversation how it ends with conversation_send when that matters.", len(ups), todo, up[0]))
-}
-
-// internalAskEscalateResult wraps an internal custody-chain ask_escalate climb as structured
-// background JSON (matching task_review's internal accepted convention) so transcript folding
-// classifies owner-free climbs without brittle prose matching.
-func internalAskEscalateResult(message string) (string, error) {
-	body, err := json.Marshal(map[string]any{"background": true, "message": message})
-	if err != nil {
-		return "", err
-	}
-	return string(body), nil
-}
-
-// bashCommand is a Bash permission's command text, trimmed; empty when it has none.
-func bashCommand(raw json.RawMessage) string {
-	var in struct {
-		Command string `json:"command"`
-	}
-	if json.Unmarshal(raw, &in) != nil {
-		return ""
-	}
-	return strings.TrimSpace(in.Command)
 }
 
 // reportHasSupervisor says whether the to-do of the agent that raised ix has a supervisor its report reaches.

@@ -9,7 +9,7 @@ import { updateTodo, type Todo } from "./todos";
 
 /** How a decision is answered other than by taking its recommendation (#3804): one of its options by its label, or one
  *  of the fixed responses that say the owner cannot answer it as asked. */
-export type AskAnswer = { option: string } | { response: string } | { answers: Record<string, string> };
+export type AskAnswer = { option: string; execution_mode?: string; execution_revision?: string } | { response: string } | { answers: Record<string, string> };
 
 /** The waits before an accept's second and third try (#17431): a restarting hub drops the connection or answers an
  *  empty 502/503 for a moment. None under Vitest. */
@@ -82,6 +82,10 @@ export async function acceptBrief(todoId: string, askedAt: string, answer?: AskA
     sayStillRunning(res?.still_running, title, true, () => void updateTodo(todoId, { done: false }, manager).then(() => refreshTodos(), () => {}));
     return answerTaken(res.delivered);
   } catch (e) {
+    if (e instanceof ApiError && e.code === "execution_permission_changed") {
+      reconcileTodoAnswerRow(e.body?.todo, todoId, manager);
+      void refreshTodos({ invalidate: true });
+    }
     if (staleRound(e)) {
       reconcileTodoAnswerRow(e.body?.todo, todoId, manager);
       void refreshTodos();

@@ -10,8 +10,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/node/goalpause"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec/goalpause"
 )
 
 // Goal parking used to infer waiting from rollout reports and poll the manager every few seconds.

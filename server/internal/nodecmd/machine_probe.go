@@ -9,9 +9,9 @@ import (
 	"log"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/machineops/machinesexec"
 	machineprobe "github.com/nwverse/persona/server/internal/machineops/probe"
 	"github.com/nwverse/persona/server/internal/node"
-	"github.com/nwverse/persona/server/internal/node/machinesexec"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -27,6 +27,7 @@ func bindMachineProbes(methods *node.Methods, home, dir string, logger *log.Logg
 	node.Bind(methods, proto.MethodMachinePorts, local.Ports)
 	node.Bind(methods, proto.MethodMachineProcesses, local.Processes)
 	node.Bind(methods, proto.MethodMachineToolchain, local.Toolchain)
+	node.Bind(methods, proto.MethodMachineCapabilityManifest, local.CapabilityManifest)
 	node.Bind(methods, proto.MethodMachineServices, func(ctx context.Context, _ json.RawMessage) (proto.MachineServicesReport, error) {
 		return local.Services(ctx)
 	})

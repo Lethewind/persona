@@ -1,3 +1,5 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
@@ -12,52 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
-
-func TestParsePSEnv(t *testing.T) {
-	out := parsePSEnv("" +
-		"  101 /home/me/.local/bin/claude --settings /p/a/settings.json --mcp-config /h/.persona/mcp.json --allowedTools x TERM=xterm CLAUDE_CONFIG_DIR=/p/a SHELL=/bin/zsh\n" +
-		"  102 claude --resume x HOME=/home/me\n" + // the default directory: kept for its command line (offlauncher.go)
-		"  103 node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js CLAUDE_CONFIG_DIR=/p/b\n" +
-		"  104 /bin/zsh -c run CLAUDE_CONFIG_DIR=/p/c\n" + // a shell a claude started: not claude
-		"garbage\n")
-	want := map[int]procEnv{
-		101: {ConfigDir: "/p/a", Cmd: true, MCPConfig: "/h/.persona/mcp.json", Settings: "/p/a/settings.json"}, // its --settings (#22771)
-		102: {Cmd: true},
-		103: {ConfigDir: "/p/b", Cmd: true},
-	}
-	if len(out) != len(want) || out[101] != want[101] || out[102] != want[102] || out[103] != want[103] {
-		t.Fatalf("got %v", out)
-	}
-}
-
-func TestParsePSEnvChecked(t *testing.T) {
-	if _, complete := parsePSEnvChecked("  101 claude CLAUDE_CONFIG_DIR=/p/a\n"); !complete {
-		t.Fatal("a well-formed process line made the scan incomplete")
-	}
-	if _, complete := parsePSEnvChecked("  101 claude CLAUDE_CONFIG_DIR=/p/a\ngarbage\n"); complete {
-		t.Fatal("an unparsed non-empty line was treated as complete")
-	}
-}
-
-func TestParsePSEnvLauncherVars(t *testing.T) {
-	out := parsePSEnv("" +
-		"  201 claude --resume x ANTHROPIC_BASE_URL=https://gw.example.com/api ANTHROPIC_MODEL=model-a HOME=/home/me\n" +
-		"  202 claude ANTHROPIC_BASE_URL=https://gw.example.com/api CLAUDE_CONFIG_DIR=/p/a\n" +
-		"  203 claude MY_ANTHROPIC_MODEL=nope HOME=/home/me\n" + // another variable's suffix: not ours
-		"  204 /bin/zsh ANTHROPIC_MODEL=model-a\n") // not claude
-	want := map[int]procEnv{
-		201: {BaseURL: "https://gw.example.com/api", Model: "model-a", Cmd: true},
-		202: {ConfigDir: "/p/a", BaseURL: "https://gw.example.com/api", Cmd: true},
-		203: {Cmd: true},
-	}
-	if len(out) != len(want) || out[201] != want[201] || out[202] != want[202] || out[203] != want[203] {
-		t.Fatalf("got %v", out)
-	}
-	// /proc/<pid>/environ is NUL-separated.
-	if e := parseProcEnv("HOME=/h\x00ANTHROPIC_MODEL=model-b\x00ANTHROPIC_BASE_URL=https://other.example.com\x00"); e != (procEnv{BaseURL: "https://other.example.com", Model: "model-b"}) {
-		t.Fatalf("environ: %+v", e)
-	}
-}
 
 func TestSessionEnvFromSessionsFile(t *testing.T) {
 	n, profile := claudeHome(t)
@@ -194,19 +150,11 @@ func TestInferLauncherByConfigDir(t *testing.T) {
 		if err := os.WriteFile(file, []byte(`{"pid":4242,"sessionId":"`+id+`"}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		launcherCache.Lock()
-		oldAt, oldList := launcherCache.at, launcherCache.list
-		launcherCache.at, launcherCache.list = time.Now(), []proto.Launcher{
-			{Name: "claude"},
-			{Name: "claude-profile", ConfigDir: profile},
-			{Name: "claude-other", ConfigDir: filepath.Join(n.home, "other")},
-		}
-		launcherCache.Unlock()
-		t.Cleanup(func() {
-			launcherCache.Lock()
-			launcherCache.at, launcherCache.list = oldAt, oldList
-			launcherCache.Unlock()
-		})
+		shellLaunchersOf(t,
+			proto.Launcher{Name: "claude"},
+			proto.Launcher{Name: "claude-profile", ConfigDir: profile},
+			proto.Launcher{Name: "claude-other", ConfigDir: filepath.Join(n.home, "other")},
+		)
 		if env, ok := n.sessionEnv(id); !ok || env != (procEnv{ConfigDir: profile}) {
 			t.Fatalf("sessionEnv = %+v (found %t), want only the profile directory", env, ok)
 		}
@@ -231,39 +179,14 @@ func TestInferLauncherPrefersManagedMatchOverCachedConfigDir(t *testing.T) {
 		"managed": {Name: "managed", BaseURL: gateway, Model: model},
 	}
 
-	launcherCache.Lock()
-	oldAt, oldList := launcherCache.at, launcherCache.list
-	launcherCache.at, launcherCache.list = time.Now(), []proto.Launcher{
-		{Name: "shell-profile", BaseURL: gateway, Model: "shell-model", ConfigDir: profile},
-		{Name: "shell-other", BaseURL: gateway, Model: "other-model"},
-	}
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = oldAt, oldList
-		launcherCache.Unlock()
-	})
+	shellLaunchersOf(t,
+		proto.Launcher{Name: "shell-profile", BaseURL: gateway, Model: "shell-model", ConfigDir: profile},
+		proto.Launcher{Name: "shell-other", BaseURL: gateway, Model: "other-model"},
+	)
 
 	if got := n.inferLauncher(id); got != "managed" {
 		t.Errorf("inferLauncher = %q, want managed", got)
 	}
-}
-
-// claudeHome lays out a home with the default ~/.claude and a profile directory, each with a transcript.
-func claudeHome(t *testing.T) (*Node, string) {
-	t.Helper()
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	home := t.TempDir()
-	profile := filepath.Join(home, ".config", "cc", "work")
-	for dir, id := range map[string]string{filepath.Join(home, ".claude"): "aaaaaaaa-0000-0000-0000-000000000001", profile: "bbbbbbbb-0000-0000-0000-000000000002"} {
-		p := filepath.Join(dir, "projects", "-src-app")
-		_ = os.MkdirAll(p, 0o700)
-		_ = os.WriteFile(filepath.Join(p, id+".jsonl"), []byte("{}\n"), 0o600)
-		_ = os.MkdirAll(filepath.Join(dir, "sessions"), 0o700)
-	}
-	n := &Node{home: home, paths: map[string]string{}, cdirs: newClaudeDirs()}
-	n.cdirs.scan = func() map[int]procEnv { return map[int]procEnv{4242: {ConfigDir: profile}} }
-	return n, profile
 }
 
 func TestTranscriptsInProfileDirs(t *testing.T) {
@@ -338,15 +261,6 @@ func TestSettingsWrittenToEveryDir(t *testing.T) {
 			t.Fatalf("settings shown from %q", p)
 		}
 	}
-}
-
-func mustRel(t *testing.T, base, p string) string {
-	t.Helper()
-	r, err := filepath.Rel(base, p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r
 }
 
 // A session resumed under another profile has a file in both config directories: the old one stops, the new one

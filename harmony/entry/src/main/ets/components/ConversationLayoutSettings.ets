@@ -55,7 +55,10 @@ export struct ConversationLayoutSettings {
       this.model.privatePlacementEditorStatus, this.promptStore.promptsFor(this.model));
   }
 
-  aboutToAppear(): void { this.loadPrompts(); }
+  aboutToAppear(): void {
+    this.model.setPlacementFormFactor(this.formFactor);
+    this.loadPrompts();
+  }
 
   @Monitor('active', 'model', 'model.profile', 'model.connected')
   loadPrompts(): void {
@@ -143,6 +146,11 @@ export struct ConversationLayoutSettings {
     } finally {
       if (this.styleOwner === key) this.pendingStyle = undefined;
     }
+  }
+
+  private async editBackgroundFold(folded: boolean): Promise<void> {
+    if (!this.active || !this.model.connected || this.model.viewerRole !== 'full') return;
+    await this.model.setBackgroundFolded(folded, this.formFactor);
   }
 
   private edit(row: UIPlacementRow, index: number, key: string, section: LayoutSection): void {
@@ -301,6 +309,43 @@ export struct ConversationLayoutSettings {
     }.width('100%').padding(Tokens.inset)
   }
 
+  private backgroundFoldOptions(): SelectOption[] {
+    return [
+      { value: tr('conversation_layout_background_fold') },
+      { value: tr('agent_expand') },
+    ];
+  }
+
+  private backgroundFoldLabel(folded: boolean): string {
+    return folded ? tr('conversation_layout_background_fold') : tr('agent_expand');
+  }
+
+  @Builder backgroundActivityRow() {
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center }) {
+      this.rowTitle(tr('background_activity'))
+      Select(this.backgroundFoldOptions())
+        .attributeModifier(SelectStyles.inline)
+        .selected(this.model.backgroundFoldEnabled() ? 0 : 1)
+        .value(this.backgroundFoldLabel(this.model.backgroundFoldEnabled()))
+        .enabled(this.active && this.model.connected && this.model.viewerRole === 'full')
+        .accessibilityText(tr('background_activity') + ' · ' +
+          this.backgroundFoldLabel(this.model.backgroundFoldEnabled()))
+        .accessibilityDescription(tr('conversation_layout_background_activity_hint'))
+        .onSelect((index: number) => { void this.editBackgroundFold(index === 0); })
+        .id('settings.conversation-layout.background-activity')
+    }.width('100%').padding(Tokens.inset)
+  }
+
+  @Builder backgroundActivitySection() {
+    Column({ space: Tokens.gap }) {
+      this.sectionHeading('background_activity')
+      Column() {
+        this.backgroundActivityRow()
+      }.backgroundColor(Colors.surface).borderRadius(Tokens.card).width('100%')
+      this.detail('conversation_layout_background_activity_hint')
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
   @Builder placementRows(section: LayoutSection) {
     Column() {
       ForEach(this.rows(section), (row: UIPlacementRow, index: number) => {
@@ -434,6 +479,7 @@ export struct ConversationLayoutSettings {
         this.publicSection('composer', 'conversation_layout_composer')
         this.publicSection('header', 'conversation_layout_header')
         this.publicSection('messages', 'conversation_layout_messages')
+        this.backgroundActivitySection()
         this.promptSection()
         this.sectionHeading('meeting_this_device')
         this.placementRows('device')

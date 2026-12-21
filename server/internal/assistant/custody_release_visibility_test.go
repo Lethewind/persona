@@ -5,12 +5,14 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/custody"
+	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -115,21 +117,12 @@ func TestCustodyReleaseStopCloseAndForceClose(t *testing.T) {
 		var rows []proto.Session
 		for i := range 6 {
 			sid := fmt.Sprintf("sub-done-000%d", i+1)
-			rows = append(rows, proto.Session{
-				MachineID: "mac", SessionID: sid, Agent: "claude", Title: fmt.Sprintf("Worker %d", i+1),
-				Cwd: fmt.Sprintf("/tmp/work-%d", i+1), PaneID: fmt.Sprintf("w1:p%d", i+1),
-				Status: proto.StatusIdle, State: proto.StateIdle, StartedByPersona: true, IsSubagent: true,
-				UpdatedAt: time.Now().Add(-time.Hour).UTC(),
-			})
+			rows = append(rows, proto.Session{MachineID: "mac", SessionID: sid, Agent: "claude", Title: fmt.Sprintf("Worker %d", i+1), Cwd: fmt.Sprintf("/tmp/work-%d", i+1), PaneID: fmt.Sprintf("w1:p%d", i+1), Status: proto.StatusIdle, State: proto.StateIdle, StartedByPersona: true, IsSubagent: true, UpdatedAt: time.Now().Add(-time.Hour).UTC()})
 			ft.s.recordSubagentLink("mac", sid, "server", "space-conv", proto.SubagentOriginA2A)
 		}
 		ft.d.setSessions("mac", rows)
-
 		for _, r := range rows {
-			res, err := runJSON(t, ft.s, "space-conv", "agent_archive", map[string]any{
-				"machine": "mac", "session_id": r.SessionID, "close": true,
-			})
-			if err != nil || !strings.Contains(res, "close: closed") {
+			if res, err := runJSON(t, ft.s, "space-conv", "agent_archive", map[string]any{"machine": "mac", "session_id": r.SessionID, "close": true}); err != nil || !strings.Contains(res, "close: closed") {
 				t.Fatalf("close %s: res=%q err=%v", r.SessionID, res, err)
 			}
 		}
@@ -142,10 +135,7 @@ func TestCustodyReleaseStopCloseAndForceClose(t *testing.T) {
 	})
 
 	t.Run("non-chain caller force_close asks owner with not-dispatched notice", func(t *testing.T) {
-		ft, row := closeTestService(t, func(s *proto.Session) {
-			s.Status = proto.StatusBlocked
-			s.State = proto.StateNeedsYou
-		})
+		ft, row := closeTestService(t, func(s *proto.Session) { s.Status, s.State = proto.StatusBlocked, proto.StateNeedsYou })
 		ft.f.hello.Locale = "en"
 		ft.d.add("server", "Server")
 		ft.d.setSessions("server", []proto.Session{
@@ -155,10 +145,7 @@ func TestCustodyReleaseStopCloseAndForceClose(t *testing.T) {
 		setSettings(t, ft.s, func(v *Settings) { v.MachineID, v.Main = "server", "main-conv" })
 		shown := make(chan proto.Interaction, 1)
 		go answerArchiveCard(t, ft.s, false, shown)
-		res, err := runJSON(t, ft.s, "other-conv", "agent_archive", map[string]any{
-			"machine": "mac", "session_id": row.SessionID, "force": true,
-		})
-		if err != nil || !strings.Contains(res, "declined") {
+		if res, err := runJSON(t, ft.s, "other-conv", "agent_archive", map[string]any{"machine": "mac", "session_id": row.SessionID, "force": true}); err != nil || !strings.Contains(res, "declined") {
 			t.Fatalf("non-chain force_close: res=%q err=%v", res, err)
 		}
 		card := <-shown
@@ -178,10 +165,7 @@ func TestCustodyReleaseStopCloseAndForceClose(t *testing.T) {
 			return nil
 		}
 		cfg := s.a2aConfig(ctx)
-		res := spaceA2ACall(t, s, space, "a2a_send", map[string]any{
-			"machine_id": "box", "cwd": "/code/app", "launcher": "codex",
-			"message_id": "space-cancel-1", "text": "Run long analysis.",
-		})
+		res := spaceA2ACall(t, s, space, "a2a_send", map[string]any{"machine_id": "box", "cwd": "/code/app", "launcher": "codex", "message_id": "space-cancel-1", "text": "Run long analysis."})
 		if res.IsError {
 			t.Fatalf("a2a_send: %s", resultText(res))
 		}
@@ -196,16 +180,12 @@ func TestCustodyReleaseStopCloseAndForceClose(t *testing.T) {
 			task, err = decodeA2A(st.A2AGet(ctx, view.ID))
 			return err == nil && task != nil && task.Launch != nil && !task.Launch.Pending
 		})
-		child := task.target()
-		// Move the task into running state and mark the child session working.
+		child := task.Target()
 		if r := s.a2aTool(ctx, child, "a2a_report", json.RawMessage(`{"task_id":"`+view.ID+`","message_id":"prog-1","state":"progress","text":"working"}`)); r.IsError {
 			t.Fatalf("a2a_report progress: %s", resultText(r))
 		}
 		h.mu.Lock()
-		h.sessions["box"] = append(h.sessions["box"], proto.Session{
-			MachineID: "box", SessionID: child.Session, Agent: "codex", Cwd: "/code/app",
-			Status: proto.StatusWorking, State: proto.StateWorking, IsSubagent: true,
-		})
+		h.sessions["box"] = append(h.sessions["box"], proto.Session{MachineID: "box", SessionID: child.Session, Agent: "codex", Cwd: "/code/app", Status: proto.StatusWorking, State: proto.StateWorking, IsSubagent: true})
 		h.mu.Unlock()
 
 		cancelRes := spaceA2ACall(t, s, space, "a2a_cancel", map[string]any{"task_id": view.ID})
@@ -224,51 +204,67 @@ func TestCustodyReleaseStopCloseAndForceClose(t *testing.T) {
 		}
 	})
 
+	linkDoneA2A := func(t *testing.T, s *Service, st *memA2AStore, taskID, sid string, doneAt time.Time) [2]string {
+		t.Helper()
+		body, _ := json.Marshal(a2aBody{Events: []a2aEvent{{Seq: 1, ID: "m1", Kind: "status", State: a2aComplete, At: doneAt}}, Launch: &a2aLaunch{CWD: "/tmp/a2a-child", Subagent: true}})
+		if _, err := st.A2ACreate(ctx, db.A2ARow{ID: taskID, Owner: "session:server/space-conv", Request: "req1", SourceMachine: "server", SourceSession: "space-conv", TargetMachine: "mac", TargetSession: sid, State: a2aComplete, Body: body, Created: doneAt}); err != nil {
+			t.Fatal(err)
+		}
+		s.recordSubagentLink("mac", sid, "server", "space-conv", proto.SubagentOriginA2A)
+		key := [2]string{"mac", sid}
+		s.fleet.subagentsMu.Lock()
+		link := s.fleet.subagents[key]
+		link.A2ATaskID = taskID
+		s.fleet.subagents[key] = link
+		s.fleet.subagentsMu.Unlock()
+		return key
+	}
+
 	t.Run("terminal a2a subagent with no to-do auto-closes after taskCloseIdle", func(t *testing.T) {
 		origIdle := taskCloseIdle
 		taskCloseIdle = 10 * time.Millisecond
 		t.Cleanup(func() { taskCloseIdle = origIdle })
-
-		st := newMemA2AStore()
-		ft := newFleetTest(t)
+		st, ft, doneAt := newMemA2AStore(), newFleetTest(t), time.Now().UTC().Add(-time.Minute)
 		ft.s = New(Options{Hub: ft.f, Store: func() Store { return st }, Logf: testLogf(t), Devices: ft.d})
 		ft.f.mu.Lock()
 		ft.f.sessions["mac"] = nil
 		ft.f.mu.Unlock()
-		doneAt := time.Now().UTC().Add(-time.Minute)
-		row := proto.Session{
-			MachineID: "mac", SessionID: "a2a-term-01", Agent: "claude", Title: "Done A2A child",
-			Cwd: "/tmp/a2a-child", PaneID: "w1:p9", Status: proto.StatusIdle, State: proto.StateIdle,
-			StartedByPersona: true, IsSubagent: true, UpdatedAt: doneAt,
-		}
+		row := proto.Session{MachineID: "mac", SessionID: "a2a-term-01", Agent: "claude", Title: "Done A2A child", Cwd: "/tmp/a2a-child", PaneID: "w1:p9", Status: proto.StatusIdle, State: proto.StateIdle, StartedByPersona: true, IsSubagent: true, UpdatedAt: doneAt}
 		ft.d.setSessions("mac", []proto.Session{row})
-		body, _ := json.Marshal(a2aBody{
-			Events: []a2aEvent{{Seq: 1, ID: "m1", Kind: "status", State: a2aComplete, At: doneAt}},
-			Launch: &a2aLaunch{CWD: "/tmp/a2a-child", Subagent: true},
-		})
-		if _, err := st.A2ACreate(ctx, db.A2ARow{
-			ID: "a2a_done_1", Owner: "session:server/space-conv", Request: "req1",
-			SourceMachine: "server", SourceSession: "space-conv",
-			TargetMachine: "mac", TargetSession: row.SessionID,
-			State: a2aComplete, Body: body, Created: doneAt,
-		}); err != nil {
-			t.Fatal(err)
+		key := linkDoneA2A(t, ft.s, st, "a2a_done_1", row.SessionID, doneAt)
+		ft.s.closeDoneA2ASubagents(ctx, taskCloseRefused{}, doneSeen{key: {done: doneAt, running: doneAt}})
+		if got := retiredOf(ft); len(got) != 1 || got[0] != row.SessionID || !archivedIDs(t, ft.s)[row.SessionID] {
+			t.Fatalf("auto-closed retired=%v archived=%v", got, archivedIDs(t, ft.s)[row.SessionID])
 		}
-		ft.s.recordSubagentLink("mac", row.SessionID, "server", "space-conv", proto.SubagentOriginA2A)
-		ft.s.fleet.subagentsMu.Lock()
-		link := ft.s.fleet.subagents[[2]string{"mac", row.SessionID}]
-		link.A2ATaskID = "a2a_done_1"
-		ft.s.fleet.subagents[[2]string{"mac", row.SessionID}] = link
-		ft.s.fleet.subagentsMu.Unlock()
-
-		refused := taskCloseRefused{}
-		seen := doneSeen{[2]string{"mac", row.SessionID}: {done: doneAt, running: doneAt}}
-		ft.s.closeDoneA2ASubagents(ctx, refused, seen)
-		if got := retiredOf(ft); len(got) != 1 || got[0] != row.SessionID {
-			t.Fatalf("auto-closed retired = %v, want [%s]", got, row.SessionID)
+	})
+	t.Run("pending zero-gen a2a archive defers when session list fails", func(t *testing.T) {
+		st, f, doneAt := newMemA2AStore(), newFakeHub(), time.Now().UTC().Add(-time.Minute)
+		f.devices = []Device{{ID: "mac", Name: "Mac", Reachable: true}}
+		f.setSessions("mac")
+		row := proto.Session{MachineID: "mac", SessionID: "a2a-term-err-01", Agent: "claude", Cwd: "/tmp/a2a-child", PaneID: "w1:p9", Status: proto.StatusIdle, State: proto.StateIdle, StartedByPersona: true, IsSubagent: true, UpdatedAt: doneAt}
+		listErr := errors.New("temporary list failure")
+		f.beforeNodeCall("sessions.list", func(context.Context, DeviceCall) error { return listErr })
+		s := New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)})
+		key := linkDoneA2A(t, s, st, "a2a_done_err", row.SessionID, doneAt)
+		seen, refused := doneSeen{key: {stopped: true, archivePending: true, archiveRow: row}}, taskCloseRefused{}
+		s.closeDoneA2ASubagents(ctx, refused, seen)
+		if m := s.agentArchives.snapshot.Load(); !seen[key].archivePending || (m != nil && (*m)[runtimeListID("mac", row.SessionID)].Archived) {
+			t.Fatalf("sessions list error did not defer archive: pending=%v", seen[key].archivePending)
 		}
-		if !archivedIDs(t, ft.s)[row.SessionID] {
-			t.Fatal("auto-closed terminal a2a subagent was not archived")
+		listErr = nil
+		if _, err := s.noteAgentArchiveAt(idleclose.WithExpectedArchiveGen(ctx, doneAt), row, true); !errors.Is(err, idleclose.ErrArchiveGenerationChanged) {
+			t.Fatalf("stale archive gen err = %v, want ErrArchiveGenerationChanged", err)
+		}
+		// Transient storage failure on zero-gen retry must preserve archivePending for later retry (never self-cancel).
+		st.FailPuts(errors.New("transient store failure"))
+		s.closeDoneA2ASubagents(ctx, refused, seen)
+		if m := s.agentArchives.snapshot.Load(); !seen[key].archivePending || (m != nil && (*m)[runtimeListID("mac", row.SessionID)].Archived) {
+			t.Fatalf("transient store error cleared archivePending: %+v", seen[key])
+		}
+		st.FailPuts(nil)
+		s.closeDoneA2ASubagents(ctx, refused, seen)
+		if m := s.agentArchives.snapshot.Load(); seen[key].archivePending || m == nil || !(*m)[runtimeListID("mac", row.SessionID)].Archived {
+			t.Fatalf("authoritative absence did not finish archive: pending=%v", seen[key].archivePending)
 		}
 	})
 }

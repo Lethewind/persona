@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/agentexec/modelswitch"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,8 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
 // Switching a running Claude Code Agent to another launcher (model provider) of the same engine (#5035,
@@ -128,42 +127,44 @@ func (n *Node) validSwitchID(id string) bool {
 // checkRuntimeModesLauncher checks the launcher echoed by a session.modes request on a runtime route, including
 // runtime-backed assistant conversations. An explicit terminal or app-server route keeps its own launcher handling.
 func (n *Node) checkRuntimeModesLauncher(ctx context.Context, id, launcher, from string, route proto.SessionRouteRef) (bool, error) {
-	var own string
-	if !n.runtimeAssistant(id) {
+	h := planHost(n)
+	in := modelswitch.RuntimeModeInput{RuntimeAssistant: h.RuntimeAssistant(id), RouteKind: route.Kind}
+	if !in.RuntimeAssistant {
 		switch route.Kind {
 		case proto.SessionRouteAppServer, proto.SessionRouteTerminal:
-			return false, nil
+			// pure decision returns handled=false
 		case proto.SessionRouteRuntime:
-			h, targetID, ok := n.runtimeForRoute(route)
+			targetID, rowLauncher, ok := h.RuntimeRoute(route)
+			in.RouteResolved, in.TargetID, in.RouteLauncher = ok, targetID, rowLauncher
 			if !ok {
 				return true, routeUnavailable(route)
 			}
 			id = targetID
 			if st, ok := n.state.get(id); ok && st.Launcher != "" {
-				own = st.Launcher
-			} else {
-				row, _ := h.row(id)
-				own = row.Launcher
+				in.RecordLauncher = st.Launcher
 			}
 		default:
-			if _, _, known := n.runtimes.belongs(id); !known {
-				return false, nil
-			}
+			in.BelongsKnown = h.RuntimeBelongs(id)
 		}
 	}
-	if own == "" {
+	if in.RecordLauncher == "" {
 		if name, known := n.ownLauncher(id); known {
-			own = name
+			in.OwnLauncher, in.OwnKnown = name, true
 		}
 	}
-	launcher, from = strings.TrimSpace(launcher), strings.TrimSpace(from)
-	if current := cmp.Or(own, from); current != "" && launcher != current {
-		return true, refusal(proto.CodeLauncherIncompatible,
-			i18n.T(i18n.From(ctx), "rpc-errors.runtime_launcher_switch_unsupported"),
-			map[string]any{"delivered": "none", "reason": "runtime_launcher_switch_unsupported"})
+	handled, code, reason := modelswitch.RuntimeModeDecision(in, launcher, from)
+	if !handled {
+		return false, nil
 	}
-	if own != "" && from != "" && from != own {
-		return true, refusal(proto.CodeSwitchStale, fmt.Sprintf("the session runs on launcher %s now, not %s", own, from), map[string]any{"delivered": "none"})
+	if code == "route_unavailable" {
+		return true, routeUnavailable(route)
+	}
+	if code == proto.CodeLauncherIncompatible {
+		return true, refusal(code, i18n.T(i18n.From(ctx), "rpc-errors.runtime_launcher_switch_unsupported"),
+			map[string]any{"delivered": "none", "reason": reason})
+	}
+	if code == proto.CodeSwitchStale {
+		return true, refusal(code, reason, map[string]any{"delivered": "none"})
 	}
 	return true, nil
 }
@@ -221,12 +222,20 @@ func (n *Node) launcherModes(ctx context.Context, id, launcher, from, model, mod
 	// Off its launcher (again by then: a switch carried out meanwhile puts it back on), picking that launcher is the
 	// switch back to it, unless a switch to another one waits: that pick cancels it, as it does for an agent on it.
 	waiting := n.pendingSwitch(id)
-	back := launcher == own && n.offLauncher(id) && (waiting == nil || waiting.Launcher == own)
-	if from != "" && from != own || (launcher != own || back) && !checked {
+	branch := modelswitch.DecideLauncherModes(modelswitch.LauncherModesDecision{
+		OwnLauncher: own, FromLauncher: from, Requested: launcher, OffLauncher: n.offLauncher(id),
+		Checked: checked, HasWaiting: waiting != nil, WaitingLauncher: func() string {
+			if waiting != nil {
+				return waiting.Launcher
+			}
+			return ""
+		}(),
+	})
+	if branch == modelswitch.LauncherModesStale {
 		unlock()
 		return true, false, refusal(proto.CodeSwitchStale, fmt.Sprintf("the session runs on launcher %s now, not %s", own, cmp.Or(from, launcher)), nil)
 	}
-	if launcher == own && !back {
+	if branch == modelswitch.LauncherModesCancel {
 		cancelled := false
 		if n.pendingSwitch(id) != nil {
 			n.putPendingSwitch(id, nil)
@@ -292,11 +301,6 @@ func (n *Node) switchEngine(ctx context.Context, id, launcher string) (string, e
 	return "", nil
 }
 
-// switchUnsupported is the refusal of a switch for a session that cannot have one, why in the node's words.
-func switchUnsupported(why string) error {
-	return refusal(proto.CodeSwitchUnsupported, "only a Claude Code Agent running in a terminal can switch to another launcher: "+why, nil)
-}
-
 // switchPlan is what carrying out a switch needs, all of it worked out before the agent is quit.
 type switchPlan struct {
 	a   host.Agent
@@ -312,40 +316,11 @@ type switchPlan struct {
 // launcher it can be told to run on now, the conversation's directory, the launcher's checks, and the model to start
 // with when none was picked.
 func (n *Node) planSwitch(ctx context.Context, id string, ps proto.PendingSwitch) (*switchPlan, error) {
-	if ps.Model != "" && !proto.ValidModelID(ps.Model) {
-		return nil, fmt.Errorf("invalid model %q", ps.Model)
-	}
-	if err := validModes("", ps.Effort); err != nil {
-		return nil, err
-	}
-	a, h, ref, err := n.switchSession(ctx, id, false)
+	p, err := modelswitch.PlanSwitch(ctx, planHost(n), id, ps)
 	if err != nil {
 		return nil, err
 	}
-	if _, known := n.ownLauncher(id); !known {
-		return nil, switchUnsupported("Persona cannot tell which launcher it runs on (it did not start it, and its environment names none), so it could not bring it back on it")
-	}
-	cwd := n.switchCwd(id, a)
-	if cwd == "" {
-		return nil, switchUnsupported("Persona cannot tell which folder its conversation belongs to")
-	}
-	dir, dirKnown, err := n.checkSwitchLauncher(ctx, id, ps.Launcher, ps.Model)
-	if err != nil {
-		return nil, err
-	}
-	sourceState, _ := n.state.get(id)
-	forward := modelExecution{Source: sourceState.ModelSource, Model: ps.Model, PlanThen: n.planThen(id)}
-	if st, _ := n.state.get(id); forward.Model == "" && st.Launcher == ps.Launcher && n.offLauncher(id) {
-		forward.Model = st.Model // back on the launcher it was started on (offlauncher.go): with the model it ran there
-	}
-	if forward.Model == "" {
-		model, ok := n.switchModel(ps.Launcher, cwd, dir, dirKnown)
-		if !ok {
-			return nil, refusal(proto.CodeSwitchPickModel, fmt.Sprintf("what launcher %s runs by default cannot be seen: pick one of its models", ps.Launcher), nil)
-		}
-		forward.Model = model
-	}
-	return &switchPlan{a: a, h: h, ref: ref, cwd: cwd, forward: forward}, nil
+	return &switchPlan{a: p.A, h: p.H, ref: p.Ref, cwd: p.Cwd, forward: modelExecution{Execution: p.Forward}}, nil
 }
 
 // switchSession checks that session id is one a switch can restart: a Claude Code Agent running in a pane of a
@@ -446,73 +421,14 @@ func (n *Node) switchTerminalSession(ctx context.Context, id string, engine bool
 // transcript's project folder; "" when none is. With no transcript yet (it starts under its id), the record's or the
 // agent's.
 func (n *Node) switchCwd(id string, a host.Agent) string {
-	st, _ := n.state.get(id)
-	path := n.transcriptPath(id)
-	if path == "" {
-		return cmp.Or(st.Cwd, a.Cwd)
-	}
-	project := filepath.Base(filepath.Dir(path))
-	cands := []string{st.Cwd, a.Cwd}
-	if fi, err := os.Stat(path); err == nil {
-		cands = append(cands, n.meta(path, fi).cwd)
-	}
-	for _, c := range cands {
-		if c == "" {
-			continue
-		}
-		if claudeProjectName(c) == project {
-			return c
-		}
-		if real, err := filepath.EvalSymlinks(c); err == nil && claudeProjectName(real) == project {
-			return c
-		}
-	}
-	return ""
-}
-
-// asSwitchError is err, a check's refusal while a message carries a switch out, as a refusal of the switch: one of
-// its own (switch_*) as it is; another (a provider's secrets that could not be fetched, a session no longer running)
-// as switch_unsupported with its words (unsupported: switchUnsupported, or engineUnsupported for a switch to the other
-// engine), so the client keeps the message in the box as for the others.
-func asSwitchError(err error, unsupported func(why string) error) error {
-	var re *rpc.Error
-	if errors.As(err, &re) && strings.HasPrefix(re.Code, "switch_") {
-		return err
-	}
-	return unsupported(err.Error())
+	return modelswitch.SwitchCwd(planHost(n), id, a)
 }
 
 // checkSwitchLauncher checks that launcher can resume session id: it is on this computer, runs Claude Code, takes
 // model when one is given, and keeps Claude Code's data where the conversation is. It returns that config directory
 // and whether it could be told (launcherClaudeDir).
 func (n *Node) checkSwitchLauncher(ctx context.Context, id, launcher, model string) (string, bool, error) {
-	if !shellcmd.NameRe.MatchString(launcher) {
-		return "", false, fmt.Errorf("invalid launcher %q", launcher)
-	}
-	// A provider whose secrets this computer has not fetched yet: its environment (which may name a config
-	// directory) comes with them; the manager refuses one out of this computer's scope.
-	if err := n.ensureManaged(ctx, launcher); err != nil {
-		return "", false, err
-	}
-	if !n.knownLauncher(ctx, launcher) {
-		return "", false, refusal(proto.CodeSwitchLauncherMissing, fmt.Sprintf("launcher %s is not on this computer", launcher), nil)
-	}
-	if h, _ := n.startRuntime(launcher); h != nil {
-		return "", false, refusal(proto.CodeSwitchOtherAgent, fmt.Sprintf("launcher %s belongs to a runtime, not to Claude Code", launcher), nil)
-	}
-	if isDesktopLauncher(launcher) { // it starts a new session in the app, never this one in its terminal
-		return "", false, refusal(proto.CodeSwitchOtherAgent, fmt.Sprintf("launcher %s starts a new session in Claude's desktop app, not this one in its terminal", launcher), nil)
-	}
-	if agent := n.launcherModelsAgent(ctx, launcher, ""); agent != "claude" {
-		return "", false, refusal(proto.CodeSwitchOtherAgent, fmt.Sprintf("launcher %s runs %s, not Claude Code", launcher, agent), nil)
-	}
-	if model != "" {
-		if _, err := n.launcherModelCheck(ctx, launcher, model); err != nil {
-			return "", false, refusal(proto.CodeSwitchModelLocked, fmt.Sprintf("launcher %s would not run model %s: %v", launcher, model, err), nil)
-		}
-	}
-	dir, known := n.launcherClaudeDir(ctx, launcher)
-	return dir, known, n.checkSwitchConfigDir(id, launcher, dir, known)
+	return modelswitch.CheckSwitchLauncher(ctx, planHost(n), id, launcher, model)
 }
 
 // checkSwitchConfigDir refuses launcher for session id when its Claude config directory dir does not hold the
@@ -520,25 +436,11 @@ func (n *Node) checkSwitchLauncher(ctx context.Context, id, launcher, model stri
 // an older point. A directory that cannot be told (known false) passes: its start fails safely and the switch rolls
 // back. So does a session with no transcript yet (it starts under its id).
 func (n *Node) checkSwitchConfigDir(id, launcher, dir string, known bool) error {
-	path := n.transcriptPath(id)
-	if path == "" {
+	msg := modelswitch.CheckSwitchConfigDir(id, n.transcriptPath(id), launcher, dir, known, n.logf)
+	if msg == "" {
 		return nil
 	}
-	project := filepath.Dir(path)
-	projects := filepath.Dir(project)
-	if filepath.Base(projects) != "projects" {
-		return nil
-	}
-	if !known {
-		n.logf("session %s: launcher %s: its Claude config directory cannot be told; the switch goes ahead", id, launcher)
-		return nil
-	}
-	mine := filepath.Join(dir, "projects", filepath.Base(project), filepath.Base(path))
-	if fileExists(mine) && holdsNewestCopy(mine, path) {
-		return nil
-	}
-	return refusal(proto.CodeSwitchConfigDir, fmt.Sprintf("launcher %s runs Claude Code with the config directory %s, and this conversation is in %s",
-		launcher, dir, filepath.Dir(projects)), nil)
+	return refusal(proto.CodeSwitchConfigDir, msg, nil)
 }
 
 // loginShellConfigDir is $CLAUDE_CONFIG_DIR of the interactive login shell ("" when it sets none), and whether the
@@ -566,56 +468,27 @@ var loginShellConfigDir = func(ctx context.Context) (string, bool) {
 // PATH (read, not run), a login shell that did not answer, a value that is empty or relative. The environment of the
 // pane's own shell is not read: it is taken to be the login shell's.
 func (n *Node) launcherClaudeDir(ctx context.Context, launcher string) (string, bool) {
+	in := modelswitch.ClaudeDirInput{Home: n.home, IsPlainClaude: launcher == "claude",
+		LoginShell: func() (string, bool) { return loginShellConfigDir(ctx) },
+		Probe: func() (modelswitch.ProbeView, bool) {
+			v, err := planHost(n).LauncherProbeView(ctx, launcher)
+			return v, err == nil && v.Shell != nil
+		}}
 	if n.sessionScope != nil {
-		return n.sessionScope.claude, true
-	}
-	shell := func() (string, bool) {
-		d, ok := loginShellConfigDir(ctx)
-		if !ok {
-			return "", false
-		}
-		if d = strings.TrimSpace(d); d != "" {
-			return absConfigDir(d, n.home)
-		}
-		return filepath.Join(n.home, ".claude"), true
+		in.SessionScopeDir, in.SessionScopeOK = n.sessionScope.claude, true
 	}
 	if l, managed := n.managedLauncher(launcher); managed {
+		in.Managed = true
 		if d, set := providerEnv(l, "", "", false)["CLAUDE_CONFIG_DIR"]; set {
-			return absConfigDir(d, n.home)
+			in.ManagedConfigDir, in.ManagedConfigSet = d, true
 		}
-		return shell()
 	}
 	if launcher == "claude" {
-		if d := n.claudeStartDir.Load(); d != nil && *d != "" {
-			return absConfigDir(*d, n.home)
-		}
-		return shell()
-	}
-	p, err := n.launcherProbe(ctx, launcher)
-	if err != nil || p.Shell == nil {
-		return "", false
-	}
-	if d, set := p.Env["CLAUDE_CONFIG_DIR"]; set {
-		return absConfigDir(d, n.home)
-	}
-	for _, k := range p.Unset {
-		if k == "CLAUDE_CONFIG_DIR" {
-			return filepath.Join(n.home, ".claude"), true
+		if d := n.claudeStartDir.Load(); d != nil {
+			in.ClaudeStartDir = *d
 		}
 	}
-	if d := p.Shell["CLAUDE_CONFIG_DIR"]; d != "" {
-		return absConfigDir(d, n.home)
-	}
-	return filepath.Join(n.home, ".claude"), true
-}
-
-// absConfigDir is a CLAUDE_CONFIG_DIR value as a directory: ~ expanded; not known when empty or relative.
-func absConfigDir(d, home string) (string, bool) {
-	d = proto.ExpandHome(strings.TrimSpace(d), home)
-	if d == "" || !filepath.IsAbs(d) {
-		return "", false
-	}
-	return filepath.Clean(d), true
+	return modelswitch.ResolveClaudeConfigDir(in)
 }
 
 // switchModel is the model a switch to launcher starts the conversation in cwd with when none was picked: what a new
@@ -669,19 +542,11 @@ func (n *Node) switchNowReady(ctx context.Context, id string) error {
 // switchNowElsewhere refuses a session.send with switch_now to session id that a runtime or a terminal-only agent
 // takes (node.go), before it could take the message without the switch; nil for any other call.
 func (n *Node) switchNowElsewhere(method, id string, params json.RawMessage) error {
-	if method == "session.switch" {
-		return n.switchNowDropped(id, refusal(proto.CodeSwitchUnsupported, fmt.Sprintf("session %s runs in an agent runtime or is not a Claude Code agent Persona drives: it keeps its launcher", id), nil))
-	}
-	if method != "session.send" {
+	msg := modelswitch.SwitchNowElsewhereDecision(method, id, params)
+	if msg == "" {
 		return nil
 	}
-	var o struct {
-		SwitchNow bool `json:"switch_now"`
-	}
-	if json.Unmarshal(params, &o) != nil || !o.SwitchNow {
-		return nil
-	}
-	return n.switchNowDropped(id, refusal(proto.CodeSwitchUnsupported, fmt.Sprintf("session %s runs in an agent runtime or is not a Claude Code agent Persona drives: it keeps its launcher", id), nil))
+	return n.switchNowDropped(id, refusal(proto.CodeSwitchUnsupported, msg, nil))
 }
 
 // switchIdle is session.switch: session id's waiting switch (the one the assistant's batch switch just picked, #6008) is
@@ -836,38 +701,31 @@ func (n *Node) backgroundWork(id string) string {
 		return ""
 	}
 	m := n.meta(p, fi)
-	if m.bgWait {
-		return "its background work is still being read"
-	}
-	if c := n.liveBackground(p, n.processSince(id)); c > 0 {
-		return fmt.Sprintf("%d background task(s)", c)
+	c := 0
+	if !m.bgWait {
+		c = n.liveBackground(p, n.processSince(id))
 	}
 	s := proto.Session{SessionID: id}
 	n.setBackground(&s, m)
+	var wf, sub bool
 	for _, w := range s.Workflows {
 		if w.Running {
-			return "a workflow"
+			wf = true
 		}
 	}
-	for _, sub := range n.subagents(id) {
-		if sub.Running {
-			return "a subagent"
+	for _, sb := range n.subagents(id) {
+		if sb.Running {
+			sub = true
 		}
 	}
-	if m.loop != nil {
-		return "a /loop"
-	}
-	return ""
+	return modelswitch.BackgroundWorkDecision(m.bgWait, c, wf, sub, m.loop != nil)
 }
 
 // turnOver: session id's Claude Code in a pane is at rest as far as the node knows (its turn ended: not working, not
 // waiting on the user, not starting or moving to another launcher). From what the node holds, without asking the host.
 func (n *Node) turnOver(id string) bool {
 	a, ok := n.agent(id)
-	if !ok || a.Agent != "" && a.Agent != "claude" {
-		return false
-	}
-	return (a.AgentStatus == proto.StatusDone || a.AgentStatus == proto.StatusIdle) && !n.restarting(id)
+	return modelswitch.TurnOver(a.Agent, ok, a.AgentStatus, n.restarting(id))
 }
 
 // backgroundRuns: session id is known to have background work running: a background command, a workflow or a
@@ -883,25 +741,25 @@ func (n *Node) backgroundRuns(id string) bool {
 		return false
 	}
 	m := n.meta(p, fi)
-	if _, _, _, pending := n.backgroundTasks(p); m.bgWait || pending {
+	_, _, _, pending := n.backgroundTasks(p)
+	if m.bgWait || pending {
 		return false
 	}
-	if n.liveBackground(p, n.processSince(id)) > 0 {
-		return true
-	}
+	c := n.liveBackground(p, n.processSince(id))
 	s := proto.Session{SessionID: id}
 	n.setBackground(&s, m)
+	var wf, sub bool
 	for _, w := range s.Workflows {
 		if w.Running {
-			return true
+			wf = true
 		}
 	}
-	for _, sub := range n.subagents(id) {
-		if sub.Running && sub.Background {
-			return true
+	for _, sb := range n.subagents(id) {
+		if sb.Running && sb.Background {
+			sub = true
 		}
 	}
-	return false
+	return modelswitch.BackgroundRunsDecision(m.bgWait, pending, c, wf, sub)
 }
 
 // processSince is when session id's claude process started as far as the node saw it (its ultracode process
@@ -925,32 +783,16 @@ func (n *Node) processSince(id string) time.Time {
 // to date): those started since its process did (since), or within a day when that is not known; a Monitor past its
 // expiry has stopped. Background subagents and workflows are counted elsewhere (backgroundWork).
 func (n *Node) liveBackground(path string, since time.Time) int {
-	if _, _, _, pending := n.backgroundTasks(path); pending {
-		return 1
-	}
+	_, _, _, pending := n.backgroundTasks(path)
 	n.mu.Lock()
 	sc := n.bgScans[path]
 	n.mu.Unlock()
 	if sc == nil {
-		return 0
+		return modelswitch.CountLiveBackground(nil, pending, since, time.Now())
 	}
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
-	if sc.pending {
-		return 1
-	}
-	count := 0
-	for _, t := range sc.meta.Background {
-		switch {
-		case t.Kind == "agent" || t.Kind == "workflow":
-		case t.ExpiresAt != nil && !time.Now().Before(*t.ExpiresAt):
-		case since.IsZero() && time.Since(t.StartedAt) >= 24*time.Hour:
-		case !since.IsZero() && t.StartedAt.Before(since):
-		default:
-			count++
-		}
-	}
-	return count
+	return modelswitch.CountLiveBackground(sc.meta.Background, pending || sc.pending, since, time.Now())
 }
 
 // ranExecution is what session id runs now on its own launcher, to bring it back with after a failed switch: the model
@@ -958,17 +800,16 @@ func (n *Node) liveBackground(path string, since time.Time) int {
 // lets --resume bring back the model the conversation last ran), and the mode a plan goes on in. Not the transcript's
 // model: a gateway may answer under another name than the id it takes.
 func (n *Node) ranExecution(id string, prev sessionState) modelExecution {
-	ex := modelExecution{Source: prev.ModelSource, Model: prev.Model, Fingerprint: prev.ModelFingerprint, PlanThen: prev.PlanThen, EnforceReadonly: prev.DispatchReadonly}
-	n.mu.Lock()
 	var picked string
+	n.mu.Lock()
 	if m, ok := n.modes[id]; ok && m.Model != nil {
 		picked = m.Model.Model
 	}
 	n.mu.Unlock()
-	if picked != "" && picked != prev.Model && proto.ValidModelID(picked) {
-		ex.Model, ex.Fingerprint = picked, ""
-	}
-	return ex
+	return modelExecution{Execution: modelswitch.RanExecution(modelswitch.SourceModel{
+		ModelSource: prev.ModelSource, Model: prev.Model, ModelFingerprint: prev.ModelFingerprint,
+		PlanThen: prev.PlanThen, DispatchReadonly: prev.DispatchReadonly,
+	}, picked)}
 }
 
 // markSwitching marks session id as having a switch carried out by a message, from before its checks until it ends
@@ -986,31 +827,9 @@ func (n *Node) restarting(id string) bool {
 	return r != nil && r.ended.IsZero()
 }
 
-// cdThen is cmd typed after changing to dir, for a shell among shells: `cd <dir> && cmd`, and `cd <dir>; cmd` in nu
-// and elvish, which have no &&.
-func cdThen(dir, cmd string, shells ...string) string {
-	if powerShellPane(shells...) {
-		return "Set-Location -LiteralPath " + powerShellQuote(dir) + "; " + cmd
-	}
-	sep := " && "
-	for _, s := range shells {
-		switch strings.TrimPrefix(filepath.Base(s), "-") {
-		case "nu", "elvish":
-			sep = "; "
-		}
-	}
-	return "cd " + shellQuote(dir) + sep + cmd
-}
-
 // cdFirstKey marks a start that carries a switch out in a shell that is not in the conversation's folder: its typed
 // command changes there first (start, cdThen).
 type cdFirstKey struct{}
-
-func withCdFirst(ctx context.Context) context.Context {
-	return context.WithValue(ctx, cdFirstKey{}, true)
-}
-
-func cdFirst(ctx context.Context) bool { v, _ := ctx.Value(cdFirstKey{}).(bool); return v }
 
 // awaitSwitch waits, before the user's Resume of session id, for a message carrying out a launcher switch right now:
 // it quits the agent and starts it again in its terminal, listed as starting (applySwitch), maybe on the last
@@ -1226,11 +1045,6 @@ func (n *Node) switchingRefusal(id string) error {
 		return nil
 	}
 	return switchUnderWay()
-}
-
-// switchUnderWay is the refusal of something that would type into a pane a launcher switch is quitting and starting again.
-func switchUnderWay() error {
-	return refusal(proto.CodeSwitchUnderWay, "the agent is moving to another launcher right now: try again once it runs", nil)
 }
 
 // shellAfterQuit waits, once session id's agent (of engine) left its pane a, until only shells are in front of the

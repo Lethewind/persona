@@ -1,6 +1,8 @@
 {
   "app_too_old": "Update the Persona app to connect to this server.",
+  "app_too_old_cli": "Update the Persona command-line tool to connect to this server.",
   "hub_too_old": "Update the Persona server to connect with this app.",
+  "hub_too_old_cli": "Update the Persona server to work with this command-line tool.",
   "broadcast_busy": "Work in progress",
   "broadcast_error": "The Persona server couldn't complete the update. Open update settings for details.",
   "broadcast_held": "The Persona server is waiting for a manual review before updating.",

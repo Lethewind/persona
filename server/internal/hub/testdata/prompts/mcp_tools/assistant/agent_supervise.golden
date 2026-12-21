@@ -10,15 +10,15 @@
     "properties": {
       "machine": {
         "type": "string",
-        "description": "Machine ID or name"
+        "description": "ID/name"
       },
       "session_id": {
         "type": "string",
-        "description": "Session ID or first 8 chars"
+        "description": "ID/first 8 chars"
       },
       "title": {
         "type": "string",
-        "description": "Chinese title under 20 chars. Defaults to Agent title."
+        "description": "Chinese ≤19 chars; default Agent title"
       },
       "role": {
         "type": "string",
@@ -33,7 +33,7 @@
           "research",
           "coordinate"
         ],
-        "description": "Default execute. Set \"research\" for writable acceptance, review, investigation or research workers that test or reference another PR; they must not report a delivery_pr. The role is not inferred from the prompt, so an undeclared worker keeps execute."
+        "description": "Default execute; research to review/test another PR"
       },
       "completion_mode": {
         "type": "string",

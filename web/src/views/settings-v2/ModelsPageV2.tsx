@@ -9,6 +9,7 @@ import { MANAGER_HEADER } from "../../lib/manager-choice";
 import { Models } from "../settings/ModelProviders";
 import { AutoCompactSettings, type AutoCompactProfile } from "../settings/AutoCompactSettings";
 import { ConfigurationManager } from "../settings/ConfigurationManager";
+import type { OpenIntegrationHandler } from "../settings/extension-detail-jump";
 import type { ModelsPage } from "../settings/models-pages";
 import { ModelsSettings } from "../settings/ModelsSettings";
 import { AGENT_KINDS, type AgentTab } from "../settings/nav";
@@ -21,6 +22,7 @@ export interface ModelsPageV2Props {
   linkedManager?: string;
   purpose: string | null;
   onNavigate: (cat: V2CategoryId, opts?: { sub?: string | null; view?: ModelsPage; anchor?: string }) => void;
+  onOpenIntegration?: OpenIntegrationHandler;
 }
 
 type AssistantCompactionState = AutoCompactProfile & { manager?: string };
@@ -35,17 +37,18 @@ function hasCompactionFields(info: AssistantCompactionState | null): info is Ass
   );
 }
 
-export function ModelsPageV2({ requested, manager, linkedManager, purpose, onNavigate }: ModelsPageV2Props) {
+export function ModelsPageV2({ requested, manager, linkedManager, purpose, onNavigate, onOpenIntegration }: ModelsPageV2Props) {
   return (
     <div className="sv2-models-page" data-sv2-models-page="">
       <ModelsSettings
         requested={requested}
         onPage={(view) => onNavigate("models", { view })}
-        manager={manager}
+        manager={linkedManager ?? manager}
         providers={<Models />}
         purpose={purpose}
         onPurpose={(id) => onNavigate("models", id ? { sub: id } : { view: "uses" })}
         onProviders={() => onNavigate("models", { view: "connections", anchor: "settings-providers" })}
+        onOpenIntegration={onOpenIntegration}
         onJump={(target) => {
           if (target === "providers") {
             onNavigate("models", { view: "connections", anchor: "settings-providers" });

@@ -61,6 +61,53 @@ export {
   shouldPrunePendingPlans
 };
 
+interface ConfirmUnverifiedValidation {
+  readonly valid: boolean;
+  readonly indices: number[];
+}
+
+function validateConfirmUnverifiedForStart(
+  permissions: Record<string, Object>[],
+  confirmUnverified: number[] | null | undefined,
+  storedConfirmed: Record<string, string>
+): ConfirmUnverifiedValidation {
+  if (confirmUnverified === undefined || confirmUnverified === null) {
+    return { valid: true, indices: [] };
+  }
+  if (!Array.isArray(confirmUnverified)) {
+    return { valid: false, indices: [] };
+  }
+  if (confirmUnverified.length === 0) {
+    return { valid: true, indices: [] };
+  }
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const raw of confirmUnverified) {
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || !Number.isSafeInteger(raw) || raw < 0 || raw >= permissions.length) {
+      return { valid: false, indices: [] };
+    }
+    const row = permissions[raw];
+    if (!row || typeof row !== 'object') {
+      return { valid: false, indices: [] };
+    }
+    const reason = typeof row['reason'] === 'string' ? (row['reason'] as string).trim() : '';
+    const revision = typeof row['revision'] === 'string' ? (row['revision'] as string).trim() : '';
+    const requested = typeof row['requested'] === 'string' ? (row['requested'] as string).trim() : '';
+    if (reason !== 'unverified' || row['owner_confirmable'] !== true || !revision || !requested || requested === 'plan') {
+      return { valid: false, indices: [] };
+    }
+    if (!storedConfirmed || storedConfirmed[String(raw)] !== revision) {
+      return { valid: false, indices: [] };
+    }
+    if (!seen.has(raw)) {
+      seen.add(raw);
+      out.push(raw);
+    }
+  }
+  out.sort((a: number, b: number) => a - b);
+  return { valid: true, indices: out };
+}
+
 const ASSISTANT_FEED_FULL_FEATURE: string = 'feed_full';
 
 export interface DecisionBlockerState {
@@ -280,6 +327,13 @@ export class AssistantFeedModel {
   @Trace planActionErrors: Record<string, Object> = {};
   @Trace planActionMessages: Record<string, Object> = {};
   @Trace planActionTodoIds: Record<string, Object> = {};
+  @Trace planPermissionPreviews: Record<string, Record<string, Object>> = {};
+  @Trace planPermissionLoading: Record<string, boolean> = {};
+  @Trace planPermissionErrors: Record<string, string> = {};
+  @Trace planPermissionChanged: Record<string, boolean> = {};
+  @Trace planPermissionOverrides: Record<string, Record<string, string>> = {};
+  @Trace planOwnerConfirmed: Record<string, Record<string, string>> = {};
+  private planPermissionSeq: Record<string, number> = {};
   @Trace taskCards: Record<string, Object>[] = [];
   @Trace todos: Record<string, Object>[] = [];
   @Trace directoryTodos: Record<string,Object>[] = [];
@@ -391,6 +445,7 @@ export class AssistantFeedModel {
     this.machineId = ''; this.mainPendingIds = undefined; this.pageRead = 0; this.lastPlanPage = 0;
     this.tailState = createInitialTailReadState(false); this.tailPendingPlanIds = []; this.tailHasPendingPlanIds = false;
     this.conversationId = ''; this.owner = ''; this.items = []; this.plans = {}; this.freshPlanIds = []; this.loadingPlanIds = []; this.planActionErrors = {}; this.planActionMessages = {}; this.planActionTodoIds = {}; this.taskCards = []; this.todos = []; this.directoryTodos = [];
+    this.planPermissionPreviews = {}; this.planPermissionLoading = {}; this.planPermissionErrors = {}; this.planPermissionChanged = {}; this.planPermissionOverrides = {}; this.planOwnerConfirmed = {}; this.planPermissionSeq = {};
     this.views = {}; this.viewActions = {}; this.viewBlocks = []; this.surfaceStore.clear(); this.surfaceRevision++; this.nextCursor = ''; this.hasLoaded = false; this.feedUnavailable = false;
     this.serverTraySnapshot = undefined; this.serverTrayRevision++;
     this.summaryTrayRequestConversation = '';
@@ -1456,10 +1511,157 @@ export class AssistantFeedModel {
     const todoId = this.planActionTodoIds[id];
     return typeof todoId === 'string' ? todoId as string : '';
   }
+  supportsPlanPermissionPreview(): boolean {
+    const client = this.client as Object as Record<string, Object> | undefined;
+    if (!client) return false;
+    const features = client['features'];
+    if (Array.isArray(features)) return (features as string[]).includes('permissions.task-plan-preview');
+    return false;
+  }
+
+  planHasDeferredTasks(id: string): boolean {
+    const p = this.plan(id);
+    if (Wire.text(p, 'state') !== 'started') return false;
+    return Wire.rows(p, 'tasks').some((task: Record<string, Object>) =>
+      task['permission_deferred'] === true && !Wire.text(task, 'todo_id').trim()
+    );
+  }
+
+  planIsPendingStart(id: string): boolean {
+    return this.planState(id) === 'open' || this.planHasDeferredTasks(id);
+  }
+
+  planPermissionPreview(id: string): Record<string, Object> {
+    return this.planPermissionPreviews[id] || {};
+  }
+
+  planPermissionOverride(id: string, index: number): string {
+    const map = this.planPermissionOverrides[id];
+    return map ? (map[String(index)] || '') : '';
+  }
+
+  planPermissionTaskEdits(id: string): Record<string, Object>[] | undefined {
+    const map = this.planPermissionOverrides[id];
+    if (!map || !Object.keys(map).length) return undefined;
+    const tasks = Wire.rows(this.plan(id), 'tasks');
+    let hasEdit = false;
+    const out: Record<string, Object>[] = tasks.map((_task: Record<string, Object>, index: number) => {
+      const mode = map[String(index)];
+      if (mode && mode.trim()) {
+        hasEdit = true;
+        const patch: Record<string, Object> = {};
+        patch['permission'] = mode.trim();
+        return patch;
+      }
+      return {} as Record<string, Object>;
+    });
+    return hasEdit ? out : undefined;
+  }
+
+  planOwnerConfirmedFor(id: string): Record<string, string> {
+    return this.planOwnerConfirmed[id] || {};
+  }
+
+  setPlanOwnerConfirmed(id: string, index: number, revision: string): void {
+    const next: Record<string, Record<string, string>> = {};
+    for (const k of Object.keys(this.planOwnerConfirmed)) {
+      if (k !== id) next[k] = this.planOwnerConfirmed[k];
+    }
+    const row: Record<string, string> = {};
+    const prior = this.planOwnerConfirmed[id] || {};
+    const targetKey = String(index);
+    for (const k of Object.keys(prior)) {
+      if (k !== targetKey) row[k] = prior[k];
+    }
+    const cleanRev = (revision || '').trim();
+    if (cleanRev) row[targetKey] = cleanRev;
+    if (Object.keys(row).length > 0) next[id] = row;
+    this.planOwnerConfirmed = next;
+  }
+
+  clearPlanOwnerConfirmed(id: string): void {
+    const next: Record<string, Record<string, string>> = {};
+    for (const k of Object.keys(this.planOwnerConfirmed)) {
+      if (k !== id) next[k] = this.planOwnerConfirmed[k];
+    }
+    this.planOwnerConfirmed = next;
+  }
+
+  private clearPlanPermissionOverrides(id: string): void {
+    const nextOv: Record<string, Record<string, string>> = {};
+    for (const k of Object.keys(this.planPermissionOverrides)) {
+      if (k !== id) nextOv[k] = this.planPermissionOverrides[k];
+    }
+    this.planPermissionOverrides = nextOv;
+    this.clearPlanOwnerConfirmed(id);
+  }
+
+  setPlanPermissionOverride(id: string, index: number, mode: string): void {
+    const next: Record<string, Record<string, string>> = {};
+    for (const k of Object.keys(this.planPermissionOverrides)) next[k] = this.planPermissionOverrides[k];
+    const row: Record<string, string> = {};
+    const prior = next[id] || {};
+    const targetKey = String(index);
+    for (const k of Object.keys(prior)) {
+      if (k !== targetKey) row[k] = prior[k];
+    }
+    if (mode && mode.trim()) row[targetKey] = mode.trim();
+    next[id] = row;
+    this.planPermissionOverrides = next;
+    this.setPlanOwnerConfirmed(id, index, '');
+    this.planPermissionChanged = this.replaceBoolRecord(this.planPermissionChanged, id, false);
+    if (this.supportsPlanPermissionPreview()) {
+      void this.previewPlanPermissions(id, this.planPermissionTaskEdits(id));
+    }
+  }
+
+  private replaceBoolRecord(source: Record<string, boolean>, key: string, value: boolean): Record<string, boolean> {
+    const next: Record<string, boolean> = {};
+    for (const k of Object.keys(source)) {
+      if (k !== key) next[k] = source[k];
+    }
+    if (value) next[key] = true;
+    return next;
+  }
+
+  async previewPlanPermissions(id: string, edits?: Record<string, Object>[]): Promise<boolean> {
+    const run = this.generation, repository = this.repository;
+    if (!repository || !this.current(run) || !this.supportsPlanPermissionPreview()) return false;
+    const seq = (this.planPermissionSeq[id] || 0) + 1;
+    this.planPermissionSeq[id] = seq;
+    this.clearPlanOwnerConfirmed(id);
+    const path = this.planActionPath(id, 'permission-preview');
+    this.planPermissionLoading = this.replaceBoolRecord(this.planPermissionLoading, id, true);
+    this.planPermissionErrors = this.replaceStringMap(this.planPermissionErrors, id, '');
+    try {
+      const body: Record<string, Object> = {};
+      if (edits) body['tasks'] = edits;
+      const response = await repository.call(path, 'POST', body);
+      if (!this.current(run) || this.planPermissionSeq[id] !== seq) return false;
+      const next: Record<string, Record<string, Object>> = {};
+      for (const k of Object.keys(this.planPermissionPreviews)) next[k] = this.planPermissionPreviews[k];
+      next[id] = response;
+      this.planPermissionPreviews = next;
+      if (edits === undefined) this.clearPlanPermissionOverrides(id);
+      else this.clearPlanOwnerConfirmed(id);
+      return true;
+    } catch (_) {
+      if (this.current(run) && this.planPermissionSeq[id] === seq) {
+        this.clearPlanOwnerConfirmed(id);
+        this.planPermissionErrors = this.replaceStringMap(this.planPermissionErrors, id, 'perm_preview_failed');
+      }
+      return false;
+    } finally {
+      if (this.generation === run && this.planPermissionSeq[id] === seq) {
+        this.planPermissionLoading = this.replaceBoolRecord(this.planPermissionLoading, id, false);
+      }
+    }
+  }
+
   private planAllowsWrites(): boolean { return !!this.client && this.client.canApprove(); }
   planCanStart(id: string): boolean {
     const path = this.planActionPath(id, 'start');
-    return this.current(this.generation) && this.routeAdmitted() && this.planAllowsWrites() && this.planInScope(id,this.plan(id)) && this.planIsFresh(id) && this.planState(id) === 'open' &&
+    return this.current(this.generation) && this.routeAdmitted() && this.planAllowsWrites() && this.planInScope(id,this.plan(id)) && this.planIsFresh(id) && this.planIsPendingStart(id) &&
       !hasId(this.busyKeys, 'plan:' + id) && !this.blocked(path);
   }
   planCanDismiss(id: string): boolean {
@@ -1490,6 +1692,7 @@ export class AssistantFeedModel {
     const current = this.editTasks[index];
     if (key === 'permission') {
       if (current.readonly) current.permission = 'plan';
+      else if (this.supportsPlanPermissionPreview() && ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'].includes(value)) current.permission = value;
       else if (value === 'bypassPermissions') current.permission = value;
       else return;
     } else if (key === 'title') current.title = value;
@@ -1508,7 +1711,9 @@ export class AssistantFeedModel {
         const value = edited.value(key).trim();
         if (value && value !== Wire.text(before, key)) patch[key] = value;
       });
-      if (!edited.readonly && edited.permission === 'bypassPermissions' && edited.permission !== Wire.text(before, 'permission', 'default')) patch['permission'] = edited.permission;
+      if (!edited.readonly && edited.permission !== Wire.text(before, 'permission', 'default')) {
+        if (this.supportsPlanPermissionPreview() || edited.permission === 'bypassPermissions') patch['permission'] = edited.permission;
+      }
       return patch;
     });
   }
@@ -1520,16 +1725,30 @@ export class AssistantFeedModel {
     if (!id || this.editTasks.some((task: PlanEditTask) => !task.title.trim() || !task.prompt.trim() || !task.machine.trim() || !task.cwd.trim())) {
       this.error = 'required'; return false;
     }
-    if (this.editTasks.some((task: PlanEditTask) => !task.readonly && task.permission !== 'bypassPermissions')) {
+    if (!this.supportsPlanPermissionPreview() && this.editTasks.some((task: PlanEditTask) => !task.readonly && task.permission !== 'bypassPermissions')) {
       this.error = 'assistant_feed_permission_required'; return false;
+    }
+    if (this.supportsPlanPermissionPreview()) {
+      await this.previewPlanPermissions(id, this.editPayload());
+      this.cancelPlanEdit();
+      return true;
     }
     const started = await this.startPlan(id, this.rememberPlan(id), this.editPayload(), this.editingPlanVersion);
     if (started) this.cancelPlanEdit();
     return started;
   }
 
-  async startPlan(id: string, remember: boolean = false, edits?: Record<string, Object>[], expectedVersion: string = ''): Promise<boolean> {
-    const run = this.generation, path = this.planActionPath(id, 'start');
+  async startPlan(
+    id: string,
+    remember: boolean = false,
+    edits?: Record<string, Object>[],
+    expectedVersion: string = '',
+    permissions?: Record<string, Object>[],
+    startReadyOnly: boolean = false,
+    confirmUnverified?: number[]
+  ): Promise<boolean> {
+    const usePermissionStart = Array.isArray(permissions) && this.supportsPlanPermissionPreview();
+    const run = this.generation, path = this.planActionPath(id, usePermissionStart ? 'permission-start' : 'start');
     const repository = this.repository;
     const route = this.routeSnapshot();
     if (!repository || !this.current(run) || !this.routeIsCurrent(route)) {
@@ -1559,8 +1778,19 @@ export class AssistantFeedModel {
     }
     const body = Wire.payload(['remember'], [remember]);
     if (edits) body['tasks'] = edits;
+    if (usePermissionStart && permissions) {
+      const confirmCheck = validateConfirmUnverifiedForStart(permissions, confirmUnverified, this.planOwnerConfirmedFor(id));
+      if (!confirmCheck.valid) {
+        this.error = 'request_updated';
+        this.setPlanActionError(id, 'request_updated');
+        return false;
+      }
+      body['permissions'] = permissions;
+      if (startReadyOnly) body['start_ready_only'] = true;
+      if (confirmCheck.indices.length > 0) body['confirm_unverified'] = confirmCheck.indices;
+    }
     const admit = (): boolean => this.current(run) && this.repository === repository && this.routeIsCurrent(route) &&
-      this.planAllowsWrites() && this.planInScope(id,this.plan(id)) && this.planState(id) === 'open' && JSON.stringify(this.plan(id)) === planVersion;
+      this.planAllowsWrites() && this.planInScope(id,this.plan(id)) && this.planIsPendingStart(id) && JSON.stringify(this.plan(id)) === planVersion;
     this.error = ''; this.setPlanActionError(id, ''); this.markBusy('plan:' + id, true);
     try {
       if (!admit()) {
@@ -1578,12 +1808,22 @@ export class AssistantFeedModel {
         return false;
       }
       this.setPlan(id, started); this.markUncertain(path, false);
+      this.clearPlanPermissionOverrides(id);
+      this.planPermissionChanged = this.replaceBoolRecord(this.planPermissionChanged, id, false);
       await this.refresh();
       if (!this.current(run)) return false;
       return true;
     } catch (error) {
       if (!this.current(run)) return false;
       const data = error as Object as Record<string, Object>;
+      if (data['code'] === 'permission_preview_changed') {
+        this.clearPlanPermissionOverrides(id);
+        this.planPermissionChanged = this.replaceBoolRecord(this.planPermissionChanged, id, true);
+        this.error = 'perm_changed_notice';
+        this.setPlanActionError(id, 'perm_changed_notice');
+        await this.previewPlanPermissions(id);
+        return false;
+      }
       if (data['code'] === 'plan_overlap') {
         const userMessage = typeof data['userMessage'] === 'string' ? (data['userMessage'] as string).trim() : '';
         const todoId = typeof data['todoId'] === 'string' ? (data['todoId'] as string).trim() : '';
@@ -2654,7 +2894,9 @@ export class AssistantFeedModel {
     askedAt: string,
     option: string = '',
     fixedResponse: string = '',
-    choiceLabel: string = ''
+    choiceLabel: string = '',
+    executionMode: string = '',
+    executionRevision: string = ''
   ): Promise<boolean> {
     const run = this.generation;
     const id = (todoId || '').trim();
@@ -2675,6 +2917,8 @@ export class AssistantFeedModel {
     const body = fixedResponse
       ? Wire.payload(['asked_at', 'response'], [round, fixedResponse])
       : Wire.payload(['asked_at', 'option'], [round, option]);
+    if (!fixedResponse && executionMode && executionMode.trim()) body['execution_mode'] = executionMode.trim();
+    if (!fixedResponse && executionRevision && executionRevision.trim()) body['execution_revision'] = executionRevision.trim();
 
     try {
       const response = await repository.call(path, 'POST', body, '', admit);
@@ -2711,6 +2955,12 @@ export class AssistantFeedModel {
           round,
           fixedResponse: (fixedResponse || '').trim() || undefined
         });
+        return false;
+      }
+      if (status === 409 && code === 'execution_permission_changed') {
+        this.decisionOutcomes = this.replaceStringMap(this.decisionOutcomes, key, '');
+        this.decisionErrors = this.replaceStringMap(this.decisionErrors, key, 'perm_changed_notice');
+        await this.refreshTodos(run);
         return false;
       }
       if (code === 'ask_stale') {
@@ -2807,6 +3057,12 @@ export class AssistantFeedModel {
           askId: effectiveAsk,
           origin
         });
+        return false;
+      }
+      if (status === 409 && code === 'execution_permission_changed') {
+        this.decisionOutcomes = this.replaceStringMap(this.decisionOutcomes, key, '');
+        this.decisionErrors = this.replaceStringMap(this.decisionErrors, key, 'perm_changed_notice');
+        await this.refreshTodos(run);
         return false;
       }
       if (code === 'ask_stale') {

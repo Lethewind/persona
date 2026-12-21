@@ -56,6 +56,7 @@ class AndroidHubEditionOracleTests(unittest.TestCase):
         # server/internal/modules/all (including standard-extension wrappers that
         # register module metadata in modules = append(...)).
         observed = {
+            "captures",
             "computer-use",
             "engines-extra", "github", "health", "imessage",
             "lark", "mail", "office", "phone-extra", "recording", "screen-share",

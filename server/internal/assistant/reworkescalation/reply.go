@@ -7,6 +7,15 @@ import "fmt"
 // i18n-ignore: Preserve the supervision message label in the model-facing reply contract.
 const ReviewAgainNote = "When the agent stops again you get a 督办 message to review it again."
 
+// SentNote describes the escalation action in the rework tool receipt so TopOwner handoffs are preserved
+// authoritatively in the transcript rather than disguised as an internal model switch (R9-03).
+func SentNote(action string) string {
+	if action == TopOwner {
+		return "handed to the owner (waits for the user)"
+	}
+	return "started on the next model candidate"
+}
+
 // Reply renders the supervisor's tool result after a rework round was delivered (or escalated). It is a pure move of
 // the root's former inline formatting so the exact words stay stable.
 func Reply(round, cap, maxTotal int, sent, kind string, stalled int, modelLed bool) string {

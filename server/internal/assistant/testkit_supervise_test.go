@@ -2445,6 +2445,11 @@ func requireSupervisionOK(t testing.TB, err error) {
 	}
 }
 
+// keptVisible: a silent supervision_finish on a promoted turn got the visible downgraded no-op (#35468), never a silent receipt.
+func keptVisible(raw string, err error) bool {
+	return err == nil && strings.Contains(raw, `"downgraded":true`) && strings.Contains(raw, `"visibility":"user"`) && !strings.Contains(raw, `"visibility":"silent"`)
+}
+
 func installStaleTestTodo(s *Service, task Todo) {
 	s.todos.mu.Lock()
 	defer s.todos.mu.Unlock()

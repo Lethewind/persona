@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -264,8 +265,13 @@ func (b *JournalBook) Aborted(ctx context.Context, st settingStore, ix proto.Int
 
 // Finished records the one live claim's honest terminal result. An honest result
 // supersedes an unfinished journal's restart-generated cancellation. It returns
-// the persisted entry copy and the save error (the root logs and keeps going).
+// the entry copy and the save error (the root logs and keeps going). A save the
+// store refused because the writer lease was lost rolls the book back to what is
+// durable: that manager must not deliver a result from memory that contradicts
+// the one the next manager recovers from the store. After any other failed save
+// (a busy pool, a dropped connection) the book keeps the result, to deliver it.
 func (b *JournalBook) Finished(ctx context.Context, st settingStore, ix proto.Interaction, createdAt time.Time, fingerprint string, status, text string, finalized bool) (JournalEntry, error) {
+	before, wasHandled := slices.Clone(b.list), b.handled[ix.ID]
 	a, prevSummary := b.UpsertOccurrenceLocked(ix, createdAt, fingerprint)
 	if !a.Finalized {
 		// The one live claim's honest execution result supersedes an unfinished
@@ -282,9 +288,15 @@ func (b *JournalBook) Finished(ctx context.Context, st settingStore, ix proto.In
 	}
 	a.Finalized = a.Finalized || finalized
 	b.MarkHandled(ix.ID)
-	saveErr := b.Save(ctx, st)
 	entry := *a
-	return entry, saveErr
+	err := b.Save(ctx, st)
+	if errors.Is(err, db.ErrWriterLeaseLost) {
+		b.list = before
+		if !wasHandled {
+			delete(b.handled, ix.ID)
+		}
+	}
+	return entry, err
 }
 
 // RetireResult removes exactly the delivered occurrence and persists when the

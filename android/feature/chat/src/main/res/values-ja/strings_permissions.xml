@@ -1,0 +1,13 @@
+<resources>
+    <string name="chat_plan_perm_checking">権限を確認しています…</string>
+    <string name="chat_plan_perm_failed">現在、権限を確認できませんでした。</string>
+    <string name="chat_plan_perm_retry">再確認</string>
+    <string name="chat_plan_perm_changed">前回の確認から権限が変更されました。最新の内容を確認して再承認してください。</string>
+    <string name="chat_plan_perm_start_ready_only">準備済みの %1$d 件を開始</string>
+    <string name="chat_plan_perm_deferred_heading">権限確認待ち（%1$d）</string>
+    <string name="chat_plan_perm_deferred_badge">保留中</string>
+    <string name="chat_plan_perm_partial_summary">%1$d 件を開始しました。残りの %2$d 件は確認までこのカードに残ります。</string>
+    <string name="chat_plan_perm_all_blocked">開始できるタスクはまだありません。上の権限案内を確認してください。</string>
+    <string name="chat_plan_perm_resume_button">確認して残り %1$d 件を開始</string>
+    <string name="chat_plan_perm_apply_preview">権限チェックを更新</string>
+</resources>

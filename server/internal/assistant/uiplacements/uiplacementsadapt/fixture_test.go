@@ -130,6 +130,20 @@ func TestComposerBehaviorAcrossAvailabilityChanges(t *testing.T) {
 	}
 }
 
+func withoutStoredProtectedUndo(t *testing.T, raw json.RawMessage) json.RawMessage {
+	t.Helper()
+	var row map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &row); err != nil {
+		t.Fatal(err)
+	}
+	delete(row, "protected_undo")
+	out, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func matchJSON(t *testing.T, got, want json.RawMessage) {
 	t.Helper()
 	decode := func(raw json.RawMessage) any {
@@ -174,7 +188,9 @@ func TestWireFixtureAppliesEveryNamedOperation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			matchJSON(t, got.Stored, want)
+			// The stored row additionally carries the server-private protected-undo record (pre-image), which is
+			// never part of the wire layout. Compare the layout envelope after removing that internal member.
+			matchJSON(t, withoutStoredProtectedUndo(t, got.Stored), want)
 		})
 	}
 }

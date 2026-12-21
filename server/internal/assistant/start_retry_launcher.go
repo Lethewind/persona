@@ -266,7 +266,7 @@ func (s *Service) retryOn(ctx context.Context, t *PlanTask, m Device, with retry
 		}
 		return retryRefused{err}
 	}
-	if r, bad := s.models().LauncherUnusableNow(ctx, m.ID, name); bad && r.Kind != models.ErrKindNotInTerminal && name != from {
+	if r, bad := s.models().LauncherUnusableNowFor(ctx, m.ID, name, model); bad && r.Kind != models.ErrKindNotInTerminal && name != from {
 		return retryRefused{i18n.Err("assistant-tasks.retry_launcher_unusable", i18n.Args{
 			"launcher": name, "machine": machine, "reason": r.Error, "launchers": alternatives()})}
 	}

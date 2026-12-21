@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentexec/termhost/orcahost"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/workspace"
 	"github.com/nwverse/persona/server/internal/proto"
 	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
@@ -27,10 +28,13 @@ func rejectComposerFields(ctx context.Context, raw json.RawMessage) error {
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return err
 	}
-	for _, key := range []string{"name", "branch_override", "base_ref", "no_parent", "note", "sparse_preset_id", "source_id", "source_url"} {
-		if _, present := in[key]; present {
-			return composerError(worktreeComposerContext(ctx, raw), "composer_required")
-		}
+	keys := make(map[string]struct{}, len(in))
+	for key := range in {
+		keys[key] = struct{}{}
+	}
+	if key, ok := workspace.HasComposerLegacyField(keys); ok {
+		_ = key
+		return composerError(worktreeComposerContext(ctx, raw), "composer_required")
 	}
 	return nil
 }

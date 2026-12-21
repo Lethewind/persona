@@ -3,8 +3,10 @@
 // across four independent storage sources (public, private, sidebar, overview) — never faking cross-source atomicity.
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { t } from "../../../i18n";
-import { getOverviewPrefs, saveOverview } from "../../../lib/overview-cards";
-import { getSidebarPrefs, resetSidebarPrefs, restoreSidebarPrefs } from "../../../lib/sidebar-pages";
+import { getOverviewPrefs } from "../../../lib/overview-cards";
+import { saveOverview } from "../../../lib/overview-card-more";
+import { getSidebarPrefs, resetSidebarPrefs } from "../../../lib/sidebar-pages";
+import { restoreSidebarPrefs } from "../../../lib/sidebar-page-more";
 import type { UIPlacementScope } from "../../../lib/ui-placements-wire";
 import { toast } from "../../../ui/atoms";
 import { WORKBENCH_REGIONS } from "../interface-layout-catalog";

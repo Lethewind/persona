@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistant/northstar"
+	"github.com/nwverse/persona/server/internal/assistant/rulebooks"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -71,7 +72,7 @@ func (r Row) Cells() []any { return r.cells }
 // Snapshot returns the reading-time snapshot, when the row has one.
 func (r Row) Snapshot() any { return r.snapshot }
 
-// Report contains the calendar and all eight weekly aggregations.
+// Report contains the calendar and the standard weekly aggregations and any sampled rule audits.
 type Report struct {
 	readingDay string
 	timeZone   string
@@ -88,7 +89,7 @@ func (r Report) TimeZone() string { return r.timeZone }
 // Weeks returns the four report weeks.
 func (r Report) Weeks() []Week { return r.weeks }
 
-// Rows returns the eight aggregation rows.
+// Rows returns the aggregation rows.
 func (r Report) Rows() []Row { return r.rows }
 
 // Input carries the root's already-read settings and persisted records. Construct it with NewInput and add each read.
@@ -232,8 +233,13 @@ func DailyReadouts(ctx context.Context, manager, hub *db.DB, in Input) ([][]nort
 	return days, nil
 }
 
+type weeklyStore interface {
+	Setting(context.Context, string, any) (bool, error)
+	WorkEventsBetween(context.Context, time.Time, time.Time, []string) ([]db.WorkEvent, error)
+}
+
 // Build computes the report from the daily windows and the root's already-read records.
-func Build(ctx context.Context, manager *db.DB, in Input, days [][]northstar.Readout) (Report, error) {
+func Build(ctx context.Context, manager weeklyStore, in Input, days [][]northstar.Readout) (Report, error) {
 	out := Report{
 		readingDay: in.readingDay,
 		timeZone:   in.timeZone,
@@ -250,7 +256,29 @@ func Build(ctx context.Context, manager *db.DB, in Input, days [][]northstar.Rea
 		sessionsThatMayBeGone(in.agents, in.archives, in.agentsReady, in.now),
 		workersAgentDifference(out.weeks, in.agents, in.agentsReady),
 	}
+	if manager != nil {
+		// An unavailable optional ledger must not hide the standard weekly rows.
+		if history, err := rulebooks.ReadAudits(ctx, manager, in.now); err == nil {
+			out.addRuleAudits(history)
+		}
+	}
 	return out, nil
+}
+
+// Leave the standard rows unchanged for installations without samples. A nil
+// cell means no evidence, distinct from a week of compliant replies.
+func (r *Report) addRuleAudits(history rulebooks.AuditHistory) {
+	row := rowCells("rule_violations", len(r.weeks))
+	anySamples := false
+	for i, w := range r.weeks {
+		if summary := history.Summary(w.since, w.until); summary != nil {
+			row.cells[i] = summary
+			anySamples = true
+		}
+	}
+	if anySamples {
+		r.rows = append(r.rows, row)
+	}
 }
 
 func contains(week Week, at time.Time) bool {

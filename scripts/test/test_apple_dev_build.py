@@ -24,9 +24,9 @@ SWITCH = 'PERSONA_LEAN_DEV_BUILD'
 # What the iPhone app depends on in every build, in project.yml's order, and what only the whole build adds. A package
 # that gives the app more than one product is listed once per product, as package/product.
 ALWAYS = ['LiveCommunicationKit.framework', 'PersonaWire', 'PersonaWidgets', 'PersonaNotify', 'MarkdownUI', 'BeautifulUI',
-          'PersonaSSH', 'PersonaKit', 'PersonaCore', 'PersonaTerminalVT', 'MarqueeGlow', 'PersonaScreenKit',
-          'PersonaInputKit', 'PersonaModuleAPI', 'PersonaNavigationSchedules', 'PersonaIntegrations', 'PersonaAgentSwitch',
-          'TasksKernel/TasksKernel', 'TasksKernel/PersonalTodos', 'TasksKernel/TaskWorkspace']
+          'PersonaSSH', 'PersonaKit', 'PersonaCore', 'PersonaTerminalVT', 'MarqueeGlow', 'SentrySDK/Sentry',
+          'PersonaScreenKit', 'PersonaInputKit', 'PersonaModuleAPI', 'PersonaNavigationSchedules', 'PersonaIntegrations',
+          'PersonaAgentSwitch', 'TasksKernel/TasksKernel', 'TasksKernel/PersonalTodos', 'TasksKernel/TaskWorkspace']
 WHOLE_ONLY = ['PersonaWatch', 'PersonaShare']
 # Scripts that run `xcodegen generate` on a spec other than apple/project.yml, which the switch does not touch.
 OTHER_PROJECTS = {

@@ -198,5 +198,8 @@
   "execution_channels_mismatch": "选择器里可选、但执行渠道不可用的启动器：{count} 个（首个：{first}）",
   "execution_channels_mismatch_hint": "启动器（{launchers}）出现在这台电脑的选择器中，但执行层没有对应的可用渠道。请在「模型设置」中刷新启动器，或检查这台电脑的启动器同步与登录状态",
   "execution_channels_no_alias": "执行目录中没有对应渠道",
-  "execution_channels_item": "{launcher}：{reason}"
+  "execution_channels_item": "{launcher}：{reason}",
+  "clock_skew_ok": "与管理端时钟偏差在正常范围内（{offset}）",
+  "clock_skew_warn": "与管理端时钟偏差为 {offset}（超过 5 秒阈值）",
+  "clock_skew_hint": "请通过 NTP 同步这台电脑的系统时间（或检查管理端主机时间同步），以保证时间戳与日志顺序准确"
 }

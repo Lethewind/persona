@@ -174,6 +174,8 @@ data class CoreTaskAccept(
     val option: String? = null,
     val response: Response? = null,
     val answers: Map<String, String>? = null,
+    @SerialName("execution_mode") val executionMode: String? = null,
+    @SerialName("execution_revision") val executionRevision: String? = null,
 ) {
     @Serializable
     enum class Response {

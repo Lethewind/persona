@@ -43,8 +43,7 @@ nonisolated final class RFBWebSocket: RFBTransport, @unchecked Sendable {
     init(api: APIClient, path: String, pair: String?, protocols: [String] = [], attach: Bool = false) {
         let req = Self.request(url: api.url(path), config: api.config, metadata: api.clientMetadata,
                                language: LanguageStore.shared.launched, pair: pair, protocols: protocols, attach: attach)
-        task = api.session.webSocketTask(with: req)
-        task.delegate = HubRedirects.shared
+        task = api.webSocketTask(with: req)
         task.maximumMessageSize = 64 << 20
         task.resume()
     }

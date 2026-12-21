@@ -229,9 +229,36 @@ internal fun searchTarget(lines: List<ChatLine>, itemId: String): ChatSearchTarg
 internal sealed interface SearchGo {
     data class Expand(val groups: Set<String>) : SearchGo
     data class Scroll(val rowId: String) : SearchGo
+    /** A server `scope="background"` fold needs its dedicated fold_work=1 lazy read; [foldId] is the fold item id. */
+    data class ExpandServerFold(val foldId: String) : SearchGo
     /** The fold is open and its steps are still on the way. */
     data object Waiting : SearchGo
     data object Missing : SearchGo
+}
+
+/** A server background fold placeholder found in the projected lines, standalone or inside a unified group. */
+internal data class ServerFoldReveal(val foldItem: Item, val groupId: String?)
+
+/**
+ * Finds a server `scope="background"` fold placeholder by its fold item id, including one merged into a unified
+ * background group (whose own [ChatLine.Extra] carries the group, not the member). Returns the fold item to load and
+ * the containing group row id to expand first.
+ */
+internal fun serverFoldReveal(lines: List<ChatLine>, foldId: String): ServerFoldReveal? {
+    for (line in lines) {
+        if (line !is ChatLine.Extra) continue
+        when (val payload = line.payload) {
+            is persona.core.domain.tasks.UnifiedFoldMember.ServerFold ->
+                if (payload.id == foldId) return ServerFoldReveal(payload.foldItem, groupId = null)
+            is persona.core.domain.tasks.UnifiedBackgroundGroup -> {
+                val member = payload.members
+                    .filterIsInstance<persona.core.domain.tasks.UnifiedFoldMember.ServerFold>()
+                    .firstOrNull { it.id == foldId }
+                if (member != null) return ServerFoldReveal(member.foldItem, groupId = payload.id)
+            }
+        }
+    }
+    return null
 }
 
 /** Where to go for [itemId]. [foldId] is the unopened fold the hit was fetched from; [foldFailed] are folds that did not load. */
@@ -242,9 +269,19 @@ internal fun searchGo(lines: List<ChatLine>, itemId: String, expanded: Set<Strin
         return SearchGo.Scroll(target.rowId)
     }
     if (foldId != null && foldId !in foldFailed) {
-        val line = foldWorkLine(lines, foldId) ?: return SearchGo.Missing
-        if (line !in expanded) return SearchGo.Expand(expanded + line)
-        return SearchGo.Waiting
+        val line = foldWorkLine(lines, foldId)
+        if (line != null) {
+            if (line !in expanded) return SearchGo.Expand(expanded + line)
+            return SearchGo.Waiting
+        }
+        // Server scope="background" folds render as ChatLine.Extra ServerFold / UnifiedBackgroundGroup, not a Work
+        // line: expand the containing unified group first, then trigger the dedicated lazy fold read (#35946).
+        val server = serverFoldReveal(lines, foldId)
+        if (server != null) {
+            val groupId = server.groupId
+            if (groupId != null && groupId !in expanded) return SearchGo.Expand(expanded + groupId)
+            return SearchGo.ExpandServerFold(foldId)
+        }
     }
     return SearchGo.Missing
 }

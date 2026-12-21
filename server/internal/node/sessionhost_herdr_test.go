@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -43,22 +45,22 @@ func (s *ptyTestSource) setShell(pane string, pid int) {
 	s.shells[pane] = pid
 }
 
-func (s *ptyTestSource) agentPanes(context.Context) ([]host.Agent, error) {
+func (s *ptyTestSource) AgentPanes(context.Context) ([]host.Agent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.agents), nil
 }
 
-func (s *ptyTestSource) ownSession() string { return "own" }
+func (s *ptyTestSource) OwnSession() string { return "own" }
 
-func (s *ptyTestSource) paneShell(_ context.Context, pane string) (int, string, bool, error) {
+func (s *ptyTestSource) PaneShell(_ context.Context, pane string) (int, string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	pid, ok := s.shells[pane]
 	return pid, "server-1", ok, nil
 }
 
-func (s *ptyTestSource) observe(ctx context.Context, pane string, fn func(host.Frame)) error {
+func (s *ptyTestSource) Observe(ctx context.Context, pane string, fn func(host.Frame)) error {
 	s.mu.Lock()
 	frames := slices.Clone(s.frames[pane])
 	s.mu.Unlock()
@@ -69,14 +71,14 @@ func (s *ptyTestSource) observe(ctx context.Context, pane string, fn func(host.F
 	return ctx.Err()
 }
 
-func (s *ptyTestSource) sendText(_ context.Context, pane, text string) error {
+func (s *ptyTestSource) SendText(_ context.Context, pane, text string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.typed = append(s.typed, pane+"="+text)
 	return nil
 }
 
-func (s *ptyTestSource) closePane(_ context.Context, pane string) error {
+func (s *ptyTestSource) ClosePane(_ context.Context, pane string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed = append(s.closed, pane)
@@ -86,7 +88,7 @@ func (s *ptyTestSource) closePane(_ context.Context, pane string) error {
 
 func ptyTestHost(src *ptyTestSource) *herdrSessionHost {
 	h := newHerdrSessionHost(src)
-	h.startMark = func(pid int) string { return fmt.Sprintf("test:%d", pid) }
+	h.SetStartMark(func(pid int) string { return fmt.Sprintf("test:%d", pid) })
 	return h
 }
 
@@ -350,7 +352,7 @@ func TestHandoverSessionHostsRegistersHerdrOnlyWhenDriven(t *testing.T) {
 		t.Fatal("a pty host without a herdr host")
 	}
 	pty := ptyHostOver(&herdrHost{}, true)
-	if pty == nil || !pty.optional {
+	if pty == nil || !pty.Optional() {
 		t.Fatalf("pty host over herdr = %+v, want an optional one", pty)
 	}
 	hosts := handoverSessionHosts(stdio, pty)
@@ -422,9 +424,9 @@ func TestSnapshotListsNoPaneForAnImageWithoutPTY(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			src := ptyTestPanes()
 			pty := ptyTestHost(src)
-			pty.optional = true
+			pty.SetOptional(true)
 			if c.down {
-				pty.src = ptyTestDown{src}
+				pty.SetSource(ptyTestDown{src})
 			}
 			hosts := writeSessionHosts(ptyTestHeadless(), pty, c.target)
 			store := handover.NewStore(t.TempDir())
@@ -455,7 +457,7 @@ func TestSnapshotListsNoPaneForAnImageWithoutPTY(t *testing.T) {
 // ptyTestDown is a herdr whose listing does not answer.
 type ptyTestDown struct{ *ptyTestSource }
 
-func (ptyTestDown) agentPanes(context.Context) ([]host.Agent, error) {
+func (ptyTestDown) AgentPanes(context.Context) ([]host.Agent, error) {
 	return nil, errors.New("herdr: no server")
 }
 

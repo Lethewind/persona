@@ -29,6 +29,7 @@ import { itemRoute } from "../../lib/inbox";
 import { href, navigate, onLinkClick } from "../../lib/router";
 import { composing } from "../../lib/send-history";
 import { todoStageIndex } from "../../lib/todo-stage";
+import type { TodoDecisionOption } from "../../lib/todo-board-wire";
 import { hubHas, useStore } from "../../lib/store";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { ONE_PANE, useMedia } from "../../lib/viewport";
@@ -44,6 +45,7 @@ import { stateName } from "../../lib/state-labels";
 import type { AgentState } from "../../lib/types";
 import { HandoverDialog } from "../../features/tasks/lazy-task-dialog";
 import RolePipelineUpgradeDialog from "../assistant/RolePipelineUpgradeDialog";
+import { ExecutionPermission, primaryExecutionOption, useExecutionChoice } from "../assistant/ExecutionPermission";
 import { DecisionLaterNotice, useDecisionLater } from "../../features/tasks/DecisionLater";
 import { Button, cx, Dialog, IconButton, Loading, Menu, Pill, toast, useMenu } from "../../ui/atoms";
 import { sayStillRunning } from "../../lib/still-running";
@@ -1020,7 +1022,10 @@ export function TaskDetailView({
       try {
         await fn();
       } catch (err) {
-        if (err instanceof ApiError && err.status === 409 && err.code === "ask_stale") {
+        if (err instanceof ApiError && err.code === "execution_permission_changed") {
+          toast(t("assistant-decisionrow.execution_changed"), "error");
+          reload();
+        } else if (err instanceof ApiError && err.status === 409 && err.code === "ask_stale") {
           toast(t("tasks-core.ask_stale"), "ok");
           reload();
           onMutated?.();
@@ -1127,13 +1132,17 @@ export function TaskDetailView({
   const expiredQuestions = visibleAsk?.questions;
   const isExpiredQuestionAsk = Boolean(expiredQuestions?.length);
   const rawOptions = visibleAsk ? askOptions(visibleAsk) : [];
-  const options = rawOptions.length > 0
+  const options: TodoDecisionOption[] = rawOptions.length > 0
     ? rawOptions
     : isExpiredQuestionAsk && expiredQuestions?.length === 1 && !expiredQuestions[0].multi_select && expiredQuestions[0].options?.length
       ? expiredQuestions[0].options
           .filter((o) => o && typeof o.label === "string" && o.label.trim())
           .map((o) => ({ label: o.label, leads_to: o.description ?? "" }))
       : [];
+  const execution = useExecutionChoice(taskId, options, visibleAsk?.asked_at, targetManager);
+  const recommendation = visibleAsk?.recommend;
+  const recommendedOption = recommendation ? options.find((opt) => opt.label === recommendation) ?? options.find((opt) => opt.id === recommendation) : undefined;
+  const primaryExecution = primaryExecutionOption(options, recommendedOption);
   const takeKind = visibleAsk ? askTake(visibleAsk) : undefined;
   const decisionAskId = visibleAsk?.asked_at ? `todo:decision@${visibleAsk.asked_at}` : undefined;
   // a blocked round (#25490) takes only its recorded answer again; Don't handle hands it to the supervisor (#25534)
@@ -1147,12 +1156,12 @@ export function TaskDetailView({
     else toast(t(taken === "recorded" ? "assistant-brief.recorded_not_delivered" : "tasks-core.ask_answered"), "ok");
   };
 
-  const answerAskOption = (option: string) => {
+  const answerAskOption = (answer: { option: string; execution_mode?: string; execution_revision?: string }) => {
     if (!task || !ask || !canWrite) return;
-    void runAction(`opt:${option}`, async () => {
+    void runAction(`opt:${answer.option}`, async () => {
       const res = decisionAskId && ask.outcome === "decide"
-        ? await answerTaskAsk(task.id, decisionAskId, { option }, targetManager)
-        : await acceptTask(task.id, { asked_at: ask.asked_at, option }, targetManager);
+        ? await answerTaskAsk(task.id, decisionAskId, answer, targetManager)
+        : await acceptTask(task.id, { asked_at: ask.asked_at, ...answer }, targetManager);
       answeredToast(res?.delivered);
       onMutated?.();
       reload();
@@ -2472,7 +2481,7 @@ export function TaskDetailView({
                         {canWrite && (
                           <div className="flex flex-wrap gap-1.5">
                             {/* resends a blocked ask option answer */}
-                            <Button tone="primary" size="sm" icon="send" busy={busyAction === `opt:${kept}`} onClick={() => answerAskOption(kept)}>
+                            <Button tone="primary" size="sm" icon="send" busy={busyAction === `opt:${kept}`} onClick={() => answerAskOption({ option: kept })}>
                               {t("todos.ask_resend")}
                             </Button>
                             {/* dismisses a blocked ask option answer */}
@@ -2484,21 +2493,30 @@ export function TaskDetailView({
                       </div>
                     ) : options.length > 0 ? (
                       <div className="flex flex-wrap gap-2">
-                        {options.map((opt) => {
-                          const isRec = Boolean(visibleAsk.recommend && opt.label === visibleAsk.recommend);
-                          return (
+                        {options.map((opt, index) => {
+                          const permission = execution.choiceFor(opt, index);
+                          const isRec = opt === recommendedOption;
+                          const action = (
                             // selects an ask option button in task detail body
                             <Button
                               key={opt.label}
-                              tone={isRec ? "primary" : "secondary"}
+                              tone={isRec || opt === primaryExecution ? "primary" : "secondary"}
                               size="sm"
-                              disabled={!canWrite}
+                              aria-describedby={permission?.id}
+                              disabled={!canWrite || permission?.blocked || Boolean(busyAction)}
                               busy={busyAction === `opt:${opt.label}`}
-                              onClick={() => answerAskOption(opt.label)}
+                              onClick={() => answerAskOption(permission?.answer ?? { option: opt.label })}
                             >
                               {opt.label}
                               {isRec ? ` · ${t("tasks-core.ask_recommended")}` : ""}
                             </Button>
+                          );
+                          if (!permission) return action;
+                          return (
+                            <div key={permission.key} className="flex min-w-0 basis-full flex-col gap-2">
+                              <ExecutionPermission choice={permission} disabled={!canWrite || Boolean(busyAction)} />
+                              {action}
+                            </div>
                           );
                         })}
                       </div>

@@ -97,15 +97,15 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 			}
 			s.recordTerminalOutcome(terminalKey, terminalProbe, terminalToken, err)
 		}
-		result := "ok"
+		result, level := "ok", "INFO" // the line states its level: an error report takes only ERROR (errreport.lineLevel)
 		if bestEffortTimeout {
-			result = "timeout_fallback"
+			result, level = "timeout_fallback", "WARN" // the planned give-up above, not a failure
 		} else if err != nil {
-			result = "error"
+			result, level = "error", "ERROR"
 		}
 		model := cmp.Or(reply.Model, c.Model)
-		s.host.Logf("model_usage purpose=%q operation=%q route=%s provider=%q model=%q result=%s usage_reported=%t input_tokens=%d output_tokens=%d cache_read_input_tokens=%d cache_creation_input_tokens=%d%s",
-			purpose, operation, route, provider, model, result, u != (ai.Usage{}),
+		s.host.Logf("%s model_usage purpose=%s operation=%s route=%s provider=%s model=%s result=%s usage_reported=%t input_tokens=%d output_tokens=%d cache_read_input_tokens=%d cache_creation_input_tokens=%d%s",
+			level, textfmt.LogIdent(purpose), textfmt.LogIdent(operation), route, textfmt.LogIdent(provider), textfmt.LogIdent(model), result, u != (ai.Usage{}),
 			u.InputTokens, u.OutputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens, modelUsageError(err))
 		if bestEffortTimeout && u == (ai.Usage{}) {
 			return

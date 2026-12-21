@@ -367,6 +367,102 @@ func TestFoldEntryDoesNotServeUnfoldedOrOtherRequests(t *testing.T) {
 	}
 }
 
+func TestFoldBackgroundEntryIsolatedFromOtherShapes(t *testing.T) {
+	var c Cache
+	k := keyOf("m", "s")
+	s := Session{rev: 1}
+	bg := []proto.Item{
+		userItem(1, "q1"),
+		assistantItem(2, "a1"),
+		{ID: "fold:u10", Seq: 10, Role: "assistant", Kind: proto.KindFold, Fold: &proto.Fold{Scope: proto.FoldScopeBackground, Rounds: 29, ThroughSeq: 120}},
+		userItem(121, "q2"),
+		assistantItem(122, "a2"),
+	}
+	bgQuery := Query{turns: 2, foldBackground: true}
+	c.Store(k, s, bgQuery, latestPage("h", false, bg...))
+	if got, ok := c.Lookup(k, s, bgQuery); !ok || !reflect.DeepEqual(got.Items(), bg) {
+		t.Fatalf("background fold query = %+v ok=%v", got.Items(), ok)
+	}
+	// Other turns counts and fold_work/raw shapes must not reuse it.
+	if _, ok := c.Lookup(k, s, Query{turns: 1, foldBackground: true}); ok {
+		t.Fatal("background entry served a different turns query")
+	}
+	if _, ok := c.Lookup(k, s, Query{turns: 2, foldWork: true}); ok {
+		t.Fatal("background entry served fold_work query")
+	}
+	if _, ok := c.Lookup(k, s, Query{turns: 2}); ok {
+		t.Fatal("background entry served raw query")
+	}
+	if _, ok := c.Stale(k, s, bgQuery); !ok {
+		t.Fatal("exact background query should serve stale")
+	}
+	if _, ok := c.Stale(k, s, Query{turns: 2, foldWork: true}); ok {
+		t.Fatal("stale background entry must not serve fold_work")
+	}
+}
+
+func TestFoldBackgroundFoldWorkIdentityIsolation(t *testing.T) {
+	// Review #9 (P3): a fold_background=1 page is cached with one exact fold_work identity. The nested work fold is
+	// present only when fold_work=1, so the two must never cross-hit or pollute each other's pages.
+	bgItems := []proto.Item{
+		userItem(1, "q1"),
+		assistantItem(2, "a1"),
+		{ID: "fold:u10", Seq: 10, Role: "assistant", Kind: proto.KindFold, Fold: &proto.Fold{Scope: proto.FoldScopeBackground, Rounds: 2, ThroughSeq: 12}},
+		userItem(121, "q2"),
+		assistantItem(122, "a2"),
+	}
+	page := latestPage("h", false, bgItems...)
+
+	t.Run("fold_work=0 entry does not serve fold_work=1", func(t *testing.T) {
+		var c Cache
+		k := keyOf("m", "s")
+		s := Session{rev: 1}
+		noWork := Query{turns: 2, foldBackground: true}
+		withWork := Query{turns: 2, foldBackground: true, foldWork: true}
+		c.Store(k, s, noWork, page)
+		if _, ok := c.Lookup(k, s, noWork); !ok {
+			t.Fatal("exact fold_work=0 background query must hit")
+		}
+		if _, ok := c.Lookup(k, s, withWork); ok {
+			t.Fatal("fold_work=1 must not reuse a fold_work=0 background entry (missing nested work folds)")
+		}
+	})
+
+	t.Run("fold_work=1 entry does not serve fold_work=0", func(t *testing.T) {
+		var c Cache
+		k := keyOf("m", "s")
+		s := Session{rev: 1}
+		noWork := Query{turns: 2, foldBackground: true}
+		withWork := Query{turns: 2, foldBackground: true, foldWork: true}
+		c.Store(k, s, withWork, page)
+		if _, ok := c.Lookup(k, s, withWork); !ok {
+			t.Fatal("exact fold_work=1 background query must hit")
+		}
+		if _, ok := c.Lookup(k, s, noWork); ok {
+			t.Fatal("fold_work=0 must not reuse a fold_work=1 background entry (unexpected nested work folds)")
+		}
+	})
+}
+
+func TestQueryFromFoldBackground(t *testing.T) {
+	q := QueryFrom(url.Values{"fold_background": {"1"}, "turns": {"2"}})
+	if !q.foldBackground || q.turns != 2 || !q.backgroundFoldQuery() {
+		t.Fatalf("QueryFrom = %+v", q)
+	}
+	// Cursor/range/strict shapes are not the supported latest-turn background fold.
+	for _, bad := range []Query{
+		{foldBackground: true, turns: 2, after: true},
+		{foldBackground: true, turns: 2, beforeSeq: 3},
+		{foldBackground: true, turns: 2, foldRange: true},
+		{foldBackground: true, turns: 2, strict: true},
+		{foldBackground: true, turns: 0},
+	} {
+		if bad.backgroundFoldQuery() {
+			t.Fatalf("unsupported shape accepted: %+v", bad)
+		}
+	}
+}
+
 func TestFoldItemWithoutLatestThinkingCountsAndCaches(t *testing.T) {
 	var c Cache
 	k := keyOf("m", "s")

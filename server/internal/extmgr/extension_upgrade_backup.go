@@ -33,10 +33,20 @@ type pendingBackup struct {
 	restore  bool   // an automatic rollback is about to commit
 }
 
+// restoreFailure is the last data-directory restore error for a storage key,
+// recorded by the runtime reconciliation that performs the restore before the
+// old program starts. watchUpgrade consumes it to make the rollback verdict
+// honest.
+type restoreFailure struct {
+	to  string
+	err error
+}
+
 // pendingBackups are the snapshots held for a rollback, by storage key.
 type pendingBackups struct {
-	mu sync.Mutex
-	m  map[string]pendingBackup
+	mu       sync.Mutex
+	m        map[string]pendingBackup
+	failures map[string]restoreFailure
 }
 
 func (b *pendingBackups) hold(key string, p pendingBackup) {
@@ -75,6 +85,40 @@ func (b *pendingBackups) drop(key, to string) {
 		}
 	}
 	delete(b.m, key)
+}
+
+// recordRestoreFailure remembers a data-directory restore failure for key's
+// rolled-back version so watchUpgrade can report the rollback as not fully
+// successful and pause automatic attempts on the slot.
+func (b *pendingBackups) recordRestoreFailure(key, to string, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.failures == nil {
+		b.failures = map[string]restoreFailure{}
+	}
+	b.failures[key] = restoreFailure{to: to, err: err}
+}
+
+// takeRestoreFailure returns and clears a recorded restore failure for key/to.
+func (b *pendingBackups) takeRestoreFailure(key, to string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	f, ok := b.failures[key]
+	if !ok || f.to != to {
+		return nil
+	}
+	delete(b.failures, key)
+	return f.err
+}
+
+// clearRestoreFailure drops a stale restore failure for the version that was
+// just restored successfully (or for an explicit retry).
+func (b *pendingBackups) clearRestoreFailure(key, to string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if f, ok := b.failures[key]; ok && (to == "" || f.to == to) {
+		delete(b.failures, key)
+	}
 }
 
 // backupBeforeUpgrade gets extension p ready for its automatic upgrade to next (version to): upgrade.prepare when p
@@ -150,16 +194,18 @@ func (ps *extensions) upgradeHealth(ctx context.Context, id string, hp *hubExten
 	return ""
 }
 
-// rollBackUpgrade commits the rollback of the watched version. Its registry callback restores data before starting
-// the previous runtime, once the package rollback has succeeded.
-func (ps *extensions) rollBackUpgrade(ctx context.Context, p *extension.Extension, hp *hubExtension, backup *pendingBackup, why string) (bool, string) {
+// rollBackUpgrade commits the rollback of the watched version. Its registry
+// callback restores data before starting the previous runtime, once the
+// package rollback has succeeded. The verdict distinguishes a committed
+// rollback whose data restore failed from a failed rollback commit.
+func (ps *extensions) rollBackUpgrade(ctx context.Context, p *extension.Extension, hp *hubExtension, backup *pendingBackup, why string) (int, string) {
 	id, key, to := p.Record.ID, p.Record.StorageKey(), p.Record.Version
 	ps.packageMu.Lock()
 	defer ps.packageMu.Unlock()
 	unlock := ps.lockRuntime(id)
 	if ctx.Err() != nil || ps.runtimeAt(id) != hp || !sameExtensionRevision(ps.reg.SnapshotExact(id), p) {
 		unlock()
-		return false, ""
+		return watchSuperseded, ""
 	}
 	if backup != nil {
 		held := *backup
@@ -173,15 +219,26 @@ func (ps *extensions) rollBackUpgrade(ctx context.Context, p *extension.Extensio
 	if err != nil {
 		ps.logf("plugin %s: rollback: %v", id, err)
 		ps.apply(ps.storageRuntimeContext(), id)
-		return false, ""
+		return watchRollbackFailed, err.Error()
 	}
-	return true, why
+	// The rollback's change hook reconciles the old runtime. It restores the
+	// snapshot before starting that program; retrieve the restore result here.
+	if rerr := ps.upgradeBackups.takeRestoreFailure(key, to); rerr != nil {
+		return watchRestoreFailed, rerr.Error()
+	}
+	return watchRolledBack, why
 }
 
-func (ps *extensions) restoreUpgradeBackup(id string, held pendingBackup) {
+// restoreUpgradeBackup puts the snapshot back before the old program starts.
+// It returns the error so the caller can keep the failure diagnostic instead
+// of logging only and launching on the new version's data.
+func (ps *extensions) restoreUpgradeBackup(id string, held pendingBackup) error {
 	if err := ps.reg.RestoreData(id, held.backup); err != nil {
 		ps.logf("plugin %s: putting back its data from before %s: %v (its data stays as %s left it)", id, held.to, err, held.to)
-	} else {
-		ps.logf("plugin %s: its data is back as %s left it", id, held.from)
+		ps.upgradeBackups.recordRestoreFailure(ps.reg.StorageKeyOf(id), held.to, err)
+		return err
 	}
+	ps.upgradeBackups.clearRestoreFailure(ps.reg.StorageKeyOf(id), held.to)
+	ps.logf("plugin %s: its data is back as %s left it", id, held.from)
+	return nil
 }

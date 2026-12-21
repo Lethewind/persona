@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -7,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -269,4 +273,65 @@ func TestAgyIsACPRecognizesLeadingGlobalFlags(t *testing.T) {
 			t.Fatalf("agyBrainHolders = %v (ok=%v), want live + unreadPID only", open, ok)
 		}
 	})
+}
+
+// On a busy machine, several terminal processes can exhaust the shared
+// presence budget even when each individual file list is readily available.
+// An inconclusive scan blocks even an unrelated Companion's first message.
+func TestAgyBrainHoldersShareProbeBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		oldProcs, oldFiles, oldACP := agyListProcs, agyProcFiles, agyIsACP
+		defer func() { agyListProcs, agyProcFiles, agyIsACP = oldProcs, oldFiles, oldACP }()
+		agyListProcs = func(context.Context) (map[int]proc, error) {
+			return map[int]proc{42101: {cmd: "agy"}, 42102: {cmd: "agy"}, 42103: {cmd: "agy"}, 42104: {cmd: "agy"}}, nil
+		}
+		agyIsACP = func(pid int) bool { return pid == 42104 }
+		agyProcFiles = func(ctx context.Context, pid int) ([]string, bool) {
+			if pid == 42104 {
+				t.Error("examined the companion's own worker")
+			}
+			select {
+			case <-ctx.Done():
+				return nil, false
+			case <-time.After(agyPresenceProbeTimeout * 2 / 5):
+			}
+			if pid == 42101 {
+				return []string{"/root/brain/" + agyTestID}, true
+			}
+			return nil, true
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), agyPresenceProbeTimeout)
+		defer cancel()
+		open, ok := agyBrainHolders(ctx)
+		if !ok || len(open[agyTestID]) != 1 || agyBrainState(agyLockMissing, agyOtherTestID+".lock", open, ok) != agyLockMissing {
+			t.Fatalf("presence timed out or lost a terminal holder: ok=%v, open=%v", ok, open)
+		}
+	})
+}
+
+func TestAgyBrainHoldersMultipleBatches(t *testing.T) {
+	oldProcs, oldFiles, oldACP := agyListProcs, agyProcFiles, agyIsACP
+	t.Cleanup(func() { agyListProcs, agyProcFiles, agyIsACP = oldProcs, oldFiles, oldACP })
+	live := os.Getppid()
+	agyListProcs = func(context.Context) (map[int]proc, error) {
+		ps := map[int]proc{live: {ppid: 1, cmd: "agy"}}
+		for i := range 8 {
+			ps[(1<<30)+i] = proc{ppid: 1, cmd: "agy"}
+		}
+		return ps, nil
+	}
+	agyIsACP = func(int) bool { return false }
+	agyProcFiles = func(_ context.Context, pid int) ([]string, bool) {
+		if pid == 1<<30 {
+			return nil, false
+		} // exited between enumeration and inspection
+		return []string{"/a/brain/" + agyTestID}, true
+	}
+	if open, ok := agyBrainHolders(t.Context()); !ok || len(open[agyTestID]) != 8 {
+		t.Fatalf("missed holders across batches: %v, %v", open, ok)
+	}
+	agyProcFiles = func(_ context.Context, pid int) ([]string, bool) { return nil, pid != live }
+	if _, ok := agyBrainHolders(t.Context()); ok {
+		t.Fatal("incomplete scan treated a live process as absent")
+	}
 }

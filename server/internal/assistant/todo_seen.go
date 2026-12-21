@@ -20,39 +20,19 @@ import (
 
 // seeTodo marks todo id seen now, or with seen false takes the mark off (Undo); db.ErrTodoNotFound when it is not there.
 func (s *Service) seeTodo(ctx context.Context, id string, seen bool) (Todo, error) {
-	s.todos.writing.Lock()
-	cur, ok := s.todoNow(id)
-	if !ok {
-		s.todos.writing.Unlock()
-		return Todo{}, db.ErrTodoNotFound
-	}
 	var at *time.Time
 	if seen {
-		now := time.Now().UTC()
-		at = &now
+		at = new(time.Now().UTC())
 	}
-	var row *db.TodoRow
-	if st := s.todoDB(); st != nil {
-		var err error
-		if row, err = st.SeeTodo(ctx, id, at); err != nil {
-			s.todos.writing.Unlock()
-			return Todo{}, err
-		}
-	} else {
-		r := todoRowOf(cur)
-		r.SeenAt = at
-		if at == nil {
-			r.AutoSeenUndone = true
-		}
-		row = &r
-	}
-	out, _, applied := s.setTodoRow(id, *row, nil)
-	s.todos.writing.Unlock()
-	if !applied {
-		return Todo{}, db.ErrTodoNotFound // deleted meanwhile
-	}
-	s.todosChanged(ctx) // the other devices read the list again: it moves there too
-	return out, nil
+	return s.markTodo(ctx, id, func(st todoStore) (*db.TodoRow, error) { return st.SeeTodo(ctx, id, at) },
+		func(r *db.TodoRow) error {
+			r.SeenAt = at
+			if at == nil {
+				r.AutoSeenUndone = true
+			}
+			return nil
+		})
+
 }
 
 // todoCompletion is one completion of a to-do as the writer that closed it saw it: the to-do, when it was closed and

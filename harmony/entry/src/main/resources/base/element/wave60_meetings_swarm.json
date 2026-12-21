@@ -173,6 +173,22 @@
       "value": "Unable to refresh Swarm Board"
     },
     {
+      "name": "swarm_threads_heading",
+      "value": "Threads"
+    },
+    {
+      "name": "swarm_role_coordinator",
+      "value": "Coordinator"
+    },
+    {
+      "name": "swarm_truncated_notice",
+      "value": "Showing latest messages"
+    },
+    {
+      "name": "swarm_fleet_active_tally",
+      "value": "Active Swarms: {count} · {working}/{total} workers"
+    },
+    {
       "name": "meetings_rule_title_pending",
       "value": "Unsaved — add keywords and tap Save to turn on"
     },

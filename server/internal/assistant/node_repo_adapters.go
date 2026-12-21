@@ -20,7 +20,7 @@ type nodeRepositoryAdapters struct {
 }
 
 func (s *Service) nodeRepositoryAdapters() nodeRepositoryAdapters {
-	return nodeRepositoryAdapters{devs: s.physicalDevices(), cache: &s.nodeRepoInventory}
+	return nodeRepositoryAdapters{devs: s.logicalHistory().PhysicalDevices(), cache: &s.nodeRepoInventory}
 }
 
 // adapters is n as the package's value: the inventory and the routing are nodeadapters'.

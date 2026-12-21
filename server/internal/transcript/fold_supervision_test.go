@@ -40,6 +40,7 @@ func TestFoldPreservesSupervisionVisibility(t *testing.T) {
 	}{
 		{"notification", "mcp__persona__notify_user", `{}`, "Notification sent.", false, true},
 		{"question", "mcp__persona__ask_user", `{}`, "The user answered.", false, true},
+		{"urgent-call", "mcp__persona__urgent_call", `{}`, "Urgent alert sent.", false, true},
 		{"explicit", "mcp__persona__supervision_finish", `{"visibility":"user"}`, `{"visibility":"user","summary":"Decision needed."}`, false, true},
 		{"downgraded-promoted-silent", "mcp__persona__supervision_finish", `{"visibility":"silent"}`, `{"downgraded":true,"level":"user","noop":true,"ok":true,"reason":"already_visible","requested_visibility":"silent","summary":"Already notified.","visibility":"user"}`, false, true},
 		{"failed-silent", "mcp__persona__supervision_finish", `{"visibility":"silent"}`, `{"visibility":"silent"}`, true, false},
@@ -421,5 +422,82 @@ func TestStripToolResultTimestampHeaders(t *testing.T) {
 				t.Fatalf("StripToolResultTimestampHeaders(%q) = %q, want %q", tc.input, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestFoldPreservesOwnerAlertAttemptOnFailedCalls(t *testing.T) {
+	cases := []struct {
+		name  string
+		tool  string
+		input string
+		res   string
+		isErr bool
+		want  bool
+	}{
+		{"failed notify_user", "mcp__persona__notify_user", `{}`, "delivery failed", true, true},
+		{"failed ask_user", "mcp__persona__ask_user", `{}`, "delivery failed", true, true},
+		{"failed urgent_call", "mcp__persona__urgent_call", `{}`, "delivery failed", true, true},
+		{"failed task_review needs_user", "mcp__persona__task_review", `{"verdict":"needs_user"}`, "failed", true, true},
+		{"failed task_review accepted user_check", "mcp__persona__task_review", `{"verdict":"accepted","user_check":true}`, "failed", true, true},
+		{"failed task_review accepted", "mcp__persona__task_review", `{"verdict":"accepted"}`, "failed", true, true},
+		{"internal accepted task_review ok", "mcp__persona__task_review", `{"verdict":"accepted"}`, `{"background":true}`, false, false},
+		{"failed ask_escalate", "mcp__persona__ask_escalate", `{}`, "failed", true, true},
+		{"internal ask_escalate ok", "mcp__persona__ask_escalate", `{}`, `{"background":true}`, false, false},
+		{"failed supervision_finish user", "mcp__persona__supervision_finish", `{"visibility":"user"}`, "failed", true, true},
+		{"silent supervision_finish", "mcp__persona__supervision_finish", `{"visibility":"silent"}`, `{"visibility":"silent"}`, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			items := []proto.Item{
+				{ID: "thought", Seq: 1, Kind: proto.KindThinking, Text: "Checking owner-facing tool."},
+				{ID: "call", Seq: 2, Kind: proto.KindToolUse, ToolUseID: "c1", ToolName: tc.tool, ToolInput: json.RawMessage(tc.input)},
+				{ID: "res", Seq: 3, Kind: proto.KindToolResult, ToolUseID: "c1", Text: tc.res, IsError: tc.isErr},
+			}
+			if got := HasOwnerAlertAttempt(items); got != tc.want {
+				t.Fatalf("HasOwnerAlertAttempt(unfolded) = %v, want %v", got, tc.want)
+			}
+			folded := FoldWork(items)
+			if got := HasOwnerAlertAttempt(folded); got != tc.want {
+				t.Fatalf("HasOwnerAlertAttempt(folded) = %v, want %v (folded=%+v)", got, tc.want, folded)
+			}
+		})
+	}
+}
+
+func TestClippedDispatcherAndReusedToolIDFailVisible(t *testing.T) {
+	// R06: clipped persona_tool_call envelope (zz_persona_clipped) and incomplete Stored must fail visible.
+	clippedDispatcher := []proto.Item{
+		{ID: "c1", Seq: 1, Kind: proto.KindToolUse, ToolUseID: "d1", ToolName: "mcp__persona__persona_tool_call",
+			ToolInput: json.RawMessage(`{"name":"ask_user","arguments":{},"zz_persona_clipped":{"note":"clipped"}}`)},
+		{ID: "r1", Seq: 2, Kind: proto.KindToolResult, ToolUseID: "d1", Text: "failed", IsError: true},
+	}
+	if !HasOwnerAlertAttempt(clippedDispatcher) {
+		t.Fatal("R06: clipped persona_tool_call envelope bypassed HasOwnerAlertAttempt")
+	}
+	incompleteDispatcher := []proto.Item{
+		{ID: "c1", Seq: 1, Kind: proto.KindToolUse, ToolUseID: "d2", ToolName: "persona.persona_tool_call",
+			ToolInput: json.RawMessage(`{"name":"read_file","arguments":{}}`), Stored: &proto.StoredItem{Complete: false}},
+	}
+	if !HasOwnerAlertAttempt(incompleteDispatcher) {
+		t.Fatal("R06: incomplete Stored persona_tool_call bypassed HasOwnerAlertAttempt")
+	}
+
+	// R19: reused ToolUseID across calls cannot borrow a later call's internal receipt.
+	reused := []proto.Item{
+		{ID: "c1", Seq: 1, Kind: proto.KindToolUse, ToolUseID: "t1", ToolName: "mcp__persona__ask_escalate"},
+		{ID: "r1", Seq: 2, Kind: proto.KindToolResult, ToolUseID: "t1", Text: "escalate failed", IsError: true},
+		{ID: "c2", Seq: 3, Kind: proto.KindToolUse, ToolUseID: "t1", ToolName: "mcp__persona__ask_escalate"},
+		{ID: "r2", Seq: 4, Kind: proto.KindToolResult, ToolUseID: "t1", Text: `{"background":true}`},
+	}
+	if !HasOwnerAlertAttempt(reused) {
+		t.Fatal("R19: failed ask_escalate borrowed later call's background receipt via reused ToolUseID")
+	}
+	reusedUnpaired := []proto.Item{
+		{ID: "c1", Seq: 1, Kind: proto.KindToolUse, ToolUseID: "t1", ToolName: "mcp__persona__ask_escalate"},
+		{ID: "c2", Seq: 2, Kind: proto.KindToolUse, ToolUseID: "t1", ToolName: "mcp__persona__ask_escalate"},
+		{ID: "r2", Seq: 3, Kind: proto.KindToolResult, ToolUseID: "t1", Text: `{"background":true}`},
+	}
+	if !HasOwnerAlertAttempt(reusedUnpaired) {
+		t.Fatal("R19: unpaired ask_escalate borrowed later call's background receipt via reused ToolUseID")
 	}
 }

@@ -24,16 +24,19 @@ try {
   // The language's catalog loads before the rest of the app: their modules call t() as they load (docs/web/web.md "Internationalization").
   // The build waits only for startup strings. Its lazy imports wait for their catalog tier.
   // React and the PWA helper say no t(), so they load alongside it rather than after it.
-  // An overlay's history entry a reload left behind goes before the app reads the address (lib/back-close.ts, #5134).
+  // An overlay's history entry a reload left behind goes before the app reads the address (lib/back-close.ts, #5134),
+  // but lib/back-close.ts is bundled into app-first alongside modules that call t() at module scope (e.g.
+  // lib/state-labels.ts and lib/agent-filter.ts), so importing it must wait until startI18n()/initI18n() resolves.
   const [, { StrictMode, createElement }, { createRoot }, { startPWA }] = await Promise.all([
     import.meta.env.DEV ? initI18n() : startI18n(undefined, deferMainRestCatalog),
     import("react"),
     import("react-dom/client"),
     import("./lib/pwa"),
-    import("./lib/back-close").then((m) => m.settleOverlayEntry()).catch(() => {}),
   ]);
 
   startPWA();
+
+  await import("./lib/back-close").then((m) => m.settleOverlayEntry()).catch(() => {});
 
   // A module's page of its own (the live screen): no sign-in flow, no sidebar, and its code loads only there. While its
   // module is off the address is an unknown one, and its fragment (a token the app meant for that page) goes before App

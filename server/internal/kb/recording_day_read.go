@@ -71,3 +71,14 @@ func (e *Engine) recordingName(r *Recording) string {
 	}
 	return e.Store.recordingName(r)
 }
+
+// EntryInRange matches a civil date only when the query contains that entire
+// archive day. Modification feeds still use the actual write instant.
+func (e *Engine) EntryInRange(en Entry, byModified bool, since, until time.Time) bool {
+	if en.RecordingDate != "" && !(byModified && !en.ModifiedAt.IsZero()) {
+		start, end, ok := recordingwire.DayStart(en.RecordingDate, e.Store.Zone())
+		return ok && !start.Before(since) && (until.IsZero() || !end.After(until))
+	}
+	at := EntryTime(en, byModified)
+	return !at.Before(since) && (until.IsZero() || at.Before(until))
+}

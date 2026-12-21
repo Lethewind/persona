@@ -271,6 +271,10 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				resp = assistantwire.MCPLocalToolsReply{MCPToolsReply: assistantwire.MCPToolsReply{Tools: []proto.Tool{}}, HideWorkSearch: true}
 				break
 			}
+			if req.MCPScope == nodeclient.MCPScopeAgyAgent && !n.authorizeAgyAgentMCP(c, peerLine, req, isDesktop) {
+				resp = assistantwire.MCPLocalToolsReply{MCPToolsReply: assistantwire.MCPToolsReply{Tools: []proto.Tool{}}, HideWorkSearch: true}
+				break
+			}
 			if isDesktop {
 				if deskConn == nil {
 					resp = assistantwire.MCPLocalToolsReply{MCPToolsReply: assistantwire.MCPToolsReply{Tools: []proto.Tool{}}, HideWorkSearch: true}
@@ -395,10 +399,17 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 			}
 			var res proto.ToolResult
 			var desktopAuth desktopCallAuth
+			var peerLine []int
 			if pid, err := peerPID(c); err == nil {
-				desktopAuth = n.authorizeDesktopCaller(ctx, lineage(pid, parentPID), req, req.SessionID, "mcp")
+				peerLine = lineage(pid, parentPID)
+				desktopAuth = n.authorizeDesktopCaller(ctx, peerLine, req, req.SessionID, "mcp")
 			}
-			if desktopAuth.isDesktop {
+			if req.MCPScope == nodeclient.MCPScopeAgyAgent {
+				if !n.authorizeAgyAgentMCP(c, peerLine, req, desktopAuth.isDesktop) {
+					resp = proto.TextResult("Persona Agent tools are only available in Persona-started Antigravity CLI sessions.", true)
+					break
+				}
+			} else if desktopAuth.isDesktop {
 				if desktopAuth.sessionID == "" {
 					resp = proto.TextResult(desktopAuth.refusalMsg, true)
 					break
@@ -511,6 +522,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				mcpSID = n.guestMCPSessionID(sid)
 			}
 			params := req.MCPCallParams(mcpSID, assistant, guest, mcpOpID(req.OpID))
+			assistantwire.MarkVerifiedSecretStoreCaller(params, req.Name, assistant, guest, desktopAuth.isDesktop)
 			if !desktopAuth.isDesktop && assistantwire.IsResourceLaneTool(req.Name) {
 				params["verified_lane_caller"] = true
 			}
@@ -534,13 +546,14 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 					params["wait_updates"], params["call_id"] = true, waitID
 				}
 			}
+			tvOwner := n.captureToolViewOwner(viewSession)
 			if err := n.peer.Call(ctx, "mcp.call", params, &res); err != nil {
 				res = proto.TextResult("Persona hub error: "+err.Error(), true)
 			}
 			if res.IsError && res.ErrorKind == toolschema.Outdated {
 				localext.EvictSession(&n.toolVisibility, mcpSID)
 			}
-			n.toolViews.stripResult(viewSession, req.Name, &res)
+			n.stripToolViewsForOwner(tvOwner, req.Name, &res)
 			resp = res
 		default:
 			if strings.HasPrefix(req.Kind, "bundle_update.") && (n.guestOrUnloadedAssistantSockCaller(ctx, c)) {

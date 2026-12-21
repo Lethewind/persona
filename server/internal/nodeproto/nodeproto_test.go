@@ -195,3 +195,42 @@ func TestComputerInspectCapabilityAnnouncedAndOptional(t *testing.T) {
 		t.Fatalf("%q is required: managers must keep driving older nodes without it", ComputerInspect)
 	}
 }
+
+func TestFallsBackToLegacyCallAndRetireCancel(t *testing.T) {
+	for _, m := range []string{StopIfIdle, RetireGuarded, SessionClose, SessionArchiveGuarded} {
+		if !SupportsRetireCancel(m) {
+			t.Fatalf("SupportsRetireCancel(%q) = false, want true", m)
+		}
+	}
+	if !FallsBackToLegacyCall(SessionClose) {
+		t.Fatal("FallsBackToLegacyCall(SessionClose) = false, want true")
+	}
+	for _, m := range []string{StopIfIdle, RetireGuarded, SessionArchiveGuarded, "session.send"} {
+		if FallsBackToLegacyCall(m) {
+			t.Fatalf("FallsBackToLegacyCall(%q) = true, want false", m)
+		}
+	}
+}
+
+func TestNativeIdleCapabilityAnnouncedAndOptional(t *testing.T) {
+	if !slices.Contains(Announced, NativeIdle) || slices.Contains(Required, NativeIdle) {
+		t.Fatal("nodes must advertise native idle without excluding older peers")
+	}
+}
+
+func TestStopLossSyncOptionalAndControlLane(t *testing.T) {
+	if StopLossSync != "stoploss_sync_v1" {
+		t.Fatalf("StopLossSync = %q, want stoploss_sync_v1", StopLossSync)
+	}
+	if !slices.Contains(Announced, StopLossSync) {
+		t.Fatalf("Announced lacks %q", StopLossSync)
+	}
+	if slices.Contains(Required, StopLossSync) {
+		t.Fatalf("%q must be optional, never in Required", StopLossSync)
+	}
+	for _, name := range []string{MethodStopLossSync, EventStopLossSync} {
+		if !slices.Contains(ControlLane, name) {
+			t.Fatalf("ControlLane lacks %q", name)
+		}
+	}
+}

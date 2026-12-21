@@ -53,3 +53,72 @@ func send() { _ = map[string]any{} }
 		t.Fatalf("untyped payloads on lines %v, want [2 3 4 6]", lines)
 	}
 }
+
+// TestWave10DualPathExecutionRecognition pins the Plan C hybrid window (#33387
+// W10-1a0): the new internal/node/<domain> execution homes are recognized as device
+// execution domains with the same no-node/manager-import edge as the legacy top-level
+// roots, while the shared contract roots (taskworkspace/preview) and the dual-host
+// usagemeter/local are not promoted into the strict execution set.
+func TestWave10DualPathExecutionRecognition(t *testing.T) {
+	for _, pkg := range []string{
+		"internal/node/agentexec",
+		"internal/node/agentexec/codex",
+		"internal/node/sessionexec",
+		"internal/node/hooks/hookreceipt",
+		"internal/node/execpolicy",
+		"internal/node/machineops",
+		"internal/node/larkgate",
+	} {
+		if !executionDomain(pkg) {
+			t.Errorf("executionDomain(%q) = false, want true for the Wave 10 node home", pkg)
+		}
+	}
+	for _, pkg := range []string{
+		"internal/agentexec", // legacy top-level path stays recognized
+		"internal/sessionexec",
+		"internal/hooks",
+		"internal/execpolicy",
+	} {
+		if !executionDomain(pkg) {
+			t.Errorf("executionDomain(%q) = false, want true for the legacy top-level domain", pkg)
+		}
+	}
+	for _, pkg := range []string{
+		"internal/node/secgate", // ordinary node domain, not an executionDomain root
+		"internal/taskworkspace",
+		"internal/preview",
+		"internal/usagemeter",
+		"internal/usagemeter/local",
+		"internal/node/agentexecutive", // segment look-alike
+	} {
+		if executionDomain(pkg) {
+			t.Errorf("executionDomain(%q) = true, want false (contract/dual-host/look-alike)", pkg)
+		}
+	}
+
+	// A file under the new node agentexec home that imports the node root or a manager
+	// package must be reported exactly like the legacy domain edge.
+	files := []goFile{
+		{pkg: "internal/node/agentexec/codex", imports: []string{modulePath + "internal/node"}},
+		{pkg: "internal/node/hooks", imports: []string{modulePath + "internal/assistant"}},
+	}
+	got := executionImportProblems(files)
+	want := []string{
+		"internal/node/agentexec/codex -> internal/node",
+		"internal/node/hooks -> internal/assistant",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("dual-path forbidden edges = %v, want %v", got, want)
+	}
+
+	// The dual-host collector is registered and is not promoted into the strict
+	// execution-domain set (it stays at its top-level path in W10-2).
+	if !slices.Contains(dualHostCollectors, "internal/usagemeter/local") {
+		t.Fatal("dualHostCollectors must register internal/usagemeter/local")
+	}
+	for _, root := range dualHostCollectors {
+		if executionDomain(root) {
+			t.Errorf("dual-host collector %q must not be classified as a strict execution domain", root)
+		}
+	}
+}

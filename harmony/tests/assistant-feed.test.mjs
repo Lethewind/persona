@@ -1038,3 +1038,68 @@ test('answerTodoDecision and dismissTodoDecision share a synchronous mutex per d
   assert.equal(await p3, true);
   assert.equal(await p4, true);
 });
+
+test('setPlanPermissionOverride re-previews with task edits and startPlan submits the fresh snapshot', async () => {
+  const planId = 'plan-perm-override';
+  const taskPlan = {
+    id: planId,
+    conversation: conversationId,
+    state: 'open',
+    tasks: [{ title: 'Update config', machine: 'm1', cwd: '/app', permission: 'auto' }]
+  };
+  const previewBodies = [];
+  const startBodies = [];
+  let previewCount = 0;
+  const f = fixture(async (call) => {
+    if (call.path.includes('/feed?')) return feedPage([{ id: 'i1', kind: 'plan', ref: planId, body: { plan: taskPlan } }], { [planId]: taskPlan });
+    if (call.path.startsWith('/api/v1/todos')) return { todos: [] };
+    if (call.path.endsWith('/permission-preview')) {
+      previewBodies.push(call.body);
+      previewCount++;
+      const requested = call.body?.tasks?.[0]?.permission || 'auto';
+      return {
+        ready_count: 1,
+        blocked_count: 0,
+        permissions: [{
+          requested,
+          effective: requested,
+          source: requested === 'default' ? 'explicit' : 'agent',
+          revision: previewCount === 1 ? 'rev-initial-1' : 'rev-fresh-2',
+          allowed_modes: ['default', 'auto'],
+          machine: 'm1',
+          workspace: '/app',
+          agent: 'claude'
+        }]
+      };
+    }
+    if (call.path.endsWith('/permission-start')) {
+      startBodies.push(call.body);
+      return { plan: { ...taskPlan, state: 'started', tasks: [{ ...taskPlan.tasks[0], todo_id: 't1' }] } };
+    }
+    if (call.path.startsWith('/api/v1/task-plans/' + planId)) return { plan: taskPlan };
+    if (call.path.startsWith('/api/v1/task-plans')) return { plans: [taskPlan] };
+    return {};
+  });
+  f.model.features = ['permissions.task-plan-preview'];
+  const feed = new AssistantFeedModel();
+  await feed.open(f.model, f.row);
+  assert.equal(await feed.previewPlanPermissions(planId), true);
+  assert.equal(feed.planPermissionPreview(planId).permissions[0].revision, 'rev-initial-1');
+
+  feed.setPlanPermissionOverride(planId, 0, 'default');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.equal(previewBodies.length, 2);
+  assert.deepEqual(previewBodies[1], { tasks: [{ permission: 'default' }] });
+  const freshReview = feed.planPermissionPreview(planId);
+  assert.equal(freshReview.permissions[0].revision, 'rev-fresh-2');
+  assert.equal(freshReview.permissions[0].source, 'explicit');
+
+  const ok = await feed.startPlan(planId, false, feed.planPermissionTaskEdits(planId), JSON.stringify(taskPlan), freshReview.permissions, false);
+  assert.equal(ok, true);
+  assert.deepEqual(startBodies[0].tasks, [{ permission: 'default' }]);
+  assert.equal(startBodies[0].permissions[0].revision, 'rev-fresh-2');
+  assert.equal(startBodies[0].permissions[0].requested, 'default');
+  assert.equal(startBodies[0].permissions[0].source, 'explicit');
+  assert.equal(feed.planPermissionOverride(planId, 0), '');
+});

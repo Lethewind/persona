@@ -265,7 +265,7 @@ func TestConversationHighlightsFilterAndFence(t *testing.T) {
 	if err := d.PutConversationPage(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := d.pool.Query(ctx, conversationHighlightsQuery, "box", "chat", 9, []string{"%ask_user"}, []string{"write"}, []string{"star"}, 0)
+	rows, err := d.pool.Query(ctx, conversationHighlightsQuery, "box", "chat", 9, []string{"%ask_user"}, []string{"write"}, []string{"star"}, 0, []string{})
 	if err != nil {
 		t.Fatal(err)
 	}

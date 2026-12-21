@@ -322,8 +322,9 @@ nonisolated enum VoiceAvatarPreference {
         update()
     }
 
-    /// The owner's display mode, kept on the device. Voice Only asks for no video (`avatar_view{on:false}`).
-    func setMode(_ next: VoiceAvatarMode) {
+    /// The owner's display mode, kept on the device. Voice Only asks for no video (`avatar_view{on:false}`). Display
+    /// only: it changes nothing about the audio session.
+    func setDisplayMode(_ next: VoiceAvatarMode) {
         guard mode != next else { return }
         mode = next
         VoiceAvatarPreference.set(next, deps.defaults)

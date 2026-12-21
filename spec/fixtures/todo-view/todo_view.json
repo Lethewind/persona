@@ -576,6 +576,176 @@
       }
     },
     {
+      "name": "owner_decides_execution_permission",
+      "description": "The to-do's own decision carrying a writable continuation's execution permission offer: the listed option names the mode, target and workspace the manager can launch with.",
+      "source": [
+        "spec/fixtures/todo-view/README.md \"asks\"",
+        "server/internal/assistant/decision_permission.go executionOffer"
+      ],
+      "input": {
+        "now": "2026-11-10T12:00:00Z",
+        "todo": {
+          "id": "todo_d1",
+          "title": "Book the ryokan",
+          "notes": "",
+          "done_at": null,
+          "created_at": "2026-11-09T08:00:00Z",
+          "updated_at": "2026-11-10T09:00:00Z",
+          "origin": "conv_main",
+          "spaces": [],
+          "agents": [
+            {
+              "machine_id": "m1",
+              "session_id": "s-book",
+              "linked_at": "2026-11-09T08:01:00Z",
+              "title": "Ryokan booking",
+              "cwd": "/home/user/project",
+              "agent": "claude",
+              "source": "manual"
+            }
+          ],
+          "quiet": false,
+          "supervision": {
+            "supervisor": "conv_main",
+            "done_when": [
+              "A ryokan is booked for Apr 3 to 5"
+            ],
+            "criteria": [],
+            "state": "needs_user",
+            "round": 0,
+            "reviews": [
+              {
+                "at": "2026-11-10T09:00:00Z",
+                "verdict": "needs_user",
+                "reason": "Which ryokan?",
+                "recommend": "Ryokan Hanami",
+                "options": [
+                  {
+                    "label": "Ryokan Hanami",
+                    "leads_to": "Two nights for 42,000 yen, dinner included"
+                  },
+                  {
+                    "label": "Kiyomizu Inn",
+                    "leads_to": "Two nights for 51,000 yen, a short walk to the temple"
+                  }
+                ]
+              }
+            ],
+            "updated_at": "2026-11-10T09:00:00Z"
+          },
+          "ask": {
+            "outcome": "decide",
+            "verdict": "Needs your decision",
+            "recommend": "Ryokan Hanami",
+            "asked_at": "2026-11-10T09:00:00Z",
+            "risk": "safe",
+            "question": "Which ryokan?",
+            "options": [
+              {
+                "label": "Ryokan Hanami",
+                "leads_to": "Two nights for 42,000 yen, dinner included",
+                "execution_permission": {
+                  "revision": "offer-r1",
+                  "role_handle": "dev",
+                  "machine": "m1",
+                  "agent": "claude",
+                  "launcher": "claude",
+                  "host": "herdr",
+                  "mode": "bypassPermissions",
+                  "source": "agent",
+                  "allowed_modes": [
+                    "default",
+                    "acceptEdits",
+                    "auto",
+                    "bypassPermissions"
+                  ],
+                  "workspace": "/home/user/project",
+                  "role_label": "开发工程"
+                }
+              },
+              {
+                "label": "Kiyomizu Inn",
+                "leads_to": "Two nights for 51,000 yen, a short walk to the temple"
+              }
+            ],
+            "responses": [
+              "decide_yourself",
+              "not_what_i_asked",
+              "explain_first"
+            ]
+          }
+        },
+        "sessions": [
+          {
+            "machine_id": "m1",
+            "session_id": "s-book",
+            "title": "Ryokan booking",
+            "status": "idle",
+            "state": "idle",
+            "state_since": "2026-11-10T08:50:00Z",
+            "updated_at": "2026-11-10T08:50:00Z",
+            "pending_interactions": 0
+          }
+        ]
+      },
+      "expected": {
+        "view": {
+          "phase": "needs_you",
+          "section": "needs_you",
+          "reason": "owner_decides",
+          "line": {
+            "key": "decision",
+            "args": {
+              "text": "Which ryokan?",
+              "recommend": "Ryokan Hanami"
+            }
+          },
+          "since": "2026-11-10T09:00:00Z",
+          "rank": 0,
+          "asks": [
+            {
+              "id": "todo:decision@2026-11-10T09:00:00Z",
+              "kind": "decision",
+              "home": "todo",
+              "round": "2026-11-10T09:00:00Z",
+              "text": "Which ryokan?",
+              "recommend": "Ryokan Hanami",
+              "options": [
+                {
+                  "label": "Ryokan Hanami",
+                  "leads_to": "Two nights for 42,000 yen, dinner included",
+                  "execution_permission": {
+                    "revision": "offer-r1",
+                    "role_handle": "dev",
+                    "machine": "m1",
+                    "agent": "claude",
+                    "launcher": "claude",
+                    "host": "herdr",
+                    "mode": "bypassPermissions",
+                    "source": "agent",
+                    "allowed_modes": [
+                      "default",
+                      "acceptEdits",
+                      "auto",
+                      "bypassPermissions"
+                    ],
+                    "workspace": "/home/user/project",
+                    "role_label": "开发工程"
+                  }
+                },
+                {
+                  "label": "Kiyomizu Inn",
+                  "leads_to": "Two nights for 51,000 yen, a short walk to the temple"
+                }
+              ],
+              "risk": "safe",
+              "lockscreen": "answer"
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "can_wait_decision",
       "description": "A decision that can wait for the briefing (for_briefing) is filed under Can wait, not counted; Persona takes the recommendation at the deadline unless the owner answers.",
       "source": [

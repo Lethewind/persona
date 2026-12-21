@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Heterogeneous unified background fold (#35466): one compact summary for all non-user background activity. -->
+<resources>
+    <plurals name="chat_unified_background_count">
+        <item quantity="one">%1$d background update</item>
+        <item quantity="other">%1$d background updates</item>
+    </plurals>
+    <string name="chat_unified_background_breakdown_sep">, </string>
+    <string name="chat_background_category_supervision">Supervision</string>
+    <string name="chat_background_category_conversation">Conversation</string>
+    <string name="chat_background_category_patrol">Patrol</string>
+    <string name="chat_background_category_scheduled_task">Scheduled tasks</string>
+    <string name="chat_background_category_internal_review">Reviews</string>
+    <string name="chat_background_category_settled_approval">Approvals</string>
+    <string name="chat_background_category_extension">Extensions</string>
+    <string name="chat_background_category_notice">Notices</string>
+    <string name="chat_background_category_auto_forward">Auto-forwarded</string>
+    <string name="chat_background_category_auto_routed">Auto-routed</string>
+    <string name="chat_background_category_auto_section">Auto-organized</string>
+    <string name="chat_background_fold_loading">Loading background activity…</string>
+    <string name="chat_background_fold_failed">Couldn’t load background activity</string>
+</resources>

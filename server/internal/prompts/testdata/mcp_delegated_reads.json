@@ -1525,7 +1525,7 @@
   },
   "task_plan/en": {
     "Name": "task_plan",
-    "Description": "Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work references/task-plan.md.\n\nwait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit: normal receipt. Never answers questions, accepts tasks, resends/cancels. task_review still supervises. Older nodes time out, no wrong reply.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "Description": "Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work task-plan.md.\n\nwait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit: normal receipt. Never answers questions, accepts tasks, resends/cancels. task_review still supervises. Older nodes time out, no wrong reply.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "InputSchema": {
       "type": "object",
       "required": [
@@ -1537,12 +1537,10 @@
           "minimum": 0
         },
         "supervisor": {
-          "type": "string",
-          "description": "leader; omit=self"
+          "type": "string"
         },
         "preview_parents": {
-          "type": "boolean",
-          "description": "candidates+evidence"
+          "type": "boolean"
         },
         "tasks": {
           "type": "array",
@@ -1618,8 +1616,7 @@
                 "enum": [
                   "fixed",
                   "flexible"
-                ],
-                "description": "default fixed; flexible=overflow"
+                ]
               },
               "placement_constraints": {
                 "type": "object",
@@ -1657,6 +1654,22 @@
                     "items": {
                       "type": "string"
                     }
+                  },
+                  "required_clis": {
+                    "type": "array",
+                    "maxItems": 16,
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "required_repo_origin": {
+                    "type": "string"
+                  },
+                  "required_egress_class": {
+                    "type": "string"
+                  },
+                  "required_skill_fingerprint": {
+                    "type": "string"
                   }
                 }
               },
@@ -1841,12 +1854,10 @@
                 "enum": [
                   "worker",
                   "leader"
-                ],
-                "description": "leader starts/reviews workers"
+                ]
               },
               "ultracode": {
-                "type": "boolean",
-                "description": "large tasks; not in prompt"
+                "type": "boolean"
               },
               "agy_mode": {
                 "type": "string",
@@ -1857,8 +1868,7 @@
                 ]
               },
               "multi_issue_report": {
-                "type": "boolean",
-                "description": "needs findings"
+                "type": "boolean"
               },
               "readonly": {
                 "type": "boolean"
@@ -1870,7 +1880,7 @@
                   "research",
                   "coordinate"
                 ],
-                "description": "How the task is carried out. You MUST set \"research\" for every writable acceptance, review, investigation or research ticket testing or referencing another PR (must not report delivery_pr); \"coordinate\" for coordination. Omitted defaults to \"execute\" (only for implementation tickets producing this task's own delivery PR). The server does not infer the role from the prompt, so undeclared tickets keep execute and may be asked for delivery_pr."
+                "description": "research to check another PR (no delivery_pr)"
               },
               "completion_mode": {
                 "type": "string",
@@ -1884,7 +1894,7 @@
               },
               "user_requested": {
                 "type": "boolean",
-                "description": "if user's last message asked"
+                "description": "user's last msg asked"
               },
               "owner_step": {
                 "type": "string",
@@ -1904,7 +1914,7 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "Checkable (English); only guided writes require"
+                "description": "Checkable (English); only guided writes need"
               },
               "goal": {
                 "type": "string",
@@ -1927,8 +1937,7 @@
                 "description": "prior todo+continues_why"
               },
               "scope_revision": {
-                "type": "string",
-                "description": "scope rev"
+                "type": "string"
               },
               "continues_why": {
                 "type": "string"
@@ -1971,11 +1980,11 @@
               },
               "project": {
                 "type": "string",
-                "description": "existing kb project"
+                "description": "existing kb"
               },
               "audience": {
                 "type": "string",
-                "description": "autonomous: caller; human: owner",
+                "description": "autonomous=caller; human=owner",
                 "enum": [
                   "human",
                   "autonomous"
@@ -2001,7 +2010,7 @@
               },
               "inbox_item": {
                 "type": "string",
-                "description": "Inbox id/none"
+                "description": "id/none"
               },
               "tier": {
                 "type": "string",
@@ -2027,7 +2036,7 @@
   },
   "task_plan/ja": {
     "Name": "task_plan",
-    "Description": "Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work references/task-plan.md.\n\nwait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit: normal receipt. Never answers questions, accepts tasks, resends/cancels. task_review still supervises. Older nodes time out, no wrong reply.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "Description": "Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work task-plan.md.\n\nwait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit: normal receipt. Never answers questions, accepts tasks, resends/cancels. task_review still supervises. Older nodes time out, no wrong reply.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "InputSchema": {
       "type": "object",
       "required": [
@@ -2039,12 +2048,10 @@
           "minimum": 0
         },
         "supervisor": {
-          "type": "string",
-          "description": "leader; omit=self"
+          "type": "string"
         },
         "preview_parents": {
-          "type": "boolean",
-          "description": "candidates+evidence"
+          "type": "boolean"
         },
         "tasks": {
           "type": "array",
@@ -2120,8 +2127,7 @@
                 "enum": [
                   "fixed",
                   "flexible"
-                ],
-                "description": "default fixed; flexible=overflow"
+                ]
               },
               "placement_constraints": {
                 "type": "object",
@@ -2159,6 +2165,22 @@
                     "items": {
                       "type": "string"
                     }
+                  },
+                  "required_clis": {
+                    "type": "array",
+                    "maxItems": 16,
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "required_repo_origin": {
+                    "type": "string"
+                  },
+                  "required_egress_class": {
+                    "type": "string"
+                  },
+                  "required_skill_fingerprint": {
+                    "type": "string"
                   }
                 }
               },
@@ -2343,12 +2365,10 @@
                 "enum": [
                   "worker",
                   "leader"
-                ],
-                "description": "leader starts/reviews workers"
+                ]
               },
               "ultracode": {
-                "type": "boolean",
-                "description": "large tasks; not in prompt"
+                "type": "boolean"
               },
               "agy_mode": {
                 "type": "string",
@@ -2359,8 +2379,7 @@
                 ]
               },
               "multi_issue_report": {
-                "type": "boolean",
-                "description": "needs findings"
+                "type": "boolean"
               },
               "readonly": {
                 "type": "boolean"
@@ -2372,7 +2391,7 @@
                   "research",
                   "coordinate"
                 ],
-                "description": "How the task is carried out. You MUST set \"research\" for every writable acceptance, review, investigation or research ticket testing or referencing another PR (must not report delivery_pr); \"coordinate\" for coordination. Omitted defaults to \"execute\" (only for implementation tickets producing this task's own delivery PR). The server does not infer the role from the prompt, so undeclared tickets keep execute and may be asked for delivery_pr."
+                "description": "research to check another PR (no delivery_pr)"
               },
               "completion_mode": {
                 "type": "string",
@@ -2386,7 +2405,7 @@
               },
               "user_requested": {
                 "type": "boolean",
-                "description": "if user's last message asked"
+                "description": "user's last msg asked"
               },
               "owner_step": {
                 "type": "string",
@@ -2406,7 +2425,7 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "検証可能な完了条件（日本語）。 only guided writes require"
+                "description": "検証可能な完了条件（日本語）。 only guided writes need"
               },
               "goal": {
                 "type": "string",
@@ -2429,8 +2448,7 @@
                 "description": "prior todo+continues_why"
               },
               "scope_revision": {
-                "type": "string",
-                "description": "scope rev"
+                "type": "string"
               },
               "continues_why": {
                 "type": "string"
@@ -2473,11 +2491,11 @@
               },
               "project": {
                 "type": "string",
-                "description": "existing kb project"
+                "description": "existing kb"
               },
               "audience": {
                 "type": "string",
-                "description": "autonomous: caller; human: owner",
+                "description": "autonomous=caller; human=owner",
                 "enum": [
                   "human",
                   "autonomous"
@@ -2503,7 +2521,7 @@
               },
               "inbox_item": {
                 "type": "string",
-                "description": "Inbox id/none"
+                "description": "id/none"
               },
               "tier": {
                 "type": "string",
@@ -2529,7 +2547,7 @@
   },
   "task_plan/zh-Hans": {
     "Name": "task_plan",
-    "Description": "Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work references/task-plan.md.\n\nwait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit: normal receipt. Never answers questions, accepts tasks, resends/cancels. task_review still supervises. Older nodes time out, no wrong reply.",
+    "Description": "Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work task-plan.md.\n\nwait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit: normal receipt. Never answers questions, accepts tasks, resends/cancels. task_review still supervises. Older nodes time out, no wrong reply.",
     "InputSchema": {
       "type": "object",
       "required": [
@@ -2541,12 +2559,10 @@
           "minimum": 0
         },
         "supervisor": {
-          "type": "string",
-          "description": "leader; omit=self"
+          "type": "string"
         },
         "preview_parents": {
-          "type": "boolean",
-          "description": "candidates+evidence"
+          "type": "boolean"
         },
         "tasks": {
           "type": "array",
@@ -2622,8 +2638,7 @@
                 "enum": [
                   "fixed",
                   "flexible"
-                ],
-                "description": "default fixed; flexible=overflow"
+                ]
               },
               "placement_constraints": {
                 "type": "object",
@@ -2661,6 +2676,22 @@
                     "items": {
                       "type": "string"
                     }
+                  },
+                  "required_clis": {
+                    "type": "array",
+                    "maxItems": 16,
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "required_repo_origin": {
+                    "type": "string"
+                  },
+                  "required_egress_class": {
+                    "type": "string"
+                  },
+                  "required_skill_fingerprint": {
+                    "type": "string"
                   }
                 }
               },
@@ -2845,12 +2876,10 @@
                 "enum": [
                   "worker",
                   "leader"
-                ],
-                "description": "leader starts/reviews workers"
+                ]
               },
               "ultracode": {
-                "type": "boolean",
-                "description": "large tasks; not in prompt"
+                "type": "boolean"
               },
               "agy_mode": {
                 "type": "string",
@@ -2861,8 +2890,7 @@
                 ]
               },
               "multi_issue_report": {
-                "type": "boolean",
-                "description": "needs findings"
+                "type": "boolean"
               },
               "readonly": {
                 "type": "boolean"
@@ -2874,7 +2902,7 @@
                   "research",
                   "coordinate"
                 ],
-                "description": "How the task is carried out. You MUST set \"research\" for every writable acceptance, review, investigation or research ticket testing or referencing another PR (must not report delivery_pr); \"coordinate\" for coordination. Omitted defaults to \"execute\" (only for implementation tickets producing this task's own delivery PR). The server does not infer the role from the prompt, so undeclared tickets keep execute and may be asked for delivery_pr."
+                "description": "research to check another PR (no delivery_pr)"
               },
               "completion_mode": {
                 "type": "string",
@@ -2888,7 +2916,7 @@
               },
               "user_requested": {
                 "type": "boolean",
-                "description": "if user's last message asked"
+                "description": "user's last msg asked"
               },
               "owner_step": {
                 "type": "string",
@@ -2908,7 +2936,7 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "Checkable (Chinese); only guided writes require"
+                "description": "Checkable (Chinese); only guided writes need"
               },
               "goal": {
                 "type": "string",
@@ -2931,8 +2959,7 @@
                 "description": "prior todo+continues_why"
               },
               "scope_revision": {
-                "type": "string",
-                "description": "scope rev"
+                "type": "string"
               },
               "continues_why": {
                 "type": "string"
@@ -2975,11 +3002,11 @@
               },
               "project": {
                 "type": "string",
-                "description": "existing kb project"
+                "description": "existing kb"
               },
               "audience": {
                 "type": "string",
-                "description": "autonomous: caller; human: owner",
+                "description": "autonomous=caller; human=owner",
                 "enum": [
                   "human",
                   "autonomous"
@@ -3005,7 +3032,7 @@
               },
               "inbox_item": {
                 "type": "string",
-                "description": "Inbox id/none"
+                "description": "id/none"
               },
               "tier": {
                 "type": "string",

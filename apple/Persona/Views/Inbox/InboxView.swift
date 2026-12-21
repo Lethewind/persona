@@ -177,6 +177,7 @@ struct InboxPage: View {
     @State private var ruling: InboxPolicyTarget? // a row's Rule for This Chat / Sender / Repository…
     @State private var todoRequest: InboxTodoRequest? // rows waiting for their to-do's due time (#6480)
     @State private var confirming = false // Clear All over many items asks first
+    @State private var listGeneration = 0 // the list's identity: a new one each time it empties (below the list)
     /// Selecting (#2059): the picked items' keys (`InboxItem.key`); nil when not selecting. Marking stays in Persona (done, with Undo).
     @State private var picked: Set<String>?
     private var store: InboxStore { .shared }
@@ -1200,6 +1201,15 @@ struct InboxPage: View {
                     }
                 }
             }
+        }
+        // A list that has just emptied is a new one: on an iPhone, Clear All from a group title stuck under the bar left
+        // the top scroll edge's film (#4218's) over the empty page, the section bar, the chips and the empty state, until
+        // the list was rebuilt. The film is the list's own (`ScrollEdgeEffectView` in its collection view), so a new list
+        // has none; with nothing in it there is no place to keep, and it opens at its top as the page does, its search
+        // field showing. Swapped, not cross-faded: a fade would draw the bar and the chips twice (docs/lessons/ios.md).
+        .id(listGeneration)
+        .onChange(of: empty == nil) { _, hasRows in
+            if !hasRows { withTransaction(\.disablesAnimations, true) { listGeneration &+= 1 } }
         }
         .listStyle(.plain)
         .onScrollPhaseChange { _, phase in if phase == .interacting { jumping?.cancel() } }

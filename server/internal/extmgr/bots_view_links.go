@@ -82,7 +82,7 @@ func (h *Manager) decorateFeishuDMCard(ctx context.Context, set FeishuBotSetting
 	if !isOwnerDM(set, chatID) || cardJSON == "" || h.cfg == nil {
 		return cardJSON
 	}
-	base, ok := parsePersonaWebBase(h.cfg.PublicURL)
+	base, ok := parsePersonaWebBase(h.publicURL())
 	if !ok {
 		return cardJSON
 	}
@@ -118,7 +118,7 @@ func (h *Manager) decorateFeishuDMCardResponse(ctx context.Context, set FeishuBo
 	if !isOwnerDM(set, chatID) || len(raw) == 0 || h.cfg == nil {
 		return raw
 	}
-	base, ok := parsePersonaWebBase(h.cfg.PublicURL)
+	base, ok := parsePersonaWebBase(h.publicURL())
 	if !ok {
 		return raw
 	}

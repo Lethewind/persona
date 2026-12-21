@@ -88,6 +88,10 @@ func RunCodexBoundary(ctx context.Context, args []string, stdin io.Reader, stdou
 	if input.Event != "PreToolUse" || input.Session == "" || input.ToolUse == "" {
 		return
 	}
+	if personadRPCToolInputBlocked(input.Tool, input.Input) {
+		reply = NewCodexBoundaryReply(false, personadRPCDenyReason(ctx))
+		return
+	}
 	body, err := json.Marshal(struct {
 		Session, Cwd, Tool, ToolUse, Turn string
 		Input                             json.RawMessage

@@ -26,10 +26,7 @@ func judgeOwnerWaitOnly(t Todo) bool {
 // longer needs_user, so a second pass moves nothing. It returns the to-dos it moved.
 func (s *Service) migrateOwnerWaits(ctx context.Context) []string {
 	var moved []string
-	for _, t := range s.todosOf(ctx, "*") {
-		if !judgeOwnerWaitOnly(t) {
-			continue
-		}
+	for _, t := range s.todosWhere(ctx, "*", func(t *Todo) bool { return judgeOwnerWaitOnly(*t) }) {
 		reason := t.Supervision.Waits.Reason
 		_, changed, err := s.updateSupervisionGuarded(ctx, t.ID, func(current Todo) bool {
 			return judgeOwnerWaitOnly(current)

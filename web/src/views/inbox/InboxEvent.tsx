@@ -7,7 +7,8 @@ import {
   actOnSuggestion, autoStartNotice, canExpand, chainRows, chainTap, chainTime, firstLine, handlingFailed, handlingWord, isContinueAgentSuggestion, preparing, safeSuggestionLinks, suggestionButtons, suggestionTitle,
   type AgentConfirmOptions, type ChainEntry, type ChainTap, type InboxSuggestion, type InboxSuggestionLink,
 } from "../../lib/inbox-events";
-import { getInbox, handOffToMain, isDone, itemKey, itemPath, itemRequest, itemRoute, reloadInbox, replaceItem, sameItem, suggestionAct, uncertainReplyKey, useInbox, type InboxItem } from "../../lib/inbox";
+import { isDone, itemKey, itemRoute, reloadInbox, sameItem, uncertainReplyKey, useInbox, type InboxItem } from "../../lib/inbox";
+import { getInbox, handOffToMain, itemPath, itemRequest, replaceItem, suggestionAct } from "../../lib/inbox-more";
 import { conversationRoute } from "../../lib/conversation-page";
 import { api, ApiError, errorText } from "../../lib/api";
 import { markdownBody, markdownInSummary, withoutMarks } from "../../lib/inbox-markdown";

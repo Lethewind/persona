@@ -10,15 +10,15 @@
   "properties": {
     "machine": {
       "type": "string",
-      "description": "Machine ID or name"
+      "description": "ID/name"
     },
     "session_id": {
       "type": "string",
-      "description": "Session ID or first 8 chars"
+      "description": "ID/first 8 chars"
     },
     "title": {
       "type": "string",
-      "description": "{{if eq .Lang "en"}}English title under 20 characters. Defaults to the Agent title.{{else if eq .Lang "ja"}}短いタスク名（日本語、20文字未満）。空の場合は Agent のタイトルを使います{{else}}Chinese title under 20 chars. Defaults to Agent title.{{end}}"
+      "description": "{{if eq .Lang "en"}}English ≤19 chars; default Agent title{{else if eq .Lang "ja"}}短いタスク名（日本語、20文字未満）。空の場合は Agent のタイトルを使います{{else}}Chinese ≤19 chars; default Agent title{{end}}"
     },
     "role": {
       "type": "string",
@@ -27,7 +27,7 @@
     "work_mode": {
       "type": "string",
       "enum": ["execute", "research", "coordinate"],
-      "description": "Default execute. Set \"research\" for writable acceptance, review, investigation or research workers that test or reference another PR; they must not report a delivery_pr. The role is not inferred from the prompt, so an undeclared worker keeps execute."
+      "description": "Default execute; research to review/test another PR"
     },
     "completion_mode": {
       "type": "string",

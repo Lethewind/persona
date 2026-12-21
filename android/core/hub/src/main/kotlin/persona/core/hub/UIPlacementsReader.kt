@@ -185,7 +185,13 @@ class UIPlacementsReader internal constructor(
             editor.value = shown.copy(access = UIPlacementAccess.Saving)
             val result = try {
                 val receipt = write(socket, owner, patch)
-                if (accept(preview.copy(layout = receipt.layout))) UIPlacementEditResult.Saved else UIPlacementEditResult.Failed
+                // The receipt is authoritative for both the new revision and the revision-bound undo marker. An
+                // absent marker (older Hub or a consumed/stale undo) decodes to null and clears the preview's marker.
+                val acceptedSnapshot = preview.copy(
+                    layout = receipt.layout,
+                    protectedUndo = receipt.protectedUndo,
+                )
+                if (accept(acceptedSnapshot)) UIPlacementEditResult.Saved else UIPlacementEditResult.Failed
             } catch (failure: IOException) {
                 (failure as? HubFailure).layoutEditResult()
             } catch (_: SerializationException) {
@@ -230,12 +236,16 @@ class UIPlacementsReader internal constructor(
 }
 
 private fun HubFailure?.layoutEditResult(): UIPlacementEditResult {
-    val code = this?.body?.let { body ->
-        runCatching { JsonCodec.decodeFromString<UIPlacementRejection>(body).code }.getOrNull()
+    val rejection = this?.body?.let { body ->
+        runCatching { JsonCodec.decodeFromString<UIPlacementRejection>(body) }.getOrNull()
     }
+    val code = rejection?.code
     return when {
         this?.status == 503 -> UIPlacementEditResult.Unavailable
-        this?.status == 409 || code == UIPlacementRejectCode.RevisionConflict ||
+        // reread is the server's explicit instruction to replace the local preview with the newest state. The
+        // protected undo reports it on every revision mismatch; the save loop then reads once and never replays.
+        rejection?.reread == true || this?.status == 409 ||
+            code == UIPlacementRejectCode.RevisionConflict ||
             code == UIPlacementRejectCode.RecommendationConflict -> UIPlacementEditResult.Conflict
         else -> UIPlacementEditResult.Failed
     }

@@ -56,8 +56,8 @@ func TestLarkSyncSignalsWithKBSelectionAndRetention(t *testing.T) {
 		case r.URL.Path == "/open-apis/drive/v1/files":
 			suiteAData(w, map[string]any{"files": []any{
 				map[string]any{
-					"token": "doxAuthoredOld", "name": "My Old Spec", "type": "docx",
-					"url": "https://tenant.feishu.cn/docx/doxAuthoredOld", "modified_time": secs(oldAt),
+					"token": "testtokenaaaaaaaaaaaaaaaaaa", "name": "My Old Spec", "type": "docx",
+					"url": "https://tenant.feishu.cn/docx/testtokenaaaaaaaaaaaaaaaaaa", "modified_time": secs(oldAt),
 				},
 			}})
 		case r.URL.Path == "/open-apis/wiki/v2/spaces":
@@ -92,9 +92,9 @@ func TestLarkSyncSignalsWithKBSelectionAndRetention(t *testing.T) {
 		case r.URL.Path == "/open-apis/drive/v1/metas/batch_query":
 			suiteAData(w, map[string]any{"metas": []any{
 				map[string]any{
-					"doc_token": "doxLinkedOld", "doc_type": "docx", "title": "Chat Linked Old",
+					"doc_token": "testtokenbbbbbbbbbbbbbbbbbb", "doc_type": "docx", "title": "Chat Linked Old",
 					"owner_id": otherOpenID, "latest_modify_time": secs(oldAt),
-					"url": "https://tenant.feishu.cn/docx/doxLinkedOld",
+					"url": "https://tenant.feishu.cn/docx/testtokenbbbbbbbbbbbbbbbbbb",
 				},
 			}})
 		case strings.HasPrefix(r.URL.Path, "/open-apis/docx/v1/documents/") && strings.HasSuffix(r.URL.Path, "/blocks"):
@@ -148,9 +148,9 @@ func TestLarkSyncSignalsWithKBSelectionAndRetention(t *testing.T) {
 	// Seed links_queue with an old chat-linked document.
 	queuePayload, _ := json.Marshal(map[string]any{
 		"items": []map[string]any{{
-			"token":    "doxLinkedOld",
+			"token":    "testtokenbbbbbbbbbbbbbbbbbb",
 			"obj_type": "docx",
-			"url":      "https://tenant.feishu.cn/docx/doxLinkedOld",
+			"url":      "https://tenant.feishu.cn/docx/testtokenbbbbbbbbbbbbbbbbbb",
 		}},
 	})
 	if err := store.CommitLarkSyncRun(ctx, key, map[string]string{
@@ -194,12 +194,12 @@ func TestLarkSyncSignalsWithKBSelectionAndRetention(t *testing.T) {
 		gotSigs[it.ID] = it.Signals
 	}
 	for id, want := range map[string][]string{
-		"doxAuthoredOld":  {kbwire.SignalAuthored},
-		"doxOwnedOld":     {kbwire.SignalAuthored, kbwire.SignalViewed},
-		"doxLinkedOld":    {kbwire.SignalMentions},
-		"doxViewedRecent": {kbwire.SignalViewed},
-		"doxViewedOld":    {kbwire.SignalViewed},
-		"doxViewedProj":   {kbwire.SignalViewed},
+		"testtokenaaaaaaaaaaaaaaaaaa": {kbwire.SignalAuthored},
+		"doxOwnedOld":                 {kbwire.SignalAuthored, kbwire.SignalViewed},
+		"testtokenbbbbbbbbbbbbbbbbbb": {kbwire.SignalMentions},
+		"doxViewedRecent":             {kbwire.SignalViewed},
+		"doxViewedOld":                {kbwire.SignalViewed},
+		"doxViewedProj":               {kbwire.SignalViewed},
 	} {
 		if !slices.Equal(gotSigs[id], want) {
 			t.Errorf("connector item %s signals = %v, want %v", id, gotSigs[id], want)
@@ -218,12 +218,12 @@ func TestLarkSyncSignalsWithKBSelectionAndRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	for id, wantStored := range map[string]bool{
-		"doxAuthoredOld":  true,
-		"doxOwnedOld":     true,
-		"doxLinkedOld":    true,
-		"doxViewedRecent": false,
-		"doxViewedOld":    false,
-		"doxViewedProj":   false,
+		"testtokenaaaaaaaaaaaaaaaaaa": true,
+		"doxOwnedOld":                 true,
+		"testtokenbbbbbbbbbbbbbbbbbb": true,
+		"doxViewedRecent":             false,
+		"doxViewedOld":                false,
+		"doxViewedProj":               false,
 	} {
 		if _, ok := stOff.Item(kb.KindDoc, id); ok != wantStored {
 			t.Errorf("viewed=off: doc %s stored=%v, want %v", id, ok, wantStored)
@@ -258,12 +258,12 @@ func TestLarkSyncSignalsWithKBSelectionAndRetention(t *testing.T) {
 		t.Fatalf("pruned %d docs, want 1 (only unlinked doxViewedOld)", pruned)
 	}
 	for id, wantKept := range map[string]bool{
-		"doxAuthoredOld":  true,
-		"doxOwnedOld":     true,
-		"doxLinkedOld":    true,
-		"doxViewedRecent": true,
-		"doxViewedProj":   true, // permanently exempt via project link
-		"doxViewedOld":    false,
+		"testtokenaaaaaaaaaaaaaaaaaa": true,
+		"doxOwnedOld":                 true,
+		"testtokenbbbbbbbbbbbbbbbbbb": true,
+		"doxViewedRecent":             true,
+		"doxViewedProj":               true, // permanently exempt via project link
+		"doxViewedOld":                false,
 	} {
 		if _, ok := stRet.Item(kb.KindDoc, id); ok != wantKept {
 			t.Errorf("viewed=30d after prune: doc %s kept=%v, want %v", id, ok, wantKept)

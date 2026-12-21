@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Bounded diagnostic attribution, not authentication or a device identity. Only fixed platform/surface names
 /// and the public app version are sent: no bundle ids, accounts, host names or installation identifiers.
@@ -87,7 +88,29 @@ nonisolated struct RequestClientMetadata: Equatable, Sendable {
         if appBuild == nil {
             request.setValue(nil, forHTTPHeaderField: Self.appBuildHeader)
         }
+        if let trace = Self.traceparent?() {
+            request.setValue(trace, forHTTPHeaderField: Self.traceparentHeader)
+        }
     }
+
+    static let traceparentHeader = "traceparent"
+
+    /// The W3C `traceparent` of the trace the app is in, when it is in one (`SDKTelemetry`, #35649): a request to the
+    /// hub continues it (docs/server/server.md "Operations", its Trace context). Set while the Sentry SDK runs; nil otherwise, in the
+    /// extensions and on the watch.
+    static var traceparent: (@Sendable () -> String?)? {
+        get { traceparentSource.withLock { $0.read } }
+        set { traceparentSource.withLock { $0.read = newValue } }
+    }
+
+    /// The closure lives in a struct and is never the lock's whole state (#36196, as `HubRedirects.Observer`, #12624):
+    /// a bare function type there came back from every `withLock`, reads included, wrapped in two more thunks, so each
+    /// request to the hub made the next call deeper until it overflowed a thread's stack.
+    nonisolated private struct TraceparentSource: Sendable {
+        var read: (@Sendable () -> String?)?
+    }
+
+    private static let traceparentSource = OSAllocatedUnfairLock(initialState: TraceparentSource())
 
     private static func version(in bundle: Bundle) -> String {
         let release = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"

@@ -147,6 +147,92 @@ enum TaskPlace {
     var showSecondOpinion = false
     /// Each task's ultracode as set on the card (#12), by index; the assistant's where it is not.
     var ultra: [Int: Bool] = [:]
+    /// Pending edits applied before calling permission-start.
+    var edits: [PlanTask]? = nil
+    /// Latest permission preview from `POST /api/v1/task-plans/{id}/permission-preview`.
+    var preview: PlanPermissionReview? = nil
+    var previewKey = ""
+    var previewLoading = false
+    var previewError = false
+    var permissionChanged = false
+    var previewAttempt = 0
+    /// Rows the owner confirmed on their own (owner_confirmable): index → the preview revision confirmed; a new preview
+    /// of the row asks again.
+    var ownerConfirmed: [Int: String] = [:]
+
+    /// The rows of `preview` the owner confirmed, still on the revision they saw.
+    func confirmedRows(_ preview: PlanPermissionReview?) -> [Int] {
+        guard let preview else { return [] }
+        return ownerConfirmed.keys.sorted().filter { i in
+            preview.permissions.indices.contains(i) && preview.permissions[i].ownerConfirmable == true
+                && preview.permissions[i].revision == ownerConfirmed[i]
+        }
+    }
+
+    /// Starts `plan` with its checked permissions, with the rows the owner confirmed and `also` (one confirmed just now).
+    func startChecked(_ plan: TaskPlan, also: [Int] = [], store: TasksStore = .shared) {
+        guard let preview else { return }
+        let confirm = Array(Set(confirmedRows(preview) + also)).sorted()
+        guard preview.readyCount + confirm.count > 0 else { return }
+        let blocked = preview.blockedCount - confirm.count
+        let displayed = edits ?? plan.tasks
+        let startEdits = effectiveEdits(for: plan, blocked: Ultracode.blockedMachines(displayed))
+        Task {
+            let result = await store.start(plan, edits: startEdits, remember: plan.rememberStart(remember),
+                                           scheduleGrant: grantsSchedule(plan), permissions: preview.permissions,
+                                           startReadyOnly: blocked > 0, confirmUnverified: confirm)
+            if result == .permissionChanged {
+                previewFailedChanged()
+            } else if result == .started {
+                edits = nil
+                permissionChanged = false
+                remember = false
+                scheduleGrant = false
+                ownerConfirmed = [:]
+            }
+        }
+    }
+
+    func effectiveEdits(for plan: TaskPlan, blocked: Set<String>) -> [PlanTask]? {
+        let choices = Ultracode.choices(plan, card: ultra)
+        let base = edits ?? Ultracode.cardEdits(plan, choices: choices, blocked: { blocked.contains($0) })
+        guard let edits else { return base }
+        return edits.enumerated().map { index, task in
+            var copy = task
+            if let picked = ultra[index] {
+                copy.ultracode = blocked.contains(copy.machine) ? false : picked
+            }
+            return copy
+        }
+    }
+
+    func activePreview(for key: String) -> PlanPermissionReview? {
+        previewKey == key ? preview : nil
+    }
+
+    func refreshPreview(for plan: TaskPlan, key: String, edits: [PlanTask]?, store: TasksStore = .shared) async {
+        previewKey = key
+        previewLoading = true
+        previewError = false
+        do {
+            let result = try await store.previewPlanPermissions(plan, edits: edits)
+            guard !Task.isCancelled, previewKey == key else { return }
+            preview = result
+            previewLoading = false
+        } catch {
+            guard !Task.isCancelled, previewKey == key else { return }
+            preview = nil
+            previewError = true
+            previewLoading = false
+        }
+    }
+
+    func previewFailedChanged() {
+        permissionChanged = true
+        remember = false
+        scheduleGrant = false
+        previewAttempt &+= 1
+    }
 }
 
 /// A covered or skipped task row displayed on a settled plan card.
@@ -267,13 +353,17 @@ struct PlanCard: View {
     }
 
     var body: some View {
-        switch plan.state {
-        case .open: open
-        case .started:
-            let summary = Self.settledSummary(plan: plan, todos: Array(store.todos.values), views: store.views)
-            settled(symbol: Theme.Icon.done, text: summary.headerText, failed: summary.failed, covered: summary.covered)
-        case .dismissed, .unknown:
-            settled(symbol: Theme.Icon.close, text: String(localized: "Not started · \(plan.tasks.count) tasks"), failed: [], covered: [])
+        if plan.isPendingStart {
+            open
+        } else {
+            switch plan.state {
+            case .open: open
+            case .started:
+                let summary = Self.settledSummary(plan: plan, todos: Array(store.todos.values), views: store.views)
+                settled(symbol: Theme.Icon.done, text: summary.headerText, failed: summary.failed, covered: summary.covered)
+            case .dismissed, .unknown:
+                settled(symbol: Theme.Icon.close, text: String(localized: "Not started · \(plan.tasks.count) tasks"), failed: [], covered: [])
+            }
         }
     }
 
@@ -287,32 +377,95 @@ struct PlanCard: View {
         }
     }
 
+    private var verifyPermissions: Bool {
+        AppModel.shared.hubFeatures.contains(TaskPlan.permissionPreviewFeature)
+    }
+
     private var openCard: some View {
         @Bindable var picked = picked
+        let partial = plan.hasDeferredTasks
         let offered = Ultracode.planOffered
+        let displayedTasks = picked.edits ?? plan.tasks
         let ultracode = Ultracode.choices(plan, card: picked.ultra)
+        let blockedMachines = Ultracode.blockedMachines(displayedTasks)
+        let sentEdits = picked.effectiveEdits(for: plan, blocked: blockedMachines)
+        let previewEnabled = verifyPermissions && plan.isPendingStart
+        let previewKey = previewEnabled
+            ? "\(plan.id)|\(plan.state.rawValue)|\(plan.tasks.map { $0.permissionDeferred == true ? "1" : "0" }.joined())|\(sentEdits?.hashValue ?? 0)|\(picked.previewAttempt)"
+            : ""
+        let activePreview = previewEnabled ? picked.activePreview(for: previewKey) : nil
+        let pendingCount = plan.pendingTaskCount
+        let heading = partial
+            ? (pendingCount == 1
+                ? String(localized: "1 task still needs attention [Agent Permissions]")
+                : String(localized: "\(pendingCount) tasks still need attention [Agent Permissions]"))
+            : (plan.tasks.count > 1 ? String(localized: "Split into \(plan.tasks.count) tasks, started like this") : String(localized: "Start like this"))
         return VStack(alignment: .leading, spacing: Theme.Space.m) {
-            Label(plan.tasks.count > 1 ? String(localized: "Split into \(plan.tasks.count) tasks, started like this") : String(localized: "Start like this"), systemImage: Theme.Icon.taskPlan)
+            Label(heading, systemImage: Theme.Icon.taskPlan)
                 .font(Theme.Font.captionStrong)
                 .foregroundStyle(.secondary)
-            ForEach(Array(plan.tasks.enumerated()), id: \.offset) { n, task in
+            if previewEnabled {
+                planPermissionNotice(preview: activePreview, error: picked.previewKey == previewKey && picked.previewError,
+                                     changed: picked.permissionChanged) {
+                    picked.previewAttempt &+= 1
+                }
+            }
+            ForEach(Array(displayedTasks.enumerated()), id: \.offset) { n, task in
                 if n > 0 { Divider() }
-                PlanTaskRow(number: n + 1, task: task, numbered: plan.tasks.count > 1,
-                            ultra: offered ? .init(on: ultracode[n], blocked: Ultracode.blocked(machine: task.machine)) : nil,
-                            onUltra: { picked.ultra[n] = $0 })
+                let alreadyStarted = partial && plan.tasks.indices.contains(n)
+                    && plan.tasks[n].permissionDeferred != true && !plan.tasks[n].isCoveredOrSkipped
+                if alreadyStarted {
+                    HStack(spacing: Theme.Space.s) {
+                        ThemedIcon(Theme.Icon.done)
+                            .font(Theme.Font.labelStrong)
+                            .foregroundStyle(.secondary)
+                        Text(task.title)
+                            .font(Theme.Font.secondary)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Text((task.error?.isEmpty == false)
+                             ? String(localized: "Failed to start [Agent Permissions]")
+                             : String(localized: "Submitted [Agent Permissions]"))
+                            .font(Theme.Font.label)
+                            .foregroundStyle((task.error?.isEmpty == false) ? Theme.danger : .secondary)
+                    }
+                    .accessibilityIdentifier("plan.task.started.\(n)")
+                } else {
+                    let preview = activePreview.flatMap { $0.permissions.indices.contains(n) ? $0.permissions[n] : nil }
+                    PlanTaskRow(number: n + 1, task: task, numbered: displayedTasks.count > 1,
+                                permission: preview,
+                                ultra: offered ? .init(on: ultracode.indices.contains(n) ? ultracode[n] : (task.ultracode == true),
+                                                       blocked: Ultracode.blocked(machine: task.machine)) : nil,
+                                onUltra: { picked.ultra[n] = $0 },
+                                ownerConfirm: preview?.reason == "unverified" && preview?.ownerConfirmable == true ? .init(
+                                    confirmed: picked.confirmedRows(activePreview).contains(n),
+                                    // the plan's only task: the owner's confirmation starts it at once
+                                    confirm: {
+                                        if displayedTasks.count == 1 { picked.startChecked(plan, also: [n]) }
+                                        else if let revision = preview?.revision { picked.ownerConfirmed[n] = revision }
+                                    },
+                                    cancel: { picked.ownerConfirmed[n] = nil }) : nil)
+                }
             }
             .disabled(store.busyPlans.contains(plan.id))
             if plan.startRememberOffered {
-                Button {
-                    withAnimation(Theme.Motion.state) { picked.remember.toggle() }
-                } label: {
-                    Label("Start These Directly", systemImage: picked.remember ? Theme.Icon.successFilled : Theme.Icon.unchecked)
-                        .font(Theme.Font.caption)
-                        .foregroundStyle(picked.remember ? Theme.accent : .secondary)
-                        .lineLimit(1)
-                        .contentShape(.rect)
+                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                    Button {
+                        withAnimation(Theme.Motion.state) { picked.remember.toggle() }
+                    } label: {
+                        Label("Start These Directly", systemImage: picked.remember ? Theme.Icon.successFilled : Theme.Icon.unchecked)
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(picked.remember ? Theme.accent : .secondary)
+                            .lineLimit(1)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    Text("Skips this confirmation card next time (tool permission unchanged). [Agent Permissions]")
+                        .font(Theme.Font.label)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(.plain)
             }
             if let title = grantTitle { PlanScheduleGrant(title: title, choices: picked) }
             if let overlap = store.planOverlaps[plan.id] {
@@ -329,13 +482,54 @@ struct PlanCard: View {
             if !actionsPinned { PlanActions(plan: plan, choices: picked) }
         }
         .card(padding: Theme.Space.l)
+        .task(id: previewKey) {
+            guard previewEnabled, !previewKey.isEmpty else { return }
+            await picked.refreshPreview(for: plan, key: previewKey, edits: sentEdits, store: store)
+        }
         .sheet(isPresented: $picked.editing) {
-            PlanEditSheet(plan: plan, ultracode: Ultracode.choices(plan, card: picked.ultra)) { edits in
+            PlanEditSheet(plan: plan, initialTasks: picked.edits, ultracode: Ultracode.choices(plan, card: picked.ultra),
+                          applyOnly: previewEnabled) { edits in
                 picked.editing = false
-                let blocked = Ultracode.blockedMachines(edits)
-                let sent = Ultracode.editsToSend(plan, edits: edits, blocked: { blocked.contains($0) })
-                Task { await store.start(plan, edits: sent, remember: plan.rememberStart(picked.remember), scheduleGrant: picked.grantsSchedule(plan)) }
+                if previewEnabled {
+                    picked.edits = edits
+                    picked.permissionChanged = false
+                    picked.previewAttempt &+= 1
+                } else {
+                    let blocked = Ultracode.blockedMachines(edits)
+                    let sent = Ultracode.editsToSend(plan, edits: edits, blocked: { blocked.contains($0) })
+                    Task { await store.start(plan, edits: sent, remember: plan.rememberStart(picked.remember), scheduleGrant: picked.grantsSchedule(plan)) }
+                }
             }
+        }
+    }
+
+    @ViewBuilder private func planPermissionNotice(preview: PlanPermissionReview?, error: Bool, changed: Bool,
+                                                   retry: @escaping () -> Void) -> some View {
+        if error {
+            NoticeBanner(text: String(localized: "Couldn’t check launch permissions. [Agent Permissions]"),
+                         tone: .caution, lineLimit: nil) {
+                Button(String(localized: "Check again [Agent Permissions]"), action: retry)
+                    .foregroundStyle(Theme.accent)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("plan.permission.retry")
+            }
+            .accessibilityIdentifier("plan.permission.error")
+        } else if changed || (preview?.blockedCount ?? 0) > 0 {
+            let ready = preview?.readyCount ?? 0
+            let blocked = preview?.blockedCount ?? 0
+            let text: String = {
+                var lines: [String] = []
+                if changed {
+                    lines.append(String(localized: "Launch permissions changed. Review them before you start. [Agent Permissions]"))
+                }
+                if blocked > 0 {
+                    lines.append(String(localized: "\(ready) ready to start · \(blocked) need attention [Agent Permissions]"))
+                    lines.append(String(localized: "Tasks that need attention will stay here for you to review. [Agent Permissions]"))
+                }
+                return lines.joined(separator: "\n")
+            }()
+            NoticeBanner(text: text, tone: .caution, lineLimit: nil)
+                .accessibilityIdentifier("plan.permission.summary")
         }
     }
 
@@ -478,17 +672,48 @@ struct PlanActions: View {
         .disabled(store.busyPlans.contains(plan.id))
     }
 
+    private var verifyPermissions: Bool {
+        AppModel.shared.hubFeatures.contains(TaskPlan.permissionPreviewFeature)
+    }
+
     private var start: some View {
-        Button {
-            let blocked = Ultracode.blockedMachines(plan.tasks)
-            let edits = Ultracode.cardEdits(plan, choices: Ultracode.choices(plan, card: choices.ultra), blocked: { blocked.contains($0) })
-            Task { await store.start(plan, edits: edits, remember: plan.rememberStart(choices.remember), scheduleGrant: choices.grantsSchedule(plan)) }
+        let preview = verifyPermissions ? choices.preview : nil
+        let loading = verifyPermissions && choices.previewLoading
+        let confirmed = choices.confirmedRows(preview).count // rows the owner confirmed count as ready
+        let ready = (preview?.readyCount ?? 0) + confirmed
+        let blocked = (preview?.blockedCount ?? 0) - confirmed
+        let label: String = {
+            if loading { return String(localized: "Checking permissions… [Agent Permissions]") }
+            if verifyPermissions, blocked > 0, ready > 0 {
+                return ready == 1
+                    ? String(localized: "Start 1 ready task [Agent Permissions]")
+                    : String(localized: "Start \(ready) ready tasks [Agent Permissions]")
+            }
+            if plan.hasDeferredTasks {
+                return plan.pendingTaskCount == 1
+                    ? String(localized: "Start")
+                    : String(localized: "Start \(plan.pendingTaskCount) Tasks")
+            }
+            return plan.tasks.count > 1 ? String(localized: "Start \(plan.tasks.count) Tasks") : String(localized: "Start")
+        }()
+        let startDisabled = verifyPermissions && (loading || preview == nil || ready == 0)
+        return Button {
+            let displayed = choices.edits ?? plan.tasks
+            let blockedMachines = Ultracode.blockedMachines(displayed)
+            let edits = choices.effectiveEdits(for: plan, blocked: blockedMachines)
+            if verifyPermissions {
+                choices.startChecked(plan)
+            } else {
+                Task { await store.start(plan, edits: edits, remember: plan.rememberStart(choices.remember), scheduleGrant: choices.grantsSchedule(plan)) }
+            }
         } label: {
-            Text(plan.tasks.count > 1 ? String(localized: "Start \(plan.tasks.count) Tasks") : String(localized: "Start"))
+            Text(label)
                 .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 .frame(maxWidth: .infinity)
         }
         .themedButton(prominent: true)
+        .disabled(startDisabled)
+        .accessibilityIdentifier("plan.start")
     }
 
     private var edit: some View {
@@ -511,11 +736,22 @@ struct PlanTaskRow: View {
     var number: Int
     var task: PlanTask
     var numbered: Bool
+    /// Server-verified permission preview for this task when `permissions.task-plan-preview` is enabled.
+    var permission: TaskPermissionPreview? = nil
     /// The task's ultracode on the card (#12): nil where the hub has none, and the row is drawn as before.
     var ultra: Ultra? = nil
     var onUltra: (Bool) -> Void = { _ in }
+    /// The owner's own confirmation of this row when its permission is unverified (owner_confirmable): confirm starts it,
+    /// or in a plan of several marks it for Start; cancel takes a mark back. nil: the row is drawn as before.
+    struct OwnerConfirm { var confirmed: Bool; var confirm: () -> Void; var cancel: () -> Void }
+    var ownerConfirm: OwnerConfirm? = nil
+
+    private var machineDisplay: String {
+        TaskPlace.machineName(permission?.machine.isEmpty == false ? (permission?.machine ?? task.machine) : task.machine)
+    }
 
     var body: some View {
+        let machineName = machineDisplay
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
                 if numbered {
@@ -528,16 +764,52 @@ struct PlanTaskRow: View {
                 Text(task.title).font(Theme.Font.bodyStrong)
             }
             FlowLayoutRow(spacing: Theme.Space.xs) {
-                Chip(text: TaskPlace.machineName(task.machine), symbol: Theme.Icon.laptop)
+                Chip(text: machineName, symbol: Theme.Icon.laptop)
                 Chip(text: task.project, symbol: Theme.Icon.folder)
+                if let role = permission?.role, !role.isEmpty {
+                    Chip(text: role, symbol: Theme.Icon.agents, look: .outline)
+                }
                 Chip(text: modelLabel, symbol: Theme.Icon.cpu)
                 if task.isReadOnly {
                     Chip(text: String(localized: "Read-only"), symbol: Theme.Icon.view, look: .tint(Theme.accent))
+                } else if let preview = permission, preview.reason == nil {
+                    if !preview.effective.isEmpty {
+                        Chip(text: Self.permissionLabel(preview.effective),
+                             look: preview.effective == "bypassPermissions" ? .tint(Theme.danger) : .neutral)
+                    } else if task.nativePermission?.isEmpty == false {
+                        Chip(text: String(localized: "Managed by the Agent [Agent Permissions]"))
+                    }
                 } else if let p = task.permission, !p.isEmpty {
                     Chip(text: Self.permissionLabel(p))
                 }
                 if let ultra {
                     UltracodeChip(on: ultra.on, blocked: ultra.blocked, change: onUltra)
+                }
+            }
+            if !task.isReadOnly, let summary = task.rolePipeline?.summaryText, !summary.isEmpty {
+                Text(summary)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("plan.task.pipeline.summary")
+            }
+            if let preview = permission {
+                if let ownerConfirm, preview.reason == "unverified", preview.ownerConfirmable == true, !preview.requested.isEmpty {
+                    ownerConfirmView(ownerConfirm, mode: AgentPermissionCopy.modeTitle(preview.requested), machine: machineName)
+                } else if let reason = preview.reason, !reason.isEmpty {
+                    let message = Self.blockedReasonText(reason: reason, requested: preview.requested, machine: machineName)
+                    Label(message, systemImage: Theme.Icon.info)
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(Theme.cautionText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("plan.task.permission.blocked")
+                } else {
+                    let source = AgentPermissionCopy.sourceText(preview.source)
+                    if !source.isEmpty {
+                        Text(source)
+                            .font(Theme.Font.label)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             // Asked for on a computer that can't: it starts without.
@@ -551,6 +823,52 @@ struct PlanTaskRow: View {
             }
             // what the task will be held to, shown before Start confirms it
             if let brief = task.brief { PlanBriefView(brief: brief, title: task.title) }
+        }
+    }
+
+    @ViewBuilder
+    private func ownerConfirmView(_ owner: OwnerConfirm, mode: String, machine: String) -> some View {
+        if owner.confirmed {
+            HStack(spacing: Theme.Space.s) {
+                Label(String(localized: "Confirmed: starts with \(mode) [Agent Permissions]"), systemImage: Theme.Icon.success)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(String(localized: "Undo"), action: owner.cancel)
+                    .font(Theme.Font.caption)
+                    .accessibilityIdentifier("plan.task.permission.confirm.undo")
+            }
+        } else {
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                Label(String(localized: "Couldn’t verify the requested permissions on \(machine). [Agent Permissions]"), systemImage: Theme.Icon.info)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(Theme.cautionText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("plan.task.permission.blocked")
+                Text("Persona can’t confirm which Agent will run on this computer. If you confirm, it starts with the selected permission. [Agent Permissions]")
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(action: owner.confirm) {
+                    Text(String(localized: "I confirm — start with \(mode) [Agent Permissions]")).lineLimit(1)
+                }
+                .themedButton()
+                .accessibilityIdentifier("plan.task.permission.confirm")
+            }
+        }
+    }
+
+    private static func blockedReasonText(reason: String, requested: String, machine: String) -> String {
+        switch reason {
+        case "unsupported" where !requested.isEmpty:
+            let mode = AgentPermissionCopy.modeTitle(requested)
+            return String(localized: "\(machine) doesn’t support \(mode) with this Agent. [Agent Permissions]")
+        case "blocked_dependency":
+            return String(localized: "Waiting for another task’s launch settings. [Agent Permissions]")
+        case "readonly":
+            return String(localized: "This task is restricted to reading. [Agent Permissions]")
+        default:
+            return String(localized: "Couldn’t verify the requested permissions on \(machine). [Agent Permissions]")
         }
     }
 
@@ -569,13 +887,13 @@ struct PlanTaskRow: View {
     /// may settle an unset one to from Claude Code's default mode (#3026).
     static let permissions = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"]
 
-    static func permissionLabel(_ mode: String) -> String {
+    static func permissionLabel(_ mode: String, fallbackToDefault: Bool = false) -> String {
         switch mode {
-        case "acceptEdits": String(localized: "Auto-Edit")
+        case "acceptEdits": AgentPermissionCopy.modeTitle("acceptEdits")
         case "plan": String(localized: "Plan first")
-        case "auto": String(localized: "Auto [Plan Card Permission]", comment: "A planned task's permission mode: the agent judges the risk itself")
-        case "bypassPermissions": String(localized: "Allow Everything")
-        default: String(localized: "Ask every step")
+        case "auto": AgentPermissionCopy.modeTitle("auto")
+        case "bypassPermissions": AgentPermissionCopy.modeTitle("bypassPermissions")
+        default: fallbackToDefault ? String(localized: "Ask every step") : AgentPermissionCopy.modeTitle("default")
         }
     }
 }
@@ -583,8 +901,11 @@ struct PlanTaskRow: View {
 /// Edit: the plan's fields the user can change before it starts.
 struct PlanEditSheet: View {
     var plan: TaskPlan
+    var initialTasks: [PlanTask]? = nil
     /// Each task's ultracode as the card shows it (#12): where Edit starts.
     var ultracode: [Bool] = []
+    /// When true, saves edits back to the card so permission preview re-runs before launching.
+    var applyOnly = false
     var start: ([PlanTask]) -> Void
     @State private var tasks: [PlanTask] = []
     /// What the sheet opened with: anything else is unsaved.
@@ -629,12 +950,14 @@ struct PlanEditSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .sheetCancel(unsaved: !tasks.isEmpty && tasks != opened) { dismiss() }
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Start") { start(tasks) }.bold() }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(applyOnly ? String(localized: "Apply changes [Agent Permissions]") : String(localized: "Start")) { start(tasks) }.bold()
+                }
             }
         }
         .onAppear {
             guard tasks.isEmpty else { return }
-            tasks = Ultracode.editsOf(plan, choices: ultracode)
+            tasks = initialTasks ?? Ultracode.editsOf(plan, choices: ultracode)
             opened = tasks
         }
     }

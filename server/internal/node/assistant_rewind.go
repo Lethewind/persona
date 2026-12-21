@@ -60,7 +60,7 @@ func (n *Node) rewindRuntimeAssistant(ctx context.Context, id string, o rewindOp
 		var label string
 		h, label, _ = n.runtimes.belongs(id)
 		if h == nil {
-			return nil, errRuntimeAway(label)
+			return nil, n.runtimeAway(ctx, label)
 		}
 	}
 	h.mu.Lock()
@@ -71,7 +71,7 @@ func (n *Node) rewindRuntimeAssistant(ctx context.Context, id string, o rewindOp
 		return nil, rewindError(rewindUnsupported, "This assistant launcher does not support rewinding.")
 	}
 	// A connected runtime can load and rewind an at-rest (offline-listed) Assistant conversation on demand;
-	// disconnected runtimes already returned errRuntimeAway above (#22457).
+	// disconnected runtimes already returned runtimeAway above (#22457).
 	if s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked {
 		return nil, rewindError(rewindBusy, "Wait for the session to become idle before rewinding.")
 	}

@@ -1,13 +1,17 @@
 package managercli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/clitext"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/manager"
@@ -92,5 +96,90 @@ func TestManagerExitSpeaksTheTerminalLanguage(t *testing.T) {
 				t.Fatalf("help: exit %d (done %v), stderr %q", code, done, stderr.String())
 			}
 		})
+	}
+}
+
+func TestAssistantSupersededChildStandbyAndStdinEOF(t *testing.T) {
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	t.Setenv("PERSONA_ASSISTANT_DEPLOY", "child")
+	t.Setenv("PERSONA_ASSISTANT_TOKEN", "")
+
+	orig := runAssistantMain
+	t.Cleanup(func() { runAssistantMain = orig })
+
+	enteredStandby := make(chan struct{})
+	runAssistantMain = func(_ context.Context, _ update.Build, stdin io.Reader) error {
+		r := bufio.NewReader(stdin)
+		if _, err := r.ReadString('\n'); err != nil {
+			return err
+		}
+		// Mirror assistant.Main draining stdin until the hub closes its pipe.
+		go func() { _, _ = io.Copy(io.Discard, r) }()
+		close(enteredStandby)
+		return bus.ErrSuperseded
+	}
+
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close(); _ = pr.Close() })
+	go func() { _, _ = io.WriteString(pw, "jb_childtoken\n") }()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- Assistant(t.Context(), update.Build{Version: "test"}, nil, pr)
+	}()
+
+	<-enteredStandby
+	// Must remain parked so superviseAssistant does not restart-loop.
+	select {
+	case err := <-done:
+		t.Fatalf("child exited prematurely on ErrSuperseded: %v", err)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	// Closing stdin (parent Hub SIGKILL) wakes child standby immediately with zero zombie.
+	_ = pw.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("child returned %v on stdin EOF, want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("child remained stuck in standby after stdin EOF")
+	}
+}
+
+func TestAssistantSupersededExternalStandbyAndCancel(t *testing.T) {
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	t.Setenv("PERSONA_ASSISTANT_DEPLOY", "external")
+	t.Setenv("PERSONA_ASSISTANT_TOKEN", "jb_external")
+
+	orig := runAssistantMain
+	t.Cleanup(func() { runAssistantMain = orig })
+	entered := make(chan struct{})
+	runAssistantMain = func(context.Context, update.Build, io.Reader) error {
+		close(entered)
+		return bus.ErrSuperseded
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- Assistant(ctx, update.Build{Version: "test"}, nil, nil)
+	}()
+
+	<-entered
+	select {
+	case err := <-done:
+		t.Fatalf("external assistant exited prematurely: %v", err)
+	case <-time.After(80 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("external assistant returned %v after cancel during standby, want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("external assistant did not exit on cancel")
 	}
 }

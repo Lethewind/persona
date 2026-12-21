@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/db/settingmap"
 )
 
 const (
@@ -167,7 +168,7 @@ func listTodoFreshnessSignals(ctx context.Context, q rowQuerier, todoID string, 
 // TodoStageSnapshot reads only the cached PR projection for one to-do; it never contacts a code host.
 func (d *DB) TodoStageSnapshot(ctx context.Context, todoID string) (json.RawMessage, error) {
 	var raw json.RawMessage
-	err := d.pool.QueryRow(ctx, `SELECT COALESCE(value->$2::text, '{}'::jsonb) FROM `+d.settingsTable()+
+	err := d.pool.QueryRow(ctx, `SELECT COALESCE(`+settingmap.Entry("$2::text")+`, '{}'::jsonb) FROM `+d.settingsTable()+
 		` WHERE key = $1`, TodoStagesKey, todoID).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return json.RawMessage(`{}`), nil

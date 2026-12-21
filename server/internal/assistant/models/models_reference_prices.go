@@ -111,6 +111,14 @@ func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 // modelPrice is the reference price of a model id: the catalog's exact entry's, else the list's, else, for an id
 // ending in a thinking level, the same for the id without it. Nil when none knows the model; never inherited from an
 // earlier generation.
+// ModelPrice returns the reference price of a model id from the catalog or fetched price list.
+func (c *Component) ModelPrice(id string) *proto.ModelPrice {
+	if c == nil {
+		return nil
+	}
+	return c.modelPrice(id)
+}
+
 func (c *Component) modelPrice(id string) *proto.ModelPrice {
 	if p := c.priceOf(id); p != nil {
 		return p
@@ -141,8 +149,12 @@ func (c *Component) priceOf(id string) *proto.ModelPrice {
 // goroutine) alongside reference prices and opt-in channel model discovery.
 func (c *Component) UpkeepLoop(ctx context.Context) {
 	c.loadSpendingCapPolicy(ctx, spendcap.Default())
+	if ctrl, _ := c.workflowBudgetWiring(); ctrl != nil {
+		c.loadWorkflowBudgetPolicy(ctx, ctrl)
+	}
 	go c.ReferencePricesLoop(ctx)
 	go c.channelDiscoveryLoop(ctx)
+	go c.ModelCanaryLoop(ctx)
 	c.HealthLoop(ctx)
 }
 

@@ -138,24 +138,30 @@ func CheckSettings(found bool, model, effort, savedModel, savedEffort string) er
 type queueInputItem struct {
 	Type string `json:"type"`
 	Text string `json:"text"`
+	Path string `json:"path"`
 }
 
 // QueueEntry is one entry of a Codex app-server thread's persistent queue (`thread/queue/list`).
 type QueueEntry struct {
-	id    string
-	input []queueInputItem
+	id                  string
+	clientUserMessageID string
+	clientID            string
+	input               []queueInputItem
 }
 
 // UnmarshalJSON decodes a single `thread/queue/list` entry.
 func (e *QueueEntry) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		ID    string           `json:"id"`
-		Input []queueInputItem `json:"input"`
+		ID                  string           `json:"id"`
+		ClientUserMessageID string           `json:"clientUserMessageId"`
+		ClientID            string           `json:"client_id"`
+		Input               []queueInputItem `json:"input"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	e.id, e.input = raw.ID, raw.Input
+	e.clientUserMessageID, e.clientID = raw.ClientUserMessageID, raw.ClientID
 	return nil
 }
 
@@ -164,6 +170,11 @@ func (e QueueEntry) ID() string { return e.id }
 
 // HasID reports whether the entry carries a submission ID.
 func (e QueueEntry) HasID() bool { return e.id != "" }
+
+// ClientMsgID returns the trimmed Persona client message id carried by the entry.
+func (e QueueEntry) ClientMsgID() string {
+	return FirstTrimmedNonEmpty(e.clientUserMessageID, e.clientID)
+}
 
 // Text returns the concatenated text inputs of the entry.
 func (e QueueEntry) Text() string {
@@ -194,12 +205,7 @@ func (e QueueEntry) TextOnly() bool {
 
 // QueueEntryTexts extracts non-empty text projections from queue entries.
 func QueueEntryTexts(entries []QueueEntry) []string {
-	texts := make([]string, 0, len(entries))
-	for _, e := range entries {
-		if tx := e.Text(); tx != "" {
-			texts = append(texts, tx)
-		}
-	}
+	texts, _ := ExtractSnapshot(entries)
 	return texts
 }
 

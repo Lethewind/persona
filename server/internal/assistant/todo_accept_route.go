@@ -11,11 +11,11 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/secondopinionadapt"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/githubwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func (s *Service) todoAcceptRoute() {
@@ -44,13 +44,21 @@ func (s *Service) todoAcceptRoute() {
 			ctx = withoutCompositeOneShot(ctx)
 		}
 		var in struct {
-			AskedAt  string            `json:"asked_at"`
-			Option   string            `json:"option"`
-			Response string            `json:"response"`
-			Answers  map[string]string `json:"answers"`
+			AskedAt           string            `json:"asked_at"`
+			Option            string            `json:"option"`
+			ExecutionMode     string            `json:"execution_mode"`
+			ExecutionRevision string            `json:"execution_revision"`
+			Response          string            `json:"response"`
+			Answers           map[string]string `json:"answers"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil || in.AskedAt == "" {
 			apierr.Write(w, http.StatusBadRequest, errors.New("asked_at is required"))
+			return
+		}
+		var ok bool
+		if ctx, ok = permconfirm.ParseRouteExecution(ctx, in.ExecutionMode, in.ExecutionRevision,
+			in.Option == "" || in.Response != "" || in.Answers != nil || isAskTodo(r.PathValue("id")) || !ownerFindingDropRequest(r),
+			func() { writeTypedNothing(w, http.StatusBadRequest, "", errDecisionOption) }); !ok {
 			return
 		}
 		preHash, preRec := s.secondOpinionDecisionSnapshot(ctx, r.PathValue("id"))
@@ -96,6 +104,10 @@ func (s *Service) todoAcceptRoute() {
 				// follow_up_message preview; fail closed on composite one-shot grants.
 				result, err = s.acceptTryFromApp(withoutCompositeOneShot(ctx), r.PathValue("id"), in.AskedAt)
 			}
+		}
+		if errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
+			writeTypedNothing(w, http.StatusConflict, "execution_permission_changed", err)
+			return
 		}
 		if errors.Is(err, errFindingDropOwnerRequired) {
 			writeTypedNothing(w, http.StatusBadGateway, "accept_not_taken", err)
@@ -210,17 +222,7 @@ func (s *Service) todoAcceptRoute() {
 
 // nodeRefusal is err a node's coded refusal (*rpc.Error with a code other than a transport failure's): nothing was
 // typed, and its code says why.
-func nodeRefusal(err error) bool {
-	var re *rpc.Error
-	if !errors.As(err, &re) {
-		return false
-	}
-	switch re.Code {
-	case "", "internal", "node_unreachable", "timeout":
-		return false
-	}
-	return true
-}
+func nodeRefusal(err error) bool { return permconfirm.NodeRefusal(err) }
 
 // decisionWaitsForSupervisor reports whether a decision whose send failed is recorded and handed to the task's
 // supervisor instead of staying with the owner (#17431): nothing can receive it now (noAgentCanTake), its computer is
@@ -229,26 +231,7 @@ func nodeRefusal(err error) bool {
 // dialog open in the terminal, a draft in its input box: 423), a send that may have reached the Agent (send_in_doubt),
 // or the task's own state (completed, not found, the store).
 func decisionWaitsForSupervisor(err error) bool {
-	if noAgentCanTake(err) {
-		return true
-	}
-	if err == nil || nodeRefusal(err) || writeDelivered(err) != "none" || errors.Is(err, errAcceptStore) {
-		return false
-	}
-	var m *i18n.Message
-	if errors.As(err, &m) {
-		return m.Key == "assistant-tasks.route_offline"
-	}
-	var re *rpc.Error
-	if errors.As(err, &re) && re.Code != "" {
-		return true
-	}
-	if errors.Is(err, rpc.ErrNotSent) || errors.Is(err, apierr.ErrOffline) {
-		return true
-	}
-	// An uncoded internal node error (for example an authentication refusal) is a definite pre-input failure, while a
-	// plain transport error without rpc.Error remains uncertain and stays pending.
-	return errors.As(err, &re) && writeDelivered(err) == "none"
+	return permconfirm.DecisionWaitsForSupervisor(err, noAgentCanTake(err), writeDelivered(err), errAcceptStore)
 }
 
 // decisionNotDeliveredReason is why a recorded decision did not reach its Agent, as the owner and the supervisor read it: one

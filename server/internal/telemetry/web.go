@@ -29,6 +29,8 @@ const (
 	webProgram   = "persona-web"
 	webPrefix    = "persona.web."
 	webLongFrame = "long_frame"
+	webProbe     = "probe"
+	webProbeName = "layout" // the probe's one name: one forced layout and style pass, and the page's counts
 	webUnknown   = "unknown"
 	webMs        = 600000 // the longest a span, or any time a page measures, is: ten minutes in milliseconds
 	webCount     = 100000 // the most of anything a page counts (long frames, operations, scripts)
@@ -40,6 +42,9 @@ const (
 
 var (
 	webMethods = []string{"DELETE", "GET", "HEAD", "PATCH", "POST", "PUT"}
+	// the page's link (kind net): the connection changed, an offline stretch, the app's socket dropped until it was
+	// back, a request sent again after it failed (docs/web/web.md "Telemetry")
+	webNetNames = []string{"http.retry", "net.change", "net.offline", "ws.drop"}
 
 	// a page's type: a route's name, then a view, a settings category or a built-in module's id
 	webPage = lazyre.New(`^[a-z][a-z0-9-]*(?:\.[a-z]+|/[a-z0-9-]+)?$`)
@@ -119,7 +124,7 @@ func WebSpans(spans []extwire.WebSpan, source WebSource) int {
 }
 
 // span is w as it is sent, taken at now; false when it breaks a rule: an id that is not lowercase hex or is all zeros,
-// a request or a long frame without a parent, a kind, name or status outside their sets, a start out of the window,
+// a request, a long frame or a probe without a parent, a kind, name or status outside their sets, a start out of the window,
 // a length out of range.
 func (w webSpan) span(res *resource.Resource, source WebSource, now time.Time) (sdktrace.ReadOnlySpan, bool) {
 	tid, terr := trace.TraceIDFromHex(string(w.TraceID))
@@ -134,7 +139,7 @@ func (w webSpan) span(res *resource.Resource, source WebSource, now time.Time) (
 			return nil, false
 		}
 		parent = trace.NewSpanContext(trace.SpanContextConfig{TraceID: tid, SpanID: pid, TraceFlags: trace.FlagsSampled})
-	} else if w.Kind == "http" || w.Kind == webLongFrame {
+	} else if w.Kind == "http" || w.Kind == webLongFrame || w.Kind == webProbe {
 		return nil, false
 	}
 	if math.IsNaN(w.Start) || math.IsInf(w.Start, 0) || !(w.Duration >= 0 && w.Duration <= webMs) {
@@ -168,10 +173,12 @@ func (w webSpan) span(res *resource.Resource, source WebSource, now time.Time) (
 	}.Snapshot(), true
 }
 
-// named says whether w's kind is one of the four and its name is one of that kind's: a page type, an operation's name,
-// a request's method and route template ("POST /sessions/:id/:id/messages"), long_frame.
+// named says whether w's kind is one of the six and its name is one of that kind's: a page type, an operation's name,
+// a request's method and route template ("POST /sessions/:id/:id/messages"), long_frame, one of webNetNames, layout.
 func (w webSpan) named() bool {
 	switch w.Kind {
+	case extwire.WebSpanNet:
+		return slices.Contains(webNetNames, w.Name)
 	case "page":
 		return webFits(kindPage, w.Name)
 	case "op":
@@ -181,6 +188,8 @@ func (w webSpan) named() bool {
 		return ok && slices.Contains(webMethods, method) && strings.HasPrefix(route, "/") && routeShape.MatchString(route)
 	case webLongFrame:
 		return w.Name == webLongFrame
+	case webProbe:
+		return w.Name == webProbeName
 	}
 	return false
 }

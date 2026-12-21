@@ -239,7 +239,7 @@ export function EntryVisibilityPicker({
           aria-pressed={entry.visibility === mode}
           onClick={() => onSelect(mode)}
         >
-          {visibilityLabelFor(region, mode)}
+          {visibilityLabelFor(region, mode, entry.item.id)}
         </button>
       ))}
     </div>

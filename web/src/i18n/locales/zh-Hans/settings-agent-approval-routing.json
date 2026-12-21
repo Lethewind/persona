@@ -1,0 +1,17 @@
+{
+  "title": "需要确认时交给谁",
+  "open_permissions": "前往「权限」，选择哪些 Agent 的请求先交给督办。",
+  "supervisor": "督办先处理",
+  "owner": "直接问我",
+  "scope_main_only": "先交给督办：派发的 Agent 和主对话任务（默认）",
+  "scope_supervised": "先交给督办：派发的 Agent 和所有督办任务",
+  "scope_all": "先交给督办：全部 Agent",
+  "scope_off": "直接问我",
+  "hint_main_only": "Persona 派发的 Agent 先交给督办审批。手动启动的 Agent 通常直接问你，参与主对话发起的督办任务时先问督办。",
+  "hint_supervised": "Persona 派发的 Agent 和参与督办任务的 Agent 都先交给督办审批。其他 Agent 直接问你。",
+  "hint_all": "所有 Agent 都先交给督办审批。独立运行的 Agent 由主对话处理。",
+  "hint_off": "Agent 的请求直接发给你，督办不再代答。",
+  "boundary": "任务对话里的「{answered}」表示助手已回复 Agent，无需重复确认。只有你能授权的操作仍需你确认。",
+  "unknown": "当前版本无法识别这个选项",
+  "unconfirmed": "未能确认新的审批安排，请重新加载后再试。"
+}

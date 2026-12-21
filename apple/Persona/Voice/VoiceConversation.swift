@@ -302,7 +302,7 @@ struct VoiceDeps {
     static func live(group: String, model: AppModel = .shared) -> VoiceDeps {
         VoiceDeps(api: { model.api(group) },
                   routedAPI: { timeout in try await model.ensureRoute(for: group, timeout: timeout) },
-                  socket: { request, api in HubVoiceSocket(request: request, session: api.session) },
+                  socket: { request, api in HubVoiceSocket(request: request, api: api) },
                   audio: {
                       #if os(iOS) || os(visionOS)
                       PhoneVoiceAudio()

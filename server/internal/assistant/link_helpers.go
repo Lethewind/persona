@@ -25,7 +25,7 @@ func (s *Service) openButton(ctx context.Context, machine, session string) botca
 // a link to it says; "" when the hub has no http(s) address for it.
 func (s *Service) openLink(ctx context.Context, machine, session string) (label, web string) {
 	st, _ := s.larkModule().StatusKept(ctx)
-	web = strings.TrimRight(strings.TrimSpace(st.PublicURL), "/")
+	web = outboundtext.WebBase(s.hello(ctx).PublicURL, st.PublicURL)
 	if session != "" {
 		web = sessionLink(web, machine, session, s.isAssistantConversation(ctx, machine, session))
 	}
@@ -84,18 +84,18 @@ func (s *Service) todoPageButton(ctx context.Context, id string) (botcard.Button
 // page, a Feishu document as one, any other site by its name.
 func (s *Service) linkNamer(ctx context.Context) func(*url.URL) string {
 	st, _ := s.larkModule().StatusKept(ctx)
-	return outboundtext.LinkNamer(s.botLang(ctx), st.PublicURL)
+	return outboundtext.LinkNamer(s.botLang(ctx), outboundtext.WebBase(s.hello(ctx).PublicURL, st.PublicURL))
 }
 
-// webBase is the hub's web app (hub.json's public_url) without the trailing slash, "" when the hub does not say.
-// It only reads feishu.status (which carries the address whether the bot is on or not): unlike feishuStatus it
-// does not reconcile the bot's chat state, so the snapshot does not touch it.
+// webBase is the hub's web app (hub.json's public_url) without the trailing slash, "" when the hub does not say:
+// the hub's own, from its hello (#36081), else (an older hub) this manager's copy, read through feishu.status alone,
+// which carries it whether the bot is on or not and, unlike feishuStatus, does not reconcile the bot's chat state.
 func (s *Service) webBase(ctx context.Context) string {
-	var st FeishuStatus
-	if err := s.appCall(ctx, AppFeishu, FeishuStatusGet, map[string]any{}, &st); err != nil {
+	st := FeishuStatus{PublicURL: s.hello(ctx).PublicURL}
+	if st.PublicURL == "" && s.appCall(ctx, AppFeishu, FeishuStatusGet, map[string]any{}, &st) != nil {
 		return ""
 	}
-	return strings.TrimRight(strings.TrimSpace(st.PublicURL), "/")
+	return outboundtext.WebBase(st.PublicURL, "")
 }
 
 // sessionLink is a conversation's page in the web app at web; "" when web is.

@@ -1,0 +1,8 @@
+{
+  "default_title": "执行代理",
+  "signal_tool_loop": "连续重复相同工具调用",
+  "signal_zero_progress": "多轮无文件变更进展",
+  "signal_protocol_error": "连续出现协议或流解析错误",
+  "signal_generic": "执行停滞",
+  "paused_notice": "{title}已暂停自动重试与返工（{signal}）。"
+}

@@ -81,9 +81,13 @@ final class TodoOutbox {
         /// The step whose ask this is, lifted onto its parent's row (`step:<id>/…`): today's routes answer it on the step,
         /// and the device keeps it by the step's round, as the tray does.
         var step: String? = nil
+        var executionMode: String? = nil
+        var executionRevision: String? = nil
 
         /// The asks route's body: none for a retry, which is the ask's one action.
-        var body: TodoAskAnswer { TodoAskAnswer(option: option, response: response) }
+        var body: TodoAskAnswer {
+            TodoAskAnswer(option: option, executionMode: executionMode, executionRevision: executionRevision, response: response)
+        }
     }
 
     nonisolated struct Entry: Codable, Equatable, Identifiable, Sendable {
@@ -863,6 +867,9 @@ final class TodoOutbox {
         if case .answer(let a) = write {
             // The ask no longer waits: the first answer anywhere won. Today's accept route says so with a bare 409.
             // A blocked round takes only its recorded answer (#25534): said, as the hub words it, not as answered elsewhere.
+            if let api, api.code == TodoAskRefusal.executionPermissionChanged {
+                return .refused(String(localized: "Permissions changed. Check them and choose again."))
+            }
             if let api, api.code == TodoAskRefusal.answerRecorded { return .refused(api.userMessage != nil ? api.localizedDescription : api.message) }
             if TodoAskRefusal.answeredElsewhere(error) || (api?.status == 409 && a.kind != OwnerAskKind.retry) { return .elsewhere }
             if let api {

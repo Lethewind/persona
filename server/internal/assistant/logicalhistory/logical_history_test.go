@@ -69,7 +69,7 @@ func TestStarredInputsStopAtFrozenEnd(t *testing.T) {
 		{ID: "one", Ordinal: 1, State: "retired", FrozenEnd: new(0)},
 		{ID: "two", Ordinal: 2, State: "retired", SessionID: "old", FrozenEnd: new(2)},
 	}}
-	c := New(frozenInputHost{fakeHost{platformtest.NewBase(t)}, t})
+	c := New(frozenInputHost{fakeHost{platformtest.NewBase(t)}, t}, nil)
 	p := durablehistory.Params{Highlights: true, StarredItemIDs: []string{"legacy", "segment:two:reply"}}
 	raw, err := c.logicalUserInputs(histguard.WithLiveRead(t.Context()), inputStore{conv: conv}, conv, p)
 	if err != nil {
@@ -193,7 +193,7 @@ func checkAgyHandoffUserText(t *testing.T, engine string) {
 			{ID: "u2", Seq: 3, Role: "user", Kind: proto.KindText, Text: "Continue" + refs},
 		}),
 	}}
-	component, st := New(host), &narrowLogicalStore{conv: conv}
+	component, st := New(host, nil), &narrowLogicalStore{conv: conv}
 	got, err := component.Call(t.Context(), st, conv, assistantwire.DeviceAssistantHandoff, json.RawMessage(`{}`))
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +241,7 @@ func TestLogicalPageEquivalentSourceUpdateKeepsFrozenPrefixAndExposesRewindBound
 	stored := *conv
 	stored.Segments = append([]logwire.Segment(nil), conv.Segments...)
 	st := &narrowLogicalStore{conv: &stored}
-	component := New(host)
+	component := New(host, nil)
 
 	page, err := component.Page(t.Context(), st, conv, durablehistory.Params{SessionID: "main-chat", Turns: 2})
 	if err != nil {
@@ -323,7 +323,7 @@ func TestObserveReadSourceRotatesOnOldRevisionRewriteAndWake(t *testing.T) {
 				}},
 			}
 			st := &narrowLogicalStore{conv: stored}
-			component := New(narrowPageHost{fakeHost: fakeHost{platformtest.NewBase(t)}})
+			component := New(narrowPageHost{fakeHost: fakeHost{platformtest.NewBase(t)}}, nil)
 			if err := component.ObserveReadSource(t.Context(), st, stored.Segments[0], tc.reported); err != nil {
 				t.Fatalf("ObserveReadSource: %v", err)
 			}
@@ -340,5 +340,82 @@ func TestObserveReadSourceRotatesOnOldRevisionRewriteAndWake(t *testing.T) {
 				t.Fatalf("equivalent=%d rotations=%d, want the narrow equivalent update", st.equivalent, st.rotations)
 			}
 		})
+	}
+}
+
+type fakeSnapshotDevices struct {
+	ports.Devices
+	canonical map[string]string
+	has       map[string]bool
+	complete  map[string]bool
+	rows      map[string][]proto.Session
+}
+
+func (f fakeSnapshotDevices) Canonical(id string) string {
+	if c, ok := f.canonical[id]; ok {
+		return c
+	}
+	return id
+}
+func (f fakeSnapshotDevices) Has(id string) bool { return f.has[id] }
+func (f fakeSnapshotDevices) Session(machine, sid string) (proto.Session, bool) {
+	for _, r := range f.rows[machine] {
+		if r.SessionID == sid {
+			return r, true
+		}
+	}
+	return proto.Session{}, false
+}
+func (f fakeSnapshotDevices) AtomicSessionsSnapshot(dst []proto.Session, machine string) ([]proto.Session, bool, bool) {
+	r, ok := f.rows[machine]
+	return append(dst, r...), ok, f.complete[machine]
+}
+
+type fakeProjectWritePort struct {
+	WritePort
+	aliases map[string][]string
+}
+
+func (f fakeProjectWritePort) PhysicalAliases(machine string) []string {
+	if a := f.aliases[machine]; len(a) > 0 {
+		return a
+	}
+	return []string{machine}
+}
+func (fakeProjectWritePort) PhysicalSameMachine(a, b string) bool { return a == b }
+
+func TestProjectSessionsCompletenessCrossMachineAndAlias(t *testing.T) {
+	c := New(fakeHost{platformtest.NewBase(t)}, fakeProjectWritePort{aliases: map[string][]string{"mac-canon": {"mac-canon", "mac-alias"}}})
+	devs := fakeSnapshotDevices{
+		canonical: map[string]string{"mac-alias": "mac-canon", "mac-canon": "mac-canon", "box-remote": "box-remote"},
+		has:       map[string]bool{"mac-alias": true, "mac-canon": true, "box-remote": true},
+		complete:  map[string]bool{"mac-canon": true, "box-remote": false},
+		rows: map[string][]proto.Session{
+			"mac-canon":  {{MachineID: "mac-canon", SessionID: "s1", Status: proto.StatusIdle}},
+			"box-remote": {{MachineID: "box-remote", SessionID: "seg-remote", Status: proto.StatusIdle}},
+		},
+	}
+	ld := &logicalDevices{Devices: devs, s: c}
+	rows := []db.LogicalConversation{{
+		MachineID: "mac-canon",
+		SessionID: "logical-1",
+		Segments: []logwire.Segment{{
+			ID: "seg-1", Ordinal: 1, MachineID: "box-remote", SessionID: "seg-remote", State: "active",
+		}},
+	}}
+	// Cross-machine active segment on an incomplete physical machine marks logical projection incomplete.
+	if _, known, complete := ld.projectSessions(nil, "mac-canon", rows, nil); !known || complete {
+		t.Fatalf("cross-machine incomplete segment: known=%v complete=%v, want true, false", known, complete)
+	}
+	// Alias machine inherits completeness from its canonical machine.
+	devs.complete["box-remote"] = true
+	devs.complete["mac-canon"] = false
+	if _, known, complete := ld.projectSessions(nil, "mac-alias", nil, nil); !known || complete {
+		t.Fatalf("alias of incomplete canonical machine: known=%v complete=%v, want true, false", known, complete)
+	}
+	// When all contributing machines are complete, projection reports complete=true.
+	devs.complete["mac-canon"] = true
+	if _, known, complete := ld.projectSessions(nil, "mac-canon", rows, nil); !known || !complete {
+		t.Fatalf("all complete machines: known=%v complete=%v, want true, true", known, complete)
 	}
 }

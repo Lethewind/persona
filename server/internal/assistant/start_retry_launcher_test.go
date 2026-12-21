@@ -17,39 +17,39 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// A failed start because of its launcher on that computer suggests the other launchers there, and starts again on one
-// only when someone asks (task_retry's launcher, the app's "Use <launcher> instead"), in the same to-do and workspace
-// (#10365). Machine and launcher names are placeholders.
-
-// terminalPathRefusal is the node's refusal of a start whose new tab could not run the file launcher starts through
-// (a managed launcher's personad, node/shellmiss.go).
+// A new terminal tab could not run the file that starts the launcher (#10365).
 func terminalPathRefusal(launcher, missing string) *rpc.Error {
 	data, _ := json.Marshal(map[string]string{"delivered": "none", "launcher": launcher, "missing": missing, "kind": "no_such_file",
 		"where": "terminal", "pane_shell": "bash"})
 	return &rpc.Error{Code: proto.CodeLauncherMissing, Message: "the new tab's shell (bash) can't run " + missing, Data: data}
 }
 
-// A launcher the terminal could not run suggests plain claude first (the computer has Claude Code), then the
-// computer's other Claude Code launchers, never the failed one or another agent's; a failure that is not the
-// launcher's (an error the hub can't place) suggests none.
 func TestFailedPlanTaskCarriesRetryWith(t *testing.T) {
-	s, f := launcherRetryHub(t)
-	_, p := failOnWork(t, s, f, terminalRefusal(proto.CodeLauncherMissing, "work"))
-	if got := p.Tasks[0].RetryWith; !slices.Equal(got, []string{"claude", "work2"}) {
-		t.Fatalf("retry_with %v, want [claude work2]", got)
-	}
-
-	s, f = launcherRetryHub(t)
-	_, p = failOnWork(t, s, f, errors.New("the disk is full"))
-	if got := p.Tasks[0].RetryWith; len(got) != 0 {
-		t.Fatalf("a failure that is not the launcher's suggests %v", got)
-	}
-	// a missing directory is coded and said by the hub, with no Retry (#24265)
-	s, f = launcherRetryHub(t)
-	todo, p := failOnWork(t, s, f, errors.New("directory /code/app does not exist"))
-	got, _ := s.taskStartFailureOf(t.Context(), todo)
-	if raw, _ := json.Marshal(got); p.Tasks[0].ErrorCode != "directory_missing" || strings.HasPrefix(todo.StartError, "directory ") || !strings.Contains(string(raw), `"machine":"box","retry":false`) {
-		t.Fatalf("missing directory: %q %s", todo.StartError, raw)
+	denied := &rpc.Error{Code: proto.CodeDirectoryUnavailable, Message: "cannot access start directory",
+		Data: json.RawMessage(`{"delivered":"none","directory":"/code/app","retryable":false}`)}
+	for _, tc := range []struct {
+		failure      error
+		folderCode   string
+		alternatives []string
+	}{
+		{terminalRefusal(proto.CodeLauncherMissing, "work"), "", []string{"claude", "work2"}},
+		{errors.New("the disk is full"), "", nil},
+		{errors.New("directory /code/app does not exist"), proto.CodeDirectoryMissing, nil},
+		{denied, proto.CodeDirectoryUnavailable, nil},
+	} {
+		s, f := launcherRetryHub(t)
+		todo, p := failOnWork(t, s, f, tc.failure)
+		if got := p.Tasks[0].RetryWith; !slices.Equal(got, tc.alternatives) {
+			t.Errorf("%v suggests %v, want %v", tc.failure, got, tc.alternatives)
+		}
+		if tc.folderCode != "" {
+			status, body := serveJSON(t, s, "GET", "/api/v1/tasks/"+todo.ID, "en", "")
+			row, _ := body["task"].(map[string]any)
+			failure, _ := row["start_failure"].(map[string]any)
+			if status != 200 || p.Tasks[0].ErrorCode != tc.folderCode || failure["code"] != tc.folderCode || failure["machine"] != "box" || failure["retry"] != false || strings.HasPrefix(todo.StartError, "directory ") {
+				t.Errorf("%s: %d %q %v", tc.folderCode, status, todo.StartError, failure)
+			}
+		}
 	}
 }
 
@@ -71,7 +71,7 @@ func TestReadOnlyStartRefusalOffersRetryToSupervisor(t *testing.T) {
 	}
 	ctx := t.Context()
 	target, _ := json.Marshal(map[string]string{"id": todo.ID})
-	result, err := s.toolTaskGet(ctx, target)
+	result, err := s.toolTaskGet(ctx, "", target)
 	if err != nil || !strings.Contains(result, `"retry_with":["codex"]`) {
 		t.Fatalf("task_get = %s, %v", result, err)
 	}

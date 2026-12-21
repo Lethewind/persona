@@ -7,7 +7,9 @@
 
 import { util } from '@kit.ArkTS';
 import { ClientModel } from '../models/ClientModel';
+import { ActiveRecordingsStore, activeRecordingsStore } from '../models/ActiveRecordingsStore';
 import { AgentDecisionCard, AgentDecisionQueue } from '../models/AgentDecisionQueue';
+import { UrgentCallCenter, urgentCallCenter } from '../models/UrgentCallCenter';
 import {
   interactionCanSubmit,
   interactionIsSecretHandoff,
@@ -17,7 +19,11 @@ import {
 } from '../models/InteractionDecision';
 import { Decision, ResourceRow, Wire } from '../models/Wire';
 import { toastCenter } from '../models/ToastCenter';
+import { resolveHoverFlexContext } from '../core/HoverFlexContinuity';
+import type { HoverDeckDensity, HoverFlexContext } from '../core/HoverFlexContinuity';
 import { sessionDisplayTitle } from '../core/SessionNaming';
+import { collectAllFleetSwarmEntries, summarizeActiveFleetSwarms } from '../core/SwarmFoldInspector';
+import type { SwarmFleetRowInput } from '../core/SwarmFoldInspector';
 import { Colors } from '../design/Colors';
 import { PhoneStyle } from '../design/PhoneStyle';
 import { tr, trError } from '../design/Strings';
@@ -45,6 +51,8 @@ export struct ShellHoverDeck {
   @Param hoverActive: boolean = false;
   @Param isWide: boolean = false;
   @Param supportsInspector: boolean = false;
+  @Param deckHeightVp: number = 0;
+  @Param deckDensity: HoverDeckDensity = 'standard';
   @Event onStepRelay: (direction: 1 | -1) => void = () => {};
   @Event onOpenToolsTab: (tab: number) => void = () => {};
   @Event onOpenXiaoYi: () => void = () => {};
@@ -52,6 +60,8 @@ export struct ShellHoverDeck {
   @Event onOpenPickedChat: (row: ResourceRow) => void = () => {};
 
   @Local private hoverApprovalBusy: boolean = false;
+  @Local private activeRecordings: ActiveRecordingsStore = activeRecordingsStore;
+  @Local private urgentCalls: UrgentCallCenter = urgentCallCenter;
 
   private hoverFleetRows(): ResourceRow[] {
     const rows = this.model.directoryReady && this.model.directorySessions.length
@@ -249,6 +259,46 @@ export struct ShellHoverDeck {
     return this.resolveHoverPendingTarget();
   }
 
+  @Computed get hoverFlexContext(): HoverFlexContext {
+    const fleet = this.hoverFleetRows();
+    const swarmEntries = collectAllFleetSwarmEntries(fleet.map((row: ResourceRow): SwarmFleetRowInput => ({
+      key: row.key(),
+      machine: row.machine,
+      session: row.session,
+      id: row.id,
+      title: sessionDisplayTitle(row.title, row.data(), this.model.useHerdrTabName) || tr('agent_untitled'),
+      data: row.data()
+    })));
+    const swarmSummary = summarizeActiveFleetSwarms(swarmEntries);
+    const recordings = this.activeRecordings.recordings;
+    return resolveHoverFlexContext({
+      callActive: this.urgentCalls.hasActiveCall(),
+      callElapsedSeconds: this.urgentCalls.elapsedSeconds,
+      callTitle: this.urgentCalls.activeCall?.title || '',
+      recordingCount: recordings.length,
+      recordingTitle: recordings.length > 0 ? (recordings[0].name || '') : '',
+      needsYouCount: fleet.filter((r: ResourceRow) => this.hoverRowState(r) === 'needs_you').length,
+      pendingDecisionCount: this.hoverDecisions.cards.length,
+      workingCount: fleet.filter((r: ResourceRow) => this.hoverRowState(r) === 'working').length,
+      swarmCount: swarmSummary.activeCount,
+      swarmWorkingCount: swarmSummary.workingCount,
+      swarmWaitingCount: 0,
+      swarmWorkerCount: swarmSummary.workerCount
+    });
+  }
+
+  private deckSpacingVp(): number {
+    if (this.deckDensity === 'compact') return 4;
+    if (this.deckDensity === 'spacious') return 10;
+    return 8;
+  }
+
+  private deckVerticalPadVp(): number {
+    if (this.deckDensity === 'compact') return 6;
+    if (this.deckDensity === 'spacious') return 12;
+    return 8;
+  }
+
   @Builder hoverDeckPill(label: string, tint: ResourceColor, identity: string, action: () => void) {
     Button(label, { type: ButtonType.Capsule })
       .constraintSize({ minHeight: 34 })
@@ -273,14 +323,30 @@ export struct ShellHoverDeck {
     Row({ space: Tokens.spaceS }) {
       NeedsYouPulseDot({ dotSize: 9, tint: Colors.needs, surface: Colors.surface, bordered: false })
       Column({ space: 2 }) {
-        Text(target.title)
-          .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
-          .minFontScale(Tokens.typeMinScale('caption'))
-          .maxFontScale(Tokens.typeMaxScale('caption'))
-          .fontWeight(600)
-          .fontColor(Colors.ink)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Row({ space: 6 }) {
+          Text(target.title)
+            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontWeight(600)
+            .fontColor(Colors.ink)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          if (this.hoverFlexContext.queueOverflowCount > 0) {
+            Text(tr('hover_deck_queue_more').replace('{count}', String(this.hoverFlexContext.queueOverflowCount)))
+              .fontSize(Tokens.typeSize('badge', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('badge'))
+              .maxFontScale(Tokens.typeMaxScale('badge'))
+              .fontColor(Colors.needs)
+              .fontFeature(Tokens.tabularNumerals)
+              .maxLines(1)
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .backgroundColor(Colors.grouped)
+              .borderRadius(Tokens.capsule)
+              .id('fold.hover.queue_more')
+          }
+        }.width('100%').alignItems(VerticalAlign.Center)
         if (target.preview) {
           Text(target.preview)
             .fontSize(Tokens.typeSize('label', this.environment.isCompactSlab))
@@ -355,7 +421,7 @@ export struct ShellHoverDeck {
   }
 
   build() {
-    Column({ space: 8 }) {
+    Column({ space: this.deckSpacingVp() }) {
       Row({ space: 8 }) {
         Text(tr('fold_posture_hover'))
           .fontSize(Tokens.typeSize('badge', this.environment.isCompactSlab))
@@ -367,6 +433,22 @@ export struct ShellHoverDeck {
           .padding({ left: 10, right: 10, top: 4, bottom: 4 })
           .backgroundColor(Colors.selection)
           .borderRadius(Tokens.capsule)
+        if (this.hoverFlexContext.swarmCount > 0) {
+          Text(tr('swarm_fleet_active_tally')
+            .replace(/\{count\}/g, String(this.hoverFlexContext.swarmCount))
+            .replace(/\{working\}/g, String(this.hoverFlexContext.swarmWorkingCount))
+            .replace(/\{total\}/g, String(this.hoverFlexContext.swarmWorkerCount)))
+            .fontSize(Tokens.typeSize('badge', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('badge'))
+            .maxFontScale(Tokens.typeMaxScale('badge'))
+            .fontColor(Colors.working)
+            .fontFeature(Tokens.tabularNumerals)
+            .maxLines(1)
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .backgroundColor(Colors.surface)
+            .borderRadius(Tokens.capsule)
+            .id('fold.hover.swarm_badge')
+        }
         Row({ space: 6 }) {
           if (this.hoverNeedsYouCount() > 0) {
             NeedsYouPulseDot({ dotSize: 8, tint: Colors.needs, surface: Colors.grouped, bordered: false })
@@ -397,6 +479,31 @@ export struct ShellHoverDeck {
         this.hoverDeckPill(tr('fold_relay_prev'), Colors.ink, 'fold.hover.prev', () => this.onStepRelay(-1))
         this.hoverDeckPill(tr('fold_relay_next'), Colors.link, 'fold.hover.next', () => this.onStepRelay(1))
       }.width('100%').alignItems(VerticalAlign.Center)
+
+      if (this.hoverFlexContext.mode === 'live_call' || this.hoverFlexContext.mode === 'recording') {
+        Row({ space: 6 }) {
+          Circle().width(7).height(7).fill(this.hoverFlexContext.mode === 'live_call' ? Colors.positive : Colors.danger)
+          Text(this.hoverFlexContext.mode === 'live_call'
+            ? tr('hover_deck_live_call').replace('{elapsed}', this.hoverFlexContext.callElapsedText)
+            : tr('hover_deck_live_recording').replace('{title}', this.hoverFlexContext.recordingTitle || tr('knowledge_kind_meetings')))
+            .fontSize(Tokens.typeSize('label', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('label'))
+            .maxFontScale(Tokens.typeMaxScale('label'))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Colors.ink)
+            .fontFeature(Tokens.tabularNumerals)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: 4, bottom: 4 })
+        .backgroundColor(Colors.surface)
+        .borderRadius(Tokens.capsule)
+        .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.environment.dark), radius: Tokens.capsule })
+        .alignItems(VerticalAlign.Center)
+        .id('fold.hover.live_context')
+      }
 
       if (this.hoverPendingTarget) {
         this.hoverPendingApprovalCard(this.hoverPendingTarget!)
@@ -444,7 +551,7 @@ export struct ShellHoverDeck {
     }
     .width('100%')
     .layoutWeight(1)
-    .padding({ left: 16, right: 16, top: 10, bottom: 14 })
+    .padding({ left: 16, right: 16, top: this.deckVerticalPadVp(), bottom: this.deckVerticalPadVp() + 2 })
     .justifyContent(FlexAlign.SpaceEvenly)
     .backgroundColor(Colors.grouped)
     .id('fold.hover.deck')

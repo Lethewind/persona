@@ -131,6 +131,11 @@ function mergeTrainPolicyLabel(policy: string): string {
 
 // ── 1. Batch Decision Queue Panel ────────────────────────────
 
+// A batch has no place to review a per-task permission. Keep those decisions on their task cards.
+function canBatchDecision(item: WorkspacePendingDecision): boolean {
+  return !item.ask.options?.some((option) => option.execution_permission);
+}
+
 export function WorkspaceDecisionsPanel({
   manager,
   owner,
@@ -199,7 +204,7 @@ export function WorkspaceDecisionsPanel({
   useEffect(() => {
     if (!scopedData) return;
     onCountChange?.(scopedData.total_pending);
-    const liveIds = new Set(scopedData.groups.flatMap((g) => g.items.map((item) => item.task_id)));
+    const liveIds = new Set(scopedData.groups.flatMap((g) => g.items.filter(canBatchDecision).map((item) => item.task_id)));
     setSelectedIds((prev) => {
       const kept = new Set([...prev].filter((id) => liveIds.has(id)));
       return kept.size === prev.size ? prev : kept;
@@ -229,7 +234,7 @@ export function WorkspaceDecisionsPanel({
   );
 
   const selectedItems = useMemo(
-    () => [...selectedIds].map((id) => allItems.get(id)).filter((x): x is WorkspacePendingDecision => Boolean(x)),
+    () => [...selectedIds].map((id) => allItems.get(id)).filter((x): x is WorkspacePendingDecision => x !== undefined && canBatchDecision(x)),
     [selectedIds, allItems],
   );
 
@@ -488,7 +493,7 @@ export function WorkspaceDecisionsPanel({
       ) : (
         <div className="flex flex-col gap-2.5">
           {scopedData.groups.map((group) => {
-            const groupIds = group.items.map((item) => item.task_id);
+            const groupIds = group.items.filter(canBatchDecision).map((item) => item.task_id);
             const allGroupSelected = groupIds.length > 0 && groupIds.every((id) => selectedIds.has(id));
             const safeUrl = safeExternalUrl(group.url);
             return (
@@ -540,6 +545,7 @@ export function WorkspaceDecisionsPanel({
                     const promptText =
                       item.ask.question?.trim() || item.ask.verdict?.trim() || item.ask.summary?.trim() || "";
                     const options = item.ask.options ?? [];
+                    const batchable = canBatchDecision(item);
                     return (
                       <div
                         key={`${item.task_id}-${item.ask_id}`}
@@ -548,7 +554,7 @@ export function WorkspaceDecisionsPanel({
                         data-task-id={item.task_id}
                       >
                         <div className="flex items-start gap-2">
-                          {canWrite && (
+                          {canWrite && batchable && (
                             <label className="touch-hit mt-1 flex shrink-0 cursor-pointer">
                               <input
                                 type="checkbox"
@@ -580,7 +586,12 @@ export function WorkspaceDecisionsPanel({
                             {item.ask.summary && item.ask.summary !== promptText && (
                               <p className="text-submeta text-ink-3 [overflow-wrap:anywhere]">{item.ask.summary}</p>
                             )}
-                            {canWrite && options.length > 0 && (
+                            {canWrite && !batchable && (
+                              <Button tone="secondary" size="sm" className="self-start" onClick={() => onSelectTask(item.task_id, manager)}>
+                                {t("assistant-decisionrow.execution_review")}
+                              </Button>
+                            )}
+                            {canWrite && batchable && options.length > 0 && (
                               <div className="mt-0.5 flex flex-wrap gap-1.5">
                                 {options.map((opt) => {
                                   const isRec = Boolean(item.ask.recommend && item.ask.recommend === opt.label);

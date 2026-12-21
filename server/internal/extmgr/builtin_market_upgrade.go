@@ -16,6 +16,17 @@ import (
 // builtinMarketUpgrade checks the catalog offer and the final plan against the
 // full installation, including contributions the owner has switched off.
 func (h *Manager) builtinMarketUpgrade(rec extension.MarketRecord, entry *extension.MarketEntry) bool {
+	return h.builtinMarketUpgradePolicy(rec, entry, false)
+}
+
+// builtinAutoMarketUpgrade is the unattended first-handoff compatibility check:
+// the explicit auto-handoff policy and persisted eligibility replace the
+// manual AllowBuiltinHandoff gate.
+func (h *Manager) builtinAutoMarketUpgrade(rec extension.MarketRecord, entry *extension.MarketEntry) bool {
+	return h.builtinMarketUpgradePolicy(rec, entry, true)
+}
+
+func (h *Manager) builtinMarketUpgradePolicy(rec extension.MarketRecord, entry *extension.MarketEntry, auto bool) bool {
 	if rec.ID == "" || !extension.IsOfficialMarket(rec.Spec) || !marketVerified(rec) || entry == nil || entry.Parsed == nil || entry.Replaces != "" {
 		return false
 	}
@@ -27,7 +38,11 @@ func (h *Manager) builtinMarketUpgrade(rec extension.MarketRecord, entry *extens
 	// Built-ins may carry the host's version. Only after the first handoff do
 	// both sides have a market data provider and comparable package versions.
 	if old.Record.Source == extension.SourceBuiltin {
-		if !h.extensions.reg.CanHandoffBuiltin(m.ID) {
+		if auto {
+			if !h.autoHandoffEligible(old) {
+				return false
+			}
+		} else if !h.extensions.reg.CanHandoffBuiltin(m.ID) {
 			return false
 		}
 	} else {

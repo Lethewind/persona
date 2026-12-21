@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/dispatchmatch"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -151,15 +152,21 @@ func (s *Service) takeOver(ctx context.Context, conversation string, t *PlanTask
 	why := ""
 	if t.Continues != "" {
 		why = t.ContinuesWhy
-	}
-	if !readonly {
-		return nil
-	}
-	if why != "" && why != "continuation" && cmp.Or(t.Permission, "default") == "default" {
-		if pred, ok := s.todoPredecessor(ctx, todo); ok && s.continuationExecuteApproved(ctx, todo, pred) {
+		pred, _ := s.todoPredecessor(ctx, todo)
+		grant, approved := s.continuationExecution(ctx, todo, pred)
+		if t.ExecutionDecisionID != "" && (!approved || grant.ID != t.ExecutionDecisionID) {
+			return permconfirm.ErrExecutionPermissionChanged
+		}
+		if approved && grant.ExecutionMode != "" {
+			return s.bindExecutionGrant(t, grant)
+		}
+		if approved && why != "" && why != "continuation" && cmp.Or(t.Permission, "default") == "default" {
 			t.ReadonlyOwnerApproved = true
 			return nil
 		}
+	}
+	if !readonly {
+		return nil
 	}
 	if t.ReadonlyScopeChange, err = taskapp.CheckReadonlyReuse(id, why, t.CallerPermission, t.Capability); err == nil && t.ReadonlyScopeChange {
 		t.ReadonlyOwnerApproved = ownerStarts(ctx)
@@ -171,11 +178,20 @@ func (s *Service) takeOver(ctx context.Context, conversation string, t *PlanTask
 		} else if !planning {
 			t.ReadonlyOwnerApproved = s.freshReadonlyContinuation(ctx, taskapp.AuditedStartMachine(ctx), conversation, todo, t)
 			if !t.ReadonlyOwnerApproved {
+				s.observeReadonlyGuard(todo, conversation)
 				return i18n.Err(dispatchmatch.ReadonlyScopeOwnerErrorKey(todo.closedForGood()), i18n.Args{"todo": id})
 			}
 		}
+	} else if err != nil {
+		s.observeReadonlyGuard(todo, conversation)
 	}
 	return err
+}
+
+func (s *Service) observeReadonlyGuard(todo Todo, caller string) {
+	if caller == cmp.Or(supervisorOf(todo), todo.DirectionID) {
+		s.autopull.ObserveGuard(todo.ID, caller, false)
+	}
 }
 
 func (s *Service) freshReadonlyContinuation(ctx context.Context, machine, conversation string, todo Todo, t *PlanTask) bool {
@@ -204,7 +220,10 @@ func (s *Service) planBriefsFromOrigin(ctx context.Context, machine, conversatio
 			contract = contracts[i]
 		}
 		if t.Continues != "" {
-			prev, ok := s.todoNow(t.Continues)
+			prev, ok, err := s.todo(ctx, t.Continues)
+			if err != nil {
+				return fmt.Errorf("task %d: continues: %w", i+1, err)
+			}
 			if !ok {
 				return fmt.Errorf("task %d: continues: no task %q", i+1, t.Continues)
 			}
@@ -309,15 +328,18 @@ func (s *Service) briefStarted(ctx context.Context, p *TaskPlan, t *PlanTask, to
 	if current, ok := s.briefOfTodo(todo.ID); ok {
 		briefID = current.ID // a reused to-do keeps its brief and gains a new dispatch round below
 	} else if t.Continues != "" {
-		prev, ok := s.todoNow(t.Continues)
-		if ok {
-			if brief, err := s.ensureTaskBrief(ctx, prev); err == nil {
-				if err := s.linkTaskBrief(ctx, brief.ID, todo.ID, prev.ID, t.ContinuesWhy); err != nil {
-					s.logf("task %s: brief of %s: %v", todo.ID, prev.ID, err)
-					return
-				}
+		prev, ok, err := s.todo(ctx, t.Continues)
+		if err == nil && ok {
+			var brief TaskBrief
+			brief, err = s.ensureTaskBrief(ctx, prev)
+			if err == nil {
+				err = s.linkTaskBrief(ctx, brief.ID, todo.ID, prev.ID, t.ContinuesWhy)
 				briefID = brief.ID
 			}
+		}
+		if err != nil {
+			s.logf("task %s: brief of %s: %v", todo.ID, t.Continues, err)
+			return
 		}
 		if briefID == "" {
 			s.logf("task %s: the task it continues (%s) is gone: it gets a brief of its own", todo.ID, t.Continues)

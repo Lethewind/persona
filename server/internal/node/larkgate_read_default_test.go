@@ -1,3 +1,5 @@
+//go:build !node_shard || node_larkgate
+
 package node
 
 import (
@@ -52,16 +54,6 @@ func TestCommandGateReadsDoNotConfirmButWritesKeepTheirActionCard(t *testing.T) 
 	cards := fh.interactions()
 	if err != nil || decision != "deny" || len(cards) != 1 || !strings.Contains(cards[0].Summary, "发消息") {
 		t.Fatalf("write decision=%q err=%v cards=%v, want one correctly classified send card", decision, err, cards)
-	}
-}
-
-func TestCommandGateGenericConfirmCatchAllIgnoresSlashSpelling(t *testing.T) {
-	_, _, cfg := gateReadDefaultNode(t)
-	for _, pattern := range []string{"**", "/**", "**/", "/**/"} {
-		cfg.Gates[0].Rules = []proto.LarkRule{{Method: "*", Path: pattern, Action: "confirm"}}
-		if got := larkDecision(cfg, larkCall{Gate: 0, Method: "GET", Path: "/messages/2002"}); got != "allow" {
-			t.Fatalf("catch-all %q: got %q, want allow", pattern, got)
-		}
 	}
 }
 

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -53,22 +55,6 @@ func TestAssistantNewProfileWithoutSourceCreatesNoSettings(t *testing.T) {
 	path := filepath.Join(n.dir, "profiles", "claude", "settings.json")
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("a profile without a source hook gained settings: %v", err)
-	}
-}
-
-func TestAssistantBypassHookTagMatching(t *testing.T) {
-	for _, tag := range assistantBypassHookTags {
-		if !isAssistantBypassHookCommand("extension hook --config-dir '/tmp/a b' " + tag) {
-			t.Errorf("existing tag not recognized: %s", tag)
-		}
-		if isAssistantBypassHookCommand("extension hook " + tag + ".other") {
-			t.Errorf("a suffix is not the ownership marker: %s.other", tag)
-		}
-	}
-	for _, command := range []string{"", "extension hook", "extension hook --persona-extension=agent-bypass-allow extra"} {
-		if isAssistantBypassHookCommand(command) {
-			t.Errorf("unrelated command accepted: %q", command)
-		}
 	}
 }
 

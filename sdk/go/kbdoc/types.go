@@ -101,6 +101,14 @@ type Commit struct {
 	BaseRevision int64 `json:"base_revision,omitempty"`
 	// Docs are the whole document parts to write, at most MaxDocParts.
 	Docs []DocPart `json:"docs,omitempty"`
+	// DeleteDocs removes whole auxiliary document parts as part of the same
+	// commit group. The Core removes the canonical file(s) each part owns
+	// (for example DocSummary removes summary.md and DocMinutes removes its
+	// minutes.json/minutes.md pair) and rolls the removal back with the rest
+	// of the group if any write fails. The journaled core triple
+	// (DocMeta/DocSegments/DocTranscript) and the CAS-managed DocMeeting book
+	// are not deletable through a commit; the Core rejects them.
+	DeleteDocs []DocKind `json:"delete_docs,omitempty"`
 	// Assets are the bounded assets to store with the commit.
 	Assets []AssetPut `json:"assets,omitempty"`
 	// ReplaceBooks are CAS whole-book replacements.

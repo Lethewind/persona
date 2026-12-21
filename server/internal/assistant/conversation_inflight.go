@@ -11,119 +11,130 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// conversationInflight counts the conversation writes out on a node right now, by the conversations they name
-// (#18578). conversationWrites is held only over a write's availability check and its entry here, never across the
-// node call itself: a slow node no longer holds the read lock for its whole call, so a deletion's Lock no longer waits
-// behind it, and no other write waits behind that Lock. A deletion takes the lock and refuses (conversation_busy) a
-// conversation a write is still out on; a write that enters after the deletion finds its tombstone in its check.
-type conversationInflight struct {
+// conversationWriteGuard is the global conversation write barrier plus the registry of writes out on a node
+// (#18578). The barrier is global, not per conversation: one chat's lock cannot cover cross-session batch writes and
+// search-index rebuilds. Read holds cover only a check and registry entry, never the node call; a deletion drains
+// with no lock, takes the exclusive side, then refuses a conversation the registry still counts.
+type conversationWriteGuard struct {
+	barrier  sync.RWMutex
 	mu       sync.Mutex
 	n        map[string]int
 	changed  chan struct{} // closed and replaced when a write leaves
 	rotation *conversationRotation
 }
 
-// conversationRotation lets writes win while the background job reads history. Only a rotation's short commit
-// refuses new writes, and only to the conversation it is archiving.
+// HoldRead/HoldExclusive take the read/deletion side and return its release; ReadLocker is the index fence seam.
+func (g *conversationWriteGuard) HoldRead() func()        { g.barrier.RLock(); return g.barrier.RUnlock }
+func (g *conversationWriteGuard) HoldExclusive() func()   { g.barrier.Lock(); return g.barrier.Unlock }
+func (g *conversationWriteGuard) ReadLocker() sync.Locker { return g.barrier.RLocker() }
+
+// TryExclusive takes the exclusive side only when free; on success the returned release unlocks it.
+func (g *conversationWriteGuard) TryExclusive() (func(), bool) {
+	if !g.barrier.TryLock() {
+		return nil, false
+	}
+	return g.barrier.Unlock, true
+}
+
+// conversationRotation lets writes win while the background job reads history; only its short commit refuses writes, and only to its conversation.
 type conversationRotation struct {
 	id                    string
 	interrupted, reserved bool
 }
 
-func (c *conversationInflight) watchRotation(id string) *conversationRotation {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.rotation != nil || c.n[id] > 0 {
+func (g *conversationWriteGuard) watchRotation(id string) *conversationRotation {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.rotation != nil || g.n[id] > 0 {
 		return nil
 	}
-	c.rotation = &conversationRotation{id: id}
-	return c.rotation
+	g.rotation = &conversationRotation{id: id}
+	return g.rotation
 }
-
-func (c *conversationInflight) reserveRotation(r *conversationRotation) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.rotation != r || r.interrupted || c.n[r.id] > 0 {
+func (g *conversationWriteGuard) reserveRotation(r *conversationRotation) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.rotation != r || r.interrupted || g.n[r.id] > 0 {
 		return false
 	}
 	r.reserved = true
 	return true
 }
 
-func (c *conversationInflight) endRotation(r *conversationRotation) {
-	c.mu.Lock()
-	if c.rotation == r {
-		c.rotation = nil
+func (g *conversationWriteGuard) endRotation(r *conversationRotation) {
+	g.mu.Lock()
+	if g.rotation == r {
+		g.rotation = nil
 	}
-	c.mu.Unlock()
+	g.mu.Unlock()
 }
 
 // conversationDeleteDrain is how long a deletion waits, holding no lock, for the writes out on its conversation to
 // come back before it takes the lock and checks again.
-var conversationDeleteDrain = 2 * time.Second // a var so tests can compress the drain without sleeping
+var conversationDeleteDrain = 2 * time.Second // a var so tests compress the drain without sleeping
 
 // enter counts a write out on ids; the func it returns ends it (once).
-func (c *conversationInflight) enter(ids [3]string) (func(), bool) {
-	c.mu.Lock()
-	if r := c.rotation; r != nil && (r.id == ids[0] || r.id == ids[1] || r.id == ids[2]) {
+func (g *conversationWriteGuard) enter(ids [3]string) (func(), bool) {
+	g.mu.Lock()
+	if r := g.rotation; r != nil && (r.id == ids[0] || r.id == ids[1] || r.id == ids[2]) {
 		if r.reserved {
-			c.mu.Unlock()
+			g.mu.Unlock()
 			return nil, false
 		}
 		r.interrupted = true
 	}
-	if c.n == nil {
-		c.n = map[string]int{}
+	if g.n == nil {
+		g.n = map[string]int{}
 	}
 	for _, id := range ids {
 		if id != "" {
-			c.n[id]++
+			g.n[id]++
 		}
 	}
-	c.mu.Unlock()
+	g.mu.Unlock()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			c.mu.Lock()
+			g.mu.Lock()
 			for _, id := range ids {
 				if id == "" {
 					continue
 				}
-				if c.n[id]--; c.n[id] <= 0 {
-					delete(c.n, id)
+				if g.n[id]--; g.n[id] <= 0 {
+					delete(g.n, id)
 				}
 			}
-			if c.changed != nil {
-				close(c.changed)
-				c.changed = nil
+			if g.changed != nil {
+				close(g.changed)
+				g.changed = nil
 			}
-			c.mu.Unlock()
+			g.mu.Unlock()
 		})
 	}, true
 }
 
 // busy says whether a write is out on id.
-func (c *conversationInflight) busy(id string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.n[id] > 0
+func (g *conversationWriteGuard) busy(id string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.n[id] > 0
 }
 
 // drain waits, at most d or until ctx ends, for no write to be out on id.
-func (c *conversationInflight) drain(ctx context.Context, id string, d time.Duration) {
+func (g *conversationWriteGuard) drain(ctx context.Context, id string, d time.Duration) {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	for {
-		c.mu.Lock()
-		if c.n[id] <= 0 {
-			c.mu.Unlock()
+		g.mu.Lock()
+		if g.n[id] <= 0 {
+			g.mu.Unlock()
 			return
 		}
-		if c.changed == nil {
-			c.changed = make(chan struct{})
+		if g.changed == nil {
+			g.changed = make(chan struct{})
 		}
-		wait := c.changed
-		c.mu.Unlock()
+		wait := g.changed
+		g.mu.Unlock()
 		select {
 		case <-wait:
 		case <-t.C:
@@ -134,12 +145,10 @@ func (c *conversationInflight) drain(ctx context.Context, id string, d time.Dura
 	}
 }
 
-// admitConversationWrite checks a write to the conversations params names under conversationWrites and counts it
-// out on them; the func it returns ends it. check is the availability check (nil: none).
+// admitConversationWrite checks a write under the read side and counts it out; the read hold ends on return, never spanning the node call.
 func (s *Service) admitConversationWrite(ctx context.Context, params any, check func() error) (func(), error) {
-	s.conversationWrites.RLock()
-	defer s.conversationWrites.RUnlock()
-	leave, ok := s.conversationsOut.enter(assistantwire.ConversationParamIDs(params))
+	defer s.conversationGuard.HoldRead()()
+	leave, ok := s.conversationGuard.enter(assistantwire.ConversationParamIDs(params))
 	if !ok {
 		return nil, &rpc.Error{Code: "busy", Message: i18n.T(s.lang(ctx), "assistant-start.main_busy"),
 			Data: json.RawMessage(`{"delivered":"none","retryable":true}`)}

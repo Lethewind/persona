@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -30,45 +32,6 @@ func agyErrorScreen(conversation string, index int, warning ...string) string {
 	rows = append(rows, "Error ID: "+conversation+"-"+strconv.Itoa(index), "",
 		"╭──────────────────────────╮", "│ >                        │", "╰──────────────────────────╯", "  gemini · ~/work")
 	return strings.Join(rows, "\n")
-}
-
-func TestParseAgyScreenError(t *testing.T) {
-	const input = 203 // the turn's input is step index 202
-	for _, tc := range []struct {
-		name, text string
-		index      int
-		message    string
-	}{
-		{name: "individual quota", text: agyErrorScreen(agyTestID, 203), index: 203, message: agyScreenQuota},
-		{name: "third-party quota, emoji warning sign", text: agyErrorScreen(agyTestID, 203, "⚠️ "+agyScreenThirdParty),
-			index: 203, message: agyScreenThirdParty},
-		{name: "colored rows", text: agyErrorScreen(agyTestID, 204, "\x1b[33m⚠ "+agyScreenQuota+"\x1b[0m"), index: 204,
-			message: agyScreenQuota},
-		{name: "wrapped message", text: agyErrorScreen(agyTestID, 203, "⚠ Individual quota reached. Please upgrade your",
-			"subscription to increase your limits. Resets in 90h39m31s."), index: 203, message: agyScreenQuota},
-		{name: "the newest error counts", text: agyErrorScreen(agyTestID, 181) + "\n" + agyErrorScreen(agyTestID, 203),
-			index: 203, message: agyScreenQuota},
-		{name: "another conversation", text: agyErrorScreen(agyOtherTestID, 203)},
-		{name: "an earlier turn's error", text: agyErrorScreen(agyTestID, 181)},
-		{name: "an earlier turn's error is the newest", text: agyErrorScreen(agyTestID, 203) + "\n" + agyErrorScreen(agyTestID, 181)},
-		{name: "the input's own index", text: agyErrorScreen(agyTestID, 202)},
-		{name: "too far after the input", text: agyErrorScreen(agyTestID, 203+agyScreenErrorGap)},
-		{name: "no warning sign", text: agyErrorScreen(agyTestID, 203, agyScreenQuota)},
-		{name: "a blank row before the Error ID", text: agyErrorScreen(agyTestID, 203, "⚠ "+agyScreenQuota, "")},
-		{name: "the warning sign alone", text: agyErrorScreen(agyTestID, 203, "⚠", agyScreenQuota)},
-		{name: "wrapped onto too many rows", text: agyErrorScreen(agyTestID, 203, "⚠ Individual quota", "reached.", "Please",
-			"upgrade.", "Resets in 1h.")},
-		{name: "an Error ID with more after it", text: strings.Replace(agyErrorScreen(agyTestID, 203), "-203", "-203 (copied)", 1)},
-		{name: "an Error ID on the top row", text: "Error ID: " + agyTestID + "-203\n> next"},
-		{name: "no error", text: "● The report is in place.\n\n> what is next?\n\n│ > │"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			index, message, ok := parseAgyScreenError(tc.text, agyTestID, input)
-			if ok != (tc.message != "") || index != tc.index || message != tc.message {
-				t.Fatalf("parseAgyScreenError = %d %q %v, want %d %q", index, message, ok, tc.index, tc.message)
-			}
-		})
-	}
 }
 
 // agySilentTurn is the evidence of conversation agyTestID's turn whose input, at step index 2, is its transcript's last
@@ -266,13 +229,13 @@ func TestAgyPaneFilesScreenVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := &agyPaneFiles{source: agyTranscriptPath, primary: info}
-	current := &agyPaneFiles{source: agyTranscriptPath, primary: info, screen: 1}
+	old := agyNewPaneFiles(agyTranscriptPath, info, 0)
+	current := agyNewPaneFiles(agyTranscriptPath, info, 1)
 	later := time.Now().Add(time.Hour)
-	if !old.reusable(&agyPaneFiles{source: agyTranscriptPath, primary: info}, later) {
+	if !old.Reusable(agyNewPaneFiles(agyTranscriptPath, info, 0), later) {
 		t.Fatal("unchanged files are not reusable")
 	}
-	if old.reusable(current, later) {
+	if old.Reusable(current, later) {
 		t.Fatal("files read before a screen error are reusable after it")
 	}
 }

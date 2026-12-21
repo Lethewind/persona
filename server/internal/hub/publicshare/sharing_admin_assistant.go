@@ -92,6 +92,9 @@ func (h *Sharing) isRegisteredManager(ctx context.Context, managerID string) boo
 	if managerID == "" {
 		return false
 	}
+	// A successful roster read is authoritative, including an empty list.
+	// Any error — notably ErrNoBusStore when no store exists — falls back to
+	// live presence, matching the pre-move hub behavior.
 	if idents, err := h.host.BusIdentities(ctx); err == nil {
 		for _, bi := range idents {
 			if bi.ID == managerID && bi.Role == "manager" {

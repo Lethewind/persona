@@ -20,6 +20,30 @@ export function compareListIds(a: string, b: string): number {
   return a.length - b.length;
 }
 const JOURNAL_LIMIT = 16_384;
+/** How long the hints a page gets wait for their read while nobody looks at it: it is hidden, or its window lost the
+ *  focus (#36064). A shown, focused page reads at each reader's own pace, and looking at it again reads what waited. */
+export const AWAY_HINT_MS = 10_000;
+// whether the window lost the focus (its blur and focus events): a page starts focused, as one opened behind another
+// window has no focus to lose and a test document none to give
+let blurred = false;
+if (typeof window !== "undefined" && window.addEventListener) {
+  window.addEventListener("blur", () => { blurred = true; });
+  window.addEventListener("focus", () => { blurred = false; });
+}
+/** Whether nobody looks at the page: hidden, or its window not focused (focus in a frame of the page still counts). */
+export function pageAway(): boolean {
+  return typeof document !== "undefined" && (document.visibilityState === "hidden" || blurred && !document.hasFocus());
+}
+/** `fn` when the page is shown or its window focused again; the unsubscribe. */
+export function onPageBack(fn: () => void): () => void {
+  const win = typeof window === "undefined" ? undefined : window;
+  win?.addEventListener("focus", fn);
+  document.addEventListener("visibilitychange", fn);
+  return () => {
+    win?.removeEventListener("focus", fn);
+    document.removeEventListener("visibilitychange", fn);
+  };
+}
 const validCounts = (counts: ListCounts | undefined): counts is ListCounts => !!counts && typeof counts.total === "number" &&
   typeof counts.revision === "string" && !!counts.machine && !!counts.project && !!counts.group && !!counts.state;
 // todo: `sessions_todo` (#6662), a to-do's id or "none"; waiting, pane_source and exclude_pane_source: the sidebar's
@@ -297,7 +321,8 @@ export class SessionList<T> {
    *  a read per hint: the hints of one 2 s window share its read, also while a read is out (docs/design/PRINCIPLES.md,
    *  fast and local-first). A hint read at once whenever a read was out kept a busy fleet's list reading back to back:
    *  `loading` never cleared, so Load more stayed hidden and a queued page never ran. A grouped list's section also
-   *  passes over hints naming none of its rows (lib/section-list.ts, #9176). */
+   *  passes over hints naming none of its rows (lib/section-list.ts, #9176). Nobody looking at the page (pageAway): the
+   *  window is AWAY_HINT_MS, or hiddenWait while it is hidden, until it is looked at again. */
   invalidate(hint?: ListChangeHint): void {
     const rev = hint?.revision;
     if (typeof rev === "string" && rev && this.checkpoint === rev && this.snapshot.loaded && !this.snapshot.error && !this.work.promise && !this.work.load) return;
@@ -307,9 +332,10 @@ export class SessionList<T> {
     queueMicrotask(() => {
       if (!this.current(generation) || !this.invalidationQueued) return;
       const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
-      const wait = this.invalidatedAt + (hidden ? this.hiddenWait : 2_000) - Date.now();
+      const away = pageAway();
+      const wait = this.invalidatedAt + (hidden ? this.hiddenWait : away ? AWAY_HINT_MS : 2_000) - Date.now();
       if (wait > 0) {
-        if (hidden && !this.offVis) {
+        if (away && !this.offVis) {
           const wake = () => {
             if (document.visibilityState === "hidden") return;
             this.offVis?.();
@@ -319,8 +345,7 @@ export class SessionList<T> {
             this.invalidationQueued = false;
             this.invalidate();
           };
-          document.addEventListener("visibilitychange", wake);
-          this.offVis = () => document.removeEventListener("visibilitychange", wake);
+          this.offVis = onPageBack(wake);
         }
         if (Number.isFinite(wait)) {
           this.invalidationTimer = setTimeout(() => {

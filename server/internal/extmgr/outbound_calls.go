@@ -345,6 +345,12 @@ func (h *Manager) outboundMessageChat(ctx context.Context, p assistantwire.Inbox
 // chosen (connector, option_key). It never falls back to another connector or
 // identity on failure.
 func (h *Manager) outboundSend(ctx context.Context, p assistantwire.InboxOutboundSendParams) (assistantwire.InboxOutboundSendResult, error) {
+	if h.drQuarantined() {
+		return assistantwire.InboxOutboundSendResult{
+			Outcome: connectorwire.OutboundOutcomeRefused,
+			Reason:  assistantwire.CodeDRQuarantined,
+		}, nil
+	}
 	connID := strings.TrimSpace(p.Connector)
 	optKey := sanitizeOutboundOptionKey(p.OptionKey)
 	reqKey := sanitizeOutboundNoSpaceToken(p.RequestKey, maxOutboundRequestKeyBytes)

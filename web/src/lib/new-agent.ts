@@ -76,6 +76,8 @@ export interface AgentLaunch {
   repeatOnly?: boolean;
   /** A native session exists but desktop setup has not acknowledged completion. */
   desktopSetupIncomplete?: boolean;
+  /** The node refused this directory before starting the session. */
+  correctFolder?: boolean;
   clearable?: string;
   draft?: string;
   /** Epoch ms when a launch with an initial prompt entered handoff, keeping the session working until the hub reports working (#12380). */

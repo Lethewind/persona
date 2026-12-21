@@ -178,6 +178,50 @@ func TestHistorySupervisedJobsIncludesDisabledAndCompletedAndUniqueActiveIdentit
 	}
 }
 
+func TestSupervisedJobLatestReasonRoundTripAndMatterHealth(t *testing.T) {
+	d := openSupervisedJobsDB(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	j := historyJobForTest("latest-reason", "source-latest", "builtin|kb_history||source-latest|", now)
+	j.AlertState = "stalled"
+	j.ReasonCode = "stalled"
+	j.LatestReasonCode = "extension_unavailable"
+	if err := d.SaveSupervisedJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.SupervisedJob(ctx, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LatestReasonCode != "extension_unavailable" || got.ReasonCode != "stalled" {
+		t.Fatalf("initial reasons did not round-trip: episode=%q latest=%q", got.ReasonCode, got.LatestReasonCode)
+	}
+	got.LatestReasonCode = "driver_self_stop:asked"
+	if err := d.SaveSupervisedJob(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := d.SupervisedJob(ctx, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.LatestReasonCode != "driver_self_stop:asked" || updated.ReasonCode != "stalled" {
+		t.Fatalf("updated reasons: episode=%q latest=%q", updated.ReasonCode, updated.LatestReasonCode)
+	}
+	health, err := d.MatterHealth(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range health {
+		if row.Kind == "job" && row.ID == string(j.ID) {
+			if row.Reason != updated.LatestReasonCode {
+				t.Fatalf("MatterHealth reason=%q, want latest diagnostic %q", row.Reason, updated.LatestReasonCode)
+			}
+			return
+		}
+	}
+	t.Fatalf("job %q missing from MatterHealth: %+v", j.ID, health)
+}
+
 func TestSupervisedJobsQueryFiltersOwnerAndDueSource(t *testing.T) {
 	d := openSupervisedJobsDB(t)
 	ctx := t.Context()

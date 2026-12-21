@@ -472,6 +472,32 @@ func (h *Manager) syncAgentSkills(ctx context.Context, m *Machine, connected boo
 	ps.agentSkillsState.remember(id, key)
 	ps.agentSkillsState.finished(id)
 	ps.dataLogged.Delete(logKey)
+	h.invalidateCapabilityManifest(id)
+}
+
+func (h *Manager) invalidateCapabilityManifest(machineID string) {
+	if h == nil || machineID == "" {
+		return
+	}
+	if inv, ok := h.opts.Devices.(interface{ InvalidateCapabilityManifest(string) }); ok && inv != nil {
+		inv.InvalidateCapabilityManifest(machineID)
+	}
+}
+
+// ResyncAgentSkills clears remembered per-node skill digests, invalidates cached fleet capability
+// manifests, and pushes the current agent skill set to every online computer.
+func (h *Manager) ResyncAgentSkills(ctx context.Context) {
+	if h == nil {
+		return
+	}
+	ps := h.extensions
+	for _, m := range h.machinesNow() {
+		if ps != nil {
+			ps.agentSkillsState.remember(m.cfg.ID, "")
+		}
+		h.invalidateCapabilityManifest(m.cfg.ID)
+	}
+	h.syncAgentSkillsEverywhere(ctx)
 }
 
 // syncAgentSkillsEverywhere hands every computer online its set (syncAgentSkills); those away get it when they connect.

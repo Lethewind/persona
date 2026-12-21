@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { larkInboxCard, type LarkInboxCard } from "../../lib/lark-inbox-card";
-import { clickLink, linkHref } from "../../lib/links";
+import { clickLink, linkHref } from "../../lib/link-more";
 import { t } from "../../i18n";
 import { Button, Collapse } from "../../ui/atoms";
 import { Disclosure, DisclosureButton } from "../../ui/Disclosure";

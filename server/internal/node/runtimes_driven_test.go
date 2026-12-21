@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -5,12 +7,6 @@ import (
 	"slices"
 	"testing"
 )
-
-func (f *fakeRuntime) drivenSessions() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.driven)
-}
 
 // The hub starts a session through pi's companion, which starts it in pi-web: the runtime inside pi-web, already
 // running it, is told the hub drove it (runtime.driven), so its questions go to the phone first (#8097). The starter

@@ -3,7 +3,8 @@
 // of one opening share the request.
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
-import { itemKey, itemPath, itemRequest, type InboxItem } from "../../lib/inbox";
+import { itemKey, type InboxItem } from "../../lib/inbox";
+import { itemPath, itemRequest } from "../../lib/inbox-more";
 
 const out = new Map<string, Promise<InboxItem>>();
 

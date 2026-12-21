@@ -704,49 +704,9 @@ func TestCodexTakeoverInteractiveAndDesktopViewOnlyOrigins(t *testing.T) {
 	})
 }
 
-func TestCodexProcessArgsExtractsTerminalEnvs(t *testing.T) {
-	t.Run("nul separated linux environ", func(t *testing.T) {
-		env := strings.Join([]string{
-			"CODEX_HOME=/opt/codex",
-			"HERDR_PANE_ID=w2:p3",
-			"HERDR_SESSION=dev",
-			"TMUX_PANE=%17",
-			"TMUX=/tmp/tmux-501/work,1234,0",
-			"HC_TERMINAL_ID=term-9",
-			"TERN_PANE=42",
-			"ORCA_TERMINAL_HANDLE=handle-7",
-			"ORCA_PANE_KEY=tab1:leaf2",
-		}, "\x00") + "\x00"
-		p, ok := codexProcessArgs(101, []string{"codex"}, env)
-		if !ok {
-			t.Fatal("expected codex process")
-		}
-		if p.home != "/opt/codex" || p.pane != "w2:p3" || p.herdrSession != "dev" ||
-			p.tmuxPane != "%17" || p.tmuxSocket != "/tmp/tmux-501/work" ||
-			p.herdrCore != "term-9" || p.ternPane != "42" ||
-			p.orcaHandle != "handle-7" || p.orcaPane != "tab1:leaf2" || !p.hasTakeoverTerminal() {
-			t.Fatalf("parsed = %+v", p)
-		}
-	})
-
-	t.Run("space separated macos ps environ", func(t *testing.T) {
-		env := "codex TMUX_PANE=%3 TMUX=/private/tmp/tmux-501/default,4242,0 HC_TERMINAL_ID=hc-1 TERN_PANE=88 ORCA_TERMINAL_HANDLE=h-1"
-		p, ok := codexProcessArgs(202, []string{"codex"}, env)
-		if !ok {
-			t.Fatal("expected codex process")
-		}
-		if p.tmuxPane != "%3" || p.tmuxSocket != "" || p.herdrCore != "hc-1" || p.ternPane != "88" || p.orcaHandle != "h-1" || !p.hasTakeoverTerminal() {
-			t.Fatalf("parsed = %+v", p)
-		}
-	})
-
-	t.Run("plain external terminal has no takeover terminal", func(t *testing.T) {
-		p, ok := codexProcessArgs(303, []string{"codex"}, "TERM_PROGRAM=ghostty\x00CODEX_HOME=/h/.codex\x00")
-		if !ok || p.hasTakeoverTerminal() {
-			t.Fatalf("expected plain terminal without takeover env, got %+v (ok=%v)", p, ok)
-		}
-	})
-}
+// TestCodexProcessArgsExtractsTerminalEnvs moved to
+// agentexec/codex/codexdiscovery/terminal_envs_test.go with the ParseArgs rule
+// (#33387, W10-1a3).
 
 func TestCodexTakeoverColdResumeSurvivesConcurrentRefresh(t *testing.T) {
 	n := remoteTestNode(t)

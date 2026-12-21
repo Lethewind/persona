@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -16,22 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/sessionhost"
 )
-
-// agyCompanionTestDir is a short data directory for the companions of one test, whose runners it reclaims at the end.
-func agyCompanionTestDir(t *testing.T) string {
-	t.Helper()
-	dir := shortTempDir(t)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if listed, err := noderunner.List(ctx, dir); err == nil {
-			for _, h := range listed {
-				_, _ = noderunner.Reclaim(ctx, dir, string(h.Conv))
-			}
-		}
-	})
-	return dir
-}
 
 func TestRunnerRuntimeOfCoversExternalAdapters(t *testing.T) {
 	for name, want := range map[string]bool{

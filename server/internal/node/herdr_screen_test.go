@@ -1,3 +1,5 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
@@ -13,52 +15,6 @@ import (
 // Characterization tests of the TUI driving (session.modes: permission mode, effort) and the screen reads
 // (session.screen, session.screen.before, the suggestion shown in the list) against herdr: the keys pressed and the
 // reads made, in order.
-
-// footerScreens are the empty-box fixture with its footer showing each permission mode.
-func footerScreens(t *testing.T) map[string]string {
-	t.Helper()
-	base := screenFixture(t, "claude-2.1.312-empty-162.txt")
-	const auto = "⏵⏵ auto mode on"
-	if !strings.Contains(base, auto) {
-		t.Fatal("fixture footer changed")
-	}
-	return map[string]string{
-		"default":     strings.Replace(base, auto, "? for shortcuts", 1),
-		"acceptEdits": strings.Replace(base, auto, "⏵⏵ accept edits on", 1),
-		"plan":        strings.Replace(base, auto, "⏸ plan mode on", 1),
-		"auto":        base,
-	}
-}
-
-// cycleModes makes shift+tab on pane walk default → acceptEdits → plan → auto → default (no bypass in the cycle).
-func cycleModes(t *testing.T, f *fakeHerdr, pane, from string) {
-	screens := footerScreens(t)
-	order := []string{"default", "acceptEdits", "plan", "auto"}
-	var mu sync.Mutex
-	at := 0
-	for i, m := range order {
-		if m == from {
-			at = i
-		}
-	}
-	f.setScreen(pane, screens[order[at]])
-	f.after(func(c herdrCall) {
-		if !isKeys("shift+tab")(c) || str(c.Params["pane_id"]) != pane {
-			return
-		}
-		mu.Lock()
-		at = (at + 1) % len(order)
-		s := screens[order[at]]
-		mu.Unlock()
-		f.setScreen(pane, s)
-	})
-}
-
-func setModes(t *testing.T, n *Node, id, mode, effort string) error {
-	t.Helper()
-	_, err := request(t, n, "session.modes", map[string]any{"session_id": id, "permission_mode": mode, "effort": effort})
-	return err
-}
 
 func TestHerdrTUISetModePressesShiftTabUntilTheFooterShowsIt(t *testing.T) {
 	n, f, _ := herdrNode(t)
@@ -102,21 +58,11 @@ func TestHerdrTUISetModeGivesUpOnBypass(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 	var want []string
-	for range 6 { // len(tuiModeCycle) + 1
+	for range 6 { // a full TUI mode cycle plus one extra shift+tab
 		want = append(want, readVisible("w1:p1"), sendKeys("w1:p1", "shift+tab"))
 	}
 	assertTrace(t, f.trace(), want)
 }
-
-const (
-	listPicker = "\n Effort\n\n   low\n ❯ medium\n   high\n\n Enter to set as default · s for this session only · Esc to cancel\n"
-	slider     = "\n Effort  low ──●──── max\n\n ←/→ to adjust · Enter to confirm · Esc to cancel\n"
-
-	slider330Body = "\n  Effort\n\n  Faster                             Smarter\n" +
-		"  ────────────────────▲─────────────────────\n  low     medium     high     xhigh      max\n\n"
-	slider330Save  = slider330Body + "  ←/→ to adjust · s to use this session only · Enter to save · Esc to cancel\n"
-	slider330Enter = slider330Body + "  ←/→ to adjust · Enter to use this session only · Esc to cancel\n"
-)
 
 func effortSent(pane string, rights int) []string {
 	keys := []string{"left", "left", "left", "left", "left", "left"}

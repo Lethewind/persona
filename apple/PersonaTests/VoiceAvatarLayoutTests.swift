@@ -123,11 +123,11 @@ struct VoiceAvatarLayoutTests {
         let first = rig.call(surface: .call)
         let avatar = try #require(first.avatar)
         #expect(avatar.mode == .full)
-        avatar.setMode(.side)
+        avatar.setDisplayMode(.side)
         first.end(.user)
         let next = try #require(rig.call(surface: .call).avatar)
         #expect(next.mode == .side)
-        next.setMode(.voice)
+        next.setDisplayMode(.voice)
         #expect(!next.enabled)
     }
 

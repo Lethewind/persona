@@ -55,6 +55,36 @@ nonisolated struct ResolvedBinding: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated struct ResolvedPermission: Codable, Hashable, Sendable {
+    var mode: String?
+    var sourceKind: String
+    var sourceLabel: String
+    var sourcePurposeID: String?
+    var parentBroken: Bool?
+    var brokenParentID: String?
+    var brokenParentName: String?
+    var implicitBypass: Bool?
+    var fallbackMode: String?
+    var fallbackSourceKind: String?
+    var fallbackSourceLabel: String?
+    var fallbackImplicitBypass: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case mode
+        case sourceKind = "source_kind"
+        case sourceLabel = "source_label"
+        case sourcePurposeID = "source_purpose_id"
+        case parentBroken = "parent_broken"
+        case brokenParentID = "broken_parent_id"
+        case brokenParentName = "broken_parent_name"
+        case implicitBypass = "implicit_bypass"
+        case fallbackMode = "fallback_mode"
+        case fallbackSourceKind = "fallback_source_kind"
+        case fallbackSourceLabel = "fallback_source_label"
+        case fallbackImplicitBypass = "fallback_implicit_bypass"
+    }
+}
+
 nonisolated struct ModelUse: Codable, Hashable, Sendable {
     var name: String
 }
@@ -71,6 +101,7 @@ nonisolated struct ModelPurpose: Codable, Hashable, Identifiable, Sendable {
     var override: ModelBinding
     var effective: ModelBinding
     var effectiveResolved: ResolvedBinding? = nil
+    var effectivePermission: ResolvedPermission? = nil
     var revision: Int
     var inheritedFrom: String?
     var status: String?
@@ -93,6 +124,7 @@ nonisolated struct ModelPurpose: Codable, Hashable, Identifiable, Sendable {
         case id, name, group, kind, parent, override, effective, revision, status, limit, fields, uses, runtimes, description, candidates
         case categoryID = "category_id"
         case effectiveResolved = "effective_resolved"
+        case effectivePermission = "effective_permission"
         case machineID = "machine_id", inheritedFrom = "inherited_from", providerIDs = "provider_ids"
     }
 
@@ -213,17 +245,25 @@ nonisolated struct ModelConfiguration: Decodable, Sendable {
     var overridesRevision: String? = nil
     /// Present and true when the Hub and selected Manager support Switch all models (`model-switch-all`).
     var switchAll: Bool? = nil
+    var defaultPermissionMode: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case purposes, providers
         case overridesRevision = "overrides_revision"
         case switchAll = "switch_all"
+        case defaultPermissionMode = "default_permission_mode"
     }
 }
 
 nonisolated struct ModelPurposeDetail: Decodable, Sendable {
     var purpose: ModelPurpose
     var providers: [ModelProvider]
+    var defaultPermissionMode: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case purpose, providers
+        case defaultPermissionMode = "default_permission_mode"
+    }
 }
 
 /// Missing fields are unchanged; explicit null removes an override. Never send unsupported fields.

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -49,10 +50,21 @@ type Operation struct {
 	// Denied and Unanswered preserve each tool's existing non-approval result.
 	Denied     string
 	Unanswered string
+	// InitialWait, when positive, caps a clarifiable card's initial blocking window
+	// before detaching into waiting state without shortening ix.ExpiresAt for one-shot fallback.
+	InitialWait time.Duration
 	// Durable is an optional versioned, credential-free operation descriptor that
 	// lets a manager-owned prepared card survive restarts via a deterministic
 	// family executor. Closures above are never serialized.
 	Durable *Durable
+}
+
+// InitialWaitOr returns InitialWait when positive and smaller than def, else def.
+func (o Operation) InitialWaitOr(def time.Duration) time.Duration {
+	if o.InitialWait > 0 && o.InitialWait < def {
+		return o.InitialWait
+	}
+	return def
 }
 
 // Outcome is what the original tool call returns. Clarifying is non-final: the

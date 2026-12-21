@@ -26,6 +26,16 @@ func (d *TodoDateInput) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+// RawJSON renders the input as the raw JSON the legacy plan parser accepts: nil when the field was
+// omitted, so omission stays distinct from an explicit null or empty string.
+func (d TodoDateInput) RawJSON() json.RawMessage {
+	if d.IsZero() {
+		return nil
+	}
+	raw, _ := d.MarshalJSON()
+	return raw
+}
+
 // PersonalTodoTime is an optional instant on the checklist wire. Absence is separate from a present timestamp,
 // including an explicitly supplied year-one timestamp.
 type PersonalTodoTime struct {
@@ -93,4 +103,19 @@ func (c *PersonalTodoCompletion) UnmarshalJSON(raw []byte) error {
 		return errors.New("done must be a boolean or null")
 	}
 	return nil
+}
+
+// DoneFlag maps the completion change to the legacy ledger's optional done flag: Complete sets
+// true, Reopen sets false, and Unchanged (or any unknown value) leaves the field unset (nil).
+func (c PersonalTodoCompletion) DoneFlag() *bool {
+	switch c {
+	case PersonalTodoComplete:
+		v := true
+		return &v
+	case PersonalTodoReopen:
+		v := false
+		return &v
+	default:
+		return nil
+	}
 }

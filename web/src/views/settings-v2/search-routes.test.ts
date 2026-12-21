@@ -27,7 +27,9 @@ const owners: readonly [tab: Tab, route: SettingsV2Route, anchors: readonly stri
     "turn-loading-icon", "turn-loading-surface", "assistant-token-speed", "conversation-topics-bar", "nav-rail-side",
   ]],
   ["persona", { category: "automation" }, [
-    "inbox-twin", "routines", "watches", "park-watch-auto-approve", "watch-stall-guard", "quiet-tasks", "background-folded", "follow-up-behavior", "relay-replies",
+    "inbox-twin", "routines", "watches", "park-watch-auto-approve", "watch-stall-guard", "quiet-tasks", "background-folded", "follow-up-behavior",
+    // relay-replies was retired into the unified default background fold (#35466); old deep links still resolve via
+    // compat-routes, but it is no longer a current searchable anchor.
     "recent-task-chats", "next-suggestions", "dashboards", "start-requested", "workspace-preference", "workspace-cleanup-retention", "workspace-naming", "task-trust", "task-attention",
     "agents", "wait-until", "inbox-todo-forward", "advanced-automation", "main-supervises", "auto-supervision-mode", "supervision-triage",
     "supervision-digest", "delivery-gate", "orchestration-policy", "prompt-runtime-slim", "prompt-context-dedup", "prompt-worker-slim", "schedule-conclusion-relay", "schedule-launcher-fallback",
@@ -40,7 +42,7 @@ const owners: readonly [tab: Tab, route: SettingsV2Route, anchors: readonly stri
   ]],
   ["persona", { category: "models" }, ["main-compact-window", "idle-auto-compact", "agy-idle-auto-compact", "idle-release"]],
   ["persona", { category: "safety" }, [
-    "default-permissions", "readonly-mode", "approval-mirror-main", "owner-reply-approval", "standing-authorizations",
+    "coding-agent-permission", "coding-agent-role-permissions", "agent-approval-routing", "default-permissions", "readonly-mode", "approval-mirror-main", "owner-reply-approval", "standing-authorizations",
   ]],
   ["persona", { category: "memory" }, ["knows", "memory-dreaming", "standing-memory", "direction-notes", "task-lessons"]],
   ["persona", { category: "repositories" }, ["repositories", "repository-mirror-defaults"]],
@@ -72,14 +74,12 @@ const owners: readonly [tab: Tab, route: SettingsV2Route, anchors: readonly stri
   ]],
   ["labs", { category: "labs" }, [
     "labs", "health-workspace-lab", "todo-detail-layout-lab", "verify-drawer-lab", "review-report-lab", "readable-work-rows-lab", "session-insights-lab",
-    "leader-timeline-lab",
     "meeting-auto-join-lab",
     "online-meetings-lab",
     "health-dashboard-lab",
     "task-detail-tabs-lab",
     "collaboration-workspace-lab",
     "configuration-assistant-main-context-menu-main_context_menu",
-    "configuration-hide-leader-view-bar-hide_leader_view_bar",
     "configuration-assistant-timeline-highlights-timeline_highlights",
     "configuration-assistant-agents-highlights-agents_highlights",
     "configuration-sidebar-keep-place-keep_place",
@@ -156,6 +156,11 @@ describe("Settings v2 search destinations", () => {
     for (const { anchor, labelKey } of V2_EXTRA_SEARCH) {
       expect(searchV2Settings(t(labelKey)).items).toContainEqual(
         expect.objectContaining({ anchor, category: extraOwners[anchor], title: t(labelKey) }),
+      );
+    }
+    for (const query of ["compact focus", "preset", "简洁聚焦", "预设"]) {
+      expect(searchV2Settings(query).items).toContainEqual(
+        expect.objectContaining({ category: "interface-layout", anchor: "interface-layout" }),
       );
     }
   });

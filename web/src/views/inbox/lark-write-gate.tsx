@@ -1,6 +1,7 @@
 import { createContext, useContext, type ReactNode } from "react";
 import { moduleOn, useModuleStates } from "../../core/module-host";
-import { isLarkSource, type InboxItem } from "../../lib/inbox";
+import { type InboxItem } from "../../lib/inbox";
+import { isLarkSource } from "../../lib/inbox-more";
 
 /** Inbox installs the module boundary. The default keeps the module-owned Messages page and isolated views writable;
  *  that page exists only while its module is on. */

@@ -345,7 +345,7 @@ func (b *t3codeBridge) run(ctx context.Context, version string) error {
 		"agent":    "codex",
 		"version":  version,
 		"instance": agentutil.NewUUID(),
-		"caps": agentjson.Object{"send": true, "steer": true, "interrupt": true, "start": true, "close": true, "rename": true,
+		"caps": agentjson.Object{"check_idle": true, "send": true, "steer": true, "interrupt": true, "start": true, "close": true, "rename": true,
 			"queue_send_now": true,  // its threads' queued messages, sent now (t3codebridge_queue.go)
 			"seen":           true}, // it keeps a read mark of its own, moved when a thread is seen in Persona
 	}
@@ -481,16 +481,23 @@ func (b *t3codeBridge) listProjects(ctx context.Context) (map[string]t3codeProje
 
 // listThreads lists T3 Code's threads, newest first, at most ListMost of them. complete says the list holds every
 // thread: false when the cap, or a cursor that did not move on, cut it short, so a thread missing from it may still be there.
-func (b *t3codeBridge) listThreads(ctx context.Context) (out []t3codeThreadListed, complete bool, err error) {
+func (b *t3codeBridge) listThreads(ctx context.Context) ([]t3codeThreadListed, bool, error) {
+	return b.scanThreads(ctx, false)
+}
+
+func (b *t3codeBridge) scanThreads(ctx context.Context, includeSubagents bool) (out []t3codeThreadListed, complete bool, err error) {
 	cursor := 0
 	for len(out) < ListMost {
 		var res struct {
 			Threads    []t3codeThreadListed `json:"threads"`
 			NextCursor *int                 `json:"nextCursor"`
 		}
-		args := agentjson.Object{"allProjects": true, "includeSubagents": false, "cursor": cursor, "limit": 100}
+		args := agentjson.Object{"allProjects": true, "includeSubagents": includeSubagents, "cursor": cursor, "limit": 100}
 		if err := b.mcp.call(ctx, "t3_thread_list", args, &res); err != nil {
 			return nil, false, err
+		}
+		if includeSubagents && res.Threads == nil {
+			return nil, false, nil
 		}
 		out = append(out, res.Threads...)
 		if res.NextCursor == nil {
@@ -614,4 +621,48 @@ func mapT3CodeThread(th t3codeThreadListed, p t3codeProject) (agentjson.Object, 
 		row["asks_read"] = true
 	}
 	return row, sid
+}
+
+// Inspect subagents as well as the display threads. A held queue can
+// survive a completed run, so require an explicit empty first page.
+func (b *t3codeBridge) checkIdle(ctx context.Context) bool {
+	if b.mcp == nil {
+		return false
+	}
+	threads, complete, err := b.scanThreads(ctx, true)
+	if err != nil || !complete {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, th := range threads {
+		if th.ThreadID == "" || seen[th.ThreadID] || ctx.Err() != nil {
+			return false
+		}
+		// A completed foreground run may still own background tasks. An
+		// older server that omits this field has not proved that they stopped.
+		if th.PendingBackgroundTasks == nil || len(*th.PendingBackgroundTasks) != 0 {
+			return false
+		}
+		seen[th.ThreadID] = true
+		switch th.Status {
+		case "idle", "completed", "interrupted", "cancelled", "failed", "rolled_back":
+		default:
+			return false
+		}
+		var page struct {
+			Items []t3codeQueued `json:"items"`
+			Next  *int           `json:"nextCursor"`
+		}
+		if err := b.mcp.call(ctx, "t3_queue", agentjson.Object{"action": "list", "threadId": th.ThreadID, "cursor": 0, "limit": 1}, &page); err != nil || page.Items == nil || len(page.Items) != 0 || page.Next != nil {
+			return false
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, w := range b.waiting {
+		if w.thread.ThreadID != "" && !seen[w.thread.ThreadID] {
+			return false
+		}
+	}
+	return len(b.asks) == 0
 }

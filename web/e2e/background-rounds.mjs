@@ -1,7 +1,11 @@
-// Real app browser check of background rounds in the main conversation (#4314), with synthetic HTTP/WS only.
-// node web/e2e/background-rounds.mjs <web URL> --shots <directory> [--folded on|off] [--relay unset|on|off] [--runtime claude|codex|dsh] [--expect before|after] [--chromium <executable>] [--text-size standard|large]
-// --folded: the hub's main_background_folded (on by default). --expect before: only take screenshots (a build without
-// the feature); after: also assert the folded and opened states.
+// Real app browser check of unified background folding in the main conversation (#4314, #35466), with synthetic HTTP/WS only.
+// node web/e2e/background-rounds.mjs <web URL> --shots <directory> [--folded on|off] [--runtime claude|codex|dsh] [--expect before|after] [--chromium <executable>] [--text-size standard|large]
+// --folded: the hub's main_background_folded (on by default). When on, routine completed relay replies and scheduled
+// rounds both collapse into one-line groups; when off, every background round shows in full. The retired --relay
+// flag (assistant.fold_routine_relay_replies) is no longer accepted or read: that opt-in was merged into the master
+// switch by #35991.
+// --expect before: only take screenshots (a build without the feature); after: also assert the folded/opened states,
+// the session-only ··· full-log toggle and the settings read/write/linkage.
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -12,12 +16,11 @@ const flag = (name) => { const i = args.indexOf(name); return i < 0 ? undefined 
 const base = args[0]?.replace(/\/$/, "");
 const shots = flag("--shots");
 const folded = (flag("--folded") ?? "on") === "on";
-const relaySetting = flag("--relay") ?? "unset";
 const runtime = flag("--runtime") ?? "claude";
 const textSize = flag("--text-size") ?? "standard";
 const expect = flag("--expect") ?? "after";
 if (!base || !shots) {
-  console.error("usage: node web/e2e/background-rounds.mjs <web URL> --shots <directory> [--folded on|off] [--relay unset|on|off] [--runtime claude|codex|dsh] [--expect before|after] [--chromium <executable>]");
+  console.error("usage: node web/e2e/background-rounds.mjs <web URL> --shots <directory> [--folded on|off] [--runtime claude|codex|dsh] [--expect before|after] [--chromium <executable>] [--text-size standard|large]");
   process.exit(2);
 }
 mkdirSync(shots, { recursive: true });
@@ -44,8 +47,19 @@ const items = [
   item(14, "assistant", "text", { text: "Only the example screenshots are left." }),
 ];
 
+async function waitForCount(locator, expected, label, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  let count = await locator.count();
+  while (count !== expected && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    count = await locator.count();
+  }
+  assert.equal(count, expected, label);
+}
+
 async function run(browser, size, theme) {
-  let relay = relaySetting === "unset" ? undefined : relaySetting === "on";
+  // The mock hub's single master switch. PUTs update it so the settings → chat linkage can be observed.
+  let foldState = folded;
   const writes = [];
   const session = { machine_id: "demo", session_id: sid, agent: runtime, title: "Persona", cwd: "/tmp/fictional-project", assistant: true, started_by_persona: true, state: "idle", status: "idle", updated_at: AT, state_since: AT, capabilities: { send: true, read: true } };
   const side = { ...session, session_id: "demo-side", title: "Release desk" };
@@ -72,9 +86,11 @@ async function run(browser, size, theme) {
       if (route.request().method() === "PUT") {
         const update = route.request().postDataJSON();
         writes.push(update);
-        relay = update.fold_routine_relay_replies;
+        if (typeof update.main_background_folded === "boolean") foldState = update.main_background_folded;
       }
-      body = { machine_id: "demo", manager: route.request().headers()["x-persona-manager"] || undefined, main: sid, conversations: [session, side], tasks: [], memory: [], main_background_folded: folded, fold_routine_relay_replies: relay };
+      // The current hub exposes only the unified master switch; the retired fold_routine_relay_replies field is
+      // intentionally absent here (server-side decode compat is covered by Go tests).
+      body = { machine_id: "demo", manager: route.request().headers()["x-persona-manager"] || undefined, main: sid, conversations: [session, side], tasks: [], memory: [], main_background_folded: foldState };
     }
     else if (path === "/todos") body = { todos: [] };
     else if (path === `/sessions/demo/${sid}`) body = { session };
@@ -122,54 +138,114 @@ async function run(browser, size, theme) {
     const text = await chat.textContent();
     assert(text.includes("Only the example screenshots are left."), "the user's own rounds stay shown");
     assert(text.includes("Two example invoices") || text.includes("two example invoices"), "a round that told the user stays shown");
+    // The Evening brief round explicitly notifies the owner, so it stays inline regardless of the master switch;
+    // the two non-owner rounds below are the routine conversation relay and the quiet scheduled patrol.
+    const relayRequest = chat.getByText("Check that the fictional release notes mention the new export button.", { exact: false });
+    const patrolNarration = chat.getByText("Checking the example inboxes.", { exact: true });
     if (folded) {
-      const quietRelay = relay === true;
-      assert.equal(await rounds.count(), quietRelay ? 2 : 1, "a nonempty relay folds only with explicit opt-in; the scheduled round still folds");
+      await waitForCount(rounds, 2, "the routine relay and the scheduled patrol both fold under the master switch");
+      assert.equal(await rounds.nth(0).getAttribute("data-background-round"), "conversation", "the first fold is the other-conversation relay");
+      assert.equal(await rounds.nth(1).getAttribute("data-background-round"), "patrol", "the second fold is the scheduled patrol");
+      assert.equal(await relayRequest.count(), 0, "a folded relay's full request body is not rendered");
+      assert.equal(await patrolNarration.count(), 0, "a folded patrol's narration is not rendered");
       assert(!text.includes(prompt), "no scheduled prompt in the main chat");
-      const answer = chat.getByText("The fictional release notes mention the export button.", { exact: true });
-      assert.equal(await answer.count(), quietRelay ? 0 : 1, "visible routine response follows the independent opt-in");
-      if (quietRelay) {
-        assert.equal(await chat.locator("[data-work-group] > button[aria-expanded=false]").count(), 1, "the tool trace stays closed");
-        await rounds.first().locator(":scope > button").click();
-        assert((await chat.textContent()).includes("The fictional release notes mention the export button."), "the routine reply remains available when opened");
-      }
-      await rounds.last().locator(":scope > button").click();
-      const opened = await chat.textContent();
+      // Expand the relay group: its request, work trace and reply become available; the collapsed header already
+      // previews the reply's one-line excerpt by design.
+      await rounds.nth(0).locator(":scope > button").click();
+      await relayRequest.first().waitFor();
+      let opened = await chat.textContent();
+      assert(opened.includes("The fictional release notes mention the export button."), "the routine relay reply remains available when opened");
+      assert(!opened.includes("persona-context"), "an opened round draws its source as a block, not raw model input");
+      // Expand the scheduled patrol group: its narration shows but the hidden prompt never does.
+      await rounds.nth(1).locator(":scope > button").click();
+      await patrolNarration.first().waitFor();
+      opened = await chat.textContent();
+      assert(opened.includes("Scheduled task “Morning brief” started"), "the scheduled round's line shows when opened");
       assert(opened.includes("Checking the example inboxes."), "the scheduled round's work shows when opened");
       assert(!opened.includes(prompt), "the scheduled prompt stays hidden when opened");
       assert(!opened.includes("persona-context"), "an opened round draws its inputs as source blocks, not raw model input");
       await shot("opened");
     } else {
-      assert.equal(await rounds.count(), 0, "nothing folds with the switch off");
-      assert(text.includes("The fictional release notes mention the export button."));
+      await waitForCount(rounds, 0, "nothing folds with the master switch off");
+      assert.equal(await patrolNarration.count(), 1, "the patrol narration shows in full when folding is off");
+      assert(await patrolNarration.first().isVisible(), "the patrol narration is visible when folding is off");
+      assert(await chat.getByText("The fictional release notes mention the export button.", { exact: true }).first().isVisible(), "the routine relay reply shows in full when folding is off");
+    }
+
+    // The conversation ··· menu carries the session-only full-log escape hatch (#35466). It overrides the default
+    // fold for this conversation only and must not write hub settings.
+    const moreButton = page.locator("header button[aria-label='更多操作']").first(); // i18n-ignore: zh-Hans label under test
+    await moreButton.waitFor();
+    if (folded) {
+      // Let the one-time device timezone PUT settle so the no-write snapshot isolates the menu action.
+      const writeDeadline = Date.now() + 8_000;
+      while (Date.now() < writeDeadline && !writes.some((w) => "timezone" in w)) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      const writesBeforeMenu = writes.length;
+      await moreButton.click();
+      const expandItem = page.getByRole("menuitemcheckbox", { name: "展开完整日志", exact: true }); // i18n-ignore: zh-Hans label under test
+      await expandItem.waitFor();
+      assert.equal(await expandItem.getAttribute("aria-checked"), "false", "the full-log row starts unchecked under the default fold");
+      await shot("menu");
+      await expandItem.click();
+      await waitForCount(rounds, 0, "expanding the full log removes the fold groups");
+      assert(await patrolNarration.first().isVisible(), "the session full log reveals the patrol narration");
+      await shot("menu-full-log");
+      assert.equal(writes.length, writesBeforeMenu, "the session full-log toggle issues no settings write");
+      assert.equal(writes.filter((w) => "main_background_folded" in w || "fold_routine_relay_replies" in w).length, 0, "the session toggle never changes fold settings");
+      // Reopen: the same stable row now offers restoring the default fold and is checked.
+      await moreButton.click();
+      const restoreItem = page.getByRole("menuitemcheckbox", { name: "恢复默认折叠", exact: true }); // i18n-ignore: zh-Hans label under test
+      await restoreItem.waitFor();
+      assert.equal(await restoreItem.getAttribute("aria-checked"), "true", "the restore row is checked while the full log is expanded");
+      await restoreItem.click();
+      await waitForCount(rounds, 2, "restoring the default fold brings the two groups back");
+      assert.equal(writes.length, writesBeforeMenu, "restoring the default fold issues no settings write");
+    } else {
+      await moreButton.click();
+      const fullLogItem = page.getByRole("menuitemcheckbox", { name: /展开完整日志|恢复默认折叠/ }); // i18n-ignore: zh-Hans labels under test
+      assert.equal(await fullLogItem.count(), 0, "the session full-log row is absent when the master switch is off");
+      await page.keyboard.press("Escape");
     }
   }
   if (expect === "after") {
-    // Settings › Assistant: the switch shows the hub's value
+    // Settings › Assistant: the unified master switch reads the hub value and writes exactly that key, while the
+    // retired relay-replies switch is gone. Toggling it links back to the chat fold state.
     await page.goto(`${base}/assistant`);
+    const settingsTab = page.getByRole("tab", { name: "助手设置" }); // i18n-ignore: zh-Hans tab label under test
+    await settingsTab.click();
     const toggle = page.getByRole("switch", { name: "后台轮次默认折叠" }); // i18n-ignore: the zh-Hans label under test
     await toggle.waitFor();
-    assert.equal(await toggle.getAttribute("aria-checked"), String(folded));
+    assert.equal(await toggle.getAttribute("aria-checked"), String(folded), "the master switch reflects the hub value");
     await toggle.scrollIntoViewIfNeeded();
-    const relayToggle = page.getByRole("switch", { name: "折叠其他对话的常规回复" }); // i18n-ignore: the zh-Hans label under test
-    if (relay === undefined) {
-      assert.equal(await relayToggle.count(), 0, "an older hub cannot opt into a policy it does not support");
-      await shot("settings");
+    const relayToggle = page.getByRole("switch", { name: "折叠其他对话的常规回复" }); // i18n-ignore: the retired zh-Hans label
+    assert.equal(await relayToggle.count(), 0, "the retired relay-replies switch is no longer rendered");
+    assert.equal(await page.getByText("折叠其他对话的常规回复").count(), 0, "the retired relay-replies label is no longer rendered");
+    await shot("settings");
+    const next = !folded;
+    const putRequest = page.waitForRequest((request) => {
+      if (request.method() !== "PUT" || !request.url().endsWith("/assistant")) return false;
+      try { return request.postDataJSON()?.main_background_folded === next; } catch { return false; }
+    });
+    await toggle.click();
+    const request = await putRequest;
+    assert.deepEqual(request.postDataJSON(), { main_background_folded: next }, "the master switch writes only its own key");
+    assert.equal(await toggle.getAttribute("aria-checked"), String(next), "the switch reflects the optimistic/new value");
+    assert.ok(!writes.some((w) => "fold_routine_relay_replies" in w), "the retired relay key is never written by the web client");
+    await page.waitForResponse((response) => response.url().endsWith("/assistant") && response.request().method() === "GET").catch(() => {});
+    // The new hub value drives the chat on the next load.
+    await page.goto(`${base}/`);
+    await page.getByText("Only the example screenshots are left.", { exact: true }).waitFor();
+    const roundsAfter = chat.locator("[data-background-round]");
+    if (next === false) {
+      await waitForCount(roundsAfter, 0, "switching the master off unfolds the chat after reload");
+      assert(await chat.getByText("Checking the example inboxes.", { exact: true }).first().isVisible(), "patrol content shows after the master switch is turned off");
     } else {
-      await relayToggle.scrollIntoViewIfNeeded();
-      assert.equal(await relayToggle.getAttribute("aria-checked"), String(relay));
-      await shot("settings");
-      const previous = relay;
-      await Promise.all([page.waitForResponse((r) => r.url().endsWith("/assistant") && r.request().method() === "GET"), relayToggle.click()]);
-      assert.deepEqual(writes, [{ fold_routine_relay_replies: !previous }]);
-      assert.equal(await relayToggle.getAttribute("aria-checked"), String(!previous));
-      assert.equal(await toggle.getAttribute("aria-checked"), String(folded));
-      await Promise.all([page.waitForResponse((r) => r.url().endsWith("/assistant") && r.request().method() === "GET"), page.goto(`${base}/`)]);
-      await page.getByText("Only the example screenshots are left.", { exact: true }).waitFor();
-      await chat.getByText("The fictional release notes mention the export button.", { exact: true }).waitFor({ state: folded && !previous ? "hidden" : "visible" });
+      await waitForCount(roundsAfter, 2, "switching the master on folds the chat after reload");
     }
   }
-  console.log(`PASS ${tag} (${expect}, folded ${folded ? "on" : "off"}, relay ${relaySetting}, runtime ${runtime})`);
+  console.log(`PASS ${tag} (${expect}, folded ${folded ? "on" : "off"}, runtime ${runtime})`);
   await context.close();
 }
 

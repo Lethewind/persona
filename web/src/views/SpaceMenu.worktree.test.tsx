@@ -21,7 +21,10 @@ vi.mock("../lib/store", async (original) => {
   return { ...real, getState: () => fake.state, useStore: <T,>(select: (state: typeof fake.state) => T) => select(fake.state) };
 });
 vi.mock("../lib/workspace-catalog", async (original) => ({
-  ...await original<typeof import("../lib/workspace-catalog")>(), useWorkspaceCatalog: () => fake.catalog, refreshWorkspaceCatalog: fake.refreshCatalog,
+  ...await original<typeof import("../lib/workspace-catalog")>(), useWorkspaceCatalog: () => fake.catalog,
+}));
+vi.mock("../lib/workspace-catalog-more", async (original) => ({
+  ...await original<typeof import("../lib/workspace-catalog-more")>(), refreshWorkspaceCatalog: fake.refreshCatalog,
 }));
 vi.mock("../lib/worktree-creation", () => ({ openChildWorktree: fake.openChild }));
 vi.mock("./NodeMenu", () => ({ NodeMenu: ({ before, node }: { before: MenuItem[]; node: { workspaceId?: string } }) => { fake.items = before; fake.node = node; return null; } }));

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/devicelist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -125,30 +126,52 @@ func (c *Component) managedChannelAliases(ctx context.Context, target healthTarg
 	return out
 }
 
-// prepareQuotaPrune precomputes recovery metadata before RecordHealth acquires c.health.Mu.
+// prepareQuotaPrune precomputes recovery metadata before RecordHealth acquires c.health.Mu. It is matched only against
+// a live limit on machine and reads the hub's inventory, so a passing record with no such limit resolves nothing.
 func (c *Component) prepareQuotaPrune(ctx context.Context, machine, launcher, model string, target healthTarget) quotaRecoveryOpt {
-	aliases := c.managedChannelAliases(ctx, target)
-	var probeAliases []string
-	if model != "" {
-		add := func(ids []string) {
-			for _, id := range ids {
-				if !slices.Contains(probeAliases, id) {
-					probeAliases = append(probeAliases, id)
-				}
-			}
-		}
-		add(c.LauncherModelAliases(ctx, machine, launcher, model))
-		for alias := range aliases {
-			if alias != launcher {
-				add(c.LauncherModelAliases(ctx, machine, alias, model))
-			}
-		}
+	if len(c.liveQuotaLimits(ctx, machine, time.Now())) == 0 {
+		return quotaRecoveryOpt{}
 	}
+	aliases := c.managedChannelAliases(ctx, target)
 	return quotaRecoveryOpt{
 		allowEmptyScope: c.allowsEmptyQuotaScope(ctx, machine, launcher, target.channelKind),
-		probeAliases:    probeAliases,
+		probeAliases:    c.channelModelAliases(ctx, machine, launcher, model, aliases),
 		channelAliases:  aliases,
 	}
+}
+
+// channelModelAliases is LauncherModelAliases of model on launcher and on its managed channel aliases, deduplicated.
+func (c *Component) channelModelAliases(ctx context.Context, machine, launcher, model string, channel map[string]bool) []string {
+	if model == "" {
+		return nil
+	}
+	out := c.LauncherModelAliases(ctx, machine, launcher, model)
+	for alias := range channel {
+		if alias == launcher {
+			continue
+		}
+		for _, id := range c.LauncherModelAliases(ctx, machine, alias, model) {
+			if !slices.Contains(out, id) {
+				out = append(out, id)
+			}
+		}
+	}
+	return out
+}
+
+// liveQuotaLimits are the account quota limits on machine still in force at now.
+func (c *Component) liveQuotaLimits(ctx context.Context, machine string, now time.Time) []AccountQuotaLimit {
+	b := &c.health
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	c.HealthLoadLocked(ctx)
+	var out []AccountQuotaLimit
+	for key, limit := range b.QuotaLimits {
+		if key.Machine == machine && limit.Reset.After(now) {
+			out = append(out, limit)
+		}
+	}
+	return out
 }
 
 func (c *Component) recoveryOptForHealth(ctx context.Context, h LauncherHealth, limitLauncher, limitModel string) quotaRecoveryOpt {
@@ -161,36 +184,10 @@ func (c *Component) recoveryOptForHealth(ctx context.Context, h LauncherHealth, 
 		kind = proto.ChannelManaged
 	}
 	channelAliases := c.managedChannelAliases(ctx, target)
-	var probeAliases, limitAliases []string
-	addUnique := func(dst []string, ids []string) []string {
-		for _, id := range ids {
-			if !slices.Contains(dst, id) {
-				dst = append(dst, id)
-			}
-		}
-		return dst
-	}
-	if h.Model != "" {
-		probeAliases = addUnique(probeAliases, c.LauncherModelAliases(ctx, h.Machine, h.Launcher, h.Model))
-		for alias := range channelAliases {
-			if alias != h.Launcher {
-				probeAliases = addUnique(probeAliases, c.LauncherModelAliases(ctx, h.Machine, alias, h.Model))
-			}
-		}
-	}
-	if limitModel != "" {
-		ll := cmp.Or(limitLauncher, h.Launcher)
-		limitAliases = addUnique(limitAliases, c.LauncherModelAliases(ctx, h.Machine, ll, limitModel))
-		for alias := range channelAliases {
-			if alias != ll {
-				limitAliases = addUnique(limitAliases, c.LauncherModelAliases(ctx, h.Machine, alias, limitModel))
-			}
-		}
-	}
 	return quotaRecoveryOpt{
 		allowEmptyScope: c.allowsEmptyQuotaScope(ctx, h.Machine, h.Launcher, kind),
-		probeAliases:    probeAliases,
-		limitAliases:    limitAliases,
+		probeAliases:    c.channelModelAliases(ctx, h.Machine, h.Launcher, h.Model, channelAliases),
+		limitAliases:    c.channelModelAliases(ctx, h.Machine, cmp.Or(limitLauncher, h.Launcher), limitModel, channelAliases),
 		channelAliases:  channelAliases,
 	}
 }
@@ -231,10 +228,17 @@ func (c *Component) QuotaRecoveredForSession(ctx context.Context, h LauncherHeal
 	launcher := strings.TrimSpace(sess.Launcher)
 	obsModel := sessionObservedModel(&sess)
 	if sess.Agent == "agy" || proto.IsAgyAccountLauncher(launcher) {
-		if obsModel == "" || h.Launcher != launcher {
+		if h.Launcher != launcher {
 			return false
 		}
-		if sessScope := proto.AgyAccountScope(launcher, sess.QuotaScope()); sessScope != "" && h.QuotaScope != "" && h.QuotaScope != sessScope {
+		sessScope := proto.AgyAccountScope(launcher, sess.QuotaScope())
+		if h.earlierAgyAccountTurn(sessScope, sess.UpdatedAt) {
+			return true // an earlier account's turn (#36260), whatever scope it carries now
+		}
+		if obsModel == "" {
+			return false
+		}
+		if sessScope != "" && h.QuotaScope != "" && h.QuotaScope != sessScope {
 			return false
 		}
 		ids := c.LauncherModelAliases(ctx, h.Machine, launcher, obsModel)
@@ -407,6 +411,7 @@ func (c *Component) probeFallbackQuotaScope(ctx context.Context, machine, launch
 	if scope := proto.AgyAccountScope(strings.TrimSpace(launcher), ""); scope != "" {
 		return scope
 	}
+	ctx = devicelist.WithCachedDevices(ctx) // the check that just passed read the inventory: no second hub round trip
 	managed := c.ResolveHealthTarget(ctx, machine, launcher).channelKind == proto.ChannelManaged
 	if machine != "" {
 		if list, known := c.LaunchersHere(ctx, machine); known {

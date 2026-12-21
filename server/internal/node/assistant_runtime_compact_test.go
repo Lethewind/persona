@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -19,28 +21,6 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
-
-const runtimeCompactTestID = "agy-11111111-2222-3333-4444-555555555555"
-
-func runtimeCompactFixture(t *testing.T) (*Node, *fakeRuntime, func(string, int64, string)) {
-	t.Helper()
-	n, hub := runtimeNode(t)
-	hub.mu.Lock()
-	hub.answer = func(method string, _ json.RawMessage) (any, error, bool) {
-		return map[string]string{"text": "- Example snapshot"}, nil, method == "assistant.context"
-	}
-	hub.mu.Unlock()
-	hello := assistantRuntimeHello()
-	hello["runtime"], hello["name"], hello["launcher"] = "agy", "Antigravity", "agy"
-	host := dialRuntime(t, n, hello)
-	cwd := filepath.Join(n.home, ".persona", "assistant")
-	push := func(status string, rev int64, turnError string) {
-		t.Helper()
-		pushAgyRow(t, n, host, proto.Session{SessionID: runtimeCompactTestID, Cwd: cwd, Status: status, Rev: rev, TurnError: turnError})
-	}
-	push(proto.StatusIdle, 1, "")
-	return n, host, push
-}
 
 func TestAssistantRuntimeCompaction(t *testing.T) {
 	for _, test := range []struct {

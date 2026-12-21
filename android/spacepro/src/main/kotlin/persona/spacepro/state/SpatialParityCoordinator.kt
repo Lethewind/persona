@@ -23,6 +23,7 @@ import persona.core.contracts.api.InboxFolded
 import persona.core.contracts.api.MailReplyTarget
 import persona.core.contracts.api.RequestManager
 import persona.core.contracts.api.TasksApi
+import persona.core.contracts.api.TodoHistoryCursor
 import persona.core.demo.DemoHub
 import persona.core.hub.HttpAssistantManagement
 import persona.core.hub.HttpExtensionManagement
@@ -161,9 +162,22 @@ internal class SpatialParityCoordinator(
                 synchronized(hubStorageLock) {
                     if (currentGenLocked() != hubGen || activeDemoHubLocked() !== demo) return@launch
                     state.update { current ->
-                        // Keep local demo done toggles by id while picking up any refreshed demo items.
-                        val doneById = current.hubParity.inboxItems.associate { it.id to it.done }
-                        val merged = refreshed.map { item -> doneById[item.id]?.let { item.copy(done = it) } ?: item }
+                        // Keep local stateful demo mutations & Wave 36 enrichments across demo parity refreshes.
+                        val prevById = current.hubParity.inboxItems.associateBy { it.id }
+                        val merged = refreshed.map { item ->
+                            val prev = prevById[item.id] ?: return@map item
+                            item.copy(
+                                done = prev.done,
+                                doneBy = prev.doneBy,
+                                unread = prev.unread,
+                                version = prev.version ?: item.version,
+                                folder = prev.folder,
+                                folderBy = prev.folderBy,
+                                suggestion = prev.suggestion,
+                                muteOptions = prev.muteOptions.ifEmpty { item.muteOptions },
+                                linkedStatusLine = prev.linkedStatusLine ?: item.linkedStatusLine,
+                            )
+                        }
                         current.copy(hubParity = current.hubParity.copy(inboxItems = merged, loading = false))
                     }
                 }
@@ -210,9 +224,9 @@ internal class SpatialParityCoordinator(
                     if (inbox == null) null
                     else runCatching { SpatialParityCodecs.parseInboxItems(inbox.inbox("0", InboxFolded.Include)) }.getOrNull()
                 }
-                val todosDeferred = async {
+                val todoListDeferred = async {
                     if (tasks == null) null
-                    else runCatching { tasks.todos() }.getOrNull()
+                    else runCatching { tasks.todoList() }.getOrNull()
                 }
                 val usageDeferred = async {
                     if (token == null || baseUrl == null) null
@@ -237,9 +251,9 @@ internal class SpatialParityCoordinator(
                         }
                     }.getOrNull()
                 }
-                val extensionsDeferred = async {
+                val extensionsListingDeferred = async {
                     if (extMgmt == null) null
-                    else runCatching { extMgmt.listing().extensions }.getOrNull()
+                    else runCatching { extMgmt.listing() }.getOrNull()
                 }
                 val subscriptionsDeferred = async {
                     if (extMgmt == null) null
@@ -272,9 +286,9 @@ internal class SpatialParityCoordinator(
                 }
 
                 val inboxItems = inboxDeferred.await()
-                val todos = todosDeferred.await()
+                val todoSnapshot = todoListDeferred.await()
                 val usage = usageDeferred.await()
-                val extensions = extensionsDeferred.await()
+                val extensionsListing = extensionsListingDeferred.await()
                 val subscriptions = subscriptionsDeferred.await()
                 val metricsResult = metricsDeferred.await()
                 val metricsOutcome = metricsResult?.getOrNull()
@@ -291,9 +305,12 @@ internal class SpatialParityCoordinator(
                         hubGen = hubGen,
                         dashboardOrderSeq = dashboardOrderSeq,
                         inboxItems = inboxItems,
-                        todos = todos,
+                        todos = todoSnapshot?.todos,
+                        todoClosedCursors = todoSnapshot?.closedCursors,
                         usage = usage,
-                        extensions = extensions,
+                        extensions = extensionsListing?.extensions,
+                        extensionsCanInstall = extensionsListing?.canInstall,
+                        extensionsMarketsEnabled = extensionsListing?.markets,
                         subscriptions = subscriptions,
                         fullMetrics = fullMetrics,
                         freshlyDecodedIds = freshlyDecodedIds,
@@ -338,8 +355,11 @@ internal class SpatialParityCoordinator(
         dashboardOrderSeq: Long,
         inboxItems: List<InboxItemSummary>? = null,
         todos: List<Todo>? = null,
+        todoClosedCursors: List<TodoHistoryCursor>? = null,
         usage: TokenUsageSummary? = null,
         extensions: List<persona.core.contracts.api.HubExtension>? = null,
+        extensionsCanInstall: Boolean? = null,
+        extensionsMarketsEnabled: Boolean? = null,
         subscriptions: List<persona.core.contracts.api.SubscriptionSummaryLine>? = null,
         fullMetrics: Map<String, persona.core.contracts.MachineMetrics>? = null,
         freshlyDecodedIds: Set<String>? = null,
@@ -608,18 +628,33 @@ internal class SpatialParityCoordinator(
                 }
                 else -> current.machineTelemetry
             }
+            val nextTodos = todos ?: prev.todos
+            val nextHistoryTodos = if (todos != null && current.todosWorkbench.historyTodos.isNotEmpty()) {
+                val primaryIds = todos.mapTo(HashSet(todos.size)) { it.id }
+                current.todosWorkbench.historyTodos.filterNot { it.id in primaryIds }
+            } else {
+                current.todosWorkbench.historyTodos
+            }
             current.copy(
                 hubParity = HubParitySnapshot(
                     inboxItems = inboxItems ?: prev.inboxItems,
-                    todos = todos ?: prev.todos,
+                    todos = nextTodos,
+                    todoClosedCursors = todoClosedCursors ?: prev.todoClosedCursors,
                     directions = prev.directions,
                     tokenUsage = usage ?: prev.tokenUsage,
                     extensions = extensions ?: prev.extensions,
+                    extensionsCanInstall = extensionsCanInstall ?: prev.extensionsCanInstall,
+                    extensionsMarketsEnabled = extensionsMarketsEnabled ?: prev.extensionsMarketsEnabled,
                     subscriptions = subscriptions ?: prev.subscriptions,
                     machineLoads = mergedLoads,
                     machineMetrics = mergedMetrics,
                     loading = false,
                 ),
+                todosWorkbench = if (nextHistoryTodos !== current.todosWorkbench.historyTodos) {
+                    current.todosWorkbench.copy(historyTodos = nextHistoryTodos)
+                } else {
+                    current.todosWorkbench
+                },
                 machineTelemetry = nextTelemetry,
             )
         }
@@ -640,7 +675,10 @@ internal class SpatialParityCoordinator(
         var existedInMain = false
         var existedInHistory = false
         synchronized(hubStorageLock) {
-            if (itemId in state.value.mutatingInboxIds) return
+            if (itemId in state.value.mutatingInboxIds ||
+                itemId in state.value.inboxWorkbench.actingItemIds ||
+                state.value.inboxWorkbench.bulkRunning
+            ) return
             hubGen = currentGenLocked()
             inbox = activeInboxTransportLocked()
             isDemo = activeDemoHubLocked() != null && state.value.workspaceMode == WorkspaceMode.Demo
@@ -783,45 +821,80 @@ internal class SpatialParityCoordinator(
         }
     }
 
-    /** Completes or reopens a To-do with optimistic feedback and error rollback on Live hubs. */
+    /** Completes or reopens a To-do (primary or paged-in history) with optimistic feedback and error rollback on Live hubs. */
     fun setTodoDone(todoId: String, done: Boolean) {
         if (todoId.isBlank()) return
         val hubGen: Long
         val tasks: TasksApi?
         val isDemo: Boolean
         val activeScope: CoroutineScope
-        var previousTodo: Todo? = null
+        val previousTodo: Todo
+        val wasHistoryOnly: Boolean
         synchronized(hubStorageLock) {
-            if (todoId in state.value.mutatingTodoIds) return
+            if (todoId in state.value.mutatingTodoIds || todoId in state.value.todosWorkbench.mutatingTodoIds) return
             hubGen = currentGenLocked()
             tasks = activeTasksApiLocked()
             isDemo = activeDemoHubLocked() != null && state.value.workspaceMode == WorkspaceMode.Demo
             activeScope = activeScopeLocked() ?: defaultScope
-            previousTodo = state.value.hubParity.todos.firstOrNull { it.id == todoId } ?: return
+            val mainHit = state.value.hubParity.todos.firstOrNull { it.id == todoId }
+            val historyHit = if (mainHit == null) {
+                state.value.todosWorkbench.historyTodos.firstOrNull { it.id == todoId }
+            } else {
+                null
+            }
+            previousTodo = mainHit ?: historyHit ?: return
+            wasHistoryOnly = mainHit == null
             val nowIso = Instant.now().toString()
+            val optimistic = previousTodo.copy(
+                doneAt = if (done) nowIso else null,
+                updatedAt = nowIso,
+                reopenedAt = if (!done) nowIso else previousTodo.reopenedAt,
+            )
             state.update { current ->
-                val updated = current.hubParity.todos.map { todo ->
-                    if (todo.id == todoId) {
-                        todo.copy(
-                            doneAt = if (done) nowIso else null,
-                            updatedAt = nowIso,
-                            reopenedAt = if (!done) nowIso else todo.reopenedAt,
-                        )
-                    } else {
-                        todo
-                    }
+                val nextPrimary: List<Todo>
+                val nextHistory: List<Todo>
+                if (!wasHistoryOnly) {
+                    nextPrimary = current.hubParity.todos.map { if (it.id == todoId) optimistic else it }
+                    nextHistory = current.todosWorkbench.historyTodos
+                } else if (!done) {
+                    nextHistory = current.todosWorkbench.historyTodos.filterNot { it.id == todoId }
+                    nextPrimary = listOf(optimistic) + current.hubParity.todos.filterNot { it.id == todoId }
+                } else {
+                    nextPrimary = current.hubParity.todos
+                    nextHistory = current.todosWorkbench.historyTodos.map { if (it.id == todoId) optimistic else it }
                 }
                 current.copy(
-                    hubParity = current.hubParity.copy(todos = updated),
+                    hubParity = current.hubParity.copy(todos = nextPrimary),
+                    todosWorkbench = current.todosWorkbench.copy(historyTodos = nextHistory),
                     mutatingTodoIds = if (isDemo) current.mutatingTodoIds else current.mutatingTodoIds + todoId,
                 )
             }
         }
         if (isDemo) return
+        val restoreTodoLocked: (SpatialUiState) -> SpatialUiState = { current ->
+            if (wasHistoryOnly) {
+                val restoredHistory = (current.todosWorkbench.historyTodos.filterNot { it.id == todoId } + previousTodo)
+                    .sortedByDescending { it.done?.toEpochMilli() ?: it.updated?.toEpochMilli() ?: Long.MIN_VALUE }
+                current.copy(
+                    mutatingTodoIds = current.mutatingTodoIds - todoId,
+                    hubParity = current.hubParity.copy(
+                        todos = current.hubParity.todos.filterNot { it.id == todoId },
+                    ),
+                    todosWorkbench = current.todosWorkbench.copy(historyTodos = restoredHistory),
+                )
+            } else {
+                current.copy(
+                    mutatingTodoIds = current.mutatingTodoIds - todoId,
+                    hubParity = current.hubParity.copy(
+                        todos = current.hubParity.todos.map { if (it.id == todoId) previousTodo else it },
+                    ),
+                )
+            }
+        }
         val liveTasks = tasks ?: run {
             synchronized(hubStorageLock) {
                 if (currentGenLocked() == hubGen) {
-                    state.update { it.copy(mutatingTodoIds = it.mutatingTodoIds - todoId) }
+                    state.update(restoreTodoLocked)
                 }
             }
             return
@@ -832,11 +905,24 @@ internal class SpatialParityCoordinator(
                     synchronized(hubStorageLock) {
                         if (currentGenLocked() != hubGen) return@onSuccess
                         state.update { current ->
+                            val keepInHistory = wasHistoryOnly && updated.isDone
+                            val nextPrimary = if (keepInHistory) {
+                                current.hubParity.todos.filterNot { it.id == todoId }
+                            } else if (current.hubParity.todos.any { it.id == todoId }) {
+                                current.hubParity.todos.map { if (it.id == todoId) updated else it }
+                            } else {
+                                listOf(updated) + current.hubParity.todos
+                            }
+                            val nextHistory = if (keepInHistory) {
+                                (current.todosWorkbench.historyTodos.filterNot { it.id == todoId } + updated)
+                                    .sortedByDescending { it.done?.toEpochMilli() ?: it.updated?.toEpochMilli() ?: Long.MIN_VALUE }
+                            } else {
+                                current.todosWorkbench.historyTodos.filterNot { it.id == todoId }
+                            }
                             current.copy(
                                 mutatingTodoIds = current.mutatingTodoIds - todoId,
-                                hubParity = current.hubParity.copy(
-                                    todos = current.hubParity.todos.map { if (it.id == todoId) updated else it },
-                                ),
+                                hubParity = current.hubParity.copy(todos = nextPrimary),
+                                todosWorkbench = current.todosWorkbench.copy(historyTodos = nextHistory),
                             )
                         }
                     }
@@ -846,12 +932,7 @@ internal class SpatialParityCoordinator(
                     synchronized(hubStorageLock) {
                         if (currentGenLocked() != hubGen) return@onFailure
                         state.update { current ->
-                            val restored = previousTodo?.let { prev ->
-                                current.hubParity.todos.map { if (it.id == todoId) prev else it }
-                            } ?: current.hubParity.todos
-                            current.copy(
-                                mutatingTodoIds = current.mutatingTodoIds - todoId,
-                                hubParity = current.hubParity.copy(todos = restored),
+                            restoreTodoLocked(current).copy(
                                 bannerNotice = SpatialErrorFormatting.formatUserFacingError(err, current.selectedLanguageTag),
                             )
                         }

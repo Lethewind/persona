@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // healthDeepStore is a store that answers the deep-health probe: its pools and its SELECT 1.
@@ -76,3 +77,51 @@ func TestHealthDeepReportTypesRolesAndFailures(t *testing.T) {
 type leaseAge time.Duration
 
 func (a leaseAge) ExtensionLeaseRenewAge() time.Duration { return time.Duration(a) }
+
+type fakeManifestSnapshotter struct {
+	online    map[string]string
+	manifests map[string]proto.MachineCapabilityManifest
+	supported map[string]bool
+}
+
+func (f fakeManifestSnapshotter) CapabilityManifestSnapshot() (map[string]string, map[string]proto.MachineCapabilityManifest, map[string]bool) {
+	return f.online, f.manifests, f.supported
+}
+
+// T2b: Three-node capability drift populates HealthDeepReport.CapabilityDrift as strictly report-only
+// and NEVER flips OK or DBReachable to false.
+func TestHealthDeepCapabilityDriftIsStrictlyReportOnly(t *testing.T) {
+	devs := fakeManifestSnapshotter{
+		online:    map[string]string{"m1": "Mac", "m2": "LinuxA", "m3": "LinuxB"},
+		supported: map[string]bool{"m1": true, "m2": true, "m3": true},
+		manifests: map[string]proto.MachineCapabilityManifest{
+			"m1": {
+				SchemaVersion: 1,
+				CLIs:          []proto.CapabilityCLI{{Name: "go", Found: true, Version: "1.27.1", State: proto.CapabilityCLIReady}},
+				Skills:        proto.CapabilitySkills{Fingerprint: "s1-aaa"},
+				Repos:         []proto.CapabilityRepo{{Origin: "github.com/nwverse/persona"}},
+			},
+			"m2": {
+				SchemaVersion: 1,
+				CLIs:          []proto.CapabilityCLI{{Name: "go", Found: true, Version: "1.26.0", State: proto.CapabilityCLIReady}},
+				Skills:        proto.CapabilitySkills{Fingerprint: "s1-bbb"},
+				Repos:         []proto.CapabilityRepo{{Origin: "github.com/nwverse/persona"}},
+			},
+			"m3": {
+				SchemaVersion: 1,
+				CLIs:          []proto.CapabilityCLI{{Name: "go", Found: true, Version: "1.27.1", State: proto.CapabilityCLIReady}},
+				Skills:        proto.CapabilitySkills{Fingerprint: "s1-aaa"},
+			},
+		},
+	}
+	rep := HealthDeepWithDevices(t.Context(), healthDeepStore{pools: []db.PoolStat{
+		{Role: db.PoolForeground.String(), MaxConns: 12, Acquired: 1},
+		{Role: db.PoolControl.String(), MaxConns: 2},
+	}}, nil, devs)
+	if !rep.OK || !rep.DBReachable {
+		t.Fatalf("report-only capability drift must never flip OK/DBReachable: %+v", rep)
+	}
+	if rep.CapabilityDrift == nil || !rep.CapabilityDrift.Drifted || len(rep.CapabilityDrift.Items) < 3 {
+		t.Fatalf("expected 3-node drift items in HealthDeepReport, got %+v", rep.CapabilityDrift)
+	}
+}

@@ -181,6 +181,8 @@ def build_packages(work, env, update_url):
     for binary in sorted(full.iterdir()):
         must(["gzip", "-n", "-9", "-k", str(binary)], 300, "gzip")
     host = str(full / f"personad-{PLAT}")
+    # Informal CI install harness (v0.0.0-ci-* packages), not a release path:
+    # it does not run `personad release policy-check` or publish.sh's gates.
     must([host, "release", "manifest", "--dir", str(full), "--version", version, "--build", build, "--commit", commit,
           "--out", str(full / "latest.json")], 300, "the full manifest", cwd=ROOT, env=env)
     # The core edition: the release's own script, which also checks the two editions against each other.

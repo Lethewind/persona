@@ -326,7 +326,7 @@ func TestFindFilesMatchesWalk(t *testing.T) {
 	check := func(step string) {
 		t.Helper()
 		w := e.files()
-		f, d := walkPaths(w.files), walkPaths(w.days)
+		f, d := walkPaths(e.Store.Dir, w.files), walkPaths(e.Store.Dir, w.days)
 		wf, wd := walk()
 		if !reflect.DeepEqual(f, wf) || !reflect.DeepEqual(d, wd) {
 			t.Fatalf("%s:\nfiles %v\nwalk  %v\ndays %v\nwalk %v", step, f, wf, d, wd)
@@ -481,5 +481,46 @@ func TestFindNonPositiveLimit(t *testing.T) {
 		if res := e.Find("x", limit); len(res) != 0 {
 			t.Fatalf("limit %d: %+v", limit, res)
 		}
+	}
+}
+
+func TestCachedDirectoryDuringFileChanges(t *testing.T) {
+	e := dayArchive(t, 1)
+	root := e.Store.Dir
+	initial := e.files()
+	warm := e.files()
+	if len(warm.days) != 1 || warm.days[0] != initial.days[0] || e.files() != warm {
+		t.Fatal("unchanged listing or walk was rebuilt")
+	}
+	day := warm.days[0]
+	dir := filepath.Dir(day.fullPath(root))
+	path := filepath.Join(dir, "2026-03-02.md")
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() {
+			for range 12 {
+				for _, d := range e.files().days {
+					if filepath.Dir(d.fullPath(root)) != dir || filepath.Base(d.fullPath(root)) != d.name {
+						t.Errorf("incorrect path for %q", d.rel)
+					}
+				}
+				e.Find("revision", 5)
+			}
+		})
+	}
+	defer wg.Wait()
+	for _, word := range []string{"firstrevision", "nextrevision"} {
+		if err := os.WriteFile(path, []byte("- 09:00 sender: "+word+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.Find(word, 5); len(got) != 1 || len(got[0].Hits) != 1 || filepath.Join(root, got[0].Hits[0].Path) != path {
+			t.Fatalf("after writing %s: %+v", word, got)
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.files().days) != 1 || len(e.Find("revision", 5)) != 0 || day != warm.days[0] {
+		t.Fatal("deleted day retained or prior snapshot changed")
 	}
 }

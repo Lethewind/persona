@@ -42,9 +42,12 @@
     { "name": "hover_deck_approved_toast", "value": "承認を送信しました" },
     { "name": "hover_deck_denied_toast", "value": "操作を拒否しました" },
     { "name": "hover_deck_deny_confirm_title", "value": "エージェントの操作を拒否しますか？" },
+    { "name": "hover_deck_live_call", "value": "通話中 · {elapsed}" },
     { "name": "hover_deck_live_caught_up", "value": "すべてのエージェントは待機中" },
+    { "name": "hover_deck_live_recording", "value": "録音中 · {title}" },
     { "name": "hover_deck_live_waiting", "value": "{count} 件の承認待ち" },
     { "name": "hover_deck_live_working", "value": "{count} 件が実行中" },
+    { "name": "hover_deck_queue_more", "value": "他 {count} 件" },
     { "name": "hover_deck_quick_approve", "value": "承認" },
     { "name": "hover_deck_quick_deny", "value": "拒否" },
     { "name": "hover_deck_quick_jump", "value": "移動" },
@@ -91,6 +94,8 @@
     { "name": "workstation_shortcuts_cat_panes", "value": "ペインとフォーカス" },
     { "name": "workstation_shortcuts_cat_workbench", "value": "コードとワークベンチ" },
     { "name": "workstation_shortcuts_subtitle", "value": "ハードウェアキーボードとワークステーション操作" },
+    { "name": "workstation_shortcuts_filter_placeholder", "value": "ショートカットを絞り込む" },
+    { "name": "workstation_shortcuts_filter_empty", "value": "一致するショートカットがありません" },
     { "name": "workstation_shortcuts_title", "value": "キーボードショートカット" },
     { "name": "workstation_splitter_label", "value": "ワークベンチ幅を調整" }
   ]

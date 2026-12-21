@@ -2,7 +2,7 @@
 // Needs you's "Mark {days}d+ as done" (explicit, scoped exception to group-clear.ts's "no batch action on Needs you"
 // rule, asked for by the user: a batch there usually misses something, but one bounded to items nobody has touched in
 // a week carries that risk only for items that were already stale, not for anything live). Scope: open Needs you
-// items whose `updated_at` is at least STALE_ACTION_DAYS old (lib/inbox.ts isStaleAction); always asks first, however
+// items whose `updated_at` is at least STALE_ACTION_DAYS old (lib/inbox-more.ts isStaleAction); always asks first, however
 // few qualify, unlike Clean up all's BULK_CONFIRM_AT; the button stays visible but disabled with none stale.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";

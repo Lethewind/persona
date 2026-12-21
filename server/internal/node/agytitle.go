@@ -1,13 +1,11 @@
 package node
 
 import (
-	"encoding/json"
-	"io"
-	"os"
+	"context"
 	"path/filepath"
-	"strings"
-	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy/panebind"
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -32,12 +30,7 @@ var agyMetadataFile = filepath.Join("cache", "conversation_metadata.json")
 // agyMetadataMax bounds the metadata file read for titles: a conversation's summary is under 2 KiB.
 const agyMetadataMax = 16 << 20
 
-// agyTitleBook is agy's titles by conversation as read from its metadata file, and that file.
-type agyTitleBook struct {
-	path   string
-	file   os.FileInfo
-	titles map[string]string
-}
+type agyTitleBook = panebind.AgyTitleBook
 
 // agyPaneTitle titles s, the row of an agy pane, after conversation, the pane's conversation ("" while not known).
 // Persona's own sourced agent-start-*.sh shell title is always cleared, and a Persona-started pane falls back to its
@@ -46,23 +39,23 @@ func (n *Node) agyPaneTitle(s *proto.Session, conversation string) {
 	n.agyPaneTitleIn(s, conversation, nil)
 }
 
-func (n *Node) agyPaneTitleIn(s *proto.Session, conversation string, pass *codexListPass) {
+func (n *Node) agyPaneTitleIn(s *proto.Session, conversation string, pass *codexListPass) bool {
 	if isStartScriptTitle(s.Title) {
 		s.Title = ""
 	}
 	if conversation != "" {
 		if r, _, ok := n.runtimes.rowOf(agyAgent + "-" + conversation); ok && r.Title != "" && (r.TitleManual || !agyStandInTitle(r)) {
 			s.Title, s.TitleManual, s.TitleSource = r.Title, r.TitleManual, r.TitleSource
-			return
+			return true
 		}
 		if title := n.agyNativeTitleIn(conversation, pass); title != "" {
 			s.Title, s.TitleManual, s.TitleSource = title, false, proto.TitleSourceUnknown
-			return
+			return true
 		}
 		if u, ok := n.agyTranscriptMetaForList(conversation, pass); ok {
 			if title := promptTitle(u.First()); title != "" {
 				s.Title, s.TitleManual, s.TitleSource = title, false, proto.TitleSourcePrompt
-				return
+				return true
 			}
 		}
 	}
@@ -70,8 +63,34 @@ func (n *Node) agyPaneTitleIn(s *proto.Session, conversation string, pass *codex
 		if st, ok := n.state.get(s.SessionID); ok && st.StartTitle != "" &&
 			(s.Title == "" || s.Title == agyAgent || (s.Cwd != "" && s.Title == filepath.Base(s.Cwd))) {
 			s.Title, s.TitleManual, s.TitleSource = st.StartTitle, false, proto.TitleSourcePrompt
+			return true
 		}
 	}
+	return false
+}
+
+// syncAgyHerdrTitle propagates a resolved non-stand-in Antigravity conversation or manual title to Herdr via
+// agent.rename so Herdr displays readable names for agy panes (which emit no OSC terminal title).
+func (n *Node) syncAgyHerdrTitle(id, pane, conversation string, s proto.Session) {
+	ref := host.ParsePane(pane)
+	if pane == "" || ref.Kind != host.Herdr {
+		return
+	}
+	title := panebind.AgyHerdrSyncTitle(s, agyStandIn, agyAgent, isStartScriptTitle)
+	if title == "" {
+		return
+	}
+	h, _, err := n.paneHost(pane)
+	launch, ok := h.(host.Launcher)
+	if err != nil || !ok {
+		return
+	}
+	n.agyHerdrTitles.SyncAsync(pane, id, conversation, title, func(curID, curConv string) bool {
+		a, ok := n.agent(curID)
+		return ok && a.Agent == agyAgent && a.PaneID == pane && (curConv == "" || n.agyConversation(curID, pane) == curConv)
+	}, func(ctx context.Context, name string) error {
+		return launch.NameAgent(ctx, ref, name)
+	})
 }
 
 // agyStandInTitle: the companion lists r under the name it gives a conversation agy has not titled (its folder's name,
@@ -87,87 +106,20 @@ func (n *Node) agyNativeTitle(conversation string) string {
 }
 
 func (n *Node) agyNativeTitleIn(conversation string, pass *codexListPass) string {
-	path := filepath.Join(n.agyRootKnownFor(conversation), agyMetadataFile)
+	var passBooks *map[string]*agyTitleBook
 	if pass != nil {
-		if book, ok := pass.agyTitleBooks[path]; ok {
-			if book == nil {
-				return ""
+		passBooks = &pass.agyTitleBooks
+	}
+	return panebind.AgyResolveNativeTitle(
+		filepath.Join(n.agyRootKnownFor(conversation), agyMetadataFile), conversation, agyMetadataMax, passBooks,
+		func(path string) *agyTitleBook { n.mu.Lock(); defer n.mu.Unlock(); return n.agyTitles[path] },
+		func(path string, book *agyTitleBook) {
+			n.mu.Lock()
+			if n.agyTitles == nil {
+				n.agyTitles = map[string]*agyTitleBook{}
 			}
-			return book.titles[conversation]
-		}
-	}
-	remember := func(book *agyTitleBook) {
-		if pass == nil {
-			return
-		}
-		if pass.agyTitleBooks == nil {
-			pass.agyTitleBooks = map[string]*agyTitleBook{}
-		}
-		pass.agyTitleBooks[path] = book
-	}
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		remember(nil)
-		return ""
-	}
-	n.mu.Lock()
-	book := n.agyTitles[path]
-	n.mu.Unlock()
-	// A file rewritten within the last second can keep its size and time through another write: read it again.
-	if book == nil || book.path != path || !sameAgyFile(info, book.file) || time.Since(info.ModTime()) <= time.Second {
-		if book = readAgyTitles(path); book == nil {
-			remember(nil)
-			return ""
-		}
-		n.mu.Lock()
-		if n.agyTitles == nil {
-			n.agyTitles = map[string]*agyTitleBook{}
-		}
-		n.agyTitles[path] = book
-		n.mu.Unlock()
-	}
-	remember(book)
-	return book.titles[conversation]
-}
-
-// readAgyTitles reads the titles in agy's metadata file at path, nil when it cannot be opened. A file too large or of
-// another shape (one being written included) gives none, until it changes.
-func readAgyTitles(path string) *agyTitleBook {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return nil
-	}
-	book := &agyTitleBook{path: path, file: info}
-	if info.Size() > agyMetadataMax {
-		return book
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, agyMetadataMax+1))
-	if err != nil {
-		return nil
-	}
-	var meta struct {
-		Conversations map[string]struct {
-			Summary *struct {
-				Title string `json:"Title"`
-			} `json:"summary"`
-		} `json:"conversations"`
-	}
-	if len(raw) > agyMetadataMax || json.Unmarshal(raw, &meta) != nil {
-		return book
-	}
-	book.titles = make(map[string]string, len(meta.Conversations))
-	for id, c := range meta.Conversations {
-		if c.Summary == nil {
-			continue
-		}
-		if title := strings.Join(strings.Fields(c.Summary.Title), " "); title != "" {
-			book.titles[id] = title
-		}
-	}
-	return book
+			n.agyTitles[path] = book
+			n.mu.Unlock()
+		}, sameAgyFile,
+	)
 }

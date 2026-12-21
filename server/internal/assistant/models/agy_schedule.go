@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -47,7 +46,7 @@ func (c *Component) LimitFallbackOrder(ctx context.Context, current Conversation
 	available = slices.DeleteFunc(slices.Clone(available), func(launcher proto.Launcher) bool {
 		return strings.HasPrefix(launcher.Name, "agy@")
 	})
-	autoOrder := autonomy.LimitFallbackOrder(available, current.Launcher, limit)
+	autoOrder := fallback.LimitFallbackOrder(available, current.Launcher, limit)
 	chainSuffix, chainEarlier := c.activeFallbackSplit(ctx, stored, managed, current.Launcher)
 	if len(chainSuffix) == 0 && len(chainEarlier) == 0 {
 		return autoOrder
@@ -178,14 +177,37 @@ func (c *Component) activeFallbackSplit(ctx context.Context, stored []StoredLaun
 	return suffix, earlier
 }
 
+// agyLowWaterUsed is the used share, in percent, at which an Antigravity account counts as running low: 10% or less
+// of a window that applies to the model is left. Pace headroom alone cannot tell such an account from a healthy one
+// that is merely ahead of its pace (both have H = 0), so a low account could win on fewer active sessions or a higher
+// priority and take a long task it cannot finish.
+const agyLowWaterUsed = 90.0
+
 type agyAccountRank struct {
 	launcher string
 	headroom candidateHeadroom
+	// low: the account's reading says it runs low (agyLowWater); used is that reading's most-used window.
+	low      bool
+	used     float64
 	active   int
 	priority int
 }
 
+// compareAgyAccounts orders the accounts a cross-account pool may pick: accounts that are not running low first
+// (known headroom, then unknown), and low accounts last, the one with the most left first. A low account stays
+// eligible: when every account runs low the pool still picks the best of them.
 func compareAgyAccounts(a, b agyAccountRank) int {
+	if a.low != b.low {
+		if b.low {
+			return -1
+		}
+		return 1
+	}
+	if a.low {
+		if c := cmp.Compare(a.used, b.used); c != 0 {
+			return c
+		}
+	}
 	if a.headroom.Known != b.headroom.Known {
 		if a.headroom.Known {
 			return -1
@@ -193,6 +215,37 @@ func compareAgyAccounts(a, b agyAccountRank) int {
 		return 1
 	}
 	return cmp.Or(cmp.Compare(b.headroom.H, a.headroom.H), cmp.Compare(a.active, b.active), cmp.Compare(a.priority, b.priority))
+}
+
+// agyLowWater reports whether one launcher's machine-local Antigravity readings run low for model at now, and the
+// used percent that says so. For every fresh account it takes the most-used window that applies to model (its model
+// group's 5-hour or weekly window) and is still current; the launcher runs low when each such account is at
+// agyLowWaterUsed or more. A stale reading, or a window already past its reset, says nothing.
+func agyLowWater(accounts []proto.UsageAccount, model string, now time.Time) (used float64, low bool) {
+	read := false
+	for _, a := range accounts {
+		if canonicalHeadroomProvider(a.Provider) != "antigravity" || accountStale(a, now) {
+			continue
+		}
+		most, ok := 0.0, false
+		for _, w := range a.Windows {
+			if !accountWindowForModel(a, w, model) {
+				continue
+			}
+			if _, _, current := windowHeadroomFor(w, now, CandidatePolicyPace); !current {
+				continue
+			}
+			most, ok = max(most, w.UsedPercent), true
+		}
+		if !ok {
+			continue
+		}
+		if !read || most < used {
+			used = most
+		}
+		read = true
+	}
+	return used, read && used >= agyLowWaterUsed
 }
 
 func (c *Component) RankAgyAccounts(ctx context.Context, machine, model string, profiles assistantwire.AgyProfiles, allowed []string) []string {
@@ -242,7 +295,8 @@ func (c *Component) RankAgyAccounts(ctx context.Context, machine, model string, 
 		if !headroom.exhaustedUntil.IsZero() {
 			continue
 		}
-		ranked = append(ranked, agyAccountRank{name, headroom, active[name], priority})
+		used, low := agyLowWater(local, model, now)
+		ranked = append(ranked, agyAccountRank{launcher: name, headroom: headroom, low: low, used: used, active: active[name], priority: priority})
 	}
 	slices.SortFunc(ranked, compareAgyAccounts)
 	out := make([]string, 0, len(ranked))

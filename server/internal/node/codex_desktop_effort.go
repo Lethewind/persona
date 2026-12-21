@@ -1,14 +1,8 @@
 package node
 
 import (
-	"cmp"
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"os"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -128,28 +122,7 @@ func (n *Node) codexDesktopEffortRow(s *proto.Session, src codexSource, m quickM
 }
 
 func (n *Node) codexDesktopEffortRowIn(s *proto.Session, src codexSource, m quickMeta, pass *codexListPass) {
-	if s.Capabilities != nil {
-		s.Capabilities.Model = proto.Bool(true)
-	}
-	app := pass.appThreads(src.home)[src.thread]
-	if s.Model == "" {
-		s.Model = app.Model
-	}
-	p := n.codexAppPickOf(s.SessionID)
-	if p != nil && p.model != "" && p.modelAt.After(m.modelAt) {
-		s.Model = p.model
-	}
-	model := firstNonEmpty(s.Model, m.model)
-	levels := n.codexAppEfforts(src.home, model)
-	if len(levels) == 0 {
-		s.Efforts, s.Effort = nil, ""
-		return
-	}
-	effort := firstNonEmpty(m.effort, app.Effort)
-	if p != nil && p.hasEffort && p.effortAt.After(m.effortAt) {
-		effort = p.effort
-	}
-	s.Efforts, s.Effort = levels, effort
+	n.cdxDriver().CodexDesktopEffortRowIn(s, toCdxSource(src), cdxQuickMeta(m), wrapCdxPass(pass))
 }
 
 func (n *Node) codexAppPickOf(id string) *codexAppPick {
@@ -162,77 +135,10 @@ func (n *Node) codexAppPickOf(id string) *codexAppPick {
 	return nil
 }
 
-func (n *Node) setCodexAppPick(id, model string, setModel bool, effort string, setEffort, dropEmptyEffort bool) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.modes == nil {
-		n.modes = map[string]sessionModes{}
-	}
-	now := time.Now()
-	m := n.modes[id]
-	var next codexAppPick
-	if m.App != nil {
-		next = *m.App
-	}
-	if setModel {
-		next.model, next.modelAt = model, now
-	}
-	if setEffort {
-		next.effort, next.hasEffort, next.effortAt = effort, true, now
-	} else if dropEmptyEffort && next.hasEffort && next.effort == "" {
-		next.hasEffort, next.effortAt = false, time.Time{}
-	}
-	m.App = &next
-	n.modes[id] = m
-}
-
 // codexDesktopModes is session.modes for a chat of the Codex App: its model and effort. Permission modes remain the
 // App's to change.
 func (n *Node) codexDesktopModes(ctx context.Context, id string, src codexSource, model, mode, effort string) error {
-	if mode != "" {
-		return fmt.Errorf("Codex 的会话在手机上只能改思考强度和模型，权限模式要在电脑上改")
-	}
-	model, effort = strings.TrimSpace(model), strings.TrimSpace(effort)
-	if model == "" && effort == "" {
-		return nil
-	}
-	if _, _, err := n.codexOwner(id); err == nil {
-		return refusal("codex_read_only", "这个会话没有终端或启动器控制能力，请在原 app-server 中操作", nil)
-	} else if !errors.Is(err, errCodexNoOwner) {
-		return refusal("codex_read_only", err.Error(), nil)
-	}
-	var pending sessionState
-	if n.state != nil {
-		if err := n.state.loaded(ctx); err != nil {
-			return err
-		}
-		pending, _ = n.state.get(id)
-	}
-	wantedEffort := cmp.Or(effort, pending.DesktopPendingEffort)
-	if model != "" && effort == "" && pending.DesktopPendingEffort != "" {
-		if meta, known := n.codexAppModelMeta(src.home, model); known && !slices.Contains(meta.levels, pending.DesktopPendingEffort) {
-			// Changing the model supersedes an initial effort that the new model cannot use, just as a normal model
-			// change reconciles the current effort. The UI may choose its new effort in a subsequent request.
-			wantedEffort = reconcileCodexEffort(meta)
-		}
-	}
-	// A partial change also resolves the rest of the original setup before acknowledging it. Otherwise the first
-	// message could replay older settings or reconcile its effort against a model the change never read back.
-	if err := n.setCodexDesktopSettings(ctx, id, src,
-		cmp.Or(model, pending.DesktopPendingModel), wantedEffort); err != nil {
-		return err
-	}
-	if n.state != nil && (pending.DesktopPendingModel != "" || pending.DesktopPendingEffort != "") {
-		n.state.update(id, func(cur *sessionState) bool {
-			if cur.DesktopPendingModel != pending.DesktopPendingModel || cur.DesktopPendingEffort != pending.DesktopPendingEffort {
-				return false
-			}
-			cur.DesktopPendingModel, cur.DesktopPendingEffort = "", ""
-			cur.DesktopSeedRetry = nil
-			return true
-		})
-	}
-	return nil
+	return n.cdxDriver().CodexDesktopModes(ctx, id, toCdxSource(src), model, mode, effort)
 }
 
 func (n *Node) setCodexDesktopEffort(ctx context.Context, id string, src codexSource, effort string) error {
@@ -243,113 +149,5 @@ func (n *Node) setCodexDesktopEffort(ctx context.Context, id string, src codexSo
 // that owns it (the App is asked to open it first, as for a message). It is set once the window reads it back; the
 // running turn, if any, goes on with its own.
 func (n *Node) setCodexDesktopSettings(ctx context.Context, id string, src codexSource, model, effort string) error {
-	model, effort = strings.TrimSpace(model), strings.TrimSpace(effort)
-	if model == "" && effort == "" {
-		return nil
-	}
-	if !codexDesktopBusAvailable(src.home) {
-		return codexDesktopUnavailable(ctx)
-	}
-	if model != "" && !proto.ValidModelID(model) {
-		return fmt.Errorf("invalid model %q", model)
-	}
-	m := n.metaOf(id)
-	app := codexAppThreads(src.home)[src.thread]
-	prev := n.codexAppPickOf(id)
-	curModel := firstNonEmpty(m.model, app.Model)
-	if prev != nil && prev.model != "" && prev.modelAt.After(m.modelAt) {
-		curModel = prev.model
-	}
-	curEffort := firstNonEmpty(m.effort, app.Effort)
-	clearedByPick := false
-	if prev != nil && prev.hasEffort && prev.effortAt.After(m.effortAt) {
-		curEffort = prev.effort
-		clearedByPick = prev.effort == ""
-	}
-	targetModel := cmp.Or(model, curModel)
-
-	sendEffort := effort
-	hasSendEffort := effort != ""
-	clearPickedEffort := false
-	if effort != "" {
-		levels := n.codexAppEfforts(src.home, targetModel)
-		if len(levels) == 0 {
-			return fmt.Errorf("这个会话的模型不支持设置思考强度")
-		}
-		if !slices.Contains(levels, effort) {
-			return fmt.Errorf("这个会话的模型不支持思考强度 %s（可选：%s）", effort, strings.Join(levels, " / "))
-		}
-	} else if meta, known := n.codexAppModelMeta(src.home, model); known {
-		if len(meta.levels) == 0 {
-			clearPickedEffort = true
-		} else if clearedByPick || (curEffort != "" && !slices.Contains(meta.levels, curEffort)) {
-			sendEffort = reconcileCodexEffort(meta)
-			hasSendEffort = sendEffort != ""
-		}
-	}
-
-	ts := map[string]any{}
-	if model != "" {
-		ts["model"] = model
-	}
-	if hasSendEffort {
-		ts["effort"] = sendEffort
-	}
-
-	what := "思考强度"
-	if model != "" {
-		what = "模型"
-	}
-	ctx, cancel := context.WithTimeout(ctx, codexDesktopTimeout)
-	defer cancel()
-	c, err := dialCodexDesktop(ctx, src.home)
-	if err != nil {
-		return codexDesktopUnavailable(ctx)
-	}
-	defer c.close()
-	owner, err := c.loadedOwner(ctx, src.thread)
-	if err != nil {
-		return err
-	}
-	f, err := c.request("thread-follower-update-thread-settings", map[string]any{"conversationId": src.thread, "threadSettings": ts}, owner.HandledByClient)
-	if err != nil {
-		if f.Type == "response" { // the window answered: it did not take it
-			return refusal("codex_refused", what+"没有改成：Codex App 回复「"+f.Error+"」", nil)
-		}
-		return fmt.Errorf("%s可能没有改成：和电脑上的 Codex App 断开了（%v），会话里显示的是它现在的设置", what, err)
-	}
-	var updated struct {
-		Applied bool `json:"applied"`
-	}
-	if json.Unmarshal(f.Result, &updated) != nil || !updated.Applied {
-		return refusal("codex_refused", "Codex App 没有接受这个"+what, nil)
-	}
-	f, err = c.request("thread-follower-read-model-settings", map[string]any{"conversationId": src.thread}, owner.HandledByClient)
-	var read struct {
-		Settings *struct {
-			Model           *string `json:"model"`
-			ReasoningEffort *string `json:"reasoningEffort"`
-		} `json:"settings"`
-	}
-	if err != nil || json.Unmarshal(f.Result, &read) != nil || read.Settings == nil {
-		return fmt.Errorf("%s可能没有改成：Codex App 没有读回设置", what)
-	}
-	if model != "" && (read.Settings.Model == nil || *read.Settings.Model != model) {
-		return fmt.Errorf("模型可能没有改成：Codex App 读回的模型不是 %s", model)
-	}
-	if hasSendEffort && (read.Settings.ReasoningEffort == nil || *read.Settings.ReasoningEffort != sendEffort) {
-		return fmt.Errorf("思考强度可能没有改成：Codex App 读回的设置不是 %s", sendEffort)
-	}
-	switch {
-	case clearPickedEffort:
-		n.setCodexAppPick(id, model, model != "", "", true, false)
-	case hasSendEffort:
-		n.setCodexAppPick(id, model, model != "", sendEffort, true, false)
-	case read.Settings.ReasoningEffort != nil && strings.TrimSpace(*read.Settings.ReasoningEffort) != "":
-		n.setCodexAppPick(id, model, model != "", strings.TrimSpace(*read.Settings.ReasoningEffort), true, false)
-	default:
-		n.setCodexAppPick(id, model, model != "", "", false, clearedByPick)
-	}
-	n.notifyCodex()
-	return nil
+	return n.cdxDriver().SetCodexDesktopSettings(ctx, id, toCdxSource(src), model, effort)
 }

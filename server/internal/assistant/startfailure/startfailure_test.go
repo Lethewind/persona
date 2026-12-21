@@ -50,7 +50,7 @@ func TestCodedPrefersThePlanTasksCode(t *testing.T) {
 
 // Retry is offered for a failed start from a conversation whose code a plain retry can get past.
 func TestRetryHelpsOnlyWhereItCan(t *testing.T) {
-	for _, code := range []string{DirectoryMissing, proto.CodeClaudeNotLoggedIn, proto.CodeCodexNotLoggedIn, proto.CodeLauncherMissing} {
+	for _, code := range []string{DirectoryMissing, proto.CodeDirectoryUnavailable, proto.CodeDirectoryUntypable, proto.CodeClaudeNotLoggedIn, proto.CodeCodexNotLoggedIn, proto.CodeLauncherMissing} {
 		if RetryHelps(true, true, code) {
 			t.Errorf("%s offers Retry", code)
 		}
@@ -211,5 +211,21 @@ func TestSignedInAgainOffersRetry(t *testing.T) {
 	}
 	if got := (*Failure)(nil).SignedInAgain(t.Context(), after, "m1", &failedAt); got != nil {
 		t.Fatalf("no start failure: %+v", got)
+	}
+}
+
+func TestAdmissionQueueClaimRecoverableAndExpiry(t *testing.T) {
+	// Ordinary and budget-paused queue claims (special=false, noReplay=false) recover cleanly across restarts.
+	if !AdmissionQueueClaimRecoverable(true, false, false) {
+		t.Fatal("claimed non-special replayable queue entry must be recoverable after restart")
+	}
+	if AdmissionQueueClaimRecoverable(false, false, false) {
+		t.Fatal("unclaimed entry must not be reported as stale claim")
+	}
+	if AdmissionQueueClaimRecoverable(true, true, false) {
+		t.Fatal("specialized queue claim must remain untouched")
+	}
+	if AdmissionQueueClaimRecoverable(true, false, true) {
+		t.Fatal("no-replay queue claim must remain untouched")
 	}
 }

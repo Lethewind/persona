@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -149,41 +151,6 @@ func agyCompanionStoppedRow(sessions []proto.Session, id string) (proto.Session,
 
 func isUserStoppedRow(s proto.Session) bool {
 	return s.Status == proto.StatusOffline && s.Capabilities != nil && s.Capabilities.StopCause == proto.StopUser
-}
-
-func setRuntimeAnswer(host *fakeRuntime, fn func(string, json.RawMessage) (any, error)) {
-	host.mu.Lock()
-	host.answer = fn
-	host.mu.Unlock()
-}
-
-func dialAgyCompanionForStoppedTest(t *testing.T, n *Node, convRow string, updatedAt time.Time) *fakeRuntime {
-	t.Helper()
-	hello := assistantRuntimeHello()
-	hello["runtime"], hello["agent"], hello["launcher"] = agyAgent, agyAgent, agyAgent
-	caps := hello["caps"].(map[string]any)
-	caps["queue_send_now"] = true
-	host := dialRuntime(t, n, hello)
-	if err := host.peer.Notify("runtime.sessions", map[string]any{
-		"sessions": []map[string]any{{
-			"session_id": convRow,
-			"cwd":        n.home,
-			"status":     proto.StatusDone,
-			"title":      "Stopped conversation",
-			"updated_at": updatedAt.UTC().Format(time.RFC3339Nano),
-			"capabilities": map[string]any{
-				"read":             true,
-				"send":             true,
-				"a2a_wake_on_send": true,
-			},
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "agy companion session listed", func() bool {
-		return n.runtimes.ownerOf(convRow) != nil
-	})
-	return host
 }
 
 // Continuing a user-stopped agy-<conversation> companion session within agyStopGrace must clear n.agyStopped so the

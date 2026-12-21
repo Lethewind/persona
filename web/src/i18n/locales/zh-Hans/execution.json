@@ -119,6 +119,7 @@
   "ext_source_meta_ver": "由扩展 {extension} 自动同步 · v{version}",
   "ext_degraded_detail": "扩展 {extension} 当前不可用（{reason}），渠道继续使用上次校验通过的快照提供服务。",
   "ext_sync": "立即同步",
+  "ext_manage_in_extension": "扩展详情",
   "ext_retry_sync": "重试同步",
   "ext_detach": "转为手动托管",
   "ext_synced": "已与扩展同步",

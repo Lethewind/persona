@@ -293,3 +293,30 @@ func TestDeliveryEchoAfterRelease(t *testing.T) {
 		})
 	}
 }
+
+func TestPlanApprovalForModePreservesBypass(t *testing.T) {
+	r := ApprovalForMode(i18n.En, true, proto.AnsweredByAssistant, true, proto.ModeBypass, "ok", "")
+	if r.Approve == nil || !*r.Approve || r.Mode != proto.ModeBypass || r.AnsweredBy != proto.AnsweredByAssistant {
+		t.Fatalf("bypass plan approval = %+v", r)
+	}
+	msg := ApprovalResultForMode(true, true, true, proto.ModeBypass, "t1")
+	if strings.Contains(msg, "Writes may still require separate permission.") {
+		t.Fatalf("bypass plan approval message unexpectedly warned about writes: %q", msg)
+	}
+
+	rEdits := ApprovalForMode(i18n.En, true, proto.AnsweredByAssistant, true, "acceptEdits", "ok", "")
+	if rEdits.Mode != "acceptEdits" {
+		t.Fatalf("acceptEdits plan approval = %+v", rEdits)
+	}
+	msgEdits := ApprovalResultForMode(true, true, true, "acceptEdits", "t1")
+	if !strings.Contains(msgEdits, "Writes may still require separate permission.") {
+		t.Fatalf("non-bypass plan approval omitted write note: %q", msgEdits)
+	}
+
+	if def := ApprovalForMode(i18n.ZhHans, true, proto.AnsweredByAssistant, true, "", "ok", ""); def.Mode != proto.ModeDefault {
+		t.Fatalf("empty planMode fell back to %q, want %q", def.Mode, proto.ModeDefault)
+	}
+	if legacy := Approval(i18n.En, true, proto.AnsweredByAssistant, true, "ok", ""); legacy.Mode != proto.ModeDefault {
+		t.Fatalf("Approval() changed default mode to %q", legacy.Mode)
+	}
+}

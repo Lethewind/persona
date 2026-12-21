@@ -65,8 +65,9 @@ func evaluateCondition(c assistantwire.TodoCondition, sample *proto.MetricSample
 	if validateCondition(c) != nil || sample == nil {
 		return assistantwire.TodoConditionStateInconclusive, ""
 	}
-	age := now.Sub(time.Unix(sample.T, 0))
-	if sample.T <= 0 || age < 0 || age > 30*time.Second {
+	obs := sample.ObservedAt()
+	age := now.Sub(obs)
+	if obs.IsZero() || age < 0 || age > 30*time.Second {
 		return assistantwire.TodoConditionStateInconclusive, ""
 	}
 	var disk *proto.DiskSpace
@@ -152,7 +153,7 @@ func (r *Reconciler) EvaluateCondition(ctx context.Context, todoID string) (*ass
 		state, summary := evaluateCondition(before.Condition, sample, now)
 		var sampleAt time.Time
 		if sample != nil {
-			sampleAt = time.Unix(sample.T, 0).UTC()
+			sampleAt = sample.ObservedAt().UTC()
 		}
 		if sampleAt.Before(row.CreatedAt) || row.ReopenedAt != nil && !sampleAt.After(*row.ReopenedAt) {
 			state = assistantwire.TodoConditionStateInconclusive

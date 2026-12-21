@@ -659,7 +659,7 @@ func (s *Service) lookupConversationMachine(ctx context.Context, cfg Settings, s
 		}, s.isAssistantRow, strict)
 	}
 	logical := func() (string, bool, bool) {
-		rows, _, err := s.logicalIndex()
+		rows, _, err := s.logicalHistory().LogicalIndex()
 		if err != nil {
 			return "", false, false
 		}

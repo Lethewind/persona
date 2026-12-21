@@ -20,7 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// Run serves the component until ctx ends or the Hub rejects its credentials.
+// Run serves the component until ctx ends, the Hub rejects its credentials, or bus.ErrSuperseded in enforce mode.
 func (c *Component) Run(ctx context.Context) error {
 	if !c.running.CompareAndSwap(false, true) {
 		return errors.New("component is already running")

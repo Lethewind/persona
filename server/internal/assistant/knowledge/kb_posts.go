@@ -5,15 +5,14 @@ import (
 	"errors"
 	"slices"
 	"sort"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // A connector's program writes a feed's public posts into the knowledge base's post archive (moments/ in the data
@@ -45,60 +44,13 @@ func (s *Component) PutPosts(ctx context.Context, p assistantwire.KBPosts) ([]st
 	if err != nil {
 		return nil, err
 	}
-	if len(p.Posts) > connector.PostsPerPut {
-		return nil, errors.New("too many posts in one call")
+	out, err := e.Store.PutMomentBatch(ctx, p)
+	if len(out) > 0 {
+		s.kb.postsDirty.Store(true)
 	}
-	st := e.Store
-	now := time.Now().UTC()
-	out := make([]string, len(p.Posts))
-	for i, in := range p.Posts {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		post := in.Post
-		if strings.TrimSpace(post.ID) == "" || len(in.Comments) > connector.PostCommentsMost {
-			out[i] = connector.PostRefused
-			continue
-		}
-		old, ok := st.MomentPost(post.ID)
-		if ok && old.Source != "" && old.Source != p.Connector {
-			out[i] = connector.PostRefused
-			continue
-		}
-		m := &kb.MomentPost{ID: post.ID, Author: post.Author, AuthorID: post.AuthorID, Anonymous: post.Anonymous, Categories: post.Categories,
-			Text: ClipBytes(post.Text, connector.PostTextMost), Images: post.Images, Reactions: post.Reactions, CommentCount: post.CommentCount,
-			At: post.At.UTC(), SeenAt: now, CommentsOf: -1, Mine: post.Mine, Source: p.Connector, Feed: post.Feed}
-		// It concerns the user when the connector archives it as a conversation too (one of its names, the post's id).
-		m.Concerns = slices.ContainsFunc(p.Sources, func(src string) bool {
-			_, ok := st.Chat(kb.ChatID(src, post.ID))
-			return ok
-		})
-		out[i] = connector.PostNew
-		if ok {
-			m.CommentsOf, m.CommentsAt = old.CommentsOf, old.CommentsAt
-			m.Concerns = m.Concerns || old.Concerns
-			out[i] = connector.PostSame
-			if old.CommentCount != post.CommentCount {
-				out[i] = connector.PostChanged
-			}
-		}
-		comments := []kb.MomentComment(nil)
-		switch {
-		case in.Comments != nil:
-			comments = make([]kb.MomentComment, 0, len(in.Comments))
-			for _, c := range in.Comments {
-				comments = append(comments, kb.MomentComment{Author: c.Author, ReplyTo: c.ReplyTo, Text: ClipBytes(c.Text, connector.PostTextMost), At: c.At.UTC()})
-			}
-			m.CommentsOf, m.CommentsAt = post.CommentCount, now
-		case post.CommentCount == 0 && m.CommentsOf != 0: // nothing to read: settled at once
-			comments = []kb.MomentComment{}
-			m.CommentsOf, m.CommentsAt = 0, now
-		}
-		if err := st.PutMomentPost(m, comments); err != nil {
-			return nil, err
-		}
+	if err != nil {
+		return nil, err
 	}
-	s.kb.postsDirty.Store(true)
 	return out, nil
 }
 
@@ -136,19 +88,7 @@ func (s *Component) kbPutComments(ctx context.Context, p assistantwire.KBPosts) 
 	if err != nil {
 		return err
 	}
-	if len(p.Comments) > connector.PostCommentsMost {
-		return errors.New("too many comments")
-	}
-	post, ok := e.Store.MomentPost(p.ID)
-	if !ok || post.Source != "" && post.Source != p.Connector {
-		return errors.New("no such post of this connector's in the archive")
-	}
-	comments := make([]kb.MomentComment, 0, len(p.Comments))
-	for _, c := range p.Comments {
-		comments = append(comments, kb.MomentComment{Author: c.Author, ReplyTo: c.ReplyTo, Text: ClipBytes(c.Text, connector.PostTextMost), At: c.At.UTC()})
-	}
-	post.Source, post.CommentCount, post.CommentsOf, post.CommentsAt = p.Connector, p.Count, p.Count, time.Now().UTC()
-	if err := e.Store.PutMomentPost(post, comments); err != nil {
+	if err := e.Store.PutMomentComments(p); err != nil {
 		return err
 	}
 	s.kb.postsDirty.Store(true)
@@ -160,26 +100,8 @@ func (c *Component) kbPendingPosts(ctx context.Context, p assistantwire.KBPosts)
 	if err != nil {
 		return nil, err
 	}
-	limit := p.Limit
-	if limit <= 0 || limit > connector.PendingPostsMost {
-		limit = connector.PendingPostsMost
-	}
-	cutoff := time.Now().Add(-kbTextRetention(e))
-	var todo []*kb.MomentPost
-	for _, post := range e.Store.MomentPosts() {
-		if (post.Source == "" || post.Source == p.Connector) && !post.At.Before(cutoff) && post.CommentCount > 0 && post.CommentsOf != post.CommentCount {
-			todo = append(todo, post)
-		}
-	}
-	sort.Slice(todo, func(i, j int) bool { return todo[i].At.After(todo[j].At) })
-	out := []connector.PendingPost{}
-	for _, post := range todo {
-		if len(out) >= limit {
-			break
-		}
-		out = append(out, connector.PendingPost{ID: post.ID, CommentCount: post.CommentCount, At: post.At})
-	}
-	return out, nil
+	return e.Store.PendingMomentPosts(p.Connector, p.Limit, time.Now().Add(-kbTextRetention(e))), nil
+
 }
 
 func (s *Component) kbArchivedChats(ctx context.Context, p assistantwire.KBPosts) ([]connector.ArchivedChat, error) {
@@ -217,18 +139,10 @@ func (c *Component) PostsUpkeep(e *kb.Engine, daily bool) {
 	}
 	if c.kb.postsDirty.Swap(false) {
 		if _, err := e.Store.WriteMomentIndex(); err != nil {
+			c.kb.postsDirty.Store(true)
 			c.host.Logf("kb: posts index: %v", err)
 		}
 	}
 }
 
-func ClipBytes(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	s = s[:n]
-	for len(s) > 0 && !utf8.ValidString(s) {
-		s = s[:len(s)-1]
-	}
-	return s
-}
+func ClipBytes(s string, n int) string { return textfmt.CutBytes(s, n) }

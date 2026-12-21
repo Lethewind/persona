@@ -9,6 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/dbpools/pooltest"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -97,4 +98,92 @@ func TestWriterLeaseAcquireLogsRetryAndSlowSuccess(t *testing.T) {
 			t.Fatalf("unexpected acquire diagnostics: %v", logs)
 		}
 	})
+}
+
+// leaseTTL is a writer lease TTL short enough for a test to watch it lapse.
+const leaseTTL = 300 * time.Millisecond
+
+// twoManagerStores opens two pools on one migrated database, as two manager processes on the same store have them.
+func twoManagerStores(t *testing.T) (*db.DB, *db.DB) {
+	t.Helper()
+	url := pooltest.Migrated(t, db.ManagerSet, false)
+	open := func() *db.DB {
+		store, err := db.Open(t.Context(), url, db.ManagerSet)
+		if err != nil {
+			t.Fatalf("db.Open: %v", err)
+		}
+		t.Cleanup(store.Close)
+		return store
+	}
+	return open(), open()
+}
+
+// takeLease waits for store's writer lease as a starting manager does, and binds it to the store's writes.
+func takeLease(ctx context.Context, store *db.DB, holder string) (*db.ManagerWriterLease, error) {
+	lease, err := AcquireWriterLease(ctx, store.AcquireManagerWriterLease, holder, leaseTTL, 10*time.Millisecond, nil)
+	if err == nil {
+		store.SetWriterLease(lease)
+	}
+	return lease, err
+}
+
+// A manager whose run ended still drains, stops its machine connections and releases its writer lease last. Until
+// that release the next manager must not get the lease by its expiry, however long past the TTL the stop takes.
+func TestRenewWriterLeaseHoldsTheLeaseWhileTheManagerStops(t *testing.T) {
+	stopping, next := twoManagerStores(t)
+	lease, err := takeLease(t.Context(), stopping, "stopping")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, end := context.WithCancel(t.Context())
+	stop, _ := RenewWriterLease(run, stopping.RenewManagerWriterLease, stopping.ReclaimManagerWriterLease, lease, leaseTTL, end, t.Logf)
+	end() // SIGTERM: the run is over, the stop has begun
+
+	wait, cancel := context.WithTimeout(t.Context(), 6*leaseTTL)
+	took, err := takeLease(wait, next, "next")
+	cancel()
+	if took != nil {
+		t.Fatalf("the next manager took the writer lease (epoch %d) %s into the stop of a manager that has not released it", took.Epoch, 6*leaseTTL)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waiting for the lease: %v", err)
+	}
+	if err := stopping.PutSetting(t.Context(), "assistant.lease_probe", true); err != nil {
+		t.Fatalf("the stopping manager's fenced write after %s: %v", 6*leaseTTL, err)
+	}
+
+	stop()
+	if err := stopping.ReleaseManagerWriterLease(t.Context(), lease); err != nil {
+		t.Fatal(err)
+	}
+	stopping.SetWriterLease(nil)
+	wait, cancel = context.WithTimeout(t.Context(), 10*leaseTTL)
+	defer cancel()
+	if took, err = takeLease(wait, next, "next"); err != nil || took.Epoch != lease.Epoch+1 {
+		t.Fatalf("after the release the next manager gets epoch %d: lease %+v, err %v", lease.Epoch+1, took, err)
+	}
+}
+
+// A stop that hangs past the hold lets the lease lapse, so a successor still starts; the stuck manager's writes are
+// then refused.
+func TestRenewWriterLeaseHoldEndsForAStopThatHangs(t *testing.T) {
+	stopping, next := twoManagerStores(t)
+	lease, err := takeLease(t.Context(), stopping, "stopping")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, end := context.WithCancel(t.Context())
+	stop, _ := renewWriterLease(run, stopping.RenewManagerWriterLease, stopping.ReclaimManagerWriterLease, lease, leaseTTL, 2*leaseTTL, end, t.Logf)
+	defer stop()
+	end()
+
+	wait, cancel := context.WithTimeout(t.Context(), 20*leaseTTL)
+	defer cancel()
+	took, err := takeLease(wait, next, "next")
+	if err != nil || took.Epoch != lease.Epoch+1 {
+		t.Fatalf("a successor of a stop that hangs gets epoch %d once the hold ended: lease %+v, err %v", lease.Epoch+1, took, err)
+	}
+	if err := stopping.PutSetting(t.Context(), "assistant.lease_probe", true); !errors.Is(err, db.ErrWriterLeaseLost) {
+		t.Fatalf("the stuck manager's write after its lease lapsed: %v, want %v", err, db.ErrWriterLeaseLost)
+	}
 }

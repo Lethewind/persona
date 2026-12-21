@@ -34,6 +34,7 @@
   "upgrade_waiting_idle": "扩展空闲时自动升级",
   "upgrade_available": "稍后自动升级",
   "upgrade_off": "自动升级已关闭",
+  "upgrade_moved": "已改由官方扩展市场提供",
   "upgrade_skipped": "上次升级后未能启动，已回退至 {from}，将不再自动升级到此版本",
   "upgrade_skipped_user": "你已将该版本回滚至 {from}，因此不会再自动升级到此版本",
   "upgrade_failed": "安装失败",

@@ -45,8 +45,9 @@ type Teller struct {
 	rowSums  [][sha256.Size]byte
 	planSums map[string][sha256.Size]byte
 
-	planMu   sync.Mutex          // PlanJSON's own: Round holds mu while its plans loader runs
-	planRows map[string]planKept // PlanJSON's plans of the last read, by id
+	planMu    sync.Mutex          // PlanJSON's own: Round holds mu while its plans loader runs
+	planRows  map[string]planKept // PlanJSON's plans of the last read, by id
+	planUntil time.Time           // first closing window to recheck even without a new list
 }
 
 // Round sorts this round's trays and answers those whose entries changed, each a rev up, as the messages that tell
@@ -73,7 +74,9 @@ func (t *Teller) Round(gen uint64, rows func() []byte, plans func([]string) []by
 			t.todos, t.rowSums, t.analysis = todos, sums, nil
 		}
 		t.gen = gen
-		t.plans = t.loadPlans(t.todos, plans)
+		t.plans = t.loadPlans(in.Now, plans)
+	} else if !t.planUntil.IsZero() && in.Now.After(t.planUntil) {
+		t.livePlans(in.Now) // age out the decoded plans and their encodings without another store read
 	}
 	t.known = true
 	in.SideFold, in.Todos, in.Plans = true, t.todos, t.plans
@@ -134,6 +137,10 @@ func (t *Teller) RunningOf(conversation string) *assistantwire.ConversationTrayE
 // liveFor is how long after it closed a to-do still keeps its conversation's tray sorted: Finished lists it for a day.
 const liveFor = 25 * time.Hour
 
+func live(doneAt, now time.Time) bool {
+	return doneAt.IsZero() || now.Sub(doneAt) <= liveFor
+}
+
 // conversations are the ones whose trays the round sorts, in a stable order: the main conversation, every
 // conversation an open or lately closed to-do came from or is supervised by, and every one whose last tray had rows
 // (its tasks may have gone).
@@ -147,7 +154,7 @@ func (t *Teller) conversations(main wireids.ConversationID, now time.Time) []wir
 	add(main)
 	for i := range t.todos {
 		td := &t.todos[i]
-		if !td.DoneAt.IsZero() && now.Sub(td.DoneAt) > liveFor {
+		if !live(td.DoneAt, now) {
 			continue
 		}
 		add(wireids.ConversationID(td.Origin))
@@ -207,23 +214,50 @@ func (t *Teller) decodeRows(raw []byte) ([]assistantwire.TrayTodo, [][sha256.Siz
 	return todos, sums, true
 }
 
-// loadPlans loads the plans the to-dos name; none when the loader is absent or answers what this build cannot read. A
-// plan whose JSON is what the last load answered for it is the plan decoded then.
-func (t *Teller) loadPlans(todos []assistantwire.TrayTodo, load func([]string) []byte) map[string]assistantwire.TrayPlan {
-	plans := map[string]assistantwire.TrayPlan{}
-	if load == nil {
-		t.planSums = nil
-		return plans
-	}
+// livePlans keeps a shared plan while any to-do still needs it. Prune before loading
+// so even an empty list or a failed read releases expired encodings.
+func (t *Teller) livePlans(now time.Time) ([]string, map[string]bool) {
+	t.planUntil = time.Time{}
 	var ids []string
 	named := map[string]bool{} // a set, not a scan of ids: thousands of to-dos name plans (#34657)
-	for i := range todos {
-		if id := string(todos[i].PlanID); id != "" && !named[id] {
+	for i := range t.todos {
+		td := &t.todos[i]
+		id := string(td.PlanID)
+		if id == "" || !live(td.DoneAt, now) {
+			continue
+		}
+		if !named[id] {
 			named[id] = true
 			ids = append(ids, id)
 		}
+		if !td.DoneAt.IsZero() {
+			if until := td.DoneAt.Add(liveFor); t.planUntil.IsZero() || until.Before(t.planUntil) {
+				t.planUntil = until
+			}
+		}
 	}
-	if len(ids) == 0 {
+	for id := range t.plans {
+		if !named[id] {
+			delete(t.plans, id)
+			delete(t.planSums, id)
+		}
+	}
+	t.planMu.Lock()
+	for id := range t.planRows {
+		if !named[id] {
+			delete(t.planRows, id)
+		}
+	}
+	t.planMu.Unlock()
+	return ids, named
+}
+
+// loadPlans loads the plans the live to-dos name; none when the loader is absent or answers what this build cannot read. A
+// plan whose JSON is what the last load answered for it is the plan decoded then.
+func (t *Teller) loadPlans(now time.Time, load func([]string) []byte) map[string]assistantwire.TrayPlan {
+	plans := map[string]assistantwire.TrayPlan{}
+	ids, named := t.livePlans(now)
+	if len(ids) == 0 || load == nil {
 		t.planSums = nil
 		return plans
 	}
@@ -232,8 +266,11 @@ func (t *Teller) loadPlans(todos []assistantwire.TrayTodo, load func([]string) [
 		t.planSums = nil
 		return map[string]assistantwire.TrayPlan{}
 	}
-	sums := make(map[string][sha256.Size]byte, len(raws))
+	sums := make(map[string][sha256.Size]byte, len(ids))
 	for id, raw := range raws {
+		if !named[id] {
+			continue
+		}
 		sum := sha256.Sum256(raw)
 		if was, ok := t.planSums[id]; ok && was == sum {
 			if p, ok := t.plans[id]; ok {

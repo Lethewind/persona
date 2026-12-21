@@ -82,15 +82,24 @@ func (st *withdrawMemStore) FinishInteractionOccurrence(ctx context.Context, ix 
 	defer st.lcMu.Unlock()
 	rec := st.recs[ix.ID]
 	if rec == nil {
-		rec = &db.InteractionRecord{Interaction: ix}
+		rec = &db.InteractionRecord{Interaction: ix, Status: "pending"}
 		st.recs[ix.ID] = rec
 	}
-	rec.Status = status
-	if res != nil {
-		cp := *res
-		rec.Resolution = &cp
+	if !rec.Interaction.CreatedAt.Equal(ix.CreatedAt) || rec.Interaction.MachineID != ix.MachineID || rec.Interaction.SessionID != ix.SessionID {
+		return false, rec.Status != "pending", nil
 	}
-	return true, false, nil
+	if rec.Status == "pending" {
+		rec.Status = status
+		if res != nil {
+			cp := *res
+			rec.Resolution = &cp
+		}
+		return true, true, nil
+	}
+	if rec.Status != status {
+		return false, true, errors.New("interaction occurrence already has a different terminal status")
+	}
+	return true, true, nil
 }
 
 func (st *withdrawMemStore) InteractionRecord(_ context.Context, id string) (*db.InteractionRecord, error) {
@@ -375,6 +384,7 @@ type withdrawBusEnv struct {
 	svc       *assistant.Service
 	peer      *rpc.Peer
 	cards     chan proto.Interaction
+	resolved  chan w.FleetResolved
 	sendCount atomic.Int32
 	sendDelay func()
 }
@@ -382,7 +392,10 @@ type withdrawBusEnv struct {
 func newWithdrawBusEnv(t *testing.T, st assistant.Store, sessions ...proto.Session) *withdrawBusEnv {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	env := &withdrawBusEnv{cards: make(chan proto.Interaction, 32)}
+	env := &withdrawBusEnv{
+		cards:    make(chan proto.Interaction, 32),
+		resolved: make(chan w.FleetResolved, 32),
+	}
 	var seenMu sync.Mutex
 	seen := map[string]bool{}
 	peerReady := make(chan *rpc.Peer, 1)
@@ -406,20 +419,28 @@ func newWithdrawBusEnv(t *testing.T, st assistant.Store, sessions ...proto.Sessi
 		conn := bus.NewConn(r.Context(), ws)
 		peer := rpc.New("hub", conn)
 		peer.OnEvent = func(method string, params json.RawMessage) {
-			if method != w.EventFleetInteraction {
-				return
-			}
-			var fi w.FleetInteraction
-			if json.Unmarshal(params, &fi) == nil && fi.Interaction.ID != "" {
-				seenMu.Lock()
-				if !seen[fi.Interaction.ID] {
-					seen[fi.Interaction.ID] = true
+			switch method {
+			case w.EventFleetInteraction:
+				var fi w.FleetInteraction
+				if json.Unmarshal(params, &fi) == nil && fi.Interaction.ID != "" {
+					seenMu.Lock()
+					if !seen[fi.Interaction.ID] {
+						seen[fi.Interaction.ID] = true
+						select {
+						case env.cards <- fi.Interaction:
+						default:
+						}
+					}
+					seenMu.Unlock()
+				}
+			case w.EventFleetResolved:
+				var fr w.FleetResolved
+				if json.Unmarshal(params, &fr) == nil && fr.ID != "" {
 					select {
-					case env.cards <- fi.Interaction:
+					case env.resolved <- fr:
 					default:
 					}
 				}
-				seenMu.Unlock()
 			}
 		}
 		peer.OnRequest = func(reqCtx context.Context, method string, params json.RawMessage) (any, error) {
@@ -1074,4 +1095,438 @@ func TestMessageSendWithdrawDuringSlowAllowReturnsExecutionInProgress(t *testing
 		t.Fatalf("slow allow HTTP = %d, want 200", code)
 	}
 	<-done
+}
+
+func TestMessageSendNonLivePendingWithdrawAndCrashRecoveryRealPostgres(t *testing.T) {
+	database, observer, _ := pooltest.OpenObserved(t, pooltest.Migrated(t, db.ManagerSet, true))
+	st := repositorystore.New(database)
+	g.Put(t, st, settings.ProfileKey, assistant.Settings{PinnedDirectionsMigrated: true, MachineID: "server", Main: "main-1"})
+
+	ctx := t.Context()
+	if _, err := observer.Exec(ctx, `
+		INSERT INTO logical_conversations (machine_id, session_id, epoch, history, projection_version, revision)
+		VALUES ('server', 'conv-nl', 1, 'h1', 1, 1);
+		INSERT INTO conversation_segments (id, logical_machine, logical_session, ordinal, machine_id, session_id, engine, source_history, seq_offset, state)
+		VALUES ('seg_nl_1', 'server', 'conv-nl', 1, 'server', 'conv-nl', 'claude', 'h1', 0, 'active');
+	`); err != nil {
+		t.Fatalf("seed logical conversation: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	expires := now.Add(time.Hour)
+	makeDurableEnv := func(id string, created time.Time) []byte {
+		d, err := approvalops.NewDurable(approvalops.FamilyMessageSend, "message_send", json.RawMessage(`{"channel":"larkcli","target":"oc_group_1","text":"draft"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		d = d.WithOrigin("server", "conv-nl").WithOccurrence(id, created, expires).WithIdempotencyToken("outbound:nl:" + id)
+		raw, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	// ---- Finding 2 (real PG 18.6): Crash right after WithdrawPreparedApproval CAS before
+	// approvalJournalAborted / interaction finalization; fresh manager startup must finalize the
+	// interaction as withdrawn, finish the route, emit FleetResolved, and abort the journal cleanly
+	// (ZERO generic restart-cancellation entries!). ----
+	crashIx := proto.Interaction{
+		ID: "ix_pg_crash_wd", Kind: proto.IxPermission, ToolName: "message_send",
+		MachineID: "server", SessionID: "conv-nl", Summary: "Release Group",
+		CreatedAt: now, ExpiresAt: expires, Resumable: true,
+	}
+	if err := database.InsertInteraction(ctx, crashIx); err != nil {
+		t.Fatalf("InsertInteraction(crash): %v", err)
+	}
+	if _, err := observer.Exec(ctx, `
+		INSERT INTO conversation_interaction_routes (interaction_id, logical_machine, logical_session, machine_id, session_id, epoch, pending)
+		VALUES ($1, 'server', 'conv-nl', 'server', 'conv-nl', 1, true)`, crashIx.ID); err != nil {
+		t.Fatalf("insert route(crash): %v", err)
+	}
+	if err := database.SavePreparedApprovalTracked(ctx, db.PreparedApprovalLifecycle{
+		InteractionID: crashIx.ID, CreatedAt: now, ExpiresAt: expires,
+		Family: approvalops.FamilyMessageSend, ToolName: "message_send",
+		MachineID: "server", SessionID: "conv-nl", LogicalMachine: "server", LogicalSession: "conv-nl",
+		TargetKey: approvaldurable.MessageSendTargetKey("larkcli", "oc_group_1", "", false, ""),
+		SendID:    "outbound:crash1", IdempotencyToken: "outbound:nl:" + crashIx.ID, Envelope: makeDurableEnv(crashIx.ID, now),
+	}); err != nil {
+		t.Fatalf("SavePreparedApprovalTracked(crash): %v", err)
+	}
+	// Simulate withdrawal CAS succeeding right before crash (leaving interaction pending + journal unfinished).
+	if won, _, _, err := database.WithdrawPreparedApproval(ctx, crashIx.ID, "crashed after cas", now.Add(time.Second)); err != nil || !won {
+		t.Fatalf("WithdrawPreparedApproval(crash) = (won=%v, err=%v)", won, err)
+	}
+	var jb approvaldurable.JournalBook
+	if err := jb.Start(ctx, st, crashIx, now, "", expires); err != nil {
+		t.Fatalf("jb.Start(crash): %v", err)
+	}
+
+	env := newWithdrawBusEnv(t, st, proto.Session{MachineID: "server", SessionID: "conv-nl", Assistant: true, Status: proto.StatusIdle})
+
+	// Wait for startup restoreInteractions -> FinalizeUnrestoredWithAbort to reconcile ix_pg_crash_wd.
+	waitResolved := func(wantID string) {
+		t.Helper()
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case fr := <-env.resolved:
+				if string(fr.ID) == wantID {
+					return
+				}
+			case <-timer.C:
+				t.Fatalf("timed out waiting for FleetResolved(%s)", wantID)
+			}
+		}
+	}
+	waitResolved(crashIx.ID)
+
+	recCrash, err := database.InteractionRecord(ctx, crashIx.ID)
+	if err != nil || recCrash == nil || recCrash.Status != "cancelled" || recCrash.Resolution == nil || !recCrash.Resolution.Dismiss || recCrash.Resolution.Reason != proto.DismissedWithdrawn {
+		t.Fatalf("crash interaction after restore = %+v (err=%v), want cancelled/withdrawn", recCrash, err)
+	}
+	var crashRoutePending bool
+	if err := observer.QueryRow(ctx, `SELECT pending FROM conversation_interaction_routes WHERE interaction_id = $1`, crashIx.ID).Scan(&crashRoutePending); err != nil || crashRoutePending {
+		t.Fatalf("crash route pending = (%v, err=%v), want false", crashRoutePending, err)
+	}
+	var jbAfterCrash approvaldurable.JournalBook
+	if err := jbAfterCrash.Load(ctx, st); err != nil {
+		t.Fatalf("jbAfterCrash.Load: %v", err)
+	}
+	if len(jbAfterCrash.List()) != 0 {
+		t.Fatalf("surviving journal after withdrawn restore = %+v, want empty (aborted cleanly, no restart cancel)", jbAfterCrash.List())
+	}
+
+	// ---- Finding 1 (real PG 18.6): Non-live pending card withdrawal (card exists in Postgres
+	// as pending + route pending + unfinished journal, NOT in this manager's s.fleet.interactions,
+	// simulating another manager owning it). ask_user_withdraw must finalize the interaction
+	// occurrence, finish the logical route, abort the journal, and emit FleetResolved! ----
+	nlAt := now.Add(2 * time.Second)
+	nlIx := proto.Interaction{
+		ID: "ix_pg_nonlive_wd", Kind: proto.IxPermission, ToolName: "message_send",
+		MachineID: "server", SessionID: "conv-nl", Summary: "Release Group",
+		CreatedAt: nlAt, ExpiresAt: expires, Resumable: true,
+	}
+	if err := database.InsertInteraction(ctx, nlIx); err != nil {
+		t.Fatalf("InsertInteraction(nonlive): %v", err)
+	}
+	if _, err := observer.Exec(ctx, `
+		INSERT INTO conversation_interaction_routes (interaction_id, logical_machine, logical_session, machine_id, session_id, epoch, pending)
+		VALUES ($1, 'server', 'conv-nl', 'server', 'conv-nl', 1, true)`, nlIx.ID); err != nil {
+		t.Fatalf("insert route(nonlive): %v", err)
+	}
+	if err := database.SavePreparedApprovalTracked(ctx, db.PreparedApprovalLifecycle{
+		InteractionID: nlIx.ID, CreatedAt: nlAt, ExpiresAt: expires,
+		Family: approvalops.FamilyMessageSend, ToolName: "message_send",
+		MachineID: "server", SessionID: "conv-nl", LogicalMachine: "server", LogicalSession: "conv-nl",
+		TargetKey: approvaldurable.MessageSendTargetKey("larkcli", "oc_group_1", "", false, ""),
+		SendID:    "outbound:nl1", IdempotencyToken: "outbound:nl:" + nlIx.ID, Envelope: makeDurableEnv(nlIx.ID, nlAt),
+	}); err != nil {
+		t.Fatalf("SavePreparedApprovalTracked(nonlive): %v", err)
+	}
+	if err := jbAfterCrash.Start(ctx, st, nlIx, nlAt, "", expires); err != nil {
+		t.Fatalf("jb.Start(nonlive): %v", err)
+	}
+
+	wdRes := callWithdraw(ctx, env.svc, "conv-nl", nlIx.ID, "other manager owns card")
+	if wdRes.IsError {
+		t.Fatalf("non-live withdraw failed: %s", labResultText(wdRes))
+	}
+	var wdBody map[string]any
+	_ = json.Unmarshal([]byte(labResultText(wdRes)), &wdBody)
+	if wdBody["status"] != approvaldurable.WithdrawStatusWithdrawn || wdBody["withdrawn"] != true {
+		t.Fatalf("non-live withdraw body = %+v", wdBody)
+	}
+	waitResolved(nlIx.ID)
+
+	recNL, err := database.InteractionRecord(ctx, nlIx.ID)
+	if err != nil || recNL == nil || recNL.Status != "cancelled" || recNL.Resolution == nil || !recNL.Resolution.Dismiss || recNL.Resolution.Reason != proto.DismissedWithdrawn {
+		t.Fatalf("non-live interaction after withdraw = %+v (err=%v), want cancelled/withdrawn", recNL, err)
+	}
+	var nlRoutePending bool
+	if err := observer.QueryRow(ctx, `SELECT pending FROM conversation_interaction_routes WHERE interaction_id = $1`, nlIx.ID).Scan(&nlRoutePending); err != nil || nlRoutePending {
+		t.Fatalf("non-live route pending = (%v, err=%v), want false", nlRoutePending, err)
+	}
+	var jbAfterNL approvaldurable.JournalBook
+	if err := jbAfterNL.Load(ctx, st); err != nil {
+		t.Fatalf("jbAfterNL.Load: %v", err)
+	}
+	if len(jbAfterNL.List()) != 0 {
+		t.Fatalf("surviving journal after non-live withdraw = %+v, want empty", jbAfterNL.List())
+	}
+}
+
+type flakyOccurrencePGStore struct {
+	*repositorystore.Store
+	targetID  string
+	failNext  atomic.Bool
+	failedHit chan struct{}
+	onceHit   sync.Once
+}
+
+func (s *flakyOccurrencePGStore) FinishInteractionOccurrence(ctx context.Context, ix proto.Interaction, status string, res *proto.Resolution) (bool, bool, error) {
+	if ix.ID == s.targetID && s.failNext.Load() {
+		s.onceHit.Do(func() { close(s.failedHit) })
+		return false, false, errors.New("transient pg interaction write failure")
+	}
+	return s.Store.FinishInteractionOccurrence(ctx, ix, status, res)
+}
+
+func TestMessageSendWithdrawnRecoveryOccurrenceGuardAndTransientRetryRealPostgres(t *testing.T) {
+	database, observer, _ := pooltest.OpenObserved(t, pooltest.Migrated(t, db.ManagerSet, true))
+	baseStore := repositorystore.New(database)
+	g.Put(t, baseStore, settings.ProfileKey, assistant.Settings{PinnedDirectionsMigrated: true, MachineID: "server", Main: "main-1"})
+
+	ctx := t.Context()
+	if _, err := observer.Exec(ctx, `
+		INSERT INTO logical_conversations (machine_id, session_id, epoch, history, projection_version, revision)
+		VALUES ('server', 'conv-guard', 1, 'h1', 1, 1);
+		INSERT INTO conversation_segments (id, logical_machine, logical_session, ordinal, machine_id, session_id, engine, source_history, seq_offset, state)
+		VALUES ('seg_guard_1', 'server', 'conv-guard', 1, 'server', 'conv-guard', 'claude', 'h1', 0, 'active');
+	`); err != nil {
+		t.Fatalf("seed logical conversation: %v", err)
+	}
+
+	t1 := time.Now().UTC().Truncate(time.Microsecond)
+	t2 := t1.Add(5 * time.Second)
+	expires := t2.Add(time.Hour)
+	makeDurableEnv := func(id string, created time.Time) []byte {
+		d, err := approvalops.NewDurable(approvalops.FamilyMessageSend, "message_send", json.RawMessage(`{"channel":"larkcli","target":"oc_group_1","text":"draft"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		d = d.WithOrigin("server", "conv-guard").WithOccurrence(id, created, expires).WithIdempotencyToken("outbound:guard:" + id)
+		raw, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	// ---- (1) Replaced pending occurrence on the same ID (real PG 18.6):
+	// prepared_approvals holds withdrawn t1, while interactions + route hold a newer pending t2.
+	// Startup recovery must abort ONLY t1's journal and leave t2's pending interaction, route,
+	// and journal completely intact, without emitting FleetResolved for the old occurrence. ----
+	oldRepIx := proto.Interaction{
+		ID: "ix_pg_replaced", Kind: proto.IxPermission, ToolName: "message_send",
+		MachineID: "server", SessionID: "conv-guard", Summary: "Old Draft",
+		CreatedAt: t1, ExpiresAt: expires, Resumable: true,
+	}
+	newRepIx := proto.Interaction{
+		ID: "ix_pg_replaced", Kind: proto.IxQuestion, ToolName: "ask_user",
+		MachineID: "server", SessionID: "conv-guard", Summary: "Replacement Question",
+		CreatedAt: t2, ExpiresAt: expires, Resumable: true,
+	}
+	if err := database.InsertInteraction(ctx, newRepIx); err != nil {
+		t.Fatalf("InsertInteraction(newRep): %v", err)
+	}
+	if _, err := observer.Exec(ctx, `
+		INSERT INTO conversation_interaction_routes (interaction_id, logical_machine, logical_session, machine_id, session_id, epoch, pending)
+		VALUES ($1, 'server', 'conv-guard', 'server', 'conv-guard', 1, true)`, newRepIx.ID); err != nil {
+		t.Fatalf("insert route(newRep): %v", err)
+	}
+	if err := database.SavePreparedApprovalTracked(ctx, db.PreparedApprovalLifecycle{
+		InteractionID: oldRepIx.ID, CreatedAt: t1, ExpiresAt: expires,
+		Family: approvalops.FamilyMessageSend, ToolName: "message_send",
+		MachineID: "server", SessionID: "conv-guard", LogicalMachine: "server", LogicalSession: "conv-guard",
+		TargetKey: approvaldurable.MessageSendTargetKey("larkcli", "oc_group_1", "", false, ""),
+		SendID:    "outbound:rep1", IdempotencyToken: "outbound:guard:" + oldRepIx.ID, Envelope: makeDurableEnv(oldRepIx.ID, t1),
+	}); err != nil {
+		t.Fatalf("SavePreparedApprovalTracked(oldRep): %v", err)
+	}
+	if won, _, _, err := database.WithdrawPreparedApproval(ctx, oldRepIx.ID, "superseded", t1.Add(time.Second)); err != nil || !won {
+		t.Fatalf("WithdrawPreparedApproval(oldRep) = (won=%v, err=%v)", won, err)
+	}
+	var jb approvaldurable.JournalBook
+	if err := jb.Start(ctx, baseStore, oldRepIx, t1, "", expires); err != nil {
+		t.Fatalf("jb.Start(oldRep): %v", err)
+	}
+
+	// ---- (2) Transient FinishInteractionOccurrence failure on a withdrawn card (real PG 18.6):
+	// First startup fails the occurrence write; journal and route MUST stay intact (no restart cancel).
+	// Second startup succeeds and finalizes the occurrence, closes the route, aborts the journal,
+	// and emits FleetResolved! ----
+	retryIx := proto.Interaction{
+		ID: "ix_pg_retry_wd", Kind: proto.IxPermission, ToolName: "message_send",
+		MachineID: "server", SessionID: "conv-guard", Summary: "Retry Withdrawn",
+		CreatedAt: t1, ExpiresAt: expires, Resumable: true,
+	}
+	if err := database.InsertInteraction(ctx, retryIx); err != nil {
+		t.Fatalf("InsertInteraction(retry): %v", err)
+	}
+	if _, err := observer.Exec(ctx, `
+		INSERT INTO conversation_interaction_routes (interaction_id, logical_machine, logical_session, machine_id, session_id, epoch, pending)
+		VALUES ($1, 'server', 'conv-guard', 'server', 'conv-guard', 1, true)`, retryIx.ID); err != nil {
+		t.Fatalf("insert route(retry): %v", err)
+	}
+	if err := database.SavePreparedApprovalTracked(ctx, db.PreparedApprovalLifecycle{
+		InteractionID: retryIx.ID, CreatedAt: t1, ExpiresAt: expires,
+		Family: approvalops.FamilyMessageSend, ToolName: "message_send",
+		MachineID: "server", SessionID: "conv-guard", LogicalMachine: "server", LogicalSession: "conv-guard",
+		TargetKey: approvaldurable.MessageSendTargetKey("larkcli", "oc_group_1", "", false, ""),
+		SendID:    "outbound:retry1", IdempotencyToken: "outbound:guard:" + retryIx.ID, Envelope: makeDurableEnv(retryIx.ID, t1),
+	}); err != nil {
+		t.Fatalf("SavePreparedApprovalTracked(retry): %v", err)
+	}
+	if won, _, _, err := database.WithdrawPreparedApproval(ctx, retryIx.ID, "crashed after cas", t1.Add(time.Second)); err != nil || !won {
+		t.Fatalf("WithdrawPreparedApproval(retry) = (won=%v, err=%v)", won, err)
+	}
+	if err := jb.Start(ctx, baseStore, retryIx, t1, "", expires); err != nil {
+		t.Fatalf("jb.Start(retry): %v", err)
+	}
+
+	flaky := &flakyOccurrencePGStore{
+		Store:     baseStore,
+		targetID:  retryIx.ID,
+		failedHit: make(chan struct{}),
+	}
+	flaky.failNext.Store(true)
+	env1 := newWithdrawBusEnv(t, flaky, proto.Session{MachineID: "server", SessionID: "conv-guard", Assistant: true, Status: proto.StatusIdle})
+	runCtx1, runCancel1 := context.WithCancel(ctx)
+	runDone1 := make(chan struct{})
+	go func() {
+		defer close(runDone1)
+		env1.svc.Run(runCtx1)
+	}()
+	t.Cleanup(func() {
+		runCancel1()
+		<-runDone1
+	})
+
+	select {
+	case <-flaky.failedHit:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for transient FinishInteractionOccurrence failure")
+	}
+
+	// Wait until oldRepIx (t1)'s obsolete journal entry is cleaned up by startup journal recovery.
+	pollDeadline := time.NewTimer(5 * time.Second)
+	pollTick := time.NewTicker(25 * time.Millisecond)
+	defer pollDeadline.Stop()
+	defer pollTick.Stop()
+	for {
+		var cur approvaldurable.JournalBook
+		if err := cur.Load(ctx, baseStore); err == nil {
+			hasOldRep := false
+			for _, e := range cur.List() {
+				if e.ID == oldRepIx.ID && e.CreatedAt.Equal(t1) {
+					hasOldRep = true
+				}
+			}
+			if !hasOldRep {
+				break
+			}
+		}
+		select {
+		case <-pollTick.C:
+		case <-pollDeadline.C:
+			t.Fatal("timed out waiting for obsolete oldRepIx (t1) journal entry to be aborted")
+		}
+	}
+	runCancel1()
+	<-runDone1
+
+	// Assert (1): replacement t2 interaction + route are 100% preserved, no FleetResolved emitted!
+	recRep, err := database.InteractionRecord(ctx, newRepIx.ID)
+	if err != nil || recRep == nil || recRep.Status != "pending" || !recRep.Interaction.CreatedAt.Equal(t2) {
+		t.Fatalf("replacement interaction corrupted = %+v (err=%v), want pending at t2", recRep, err)
+	}
+	var repRoutePending bool
+	if err := observer.QueryRow(ctx, `SELECT pending FROM conversation_interaction_routes WHERE interaction_id = $1`, newRepIx.ID).Scan(&repRoutePending); err != nil || !repRoutePending {
+		t.Fatalf("replacement route pending = (%v, err=%v), want true", repRoutePending, err)
+	}
+
+	// Assert (2) while failing: retryIx interaction stays pending, route stays pending,
+	// and retryIx's journal entry stays intact without generic restart-cancellation text!
+	recRetryPending, err := database.InteractionRecord(ctx, retryIx.ID)
+	if err != nil || recRetryPending == nil || recRetryPending.Status != "pending" {
+		t.Fatalf("retryIx after transient write failure = %+v (err=%v), want pending", recRetryPending, err)
+	}
+	var retryRoutePending bool
+	if err := observer.QueryRow(ctx, `SELECT pending FROM conversation_interaction_routes WHERE interaction_id = $1`, retryIx.ID).Scan(&retryRoutePending); err != nil || !retryRoutePending {
+		t.Fatalf("retryIx route pending after transient failure = (%v, err=%v), want true", retryRoutePending, err)
+	}
+	var jbAfterFail approvaldurable.JournalBook
+	if err := jbAfterFail.Load(ctx, baseStore); err != nil {
+		t.Fatalf("jbAfterFail.Load: %v", err)
+	}
+	foundRetryEntry := false
+	for _, e := range jbAfterFail.List() {
+		if e.ID == oldRepIx.ID && e.CreatedAt.Equal(t1) {
+			t.Fatalf("obsolete oldRepIx (t1) journal survived: %+v", e)
+		}
+		if e.ID == retryIx.ID {
+			if e.Status != "" || e.Result != "" {
+				t.Fatalf("retryIx journal corrupted after transient write failure: %+v", e)
+			}
+			foundRetryEntry = true
+		}
+	}
+	if !foundRetryEntry {
+		t.Fatalf("retryIx journal was lost after transient write failure: %+v", jbAfterFail.List())
+	}
+	select {
+	case fr := <-env1.resolved:
+		t.Fatalf("unexpected FleetResolved emitted for replaced or failed-write interaction: %+v", fr)
+	default:
+	}
+
+	// Clear transient DB error and boot a fresh manager (simulating retry/restart recovery):
+	// retryIx must now finalize cleanly as withdrawn, finish its route, abort its journal,
+	// and emit FleetResolved — while newRepIx STILL remains untouched!
+	flaky.failNext.Store(false)
+	env2 := newWithdrawBusEnv(t, baseStore, proto.Session{MachineID: "server", SessionID: "conv-guard", Assistant: true, Status: proto.StatusIdle})
+	runCtx2, runCancel2 := context.WithCancel(ctx)
+	runDone2 := make(chan struct{})
+	go func() {
+		defer close(runDone2)
+		env2.svc.Run(runCtx2)
+	}()
+	t.Cleanup(func() {
+		runCancel2()
+		<-runDone2
+	})
+
+	waitTimer := time.NewTimer(5 * time.Second)
+	defer waitTimer.Stop()
+	gotRetryResolved := false
+	for !gotRetryResolved {
+		select {
+		case fr := <-env2.resolved:
+			if string(fr.ID) == newRepIx.ID {
+				t.Fatalf("unexpected FleetResolved emitted for replacement occurrence %s", newRepIx.ID)
+			}
+			if string(fr.ID) == retryIx.ID {
+				gotRetryResolved = true
+			}
+		case <-waitTimer.C:
+			t.Fatal("timed out waiting for FleetResolved(ix_pg_retry_wd) on retry")
+		}
+	}
+
+	recRetryDone, err := database.InteractionRecord(ctx, retryIx.ID)
+	if err != nil || recRetryDone == nil || recRetryDone.Status != "cancelled" || recRetryDone.Resolution == nil || !recRetryDone.Resolution.Dismiss || recRetryDone.Resolution.Reason != proto.DismissedWithdrawn {
+		t.Fatalf("retryIx after recovery = %+v (err=%v), want cancelled/withdrawn", recRetryDone, err)
+	}
+	if err := observer.QueryRow(ctx, `SELECT pending FROM conversation_interaction_routes WHERE interaction_id = $1`, retryIx.ID).Scan(&retryRoutePending); err != nil || retryRoutePending {
+		t.Fatalf("retryIx route pending after recovery = (%v, err=%v), want false", retryRoutePending, err)
+	}
+	var jbAfterRetry approvaldurable.JournalBook
+	if err := jbAfterRetry.Load(ctx, baseStore); err != nil {
+		t.Fatalf("jbAfterRetry.Load: %v", err)
+	}
+	for _, e := range jbAfterRetry.List() {
+		if e.ID == retryIx.ID || (e.ID == oldRepIx.ID && e.CreatedAt.Equal(t1)) {
+			t.Fatalf("withdrawn journal survived after retry recovery: %+v", jbAfterRetry.List())
+		}
+	}
+	// Double-check replacement t2 is STILL pending with pending route!
+	recRep2, err := database.InteractionRecord(ctx, newRepIx.ID)
+	if err != nil || recRep2 == nil || recRep2.Status != "pending" || !recRep2.Interaction.CreatedAt.Equal(t2) {
+		t.Fatalf("replacement interaction after retry = %+v (err=%v), want pending at t2", recRep2, err)
+	}
+	if err := observer.QueryRow(ctx, `SELECT pending FROM conversation_interaction_routes WHERE interaction_id = $1`, newRepIx.ID).Scan(&repRoutePending); err != nil || !repRoutePending {
+		t.Fatalf("replacement route pending after retry = (%v, err=%v), want true", repRoutePending, err)
+	}
 }

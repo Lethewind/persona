@@ -824,3 +824,24 @@ func TestBindBuiltinVoidsAllUntradedMintedCodes(t *testing.T) {
 		t.Fatalf("voided when second traded = %v, want [mi_c3]", voided)
 	}
 }
+
+func TestManagerOnlyRespectsStopWaitBudget(t *testing.T) {
+	for _, tc := range []struct {
+		config   int
+		override string
+		want     time.Duration
+	}{
+		{0, "", 22 * time.Second}, {5, "invalid", 22 * time.Second}, {35, "0", 36 * time.Second}, {35, "25", 25 * time.Second},
+	} {
+		t.Run(fmt.Sprintf("config-%d-env-%s", tc.config, tc.override), func(t *testing.T) {
+			t.Setenv("PERSONA_MANAGER_STOP_WAIT_SECONDS", tc.override)
+			f := newFixture(t, fmt.Sprintf(`{"shutdown_timeout_seconds":%d,"assistant":{"mode":"service"}}`, tc.config))
+			stop := running(t, func(ctx context.Context) error { return f.e.managerOnly(ctx, "http://hub:18660") })
+			waitFor(t, "manager start", func() bool { return len(f.starts("assistant")) > 0 })
+			_ = stop()
+			if f.e.stop != tc.want {
+				t.Fatalf("stop wait %s, want %s", f.e.stop, tc.want)
+			}
+		})
+	}
+}

@@ -45,7 +45,7 @@ func (h *Hub) componentHello(ctx context.Context, c *busConn, params json.RawMes
 	if err := h.busAccept(ctx, c, busPresence{component: &info}); err != nil {
 		return nil, err
 	}
-	return map[string]string{"name": c.ident.Name, "role": c.ident.Role}, nil
+	return map[string]any{"name": c.ident.Name, "role": c.ident.Role, "bus_epoch": c.busEpoch.Load()}, nil
 }
 
 func (h *Hub) componentPrefixReserved(prefix string) bool {

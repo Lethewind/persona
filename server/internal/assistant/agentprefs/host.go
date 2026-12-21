@@ -68,6 +68,7 @@ type Component struct {
 	promotedSnap     atomic.Pointer[map[string]unreadPromoteEntry] // nil until loaded when Store() != nil
 	promotedRetrying atomic.Bool
 	promotedRetryAt  atomic.Int64 // UnixNano cooldown for retryPromotedLoad
+	promotedFailOpen atomic.Bool  // an unloaded snapshot answered promoted: the list told may change once loaded
 
 	deliveryMu sync.Mutex
 	deliveries atomic.Pointer[deliveryVersions]

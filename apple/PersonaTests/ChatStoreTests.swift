@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 import Testing
 @testable import Persona
 import PersonaWire
@@ -1251,5 +1252,1168 @@ struct TurnTests {
         #expect(feedWindow(for: cleared) == ChatLines.FeedWindow(holdUnanchored: false, earliest: nil))
         cleared.stopCaching()
         await CacheWrites.drain()
+    }
+}
+
+/// Alignment with Rust `persona-core` and Android `ContinuityReducer` for `committed_to_seq` watermarks,
+/// synthetic tail replacement on persistence, reconnect/catch-up cursor anchoring, and `ChatCache` self-healing.
+@MainActor
+struct CommittedWatermarkTests {
+    private func makeItem(_ id: String, seq: Int, role: String = "assistant", kind: ItemKind = .text,
+                          text: String? = nil, clientMsgID: String? = nil) -> Item {
+        var it = Item(id: id, seq: seq, ts: nil, role: role, kind: kind, text: text,
+                      toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil)
+        it.clientMsgID = clientMsgID
+        return it
+    }
+
+    private func userLine(_ id: String, seq: Int, clientMsgID: String? = "m-1") -> Item {
+        makeItem(id, seq: seq, role: "user", kind: .text, text: "question", clientMsgID: clientMsgID)
+    }
+
+    private func syntheticTurnStore(cacheFolder: URL? = nil) -> ChatStore {
+        let store = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "synth-\(UUID())"), cacheFolder: cacheFolder)
+        let live = [
+            makeItem("40#0", seq: 40, text: "previous answer"),
+            userLine("41@live#0", seq: 41),
+            makeItem("42@live#0", seq: 42, kind: .thinking, text: "live step"),
+        ]
+        #expect(store.apply(live, span: ItemSpan(history: "h1", from: nil, to: 42, committedToSeq: 40),
+                            backlog: true, hasMore: false) == .none)
+        #expect(store.covered == 42)
+        #expect(store.committedToSeq == 40)
+        #expect(store.stableCovered == 40)
+        return store
+    }
+
+    @Test func protocolDecodesCommittedToSeqAcrossHTTPAndWebSocketFrames() throws {
+        let latestJSON = Data("""
+            {"items":[],"has_more":true,"history":"h1","to_seq":12,"committed_to_seq":8}
+            """.utf8)
+        let latest = try JSON.decoder.decode(APIClient.ItemsResponse.self, from: latestJSON)
+        #expect(latest.committedToSeq == 8)
+        #expect(latest.span == ItemSpan(history: "h1", from: nil, to: 12, committedToSeq: 8))
+
+        let newerJSON = Data("""
+            {"items":[],"history":"h1","from_seq":8,"to_seq":12,"committed_to_seq":0,"more_after":true}
+            """.utf8)
+        let newer = try JSON.decoder.decode(APIClient.NewerResponse.self, from: newerJSON)
+        #expect(newer.committedToSeq == 0)
+        #expect(newer.span == ItemSpan(history: "h1", from: 8, to: 12, committedToSeq: 0))
+
+        let wsJSON = Data("""
+            {"type":"items","machine_id":"m1","session_id":"s1","items":[],"backlog":false,"history":"h1","from_seq":8,"to_seq":12,"committed_to_seq":9,"batch_more":true}
+            """.utf8)
+        guard case .items(_, _, false, nil, let span, false, nil, false, true) = ServerEvent.decode(wsJSON) else {
+            Issue.record("expected decoded WebSocket items event with batch_more")
+            return
+        }
+        #expect(span == ItemSpan(history: "h1", from: 8, to: 12, committedToSeq: 9))
+
+        let wsDefaultBatchMoreJSON = Data("""
+            {"type":"items","machine_id":"m1","session_id":"s1","items":[],"backlog":true,"history":"h1","from_seq":8,"to_seq":12,"committed_to_seq":9}
+            """.utf8)
+        guard case .items(_, _, true, nil, let span2, false, nil, false, false) = ServerEvent.decode(wsDefaultBatchMoreJSON) else {
+            Issue.record("expected decoded WebSocket items event defaulting batch_more to false")
+            return
+        }
+        #expect(span2 == ItemSpan(history: "h1", from: 8, to: 12, committedToSeq: 9))
+
+        let omittedJSON = Data("""
+            {"items":[],"has_more":false,"history":"h1","to_seq":12}
+            """.utf8)
+        let omitted = try JSON.decoder.decode(APIClient.ItemsResponse.self, from: omittedJSON)
+        #expect(omitted.committedToSeq == nil)
+        #expect(omitted.span.committedToSeq == nil)
+    }
+
+    @Test func incrementalRereadReplacesSameSeqProjectionThatChangedIDOnPersistence() {
+        let store = syntheticTurnStore()
+        defer { store.stopCaching() }
+        let persisted = [
+            userLine("41@disk#0", seq: 41),
+            makeItem("42@disk#0", seq: 42, kind: .thinking, text: "step"),
+            makeItem("43#0", seq: 43, text: "answer"),
+        ]
+        #expect(store.apply(persisted, span: ItemSpan(history: "h1", from: 40, to: 43)) == .none)
+        #expect(store.items.map(\.id) == ["40#0", "41@disk#0", "42@disk#0", "43#0"])
+        #expect(store.covered == 43)
+        #expect(store.committedToSeq == nil)
+        #expect(store.stableCovered == 43)
+    }
+
+    @Test func cappedIncrementalRereadPrunesEachPageAndSettlesWatermarkAtTip() {
+        let store = syntheticTurnStore()
+        defer { store.stopCaching() }
+        let first = [userLine("41@disk#0", seq: 41)]
+        #expect(store.apply(first, span: ItemSpan(history: "h1", from: 40, to: 41), moreAfter: true) == .fill)
+        #expect(store.items.map(\.id) == ["40#0", "41@disk#0", "42@live#0"])
+        #expect(store.committedToSeq == 40)
+        #expect(store.stableCovered == 40)
+
+        let second = [
+            makeItem("42@disk#0", seq: 42, kind: .thinking, text: "step"),
+            makeItem("42@disk#1", seq: 42, text: "answer"),
+        ]
+        #expect(store.apply(second, span: ItemSpan(history: "h1", from: 41, to: 42), moreAfter: false) == .none)
+        #expect(store.items.map(\.id) == ["40#0", "41@disk#0", "42@disk#0", "42@disk#1"])
+        #expect(store.committedToSeq == nil)
+        #expect(store.stableCovered == 42)
+    }
+
+    @Test func syntheticTailShrinkTriggersReloadAndReplaceDropsGhostSteps() {
+        let store = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "shrink-\(UUID())"))
+        defer { store.stopCaching() }
+        let initial = [
+            makeItem("6#0", seq: 6, role: "user", text: "prompt"),
+            makeItem("7#0", seq: 7, kind: .thinking, text: "step 1"),
+            makeItem("10#0", seq: 10, kind: .thinking, text: "step 3"),
+        ]
+        #expect(store.apply(initial, span: ItemSpan(history: "h1", from: nil, to: 10, committedToSeq: 6),
+                            backlog: true, hasMore: true) == .none)
+        #expect(store.committedToSeq == 6 && store.stableCovered == 6)
+
+        // WebSocket replay omitting committed_to_seq above the watermark must not clear the active watermark.
+        #expect(store.apply([], span: ItemSpan(history: "h1", from: 10, to: 10)) == .none)
+        #expect(store.committedToSeq == 6)
+
+        // Complete incremental re-read ending below inflated covered triggers reload.
+        let shrunk = [
+            makeItem("7#0", seq: 7, kind: .thinking, text: "final plan"),
+            makeItem("8#0", seq: 8, text: "final persisted answer"),
+        ]
+        #expect(store.apply(shrunk, span: ItemSpan(history: "h1", from: 6, to: 8), moreAfter: false) == .reload)
+
+        // Authoritative replace drops obsolete synthetic items above 8 and clears committedToSeq.
+        let reloaded = [
+            makeItem("6#0", seq: 6, role: "user", text: "prompt"),
+            makeItem("7#0", seq: 7, kind: .thinking, text: "final plan"),
+            makeItem("8#0", seq: 8, text: "final persisted answer"),
+        ]
+        store.replace(with: reloaded, hasMore: true, span: ItemSpan(history: "h1", from: nil, to: 8))
+        #expect(store.covered == 8)
+        #expect(store.committedToSeq == nil)
+        #expect(store.stableCovered == 8)
+        #expect(store.items.map(\.seq) == [6, 7, 8])
+    }
+
+    @Test func authoritativeLatestShrinksOverlappingTailAndReplacesWhenDisjoint() {
+        let store = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "latest-shrink-\(UUID())"))
+        defer { store.stopCaching() }
+        let initial = [
+            makeItem("6#0", seq: 6, role: "user", text: "prompt"),
+            makeItem("7#synth", seq: 7, kind: .thinking, text: "live step"),
+            makeItem("8#synth", seq: 8, kind: .thinking, text: "vanishing step"),
+        ]
+        #expect(store.apply(initial, span: ItemSpan(history: "h1", from: nil, to: 8, committedToSeq: 6),
+                            backlog: true, hasMore: true) == .none)
+        store.prepend([
+            makeItem("1#0", seq: 1, role: "user", text: "old Q"),
+            makeItem("2#0", seq: 2, text: "old A"),
+        ], hasMore: false)
+        #expect(!store.hasMore)
+
+        // Overlapping authoritative latest page drops obsolete synthetic steps while preserving older history.
+        let graduated = [
+            makeItem("6#0", seq: 6, role: "user", text: "prompt"),
+            makeItem("7#real", seq: 7, text: "real persisted reply"),
+        ]
+        #expect(store.apply(graduated, span: ItemSpan(history: "h1", from: nil, to: 7),
+                            backlog: true, hasMore: true) == .none)
+        #expect(store.covered == 7)
+        #expect(store.committedToSeq == nil)
+        #expect(!store.hasMore)
+        #expect(store.items.map(\.id) == ["1#0", "2#0", "6#0", "7#real"])
+
+        // Re-enter a synthetic watermark, then arrive with a disjoint authoritative latest page (first.seq > prevCommitted + 1).
+        #expect(store.apply([
+            makeItem("7#real", seq: 7, text: "real persisted reply"),
+            makeItem("8#synth", seq: 8, kind: .thinking, text: "live"),
+            makeItem("9#synth", seq: 9, kind: .thinking, text: "live"),
+        ], span: ItemSpan(history: "h1", from: nil, to: 9, committedToSeq: 7), backlog: true, hasMore: true) == .none)
+        #expect(store.committedToSeq == 7)
+
+        let disjoint = [
+            makeItem("9#disk", seq: 9, role: "user", text: "jumped"),
+            makeItem("10#disk", seq: 10, text: "jumped reply"),
+        ]
+        #expect(store.apply(disjoint, span: ItemSpan(history: "h1", from: nil, to: 10, committedToSeq: 9),
+                            backlog: true, hasMore: true) == .none)
+        #expect(store.items.map(\.id) == ["9#disk", "10#disk"])
+        #expect(store.covered == 10)
+        #expect(store.committedToSeq == 9)
+        #expect(store.hasMore)
+
+        // Disjoint rewind where to < prevCommitted also replaces cleanly without retaining synthetic higher seqs.
+        let rewound = [makeItem("4#0", seq: 4, role: "user", text: "rewound")]
+        #expect(store.apply(rewound, span: ItemSpan(history: "h1", from: nil, to: 4),
+                            backlog: true, hasMore: false) == .none)
+        #expect(store.items.map(\.id) == ["4#0"])
+        #expect(store.covered == 4)
+        #expect(store.committedToSeq == nil)
+
+        // An empty authoritative latest page at to == prevCommitted still drops the obsolete synthetic tail.
+        let emptyTail = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "latest-empty-tail-\(UUID())"))
+        defer { emptyTail.stopCaching() }
+        #expect(emptyTail.apply([
+            makeItem("6#0", seq: 6, role: "user", text: "prompt"),
+            makeItem("7#synth", seq: 7, kind: .thinking, text: "ephemeral"),
+        ], span: ItemSpan(history: "h1", from: nil, to: 7, committedToSeq: 6), backlog: true, hasMore: false) == .none)
+        #expect(emptyTail.apply([], span: ItemSpan(history: "h1", from: nil, to: 6), backlog: true, hasMore: false) == .none)
+        #expect(emptyTail.items.map(\.id) == ["6#0"])
+        #expect(emptyTail.covered == 6)
+        #expect(emptyTail.committedToSeq == nil)
+    }
+
+    @Test func pushesAboveWatermarkEmptyRereadsAndStillSyntheticRereadsKeepUnreplacedItems() {
+        let store = syntheticTurnStore()
+        defer { store.stopCaching() }
+
+        // A live push past the watermark is not a re-read: nothing below it is dropped and the watermark stays.
+        let push = [makeItem("43@live#0", seq: 43, kind: .thinking, text: "next live step")]
+        #expect(store.apply(push, span: ItemSpan(history: "h1", from: 42, to: 43)) == .none)
+        #expect(store.items.map(\.id) == ["40#0", "41@live#0", "42@live#0", "43@live#0"])
+        #expect(store.committedToSeq == 40)
+
+        // A WebSocket backlog omitting committed_to_seq does not wipe the active watermark.
+        #expect(store.apply(store.items, span: ItemSpan(history: "h1", from: nil, to: 43),
+                            backlog: true, hasMore: false, authoritativeTail: false) == .none)
+        #expect(store.committedToSeq == 40)
+
+        // An empty answer proves nothing about the range: keep the projection and watermark intact.
+        #expect(store.apply([], span: ItemSpan(history: "h1", from: 40, to: 43)) == .none)
+        #expect(store.items.count == 4)
+        #expect(store.committedToSeq == 40)
+
+        // A re-read that is itself still partly synthetic replaces the range and advances the watermark.
+        let reread = [
+            userLine("41@disk#0", seq: 41),
+            makeItem("42@disk#0", seq: 42, kind: .thinking, text: "step"),
+            makeItem("43@live#0", seq: 43, kind: .thinking, text: "next live step"),
+        ]
+        #expect(store.apply(reread, span: ItemSpan(history: "h1", from: 40, to: 43, committedToSeq: 42)) == .none)
+        #expect(store.items.map(\.id) == ["40#0", "41@disk#0", "42@disk#0", "43@live#0"])
+        #expect(store.committedToSeq == 42)
+        #expect(store.stableCovered == 42)
+    }
+
+    @Test func historyResetAndClearBoundaryClearCommittedWatermarkAndRereadState() {
+        let store = syntheticTurnStore()
+        defer { store.stopCaching() }
+        // Start a capped re-read so rereadThrough is active alongside committedToSeq.
+        #expect(store.apply([userLine("41@disk#0", seq: 41)],
+                            span: ItemSpan(history: "h1", from: 40, to: 41), moreAfter: true) == .fill)
+        #expect(store.committedToSeq == 40)
+
+        // Adopting a clear boundary clears committedToSeq and rereadThrough.
+        #expect(store.adoptClearBoundary(ItemSpan(history: "h2", clearFloorSeq: 50)))
+        #expect(store.committedToSeq == nil)
+        #expect(store.covered == 50)
+        #expect(store.stableCovered == 50)
+
+        // A fresh synthetic turn followed by a history reset also clears committedToSeq and rereadThrough.
+        let second = syntheticTurnStore()
+        defer { second.stopCaching() }
+        #expect(second.apply([makeItem("1#0", seq: 1, role: "user", text: "fresh")],
+                             span: ItemSpan(history: "h-new", from: 0, to: 1)) == .none)
+        #expect(second.committedToSeq == nil)
+        #expect(second.stableCovered == 1)
+    }
+
+    @Test func appModelSubscribeAndFillAnchorOnStableCoveredAndAdvanceMultiPageRereads() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "committed-appmodel-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let model = AppModel(stateFolder: folder)
+        model.linksUpForTests = false
+        let subscribeSince = Mutex<[Int?]>([])
+        let afterQueries = Mutex<[String]>([])
+        model.linkHooksForTests = (
+            transport: { request in
+                guard request.path.hasSuffix("/items"), let after = request.query["after_seq"] else {
+                    throw APIError(status: 404, message: "ignored")
+                }
+                afterQueries.withLock { $0.append(after) }
+                let payload: [String: Any]
+                if after == "40" {
+                    payload = [
+                        "items": [["id": "41@disk#0", "seq": 41, "role": "user", "kind": "text", "text": "question", "client_msg_id": "m-1"]],
+                        "history": "h1", "from_seq": 40, "to_seq": 41, "more_after": true,
+                    ]
+                } else {
+                    payload = [
+                        "items": [
+                            ["id": "42@disk#0", "seq": 42, "role": "assistant", "kind": "thinking", "text": "step"],
+                            ["id": "43#0", "seq": 43, "role": "assistant", "kind": "text", "text": "answer"],
+                        ],
+                        "history": "h1", "from_seq": 41, "to_seq": 43, "more_after": false,
+                    ]
+                }
+                return try JSONSerialization.data(withJSONObject: payload)
+            },
+            socket: {
+                let socket = SyncSocket()
+                socket.onReceive = { message in
+                    if message["type"] as? String == "subscribe" {
+                        subscribeSince.withLock { $0.append(message["since_seq"] as? Int) }
+                    }
+                }
+                return socket
+            }
+        )
+        model.connectOnly(.demo)
+        defer { for link in model.links { link.live.disconnect() } }
+
+        let key = SessionKey(machineID: "fixture", sessionID: "model-committed-\(UUID())")
+        let store = model.chat(key)
+        #expect(store.apply([
+            makeItem("40#0", seq: 40, text: "previous answer"),
+            userLine("41@live#0", seq: 41),
+            makeItem("42@live#0", seq: 42, kind: .thinking, text: "live step"),
+        ], span: ItemSpan(history: "h1", from: nil, to: 42, committedToSeq: 40), backlog: true, hasMore: false) == .none)
+
+        // Subscribing anchors since_seq at committedToSeq (40), not inflated covered (42).
+        let owner = UUID()
+        model.subscribe(key, by: owner)
+        #expect(subscribeSince.withLock { $0 } == [40])
+        model.unsubscribe(key, by: owner)
+
+        // Catch-up fill starts at stableCovered (40), advances cleanly to 41 on capped page 1, replaces 41@live#0, and settles.
+        await model.fill(key)
+        #expect(afterQueries.withLock { $0 } == ["40", "41"])
+        #expect(store.items.map(\.id) == ["40#0", "41@disk#0", "42@disk#0", "43#0"])
+        #expect(store.committedToSeq == nil)
+        #expect(store.covered == 43)
+
+        // When committedToSeq == 0, subscribe omits since_seq rather than anchoring at the inflated covered seq.
+        let zeroKey = SessionKey(machineID: "fixture", sessionID: "model-committed-zero-\(UUID())")
+        let zeroStore = model.chat(zeroKey)
+        #expect(zeroStore.apply([
+            makeItem("1@live#0", seq: 1, role: "user", text: "first"),
+            makeItem("5@live#0", seq: 5, kind: .thinking, text: "live"),
+        ], span: ItemSpan(history: "h1", from: nil, to: 5, committedToSeq: 0), backlog: true, hasMore: false) == .none)
+        let zeroOwner = UUID()
+        model.subscribe(zeroKey, by: zeroOwner)
+        #expect(subscribeSince.withLock { $0 } == [40, nil])
+        model.unsubscribe(zeroKey, by: zeroOwner)
+        #if DEBUG && os(iOS)
+        ProductionContinuityShadow.shared.close(store)
+        ProductionContinuityShadow.shared.close(zeroStore)
+        #endif
+        store.stopCaching()
+        zeroStore.stopCaching()
+        await CacheWrites.drain()
+    }
+
+    @Test func chatCacheStoresOnlyCommittedPrefixAndPersistsOnceGraduated() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "committed-cache-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let key = SessionKey(machineID: "fixture", sessionID: "synthetic-tail")
+        let store = ChatStore(key: key, cacheFolder: folder)
+        let live = [
+            userLine("39#0", seq: 39, clientMsgID: "m-0"),
+            makeItem("40#0", seq: 40, text: "answer"),
+            userLine("41@live#0", seq: 41),
+            makeItem("42@live#0", seq: 42, kind: .thinking, text: "live step"),
+        ]
+        #expect(store.apply(live, span: ItemSpan(history: "h", from: nil, to: 42, committedToSeq: 40),
+                            backlog: true, hasMore: false) == .none)
+        store.flushCache()
+        await CacheWrites.drain()
+
+        let cached = try #require(ChatCache.load(key, in: folder))
+        #expect(cached.items.map(\.id) == ["39#0", "40#0"])
+        #expect(cached.covered == 40)
+        #expect(cached.history == "h")
+
+        // When items graduate to committed without changing ids or to_seq, the cache updates through 42.
+        #expect(store.apply(live, span: ItemSpan(history: "h", from: nil, to: 42, committedToSeq: nil),
+                            backlog: true, hasMore: false) == .none)
+        store.flushCache()
+        await CacheWrites.drain()
+        let graduated = try #require(ChatCache.load(key, in: folder))
+        #expect(graduated.items.map(\.id) == ["39#0", "40#0", "41@live#0", "42@live#0"])
+        #expect(graduated.covered == 42)
+
+        // When committedToSeq is 0, nothing synthetic is cached on disk.
+        let zeroKey = SessionKey(machineID: "fixture", sessionID: "synthetic-zero")
+        let zeroStore = ChatStore(key: zeroKey, cacheFolder: folder)
+        #expect(zeroStore.apply([userLine("1@live#0", seq: 1)],
+                                span: ItemSpan(history: "h0", from: nil, to: 1, committedToSeq: 0),
+                                backlog: true, hasMore: false) == .none)
+        zeroStore.flushCache()
+        await CacheWrites.drain()
+        #expect(ChatCache.load(zeroKey, in: folder) == nil)
+
+        // Direct committedSnapshot boundary checks: out-of-range or nil watermarks keep the full snapshot.
+        let unchangedAtTip = ChatCache.committedSnapshot(
+            items: live, hasMore: true, history: "h", covered: 42, committedToSeq: 42
+        )
+        #expect(unchangedAtTip == ChatCache.Snapshot(items: live, hasMore: true, history: "h", covered: 42))
+        let unchangedNegative = ChatCache.committedSnapshot(
+            items: live, hasMore: true, history: "h", covered: 42, committedToSeq: -1
+        )
+        #expect(unchangedNegative == ChatCache.Snapshot(items: live, hasMore: true, history: "h", covered: 42))
+        let clipped = ChatCache.committedSnapshot(
+            items: live, hasMore: true, history: "h", covered: 42, committedToSeq: 40
+        )
+        #expect(clipped == ChatCache.Snapshot(items: Array(live.prefix(2)), hasMore: true, history: "h", covered: 40))
+    }
+
+    @Test func chatCacheSelfHealsLegacyDuplicateUserProjectionsWithoutAffectingHealthyLines() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "duplicate-repair-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let polluted = [
+            userLine("39#0", seq: 39, clientMsgID: "m-0"),
+            makeItem("40#0", seq: 40, text: "answer"),
+            userLine("41@live#0", seq: 41, clientMsgID: "m-1"),
+            userLine("41@disk#0", seq: 41, clientMsgID: "m-1"),
+            makeItem("42#0", seq: 42, text: "reply"),
+        ]
+        let repaired = try #require(ChatCache.withoutDuplicateUserProjections(
+            items: polluted, hasMore: false, history: "h", covered: 42
+        ))
+        #expect(repaired == ChatCache.Snapshot(
+            items: Array(polluted.prefix(2)), hasMore: false, history: "h", covered: 40
+        ))
+
+        // Nothing before the duplicated line drops the cache entirely so the chat opens on its latest page.
+        #expect(ChatCache.withoutDuplicateUserProjections(
+            items: Array(polluted.dropFirst(2)), hasMore: false, history: "h", covered: 42
+        ) == nil)
+
+        // End-to-end through disk save + ChatStore restore: polluted cache truncates before seq 41.
+        let key = SessionKey(machineID: "fixture", sessionID: "polluted")
+        ChatCache.save(key, items: polluted, hasMore: false, history: "h", covered: 42, in: folder)
+        let restored = ChatStore(key: key, cacheFolder: folder)
+        defer { restored.stopCaching() }
+        #expect(restored.items.map(\.id) == ["39#0", "40#0"])
+        #expect(restored.covered == 40)
+
+        // Multi-block user lines, distinct client_msg_id messages, assistant items, empty/nil client_msg_ids,
+        // and same-id duplicates are never truncated.
+        let healthy = [
+            userLine("41#0", seq: 41, clientMsgID: "m-1"),
+            makeItem("41#1", seq: 41, role: "user", kind: .image, clientMsgID: "m-1"),
+            userLine("42@a#0", seq: 42, clientMsgID: "m-2"),
+            userLine("42@b#0", seq: 42, clientMsgID: "m-3"),
+            makeItem("43@a#0", seq: 43, role: "assistant", text: "one"),
+            makeItem("43@b#0", seq: 43, role: "assistant", text: "two"),
+            userLine("44@a#0", seq: 44, clientMsgID: ""),
+            userLine("44@b#0", seq: 44, clientMsgID: ""),
+            userLine("45@a#0", seq: 45, clientMsgID: nil),
+            userLine("45@b#0", seq: 45, clientMsgID: nil),
+            userLine("46#0", seq: 46, clientMsgID: "m-4"),
+            userLine("46#0", seq: 46, clientMsgID: "m-4"),
+        ]
+        let unchanged = try #require(ChatCache.withoutDuplicateUserProjections(
+            items: healthy, hasMore: false, history: "h", covered: 46
+        ))
+        #expect(unchanged == ChatCache.Snapshot(items: healthy, hasMore: false, history: "h", covered: 46))
+    }
+
+    @Test func webSocketZeroWatermarkBacklogReplacesSyntheticTailWithoutDuplicates() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ws-zero-watermark-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let model = AppModel(stateFolder: folder)
+        model.linksUpForTests = false
+        model.linkHooksForTests = (transport: { _ in throw APIError(status: 404, message: "unused") }, socket: { SyncSocket() })
+        model.connectOnly(.demo)
+        defer { for link in model.links { link.live.disconnect() } }
+
+        let group = model.groupIDs.first ?? ""
+        let key = SessionKey(group: group, machineID: "fixture", sessionID: "ws-zero-\(UUID())")
+        let store = model.chat(key)
+        defer {
+            #if DEBUG && os(iOS)
+            ProductionContinuityShadow.shared.close(store)
+            #endif
+            store.stopCaching()
+        }
+
+        // Initial WebSocket live push arrives with explicit committed_to_seq = 0.
+        let pushFrame = try JSONSerialization.data(withJSONObject: [
+            "type": "items", "machine_id": key.machineID, "session_id": key.sessionID,
+            "items": [
+                ["id": "1@live#0", "seq": 1, "role": "user", "kind": "text", "text": "hello", "client_msg_id": "m-zero"],
+                ["id": "2@live#0", "seq": 2, "role": "assistant", "kind": "thinking", "text": "working"],
+            ],
+            "history": "h1", "from_seq": 0, "to_seq": 2, "committed_to_seq": 0,
+        ])
+        let pushEvent = try #require(ServerEvent.decode(pushFrame))
+        model.handle(pushEvent.stamped(group), group: group)
+        #expect(store.covered == 2)
+        #expect(store.committedToSeq == 0)
+        #expect(store.stableCovered == 0)
+
+        // Reconnect backlog still carrying committed_to_seq = 0 preserves the watermark without duplicating items.
+        let stillLiveFrame = try JSONSerialization.data(withJSONObject: [
+            "type": "items", "machine_id": key.machineID, "session_id": key.sessionID,
+            "items": [
+                ["id": "1@live#0", "seq": 1, "role": "user", "kind": "text", "text": "hello", "client_msg_id": "m-zero"],
+                ["id": "2@live#0", "seq": 2, "role": "assistant", "kind": "thinking", "text": "working"],
+            ],
+            "backlog": true, "has_more": false, "history": "h1", "to_seq": 2, "committed_to_seq": 0,
+        ])
+        let stillLiveEvent = try #require(ServerEvent.decode(stillLiveFrame))
+        model.handle(stillLiveEvent.stamped(group), group: group)
+        #expect(store.items.map(\.id) == ["1@live#0", "2@live#0"])
+        #expect(store.committedToSeq == 0)
+
+        // Reconnect backlog after persistence (from_seq omitted, committed_to_seq omitted) replaces 1@live#0/2@live#0.
+        let persistedFrame = try JSONSerialization.data(withJSONObject: [
+            "type": "items", "machine_id": key.machineID, "session_id": key.sessionID,
+            "items": [
+                ["id": "1@disk#0", "seq": 1, "role": "user", "kind": "text", "text": "hello", "client_msg_id": "m-zero"],
+                ["id": "2@disk#0", "seq": 2, "role": "assistant", "kind": "text", "text": "done"],
+            ],
+            "backlog": true, "has_more": false, "history": "h1", "to_seq": 2,
+        ])
+        let persistedEvent = try #require(ServerEvent.decode(persistedFrame))
+        model.handle(persistedEvent.stamped(group), group: group)
+        #expect(store.items.map(\.id) == ["1@disk#0", "2@disk#0"])
+        #expect(store.covered == 2)
+        #expect(store.committedToSeq == nil)
+    }
+
+    @Test func prefixReplayAnchorsCutoffAtStableCoveredAndReplacesUncommittedTail() {
+        // 1. Direct prefix replay from seq 0 over a windowed store (firstSeq=90, committed=100, covered=110).
+        let store = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "prefix-watermark-\(UUID())"))
+        defer { store.stopCaching() }
+        let initialWindow = (90...100).map { makeItem("\($0)#0", seq: $0, text: "committed \($0)") }
+            + (101...110).map { makeItem("\($0)@live#0", seq: $0, kind: .thinking, text: "live \($0)") }
+        #expect(store.apply(initialWindow, span: ItemSpan(history: "h1", from: nil, to: 110, committedToSeq: 100),
+                            backlog: true, hasMore: true) == .none)
+        #expect(store.committedToSeq == 100 && store.covered == 110)
+
+        let replay = (1...100).map { makeItem("\($0)#0", seq: $0, text: "committed \($0)") }
+            + (101...110).map { makeItem("\($0)@disk#0", seq: $0, text: "persisted \($0)") }
+        #expect(store.apply(replay, span: ItemSpan(history: "h1", from: 0, to: 110)) == .none)
+        #expect(store.items.first?.seq == 90)
+        #expect(store.items.count == 21)
+        #expect(store.items.filter { $0.seq > 100 }.map(\.id) == (101...110).map { "\($0)@disk#0" })
+        #expect(!store.items.contains { $0.id.contains("@live") })
+        #expect(store.committedToSeq == nil && store.covered == 110)
+
+        // 2. Prefix replay continuing after a history-switch reload whose latest page still carries a watermark.
+        let switched = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "prefix-switch-\(UUID())"))
+        defer { switched.stopCaching() }
+        #expect(switched.apply([makeItem("1#0", seq: 1, text: "old")],
+                               span: ItemSpan(history: "h-old", from: nil, to: 1), backlog: true, hasMore: true) == .none)
+        let firstChunk = (1...50).map { makeItem("\($0)#0", seq: $0, text: "new \($0)") }
+        #expect(switched.apply(firstChunk, span: ItemSpan(history: "h-new", from: 0, to: 50), moreAfter: true) == .reload)
+
+        let reloadedWindow = (90...100).map { makeItem("\($0)#0", seq: $0, text: "new \($0)") }
+            + (101...110).map { makeItem("\($0)@live#0", seq: $0, kind: .thinking, text: "live \($0)") }
+        switched.replace(with: reloadedWindow, hasMore: true,
+                         span: ItemSpan(history: "h-new", from: nil, to: 110, committedToSeq: 100))
+        #expect(switched.committedToSeq == 100 && switched.covered == 110)
+
+        let remainingReplay = (51...100).map { makeItem("\($0)#0", seq: $0, text: "new \($0)") }
+            + (101...110).map { makeItem("\($0)@disk#0", seq: $0, text: "disk \($0)") }
+        #expect(switched.apply(remainingReplay, span: ItemSpan(history: "h-new", from: 50, to: 110)) == .none)
+        #expect(switched.items.first?.seq == 90)
+        #expect(switched.items.filter { $0.seq > 100 }.map(\.id) == (101...110).map { "\($0)@disk#0" })
+        #expect(switched.committedToSeq == nil && switched.covered == 110)
+    }
+
+    @Test func prefixReplayEndingAtWatermarkTriggersReloadToDropStaleProjection() {
+        // Window 90..110 with committedToSeq=100, covered=110: a complete prefix replay ending at to=100 leaves
+        // tail.isEmpty && to <= cutoff, so it must trigger .reload instead of returning .none with stale 101..110.
+        let store = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "prefix-shrink-\(UUID())"))
+        defer { store.stopCaching() }
+        let window = (90...100).map { makeItem("\($0)#0", seq: $0, text: "committed \($0)") }
+            + (101...110).map { makeItem("\($0)@live#0", seq: $0, kind: .thinking, text: "live \($0)") }
+        #expect(store.apply(window, span: ItemSpan(history: "h1", from: nil, to: 110, committedToSeq: 100),
+                            backlog: true, hasMore: true) == .none)
+
+        let completeToWatermark = (1...100).map { makeItem("\($0)#0", seq: $0, text: "committed \($0)") }
+        #expect(store.apply(completeToWatermark, span: ItemSpan(history: "h1", from: 0, to: 100)) == .reload)
+
+        // Multi-frame prefix replay: intermediate chunk (batchMore: true) waits with .none, then final chunk ending
+        // at to=100 (batchMore: false) triggers .reload.
+        let multi = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "prefix-multi-shrink-\(UUID())"))
+        defer { multi.stopCaching() }
+        #expect(multi.apply(window, span: ItemSpan(history: "h1", from: nil, to: 110, committedToSeq: 100),
+                            backlog: true, hasMore: true) == .none)
+        #expect(multi.apply((1...50).map { makeItem("\($0)#0", seq: $0, text: "committed \($0)") },
+                            span: ItemSpan(history: "h1", from: 0, to: 50), batchMore: true) == .none)
+        #expect(multi.apply((51...100).map { makeItem("\($0)#0", seq: $0, text: "committed \($0)") },
+                            span: ItemSpan(history: "h1", from: 50, to: 100), batchMore: false) == .reload)
+
+        // History-switch reload followed by remaining prefix replay ending at to=100 also triggers .reload.
+        let switched = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "prefix-switch-shrink-\(UUID())"))
+        defer { switched.stopCaching() }
+        #expect(switched.apply([makeItem("old#0", seq: 1, text: "old")],
+                               span: ItemSpan(history: "h-old", from: nil, to: 1), backlog: true, hasMore: true) == .none)
+        #expect(switched.apply((1...50).map { makeItem("\($0)#0", seq: $0, text: "new \($0)") },
+                               span: ItemSpan(history: "h-new", from: 0, to: 50), batchMore: true) == .reload)
+        switched.replace(with: window, hasMore: true,
+                         span: ItemSpan(history: "h-new", from: nil, to: 110, committedToSeq: 100))
+        #expect(switched.apply((51...100).map { makeItem("\($0)#0", seq: $0, text: "new \($0)") },
+                               span: ItemSpan(history: "h-new", from: 50, to: 100)) == .reload)
+    }
+
+    @Test func wsMultiFrameBatchMoreContinuesRereadWithoutPrematureReloadAndDetectsFinalShrink() {
+        let initial = [makeItem("40#0", seq: 40, text: "committed")]
+            + (41...50).map { makeItem("\($0)@live#0", seq: $0, kind: .thinking, text: "live \($0)") }
+
+        // Sub-case A: WS multi-page backlog / split frames 40->44 (batch_more=true) then 44->50 (batch_more=false)
+        // replace all uncommitted items without triggering a premature reload or leaving duplicates.
+        let fullStore = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "ws-batch-more-full-\(UUID())"))
+        defer { fullStore.stopCaching() }
+        #expect(fullStore.apply(initial, span: ItemSpan(history: "h1", from: nil, to: 50, committedToSeq: 40),
+                                backlog: true, hasMore: false) == .none)
+        #expect(fullStore.apply((41...44).map { makeItem("\($0)@disk#0", seq: $0, text: "disk \($0)") },
+                                span: ItemSpan(history: "h1", from: 40, to: 44), backlog: true,
+                                moreAfter: false, batchMore: true) == .none)
+        #expect(fullStore.committedToSeq == 40)
+        #expect(fullStore.items.filter { $0.seq <= 44 }.map(\.id) == ["40#0"] + (41...44).map { "\($0)@disk#0" })
+
+        #expect(fullStore.apply((45...50).map { makeItem("\($0)@disk#0", seq: $0, text: "disk \($0)") },
+                                span: ItemSpan(history: "h1", from: 44, to: 50), backlog: true,
+                                moreAfter: false, batchMore: false) == .none)
+        #expect(fullStore.committedToSeq == nil && fullStore.covered == 50)
+        #expect(fullStore.items.map(\.id) == ["40#0"] + (41...50).map { "\($0)@disk#0" })
+
+        // Sub-case B: WS multi-page backlog 40->44 (batch_more=true) then final shrunk frame 44->47 (batch_more=false)
+        // waits on frame 1 and triggers .reload on frame 2.
+        let shrinkStore = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "ws-batch-more-shrink-\(UUID())"))
+        defer { shrinkStore.stopCaching() }
+        #expect(shrinkStore.apply(initial, span: ItemSpan(history: "h1", from: nil, to: 50, committedToSeq: 40),
+                                  backlog: true, hasMore: false) == .none)
+        #expect(shrinkStore.apply((41...44).map { makeItem("\($0)@disk#0", seq: $0, text: "disk \($0)") },
+                                  span: ItemSpan(history: "h1", from: 40, to: 44), backlog: true,
+                                  moreAfter: false, batchMore: true) == .none)
+        #expect(shrinkStore.apply((45...47).map { makeItem("\($0)@disk#0", seq: $0, text: "disk \($0)") },
+                                  span: ItemSpan(history: "h1", from: 44, to: 47), backlog: true,
+                                  moreAfter: false, batchMore: false) == .reload)
+
+        // Sub-case C: oversized multi-block seq 41 (41#0, 41#1) split across batch_more frames must NOT advance
+        // committedToSeq to 41 on chunk 1, so a mid-split reconnect still subscribes from 40 and never skips 41#1.
+        let splitSeqInitial = [
+            makeItem("40#0", seq: 40, text: "committed"),
+            makeItem("41@live#0", seq: 41, kind: .thinking, text: "live block 0"),
+            makeItem("41@live#1", seq: 41, kind: .text, text: "live block 1"),
+            makeItem("42@live#0", seq: 42, kind: .text, text: "live 42"),
+        ]
+        let splitStore = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "ws-split-seq-\(UUID())"))
+        defer { splitStore.stopCaching() }
+        #expect(splitStore.apply(splitSeqInitial, span: ItemSpan(history: "h1", from: nil, to: 42, committedToSeq: 40),
+                                 backlog: true, hasMore: false) == .none)
+        // Chunk 1 carries only 41#0 with server committed_to_seq=42 and batch_more=true.
+        #expect(splitStore.apply([makeItem("41@disk#0", seq: 41, kind: .thinking, text: "disk block 0")],
+                                 span: ItemSpan(history: "h1", from: 40, to: 41, committedToSeq: 42),
+                                 backlog: true, moreAfter: false, batchMore: true) == .none)
+        #expect(splitStore.committedToSeq == 40)
+        #expect(splitStore.stableCovered == 40)
+
+        // Chunk 2 arrives contiguously (from=41, to=42, batch_more=false) carrying 41#1 and 42#0 without dropping 41#0.
+        #expect(splitStore.apply([
+            makeItem("41@disk#1", seq: 41, kind: .text, text: "disk block 1"),
+            makeItem("42@disk#0", seq: 42, kind: .text, text: "disk 42"),
+        ], span: ItemSpan(history: "h1", from: 41, to: 42), backlog: true, moreAfter: false, batchMore: false) == .none)
+        #expect(splitStore.committedToSeq == nil && splitStore.covered == 42)
+        #expect(splitStore.items.map(\.id) == ["40#0", "41@disk#0", "41@disk#1", "42@disk#0"])
+    }
+
+    @Test func rereadAndSameHistoryReplacePreserveSupervisionUserEvidence() {
+        // 1. Incremental re-read dropping an uncommitted item and an opened promoted fold must monotonically preserve
+        // `supervisionUser` on both the same-ID replacement item and work items inside the dropped opened fold.
+        let store = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "supervision-reread-\(UUID())"))
+        defer { store.stopCaching() }
+        var promotedItem = makeItem("41@live#0", seq: 41, kind: .thinking, text: "live step")
+        promotedItem.supervisionUser = true
+        var promotedFold = makeItem("fold:42#0", seq: 42, kind: .fold, text: nil)
+        var foldMeta = Fold(items: 2, tools: 2, thoughts: 0, until: nil, throughSeq: 43, throughID: "43#0")
+        foldMeta.supervisionUser = true
+        promotedFold.fold = foldMeta
+        promotedFold.supervisionUser = true
+
+        #expect(store.apply([
+            makeItem("40#0", seq: 40, text: "committed"),
+            promotedItem,
+            promotedFold,
+        ], span: ItemSpan(history: "h1", from: nil, to: 43, committedToSeq: 40), backlog: true, hasMore: false) == .none)
+        // Expand the promoted fold into `opened` so dropUncommittedTail removes it from `opened`.
+        store.unfold(promotedFold, into: [
+            makeItem("42@live#0", seq: 42, kind: .toolUse, text: "call"),
+            makeItem("43@live#0", seq: 43, kind: .toolResult, text: "result"),
+        ])
+
+        // Re-read returns same-ID 41@live#0 and persisted 42@disk#0 / 43@disk#0 omitting `supervisionUser`.
+        #expect(store.apply([
+            makeItem("41@live#0", seq: 41, kind: .thinking, text: "live step persisted"),
+            makeItem("42@disk#0", seq: 42, kind: .toolUse, text: "call"),
+            makeItem("43@disk#0", seq: 43, kind: .toolResult, text: "result"),
+        ], span: ItemSpan(history: "h1", from: 40, to: 43)) == .none)
+        #expect(store.items.first(where: { $0.id == "41@live#0" })?.supervisionUser == true)
+        #expect(store.items.first(where: { $0.id == "42@disk#0" })?.supervisionUser == true)
+        #expect(store.items.first(where: { $0.id == "43@disk#0" })?.supervisionUser == true)
+
+        // 2. Same-generation replaceNative also preserves `supervisionUser` when the refreshed page omits it.
+        store.replace(with: [
+            makeItem("40#0", seq: 40, text: "committed"),
+            makeItem("41@live#0", seq: 41, kind: .thinking, text: "reloaded"),
+        ], hasMore: false, span: ItemSpan(history: "h1", from: nil, to: 41))
+        #expect(store.items.first(where: { $0.id == "41@live#0" })?.supervisionUser == true)
+    }
+
+    @Test func cappedRereadTriggersReloadOnFinalShrinkAndNeverSkipsRaisedWatermarkGap() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "capped-reread-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        // Scenario A: committed=40, covered=50 -> capped page 40->44, then final page 44->47 must trigger .reload.
+        let shrinkStore = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "capped-shrink-\(UUID())"))
+        defer { shrinkStore.stopCaching() }
+        let initialShrink = [makeItem("40#0", seq: 40, text: "committed")]
+            + (41...50).map { makeItem("\($0)@live#0", seq: $0, kind: .thinking, text: "live \($0)") }
+        #expect(shrinkStore.apply(initialShrink, span: ItemSpan(history: "h1", from: nil, to: 50, committedToSeq: 40),
+                                  backlog: true, hasMore: false) == .none)
+        #expect(shrinkStore.apply((41...44).map { makeItem("\($0)@disk#0", seq: $0, text: "disk \($0)") },
+                                  span: ItemSpan(history: "h1", from: 40, to: 44), moreAfter: true) == .fill)
+        #expect(shrinkStore.apply((45...47).map { makeItem("\($0)@disk#0", seq: $0, text: "disk \($0)") },
+                                  span: ItemSpan(history: "h1", from: 44, to: 47), moreAfter: false) == .reload)
+        shrinkStore.replace(with: [makeItem("40#0", seq: 40, text: "committed")]
+            + (41...47).map { makeItem("\($0)@disk#0", seq: $0, text: "disk \($0)") },
+            hasMore: false, span: ItemSpan(history: "h1", from: nil, to: 47))
+        #expect(shrinkStore.items.map(\.seq) == Array(40...47))
+        #expect(shrinkStore.committedToSeq == nil && shrinkStore.covered == 47)
+
+        // Scenario B (aligns with hub sessioncache cache_test.go): committed=3, covered=10; capped page 1 reads
+        // through to=5 while reporting a raised committed_to_seq=8. Neither cache nor fill may jump past 5 to 8.
+        let raisedKey = SessionKey(machineID: "fixture", sessionID: "raised-watermark-\(UUID())")
+        let raisedStore = ChatStore(key: raisedKey, cacheFolder: folder)
+        defer { raisedStore.stopCaching() }
+        let initialRaised = (1...3).map { makeItem("\($0)#0", seq: $0, text: "committed \($0)") }
+            + (4...10).map { makeItem("\($0)@live#0", seq: $0, kind: .thinking, text: "live \($0)") }
+        #expect(raisedStore.apply(initialRaised, span: ItemSpan(history: "h1", from: nil, to: 10, committedToSeq: 3),
+                                  backlog: true, hasMore: false) == .none)
+
+        #expect(raisedStore.apply([
+            makeItem("4@disk#0", seq: 4, text: "disk 4"),
+            makeItem("5@disk#0", seq: 5, text: "disk 5"),
+        ], span: ItemSpan(history: "h1", from: 3, to: 5, committedToSeq: 8), moreAfter: true) == .fill)
+        #expect(raisedStore.committedToSeq == 5)
+        #expect(raisedStore.stableCovered == 5)
+
+        // Disk cache must stop at 5 and never persist unreplaced projections 6@live..8@live.
+        raisedStore.flushCache()
+        await CacheWrites.drain()
+        let cachedMid = try #require(ChatCache.load(raisedKey, in: folder))
+        #expect(cachedMid.covered == 5)
+        #expect(cachedMid.items.map(\.id) == ["1#0", "2#0", "3#0", "4@disk#0", "5@disk#0"])
+
+        // A skipped continuation from 8 must not settle the watermark or drop the unreplaced 6..8 frontier.
+        #expect(raisedStore.apply([
+            makeItem("9@disk#0", seq: 9, text: "disk 9"),
+            makeItem("10@disk#0", seq: 10, text: "disk 10"),
+        ], span: ItemSpan(history: "h1", from: 8, to: 10), moreAfter: false) == .none)
+        #expect(raisedStore.committedToSeq == 5)
+
+        // Legal continuation from 5 replaces 6..10 and settles cleanly.
+        #expect(raisedStore.apply((6...10).map { makeItem("\($0)@disk#0", seq: $0, text: "disk \($0)") },
+                                  span: ItemSpan(history: "h1", from: 5, to: 10), moreAfter: false) == .none)
+        #expect(raisedStore.committedToSeq == nil && raisedStore.covered == 10)
+        #expect(!raisedStore.items.contains { $0.id.contains("@live") })
+
+        // End-to-end AppModel.fill: page 1 (to=5, committed_to_seq=8) must continue at after_seq=5, not 8.
+        let model = AppModel(stateFolder: folder)
+        model.linksUpForTests = false
+        let queries = Mutex<[String]>([])
+        model.linkHooksForTests = (
+            transport: { request in
+                guard request.path.hasSuffix("/items"), let after = request.query["after_seq"] else {
+                    throw APIError(status: 404, message: "ignored")
+                }
+                queries.withLock { $0.append(after) }
+                let body: [String: Any]
+                if after == "3" {
+                    body = [
+                        "items": [
+                            ["id": "4@disk#0", "seq": 4, "role": "assistant", "kind": "text", "text": "disk 4"],
+                            ["id": "5@disk#0", "seq": 5, "role": "assistant", "kind": "text", "text": "disk 5"],
+                        ],
+                        "history": "h1", "from_seq": 3, "to_seq": 5, "committed_to_seq": 8, "more_after": true,
+                    ]
+                } else {
+                    body = [
+                        "items": (6...10).map { ["id": "\($0)@disk#0", "seq": $0, "role": "assistant", "kind": "text", "text": "disk \($0)"] },
+                        "history": "h1", "from_seq": 5, "to_seq": 10, "more_after": false,
+                    ]
+                }
+                return try JSONSerialization.data(withJSONObject: body)
+            },
+            socket: { SyncSocket() }
+        )
+        model.connectOnly(.demo)
+        defer { for link in model.links { link.live.disconnect() } }
+
+        let fillKey = SessionKey(machineID: "fixture", sessionID: "fill-raised-\(UUID())")
+        let fillStore = model.chat(fillKey)
+        defer {
+            #if DEBUG && os(iOS)
+            ProductionContinuityShadow.shared.close(fillStore)
+            #endif
+            fillStore.stopCaching()
+        }
+        #expect(fillStore.apply(initialRaised, span: ItemSpan(history: "h1", from: nil, to: 10, committedToSeq: 3),
+                                backlog: true, hasMore: false) == .none)
+        await model.fill(fillKey)
+        #expect(queries.withLock { $0 } == ["3", "5"])
+        #expect(fillStore.items.map(\.id) == ["1#0", "2#0", "3#0"] + (4...10).map { "\($0)@disk#0" })
+        #expect(fillStore.committedToSeq == nil && fillStore.covered == 10)
+
+        // Scenario C (symmetric): committed advances 3->5 while capped page 1 reads further through to=7.
+        // Page 2 must continue at after_seq=7 rather than falling back to stableCovered=5 and re-reading 5->7.
+        let aheadQueries = Mutex<[String]>([])
+        let aheadModel = AppModel(stateFolder: folder)
+        aheadModel.linksUpForTests = false
+        aheadModel.linkHooksForTests = (
+            transport: { request in
+                guard request.path.hasSuffix("/items"), let after = request.query["after_seq"] else {
+                    throw APIError(status: 404, message: "ignored")
+                }
+                aheadQueries.withLock { $0.append(after) }
+                let body: [String: Any]
+                if after == "3" {
+                    body = [
+                        "items": (4...7).map { ["id": "\($0)@disk#0", "seq": $0, "role": "assistant", "kind": "text", "text": "disk \($0)"] },
+                        "history": "h1", "from_seq": 3, "to_seq": 7, "committed_to_seq": 5, "more_after": true,
+                    ]
+                } else {
+                    body = [
+                        "items": (8...10).map { ["id": "\($0)@disk#0", "seq": $0, "role": "assistant", "kind": "text", "text": "disk \($0)"] },
+                        "history": "h1", "from_seq": 7, "to_seq": 10, "more_after": false,
+                    ]
+                }
+                return try JSONSerialization.data(withJSONObject: body)
+            },
+            socket: { SyncSocket() }
+        )
+        aheadModel.connectOnly(.demo)
+        defer { for link in aheadModel.links { link.live.disconnect() } }
+
+        let aheadKey = SessionKey(machineID: "fixture", sessionID: "fill-ahead-\(UUID())")
+        let aheadStore = aheadModel.chat(aheadKey)
+        defer {
+            #if DEBUG && os(iOS)
+            ProductionContinuityShadow.shared.close(aheadStore)
+            #endif
+            aheadStore.stopCaching()
+        }
+        #expect(aheadStore.apply(initialRaised, span: ItemSpan(history: "h1", from: nil, to: 10, committedToSeq: 3),
+                                 backlog: true, hasMore: false) == .none)
+        await aheadModel.fill(aheadKey)
+        #expect(aheadQueries.withLock { $0 } == ["3", "7"])
+        #expect(aheadStore.items.map(\.id) == ["1#0", "2#0", "3#0"] + (4...10).map { "\($0)@disk#0" })
+        #expect(aheadStore.committedToSeq == nil && aheadStore.covered == 10)
+        await CacheWrites.drain()
+    }
+
+    @Test func crossHistoryFallbackReplaceDropsOldGenerationWatermarkAndCursor() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "fallback-history-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let key = SessionKey(machineID: "fixture", sessionID: "fallback-cross-history-\(UUID())")
+        let store = ChatStore(key: key, cacheFolder: folder)
+        defer { store.stopCaching() }
+
+        #expect(store.apply([
+            makeItem("40#0", seq: 40, text: "old committed"),
+            makeItem("41@live#0", seq: 41, kind: .thinking, text: "old live"),
+            makeItem("50@live#0", seq: 50, kind: .thinking, text: "old tail"),
+        ], span: ItemSpan(history: "h1", from: nil, to: 50, committedToSeq: 40), backlog: true, hasMore: true) == .none)
+        #expect(store.apply([makeItem("41@disk#0", seq: 41, text: "old disk")],
+                            span: ItemSpan(history: "h1", from: 40, to: 41), moreAfter: true) == .fill)
+        store.flushCache()
+        await CacheWrites.drain()
+        let savedBeforeFallback = try #require(ChatCache.load(key, in: folder))
+
+        // Degraded cross-history reload replaces visible items with the new generation but must clear h1's covered,
+        // committedToSeq, and rereadThrough so the subsequent authoritative h2 page is not judged against h1's seqs.
+        store.replace(with: [makeItem("1#fb", seq: 1, text: "degraded new gen")],
+                      hasMore: false, span: ItemSpan(history: "h2", from: nil, to: 5), fallback: true)
+        #expect(store.history == "h2")
+        #expect(store.partial && !store.anchored && !store.loadedOnce)
+        #expect(store.covered == 0)
+        #expect(store.committedToSeq == nil)
+        #expect(store.stableCovered == 0)
+        await CacheWrites.drain()
+        #expect(ChatCache.load(key, in: folder)?.history == savedBeforeFallback.history)
+
+        // Next authoritative h2 page (to=10) replaces degraded fallback rows instead of merging `1#fb` beside `1#0`.
+        #expect(store.apply([
+            makeItem("1#0", seq: 1, text: "real h2 1"),
+            makeItem("10#0", seq: 10, text: "real h2 10"),
+        ], span: ItemSpan(history: "h2", from: nil, to: 10), backlog: true, hasMore: false) == .none)
+        #expect(store.anchored && !store.partial)
+        #expect(store.covered == 10 && store.committedToSeq == nil)
+        #expect(store.items.map(\.id) == ["1#0", "10#0"])
+
+        // Same-history fallback carrying higher-seq degraded rows (20#fb) is also replaced whole without keeping 20#fb,
+        // and a previously scheduled throttled cache save must never flush fallback items to disk.
+        let throttleKey = SessionKey(machineID: "fixture", sessionID: "fallback-throttle-\(UUID())")
+        let throttleStore = ChatStore(key: throttleKey, cacheFolder: folder)
+        defer { throttleStore.stopCaching() }
+        #expect(throttleStore.apply([makeItem("1#0", seq: 1, text: "healthy")],
+                                    span: ItemSpan(history: "h1", from: nil, to: 1), backlog: true, hasMore: false) == .none)
+        throttleStore.flushCache()
+        await CacheWrites.drain()
+        // Trigger a new throttled save (not yet flushed), then mutate in-memory items with a degraded fallback page.
+        #expect(throttleStore.apply([makeItem("2#0", seq: 2, text: "healthy 2")],
+                                    span: ItemSpan(history: "h1", from: 1, to: 2)) == .none)
+        throttleStore.replace(with: [
+            makeItem("1#fb", seq: 1, text: "degraded 1"),
+            makeItem("20#fb", seq: 20, text: "degraded high"),
+        ], hasMore: false, span: ItemSpan(history: "h1", from: nil, to: 20), fallback: true)
+        throttleStore.flushCache()
+        await CacheWrites.drain()
+        #expect(ChatCache.load(throttleKey, in: folder)?.items.map(\.id) == ["1#0"])
+
+        // Next authoritative latest page removes both 1#fb and higher-seq 20#fb.
+        #expect(throttleStore.apply([
+            makeItem("1#0", seq: 1, text: "healthy"),
+            makeItem("2#0", seq: 2, text: "healthy 2"),
+        ], span: ItemSpan(history: "h1", from: nil, to: 2), backlog: true, hasMore: false) == .none)
+        #expect(throttleStore.items.map(\.id) == ["1#0", "2#0"])
+        #expect(throttleStore.anchored && !throttleStore.partial && throttleStore.covered == 2)
+
+        // AppModel.applyPrefetch also preserves fallback=true without advancing covered or clearing committedToSeq.
+        let model = AppModel(stateFolder: folder)
+        model.linksUpForTests = false
+        let prefetchStore = model.chat(SessionKey(machineID: "fixture", sessionID: "prefetch-fallback-\(UUID())"))
+        defer {
+            #if DEBUG && os(iOS)
+            ProductionContinuityShadow.shared.close(prefetchStore)
+            #endif
+            prefetchStore.stopCaching()
+        }
+        #expect(prefetchStore.apply([
+            makeItem("40#0", seq: 40, text: "committed"),
+            makeItem("42@live#0", seq: 42, kind: .thinking, text: "live"),
+        ], span: ItemSpan(history: "h1", from: nil, to: 42, committedToSeq: 40), backlog: true, hasMore: false) == .none)
+        _ = model.applyPrefetch(prefetchStore, items: [makeItem("43#fb", seq: 43, text: "degraded")],
+                                span: ItemSpan(history: "h1", from: 40, to: 43), moreAfter: false, fallback: true)
+        #expect(prefetchStore.partial)
+        #expect(prefetchStore.covered == 42)
+        #expect(prefetchStore.committedToSeq == 40)
+    }
+
+    @Test func committedSnapshotDropsCrossWatermarkFoldAndPullsCursorBack() {
+        var spanningFold = makeItem("fold:40#0", seq: 40, kind: .fold, text: nil)
+        spanningFold.fold = Fold(items: 3, tools: 2, thoughts: 1, until: nil, throughSeq: 42, throughID: "42#0")
+        var committedFold = makeItem("fold:38#0", seq: 38, kind: .fold, text: nil)
+        committedFold.fold = Fold(items: 2, tools: 1, thoughts: 1, until: nil, throughSeq: 39, throughID: "39#0")
+        let anchor = makeItem("37#0", seq: 37, role: "user", text: "prompt")
+
+        let clipped = ChatCache.committedSnapshot(
+            items: [anchor, committedFold, spanningFold],
+            hasMore: true,
+            history: "h1",
+            covered: 42,
+            committedToSeq: 40
+        )
+        #expect(clipped.items.map(\.id) == ["37#0", "fold:38#0"])
+        #expect(clipped.covered == 39)
+
+        // A fold ending right at committedToSeq is fully committed and stays in the snapshot.
+        var exactFold = makeItem("fold:39#0", seq: 39, kind: .fold, text: nil)
+        exactFold.fold = Fold(items: 2, tools: 1, thoughts: 1, until: nil, throughSeq: 40, throughID: "40#0")
+        let kept = ChatCache.committedSnapshot(
+            items: [anchor, exactFold, makeItem("41@live#0", seq: 41, kind: .thinking, text: "live")],
+            hasMore: false,
+            history: "h1",
+            covered: 41,
+            committedToSeq: 40
+        )
+        #expect(kept.items.map(\.id) == ["37#0", "fold:39#0"])
+        #expect(kept.covered == 40)
+
+        // A plan-bearing fold with retainedFromSeq=39 and seq=43 straddles committedToSeq=40 even though item.seq > 40:
+        // the fixed-point loop must pull safeCovered back to 38 (and drop the fold).
+        var planFold = makeItem("fold:43#0", seq: 43, kind: .fold, text: nil)
+        var planMeta = Fold(items: 4, tools: 2, thoughts: 2, until: nil, throughSeq: 43, throughID: "43#0")
+        planMeta.retainedFromSeq = 39
+        planFold.fold = planMeta
+        let keep38 = makeItem("38#0", seq: 38, role: "assistant", text: "safe 38")
+        let planClipped = ChatCache.committedSnapshot(
+            items: [anchor, keep38, planFold],
+            hasMore: true,
+            history: "h1",
+            covered: 43,
+            committedToSeq: 40
+        )
+        #expect(planClipped.covered == 38)
+        #expect(planClipped.items.map(\.id) == ["37#0", "38#0"])
+
+        // Cascading fixed-point pullback: pulling safeCovered to 38 exposes an earlier fold (37..39), pulling to 36.
+        var earlierFold = makeItem("fold:37#0", seq: 37, kind: .fold, text: nil)
+        earlierFold.fold = Fold(items: 3, tools: 1, thoughts: 2, until: nil, throughSeq: 39, throughID: "39#0")
+        let keep36 = makeItem("36#0", seq: 36, role: "user", text: "prompt 36")
+        let cascaded = ChatCache.committedSnapshot(
+            items: [keep36, earlierFold, planFold],
+            hasMore: true,
+            history: "h1",
+            covered: 43,
+            committedToSeq: 40
+        )
+        #expect(cascaded.covered == 36)
+        #expect(cascaded.items.map(\.id) == ["36#0"])
+    }
+
+    @Test func crossWatermarkVisibleFoldReloadsWhenUncoveredAndDropsWhenCovered() {
+        var spanningFold = makeItem("fold:40#0", seq: 40, kind: .fold, text: nil)
+        spanningFold.fold = Fold(items: 3, tools: 2, thoughts: 1, until: nil, throughSeq: 42, throughID: "42#0")
+        var planFold = makeItem("fold:41#0", seq: 41, kind: .fold, text: nil)
+        var planMeta = Fold(items: 4, tools: 2, thoughts: 2, until: nil, throughSeq: 42, throughID: "42#0")
+        planMeta.retainedFromSeq = 39
+        planFold.fold = planMeta
+
+        // Incremental re-read starting at from=40 cannot cover fold start 40 (or retainedFromSeq 39): must .reload.
+        let uncoveredStore = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "fold-uncovered-\(UUID())"))
+        defer { uncoveredStore.stopCaching() }
+        #expect(uncoveredStore.apply([makeItem("38#0", seq: 38, text: "ok"), spanningFold],
+                                     span: ItemSpan(history: "h1", from: nil, to: 42, committedToSeq: 40),
+                                     backlog: true, hasMore: false) == .none)
+        #expect(uncoveredStore.apply([
+            makeItem("41@disk#0", seq: 41, text: "disk 41"),
+            makeItem("42@disk#0", seq: 42, text: "disk 42"),
+        ], span: ItemSpan(history: "h1", from: 40, to: 42)) == .reload)
+
+        // Incremental re-read starting strictly before fold start (from=38 < 39) covers it and drops it cleanly.
+        let coveredStore = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "fold-covered-\(UUID())"))
+        defer { coveredStore.stopCaching() }
+        #expect(coveredStore.apply([makeItem("38#0", seq: 38, text: "ok"), planFold],
+                                   span: ItemSpan(history: "h1", from: nil, to: 42, committedToSeq: 40),
+                                   backlog: true, hasMore: false) == .none)
+        #expect(coveredStore.apply([
+            makeItem("39@disk#0", seq: 39, text: "disk 39"),
+            makeItem("40@disk#0", seq: 40, text: "disk 40"),
+            makeItem("41@disk#0", seq: 41, text: "disk 41"),
+            makeItem("42@disk#0", seq: 42, text: "disk 42"),
+        ], span: ItemSpan(history: "h1", from: 38, to: 42)) == .none)
+        #expect(coveredStore.items.map(\.id) == ["38#0", "39@disk#0", "40@disk#0", "41@disk#0", "42@disk#0"])
+        #expect(coveredStore.committedToSeq == nil)
+
+        // Authoritative latest page starting past fold start (seq=41 > 40) replaces whole so no hole or dirty fold stays.
+        let latestStore = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "fold-latest-\(UUID())"))
+        defer { latestStore.stopCaching() }
+        #expect(latestStore.apply([makeItem("38#0", seq: 38, text: "ok"), spanningFold],
+                                  span: ItemSpan(history: "h1", from: nil, to: 42, committedToSeq: 40),
+                                  backlog: true, hasMore: false) == .none)
+        #expect(latestStore.apply([
+            makeItem("41@disk#0", seq: 41, text: "disk 41"),
+            makeItem("42@disk#0", seq: 42, text: "disk 42"),
+        ], span: ItemSpan(history: "h1", from: nil, to: 42), backlog: true, hasMore: true) == .none)
+        #expect(latestStore.items.map(\.id) == ["41@disk#0", "42@disk#0"])
+        #expect(latestStore.committedToSeq == nil)
+
+        // Prefix replay trimmed at cutoff=40 also cannot cover a visible fold starting at seq=40: must .reload.
+        let prefixFoldStore = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "fold-prefix-\(UUID())"))
+        defer { prefixFoldStore.stopCaching() }
+        #expect(prefixFoldStore.apply([makeItem("38#0", seq: 38, text: "ok"), spanningFold],
+                                      span: ItemSpan(history: "h1", from: nil, to: 42, committedToSeq: 40),
+                                      backlog: true, hasMore: true) == .none)
+        let replayItems = (1...40).map { makeItem("\($0)#0", seq: $0, text: "line \($0)") }
+            + [makeItem("41@disk#0", seq: 41, text: "disk 41"), makeItem("42@disk#0", seq: 42, text: "disk 42")]
+        #expect(prefixFoldStore.apply(replayItems, span: ItemSpan(history: "h1", from: 0, to: 42)) == .reload)
+
+        // Dropping a cross-watermark server background fold also clears its session-memory expansion state.
+        var bgFold = makeItem("bgfold:40#0", seq: 40, kind: .fold, text: nil)
+        bgFold.fold = Fold(items: 3, tools: 1, thoughts: 0, until: nil, throughSeq: 42, throughID: "42#0",
+                           scope: "background", rounds: 2)
+        let bgStore = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "bgfold-drop-\(UUID())"))
+        defer { bgStore.stopCaching() }
+        #expect(bgStore.apply([makeItem("38#0", seq: 38, text: "ok"), bgFold],
+                              span: ItemSpan(history: "h1", from: nil, to: 42, committedToSeq: 40),
+                              backlog: true, hasMore: false) == .none)
+        bgStore.applyBackgroundFoldPage(bgFold.id,
+                                        page: ExpandedBackgroundFold(items: [makeItem("41@exp#0", seq: 41, text: "expanded")],
+                                                                     more: false, nextFrom: nil),
+                                        continuation: false)
+        #expect(bgStore.loadedBackgroundFold(bgFold.id) != nil)
+        #expect(bgStore.apply([
+            makeItem("40@disk#0", seq: 40, text: "disk 40"),
+            makeItem("41@disk#0", seq: 41, text: "disk 41"),
+            makeItem("42@disk#0", seq: 42, text: "disk 42"),
+        ], span: ItemSpan(history: "h1", from: 39, to: 42)) == .none)
+        #expect(bgStore.items.map(\.id) == ["38#0", "40@disk#0", "41@disk#0", "42@disk#0"])
+        #expect(bgStore.loadedBackgroundFold(bgFold.id) == nil)
+        #expect(bgStore.committedToSeq == nil)
+    }
+
+    @Test func sameIDRereadDoesNotConsumeNewerPendingMessageViaTextFallback() {
+        let store = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "pending-same-id-\(UUID())"))
+        defer { store.stopCaching() }
+
+        // Display an uncommitted user item without client_msg_id.
+        let existingUser = makeItem("41@live#0", seq: 41, role: "user", kind: .text, text: "Continue", clientMsgID: nil)
+        let liveStep = makeItem("42@live#0", seq: 42, kind: .thinking, text: "working")
+        #expect(store.apply([
+            makeItem("40#0", seq: 40, text: "previous"),
+            existingUser,
+            liveStep,
+        ], span: ItemSpan(history: "h1", from: nil, to: 42, committedToSeq: 40), backlog: true, hasMore: false) == .none)
+
+        // User sends a second "Continue" while 41@live#0 is still uncommitted.
+        let newerPending = PendingMessage(text: "Continue", images: [], state: .sending)
+        store.pending = [newerPending]
+
+        // Incremental re-read returning the same id "41@live#0" must not treat it as newly arrived or consume pending.
+        #expect(store.apply([existingUser, liveStep],
+                            span: ItemSpan(history: "h1", from: 40, to: 42, committedToSeq: 40)) == .none)
+        #expect(store.pending.map(\.id) == [newerPending.id])
+
+        // Authoritative latest page returning the same id "41@live#0" also leaves the newer pending bubble intact.
+        #expect(store.apply([makeItem("40#0", seq: 40, text: "previous"), existingUser, liveStep],
+                            span: ItemSpan(history: "h1", from: nil, to: 42, committedToSeq: 40),
+                            backlog: true, hasMore: false) == .none)
+        #expect(store.pending.map(\.id) == [newerPending.id])
+
+        // Re-read replacing 41@live#0 with a different persisted id 41@disk#0 at the same (seq: 41, part: 0) without
+        // client_msg_id must also leave the newer pending bubble intact.
+        let persistedDifferentID = makeItem("41@disk#0", seq: 41, role: "user", kind: .text, text: "Continue", clientMsgID: nil)
+        #expect(store.apply([persistedDifferentID, makeItem("42@disk#0", seq: 42, kind: .thinking, text: "working")],
+                            span: ItemSpan(history: "h1", from: 40, to: 42)) == .none)
+        #expect(store.pending.map(\.id) == [newerPending.id])
+
+        // Same-generation whole-page replace (both same id and switched id at seq 41) leaves the newer pending intact.
+        store.replace(with: [
+            makeItem("40#0", seq: 40, text: "previous"),
+            persistedDifferentID,
+            makeItem("42@disk#0", seq: 42, kind: .thinking, text: "working"),
+        ], hasMore: false, span: ItemSpan(history: "h1", from: nil, to: 42))
+        #expect(store.pending.map(\.id) == [newerPending.id])
+
+        store.replace(with: [
+            makeItem("40#0", seq: 40, text: "previous"),
+            makeItem("41@reloaded#0", seq: 41, role: "user", kind: .text, text: "Continue", clientMsgID: nil),
+            makeItem("42@disk#0", seq: 42, kind: .thinking, text: "working"),
+        ], hasMore: false, span: ItemSpan(history: "h1", from: nil, to: 42))
+        #expect(store.pending.map(\.id) == [newerPending.id])
+
+        // Once the genuinely new second "Continue" lands at a new seq, pending is consumed as expected.
+        let secondArrived = makeItem("43#0", seq: 43, role: "user", kind: .text, text: "Continue", clientMsgID: nil)
+        #expect(store.apply([secondArrived], span: ItemSpan(history: "h1", from: 42, to: 43)) == .none)
+        #expect(store.pending.isEmpty)
+
+        // Explicit client_msg_id on a same-generation replace still consumes its tied pending message normally.
+        let tiedPending = PendingMessage(text: "Continue", images: [], state: .sending)
+        store.pending = [tiedPending]
+        store.replace(with: [
+            makeItem("40#0", seq: 40, text: "previous"),
+            makeItem("41@tied#0", seq: 41, role: "user", kind: .text, text: "Continue", clientMsgID: tiedPending.id.uuidString),
+        ], hasMore: false, span: ItemSpan(history: "h1", from: nil, to: 41))
+        #expect(store.pending.isEmpty)
     }
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/passwordpake"
 )
 
@@ -36,7 +37,7 @@ func (s *passwordMemStore) ClientPassword(context.Context) (*db.ClientPassword, 
 func (s *passwordMemStore) SaveClientPassword(_ context.Context, p db.ClientPassword, previous string, revoke bool) (bool, []string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if passwordRevision(s.password) != previous {
+	if httpauth.PasswordRevision(s.password) != previous {
 		return false, nil, nil
 	}
 	s.password = &p

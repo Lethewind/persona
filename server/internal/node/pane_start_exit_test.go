@@ -38,14 +38,7 @@ func TestPaneStartExitOwnWrapperIsNotAnExit(t *testing.T) {
 		t.Fatalf("Persona's own start wrapper must not be judged an exited Codex: %v", err)
 	}
 }
-func TestPaneStartExitAgentStartScriptArgvIsOwnWrapper(t *testing.T) {
-	if !startWrapperArgv([]string{"zsh", "-c", ". /home/u/.persona/agent-start-4019585618.sh"}) {
-		t.Fatal("agent-start sourcing line must be recognised as the own wrapper")
-	}
-	if startWrapperArgv([]string{"-zsh"}) {
-		t.Fatal("an interactive login shell must not look like the own wrapper")
-	}
-}
+
 func TestPaneStartExitScreenProgressRenews(t *testing.T) {
 	n, p := newExitNode(t, []string{"zsh"}, [][]string{{"-zsh"}})
 	ctx, pane := context.Background(), "orca:t1:l1"

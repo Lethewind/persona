@@ -78,7 +78,7 @@ func (c Case) Key() string      { return c.key }
 // OverdueStuck reports whether an open supervised task is stuck because its
 // deadline passed at now. Waits that are someone's on purpose are left to their
 // own mechanisms. The stretch starts at the deadline; once a supervisor acted
-// after it, again After later. A deadline more than Lookback past with nothing
+// after it, again After later. With a positive Lookback, a deadline more than Lookback past with nothing
 // done since is not raised (left to the to-do list). Pure.
 func OverdueStuck(in OverdueInput) (Case, bool) {
 	if in.cancelled || in.done || in.now.Before(in.due) {
@@ -94,7 +94,7 @@ func OverdueStuck(in OverdueInput) (Case, bool) {
 	if !in.handledAt.IsZero() && in.handledAt.After(in.due) {
 		since, after = in.handledAt, in.after
 	}
-	if in.now.Sub(since) < after || since.Equal(in.due) && in.now.Sub(in.due) > in.lookback {
+	if in.now.Sub(since) < after || in.lookback > 0 && since.Equal(in.due) && in.now.Sub(in.due) > in.lookback {
 		return Case{}, false
 	}
 	return Case{

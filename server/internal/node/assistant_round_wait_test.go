@@ -1,15 +1,18 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
 	"context"
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/testkit"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // A message that needs every tool and comes while a round's process runs its turn (#7315, assistant_round.go

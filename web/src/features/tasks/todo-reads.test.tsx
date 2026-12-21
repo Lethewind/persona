@@ -22,7 +22,7 @@ import { resetManagerChoice } from "../../lib/manager-choice";
 import { getState, refreshTodos, reset, todosPushed } from "../../lib/store";
 import { HandoverDialog } from "./HandoverDialog";
 import { todoWithDetail, useTodoDetail, useTodoSearchNotes } from "./todo-reads";
-import { checklist, reportText } from "../../lib/supervision";
+import { checklist, reportText } from "../../lib/supervision-more";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

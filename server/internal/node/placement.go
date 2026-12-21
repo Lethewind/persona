@@ -196,7 +196,6 @@ func (n *Node) refreshHostInventoryWithFailures(ctx context.Context, strict bool
 	}
 	n.mu.Unlock()
 	type outcome struct {
-		traex  traexHostEvidence
 		host   host.Host
 		kind   string
 		seq    uint64
@@ -213,7 +212,7 @@ func (n *Node) refreshHostInventoryWithFailures(ctx context.Context, strict bool
 			defer wg.Done()
 			o := &outs[i]
 			o.host, o.kind, o.seq = h, h.Kind(), seq
-			o.agents, o.agyRaw, o.full, o.err = n.lookAtSnapshotWithRaw(ctx, h, epoch, seq, strict, "", &o.traex)
+			o.agents, o.agyRaw, o.full, o.err = n.lookAtSnapshotWithRaw(ctx, h, epoch, seq, strict, "")
 		}(i, h, seqs[i])
 	}
 	wg.Wait()
@@ -303,7 +302,6 @@ func (n *Node) refreshHostInventoryWithFailures(ctx context.Context, strict bool
 		n.hostAgentsSeq[o.kind] = o.seq
 		n.hostAgents[o.kind] = o.agents
 		n.hostAgyRaw[o.kind] = o.agyRaw
-		n.saveTraexHostEvidence(o.kind, o.traex)
 	}
 	if !answered {
 		n.mu.Unlock()
@@ -353,8 +351,7 @@ func (n *Node) refreshHostForPaneStrict(ctx context.Context, h host.Host, paneID
 	epoch := n.engEpoch
 	seq := n.nextHostSnapSeqLocked(h.Kind())
 	n.mu.Unlock()
-	var proof traexHostEvidence
-	agents, agyRaw, full, err := n.lookAtSnapshotWithRaw(ctx, h, epoch, seq, true, paneID, &proof)
+	agents, agyRaw, full, err := n.lookAtSnapshotWithRaw(ctx, h, epoch, seq, true, paneID)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -391,7 +388,6 @@ func (n *Node) refreshHostForPaneStrict(ctx context.Context, h host.Host, paneID
 		n.hostAgentsSeq[h.Kind()] = seq
 		n.hostAgents[h.Kind()] = agents
 		n.hostAgyRaw[h.Kind()] = agyRaw
-		n.saveTraexHostEvidence(h.Kind(), proof)
 	}
 	n.agentsGen++
 	gen := n.agentsGen
@@ -416,22 +412,21 @@ func (n *Node) mergedHostAgents() []host.Agent {
 	for _, agents := range n.hostAgents {
 		union = append(union, agents...)
 	}
-	traexDropConflictingFresh(union, n.traexEvidence)
 	return union
 }
 
 // lookAt is one host's agents: from a snapshot (full), which also gives the space / slot names; a host that cannot
 // snapshot (older herdr without `api snapshot`) gives its agent list instead.
 func (n *Node) lookAt(ctx context.Context, h host.Host, epoch uint64) (agents []host.Agent, full bool, err error) {
-	return n.lookAtSnapshot(ctx, h, epoch, 0, false, "", &traexHostEvidence{})
+	return n.lookAtSnapshot(ctx, h, epoch, 0, false, "")
 }
 
-func (n *Node) lookAtSnapshot(ctx context.Context, h host.Host, epoch, seq uint64, strict bool, targetPane string, evidence *traexHostEvidence) (agents []host.Agent, full bool, err error) {
-	agents, _, full, err = n.lookAtSnapshotWithRaw(ctx, h, epoch, seq, strict, targetPane, evidence)
+func (n *Node) lookAtSnapshot(ctx context.Context, h host.Host, epoch, seq uint64, strict bool, targetPane string) (agents []host.Agent, full bool, err error) {
+	agents, _, full, err = n.lookAtSnapshotWithRaw(ctx, h, epoch, seq, strict, targetPane)
 	return agents, full, err
 }
 
-func (n *Node) lookAtSnapshotWithRaw(ctx context.Context, h host.Host, epoch, seq uint64, strict bool, targetPane string, evidence *traexHostEvidence) (agents []host.Agent, agyRaw map[string]string, full bool, err error) {
+func (n *Node) lookAtSnapshotWithRaw(ctx context.Context, h host.Host, epoch, seq uint64, strict bool, targetPane string) (agents []host.Agent, agyRaw map[string]string, full bool, err error) {
 	var (
 		snap *host.Layout
 		serr error
@@ -497,7 +492,7 @@ func (n *Node) lookAtSnapshotWithRaw(ctx context.Context, h host.Host, epoch, se
 	}
 	n.mu.Unlock()
 	// Panes running an agent the host does not detect (a compatible CLI) become agents of our own.
-	agents = append(snap.Agents, n.traexSnapshotAgents(ctx, panes, snap.Agents, evidence)...)
+	agents = append(snap.Agents, n.traexSnapshotAgents(ctx, panes, snap.Agents)...)
 	agyRaw = n.enrichAgyPresence(ctx, h, agents)
 	// Retain active Claude agents when Herdr temporarily drops agent detection during tool or subshell execution (#1641).
 	return append(agents, n.claudeGraceAgents(panes, agents)...), agyRaw, true, nil
@@ -640,7 +635,6 @@ func (n *Node) setAgents(agents []host.Agent) {
 	n.mu.Lock()
 	epoch := n.engEpoch
 	n.mu.Unlock()
-	traexDropConflictingFresh(agents, nil)
 	n.setAgentsAt(agents, epoch, nil)
 }
 

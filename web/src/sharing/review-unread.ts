@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { getToken } from "../lib/api";
+import { getToken, isAppTooOld, onClientCompatRefusal } from "../lib/api";
 import type { ReviewSnapshotSummary } from "./review-client";
 import { listReviewShares } from "./review-list";
 
@@ -11,6 +11,14 @@ let listeners = new Set<() => void>();
 let inFlight: Promise<void> | null = null;
 let mountCount = 0;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
+let offCompat: (() => void) | null = null;
+
+function stopPollTimer() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
 
 function notifyListeners() {
   for (const fn of listeners) fn();
@@ -55,6 +63,7 @@ export async function refreshReviewsUnread(): Promise<void> {
     }
     return;
   }
+  if (isAppTooOld()) return;
   if (inFlight) return inFlight;
   inFlight = listReviewShares()
     .then((res) => {
@@ -88,19 +97,27 @@ function useReviewLifecycle() {
       if (typeof document !== "undefined") {
         document.addEventListener("visibilitychange", handleVisibilityOrFocus);
       }
-      pollTimer = setInterval(() => {
-        if (typeof document === "undefined" || document.visibilityState !== "hidden") {
-          void refreshReviewsUnread();
-        }
-      }, POLL_MS);
+      if (!isAppTooOld()) {
+        pollTimer = setInterval(() => {
+          if (isAppTooOld()) {
+            stopPollTimer();
+            return;
+          }
+          if (typeof document === "undefined" || document.visibilityState !== "hidden") {
+            void refreshReviewsUnread();
+          }
+        }, POLL_MS);
+      }
+      offCompat = onClientCompatRefusal((refusal) => {
+        if (refusal.code === "app_too_old") stopPollTimer();
+      });
     }
     return () => {
       mountCount--;
       if (mountCount === 0) {
-        if (pollTimer) {
-          clearInterval(pollTimer);
-          pollTimer = null;
-        }
+        stopPollTimer();
+        offCompat?.();
+        offCompat = null;
         if (typeof window !== "undefined") {
           window.removeEventListener("focus", handleVisibilityOrFocus);
         }

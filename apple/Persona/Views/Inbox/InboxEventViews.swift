@@ -467,6 +467,10 @@ struct InboxSuggestionCard: View {
                     Text(WhenText.text(of: at)).font(Theme.Font.caption).foregroundStyle(.secondary).fixedSize()
                 }
             }
+            if let publisher = s.replyPublisher {
+                Text("Suggested by \(publisher)")
+                    .font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
             if let notice = model.notice {
                 Label(notice, systemImage: Theme.Icon.info).font(Theme.Font.captionMedium).foregroundStyle(Theme.caution).lineLimit(1)
                     .accessibilityIdentifier("inbox.suggestion.stale")

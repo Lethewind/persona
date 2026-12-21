@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"github.com/nwverse/persona/server/internal/node/workspace/gitops"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -38,7 +39,7 @@ func (n *Node) enrichListedWorkspace(s *proto.Session, live bool, fill func()) {
 		return
 	}
 	s.WorkspaceCwd = n.cachedSessionWorkspaceCwd(s.Cwd)
-	fillGitPlaceFrom(s, (*gitPlaceCache).peek)
+	gitops.FillGitPlaceFromPeek(s)
 }
 
 // listedFolderDir is the physical path of folder, the folder s's space stands for, for joinFolderSpaces: the cache's

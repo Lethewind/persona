@@ -14,7 +14,8 @@ import { useBackgroundChat, type BackgroundChat, type BackgroundPanel as Backgro
 import { openPanel, type Panel } from "../../lib/panel";
 import { composing } from "../../lib/send-history";
 import { getSession, useStore } from "../../lib/store";
-import { backgroundDurationMs, backgroundStatus, backgroundTitle, loopCadence, loopNext, loopTask } from "../../lib/tasks";
+import { loopCadence, loopNext } from "../../lib/tasks";
+import { backgroundDurationMs, backgroundStatus, backgroundTitle, loopTask } from "../../lib/task-more";
 import { formatTokens } from "../../lib/tokens";
 import type { BackgroundTask, LoopInfo, Session, Workflow } from "../../lib/types";
 import { mediaMatches, NARROW } from "../../lib/viewport";

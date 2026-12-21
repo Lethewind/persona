@@ -198,5 +198,8 @@
   "execution_channels_mismatch": "選択可能でも実行チャネルで利用できないランチャー：{count} 件（先頭：{first}）",
   "execution_channels_mismatch_hint": "ランチャー（{launchers}）はこのコンピューターの選択画面に表示されますが、実行チャネル側で準備できていません。モデル設定でランチャーを更新するか、このコンピューターのランチャー同期とログイン状態を確認してください",
   "execution_channels_no_alias": "実行カタログに対応するチャネルがありません",
-  "execution_channels_item": "{launcher}：{reason}"
+  "execution_channels_item": "{launcher}：{reason}",
+  "clock_skew_ok": "マネージャーとの時刻差は正常範囲内です（{offset}）",
+  "clock_skew_warn": "マネージャーとの時刻差が {offset} です（5 秒のしきい値を超えています）",
+  "clock_skew_hint": "タイムスタンプやログの順序を正確に保つため、このコンピューターのシステム時刻を NTP で同期してください（マネージャー側の時刻同期も確認してください）"
 }

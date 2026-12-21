@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { accountAvatar, accountGroup, addSection, agentPath, arrangeSessions, assignSection, attachmentName, blockView, isImageAttachmentKind, safeAttachmentURL, dateBucket, emptyPrefs, isDefaultView, mergeMessages, normalizePrefs, pendingOutgoing, providerLabel, providerMarkAgent, removeSection, resetView, setView, setupHints, toggleProvider, togglePin, totalUnread, viewOf, type AgentMessage, type AgentSession, type AgentSourceStatus, type Outgoing } from "./agents";
+import { accountAvatar, accountGroup, agentPath, arrangeSessions, dateBucket, emptyPrefs, isDefaultView, normalizePrefs, pendingOutgoing, providerLabel, providerMarkAgent, removeSection, setupHints, togglePin, totalUnread, viewOf, type AgentMessage, type AgentSession, type AgentSourceStatus, type Outgoing } from "./agents";
+import { addSection, assignSection, attachmentName, blockView, isImageAttachmentKind, safeAttachmentURL, mergeMessages, resetView, setView, toggleProvider } from "./agent-more";
 import { agentLetter, markId } from "./agent-kind";
 
 const s = (id: string, provider: string, rank: number, unread = 0, title = id): AgentSession => ({ id, source: "lark-bridge", sessionKey: id, provider, title, canSend: true, unreadCount: unread, rankTimeMs: rank });

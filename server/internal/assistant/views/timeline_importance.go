@@ -35,7 +35,7 @@ const (
 	timelineImportanceBackfillMax   = 40
 	TimelineImportanceBatchSize     = 8
 	timelineImportanceMaxParallel   = 2
-	timelineImportanceCallTimeout   = 20 * time.Second
+	timelineImportanceCallTimeout   = 60 * time.Second // one model call; CLI launchers spend seconds just starting (#36161)
 	timelineImportanceMaxRetries    = 2
 	timelineImportanceRetention     = 90 * 24 * time.Hour
 	timelineImportancePruneEvery    = 24 * time.Hour
@@ -44,6 +44,10 @@ const (
 	timelineImportanceBatchMax      = 768
 	timelineImportanceEventDelay    = time.Second
 	timelineImportanceSkippedMaxSes = 512
+
+	// timelineImportanceJobTimeout bounds one job: the wait for a slot plus every attempt of its model calls. It
+	// leaves room for all attempts of one call, so the last retry is not cut short by the job's own deadline.
+	timelineImportanceJobTimeout = (timelineImportanceMaxRetries+1)*timelineImportanceCallTimeout + time.Minute
 
 	timelineAskHeadRunes    = 350
 	timelineAskTailRunes    = 250
@@ -283,7 +287,7 @@ func (c *Component) runTimelineImportanceJob(job timelineImportanceJob) {
 	defer c.timelineImportanceWorkers.wg.Done()
 	key := timelineImportanceWorkerKey(job.machine, job.session)
 	for {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), timelineImportanceJobTimeout)
 		if c.timelineImportanceWorkers.acquireSlot(ctx) {
 			c.executeTimelineImportanceJob(ctx, job)
 			c.timelineImportanceWorkers.releaseSlot()

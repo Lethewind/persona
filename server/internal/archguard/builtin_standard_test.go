@@ -37,6 +37,7 @@ func TestBuiltinStandardRegistrations(t *testing.T) {
 		"internal/modules/all/voice.go builtinext.ProvideVoice":                                1,
 		"internal/modules/all/executionpools.go execpoolhost.Provide":                          1,
 		"internal/modules/all/health.go healthhost.Provide":                                    1,
+		"internal/modules/all/captures.go captureshost.Provide":                                1,
 		"internal/modules/all/knowledge_history.go knowledgeuihost.Provide":                    1,
 		"internal/modules/all/lark.go botport.Provide":                                         1,
 		"internal/modules/all/lark.go cliport.Provide":                                         1,

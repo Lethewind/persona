@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/managerconf"
@@ -86,6 +87,21 @@ func RollbackBlocked() RollbackVerdict         { return RollbackVerdict{} }
 func OrdinaryRollback() RollbackVerdict        { return RollbackVerdict{1} }
 func PreviousProgramRollback() RollbackVerdict { return RollbackVerdict{2} }
 
+// rollbackReceipt is the durable direction credential for a retired attempt. It is written only when a
+// pre-commit rollback claim restores the previous programs and resolves the attempt. A commit confirmation
+// resolves through Resolve without a receipt, so a bare resolved phase can never be read as a rollback.
+// FromPhase records the pre-fence phase the rollback started from; it must stay below the commit fence.
+// The type is unexported: it is journal data, not an exported domain record.
+type rollbackReceipt struct {
+	AttemptID string    `json:"attempt_id"`
+	FromPhase string    `json:"from_phase"`
+	At        time.Time `json:"at"`
+}
+
+// preFencePhases are the phases a pre-commit rollback may start from. Crossing any of the commit-fence
+// phases (may_commit, committed, commit_unknown, recovery_blocked) forbids an automatic program rollback.
+var preFencePhases = map[string]bool{prepared: true, quiesced: true, rollingBack: true}
+
 // SwitchIntent describes the material the installer retained before beginning a controlled switch.
 // Database labels and paths are local recovery data.
 type SwitchIntent struct {
@@ -157,8 +173,9 @@ type installRecord struct {
 	AttemptID string `json:"attempt_id"`
 	Phase     string `json:"phase"`
 	installMaterial
-	Reason    string   `json:"block_reason,omitempty"`
-	NextSteps []string `json:"next_steps,omitempty"`
+	Reason    string           `json:"block_reason,omitempty"`
+	NextSteps []string         `json:"next_steps,omitempty"`
+	Rollback  *rollbackReceipt `json:"rollback,omitempty"`
 }
 
 func (r installRecord) rollbackVerdict() RollbackVerdict {
@@ -174,8 +191,9 @@ func (r installRecord) rollbackVerdict() RollbackVerdict {
 
 // InstallStatus is a snapshot for startup and inspection. ClaimRollback reserves the right to actually roll back.
 type InstallStatus struct {
-	record          installRecord
-	resolvedAttempt AttemptID
+	record           installRecord
+	resolvedAttempt  AttemptID
+	resolvedRollback *rollbackReceipt
 }
 
 func (s InstallStatus) AttemptID() AttemptID     { return AttemptID{s.record.AttemptID} }
@@ -189,6 +207,18 @@ func (s InstallStatus) BlocksRollback() bool { return s.record.rollbackVerdict()
 // Resolved identifies the retired attempt without treating it as active.
 func (s InstallStatus) Resolved(id AttemptID) bool {
 	return id != (AttemptID{}) && s.resolvedAttempt == id
+}
+
+// RetiredPreCommitRollback reports whether id is the same retired attempt and ended through a completed
+// pre-commit rollback whose receipt started from a phase below the commit fence. A commit confirmation that
+// reached resolved through Resolve carries no receipt and is rejected, so the caller can never infer rollback
+// direction from the bare resolved phase.
+func (s InstallStatus) RetiredPreCommitRollback(id AttemptID) bool {
+	if id == (AttemptID{}) || s.resolvedAttempt != id || s.resolvedRollback == nil {
+		return false
+	}
+	r := s.resolvedRollback
+	return r.AttemptID == id.String() && preFencePhases[r.FromPhase]
 }
 
 // InstallState is the pre-database-open journal for one installation. Hub and its built-in Manager use the
@@ -245,7 +275,7 @@ func (s InstallState) Inspect() (InstallStatus, error) {
 		return InstallStatus{record: r}, err
 	}
 	if r.Phase == resolved {
-		return InstallStatus{resolvedAttempt: AttemptID{r.AttemptID}}, nil
+		return InstallStatus{resolvedAttempt: AttemptID{r.AttemptID}, resolvedRollback: r.Rollback}, nil
 	}
 	return InstallStatus{record: r}, nil
 }
@@ -346,6 +376,10 @@ func (s InstallState) claimRollback(expected AttemptID, restore func() error) (R
 		return verdict, err
 	}
 	if verdict == PreviousProgramRollback() {
+		// Record the direction credential in the same locked write that retires the attempt. The
+		// phase read here is the pre-fence phase the claim resumed from (the earlier transition to
+		// rolling_back mutated only its by-value copy).
+		r.Rollback = &rollbackReceipt{AttemptID: r.AttemptID, FromPhase: r.Phase, At: time.Now()}
 		return verdict, s.savePhase(r, resolved)
 	}
 	return verdict, nil

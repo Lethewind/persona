@@ -1,8 +1,8 @@
 import XCTest
 
 /// The iPhone's guided setup (#8199, docs/extensions/iphone.md "Guided setup"), the whole way through against
-/// scripts/mock/mock_hub.py with MOCK_IPHONE=setup MOCK_EXTENSIONS=1 (`TEST_RUNNER_PERSONA_IPHONE_SETUP_HUB`; the
-/// simulator's model and iOS in MOCK_IPHONE_MODEL / MOCK_IPHONE_IOS, a short MOCK_COMPUTER_STEP): the extension turned on
+/// scripts/mock/mock_hub.py with MOCK_IPHONE=setup MOCK_EXTENSIONS=1 MOCK_IPHONE_IOS=27.0 MOCK_COMPUTER_STEP=1
+/// (`TEST_RUNNER_PERSONA_IPHONE_SETUP_HUB`; the simulator's model defaults to iPhone18,1): the extension turned on
 /// in place, a Mac chosen and its iPhone helper installed, pairing starting by itself and waiting for Trust, Developer
 /// Mode, Prepare, this iPhone's consent, then Try It. Every screen moves on from the hub's answer, not from a tap.
 /// PERSONA_SHOTS keeps each screen, named by its look (TEST_RUNNER_PERSONA_UI_LOOKS).

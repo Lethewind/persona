@@ -217,7 +217,7 @@ function Transcript({ meta, segments, speakers, query }: { meta?: Record<string,
 }
 
 function transcriptClock(meta: Record<string, unknown> | null | undefined, seconds: number): string {
-  const started = typeof meta?.started_at === "string" ? meta.started_at : "";
+  const started = meta?.date_only ? "" : typeof meta?.started_at === "string" ? meta.started_at : "";
   const start = Date.parse(started);
   if (!Number.isFinite(start)) return offsetClock(seconds);
   const zone = knownZone(meta?.tz) ? meta.tz : undefined;

@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // repoPort runs real Git in one test repository; Backup writes the pre-restore safety ref the way the node does.
@@ -121,6 +124,14 @@ func read(t *testing.T, dir, name string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// A folder outside Git is refused with the typed not_git code, so the caller can answer "no checkpoints" (#35821).
+func TestListOutsideGitIsTypedNotGit(t *testing.T) {
+	_, err := List(context.Background(), repoPort{t: t}, "session-1", t.TempDir())
+	if re, ok := errors.AsType[*rpc.Error](err); !ok || re.Code != proto.CodeNotGit {
+		t.Fatalf("List outside Git = %v, want rpc code %q", err, proto.CodeNotGit)
+	}
 }
 
 func TestListAndRestore(t *testing.T) {

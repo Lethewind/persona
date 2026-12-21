@@ -17,16 +17,18 @@ func (e *Engine) rankedFiles(kind string, messages bool) searchOrder {
 	c.walkGen++
 	workers := min(8, runtime.GOMAXPROCS(0))
 	var o searchOrder
-	dirs := []*dirEnt{{path: e.Store.Dir}}
+	dirs := []*dirEnt{{}}
 	for depth := 0; len(dirs) > 0; depth++ {
 		listings := make([]*dirListing, len(dirs))
+		paths := make([]string, len(dirs))
 		each(len(dirs), workers, func(i int) {
 			d := dirs[i]
-			listings[i] = c.probeDir(d.path, d.rel)
+			paths[i] = d.fullPath(e.Store.Dir)
+			listings[i] = c.probeDir(paths[i], d.rel)
 		})
 		var next []*dirEnt
 		for i, l := range listings {
-			if c.keepDir(dirs[i].path, l) {
+			if c.keepDir(paths[i], l) {
 				c.walked = false
 			}
 			for j := range l.ents {
@@ -37,7 +39,7 @@ func (e *Engine) rankedFiles(kind string, messages bool) searchOrder {
 						next = append(next, d)
 					}
 				case d.day:
-					if messages && d.kind == KindChat {
+					if messages && d.kind() == KindChat {
 						o.days = append(o.days, d)
 					}
 				case d.moment:

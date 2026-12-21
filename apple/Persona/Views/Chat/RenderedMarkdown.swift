@@ -31,6 +31,19 @@ final class MarkdownRenderer {
     /// Diagrams wider than this are drawn at this width (and shown smaller, opened full size).
     static let maxWidth: CGFloat = 2048
 
+    /// What the page drew: its box in the page, and for a formula in a line of text where its line is in the page.
+    nonisolated struct Drawing: Sendable, Equatable {
+        var rect: CGRect
+        var line: Line? = nil
+    }
+
+    /// A formula's baseline and the top and bottom of its TeX box (KaTeX's struts), in the page (`render.js`, `line`).
+    nonisolated struct Line: Sendable, Equatable {
+        var baseline: CGFloat
+        var top: CGFloat
+        var bottom: CGFloat
+    }
+
     private let images = NSCache<NSString, UIImage>()
     /// Source diagnostics, by key. The same invalid source does not need to be parsed again.
     private let failures = NSCache<NSString, NSString>()
@@ -75,7 +88,8 @@ final class MarkdownRenderer {
     }
 
     /// Part of every key: bumped when the drawing changes (the bundled scripts, the template), so old pictures go.
-    nonisolated static let version = "9"
+    /// 10: inline formulas cropped to themselves and carrying their baseline (`InlineFormula`).
+    nonisolated static let version = "10"
 
     nonisolated static func key(_ kind: Kind, _ source: String, dark: Bool, points: CGFloat) -> String {
         let id = [version, kind.rawValue, source, kind == .mermaid && dark ? "dark" : "", String(Int(points * 10))].joined(separator: "\n")
@@ -177,12 +191,11 @@ final class MarkdownRenderer {
         switch result {
         case .success(let image):
             store(image, key)
-            if let png = Self.png(image) {
-                let dir = dir, file = dir.appending(path: key + ".png")
-                Task.detached(priority: .utility) {
-                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                    try? png.write(to: file, options: .atomic)
-                }
+            let dir = dir, file = dir.appending(path: key + ".png")
+            Task.detached(priority: .utility) {
+                guard let png = Self.png(image) else { return }
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try? png.write(to: file, options: .atomic)
             }
         case .failure(let failure) where !failure.isRetryable:
             failures.setObject(failure.message as NSString, forKey: key as NSString)
@@ -216,16 +229,22 @@ final class MarkdownRenderer {
                 loaded = true
             }
             // Draw twice as large on the Mac's offscreen window so the result is sharp on Retina displays.
-            let rect = try await step(on: page) { complete in
+            let drawing = try await step(on: page) { complete in
                 page.render(kind, source, dark: dark, points: points * Self.density, completion: complete)
             }
             let image = try await step(on: page) { complete in
-                page.snapshot(rect, completion: complete)
+                page.snapshot(drawing.rect, completion: complete)
             }
             #if os(iOS) || os(visionOS)
-            return kind == .mermaid ? image : image.withRenderingMode(.alwaysTemplate)
+            if kind == .mermaid { return image }
+            if kind == .inlineMath, let line = drawing.line {
+                let rect = drawing.rect
+                let cropped = await Task.detached(priority: .userInitiated) { InlineFormula.cropped(image, rect: rect, line: line) }.value
+                if let cropped { return cropped }
+            }
+            return image.withRenderingMode(.alwaysTemplate)
             #else
-            let pixels = rect.size
+            let pixels = drawing.rect.size
             guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(pixels.width), pixelsHigh: Int(pixels.height),
                                              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                              colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return image }
@@ -281,10 +300,11 @@ final class MarkdownRenderer {
         page.discard()
     }
 
-    /// A kept picture, at the screen's scale, a formula as a template again.
+    /// A kept picture, at the screen's scale, a formula as a template again (an inline one with its baseline).
     nonisolated private static func decode(_ file: URL, scale: CGFloat, template: Bool) -> UIImage? {
         guard let src = CGImageSourceCreateWithURL(file as CFURL, nil), let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
         #if os(iOS) || os(visionOS)
+        if let baseline = InlineFormula.baseline(in: src) { return InlineFormula.image(cg, scale: scale, baselinePixels: baseline) }
         let image = UIImage(cgImage: cg, scale: scale, orientation: .up)
         return template ? image.withRenderingMode(.alwaysTemplate) : image
         #else
@@ -316,7 +336,7 @@ final class MarkdownRenderer {
 
     nonisolated private static func png(_ image: UIImage) -> Data? {
         #if os(iOS) || os(visionOS)
-        return image.pngData()
+        return InlineFormula.png(image) ?? image.pngData()
         #else
         guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
         return rep.representation(using: .png, properties: [:])
@@ -329,7 +349,7 @@ protocol MarkdownRenderPage: AnyObject {
     var onTermination: (() -> Void)? { get set }
     func load(_ complete: @escaping (Result<Void, MarkdownRenderer.Failure>) -> Void)
     func render(_ kind: MarkdownRenderer.Kind, _ source: String, dark: Bool, points: CGFloat,
-                completion: @escaping (Result<CGRect, MarkdownRenderer.Failure>) -> Void)
+                completion: @escaping (Result<MarkdownRenderer.Drawing, MarkdownRenderer.Failure>) -> Void)
     func snapshot(_ rect: CGRect, completion: @escaping (Result<UIImage, MarkdownRenderer.Failure>) -> Void)
     func discard()
 }
@@ -423,7 +443,7 @@ final class WebKitMarkdownRenderPage: NSObject, MarkdownRenderPage, WKNavigation
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { onTermination?() }
 
     func render(_ kind: MarkdownRenderer.Kind, _ source: String, dark: Bool, points: CGFloat,
-                completion: @escaping (Result<CGRect, MarkdownRenderer.Failure>) -> Void) {
+                completion: @escaping (Result<MarkdownRenderer.Drawing, MarkdownRenderer.Failure>) -> Void) {
         guard web.window != nil else { completion(.failure(.unavailable)); return }
         let script: String
         let arguments: [String: Any]
@@ -440,16 +460,18 @@ final class WebKitMarkdownRenderPage: NSObject, MarkdownRenderPage, WKNavigation
         })
     }
 
-    private static func bounds(from answer: Any?) -> Result<CGRect, Failure> {
+    /// `[x, y, width, height]`, and for a formula in a line of text `[baseline, top, bottom]` after it (`render.js`).
+    static func bounds(from answer: Any?) -> Result<MarkdownRenderer.Drawing, MarkdownRenderer.Failure> {
         if let error = (answer as? [String: Any])?["sourceError"] as? String {
             return .failure(Failure(message: error, isRetryable: false))
         }
-        guard let box = answer as? [NSNumber], box.count == 4 else { return .failure(.unavailable) }
+        guard let box = answer as? [NSNumber], box.count == 4 || box.count == 7 else { return .failure(.unavailable) }
         let values = box.map(\.doubleValue)
         guard values.allSatisfy(\.isFinite), values[2] > 0, values[3] > 0 else { return .failure(.unavailable) }
         let width = MarkdownRenderer.maxWidth
-        return .success(CGRect(x: max(0, values[0]), y: max(0, values[1]),
-                               width: min(values[2], width), height: min(values[3], width * 4)))
+        let rect = CGRect(x: max(0, values[0]), y: max(0, values[1]), width: min(values[2], width), height: min(values[3], width * 4))
+        let line = box.count == 7 ? MarkdownRenderer.Line(baseline: values[4], top: values[5], bottom: values[6]) : nil
+        return .success(MarkdownRenderer.Drawing(rect: rect, line: line))
     }
 
     func snapshot(_ rect: CGRect, completion: @escaping (Result<UIImage, MarkdownRenderer.Failure>) -> Void) {
@@ -506,7 +528,9 @@ final class WebKitMarkdownRenderPage: NSObject, MarkdownRenderPage, WKNavigation
 enum RenderedText {
     static var points: CGFloat {
         #if os(iOS) || os(visionOS)
-        UIFont.preferredFont(forTextStyle: .body).pointSize
+        // The size the words of a reply are (`MarkdownUI.Theme.persona`: the body's, at the reader's size, which Small /
+        // Standard / Large move from the system's): at the system's own, formulas were a size off the words around them.
+        UIFont.preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: WindowTextSize.readingCategory)).pointSize
         #else
         // KaTeX's own size for formulas in text (1.21 em): its serif at the body's 13 pt looked a size smaller than the
         // text around it on the Mac.
@@ -674,7 +698,7 @@ struct MathInlineImages: InlineImageProvider {
         }
         let points = await RenderedText.points
         if let image = try? await MarkdownRenderer.shared.image(.inlineMath, tex, dark: false, points: points) {
-            return Image(uiImage: image).renderingMode(.template)
+            return InlineFormula.lineImage(image, points: points) // on the baseline where the words are `formulaBaselines()`
         }
         return await MainActor.run {
             let renderer = ImageRenderer(content: Text(tex).font(Theme.Font.code).foregroundStyle(Color.black))

@@ -44,5 +44,18 @@
   "menu_skip_next": "次回の実行をスキップ",
   "menu_cancel_skip": "スキップを取り消す",
   "skip_conflict": "スケジュールが変更されました。次回の予定を確認してから再試行してください。",
-  "skip_failed": "スキップの設定を更新できませんでした。{error}"
+  "skip_failed": "スキップの設定を更新できませんでした。{error}",
+  "attention_needs": "確認が必要",
+  "attention_all_clear": "静かです — 確認が必要な項目はありません",
+  "attention_quiet_summary_other": "静かな実行 {count}件",
+  "attention_recent_updates_other": "新しい結果 {count}件",
+  "attention_mark_updates_seen": "結果を既読にする",
+  "attention_open_chat": "チャットを開く",
+  "attention_discuss_main": "メインチャットで相談",
+  "attention_mark_handled": "対応済みにする",
+  "discuss_draft": "定期タスク「{title}」について確認したいです：",
+  "discuss_draft_with_summary": "「{title}」について確認したいです：{summary}",
+  "runs_hide_quiet_other": "静かな実行 {count}件を隠す",
+  "runs_show_quiet_other": "静かな実行 {count}件を表示",
+  "runs_only_quiet_other": "最近の履歴には静かな実行が {count}件のみです"
 }

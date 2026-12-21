@@ -365,7 +365,7 @@ func TestRegisterLinkLookupTokenMeshPersistNoDeadlock(t *testing.T) {
 		wg.Go(func() {
 			for range iters {
 				lctx, cancel := context.WithCancelCause(ctx)
-				l := &peerLink{hubID: remoteID, dialer: remoteID, tokenID: credID, ctx: lctx, cancel: cancel}
+				l := &peerLink{HubID: remoteID, Dialer: remoteID, TokenID: credID, Ctx: lctx, Cancel: cancel}
 				_ = h.registerLink(l)
 				h.unregisterLink(l)
 			}
@@ -411,15 +411,15 @@ func TestPeerRotationRetiresOutboundBeforeReadback(t *testing.T) {
 		h.mesh.seenWake = make(chan struct{}, 1)
 		h.mesh.committedPeers = map[string]string{"other": "current"}
 		l := historyLink(h, "other", "self", "current")
-		l.tokenID = "" // outbound links present the remote credential
-		l.mux = streams.New(nil)
-		requireNoError(t, l.mux.Open("existing-stream"))
+		l.TokenID = "" // outbound links present the remote credential
+		l.Mux = streams.New(nil)
+		requireNoError(t, l.Mux.Open("existing-stream"))
 		requireNoError(t, h.registerLink(l))
 		go h.peerSeenLoop(t.Context())
 		next := db.Peer{HubID: "other", CredentialID: "next", Token: "replacement"}
 		requireNoError(t, h.savePeer(t.Context(), next, h.group()))
 		<-s.entered
-		requireThat(t, l.ctx.Err() != nil && l.mux.Len() == 0 && h.peerLinkTo("other") == nil, "retired outbound link remained selectable")
+		requireThat(t, l.Ctx.Err() != nil && l.Mux.Len() == 0 && h.peerLinkTo("other") == nil, "retired outbound link remained selectable")
 		close(s.release)
 		synctest.Wait()
 		requireThat(t, !h.activePeer(l), "failed readback restored the old link")
@@ -448,7 +448,7 @@ func TestPeerUnpairAcknowledgesDurableGeneration(t *testing.T) {
 	requireNoError(t, <-done)
 	rows, err := s.Peers(t.Context())
 	requireNoError(t, err)
-	if _, paired := h.pairedWith(p.HubID); paired || len(rows) != 0 || !s.revoked[p.CredentialID] || next.ctx.Err() == nil {
+	if _, paired := h.pairedWith(p.HubID); paired || len(rows) != 0 || !s.revoked[p.CredentialID] || next.Ctx.Err() == nil {
 		t.Fatal("reconnect kept the removed generation")
 	}
 }
@@ -482,7 +482,7 @@ func TestPeerEarlyRequestWhileHelloIsPending(t *testing.T) {
 		requireNoError(t, local.peerStore().SavePeer(t.Context(), row))
 		requireNoError(t, h.peerStore().SavePeer(t.Context(), h.mesh.peers["other"]))
 		l := historyLink(local, "self", "other", row.CredentialID)
-		l.rpc = peer
+		l.RPC = peer
 		requireNoError(t, local.registerLink(l))
 		removed, err := local.unpairPeer(t.Context(), "self", true)
 		requireThat(t, !removed && errors.As(err, &coded) && coded.Code == "handshake_pending", "early unpair: %v, %v", removed, err)

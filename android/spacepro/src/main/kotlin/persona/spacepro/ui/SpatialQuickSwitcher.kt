@@ -113,7 +113,7 @@ object SpatialQuickSwitcherModel {
         workbenchTitle: (HubWebDestination) -> String = { it.name },
     ): List<QuickSwitchEntry> {
         val entries = mutableListOf<QuickSwitchEntry>()
-        val machinesById = state.machines.associateBy(Machine::id)
+        val machinesById = state.machineById
         val actionable = state.actionableCountBySession
 
         val restorable = SpatialWorkspacePrefs.resolveAvailable(savedWorkspace, state)
@@ -164,7 +164,7 @@ object SpatialQuickSwitcherModel {
             val count = when (dest) {
                 HubWebDestination.Inbox -> state.hubParity.openInboxCount
                 HubWebDestination.Todos -> state.hubParity.openTodosCount
-                HubWebDestination.Machines -> state.machines.count { it.online }
+                HubWebDestination.Machines -> state.onlineMachineCount
                 else -> 0
             }
             entries += QuickSwitchEntry(
@@ -177,7 +177,7 @@ object SpatialQuickSwitcherModel {
             )
         }
 
-        state.machines.filter { it.online }.forEach { machine ->
+        state.onlineMachines.forEach { machine ->
             entries += QuickSwitchEntry(
                 id = "screen:${machine.id}",
                 title = machine.displayName,

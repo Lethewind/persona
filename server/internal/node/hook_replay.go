@@ -8,7 +8,10 @@ import (
 )
 
 func (n *Node) replay() *hooks.Replay {
-	return hooks.NewReplay(n.peer, &n.ahead, &n.questions, n.ownPane, n.observeReplay, n.notifyCall, n.logf)
+	return hooks.NewReplay(n.peer, &n.ahead, &n.questions, n.ownPane, n.observeReplay, n.notifyCall, n.logf).
+		WithControlBarrier(n.stopLoss.ControlReady(), func(kind string, req sockRequest) bool {
+			return n.stopLoss.AllowSpoolInput(kind, req.Input, n.lookupStopLossSession)
+		})
 }
 
 func (n *Node) replaySpool(ctx context.Context, sp *hooks.Spool) bool {

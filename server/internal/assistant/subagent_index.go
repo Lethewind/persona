@@ -409,6 +409,7 @@ func (s *Service) pruneSubagentChecked(machine string, list []proto.Session, arc
 	}
 	// Query archived.Records directly via the zero-allocation lookupRuntimeListID path so
 	// Hello.ArchivedApart publishes never copy or iterate thousands of archive-only tail keys.
+	defer archived.Read()()
 	checkArchiveRecords := len(archived.Keys) > 0 && len(archived.Records) > 0
 	f.subagentsMu.Lock()
 	if bucket := f.subagentsChecked[machine]; len(bucket) > 0 {

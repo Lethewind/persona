@@ -22,6 +22,7 @@ func TestNodeAndEventMethodsWire(t *testing.T) {
 func TestNodeAndEventMethodsOptionalFieldsWire(t *testing.T) {
 	checkJSONRoundTrip[assistantwire.CloseoutBriefRequest](t, `{"session_id":"session-1"}`)
 	checkJSONRoundTrip[assistantwire.CloseoutBriefResponse](t, `{}`)
+	checkJSONRoundTrip[assistantwire.CloseoutCheckRequest](t, `{"session_id":"session-1","pending_approval_files":["/repo/docs/plan.md"]}`)
 	checkJSONRoundTrip[assistantwire.CloseoutCheckResponse](t, `{}`)
 	checkJSONRoundTrip[assistantwire.ViewCheckResponse](t, `{}`)
 	checkJSONRoundTrip[assistantwire.ExtensionEvent](t, `{"extension":"example-monitor","name":"Example Monitor","params":null}`)

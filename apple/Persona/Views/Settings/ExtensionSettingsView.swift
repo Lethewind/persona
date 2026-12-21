@@ -227,6 +227,9 @@ struct ExtensionSettingsView<Configuration: View, AdvancedInformation: View>: Vi
         }
         if !policy.canAutoUpgrade { return policy.updateReason }
         if lifecycle.globalAuto == false { return ExtensionSettingsPolicy.globalAutoOffReason }
+        if currentUpgrade?.movedFrom != nil {
+            return String(localized: "This extension is now provided by the official extension market, and the market you installed it from no longer updates it. Once you confirm the upgrade, it upgrades automatically from the official market.")
+        }
         return String(localized: "Compatible updates run automatically. Permission changes require review.")
     }
 

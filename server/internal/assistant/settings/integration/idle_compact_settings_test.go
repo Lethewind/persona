@@ -70,3 +70,44 @@ func TestIdleCompactSettingsPutValidationAndPersistence(t *testing.T) {
 		t.Fatalf("partial PUT reset idle compaction settings: %+v", got)
 	}
 }
+
+type mainLeadsOnlyView struct {
+	MainLeadsOnly bool `json:"idle_auto_compact_main_leads_only"`
+}
+
+func TestIdleCompactMainLeadsOnlyDefaultAndPut(t *testing.T) {
+	hub := newBatchTestHub("en", false)
+	s := newBatchService(t, hub, &platformtest.MemStore{})
+	get := func() mainLeadsOnlyView {
+		t.Helper()
+		rec := assistantHTTPRequest(t, s, http.MethodGet, "/api/v1/assistant", "assistant", "full", "")
+		var v mainLeadsOnlyView
+		if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET: %d", rec.Code)
+		}
+		return v
+	}
+	if got := get(); got.MainLeadsOnly {
+		t.Fatal("main/leads-only must default off")
+	}
+	put := func(body string) int {
+		t.Helper()
+		rec := assistantHTTPRequest(t, s, http.MethodPut, "/api/v1/assistant", "assistant", "full", body)
+		return rec.Code
+	}
+	if code := put(`{"idle_auto_compact_main_leads_only":true}`); code != http.StatusOK {
+		t.Fatalf("enable PUT: %d", code)
+	}
+	if got := get(); !got.MainLeadsOnly {
+		t.Fatal("enable was not persisted into the view")
+	}
+	if code := put(`{"idle_auto_compact_main_leads_only":false}`); code != http.StatusOK {
+		t.Fatalf("disable PUT: %d", code)
+	}
+	if got := get(); got.MainLeadsOnly {
+		t.Fatal("disable was not persisted into the view")
+	}
+}

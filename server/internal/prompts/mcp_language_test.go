@@ -34,7 +34,7 @@ func TestMCPLegacyBytes(t *testing.T) {
 	newTools = append(newTools, workspaceGovernanceTools...)
 	newTools = append(newTools, workspaceProgressTools...)
 	newTools = append(newTools, "resource_lane", "resource_lane_control")
-	newTools = append(newTools, "expand_event", "agent_communication", "inbox_reconcile", "wait_until")
+	newTools = append(newTools, "expand_event", "agent_communication", "inbox_reconcile", "inbox_list", "inbox_get", "wait_until")
 	newTools = append(newTools, "extension_discover", "propose_external_actions")
 	// MCP protocol folding meta-tools (#23568): synthesized by personad mcp, their definitions live under
 	// mcp/fold/ and are loaded like every other MCP prompt.
@@ -489,7 +489,7 @@ func TestListScopeSchemaAndBudget(t *testing.T) {
 
 // Pin the contract including both watch bounds, independent of localized guidance.
 func TestTaskReviewSchemaContract(t *testing.T) {
-	const want = "545d85680e94c65e0d7b2670f3c502ff6799f376d1ea22248bbdb3f26c21d076"
+	const want = "ea92a6b036ff0998b20eb462a5e9c45cd6a4a2f04da2b2fb7edd0b5d6f7c383a"
 	var strip func(any)
 	strip = func(v any) {
 		switch x := v.(type) {

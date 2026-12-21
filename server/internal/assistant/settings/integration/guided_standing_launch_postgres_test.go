@@ -1425,6 +1425,21 @@ func TestGuidedStaleClaimAndPromptFreezeBeforeClaimPostgres(t *testing.T) {
 			}
 			return nil, nil, false
 		}
+		// The slot now names another to-do, so since #35162 the refused attempt is superseded and settles nothing:
+		// its end is the settlement check, the first plan read after the refused claim, not a start error.
+		var refused, settled atomic.Bool
+		st.mu.Lock()
+		st.afterClaim = func(changed bool, err error) {
+			if attempts.Load() > 0 && !changed && err != nil {
+				refused.Store(true)
+			}
+		}
+		st.onPlanRead = func(string) {
+			if refused.Load() {
+				settled.Store(true)
+			}
+		}
+		st.mu.Unlock()
 
 		res, text := callTaskPlan(t, s, "chat-1", map[string]any{
 			"title": "Stale slot test", "prompt": "Fix", "machine": "box", "cwd": "/code/app",
@@ -1435,12 +1450,15 @@ func TestGuidedStaleClaimAndPromptFreezeBeforeClaimPostgres(t *testing.T) {
 		}
 		if !pollGuidedUntil(5*time.Second, func() bool {
 			todos, err := database.ListTodos(t.Context())
-			return err == nil && len(todos) == 1 && (todos[0].StartError != "" || len(hub.starts()) > 0)
+			return err == nil && len(todos) == 1 && (todos[0].StartError != "" || len(hub.starts()) > 0 || settled.Load())
 		}) {
 			t.Fatal("timed out waiting for stale claim refusal")
 		}
 		if len(hub.starts()) != 0 {
 			t.Fatalf("stale slot claim mismatch still launched node: %+v", hub.starts())
+		}
+		if !refused.Load() {
+			t.Fatal("the stale slot's launch claim was not refused")
 		}
 	})
 

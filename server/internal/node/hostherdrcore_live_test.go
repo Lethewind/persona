@@ -1,4 +1,4 @@
-//go:build hclive
+//go:build hclive && (!node_shard || node_host)
 
 package node
 

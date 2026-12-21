@@ -1,17 +1,12 @@
 package schedule
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // A scheduled task's "Push when done" (#2396, docs/assistant/assistant.md "Push after running"): each run is a turn in a conversation, and the
@@ -30,17 +25,16 @@ import (
 // leader's patrol, #3673), the turn's own items decide (quietScheduledInput): the input's persisted MessageSource.Push,
 // and nothing of the user's absorbed after it. Errors, cut-offs and a stuck turn are told as ever, and so is notify_user.
 const (
-	PushEvery = ""
-	PushAsked = assistantwire.PushAsked
+	PushEvery         = ""
+	PushAsked         = assistantwire.PushAsked
+	DispatchPushEvery = scheduledrun.DispatchPushEvery
 )
+
+func freezePushMode(push string) string { return scheduledrun.FreezePushMode(push) }
 
 // PushesOnlyAsked: the task's runs push only what they ask for (notify_user).
 func (t Task) PushesOnlyAsked() bool { return t.Push == PushAsked }
 
-// defaultNewTaskPush returns the default push mode for a newly created task whose caller omitted push:
-// recurring tasks (daily, interval, cron) push only what a run sends with notify_user (pushAsked), while
-// one-shot follow-ups keep pushEvery ("") so reminders still push their answer. Existing stored tasks
-// without a push field are not migrated and keep pushEvery ("").
 func defaultNewTaskPush(repeat string) string {
 	if repeat != RepeatOnce {
 		return PushAsked
@@ -48,55 +42,14 @@ func defaultNewTaskPush(repeat string) string {
 	return PushEvery
 }
 
-// checkPush says whether p is a push the app may save.
-func checkPush(p string) error {
-	switch p {
-	case PushEvery, PushAsked:
-		return nil
-	}
-	return fmt.Errorf("跑完推送 %q 不认识（\"\" 每次 / \"asked\" 只在它自己提醒时）", p)
-}
+func checkPush(p string) error         { return scheduledrun.CheckPush(p) }
+func pushArg(a string) (string, error) { return scheduledrun.PushArg(a) }
 
-// pushArg is a scheduling tool's push argument: "every" (or empty) or "asked".
-func pushArg(a string) (string, error) {
-	switch a {
-	case "", "every":
-		return PushEvery, nil
-	case PushAsked:
-		return PushAsked, nil
-	}
-	return "", fmt.Errorf("push %q: use \"every\" (each run's answer is pushed) or \"asked\" (only what the run pushes with notify_user)", a)
-}
-
-// pushText is how list_followups and the tools' answers say a task's push.
 func pushText(t Task) string {
-	if t.PageID != "" {
-		return "never pushes; refreshes dashboard " + t.PageID + " in its own conversation"
-	}
-	if t.PushesOnlyAsked() && t.SessionID != "" {
-		return "pushes only what a run sends with notify_user (nothing new: no push); it runs in the conversation it came from"
-	}
-	if t.PushesOnlyAsked() {
-		return "pushes only what a run sends with notify_user (nothing new: no push); it runs in its own conversation"
-	}
-	return "each run's answer is pushed to the user"
+	return scheduledrun.PushText(t.PageID, t.PushesOnlyAsked(), t.SessionID)
 }
 
-// pushIn reads push off a request body: has says it was there. null or anything but a string is refused (400), not
-// taken for "every".
-func pushIn(raw map[string]json.RawMessage) (push string, has bool, err error) {
-	v, ok := raw["push"]
-	if !ok {
-		return "", false, nil
-	}
-	if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
-		return "", true, errors.New(`跑完推送不能是 null（"" 每次 / "asked" 只在它自己提醒时）`)
-	}
-	if err := json.Unmarshal(v, &push); err != nil {
-		return "", true, fmt.Errorf("跑完推送要是字符串：%w", err)
-	}
-	return push, true, checkPush(push)
-}
+func pushIn(raw map[string]json.RawMessage) (string, bool, error) { return scheduledrun.PushIn(raw) }
 
 // isolateScheduledConversation keeps quiet runs and recurring runs out of the main chat.
 // A quiet run needs its own delivery policy, and a recurring run keeps its own history.
@@ -182,79 +135,20 @@ func (c *Component) askedTaskPostsInto(ctx context.Context, session string) bool
 	return false
 }
 
-// quietTurnItems: a turn's items (the node's last turn, from the input that started it) say its answer is only the
-// asked scheduled run's. The turn's input is its last user text that is neither queued nor a wake, and the run has
-// answered after it (a patrol input written but not yet answered leaves the answer above it, the previous turn's).
-// Answered is text after the input, or tool calls after it followed by the turn's end (turn_duration): a patrol that
-// only calls tools, notify_user among them, ends on its own work (#3934). A turn with no output at all is still
-// pushed, as an empty turn may be a failure. After the input:
-//   - user input absorbed mid-turn (queued text or image without a scheduled source) makes the answer the user's too;
-//   - a wake by a background task this turn did not start (one the user started earlier, a loop, a peer) is
-//     the user's result, not the patrol's. A wake by a task the turn launched stays the patrol's.
 func quietTurnItems(items []proto.Item) bool {
-	start := -1
-	for i := len(items) - 1; i >= 0; i-- {
-		if it := items[i]; it.Role == "user" && it.Kind == proto.KindText && !it.Queued && !it.Wake && strings.TrimSpace(it.Text) != "" {
-			start = i
-			break
-		}
-	}
-	if start < 0 || !askedScheduledSource(prompts.ItemSource(items[start])) {
-		return false
-	}
-	answered, worked := false, false
-	for i := start + 1; i < len(items); i++ {
-		it := items[i]
-		switch {
-		case it.Wake:
-			if !LaunchedIn(items[start+1:i], it.Task) {
-				return false
-			}
-		case it.Role == "user" && it.Queued && (it.Kind == proto.KindImage || it.Kind == proto.KindText && strings.TrimSpace(it.Text) != ""):
-			if !askedScheduledSource(prompts.ItemSource(it)) {
-				return false
-			}
-		case it.Role == "assistant" && it.Kind == proto.KindText && strings.TrimSpace(it.Text) != "":
-			answered = true
-		case it.Role == "assistant" && it.Kind == proto.KindToolUse:
-			worked = true
-		case it.Kind == TurnDurationKind && worked:
-			answered = true
-		}
-	}
-	return answered
+	return scheduledrun.QuietTurnItems(items, TurnDurationKind, LaunchedIn)
 }
 
-// TurnDurationKind is the item kind of a turn's end as the transcript readers write it (transcript.go and codex.go:
-// Claude Code's system/turn_duration line, Codex's completed turn).
+// TurnDurationKind is the item kind of a turn's end as the transcript readers write it.
 const TurnDurationKind = "turn_duration"
 
-// askedScheduledSource: source is a scheduled run's that pushes only what it sends.
 func askedScheduledSource(source *proto.MessageSource) bool {
-	return source != nil && (source.Kind == proto.SourcePatrol || source.Kind == proto.SourceFollowup) && source.Push == PushAsked
+	return scheduledrun.AskedScheduledSource(source)
 }
 
-// LaunchedIn: the background task note reports on was launched by a call among items. A note with its call's id is
-// matched by that id alone: another call's result may mention the task (a status check of the user's task). A note
-// without one falls back to its task id, matched whole against the id a call's result says that call started
-// (transcript.LaunchedBackgroundID). No note (a loop firing, a peer's message) was launched by none of them.
+// LaunchedIn reports whether note's background task was launched by a call among items.
 func LaunchedIn(items []proto.Item, note *proto.TaskNote) bool {
-	if note == nil {
-		return false
-	}
-	for _, it := range items {
-		switch {
-		case note.ToolUseID != "":
-			if (it.Kind == proto.KindToolUse || it.Kind == proto.KindToolResult) && it.ToolUseID == note.ToolUseID {
-				return true
-			}
-		case note.TaskID != "":
-			if it.Kind == proto.KindToolResult && transcript.LaunchedBackgroundID(it.Text) == note.TaskID {
-				return true
-			}
-		}
-	}
-	return false
+	return scheduledrun.LaunchedIn(items, note)
 }
 
 // MayBeMain: session is the main conversation, or the settings could not be read to tell. A quiet task does not go on

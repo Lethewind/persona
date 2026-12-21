@@ -25,21 +25,29 @@ for (const file of readdirSync(elements).filter(name => name.endsWith('.json')))
 function auditPage(model, row) {
   const text = readFileSync(new URL('../entry/src/main/ets/components/PhoneBackgroundActivity.ets', import.meta.url), 'utf8');
   const plain = text.slice(text.indexOf('const VERDICT_LABELS')).replace(/^  (?:@Builder (\w+)|build)\([^\n]*\) \{[\s\S]*?^  \}$/gm,
-    (builder, name) => name && /audit|review|^disclosure$/i.test(name) ? builder : '')
+    (builder, name) => name && /audit|review|^disclosure$|standaloneServerFold/i.test(name) ? builder : '')
     .replace(/@Monitor\([^\n]*\)/g, '').replace(/@(ComponentV2|Require|Param|Event|Local|Computed|Builder)\b\s*/g, '')
     .replace('export struct PhoneBackgroundActivity', 'class PhoneBackgroundActivity')
     .replace(/\bColumn\(([^\n]*)\) \{/g, 'Column($1, () => {').replace(/^(\s*)\}\.(\w+)/gm, '$1}).$2');
-  const labels = [], disclosures = [];
+  const labels = [], disclosures = [], buttonClicks = [];
   const style = new Proxy({}, { get: () => () => style });
+  // Chainable button stub: record the onClick handler so a retained builder can be exercised.
+  const buttonProxy = new Proxy({}, {
+    get(_target, prop) {
+      if (prop === 'onClick') return handler => { buttonClicks.push(handler); return buttonProxy; };
+      return () => buttonProxy;
+    },
+  });
   const bindings = { ...background, ...feed, conversationFeedPath: feed.buildConversationFeedPath, Wire, ResourceRow, reconcileBoundRows,
     isMeaningfulTime, phoneWhenText, nativeEnvironment: { reduceMotion: true }, Haptics: { tap() {} },
     Motion: { layout() {}, run(_context, _motion, update) { update(); } }, tr: key => strings.get(key) ?? key,
     Tokens: new Proxy({}, { get: () => () => 0 }), Colors: {}, HorizontalAlign: {}, TextAlign: {}, FontWeight: {},
     Column(_options, content) { content(); return style; }, Text(label) { labels.push(label); return style; },
+    Button() { return buttonProxy; },
     ForEach(items, paint) { items.forEach(paint); }, Disclosure(props) { disclosures.push(props); }
   };
   const Page = new Function(...Object.keys(bindings), stripTypeScriptTypes(plain, { mode: 'transform' }) + '\nreturn PhoneBackgroundActivity;')(...Object.values(bindings));
-  const page = Object.assign(new Page(), { model, row, getUIContext: () => undefined });
+  const page = Object.assign(new Page(), { model, row, getUIContext: () => undefined, buttonClicks, disclosures });
   page.card = id => {
     labels.length = disclosures.length = 0;
     const record = page.records.find(r => r.event?.value.id === id);
@@ -71,7 +79,17 @@ function client(read, managers = [roster({ id: manager, feed_tail: true })], tra
     generation: 2, scope: () => 'group/work', target: r => JSON.stringify([r.kind, r.machine, r.id]),
     mainActivityRow: () => row, connectionGeneration() { return this.generation; },
     owns(generation, scope) { return generation === this.generation && scope === this.scope(); },
-    collaborationRolesEnabledFor: () => false, repo: () => repo,
+    collaborationRolesEnabledFor: () => false,
+    mainBackgroundToNotificationsFor: () => false,
+    activePendingSignalsFor: () => ({}),
+    pendingSignalsRev: 0,
+    currentPlanAuthoritySeq: () => 0,
+    refreshTodosSnapshot: async () => repo.todos(),
+    recordFeedPlans: () => {},
+    unseenMainBackgroundCount: () => 0,
+    backgroundSeenRev: 0,
+    markBackgroundActivitySeen: async () => false,
+    repo: () => repo,
     readActivityTranscript(_row, publish) {
       readers.push(publish);
       return { open: async () => publish(transcript, false, true), close() {}, older: async () => {} };
@@ -229,4 +247,123 @@ test('background review outcomes and their read-only disclosures come from each 
     detail.controls[0].onToggle(); assert.ok(!page.card(id).text.includes(evidence));
   }
   assert.equal(c.calls.length, readCount, 'opening a historical review makes no request');
+});
+
+// --- Phase 4C (#35466 / #28869): heterogeneous unified summary + lazy background fold ---
+
+function phase4cTranscript() {
+  return [
+    { id: 'u1', seq: 1, ts: at(1), kind: 'text', role: 'user', text: 'run the patrol' },
+    { id: 'bg1', seq: 2, ts: at(2), kind: 'text', role: 'user', source: { kind: 'patrol', title: 'Patrol' }, injected: {} },
+    { id: 'tu1', seq: 3, ts: at(3), kind: 'tool_use', role: 'assistant', tool_name: 'mcp__persona__schedule_run_quiet', tool_use_id: 'tu1', tool_input: {} },
+    { id: 'r1', seq: 4, ts: at(4), kind: 'tool_result', role: 'tool', tool_use_id: 'tu1', is_error: false, text: JSON.stringify({ quiet: true }) },
+    { id: 'bf1', seq: 5, ts: at(5), kind: 'fold', role: 'assistant', fold: { id: 'bf1', kind: 'fold', scope: 'background', rounds: 2, categories: [{ kind: 'notice', count: 2 }] } },
+    { id: 'u2', seq: 6, ts: at(6), kind: 'text', role: 'user', text: 'thanks' }
+  ];
+}
+
+test('Phase 4C: the audit sheet projects heterogeneous rounds into one unified summary', async () => {
+  const c = client(() => ({ items: [] }), undefined, phase4cTranscript());
+  const page = auditPage(c.model, c.row);
+  await page.load();
+  assert.ok(page.unifiedSummary, 'unified summary is projected from the loaded tail');
+  assert.equal(page.unifiedSummary.total, 3, 'patrol round (1) + server background rounds (2)');
+  assert.equal(page.unifiedSummary.groupCount, 1);
+  assert.deepEqual(page.unifiedSummary.categories.map(x => x.kind), ['patrol', 'notice']);
+  assert.equal(page.unifiedSummary.categories.find(x => x.kind === 'patrol').count, 1);
+  assert.equal(page.unifiedSummary.categories.find(x => x.kind === 'notice').count, 2);
+  assert.match(page.unifiedSummaryLabel(), /3 background activities/);
+  assert.equal(strings.get('bg_cat_patrol'), 'Patrol check');
+  assert.equal(strings.get('bg_unified_summary'), '{count} background activities');
+});
+
+test('Phase 4C: a server background fold clicks through the session-cached lazy loader', async () => {
+  const fold = phase4cTranscript().find(i => i.id === 'bf1');
+  const c = client(() => ({ items: [] }), undefined, [fold]);
+  const page = auditPage(c.model, c.row);
+  await page.load();
+  let calls = 0;
+  page.transcript = {
+    expandBackgroundFold: async (id) => { calls++; assert.equal(id, 'bf1'); return { items: [{ id: 'detail1', seq: 7, kind: 'text', role: 'assistant', text: 'expanded detail' }], more: false }; }
+  };
+  await page.expandBackgroundFold(fold);
+  assert.equal(calls, 1);
+  assert.equal(page.backgroundExpansionItems('bf1').length, 1);
+  assert.equal(page.backgroundExpansionItems('bf1')[0].id, 'detail1');
+  // changeFold routes a background fold to the new loader (not the legacy unfold path).
+  let unfolded = 0;
+  page.transcript = { expandBackgroundFold: async () => ({ items: [], more: false }), unfold: async () => { unfolded++; } };
+  page.changeFold(fold);
+  await Promise.resolve(); await Promise.resolve();
+  assert.equal(unfolded, 0, 'background folds must not use the legacy unfold range path');
+  // Ordinary work folds keep the legacy unfold path.
+  const work = { id: 'wf1', seq: 9, kind: 'fold', role: 'assistant', fold: { id: 'wf1', kind: 'fold' } };
+  page.changeFold(work);
+  await Promise.resolve(); await Promise.resolve();
+  assert.equal(unfolded, 1);
+});
+
+// A server background fold that replaces every loose round between two real owner messages is
+// parked in splitBackgroundRounds' timeline and otherwise has no activity row.
+function standaloneServerFoldTranscript() {
+  return [
+    { id: 'u1', seq: 1, ts: at(1), kind: 'text', role: 'user', client_msg_id: 'owner-1', text: 'first question' },
+    { id: 'bf-only', seq: 2, ts: at(2), kind: 'fold', role: 'assistant',
+      fold: { id: 'bf-only', kind: 'fold', scope: 'background', through_seq: 2, through_id: 'bf-only', rounds: 4,
+        categories: [{ kind: 'patrol', count: 4 }] } },
+    { id: 'u2', seq: 3, ts: at(3), kind: 'text', role: 'user', client_msg_id: 'owner-2', text: 'second question' }
+  ];
+}
+
+test('Phase 4C fix: a standalone server fold renders a clickable lazy-expand entry', async () => {
+  const transcript = standaloneServerFoldTranscript();
+  const c = client(() => ({ items: [] }), undefined, transcript);
+  const page = auditPage(c.model, c.row);
+  await page.load();
+  assert.equal(page.standaloneServerFolds.length, 1, 'the stranded fold is projected as standalone');
+  assert.equal(page.standaloneServerFolds[0].id, 'bf-only');
+  // Invoke the retained builder: it must paint exactly one governed Disclosure entry for the fold,
+  // carrying the stable fold identity used by the in-round expand button.
+  page.disclosures.length = 0;
+  page.standaloneServerFoldRows();
+  assert.equal(page.disclosures.length, 1, 'one clickable lazy-expand entry is rendered');
+  const entry = page.disclosures[0];
+  assert.equal(entry.viewId, 'activity.fold.bf-only');
+  assert.equal(typeof entry.onToggle, 'function');
+  let calls = 0;
+  page.transcript = {
+    expandBackgroundFold: async (id) => {
+      calls++; assert.equal(id, 'bf-only');
+      return { items: [{ id: 'detail-1', seq: 20, kind: 'text', role: 'assistant', text: 'expanded detail' }], more: false };
+    }
+  };
+  entry.onToggle();
+  await Promise.resolve(); await Promise.resolve();
+  assert.equal(calls, 1, 'the entry routes through the on-demand background fold loader');
+  assert.deepEqual(page.backgroundExpansionItems('bf-only').map(i => i.id), ['detail-1']);
+  // The controlled Disclosure reports open once the lazy items are present.
+  page.disclosures.length = 0;
+  page.standaloneServerFoldRows();
+  assert.equal(page.disclosures[0].open, true, 'the entry reflects the loaded expansion state');
+});
+
+test('Phase 4C fix: a history-generation replacement clears stale background expansions', async () => {
+  const transcript = standaloneServerFoldTranscript();
+  const c = client(() => ({ items: [] }), undefined, transcript);
+  const page = auditPage(c.model, c.row);
+  await page.load();
+  page.backgroundExpansions.set('bf-only', [{ id: 'old-detail', seq: 2 }]);
+  assert.equal(page.backgroundExpansions.size, 1);
+  // The model replaces the transcript file in place and bumps its history epoch.
+  page.transcript.historyGeneration = 1;
+  c.readers[0](transcript, false, true);
+  assert.equal(page.backgroundExpansions.size, 0, 'expansions from the old history are invalidated');
+  // A later publish on the same generation keeps the new expansions.
+  page.backgroundExpansions.set('bf-only', [{ id: 'new-detail', seq: 2 }]);
+  c.readers[0](transcript, false, true);
+  assert.equal(page.backgroundExpansions.size, 1);
+  // A second replacement clears again even with identical fold ids.
+  page.transcript.historyGeneration = 2;
+  c.readers[0](transcript, false, true);
+  assert.equal(page.backgroundExpansions.size, 0);
 });

@@ -6,7 +6,8 @@
 // while the page scrolls, and does not wait for Cua Driver, which the screen does not use. The screen is the screen-share
 // module's page of its own (core/module-host.ts `standalonePages`): while that module is off there is no button.
 import { MoveToManager } from "../ManagerParts";
-import { hostedManagersForMachine, offlineManagerOf, useRoster } from "../../lib/managers";
+import { offlineManagerOf, useRoster } from "../../lib/managers";
+import { hostedManagersForMachine } from "../../lib/managers-admin";
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ComponentProps } from "react";
 import { api, ApiError, enc, errorText, isAbort } from "../../lib/api";
 import { ago, byAttention, stateOf } from "../../lib/format";
@@ -499,7 +500,7 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
       </>}
       {subview === "monitoring" && <>
         {/* its token usage, then how busy it is, then the engine and what it can do (#4973, as in the apps) */}
-        <UsageSection mid={mid} heading={(right) => <Heading title={t("machines-usage.title")} right={right} />} />
+        <UsageSection mid={mid} manager={m.manager} heading={(right) => <Heading title={t("machines-usage.title")} right={right} />} />
 
         {/* monitoring */}
         <section>

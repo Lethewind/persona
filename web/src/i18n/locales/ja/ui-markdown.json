@@ -15,5 +15,9 @@
   "embed_loading": "埋め込みビューを読み込み中…",
   "embed_load_failed": "埋め込みビューを読み込めません",
   "embed_not_found": "ファイルが見つかりません",
-  "embed_retry": "再試行"
+  "embed_retry": "再試行",
+  "link_todo": "ToDo",
+  "link_conversation": "Personaのチャット",
+  "link_session": "{machine} のセッション",
+  "link_message": "{name} · そのメッセージへ"
 }

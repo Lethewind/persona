@@ -41,8 +41,13 @@ describe("cardBucket", () => {
   });
 
   it("a plan waiting for Start is Needs you's, never In progress'", () => {
-    const plans = { open: plan("open", "open"), gone: plan("gone", "dismissed") };
+    const partial = plan("partial", "started", "c", 2);
+    partial.tasks[1] = { ...partial.tasks[1]!, permission_deferred: true };
+    const finished = plan("finished", "started", "c", 1);
+    const plans = { open: plan("open", "open"), gone: plan("gone", "dismissed"), partial, finished };
     expect(cardBucket(card({ plan_id: "open", index: 0 }), undefined, plans, noSessions, NOW)).toBe("start");
+    expect(cardBucket(card({ plan_id: "partial", index: 1 }), undefined, plans, noSessions, NOW)).toBe("start");
+    expect(cardBucket(card({ plan_id: "finished", index: 0 }), undefined, plans, noSessions, NOW)).toBe("closed");
     expect(cardBucket(card({ plan_id: "gone", index: 0 }), undefined, plans, noSessions, NOW)).toBe("closed");
     expect(cardBucket(card({ plan_id: "missing", index: 0 }), undefined, plans, noSessions, NOW)).toBe("closed");
   });

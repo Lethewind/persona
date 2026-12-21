@@ -5,11 +5,9 @@ import { t } from "../i18n";
 import { commandLabel, SHORTCUTS } from "./shortcut-labels";
 import {
   chordText,
-  conflictOf,
   currentPlatform,
   DIGITS,
   formatChord,
-  LOCAL_SHORTCUTS as STRUCTURAL_LOCAL_SHORTCUTS,
   modName,
   reservedWhy,
   type Bindings,
@@ -18,6 +16,7 @@ import {
   type LabeledLocalShortcut,
   type Platform,
 } from "./shortcuts";
+import { conflictOf, LOCAL_SHORTCUTS as STRUCTURAL_LOCAL_SHORTCUTS } from "./shortcuts-edit";
 
 export { SCOPE_LABEL, SHORTCUTS } from "./shortcut-labels";
 export const shortcutDef = (id: string) => SHORTCUTS.find((s) => s.id === id);

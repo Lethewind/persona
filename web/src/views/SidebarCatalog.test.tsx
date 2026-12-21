@@ -19,7 +19,8 @@ vi.mock("../lib/drafts", async (load) => {
 });
 import { getState, refresh, reset, upsertSession } from "../lib/store";
 import { credentialOwner, setToken } from "../lib/api";
-import { refreshWorkspaceCatalog, workspaceTarget, type HostWorkspace } from "../lib/workspace-catalog";
+import { type HostWorkspace } from "../lib/workspace-catalog";
+import { refreshWorkspaceCatalog, workspaceTarget } from "../lib/workspace-catalog-more";
 import type { Machine, Session } from "../lib/types";
 import { Sidebar, AgentsList } from "./shell/navigation/Sidebar";
 import { t } from "../i18n";

@@ -122,3 +122,68 @@ func TestHubOwnHasOneHubTreeRootOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestNodeAgentExecBoundaryIsSegmentAware pins the Wave 10 manager negative
+// assertion: only the re-homed internal/node/agentexec execution root and its
+// subtree are forbidden; the legacy top-level contract and the Shared agentdesc
+// leaf remain allowed, and a prefix look-alike must not match.
+func TestNodeAgentExecBoundaryIsSegmentAware(t *testing.T) {
+	for _, pkg := range []string{
+		"internal/node/agentexec",
+		"internal/node/agentexec/codex",
+		"internal/node/agentexec/codex/codexdaemon",
+	} {
+		if !IsNodeAgentExec(pkg) || !ManagerForbiddenDeviceDep(pkg) {
+			t.Errorf("%q must be forbidden for the manager", pkg)
+		}
+	}
+	for _, pkg := range []string{
+		"internal/node/agentexecutive", // prefix look-alike, different segment
+		"internal/node/agent",
+		"internal/agentexec", // legacy top-level contract still embedded by persona-manager node
+		"internal/agentexec/builtin",
+		"internal/agentdesc", // plane-neutral Shared leaf
+		"internal/node",
+		"internal/node/secgate",
+	} {
+		if IsNodeAgentExec(pkg) || ManagerForbiddenDeviceDep(pkg) {
+			t.Errorf("%q must remain allowed for the manager (not the re-homed execution root)", pkg)
+		}
+	}
+}
+
+// TestAgentDescIsShared keeps the plane-neutral descriptor leaf on the Shared
+// list so the hub's exact-match allow rule and the manager link guards agree.
+func TestAgentDescIsShared(t *testing.T) {
+	if !slices.Contains(Shared, "internal/agentdesc") {
+		t.Fatal("internal/agentdesc must be listed in depguard.Shared")
+	}
+	if !HubAllowed("internal/agentdesc") {
+		t.Error("the hub must be allowed to link the Shared internal/agentdesc leaf")
+	}
+}
+
+// TestDualHostCollectorsAreRegistered pins the Wave 10 (#33387) dual-host
+// classification: usagemeter/local is a collector linked by both the manager
+// (embedded local node) and the standalone node, deliberately left at its
+// top-level path by W10-2; its parent usagemeter stays a Shared pure classifier
+// and the hub must not link the /local collector.
+func TestDualHostCollectorsAreRegistered(t *testing.T) {
+	if !slices.Contains(DualHostCollectors, "internal/usagemeter/local") {
+		t.Fatal("internal/usagemeter/local must be registered as a dual-host collector")
+	}
+	for _, pkg := range []string{"internal/usagemeter/local", "internal/usagemeter/local/sources"} {
+		if !IsDualHostCollector(pkg) {
+			t.Errorf("IsDualHostCollector(%q) = false, want true", pkg)
+		}
+	}
+	if IsDualHostCollector("internal/usagemeter") {
+		t.Error("the Shared pure classifier internal/usagemeter root is not itself the /local collector")
+	}
+	if !slices.Contains(Shared, "internal/usagemeter") {
+		t.Error("internal/usagemeter pure classifier must stay Shared")
+	}
+	if HubAllowed("internal/usagemeter/local") {
+		t.Error("the hub must not link the dual-host internal/usagemeter/local collector")
+	}
+}

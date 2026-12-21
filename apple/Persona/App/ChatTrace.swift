@@ -68,6 +68,7 @@ final class ChatTrace {
         let range = seqs.min().map { lo in "\(lo)-\(seqs.max() ?? lo)" } ?? "-"
         let kinds = Dictionary(grouping: items, by: { kindCode($0) }).map { "\($0.key)\($0.value.count)" }.sorted().joined(separator: ",")
         return "items n=\(items.count) seq=\(range) [\(kinds)] span=\(span.from.map(String.init) ?? "end")..\(span.to.map(String.init) ?? "?")"
+            + (span.committedToSeq.map { " committed=\($0)" } ?? "")
             + (backlog ? " backlog" : "") + " gap=\(gap) covered=\(covered) resets=\(resets)"
     }
 
@@ -100,6 +101,9 @@ final class ChatTrace {
     static func code(_ line: ChatLine) -> String {
         switch line.content {
         case .supervision(_, let trace, let live, let source): "\(source == nil ? "supervision" : "background")(\(trace.count)\(live ? ",live" : ""))"
+        case .backgroundGroup(_, let members, let live, let summary): "bg-group(\(summary.total),\(members.count)\(live ? ",live" : ""))"
+        case .backgroundFold(let item): "bg-fold(\(item.fold?.roundCount ?? 1))"
+        case .backgroundFoldStatus: "bg-fold-status"
         case .supervisionInput(let item): "supervision-input\(item.seq)"
         case .collaboration(let activity): "collaboration\(activity.call.use.seq)"
         case .row(let r):
@@ -111,6 +115,7 @@ final class ChatTrace {
             case .notice(let i): (i.wake == true ? "wake" : "n") + "\(i.seq)"
             case .image(let i): "img\(i.seq)"
             case .recap(let i): "recap\(i.seq)"
+            case .backgroundFold(let i): "bg\(i.seq)"
             }
         case .work(_, let items, let live, _, _): "work(\(items.count)\(live ? ",live" : ""))"
         case .userImages(_, let items): "photos\(items.count)"

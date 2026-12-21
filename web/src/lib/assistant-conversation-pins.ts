@@ -3,7 +3,7 @@
 // mutations load with the conversation menus (assistant-conversation-pin-actions.ts).
 import { filterOrdinaryPins, normalizeConversationPins } from "./assistant-snapshot";
 import { availableConversation } from "./conversation-deleted";
-import { isAside } from "./conversation-origins";
+import { isAside } from "./conversation-origin-reads";
 import type { DirectionFiledSession } from "./direction-tree";
 import type { AssistantInfo, ConversationPin, Session } from "./types";
 

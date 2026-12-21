@@ -10,10 +10,9 @@ import { startFailureRowLine } from "../../lib/start-failure";
 import { planTaskOf, retryLauncher, retryOnLauncher, startFailureCodeLine } from "../../lib/start-retry";
 import { useStore } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
-import { toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { whyNotStarted } from "./Handoff";
-import { removeTaskNow, retryTaskNow, ROW_ACTIONS, useRetrying, waitsLabel } from "./TaskRows";
+import { removeTaskNow, retryTaskNow, ROW_ACTIONS, showRetryFailure, useRetrying, waitsLabel } from "./TaskRows";
 
 // the question a failed start's tab stopped on, answered on its row (#10365): only for such a failure
 const ShellQuestion = lazy(() => import("../ShellQuestionCard"));
@@ -28,7 +27,7 @@ export function useFailedStart(todo: Todo | undefined): { task?: PlanTask; inste
 
 /** "Use … instead" (lib/start-retry retryOnLauncher), saying why when it is refused, as Retry does (retryTaskNow). */
 export function retryOnLauncherNow(todo: Todo, launcher: string) {
-  retryOnLauncher(todo, launcher).catch((e) => toast(t("assistant-tasks.retry_failed", { error: String(e instanceof Error ? e.message : e) }), "error"));
+  retryOnLauncher(todo, launcher).catch((error) => showRetryFailure(error));
 }
 
 /** A task whose Agent did not start, in Needs you: why, and Retry / Remove where it is (#5096: no panel to open for them;

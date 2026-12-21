@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -44,6 +46,15 @@ func TestAgyDesktopAndRemoteRuntimeForConfirmedMissing(t *testing.T) {
 				return map[string]any{"ok": true}, nil
 			}
 
+			if tc.name == agyDesktopRuntimeID {
+				if _, err := n.handle(context.Background(), "session.info", json.RawMessage(`{"session_id":"`+tc.sid+`"}`)); rpcCode(err) != "runtime_away" {
+					t.Fatalf("pre-list desktop session.info(%s) = %q (%v), want runtime_away", tc.sid, rpcCode(err), err)
+				}
+				if err := rt.peer.Notify("runtime.sessions", map[string]any{"sessions": []any{}}); err != nil {
+					t.Fatal(err)
+				}
+				waitFor(t, "desktop initial list", func() bool { return n.runtimes.hasListedRuntimePrefix(tc.sid) })
+			}
 			_, err := n.handle(context.Background(), "session.info", json.RawMessage(`{"session_id":"`+tc.sid+`"}`))
 			if rpcCode(err) != codeNotFound || !confirmedMissingFlag(err) {
 				t.Fatalf("session.info(%s) = code %q confirmed=%v (%v), want not_found with confirmed_missing=true",

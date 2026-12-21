@@ -1,9 +1,11 @@
 // The live screen of a Mac (docs/extensions/computer-use.md "Live view"): macOS's Screen Sharing on its 127.0.0.1:5900, through the
 // hub's port relay, drawn by noVNC. View only until "Take control"; Screen Sharing asks for the Mac account's name and password
 // (Apple's ARD sign-in), which go to the Mac only and are not kept. The app shows this page in its web view.
-// A Linux computer's own desktop (#18142, "Linux desktops") opens here too: its VNC server on the port its node reported
+// A Linux or Windows computer's own desktop (docs/extensions/computer-use.md "Linux and Windows desktops") opens here
+// too: its VNC server on the port its node reported
 // (lib/desktop.ts desktopVNCPort; configurable there, 5900 by default), through the same relay and sign-in. It has no
-// displays menu and no video channel; a server that asks only for a password (VNC Authentication) gets no account field.
+// displays menu, and a video channel only where the desktop advertises one (a Windows computer with Persona Screen);
+// a server that asks only for a password (VNC Authentication) gets no account field.
 import { BASE } from "../../lib/base";
 import RFB from "@novnc/novnc";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -65,7 +67,7 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
   // Set once the hub says there is a screen to connect to: the connection lives from then on, whatever the page
   // shows (asking to sign in is part of it), until "Reconnect" or the page goes.
   const [go, setGo] = useState(false);
-  // A Linux desktop (#18142) rather than a Mac: the port its VNC greeted on, and whether its sign-in asks for an account
+  // A Linux or Windows desktop rather than a Mac: the port its VNC greeted on, and whether its sign-in asks for an account
   // (noVNC's credentialsrequired says: VNC Authentication wants a password only).
   const [desktop, setDesktop] = useState(false);
   const desktopRef = useRef(false);
@@ -123,11 +125,15 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
         }
         if (m && !m.online) throw new Error(t("screen-share-screenview.offline", { name: m.name }));
         if (m?.desktop) {
-          // The hub reports `desktop` only for a Linux computer while the live screen is on: ask its node again now.
+          // The hub reports `desktop` only for a Linux or Windows computer while the live screen is on: ask its node
+          // again now. A Windows computer with the Persona Screen helper also advertises the hardware video channel.
           const d = await linuxDesktop(target);
           if (!gone) {
             port.current = desktopVNCPort(d);
             setDesktop(true);
+            setHasVideo(videoOffered(d.screen_video));
+            const sv = (d.screen_video ?? {}) as { permission?: string; asked?: boolean };
+            setVideoPermission({ missing: sv.permission === "missing", asked: sv.asked === true });
             setPhase({ kind: "connecting" });
             setGo(true);
           }
@@ -164,9 +170,10 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
     // The page opens the RFB WebSocket and hands it to noVNC (its constructor takes a channel), so the connection stats
     // can count what it carries; it is the socket noVNC would open itself, the same URL with no subprotocols. noVNC
     // closes it when it disconnects.
-    // A Mac that offers video gets a pair on its RFB connection: the video channel binds to this one once it signs in.
-    const pair = hasVideoRef.current && !desktopRef.current ? newPair() : undefined;
-    // A Linux desktop's sign-in goes only to that computer and is never kept (desktop_signin_hint, #18142): no keychain.
+    // A computer that offers video gets a pair on its RFB connection: the video channel binds to this one once it
+    // signs in (a Mac, or a Windows computer whose desktop advertises screen_video).
+    const pair = hasVideoRef.current ? newPair() : undefined;
+    // A Linux or Windows desktop's sign-in goes only to that computer and is never kept (desktop_signin_hint): no keychain.
     const keep = canKeep && !desktopRef.current;
     const rawURL = screenSocket(window.location, target.mid, port.current, pair);
     void (async () => {
@@ -352,7 +359,7 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
   // its list is the Mac's as the choice is made.
   const asked = useRef(0);
   const reask = useCallback(() => {
-    if (desktopRef.current) return; // a Linux desktop has no arrangement to read
+    if (desktopRef.current) return; // a Linux or Windows desktop has no arrangement to read
     const n = ++asked.current;
     sharing(target).then(
       (on) => n === asked.current && setDisplays(machineDisplays(on.displays)),

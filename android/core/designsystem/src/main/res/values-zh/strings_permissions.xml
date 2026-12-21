@@ -1,0 +1,33 @@
+<resources>
+    <string name="designsystem_perm_mode_default">逐项确认</string>
+    <string name="designsystem_perm_mode_auto">自动审批</string>
+    <string name="designsystem_perm_mode_bypass">完全访问</string>
+    <string name="designsystem_perm_mode_accept_edits">自动接受编辑</string>
+    <string name="designsystem_perm_mode_plan">仅规划</string>
+    <string name="designsystem_perm_desc_default">使用 Agent 自带的逐项确认模式。</string>
+    <string name="designsystem_perm_desc_auto">使用 Agent 自带的自动审批。</string>
+    <string name="designsystem_perm_desc_bypass">使用 Agent 自带的完全访问模式，不逐项确认。</string>
+    <string name="designsystem_perm_desc_accept_edits">使用 Agent 自带的模式，自动接受文件编辑。</string>
+    <string name="designsystem_perm_desc_plan">仅规划模式，只读且不会修改文件。</string>
+    <string name="designsystem_perm_desc_unknown">使用 Agent 自带的权限模式：%1$s。</string>
+    <string name="designsystem_perm_source_agent_default">来自「Agent 默认权限」</string>
+    <string name="designsystem_perm_source_role">来自角色权限</string>
+    <string name="designsystem_perm_source_task">来自任务单独设置</string>
+    <string name="designsystem_perm_source_model_config">来自模型配置</string>
+    <string name="designsystem_perm_source_safety_boundary">受只读安全边界限制</string>
+    <string name="designsystem_perm_source_launcher_default">来自 Agent 默认设置</string>
+    <string name="designsystem_perm_source_named">来自「%1$s」</string>
+    <string name="designsystem_perm_tool_permission">工具权限</string>
+    <string name="designsystem_perm_role_label">接手角色</string>
+    <string name="designsystem_perm_runtime_label">运行环境</string>
+    <string name="designsystem_perm_workspace_label">工作区</string>
+    <string name="designsystem_perm_adjust_once">仅本次调整</string>
+    <string name="designsystem_perm_adjust_done">完成</string>
+    <string name="designsystem_perm_adjusted_once">仅对本次任务生效</string>
+    <string name="designsystem_perm_use_default_once">本次改用逐项确认</string>
+    <string name="designsystem_perm_reason_readonly">此任务为只读，无法切换到可写权限模式。</string>
+    <string name="designsystem_perm_reason_unsupported">当前运行环境不支持所请求的权限模式。</string>
+    <string name="designsystem_perm_reason_blocked_dependency">因前置任务未就绪而暂缓。</string>
+    <string name="designsystem_perm_reason_generic">权限检查未通过：%1$s</string>
+    <string name="designsystem_perm_changed_notice">权限已变化，请查看最新设置后重新确认。</string>
+</resources>

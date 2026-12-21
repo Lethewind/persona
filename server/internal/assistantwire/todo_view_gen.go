@@ -333,12 +333,30 @@ const (
 // OwnerAskLockscreens are the values of OwnerAskLockscreen, in order.
 var OwnerAskLockscreens = []string{"answer", "open_only"}
 
+// TodoExecutionPermission: the manager's permission offer for a writable continuation of this specific read-only
+// assignment. An empty allowed_modes blocks execution. Only the owner's explicit selection can authorize a new mode.
+type TodoExecutionPermission struct {
+	Revision     string   `json:"revision,omitempty"`
+	RoleHandle   string   `json:"role_handle,omitempty"`
+	Machine      string   `json:"machine,omitempty"`
+	Agent        string   `json:"agent,omitempty"`
+	Launcher     string   `json:"launcher,omitempty"`
+	Host         string   `json:"host,omitempty"`
+	Mode         string   `json:"mode"`
+	Source       string   `json:"source"`
+	AllowedModes []string `json:"allowed_modes"`
+	Reason       string   `json:"reason,omitempty"`
+	Workspace    string   `json:"workspace,omitempty"`
+	RoleLabel    string   `json:"role_label,omitempty"`
+}
+
 // OwnerAskOption: one option of a decision, as its card lists it.
 type OwnerAskOption struct {
 	// The option in its card's words; an answer names it.
 	Label string `json:"label"`
 	// What choosing it leads to, in one line; absent when the ask did not say.
-	LeadsTo string `json:"leads_to,omitempty"`
+	LeadsTo             string                   `json:"leads_to,omitempty"`
+	ExecutionPermission *TodoExecutionPermission `json:"execution_permission,omitempty"`
 }
 
 // OwnerAsk: one ask that holds the to-do in Needs you or Can wait: the to-do's own (home todo) or one of its runs'
@@ -784,6 +802,10 @@ var TodoAskAnswerOutcomes = []string{"later", "decline", "undo"}
 type TodoAskAnswer struct {
 	// The label of one of a decision's options, as its ask lists it; the recommended one takes the recommendation.
 	Option string `json:"option,omitempty"`
+	// With an option offering execution permission, the mode the owner chose for this continuation.
+	ExecutionMode string `json:"execution_mode,omitempty"`
+	// The displayed execution permission revision, to reject a stale offer before recording any decision.
+	ExecutionRevision string `json:"execution_revision,omitempty"`
 	// A fixed answer to a decision that says the owner cannot answer it as asked: nothing is taken, and the to-do's
 	// supervisor is told.
 	Response string `json:"response,omitempty"`
@@ -880,25 +902,26 @@ type TodoCountsSections struct {
 
 // todoViewDefs makes a value of each definition, for tests that read examples by definition name.
 var todoViewDefs = map[string]func() any{
-	"TodoLine":           func() any { return new(TodoLine) },
-	"TodoStepCount":      func() any { return new(TodoStepCount) },
-	"TodoRunRef":         func() any { return new(TodoRunRef) },
-	"OwnerAskOption":     func() any { return new(OwnerAskOption) },
-	"OwnerAsk":           func() any { return new(OwnerAsk) },
-	"TodoSummary":        func() any { return new(TodoSummary) },
-	"TodoPlace":          func() any { return new(TodoPlace) },
-	"TodoCounts":         func() any { return new(TodoCounts) },
-	"TodoPlaces":         func() any { return new(TodoPlaces) },
-	"TodoActor":          func() any { return new(TodoActor) },
-	"TodoTimelineEntry":  func() any { return new(TodoTimelineEntry) },
-	"TodoRound":          func() any { return new(TodoRound) },
-	"TodoTimeline":       func() any { return new(TodoTimeline) },
-	"TodoResult":         func() any { return new(TodoResult) },
-	"TodoRecap":          func() any { return new(TodoRecap) },
-	"TodoDecidePush":     func() any { return new(TodoDecidePush) },
-	"TodoAskAnswer":      func() any { return new(TodoAskAnswer) },
-	"TodoStillRunning":   func() any { return new(TodoStillRunning) },
-	"TodoAskAnswered":    func() any { return new(TodoAskAnswered) },
-	"TodoItemDetail":     func() any { return new(TodoItemDetail) },
-	"TodoCountsSections": func() any { return new(TodoCountsSections) },
+	"TodoLine":                func() any { return new(TodoLine) },
+	"TodoStepCount":           func() any { return new(TodoStepCount) },
+	"TodoRunRef":              func() any { return new(TodoRunRef) },
+	"TodoExecutionPermission": func() any { return new(TodoExecutionPermission) },
+	"OwnerAskOption":          func() any { return new(OwnerAskOption) },
+	"OwnerAsk":                func() any { return new(OwnerAsk) },
+	"TodoSummary":             func() any { return new(TodoSummary) },
+	"TodoPlace":               func() any { return new(TodoPlace) },
+	"TodoCounts":              func() any { return new(TodoCounts) },
+	"TodoPlaces":              func() any { return new(TodoPlaces) },
+	"TodoActor":               func() any { return new(TodoActor) },
+	"TodoTimelineEntry":       func() any { return new(TodoTimelineEntry) },
+	"TodoRound":               func() any { return new(TodoRound) },
+	"TodoTimeline":            func() any { return new(TodoTimeline) },
+	"TodoResult":              func() any { return new(TodoResult) },
+	"TodoRecap":               func() any { return new(TodoRecap) },
+	"TodoDecidePush":          func() any { return new(TodoDecidePush) },
+	"TodoAskAnswer":           func() any { return new(TodoAskAnswer) },
+	"TodoStillRunning":        func() any { return new(TodoStillRunning) },
+	"TodoAskAnswered":         func() any { return new(TodoAskAnswered) },
+	"TodoItemDetail":          func() any { return new(TodoItemDetail) },
+	"TodoCountsSections":      func() any { return new(TodoCountsSections) },
 }

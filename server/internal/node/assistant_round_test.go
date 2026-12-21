@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -183,16 +185,6 @@ func roundStarts(t *testing.T, argv string) [][]string {
 		out = append(out, strings.Split(strings.TrimSuffix(start, "\n"), "\n"))
 	}
 	return out
-}
-
-// argAfter is what follows name in args ("" when it is not there).
-func argAfter(args []string, name string) string {
-	for i, a := range args {
-		if a == name && i+1 < len(args) {
-			return args[i+1]
-		}
-	}
-	return ""
 }
 
 func hasArg(args []string, name string) bool {

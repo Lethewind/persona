@@ -29,6 +29,9 @@ export default class PersonaLiveViewCardAbility extends LiveViewCardExtensionAbi
     storage.setOrCreate('item1', safe['item1'] || '');
     storage.setOrCreate('topic', safe['topic'] || '');
     storage.setOrCreate('status', safe['status'] || '');
+    storage.setOrCreate('total', safe['total'] || '0');
+    storage.setOrCreate('progress', safe['progress'] || '0');
+    storage.setOrCreate('autoJoin', safe['autoJoin'] || '0');
     storage.setOrCreate('fontColor', safe['ohos.extra.param.key.fontColor'] || '');
     const cardInfo: CardInfo = {
       pagePath: 'pages/LiveViewCardPage',

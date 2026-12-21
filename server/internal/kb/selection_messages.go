@@ -81,6 +81,7 @@ func (c ChatFacts) Selected() bool {
 // MessageFacts are what a source reports about a message, and whether it is within a personal rule's context.
 type MessageFacts struct {
 	Mine         bool
+	ReactedMine  bool // the owner placed an emoji reaction on this message
 	Mentioned    bool // the owner by name
 	MentionedAll bool // an @all: a mention only with include_all
 	// SenderBot: the message's sender is a bot/app or an AI agent as the source reported it
@@ -109,6 +110,7 @@ func SenderIsBot(senderType kbwire.SourceSenderType) bool {
 func MessageFactsOf(m SourceMessage) MessageFacts {
 	return MessageFacts{
 		Mine:         m.Mine,
+		ReactedMine:  hasOwnerReaction(m),
 		Mentioned:    m.Mentioned,
 		MentionedAll: m.MentionedAll,
 		SenderBot:    SenderIsBot(m.SenderType),
@@ -175,7 +177,7 @@ func (s *Selection) matches(name string, c ChatFacts, m MessageFacts) bool {
 		// sender class because it is kept as the context of a valid anchor.
 		return s.MentionOwns(c.Source, m) || m.NearMention
 	case RuleMine:
-		return m.Mine || m.NearMine
+		return m.Mine || m.NearMine || m.ReactedMine
 	case RuleDM:
 		return kind == RuleDM && !c.Bot
 	case RuleGroup:

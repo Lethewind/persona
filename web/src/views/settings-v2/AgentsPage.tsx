@@ -11,7 +11,7 @@ import { AGENT_TEXT } from "../../lib/agent-settings";
 import { ApiError, errorText } from "../../lib/api";
 import { setAgentDetails, useAgentDetails } from "../../lib/context-usage";
 import { useScopedMachines } from "../../lib/current-assistant";
-import { showTurnedOnPage } from "../../lib/sidebar-pages";
+import { showTurnedOnPage } from "../../lib/sidebar-page-more";
 import { setSidebarTerminals, useSidebarTerminals } from "../../lib/sidebar-terminals";
 import { setShellEntry, useHomeShells, useShellEntrySetting } from "../../lib/shell-entry";
 import { setPutInTerminal, usePutInTerminalSetting } from "../../lib/put-in-terminal-pref";

@@ -287,9 +287,16 @@ func (s *Service) AskPermission(pair string, done func()) {
 	}()
 }
 
-// screenVideoStatus is screen_video for the computer and browser statuses: nil while advertiseScreenVideo is off, on
-// a computer that isn't a Mac, or without the helper.
+// screenVideoStatus is screen_video for the computer and browser statuses: nil while advertiseScreenVideo is off or
+// without a helper. A Mac reports its Persona Screen.app (screenVideoAdvertised); a Windows computer reports the
+// stream helper (screenhelper_stream.go).
 func screenVideoStatus(ctx context.Context) *proto.ScreenVideo {
+	if runtime.GOOS != "darwin" && streamHelperSupported() {
+		if !advertiseScreenVideo {
+			return nil
+		}
+		return streamScreenVideoReport(ctx)
+	}
 	return screenVideoAdvertised(ctx, advertiseScreenVideo)
 }
 

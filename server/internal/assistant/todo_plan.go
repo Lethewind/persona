@@ -108,7 +108,7 @@ func (t Todo) dueBy(loc *time.Location) (time.Time, bool) {
 // overdue: t is open and its due moment has passed.
 func (t Todo) overdue(now time.Time, loc *time.Location) bool {
 	by, ok := t.dueBy(loc)
-	return ok && t.DoneAt == nil && now.After(by)
+	return ok && t.DoneAt == nil && !now.Before(by)
 }
 
 // dueText is t's due date as the user reads it ("" without one): "11-12 18:00" or the day "11-12".
@@ -336,6 +336,9 @@ func (s *Service) editTodoChecked(ctx context.Context, id string, e db.TodoEdit,
 			return Todo{}, err
 		}
 	}
+	if err := s.todos.warm(ctx, id); err != nil {
+		return Todo{}, err
+	}
 	cur, ok := s.todoNow(id)
 	if !ok {
 		return Todo{}, db.ErrTodoNotFound
@@ -532,6 +535,11 @@ func (s *Service) editTodoChecked(ctx context.Context, id string, e db.TodoEdit,
 	}
 	// Unified due-commit point: every owner/API/tool/import/appointment/personal-module due edit lands here on success;
 	// the hub's own estimate-derived edit carries AutoDue and stays resettable. Mark the current plan record committed.
+	if e.SetDue && out.Supervision != nil && !out.overdue(time.Now(), s.location(ctx)) {
+		s.updateStuckLedger(ctx, func(doc *stuckLedger) bool {
+			return doc.Incidents.ForgetDeadline(id)
+		})
+	}
 	if src, due, ok := stallpolicy.OwnerDueCommit(e.SetDue, e.AutoDue, todoDueString(out)); ok {
 		if p, i, perr := s.currentPlanAssignmentIn(ctx, out, nil); perr == nil && p != nil && i >= 0 {
 			_ = s.patchPlanTask(ctx, p.ID, i, func(pt *PlanTask) { pt.DueSource, pt.Due = src, due })

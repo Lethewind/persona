@@ -302,7 +302,7 @@ func TestAskUserNoWaitEndIsToldAgainAfterAFailedSend(t *testing.T) {
 func TestAskUserNoWaitIsBounded(t *testing.T) {
 	e := newAskTodoEnv(t, nil)
 	for i := 0; i < askLaterMax; i++ {
-		e.askLater(askLaterArgs)
+		e.askLater(strings.Replace(askLaterArgs, "release PR", "release PR "+time.Duration(i).String(), 1))
 	}
 	if _, err := e.s.toolAskUser(context.Background(), "server", "c1x1x1", json.RawMessage(askLaterArgs)); err == nil ||
 		!strings.Contains(err.Error(), "not asked") {
@@ -334,7 +334,7 @@ func TestAskUserNoWaitCardOnTheQueueIsAnsweredFromAnywhere(t *testing.T) {
 		}
 		return strings.Join(out, "\n----\n")
 	}
-	ix := a.askLater(t, a.s)
+	ix := a.askLater(t, a.s, askUserArgs)
 	if status, _, _ := a.mem.InteractionOutcome(context.Background(), ix.ID); status != "pending" {
 		t.Fatalf("history status %q, want pending", status)
 	}
@@ -353,7 +353,7 @@ func TestAskUserNoWaitCardOnTheQueueIsAnsweredFromAnywhere(t *testing.T) {
 
 	// A manager started on the same history and settings while a card waits puts the same card back on its queue and
 	// takes the answer.
-	ix = a.askLater(t, a.s)
+	ix = a.askLater(t, a.s, strings.Replace(askUserArgs, "new fixture context", "A second beta build is ready", 1))
 	next := withSettings(t, a.f, New(Options{Hub: a.f, Store: func() Store { return a.mem }, Logf: testLogf(t), Devices: hookDevs(a.d, a.nudgeRig)}))
 	next.fleet.interactions = map[string]*pending{}
 	next.publish(context.Background())
@@ -369,7 +369,7 @@ func TestAskUserNoWaitCardOnTheQueueIsAnsweredFromAnywhere(t *testing.T) {
 // the card is not cancelled under the owner, and its answer still goes.
 func TestAskUserNoWaitCardIsClaimedBackAfterARestart(t *testing.T) {
 	a := newAskRig(t)
-	ix := a.askLater(t, a.s)
+	ix := a.askLater(t, a.s, askUserArgs)
 	next := withSettings(t, a.f, New(Options{Hub: a.f, Store: func() Store { return a.mem }, Logf: testLogf(t), Devices: hookDevs(a.d, a.nudgeRig)}))
 	p := &pending{ix: ix, done: make(chan proto.Resolution, 1)} // as restoreInteractions takes a resumable card back
 	next.fleet.mu.Lock()

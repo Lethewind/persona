@@ -68,15 +68,15 @@ func (s *SeenStore) Note(dir, id string, at int64, x ClaudeDesktopIndex) {
 // TurnUnread reports whether id's last turn of the resting session is unread:
 // it ended after the app last brought the session into view and the node has no
 // record of someone attending it since. When the session is shown and someone
-// is attending now, the turn is kept seen (and recorded) instead. The clock is
-// injected by the caller so the decision stays deterministic.
-func (s *SeenStore) TurnUnread(dir, id string, x ClaudeDesktopIndex, attended bool, nowMS int64) bool {
+// is attending now, the turn is kept seen (and recorded) instead. attended and
+// now are asked only then: on macOS the attendance probe starts processes.
+func (s *SeenStore) TurnUnread(dir, id string, x ClaudeDesktopIndex, attended func() bool, now func() int64) bool {
 	e, ok := x.Seen[id]
 	if !ok || e.TurnEdge <= max(e.Focused, s.At(dir, id)) { // no turn yet: 0
 		return false
 	}
-	if x.Shown(id) && attended {
-		s.Note(dir, id, nowMS, x)
+	if x.Shown(id) && attended() {
+		s.Note(dir, id, now(), x)
 		return false
 	}
 	return true

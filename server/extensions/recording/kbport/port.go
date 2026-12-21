@@ -22,9 +22,15 @@ import (
 // holds no lock and never sees a path. The eight methods map one-to-one onto the
 // coarse kbdoc use cases of *kb.KBDoc.
 type Store interface {
-	// Commit is the single atomic multi-part write entry point. The Core takes
-	// the internal locks, writes its undo journal and makes the commit
-	// recoverable.
+	// Commit is the single atomic multi-part write entry point. The Core
+	// journals the whole group (core triple, auxiliary parts, DeleteDocs
+	// removals, books, asset manifest and the idempotency log) before any
+	// mutation, rolls the group back on failure and recovers a crashed group at
+	// Store open. A non-empty IdempotencyKey replays the original receipt for
+	// the identical request and conflicts when the same key carries a different
+	// request. DeleteDocs removes whole owned parts (for example summary.md) as
+	// part of the same group; the core triple and the CAS meeting book cannot be
+	// deleted through a commit. The caller holds no lock and never sees a path.
 	Commit(ctx context.Context, c kbdoc.Commit) (kbdoc.CommitReceipt, error)
 
 	// UpdateBook replaces one structured book (photos, artifacts or meeting)

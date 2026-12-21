@@ -5,7 +5,7 @@ import { PersonaSectionLabel, PersonaSheetHeader } from '../design/NormalizedPri
 import { PhoneStyle } from '../design/PhoneStyle';
 import { Tokens } from '../design/Tokens';
 import { tr } from '../design/Strings';
-import { groupedShortcutCatalog } from '../core/KeyboardShortcuts';
+import { filterShortcutCatalog, groupedShortcutCatalog } from '../core/KeyboardShortcuts';
 import type { ShortcutCatalogGroup, ShortcutCatalogItem } from '../core/KeyboardShortcuts';
 import { Haptics } from '../platform/Haptics';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
@@ -13,7 +13,7 @@ import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironm
 /**
  * Hardware keyboard shortcut cheat-sheet modal HUD (`Ctrl/⌘ + /`) grouping all
  * navigation, pane cycling, command palette, list triage, composer, and workbench
- * bindings with tactile keycap badges.
+ * bindings with tactile keycap badges and instant multi-token filtering.
  */
 @ComponentV2
 export struct ShortcutCheatSheetHud {
@@ -21,9 +21,14 @@ export struct ShortcutCheatSheetHud {
   @Param isWide: boolean = true;
   @Event onClose: () => void = () => {};
   @Local private env: NativeEnvironment = nativeEnvironment;
+  @Local private query: string = '';
 
   @Computed get catalogGroups(): ShortcutCatalogGroup[] {
     return groupedShortcutCatalog(this.supportsInspector);
+  }
+
+  @Computed get filteredGroups(): ShortcutCatalogGroup[] {
+    return filterShortcutCatalog(this.catalogGroups, this.query, (key: string): string => tr(key));
   }
 
   @Builder keycapBadge(label: string) {
@@ -94,7 +99,7 @@ export struct ShortcutCheatSheetHud {
       .shadow(PhoneStyle.cardElevation(this.env.dark))
       .clip(true)
     }
-    .width(this.isWide ? '48.5%' : '100%')
+    .width(this.isWide && this.env.morphMetrics.allowMultiColumnCards ? '48.5%' : '100%')
     .alignItems(HorizontalAlign.Start)
     .id('shortcut.hud.group.' + group.category)
   }
@@ -120,34 +125,77 @@ export struct ShortcutCheatSheetHud {
           closeIdentity: 'shortcut.hud.close',
           showDivider: true,
           onClose: () => {
-            Haptics.tap();
+            Haptics.semantic('command_execute');
             this.onClose();
           }
         })
 
-        Scroll() {
-          Flex({
-            wrap: FlexWrap.Wrap,
-            alignItems: ItemAlign.Start,
-            alignContent: FlexAlign.Start,
-            justifyContent: FlexAlign.SpaceBetween,
-            space: { main: LengthMetrics.vp(Tokens.spaceM), cross: LengthMetrics.vp(Tokens.spaceM) }
-          }) {
-            ForEach(this.catalogGroups, (group: ShortcutCatalogGroup) => {
-              this.groupCard(group)
-            }, (group: ShortcutCatalogGroup) => group.category + ':' + String(group.items.length))
-          }
-          .width('100%')
-          .padding({ left: Tokens.spaceL, right: Tokens.spaceL, bottom: Tokens.spaceXl })
+        Row() {
+          Search({
+            value: this.query,
+            placeholder: tr('workstation_shortcuts_filter_placeholder')
+          })
+            .width('100%')
+            .constraintSize({ minHeight: 44 })
+            .margin(0)
+            .textFont({ size: Tokens.cappedFontVp('secondary', this.env.fontScale, this.env.isCompactSlab) })
+            .placeholderFont({ size: Tokens.cappedFontVp('secondary', this.env.fontScale, this.env.isCompactSlab) })
+            .minFontScale(Tokens.typeMinScale('secondary'))
+            .maxFontScale(Tokens.typeMaxScale('secondary'))
+            .fontColor(Colors.ink)
+            .placeholderColor(Colors.secondary)
+            .backgroundColor(Colors.sheetControl)
+            .caretStyle({ color: Colors.action })
+            .cancelButton({ style: this.query.length > 0 ? CancelButtonStyle.INPUT : CancelButtonStyle.INVISIBLE })
+            .accessibilityText(tr('workstation_shortcuts_filter_placeholder'))
+            .onChange((value: string): void => {
+              this.query = value;
+            })
+            .id('shortcut.hud.filter')
         }
         .width('100%')
-        .layoutWeight(1)
-        .align(Alignment.TopStart)
-        .scrollBar(BarState.Auto)
+        .padding({ left: Tokens.spaceL, right: Tokens.spaceL })
+
+        if (this.filteredGroups.length === 0) {
+          Column() {
+            Text(tr('workstation_shortcuts_filter_empty'))
+              .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('secondary'))
+              .maxFontScale(Tokens.typeMaxScale('secondary'))
+              .fontColor(Colors.secondary)
+              .textAlign(TextAlign.Center)
+              .id('shortcut.hud.empty')
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(HorizontalAlign.Center)
+          .padding({ left: Tokens.spaceL, right: Tokens.spaceL, bottom: Tokens.spaceXl })
+        } else {
+          Scroll() {
+            Flex({
+              wrap: FlexWrap.Wrap,
+              alignItems: ItemAlign.Start,
+              alignContent: FlexAlign.Start,
+              justifyContent: FlexAlign.SpaceBetween,
+              space: { main: LengthMetrics.vp(Tokens.spaceM), cross: LengthMetrics.vp(Tokens.spaceM) }
+            }) {
+              ForEach(this.filteredGroups, (group: ShortcutCatalogGroup) => {
+                this.groupCard(group)
+              }, (group: ShortcutCatalogGroup) => group.category + ':' + String(group.items.length) + ':' + group.items.map((it: ShortcutCatalogItem) => it.id).join(','))
+            }
+            .width('100%')
+            .padding({ left: Tokens.spaceL, right: Tokens.spaceL, bottom: Tokens.spaceXl })
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .align(Alignment.TopStart)
+          .scrollBar(BarState.Auto)
+        }
       }
-      .width(this.isWide ? '88%' : '94%')
+      .width(this.isWide ? this.env.morphMetrics.modalWidthPercent : '94%')
       .height(this.isWide ? '78%' : '82%')
-      .constraintSize({ maxWidth: 720, maxHeight: '84%' })
+      .constraintSize({ maxWidth: this.env.morphMetrics.modalMaxWidthVp, maxHeight: '84%' })
       .backgroundColor(Colors.elevatedGlass)
       .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
       .borderRadius(Tokens.radiusPanel)

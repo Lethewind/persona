@@ -38,7 +38,8 @@ enum class UIPlacementFormFactor(form: String) {
     Compact("compact"),
     Regular("regular");
 
-    internal val clientScope = UIPlacementScope("$AndroidHost:$form")
+    /** The narrowest client scope this form factor writes to (`android:compact` / `android:regular`). */
+    val clientScope = UIPlacementScope("$AndroidHost:$form")
     internal val layers = listOf(UIPlacementScope("global"), UIPlacementScope(form), clientScope)
 }
 
@@ -143,13 +144,31 @@ class UIPlacementVisibilityTarget internal constructor(
     private val adoptBinding: Boolean,
     private val adoptVisibility: Boolean,
     val hasOverride: Boolean,
+    /**
+     * Global-scope override presence, distinct from [hasOverride] which also counts legacy narrower shadows. The
+     * global reset clears the global leaf only when this is true; legacy leaves are listed in [legacyClearTargets].
+     */
+    internal val globalHasOverride: Boolean = hasOverride,
+    /**
+     * Older narrower-scope visibility overrides (`compact`/`regular`/`android:compact`/`android:regular`) that would
+     * keep shadowing a global write. They are cleared atomically in the same PATCH so the receipt projects the new
+     * global value immediately (#36137 round 2).
+     */
+    internal val legacyClearTargets: List<UIPlacementTarget> = emptyList(),
 ) {
     internal fun confirmations(): List<UIPlacementConfirmation> = buildList {
         if (adoptBinding) add(UIPlacementConfirmation(target, UIPlacementLeaf.Binding))
         if (adoptVisibility) add(UIPlacementConfirmation(target, UIPlacementLeaf.Visibility))
     }
 
-    fun change(visibility: UIPlacementVisibility?) = UIPlacementVisibilityEdit(target, visibility, adoptBinding, adoptVisibility)
+    fun change(visibility: UIPlacementVisibility?): UIPlacementVisibilityEdit =
+        UIPlacementVisibilityEdit(
+            target = target,
+            visibility = visibility,
+            adoptBinding = adoptBinding,
+            adoptVisibility = adoptVisibility,
+            additionalVisibilityClears = legacyClearTargets,
+        )
 }
 
 /** Move one native action before another, adopting only the bindings needed by this move. */
@@ -228,7 +247,103 @@ fun UIPlacementSnapshot.visibilityTarget(
 }
 
 private fun List<UIPlacementBucket>.layers(region: UIPlacementRegion, form: UIPlacementFormFactor) =
-    form.layers.mapNotNull { scope -> firstOrNull { it.scope == scope && it.regionId == region.id } }
+    layers(region, form.layers)
+
+private fun List<UIPlacementBucket>.layers(region: UIPlacementRegion, scopes: List<UIPlacementScope>) =
+    scopes.mapNotNull { scope -> firstOrNull { it.scope == scope && it.regionId == region.id } }
+
+/** The one global scope the product-wide background-activity fold decision is written at (#36137). */
+private val globalPlacementScope = UIPlacementScope("global")
+
+/**
+ * Every non-global scope the form-factor layers may carry for an Android leaf: the shared `compact`/`regular`
+ * buckets and the Android client `android:compact`/`android:regular` buckets. Older builds wrote the fold
+ * toggle into the client scope; those buckets keep shadowing a global-only write until explicitly cleared (#36137 r2).
+ */
+private val legacyNarrowScopes: List<UIPlacementScope> =
+    UIPlacementFormFactor.entries.flatMap { it.layers }
+        .filter { it != globalPlacementScope }
+        .distinct()
+
+/** Narrow-scope visibility overrides for [id] that currently shadow the global decision in [this] snapshot. */
+private fun UIPlacementSnapshot.legacyNarrowVisibilityTargets(
+    region: UIPlacementRegion,
+    id: UIPlacementID,
+): List<UIPlacementTarget> = legacyNarrowScopes.mapNotNull { scope ->
+    val entry = layout.overrides
+        .firstOrNull { it.regionId == region.id && it.scope == scope }
+        ?.entries?.firstOrNull { it.id == id }
+    if (entry?.visibility in UIPlacementVisibility.ALL) {
+        UIPlacementTarget(scope, region.id, id)
+    } else {
+        null
+    }
+}
+
+/**
+ * Visibility target bound to the single [globalPlacementScope] for a product-wide leaf such as
+ * `core/message.background-activity`. That fold toggle is one global decision bridged to the canonical
+ * `assistant.main_background_folded` setting (server `ReconcileBackgroundActivityState`; the Web workbench writes
+ * `scope: "global"` too). Its edit must NOT use the form-factor client scope (`android:compact`/`android:regular`),
+ * which the hub reconciles against the global truth on read and would make the toggle bounce. The generic
+ * [visibilityTarget] stays form-scoped for every other action.
+ *
+ * A pre-existing narrow override is still part of the effective value, so [UIPlacementVisibilityTarget.hasOverride]
+ * reports it and [UIPlacementVisibilityTarget.change] clears it atomically with the global write; otherwise the
+ * narrower layer would keep winning in `project()` until an unrelated reread (#36137 round 2, P1).
+ */
+fun UIPlacementSnapshot.globalVisibilityTarget(
+    region: UIPlacementRegion,
+    id: UIPlacementID,
+): UIPlacementVisibilityTarget? {
+    val scopes = listOf(globalPlacementScope)
+    val recommended = recommendation.baseline.layers(region, scopes)
+    if (id !in region.entries || AndroidHost !in recommended.bindingHosts(id)) return null
+    val overrides = layout.overrides.layers(region, scopes)
+    val accepted = layout.baseline.layers(region, scopes) + overrides
+    val adoptBinding = AndroidHost !in accepted.bindingHosts(id)
+    if (adoptBinding && recommendation.digest.isBlank()) return null
+    val ownEntry = overrides.firstOrNull { it.scope == globalPlacementScope }?.entries?.firstOrNull { it.id == id }
+    val globalHasOverride = ownEntry?.visibility in UIPlacementVisibility.ALL
+    val legacyClearTargets = legacyNarrowVisibilityTargets(region, id)
+    return UIPlacementVisibilityTarget(
+        UIPlacementTarget(globalPlacementScope, region.id, id),
+        adoptBinding,
+        // A newly bound Android action can inherit a different default from a saved Web baseline.
+        adoptVisibility = adoptBinding && layout.baseline.layers(region, scopes).visibilityOf(id)?.let {
+            it != recommended.visibilityOf(id)
+        } == true,
+        hasOverride = globalHasOverride || legacyClearTargets.isNotEmpty(),
+        globalHasOverride = globalHasOverride,
+        legacyClearTargets = legacyClearTargets,
+    )
+}
+
+/**
+ * Clear this region's global-scope visibility/order overrides for the actions it implements, together with any
+ * legacy narrow-scope visibility shadows (`compact`/`regular`/`android:compact`/`android:regular`) in one atomic
+ * batch. The global counterpart of [restoreRegion], used by the product-wide background-activity leaf whose reset
+ * must land in `global` (#36137). It is non-null even when no global bucket exists but a legacy narrow override does,
+ * so the section reset can converge a historical window-scope row back to the global truth.
+ */
+fun UIPlacementSnapshot.restoreGlobalRegion(region: UIPlacementRegion): UIPlacementEdit? {
+    val own = layout.overrides.firstOrNull { it.regionId == region.id && it.scope == globalPlacementScope }
+    val operations = buildList {
+        for (id in region.entries) {
+            val entry = globalVisibilityTarget(region, id) ?: continue
+            if (entry.globalHasOverride) {
+                add(UIPlacementClearOverride(target = entry.target, leaf = UIPlacementLeaf.Visibility))
+            }
+            if (id in own?.order.orEmpty()) {
+                add(UIPlacementClearOverride(target = entry.target, leaf = UIPlacementLeaf.Order))
+            }
+            for (legacyTarget in entry.legacyClearTargets) {
+                add(UIPlacementClearOverride(target = legacyTarget, leaf = UIPlacementLeaf.Visibility))
+            }
+        }
+    }
+    return operations.takeIf { it.isNotEmpty() }?.let(::UIPlacementBatchEdit)
+}
 
 private fun List<UIPlacementBucket>.bindingHosts(id: UIPlacementID): List<String> =
     asReversed().firstNotNullOfOrNull { bucket -> bucket.entries?.firstOrNull { it.id == id }?.binding }?.hosts.orEmpty()

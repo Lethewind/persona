@@ -298,6 +298,12 @@
     <string name="chat_tasks_preset">プリセット %1$s</string>
     <string name="chat_tasks_launcher_preset">%1$s · %2$s</string>
     <string name="chat_tasks_read_only">読み取り専用を要求</string>
+    <string name="chat_plan_pipeline_kind_investigate">調査</string>
+    <string name="chat_plan_pipeline_kind_design">設計</string>
+    <string name="chat_plan_pipeline_kind_implement">実装</string>
+    <string name="chat_plan_pipeline_kind_verify">検証</string>
+    <string name="chat_plan_pipeline_kind_review">レビュー</string>
+    <string name="chat_plan_pipeline_kind_custom">カスタム</string>
     <string name="chat_tasks_plan_remember">今後このフォルダ以下はすぐに開始</string>
     <plurals name="chat_tasks_plan_start_count">
         <item quantity="other">%1$d件のタスクを開始</item>

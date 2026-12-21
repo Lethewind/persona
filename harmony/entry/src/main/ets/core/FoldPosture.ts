@@ -46,6 +46,8 @@ export interface FoldAdaptiveLayout {
   readonly cardColumns: number;
 }
 
+export const NARROW_STACK_MAX_WIDTH_VP = 560;
+
 // HarmonyOS API 26 `display.FoldStatus` values
 export const FOLD_STATUS_UNKNOWN = 0;
 export const FOLD_STATUS_EXPANDED = 1;
@@ -65,6 +67,41 @@ export const FOLD_DISPLAY_MODE_MAIN = 2;
 export const FOLD_DISPLAY_MODE_SUB = 3;
 export const FOLD_DISPLAY_MODE_COORDINATION = 4;
 export const FOLD_DISPLAY_MODE_GLOBAL_FULL = 5;
+
+export const ALL_FOLD_STATUSES: readonly number[] = [
+  FOLD_STATUS_UNKNOWN,
+  FOLD_STATUS_EXPANDED,
+  FOLD_STATUS_FOLDED,
+  FOLD_STATUS_HALF_FOLDED,
+  FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED,
+  FOLD_STATUS_FOLDED_WITH_SECOND_EXPANDED,
+  FOLD_STATUS_HALF_FOLDED_WITH_SECOND_EXPANDED,
+  FOLD_STATUS_EXPANDED_WITH_SECOND_HALF_FOLDED,
+  FOLD_STATUS_FOLDED_WITH_SECOND_HALF_FOLDED,
+  FOLD_STATUS_HALF_FOLDED_WITH_SECOND_HALF_FOLDED
+];
+
+export const ALL_FOLD_DISPLAY_MODES: readonly number[] = [
+  FOLD_DISPLAY_MODE_UNKNOWN,
+  FOLD_DISPLAY_MODE_FULL,
+  FOLD_DISPLAY_MODE_MAIN,
+  FOLD_DISPLAY_MODE_SUB,
+  FOLD_DISPLAY_MODE_COORDINATION,
+  FOLD_DISPLAY_MODE_GLOBAL_FULL
+];
+
+export type TriFoldScreenTier = 'single' | 'dual' | 'triple';
+
+export interface TriFoldMatrixDescriptor {
+  readonly foldStatus: number;
+  readonly foldDisplayMode: number;
+  readonly screenTier: TriFoldScreenTier;
+  readonly posture: FoldPostureKind;
+  readonly hingeCount: number;
+  readonly activeHingeHalfFolded: boolean;
+  readonly preservesInspector: boolean;
+  readonly supportsDualSplitMemory: boolean;
+}
 
 export function isHalfFoldedStatus(foldStatus: number): boolean {
   return (
@@ -100,7 +137,7 @@ export function widthClassFromBreakpoint(bp: number): FoldWidthClass {
 export function classifyFoldPosture(input: FoldPostureInput): FoldPostureKind {
   const width = Number.isFinite(input.windowWidthVp) ? Math.max(0, input.windowWidthVp) : 0;
   // Narrow split-screen or floating windows must stay compact stack even when hardware reports tri-fold.
-  if (width > 0 && width < 560) {
+  if (width > 0 && width < NARROW_STACK_MAX_WIDTH_VP) {
     return input.isFoldable ? 'cover' : 'straight';
   }
   if (input.isFoldable && isTriFoldAngledStatus(input.foldStatus) && width >= 820) {
@@ -110,7 +147,7 @@ export function classifyFoldPosture(input: FoldPostureInput): FoldPostureKind {
     if (input.nativeHoverAvailable) {
       return 'hover_tabletop';
     }
-    if (width >= 560) {
+    if (width >= NARROW_STACK_MAX_WIDTH_VP) {
       return 'book_half_open';
     }
   }
@@ -127,6 +164,13 @@ export function classifyFoldPosture(input: FoldPostureInput): FoldPostureKind {
   }
   if (input.isFoldable) {
     if (
+      (input.foldStatus === FOLD_STATUS_FOLDED_WITH_SECOND_EXPANDED ||
+        input.foldDisplayMode === FOLD_DISPLAY_MODE_COORDINATION) &&
+      (width === 0 || width >= NARROW_STACK_MAX_WIDTH_VP)
+    ) {
+      return 'dual_unfolded';
+    }
+    if (
       width === 0 &&
       (input.foldStatus === FOLD_STATUS_FOLDED ||
         input.foldDisplayMode === FOLD_DISPLAY_MODE_MAIN ||
@@ -138,6 +182,40 @@ export function classifyFoldPosture(input: FoldPostureInput): FoldPostureKind {
   }
   if (input.widthClass === 'md' && width >= 640) return 'dual_unfolded';
   return 'straight';
+}
+
+const DUAL_AXIS_FOLD_STATUSES: ReadonlySet<number> = new Set<number>([
+  FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED,
+  FOLD_STATUS_FOLDED_WITH_SECOND_EXPANDED,
+  FOLD_STATUS_HALF_FOLDED_WITH_SECOND_EXPANDED,
+  FOLD_STATUS_EXPANDED_WITH_SECOND_HALF_FOLDED,
+  FOLD_STATUS_FOLDED_WITH_SECOND_HALF_FOLDED,
+  FOLD_STATUS_HALF_FOLDED_WITH_SECOND_HALF_FOLDED
+]);
+
+/**
+ * Produces a complete diagnostic descriptor across all 10 API 26 `display.FoldStatus` values
+ * and all 6 `display.FoldDisplayMode` values for Mate XT / Mate X7 / Mate 90 Pro layouts.
+ * `screenTier` reflects the adaptive pane layout tier (`single` / `dual` / `triple`).
+ */
+export function resolveTriFoldMatrixEntry(input: FoldPostureInput): TriFoldMatrixDescriptor {
+  const layout = resolveFoldLayout(input);
+  const screenTier: TriFoldScreenTier = (layout.posture === 'trifold_unfolded' || layout.posture === 'trifold_angled')
+    ? 'triple'
+    : (layout.navigationMode === 'split' ? 'dual' : 'single');
+  const dualAxis = DUAL_AXIS_FOLD_STATUSES.has(input.foldStatus) ||
+    input.foldDisplayMode === FOLD_DISPLAY_MODE_GLOBAL_FULL;
+  const hingeCount = !input.isFoldable ? 0 : (dualAxis ? 2 : 1);
+  return {
+    foldStatus: input.foldStatus,
+    foldDisplayMode: input.foldDisplayMode,
+    screenTier,
+    posture: layout.posture,
+    hingeCount,
+    activeHingeHalfFolded: input.isFoldable && isHalfFoldedStatus(input.foldStatus),
+    preservesInspector: layout.supportsInspector,
+    supportsDualSplitMemory: layout.navigationMode === 'split'
+  };
 }
 
 /**
@@ -246,7 +324,7 @@ export function resolveFoldLayout(input: FoldPostureInput): FoldAdaptiveLayout {
 export function compactTreeInset(level: number, windowWidthVp: number, controlScale: number): number {
   const clamped = Math.max(0, Math.min(3, Math.floor(level)));
   const scale = Number.isFinite(controlScale) && controlScale > 0 ? controlScale : 1;
-  if (windowWidthVp > 0 && windowWidthVp < 560) {
+  if (windowWidthVp > 0 && windowWidthVp < NARROW_STACK_MAX_WIDTH_VP) {
     // 14, 18, 22, 28 vp (vs legacy 14, 36, 58, 80 vp — saves 36vp on session rows!)
     const compactSteps: number[] = [14, 18, 22, 28];
     return Math.round(compactSteps[clamped] * Math.min(scale, 1.15));
@@ -259,6 +337,55 @@ export interface HoverSplitGeometry {
   readonly topPaneHeightVp: number;
   readonly creaseBandVp: number;
   readonly bottomPaneHeightVp: number;
+}
+
+export interface FoldCreaseRect {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface HorizontalFoldCrease {
+  readonly valid: boolean;
+  readonly isHorizontal: boolean;
+  readonly topPx: number;
+  readonly heightPx: number;
+}
+
+/**
+ * Validates fold crease rectangles and selects the widest horizontal hinge crease (`width >= height`).
+ * Returns `isHorizontal: false` when only vertical book-fold creases exist so top/bottom hover
+ * tabletop splitting never activates on a side-by-side hinge.
+ */
+export function selectHorizontalFoldCrease(
+  rects: readonly FoldCreaseRect[] | undefined | null
+): HorizontalFoldCrease {
+  if (!Array.isArray(rects) || rects.length === 0) {
+    return { valid: false, isHorizontal: false, topPx: 0, heightPx: 0 };
+  }
+  let best: FoldCreaseRect | null = null;
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i];
+    if (
+      !r ||
+      !Number.isFinite(r.left) ||
+      !Number.isFinite(r.top) ||
+      !Number.isFinite(r.width) ||
+      !Number.isFinite(r.height) ||
+      r.width <= 0 ||
+      r.height <= 0
+    ) {
+      return { valid: false, isHorizontal: false, topPx: 0, heightPx: 0 };
+    }
+    if (r.width >= r.height && (best === null || r.width > best.width)) {
+      best = r;
+    }
+  }
+  if (best === null) {
+    return { valid: true, isHorizontal: false, topPx: 0, heightPx: 0 };
+  }
+  return { valid: true, isHorizontal: true, topPx: best.top, heightPx: best.height };
 }
 
 /**

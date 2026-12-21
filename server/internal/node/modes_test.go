@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"io"
 	"os"
 	"os/exec"
@@ -17,63 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func TestTuiMode(t *testing.T) {
-	const box = "────\n❯ \n────\n"
-	cases := map[string]string{
-		box + "  ⏸ manual mode on · ? for shortcuts · ← for agents": "default",
-		box + "  ? for shortcuts":                               "default",
-		box + "  ⏵⏵ accept edits on (shift+tab to cycle)":       "acceptEdits",
-		box + "  ⏸ plan mode on (shift+tab to cycle)\n\n":       "plan",
-		box + "  ⏵⏵ auto mode on (shift+tab to cycle)":          "auto",
-		box + "  ⏵⏵ don't ask on (shift+tab to cycle)":          "dontAsk",
-		box + "  ⏵⏵ bypass permissions on (shift+tab to cycle)": "bypassPermissions",
-		// Chat text mentioning a mode, far above the footer, does not count.
-		"I turned plan mode on for you\n" + box + "\n\n\n\n\n": "",
-	}
-	for screen, want := range cases {
-		if got := tuiMode(screen); got != want {
-			t.Errorf("tuiMode(%q) = %q, want %q", screen, got, want)
-		}
-	}
-}
-
-func TestTuiPromptEmpty(t *testing.T) {
-	for screen, want := range map[string]bool{
-		"────\n❯ \n────\n  ? for shortcuts":                                         true,
-		"────\n❯ Try \"create a util logging.py that...\"\n────\n  ? for shortcuts": true,
-		"────\n❯ half-typed draft\n────\n  ? for shortcuts":                         false,
-		"no prompt here": false,
-	} {
-		if got := tuiPromptEmpty(screen); got != want {
-			t.Errorf("tuiPromptEmpty(%q) = %v", screen, got)
-		}
-	}
-}
-
-func TestValidModesAndFlags(t *testing.T) {
-	if err := validModes("plan", "xhigh"); err != nil {
-		t.Fatal(err)
-	}
-	if err := validModes("", "auto"); err != nil {
-		t.Fatal(err)
-	}
-	for _, bad := range [][2]string{{"yolo", ""}, {"", "ultra"}, {"plan; rm -rf ~", ""}} {
-		if validModes(bad[0], bad[1]) == nil {
-			t.Errorf("accepted %q", bad)
-		}
-	}
-	if got := modeFlags("acceptEdits", "low"); got != " --permission-mode acceptEdits --effort low" {
-		t.Errorf("flags %q", got)
-	}
-	// --effort rejects auto (Claude Code 2.1.316 warns and uses the default): auto is starting without the flag.
-	if got := modeFlags("plan", "auto"); got != " --permission-mode plan" {
-		t.Errorf("auto flags %q", got)
-	}
-	if modeFlags("", "") != "" {
-		t.Error("empty flags")
-	}
-}
 
 func TestCurrentModesPrefersNewer(t *testing.T) {
 	n := &Node{modes: map[string]sessionModes{}}
@@ -93,109 +37,6 @@ func TestCurrentModesPrefersNewer(t *testing.T) {
 }
 
 // Claude Code 2.1.206's /effort is a slider (←/→, Enter), not the list with "for this session only".
-func TestEffortPickerAndOutcome(t *testing.T) {
-	b, err := os.ReadFile("testdata/claude-2.1.206-effort-slider-46.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := effortPicker(string(b)); got != "slider" {
-		t.Fatalf("slider: %q", got)
-	}
-	if got := effortPicker("Choose effort\n  ● high  for this session only (s)"); got != "list" {
-		t.Fatalf("list: %q", got)
-	}
-	if got := effortPicker("❯ \n  ⏸ manual mode on"); got != "" {
-		t.Fatalf("none: %q", got)
-	}
-	// Claude Code 2.1.330 (#13534): Enter saves the level as the default for new sessions, "s" keeps it to this session.
-	for name, footer := range map[string]string{
-		"one line":   "  ←/→ to adjust · s to use this session only · Enter to save · Esc to cancel",
-		"wrapped":    "  ←/→ to adjust · s to use this session\n  only · Enter to save · Esc to\n  cancel",
-		"bare hints": "  ←/→ adjust · s use this session only · enter save · esc cancel",
-	} {
-		if got := effortPicker(effortSlider330(footer)); got != "session-slider" {
-			t.Errorf("2.1.330 %s: %q", name, got)
-		}
-	}
-	// Already on the session's own level: Enter says it only uses it for this session, and there is no "s".
-	if got := effortPicker(effortSlider330("  ←/→ to adjust · Enter to use this session only · Esc to cancel")); got != "slider" {
-		t.Fatalf("2.1.330 Enter for this session: %q", got)
-	}
-	// After it closes, the confirmation is not the picker.
-	if got := effortPicker("❯ /effort\n  ⎿  Set effort level to medium (this session only)\n\n❯ "); got != "" {
-		t.Fatalf("closed: %q", got)
-	}
-	// A launcher's CLAUDE_CODE_EFFORT_LEVEL wins over the session's: told, not claimed as done.
-	env := "❯ /effort\n  ⎿  CLAUDE_CODE_EFFORT_LEVEL=max overrides\n     this session — clear it and xhigh takes\n     over"
-	if err := effortOutcome(env, "xhigh"); err == nil || !strings.Contains(err.Error(), "CLAUDE_CODE_EFFORT_LEVEL=max") {
-		t.Fatalf("env override: %v", err)
-	}
-	if err := effortOutcome("  ⎿  Set effort level to high (this session)", "high"); err != nil {
-		t.Fatalf("set: %v", err)
-	}
-	if err := effortOutcome("  ⎿  Set effort level to medium (this session only): Balanced", "auto"); err != nil {
-		t.Fatalf("auto takes whichever level is the default: %v", err)
-	}
-	if err := effortOutcome("❯ /effort\n  ⎿  Cancelled\n", "auto"); err == nil {
-		t.Fatal("cancelled should not count as auto confirmed")
-	}
-	if err := effortOutcome("❯ \n", "low"); err == nil {
-		t.Fatal("nothing said: should not count as changed")
-	}
-}
-
-func TestEffortPicker330(t *testing.T) {
-	for _, tt := range []struct {
-		name, screen, key string
-	}{
-		{"offers a session-only key", slider330Save, "s"},
-		{"enter is session-only", slider330Enter, "enter"},
-		{"wrapped footer", strings.Replace(slider330Save, "only · Enter", "\n  only · Enter", 1), "s"},
-		{"ordinary output", "Effort\n  Use the arrows to adjust or save for later.\n❯ ", ""},
-		{"footer in scrollback", slider330Save + "\n❯ ", ""},
-		{"another dialog", strings.Replace(slider330Save, "Effort", "Volume", 1), ""},
-		{"no session binding", slider330Body + "  ←/→ to adjust · Enter to save · Esc to cancel\n", ""},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := effortSliderConfirmKey(tt.screen); got != tt.key {
-				t.Errorf("confirmation key = %q, want %q", got, tt.key)
-			}
-			want := ""
-			switch tt.key {
-			case "s":
-				want = "session-slider"
-			case "enter":
-				want = "slider"
-			}
-			if got := effortPicker(tt.screen); got != want {
-				t.Errorf("picker = %q, want %q", got, want)
-			}
-		})
-	}
-}
-
-func TestEffortOutcome330(t *testing.T) {
-	for _, tt := range []struct {
-		screen, effort string
-	}{
-		{"⎿  Set effort level to medium (this session\n  only): Balanced approach", "medium"},
-		{"  ○ low · /effort\n────\n❯ ", "low"},
-		{"  ◐ medium · /effort\n────\n❯ ", "medium"},
-		{"  ● high · /effort\n────\n❯ ", "high"},
-		{"  ◉ xhigh · /effort\n────\n❯ ", "xhigh"},
-		{"  ◈ max · /effort\n────\n❯ ", "max"},
-		{"  ◐ medium · /effort\n────\n❯ ", "auto"},
-	} {
-		if err := effortOutcome(tt.screen, tt.effort); err != nil {
-			t.Errorf("effortOutcome(%q, %q) = %v", tt.screen, tt.effort, err)
-		}
-	}
-	for _, screen := range []string{"  ◐ medium · /effort\n────\n❯ ", "  ◉ xhigh · working"} {
-		if err := effortOutcome(screen, "xhigh"); err == nil {
-			t.Errorf("effortOutcome(%q, xhigh) accepted an unconfirmed change", screen)
-		}
-	}
-}
 
 // effortSlider330 is Claude Code 2.1.330's /effort slider with `footer` as its key hints.
 func effortSlider330(footer string) string {
@@ -220,24 +61,10 @@ func TestTuiSetEffortConfirmsForThisSession(t *testing.T) {
 		if err := n.tuiSetEffort(context.Background(), "w1:p1", "medium"); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if len(f.keys) != 3 || !slices.Equal(f.keys[0], []string{"enter"}) || !slices.Equal(f.keys[1], effortPickerKeys("medium")) ||
+		if len(f.keys) != 3 || !slices.Equal(f.keys[0], []string{"enter"}) || !slices.Equal(f.keys[1], modelpool.EffortPickerKeys("medium")) ||
 			!slices.Equal(f.keys[2], []string{c.confirm}) {
 			t.Fatalf("%s: keys %v, want the confirm %q", name, f.keys, c.confirm)
 		}
-	}
-}
-
-func TestEffortPickerKeys(t *testing.T) {
-	// The picker opens on the session's level; 6 lefts reach low (past ultracode on the slider), then one right per slot.
-	for level, rights := range map[string]int{"low": 0, "medium": 1, "high": 2, "xhigh": 3, "max": 4} {
-		keys := effortPickerKeys(level)
-		if len(keys) != 6+rights || slices.ContainsFunc(keys[:6], func(k string) bool { return k != "left" }) ||
-			slices.ContainsFunc(keys[6:], func(k string) bool { return k != "right" }) {
-			t.Errorf("%s: %v", level, keys)
-		}
-	}
-	if !slices.Contains(effortLevels, effortAuto) || slices.Contains(effortPickerLevels, effortAuto) {
-		t.Fatal("auto is a level the app offers, not a picker slot")
 	}
 }
 
@@ -253,7 +80,7 @@ func TestTuiPickDefaultEffort(t *testing.T) {
 	// Opened on xhigh; lefts land on low, one right reaches medium, the model's default.
 	f := &fakePane{screens: []string{picker(3), picker(0), picker(1), picker(2)}}
 	n := &Node{hosts: herdrHosts(f.serve(t))}
-	if err := n.tuiPickDefaultEffort(context.Background(), "w1:p1"); err != nil {
+	if err := modelpool.PickDefaultEffort(context.Background(), modesPaneDriver{n}, "w1:p1"); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.keys) != 2 || len(f.keys[0]) != 6 || f.keys[0][0] != "left" || !slices.Equal(f.keys[1], []string{"right"}) {
@@ -262,7 +89,7 @@ func TestTuiPickDefaultEffort(t *testing.T) {
 	// No slot marked as the default (an organization's setting): give up instead of guessing.
 	f = &fakePane{screens: []string{picker(0), picker(0), picker(2), picker(2), picker(2), picker(2)}}
 	n = &Node{hosts: herdrHosts(f.serve(t))}
-	if err := n.tuiPickDefaultEffort(context.Background(), "w1:p1"); err == nil {
+	if err := modelpool.PickDefaultEffort(context.Background(), modesPaneDriver{n}, "w1:p1"); err == nil {
 		t.Fatal("no default found but no error")
 	}
 }

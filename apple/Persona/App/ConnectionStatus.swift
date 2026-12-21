@@ -129,7 +129,12 @@ final class ConnectionStatus {
             case .wiredEthernet: .wired
             default: .other
             }
-            Task { @MainActor in self?.pathChanged(up, transport: transport) }
+            // the telemetry's link: every event and span says which network and how it is metered (SDKLink)
+            let link = SDKLink.Path(up: up, transport: transport, expensive: path.isExpensive, constrained: path.isConstrained)
+            Task { @MainActor in
+                SDKLink.pathChanged(link)
+                self?.pathChanged(up, transport: transport)
+            }
         }
         monitor.start(queue: .main)
     }

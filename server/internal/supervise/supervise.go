@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -240,6 +241,9 @@ func (e *env) hubContainer(ctx context.Context) error {
 	return e.supervise(ctx, progs)
 }
 
+// Allow in-flight requests, extension drain and both process stop phases to finish.
+const managerStopWait = 22 * time.Second
+
 // managerOnly is the built-in manager's own container: the manager, bound to the hub at hubURL, each time hub.json
 // says assistant.mode service (the hub starts its own child otherwise). hub.json is read again before each start:
 // a hub gone back to its child since hands the child a new token, which stops this one, and then it waits.
@@ -262,6 +266,11 @@ func (e *env) waitService(ctx context.Context) bool {
 	for {
 		f, err := e.readHubFile()
 		if err == nil && f.serviceMode() {
+			// Recompute before each launch, including when the shared configuration arrived late.
+			e.stop = max(managerStopWait, f.stopWait())
+			if seconds, err := strconv.ParseUint(identity.Getenv("PERSONA_MANAGER_STOP_WAIT_SECONDS"), 10, 32); err == nil && seconds > 0 {
+				e.stop = time.Duration(seconds) * time.Second
+			}
 			return true
 		}
 		if !said {

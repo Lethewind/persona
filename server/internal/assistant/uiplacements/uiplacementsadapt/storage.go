@@ -1,6 +1,7 @@
 package uiplacementsadapt
 
 import (
+	"encoding/json"
 	"slices"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -12,6 +13,18 @@ type storedLayout struct {
 	Revision  assistantwire.UIPlacementRevision                          `json:"revision"`
 	Baseline  []settingshape.Preserving[storedBucket]                    `json:"baseline"`
 	Overrides []settingshape.Preserving[storedBucket]                    `json:"overrides"`
+	// ProtectedUndo is the single latest grouped-adoption restore record. It is written in the same row update as
+	// the layout, so the pre-image and the committed revision can never diverge.
+	ProtectedUndo *storedProtectedUndo `json:"protected_undo,omitempty"`
+}
+
+// storedProtectedUndo binds the pre-grouped-adoption row image to the revision the adoption committed. The image is
+// the exact prior row bytes (unknown members included) and is never projected to clients.
+type storedProtectedUndo struct {
+	CommittedRevision assistantwire.UIPlacementRevision `json:"committed_revision"`
+	PresetID          assistantwire.UIPlacementPresetID `json:"preset_id,omitempty"`
+	Scopes            []assistantwire.UIPlacementScope  `json:"scopes,omitempty"`
+	Previous          json.RawMessage                   `json:"previous"`
 }
 
 type storedBucket struct {

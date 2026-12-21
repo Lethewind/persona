@@ -53,6 +53,30 @@ func (s *viewLinkStubHub) Notify(event string, params any) error {
 	return nil
 }
 
+// The hub's own public_url (its hello) wins over the copy this process read at its start: feishu.status says it, so
+// every link built from the status starts with it, and an owner-DM card's links at it get their view token (#36081).
+func TestHubsCurrentPublicURLReplacesTheStartTimeCopy(t *testing.T) {
+	w := newBotWorld(t)
+	w.pair(t)
+	w.h.cfg.PublicURL = "http://127.0.0.1:18660" // read when this manager started; the hub has a new address since
+	w.h.opts.PublicURL = func() string { return "https://hub.example.test:18662" }
+	w.h.opts.Hub = &viewLinkStubHub{next: w.h.opts.Hub, token: "jv_deadbeef0123456789"}
+
+	if st := w.feishu(t, assistantwire.FeishuStatusGet, map[string]any{}); st["public_url"] != "https://hub.example.test:18662" {
+		t.Fatalf("feishu.status public_url = %v, want the hub's current one", st["public_url"])
+	}
+	card := botcard.NewCard("Task", botcard.Blue, "Task").Markdown("See [Todo](https://hub.example.test:18662/todos/t1).")
+	before := w.api.total()
+	w.feishu(t, assistantwire.FeishuPost, map[string]any{"card": card.JSON()})
+	if calls := w.api.since(before); !strings.Contains(calls, "https://hub.example.test:18662/todos/t1#token=jv_deadbeef0123456789") {
+		t.Fatalf("a link at the hub's current address got no view token: %s", calls)
+	}
+	w.h.opts.PublicURL = func() string { return "" } // an older hub sends none: the copy it is
+	if st := w.feishu(t, assistantwire.FeishuStatusGet, map[string]any{}); st["public_url"] != "http://127.0.0.1:18660" {
+		t.Fatalf("feishu.status public_url without the hub's = %v, want this manager's copy", st["public_url"])
+	}
+}
+
 func TestFeishuDMCardDecoratesOnlyOwnerDM(t *testing.T) {
 	w := newBotWorld(t)
 	w.pair(t)

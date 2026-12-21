@@ -66,7 +66,10 @@ export function SidesPanel({ mid, sid, side, at, onClose }: { mid: string; sid: 
     {selected ? <TabPanel idBase={body} id={selected} className="flex min-h-0 flex-1 flex-col">
       {draft && parent ? <SideQuestionDraft key={draft.id} parent={getSession(mid, draft.source ?? sid) ?? parent} root={sid} id={draft.id} /> : shown ? <>
         {isAside(shown) && <div className="px-3 py-1.5" title={t("chat-teampanel.read_only_hint")}><Pill size="sm">{t("chat-teampanel.read_only")}</Pill></div>}
-        <ChatView key={`${mid}/${shown.session_id}`} mid={mid} sid={shown.session_id} embedded embeddedPanel="sides" assistant={shown.assistant || undefined} landAt={shown.session_id === side ? at : undefined} />
+        {/* a box of its own under the read-only note, so the chat fits the height left and keeps its composer in view (#32531) */}
+        <div className="flex min-h-0 flex-1 flex-col">
+          <ChatView key={`${mid}/${shown.session_id}`} mid={mid} sid={shown.session_id} embedded embeddedPanel="sides" assistant={shown.assistant || undefined} landAt={shown.session_id === side ? at : undefined} />
+        </div>
       </> : <div className="flex flex-1 items-center justify-center"><Loading /></div>}
     </TabPanel> : <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-meta text-ink-3">
       <p>{t("side-question.empty")}</p>{canCreate && <Button tone="quiet" onClick={() => parent && void openSideQuestion(parent)}>{t("side-question.new")}</Button>}

@@ -27,14 +27,15 @@ type tlsView struct {
 	Listen string `json:"listen"`
 	Port   int    `json:"port"`
 	FP     string `json:"fp"`
+	FPNext string `json:"fp_next,omitempty"`
 }
 
 func (h *Hub) adminTLS() *tlsView {
-	port, fp := h.tlsPin()
+	port, fp, fpNext := h.tlsPins()
 	if h.cfg.Public.TLSListen == "" && port == 0 {
 		return nil
 	}
-	return &tlsView{Listen: h.cfg.Public.TLSListen, Port: port, FP: fp}
+	return &tlsView{Listen: h.cfg.Public.TLSListen, Port: port, FP: fp, FPNext: fpNext}
 }
 
 // diskConfig is hub.json as it is on disk now, with the environment's overrides like the running hub's.

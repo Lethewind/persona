@@ -27,6 +27,9 @@ import (
 
 func init() {
 	handleTypedBus(assistantwire.CallRingMethod, assistantwire.MethodCallRing+": ", func(h *Hub, ctx context.Context, c *busConn, p assistantwire.CallRingRequest) (assistantwire.CallRingResult, error) {
+		if h.drQuarantined() {
+			return assistantwire.CallRingResult{}, &rpc.Error{Code: h.admin.dr.ErrorCode(), Message: "hub is in DR quarantine safe mode"}
+		}
 		if p.Call.ID == "" || p.Call.Title == "" {
 			return assistantwire.CallRingResult{}, &rpc.Error{Code: bus.CodeInvalidParams, Message: assistantwire.MethodCallRing + ": id and title are required"}
 		}
@@ -118,7 +121,7 @@ var callRingWait = 30 * time.Second
 
 // ringCall sends one ring to every phone that can take calls and answers how many APNs or the relay took.
 func (p *Pusher) ringCall(ctx context.Context, manager string, call assistantwire.CallRing) assistantwire.CallRingResult {
-	if p == nil {
+	if p == nil || (p.drQuarantined != nil && p.drQuarantined()) {
 		return assistantwire.CallRingResult{Reason: assistantwire.CallNoPhone}
 	}
 	p.mu.Lock()

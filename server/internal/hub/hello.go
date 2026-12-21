@@ -25,6 +25,7 @@ type wsHello struct {
 	ExpiresAt         string                            `json:"expires_at,omitempty"`
 	Features          []string                          `json:"features"`
 	FP                string                            `json:"fp"`
+	FPNext            string                            `json:"fp_next,omitempty"`
 	HubID             string                            `json:"hub_id"`
 	HubName           string                            `json:"hub_name"`
 	ImageLimits       proto.ImageLimitsTable            `json:"image_limits"`
@@ -65,8 +66,11 @@ func (h *Hub) health(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Hub) healthWithSource(w http.ResponseWriter, r *http.Request, sourceOf func(*http.Request) source) {
-	port, fp := h.tlsPin()
+	port, fp, fpNext := h.tlsPins()
 	response := map[string]any{"ok": true, "hub_id": h.hubID(), "hub_name": h.hubName(), "tls_port": port, "fp": fp}
+	if fpNext != "" {
+		response["fp_next"] = fpNext
+	}
 	if center := h.centerID(); center != "" && center != h.hubID() {
 		response["center"] = healthCenter{HubID: center}
 	}
@@ -86,7 +90,7 @@ func (h *Hub) healthWithSource(w http.ResponseWriter, r *http.Request, sourceOf 
 // hello is the first message on every WebSocket. Fields added here must not reuse a key the iOS app decodes with a
 // different type (its LiveConnection Envelope), or the whole hello is dropped there (hub-changes.md 1.2).
 func (h *Hub) hello() wsHello {
-	port, fp := h.tlsPin()
+	port, fp, fpNext := h.tlsPins()
 	out := wsHello{
 		Type:          "hello",
 		ServerVersion: h.version,
@@ -107,6 +111,7 @@ func (h *Hub) hello() wsHello {
 		Endpoints:         h.endpointList(),
 		TLSPort:           port,
 		FP:                fp,
+		FPNext:            fpNext,
 		// The hubs of this hub's mesh group, itself included (docs/archive/operations/plan-hub-mesh.md 2.6): only after authentication.
 		Mesh: wsHelloMesh{Hubs: h.meshHubs()},
 		// Push grading switch (hub.ln_mode / push_grading): synced on hello and on switch toggles.
@@ -121,9 +126,7 @@ func (h *Hub) hello() wsHello {
 	if h.cfg == nil {
 		return out
 	}
-	if u := strings.TrimRight(strings.TrimSpace(h.cfg.PublicURL), "/"); u != "" {
-		out.PublicURL = u
-	}
+	out.PublicURL = strings.TrimRight(strings.TrimSpace(h.cfg.PublicURL), "/")
 	if so := h.sandboxOrigin(); so != "" {
 		out.SandboxOrigin = so
 	}

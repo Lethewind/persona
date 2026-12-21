@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux && (!node_shard || node_agy)
 
 package node
 

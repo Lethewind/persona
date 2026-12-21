@@ -381,10 +381,11 @@ type TodoDecisionOptionID string
 func (v TodoDecisionOptionID) String() string { return string(v) }
 
 type TodoDecisionOption struct {
-	ID            TodoDecisionOptionID `json:"id,omitempty"`
-	Label         string               `json:"label"`
-	LeadsTo       string               `json:"leads_to"`
-	GrantsExecute bool                 `json:"grants_execute,omitempty"`
+	ID                  TodoDecisionOptionID     `json:"id,omitempty"`
+	Label               string                   `json:"label"`
+	LeadsTo             string                   `json:"leads_to"`
+	GrantsExecute       bool                     `json:"grants_execute,omitempty"`
+	ExecutionPermission *TodoExecutionPermission `json:"execution_permission,omitempty"`
 	// The owner's explicit option confirms an external deployment or release is live; used as an owner-attested
 	// deployment proof for the delivery gate.
 	AttestsDelivery bool `json:"attests_delivery,omitempty"`

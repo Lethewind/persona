@@ -8,6 +8,11 @@ nonisolated struct ServerConfig: Codable, Hashable, Sendable {
     /// Cloudflare Access"); nil: none.
     var access: HubAccess?
     var spkiPin: HubTLSPin?
+    var spkiPinNext: HubTLSPin?
+
+    var spkiPinSet: SPKIPinSet? {
+        spkiPin.map { SPKIPinSet(primary: $0.spki, next: spkiPinNext?.spki) }
+    }
 
     /// Parses `persona://pair?url=…&token=…`. Not a computer's `…://link?…`
     /// (`isComputerLink`, for Persona Link on that computer): its one-time code would pair this device in its place.
@@ -15,11 +20,20 @@ nonisolated struct ServerConfig: Codable, Hashable, Sendable {
         guard let comps = URLComponents(string: pairURL.trimmingCharacters(in: .whitespacesAndNewlines)),
               HubNaming.accepts(scheme: comps.scheme),
               comps.host?.lowercased() != "link",
-              let u = comps.queryItems?.first(where: { $0.name == "url" })?.value, let url = URL(string: u),
-              let token = comps.queryItems?.first(where: { $0.name == "token" })?.value, !token.isEmpty
+              let items = comps.queryItems,
+              let u = items.first(where: { $0.name == "url" })?.value, let url = URL(string: u),
+              let token = items.first(where: { $0.name == "token" })?.value, !token.isEmpty
         else { return nil }
         self.url = url
         self.token = token
+        let tlsPort = items.first(where: { $0.name == "tls" })?.value.flatMap(Int.init).flatMap { (1...65535).contains($0) ? $0 : nil }
+        let hasAltOrVia = items.contains(where: { $0.name == "alt" || $0.name == "via" })
+        if HubTLSPin.applies(to: url, tlsPort: tlsPort, fallbackWhenNoPort: !hasAltOrVia),
+           let pin = items.first(where: { $0.name == "fp" })?.value.flatMap(HubTLSPin.init) {
+            self.spkiPin = pin
+            let next = items.first(where: { $0.name == "fp_next" })?.value.flatMap(HubTLSPin.init)
+            self.spkiPinNext = (next == pin) ? nil : next
+        }
     }
 
     /// A `persona://pair` link, whether or not `init(pairURL:)` can read it: one cut short (no `url`
@@ -35,17 +49,22 @@ nonisolated struct ServerConfig: Codable, Hashable, Sendable {
         HubNaming.accepts(scheme: url.scheme) && url.host()?.lowercased() == "link"
     }
 
-    init(url: URL, token: String, access: HubAccess? = nil, spkiPin: HubTLSPin? = nil) {
+    init(url: URL, token: String, access: HubAccess? = nil, spkiPin: HubTLSPin? = nil, spkiPinNext: HubTLSPin? = nil) {
         self.url = url
         self.token = token
         self.access = access
         self.spkiPin = spkiPin
+        self.spkiPinNext = (spkiPin != nil && spkiPinNext != spkiPin) ? spkiPinNext : nil
     }
 
     /// An explicit tunnel replaces the TLS origin with its loopback transport.
+    func session(for url: URL?, otherwise fallback: URLSession) -> URLSession {
+        guard let pinSet = spkiPinSet, CloudflareAccess.sameOrigin(url, self.url) else { return fallback }
+        return HubPinSessionPool.session(for: self.url, pinSet: pinSet)
+    }
+
     func session(for request: URLRequest, otherwise fallback: URLSession) -> URLSession {
-        guard let spkiPin, CloudflareAccess.sameOrigin(request.url, url) else { return fallback }
-        return spkiPin.session
+        session(for: request.url, otherwise: fallback)
     }
 
     /// What every request to the hub carries: this device's credential, its client compatibility metadata
@@ -234,6 +253,14 @@ nonisolated struct APIClient: Sendable {
     var pairing = false
     private var sameOriginOnly: Bool { pairing || config.spkiPin != nil }
     private var redirects: HubRedirects { sameOriginOnly ? HubOriginRedirects.strict : .shared }
+
+    /// Opens a WebSocket task on the pinned TLS session when targeting the pinned hub origin, attaching strict
+    /// same-origin redirect handling when pinned.
+    func webSocketTask(with request: URLRequest) -> URLSessionWebSocketTask {
+        let task = config.session(for: request.url, otherwise: session).webSocketTask(with: request)
+        task.delegate = redirects
+        return task
+    }
     /// Answers every request in place of the network: unit tests' `FakeHub`. The demo config uses `local`.
     var transport: Transport?
     /// A live hub link's route attempt, when one is in progress. Standalone clients and the direct health probes
@@ -667,6 +694,45 @@ nonisolated struct APIClient: Sendable {
         return (status, data)
     }
 
+    /// POSTs a Sentry SDK envelope as it is (`application/x-sentry-envelope`, #35649, `SDKTelemetry`) and returns the
+    /// status and the headers the SDK reads (`Retry-After`, `X-Sentry-Rate-Limits`), whatever the status. It carries no
+    /// `traceparent`: sending a trace is not part of one. The fake transport's answer is a 200, or its `APIError`'s status.
+    nonisolated(nonsending) func postEnvelope(_ path: String, body: Data, timeout: TimeInterval = 30) async throws
+        -> (status: Int, headers: [String: String]) {
+        let routed = try await preparedForRequest()
+        return try await routed.sendEnvelope(path, body: body, timeout: timeout)
+    }
+
+    private func sendEnvelope(_ path: String, body: Data, timeout: TimeInterval) async throws -> (status: Int, headers: [String: String]) {
+        let headers = clientMetadata.headers.merging(routing(path, [:])) { _, manager in manager }
+        if let answer = transport ?? (config.isDemo ? Self.local : nil) {
+            do {
+                _ = try await answer(LocalRequest(method: "POST", path: path, query: [:], body: body, headers: headers, timeout: timeout))
+                return (200, [:])
+            } catch let error as APIError {
+                return (error.status, [:])
+            }
+        }
+        if config.isDemo { throw APIError(status: 503, message: String(localized: "Demo mode isn't available")) }
+        var req = URLRequest(url: url(path), timeoutInterval: timeout)
+        req.httpMethod = "POST"
+        config.authorize(&req)
+        clientMetadata.apply(to: &req)
+        req.setValue(nil, forHTTPHeaderField: RequestClientMetadata.traceparentHeader)
+        req.setValue(String(UUID().uuidString.prefix(8)).lowercased(), forHTTPHeaderField: "X-Client-Request-Id")
+        for (name, value) in headers { req.setValue(value, forHTTPHeaderField: name) }
+        req.setValue("application/x-sentry-envelope", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        let (data, resp) = try await config.session(for: req, otherwise: session).data(for: req, delegate: redirects)
+        try CloudflareAccessError.check(resp, body: data, access: config.access)
+        let http = resp as? HTTPURLResponse
+        var out: [String: String] = [:]
+        for name in ["Retry-After", "X-Sentry-Rate-Limits"] {
+            if let value = http?.value(forHTTPHeaderField: name) { out[name] = value }
+        }
+        return (http?.statusCode ?? 0, out)
+    }
+
     private nonisolated static func encodedErrorBody(_ error: APIError) -> Data {
         if let raw = error.rawBody, !raw.isEmpty { return raw }
         if let details = error.details, let encoded = try? JSON.encoder.encode(details) { return encoded }
@@ -1059,17 +1125,18 @@ nonisolated struct APIClient: Sendable {
         var hasMore: Bool
         var history: String?
         var toSeq: Int?
+        var committedToSeq: Int?
         var clearFloorSeq: Int?
         var fromSeq: Int?
         var tailBranches: [BranchSummary]?
         /// True when the hub served a degraded fallback snapshot rather than the authoritative transcript tail.
         var fallback: Bool?
         /// A page counted back from the end (no from: it does not continue anything).
-        var span: ItemSpan { ItemSpan(history: history, from: nil, to: toSeq, clearFloorSeq: clearFloorSeq) }
+        var span: ItemSpan { ItemSpan(history: history, from: nil, to: toSeq, committedToSeq: committedToSeq, clearFloorSeq: clearFloorSeq) }
         enum CodingKeys: String, CodingKey {
             case items, history, fallback
             case fromSeq = "from_seq", clearFloorSeq = "clear_floor_seq"
-            case hasMore = "has_more", toSeq = "to_seq", tailBranches = "tail_branches"
+            case hasMore = "has_more", toSeq = "to_seq", committedToSeq = "committed_to_seq", tailBranches = "tail_branches"
         }
     }
     struct ScreenResponse: Decodable { var text: String; var status: SessionStatus? }
@@ -1578,14 +1645,47 @@ nonisolated struct APIClient: Sendable {
 
     /// A page of history going back `turns` whole exchanges (user prompt + answer) before beforeSeq (nil: the latest
     /// page, with no before_seq at all: an empty one reached runtimes as 0, which some refuse).
-    func items(_ k: SessionKey, beforeSeq: Int?, turns: Int = 2, includeBeforeClear: Bool = false) async throws -> ItemsResponse {
+    /// `foldBackground` asks a newer hub for server-side cross-turn background folds (`fold_background=1`) on list
+    /// reads in the default folded mode; older hubs ignore the parameter. Incremental `after_seq`, range reads and
+    /// export/full-log reads never set it.
+    func items(_ k: SessionKey, beforeSeq: Int?, turns: Int = 2, includeBeforeClear: Bool = false,
+               foldBackground: Bool = false) async throws -> ItemsResponse {
         var query = ["turns": String(turns), "limit": "80", "lazy_images": "1", "fold_work": "1"]
+        if foldBackground { query["fold_background"] = "1" }
         if let beforeSeq { query["before_seq"] = String(beforeSeq) }
         if includeBeforeClear { query["include_before_clear"] = "1" }
         let data = try await request("GET", sp(k) + "/items", query: query, extraHeaders: toolViewsHeaders)
         // Images come without their bytes (`image(ref:)` fetches one when it is shown); a page is still worth
         // decoding off the main thread, which called us.
         return try await Task.detached(priority: .userInitiated) { try JSON.decoder.decode(ItemsResponse.self, from: data) }.value
+    }
+
+    /// One lazily loaded range page of a server-side background fold (`fold.scope == "background"`), fetched with
+    /// `from_seq..through_seq&fold_work=1&lazy_images=1` and never `fold_background=1`. Mirrors the Web
+    /// `fetchBackgroundFoldPage` contract: nested background placeholders are filtered out, `more` continues from
+    /// `lastSeq + 1`, and a page with no progress reports no more.
+    func backgroundFoldPage(_ k: SessionKey, fold: Item, continueFrom: Int? = nil,
+                            includeBeforeClear: Bool = false) async throws -> ExpandedBackgroundFold {
+        guard let through = fold.fold?.throughSeq else { return ExpandedBackgroundFold(items: [], more: false, nextFrom: nil) }
+        let from = continueFrom ?? fold.seq
+        struct Range: Decodable, Sendable {
+            var items: [Item]?
+            var more: Bool?
+            var hasMore: Bool?
+            enum CodingKeys: String, CodingKey { case items, more; case hasMore = "has_more" }
+        }
+        var query = ["from_seq": String(from), "through_seq": String(through), "fold_work": "1", "lazy_images": "1"]
+        if includeBeforeClear { query["include_before_clear"] = "1" }
+        let data = try await request("GET", sp(k) + "/items", query: query, extraHeaders: toolViewsHeaders)
+        let page = try await Task.detached(priority: .userInitiated) { try JSON.decoder.decode(Range.self, from: data) }.value
+        let batch = page.items ?? []
+        let expanded = batch.filter { fold.folds($0) && !($0.kind == .fold && $0.fold?.isBackground == true) }
+        let lastSeq = batch.last?.seq
+        let reportedMore = page.more ?? page.hasMore ?? false
+        var nextFrom: Int?
+        if reportedMore, let lastSeq, lastSeq >= from { nextFrom = lastSeq + 1 }
+        let more = nextFrom.map { $0 <= through } ?? false
+        return ExpandedBackgroundFold(items: expanded, more: more, nextFrom: more ? nextFrom : nil)
     }
 
     /// A targeted link can resolve a retired segment without opening that segment in the default transcript.
@@ -1692,14 +1792,15 @@ nonisolated struct APIClient: Sendable {
         var history: String?
         var fromSeq: Int?
         var toSeq: Int?
+        var committedToSeq: Int?
         var tailBranches: [BranchSummary]?
         var clearFloorSeq: Int?
         var fallback: Bool?
-        var span: ItemSpan { ItemSpan(history: history, from: fromSeq, to: toSeq, clearFloorSeq: clearFloorSeq) }
+        var span: ItemSpan { ItemSpan(history: history, from: fromSeq, to: toSeq, committedToSeq: committedToSeq, clearFloorSeq: clearFloorSeq) }
         enum CodingKeys: String, CodingKey {
             case items, history, fallback
             case clearFloorSeq = "clear_floor_seq"
-            case moreAfter = "more_after", fromSeq = "from_seq", toSeq = "to_seq", tailBranches = "tail_branches"
+            case moreAfter = "more_after", fromSeq = "from_seq", toSeq = "to_seq", committedToSeq = "committed_to_seq", tailBranches = "tail_branches"
         }
     }
 
@@ -2421,9 +2522,13 @@ nonisolated struct APIClient: Sendable {
         /// conversation-backed direction leads can be pinned/unpinned independently without ending supervision.
         /// Missing or null decodes as `false`; clients gate the 2-section orthogonal UI strictly on `true`.
         @DefaultFalse var conversationPinsOrthogonal: Bool = false
+        var agentCardSupervision: String?
+        var agentCardsToOwner: Bool?
         enum CodingKeys: String, CodingKey {
             case launcher, cwd, conversations, timezone, main, leaders, manager, dashboards
             case defaultPermissionMode = "default_permission_mode"
+            case agentCardSupervision = "agent_card_supervision"
+            case agentCardsToOwner = "agent_cards_to_owner"
             case machineID = "machine_id", mainMachineID = "main_machine_id", notes = "notes_effective", mainTasksQuiet = "main_tasks_quiet"
             case foldRoutineRelayReplies = "fold_routine_relay_replies"
             case mainBackgroundFolded = "main_background_folded", recentTaskChats = "recent_task_chats"
@@ -2726,8 +2831,17 @@ nonisolated struct APIClient: Sendable {
         var visualAnswersDensity: String?
         /// Phase 1 borderless HTML container + semantic theme token injection Lab switch.
         var intelligentUIV1: Bool?
+        var expectedIntelligentUIV1: Bool?
+        /// The channel to move to, against the one last read; a choice per feature (nil returns it to its default),
+        /// against the stored choice (nil being none). Sent only to a hub that names `feature_channels`.
+        var featureChannel: String?
+        var expectedFeatureChannel: String?
+        var featureOverrides: [String: Bool?]?
+        var expectedFeatureOverrides: [String: Bool?]?
         /// Hand off conversations following the defaults when defaults move to another kind of agent (`model-switch-all`).
         var followDefaultsAcrossAgents: Bool?
+        var agentCardSupervision: String?
+        var agentCardsToOwner: Bool?
         enum CodingKeys: String, CodingKey {
             case launcher, timezone, notes, dashboards
             case machineID = "machine_id", mainTasksQuiet = "main_tasks_quiet", meetingAttendanceDefault = "meeting_attendance_default"
@@ -2740,6 +2854,8 @@ nonisolated struct APIClient: Sendable {
             case meetingTranscriptionDefault = "meeting_transcription_default", meetingGlossary = "meeting_glossary"
             case meetingTranscriptionExtension = "meeting_transcription_extension"
             case defaultPermissionMode = "default_permission_mode"
+            case agentCardSupervision = "agent_card_supervision"
+            case agentCardsToOwner = "agent_cards_to_owner"
             case nextSuggestions = "next_suggestions", kbTopics = "kb_topics"
             case startRequestedTasks = "start_requested_tasks", taskWorkspacePreference = "task_workspace_preference"
             case agentTasks = "agent_tasks", idleCloseHours = "idle_close_hours", archiveClosedDays = "archive_closed_days"
@@ -2764,6 +2880,9 @@ nonisolated struct APIClient: Sendable {
             case interjectBackground = "interject_background"
             case visualAnswersDensity = "visual_answers_density"
             case intelligentUIV1 = "intelligent_ui_v1"
+            case expectedIntelligentUIV1 = "expected_intelligent_ui_v1"
+            case featureChannel = "feature_channel", expectedFeatureChannel = "expected_feature_channel"
+            case featureOverrides = "feature_overrides", expectedFeatureOverrides = "expected_feature_overrides"
             case followDefaultsAcrossAgents = "follow_defaults_across_agents"
         }
     }

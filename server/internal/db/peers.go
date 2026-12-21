@@ -13,6 +13,7 @@ type Peer struct {
 	HubID     string
 	Name      string
 	FP        string   // the peer's TLS key pin
+	FPNext    string   // the peer's staged next TLS key pin during smooth rotation
 	Endpoints []string // its https candidates, and http:// ones with mesh.plaintext (hub/peer_plain.go)
 	// Token is the credential the peer issued to this hub, sealed by the hub (never stored in the clear).
 	Token string
@@ -23,7 +24,7 @@ type Peer struct {
 }
 
 func (d *DB) Peers(ctx context.Context) ([]Peer, error) {
-	rows, err := d.pool.Query(ctx, `SELECT hub_id, name, fp, endpoints, token, credential_id, created_at, updated_at
+	rows, err := d.pool.Query(ctx, `SELECT hub_id, name, fp, fp_next, endpoints, token, credential_id, created_at, updated_at
 		FROM peers ORDER BY created_at`)
 	if err != nil {
 		return nil, err
@@ -31,7 +32,7 @@ func (d *DB) Peers(ctx context.Context) ([]Peer, error) {
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Peer, error) {
 		var p Peer
 		var eps []byte
-		err := r.Scan(&p.HubID, &p.Name, &p.FP, &eps, &p.Token, &p.CredentialID, &p.CreatedAt, &p.UpdatedAt)
+		err := r.Scan(&p.HubID, &p.Name, &p.FP, &p.FPNext, &eps, &p.Token, &p.CredentialID, &p.CreatedAt, &p.UpdatedAt)
 		if err == nil {
 			err = json.Unmarshal(eps, &p.Endpoints)
 		}
@@ -42,9 +43,9 @@ func (d *DB) Peers(ctx context.Context) ([]Peer, error) {
 // SavePeer adds or replaces a peer (pairing again replaces the credentials both ways).
 func (d *DB) SavePeer(ctx context.Context, p Peer) error {
 	eps, _ := json.Marshal(nonNil(p.Endpoints))
-	_, err := d.pool.Exec(ctx, `INSERT INTO peers (hub_id, name, fp, endpoints, token, credential_id) VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (hub_id) DO UPDATE SET name = $2, fp = $3, endpoints = $4, token = $5, credential_id = $6, updated_at = now()`,
-		p.HubID, p.Name, p.FP, eps, p.Token, p.CredentialID)
+	_, err := d.pool.Exec(ctx, `INSERT INTO peers (hub_id, name, fp, fp_next, endpoints, token, credential_id) VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (hub_id) DO UPDATE SET name = $2, fp = $3, fp_next = $4, endpoints = $5, token = $6, credential_id = $7, updated_at = now()`,
+		p.HubID, p.Name, p.FP, p.FPNext, eps, p.Token, p.CredentialID)
 	return err
 }
 
@@ -53,6 +54,18 @@ func (d *DB) UpdatePeerSeen(ctx context.Context, hubID, name string, endpoints [
 	eps, _ := json.Marshal(nonNil(endpoints))
 	_, err := d.pool.Exec(ctx, `UPDATE peers SET name = $2, endpoints = $3, updated_at = now() WHERE hub_id = $1`, hubID, name, eps)
 	return err
+}
+
+// UpdatePeerSeenWithPins updates a paired peer's observed metadata and verified SPKI pins when its
+// credential_id and sealed token still match (CAS guard against stale writes after re-pairing).
+func (d *DB) UpdatePeerSeenWithPins(ctx context.Context, p Peer) (bool, error) {
+	eps, _ := json.Marshal(nonNil(p.Endpoints))
+	var changed bool
+	err := d.pool.QueryRow(ctx, `WITH updated AS (
+		UPDATE peers SET name = $3, endpoints = $4, fp = $6, fp_next = $7, updated_at = now()
+		WHERE hub_id = $1 AND credential_id = $2 AND token = $5 RETURNING 1
+	) SELECT EXISTS (SELECT 1 FROM updated)`, p.HubID, p.CredentialID, p.Name, eps, p.Token, p.FP, p.FPNext).Scan(&changed)
+	return changed, err
 }
 
 // DeletePeer forgets a peer; it reports whether there was one.
@@ -94,9 +107,9 @@ func (d *DB) RedeemPeerCode(ctx context.Context, codeHash string, p Peer, cred D
 			return err
 		}
 		eps, _ := json.Marshal(nonNil(p.Endpoints))
-		if _, err := tx.Exec(ctx, `INSERT INTO peers (hub_id, name, fp, endpoints, token, credential_id) VALUES ($1, $2, $3, $4, $5, $6)
-			ON CONFLICT (hub_id) DO UPDATE SET name = $2, fp = $3, endpoints = $4, token = $5, credential_id = $6, updated_at = now()`,
-			p.HubID, p.Name, p.FP, eps, p.Token, p.CredentialID); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO peers (hub_id, name, fp, fp_next, endpoints, token, credential_id) VALUES ($1, $2, $3, $4, $5, $6, $7)
+			ON CONFLICT (hub_id) DO UPDATE SET name = $2, fp = $3, fp_next = $4, endpoints = $5, token = $6, credential_id = $7, updated_at = now()`,
+			p.HubID, p.Name, p.FP, p.FPNext, eps, p.Token, p.CredentialID); err != nil {
 			return err
 		}
 		redeemed = true

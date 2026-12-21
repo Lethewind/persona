@@ -113,7 +113,7 @@ func TestReaderOnlyListProjection(t *testing.T) {
 		"cap_plain": {{Category: infotag.NoneTagged}},
 		"cap_money": {{Category: "finance"}},
 	}}
-	s := New(readerOnlyHost{st: st}, &Work{})
+	s := New(readerOnlyHost{st: st})
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/assistant/captures", nil)
@@ -167,7 +167,7 @@ func TestReaderOnlyBriefLinesRedaction(t *testing.T) {
 	t.Run("category capture is one capture", func(t *testing.T) {
 		st := &readerOnlyStore{caps: []captureswire.Capture{filed("cap_money", "Budget")},
 			tags: map[string][]db.InfoCategory{"cap_money": {{Category: "finance"}}}}
-		lines := New(readerOnlyHost{st: st}, &Work{}).BriefLines(ctx, i18n.En, since)
+		lines := New(readerOnlyHost{st: st}).BriefLines(ctx, i18n.En, since)
 		want := []string{"1 capture"}
 		if !slices.Equal(lines, want) {
 			t.Fatalf("category brief lines = %q, want %q", lines, want)
@@ -176,7 +176,7 @@ func TestReaderOnlyBriefLinesRedaction(t *testing.T) {
 
 	t.Run("untagged capture is one capture", func(t *testing.T) {
 		st := &readerOnlyStore{caps: []captureswire.Capture{filed("cap_untagged", "Mystery")}}
-		lines := New(readerOnlyHost{st: st}, &Work{}).BriefLines(ctx, i18n.En, since)
+		lines := New(readerOnlyHost{st: st}).BriefLines(ctx, i18n.En, since)
 		want := []string{"1 capture"}
 		if !slices.Equal(lines, want) {
 			t.Fatalf("untagged brief lines = %q, want %q", lines, want)
@@ -192,7 +192,7 @@ func TestReaderOnlyBriefLinesRedaction(t *testing.T) {
 			"cap_plain": {{Category: infotag.NoneTagged}},
 			"cap_money": {{Category: "finance"}},
 		}}
-		lines := New(readerOnlyHost{st: st}, &Work{}).BriefLines(ctx, i18n.En, since)
+		lines := New(readerOnlyHost{st: st}).BriefLines(ctx, i18n.En, since)
 		want := []string{
 			i18n.T(i18n.En, "assistant-captures.filed", i18n.Args{"track": "QA plain", "title": "Reading list"}),
 			i18n.T(i18n.En, "assistant-captures.count", i18n.Args{"count": 2}),

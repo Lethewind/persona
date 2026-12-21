@@ -1,83 +1,74 @@
 package node
 
 import (
-	"encoding/json"
-	"errors"
-	"maps"
+	"context"
 	"os"
 	"path/filepath"
-	"reflect"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/usagequota/orchestrator"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func (n *Node) usageWindowsPath() string {
-	return filepath.Join(n.dir, "usage", "windows.json")
-}
+// Persistence and the windows.json restore state machine live in
+// agentexec/usagequota/orchestrator. The root keeps the *Node state, mutexes
+// and the restore-once/persist sequencing; these wrappers preserve the
+// historical method names and white-box call sites.
+
+var usageWindowsMaxAge = orchestrator.MaxAge
 
 func validUsageSampleTime(sample, now time.Time) bool {
-	return !sample.IsZero() && now.Sub(sample) <= usageWindowsMaxAge && !sample.After(now.Add(5*time.Minute))
+	return orchestrator.SampleValid(sample, now)
 }
 
-// Restore once before a poll, report, or snapshot can use the accounts.
+func (n *Node) usageWindowsStore() *orchestrator.Store {
+	st := orchestrator.NewStore(n.dir)
+	// Keep the historical mkdir-then-atomic-write sequence and root writer.
+	st.WriteAtomic = func(path string, data []byte) error {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		return writeFileAtomic(path, data)
+	}
+	return st
+}
+
+func (n *Node) usageWindowsPath() string {
+	return n.usageWindowsStore().Path
+}
+
+// Restore once before a poll, report or snapshot can use the accounts.
 func (n *Node) restoreUsageWindows(now time.Time) {
 	st := &n.usageWin
 	st.restore.Do(func() {
 		if n.dir == "" {
 			return
 		}
-		data, err := os.ReadFile(n.usageWindowsPath())
-		if err != nil {
+		res := n.usageWindowsStore().Restore(now)
+		if !res.Usable {
 			return
-		}
-		var accounts map[string]proto.UsageNodeAccount
-		if json.Unmarshal(data, &accounts) != nil {
-			return
-		}
-		count := len(accounts)
-		sanitized := false
-		var at time.Time
-		for source, a := range accounts {
-			if !validUsageSampleTime(a.SampledAt, now) {
-				delete(accounts, source)
-				continue
-			}
-			if sanitizeClaudeDetailsAccount(&a) {
-				accounts[source] = a
-				sanitized = true
-			}
-			if a.SampledAt.After(at) {
-				at = a.SampledAt
-			}
 		}
 		st.mu.Lock()
-		st.dirty = len(accounts) != count || sanitized
-		if len(accounts) != 0 {
-			st.accounts, st.at, st.scanRestored = accounts, at, true
+		st.dirty = len(res.Accounts) != res.Count || res.Sanitized
+		if len(res.Accounts) != 0 {
+			st.accounts, st.at, st.scanRestored = res.Accounts, res.At, true
 		}
 		st.mu.Unlock()
 	})
 }
 
-// Replace the map under mu so the writer can use it after releasing mu.
 func (st *usageWindowsState) setAccounts(accounts map[string]proto.UsageNodeAccount, at time.Time) {
-	for key, account := range accounts {
-		normalizeAgyUsageTitle(&account.UsageAccount)
-		accounts[key] = account
-	}
-	st.dirty = st.dirty || !maps.EqualFunc(st.accounts, accounts, func(a, b proto.UsageNodeAccount) bool {
-		return reflect.DeepEqual(a, b)
-	})
+	dirty, inferred, _ := orchestrator.NewStore("").SetAccounts(st.accounts, accounts, at, st.dirty, st.builtinAgyInferred)
+	st.dirty = dirty
+	st.builtinAgyInferred = inferred
 	st.accounts, st.at = accounts, at
-	if st.builtinAgyInferred && !hasBuiltinAgyNamedOrKeyedEntry(accounts) {
-		st.builtinAgyInferred = false
-	}
 }
 
 func (st *usageWindowsState) copyAccounts() map[string]proto.UsageNodeAccount {
 	accounts := make(map[string]proto.UsageNodeAccount, len(st.accounts)+1)
-	maps.Copy(accounts, st.accounts)
+	for k, v := range st.accounts {
+		accounts[k] = v
+	}
 	return accounts
 }
 
@@ -107,22 +98,39 @@ func (n *Node) persistUsageWindows() {
 }
 
 func (n *Node) writeUsageWindowsFile(accounts map[string]proto.UsageNodeAccount) error {
-	data, err := json.Marshal(accounts)
-	if err != nil {
-		return err
-	}
-	path := n.usageWindowsPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	return writeFileAtomic(path, data)
+	return n.usageWindowsStore().Write(accounts)
 }
 
 func (n *Node) removeUsageWindowsFile() {
 	if n.dir == "" {
 		return
 	}
-	if err := os.Remove(n.usageWindowsPath()); err != nil && !errors.Is(err, os.ErrNotExist) && n.logger != nil {
+	if err := n.usageWindowsStore().RemoveCache(); err != nil && n.logger != nil {
 		n.logger.Printf("remove usage windows: %v", err)
 	}
+}
+
+// collectLocalUsageFiles runs the bounded POSIX source scan behind the same
+// single-flight localFileScan lock the root state owns.
+func (n *Node) collectLocalUsageFiles(ctx context.Context, now time.Time) map[string]proto.UsageNodeAccount {
+	scan := &n.usageWin.localFileScan
+	if n.dir == "" || ctx.Err() != nil || !scan.TryLock() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, orchestrator.LocalFileScanBudget)
+	defer cancel()
+	found := make(chan map[string]proto.UsageNodeAccount, 1)
+	go func() {
+		samples := orchestrator.ReadLocalUsageFiles(ctx, n.dir, now)
+		scan.Unlock()
+		found <- samples
+	}()
+	select {
+	case samples := <-found:
+		if ctx.Err() == nil {
+			return samples
+		}
+	case <-ctx.Done():
+	}
+	return nil
 }

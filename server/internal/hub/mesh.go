@@ -12,7 +12,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 )
 
 const (
@@ -89,9 +92,16 @@ func (h *Hub) initMesh(ctx context.Context) {
 	ms := &h.mesh
 	ms.mu.Lock()
 	ms.running, ms.ctx, ms.started, ms.epoch = true, ctx, time.Now(), time.Now().UnixNano()
+	// The federation Mesh view holds pointers to these exact fields, so
+	// replacing the map/channel headers here is visible to it through the
+	// pointers; no map-header reuse workaround is needed.
 	ms.links, ms.records, ms.seenAt = map[string]*peerLink{}, map[string]*hubRecord{}, map[string]time.Time{}
 	ms.peers, ms.dialers = map[string]db.Peer{}, map[string]*peerDialer{}
 	ms.committedPeers = make(map[string]string)
+	ms.peerReadRetry = map[string]struct{}{}
+	ms.seenPending = map[string]db.Peer{}
+	ms.dialErr = map[string]peerDialState{}
+	ms.proxied = map[*context.CancelFunc]struct{}{}
 	ms.changed, ms.kick = make(chan struct{}), make(chan struct{}, 1)
 	ms.seenWake = make(chan struct{}, 1)
 	ms.mu.Unlock()
@@ -154,7 +164,7 @@ func (h *Hub) loadPeers(ctx context.Context) {
 			meshWake(ms.seenWake)
 		} else {
 			ms.committedPeers[p.HubID] = p.CredentialID
-			ms.reconcilePeerRecord(p)
+			h.meshHandleLocked().ReconcilePeerRecord(p)
 		}
 	}
 	ms.mu.Unlock()
@@ -213,6 +223,9 @@ func (h *Hub) meshPublish(force bool) {
 }
 
 func (h *Hub) meshPublishRecord(force bool, build func() *hubRecord) {
+	if h.drSelfFenced() {
+		return
+	}
 	ms := &h.mesh
 	ms.mu.Lock()
 	for ms.running {
@@ -241,7 +254,7 @@ func (h *Hub) meshPublishRecord(force bool, build func() *hubRecord) {
 		links := ms.linkList()
 		ms.mu.Unlock()
 		for _, l := range links {
-			l.sendRecord(rec)
+			l.SendRecord(rec)
 		}
 		h.meshRebuild()
 		return
@@ -251,13 +264,13 @@ func (h *Hub) meshPublishRecord(force bool, build func() *hubRecord) {
 
 // buildRecord is this hub's record as things are now (epoch and rev are set when it is published).
 func (h *Hub) buildRecord() *hubRecord {
-	port, fp := h.tlsPin()
-	rec := &hubRecord{HubID: h.hubID(), Name: h.hubName(), Version: h.version, TLSPort: port, FP: fp, PlainEndpoints: h.plainEndpoints()}
+	port, fp, fpNext := h.tlsPins()
+	rec := &hubRecord{HubID: h.hubID(), Name: h.hubName(), Version: h.version, TLSPort: port, FP: fp, FPNext: fpNext, PlainEndpoints: h.plainEndpoints(), Instance: h.drInstance(), CenterInstance: h.drCenterInstance()}
 	rec.Endpoints = h.meshEndpoints(false)
 	ms := &h.mesh
 	ms.mu.Lock()
 	for _, l := range ms.linkList() {
-		rec.Neighbors = append(rec.Neighbors, recNeighbor{HubID: l.hubID, RTTMS: l.rttMS()})
+		rec.Neighbors = append(rec.Neighbors, recNeighbor{HubID: l.HubID, RTTMS: l.RTTMS()})
 	}
 	if !ms.groupUnread {
 		rec.Center, rec.Term = ms.group.Center, ms.group.Term
@@ -279,6 +292,9 @@ func (h *Hub) buildRecord() *hubRecord {
 		ctx, cancel := context.WithTimeout(context.Background(), meshSignInTimeout)
 		rec.SignIn = h.meshSignInIdentity(ctx)
 		cancel()
+		rec.RevokedSync = true
+		rec.RevokedMachines, rec.RevokedNodeUIDs = h.trust.revocations.Snapshot()
+		rec.RevokedEntries = h.trust.revocations.SnapshotEntries(h.machinesWithUID)
 	}
 	return rec
 }
@@ -286,20 +302,51 @@ func (h *Hub) buildRecord() *hubRecord {
 // linkList is the live links (ms.mu held).
 func (ms *meshState) linkList() []*peerLink {
 	out := slices.AppendSeq(make([]*peerLink, 0, len(ms.links)), maps.Values(ms.links))
-	slices.SortFunc(out, func(a, b *peerLink) int { return cmp.Compare(a.hubID, b.hubID) })
+	slices.SortFunc(out, func(a, b *peerLink) int { return cmp.Compare(a.HubID, b.HubID) })
 	return out
 }
 
 // Flood newer records to every link except their sender.
 func (h *Hub) meshRecord(from *peerLink, rec *hubRecord) {
-	if rec == nil || rec.HubID == "" || rec.HubID == h.hubID() {
+	if rec == nil || rec.HubID == "" {
 		return
 	}
+	peerID := rec.HubID
+	if from != nil && from.HubID != "" {
+		peerID = from.HubID
+	}
+	if fence := federation.EvaluateDRRecordFence(h.hubID(), h.drInstance(), h.group(), h.drSelfFenced(), peerID, rec); fence.Action() == federation.DRFenceSelfFence {
+		h.enterDRSelfFence(context.Background(), fence.LocalTerm(), fence.ObservedTerm(), fence.ObservedFrom(), fence.Reason())
+		if from != nil {
+			from.Close(websocket.StatusPolicyViolation, "dr self-fenced")
+		}
+		return
+	}
+	if rec.HubID == h.hubID() {
+		return
+	}
+	h.admin.dr.RememberInstance(rec.HubID, rec.Instance)
+	h.admin.dr.RememberInstance(rec.Center, rec.CenterInstance)
 	ms := &h.mesh
 	ms.mu.Lock()
-	cur := ms.records[rec.HubID]
-	if !rec.newer(cur) || from != nil && !h.activePeerLocked(from) {
+	if from != nil && !h.activePeerLocked(from) {
 		ms.mu.Unlock()
+		return
+	}
+	fromID := ""
+	if from != nil {
+		fromID = from.HubID
+	}
+	cur := ms.records[rec.HubID]
+	if !rec.Newer(cur) {
+		pinChanged := h.meshHandleLocked().ApplyDirectDuplicatePeerPins(fromID, cur, rec)
+		ms.mu.Unlock()
+		if cur != nil && rec.Epoch == cur.Epoch && rec.Rev == cur.Rev {
+			h.maybeSyncCenterRevocations(from, rec)
+		}
+		if pinChanged {
+			h.meshRebuild()
+		}
 		return
 	}
 	ms.records[rec.HubID], ms.seenAt[rec.HubID], ms.dirty = rec, time.Now(), true
@@ -309,33 +356,24 @@ func (h *Hub) meshRecord(from *peerLink, rec *hubRecord) {
 			others = append(others, l)
 		}
 	}
-	if p, paired := ms.peers[rec.HubID]; paired && (cur == nil || cur.Name != rec.Name ||
-		!slices.Equal(cur.Endpoints, rec.Endpoints) || !slices.Equal(cur.PlainEndpoints, rec.PlainEndpoints)) {
-		ms.queuePeerSeen(p, rec.Name, rankEndpoints(slices.Concat(rec.Endpoints, rec.PlainEndpoints)))
-	}
+	h.meshHandleLocked().ApplyPeerRecordUpdate(fromID, cur, rec)
 	ms.mu.Unlock()
 	for _, l := range others {
-		l.sendRecord(rec)
+		l.SendRecord(rec)
 	}
-	h.adoptPeerGroup(from, meshGroup{rec.Center, rec.Term}, "the record of "+shortID(rec.HubID)) // a larger term elsewhere wins (mesh_group.go)
+	propInst := rec.CenterInstance
+	if rec.Center == rec.HubID && rec.Instance != "" {
+		propInst = rec.Instance
+	}
+	h.adoptPeerGroupInstance(from, meshGroup{Center: rec.Center, Term: rec.Term}, propInst, "the record of "+shortID(rec.HubID)) // a larger term elsewhere wins (mesh_group.go)
+	h.maybeSyncCenterRevocations(from, rec)
 	h.meshRebuild()
 }
 
-// Reconcile a topology snapshot with the metadata actually saved for this pairing.
-func (ms *meshState) reconcilePeerRecord(p db.Peer) {
-	if r := ms.records[p.HubID]; r != nil {
-		eps := rankEndpoints(slices.Concat(r.Endpoints, r.PlainEndpoints))
-		if p.Name != r.Name || !slices.Equal(p.Endpoints, eps) {
-			ms.queuePeerSeen(p, r.Name, eps)
-		}
+func (h *Hub) maybeSyncCenterRevocations(from *peerLink, rec *hubRecord) {
+	if from != nil && from.HubID == rec.HubID && !h.isCenter() && rec.HubID == h.centerID() && rec.RevokedSync {
+		go h.syncCenterMachineRevocations(rec)
 	}
-}
-
-// queuePeerSeen coalesces updates while a previous database write is in flight (ms.mu held).
-func (ms *meshState) queuePeerSeen(p db.Peer, name string, endpoints []string) {
-	p.Name, p.Endpoints = name, endpoints
-	meshPut(&ms.seenPending, p.HubID, p)
-	meshWake(ms.seenWake)
 }
 
 func meshWake(ch chan<- struct{}) {
@@ -361,10 +399,16 @@ func (h *Hub) peerSeenLoop(ctx context.Context) {
 		case <-h.mesh.seenWake:
 			ms := &h.mesh
 			ms.mu.Lock()
-			retries := ms.peerReadRetry
-			ms.peerReadRetry = nil
+			// Snapshot keys then clear the shared map in place: the federation
+			// Mesh handle shares this map header, and deleting while ranging
+			// the same map would empty the follow-up iteration.
+			retries := make([]string, 0, len(ms.peerReadRetry))
+			for id := range ms.peerReadRetry {
+				retries = append(retries, id)
+				delete(ms.peerReadRetry, id)
+			}
 			ms.mu.Unlock()
-			for id := range retries {
+			for _, id := range retries {
 				h.confirmPeer(ctx, id)
 			}
 			h.flushPeerSeen(ctx)
@@ -374,48 +418,7 @@ func (h *Hub) peerSeenLoop(ctx context.Context) {
 
 // flushPeerSeen runs on the peer metadata worker. A failed write can retry on the next refresh.
 func (h *Hub) flushPeerSeen(ctx context.Context) {
-	ms := &h.mesh
-	ms.mu.Lock()
-	pending := ms.seenPending
-	ms.seenPending = nil
-	ms.mu.Unlock()
-	ps := h.peerStore()
-	if ps == nil {
-		return
-	}
-	for id, update := range pending {
-		current, ok := h.pairedWith(id)
-		if !ok || current.CredentialID != update.CredentialID {
-			continue
-		}
-		writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		var err error
-		if pg, ok := ps.(*db.DB); ok {
-			eps, _ := json.Marshal(nonNilSlice(update.Endpoints))
-			var changed bool
-			err = pg.QueryRow(writeCtx, `WITH updated AS (
-				UPDATE peers SET name = $3, endpoints = $4, updated_at = now()
-				WHERE hub_id = $1 AND credential_id = $2 AND token = $5 RETURNING 1
-			) SELECT EXISTS (SELECT 1 FROM updated)`, id, update.CredentialID, update.Name, eps, update.Token).Scan(&changed)
-			if err == nil && !changed {
-				cancel()
-				continue
-			}
-		} else {
-			err = ps.UpdatePeerSeen(writeCtx, id, update.Name, update.Endpoints)
-		}
-		cancel()
-		ms.mu.Lock()
-		if p, ok := ms.peers[id]; ok && samePairing(p, update) {
-			if err == nil {
-				p.Name, p.Endpoints = update.Name, update.Endpoints
-				ms.peers[id] = p
-			} else if _, newer := ms.seenPending[id]; !newer {
-				meshPut(&ms.seenPending, id, update)
-			}
-		}
-		ms.mu.Unlock()
-	}
+	federation.FlushPeerSeen(ctx, h.meshHandleLocked(), h.peerStore())
 }
 
 // meshRebuild works the picture out again from the records and acts on what changed.
@@ -449,7 +452,7 @@ func (h *Hub) meshRebuild() {
 	// Only the published record needs a stable neighbor order. Routes resolve ties by ID.
 	own.Neighbors = make([]recNeighbor, 0, len(ms.links))
 	for _, l := range ms.links {
-		own.Neighbors = append(own.Neighbors, recNeighbor{HubID: l.hubID, RTTMS: l.rttMS()})
+		own.Neighbors = append(own.Neighbors, recNeighbor{HubID: l.HubID, RTTMS: l.RTTMS()})
 	}
 	v := computeView(&own, ms.records)
 	for id, vh := range v.hubs {
@@ -641,6 +644,7 @@ type meshHub struct {
 	Endpoints []string `json:"endpoints"`
 	TLSPort   int      `json:"tls_port,omitempty"`
 	FP        string   `json:"fp,omitempty"`
+	FPNext    string   `json:"fp_next,omitempty"`
 }
 
 func (h *Hub) meshEndpoints(includePlain bool) []string {
@@ -656,9 +660,9 @@ func (h *Hub) meshEndpoints(includePlain bool) []string {
 func (h *Hub) meshHubs() []meshHub {
 	self := h.hubID()
 	center := h.centerID()
-	port, fp := h.tlsPin()
+	port, fp, fpNext := h.tlsPins()
 	me := meshHub{HubID: self, Name: h.hubName(), Online: true, Self: true, Center: center == self,
-		TLSPort: port, FP: fp}
+		TLSPort: port, FP: fp, FPNext: fpNext}
 	me.Endpoints = nonNilSlice(h.meshEndpoints(port == 0))
 	out := []meshHub{me}
 	v := h.meshView()
@@ -674,20 +678,21 @@ func (h *Hub) meshHubs() []meshHub {
 		if id == self || !vh.reachable && !paired && id != center {
 			continue
 		}
+		fp, fpNext := federation.ResolvedMemberPins(p, paired, vh.rec.FP, vh.rec.FPNext)
 		mh := meshHub{HubID: id, Name: vh.rec.Name, Online: vh.reachable, Center: id == center,
-			Endpoints: append([]string{}, vh.rec.Endpoints...), TLSPort: vh.rec.TLSPort, FP: vh.rec.FP}
+			Endpoints: append([]string{}, vh.rec.Endpoints...), TLSPort: vh.rec.TLSPort, FP: fp, FPNext: fpNext}
 		if paired {
 			mh.Name = cmp.Or(mh.Name, p.Name)
 			if len(mh.Endpoints) == 0 {
 				mh.Endpoints = httpsOnly(p.Endpoints)
 			}
-			mh.FP = cmp.Or(mh.FP, p.FP)
 		}
 		rest = append(rest, mh)
 	}
 	for id, p := range peers {
 		if v.hubs[id] == nil {
-			rest = append(rest, meshHub{HubID: id, Name: p.Name, Center: id == center, Endpoints: httpsOnly(p.Endpoints), FP: p.FP})
+			fp, fpNext := federation.ResolvedMemberPins(p, true, "", "")
+			rest = append(rest, meshHub{HubID: id, Name: p.Name, Center: id == center, Endpoints: httpsOnly(p.Endpoints), FP: fp, FPNext: fpNext})
 		}
 	}
 	ms.mu.Unlock()
@@ -739,4 +744,11 @@ func (h *Hub) hubNameOf(id string) string {
 		return r.Name
 	}
 	return ""
+}
+
+func (ms *meshState) confirmedPairing(id, credential string) bool {
+	// Inline the generation check against the root field directly; the
+	// federation pointer-view uses the same map under the same lock.
+	current, found := ms.committedPeers[id]
+	return ms.committedPeers == nil || found && current == credential
 }

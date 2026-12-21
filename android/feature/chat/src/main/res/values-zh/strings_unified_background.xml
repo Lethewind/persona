@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Heterogeneous unified background fold (#35466): one compact summary for all non-user background activity. -->
+<resources>
+    <plurals name="chat_unified_background_count">
+        <item quantity="other">%1$d 条后台更新</item>
+    </plurals>
+    <string name="chat_unified_background_breakdown_sep">、</string>
+    <string name="chat_background_category_supervision">监督</string>
+    <string name="chat_background_category_conversation">对话</string>
+    <string name="chat_background_category_patrol">巡检</string>
+    <string name="chat_background_category_scheduled_task">定时任务</string>
+    <string name="chat_background_category_internal_review">内部评审</string>
+    <string name="chat_background_category_settled_approval">已结案审批</string>
+    <string name="chat_background_category_extension">扩展</string>
+    <string name="chat_background_category_notice">通知</string>
+    <string name="chat_background_category_auto_forward">自动转发</string>
+    <string name="chat_background_category_auto_routed">自动路由</string>
+    <string name="chat_background_category_auto_section">自动归档</string>
+    <string name="chat_background_fold_loading">正在加载后台活动…</string>
+    <string name="chat_background_fold_failed">无法加载后台活动</string>
+</resources>

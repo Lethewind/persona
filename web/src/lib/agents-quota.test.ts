@@ -1,7 +1,7 @@
 // A personal Agent's allowance as a charge (quotaGauge): drawn whenever there is a figure, whatever the source's own
 // `show` says; the tone follows what is left.
 import { describe, expect, it } from "vitest";
-import { quotaGauge } from "./agents";
+import { quotaGauge } from "./agent-more";
 
 describe("quotaGauge", () => {
   it("reads percent first, then remaining as a fraction", () => {

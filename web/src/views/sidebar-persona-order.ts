@@ -7,7 +7,7 @@ import { awaitsReply, type AgentMutes } from "../lib/agent-groups";
 import { conversationPinsOrthogonal, resolveSidebarPinnedConversations } from "../lib/assistant-conversation-pins";
 import { isBackgroundSupervisor } from "../lib/background-supervisor";
 import { conversationGroups, groupConversations, withPendingTags, type ConversationTagGroup, type GroupPreview } from "../lib/conversation-groups";
-import { recentConversations, type TaskChatFallback } from "../lib/conversation-origins";
+import { recentConversations, type TaskChatFallback } from "../lib/conversation-origin-reads";
 import { directionExternal } from "../lib/direction-names";
 import { activityOf } from "../lib/format";
 import { ALWAYS_SHOWN_CAP, planRecent, type AlwaysKind, type RecentPlan } from "../lib/sidebar-recent";

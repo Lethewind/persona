@@ -37,7 +37,8 @@ import { t } from "../i18n";
 import type { PickerTier } from "../lib/launcher-models";
 import { resetModelListsForTests } from "../lib/session-models";
 import { MANAGER_HEADER } from "../lib/manager-choice";
-import { refreshWorkspaceCatalog, type HostWorkspace } from "../lib/workspace-catalog";
+import { type HostWorkspace } from "../lib/workspace-catalog";
+import { refreshWorkspaceCatalog } from "../lib/workspace-catalog-more";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

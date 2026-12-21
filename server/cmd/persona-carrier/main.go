@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/carrier"
 )
 
@@ -40,7 +41,14 @@ func main() {
 	defer stop()
 	o := carrier.Configure(*hub, strings.TrimSpace(credential), *id).
 		WithConfigFile(*config).WithDatabaseURL(*database).WithLogf(log.Printf)
-	if err := carrier.Run(ctx, o); err != nil && !errors.Is(err, context.Canceled) {
-		log.Fatal(err)
+	if err := carrier.Run(ctx, o); err != nil {
+		if errors.Is(err, bus.ErrSuperseded) {
+			log.Printf("carrier: %v; standing by until stopped", err)
+			<-ctx.Done()
+			return
+		}
+		if !errors.Is(err, context.Canceled) {
+			log.Fatal(err)
+		}
 	}
 }

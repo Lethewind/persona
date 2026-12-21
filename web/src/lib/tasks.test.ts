@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseAPIError } from "./api-errors";
-import { agentStatus, agentSummary, attachedAgentNotices, buildTaskIndex, isLaunchReceipt, loopCadence, loopLabel, loopNext, loopShortLabel, loopTask, stableSubagents, subagentEnded, taskBadge, taskPill, terminalCalls, wakeSummary } from "./tasks";
+import { agentStatus, attachedAgentNotices, buildTaskIndex, isLaunchReceipt, loopCadence, loopLabel, loopNext, loopShortLabel, stableSubagents, taskBadge, taskPill, terminalCalls, wakeSummary } from "./tasks";
+import { agentSummary, loopTask, modelChipLabel, subagentEnded } from "./task-more";
 import type { Item, Subagent } from "./types";
 import type { Step } from "./turns";
 import * as tasksModule from "./tasks";
@@ -181,7 +182,6 @@ describe("a subagent call's card", () => {
 
 describe("subagent cards (#5030)", () => {
   it("modelChipLabel: a Claude id as family and version, GPT as OpenAI writes it, anything else in title case", () => {
-    const { modelChipLabel } = tasksModule;
     expect(modelChipLabel("claude-haiku-4-5-20251001")).toBe("Haiku 4.5");
     expect(modelChipLabel("claude-opus-4-8[1m]")).toBe("Opus 4.8");
     expect(modelChipLabel("claude-fable-5")).toBe("Fable 5");

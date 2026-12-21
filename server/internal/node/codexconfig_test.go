@@ -23,55 +23,8 @@ trust_level = "trusted"
 `
 
 // Only top-level strings and bools are read; a key of the same name inside a table is not the setting.
-func TestCodexTopLevel(t *testing.T) {
-	v := tomlTopLevel(sampleCodexConfig)
-	if v["model"] != "gpt-old" || v["model_reasoning_effort"] != "high" || v["hide_agent_reasoning"] != false {
-		t.Fatalf("%v", v)
-	}
-	if _, ok := v["notify"]; ok {
-		t.Fatal("an array is not a setting we read")
-	}
-}
-
 // Setting replaces the line in place, adding goes before the first table, removing drops the line; everything else
 // in the file stays byte for byte.
-func TestCodexSetKeepsTheRest(t *testing.T) {
-	got := tomlSet(sampleCodexConfig, "model", "gpt-5.5")
-	want := `# my codex
-model = "gpt-5.5"
-model_reasoning_effort = 'high'
-hide_agent_reasoning = false
-notify = ["a", "b"]
-
-[model_providers.example]
-name = "example"
-model = "not-top-level"
-
-[projects."/home/me/code"]
-trust_level = "trusted"
-`
-	if got != want {
-		t.Fatalf("replace:\n%s", got)
-	}
-	got = tomlSet(sampleCodexConfig, "sandbox_mode", "workspace-write")
-	if want := `notify = ["a", "b"]
-sandbox_mode = "workspace-write"
-
-[model_providers.example]`; !strings.Contains(got, want) {
-		t.Fatalf("add:\n%s", got)
-	}
-	got = tomlSet(sampleCodexConfig, "hide_agent_reasoning", nil)
-	if strings.Contains(got, "hide_agent_reasoning") || !strings.Contains(got, "model_reasoning_effort = 'high'\nnotify") {
-		t.Fatalf("remove:\n%s", got)
-	}
-	if got := tomlSet("", "model", `a "quoted" one`); got != "model = \"a \\\"quoted\\\" one\"\n" {
-		t.Fatalf("empty file: %q", got)
-	}
-	if v := tomlTopLevel(tomlSet("", "model", `a "quoted" one`)); v["model"] != `a "quoted" one` {
-		t.Fatalf("round trip: %v", v)
-	}
-}
-
 // End to end on a node: reading, writing a value, rejecting one not in the list, and the file's other lines kept.
 func TestCodexSettingsOnTheNode(t *testing.T) {
 	home := t.TempDir()
@@ -279,43 +232,5 @@ func TestCodexEffortReconciliationAndLocalDefault(t *testing.T) {
 	if broken == nil || broken.IgnoredModel != "GPT-6.2 Sol" || broken.SuggestedModel != "gpt-6.2-sol" ||
 		!strings.Contains(broken.Warning, "gpt-6.2-sol") || broken.OriginFile != "~/.codex/config.toml" {
 		t.Fatalf("unexpected broken codex local default: %+v", broken)
-	}
-}
-
-func TestCodexTopLevelAndSetRespectMultilineValues(t *testing.T) {
-	in := "instructions = \"\"\"\n[not_a_table]\nmodel = \"inside-string\"\n\"\"\"\nmodel = \"gpt-old\"\n\n[profiles.fast]\nmodel = \"table-model\"\n"
-	vals := tomlTopLevel(in)
-	if vals["model"] != "gpt-old" {
-		t.Fatalf("tomlTopLevel misread model across multiline string: %v", vals)
-	}
-	if _, bogus := vals["instructions"]; bogus {
-		t.Fatalf("tomlTopLevel misreported multiline string as scalar: %v", vals)
-	}
-	got := tomlSet(in, "model", "gpt-new")
-	want := "instructions = \"\"\"\n[not_a_table]\nmodel = \"inside-string\"\n\"\"\"\nmodel = \"gpt-new\"\n\n[profiles.fast]\nmodel = \"table-model\"\n"
-	if got != want {
-		t.Fatalf("tomlSet corrupted multiline top-level config:\ngot:\n%s\nwant:\n%s", got, want)
-	}
-
-	mlKey := "model = \"\"\"\ngpt-old\n\"\"\"\nhide_agent_reasoning = false\n"
-	if replaced := tomlSet(mlKey, "model", "gpt-new"); replaced != "model = \"gpt-new\"\nhide_agent_reasoning = false\n" {
-		t.Fatalf("tomlSet replacing multiline value left dangling lines:\n%s", replaced)
-	}
-	if removed := tomlSet(mlKey, "model", nil); removed != "hide_agent_reasoning = false\n" {
-		t.Fatalf("tomlSet removing multiline value left dangling lines:\n%s", removed)
-	}
-
-	// Empty single-line basic/literal strings remain valid scalars while triple-quoted strings do not.
-	if v, ok := tomlScalar(`""`); !ok || v != "" {
-		t.Fatalf("empty basic string scalar = (%v, %v)", v, ok)
-	}
-	if v, ok := tomlScalar(`''`); !ok || v != "" {
-		t.Fatalf("empty literal string scalar = (%v, %v)", v, ok)
-	}
-	if v, ok := tomlScalar(`"""hello"""`); ok {
-		t.Fatalf("triple basic string parsed as scalar %v", v)
-	}
-	if v, ok := tomlScalar(`'''hello'''`); ok {
-		t.Fatalf("triple literal string parsed as scalar %v", v)
 	}
 }

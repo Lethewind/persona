@@ -5,6 +5,19 @@ import type { common, Permissions } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import type { ClientModel } from '../models/ClientModel';
 import type { ResourceRow } from '../models/Wire';
+import type { CrossPaneDropPayload } from '../core/DragDropPayload';
+import {
+  DetachedWindowSyncHub,
+  matchesSubWindowIdentity,
+  runForgetProfileLifecycle,
+  runReconcileScopeLifecycle
+} from '../core/DetachedWindowSync';
+import type {
+  CrossWindowDraftDrainResult,
+  CrossWindowDropEnvelope,
+  DetachedSyncEnvelope,
+  SubWindowIdentity
+} from '../core/DetachedWindowSync';
 import type {
   DetachedSubwindowOpenInput,
   DetachedWindowDescriptor,
@@ -301,6 +314,11 @@ export class NativeFloatWindow {
   @Trace pulseTopManager: string = '';
   @Trace pulseTopMachine: string = '';
   @Trace pulseTopSession: string = '';
+  @Trace syncRevision: number = 0;
+  @Trace pulseSwarmCount: number = 0;
+  @Trace pulseSwarmWorking: number = 0;
+  @Trace pulseSwarmWorkers: number = 0;
+  readonly syncHub: DetachedWindowSyncHub = new DetachedWindowSyncHub();
 
   private adapter: FloatWindowPlatformAdapter = new DefaultFloatWindowPlatformAdapter();
   private windowStage: window.WindowStage | undefined;
@@ -315,6 +333,8 @@ export class NativeFloatWindow {
   private restoreHandler: ((routePayload?: Record<string, Object>) => void) | undefined;
   private openingFloat: boolean = false;
   private floatEpoch: number = 0;
+  private reconcileEpoch: number = 0;
+  private lastSubWindowOpenedAtMs: number = 0;
   private openingKinds: Set<DetachedWindowKind> = new Set();
   private subWindowEpochs: Map<DetachedWindowKind, number> = new Map();
 
@@ -683,6 +703,8 @@ export class NativeFloatWindow {
 
       const tab = typeof request.tab === 'number' ? request.tab : (kind === 'terminal' ? 2 : 0);
       const title = (request.title || row.title || row.id || 'Persona').trim();
+      const openedAtMs = Math.max(Date.now(), this.lastSubWindowOpenedAtMs + 1);
+      this.lastSubWindowOpenedAtMs = openedAtMs;
       const storage = new LocalStorage();
       storage.setOrCreate('mode', kind);
       storage.setOrCreate('hubId', hubId);
@@ -692,6 +714,7 @@ export class NativeFloatWindow {
       storage.setOrCreate('sessionId', sessionId);
       storage.setOrCreate('title', title);
       storage.setOrCreate('tab', tab);
+      storage.setOrCreate('openedAtMs', openedAtMs);
       storage.setOrCreate('windowName', windowName);
 
       try {
@@ -739,7 +762,7 @@ export class NativeFloatWindow {
         sessionId: sessionId,
         title: title,
         tab: tab,
-        openedAtMs: Date.now()
+        openedAtMs: openedAtMs
       };
       this.subWindows.set(kind, subWin);
       this.snapshot = registerDetachedSubwindow(this.snapshot, desc);
@@ -821,18 +844,110 @@ export class NativeFloatWindow {
     this.syncKindFlags();
   }
 
+  private applySyncEnvelope(env: DetachedSyncEnvelope | null): void {
+    if (env !== null) {
+      this.pulseSwarmCount = env.swarmCount;
+      this.pulseSwarmWorking = env.swarmWorking;
+      this.pulseSwarmWorkers = env.swarmWorkers;
+    } else {
+      this.resetSwarmPulse();
+    }
+    const nextVer = this.syncHub.syncVersion;
+    if (this.syncRevision !== nextVer) this.syncRevision = nextVer;
+  }
+
+  publishMainSelection(
+    scope: string,
+    hubId: string,
+    machineId: string,
+    sessionId: string,
+    title: string,
+    codeTab: number
+  ): DetachedSyncEnvelope | null {
+    const env = this.syncHub.publishMainSelection(scope, hubId, machineId, sessionId, title, codeTab, Date.now());
+    if (env !== null) this.applySyncEnvelope(env);
+    return env;
+  }
+
+  publishSwarmPulse(
+    scope: string,
+    hubId: string,
+    activeCount: number,
+    workingCount: number,
+    workerCount: number
+  ): DetachedSyncEnvelope | null {
+    const env = this.syncHub.publishSwarmTelemetry(scope, hubId, activeCount, workingCount, workerCount, Date.now());
+    if (env !== null) this.applySyncEnvelope(env);
+    return env;
+  }
+
+  // Scope-fenced enqueue bridge paired with Index.ets drainDropsForMain(); no new controls in DetachedWindowPage.ets.
+  queueDropToMain(
+    scope: string,
+    hubId: string,
+    payload: CrossPaneDropPayload,
+    targetMachine: string = '',
+    targetSession: string = ''
+  ): CrossWindowDropEnvelope | null {
+    const rec = this.syncHub.enqueueCrossWindowDrop(scope, hubId, payload, Date.now(), targetMachine, targetSession);
+    if (rec !== null) this.syncRevision = this.syncHub.syncVersion;
+    return rec;
+  }
+
+  drainDropsForMain(
+    scope: string,
+    hubId: string,
+    targetMachine?: string,
+    targetSession?: string
+  ): CrossWindowDropEnvelope[] {
+    return this.syncHub.drainPendingDrops(scope, hubId, targetMachine, targetSession);
+  }
+
+  drainFittingDropsForMain(
+    scope: string,
+    hubId: string,
+    targetMachine: string,
+    targetSession: string,
+    currentDraft: string,
+    maxLen: number
+  ): CrossWindowDraftDrainResult {
+    return this.syncHub.drainFittingDropsForDraft(scope, hubId, targetMachine, targetSession, currentDraft, maxLen);
+  }
+
+  private isSubWindowDescriptorLive(desc: DetachedWindowDescriptor): boolean {
+    return matchesSubWindowIdentity(this.snapshot.activeSubwindows[desc.kind], desc);
+  }
+
+  async closeSubWindowIfIdentityMatches(
+    kind: DetachedWindowKind,
+    expected: SubWindowIdentity
+  ): Promise<void> {
+    if (!matchesSubWindowIdentity(this.snapshot.activeSubwindows[kind], expected)) return;
+    await this.closeSubWindow(kind);
+  }
+
+  private resetSwarmPulse(): void {
+    this.pulseSwarmCount = 0;
+    this.pulseSwarmWorking = 0;
+    this.pulseSwarmWorkers = 0;
+  }
+
   async reconcileScope(nextPrimaryScope: string, nextHubId: string, connectedOrDemo: boolean): Promise<void> {
-    if (!connectedOrDemo) {
-      const toClose = subwindowsToCloseOnDisconnect(this.snapshot, nextHubId, nextPrimaryScope, false);
-      for (const desc of toClose) {
-        await this.closeSubWindow(desc.kind);
-      }
-      return;
-    }
-    const stale = subwindowsToCloseOnScopeChange(this.snapshot, nextPrimaryScope, nextHubId);
-    for (const desc of stale) {
-      await this.closeSubWindow(desc.kind);
-    }
+    const epoch = ++this.reconcileEpoch;
+    const targets = connectedOrDemo
+      ? subwindowsToCloseOnScopeChange(this.snapshot, nextPrimaryScope, nextHubId)
+      : subwindowsToCloseOnDisconnect(this.snapshot, nextHubId, nextPrimaryScope, false);
+    await runReconcileScopeLifecycle(
+      this.syncHub,
+      nextPrimaryScope,
+      nextHubId,
+      connectedOrDemo,
+      targets,
+      (env: DetachedSyncEnvelope | null): void => { this.applySyncEnvelope(env); },
+      (desc): boolean => this.isSubWindowDescriptorLive(desc),
+      (desc): Promise<void> => this.closeSubWindow(desc.kind),
+      (): boolean => this.reconcileEpoch === epoch
+    );
   }
 
   syncFromModel(primaryModel: ClientModel): void {
@@ -840,6 +955,13 @@ export class NativeFloatWindow {
     const primaryScope = typeof primaryModel.scope === 'function' ? primaryModel.scope() : '';
     const primaryHubId = primaryModel.profile?.id || (primaryModel.demo ? 'demo' : '');
     const primaryActive = primaryModel.connected || primaryModel.demo;
+    if (!primaryActive) {
+      const active = this.syncHub.currentEnvelope;
+      if (active !== null && active.ownerScope === primaryScope && active.hubId === primaryHubId) {
+        this.syncHub.clearForScope(primaryScope);
+        this.applySyncEnvelope(this.syncHub.currentEnvelope);
+      }
+    }
     if (primaryScope && primaryHubId) {
       const stale = subwindowsToCloseOnScopeChange(this.snapshot, primaryScope, primaryHubId);
       for (const desc of stale) {
@@ -862,23 +984,34 @@ export class NativeFloatWindow {
     const cleanId = (hubId || '').trim();
     if (!cleanId) return;
     const toClose = subwindowsToCloseOnForgetHub(this.snapshot, cleanId);
-    for (const desc of toClose) {
-      await this.closeSubWindow(desc.kind);
-    }
-    if (shouldStopFloatViewOnForget(this.snapshot, cleanId)) {
-      await this.closeFloatPulse();
-    }
-    for (const key of Array.from(this.ownersByScope.keys())) {
-      const owner = this.ownersByScope.get(key);
-      if (owner && (owner.profile?.id === cleanId || !owner.profile?.id)) {
-        this.ownersByScope.delete(key);
-      }
-    }
+    const stopFloat = shouldStopFloatViewOnForget(this.snapshot, cleanId);
+    await runForgetProfileLifecycle(
+      this.syncHub,
+      cleanId,
+      toClose,
+      stopFloat,
+      (): void => {
+        this.applySyncEnvelope(this.syncHub.currentEnvelope);
+        for (const key of Array.from(this.ownersByScope.keys())) {
+          const owner = this.ownersByScope.get(key);
+          if (owner && (owner.profile?.id === cleanId || !owner.profile?.id)) {
+            this.ownersByScope.delete(key);
+          }
+        }
+      },
+      (desc): boolean => this.isSubWindowDescriptorLive(desc),
+      (desc): Promise<void> => this.closeSubWindow(desc.kind),
+      (): boolean => shouldStopFloatViewOnForget(this.snapshot, cleanId),
+      (): Promise<void> => this.closeFloatPulse()
+    );
   }
 
   async shutdown(): Promise<void> {
+    this.reconcileEpoch++;
     this.floatEpoch++;
     this.bumpAllSubWindowEpochs();
+    this.syncHub.clearAll();
+    this.applySyncEnvelope(null);
     await this.closeAllSubWindows();
     await this.closeFloatPulse();
     this.ownersByScope.clear();

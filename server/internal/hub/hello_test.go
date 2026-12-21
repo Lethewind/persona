@@ -145,8 +145,8 @@ func TestHelloCompatibility(t *testing.T) {
 		t.Fatalf("public_url = %v", hello.PublicURL)
 	}
 	h.cfg.PublicURL = " https://hub.example.com:18660/ "
-	if got := h.hello().PublicURL; got != "https://hub.example.com:18660" {
-		t.Fatalf("public_url = %v", got)
+	if got, mgr := h.hello().PublicURL, (assistantLink{h}).helloBase().PublicURL; got != "https://hub.example.com:18660" || mgr != got {
+		t.Fatalf("public_url = %q, to the managers %q: their links start with the same one (#36081)", got, mgr)
 	}
 	h.cfg.PublicURL = "http://127.0.0.1:18660/"
 	if got := h.hello().PublicURL; got != "http://127.0.0.1:18660" {
@@ -158,8 +158,8 @@ func TestHelloCompatibility(t *testing.T) {
 		t.Fatalf("loopback public_url leaked into dialable endpoints: %+v", eps)
 	}
 	h.cfg.PublicURL = ""
-	if got := h.hello().PublicURL; got != "" {
-		t.Fatalf("public_url without one configured: %q", got)
+	if got, mgr := h.hello().PublicURL, (assistantLink{h}).helloBase().PublicURL; got != "" || mgr != "" {
+		t.Fatalf("public_url without one configured: %q, to the managers %q", got, mgr)
 	}
 	// The existing iOS Envelope must not see a new value under an already typed key.
 	for _, key := range []string{"hub_id", "endpoints", "tls_port", "fp", "public_url", "push_grading", "read_only", "expires_at", proto.FeatureMessageSendState} {

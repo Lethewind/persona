@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/hub/machineid"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Adding a computer (docs/assistant/onboarding.md 4.2 "Your computers ↔ hub", 5.3). The admin page adds one (admin_machines.go), and so
@@ -64,6 +65,9 @@ func writeAddMachineErr(w http.ResponseWriter, err error) {
 // moves into the carrier's own list when that one reports). by is who added it, for the log. A machine with its id
 // already there is 409 exists; for a new id, the Persona Link left under it is revoked first (revokeComputer).
 func (h *Hub) addMachine(mc *MachineConfig, by string) error {
+	if h.isMachineRevoked(wireids.MachineID(mc.ID), "") {
+		return refuseAdd(http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
+	}
 	h.devices.moving.Lock()
 	defer h.devices.moving.Unlock()
 	if h.cfgEntry(mc.ID) == nil {
@@ -271,6 +275,9 @@ func (h *Hub) computerFor(ctx context.Context, machine string, add *machineAddRe
 // extension requests cannot inspect, re-issue, reuse, or overwrite entries owned by another manager.
 func (h *Hub) computerForScoped(ctx context.Context, machine string, add *machineAddRequest, fromDevice bool, actor, ownerScope string) (id string, added bool, err error) {
 	if add == nil {
+		if h.isMachineRevoked(wireids.MachineID(machine), "") {
+			return "", false, refuseAdd(http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
+		}
 		mc := h.knownEntry(machine)
 		if mc != nil && ownerScope != "" && h.entryOwner(machine) != ownerScope {
 			return "", false, refuseAdd(http.StatusForbidden, codeOtherManager, errOtherManager)
@@ -312,6 +319,9 @@ func (h *Hub) computerForScoped(ctx context.Context, machine string, add *machin
 	// reuse is the code for a computer there is already: a device's revokes what an earlier code of it gave. Asked
 	// for another manager's, it moves there first.
 	reuse := func(id string) (string, bool, error) {
+		if h.isMachineRevoked(wireids.MachineID(id), "") {
+			return "", false, refuseAdd(http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
+		}
 		if ownerScope != "" && h.entryOwner(id) != ownerScope {
 			return "", false, refuseAdd(http.StatusForbidden, codeOtherManager, errOtherManager)
 		}
@@ -328,6 +338,9 @@ func (h *Hub) computerForScoped(ctx context.Context, machine string, add *machin
 		return id, false, nil
 	}
 	if id = strings.TrimSpace(add.ID); id != "" {
+		if h.isMachineRevoked(wireids.MachineID(id), "") {
+			return "", false, refuseAdd(http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
+		}
 		if !adminMachineID.MatchString(id) {
 			return "", false, refuseAdd(http.StatusBadRequest, "invalid_id", i18n.Err("hub-admin_machines.invalid_id"))
 		}
@@ -362,6 +375,9 @@ func (h *Hub) computerForScoped(ctx context.Context, machine string, add *machin
 				break
 			}
 		}
+	}
+	if h.isMachineRevoked(wireids.MachineID(id), "") {
+		return "", false, refuseAdd(http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
 	}
 	mc := MachineConfig{ID: id, Name: name, Kind: kindLink, Icon: add.Icon}
 	if !fromDevice {

@@ -247,7 +247,7 @@ func TestSubscribeItemsCannotCrossReplacementWatch(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		h.itemsToSubscribers("m", "s", []proto.Item{{Seq: 1, Text: strings.Repeat("x", wsRewriteBroadcastMaxBytes)}}, itemSpan{FromSeq: &start, ToSeq: &end, History: "generation"}, false)
+		h.itemsToSubscribers("m", "s", []proto.Item{{Seq: 1, Text: strings.Repeat("x", wsRewriteBroadcastMaxBytes)}}, itemSpan{FromSeq: &start, ToSeq: &end, History: "generation"}, false, false)
 	}()
 	receiveWithin(t, gate.entered, time.Second, "oversized rewrite encoding")
 	h.mu.Lock()

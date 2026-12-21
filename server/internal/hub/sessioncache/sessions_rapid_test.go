@@ -172,7 +172,8 @@ func TestRapidArchivePartition(t *testing.T) {
 			}
 			hidden := func(row proto.Session) bool { return hiddenSet[row.SessionID] }
 			sources = append(sources, ArchiveSource{
-				MachineID: mid, Owner: owner, Archived: archived, Kept: kept, Hidden: hidden,
+				MachineID: mid, Owner: owner,
+				Rows: func() ([]proto.Session, []proto.Session, func(proto.Session) bool) { return archived, kept, hidden },
 			})
 		}
 		var allowedMachines []string
@@ -180,9 +181,11 @@ func TestRapidArchivePartition(t *testing.T) {
 			allowedMachines = []string{"boxa", "boxb"} // boxc excluded
 		}
 
-		// Independent oracle for the scope/visibility/dedup partition.
+		// Independent oracle for the scope/visibility/dedup partition. The hub identity is the composite
+		// (machine, session) key: the generated rows reuse the same session ids on every machine, so equal ids on
+		// different machines must both survive, while the cross-list duplicate inside one machine must collapse.
 		var want []proto.Session
-		seen := map[string]bool{}
+		seen := map[archiveKey]bool{}
 		for _, s := range sources {
 			if allowedMachines != nil && !containsString(allowedMachines, s.MachineID) {
 				continue
@@ -190,12 +193,16 @@ func TestRapidArchivePartition(t *testing.T) {
 			if manager != "" && s.Owner != manager {
 				continue
 			}
-			for _, group := range [][]proto.Session{s.Archived, s.Kept} {
+			archived, kept, hidden := s.Rows()
+			for _, group := range [][]proto.Session{archived, kept} {
 				for _, row := range group {
-					if !ArchivedRowVisible(row, s.Hidden) || seen[row.SessionID] {
+					key := archiveKey{machine: s.MachineID, session: row.SessionID}
+					if !ArchivedRowVisible(row, hidden) || seen[key] {
 						continue
 					}
-					seen[row.SessionID] = true
+					seen[key] = true
+					row.MachineID = s.MachineID
+					row.Manager = s.Owner
 					want = append(want, row)
 				}
 			}
@@ -205,12 +212,31 @@ func TestRapidArchivePartition(t *testing.T) {
 		if len(got) != len(want) {
 			rt.Fatalf("collected %d rows, want %d", len(got), len(want))
 		}
-		for i := range got {
-			if got[i].SessionID != want[i].SessionID {
-				rt.Fatalf("partition order[%d] = %s, want %s", i, got[i].SessionID, want[i].SessionID)
+		// Count how many distinct machines contribute each reused session id, so a cross-machine collapse is
+		// reported explicitly instead of only as an order/length mismatch.
+		wantMachinesByID := map[string]map[string]bool{}
+		for _, row := range want {
+			if wantMachinesByID[row.SessionID] == nil {
+				wantMachinesByID[row.SessionID] = map[string]bool{}
 			}
-			if got[i].MachineID == "" || got[i].Manager == "" {
-				rt.Fatalf("row %s missing machine/owner stamp", got[i].SessionID)
+			wantMachinesByID[row.SessionID][row.MachineID] = true
+		}
+		gotMachinesByID := map[string]map[string]bool{}
+		for i := range got {
+			if got[i].MachineID != want[i].MachineID || got[i].SessionID != want[i].SessionID {
+				rt.Fatalf("partition order[%d] = (%s,%s), want (%s,%s)", i, got[i].MachineID, got[i].SessionID, want[i].MachineID, want[i].SessionID)
+			}
+			if got[i].Manager == "" {
+				rt.Fatalf("row (%s,%s) missing owner stamp", got[i].MachineID, got[i].SessionID)
+			}
+			if gotMachinesByID[got[i].SessionID] == nil {
+				gotMachinesByID[got[i].SessionID] = map[string]bool{}
+			}
+			gotMachinesByID[got[i].SessionID][got[i].MachineID] = true
+		}
+		for id, machines := range wantMachinesByID {
+			if len(gotMachinesByID[id]) != len(machines) {
+				rt.Fatalf("session %q kept on %d machines %v, want %d %v", id, len(gotMachinesByID[id]), gotMachinesByID[id], len(machines), machines)
 			}
 		}
 	})

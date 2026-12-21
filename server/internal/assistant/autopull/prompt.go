@@ -8,8 +8,16 @@ import (
 	"time"
 )
 
+// WithGeneration attaches the readiness generation for idle delivery.
+func (p TodoPreview) WithGeneration(key string, created time.Time) TodoPreview {
+	p.generation, p.created = key, created
+	return p
+}
+
 // TodoPreview holds the sanitized preview fields rendered into an autopull wake prompt.
 type TodoPreview struct {
+	generation     string
+	created        time.Time
 	id             string
 	title          string
 	priority       string

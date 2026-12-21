@@ -61,7 +61,9 @@ func (h *Manager) rollbackExtension(ctx context.Context, id, actor string) (*ext
 	}
 	p, err := ps.reg.Rollback(ctx, id, actor)
 	if err == nil {
-		h.extensionUpgrades().rolledBackByUser(ctx, p.Record.ID, left)
+		u := h.extensionUpgrades()
+		u.rolledBackByUser(ctx, p.Record.ID, left)
+		u.clearBlock(ctx, p.Record.StorageKey()) // an explicit owner rollback resumes the slot
 	}
 	return p, err
 }

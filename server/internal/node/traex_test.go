@@ -13,6 +13,13 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// Exercise one host snapshot directly in the read-only adapter tests. The
+// fresh-start evidence layer that used to accompany this entry point has been
+// retired; owner/foreground identification is all the snapshot now performs.
+func (n *Node) traexAgents(ctx context.Context, panes, agents []host.Agent) []host.Agent {
+	return n.traexSnapshotAgents(ctx, panes, agents)
+}
+
 func TestTraexOwners(t *testing.T) {
 	home := t.TempDir()
 	n := &Node{home: home}

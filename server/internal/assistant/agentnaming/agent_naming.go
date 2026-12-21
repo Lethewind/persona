@@ -141,7 +141,7 @@ func BadName(title, cwd string) bool {
 	}
 	low := strings.ToLower(plain)
 	// i18n-ignore: Observed native placeholder labels, matched as data rather than UI copy.
-	for _, name := range []string{"", "claude", "claude code", "codex", "opencode", "pi", "persona", "guest", "new chat", "untitled", "new session", "新对话", "新会话", "無題"} {
+	for _, name := range []string{"", "agy", "antigravity", "antigravity desktop", "claude", "claude code", "codex", "opencode", "pi", "persona", "guest", "new chat", "untitled", "new session", "新对话", "新会话", "無題"} {
 		if low == name {
 			return true
 		}

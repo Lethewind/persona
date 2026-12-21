@@ -67,13 +67,7 @@ func (d *DB) CommitTodoAnswer(ctx context.Context, id string, decisions []TodoDe
 			}
 			row = &cur
 		}
-		for i, key := range keys {
-			if _, err := tx.Exec(ctx, `INSERT INTO `+d.settingsTable()+` (key, value, updated_at) VALUES ($1, $2, now())
-				ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()`, key, raws[i]); err != nil {
-				return err
-			}
-		}
-		return nil
+		return putSettings(ctx, tx, d.settingsTable(), keys, raws)
 	})
 	if err != nil {
 		return nil, nil, err

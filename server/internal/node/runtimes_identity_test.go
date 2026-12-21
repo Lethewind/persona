@@ -1,10 +1,11 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"sync"
 	"testing"
 	"time"
@@ -12,48 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// helloAt connects a fake runtime and says hello, returning the node's answer instead of failing the test on it.
-func helloAt(t *testing.T, path string, hello map[string]any) (*fakeRuntime, error) {
-	t.Helper()
-	c, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := &fakeRuntime{conn: c, params: map[string][]json.RawMessage{}}
-	f.peer = rpc.New("d", c)
-	f.peer.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
-		f.mu.Lock()
-		f.calls = append(f.calls, method)
-		f.params[method] = append(f.params[method], params)
-		answer := f.answer
-		f.mu.Unlock()
-		if answer != nil {
-			return answer(method, params)
-		}
-		return map[string]any{"ok": true}, nil
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { _ = f.peer.Serve(ctx, c); close(done) }()
-	t.Cleanup(func() { cancel(); _ = c.Close() })
-	cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer ccancel()
-	var res map[string]any
-	err = f.peer.Call(cctx, "runtime.hello", hello, &res)
-	f.helloR = res
-	f.closed = done
-	return f, err
-}
-
-func withInstance(hello map[string]any, instance string) map[string]any {
-	out := map[string]any{}
-	for k, v := range hello {
-		out[k] = v
-	}
-	out["instance"] = instance
-	return out
-}
 
 func readyIDs(n *Node) map[string]int {
 	out := map[string]int{}
@@ -116,14 +75,7 @@ func TestRuntimeWithoutInstanceConnectsAsBefore(t *testing.T) {
 
 func TestRuntimeLauncherNamesHaveOneOwner(t *testing.T) {
 	n, _ := runtimeNode(t)
-	launcherCache.Lock()
-	launcherCache.at, launcherCache.list = time.Now(), []proto.Launcher{{Name: "claude"}, {Name: "shared"}}
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = time.Time{}, nil
-		launcherCache.Unlock()
-	})
+	shellLaunchersOf(t, proto.Launcher{Name: "claude"}, proto.Launcher{Name: "shared"})
 	hello := func(rt, launcher string) map[string]any {
 		return map[string]any{"runtime": rt, "launcher": launcher, "caps": map[string]any{"start": true, "send": true}}
 	}

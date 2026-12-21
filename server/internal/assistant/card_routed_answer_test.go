@@ -5,6 +5,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -23,6 +24,37 @@ func routedRoute(t *testing.T, e *routeEnv, id string) askRoute {
 		t.Fatalf("card %s has no durable route", id)
 	}
 	return *p.route
+}
+
+// raiseToConv1 raises ix and fails t unless its durable route names conv1 alone and it was not pushed to the owner.
+func raiseToConv1(t *testing.T, e *routeEnv, ix proto.Interaction) <-chan proto.Resolution {
+	t.Helper()
+	done := e.raise(ix)
+	e.noticeWith("conv1", "interaction_id="+ix.ID)
+	if route := routedRoute(t, e, ix.ID); len(route.ladder) != 1 || route.ladder[0] != "conv1" || e.pushesOf(ix.ID) != 0 {
+		t.Fatalf("card %s: route ladder = %v, want [conv1]; owner pushes = %d, want 0", ix.ID, route.ladder, e.pushesOf(ix.ID))
+	}
+	return done
+}
+
+// reviewerAnswered fails t unless the card's answer is the assistant reviewer's allow (or denial), not the user's.
+func reviewerAnswered(t *testing.T, done <-chan proto.Resolution, allow bool) {
+	t.Helper()
+	if got := answerOf(t, done); got.Allow == nil || *got.Allow != allow || got.AnsweredBy != proto.AnsweredByAssistant || got.UserAllowed() {
+		t.Fatalf("the reviewer's answer (allow %v) reached the agent as %+v", allow, got)
+	}
+}
+
+// listOnServer lists assistant conversation sid with status on the server beside conv1 and lead1, to the hub and node.
+func listOnServer(e *routeEnv, sid, status string) {
+	convs := []proto.Session{
+		{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
+		{SessionID: "lead1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
+		{SessionID: sid, MachineID: "server", Cwd: assistantHome, Assistant: true, Status: status},
+	}
+	e.f.known[sid] = true
+	e.sessions("server", convs...)
+	e.f.setSessions("server", convs...)
 }
 
 // scheduledRoutineRouteEnv builds the reported dead-end topology: a repeating
@@ -44,32 +76,20 @@ func scheduledRoutineRouteEnv(t *testing.T) (*routeEnv, proto.Interaction) {
 	return e, ix
 }
 
-// TestRoutedScheduledPermissionAfterTurnReclassification is the reported
-// contradiction: the card was durably routed to main as an unattended scheduled
-// permission, but by the time main's reviewer answers the latest turn reads as
-// owner input (the owner joined the routine conversation). On the old admission
-// gate both Allow and Deny fell through to the blanket assistant-conversation
-// refusal ("that interaction belongs to an assistant conversation; only the user
-// answers it"), leaving the card stuck with a reviewer the router had named.
-// The durable route now admits the call to the routed checks: Allow still needs
-// the current unattended proof (it is refused with the proof error), while Deny
+// TestRoutedScheduledPermissionAfterTurnReclassification is the reported contradiction: the card was durably routed to
+// main as an unattended scheduled permission, but by the time main's reviewer answers the latest turn reads as owner
+// input (the owner joined the routine conversation). On the old admission gate both Allow and Deny fell through to the
+// blanket assistant-conversation refusal ("that interaction belongs to an assistant conversation; only the user answers
+// it"), leaving the card stuck with a reviewer the router had named. The durable route now admits the call to the
+// routed checks: Allow still needs the current unattended proof (it is refused with the proof error), while Deny
 // executes nothing and closes the card as the assistant reviewer's decision.
 func TestRoutedScheduledPermissionAfterTurnReclassification(t *testing.T) {
 	e, ix := scheduledRoutineRouteEnv(t)
-	done := e.raise(ix)
-	e.noticeWith("conv1", "interaction_id="+ix.ID)
-	if route := routedRoute(t, e, ix.ID); len(route.ladder) != 1 || route.ladder[0] != "conv1" {
-		t.Fatalf("route ladder = %v, want [conv1]", route.ladder)
-	}
-	if e.pushesOf(ix.ID) != 0 {
-		t.Fatal("the unattended scheduled card was pushed to the owner at routing")
-	}
+	done := raiseToConv1(t, e, ix)
 
 	// The current turn re-reads as an owner message after routing.
-	e.f.mu.Lock()
-	e.f.items = []proto.Item{{ID: "owner-late", Role: "user", Kind: proto.KindText,
-		ClientMsgID: "owner-msg-1", Text: "Actually run this with my own approval"}}
-	e.f.mu.Unlock()
+	e.f.setItems(proto.Item{ID: "owner-late", Role: "user", Kind: proto.KindText,
+		ClientMsgID: "owner-msg-1", Text: "Actually run this with my own approval"})
 
 	allowArgs := map[string]any{"machine": ix.MachineID, "session_id": ix.SessionID,
 		"interaction_id": ix.ID, "allow": true, "reason": "Reviewed the command"}
@@ -83,14 +103,7 @@ func TestRoutedScheduledPermissionAfterTurnReclassification(t *testing.T) {
 	if !strings.Contains(err.Error(), "cannot approve this interaction without its current unattended input") {
 		t.Fatalf("allow error = %v, want the current-unattended-proof refusal", err)
 	}
-	if _, pending := e.s.pendingIx(ix.ID); !pending {
-		t.Fatal("the proof refusal resolved the pending card")
-	}
-	select {
-	case got := <-done:
-		t.Fatalf("the proof refusal completed the card: %+v", got)
-	default:
-	}
+	unansweredCard(t, e.s, ix.ID, done)
 
 	// The designated reviewer's denial is still valid and executes nothing.
 	denyArgs := map[string]any{"machine": ix.MachineID, "session_id": ix.SessionID,
@@ -102,10 +115,7 @@ func TestRoutedScheduledPermissionAfterTurnReclassification(t *testing.T) {
 	if !strings.Contains(res, "Denied") {
 		t.Fatalf("deny result = %q", res)
 	}
-	got := answerOf(t, done)
-	if got.Allow == nil || *got.Allow || got.AnsweredBy != proto.AnsweredByAssistant || got.UserAllowed() {
-		t.Fatalf("the denial lost the reviewer's authority: %+v", got)
-	}
+	reviewerAnswered(t, done, false)
 	if e.pushesOf(ix.ID) != 0 {
 		t.Fatal("the reviewer's denial pushed the card back to the owner")
 	}
@@ -117,20 +127,9 @@ func TestRoutedScheduledPermissionAfterTurnReclassification(t *testing.T) {
 // Main's Allow is the assistant reviewer's decision and reaches the agent.
 func TestRoutedScheduledPermissionToMainAllows(t *testing.T) {
 	e := newRouteEnv(t, nil, false)
-	routine := proto.Session{SessionID: "routine-run", MachineID: "server", Cwd: assistantHome,
-		Assistant: true, Status: proto.StatusWorking}
-	convs := []proto.Session{
-		{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
-		{SessionID: "lead1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
-		routine,
-	}
-	e.f.known["routine-run"] = true
-	e.sessions("server", convs...)
-	e.f.setSessions("server", convs...)
-	e.f.mu.Lock()
-	e.f.items = []proto.Item{{ID: "routine-input", Role: "user", Kind: proto.KindText,
-		Text: "Inspect the daily report", Source: &proto.MessageSource{Kind: proto.SourcePatrol}}}
-	e.f.mu.Unlock()
+	listOnServer(e, "routine-run", proto.StatusWorking)
+	e.f.setItems(proto.Item{ID: "routine-input", Role: "user", Kind: proto.KindText,
+		Text: "Inspect the daily report", Source: &proto.MessageSource{Kind: proto.SourcePatrol}})
 	sc := e.s.schedule().LoadSchedule(context.Background())
 	sc.Mu.Lock()
 	sc.Tasks = append(sc.Tasks, schedule.Task{ID: "task_routine", Title: "Daily report", Prompt: "inspect status",
@@ -141,14 +140,7 @@ func TestRoutedScheduledPermissionToMainAllows(t *testing.T) {
 	ix := askPermission("ix_routine_main", "routine-run")
 	ix.MachineID, ix.SessionTitle = "server", "assistant"
 	ix.ToolInput, _ = json.Marshal(map[string]string{"command": unattendedCommand})
-	done := e.raise(ix)
-	e.noticeWith("conv1", "interaction_id="+ix.ID)
-	if route := routedRoute(t, e, ix.ID); len(route.ladder) != 1 || route.ladder[0] != "conv1" {
-		t.Fatalf("route ladder = %v, want [conv1]", route.ladder)
-	}
-	if e.pushesOf(ix.ID) != 0 {
-		t.Fatal("the scheduled routine permission was pushed to the owner")
-	}
+	done := raiseToConv1(t, e, ix)
 
 	res, err := runJSON(t, e.s, "conv1", "interaction_answer", map[string]any{
 		"machine": ix.MachineID, "session_id": ix.SessionID, "interaction_id": ix.ID,
@@ -160,10 +152,7 @@ func TestRoutedScheduledPermissionToMainAllows(t *testing.T) {
 	if !strings.Contains(res, "Allowed") {
 		t.Fatalf("allow result = %q", res)
 	}
-	got := answerOf(t, done)
-	if got.Allow == nil || !*got.Allow || got.AnsweredBy != proto.AnsweredByAssistant || got.UserAllowed() {
-		t.Fatalf("main's answer lost the assistant-reviewer authority: %+v", got)
-	}
+	reviewerAnswered(t, done, true)
 	if e.pushesOf(ix.ID) != 0 {
 		t.Fatal("main's allow pushed the card to the owner")
 	}
@@ -178,14 +167,9 @@ func TestRoutedScheduledPermissionToMainAllows(t *testing.T) {
 // unattended proof; Deny resolves as the reviewer's decision.
 func TestTaskLadderRoutedRoutineCardAnswerable(t *testing.T) {
 	e, ix := unattendedPermissionEnv(t, OriginTask)
-	if err := e.s.linkTodoAgent(context.Background(), e.todo.ID, "server", ix.SessionID,
-		"Daily report", assistantHome, "claude"); err != nil {
-		t.Fatal(err)
-	}
-	e.f.mu.Lock()
-	e.f.items = []proto.Item{{ID: "owner-input", ClientMsgID: "owner-message", Role: "user",
-		Kind: proto.KindText, Text: "Please run this now"}}
-	e.f.mu.Unlock()
+	mustDo(t, e.s.linkTodoAgent(context.Background(), e.todo.ID, "server", ix.SessionID, "Daily report", assistantHome, "claude"))
+	e.f.setItems(proto.Item{ID: "owner-input", ClientMsgID: "owner-message", Role: "user",
+		Kind: proto.KindText, Text: "Please run this now"})
 
 	done := e.raise(ix)
 	e.noticeWith("lead1", "interaction_id="+ix.ID)
@@ -215,10 +199,7 @@ func TestTaskLadderRoutedRoutineCardAnswerable(t *testing.T) {
 	if _, err := runJSON(t, e.s, "lead1", "interaction_answer", denyArgs); err != nil {
 		t.Fatalf("the ladder-routed reviewer's denial was refused: %v", err)
 	}
-	got := answerOf(t, done)
-	if got.Allow == nil || *got.Allow || got.AnsweredBy != proto.AnsweredByAssistant || got.UserAllowed() {
-		t.Fatalf("the ladder reviewer's denial = %+v", got)
-	}
+	reviewerAnswered(t, done, false)
 }
 
 // TestUnroutedAssistantConversationAnswerStillRefused pins the owner-only
@@ -228,16 +209,7 @@ func TestTaskLadderRoutedRoutineCardAnswerable(t *testing.T) {
 // admission must not widen to cards the router never handed over.
 func TestUnroutedAssistantConversationAnswerStillRefused(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
-	side := proto.Session{SessionID: "side-conv-1", MachineID: "server", Cwd: assistantHome,
-		Assistant: true, Status: proto.StatusWorking}
-	convs := []proto.Session{
-		{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
-		{SessionID: "lead1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
-		side,
-	}
-	e.f.known["side-conv-1"] = true
-	e.sessions("server", convs...)
-	e.f.setSessions("server", convs...)
+	listOnServer(e, "side-conv-1", proto.StatusWorking)
 
 	ix := askPermission("ix_side_unrouted", "side-conv-1")
 	ix.MachineID = "server"
@@ -258,19 +230,9 @@ func TestUnroutedAssistantConversationAnswerStillRefused(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "that interaction belongs to an assistant conversation; only the user answers it") {
 		t.Fatalf("unrouted assistant card answer error = %v, want the owner-only refusal", err)
 	}
-	if _, pending := e.s.pendingIx(ix.ID); !pending {
-		t.Fatal("the refused answer resolved the card")
-	}
-	select {
-	case got := <-done:
-		t.Fatalf("the refused answer completed the card: %+v", got)
-	default:
-	}
+	unansweredCard(t, e.s, ix.ID, done)
 
-	allow := true
-	if err := e.s.resolve(ix.ID, proto.Resolution{Allow: &allow}); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, e.s.resolve(ix.ID, proto.Resolution{Allow: ptr(true)}))
 	answerOf(t, done)
 }
 
@@ -289,30 +251,12 @@ func supervisorReviewCard(t *testing.T, id string, turn proto.Item) (*routeEnv, 
 	t.Helper()
 	e := newRouteEnv(t, nil, true)
 	const leadSID = "lead-supervisor-01"
-	lead := proto.Session{SessionID: leadSID, MachineID: "server", Cwd: assistantHome,
-		Assistant: true, Status: proto.StatusIdle}
-	convs := []proto.Session{
-		{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
-		{SessionID: "lead1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
-		lead,
-	}
-	e.f.known[leadSID] = true
-	e.sessions("server", convs...)
-	e.f.setSessions("server", convs...)
+	listOnServer(e, leadSID, proto.StatusIdle)
 	setSettings(t, e.s, func(v *Settings) { v.Leaders = []string{leadSID} })
-	e.f.mu.Lock()
-	e.f.items = []proto.Item{turn}
-	e.f.mu.Unlock()
+	e.f.setItems(turn)
 
 	ix := selfPermission(id, leadSID)
-	done := e.raise(ix)
-	e.noticeWith("conv1", "interaction_id="+ix.ID)
-	if route := routedRoute(t, e, ix.ID); len(route.ladder) != 1 || route.ladder[0] != "conv1" {
-		t.Fatalf("route ladder = %v, want [conv1]", route.ladder)
-	}
-	if e.pushesOf(ix.ID) != 0 {
-		t.Fatal("the background supervisor permission was pushed to the owner")
-	}
+	done := raiseToConv1(t, e, ix)
 	return e, ix, done
 }
 
@@ -334,10 +278,7 @@ func TestRoutedSupervisorPermissionAnswerableWhilePending(t *testing.T) {
 		if !strings.Contains(res, "Denied") {
 			t.Fatalf("deny result = %q", res)
 		}
-		got := answerOf(t, done)
-		if got.Allow == nil || *got.Allow || got.AnsweredBy != proto.AnsweredByAssistant || got.UserAllowed() {
-			t.Fatalf("denial = %+v", got)
-		}
+		reviewerAnswered(t, done, false)
 	})
 	t.Run("allow", func(t *testing.T) {
 		e, ix, done := supervisorReviewCard(t, "ix_supervisor_pending_allow", conversationTurn())
@@ -351,10 +292,7 @@ func TestRoutedSupervisorPermissionAnswerableWhilePending(t *testing.T) {
 		if !strings.Contains(res, "Allowed") {
 			t.Fatalf("allow result = %q", res)
 		}
-		got := answerOf(t, done)
-		if got.Allow == nil || !*got.Allow || got.AnsweredBy != proto.AnsweredByAssistant || got.UserAllowed() {
-			t.Fatalf("allow = %+v", got)
-		}
+		reviewerAnswered(t, done, true)
 	})
 }
 
@@ -365,9 +303,7 @@ func TestRoutedSupervisorPermissionAnswerableWhilePending(t *testing.T) {
 // owner's (#18719). Denial executes nothing and closes the card.
 func TestRoutedSupervisorPermissionDenialAfterOwnerTurn(t *testing.T) {
 	e, ix, done := supervisorReviewCard(t, "ix_supervisor_owner_flip", supervisionInput())
-	e.f.mu.Lock()
-	e.f.items = []proto.Item{ownerInput()}
-	e.f.mu.Unlock()
+	e.f.setItems(ownerInput())
 
 	_, err := runJSON(t, e.s, "conv1", "interaction_answer", map[string]any{
 		"machine": "server", "session_id": ix.SessionID, "interaction_id": ix.ID,
@@ -376,9 +312,7 @@ func TestRoutedSupervisorPermissionDenialAfterOwnerTurn(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "that interaction belongs to an assistant conversation; only the user answers it") {
 		t.Fatalf("allow after the owner joined = %v, want the owner-only refusal", err)
 	}
-	if _, pending := e.s.pendingIx(ix.ID); !pending {
-		t.Fatal("the refused allow resolved the pending card")
-	}
+	unansweredCard(t, e.s, ix.ID, done)
 
 	res, err := runJSON(t, e.s, "conv1", "interaction_answer", map[string]any{
 		"machine": "server", "session_id": ix.SessionID, "interaction_id": ix.ID,
@@ -390,10 +324,7 @@ func TestRoutedSupervisorPermissionDenialAfterOwnerTurn(t *testing.T) {
 	if !strings.Contains(res, "Denied") {
 		t.Fatalf("deny result = %q", res)
 	}
-	got := answerOf(t, done)
-	if got.Allow == nil || *got.Allow || got.AnsweredBy != proto.AnsweredByAssistant || got.UserAllowed() {
-		t.Fatalf("denial = %+v", got)
-	}
+	reviewerAnswered(t, done, false)
 }
 
 // TestRoutedSupervisorPermissionReportsUserResolution: the owner resolves the
@@ -407,10 +338,7 @@ func TestRoutedSupervisorPermissionReportsUserResolution(t *testing.T) {
 		}
 		t.Run(word, func(t *testing.T) {
 			e, ix, done := supervisorReviewCard(t, "ix_supervisor_user_"+word, conversationTurn())
-			decision := allowed
-			if err := e.s.resolve(ix.ID, proto.Resolution{Allow: &decision}); err != nil {
-				t.Fatal(err)
-			}
+			mustDo(t, e.s.resolve(ix.ID, proto.Resolution{Allow: ptr(allowed)}))
 			got := answerOf(t, done)
 			if got.Allow == nil || *got.Allow != allowed || got.AnsweredBy != "" || allowed && !got.UserAllowed() {
 				t.Fatalf("owner resolution = %+v, allow %v", got, got.Allow)
@@ -446,16 +374,7 @@ func TestScheduleBoundSupervisorOwnerPermissionStillRefused(t *testing.T) {
 	// Use a real-shape leader conversation id (the answer path resolves session ids
 	// through findAgent, which requires the id's first characters).
 	const leadSID = "lead-supervisor-01"
-	lead := proto.Session{SessionID: leadSID, MachineID: "server", Cwd: assistantHome,
-		Assistant: true, Status: proto.StatusIdle}
-	convs := []proto.Session{
-		{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
-		{SessionID: "lead1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
-		lead,
-	}
-	e.f.known[leadSID] = true
-	e.sessions("server", convs...)
-	e.f.setSessions("server", convs...)
+	listOnServer(e, leadSID, proto.StatusIdle)
 	setSettings(t, e.s, func(v *Settings) { v.Leaders = []string{leadSID} })
 
 	// The schedule is bound to the leader conversation itself (the
@@ -472,24 +391,13 @@ func TestScheduleBoundSupervisorOwnerPermissionStillRefused(t *testing.T) {
 	// The raising turn is a background supervision round: at routing time the
 	// card is not owner-started, so the #18719 owner shortcut does not fire and
 	// the card is handed to main with a durable route.
-	e.f.mu.Lock()
-	e.f.items = []proto.Item{supervisionInput()}
-	e.f.mu.Unlock()
+	e.f.setItems(supervisionInput())
 
 	ix := selfPermission("ix_lead_schedule_owner", leadSID)
-	done := e.raise(ix)
-	e.noticeWith("conv1", "interaction_id="+ix.ID)
-	if route := routedRoute(t, e, ix.ID); len(route.ladder) != 1 || route.ladder[0] != "conv1" {
-		t.Fatalf("route ladder = %v, want [conv1]: a leader's own card goes to main", route.ladder)
-	}
-	if e.pushesOf(ix.ID) != 0 {
-		t.Fatal("the background-round supervisor card was pushed to the owner at routing")
-	}
+	done := raiseToConv1(t, e, ix)
 
 	// The owner messages the leader conversation before the reviewer answers.
-	e.f.mu.Lock()
-	e.f.items = []proto.Item{ownerInput()}
-	e.f.mu.Unlock()
+	e.f.setItems(ownerInput())
 
 	_, err := runJSON(t, e.s, "conv1", "interaction_answer", map[string]any{
 		"machine": "server", "session_id": leadSID, "interaction_id": ix.ID,
@@ -501,14 +409,7 @@ func TestScheduleBoundSupervisorOwnerPermissionStillRefused(t *testing.T) {
 	if !strings.Contains(err.Error(), "that interaction belongs to an assistant conversation; only the user answers it") {
 		t.Fatalf("main's allow error = %v, want the owner-only assistant-conversation refusal", err)
 	}
-	if _, pending := e.s.pendingIx(ix.ID); !pending {
-		t.Fatal("the refused answer resolved the pending card")
-	}
-	select {
-	case got := <-done:
-		t.Fatalf("the refused answer completed the card: %+v", got)
-	default:
-	}
+	unansweredCard(t, e.s, ix.ID, done)
 }
 
 // TestRoutedRoutineNonPermissionCardOwnerFlipRefused pins the round-2 P2 boundary:
@@ -549,10 +450,7 @@ func TestRoutedRoutineNonPermissionCardOwnerFlipRefused(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e, _ := unattendedPermissionEnv(t, OriginTask)
-			if err := e.s.linkTodoAgent(context.Background(), e.todo.ID, "server", "scheduled-run",
-				"Daily report", assistantHome, "claude"); err != nil {
-				t.Fatal(err)
-			}
+			mustDo(t, e.s.linkTodoAgent(context.Background(), e.todo.ID, "server", "scheduled-run", "Daily report", assistantHome, "claude"))
 			settleOriginsBackfill(t, e.s) // the link's publication follows up before the agent blocks on its card
 			// The env's current turn is the patrol round (unattended) at routing time.
 			ix := tc.ix()
@@ -570,10 +468,8 @@ func TestRoutedRoutineNonPermissionCardOwnerFlipRefused(t *testing.T) {
 			}
 
 			// The owner takes over the routine conversation before the reviewer answers.
-			e.f.mu.Lock()
-			e.f.items = []proto.Item{{ID: "owner-late", Role: "user", Kind: proto.KindText,
-				ClientMsgID: "owner-msg-routine", Text: "I am here now; ask me directly"}}
-			e.f.mu.Unlock()
+			e.f.setItems(proto.Item{ID: "owner-late", Role: "user", Kind: proto.KindText,
+				ClientMsgID: "owner-msg-routine", Text: "I am here now; ask me directly"})
 
 			args := map[string]any{"machine": "server", "session_id": "scheduled-run",
 				"interaction_id": ix.ID, "reason": "reviewer pick after owner turn"}
@@ -587,14 +483,115 @@ func TestRoutedRoutineNonPermissionCardOwnerFlipRefused(t *testing.T) {
 			if !strings.Contains(err.Error(), "that interaction belongs to an assistant conversation; only the user answers it") {
 				t.Fatalf("%s answer error = %v, want the owner-only assistant-conversation refusal", tc.name, err)
 			}
-			if _, pending := e.s.pendingIx(ix.ID); !pending {
-				t.Fatal("the refused answer resolved the pending card")
-			}
-			select {
-			case got := <-done:
-				t.Fatalf("the refused answer completed the card: %+v", got)
-			default:
-			}
+			unansweredCard(t, e.s, ix.ID, done)
 		})
+	}
+}
+
+// unansweredCard fails t when a refused answer resolved card id or completed its agent's wait (done).
+func unansweredCard(t *testing.T, s *Service, id string, done <-chan proto.Resolution) {
+	t.Helper()
+	if _, pending := s.pendingIx(id); !pending {
+		t.Fatalf("the refused answer resolved card %s", id)
+	}
+	select {
+	case got := <-done:
+		t.Fatalf("the refused answer completed card %s: %+v", id, got)
+	default:
+	}
+}
+
+// TestRoutedApprovalOfUnlistedSourceAnswersFromCard is the reported dead end: a desktop runtime started a headless
+// child that the Agent list does not show, and the child's permission went to its task's reviewer, the main
+// conversation. The answer looked the child up in the Agent list ("no agent ..."), so the reviewer it was handed to
+// could neither allow nor deny it. The card now names its source: a call naming it as the tool names an agent (the
+// computer's id or name, the session id or its 8-character prefix) answers it. A call naming anything else (another
+// computer whose name is the card's machine id too), a caller it was not handed to and a private, Just me, hidden-folder
+// (or folderless while folders hide) or expired source keep their refusal, exactly the lookup's, so it does not tell
+// that a hidden session exists. A conversation this manager started is the user's whatever its folder (#20844).
+func TestRoutedApprovalOfUnlistedSourceAnswersFromCard(t *testing.T) {
+	dirs := newMemAgentDirs()
+	e := newRouteEnvWithAgentDirs(t, nil, false, dirs)
+	const child = "headless-child-0001"
+	mustDo(t, e.s.linkTodoAgent(t.Context(), e.todo.ID, "mac", child, "Headless check", "/code/app", "claude"))
+	answer := func(caller, machine, session string, ix proto.Interaction, allow bool) error {
+		_, err := runJSON(t, e.s, caller, "interaction_answer", map[string]any{"machine": machine, "session_id": session,
+			"interaction_id": ix.ID, "allow": allow, "reason": "Reviewed the command"})
+		return err
+	}
+	routed := func(id string) (proto.Interaction, <-chan proto.Resolution) {
+		ix := askPermission(id, child)
+		ix.Cwd = "/code/app"
+		done := e.raise(ix)
+		e.noticeWith("conv1", "interaction_id="+ix.ID)
+		return ix, done
+	}
+	for _, allow := range []bool{true, false} { // allowed by the computer's id and full session, denied by name and prefix
+		ix, done := routed(map[bool]string{true: "ix_unlisted_allow", false: "ix_unlisted_deny"}[allow])
+		machine, session := map[bool]string{true: "mac", false: "Mac"}[allow], map[bool]string{true: child, false: child[:8]}[allow]
+		if err := answer("conv1", machine, session, ix, allow); err != nil {
+			t.Errorf("the reviewer it was routed to could not answer it (allow %v): %v", allow, err)
+			continue
+		}
+		reviewerAnswered(t, done, allow)
+	}
+	ix, done := routed("ix_unlisted_named_wrong")
+	for what, err := range map[string]error{"a caller it was not handed to": answer("lead1", "mac", child, ix, false),
+		"another computer": answer("conv1", "server", child, ix, false), "another agent": answer("conv1", "mac", "worker-1", ix, false),
+		"a 7-character prefix": answer("conv1", "mac", child[:7], ix, false), "no session": answer("conv1", "mac", "", ix, false),
+		"no computer": answer("conv1", "", child, ix, false)} {
+		if err == nil {
+			t.Errorf("a call naming %s answered the card", what)
+		}
+	}
+	unansweredCard(t, e.s, ix.ID, done)
+	for sid, cwd := range map[string]string{"started-custom-0001": "/code/app", "started-nodir-0001": ""} { // shown to the user
+		e.s.noteOrigin(t.Context(), sid, convOrigin{MachineID: "server", Origin: OriginUser})
+		ix := selfPermission("ix_"+sid, sid)
+		ix.Cwd = cwd
+		done := e.raise(ix)
+		if _, held := e.s.routedTo(ix.ID, "conv1", true); held || answer("conv1", "server", sid, ix, true) == nil {
+			t.Errorf("the permission of %s, a conversation this manager started, went to a reviewer (routed %v)", sid, held)
+		}
+		unansweredCard(t, e.s, ix.ID, done)
+	}
+	dirs.set(t, "mac", proto.HiddenAgentDir{Pattern: "/code/hidden", Enabled: true})
+	e.d.add("other-box", "mac-old")
+	e.f.mu.Lock()
+	e.f.devices = []Device{{ID: "server", Name: "Server", Online: true}, {ID: "mac", Name: "Mac", Online: true}, {ID: "other-box", Name: "mac-old", Online: true}}
+	e.f.mu.Unlock()
+	e.s.invalidateDevicesList()
+	e.s.justMeSent("mac", "unlisted-justme-01")
+	e.s.justMeStarted("mac", "unlisted-justme-01", true, false)
+	for what, edit := range map[string]func(*proto.Interaction){"hidden": func(ix *proto.Interaction) { ix.Cwd = "/code/hidden" },
+		"no folder": func(ix *proto.Interaction) { ix.Cwd = "" }, "private": func(ix *proto.Interaction) { ix.Private = true },
+		"just me": func(ix *proto.Interaction) { ix.SessionID = "unlisted-justme-01" }, "expired": func(ix *proto.Interaction) { ix.ExpiresAt = ix.CreatedAt },
+		"other computer": func(ix *proto.Interaction) { ix.MachineID = "mac-old" }, "assistant": func(ix *proto.Interaction) { ix.MachineID, ix.Cwd = "server", assistantHome },
+		"started": func(ix *proto.Interaction) { ix.MachineID, ix.SessionID = "server", "started-custom-0001" }, "started, no folder": func(ix *proto.Interaction) {
+			ix.MachineID, ix.SessionID, ix.Cwd = "server", "started-nodir-0001", ""
+		}} {
+		ix := askPermission("ix_unlisted_"+what, "unlisted-agent-0001")
+		ix.Cwd = "/code/app"
+		edit(&ix)
+		p := &pending{ix: ix, done: make(chan proto.Resolution, 1), route: &askRoute{ladder: []string{"conv1"}}}
+		putPending(e.s, p)
+		if _, held := e.s.routedTo(ix.ID, "conv1", true); !held {
+			t.Fatalf("setup: the %s card is not routed to conv1", what)
+		}
+		machine := map[bool]string{true: "other-box", false: ix.MachineID}[what == "other computer"] // the computer named mac-old
+		_, _, want := e.s.findAgent(t.Context(), machine, ix.SessionID)
+		switch {
+		case what == "expired":
+			want = errors.New("interaction " + ix.ID + " expired")
+		case what == "assistant" || strings.HasPrefix(what, "started"):
+			want = errors.New("that interaction belongs to an assistant conversation; only the user answers it")
+		case what == "just me" && e.s.rec == nil:
+			want = nil // this build has no recording module, so no Just me turn
+		}
+		if err := answer("conv1", machine, ix.SessionID, ix, false); want != nil && (err == nil || err.Error() != want.Error()) {
+			t.Errorf("the %s card's answer error = %v, want %v", what, err, want)
+		} else if want != nil {
+			unansweredCard(t, e.s, ix.ID, p.done)
+		}
 	}
 }

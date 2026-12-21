@@ -1,4 +1,4 @@
-//go:build roundlive
+//go:build roundlive && (!node_shard || node_assistant)
 
 package node
 

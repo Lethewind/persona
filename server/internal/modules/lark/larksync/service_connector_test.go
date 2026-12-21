@@ -18,7 +18,7 @@ func docRun(w *serviceWorld, rev int64, fail error) syncRunFn {
 		if _, err := token(ctx); err != nil {
 			return larksyncwire.Result{}, err
 		}
-		key := larksyncwire.KeyDoc + "dox1"
+		key := larksyncwire.KeyDoc + "dox000000000001xxxxxxxxxxxx"
 		if st, ok := idx.(interface {
 			Stage([]larksyncwire.IndexRecord)
 		}); ok {
@@ -27,7 +27,7 @@ func docRun(w *serviceWorld, rev int64, fail error) syncRunFn {
 		at := w.now().Add(-time.Minute)
 		return larksyncwire.Result{
 			Messages: []larksyncwire.Message{{ID: "om_" + string(rune('a'+rev)), ChatID: "oc_1", ChatName: "Team", ChatType: "group", Text: "hi", At: at}},
-			Docs:     []larksyncwire.Doc{{Key: key, Kind: "docs", ObjToken: "dox1", Title: "Plan", Revision: rev, Body: "rev", At: at}},
+			Docs:     []larksyncwire.Doc{{Key: key, Kind: "docs", ObjToken: "dox000000000001xxxxxxxxxxxx", Title: "Plan", Revision: rev, Body: "rev", At: at}},
 			Cursors:  map[string]string{"drive": "c"},
 		}, fail
 	}
@@ -72,7 +72,7 @@ func TestLarkSyncFailedRunCommitsNothing(t *testing.T) {
 	if err := w.svc.runSync(ctx, key); err != nil {
 		t.Fatal(err)
 	}
-	if w.store.commits != 1 || len(w.store.outbox) != 2 || w.store.index[larksyncwire.KeyDoc+"dox1"].Revision != 1 || w.store.cursorsOf(key)["drive"] != "c" {
+	if w.store.commits != 1 || len(w.store.outbox) != 2 || w.store.index[larksyncwire.KeyDoc+"dox000000000001xxxxxxxxxxxx"].Revision != 1 || w.store.cursorsOf(key)["drive"] != "c" {
 		t.Fatalf("committed: %d %v %v %v", w.store.commits, w.store.outbox, w.store.index, w.store.cursorsOf(key))
 	}
 	if kicks := w.kicks(); len(kicks) != 2 || !strings.Contains(kicks[0], larksyncwire.ConnectorID) {
@@ -112,7 +112,7 @@ func TestLarkSyncConnectorChangesAndItems(t *testing.T) {
 	}
 	// One item per document: its newest revision.
 	items, err := syncItems(c).Items(ctx)
-	if err != nil || len(items) != 1 || items[0].Revision != 3 || items[0].ID != "dox1" || items[0].Kind != "docs" || items[0].Source != larksyncwire.ConnectorID {
+	if err != nil || len(items) != 1 || items[0].Revision != 3 || items[0].ID != "dox000000000001xxxxxxxxxxxx" || items[0].Kind != "docs" || items[0].Source != larksyncwire.ConnectorID {
 		t.Fatalf("items: %+v %v", items, err)
 	}
 	// After a week the connector's items reach no further; after 30 days the outbox is pruned.

@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows && (!node_shard || node_runtime)
 
 package node
 
@@ -64,8 +64,6 @@ func TestRuntimePipeOnlyThisAccount(t *testing.T) {
 		t.Fatalf("SDDL %q, want %q", sd, want)
 	}
 }
-
-func init() { makePrivateDir = EnsurePrivateDir }
 
 // Across a Windows Spawn handover, the outgoing RuntimeHost saves its pipe name inside the protected
 // handover directory and closes its listener cleanly, and the replacement RuntimeHost reclaims the

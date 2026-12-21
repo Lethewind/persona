@@ -57,8 +57,8 @@ vi.mock("../../lib/panel", async (importOriginal) => ({
   usePanel: () => null,
   openPanel: openPanelSpy,
 }));
-vi.mock("../ManagerParts", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../ManagerParts")>(),
+vi.mock("../manager-hooks", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../manager-hooks")>(),
   useManagerOffline: () => captured.ownerOffline,
 }));
 vi.mock("../../lib/router", async (importOriginal) => ({

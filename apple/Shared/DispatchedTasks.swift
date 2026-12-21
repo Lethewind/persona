@@ -168,7 +168,7 @@ nonisolated enum DispatchedTasks {
         switch item.kind {
         case .plan:
             guard let ref = item.ref, let plan = plans[ref] ?? item.plan,
-                  plan.conversation == item.conversation, plan.state == .started else { return nil }
+                  plan.conversation == item.conversation, plan.state == .started, !plan.hasDeferredTasks else { return nil }
             return plan.tasks.enumerated().map { index, task in
                 if task.isCoveredOrSkipped {
                     let parsed = PlanOverlapNotice.parseTarget(todoID: task.coveredBy?.todoId.rawValue,

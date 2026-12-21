@@ -202,6 +202,9 @@ func (s *Service) checkMatchedDispatchReuseAt(ctx context.Context, caller string
 		if dispatchmatch.ReadonlyGateSatisfied(todo.ID, todo.DoneAt != nil, reasons, ownerStarts(ctx), ownerOverlapOverrideReason) || dispatchmatch.ReadonlyClosedApproved(todo.ID, todo.closedForGood(), fromPlan, approved, reasons) {
 			return nil
 		}
+		if hardIdentity {
+			s.observeReadonlyGuard(todo, caller)
+		}
 		return dispatchOverlap{error: i18n.Err(dispatchmatch.ReadonlyOverlapErrorKey(todo.DoneAt != nil), i18n.Args{"todo": todo.ID}),
 			todoID: todo.ID, todoTitle: todo.Title, taskIndex: taskIndex, certainty: assistantwire.PlanOverlapCertaintySuspected,
 			todoState: s.todoOverlapState(ctx, todo), hardIdentity: hardIdentity}

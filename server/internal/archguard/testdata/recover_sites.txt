@@ -9,6 +9,7 @@ internal/agentexec/terminal_arbitrator.go the terminal scan runs read-only famil
 internal/agents/avatar.go the SVG rasterizer panics on some malformed images, and an avatar that cannot be drawn is an error
 internal/assistant/approvaldurable/send_facts.go the bounded async send-fact subscriber worker isolates panics in caller-supplied subscriber callbacks so one misbehaving observer cannot crash the worker or starve sibling observers
 internal/botcard/diagramimage/diagram.go the oksvg/rasterx SVG rasterizer panics on some malformed model-produced path data, and a diagram that cannot be drawn is returned as an error so one card fails open instead of taking down the send
+internal/assistant/approvaldurable/journal_flow.go JournalFlow.lookupSummary backfills a safe summary for entries persisted by an older binary by reading the interaction record through the store, a boundary it does not own; the recovery turns a panicking read into an empty summary so summary backfill and approval journal recovery never crash the assistant
 internal/assistant/fleet.go guard answers a store that does not keep a fleet table, which panics on it, as errNoTable
 internal/assistant/knowledge/kb.go Component.guarded logs a panic with its stack, so one malformed message does not stop the knowledge-base loop
 internal/assistant/launcher_import_tool.go the launcher_import confidentiality boundary catches RPC/store panics so discovered credentials are never formatted into outer recovery or model errors

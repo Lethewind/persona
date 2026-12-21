@@ -118,10 +118,6 @@ func (c *codexConn) decide(ctx context.Context, method string, raw json.RawMessa
 	var r codexRequest
 	_ = json.Unmarshal(raw, &r)
 	mode, _ := n.modesOf(p.id)
-	traex := p.agent == traexAgent
-	if traex {
-		mode = traexPermissionMode(p.origin, mode)
-	}
 	cwd := firstNonEmpty(r.Cwd, p.cwd) // where the request runs: what the gate and the memory checks go by
 	// The card is the conversation's: placed in its directory, where it started, not a subfolder the request runs in
 	// (identity.CardCwd, #2368).
@@ -216,10 +212,6 @@ func (c *codexConn) decide(ctx context.Context, method string, raw json.RawMessa
 			return map[string]any{"action": "decline", "content": nil, "_meta": nil}, nil // forms: nobody to fill them in
 		}
 		accept := map[string]any{"action": "accept", "content": map[string]any{}, "_meta": nil}
-		// Persona's own tools run unasked; the hub asks before the ones that act for the user (mail_send, phone writes).
-		if traex && !c.isTraexPersonaMCP(r.ServerName) {
-			return map[string]any{"action": "decline", "content": nil, "_meta": nil}, nil
-		}
 		if compat.IsMCPServer(r.ServerName) || mode == proto.ModeBypass {
 			return accept, nil
 		}
@@ -238,9 +230,6 @@ func (c *codexConn) decide(ctx context.Context, method string, raw json.RawMessa
 	case "item/permissions/requestApproval":
 		deny := map[string]any{"permissions": map[string]any{}, "scope": "turn"}
 		if _, main := n.writeBoundaryMain(p.id); (main || !p.writeLaunchPolicy.IsZero()) && n.codexBoundaryApplies(ctx, p.writeLaunchPolicy) {
-			return deny, nil
-		}
-		if traex {
 			return deny, nil
 		}
 		var granted map[string]any
@@ -268,9 +257,6 @@ func (c *codexConn) decide(ctx context.Context, method string, raw json.RawMessa
 		return map[string]any{"permissions": granted, "scope": "turn"}, nil
 
 	case "item/tool/requestUserInput":
-		if traex {
-			return map[string]any{"answers": map[string]any{}}, nil
-		}
 		ix.Kind, ix.ToolName, ix.CanCancel = proto.IxQuestion, "request_user_input", true
 		for _, q := range r.Questions {
 			qq := proto.Question{Question: q.Question, Header: q.Header}

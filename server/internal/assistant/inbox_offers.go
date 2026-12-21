@@ -91,13 +91,10 @@ func (s *Service) inboxHandoffOffers(ctx context.Context, item *InboxItem, lang 
 	return &out, unavailable
 }
 
-func (s *Service) handoffTargets(ctx context.Context, cfg Settings, exclude *SessionRef) inboxofferadapt.Handoff {
-	h, _ := s.collectHandoffTargets(ctx, cfg, exclude, false)
-	return h
-}
-
 func (s *Service) collectHandoffTargets(ctx context.Context, cfg Settings, exclude *SessionRef, picker bool) (inboxofferadapt.Handoff, inboxreconcile.UnavailableChats) {
-	return s.handoffView(ctx, cfg).Targets(ctx, exclude, picker, s.sameMachine, s.hiddenByDirectory, s.isGuest, func(id string) []proto.Session {
+	var h inboxofferadapt.Handoff
+	unavailable := s.handoffView(ctx, cfg).Targets(ctx, &h, exclude, picker, s.sameMachine, s.hiddenByDirectory, s.isGuest, func(id string) []proto.Session {
 		return s.deletionRows(ctx, id, s.decorated(id), false)
 	})
+	return h, unavailable
 }

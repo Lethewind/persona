@@ -783,13 +783,12 @@ func TestScheduleConsentPreparedCardWaitDetachAndExpiry(t *testing.T) {
 		sc.Tasks[0].Prompt = "主人手改"
 		sc.Mu.Unlock()
 
-		answerConsentCard(t, s, card.ID, true)
-		res := awaitConsentResult(t, done)
-		if res.err != nil {
-			t.Fatalf("stale allow err = %v", res.err)
+		// The stale Allow applies nothing, so the owner's answer is 410 approval_stale (#35410).
+		if _, err := s.Action(t.Context(), Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: new(true)})}); !answerEnded(err, "approval_stale") {
+			t.Fatalf("stale Allow answer = %v, want approval_stale", err)
 		}
-		if !strings.Contains(res.out, "stale") && !strings.Contains(res.out, "changed") {
-			t.Fatalf("expected stale rejection message, got %q", res.out)
+		if res := awaitConsentResult(t, done); res.err != nil || !strings.Contains(res.out, "stale") && !strings.Contains(res.out, "changed") {
+			t.Fatalf("stale allow = (%q, %v), want the stale rejection message", res.out, res.err)
 		}
 		got, _ := taskByID(s, "rt_stale")
 		if got.Time != "07:45" || got.Prompt != "主人手改" {

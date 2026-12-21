@@ -1,9 +1,10 @@
+//go:build !node_shard || node_cursoracp
+
 package node
 
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,7 +15,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestCursorACPAutoApproveReadOnlyAndCLIConfigRules(t *testing.T) {
@@ -579,24 +579,6 @@ func TestCursorACPRealLivePermissionsReadOnlyAndAlwaysAllow(t *testing.T) {
 	if string(beforeMap["permissions"]) != string(afterMap["permissions"]) {
 		t.Fatalf("cli-config.json permissions mutated! before=%s after=%s", string(beforeMap["permissions"]), string(afterMap["permissions"]))
 	}
-}
-
-func cursorACPTestPeerPair(t *testing.T, onReq func(context.Context, string, json.RawMessage) (any, error), onEvt func(string, json.RawMessage)) *rpc.Peer {
-	t.Helper()
-	serverConn, clientConn := net.Pipe()
-	ctx, cancel := context.WithCancel(context.Background())
-	srv := rpc.New("srv", serverConn)
-	srv.OnRequest = onReq
-	srv.OnEvent = onEvt
-	cli := rpc.New("cli", clientConn)
-	go func() { _ = srv.Serve(ctx, serverConn) }()
-	go func() { _ = cli.Serve(ctx, clientConn) }()
-	t.Cleanup(func() {
-		cancel()
-		_ = serverConn.Close()
-		_ = clientConn.Close()
-	})
-	return cli
 }
 
 func TestCursorACPStreamingToolCallUpdatesTranscriptAndPermissionCard(t *testing.T) {

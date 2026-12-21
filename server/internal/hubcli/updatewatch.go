@@ -2,6 +2,7 @@ package hubcli
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
@@ -41,11 +42,37 @@ func runUpdateWatch(ctx context.Context, args []string) error {
 func watchHubUpdate(ctx context.Context, p update.Pending, pendingPath string, deadline time.Time, restart func() error) error {
 	journal := upgrade.InstallStateAt(filepath.Dir(filepath.Dir(pendingPath)))
 	return update.Watch(ctx, &http.Client{Timeout: 5 * time.Second}, p, pendingPath, deadline, 3*time.Second,
-		func() error { return journal.CheckRollback(p.ControlledAttempt) },
+		func() error { return claimWatchRollback(journal, p.ControlledAttempt) },
 		func() error {
 			return journal.RollbackPrograms(p.ControlledAttempt, func() error { return update.RestoreAll(p) })
 		},
 		restart)
+}
+
+// claimWatchRollback is the controlled watchdog's atomic gate before it moves pending.json to
+// pending.json.watch. It claims the attempt inside the install-state directory lock and durably records
+// rolling_back. Once granted, the commit fence can no longer advance (may_commit/committed reject the
+// rolling_back phase), so the rename cannot interleave with a candidate's RecordCommitted and leave its
+// confirm() looking for a pending.json that vanished. A fence-crossed or retired attempt is denied and
+// pending.json is left untouched. An ordinary update has no controlled attempt: CheckRollback("") still
+// fails closed on an unreadable/damaged journal or an active, fence-crossed controlled attempt that owns
+// the program group, while a missing journal (no controlled switch ever ran) passes.
+func claimWatchRollback(journal upgrade.InstallState, attempt string) error {
+	if attempt == "" {
+		return journal.CheckRollback("")
+	}
+	id, err := upgrade.ParseAttemptID(attempt)
+	if err != nil {
+		return upgrade.ErrInstallState
+	}
+	verdict, err := journal.ClaimRollback(id)
+	if err != nil {
+		return errors.Join(upgrade.ErrInstallState, err)
+	}
+	if verdict == upgrade.RollbackBlocked() {
+		return upgrade.ErrInstallState
+	}
+	return nil
 }
 
 // restartHub stops the hub that would not come up; a service manager (systemd, launchd) starts it again on the

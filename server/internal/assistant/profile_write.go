@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/settings/idlecompact"
 	"github.com/nwverse/persona/server/internal/assistant/watchstall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -337,7 +338,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-profile.bad_cache_keepalive"))
 		return
 	}
-	if m := in.IdleAutoCompactMinutes; m != nil && (*m < minIdleAutoCompactMinutes || *m > maxIdleAutoCompactMinutes) {
+	if m := in.IdleAutoCompactMinutes; m != nil && (*m < idlecompact.MinMinutes || *m > idlecompact.MaxMinutes) {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-profile.bad_idle_auto_compact_minutes"))
 		return
 	}
@@ -406,7 +407,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-profile.bad_relay_queue_alert_minutes"))
 		return
 	}
-	if n := in.IdleAutoCompactTokens; n != nil && (*n < minIdleAutoCompactTokens || *n > maxIdleAutoCompactTokens) {
+	if n := in.IdleAutoCompactTokens; n != nil && (*n < idlecompact.MinTokens || *n > idlecompact.MaxTokens) {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-profile.bad_idle_auto_compact_tokens"))
 		return
 	}
@@ -422,7 +423,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-profile.bad_agy_idle_auto_compact_tokens"))
 		return
 	}
-	if m := in.IdleReleaseMinutes; m != nil && (*m < minIdleReleaseMinutes || *m > maxIdleReleaseMinutes) {
+	if m := in.IdleReleaseMinutes; m != nil && (*m < idlecompact.MinReleaseMinutes || *m > idlecompact.MaxReleaseMinutes) {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-profile.bad_idle_release_minutes"))
 		return
 	}
@@ -666,6 +667,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		if in.IdleAutoCompactTokens != nil {
 			v.IdleAutoCompactTokens = in.IdleAutoCompactTokens
 		}
+		if in.IdleAutoCompactMainLeadsOnly != nil {
+			v.IdleAutoCompactMainLeadsOnly = in.IdleAutoCompactMainLeadsOnly
+		}
 		if in.MainAutoCompactTokens != nil {
 			if *in.MainAutoCompactTokens == 0 {
 				v.MainAutoCompactTokens = nil
@@ -755,6 +759,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			settings.CopyBool(&v.MainBackgroundFolded, in.MainBackgroundFolded),
 			settings.CopyBool(&v.FoldRoutineRelayReplies, in.FoldRoutineRelayReplies),
 			settings.CopyBool(&v.MainBackgroundHoldsTurn, in.MainBackgroundHoldsTurn),
+			settings.CopyBool(&v.MainBackgroundToNotifications, in.MainBackgroundToNotifications),
 			settings.CopyBool(&v.WorkGuide, in.WorkGuide),
 			settings.CopyBool(&v.PromptRuntimeSlim, in.PromptRuntimeSlim),
 			settings.CopyBool(&v.ConversationTopicsContext, in.ConversationTopicsContext),
@@ -932,6 +937,11 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		if in.AgentAutoNamingIntervalHours != nil {
 			v.AgentAutoNamingIntervalHours = in.AgentAutoNamingIntervalHours
 		}
+		settings.ApplyOptionalBools(
+			settings.CopyBool(&v.InboxTriageEnabled, in.InboxTriageEnabled),
+			settings.CopyBool(&v.InboxTranslateEnabled, in.InboxTranslateEnabled),
+			settings.CopyBool(&v.SchedulesPaused, in.SchedulesPaused),
+		)
 		if in.InboxSignals != nil {
 			v.InboxSignals = in.InboxSignals
 		}
@@ -1066,6 +1076,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		s.logf("assistant: sidebar_derived_nav changed: %t -> %t (route=PUT /api/v1/assistant client=%q)", settings.BoolOn(beforeTodoSettings.SidebarDerivedNav), settings.BoolOn(saved.SidebarDerivedNav), r.Header.Get("X-Persona-Client"))
 	}
 	s.settingsChanged(ctx)
+	if schedulesPausedOf(beforeTodoSettings) != schedulesPausedOf(saved) {
+		s.schedule().WakeSchedule() // re-check the due list immediately on pause and resume
+	}
 	if strengthAtlasChanged {
 		s.healthStrengthAtlasChanged(ctx)
 	}

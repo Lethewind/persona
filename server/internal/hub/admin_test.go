@@ -267,37 +267,6 @@ func TestAdminScopeAddresses(t *testing.T) {
 	}
 }
 
-func TestContainerGateways(t *testing.T) {
-	// A bridge network's /proc/net/route: the default route through the bridge's .1 (little-endian hex), and the network.
-	route := "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n" +
-		"eth0\t00000000\t010011AC\t0003\t0\t0\t0\t00000000\t0\t0\t0\n" +
-		"eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n"
-	route6 := "00000000000000000000000000000000 00 00000000000000000000000000000000 00 fd000000000000010000000000000001 00000400 00000001 00000000 00000003     eth0\n" +
-		"00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n"
-	second := netip.MustParsePrefix(ip4(172, 20, 0, 9) + "/16") // a second network: its .1 is a gateway docker-proxy may use
-	got := containerGateways(route, route6, []netip.Prefix{netip.MustParsePrefix(ip4(172, 17, 0, 2) + "/16"), second,
-		netip.MustParsePrefix("127.0.0.1/8"), netip.MustParsePrefix("fe80::42/64")})
-	want := []string{ip4(172, 17, 0, 1), "fd00:0:0:1::1", ip4(172, 20, 0, 1)}
-	if len(got) != len(want) {
-		t.Fatalf("gateways %v", got)
-	}
-	for i := range want {
-		if got[i].String() != want[i] {
-			t.Fatalf("gateways %v, want %v", got, want)
-		}
-	}
-	// No /proc (not Linux, or hidden): the networks' first addresses still count.
-	if got := containerGateways("", "", []netip.Prefix{second}); len(got) != 1 || got[0].String() != ip4(172, 20, 0, 1) {
-		t.Fatalf("fallback %v", got)
-	}
-	if inContainer() {
-		t.Skip("running in a container")
-	}
-	if containerGateway(netip.MustParseAddr(ip4(172, 17, 0, 1))) {
-		t.Fatal("a gateway outside a container")
-	}
-}
-
 // Through docker-proxy everything comes from the gateway: there the admin UI does not exist, first-run setup included.
 func TestAdminContainerGatewayLooksAbsent(t *testing.T) {
 	h, _, mux := adminTestHub(t)
@@ -420,32 +389,8 @@ func TestAdminOutOfScopeLooksAbsent(t *testing.T) {
 	}
 }
 
-func TestAdminPasswordHash(t *testing.T) {
-	hash, err := hashAdminPassword("correct horse")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(hash, "$argon2id$v=19$m=19456,t=2,p=1$") {
-		t.Fatalf("hash %q", hash)
-	}
-	if !checkAdminPassword(hash, "correct horse") || checkAdminPassword(hash, "correct horsE") || checkAdminPassword(hash, "") {
-		t.Fatal("check")
-	}
-	if other, _ := hashAdminPassword("correct horse"); other == hash {
-		t.Fatal("no salt")
-	}
-	for _, bad := range []string{"", "plain", "$argon2id$v=19$m=0,t=2,p=1$AAAA$AAAA", "$argon2i$v=19$m=19456,t=2,p=1$AAAA$AAAA"} {
-		if checkAdminPassword(bad, "x") {
-			t.Fatalf("accepted %q", bad)
-		}
-	}
-	if adminPasswordProblem("short") == nil || adminPasswordProblem("        ") == nil || adminPasswordProblem(strings.Repeat("a", 300)) == nil {
-		t.Fatal("weak passwords pass")
-	}
-	if adminPasswordProblem("long enough") != nil || adminPasswordProblem("中文密码也可以的") != nil {
-		t.Fatal("good passwords refused")
-	}
-}
+// TestAdminPasswordHash moved with the password core to hub/httpauth (phase 2a, #34788):
+// httpauth.TestAdminPasswordHashRules pins the same argon2/verifier/weak-password assertions.
 
 func TestAdminSetupLoginSessionCSRF(t *testing.T) {
 	_, store, mux := adminTestHub(t)
@@ -708,30 +653,8 @@ func TestAdminAccessOnlyNarrows(t *testing.T) {
 	}
 }
 
-func TestNarrowerAccess(t *testing.T) {
-	p := func(s ...string) []netip.Prefix {
-		out, _ := parseCIDRs(s)
-		return out
-	}
-	any, lan, lo := adminScope{access: accessAny}, adminScope{access: accessLAN}, adminScope{access: accessLoopback}
-	wide := adminScope{access: accessCIDRs, cidrs: p(ip4(10, 0, 0, 0) + "/8")}
-	cases := []struct {
-		from, to adminScope
-		want     bool
-	}{
-		{any, lan, true}, {any, lo, true}, {any, wide, true}, {any, any, true},
-		{lan, lo, true}, {lan, lan, true}, {lan, any, false}, {lan, wide, false},
-		{wide, adminScope{access: accessCIDRs, cidrs: p(ip4(10, 1, 0, 0)+"/16", ip4(10, 2, 3, 4))}, true},
-		{wide, adminScope{access: accessCIDRs, cidrs: p(ip4(10, 0, 0, 0) + "/7")}, false},
-		{wide, adminScope{access: accessCIDRs, cidrs: p("192.0.2.0/24")}, false},
-		{wide, lan, false}, {wide, lo, true}, {lo, lan, false},
-	}
-	for i, c := range cases {
-		if got := narrowerAccess(c.from, c.to); got != c.want {
-			t.Errorf("case %d %s→%s: %v", i, c.from.access, c.to.access, got)
-		}
-	}
-}
+// TestNarrowerAccess moved with the scope-lattice rule to hub/httpauth
+// (phase 2a, #34788): httpauth.TestNarrowerAccessTable keeps the same cases.
 
 func TestEditHubJSONKeepsWhatItDoesNotKnow(t *testing.T) {
 	dir := t.TempDir()

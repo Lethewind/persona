@@ -119,6 +119,7 @@
   "ext_source_meta_ver": "拡張機能 {extension} と自動同期 · v{version}",
   "ext_degraded_detail": "拡張機能 {extension} が利用できません（{reason}）。検証済みのキャッシュ設定で動作を継続しています。",
   "ext_sync": "今すぐ同期",
+  "ext_manage_in_extension": "拡張機能の詳細",
   "ext_retry_sync": "同期を再試行",
   "ext_detach": "手動管理に切り替え",
   "ext_synced": "拡張機能と同期しました",

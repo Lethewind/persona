@@ -1,8 +1,10 @@
 package assistant
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -56,6 +58,14 @@ func (p TodoPRStatus) datedMerge(previous *TodoPRStatus) TodoPRStatus {
 func (p TodoPRStatus) sameRuntimeFacts(o TodoPRStatus) bool {
 	return p.State == o.State && p.HeadOID == o.HeadOID && p.Draft == o.Draft &&
 		p.Checks == o.Checks && p.Review == o.Review && p.Conflicts == o.Conflicts
+}
+
+// sameListedFacts reports whether p shows what o shows in the to-do list, whenever each was checked.
+func (p TodoPRStatus) sameListedFacts(o TodoPRStatus) bool {
+	p.CheckedAt = o.CheckedAt
+	a, errA := json.Marshal(p)
+	b, errB := json.Marshal(o)
+	return errA == nil && errB == nil && bytes.Equal(a, b)
 }
 
 type prSubmittedReview struct {
@@ -784,7 +794,11 @@ func (s *Service) applyPRStatusClaim(ctx context.Context, claim prStatusClaim) e
 		eventStatus.Conflicts = false // Inbox owns this wake; retain the actual observed facts.
 	}
 	s.discardStalePRFeedback(ctx, t.ID, claim.Previous, status)
-	defer s.todosChanged(ctx)
+	// A recheck that found the same facts, only later, leaves the to-do list and its cached copies as they were (#36284):
+	// they show the earlier checked_at until the next change.
+	if claim.Previous == nil || !claim.Previous.sameListedFacts(status) {
+		defer s.todosChanged(ctx)
+	}
 
 	var routes prStatusRoutes
 	var wakeErr error

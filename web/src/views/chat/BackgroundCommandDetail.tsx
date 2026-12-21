@@ -5,7 +5,7 @@ import { boundedBlobReader } from "../../lib/bounded-blob";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
 import { composing } from "../../lib/send-history";
 import { getSession, useStore } from "../../lib/store";
-import { backgroundDurationMs, backgroundStatus, backgroundTitle } from "../../lib/tasks";
+import { backgroundDurationMs, backgroundStatus, backgroundTitle } from "../../lib/task-more";
 import type { BackgroundTask } from "../../lib/types";
 import { documentPage, visiblePoll } from "../../lib/visible-poll";
 import { workDuration } from "../../lib/work-groups";

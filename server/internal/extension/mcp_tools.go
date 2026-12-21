@@ -74,6 +74,11 @@ func checkMCPTool(t MCPToolItem) error {
 	if t.Access != wire.MCPToolAccessRead && t.Audience == wire.VisibleWriteAudienceReadOnly {
 		return fmt.Errorf("mcp_tools %s: write tool cannot declare audience read_only", id)
 	}
+	// external_data says what a call returns is third-party content, so the hub taints the calling turn once it
+	// returns; a write-only tool returns no data to taint with.
+	if t.ExternalData && t.Access == wire.MCPToolAccessWrite {
+		return fmt.Errorf("mcp_tools %s: external_data is for read and mixed tools", id)
+	}
 	if len(t.VisibleTextFields) > 0 {
 		if t.Audience == wire.VisibleWriteAudienceReadOnly {
 			return fmt.Errorf("mcp_tools %s: read_only tool cannot declare visible_text_fields", id)

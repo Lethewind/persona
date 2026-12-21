@@ -23,7 +23,7 @@ function cronMoment(iso: string, zone: string): string {
   }
 }
 
-export function CronScheduleFields({ cron, onChange, onProblem }: { cron: string; onChange: (cron: string) => void; onProblem: (problem: string) => void }) {
+export function CronScheduleFields({ cron, readOptions, onChange, onProblem }: { cron: string; readOptions?: NonNullable<Parameters<typeof api>[1]>; onChange: (cron: string) => void; onProblem: (problem: string) => void }) {
   const rule = parseCronSchedule(cron);
   const custom = !rule;
   const [advanced, setAdvanced] = useState(custom);
@@ -56,7 +56,7 @@ export function CronScheduleFields({ cron, onChange, onProblem }: { cron: string
     }
     onProblem(currentTimeError.current || t("assistant-taskeditor.cron_checking"));
     const timer = setTimeout(() => {
-      api<CronPreview>(`/assistant/tasks/cron?cron=${enc(expr)}`)
+      api<CronPreview>(`/assistant/tasks/cron?cron=${enc(expr)}`, readOptions)
         .then((p) => {
           if (!live) return;
           setValidation({ cron: expr, preview: p, error: "" });
@@ -73,7 +73,7 @@ export function CronScheduleFields({ cron, onChange, onProblem }: { cron: string
       live = false;
       clearTimeout(timer);
     };
-  }, [cron, onProblem]);
+  }, [cron, onProblem, readOptions]);
 
   // Mark an edit pending in the same React update as the value itself; a fast Save must not use the previous validation.
   const change = (next: string) => {

@@ -13,9 +13,9 @@ func TestUsageRetryAndNegotiation(t *testing.T) {
 	b := proto.UsageBucket{Minute: now.Unix(), Agent: "runtime", Model: "exact-id", Launcher: "local", Dir: "~/repo",
 		Input: 7, Output: 17, CacheRead: 11, CacheWrite: 13, Requests: 1}
 	var u UsageReports
-	u.Record(1, "first", "req", now, b)
-	u.Record(1, "first", "req", now, b)
-	u.Record(1, "second", "req", now, b)
+	u.Record(1, "first", "req", now, now, b)
+	u.Record(1, "first", "req", now, now, b)
+	u.Record(1, "second", "req", now, now, b)
 	sends := 0
 	u.Flush(false, func(bs []proto.UsageReportBucket) error {
 		sends++

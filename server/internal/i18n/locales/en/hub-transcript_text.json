@@ -117,6 +117,7 @@
   "attention_claude_desktop_computer": "It’s waiting on a Claude Desktop safety review or computer-only prompt that Claude Code only allows approving on the computer. Handle it on the computer",
   "attention_claude_plugin_passed_over": "Claude Code’s managed settings policy bypassed Persona’s plugin permission hooks, so this request can only be approved on the computer. Approve it on the computer, or start the session from Persona in a terminal engine to approve from your phone",
   "attention_claude_answer": "It’s asking you a question: answer it on its card, or reply to answer",
+  "agy_first_eligibility": "Antigravity couldn’t confirm access for this account. Check the account and network on the computer, then check whether the first message started before resending it.",
   "work_agent_first_dialog": "A dialog is open in the terminal and blocked retrying the first message. Handle the dialog in the terminal and check whether the first message already started before resending.",
   "model_refusal": "Claude Code refusal notice ({subtype}).",
   "model_refusal_fallback": "Claude Code reported an upstream refusal and switched from {original} to {fallback}. Category: {category}. Scope: {scope}. If the fallback model is unavailable, start a new conversation or use /model in the Claude Code terminal to select the configured model. The request may be refused again.",

@@ -610,3 +610,75 @@ export function formatSwarmMessageTime(raw: string, nowMs: number = Date.now()):
   }
   return padTwo(d.getMonth() + 1) + '-' + padTwo(d.getDate()) + ' ' + padTwo(d.getHours()) + ':' + padTwo(d.getMinutes());
 }
+
+export interface SwarmMemberSessionRef {
+  readonly mid: string;
+  readonly sid: string;
+}
+
+export interface SwarmFleetEntry {
+  readonly key: string;
+  readonly mid: string;
+  readonly sid: string;
+  readonly title: string;
+  readonly swarmTitle: string;
+  readonly active: boolean;
+  readonly workingCount: number;
+  readonly waitingCount: number;
+  readonly workerCount: number;
+}
+
+/** Resolves the navigable child session reference for a Swarm member, or null when incomplete. */
+export function resolveSwarmMemberTarget(
+  member: SwarmMemberView,
+  fallbackMachineId: string = ''
+): SwarmMemberSessionRef | null {
+  const sid = (member.sessionId || '').trim() || (member.conversationId || '').trim();
+  const mid = (member.machineId || '').trim() || (fallbackMachineId || '').trim();
+  if (!sid || !mid) return null;
+  return { mid, sid };
+}
+
+/**
+ * Extracts a lightweight Swarm summary from a session/conversation record, preferring the typed
+ * `swarm` object (explicit `present: false` suppresses legacy fallback) and falling back to
+ * legacy `swarm_workers` arrays for N-1 Hubs without a typed summary.
+ */
+export function extractSwarmFleetSummary(
+  rowData: Record<string, Object> | undefined | null
+): SwarmInfoSummaryView | null {
+  if (!rowData) return null;
+  const typed = parseSwarmInfoSummary(rowData['swarm']);
+  if (typed !== null) {
+    return typed.present ? typed : null;
+  }
+  const workersRaw = rowData['swarm_workers'];
+  if (!Array.isArray(workersRaw) || workersRaw.length === 0) return null;
+  let workerCount = 0;
+  let workingCount = 0;
+  let waitingCount = 0;
+  let stoppedCount = 0;
+  for (let i = 0; i < workersRaw.length; i += 1) {
+    const entry = asRecord(workersRaw[i]);
+    if (!entry) continue;
+    const name = readText(entry, 'name');
+    if (!name) continue;
+    workerCount += 1;
+    const state = normalizeSwarmState(readText(entry, 'state'));
+    if (state === 'working') workingCount += 1;
+    else if (state === 'waiting') waitingCount += 1;
+    else if (state === 'stopped') stoppedCount += 1;
+  }
+  if (workerCount === 0) return null;
+  return {
+    present: true,
+    swarmId: '',
+    title: '',
+    active: (workingCount + waitingCount) > 0,
+    workerCount,
+    workingCount,
+    waitingCount,
+    stoppedCount,
+    memberCount: workerCount
+  };
+}

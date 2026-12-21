@@ -227,6 +227,10 @@ func TestKiroBridgeCommandExtractsAndPassesFlags(t *testing.T) {
 	}
 	t.Setenv(runtimepkg.OverrideEnv, filepath.Join(dir, "pkgs"))
 	t.Setenv("PERSONA_NODEJS", fakeNode)
+	program := filepath.Join(dir, "home", ".persona", "bin", "persona-node")
+	oldSelf := selfProgram
+	selfProgram = func(string, string) (string, string, error) { return program, program, nil }
+	t.Cleanup(func() { selfProgram = oldSelf })
 
 	sock := filepath.Join(dir, "state", "runtime.sock")
 	rh := testRuntimeHost(t, "test", sock)
@@ -249,8 +253,25 @@ func TestKiroBridgeCommandExtractsAndPassesFlags(t *testing.T) {
 			t.Fatalf("cmd.Args %v missing %q", cmd.Args, flag)
 		}
 	}
+	if i := slices.Index(cmd.Args, "--personad-bin"); i < 0 || i+1 >= len(cmd.Args) || cmd.Args[i+1] != program {
+		t.Fatalf("cmd.Args %v: want --personad-bin %s", cmd.Args, program)
+	}
 	if !slices.Contains(cmd.Env, "PERSONA_RUNTIME_SOCKET="+rh.dialPath()) {
 		t.Fatal("PERSONA_RUNTIME_SOCKET not set for the companion")
+	}
+}
+
+// The companion is told the node's own program, which serves its chats' Persona tools (`<program> mcp`): a Persona
+// Link install calls it persona-node, and the companion's lookup by name found only personad (#14582, #35857).
+func TestKiroBridgeArgsPassTheNodeProgram(t *testing.T) {
+	program := filepath.Join(t.TempDir(), "home", ".persona", "bin", "persona-node")
+	oldSelf := selfProgram
+	selfProgram = func(string, string) (string, string, error) { return program, program, nil }
+	t.Cleanup(func() { selfProgram = oldSelf })
+	args := kiroBridgeArgs(filepath.Join(t.TempDir(), "pkg"), "/tmp/runtime.sock", "/usr/local/bin/kiro-cli", "builtin-kiro-1-1")
+	i := slices.Index(args, "--personad-bin")
+	if i < 0 || i+1 >= len(args) || args[i+1] != program {
+		t.Fatalf("args %v: want --personad-bin %s", args, program)
 	}
 }
 

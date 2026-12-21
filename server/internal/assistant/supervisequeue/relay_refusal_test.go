@@ -157,17 +157,17 @@ func TestToolSetupRefusalRetriesWithoutReplay(t *testing.T) {
 	}
 }
 
-// Every refusal an external launcher's adapter can answer (node/external_assistant.go externalStderrCode, the codes the
-// node passes back on assistant.send) waits: not now, or until the owner fixes the connection. None ends a message.
+// Every refusal an external launcher's adapter can answer (node/localext AdapterStderrCode, the codes the node
+// passes back on assistant.send) waits: not now, or until the owner fixes the connection. None ends a message.
 func TestEveryExternalAdapterRefusalWaits(t *testing.T) {
-	src, err := os.ReadFile("../../node/external_assistant.go")
+	src, err := os.ReadFile("../../node/localext/external_stderr.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	body := string(src)
-	start := strings.Index(body, "func externalStderrCode(")
+	start := strings.Index(body, "func AdapterStderrCode(")
 	if start < 0 {
-		t.Fatal("externalStderrCode is gone from node/external_assistant.go: read the adapter's codes where they are now")
+		t.Fatal("AdapterStderrCode is gone from node/localext/external_stderr.go: read the adapter's codes where they are now")
 	}
 	end := strings.Index(body[start:], "\n}\n")
 	codes := regexp.MustCompile(`"(adapter_[a-z_]+)"`).FindAllStringSubmatch(body[start:start+end], -1)

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -6,9 +8,6 @@ import (
 	"errors"
 	"io"
 	"log"
-	"net"
-	"os"
-	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -16,8 +15,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/bridgehub"
 	"github.com/nwverse/persona/server/internal/agentexec/cursor"
-	"github.com/nwverse/persona/server/internal/node/bridgehub"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -41,65 +40,6 @@ func wantCompanionSocketWake(t *testing.T, wake <-chan struct{}, want bool) {
 	if woke != want {
 		t.Fatalf("socket worker wake = %t, want %t", woke, want)
 	}
-}
-
-// testRuntimeHost keeps the fixture's data beside its endpoint, as in the default
-// installation. Hosted runner tests with separate directories pass both explicitly.
-func testRuntimeHost(t testing.TB, version, path string) *RuntimeHost {
-	t.Helper()
-	switch path {
-	case "":
-		path = RuntimeSocketPath()
-	case "runtime.sock":
-		return NewRuntimeHost(version, shortTempDir(t), path)
-	}
-	return NewRuntimeHost(version, filepath.Dir(path), path)
-}
-
-func lookupTestRuntime(reg *runtimeRegistry, id string) *runtimeConn {
-	reg.mu.Lock()
-	defer reg.mu.Unlock()
-	return reg.byRuntime(id)
-}
-
-// listenTestRuntime isolates the runtime protocol fixtures from the manager
-// and hook endpoints. Production starts runtime acceptance with its owner.
-func listenTestRuntime(ctx context.Context, rh *RuntimeHost) error {
-	owner := newSocketOwner(filepath.Join(filepath.Dir(rh.path), "test-node.run"), nil, rh.path)
-	if err := owner.check(ctx, rh.path, false, socketLockWait); err != nil {
-		return err
-	}
-	rh.start(ctx, nil)
-	rh.startAutoCompanions()
-	rh.bgWG.Go(func() {
-		defer owner.close(nil)
-		defer rh.stop()
-		owner.serve(ctx, rh.path, rh.logger.Printf, nil, func(c net.Conn, _ *socketBinding) {
-			rh.bgWG.Go(func() { rh.serve(ctx, c) })
-		})
-	})
-	return nil
-}
-
-func newNodeTestRuntime(n *Node, path string) *RuntimeHost {
-	rh := NewRuntimeHost(n.Version, n.dir, path)
-	rh.logger, rh.autoCompanions = n.logger, n.autoCompanions
-	if n.runtimes != nil {
-		rh.reg = n.runtimes
-	}
-	if rh.reg.logf == nil && n.logger != nil {
-		rh.reg.logf = n.logger.Printf
-	}
-	return rh
-}
-
-func listenNodeTestRuntime(ctx context.Context, n *Node, path string) (*RuntimeHost, error) {
-	rh := newNodeTestRuntime(n, path)
-	if err := listenTestRuntime(ctx, rh); err != nil {
-		return nil, err
-	}
-	rh.attach(n)
-	return rh, nil
 }
 
 func TestCompanionHelloTimeoutsShareSocketCheck(t *testing.T) {
@@ -195,30 +135,6 @@ func TestCompanionHelloIgnoresExternalAndPreviousInstances(t *testing.T) {
 	})
 }
 
-// sharedHost is a resident node's runtime host on a short temp socket, listening until the test ends.
-func sharedHost(t *testing.T) *RuntimeHost {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "jrh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	rh := testRuntimeHost(t, "test", filepath.Join(dir, "runtime.sock"))
-	rh.logger = log.New(io.Discard, "", 0)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	if err := listenTestRuntime(ctx, rh); err != nil {
-		t.Fatal(err)
-	}
-	return rh
-}
-
-func (f *fakeRuntime) hubStates() []bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.hubs)
-}
-
 // A resident node's runtimes connect before any hub does and stay connected while the hub reconnects: the next
 // connection lists their sessions in its first list, and drives them, with no reconnect on the runtime's side. They
 // hear the hub come and go.
@@ -288,12 +204,6 @@ func TestRuntimeOwnSocketWithoutResidentNode(t *testing.T) {
 	rt := dialRuntime(t, n, dshHello())
 	if hub, _ := rt.helloR["hub"].(bool); !hub {
 		t.Fatal("hello on a node serving a hub said no hub")
-	}
-}
-
-func detachTestHub(rh *RuntimeHost, n *Node) {
-	if b := rh.hub.Snapshot(); b.Value() == n {
-		rh.detach(b)
 	}
 }
 

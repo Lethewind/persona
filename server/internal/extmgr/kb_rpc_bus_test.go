@@ -19,7 +19,7 @@ func TestExtensionKBRPCBusWire(t *testing.T) {
 	for _, tc := range []struct {
 		method, assistantMethod, params, reply string
 	}{
-		{"kb.list", "kb.list", `{"limit":3,"kind":"projects"}`, `{"items":[],"tags":[],"total":0,"future_field":true}`},
+		{"kb.list", "kb.list", `{"limit":2000,"kind":"docs","bodyless_only":true,"observed_since":"2026-01-02T00:00:00Z"}`, `{"items":[],"tags":[],"total":0,"bodyless_only":true,"future_field":true}`},
 		{"kb.recent", "kb.recent", `{"since":"2026-01-02T00:00:00Z","by_modified":true}`, `{"items":[],"total":0,"future_field":true}`},
 		{"kb.get", "kb.get", `{"kind":"projects","id":"example","recent_chars":0}`, `{"detail":null,"future_field":true}`},
 		{"kb.search", "kb.search", `{"query":"example","messages":false}`, `{"hits":[],"future_field":true}`},

@@ -80,7 +80,7 @@ func TestDropClientPreservesConcurrentSubscriberDelivery(t *testing.T) {
 	receiveWithin(t, delta.encoding, time.Second, "delta encoding")
 	done := make(chan struct{})
 	go func() {
-		h.itemsToSubscribers("m1", "s1", []proto.Item{{ID: "i1", Kind: proto.KindText}}, itemSpan{}, false)
+		h.itemsToSubscribers("m1", "s1", []proto.Item{{ID: "i1", Kind: proto.KindText}}, itemSpan{}, false, false)
 		close(done)
 	}()
 	h.dropClient(other)

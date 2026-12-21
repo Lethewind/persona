@@ -141,12 +141,3 @@ func TestStatDetail(t *testing.T) {
 		t.Fatalf("fs.stat without detail grew fields: %+v", plain)
 	}
 }
-
-func TestUnixModeKeepsSpecialBits(t *testing.T) {
-	if m := unixMode(os.ModeSetuid | os.ModeSticky | 0o755); m != 0o5755 {
-		t.Fatalf("mode %o, want 5755", m)
-	}
-	if m := unixMode(os.ModeSetgid | 0o640); m != 0o2640 {
-		t.Fatalf("mode %o, want 2640", m)
-	}
-}

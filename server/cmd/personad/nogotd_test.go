@@ -15,7 +15,7 @@ func TestPersonadDoesNotLinkTelegram(t *testing.T) {
 	}
 	for _, dep := range strings.Fields(string(out)) {
 		if strings.HasPrefix(dep, "github.com/gotd/") || strings.HasSuffix(dep, "/connector/telegram") {
-			t.Fatalf("personad links %s: Telegram is an extension", dep)
+			t.Errorf("personad links %s: Telegram is an extension", dep)
 		}
 	}
 }

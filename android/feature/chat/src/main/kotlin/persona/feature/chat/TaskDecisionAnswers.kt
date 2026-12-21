@@ -45,6 +45,7 @@ import persona.core.domain.tasks.confirmsOptions
 import persona.core.domain.tasks.decisionOptions
 import persona.core.domain.tasks.fallback
 import persona.core.domain.tasks.fixedResponses
+import persona.core.domain.tasks.isExecutionPermissionChanged
 import persona.core.domain.tasks.isRecordedDeliveryRefusal
 import persona.core.domain.tasks.recordedDeliveryRefusalReason
 
@@ -104,6 +105,10 @@ internal fun TaskDecisionAnswers(
     var declining by remember(todo.id, ask.askedAt) { mutableStateOf(false) }
     var failure by remember(todo.id, ask) { mutableStateOf<String?>(null) }
     var changed by remember(todo.id, ask) { mutableStateOf(false) }
+    var permissionChanged by remember(todo.id, ask.askedAt) { mutableStateOf(false) }
+    val executionOverrides = remember(todo.id, ask.askedAt, options.map { it.executionPermission?.revision }) {
+        mutableStateMapOf<Int, String>()
+    }
     var expanded by remember(todo.id, ask.askedAt) { mutableStateOf(false) }
     var questionOverflow by remember(todo.id, ask.askedAt, ask.asked) { mutableStateOf(false) }
     var backgroundOverflow by remember(todo.id, ask.askedAt, ask.background) { mutableStateOf(false) }
@@ -198,12 +203,16 @@ internal fun TaskDecisionAnswers(
         val displayLabel = answerDisplayLabel(answer)
         lastSubmitted = answer to done
         lastSubmittedLabel = displayLabel
-        failure = null; changed = false; declining = false
+        failure = null; changed = false; permissionChanged = false; declining = false
         host.tasks.answerTaskWithDelivery(
             todo = todo,
             answer = answer,
             onError = { err ->
-                if (isRecordedDeliveryRefusal(err)) {
+                if (isExecutionPermissionChanged(err)) {
+                    armed = null
+                    executionOverrides.clear()
+                    permissionChanged = true
+                } else if (isRecordedDeliveryRefusal(err)) {
                     val coded = hubCodedFailure(err)
                     val term = if (!coded?.machineId.isNullOrBlank() && !coded?.sessionId.isNullOrBlank()) {
                         SessionKey(coded!!.machineId!!, coded.sessionId!!)
@@ -266,10 +275,41 @@ internal fun TaskDecisionAnswers(
             },
         )
     }
+    fun executionChoiceFor(index: Int): ExecutionPermissionChoice? {
+        val ep = options.getOrNull(index)?.executionPermission ?: return null
+        return ExecutionPermissionChoice(
+            effectiveMode = ep.mode,
+            source = ep.source,
+            roleLabel = ep.roleLabel?.takeIf(String::isNotBlank) ?: ep.roleHandle?.takeIf(String::isNotBlank),
+            runtimeLine = formatExecutionRuntimeLine(
+                machineName = ep.machine?.takeIf(String::isNotBlank)?.let(host.machineName),
+                host = ep.host,
+                agent = ep.agent,
+                launcher = ep.launcher,
+            ),
+            workspace = ep.workspace?.takeIf(String::isNotBlank),
+            allowedModes = ep.allowedModes,
+            reason = ep.reason,
+            overrideMode = executionOverrides[index],
+            revision = ep.revision,
+        )
+    }
     fun choose(index: Int) {
         if (!rowInteractive) return
+        val exec = executionChoiceFor(index)
+        if (exec?.isBlocked == true) return
         if (ask.confirmsOptions && armed != index) { armed = index; return }
-        answer(AskAnswer.Option(options[index].label), DecisionAnswered.Chosen(options[index].label))
+        val option = options[index]
+        val answer = if (exec != null) {
+            AskAnswer.Option(
+                label = option.label,
+                executionMode = exec.selectedMode,
+                executionRevision = exec.revision,
+            )
+        } else {
+            AskAnswer.Option(option.label)
+        }
+        answer(answer, DecisionAnswered.Chosen(option.label))
     }
     // Another way to answer: the task's own page from a list; on that page, the composer routed to the task.
     val other = onOpen ?: { host.tasks.setRoute(host.conversation, todo.id); host.sheet.value = null }
@@ -364,7 +404,7 @@ internal fun TaskDecisionAnswers(
                                 }
                                 if (index == 0) JTag(stringResource(R.string.chat_decision_recommended))
                             }
-                            option.leadsTo?.takeIf(String::isNotBlank)?.let {
+                            option.leadsTo?.takeIf { it.isNotBlank() && option.executionPermission == null }?.let {
                                 ExactLinkTouchBounds {
                                     Text(
                                         cardLinkAnnotatedString(it),
@@ -375,6 +415,17 @@ internal fun TaskDecisionAnswers(
                                         onTextLayout = { result -> if (!expanded) optionOverflow[index * 2 + 1] = result.hasVisualOverflow },
                                     )
                                 }
+                            }
+                            executionChoiceFor(index)?.let { execChoice ->
+                                ExecutionPermissionBox(
+                                    choice = execChoice,
+                                    enabled = rowInteractive,
+                                    onSelectMode = { mode ->
+                                        if (mode.isNullOrBlank()) executionOverrides.remove(index)
+                                        else executionOverrides[index] = mode
+                                    },
+                                    testTagPrefix = "decision-exec-perm-$index",
+                                )
                             }
                             if (isArmed) {
                                 Text(tapToConfirm, Modifier.testTag("decision-leads-confirm-$index"), style = type.labelSmall,
@@ -423,6 +474,11 @@ internal fun TaskDecisionAnswers(
                     color = palette.danger.text,
                 )
             }
+            if (permissionChanged) JNotice(
+                stringResource(persona.core.designsystem.R.string.designsystem_perm_changed_notice),
+                status = Status.NeedsYou,
+                modifier = Modifier.testTag("decision-perm-changed"),
+            )
             if (changed) Text(stringResource(R.string.chat_tray_accept_changed), style = type.caption, color = palette.cautionText)
             when (val done = effectiveAnswered) {
                 null -> {
@@ -454,8 +510,12 @@ internal fun TaskDecisionAnswers(
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         DecisionAnswers(
                             options = options.mapIndexed { index, option ->
-                                JAction(if (armed == index) stringResource(R.string.chat_decision_confirm, option.label) else option.label,
-                                    subtitle = option.leadsTo?.takeIf(String::isNotBlank), enabled = enabled) { choose(index) }
+                                val exec = executionChoiceFor(index)
+                                JAction(
+                                    if (armed == index) stringResource(R.string.chat_decision_confirm, option.label) else option.label,
+                                    subtitle = if (option.executionPermission == null) option.leadsTo?.takeIf(String::isNotBlank) else null,
+                                    enabled = enabled && exec?.isBlocked != true,
+                                ) { choose(index) }
                             },
                             other = JAction(stringResource(R.string.chat_decision_other), enabled = enabled, onClick = other),
                             more = buildList {

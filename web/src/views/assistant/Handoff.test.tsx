@@ -58,11 +58,15 @@ const cards = () => [...host.querySelectorAll<HTMLElement>("[data-handoff-card]"
 
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-    // one to-do's own read, as the hub answers it: the row, or 404 once it is deleted
-    const row = /\/api\/v1\/todos\/([^/?]+)(?:\?|$)/.exec(String(url))?.[1];
+    // one to-do's own read, as the hub answers it: the row, or 404 once it is deleted. W2-S5b tries /tasks first
+    // ({ task } envelope), then the strict N-1 fallback /todos ({ todo } envelope).
+    const taskRow = /\/api\/v1\/tasks\/([^/?]+)(?:\?|$)/.exec(String(url))?.[1];
+    const row = taskRow ?? /\/api\/v1\/todos\/([^/?]+)(?:\?|$)/.exec(String(url))?.[1];
     if (row) {
       const todo = served.find((x) => x.id === decodeURIComponent(row));
-      return todo ? Response.json({ todo }) : Response.json({ error: "not found", code: "todo_not_found" }, { status: 404 });
+      if (todo) return Response.json(taskRow ? { task: todo } : { todo });
+      // A handler-level business 404 (task_not_found) is never route absence; the harness mirrors the hub.
+      return Response.json({ error: "not found", code: taskRow ? "task_not_found" : "todo_not_found" }, { status: 404 });
     }
     return new Response(JSON.stringify(String(url).includes("/todos") ? { todos: served, todo_write_seq: 10 } : String(url).includes("/items") ? { items: [], to_seq: 0 } : {}), { headers: { "Content-Type": "application/json" } });
   }));
@@ -1060,12 +1064,14 @@ describe("collapsible multi-task hand-off groups (#17766)", () => {
   // Already active beside "This task no longer exists", and re-read the list without end.
   describe("a task the caught-up list leaves out", () => {
     const listReads = () => vi.mocked(fetch).mock.calls.filter(([url]) => /\/api\/v1\/todos(\?|$)/.test(String(url))).length;
-    const rowReads = (id: string) => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes(`/api/v1/todos/${id}`)).length;
+    const rowReads = (id: string) => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes(`/api/v1/tasks/${id}`) || String(url).includes(`/api/v1/todos/${id}`)).length;
     const hubWith = (rows: Todo[], seq = 10) => vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-      const row = /\/api\/v1\/todos\/([^/?]+)(?:\?|$)/.exec(String(url))?.[1];
+      const taskRow = /\/api\/v1\/tasks\/([^/?]+)(?:\?|$)/.exec(String(url))?.[1];
+      const row = taskRow ?? /\/api\/v1\/todos\/([^/?]+)(?:\?|$)/.exec(String(url))?.[1];
       if (row) {
         const todo = rows.find((x) => x.id === decodeURIComponent(row));
-        return todo ? Response.json({ todo }) : Response.json({ error: "not found", code: "todo_not_found" }, { status: 404 });
+        if (todo) return Response.json(taskRow ? { task: todo } : { todo });
+        return Response.json({ error: "not found", code: taskRow ? "task_not_found" : "todo_not_found" }, { status: 404 });
       }
       // the bounded list: none of these rows, caught up to the cards' writes. A read loop stalls at 40 reads, so it fails
       // the read count below instead of hanging the run.
@@ -1141,7 +1147,7 @@ describe("collapsible multi-task hand-off groups (#17766)", () => {
       let answer: (r: Response) => void = () => {};
       hubWith([]);
       const base = vi.mocked(fetch).getMockImplementation()!;
-      vi.mocked(fetch).mockImplementation(async (url) => String(url).includes("/api/v1/todos/pending-task") ? new Promise<Response>((r) => { answer = r; }) : base(url));
+      vi.mocked(fetch).mockImplementation(async (url) => /\/api\/v1\/(?:tasks|todos)\/pending-task/.test(String(url)) ? new Promise<Response>((r) => { answer = r; }) : base(url));
       await show({ id: "pending-ev", conversation, at, kind: "task", ref: "pending-task", todo_write_seq: 10, body: { wake: "active" } }, [], []);
       await settled();
       const [card] = cards();

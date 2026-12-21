@@ -1,0 +1,4107 @@
+[
+ {
+  "name": "TestInlinePythonHigherOrderOperatorRequiresApproval/attrgetter_and_itemgetter",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestInlinePythonHigherOrderOperatorRequiresApproval/from_import_alias",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestInlinePythonHigherOrderOperatorRequiresApproval/from_imports",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestInlinePythonHigherOrderOperatorRequiresApproval/import_aliases",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestInlinePythonHigherOrderOperatorRequiresApproval/methodcaller_only",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestInlinePythonSafeOperatorRemainsInert/operator_add",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestInlinePythonSafeOperatorRemainsInert/sys_version",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/api_POST",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/app_and_process_check",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/assignment_then_env_-i",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/cd_then_absolute_read_into_python",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/code_reaching_a_builtin_by_name",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/comment_before_a_piped_program",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/env_-i_POST",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/env_-i_with_system_PATH",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/file_written_then_run",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/grep_-v_in_a_process_list",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/grep_pattern",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/help_into_sed",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/heredoc_after_cd",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/heredoc_after_cd_;",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/heredoc_note_in_home",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/heredoc_script_then_run",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/inline_code_naming_the_CLI",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/inline_code_starting_programs",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/literal_loop_of_reads",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/literal_variable_in_an_api_route",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/log_grep_then_a_program",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/login_shell_PATH_added_again",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/login_shell_PATH_again_for_a_send",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/method_lark-cli_does_not_have",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/pattern_piped_to_a_shell",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/perl_-e_reading_a_command_as_a_file",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/perl_-e_reading_a_command_via_<>",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/perl_code",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/perl_magic_open,_no_name",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/perl_magic_open_of_a_command",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/perl_substitution",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/perl_substitution_that_evaluates",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/python_heredoc_sends",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/quoted_variable_flag_value",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/remote_POST_unquoted",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/remote_auth_status",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/remote_lookup_and_read",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/remote_script_after_a_read",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/remote_send",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/send",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/send_after_a_read",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/send_after_cd_into_jq",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/ssh_option_that_runs_a_command",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/ssh_option_with_a_tab",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/text_piped_to_a_program",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/text_piped_to_a_remote_shell",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/unquoted_heredoc_substitution",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/unresolved_route",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/untrusted_PATH",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/untrusted_PATH_beside_a_login_shell_one",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/variable_after_--dry-run",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/variable_flag_value",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/variable_method",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/write_in_a_loop",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/write_in_a_substitution",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkCardsOnlyForWrites/write_with_a_variable_route",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkContactSearchIsARead",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/IFS_as_the_loop_variable",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/a_read_made_one_by_--dry-run",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/a_second_loop_sends",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/absolute_output_path_per_thread",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/braced_note_path,_tee",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/delete_in_a_file-read_loop",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/echo_note_piped_into_a_shell",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/eval_in_the_loop",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/filter_given_the_loop_variable",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/heredoc_piped_into_a_shell",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/heredoc_through_a_symlink",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/heredoc_to_a_device",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/heredoc_to_a_substitution_path",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/heredoc_to_a_variable_reassigned_later",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/heredoc_to_a_variable_set_from_a_program",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/heredoc_to_an_unset_variable_path",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/issue:_file-read_loop_of_thread_reads",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/issue:_variable-path_note_writes",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/list_with_another_word",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_over_$(<_file)",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_over_a_lark-cli_write",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_over_a_program's_output",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_over_a_read_file_run_through_a_shell",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_over_cat_piped_to_a_filter",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_piped_into_a_shell",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_variable_after_--",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_variable_as_--as",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_variable_as_--as=",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_variable_as_--jq",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_variable_as_--output",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_variable_as_a_flag_name",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_variable_as_a_leading_--as",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_variable_as_a_short_flag's_value",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_variable_as_an_api_method",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_variable_as_an_api_path",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_variable_as_the_command",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_variable_as_the_domain",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_variable_as_the_subcommand",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_variable_exfiltrated_with_curl",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_variable_runs_in_a_shell",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/loop_with_a_quoted_loop_variable_in_a_flag=value",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/nested_file-read_loops_stay_whole",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/nested_loop_sends",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/note_in_a_directory_made_in_the_same_command",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/quoted_note_path",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/read_in_the_background",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/read_input_from_a_variable_file",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/read_output_past_..",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/read_output_piped_to_curl",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/read_output_to_/dev/tcp",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/read_output_to_a_directory_the_variable_names",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/read_output_to_a_path_the_variable_starts",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/read_then_send_in_one_loop",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/script_written,_not_run,_as_with_a_literal_path",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/sed_that_writes_a_file",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/send_in_a_file-read_loop",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/two_reads_in_the_body",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/unquoted_heredoc_substitution",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/unquoted_loop_variable_can_add_words",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/write_in_a_substitution_inside_the_loop",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/written_note_then_run",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/written_note_then_run_by_make",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkFileLoopAndVariableNoteBypass/written_script_then_run",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/HOME_override_heredoc_to_tilde_dev_null",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/HOME_var-path_heredoc_note_write",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/file-read_loop_curl_after_loop",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/file-read_loop_date_-s_inside_body",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/file-read_loop_param-assign_side-effect_then_curl",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/file-read_loop_printf_-v_taint_escape",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/file-read_loop_second_for-loop_then_curl",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/file-read_loop_sort_--compress-program_inside_substitution",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/file-read_loop_sort_-o_inside_substitution",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/inline_variable_--as_actor",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/leading_variable_--as_actor",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/literal_loop_synthesized_flag_word",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/literal_loop_variable_--as_actor",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/literal_loop_variable_api_method",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/literal_loop_variable_subcommand",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/var-path_heredoc_to_dangling_symlink_dir",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/variable_--method_flag",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/variable_after_boolean_flag",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/variable_bare_positional_arg_after_read_flags",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkGatePost15922Hardening/variable_flag_name",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkHeredocChmodWithoutExecution/echo_lark-cli_piped_to_chmod_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkHeredocChmodWithoutExecution/echo_mentioning_lark-cli_then_heredoc_write_and_chmod",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkHeredocChmodWithoutExecution/heredoc_write_chmod_then_invoke_via_bash",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkHeredocChmodWithoutExecution/heredoc_write_chmod_then_invoke_via_relative_path",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkHeredocChmodWithoutExecution/heredoc_write_chmod_then_invoke_via_var_path",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkHeredocChmodWithoutExecution/heredoc_write_chmod_with_command_substitution_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkHeredocChmodWithoutExecution/heredoc_write_chmod_with_unknown_var_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkHeredocChmodWithoutExecution/heredoc_write_custom_chmod_path_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkHeredocChmodWithoutExecution/heredoc_write_named_lark-cli_then_chmod_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkHeredocChmodWithoutExecution/heredoc_write_to_literal_path_and_chmod",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkHeredocChmodWithoutExecution/heredoc_write_with_var_dir_mkdir_chmod_and_echo",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkInlineScriptFalsePositivesAndControls/awk_-F:_with_OR_and_arrow_string",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkInlineScriptFalsePositivesAndControls/awk_NR_>_1_pipeline",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkInlineScriptFalsePositivesAndControls/awk_print_pipe_after_OR",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkInlineScriptFalsePositivesAndControls/awk_print_redirect_after_comparison",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkInlineScriptFalsePositivesAndControls/perl_-ne_pipeline",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkInlineScriptFalsePositivesAndControls/perl_-ne_system",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkInlineScriptFalsePositivesAndControls/ruby_-ne_pipeline",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkInlineScriptFalsePositivesAndControls/sed_--quiet_--expression_pipeline",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkInlineScriptFalsePositivesAndControls/sed_-nE_pipeline",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkInlineScriptFalsePositivesAndControls/sed_-ni_in-place",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/CLI_read_prefix",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/CLI_write_prefix",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/block_before_gated_read",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/expanded_opaque_program_after_a_read",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/expanded_opaque_program_before_a_read",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/gated_write_prefix",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/interpreter_prefix",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/literal_arguments_in_nested_shell",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/literal_remote_script_fragments",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/nested_CLI_read_prefix",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/nested_script_fragment_with_gated_write",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/nested_while_read_filter",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/nested_write_after_literal_argument_expansion",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/nested_write_through_expanded_executable",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/prefix_before_conditional_suffix",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/prefix_in_nested_shell",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/remote_script_fragment_with_CLI_write",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/shell_punctuation_in_a_value_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/unknown_command_prefix",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/write_after_expanded_read",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/write_in_conditional_suffix",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/write_in_nested_prefix",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralCommandPrefixes/write_inside_block",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/background_subshell_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/bash_-c_wrapping_rm_mkdir_and_subshell",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/cd_command_substitution_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/cd_invalidates_PWD_variable",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/cd_parameter_assignment_side_effect_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/cd_unproven_variable_keeps_relative_executable_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/cd_unproven_variable_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/cd_with_file_redirect_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/cd_zsh_modifier_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/cd_zsh_subscript_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_/bin/sh_-c_dynamic_script_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_/bin/sh_-c_write_stays_blocked",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_/usr/bin/env_dynamic_command_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_/usr/bin/env_lark-cli_write_stays_blocked",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_ANSI-C_quoted_suffix_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_arithmetic_expansion_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_array_expansion_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_command_substitution_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_default_expansion_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_double-quoted_braced_variable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_double-quoted_python_with_heredoc",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_double-quoted_python_with_read-only_scalar_arg",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_double-quoted_venv_python",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_double-quoted_wrapped_by_timeout",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_gate_script_dot_segment_write_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_gate_script_double_slash_write_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_gate_script_write_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_gate_split_command_write_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_glob_in_binding_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_glob_in_quoted_suffix_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_glob_in_unquoted_suffix_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_lark-cli_dir_write_stays_blocked",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_lark-cli_double_slash_write_stays_blocked",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_lark-cli_split_name_write_stays_blocked",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_leading_dash_option_injection_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_leading_dash_unset_injection_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_localized_quoted_suffix_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_multiple_proven_variables",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_parent_traversal_prefix_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_parent_traversal_suffix_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_parent_traversal_variable_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_prefix_variable_suffix",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_relative_system_bin_after_cd_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_semicolon_in_suffix_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_semicolon_in_variable_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_unquoted_braced_variable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_unquoted_multiword_binding_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_whitespace_in_variable_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_zsh_assignment_subscript_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_zsh_modifier_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_zsh_subscript_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/concat_zsh_tilde_flag_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/consecutive_subshells_inherit_outer_variable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/coprocess_subshell_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/dynamic_export_variable_before_subshell_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/export_PATH_before_subshell_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/lark-cli_read_piped_into_subshell_resolved_script_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/mkdir_parameter_assignment_side_effect_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/mkdir_with_file_redirect_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/negated_subshell_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/nested_subshell_inherits_binding",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/rm_and_mkdir_before_subshell_preserve_bindings",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/rm_and_mkdir_chained_with_&&_before_subshell",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/rm_parameter_assignment_side_effect_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/rm_with_/dev/null_redirect_preserves_bindings",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/rm_with_env_assignment_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/rm_with_file_redirect_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/safe_literal_export_variable_before_subshell_resolves",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/subshell_IFS_assignment_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/subshell_PATH_assignment_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/subshell_assignment_does_not_leak_to_outer_shell",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/subshell_cd_preserves_parent_relative_binding",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/subshell_concat_gate_write_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/subshell_concat_relative_path_after_dynamic_cd_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/subshell_export_PATH_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/subshell_inherits_outer_variable_across_read-only_cd",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/subshell_multi-statement_invocation",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/subshell_neighboring_lark-cli_read_does_not_shift_resolved_provenance",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/subshell_reassignment_preserves_parent_binding",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/subshell_reassignment_to_lark-cli_write_stays_blocked",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/subshell_relative_executable_after_dynamic_cd_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/subshell_resolved_program_before_opaque_script_and_lark-cli_read_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/subshell_with_file_redirect_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/subshell_with_heredoc_invocation",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/subshell_with_stderr_merge_piped_to_tail",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/unsafe_subshell_command_stops_propagation",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/unsupported_subshell_statement_stops_propagation",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/wrapped_rm_does_not_preserve_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/zsh_-lc_wrapping_rm_mkdir_and_subshell",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralConcatSubshellAndExternalFileCommands/zsh_glob_qualifier_on_rm_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/append_and_stderr_file",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/arithmetic_expansion_in_inline_python_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/assignment_with_a_literal_redirect_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/bare_bound_name_with_the_same_base_is_dropped",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/both_streams_to_a_file",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/brace_target_clears_the_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/clobber_operator_clears_the_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/command_substitution_target_clears_the_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/descriptor_variable_clears_the_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/double-quoted_Python_code_with_a_dollar_expansion_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/double-quoted_expansion_target_clears_the_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/dynamic_target_clears_the_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/echo_to_a_literal_file_keeps_the_binding",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/eval_with_a_literal_redirect_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/glob_target_clears_the_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/here-document_clears_the_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/input_file_clears_the_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/network_device_clears_the_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/other_descriptor_clears_the_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/outward_write_after_redirected_fetches_stays_blocked",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/overwriting_a_directory_above_the_bound_executable_drops_it",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/overwriting_below_a_bound_directory_drops_it",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/overwriting_the_bound_executable_drops_it",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/parent_reference_target_clears_the_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/prefixed_environment_with_a_literal_redirect_clears_the_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/process_memory_clears_the_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/quoted_literal_targets",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/read-write_file_clears_the_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/redirected_fetch_executed_by_inline_python_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/redirected_fetch_loaded_by_inline_lua_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/redirected_fetch_loaded_by_inline_marshal_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/redirected_fetch_loaded_by_inline_pickle_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/redirected_fetch_required_by_inline_node_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/redirected_fetch_required_by_inline_ruby_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/redirected_fetch_run_as_python_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/redirected_fetch_run_by_bash_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/redirected_fetch_run_by_inline_perl_do_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/redirected_fetch_run_through_inline_os.system_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/redirected_fetch_sourced_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/redirected_fetch_then_inline_python_from_a_command_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/redirected_fetch_then_inline_python_from_a_variable_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/relative_bound_executable_is_dropped",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/relative_target_clears_the_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/rm_with_a_literal_redirect_still_clears_the_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/script_naming_lark-cli_written_then_run_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/script_written_then_inline_python_from_a_braced_variable_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/script_written_then_inline_python_from_a_command_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/script_written_then_inline_python_from_a_variable_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/script_written_then_inline_python_from_backquotes_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/single-quoted_Python_data_with_a_literal_backtick_stays_inert",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/single-quoted_Python_data_with_a_literal_dollar_stays_inert",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/single-quoted_Python_data_with_both_expansion_marks_stays_inert",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/single-quoted_arithmetic_text_stays_inert",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/stdout_file_and_stderr_merge",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/three_redirected_fetches",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/three_redirected_fetches_and_inline_JSON_parsing",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/tilde_target_clears_the_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/time-wrapped_arithmetic_expansion_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/time-wrapped_braced_variable_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/time-wrapped_command_substitution_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/time-wrapped_inline_python_from_a_variable_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/time-wrapped_single-quoted_Python_data_stays_inert",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralFileOutput/unrelated_literal_file_keeps_a_bound_directory",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralLoopCommandAssignments/conditional_assignment_cannot_hide_a_deletion_route",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralLoopCommandAssignments/conditional_gated_write_assignment",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralLoopCommandAssignments/conditional_literal_loop_assignment_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralLoopCommandAssignments/gated_write_through_loop_assignment",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralLoopCommandAssignments/leading_cd_/tmp_&&_literal_loop_assignment_resolves",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralLoopCommandAssignments/literal_loop_checksum",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralLoopCommandAssignments/literal_loop_executable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralLoopCommandAssignments/literal_loop_with_environment",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralLoopCommandAssignments/literal_loop_with_heredoc_reader",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralLoopCommandAssignments/literal_loop_with_result_reader",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralLoopCommandAssignments/write_after_expanded_loop",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixCodexShellApprovalShapes/wrapped_gate_write",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixCodexShellApprovalShapes/wrapped_independent_read",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralPrefixCodexShellApprovalShapes/wrapped_named_descriptor",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixCodexShellApprovalShapes/wrapped_zsh_glob_qualifier_clears_binding_to_CLI",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixCodexShellApprovalShapes/wrapped_zsh_modifier",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixCodexShellApprovalShapes/wrapped_zsh_subscript",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/ampersand_output_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/arithmetic_expansion_before_assignment",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/array_parameter_is_not_scalar",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/assignment_before_directory_change",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/assignment_before_second_directory_change",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/bare_cd_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/bare_executable_after_directory_change",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/clobber_output_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/command_substitution_before_assignment",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/descriptor_close_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/df_is_not_independent",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/directory_option_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/dollar_at_is_not_scalar",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/dollar_star_is_not_scalar",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/du_is_not_independent",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/dynamic_reassignment_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/dynamic_redirect_clears_assignment",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/env_wrapper_stops_independent_read",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/environment_assignment_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/existing_relative_directory_change_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/extended_glob_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/file_instead_of_directory_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/file_output_over_the_bound_file_clears_assignment",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/find_glob_is_not_independent",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/gate_deletion_after_read_glob",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/gate_write_after_null_redirect",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/here_document_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/here_string_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/indirect_parameter_is_not_scalar",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/input_descriptor_duplication_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/joined_bin_directory_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/joined_root_usr_bin_directory_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/joined_usr_bin_directory_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/length_parameter_is_not_scalar",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/literal_file_output_keeps_an_unrelated_assignment",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/missing_directory_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/named_descriptor_duplication_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/named_descriptor_null_redirect_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/nested_cwd_system_directory_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/nested_relative_CLI_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/other_user_home_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/parameter_assignment_before_assignment",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/parent_relative_executable_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/parent_relative_gate_read_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/previous_directory_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/process_substitution_before_assignment",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/ps_is_not_independent",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/pushd_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/quoted_zsh_parameter_modifier_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/read-write_redirect_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/relative_CLI_after_directory_change",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/relative_directory_change_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/relative_gate_command_after_directory_change",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/relative_gate_read_after_directory_change",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/relative_gate_write_after_directory_change",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/sort_scalar_is_not_independent",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/source_descriptor_three_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/special_parameter_modifier_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/stat_is_not_independent",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/stdout_device_target_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/system_bin_directory_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/system_usr_bin_directory_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/target_descriptor_three_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/timeout_wrapper_stops_independent_read",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/unanchored_relative_executable_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/uniq_output_operand_is_not_independent",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/unknown_directory_relative_pipeline_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/unsupported_wrapper_stops_resolution",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/zsh_caret_flag_subscript_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/zsh_equals_flag_subscript_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/zsh_glob_qualifier_clears_binding_to_CLI",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/zsh_non_ASCII_subscript_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/zsh_parameter_modifier_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/zsh_parameter_subscript_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/zsh_plus_flag_subscript_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/zsh_tilde_flag_subscript_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixIndependentReadSafety/zsh_tilde_modifier_glob_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralPrefixTrackedDirectories/current_directory_no-op",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralPrefixTrackedDirectories/explicit_current_directory_child",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralPrefixTrackedDirectories/leave_and_return_to_binding_directory",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralPrefixTrackedDirectories/literal_parent_directory",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralPrefixesAcrossIndependentReads/brace_expansion_before_assignment",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralPrefixesAcrossIndependentReads/descriptor_duplication_after_assignment",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralPrefixesAcrossIndependentReads/glob_before_assignment",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralPrefixesAcrossIndependentReads/null_redirect_after_assignment",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralPrefixesAcrossIndependentReads/relative_assignment_after_directory_change",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralPrefixesAcrossIndependentReads/scalar_parameter_before_assignment",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQueryAndSedAddresses/POST_with_the_same_query",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQueryAndSedAddresses/another_argument_after_the_query",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQueryAndSedAddresses/glob_in_query_value",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQueryAndSedAddresses/quoted_GET_query",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQueryAndSedAddresses/read_through_sed_addresses",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQueryAndSedAddresses/sed_e_command",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQueryAndSedAddresses/sed_substitution_e_flag",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQueryAndSedAddresses/sed_substitution_w_flag",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQueryAndSedAddresses/unmatched_GET_query_glob",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/&&_gated_write",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/ANSI-C_newline_in_textVars_cannot_comment_out_write",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/ANSI-C_quote_segment_cancellation_does_not_shift_resolved_provenance",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/ANSI-C_quote_with_trailing_background_suffix_does_not_shift_resolved_provenance",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/IFS_assignment_in_&&_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/POSIX_colon_builtin_assignment_clears_textVars",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/assignment_before_cd_&&_invocation",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/assignment_chained_with_&&",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/bare_executable_followed_by_&&",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/bare_executable_stops_propagation_in_&&_chain",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/cd_and_assignment_in_&&_chain",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/command_substitution_in_argument_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/conditional_assignment_in_&&_right_arm_does_not_leak_past_;",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/conditional_cd_in_&&_invalidates_relative_path_after_;",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/conditional_reassignment_in_&&_invalidates_prior_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/conditional_reassignment_in_||_invalidates_prior_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/double-quoted_absolute_executable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/double-quoted_backslash_hash_in_textVars_cannot_comment_out_write",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/double-quoted_bare_executable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/double-quoted_braced_executable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/double-quoted_home_executable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/double-quoted_repeated_absolute_executable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/double-quoted_wrapped_executable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/dynamic_assignment_in_&&_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/dynamic_export_assignment_stays_opaque",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/failed_cd_on_left_of_||_does_not_resolve_relative_path_on_right",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/fallback_invocation_on_right_of_||",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/false_&&_assignment_does_not_leak_past_;",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/gated_write_after_resolved_command_in_&&_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/invocation_before_assignment_stays_opaque",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/invocation_followed_by_&&",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/invocation_followed_by_||",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/lark-cli_read_piped_into_quoted_resolved_script_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/leading_cd_/tmp_&&_assignment_propagates_past_;",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/left-arg_parameter_mutation_before_bash_-c_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/left-arg_parameter_mutation_before_ssh_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/nested_bash_-c_with_&&_and_quoted_executable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/parameter_assignment_in_argument_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/quoted_absolute_lark-cli_write",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/quoted_assignment_chained_with_&&",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/quoted_empty_value_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/quoted_env_wrapper_hiding_dynamic_command",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/quoted_env_wrapper_hiding_lark-cli",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/quoted_eval_dynamic_payload",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/quoted_gated_write",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/quoted_lark-cli_write",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/quoted_multi-word_value_stays_unknown",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/quoted_redirect_with_semicolons_does_not_shift_resolved_segment_provenance",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/quoted_shell_-c_dynamic_script",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/quoted_shell_-c_write",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/quoted_source_dynamic_payload",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/read-only_dynamic_arg_stops_propagation_to_later_command",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/read-only_glob_arg_on_executable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/read-only_scalar_arg_on_quoted_executable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/relative_path_after_cd_in_&&_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/repeated_absolute_executable_in_&&_chain",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/safe_literal_export_assignment_resolves",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/single-quote_in_textVars_cannot_escape_to_comment_out_write",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/wrapped_zsh_-lc_with_&&_and_quoted_executable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/wrapper-only_env_-u_gated_write_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/wrapper-only_env_-u_parameter_assignment_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/wrapper-only_env_-u_zsh_glob_qualifier_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/wrapper_option_variable_does_not_taint_literal_opaque_script_provenance",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/zsh_GLOB_SUBST_in_ssh_arg_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/zsh_GLOB_SUBST_in_wrapper_arg_before_bash_-c_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/zsh_modifier_in_argument_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/zsh_modifier_in_bash_-c_script_arg_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/zsh_subscript_in_argument_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkLiteralQuotedAndConditionalVariables/||_gated_write",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/bracket_array_subscript_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/bracket_command_substitution_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/bracket_dynamic_operator_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/bracket_param_default_assignment_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/bracket_zsh_-eq_arithmetic_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/bracket_zsh_-v_subscript_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/bracket_zsh_param_modifier_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/bracket_zsh_param_subscript_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/custom_path_ls_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/custom_path_stat_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/find_with_lark-cli_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/for_loop_plain_bracket_executable_check",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/if_lark-cli_send_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/if_plain_bracket_check",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/ls_binary_path_through_literal_dir_var",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/ls_binary_path_under_HOME",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/ls_binary_paths_with_log_tail_and_fallback",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/ls_dynamic_HOME_override_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/ls_followed_by_lark-cli_send_stays_blocked",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/ls_loop_var_dir_naming_lark-cli_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/ls_piped_into_sh_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/ls_redirected_then_executed_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/ls_unknown_var_dir_naming_lark-cli_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/plain_bracket_string_equality",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/plain_test_executable_check",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/stat_binary_path",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/stat_with_env_assignment_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPathChecksAndCredentialProtection/test_piped_into_bash_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/HOME_command_variable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/HOME_set_in_the_command",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/arithmetic_around_date",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/assignment_in_a_pipe",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/dynamic_command_inside_arithmetic",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/git_diff,_heredoc_edit,_git_diff",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/group_that_assigns",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/heredoc_edit_of_a_note",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/heredoc_program_calls_a_name_from_nowhere",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/heredoc_program_imports_a_module_that_runs_programs",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/heredoc_program_imports_everything",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/heredoc_program_piped_to_a_shell",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/heredoc_program_reaches_a_private_module",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/heredoc_program_reaches_os_through_a_module",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/heredoc_program_starts_a_process",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/heredoc_program_with_dynamic_lookup",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/heredoc_program_writes_a_Makefile,_then_make",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/heredoc_program_writes_a_note_a_program_names",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/heredoc_program_writes_through_a_variable_path",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/heredoc_reader_then_a_process_list",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/heredoc_shell_text_given_to_python",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/home_path_to_lark-cli",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/inline_code_calls_a_name_from_nowhere",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/interactive_python_reads_on",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/last_command_of_a_pipe_reads_the_variable",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/node_program_naming_the_CLI,_by_its_words_as_before",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/note_a_program_names",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/note_then_git",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/program_then_a_file_written",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/python_stdin_program",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/quoted_HOME_command_variable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/send_in_a_group",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/send_in_a_subshell",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/send_inside_arithmetic",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/tilde_command_variable_into_cut",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/tilde_command_variable_into_head",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/trap_runs_after_the_write",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/unquoted_heredoc_substitution",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkProgramsAsWritten/which_and_a_help_in_a_subshell",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkPythonFStringExpressionsRemainChecked/conversion_stays_fail_closed",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFStringExpressionsRemainChecked/dynamic_lookup_in_nested_string_expression",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFStringExpressionsRemainChecked/module_internals_in_expression",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFStringExpressionsRemainChecked/nested_replacement_field_stays_fail_closed",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFStringExpressionsRemainChecked/process_capability_in_expression",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/NFKC-normalized_process_attributes",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/assigned_tail_still_stops_binding_propagation",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/backslash_does_not_escape_a_replacement_brace",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/backslash_in_a_replacement_field",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/bare_carriage_return_ends_a_comment",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/comment_in_a_replacement_field",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/continued_import_cannot_hide_another_module",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/continued_os_import_alias_and_spawn",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/cross-line_os_path_function_alias",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/file-writing_Python_tail_still_stops_binding_propagation",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/form-feed_os_import_alias_and_environment",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/format_specification_class_injection",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/format_specification_def_injection",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/format_specification_import_injection",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/formatter_dynamic_process_lookup",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/from_os_import",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/inner_triple_quotes_cannot_desynchronize_the_scanner",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/non-inert_tail_still_stops_binding_propagation",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/os_as_an_import_target",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/os_dynamic_subscript",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/os_environment",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/os_import_alias",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/os_module_alias",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/os_path_followed_by_process_execution",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/os_path_function_alias",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/output_wrapper_tail_still_stops_binding_propagation",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/raw_f-string_process_expression",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/redirected_tail_still_stops_binding_propagation",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/same-quote_nested_field",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/single_Python_command_still_stops_binding_propagation",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/template_string_interpolation",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/triple_f-string_process_expression",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/typing_forward_references_cannot_evaluate_code",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupFailClosed/walrus_rebinds_an_output_target",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkPythonFollowupReadOnly/CRLF_is_normalized_as_source_whitespace",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkPythonFollowupReadOnly/dictionary_key_and_conversion",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkPythonFollowupReadOnly/inert_pipeline_tails_preserve_a_CLI_binding",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkPythonFollowupReadOnly/literal_os_path_calls",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkPythonFollowupReadOnly/non-ASCII_text_remains_data",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkPythonFollowupReadOnly/read-only_log_paths_and_formatted_records",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadCommandSubstitutions/read_saved_and_formatted",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadCommandSubstitutions/read_substituted_into_eval",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadCommandSubstitutions/read_substituted_into_shell",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadCommandSubstitutions/write_in_substitution",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadFallbackBypass/read/api_GET_loop_braced_exit_status",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadFallbackBypass/read/api_GET_loop_with_exit_status",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadFallbackBypass/read/calendar_agenda_after_cd",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadFallbackBypass/read/calendar_agenda_piped",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadFallbackBypass/read/chat_messages_loop_into_jq",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadFallbackBypass/read/docs_fetch_piped",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadFallbackBypass/read/docs_fetch_to_file",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadFallbackBypass/read/generated_list_method",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadFallbackBypass/read/task_list_shortcut",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadFallbackBypass/write/api_DELETE_in_loop_with_exit_status",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadFallbackBypass/write/api_POST",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadFallbackBypass/write/document_create",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadFallbackBypass/write/document_update_of_unknown_risk",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadFallbackBypass/write/exit_status_in_a_path",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadFallbackBypass/write/message_reply",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadFallbackBypass/write/message_send",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadFallbackBypass/write/reaction",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadFallbackBypass/write/send_in_loop_with_exit_status",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadGroupCommandsBypass/a_range,_to_a_file",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadGroupCommandsBypass/a_topic's_messages",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadGroupCommandsBypass/list_after_cd",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadGroupCommandsBypass/one_file",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadGroupCommandsBypass/one_image",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/Python_f-string_escaped_braces",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/Python_f-string_literal",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/Python_heredoc_f-string_literal",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/Python_string_literal",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/Wiki_nodes_formatting",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/Wiki_spaces_formatting",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/and_send",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/awk_system_send",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/backtick_send",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/command_substitution_send",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/direct_send",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/document_fetch_formatting",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/document_search_formatting",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/document_update_of_unknown_risk",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/eval_send",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/exec_send",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/heredoc_text",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/lookup_and_process_text",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/nested_zsh_send",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/pipeline_Python_os_system_send",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/pipeline_Python_process_send",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/pipeline_nested_shell_send",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/pipeline_ripgrep_hostname_command_send",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/pipeline_ripgrep_preprocessor_send",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/pipeline_second_stage_send",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/quoted_argument",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/ripgrep_output_formatting",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/safe_Python_output_formatting",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/safe_awk_output_formatting",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/safe_sed_output_formatting",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/sed_execute_send",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/unknown_subcommand",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/unparsed_write",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/variable_executable",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/variable_subcommand",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/wrapped_absolute_CLI",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkReadonlyASTClassification/xargs_send",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkResolvedPrefixScope/direct_read_piped_into_script",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkResolvedPrefixScope/direct_script_piped_into_read",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkResolvedPrefixScope/resolved_opaque_program_in_a_sequential_prefix",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkResolvedPrefixScope/resolved_script_in_a_separate_sequential_pipeline",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkResolvedPrefixScope/same_words_in_a_later_literal_segment",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkResolvedPrefixScope/variable_read_piped_into_script",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkResolvedPrefixScope/variable_script_piped_into_read",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/cd_/tmp_&&_gate_write_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/cd_/tmp_&&_lark-cli_send_stays_blocked",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/cd_/usr_&&_before_loop_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/cd_/usr_&&_does_not_propagate_past_semicolon",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/conditional_export_drops_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/conditional_unset_drops_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/constant_binary_for_loop_with_mkdir_rm_stat_and_plain_test",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/constant_binary_with_for_loop_and_echo_rc=$?",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/constant_binary_with_literal_for_loop",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/echo_arithmetic_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/echo_braced_exit_status_keeps_binding",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/echo_param_default_on_$?_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/echo_quoted_message_with_exit_status_keeps_binding",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/echo_quoted_rc_exit_status_keeps_binding",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/echo_unquoted_leading_equals_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/echo_unquoted_rc_exit_status_keeps_binding",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/echo_zsh_equals_flag_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/echo_zsh_modifier_on_$?_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/echo_zsh_subscript_on_$?_clears_binding",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_-f_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_-n_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_DYLD_INSERT_LIBRARIES_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_DYLD_LIBRARY_PATH_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_HISTSIZE_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_HOME_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_IFS_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_LD_AUDIT_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_LD_PRELOAD_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_PATH_before_loop_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_PATH_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_PYTHONPATH_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_and_unset_around_repeated_binary_calls",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_and_unset_before_constant_binary_for_loop",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_append_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_assigns_binary_variable_directly",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_dynamic_command_substitution_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_dynamic_var_expansion_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_gate_write_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_lark-cli_before_loop_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_lark-cli_send_stays_blocked",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_multiple_literal_variables",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/export_overwrites_binary_with_lark-cli_stays_blocked",
+  "cards": 1,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/leading_cd_/tmp_&&_assigns_binary_variable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/leading_cd_/tmp_&&_chained_before_echo_and_binary",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/leading_cd_/tmp_&&_constant_binary_with_for_loop",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/leading_cd_/tmp_&&_export_assigns_binary_variable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/literal_opaque_program_before_lark-cli_help_stays_blocked_per_#11652",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/loop_binding_assignment_word_into_env_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/loop_with_unsafe_bracket_-v_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/non-first_cd_/tmp_&&_before_loop_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/non-first_cd_/tmp_&&_does_not_propagate_past_semicolon",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/python_script_before_lark-cli_help_stays_blocked_per_#11652",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/safe_export_before_binary_variable",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/standalone_python_between_binary_calls_stays_blocked_per_#19111",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/unset_-f_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/unset_IFS_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/unset_LD_PRELOAD_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/unset_PATH_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/unset_array_subscript_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/unset_bound_binary_before_loop_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/unset_bound_binary_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/unset_dynamic_variable_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/unset_unrelated_variable_keeps_binary_binding",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkSafeExportUnsetExitStatusCdAndLoops/unset_with_file_redirect_stays_blocked",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/a_quoted_variable_after_-",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/arithmetic",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/backticks",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/brace_expansion",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/braced_variables_and_literal_text",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/command_substitution",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/glob",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/glob_after_a_quoted_variable",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/indirect_variable",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/inline_-c_program",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/positional_parameter",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/script_file",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/unquoted_here-document",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/unquoted_variable",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/variable_as_a_flag_before_-",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/variable_as_the_interpreter",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/variable_in_a_wrapper_before_-",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/variable_length",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkStdinProgramDataArguments/variable_with_a_default",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkUnparsedWrapperGateNames/direct_gated_write_control",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkUnparsedWrapperGateNames/env_long_split_string_gated_write",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestLarkUnparsedWrapperGateNames/env_split_string_gated_write",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/LUA_INIT_env_exec",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/RUBYOPT_env_preload",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/awk_-e_-f_bypass",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/awk_brace_expansion_-f_injection",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/awk_output_redirection",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/awk_runtime_variable_script",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/do-keyword_safe_sed_before_read",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/gawk_/inet_exfil",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/gawk_@include",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/inert_LC_ALL_on_safe_sed",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/node_trailing_-r_preload",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/python_attached_-c",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/python_runtime_variable_-c",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/sed_brace_expansion_flag_injection",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/sed_bracket_exec",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/sed_comment_exec",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/sed_malformed_class_write",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/sed_runtime_braced_variable_script",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/sed_runtime_variable_script",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/sed_second_-e_exec",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/sed_trailing_-i",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/sed_unquoted_glob_operand",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/then-keyword_safe_awk_before_read",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/time_wrapped_safe_sed",
+  "cards": 0,
+  "authored": 0
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/xargs_-I_sed_script_replacement",
+  "cards": 0,
+  "authored": 1
+ },
+ {
+  "name": "TestSedScriptAndInlineArgsFailClosed/xargs_sed_flag_injection",
+  "cards": 0,
+  "authored": 1
+ }
+]

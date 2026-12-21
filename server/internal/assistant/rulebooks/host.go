@@ -64,8 +64,9 @@ type Host interface {
 // Component is the rulebooks on a Host, with the state the Service held before the move: the views' (rulebookViews).
 // A Service gets it at its first use (the root's rulebooks_wire.go).
 type Component struct {
-	host  Host
-	views rulebookViews
+	host    Host
+	views   rulebookViews
+	advisor *advisor
 }
 
 // New is the rulebooks on h.

@@ -105,7 +105,7 @@ func TestCustodyIsRecordedBesideEveryLaunchRecord(t *testing.T) {
 	s.recordSubagentLink("box", "by-research", "server", "research", proto.SubagentOriginDispatch)
 	s.recordSubagentLink("box", "helper", "box", "by-research", proto.SubagentOriginSpawned)
 	s.recordA2ASubagent(&a2aTask{A2ARow: db.A2ARow{ID: "task_1", TargetMachine: "box", TargetSession: "by-main",
-		SourceMachine: "server", SourceSession: "main"}, a2aBody: a2aBody{Launch: &a2aLaunch{}}})
+		SourceMachine: "server", SourceSession: "main"}, TaskBody: a2aBody{Launch: &a2aLaunch{}}})
 	for _, tc := range []struct {
 		agent, kind, parentMachine, parent, origin, task string
 	}{

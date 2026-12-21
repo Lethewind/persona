@@ -114,7 +114,7 @@ func (s *Service) prepareOwnerTodoHandoff(ctx context.Context, todo Todo, req to
 	if err := models.StartModesRefused(launcher, targetAgent, req.Permission, req.Effort); err != nil {
 		return ownerTodoHandoffPlan{}, http.StatusBadRequest, "unsupported_launch_modes", err
 	}
-	if r, bad := s.models().LauncherUnusableNow(ctx, m.ID, launcher); bad {
+	if r, bad := s.models().LauncherUnusableNowFor(ctx, m.ID, launcher, resolved.EffectiveModel()); bad { // a preset's model too
 		return ownerTodoHandoffPlan{}, http.StatusConflict, "launcher_unhealthy", i18n.Err("assistant-tasks.fixed_launcher_unhealthy", i18n.Args{
 			"machine": m.ID, "launcher": launcher, "reason": r.Error,
 		})
@@ -190,7 +190,10 @@ func (s *Service) executeOwnerTodoHandoff(ctx context.Context, todoID string, re
 	if (req.Rerun || req.Tier != "" || req.Speed != "") && !s.collaborationRolesEnabled(ctx) {
 		return nil, http.StatusConflict, "collaboration_roles_disabled", i18n.Err("assistant-model_profiles.err_roles_disabled")
 	}
-	todo, ok := s.todoNow(todoID)
+	todo, ok, err := s.todo(ctx, todoID)
+	if err != nil {
+		return nil, http.StatusServiceUnavailable, "handoff_unavailable", err
+	}
 	if !ok {
 		return nil, http.StatusNotFound, "todo_not_found", i18n.Err("assistant-todos.not_found")
 	}
@@ -464,7 +467,10 @@ func (s *Service) rejectPlannedHandoff(ctx context.Context, task *PlanTask, caus
 }
 
 func (s *Service) recheckContinuationSnapshot(ctx context.Context, task *PlanTask, snapshot TodoContextHandoff) (Todo, error) {
-	todo, ok := s.todoNow(snapshot.TodoID.String())
+	todo, ok, err := s.todo(ctx, snapshot.TodoID.String())
+	if err != nil {
+		return Todo{}, err
+	}
 	if !ok {
 		return Todo{}, errors.New("to-do disappeared during handoff")
 	}

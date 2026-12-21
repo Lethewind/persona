@@ -31,6 +31,13 @@ type StorageRetentionStore interface {
 	PrepareExtensionReinstall(context.Context, *Record) error
 }
 
+// RetainedSlotInspector reports whether an uninstalled generation's retained
+// settings occupy id's storage slot. The unattended built-in handoff uses it to
+// fail closed on a collision instead of adopting the retained configuration.
+type RetainedSlotInspector interface {
+	RetainedSlotExists(context.Context, string) (bool, error)
+}
+
 // Storage scope errors carry categories only, never data, logical key content,
 // SQL details, account credentials or a host-generated opaque handle.
 var (

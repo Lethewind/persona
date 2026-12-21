@@ -198,5 +198,8 @@
   "execution_channels_mismatch": "Selectable launchers unavailable in execution channels: {count} (first: {first})",
   "execution_channels_mismatch_hint": "Launchers ({launchers}) appear in this computer's picker but have no ready execution channel. Refresh launchers in Model Settings, or check this computer's launcher sync and sign-in status",
   "execution_channels_no_alias": "no matching channel in execution catalog",
-  "execution_channels_item": "{launcher}: {reason}"
+  "execution_channels_item": "{launcher}: {reason}",
+  "clock_skew_ok": "Clock offset from manager is within normal range ({offset})",
+  "clock_skew_warn": "Clock offset from manager is {offset} (exceeds 5s threshold)",
+  "clock_skew_hint": "Synchronize this computer's system clock via NTP (or check time sync on the manager host) so timestamps and log order stay accurate"
 }

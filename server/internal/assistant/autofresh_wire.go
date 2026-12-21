@@ -88,7 +88,7 @@ func (h autofreshHost) IsGuest(ctx context.Context, machine string, session stri
 func (h autofreshHost) IsStopping() bool { return h.s.isStopping() }
 
 func (h autofreshHost) IsZeroTurnPreparedSegment(ctx context.Context, c *db.LogicalConversation, seg logwire.Segment) bool {
-	return h.s.isZeroTurnPreparedSegment(ctx, c, seg)
+	return h.s.logicalHistory().IsZeroTurnPreparedSegment(ctx, c, seg)
 }
 
 func (h autofreshHost) LogicalHistory() *logicalhistory.Component { return h.s.logicalHistory() }

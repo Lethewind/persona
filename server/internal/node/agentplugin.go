@@ -4,11 +4,11 @@ import (
 	"context"
 	"github.com/nwverse/persona/server/internal/compat"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -160,19 +160,5 @@ func (c *claudeVersionCache) cached() string {
 }
 
 // versionAtLeast says whether version v ("2.1.318", "2.1.0-beta") is min or later; false when it is not one.
-func versionAtLeast(v string, min [3]int) bool {
-	parts := strings.SplitN(strings.SplitN(v, "-", 2)[0], ".", 3)
-	if len(parts) != 3 {
-		return false
-	}
-	for i, p := range parts {
-		n, err := strconv.Atoi(p)
-		if err != nil {
-			return false
-		}
-		if n != min[i] {
-			return n > min[i]
-		}
-	}
-	return true
-}
+// The parser lives in termhost.VersionAtLeast (shared with the terminal speed gate).
+func versionAtLeast(v string, min [3]int) bool { return termhost.VersionAtLeast(v, min) }

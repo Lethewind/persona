@@ -8,7 +8,7 @@ export interface WebSpan {
   trace_id: string;
   span_id: string;
   parent_id?: string;
-  kind: "page" | "op" | "http" | "long_frame";
+  kind: "page" | "op" | "http" | "long_frame" | "net" | "probe";
   name: string;
   start: number;
   duration: number;

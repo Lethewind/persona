@@ -1,0 +1,5 @@
+{"scenario":"upgrade_hub_mismatch_hold","seq":0,"actions":[],"state":{"site":"Hub","phase":"none","marker":"absent","image":"old","run":"up","receipt":"none"}}
+{"scenario":"upgrade_hub_mismatch_hold","seq":1,"actions":["Reserve","Prepare"],"state":{"site":"Hub","phase":"prepared","marker":"reserved","image":"old","run":"up","receipt":"none"}}
+{"scenario":"upgrade_hub_mismatch_hold","seq":2,"actions":["Claim","Restore","RetireRollback"],"state":{"site":"Hub","phase":"resolved","marker":"reserved","image":"old","run":"up","receipt":"rollback"}}
+{"scenario":"upgrade_hub_mismatch_hold","seq":3,"actions":["Crash"],"state":{"site":"Hub","phase":"resolved","marker":"reserved","image":"old","run":"off","receipt":"rollback","crashes":1}}
+{"scenario":"upgrade_hub_mismatch_hold","seq":4,"actions":["MarkEvidenceMismatch","Boot"],"state":{"site":"Hub","phase":"resolved","marker":"reserved","image":"old","run":"hold","receipt":"rollback","evidence":"mismatch","crashes":1}}

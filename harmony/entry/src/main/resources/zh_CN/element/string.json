@@ -11393,6 +11393,10 @@
       "value": "不支持的拖放项目"
     },
     {
+      "name": "composer_drop_limit_reached",
+      "value": "草稿已满，精简内容后可继续添加"
+    },
+    {
       "name": "health_kit_sync_title",
       "value": "华为运动健康同步"
     },
@@ -11627,6 +11631,14 @@
     {
       "name": "conversation_layout_hidden",
       "value": "隐藏"
+    },
+    {
+      "name": "conversation_layout_background_fold",
+      "value": "折叠"
+    },
+    {
+      "name": "conversation_layout_background_activity_hint",
+      "value": "将后台消息折叠为一行，或展开显示每一轮。"
     },
     {
       "name": "conversation_layout_prompt_shortcuts",
@@ -14215,6 +14227,282 @@
     {
       "name": "agent_launch_discard_hint",
       "value": "丢弃将移除这次失败的启动及其未发送消息或附件。"
+    },
+    {
+      "name": "perm_mode_default",
+      "value": "逐项确认"
+    },
+    {
+      "name": "perm_mode_auto",
+      "value": "自动审批"
+    },
+    {
+      "name": "perm_mode_bypass",
+      "value": "完全访问"
+    },
+    {
+      "name": "perm_mode_accept_edits",
+      "value": "自动接受编辑"
+    },
+    {
+      "name": "perm_mode_plan",
+      "value": "仅规划"
+    },
+    {
+      "name": "perm_desc_default",
+      "value": "使用 Agent 自带的逐项确认模式。"
+    },
+    {
+      "name": "perm_desc_auto",
+      "value": "使用 Agent 自带的自动审批。"
+    },
+    {
+      "name": "perm_desc_bypass",
+      "value": "使用 Agent 自带的完全访问模式，不逐项确认。"
+    },
+    {
+      "name": "perm_desc_accept_edits",
+      "value": "使用 Agent 自带的模式，自动接受文件编辑。"
+    },
+    {
+      "name": "perm_desc_plan",
+      "value": "仅规划模式，只读且不会修改文件。"
+    },
+    {
+      "name": "perm_source_agent_default",
+      "value": "来自「Agent 默认权限」"
+    },
+    {
+      "name": "perm_source_role",
+      "value": "来自角色权限"
+    },
+    {
+      "name": "perm_source_task",
+      "value": "来自任务单独设置"
+    },
+    {
+      "name": "perm_source_model_config",
+      "value": "来自模型配置"
+    },
+    {
+      "name": "perm_source_safety_boundary",
+      "value": "受只读安全边界限制"
+    },
+    {
+      "name": "perm_source_launcher_default",
+      "value": "来自 Agent 默认设置"
+    },
+    {
+      "name": "perm_tool_permission",
+      "value": "工具权限"
+    },
+    {
+      "name": "perm_role_label",
+      "value": "接手角色"
+    },
+    {
+      "name": "perm_runtime_label",
+      "value": "运行环境"
+    },
+    {
+      "name": "perm_workspace_label",
+      "value": "工作区"
+    },
+    {
+      "name": "perm_adjust_once",
+      "value": "仅本次调整"
+    },
+    {
+      "name": "perm_adjust_done",
+      "value": "完成"
+    },
+    {
+      "name": "perm_adjusted_once",
+      "value": "仅对本次任务生效"
+    },
+    {
+      "name": "perm_use_default_once",
+      "value": "本次改用逐项确认"
+    },
+    {
+      "name": "perm_reason_readonly",
+      "value": "此任务为只读，无法切换到可写权限模式。"
+    },
+    {
+      "name": "perm_reason_unsupported",
+      "value": "当前运行环境不支持所请求的权限模式。"
+    },
+    {
+      "name": "perm_reason_blocked_dependency",
+      "value": "因前置任务未就绪而暂缓。"
+    },
+    {
+      "name": "perm_changed_notice",
+      "value": "权限已变化，请查看最新设置后重新确认。"
+    },
+    {
+      "name": "perm_preview_checking",
+      "value": "正在检查权限…"
+    },
+    {
+      "name": "perm_preview_failed",
+      "value": "暂时无法核验权限。"
+    },
+    {
+      "name": "perm_preview_retry",
+      "value": "重新检查"
+    },
+    {
+      "name": "perm_start_ready_only",
+      "value": "先启动 {n} 个就绪任务"
+    },
+    {
+      "name": "perm_deferred_heading",
+      "value": "等待权限确认（{n}）"
+    },
+    {
+      "name": "perm_deferred_badge",
+      "value": "暂缓"
+    },
+    {
+      "name": "perm_all_blocked",
+      "value": "暂无可启动的任务，请先查看上方的权限提示。"
+    },
+    {
+      "name": "perm_resume_button",
+      "value": "确认并启动剩余 {n} 个"
+    },
+    {
+      "name": "perm_settings_agent_default_header",
+      "value": "Agent 默认权限"
+    },
+    {
+      "name": "perm_settings_agent_default_row",
+      "value": "默认模式"
+    },
+    {
+      "name": "perm_settings_agent_default_caption",
+      "value": "适用于新建 Agent 以及跟随默认权限的角色，使用 Agent 自带的权限模式。"
+    },
+    {
+      "name": "perm_settings_supervision_header",
+      "value": "谁来处理确认请求？"
+    },
+    {
+      "name": "perm_settings_supervision_row",
+      "value": "确认请求处理方式"
+    },
+    {
+      "name": "perm_supervision_main_only",
+      "value": "主对话任务由督导处理，其余交给你"
+    },
+    {
+      "name": "perm_supervision_supervised",
+      "value": "有督导的任务先处理，其余交给你"
+    },
+    {
+      "name": "perm_supervision_all",
+      "value": "督导先尝试处理全部请求"
+    },
+    {
+      "name": "perm_supervision_off",
+      "value": "始终直接交给你确认"
+    },
+    {
+      "name": "perm_settings_roles_header",
+      "value": "角色权限"
+    },
+    {
+      "name": "perm_settings_role_follows",
+      "value": "跟随默认 · {mode}"
+    },
+    {
+      "name": "perm_settings_role_exception",
+      "value": "例外"
+    },
+    {
+      "name": "perm_settings_role_stricter",
+      "value": "比默认更严格"
+    },
+    {
+      "name": "perm_settings_role_follow_default",
+      "value": "跟随默认"
+    },
+    {
+      "name": "perm_settings_role_readonly",
+      "value": "只读角色"
+    },
+    {
+      "name": "perm_settings_persona_header",
+      "value": "Persona 自身权限"
+    },
+    {
+      "name": "perm_settings_persona_unset",
+      "value": "未设置"
+    },
+    {
+      "name": "perm_settings_persona_unset_warning",
+      "value": "尚未设置 Persona 自身的默认权限。请为新的 Persona 对话选择一种模式。"
+    },
+    {
+      "name": "perm_settings_conflict",
+      "value": "设置已在其他设备上更新，已为你刷新最新值。"
+    },
+    {
+      "name": "perm_settings_save_failed",
+      "value": "无法保存权限设置。"
+    },
+    {
+      "name": "chat_long_image_note",
+      "value": "（长图按顺序切成 {total} 张）"
+    },
+    {
+      "name": "chat_long_image_note_partial",
+      "value": "（长图按顺序切成 {total} 张，只附上了前 {attached} 张）"
+    },
+    {
+      "name": "chat_long_image_slices_badge",
+      "value": "{count} 张"
+    },
+    {
+      "name": "main_background_to_notifications",
+      "value": "常规巡检与后台动态移至定时任务"
+    },
+    {
+      "name": "main_background_to_notifications_hint",
+      "value": "默认关闭。开启后，常规巡检、定时任务、后台督办与例行转发动态会移出主对话，归集到「后台活动」中；提问、审批、提醒、报错和你的消息始终留在主对话。"
+    },
+    {
+      "name": "main_background_to_notifications_unconfirmed",
+      "value": "Persona 服务器未能确认此主对话分流设置，请重新加载后再试。"
+    },
+    {
+      "name": "background_activity_mark_seen",
+      "value": "标为已读"
+    },
+    {
+      "name": "background_activity_unseen_badge",
+      "value": "{count} 条未读"
+    },
+    {
+      "name": "background_activity_all_seen",
+      "value": "已全部查看"
+    },
+    {
+      "name": "perm_reason_unverified",
+      "value": "无法在 {machine} 上验证请求的权限。"
+    },
+    {
+      "name": "perm_unverified_confirm_note",
+      "value": "Persona 无法确认这台电脑上实际会运行哪个 Agent。你确认后，会按所选权限启动。"
+    },
+    {
+      "name": "perm_unverified_confirm_action",
+      "value": "我确认，用{mode}启动"
+    },
+    {
+      "name": "perm_unverified_confirmed_status",
+      "value": "已确认：开始时用{mode}启动"
     }
   ]
 }

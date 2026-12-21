@@ -1638,6 +1638,22 @@ func ownerApprovalReplyLabel(_ phrase: String) -> String {
     String(localized: "Reply “\(phrase)” Once")
 }
 
+/// One plain line on a card the session level would have allowed as a read-only command, asked only because its
+/// computer did not confirm every path the command reads is in its workspace (`read_paths_unconfirmed`).
+struct UnconfirmedReadNote: View {
+    var interaction: Interaction
+
+    var body: some View {
+        if interaction.readPathsUnconfirmed == true {
+            Text("May read files outside its working directory")
+                .font(Theme.Font.secondary)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("permission-unconfirmed-read")
+        }
+    }
+}
+
 struct PermissionForm: View {
     @Environment(AppModel.self) private var model
     var interaction: Interaction
@@ -1660,6 +1676,7 @@ struct PermissionForm: View {
                 ThemedIcon(ToolPresentation.symbol(interaction.toolName ?? "")).foregroundStyle(Theme.accent)
                 Text(tool).font(Theme.Font.secondaryStrong)
             }
+            UnconfirmedReadNote(interaction: interaction)
             if let settings = interaction.settingsApprovalDiff {
                 CardSettingsDiff(diff: settings, title: tool)
             } else if let diff = PermissionDiff(interaction) {
@@ -1751,6 +1768,7 @@ struct AgentPermissionForm: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            UnconfirmedReadNote(interaction: interaction)
             if let settings = interaction.settingsApprovalDiff {
                 CardSettingsDiff(diff: settings, title: tool)
             } else if let diff = PermissionDiff(interaction) {
@@ -2909,10 +2927,14 @@ struct BUIPermissionForm: View {
                         .font(Theme.Font.secondary)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    UnconfirmedReadNote(interaction: interaction)
                     command
                 }
             } else {
-                command
+                VStack(alignment: .leading, spacing: Theme.Space.s) {
+                    UnconfirmedReadNote(interaction: interaction)
+                    command
+                }
             }
         }
     }

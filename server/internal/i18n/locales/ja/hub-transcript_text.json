@@ -117,6 +117,7 @@
   "attention_claude_desktop_computer": "Claude デスクトップの安全確認またはコンピューター専用の確認を待っています。Claude Code ではコンピューター側でのみ承認できるため、コンピューターで対応してください",
   "attention_claude_plugin_passed_over": "Claude Code の管理設定ポリシーにより Persona プラグインの権限フックがスキップされたため、この確認はコンピューターでのみ承認できます。コンピューターで承認するか、Persona からターミナルエンジンでセッションを開始するとスマートフォンから承認できます",
   "attention_claude_answer": "質問しています。カードで答えるか、返信するとそれが回答になります",
+  "agy_first_eligibility": "Antigravity でこのアカウントの利用資格を確認できませんでした。コンピュータでアカウントとネットワークを確認し、最初のメッセージの処理が始まっていないことを確かめてから再送してください。",
   "work_agent_first_dialog": "ターミナルでダイアログが開いており、最初のメッセージの再送がブロックされました。ターミナルでダイアログを処理し、最初のメッセージがすでに実行開始していないか確認してから再送してください。",
   "model_refusal": "Claude Code の拒否通知（{subtype}）。",
   "model_refusal_fallback": "上流サービスがリクエストを拒否したため、Claude Code は {original} から {fallback} に切り替えました。カテゴリ：{category}。範囲：{scope}。代替モデルが利用できない場合は、新しい会話を開始するか、Claude Code のターミナルで /model を使って設定済みのモデルを選択してください。リクエストが再び拒否される可能性があります。",

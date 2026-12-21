@@ -44,13 +44,25 @@ public protocol HubTransporting: AnyObject {
 }
 
 public final class URLSessionTransport: HubTransporting {
+    private let delegate: PinnedSessionDelegate
     private let session: URLSession
 
-    public init(pin: HubPin?) {
+    public init(pinSet: SPKIPinSet?, pinnedOrigin: URL? = nil) {
+        let delegate = PinnedSessionDelegate(pinSet: pinSet, pinnedOrigin: pinnedOrigin)
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 30
-        config.waitsForConnectivity = false
-        session = URLSession(configuration: config, delegate: PinnedSessionDelegate(pin: pin), delegateQueue: nil)
+        config.timeoutIntervalForRequest = 30; config.waitsForConnectivity = false
+        self.delegate = delegate
+        self.session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    }
+
+    public convenience init(pin: HubPin?) { self.init(pinSet: pin.map { SPKIPinSet(primary: $0.spki) }, pinnedOrigin: nil) }
+
+    deinit { session.finishTasksAndInvalidate() }
+
+    public func updatePinSet(_ newPinSet: SPKIPinSet?) {
+        guard delegate.pinSet != newPinSet else { return }
+        delegate.updatePinSet(newPinSet)
+        session.reset {}
     }
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -91,7 +103,8 @@ public final class HubClient {
     }
 
     public convenience init(account: HubAccount, identity: HubClientIdentity = .current) {
-        self.init(base: account.url, token: account.token, transport: URLSessionTransport(pin: account.pin), identity: identity)
+        self.init(base: account.url, token: account.token,
+                  transport: URLSessionTransport(pinSet: account.pinSet, pinnedOrigin: account.url), identity: identity)
     }
 
     public func replaceToken(_ token: String) { self.token = token }

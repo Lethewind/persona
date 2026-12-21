@@ -71,8 +71,8 @@ vi.mock("../lib/viewport", async (importOriginal) => {
   };
 });
 
-vi.mock("../lib/links", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../lib/links")>();
+vi.mock("../lib/link-more", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/link-more")>();
   return {
     ...actual,
     activeComposer: () => {

@@ -47,7 +47,6 @@ const ENTRY_ALIASES: Readonly<Record<string, string>> = {
   "core/composer.plan-mode": "计划 规划 方案 plan planning プラン", // i18n-ignore
   "module/voice/dictation": "语音 听写 麦克风 说话 voice dictation mic microphone speech 音声 マイク", // i18n-ignore
   "core/conversation.tasks": "任务 待办 task tasks todo todos タスク", // i18n-ignore
-  "core/conversation.leader-timeline": "方向 负责人 时间线 精简视图 完整日志 折叠 自动化 leader timeline focused full log automated direction リーダー タイムライン フォーカス 全ログ 自動イベント", // i18n-ignore
   "core/conversation.share": "分享 链接 导出 share link 共有", // i18n-ignore
   "core/conversation.compact": "压缩 上下文 总结 compact summarize context 要約 圧縮", // i18n-ignore
   "core/conversation.clear": "清空 上下文 重来 clear reset context クリア", // i18n-ignore

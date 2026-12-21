@@ -56,10 +56,15 @@ type Module struct {
 	reconcileLast time.Time
 	missingSince  map[string]time.Time
 	lastCoverage  string
+
+	rates        *rateTracker
+	discoverNext time.Time
 }
 
-func New(h Host, history History) Module { return Module{host: h, history: history} }
-func (Module) Name() seam.ModuleName     { return seam.NewModuleName("background-jobs") }
+func New(h Host, history History) Module {
+	return Module{host: h, history: history, rates: &rateTracker{}}
+}
+func (Module) Name() seam.ModuleName { return seam.NewModuleName("background-jobs") }
 func (m Module) Register(k seam.Kernel) {
 	k.Loop(seam.NewLoopName("bg-job-watch"), m.loop)
 	for _, name := range []string{"bgjob_register", "bgjob_update", "bgjob_status", "bgjob_ack"} {
@@ -107,6 +112,7 @@ func (m *Module) round(ctx context.Context, source string, now time.Time, grace 
 		return
 	}
 	m.reconcileHistorySources(ctx, st, now, source != "")
+	m.discoverLongRunning(ctx, st, now)
 	jobs, err := st.DueSupervisedJobs(ctx, now, source)
 	if err != nil {
 		m.host.Logf("background job scan: %v", err)
@@ -161,7 +167,7 @@ func sample(samples []w.JobSnapshot, source string) (w.JobSnapshot, bool) {
 
 // persist before dispatch, then record only durable admissions. A crash
 // between the two retries the same episode and reminder fingerprint.
-func (m Module) poll(ctx context.Context, st Store, j w.Job, samples []w.JobSnapshot, now time.Time, grace bool, batch *roundReads) error {
+func (m *Module) poll(ctx context.Context, st Store, j w.Job, samples []w.JobSnapshot, now time.Time, grace bool, batch *roundReads) error {
 	if !j.Enabled {
 		return nil
 	}
@@ -214,10 +220,33 @@ func (m Module) poll(ctx context.Context, st Store, j w.Job, samples []w.JobSnap
 		} else {
 			j.ConsecutiveProbeErr = 0
 		}
-		if grace {
-			j = modeladapt.ObserveStartup(j, s)
+		if s.State == w.StateRunning {
+			latched := ok && throughputEpisodeLatched(j)
+			var rateDegraded, rateHold, workAdvanced bool
+			switch {
+			case !ok:
+			case grace:
+				rateHold = latched
+			default:
+				if m.rates == nil {
+					m.rates = &rateTracker{}
+				}
+				verdict := m.rates.observeJob(&j, s, now)
+				rateDegraded, rateHold, workAdvanced = verdict.degraded, verdict.hold, verdict.advanced
+			}
+			j = modeladapt.ObserveWithRate(j, s, rateDegraded, rateHold, workAdvanced)
 		} else {
-			j = modeladapt.Observe(j, s)
+			if m.rates != nil {
+				m.rates.inactive(j.ID, s.State)
+			}
+			if grace {
+				j = modeladapt.ObserveStartup(j, s)
+			} else {
+				j = modeladapt.Observe(j, s)
+			}
+			if !throughputEpisodeLatched(j) {
+				j.ProbeSpec.HealthyRate = 0
+			}
 		}
 		if backoff != nil {
 			scheduleRetry(&j, backoff.RetryAfter())

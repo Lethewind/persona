@@ -886,13 +886,14 @@ struct AssistantSidebar: View {
         #if DEBUG || PERF_SIGNPOST
         let _ = PerfTrace.body("AssistantSidebar")
         #endif
+        // Each part erased (#36129): unoptimized, `body` kept a slot for every part's whole type, whichever it shows.
         switch part {
         case .whole: whole
         #if os(iOS)
-        case .header: unifiedHeader
-        case .main: unifiedMain
-        case .rows: unifiedRows
-        case .footer: if usesDrawerFooter { phoneDrawerFooter } else { shellFooter }
+        case .header: unifiedHeader.stackSegment()
+        case .main: unifiedMain.stackSegment()
+        case .rows: unifiedRows.stackSegment()
+        case .footer: if usesDrawerFooter { phoneDrawerFooter.stackSegment() } else { shellFooter.stackSegment() }
         #else
         case .header, .main, .rows, .footer: whole // the Sidebar layout is the iPhone's and the iPad's (#6332)
         #endif
@@ -923,27 +924,29 @@ struct AssistantSidebar: View {
                 .padding(.bottom, Theme.Space.s)
             // A list (not a stack in a scroll view) for its rows' own swipe: a conversation swipes left to Archive.
             List {
+                // Each part a segment of its own (#36129, as #28975): unoptimized, every slot of the list's chain
+                // above held a copy of all of them, which put the sidebar over its stack ceiling (`MainPagesStackTests`).
                 Group {
                     if ui.query.isEmpty, tabDrawer {
                         // The Assistant place also owns Main Chat's disclosure in this layout.
-                        tabPlaceRows(all)
-                        spacesSection
+                        tabPlaceRows(all).stackSegment()
+                        spacesSection.stackSegment()
                         VStack { Divider() }.padding(.horizontal, Theme.Space.m).padding(.vertical, Theme.Space.s) // a row lays a bare Divider out upright
-                        conversations(all, archived: archived)
+                        conversations(all, archived: archived).stackSegment()
                     } else if ui.query.isEmpty {
                         // The main conversation first, once, in every layout (#2004): never again under Pin or Recent.
-                        if showsEntry("assistant") { mainItem(all) }
-                        overviewItem
+                        if showsEntry("assistant") { mainItem(all).stackSegment() }
+                        overviewItem.stackSegment()
                         VStack { Divider() }.padding(.horizontal, Theme.Space.m).padding(.vertical, Theme.Space.s) // a row lays a bare Divider out upright
-                        actions(all)
-                        spacesSection
+                        actions(all).stackSegment()
+                        spacesSection.stackSegment()
                         VStack { Divider() }.padding(.horizontal, Theme.Space.m).padding(.vertical, Theme.Space.s) // a row lays a bare Divider out upright
-                        conversations(all, archived: archived)
+                        conversations(all, archived: archived).stackSegment()
                         if usesDrawerFooter, !isShell {
                             AssistantProfileFooter(machineID: machineID, openProfile: openProfile, openSettings: nil)
                         }
                     } else {
-                        results(searchRows(all))
+                        results(searchRows(all)).stackSegment()
                     }
                 }
                 .listRowInsets(EdgeInsets(top: 0, leading: Theme.Space.s, bottom: 0, trailing: Theme.Space.s))

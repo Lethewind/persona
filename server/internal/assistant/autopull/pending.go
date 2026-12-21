@@ -25,6 +25,9 @@ func NewPendingSnapshot() PendingSnapshot {
 // AddInteraction records a live interaction card and marks its requesting session as held.
 func (p *PendingSnapshot) AddInteraction(ix proto.Interaction) {
 	p.cards = append(p.cards, ix)
+	if ix.TodoID != "" {
+		p.todos[string(ix.TodoID)] = true
+	}
 	if ix.SessionID != "" {
 		p.sessions[ix.SessionID] = true
 	}

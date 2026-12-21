@@ -1,15 +1,33 @@
 package schedule
 
 import (
+	"cmp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule/radarview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/prompts"
 )
 
 // RadarFailure is the contract-shaped unresolved-failure record.
 type RadarFailure = assistantwire.ScheduleRadarFailure
+
+// RadarAck is a durable explicit supervisor acknowledgement.
+type RadarAck = assistantwire.ScheduleRadarAck
+
+// RadarTodo and RadarLinks are contract-shaped rendering inputs.
+type RadarTodo = assistantwire.ScheduleRadarTodo
+type RadarLinks = assistantwire.ScheduleRadarLinks
+
+const RadarAlertFailure, RadarAlertMissed = assistantwire.RadarAlertFailure, assistantwire.RadarAlertMissed
+
+// RadarObservations renders failures and missed occurrences as failed job rows.
+func RadarObservations(failures []RadarFailure, todo func(string) (RadarTodo, bool), links RadarLinks) []prompts.MatterObservation {
+	return radarview.Observations(failures, todo, links)
+}
 
 // UnresolvedFailures selects failed scheduled occurrences that still need
 // supervision. A later success for the same task or linked to the same to-do
@@ -21,14 +39,8 @@ func UnresolvedFailures(tasks []Task, runs []ScheduleRun, since time.Time) []Rad
 	for _, task := range tasks {
 		byID[task.ID] = task
 	}
-	missed := missedRuns(runs, since)
-	type aggregate struct {
-		failure RadarFailure
-		latest  time.Time
-		index   int
-	}
-	groups := make(map[string]*aggregate)
-	for i, run := range missed {
+	groups := make(map[string]RadarFailure)
+	for _, run := range missedRuns(runs, since) {
 		if run.NotReady || run.Ended {
 			continue
 		}
@@ -42,57 +54,35 @@ func UnresolvedFailures(tasks []Task, runs []ScheduleRun, since time.Time) []Rad
 			// not make its failed outcome expected.
 			continue
 		}
-		todoID := runTodoID(run)
-		if todoID == "" {
-			todoID = strings.TrimSpace(task.TodoID)
-		}
-		if todoID != "" && laterTodoSuccess(runs, todoID, run) {
+		at := cmp.Or(run.At, run.Of)
+		if radarview.Acknowledged(task.RadarFailureAck, at) {
 			continue
 		}
-		if newerAttemptRunning(runs, run) {
+		todoID := cmp.Or(runTodoID(run), strings.TrimSpace(task.TodoID))
+		if laterTodoSuccess(runs, todoID, run) || newerAttemptRunning(runs, run) {
 			continue
 		}
-		key := run.RefID
-		if key == "" {
-			key = run.ID
-		}
-		at := run.At
-		if at.IsZero() {
-			at = run.Of
-		}
-		g := groups[key]
-		if g == nil {
-			title := strings.TrimSpace(task.Title)
-			if title == "" {
-				title = strings.TrimSpace(run.Title)
-			}
-			owner := strings.TrimSpace(task.SessionID)
-			machine := task.MachineID
+		// History is appended in completion order. A later entry wins a tie in start time.
+		g := groups[run.RefID]
+		g.Count++
+		if !at.Before(g.At) {
+			owner, machine := strings.TrimSpace(task.SessionID), task.MachineID
 			if owner == "" {
-				owner = cmpText(run.OriginSessionID, run.SessionID)
-				machine = cmpText(run.OriginMachineID, run.MachineID)
+				owner = cmp.Or(run.OriginSessionID, run.SessionID)
+				machine = cmp.Or(run.OriginMachineID, run.MachineID)
 			}
-			g = &aggregate{failure: RadarFailure{
+			g = RadarFailure{
 				TaskID: assistantwire.RadarTaskID(run.RefID), TodoID: assistantwire.RadarTodoID(todoID),
-				Title: title, Owner: owner, MachineID: assistantwire.RadarMachineID(machine),
-				Reason: FailureReason(run.Error), At: at,
-			}}
-			groups[key] = g
-		}
-		g.failure.Count++
-		if at.After(g.latest) || at.Equal(g.latest) && i > g.index {
-			g.latest = at
-			g.index = i
-			g.failure.At = at
-			g.failure.Reason = FailureReason(run.Error)
-			if g.failure.TodoID == "" {
-				g.failure.TodoID = assistantwire.RadarTodoID(todoID)
+				Title: cmp.Or(strings.TrimSpace(task.Title), strings.TrimSpace(run.Title)),
+				Owner: owner, MachineID: assistantwire.RadarMachineID(machine), Kind: RadarAlertFailure,
+				Reason: FailureReason(run.Error), At: at, Count: g.Count,
 			}
 		}
+		groups[run.RefID] = g
 	}
 	out := make([]RadarFailure, 0, len(groups))
 	for _, g := range groups {
-		out = append(out, g.failure)
+		out = append(out, g)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].At.Equal(out[j].At) {
@@ -106,45 +96,28 @@ func UnresolvedFailures(tasks []Task, runs []ScheduleRun, since time.Time) []Rad
 // NextRunOwned reports whether the scheduler still owns a deferred run for
 // this task and no unresolved failed occurrence contradicts that next step.
 func NextRunOwned(t Task, runs []ScheduleRun, now time.Time, loc *time.Location) bool {
-	if !t.NextRunActive(now, loc, true) {
-		return false
-	}
-	for _, failure := range UnresolvedFailures([]Task{t}, runs, time.Time{}) {
-		if string(failure.TaskID) == t.ID {
-			return false
-		}
-	}
-	return true
-}
-
-// OwnedTodoIDs returns linked to-do IDs whose scheduler next run still owns
-// the next step and whose last failure has not gone unresolved.
-func OwnedTodoIDs(tasks []Task, runs []ScheduleRun, now time.Time, loc *time.Location) map[string]bool {
-	out := make(map[string]bool)
-	for _, task := range tasks {
-		if NextRunOwned(task, runs, now, loc) {
-			out[task.TodoID] = true
-		}
-	}
-	return out
+	return t.NextRunActive(now, loc, true) && !slices.ContainsFunc(UnresolvedFailures([]Task{t}, runs, time.Time{}),
+		func(failure RadarFailure) bool { return string(failure.TaskID) == t.ID })
 }
 
 func runTodoID(run ScheduleRun) string {
-	if id := strings.TrimSpace(run.TodoID); id != "" {
-		return id
-	}
+	progress := ""
 	if run.TodoProgress != nil {
-		return strings.TrimSpace(run.TodoProgress.TodoID)
+		progress = run.TodoProgress.TodoID
 	}
-	return ""
+	return strings.TrimSpace(cmp.Or(run.TodoID, progress))
 }
 
 func laterTodoSuccess(runs []ScheduleRun, todoID string, failed ScheduleRun) bool {
-	for _, run := range runs {
-		if run.Status != RunOK || run.Phase.Unresolved() || runTodoID(run) != todoID {
+	failedIndex := slices.IndexFunc(runs, func(run ScheduleRun) bool { return run.ID == failed.ID && run.RefID == failed.RefID })
+	for j, run := range runs {
+		if run.Status != RunOK || run.Phase.Unresolved() {
 			continue
 		}
-		if run.At.After(failed.At) || run.At.Equal(failed.At) && run.ID != failed.ID {
+		if run.RefID != failed.RefID && (todoID == "" || runTodoID(run) != todoID) {
+			continue
+		}
+		if run.At.After(failed.At) || run.At.Equal(failed.At) && j > failedIndex {
 			return true
 		}
 	}
@@ -164,29 +137,4 @@ func newerAttemptRunning(runs []ScheduleRun, failed ScheduleRun) bool {
 }
 
 // FailureReason maps raw provider and launcher errors to a stable, safe class.
-func FailureReason(errorText string) string {
-	text := strings.ToLower(errorText)
-	switch {
-	case strings.Contains(text, "502"), strings.Contains(text, "bad gateway"):
-		return "upstream_502"
-	case strings.Contains(text, "503"), strings.Contains(text, "service unavailable"):
-		return "upstream_503"
-	case strings.Contains(text, "504"), strings.Contains(text, "gateway timeout"):
-		return "upstream_504"
-	case strings.Contains(text, "timeout"), strings.Contains(text, "deadline exceeded"):
-		return "timeout"
-	case strings.Contains(text, "401"), strings.Contains(text, "unauthorized"), strings.Contains(text, "sign in"):
-		return "authentication"
-	case strings.Contains(text, "429"), strings.Contains(text, "rate limit"):
-		return "rate_limited"
-	default:
-		return "execution_failed"
-	}
-}
-
-func cmpText(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
-}
+func FailureReason(errorText string) string { return radarview.FailureReason(errorText) }

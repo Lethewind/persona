@@ -12,7 +12,8 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 import { setSidebarCollapsed } from "../lib/layout";
-import { addPageGroup, resetSidebarPrefs, setPageGroup } from "../lib/sidebar-pages";
+import { resetSidebarPrefs, setPageGroup } from "../lib/sidebar-pages";
+import { addPageGroup } from "../lib/sidebar-page-more";
 import { reset } from "../lib/store";
 import { Sidebar } from "./shell/navigation/Sidebar";
 // the health module, when this run has it (the core-only lane, #13932, runs with no module)

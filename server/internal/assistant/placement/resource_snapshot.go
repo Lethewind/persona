@@ -17,6 +17,7 @@ type ResourceSnapshot struct {
 	device                assistantwire.Device
 	machine               *proto.Machine
 	dedicatedCapabilities []string
+	manifest              *proto.MachineCapabilityManifest
 }
 
 // NewResourceSnapshot constructs one machine resource snapshot.
@@ -29,6 +30,15 @@ func (s ResourceSnapshot) WithDedicatedCapabilities(caps []string) ResourceSnaps
 	s.dedicatedCapabilities = admissionline.NormalizeDedicatedCapabilities(caps)
 	return s
 }
+
+// WithCapabilityManifest returns a copy of s annotated with its cached read-only capability manifest.
+func (s ResourceSnapshot) WithCapabilityManifest(m *proto.MachineCapabilityManifest) ResourceSnapshot {
+	s.manifest = m
+	return s
+}
+
+// CapabilityManifest returns the cached read-only capability manifest attached to s, if any.
+func (s ResourceSnapshot) CapabilityManifest() *proto.MachineCapabilityManifest { return s.manifest }
 
 // Facts returns the machine's detailed facts for the machines_list tool.
 func (s ResourceSnapshot) Facts() MachineFacts { return s.facts }
@@ -44,7 +54,10 @@ func SilentNode(d assistantwire.Device, sample *proto.MetricSample, connectedAt,
 	if !d.Reachable || sample == nil {
 		return false, 0
 	}
-	last := time.Unix(sample.T, 0)
+	last := sample.ObservedAt()
+	if last.IsZero() {
+		return false, 0
+	}
 	if connectedAt.After(last) {
 		last = connectedAt
 	}
@@ -72,7 +85,11 @@ func RecordResourceSample(row *MachineFacts, sum *assistantwire.MachineResourceS
 	if sample == nil {
 		return
 	}
-	age := now.Sub(time.Unix(sample.T, 0)).Seconds()
+	obs := sample.ObservedAt()
+	if obs.IsZero() {
+		return
+	}
+	age := now.Sub(obs).Seconds()
 	if age < 0 {
 		row.SetSampleAgeSeconds(UnknownFact("sample_clock_in_future"))
 		row.SetSampleUnknown("sample_clock_in_future")
@@ -84,7 +101,7 @@ func RecordResourceSample(row *MachineFacts, sum *assistantwire.MachineResourceS
 	reason := "sample_stale"
 	if age <= 30 && d.Reachable {
 		reason = "metric_not_reported"
-		if !connectedAt.IsZero() && sample.T <= connectedAt.Unix() {
+		if !connectedAt.IsZero() && (obs.Before(connectedAt) || sample.ReceivedAt.IsZero() && obs.Unix() <= connectedAt.Unix()) {
 			reason = "sample_before_current_connection"
 		}
 	} else if age <= 30 {

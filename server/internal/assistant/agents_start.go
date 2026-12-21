@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/agentnaming"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/titlelang"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -58,6 +59,9 @@ func (s *Service) AgentStartParams(ctx context.Context, p AgentStartParams) (map
 	if resume == "" {
 		if err := s.models().ProjectStartSpec(ctx, p.MachineID, params); err != nil {
 			return nil, badRequest(err, s.appLang(ctx, p.Lang))
+		}
+		if err := s.models().CheckStartDirectory(ctx, p, s.taskDirectoryStatus); err != nil {
+			return nil, err
 		}
 	}
 	if launcher, _ := params["launcher"].(string); proto.IsExternalLauncher(launcher) {
@@ -145,7 +149,7 @@ func (s *Service) AgentStartParams(ctx context.Context, p AgentStartParams) (map
 // machine says its launcher) goes on Model Settings › Agents' launcher and model rather than plain claude, which may not be
 // signed in there (node/sendsafe.go resumeLauncher). When that cannot run as a launcher the message goes as it was.
 func (s *Service) AgentResumeParams(ctx context.Context, p AgentResumeParams) (map[string]any, error) {
-	if err := checkReservedWebBundleSessions(p.SessionID); err != nil {
+	if err := logicalhistory.CheckReservedWebBundleSessions(p.SessionID); err != nil {
 		return nil, badRequest(err, s.models().RequestCtxLang(ctx))
 	}
 	params := p.Params

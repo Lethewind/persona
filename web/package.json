@@ -10,7 +10,7 @@
     "pake:build": "node scripts/build-pake.mjs",
     "predev": "npm run pake:build",
     "dev": "vite",
-    "check:privacy": "python3 ../scripts/privacy_check.py",
+    "check:privacy": "python3 ../scripts/ci/web_privacy_check.py",
     "check:deps": "node scripts/installed-deps.mjs",
     "prebuild": "npm run check:privacy && npm run pake:build",
     "build": "node scripts/typecheck.mjs && node scripts/heap.mjs vite build && node scripts/build-subapps.mjs",

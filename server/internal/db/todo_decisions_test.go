@@ -18,6 +18,9 @@ func TestCommitTodoDecisionAnswer(t *testing.T) {
 	row := TodoDecisionRow{ID: "first", TodoID: id, AskID: key, Question: longCardQuestion(), Choice: "A", Source: DecisionCard, SourceMessage: key, CreatedAt: at}
 	receipt := map[string]string{"choice": "A", "answer": "A", "relay_text": "Selected A", "delivery": "pending"}
 	answer := map[string]any{"asked_at": at, "accepted_at": at, "chosen": "A", "answer_receipt": receipt}
+	if _, ok, err := d.CommitTodoDecisionAnswer(ctx, row, answer); ok || !errors.Is(err, ErrTodoStateConflict) {
+		t.Fatalf("missing card: %v, %v", ok, err)
+	}
 	asks := map[string]any{id: map[string]any{"asked_at": at.Add(time.Second)}, "other": map[string]any{"chosen": "keep"}}
 	if err := d.PutAcceptanceSettings(ctx, asks, nil); err != nil {
 		t.Fatal(err)

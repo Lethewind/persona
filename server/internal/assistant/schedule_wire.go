@@ -98,7 +98,7 @@ func (h scheduleHost) DefaultPermissionMode(ctx context.Context) string {
 }
 
 func (h scheduleHost) DirectionClearInProgress(ctx context.Context, machine string, id string) bool {
-	return h.s.directionClearInProgress(ctx, machine, id)
+	return h.s.logicalHistory().DirectionClearInProgress(ctx, machine, id)
 }
 
 func (h scheduleHost) DirectionTaskPrompt(ctx context.Context, t schedule.Task, due time.Time, now time.Time, loc *time.Location, manual bool, kb bool) string {
@@ -152,6 +152,11 @@ func (h scheduleHost) KeepWorkoutReceipt(ctx context.Context, t schedule.Task) e
 }
 
 func (h scheduleHost) KnownMain(ctx context.Context) (string, bool) { return h.s.knownMain(ctx) }
+
+func (h scheduleHost) SchedulesPaused(ctx context.Context) bool {
+	v, _ := h.s.settingsLastGood(ctx)
+	return schedulesPausedOf(v)
+}
 
 func (h scheduleHost) LastTurnItems(ctx context.Context, machine string, sid string) ([]proto.Item, bool) {
 	return h.s.lastTurnItems(ctx, machine, sid)
@@ -253,9 +258,17 @@ func (h scheduleHost) ScheduleConclusionRelay(ctx context.Context) (string, *boo
 	v, _ := h.s.settingsLastGood(ctx) // not settings: its hello would ask the nodes after every run
 	return v.OrchestrationPolicy, v.ScheduleConclusionRelay
 }
+func (h scheduleHost) MainBackgroundToNotifications(ctx context.Context) bool {
+	v, _ := h.s.settingsLastGood(ctx)
+	return v.mainBackgroundToNotifications()
+}
 
 func (h scheduleHost) ConversationLink(ctx context.Context, machine, sid string) (string, string) {
 	return h.s.openLink(ctx, machine, sid)
+}
+
+func (h scheduleHost) KeepConclusionLater(to, src, title, text, onceID string) (int, bool) {
+	return h.s.keepRelayLater(to, relayMsg{From: src, FromTitle: title, Tool: src, Text: text, OnceID: onceID, At: time.Now().UTC()})
 }
 
 func (h scheduleHost) ScheduleLauncherFallback(ctx context.Context) (string, *bool) {

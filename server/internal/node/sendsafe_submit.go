@@ -55,7 +55,7 @@ var (
 // box showing anything else is logged and counts as sent, as before. It returns the screen it read last ("" when
 // none), for afterPrompt. A finished pane is reported so afterPrompt can check for a transcript echo.
 func (n *Node) ensureSubmitted(ctx context.Context, pane, text string, typedAt time.Time, watch *promptWatch) (string, error) {
-	if !waitGrace(ctx, watch) {
+	if !waitGrace(ctx, watch, submitGrace) {
 		return "", nil
 	}
 	end := typedAt.Add(submitWindow)
@@ -118,27 +118,26 @@ func (n *Node) ensureSubmitted(ctx context.Context, pane, text string, typedAt t
 			}
 			return last, nil
 		}
-		select {
-		case <-ctx.Done():
+		// the next look at the box: after submitPoll, or as soon as the transcript has the prompt (#36087)
+		if !waitGrace(ctx, watch, submitPoll) {
 			return last, nil
-		case <-time.After(submitPoll):
 		}
 	}
 }
 
-// waitGrace waits out submitGrace, or less once watch shows the transcript took the prompt (#1707): Claude usually
-// writes it well within a second, and the rest of the grace only guards prompts the transcript never gets (one stuck in
-// the box, one a guide took), which still wait all of it. The one screen read after it still looks for a guide. No
-// watch, or no confirming (submitWindow 0): the whole grace, as before. False when ctx ended.
-func waitGrace(ctx context.Context, watch *promptWatch) bool {
-	end := time.Now().Add(submitGrace)
-	look := submitGrace
+// waitGrace waits out d (submitGrace, or submitPoll between looks at the box), or less once watch shows the transcript
+// took the prompt (#1707, #36087): Claude usually writes it well within a second, and the rest only guards prompts the
+// transcript never gets (one stuck in the box, one a guide took), which still wait all of it. The screen read after it
+// still looks for a guide. No watch, or no confirming (submitWindow 0): all of d, as before. False when ctx ended.
+func waitGrace(ctx context.Context, watch *promptWatch, d time.Duration) bool {
+	end := time.Now().Add(d)
+	look := d
 	if submitWindow > 0 && watch.usable() {
 		look = graceLook
 	}
 	for {
 		left := time.Until(end)
-		if left <= 0 || look < submitGrace && watch.took() {
+		if left <= 0 || look < d && watch.took() {
 			return true
 		}
 		select {

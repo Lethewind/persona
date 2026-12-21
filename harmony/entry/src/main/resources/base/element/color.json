@@ -22,7 +22,7 @@
     },
     {
       "name": "project_card_secondary",
-      "value": "#993C3C43"
+      "value": "#BF3C3C43"
     },
     {
       "name": "project_card_tertiary",
@@ -190,7 +190,7 @@
     },
     {
       "name": "persona_dock_warning",
-      "value": "#B35400"
+      "value": "#9E4A00"
     },
     {
       "name": "persona_dock_secondary_surface",
@@ -202,7 +202,7 @@
     },
     {
       "name": "task_failure_secondary",
-      "value": "#66000000"
+      "value": "#A6000000"
     },
     {
       "name": "phone_readiness_surface",
@@ -254,7 +254,7 @@
     },
     {
       "name": "decision_header_secondary",
-      "value": "#8A2B2B2E"
+      "value": "#B32B2B2E"
     },
     {
       "name": "decision_header_chip",
@@ -402,7 +402,7 @@
     },
     {
       "name": "persona_secondary_glass_ink",
-      "value": "#80000000"
+      "value": "#A6000000"
     },
     {
       "name": "persona_surface_transparent",

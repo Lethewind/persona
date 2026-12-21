@@ -73,7 +73,7 @@ func scanExtensionGlue(t *testing.T, pkg string, files map[string][]byte) extens
 }
 
 var standardExtensionAPI = []string{
-	"field DisableBuiltinHandoff", "field EnabledByDefault", "field Locales", "field Manifest",
+	"field AutoHandoff", "field DisableBuiltinHandoff", "field EnabledByDefault", "field Locales", "field Manifest",
 	"field Module", "field Run", "field Subcommand", "field Summary",
 	"func RegisterStandard", "func StandardExtensions", "struct StandardExtension",
 }
@@ -302,7 +302,7 @@ type StandardExtension struct {
 	Module, Subcommand, Summary, Extra, private string
 	Manifest []byte
 	Locales map[string][]byte
-	EnabledByDefault, DisableBuiltinHandoff bool
+	EnabledByDefault, DisableBuiltinHandoff, AutoHandoff bool
 	*ExtraHooks
 }
 func RegisterStandard(StandardExtension) {}

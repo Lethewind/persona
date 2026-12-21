@@ -564,6 +564,14 @@ func (d *ExecDecl) foldDispatchHealth(rec LauncherHealth, now time.Time) {
 	}
 	d.unhealthyPairs[rec.Machine] = append(d.unhealthyPairs[rec.Machine], [2]string{rt, channel})
 	d.unhealthyPairKinds[rec.Machine] = append(d.unhealthyPairKinds[rec.Machine], kind)
+	if d.unhealthyPairRoutes == nil {
+		d.unhealthyPairRoutes = map[string][]LauncherHealth{}
+	}
+	var route LauncherHealth
+	if rec.RouteModelOnly() {
+		route = rec
+	}
+	d.unhealthyPairRoutes[rec.Machine] = append(d.unhealthyPairRoutes[rec.Machine], route)
 }
 
 // unhealthyPairOf maps one failing LauncherHealth record to the (runtime, channel) pair it affects,

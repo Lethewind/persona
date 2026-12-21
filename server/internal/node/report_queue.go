@@ -37,7 +37,7 @@ func (n *Node) replayWorkerReport(ctx context.Context, raw any) ([]byte, error) 
 	if !ok {
 		return nil, errors.New("invalid report envelope")
 	}
-	if req.Kind == nodeclient.BoundReport {
+	if req.Kind == nodeclient.BoundReport || req.Kind == nodeclient.ReadonlyStopReport {
 		return n.forwardBoundReport(ctx, req)
 	}
 	if !n.queuedReportCallerAllowed(req) {

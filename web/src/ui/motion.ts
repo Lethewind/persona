@@ -284,15 +284,36 @@ const NONE: ReadonlySet<string> = new Set();
  * while `held`, where each row under `root` (`data-row-key`) is drawn is noted, relative to `root` so a scroll changes
  * nothing; released, each one the new order moved slides from there to its place over MOVE_MS, transforms only. A row
  * that was not there just appears. Nothing moves with reduced motion or without Web Animations.
+ * The places are noted when the hold begins; while it lasts, a render notes them again after the next paint, when
+ * the page is already laid out. Reading them in the render's own layout effect made every render of the sidebar (a
+ * push, a click on a row) lay out the whole page (#36378).
  */
 export function useReorderGlide(root: RefObject<HTMLElement | null>, held: boolean): void {
   const before = useRef<Map<string, number> | null>(null);
-  useLayoutEffect(() => {
-    const el = root.current;
-    if (!el || (!held && !before.current)) return;
+  // the note waiting for its paint; dropped (set to null) by a release, which reads the places itself
+  const pending = useRef<object | null>(null);
+  // where each row is drawn, relative to the root's top
+  const rowPlaces = (el: HTMLElement) => {
     const rows = [...el.querySelectorAll<HTMLElement>("[data-row-key]")];
     const top = el.getBoundingClientRect().top;
-    const places = new Map(rows.map((row): [string, number] => [row.dataset.rowKey ?? "", row.getBoundingClientRect().top - top]));
+    return { rows, places: new Map(rows.map((row): [string, number] => [row.dataset.rowKey ?? "", row.getBoundingClientRect().top - top])) };
+  };
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (el && held && before.current) {
+      // one note after the next paint covers every render until then (unmounted by then, root.current is null)
+      if (pending.current) return;
+      const note = (pending.current = {});
+      requestAnimationFrame(() => setTimeout(() => {
+        if (pending.current !== note) return;
+        pending.current = null;
+        if (root.current) before.current = rowPlaces(root.current).places;
+      }, 0));
+      return;
+    }
+    pending.current = null;
+    if (!el || (!held && !before.current)) return;
+    const { rows, places } = rowPlaces(el);
     if (held) {
       before.current = places;
       return;
@@ -308,6 +329,7 @@ export function useReorderGlide(root: RefObject<HTMLElement | null>, held: boole
     }
   });
 }
+
 
 /** A thing that just came in or changed: it fades in (opacity only, nothing moves). */
 export const fadeInStyle = (ms = ENTER_MS): React.CSSProperties => ({ animation: `fade-in ${ms}ms ${EASE} both` });

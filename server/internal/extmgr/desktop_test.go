@@ -174,3 +174,37 @@ func TestKeepDesktopKeepsTheNewest(t *testing.T) {
 		t.Fatal("the same again is no change")
 	}
 }
+
+// A Windows computer is reported the same way: its node probes its own loopback, and a VNC server that greets there
+// (TightVNC, TigerVNC or UltraVNC on 5900, offering VNC Authentication) opens the screen port with no plugin on. A Mac
+// keeps its live screen on the plugins (the "mac" case above).
+func TestWindowsDesktopVNCProjection(t *testing.T) {
+	ctx := context.Background()
+	h := newTestManager(t)
+	tight := proto.Desktop{
+		VNC: true, Port: 5900, Version: "RFB 003.008", SecurityTypes: []int{2},
+		ScreenVideo: &proto.ScreenVideo{Version: 1, Codecs: []string{"h264"}, Permission: "granted"},
+		Checked:     time.Now(),
+	}
+	box, asked := desktopNode(t, h, "win", "windows", &tight)
+	if d, port := shownDesktop(t, h, box); d == nil || d.VNC || port {
+		t.Fatalf("before the node is asked: a Desktop without VNC, the port shut: %+v %v", d, port)
+	}
+	d := h.refreshDesktop(ctx, box)
+	if d == nil || !d.VNC || d.Port != 5900 || d.Version != "RFB 003.008" || len(d.SecurityTypes) != 1 || d.SecurityTypes[0] != 2 || asked() != 1 {
+		t.Fatalf("the node's handshake: %+v (asked %d)", d, asked())
+	}
+	got, port := shownDesktop(t, h, box)
+	if got == nil || !got.VNC || got.Port != 5900 || !port {
+		t.Fatalf("the report carries it and opens the screen port: %+v %v", got, port)
+	}
+	if got.ScreenVideo == nil || got.ScreenVideo.Version != 1 || got.ScreenVideo.Permission != "granted" {
+		t.Fatalf("the report carries the hardware video channel the node advertises: %+v", got.ScreenVideo)
+	}
+	if shownComputer(t, h, box) != nil || shownBrowser(t, h, box) != nil {
+		t.Fatal("nothing Mac-specific comes with it")
+	}
+	if h.portAllowed(box, screenPort) {
+		t.Fatal("the Mac-only extras behind portAllowed (clipboard, Phone Screen) stay shut")
+	}
+}

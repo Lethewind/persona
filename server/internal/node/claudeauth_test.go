@@ -1,3 +1,5 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
@@ -446,22 +448,9 @@ func TestClaudeAuthStatusAssistantConversationProfile(t *testing.T) {
 
 // A wrapper launcher that sets its own CLAUDE_CONFIG_DIR checks that profile rather than Persona's private profile.
 func TestClaudeAuthStatusAssistantWrapperLauncher(t *testing.T) {
-	resetLauncherCache := func(t *testing.T) {
-		t.Helper()
-		launcherCache.Lock()
-		oldAt, oldList := launcherCache.at, launcherCache.list
-		launcherCache.at, launcherCache.list = time.Time{}, nil
-		launcherCache.Unlock()
-		t.Cleanup(func() {
-			launcherCache.Lock()
-			launcherCache.at, launcherCache.list = oldAt, oldList
-			launcherCache.Unlock()
-		})
-	}
-
 	t.Run("explicit-wrapper-dir", func(t *testing.T) {
 		f := newAuthProfileFixture(t)
-		resetLauncherCache(t)
+		shellLaunchersOf(t) // no list: the shell is read
 		wrapperDir := filepath.Join(f.home, "wrapper-profile")
 		writeFile(t, filepath.Join(f.home, ".zshrc"),
 			"_claude_launchers() { echo work; }\n"+
@@ -482,7 +471,7 @@ func TestClaudeAuthStatusAssistantWrapperLauncher(t *testing.T) {
 
 	t.Run("default-fallback-wrapper-dir", func(t *testing.T) {
 		f := newAuthProfileFixture(t)
-		resetLauncherCache(t)
+		shellLaunchersOf(t) // no list: the shell is read
 		wrapperDir := filepath.Join(f.home, "wrapper-fallback-profile")
 		writeFile(t, filepath.Join(f.home, ".zshrc"),
 			"_claude_launchers() { echo workfb; }\n"+

@@ -130,6 +130,22 @@ func (p Pending) RunPath() string {
 	return p.Target
 }
 
+// HistorySource classifies where the update came from for the update history.
+func (p Pending) HistorySource() string {
+	if p.Development != nil {
+		return "web-dev"
+	}
+	return "release"
+}
+
+// HistoryCommit reports the development checkout commit a web development update was built from.
+func (p Pending) HistoryCommit() string {
+	if p.Development != nil {
+		return p.Development.Commit
+	}
+	return ""
+}
+
 // Swapped is one program swapped with the hub: Prev is the one to go back to, "" when there was none (going back
 // removes it). The zero Swapped is a swap that changed nothing.
 type Swapped struct {

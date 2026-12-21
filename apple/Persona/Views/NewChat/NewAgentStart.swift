@@ -101,8 +101,11 @@ nonisolated enum NewAgentStart {
 
     /// Whether a candidate folder is usable as an automatic default (valid absolute directory and not a Codex scratch folder).
     static func usableProjectFolder(_ path: String?) -> String? {
-        guard let valid = validAbsoluteFolder(path), !isCodexScratchFolder(valid) else { return nil }
-        return valid
+        guard let valid = validAbsoluteFolder(path), !isCodexScratchFolder(valid),
+              let canonical = canonicalDirectory(valid) else { return nil }
+        // Cache contents can disappear at any time. Manual selections are still allowed.
+        let key = isWindowsCanonical(canonical) ? canonical.lowercased() : canonical
+        return key.split(separator: "/").contains(".cache") ? nil : valid
     }
 
     /// Whether `path` looks like an ephemeral git worktree directory, matching web's `isWorktreePath`.
@@ -286,5 +289,35 @@ nonisolated enum NewAgentStart {
             }
         }
         return 0
+    }
+}
+
+nonisolated extension APIClient {
+    /// A stat timeout and a private path also return "missing". Only the
+    /// owning node's explicit confirmation can invalidate a remembered path.
+    func unavailableStartFolders(machine: String, paths: [String]) async -> Set<String> {
+        struct Answer: Decodable {
+            struct Row: Decodable {
+                let path: String
+                let kind: String
+                let missingConfirmed: Bool?
+                enum CodingKeys: String, CodingKey {
+                    case path, kind
+                    case missingConfirmed = "missing_confirmed"
+                }
+            }
+            let stats: [Row]
+        }
+        guard !paths.isEmpty,
+              let data = try? await request("GET", "/api/v1/machines/\(machine)/stat",
+                                            repeated: paths.map { URLQueryItem(name: "path", value: $0) }, timeout: 2),
+              let reply = try? JSONDecoder().decode(Answer.self, from: data)
+        else { return [] }
+        return Set(reply.stats.compactMap { row in
+            guard paths.contains(row.path),
+                  row.kind == "file" || (row.kind == "missing" && row.missingConfirmed == true)
+            else { return nil }
+            return row.path
+        })
     }
 }

@@ -40,7 +40,7 @@ func TestDetachedWaitingRestartPostgres(t *testing.T) {
 				ft.s.fleet.mu.Lock()
 				card := ft.s.fleet.interactions[ix.ID]
 				deadline := card.ix.ExpiresAt
-				card.prepared.decisionTimer.Stop()
+				card.prepared.DecisionTimer.Stop()
 				ft.s.fleet.mu.Unlock()
 				switch decision {
 				case "applying":
@@ -191,9 +191,9 @@ func TestDetachedWaitingRestartPostgres(t *testing.T) {
 					t.Fatalf("owner result = %q", result)
 				}
 				waitFor(t, "completion of approval delivery", func() bool {
-					s.approvals.mu.Lock()
-					defer s.approvals.mu.Unlock()
-					return !s.approvals.delivering
+					s.approvals.Mu.Lock()
+					defer s.approvals.Mu.Unlock()
+					return !s.approvals.Delivering
 				})
 				s = restart()
 				changed := exact
@@ -423,10 +423,10 @@ func newWaitingRecoveryTest(t *testing.T, cards ...proto.Interaction) (*Service,
 
 func assertRecoveryDeliveryOpen(t *testing.T, s *Service) {
 	t.Helper()
-	s.approvals.mu.Lock()
-	defer s.approvals.mu.Unlock()
-	if s.approvals.recovering || !s.approvals.recoveryDone {
-		t.Fatalf("recovery blocked delivery: recovering=%v done=%v", s.approvals.recovering, s.approvals.recoveryDone)
+	s.approvals.Mu.Lock()
+	defer s.approvals.Mu.Unlock()
+	if s.approvals.Recovering || !s.approvals.RecoveryDone {
+		t.Fatalf("recovery blocked delivery: recovering=%v done=%v", s.approvals.Recovering, s.approvals.RecoveryDone)
 	}
 }
 

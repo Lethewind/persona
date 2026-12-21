@@ -1,6 +1,7 @@
 import { storedValue, storeValue } from "./compatibility";
 // "Personal agents": the Lark gateway's paired personal agents through the hub's /api/v1/agents (docs/protocol/protocol.md). A session id is
 // "<source>:<sessionKey>" and bridge keys contain "/", so the whole id is percent-encoded in paths.
+// What only the Agents page and the cards around it use is in lib/agent-more.ts, which loads with them.
 import { useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { api, credentialOwner, errorText, invalidateInFlightGets } from "./api";
@@ -60,26 +61,6 @@ export interface QuotaGauge {
   percent: number;
   tone: QuotaTone;
   resetsAt?: number;
-}
-
-const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
-
-/** The charge to draw for a quota, or null when there is no figure to draw (no quota, or neither remaining nor percent
- * and not exhausted). `show: false` is not a reason to hide it: accounts made before the switch say false by default. */
-export function quotaGauge(q: AgentQuota | null | undefined): QuotaGauge | null {
-  if (!q || typeof q !== "object") return null;
-  const exhausted = q.state === "exhausted";
-  let level: number | null = null;
-  if (finite(q.percent)) level = q.percent / 100;
-  else if (finite(q.remaining)) level = q.remaining > 1 ? q.remaining / 100 : q.remaining;
-  else if (exhausted) level = 0;
-  if (level === null) return null;
-  level = Math.min(1, Math.max(0, level));
-  if (exhausted) level = 0;
-  const percent = Math.round(level * 100);
-  const tone: QuotaTone = q.stale || q.state === "stale" ? "stale" : level <= 0 ? "exhausted" : level <= 0.2 || q.state === "low" ? "low" : "ok";
-  const reset = typeof q.resetsAt === "string" ? Date.parse(q.resetsAt) : q.resetsAt;
-  return { level, percent, tone, ...(finite(reset) && reset > 0 ? { resetsAt: reset } : {}) };
 }
 
 // Blocks are open-ended: text and tool-call are known, anything else is shown raw.
@@ -168,27 +149,6 @@ export function fetchSources() {
   return api<{ sources: AgentSourceStatus[] | null }>("/agents").then((r) => r.sources ?? []);
 }
 
-export function fetchMessages(id: string, cursor?: string, limit = 50, signal?: AbortSignal) {
-  const q = new URLSearchParams({ limit: String(limit) });
-  if (cursor) q.set("cursor", cursor);
-  return api<MessagePage>(`${agentPath(id)}/messages?${q}`, { signal }).then((p) => ({ ...p, messages: p.messages ?? [] }));
-}
-
-export const personalAgentDraftKey = (id: string) => `agent:${id}`;
-
-export function fetchAgentOutbox(id: string, limit = 100) {
-  const q = new URLSearchParams({ session_id: id, limit: String(limit) });
-  return api<{ outbox: AgentOutboxEntry[] | null }>(`/agents/outbox?${q}`).then((r) => ({ ...r, outbox: r.outbox ?? [] }));
-}
-
-export function sendMessage(id: string, clientId: string, text: string) {
-  return api<SendResult>(`${agentPath(id)}/messages`, { method: "POST", json: { clientId, text, origin: "app" } });
-}
-
-export function markRead(id: string) {
-  return api(`${agentPath(id)}/read`, { method: "POST" });
-}
-
 // "Remove from list" (POST …/hide): the conversation stays in its source and comes back by itself when it gets a new
 // message; …/unhide brings it back by hand. Hidden ones are left out of the list and its counts by the hub.
 export function hideSession(id: string) {
@@ -196,9 +156,6 @@ export function hideSession(id: string) {
 }
 export function unhideSession(id: string) {
   return api(`${agentPath(id)}/unhide`, { method: "POST" });
-}
-export function fetchHiddenSessions() {
-  return api<{ sessions: AgentSession[] | null }>("/agents/hidden").then((r) => r.sessions ?? []);
 }
 
 // Removed here and not yet re-pulled from the hub: rows leave the list at once, and come back if the hub refuses.
@@ -225,14 +182,6 @@ export interface HideDeps {
   refresh: () => Promise<unknown>;
   notify: (text: string, tone: "ok" | "error", action?: { label: string; run: () => void }) => void;
 }
-
-/** The hub and the toasts, for the app; tests pass their own. */
-export const personalHideDeps: HideDeps = {
-  hide: hideSession,
-  unhide: unhideSession,
-  refresh: () => refreshAgentSessions(),
-  notify: (text, tone, action) => toast(text, tone, action),
-};
 
 /** "Remove from list": the row goes at once; the toast offers Undo; a refusal puts it back and says why. */
 export async function removeAgentSession(s: Pick<AgentSession, "id" | "title">, deps: HideDeps): Promise<boolean> {
@@ -329,69 +278,12 @@ export function accountAvatar(
 
 export const totalUnread = (list: AgentSession[]) => list.reduce((n, s) => n + (s.unreadCount || 0), 0);
 
-// Pages come back in position order with the odd swap: merge by externalId, newest copy wins, sort by position.
-export function mergeMessages(a: AgentMessage[], b: AgentMessage[]): AgentMessage[] {
-  const m = new Map<string, AgentMessage>();
-  for (const x of [...a, ...b]) m.set(x.externalId, x);
-  return [...m.values()].sort((x, y) => x.position - y.position || x.createTimeMs - y.createTimeMs);
-}
-
 export type BlockView =
   | { kind: "text"; text: string }
   | { kind: "reaction"; emoji: string }
   | { kind: "tool"; name: string; detail: string }
   | { kind: "attachment"; name: string; image: boolean; url: string | null }
   | { kind: "raw"; json: string };
-
-/** An attachment's `url` when it is an absolute https:// address with a host and no credentials, else null: a
- *  `javascript:`, `data:`, `file:`, plain `http:` or relative value is never loaded or linked. */
-export function safeAttachmentURL(raw: unknown): string | null {
-  if (typeof raw !== "string" || !raw.trim()) return null;
-  let u: URL;
-  try {
-    u = new URL(raw.trim());
-  } catch {
-    return null;
-  }
-  if (u.protocol !== "https:" || !u.hostname || u.username || u.password) return null;
-  return u.href;
-}
-
-/** Whether an attachment's `kind` names an image: "image" or a MIME type under image/. */
-export function isImageAttachmentKind(kind: unknown): boolean {
-  if (typeof kind !== "string") return false;
-  const k = kind.trim().toLowerCase();
-  return k === "image" || k.startsWith("image/");
-}
-
-/** The name an attachment shows: the last part of its `name` (a source may send a whole path on its computer, which is
- *  never shown), else of its safe URL's path, else "". Control characters are dropped and the result is capped. */
-export function attachmentName(name: unknown, url: string | null): string {
-  const base = (s: string) => s.split(/[\\/]/).filter(Boolean).pop() ?? "";
-  const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 200);
-  const own = typeof name === "string" ? clean(base(name)) : "";
-  if (own) return own;
-  if (!url) return "";
-  try {
-    return clean(base(decodeURIComponent(new URL(url).pathname)));
-  } catch {
-    return clean(base(new URL(url).pathname));
-  }
-}
-
-export function blockView(b: AgentBlock): BlockView {
-  if (b.type === "text" && typeof b.text === "string") return { kind: "text", text: b.text };
-  if (b.type === "reaction" && typeof b.emoji === "string" && b.emoji) return { kind: "reaction", emoji: b.emoji };
-  if (b.type === "tool-call" || b.type === "tool_call") {
-    const { type: _t, name, ...rest } = b;
-    return { kind: "tool", name: String(name ?? "tool"), detail: Object.keys(rest).length ? JSON.stringify(rest, null, 2) : "" };
-  }
-  if (b.type === "attachment") {
-    const url = safeAttachmentURL(b.url);
-    return { kind: "attachment", name: attachmentName(b.name, url), image: isImageAttachmentKind(b.kind), url };
-  }
-  return { kind: "raw", json: JSON.stringify(b, null, 2) };
-}
 
 export const messageText = (m: AgentMessage) => m.blocks.filter((b) => b.type === "text").map((b) => b.text ?? "").join("\n");
 
@@ -530,16 +422,6 @@ export function agentsChanged(ids: string[]) {
 }
 
 const changedListeners = new Set<(ids: string[]) => void>();
-export function onAgentsChanged(l: (ids: string[]) => void) {
-  changedListeners.add(l);
-  return () => {
-    changedListeners.delete(l);
-  };
-}
-
-export function setLocalRead(id: string) {
-  if (list.sessions.some((s) => s.id === id && s.unreadCount)) emit({ sessions: list.sessions.map((s) => (s.id === id ? { ...s, unreadCount: 0 } : s)) });
-}
 
 export function resetAgents() {
   bounded = false;
@@ -596,10 +478,6 @@ export const isDefaultView = (p: AgentPrefs) => {
   const v = viewOf(p);
   return v.group === DEFAULT_VIEW.group && v.sort === DEFAULT_VIEW.sort && v.show === DEFAULT_VIEW.show && !v.providers.length;
 };
-
-export const GROUP_LABEL: Record<GroupBy, string> = { date: t("lib-agents.group_date"), provider: t("lib-agents.group_provider"), none: t("lib-agents.group_none") };
-export const SORT_LABEL: Record<SortBy, string> = { updated: t("lib-agents.sort_updated"), unread: t("lib-agents.sort_unread"), name: t("lib-agents.sort_name") };
-export const SHOW_LABEL: Record<ShowMode, string> = { all: t("lib-agents.show_all"), unread: t("lib-agents.show_unread"), sendable: t("lib-agents.show_sendable") };
 
 export interface SessionGroup {
   key: string; // "pinned", "sec:<id>", "p:<provider>", "d:<bucket>", "all"
@@ -673,26 +551,8 @@ export function arrangeSessions(list: AgentSession[], prefs: AgentPrefs, q = "",
 export function togglePin(p: AgentPrefs, id: string): AgentPrefs {
   return { ...p, pins: p.pins.includes(id) ? p.pins.filter((x) => x !== id) : [id, ...p.pins] };
 }
-export function assignSection(p: AgentPrefs, id: string, section: string | null): AgentPrefs {
-  const assign = { ...p.assign };
-  if (section) assign[id] = section;
-  else delete assign[id];
-  return { ...p, assign };
-}
-export function addSection(p: AgentPrefs, name: string, id = `s${Date.now().toString(36)}`): AgentPrefs {
-  return { ...p, sections: [...p.sections, { id, name: name.trim() }] };
-}
 export function removeSection(p: AgentPrefs, id: string): AgentPrefs {
   return { ...p, sections: p.sections.filter((s) => s.id !== id), assign: Object.fromEntries(Object.entries(p.assign).filter(([, v]) => v !== id)) };
-}
-// "Reset to default" resets the view only; pins and sections stay.
-export const resetView = (p: AgentPrefs): AgentPrefs => ({ ...p, view: {} });
-export function setView(p: AgentPrefs, patch: AgentListView): AgentPrefs {
-  return { ...p, view: { ...p.view, ...patch } };
-}
-export function toggleProvider(p: AgentPrefs, provider: string): AgentPrefs {
-  const cur = viewOf(p).providers;
-  return setView(p, { providers: cur.includes(provider) ? cur.filter((x) => x !== provider) : [...cur, provider] });
 }
 
 export function normalizePrefs(x: Partial<AgentPrefs> | null | undefined): AgentPrefs {
@@ -788,3 +648,7 @@ export function useAgentPrefs(): AgentPrefs {
     () => prefs,
   );
 }
+
+// The session list's state, for lib/agent-more.ts only: the Agents page's half, which loads with the page rather than
+// with the first screen.
+export { list, emit, changedListeners };

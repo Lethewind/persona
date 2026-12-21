@@ -66,7 +66,8 @@ describe("task wait information", () => {
     await act(async () => button(t("assistant-tasks.retry"))!.click());
     expect(fetchMock.mock.calls.some(([url, request]) => (String(url).endsWith("/tasks/wait-1/retry") || String(url).endsWith("/todos/wait-1/retry")) && request.method === "POST")).toBe(true);
     await act(async () => button(t("assistant-tasks.cancel_start"))!.click());
-    expect(fetchMock.mock.calls.some(([url, request]) => String(url).endsWith("/todos/wait-1") &&
+    // W2-S5a: the cancel/close PATCH goes to the canonical /tasks item twin first.
+    expect(fetchMock.mock.calls.some(([url, request]) => String(url).endsWith("/tasks/wait-1") &&
       request.method === "PATCH" && request.body === JSON.stringify({ done: true }))).toBe(true);
   });
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/workspace/gitops"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -446,9 +447,9 @@ func TestGitReviewBigFiles(t *testing.T) {
 	}
 
 	// a full page: the files after it come without their hunks, to be asked for
-	saved := reviewPage
-	t.Cleanup(func() { reviewPage = saved })
-	reviewPage = reviewBudget{left: 8, fileBytes: 1 << 20, fileLines: 1 << 20}
+	saved := gitops.ReviewPage
+	t.Cleanup(func() { gitops.ReviewPage = saved })
+	gitops.ReviewPage = gitops.NewReviewBudget(8, 1<<20, 1<<20)
 	r.write("big.txt", reviewLines(4000, "old"))
 	res = r.review(proto.ReviewUncommitted, "")
 	if f := fileOf(t, res, "small.txt"); f.Big || len(f.Hunks) != 1 {
@@ -494,9 +495,9 @@ func TestGitReviewTypeChange(t *testing.T) {
 	}
 
 	// both halves count against the one file's share: three lines over a share of two make it Big
-	saved := reviewPage
-	t.Cleanup(func() { reviewPage = saved })
-	reviewPage = reviewBudget{left: 1 << 20, fileBytes: 1 << 20, fileLines: 2}
+	saved := gitops.ReviewPage
+	t.Cleanup(func() { gitops.ReviewPage = saved })
+	gitops.ReviewPage = gitops.NewReviewBudget(1<<20, 1<<20, 2)
 	res = r.review(proto.ReviewUncommitted, "")
 	if f := fileOf(t, res, "link"); !f.Big || len(f.Hunks) != 0 {
 		t.Fatalf("type change over its share %+v", f)

@@ -446,7 +446,7 @@ func TestQueuedModelDoesNotApplyWhileDriving(t *testing.T) {
 	defer stopDriving()
 	f.setStatus(proto.StatusIdle)
 	rowOf(t, n, sidA)
-	if !events.urgent.Load() || !events.drained() {
+	if !events.Urgent() || !events.Drained() {
 		t.Fatal("the turn ending did not request an immediate refresh")
 	}
 	n.execution().Writes().Take(sidA)()

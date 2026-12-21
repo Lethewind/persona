@@ -12,6 +12,12 @@ import (
 	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 )
 
+// traexAgent is the canonical closed-set TRAE family id carried on the node's
+// string-typed agent fields. It stays as a thin alias so read-only history and
+// pane identification keep naming the family after the in-tree launch path moved
+// to the external runtime driver.
+const traexAgent = string(proto.DriverFamilyTraex)
+
 type traexHistoryRevisionCache struct {
 	stamp    string
 	byThread map[string]string

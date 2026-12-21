@@ -150,10 +150,11 @@ func SameLive(a, b *proto.SessionLive) bool {
 // MergeLive applies the retry-banner carry-over and the change/end gate of the
 // node's live watch. A retry banner has no counters of its own, so while it is
 // on screen the last ordinary metrics are kept; the current thinking state is
-// not carried over. It returns the line to emit, or nil when the watch has ended
-// or the line is unchanged from prev. The caller owns the ordering lock and
-// stores the returned line as the last one.
-func MergeLive(prev, l *proto.SessionLive, ended bool) *proto.SessionLive {
+// not carried over. It returns the line to emit and whether to emit it at all:
+// false when the watch has ended or the line is unchanged from prev. A nil line
+// with true is a line that went away: it goes out as live: null. The caller owns
+// the ordering lock and stores the returned line as the last one.
+func MergeLive(prev, l *proto.SessionLive, ended bool) (*proto.SessionLive, bool) {
 	if l != nil && l.RetryError != "" && prev != nil {
 		if l.Verb == "" {
 			l.Verb = prev.Verb
@@ -169,7 +170,7 @@ func MergeLive(prev, l *proto.SessionLive, ended bool) *proto.SessionLive {
 		}
 	}
 	if ended || SameLive(l, prev) {
-		return nil
+		return nil, false
 	}
-	return l
+	return l, true
 }

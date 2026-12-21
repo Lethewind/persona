@@ -150,7 +150,7 @@ func (c Component) finishSelectedStorage(ctx context.Context, st reclaimStore, c
 	r, _ := candidate.Snapshot()
 	req := r.Request()
 	req.Reclaim = &taskworkspace.ReclaimRequest{
-		Attempt: taskworkspace.ClaimAttempt(r), Targets: r.ReclaimClaim.Selected, Merges: merges, Abort: abort,
+		Attempt: taskworkspace.ClaimAttempt(r), Targets: r.ReclaimClaim.Selected, Merges: merges, Abort: abort, ReconcileLaunches: !abort,
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 33*time.Second)
 	reply, err := c.call(callCtx, taskworkspace.ReclaimSelectedMethod, req)

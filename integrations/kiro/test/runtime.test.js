@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { KiroAcp } from '../lib/acp.js'
-import { normalizeCwd } from '../lib/catalog.js'
+import { effortsFor, normalizeCwd } from '../lib/catalog.js'
 import { stateHome } from '../lib/identity.js'
 import { addItem, reconcileReplay, toolName, transcript } from '../lib/items.js'
 import { childEnv, createKiroRuntime } from '../lib/runtime.js'
@@ -15,6 +15,16 @@ import { childEnv, createKiroRuntime } from '../lib/runtime.js'
 const fixture = fileURLToPath(new URL('./acp-fixture.mjs', import.meta.url))
 const usageFeatures = ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'keep_sessions', 'usage_windows']
 const sessionText = (sessionUpdate, text) => ({ sessionUpdate, content: { type: 'text', text } })
+const effortCatalog = {
+  models: [
+    { model_id: 'claude-opus-5.5', model_name: 'Claude Opus 5.5' },
+    { model_id: 'claude-opus-4.6', model_name: 'Claude Opus 4.6' },
+    { model_id: 'gpt-5.6-sol', model_name: 'GPT-5.6 Sol' },
+    { model_id: 'claude-haiku-4.5', model_name: 'Claude Haiku 4.5' },
+  ],
+  default_model: 'auto',
+}
+const effortEnv = { KIRO_TEST_MODELS: JSON.stringify(effortCatalog) }
 // Windows keeps a worker's cwd locked for a moment after the process exits.
 const removeRoot = (root) => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 
@@ -940,14 +950,27 @@ test('the launcher lists Kiro models and offers Launcher default and Allow all',
     name: 'kiro', agent: 'kiro', display_name: 'Kiro CLI', prompt_optional: true, assistant: true,
     permission_modes: ['default', 'bypassPermissions'],
     models: [
-      { id: 'auto', name: 'auto', default: true },
-      { id: 'model-a', name: 'Model A', default: false },
-      { id: 'model-b', name: 'Model B', default: false },
+      { id: 'auto', name: 'auto', default: true, context_window: 1000000 },
+      { id: 'model-a', name: 'Model A', default: false, context_window: 200000 },
+      { id: 'model-b', name: 'Model B', default: false, context_window: 986000 },
     ],
   }])
   assert.equal(node.hello.caps.modes, true)
   assert.equal(node.hello.caps.model, true)
   assert.equal(node.hello.caps.models, true)
+})
+
+test('the effort table lists the levels each Kiro model accepts', () => {
+  const five = ['low', 'medium', 'high', 'xhigh', 'max']
+  const four = ['low', 'medium', 'high', 'max']
+  for (const id of ['claude-opus-5.5', 'claude-opus-5', 'claude-opus-4.8', 'claude-opus-4.7',
+    'claude-sonnet-5.5', 'claude-sonnet-5', 'gpt-5.6-terra', 'gpt-5.6-sol', 'gpt-5.6-luna']) {
+    assert.deepEqual(effortsFor(id), five, id)
+  }
+  for (const id of ['claude-opus-4.6', 'claude-sonnet-4.6']) assert.deepEqual(effortsFor(id), four, id)
+  for (const id of ['auto', 'claude-haiku-4.5', 'grok-code-fast-1', 'kimi-k2', 'amazon-ergo', '', undefined]) {
+    assert.equal(effortsFor(id), undefined, String(id))
+  }
 })
 
 test('a failed model listing keeps startup working with the default launcher model', async (t) => {
@@ -958,7 +981,18 @@ test('a failed model listing keeps startup working with the default launcher mod
   assert.deepEqual(node.hello.launchers[0].models, [{ id: 'auto', name: 'auto', default: true }])
 })
 
-test('a requested model is switched through ACP while effort is ignored', async (t) => {
+test('the launcher lists efforts only on models that accept them', async (t) => {
+  const { node } = await setup(t, { env: effortEnv })
+  const models = node.hello.launchers[0].models
+  const byId = Object.fromEntries(models.map((model) => [model.id, model]))
+  assert.deepEqual(byId['claude-opus-5.5'].efforts, ['low', 'medium', 'high', 'xhigh', 'max'])
+  assert.deepEqual(byId['claude-opus-4.6'].efforts, ['low', 'medium', 'high', 'max'])
+  assert.deepEqual(byId['gpt-5.6-sol'].efforts, ['low', 'medium', 'high', 'xhigh', 'max'])
+  assert.equal('efforts' in byId.auto, false)
+  assert.equal('efforts' in byId['claude-haiku-4.5'], false)
+})
+
+test('a requested model is switched through ACP while an effort it does not list is ignored', async (t) => {
   const { cwd, call } = await setup(t)
   const { session } = await call('session.start', {
     cwd, model: 'model-b', effort: 'high', permission_mode: 'bypassPermissions',
@@ -968,6 +1002,121 @@ test('a requested model is switched through ACP while effort is ignored', async 
   await call('session.send', { session_id: session.session_id, text: 'which model' })
   await until('switched model reply', async () => (await read()).at(-1)?.text === 'model: model-b')
   assert.equal((await call('session.items', { session_id: session.session_id })).items.at(-1).text, 'model: model-b')
+  await call('session.send', { session_id: session.session_id, text: 'which effort' })
+  await until('ignored effort reply', async () => (await read()).at(-1)?.text === 'effort: none')
+  assert.equal((await read()).at(-1).text, 'effort: none')
+})
+
+test('start passes --effort when the session model accepts the chosen level', async (t) => {
+  const { node, cwd, call } = await setup(t, { env: effortEnv })
+  const { session } = await call('session.start', {
+    cwd, model: 'claude-opus-5.5', effort: 'xhigh', permission_mode: 'bypassPermissions',
+  })
+  assert.equal(session.model, 'claude-opus-5.5')
+  assert.equal(session.effort, 'xhigh')
+  const row = () => node.last('runtime.sessions')?.sessions.find((item) => item.session_id === session.session_id)
+  await until('row reports effort', () => row()?.effort === 'xhigh')
+  const read = async () => (await call('session.items', { session_id: session.session_id })).items
+  await call('session.send', { session_id: session.session_id, text: 'which effort' })
+  await until('effort reply', async () => (await read()).at(-1)?.text === 'effort: xhigh')
+  assert.equal((await read()).at(-1).text, 'effort: xhigh')
+})
+
+test('start ignores an effort the model does not list and models without efforts', async (t) => {
+  const { cwd, call } = await setup(t, { env: effortEnv })
+  for (const request of [
+    { model: 'claude-opus-4.6', effort: 'xhigh' },
+    { model: 'claude-haiku-4.5', effort: 'high' },
+    { model: 'claude-opus-5.5', effort: 'ultra' },
+    { model: 'claude-opus-5.5' },
+  ]) {
+    const { session } = await call('session.start', { cwd, ...request, permission_mode: 'bypassPermissions' })
+    const label = JSON.stringify(request)
+    assert.equal(session.effort, undefined, label)
+    const read = async () => (await call('session.items', { session_id: session.session_id })).items
+    await call('session.send', { session_id: session.session_id, text: 'which effort' })
+    await until(`ignored effort reply ${label}`, async () => (await read()).at(-1)?.text === 'effort: none')
+    assert.equal((await read()).at(-1).text, 'effort: none', label)
+  }
+})
+
+test('switching to a model without levels clears the session effort', async (t) => {
+  const { node, cwd, call } = await setup(t, { env: effortEnv })
+  const { session } = await call('session.start', {
+    cwd, model: 'claude-opus-5.5', effort: 'xhigh', permission_mode: 'bypassPermissions',
+  })
+  const row = () => node.last('runtime.sessions')?.sessions.find((item) => item.session_id === session.session_id)
+  await until('row reports effort', () => row()?.effort === 'xhigh')
+  await call('session.modes', { session_id: session.session_id, model: 'claude-haiku-4.5' })
+  await until('effort cleared for a model without levels', () =>
+    row()?.model === 'claude-haiku-4.5' && row()?.effort === undefined)
+  assert.equal('effort' in row(), false)
+})
+
+test('a chosen effort is applied again when the session worker is loaded again', async (t) => {
+  const { cwd, call } = await setup(t, { env: effortEnv })
+  const stopped = []
+  const stop = KiroAcp.prototype.stop
+  t.mock.method(KiroAcp.prototype, 'stop', function () {
+    stopped.push(this)
+    return stop.call(this)
+  })
+  const { session } = await call('session.start', {
+    cwd, model: 'gpt-5.6-sol', effort: 'medium', permission_mode: 'bypassPermissions',
+  })
+  const read = async () => (await call('session.items', { session_id: session.session_id })).items
+  await call('session.send', { session_id: session.session_id, text: 'which effort' })
+  await until('effort reply', async () => (await read()).at(-1)?.text === 'effort: medium')
+  await until('idle worker retired', () => stopped.length > 0)
+  await call('session.send', { session_id: session.session_id, text: 'which effort' })
+  await until('effort after reload', async () => (await read()).at(-1)?.text === 'effort: medium')
+  assert.equal((await read()).at(-1).text, 'effort: medium')
+})
+
+test('changing effort in a running chat is refused and leaves the session unchanged', async (t) => {
+  const { node, cwd, call } = await setup(t, { env: effortEnv })
+  const { session } = await call('session.start', {
+    cwd, model: 'claude-opus-5.5', effort: 'high', permission_mode: 'bypassPermissions',
+  })
+  assert.equal(session.effort, 'high')
+  const row = () => node.last('runtime.sessions')?.sessions.find((item) => item.session_id === session.session_id)
+  await until('row reports effort', () => row()?.effort === 'high')
+  await assert.rejects(
+    call('session.modes', { session_id: session.session_id, effort: 'low', permission_mode: 'default' }),
+    (error) => error.code === 'unsupported' && /starting a session/i.test(error.message),
+  )
+  assert.equal(row().effort, 'high')
+  assert.equal(row().permission_mode, 'bypassPermissions')
+  await call('session.modes', { session_id: session.session_id, effort: 'high' })
+  const read = async () => (await call('session.items', { session_id: session.session_id })).items
+  await call('session.send', { session_id: session.session_id, text: 'which effort' })
+  await until('effort unchanged', async () => (await read()).at(-1)?.text === 'effort: high')
+  assert.equal((await read()).at(-1).text, 'effort: high')
+})
+
+test('an empty effort in session.modes is ignored while permission and model switches still apply', async (t) => {
+  const { node, cwd, call } = await setup(t, { env: effortEnv })
+  const { session } = await call('session.start', {
+    cwd, model: 'claude-opus-5.5', effort: 'high', permission_mode: 'bypassPermissions',
+  })
+  assert.equal(session.effort, 'high')
+  const row = () => node.last('runtime.sessions')?.sessions.find((item) => item.session_id === session.session_id)
+  await until('row reports effort', () => row()?.effort === 'high')
+  await call('session.modes', { session_id: session.session_id, effort: '', permission_mode: 'default' })
+  await until('permission mode switched with empty effort', () => row()?.permission_mode === 'default')
+  assert.equal(row().effort, 'high')
+  await call('session.modes', { session_id: session.session_id, effort: '', model: 'gpt-5.6-sol' })
+  await until('model switched with empty effort', () => row()?.model === 'gpt-5.6-sol')
+  assert.equal(row().effort, 'high')
+  for (const effort of ['low', 123]) {
+    await assert.rejects(
+      call('session.modes', { session_id: session.session_id, effort, permission_mode: 'bypassPermissions' }),
+      (error) => error.code === 'unsupported' && /starting a session/i.test(error.message),
+      `effort ${JSON.stringify(effort)}`,
+    )
+  }
+  assert.equal(row().permission_mode, 'default')
+  assert.equal(row().effort, 'high')
 })
 
 test('an unknown requested model is never sent and keeps the session on Kiro\'s default', async (t) => {
@@ -1043,6 +1192,83 @@ test('session.modes switches the model and the session row reports it', async (t
   await call('session.send', { session_id: session.session_id, text: 'which model' })
   await until('switched model reply', async () => (await read()).at(-1)?.text === 'model: model-a')
   assert.equal((await read()).at(-1)?.text, 'model: model-a')
+})
+
+test('a completed turn reports context usage and a model switch keeps the window that produced it', async (t) => {
+  const { node, cwd, call } = await setup(t, { env: { KIRO_TEST_CONTEXT_USAGE: '1.46' } })
+  const { session } = await call('session.start', { cwd, model: 'model-a', prompt: 'first' })
+  const row = () => node.last('runtime.sessions')?.sessions.find((item) => item.session_id === session.session_id)
+  await until('context usage after the turn', () => row()?.context_tokens === 2920)
+  assert.equal(row().context_window, 200000)
+  await call('session.modes', { session_id: session.session_id, model: 'model-b' })
+  await until('row reports the switched model', () => row()?.model === 'model-b')
+  assert.equal(row().context_tokens, 2920)
+  assert.equal(row().context_window, 200000)
+  const read = async () => (await call('session.items', { session_id: session.session_id })).items
+  await call('session.send', { session_id: session.session_id, text: 'second' })
+  await until('second reply', async () => (await read()).some((item) => item.text === 'echo: second'))
+  await until('new usage uses the new model', () => row()?.context_window === 986000)
+  assert.equal(row().context_tokens, 14396)
+})
+
+test('reopening a saved conversation restores the last context usage from Kiro\'s session file', async (t) => {
+  const { node, cwd, call, restart } = await setup(t, { env: { KIRO_TEST_CONTEXT_USAGE: '1.46' } })
+  const { session } = await call('session.start', { cwd, prompt: 'first' })
+  const id = session.session_id
+  const read = async () => (await call('session.items', { session_id: id })).items
+  const row = () => node.last('runtime.sessions')?.sessions.find((item) => item.session_id === id)
+  await until('reply', async () => (await read()).at(-1)?.text === 'echo: first')
+  await until('live context usage', () => row()?.context_tokens === 14600)
+  assert.equal(row().context_window, 1000000)
+  const pushedBefore = node.all('runtime.sessions').length
+  await restart()
+  await call('session.items', { session_id: id })
+  const restored = (await call('sessions.history', { since: new Date(0).toISOString() }))
+    .rows.find((item) => item.session_id === id)
+  assert.equal(restored.context_tokens, 14600)
+  assert.equal(restored.context_window, 1000000)
+  const pushed = () => node.all('runtime.sessions').slice(pushedBefore)
+    .flatMap((payload) => payload.sessions).filter((item) => item.session_id === id).at(-1)
+  await until('restored context usage pushed', () => pushed()?.model === 'auto')
+  assert.equal(pushed().context_tokens, 14600)
+  assert.equal(pushed().context_window, 1000000)
+})
+
+test('restoring a non-default model keeps the context window that produced the saved usage', async (t) => {
+  const { node, cwd, call, restart } = await setup(t, { env: { KIRO_TEST_CONTEXT_USAGE: '1.46' } })
+  const { session } = await call('session.start', { cwd, model: 'model-a', prompt: 'first' })
+  const id = session.session_id
+  const read = async () => (await call('session.items', { session_id: id })).items
+  const row = () => node.last('runtime.sessions')?.sessions.find((item) => item.session_id === id)
+  await until('reply', async () => (await read()).at(-1)?.text === 'echo: first')
+  await until('live context usage', () => row()?.context_tokens === 2920)
+  assert.equal(row().context_window, 200000)
+  const pushedBefore = node.all('runtime.sessions').length
+  await restart()
+  // Kiro loads the saved session on its own default model; the saved usage still belongs to model-a.
+  await call('session.items', { session_id: id })
+  const restored = (await call('sessions.history', { since: new Date(0).toISOString() }))
+    .rows.find((item) => item.session_id === id)
+  assert.equal(restored.model, 'auto')
+  assert.equal(restored.context_tokens, 2920)
+  assert.equal(restored.context_window, 200000)
+  const pushed = () => node.all('runtime.sessions').slice(pushedBefore)
+    .flatMap((payload) => payload.sessions).filter((item) => item.session_id === id).at(-1)
+  await until('restored context usage pushed', () => pushed()?.model === 'auto')
+  assert.equal(pushed().context_tokens, 2920)
+  assert.equal(pushed().context_window, 200000)
+})
+
+test('a reloaded conversation without saved context usage reports no context fields', async (t) => {
+  const { node, cwd, storage, call } = await setup(t)
+  const session = await seedSession(storage, cwd)
+  await call('session.items', session)
+  await call('sessions.history', { since: new Date(0).toISOString() })
+  await until('session row pushed', () =>
+    node.last('runtime.sessions')?.sessions.some((item) => item.session_id === session.session_id))
+  const row = node.last('runtime.sessions').sessions.find((item) => item.session_id === session.session_id)
+  assert.equal('context_tokens' in row, false)
+  assert.equal('context_window' in row, false)
 })
 
 test('session.modes rejects a model Kiro does not offer and the conversation continues', async (t) => {

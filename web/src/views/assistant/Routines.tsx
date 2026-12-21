@@ -3,24 +3,26 @@
 // with its rule in words, next and last run, what it runs with and an on/off switch; what comes next and the history
 // of runs beside them. A row opens the editor; "New" starts from a template or blank.
 import { Chip } from "../inbox/InboxParts";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, ApiError, credentialOwner, enc, errorText, getToken, subscribeCredentialOwner } from "../../lib/api";
-import { currentListViewKey, listViewCache, useListViewKey } from "../../lib/list-view-cache";
+import { listViewCache, useListViewKey } from "../../lib/list-view-cache";
 import { conversationPage } from "../../lib/conversation-page";
-import { chosenManager, onManagerChoice, shownManager, stampedHeaders, useChosenManager } from "../../lib/manager-choice";
+import { chosenManager, confirmedDefaultManager, messageManager, onManagerChoice, otherManager, shownManager, stampedHeaders, useChosenManager, useConfirmedDefault } from "../../lib/manager-choice";
 import { namedLauncher, providerIdNote, useProviderNames } from "../../lib/provider-names";
 import { machineLaunchers, type MachineLaunchers } from "../../lib/launcher-models";
 import { href, navigate, onLinkClick } from "../../lib/router";
 import { isAutoConversation } from "../../lib/conversation-origins";
+import type { AssistantNotification, AssistantNotificationsResponse } from "../../lib/notifications-timeline";
 import { noteTaskChatSchedule } from "../../lib/task-chat-fallback";
 import {
-  taskConversations, parseTime, historyRuns, type RunHistory,
+  taskConversations, parseTime, historyRuns, runPhase, type RunHistory,
   fromTemplate, hm, blankTask, dayLabel, lastRunText, nextText, ruleText, runDays, runsWith, splitTasks, taskBody, taskTitle, TEMPLATES,
   momentLabel, skipNextTarget, untilLabel, untilText, upcoming, type Run, type SkipNextTarget, type Task,
 } from "../../lib/routines";
 import { isResumed } from "../../lib/reconnect";
 import { SCENARIO_TEMPLATES, type ScenarioDefinition } from "../../lib/scenario-routines";
-import { onHubEvent, useStore } from "../../lib/store";
+import { acceptBackgroundSeen, maxISO } from "../../lib/background-seen";
+import { getState, liveAssistantProfile, onHubEvent, useStore } from "../../lib/store";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { Button, cx, IconButton, Loading, Menu, toast, useMenu, useNow, type MenuItem } from "../../ui/atoms";
 import { askConfirm } from "../../ui/confirm";
@@ -34,6 +36,7 @@ import { Empty, IconTile, SectionTitle, Switch } from "./parts";
 import { lazyOverlay } from "../LazyOverlay";
 import { ExternalWatchesSection } from "./ExternalWatches";
 import { RunLine } from "./RunLine";
+import { projectRoutinesAttention, SCHEDULES_ATTENTION_TOGGLE_QUIET } from "./routines-attention-placements";
 import { ScenarioTemplateDialog } from "./ScenarioTemplateDialog";
 import {
   projectSchedulesAutomationToolbar,
@@ -48,6 +51,7 @@ import { t } from "../../i18n";
 
 // Loaded on first open so the ~40 KB task editor stays off Routines' initial chunk.
 const TaskEditor = lazyOverlay(() => import("./TaskEditor").then((m) => m.TaskEditor));
+const RoutinesAttentionSection = lazy(() => import("./RoutinesAttentionSection").then((m) => ({ default: m.RoutinesAttentionSection })));
 
 /** A task's mark, from its title (the iOS app's AssistantScheduleText.symbol). */
 function taskIcon(task: Task): IconName {
@@ -76,29 +80,96 @@ function subscribeRoutinesScope(listener: () => void) {
 }
 
 export function Routines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
-  const scope = useSyncExternalStore(subscribeRoutinesScope, currentRoutinesScope, currentRoutinesScope);
+  useSyncExternalStore(subscribeRoutinesScope, currentRoutinesScope, currentRoutinesScope);
   const viewKey = useListViewKey();
-  return <RoutinesPage key={JSON.stringify([scope, viewKey])} scope={scope} viewKey={viewKey} onToggleSidebar={onToggleSidebar} />;
+  const owner = credentialOwner();
+  const hubId = useStore((s) => s.mesh.find((hub) => hub.self)?.hub_id ?? "");
+  const confirmedDefault = useConfirmedDefault();
+  // Only trust a live authenticated profile (never a restored display snapshot) when roster is unresolved (R9-02).
+  const assistantManager = useStore(() => liveAssistantProfile()?.manager);
+  const chosen = chosenManager();
+  const targetConfirmed = Boolean(chosen || confirmedDefault);
+  // Resolve effective manager ownership identically regardless of detach feature flag (B02) and key on
+  // effective identity so roster confirmation of the same manager preserves mounted drafts (M03).
+  const resolvedManager = chosen ?? (confirmedDefault || assistantManager || "");
+  return (
+    <RoutinesPage
+      key={JSON.stringify([owner, hubId, resolvedManager])}
+      hubId={hubId}
+      viewKey={viewKey}
+      resolvedManager={resolvedManager || undefined}
+      targetConfirmed={targetConfirmed}
+      onToggleSidebar={onToggleSidebar}
+    />
+  );
 }
 
-function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; viewKey: string; onToggleSidebar: () => void }) {
+function RoutinesPage({
+  hubId,
+  viewKey,
+  resolvedManager,
+  targetConfirmed,
+  onToggleSidebar,
+}: {
+  hubId: string;
+  viewKey: string;
+  resolvedManager?: string;
+  targetConfirmed: boolean;
+  onToggleSidebar: () => void;
+}) {
   const rpgIcons = useRpgRoleIcons();
-  const [origin] = useState(() => ({ manager: shownManager(), chosen: chosenManager(), token: getToken(), owner: credentialOwner() }));
+  const [origin] = useState(() => ({
+    manager: resolvedManager || shownManager(),
+    chosen: chosenManager(),
+    target: resolvedManager,
+    hubId,
+    token: getToken(),
+    owner: credentialOwner(),
+  }));
+  const detachEnabled = useStore(() => liveAssistantProfile()?.main_background_to_notifications === true);
+  const assistantManager = useStore(() => liveAssistantProfile()?.manager);
+  const cacheAllowed = targetConfirmed
+    ? Boolean(origin.target && origin.target === shownManager())
+    : (!origin.target && !assistantManager);
   const alive = useRef(false);
   useLayoutEffect(() => {
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
-  const current = useCallback(() => alive.current && scope === currentRoutinesScope() && shownManager() === origin.manager &&
-    currentListViewKey() === viewKey, [origin, scope, viewKey]);
+  const liveHubId = () => getState().mesh.find((hub) => hub.self)?.hub_id ?? "";
+  const liveResolvedManager = () => chosenManager() ?? (confirmedDefaultManager() || liveAssistantProfile()?.manager || "");
+  const current = useCallback(() => {
+    if (!alive.current || credentialOwner() !== origin.owner || liveHubId() !== origin.hubId) return false;
+    const liveMgr = liveResolvedManager();
+    if (origin.target) return liveMgr === origin.target;
+    return !chosenManager();
+  }, [origin]);
   const readOptions = useMemo(() => ({
-    token: origin.token, tokenOwner: origin.owner, headers: stampedHeaders(origin.chosen ?? undefined), isAuthContextCurrent: current,
+    token: origin.token, tokenOwner: origin.owner, headers: stampedHeaders(origin.target), skipManagerSelection: !origin.target, isAuthContextCurrent: current,
   }), [current, origin]);
   const assistant = useStore((s) => s.assistant);
+  const readOnlySession = useStore((s) => s.readOnlySession);
+  const targetManager = origin.target;
+  const openRunChat = useCallback((sid: string, mid?: string) => {
+    const mgr = targetManager ?? origin.manager;
+    const assistantMachine = getState().assistant?.machine_id;
+    const nameMachine = Boolean((mid && mid !== assistantMachine) || otherManager(mgr));
+    navigate(conversationPage(sid, mid, mgr, undefined, nameMachine));
+  }, [origin.manager, targetManager]);
   const timezone = (assistant as { timezone?: string } | null)?.timezone;
-  const [tasks, setTasks] = useState<Task[] | null>(() => taskViews.read(viewKey) ?? null);
+  const [tasks, setTasks] = useState<Task[] | null>(() => (cacheAllowed ? taskViews.read(viewKey) : undefined) ?? null);
   const [launcherNames, setLauncherNames] = useState<Record<string, MachineLaunchers["launchers"]>>({});
-  const [runs, setRuns] = useState<Run[] | null>(() => runViews.read(viewKey) ?? null);
+  const [runs, setRuns] = useState<Run[] | null>(() => (cacheAllowed ? runViews.read(viewKey) : undefined) ?? null);
+  const [runsGen, setRunsGen] = useState(0);
+  const [notifications, setNotifications] = useState<AssistantNotification[] | null>(null);
+  const [notificationsGen, setNotificationsGen] = useState(0);
+  const [notificationsState, setNotificationsState] = useState<"loading" | "ok" | "unavailable">("loading");
+  const [unhandledRoutineCount, setUnhandledRoutineCount] = useState<number | undefined>(undefined);
+  const [scheduleIncomplete, setScheduleIncomplete] = useState(false);
+  const [handledRunIds, setHandledRunIds] = useState<string[] | undefined>(undefined);
+  const [notificationsSeenAt, setNotificationsSeenAt] = useState<string | undefined>(undefined);
+  const [showQuietRuns, setShowQuietRuns] = useState(false);
+  const toggleExpanded = () => setShowQuietRuns((v) => !v);
   const [error, setError] = useState("");
   const [runsError, setRunsError] = useState("");
   const [editing, setEditing] = useState<Task | null>(null);
@@ -112,6 +183,10 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
   const narrow = useMedia(NARROW);
   const toolbarPlacement = useMemo(
     () => projectSchedulesAutomationToolbar(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
+  const attentionPlacement = useMemo(
+    () => projectRoutinesAttention(publicPlacements, narrow ? "compact" : "regular"),
     [publicPlacements, narrow],
   );
   const newRoutineVis = toolbarPlacement.visibility[SCHEDULES_NEW_ROUTINE];
@@ -131,7 +206,7 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
     setLauncherNames({});
     // Each computer's catalog is authoritative as soon as it answers.
     for (const id of machines) {
-      void machineLaunchers(id, { purpose: "task", manager: origin.chosen ?? undefined, signal: controller.signal }).then(
+      void machineLaunchers(id, { purpose: "task", manager: origin.target, signal: controller.signal }).then(
         ({ launchers }) => {
           if (!controller.signal.aborted) setLauncherNames((known) => ({ ...known, [id]: launchers }));
         },
@@ -141,32 +216,105 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
     return () => controller.abort();
   }, [tasks, origin]);
 
+  const loadGen = useRef(0);
   const runSeq = useRef(0);
+  const notifySeq = useRef(0);
+  const notifySnapshotRef = useRef<{ gen: number; coveredFailureRuns: Set<string>; zeroCount: boolean; incomplete: boolean }>({
+    gen: 0, coveredFailureRuns: new Set(), zeroCount: false, incomplete: false,
+  });
+  const pageTaskIdsRef = useRef<Set<string>>(new Set());
+  const tasksLoadedRef = useRef(false);
+  const knownHandledRunIdsRef = useRef<Set<string>>(new Set());
+  const revalidatedFailureSigRef = useRef("");
+  const fetchNotifications = useCallback((gen: number) => {
+    const notifyRead = ++notifySeq.current;
+    void api<AssistantNotificationsResponse>("/assistant/notifications?limit=200&surface=routines", readOptions).then((reply) => {
+      if (notifyRead !== notifySeq.current || !current()) return;
+      const list = reply.notifications ?? [];
+      const incomplete = reply.schedule_incomplete === true;
+      const handled = reply.handled_run_ids ?? (reply.handled_run_ids_complete ? [] : undefined);
+      const handledSet = knownHandledRunIdsRef.current;
+      for (const id of handled ?? []) handledSet.add(id);
+      const covered = new Set<string>(handledSet);
+      for (const n of list) {
+        if (n.run_id && n.kind === "routine_push" && n.run_status === "failed" &&
+          (!n.source || n.source === "schedule_failed" || n.source === "schedule_streak" || n.source === "schedule_run" || n.source === "brief_fallback")) {
+          covered.add(n.run_id);
+          if (n.ack?.state === "handled") handledSet.add(n.run_id);
+          else handledSet.delete(n.run_id);
+        }
+      }
+      notifySnapshotRef.current = { gen, coveredFailureRuns: covered, zeroCount: reply.unhandled_routine_count === 0, incomplete };
+      setNotifications(list);
+      setNotificationsState("ok");
+      setUnhandledRoutineCount(reply.unhandled_routine_count);
+      setScheduleIncomplete(incomplete);
+      setHandledRunIds(handled !== undefined ? [...handledSet] : (handledSet.size > 0 ? [...handledSet] : undefined));
+      setNotificationsGen(gen);
+      setNotificationsSeenAt((prev) => maxISO(prev, reply.background_seen?.routines_seen_at));
+      if (origin.target) acceptBackgroundSeen(origin.target, reply.background_seen);
+    }, () => {
+      if (notifyRead !== notifySeq.current || !current()) return;
+      setNotificationsState("unavailable");
+      setNotificationsGen(gen);
+    });
+  }, [current, origin.target, readOptions]);
   const load = useCallback(() => {
     if (!current()) return;
+    const gen = ++loadGen.current;
     const mine = ++seq.current;
     const runRead = ++runSeq.current;
     void api<{ tasks: Task[] }>("/assistant/tasks", readOptions).then((reply) => {
       if (mine !== seq.current || !current()) return;
-      const tasks = reply.tasks ?? [];
-      taskViews.keep(viewKey, tasks);
-      noteTaskChatSchedule(origin.owner, origin.manager, { tasks });
-      setTasks(tasks);
+      const nextTasks = reply.tasks ?? [];
+      pageTaskIdsRef.current = new Set(nextTasks.filter((row) => Boolean(row.page_id)).map((row) => row.id));
+      tasksLoadedRef.current = true;
+      if (cacheAllowed) taskViews.keep(viewKey, nextTasks);
+      noteTaskChatSchedule(origin.owner, origin.target ?? origin.manager, { tasks: nextTasks });
+      setTasks(nextTasks);
       setError("");
     }, (e) => {
       if (mine === seq.current && current()) setError(errorText(e));
     });
     void api<RunHistory>("/assistant/runs", readOptions).then((reply) => {
       if (runRead !== runSeq.current || !current()) return;
-      const runs = historyRuns(reply);
-      runViews.keep(viewKey, runs);
-      noteTaskChatSchedule(origin.owner, origin.manager, { runs });
-      setRuns(runs);
+      const nextRuns = historyRuns(reply);
+      if (cacheAllowed) runViews.keep(viewKey, nextRuns);
+      noteTaskChatSchedule(origin.owner, origin.target ?? origin.manager, { runs: nextRuns });
+      setRuns(nextRuns);
       setRunsError("");
+      // If notifications already resolved with zero-count in this same refresh before a newly failed run
+      // landed in /runs, mark notifications stale and revalidate once so All quiet never hides the failure (M02).
+      const snap = notifySnapshotRef.current;
+      if (detachEnabled && !readOnlySession && tasksLoadedRef.current && snap.gen === gen && snap.zeroCount && !snap.incomplete) {
+        const uncovered = nextRuns
+          .filter((r) => runPhase(r) === "failed" && !r.owner_skipped && !r.condition_skipped && !r.ended && r.status !== "skipped" && !pageTaskIdsRef.current.has(r.ref_id) && !snap.coveredFailureRuns.has(r.id))
+          .map((r) => r.id)
+          .sort();
+        const sig = uncovered.join(",");
+        if (uncovered.length > 0 && revalidatedFailureSigRef.current !== sig) {
+          revalidatedFailureSigRef.current = sig;
+          const nextGen = ++loadGen.current;
+          setRunsGen(nextGen);
+          fetchNotifications(nextGen);
+          return;
+        }
+      }
+      setRunsGen(gen);
     }, (e) => {
       if (runRead === runSeq.current && current()) setRunsError(errorText(e));
     });
-  }, [current, readOptions, viewKey]);
+    if (detachEnabled) {
+      if (readOnlySession) {
+        setNotificationsState("unavailable");
+        setUnhandledRoutineCount(undefined);
+        setScheduleIncomplete(false);
+        setNotificationsGen(gen);
+      } else {
+        fetchNotifications(gen);
+      }
+    }
+  }, [cacheAllowed, current, detachEnabled, fetchNotifications, origin.manager, origin.owner, origin.target, readOnlySession, readOptions, viewKey]);
 
   useEffect(() => {
     void load();
@@ -177,20 +325,27 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
       timer = window.setTimeout(() => void load(), 300);
     };
     const off = onHubEvent("assistant_schedule", changed);
+    const offNotifications = detachEnabled ? onHubEvent("assistant_notifications", (msg) => {
+      if (origin.target && messageManager(msg) !== origin.target) return;
+      changed();
+    }) : () => {};
     // a reconnect the hub could not resume: the assistant_schedule pushes missed meanwhile are not replayed (#4954)
     const offHello = onHubEvent("hello", (msg) => !isResumed(msg) && changed());
     return () => {
       off();
+      offNotifications();
       offHello();
       clearTimeout(timer);
     };
-  }, [load]);
+  }, [detachEnabled, load, origin.target]);
 
   // A revisit also sees confirmed edits. Optimistic rows stay local until the hub accepts them.
   const updateConfirmedTasks = (update: (list: Task[] | null) => Task[] | null) => {
     if (!current()) return;
-    const confirmed = update(taskViews.read(viewKey) ?? null);
-    if (confirmed) taskViews.keep(viewKey, confirmed);
+    if (cacheAllowed) {
+      const confirmed = update(taskViews.read(viewKey) ?? null);
+      if (confirmed) taskViews.keep(viewKey, confirmed);
+    }
     setTasks(update);
   };
   const toggle = async (task: Task, on: boolean) => {
@@ -230,7 +385,7 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
       if (!current()) return;
       if (task.repeat === "once") updateConfirmedTasks((list) => list?.filter((x) => x.id !== task.id) ?? list);
       toast(t("assistant-taskeditor.run_started", { title: taskTitle(task) }));
-      navigate(conversationPage(r.session_id, r.machine_id, origin.manager));
+      openRunChat(r.session_id, r.machine_id);
     } catch (e) {
       if (!current()) return;
       toast(e instanceof ApiError && e.status === 409 ? e.message || t("assistant-taskeditor.still_running") : errorText(e), "error");
@@ -265,7 +420,8 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
     setSkipError("");
     const mine = ++seq.current;
     const path = `/assistant/tasks/${enc(task.id)}/skip-next`;
-    const options = { ...readOptions, headers: stampedHeaders(origin.manager) };
+    // Keep unresolved mutations consistently implicit with readOptions; never substitute the "assistant" placeholder (R9-02).
+    const options = readOptions;
     try {
       const reply = selected.cancel
         ? await api<{ task: Task }>(`${path}?at=${enc(selected.at)}&token=${enc(selected.token)}`, { ...options, method: "DELETE" })
@@ -358,9 +514,28 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
     if (assistant?.main) own.add(assistant.main);
     return (sid: string) => own.has(sid);
   }, [assistant?.conversations, assistant?.main]);
+  const pageTaskIds = useMemo(() => new Set((tasks ?? []).filter((row) => Boolean(row.page_id)).map((row) => row.id)), [tasks]);
+  const chatRouteOf = useCallback((sid: string, mid?: string) => {
+    const mgr = targetManager ?? origin.manager;
+    const assistantMachine = assistant?.machine_id ?? getState().assistant?.machine_id;
+    const nameMachine = Boolean((mid && mid !== assistantMachine) || otherManager(mgr));
+    return conversationPage(sid, mid, mgr, undefined, nameMachine);
+  }, [assistant?.machine_id, origin.manager, targetManager]);
   const chatsOf = (task: Task) => taskConversations(task, runs ?? [], 3, mine).map((c) => ({ ...c, title: titles.get(c.sid) }));
   const next = upcoming(tasks ?? []);
   const browserTZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const quietRunsCount = useMemo(
+    () => (runs ?? []).filter((r) => Boolean(r.quiet || r.owner_skipped)).length,
+    [runs],
+  );
+  const displayedRuns = useMemo(() => {
+    if (!runs) return null;
+    if (!detachEnabled || showQuietRuns || !attentionPlacement.showToggleQuiet) return runs;
+    return runs.filter((r) => !r.quiet && !r.owner_skipped);
+  }, [attentionPlacement.showToggleQuiet, detachEnabled, runs, showQuietRuns]);
+  const hasMoreRuns = (displayedRuns?.length ?? 0) > RUNS_SHOWN;
+  const storeRoutinesSeenAt = assistant?.background_seen?.routines_seen_at;
+  const effectiveRoutinesSeenAt = maxISO(notificationsSeenAt, storeRoutinesSeenAt);
 
   return (
     <div className="flex h-full flex-col">
@@ -405,6 +580,34 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-[1120px] flex-col gap-6 px-4 py-6 sm:px-8 lg:flex-row lg:items-start">
           <div className="min-w-0 flex-1">
+            {detachEnabled && (
+              <Suspense fallback={null}>
+                <RoutinesAttentionSection
+                  notifications={notifications}
+                  notificationsState={notificationsState}
+                  notificationsFresh={notificationsGen >= runsGen}
+                  unhandledRoutineCount={unhandledRoutineCount}
+                  scheduleIncomplete={scheduleIncomplete}
+                  handledRunIds={handledRunIds}
+                  pageTaskIds={pageTaskIds}
+                  tasksLoaded={tasks !== null}
+                  runs={runs}
+                  runsError={Boolean(runsError)}
+                  routinesSeenAt={effectiveRoutinesSeenAt}
+                  manager={targetManager ?? origin.manager}
+                  authoritativeManager={targetManager ?? ""}
+                  originOwner={origin.owner}
+                  isCurrent={current}
+                  readOptions={readOptions}
+                  onSeen={(seen) => setNotificationsSeenAt((prev) => maxISO(prev, seen.routines_seen_at))}
+                  onHandledRun={(rid) => {
+                    knownHandledRunIdsRef.current.add(rid);
+                    setHandledRunIds([...knownHandledRunIdsRef.current]);
+                  }}
+                  onChanged={() => void load()}
+                />
+              </Suspense>
+            )}
             {tags.length > 0 && (
               <div role="group" aria-label={t("assistant-routines.filter_tags")} className="mb-4 flex flex-wrap gap-2">
                 {["", ...tags].map((value) => (
@@ -445,6 +648,7 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
                       launchers={launcherNames[task.execution?.machine_id ?? ""]}
                       now={now}
                       chats={chatsOf(task)}
+                      chatRouteOf={chatRouteOf}
                       pinnedActions={toolbarPlacement.routineRowPinned}
                       hasMoreActions={rowItems(task).length > 0}
                       skipBusy={skipBusy}
@@ -478,6 +682,7 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
                       launchers={launcherNames[task.execution?.machine_id ?? ""]}
                       now={now}
                       chats={chatsOf(task)}
+                      chatRouteOf={chatRouteOf}
                       pinnedActions={toolbarPlacement.routineRowPinned}
                       hasMoreActions={rowItems(task).length > 0}
                       skipBusy={skipBusy}
@@ -496,7 +701,8 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
             )}
             <ExternalWatchesSection
               viewKey={viewKey}
-              originManager={origin.manager}
+              cacheAllowed={cacheAllowed}
+              originManager={origin.target ?? origin.manager}
               readOptions={readOptions}
               current={current}
               now={now}
@@ -561,19 +767,40 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
               )}
               {runs && runs.length > 0 && (
                 <div className="flex flex-col gap-3">
-                  {runDays(allRuns ? runs : runs.slice(0, RUNS_SHOWN), now).map((d) => (
-                    <div key={d.day}>
-                      <div className="mb-1 px-1 text-[11px] font-medium text-ink-3">{d.day}</div>
-                      <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">
-                        {d.runs.map((r) => (
-                          <RunLine key={r.id} run={r} now={now} showTitle onOpen={(sid, mid) => navigate(conversationPage(sid, mid, origin.manager))} />
-                        ))}
-                      </div>
+                  {detachEnabled && quietRunsCount > 0 && attentionPlacement.showToggleQuiet && (
+                    <div className="flex items-center justify-between gap-2 px-1">
+                      <Button
+                        tone="quiet"
+                        size="sm"
+                        data-ui-placement={SCHEDULES_ATTENTION_TOGGLE_QUIET}
+                        onClick={toggleExpanded}
+                        testId="routines-toggle-quiet-runs"
+                      >
+                        {showQuietRuns
+                          ? t("assistant-routines.runs_hide_quiet", { count: quietRunsCount })
+                          : t("assistant-routines.runs_show_quiet", { count: quietRunsCount })}
+                      </Button>
                     </div>
-                  ))}
+                  )}
+                  {displayedRuns && displayedRuns.length > 0 ? (
+                    runDays(allRuns ? displayedRuns : displayedRuns.slice(0, RUNS_SHOWN), now).map((d) => (
+                      <div key={d.day}>
+                        <div className="mb-1 px-1 text-[11px] font-medium text-ink-3">{d.day}</div>
+                        <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">
+                          {d.runs.map((r) => (
+                            <RunLine key={r.id} run={r} now={now} showTitle onOpen={openRunChat} />
+                          ))}
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="rounded-card bg-surface px-4 py-4 text-center text-meta text-ink-3 shadow-card">
+                      {t("assistant-routines.runs_only_quiet", { count: quietRunsCount })}
+                    </div>
+                  )}
                   {!allRuns && runs.length > RUNS_SHOWN && (
                     /* expands the truncated routine run history list */
-                    <Button tone="quiet" onClick={() => setAllRuns(true)}>{t("assistant-routines.show_all_runs", { count: runs.length })}</Button>
+                    hasMoreRuns && <Button tone="quiet" onClick={() => setAllRuns(true)}>{t("assistant-routines.show_all_runs", { count: displayedRuns?.length ?? runs.length })}</Button>
                   )}
                 </div>
               )}
@@ -605,6 +832,9 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
           sourceLaunchers={launcherNames[editing.execution?.machine_id ?? ""]}
           history={runs ?? undefined}
           latest={tasks?.find((row) => row.id === editing.id)}
+          readOptions={readOptions}
+          manager={origin.target}
+          isCurrent={current}
           onClose={() => setEditing(null)}
           onSaved={saved}
           onDeleted={deleted}
@@ -615,16 +845,17 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
 }
 
 /** One task: its mark, title, rule in words, next and last run, what it runs with when not the default, a switch. */
-type TaskChat = { sid: string; title?: string; at?: string };
+type TaskChat = { sid: string; mid?: string; title?: string; at?: string };
 
 function TaskRow({
-  task, launchers, now, chats, pinnedActions, hasMoreActions, skipBusy,
+  task, launchers, now, chats, chatRouteOf, pinnedActions, hasMoreActions, skipBusy,
   onOpen, onRun, onSkip, onEdit, onDelete, onMenu, onToggle,
 }: {
   task: Task;
   launchers?: MachineLaunchers["launchers"];
   now: Date;
   chats: TaskChat[];
+  chatRouteOf: (sid: string, mid?: string) => ReturnType<typeof conversationPage>;
   pinnedActions: readonly RoutineRowActionID[];
   hasMoreActions: boolean;
   skipBusy: boolean;
@@ -757,11 +988,12 @@ function TaskRow({
           {chats.map((c, i) => {
             const at = parseTime(c.at);
             const label = at ? t("assistant-routines.chat_at", { when: dayLabel(at, now), time: hm(at) }) : t("assistant-routines.chat_n", { n: i + 1 });
+            const dest = chatRouteOf(c.sid, c.mid);
             return (
               <a
                 key={c.sid}
-                href={href(conversationPage(c.sid, undefined, shownManager()))}
-                onClick={(e) => onLinkClick(e, conversationPage(c.sid, undefined, shownManager()))}
+                href={href(dest)}
+                onClick={(e) => onLinkClick(e, dest)}
                 title={c.title || label}
                 className="inline-flex h-6 max-w-full items-center gap-1 whitespace-nowrap rounded-full bg-inset px-2 text-[11.5px] text-ink-2 shadow-hairline transition-colors hover:bg-hover hover:text-ink"
               >

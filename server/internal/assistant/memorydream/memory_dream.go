@@ -9,12 +9,14 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
 	"github.com/nwverse/persona/server/internal/assistant/memorycontrols"
+	"github.com/nwverse/persona/server/internal/assistant/memorycontrols/provenance"
 	"github.com/nwverse/persona/server/internal/assistant/memoryquality"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type (
@@ -254,7 +256,26 @@ func (c *Component) memoryDreamOutcome(ctx context.Context, run Run) (memoryDrea
 	progress := change.Progress
 	resumeOnly := time.Since(run.StartedAt) >= 5*time.Minute || b.main != progress.Session ||
 		!c.memoryDreamCanCommit(ctx, b, progress.Machine) || c.host.SessionBusy(ctx, progress.Machine, progress.Session)
+	provReq := dreamProvenanceRequest(run.ID, progress.Machine, progress.Session, change)
+	pStore, hasProv := provenance.StoreOf(c.host.Store())
+	if hasProv && !resumeOnly {
+		if berr := ensureDreamBaseline(ctx, pStore, progress.Machine, progress.Session, change); berr != nil {
+			return dreamFailed, assistantwire.MemoryDreamReasonMemory, berr
+		}
+		decision, gerr := provenance.GuardAutomatedWrite(ctx, pStore, provReq, c.host.Logf)
+		if gerr != nil {
+			return dreamFailed, assistantwire.MemoryDreamReasonMemory, gerr
+		}
+		if !decision.Allowed() {
+			return dreamNoChange, "", nil
+		}
+	}
 	state, err := c.applyMemoryDream(ctx, run, change, resumeOnly)
+	if err == nil && hasProv && state == Applied {
+		if rerr := recordDreamProvenanceDedup(ctx, pStore, provReq, run.ID, dreamAfterRaw(change)); rerr != nil {
+			c.host.Logf("memory dreaming: record provenance on recovery: %v", rerr)
+		}
+	}
 	result, reason := Outcome(state)
 	return result, reason, err
 }
@@ -406,5 +427,29 @@ func (c *Component) finishMemoryDreamUndo(ctx context.Context, entry Entry) (ass
 	} else if state != Conflict {
 		return assistantwire.MemoryDreamUndoPending, errors.New("unknown memory organization undo receipt")
 	}
-	return undo, At(c.host.Store()).FinishUndo(ctx, entry.ID, undo)
+	if err := At(c.host.Store()).FinishUndo(ctx, entry.ID, undo); err != nil {
+		return undo, err
+	}
+	if undo == assistantwire.MemoryDreamUndoUndone && entry.Kind != dreamStyle {
+		if pStore, ok := provenance.StoreOf(c.host.Store()); ok {
+			restored := dreamBeforeRaw(change)
+			var machine, session string
+			if change.Progress != nil {
+				machine, session = change.Progress.Machine, change.Progress.Session
+			}
+			undoLineage := assistantwire.ProvenanceLineageID(string(entry.ID) + ":undo")
+			note := "memory dream undo " + string(entry.ID)
+			if restored == "" {
+				note = "memory dream undo removed " + string(entry.ID)
+			}
+			req := provenance.NewWriteRequest(
+				assistantwire.ArtifactKindMemoryFile, "", "dreaming.md",
+				assistantwire.ProvenanceSourceOwnerRollback, restored,
+			).WithAuthor("owner").WithMachine(wireids.MachineID(machine)).WithSessionRef(session).WithLineage(undoLineage).WithNote(note)
+			if rerr := recordDreamProvenanceDedup(ctx, pStore, req, assistantwire.MemoryDreamOperationID(undoLineage), restored); rerr != nil {
+				c.host.Logf("memory dreaming: record provenance on undo: %v", rerr)
+			}
+		}
+	}
+	return undo, nil
 }

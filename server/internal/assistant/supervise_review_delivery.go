@@ -68,13 +68,6 @@ func (p *reviewDelivery) checkCompletion(row db.TaskBriefRow, raw json.RawMessag
 	return nil
 }
 
-func observedDeliveryPRHeads(t Todo, prs []string) map[string]string {
-	return taskapp.ObservedDeliveryPRHeads(prs, normalizePRKey, func(pr string) string {
-		f, _ := todoObservedPRState(t, pr)
-		return f.HeadOID
-	})
-}
-
 func (s *Service) deliveryProof(ctx context.Context, t Todo, mode assistantwire.CompletionMode, revision *int64, prs, issues []string) (*reviewDelivery, error) {
 	profile, ok := s.prefs.profile.Reload(ctx, s.store, withProfileDigest, s.logf)
 	if !ok {
@@ -88,7 +81,7 @@ func (s *Service) deliveryProof(ctx context.Context, t Todo, mode assistantwire.
 		DeliverySnapshot: true,
 		DeliveryPRs:      taskapp.DeliverySnapshotKeys(prs, normalizePRKey),
 		DeliveryIssues:   taskapp.DeliverySnapshotKeys(issues, strings.ToLower),
-		PRHeads:          observedDeliveryPRHeads(t, prs),
+		PRHeads:          taskapp.ObservedDeliveryPRHeads(prs, normalizePRKey, func(pr string) string { f, _ := todoObservedPRState(t, pr); return f.HeadOID }),
 	}, nil
 }
 
@@ -100,10 +93,12 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 		return nil, err
 	}
 	prs := deliveryPRURLs(t, links, excluded)
+	waiverID, waiver := taskapp.OwnerDeliveryWaiver(ctx, s.todoDB(), t.ID, t.CreatedAt, t.ReopenedAt)
 	proof, err := s.deliveryProof(ctx, t, mode, revision, prs, issues)
 	if err != nil {
 		return nil, err
 	}
+	proof.OwnerAttestation = taskapp.DecisionWaiverAttestation(waiverID)
 	gate := proof.Gate
 	if gate == deliveryGateOff && !taskapp.RequiresDeliveryPR(mode) {
 		return proof, nil
@@ -135,7 +130,7 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 			return s.qualifyDelivery(ctx, current)
 		}
 	}
-	if taskapp.RequiresDeliveryPR(mode) && len(prs) == 0 {
+	if taskapp.RequiresDeliveryPR(mode) && len(prs) == 0 && !taskapp.DeliveryWaiverAllowsMissingPR(mode, waiver) {
 		return nil, fmt.Errorf("task %s requires a delivery PR for %s; bind the actual delivery and retry task_review", t.ID, mode)
 	}
 	for _, pr := range prs {
@@ -148,6 +143,10 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 			if state := taskapp.NotLiveState(err); state == deployUnverified {
 				if att := s.liftingAttestation(t, proof); att != nil && taskapp.LiftableUnverified(mode, state, true, true) {
 					proof.OwnerAttestation = att
+					continue
+				}
+				if taskapp.DeliveryWaiverLiftsUnverified(mode, state, true, waiver) {
+					proof.OwnerAttestation = taskapp.DecisionWaiverAttestation(waiverID)
 					continue
 				}
 			}

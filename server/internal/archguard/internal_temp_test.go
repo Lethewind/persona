@@ -80,7 +80,7 @@ func scanInternalTemp(t *testing.T, tree fs.FS) []string {
 		// ownership. Reusing one of their IDs elsewhere grants no exemption.
 		if dir == modulesDir+"/"+id {
 			switch id {
-			case "task-workspace", "execution-pools", "health", "phone-extra", "screen-share", "engines-extra", "office", "computer-use":
+			case "task-workspace", "execution-pools", "health", "captures", "phone-extra", "screen-share", "engines-extra", "office", "computer-use":
 				continue
 			}
 		}

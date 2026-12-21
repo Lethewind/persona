@@ -1,11 +1,13 @@
 package ownconfig
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -187,6 +189,92 @@ func TestOwnConfigInfoTagExitTimeout(t *testing.T) {
 		if h.Assistant.InfoTagExitTimeoutSeconds == nil || *h.Assistant.InfoTagExitTimeoutSeconds != want {
 			t.Fatalf("Over dropped info_tag_exit_timeout_seconds %s: %+v", value, h.Assistant.InfoTagExitTimeoutSeconds)
 		}
+	}
+}
+
+func TestTaskExecutionCompatibilityManagerConfig(t *testing.T) {
+	t.Run("manager values reach the assistant configuration", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "manager.json")
+		raw := `{"assistant":{"task_execution_wait_seconds":45,"task_execution_legacy_fallback":false}}`
+		if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Read(file, maxBatch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(c.Over(assistantwire.Hello{}).Assistant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(encoded, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["task_execution_wait_seconds"] != float64(45) || got["task_execution_legacy_fallback"] != false {
+			t.Fatalf("manager.json scheduling policy was dropped: %s", encoded)
+		}
+	})
+
+	// The configuration contract is 0–3600 seconds, default 600; zero refuses immediately. Legacy fallback defaults on and is a boolean.
+	for _, value := range []string{"-1", "3601", "1.5", `"45"`} {
+		t.Run("invalid wait "+value, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "manager.json")
+			raw := `{"assistant":{"task_execution_wait_seconds":` + value + `}}`
+			if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Read(file, maxBatch); err == nil {
+				t.Fatalf("accepted task_execution_wait_seconds=%s", value)
+			}
+		})
+	}
+	t.Run("invalid fallback policy", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "manager.json")
+		if err := os.WriteFile(file, []byte(`{"assistant":{"task_execution_legacy_fallback":"sometimes"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Read(file, maxBatch); err == nil {
+			t.Fatal("accepted a non-boolean legacy fallback policy")
+		}
+	})
+}
+
+func TestNodeUpdateHandoffManagerConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  time.Duration
+	}{
+		{name: "configured", value: "45", want: 45 * time.Second},
+		{name: "natural idle only", value: "0", want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "manager.json")
+			raw := `{"assistant":{"node_update_handoff_grace_seconds":` + tc.value + `}}`
+			if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := Read(file, maxBatch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Over(assistantwire.Hello{}).Assistant.NodeUpdateHandoffGraceSeconds; got == nil || time.Duration(*got)*time.Second != tc.want {
+				t.Fatalf("node_update_handoff_grace_seconds %s did not reach the hello as %s", tc.value, tc.want) // bounds, default: nodeupdate's test
+			}
+		})
+	}
+	for _, value := range []string{"-1", "86401", "1.5", `"45"`} {
+		t.Run("invalid grace "+value, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "manager.json")
+			raw := `{"assistant":{"node_update_handoff_grace_seconds":` + value + `}}`
+			if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Read(file, maxBatch); err == nil {
+				t.Fatalf("accepted node_update_handoff_grace_seconds=%s", value)
+			}
+		})
 	}
 }
 

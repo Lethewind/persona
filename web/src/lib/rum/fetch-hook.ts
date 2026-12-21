@@ -1,7 +1,9 @@
 // The page's own requests, seen from outside lib/api.ts (lib/rum/rum.ts): a wrapper around the global fetch, which
-// api.ts reads at each call, so the first screen's code stays as it is. A same-origin request under <base>/api/v1/
-// made during an operation gets that operation's headers (`traceparent`, `X-Client-Request-Id`) and is timed; any
-// other request goes through untouched. A header the caller set itself is never replaced. Never throws.
+// api.ts reads at each call, so the first screen's code stays as it is. A same-origin request under <base>/api/v1/ is
+// timed when the hook takes it (one made during an operation, or one lib/rum/link.ts follows for a retry), with its
+// X-Persona-Op-Id, if any, passed on so a write sent again is known as such; one made during an operation also gets
+// that operation's headers (`traceparent`, `X-Client-Request-Id`). Any other request goes through untouched, and one
+// given no headers keeps its own as they are. A header the caller set itself is never replaced. Never throws.
 
 /** What the operation that takes a request gives it, and hears back. */
 export interface RequestHook {
@@ -10,7 +12,7 @@ export interface RequestHook {
   end(status: number, at: number): void;
 }
 
-export type OnRequest = (method: string, path: string, at: number) => RequestHook | null;
+export type OnRequest = (method: string, path: string, at: number, opId: string) => RequestHook | null;
 
 type FetchScope = { fetch: typeof fetch };
 
@@ -30,7 +32,8 @@ export function hookFetch(scope: FetchScope, opts: { origin: string; base: strin
       const url = new URL(requestURL(input), opts.href());
       if (url.origin === opts.origin && url.pathname.startsWith(prefix)) {
         const method = (init?.method ?? (typeof Request !== "undefined" && input instanceof Request ? input.method : "GET")).toUpperCase();
-        hook = opts.onRequest(method, url.pathname.slice(prefix.length - 1), opts.now());
+        const given = new Headers(init?.headers ?? (typeof Request !== "undefined" && input instanceof Request ? input.headers : undefined));
+        hook = opts.onRequest(method, url.pathname.slice(prefix.length - 1), opts.now(), given.get("X-Persona-Op-Id") ?? "");
       }
     } catch {
       hook = null;
@@ -38,12 +41,14 @@ export function hookFetch(scope: FetchScope, opts: { origin: string; base: strin
     // Native fetch wants the global object as its receiver.
     if (!hook) return original.call(globalThis, input, init);
     let next: RequestInit | undefined = init;
-    try {
-      const headers = new Headers(init?.headers ?? (typeof Request !== "undefined" && input instanceof Request ? input.headers : undefined));
-      for (const [name, value] of Object.entries(hook.headers)) if (!headers.has(name)) headers.set(name, value);
-      next = { ...init, headers };
-    } catch {
-      next = init;
+    if (Object.keys(hook.headers).length > 0) {
+      try {
+        const headers = new Headers(init?.headers ?? (typeof Request !== "undefined" && input instanceof Request ? input.headers : undefined));
+        for (const [name, value] of Object.entries(hook.headers)) if (!headers.has(name)) headers.set(name, value);
+        next = { ...init, headers };
+      } catch {
+        next = init;
+      }
     }
     const taken = hook;
     const pending = original.call(globalThis, input, next);

@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/breakerreg"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
@@ -1181,4 +1182,43 @@ func classify(err error) (reason string, after time.Duration, detail string) {
 		detail += " " + h.body[:min(len(h.body), 120)]
 	}
 	return reason, h.retryAfter, detail
+}
+
+func sanitizeGateScope(raw string) string {
+	s := strings.TrimSpace(raw)
+	if u, err := url.Parse(s); err == nil && u.Host != "" {
+		s = u.Host
+	}
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		s = s[:i]
+	}
+	if at := strings.LastIndex(s, "@"); at >= 0 {
+		s = s[at+1:]
+	}
+	return s
+}
+
+// BreakerSnapshots returns read-only breaker snapshots for active upstream AI rate-limit gates without leaking credentials.
+func BreakerSnapshots(at time.Time) []breakerreg.Snapshot {
+	if at.IsZero() {
+		at = now()
+	}
+	var active []breakerreg.Snapshot
+	gates.Range(func(_, v any) bool {
+		g := v.(*gate)
+		g.mu.Lock()
+		held, probing, pause, since, capVal, host := g.held, g.probing, g.pause, g.since, g.cap, g.host
+		g.mu.Unlock()
+		scope := sanitizeGateScope(host)
+		switch {
+		case held && (probing || !at.Before(pause.Until)):
+			active = append(active, breakerreg.NewSnapshot("ai.upstream_gate", scope, breakerreg.StateHalfOpen, since, pause.Reason))
+		case held:
+			active = append(active, breakerreg.NewSnapshot("ai.upstream_gate", scope, breakerreg.StatePaused, since, pause.Reason))
+		case capVal > 0:
+			active = append(active, breakerreg.NewSnapshot("ai.upstream_gate", scope, breakerreg.StateDegraded, time.Time{}, fmt.Sprintf("concurrency_cap=%d", capVal)))
+		}
+		return true
+	})
+	return breakerreg.SummarizeClosed("ai.upstream_gate", active, breakerreg.DefaultMaxActive)
 }

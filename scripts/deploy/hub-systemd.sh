@@ -59,6 +59,12 @@ if [ "${1:-}" = --unit-program ]; then
   unit_program "$2"
   exit
 fi
+ALLOW_CLIENT_INCOMPAT="${PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT:-0}"
+case "$ALLOW_CLIENT_INCOMPAT" in
+  "" | 0) ALLOW_CLIENT_INCOMPAT=0 ;;
+  1) ;;
+  *) echo "PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT must be 0 or 1" >&2; exit 2 ;;
+esac
 if [ -z "${_PERSONA_HUB_UNIT:-}" ]; then
   _env=$(python3 "$(dirname "${BASH_SOURCE[0]}")/../persona_identity.py" --shell --service hub --prepare) || exit $?
   eval "$_env"; unset _env
@@ -102,8 +108,9 @@ switched() {
 # it exits the script when the new binary did not come up (exit 1: the hub serves on the old one, back in place, or
 # the message names each program whose old build could not be put back).
 switch_or_restart() {
-  local prev=() rc=0 name failed=()
+  local prev=() allow=() rc=0 name failed=()
   [ -x "$ROOT/bin/${BIN##*/}.prev" ] && prev=(--prev "$ROOT/bin/${BIN##*/}.prev")
+  [ "$ALLOW_CLIENT_INCOMPAT" = 1 ] && allow=(--allow-client-incompat)
   if [ "$BIN" = "$SPLIT_HUB" ] && [ ${#prev[@]} -eq 0 ]; then
     # Nothing to go back to: a failed switch would leave the old persona-hub serving beside the new personad and
     # persona-manager. A restart runs the build that is on disk.
@@ -111,11 +118,18 @@ switch_or_restart() {
     return 1
   fi
   # The program given, not hub switch's default: the deploy says which one the hub runs.
-  "$BIN" hub switch --binary "$BIN" --timeout 8m ${prev[@]+"${prev[@]}"} || rc=$?
+  "$BIN" hub switch --binary "$BIN" --timeout 8m ${prev[@]+"${prev[@]}"} ${allow[@]+"${allow[@]}"} || rc=$?
   case $rc in
     0) switched; return 0 ;;
     1) ;;
-    *) echo "hub: no edge to switch on (hub switch: exit $rc): restarting the service"; return 1 ;;
+    3) echo "hub: no edge to switch on (hub switch: exit $rc): restarting the service"; return 1 ;;
+    *)
+      if [ "$ALLOW_CLIENT_INCOMPAT" = 1 ]; then
+        echo "hub: switch failed unexpectedly with --allow-client-incompat (hub switch: exit $rc)" >&2
+      else
+        echo "hub: no edge to switch on (hub switch: exit $rc): restarting the service"
+        return 1
+      fi ;;
   esac
   if [ ${#prev[@]} -gt 0 ]; then
     put_back "$BIN" || failed+=("$BIN")

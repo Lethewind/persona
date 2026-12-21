@@ -6,7 +6,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/nwverse/persona/server/internal/assistant/placement"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/breakerreg"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -28,12 +30,26 @@ type extensionLeaseAgeReader interface {
 // on the control pool (:ctl) so diagnostics remain responsive even when :fg is completely saturated. store is the
 // manager's store and ext its extensions, each type-asserted: a store that is not a database (none, a test's) gives
 // the bare report.
-func HealthDeep(ctx context.Context, store, ext any) assistantwire.HealthDeepReport {
+func HealthDeep(ctx context.Context, store, ext any, probes ...breakerreg.Probe) assistantwire.HealthDeepReport {
+	return HealthDeepWithDevices(ctx, store, ext, nil, probes...)
+}
+
+// HealthDeepWithDevices is HealthDeep plus a strictly report-only fleet capability drift rollup
+// read from devs' in-memory cache. Capability drift never flips OK or DBReachable.
+func HealthDeepWithDevices(ctx context.Context, store, ext, devs any, probes ...breakerreg.Probe) assistantwire.HealthDeepReport {
 	now := time.Now().UTC()
 	rep := assistantwire.HealthDeepReport{
-		OK:          true,
-		DBReachable: true,
-		Timestamp:   now,
+		OK:              true,
+		DBReachable:     true,
+		CapabilityDrift: placement.FleetDriftFromDevices(devs, now),
+		Timestamp:       now,
+	}
+	if len(probes) > 0 {
+		var reg breakerreg.Registry
+		for _, p := range probes {
+			reg.Register(p)
+		}
+		rep.Breakers = toWireBreakers(reg.Snapshots(now))
 	}
 	if r, ok := ext.(extensionLeaseAgeReader); ok {
 		rep.ExtensionLeaseRenewAgeSeconds = r.ExtensionLeaseRenewAge().Seconds()

@@ -17,16 +17,25 @@ public struct BUIListRow<Leading: View, Trailing: View>: View {
     var value: String?
     var accessory: Accessory
     var detailLines: Int
+    var marks: [BUIPill]
+    var markSymbol: String?
+    var markLabel: String?
     var leading: Leading
     var trailing: Trailing
     @Environment(\.buiTheme) private var theme
 
+    /// - Parameters:
+    ///   - marks: small pills under the title (a feature's stage), none by default.
+    ///   - markSymbol: an SF Symbol after them, read as `markLabel` (a choice the owner made).
     public init(
         _ title: String,
         detail: String? = nil,
         value: String? = nil,
         accessory: Accessory = .none,
         detailLines: Int = 2,
+        marks: [BUIPill] = [],
+        markSymbol: String? = nil,
+        markLabel: String? = nil,
         @ViewBuilder leading: () -> Leading,
         @ViewBuilder trailing: () -> Trailing
     ) {
@@ -35,6 +44,9 @@ public struct BUIListRow<Leading: View, Trailing: View>: View {
         self.value = value
         self.accessory = accessory
         self.detailLines = detailLines
+        self.marks = marks
+        self.markSymbol = markSymbol
+        self.markLabel = markLabel
         self.leading = leading()
         self.trailing = trailing()
     }
@@ -47,6 +59,17 @@ public struct BUIListRow<Leading: View, Trailing: View>: View {
                     .buiFont(.label)
                     .foregroundStyle(theme.colors.ink)
                     .fixedSize(horizontal: false, vertical: true)
+                if !marks.isEmpty || markSymbol != nil {
+                    HStack(spacing: 6) {
+                        ForEach(marks.indices, id: \.self) { marks[$0] }
+                        if let markSymbol {
+                            Image(systemName: markSymbol)
+                                .font(.system(size: 11 * theme.typeScale, weight: .semibold))
+                                .foregroundStyle(theme.colors.ink2)
+                                .accessibilityLabel(markLabel ?? "")
+                        }
+                    }
+                }
                 if let detail, !detail.isEmpty {
                     Text(detail)
                         .buiFont(.detail)

@@ -24,7 +24,7 @@ func Counted(r ScheduleRun) bool {
 	if r.Phase.Unresolved() || r.DeliveryUnknown {
 		return false
 	}
-	return r.Status == RunOK || !r.Manual && !r.Retried && !r.NotReady && !r.ConditionSkipped && !r.OwnerSkipped
+	return r.Status == RunOK || !r.Manual && !r.Retried && !r.NotReady && !r.ConditionSkipped && !r.OwnerSkipped && !r.BackoffSkipped
 }
 
 // RunStreak counts ref's runs in a row that did not go through, newest first, and says whether one of them was

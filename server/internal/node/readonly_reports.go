@@ -150,9 +150,10 @@ func (n *Node) readonlyReportRPC(ctx context.Context, req sockRequest) any {
 	var res proto.ToolResult
 	params := map[string]any{"name": name, "args": req.Args, "session_id": grant.session,
 		"assistant": false, "guest": req.Guest || n.guestOf(grant.session) != nil}
+	tvOwner := n.captureToolViewOwner(grant.session)
 	if err := n.peer.Call(ctx, "mcp.call", params, &res); err != nil {
 		return proto.TextResult("Persona hub error: "+err.Error(), true)
 	}
-	n.toolViews.stripResult(grant.session, name, &res)
+	n.stripToolViewsForOwner(tvOwner, name, &res)
 	return res
 }

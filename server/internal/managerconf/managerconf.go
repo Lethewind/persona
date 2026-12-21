@@ -19,8 +19,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-// File is a manager's configuration file in its directory.
-const File = "manager.json"
+// File is a manager's configuration file in its directory. It is the same name the moved manager-identity code calls
+// ManagerFile; ManagerFile keeps the declaration's name from the assistant package.
+const File = ManagerFile
 
 // DefaultDir is the built-in manager's directory (the assistant the hub starts): managers/assistant in the data
 // directory home, where a manager made in the app has its own (managers/<id>). Its manager.json holds no identity: the
@@ -38,7 +39,7 @@ func DefaultFile(home string) string { return filepath.Join(DefaultDir(home), Fi
 // (Marker lists what was).
 var Moved = []string{
 	"lark", "lark_gate", "connector_gate", "connector_auto_confirm", "github", "imessage", "google", "microsoft", "bots",
-	"extensions", "plugins", "trusted_extension_markets", "extension_market", "extension_resources", "extension_sandbox_grants", "extension_runtime", "ui_page_sessions", "usage", "sent_ledger_days", "sent_recall_hours",
+	"extensions", "plugins", "trusted_extension_markets", "extension_market", "extension_egress", "extension_resources", "extension_sandbox_grants", "extension_runtime", "ui_page_sessions", "usage", "sent_ledger_days", "sent_recall_hours",
 	"agents", "kb", "ai", "inbox", "hook_timeout_minutes",
 	"assistant.owner", "assistant.notes", "assistant.machine", "assistant.launcher", "assistant.memory_dreaming",
 	"assistant.outbound_voice_gate", "assistant.outbound_compose_mode", "assistant.outbound_doc_brief_mode",

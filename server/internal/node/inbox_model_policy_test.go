@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -434,25 +436,6 @@ func TestInboxClaudeSecretReadDenyOverridesBareAllow(t *testing.T) {
 	if argv := f.file("cli-argv"); !strings.Contains(argv, rule) {
 		t.Fatalf("launch argv lacks exact credential deny %q: %s", rule, argv)
 	}
-}
-
-// ownAssistantDir makes and returns n's own assistant directory, in its state directory (PERSONA_HOME for the test),
-// with links resolved so the fake CLI's $PWD matches it. Since #22244 a cold send or recovery resumes a Claude
-// conversation only from a directory the node owns (ownedCodexAssistantDir): a ".persona/assistant" anywhere else is no
-// longer this node's assistant, and session.send refuses it as a stopped Agent.
-func ownAssistantDir(t *testing.T, n *Node) string {
-	t.Helper()
-	dir, err := filepath.EvalSymlinks(n.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	n.dir = dir
-	t.Setenv("PERSONA_HOME", dir)
-	cwd := filepath.Join(dir, "assistant")
-	if err := os.MkdirAll(cwd, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return cwd
 }
 
 func inboxResumeTranscript(t *testing.T, n *Node, id string) {

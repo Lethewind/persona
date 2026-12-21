@@ -11,7 +11,6 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/screen"
 )
 
 // Agents other than Claude Code that Persona starts without Claude's flags: a compatible CLI (on the PATH as traex), and a
@@ -139,15 +138,6 @@ func (n *Node) startOtherAgent(ctx context.Context, launch host.Launcher, cwd, l
 		existing[id] = true
 	}
 	n.mu.Unlock()
-	if kind == traexAgent && resume == "" {
-		// The host may report an old conversation before the new process claims its own.
-		for id := range n.traexThreads() {
-			existing[id] = true
-		}
-		for _, r := range rollouts(n.traexHome()) {
-			existing[r.id] = true
-		}
-	}
 	if err := n.settleShell(ctx, pane); err != nil { // the fresh shell at rest first (shellsettle.go, #2570)
 		return nil, n.startTabFailed(ctx, launch, created, ws, resume, err)
 	}
@@ -163,15 +153,7 @@ func (n *Node) startOtherAgent(ctx context.Context, launch host.Launcher, cwd, l
 	command := n.launcherCommand(launcher)
 	var model, effort string
 	execution := executionOption(options)
-	if kind == traexAgent && resume == "" {
-		model, effort = execution.Model, execution.Effort
-		if model != "" {
-			command += " -m " + localShellQuote(model)
-		}
-		if effort != "" {
-			command += " -c " + localShellQuote("model_reasoning_effort="+effort)
-		}
-	} else if kind == ompAgent && resume == "" && execution.Model != "" {
+	if kind == ompAgent && resume == "" && execution.Model != "" {
 		model = execution.Model
 		command += " --model " + localShellQuote(model)
 	}
@@ -191,8 +173,6 @@ func (n *Node) startOtherAgent(ctx context.Context, launch host.Launcher, cwd, l
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	var grace time.Time // when a family start gives up on the extension reporting the session (pifamily.go)
-	answered := ""      // the last dialog screen answered, not answered again while it stays drawn
-	dialogLooks := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -212,16 +192,11 @@ func (n *Node) startOtherAgent(ctx context.Context, launch host.Launcher, cwd, l
 		if err := n.refreshHosts(ctx); err != nil {
 			continue
 		}
-		confirmed := ""
-		if kind == traexAgent {
-			confirmed = n.traexLiveThread(pane, resume)
-		}
 		n.mu.Lock()
 		var id string
 		var agent host.Agent
 		for candidate, a := range n.agents {
 			if a.PaneID == pane && a.Agent == kind && candidate != "" &&
-				(kind != traexAgent || candidate == confirmed) &&
 				((resume == "" && !existing[candidate]) || candidate == resume) {
 				id, agent = candidate, a
 				break
@@ -229,34 +204,6 @@ func (n *Node) startOtherAgent(ctx context.Context, launch host.Launcher, cwd, l
 		}
 		n.mu.Unlock()
 		if id == "" {
-			if kind != traexAgent || resume != "" || confirmed != "" {
-				continue
-			}
-			// TraeX waits for folder access before it creates a writer. Only answer that startup question.
-			text, err := n.readPane(ctx, pane, "visible", screen.DialogLines)
-			d := screen.ParseDialog(text)
-			if err != nil || d == nil || len(d.Options) < 2 {
-				dialogLooks = 0
-				continue
-			}
-			var keys []string
-			if strings.HasPrefix(d.Question, "Do you trust the contents of this directory?") {
-				_, keys = matchStartDialog(codexStartDialogs, text, startDialogPolicy{})
-			}
-			if keys != nil {
-				dialogLooks = 0
-				if text != answered {
-					if err := n.sendKeys(ctx, pane, keys...); err != nil {
-						return nil, n.startTabFailed(ctx, launch, created, ws, resume, err)
-					}
-					answered = text
-				}
-				continue
-			}
-			dialogLooks++
-			if dialogLooks >= unknownDialogLooks {
-				return nil, n.startTabFailed(ctx, launch, created, ws, resume, unknownDialogError(d))
-			}
 			continue
 		}
 		if piFamily(kind) && id == otherSession(agent) {
@@ -272,10 +219,6 @@ func (n *Node) startOtherAgent(ctx context.Context, launch host.Launcher, cwd, l
 		st.ExternalResume = resume != "" && !n.state.ownsLaunch(id)
 		if resume != "" {
 			if previous, ok := n.state.get(id); ok {
-				if kind == traexAgent {
-					model, effort = previous.Model, previous.ModelEffort
-					st.Model, st.ModelEffort = model, effort
-				}
 				st.Cwd = keepSpaceCwd(previous.Cwd, st.Cwd)
 			}
 		}
@@ -294,10 +237,6 @@ func (n *Node) startOtherAgent(ctx context.Context, launch host.Launcher, cwd, l
 
 func (n *Node) canReclaimTimedOutStartPane(ctx context.Context, pane, kind, resume string, existing map[string]bool) bool {
 	_ = n.refreshHosts(ctx)
-	confirmed := ""
-	if kind == traexAgent {
-		confirmed = n.traexLiveThread(pane, resume)
-	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if _, bound := n.panes[pane]; bound {
@@ -308,7 +247,6 @@ func (n *Node) canReclaimTimedOutStartPane(ctx context.Context, pane, kind, resu
 	}
 	for candidate, a := range n.agents {
 		if a.PaneID == pane && candidate != "" &&
-			(kind != traexAgent || candidate == confirmed) &&
 			((resume == "" && !existing[candidate]) || candidate == resume) {
 			return false
 		}

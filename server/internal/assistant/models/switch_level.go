@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/assistant/turnresume"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -197,5 +196,5 @@ func ExecutionNow(machine string, row proto.Session, c *db.LogicalConversation) 
 	if row.RequestedModel != nil {
 		model = *row.RequestedModel
 	}
-	return ConversationExecution{Machine: cmp.Or(row.MachineID, machine), Launcher: cmp.Or(row.Launcher, turnresume.SessionEngineAgent(row)), Model: model, Effort: row.Effort, PermissionMode: row.PermissionMode}
+	return ConversationExecution{Machine: cmp.Or(row.MachineID, machine), Launcher: cmp.Or(row.Launcher, proto.SessionEngineAgent(row)), Model: model, Effort: row.Effort, PermissionMode: row.PermissionMode}
 }

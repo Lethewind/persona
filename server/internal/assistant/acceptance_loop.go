@@ -28,8 +28,10 @@ func (s *Service) acceptLoop(ctx context.Context) {
 	// The held tasks' deploys, every minute (cheap: the hub's health; GitHub only once the hub's commit changed).
 	deploys := time.NewTicker(time.Minute)
 	defer deploys.Stop()
-	s.verifySupervisedAsks(ctx) // the asks its supervisor passed while this hub was older (#3240)
-	s.replayPendingDecisionAnswers(ctx, 2*decisionSweepEvery)
+	if !s.hello(ctx).Assistant.DRQuarantine {
+		s.verifySupervisedAsks(ctx) // the asks its supervisor passed while this hub was older (#3240)
+		s.replayPendingDecisionAnswers(ctx, 2*decisionSweepEvery)
+	}
 	go lifecycle.RunRootLoop(ctx, s.store(), func(ctx context.Context) bool { return s.hello(ctx).Assistant.Standby }, s.askTodoDecided, s.logf,
 		lifecycle.WithReconciler(s.reconciler().Reconcile))
 	for {
@@ -37,11 +39,18 @@ func (s *Service) acceptLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-due.C:
-			s.goSweepDecisionDeadlines(time.Now())
-			s.replayPendingDecisionAnswers(ctx, 2*decisionSweepEvery) // and tells the hub how the last ones went (#25289)
+			if !s.hello(ctx).Assistant.DRQuarantine {
+				s.goSweepDecisionDeadlines(time.Now())
+				s.replayPendingDecisionAnswers(ctx, 2*decisionSweepEvery) // and tells the hub how the last ones went (#25289)
+			}
 		case <-deploys.C:
-			s.sweepDeploys(time.Now()) // held tasks whose deploy landed (deploy_check.go)
+			if !s.hello(ctx).Assistant.DRQuarantine {
+				s.sweepDeploys(time.Now()) // held tasks whose deploy landed (deploy_check.go)
+			}
 		case <-tick.C:
+			if s.hello(ctx).Assistant.DRQuarantine {
+				continue
+			}
 			s.retireOpenPlans(ctx, "")
 			if st, ok := s.store().(interface{ ExpirePromiseReceipts(context.Context) error }); ok && st.ExpirePromiseReceipts(ctx) != nil {
 				s.logf("promise check: expiry sweep unavailable")

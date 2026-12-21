@@ -75,7 +75,7 @@ func New(o Options) (*Carrier, error) {
 	return &Carrier{opts: o}, nil
 }
 
-// Run creates and runs a carrier until ctx ends or the Hub rejects its credentials.
+// Run creates and runs a carrier until ctx ends, the Hub rejects its credentials, or bus.ErrSuperseded in enforce mode.
 func Run(ctx context.Context, o Options) error {
 	c, err := New(o)
 	if err != nil {
@@ -84,7 +84,7 @@ func Run(ctx context.Context, o Options) error {
 	return c.Run(ctx)
 }
 
-// Run connects the devices and keeps the bus open until ctx ends or the Hub rejects its credentials.
+// Run connects the devices and keeps the bus open until ctx ends, the Hub rejects its credentials, or bus.ErrSuperseded in enforce mode.
 func (c *Carrier) Run(ctx context.Context) error {
 	o := c.opts
 	var store devices.Store
@@ -105,7 +105,7 @@ func (c *Carrier) Run(ctx context.Context) error {
 	}
 	client := &bus.Client{
 		Hub: o.hub, Token: o.token, HTTPClient: o.httpClient, Logf: o.logf,
-		StopWhenRevoked: true, StopWhenRejected: true,
+		StopWhenRevoked: true, StopWhenRejected: true, StopWhenSuperseded: true,
 		HelloMethod: assistantwire.MethodHello,
 		HelloParams: func() any {
 			return map[string]any{

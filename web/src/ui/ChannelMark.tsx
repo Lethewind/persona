@@ -3,7 +3,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import type { Channel } from "../lib/channels";
 import type { BrandId } from "../lib/connectors";
-import { ORIGIN_BRAND, ORIGIN_ICON, openerFrom, openerOf, type AutoOrigin } from "../lib/conversation-origins";
+import { ORIGIN_BRAND, ORIGIN_ICON, openerFrom, openerOf, type AutoOrigin } from "../lib/conversation-origin-reads";
 import type { Session } from "../lib/types";
 import { cx } from "./atoms";
 import { BrandMark } from "./BrandMark";

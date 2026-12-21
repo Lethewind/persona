@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 type testHost struct {
@@ -253,6 +254,25 @@ func TestRoutesRequireFullDeviceAndSwitch(t *testing.T) {
 	}
 	if len(n.methods()) != 0 {
 		t.Fatalf("read-only requests made node calls: %v", n.methods())
+	}
+}
+
+// A session whose folder is outside Git has no checkpoints: the list is empty, not a 502; any other failure still
+// fails (#35821).
+func TestListOfASessionOutsideGitIsEmpty(t *testing.T) {
+	h, n := fixture(t)
+	register(t, h)
+	h.rewind = true
+	list := func() *httptest.ResponseRecorder {
+		return do(t, h, assistantwire.RouteSessionCheckpoints, http.MethodGet, "/api/v1/sessions/mac/s1/checkpoints", map[string]string{"mid": "mac", "sid": "s1"}, "", nil)
+	}
+	n.fail[assistantwire.DeviceCheckpointList] = &rpc.Error{Code: proto.CodeNotGit, Message: "not a Git repository"}
+	if w := list(); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"checkpoints":[]}` {
+		t.Fatalf("outside Git = %d %s, want 200 and an empty list", w.Code, w.Body)
+	}
+	n.fail[assistantwire.DeviceCheckpointList] = errors.New("checkpoint.list timed out")
+	if w := list(); w.Code == http.StatusOK {
+		t.Fatalf("another failure answered 200: %s", w.Body)
 	}
 }
 

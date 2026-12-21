@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/compaction/discussion"
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
@@ -38,8 +39,10 @@ type stateFile struct {
 	// list and the runtime host's events ask once per session: a scan of every record per call made those O(records x
 	// sessions) under mu (#31687). Built by the first lookup; storeLocked and dropLocked set it to nil (rebuild) when a
 	// write changes or removes a record's GuestRoomID, which only meeting rooms have.
-	guestRooms map[string]string
-	persist    func(id string, v sessionState)
+	guestRooms   map[string]string
+	pendingTaint nodekit.PendingTaintBook
+	persist      func(id string, v sessionState)
+	onDelete     func(id string)
 	// loading: the hub's copy has yet to come (Serve opens it before loadState runs, which closes it). Until then a
 	// session missing from Sessions may still be Persona's. Nil once loaded.
 	loading chan struct{}
@@ -241,17 +244,24 @@ type sessionState struct {
 	InheritedTitle string `json:"inherited_title,omitempty"`
 	// PendingRewindAnchor, PendingRewindCutUUID, and PendingRewindReset persist an assistant conversation
 	// rewind until the next user message opens the replacement branch (assistant_rewind.go, #18238).
-	PendingRewindAnchor  string `json:"pending_rewind_anchor,omitempty"`
-	PendingRewindCutUUID string `json:"pending_rewind_cut_uuid,omitempty"`
-	PendingRewindReset   bool   `json:"pending_rewind_reset,omitempty"`
+	PendingRewindAnchor  string              `json:"pending_rewind_anchor,omitempty"`
+	PendingRewindCutUUID string              `json:"pending_rewind_cut_uuid,omitempty"`
+	PendingRewindReset   bool                `json:"pending_rewind_reset,omitempty"`
+	ContentTaint         *proto.ContentTaint `json:"content_taint,omitzero"`
+	contentTaintCleared  bool                `json:"-"`
 }
 
 func newState() *stateFile { return &stateFile{Sessions: map[string]sessionState{}} }
 
 // merge adds sessions loaded from the hub without overwriting ones touched since the node started.
+// Callers holding persistMu (such as fetchState) invoke merge directly; persist callbacks run after releasing s.mu.
 func (s *stateFile) merge(m map[string]sessionState) {
+	type pendingWrite struct {
+		id string
+		v  sessionState
+	}
+	var overrides []pendingWrite
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for id, v := range m {
 		if observationOnly(v) {
 			continue // not Persona's, and what it says of the user's session is not kept either (observationOnly)
@@ -301,6 +311,9 @@ func (s *stateFile) merge(m map[string]sessionState) {
 					prevRoom := s.revokedGuestRooms[revRoomID]
 					s.revokedGuestRooms[revRoomID] = revokedGuest{kind: cmp.Or(specificGuestKind(prevRoom.kind, effKind), guestMeeting), cwd: cmp.Or(prevRoom.cwd, strings.TrimSpace(v.Cwd))}
 				}
+			}
+			if s.pendingTaint.Reconcile(id, &v.ContentTaint, &v.contentTaintCleared) {
+				overrides = append(overrides, pendingWrite{id: id, v: v})
 			}
 			s.storeLocked(id, v)
 		} else {
@@ -357,9 +370,19 @@ func (s *stateFile) merge(m map[string]sessionState) {
 				cur.RevokedGuestRoomID = cmp.Or(cur.RevokedGuestRoomID, v.RevokedGuestRoomID)
 			}
 			cur.RemoteAgent = cur.RemoteAgent || v.RemoteAgent
+			if s.pendingTaint.Reconcile(id, &cur.ContentTaint, &cur.contentTaintCleared) {
+				overrides = append(overrides, pendingWrite{id: id, v: cur})
+			}
 			s.storeLocked(id, cur)
 		}
 		s.indexStartAlias(id, s.Sessions[id].LaunchTranscript)
+	}
+	persist := s.persist
+	s.mu.Unlock()
+	if persist != nil {
+		for _, ov := range overrides {
+			persist(ov.id, ov.v)
+		}
 	}
 }
 
@@ -375,6 +398,48 @@ func (v *sessionState) keepLaunchMetadata(previous sessionState) {
 	}
 	if v.MCPPolicy == nil {
 		v.MCPPolicy = cloneAgentMCPPolicy(previous.MCPPolicy)
+	}
+	if !v.contentTaintCleared {
+		v.ContentTaint = proto.MergeContentTaint(v.ContentTaint, previous.ContentTaint)
+	}
+}
+
+func (s *stateFile) contentTaint(id string) *proto.ContentTaint {
+	if s == nil || id == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.Sessions[id]; ok {
+		return v.ContentTaint.Clone()
+	}
+	return s.pendingTaint.Get(id)
+}
+
+func (s *stateFile) setContentTaint(id string, ct *proto.ContentTaint, clear bool) {
+	if s == nil || id == "" || (!ct.Active() && !clear) {
+		return
+	}
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	s.mu.Lock()
+	v, ok := s.Sessions[id]
+	if !ok {
+		s.pendingTaint.Record(id, ct, clear)
+		s.mu.Unlock()
+		return
+	}
+	s.pendingTaint.Delete(id)
+	if ct.Active() {
+		v.ContentTaint, v.contentTaintCleared = proto.MergeContentTaint(v.ContentTaint, ct), false
+	} else if clear {
+		v.ContentTaint, v.contentTaintCleared = nil, true
+	}
+	s.storeLocked(id, v)
+	persist := s.persist
+	s.mu.Unlock()
+	if persist != nil {
+		persist(id, v)
 	}
 }
 
@@ -558,6 +623,9 @@ func (s *stateFile) adoptSwitch(id string, v sessionState) {
 		cur.RemoteAgent = cur.RemoteAgent || v.RemoteAgent
 		if len(v.SegmentInputs) > 0 {
 			cur.SegmentInputs = assistant.Merge(cur.SegmentInputs, v.SegmentInputs)
+		}
+		if v.ContentTaint.Active() {
+			cur.ContentTaint, cur.contentTaintCleared = proto.MergeContentTaint(cur.ContentTaint, v.ContentTaint), false
 		}
 		v = cur
 	}
@@ -789,6 +857,9 @@ func (s *stateFile) storeLocked(id string, v sessionState) {
 	if s.Sessions[id].GuestRoomID != v.GuestRoomID {
 		s.guestRooms = nil
 	}
+	if !v.contentTaintCleared {
+		s.pendingTaint.Reconcile(id, &v.ContentTaint, &v.contentTaintCleared)
+	}
 	s.Sessions[id] = v
 }
 
@@ -893,7 +964,13 @@ func (s *stateFile) put(id string, v sessionState) bool {
 		s.mu.Unlock()
 		return false
 	}
+	if !v.contentTaintCleared {
+		s.pendingTaint.Reconcile(id, &v.ContentTaint, &v.contentTaintCleared)
+	}
 	if old, ok := s.Sessions[id]; ok {
+		if old.contentTaintCleared && !v.ContentTaint.Active() {
+			v.contentTaintCleared = true
+		}
 		v.keepLaunchMetadata(old)
 		v.ExternalResume = old.ExternalResume
 		if old.LaunchTranscript != "" {
@@ -1095,17 +1172,17 @@ func (s *stateFile) delete(id string) {
 			s.revokedGuestRooms[roomID] = revokedGuest{kind: cmp.Or(specificGuestKind(prevRoom.kind, effKind), guestMeeting), cwd: cmp.Or(prevRoom.cwd, effectiveCwd)}
 		}
 	}
-	persist := s.persist
+	persist, onDelete := s.persist, s.onDelete
 	s.mu.Unlock()
 	if wasGuest && persist != nil {
-		old.Guest = []string{}
-		old.GuestKind = tombstoneKind
-		old.GuestRoomID = ""
+		old.Guest, old.GuestKind, old.GuestRoomID = []string{}, tombstoneKind, ""
 		old.RevokedGuestRoomID = cmp.Or(roomID, strings.TrimSpace(old.RevokedGuestRoomID))
 		if old.Cwd == "" && effectiveCwd != "" {
 			old.Cwd = effectiveCwd
 		}
 		persist(id, old)
+	} else if !wasGuest && onDelete != nil {
+		onDelete(id)
 	}
 }
 

@@ -186,3 +186,134 @@ func TestWorkCardOwnerInputRebuiltFromContext(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeContentTaintParamsAntiSpoofing(t *testing.T) {
+	taintObj := `{"source_class":"inbox","origin":"inbox:1","hops":1,"session_scoped":true}`
+	cases := []struct {
+		name      string
+		caller    *devicewire.Caller
+		attested  bool
+		method    string
+		params    string
+		wantTaint bool
+		wantClear bool
+	}{
+		{
+			name:      "unattested device caller cannot spoof clear_content_taint or case variant",
+			caller:    &devicewire.Caller{Kind: devicewire.CallerKindDevice},
+			attested:  false,
+			method:    "session.send",
+			params:    `{"session_id":"s","text":"hi","clear_content_taint":true,"CLEAR_CONTENT_TAINT":true,"CONTENT_TAINT":` + taintObj + `}`,
+			wantTaint: false,
+			wantClear: false,
+		},
+		{
+			name:      "unattested CallerKindSystem (e.g. roleExtension/roleScoped) stripped of all taint and clear keys",
+			caller:    &devicewire.Caller{Kind: devicewire.CallerKindSystem},
+			attested:  false,
+			method:    "session.send",
+			params:    `{"session_id":"s","text":"hi","clear_content_taint":true,"content_taint":` + taintObj + `}`,
+			wantTaint: false,
+			wantClear: false,
+		},
+		{
+			name:      "anonymous or nil caller stripped of all taint and clear keys",
+			caller:    nil,
+			attested:  false,
+			method:    "session.start",
+			params:    `{"cwd":"/tmp","Clear_Content_Taint":true,"content_taint":` + taintObj + `}`,
+			wantTaint: false,
+			wantClear: false,
+		},
+		{
+			name:      "attested device caller (human sending to Main with carried tainted relay) preserves canonical content_taint",
+			caller:    &devicewire.Caller{Kind: devicewire.CallerKindDevice},
+			attested:  true,
+			method:    "session.send",
+			params:    `{"session_id":"main","text":"ok","content_taint":` + taintObj + `,"CONTENT_TAINT":` + taintObj + `,"CLEAR_CONTENT_TAINT":true}`,
+			wantTaint: true,
+			wantClear: false,
+		},
+		{
+			name:      "attested manager caller preserves canonical clear_content_taint while stripping case variants",
+			caller:    &devicewire.Caller{Kind: devicewire.CallerKindSystem},
+			attested:  true,
+			method:    "session.send",
+			params:    `{"session_id":"s","text":"hi","clear_content_taint":true,"Clear_Content_Taint":false}`,
+			wantTaint: false,
+			wantClear: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := sanitizeContentTaintParams(devicewire.NodeCall{Method: tc.method, Caller: tc.caller, ContentTaintAttested: tc.attested}, json.RawMessage(tc.params))
+			if err != nil {
+				t.Fatalf("sanitizeContentTaintParams: %v", err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(out, &fields); err != nil {
+				t.Fatalf("unmarshal %s: %v", out, err)
+			}
+			for k := range fields {
+				if (strings.EqualFold(k, "content_taint") && k != "content_taint") ||
+					(strings.EqualFold(k, "clear_content_taint") && k != "clear_content_taint") {
+					t.Fatalf("non-canonical case variant %q survived: %s", k, out)
+				}
+			}
+			_, hasTaint := fields["content_taint"]
+			_, hasClear := fields["clear_content_taint"]
+			if hasTaint != tc.wantTaint || hasClear != tc.wantClear {
+				t.Fatalf("got (taint=%v, clear=%v), want (%v, %v) in %s", hasTaint, hasClear, tc.wantTaint, tc.wantClear, out)
+			}
+		})
+	}
+}
+
+func TestDevicesCallAttestedDevicePreservesContentTaintAndRejectsUnattestedSystem(t *testing.T) {
+	d := newTestDevices(t)
+	n := &testNode{info: &proto.NodeInfo{Version: "test", Protocol: nodeproto.Version, Capabilities: nodeproto.Announced}}
+	connectedMachine(t, d, "box", n)
+	taintObj := `{"source_class":"inbox","origin":"inbox:7","hops":2,"session_scoped":true}`
+
+	// 1. Human owner on paired full-share device sending to Main after assistant.send_params attached content_taint:
+	// ContentTaintAttested=true must preserve BOTH owner_input=true and content_taint across devices.Call.
+	if _, err := d.Call(t.Context(), devicewire.NodeCall{
+		MachineID:            "box",
+		Method:               "session.send",
+		Caller:               &devicewire.Caller{Kind: devicewire.CallerKindDevice},
+		Submission:           &devicewire.Submission{ID: "sub-1", Kind: devicewire.SubmissionKindHumanInput},
+		ContentTaintAttested: true,
+		Params:               json.RawMessage(`{"session_id":"main","text":"clean owner text","content_taint":` + taintObj + `,"CLEAR_CONTENT_TAINT":true}`),
+	}); err != nil {
+		t.Fatalf("attested device Call: %v", err)
+	}
+
+	// 2. Unattested CallerKindSystem (e.g. roleExtension/roleScoped) cannot inject clear_content_taint or content_taint.
+	if _, err := d.Call(t.Context(), devicewire.NodeCall{
+		MachineID:            "box",
+		Method:               "session.send",
+		Caller:               &devicewire.Caller{Kind: devicewire.CallerKindSystem},
+		ContentTaintAttested: false,
+		Params:               json.RawMessage(`{"session_id":"worker","text":"spoof","clear_content_taint":true,"content_taint":` + taintObj + `}`),
+	}); err != nil {
+		t.Fatalf("unattested system Call: %v", err)
+	}
+
+	calls := n.seen("session.send ")
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 session.send calls, got %d: %v", len(calls), calls)
+	}
+	var first, second map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(calls[0], "session.send ")), &first); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(calls[1], "session.send ")), &second); err != nil {
+		t.Fatal(err)
+	}
+	if first["owner_input"] != true || first["content_taint"] == nil || first["CLEAR_CONTENT_TAINT"] != nil {
+		t.Fatalf("attested device send must keep owner_input=true and content_taint while stripping case-variant clear: %s", calls[0])
+	}
+	if second["clear_content_taint"] != nil || second["content_taint"] != nil {
+		t.Fatalf("unattested CallerKindSystem must not inject clear_content_taint or content_taint: %s", calls[1])
+	}
+}

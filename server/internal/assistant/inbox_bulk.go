@@ -425,6 +425,97 @@ func (s *Service) inboxReconcileTools(ctx context.Context, machine, session stri
 	return localizedMCPTools(toolsNamed([]string{inboxreconcile.ToolName}), s.toolLanguage(ctx))
 }
 
+func (s *Service) inboxReadAllowed(ctx context.Context, machine, session string, assistant bool) bool {
+	if machine == "" || s.isGuest(ctx, machine, session) || s.isPageRoutineConversation(ctx, machine, session) {
+		return false
+	}
+	if assistant {
+		return session != ""
+	}
+	return !slices.ContainsFunc(s.hello(ctx).Assistant.WorkMachines, func(work string) bool { return s.sameMachine(machine, work) })
+}
+
+func (s *Service) inboxReadTools(ctx context.Context, machine, session string, assistant bool) []proto.Tool {
+	if !s.inboxReadAllowed(ctx, machine, session, assistant) {
+		return nil
+	}
+	return localizedMCPTools(toolsNamed(inboxreconcile.ReadToolNames), s.toolLanguage(ctx))
+}
+
+func inboxReadItemLocked(b *inboxBook, it *InboxItem) inboxreconcile.ReadItem {
+	r := inboxreconcile.NewReadItem(it.ID, it.Source, b.sourceName(it.Source), it.Kind, it.Title, it.Sender, it.Where, it.Folder, it.Tier, it.Status, it.Now, inboxreconcile.ItemVersion(it.ID, it.Last)).
+		WithFlags(it.open(), it.Urgent, it.Mentioned, it.Read, it.Count).
+		WithLifecycle(it.DoneBy, it.DoneAt, it.StartedAt, it.UpdatedAt).
+		WithText(it.Summary, it.Recap, it.Preview, firstNonEmpty(it.Body, it.Context), it.Reason)
+	if it.Handling != nil {
+		r = r.WithHandling(it.Handling.State, it.Handling.Error)
+	}
+	if it.Suggestion != nil {
+		r = r.WithSuggestion(it.Suggestion.Kind, it.Suggestion.Note, it.Suggestion.Text)
+	}
+	followNext, parentKind, parentID := "", "", ""
+	if it.Follow != nil {
+		followNext = it.Follow.Next
+	}
+	if it.Parent != nil {
+		parentKind, parentID = it.Parent.Kind, it.Parent.ID
+	}
+	return r.WithLinks(followNext, parentKind, parentID)
+}
+
+func (s *Service) inboxVisibleReadItemsLocked(vis *assistantwire.InboxVisibilityConfig, skipMerged bool) []inboxreconcile.ReadItem {
+	b, cutoff := &s.inbox, time.Now().Add(-inboxKeepDone)
+	items := make([]inboxreconcile.ReadItem, 0, len(b.items))
+	for _, it := range b.items {
+		if it != nil && (!skipMerged || it.MergedInto == "") && !inboxVisibilityWithMembersExcludedLocked(b, it, vis) && (it.DoneAt == nil || !it.DoneAt.Before(cutoff)) {
+			items = append(items, inboxReadItemLocked(b, it))
+		}
+	}
+	return items
+}
+
+func (s *Service) toolInboxList(ctx context.Context, args json.RawMessage) (string, error) {
+	return inboxreconcile.RunList(args, func() ([]inboxreconcile.ReadItem, error) {
+		cfg, err := s.inboxConfigFresh(ctx)
+		if err == nil {
+			err = s.inboxReady(ctx)
+		}
+		if err != nil {
+			return nil, err
+		}
+		s.inbox.mu.Lock()
+		defer s.inbox.mu.Unlock()
+		return s.inboxVisibleReadItemsLocked(cfg.Visibility, true), nil
+	})
+}
+
+func (s *Service) toolInboxGet(ctx context.Context, args json.RawMessage) (string, error) {
+	return inboxreconcile.RunGet(args, func(id string) (inboxreconcile.ReadItem, bool, error) {
+		cfg, err := s.inboxConfigFresh(ctx)
+		if err == nil {
+			err = s.inboxReady(ctx)
+		}
+		if err != nil {
+			return inboxreconcile.ReadItem{}, false, err
+		}
+		b := &s.inbox
+		b.mu.Lock()
+		if it := b.items[id]; it != nil && !inboxVisibilityWithMembersExcludedLocked(b, it, cfg.Visibility) {
+			view := inboxReadItemLocked(b, it)
+			b.mu.Unlock()
+			return view, true, nil
+		}
+		b.mu.Unlock()
+		stored, ok, err := s.storedInboxItem(ctx, id)
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if err != nil || !ok || inboxVisibilityWithMembersExcludedLocked(b, &stored, cfg.Visibility) {
+			return inboxreconcile.ReadItem{}, false, err
+		}
+		return inboxReadItemLocked(b, &stored), true, nil
+	})
+}
+
 func (s *Service) toolInboxReconcile(ctx context.Context, args json.RawMessage) (string, error) {
 	return inboxreconcile.Run(ctx, inboxReconcileHost{s}, args)
 }

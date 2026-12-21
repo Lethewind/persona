@@ -184,7 +184,7 @@ func structuredMinutes(m recordingwire.Minutes, lang i18n.Lang) string {
 	}
 	for _, decision := range m.Decisions {
 		if body := inline(decision.Text); body != "" {
-			decisions = append(decisions, body)
+			decisions = append(decisions, withOwner(body, decision.Who))
 		}
 	}
 	for _, action := range m.Actions {

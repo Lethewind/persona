@@ -32,7 +32,7 @@ func TestMinutesDebatesMarshalAndLenientUnmarshal(t *testing.T) {
 	zero := 0
 	with := Minutes{
 		Title:     "Sync",
-		Decisions: []MinutesItem{{Text: "Per item", At: 1504.5}},
+		Decisions: []MinutesPoint{{Text: "Per item", At: 1504.5}},
 		Debates: []MinutesDebate{
 			{
 				Question: "Per item or per recording?",

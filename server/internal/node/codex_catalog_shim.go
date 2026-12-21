@@ -10,13 +10,13 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdiscovery"
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexmodel"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -64,8 +64,10 @@ const codexCatalogMost = 32 << 20
 // Past it the answer has no catalog, as before, and the lookup goes on: what it finds is kept for the next start.
 var codexCatalogWait = 2 * time.Second
 
-// codexVersionTimeout bounds one `codex --version`.
-var codexVersionTimeout = 5 * time.Second
+// codexVersionTimeout bounds one `codex --version`. It is the node-side name of
+// the codexdiscovery SWR timeout; the value stays injectable for the node
+// managed.go comment and any node tests.
+var codexVersionTimeout = codexdiscovery.VersionSWRTimeout
 
 var codexCatalogLookups singleflight.Group
 
@@ -280,93 +282,34 @@ func jsonKind(raw json.RawMessage) byte { return codexmodel.JSONKind(raw) }
 // non-empty slug and every required field, and one at least that its picker lists.
 func isCodexCatalog(body []byte) bool { return codexmodel.IsCatalog(body) }
 
-var codexVersionCache = struct {
-	sync.Mutex
-	stamp, version string
-	read           bool      // version is what codex said, not a failed run's ""
-	until          time.Time // fresh until then
-}{}
+// codexProbe is the node binding of the node-free codexdiscovery version
+// state machine: the single-slot stale-while-revalidate cache and the
+// missing-executable backoff gate. The runner reads the injectable
+// codexVersionTimeout at call time.
+var codexProbe = codexdiscovery.NewCodexProbe(agentExecutable,
+	codexdiscovery.WithProbeSWR(codexdiscovery.NewVersionSWR(
+		codexdiscovery.WithSWRRunner(func(ctx context.Context, exe string) ([]byte, error) {
+			run, cancel := context.WithTimeout(ctx, codexVersionTimeout)
+			defer cancel()
+			cmd := exec.CommandContext(run, exe, "--version")
+			cmd.WaitDelay = time.Second // a wrapper's child that keeps stdout open does not hold the answer past the timeout
+			return cmd.Output()
+		}),
+	)),
+)
 
-var codexVersionReads singleflight.Group
-
-// codexMissingUntil: no codex was found (agentExecutable may run a login shell for it) until then; not asked again
-// before it.
-var codexMissingUntil struct {
-	sync.Mutex
-	until time.Time
-}
-
-// codexVersion is this computer's codex (agentExecutable's) and its version (codexVersionAt).
+// codexVersion is this computer's codex (agentExecutable's) and its version
+// (codexVersionAt).
 func codexVersion(ctx context.Context) (exe, version string) {
-	codexMissingUntil.Lock()
-	missing := time.Now().Before(codexMissingUntil.until)
-	codexMissingUntil.Unlock()
-	if missing {
-		return "", ""
-	}
-	exe, err := agentExecutable("codex")
-	if err != nil {
-		codexMissingUntil.Lock()
-		codexMissingUntil.until = time.Now().Add(codexCatalogRetry)
-		codexMissingUntil.Unlock()
-		return "", ""
-	}
-	return exe, codexVersionAt(ctx, exe)
+	return codexProbe.Lookup(ctx)
 }
 
-// codexVersionAt is the version of the codex at exe as Codex sends it with a catalog request (major.minor.patch, from
-// `codex --version`), with a "-" suffix for a prerelease; "" when it says none or cannot be run within ctx and
-// codexVersionTimeout. A version read is fresh for codexCatalogTTL while the executable is unchanged; after that it
-// is still given at once and read again in the background, since a shim (volta, mise, asdf) stays the same file when
-// the codex behind it is upgraded, and a slow one would otherwise hold that start. A run that failed or hung is tried
-// again after codexCatalogRetry, not on every start.
+// codexVersionAt is the version of the codex at exe as Codex sends it with a
+// catalog request (major.minor.patch, from `codex --version`), with a "-"
+// suffix for a prerelease; "" when it says none or cannot be run within ctx and
+// codexVersionTimeout. The cache state machine lives in codexdiscovery.
 func codexVersionAt(ctx context.Context, exe string) string {
-	st, err := os.Stat(exe)
-	if err != nil {
-		return ""
-	}
-	stamp := exe + "\x00" + st.ModTime().String() + "\x00" + strconv.FormatInt(st.Size(), 10)
-	codexVersionCache.Lock()
-	same, version, read, fresh := codexVersionCache.stamp == stamp, codexVersionCache.version, codexVersionCache.read,
-		time.Now().Before(codexVersionCache.until)
-	codexVersionCache.Unlock()
-	switch {
-	case same && fresh:
-		return version
-	case same && read:
-		codexVersionReads.DoChan(stamp, func() (any, error) { return readCodexVersion(context.Background(), exe, stamp), nil })
-		return version
-	}
-	return readCodexVersion(ctx, exe, stamp)
-}
-
-// readCodexVersion runs `exe --version` and keeps what it says for stamp: a version for codexCatalogTTL, a failed run
-// for codexCatalogRetry (a version read before for stamp stays meanwhile). A run cut short by ctx keeps nothing: the
-// caller gave up, codex said nothing.
-func readCodexVersion(ctx context.Context, exe, stamp string) string {
-	run, cancel := context.WithTimeout(ctx, codexVersionTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(run, exe, "--version")
-	cmd.WaitDelay = time.Second // a wrapper's child that keeps stdout open does not hold the answer past the timeout
-	out, err := cmd.Output()
-	if err != nil && ctx.Err() != nil {
-		return ""
-	}
-	codexVersionCache.Lock()
-	defer codexVersionCache.Unlock()
-	if err != nil {
-		if codexVersionCache.stamp == stamp && codexVersionCache.read {
-			codexVersionCache.until = time.Now().Add(codexCatalogRetry)
-			return codexVersionCache.version
-		}
-		codexVersionCache.stamp, codexVersionCache.version, codexVersionCache.read = stamp, "", false
-		codexVersionCache.until = time.Now().Add(codexCatalogRetry)
-		return ""
-	}
-	version := parseCodexVersion(string(out))
-	codexVersionCache.stamp, codexVersionCache.version, codexVersionCache.read = stamp, version, true
-	codexVersionCache.until = time.Now().Add(codexCatalogTTL)
-	return version
+	return codexProbe.VersionAt(ctx, exe)
 }
 
 // parseCodexVersion reads `codex --version`'s version word ("0.167.0", or

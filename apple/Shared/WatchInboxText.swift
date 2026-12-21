@@ -8,4 +8,10 @@ nonisolated enum WatchInboxText {
         let parts = [item.accountName, item.connector?.label ?? ""].map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         return parts.isEmpty ? item.source : parts.joined(separator: " · ")
     }
+
+    /// A reply drafted on the watch does not inherit the Inbox suggestion's publisher.
+    static func replyPublisher(for draft: String, in item: InboxItem) -> String? {
+        guard draft == item.agentDraft else { return nil }
+        return item.suggestion?.replyPublisher
+    }
 }

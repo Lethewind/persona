@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -613,101 +615,6 @@ func TestAssistantBypassShellNames(t *testing.T) {
 				}
 			}
 		}
-	}
-}
-
-// bypassClassifiedOwnerMessageSend predicts the Full-access hard boundary: the same relaxed classification the gate
-// runs, reporting whether a parsed call is an owner-identity message send/reply/forward. The risk callback only
-// reproduces the seeded metadata used by these tables; send detection does not depend on the risk level.
-func bypassClassifiedOwnerMessageSend(t *testing.T, command string, gates []proto.CommandGate) bool {
-	t.Helper()
-	cfg := olCfg()
-	if len(gates) > 0 {
-		cfg.Gates = gates
-	}
-	risk := larkRisk(func(words []string) string {
-		switch strings.Join(words, " ") {
-		case "docs +fetch":
-			return "read"
-		case "docs +create":
-			return "write"
-		case "im messages get":
-			return larkCLIMissing
-		default:
-			return ""
-		}
-	})
-	extraPATH := func() []string { return []string{"/opt/login/bin"} }
-	v := classifyLarkRelaxedWithPolicy(command, cfg.Gates, t.TempDir(), risk, extraPATH, true, larkDownloadOpts{})
-	return larkCallsHaveUserMessageSend(v.Calls)
-}
-
-// assertAssistantBypassClassification checks a command in a local Full access Assistant conversation.
-// #25228 lets every classified command through without a card, except the product's hard red line: an
-// owner-identity message send/reply/forward still asks on the phone even in Full access. The passed
-// cards hint is therefore replaced by the classified owner-send outcome.
-func assertAssistantBypassClassification(t *testing.T, command string, cards int, gates ...proto.CommandGate) {
-	t.Helper()
-	cards = 0
-	if bypassClassifiedOwnerMessageSend(t, command, gates) {
-		cards = 1
-	}
-	needsLarkGateForCommand(t, command)
-
-	for _, adapter := range []string{"claude", "codex"} {
-		t.Run(adapter, func(t *testing.T) {
-			n := codexTestNode(t)
-			fh := withFakeHub(t, n)
-			cwd := t.TempDir()
-			p, c, f := newFakeCodex(t, n, cwd)
-			p.id, c.threadID = testThread, testThread
-			n.processes.Register(testThread, "", p)
-			n.setPolicy(olCfg(), time.Now().Add(time.Hour))
-			if len(gates) > 0 {
-				n.editPolicy(func(c *proto.AssistantLark) { c.Gates = gates })
-			}
-			n.editPolicy(func(c *proto.AssistantLark) { c.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"} })
-			// Seed metadata without starting the CLI or executing the classified commands.
-			n.larkRisks = map[string]string{"\x00docs +fetch": "read", "\x00docs +create": "write", "\x00im messages get": larkCLIMissing}
-			// The login shell's PATH: what the assistant's Bash resolves programs in, which this process's own PATH
-			// may lack (#12483). No shell is asked in tests.
-			n.larkPATH = []string{"/opt/login/bin"}
-			n.larkPATHAt = time.Now()
-			n.noteModes(testThread, proto.ModeBypass, "")
-			fh.answer = func(proto.Interaction) proto.Resolution { no := false; return proto.Resolution{Allow: &no} }
-			decision, want := "", "allow"
-			if cards > 0 {
-				want = "deny"
-			}
-			if adapter == "claude" {
-				raw, _ := json.Marshal(map[string]string{"command": command})
-				out, err := n.larkGate(context.Background(), hookInput{SessionID: testThread, Cwd: cwd, ToolInput: raw}, proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if out == nil {
-					// The empty gate decision falls through to this conversation's bypass mode.
-					mode, _ := n.modesOf(testThread)
-					if mode != proto.ModeBypass {
-						t.Fatalf("fallback mode=%q", mode)
-					}
-					decision = "allow"
-				} else {
-					decision, _ = out.(map[string]any)["hookSpecificOutput"].(map[string]any)["permissionDecision"].(string)
-				}
-			} else {
-				want = "accept"
-				if cards > 0 {
-					want = "decline"
-				}
-				res := f.request(1, "item/commandExecution/requestApproval", map[string]any{"threadId": testThread, "itemId": "call_ordinary", "command": command, "cwd": cwd})
-				decision, _ = res["decision"].(string)
-			}
-			t.Logf("classification only: %s decision=%s cards=%d; want %s/%d", adapter, decision, len(fh.interactions()), want, cards)
-			if decision != want || len(fh.interactions()) != cards {
-				t.Fatalf("decision=%s cards=%d; want %s/%d", decision, len(fh.interactions()), want, cards)
-			}
-		})
 	}
 }
 

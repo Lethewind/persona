@@ -451,6 +451,26 @@ object OwnerAskLockscreen {
 }
 
 /**
+ * The manager's permission offer for a writable continuation of this specific read-only assignment. An empty
+ * allowed_modes blocks execution. Only the owner's explicit selection can authorize a new mode.
+ */
+@Serializable
+data class TodoExecutionPermission(
+    val revision: String? = null,
+    @SerialName("role_handle") val roleHandle: String? = null,
+    val machine: String? = null,
+    val agent: String? = null,
+    val launcher: String? = null,
+    val host: String? = null,
+    val mode: String = "",
+    val source: String = "",
+    @SerialName("allowed_modes") val allowedModes: List<String> = emptyList(),
+    val reason: String? = null,
+    val workspace: String? = null,
+    @SerialName("role_label") val roleLabel: String? = null,
+)
+
+/**
  * One option of a decision, as its card lists it.
  */
 @Serializable
@@ -463,6 +483,7 @@ data class OwnerAskOption(
      * What choosing it leads to, in one line; absent when the ask did not say.
      */
     @SerialName("leads_to") val leadsTo: String? = null,
+    @SerialName("execution_permission") val executionPermission: TodoExecutionPermission? = null,
 )
 
 /**
@@ -1107,6 +1128,14 @@ data class TodoAskAnswer(
      * The label of one of a decision's options, as its ask lists it; the recommended one takes the recommendation.
      */
     val option: String? = null,
+    /**
+     * With an option offering execution permission, the mode the owner chose for this continuation.
+     */
+    @SerialName("execution_mode") val executionMode: String? = null,
+    /**
+     * The displayed execution permission revision, to reject a stale offer before recording any decision.
+     */
+    @SerialName("execution_revision") val executionRevision: String? = null,
     /**
      * A fixed answer to a decision that says the owner cannot answer it as asked: nothing is taken, and the to-do's
      * supervisor is told.

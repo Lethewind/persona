@@ -332,6 +332,12 @@ func Delivery(sent bool) string {
 }
 
 func ApprovalResult(plan, allow, sent bool, todo string) string {
+	return ApprovalResultForMode(plan, allow, sent, proto.ModeDefault, todo)
+}
+
+// ApprovalResultForMode describes an assistant approval result, omitting the write-permission caveat when the approved
+// plan keeps or restores bypassPermissions.
+func ApprovalResultForMode(plan, allow, sent bool, planMode, todo string) string {
 	verb := "Allowed"
 	switch {
 	case plan && allow:
@@ -346,7 +352,7 @@ func ApprovalResult(plan, allow, sent bool, todo string) string {
 		actor = fmt.Sprintf("your supervising decision (task %s)", todo)
 	}
 	result := fmt.Sprintf("%s for the agent as %s, not the user's own; %s.", verb, actor, Delivery(sent))
-	if plan && allow {
+	if plan && allow && proto.PlanAfterMode(planMode) != proto.ModeBypass {
 		result += " Writes may still require separate permission."
 	}
 	return result
@@ -354,13 +360,23 @@ func ApprovalResult(plan, allow, sent bool, todo string) string {
 
 // Approval keeps native answer fields separate from the localized attribution.
 func Approval(lang i18n.Lang, plan bool, actor string, allow bool, reason, sanitized string) proto.Resolution {
+	return ApprovalForMode(lang, plan, actor, allow, proto.ModeDefault, reason, sanitized)
+}
+
+// ApprovalForMode builds a supervisor Resolution for a permission or plan card, using planMode when approving a plan
+// (defaulting to "default" when no valid non-plan mode is known).
+func ApprovalForMode(lang i18n.Lang, plan bool, actor string, allow bool, planMode, reason, sanitized string) proto.Resolution {
 	r := proto.Resolution{AnsweredBy: proto.AnsweredByAssistant, Reason: sanitized}
 	kind := KindPermission
 	if plan {
 		kind = KindPlan
 		r.Approve = &allow
 		if allow {
-			r.Mode = "default"
+			mode := proto.PlanAfterMode(planMode)
+			if mode == "" {
+				mode = proto.ModeDefault
+			}
+			r.Mode = mode
 		} else {
 			r.Feedback = reason
 		}

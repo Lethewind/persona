@@ -313,7 +313,13 @@ nonisolated final class DevRecorder: DevProbe.Sink, @unchecked Sendable {
     /// A main-thread hang's sample or its end (`DevHangRecorder`, #28858), on the screen in front: handed to the writer at
     /// once with what is buffered, not batched, since the system may kill the app before the hang ends. The writer's queue
     /// never waits for the main thread.
-    func hang(_ kind: String, _ fields: [String: Any]) {
+    func hang(_ kind: String, _ fields: [String: Any]) { writeNow(kind, fields) }
+
+    /// A text-selection drag's samples (`DevSelectionProbe`), on the screen in front, written at once like a hang's.
+    func selectionDrag(_ fields: [String: Any]) { writeNow("selection_drag", fields) }
+
+    /// One line handed to the writer at once with what is buffered, with the screen in front.
+    private func writeNow(_ kind: String, _ fields: [String: Any]) {
         let now = clock()
         guard let page: String = state.withLock({ $0.on ? $0.page : nil }) else { return }
         var f = fields

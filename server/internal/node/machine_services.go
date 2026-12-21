@@ -7,8 +7,8 @@ import (
 	"os/exec"
 	"runtime"
 
+	machineops "github.com/nwverse/persona/server/internal/machineops"
 	machinelocal "github.com/nwverse/persona/server/internal/machineops/local"
-	machineprobe "github.com/nwverse/persona/server/internal/machineops/probe"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -54,47 +54,23 @@ func (n *Node) machineServiceAction(ctx context.Context, params json.RawMessage)
 	if len(params) == 0 || json.Unmarshal(params, &a) != nil {
 		return nil, &rpc.Error{Code: "bad_request", Message: "invalid machine.service_action params"}
 	}
-	if err := proto.ValidateServiceID(a.Kind, a.ID); err != nil {
-		return nil, &rpc.Error{Code: "bad_request", Message: err.Error()}
-	}
-	if err := proto.ValidateServiceAction(a.Action); err != nil {
-		return nil, &rpc.Error{Code: "bad_request", Message: err.Error()}
-	}
-	if !a.Confirmed {
-		return nil, &rpc.Error{Code: "bad_request", Message: "explicit confirmation is required"}
-	}
-
-	r := n.servicesRunner()
-	if protected, note := machineprobe.IsProtectedService(a.Kind, a.ID, a.ID.String()); protected {
-		return nil, &rpc.Error{Code: proto.CodeServiceProtected, Message: note}
-	}
-
-	switch a.Kind {
-	case proto.ServiceKindSystemd:
-		if r.goos != "linux" {
-			return nil, &rpc.Error{Code: "bad_request", Message: "systemd is only available on Linux"}
-		}
-		return r.systemdAction(ctx, a.ID, a.Action)
-	case proto.ServiceKindLaunchd:
-		if r.goos != "darwin" {
-			return nil, &rpc.Error{Code: "bad_request", Message: "launchd is only available on macOS"}
-		}
-		return r.launchdAction(ctx, a.ID, a.Action)
-	case proto.ServiceKindDocker:
-		return r.dockerAction(ctx, a.ID, a.Action)
-	default:
-		return nil, &rpc.Error{Code: "bad_request", Message: "invalid service kind"}
-	}
+	return machineops.RunServiceAction(ctx, a, n.servicesRunner())
 }
 
-func (r *machineServiceRunner) systemdAction(ctx context.Context, unit proto.ServiceID, action string) (proto.MachineServiceActionResult, error) {
+// PlatformGOOS reports the target platform the runner's commands are built for.
+func (r *machineServiceRunner) PlatformGOOS() string { return r.goos }
+
+// SystemdAction implements machineops.ServiceActionRunner.
+func (r *machineServiceRunner) SystemdAction(ctx context.Context, unit proto.ServiceID, action string) (proto.MachineServiceActionResult, error) {
 	return r.controller().SystemdAction(ctx, unit, action)
 }
 
-func (r *machineServiceRunner) launchdAction(ctx context.Context, label proto.ServiceID, action string) (proto.MachineServiceActionResult, error) {
+// LaunchdAction implements machineops.ServiceActionRunner.
+func (r *machineServiceRunner) LaunchdAction(ctx context.Context, label proto.ServiceID, action string) (proto.MachineServiceActionResult, error) {
 	return r.controller().LaunchdAction(ctx, label, action)
 }
 
-func (r *machineServiceRunner) dockerAction(ctx context.Context, id proto.ServiceID, action string) (proto.MachineServiceActionResult, error) {
+// DockerAction implements machineops.ServiceActionRunner.
+func (r *machineServiceRunner) DockerAction(ctx context.Context, id proto.ServiceID, action string) (proto.MachineServiceActionResult, error) {
 	return r.controller().DockerAction(ctx, id, action)
 }

@@ -7,3 +7,5 @@ schema/extension/outbound.schema.json rpc:hub.outbound.observe server/extensions
 schema/extension/outbound.schema.json rpc:hub.outbound.prepare server/extensions/outbound-style/main.go server/extensions/proposal-brief/main.go
 sdk/go/ext/tasks.go sdk:ext.HubHTTPClient.ListTasks server/extensions/weekly-review/schedule.go server/internal/modules/voice/hub.go
 sdk/go/ext/personal_todos.go sdk:ext.HubHTTPClient.ListPersonalTodoItems server/extensions/weekly-review/schedule.go server/internal/modules/voice/hub.go
+schema/extension/protocol.schema.json HubCapability.extension_drain server/extensions/outbound-style/main.go server/extensions/proposal-brief/main.go
+sdk/go/ext/ext.go sdk:ext.Program.Drain server/extensions/outbound-style/main.go server/extensions/proposal-brief/main.go

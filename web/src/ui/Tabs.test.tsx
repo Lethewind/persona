@@ -108,6 +108,17 @@ describe("Tabs", () => {
     expect(host.querySelector("[data-tab-closable]")).toBeNull();
     expect(selected().hasAttribute("aria-keyshortcuts")).toBe(false);
   });
+
+  it("puts `after` right after the last tab, outside the tablist, before the row's end (#35847)", () => {
+    act(() => root.render(<Tabs items={ITEMS} value="overview" onChange={() => {}} label="Workspace views" after={<button type="button">New tab</button>} end={<button type="button">Refresh</button>} />));
+    const list = host.querySelector('[role="tablist"]')!;
+    const add = [...host.querySelectorAll("button")].find((b) => b.textContent === "New tab")!;
+    expect(list.contains(add)).toBe(false);
+    expect(list.nextElementSibling).toBe(add);
+    // still one keyboard stop for the tabs, and the control a stop of its own
+    expect(tabs().map((b) => b.tabIndex)).toEqual([0, -1, -1, -1]);
+    expect(add.tabIndex).toBe(0);
+  });
 });
 
 // Tabs the user opens and closes (the side panel's side questions, #25791)

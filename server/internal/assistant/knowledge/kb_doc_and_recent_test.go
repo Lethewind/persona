@@ -285,6 +285,27 @@ func TestKBPutDocRPCAndHTTPAndSensitivityGating(t *testing.T) {
 	}
 
 	// Third-party extension granted "health": sees health + public, NOT finance or private-note.
+	for _, reader := range []string{"", "plain-reader", "health-reader"} {
+		batch, err := callRPC(reader, assistantwire.MethodKBGet, `{"kind":"docs","ids":["wearable-weekly-2000-w01","finance-2026-11","missing","public-notes"],"include_body":true}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := batch.(assistantwire.KBGetResult).Documents
+		for i, row := range rows {
+			if i == 3 || i == 0 && reader == "health-reader" {
+				if row.Status != "ok" || row.Body == "" {
+					t.Fatalf("missing row %d for %q", i, reader)
+				}
+			} else if row.Status != "not_found" || row.Body != "" || row.Title != "" || row.Revision != 0 {
+				t.Fatalf("disclosed row %d for %q", i, reader)
+			}
+		}
+	}
+	for _, raw := range []string{`{"kind":"docs","ids":[]}`, `{"kind":"docs","ids":["a"],"id":"b"}`, `{"kind":"chats","ids":["a"]}`, `{"kind":"docs","ids":[` + strings.Repeat(`"a",`, 32) + `"a"]}`} {
+		if _, err := callRPC("", assistantwire.MethodKBGet, raw); rpcCode(err) != bus.CodeInvalidParams {
+			t.Fatalf("invalid batch: %v", err)
+		}
+	}
 	if got := recentIDs("health-reader"); !containsAll(got, "wearable-weekly-2000-w01", "public-notes") {
 		t.Fatalf("kb.recent(health-reader) = %v, want health + public", got)
 	}

@@ -486,9 +486,15 @@ internal fun PlanCard(given: TaskPlan, host: AssistantTaskHost) {
     val busy by host.tasks.busy.collectAsStateWithLifecycle()
     var remember by remember(plan.id) { mutableStateOf(false) }
     var editing by remember(plan.id) { mutableStateOf(false) }
+    val perm = rememberPlanPermissionController(plan, host)
+    val isBusy = plan.id in busy
+    val (readyCount, blockedCount) = perm.counts
+    val partialMode = perm.enabled && perm.review != null && readyCount > 0 && blockedCount > 0
+    val allBlocked = perm.enabled && perm.review != null && readyCount == 0 && blockedCount > 0
+    val previewReady = !perm.enabled || (!perm.loading && perm.review != null && !perm.loadError && !perm.changedNotice)
     // Glass draws iOS's `PlanCard` (#4339 C13, `GlassPlanCard`); Brief and Board keep their card.
     val glass = PersonaTheme.style == persona.core.designsystem.AppStyle.Glass
-    if (plan.state != "open") {
+    if (!plan.isPendingStart) {
         Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
             if (glass && plan.state != "started") GlassPlanNotStarted(plan.tasks.size)
             else Text(pluralStringResource(if (plan.state == "started") R.plurals.chat_tasks_plan_started else R.plurals.chat_tasks_plan_dismissed,
@@ -506,12 +512,21 @@ internal fun PlanCard(given: TaskPlan, host: AssistantTaskHost) {
     }
     // The rule the plan suggests after three Starts of its kind sits under the card (#4929).
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-        if (glass) GlassPlanCard(plan, host, remember, { remember = it }, plan.id in busy) { editing = true }
+        if (glass) GlassPlanCard(plan, host, remember, { remember = it }, isBusy, { editing = true }, perm)
         else JCard(Modifier.testTag("plan-card-${plan.id}")) {
             Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.m)) {
-                Text(if (plan.tasks.size > 1) pluralStringResource(R.plurals.chat_tasks_plan_split, plan.tasks.size, plan.tasks.size)
-                    else stringResource(R.string.chat_tasks_plan_single), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
+                Text(
+                    when {
+                        plan.hasDeferredTasks -> stringResource(R.string.chat_plan_perm_deferred_heading, plan.pendingTaskCount)
+                        plan.tasks.size > 1 -> pluralStringResource(R.plurals.chat_tasks_plan_split, plan.tasks.size, plan.tasks.size)
+                        else -> stringResource(R.string.chat_tasks_plan_single)
+                    },
+                    style = PersonaTheme.type.caption,
+                    color = PersonaTheme.palette.ink2,
+                )
+                PlanPermissionBanner(perm)
                 plan.tasks.forEachIndexed { n, t ->
+                    if (plan.hasDeferredTasks && t.permissionDeferred != true) return@forEachIndexed
                     if (n > 0) HorizontalDivider(color = PersonaTheme.palette.line)
                     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
                         Text(if (plan.tasks.size > 1) "${n + 1}. ${t.title}" else t.title, style = PersonaTheme.type.headline, color = PersonaTheme.palette.ink)
@@ -519,38 +534,87 @@ internal fun PlanCard(given: TaskPlan, host: AssistantTaskHost) {
                             JChip(host.machineName(t.machine), icon = PhIcons.Laptop)
                             JChip(t.project, icon = PhIcons.Folder)
                             JChip(planModelLabel(t), icon = PhIcons.Cpu)
-                            JChip(if (t.readonly == true) stringResource(R.string.chat_tasks_read_only) else permissionLabel(t.permission), selected = t.readonly == true)
+                            if (perm.choiceFor(n) == null) {
+                                JChip(if (t.readonly == true) stringResource(R.string.chat_tasks_read_only) else permissionLabel(t.permission), selected = t.readonly == true)
+                            }
+                            if (t.permissionDeferred == true) {
+                                JChip(stringResource(R.string.chat_plan_perm_deferred_badge), status = Status.NeedsYou)
+                            }
+                        }
+                        if (t.readonly != true) {
+                            val pipelineSummary = planPipelineSummary(t.rolePipeline)
+                            if (pipelineSummary.isNotEmpty()) {
+                                Text(
+                                    pipelineSummary,
+                                    style = PersonaTheme.type.caption,
+                                    color = PersonaTheme.palette.ink2,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("plan-task-pipeline-$n"),
+                                )
+                            }
                         }
                         t.why?.takeIf(String::isNotBlank)?.let { Text(it, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2) }
                         t.brief?.let { PlanTaskBrief(it, t.title) }
+                        PlanTaskPermissionSection(perm, n, enabled = !isBusy)
                     }
+                }
+                if (allBlocked) {
+                    Text(
+                        stringResource(R.string.chat_plan_perm_all_blocked),
+                        style = PersonaTheme.type.caption,
+                        color = PersonaTheme.palette.danger.text,
+                        modifier = Modifier.testTag("plan-perm-all-blocked"),
+                    )
                 }
                 Row(Modifier.clickable { remember = !remember }, verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(remember, { remember = it })
                     Text(stringResource(R.string.chat_tasks_plan_remember), style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
                 }
+                val startText = when {
+                    partialMode -> stringResource(R.string.chat_plan_perm_start_ready_only, readyCount)
+                    plan.hasDeferredTasks -> stringResource(R.string.chat_plan_perm_resume_button, plan.pendingTaskCount)
+                    plan.tasks.size > 1 -> pluralStringResource(R.plurals.chat_tasks_plan_start_count, plan.tasks.size, plan.tasks.size)
+                    else -> stringResource(R.string.chat_tasks_plan_start)
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-                    JButton(if (plan.tasks.size > 1) pluralStringResource(R.plurals.chat_tasks_plan_start_count, plan.tasks.size, plan.tasks.size)
-                        else stringResource(R.string.chat_tasks_plan_start), { host.tasks.startPlan(plan, remember, host.onError, manager = host.manager) },
-                        Modifier.weight(1f), size = JButtonSize.Medium, loading = plan.id in busy)
+                    JButton(
+                        startText,
+                        { perm.start(remember, startReadyOnly = partialMode) },
+                        Modifier.weight(1f).testTag("plan-start-${plan.id}"),
+                        size = JButtonSize.Medium,
+                        enabled = !isBusy && previewReady && !allBlocked,
+                        loading = isBusy,
+                    )
                     JButton(stringResource(R.string.chat_plan_edit), { editing = true }, kind = JButtonKind.Secondary, size = JButtonSize.Medium,
-                        enabled = plan.id !in busy)
+                        enabled = !isBusy)
                     JButton(stringResource(R.string.chat_tasks_plan_dismiss), { host.tasks.dismissPlan(plan, host.onError, host.manager) }, kind = JButtonKind.Secondary, size = JButtonSize.Medium,
-                        enabled = plan.id !in busy)
+                        enabled = !isBusy)
                 }
                 PlanSecondOpinionSection(
                     plan = plan,
                     manager = host.manager,
                     reviewApi = host.review,
-                    enabled = plan.id !in busy,
+                    enabled = !isBusy,
                 )
             }
         }
-        RuleSuggestionLine("plan:${plan.id}", plan.suggestion, host.tasks, host.onError, host.manager, enabled = plan.id !in busy)
+        RuleSuggestionLine("plan:${plan.id}", plan.suggestion, host.tasks, host.onError, host.manager, enabled = !isBusy)
     }
     // The sheet closes when the started plan comes back; a failed start leaves it open with its edits (#5312).
-    if (editing) PlanEditSheet(plan, host, onDismiss = { editing = false }, starting = plan.id in busy) { edits ->
-        host.tasks.startPlan(plan, remember, host.onError, edits, host.manager)
+    if (editing) PlanEditSheet(
+        plan = plan,
+        host = host,
+        onDismiss = { editing = false },
+        starting = isBusy,
+        previewOnly = perm.enabled,
+    ) { edits ->
+        if (perm.enabled) {
+            perm.applyEdits(edits)
+            editing = false
+        } else {
+            host.tasks.startPlan(plan, remember, host.onError, edits, host.manager)
+        }
     }
 }
 

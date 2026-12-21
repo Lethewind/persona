@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/push/rules"
 	"github.com/nwverse/persona/server/internal/hub/pushburst"
 )
 
@@ -50,7 +51,7 @@ type gradingLayerKey struct {
 }
 
 func normalizeGradingManager(manager string) string {
-	return cmp.Or(strings.TrimSpace(manager), assistantwire.AssistantID)
+	return rules.NormalizeManager(manager)
 }
 
 type pushGradingPreviewNotification struct {

@@ -2,7 +2,8 @@
 // translations and the shared examples live in spec/fixtures/inbox/now.json; an older hub's missing key, or a newer
 // hub's unknown one, leaves each existing state line on its own words.
 import { formatDate, t } from "../i18n";
-import { connectorReference, docTypeName, isLark, sourceMailbox, type InboxItem } from "./inbox";
+import { type InboxItem } from "./inbox";
+import { connectorReference, docTypeName, isLark, sourceMailbox } from "./inbox-more";
 import { hm } from "./routines";
 import { stateName } from "./state-labels";
 

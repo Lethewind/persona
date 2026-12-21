@@ -39,6 +39,8 @@ const (
 	admissionQueueLookback = time.Hour
 	// blockerWaitQueueKey marks an approved task waiting for prerequisites.
 	blockerWaitQueueKey = "todo_blockers"
+	// budgetPauseQueueKey marks a task silently paused by workflow budget enforcement until resumed.
+	budgetPauseQueueKey = "workflow_budget_paused"
 )
 
 func (s *Service) blockerWaitQueue(ctx context.Context, refs []string) *TaskQueue {
@@ -129,21 +131,24 @@ func (s *Service) queueAdmissionRefusal(planID string, i int, t PlanTask, err er
 }
 
 func admissionQueueEntry(now time.Time, reason, key string, retry bool, before *TaskQueue) TaskQueue {
-	q := TaskQueue{Reason: reason, Key: key, Attempt: 1, QueuedAt: now, NextAt: now.Add(admissionQueueInterval), Retry: retry}
-	if before != nil && before.Key != requestGateKey && before.Key != workspaceQueueKey && before.Key != pendingPlacementQueueKey && before.Key != blockerWaitQueueKey {
-		q.QueuedAt, q.Attempt, q.Retry, q.Gateway = before.QueuedAt, before.Attempt+1, before.Retry, before.Gateway
-		// Group and quota waits have separate budgets. A new resource refusal starts a new stretch.
-		// A busy runtime's wait goes on as one stretch whether the runtime or the gate holds it back.
-		if before.Key == gatewayQuotaWaitKey || runtimeBusyWaitKey(before.Key) != runtimeBusyWaitKey(key) ||
-			before.Key == admissionGroupFullKey && key != admissionGroupFullKey {
-			q.QueuedAt, q.Attempt = now, 1
-		}
+	cont := before != nil && before.Key != requestGateKey && before.Key != workspaceQueueKey && before.Key != pendingPlacementQueueKey && before.Key != blockerWaitQueueKey && before.Key != budgetPauseQueueKey
+	var bAtt int
+	var bAt time.Time
+	var bRet, reset bool
+	if cont {
+		bAtt, bAt, bRet = before.Attempt, before.QueuedAt, before.Retry
+		reset = before.Key == gatewayQuotaWaitKey || runtimeBusyWaitKey(before.Key) != runtimeBusyWaitKey(key) || before.Key == admissionGroupFullKey && key != admissionGroupFullKey
+	}
+	att, qAt, nAt, outRet, keepGW := startfailure.NextAdmissionQueue(now, admissionQueueInterval, retry, cont, reset, bAtt, bAt, bRet)
+	q := TaskQueue{Reason: reason, Key: key, Attempt: att, QueuedAt: qAt, NextAt: nAt, Retry: outRet}
+	if keepGW {
+		q.Gateway = before.Gateway
 	}
 	return q
 }
 
 func admissionWaitKey(planID string, q *TaskQueue) string {
-	return planID + "@" + q.QueuedAt.UTC().Format(time.RFC3339Nano)
+	return startfailure.AdmissionWaitKey(planID, q.QueuedAt)
 }
 
 func (s *Service) noticeAdmissionWait(ctx context.Context, planID string, t PlanTask, q TaskQueue, at time.Time) {
@@ -264,16 +269,9 @@ func (s *Service) isAdmissionDispatching(todoID string) bool {
 // admission-queue retry (written by retryQueuedStart) rather than a specialized or no-replay queue whose claim
 // must stay untouched across restarts.
 func admissionQueueClaimRecoverable(pt PlanTask, q *TaskQueue) bool {
-	if q == nil || !q.Claimed {
-		return false
-	}
-	if q.Key == workspaceQueueKey || q.Workspace != nil ||
-		q.Key == pendingPlacementQueueKey || q.Placement != nil ||
-		q.Gateway != nil ||
-		q.Key == requestGateKey || pt.startWithoutReplay() {
-		return false
-	}
-	return true
+	return q != nil && startfailure.AdmissionQueueClaimRecoverable(q.Claimed,
+		q.Key == workspaceQueueKey || q.Workspace != nil || q.Key == pendingPlacementQueueKey || q.Placement != nil ||
+			q.Gateway != nil || q.Key == requestGateKey, pt.startWithoutReplay())
 }
 
 // recoverAdmissionQueueClaims resets stale Claimed=true admission-queue entries left behind by a previous hub
@@ -381,6 +379,12 @@ func (s *Service) sweepAdmissionQueue(ctx context.Context) {
 		if q.Key == workspaceQueueKey || q.Key == pendingPlacementQueueKey {
 			continue
 		}
+		if q.Key == budgetPauseQueueKey {
+			if !q.Claimed {
+				wakeBudgetPausedTask(s, cctx, p, i, pt, false)
+			}
+			continue
+		}
 		if q.Gateway != nil {
 			s.retryGatewayWait(cctx, p, i, pt, now)
 			continue
@@ -389,6 +393,9 @@ func (s *Service) sweepAdmissionQueue(ctx context.Context) {
 			continue
 		}
 		if q.NextAt.After(now) && !s.admissionLineClear(cctx, now, pt, q) {
+			continue
+		}
+		if stopLossCtrl(s).Evaluate(stopLossTarget(s, cctx, pt.TodoID, "", pt.Machine, pt.Launcher, pt.Model, "")).DrainsNewOnly() {
 			continue
 		}
 		todo, ok := s.todoNow(pt.TodoID)
@@ -421,6 +428,8 @@ func (s *Service) sweepAdmissionQueue(ctx context.Context) {
 		s.retryQueuedStart(cctx, p, i, pt)
 	}
 	s.sweepWorkspaceQueues(cctx)
+	budgetRuntime(s).FlushDigest(cctx, now)
+	sweepExpiredStopLoss(s, cctx)
 }
 
 // admissionLineClear reports whether the single gate line that parked this queue entry passes right now, WITHOUT
@@ -503,11 +512,11 @@ func (s *Service) admissionLineClear(ctx context.Context, now time.Time, pt Plan
 // blocker and busy-runtime waits manage their own.
 func queueBounded(q *TaskQueue) bool {
 	return q.Key != admissionGroupFullKey && q.Key != requestGateKey && q.Key != gatewayQuotaWaitKey && q.Key != workspaceQueueKey &&
-		q.Key != pendingPlacementQueueKey && q.Key != blockerWaitQueueKey && !runtimeBusyWaitKey(q.Key)
+		q.Key != pendingPlacementQueueKey && q.Key != blockerWaitQueueKey && q.Key != budgetPauseQueueKey && !runtimeBusyWaitKey(q.Key)
 }
 
 func queueExpired(q *TaskQueue, now time.Time) bool {
-	return queueBounded(q) && (q.Attempt >= admissionQueueMaxAttempts || now.Sub(q.QueuedAt) >= admissionQueueMaxWait)
+	return startfailure.AdmissionQueueExpired(queueBounded(q), q.Attempt, admissionQueueMaxAttempts, q.QueuedAt, now, admissionQueueMaxWait)
 }
 
 // retryQueuedStart starts the task again through the ordinary async start path, which re-runs the gate and either

@@ -1,0 +1,268 @@
+{
+  "schema": 1,
+  "description": "Append-only evidence ledger of stable release compatibility policies. Only tags whose tagged commit carries the isomorphic testdata/release-policy.json snapshot are graph nodes. Every other stable tag is recorded under missing_evidence and must never be turned into a reachable edge or a zero-valued default.",
+  "verified": [
+    {
+      "tag": "v0.20.0",
+      "commit": "fe656d82826f5fb6dc6fc9910d0e7309240ef183",
+      "evidence": "committed-isomorphic-release-policy-snapshot",
+      "snapshot_sha256": "5d994bc5120c8e6efc7e4c9451b263887cb91eb3955c7066c4b34c3574df7115",
+      "preflight_format": 1,
+      "bridge_role": "bridge-anchor",
+      "policy": {
+        "schema": 1,
+        "protocol": 1,
+        "min_client_protocol": 0,
+        "min_app_build": 0,
+        "hub": {
+          "read": [
+            1,
+            2
+          ],
+          "write": [
+            1,
+            2
+          ],
+          "from": 0
+        },
+        "manager": {
+          "read": [
+            1,
+            1
+          ],
+          "write": [
+            1,
+            1
+          ],
+          "from": 0
+        },
+        "recommended_bridge": ""
+      }
+    },
+    {
+      "tag": "v0.21.0",
+      "commit": "85a5ab421604525bfcb0144661a92468a959b074",
+      "evidence": "committed-isomorphic-release-policy-snapshot",
+      "snapshot_sha256": "1c60a7abad9bcf947bf3c50bbe4fdda9ce7f6a4432a8b8ab6c307375efca57df",
+      "preflight_format": 1,
+      "bridge_role": "release",
+      "policy": {
+        "schema": 1,
+        "protocol": 1,
+        "min_client_protocol": 2,
+        "min_app_build": 0,
+        "hub": {
+          "read": [
+            1,
+            2
+          ],
+          "write": [
+            1,
+            2
+          ],
+          "from": 0
+        },
+        "manager": {
+          "read": [
+            1,
+            1
+          ],
+          "write": [
+            1,
+            1
+          ],
+          "from": 0
+        },
+        "recommended_bridge": "v0.20.0"
+      }
+    },
+    {
+      "tag": "v0.22.0",
+      "commit": "064d82f73b9e6b05babe1d61d3a81018b0bfac25",
+      "evidence": "committed-isomorphic-release-policy-snapshot",
+      "snapshot_sha256": "1c60a7abad9bcf947bf3c50bbe4fdda9ce7f6a4432a8b8ab6c307375efca57df",
+      "preflight_format": 1,
+      "bridge_role": "release",
+      "policy": {
+        "schema": 1,
+        "protocol": 1,
+        "min_client_protocol": 2,
+        "min_app_build": 0,
+        "hub": {
+          "read": [
+            1,
+            2
+          ],
+          "write": [
+            1,
+            2
+          ],
+          "from": 0
+        },
+        "manager": {
+          "read": [
+            1,
+            1
+          ],
+          "write": [
+            1,
+            1
+          ],
+          "from": 0
+        },
+        "recommended_bridge": "v0.20.0"
+      }
+    },
+    {
+      "tag": "v0.23.0",
+      "commit": "6a134206b947c096b6aee0b256515972c1b5dedc",
+      "evidence": "committed-isomorphic-release-policy-snapshot",
+      "snapshot_sha256": "1c60a7abad9bcf947bf3c50bbe4fdda9ce7f6a4432a8b8ab6c307375efca57df",
+      "preflight_format": 1,
+      "bridge_role": "release",
+      "policy": {
+        "schema": 1,
+        "protocol": 1,
+        "min_client_protocol": 2,
+        "min_app_build": 0,
+        "hub": {
+          "read": [
+            1,
+            2
+          ],
+          "write": [
+            1,
+            2
+          ],
+          "from": 0
+        },
+        "manager": {
+          "read": [
+            1,
+            1
+          ],
+          "write": [
+            1,
+            1
+          ],
+          "from": 0
+        },
+        "recommended_bridge": "v0.20.0"
+      }
+    }
+  ],
+  "missing_evidence": [
+    {
+      "tag": "v0.1.0",
+      "reason": "no hub-preflight declaration, release-policy snapshot or protocol floor constants exist at this tag; the release policy is not evidenced"
+    },
+    {
+      "tag": "v0.2.0",
+      "reason": "no hub-preflight declaration, release-policy snapshot or protocol floor constants exist at this tag; the release policy is not evidenced"
+    },
+    {
+      "tag": "v0.2.1",
+      "reason": "no hub-preflight declaration, release-policy snapshot or protocol floor constants exist at this tag; the release policy is not evidenced"
+    },
+    {
+      "tag": "v0.3.0",
+      "reason": "no hub-preflight declaration, release-policy snapshot or protocol floor constants exist at this tag; the release policy is not evidenced"
+    },
+    {
+      "tag": "v0.4.0",
+      "reason": "no hub-preflight declaration, release-policy snapshot or protocol floor constants exist at this tag; the release policy is not evidenced"
+    },
+    {
+      "tag": "v0.5.0",
+      "reason": "no hub-preflight declaration, release-policy snapshot or protocol floor constants exist at this tag; the release policy is not evidenced"
+    },
+    {
+      "tag": "v0.5.1",
+      "reason": "no hub-preflight declaration, release-policy snapshot or protocol floor constants exist at this tag; the release policy is not evidenced"
+    },
+    {
+      "tag": "v0.5.2",
+      "reason": "no hub-preflight declaration, release-policy snapshot or protocol floor constants exist at this tag; the release policy is not evidenced"
+    },
+    {
+      "tag": "v0.5.3",
+      "reason": "no hub-preflight declaration, release-policy snapshot or protocol floor constants exist at this tag; the release policy is not evidenced"
+    },
+    {
+      "tag": "v0.6.0",
+      "reason": "no hub-preflight declaration, release-policy snapshot or protocol floor constants exist at this tag; the release policy is not evidenced"
+    },
+    {
+      "tag": "v0.6.1",
+      "reason": "no hub-preflight declaration, release-policy snapshot or protocol floor constants exist at this tag; the release policy is not evidenced"
+    },
+    {
+      "tag": "v0.6.2",
+      "reason": "no hub-preflight declaration, release-policy snapshot or protocol floor constants exist at this tag; the release policy is not evidenced"
+    },
+    {
+      "tag": "v0.7.0",
+      "reason": "no hub-preflight declaration, release-policy snapshot or protocol floor constants exist at this tag; the release policy is not evidenced"
+    },
+    {
+      "tag": "v0.8.0",
+      "reason": "no hub-preflight declaration, release-policy snapshot or protocol floor constants exist at this tag; the release policy is not evidenced"
+    },
+    {
+      "tag": "v0.8.1",
+      "reason": "no hub-preflight declaration, release-policy snapshot or protocol floor constants exist at this tag; the release policy is not evidenced"
+    },
+    {
+      "tag": "v0.8.2",
+      "reason": "no hub-preflight declaration, release-policy snapshot or protocol floor constants exist at this tag; the release policy is not evidenced"
+    },
+    {
+      "tag": "v0.9.0",
+      "reason": "no hub-preflight declaration, release-policy snapshot or protocol floor constants exist at this tag; the release policy is not evidenced"
+    },
+    {
+      "tag": "v0.9.1",
+      "reason": "no hub-preflight declaration, release-policy snapshot or protocol floor constants exist at this tag; the release policy is not evidenced"
+    },
+    {
+      "tag": "v0.10.1",
+      "reason": "only a minimal hub-preflight declaration exists and there is no isomorphic release-policy snapshot or client floor projection"
+    },
+    {
+      "tag": "v0.11.0",
+      "reason": "only a minimal hub-preflight declaration exists and there is no isomorphic release-policy snapshot or client floor projection"
+    },
+    {
+      "tag": "v0.12.0",
+      "reason": "only a minimal hub-preflight declaration exists and there is no isomorphic release-policy snapshot or client floor projection"
+    },
+    {
+      "tag": "v0.13.0",
+      "reason": "only a minimal hub-preflight declaration exists and there is no isomorphic release-policy snapshot or client floor projection"
+    },
+    {
+      "tag": "v0.14.0",
+      "reason": "only a minimal hub-preflight declaration exists and there is no isomorphic release-policy snapshot or client floor projection"
+    },
+    {
+      "tag": "v0.15.0",
+      "reason": "only a minimal hub-preflight declaration exists and there is no isomorphic release-policy snapshot or client floor projection"
+    },
+    {
+      "tag": "v0.16.0",
+      "reason": "only a minimal hub-preflight declaration exists and there is no isomorphic release-policy snapshot or client floor projection"
+    },
+    {
+      "tag": "v0.17.0",
+      "reason": "only a minimal hub-preflight declaration exists and there is no isomorphic release-policy snapshot or client floor projection"
+    },
+    {
+      "tag": "v0.18.0",
+      "reason": "only a partial hub-preflight declaration exists (with a cutover predecessor) and no isomorphic release-policy snapshot or client floor projection; the full policy cannot be reconstructed without fabrication"
+    },
+    {
+      "tag": "v0.19.0",
+      "reason": "only a minimal hub-preflight declaration exists and there is no isomorphic release-policy snapshot or client floor projection"
+    }
+  ]
+}

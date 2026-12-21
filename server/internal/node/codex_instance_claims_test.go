@@ -4,10 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"net"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -501,63 +499,5 @@ func TestCodexClaimantNamesHomeEndpointOrBoth(t *testing.T) {
 		if got := n.codexClaimant(s, held); got != c.want {
 			t.Errorf("%+v claims %q, want %q", c.claim, got, c.want)
 		}
-	}
-}
-
-func TestCanonicalCodexEndpoint(t *testing.T) {
-	base := t.TempDir()
-	dir := filepath.Join(base, "run")
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	sock := filepath.Join(dir, "app.sock")
-	if err := os.WriteFile(sock, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	alias := filepath.Join(dir, "alias.sock")
-	if err := os.Symlink(sock, alias); err != nil {
-		t.Skip("no symlinks here:", err)
-	}
-	real := realPath(sock)
-	for _, c := range []struct{ in, want string }{
-		{"unix://" + sock, "unix://" + real},
-		{"unix://" + alias, "unix://" + real},
-		{"unix://~/run/app.sock", "unix://" + real},
-		{"unix://" + filepath.Join(dir, "later.sock"), "unix://" + filepath.Join(filepath.Dir(real), "later.sock")},
-		{"unix://run/app.sock", ""},
-		{"ws://127.0.0.1:4500", "ws://127.0.0.1:4500"},
-		{"ws://127.0.0.1:4500/", "ws://127.0.0.1:4500"},
-		{"ws://[::1]:4500", "ws://[::1]:4500"},
-		{"ws://localhost:4500", ""},
-		{"ws://127.0.0.1", ""},
-		{"ws://127.0.0.1:4500/rpc", ""},
-		{"ws://me@127.0.0.1:4500", ""},
-		{"ws://127.0.0.1:4500/?token=x", ""},
-		{"wss://127.0.0.1:4500", ""},
-		{"http://127.0.0.1:4500", ""},
-		{"", ""},
-	} {
-		if got := canonicalCodexEndpoint(c.in, base); got != c.want {
-			t.Errorf("canonicalCodexEndpoint(%q) = %q, want %q", c.in, got, c.want)
-		}
-	}
-}
-
-func TestCleanCodexClaims(t *testing.T) {
-	long := strings.Repeat("x", maxCodexClaimText+1)
-	got := cleanCodexClaims([]runtimeCodexClaim{{Home: " /a "}, {}, {Home: " "}, {Home: "/a"}, {Endpoint: long}, {Home: "/b", Endpoint: " unix:///s "}})
-	want := []runtimeCodexClaim{{Home: "/a"}, {Home: "/b", Endpoint: "unix:///s"}}
-	if !slices.Equal(got, want) {
-		t.Fatalf("got %+v, want %+v", got, want)
-	}
-	var many []runtimeCodexClaim
-	for i := range maxCodexClaims + 4 {
-		many = append(many, runtimeCodexClaim{Home: fmt.Sprintf("/h%d", i)})
-	}
-	if got := cleanCodexClaims(many); len(got) != maxCodexClaims || got[0].Home != "/h0" {
-		t.Fatalf("got %d claims, first %+v", len(got), got[0])
-	}
-	if cleanCodexClaims([]runtimeCodexClaim{{}}) != nil {
-		t.Fatal("claims that name nothing were kept")
 	}
 }

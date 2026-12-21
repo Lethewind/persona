@@ -1,3 +1,5 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
@@ -17,165 +19,6 @@ import (
 )
 
 // Switching a running Claude Code Agent to another launcher with the user's next message (launcher_switch.go, #5035).
-
-// withLoginShellConfigDir makes the login shell answer dir as its $CLAUDE_CONFIG_DIR ("" for none; ok false: the
-// shell did not answer), without running one.
-func withLoginShellConfigDir(t *testing.T, dir string, ok bool) {
-	t.Helper()
-	old := loginShellConfigDir
-	loginShellConfigDir = func(context.Context) (string, bool) { return dir, ok }
-	t.Cleanup(func() { loginShellConfigDir = old })
-}
-
-// finishedTurn is a transcript whose last turn ended an hour ago: an idle agent with nothing in the background.
-func finishedTurn(cwd string) []string {
-	return []string{`{"type":"user","cwd":"` + cwd + `","message":{"role":"user","content":"hi"},"uuid":"u1"}`,
-		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]},"uuid":"a1","parentUuid":"u1"}`,
-		`{"type":"system","subtype":"turn_duration","uuid":"d1","parentUuid":"a1","durationMs":1000}`}
-}
-
-// knownProbes keeps a start from running a login shell to look at launchers it does not know (codexFunctionLauncher).
-func knownProbes(t *testing.T, names ...string) {
-	t.Helper()
-	probeCache.Lock()
-	for _, name := range names {
-		probeCache.at[name], probeCache.got[name] = time.Now(), proto.LauncherDetail{Agent: "claude"}
-	}
-	probeCache.Unlock()
-	t.Cleanup(func() {
-		probeCache.Lock()
-		for _, name := range names {
-			delete(probeCache.at, name)
-			delete(probeCache.got, name)
-		}
-		probeCache.Unlock()
-	})
-}
-
-// switchNode is a node with Claude session sidA in herdr pane w1:p1 with status (Persona started it on plain claude in
-// ~/proj, its transcript in ~/.claude: finishedTurn when transcript is nil), the managed launchers work (a gateway
-// running Claude Code on its own model), bare (one that names no model), cx (Codex) and elsewhere (another Claude
-// profile), no shell launchers, a login shell with no $CLAUDE_CONFIG_DIR and an empty input box on the pane. persisted
-// collects what the record writes through.
-func switchNode(t *testing.T, status string, transcript func(cwd string) []string) (n *Node, f *fakeHerdr, home, cwd string, persisted func() []sessionState) {
-	t.Helper()
-	n, f, home = herdrNode(t)
-	withLoginShellConfigDir(t, "", true)
-	withShellLaunchers(t)
-	cwd = mkdir(t, filepath.Join(home, "proj"))
-	if transcript == nil {
-		transcript = finishedTurn
-	}
-	writeTranscript(t, home, cwd, sidA, time.Now().Add(-time.Hour), transcript(cwd)...)
-	var mu sync.Mutex
-	var puts []sessionState
-	n.state.persist = func(id string, v sessionState) {
-		if id == sidA {
-			mu.Lock()
-			puts = append(puts, v)
-			mu.Unlock()
-		}
-	}
-	n.state.put(sidA, sessionState{Launcher: "claude", Cwd: cwd, StartedAt: time.Now().Add(-2 * time.Hour).UTC()})
-	knownProbes(t, "work", "bare", "elsewhere")
-	n.setManaged([]proto.ManagedLauncher{
-		{Name: "work", BaseURL: "https://gateway.example.com", Model: "glm-5"},
-		{Name: "bare", BaseURL: "https://bare.example.com"},
-		{Name: "cx", Agent: "codex", BaseURL: "https://codex.example.com"},
-		{Name: "elsewhere", BaseURL: "https://gateway.example.com", Model: "glm-5", Env: "CLAUDE_CONFIG_DIR=" + filepath.Join(home, ".claude-work")},
-	})
-	f.reply("session.snapshot", snapshot(nil, nil, []any{claudeAgent(sidA, status, "w1:p1", "w1:t1", "w1", cwd, "")}, nil))
-	f.reply("pane.process_info", map[string]any{"process_info": map[string]any{"foreground_processes": []any{
-		map[string]any{"pid": 1, "name": "zsh", "argv0": "-zsh"}}}})
-	f.setScreens("w1:p1", screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi"))
-	listSessions(t, n)
-	// Persona started it: the refresh gives herdr its resume command in the background, once (backfillResume).
-	waitCalls(t, f, "pane.report_agent_session", 1)
-	f.reset()
-	return n, f, home, cwd, func() []sessionState {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]sessionState(nil), puts...)
-	}
-}
-
-// pick is POST …/modes with params for sidA.
-func pick(t *testing.T, n *Node, params map[string]any) error {
-	t.Helper()
-	p := map[string]any{"session_id": sidA}
-	for k, v := range params {
-		p[k] = v
-	}
-	_, err := request(t, n, "session.modes", p)
-	return err
-}
-
-// tell is the user's message from the chat (apply_switch) to sidA; others false is any other sender's.
-func tell(t *testing.T, n *Node, text string, user bool) error {
-	t.Helper()
-	p := map[string]any{"session_id": sidA, "text": text}
-	if user {
-		p["apply_switch"] = true
-	}
-	_, err := request(t, n, "session.send", p)
-	return err
-}
-
-// rowOf is session id's row in a fresh list.
-func rowOf(t *testing.T, n *Node, id string) proto.Session {
-	t.Helper()
-	for _, s := range listSessions(t, n) {
-		if s.SessionID == id {
-			return s
-		}
-	}
-	t.Fatalf("%s is not listed", id)
-	return proto.Session{}
-}
-
-// typedStarts are the commands starts typed into pane, in order.
-func typedStarts(f *fakeHerdr, pane string) []string {
-	var out []string
-	for _, c := range f.calls() {
-		if c.Method == "pane.send_input" && str(c.Params["pane_id"]) == pane {
-			out = append(out, str(c.Params["text"]))
-		}
-	}
-	return out
-}
-
-// drove is what a test that expects the terminal untouched finds pressed or typed there.
-func drove(f *fakeHerdr) []string {
-	return f.trace("pane.send_keys", "pane.send_input", "pane.send_text", "agent.prompt")
-}
-
-// comesUpWhen makes the claude a start types into pane come up (agent.get names it) only for a typed command up says
-// yes to, so a start of another launcher waits in vain.
-func comesUpWhen(f *fakeHerdr, pane string, up func(typed string) bool) {
-	var mu sync.Mutex
-	ok := false
-	f.after(func(c herdrCall) {
-		if c.Method == "pane.send_input" && str(c.Params["pane_id"]) == pane {
-			mu.Lock()
-			ok = up(str(c.Params["text"]))
-			mu.Unlock()
-		}
-	})
-	f.handle("agent.get", func(map[string]any) any {
-		mu.Lock()
-		defer mu.Unlock()
-		if !ok {
-			return map[string]any{"agent": nil}
-		}
-		return map[string]any{"agent": map[string]any{"agent": "claude", "agent_status": proto.StatusIdle, "pane_id": pane,
-			"tab_id": "w1:t1", "workspace_id": "w1"}}
-	})
-}
-
-// quitsToShell makes the agent leave pane w1:p1 for its shell in dir after two Ctrl+C.
-func quitsToShell(f *fakeHerdr, dir string) {
-	quitsOn(f, "w1:p1", sidA, nil, shellPane("w1:p1", "w1:t1", "w1", dir, sidA))
-}
 
 // Picking another launcher keeps it as the session's pending switch, in the record (persisted) and on its row, and
 // touches nothing in the terminal; a new pick replaces it, and the session's own launcher drops it.
@@ -297,15 +140,7 @@ func TestLauncherSwitchOfAnUnrecordedSession(t *testing.T) {
 func inferredAs(t *testing.T, n *Node, name string) {
 	t.Helper()
 	const url = "https://own.example.com"
-	launcherCache.Lock()
-	oldAt, oldList := launcherCache.at, launcherCache.list
-	launcherCache.at, launcherCache.list = time.Now(), []proto.Launcher{{Name: name, BaseURL: url}}
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = oldAt, oldList
-		launcherCache.Unlock()
-	})
+	shellLaunchersOf(t, proto.Launcher{Name: name, BaseURL: url})
 	knownProbes(t, name)
 	n.managed.mu.Lock()
 	n.managed.byID[name] = proto.ManagedLauncher{Name: name, BaseURL: url, Model: "own-model"}

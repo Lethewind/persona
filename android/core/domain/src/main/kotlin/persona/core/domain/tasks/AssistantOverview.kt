@@ -190,7 +190,7 @@ private fun hasUnmetPrerequisites(todo: Todo, byId: Map<String, Todo>): Boolean 
 private fun isNeedsStartTodo(todo: Todo, plans: Collection<TaskPlan>): Boolean {
     if (todo.view?.reason == TodoReason.StepsProposed) return true
     val planId = todo.planId?.takeIf(String::isNotBlank) ?: return false
-    return plans.any { it.id == planId && it.state == "open" }
+    return plans.any { it.id == planId && it.isPendingStart }
 }
 
 internal fun planStartQueueFor(todo: Todo, plans: Collection<TaskPlan>): TaskStartQueue? {

@@ -69,6 +69,7 @@ func (s *Service) accepted(ctx context.Context, id, card string) bool {
 // settings keys.
 func (svc *Service) agentArchiveChanges(machine string) map[string]time.Time {
 	out := map[string]time.Time{}
+	defer svc.agentArchives.snapshot.Read()()
 	records := svc.agentArchives.snapshot.Load()
 	if records == nil {
 		return out

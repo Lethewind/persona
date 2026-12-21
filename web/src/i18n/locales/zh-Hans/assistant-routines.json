@@ -44,5 +44,18 @@
   "menu_skip_next": "跳过下次运行",
   "menu_cancel_skip": "取消跳过",
   "skip_conflict": "计划已变更。请查看下次运行时间后再试。",
-  "skip_failed": "无法更新跳过设置。{error}"
+  "skip_failed": "无法更新跳过设置。{error}",
+  "attention_needs": "需要你关注",
+  "attention_all_clear": "一切正常，暂无需要关注的事项",
+  "attention_quiet_summary_other": "{count} 次静默运行",
+  "attention_recent_updates_other": "{count} 条新结果",
+  "attention_mark_updates_seen": "标记结果已读",
+  "attention_open_chat": "打开对话",
+  "attention_discuss_main": "转到主对话讨论",
+  "attention_mark_handled": "标记已处理",
+  "discuss_draft": "我们来看一下定时任务「{title}」：",
+  "discuss_draft_with_summary": "我们来看一下「{title}」：{summary}",
+  "runs_hide_quiet_other": "隐藏 {count} 条静默记录",
+  "runs_show_quiet_other": "显示 {count} 条静默记录",
+  "runs_only_quiet_other": "最近仅有 {count} 条静默记录"
 }

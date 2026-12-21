@@ -5,13 +5,15 @@ package node
 import (
 	"context"
 	"net"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"time"
+
+	cdx "github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 )
 
-// The Codex App's bus on macOS: a socket in its Codex home (codex_desktop.go).
+// The Codex App's bus on macOS/Linux: a socket in its Codex home. The
+// availability predicates delegate to the engine's single implementation; the
+// package vars below stay node-owned because white-box tests reassign them.
 
 func codexDesktopSocket(home string) string { return filepath.Join(home, "ipc", "ipc.sock") }
 
@@ -20,35 +22,11 @@ var codexDesktopQueueCLI = unixCodexDesktopQueueCLI
 // codexDesktopBusAvailable requires a listener on the legacy desktop bus, not just the socket file an App update or
 // exit can leave behind. A list pass probes once per home. Connecting and closing sends no bus request and changes
 // no conversation.
-func codexDesktopBusAvailable(home string) bool {
-	if home == "" {
-		return false
-	}
-	st, err := os.Stat(codexDesktopSocket(home))
-	if err != nil || st.Mode()&os.ModeSocket == 0 {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-	defer cancel()
-	conn, err := dialCodexDesktopBus(ctx, home)
-	if err != nil {
-		return false
-	}
-	conn.Close()
-	return true
-}
+func codexDesktopBusAvailable(home string) bool { return cdx.CodexDesktopBusAvailable(home) }
 
 // codexDesktopAvailable reports whether Persona can deliver messages to a Codex App chat in home, either over the
-// legacy follower bus or through the bundled macOS CLI's native thread queue (codex_desktop_native_queue.go).
-func codexDesktopAvailable(home string) bool {
-	if home == "" {
-		return false
-	}
-	if codexDesktopBusAvailable(home) {
-		return true
-	}
-	return codexDesktopQueueCLI(home) != ""
-}
+// legacy follower bus or through the bundled CLI's native thread queue.
+func codexDesktopAvailable(home string) bool { return cdx.CodexDesktopAvailable(home) }
 
 func dialCodexDesktopBus(ctx context.Context, home string) (net.Conn, error) {
 	var d net.Dialer

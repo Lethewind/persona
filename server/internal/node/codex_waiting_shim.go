@@ -388,40 +388,30 @@ type newThread struct {
 
 // newCodexThreads are the threads begun in w's directory since w began that have their first message, no other
 // pane runs and no Codex process holds open for a pane other than w's. The filter order and ownership rules are
-// codexask.SelectNewThreads; this method only collects the rollout candidates and resolves the live agent pane.
+// codexask.SelectNewLazyThreads; this method only collects the rollout metadata and supplies the read/register ports.
 func (n *Node) newCodexThreads(w *codexWait, held codexHeld) []newThread {
 	resolved := w.cwd
 	if r, err := filepath.EvalSymlinks(w.cwd); err == nil {
 		resolved = r
 	}
-	var candidates []codexask.ThreadCandidate
-	scanBy := time.Now().Add(n.codexHomeListBudget())
-	for _, home := range n.codexRolloutHomes(w.pane) {
-		for _, r := range n.firstMessageRollouts(home, scanBy) {
-			at, first := codexThreadStart(r.path)
-			candidates = append(candidates, codexask.NewThreadCandidate(
-				n.codexPublicID(home, r.id),
-				r.cwd,
-				r.mtime,
-				r.sub,
-				at,
-				first,
-			))
-		}
-	}
-	selected := codexask.SelectNewThreads(candidates, codexask.NewThreadFilter(
-		w.pane,
-		w.cwd,
-		resolved,
-		w.began,
-		held.owner,
+	filter := codexask.NewThreadFilter(w.pane, w.cwd, resolved, w.began, held.owner,
 		func(id string) (string, bool) {
 			if a, live := n.agent(id); live {
 				return a.PaneID, true
 			}
 			return "", false
-		},
-	))
+		})
+	var lazy []codexask.LazyThread
+	scanBy := time.Now().Add(n.codexHomeListBudget())
+	for _, home := range n.codexRolloutHomes(w.pane) {
+		for _, r := range n.firstMessageRollouts(home, scanBy) {
+			h, path, rawID := home, r.path, r.id // bind per iteration for the deferred ports
+			lazy = append(lazy, codexask.NewLazyThread(r.cwd, r.mtime, r.sub,
+				func() (time.Time, string) { return codexThreadStart(path) },
+				func() string { return n.codexPublicID(h, rawID) }))
+		}
+	}
+	selected := codexask.SelectNewLazyThreads(lazy, filter)
 	out := make([]newThread, 0, len(selected))
 	for _, t := range selected {
 		out = append(out, newThread{id: t.ID(), first: t.First(), began: t.Began()})

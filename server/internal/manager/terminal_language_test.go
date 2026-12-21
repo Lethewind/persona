@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -86,7 +85,7 @@ func TestManagerJoinSpeaksTheTerminalLanguage(t *testing.T) {
 			if strings.Contains(out.String(), "jb_secret") {
 				t.Fatal("the joined token was printed")
 			}
-			c, err := assistant.ReadManagerConfig(dir)
+			c, err := managerconf.ReadManagerConfig(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -243,7 +242,7 @@ func TestManagerWithoutDatabaseSpeaksTheTerminalLanguage(t *testing.T) {
 			if strings.Count(out.String(), "\n") != 1 {
 				t.Fatalf("run printed %d lines, want one", strings.Count(out.String(), "\n"))
 			}
-			if _, err := os.Stat(filepath.Join(dir, assistant.ManagerFile)); !errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Stat(filepath.Join(dir, managerconf.File)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("manager.json was written: %v", err)
 			}
 		})
@@ -301,7 +300,7 @@ func TestManagerServiceCommandsSpeakTheTerminalLanguage(t *testing.T) {
 			setManagerTerminal(t, tc.setting)
 			const id = "m-0a1b2c"
 			dir := filepath.Join(home, ".persona", "managers", id)
-			if err := assistant.WriteManagerConfig(dir, assistant.ManagerConfig{ID: id, Name: "Work", Hub: "http://[fd00::20]:18660", Token: "t"}); err != nil {
+			if err := managerconf.WriteManagerConfig(dir, managerconf.ManagerConfig{ID: id, Name: "Work", Hub: "http://[fd00::20]:18660", Token: "t"}); err != nil {
 				t.Fatal(err)
 			}
 			var out bytes.Buffer
@@ -350,7 +349,7 @@ func TestManagerServiceCommandsSpeakTheTerminalLanguage(t *testing.T) {
 			if !d.called("docker stop persona-mgr-m-0a1b2c-pg") || d.called("docker volume rm") {
 				t.Fatalf("database behavior changed: %s", strings.Join(d.calls, "\n"))
 			}
-			if c, err := assistant.ReadManagerConfig(dir); err != nil || c.DatabaseContainer == "" {
+			if c, err := managerconf.ReadManagerConfig(dir); err != nil || c.DatabaseContainer == "" {
 				t.Fatalf("uninstall removed the database configuration: %+v, %v", c, err)
 			}
 		})
@@ -397,9 +396,9 @@ func TestManagerTokenRecoverySpeaksTheTerminalLanguage(t *testing.T) {
 	for _, tc := range managerTerminalCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			setManagerTerminal(t, tc.setting)
-			c := &assistant.ManagerConfig{ID: "m-0a1b2c", Hub: "http://[fd00::20]:18660", Token: "jb_old"}
+			c := &managerconf.ManagerConfig{ID: "m-0a1b2c", Hub: "http://[fd00::20]:18660", Token: "jb_old"}
 			revokedRetry = 0
-			probeToken = func(context.Context, *assistant.ManagerConfig) error { return nil }
+			probeToken = func(context.Context, *managerconf.ManagerConfig) error { return nil }
 			var out bytes.Buffer
 			if err := awaitRestartWith(context.Background(), c, func() string { return c.Token }, &out); err != nil {
 				t.Fatal(err)
@@ -410,7 +409,7 @@ func TestManagerTokenRecoverySpeaksTheTerminalLanguage(t *testing.T) {
 
 			out.Reset()
 			revokedRetry = time.Hour
-			probeToken = func(context.Context, *assistant.ManagerConfig) error {
+			probeToken = func(context.Context, *managerconf.ManagerConfig) error {
 				t.Error("probed despite a renewed token")
 				return bus.ErrRevoked
 			}
@@ -453,7 +452,7 @@ func TestManagerHelpersSpeakTheTerminalLanguage(t *testing.T) {
 				t.Fatalf("no-manager error %v", err)
 			}
 			for _, id := range []string{"a", "b"} {
-				if err := assistant.WriteManagerConfig(filepath.Join(managersRoot(), id), assistant.ManagerConfig{ID: id, Hub: "http://[fd00::20]:18660", Token: "t"}); err != nil {
+				if err := managerconf.WriteManagerConfig(filepath.Join(managersRoot(), id), managerconf.ManagerConfig{ID: id, Hub: "http://[fd00::20]:18660", Token: "t"}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -461,11 +460,11 @@ func TestManagerHelpersSpeakTheTerminalLanguage(t *testing.T) {
 				t.Fatalf("multiple-manager error %v", err)
 			}
 
-			c := &assistant.ManagerConfig{DatabaseURL: "postgres://me:pw@[fd00::21]:5432/mine"}
+			c := &managerconf.ManagerConfig{DatabaseURL: "postgres://me:pw@[fd00::21]:5432/mine"}
 			if got, want := databaseLine(i18n.Terminal(), c, false), managerDatabaseGivenGolden(tc.language); got != want {
 				t.Fatalf("given database line %q, want %q", got, want)
 			}
-			if got, want := databaseLine(i18n.Terminal(), &assistant.ManagerConfig{}, false), managerDatabaseNoneGolden(tc.language); got != want {
+			if got, want := databaseLine(i18n.Terminal(), &managerconf.ManagerConfig{}, false), managerDatabaseNoneGolden(tc.language); got != want {
 				t.Fatalf("empty database line %q, want %q", got, want)
 			}
 

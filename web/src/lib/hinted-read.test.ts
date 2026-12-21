@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "./api";
+import { api, ApiError, noteClientCompatRefusal, resetClientCompatRefusal } from "./api";
 import { followHinted, HINT_WINDOW_MS } from "./hinted-read";
 
 const hub = vi.hoisted(() => ({ handlers: new Set<{ event: string; fn: () => void }>() }));
@@ -47,6 +47,7 @@ beforeEach(() => {
 
 afterEach(() => {
   offs.splice(0).forEach((off) => off());
+  resetClientCompatRefusal();
   setShown(true);
   hub.handlers.clear();
   vi.useRealTimers();
@@ -160,5 +161,18 @@ describe("followHinted", () => {
     await wait(HINT_WINDOW_MS + 100);
     expect(reads()).toBe(1);
     expect(hub.handlers.size).toBe(0);
+  });
+
+  it("stops 5s error retry polling once app_too_old is latched", async () => {
+    vi.mocked(api).mockImplementationOnce(() => {
+      noteClientCompatRefusal("app_too_old", "Hub updated.");
+      return Promise.reject(new ApiError(409, "Hub updated.", { code: "app_too_old" }));
+    });
+    const a = follow();
+    await wait(0);
+    expect(a.errors).toHaveLength(1);
+    expect(reads()).toBe(1);
+    await wait(60_000);
+    expect(reads()).toBe(1);
   });
 });

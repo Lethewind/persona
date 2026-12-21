@@ -13,6 +13,10 @@ import { APP_SCHEMES, assistantPath } from "./compatibility";
 //
 // Also the hand-off between the reader and the composers: text picked in the panel goes to the composer the user is
 // writing in, as <persona-context> tags in the next message (docs/protocol/protocol.md "Tags in messages").
+//
+// What only a click, the reader panel and the message views run (following and prefetching a link, the image gate for
+// the hub's own pictures, the context labels and the hand-off to a composer) is in lib/link-more.ts and loads with
+// them; this module keeps where a link opens and the hub's addresses.
 import { t } from "../i18n";
 import { useSyncExternalStore } from "react";
 import { safeWebURL, uuid } from "./format";
@@ -21,10 +25,8 @@ import { agentOpenMode } from "./agent-open";
 import { openLinkPage, taskRoute } from "./handoff";
 import { navigate, parse as parseRoute } from "./router";
 import { BASE, stripBase } from "./base";
-import { contextXML } from "./context-xml";
 import { otherManager } from "./manager-choice";
 import { localhostLink, PREVIEW_FEATURE } from "./preview-link";
-import type { PortLink } from "./port-links";
 import { getSession, getState, hubHas, larkOn, onHubEvent } from "./store";
 import { mediaMatches, NARROW } from "./viewport";
 
@@ -194,16 +196,6 @@ function toHubAddresses(origin: string | string[] | undefined, base: string): Hu
   return out;
 }
 
-/** Whether an image URL is this page's or an advertised hub's own (its attachments and extension images), so it loads
- *  inline. Relative and non-http(s) URLs are the hub's too; every other host stays behind the tap-to-load gate. */
-export function isOwnImageURL(src: string): boolean {
-  // Resolve protocol-relative URLs (//host/x) against the page origin: without a base they fail to parse and would be
-  // mistaken for the hub's own, letting a third-party image load past the gate (#8162).
-  const u = parse(src.trim(), typeof location !== "undefined" ? location.href : undefined);
-  if (!u || (u.protocol !== "http:" && u.protocol !== "https:")) return true;
-  return currentHubAddresses().some((a) => a.origin === u.origin);
-}
-
 interface MatchedHubPage {
   route: LinkRoute;
   pathname: string;
@@ -270,15 +262,6 @@ function matchHubPage(u: URL, addrs: readonly HubAddress[]): MatchedHubPage | nu
   return null;
 }
 
-/** Resolves an http(s) URL pointing at this hub (including hello.public_url and same-port loopback aliases) to its
- *  app-relative path, pathname, search and hash; null for external URLs or non-app paths. */
-export function hubLinkTarget(url: string, base = BASE): { pathname: string; search: string; hash: string; path: string } | null {
-  const safe = safeWebURL(url.trim());
-  const su = safe ? parse(safe) : null;
-  const hit = su ? matchHubPage(su, currentHubAddresses(base)) : null;
-  return hit ? { pathname: hit.pathname, search: hit.search, hash: hit.hash, path: hit.path } : null;
-}
-
 const CTRL = /[\u0000-\u001f\u007f]/;
 
 function safeSystemHref(raw: string): string | undefined {
@@ -299,15 +282,6 @@ function isApiPath(raw: string): boolean {
   if (p.includes("//") || /%(?:25)*5c/i.test(p) || /(?:^|\/|%2f)(?:\.|%(?:25)*2e){1,2}(?:$|\/|%2f)/i.test(p)) return false;
   const u = parse(raw, "https://hub.invalid");
   return !!u && u.origin === "https://hub.invalid" && (u.pathname.startsWith("/api/") || (!!BASE && u.pathname.startsWith(`${BASE}/api/`)));
-}
-
-// A link relative to the page it is on, as a Markdown file links its own sections and the files beside it: a
-// fragment (#heading) or a path from the page's folder (./other.md). No backslash, control character or `..` segment,
-// so it names no other site or scheme and no page above that folder. A bare relative path (api/v1/…) stays refused.
-function isRelativeLink(raw: string): boolean {
-  if (!/^(?:#|\.\/)/.test(raw) || CTRL.test(raw) || raw.includes("\\")) return false;
-  const p = raw.split(/[?#]/, 1)[0];
-  return !/%(?:25)*5c/i.test(p) && !/(?:^|\/|%2f)(?:\.|%(?:25)*2e){2}(?:$|\/|%2f)/i.test(p);
 }
 
 function safeRootAppURL(raw: string, base: string, localOrigin: string): URL | null {
@@ -404,49 +378,6 @@ export function machineHostnames(mid: string): string[] {
   return h ? [h] : [];
 }
 
-/** Whether a port link of an agent's computer is one of this hub's own pages (the hub runs on that computer and the
- *  answer links its /s/…, /todos or /persona/… page; iOS isHubPage, #2696): it is no dev server, so it gets no chip. */
-export function isHubPortLink(l: PortLink, hostnames: readonly string[]): boolean {
-  const scheme = l.secure ? "https" : "http";
-  const addrs = currentHubAddresses(BASE);
-  return ["127.0.0.1", "localhost", ...hostnames].some((host) => {
-    const u = parse(`${scheme}://${host}:${l.port}${l.path}`);
-    return !!u && !!matchHubPage(u, addrs);
-  });
-}
-
-/** The href to put on an <a>: persona://session links and links to this hub's own pages become in-app relative paths
- *  under BASE, so ⌘-click and long-press "Open in New Tab" stay on the current browser origin (never a loopback
- *  public_url when browsing remotely); disallowed schemes and unsafe URLs resolve to undefined. */
-export function linkHref(url: string): string | undefined {
-  const raw = url.trim();
-  const r = linkRoute(raw);
-  if (r.kind === "session") return `${BASE}/s/${encodeURIComponent(r.mid)}/${encodeURIComponent(r.sid)}`;
-  if (r.kind === "app") return r.url;
-  if (r.kind === "system") return safeSystemHref(raw);
-  if (r.kind === "none") return isApiPath(raw) || isRelativeLink(raw) ? raw : undefined;
-  if (r.kind === "page" && raw.startsWith("/")) return `${BASE}${r.path}`;
-  if (r.kind === "agent" || r.kind === "task" || r.kind === "conversation" || r.kind === "page") {
-    if (raw.startsWith("/")) {
-      if (r.kind === "agent") return `${BASE}/s/${encodeURIComponent(r.mid)}/${encodeURIComponent(r.sid)}`;
-      if (r.kind === "task") return `${BASE}/todos?id=${encodeURIComponent(r.id)}`;
-      if (r.kind === "conversation") {
-        const u = parse(raw, "https://hub.invalid");
-        return `${BASE}/persona/${encodeURIComponent(r.sid)}${u?.search ?? ""}`;
-      }
-    }
-    const safe = safeWebURL(raw);
-    const su = safe ? parse(safe) : null;
-    const hit = su ? matchHubPage(su, currentHubAddresses(BASE)) : null;
-    if (su && hit) {
-      const sameOrigin = typeof location !== "undefined" && Boolean(location.origin) && location.origin !== "null"
-        && su.origin === location.origin && (!BASE || su.pathname === BASE || su.pathname.startsWith(BASE + "/"));
-      return sameOrigin ? safe! : `${BASE}${hit.path}`;
-    }
-  }
-  return safeWebURL(raw);
-}
-
 /** Opens a link where it belongs (see the top of this file). `title` names it in the panel until the page says;
  *  `manager`: the one whose chat it is in (useLinkManager), which reads the document or post it opens in the panel. */
 export function openLink(url: string, title?: string, manager?: string) {
@@ -510,31 +441,6 @@ export function openLink(url: string, title?: string, manager?: string) {
   }
 }
 
-/**
- * onClick for an <a href={linkHref(url)}>: a plain click on a link that opens in the page opens it there; ⌘ / Ctrl /
- * Shift / middle clicks and links that belong in a tab keep the browser's own behavior.
- */
-export function clickLink(e: React.MouseEvent, url: string | undefined, title?: string, manager?: string) {
-  if (!url || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-  if (!opensInApp(url)) return;
-  e.preventDefault();
-  openLink(url, title, manager);
-}
-
-// ── preloading (CLAUDE.md: opening speed first) ──────────
-
-let prefetcher: ((url: string, manager?: string) => void) | null = null;
-
-/** The reader registers how to warm a document (views/link/feishu-doc.ts). */
-export function setLinkPrefetcher(fn: (url: string, manager?: string) => void) {
-  prefetcher = fn;
-}
-
-/** A link the pointer rests on: start reading it (as manager, as openLink would) so the panel opens on a finished page. */
-export function prefetchLink(url: string | undefined, manager?: string) {
-  if (url && opensInApp(url) && linkRoute(url).kind === "doc") prefetcher?.(url, manager);
-}
-
 // ── <persona-context> ─────────────────────────────────────
 
 /** A piece of a page the user picked (LinkSheet.swift ContextRef). `text` is "(whole document)" in Chinese for a whole document. */
@@ -556,19 +462,8 @@ export interface ContextRef {
 // i18n-ignore: a marker inside <persona-context>, the app (QuoteViews.swift) matches it
 export const WHOLE = "（整篇）";
 
-/** Localized display label for a context reference's text, translating the cross-client WHOLE wire marker. */
-export function contextTextLabel(text: string): string {
-  return text === WHOLE ? t("lib-links.whole_document") : text;
-}
-
 // writing the tags: lib/context-xml.ts (no store, no router: New agent and the tests take it alone)
 export { contextXML, withContexts } from "./context-xml";
-
-/** "AI edit": the picked text and what to do with it, sent at once (LinkSheet.swift sendEdit). */
-export function editMessage(r: Pick<ContextRef, "title" | "url" | "text" | "attrs">, ask: string): string {
-  const a = ask.trim();
-  return `${contextXML({ ...r, kind: "edit" })}\n\n${a ? t("lib-links.edit_with_ask", { ask: a }) : t("lib-links.edit_plain")}`;
-}
 
 export function newContext(kind: ContextRef["kind"], title: string, url: string, text: string): ContextRef {
   return { id: uuid(), kind, title, url, text: text.trim() || WHOLE };
@@ -660,34 +555,10 @@ export function activateComposer(h: ComposerHandle) {
   if (composers.includes(h)) composers = [...composers.filter((c) => c !== h), h];
 }
 
-export function activeComposer(): ComposerHandle | undefined {
-  return composers[composers.length - 1];
-}
-
-/** The active composer if it can send now. */
-export function usableComposer(): ComposerHandle | undefined {
-  const c = activeComposer();
-  return c && (c.ready?.() ?? true) ? c : undefined;
-}
-
-/** Runs `run` with the composer for `key` once it mounts (now, if it is mounted); after `ms` gives up (`expired`). */
-export function whenComposer(key: string | undefined, run: (c: ComposerHandle) => void, expired?: () => void, ms = 8000) {
-  const now = key === undefined ? activeComposer() : composers.find((c) => c.key === key);
-  if (now) {
-    run(now);
-    return;
-  }
-  const w = { key, run };
-  waiting.push(w);
-  setTimeout(() => {
-    const i = waiting.indexOf(w);
-    if (i < 0) return;
-    waiting.splice(i, 1);
-    expired?.();
-  }, ms);
-}
-
 onConversationDeleted((mid, sid) => {
   pending.delete(`${mid}/${sid}`);
   emitContexts();
 });
+
+// For lib/link-more.ts only: the half of this module that clicks and the panel load.
+export { parse, currentHubAddresses, matchHubPage, CTRL, safeSystemHref, isApiPath, composers, waiting };

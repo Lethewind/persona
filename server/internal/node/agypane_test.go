@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -24,73 +26,6 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
-
-const (
-	agyTestID      = "11111111-2222-4333-8444-555555555555"
-	agyOtherTestID = "22222222-3333-4444-8555-666666666666"
-	agyTestPane    = "w1:p1"
-	agyTestRow     = "agy-w1-p1"
-)
-
-func agyTestAgent(pane, cwd, id string) map[string]any {
-	a := agentOf(agyAgent, "", proto.StatusIdle, pane, "w1:t1", "w1", cwd, "agy")
-	if id != "" {
-		a["agent_session"] = map[string]any{"kind": "id", "value": id, "source": "herdr:antigravity_cli", "agent": agyAgent}
-	}
-	return a
-}
-
-func agyTestFile(t *testing.T, root, id, contents string) string {
-	t.Helper()
-	file := filepath.Join(root, "brain", id, agyTranscriptPath)
-	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	agyTestWrite(t, file, contents)
-	return file
-}
-
-func agyTestWrite(t *testing.T, file, contents string) {
-	t.Helper()
-	if err := os.WriteFile(file, []byte(contents), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func agyTestAppend(t *testing.T, file, contents string) {
-	t.Helper()
-	f, err := os.OpenFile(file, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if _, err := f.WriteString(contents); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func agyTestCall(t *testing.T, n *Node, method, id string, params map[string]any) any {
-	t.Helper()
-	if params == nil {
-		params = map[string]any{}
-	}
-	params["session_id"] = id
-	raw, err := json.Marshal(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := n.handle(i18n.With(context.Background(), i18n.En), method, raw)
-	if err != nil {
-		t.Fatalf("%s: %v", method, err)
-	}
-	return out
-}
-
-func agyTestItems(t *testing.T, n *Node, id string, params map[string]any) ([]proto.Item, map[string]any) {
-	t.Helper()
-	page := agyTestCall(t, n, "session.items", id, params).(map[string]any)
-	return page["items"].([]proto.Item), page
-}
 
 func TestAgyPaneUserImagesAndCheckpoints(t *testing.T) {
 	node, herdr, home := herdrNode(t)
@@ -1826,7 +1761,7 @@ func TestAgyPerfOptimizationsPreserveSemantics(t *testing.T) {
 			t.Fatalf("%s warm-up: %v", sc.name, err)
 		}
 		snap, _ := sn.agySnapshots.peek(sKey)
-		if snap.files.sameSettledSidecars(snap.files, time.Now()) || !snap.files.sameSettledSidecars(snap.files, time.Now().Add(time.Minute)) {
+		if snap.files.SameSettledSidecars(snap.files, time.Now()) || !snap.files.SameSettledSidecars(snap.files, time.Now().Add(time.Minute)) {
 			t.Fatalf("%s sameSettledSidecars settle check failed", sc.name)
 		}
 		snap.history.SetToken("stale-sidecar-cache")

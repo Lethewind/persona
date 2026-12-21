@@ -40,6 +40,19 @@ type MetricSample struct {
 	// External is the optional node-local heavy-task peak and host/parent memory summary. Nil on older nodes and when
 	// no signal is configured or readable; the Hub then keeps its ordinary admission behavior.
 	External *ExternalSignalSample `json:"external,omitempty"`
+	// ReceivedAt is when the manager received this sample (local monotonic-carrying clock; never sent on the wire).
+	ReceivedAt time.Time `json:"-"`
+}
+
+// ObservedAt returns the manager-local receipt time when present, falling back to the node's Unix timestamp T.
+func (s MetricSample) ObservedAt() time.Time {
+	if !s.ReceivedAt.IsZero() {
+		return s.ReceivedAt
+	}
+	if s.T > 0 {
+		return time.Unix(s.T, 0)
+	}
+	return time.Time{}
 }
 
 // ExternalSignalSample is the small Hub-facing summary of files the node reads locally. Present distinguishes a real

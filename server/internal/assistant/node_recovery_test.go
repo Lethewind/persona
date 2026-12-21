@@ -569,12 +569,12 @@ func TestNodeRecoveryPersistsAcrossColdStartAndFreezeGuard(t *testing.T) {
 		recon := base.Add(nodeRecoveryOfflineAfter + 5*time.Minute)
 		n2.set("nas", "NAS", "nas-host", base.Add(10*time.Minute).Unix(), recon)
 		createSupervisedRecoveryTodo(t, s2, "Resume NAS music task", "nas", "s-nas")
-		f2.setSessions("nas", proto.Session{SessionID: "s-nas", MachineID: "nas", Status: proto.StatusIdle, State: proto.StateIdle, PaneID: "w1:p1", StartedByPersona: true, UpdatedAt: base})
-		var wakes []string
-		var wmu sync.Mutex
-		recordSessionCalls(f2, DeviceSessionSend, &wmu, &wakes, map[string]any{"ok": true})
-		if res := s2.nodeConnectedAt(ctx, "nas", recon); !res.Triggered || !res.Rebooted || res.Woken != 1 || len(wakes) != 1 {
-			t.Fatalf("cold-start hub restart should recover rebooted node: %+v (wakes=%v)", res, wakes)
+		createSupervisedRecoveryTodo(t, s2, "Build NAS index", "nas", "s-bg") // #35533: turn over, background build still running
+		f2.setSessions("nas", proto.Session{SessionID: "s-nas", MachineID: "nas", Status: proto.StatusIdle, State: proto.StateIdle, PaneID: "w1:p1", StartedByPersona: true, UpdatedAt: base},
+			proto.Session{SessionID: "s-bg", MachineID: "nas", Status: proto.StatusWorking, State: proto.StateWorking, PaneID: "w1:p2", StartedByPersona: true, UpdatedAt: base, BackgroundWorking: true})
+		f2.answerNode("session.interrupt", func(string, json.RawMessage) (any, error) { return nil, &rpc.Error{Code: proto.CodeTurnOverBackground} })
+		if res := s2.nodeConnectedAt(ctx, "nas", recon); !res.Triggered || !res.Rebooted || res.Woken != 1 || res.AtWork != 1 || res.Signalled != 0 || len(f2.sentToAgents()) != 1 {
+			t.Fatalf("cold-start hub restart should recover rebooted node and leave an Agent still at work alone: %+v (wakes=%v)", res, f2.sentToAgents())
 		}
 	})
 	t.Run("freeze_failure_blocks_wake", func(t *testing.T) {

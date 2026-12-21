@@ -360,18 +360,6 @@ func TestEscalateRejectsAnUnknownWhyOwner(t *testing.T) {
 	}
 }
 
-func TestEscalateLevel(t *testing.T) {
-	for why, want := range map[string]string{"irreversible": "P0", "visible_to_others": "P0", "only_owner_knows": "P0",
-		"priority": "P1", "acceptance": "P1", "": "P1"} {
-		if got := escalateLevel(why, false); got != want {
-			t.Errorf("%q: %s, want %s", why, got, want)
-		}
-		if got := escalateLevel(why, true); got != "P0" {
-			t.Errorf("%q with p0: %s", why, got)
-		}
-	}
-}
-
 // With the switch on a supervised task's conclusion (task_review accepted) posts no card: the briefing and the board
 // keep it.
 func TestQuietConclusionPostsNoCard(t *testing.T) {

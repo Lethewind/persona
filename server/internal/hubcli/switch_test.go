@@ -3,6 +3,7 @@ package hubcli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -16,7 +17,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if len(os.Args) == 3 && os.Args[1] == "upgrade" && os.Args[2] == "check" {
+	if len(os.Args) >= 3 && os.Args[1] == "upgrade" && os.Args[2] == "check" {
 		if err := Upgrade(context.Background(), os.Args[2:], os.Stdout); err != nil {
 			os.Exit(1)
 		}
@@ -291,4 +292,221 @@ func TestSwitchExternalSlotsHoldUnholdAndTarget(t *testing.T) {
 	if m := <-gotMsgs; m.T != hubedge.MsgSwitch || m.TargetSlot != "green" {
 		t.Fatalf("got %+v, want MsgSwitch TargetSlot=green", m)
 	}
+}
+
+func TestSwitchAllowClientIncompatFlag(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "personad")
+	script := `#!/bin/sh
+case "$*" in
+  "upgrade check")
+    printf 'client_compat_warning\n1 registered device runs an app too old for this Hub build:\n  - Old Phone (ios)\n'
+    exit 1
+    ;;
+  "upgrade check --allow-client-incompat")
+    printf 'direct_start\n1 registered device runs an app too old for this Hub build:\n  - Old Phone (ios)\n'
+    exit 0
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+`
+	if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.MkdirTemp("", "pswa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	t.Setenv("PERSONA_HOME", root)
+	if err := os.MkdirAll(filepath.Dir(hub.ControlPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", hub.ControlPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	gotMsgs := make(chan hubedge.Msg, 4)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			var m hubedge.Msg
+			if json.NewDecoder(c).Decode(&m) == nil {
+				r := hubedge.Msg{T: hubedge.MsgStatus, Proto: hubedge.Proto, Version: "v1", Build: 1, Slot: "a", Binary: binary}
+				if m.T == hubedge.MsgSwitch {
+					gotMsgs <- m
+					r = hubedge.Msg{T: hubedge.MsgDone, OK: true, Version: "v2", Build: 2}
+				}
+				_ = json.NewEncoder(c).Encode(r)
+			}
+			_ = c.Close()
+		}
+	}()
+
+	for _, bad := range [][]string{
+		{"--status", "--allow-client-incompat"},
+		{"--hold", "--allow-client-incompat"},
+		{"--unhold", "--allow-client-incompat"},
+		{"--to", "green", "--allow-client-incompat"},
+	} {
+		if err := runHubSwitch(bad); err == nil {
+			t.Errorf("args %q: expected error", bad)
+		}
+	}
+
+	if err := runHubSwitch(nil); err == nil || !strings.Contains(err.Error(), "client_compat_warning") {
+		t.Fatalf("default switch without override = %v, want client_compat_warning", err)
+	}
+	select {
+	case m := <-gotMsgs:
+		t.Fatalf("blocked switch contacted Edge: %+v", m)
+	default:
+	}
+
+	if err := runHubSwitchWith([]string{"--allow-client-incompat", "--hub-only"}, func(context.Context, string, int64) error {
+		t.Error("unexpected syncNode with --hub-only")
+		return nil
+	}); err != nil {
+		t.Fatalf("switch --allow-client-incompat: %v", err)
+	}
+	select {
+	case m := <-gotMsgs:
+		if m.T != hubedge.MsgSwitch || m.Kind != hubedge.KindDeploy || m.Binary != binary || !m.AllowClientIncompat {
+			t.Fatalf("edge switch message = %+v, want KindDeploy AllowClientIncompat=true", m)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no switch message received by Edge")
+	}
+}
+
+func TestSwitchAllowClientIncompatMixedVersionEdges(t *testing.T) {
+	warnBinary := filepath.Join(t.TempDir(), "personad-warn")
+	warnScript := `#!/bin/sh
+case "$*" in
+  "upgrade check")
+    printf 'client_compat_warning\n1 registered device runs an app too old for this Hub build:\n  - Old Phone (ios)\n'
+    exit 1
+    ;;
+  "upgrade check --allow-client-incompat")
+    printf 'direct_start\n1 registered device runs an app too old for this Hub build:\n  - Old Phone (ios)\n'
+    exit 0
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+`
+	if err := os.WriteFile(warnBinary, []byte(warnScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	blockedBinary := filepath.Join(t.TempDir(), "personad-cutover")
+	if err := os.WriteFile(blockedBinary, []byte("#!/bin/sh\nprintf 'requires_controlled_update: use controlled update\\n'\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	okBinary := filepath.Join(t.TempDir(), "personad-ok")
+	if err := os.WriteFile(okBinary, []byte("#!/bin/sh\nprintf 'direct_start\\n'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	serveEdge := func(t *testing.T, status hubedge.Msg) <-chan hubedge.Msg {
+		t.Helper()
+		root, err := os.MkdirTemp("", "pswm")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(root) })
+		t.Setenv("PERSONA_HOME", root)
+		if err := os.MkdirAll(filepath.Dir(hub.ControlPath()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("unix", hub.ControlPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		got := make(chan hubedge.Msg, 4)
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				var m hubedge.Msg
+				if json.NewDecoder(c).Decode(&m) == nil {
+					r := status
+					if m.T == hubedge.MsgSwitch {
+						got <- m
+						r = hubedge.Msg{T: hubedge.MsgDone, OK: true, Version: "v2", Build: 2}
+					}
+					_ = json.NewEncoder(c).Encode(r)
+				}
+				_ = c.Close()
+			}
+		}()
+		return got
+	}
+
+	// Older gated Edge (RecoveryGate=true, ClientCompatOverride=false):
+	//  - valid override falls back to exitNoEdge (exit 3) so hub-systemd.sh restarts once to upgrade the Edge;
+	//  - hard-blocked candidate STILL fails with exit 1 (not exitNoEdge) before reaching the Edge;
+	//  - ordinary switch without --allow-client-incompat still hot-switches cleanly.
+	t.Run("older_gated_edge_requires_restart_only_for_admitted_override", func(t *testing.T) {
+		got := serveEdge(t, hubedge.Msg{
+			T: hubedge.MsgStatus, Proto: hubedge.Proto, Version: "v1", Build: 1, Slot: "a",
+			Binary: warnBinary, RecoveryGate: true, ClientCompatOverride: false,
+		})
+		err := runHubSwitchWith([]string{"--allow-client-incompat", "--hub-only"}, func(context.Context, string, int64) error { return nil })
+		var ne exitNoEdgeError
+		if !errors.As(err, &ne) || !strings.Contains(err.Error(), "predates --allow-client-incompat") {
+			t.Fatalf("err = %v, want exitNoEdgeError for older gated edge", err)
+		}
+		select {
+		case m := <-got:
+			t.Fatalf("older gated edge should not receive MsgSwitch for override: %+v", m)
+		default:
+		}
+
+		// Hard gate (requires_controlled_update) must return ordinary error (exit 1), NEVER exitNoEdge (exit 3).
+		err = runHubSwitchWith([]string{"--binary", blockedBinary, "--allow-client-incompat", "--hub-only"}, func(context.Context, string, int64) error { return nil })
+		if err == nil || errors.As(err, &ne) || !strings.Contains(err.Error(), "requires_controlled_update") {
+			t.Fatalf("blocked candidate err = %v, want non-exitNoEdge requires_controlled_update", err)
+		}
+
+		// Ordinary switch without --allow-client-incompat against the same older gated edge still hot-switches.
+		if err := runHubSwitchWith([]string{"--binary", okBinary, "--hub-only"}, func(context.Context, string, int64) error { return nil }); err != nil {
+			t.Fatalf("ordinary switch against older gated edge failed: %v", err)
+		}
+		select {
+		case m := <-got:
+			if m.T != hubedge.MsgSwitch || m.Binary != okBinary || m.AllowClientIncompat {
+				t.Fatalf("ordinary switch msg = %+v", m)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("ordinary switch never reached older gated edge")
+		}
+	})
+
+	// New gated Edge (RecoveryGate=true, ClientCompatOverride=true): hot-switches with AllowClientIncompat=true.
+	t.Run("new_gated_edge_hot_switches_with_override", func(t *testing.T) {
+		got := serveEdge(t, hubedge.Msg{
+			T: hubedge.MsgStatus, Proto: hubedge.Proto, Version: "v1", Build: 1, Slot: "a",
+			Binary: warnBinary, RecoveryGate: true, ClientCompatOverride: true,
+		})
+		if err := runHubSwitchWith([]string{"--allow-client-incompat", "--hub-only"}, func(context.Context, string, int64) error { return nil }); err != nil {
+			t.Fatalf("new gated edge override failed: %v", err)
+		}
+		select {
+		case m := <-got:
+			if m.T != hubedge.MsgSwitch || m.Binary != warnBinary || !m.AllowClientIncompat {
+				t.Fatalf("new gated edge msg = %+v, want AllowClientIncompat=true", m)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("override switch never reached new gated edge")
+		}
+	})
 }

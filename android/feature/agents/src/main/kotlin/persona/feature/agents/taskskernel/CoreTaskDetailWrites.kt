@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,12 +52,16 @@ import persona.core.contracts.generated.TodoAskAnswer
 import persona.core.contracts.generated.TodoAskAnswerOutcome
 import persona.core.contracts.generated.TodoAskAnswered
 import persona.core.designsystem.BlockedRoundSection
+import persona.core.designsystem.ExecutionPermissionBox
+import persona.core.designsystem.ExecutionPermissionChoice
 import persona.core.designsystem.FeedbackStyle
+import persona.core.designsystem.formatExecutionRuntimeLine
 import persona.core.designsystem.GroupPosition
 import persona.core.designsystem.InlineTone
 import persona.core.designsystem.RecordedAnswerDeliveryBanner
 import persona.core.domain.tasks.ASK_DELIVERY_BLOCKED
 import persona.core.domain.tasks.blockedChoice
+import persona.core.domain.tasks.isExecutionPermissionChanged
 import persona.core.domain.tasks.isRecordedDeliveryRefusal
 import persona.core.domain.tasks.recordedDeliveryRefusalReason
 import persona.core.designsystem.JButton
@@ -141,6 +146,7 @@ internal fun CoreTaskAskCardHost(
     val pendingToast = stringResource(persona.core.designsystem.R.string.designsystem_recorded_answer_pending)
     val supervisorToast = stringResource(persona.core.designsystem.R.string.designsystem_recorded_answer_supervisor)
     val refusedToast = stringResource(persona.core.designsystem.R.string.designsystem_recorded_answer_refused)
+    val changedPermissionError = stringResource(R.string.agents_perm_changed)
     val refusal = overlays.blockedRefusal?.takeIf { it.askedAt == ask.askedAt }
     val effectiveAsk = if (ask.blockedChoice == null && refusal != null && refusal.choice.isNotBlank()) {
         ask.copy(delivery = ASK_DELIVERY_BLOCKED, chosen = refusal.choice)
@@ -188,7 +194,10 @@ internal fun CoreTaskAskCardHost(
                         TaskAnswerDelivery.Delivered -> feedback?.notice(acceptedToast, FeedbackStyle.Success)
                     }
                 }.onFailure { err ->
-                    if (!captureRefusal(err, chosenLabel, fallbackToRecommend = true)) {
+                    if (isExecutionPermissionChanged(err)) {
+                        onActionError(changedPermissionError)
+                        controller.refresh()
+                    } else if (!captureRefusal(err, chosenLabel, fallbackToRecommend = true)) {
                         onActionError(err.message?.takeIf(String::isNotBlank) ?: fallbackError)
                     }
                 }
@@ -201,7 +210,10 @@ internal fun CoreTaskAskCardHost(
                     overlays.blockedRefusal = null
                     onAnsweredFeedback(reply, askId, reviewAt)
                 }.onFailure { err ->
-                    if (!captureRefusal(err, input.option ?: input.text)) {
+                    if (isExecutionPermissionChanged(err)) {
+                        onActionError(changedPermissionError)
+                        controller.refresh()
+                    } else if (!captureRefusal(err, input.option ?: input.text)) {
                         onActionError(err.message?.takeIf(String::isNotBlank) ?: fallbackError)
                     }
                 }
@@ -386,6 +398,9 @@ internal fun CoreTaskAskCard(
     var replyText by remember(askedAt) { mutableStateOf("") }
     var sendingReply by remember(askedAt) { mutableStateOf(false) }
     var blockedAction by remember(askedAt) { mutableStateOf<CoreTaskBlockedAction?>(null) }
+    val executionOverrides = remember(askedAt, ask.options?.map { it.executionPermission?.revision }) {
+        mutableStateMapOf<Int, String>()
+    }
     LaunchedEffect(busy) { if (!busy) blockedAction = null }
     val scope = rememberCoroutineScope()
 
@@ -445,6 +460,34 @@ internal fun CoreTaskAskCard(
                 )
             } else if (canWrite) {
                 val options = ask.options.orEmpty()
+                val executionChoices = options.mapIndexed { idx, opt ->
+                    opt.executionPermission?.let { ep ->
+                        ExecutionPermissionChoice(
+                            effectiveMode = ep.mode,
+                            source = ep.source,
+                            roleLabel = ep.roleLabel?.takeIf(String::isNotBlank) ?: ep.roleHandle?.takeIf(String::isNotBlank),
+                            runtimeLine = formatExecutionRuntimeLine(ep.machine, ep.host, ep.agent, ep.launcher),
+                            workspace = ep.workspace?.takeIf(String::isNotBlank),
+                            allowedModes = ep.allowedModes,
+                            reason = ep.reason,
+                            overrideMode = executionOverrides[idx],
+                            revision = ep.revision,
+                        )
+                    }
+                }
+                executionChoices.forEachIndexed { idx, exec ->
+                    if (exec != null) {
+                        ExecutionPermissionBox(
+                            choice = exec,
+                            enabled = !busy && !sendingReply,
+                            onSelectMode = { mode ->
+                                if (mode.isNullOrBlank()) executionOverrides.remove(idx)
+                                else executionOverrides[idx] = mode
+                            },
+                            testTagPrefix = "core-detail-exec-perm-$idx",
+                        )
+                    }
+                }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
                     verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
@@ -453,18 +496,33 @@ internal fun CoreTaskAskCard(
                         options.forEachIndexed { idx, opt ->
                             val isRecommended = !ask.recommend.isNullOrBlank() && opt.label == ask.recommend
                             val primary = if (ask.recommend.isNullOrBlank()) idx == 0 else isRecommended
+                            val exec = executionChoices.getOrNull(idx)
                             JButton(
                                 text = opt.label,
                                 onClick = {
                                     if (isDecisionAsk && decisionAskId != null) {
-                                        onAnswerAsk(decisionAskId, TodoAskAnswer(option = opt.label))
+                                        onAnswerAsk(
+                                            decisionAskId,
+                                            TodoAskAnswer(
+                                                option = opt.label,
+                                                executionMode = exec?.selectedMode,
+                                                executionRevision = exec?.revision,
+                                            ),
+                                        )
                                     } else {
-                                        onAccept(CoreTaskAccept(askedAt = askedAt, option = opt.id?.raw ?: opt.label))
+                                        onAccept(
+                                            CoreTaskAccept(
+                                                askedAt = askedAt,
+                                                option = opt.id?.raw ?: opt.label,
+                                                executionMode = exec?.selectedMode,
+                                                executionRevision = exec?.revision,
+                                            ),
+                                        )
                                     }
                                 },
                                 kind = if (primary) JButtonKind.Primary else JButtonKind.Secondary,
                                 size = JButtonSize.Small,
-                                enabled = !busy && !sendingReply,
+                                enabled = !busy && !sendingReply && exec?.isBlocked != true,
                                 modifier = Modifier.testTag("core-detail-ask-option-$idx"),
                             )
                         }

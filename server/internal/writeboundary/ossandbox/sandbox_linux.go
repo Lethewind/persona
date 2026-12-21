@@ -20,8 +20,8 @@ type landlockPath struct {
 	fd      int32
 }
 
-// Supported reports whether the host kernel supports Landlock ABI 3 or newer.
-func Supported() bool {
+// supportedOS reports whether the host kernel supports Landlock ABI 3 or newer.
+func supportedOS() bool {
 	abi, err := landlockABI()
 	return err == nil && abi >= 3
 }

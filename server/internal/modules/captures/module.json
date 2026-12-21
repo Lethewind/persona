@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../../schema/module.schema.json",
+  "id": "captures",
+  "api": 1,
+  "origin": "builtin",
+  "title": "Quick capture",
+  "categories": ["apps"],
+  "tier": "featured",
+  "hot_reload": false,
+  "feature": "module.captures"
+}

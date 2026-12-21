@@ -106,10 +106,104 @@ export interface FleetLiveViewSpec {
   pickupContent: string;
   targetMachine: string;
   targetSession: string;
+  targetDest?: string;
+  timerCountdown?: boolean;
   keepTimeSec: number;
   isMute: boolean;
   customAbilityName?: string;
   customAbilityParams?: Record<string, string>;
+}
+
+export type MeetingLivePhase = 'upcoming' | 'starting_soon' | 'live' | 'ended' | 'none';
+
+export interface MeetingLiveState {
+  phase: MeetingLivePhase;
+  meetingId: string;
+  title: string;
+  provider: string;
+  startsAtMs: number;
+  endsAtMs?: number;
+  elapsedMs: number;
+  autoJoinEnabled: boolean;
+  participantCount: number;
+  lockDetails: boolean;
+}
+
+export interface MeetingLiveStrings {
+  upcomingTitle: string;
+  startingSoonTitle: string;
+  liveTitle: string;
+  defaultTitle: string;
+  capsuleUpcoming: string;
+  capsuleLive: string;
+  autoJoinBadge: string;
+  redactedTopic: string;
+}
+
+export type SwarmLivePhase = 'active' | 'waiting' | 'done' | 'none';
+
+export interface SwarmLiveState {
+  phase: SwarmLivePhase;
+  swarmId: string;
+  title: string;
+  machine: string;
+  session: string;
+  workingCount: number;
+  waitingCount: number;
+  totalCount: number;
+  doneThreads: number;
+  totalThreads: number;
+  lockDetails: boolean;
+}
+
+export interface SwarmLiveStrings {
+  activeTitle: string;
+  waitingTitle: string;
+  doneTitle: string;
+  defaultTitle: string;
+  capsuleSwarm: string;
+  workersSummary: string;
+  threadsSummary: string;
+  redactedTitle: string;
+}
+
+export interface LiveViewOpenRouteDecision {
+  readonly kind: 'route' | 'notification' | 'none';
+  readonly routeJson: string;
+}
+
+export interface MeetingLiveScheduleEntry {
+  readonly id: string;
+  readonly title: string;
+  readonly provider: string;
+  readonly startMs: number | null;
+  readonly endMs: number | null;
+  readonly allDay: boolean;
+  readonly autoJoinEnabled: boolean;
+  readonly isPrivate: boolean;
+}
+
+export interface OverviewLiveMeetingSource {
+  readonly id: string;
+  readonly title: string;
+  readonly location: string;
+  readonly startMs: number | null;
+  readonly endMs: number | null;
+  readonly allDay: boolean;
+  readonly isPrivate?: boolean;
+}
+
+export interface SwarmSessionLiveInput {
+  readonly machine: string;
+  readonly session: string;
+  readonly swarmId: string;
+  readonly title: string;
+  readonly active: boolean;
+  readonly workingCount: number;
+  readonly waitingCount: number;
+  readonly totalCount: number;
+  readonly doneThreads: number;
+  readonly totalThreads: number;
 }
 
 export type RecordingLivePhase = 'recording' | 'paused' | 'uploading' | 'none';
@@ -136,6 +230,8 @@ export interface RecordingLiveStrings {
 
 export const FLEET_LIVE_VIEW_ID: number = 7001;
 export const RECORDING_LIVE_VIEW_ID: number = 7002;
+export const MEETING_LIVE_VIEW_ID: number = 7003;
+export const SWARM_LIVE_VIEW_ID: number = 7004;
 export const FLEET_STALE_RENEW_MS: number = 10 * 60 * 1000;
 export const FLEET_END_DELAY_MS: number = 60 * 1000;
 export const LIVE_VIEW_BACKGROUND_GRACE_MS: number = 15 * 1000;
@@ -693,4 +789,789 @@ export function sampleFleetState(phase: string, lockDetails: boolean, nowMs: num
     return emptyFleetState(lockDetails);
   }
   return { phase: 'needsYou', needsYou: 1, working: 2, unread: 1, items: [ask, work, unreadItem], workingSince: nowSec - 420, assistant: false, details: lockDetails, stats: undefined };
+}
+
+const LIVE_VIEW_SENSITIVE_PATTERNS: readonly RegExp[] = [
+  /\b(?:(?:sk|pk)[-_]|(?:ghp|gho|ghs|glpat|xoxb|xoxp|AKIA|AIza)[-_]?)[A-Za-z0-9_-]{8,}/,
+  /\bbearer\s+[A-Za-z0-9._\-]{8,}/i,
+  /(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9_-]*?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|secret[_-]?key|token|secret|password|passwd|passcode|pwd|cookie))["']?\s*[:=]\s*\S+/i,
+  /[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i,
+  /\bbypasspermissions\b/i,
+  /\bssh(?::\/\/|\s+-[a-zA-Z]|\s+[^\s]+@)/i,
+  /\bid_(?:rsa|ed25519|ecdsa|dsa)\b/i,
+  /\bkeychain\b/i,
+  /\bsecret_handoff\b|\bsecret_run\b/i,
+  /---\s*a\/|\+\+\+\s*b\//,
+  /\bsudo\s+|\brm\s+-rf\b/i,
+  /[?&][A-Za-z0-9_-]*(?:token|key|secret|sig|signature|auth|passwd|password|passcode|pwd)=[^&\s]+/i
+];
+
+interface LiveViewSanitizedLabel {
+  readonly text: string;
+  readonly redacted: boolean;
+}
+
+function clipLiveViewText(text: string, maxChars: number): string {
+  const chars = Array.from(text || '');
+  if (chars.length <= maxChars) return text || '';
+  return chars.slice(0, Math.max(1, maxChars - 1)).join('') + '…';
+}
+
+const INVISIBLE_BIDI_RE = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/g;
+
+function normalizeLiveViewInput(raw: string): string {
+  const source = raw || '';
+  const normalized = typeof source.normalize === 'function' ? source.normalize('NFKC') : source;
+  return normalized
+    .replace(CONTROL_CHARS_RE, ' ')
+    .replace(INVISIBLE_BIDI_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const ROUTE_ID_FORBIDDEN_RE = /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/;
+
+function isLiveViewSensitive(raw: string): boolean {
+  const spaced = normalizeLiveViewInput(raw);
+  if (!spaced) return false;
+  const nfkc = typeof (raw || '').normalize === 'function' ? (raw || '').normalize('NFKC') : (raw || '');
+  const stripped = nfkc.replace(CONTROL_CHARS_RE, '').replace(INVISIBLE_BIDI_RE, '').trim();
+  for (let i = 0; i < LIVE_VIEW_SENSITIVE_PATTERNS.length; i++) {
+    const pattern = LIVE_VIEW_SENSITIVE_PATTERNS[i];
+    if (pattern.test(spaced) || pattern.test(stripped)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeLiveViewLabel(raw: string, maxChars: number): LiveViewSanitizedLabel {
+  const clean = normalizeLiveViewInput(raw);
+  if (!clean) return { text: '', redacted: false };
+  if (isLiveViewSensitive(raw)) {
+    return { text: '', redacted: true };
+  }
+  return { text: clipLiveViewText(clean, maxChars), redacted: false };
+}
+
+function sanitizeLiveViewRouteId(raw: string, maxLen: number = 256): string {
+  const value = raw || '';
+  if (!value || value.length > maxLen) return '';
+  if (value !== value.trim()) return '';
+  if (ROUTE_ID_FORBIDDEN_RE.test(value)) return '';
+  if (isLiveViewSensitive(value)) return '';
+  return value;
+}
+
+function nonNegativeInt(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.floor(value);
+}
+
+function formatLiveCount(value: number): string {
+  const safe = nonNegativeInt(value);
+  return safe > 999 ? '999+' : String(safe);
+}
+
+export function emptyMeetingLiveState(lockDetails: boolean = false): MeetingLiveState {
+  return {
+    phase: 'none',
+    meetingId: '',
+    title: '',
+    provider: '',
+    startsAtMs: 0,
+    endsAtMs: 0,
+    elapsedMs: 0,
+    autoJoinEnabled: false,
+    participantCount: 0,
+    lockDetails: lockDetails
+  };
+}
+
+export function buildMeetingLiveViewSpec(
+  state: MeetingLiveState,
+  strings: MeetingLiveStrings,
+  nowMs: number = Date.now()
+): FleetLiveViewSpec {
+  const alive = state.phase === 'upcoming' || state.phase === 'starting_soon' || state.phase === 'live';
+  const safeTitle = state.lockDetails ? sanitizeLiveViewLabel(state.title, 64) : { text: '', redacted: false };
+  const safeProvider = state.lockDetails ? sanitizeLiveViewLabel(state.provider, 32) : { text: '', redacted: false };
+  const topic = state.lockDetails && !safeTitle.redacted && !safeProvider.redacted && safeTitle.text
+    ? safeTitle.text
+    : strings.redactedTopic;
+  const provider = state.lockDetails && !safeTitle.redacted && !safeProvider.redacted
+    ? safeProvider.text
+    : '';
+
+  let title = strings.upcomingTitle;
+  let capsuleBg = '#FF4F46E5';
+  let capsuleTitle = strings.capsuleUpcoming;
+  let isCountdown = true;
+  let timerMs = state.startsAtMs > 0 ? Math.max(0, Math.floor(state.startsAtMs - nowMs)) : 0;
+
+  if (state.phase === 'starting_soon') {
+    title = strings.startingSoonTitle;
+    capsuleBg = '#FFB35400';
+    capsuleTitle = strings.capsuleUpcoming;
+    isCountdown = true;
+    timerMs = state.startsAtMs > 0 ? Math.max(0, Math.floor(state.startsAtMs - nowMs)) : 0;
+  } else if (state.phase === 'live') {
+    title = strings.liveTitle;
+    capsuleBg = '#FF1F8F54';
+    capsuleTitle = strings.capsuleLive;
+    isCountdown = false;
+    timerMs = state.elapsedMs > 0
+      ? Math.floor(state.elapsedMs)
+      : state.startsAtMs > 0
+        ? Math.max(0, Math.floor(nowMs - state.startsAtMs))
+        : 0;
+  }
+
+  const statusParts: string[] = [];
+  if (provider) statusParts.push(provider);
+  if (state.autoJoinEnabled) statusParts.push(strings.autoJoinBadge);
+  const statusLine = statusParts.join(' · ');
+  const body = clipLiveViewText(statusLine ? (topic + ' · ' + statusLine) : topic, 120);
+  const safeMeetingId = sanitizeLiveViewRouteId(state.meetingId, 256);
+  const safeHeaderTitle = clipLiveViewText(title, 120);
+  const safeTopic = clipLiveViewText(topic, 120);
+  const safeStatus = clipLiveViewText(statusLine, 120);
+  const safeCapsuleTitle = clipLiveViewText(capsuleTitle, 32);
+  const customParams: Record<string, string> = {
+    mode: 'meeting',
+    phase: state.phase,
+    title: safeHeaderTitle,
+    topic: safeTopic,
+    status: safeStatus,
+    autoJoin: state.autoJoinEnabled ? '1' : '0',
+    meetingId: safeMeetingId
+  };
+
+  return {
+    id: MEETING_LIVE_VIEW_ID,
+    event: 'TIMER',
+    title: safeHeaderTitle,
+    content: [{ text: body }],
+    capsuleKind: 'timer',
+    capsuleTitle: safeCapsuleTitle,
+    capsuleContent: clipLiveViewText(topic, 48),
+    capsuleBackgroundColor: capsuleBg,
+    timerElapsedMs: timerMs,
+    timerPaused: !alive,
+    timerCountdown: isCountdown,
+    extensionText: clipLiveViewText(capsuleTitle, 16),
+    layoutKind: 'pickup',
+    progressPercent: 0,
+    progressColor: capsuleBg,
+    pickupTitle: clipLiveViewText(topic, 64),
+    pickupContent: '${placeholder.timer}',
+    targetMachine: '',
+    targetSession: '',
+    targetDest: 'meetings',
+    keepTimeSec: alive ? 15 : 0,
+    isMute: true,
+    customAbilityName: alive ? LIVE_VIEW_CARD_ABILITY_NAME : undefined,
+    customAbilityParams: alive ? customParams : undefined
+  };
+}
+
+export function emptySwarmLiveState(lockDetails: boolean = false): SwarmLiveState {
+  return {
+    phase: 'none',
+    swarmId: '',
+    title: '',
+    machine: '',
+    session: '',
+    workingCount: 0,
+    waitingCount: 0,
+    totalCount: 0,
+    doneThreads: 0,
+    totalThreads: 0,
+    lockDetails: lockDetails
+  };
+}
+
+export function computeSwarmProgressPercent(state: SwarmLiveState): number {
+  if (state.phase === 'none') return 0;
+  if (state.phase === 'done') return 100;
+  const totalThreads = nonNegativeInt(state.totalThreads);
+  const doneThreads = Math.min(nonNegativeInt(state.doneThreads), totalThreads);
+  if (totalThreads > 0) {
+    return Math.max(1, Math.min(100, Math.round((doneThreads / totalThreads) * 100)));
+  }
+  return state.phase === 'waiting' ? 50 : 0;
+}
+
+export function buildSwarmLiveViewSpec(
+  state: SwarmLiveState,
+  strings: SwarmLiveStrings,
+  _nowMs: number = Date.now()
+): FleetLiveViewSpec {
+  const alive = state.phase !== 'none';
+  const working = nonNegativeInt(state.workingCount);
+  const waiting = nonNegativeInt(state.waitingCount);
+  const total = Math.max(nonNegativeInt(state.totalCount), working + waiting);
+  const totalThreads = nonNegativeInt(state.totalThreads);
+  const doneThreads = Math.min(nonNegativeInt(state.doneThreads), totalThreads);
+  const progress = computeSwarmProgressPercent(state);
+
+  const safeTitle = state.lockDetails ? sanitizeLiveViewLabel(state.title, 64) : { text: '', redacted: false };
+  const displayName = state.lockDetails && !safeTitle.redacted && safeTitle.text
+    ? safeTitle.text
+    : strings.redactedTitle;
+
+  let headerTitle = strings.activeTitle;
+  let capsuleBg = '#FF0071E3';
+  if (state.phase === 'waiting') {
+    headerTitle = strings.waitingTitle;
+    capsuleBg = '#FFB35400';
+  } else if (state.phase === 'done') {
+    headerTitle = strings.doneTitle;
+    capsuleBg = '#FF1F8F54';
+  }
+
+  const workingLabel = formatLiveCount(working);
+  const totalLabel = formatLiveCount(total);
+  const workersLine = strings.workersSummary
+    .replace(/\{working\}/g, workingLabel)
+    .replace(/\{total\}/g, totalLabel);
+  const threadsLine = totalThreads > 0
+    ? strings.threadsSummary
+        .replace(/\{done\}/g, formatLiveCount(doneThreads))
+        .replace(/\{total\}/g, formatLiveCount(totalThreads))
+    : '';
+  const subtitle = clipLiveViewText(threadsLine ? (workersLine + ' · ' + threadsLine) : workersLine, 120);
+  const body = clipLiveViewText(displayName + ' · ' + subtitle, 120);
+  const safeDisplayName = clipLiveViewText(displayName, 120);
+  const safeHeaderTitle = clipLiveViewText(headerTitle, 120);
+  const countRatio = workingLabel + '/' + totalLabel;
+
+  const validMachine = sanitizeLiveViewRouteId(state.machine, 256);
+  const validSession = sanitizeLiveViewRouteId(state.session, 256);
+  const hasValidSessionRoute = validMachine.length > 0 && validSession.length > 0;
+  const machine = hasValidSessionRoute ? validMachine : '';
+  const session = hasValidSessionRoute ? validSession : '';
+  const targetDest = hasValidSessionRoute ? 'session' : 'agents';
+  const safeSwarmId = sanitizeLiveViewRouteId(state.swarmId, 256);
+  const customParams: Record<string, string> = {
+    mode: 'swarm',
+    phase: state.phase,
+    title: safeDisplayName,
+    subtitle: subtitle,
+    working: workingLabel,
+    total: totalLabel,
+    progress: String(progress),
+    swarmId: safeSwarmId
+  };
+
+  return {
+    id: SWARM_LIVE_VIEW_ID,
+    event: 'PROGRESS',
+    title: safeHeaderTitle,
+    content: [{ text: body }],
+    capsuleKind: 'progress',
+    capsuleTitle: clipLiveViewText(strings.capsuleSwarm, 32),
+    capsuleContent: clipLiveViewText(countRatio, 48),
+    capsuleBackgroundColor: capsuleBg,
+    timerElapsedMs: 0,
+    timerPaused: true,
+    extensionText: clipLiveViewText(countRatio, 16),
+    layoutKind: 'progress',
+    progressPercent: progress,
+    progressColor: capsuleBg,
+    pickupTitle: '',
+    pickupContent: '',
+    targetMachine: machine,
+    targetSession: session,
+    targetDest: targetDest,
+    keepTimeSec: alive ? 15 : 0,
+    isMute: true,
+    customAbilityName: alive ? LIVE_VIEW_CARD_ABILITY_NAME : undefined,
+    customAbilityParams: alive ? customParams : undefined
+  };
+}
+
+const DEFAULT_UNKNOWN_MEETING_DURATION_MS: number = 60 * 60 * 1000;
+const MEETING_STARTING_SOON_WINDOW_MS: number = 15 * 60 * 1000;
+export const MEETING_UPCOMING_WINDOW_MS: number = 60 * 60 * 1000;
+export const MEETING_ROLLOVER_HORIZON_MS: number = 12 * 60 * 60 * 1000;
+export const MAX_MEETING_ROLLOVER_ENTRIES: number = 16;
+
+function extractSafeMeetingProvider(location: string): string {
+  const lower = (location || '').toLowerCase();
+  if (!lower) return '';
+  if (lower.includes('zoom.us') || /\bzoom\b/.test(lower)) return 'Zoom';
+  if (lower.includes('teams.microsoft.com') || /\bteams\b/.test(lower)) return 'Teams';
+  if (lower.includes('meet.google.com')) return 'Google Meet';
+  if (lower.includes('feishu.cn') || lower.includes('larksuite.com') || /\bfeishu\b/.test(lower)) return 'Feishu';
+  if (lower.includes('webex.com') || /\bwebex\b/.test(lower)) return 'Webex';
+  if (lower.includes('meeting.tencent.com')) return 'Tencent Meeting';
+  if (lower.includes('dingtalk.com')) return 'DingTalk';
+  return '';
+}
+
+export function projectOverviewMeetingsForLiveView(
+  rawMeetings: readonly OverviewLiveMeetingSource[]
+): MeetingLiveScheduleEntry[] {
+  const projected: MeetingLiveScheduleEntry[] = [];
+  for (let i = 0; i < rawMeetings.length; i++) {
+    const m = rawMeetings[i];
+    projected.push({
+      id: m.id,
+      title: m.title,
+      provider: extractSafeMeetingProvider(m.location || ''),
+      startMs: m.startMs,
+      endMs: m.endMs,
+      allDay: m.allDay,
+      autoJoinEnabled: false,
+      // Fail closed: withhold details unless the source explicitly marks the meeting non-private.
+      isPrivate: m.isPrivate === false ? false : true
+    });
+  }
+  return projected;
+}
+
+export function deriveMeetingLiveStateFromSchedule(
+  entries: readonly MeetingLiveScheduleEntry[],
+  lockDetails: boolean,
+  nowMs: number = Date.now()
+): MeetingLiveState {
+  let livePick: MeetingLiveScheduleEntry | undefined;
+  let soonPick: MeetingLiveScheduleEntry | undefined;
+  let upcomingPick: MeetingLiveScheduleEntry | undefined;
+  const soonWindowMs = MEETING_STARTING_SOON_WINDOW_MS;
+  const upcomingWindowMs = 60 * 60 * 1000;
+  // Resolve conflicting privacy metadata across all entries sharing an ID before winner selection.
+  const restrictedIds = new Set<string>();
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.isPrivate !== false) {
+      restrictedIds.add(entry.id);
+    }
+  }
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.allDay || entry.startMs === null || !Number.isFinite(entry.startMs)) continue;
+    const startMs = entry.startMs;
+    if (entry.endMs !== null && entry.endMs !== undefined && (!Number.isFinite(entry.endMs) || entry.endMs <= startMs)) {
+      continue;
+    }
+    const effectiveEndMs = entry.endMs !== null && entry.endMs !== undefined
+      ? entry.endMs
+      : (startMs + DEFAULT_UNKNOWN_MEETING_DURATION_MS);
+    if (startMs <= nowMs && effectiveEndMs > nowMs) {
+      if (!livePick || startMs > (livePick.startMs as number)) {
+        livePick = entry;
+      }
+      continue;
+    }
+    const delta = startMs - nowMs;
+    if (delta > 0 && delta <= soonWindowMs) {
+      if (!soonPick || startMs < (soonPick.startMs as number)) {
+        soonPick = entry;
+      }
+    } else if (delta > soonWindowMs && delta <= upcomingWindowMs) {
+      if (!upcomingPick || startMs < (upcomingPick.startMs as number)) {
+        upcomingPick = entry;
+      }
+    }
+  }
+
+  if (livePick) {
+    const startMs = Math.floor(livePick.startMs as number);
+    const liveEffectiveEndMs = livePick.endMs !== null && livePick.endMs !== undefined
+      ? livePick.endMs
+      : (startMs + DEFAULT_UNKNOWN_MEETING_DURATION_MS);
+    return {
+      phase: 'live',
+      meetingId: livePick.id,
+      title: livePick.title,
+      provider: livePick.provider,
+      startsAtMs: startMs,
+      endsAtMs: Math.floor(liveEffectiveEndMs),
+      elapsedMs: Math.max(0, Math.floor(nowMs - startMs)),
+      autoJoinEnabled: livePick.autoJoinEnabled,
+      participantCount: 0,
+      lockDetails: lockDetails && livePick.isPrivate === false && !restrictedIds.has(livePick.id)
+    };
+  }
+  const nextPick = soonPick || upcomingPick;
+  if (nextPick) {
+    const startMs = Math.floor(nextPick.startMs as number);
+    const nextEffectiveEndMs = nextPick.endMs !== null && nextPick.endMs !== undefined
+      ? nextPick.endMs
+      : (startMs + DEFAULT_UNKNOWN_MEETING_DURATION_MS);
+    return {
+      phase: soonPick ? 'starting_soon' : 'upcoming',
+      meetingId: nextPick.id,
+      title: nextPick.title,
+      provider: nextPick.provider,
+      startsAtMs: startMs,
+      endsAtMs: Math.floor(nextEffectiveEndMs),
+      elapsedMs: 0,
+      autoJoinEnabled: nextPick.autoJoinEnabled,
+      participantCount: 0,
+      lockDetails: lockDetails && nextPick.isPrivate === false && !restrictedIds.has(nextPick.id)
+    };
+  }
+  return emptyMeetingLiveState(lockDetails);
+}
+
+/**
+ * Re-evaluates a meeting's phase and elapsed timer at `effectiveNow` so delayed publications
+ * never emit expired meetings as live or leave upcoming meetings stuck at a zero countdown.
+ */
+export function reconcileMeetingStateAtTime(
+  state: MeetingLiveState,
+  effectiveNow: number,
+  queueDelayMs: number = 0
+): MeetingLiveState {
+  if (state.phase === 'none' || state.phase === 'ended') {
+    return state;
+  }
+  const endMs = state.endsAtMs;
+  if (typeof endMs === 'number' && Number.isFinite(endMs) && endMs > 0 && effectiveNow >= Math.floor(endMs)) {
+    return {
+      phase: 'ended',
+      meetingId: state.meetingId,
+      title: state.title,
+      provider: state.provider,
+      startsAtMs: state.startsAtMs,
+      endsAtMs: Math.floor(endMs),
+      elapsedMs: 0,
+      autoJoinEnabled: state.autoJoinEnabled,
+      participantCount: state.participantCount,
+      lockDetails: false
+    };
+  }
+  if ((state.phase === 'upcoming' || state.phase === 'starting_soon') && state.startsAtMs > 0) {
+    if (effectiveNow >= state.startsAtMs) {
+      return {
+        phase: 'live',
+        meetingId: state.meetingId,
+        title: state.title,
+        provider: state.provider,
+        startsAtMs: state.startsAtMs,
+        endsAtMs: state.endsAtMs,
+        elapsedMs: Math.max(0, Math.floor(effectiveNow - state.startsAtMs)),
+        autoJoinEnabled: state.autoJoinEnabled,
+        participantCount: state.participantCount,
+        lockDetails: state.lockDetails
+      };
+    }
+    if (state.phase === 'upcoming' && state.startsAtMs - effectiveNow <= MEETING_STARTING_SOON_WINDOW_MS) {
+      return {
+        phase: 'starting_soon',
+        meetingId: state.meetingId,
+        title: state.title,
+        provider: state.provider,
+        startsAtMs: state.startsAtMs,
+        endsAtMs: state.endsAtMs,
+        elapsedMs: state.elapsedMs,
+        autoJoinEnabled: state.autoJoinEnabled,
+        participantCount: state.participantCount,
+        lockDetails: state.lockDetails
+      };
+    }
+    return state;
+  }
+  if (state.phase === 'live') {
+    const nextElapsedMs = state.elapsedMs > 0
+      ? state.elapsedMs + Math.max(0, Math.floor(queueDelayMs))
+      : state.startsAtMs > 0
+        ? Math.max(0, Math.floor(effectiveNow - state.startsAtMs))
+        : Math.max(0, Math.floor(queueDelayMs));
+    return {
+      phase: state.phase,
+      meetingId: state.meetingId,
+      title: state.title,
+      provider: state.provider,
+      startsAtMs: state.startsAtMs,
+      endsAtMs: state.endsAtMs,
+      elapsedMs: nextElapsedMs,
+      autoJoinEnabled: state.autoJoinEnabled,
+      participantCount: state.participantCount,
+      lockDetails: state.lockDetails
+    };
+  }
+  return state;
+}
+
+export const MAX_MEETING_TIMER_DELAY_MS: number = 2_000_000_000;
+
+export function sameMeetingOccurrence(a: MeetingLiveState, b: MeetingLiveState): boolean {
+  return a.meetingId === b.meetingId && a.startsAtMs === b.startsAtMs;
+}
+
+export function normalizeMeetingRolloverSchedule(
+  entries: readonly MeetingLiveScheduleEntry[],
+  nowMs: number = Date.now()
+): MeetingLiveScheduleEntry[] {
+  const safeNow = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+  const maxStartMs = safeNow + MEETING_ROLLOVER_HORIZON_MS;
+  // Pre-scan ALL entries for duplicate-ID privacy conflicts BEFORE filtering or capping (P2-R19-01).
+  const restrictedIds = new Set<string>();
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.isPrivate !== false) {
+      restrictedIds.add(entry.id);
+    }
+  }
+  const eligible: MeetingLiveScheduleEntry[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.allDay || entry.startMs === null || !Number.isFinite(entry.startMs)) continue;
+    const startMs = Math.floor(entry.startMs);
+    if (startMs <= 0 || startMs > maxStartMs) continue;
+    if (entry.endMs !== null && entry.endMs !== undefined && (!Number.isFinite(entry.endMs) || Math.floor(entry.endMs) <= startMs)) {
+      continue;
+    }
+    const effectiveEndMs = entry.endMs !== null && entry.endMs !== undefined
+      ? Math.floor(entry.endMs)
+      : (startMs + DEFAULT_UNKNOWN_MEETING_DURATION_MS);
+    if (effectiveEndMs <= safeNow) continue;
+    eligible.push({
+      id: entry.id,
+      title: entry.title,
+      provider: entry.provider,
+      startMs: startMs,
+      endMs: effectiveEndMs,
+      allDay: false,
+      autoJoinEnabled: entry.autoJoinEnabled === true,
+      isPrivate: (entry.isPrivate === false && !restrictedIds.has(entry.id)) ? false : true
+    });
+  }
+  // Relevance-aware retention (Astra P2-01): always preserve the current winner first,
+  // then future meetings (starting > safeNow) for preemption/next rollover, then other active fallbacks.
+  const currentWinner = deriveMeetingLiveStateFromSchedule(eligible, true, safeNow);
+  const sortEntries = (a: MeetingLiveScheduleEntry, b: MeetingLiveScheduleEntry): number => {
+    const aStart = a.startMs as number;
+    const bStart = b.startMs as number;
+    if (aStart !== bStart) return aStart - bStart;
+    const aEnd = a.endMs as number;
+    const bEnd = b.endMs as number;
+    if (aEnd !== bEnd) return aEnd - bEnd;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  };
+  const retained: MeetingLiveScheduleEntry[] = [];
+  const used = new Set<number>();
+  if (currentWinner.phase !== 'none' && currentWinner.phase !== 'ended') {
+    for (let i = 0; i < eligible.length; i++) {
+      const e = eligible[i];
+      if (e.id === currentWinner.meetingId && (e.startMs as number) === currentWinner.startsAtMs) {
+        retained.push(e);
+        used.add(i);
+        break;
+      }
+    }
+  }
+  const futureIdx: number[] = [];
+  const activeFallbackIdx: number[] = [];
+  for (let i = 0; i < eligible.length; i++) {
+    if (used.has(i)) continue;
+    if ((eligible[i].startMs as number) > safeNow) futureIdx.push(i);
+    else activeFallbackIdx.push(i);
+  }
+  futureIdx.sort((i: number, j: number): number => sortEntries(eligible[i], eligible[j]));
+  // Keep latest-ending/latest-starting overlapping active fallbacks first for resume after preemption.
+  activeFallbackIdx.sort((i: number, j: number): number => {
+    const aEnd = eligible[i].endMs as number;
+    const bEnd = eligible[j].endMs as number;
+    if (aEnd !== bEnd) return bEnd - aEnd;
+    return (eligible[j].startMs as number) - (eligible[i].startMs as number);
+  });
+  for (let k = 0; k < futureIdx.length && retained.length < MAX_MEETING_ROLLOVER_ENTRIES; k++) {
+    retained.push(eligible[futureIdx[k]]);
+  }
+  for (let k = 0; k < activeFallbackIdx.length && retained.length < MAX_MEETING_ROLLOVER_ENTRIES; k++) {
+    retained.push(eligible[activeFallbackIdx[k]]);
+  }
+  retained.sort(sortEntries);
+  return retained;
+}
+
+/**
+ * Computes milliseconds until the next meeting phase boundary (`starting_soon`, `live`, or `ended`),
+ * returning `-1` when no timer is needed or `0` when a boundary has already been reached.
+ */
+export function nextMeetingTransitionDelayMs(
+  state: MeetingLiveState,
+  nowMs: number,
+  skipReachedStartBoundaries: boolean = false
+): number {
+  if (state.phase === 'none' || state.phase === 'ended') {
+    return -1;
+  }
+  const endMs = typeof state.endsAtMs === 'number' && Number.isFinite(state.endsAtMs) && state.endsAtMs > 0
+    ? Math.floor(state.endsAtMs)
+    : 0;
+  const startMs = Number.isFinite(state.startsAtMs) && state.startsAtMs > 0
+    ? state.startsAtMs
+    : 0;
+  let targetMs = 0;
+  const consider = (candidate: number): void => {
+    if (candidate <= 0 || !Number.isFinite(candidate)) return;
+    if (targetMs === 0 || candidate < targetMs) targetMs = candidate;
+  };
+  if (state.phase === 'upcoming' && startMs > 0) {
+    const soonAt = startMs - MEETING_STARTING_SOON_WINDOW_MS;
+    if (!skipReachedStartBoundaries || soonAt > nowMs) consider(soonAt);
+    if (!skipReachedStartBoundaries || startMs > nowMs) consider(startMs);
+  } else if (state.phase === 'starting_soon' && startMs > 0) {
+    if (!skipReachedStartBoundaries || startMs > nowMs) consider(startMs);
+  }
+  if (endMs > 0) consider(endMs);
+  if (targetMs <= 0) return -1;
+  if (targetMs <= nowMs) return 0;
+  return Math.min(MAX_MEETING_TIMER_DELAY_MS, Math.max(1, Math.ceil(targetMs - nowMs)));
+}
+
+/**
+ * Computes milliseconds until the next meeting phase change OR multi-meeting rollover/preemption
+ * across `schedule`. Returns `-1` when no future transition exists, or `0` when already due.
+ */
+export function nextMeetingScheduleTransitionDelayMs(
+  state: MeetingLiveState,
+  schedule: readonly MeetingLiveScheduleEntry[],
+  nowMs: number,
+  skipReachedStartBoundaries: boolean = false
+): number {
+  const safeNow = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+  if (state.phase === 'none' || state.phase === 'ended') {
+    let wakeTargetMs = 0;
+    for (let i = 0; i < schedule.length; i++) {
+      const entry = schedule[i];
+      if (entry.allDay || entry.startMs === null || !Number.isFinite(entry.startMs)) continue;
+      const startMs = Math.floor(entry.startMs);
+      if (entry.endMs !== null && entry.endMs !== undefined && (!Number.isFinite(entry.endMs) || Math.floor(entry.endMs) <= startMs)) {
+        continue;
+      }
+      const effectiveEndMs = entry.endMs !== null && entry.endMs !== undefined
+        ? Math.floor(entry.endMs)
+        : (startMs + DEFAULT_UNKNOWN_MEETING_DURATION_MS);
+      if (effectiveEndMs <= safeNow) continue;
+      const enterWindowMs = startMs - MEETING_UPCOMING_WINDOW_MS;
+      const candidate = enterWindowMs <= safeNow ? safeNow : enterWindowMs;
+      if (wakeTargetMs === 0 || candidate < wakeTargetMs) {
+        wakeTargetMs = candidate;
+      }
+    }
+    if (wakeTargetMs <= 0) return -1;
+    if (wakeTargetMs <= safeNow) return 0;
+    return Math.min(MAX_MEETING_TIMER_DELAY_MS, Math.max(1, Math.ceil(wakeTargetMs - safeNow)));
+  }
+
+  let bestDelay = nextMeetingTransitionDelayMs(state, safeNow, skipReachedStartBoundaries);
+  const considerPreempt = (candidateMs: number): void => {
+    if (!Number.isFinite(candidateMs) || candidateMs <= safeNow) return;
+    const delay = Math.min(MAX_MEETING_TIMER_DELAY_MS, Math.max(1, Math.ceil(candidateMs - safeNow)));
+    if (bestDelay < 0 || delay < bestDelay) {
+      bestDelay = delay;
+    }
+  };
+  for (let i = 0; i < schedule.length; i++) {
+    const entry = schedule[i];
+    if (entry.allDay || entry.startMs === null || !Number.isFinite(entry.startMs)) continue;
+    const startMs = Math.floor(entry.startMs);
+    if (entry.endMs !== null && entry.endMs !== undefined && (!Number.isFinite(entry.endMs) || Math.floor(entry.endMs) <= startMs)) {
+      continue;
+    }
+    const effectiveEndMs = entry.endMs !== null && entry.endMs !== undefined
+      ? Math.floor(entry.endMs)
+      : (startMs + DEFAULT_UNKNOWN_MEETING_DURATION_MS);
+    if (effectiveEndMs <= safeNow || startMs <= safeNow) continue;
+    if (entry.id === state.meetingId && startMs === state.startsAtMs) continue;
+    // An overlapping later-starting meeting preempts the active live meeting at its start time.
+    if (state.phase === 'live' && startMs > state.startsAtMs) {
+      considerPreempt(startMs);
+    } else if ((state.phase === 'upcoming' || state.phase === 'starting_soon') && startMs < state.startsAtMs) {
+      considerPreempt(startMs);
+    }
+  }
+  return bestDelay;
+}
+
+export function deriveSwarmLiveStateFromSessions(
+  sessions: readonly SwarmSessionLiveInput[],
+  lockDetails: boolean
+): SwarmLiveState {
+  const activeList: SwarmSessionLiveInput[] = [];
+  let workingSum = 0;
+  let waitingSum = 0;
+  let totalSum = 0;
+  let doneThreadsSum = 0;
+  let totalThreadsSum = 0;
+
+  for (let i = 0; i < sessions.length; i++) {
+    const s = sessions[i];
+    const w = nonNegativeInt(s.workingCount);
+    const wait = nonNegativeInt(s.waitingCount);
+    if (!s.active && w === 0 && wait === 0) continue;
+    activeList.push(s);
+    workingSum += w;
+    waitingSum += wait;
+    totalSum += Math.max(nonNegativeInt(s.totalCount), w + wait);
+    doneThreadsSum += nonNegativeInt(s.doneThreads);
+    totalThreadsSum += nonNegativeInt(s.totalThreads);
+  }
+
+  if (activeList.length === 0) {
+    return emptySwarmLiveState(lockDetails);
+  }
+
+  const primary = activeList.find((s: SwarmSessionLiveInput): boolean => nonNegativeInt(s.workingCount) > 0) || activeList[0];
+  const single = activeList.length === 1;
+  return {
+    phase: workingSum > 0 ? 'active' : 'waiting',
+    swarmId: primary.swarmId,
+    title: primary.title,
+    machine: single ? primary.machine : '',
+    session: single ? primary.session : '',
+    workingCount: workingSum,
+    waitingCount: waitingSum,
+    totalCount: Math.max(totalSum, workingSum + waitingSum),
+    doneThreads: Math.min(doneThreadsSum, totalThreadsSum),
+    totalThreads: totalThreadsSum,
+    lockDetails: lockDetails
+  };
+}
+
+export function parseLiveViewOpenRoute(
+  params: Record<string, Object> | undefined | null
+): LiveViewOpenRouteDecision {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+    return { kind: 'none', routeJson: '' };
+  }
+  const dest = readString(params, 'dest');
+  const profile = readString(params, 'profile');
+  const manager = readString(params, 'manager');
+  const machine = readString(params, 'machine');
+  const session = readString(params, 'session');
+  const meetingId = readString(params, 'meetingId');
+  const fields: string[] = [dest, profile, manager, machine, session, meetingId];
+  for (let i = 0; i < fields.length; i++) {
+    const v = fields[i];
+    if (v.length > 256 || v !== v.trim() || ROUTE_ID_FORBIDDEN_RE.test(v)) {
+      return { kind: 'none', routeJson: '' };
+    }
+  }
+  if (dest === 'meetings') {
+    const safeMeetingId = meetingId ? sanitizeLiveViewRouteId(meetingId, 256) : '';
+    return {
+      kind: 'route',
+      routeJson: JSON.stringify({ dest: 'meetings', profile, manager, meetingId: safeMeetingId })
+    };
+  }
+  if (dest === 'agents') {
+    return {
+      kind: 'route',
+      routeJson: JSON.stringify({ dest: 'agents', profile, manager })
+    };
+  }
+  if ((dest === '' || dest === 'session') && profile && machine && session) {
+    return { kind: 'notification', routeJson: '' };
+  }
+  return { kind: 'none', routeJson: '' };
 }

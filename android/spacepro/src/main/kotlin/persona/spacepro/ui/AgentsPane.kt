@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -133,8 +134,8 @@ fun AgentsPane(
     ) {
         state.filteredAgentSessions
     }
-    val machines = remember(state.machines) { state.machines.associateBy { it.id } }
-    val target = if (state.selectedMachineFilterId == null) state.machines.firstOrNull { it.online } else machines[state.selectedMachineFilterId]
+    val machines = state.machineById
+    val target = if (state.selectedMachineFilterId == null) state.firstOnlineMachine else machines[state.selectedMachineFilterId]
     val live = state.workspaceMode as? WorkspaceMode.Live
     val livePresentation = live?.connectionState?.spatialPresentation()
     var choosingLauncher by remember(live?.hubId, target?.id, live?.connectionState) { mutableStateOf(false) }
@@ -219,34 +220,11 @@ fun AgentsPane(
                                 else -> R.string.spacepro_no_sessions_yet
                             }
                             SessionMark(R.drawable.ic_lucide_messages_square)
-                            if (disconnected && livePresentation != null && livePresentation.isCompatibilityBlocked) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    StatusDot(
-                                        color = livePresentation.tone.dotColor(palette, PicoTheme.colorScheme),
-                                        size = 9.dp,
-                                    )
-                                    Text(
-                                        text = stringResource(message),
-                                        style = spatialSubtitleStyle(),
-                                        color = palette.cautionText,
-                                    )
-                                }
-                                livePresentation.guidanceRes?.let { guidanceRes ->
-                                    Box(
-                                        modifier = Modifier
-                                            .readingSurface(fill = palette.cautionContainer, radius = SpatialTokens.ControlRadius)
-                                            .padding(horizontal = 18.dp, vertical = 12.dp),
-                                    ) {
-                                        Text(
-                                            text = stringResource(guidanceRes),
-                                            style = spatialBodyStyle(),
-                                            color = PicoTheme.colorScheme.labelPrimary,
-                                        )
-                                    }
-                                }
+                            if (disconnected && livePresentation != null && livePresentation.showsRecoveryBanner) {
+                                SpatialConnectionWarningBanner(
+                                    presentation = livePresentation,
+                                    modifier = Modifier.widthIn(max = 640.dp),
+                                )
                             } else {
                                 Text(
                                     text = stringResource(message),
@@ -319,7 +297,7 @@ fun AgentsPane(
                 }
             }
         } else {
-            if (livePresentation?.isCompatibilityBlocked == true) {
+            if (livePresentation?.showsRecoveryBanner == true) {
                 SpatialConnectionWarningBanner(
                     presentation = livePresentation,
                 )
@@ -332,7 +310,9 @@ fun AgentsPane(
                 mutableStateOf(emptySet<String>())
             }
             val showMachineName = state.selectedMachineFilterId == null && state.agentTree.size > 1
-            val waiting = sessions.count(state::isSessionNeedsYou)
+            val waiting = remember(sessions, state.actionableCountBySession) {
+                sessions.count(state::isSessionNeedsYou)
+            }
             val split = state.agentFilter == AgentQuickFilter.All && waiting in 1 until sessions.size
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -363,8 +343,8 @@ fun AgentsPane(
                                 AgentSessionRow(
                                     session = session,
                                     machine = machine,
-                                    isPinned = state.agentLifecycle.isPinned(session),
-                                    isMuted = state.agentLifecycle.isMuted(session),
+                                    isPinned = state.isSessionPinned(session),
+                                    isMuted = state.isSessionMuted(session),
                                     onOpen = { onInspectSession(session.key) },
                                     onPopOut = { onPopOutSession(session.key) },
                                     onOpenRemoteScreen = machine?.takeIf { it.online && AgentToolbar.Row.remoteScreen }?.let { m -> { onOpenRemoteScreen(m) } },
@@ -388,8 +368,8 @@ fun AgentsPane(
                         AgentSessionRow(
                             session = session,
                             machine = machine,
-                            isPinned = state.agentLifecycle.isPinned(session),
-                            isMuted = state.agentLifecycle.isMuted(session),
+                            isPinned = state.isSessionPinned(session),
+                            isMuted = state.isSessionMuted(session),
                             onOpen = { onInspectSession(session.key) },
                             onPopOut = { onPopOutSession(session.key) },
                             onOpenRemoteScreen = machine?.takeIf { it.online && AgentToolbar.Row.remoteScreen }?.let { m -> { onOpenRemoteScreen(m) } },

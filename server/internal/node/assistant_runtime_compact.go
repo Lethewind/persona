@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
@@ -71,7 +72,7 @@ func (n *Node) assistantCompactRuntime(ctx context.Context, id string, onlyRunni
 			if label == "" {
 				label, _, _ = strings.Cut(id, "-")
 			}
-			return errRuntimeAway(label)
+			return n.runtimeAway(ctx, label)
 		}
 	}
 	if !onlyRunning && len(origin) != 0 && origin[0] == "auto" && host.agent() == agyAgent {
@@ -104,7 +105,7 @@ func (n *Node) autoCompactAgyRuntime(ctx context.Context, host *runtimeConn, id 
 	}
 	finish := func(err error) {
 		live := n.runtimes.ownsLive(host, id)
-		n.agyQuota.Finish(permit, id, n.agyNow(), live && err == nil, live && agyQuotaFailure(err))
+		n.agyQuota.Finish(permit, id, n.agyNow(), live && err == nil, live && agy.QuotaFailure(err))
 	}
 	if !n.runtimes.ownsLive(host, id) {
 		n.agyQuota.Finish(permit, id, n.agyNow(), false, false)

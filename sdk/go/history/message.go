@@ -23,6 +23,7 @@ type SourceReaction struct {
 	Key       string             `json:"key"`
 	Label     string             `json:"label,omitempty"`
 	Count     int                `json:"count,omitempty"`
+	Mine      bool               `json:"mine,omitempty"`
 	Operators []ReactionOperator `json:"operators,omitempty"`
 }
 

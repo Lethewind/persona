@@ -11,7 +11,7 @@ export function isAutoMachineValue(machine?: string): boolean {
   return trimmed === "" || trimmed === AUTO_MACHINE;
 }
 
-/** A plan's tasks as "Edit" starts them: every editable field filled in (an unset permission is "Ask every step").
+/** A plan's tasks as "Edit" starts them. An empty permission keeps the configured default.
  *  `ultracode`: the card's own choice per task, where it has one; else the assistant's. */
 export function planEditsOf(plan: TaskPlan, ultracode?: readonly boolean[]): PlanTaskEdit[] {
   return plan.tasks.map((t, i) => ({
@@ -19,10 +19,11 @@ export function planEditsOf(plan: TaskPlan, ultracode?: readonly boolean[]): Pla
     machine: isAutoMachineValue(t.machine) ? "" : t.machine.trim(),
     cwd: t.cwd,
     model: t.model ?? "",
-    permission: t.permission || "default",
+    permission: t.permission ?? "",
     prompt: t.prompt,
     ultracode: ultracode?.[i] ?? t.ultracode === true,
     ...(t.workspace !== undefined ? { workspace: t.workspace } : {}),
+    ...(t.role_pipeline !== undefined ? { role_pipeline: t.role_pipeline } : {}),
   }));
 }
 
@@ -42,8 +43,8 @@ function ultracodeToSend(planned: PlanTask | undefined, on: boolean, machine: st
   return sent === (planned?.ultracode === true) ? undefined : sent;
 }
 
-/** What "Start" sends from "Edit": the edited tasks, leaving out an "Ask every step" the plan never set (the agent's own
- *  default) and an ultracode the same as the assistant's. Clearing an explicitly assigned computer back to automatic
+/** What "Start" sends from "Edit": the edited tasks, leaving out an inherited permission
+ *  and an ultracode the same as the assistant's. Clearing an explicitly assigned computer back to automatic
  *  placement sends the explicit `"auto"` sentinel so the hub clears it instead of preserving the prior machine. */
 export function planEditsToSend(plan: TaskPlan, edits: PlanTaskEdit[], blocked: UltracodeBlocked = () => false): Partial<PlanTask>[] {
   return edits.map((e, i) => {
@@ -60,8 +61,11 @@ export function planEditsToSend(plan: TaskPlan, edits: PlanTaskEdit[], blocked: 
       machine,
       ultracode: ultracodeToSend(plan.tasks[i], e.ultracode, wantsAuto ? "" : machine, blocked),
     };
-    if (e.permission === "default" && !plan.tasks[i]?.permission) delete out.permission;
+    if (!e.permission) delete out.permission;
     if (out.ultracode === undefined) delete out.ultracode;
+    if (JSON.stringify(e.role_pipeline ?? null) === JSON.stringify(plan.tasks[i]?.role_pipeline ?? null)) {
+      delete out.role_pipeline;
+    }
     return out;
   });
 }

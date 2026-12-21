@@ -64,7 +64,7 @@ func newTP1Host(t *testing.T) *tp1Host {
 	t.Helper()
 	h := &tp1Host{FakeBase: platformtest.NewBase(t), nodes: map[string]nodeAnswerTP1{}}
 	h.HandleCalls(h.nodeCall)
-	h.history = logicalhistory.New(logicalHistoryHostTP1{FakeBase: h.FakeBase})
+	h.history = logicalhistory.New(logicalHistoryHostTP1{FakeBase: h.FakeBase}, nil)
 	return h
 }
 

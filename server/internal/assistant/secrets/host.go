@@ -47,8 +47,12 @@ type Host interface {
 	// MachineName is the computer's name as the user knows it.
 	MachineName(id string) string
 
-	// ListedSession is the session as the machines' lists have it; false when no list has it.
-	ListedSession(machine, sid string) (proto.Session, bool)
+	// VerifySession resolves one caller through the exact cache and, when
+	// assumePresent is false, the root's three-state live probe. A positive hit
+	// passes the deletion/archive ledger. absent is authoritative only when no
+	// live presence was found; neither found nor absent means uncertain. An
+	// error means the ledger could not be read and the call must fail closed.
+	VerifySession(ctx context.Context, machine, sid string, assumePresent bool) (row proto.Session, found, absent bool, err error)
 	// AssistantCaller is whether session on machine is a conversation of the assistant's own that the hub verified.
 	AssistantCaller(ctx context.Context, machine, session string) bool
 	// IsGuestSession is whether session on machine is a guest's.

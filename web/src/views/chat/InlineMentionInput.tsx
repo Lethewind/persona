@@ -6,7 +6,8 @@ import {
 } from "../../lib/inline-mentions";
 import { composing } from "../../lib/send-history";
 import { COMPOSITION_TAIL_MS } from "../../lib/ime";
-import { contextTextLabel, type ContextRef } from "../../lib/links";
+import { type ContextRef } from "../../lib/links";
+import { contextTextLabel } from "../../lib/link-more";
 import { Icon } from "../../ui/icons";
 import { referenceIcon } from "./reference-icon";
 import "./inline-reference.css";

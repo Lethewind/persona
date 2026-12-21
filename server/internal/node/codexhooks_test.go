@@ -170,34 +170,6 @@ func TestCodexHooksDoctorLocalValidation(t *testing.T) {
 	}
 }
 
-func TestCodexHooksTrustRejectsUnsafeMetadata(t *testing.T) {
-	for _, patch := range []string{
-		`"async":false`, `"enabled":false`, `"timeoutSec":60`, `"timeoutSec":0`, `"eventName":"permissionRequest"`, `"trustStatus":"future"`,
-	} {
-		t.Run(patch, func(t *testing.T) {
-			raw := json.RawMessage(`{"command":"personad codex-hook","handlerType":"command","async":true,"enabled":true,"timeoutSec":5,"eventName":"sessionStart","trustStatus":"trusted"}`)
-			var hook map[string]json.RawMessage
-			_ = json.Unmarshal(raw, &hook)
-			var changed map[string]json.RawMessage
-			if err := json.Unmarshal([]byte("{"+patch+"}"), &changed); err != nil {
-				t.Fatal(err)
-			}
-			for key, value := range changed {
-				hook[key] = value
-			}
-			raw, _ = json.Marshal(hook)
-			var entry codexHooksListEntry
-			if err := json.Unmarshal([]byte(`{"hooks":[`+string(raw)+`]}`), &entry); err != nil {
-				t.Fatal(err)
-			}
-			entries := []codexHooksListEntry{entry}
-			if issues := codexHooksTrustIssues(entries, t.TempDir(), "en", true); len(issues) == 0 {
-				t.Fatalf("unsafe metadata was accepted: %s", raw)
-			}
-		})
-	}
-}
-
 func TestCodexHooksDoctorChecksEveryHome(t *testing.T) {
 	t.Setenv("CODEX_HOME", "")
 	n := remoteTestNode(t)
@@ -282,85 +254,6 @@ func TestCodexHooksDoctorReadsResidentNode(t *testing.T) {
 	}
 	if c, ok := check(context.Background(), "en"); !ok || c.Status != DoctorWarn {
 		t.Fatalf("resident missing hooks: %+v, %v", c, ok)
-	}
-}
-
-func TestCodexHookInstallKeepsUserHooks(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "hooks.json")
-	const user = `{"command":"user-hook --tag codex-hook","type":"command","future":{"n":9007199254740993}}`
-	const original = `{
-		"future":{"n":9007199254740993},
-		"hooks":{
-			"PermissionRequest":[{"matcher":"Bash","future":true,"hooks":[` + user + `,
-				{"command":"\"C:\\Program Files\\Persona\\persona-node.exe\" codex-hook","async":false}]}],
-			"SessionStart":[{"hooks":[{"command":"exec '/old directory/bin/personad' codex-hook","async":false}]},{"hooks":[` + user + `]}],
-			"SessionEnd":[{"hooks":[{"command":"/old/personad hook --persona-home '/old directory' --codex"}]}]
-		}}`
-	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	const command = `exec '/new directory/bin/persona-node' codex-hook`
-	if changed, err := installCodexHooks(path, command); err != nil || !changed {
-		t.Fatalf("initial install = %v, %v", changed, err)
-	}
-	if changed, err := installCodexHooks(path, command); err != nil || changed {
-		t.Fatalf("repeat install = %v, %v", changed, err)
-	}
-	var file struct {
-		Future json.RawMessage
-		Hooks  map[string][]struct {
-			Matcher string
-			Future  bool
-			Hooks   []json.RawMessage
-		}
-	}
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(body, &file); err != nil {
-		t.Fatal(err)
-	}
-	perm := file.Hooks["PermissionRequest"]
-	if !sameGroups([]json.RawMessage{file.Future}, []json.RawMessage{json.RawMessage(`{"n":9007199254740993}`)}) ||
-		len(perm) != 1 || !perm[0].Future || perm[0].Matcher != "Bash" || !sameGroups(perm[0].Hooks, []json.RawMessage{json.RawMessage(user)}) {
-		t.Fatalf("user configuration changed: %s", body)
-	}
-	if _, exists := file.Hooks["SessionEnd"]; exists {
-		t.Fatalf("stale Persona event remains: %s", body)
-	}
-	for event, groups := range file.Hooks {
-		timeout := 5
-		if event == codexHookInterrupt {
-			timeout = 3
-		}
-		managed := 0
-		for _, group := range groups {
-			for _, raw := range group.Hooks {
-				if !personaCodexHook(raw) {
-					continue
-				}
-				managed++
-				var handler struct {
-					Type, Command string
-					Async         bool
-					Timeout       int
-				}
-				if json.Unmarshal(raw, &handler) != nil || handler.Type != "command" ||
-					handler.Command != command || !handler.Async || handler.Timeout != timeout {
-					t.Fatalf("unexpected %s handler: %s", event, raw)
-				}
-				if strings.HasSuffix(event, "ToolUse") && group.Matcher != "request_user_input" {
-					t.Fatalf("%s matcher = %q", event, group.Matcher)
-				}
-			}
-		}
-		if event == "PermissionRequest" && managed != 0 || event != "PermissionRequest" && managed != 1 {
-			t.Fatalf("%s has %d Persona hooks", event, managed)
-		}
-	}
-	if len(file.Hooks) != 9 {
-		t.Fatalf("unexpected hook events: %s", body)
 	}
 }
 

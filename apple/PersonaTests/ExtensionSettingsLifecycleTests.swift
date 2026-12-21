@@ -180,6 +180,32 @@ struct ExtensionSettingsLifecycleTests {
         #expect(hub.sent("POST", "/api/v1/plugins/p/-/upgrade").count == 1, "the installed extension is upgraded under its own ID")
     }
 
+    /// Moved to the official market (#36381): its own market lists it no more and the hub offers the official market's
+    /// version (`moved_from`). Check for updates finds it instead of calling it gone, the row says why, and the preview
+    /// from the official market upgrades the installed extension.
+    @Test func anExtensionMovedToTheOfficialMarketIsCheckedPreviewedAndUpgraded() async throws {
+        let hub = FakeHub()
+        configure(hub)
+        let moved = "已改由官方扩展市场提供" // i18n-ignore: hub output
+        hub.on("GET", "/api/v1/plugins/-/upgrades", json: #"{"auto":true,"upgrades":[{"id":"p","market":"official","moved_from":"m1","from":"1","to":"2","state":"needs_permission","detail":"\#(moved)"}]}"#)
+        hub.on("GET", "/api/v1/plugins/-/catalog", json: #"{"markets":[{"id":"m1","name":"Market","spec":"https://market.example.com","has_token":false}],"plugins":[]}"#)
+        hub.on("POST", "/api/v1/plugins/-/catalog/preview", json: #"{"preview_id":"pv","manifest":{"id":"p","version":"2"},"permissions":[],"permissions_digest":"digest","upgrade":true,"from":"1","market":"official"}"#)
+        let lifecycle = ExtensionSettingsLifecycle(id: "p", deps: .init(api: { hub.client }))
+        await lifecycle.loadMetadata(detail: try decode())
+        #expect(await lifecycle.checkForUpdates())
+        let candidate = try #require(lifecycle.candidate)
+        #expect(lifecycle.error == nil && candidate.movedFrom == "m1" && candidate.market == "official" && lifecycle.upgradeMarket == "official")
+        #expect(ExtensionText.upgradeDetail(candidate) == moved)
+        let off = ExtensionUpgrade(id: "p", market: "official", from: "1", to: "2", state: "off", movedFrom: "m1")
+        #expect(ExtensionText.upgradeDetail(off) == String(localized: "Now provided by the official extension market"))
+        await lifecycle.prepareUpgrade()
+        #expect(lifecycle.error == nil && lifecycle.preview?.market == "official")
+        let asked = try #require(hub.sent("POST", "/api/v1/plugins/-/catalog/preview").last)
+        #expect(try JSON.decoder.decode(JSONValue.self, from: asked.body ?? Data())["market"] == .string("official"))
+        #expect(await lifecycle.confirmUpgrade())
+        #expect(hub.sent("POST", "/api/v1/plugins/p/-/upgrade").count == 1, "the installed extension is upgraded under its own ID")
+    }
+
     // MARK: - a hub that runs operations (#3692)
 
     private static func op(_ state: String, id: String = "op1", step: String = "download", updated: String = "2026-11-10T08:00:05Z",

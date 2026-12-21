@@ -12,7 +12,7 @@ import { defaultManager, sameManager } from "../lib/manager-choice";
 import { href, navigate, onLinkClick, type Route } from "../lib/router";
 import { refreshTodos, useStore } from "../lib/store";
 import { latestReview } from "../lib/supervision";
-import { askOptions, openAsk, type Todo } from "../lib/todos";
+import { askOptions, hasExecutionOffer, openAsk, type Todo } from "../lib/todos";
 import { findPRAuthReadFailure } from "../lib/delivery-verification";
 import type { Interaction } from "../lib/types";
 import { ContextView } from "../ui/ContextView";
@@ -28,6 +28,8 @@ function requiresDetailReview(todo: Todo): boolean {
   const openRisk = Boolean(todo.view?.asks?.some((a) => a.risk === "open"));
   return (
     openRisk ||
+    // A writable continuation needs its scope and execution permission visible before selection.
+    hasExecutionOffer(ask) ||
     ask.why_owner === "irreversible" ||
     ask.why_owner === "visible_to_others" ||
     Boolean(ask.questions?.length) ||

@@ -26,7 +26,7 @@ func TestRecordingTrimmedReadAndRefused(t *testing.T) {
 	start := now.AddDate(0, 0, -20)
 	putRecording(t, e, recID, meetingUpload(1, start, "orchardword transcript line"), start)
 	putMeetingMinutes(t, e, recID, recordingwire.Minutes{Version: 1, Revision: 1, Title: "Design review", When: "2026-10-31 12:00–12:01",
-		Decisions: []recordingwire.MinutesItem{{Text: "Keep the cap", At: 0}}, Actions: []recordingwire.MinutesAction{{ID: "a1", What: "Write the plan", At: 0}},
+		Decisions: []recordingwire.MinutesPoint{{Text: "Keep the cap", At: 0}}, Actions: []recordingwire.MinutesAction{{ID: "a1", What: "Write the plan", At: 0}},
 		Markdown: "# Design review\n\n- quasarminutes decision"})
 	changeRecording(t, e, recID, func(r *recordingwire.Recording) { r.MinutesRev, r.MinutesVersion = 1, 1 })
 	if n := e.PruneRecordings(now); n != 0 {

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/codexapptest"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -411,13 +412,12 @@ func TestCodexDesktopHeldDeliveryFailureReplacesQueuedSuccess(t *testing.T) {
 			var write func(...string)
 			if timeout {
 				src.path, write = appRollout(t, turnStarted)
-				max := codexDesktopHoldMax
-				codexDesktopHoldMax = 0
-				t.Cleanup(func() { codexDesktopHoldMax = max })
+				max := codexdesktop.HoldMax
+				codexdesktop.HoldMax = 0
+				t.Cleanup(func() { codexdesktop.HoldMax = max })
 			}
 			thread := codexDesktopQueue.thread(src)
-			thread.held = []codexDesktopMessage{{text: "held", clientID: clientID}, {text: "also held", clientID: secondID}}
-			thread.waiting = true
+			thread.SeedHeld([]codexdesktop.Message{codexdesktop.NewMessage("", "held", nil, clientID, ""), codexdesktop.NewMessage("", "also held", nil, secondID, "")}, true)
 			if err := n.execution().Deliveries().Once(clientID, func() error { return nil }); err != nil {
 				t.Fatal(err)
 			}

@@ -1,7 +1,8 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
-	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,34 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// orcaShellPID is the shell process the fake Orca names in its evidence; withOrcaShell has processArgv name it.
-const orcaShellPID = 7001
-
-func withOrcaShell(t *testing.T, argv0 string) {
-	t.Helper()
-	old := processArgv
-	processArgv = func(pid int) ([]string, error) {
-		if pid == orcaShellPID {
-			return []string{argv0}, nil
-		}
-		return nil, errors.New("no such process")
-	}
-	t.Cleanup(func() { processArgv = old })
-}
-
-// orcaPlainNode is an Orca node with one plain terminal, term_1 (pane tab1:leaf1), listed once.
-func orcaPlainNode(t *testing.T) (*Node, *orcarttest.Fake, *fakeProcs, *orcaHost) {
-	t.Helper()
-	n, _, o, procs, _ := orcaNode(t)
-	o.SetTerminals(orcaTerm("term_1", "tab1", "leaf1", ""))
-	o.SetWorktrees(orcarttest.Worktree("repo::"+orcaCwd, orcaCwd, "refs/heads/feature-x"))
-	if err := n.refreshHosts(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	o.Reset()
-	return n, o, procs, n.hosts.Get(host.Orca).(*orcaHost)
-}
 
 // The grace close (#10111) on Orca closes a terminal Persona opened for an Agent only once Orca proves its shell at
 // rest; a long-running program in it (a dev server, an editor, a CLI Persona does not know), a job behind the shell,

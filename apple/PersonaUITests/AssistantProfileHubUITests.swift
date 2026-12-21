@@ -1,6 +1,8 @@
 import XCTest
 
-/// Launch with a synthetic mock hub offering the desktop fixture and Settings v2.
+/// Launch with a synthetic mock hub offering the desktop fixture and Settings v2: `MOCK_COMPUTER=ready MOCK_SCREEN=fake
+/// MOCK_MANAGERS=0` (the hub's own machines, so the Computers pane offers Open Screen on MacBook and its sign-in keeps
+/// me / mock-pass; PERSONA_PROFILE_HUB / PERSONA_MOCK_HUB).
 final class AssistantProfileHubUITests: XCTestCase {
     private var hub: String!
 

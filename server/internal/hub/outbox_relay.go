@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // What a manager made while the hub was away comes with manager.outbox once it is back (docs/operations/hub-restart.md "The
@@ -19,6 +20,9 @@ import (
 
 func init() {
 	handleTypedBus(assistantwire.OutboxMethod, assistantwire.MethodOutbox+": ", func(h *Hub, ctx context.Context, c *busConn, p assistantwire.Outbox) (assistantwire.OutboxResult, error) {
+		if h.drQuarantined() {
+			return assistantwire.OutboxResult{}, &rpc.Error{Code: h.admin.dr.ErrorCode(), Message: "hub is in disaster-recovery quarantine safe mode"}
+		}
 		from := c.managerID()
 		out := assistantwire.OutboxResult{Done: []string{}}
 		for _, it := range p.Items {

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -160,9 +161,9 @@ func (s *Service) allStoppedGroup(ctx context.Context, t Todo, tasks []Todo, lis
 		group.unknown = true
 		return group // a failed card-ledger read is not "no pending answers"
 	}
-	machines := map[string]bool{}
-	members := map[[2]string]bool{}
-	for _, task := range group.tasks {
+	machines, links := map[string]bool{}, make([]map[[2]string]bool, len(group.tasks)) // each task's linked sessions
+	for i, task := range group.tasks {
+		links[i] = map[[2]string]bool{}
 		if a, ok := s.askCopy(task.ID); ok && decideAsk(&a) && !acceptAskStale(&a, task) &&
 			a.AcceptedAt.IsZero() && a.Recommend != "" {
 			return group // a current, answerable task-decision card still waits for the owner
@@ -170,7 +171,7 @@ func (s *Service) allStoppedGroup(ctx context.Context, t Todo, tasks []Todo, lis
 		for _, a := range task.Agents {
 			if a.active() {
 				machines[a.MachineID] = true
-				members[[2]string{a.MachineID, a.SessionID}] = true
+				links[i][[2]string{a.MachineID, a.SessionID}] = true
 				if _, seen := lists[a.MachineID]; !seen {
 					list, err := s.sessions(ctx, a.MachineID)
 					lists[a.MachineID] = machineList{list: list, err: err}
@@ -190,8 +191,7 @@ func (s *Service) allStoppedGroup(ctx context.Context, t Todo, tasks []Todo, lis
 		}
 		for i := range list.list {
 			row := &list.list[i]
-			if !members[[2]string{machine, row.SessionID}] && !members[[2]string{machine, row.ParentSessionID}] &&
-				!members[[2]string{machine, row.RootSessionID}] {
+			if len(roundbind.Owners(*row, list.list, links)) == 0 {
 				continue // no full-machine row copies for every supervised task
 			}
 			c := *row
@@ -212,6 +212,8 @@ func (s *Service) allStoppedGroup(ctx context.Context, t Todo, tasks []Todo, lis
 			group.sessions = append(group.sessions, c)
 		}
 	}
-	group.proven = s.roundProofs(ctx, t, group.sessions).ProvenSet(group.sessions)
+	group.proven = roundbind.ProvenByTask(group.sessions, links, func(i int, own []proto.Session) roundbind.RoundProofs {
+		return s.roundProofs(ctx, group.tasks[i], own)
+	})
 	return group
 }

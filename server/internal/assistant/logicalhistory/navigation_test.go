@@ -30,7 +30,7 @@ func (unreadStore) LogicalConversation(context.Context, string, string) (*db.Log
 // bad_request, and one for a history the conversation no longer has with the history-changed error. The fake Host
 // reads no source and the store fails any read, so an answer here can only come from those checks.
 func TestNavigationRefusesARequestBeforeItReads(t *testing.T) {
-	c := New(fakeHost{platformtest.NewBase(t)})
+	c := New(fakeHost{platformtest.NewBase(t)}, nil)
 	conv := &db.LogicalConversation{MachineID: "server", SessionID: "main-chat", History: "h2"}
 	call := func(method, raw string) error {
 		_, err := c.Call(t.Context(), unreadStore{}, conv, method, json.RawMessage(raw))

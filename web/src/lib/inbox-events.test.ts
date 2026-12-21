@@ -9,7 +9,8 @@ vi.mock("../ui/atoms", () => ({ toast: vi.fn() }));
 
 import { initI18n, t } from "../i18n";
 import { toast } from "../ui/atoms";
-import { badgeCount, getInbox, handOffToMain, reloadInbox, replaceItem, resetInboxForTests, suggestionAct, uncertainReplyKey, type InboxItem } from "./inbox";
+import { badgeCount, reloadInbox, resetInboxForTests, uncertainReplyKey, type InboxItem } from "./inbox";
+import { getInbox, handOffToMain, replaceItem, suggestionAct } from "./inbox-more";
 import { sections, TIERS } from "./inbox-list";
 import {
   actedText, activeMentions, actOnSuggestion, canExpand, chainRows, chainTap, chainTime, firstLine, handlingWord, hasEvent, isContinueAgentSuggestion, itemAtUid, preparing, statusOf, suggestionButtons, suggestionTitle, type InboxSuggestion,

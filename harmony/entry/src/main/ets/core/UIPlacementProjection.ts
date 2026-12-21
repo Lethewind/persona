@@ -1,6 +1,7 @@
-import { parseUIPlacementVisibility } from '../models/UIPlacementsWire';
-import type { UIPlacementBucket, UIPlacementConfirmation, UIPlacementEntry, UIPlacementEntryChoices, UIPlacementID, UIPlacementLayout, UIPlacementOp, UIPlacementPatch,
-  UIPlacementRecommendation, UIPlacementRegionID, UIPlacementTarget, UIPlacementVariantID, UIPlacementVisibility } from '../models/UIPlacementsWire';
+import { parseUIPlacementVisibility, UIPLACEMENT_VISIBILITIES } from '../models/UIPlacementsWire';
+import type { UIPlacementAdoptRecommendation, UIPlacementBucket, UIPlacementConfirmation, UIPlacementEntry, UIPlacementEntryChoices, UIPlacementID, UIPlacementLayout, UIPlacementOp, UIPlacementPatch,
+  UIPlacementPreset, UIPlacementPresetID, UIPlacementRecommendation, UIPlacementRegionID, UIPlacementRevision, UIPlacementScope, UIPlacementTarget, UIPlacementUndoGroupedAdoption,
+  UIPlacementVariantID, UIPlacementVisibility } from '../models/UIPlacementsWire';
 import type { UIPlacementEditorStatus } from './UIPlacementReads';
 import type { UIPlacementRead } from './UIPlacementsLegacyCompat';
 
@@ -291,4 +292,334 @@ export function placementVisibilityPatch(read: UIPlacementRead, region: UIPlacem
     operations.push({ op: 'set_visibility', target, visibility: choice });
   }
   return { owner: read.layout.owner, revision, operations };
+}
+
+export const COMPACT_FOCUS_PRESET_ID: UIPlacementPresetID = 'compact_focus';
+
+// Product-wide switches that always write to `global` when applied by a preset (matches server presets.go).
+const PRESET_GLOBAL_ENTRY_IDS: ReadonlySet<string> = new Set<string>([
+  'core/message.background-activity',
+]);
+
+export interface HarmonyPresetChange {
+  /** Stable key, e.g. `${regionId}:${entryId ?? ''}:${leaf}`. */
+  key: string;
+  regionId: UIPlacementRegionID;
+  entryId?: UIPlacementID;
+  leaf: 'visibility' | 'limit';
+  /** Scope where this leaf is written (`global` for the product switch; the Harmony client scope otherwise). */
+  targetScope: UIPlacementScope;
+  isGlobalProductSwitch: boolean;
+  currentValue: string | undefined;
+  targetValue: string;
+  /** True when an exact-scope or ancestor-scope user override already customizes this leaf. */
+  overwritesUserOverride: boolean;
+  /** True when the entry is not yet accepted with a Harmony binding and needs a same-batch adoption. */
+  requiresBindingAdoption: boolean;
+}
+
+export interface HarmonyPresetApplyPlan {
+  available: boolean;
+  // True when the catalog is known but every supported leaf already matches, so no empty PATCH is sent.
+  noop: boolean;
+  presetId: UIPlacementPresetID;
+  scope: UIPlacementScope;
+  revision: UIPlacementRevision;
+  changes: HarmonyPresetChange[];
+  operations: UIPlacementOp[];
+  overrideCount: number;
+  globalChangeCount: number;
+}
+
+// Scope precedence for a leaf: global, then the form-factor sheet, then the Harmony client sheet.
+function presetScopeLayers(scope: UIPlacementScope, formFactor: UIPlacementFormFactor): string[] {
+  if (scope === 'global') return ['global'];
+  return ['global', formFactor, scope];
+}
+
+// Baseline first then overrides, each through global -> form factor -> client scope, matching the
+// precedence of resolveUIPlacementBuckets.
+function presetOrderedBuckets(read: UIPlacementRead, regionId: UIPlacementRegionID,
+  layers: readonly string[]): UIPlacementBucket[] {
+  const result: UIPlacementBucket[] = [];
+  const sheets: readonly UIPlacementBucket[][] = [read.layout.baseline, read.layout.overrides];
+  for (const sheet of sheets) {
+    for (const scope of layers) {
+      const bucket = sheet.find((candidate: UIPlacementBucket) =>
+        candidate?.scope === scope && candidate.region_id === regionId);
+      if (bucket) result.push(bucket);
+    }
+  }
+  return result;
+}
+
+interface PresetMergedEntry {
+  seen: boolean;
+  visibility?: UIPlacementVisibility;
+  hosts: string[];
+}
+
+// Merge one entry across the ordered sheets. A later explicit visibility wins; a later binding replaces
+// the host list, mirroring combine().
+function presetMergedEntry(buckets: readonly UIPlacementBucket[], entryId: UIPlacementID): PresetMergedEntry {
+  let visibility: UIPlacementVisibility | undefined;
+  let hosts: string[] = [];
+  let seen = false;
+  for (const bucket of buckets) {
+    const entry = entryIn(bucket, entryId);
+    if (!entry) continue;
+    seen = true;
+    if (entry.binding !== undefined && Array.isArray(entry.binding.hosts)) hosts = entry.binding.hosts;
+    if (entry.visibility !== undefined) {
+      const parsed = parseUIPlacementVisibility(entry.visibility);
+      if (typeof parsed === 'string') visibility = parsed;
+    }
+  }
+  return { seen, visibility, hosts };
+}
+
+function presetEffectiveLimit(buckets: readonly UIPlacementBucket[]): number | undefined {
+  let limit: number | undefined;
+  for (const bucket of buckets) {
+    if (bucket.limit !== undefined && Number.isInteger(bucket.limit) && bucket.limit >= 0) limit = bucket.limit;
+  }
+  return limit;
+}
+
+function presetRecommendationRegionDefined(read: UIPlacementRead, regionId: UIPlacementRegionID,
+  layers: readonly string[]): boolean {
+  return read.recommendation.baseline.some((bucket: UIPlacementBucket) =>
+    layers.includes(bucket.scope) && bucket.region_id === regionId);
+}
+
+// Merge the recommendation entry across the relevant scope layers so the host gate sees the catalog.
+function presetRecommendationHosts(read: UIPlacementRead, regionId: UIPlacementRegionID,
+  entryId: UIPlacementID, layers: readonly string[]): string[] | undefined {
+  let hosts: string[] | undefined;
+  for (const scope of layers) {
+    for (const bucket of read.recommendation.baseline) {
+      if (bucket.scope !== scope || bucket.region_id !== regionId) continue;
+      const entry = entryIn(bucket, entryId);
+      if (entry?.binding !== undefined && Array.isArray(entry.binding.hosts)) hosts = entry.binding.hosts;
+    }
+  }
+  return hosts;
+}
+
+// Entry choices are merged in scope precedence order; a present visibilities list constrains the target.
+function presetVisibilityAllowed(read: UIPlacementRead, regionId: UIPlacementRegionID, entryId: UIPlacementID,
+  visibility: UIPlacementVisibility, layers: readonly string[]): boolean {
+  const choices = read.recommendation.entry_choices;
+  if (!Array.isArray(choices)) return true;
+  let allowed: UIPlacementVisibility[] | undefined;
+  for (const scope of layers) {
+    for (const choice of choices as UIPlacementEntryChoices[]) {
+      if (choice.scope !== scope || choice.region_id !== regionId || choice.id !== entryId) continue;
+      if (Array.isArray(choice.visibilities)) allowed = choice.visibilities;
+    }
+  }
+  return allowed === undefined || allowed.includes(visibility);
+}
+
+function presetHasLimitOverride(read: UIPlacementRead, regionId: UIPlacementRegionID,
+  layers: readonly string[]): boolean {
+  return read.layout.overrides.some((bucket: UIPlacementBucket) =>
+    bucket.region_id === regionId && layers.includes(bucket.scope) && bucket.limit !== undefined);
+}
+
+function presetHasVisibilityOverride(read: UIPlacementRead, regionId: UIPlacementRegionID,
+  entryId: UIPlacementID, layers: readonly string[]): boolean {
+  return read.layout.overrides.some((bucket: UIPlacementBucket) => {
+    if (bucket.region_id !== regionId || !layers.includes(bucket.scope) || !Array.isArray(bucket.entries)) return false;
+    return bucket.entries.some((entry: UIPlacementEntry) => {
+      if (entry.id !== entryId || entry.visibility === undefined) return false;
+      return typeof parseUIPlacementVisibility(entry.visibility) === 'string';
+    });
+  });
+}
+
+// Non-global layers (the form-factor sheet and the Harmony client sheet) that carry an explicit user
+// visibility override for one entry. A global product switch written at `global` can be shadowed on a
+// device by exactly these narrower overrides, so the preset batch must clear them.
+function presetNarrowVisibilityOverrideScopes(read: UIPlacementRead, regionId: UIPlacementRegionID,
+  entryId: UIPlacementID, clientLayers: readonly string[]): string[] {
+  const scopes: string[] = [];
+  for (const scope of clientLayers) {
+    if (scope === 'global') continue;
+    const hasOverride = read.layout.overrides.some((bucket: UIPlacementBucket) => {
+      if (bucket.scope !== scope || bucket.region_id !== regionId || !Array.isArray(bucket.entries)) return false;
+      return bucket.entries.some((entry: UIPlacementEntry) => {
+        if (entry.id !== entryId || entry.visibility === undefined) return false;
+        return typeof parseUIPlacementVisibility(entry.visibility) === 'string';
+      });
+    });
+    if (hasOverride) scopes.push(scope);
+  }
+  return scopes;
+}
+
+/**
+ * Plan the real leaf diff and a single atomic PATCH for a server-advertised preset (default compact_focus)
+ * at the current HarmonyOS client scope.
+ * - Older Hubs without `presets`, or a request for an unknown preset id, return `available: false` with no ops.
+ * - `core/message.background-activity` always writes `global`; every other leaf writes `harmony:<formFactor>`.
+ * - Leaves the Harmony host does not register, or that entry choices forbid, are filtered out.
+ * - An entry not yet accepted with a Harmony binding gets one `adopt_recommendation` confirmation prepended.
+ * - When every supported leaf already matches, operations are empty so no empty PATCH is sent.
+ */
+export function planPresetApply(read: UIPlacementRead | undefined, formFactor: UIPlacementFormFactor,
+  presetId: UIPlacementPresetID = COMPACT_FOCUS_PRESET_ID): HarmonyPresetApplyPlan {
+  const targetScope = harmonyPlacementScope(formFactor);
+  const unavailable: HarmonyPresetApplyPlan = {
+    available: false, noop: false, presetId, scope: targetScope,
+    revision: read ? read.layout.revision : '', changes: [], operations: [],
+    overrideCount: 0, globalChangeCount: 0,
+  };
+  if (!read) return unavailable;
+  const preset: UIPlacementPreset | undefined = read.recommendation.presets?.find(
+    (item: UIPlacementPreset) => item.id === presetId);
+  if (!preset || !Array.isArray(preset.overrides)) return unavailable;
+
+  const clientLayers = presetScopeLayers(targetScope, formFactor);
+  const changes: HarmonyPresetChange[] = [];
+  const leafOperations: UIPlacementOp[] = [];
+  const confirmations: UIPlacementConfirmation[] = [];
+
+  for (const presetBucket of preset.overrides) {
+    if (!presetBucket || typeof presetBucket.region_id !== 'string') continue;
+    const regionId: UIPlacementRegionID = presetBucket.region_id;
+
+    if (presetBucket.limit !== undefined && Number.isInteger(presetBucket.limit) && presetBucket.limit >= 0 &&
+      presetRecommendationRegionDefined(read, regionId, clientLayers)) {
+      const currentLimit = presetEffectiveLimit(presetOrderedBuckets(read, regionId, clientLayers));
+      if (currentLimit !== presetBucket.limit) {
+        changes.push({
+          key: regionId + '::limit',
+          regionId, leaf: 'limit', targetScope, isGlobalProductSwitch: false,
+          currentValue: currentLimit !== undefined ? String(currentLimit) : undefined,
+          targetValue: String(presetBucket.limit),
+          overwritesUserOverride: presetHasLimitOverride(read, regionId, clientLayers),
+          requiresBindingAdoption: false,
+        });
+        leafOperations.push({ op: 'set_limit', target: { scope: targetScope, region_id: regionId },
+          limit: presetBucket.limit });
+      }
+    }
+
+    const presetEntries: UIPlacementEntry[] = Array.isArray(presetBucket.entries) ? presetBucket.entries : [];
+    for (const presetEntry of presetEntries) {
+      const targetVisibility = presetEntry.visibility;
+      if (targetVisibility === undefined || !UIPLACEMENT_VISIBILITIES.includes(targetVisibility)) continue;
+      const visibility: UIPlacementVisibility = targetVisibility;
+      const entryId: UIPlacementID = presetEntry.id;
+      const isGlobalSwitch = PRESET_GLOBAL_ENTRY_IDS.has(entryId);
+
+      // Host registration and visibility choices are merged across every layer the client can resolve;
+      // the recommendation may be catalogued at global or at a narrower sheet.
+      const recHosts = presetRecommendationHosts(read, regionId, entryId, clientLayers);
+      if (!recHosts || !recHosts.includes('harmony')) continue;
+      if (!presetVisibilityAllowed(read, regionId, entryId, visibility, clientLayers)) continue;
+
+      if (!isGlobalSwitch) {
+        const current = presetMergedEntry(presetOrderedBuckets(read, regionId, clientLayers), entryId);
+        const adopted = current.seen && current.hosts.includes('harmony');
+        if (adopted && current.visibility === visibility) continue;
+
+        if (!adopted) {
+          confirmations.push({ target: { scope: targetScope, region_id: regionId, id: entryId }, leaf: 'binding' });
+        }
+        changes.push({
+          key: regionId + ':' + entryId + ':visibility',
+          regionId, entryId, leaf: 'visibility', targetScope,
+          isGlobalProductSwitch: false,
+          currentValue: current.visibility, targetValue: visibility,
+          overwritesUserOverride: presetHasVisibilityOverride(read, regionId, entryId, clientLayers),
+          requiresBindingAdoption: !adopted,
+        });
+        leafOperations.push({
+          op: 'set_visibility',
+          target: { scope: targetScope, region_id: regionId, id: entryId },
+          visibility,
+        });
+        continue;
+      }
+
+      // Product-wide switch: the value is written at `global`, but the device sees the effective merge
+      // of global -> form factor -> Harmony scope. A narrower explicit visibility override shadows the
+      // global write, so the batch must both set global and clear every shadowing narrow override.
+      const targetCurrent = presetMergedEntry(presetOrderedBuckets(read, regionId, clientLayers), entryId);
+      const globalCurrent = presetMergedEntry(presetOrderedBuckets(read, regionId, ['global']), entryId);
+      // The server accepts a global set_visibility only when the global layer itself carries the binding;
+      // a binding that exists solely at a narrow scope does not satisfy that gate.
+      const globalBound = globalCurrent.seen && globalCurrent.hosts.includes('harmony');
+      const targetAdopted = targetCurrent.seen && targetCurrent.hosts.includes('harmony');
+      const narrowOverrideScopes = presetNarrowVisibilityOverrideScopes(read, regionId, entryId, clientLayers);
+      const narrowShadowsGlobal = globalCurrent.visibility !== visibility && narrowOverrideScopes.length > 0;
+      const needsApply = !targetAdopted || targetCurrent.visibility !== visibility || narrowShadowsGlobal;
+      if (!needsApply) continue;
+
+      if (!globalBound) {
+        confirmations.push({ target: { scope: 'global', region_id: regionId, id: entryId }, leaf: 'binding' });
+      }
+      changes.push({
+        key: regionId + ':' + entryId + ':visibility',
+        regionId, entryId, leaf: 'visibility', targetScope: 'global',
+        isGlobalProductSwitch: true,
+        currentValue: targetCurrent.visibility, targetValue: visibility,
+        overwritesUserOverride: presetHasVisibilityOverride(read, regionId, entryId, clientLayers),
+        requiresBindingAdoption: !globalBound,
+      });
+      leafOperations.push({
+        op: 'set_visibility',
+        target: { scope: 'global', region_id: regionId, id: entryId },
+        visibility,
+      });
+      // Only narrower *overrides* need clearing. Both resolveUIPlacementBuckets and the server
+      // (uiplacements view.go Layout.effective) concatenate every baseline layer first and every
+      // override layer afterwards, so the global set_visibility below lands in the override sheet and
+      // is applied after - and therefore outranks - even a narrower form-factor/client baseline. A
+      // narrow baseline alone is already shadowed by this global override; clear_override cannot
+      // remove baseline entries anyway.
+      for (const narrowScope of narrowOverrideScopes) {
+        leafOperations.push({
+          op: 'clear_override',
+          target: { scope: narrowScope, region_id: regionId, id: entryId },
+          leaf: 'visibility',
+        });
+      }
+    }
+  }
+
+  const operations: UIPlacementOp[] = [];
+  if (confirmations.length > 0) {
+    const adopt: UIPlacementAdoptRecommendation = {
+      op: 'adopt_recommendation',
+      revision: read.layout.revision,
+      recommendation_digest: read.recommendation.digest,
+      confirmed: confirmations,
+    };
+    operations.push(adopt);
+  }
+  for (const operation of leafOperations) operations.push(operation);
+
+  return {
+    available: true,
+    noop: changes.length === 0,
+    presetId,
+    scope: targetScope,
+    revision: read.layout.revision,
+    changes,
+    operations,
+    overrideCount: changes.filter((change: HarmonyPresetChange) => change.overwritesUserOverride).length,
+    globalChangeCount: changes.filter((change: HarmonyPresetChange) => change.isGlobalProductSwitch).length,
+  };
+}
+
+// Build the single-step protected undo. It carries only the revision and never a preset_id: the server
+// restores the exact pre-preset image from its side and rejects any concurrent revision mismatch.
+export function protectedUndoPatch(read: UIPlacementRead | undefined): UIPlacementPatch | undefined {
+  const marker = read?.protectedUndo;
+  if (!read || !marker || marker.revision !== read.layout.revision) return undefined;
+  const operation: UIPlacementUndoGroupedAdoption = { op: 'undo_grouped_adoption', revision: marker.revision };
+  return { owner: read.layout.owner, revision: marker.revision, operations: [operation] };
 }

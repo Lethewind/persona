@@ -217,7 +217,7 @@ func TestTodoRecoverySweepAndExternalInboxLeaseUnderMaxConns1(t *testing.T) {
 	// Force logical cache cold and call AutoDoneTodo / ReviewTodo with a guard that exercises
 	// taskCloseSnapshotError and ownerResultDelivery.current inside the DB transaction.
 	s.logicalChanged()
-	s.refreshLogicalIndex()
+	s.logicalHistory().RefreshLogicalIndex()
 	row, closed, err := database.AutoDoneTodo(ctx, autoTodo, "done", now.Add(time.Second), now, func() error {
 		if tItem, ok := s.todoNow(autoTodo); ok {
 			tItem.Agents = []TodoAgent{{MachineID: "m1", SessionID: "s-auto"}}
@@ -237,7 +237,7 @@ func TestTodoRecoverySweepAndExternalInboxLeaseUnderMaxConns1(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.logicalChanged()
-	s.refreshLogicalIndex()
+	s.logicalHistory().RefreshLogicalIndex()
 	revRow, revClosed, err := database.ReviewTodo(ctx, revTodo, "accepted", true, now.Add(2*time.Second), nil, nil, db.TodoReviewGuard{}, func() error {
 		if tItem, ok := s.todoNow(revTodo); ok {
 			tItem.Agents = []TodoAgent{{MachineID: "m1", SessionID: "s-auto"}}

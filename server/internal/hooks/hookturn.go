@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/hooks/hookwire"
+	"github.com/nwverse/persona/server/internal/hooks/readonlyguard"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
@@ -41,6 +42,7 @@ type hookTurn struct {
 	start     string    // that process' start ("linux:<starttime>", "windows:<creation time>"), "" when the platform cannot tell
 	bypass    bool      // that process can be switched to Allow All while it runs (claudeCanBypass), read once per process
 	touched   time.Time
+	readonly  readonlyguard.Turn
 }
 
 // seen: the hooks have said something about a turn, so they decide (SessionStart and Notification alone say nothing).
@@ -97,7 +99,8 @@ func (h *Turns) Agent(id string, pid int, start string, now time.Time) {
 	defer h.mu.Unlock()
 	t := h.entry(id, now)
 	if t.pid != 0 && (t.pid != pid || t.start != start) {
-		*t = hookTurn{touched: now}
+		t.readonly.Reset()
+		*t = hookTurn{touched: now, readonly: t.readonly}
 	}
 	if t.pid == 0 {
 		t.bypass = start != "" && h.check != nil && h.check(pid, start)
@@ -139,6 +142,27 @@ func (h *Turns) Prompt(id string, now time.Time) {
 	t := h.entry(id, now)
 	t.prompts++
 	t.promptAt = now
+	t.readonly.Reset()
+}
+
+func (h *Turns) readonlyDenied(id, agent, use string, messages readonlyguard.ToolMessages, key readonlyguard.DenialKey, now time.Time) (stop, alert bool) {
+	if h == nil {
+		return false, false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.entry(id, now).readonly.Refuse(agent, use, messages, key)
+}
+
+func (h *Turns) readonlyProgress(id, agent string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if t := h.m[id]; t != nil {
+		t.readonly.Progress(agent)
+	}
 }
 
 // stop counts a Stop: every prompt so far is answered. A Stop first seen after a node restart (nothing counted) still
@@ -249,6 +273,9 @@ func judgeHookTurn(s hookSignals) int {
 // the main agent's turns.
 func (h *Turns) Record(req nodeclient.Request, in hookwire.Input, now time.Time) (stopSig string) {
 	sid := string(in.SessionID)
+	if !req.Resume && !req.ReportOnly && (in.HookEventName == "PostToolUse" || in.HookEventName == "PostToolUseFailure") {
+		defer h.readonlyProgress(sid, string(in.AgentID))
+	}
 	if req.Resume || in.AgentID != "" || !nodeclient.ValidSessionID(sid) {
 		return ""
 	}

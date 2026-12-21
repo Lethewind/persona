@@ -1,0 +1,3 @@
+{"scenario":"hubcli_watch_claim_barrier","seq":0,"actions":["Reserve","Prepare","SwapComplete"],"state":{"site":"Hub","phase":"prepared","marker":"ready","image":"new","run":"up","receipt":"none"}}
+{"scenario":"hubcli_watch_claim_barrier","seq":1,"actions":["Claim"],"state":{"site":"Hub","phase":"rolling_back","marker":"ready","image":"new","run":"up","receipt":"none"}}
+{"scenario":"hubcli_watch_claim_barrier","seq":2,"actions":["RenameWatch","Restore","RetireRollback","CleanupPending","FinishRollback"],"state":{"site":"Hub","phase":"resolved","marker":"absent","image":"old","run":"end","receipt":"rollback"}}

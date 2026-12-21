@@ -2,9 +2,11 @@ package inboxautoagent
 
 import (
 	"cmp"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/breakerreg"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -316,6 +318,31 @@ func (q *HardBrakeQueue) IsSessionBraking(machineID, sessionID string) bool {
 		return true
 	}
 	return machineID != "" && q.inFlight[suppressKey("", sessionID)] > 0
+}
+
+// BreakerSnapshots returns read-only snapshots of active in-flight hard brakes and approval suppressions.
+func (q *HardBrakeQueue) BreakerSnapshots(now time.Time) []breakerreg.Snapshot {
+	if q == nil {
+		return breakerreg.SummarizeClosed("assistant.inbox_hardbrake", nil, breakerreg.DefaultMaxActive)
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowUTC := now.UTC()
+	q.mu.Lock()
+	var active []breakerreg.Snapshot
+	for k, n := range q.inFlight {
+		if n > 0 {
+			active = append(active, breakerreg.NewSnapshot("assistant.inbox_hardbrake", strings.TrimPrefix(strings.ReplaceAll(k, "\x00", "/"), "/"), breakerreg.StateOpen, time.Time{}, "hard_brake_in_flight"))
+		}
+	}
+	for k, exp := range q.suppressed {
+		if exp.After(nowUTC) {
+			active = append(active, breakerreg.NewSnapshot("assistant.inbox_hardbrake", strings.TrimPrefix(strings.ReplaceAll(k, "\x00", "/"), "/"), breakerreg.StatePaused, time.Time{}, "approval_suppressed"))
+		}
+	}
+	q.mu.Unlock()
+	return breakerreg.SummarizeClosed("assistant.inbox_hardbrake", active, breakerreg.DefaultMaxActive)
 }
 
 func (q *HardBrakeQueue) beginBrake(machineID, sessionID string) {

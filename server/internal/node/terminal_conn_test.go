@@ -223,7 +223,9 @@ func goroutinesOf(conn string, only ...string) (int, string) {
 	return total, stacks
 }
 
-var streamLoops = []string{"(*Node).terminalLoop+", "(*Node).controlLoop+"}
+// The loop bodies moved to termhost.Manager (W9-C1); the pprof frame names follow them. The trailing "+" matches
+// the "+0xoffset" suffix the goroutine profile prints after each symbol.
+var streamLoops = []string{"termhost.(*Manager).loop+", "termhost.(*Manager).controlLoop+"}
 
 // herdrProcs are the pids of the observes and controls a fake herdr started, by kind.
 func herdrProcs(t *testing.T, log string) map[string][]int {

@@ -134,7 +134,7 @@ func minutesPhotos(m *Minutes) map[int]bool { return recordingwire.MinutesPhotos
 
 // citedPhotos are the photos recording id's current minutes cite.
 func (s *Store) citedPhotos(id string) map[int]bool {
-	m, _ := s.ReadMinutes(id)
+	m, _ := s.storedMinutes(id)
 	return minutesPhotos(m)
 }
 

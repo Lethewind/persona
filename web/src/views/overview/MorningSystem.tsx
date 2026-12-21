@@ -8,6 +8,7 @@ import { api } from "../../lib/api";
 import { listExtensions, isProblem, type HubExtension } from "../../lib/extensions";
 import { hubUpdate, type HubUpdateStatus } from "../../lib/hub-update";
 import { LIST_KINDS, type KBEntry, type KBKind, type KBList } from "../../lib/kb";
+import { formatRpm, formatTps, isMachineLive, useLiveRate } from "../../lib/live-rate";
 import { useMachineMetrics } from "../../lib/machine-metrics";
 import { machineWithHub } from "../../lib/mesh";
 import { href, onLinkClick, type Route } from "../../lib/router";
@@ -48,10 +49,16 @@ function DayLine({ points, alarm }: { points: number[]; alarm: boolean }) {
 
 export function Computers({ machines, offlineText }: { machines: Machine[]; offlineText: (m: Machine) => string }) {
   const { metrics } = useMachineMetrics();
+  const live = useLiveRate();
   const latest = useMemo(() => new Map((metrics ?? []).map((m) => [m.machine_id, m.latest])), [metrics]);
+  const liveByMachine = useMemo(
+    () => new Map((live.report?.machines ?? []).map((m) => [m.machine, m])),
+    [live.report],
+  );
   const online = machines.filter((m) => m.online);
   // one 24 h read per online computer, shared by the fleet line chart and each row's DayLine
   const day = useFleetCpu(online.map((m) => m.id));
+  const basisNote = t("machines-usage.live_basis_note");
   return (
     <section>
       <Rule title={t("overview-morning.computers")} count={`${online.length}/${machines.length}`} link={{ to: { name: "machines" }, label: t("overview-morning.monitor") }} />
@@ -59,32 +66,53 @@ export function Computers({ machines, offlineText }: { machines: Machine[]; offl
       {machines.map((m) => {
         const to: Route = { name: "machine", mid: m.id };
         const l = latest.get(m.id);
+        const lr = liveByMachine.get(m.id);
         const values = [
           [t("overview-morning.cpu"), l?.cpu !== undefined ? Math.round(l.cpu) : undefined],
           [t("overview-morning.memory"), pct(l?.mem_used, l?.mem_total)],
           [t("overview-morning.disk"), pct(l?.disk_used, l?.disk_total)],
         ] as const;
         return (
-          <a key={m.id} href={href(to)} onClick={(e) => onLinkClick(e, to)} className="flex items-center gap-3 border-t border-line py-2.5 hover:bg-hover">
-            <span aria-hidden className={cx("size-2 shrink-0 rounded-full", m.online ? "bg-green" : "bg-line-strong")} />
-            <span className={cx("min-w-0", m.online ? "w-24 shrink-0" : "flex-1")}>
-              <span className={cx("block truncate text-card-title font-medium", m.online ? "text-ink" : "text-ink-3")}>{machineWithHub(m.id, machines)}</span>
-              {m.online && <span className="block truncate text-submeta text-ink-3">{t("overview-morning.cpu_day")}</span>}
-            </span>
-            {m.online ? (
-              <>
-                <DayLine points={(day[m.id] ?? []).map((p) => p.cpu)} alarm={(l?.cpu ?? 0) >= 90} />
-                <span className="flex w-20 shrink-0 flex-col">
-                  {values.map(([label, v]) => (
-                    <span key={label} className="flex justify-between gap-2 text-submeta">
-                      <span className="text-ink-3">{label}</span>
-                      <span className={cx("font-mono font-semibold tabular-nums", v === undefined ? "text-ink-3" : loadTone(v))}>{v === undefined ? "–" : `${v}%`}</span>
-                    </span>
-                  ))}
-                </span>
-              </>
-            ) : (
-              <span className="shrink-0 truncate text-tree-row text-ink-3">{offlineText(m)}</span>
+          <a key={m.id} href={href(to)} onClick={(e) => onLinkClick(e, to)} className="block border-t border-line py-2.5 hover:bg-hover">
+            <div className="flex items-center gap-3">
+              <span aria-hidden className={cx("size-2 shrink-0 rounded-full", m.online ? "bg-green" : "bg-line-strong")} />
+              <span className={cx("min-w-0", m.online ? "w-24 shrink-0" : "flex-1")}>
+                <span className={cx("block truncate text-card-title font-medium", m.online ? "text-ink" : "text-ink-3")}>{machineWithHub(m.id, machines)}</span>
+                {m.online && <span className="block truncate text-submeta text-ink-3">{t("overview-morning.cpu_day")}</span>}
+              </span>
+              {m.online ? (
+                <>
+                  <DayLine points={(day[m.id] ?? []).map((p) => p.cpu)} alarm={(l?.cpu ?? 0) >= 90} />
+                  <span className="flex w-20 shrink-0 flex-col">
+                    {values.map(([label, v]) => (
+                      <span key={label} className="flex justify-between gap-2 text-submeta">
+                        <span className="text-ink-3">{label}</span>
+                        <span className={cx("font-mono font-semibold tabular-nums", v === undefined ? "text-ink-3" : loadTone(v))}>{v === undefined ? "–" : `${v}%`}</span>
+                      </span>
+                    ))}
+                  </span>
+                </>
+              ) : (
+                <span className="shrink-0 truncate text-tree-row text-ink-3">{offlineText(m)}</span>
+              )}
+            </div>
+            {m.online && isMachineLive(lr) && lr && (
+              <div
+                className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-5 text-submeta text-ink-2 tabular-nums"
+                data-computer-live-rate={m.id}
+                title={basisNote}
+              >
+                <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-green" />
+                <span className="font-mono font-medium text-ink">{t("overview-morning.live_tps", { n: formatTps(lr.latest_tps) })}</span>
+                <span aria-hidden className="text-ink-3">·</span>
+                <span className="font-mono">{t("overview-morning.live_rpm", { n: formatRpm(lr.latest_rpm) })}</span>
+                {lr.active_sessions > 0 && (
+                  <>
+                    <span aria-hidden className="text-ink-3">·</span>
+                    <span className="truncate text-ink-3">{t("overview-morning.live_sessions", { count: lr.active_sessions })}</span>
+                  </>
+                )}
+              </div>
             )}
           </a>
         );
@@ -139,6 +167,7 @@ function YesterdayParts() {
 /** Yesterday's tokens, against the six days before it, as the seven-day stacked chart; then each account's room left and when it resets. */
 export function Tokens() {
   const [days, setDays] = useState<UsageDay[] | null>(null);
+  const live = useLiveRate();
   useEffect(() => {
     let alive = true;
     const read = () => void fetchUsageDays(8).then((r) => { if (alive) setDays(r.days ?? []); }, () => {});
@@ -156,9 +185,31 @@ export function Tokens() {
   const before = buckets.slice(0, 6).map((d) => d.total);
   const average = before.reduce((a, b) => a + b, 0) / Math.max(1, before.length);
   const change = average > 0 ? Math.round(((last - average) / average) * 100) : 0;
+  const showLive = Boolean(live.report && live.supported && live.report.state === "live");
   return (
     <section>
       <Rule title={t("overview-morning.tokens")} link={{ to: { name: "machines" }, label: t("overview-morning.usage") }} />
+      {showLive && live.report && (
+        <a
+          href={href({ name: "machines" })}
+          onClick={(e) => onLinkClick(e, { name: "machines" })}
+          data-overview-live-rate
+          title={t("machines-usage.live_basis_note")}
+          className="mb-2.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-control bg-inset px-2.5 py-1.5 text-tree-row text-ink-2 tabular-nums hover:bg-hover"
+        >
+          <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-green" />
+          <span className="font-medium text-green">{t("overview-morning.live_now")}</span>
+          <span className="font-mono font-semibold text-ink">{t("overview-morning.live_tps", { n: formatTps(live.report.latest_tps) })}</span>
+          <span aria-hidden className="text-ink-3">·</span>
+          <span className="font-mono">{t("overview-morning.live_rpm", { n: formatRpm(live.report.latest_rpm) })}</span>
+          {live.report.active_sessions > 0 && (
+            <>
+              <span aria-hidden className="text-ink-3">·</span>
+              <span className="text-label text-ink-3">{t("overview-morning.live_sessions", { count: live.report.active_sessions })}</span>
+            </>
+          )}
+        </a>
+      )}
       {days && (
         <>
           <div className="mb-2.5 flex flex-wrap items-baseline gap-x-2.5">

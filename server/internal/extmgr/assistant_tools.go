@@ -202,6 +202,14 @@ func (h *Manager) ExtensionAssistantTool(name string) bool {
 	return ok
 }
 
+// ExternalDataTool reports whether name is an extension tool currently offered to assistant conversations whose
+// manifest declares external_data: what it returns is third-party content, so the assistant taints the calling turn
+// once it returns (internal/assistant/exttools.TaintsTurn).
+func (h *Manager) ExternalDataTool(name string) bool {
+	t, ok := h.offered(context.Background(), name, true)
+	return ok && t.item.ExternalData
+}
+
 // callMCPTool runs one offered read tool in its extension's program through mcp_tools.call. An on_call program is
 // held and woken (Hold + Wait) before the call; the call itself is bounded by mcpToolCallTimeout. Errors are mapped
 // to model-facing text with the tool name, as connector errors are; nothing here retries.

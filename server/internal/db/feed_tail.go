@@ -49,7 +49,8 @@ func (d *DB) FeedPending(ctx context.Context, conversation string, floor, until 
 	rows, err := d.pool.Query(ctx, archivedTailFeed+`, pending AS (
 			SELECT * FROM (
 				SELECT 1 AS kind, p.id, p.conversation, p.id AS plan_id
-				FROM task_plans p WHERE p.state = 'open' AND p.created_at <= $3
+				FROM task_plans p WHERE (p.state = 'open' OR (p.state = 'started' AND p.tasks @> '[{"permission_deferred":true}]'::jsonb))
+				AND p.created_at <= $3
 				AND (p.conversation = $1 AND p.created_at > $2 OR $4 AND p.conversation <> $1)
 				UNION ALL
 				SELECT 2, t.id, $1, t.plan_id FROM todos t

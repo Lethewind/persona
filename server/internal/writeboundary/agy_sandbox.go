@@ -37,6 +37,9 @@ func AgyChannelExtraDirs(env map[string]string) []string {
 // running an enforced read-only dispatch: only Persona's private agy state dirs and an out-of-workspace
 // temp dir are writable.
 func AgyReadonlySandboxPrefix(bin, dir, home string, agyDirs, extra []string) ([]string, error) {
+	if !ossandbox.Supported() {
+		return nil, errors.New("Antigravity read-only sandbox is unavailable on this host")
+	}
 	tmp := ""
 	switch {
 	case dir != "":

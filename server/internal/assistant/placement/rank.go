@@ -63,6 +63,7 @@ func NewHit(key string, args i18n.Args) Hit {
 type CandidateScore struct {
 	machineID            string
 	diskTier             int
+	manifestMatch        int
 	freeSlots            int
 	ratioBucket          int64
 	slotRatio            float64
@@ -87,6 +88,19 @@ func (s CandidateScore) FreeSlots() int { return s.freeSlots }
 // swap reading and workload budget.
 func (s CandidateScore) WithFreeSlots(n int) CandidateScore {
 	s.freeSlots = max(n, 0)
+	return s
+}
+
+// ManifestMatch reports whether the candidate received a soft manifest constraint match bonus.
+func (s CandidateScore) ManifestMatch() bool { return s.manifestMatch > 0 }
+
+// WithManifestMatch marks whether a candidate satisfied declared manifest constraints for soft ranking preference.
+func (s CandidateScore) WithManifestMatch(matched bool) CandidateScore {
+	if matched {
+		s.manifestMatch = 1
+	} else {
+		s.manifestMatch = 0
+	}
 	return s
 }
 
@@ -198,6 +212,9 @@ func CompareScores(a, b CandidateScore) int {
 	if c := cmp.Compare(a.diskTier, b.diskTier); c != 0 {
 		return c
 	}
+	if c := cmp.Compare(b.manifestMatch, a.manifestMatch); c != 0 {
+		return c
+	}
 	if c := cmp.Compare(b.freeSlots, a.freeSlots); c != 0 {
 		return c
 	}
@@ -218,6 +235,9 @@ func CompareScores(a, b CandidateScore) int {
 // cannot move existing placement decisions.
 func CompareLegacyScores(a, b CandidateScore) int {
 	if c := cmp.Compare(a.diskTier, b.diskTier); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(b.manifestMatch, a.manifestMatch); c != 0 {
 		return c
 	}
 	if c := cmp.Compare(a.ratioBucket, b.ratioBucket); c != 0 {
@@ -395,6 +415,31 @@ func HitText(lang i18n.Lang, key string, args i18n.Args) string {
 		})
 	case "no_resources":
 		return i18n.T(lang, "assistant-tasks.placement_hit_no_resources")
+	case "manifest_unavailable":
+		return i18n.T(lang, "assistant-tasks.placement_hit_manifest_unavailable")
+	case "cli_missing":
+		return i18n.T(lang, "assistant-tasks.placement_hit_cli_missing", i18n.Args{
+			"required": argString(args, "required", "unknown"),
+		})
+	case "cli_version_mismatch":
+		return i18n.T(lang, "assistant-tasks.placement_hit_cli_version_mismatch", i18n.Args{
+			"required": argString(args, "required", "unknown"),
+			"actual":   argString(args, "actual", "unknown"),
+		})
+	case "repo_missing":
+		return i18n.T(lang, "assistant-tasks.placement_hit_repo_missing", i18n.Args{
+			"required": argString(args, "required", "unknown"),
+		})
+	case "egress_mismatch":
+		return i18n.T(lang, "assistant-tasks.placement_hit_egress_mismatch", i18n.Args{
+			"required": argString(args, "required", "unknown"),
+			"actual":   argString(args, "actual", "unspecified"),
+		})
+	case "skill_fingerprint_mismatch":
+		return i18n.T(lang, "assistant-tasks.placement_hit_skill_fingerprint_mismatch", i18n.Args{
+			"required": argString(args, "required", "unknown"),
+			"actual":   argString(args, "actual", "none"),
+		})
 	default:
 		return key
 	}
@@ -467,6 +512,27 @@ func NewDiagnosticCandidate(machine string, hits []Hit) DiagnosticCandidate {
 	return DiagnosticCandidate{machine: machine, hits: hits}
 }
 
+// FormatHits formats one candidate's placement filter hits as a compact comma-separated list.
+func FormatHits(hits []Hit) string {
+	if len(hits) == 0 {
+		return "no_hits"
+	}
+	out := make([]string, 0, len(hits))
+	for _, h := range hits {
+		if len(h.args) == 0 {
+			out = append(out, h.key)
+			continue
+		}
+		keys := slices.Sorted(maps.Keys(h.args))
+		kvs := make([]string, 0, len(keys))
+		for _, k := range keys {
+			kvs = append(kvs, fmt.Sprintf("%s=%v", k, h.args[k]))
+		}
+		out = append(out, fmt.Sprintf("%s(%s)", h.key, strings.Join(kvs, ",")))
+	}
+	return strings.Join(out, ",")
+}
+
 // DiagnosticLog formats per-machine placement filter hits for compact hub logging.
 func DiagnosticLog(candidates []DiagnosticCandidate) string {
 	if len(candidates) == 0 {
@@ -477,20 +543,7 @@ func DiagnosticLog(candidates []DiagnosticCandidate) string {
 		if len(c.hits) == 0 {
 			continue
 		}
-		hits := make([]string, 0, len(c.hits))
-		for _, h := range c.hits {
-			if len(h.args) == 0 {
-				hits = append(hits, h.key)
-				continue
-			}
-			keys := slices.Sorted(maps.Keys(h.args))
-			kvs := make([]string, 0, len(keys))
-			for _, k := range keys {
-				kvs = append(kvs, fmt.Sprintf("%s=%v", k, h.args[k]))
-			}
-			hits = append(hits, fmt.Sprintf("%s(%s)", h.key, strings.Join(kvs, ",")))
-		}
-		parts = append(parts, fmt.Sprintf("%s[%s]", c.machine, strings.Join(hits, ",")))
+		parts = append(parts, fmt.Sprintf("%s[%s]", c.machine, FormatHits(c.hits)))
 	}
 	if len(parts) == 0 {
 		return "no_hits"

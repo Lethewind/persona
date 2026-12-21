@@ -283,8 +283,7 @@ export function ChatScene({
   const chromeGoalBar = entryOf(chatChromeRegion, "core/conversation.goal-bar");
   const chromeRunningBar = entryOf(chatChromeRegion, "core/conversation.running-status-bar");
   const chromeQueueStrip = entryOf(chatChromeRegion, "core/conversation.queue-strip");
-  const chromeLeaderTimeline = entryOf(chatChromeRegion, "core/conversation.leader-timeline");
-  const topChromeShown = shown(chromeRelationBar) || shown(chromeTopicsBar) || shown(chromePinnedAnchor) || shown(chromeLeaderTimeline);
+  const topChromeShown = shown(chromeRelationBar) || shown(chromeTopicsBar) || shown(chromePinnedAnchor);
   const dockChromeShown = shown(chromeGoalBar) || shown(chromeRunningBar) || shown(chromeQueueStrip);
 
   const taskTrayBarEntry = entryOf(chatTaskTrayRegion, "core/conversation.task-tray-bar");
@@ -298,8 +297,13 @@ export function ChatScene({
       )
     : [];
 
+  const backgroundActivityEntry = entryOf(messageProcessBlocksRegion, "core/message.background-activity");
+  const backgroundActivityExpanded = backgroundActivityEntry?.visibility === "pinned";
   const visibleProcessBlocks = messageProcessBlocksRegion.items.filter(
     (e) => e.item.visibilityLocked || e.visibility !== "hidden" || showHidden,
+  );
+  const verticalProcessBlocks = visibleProcessBlocks.filter(
+    (e) => e.item.id !== "core/message.background-activity",
   );
 
   return (
@@ -456,19 +460,6 @@ export function ChatScene({
                 <span className="truncate">{t("settings-ui-layout.sample_pinned_anchor")}</span>
               </button>
             )}
-            {shown(chromeLeaderTimeline) && (
-              <button
-                type="button"
-                className="uil-chat-chrome-chip"
-                data-ui-placement="core/conversation.leader-timeline"
-                data-ui-focused={focusedItemId === "core/conversation.leader-timeline" ? "true" : undefined}
-                data-ui-ghost={showHidden && chromeLeaderTimeline?.visibility === "hidden" ? "true" : undefined}
-                onClick={pickItem("core/conversation.chrome", "core/conversation.leader-timeline")}
-              >
-                <Icon name="sliders" size={11} className="shrink-0 text-ink-3" />
-                <span className="truncate">{t("settings-ui-layout.sample_leader_timeline")}</span>
-              </button>
-            )}
           </div>
         </PreviewZone>
       )}
@@ -480,7 +471,7 @@ export function ChatScene({
           </div>
 
           <div className="uil-real-assistant-block">
-            {/* Message Process Blocks (live projected vertical order; answer-body non-hideable) */}
+            {/* Message Process Blocks (background-activity fold toggle + live projected vertical order; answer-body non-hideable) */}
             <PreviewZone
               regionId="core/message.process-blocks"
               activeRegionId={activeRegionId}
@@ -488,12 +479,70 @@ export function ChatScene({
               onSelectZone={onSelectZone}
               className="uil-process-blocks-zone"
             >
+              {shown(backgroundActivityEntry) && (
+                <button
+                  type="button"
+                  className={cx("uil-bg-activity-preview", backgroundActivityExpanded && "uil-bg-activity-expanded")}
+                  data-testid="uil-preview-background-activity"
+                  data-ui-placement="core/message.background-activity"
+                  data-bg-activity-state={backgroundActivityExpanded ? "expanded" : "folded"}
+                  data-ui-focused={focusedItemId === "core/message.background-activity" ? "true" : undefined}
+                  aria-pressed={backgroundActivityExpanded}
+                  title={t("settings-ui-layout.sample_bg_toggle_hint")}
+                  onClick={pickItem("core/message.process-blocks", "core/message.background-activity")}
+                >
+                  <span className="uil-bg-activity-head">
+                    <span className="uil-bg-activity-summary">
+                      {backgroundActivityExpanded
+                        ? t("settings-ui-layout.item_process_background_activity")
+                        : t("settings-ui-layout.sample_bg_folded_summary")}
+                    </span>
+                    <span className="uil-bg-activity-meta">
+                      {!backgroundActivityExpanded && <span className="uil-bg-activity-time tabular-nums">09:42</span>}
+                      <span
+                        className={cx(
+                          "uil-bg-activity-pill",
+                          backgroundActivityExpanded && "uil-bg-activity-pill-expanded",
+                        )}
+                      >
+                        {t(
+                          backgroundActivityExpanded
+                            ? "settings-ui-layout.vis_background_pinned"
+                            : "settings-ui-layout.vis_background_hidden",
+                        )}
+                      </span>
+                      <Icon
+                        name={backgroundActivityExpanded ? "chevron" : "chevronRight"}
+                        size={12}
+                        className="shrink-0 text-ink-3"
+                      />
+                    </span>
+                  </span>
+                  {backgroundActivityExpanded && (
+                    <span className="uil-bg-activity-body" data-testid="uil-preview-background-activity-expanded">
+                      <span className="uil-bg-activity-row">
+                        <span className="uil-bg-activity-role">{t("settings-ui-layout.sample_bg_supervision_role")}</span>
+                        <span className="uil-bg-activity-row-text">{t("settings-ui-layout.sample_bg_supervision_row")}</span>
+                      </span>
+                      <span className="uil-bg-activity-row uil-bg-activity-dispatch">
+                        <Icon name="cornerDownRight" size={11} className="shrink-0 text-ink-3" />
+                        <span className="uil-bg-activity-row-text">{t("settings-ui-layout.sample_bg_dispatch_row")}</span>
+                        <span className="uil-bg-activity-row-status">{t("settings-ui-layout.sample_bg_dispatch_status")}</span>
+                      </span>
+                      <span className="uil-bg-activity-row">
+                        <Icon name="check" size={11} className="shrink-0 text-ink-3" />
+                        <span className="uil-bg-activity-row-text">{t("settings-ui-layout.sample_bg_settled_row")}</span>
+                      </span>
+                    </span>
+                  )}
+                </button>
+              )}
               <div
                 className="uil-process-blocks-stack"
                 data-testid="uil-preview-process-blocks"
-                data-process-block-order={visibleProcessBlocks.map((e) => e.item.id).join(",")}
+                data-process-block-order={verticalProcessBlocks.map((e) => e.item.id).join(",")}
               >
-                {visibleProcessBlocks.map((entry) => {
+                {verticalProcessBlocks.map((entry) => {
                   const id = entry.item.id;
                   const ghost = !entry.item.visibilityLocked && showHidden && entry.visibility === "hidden";
                   const focused = focusedItemId === id;

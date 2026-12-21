@@ -5,9 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -242,7 +245,8 @@ func TestCollectVisibleDoneAndTimesSignalTruncation(t *testing.T) {
 		at      time.Time
 		visible bool
 	}
-	// 4 full pages of 50 hidden rows + 1 visible row on page 0 -> hits the 3-page scan cap.
+	// Unending full pages of 50 rows, 1 visible on the first -> hits the 3-page scan cap; a fourth one-row read finds
+	// more history past it, so the scan is truncated.
 	var pages int
 	fetchFull := func(before time.Time, beforeID string, fetchLimit int) ([]row, time.Time, string, int, error) {
 		pages++
@@ -257,8 +261,8 @@ func TestCollectVisibleDoneAndTimesSignalTruncation(t *testing.T) {
 	kept, _, _, hasNext, truncated, err := CollectVisibleDone(5, time.Time{}, "", fetchFull,
 		func(r *row) bool { return r.visible },
 		func(r *row) (time.Time, string) { return r.at, r.id })
-	if err != nil || len(kept) != 1 || hasNext || !truncated || pages != 3 {
-		t.Fatalf("CollectVisibleDone truncated = (len=%d, hasNext=%v, truncated=%v, pages=%d, err=%v), want (1, false, true, 3, nil)",
+	if err != nil || len(kept) != 1 || hasNext || !truncated || pages != 4 {
+		t.Fatalf("CollectVisibleDone truncated = (len=%d, hasNext=%v, truncated=%v, pages=%d, err=%v), want (1, false, true, 4, nil)",
 			len(kept), hasNext, truncated, pages, err)
 	}
 
@@ -266,8 +270,33 @@ func TestCollectVisibleDoneAndTimesSignalTruncation(t *testing.T) {
 	times, daysTrunc, err := CollectVisibleDoneTimes(fetchFull,
 		func(r *row) bool { return r.visible },
 		func(r *row) *time.Time { return &r.at })
-	if err != nil || len(times) != 1 || !daysTrunc || pages != 3 {
-		t.Fatalf("CollectVisibleDoneTimes truncated = (len=%d, truncated=%v, pages=%d, err=%v), want (1, true, 3, nil)",
+	if err != nil || len(times) != 1 || !daysTrunc || pages != 4 {
+		t.Fatalf("CollectVisibleDoneTimes truncated = (len=%d, truncated=%v, pages=%d, err=%v), want (1, true, 4, nil)",
+			len(times), daysTrunc, pages, err)
+	}
+
+	// Exactly 3 full pages and nothing after them: the budget ends with the history, which is not truncated.
+	exact := func(before time.Time, beforeID string, fetchLimit int) ([]row, time.Time, string, int, error) {
+		rows, last, lastID, n, err := fetchFull(before, beforeID, fetchLimit)
+		if pages > 3 {
+			return nil, time.Time{}, "", 0, nil
+		}
+		return rows, last, lastID, n, err
+	}
+	pages = 0
+	kept, _, _, hasNext, truncated, err = CollectVisibleDone(5, time.Time{}, "", exact,
+		func(r *row) bool { return r.visible },
+		func(r *row) (time.Time, string) { return r.at, r.id })
+	if err != nil || len(kept) != 1 || hasNext || truncated || pages != 4 {
+		t.Fatalf("CollectVisibleDone exact = (len=%d, hasNext=%v, truncated=%v, pages=%d, err=%v), want (1, false, false, 4, nil)",
+			len(kept), hasNext, truncated, pages, err)
+	}
+	pages = 0
+	times, daysTrunc, err = CollectVisibleDoneTimes(exact,
+		func(r *row) bool { return r.visible },
+		func(r *row) *time.Time { return &r.at })
+	if err != nil || len(times) != 1 || daysTrunc || pages != 4 {
+		t.Fatalf("CollectVisibleDoneTimes exact = (len=%d, truncated=%v, pages=%d, err=%v), want (1, false, 4, nil)",
 			len(times), daysTrunc, pages, err)
 	}
 
@@ -313,5 +342,60 @@ func TestVisibleGroupChatsLinearLookupAndSuggestedReplyChainText(t *testing.T) {
 	}
 	if got := SuggestedReplyChainText(i18n.ZhHans, "work-context", ""); !strings.Contains(got, "work-context") {
 		t.Fatalf("zh-Hans fallback extension chain text = %q, want extension id", got)
+	}
+}
+
+func TestExtensionLabelCapsAtRuneBoundary(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"short", "  Work Helper ", "Work Helper"},
+		{"one line", "Work\n\tHelper", "Work Helper"},
+		{"exactly 64", strings.Repeat("a", 64), strings.Repeat("a", 64)},
+		{"ascii cut", strings.Repeat("a", 65), strings.Repeat("a", 64) + "…"},
+		{"multibyte cut", strings.Repeat("名", 200), strings.Repeat("名", 64) + "…"},
+		{"emoji cut", strings.Repeat("🧩", 70), strings.Repeat("🧩", 64) + "…"},
+	} {
+		if got := ExtensionLabel(tc.in); got != tc.want || !utf8.ValidString(got) {
+			t.Errorf("%s: ExtensionLabel = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if got := ExtensionLabel(ExtensionLabel(strings.Repeat("名", 200))); got != strings.Repeat("名", 64)+"…" {
+		t.Fatalf("ExtensionLabel is not idempotent: %q", got)
+	}
+	long := strings.Repeat("名", 100)
+	if got := SuggestedReplyChainText(i18n.En, "work-context", long); strings.Contains(got, strings.Repeat("名", 65)) ||
+		!strings.Contains(got, strings.Repeat("名", 64)+"…") {
+		t.Fatalf("chain text = %q, want the name cut to 64 runes", got)
+	}
+}
+
+func TestFilterVisibleRulesShowsOnlyTheCallersCreator(t *testing.T) {
+	type rule struct{ src, tag, val, by string }
+	all := []rule{
+		{"lark", "chat", "chat-a", "ext-a"},
+		{"lark", "chat", "chat-b", "ext-b"},
+		{"lark", "chat", "chat-o", ""},
+		{"lark", "chat", "chat-hidden", "ext-a"},
+	}
+	var book sync.Mutex
+	keyOf := func(r *rule) (string, string, string) { return r.src, r.tag, r.val }
+	creator := func(r *rule) *string { return &r.by }
+	cfg := &assistantwire.InboxVisibilityConfig{Sources: []string{"lark"}, Chats: []string{"chat-hidden"}}
+	filter := func(caller string) []rule {
+		return FilterVisibleRules(slices.Clone(all), caller, &book, func() func(string, string) bool { return nil },
+			keyOf, creator, cfg, nil)
+	}
+	if got := filter(""); !slices.Equal(got, all) {
+		t.Fatalf("owner rules = %v, want every rule as kept", got)
+	}
+	want := []rule{{"lark", "chat", "chat-a", "ext-a"}, {"lark", "chat", "chat-b", ""}, {"lark", "chat", "chat-o", ""}}
+	if got := filter("ext-a"); !slices.Equal(got, want) {
+		t.Fatalf("ext-a rules = %v, want %v", got, want)
+	}
+	if all[1].by != "ext-b" {
+		t.Fatalf("filtering changed the caller's input: %v", all)
+	}
+	ctx := WithExtensionRuleContext(context.Background(), cfg, nil, "ext-a")
+	if ShownCreator(ctx, "ext-b") != "" || ShownCreator(ctx, "ext-a") != "ext-a" || ShownCreator(context.Background(), "ext-b") != "ext-b" {
+		t.Fatal("ShownCreator must name only the calling extension to an extension, and anyone to the owner")
 	}
 }

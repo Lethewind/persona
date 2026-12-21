@@ -626,7 +626,7 @@ func TestMeshDuplicateLink(t *testing.T) {
 	b := startTestHub(t, hubB, "Office", nil, nil)
 	pairHubs(t, a, b)
 	kept := a.h.peerLinkTo(hubB)
-	meshEqual(t, "preferred dialer", kept.dialer, hubA)
+	meshEqual(t, "preferred dialer", kept.Dialer, hubA)
 	row, _ := b.h.pairedWith(hubA)
 	token, err := b.h.openKey(row.Token)
 	meshNoError(t, err)
@@ -639,7 +639,7 @@ func TestMeshDuplicateLink(t *testing.T) {
 		t.Fatal("the second link was served")
 	}
 	time.Sleep(200 * time.Millisecond)
-	if a.h.peerLinkTo(hubB) != kept || b.h.peerLinkTo(hubA) == nil || b.h.peerLinkTo(hubA).dialer != hubA {
+	if a.h.peerLinkTo(hubB) != kept || b.h.peerLinkTo(hubA) == nil || b.h.peerLinkTo(hubA).Dialer != hubA {
 		t.Fatal("the link the smaller hub_id dialed did not stay")
 	}
 }

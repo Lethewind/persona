@@ -180,6 +180,13 @@ func (c *Component) Fork(ctx context.Context, machine, session string, in assist
 		orch := launch.Orchestrator
 		startParams.Orchestrator = &orch
 	}
+	if sl, ok := c.host.(interface {
+		CheckStopLossStart(ctx context.Context, todoID, machine, launcher, model string) error
+	}); ok {
+		if err := sl.CheckStopLossStart(cctx, strings.TrimSpace(string(in.ParentTodoID)), mid, launch.Launcher, launch.Model); err != nil {
+			return out, newAPIError(http.StatusConflict, proto.CodeStopLossBlocked, err)
+		}
+	}
 	startCtx, cancelStart := context.WithTimeout(cctx, startWait)
 	var started checkpointStartResult
 	err = c.host.Call(startCtx, mid, assistantwire.DeviceSessionStart, startParams, &started)

@@ -84,6 +84,9 @@ func (h *Manager) addStandardBuiltin(reg *extension.Registry, desc builtinext.St
 	}
 	if !desc.DisableBuiltinHandoff {
 		reg.AllowBuiltinHandoff(manifest.ID)
+		if desc.AutoHandoff {
+			reg.AllowAutoBuiltinHandoff(manifest.ID)
+		}
 		if manifest.ID == githubwire.ID {
 			reg.CheckPreexisting = h.checkPreexistingConnector
 		}

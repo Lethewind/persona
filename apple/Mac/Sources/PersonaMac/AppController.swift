@@ -161,7 +161,15 @@ final class AppController {
         let watched = socket?.watched // a new socket watches the open screen's session too
         socket?.stop()
         guard let client, let account else { return }
-        let socket = HubSocket(client: client, pin: account.pin)
+        let socket = HubSocket(client: client, pinSet: account.pinSet, pinnedOrigin: account.url)
+        socket.onPinRotation = { [weak self, weak socket] rotated in
+            guard let self, self.socket === socket, var current = self.account else { return }
+            current.pin = HubPin(rotated.primary)
+            current.pinNext = rotated.next.map(HubPin.init)
+            self.account = current
+            self.store.save(current)
+            (self.client?.transport as? URLSessionTransport)?.updatePinSet(rotated)
+        }
         socket.onLink = { [weak self] state in self?.linkChanged(state) }
         socket.onEvent = { [weak self, weak socket] event in
             guard let self, self.socket === socket else { return }

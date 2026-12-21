@@ -95,10 +95,24 @@ extension InboxItem {
         var at: Date?
         /// The conversation the item was handed to that handed it in (Hand to AI); nil for the item's own AI twin.
         var conversation: Handoff?
+        var publishedByExtension: String?
+        var publishedByExtensionName: String?
 
         enum CodingKeys: String, CodingKey {
             case version, kind, text, note, due, handback, changes, at, conversation
             case machineID = "machine_id"
+            case publishedByExtension = "published_by_extension"
+            case publishedByExtensionName = "published_by_extension_name"
+        }
+
+        var replyPublisher: String? {
+            guard kind == "reply" else { return nil }
+            for value in [publishedByExtensionName, publishedByExtension] {
+                if let name = value?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                    return name
+                }
+            }
+            return nil
         }
 
         var isHandback: Bool { handback == true }

@@ -26,7 +26,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,12 +58,14 @@ var (
 
 func rtxRepoRoot(t *testing.T) string {
 	t.Helper()
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed")
+	// go test runs a package's tests in its directory. runtime.Caller would not do: under -trimpath (set in CI) it
+	// returns the import path, not a directory on disk (as #35464 found for the recording module).
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("cannot locate the package directory: %v", err)
 	}
-	// server/internal/node/runtimerelay/<file> -> repository root is four up.
-	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "..", ".."))
+	// server/internal/node/runtimerelay -> the repository root is four up.
+	return filepath.Clean(filepath.Join(dir, "..", "..", "..", ".."))
 }
 
 // rtxGoEnv returns a sanitized child environment for module builds: the

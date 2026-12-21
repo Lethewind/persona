@@ -7,12 +7,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/a2adirectory"
 	"github.com/nwverse/persona/server/internal/assistant/a2ahop"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
-	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
@@ -87,17 +85,8 @@ type a2aToolArgs struct {
 
 type a2aTaskView = assistantwire.A2ATaskView
 
-func (t *a2aTask) view() a2aTaskView {
-	out := a2aTaskView{ID: t.ID, Context: t.Context, Source: t.source(), Target: t.target(), State: t.State, Queued: t.State == a2aQueued,
-		Priority: t.Priority, OwnerAuthorized: t.OwnerAuthorized, Interrupt: t.Interrupt, QueueAlerted: t.QueueAlerted,
-		Events: t.Events, Disconnected: t.Disconnected}
-	if r := t.Launch; r != nil && r.Resolved != nil {
-		out.Capability = dispatchcap.DisplayCapability(r.Resolved.Capability, r.Resolved.LegacyMode)
-		out.PermissionMode, out.Notices = r.Resolved.LegacyMode, r.Resolved.Notices
-	}
-	relaypriority.SetWaiting(&out, time.Now())
-	return out
-}
+// The task projection lives with the moved engine as (*a2aTask).View; the
+// a2aTask alias is non-local, so root cannot declare another method on it.
 
 func (s *Service) a2aToolCall(ctx context.Context, st a2aStore, cfg assistantwire.A2AConfig, c a2aCaller, name string, args json.RawMessage) (any, error) {
 	var a a2aToolArgs
@@ -185,10 +174,10 @@ func (s *Service) a2aToolCall(ctx context.Context, st a2aStore, cfg assistantwir
 		if t, err := s.a2aGet(ctx, st, cfg, c, a.Task); err == nil && t.Owner == c.Owner && t.State == a2aInput &&
 			relaypriority.ValidA2AID(a.ID) && relaypriority.ValidA2AText(a.Text) && !slices.ContainsFunc(t.Events, func(e a2aEvent) bool { return e.ID == a.ID }) {
 			// An answer that would be sent, not a retry of one already sent (a2aContinue).
-			if err := s.a2aCanSendMessage(ctx, c.Ref, t.target(), a.Text); err != nil {
+			if err := s.a2aCanSendMessage(ctx, c.Ref, t.Target(), a.Text); err != nil {
 				return nil, err
 			}
-			if err := s.a2aConfirm(ctx, c.Ref, t.target(), false, "", a.Text, args); err != nil {
+			if err := s.a2aConfirm(ctx, c.Ref, t.Target(), false, "", a.Text, args); err != nil {
 				return nil, err
 			}
 		}
@@ -196,7 +185,7 @@ func (s *Service) a2aToolCall(ctx context.Context, st a2aStore, cfg assistantwir
 			if t.Owner != c.Owner {
 				return false, errA2ANotFound
 			}
-			if err := s.a2aCanSendMessage(ctx, c.Ref, t.target(), a.Text); err != nil {
+			if err := s.a2aCanSendMessage(ctx, c.Ref, t.Target(), a.Text); err != nil {
 				return false, err
 			}
 			return s.a2aContinueWithPlan(ctx, t, a.ID, a.Text)
@@ -212,20 +201,20 @@ func (s *Service) a2aToolCall(ctx context.Context, st a2aStore, cfg assistantwir
 	}
 	if err != nil {
 		if name == "a2a_send" && t != nil && t.Launch != nil && t.Owner == c.Owner && relaypriority.A2ATerminal(t.State) {
-			to := t.target()
+			to := t.Target()
 			return nil, errors.New(relaypriority.Terminal(t.State, to.Machine, to.Session))
 		}
 		if name == "a2a_send" && a.Task == "" && a.CWD == "" && errors.Is(err, errA2AUnavailable) {
 			if link, ok := s.lookupSubagentLink(ctx, a.a2aRef.Machine, a.a2aRef.Session); ok && link.A2ATaskID != "" {
 				if lt, getErr := s.a2aGet(ctx, st, cfg, c, link.A2ATaskID); getErr == nil && lt.Owner == c.Owner &&
-					lt.Launch != nil && lt.target() == a.a2aRef {
+					lt.Launch != nil && lt.Target() == a.a2aRef {
 					return nil, errors.New(relaypriority.Unavailable(a.a2aRef.Machine, a.a2aRef.Session))
 				}
 			}
 		}
 		return nil, err
 	}
-	view := t.view()
+	view := t.View()
 	if t != nil && t.Launch != nil && t.Launch.Resolved != nil {
 		view.LaunchNote = models.FormatLaunchNotices(*t.Launch.Resolved, s.lang(ctx))
 	}
@@ -266,7 +255,7 @@ func (s *Service) a2aCancelTool(ctx context.Context, st a2aStore, cfg assistantw
 	if relaypriority.A2ATerminal(existing.State) {
 		return nil, errA2ACancel
 	}
-	target := existing.target()
+	target := existing.Target()
 	if target.Machine == "" || target.Session == "" {
 		return nil, err
 	}
@@ -302,7 +291,7 @@ func (s *Service) a2aCancelTool(ctx context.Context, st a2aStore, cfg assistantw
 	// Persist canceled state through the task's owner caller when a space lead or main canceled on behalf of a member.
 	mutCaller := c
 	if existing.Owner != c.Owner {
-		mutCaller = a2aCaller{Ref: existing.source(), Owner: existing.Owner}
+		mutCaller = a2aCaller{Ref: existing.Source(), Owner: existing.Owner}
 	}
 	return s.a2aMutate(ctx, st, cfg, mutCaller, taskID, a2aCancelReleased)
 }
@@ -357,7 +346,7 @@ func (s *Service) a2aCanSendMessage(ctx context.Context, from, to a2aRef, text s
 }
 
 func a2aReport(t *a2aTask, sender a2aRef, id, state, text string) (bool, error) {
-	if sender != t.target() {
+	if sender != t.Target() {
 		return false, errA2ANotFound
 	}
 	if !relaypriority.ValidA2AID(id) || !relaypriority.ValidA2AText(text) {
@@ -381,7 +370,7 @@ func a2aReport(t *a2aTask, sender a2aRef, id, state, text string) (bool, error) 
 			// A report from the verified recipient can arrive ahead of the send's acknowledgment.
 			if e.Delivery == a2aSending || e.Delivery == a2aUncertain {
 				e.Delivery = a2aDelivered
-				t.discardStaleQueueAlert()
+				t.DiscardStaleQueueAlert()
 			}
 			if e.Delivery == a2aQueued && relaypriority.A2ATerminal(state) {
 				// A verified recipient may clear undelivered work. Do not
@@ -391,7 +380,7 @@ func a2aReport(t *a2aTask, sender a2aRef, id, state, text string) (bool, error) 
 				return false, fmt.Errorf("%w: request is still queued; report failed or completed to clear it", errA2AInvalid)
 			}
 			if t.State == a2aSubmitted && kind == "progress" {
-				t.append(a2aEvent{ID: randomHex(16), Kind: "status", State: a2aWorking})
+				t.Append(a2aEvent{ID: randomHex(16), Kind: "status", State: a2aWorking})
 			}
 			break
 		}
@@ -416,7 +405,7 @@ func (s *Service) a2aInbox(ctx context.Context, st a2aStore, cfg assistantwire.A
 			return nil, err
 		}
 		if s.a2aTaskVisible(ctx, cfg, c, t) {
-			v := t.view()
+			v := t.View()
 			// The full history is available when the caller selects one task.
 			v.Events = v.Events[len(v.Events)-1:]
 			out = append(out, v)

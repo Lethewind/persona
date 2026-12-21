@@ -15,7 +15,8 @@ import { managerOf, useRoster } from "../../lib/managers";
 import { modelPurpose, modelSummary, type ModelPurposeBody } from "../../lib/model-config";
 import { setNeedsYouAutoOpen, useNeedsYouAutoOpen } from "../../lib/needs-you-auto-open";
 import { defaultReplyMode, setDefaultReplyMode, type ReplyTranslationMode } from "../../lib/reply-translation-mode";
-import { ordered, showTurnedOnPage, useSidebarPrefs } from "../../lib/sidebar-pages";
+import { ordered, useSidebarPrefs } from "../../lib/sidebar-pages";
+import { showTurnedOnPage } from "../../lib/sidebar-page-more";
 import { setStarredEnabled, useStarredSetting } from "../../lib/starred-summary";
 import {
   startPageGone,

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CATALOG_POLL_MS, WorkspaceCatalog, refreshWorkspaceCatalog, workspaceCatalogOwner, workspaceKey, workspaceTarget, type HostWorkspace } from "./workspace-catalog";
+import { CATALOG_POLL_MS, WorkspaceCatalog, workspaceCatalogOwner, type HostWorkspace } from "./workspace-catalog";
+import { refreshWorkspaceCatalog, workspaceKey, workspaceTarget } from "./workspace-catalog-more";
 import { credentialOwner, setToken } from "./api";
 import { chooseManager, resetManagerChoice, setRosterDefault } from "./manager-choice";
 

@@ -25,7 +25,7 @@ vi.mock("../../lib/closeout", async (importOriginal) => {
   };
 });
 
-vi.mock("../../lib/links", () => ({
+vi.mock("../../lib/link-more", () => ({
   linkHref: mocks.linkHref,
   clickLink: mocks.clickLink,
 }));

@@ -1,0 +1,18 @@
+{
+  "err_forbidden": "仅完整权限可查看或修改工作流预算设置。",
+  "err_no_database": "保存工作流预算设置需要数据库。",
+  "err_invalid_state": "状态筛选必须为 active、paused 或 completed。",
+  "err_not_found": "未找到对应的工作流预算。",
+  "err_completed": "已完成的工作流预算无法恢复。",
+  "dim_tokens": "Token 上限",
+  "dim_cost_usd": "费用上限",
+  "dim_deadline": "时间上限",
+  "dim_attempts": "重试次数上限",
+  "dim_depth": "嵌套层级上限",
+  "dim_children": "子任务数量上限",
+  "dim_global_daily_spend": "全局每日费用封顶",
+  "dim_limit": "预算上限",
+  "paused_feed_notice": "工作流已触达{dimension}并静默暂停（{workflow_id}）。如需继续，可在预算设置中恢复。",
+  "paused_queue_reason": "已因工作流预算暂停（{dimension}）",
+  "digest_notice": "工作流预算汇总：过去一小时有 {count} 个工作流暂停（{summary}）。"
+}

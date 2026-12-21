@@ -58,14 +58,19 @@ func TestCmdRecordingBuildAndProbe(t *testing.T) {
 		t.Fatalf("manifest probe = id %q version %d", manifest.ID, manifest.ManifestVersion)
 	}
 
-	// An empty stdin closes the protocol immediately; the program must exit 0
-	// rather than hang or fail.
+	// The program now declares runtime.http, so ext.Main requires the hub-given
+	// socket even for the stdio loop. Feed one initialize (so stdin has bytes
+	// and the EOF is a real protocol close rather than the HTTP-only idle case),
+	// then close stdin: the program must drain and exit 0 rather than hang or
+	// fail. The full two-entry parity is locked in dual_entry_parity_test.go.
+	sock := filepath.Join(t.TempDir(), "recording.sock")
 	serveCtx, cancelServe := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancelServe()
 	serve := exec.CommandContext(serveCtx, bin)
-	serve.Stdin = strings.NewReader("")
+	serve.Stdin = strings.NewReader("{\"id\":\"1\",\"method\":\"initialize\",\"params\":{\"protocol\":1}}\n")
 	serve.Dir = moduleRoot
+	serve.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off", "PERSONA_EXTENSION_SOCKET="+sock)
 	if out, err := serve.CombinedOutput(); err != nil {
-		t.Fatalf("recording with closed stdin: %v\n%s", err, out)
+		t.Fatalf("recording with initialized then closed stdin: %v\n%s", err, out)
 	}
 }

@@ -10,8 +10,16 @@ import (
 
 // The checkpoint list and worktree fork routes live in internal/assistant/checkpointfork (Labs:
 // workspace_checkpoint_rewind); *Service supplies its thin Host.
-func (s *Service) sessionCheckpointRoutes()                  { checkpointfork.Routes(s.handle, s) }
-func (s *Service) checkpointFork() *checkpointfork.Component { return checkpointfork.Shared(s) }
+type checkpointForkHost struct{ *Service }
+
+func (h checkpointForkHost) CheckStopLossStart(ctx context.Context, todoID, machine, launcher, model string) error {
+	return checkStopLossStart(h.Service, ctx, todoID, machine, launcher, model)
+}
+
+func (s *Service) sessionCheckpointRoutes() { checkpointfork.Routes(s.handle, checkpointForkHost{s}) }
+func (s *Service) checkpointFork() *checkpointfork.Component {
+	return checkpointfork.Shared(checkpointForkHost{s})
+}
 func (s *Service) LabsOn(ctx context.Context) (rewind, roles bool) {
 	v, _ := s.settingsLastGood(ctx)
 	return v.workspaceCheckpointRewindOn(), v.collaborationRolesOn()

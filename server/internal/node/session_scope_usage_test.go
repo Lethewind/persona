@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -76,7 +78,7 @@ func TestNodeSessionScopeUsageRejectsOtherCwdsAndSymlinkEscapes(t *testing.T) {
 	}
 	var got []string
 	for _, f := range n.usageFiles(now.Add(-time.Hour)) {
-		got = append(got, f.path)
+		got = append(got, f.Path)
 	}
 	want := []string{ownClaude, ownCodex}
 	sort.Strings(got)

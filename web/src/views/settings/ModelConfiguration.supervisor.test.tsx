@@ -479,10 +479,9 @@ describe("collaboration role policy controls", () => {
     });
     const readonlySwitch = editor.querySelector<HTMLButtonElement>('[role="switch"]')!;
     await act(async () => readonlySwitch.click());
-    expect(editor.textContent).toContain("Read-only roles run with Plan permission");
-    const permission = selectByLabel(editor, "Permission")!;
-    expect(permission.disabled).toBe(true);
-    expect(permission.value).toBe("plan");
+    expect(editor.textContent).not.toContain("Read-only roles run with Plan permission");
+    expect(selectByLabel(editor, "Permission")).toBeUndefined();
+    expect(editor.querySelector('a[href*="#coding-agent-role-permissions"]')).toBeNull();
 
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="save-collaboration-role"]')!.click());
     await flush();

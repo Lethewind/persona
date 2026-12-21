@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"math"
+	"math/rand/v2"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -125,17 +126,45 @@ func (d *Devices) betterPathIn(ps []*nodePath, cur *nodePath, since map[string]t
 // minute. A variable for tests, as deployPoll is: they cause reconnects and would wait out each backoff.
 var pathRetry = time.Second
 
+// fullJitter returns AWS Full Jitter in [min(1ms, maxWait), maxWait] to break reconnect synchronization.
+func (d *Devices) fullJitter(maxWait time.Duration) time.Duration {
+	if maxWait <= 0 {
+		return 0
+	}
+	if d != nil && d.jitterFn != nil {
+		j := d.jitterFn(maxWait)
+		if j < 0 {
+			return 0
+		}
+		return min(j, maxWait)
+	}
+	floor := min(time.Millisecond, maxWait)
+	if maxWait <= floor {
+		return maxWait
+	}
+	return floor + rand.N(maxWait-floor+1)
+}
+
 func (d *Devices) pathEnded(p *nodePath, online bool, err error, held time.Duration, planned bool) {
+	d.pathEndedWithResume(p, online, err, held, planned, false)
+}
+
+func (d *Devices) pathEndedWithResume(p *nodePath, online bool, err error, held time.Duration, planned, resumeExpired bool) {
 	d.fleet.mu.Lock()
 	hl := d.fleet.healthLocked(p.key)
 	hl.gen++
 	if planned {
 		hl.fails, hl.failUntil, hl.err = 0, time.Time{}, ""
+	} else if resumeExpired {
+		hl.fails = min(hl.fails+1, 6)
+		capWait := min(max(10*pathRetry, pathRetry<<hl.fails), time.Minute)
+		hl.failUntil = time.Now().Add(d.fullJitter(capWait))
 	} else if online && held > time.Minute {
-		hl.fails, hl.failUntil = 0, time.Now().Add(2*time.Second)
+		hl.fails = 0
+		hl.failUntil = time.Now().Add(d.fullJitter(min(2*pathRetry, time.Minute)))
 	} else {
 		hl.fails = min(hl.fails+1, 6)
-		hl.failUntil = time.Now().Add(min(pathRetry<<hl.fails, time.Minute))
+		hl.failUntil = time.Now().Add(d.fullJitter(min(pathRetry<<hl.fails, time.Minute)))
 	}
 	if err != nil && !planned {
 		hl.err = err.Error()

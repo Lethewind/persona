@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -200,42 +201,8 @@ func (n *Node) scrollback(ctx context.Context, pane string, lines int) (all []st
 // read sends at most 120 rows, and leaves blank ones out).
 const scrollbackScreenRoom = 250
 
-// aboveScreen is the output older than the screen, then the screen. The output ends with what the screen shows, so
-// it is cut where the screen's rows start: the place in it where most of the screen's rows follow in order (the
-// latest of equals). Blank lines are passed over, since a screen read may leave them out, and the screen's last rows
-// may differ (a prompt the read shows without the text typed into it). No such place: all the output, then the
-// screen.
-func aboveScreen(out, shown []string) []string {
-	var rows []string // the screen's rows with text
-	for _, s := range shown {
-		if s = strings.TrimRight(s, " "); s != "" {
-			rows = append(rows, s)
-		}
-	}
-	if len(rows) == 0 {
-		return out
-	}
-	var text []int // where out has text
-	for i, l := range out {
-		if strings.TrimSpace(l) != "" {
-			text = append(text, i)
-		}
-	}
-	cut, best := len(out), 0
-	for c := len(text) - 1; c >= 0; c-- {
-		run := 0
-		for run < len(rows) && c+run < len(text) && strings.TrimRight(out[text[c+run]], " ") == rows[run] {
-			run++
-		}
-		if run > best {
-			cut, best = text[c], run
-		}
-	}
-	if best < min(2, len(rows)) {
-		cut = len(out)
-	}
-	return append(append(make([]string, 0, cut+len(shown)), out[:cut]...), shown...)
-}
+// aboveScreen delegates the output/screen alignment rule to agentexec/termhost (scrollback.go).
+func aboveScreen(out, shown []string) []string { return termhost.AboveScreen(out, shown) }
 
 // pageBefore is the page of all right before the anchor (screenBefore) for a host that says where its kept output
 // begins: dropped, the output before all[0] is gone, so reaching all[0] says so (at_limit too, for clients that know

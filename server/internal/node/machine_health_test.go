@@ -30,8 +30,8 @@ var (
 // system, and counts the reads.
 func fakeHealth(n *Node, problems []proto.MachineProblem, disk map[string]proto.MachineProblem) *int {
 	reads := 0
-	n.health.read = func([]sysmon.HealthPath) ([]proto.MachineProblem, []proto.DiskSpace) { reads++; return problems, nil }
-	n.health.readDisk = func(dir, _ string) (proto.MachineProblem, bool) { p, ok := disk[dir]; return p, ok }
+	n.health.Read = func([]sysmon.HealthPath) ([]proto.MachineProblem, []proto.DiskSpace) { reads++; return problems, nil }
+	n.health.ReadDisk = func(dir, _ string) (proto.MachineProblem, bool) { p, ok := disk[dir]; return p, ok }
 	return &reads
 }
 
@@ -63,7 +63,7 @@ func TestMachineDisksComeFromTheHealthRead(t *testing.T) {
 	}
 	root := proto.DiskSpace{Mount: "/", Holds: []string{proto.DiskHoldsPersona, proto.DiskHoldsHome}, Free: 40 << 30, Total: 100 << 30}
 	reads := 0
-	n.health.read = func([]sysmon.HealthPath) ([]proto.MachineProblem, []proto.DiskSpace) {
+	n.health.Read = func([]sysmon.HealthPath) ([]proto.MachineProblem, []proto.DiskSpace) {
 		reads++
 		d := root
 		d.Free -= int64(reads-1) << 30
@@ -129,7 +129,8 @@ func TestSessionStartRefusedOutOfProcesses(t *testing.T) {
 	if !strings.Contains(re.Message, "2666") || !strings.Contains(re.Message, "Helper") {
 		t.Fatalf("refusal words = %q", re.Message)
 	}
-	if ws := n.health.workspaces; len(ws) != 1 || ws[0] != filepath.Clean(cwd) {
+	ws := n.health.WorkspaceDirs()
+	if len(ws) != 1 || ws[0] != filepath.Clean(cwd) {
 		t.Fatalf("workspaces = %q", ws)
 	}
 }

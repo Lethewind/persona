@@ -469,16 +469,15 @@ func TestWriterLeaseRenewalAfterExpiry(t *testing.T) {
 					}
 				}
 				var lost atomic.Int32
-				stop := startWriterLeaseRenewal(db.Background(t.Context()), client, lease, ttl, func() { lost.Add(1) }, testLogf(t))
+				stop, _ := startWriterLeaseRenewal(db.Background(t.Context()), client, lease, ttl, func() { lost.Add(1) }, testLogf(t))
 				defer stop()
 				synctest.Wait()
 				tick := func() {
 					<-time.After(ttl / 3)
 					synctest.Wait()
-				}
-				tick()
+				} // the first round ran before startWriterLeaseRenewal returned
 				if got := attempts.Load(); got != 1 {
-					t.Fatalf("reclaim attempts = %d after first tick, want 1", got)
+					t.Fatalf("reclaim attempts = %d after the first renewal, want 1", got)
 				}
 				if tc.acquired {
 					if got := lost.Load(); got != 1 {
@@ -649,7 +648,7 @@ func TestWriterLeaseTakeoverFencesStaleManagerAndCancelsRun(t *testing.T) {
 	t.Cleanup(cancelRenew)
 	renewLostCh := make(chan struct{})
 	var renewLostOnce sync.Once
-	stopRenew := startWriterLeaseRenewal(renewCtx, c1, l1, 150*time.Millisecond, func() {
+	stopRenew, _ := startWriterLeaseRenewal(renewCtx, c1, l1, 150*time.Millisecond, func() {
 		renewLostOnce.Do(func() { close(renewLostCh) })
 	}, nil)
 	t.Cleanup(stopRenew)

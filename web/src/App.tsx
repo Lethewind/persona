@@ -2,8 +2,8 @@
 // module's code and strings load when its page first opens.
 import "./modules";
 import { Suspense, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
-import { ApiError, clearTemporaryViewToken, errorText, getToken, handleUnauthorized, isTemporaryViewSession, latestHttp401Diagnostics, setToken } from "./lib/api";
-import { isViewLinkToken, openLinkedToken, takeToken } from "./lib/auth";
+import { ApiError, clearTemporaryViewToken, errorText, getToken, handleUnauthorized, isTemporaryViewSession, isViewLinkToken, latestHttp401Diagnostics, setToken } from "./lib/api";
+import { takeToken } from "./lib/auth-token";
 import { useCloseOnBack } from "./lib/back-close";
 import { SCRIM_FADE, useLingers } from "./lib/lingers";
 import { PersonalTodosGate, TodosSplitGate } from "./views/TodosSplitGate";
@@ -26,7 +26,7 @@ import { paneRoute, resolveTab, tabOfSessionLink, tabPagePane } from "./lib/herd
 import { askTeamWorker, isWorker } from "./lib/team";
 import { foldsUnderMachine } from "./lib/child-sessions";
 import { foldsUnder, isSide, sideFoldOn } from "./lib/side-fold";
-import { isAside } from "./lib/conversation-origins";
+import { isAside } from "./lib/conversation-origin-reads";
 import { askSide } from "./lib/side-panel";
 import { resolveSessionLink, sessionLinkRoute, type SessionLink } from "./lib/session-link";
 import { engineSwitchHome } from "./lib/engine-switch";
@@ -267,6 +267,8 @@ export function App() {
     setJoining(true);
     const viewLink = isViewLinkToken(token);
     try {
+      openRestCatalogGate();
+      const { openLinkedToken } = await import("./lib/auth");
       await openLinkedToken(token);
       setAuthed(true);
     } catch (err) {

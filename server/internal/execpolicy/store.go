@@ -14,10 +14,21 @@ import (
 // PolicyStore publishes complete snapshots. No RPC, process or connection is
 // retained. A late fetch cannot overwrite a newer policy or an invalidation.
 type PolicyStore struct {
-	mu       sync.Mutex
-	current  Snapshot
-	tried    time.Time
-	launches Launches
+	mu         sync.Mutex
+	current    Snapshot
+	tried      time.Time
+	launches   Launches
+	taintPivot *TaintPivotTracker
+}
+
+// TaintPivot returns the PolicyStore's lazily initialized TaintPivotTracker.
+func (s *PolicyStore) TaintPivot() *TaintPivotTracker {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.taintPivot == nil {
+		s.taintPivot = NewTaintPivotTracker()
+	}
+	return s.taintPivot
 }
 
 // Snapshot carries verification and generation with the exact rules checked.

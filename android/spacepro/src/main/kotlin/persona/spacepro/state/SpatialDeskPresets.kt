@@ -44,7 +44,7 @@ object SpatialDeskPresetsModel {
     /** Ranks active, online, non-archived agent sessions on online machines: NeedsYou -> Working -> most recently updated. */
     fun prioritizedAgentSessions(state: SpatialUiState): List<Session> {
         val pendingRemovals = state.agentLifecycle.pendingRemovals
-        val onlineMachineIds = state.machines.asSequence().filter { it.online }.map { it.id }.toHashSet()
+        val onlineMachineIds = state.onlineMachineIds
         return state.sessions
             .asSequence()
             .filter {
@@ -87,10 +87,10 @@ object SpatialDeskPresetsModel {
     ): SpatialDeskPresetPlan {
         val agents = prioritizedAgentSessions(state)
         val hasVisibleNeedsYouAgent = state.agentSessions.any(state::isSessionNeedsYou)
-        val onlineMachines = state.machines.filter { it.online }
         val onlineScreenMachine = state.activeRemoteScreenMachineId
-            ?.let { id -> onlineMachines.firstOrNull { it.id == id } }
-            ?: RemoteScreenTargets.defaultMachine(onlineMachines)
+            ?.let { id -> state.machineById[id]?.takeIf { it.online } }
+            ?: state.firstOnlineScreenSharingMachine
+            ?: state.firstOnlineMachine
         val activeAssistantKey = state.activeAssistantSession?.takeIf { !it.archived }?.key
             ?: state.assistantSessions.firstOrNull { !it.archived }?.key
 
@@ -138,7 +138,7 @@ object SpatialDeskPresetsModel {
         overviewOpen: Boolean = state.overviewWindowOpen,
     ): SpatialWorkspaceSnapshot {
         val pendingRemovals = state.agentLifecycle.pendingRemovals
-        val onlineMachineIds = state.machines.asSequence().filter { it.online }.map { it.id }.toHashSet()
+        val onlineMachineIds = state.onlineMachineIds
         val validSessionKeys = state.sessions
             .filter {
                 !it.assistant &&
@@ -168,7 +168,7 @@ object SpatialDeskPresetsModel {
             detachedAgentKeys = detached,
             sidebarCollapsed = state.sidebarCollapsed,
             activeAssistantSessionKey = activeAssistantKey,
-            selectedMachineId = state.selectedMachineFilterId?.takeIf { id -> state.machines.any { it.id == id } },
+            selectedMachineId = state.selectedMachineFilterId?.takeIf { id -> id in state.machineById },
             agentFilter = state.agentFilter,
             activePreset = state.activeDeskPreset,
             primaryDestination = state.primaryDestination,

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -5,48 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"sync/atomic"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-func newPipeRuntimeConn(t *testing.T, handler func(ctx context.Context, method string, params json.RawMessage) (any, error)) *runtimeConn {
-	t.Helper()
-	c2sR, c2sW := io.Pipe()
-	s2cR, s2cW := io.Pipe()
-
-	clientPeer := rpc.New("node-test", c2sW)
-	serverPeer := rpc.New("rt-test", s2cW)
-	serverPeer.OnRequest = handler
-
-	ctx, cancel := context.WithCancel(context.Background())
-	clientDone := make(chan struct{})
-	serverDone := make(chan struct{})
-	go func() {
-		defer close(clientDone)
-		_ = clientPeer.Serve(ctx, s2cR)
-	}()
-	go func() {
-		defer close(serverDone)
-		_ = serverPeer.Serve(ctx, c2sR)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		_ = c2sW.Close()
-		_ = s2cW.Close()
-		_ = c2sR.Close()
-		_ = s2cR.Close()
-		<-clientDone
-		<-serverDone
-	})
-
-	return &runtimeConn{
-		peer:  clientPeer,
-		hello: runtimeHello{Runtime: "fake-rt", Name: "FakeRT"},
-	}
-}
 
 func TestRuntimeSessionItemsSingleflightCoalescesAndIsolatesCancel(t *testing.T) {
 	t.Run("coalesce_and_single_caller_cancel_does_not_abort_peers", func(t *testing.T) {
@@ -107,17 +70,7 @@ func TestRuntimeSessionItemsSingleflightCoalescesAndIsolatesCancel(t *testing.T)
 		if !ok {
 			t.Fatal("expected valid singleflight key")
 		}
-		for {
-			n.runtimeItemsFlights.mu.Lock()
-			f := n.runtimeItemsFlights.flights[key]
-			waiters := 0
-			if f != nil {
-				waiters = f.waiters
-			}
-			n.runtimeItemsFlights.mu.Unlock()
-			if waiters == 3 {
-				break
-			}
+		for n.runtimeItemsFlights.fg.Waiters(key) != 3 {
 		}
 
 		// Cancel caller A: only A should fail; the underlying RPC must stay alive for B and C.
@@ -199,17 +152,7 @@ func TestRuntimeSessionItemsSingleflightCoalescesAndIsolatesCancel(t *testing.T)
 			_, err := n.runtimeItemsFlights.do(ctx2, key, run)
 			err2 <- err
 		}()
-		for {
-			n.runtimeItemsFlights.mu.Lock()
-			f := n.runtimeItemsFlights.flights[key]
-			waiters := 0
-			if f != nil {
-				waiters = f.waiters
-			}
-			n.runtimeItemsFlights.mu.Unlock()
-			if waiters == 2 {
-				break
-			}
+		for n.runtimeItemsFlights.fg.Waiters(key) != 2 {
 		}
 
 		// Canceling first waiter keeps flight running.

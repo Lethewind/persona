@@ -21,6 +21,16 @@ type MemorySourceItem = wire.MemorySourceItem
 // MemorySourceNameMost is the longest memory source name (runes).
 const MemorySourceNameMost = 80
 
+// Memory method tokens used by the optional contribution declaration. Entries are always part of the point even when
+// the list omits them; unknown tokens are accepted and ignored so a newer program can install on an older hub.
+const (
+	MemorySourceEntriesMethod        = "entries"
+	MemorySourceTensionBriefMethod   = "tension_brief"
+	MemorySourceLedgerFeedbackMethod = "ledger_feedback"
+	memorySourceMethodsMost          = 16
+	memorySourceMethodNameMost       = 64
+)
+
 func init() {
 	Points["memory_sources"] = Point{Name: "memory_sources", Namespace: "memory", Version: 1, NeedsRPC: true, Item: func(raw json.RawMessage) (string, error) {
 		var it MemorySourceItem
@@ -34,9 +44,38 @@ func init() {
 			return it.ID, fmt.Errorf("memory_sources %s: a name of 1 to %d characters, not only spaces, no control characters", it.ID,
 				MemorySourceNameMost)
 		}
+		if len(it.Methods) > memorySourceMethodsMost {
+			return it.ID, fmt.Errorf("memory_sources %s: at most %d methods", it.ID, memorySourceMethodsMost)
+		}
+		seenMethods := make(map[string]bool, len(it.Methods))
+		for _, method := range it.Methods {
+			if !validMemorySourceMethod(method) {
+				return it.ID, fmt.Errorf("memory_sources %s: invalid method %q: lower-case letters, digits and underscores, starting with a letter, at most %d bytes",
+					it.ID, method, memorySourceMethodNameMost)
+			}
+			if seenMethods[method] {
+				return it.ID, fmt.Errorf("memory_sources %s: method %q listed more than once", it.ID, method)
+			}
+			seenMethods[method] = true
+		}
 		return it.ID, nil
 	}}
 	catalogItemTypes["memory_sources"] = reflect.TypeFor[MemorySourceItem]()
+}
+
+// validMemorySourceMethod checks the token shape, not whether this hub knows the method. Unknown well-formed tokens
+// stay valid for forward compatibility.
+func validMemorySourceMethod(method string) bool {
+	if len(method) == 0 || len(method) > memorySourceMethodNameMost || method[0] < 'a' || method[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(method); i++ {
+		c := method[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 // MemorySources are the manifest's contributions to memory_sources (at most one: Parse refuses more).
@@ -58,6 +97,17 @@ type MemorySource struct {
 	// On: the extension is enabled, has no problem and the contribution is switched on. Whether its program runs is the
 	// manager's to say.
 	On bool
+	// Methods is the optional declared method list. Entries remain available even when Methods is empty.
+	Methods []string
+}
+
+// SupportsMethod reports whether the contribution explicitly declares method. The entries method is implicit because
+// every memory_sources contribution implements it; an empty list therefore means entries only.
+func (s MemorySource) SupportsMethod(method string) bool {
+	if method == MemorySourceEntriesMethod {
+		return true
+	}
+	return slices.Contains(s.Methods, method)
 }
 
 // DeclaresMemorySources says whether p, as installed, declares a memory_sources contribution, on or off: once it does,
@@ -90,7 +140,7 @@ func (r *Registry) MemorySources() []MemorySource {
 		}
 		for _, it := range full.MemorySources() {
 			out = append(out, MemorySource{Extension: p.Record.ID, Contribution: it.ID, Name: it.Name, ExtensionName: full.Name,
-				On: slices.Contains(on, it.ID)})
+				On: slices.Contains(on, it.ID), Methods: slices.Clone(it.Methods)})
 		}
 	}
 	return out

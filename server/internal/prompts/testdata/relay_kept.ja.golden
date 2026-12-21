@@ -5,4 +5,4 @@
 - 12-01 07:30 に会話「Infra」（conv-d）へ送ったメッセージは読まれないまま破棄されました：そこに保留されたメッセージが 20 件を超えました。冒頭：fyi
 （これは Persona からの通知で、ユーザーやそれらの会話からのメッセージではありません。各メッセージについての通知は一度だけです。）
 まだ必要なものがあれば、受信側を起こすか、自分で引き継ぐか、ユーザーに伝えてください。何もすることがなければ返答は不要です。
-会話間の送信は Persona の `conversation_send`、ランタイムの `send_message` はそのサブエージェント用。折りたたまれた Persona ツールは `persona_tools_search` で正式名を探し、`persona_tool_call` で呼ぶ。
+会話間の送信は Persona の `conversation_send`、ランタイムの `send_message` はそのサブエージェント用。折りたたまれた Persona ツールは `persona_tools_search` で正式名を探し、`persona_tool_call` で呼ぶ。`kb_search`/`kb_get` 欠落時は正直に述べ、障害の嘘と personad への JSON-RPC を禁止。

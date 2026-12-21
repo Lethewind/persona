@@ -68,3 +68,24 @@ func TestTheChannelDecidesWhatTheOwnerDidNotChoose(t *testing.T) {
 		t.Error("a beta feature nobody chose is off on the beta channel")
 	}
 }
+
+// The retired hide_leader_view_bar Labs key still decodes from old stored profiles and old clients may
+// send it, but it no longer backs a feature: every historical value is ignored without tripping the
+// settings/spec drift defect, and the listed feature set is unchanged (#35466).
+func TestRetiredLabsChoiceIsToleratedAndIgnored(t *testing.T) {
+	wantCount := len(managerFields()) + len(deviceFeatures())
+	for _, choice := range []string{"null", "false", "true"} {
+		labs, _ := settingsWith(t, "hide_leader_view_bar", choice)
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("hide_leader_view_bar=%s raised %v", choice, r)
+				}
+			}()
+			view := Channels(labs, Record{FeatureChannel: "stable"}, true)
+			if got := len(view.Features); got != wantCount {
+				t.Fatalf("hide_leader_view_bar=%s listed %d features, want %d", choice, got, wantCount)
+			}
+		}()
+	}
+}

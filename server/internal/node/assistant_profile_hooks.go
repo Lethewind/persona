@@ -5,16 +5,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
+
+	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 // assistantBypassHookTags are the stable ownership markers written by
 // agent-bypass-allow (and its former public ID). Do not import a permission
-// hook merely because it happens to be in the user's default directory.
-var assistantBypassHookTags = []string{
-	"--persona-extension=agent-bypass-allow",
-	"--persona-extension=claude-bypass-allow",
-}
+// hook merely because it happens to be in the user's default directory. The
+// node-free rule lives in sessionexec/assistant (W10-1d3).
+var assistantBypassHookTags = assistant.BypassHookTags
 
 // assistantProfileWrite is the seed's atomic write, replaced by the retry test.
 var assistantProfileWrite = writeFileAtomic
@@ -125,11 +124,5 @@ func taggedAssistantBypassGroups(settings map[string]any) []any {
 }
 
 func isAssistantBypassHookCommand(command string) bool {
-	command = strings.TrimSpace(command)
-	for _, tag := range assistantBypassHookTags {
-		if strings.HasSuffix(command, tag) {
-			return true
-		}
-	}
-	return false
+	return assistant.IsBypassHookCommand(command)
 }

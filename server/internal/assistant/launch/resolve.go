@@ -593,6 +593,18 @@ func Resolve(draft LaunchDraft, facts LaunchFacts) (out outcome.Of[ResolvedLaunc
 	})
 }
 
+// MergedModel is the model Resolve's first step merges for draft, before it looks at any computer: each model layer on
+// its own (Explicit > Preset > SpaceDefault > ModelConfig), then the merged launcher's alias default where that
+// launcher's layer outranks the model's. None leaves the choice to the launcher. A placement check that must judge the
+// model a start runs reads it here rather than repeating these rules. It fails as Resolve's merge does.
+func MergedModel(draft LaunchDraft, facts LaunchFacts) (out outcome.Of[opt.Option[ModelQuery], Fail]) {
+	merged, f := mergeLayers(draft, facts)
+	if f != nil {
+		return out.Err(f)
+	}
+	return out.Ok(merged.model.val)
+}
+
 func mergeLayers(draft LaunchDraft, facts LaunchFacts) (mergedDraft, Fail) {
 	var m mergedDraft
 	m.preset = draft.preset

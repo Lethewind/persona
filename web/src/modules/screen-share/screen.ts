@@ -53,7 +53,7 @@ export function screenTarget(href: string, stored: () => string = getToken): { t
 }
 
 /** The tokenless WebSocket URL that carries the screen's VNC through the hub's port relay (docs/operations/ports.md):
- *  a Mac's Screen Sharing on 5900, or a Linux desktop's VNC on the port its node reported (#18142; lib/desktop.ts
+ *  a Mac's Screen Sharing on 5900, or a Linux or Windows desktop's VNC on the port its node reported (lib/desktop.ts
  *  desktopVNCPort). Callers sign via `signSocketURL` before opening the socket. */
 export function screenSocket(location: { protocol: string; host: string }, mid: string, port: number = DEFAULT_VNC_PORT, pair?: string): string {
   const scheme = location.protocol === "https:" ? "wss" : "ws";

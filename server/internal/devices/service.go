@@ -28,6 +28,7 @@ import (
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/netproxy"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 const (
@@ -67,6 +68,9 @@ func connectorClient(tr *http.Transport) *http.Client {
 	return &http.Client{Transport: tr, Timeout: 2 * connectorDialTimeout, CheckRedirect: noSvcRedirect}
 }
 func (m *Machine) connectorCred(ctx context.Context) (*connectorCred, int, error) {
+	if m.d != nil && m.d.isMachineRevoked(m) {
+		return nil, 0, errMachineRevoked
+	}
 	m.mu.Lock()
 	cached, gen := m.svc.cred, m.svc.pairGen
 	m.mu.Unlock()
@@ -83,6 +87,9 @@ func (m *Machine) connectorCred(ctx context.Context) (*connectorCred, int, error
 	cred := &connectorCred{fp: c.FP, token: c.Token}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.d != nil && m.d.isRevoked(wireids.MachineID(m.cfg.ID), devicewire.NodeUID(m.uid)) {
+		return nil, 0, errMachineRevoked
+	}
 	if m.svc.invalid {
 		return nil, 0, errors.New(errConnectorInvalid)
 	}
@@ -169,6 +176,9 @@ func retryAfterOf(resp *http.Response) time.Duration {
 	return time.Minute
 }
 func (m *Machine) dialService(ctx context.Context) (*nodePipe, error) {
+	if m.d != nil && m.d.isMachineRevoked(m) {
+		return nil, errMachineRevoked
+	}
 	m.mu.Lock()
 	st := m.svc
 	m.mu.Unlock()
@@ -312,6 +322,9 @@ func (m *Machine) serviceWhy() string {
 	return "连接器暂时拒绝，稍后再试"
 }
 func (m *Machine) probeService(ctx context.Context) {
+	if m.d != nil && m.d.isMachineRevoked(m) {
+		return
+	}
 	m.mu.Lock()
 	if m.svc.invalid || time.Now().Before(m.svc.wait) || m.cfg.Address == "" {
 		m.mu.Unlock()
@@ -416,6 +429,9 @@ func validHostPort(a string) bool {
 	return !strings.Contains(a, "/") && err == nil && h != "" && link.ValidPort(p)
 }
 func (d *Devices) PairConnector(ctx context.Context, p devicewire.PairConnector) (string, string, error) {
+	if d.isRevoked(wireids.MachineID(p.MachineID), d.uidOfMachine(p.MachineID)) {
+		return "", "", errMachineRevoked
+	}
 	addrs, fp, code, err := link.ParseConnectorLink(p.Link)
 	if err != nil {
 		return "", "", err

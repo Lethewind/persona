@@ -49,13 +49,14 @@ type Slot struct {
 	activate chan struct{}
 	released chan struct{}
 
-	serving  atomic.Bool
-	actOnce  sync.Once
-	relOnce  sync.Once
-	idleMu   sync.Mutex
-	idleFn   func() bool
-	switchMu sync.Mutex
-	pending  *switchReceipt // owned until its reply, even if its caller leaves
+	serving      atomic.Bool
+	actOnce      sync.Once
+	relOnce      sync.Once
+	idleMu       sync.Mutex
+	idleFn       func() bool
+	releaseCheck func() bool
+	switchMu     sync.Mutex
+	pending      *switchReceipt // owned until its reply, even if its caller leaves
 }
 
 // FromEnv is the slot this process is, or nil when the edge did not start it.
@@ -156,7 +157,7 @@ func (s *Slot) receive(m Msg) {
 	case MsgAskIdle:
 		seq := m.Seq
 		go func() {
-			s.send(Msg{T: MsgIdle, Seq: seq, OK: s.isIdle()})
+			s.send(Msg{T: MsgIdle, Seq: seq, NativeIdle: true, OK: s.idleForRelease()})
 		}()
 	case MsgRelease, MsgSwitchFailed:
 		s.switchMu.Lock()
@@ -185,11 +186,26 @@ func (s *Slot) SetIdle(fn func() bool) {
 	s.idleMu.Unlock()
 }
 
+// SetReleaseCheck adds a final check to the Edge's request only. A speculative
+// RefreshEdge poll must not reserve idle nodes or stop accepting new turns.
+func (s *Slot) SetReleaseCheck(fn func() bool) {
+	s.idleMu.Lock()
+	s.releaseCheck = fn
+	s.idleMu.Unlock()
+}
+
+func (s *Slot) idleForRelease() bool {
+	s.idleMu.Lock()
+	final := s.releaseCheck
+	s.idleMu.Unlock()
+	return s.isIdle() && final != nil && final()
+}
+
 func (s *Slot) isIdle() bool {
 	s.idleMu.Lock()
 	fn := s.idleFn
 	s.idleMu.Unlock()
-	return fn == nil || fn()
+	return fn != nil && fn()
 }
 
 func (s *Slot) release() { s.relOnce.Do(func() { close(s.released) }) }
@@ -205,7 +221,7 @@ func (s *Slot) send(m Msg) {
 
 // Hello says who this slot is; first thing, before anything can fail.
 func (s *Slot) Hello(version string, build int64) {
-	s.send(Msg{T: MsgHello, Proto: Proto, Version: version, Build: build, PID: os.Getpid(), Slot: s.Name})
+	s.send(Msg{T: MsgHello, Proto: Proto, NativeIdle: true, Version: version, Build: build, PID: os.Getpid(), Slot: s.Name})
 }
 
 // Ready says the slot listens on its sockets: the route may move to it.
@@ -262,8 +278,8 @@ func (s *Slot) SwitchIfIdle(ctx context.Context, binary, prev, kind string, expe
 }
 
 // SwitchControlled holds the Edge's route through the candidate's stopped backup and migration.
-func (s *Slot) SwitchControlled(ctx context.Context, binary string, expect int64) error {
-	return s.switchRequest(ctx, Msg{T: MsgSwitch, Binary: binary, Kind: KindUpdate, Expect: expect, Controlled: true})
+func (s *Slot) SwitchControlled(ctx context.Context, binary string, expect int64, idle bool) error {
+	return s.switchRequest(ctx, Msg{T: MsgSwitch, Binary: binary, Kind: KindUpdate, Expect: expect, Controlled: true, Idle: idle})
 }
 
 type switchReceipt struct {

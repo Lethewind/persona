@@ -2,6 +2,18 @@ package proto
 
 import "strings"
 
+// SessionEngineAgent reports the engine a session row runs on. Rows written by
+// older non-runtime nodes name no agent, and every such row ran Claude Code; a
+// runtime-sourced row with an empty agent is intentionally left empty because
+// its runtime identity is carried by SourceKind/SourceInstanceID. Callers must
+// not guess "claude" for that runtime-empty shape.
+func SessionEngineAgent(row Session) string {
+	if row.Agent == "" && row.SourceKind != SourceRuntime {
+		return "claude"
+	}
+	return row.Agent
+}
+
 // AssistantEngineKind recognizes supported adapters, never a launcher display
 // name. Runtime/connection identity is kept separately in the opaque suffix.
 func AssistantEngineKind(identity string) string {

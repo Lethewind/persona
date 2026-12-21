@@ -43,3 +43,11 @@ func TestMeetingMaterialLatestPhotos(t *testing.T) {
 		t.Fatalf("cut %+v", got)
 	}
 }
+
+func TestEarlierMeetingKeepsOnlyDecisionText(t *testing.T) {
+	m := &Minutes{Decisions: []MinutesPoint{{Text: "Ship", At: 42, Who: "Ada"}}}
+	got := materialMinutes(m)
+	if len(got.Decisions) != 1 || got.Decisions[0] != (MinutesPoint{Text: "Ship"}) {
+		t.Fatalf("earlier meeting decisions: %+v", got.Decisions)
+	}
+}

@@ -418,12 +418,40 @@ export function CommentBar({
     el.setSelectionRange(el.value.length, el.value.length);
   }, [autoFocus, field]);
 
+  // React keeps a controlled textarea's defaultValue, its text child, equal to its value, so every key replaced that text
+  // node, and Chrome answered by re-checking the page's :has() rules from the root and restyling hundreds of elements a
+  // key (as ComposerField.tsx found for the composer, docs/lessons/web.md "A node added anywhere can restyle the whole
+  // page through `:has()`"). Nothing reads this note's default (no form reset): it reads the live value, so React
+  // finds them equal and leaves the text child alone.
+  useLayoutEffect(() => {
+    const el = field.current;
+    if (!el || Object.prototype.hasOwnProperty.call(el, "defaultValue")) return;
+    Object.defineProperty(el, "defaultValue", { configurable: true, get: () => el.value, set: () => {} });
+  });
+
+  // The note the box was last sized for, and in which box. Words only added cannot make the box shorter: while they
+  // still fit, or the box is at its cap, it keeps its height unmeasured, since collapsing it to measure lays the whole
+  // page out on every key (docs/lessons/web.md "Composer: one layout per key"). Its height places the bar below.
+  const sizedFor = useRef<{ body: string; el: HTMLTextAreaElement | null }>({ body: "", el: null });
+  const [boxHeight, setBoxHeight] = useState(0);
   useLayoutEffect(() => {
     const el = field.current;
     if (!el) return;
+    const was = sizedFor.current;
+    sizedFor.current = { body, el };
+    const breaks = (text: string) => text.split("\n").length;
+    if (was.el === el && body.length > was.body.length && breaks(body) >= breaks(was.body) && (el.scrollHeight <= el.clientHeight || el.offsetHeight >= 96)) return;
+    // A new empty box at its own height that already shows everything (its placeholder too) is left as it is: no height
+    // to write and no new box height, so the bar is placed once, on a page already laid out. Writing the height it
+    // already had, and the placement measuring the bar again for it, laid the page out twice more as the bar opened
+    // on every selection (#36422).
+    if (was.el !== el && body === "" && !el.style.height && el.scrollHeight <= el.clientHeight) return;
     el.style.height = "auto";
-    if (el.scrollHeight > 0) el.style.height = `${Math.min(el.scrollHeight, 96)}px`;
+    const height = el.scrollHeight > 0 ? Math.min(el.scrollHeight, 96) : 0;
+    if (height) el.style.height = `${height}px`;
+    setBoxHeight(height);
   }, [body, field]);
+  const bodyEmpty = body === "";
 
   const boundsLeft = bounds?.left;
   const boundsTop = bounds?.top;
@@ -440,8 +468,11 @@ export function CommentBar({
       boundsLeft !== undefined && boundsTop !== undefined && boundsRight !== undefined && boundsBottom !== undefined
         ? { left: boundsLeft, top: boundsTop, right: boundsRight, bottom: boundsBottom }
         : null;
-    setPos(placeCommentBar(anchor, w, h, viewportWidth, viewportHeight, nextBounds));
-  }, [anchor, docked, floatingWidth, floatingMaxW, boundsLeft, boundsTop, boundsRight, boundsBottom, showContextOnDesktop, context, viewportWidth, viewportHeight, body, preparing, previews.length, preview]);
+    const next = placeCommentBar(anchor, w, h, viewportWidth, viewportHeight, nextBounds);
+    setPos((p) => (p.left === next.left && p.top === next.top ? p : next));
+    // The note's words change the bar's size only through the box's height and whether it is empty (the selection's
+    // quick actions show only then); reading the bar's size on every key laid the whole page out each time.
+  }, [anchor, docked, floatingWidth, floatingMaxW, boundsLeft, boundsTop, boundsRight, boundsBottom, showContextOnDesktop, context, viewportWidth, viewportHeight, bodyEmpty, boxHeight, preparing, previews.length, preview]);
 
   const menuOpen = Boolean(menuAt && selectionText?.trim());
   const menuOpenRef = useRef(menuOpen);

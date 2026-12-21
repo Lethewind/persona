@@ -61,6 +61,8 @@
   "interrupt": "中断",
   "session_overview": "セッションの概要",
   "session_info": "セッション情報",
+  "expand_full_log": "完全なログを展開",
+  "restore_default_fold": "既定の折りたたみに戻す",
   "rename": "名前を変更…",
   "auto_rename": "自動命名",
   "auto_renaming": "命名中…",

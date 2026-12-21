@@ -34,6 +34,7 @@ import { RecommendedTag } from "../../ui/RecommendedTag";
 import { BriefingMark } from "./BriefingMark";
 import { DecisionContent } from "./DecisionContent";
 import { DecisionVisualEvidence } from "./DecisionVisualEvidence";
+import { ExecutionPermission, primaryExecutionOption, useExecutionChoice } from "./ExecutionPermission";
 
 const SecondOpinionPanel = lazy(() => import("./SecondOpinionPanel"));
 
@@ -234,7 +235,9 @@ function DecisionEvidence({ body, mid, open, onToggle }: { body: DecisionBody; m
 
 export function DecisionRow({ todo, ask, trayKeys = false, rowKey, admission, onBusyChange, onAnswered, blocked = false, moreItems, hideTitle = false, hideBriefingMark = false, dock = false, collapse, onBlockedChoice, onDismiss, dismissingBlocked = false, blockedDone = false }: { todo: Pick<Todo, "id" | "title" | "origin" | "manager" | "view" | "agents">; ask: TodoAsk; trayKeys?: boolean; rowKey?: string; admission?: { current: boolean }; onBusyChange?: (busy: boolean) => void; onAnswered?: () => void; blocked?: boolean; /** What else the ⋯ menu offers (#23314): putting the decision aside (Later, Don't handle) and other ways to answer it (Ask in main chat), each group under its heading. */ moreItems?: { aside: MenuItem[]; another: MenuItem[] }; hideTitle?: boolean; hideBriefingMark?: boolean; collapse?: React.ReactNode; /** Over an Agent's composer: a raised card, as the pending cards there, instead of the tray's row. */ dock?: boolean; /** Notifies the owner wrapper when an inline refusal records a choice on this round (#34424). */ onBlockedChoice?: (choice: string) => void; /** Dismisses a blocked round via the asks decline handoff, sharing `admission` with Resend (#34424). */ onDismiss?: () => void; dismissingBlocked?: boolean; blockedDone?: boolean }) {
   const options = askOptions(ask);
+  const execution = useExecutionChoice(todo.id, options, ask.asked_at, todo.manager);
   const recommended = ask.recommend && (options.find((o) => o.label === ask.recommend) ?? options.find((o) => o.id === ask.recommend));
+  const primaryExecution = primaryExecutionOption(options, recommended || undefined);
   const responses = askResponses(ask);
   const [answering, setAnswering] = useState<Answering>({ state: "idle" });
   const [replyBusyRound, setReplyBusyRound] = useState<string | null>(null);
@@ -276,7 +279,8 @@ export function DecisionRow({ todo, ask, trayKeys = false, rowKey, admission, on
     onBusyChange?.(true);
     setAnswering({ state: "busy", key });
     setBlocker(undefined);
-    acceptBrief(todo.id, ask.asked_at, body).then(
+    const request = todo.manager ? acceptBrief(todo.id, ask.asked_at, body, todo.manager) : acceptBrief(todo.id, ask.asked_at, body);
+    request.then(
       (res) => {
         setAnswering({ state: "done", text: res === "handled" ? t("assistant-brief.handled") : res === "recorded" ? t("assistant-brief.recorded_not_delivered") : res === "pending" ? t("assistant-brief.recorded_pending_delivery") : done });
         onAnswered?.();
@@ -302,7 +306,10 @@ export function DecisionRow({ todo, ask, trayKeys = false, rowKey, admission, on
         setAnswering({ state: "idle" });
         // a dialog in the Agent's terminal: said on the card, where the button was pressed, with the way to it
         const b = dialogBlocker(e);
-        if (b) setBlocker(b);
+        if (e instanceof ApiError && e.code === "execution_permission_changed") {
+          setArmed(null);
+          toast(t("assistant-decisionrow.execution_changed"), "error");
+        } else if (b) setBlocker(b);
         else toast(t("assistant-decisionrow.failed", { error: errorText(e) }), "error");
       },
     );
@@ -315,6 +322,12 @@ export function DecisionRow({ todo, ask, trayKeys = false, rowKey, admission, on
     if (terminal) navigate({ name: "session", mid: terminal.machine_id, sid: terminal.session_id, view: "term" });
   };
   const choose = (o: TodoDecisionOption, i: number) => {
+    if (o.execution_permission && i >= fit) {
+      navigate({ name: "todos", id: todo.id, manager: todo.manager });
+      return;
+    }
+    const permission = execution.choiceFor(o, i);
+    if (permission?.blocked) return;
     if (terminal && ask.terminal_option === o.label) {
       openTerminal();
       return;
@@ -323,7 +336,8 @@ export function DecisionRow({ todo, ask, trayKeys = false, rowKey, admission, on
       setArmed(i);
       return;
     }
-    answer(`option:${i}`, { option: o.label }, t("assistant-decisionrow.chosen", { option: o.label }));
+    const body = permission?.answer ?? { option: o.label };
+    answer(`option:${i}`, body, t("assistant-decisionrow.chosen", { option: o.label }));
   };
   const respond = (r: AskResponse) => answer(`response:${r}`, { response: r }, t("assistant-decisionrow.responded"));
 
@@ -332,7 +346,12 @@ export function DecisionRow({ todo, ask, trayKeys = false, rowKey, admission, on
   const another: MenuItem[] = kept ? [] : [
     ...(moreItems?.another ?? []),
     ...responses.map((r): MenuItem => ({ key: `response:${r}`, label: t(RESPONSE_LABEL[r]), detail: t(RESPONSE_DETAIL[r]), onSelect: () => respond(r) })),
-    ...options.slice(fit).map((o, i): MenuItem => ({ key: `option:${fit + i}`, label: armed === fit + i ? t("assistant-decisionrow.confirm", { option: o.label }) : o.label, detail: o.leads_to, onSelect: () => choose(o, fit + i) })),
+    ...options.slice(fit).map((o, i): MenuItem => ({
+      key: `option:${fit + i}`,
+      label: armed === fit + i ? t("assistant-decisionrow.confirm", { option: o.label }) : o.label,
+      detail: o.execution_permission ? t("assistant-decisionrow.execution_review") : o.leads_to,
+      onSelect: () => choose(o, fit + i),
+    })),
   ];
   const aside = moreItems?.aside ?? [];
   const items: MenuItem[] = aside.length
@@ -361,6 +380,8 @@ export function DecisionRow({ todo, ask, trayKeys = false, rowKey, admission, on
   useLayoutEffect(() => {
     if (writing) setArmed(null);
   }, [writing]);
+  // A first confirmation press only covers the exact permission the owner just saw.
+  useLayoutEffect(() => { setArmed(null); }, [execution.scope, execution.choices]);
   useLayoutEffect(() => {
     setExpanded(false);
     setEvidenceOpen(false);
@@ -543,21 +564,25 @@ export function DecisionRow({ todo, ask, trayKeys = false, rowKey, admission, on
             <ul ref={choiceList} data-choice-list={keys || undefined} onKeyDown={keys ? moveDecisionFocus : undefined}
               className="group/choices flex min-w-0 flex-col gap-1.5 pt-0.5">
               {options.slice(0, fit).map((o, i) => {
+                const permission = execution.choiceFor(o, i);
                 const isArmed = armed === i;
+                const filled = isArmed || (o === primaryExecution && !permission?.blocked);
                 const isRecommended = o === recommended;
                 const isDefault = i === defaultChoice;
-                const showKey = keys && !disabled && (!isArmed || focusedChoice === i);
+                const showKey = keys && !disabled && !permission?.blocked && (!isArmed || focusedChoice === i);
                 const hint = shortcuts[i];
                 return (
-                  <li key={i} className="flex min-w-0 [[data-assistant-tray=needs]_&]:border-t [[data-assistant-tray=needs]_&]:border-line">
+                  <li key={i} className={cx("flex min-w-0 [[data-assistant-tray=needs]_&]:border-t [[data-assistant-tray=needs]_&]:border-line", permission && "flex-col gap-2 pt-2")}>
+                    {permission && <ExecutionPermission key={permission.key} choice={permission} disabled={disabled} />}
                     <button
                       type="button"
-                      disabled={disabled}
+                      aria-describedby={permission?.id}
+                      disabled={disabled || permission?.blocked}
                       title={isRecommended ? t("assistant-decisionrow.choose_recommended", { option: o.label, title: todo.title }) : t("assistant-decisionrow.choose", { option: o.label, title: todo.title })}
                       data-choice-index={keys ? i : undefined}
                       data-choice-arrow={showKey && (hint === "↑" || hint === "↓") ? hint : undefined}
                       data-choice-default={isDefault || undefined}
-                      aria-keyshortcuts={keys && !disabled ? String(i + 1) : undefined}
+                      aria-keyshortcuts={keys && !disabled && !permission?.blocked ? String(i + 1) : undefined}
                       onFocus={keys ? () => {
                         setFocusKeys(decisionKeys(fit, i, shortcuts));
                         if (armed !== null && armed !== i) setArmed(null);
@@ -570,13 +595,14 @@ export function DecisionRow({ todo, ask, trayKeys = false, rowKey, admission, on
                       className={cx(
                         "flex min-h-11 w-full min-w-0 items-center gap-2.5 rounded-control px-3 py-1.5 text-left transition-colors disabled:opacity-45 @max-md/decision:py-2.5",
                         keys && "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent",
-                        isArmed ? "bg-ink text-surface" : cx(dock ? "bg-field" : "bg-surface", "enabled:hover:bg-hover [[data-assistant-tray=needs]_&]:bg-transparent [[data-assistant-tray=needs]_&]:enabled:hover:bg-hover", isRecommended && "ring-2 ring-inset ring-status-needs [[data-assistant-tray=needs]_&]:@md/decision:ring-0"),
+                        filled ? "bg-ink text-surface enabled:hover:opacity-90" : cx(dock ? "bg-field" : "bg-surface", "enabled:hover:bg-hover [[data-assistant-tray=needs]_&]:bg-transparent [[data-assistant-tray=needs]_&]:enabled:hover:bg-hover", isRecommended && "ring-2 ring-inset ring-status-needs [[data-assistant-tray=needs]_&]:@md/decision:ring-0"),
                       )}
                     >
                       {keys && (
                         <span aria-hidden data-choice-number={i + 1}
-                          className={cx("inline-flex size-5 shrink-0 items-center justify-center self-start rounded-full text-label font-medium tabular-nums",
-                            isArmed ? "bg-surface/20" : focusedChoice === i ? "bg-accent/10 text-accent-ink" : "bg-inset text-ink-2")}>
+                          className={cx("inline-flex size-5 shrink-0 items-center justify-center rounded-full text-label font-medium tabular-nums",
+                            !permission && "self-start",
+                            filled ? "bg-surface/20" : focusedChoice === i ? "bg-accent/10 text-accent-ink" : "bg-inset text-ink-2")}>
                           {i + 1}
                         </span>
                       )}
@@ -589,7 +615,7 @@ export function DecisionRow({ todo, ask, trayKeys = false, rowKey, admission, on
                           </span>
                           {isRecommended && !isArmed && <RecommendedTag />}
                         </span>
-                        {o.leads_to && (
+                        {!permission && o.leads_to && (
                           <span data-decision-leads className={cx("min-w-0 grow text-label [overflow-wrap:anywhere]", isArmed ? "opacity-80" : "text-ink-2")}>
                             {o.leads_to}
                           </span>
@@ -599,7 +625,7 @@ export function DecisionRow({ todo, ask, trayKeys = false, rowKey, admission, on
                         <kbd aria-hidden data-choice-key={i + 1}
                           className={cx("inline-flex size-5 shrink-0 items-center justify-center rounded-chip border font-sans text-label font-medium empty:invisible pointer-coarse:hidden pointer-coarse:group-has-focus-visible/choices:inline-flex pointer-coarse:group-focus-visible/question:inline-flex",
                             isDefault && focusedChoice === null && "invisible group-focus/question:visible",
-                            isArmed ? "border-current/30 bg-surface/10" : "border-line bg-inset text-ink-2")}>
+                            filled ? "border-current/30 bg-surface/10" : "border-line bg-inset text-ink-2")}>
                           {hint}
                         </kbd>
                       )}

@@ -1,11 +1,11 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,18 +33,6 @@ func prepareInstructionText(t *testing.T, n *Node, dir, md string) string {
 		t.Fatal(err)
 	}
 	return out.(map[string]any)["cwd"].(string)
-}
-
-func newInstructionNode(t *testing.T) *Node {
-	t.Helper()
-	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
-	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
-	n, _ := testNode(t)
-	n.dir, n.bin, n.logger = t.TempDir(), "/opt/example/personad", log.New(io.Discard, "", 0)
-	if err := os.MkdirAll(n.dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return n
 }
 
 func readInstructionPart(t *testing.T, path, prefix string) string {

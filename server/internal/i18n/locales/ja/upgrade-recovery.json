@@ -23,5 +23,20 @@
   "check_write_window": "このビルドは第 {generation} 世代の {track} データベースの読み書きに対応していません。",
   "check_controlled": "このビルドではデータベースの切り替えが必要です。Hub の制御された更新からインストールしてください。",
   "check_contract_ddl": "埋め込みマイグレーション {migration} に N-1 互換性を損なう非 expand-only DDL（{rule}）が含まれています。",
-  "check_candidate": "更新候補が起動可否を報告できませんでした。upgrade check に対応するビルドで確認してください。"
+  "check_candidate": "更新候補が起動可否を報告できませんでした。upgrade check に対応するビルドで確認してください。",
+  "client_compat_title_one": "このビルドには古すぎる登録デバイスが1台あります:",
+  "client_compat_title_other": "{count} 台の登録デバイスがこのビルドには古すぎます:",
+  "client_compat_next_step": "一覧のデバイスで Persona アプリを更新してから再実行してください。そのままこのビルドを開始するには、--allow-client-incompat を付けて再実行してください。",
+  "client_compat_unnamed": "名前のないデバイス",
+  "client_compat_never": "報告なし",
+  "client_compat_reason_app": "クライアントアプリが古すぎます",
+  "client_compat_reason_hub": "クライアントは新しいサーバープロトコルを必要としています",
+  "client_compat_field_name": "名前",
+  "client_compat_field_platform": "プラットフォーム",
+  "client_compat_field_version": "バージョン",
+  "client_compat_field_build": "ビルド",
+  "client_compat_field_protocol": "クライアントプロトコル",
+  "client_compat_field_seen": "最終アクティブ",
+  "client_compat_field_reason": "理由",
+  "check_client_inventory": "登録済みクライアントのバージョン一覧を読み取れませんでした。"
 }

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -146,6 +147,10 @@ func (h *Hub) quiesceGate(next http.Handler) http.Handler {
 		// Cancellation only registers intent in memory. The installer owns all writes.
 		if !isWriteRequest(r) || (r.Method == http.MethodPost && r.URL.Path == "/api/v1/hub/update/cancel") {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if h.drQuarantined() {
+			writeErrCode(w, http.StatusServiceUnavailable, h.admin.dr.ErrorCode(), errors.New("hub is in disaster-recovery quarantine safe mode"))
 			return
 		}
 		if !h.quiesce.begin() {
@@ -315,5 +320,6 @@ func (h *Hub) resumeDevelopmentWriters() {
 	h.resumeLooksGone()
 	h.resumeFSWatchEpoch()
 	h.resumeBusSeen()
+	h.resumeBusEpochs()
 	h.assistantProc.start()
 }

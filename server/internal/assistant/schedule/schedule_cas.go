@@ -1,13 +1,14 @@
 package schedule
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -67,68 +68,18 @@ func (c *Component) admitDueLocked(ctx context.Context, sc *Schedule, batch dueB
 	return pending, nil
 }
 
-// mergeJSONObject applies only the JSON fields changed from base to target onto fresh.
-// Unchanged fields keep fresh's values so two concurrent writers modifying different fields preserve both.
-func mergeJSONObject[T any](base, target, fresh T) T {
-	var baseMap, targetMap, freshMap map[string]json.RawMessage
-	if err := json.Unmarshal(marshalCanonicalJSON(base), &baseMap); err != nil {
-		return target
-	}
-	if err := json.Unmarshal(marshalCanonicalJSON(target), &targetMap); err != nil {
-		return target
-	}
-	if err := json.Unmarshal(marshalCanonicalJSON(fresh), &freshMap); err != nil {
-		return target
-	}
-	if freshMap == nil {
-		freshMap = map[string]json.RawMessage{}
-	}
-	for k, bv := range baseMap {
-		tv, ok := targetMap[k]
-		if !ok {
-			delete(freshMap, k)
-		} else if !bytes.Equal(bv, tv) {
-			freshMap[k] = tv
-		}
-	}
-	for k, tv := range targetMap {
-		if _, existed := baseMap[k]; !existed {
-			freshMap[k] = tv
-		}
-	}
-	mergedRaw, err := json.Marshal(freshMap)
-	if err != nil {
-		return target
-	}
-	var out T
-	if err := json.Unmarshal(mergedRaw, &out); err != nil {
-		return target
-	}
-	return out
-}
-
-func cloneTasks(in []Task) []Task {
+func cloneSlice[T any](in []T) []T {
 	if in == nil {
-		return []Task{}
+		return []T{}
 	}
-	out := cloneViaJSON(in)
-	if out == nil {
-		return []Task{}
+	if out := cloneViaJSON(in); out != nil {
+		return out
 	}
-	return out
+	return []T{}
 }
 
-func cloneRuns(in []ScheduleRun) []ScheduleRun {
-	if in == nil {
-		return []ScheduleRun{}
-	}
-	out := cloneViaJSON(in)
-	if out == nil {
-		return []ScheduleRun{}
-	}
-	return out
-}
-
+func cloneTasks(in []Task) []Task              { return cloneSlice(in) }
+func cloneRuns(in []ScheduleRun) []ScheduleRun { return cloneSlice(in) }
 func cloneFailureNoticeBook(in failureNoticeBook) failureNoticeBook {
 	out := cloneViaJSON(in)
 	out.init()
@@ -166,14 +117,10 @@ func mergeTasksDelta(base, target, fresh []Task) []Task {
 			if settingJSONEqual(bt, ft) {
 				out = append(out, tt)
 			} else {
-				merged := mergeJSONObject(bt, tt, ft)
+				merged := scheduledrun.MergeJSONObject(bt, tt, ft)
 				// Never regress LastRun/status markers backwards if another writer already recorded a newer run.
 				if ft.LastRun.After(merged.LastRun) || ft.StatusRun.Equal(merged.StatusRun) && phaseOvertaken(bt.LastPhase, tt.LastPhase, ft.LastPhase) {
-					merged.LastRun = ft.LastRun
-					merged.StatusRun = ft.StatusRun
-					merged.LastStatus = ft.LastStatus
-					merged.LastPhase = ft.LastPhase
-					merged.LastError = ft.LastError
+					merged.LastRun, merged.StatusRun, merged.LastStatus, merged.LastPhase, merged.LastError = ft.LastRun, ft.StatusRun, ft.LastStatus, ft.LastPhase, ft.LastError
 					if ft.LastSessionID != "" {
 						merged.LastSessionID = ft.LastSessionID
 					}
@@ -195,8 +142,31 @@ func mergeTasksDelta(base, target, fresh []Task) []Task {
 	return out
 }
 
-// mergeRunsDelta replays newly added and modified ScheduleRun entries from (base -> target) onto fresh
-// and trims according to tasks, preserving runs recorded concurrently by another writer.
+// isSettledSuccessRun reports whether r is a confirmed non-quiet successful run eligible for a detached summary.
+func isSettledSuccessRun(r ScheduleRun) bool {
+	return r.Status == RunOK && !r.Quiet && (r.Phase == assistantwire.ScheduleSucceeded ||
+		(r.Phase == "" && !r.ConditionSkipped && !r.OwnerSkipped && !r.Ended && !r.DeliveryUnknown))
+}
+
+func isSummaryOnlyDelta(br, tr ScheduleRun) bool {
+	if !isSettledSuccessRun(br) || !isSettledSuccessRun(tr) || strings.TrimSpace(br.Summary) != "" || strings.TrimSpace(tr.Summary) == "" {
+		return false
+	}
+	b, t := br, tr
+	b.Summary, t.Summary, b.CompletedAt, t.CompletedAt = "", "", time.Time{}, time.Time{}
+	return settingJSONEqual(b, t)
+}
+
+func maxRunCompletedAt(runs []ScheduleRun) time.Time {
+	var best time.Time
+	for _, r := range runs {
+		if r.CompletedAt.After(best) {
+			best = r.CompletedAt
+		}
+	}
+	return best
+}
+
 func mergeRunsDelta(base, target, fresh []ScheduleRun, tasks []Task) []ScheduleRun {
 	baseByID := make(map[string]ScheduleRun, len(base))
 	for _, r := range base {
@@ -206,29 +176,74 @@ func mergeRunsDelta(base, target, fresh []ScheduleRun, tasks []Task) []ScheduleR
 	for _, r := range target {
 		targetByID[r.ID] = r
 	}
+	freshMax := maxRunCompletedAt(fresh)
 	out := make([]ScheduleRun, 0, len(fresh)+len(target))
 	seen := make(map[string]bool, len(fresh)+len(target))
 	for _, fr := range fresh {
 		seen[fr.ID] = true
 		br, hadBase := baseByID[fr.ID]
 		tr, hasTarget := targetByID[fr.ID]
+		// Merge same-ID unresolved fresh rows even when absent from base (ambiguous initial commit ack loss, R9-08).
+		if hasTarget && !hadBase && fr.Phase.Unresolved() && !tr.Phase.Unresolved() {
+			br, hadBase = fr, true
+		}
 		if hasTarget && hadBase && !settingJSONEqual(br, tr) {
 			if phaseOvertaken(br.Phase, tr.Phase, fr.Phase) {
 				out = append(out, fr)
 				continue
 			}
+			firstSummary := strings.TrimSpace(br.Summary) == "" && strings.TrimSpace(tr.Summary) != "" && strings.TrimSpace(fr.Summary) == ""
 			if settingJSONEqual(br, fr) {
-				out = append(out, tr)
-			} else {
-				out = append(out, mergeJSONObject(br, tr, fr))
+				tt := tr
+				if (br.CompletedAt.IsZero() || firstSummary) && !tt.CompletedAt.IsZero() {
+					tt.CompletedAt = scheduledrun.NextMonotonicTime(tt.CompletedAt, freshMax)
+					freshMax = tt.CompletedAt
+				}
+				out = append(out, tt)
+				continue
 			}
+			if isSummaryOnlyDelta(br, tr) && (!isSettledSuccessRun(fr) || strings.TrimSpace(fr.Summary) != "") {
+				out = append(out, fr)
+				continue
+			}
+			merged := scheduledrun.MergeJSONObject(br, tr, fr)
+			if firstSummary && !tr.CompletedAt.IsZero() {
+				merged.CompletedAt = scheduledrun.NextMonotonicTime(tr.CompletedAt, freshMax)
+				freshMax = merged.CompletedAt
+			} else if br.CompletedAt.IsZero() && !fr.CompletedAt.IsZero() {
+				merged.CompletedAt = fr.CompletedAt
+			} else if br.CompletedAt.IsZero() && !merged.CompletedAt.IsZero() {
+				merged.CompletedAt = scheduledrun.NextMonotonicTime(merged.CompletedAt, freshMax)
+				freshMax = merged.CompletedAt
+			}
+			if strings.TrimSpace(br.Summary) == "" && strings.TrimSpace(fr.Summary) != "" {
+				merged.Summary = fr.Summary
+			}
+			if fr.Quiet {
+				merged.Quiet, merged.QuietRev, merged.QuietAt = true, fr.QuietRev, fr.QuietAt
+				if strings.TrimSpace(fr.Summary) != "" {
+					merged.Summary = fr.Summary
+				}
+			}
+			merged.ConclusionRelayed = merged.ConclusionRelayed || fr.ConclusionRelayed || tr.ConclusionRelayed
+			out = append(out, merged)
 			continue
 		}
 		out = append(out, fr)
 	}
 	for _, tr := range target {
-		if _, hadBase := baseByID[tr.ID]; !hadBase && !seen[tr.ID] {
-			out = append(out, tr)
+		if seen[tr.ID] {
+			continue
+		}
+		br, hadBase := baseByID[tr.ID]
+		// Preserve both newly added runs and evicted unresolved runs committing their first terminal settlement (B09).
+		if !hadBase || (!settingJSONEqual(br, tr) && br.Phase.Unresolved() && !tr.Phase.Unresolved()) {
+			tt := tr
+			if (!hadBase || br.CompletedAt.IsZero()) && !tt.CompletedAt.IsZero() {
+				tt.CompletedAt = scheduledrun.NextMonotonicTime(tt.CompletedAt, freshMax)
+				freshMax = tt.CompletedAt
+			}
+			out = append(out, tt)
 			seen[tr.ID] = true
 		}
 	}
@@ -245,32 +260,128 @@ func mergeFailureNoticeBookDelta(base, target, fresh failureNoticeBook) failureN
 	return out
 }
 
-// saveRunsLocked persists sc.runs using row-revision CAS with conflict re-read and replay when supported.
-// Caller must hold sc.mu.
+// saveRunsLocked persists sc.Runs using row-revision CAS with conflict re-read and replay when supported.
+// Caller must hold sc.Mu.
 func (c *Component) saveRunsLocked(ctx context.Context, sc *Schedule) error {
+	return c.saveRunsCandidateLocked(ctx, sc, sc.Runs, true)
+}
+
+func preserveTransientRunFields(dst, src []ScheduleRun) {
+	byID := make(map[string]ScheduleRun, len(src))
+	for _, r := range src {
+		byID[r.ID] = r
+	}
+	for i := range dst {
+		if prev, ok := byID[dst[i].ID]; ok {
+			dst[i].backoffCode, dst[i].emptyAnswer, dst[i].transientAttempt, dst[i].transientRetrying, dst[i].fallbackFrom, dst[i].NoticeOrigin, dst[i].NoticeOriginSet =
+				prev.backoffCode, prev.emptyAnswer, prev.transientAttempt, prev.transientRetrying, prev.fallbackFrom, prev.NoticeOrigin, prev.NoticeOriginSet
+		}
+	}
+}
+
+var (
+	errRunNotPersisted = errors.New("schedule run not found in persisted history")
+	errNoOpRunPatch    = errors.New("schedule run patch already satisfied")
+)
+
+func (c *Component) saveSingleRunPatchLocked(ctx context.Context, sc *Schedule, match func(ScheduleRun) bool, patch func(*ScheduleRun)) error {
+	return c.saveSingleRunPatchWithRunsLocked(ctx, sc, match, func(r *ScheduleRun, _ []ScheduleRun) { patch(r) })
+}
+
+func (c *Component) saveSingleRunUpsertLocked(ctx context.Context, sc *Schedule, fallback ScheduleRun, match func(ScheduleRun) bool, patch func(*ScheduleRun)) error {
+	return c.saveSingleRunPatchOrUpsertLocked(ctx, sc, &fallback, match, func(r *ScheduleRun, _ []ScheduleRun) { patch(r) })
+}
+
+func (c *Component) saveSingleRunPatchWithRunsLocked(ctx context.Context, sc *Schedule, match func(ScheduleRun) bool, patch func(*ScheduleRun, []ScheduleRun)) error {
+	return c.saveSingleRunPatchOrUpsertLocked(ctx, sc, nil, match, patch)
+}
+
+func (c *Component) saveSingleRunPatchOrUpsertLocked(ctx context.Context, sc *Schedule, fallback *ScheduleRun, match func(ScheduleRun) bool, patch func(*ScheduleRun, []ScheduleRun)) error {
+	if c.host.Store() == nil {
+		return nil
+	}
+	applyTo := func(base []ScheduleRun) ([]ScheduleRun, bool) {
+		next := cloneRuns(base)
+		if idx := slices.IndexFunc(next, match); idx >= 0 {
+			patch(&next[idx], next)
+			return next, true
+		}
+		if fallback == nil {
+			return nil, false
+		}
+		next = append(next, *fallback)
+		patch(&next[len(next)-1], next)
+		return trimRuns(next, sc.Tasks), true
+	}
+	src := sc.persistedRuns
+	if !sc.persistedRunsLoaded && len(src) == 0 {
+		src = sc.Runs
+	}
+	candidate, ok := applyTo(src)
+	if !ok {
+		return errRunNotPersisted
+	}
+	replay := func(fresh []ScheduleRun) ([]ScheduleRun, error) {
+		next, found := applyTo(fresh)
+		if !found {
+			return nil, errRunNotPersisted
+		}
+		if settingJSONEqual(fresh, next) {
+			return nil, errNoOpRunPatch
+		}
+		return next, nil
+	}
+	if err := c.saveRunsCandidateReplayLocked(ctx, sc, candidate, false, replay); err != nil {
+		return err
+	}
+	if _, isCAS := c.host.Store().(settingRevisionCAS); !isCAS {
+		if i := slices.IndexFunc(sc.Runs, match); i >= 0 {
+			patch(&sc.Runs[i], sc.Runs)
+		}
+	}
+	return nil
+}
+
+// saveRunsCandidateLocked persists an explicit runs snapshot via CAS. When syncLive is false, sc.persistedRuns
+// and sc.runsRev advance and sc.Runs rebases onto the committed snapshot without flushing uncommitted mutations.
+func (c *Component) saveRunsCandidateLocked(ctx context.Context, sc *Schedule, target []ScheduleRun, syncLive bool) error {
+	return c.saveRunsCandidateReplayLocked(ctx, sc, target, syncLive, nil)
+}
+
+func (c *Component) saveRunsCandidateReplayLocked(ctx context.Context, sc *Schedule, target []ScheduleRun, syncLive bool, replay func([]ScheduleRun) ([]ScheduleRun, error)) error {
 	st := c.host.Store()
 	if st == nil {
 		return nil
 	}
 	cas, ok := st.(settingRevisionCAS)
 	if !ok {
-		err := st.PutSetting(ctx, RunsKey, sc.Runs)
+		err := st.PutSetting(ctx, RunsKey, target)
 		c.host.ObserveStoreWriteErr(err)
+		if err == nil {
+			sc.persistedRuns, sc.persistedRunsLoaded = cloneRuns(target), true
+		}
 		return err
 	}
 	base := sc.persistedRuns
-	target := cloneRuns(sc.Runs)
-	cur := target
+	cloned := cloneRuns(target)
+	cur := cloned
+	rev := sc.runsRev
 	for range maxSettingCASAttempts {
-		newRev, saved, err := cas.CompareSettingRevision(ctx, RunsKey, sc.runsRev, cur)
+		newRev, saved, err := cas.CompareSettingRevision(ctx, RunsKey, rev, cur)
 		if err != nil {
 			c.host.ObserveStoreWriteErr(err)
 			return err
 		}
 		if saved {
 			sc.runsRev = newRev
-			sc.Runs = cur
-			sc.persistedRuns = cloneRuns(cur)
+			sc.persistedRuns, sc.persistedRunsLoaded = cloneRuns(cur), true
+			if syncLive {
+				sc.Runs = cur
+			} else {
+				rebased := mergeRunsDelta(base, sc.Runs, cur, sc.Tasks)
+				preserveTransientRunFields(rebased, sc.Runs)
+				sc.Runs = rebased
+			}
 			return nil
 		}
 		var fresh []ScheduleRun
@@ -278,8 +389,30 @@ func (c *Component) saveRunsLocked(ctx context.Context, sc *Schedule) error {
 		if err != nil {
 			return err
 		}
-		cur = mergeRunsDelta(base, target, fresh, sc.Tasks)
-		sc.runsRev = freshRev
+		if replay != nil {
+			cur, err = replay(fresh)
+			if errors.Is(err, errNoOpRunPatch) || errors.Is(err, errRunNotPersisted) {
+				sc.runsRev = freshRev
+				sc.persistedRuns, sc.persistedRunsLoaded = cloneRuns(fresh), true
+				if syncLive {
+					sc.Runs = fresh
+				} else {
+					rebased := mergeRunsDelta(base, sc.Runs, fresh, sc.Tasks)
+					preserveTransientRunFields(rebased, sc.Runs)
+					sc.Runs = rebased
+				}
+				if errors.Is(err, errNoOpRunPatch) {
+					return nil
+				}
+				return err
+			}
+			if err != nil {
+				return err
+			}
+		} else {
+			cur = mergeRunsDelta(base, cloned, fresh, sc.Tasks)
+		}
+		rev = freshRev
 	}
 	return ErrScheduleCASConflict
 }
@@ -305,9 +438,10 @@ func (c *Component) saveTasksAndRunsCASLocked(ctx context.Context, sc *Schedule,
 		baseRuns := sc.persistedRuns
 		targetRuns := trimRuns(append(slices.Clone(sc.Runs), addedRuns...), curTasks)
 		curRuns := cloneRuns(targetRuns)
+		tasksRev, runsRev := sc.tasksRev, sc.runsRev
 		for range maxSettingCASAttempts {
 			revs, saved, err := batch.CompareSettingsRevisions(ctx,
-				map[string]int64{TasksKey: sc.tasksRev, RunsKey: sc.runsRev},
+				map[string]int64{TasksKey: tasksRev, RunsKey: runsRev},
 				map[string]any{TasksKey: curTasks, RunsKey: curRuns})
 			if err != nil {
 				c.host.ObserveStoreWriteErr(err)
@@ -319,7 +453,7 @@ func (c *Component) saveTasksAndRunsCASLocked(ctx context.Context, sc *Schedule,
 				sc.runsRev = revs[RunsKey]
 				sc.acceptTasks(curTasks)
 				sc.Runs = curRuns
-				sc.persistedRuns = cloneRuns(curRuns)
+				sc.persistedRuns, sc.persistedRunsLoaded = cloneRuns(curRuns), true
 				return nil
 			}
 			var freshTasks []Task
@@ -336,14 +470,15 @@ func (c *Component) saveTasksAndRunsCASLocked(ctx context.Context, sc *Schedule,
 			}
 			curTasks = mergeTasksDelta(baseTasks, targetTasks, freshTasks)
 			curRuns = mergeRunsDelta(baseRuns, targetRuns, freshRuns, curTasks)
-			sc.tasksRev = freshTasksRev
-			sc.runsRev = freshRunsRev
+			tasksRev = freshTasksRev
+			runsRev = freshRunsRev
 		}
 		return ErrScheduleSave
 	}
 
+	tasksRev := sc.tasksRev
 	for range maxSettingCASAttempts {
-		newRev, saved, err := cas.CompareSettingRevision(ctx, TasksKey, sc.tasksRev, curTasks)
+		newRev, saved, err := cas.CompareSettingRevision(ctx, TasksKey, tasksRev, curTasks)
 		if err != nil {
 			c.host.ObserveStoreWriteErr(err)
 			c.host.Logf("save tasks: %v", err)
@@ -361,7 +496,7 @@ func (c *Component) saveTasksAndRunsCASLocked(ctx context.Context, sc *Schedule,
 			return ErrScheduleSave
 		}
 		curTasks = mergeTasksDelta(baseTasks, targetTasks, freshTasks)
-		sc.tasksRev = freshRev
+		tasksRev = freshRev
 	}
 	return ErrScheduleSave
 }

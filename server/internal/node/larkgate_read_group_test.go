@@ -1,3 +1,5 @@
+//go:build !node_shard || node_larkgate
+
 package node
 
 import (
@@ -24,11 +26,6 @@ var larkReadGroupCommands = []struct{ name, command string }{
 }
 
 // In the assistant's bypass mode the commands run without a card.
-func TestLarkReadGroupCommandsBypass(t *testing.T) {
-	for _, tc := range larkReadGroupCommands {
-		t.Run(tc.name, func(t *testing.T) { assertAssistantBypassClassification(t, tc.command, 0) })
-	}
-}
 
 // Outside bypass, with lark-cli rating the download a write, no Lark card is raised either: the gate lets a lone call
 // through and leaves a command with cd / mkdir to the conversation's own permission mode.

@@ -260,3 +260,14 @@ func (p drillProgram) WaitExit(t *testing.T) {
 		t.Fatal("Hub remained up after failing the committed cutover")
 	}
 }
+
+// DrillRequirements renders the preflight requirement JSON for a Hub split-table
+// reference drill. It lives in this test helper so the Hub root test package
+// keeps its size ratchet unchanged.
+func DrillRequirements(includeHub bool) string {
+	if includeHub {
+		return fmt.Sprintf(`{"format":1,"hub_from_generation":%d,"manager_from_generation":1}`,
+			db.CurrentCompatibility(db.HubMigrationTrack()).Write.Max)
+	}
+	return `{"format":1,"manager_from_generation":1}`
+}

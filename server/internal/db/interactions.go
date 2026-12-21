@@ -52,33 +52,35 @@ func (d *DB) insertInteraction(ctx context.Context, ix proto.Interaction, replac
 	if !replacePending {
 		differentOccurrence = `(` + differentOccurrence + ` AND interactions.status <> 'pending')`
 	}
-	_, err = d.pool.Exec(ctx, `INSERT INTO interactions (id, machine_id, session_id, kind, payload, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (id) DO UPDATE SET
-			machine_id = EXCLUDED.machine_id,
-			session_id = EXCLUDED.session_id,
-			kind = EXCLUDED.kind,
-			payload = EXCLUDED.payload,
-			status = 'pending',
-			resolution = NULL,
-			ended_by = '',
-			answered_via = NULL,
-			created_at = EXCLUDED.created_at,
-			resolved_at = NULL,
-			user_notified_at = NULL,
-			auto_authorized_at = NULL,
-			authorization_id = '',
-			todo_id = ''
-		WHERE (`+differentOccurrence+`) OR (
-			`+interactionOccurrenceTimeSQL("EXCLUDED.payload->>'created_at'")+` = `+
-		interactionOccurrenceTimeSQL("interactions.payload->>'created_at'")+`
-			AND interactions.status = 'cancelled' AND interactions.resolution IS NULL
-			AND NOT COALESCE((EXCLUDED.payload->>'resumable')::boolean, false)
-			AND interactions.machine_id = EXCLUDED.machine_id
-			AND interactions.session_id = EXCLUDED.session_id
-		)`,
-		ix.ID, ix.MachineID, ix.SessionID, ix.Kind, payload, ix.CreatedAt)
-	return err
+	return d.fencedWrite(ctx, "interactions", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `INSERT INTO interactions (id, machine_id, session_id, kind, payload, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			ON CONFLICT (id) DO UPDATE SET
+				machine_id = EXCLUDED.machine_id,
+				session_id = EXCLUDED.session_id,
+				kind = EXCLUDED.kind,
+				payload = EXCLUDED.payload,
+				status = 'pending',
+				resolution = NULL,
+				ended_by = '',
+				answered_via = NULL,
+				created_at = EXCLUDED.created_at,
+				resolved_at = NULL,
+				user_notified_at = NULL,
+				auto_authorized_at = NULL,
+				authorization_id = '',
+				todo_id = ''
+			WHERE (`+differentOccurrence+`) OR (
+				`+interactionOccurrenceTimeSQL("EXCLUDED.payload->>'created_at'")+` = `+
+			interactionOccurrenceTimeSQL("interactions.payload->>'created_at'")+`
+				AND interactions.status = 'cancelled' AND interactions.resolution IS NULL
+				AND NOT COALESCE((EXCLUDED.payload->>'resumable')::boolean, false)
+				AND interactions.machine_id = EXCLUDED.machine_id
+				AND interactions.session_id = EXCLUDED.session_id
+			)`,
+			ix.ID, ix.MachineID, ix.SessionID, ix.Kind, payload, ix.CreatedAt)
+		return err
+	})
 }
 
 // UpdateInteractionDeadline publishes the effective deadline of the same pending card that was inserted at created.
@@ -89,12 +91,20 @@ func (d *DB) UpdateInteractionDeadline(ctx context.Context, id string, created, 
 	if err != nil {
 		return err
 	}
-	tag, err := d.pool.Exec(ctx, `UPDATE interactions SET payload = jsonb_set(payload, '{expires_at}', $3::jsonb, false)
-		WHERE id = $1 AND created_at = $2 AND status = 'pending'`, id, created, raw)
+	var affected int64
+	err = d.fencedWrite(ctx, "interactions", func(ctx context.Context, q writerFenceQuerier) error {
+		tag, err := q.Exec(ctx, `UPDATE interactions SET payload = jsonb_set(payload, '{expires_at}', $3::jsonb, false)
+			WHERE id = $1 AND created_at = $2 AND status = 'pending'`, id, created, raw)
+		if err != nil {
+			return err
+		}
+		affected = tag.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() != 1 {
+	if affected != 1 {
 		return errors.New("interaction deadline was not recorded")
 	}
 	return nil
@@ -106,14 +116,22 @@ func (d *DB) SaveInteractionHandoff(ctx context.Context, ix proto.Interaction) e
 	if err != nil {
 		return err
 	}
-	tag, err := d.pool.Exec(ctx, `UPDATE interactions SET payload = payload || $5::jsonb
-		WHERE id = $1 AND machine_id = $2 AND session_id = $3 AND status = 'pending' AND `+
-		interactionOccurrenceTimeSQL("payload->>'created_at'")+` = `+interactionOccurrenceTimeSQL("$4::text"),
-		ix.ID, ix.MachineID, ix.SessionID, ix.CreatedAt.Format(time.RFC3339Nano), patch)
+	var affected int64
+	err = d.fencedWrite(ctx, "interactions", func(ctx context.Context, q writerFenceQuerier) error {
+		tag, err := q.Exec(ctx, `UPDATE interactions SET payload = payload || $5::jsonb
+			WHERE id = $1 AND machine_id = $2 AND session_id = $3 AND status = 'pending' AND `+
+			interactionOccurrenceTimeSQL("payload->>'created_at'")+` = `+interactionOccurrenceTimeSQL("$4::text"),
+			ix.ID, ix.MachineID, ix.SessionID, ix.CreatedAt.Format(time.RFC3339Nano), patch)
+		if err != nil {
+			return err
+		}
+		affected = tag.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() != 1 {
+	if affected != 1 {
 		return errors.New("interaction handoff was not recorded")
 	}
 	return nil
@@ -132,11 +150,13 @@ func (d *DB) InsertResolvedInteraction(ctx context.Context, ix proto.Interaction
 		return err
 	}
 	resolvedAt := time.Now().UTC()
-	_, err = d.pool.Exec(ctx, `INSERT INTO interactions
-		(id, machine_id, session_id, kind, payload, created_at, status, resolution, resolved_at, ended_by)
-		VALUES ($1, $2, $3, $4, $5, $6, 'resolved', $7, $8, $9)`,
-		ix.ID, ix.MachineID, ix.SessionID, ix.Kind, payload, ix.CreatedAt, raw, resolvedAt, EndedBy(ctx))
-	return err
+	return d.fencedWrite(ctx, "interactions", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `INSERT INTO interactions
+			(id, machine_id, session_id, kind, payload, created_at, status, resolution, resolved_at, ended_by)
+			VALUES ($1, $2, $3, $4, $5, $6, 'resolved', $7, $8, $9)`,
+			ix.ID, ix.MachineID, ix.SessionID, ix.Kind, payload, ix.CreatedAt, raw, resolvedAt, EndedBy(ctx))
+		return err
+	})
 }
 
 // MarkResolvedInteractionOutcome records the result of an operation whose skipped-card decision was inserted before
@@ -150,15 +170,23 @@ func (d *DB) MarkResolvedInteractionOutcome(ctx context.Context, id string, crea
 	if err != nil {
 		return err
 	}
-	tag, err := d.pool.Exec(ctx, `UPDATE interactions
-		SET payload = jsonb_set(payload, '{tool_input,outcome}', $3::jsonb, false),
-		auto_authorized_at = CASE WHEN $4 THEN COALESCE(auto_authorized_at, $5) ELSE auto_authorized_at END
-		WHERE id = $1 AND created_at = $2 AND status = 'resolved'`,
-		id, created, raw, outcome == "saved", at)
+	var affected int64
+	err = d.fencedWrite(ctx, "interactions", func(ctx context.Context, q writerFenceQuerier) error {
+		tag, err := q.Exec(ctx, `UPDATE interactions
+			SET payload = jsonb_set(payload, '{tool_input,outcome}', $3::jsonb, false),
+			auto_authorized_at = CASE WHEN $4 THEN COALESCE(auto_authorized_at, $5) ELSE auto_authorized_at END
+			WHERE id = $1 AND created_at = $2 AND status = 'resolved'`,
+			id, created, raw, outcome == "saved", at)
+		if err != nil {
+			return err
+		}
+		affected = tag.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() != 1 {
+	if affected != 1 {
 		return errors.New("resolved-interaction outcome was not recorded")
 	}
 	return nil
@@ -168,12 +196,20 @@ func (d *DB) MarkResolvedInteractionOutcome(ctx context.Context, id string, crea
 // resumable, which ExpireStaleInteractions reads): an ask_user question that let go of its turn and is now waited on by
 // no call (assistant/ask_release.go, #7392). false when id is not pending.
 func (d *DB) MarkInteractionResumable(ctx context.Context, id string) (bool, error) {
-	tag, err := d.pool.Exec(ctx, `UPDATE interactions SET payload = jsonb_set(payload, '{resumable}', 'true'::jsonb)
-		WHERE id = $1 AND status = 'pending'`, id)
+	var updated bool
+	err := d.fencedWrite(ctx, "interactions", func(ctx context.Context, q writerFenceQuerier) error {
+		tag, err := q.Exec(ctx, `UPDATE interactions SET payload = jsonb_set(payload, '{resumable}', 'true'::jsonb)
+			WHERE id = $1 AND status = 'pending'`, id)
+		if err != nil {
+			return err
+		}
+		updated = tag.RowsAffected() == 1
+		return nil
+	})
 	if err != nil {
 		return false, err
 	}
-	return tag.RowsAffected() == 1, nil
+	return updated, nil
 }
 
 // Who or what ended an interaction (interactions.ended_by, WithEndedBy). Only EndedByDevice is the user on one of their
@@ -237,10 +273,12 @@ func (d *DB) RecordInteractionAnswerer(ctx context.Context, id string, occurrenc
 	if err != nil {
 		return err
 	}
-	_, err = d.pool.Exec(ctx, `UPDATE interactions SET answered_via = $2
-		WHERE id = $1 AND answered_via IS NULL AND ended_by IN ('', 'device', 'extension')
-		AND ($3::timestamptz IS NULL OR created_at = $3)`, id, raw, occurrence)
-	return err
+	return d.fencedWrite(ctx, "interactions", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `UPDATE interactions SET answered_via = $2
+			WHERE id = $1 AND answered_via IS NULL AND ended_by IN ('', 'device', 'extension')
+			AND ($3::timestamptz IS NULL OR created_at = $3)`, id, raw, occurrence)
+		return err
+	})
 }
 
 // FinishInteraction records how an interaction ended, and who or what ended it when ctx says (WithEndedBy); only the
@@ -250,9 +288,11 @@ func (d *DB) FinishInteraction(ctx context.Context, id, status string, res *prot
 	if res != nil {
 		raw, _ = json.Marshal(res)
 	}
-	_, err := d.pool.Exec(ctx, `UPDATE interactions SET status = $2, resolution = $3, resolved_at = now(), ended_by = $4
-		WHERE id = $1 AND status = 'pending'`, id, status, raw, EndedBy(ctx))
-	return err
+	return d.fencedWrite(ctx, "interactions", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `UPDATE interactions SET status = $2, resolution = $3, resolved_at = now(), ended_by = $4
+			WHERE id = $1 AND status = 'pending'`, id, status, raw, EndedBy(ctx))
+		return err
+	})
 }
 
 // SkippedCodexQuestion reports an explicit skip for this exact native call. A partial answer on the computer
@@ -292,20 +332,28 @@ func (d *DB) FinishInteractionOccurrence(ctx context.Context, ix proto.Interacti
 			return false, false, err
 		}
 	}
-	tag, err := d.pool.Exec(ctx, `UPDATE interactions SET status = $2, resolution = $3, resolved_at = now(), ended_by = $13
-		WHERE id = $1 AND status = 'pending' AND machine_id = $4 AND session_id = $5 AND created_at = $6
-		AND COALESCE((payload->>'detachable')::boolean, false) = $7
-		AND (NOT $7 OR (kind = $8 AND COALESCE(payload->>'tool_name', '') = $9
-			AND COALESCE(payload->>'execution_cwd', '') = $10
-			AND COALESCE(payload->'tool_input', 'null'::jsonb) = COALESCE($11::jsonb, 'null'::jsonb)))
-		AND `+interactionOccurrenceTimeSQL("interactions.payload->>'created_at'")+` = `+
-		interactionOccurrenceTimeSQL("$12::text"),
-		ix.ID, status, raw, ix.MachineID, ix.SessionID, ix.CreatedAt, ix.Detachable, ix.Kind, ix.ToolName, ix.ExecutionCwd, input,
-		ix.CreatedAt.Format(time.RFC3339Nano), EndedBy(ctx))
+	var affected int64
+	err = d.fencedWrite(ctx, "interactions", func(ctx context.Context, q writerFenceQuerier) error {
+		tag, err := q.Exec(ctx, `UPDATE interactions SET status = $2, resolution = $3, resolved_at = now(), ended_by = $13
+			WHERE id = $1 AND status = 'pending' AND machine_id = $4 AND session_id = $5 AND created_at = $6
+			AND COALESCE((payload->>'detachable')::boolean, false) = $7
+			AND (NOT $7 OR (kind = $8 AND COALESCE(payload->>'tool_name', '') = $9
+				AND COALESCE(payload->>'execution_cwd', '') = $10
+				AND COALESCE(payload->'tool_input', 'null'::jsonb) = COALESCE($11::jsonb, 'null'::jsonb)))
+			AND `+interactionOccurrenceTimeSQL("interactions.payload->>'created_at'")+` = `+
+			interactionOccurrenceTimeSQL("$12::text"),
+			ix.ID, status, raw, ix.MachineID, ix.SessionID, ix.CreatedAt, ix.Detachable, ix.Kind, ix.ToolName, ix.ExecutionCwd, input,
+			ix.CreatedAt.Format(time.RFC3339Nano), EndedBy(ctx))
+		if err != nil {
+			return err
+		}
+		affected = tag.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		return false, false, err
 	}
-	if tag.RowsAffected() == 1 {
+	if affected == 1 {
 		return true, true, nil
 	}
 	rec, err := d.InteractionRecord(ctx, ix.ID)
@@ -369,7 +417,7 @@ func (d *DB) FinishSettingInteraction(ctx context.Context, id, status string, an
 	if err != nil {
 		return "", err
 	}
-	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+	err = d.fencedWriteTx(ctx, "interactions", func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE interactions SET status = $2, resolution = $3, resolved_at = now()
 			WHERE id = $1 AND status = 'pending' AND (payload->>'expires_at')::timestamptz > now()`, id, status, raw)
 		if err != nil || tag.RowsAffected() == 0 {
@@ -378,6 +426,9 @@ func (d *DB) FinishSettingInteraction(ctx context.Context, id, status string, an
 		outcome = status
 		if change == nil {
 			return nil
+		}
+		if change.Key == ManagerWriterLeaseKey {
+			return ErrWriterLeaseLost
 		}
 		value, err := marshalSettingJSONB(change.Key, change.Value)
 		if err != nil {
@@ -441,13 +492,21 @@ func (d *DB) LateAnswer(ctx context.Context, id string, answers map[string]strin
 	if err != nil {
 		return false, err
 	}
-	tag, err := d.pool.Exec(ctx, `UPDATE interactions SET resolved_at = now(), resolution = jsonb_build_object('late', true,
-			'answers', COALESCE(CASE WHEN resolution->>'late' = 'true' THEN resolution->'answers' END, '{}'::jsonb) || $2::jsonb) || $3::jsonb
-		WHERE id = $1 AND status = 'expired'`, id, add, extra)
+	var updated bool
+	err = d.fencedWrite(ctx, "interactions", func(ctx context.Context, q writerFenceQuerier) error {
+		tag, err := q.Exec(ctx, `UPDATE interactions SET resolved_at = now(), resolution = jsonb_build_object('late', true,
+				'answers', COALESCE(CASE WHEN resolution->>'late' = 'true' THEN resolution->'answers' END, '{}'::jsonb) || $2::jsonb) || $3::jsonb
+			WHERE id = $1 AND status = 'expired'`, id, add, extra)
+		if err != nil {
+			return err
+		}
+		updated = tag.RowsAffected() == 1
+		return nil
+	})
 	if err != nil {
 		return false, err
 	}
-	return tag.RowsAffected() == 1, nil
+	return updated, nil
 }
 
 // InteractionRecord is a past interaction with its outcome: EndedBy is who or what ended it (EndedBy*), AnsweredVia
@@ -719,19 +778,25 @@ func (d *DB) expireStaleInteractions(ctx context.Context, beforeCancel func()) (
 	// Another manager can publish or reclaim a card during recovery. Cancel only
 	// rows we saw as stale, provided they are still pending and not resumable. A
 	// current-process card inserted after this lookup is not in the stale set.
-	rows, err = d.pool.Query(ctx, cancelPendingSQL, stale)
+	err = d.fencedWrite(ctx, "interactions", func(ctx context.Context, q writerFenceQuerier) error {
+		qRows, qErr := q.Query(ctx, cancelPendingSQL, stale)
+		if qErr != nil {
+			return qErr
+		}
+		cancelled, qErr = pgx.CollectRows(qRows, func(r pgx.CollectableRow) (proto.Interaction, error) {
+			var payload []byte
+			var ix proto.Interaction
+			if err := r.Scan(&payload); err != nil {
+				return ix, err
+			}
+			return ix, json.Unmarshal(payload, &ix)
+		})
+		return qErr
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	cancelled, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (proto.Interaction, error) {
-		var payload []byte
-		var ix proto.Interaction
-		if err := r.Scan(&payload); err != nil {
-			return ix, err
-		}
-		return ix, json.Unmarshal(payload, &ix)
-	})
-	return kept, cancelled, err
+	return kept, cancelled, nil
 }
 
 // InteractionOutcome returns an interaction's status and resolution; an empty status when there is no such row.

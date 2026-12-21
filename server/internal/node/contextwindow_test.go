@@ -33,6 +33,7 @@ func TestContextWindowOf(t *testing.T) {
 		{"Gemini text model", "gemini-2.5-pro", 0, 5_000, 1_048_576},
 		{"Antigravity Flash with effort", "gemini-3.8-flash-medium", 0, 5_000, 1_048_576},
 		{"routed Gemini with effort", "route/google/Gemini-4-Neon-XHigh", 0, 5_000, 1_048_576},
+		{"Gemini Helium with effort", "gemini-helium-high", 0, 5_000, 1_048_576},
 		{"orchestrator", "gemini-pro-orchestrator-argon", 0, 5_000, 1_048_576},
 		{"GPT-OSS uses its own limit", "openai/gpt-oss-120b-medium", 0, 250_000, 131_072},
 		{"an unknown Gemini variant", "gemini-3.8-flash-custom-high", 0, 250_000, 0},
@@ -425,8 +426,7 @@ func TestRuntimeSessionManagedLauncherContextWindow(t *testing.T) {
 
 func TestClaudeDesktopUsesProcessCompactionBudget(t *testing.T) {
 	s := proto.Session{ContextTokens: 180000, ContextWindow: 1000000}
-	env := pickedEnv("CLAUDE_CODE_AUTO_COMPACT_WINDOW=500000 CLAUDE_CODE_MAX_CONTEXT_TOKENS=1000000")
-	setClaudeProcessWindow(&s, env)
+	setClaudeProcessWindow(&s, pickedEnv("CLAUDE_CODE_AUTO_COMPACT_WINDOW=500000 CLAUDE_CODE_MAX_CONTEXT_TOKENS=1000000"))
 	if s.ContextWindow != 500000 || s.ContextTokens != 180000 {
 		t.Fatal(s.ContextWindow, s.ContextTokens)
 	}

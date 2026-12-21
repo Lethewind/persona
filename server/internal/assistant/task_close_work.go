@@ -37,11 +37,11 @@ func (s *Service) taskCloseWorkSnapshot(t Todo, now time.Time) *taskCloseWork {
 		if a.ReleasedAt != nil || a.DismissedAt != nil || a.SessionID == "" {
 			continue
 		}
-		m, known := s.deviceSummaryNoDB(a.MachineID)
+		m, known := s.logicalHistory().DeviceSummaryNoDB(a.MachineID)
 		if !known || !m.Online {
 			continue
 		}
-		c, ok := s.nodeSessionNoDB(a.MachineID, a.SessionID)
+		c, ok := s.logicalHistory().NodeSessionNoDB(a.MachineID, a.SessionID)
 		if !ok || c.Status == proto.StatusOffline || c.State == proto.StateOffline || c.Archived {
 			continue
 		}

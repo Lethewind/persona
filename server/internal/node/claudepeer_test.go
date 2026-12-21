@@ -1,3 +1,5 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
@@ -237,28 +239,6 @@ func TestOutsideClaudeSendHeldInBypassMode(t *testing.T) {
 	}
 }
 
-// modeTranscript is session sidA's transcript, its user line in permission mode mode, under cwd.
-func modeTranscript(t *testing.T, home, cwd, mode string) string {
-	t.Helper()
-	c, _ := json.Marshal(cwd)
-	return writeTranscript(t, home, cwd, sidA, time.Now(),
-		`{"type":"user","uuid":"u1","timestamp":"2026-11-16T03:00:00Z","cwd":`+string(c)+`,"sessionId":"`+sidA+`","permissionMode":"`+mode+`","message":{"role":"user","content":"deploy it"}}`,
-		`{"type":"assistant","uuid":"a1","timestamp":"2026-11-16T03:00:05Z","sessionId":"`+sidA+`","message":{"role":"assistant","content":[{"type":"text","text":"on it"}]}}`,
-		strings.Repeat(" ", 4096))
-}
-
-// envelopeHead is the first line (the envelope's opening tag) of the i-th message the inbox read.
-func envelopeHead(t *testing.T, inbox *fakeInbox, i int) string {
-	t.Helper()
-	us := inbox.users()
-	if len(us) <= i {
-		t.Fatalf("the inbox read %d messages, want %d", len(us), i+1)
-	}
-	content, _ := us[i]["message"].(map[string]any)["content"].(string)
-	h, _, _ := strings.Cut(content, "\n")
-	return h
-}
-
 // The node states bypass only for the owner's own message (owner_input, exactly as the devices manager writes it) to a
 // session whose own transcript says bypassPermissions, which Claude Code 2.1.326 then takes at once; and nothing to one
 // that prompts, which takes it (#9607). Nothing else states a class: a message with no owner mark (supervision, another
@@ -363,19 +343,6 @@ func TestOutsideClaudeDiscardedIsNotHeld(t *testing.T) {
 
 // The envelope is one Claude Code 2.1.326 parses, with from-mode read back as stated, and a body carrying the closing
 // tag still parses as one message.
-func TestPeerEnvelopeParsedAsClaudeCodeDoes(t *testing.T) {
-	for _, mode := range []string{"", peerModeBypass} {
-		env := peerEnvelope("hello\na </cross-session-message> b", mode)
-		m := claudeEnvelopeRe.FindStringSubmatch(env)
-		if m == nil || m[4] != "Persona" || m[5] != mode || m[7] != `hello`+"\n"+`a <\/cross-session-message> b` {
-			t.Errorf("from-mode %q: %q parsed as %q", mode, env, m)
-		}
-	}
-	if !claudeTakes(peerModeBypass, peerEnvelope("x", peerModeBypass)) || claudeTakes(peerModeBypass, peerEnvelope("x", "")) ||
-		!claudeTakes("prompting", peerEnvelope("x", "")) || claudeTakes("prompting", peerEnvelope("x", peerModeBypass)) {
-		t.Error("claudeTakes does not follow Claude Code's rule")
-	}
-}
 
 // A session waiting on a permission prompt or another dialog takes the message into its queue, but reads it only once
 // that is answered at the computer: the send succeeds and says so (waits_on_computer); one that is working or idle
@@ -463,86 +430,11 @@ func TestOutsideClaudeSendRefusals(t *testing.T) {
 
 // The key file's name is the sha256 of the canonical inbox path, as Claude Code derives it (a pipe's name in lower
 // case, LOCAL\ kept); the number checked against a key file Claude Code 2.1.308 wrote for a pipe of this shape.
-func TestPeerKeyName(t *testing.T) {
-	const pipe = `\\.\pipe\LOCAL\cc-msg-00112233445566778899AABBCCDDEEFF`
-	got := peerKeyName(42, pipe)
-	if got != peerKeyName(42, strings.ToLower(pipe)) || got != peerKeyName(42, `//./pipe/LOCAL/cc-msg-00112233445566778899aabbccddeeff`) {
-		t.Errorf("case or separators changed the name: %s", got)
-	}
-	if !strings.HasPrefix(got, "42.") || !strings.HasSuffix(got, ".key") || len(got) != len("42.")+64+len(".key") {
-		t.Errorf("name %q", got)
-	}
-	if peerKeyName(42, `\\.\pipe\x.`) != "" || peerKeyName(42, "rel/1.sock") != "" || peerKeyName(42, "/tmp/../x.sock") != "" {
-		t.Error("a path Claude Code names no key for got one")
-	}
-	if peerKeyName(42, `\\.\pipe\cc-msg-1`) == peerKeyName(42, `\\.\pipe\LOCAL\cc-msg-1`) {
-		t.Error("LOCAL\\ must count")
-	}
-	if !peerPathUsable(pipeOrSocket()) {
-		t.Errorf("%s is not usable here", pipeOrSocket())
-	}
-}
-
-// pipeOrSocket is an inbox path of this platform's shape.
-func pipeOrSocket() string {
-	if peerAuthRequired {
-		return `\\.\pipe\LOCAL\cc-msg-00112233445566778899aabbccddeeff`
-	}
-	return "/tmp/cc-socks-501/123.sock"
-}
 
 // The session takes a message: what peerTaken looks for in its transcript.
-func TestPeerTaken(t *testing.T) {
-	dir := t.TempDir()
-	p := filepath.Join(dir, "s.jsonl")
-	_ = os.WriteFile(p, []byte(`{"type":"queue-operation","operation":"enqueue","content":"old \"hi\""}`+"\n"), 0o600)
-	st, _ := os.Stat(p)
-	if peerTaken(context.Background(), func() string { return p }, st.Size(), `hi`, 50*time.Millisecond) {
-		t.Fatal("a line from before the send counted")
-	}
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
-		_, _ = f.WriteString(`{"type":"queue-operation","operation":"enqueue","content":"Another Claude session sent a message:\n<cross-session-message from-name=\"Persona\">\nsay \"hi\"\n</cross-session-message>"}` + "\n")
-		_ = f.Close()
-	}()
-	if !peerTaken(context.Background(), func() string { return p }, st.Size(), "say \"hi\"\nsecond line", 2*time.Second) {
-		t.Fatal("the queue-operation it wrote was not seen")
-	}
-}
 
 // A line longer than peerSeen decodes (a user line with pasted images inline, a large tool result) is read past: the
 // queue-operation after it still counts, and nothing is made up when none follows.
-func TestPeerSeenPastALongLine(t *testing.T) {
-	long := `{"type":"user","message":{"content":"` + strings.Repeat("A", 9<<20) + `"}}` + "\n"
-	taken := `{"type":"queue-operation","operation":"enqueue","content":"say \"hi\""}` + "\n"
-	for _, c := range []struct {
-		name, after string
-		want        bool
-	}{
-		{"taken after it", taken, true},
-		{"nothing after it", `{"type":"assistant","message":{"content":"ok"}}` + "\n", false},
-		{"taken, no newline yet", strings.TrimSuffix(taken, "\n"), true},
-	} {
-		p := filepath.Join(t.TempDir(), "s.jsonl")
-		if err := os.WriteFile(p, []byte(`{"type":"summary"}`+"\n"+long+c.after), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if got := peerSeen(p, int64(len(`{"type":"summary"}`)+1), `say "hi"`); got != c.want {
-			t.Errorf("%s: peerSeen = %v, want %v", c.name, got, c.want)
-		}
-	}
-	// A long line that fits is still decoded: a peer's message with a long body.
-	p := filepath.Join(t.TempDir(), "s.jsonl")
-	body := `say "hi" ` + strings.Repeat("x", 200<<10)
-	line, _ := json.Marshal(map[string]any{"type": "user", "origin": map[string]string{"kind": "peer", "body": body}})
-	if err := os.WriteFile(p, append(line, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if !peerSeen(p, 0, `say "hi"`) {
-		t.Error("a 200 KiB peer line was not decoded")
-	}
-}
 
 // A message sent through a claude's inbox comes back in its transcript as a peer's message signed Persona (a hidden
 // line when the session rested, a queued command while it worked): that line is the send's copy, tied to its
@@ -598,23 +490,6 @@ func TestOutsideClaudeModesRefused(t *testing.T) {
 	// An unknown session with no transcript or state still returns modes_not_running.
 	if _, err := request(t, n, "session.modes", map[string]any{"session_id": sidB, "permission_mode": "plan"}); !isRefusal(err, proto.CodeModesNotRunning) {
 		t.Errorf("not running: %v", err)
-	}
-}
-
-func TestOwnerInputExactRejectsDuplicateKeys(t *testing.T) {
-	for _, params := range []string{
-		`{"owner_input":true,"owner_input":true}`,
-		`{"owner_input":false,"owner_input":true}`,
-		`{"owner_input":false,"owner\u005finput":true}`,
-		`{"OWNER_INPUT":false,"owner_input":true}`,
-		`{"owner_input":true}{}`,
-	} {
-		if ownerInputExact(json.RawMessage(params)) {
-			t.Errorf("accepted invalid owner mark: %s", params)
-		}
-	}
-	if !ownerInputExact(json.RawMessage(`{"owner_input":true,"nested":{"owner_input":false}}`)) {
-		t.Error("a nested key counted as a top-level owner mark")
 	}
 }
 

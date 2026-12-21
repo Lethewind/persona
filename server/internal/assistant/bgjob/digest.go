@@ -25,7 +25,9 @@ func DigestEntry(ctx context.Context, h Host, wake w.Wake, kind, to, web string)
 	if err != nil {
 		return empty, false, !errors.Is(err, pgx.ErrNoRows)
 	}
-	if !j.Enabled || j.Shadow || j.SupervisorID != wake.Supervisor || j.IncidentSeq != wake.IncidentSeq || j.AlertState != wake.AlertState {
+	if !j.Enabled || j.Shadow || j.SupervisorID != wake.Supervisor || j.IncidentSeq != wake.IncidentSeq ||
+		(j.AlertState != wake.AlertState &&
+			!(stallChain(j.AlertState) && stallChain(wake.AlertState))) {
 		return empty, false, false
 	}
 	if muted(ctx, st) {
@@ -51,7 +53,11 @@ func DigestEntry(ctx context.Context, h Host, wake w.Wake, kind, to, web string)
 	} else if to != string(j.SupervisorID) {
 		return empty, false, false
 	}
-	detail := fmt.Sprintf("job_id=%s incident_seq=%d supervisor=%s state=%s reason=%s %s %s", j.ID, j.IncidentSeq, j.SupervisorID, j.AlertState, j.ReasonCode, j.Summary, j.ActionHint)
+	latestReason := j.LatestReasonCode
+	if latestReason == "" {
+		latestReason = j.ReasonCode
+	}
+	detail := fmt.Sprintf("job_id=%s incident_seq=%d supervisor=%s state=%s episode_reason=%s latest_reason=%s %s %s", j.ID, j.IncidentSeq, j.SupervisorID, j.AlertState, j.ReasonCode, latestReason, j.Summary, j.ActionHint)
 	source := j.ProbeSpec.JobKey
 	if source == "" {
 		source = j.ProbeSpec.Source
@@ -62,12 +68,8 @@ func DigestEntry(ctx context.Context, h Host, wake w.Wake, kind, to, web string)
 	if source != "" {
 		detail += fmt.Sprintf(" source=%s", source)
 	}
-	stoppedAt := j.IncidentOpenedAt
-	if j.StoppedAt != nil {
-		stoppedAt = j.StoppedAt
-	}
-	if stoppedAt != nil {
-		detail += fmt.Sprintf(" stopped_for=%d minutes", max(0, int(time.Since(*stoppedAt).Minutes())))
+	if wording, since := incidentDuration(j); since != nil {
+		detail += fmt.Sprintf(" %s %d minutes", wording, max(0, int(time.Since(*since).Minutes())))
 	}
 	switch {
 	case j.AlertState == "failed" || j.ObservedState == w.StateFailed:
@@ -91,4 +93,35 @@ func DigestEntry(ctx context.Context, h Host, wake w.Wake, kind, to, web string)
 		title = source
 	}
 	return prompts.SuperviseEntry{Kind: kind, Title: title, Detail: detail, Link: h.JobLink(ctx, web, string(j.SupervisorID))}, true, false
+}
+
+func stallChain(state string) bool {
+	return state == "stalled" || state == "resting_overdue"
+}
+
+// incidentDuration names the interval that the timestamp actually proves.
+// Only paused/unavailable observations may say "stopped"; waiting, stalled,
+// failed and probe states use their own wording. The raw timestamps stay in
+// the structured job model and do not affect notification cadence.
+func incidentDuration(j w.Job) (string, *time.Time) {
+	wording := "incident open for"
+	switch {
+	case j.AlertState == string(w.StateWaitingConfirmation) || j.ObservedState == w.StateWaitingConfirmation:
+		wording = "waiting for confirmation for"
+	case j.AlertState == "failed" || j.ObservedState == w.StateFailed:
+		wording = "failed for"
+	case j.ObservedState == w.StatePaused || j.ObservedState == w.StateUnavailable:
+		wording = "stopped for"
+	case j.AlertState == "stalled":
+		wording = "stalled for"
+	case j.AlertState == "probe_error":
+		wording = "failing for"
+	case j.AlertState == "resting_overdue":
+		wording = "overdue for"
+	}
+	since := j.IncidentOpenedAt
+	if (wording == "stopped for" || wording == "failed for") && j.StoppedAt != nil {
+		since = j.StoppedAt
+	}
+	return wording, since
 }

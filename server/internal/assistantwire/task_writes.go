@@ -97,32 +97,9 @@ func IsTaskItemRoute(pattern string) bool {
 	return strings.HasPrefix(path, "/api/v1/tasks/{id}")
 }
 
-// TaskWritten is the committed row returned by a Task write. The detail API
-// supplies the live execution projection and related records.
-type TaskWritten struct {
-	ID         TaskID        `json:"id"`
-	Manager    TaskManagerID `json:"manager"`
-	Title      TaskTitle     `json:"title"`
-	Notes      string        `json:"notes"`
-	CreatedAt  time.Time     `json:"created_at"`
-	UpdatedAt  time.Time     `json:"updated_at"`
-	DoneAt     time.Time     `json:"done_at,omitzero"`
-	ReopenedAt time.Time     `json:"reopened_at,omitzero"`
-	SeenAt     time.Time     `json:"seen_at,omitzero"`
-	// CancelledAt is when the task was cancelled, normalized with the same boundary rule as TaskSummary: a legacy
-	// cancellation whose own marker was never stored borrows the closed row's done_at. Absent while open.
-	CancelledAt time.Time `json:"cancelled_at,omitzero"`
-	// DueAt is the task's due moment; absent when no due time is set. This is the moment scalar, not the personal
-	// due_date day field, which the Core Task contract deliberately does not carry.
-	DueAt time.Time `json:"due_at,omitzero"`
-	// Project is the slug of the project the task belongs to; absent when it belongs to no project.
-	Project string `json:"project,omitempty"`
-	// Priority is the closed Core Task priority; the projection maps the stored vocabulary onto the set instead of
-	// passing a bare string through. The empty default is omitted.
-	Priority    CoreTaskPriority `json:"priority,omitempty"`
-	Quiet       bool             `json:"quiet"`
-	ExternalRun *TaskExternalRun `json:"external_run,omitempty"`
-}
+// TaskWritten is generated from schema/wire/task-core.schema.json (task_core_gen.go); the shared schema is the single
+// source of its field set and closed priority vocabulary for every platform. TaskWriteReply below stays hand-written
+// because its `still_running` member references the todo-view contract.
 
 type TaskWriteReply struct {
 	Task TaskWritten `json:"task"`

@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The session lists the apps get (docs/protocol/protocol.md "Session deltas", docs/server/server.md "Traffic pushed to the app"). An app that asks for
@@ -50,38 +51,6 @@ func encodeSessions(list []proto.Session) []sentSession {
 
 func encodeStamped(list []proto.Session, manager string) []sentSession {
 	return sessioncache.EncodeStamped(list, manager)
-}
-
-func encodeRows(list []proto.Session, stamp bool, manager string, size int) []sentSession {
-	return sessioncache.EncodeRows(list, stamp, manager, size)
-}
-
-func listRow(s *proto.Session, stamp bool, manager string) []byte {
-	return sessioncache.ListRow(s, stamp, manager)
-}
-
-func sessionsMessage(machine string, list []sentSession) []byte {
-	return sessioncache.SessionsMessage(machine, list)
-}
-
-func forDelta(list []sentSession, have map[string][]byte) []sentSession {
-	return sessioncache.ForDelta(list, have)
-}
-
-func sessionsDelta(machine string, list []sentSession, have map[string][]byte) ([]byte, map[string][]byte) {
-	return sessioncache.Delta(machine, list, have)
-}
-
-func unchanged(list []sentSession, have map[string][]byte) bool {
-	return sessioncache.Unchanged(list, have)
-}
-
-func sameSessions(a, b []sentSession) bool {
-	return sessioncache.SameRows(a, b)
-}
-
-func allAsIs(list []sentSession) bool {
-	return sessioncache.AllAsIs(list)
 }
 
 // encodeKept keeps the Machine method name as the root white-box tests and call sites use it; the row book lives
@@ -146,6 +115,7 @@ func (h *Hub) broadcastSessions(m *Machine, list []proto.Session) {
 	var deltaBuf [4]delta
 	deltas := deltaBuf[:0]
 	var hint *listHint
+	var localized sessioncache.AttentionFrames
 	for i := range targets {
 		t := &targets[i]
 		if t.listMode {
@@ -183,6 +153,9 @@ func (h *Hub) broadcastSessions(m *Machine, list []proto.Session) {
 				}
 			}
 			t.out = projected[k]
+		}
+		if t.out != nil {
+			t.out = localized.For(t.c.lang(), t.out)
 		}
 	}
 	h.mu.Lock()
@@ -226,13 +199,24 @@ func (h *Hub) broadcastSessions(m *Machine, list []proto.Session) {
 	}
 }
 
-// snapshotSessions sends a delta app that just connected a machine's whole list (without the Codex history), what
-// later deltas build on. Under sessionsMu, so no delta for the machine can come between the list and the record.
+// snapshotSessions orders the initial list with broadcasts. Only delta clients need a baseline.
 func (h *Hub) snapshotSessions(c *client, m *Machine) {
 	h.sessionsMu.Lock()
 	defer h.sessionsMu.Unlock()
 	kept := m.keptSessions()
-	shown := sessioncache.ForDelta(m.kept.Encode(h.shown(m.cfg.ID, kept), h.machineOwner(m.cfg.ID), m.rawsFor(kept)), nil)
+	visible := h.shown(m.cfg.ID, kept)
+	rows := m.kept.Encode(visible, h.machineOwner(m.cfg.ID), m.rawsFor(kept))
+	var localized sessioncache.AttentionFrames
+	if !c.delta {
+		if visible == nil {
+			c.sendJSON(proto.NewSessionsEvent(wireids.MachineID(m.cfg.ID), nil))
+		} else if len(rows) == len(visible) { // sendJSON dropped the frame on any bad row
+			c.queue(localized.For(c.lang(), sessioncache.SessionsMessage(m.cfg.ID, rows)))
+		}
+		return
+	}
+	// A language change can refresh a connected client after a live row became history.
+	shown := sessioncache.ForDelta(rows, c.have[m.cfg.ID])
 	have := make(map[string][]byte, len(shown))
 	for _, s := range shown {
 		have[s.ID] = s.Listed()
@@ -246,7 +230,7 @@ func (h *Hub) snapshotSessions(c *client, m *Machine) {
 	}
 	h.mu.Unlock()
 	c.have[m.cfg.ID] = have
-	c.queue(sessioncache.SessionsMessage(m.cfg.ID, shown))
+	c.queue(localized.For(c.lang(), sessioncache.SessionsMessage(m.cfg.ID, shown)))
 }
 
 // mapIdentity is which map have is (a map value is a pointer): the apps' maps are never changed once handed out (a

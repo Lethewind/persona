@@ -1,110 +1,29 @@
 package node
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
-	"slices"
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
-	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 )
-
-// desktopAllowedTools is the narrow Phase 1 allowlist of Persona tools open to Antigravity Desktop-opened
-// conversations. Enforced unconditionally server-side in node on mcp.tools, mcp.call, cli.call, and runtime RPCs.
-var desktopAllowedTools = []string{
-	assistantwire.ArtifactToolName,
-}
 
 var (
 	desktopVerifyTimeout  = 3 * time.Second
 	desktopResolveTimeout = 4 * time.Second
 	desktopOwnWaitTimeout = 500 * time.Millisecond
 	desktopPublishTimeout = 2 * time.Second
+
+	isDesktopAllowedTool                 = runtimeextras.IsDesktopAllowedTool
+	desktopDisallowedToolMsg             = runtimeextras.DesktopDisallowedToolMsg
+	desktopCompanionOfflineMsg           = runtimeextras.DesktopCompanionOfflineMsg
+	desktopSessionUnavailableMsg         = runtimeextras.DesktopSessionUnavailableMsg
+	webPublishVerifiedSessionRequiredMsg = runtimeextras.WebPublishVerifiedSessionRequiredMsg
+	filterDesktopMCPTools                = runtimeextras.FilterDesktopMCPTools
+	canonicalJSONSHA256                  = runtimeextras.CanonicalJSONSHA256
 )
-
-func isDesktopAllowedTool(name string) bool {
-	return slices.Contains(desktopAllowedTools, compat.MCPToolIdentity(name))
-}
-
-func desktopDisallowedToolMsg(tool string) string {
-	return fmt.Sprintf(
-		"%s is not available in Antigravity Desktop conversations (allowed tools: %s). Use Persona Assistant or a Persona-managed Agent session for this tool.",
-		tool, strings.Join(desktopAllowedTools, ", "),
-	)
-}
-
-func desktopCompanionOfflineMsg(tool string) string {
-	return fmt.Sprintf(
-		"%s is unavailable in Antigravity Desktop: the Antigravity Desktop companion is not connected to the Persona node on this computer. Check that Persona Link / persona-node is running.",
-		tool,
-	)
-}
-
-func desktopSessionUnavailableMsg(tool string) string {
-	return fmt.Sprintf(
-		"%s is unavailable: this Antigravity Desktop conversation is no longer active or could not be uniquely identified. Continue the conversation in Antigravity Desktop and try again.",
-		tool,
-	)
-}
-
-func webPublishVerifiedSessionRequiredMsg() string {
-	return assistantwire.ArtifactToolName + " requires a verified local Persona session: run it from Persona Assistant, a Persona-managed Agent session, or an active Antigravity Desktop conversation with Persona Link / persona-node running on this computer."
-}
-
-// filterDesktopMCPTools enforces the Desktop tool allowlist and clears folding/deferred loading so allowed
-// Desktop tools are advertised directly without meta-tool folding.
-func filterDesktopMCPTools(res *assistantwire.MCPToolsReply) {
-	if res == nil {
-		return
-	}
-	res.Folding = false
-	if res.Tools == nil {
-		return
-	}
-	kept := make([]proto.Tool, 0, len(res.Tools))
-	for _, t := range res.Tools {
-		if !isDesktopAllowedTool(t.Name) {
-			continue
-		}
-		t.DeferLoading = false
-		kept = append(kept, t)
-	}
-	res.Tools = kept
-}
-
-// canonicalJSONSHA256 hashes JSON arguments after canonicalizing object key order without HTML escaping,
-// matching integrations/antigravity/lib/desktop.js's sha256CanonicalArgs byte-for-byte.
-func canonicalJSONSHA256(raw json.RawMessage) string {
-	trimmed := bytes.TrimSpace(raw)
-	var v any
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		v = map[string]any{}
-	} else {
-		dec := json.NewDecoder(bytes.NewReader(trimmed))
-		dec.UseNumber()
-		if err := dec.Decode(&v); err != nil {
-			return ""
-		}
-		if v == nil {
-			v = map[string]any{}
-		}
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return ""
-	}
-	sum := sha256.Sum256(bytes.TrimRight(buf.Bytes(), "\n"))
-	return hex.EncodeToString(sum[:])
-}
 
 // detectAgyDesktopLineage reports whether process lineage line descends from an Antigravity Desktop host process.
 // When isDesktop is true and conn is nil, a verified live Desktop host PID was found in line but no local
@@ -125,15 +44,7 @@ func (n *Node) detectAgyDesktopLineage(line []int) (conn *runtimeConn, runtimeId
 	if len(hosts) == 0 {
 		return nil, -1, false
 	}
-	bestIdx := -1
-	for _, hp := range hosts {
-		if hp <= 1 {
-			continue
-		}
-		if idx := slices.Index(line, hp); idx > 0 && (bestIdx < 0 || idx < bestIdx) {
-			bestIdx = idx
-		}
-	}
+	bestIdx := runtimeextras.EarliestLineageIndex(line, hosts)
 	if bestIdx < 0 {
 		return nil, -1, false
 	}
@@ -162,26 +73,11 @@ func (n *Node) logDesktopToolDecision(sessionID, tool, transport, tier, outcome 
 }
 
 func (n *Node) canonicalDesktopSessionCandidate(h *runtimeConn, rawOrID string) string {
-	rawOrID = strings.TrimSpace(rawOrID)
-	if rawOrID == "" {
-		return ""
+	var uniqueLive func(string) string
+	if n.runtimes != nil {
+		uniqueLive = func(suffix string) string { return n.runtimes.uniqueLiveSessionWithSuffix(h, suffix) }
 	}
-	if uuidRe.MatchString(rawOrID) {
-		lower := strings.ToLower(rawOrID)
-		if n.runtimes != nil {
-			if live := n.runtimes.uniqueLiveSessionWithSuffix(h, "-"+lower); live != "" {
-				return live
-			}
-		}
-		return agyDesktopPrefix + lower
-	}
-	if raw, ok := strings.CutPrefix(rawOrID, agyDesktopPrefix); ok && uuidRe.MatchString(raw) {
-		return agyDesktopPrefix + strings.ToLower(raw)
-	}
-	if runtimeSessionID(rawOrID) {
-		return rawOrID
-	}
-	return ""
+	return runtimeextras.CanonicalDesktopSessionCandidate(rawOrID, uuidRe.MatchString, runtimeSessionID, uniqueLive)
 }
 
 func (n *Node) waitForDesktopLiveOwnership(ctx context.Context, h *runtimeConn, sessionID string) bool {
@@ -219,11 +115,22 @@ func (n *Node) syncDesktopPublishedSessions(ctx context.Context) {
 	}
 }
 
+func (n *Node) confirmDesktopSessionLiveAtGen(ctx context.Context, h *runtimeConn, sid string, gen uint64, wasOwned bool) bool {
+	if !n.waitForDesktopLiveOwnership(ctx, h, sid) || !n.runtimes.ownsLiveAtGen(h, sid, gen) {
+		return false
+	}
+	if !wasOwned {
+		n.syncDesktopPublishedSessions(ctx)
+	}
+	return n.runtimes.ownsLiveAtGen(h, sid, gen)
+}
+
 func (n *Node) verifyDesktopSessionLive(ctx context.Context, h *runtimeConn, sessionID string) (string, bool) {
 	if n == nil || n.runtimes == nil || h == nil || sessionID == "" {
 		return "", false
 	}
-	wasOwned := n.runtimes.ownsLive(h, sessionID)
+	gen := h.profileGeneration()
+	wasOwned := n.runtimes.ownsLiveAtGen(h, sessionID, gen)
 	if !h.supportsVerifySession() || h.peer == nil {
 		return sessionID, wasOwned
 	}
@@ -233,38 +140,25 @@ func (n *Node) verifyDesktopSessionLive(ctx context.Context, h *runtimeConn, ses
 		Active    bool   `json:"active"`
 		SessionID string `json:"session_id"`
 	}
-	if err := h.peer.Call(callCtx, "session.verify", map[string]any{"session_id": sessionID}, &reply); err != nil {
-		return "", false
-	}
-	if !reply.Active {
+	if err := h.peer.Call(callCtx, "session.verify", map[string]any{"session_id": sessionID}, &reply); err != nil || !reply.Active || h.profileGeneration() != gen {
 		return "", false
 	}
 	resolved := strings.TrimSpace(reply.SessionID)
 	if resolved == "" {
 		resolved = sessionID
 	}
-	if !n.waitForDesktopLiveOwnership(ctx, h, resolved) {
+	if !n.confirmDesktopSessionLiveAtGen(ctx, h, resolved, gen, wasOwned) {
 		return "", false
-	}
-	if !wasOwned {
-		n.syncDesktopPublishedSessions(ctx)
 	}
 	return resolved, true
 }
 
-func (n *Node) resolveDesktopCall(ctx context.Context, h *runtimeConn, kind, toolName string, args json.RawMessage) (string, bool) {
+func (n *Node) resolveDesktopCall(ctx context.Context, h *runtimeConn, kind, toolName string, args json.RawMessage) (string, uint64, bool) {
 	if n == nil || n.runtimes == nil || h == nil || h.peer == nil || !h.supportsResolveCall() {
-		return "", false
+		return "", 0, false
 	}
-	params := map[string]any{
-		"kind":      kind,
-		"tool_name": toolName,
-	}
-	if kind == "mcp" {
-		if digest := canonicalJSONSHA256(args); digest != "" {
-			params["args_sha256"] = digest
-		}
-	}
+	params := runtimeextras.DesktopResolveCallParams(kind, toolName, args)
+	gen := h.profileGeneration()
 	callCtx, cancel := context.WithTimeout(ctx, desktopResolveTimeout)
 	defer cancel()
 	var reply struct {
@@ -272,20 +166,16 @@ func (n *Node) resolveDesktopCall(ctx context.Context, h *runtimeConn, kind, too
 		Matches   int    `json:"matches"`
 	}
 	if err := h.peer.Call(callCtx, "session.resolve_call", params, &reply); err != nil {
-		return "", false
+		return "", 0, false
 	}
 	sid := strings.TrimSpace(reply.SessionID)
-	if reply.Matches != 1 || sid == "" {
-		return "", false
+	if reply.Matches != 1 || sid == "" || h.profileGeneration() != gen {
+		return "", 0, false
 	}
-	wasOwned := n.runtimes.ownsLive(h, sid)
-	if !n.waitForDesktopLiveOwnership(ctx, h, sid) {
-		return "", false
+	if !n.confirmDesktopSessionLiveAtGen(ctx, h, sid, gen, n.runtimes.ownsLiveAtGen(h, sid, gen)) {
+		return "", 0, false
 	}
-	if !wasOwned {
-		n.syncDesktopPublishedSessions(ctx)
-	}
-	return sid, true
+	return sid, gen, true
 }
 
 // authorizeDesktopCaller checks whether process lineage line belongs to an Antigravity Desktop conversation
@@ -298,19 +188,11 @@ func (n *Node) authorizeDesktopCaller(ctx context.Context, line []int, req sockR
 	tool := compat.MCPToolIdentity(req.Name)
 	if tool != "" && !isDesktopAllowedTool(tool) {
 		n.logDesktopToolDecision("", tool, transport, "", "tool_not_allowed")
-		return desktopCallAuth{
-			isDesktop:  true,
-			reason:     "tool_not_allowed",
-			refusalMsg: desktopDisallowedToolMsg(tool),
-		}
+		return desktopCallAuth{isDesktop: true, reason: "tool_not_allowed", refusalMsg: desktopDisallowedToolMsg(tool)}
 	}
 	if h == nil {
 		n.logDesktopToolDecision("", tool, transport, "", "companion_offline")
-		return desktopCallAuth{
-			isDesktop:  true,
-			reason:     "companion_offline",
-			refusalMsg: desktopCompanionOfflineMsg(tool),
-		}
+		return desktopCallAuth{isDesktop: true, reason: "companion_offline", refusalMsg: desktopCompanionOfflineMsg(tool)}
 	}
 
 	sawAnyEnv := false
@@ -332,69 +214,23 @@ func (n *Node) authorizeDesktopCaller(ctx context.Context, line []int, req sockR
 		}
 	}
 
-	candidate := ""
-	tier := ""
-	resolvedViaCall := false
-
+	candidate, tier, failReason, resolvedGen, resolvedViaCall := runtimeextras.ResolveDesktopCandidate(
+		runtimeIdx, transport, envRaw, envSID, req.MCPConversationID, sawAnyEnv, h.supportsResolveCall(),
+		func(raw string) string { return n.canonicalDesktopSessionCandidate(h, raw) },
+		func(kind string) (string, uint64, bool) {
+			var args json.RawMessage
+			if kind == "mcp" {
+				args = req.Args
+			}
+			return n.resolveDesktopCall(ctx, h, kind, tool, args)
+		},
+	)
 	fail := func(reason string) desktopCallAuth {
 		n.logDesktopToolDecision(candidate, tool, transport, tier, reason)
-		return desktopCallAuth{
-			isDesktop:  true,
-			tier:       tier,
-			reason:     reason,
-			refusalMsg: desktopSessionUnavailableMsg(tool),
-		}
+		return desktopCallAuth{isDesktop: true, tier: tier, reason: reason, refusalMsg: desktopSessionUnavailableMsg(tool)}
 	}
-
-	if runtimeIdx == 1 && transport == "mcp" {
-		if envRaw != "" {
-			candidate = n.canonicalDesktopSessionCandidate(h, envRaw)
-			tier = "mcp_env"
-		} else if envSID != "" {
-			candidate = n.canonicalDesktopSessionCandidate(h, envSID)
-			tier = "mcp_env"
-		}
-		if meta := strings.TrimSpace(req.MCPConversationID); meta != "" {
-			metaID := n.canonicalDesktopSessionCandidate(h, meta)
-			if metaID == "" {
-				return fail("session_inactive_or_ambiguous")
-			}
-			if candidate != "" && candidate != metaID {
-				return fail("cross_session_spoof")
-			}
-			if candidate == "" {
-				candidate = metaID
-				tier = "mcp_meta"
-			}
-		} else if candidate == "" && h.supportsResolveCall() {
-			tier = "mcp_resolve_call"
-			if sid, ok := n.resolveDesktopCall(ctx, h, "mcp", tool, req.Args); ok {
-				candidate = sid
-				resolvedViaCall = true
-			}
-		}
-	} else {
-		if envRaw != "" {
-			candidate = n.canonicalDesktopSessionCandidate(h, envRaw)
-			tier = "cli_env"
-		} else if envSID != "" {
-			candidate = n.canonicalDesktopSessionCandidate(h, envSID)
-			tier = "cli_env"
-		}
-		if meta := strings.TrimSpace(req.MCPConversationID); meta != "" {
-			if candidate == "" {
-				return fail("cross_session_spoof")
-			}
-			if metaID := n.canonicalDesktopSessionCandidate(h, meta); metaID != candidate {
-				return fail("cross_session_spoof")
-			}
-		} else if candidate == "" && !sawAnyEnv && h.supportsResolveCall() {
-			tier = "cli_resolve_call"
-			if sid, ok := n.resolveDesktopCall(ctx, h, "cli", tool, nil); ok {
-				candidate = sid
-				resolvedViaCall = true
-			}
-		}
+	if failReason != "" {
+		return fail(failReason)
 	}
 
 	if candidate == "" {
@@ -416,7 +252,7 @@ func (n *Node) authorizeDesktopCaller(ctx context.Context, line []int, req sockR
 		if claimed != "" && claimed != candidate {
 			return fail("cross_session_spoof")
 		}
-	} else if !n.runtimes.ownsLive(h, candidate) {
+	} else if !n.runtimes.ownsLiveAtGen(h, candidate, resolvedGen) {
 		return fail("session_inactive_or_ambiguous")
 	}
 

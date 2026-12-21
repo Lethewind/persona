@@ -125,7 +125,7 @@ func TestLoadAllToolsSetting(t *testing.T) {
 	}
 	word := map[bool]string{true: i18n.T(i18n.Default, "assistant-settings_tool.on"), false: i18n.T(i18n.Default, "assistant-settings_tool.off")}
 	card := i18n.T(i18n.Default, "assistant-settings_tool.change_load_all_tools", i18n.Args{"before": word[false], "after": word[true]})
-	go func() {
+	testGo(t, func() {
 		q, ok := awaitCard(s)
 		if !ok || cardChange(q.Summary) != card {
 			t.Errorf("card %q (%v), want %q", q.Summary, ok, card)
@@ -135,7 +135,7 @@ func TestLoadAllToolsSetting(t *testing.T) {
 		if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: raw}); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
 	if out, _ := tool(`{"action":"set","key":"assistant.load_all_tools","value":true}`); !strings.HasPrefix(out, "assistant.load_all_tools is true") {
 		t.Fatalf("approved: %s", out)
 	}

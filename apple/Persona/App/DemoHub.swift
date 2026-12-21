@@ -401,6 +401,7 @@ final class DemoHub {
         case ["assistant"]:
             var a = data["assistant"]?.object ?? [:]
             a["default_permission_mode"] = a["default_permission_mode"] ?? "default"
+            a["agent_card_supervision"] = a["agent_card_supervision"] ?? "main_only"
             // ?space=health lists the health space's own (docs/assistant/health.md); the plain list never holds them.
             let space = q["space"] ?? ""
             a["conversations"] = .array(sessions.filter { $0["assistant"]?.bool == true && ($0["space"]?.string ?? "") == space })
@@ -939,7 +940,7 @@ final class DemoHub {
         load()
         sockets.removeAll { $0.socket == nil }
         sockets.append(WeakSocket(socket: s))
-        var features: [JSONValue] = ["file_upload", "terminal_stream", "task_push", "task_inbox", "health_intake", "health_items", .string(ProviderScopeForm.feature)]
+        var features: [JSONValue] = ["file_upload", "terminal_stream", "task_push", "task_inbox", "health_intake", "health_items", .string(ProviderScopeForm.feature), .string(TaskPlan.permissionPreviewFeature)]
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "showSampleOrthogonalPins") {
             features.append(.string(DirectionRoutes.feature))

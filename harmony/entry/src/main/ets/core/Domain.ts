@@ -164,6 +164,12 @@ export interface JsonObject {
   readonly [key: string]: JsonValue | undefined;
 }
 
+/** One category count inside a server background fold (proto.FoldCategoryCount). */
+export interface TranscriptFoldCategoryCount extends JsonObject {
+  readonly kind: string;
+  readonly count: number;
+}
+
 export interface TranscriptFold extends JsonObject {
   readonly through_seq: number;
   readonly through_id: string;
@@ -173,6 +179,12 @@ export interface TranscriptFold extends JsonObject {
   readonly errors?: number;
   readonly tool_names?: readonly string[];
   readonly supervision_user?: boolean;
+  /** Server fold scope: "work" (default for older hubs) or "background" (#35466). */
+  readonly scope?: string;
+  /** Logical background rounds represented by a scope="background" fold. */
+  readonly rounds?: number;
+  /** Category breakdown for a scope="background" fold; unknown kinds are tolerated. */
+  readonly categories?: readonly TranscriptFoldCategoryCount[];
 }
 
 export interface TranscriptItem extends JsonObject {
@@ -256,14 +268,16 @@ function cloneItem(item: TranscriptItem): TranscriptItem {
   return cloneJson(item) as TranscriptItem;
 }
 
-function itemPart(id: string): number {
+function itemPart(id: string | undefined | null): number {
+  if (typeof id !== "string") return 0;
   const suffix = id.slice(id.lastIndexOf("#") + 1);
   if (!/^[+-]?\d+$/.test(suffix)) return 0;
   const part = Number(suffix);
   return Number.isInteger(part) ? part : 0;
 }
 
-function compareItems(left: TranscriptItem, right: TranscriptItem): number {
+/** Chronological order that breaks same-seq multi-part items by their numeric `#part` suffix. */
+export function compareItems(left: TranscriptItem, right: TranscriptItem): number {
   if (left.seq !== right.seq) return left.seq - right.seq;
   return itemPart(left.id) - itemPart(right.id);
 }
@@ -277,7 +291,8 @@ function isWorkItem(item: TranscriptItem): boolean {
   return typeof toolUseId === "string" && toolUseId.length > 0;
 }
 
-function foldContains(fold: TranscriptItem, other: TranscriptItem): boolean {
+/** Part-aware inclusive membership in a fold span: same-seq siblings are bounded by `#part`. */
+export function foldContains(fold: TranscriptItem, other: TranscriptItem): boolean {
   const range = fold.fold;
   if (range === undefined) return false;
   const atOrAfterStart = other.seq > fold.seq ||

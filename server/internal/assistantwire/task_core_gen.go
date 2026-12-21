@@ -218,6 +218,43 @@ type TaskList struct {
 	NextCursor TaskPageCursor `json:"next_cursor,omitempty"`
 }
 
+// TaskWritten: the committed scalar row returned by a Core Task write (POST/PATCH/seen/Inbox commit/external-run),
+// the `task` member of TaskWriteReply. It is the narrow Core receipt: the rich legacy `/todos` write delta carries
+// additional personal fields and count deltas. The lifecycle clocks use omitzero, so an absent clock is the
+// zero/cleared state; the v2 scalars (cancelled_at, due_at, project, priority) are additive and omitted by older
+// managers.
+type TaskWritten struct {
+	ID      TaskID        `json:"id"`
+	Manager TaskManagerID `json:"manager"`
+	Title   TaskTitle     `json:"title"`
+	// The committed note body; always present, possibly empty.
+	Notes     string    `json:"notes"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	// When the task was completed; omitted while open. This omitzero clock is authoritative: an absent value means
+	// cleared.
+	DoneAt time.Time `json:"done_at,omitzero"`
+	// When the task was last reopened; omitted when never reopened or the zero state.
+	ReopenedAt time.Time `json:"reopened_at,omitzero"`
+	// When the owner last looked; omitted while unseen.
+	SeenAt time.Time `json:"seen_at,omitzero"`
+	// When the task was cancelled, normalized with the same boundary rule as TaskSummary: a legacy cancellation whose
+	// own marker was never stored borrows the closed row's done_at. Omitted while open.
+	CancelledAt time.Time `json:"cancelled_at,omitzero"`
+	// The task's due moment; omitted when no due time is set. This is the moment scalar, not the personal due_date day
+	// field.
+	DueAt time.Time `json:"due_at,omitzero"`
+	// The slug of the project the task belongs to; omitted when it belongs to no project.
+	Project string `json:"project,omitempty"`
+	// The closed Core Task priority; omitted for the empty normal default. A newer value decodes to the explicit unknown
+	// case instead of a forged known priority.
+	Priority CoreTaskPriority `json:"priority,omitempty"`
+	// Whether the task is muted from supervision and digest nudges; always present.
+	Quiet bool `json:"quiet"`
+	// The bound external run, when one exists.
+	ExternalRun *TaskExternalRun `json:"external_run,omitempty"`
+}
+
 // RolePipelineState: A to-do pipeline's lifecycle state.
 // A value this side does not know keeps its raw string and is not Valid.
 type RolePipelineState string
@@ -389,6 +426,7 @@ var taskCoreDefs = map[string]func() any{
 	"TaskSummary":              func() any { return new(TaskSummary) },
 	"TaskListCounts":           func() any { return new(TaskListCounts) },
 	"TaskList":                 func() any { return new(TaskList) },
+	"TaskWritten":              func() any { return new(TaskWritten) },
 	"RolePipelineSummarySwap":  func() any { return new(RolePipelineSummarySwap) },
 	"RolePipelineSummarySeat":  func() any { return new(RolePipelineSummarySeat) },
 	"RolePipelineSummaryStage": func() any { return new(RolePipelineSummaryStage) },

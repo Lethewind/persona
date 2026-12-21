@@ -22,6 +22,7 @@ import reviewAndReclaimTests from '../test/ReviewAndReclaim.test';
 import wave35MegaE2ETests from '../test/Wave35MegaE2E.test';
 import wave55MegaE2ETests from '../test/Wave55MegaE2E.test';
 import wave56VisualAcceptanceTests from '../test/Wave56VisualAcceptance.test';
+import { wave79CoreTests, wave79VisualTests } from '../test/Wave79Acceptance.test';
 import nativeScreenVideoTests from '../test/NativeScreenVideo.test';
 import { bindNativeTestContext } from '../test/NativeContext';
 
@@ -74,13 +75,16 @@ export default class TestAbility extends UIAbility {
     if (fixtureArgument('phoneCheck')) testArguments.parameters['-s timeout'] = '90000';
     if (fixtureArgument('xiaoYiHubUrl')) testArguments.parameters['-s timeout'] = '90000';
     if (fixtureArgument('uiSmoke') === '1') testArguments.parameters['-s timeout'] = '160000';
-    if (fixtureArgument('perfBench') === '1' || classArg === 'PerformanceAndLeaks' || classArg === 'PerformanceAndLeaksTest') {
+    if (fixtureArgument('perfBench') === '1' || classArg === 'PerformanceAndLeaks' || classArg === 'PerformanceAndLeaksTest' || classArg.startsWith('PerformanceAndLeaks#')) {
       testArguments.parameters['-s timeout'] = '120000';
     }
-    if (fixtureArgument('wave30E2E') === '1' || classArg === 'Wave30FlagshipE2ETest' || fixtureArgument('wave35E2E') === '1' || classArg === 'Wave35MegaE2ETest' || fixtureArgument('wave55E2E') === '1' || classArg === 'Wave55MegaE2E' || classArg === 'Wave55MegaE2ETest' || classArg === 'NativeCoreTest' || classArg === 'NativePersonaCore') {
+    const isWave79Core = fixtureArgument('wave79Core') === '1' || classArg === 'Wave79CoreE2E' || classArg.startsWith('Wave79CoreE2E#');
+    const isWave79Visual = fixtureArgument('wave79Visual') === '1' || classArg === 'Wave79VisualAcceptance' || classArg.startsWith('Wave79VisualAcceptance#');
+    if (fixtureArgument('wave30E2E') === '1' || classArg === 'Wave30FlagshipE2ETest' || fixtureArgument('wave35E2E') === '1' || classArg === 'Wave35MegaE2ETest' || fixtureArgument('wave55E2E') === '1' || classArg === 'Wave55MegaE2E' || classArg === 'Wave55MegaE2ETest' || classArg === 'NativeCoreTest' || classArg === 'NativePersonaCore' || isWave79Core) {
       testArguments.parameters['-s timeout'] = '120000';
     }
-    if (fixtureArgument('wave56Visual') === '1' || classArg === 'Wave56VisualAcceptance' || classArg === 'Wave56VisualAcceptanceTest') {
+    if (fixtureArgument('wave56Visual') === '1' || classArg === 'Wave56VisualAcceptance' || classArg === 'Wave56VisualAcceptanceTest' ||
+      isWave79Visual) {
       testArguments.parameters['-s timeout'] = '240000';
       const dark = fixtureArgument('cardDark') === '1';
       this.context.getApplicationContext().setColorMode(
@@ -100,7 +104,7 @@ export default class TestAbility extends UIAbility {
       else if (fixtureArgument('xiaoYiHubUrl')) nativeXiaoYiHubE2ETests();
       else if (fixtureArgument('xiaoYiCheck') === '1') nativeXiaoYiTests();
       else if (fixtureArgument('uiSmoke') === '1') nativeUiSmokeTests();
-      else if (fixtureArgument('perfBench') === '1' || classArg === 'PerformanceAndLeaks' || classArg === 'PerformanceAndLeaksTest') performanceAndLeaksTests();
+      else if (fixtureArgument('perfBench') === '1' || classArg === 'PerformanceAndLeaks' || classArg === 'PerformanceAndLeaksTest' || classArg.startsWith('PerformanceAndLeaks#')) performanceAndLeaksTests();
       else if (fixtureArgument('screenVideoCheck') === '1' || classArg === 'NativeScreenVideo' || classArg === 'NativeScreenVideoTest') nativeScreenVideoTests();
       else if (classArg === 'ConversationGroups') conversationGroupsTests();
       else if (fixtureArgument('wave30E2E') === '1' || classArg === 'Wave30FlagshipE2ETest') wave30FlagshipE2ETests();
@@ -108,6 +112,10 @@ export default class TestAbility extends UIAbility {
       else if (fixtureArgument('wave35E2E') === '1' || classArg === 'Wave35MegaE2ETest') wave35MegaE2ETests();
       else if (fixtureArgument('wave55E2E') === '1' || classArg === 'Wave55MegaE2E' || classArg === 'Wave55MegaE2ETest') wave55MegaE2ETests();
       else if (fixtureArgument('wave56Visual') === '1' || classArg === 'Wave56VisualAcceptance' || classArg === 'Wave56VisualAcceptanceTest') wave56VisualAcceptanceTests();
+      else if (isWave79Core || isWave79Visual) {
+        if (isWave79Core) wave79CoreTests();
+        if (isWave79Visual) wave79VisualTests();
+      }
       else { nativeStorageTests(); nativeXiaoYiTests(); nativeRFBTests(); nativeScreenVideoTests(); wave30FlagshipE2ETests(); wave35MegaE2ETests(); wave55MegaE2ETests(); if (fixtureArgument('fixtureAddress')) nativeTransportTests(); if (fixtureArgument('previewCheck')) nativePreviewTests(); }
     });
   }

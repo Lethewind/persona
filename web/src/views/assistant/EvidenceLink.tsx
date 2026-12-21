@@ -2,7 +2,7 @@ import type { TodoDecisionAsk } from "../../lib/todo-board-wire";
 import { t } from "../../i18n";
 import { BASE, stripBase } from "../../lib/base";
 import { safeWebURL } from "../../lib/format";
-import { hubLinkTarget } from "../../lib/links";
+import { hubLinkTarget } from "../../lib/link-more";
 import { navigate, parse, routePath, type Route } from "../../lib/router";
 import { cx } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";

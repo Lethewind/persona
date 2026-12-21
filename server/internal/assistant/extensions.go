@@ -229,6 +229,7 @@ func (s *Service) AskCard(ctx context.Context, ix proto.Interaction) (proto.Reso
 func (s *Service) AskPreparedCard(ctx context.Context, ix proto.Interaction, op approvalops.Operation) (approvalops.Outcome, error) {
 	ix.SenderOptions, ix.DefaultSender = nil, ""
 	outboundvoice.ScrubIngress(&ix)
+	exttools.PrepareCard(s.ext, &ix, &op, outboundVoiceGateMode(s, ctx), s.lang(ctx))
 	return s.waitPreparedCard(ctx, ix, op)
 }
 

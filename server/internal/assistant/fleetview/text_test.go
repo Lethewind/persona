@@ -310,17 +310,29 @@ func TestClaudePluginPassedOverAttentionExplainsEngineAlternative(t *testing.T) 
 	}
 }
 
-func TestWorkAgentFirstDialogAttentionLocalized(t *testing.T) {
-	raw := i18n.T(i18n.Default, "hub-transcript_text.work_agent_first_dialog")
-	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-		t.Run(string(lang), func(t *testing.T) {
-			s := proto.Session{AttentionReason: raw}
-			LocalizeSession(lang, &s)
-			want := i18n.T(lang, "hub-transcript_text.work_agent_first_dialog")
-			if s.AttentionReason != want {
-				t.Fatalf("LocalizeSession(%s) = %q, want %q", lang, s.AttentionReason, want)
-			}
-		})
+func TestWorkAgentFirstMessageAttentionLocalized(t *testing.T) {
+	for _, key := range []string{
+		"hub-transcript_text.work_agent_first_dialog",
+		"rpc-errors.agy_eligibility",
+		"hub-transcript_text.agy_first_eligibility",
+	} {
+		raw := i18n.T(i18n.Default, key)
+		for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+			t.Run(key+"/"+string(lang), func(t *testing.T) {
+				s := proto.Session{AttentionReason: raw}
+				LocalizeSession(lang, &s)
+				want := i18n.T(lang, key)
+				if s.AttentionReason != want || want == key || (lang != i18n.Default && want == raw) {
+					t.Fatalf("LocalizeSession(%s) = %q, want %q", lang, s.AttentionReason, want)
+				}
+				other := raw + " (custom detail)"
+				s.AttentionReason = other
+				LocalizeSession(lang, &s)
+				if s.AttentionReason != other {
+					t.Fatalf("rewrote an unknown reason as %q", s.AttentionReason)
+				}
+			})
+		}
 	}
 }
 

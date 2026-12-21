@@ -255,6 +255,10 @@ headless shortcuts keep working while UI sessions are suspended or disposed.
 
 ## Plugin-side schemas and calls
 
+A definition can also set `"x-side": "plugin"` when only the SDKs use it. An open string enum shared with apps
+can list SDK-only members in `x-plugin-values`. All members remain in the protocol schema and SDKs. The app
+generators omit those names while retaining support for unknown strings.
+
 A schema file with `"x-side": "plugin"` (`connector.schema.json`, `channel.schema.json`, `kb.schema.json`) describes only what the hub and an
 extension's program say to each other. Its types are generated into the SDKs (Go `sdk/go/wire`, TypeScript
 `sdk/ts/src/wire.ts`) and not into the apps (Swift, Kotlin, the web copy), which never read these messages; a

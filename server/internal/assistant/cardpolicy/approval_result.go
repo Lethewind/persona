@@ -242,3 +242,35 @@ func OriginSendWakeText(cardID, notice string) string {
 	}
 	return fmt.Sprintf("Update for pending outbound approval %s: another message was just sent to the same chat. Your approval card %s is still pending review; if it is now obsolete, you may withdraw it yourself via ask_user_withdraw.", id, id)
 }
+
+// UserHandledResult is the owner's decision on a resolved permission or plan card.
+func UserHandledResult(res proto.Resolution) string {
+	switch {
+	case res.Allow != nil && *res.Allow:
+		return "allowed"
+	case res.Allow != nil:
+		return "denied"
+	case res.Approve != nil && *res.Approve:
+		return "approved"
+	case res.Approve != nil:
+		return "rejected"
+	default:
+		return "answered"
+	}
+}
+
+// InteractionEnded says how an interaction that is no longer pending ended (status, from the hub's history), or that
+// there is none.
+func InteractionEnded(id, status string) error {
+	switch status {
+	case "resolved":
+		return fmt.Errorf("interaction %s was already answered", id)
+	case "dismissed":
+		return fmt.Errorf("interaction %s was dismissed", id)
+	case "expired":
+		return fmt.Errorf("interaction %s expired", id)
+	case "cancelled":
+		return fmt.Errorf("interaction %s was cancelled", id)
+	}
+	return fmt.Errorf("no pending interaction %s (use agents_list)", id)
+}

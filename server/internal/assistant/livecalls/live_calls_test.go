@@ -15,11 +15,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
-
-// roleExtension is the role header's value for an extension's token (the root's handler.go).
-const roleExtension = "extension"
 
 // fakeHost is the calls' Host in their tests: the platform's fake (its routes, and its app calls, which answer the
 // hub's devices.describe) and the live_calls messages the calls had it send.
@@ -52,6 +50,8 @@ type liveTest struct {
 func newLiveTest(t *testing.T) (*liveTest, *fakeHost) {
 	t.Helper()
 	h := &fakeHost{FakeBase: platformtest.NewBase(t)}
+	h.SetDevices(assistantwire.Device{ID: "mac"})
+	h.SetSessions("mac", proto.Session{MachineID: "mac", SessionID: "conv"})
 	h.HandleAppCalls(func(_ context.Context, app, method string, params any) (any, error) {
 		if app != assistantwire.AppDevices || method != assistantwire.DevicesDescribeMethod {
 			return nil, fmt.Errorf("no app call %s %s", app, method)
@@ -186,23 +186,32 @@ func TestLiveVoiceCall(t *testing.T) {
 	}
 }
 
-// TestLiveCallsCallers: only the hub's own token (the built-in voice extension) reports calls, not an extension token
-// (even the voice extension's, on a relayed manager) or a device; and only one of the owner's own signed-in devices
-// ends one: not a pairing token, an extension or the master token.
+// TestLiveCallsCallers: the hub's own token (the built-in voice extension on the hub's manager) or an extension's
+// token reported here by the hub for a route its scopes open (agents.control) reports calls; a device or
+// answer-only credential does not. Only one of the owner's own signed-in devices ends one: not a pairing token, an
+// extension or the master token.
 func TestLiveCallsCallers(t *testing.T) {
 	ct, _ := newLiveTest(t)
 	s := ct.s
 	body := `{"device_id":"dev_phone","machine_id":"mac","session_id":"conv","started_at":"2026-12-03T09:00:00Z"}`
 	for name, who := range map[string]map[string]string{
-		"a device":                  phoneDevice,
-		"another extension":         {assistantwire.RoleHeader: roleExtension, extwire.HeaderExtension: "notes"},
-		"a relayed voice extension": {assistantwire.RoleHeader: roleExtension, extwire.HeaderExtension: "voice"},
-		"a read-only one":           {assistantwire.RoleHeader: "answer"},
+		"a device":                        phoneDevice,
+		"a read-only one":                 {assistantwire.RoleHeader: "answer"},
+		"an extension without its header": {assistantwire.RoleHeader: roleExtension},
 	} {
 		if w := liveRequest(s, "PUT", "/api/v1/assistant/live-calls/voice-x", body, who); w.Code != http.StatusForbidden {
 			t.Errorf("%s reported a call: %d", name, w.Code)
 		}
 		if w := liveRequest(s, "DELETE", "/api/v1/assistant/live-calls/voice-x", "", who); w.Code != http.StatusForbidden {
+			t.Errorf("%s ended a report: %d", name, w.Code)
+		}
+	}
+	for name, who := range map[string]map[string]string{
+		"the voice extension":      {assistantwire.RoleHeader: roleExtension, extwire.HeaderExtension: "voice"},
+		"another scoped extension": {assistantwire.RoleHeader: roleExtension, extwire.HeaderExtension: "notes"},
+	} {
+		reportVoice(t, s, "voice-ext", "dev_phone", "conv", who)
+		if w := liveRequest(s, "DELETE", "/api/v1/assistant/live-calls/voice-ext", "", who); w.Code != http.StatusNoContent {
 			t.Errorf("%s ended a report: %d", name, w.Code)
 		}
 	}
@@ -230,6 +239,36 @@ func TestLiveCallsCallers(t *testing.T) {
 		}
 	}
 	if calls := liveList(t, s); len(calls) != 1 || calls[0].Ending {
+		t.Fatalf("calls = %+v", calls)
+	}
+}
+
+// TestLiveCallsExtensionOwnership: an extension's report names its own manager's machine and session
+// (docs/assistant/managers.md "Ownership"); another manager's machine or session gets 403 other_manager and lists
+// no call.
+func TestLiveCallsExtensionOwnership(t *testing.T) {
+	ct, _ := newLiveTest(t)
+	s := ct.s
+	who := map[string]string{assistantwire.RoleHeader: roleExtension, extwire.HeaderExtension: "voice"}
+	for _, c := range []struct {
+		name, machine, session, id string
+		code                       int
+	}{
+		{"own machine and session", "mac", "conv", "voice-own", http.StatusOK},
+		{"another manager's machine", "other-mac", "conv", "voice-other-machine", http.StatusForbidden},
+		{"another manager's session", "mac", "other-conv", "voice-other-session", http.StatusForbidden},
+	} {
+		body := `{"device_id":"dev_phone","machine_id":"` + c.machine + `","session_id":"` + c.session + `","started_at":"2026-12-03T09:00:00Z"}`
+		w := liveRequest(s, "PUT", "/api/v1/assistant/live-calls/"+c.id, body, who)
+		if w.Code != c.code {
+			t.Errorf("%s: %d %s, want %d", c.name, w.Code, w.Body, c.code)
+			continue
+		}
+		if c.code == http.StatusForbidden && !strings.Contains(w.Body.String(), `"code":"other_manager"`) {
+			t.Errorf("%s: body %s, want code other_manager", c.name, w.Body)
+		}
+	}
+	if calls := liveList(t, s); len(calls) != 1 || calls[0].ID != "voice-own" {
 		t.Fatalf("calls = %+v", calls)
 	}
 }

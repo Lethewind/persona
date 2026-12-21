@@ -542,7 +542,7 @@ export function RegionQuickPopover({ controller, effectiveScale }: RegionQuickPo
                                 else handleVisibilityChange(popoverResolved!.region, entry, mode);
                               }}
                             >
-                              {visibilityLabelFor(popoverResolved!.region, mode)}
+                              {visibilityLabelFor(popoverResolved!.region, mode, item.id)}
                             </button>
                           ))}
                         </div>

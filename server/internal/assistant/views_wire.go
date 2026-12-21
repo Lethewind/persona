@@ -360,7 +360,7 @@ func (s *Service) isTimelineImportanceEligible(ctx context.Context, machine, sid
 	if sess, ok := s.session(ctx, machine, sid); ok {
 		return sess.Assistant && !sess.Starting
 	}
-	if lst, ok := s.store().(logicalConversationStore); ok {
+	if lst, ok := s.store().(logicalhistory.LogicalConversationStore); ok {
 		if c, err := lst.LogicalConversation(ctx, machine, sid); err == nil && c != nil && !c.Deleted {
 			return true
 		}
@@ -380,7 +380,7 @@ type timelineLiveItemsReply struct {
 }
 
 func (s *Service) readTimelineImportanceItems(ctx context.Context, machine, sid, wantHistory string, wantTurns int, allowLiveFallback bool) (string, []proto.Item, bool) {
-	if lst, ok := s.store().(logicalConversationStore); ok {
+	if lst, ok := s.store().(logicalhistory.LogicalConversationStore); ok {
 		if c, err := lst.LogicalConversation(ctx, machine, sid); err == nil && c != nil && !c.Deleted && len(logicalhistory.VisibleSegments(c)) > 0 {
 			if wantHistory != "" && c.History != wantHistory {
 				return "", nil, false
@@ -421,7 +421,7 @@ func (s *Service) readTimelineImportanceItems(ctx context.Context, machine, sid,
 	return res.History, res.Items, len(res.Items) > 0
 }
 
-func (s *Service) readLogicalTailItems(ctx context.Context, st logicalConversationStore, c *db.LogicalConversation, wantTurns int) ([]proto.Item, bool) {
+func (s *Service) readLogicalTailItems(ctx context.Context, st logicalhistory.LogicalConversationStore, c *db.LogicalConversation, wantTurns int) ([]proto.Item, bool) {
 	var chunks [][]proto.Item
 	var before *int
 	turnsSeen := 0
@@ -583,34 +583,25 @@ type highlightItemMetaStore interface {
 	ConversationItemMeta(ctx context.Context, machine, session, history string, ids []string) (map[string]db.ConversationItemSummary, error)
 }
 
-type highlightPlansStore interface {
-	TaskPlans(ctx context.Context, conversation string) ([]db.TaskPlanRow, error)
-}
-
 func (s *Service) openTaskPlansForSession(ctx context.Context, session string) []time.Time {
-	var plans []*TaskPlan
-	if pst, ok := s.store().(highlightPlansStore); ok {
-		if rows, err := pst.TaskPlans(ctx, session); err == nil {
-			plans = make([]*TaskPlan, 0, len(rows))
-			for _, row := range rows {
-				plans = append(plans, planFromRow(row))
-			}
-		}
-	} else {
-		s.tasks.mu.Lock()
-		for _, p := range s.tasks.plans {
-			if p != nil && p.Conversation == session {
-				cp := *p
-				cp.Tasks = append([]PlanTask(nil), p.Tasks...)
-				plans = append(plans, &cp)
-			}
-		}
-		s.tasks.mu.Unlock()
-	}
-	var out []time.Time
+	plans, _ := s.conversationPlans(ctx, session)
+	out := make([]time.Time, 0, len(plans))
 	for _, p := range plans {
 		if s.planAwaitsOwnerStart(ctx, p) {
 			out = append(out, p.CreatedAt)
+		}
+	}
+	return out
+}
+
+// openPlanIDsForSession projects the owner-start-waiting plan ids for the background fold's active set, so a
+// task_plan receipt naming one stays protected. The machine argument matches the history callback shape.
+func (s *Service) openPlanIDsForSession(ctx context.Context, _ string, session string) []string {
+	plans, _ := s.conversationPlans(ctx, session)
+	out := make([]string, 0, len(plans))
+	for _, p := range plans {
+		if p != nil && p.ID != "" && s.planAwaitsOwnerStart(ctx, p) {
+			out = append(out, p.ID)
 		}
 	}
 	return out
@@ -663,7 +654,7 @@ func (s *Service) loadHighlightItemMeta(ctx context.Context, machine, session, h
 		return nil
 	}
 	// Resolve logical conversations across their visible segments if present.
-	if lst, ok := s.store().(logicalConversationStore); ok {
+	if lst, ok := s.store().(logicalhistory.LogicalConversationStore); ok {
 		if c, err := lst.LogicalConversation(ctx, machine, session); err == nil && c != nil && len(logicalhistory.VisibleSegments(c)) > 0 {
 			return s.loadLogicalHighlightItemMeta(ctx, st, c, inputs, stars)
 		}

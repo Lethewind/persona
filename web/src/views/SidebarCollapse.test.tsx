@@ -14,7 +14,8 @@ vi.hoisted(() => {
 import { COLLAPSED_KEY, getLayout, setSidebarCollapsed, useLayout } from "../lib/layout";
 import { setAllFolded } from "../lib/sidebar-api";
 import { getHiddenNavPages, setNavPageHidden } from "../lib/sidebar-display";
-import { addPageGroup, adoptSidebarOmitted, getSidebarPrefs, setPageGroup, setPageShown } from "../lib/sidebar-pages";
+import { adoptSidebarOmitted, getSidebarPrefs, setPageGroup, setPageShown } from "../lib/sidebar-pages";
+import { addPageGroup } from "../lib/sidebar-page-more";
 import { startRoute } from "../lib/start-page";
 import { getState, refresh, reset } from "../lib/store";
 import type { AssistantInfo, Session } from "../lib/types";

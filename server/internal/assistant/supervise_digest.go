@@ -855,8 +855,8 @@ func digestRelayMsg(kept []superviseSignal, now time.Time) relayMsg {
 // directRelayBlocked reports whether msg can't go into conversation to directly now and has to queue instead: c is
 // the node's session for to (listed: it has one).
 func (s *Service) directRelayBlocked(ctx context.Context, machine string, c proto.Session, listed bool, to string, msg relayMsg) bool {
-	return !listed || c.Starting || supervisequeue.HoldForSession(&c, msg.Tool == superviseTool, msg.Continuation) ||
-		s.relayReplacing(to) || s.relayHasUnresolvedSupervision(to) || s.directionClearInProgress(ctx, machine, to) ||
+	return !listed || c.Starting || s.conversationExecutionView(machine, to, c, false).SuppressDirectSend() || supervisequeue.HoldForSession(&c, msg.Tool == superviseTool, msg.Continuation) ||
+		s.relayReplacing(to) || s.relayHasUnresolvedSupervision(to) || s.logicalHistory().DirectionClearInProgress(ctx, machine, to) ||
 		!msg.Interject && (c.Status == proto.StatusWorking || s.relayWaits(to, msg))
 }
 
@@ -871,10 +871,14 @@ func (s *Service) digestDirectBlocked(ctx context.Context, machine, to string, k
 	return s.directRelayBlocked(ctx, machine, c, listed, to, msg)
 }
 
+func (g superviseSignal) deadlineWake() bool {
+	return (g.Kind == sigStuck || g.Kind == sigStuckEscalated) && supervisequeue.OverdueSignal(g.Key)
+}
+
 // supervisionSignalNeedsRevalidation reports whether an untried signal must stay in pending for delivery-time
 // revalidation rather than being persisted into a rendered queued relay.
 func supervisionSignalNeedsRevalidation(g superviseSignal) bool {
-	return g.matterWake() || g.Kind == sigAdmissionWait || g.Kind == sigParkContactDue || g.Kind == sigParkPRReviewDue || g.Kind == sigPRConflict || g.Kind == sigDraftPR || g.Kind == sigPREvent || g.Kind == sigDecisionReply || g.Kind == sigTopicFollowup ||
+	return g.deadlineWake() || g.matterWake() || g.Kind == sigAdmissionWait || g.Kind == sigParkContactDue || g.Kind == sigParkPRReviewDue || g.Kind == sigPRConflict || g.Kind == sigDraftPR || g.Kind == sigPREvent || g.Kind == sigDecisionReply || g.Kind == sigTopicFollowup ||
 		g.Kind == sigAgentSendReplies ||
 		g.Kind == sigNeedsUserExternalInfo && g.PREventID != "" ||
 		g.Kind == sigInbox && g.Inbox != nil && g.Inbox.ToAgent == "unhandled"
@@ -1181,6 +1185,7 @@ func (s *Service) todoReadyDigestEntry(ctx context.Context, g superviseSignal, w
 		Quiet:    t.Quiet,
 		Detail:   detail,
 		TodoReady: &prompts.SuperviseTodoReady{
+			ResumeAgent:    todoHasActiveAgent(t) && (t.waitingAfter() || t.parkedAfter()),
 			PartOf:         t.PartOf,
 			Notes:          clip(strings.TrimSpace(t.Notes), 2000),
 			Satisfied:      prereqs,

@@ -10,6 +10,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import threading
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -241,9 +242,13 @@ def main():
     if target is not None:
         report["target"] = target.report()
         report["target_connections"] = connection_report(sessions, since, until, identity)
-    with os.fdopen(os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as output:
-        json.dump(report, output, indent=2)
-        output.write("\n")
+    with tempfile.TemporaryDirectory(prefix=".traffic-report-", dir=Path(args.output).parent) as directory:
+        pending = Path(directory) / "report.json"
+        with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as output:
+            json.dump(report, output, indent=2)
+            output.write("\n")
+        # Publish only after close succeeds. A concurrent publisher keeps its file.
+        os.link(pending, args.output)
     print("VERDICT: PASS read-only traffic report; full_day=%s; bucket_rows=%d" % (report["full_day"], all_clients.rows))
 
 

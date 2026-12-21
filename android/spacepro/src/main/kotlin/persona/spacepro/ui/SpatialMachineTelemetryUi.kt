@@ -39,11 +39,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
-import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import persona.core.contracts.MachineMetrics
 import persona.core.contracts.MachineProblem
 import persona.core.contracts.MachineProblemKind
@@ -55,13 +53,6 @@ import persona.spacepro.state.GlanceLoad
 import persona.spacepro.state.SpatialMachineHistoryState
 import persona.spacepro.state.SpatialMachineTelemetryModel
 import java.util.Locale
-
-private fun SpatialPalette.telemetryStrongAccentFill(): Color =
-    if (isDark) Color(0xFF0A54B8) else Color(0xFF0056B8)
-
-@Composable
-private fun Modifier.telemetryHover(palette: SpatialPalette, radius: Dp = SpatialTokens.ControlRadius): Modifier =
-    this.spatialControlFocus(radius).then(if (palette.isDark) Modifier else Modifier.spatialHoverEffect())
 
 /** Smooth Cloud Crystal vector sparkline for CPU utilization history (`0f..1f` normalized points; `null` breaks across monitoring gaps). */
 @Composable
@@ -448,7 +439,7 @@ fun SpatialMachineTelemetryDetail(
                 .background(palette.readingInset)
                 .border(1.dp, palette.subtleBorder, RoundedCornerShape(SpatialTokens.ControlRadius))
                 .spatialCompactHitTarget()
-                .telemetryHover(palette)
+                .spatialAdaptiveHover()
                 .clickable {
                     val next = !historyExpanded
                     historyExpanded = next
@@ -506,14 +497,14 @@ fun SpatialMachineTelemetryDetail(
                     ) {
                         MetricRange.entries.forEach { range ->
                             val selected = range == activeRange
-                            val chipFill = if (selected) palette.telemetryStrongAccentFill() else palette.controlFill
+                            val chipFill = if (selected) palette.accentFill else palette.controlFill
                             val chipInk = if (selected) Color.White else palette.primaryInk
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(SpatialTokens.PillRadius))
                                     .background(chipFill)
                                     .spatialCompactHitTarget()
-                                    .telemetryHover(palette, SpatialTokens.PillRadius)
+                                    .spatialAdaptiveHover(SpatialTokens.PillRadius)
                                     .selectable(
                                         selected = selected,
                                         role = Role.RadioButton,

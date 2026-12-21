@@ -7,7 +7,7 @@ import { ApiError } from "../../lib/api";
 import { clientIdFor, ON_DOCUMENT, readComments, replyText, sendComment, sendKey, setResolved, writeErrorText, findDocPeople, type CommentTarget, type DocReply, type DocThread } from "../../lib/doc-comments";
 import { ago } from "../../lib/format";
 import { mentionsIn, type LarkPerson } from "../../lib/lark-people";
-import { clickLink, linkHref } from "../../lib/links";
+import { clickLink, linkHref } from "../../lib/link-more";
 import { defaultManager, useLinkManager } from "../../lib/manager-choice";
 import { Button, cx, EASE, IconButton, Loading, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";

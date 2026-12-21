@@ -3,12 +3,20 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatDate, t } from "../../i18n";
+import { chooseManager, MANAGER_HEADER, resetManagerChoice } from "../../lib/manager-choice";
 import type { MachineUsage, UsageRange } from "../../lib/tokens";
 import { UsageSection } from "./UsageSection";
 
 // the providers' names (#5029), without a read of the model configuration among the usage reads
 const providerNames = vi.hoisted(() => ({ list: [] as { name: string; display_name?: string }[] }));
+const storeFake = vi.hoisted(() => ({
+  features: [] as string[],
+  machines: [] as { id: string; manager?: string }[],
+}));
 vi.mock("../../lib/provider-names", async (original) => ({ ...(await original<typeof import("../../lib/provider-names")>()), useProviderNames: () => providerNames.list }));
+vi.mock("../../lib/store", () => ({
+  useStore: <T,>(select: (s: typeof storeFake) => T): T => select(storeFake),
+}));
 
 const usage: MachineUsage = {
   machine_id: "computer-a", online: true, range: "24h", step: 600,
@@ -21,7 +29,7 @@ const usage: MachineUsage = {
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), {
   status, headers: { "Content-Type": "application/json" },
 });
-type Read = { url: URL; signal: AbortSignal; resolve: (response: Response) => void };
+type Read = { url: URL; headers: Headers; signal: AbortSignal; resolve: (response: Response) => void };
 let reads: Read[];
 let root: Root;
 let host: HTMLDivElement;
@@ -33,8 +41,8 @@ const options = (index: number) => [...select(index).options].map((o) => o.value
 const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!;
 const rangeButton = (range: UsageRange) => button(t(`machines-usage.range_${range}`));
 const retryButton = () => button(t("machines-usage.retry"));
-const render = async (mid = "computer-a") => {
-  await act(async () => root.render(<UsageSection mid={mid} heading={(right) => <header>{right}</header>} />));
+const render = async (mid = "computer-a", manager?: string) => {
+  await act(async () => root.render(<UsageSection mid={mid} manager={manager} heading={(right) => <header>{right}</header>} />));
   await flush();
 };
 const answer = async (read: Read, response: Response) => {
@@ -67,9 +75,12 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
   reads = [];
   providerNames.list = [];
+  storeFake.features = [];
+  storeFake.machines = [];
+  resetManagerChoice();
   // Keep late responses deliverable after abort, exercising ownership beyond cooperative cancellation.
   vi.stubGlobal("fetch", vi.fn((url: string, init: RequestInit) => new Promise<Response>((resolve) => {
-    reads.push({ url: new URL(url, "http://localhost"), signal: init.signal!, resolve });
+    reads.push({ url: new URL(url, "http://localhost"), headers: new Headers(init.headers), signal: init.signal!, resolve });
   })));
   host = document.createElement("div");
   document.body.append(host);
@@ -78,6 +89,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  resetManagerChoice();
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -416,5 +428,120 @@ describe("a week across a daylight-saving change", () => {
     });
     expect(clock(noon)).toBe(`${days[1]} 12:00`);
     expect(chart.querySelector(':scope > g[pointer-events="none"] text')?.textContent).toBe(`${weekday(noon)} 12:00`);
+  });
+});
+
+describe("live readout and historical RPM mode", () => {
+  const liveBody = {
+    window_seconds: 180,
+    bucket_seconds: 5,
+    series_started_at: 1_788_480_000,
+    series_ended_at: 1_788_480_180,
+    generated_at: 1_788_480_182,
+    state: "live",
+    basis: "output",
+    latest_tps: 55.2,
+    avg_tps: 21,
+    tpm: 1260,
+    latest_rpm: 8,
+    avg_rpm: 4,
+    active_sessions: 2,
+    points: [10, 55.2],
+    rpm_points: [12, 24],
+    sessions: [1, 2],
+    machines: [
+      {
+        machine: "computer-a", name: "Computer A", online: true, supported: true, state: "live",
+        latest_tps: 55.2, avg_tps: 21, tpm: 1260, latest_rpm: 8, avg_rpm: 4, active_sessions: 2, output: 3780, requests: 12,
+      },
+    ],
+    models: [],
+    launchers: [],
+  };
+
+  it("shows the compact live TPS/RPM/sessions readout when machines_live_rate is enabled and stays absent on older hubs", async () => {
+    await ready();
+    expect(host.querySelector("[data-usage-live-strip]")).toBeNull();
+    expect(reads.some((r) => r.url.pathname === "/api/v1/machines/live-rate")).toBe(false);
+
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    reads = [];
+    storeFake.features = ["machines_live_rate"];
+    await render();
+    const usageRead = reads.find((r) => r.url.pathname === "/api/v1/machines/computer-a/usage")!;
+    const liveRead = reads.find((r) => r.url.pathname === "/api/v1/machines/live-rate")!;
+    expect(liveRead).toBeDefined();
+    expect(liveRead.url.searchParams.get("machine")).toBe("computer-a");
+
+    await answer(usageRead, report());
+    await answer(liveRead, json(liveBody));
+
+    const strip = host.querySelector<HTMLElement>("[data-usage-live-strip]")!;
+    expect(strip).not.toBeNull();
+    expect(strip.querySelector("[data-usage-live-tps]")?.textContent).toContain("55 tok/s");
+    expect(strip.querySelector("[data-usage-live-rpm]")?.textContent).toContain("8");
+    expect(strip.querySelector("[data-usage-live-sessions]")?.textContent).toContain("2");
+    expect(host.querySelector("[data-live-basis-note]")?.textContent).toContain("429");
+  });
+
+  it("switches to the historical RPM chart mode reusing req across 1h, 24h and 7d", async () => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 588, bottom: 170, width: 588, height: 170, x: 0, y: 0, toJSON() {} } as DOMRect);
+    const step = 600; // 10 minutes
+    const base = 1_788_480_000;
+    const pts = [
+      { t: base, in: 1000, out: 200, req: 5 },
+      { t: base + step, in: 2000, out: 400, req: 20 },
+      { t: base + 2 * step, gap: true },
+      { t: base + 3 * step, in: 500, out: 100, req: 15 },
+    ];
+    await render();
+    await answer(reads[0], report({ range: "24h", step, points: pts, total: { in: 3500, out: 700, req: 40 } }));
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-usage-chart-mode="rpm"]')!.click());
+    expect(host.querySelector("[data-usage-rpm-chart]")).not.toBeNull();
+    expect(host.querySelectorAll('svg[role="img"]')).toHaveLength(2);
+    // Latest non-gap step has 15 req over 10 min -> 1.5 req/min
+    expect(host.querySelector("[data-usage-rate-readout]")?.textContent).toContain("1.5");
+    expect(host.querySelector("[data-live-basis-note]")?.textContent).toContain("429");
+
+    // Works on 1h and 7d too
+    await clickRange("1h");
+    await answer(reads.at(-1)!, report({ range: "1h", step: 60, points: [{ t: base, req: 6 }], total: { req: 6 } }));
+    expect(host.querySelector("[data-usage-rate-readout]")?.textContent).toContain("6");
+
+    await clickRange("7d");
+    await answer(reads.at(-1)!, report({ range: "7d", step: 3600, points: [{ t: base, req: 30 }], total: { req: 30 } }));
+    expect(host.querySelector("[data-usage-rate-readout]")?.textContent).toContain("0.5");
+  });
+
+  it("routes /machines/live-rate to the machine's owning manager and resubscribes when ownership changes", async () => {
+    storeFake.features = ["machines_live_rate"];
+    // Direct link to m-2's machine while default assistant is active
+    await render("computer-a", "m-2");
+    const firstLive = reads.find((r) => r.url.pathname === "/api/v1/machines/live-rate")!;
+    expect(firstLive).toBeDefined();
+    expect(firstLive.headers.get(MANAGER_HEADER)).toBe("m-2");
+    await answer(reads.find((r) => r.url.pathname === "/api/v1/machines/computer-a/usage")!, report());
+    await answer(firstLive, json(liveBody));
+    expect(host.querySelector("[data-usage-live-strip]")).not.toBeNull();
+
+    // Resubscribes with the new owner header if the machine's owning manager changes
+    const prevCount = reads.length;
+    await render("computer-a", "m-3");
+    const nextLive = reads.slice(prevCount).find((r) => r.url.pathname === "/api/v1/machines/live-rate")!;
+    expect(nextLive).toBeDefined();
+    expect(nextLive.headers.get(MANAGER_HEADER)).toBe("m-3");
+    expect(host.querySelector("[data-usage-live-strip]")).toBeNull();
+    await answer(nextLive, json({ ...liveBody, latest_tps: 91 }));
+    expect(host.querySelector("[data-usage-live-tps]")?.textContent).toContain("91 tok/s");
+
+    // Default-owned machine still routes to default even when another assistant is selected in the switcher
+    await act(async () => { chooseManager("m-1"); });
+    const beforeDefault = reads.length;
+    await render("computer-a", undefined);
+    const defaultLive = reads.slice(beforeDefault).find((r) => r.url.pathname === "/api/v1/machines/live-rate")!;
+    expect(defaultLive).toBeDefined();
+    expect(defaultLive.headers.get(MANAGER_HEADER)).toBe("assistant");
   });
 });

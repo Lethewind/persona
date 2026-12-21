@@ -465,10 +465,13 @@ nonisolated struct MachineDesktop: Codable, Hashable, Sendable {
     var version: String? = nil
     /// The RFB security types it offered (1 None, 2 VNC Authentication, 19 VeNCrypt, 30 Apple Remote Desktop…).
     var securityTypes: [Int] = []
+    /// The live-screen hardware video channel this computer's node advertises (a Windows node with Persona Screen).
+    var screenVideo: MachineScreenVideo? = nil
 
     enum CodingKeys: String, CodingKey {
         case vnc, port, version
         case securityTypes = "security_types"
+        case screenVideo = "screen_video"
     }
 
     init(vnc: Bool = false, port: Int? = nil, version: String? = nil, securityTypes: [Int] = []) {
@@ -484,6 +487,7 @@ nonisolated struct MachineDesktop: Codable, Hashable, Sendable {
         port = try? c.decodeIfPresent(Int.self, forKey: .port)
         version = try? c.decodeIfPresent(String.self, forKey: .version)
         securityTypes = (try? c.decodeIfPresent([Int].self, forKey: .securityTypes)) ?? []
+        screenVideo = try? c.decodeIfPresent(MachineScreenVideo.self, forKey: .screenVideo)
     }
 
     /// The port the live screen's relay opens (…/ports/{port}/connect): the reported one when it is a port, else 5900.
@@ -3797,6 +3801,52 @@ nonisolated struct ModelPrice: Codable, Hashable, Sendable {
     }
 }
 
+/// What a fold stands for (`fold.scope`, docs/protocol/protocol.md): a run of work a page left out (`"work"`), or a
+/// server-side cross-turn background summary (`"background"`, Phase 4A). A missing scope from an older hub reads as
+/// `"work"`; an unknown value from a newer hub is kept verbatim and behaves like work.
+nonisolated enum FoldScope: Hashable, Sendable {
+    case work
+    case background
+    case unknown(String)
+
+    init(rawValue: String?) {
+        let trimmed = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch trimmed {
+        case "background": self = .background
+        case "work", nil, "": self = .work
+        case let other?: self = .unknown(other)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .work: "work"
+        case .background: "background"
+        case .unknown(let value): value
+        }
+    }
+}
+
+/// One category count of a server background fold (`fold.categories`: `[{kind, count}]`). Unknown kinds from a newer
+/// hub are kept as strings and grouped under the notice category by the UI.
+nonisolated struct FoldCategoryCount: Codable, Hashable, Sendable {
+    var kind: String
+    var count: Int
+
+    init(kind: String, count: Int) {
+        self.kind = kind
+        self.count = count
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? ""
+        count = (try? c.decodeIfPresent(Int.self, forKey: .count)) ?? 0
+    }
+
+    enum CodingKeys: String, CodingKey { case kind, count }
+}
+
 /// A run of the agent's work a page left out (`Item.fold`; docs/protocol/protocol.md「Folded work」): its counts for the folded
 /// work line, and its range for fetching it when the line is opened.
 nonisolated struct Fold: Codable, Hashable, Sendable {
@@ -3806,6 +3856,12 @@ nonisolated struct Fold: Codable, Hashable, Sendable {
     var until: Date?
     var throughSeq: Int
     var throughID: String
+    /// `fold.scope`: `"work"` from older hubs when absent; `"background"` for a server background summary.
+    var scope: String? = nil
+    /// `fold.rounds`: the number of background rounds a server fold stands for (absent from older hubs).
+    var rounds: Int? = nil
+    /// `fold.categories`: per-category round counts of a server background fold (absent from older hubs).
+    var categories: [FoldCategoryCount]? = nil
     /// The images the run's calls looked at (docs/protocol/protocol.md「Images viewed this turn」): its turn shows them before the answer
     /// while the run stays folded.
     var images: [FoldImage]? = nil
@@ -3829,7 +3885,7 @@ nonisolated struct Fold: Codable, Hashable, Sendable {
     var botmux: [BotmuxMessage]? = nil
 
     enum CodingKeys: String, CodingKey {
-        case items, tools, thoughts, until, images, tasks, changes, usage, botmux, calls
+        case items, tools, thoughts, until, images, tasks, changes, usage, botmux, calls, scope, rounds, categories
         case toolViews = "tool_views"
         case planSnapshot = "plan_snapshot"
         case retainedFromSeq = "retained_from_seq"
@@ -3840,13 +3896,17 @@ nonisolated struct Fold: Codable, Hashable, Sendable {
     init(items: Int, tools: Int, thoughts: Int, until: Date? = nil, throughSeq: Int, throughID: String,
          images: [FoldImage]? = nil, tasks: [FoldTasks]? = nil, supervisionUser: Bool? = nil,
          changes: [FoldChange]? = nil, usage: [TokenUsage]? = nil, toolViews: [FoldToolView]? = nil,
-         botmux: [BotmuxMessage]? = nil, planSnapshot: PlanSnapshot? = nil) {
+         botmux: [BotmuxMessage]? = nil, planSnapshot: PlanSnapshot? = nil,
+         scope: String? = nil, rounds: Int? = nil, categories: [FoldCategoryCount]? = nil) {
         self.items = items
         self.tools = tools
         self.thoughts = thoughts
         self.until = until
         self.throughSeq = throughSeq
         self.throughID = throughID
+        self.scope = scope
+        self.rounds = rounds
+        self.categories = categories
         self.images = images
         self.tasks = tasks
         self.planSnapshot = planSnapshot
@@ -3866,6 +3926,9 @@ nonisolated struct Fold: Codable, Hashable, Sendable {
         until = try? c.decodeIfPresent(Date.self, forKey: .until)
         throughSeq = (try? c.decodeIfPresent(Int.self, forKey: .throughSeq)) ?? 0
         throughID = (try? c.decodeIfPresent(String.self, forKey: .throughID)) ?? ""
+        scope = (try? c.decodeIfPresent(String.self, forKey: .scope)) ?? nil
+        rounds = (try? c.decodeIfPresent(Int.self, forKey: .rounds)) ?? nil
+        categories = ((try? c.decodeIfPresent([FoldCategoryCount].self, forKey: .categories)) ?? nil)?.filter { !$0.kind.isEmpty }
         images = try? c.decodeIfPresent([FoldImage].self, forKey: .images)
         tasks = try? c.decodeIfPresent([FoldTasks].self, forKey: .tasks)
         planSnapshot = try c.decodeIfPresent(PlanSnapshot.self, forKey: .planSnapshot)
@@ -3885,6 +3948,9 @@ nonisolated struct Fold: Codable, Hashable, Sendable {
         try c.encodeIfPresent(until, forKey: .until)
         try c.encode(throughSeq, forKey: .throughSeq)
         try c.encode(throughID, forKey: .throughID)
+        try c.encodeIfPresent(scope, forKey: .scope)
+        try c.encodeIfPresent(rounds, forKey: .rounds)
+        try c.encodeIfPresent(categories, forKey: .categories)
         try c.encodeIfPresent(images, forKey: .images)
         try c.encodeIfPresent(tasks, forKey: .tasks)
         try c.encodeIfPresent(planSnapshot, forKey: .planSnapshot)
@@ -3894,6 +3960,18 @@ nonisolated struct Fold: Codable, Hashable, Sendable {
         try c.encodeIfPresent(usage, forKey: .usage)
         try c.encodeIfPresent(toolViews, forKey: .toolViews)
         try c.encodeIfPresent(botmux, forKey: .botmux)
+    }
+}
+
+nonisolated extension Fold {
+    /// What kind of fold this is; a missing scope from an older hub reads as work.
+    var foldScope: FoldScope { FoldScope(rawValue: scope) }
+    var isBackground: Bool { foldScope == .background }
+    /// Rounds a server background fold represents, falling back to its category counts and then one.
+    var roundCount: Int {
+        if let rounds, rounds > 0 { return rounds }
+        let sum = (categories ?? []).reduce(0) { $0 + max(0, $1.count) }
+        return sum > 0 ? sum : 1
     }
 }
 
@@ -4450,6 +4528,9 @@ nonisolated struct Interaction: Codable, Identifiable, Hashable, Sendable {
     /// Whether answering Always is kept, as the manager says (#3590): false on its own cards, which keep nothing, so
     /// they offer only Allow and Deny; absent (an older hub, an Agents session's card) the card's own rule (`offersAlways`).
     var alwaysHonored: Bool?
+    /// Asked only because its computer did not confirm every path this read-only command reads is in its workspace
+    /// (docs/protocol/protocol.md "Read-only commands"); the card says so in one plain line. Absent on older hubs.
+    var readPathsUnconfirmed: Bool?
     /// The manager's own tool by its name for people ("iPhone control" for iphone_do); absent on other cards.
     var toolTitle: String?
     /// The tool the card asks about: the manager's name for its own tools, else as it is called.
@@ -4605,6 +4686,7 @@ nonisolated struct Interaction: Codable, Identifiable, Hashable, Sendable {
         case machineID = "machine_id", sessionID = "session_id", sessionTitle = "session_title", taskTitle = "task_title",
              createdAt = "created_at", expiresAt = "expires_at", toolName = "tool_name", toolUseID = "tool_use_id",
              toolInput = "tool_input", alwaysLabel = "always_label", alwaysKeys = "always_keys", alwaysHonored = "always_honored",
+             readPathsUnconfirmed = "read_paths_unconfirmed",
              toolTitle = "tool_title", agentLabelHint = "agent_label", hubGroup = "app_hub_group",
              mutedFlag = "muted", elicitation, mcpServerName = "mcp_server_name", mcpConfigSource = "mcp_config_source",
              agentID = "agent_id", agentType = "agent_type", foldedUnderText = "folded_under",
@@ -4661,6 +4743,7 @@ nonisolated extension Interaction {
         alwaysLabel = try c.decodeIfPresent(String.self, forKey: .alwaysLabel)
         alwaysKeys = try c.decodeIfPresent([String].self, forKey: .alwaysKeys)
         alwaysHonored = try c.decodeIfPresent(Bool.self, forKey: .alwaysHonored)
+        readPathsUnconfirmed = try c.decodeIfPresent(Bool.self, forKey: .readPathsUnconfirmed)
         toolTitle = try c.decodeIfPresent(String.self, forKey: .toolTitle)
         agentLabelHint = try c.decodeIfPresent(String.self, forKey: .agentLabelHint)
         hubGroup = try c.decodeIfPresent(String.self, forKey: .hubGroup)
@@ -4743,6 +4826,7 @@ nonisolated extension Interaction {
         try c.encodeIfPresent(alwaysLabel, forKey: .alwaysLabel)
         try c.encodeIfPresent(alwaysKeys, forKey: .alwaysKeys)
         try c.encodeIfPresent(alwaysHonored, forKey: .alwaysHonored)
+        try c.encodeIfPresent(readPathsUnconfirmed, forKey: .readPathsUnconfirmed)
         try c.encodeIfPresent(toolTitle, forKey: .toolTitle)
         try c.encodeIfPresent(agentLabelHint, forKey: .agentLabelHint)
         try c.encodeIfPresent(hubGroup, forKey: .hubGroup)

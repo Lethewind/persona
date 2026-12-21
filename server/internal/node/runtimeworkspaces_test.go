@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -8,110 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// paseoWorkspacesHello is Paseo keeping workspaces of its own (caps.workspaces, runtimeworkspaces.go).
-func paseoWorkspacesHello() map[string]any {
-	h := paseoHello()
-	caps := h["caps"].(map[string]any)
-	caps["workspaces"] = true
-	return h
-}
-
-// runtimeRepo is a node whose only engine is Paseo, its runtime keeping workspaces, on a real repository: branch main
-// with one commit, a second local branch "spare". The fake runtime makes worktrees as Paseo does: git worktree add in
-// its own folder (trees), a new branch from base, an existing one as it is.
-type runtimeRepo struct {
-	n             *Node
-	rt            *fakeRuntime
-	repo, trees   string
-	creates       atomic.Int32
-	mainWorkspace map[string]any
-}
-
-func runtimeRepoNode(t *testing.T) *runtimeRepo {
-	t.Helper()
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_AUTHOR_NAME", "Sample Dev")
-	t.Setenv("GIT_AUTHOR_EMAIL", "dev@example.com")
-	t.Setenv("GIT_COMMITTER_NAME", "Sample Dev")
-	t.Setenv("GIT_COMMITTER_EMAIL", "dev@example.com")
-	n, _ := runtimeNode(t)
-	if err := n.useEngine(context.Background(), proto.EnginePaseo); err != nil {
-		t.Fatal(err)
-	}
-	r := &runtimeRepo{n: n}
-	r.repo = resolved(t, mkdir(t, filepath.Join(t.TempDir(), "proj")))
-	r.trees = filepath.Join(resolved(t, t.TempDir()), "worktrees", "abcd1234")
-	runPullGit(t, r.repo, "init", "--initial-branch=main")
-	if err := os.WriteFile(filepath.Join(r.repo, "app.txt"), []byte("one\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runPullGit(t, r.repo, "add", "app.txt")
-	runPullGit(t, r.repo, "commit", "-m", "first")
-	runPullGit(t, r.repo, "branch", "spare")
-	r.rt = dialRuntime(t, n, paseoWorkspacesHello())
-	r.rt.answer = func(method string, params json.RawMessage) (any, error) {
-		var p map[string]any
-		_ = json.Unmarshal(params, &p)
-		switch method {
-		case "workspace.prepare":
-			return map[string]any{"checkouts": r.trees}, nil
-		case "workspace.create":
-			r.creates.Add(1)
-			branch, name := str(p["branch"]), str(p["name"])
-			if branch == "" {
-				branch = fmt.Sprintf("generated-%d", r.creates.Load())
-			}
-			if name == "" {
-				name = branch
-			}
-			dest := filepath.Join(r.trees, name)
-			args := []string{"worktree", "add", "--", dest, branch}
-			if p["create_branch"] == true {
-				args = []string{"worktree", "add", "-b", branch, "--", dest, str(p["base"])}
-			}
-			if err := os.MkdirAll(r.trees, 0o755); err != nil {
-				return nil, err
-			}
-			if _, err := git(context.Background(), str(p["cwd"]), args...); err != nil {
-				return nil, err
-			}
-			return map[string]any{"workspace": map[string]any{"workspace_id": fmt.Sprintf("wks_new%d", r.creates.Load()), "title": branch,
-				"cwd": dest, "kind": "worktree", "branch": branch, "space_id": "prj_1", "space_name": "proj", "repo_root": r.repo, "owned": true}}, nil
-		}
-		return map[string]any{"ok": true}, nil
-	}
-	r.mainWorkspace = map[string]any{"workspace_id": "wks_main", "title": "main", "cwd": r.repo, "kind": "checkout", "branch": "main",
-		"space_id": "prj_1", "space_name": "proj", "repo_root": r.repo}
-	_ = r.rt.peer.Notify("runtime.workspaces", map[string]any{"workspaces": []any{r.mainWorkspace}})
-	waitFor(t, "the runtime's workspaces", func() bool { return n.isRuntimeWorkspace("wks_main") })
-	return r
-}
-
-// catalog is the node's workspaces.list, by source id.
-func catalog(t *testing.T, n *Node) map[string]proto.Workspace {
-	t.Helper()
-	raw, err := nodeCall(t, n, "workspaces.list", map[string]any{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var res proto.WorkspacesResponse
-	if err := json.Unmarshal(raw, &res); err != nil {
-		t.Fatal(err)
-	}
-	out := map[string]proto.Workspace{}
-	for _, w := range res.Workspaces {
-		out[w.SourceID] = w
-	}
-	return out
-}
 
 // An engine runtime that keeps workspaces is the machine's catalog: each workspace it lists, sessions in it or not, as
 // the apps read a host's (source, project, main checkout); what it may not list is left out.

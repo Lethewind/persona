@@ -75,20 +75,7 @@ func claudeTranscriptProfile(path string) string { return claude.TranscriptProfi
 
 // Claude looks up --resume in the project directory of the original working directory. A later shell cd is not enough.
 func claudeTranscriptCwd(path string, dirs ...string) string {
-	project := filepath.Base(filepath.Dir(path))
-	for _, dir := range dirs {
-		if !filepath.IsAbs(dir) {
-			continue
-		}
-		real, err := filepath.EvalSymlinks(dir)
-		if err != nil || claudeProjectName(dir) != project && claudeProjectName(real) != project {
-			continue
-		}
-		if st, err := os.Stat(real); err == nil && st.IsDir() {
-			return dir
-		}
-	}
-	return ""
+	return claude.TranscriptCwd(path, dirs, claudeProjectName)
 }
 
 func (n *Node) claudeTakeoverSource(id string) (claudeTakeoverSource, error) {
@@ -137,22 +124,20 @@ func (n *Node) prepareClaudeTakeover(ctx context.Context, id string) (*proto.Cla
 		return nil, err
 	}
 	writer, err := n.claudeTakeoverWriter(id, src.resume.execution.ConfigDir)
-	state := proto.ClaudeTakeover{Running: writer.pid != 0, CanResume: true}
-	switch {
-	case src.desktop || desktopEntrypoint(writer.entrypoint):
-		state.CanResume, state.Reason = false, proto.ClaudeTakeoverDesktop
-	case err != nil || writer.pid != 0 && !writer.canStop():
-		state.CanResume, state.Reason = false, proto.ClaudeTakeoverWriterBusy
-	default:
-		if _, err := n.takeoverHost(ctx); err != nil {
-			state.CanResume, state.Reason = false, proto.ClaudeTakeoverUnavailable
+	desktop := src.desktop || claude.IsDesktopEntrypoint(writer.Entrypoint())
+	canStop := canStopClaudeTakeoverWriter(writer)
+	hostAvailable := true
+	if !desktop && !(err != nil || writer.PID() != 0 && !canStop) {
+		if _, hostErr := n.takeoverHost(ctx); hostErr != nil {
+			hostAvailable = false
 		}
 	}
+	state := claude.PrepareTakeoverState(writer.PID(), err, canStop, desktop, hostAvailable)
 	p := &proto.ClaudeTakeoverPlan{ClaudeTakeover: state}
 	if !state.CanResume {
 		return p, nil
 	}
-	writer.fillResume(&src.resume)
+	fillClaudeTakeoverResume(writer, &src.resume)
 	p.Token = newUUID()
 	n.claudeTakeovers.Put(p.Token, id, claudeTakeoverPlan{source: src, writer: writer}, time.Now(), takeoverPlanTTL)
 	return p, nil
@@ -171,14 +156,18 @@ func (n *Node) commitClaudeTakeover(ctx context.Context, id, token string, confi
 	}
 	defer n.resumeTurn(ctx, id)()
 	src, err := n.claudeTakeoverSource(id)
-	if err != nil || src.desktop || src.path != p.source.path || !os.SameFile(src.file, p.source.file) || src.resume.cwd != p.source.resume.cwd {
+	if err != nil {
+		return nil, claudeTakeoverRefusal("changed")
+	}
+	if claude.CommitSourceChanged(src.desktop, src.path, os.SameFile(src.file, p.source.file),
+		src.resume.cwd, p.source.path, p.source.resume.cwd) {
 		return nil, claudeTakeoverRefusal("changed")
 	}
 	// Keep the launcher's identity even if the original exited after preparation and its environment is gone.
 	r := src.resume
-	r.launcher = p.source.resume.launcher
-	r.mode = firstNonEmpty(r.mode, p.source.resume.mode)
-	r.execution.Model = firstNonEmpty(r.execution.Model, p.source.resume.execution.Model)
+	r.launcher, r.mode, r.execution.Model = claude.MergeTakeoverResume(
+		r.launcher, r.mode, r.execution.Model,
+		p.source.resume.launcher, p.source.resume.mode, p.source.resume.execution.Model)
 	r.execution.RequireClaudeHooks = true
 	hostCtx, err := n.checkClaudeTakeoverStart(ctx, id, r)
 	if err != nil {
@@ -194,18 +183,13 @@ func (n *Node) commitClaudeTakeover(ctx context.Context, id, token string, confi
 		return nil, err
 	}
 	writer, err := n.claudeTakeoverWriter(id, r.execution.ConfigDir)
-	if err != nil || writer.pid != 0 && !writer.canStop() {
-		return nil, claudeTakeoverRefusal("fork_only")
+	refusal, stop := claude.CommitWriterVerdict(writer.PID(), p.writer.PID(), err,
+		canStopClaudeTakeoverWriter(writer), goneClaudeTakeoverWriter(p.writer), writer == p.writer)
+	if refusal != "" {
+		return nil, claudeTakeoverRefusal(refusal)
 	}
-	if writer.pid == 0 && p.writer.pid != 0 && !p.writer.gone() {
-		// A disappearing registry entry alone does not prove that the approved writer exited.
-		return nil, claudeTakeoverRefusal("fork_only")
-	}
-	if writer.pid != 0 {
-		if writer != p.writer {
-			return nil, claudeTakeoverRefusal("changed")
-		}
-		if err := writer.stop(ctx, id, r.execution.ConfigDir); err != nil {
+	if stop {
+		if err := stopClaudeTakeoverWriter(writer, ctx, id, r.execution.ConfigDir); err != nil {
 			return nil, err
 		}
 	}
@@ -213,7 +197,7 @@ func (n *Node) commitClaudeTakeover(ctx context.Context, id, token string, confi
 		return nil, err
 	}
 	writer, err = n.claudeTakeoverWriter(id, r.execution.ConfigDir)
-	if err != nil || writer.pid != 0 {
+	if !claude.WriterClearedAfterStop(err, writer.PID()) {
 		return nil, claudeTakeoverRefusal("fork_only")
 	}
 	file, err := os.Lstat(src.path)
@@ -236,7 +220,7 @@ func (n *Node) claudeTakeoverWriter(id, profile string) (claudeTakeoverWriter, e
 		return writer, claudeTakeoverRefusal("changed")
 	}
 	for _, other := range n.liveClaudes() {
-		if other.SessionID == id && other.pid != writer.pid {
+		if other.SessionID == id && other.pid != writer.PID() {
 			return writer, claudeTakeoverRefusal("fork_only")
 		}
 	}

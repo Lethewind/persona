@@ -3,18 +3,14 @@ package hub
 import (
 	"context"
 	"crypto/subtle"
-	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/peercount"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -108,7 +104,7 @@ func (h *Hub) registerPeerAdmin(mux *http.ServeMux) {
 			writeBodyErr(w, err, errors.New("address is required"))
 			return
 		}
-		info, err := probeHub(r.Context(), req.Address)
+		info, err := federation.ProbeHub(r.Context(), req.Address)
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return
@@ -204,6 +200,9 @@ func (h *Hub) inGroup(hub string) bool {
 func (h *Hub) peerCLIRoutes(open *http.ServeMux) {
 	peers := http.NewServeMux()
 	h.registerPeerAdmin(peers)
+	h.adminDRRoutes(peers)
+	h.adminTLSRoutes(peers)
+	h.adminNodeRevokeCLIRoutes(peers)
 	open.Handle("/api/v1/admin/cli/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !remoteIP(r).IsLoopback() || tok == "" || subtle.ConstantTimeCompare([]byte(tok), []byte(h.cfg.Token)) != 1 {
@@ -234,10 +233,10 @@ func (h *Hub) peerItems() []peerItem {
 		if v != nil && v.hubs[id] != nil && v.hubs[id].rec.Name != "" {
 			it.Name = v.hubs[id].rec.Name
 		}
-		if l := ms.links[id]; l != nil && l.ctx.Err() == nil {
-			since := l.since
-			it.State, it.Address, it.Since = "connected", l.address, &since
-			if rtt := l.rttMS(); rtt > 0 {
+		if l := ms.links[id]; l != nil && l.Ctx.Err() == nil {
+			since := l.Since
+			it.State, it.Address, it.Since = "connected", l.Address, &since
+			if rtt := l.RTTMS(); rtt > 0 {
 				it.RTTMS = &rtt
 			}
 		} else if st, ok := ms.dialErr[id]; ok && st.Error != "" {
@@ -308,63 +307,4 @@ func (h *Hub) meshRoutes() map[string]any {
 	}
 	out["hubs"], out["machines"] = hubs, machines
 	return out
-}
-
-// probeHub reads another hub's GET /api/v1/health for the admin page to check before pairing: that request only, no
-// redirects, a few seconds, a small body, and only these fields of what it says.
-func probeHub(ctx context.Context, address string) (map[string]any, error) {
-	address = strings.TrimSpace(address)
-	var bases []string
-	if strings.Contains(address, "://") {
-		u, err := url.Parse(address)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
-			return nil, i18n.Err("hub-peer_admin.bad_address")
-		}
-		bases = []string{u.Scheme + "://" + u.Host}
-	} else {
-		host, port, err := net.SplitHostPort(address)
-		if err != nil {
-			return nil, i18n.Err("hub-peer_admin.needs_port")
-		}
-		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
-			return nil, i18n.Err("hub-peer_admin.bad_port")
-		}
-		hp := net.JoinHostPort(strings.Trim(host, "[]"), port)
-		bases = []string{"https://" + hp, "http://" + hp}
-	}
-	client := &http.Client{Timeout: 5 * time.Second,
-		Transport:     &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}, // fp is what is shown to check
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	defer client.CloseIdleConnections()
-	var last error
-	for _, base := range bases {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/health", nil)
-		if err != nil {
-			return nil, err
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			last = err
-			continue
-		}
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			last = i18n.Err("hub-peer_admin.status", i18n.Args{"status": resp.Status})
-			continue
-		}
-		var hv struct {
-			HubID   string `json:"hub_id"`
-			Name    string `json:"hub_name"`
-			TLSPort int    `json:"tls_port"`
-			FP      string `json:"fp"`
-			Version string `json:"version"`
-		}
-		if err := json.Unmarshal(b, &hv); err != nil || hv.HubID == "" {
-			last = i18n.Err("hub-peer_admin.not_a_hub")
-			continue
-		}
-		return map[string]any{"hub_id": hv.HubID, "name": hv.Name, "tls_port": hv.TLSPort, "fp": hv.FP, "version": hv.Version}, nil
-	}
-	return nil, i18n.Err("hub-peer_admin.unreachable", i18n.Args{"err": i18n.Localize(last, i18n.From(ctx).Or(i18n.Default))})
 }

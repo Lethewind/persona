@@ -1,9 +1,16 @@
 #if !WIDGET_EXTENSION
 import Foundation
+import PersonaWire
 #if canImport(WidgetKit)
 import WidgetKit
-import PersonaWire
 #endif
+
+nonisolated extension ExtensionSurfaceCredential {
+    var serverConfig: ServerConfig {
+        ServerConfig(url: url, token: token, access: access,
+                     spkiPin: spkiPin.map(HubTLSPin.init), spkiPinNext: spkiPinNext.map(HubTLSPin.init))
+    }
+}
 
 /// The containing app owns credential changes; refresh only updates directories and reports actual configurations.
 nonisolated enum ExtensionSurfaceSync {
@@ -12,7 +19,7 @@ nonisolated enum ExtensionSurfaceSync {
         Dictionary(uniqueKeysWithValues: configs.map { group, config in
             (group, ExtensionSurfaceCredential(url: config.url, token: config.token, deviceID: devices[group], name: names[group] ?? group,
                                                answerOnly: answerOnly, capabilities: capabilities[group].map { Array(Set($0)).sorted() },
-                                               access: config.access))
+                                               access: config.access, spkiPin: config.spkiPin?.spki, spkiPinNext: config.spkiPinNext?.spki))
         })
     }
 
@@ -34,7 +41,7 @@ nonisolated enum ExtensionSurfaceSync {
         let configurations = try? await ExtensionWidgetReconciliation.configurations()
         for (group, state) in store.read().groups {
             if Task.isCancelled { return }
-            let api = APIClient(config: ServerConfig(url: state.credential.url, token: state.credential.token, access: state.credential.access), group: group)
+            let api = APIClient(config: state.credential.serverConfig, group: group)
             do {
                 let features = try await ExtensionSurfaceClient(credential: state.credential)
                     .refreshCatalog(group: group, expected: state, store: store)

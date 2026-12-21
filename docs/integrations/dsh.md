@@ -92,7 +92,7 @@ The plugin reports its hash when connecting to node; if node ships a different h
 (the plugin is only an observer; the phone list pauses for a few seconds during switching). This bypasses DSH plugin management and hot reload entirely: symlinked plugins are outside the hot-reload watch directory, so file changes do not take effect;
 plugin management inside phone-driven sessions also reports `HMR transactions cannot be nested` (when the plugin starts inside a plugin-management transaction, that transaction context follows its connection; a DSH problem).
 
-- Running version: node log `runtime dsh <version> #N connected`, plugin logs `persona: persona-dsh-runtime <hash> (shipped / from the node)` and `switched to …`;
+- Running version: node log `msg="runtime connected" ... event=connected runtime=dsh ... detail=<version>` (older builds print `runtime dsh <version> #N connected`), plugin logs `persona: persona-dsh-runtime <hash> (shipped / from the node)` and `switched to …`;
   `current.json` records the node-supplied version.
 - A manually installed new version (changed checkout files) has a hash differing from `current.json` and runs first on the next load; if node supplies another version, it switches again.
 - To disable automatic updates: `autoUpdate: false`. Daemon mode (`listen`) defaults to no updates; restart DSH to switch versions.

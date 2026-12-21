@@ -207,7 +207,7 @@ fun Todo.hasOpenPendingPlan(plans: Collection<TaskPlan>, view: TodoSummary?): Bo
     if (isDone || isCancelled) return false
     val linkedPlanId = planId?.takeIf(String::isNotBlank)
     return plans.any { plan ->
-        if (plan.state != "open") return@any false
+        if (!plan.isPendingStart) return@any false
         (linkedPlanId != null && plan.id == linkedPlanId) ||
             plan.tasks.any { it.todoId == id }
     }

@@ -2,6 +2,7 @@ package uiplacementsadapt_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"os"
@@ -20,11 +21,11 @@ func TestTwoDevicesInitializeTheSameSetting(t *testing.T) {
 	if dsn == "" {
 		t.Skip(dbtest.Env + " not set")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
+	// Opening migrates the run's database: it is outside the deadline, which bounds the two initializers only. In a
+	// full server run, migrating under load alone took longer than 30 seconds.
 	open := func() *db.DB {
 		t.Helper()
-		store, err := db.Open(ctx, dsn, db.ManagerSet)
+		store, err := db.Open(t.Context(), dsn, db.ManagerSet)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -36,7 +37,11 @@ func TestTwoDevicesInitializeTheSameSetting(t *testing.T) {
 	if c.Input.SecondInitial == nil {
 		t.Fatal("fixture is missing the second initializer")
 	}
-	const key = "ui-placements-first-enable-test"
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	// The row must be absent when the first initializer arrives. The binary's database outlives one test (dbtest.Main),
+	// so a fixed key still held the previous run's row under -count=N and every run after the first failed.
+	key := "ui-placements-first-enable-test-" + rand.Text()
 	firstOwnsRow := make(chan struct{})
 	secondIsReady := make(chan struct{})
 	type answer struct {

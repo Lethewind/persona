@@ -19,6 +19,7 @@ enum LabExperiment: String, CaseIterable, Identifiable, Hashable {
     case agentsHighlights
     case worktreeBuildCache
     case collaborationRoles
+    case intelligentUIV1
 
     enum Area: String, CaseIterable, Identifiable, Hashable {
         case agents
@@ -39,7 +40,7 @@ enum LabExperiment: String, CaseIterable, Identifiable, Hashable {
     var area: Area {
         switch self {
         case .agentsHighlights, .worktreeBuildCache: .agents
-        case .collaborationRoles: .assistant
+        case .collaborationRoles, .intelligentUIV1: .assistant
         }
     }
 
@@ -48,6 +49,7 @@ enum LabExperiment: String, CaseIterable, Identifiable, Hashable {
         case .agentsHighlights: String(localized: "Agents Highlights tab [Settings Labs]")
         case .worktreeBuildCache: String(localized: "Warm worktree build cache [Settings Labs]")
         case .collaborationRoles: String(localized: "Collaboration roles and handoffs [Settings Labs]")
+        case .intelligentUIV1: String(localized: "Borderless reply cards [Settings Labs]")
         }
     }
 
@@ -59,6 +61,8 @@ enum LabExperiment: String, CaseIterable, Identifiable, Hashable {
             String(localized: "Off by default. Shares copy-on-write checkouts and warm Cargo target/ and Node node_modules/ caches across new Git worktrees without altering your source tree. [Settings Labs]")
         case .collaborationRoles:
             String(localized: "Pass on task context when switching roles or engines. [Settings Labs]")
+        case .intelligentUIV1:
+            String(localized: "On, cards match the chat colors and show controls for viewing in the chat, side panel, or fullscreen. Off, cards use their usual frame and controls. [Settings Labs]")
         }
     }
 
@@ -67,6 +71,7 @@ enum LabExperiment: String, CaseIterable, Identifiable, Hashable {
         case .agentsHighlights: Theme.Icon.highlights
         case .worktreeBuildCache: "externaldrive.badge.checkmark"
         case .collaborationRoles: Theme.Icon.mention
+        case .intelligentUIV1: Theme.Icon.cardView
         }
     }
 
@@ -82,6 +87,8 @@ enum LabExperiment: String, CaseIterable, Identifiable, Hashable {
             String(localized: "Applies immediately to your connected computers. New worktrees start reusing warm caches right away. [Settings Labs]")
         case .collaborationRoles:
             String(localized: "After turning this on, edit roles in Settings › Models and use @ to find them in chat. [Settings Labs]")
+        case .intelligentUIV1:
+            String(localized: "Cards in replies change at once, on every device of this assistant. [Settings Labs]")
         }
     }
 
@@ -93,6 +100,8 @@ enum LabExperiment: String, CaseIterable, Identifiable, Hashable {
             String(localized: "Turn this off anytime to clear stored worktree caches and return new checkouts to standalone builds. Existing checkouts keep working and clean up safely. [Settings Labs]")
         case .collaborationRoles:
             String(localized: "Turn this off anytime to hide roles. Your saved roles and conversation history are kept. [Settings Labs]")
+        case .intelligentUIV1:
+            String(localized: "Turn this off to bring back the usual card frame. [Settings Labs]")
         }
     }
 
@@ -105,6 +114,7 @@ enum LabExperiment: String, CaseIterable, Identifiable, Hashable {
         case .agentsHighlights: "settings.labs.agentsHighlights"
         case .worktreeBuildCache: "settings.labs.worktreeBuildCache"
         case .collaborationRoles: "settings.labs.collaborationRoles"
+        case .intelligentUIV1: "settings.labs.intelligentUIV1"
         }
     }
 
@@ -114,6 +124,7 @@ enum LabExperiment: String, CaseIterable, Identifiable, Hashable {
         case .agentsHighlights: state.agentsHighlights
         case .worktreeBuildCache: state.worktreeBuildCache
         case .collaborationRoles: state.collaborationRoles
+        case .intelligentUIV1: state.intelligentUIV1
         }
     }
 
@@ -130,6 +141,9 @@ enum LabExperiment: String, CaseIterable, Identifiable, Hashable {
         case .collaborationRoles:
             body.collaborationRoles = value
             body.expectedCollaborationRoles = expected
+        case .intelligentUIV1:
+            body.intelligentUIV1 = value
+            body.expectedIntelligentUIV1 = expected
         }
         return body
     }
@@ -139,6 +153,7 @@ enum LabExperiment: String, CaseIterable, Identifiable, Hashable {
         case .agentsHighlights: state.agentsHighlights = value
         case .worktreeBuildCache: state.worktreeBuildCache = value
         case .collaborationRoles: state.collaborationRoles = value
+        case .intelligentUIV1: state.intelligentUIV1 = value
         }
     }
 
@@ -152,6 +167,7 @@ enum LabExperiment: String, CaseIterable, Identifiable, Hashable {
         case .agentsHighlights: "agents_highlights"
         case .worktreeBuildCache: "worktree_build_cache"
         case .collaborationRoles: "collaboration_roles"
+        case .intelligentUIV1: "intelligent_ui_v1"
         }
     }
 
@@ -160,7 +176,7 @@ enum LabExperiment: String, CaseIterable, Identifiable, Hashable {
     var advancedSettingsTarget: AdvancedSettingsTarget? {
         switch self {
         case .agentsHighlights: .agentsHighlights
-        case .worktreeBuildCache, .collaborationRoles: nil
+        case .worktreeBuildCache, .collaborationRoles, .intelligentUIV1: nil
         }
     }
 
@@ -190,6 +206,9 @@ extension APIClient.AssistantState {
         var saved: (APIClient.AssistantState) -> Void
         var toast: (Toast) -> Void
         var publishRead: (() -> (APIClient.AssistantState) -> Bool)? = nil
+        /// Whether the hub names `feature_channels`, and whether Developing Persona is on on this device.
+        var channels: () -> Bool = { true }
+        var developing: () -> Bool = { false }
 
         @MainActor static var live: Deps {
             let app = AppModel.shared
@@ -204,7 +223,9 @@ extension APIClient.AssistantState {
                                 AssistantSettingsRequestScope(app) == scope
                                     && app.assistantSettingsReadSaved(state, sequence: sequence)
                             }
-                        })
+                        },
+                        channels: { app.hubFeatures.contains(FeatureChannelText.capability) },
+                        developing: { DevMode.shared.isOn })
         }
     }
 
@@ -218,9 +239,10 @@ extension APIClient.AssistantState {
     @ObservationIgnored private var client: APIClient? = nil
     @ObservationIgnored private var reads = 0
 
+    /// Trivial, because both pages hold this model in `@State` (docs/apple/performance.md, P3): the settings the app
+    /// already holds are adopted by `load()`, which each page starts in `.task`, before its first await.
     init(deps: Deps = .live) {
         self.deps = deps
-        self.state = deps.held()
     }
 
     private var api: APIClient? {
@@ -360,12 +382,95 @@ extension APIClient.AssistantState {
             }
         }
     }
+
+    // MARK: Feature channel (docs/architecture/feature-channels.md)
+
+    private(set) var writingFeatures = false
+
+    /// The channel in effect, while the hub names `feature_channels` and this assistant answers it; nil hides it.
+    var channel: String? {
+        guard deps.channels(), let state, let manager = state.manager, !manager.isEmpty else { return nil }
+        return state.featureChannel
+    }
+
+    /// The channels Labs offers: In development only while Developing Persona is on, or when already on it.
+    var channelsOffered: [String] {
+        guard let channel else { return [] }
+        return ["stable", "beta"] + (deps.developing() || channel == "dev" ? ["dev"] : [])
+    }
+
+    /// What the manager decides for feature `id`, while the channel is shown.
+    func decision(_ id: String) -> FeatureDecision? {
+        channel == nil ? nil : state?.featureDecision(id)
+    }
+
+    /// What moving to `target` would turn on and off.
+    func changes(to target: String) -> FeatureChannelChange? {
+        state?.featureChannelChanges?[target]
+    }
+
+    /// Moves the assistant to channel `target`, against the one last read. True once the manager confirmed it.
+    @discardableResult func setChannel(_ target: String) async -> Bool {
+        guard let current = channel, current != target else { return false }
+        var body = APIClient.AssistantConfigBody()
+        body.featureChannel = target
+        body.expectedFeatureChannel = current
+        return await writeFeatures(body) { $0.featureChannel == target }
+    }
+
+    /// Clears the owner's own choice for feature `id`, so it follows its default again.
+    func backToDefault(_ id: String) async {
+        guard let decided = decision(id), decided.source == "override" else { return }
+        var body = APIClient.AssistantConfigBody()
+        body.featureOverrides = [id: Bool?.none]
+        body.expectedFeatureOverrides = [id: decided.effective]
+        await writeFeatures(body) { $0.featureDecision(id)?.source != "override" }
+    }
+
+    /// Turns on the new version of feature `id`, which the manager kept on its previous one.
+    func useNewVersion(_ id: String) async {
+        guard decision(id)?.source == "kept_previous" else { return }
+        var body = APIClient.AssistantConfigBody()
+        body.featureOverrides = [id: true]
+        body.expectedFeatureOverrides = [id: Bool?.none]
+        await writeFeatures(body) { $0.featureDecision(id)?.effective == true }
+    }
+
+    /// One feature write at a time, through the manager the page shows; a conflict reloads and says so.
+    private func writeFeatures(_ body: APIClient.AssistantConfigBody, confirmed: (APIClient.AssistantState) -> Bool) async -> Bool {
+        guard let api = writer, !writingFeatures, saving.isEmpty else { return false }
+        writingFeatures = true
+        defer { writingFeatures = false }
+        conflictMessage = nil
+        do {
+            let answer = try await api.setAssistant(body)
+            guard confirmed(answer) else {
+                throw APIError(status: 0, message: String(localized: "The assistant did not confirm this setting. Reload before trying again. [Settings Labs]"))
+            }
+            reads += 1
+            state = answer
+            deps.saved(answer)
+            return true
+        } catch {
+            if Self.isConflict(error) {
+                let notice = Self.conflictNoticeText
+                conflictMessage = notice
+                deps.toast(Toast(notice, style: .error))
+                await load()
+            } else {
+                let text = error.shown ?? String(localized: "Can't reach the hub")
+                deps.toast(Toast(String(localized: "Couldn't save: \(text) [Settings Labs]"), style: .error))
+            }
+            return false
+        }
+    }
 }
 
 /// **Settings › Advanced › Labs** (#18803, #18885).
 struct LabsSettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var page = LabsSettingsModel()
+    @State private var confirming: FeatureChannelTarget?
 
     var body: some View {
         SettingsForm {
@@ -379,6 +484,8 @@ struct LabsSettingsView: View {
                     .accessibilityIdentifier("settings.labs.conflict")
                 }
             }
+
+            FeatureChannelSection(page: page, confirming: $confirming)
 
             if page.state == nil && page.loading {
                 Section {
@@ -407,15 +514,19 @@ struct LabsSettingsView: View {
                         } header: {
                             SettingsHeading(area.title)
                         } footer: {
-                            Text("Try features that are still being finished. If something doesn't work well, come back here and turn it off. [Settings Labs]")
+                            // The channel's own footer says what is on; without one, as before.
+                            if page.channel == nil {
+                                Text("Try features that are still being finished. If something doesn't work well, come back here and turn it off. [Settings Labs]")
+                            }
                         }
                     }
                 }
             }
             #if os(iOS)
-            DeviceLabsSection()
+            DeviceLabsSection(decision: page.decision(DeviceFeatureChannel.nativeTerminal))
             #endif
         }
+        .navigationDestination(item: $confirming) { FeatureChannelConfirmPage(page: page, target: $0.channel) }
         .accessibilityIdentifier("settings-labs-list")
         .themedGroupedPage()
         .detailTitle(String(localized: "Labs [Settings Entry]"))
@@ -443,14 +554,18 @@ struct LabExperimentSettingRows: View {
                 Task { await page.set(experiment, to: next) }
             }
         )
+        let decided = page.decision(experiment.featureID)
+        let own = decided?.source == "override"
         SettingsSwitchRow(
             title: experiment.title,
             detail: experiment.detail,
             symbol: experiment.symbol,
             accessibilityID: experiment.accessibilityID,
+            stage: FeatureChannelText.stage(decided),
+            ownChoiceLabel: own ? FeatureChannelText.ownChoice : nil,
             isOn: binding
         )
-        .disabled(!supported || !page.saving.isEmpty)
+        .disabled(!supported || !page.saving.isEmpty || page.writingFeatures)
         .trailingProgress(saving)
 
         if !supported {
@@ -460,31 +575,52 @@ struct LabExperimentSettingRows: View {
                 .accessibilityIdentifier(experiment.accessibilityID + ".unsupported")
         }
 
-        LabsSettingNotes(scope: experiment.scopeText, activation: experiment.activationText, rollback: experiment.rollbackText)
+        if decided?.source == "kept_previous" {
+            KeptPreviousNotice(useNew: { Task { await page.useNewVersion(experiment.featureID) } },
+                               accessibilityID: experiment.accessibilityID)
+        }
+
+        LabFeatureDetails(scope: experiment.scopeText, activation: experiment.activationText, rollback: experiment.rollbackText,
+                          rule: FeatureChannelText.defaultRule(decided),
+                          backToDefault: own ? { Task { await page.backToDefault(experiment.featureID) } } : nil,
+                          accessibilityID: experiment.accessibilityID)
     }
 }
 
 #if os(iOS)
 struct DeviceLabsSection: View {
     @StoredValue var terminalNativeVT: Bool
+    /// What the manager's channel decides for it; nil without channels.
+    var decision: FeatureDecision?
+    private let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard) {
+    init(decision: FeatureDecision? = nil, defaults: UserDefaults = .standard) {
         _terminalNativeVT = StoredValue(wrappedValue: false, TerminalPrefs.nativeVT, store: defaults)
+        self.decision = decision
+        self.defaults = defaults
     }
 
     var body: some View {
+        // This device's own choice wins; without one, the channel's.
+        let chosen = DeviceFeatureChannel.chosen(TerminalPrefs.nativeVT, defaults: defaults)
+        let on = chosen ? terminalNativeVT : DeviceFeatureChannel.channelOn(DeviceFeatureChannel.nativeTerminal, defaults: defaults)
         Section {
             SettingsSwitchRow(
                 title: String(localized: "Native Terminal Rendering [Settings Labs]"),
                 detail: String(localized: "Off by default. Try a new way to draw live terminals that updates only the rows that change when possible. [Settings Labs]"),
                 symbol: Theme.Icon.terminal,
                 accessibilityID: "settings.labs.terminalNativeVT",
-                isOn: $terminalNativeVT
+                stage: FeatureChannelText.stage(decision),
+                ownChoiceLabel: decision != nil && chosen ? FeatureChannelText.ownChoice : nil,
+                isOn: Binding(get: { on }, set: { terminalNativeVT = $0 })
             )
-            LabsSettingNotes(
+            LabFeatureDetails(
                 scope: String(localized: "This device only. [Settings Labs]"),
                 activation: String(localized: "Starts when the live terminal receives its next complete screen, or when you reopen it. [Settings Labs]"),
-                rollback: String(localized: "Turn this off anytime to switch back to the previous renderer. [Settings Labs]")
+                rollback: String(localized: "Turn this off anytime to switch back to the previous renderer. [Settings Labs]"),
+                rule: FeatureChannelText.defaultRule(decision),
+                backToDefault: decision != nil && chosen ? { defaults.removeObject(forKey: TerminalPrefs.nativeVT) } : nil,
+                accessibilityID: "settings.labs.terminalNativeVT"
             )
         } header: {
             SettingsHeading(String(localized: "This Device [Settings Scope]"))
@@ -493,7 +629,7 @@ struct DeviceLabsSection: View {
 }
 #endif
 
-private struct LabsSettingNotes: View {
+struct LabsSettingNotes: View {
     let scope: String
     let activation: String
     let rollback: String

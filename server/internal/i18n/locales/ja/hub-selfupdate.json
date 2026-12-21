@@ -1,6 +1,8 @@
 {
   "app_too_old": "このサーバーに接続するには、Persona アプリを更新してください。",
+  "app_too_old_cli": "このサーバーに接続するには、Persona コマンドラインツールを更新してください。",
   "hub_too_old": "このアプリから接続するには、Persona サーバーを更新してください。",
+  "hub_too_old_cli": "このコマンドラインツールを使うには、Persona サーバーを更新してください。",
   "broadcast_busy": "進行中の作業",
   "broadcast_error": "Persona サーバーの更新を完了できませんでした。詳細は更新設定を開いて確認してください。",
   "broadcast_held": "Persona サーバーは更新前の手動確認を待っています。",

@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/mailwire"
@@ -180,6 +181,9 @@ func buildSubscriptionDurable(
 // a manager restart, re-verifying expiry, privacy, policy, and current state
 // before executing at most once.
 func (h *Manager) ExecuteDurableApproval(ctx context.Context, d approval.Durable, r proto.Resolution) (string, error) {
+	if h.drQuarantined() {
+		return "", fmt.Errorf("%w: %s", approval.ErrNotApplied, assistantwire.CodeDRQuarantined)
+	}
 	if err := d.Validate(); err != nil {
 		return "", fmt.Errorf("%w: %v", approval.ErrNotApplied, err)
 	}

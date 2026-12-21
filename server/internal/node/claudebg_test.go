@@ -1,7 +1,8 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -11,30 +12,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// writeClaudeProc writes sessions/<pid>.json as a running claude does, with the given fields.
-func writeClaudeProc(t *testing.T, home string, pid int, fields map[string]any) {
-	t.Helper()
-	dir := filepath.Join(home, ".claude", "sessions")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	fields["pid"] = pid
-	b, _ := json.Marshal(fields)
-	if err := os.WriteFile(filepath.Join(dir, strconv.Itoa(pid)+".json"), b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// bgTranscript writes a Claude transcript with a title and one exchange, padded past what the offline list skips.
-func bgTranscript(t *testing.T, home, cwd, id, title string) string {
-	t.Helper()
-	return writeTranscript(t, home, cwd, id, time.Now(),
-		`{"type":"ai-title","aiTitle":"`+title+`","sessionId":"`+id+`"}`,
-		`{"type":"user","uuid":"u1","timestamp":"2026-11-04T09:00:00Z","cwd":"`+cwd+`","sessionId":"`+id+`","message":{"role":"user","content":"deploy it"}}`,
-		`{"type":"assistant","uuid":"a1","timestamp":"2026-11-04T09:00:05Z","sessionId":"`+id+`","message":{"role":"assistant","content":[{"type":"text","text":"on it"}]}}`,
-		strings.Repeat(" ", 4096))
-}
 
 func TestClaudeBgPluginInputWithoutPeerInbox(t *testing.T) {
 	shortPluginWaits(t)

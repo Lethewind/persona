@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node/displays"
+	"github.com/nwverse/persona/server/internal/machineops/displays"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 

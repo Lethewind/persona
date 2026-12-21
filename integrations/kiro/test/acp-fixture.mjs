@@ -8,6 +8,23 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 const root = process.env.KIRO_TEST_STATE
 
+function fixtureModels() {
+  if (process.env.KIRO_TEST_MODELS) {
+    try {
+      const data = JSON.parse(process.env.KIRO_TEST_MODELS)
+      if (Array.isArray(data?.models)) return data
+    } catch {}
+  }
+  return {
+    models: [
+      { model_id: 'auto', model_name: 'auto', context_window_tokens: 1000000 },
+      { model_id: 'model-a', model_name: 'Model A', context_window_tokens: 200000 },
+      { model_id: 'model-b', model_name: 'Model B', context_window_tokens: 986000 },
+    ],
+    default_model: 'auto',
+  }
+}
+
 // A shared log lets a test inspect what each short-lived worker saw: ACP params
 // (including mcpServers), the prompt block order, and permission outcomes.
 async function record(value) {
@@ -22,11 +39,7 @@ if (process.argv.includes('--list-models')) {
     process.stderr.write('model listing failed\n')
     process.exit(1)
   }
-  const json = JSON.stringify({
-    models: [{ model_id: 'model-a', model_name: 'Model A' }, { model_id: 'model-b', model_name: 'Model B' }],
-    default_model: 'auto',
-  })
-  process.stdout.write(json, () => process.exit(0))
+  process.stdout.write(JSON.stringify(fixtureModels()), () => process.exit(0))
 } else if (process.argv.includes('--list-sessions')) {
   if (process.env.KIRO_TEST_LIST_FAIL) {
     process.stderr.write('session listing failed\n')
@@ -52,7 +65,7 @@ if (process.argv.includes('--list-models')) {
   }
   const json = JSON.stringify([...groups].map(([cwd, sessions]) => ({ cwd, complete: true, sessions })))
   process.stdout.write(json, () => process.exit(0))
-} else {
+} else if (process.argv.includes('acp')) {
   await acp()
 }
 
@@ -89,16 +102,22 @@ async function acp() {
     return tool
   }
   // Real Kiro reports the same list on session/new and session/load.
-  const availableModels = [
-    { modelId: 'auto', name: 'auto' },
-    { modelId: 'model-a', name: 'Model A' },
-    { modelId: 'model-b', name: 'Model B' },
-  ]
+  const listed = fixtureModels()
+  const availableModels = []
+  const addModel = (id, name) => {
+    if (typeof id !== 'string' || !id || availableModels.some((model) => model.modelId === id)) return
+    availableModels.push({ modelId: id, name: name || id })
+  }
+  addModel(listed.default_model)
+  for (const model of listed.models) addModel(model?.model_id, model?.model_name)
   const modelIds = availableModels.map((model) => model.modelId)
   const models = (currentModelId) => ({ currentModelId, availableModels })
   // Opt-in so existing transcript expectations stay untouched: every completed turn reports
   // the same metering credit and records it in the session file as real Kiro does.
   const metering = process.env.KIRO_TEST_METERING ? Number(process.env.KIRO_TEST_CREDIT || 0.5) : undefined
+  const contextEnv = process.env.KIRO_TEST_CONTEXT_USAGE
+  const contextPercent = contextEnv !== undefined ? Number(contextEnv)
+    : metering !== undefined ? 1.46 : undefined
   const usageData = {
     planName: 'KIRO PRO', billingCycleReset: '2027-01-01',
     overagesEnabled: false, isEnterprise: false,
@@ -145,7 +164,7 @@ async function acp() {
         // process.cwd() is resolved; a temporary folder can be behind a link (macOS /var -> /private/var).
         if (process.cwd() !== realpathSync(params.cwd)) throw new Error('wrong worker directory')
         session = { info: { sessionId: randomUUID(), cwd: params.cwd }, updates: [], model: 'auto' }
-        await record({ type: 'new', cwd: params.cwd, mcpServers: params.mcpServers })
+        await record({ type: 'new', cwd: params.cwd, mcpServers: params.mcpServers, args: process.argv.slice(2) })
         reply(id, { sessionId: session.info.sessionId, models: models('auto') })
         break
       case 'session/set_model': {
@@ -175,7 +194,7 @@ async function acp() {
         }
         // Kiro does not carry the model across worker processes.
         session.model = processModel || 'auto'
-        await record({ type: 'load', cwd: params.cwd, mcpServers: params.mcpServers })
+        await record({ type: 'load', cwd: params.cwd, mcpServers: params.mcpServers, args: process.argv.slice(2) })
         for (const event of session.updates) update(params.sessionId, event)
         reply(id, { models: models(session.model) })
         break
@@ -229,6 +248,9 @@ async function acp() {
         } else if (text === 'which engine') {
           const at = process.argv.indexOf('--agent-engine')
           await finish([agent('engine: ' + (at >= 0 ? process.argv[at + 1] : 'none'))])
+        } else if (text === 'which effort') {
+          const at = process.argv.indexOf('--effort')
+          await finish([agent('effort: ' + (at >= 0 ? process.argv[at + 1] : 'none'))])
         } else if (text === 'which model') {
           await finish([agent('model: ' + (session.model ?? 'auto'))])
         } else if (text === 'set model calls') {
@@ -268,22 +290,24 @@ async function acp() {
   async function finish(events, reason = 'end_turn', live = events) {
     const { id } = active
     const credit = reason === 'end_turn' ? metering : undefined
-    await save(events, credit)
+    const context = reason === 'end_turn' && Number.isFinite(contextPercent) ? contextPercent : undefined
+    await save(events, credit, context)
     active = undefined
     for (const event of live) update(session.info.sessionId, event)
     // Kiro sends this notification before the prompt result; only a completed turn carries
-    // meteringUsage, and the notification has no id.
-    if (credit !== undefined) {
+    // meteringUsage and context usage, and the notification has no id.
+    if (credit !== undefined || context !== undefined) {
       write({ method: '_kiro.dev/metadata', params: {
-        sessionId: session.info.sessionId, contextUsagePercentage: 1.46,
-        meteringUsage: [{ value: credit, unit: 'credit', unitPlural: 'credits' }],
+        sessionId: session.info.sessionId,
+        ...(context === undefined ? {} : { contextUsagePercentage: context }),
+        ...(credit === undefined ? {} : { meteringUsage: [{ value: credit, unit: 'credit', unitPlural: 'credits' }] }),
         turnDurationMs: 5, reasoning: {},
       } })
     }
     reply(id, { stopReason: reason })
   }
 
-  async function save(events, credit) {
+  async function save(events, credit, context) {
     session.info.updatedAt = new Date().toISOString()
     // Kiro saves the whole prompt as one user message, context block included.
     const userText = active.texts.length ? active.texts.join('\n') : ''
@@ -296,6 +320,7 @@ async function acp() {
       end_reason: credit === undefined ? 'unknown' : 'end_turn',
       ...(credit === undefined ? {} : { metering_usage: [{ value: credit, unit: 'credit', unitPlural: 'credits' }] }),
     })
+    if (context !== undefined) metadata.last_context_usage = { percentage: context, model_id: session.model }
     await writeFile(join(root, session.info.sessionId + '.json'), JSON.stringify(session))
   }
 }

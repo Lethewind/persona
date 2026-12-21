@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/captures"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/captureshost"
 	"github.com/nwverse/persona/server/internal/captureswire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -70,7 +70,6 @@ func (st *captureMemStore) CapturesToSort(_ context.Context, maxAttempts, limit 
 	}
 	return out, nil
 }
-
 func (st *captureMemStore) SetCaptureResult(_ context.Context, id captureswire.CaptureID, status assistantwire.CaptureStatus, sort, filedTo []byte, errText string, tried bool) (bool, error) {
 	st.capMu.Lock()
 	defer st.capMu.Unlock()
@@ -120,6 +119,9 @@ func inboxDevs(old bool) *devsOver {
 // qa-finance with finance by default) and one that does not, the node answering inbox writes into files.
 func captureService(t *testing.T) (*Service, *fakeHub, *captureMemStore, *[]map[string]any) {
 	t.Helper()
+	if !captureshost.Available() {
+		t.Skip("captures write module absent from this build")
+	}
 	f := healthHub()
 	f.devices[0].Online = true
 	st := &captureMemStore{infoCategoryMemStore: &infoCategoryMemStore{trackRegistryStore: &trackRegistryStore{memStore: &memStore{}, rows: []db.Track{
@@ -138,9 +140,7 @@ func captureService(t *testing.T) (*Service, *fakeHub, *captureMemStore, *[]map[
 		return map[string]any{"path": "inbox/" + p["name"].(string)}, nil
 	}}
 	return s, f, st, &written
-}
-
-// The sorting prompt (#13502), byte for byte. The sorting call that sends it, with the note as data in the user
+} // The sorting prompt (#13502), byte for byte. The sorting call that sends it, with the note as data in the user
 // message, is captures' TestCaptureSortCall.
 func TestCaptureSortPrompt(t *testing.T) {
 	golden(t, "capture_sort", prompts.RenderCaptureSort())
@@ -218,7 +218,7 @@ func TestCaptureSortAndFile(t *testing.T) {
 		f.mu.Lock()
 		f.captureSort = answer
 		f.mu.Unlock()
-		s.quickCaptures().SortRound(ctx, st)
+		s.captureSortRound(ctx, st)
 	}
 
 	plain := add("qa-share-0001", "qa: a placeholder reading list", "")
@@ -296,7 +296,7 @@ func TestCaptureFileWaitsAndFails(t *testing.T) {
 	f.mu.Lock()
 	f.captureSort = `{"space":null,"confidence":0.1,"action":"keep","title":"Placeholder","categories":[]}`
 	f.mu.Unlock()
-	s.quickCaptures().SortRound(ctx, st)
+	s.captureSortRound(ctx, st)
 	c := st.capture(t, string(a.ID))
 	var sorted assistantwire.CaptureSort
 	_ = json.Unmarshal(c.Sort, &sorted)
@@ -304,7 +304,7 @@ func TestCaptureFileWaitsAndFails(t *testing.T) {
 		t.Fatalf("on an older node: %+v %+v, %d written", c, sorted, len(*written))
 	}
 	s.devs = inboxDevs(false)
-	s.quickCaptures().SortRound(ctx, st)
+	s.captureSortRound(ctx, st)
 	f.mu.Lock()
 	asked := len(f.captureSortAsked)
 	f.mu.Unlock()
@@ -320,10 +320,10 @@ func TestCaptureFileWaitsAndFails(t *testing.T) {
 	f.mu.Lock()
 	f.captureSort = ""
 	f.mu.Unlock()
-	for range captures.AttemptsMost + 1 {
-		s.quickCaptures().SortRound(ctx, st)
+	for range captureshost.AttemptsMost + 1 {
+		s.captureSortRound(ctx, st)
 	}
-	if c := st.capture(t, string(a.ID)); c.Status != assistantwire.CaptureFailed || c.Attempts != captures.AttemptsMost {
+	if c := st.capture(t, string(a.ID)); c.Status != assistantwire.CaptureFailed || c.Attempts != captureshost.AttemptsMost {
 		t.Fatalf("a model that keeps failing: %+v", c)
 	}
 }
@@ -347,13 +347,13 @@ func TestCaptureWaitingNeverStarvesNew(t *testing.T) {
 	f.mu.Lock()
 	f.captureSort = `{"space":null,"confidence":0.1,"action":"keep","title":"Placeholder","categories":[]}`
 	f.mu.Unlock()
-	for i := range captures.RoundBatch + 1 {
+	for i := range captureshost.RoundBatch + 1 {
 		add("qa-share-wait-"+string(rune('a'+i)), "qa-plain")
 	}
-	for s.quickCaptures().SortRound(ctx, st) {
+	for s.captureSortRound(ctx, st) {
 	}
-	waiting, err := st.CapturesToSort(ctx, captures.AttemptsMost, captures.RoundBatch+10)
-	if err != nil || len(waiting) != captures.RoundBatch+1 || len(*written) != 0 {
+	waiting, err := st.CapturesToSort(ctx, captureshost.AttemptsMost, captureshost.RoundBatch+10)
+	if err != nil || len(waiting) != captureshost.RoundBatch+1 || len(*written) != 0 {
 		t.Fatalf("waiting to be filed: %d (%v), %d written", len(waiting), err, len(*written))
 	}
 	for _, c := range waiting {
@@ -366,9 +366,9 @@ func TestCaptureWaitingNeverStarvesNew(t *testing.T) {
 	f.mu.Lock()
 	f.captureSort = `{"space":"qa-plain","confidence":0.4,"action":"discuss","title":"A thought","categories":[]}`
 	f.mu.Unlock()
-	s.quickCaptures().SortRound(ctx, st)
+	s.captureSortRound(ctx, st)
 	if c := st.capture(t, fresh); c.Status != assistantwire.CaptureSorted {
-		t.Fatalf("the new capture behind %d waiting ones: %+v", captures.RoundBatch+1, c)
+		t.Fatalf("the new capture behind %d waiting ones: %+v", captureshost.RoundBatch+1, c)
 	}
 }
 

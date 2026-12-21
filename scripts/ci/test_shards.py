@@ -1154,5 +1154,150 @@ class ServerProcessGroupReapTests(unittest.TestCase):
             self.assertTrue(wait_pid_gone(worker_pid), "a worker left alive after run_commands failed")
 
 
+class ServerShardPanicContinuationTests(unittest.TestCase):
+    """Scheduled server shards continue running remaining tests after any panic, for partitioned and rest packages."""
+
+    def _fake_process(self, lines, code):
+        class FakeProc:
+            def __init__(self):
+                self.stdout = io.StringIO("".join(line + "\n" for line in lines))
+                self.returncode = None
+
+            def wait(self, timeout=None):
+                self.returncode = code
+                return code
+
+            def poll(self):
+                return self.returncode
+
+        return FakeProc()
+
+    def test_partitioned_goroutine_panic_reruns_remaining_tests_and_keeps_failure(self):
+        spawned = []
+        first_events = [
+            '{"Action":"run","Package":"example/server/internal/assistant","Test":"TestA"}',
+            '{"Action":"pass","Package":"example/server/internal/assistant","Test":"TestA","Elapsed":0.1}',
+            '{"Action":"run","Package":"example/server/internal/assistant","Test":"TestB"}',
+            '{"Action":"pass","Package":"example/server/internal/assistant","Test":"TestB","Elapsed":0.1}',
+            '{"Action":"output","Package":"example/server/internal/assistant","Output":"panic: Fail in goroutine after TestB has completed\\n"}',
+            '{"Action":"fail","Package":"example/server/internal/assistant","Elapsed":0.2}',
+        ]
+        second_events = [
+            '{"Action":"run","Package":"example/server/internal/assistant","Test":"TestC"}',
+            '{"Action":"pass","Package":"example/server/internal/assistant","Test":"TestC","Elapsed":0.1}',
+            '{"Action":"run","Package":"example/server/internal/assistant","Test":"TestD"}',
+            '{"Action":"fail","Package":"example/server/internal/assistant","Test":"TestD","Elapsed":0.1}',
+            '{"Action":"fail","Package":"example/server/internal/assistant","Elapsed":0.2}',
+        ]
+
+        def fake_spawn(command, **kwargs):
+            spawned.append(command)
+            return self._fake_process(first_events if len(spawned) == 1 else second_events, 1)
+
+        cmd = ["python3", "server_test_env.py", "--", "go", "test", "-json", "-p", "3", "-count=1",
+               "-tags", "assistant_shard,assistant_inbox", "-run", "^(TestA|TestB|TestC|TestD)$", "./internal/assistant"]
+        results = server.Results()
+        with mock.patch.object(server, "spawn_group", side_effect=fake_spawn), \
+                mock.patch.object(server, "reap_group"), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            status = server.run_commands([cmd], results)
+        self.assertEqual(status, 1)
+        self.assertEqual(len(spawned), 2)
+        self.assertEqual(spawned[1], [
+            "python3", "server_test_env.py", "--", "go", "test", "-json", "-p", "3", "-count=1",
+            "-tags", "assistant_shard,assistant_inbox", "-run", "^(TestC|TestD)$",
+            "example/server/internal/assistant",
+        ])
+        self.assertIn("running their 2 test(s) that never ran", out.getvalue())
+        self.assertTrue(any(test == "TestD" for _, test, _, _ in results.failed))
+
+    def test_rest_batch_package_panic_lists_and_reruns_only_panicked_package(self):
+        spawned = []
+        first_events = [
+            '{"Action":"run","Package":"example/server/internal/kb","Test":"TestOne"}',
+            '{"Action":"pass","Package":"example/server/internal/kb","Test":"TestOne","Elapsed":0.1}',
+            '{"Action":"run","Package":"example/server/internal/kb","Test":"TestTwo"}',
+            '{"Action":"output","Package":"example/server/internal/kb","Test":"TestTwo","Output":"panic: runtime error: nil pointer\\n"}',
+            '{"Action":"fail","Package":"example/server/internal/kb","Elapsed":0.2}',
+            '{"Action":"run","Package":"example/server/internal/quota","Test":"TestQuota"}',
+            '{"Action":"pass","Package":"example/server/internal/quota","Test":"TestQuota","Elapsed":0.1}',
+            '{"Action":"pass","Package":"example/server/internal/quota","Elapsed":0.1}',
+        ]
+        second_events = [
+            '{"Action":"run","Package":"example/server/internal/kb","Test":"TestThree"}',
+            '{"Action":"pass","Package":"example/server/internal/kb","Test":"TestThree","Elapsed":0.1}',
+            '{"Action":"pass","Package":"example/server/internal/kb","Elapsed":0.1}',
+        ]
+
+        def fake_spawn(command, **kwargs):
+            spawned.append(command)
+            return self._fake_process(first_events if len(spawned) == 1 else second_events, 1 if len(spawned) == 1 else 0)
+
+        batch = ["python3", "server_test_env.py", "--", "go", "test", "-json", "-p", "4", "-count=1",
+                 "example/server/internal/kb", "example/server/internal/quota"]
+        lister = mock.Mock(return_value=["TestOne", "TestTwo", "TestThree"])
+        results = server.Results()
+        with mock.patch.object(server, "spawn_group", side_effect=fake_spawn), \
+                mock.patch.object(server, "reap_group"), \
+                mock.patch("sys.stdout", new_callable=io.StringIO):
+            status = server.run_commands([batch], results, list_tests=lister)
+        self.assertEqual(status, 1)
+        lister.assert_called_once_with(batch, "example/server/internal/kb")
+        self.assertEqual(len(spawned), 2)
+        self.assertEqual(spawned[1], [
+            "python3", "server_test_env.py", "--", "go", "test", "-json", "-p", "4", "-count=1",
+            "-run", "^(TestThree)$", "example/server/internal/kb",
+        ])
+
+    def test_build_failure_does_not_trigger_panic_follow_up(self):
+        spawned = []
+        events = [
+            '{"Action":"build-output","ImportPath":"example/server/internal/kb","Output":"compile error\\n"}',
+            '{"Action":"fail","Package":"example/server/internal/kb","FailedBuild":"example/server/internal/kb","Elapsed":0.1}',
+        ]
+
+        def fake_spawn(command, **kwargs):
+            spawned.append(command)
+            return self._fake_process(events, 1)
+
+        batch = ["python3", "server_test_env.py", "--", "go", "test", "-json", "-count=1", "example/server/internal/kb"]
+        lister = mock.Mock(return_value=["TestOne"])
+        results = server.Results()
+        with mock.patch.object(server, "spawn_group", side_effect=fake_spawn), \
+                mock.patch.object(server, "reap_group"), \
+                mock.patch("sys.stdout", new_callable=io.StringIO):
+            status = server.run_commands([batch], results, list_tests=lister)
+        self.assertEqual(status, 1)
+        self.assertEqual(len(spawned), 1)
+        lister.assert_not_called()
+
+    def test_panic_follow_ups_stop_at_round_cap(self):
+        spawned = []
+        names = ["TestA", "TestB", "TestC", "TestD", "TestE", "TestF"]
+
+        def fake_spawn(command, **kwargs):
+            spawned.append(command)
+            parts = server._split_go_test_command(command)
+            cur = server._exact_list_tests(parts[2])
+            events = [
+                f'{{"Action":"run","Package":"example/p","Test":"{cur[0]}"}}',
+                f'{{"Action":"output","Package":"example/p","Test":"{cur[0]}","Output":"panic: boom\\n"}}',
+                '{"Action":"fail","Package":"example/p","Elapsed":0.1}',
+            ]
+            return self._fake_process(events, 1)
+
+        cmd = ["python3", "server_test_env.py", "--", "go", "test", "-json", "-run",
+               "^(" + "|".join(names) + ")$", "example/p"]
+        results = server.Results()
+        with mock.patch.object(server, "spawn_group", side_effect=fake_spawn), \
+                mock.patch.object(server, "reap_group"), \
+                mock.patch("sys.stdout", new_callable=io.StringIO):
+            status = server.run_commands([cmd], results)
+        self.assertEqual(status, 1)
+        self.assertEqual(len(spawned), 1 + server.PANIC_FOLLOW_UPS)
+        last_names = server._exact_list_tests(server._split_go_test_command(spawned[-1])[2])
+        self.assertEqual(last_names, names[server.PANIC_FOLLOW_UPS:])
+
+
 if __name__ == "__main__":
     unittest.main()

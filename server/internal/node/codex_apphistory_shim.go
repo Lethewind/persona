@@ -8,10 +8,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhistory"
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/link"
-	"github.com/nwverse/persona/server/internal/node/codexdesktop"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 

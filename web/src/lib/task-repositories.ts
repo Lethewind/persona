@@ -3,7 +3,12 @@ import { confirmTodoCreate } from "./todos";
 import { api, ApiError, credentialOwner, getToken, pastHub } from "./api";
 import { safeWebURL } from "./format";
 import { MANAGER_HEADER } from "./manager-choice";
+import { apiTaskTwin } from "./task-twin";
 import { parseRepository, type RepositoryIdentity } from "./repository-identity";
+
+/** Canonical task-workspace module prefix for the item repository twin (#34745 Wave 0 S3). */
+const TASK_WORKSPACE_REPOSITORIES_PATH = (todoId: string) =>
+  `/modules/task-workspace/tasks/${encodeURIComponent(todoId)}/repositories`;
 
 export type RepositoryTaskWorkflow = "isolated" | "shared_branch";
 export type RepositoryVerificationStatus = "verified" | "unverified";
@@ -501,15 +506,23 @@ export async function loadRepositoryProviders(context: RepositoryRequestContext)
   return result.providers;
 }
 export async function loadTaskRepositories(context: RepositoryRequestContext, todoId: string): Promise<TaskRepositorySet> {
-  const result = await api<TaskRepositorySet>(`/todos/${encodeURIComponent(todoId)}/repositories`, repositoryRequestOptions(context));
+  const result = await apiTaskTwin<TaskRepositorySet>(
+    TASK_WORKSPACE_REPOSITORIES_PATH(todoId),
+    `/todos/${encodeURIComponent(todoId)}/repositories`,
+    repositoryRequestOptions(context),
+  );
   if (!context.isCurrent() || !validRepositorySet(result, context.manager, todoId)) throw new Error("Invalid repository association response");
   return result;
 }
 export async function saveTaskRepositories(context: RepositoryRequestContext, todoId: string, revision: number, catalogRevision: number, rows: TaskRepositoryInput[]): Promise<TaskRepositorySet> {
-  const result = await api<TaskRepositorySet>(`/todos/${encodeURIComponent(todoId)}/repositories`, {
-    ...repositoryRequestOptions(context), method: "PUT", timeout: pastHub(8_000),
-    json: { expected_revision: revision, expected_catalog_revision: catalogRevision, repositories: rows },
-  });
+  const result = await apiTaskTwin<TaskRepositorySet>(
+    TASK_WORKSPACE_REPOSITORIES_PATH(todoId),
+    `/todos/${encodeURIComponent(todoId)}/repositories`,
+    {
+      ...repositoryRequestOptions(context), method: "PUT", timeout: pastHub(8_000),
+      json: { expected_revision: revision, expected_catalog_revision: catalogRevision, repositories: rows },
+    },
+  );
   if (!context.isCurrent() || !validRepositorySet(result, context.manager, todoId) || result.revision !== revision + 1) throw new Error("Invalid repository association response");
   return result;
 }

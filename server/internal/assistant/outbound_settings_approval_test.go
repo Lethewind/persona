@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/appointments/appointmenttest"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/inboxrun"
 	"github.com/nwverse/persona/server/internal/assistant/tonecards"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -304,6 +305,11 @@ func TestInboxAutomationDocumentCardAppliesOnOwnerApproval(t *testing.T) {
 	}
 	if w := answerOutboundSettingsCard(s, id, true, `{"allow":true}`); w.Code != http.StatusOK {
 		t.Fatalf("owner approval %d %s", w.Code, w.Body)
+	}
+	s.approvals.Sends.Wait()
+	var entries []approvaldurable.JournalEntry
+	if _, err := s.Store().Setting(t.Context(), approvaldurable.JournalSetting, &entries); err != nil || len(entries) != 0 || approvalResultRetryScheduled(s) {
+		t.Fatalf("web approval still queued for delivery: %d entries, err=%v", len(entries), err)
 	}
 	var got map[string]any
 	if ok, err := s.Store().Setting(context.Background(), inboxrun.ConfigKey, &got); err != nil || !ok {

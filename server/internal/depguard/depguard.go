@@ -31,7 +31,9 @@ var Platforms = []string{"linux/amd64", "linux/arm64", "darwin/arm64", "darwin/a
 var HubOwn = []string{"cmd/persona-hub", "internal/hub", "internal/hubcli", "internal/hubedge", "internal/apns",
 	"internal/lookmedia", "internal/mdns", "internal/operations/recovery", "internal/pageruntime", "internal/passwordpake",
 	"internal/proxyproto", "internal/pushcrypto", "internal/relay",
-	"internal/relayproto", "internal/publicpage", "internal/shareproof", "internal/updatelayers", "internal/webasset", "internal/webpush"}
+	"internal/relayproto", "internal/publicpage", "internal/shareproof", "internal/updatelayers", "internal/webasset", "internal/webpush",
+	// Hub-only leaves whose real link closure the program guard must recognize (allowlist caught up to main drift).
+	"internal/db/lockhealth", "internal/hubhealth", "internal/scriptnotify"}
 
 // Shared are the packages both programs link (the wire types, the database, the configuration, identity, the update
 // code and its proxy, netproxy): the hub links these and its own, nothing else; a new package the hub needs is put in
@@ -74,9 +76,12 @@ var HubOwn = []string{"cmd/persona-hub", "internal/hub", "internal/hubcli", "int
 // usagemeter is the pure stdlib agent-usage classifier library; hubclient is the shared HTTP client used by CLI/config helpers.
 // sessionhandoff prepares non-task handoff context shared by internal/hub and internal/assistant/startops (importing only shared wire/prompt packages).
 // browsersite and secretref are stateless leaf libraries extracted from internal/extension (#35136) for HTTPS origin canonicalization and secret-provider URI scheme parsing; the hub links them via internal/extension.
-var Shared = []string{"internal/acceptloop", "internal/agentviewwire", "internal/aiwire", "internal/apierr", "internal/approval", "internal/assistantwire",
-	"internal/bgjobwire", "internal/browsersite", "internal/bus", "internal/buswire", "internal/changelogwire", "internal/channel", "internal/clitext", "internal/compat", "internal/connectorwire", "internal/conversationlog",
-	"internal/conversationlog/logread", "internal/conversationlog/logwire", "internal/cronrule", "internal/db",
+// captureswire is the quick captures' persistence contract (#35430, importing only assistantwire): internal/db, which persona-hub links, holds its Postgres adapter.
+// causaltrace is the stdlib-only bounded causal tracing, sanitized slog adapter, and atomic bus counter leaf library shared across hub, manager, and node.
+// db/settingmap is internal/db's shared setting-map SQL helper (#35891).
+var Shared = []string{"internal/acceptloop", "internal/agentdesc", "internal/agentviewwire", "internal/aiwire", "internal/apierr", "internal/approval", "internal/assistantwire",
+	"internal/bgjobwire", "internal/breakerreg", "internal/browsersite", "internal/bus", "internal/buswire", "internal/captureswire", "internal/causaltrace", "internal/changelogwire", "internal/channel", "internal/clitext", "internal/compat", "internal/connectorwire", "internal/conversationlog",
+	"internal/conversationlog/logread", "internal/conversationlog/logwire", "internal/cronrule", "internal/db", "internal/db/settingmap",
 	"internal/devicewire", "internal/dialogwire", "internal/errreport", "internal/extension/negotiation", "internal/extwire", "internal/hubclient", "internal/i18n",
 	"internal/identity", "internal/kbwire", "internal/larkmeetingwire", "internal/larksyncwire", "internal/lazyre", "internal/link", "internal/linkwire", "internal/mailwire", "internal/managerconf", "internal/meetingwire", "internal/memtrim", "internal/modapi", "internal/modelretry", "internal/netaddr",
 	"internal/netproxy", "internal/nodegraphwire", "internal/nodeproto", "internal/operations/backup", "internal/osproc", "internal/pgdocker", "internal/preview", "internal/procinfo", "internal/procs", "internal/prompts",
@@ -120,6 +125,48 @@ func Under(pkg, p string) bool { return pkg == p || strings.HasPrefix(pkg, p+"/"
 // on both program guards: the manager must not link the whole hub tree, and the hub may link it.
 func IsHubOwn(pkg string) bool {
 	return slices.ContainsFunc(HubOwn, func(root string) bool { return Under(pkg, root) })
+}
+
+// NodeAgentExecRoot is the Wave 10 (#33387) device-plane home of the agentexec
+// execution domain. W10-1 sinks the top-level internal/agentexec tree into
+// internal/node/<domain>; the descriptor table itself stays plane-neutral in
+// Shared internal/agentdesc. This constant is the forward boundary the manager
+// link guard pins before and during that move.
+const NodeAgentExecRoot = "internal/node/agentexec"
+
+// IsNodeAgentExec reports whether pkg is the re-homed device-execution root or a
+// package beneath it. The match is segment-aware, so the look-alike
+// "internal/node/agentexecutive" does not match.
+func IsNodeAgentExec(pkg string) bool { return Under(pkg, NodeAgentExecRoot) }
+
+// ManagerForbiddenDeviceDep reports whether a package the persona-manager binary
+// links is a device-execution dependency the control plane must not reach.
+//
+// Wave 10 keeps the manager's control/descriptor path on the Shared
+// internal/agentdesc leaf and forbids it from linking the re-homed device
+// execution root internal/node/agentexec directly or transitively. The legacy
+// top-level internal/agentexec contract and its thin builtin forwarding shell
+// remain reachable by the embedded local node (persona-manager node), so only
+// the new node-namespaced execution root is forbidden here. The check is a
+// forward tripwire: the root does not exist until the W10-1 sink, at which point
+// any manager dependency that pulls it is reported.
+func ManagerForbiddenDeviceDep(pkg string) bool { return IsNodeAgentExec(pkg) }
+
+// DualHostCollectors are device-local collector leaves that run inside BOTH the
+// manager process (which embeds the local node for `persona-manager node`) and
+// the standalone node, and that Wave 10 (#33387 Plan C) deliberately leaves at
+// their top-level path instead of moving under internal/node/<domain>. They are
+// not in Shared because the hub never links them; they are named here so the
+// plane classification and the link guards agree on their dual-host status.
+//
+// usagemeter/local is the local agent-usage rollout/transcript collector; its
+// parent internal/usagemeter is the pure Shared classifier (listed in Shared).
+var DualHostCollectors = []string{"internal/usagemeter/local"}
+
+// IsDualHostCollector reports whether pkg is a registered dual-host collector or
+// a package beneath one.
+func IsDualHostCollector(pkg string) bool {
+	return slices.ContainsFunc(DualHostCollectors, func(root string) bool { return Under(pkg, root) })
 }
 
 // HubAllowed reports whether persona-hub may link pkg. HubOwn entries match by prefix; Shared and HubExceptions

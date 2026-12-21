@@ -6,8 +6,7 @@ import type { WidgetSnapshot } from '../core/WidgetSnapshot';
 import {
   buildWidgetSnapshot,
   defaultWidgetSnapshot,
-  serializeWidgetSnapshot,
-  toFormBindingObject
+  serializeWidgetSnapshot
 } from '../core/WidgetSnapshot';
 import {
   WIDGET_STORE_CARDS_KEY,
@@ -22,14 +21,17 @@ import {
   partitionPendingTodoToggles,
   serializePendingTodoToggles,
   serializeWidgetCardsSnapshot,
-  toCardFormBindingObject
+  toCardFormBindingObject,
+  toOverviewWidgetBindingObject
 } from '../core/WidgetCards';
 import type {
   WidgetAgentSource,
   WidgetCardsSnapshot,
   WidgetComputerSource,
   WidgetFormName,
+  WidgetMeetingSource,
   WidgetPendingTodoToggle,
+  WidgetSwarmSource,
   WidgetTodoSource
 } from '../core/WidgetCards';
 import {
@@ -138,7 +140,7 @@ async function applyWidgetSnapshot(
         const dim = batch.dims[formId] || '2*4';
         const formName = batch.names[formId] || 'PersonaWidgetCard';
         const payload = formName === 'PersonaWidgetCard'
-          ? toFormBindingObject(snapshot, dim)
+          ? toOverviewWidgetBindingObject(snapshot, batch.effectiveCards, dim)
           : toCardFormBindingObject(formName, batch.effectiveCards, dim);
         const binding = formBindingData.createFormBindingData(payload);
         await formProvider.updateForm(formId, binding);
@@ -380,12 +382,101 @@ export function buildWidgetCardsSnapshotFromModel(
     });
   }
 
+  const profileId = model.profile?.id || '';
+  const managerId = model.profile?.manager || '';
+  const expectedScope = `${profileId}\0${managerId}\0${model.demo ? '1' : '0'}`;
+
+  const swarms: WidgetSwarmSource[] = [];
+  const rawCatalogRows = model.directoryReady && Array.isArray(model.directorySessions) && model.directorySessions.length > 0
+    ? model.directorySessions
+    : model.sessions;
+  for (let i = 0; i < rawCatalogRows.length; i++) {
+    const row = rawCatalogRows[i];
+    if (!row || row.kind !== 'session') continue;
+    const data = row.data();
+    if (Wire.bool(data, 'archived') || Wire.bool(data, 'assistant')) continue;
+    const swarmRec = Wire.object(data, 'swarm');
+    const machineId = row.machine || '';
+    const sessionId = row.session || row.id || '';
+    if (Wire.bool(swarmRec, 'present', false)) {
+      const workingCount = Wire.number(swarmRec, 'working_count', Wire.number(swarmRec, 'working', 0));
+      const waitingCount = Wire.number(swarmRec, 'waiting_count', Wire.number(swarmRec, 'waiting', 0));
+      const workerCount = Wire.number(swarmRec, 'worker_count', Wire.number(swarmRec, 'member_count', 0));
+      swarms.push({
+        machine: machineId,
+        session: sessionId,
+        swarmId: Wire.text(swarmRec, 'swarm_id') || Wire.text(swarmRec, 'id'),
+        title: Wire.text(swarmRec, 'title') || row.title || '',
+        active: Wire.bool(swarmRec, 'active', false) || workingCount > 0 || waitingCount > 0,
+        workingCount: workingCount,
+        waitingCount: waitingCount,
+        totalCount: Math.max(workerCount, workingCount + waitingCount),
+        doneThreads: Wire.number(swarmRec, 'done_threads', Wire.number(swarmRec, 'threads_done', 0)),
+        totalThreads: Wire.number(swarmRec, 'total_threads', Wire.number(swarmRec, 'threads_total', 0))
+      });
+      continue;
+    }
+    const workers = Wire.rows(data, 'swarm_workers');
+    if (workers.length > 0) {
+      let workerCount = 0;
+      let workingCount = 0;
+      let waitingCount = 0;
+      for (let j = 0; j < workers.length; j++) {
+        const entry = workers[j];
+        if (!Wire.text(entry, 'name')) continue;
+        workerCount++;
+        const st = Wire.text(entry, 'state').toLowerCase();
+        if (st === 'working' || st === 'running') workingCount++;
+        else if (st === 'waiting' || st === 'idle' || st === 'blocked') waitingCount++;
+      }
+      if (workerCount > 0) {
+        swarms.push({
+          machine: machineId,
+          session: sessionId,
+          swarmId: '',
+          title: row.title || '',
+          active: (workingCount + waitingCount) > 0,
+          workingCount: workingCount,
+          waitingCount: waitingCount,
+          totalCount: workerCount,
+          doneThreads: 0,
+          totalThreads: 0
+        });
+      }
+    }
+  }
+
+  const meetings: WidgetMeetingSource[] = [];
+  if (model.widgetMeetingsScope === expectedScope && Array.isArray(model.widgetMeetings)) {
+    for (let i = 0; i < model.widgetMeetings.length; i++) {
+      const rec = Wire.record(model.widgetMeetings[i]);
+      const id = Wire.text(rec, 'id');
+      if (!id) continue;
+      const startRaw = rec['startMs'];
+      const endRaw = rec['endMs'];
+      const endAbsent = endRaw === undefined || endRaw === null;
+      const endValid = endAbsent || (typeof endRaw === 'number' && Number.isFinite(endRaw));
+      meetings.push({
+        id: id,
+        title: Wire.text(rec, 'title'),
+        provider: Wire.text(rec, 'provider'),
+        startMs: endValid && typeof startRaw === 'number' && Number.isFinite(startRaw) ? startRaw : null,
+        endMs: endAbsent ? null : (typeof endRaw === 'number' && Number.isFinite(endRaw) ? endRaw : null),
+        allDay: Wire.bool(rec, 'allDay', false),
+        autoJoinEnabled: Wire.bool(rec, 'autoJoinEnabled', false),
+        isPrivate: rec['isPrivate'] === false ? false : true
+      });
+    }
+  }
+
   return buildWidgetCardsSnapshot({
-    profileId: model.profile?.id || '',
-    managerId: model.profile?.manager || '',
+    profileId: profileId,
+    managerId: managerId,
     todos: todos,
     agents: agents,
     computers: computers,
+    swarms: swarms,
+    meetings: meetings,
     agentsNeedsYouCount: typeof model.agentsNeedsYouTotal === 'function'
       ? model.agentsNeedsYouTotal((): boolean => false) : undefined,
     todayTokens: resolveWidgetTodayTokens(model),

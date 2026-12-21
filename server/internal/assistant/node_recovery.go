@@ -21,7 +21,8 @@ import (
 //
 //  0. Freeze first: pause running old Agents and background commands on the
 //     returning node before deciding, so two sides cannot redo work or push at
-//     the same time.
+//     the same time. An Agent whose turn was already over, kept Working only by
+//     its background work, is still at work: it is neither woken nor reported.
 //  1. Check whether the work was covered elsewhere (moved to another node,
 //     already delivered, or accepted/cancelled). If covered, release the old
 //     Agent, drop its leftover waits/gates, and record "taken over by X" in
@@ -66,6 +67,7 @@ type nodeRecoveryResult struct {
 	Outage     time.Duration
 	Checked    int
 	Frozen     int
+	AtWork     int // its freeze found the turn over and only background work running (noderecovery.StillAtWork)
 	Released   int
 	Conflicts  int
 	Woken      int
@@ -325,10 +327,11 @@ func (s *Service) runNodeRecoverySweep(ctx context.Context, ev nodeRecoveryEvent
 	// the returning node before deciding whether work was covered elsewhere.
 	frozen := map[[2]string]bool{}
 	freezeErrs := map[[2]string]error{}
+	atWork := map[[2]string]bool{} // not frozen, not failed: still at work, so neither woken nor reported in Step 2
 	for _, plan := range plans {
 		for _, item := range plan.onNode {
 			k := [2]string{item.agent.MachineID, item.agent.SessionID}
-			if frozen[k] || !item.listed || !sessionNeedsFreeze(item.session) {
+			if frozen[k] || atWork[k] || !item.listed || !sessionNeedsFreeze(item.session) {
 				continue
 			}
 			fctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -337,6 +340,10 @@ func (s *Service) runNodeRecoverySweep(ctx context.Context, ev nodeRecoveryEvent
 			if err == nil {
 				frozen[k] = true
 				res.Frozen++
+			} else if noderecovery.StillAtWork(err) {
+				atWork[k] = true
+				res.AtWork++
+				s.logf("node recovery sweep %s: %s/%s: turn over, background work still running: left at work", ev.machine, item.agent.MachineID, item.agent.SessionID)
 			} else {
 				freezeErrs[k] = err
 				s.logf("node recovery sweep %s: freeze %s/%s failed: %v", ev.machine, item.agent.MachineID, item.agent.SessionID, err)
@@ -405,7 +412,6 @@ func (s *Service) runNodeRecoverySweep(ctx context.Context, ev nodeRecoveryEvent
 
 		var (
 			wokenAny       bool
-			unresumable    []string
 			unresumableRef TodoAgent
 			allGone        = true
 			report         = noderecovery.NewReport(ev.rebooted)
@@ -420,6 +426,9 @@ func (s *Service) runNodeRecoverySweep(ctx context.Context, ev nodeRecoveryEvent
 		}
 		for _, item := range affected {
 			k := [2]string{item.agent.MachineID, item.agent.SessionID}
+			if atWork[k] {
+				continue // it starts its next turn by itself once its background work ends
+			}
 			freezeErr := freezeErrs[k]
 			if item.listed && sessionResumableAfterOutage(item.session) && freezeErr == nil {
 				wakeText := formatRecoveryWakeMessage(ev, outageMin, item.step, item.isWaiter)
@@ -438,33 +447,25 @@ func (s *Service) runNodeRecoverySweep(ctx context.Context, ev nodeRecoveryEvent
 					continue
 				}
 				unresumableRef = item.agent
-				report.Unresumable(false, true)
-				unresumable = append(unresumable, fmt.Sprintf("%s (auto-wake failed: %v)", item.step, err))
+				report.WakeFailed(item.step, err)
 				continue
 			}
 			unresumableRef = item.agent
-			why := unresumableReason(item.listed, item.session, ev.rebooted)
-			if freezeErr != nil {
-				report.Unresumable(false, item.listed)
-				why = fmt.Sprintf("freeze failed before resume (%v); %s", freezeErr, why)
-			} else {
-				report.Unresumable(noderecovery.CutOff(ev.rebooted, item.listed, item.session), item.listed)
-			}
+			report.NotWoken(item.step, unresumableReason(item.listed, item.session, ev.rebooted), freezeErr, item.listed, item.session)
 			if item.listed && item.session.TurnError != "" && !proto.SilentTurnKind(item.session.TurnErrorKind) {
 				orphanReason = orphanError
 			}
-			unresumable = append(unresumable, fmt.Sprintf("%s (%s)", item.step, why))
 		}
 		if wokenAny {
 			res.WokenTodos = append(res.WokenTodos, t.ID)
 		}
-		if len(unresumable) == 0 {
+		if !report.NeedsSignal() {
 			if len(report.QueuedNotes()) > 0 {
 				s.logf("node recovery sweep %s: task %s: %s", ev.machine, t.ID, strings.Join(report.QueuedNotes(), "; "))
 			}
 			continue
 		}
-		detail, rebootCut := report.Detail(formatRecoverySignalDetail(ev, outageMin, append(unresumable, report.QueuedNotes()...)))
+		detail, rebootCut := report.Detail(recoveryEventHeader(ev, outageMin))
 		kind := sigRecovered
 		if allGone && !rebootCut {
 			kind = sigOrphaned
@@ -484,8 +485,8 @@ func (s *Service) runNodeRecoverySweep(ctx context.Context, ev nodeRecoveryEvent
 		s.signal(sig)
 		res.Signalled++
 	}
-	s.logf("node recovery sweep %s (rebooted=%v, outage=%s): checked=%d frozen=%d released=%d conflicts=%d woken=%d wake_queued=%d signalled=%d",
-		ev.machine, ev.rebooted, ev.outage.Round(time.Second), res.Checked, res.Frozen, res.Released, res.Conflicts, res.Woken, res.WakeQueued, res.Signalled)
+	s.logf("node recovery sweep %s (rebooted=%v, outage=%s): checked=%d frozen=%d at_work=%d released=%d conflicts=%d woken=%d wake_queued=%d signalled=%d",
+		ev.machine, ev.rebooted, ev.outage.Round(time.Second), res.Checked, res.Frozen, res.AtWork, res.Released, res.Conflicts, res.Woken, res.WakeQueued, res.Signalled)
 	return res, true
 }
 
@@ -524,13 +525,6 @@ func classifyRecoveryCoverage(plan recoveryTaskPlan, ev nodeRecoveryEvent) recov
 	)
 	return recoveryCoverage{kind: recoveryCoverageKind(kind), by: by, detail: detail}
 }
-
-func detectDivergingProgress(old recoveryTarget, other TodoAgent, otherSess proto.Session, otherListed bool, outageStart time.Time) (string, bool) {
-	return taskapp.DetectDivergingProgress(old.agent.MachineID, old.agent.SessionID, old.step, old.listed, old.session,
-		other.MachineID, other.SessionID, other.Title, other.LinkedAt, otherListed, otherSess, outageStart)
-}
-
-func sessionHasCommitProgress(c proto.Session) bool { return taskapp.SessionHasCommitProgress(c) }
 
 // releaseCoveredNodeAgents releases old Agents on the returning node whose work
 // has already been covered elsewhere, stops live ones, and withdraws their
@@ -578,10 +572,6 @@ func nodeMatchTokens(machineID, machineName, hostname string) []string {
 	return taskapp.NodeMatchTokens(machineID, machineName, hostname)
 }
 
-func matchesNodeTokens(text string, tokens []string) bool {
-	return taskapp.MatchesNodeTokens(text, tokens)
-}
-
 func waitingOnNodeStep(c proto.Session, tokens []string) (string, bool) {
 	return taskapp.WaitingOnNodeStep(c, tokens)
 }
@@ -596,8 +586,4 @@ func recoveryEventHeader(ev nodeRecoveryEvent, outageMin int) string {
 
 func formatRecoveryWakeMessage(ev nodeRecoveryEvent, outageMin int, step string, isWaiter bool) string {
 	return taskapp.FormatRecoveryWakeMessage(ev.machineName, ev.rebooted, outageMin, step, isWaiter)
-}
-
-func formatRecoverySignalDetail(ev nodeRecoveryEvent, outageMin int, items []string) string {
-	return fmt.Sprintf("%s; affected step: %s", recoveryEventHeader(ev, outageMin), strings.Join(items, "; "))
 }

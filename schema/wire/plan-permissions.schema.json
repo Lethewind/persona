@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "plan-permissions.schema.json",
+  "title": "Task plan permission preview",
+  "description": "Server-resolved execution permission preview returned by POST /api/v1/task-plans/{id}/permission-preview and submitted back to permission-start (#35900).",
+  "x-out": {
+    "go": "server/internal/assistantwire/plan_permissions_gen.go",
+    "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/PlanPermissionsWire.swift",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/PlanPermissionsWire.kt",
+    "ts": "web/src/lib/plan-permissions-wire.ts",
+    "arkts": "harmony/entry/src/main/ets/models/PlanPermissionsWire.ts"
+  },
+  "x-guard": ["rust"],
+  "$defs": {
+    "TaskPermissionPreview": {
+      "description": "The server's proposed start permissions for one task in a plan, before any task, worktree, or session is created. A non-empty reason means this item cannot launch as requested.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requested",
+        "effective",
+        "source",
+        "revision",
+        "allowed_modes",
+        "machine",
+        "workspace",
+        "launcher",
+        "agent"
+      ],
+      "properties": {
+        "requested": {
+          "type": "string",
+          "description": "Permission mode requested by the plan or override."
+        },
+        "effective": {
+          "type": "string",
+          "description": "Effective permission mode the hub will apply when starting the task; empty when blocked or native-managed."
+        },
+        "source": {
+          "type": "string",
+          "description": "Configuration layer responsible for the resolved mode (e.g. role, space, agent, global, launcher, native, once)."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Blocking or advisory reason code when the task cannot start as requested; omitted when ready."
+        },
+        "owner_confirmable": {
+          "type": "boolean",
+          "description": "True when reason is unverified only because nothing proves what agent the resolved launcher runs (a shell wrapper of Claude Code, say) while its computer, launcher, agent, host and workspace resolved: the owner may then start this task at its requested mode by confirming it explicitly (permission-start confirm_unverified). Omitted otherwise."
+        },
+        "revision": {
+          "type": "string",
+          "description": "Opaque hash of the previewed permission and execution target; echoed back to permission-start to detect drift."
+        },
+        "allowed_modes": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Permission modes allowed for a one-time fallback override on this target."
+        },
+        "machine": {
+          "type": "string",
+          "description": "Target machine identifier."
+        },
+        "role_id": {
+          "type": "string",
+          "x-go-name": "RoleHandle",
+          "description": "Resolved role handle or preset identifier, when present."
+        },
+        "role": {
+          "type": "string",
+          "x-go-name": "RoleLabel",
+          "description": "Display label of the resolved role or preset, when present."
+        },
+        "workspace": {
+          "type": "string",
+          "description": "Resolved target workspace path pinned for confirmation."
+        },
+        "launcher": {
+          "type": "string",
+          "description": "Launcher or runtime used to start the task."
+        },
+        "host": {
+          "type": "string",
+          "description": "Execution host engine (e.g. herdr), when resolved."
+        },
+        "agent": {
+          "type": "string",
+          "description": "Agent runtime identifier (e.g. claude, codex)."
+        },
+        "model": {
+          "type": "string",
+          "description": "Resolved model identifier, when present."
+        }
+      }
+    },
+    "PlanPermissionReview": {
+      "description": "Per-task permission previews for a plan start or partial resume. Previously admitted and deliberately skipped rows carry an empty preview at their stable index.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["permissions", "ready_count", "blocked_count"],
+      "properties": {
+        "permissions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/TaskPermissionPreview" },
+          "description": "Per-task permission preview entries aligned with the plan's task indices."
+        },
+        "ready_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of tasks ready to start."
+        },
+        "blocked_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of tasks blocked pending owner action."
+        }
+      }
+    }
+  }
+}

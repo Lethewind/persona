@@ -126,14 +126,22 @@ func (s *Component) purposeComplete(ctx context.Context, call assistantwire.Purp
 // CheckedCall is a model.complete whose params passed checkModelCall: what is sent, the schema the reply must match
 // and how long the whole call may take.
 type CheckedCall struct {
-	P            assistantwire.ModelCompleteParams `json:"-"`
-	candidates   []assistantwire.ModelCandidate
-	system       string
-	Turns        []ai.Message `json:"-"`
-	messageParts [][]ai.ContentPart
-	hasImages    bool
-	schema       map[string]any
-	Timeout      time.Duration `json:"-"`
+	P                 assistantwire.ModelCompleteParams `json:"-"`
+	candidates        []assistantwire.ModelCandidate
+	system            string
+	Turns             []ai.Message `json:"-"`
+	messageParts      [][]ai.ContentPart
+	hasImages         bool
+	schema            map[string]any
+	Timeout           time.Duration `json:"-"`
+	continueOnRefusal bool
+}
+
+// WithContinueOnRefusal returns a copy of c that allows candidate failover after a content-policy refusal.
+// By default candidate chains stop immediately on content-policy refusal instead of replaying declined input.
+func (c CheckedCall) WithContinueOnRefusal() CheckedCall {
+	c.continueOnRefusal = true
+	return c
 }
 
 // CheckModelCall holds model.complete's params to their rules, before anything is resolved or sent.
@@ -355,10 +363,14 @@ func (s *Component) attemptModel(ctx context.Context, client *ai.Client, c Check
 		reply, err = client.Chat(cctx, req)
 		if err != nil {
 			var refusal *ai.RefusalError
-			if errors.As(err, &refusal) { // the declined call still spent tokens: its usage goes back with the code
+			if errors.As(err, &refusal) || errors.Is(err, ai.ErrRefused) { // the declined call still spent tokens: its usage goes back with the code
+				stopReason := "refusal"
+				if refusal != nil && refusal.StopReason != "" {
+					stopReason = refusal.StopReason
+				}
 				add(reply.Usage)
-				data, _ := json.Marshal(assistantwire.ModelRefusal{StopReason: refusal.StopReason, Usage: *usage})
-				return assistantwire.ModelCompleteResult{}, "refused (" + refusal.StopReason + ")",
+				data, _ := json.Marshal(assistantwire.ModelRefusal{StopReason: stopReason, Usage: *usage})
+				return assistantwire.ModelCompleteResult{}, "refused (" + stopReason + ")",
 					&rpc.Error{Code: assistantwire.CodeModelRefused, Message: "model.complete: " + err.Error(), Data: data}
 			}
 			if ai.IsImageInputUnsupported(err) {

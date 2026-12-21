@@ -114,7 +114,7 @@ describe("Home cross-direction needs_user decisions", () => {
     try {
       const html = renderToStaticMarkup(<Home onToggleSidebar={() => {}} />);
       expect(html).toContain(t("overview-morning.needs", { count: 1 }));
-      expect(html).not.toContain("data-overview-needs-you");
+      expect(html).toContain('data-overview-request="ix_agent_ask"');
       expect(html).not.toContain('data-overview-decision="todo_cw_agent"');
       expect(html).not.toContain('data-overview-decision="todo_active_agent_ask"');
     } finally {
@@ -157,9 +157,9 @@ describe("Home cross-direction needs_user decisions", () => {
       const headline = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/)?.[1] ?? "";
       // the follow-up number stays amber, matching the FollowUps section heading below
       expect(headline).toContain('class="text-attention"');
-      expect(headline).not.toContain("text-status-needs-ink");
-      // the main-chat Needs-you dot and the Needs-you section count keep the system blue
-      expect(html).toContain('class="size-1.5 rounded-full bg-status-needs"');
+      expect(headline).toContain("text-status-needs-ink");
+      // the Overview Needs-you dot and the Needs-you section count keep the system blue
+      expect(html).toContain('class="mr-1.5 inline-block size-1.5 rounded-full bg-status-needs align-middle"');
       expect(html).toContain("text-status-needs-ink");
       expect(html).not.toContain('class="size-1.5 rounded-full bg-attention"');
     } finally {

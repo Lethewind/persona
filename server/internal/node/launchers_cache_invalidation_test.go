@@ -1,11 +1,15 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
 	"context"
-	"os"
+	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,38 +24,6 @@ func fakeLauncherScanOutput(names ...string) []byte {
 		body.WriteByte('\n')
 	}
 	return []byte(launcherBegin + body.String() + strings.Repeat("\x1d", 9) + launcherEnd)
-}
-
-func saveAndRestoreNodeLauncherState(t *testing.T) {
-	t.Helper()
-	origPath := os.Getenv("PATH")
-	resetExtraPath(origPath)
-
-	launcherCache.Lock()
-	oldAt, oldList, oldGen, oldInv := launcherCache.at, launcherCache.list, launcherCache.generation, launcherCache.invalidated
-	oldCodex, oldAliases, oldSettings, oldScripts := launcherCache.codex, launcherCache.codexAliases, launcherCache.settings, launcherCache.scripts
-	oldFailed, oldRC, oldRCAt, oldRCChecked := launcherCache.failed, launcherCache.rc, launcherCache.rcAt, launcherCache.rcChecked
-	launcherCache.Unlock()
-	lastPathScan.Lock()
-	oldScan := lastPathScan.got
-	lastPathScan.Unlock()
-	oldScanFn := scanLaunchersFunc
-
-	t.Cleanup(func() {
-		scanLaunchersFunc = oldScanFn
-		_ = os.Setenv("PATH", origPath)
-		extraPath.mu.Lock()
-		extraPath.base, extraPath.dirs = nil, nil
-		extraPath.mu.Unlock()
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list, launcherCache.generation, launcherCache.invalidated = oldAt, oldList, oldGen, oldInv
-		launcherCache.codex, launcherCache.codexAliases, launcherCache.settings, launcherCache.scripts = oldCodex, oldAliases, oldSettings, oldScripts
-		launcherCache.failed, launcherCache.rc, launcherCache.rcAt, launcherCache.rcChecked = oldFailed, oldRC, oldRCAt, oldRCChecked
-		launcherCache.Unlock()
-		lastPathScan.Lock()
-		lastPathScan.got = oldScan
-		lastPathScan.Unlock()
-	})
 }
 
 func TestSetExtraPathInvalidatesLauncherCacheOnChange(t *testing.T) {
@@ -225,5 +197,143 @@ func TestSetExtraPathInvalidationDuringInFlightScanForcesRescanForConcurrentRefr
 		!slices.ContainsFunc(cachedList, func(l proto.Launcher) bool { return l.Name == "fresh-post-extra-path" }) {
 		t.Fatalf("final cache = list:%v at:%v gen:%d (base %d); want fresh-post-extra-path with gen %d",
 			cachedList, cachedAt, cachedGen, baseGen, baseGen+1)
+	}
+}
+
+// An ordinary launchers.list answers an expired list at once while one background scan reads it again, and tells the hub
+// when that read changed it: a slow login shell must not hold it up to the hub's timeout. A refresh, an invalidated list
+// and one an edited startup file made wrong (expired or not) still wait for the scan. A background read that finds the
+// same list neither notifies nor drops agentExecutable's remembered login-shell misses; a refresh does drop them.
+func TestLaunchersListAnswersAnExpiredListWhileItIsReadAgain(t *testing.T) {
+	saveAndRestoreNodeLauncherState(t)
+	n, _ := testNode(t)
+	fh := withFakeHub(t, n)
+	changes := func() int {
+		fh.mu.Lock()
+		defer fh.mu.Unlock()
+		return strings.Count(strings.Join(fh.events, ","), "launchers.changed")
+	}
+	launcherCache.Lock()
+	launcherCache.at, launcherCache.failed = time.Now().Add(-launcherListTTL-time.Minute), false
+	launcherCache.list = []proto.Launcher{{Name: "old"}}
+	launcherCache.Unlock()
+	var scans atomic.Int32
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	scanLaunchersFunc = func(context.Context) ([]byte, error) {
+		name := fmt.Sprint("read-", scans.Add(1))
+		<-gate
+		return fakeLauncherScanOutput(name), nil
+	}
+	list := func(want string, params map[string]any) {
+		t.Helper()
+		done := make(chan string, 1)
+		go func() {
+			raw, _ := json.Marshal(params)
+			res, err := n.handle(context.Background(), "launchers.list", raw)
+			b, _ := json.Marshal(res)
+			done <- fmt.Sprint(string(b), err)
+		}()
+		select {
+		case got := <-done:
+			if !strings.Contains(got, `"name":"`+want+`"`) {
+				t.Fatalf("launchers.list %v = %s, want %s", params, got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("launchers.list %v waited for the login shell, want %s", params, want)
+		}
+	}
+	list("old", nil)
+	list("old", nil)
+	waitFor(t, "the background scan", func() bool { return scans.Load() == 1 })
+	release()
+	waitFor(t, "launchers.changed after the background scan", func() bool { return changes() == 1 })
+	list("read-1", nil)
+	list("read-2", map[string]any{"refresh": true})
+	invalidateLauncherCache()
+	list("read-3", nil)
+	launcherCache.Lock()
+	launcherCache.rc, launcherCache.rcChecked = "an edited ~/.zshrc", time.Time{}
+	launcherCache.Unlock()
+	list("read-4", nil)
+	launcherCache.Lock()
+	launcherCache.at = time.Now().Add(-launcherListTTL - time.Minute)
+	launcherCache.rcAt, launcherCache.rc, launcherCache.rcChecked = launcherCache.at, "an edited ~/.zshrc", time.Time{}
+	launcherCache.Unlock()
+	list("read-5", nil)
+
+	const missing = "persona-test-missing-cli"
+	var shells atomic.Int32
+	oldShell := shellAgentPathFunc
+	t.Cleanup(func() { shellAgentPathFunc = oldShell })
+	shellAgentPathFunc = func(_ context.Context, bin string) (string, bool) { // a settled miss
+		if bin == missing {
+			shells.Add(1)
+		}
+		return "", true
+	}
+	missed := func(want int32) {
+		t.Helper()
+		if _, err := agentExecutable(missing); err == nil || shells.Load() != want {
+			t.Fatalf("agentExecutable(%s) = %v after %d login shells, want a miss after %d", missing, err, shells.Load(), want)
+		}
+	}
+	missed(1)
+	missed(1)
+	next := make(chan struct{}, 4) // each scan from here on waits for one
+	scanLaunchersFunc = func(context.Context) ([]byte, error) {
+		scans.Add(1)
+		<-next
+		return fakeLauncherScanOutput("read-5"), nil
+	}
+	expire := func(ago time.Duration, failed bool) {
+		launcherCache.Lock()
+		launcherCache.at, launcherCache.failed = time.Now().Add(-ago), failed
+		launcherCache.Unlock()
+	}
+	idle := func(want int32) {
+		waitFor(t, fmt.Sprint(want, " scans with none in flight"), func() bool {
+			launcherCache.Lock()
+			defer launcherCache.Unlock()
+			return scans.Load() == want && !launcherCache.fetching
+		})
+	}
+	next <- struct{}{}
+	expire(launcherListTTL+time.Minute, false)
+	list("read-5", nil)
+	idle(6)
+	missed(1)
+	launcherCache.Lock()
+	launcherCache.rc, launcherCache.rcChecked = "another edit", time.Time{}
+	launcherCache.Unlock()
+	next <- struct{}{}
+	list("read-5", nil) // the same list, read again for the rc edit
+	missed(2)
+	// A failed read past its retry is answered at once and read again in the background; a refresh joins that read.
+	expire(launcherRetry+time.Second, true)
+	list("read-5", nil)
+	waitFor(t, "the background retry", func() bool { return scans.Load() == 8 })
+	joined, refreshed := make(chan struct{}), make(chan []proto.Launcher, 1)
+	go func() {
+		ls, _ := n.shellLaunchers(context.WithValue(context.Background(), launcherFetchObserverKey{}, func() { close(joined) }), true)
+		refreshed <- ls
+	}()
+	<-joined
+	next <- struct{}{}
+	if ls := <-refreshed; len(ls) != 1 || ls[0].Name != "read-5" {
+		t.Fatalf("a refresh joining the background retry = %+v, want read-5", ls)
+	}
+	idle(8)
+	missed(3)
+	expire(launcherListTTL+time.Minute, false)
+	list("read-5", map[string]any{"cache_only": true})
+	launcherCache.Lock()
+	fetching := launcherCache.fetching
+	launcherCache.Unlock()
+	if got, changed := scans.Load(), changes(); got != 8 || changed != 1 || fetching {
+		t.Fatalf("%d scans (one in flight: %t) and %d launchers.changed, want 8, none and 1: one changed background read (the "+
+			"only change notified), a refresh, an invalidation, two rc edits, an unchanged background read, an rc edit of an "+
+			"unchanged list, a background retry a refresh shared, and no read for cache_only", got, fetching, changed)
 	}
 }

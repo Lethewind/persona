@@ -672,6 +672,10 @@ const (
 	// CodeStartLineRejected: the new tab's shell did not take the typed start line, twice (a startup prompt ate its first
 	// characters, #2570). Nothing ran; the tab is closed.
 	CodeStartLineRejected = "start_line_rejected"
+	// CodeDirectoryMissing: the selected folder is gone or is no longer a directory. Nothing was started.
+	CodeDirectoryMissing = "directory_missing"
+	// CodeDirectoryUnavailable: the node cannot access the folder. Its absence is not established.
+	CodeDirectoryUnavailable = "directory_unavailable"
 	// CodeDirectoryUntypable: the start's directory has a control character in its name, which a shell's line editor
 	// would act on when an engine types the directory (Orca's `cd`, node/hostorca_launch.go). Nothing ran; a refusal of
 	// the request, not the launcher's fault.

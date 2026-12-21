@@ -57,6 +57,9 @@ vi.mock("../lib/workspace-catalog", async (original) => ({
     mocks.useWorkspaceCatalog(enabled);
     return mocks.catalog;
   },
+}));
+vi.mock("../lib/workspace-catalog-more", async (original) => ({
+  ...(await original<typeof import("../lib/workspace-catalog-more")>()),
   refreshWorkspaceCatalog: (...args: unknown[]) => mocks.refreshWorkspaceCatalog(...args),
 }));
 vi.mock("../lib/api", async (original) => ({

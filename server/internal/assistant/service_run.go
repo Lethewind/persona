@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/startops"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/spendcap"
 )
 
 // Run runs what the assistant does on its own until ctx ends: the scheduled tasks, closing finished tasks' agents, the
@@ -17,6 +18,8 @@ func (s *Service) Run(ctx context.Context) {
 	defer stopTelemetry()
 	runCtx := ctx
 	s.running.Store(&runCtx)
+	inboxReplayRestoredTaskEvents(s)
+	armRestoredCardReminders(s)
 	// Everything below is the assistant's own work, not a request: it borrows from the background pool, so a stuck
 	// loop cannot take the connections requests need (#18578). s.running stays unmarked for the work requests start.
 	ctx = db.Background(ctx)
@@ -31,6 +34,7 @@ func (s *Service) Run(ctx context.Context) {
 	go s.resourceLoop(ctx)
 	go s.transcriptionReadyLoop(ctx)
 	go s.healthReminders(ctx)
+	go s.captureLoop(ctx) // optional captures module sort loop; absent without it
 	recoverCtx, cancel := context.WithTimeout(ctx, taskFailTimeout)
 	if err := s.recoverTaskStarts(recoverCtx, s.tasks.recoverBefore); err != nil {
 		s.logf("recover interrupted task starts: %v", err)
@@ -100,6 +104,7 @@ func (s *Service) Close() {
 	s.todoViewsStop()
 	s.stopIdleArchiveAuditRetry()
 	s.drainInflight(2 * time.Second)
+	_ = spendcap.Default().FlushWithTimeout(2 * time.Second)
 }
 
 // runSuperviseLoop executes one catch-up sweep immediately on startup so a newly promoted slot does not wait a full
@@ -115,6 +120,7 @@ func (s *Service) runSuperviseLoop(ctx context.Context) {
 		s.backgroundStranded(ctx)
 		s.superviseWatch(ctx, now)
 		s.drainHeldRelays(ctx, now)
+		s.RunConversationPatrol(ctx, now)
 	}
 	s.superviseLoop(ctx)
 }

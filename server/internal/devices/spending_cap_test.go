@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/spendcap"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func int64PtrCap(v int64) *int64 { return &v }
@@ -190,5 +191,112 @@ func TestDevicesSpendingCapEnforcesAgentRunsAndAccountsUsageWithoutDoubleCountin
 	// Owner was notified exactly once for this window.
 	if notifyCount.Load() != 1 {
 		t.Fatalf("owner notifyCount = %d, want 1", notifyCount.Load())
+	}
+}
+
+func TestDevicesOnSessionUsageRollingAndAdditive(t *testing.T) {
+	now := time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
+	min1 := now.Truncate(time.Minute).Unix()
+	min2 := now.Truncate(time.Minute).Add(time.Minute).Unix()
+
+	var events []sessionUsage
+	d := New(Options{
+		Store: &memAdditiveUsageStore{memStore: newMemStore()},
+		OnSessionUsage: func(_ context.Context, machine wireids.MachineID, sessionID wireids.SessionID, agent string, byModel map[string]proto.UsageCounts, incremental bool) {
+			events = append(events, sessionUsage{
+				machine:     machine,
+				sessionID:   sessionID,
+				agent:       agent,
+				byModel:     byModel,
+				incremental: incremental,
+			})
+		},
+	})
+
+	emit := func(full, add bool, buckets []proto.UsageReportBucket) {
+		raw, _ := json.Marshal(map[string]any{"full": full, "add": add, "buckets": buckets})
+		d.onUsage("mac-1", raw, now.Add(time.Minute))
+	}
+
+	// Minute 1 file-metered snapshot for s1 (Haiku): 1,000,000 in, 100 out.
+	emit(false, false, []proto.UsageReportBucket{{
+		UsageBucket: proto.UsageBucket{Minute: min1, Model: "claude-haiku-4-5", Agent: "claude", Input: 1_000_000, Output: 100, Requests: 1},
+		Sessions:    map[string]proto.UsageCounts{"s1": {Input: 1_000_000, Output: 100, Requests: 1}},
+	}})
+	if len(events) != 1 || events[0].sessionID != "s1" || events[0].byModel["claude-haiku-4-5"].Input != 1_000_000 || events[0].incremental {
+		t.Fatalf("after minute 1: events=%+v", events)
+	}
+
+	// Minute 2 switches model to Opus inside the same session s1 (10,000 in, 50 out):
+	// byModel must preserve BOTH models separately rather than collapsing Haiku into Opus!
+	emit(false, false, []proto.UsageReportBucket{{
+		UsageBucket: proto.UsageBucket{Minute: min2, Model: "claude-opus-4-6", Agent: "claude", Input: 10_000, Output: 50, Requests: 1},
+		Sessions:    map[string]proto.UsageCounts{"s1": {Input: 10_000, Output: 50, Requests: 1}},
+	}})
+	if len(events) != 2 || len(events[1].byModel) != 2 ||
+		events[1].byModel["claude-haiku-4-5"].Input != 1_000_000 ||
+		events[1].byModel["claude-opus-4-6"].Input != 10_000 ||
+		events[1].incremental {
+		t.Fatalf("multi-model session must keep models separate: events=%+v", events)
+	}
+
+	// Unchanged non-full replay emits 0 new events.
+	emit(false, false, []proto.UsageReportBucket{{
+		UsageBucket: proto.UsageBucket{Minute: min2, Model: "claude-opus-4-6", Agent: "claude", Input: 10_000, Output: 50, Requests: 1},
+		Sessions:    map[string]proto.UsageCounts{"s1": {Input: 10_000, Output: 50, Requests: 1}},
+	}})
+	if len(events) != 2 {
+		t.Fatalf("unchanged replay should emit 0 events, got %+v", events)
+	}
+
+	// Reconnect full replay emits the same cumulative per-model totals (incremental=false -> watermark dedup adds 0).
+	emit(true, false, []proto.UsageReportBucket{
+		{
+			UsageBucket: proto.UsageBucket{Minute: min1, Model: "claude-haiku-4-5", Agent: "claude", Input: 1_000_000, Output: 100, Requests: 1},
+			Sessions:    map[string]proto.UsageCounts{"s1": {Input: 1_000_000, Output: 100, Requests: 1}},
+		},
+		{
+			UsageBucket: proto.UsageBucket{Minute: min2, Model: "claude-opus-4-6", Agent: "claude", Input: 10_000, Output: 50, Requests: 1},
+			Sessions:    map[string]proto.UsageCounts{"s1": {Input: 10_000, Output: 50, Requests: 1}},
+		},
+	})
+	if len(events) != 3 || events[2].byModel["claude-haiku-4-5"].Input != 1_000_000 || events[2].byModel["claude-opus-4-6"].Input != 10_000 || events[2].incremental {
+		t.Fatalf("after full replay: events=%+v", events)
+	}
+
+	// Runtime additive delta (Add=true) emits incremental=true.
+	emit(false, true, []proto.UsageReportBucket{{
+		UsageBucket: proto.UsageBucket{Minute: min2, Model: "gpt-5", Agent: "codex", Input: 200, Output: 80, Requests: 1},
+		Sessions:    map[string]proto.UsageCounts{"s2": {Input: 200, Output: 80, Requests: 1}},
+	}})
+	if len(events) != 4 || events[3].sessionID != "s2" || events[3].byModel["gpt-5"].Input != 200 || events[3].byModel["gpt-5"].Output != 80 || !events[3].incremental {
+		t.Fatalf("after additive delta: events=%+v", events)
+	}
+
+	// propagateNodeTrace must preserve an explicit outbound workflow lineage on ctx.
+	cConn, sConn := net.Pipe()
+	pctx, pcancel := context.WithCancel(context.Background())
+	defer pcancel()
+	var seenLineage rpc.LineageID
+	srv := rpc.New("srv", sConn)
+	srv.AcceptTrace = true
+	srv.OnRequest = func(hctx context.Context, _ string, _ json.RawMessage) (any, error) {
+		seenLineage = rpc.CallerLineage(hctx)
+		return map[string]bool{"ok": true}, nil
+	}
+	go func() { _ = srv.Serve(pctx, sConn) }()
+	cli := rpc.New("cli", cConn)
+	go func() { _ = cli.Serve(pctx, cConn) }()
+	defer cli.Close(nil)
+	defer srv.Close(nil)
+
+	explicitCtx := rpc.WithLineage(pctx, rpc.LineageID("todo:explicit-1"))
+	outCtx, _ := propagateNodeTrace(explicitCtx)
+	var out map[string]bool
+	if err := cli.Call(outCtx, "ping", map[string]any{}, &out); err != nil {
+		t.Fatalf("rpc.Call after propagateNodeTrace: %v", err)
+	}
+	if seenLineage != rpc.LineageID("todo:explicit-1") {
+		t.Fatalf("propagateNodeTrace clobbered explicit lineage: got=%q want=%q", seenLineage, "todo:explicit-1")
 	}
 }

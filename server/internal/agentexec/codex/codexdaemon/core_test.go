@@ -41,6 +41,18 @@ func TestOnSharedDaemon(t *testing.T) {
 	}
 }
 
+// An app-server spec may leave its ID empty (the node's legacy and test remotes do): such a ready server that knows
+// the thread still owns it, and two of them are still ambiguous. Only the candidates' facts decide, never the ID.
+func TestSelectThreadOwnerDoesNotNeedAnID(t *testing.T) {
+	owner := codexdaemon.NewRemoteOwnerFact("", "h", true, true, false, false, false)
+	if sel, _ := codexdaemon.SelectThreadOwner("h", "th", []codexdaemon.RemoteOwnerFact{owner}); sel != codexdaemon.OwnerOne {
+		t.Fatalf("one ready owner without an ID: selection %d, want OwnerOne", sel)
+	}
+	if sel, _ := codexdaemon.SelectThreadOwner("h", "th", []codexdaemon.RemoteOwnerFact{owner, owner}); sel != codexdaemon.OwnerAmbiguous {
+		t.Fatalf("two ready owners without an ID: selection %d, want OwnerAmbiguous", sel)
+	}
+}
+
 func TestRestartEnvReplacesCodexHome(t *testing.T) {
 	got := codexdaemon.RestartEnv([]string{"PATH=/bin", "CODEX_HOME=/old", "HOME=/u"}, "/new")
 	want := []string{"PATH=/bin", "HOME=/u", "CODEX_HOME=/new"}

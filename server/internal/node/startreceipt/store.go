@@ -348,7 +348,7 @@ func finishStartRequest(path string, result any, startErr *error) error {
 		var coded *rpc.Error
 		if errors.As(*startErr, &coded) {
 			switch coded.Code {
-			case proto.CodeStartGoalUnsupported, proto.CodeCodexEffortTerminal, "ultracode_unsupported":
+			case proto.CodeStartGoalUnsupported, proto.CodeCodexEffortTerminal, "ultracode_unsupported", proto.CodeStopLossBlocked:
 				// These refusals precede dispatch. The manager can adjust the
 				// unsupported option and send the same start again.
 				if err := os.Remove(path); err != nil {

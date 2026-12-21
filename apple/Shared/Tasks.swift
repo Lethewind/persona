@@ -40,6 +40,10 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
     var model: String?
     var effort: String?
     var permission: String?
+    /// Read-only permission deferral metadata returned when a batch plan partially starts.
+    var permissionDeferred: Bool? = nil
+    var permissionConfirmation: TaskPermissionPreview? = nil
+    var nativePermission: String? = nil
     /// Claude Code's ultracode for this task (#12): the assistant's choice; on start, true / false replaces it and left
     /// out keeps it (PlanUltracode.swift).
     var ultracode: Bool?
@@ -105,20 +109,64 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         }
     }
 
+    /// Read-only role pipeline spec proposed by the assistant (#35771).
+    nonisolated struct RolePipelineSpec: Decodable, Hashable, Sendable {
+        nonisolated struct Stage: Decodable, Hashable, Sendable {
+            var kind: RolePipelineStageKind?
+            var role: CollaborationRoleSlug?
+        }
+        var enabled: Bool
+        var stages: [Stage]?
+
+        var summaryText: String {
+            guard enabled else { return "" }
+            if let stages, !stages.isEmpty {
+                let parts = stages.compactMap { stage -> String? in
+                    switch stage.kind {
+                    case .investigate: return String(localized: "Investigate")
+                    case .design: return String(localized: "Design")
+                    case .implement: return String(localized: "Implement")
+                    case .verify: return String(localized: "Verify")
+                    case .review: return String(localized: "Review")
+                    case .custom: return String(localized: "Custom")
+                    case .unknown(let raw):
+                        let role = stage.role?.rawValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        if !role.isEmpty { return role }
+                        let fallback = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return fallback.isEmpty ? nil : fallback
+                    case nil:
+                        let r = stage.role?.rawValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        return r.isEmpty ? nil : r
+                    }
+                }
+                if !parts.isEmpty { return parts.joined(separator: " › ") }
+            }
+            return [
+                String(localized: "Investigate"),
+                String(localized: "Implement"),
+                String(localized: "Review"),
+            ].joined(separator: " › ")
+        }
+    }
+
     var dispatch: Dispatch?
     var resolved: ResolvedLaunch?
+    var rolePipeline: RolePipelineSpec?
 
     enum CodingKeys: String, CodingKey {
         case title, prompt, machine, cwd, launcher, model, effort, permission, ultracode, readonly, why, error, queue, brief, schedule, dispatch, skipped
         case after, prerequisites, resolved
         case todoID = "todo_id", todoWriteSeq = "todo_write_seq", scheduleTitle = "schedule_title", tier, continues, errorCode = "error_code", errorArgs = "error_args", retryWith = "retry_with", coveredBy = "covered_by"
+        case permissionDeferred = "permission_deferred", permissionConfirmation = "permission_confirmation", nativePermission = "native_permission"
+        case rolePipeline = "role_pipeline"
     }
 
     init(title: String, prompt: String, machine: String, cwd: String, launcher: String? = nil, model: String? = nil,
          permission: String? = nil, ultracode: Bool? = nil, readonly: Bool? = nil, why: String? = nil, todoID: String? = nil,
          error: String? = nil, errorCode: String? = nil, errorArgs: [String: String]? = nil, retryWith: [String]? = nil,
          brief: TaskBrief? = nil, schedule: String? = nil, scheduleTitle: String? = nil, tier: String? = nil,
-         effort: String? = nil, skipped: Bool? = nil, coveredBy: PlanTaskCoveredBy? = nil, todoWriteSeq: UInt64? = nil) {
+         effort: String? = nil, skipped: Bool? = nil, coveredBy: PlanTaskCoveredBy? = nil, todoWriteSeq: UInt64? = nil,
+         permissionDeferred: Bool? = nil, permissionConfirmation: TaskPermissionPreview? = nil, nativePermission: String? = nil) {
         self.title = title
         self.prompt = prompt
         self.machine = machine
@@ -127,6 +175,9 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         self.model = model
         self.effort = effort
         self.permission = permission
+        self.permissionDeferred = permissionDeferred
+        self.permissionConfirmation = permissionConfirmation
+        self.nativePermission = nativePermission
         self.ultracode = ultracode
         self.readonly = readonly
         self.why = why
@@ -154,6 +205,9 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         model = try c.decodeIfPresent(String.self, forKey: .model)
         effort = try c.decodeIfPresent(String.self, forKey: .effort)
         permission = try c.decodeIfPresent(String.self, forKey: .permission)
+        permissionDeferred = (try? c.decodeIfPresent(Bool.self, forKey: .permissionDeferred)) ?? nil
+        permissionConfirmation = (try? c.decodeIfPresent(TaskPermissionPreview.self, forKey: .permissionConfirmation)) ?? nil
+        nativePermission = (try? c.decodeIfPresent(String.self, forKey: .nativePermission)) ?? nil
         ultracode = try c.decodeIfPresent(Bool.self, forKey: .ultracode)
         readonly = try c.decodeIfPresent(Bool.self, forKey: .readonly)
         why = try c.decodeIfPresent(String.self, forKey: .why)
@@ -175,6 +229,7 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         coveredBy = (try? c.decodeIfPresent(PlanTaskCoveredBy.self, forKey: .coveredBy)) ?? nil
         dispatch = try? c.decodeIfPresent(Dispatch.self, forKey: .dispatch)
         resolved = try? c.decodeIfPresent(ResolvedLaunch.self, forKey: .resolved)
+        rolePipeline = (try? c.decodeIfPresent(RolePipelineSpec.self, forKey: .rolePipeline)) ?? nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -255,6 +310,12 @@ nonisolated struct TaskPlan: Codable, Hashable, Identifiable, Sendable {
 
     /// A refreshed plan's withdrawn offer also withdraws an older local tick before Start sends it.
     func rememberStart(_ selected: Bool) -> Bool { selected && startRememberOffered }
+
+    static let permissionPreviewFeature = "permissions.task-plan-preview"
+
+    var hasDeferredTasks: Bool { state == .started && tasks.contains { $0.permissionDeferred == true } }
+    var isPendingStart: Bool { state == .open || hasDeferredTasks }
+    var pendingTaskCount: Int { hasDeferredTasks ? tasks.filter { $0.permissionDeferred == true }.count : tasks.count }
 
     /// The plan with no rule suggested on it: once the suggestion was answered or is gone.
     var withoutSuggestion: TaskPlan {
@@ -1771,18 +1832,52 @@ nonisolated extension APIClient {
         return .changed(answer.header ?? answer.etag ?? (try? JSON.decoder.decode(Revision.self, from: data))?.revision)
     }
 
-    /// Starts an open plan; `edits` replace the fields the user changed (by index), `remember` lets this kind start
-    /// without asking next time. `scheduleGrant` (#8045) lets the scheduled task whose run planned it start this kind by
-    /// itself from now on: sent only when set, so a hub before it never sees the key.
-    func startPlan(_ id: String, edits: [PlanTask]? = nil, remember: Bool = false, scheduleGrant: Bool = false) async throws -> TaskPlan {
+    /// Previews resolved launch permissions for each task before any task, worktree, or session is created.
+    func previewPlanPermissions(_ id: String, edits: [PlanTask]? = nil, skipIndices: [Int]? = nil,
+                                allowOverlapIndices: [Int]? = nil) async throws -> PlanPermissionReview {
+        struct Body: Encodable {
+            var tasks: [PlanTask]?
+            var skipIndices: [Int]?
+            var allowOverlapIndices: [Int]?
+            enum CodingKeys: String, CodingKey {
+                case tasks
+                case skipIndices = "skip_indices"
+                case allowOverlapIndices = "allow_overlap_indices"
+            }
+        }
+        let body = Body(tasks: edits,
+                        skipIndices: skipIndices?.isEmpty == false ? skipIndices : nil,
+                        allowOverlapIndices: allowOverlapIndices?.isEmpty == false ? allowOverlapIndices : nil)
+        return try await post("/api/v1/task-plans/\(id)/permission-preview", body: body, as: PlanPermissionReview.self)
+    }
+
+    /// Starts an open plan (or resumes deferred tasks); `edits` replace the fields the user changed (by index),
+    /// `remember` lets this kind start without asking next time. `scheduleGrant` (#8045) lets the scheduled task whose
+    /// run planned it start this kind by itself from now on: sent only when set, so a hub before it never sees the key.
+    /// When `permissions` is provided, posts to `/permission-start` with the reviewed snapshot.
+    func startPlan(_ id: String, edits: [PlanTask]? = nil, remember: Bool = false, scheduleGrant: Bool = false,
+                   permissions: [TaskPermissionPreview]? = nil, startReadyOnly: Bool = false,
+                   confirmUnverified: [Int] = []) async throws -> TaskPlan {
         struct Body: Encodable {
             var tasks: [PlanTask]?
             var remember: Bool
             var scheduleGrant: Bool?
-            enum CodingKeys: String, CodingKey { case tasks, remember, scheduleGrant = "schedule_grant" }
+            var permissions: [TaskPermissionPreview]?
+            var startReadyOnly: Bool?
+            /// Rows the owner starts on their own confirmation although their permission is unverified (owner_confirmable).
+            var confirmUnverified: [Int]?
+            enum CodingKeys: String, CodingKey {
+                case tasks, remember, permissions
+                case scheduleGrant = "schedule_grant"
+                case startReadyOnly = "start_ready_only"
+                case confirmUnverified = "confirm_unverified"
+            }
         }
-        let body = Body(tasks: edits, remember: remember, scheduleGrant: scheduleGrant ? true : nil)
-        return try await post("/api/v1/task-plans/\(id)/start", body: body, as: PlanResponse.self).plan
+        let body = Body(tasks: edits, remember: remember, scheduleGrant: scheduleGrant ? true : nil,
+                        permissions: permissions, startReadyOnly: startReadyOnly ? true : nil,
+                        confirmUnverified: confirmUnverified.isEmpty ? nil : confirmUnverified)
+        let operation = permissions != nil ? "permission-start" : "start"
+        return try await post("/api/v1/task-plans/\(id)/\(operation)", body: body, as: PlanResponse.self).plan
     }
 
     func dismissPlan(_ id: String) async throws -> TaskPlan {
@@ -1796,14 +1891,19 @@ nonisolated extension APIClient {
     /// for the plain accept, so an older hub sees the body it always did.
     /// The answer says what the task's Agent still runs once a plain accept closed it (#25811); nil otherwise.
     @discardableResult
-    func acceptTodo(_ id: String, askedAt: String, option: String? = nil, response: String? = nil) async throws -> StillRunningWork? {
+    func acceptTodo(_ id: String, askedAt: String, option: String? = nil, response: String? = nil,
+                    executionMode: String? = nil, executionRevision: String? = nil) async throws -> StillRunningWork? {
         struct Body: Encodable {
             var askedAt: String
             var option: String?
             var response: String?
+            var executionMode: String?
+            var executionRevision: String?
             enum CodingKeys: String, CodingKey {
                 case option, response
                 case askedAt = "asked_at"
+                case executionMode = "execution_mode"
+                case executionRevision = "execution_revision"
             }
         }
         struct Reply: Decodable {
@@ -1813,7 +1913,8 @@ nonisolated extension APIClient {
         // An older hub's plain acceptance (`acceptTryFromApp`) can block up to 45 s on `confirmOwnerTaskClose` while
         // waiting for the owner to confirm closing active Agent work, so wait past the server's confirmation window; a hub
         // since #25875 closes it at once and says what still runs.
-        let body = Body(askedAt: askedAt, option: option, response: response)
+        let body = Body(askedAt: askedAt, option: option, response: response,
+                        executionMode: executionMode, executionRevision: executionRevision)
         let data = try await TaskRouteFallback.write(canonical: taskWriteRoutes) {
             try await request("POST", "/api/v1/tasks/\(Self.pathPart(id))/accept", body: body, timeout: Self.todoCloseConfirmWait)
         } legacy: {

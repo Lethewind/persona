@@ -2,6 +2,7 @@ package autopull
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -818,4 +819,31 @@ func NextLocalHourBoundary(cur time.Time, loc *time.Location) time.Time {
 		}
 	}
 	return next
+}
+
+// RepositoryRows preserves stable task order and bounds the legacy fallback.
+func RepositoryRows(ctx context.Context, todoIDs []string, batchStore interface {
+	ListTodoRepositories(context.Context, []string) (map[string][]repository.TaskRepository, error)
+}, repoStore interface {
+	TodoRepositories(context.Context, string) (repository.TaskSet, error)
+}) []repository.TaskRepository {
+	var rows []repository.TaskRepository
+	if len(todoIDs) > 0 {
+		slices.Sort(todoIDs)
+		if batchStore != nil {
+			if byTodo, err := batchStore.ListTodoRepositories(ctx, todoIDs); err == nil {
+				for _, id := range todoIDs {
+					rows = append(rows, byTodo[id]...)
+				}
+			}
+		} else if repoStore != nil {
+			limit := min(len(todoIDs), 50)
+			for _, id := range todoIDs[:limit] {
+				if set, err := repoStore.TodoRepositories(ctx, id); err == nil {
+					rows = append(rows, set.Repositories...)
+				}
+			}
+		}
+	}
+	return rows
 }

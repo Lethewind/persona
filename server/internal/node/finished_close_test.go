@@ -204,10 +204,10 @@ func TestFinishedTerminalLeavesBusyPanes(t *testing.T) {
 				map[string]any{"pid": 1, "name": "zsh", "argv0": "-zsh"}, map[string]any{"pid": 2, "name": "vim", "argv0": "vim"}}}})
 		}},
 		{"watched", func(n *Node, f *fakeHerdr, cwd string) {
-			n.setTermStream(panePrefix+"w1:p1", &termStream{cancel: func() {}})
+			n.setTermStream(panePrefix+"w1:p1", newTestStream(func() {}, nil))
 		}},
 		{"watched by session", func(n *Node, f *fakeHerdr, cwd string) {
-			n.setTermStream(sidA, &termStream{cancel: func() {}})
+			n.setTermStream(sidA, newTestStream(func() {}, nil))
 		}},
 		{"kept for a retry", func(n *Node, f *fakeHerdr, cwd string) {
 			n.mu.Lock()

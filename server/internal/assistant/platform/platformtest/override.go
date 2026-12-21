@@ -542,6 +542,15 @@ func (o RepoOverride) ImportTodoRepositoryLinks(ctx context.Context, id string, 
 	return o.Store.ImportTodoRepositoryLinks(ctx, id, urls, source)
 }
 
+func (o RepoOverride) LinkTodoAgentForPlanTask(ctx context.Context, todoID string, machineID string, sessionID string, title string, cwd string, agent string, startError string, source string, via string, allowDone bool, linkedAt time.Time, planID string, index int, attemptKey string, runs ...*db.TodoRun) ([]string, error) {
+	if f, ok := o.over.(interface {
+		LinkTodoAgentForPlanTask(context.Context, string, string, string, string, string, string, string, string, string, bool, time.Time, string, int, string, ...*db.TodoRun) ([]string, error)
+	}); ok {
+		return f.LinkTodoAgentForPlanTask(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, allowDone, linkedAt, planID, index, attemptKey, runs...)
+	}
+	return o.Store.LinkTodoAgentForPlanTask(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, allowDone, linkedAt, planID, index, attemptKey, runs...)
+}
+
 func (o RepoOverride) LinkTodoAgentWithSource(ctx context.Context, todoID string, machineID string, sessionID string, title string, cwd string, agent string, startError string, source string, via string, linkedAt time.Time, runs ...*db.TodoRun) ([]string, error) {
 	if f, ok := o.over.(interface {
 		LinkTodoAgentWithSource(context.Context, string, string, string, string, string, string, string, string, string, time.Time, ...*db.TodoRun) ([]string, error)

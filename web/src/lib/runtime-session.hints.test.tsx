@@ -5,7 +5,8 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useCodexThread } from "./codex-waiting";
-import { useRuntimeSession } from "./runtime-session";
+import { DETAIL_HINT_MS, useRuntimeSession } from "./runtime-session";
+import { AWAY_HINT_MS } from "./session-list";
 import { applyCompleteSessions, connect, getState, reset } from "./store";
 import type { Session } from "./types";
 
@@ -42,6 +43,8 @@ beforeEach(() => {
 });
 afterEach(() => { reset(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 const settle = () => act(() => vi.advanceTimersByTimeAsync(200));
+// how long a read a hint started holds the next one (#36064): one a hint asked for has gone by then
+const windowEnd = () => act(() => vi.advanceTimersByTimeAsync(DETAIL_HINT_MS));
 
 describe("an open chat and sessions_list hints", () => {
   it("follows a waiting Codex into a compact list row and reads its complete controls", async () => {
@@ -110,17 +113,83 @@ describe("an open chat and sessions_list hints", () => {
       // a gap in the chain (a hint this page missed or a change no hint listed), then a hint without the fields
       indexAt = "r14";
       Socket.last.push({ type: "sessions_list", revision: "r14", since: "r13", changed: [["demo", "other-12"]] });
-      await settle();
+      await windowEnd();
       expect(lookups).toBe(3);
       indexAt = "r15";
       Socket.last.push({ type: "sessions_list", revision: "r15" });
-      await settle();
+      await windowEnd();
       expect(lookups).toBe(4);
       // and back in the chain
       Socket.last.push({ type: "sessions_list", revision: "r16", since: "r15", changed: [["other-machine", "open"]] });
       await settle();
       expect(lookups).toBe(4);
     } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("reads its row once a window while hints keep naming it, and at once after a quiet one (#36064)", async () => {
+    connect();
+    Socket.last.push({ type: "hello", features: ["sessions_list", "sessions_lookup"] });
+    await settle();
+    const Probe = () => { useRuntimeSession("demo", "open"); return null; };
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(createElement(Probe)));
+      await settle();
+      expect(lookups).toBe(1);
+      // the first hint that names the chat reads at once
+      indexAt = "r2";
+      Socket.last.push({ type: "sessions_list", revision: "r2", since: "r1", changed: [["demo", "open"]] });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(lookups).toBe(2);
+      // its agent at work: five more hints name it inside the window, and share one read at its end
+      for (let i = 3; i <= 7; i++) {
+        indexAt = `r${i}`;
+        Socket.last.push({ type: "sessions_list", revision: indexAt, since: `r${i - 1}`, changed: [["demo", "open"]] });
+        await act(() => vi.advanceTimersByTimeAsync(100));
+      }
+      expect(lookups).toBe(2);
+      await windowEnd();
+      expect(lookups).toBe(3);
+      await windowEnd();
+      expect(lookups).toBe(3);
+      // quiet again: the next one reads at once
+      indexAt = "r8";
+      Socket.last.push({ type: "sessions_list", revision: "r8", since: "r7", changed: [["demo", "open"]] });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(lookups).toBe(4);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("waits AWAY_HINT_MS for its row's read while the window has no focus, and reads it at the shown pace when it has it again (#36064)", async () => {
+    connect();
+    Socket.last.push({ type: "hello", features: ["sessions_list", "sessions_lookup"] });
+    await settle();
+    const Probe = () => { useRuntimeSession("demo", "open"); return null; };
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(createElement(Probe)));
+      await settle();
+      expect(lookups).toBe(1);
+      window.dispatchEvent(new Event("blur")); // jsdom's document.hasFocus() is false: nothing has the focus
+      indexAt = "r2";
+      Socket.last.push({ type: "sessions_list", revision: "r2", since: "r1", changed: [["demo", "open"]] });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(lookups).toBe(2); // the first after a quiet window reads at once
+      indexAt = "r3";
+      Socket.last.push({ type: "sessions_list", revision: "r3", since: "r2", changed: [["demo", "open"]] });
+      await act(() => vi.advanceTimersByTimeAsync(DETAIL_HINT_MS + 1_000));
+      expect(lookups).toBe(2); // past the shown pace, inside the away one
+      act(() => { window.dispatchEvent(new Event("focus")); });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(lookups).toBe(3);
+      await act(() => vi.advanceTimersByTimeAsync(AWAY_HINT_MS));
+      expect(lookups).toBe(3);
+    } finally {
+      window.dispatchEvent(new Event("focus"));
       act(() => root.unmount());
     }
   });

@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up the Persona hub every hour
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5m
+Persistent=true
+Unit=persona-backup.service
+
+[Install]
+WantedBy=timers.target

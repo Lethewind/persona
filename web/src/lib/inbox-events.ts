@@ -14,7 +14,8 @@ import type { VoiceLintReport } from "./voice-lint-wire";
 import { countProseMentionNames } from "./lark-people";
 import type { Route } from "./router";
 
-export { actedText, actOnSuggestion, statusOf, type AgentConfirmOptions, type SuggestionResult } from "./inbox-suggestion";
+export { statusOf } from "./inbox-suggestion";
+export { actedText, actOnSuggestion, type AgentConfirmOptions, type SuggestionResult } from "./inbox-suggestion-acts";
 
 // ── wire types ───────────────────────────────────────────
 

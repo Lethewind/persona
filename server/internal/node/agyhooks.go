@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,14 +22,14 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 )
 
-// Persona's report-only hooks serve Agents using Antigravity in any terminal engine (#22019).
-// The versioned native plugin owns its files; other global hook groups are left alone.
-const agyHooksGroup = "persona-agy"
-const agyPluginManifest = `{"name":"persona-agy","version":"1.0.0"}`
+// Persona's report-only hooks and scoped Agent MCP server serve Agents using Antigravity in any terminal engine (#22019, #35774).
+// The versioned native plugin owns its files; other global hook groups and MCP configs are left alone.
+const (
+	agyHooksGroup     = runtimeextras.AgyHooksGroup
+	agyPluginManifest = runtimeextras.AgyPluginManifest
+)
 
-func agyPluginFile(path, name string) string {
-	return filepath.Join(filepath.Dir(path), "plugins", agyHooksGroup, name)
-}
+func agyPluginFile(path, name string) string { return runtimeextras.AgyPluginFile(path, name) }
 
 // agyHookTimeout is agy's limit for a Persona entry (seconds); the hook gives up sooner (nodeclient.RunAgyHook).
 const agyHookTimeout = 5
@@ -99,105 +100,21 @@ func stableAgyHookBinIn(bin, dir, home string) string {
 	return bin
 }
 
-// agyHooksWanted uses native matcher groups for tool hooks and flat entries for lifecycle hooks.
 func agyHooksWanted(bin, dir, home string) (json.RawMessage, error) {
 	bin = stableAgyHookBinIn(bin, dir, home)
-	type entry struct {
-		Command string `json:"command"`
-		Timeout int    `json:"timeout"`
-		Type    string `json:"type"`
-	}
-	type matcherGroup struct {
-		Matcher string  `json:"matcher"`
-		Hooks   []entry `json:"hooks"`
-	}
-	var g jsonObject
-	for _, ev := range nodeclient.AgyEvents {
-		hooks := []entry{{Command: agyHookCommand(bin, dir, home, ev), Timeout: agyHookTimeout, Type: "command"}}
-		if ev == "PostToolUse" {
-			g.set(ev, []matcherGroup{{Matcher: "*", Hooks: hooks}})
-		} else {
-			g.set(ev, hooks)
-		}
-	}
-	return marshalPlain(g)
+	return runtimeextras.AgyHooksWanted(func(ev string) string { return agyHookCommand(bin, dir, home, ev) }, agyHookTimeout)
 }
 
-// installAgyHooks reconciles the native plugin beside global path, then removes its legacy group.
 func installAgyHooks(path string, want json.RawMessage) (bool, error) {
-	plugin := agyPluginFile(path, "hooks.json")
-	if err := os.MkdirAll(filepath.Dir(plugin), 0o755); err != nil {
-		return false, err
-	}
-	manifest := agyPluginFile(path, "plugin.json")
-	changed := false
-	if cur, _ := os.ReadFile(manifest); !sameGroups([]json.RawMessage{cur}, []json.RawMessage{json.RawMessage(agyPluginManifest)}) {
-		if err := os.WriteFile(manifest, []byte(agyPluginManifest+"\n"), 0o600); err != nil {
-			return false, err
-		}
-		changed = true
-	}
-	written, err := editSettings(plugin, true, func(top *jsonObject) (bool, error) {
-		if cur, ok := top.get(agyHooksGroup); ok && sameGroups([]json.RawMessage{cur}, []json.RawMessage{want}) {
-			return false, nil
-		}
-		top.set(agyHooksGroup, want)
-		return true, nil
-	})
-	if err != nil {
-		return changed, err
-	}
-	cleaned, err := removeLegacyAgyHooks(path)
-	return changed || written || cleaned, err
+	return runtimeextras.InstallAgyHooks(path, want)
 }
 
-func removeLegacyAgyHooks(path string) (bool, error) {
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real // preserve a dotfiles repo's link
-	}
-	return editSettings(path, false, func(top *jsonObject) (bool, error) {
-		if _, ok := top.get("persona"); !ok {
-			return false, nil
-		}
-		top.remove("persona")
-		return true, nil
-	})
-}
-
-// uninstallAgyHooks removes both plugin files and legacy hooks without touching other groups.
 func uninstallAgyHooks(path string) (bool, error) {
-	changed, err := removeLegacyAgyHooks(path)
-	plugin := filepath.Dir(agyPluginFile(path, "hooks.json"))
-	_, statErr := os.Lstat(plugin)
-	removeErr := os.RemoveAll(plugin)
-	return changed || statErr == nil && removeErr == nil, errors.Join(err, removeErr)
+	return runtimeextras.UninstallAgyHooks(path)
 }
 
-// agyHooksState is what the doctor reports: "installed", "missing", or "stale" (a group that differs from what this
-// node would write now, a binary that moved).
 func agyHooksState(path string, want json.RawMessage) (string, error) {
-	b, err := os.ReadFile(agyPluginFile(path, "hooks.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return "missing", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	var top jsonObject
-	if err := json.Unmarshal(b, &top); err != nil {
-		return "", fmt.Errorf("not a JSON object: %w", err)
-	}
-	cur, ok := top.get(agyHooksGroup)
-	switch {
-	case !ok:
-		return "missing", nil
-	case sameGroups([]json.RawMessage{cur}, []json.RawMessage{want}):
-		manifest, err := os.ReadFile(agyPluginFile(path, "plugin.json"))
-		if err == nil && sameGroups([]json.RawMessage{manifest}, []json.RawMessage{json.RawMessage(agyPluginManifest)}) {
-			return "installed", nil
-		}
-	}
-	return "stale", nil
+	return runtimeextras.AgyHooksState(path, want)
 }
 
 func (n *Node) agyHooksOptedOut() bool {
@@ -214,10 +131,48 @@ func (n *Node) ensureAgyHooks() {
 	runtimeextras.SweepStaleAgyMCPAliasDirsFor(n.sessionScope == nil && n.home != "", n.agyDataRoot(), n.logf)
 }
 
-// ensureAgyHooksForLaunch ensures Persona's entries are in agy's hooks file right before Persona starts or resumes an
-// agy Agent (#13950). Unlike ensureAgyHooks at node startup, it does not gate on agyInstalled so an agy installed after
-// startup or invoked through a custom launcher gets its hooks before launching; explicit opt-out (agyHooksOffFile) and
-// scoped/unconfigured nodes are still respected.
+func agyAgentMCPWanted(bin, dir, home string) (json.RawMessage, error) {
+	return runtimeextras.AgyAgentMCPWanted(stableAgyHookBinIn(bin, dir, home), dir, identity.DataDir(home))
+}
+
+func (n *Node) isPersonaOwnedAgyPane(pane string) bool {
+	if n == nil || pane == "" {
+		return false
+	}
+	if sid := n.paneCaller(pane); sid != "" && n.state != nil && n.state.ownsLaunch(sid) {
+		if a, ok := n.agent(sid); !ok || a.Agent == agyAgent {
+			return true
+		}
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.agentTerms[pane] != "" || n.herdrTabMarks[pane].id != "" {
+		return true
+	}
+	for _, list := range n.hostAgents {
+		for _, p := range list {
+			if p.PaneID == pane && n.personaTabLocked(p) != "" && (p.Agent == "" || p.Agent == agyAgent) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (n *Node) authorizeAgyAgentMCP(c net.Conn, peerLine []int, req sockRequest, isDesktop bool) bool {
+	if n == nil {
+		return false
+	}
+	inRuntime := n.runtimes != nil && func() bool { h, i := n.runtimes.localIn(peerLine); return h != nil && i > 0 }()
+	isAsst := c != nil && func() bool { _, ok := n.assistantCaller(c); return ok }()
+	return runtimeextras.AuthorizeAgyAgentMCP(
+		runtimeextras.NewAgyAgentAuth(req.Pane, isDesktop, req.Assistant, req.Guest, inRuntime, isAsst).
+			WithLineage(peerLine, paneEnvOfPID, n.enginePaneRefs).
+			WithOwnedPane(n.isPersonaOwnedAgyPane),
+	)
+}
+
+// ensureAgyHooksForLaunch ensures Persona's entries are in agy's plugin before Persona starts or resumes an agy Agent (#13950, #35774).
 func (n *Node) ensureAgyHooksForLaunch() {
 	if n.sessionScope != nil || n.dir == "" || n.bin == "" || n.agyHooksOptedOut() {
 		return
@@ -226,12 +181,18 @@ func (n *Node) ensureAgyHooksForLaunch() {
 	if err != nil {
 		return
 	}
+	wantMCP, _ := agyAgentMCPWanted(n.bin, n.dir, n.home)
 	path := n.agyHooksFile()
-	switch changed, err := installAgyHooks(path, want); {
-	case err != nil:
-		n.logf("agy hooks (%s): %v", path, err)
-	case changed:
+	hc, mc, he, me := runtimeextras.ReconcileAgyPlugin(path, want, wantMCP)
+	if he != nil {
+		n.logf("agy hooks (%s): %v", path, he)
+	} else if hc {
 		n.logf("agy hooks installed in %s", path)
+	}
+	if me != nil {
+		n.logf("agy agent mcp (%s): %v", agyPluginFile(path, "mcp_config.json"), me)
+	} else if mc {
+		n.logf("agy agent mcp installed in %s", agyPluginFile(path, "mcp_config.json"))
 	}
 }
 
@@ -264,7 +225,8 @@ func AgyHooksCommand(args []string, out interface{ Write([]byte) (int, error) })
 		if err != nil {
 			return err
 		}
-		st, err := agyHooksState(path, want)
+		wantMCP, _ := agyAgentMCPWanted(bin, dir, home)
+		st, err := runtimeextras.AgyPluginState(path, want, wantMCP)
 		if err != nil {
 			return err
 		}
@@ -275,8 +237,11 @@ func AgyHooksCommand(args []string, out interface{ Write([]byte) (int, error) })
 		if err != nil {
 			return err
 		}
-		if _, err := installAgyHooks(path, want); err != nil {
-			return err
+		wantMCP, _ := agyAgentMCPWanted(bin, dir, home)
+		if _, _, he, me := runtimeextras.ReconcileAgyPlugin(path, want, wantMCP); he != nil {
+			return he
+		} else if me != nil {
+			return me
 		}
 		say("agy-hooks: installed in %s", path)
 	case "uninstall":
@@ -429,7 +394,7 @@ func (n *Node) agyHookKind(req sockRequest) map[string]any {
 		n.agyReports[req.Pane] = next
 		n.mu.Unlock()
 		if sig, ok := n.watcherSignal(host.ParsePane(req.Pane).Kind); ok {
-			sig.poke(false)
+			sig.Poke(false)
 		}
 		return map[string]any{"ok": true}
 	}
@@ -461,7 +426,7 @@ func (n *Node) agyHookKind(req sockRequest) map[string]any {
 	if prev.conversation != next.conversation || prev.event != next.event || prev.promptDigest != next.promptDigest ||
 		prev.invocationSteps != next.invocationSteps || prev.settled != next.settled || prev.toolReports != next.toolReports {
 		if sig, ok := n.watcherSignal(host.ParsePane(req.Pane).Kind); ok {
-			sig.poke(false)
+			sig.Poke(false)
 		}
 	}
 	return map[string]any{"ok": true}
@@ -500,7 +465,8 @@ func checkAgyHooks(opts DoctorOptions) DoctorCheck {
 		c.Status, c.Detail = DoctorWarn, err.Error()
 		return c
 	}
-	st, err := agyHooksState(opts.AgyHooksFile, want)
+	wantMCP, _ := agyAgentMCPWanted(opts.Bin, opts.Dir, home)
+	st, err := runtimeextras.AgyPluginState(opts.AgyHooksFile, want, wantMCP)
 	if err != nil {
 		c.Status, c.Detail = DoctorWarn, i18n.T(opts.Lang, "node-doctor.agy_hooks_unreadable", i18n.Args{"error": shorten(err.Error(), 60)})
 		return c
@@ -538,6 +504,7 @@ func fixAgyHooks(opts DoctorOptions) bool {
 	if err != nil {
 		return false
 	}
-	changed, _ := installAgyHooks(opts.AgyHooksFile, want)
-	return changed
+	wantMCP, _ := agyAgentMCPWanted(opts.Bin, opts.Dir, home)
+	hc, mc, _, _ := runtimeextras.ReconcileAgyPlugin(opts.AgyHooksFile, want, wantMCP)
+	return hc || mc
 }

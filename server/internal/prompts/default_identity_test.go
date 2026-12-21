@@ -93,6 +93,8 @@ var identityAdded = []string{
 	// assistant.auto_memory: false (#31570) swaps the memory line; on, the instructions render as before.
 	"AssistantClaudeMD.AutoMemoryOff",
 	"VoiceMeeting.WakeNames", "VoiceMeeting.Artifacts",
+	// The owner-reply wording is only for the LarkAgentX /agent channel (#35083); off, the message renders as before.
+	"ChannelMessage.OwnerReply",
 }
 
 // identityWords are the strings fillIdentity picks from: the values the prompts branch on, and text that tests escaping.

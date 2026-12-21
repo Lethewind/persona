@@ -183,7 +183,7 @@ func (c *client) scopedSocketFrame(data []byte) []byte {
 				chat = append(chat, visible)
 			}
 			out["items"] = chat
-			copyFields("history", "from_seq", "to_seq", "backlog", "has_more", "more_after")
+			copyFields("history", "from_seq", "to_seq", "backlog", "has_more", "more_after", "fallback", "partial", "stale")
 		case "delta":
 			copyFields("text")
 		case "live":

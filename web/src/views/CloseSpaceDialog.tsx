@@ -6,7 +6,7 @@ import { confirmSpaceClose, incompleteSpaceClose, previewSpaceClose, spaceCloseA
 import { runtimeAgents, runtimeSessions } from "../lib/runtime-list";
 import { retryFullAgentSessions } from "../lib/sessions";
 import { refresh } from "../lib/store";
-import { refreshWorkspaceCatalog } from "../lib/workspace-catalog";
+import { refreshWorkspaceCatalog } from "../lib/workspace-catalog-more";
 import { Button, Dialog, Loading, toast } from "../ui/atoms";
 
 function refreshLists() {

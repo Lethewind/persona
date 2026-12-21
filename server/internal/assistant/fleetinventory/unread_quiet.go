@@ -172,7 +172,8 @@ func ProjectUnreadQuiet(list []proto.Session, ctx UnreadQuietContext) []string {
 	anyRule := ctx.policy.Any()
 	for i := range list {
 		row := &list[i]
-		promoted := row.State == proto.StateUnread && ctx.isPromoted(row)
+		// A promotion changes only an unread row a rule could fold or an Agent-introduced one it keeps visible.
+		promoted := row.State == proto.StateUnread && (anyRule || row.IsAgentIntroduced()) && ctx.isPromoted(row)
 		quiet := false
 		if anyRule && !promoted && row.State == proto.StateUnread {
 			quiet, _ = ClassifyUnreadQuiet(row, ctx)

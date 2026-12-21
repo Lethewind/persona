@@ -40,6 +40,7 @@ type NavigationPreviewResult struct {
 }
 
 type conversationNavigationState struct {
+	version      string
 	history      string
 	coverage     []logwire.Range
 	tailSeq      *int
@@ -68,12 +69,15 @@ func scanNavigationRows(rows pgx.Rows) ([]logwire.NavigationRow, error) {
 }
 
 func (d *DB) withNavigationSnapshot(ctx context.Context, machine, session, history string, read func(pgx.Tx, conversationNavigationState) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var st conversationNavigationState
 		var coverageRaw, navCoverageRaw []byte
-		err := tx.QueryRow(ctx, `SELECT history,coverage,tail_seq,nav_history,nav_coverage,nav_clear_floor,nav_backfill_done
+		err := tx.QueryRow(ctx, `SELECT xmin::text || ctid::text,history,coverage,tail_seq,nav_history,nav_coverage,nav_clear_floor,nav_backfill_done
 			FROM conversation_histories WHERE machine_id=$1 AND session_id=$2`, machine, session).
-			Scan(&st.history, &coverageRaw, &st.tailSeq, &st.navHistory, &navCoverageRaw, &st.clearFloor, &st.backfillDone)
+			Scan(&st.version, &st.history, &coverageRaw, &st.tailSeq, &st.navHistory, &navCoverageRaw, &st.clearFloor, &st.backfillDone)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrConversationHistoryChanged
 		}
@@ -108,47 +112,67 @@ func (d *DB) ConversationNavigationIndex(ctx context.Context, machine, session, 
 	if through < 0 {
 		return NavigationIndexResult{}, errors.New("invalid navigation sequence")
 	}
-	var result NavigationIndexResult
-	err := d.withNavigationSnapshot(ctx, machine, session, history, func(tx pgx.Tx, st conversationNavigationState) error {
-		floor := navigationFloor(st)
-		// Coverage ranges are (From, Through]: the From edge is excluded. Validate from the exclusive floor itself
-		// (not floor+1) so a range whose From is the first visible seq is not mistaken for covering that seq.
-		covered := st.navHistory == history
-		if through >= floor+1 {
-			covered = covered && logread.Covers(st.navCoverage, floor, through)
-		}
-		if !covered {
-			result.Backfill = true
-			return nil
-		}
-		rows, err := tx.Query(ctx, `SELECT `+navigationReadColumns+` FROM conversation_navigation_items
-			WHERE machine_id=$1 AND session_id=$2 AND history=$3 AND seq > $4 AND seq <= $5
-			ORDER BY seq,position,item_id`, machine, session, history, floor, through)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		navRows, err := scanNavigationRows(rows)
-		if err != nil {
-			return err
-		}
-		plainOnly := metaOnly && !highlights
-		for _, row := range navRows {
-			if plainOnly && !row.SafePlain || !plainOnly && !row.SafeHighlight {
+	const limit = 1024
+	var version string
+	var clearFloor *int
+	var all []logwire.NavigationRow
+	for {
+		var page []logwire.NavigationRow
+		var backfill bool
+		err := d.withNavigationSnapshot(ctx, machine, session, history, func(tx pgx.Tx, st conversationNavigationState) error {
+			if version != "" && st.version != version {
+				return ErrConversationHistoryChanged
+			}
+			version, clearFloor = st.version, st.clearFloor
+			floor := navigationFloor(st)
+			// Coverage ranges are (From, Through]: the From edge is excluded. Validate from the exclusive floor itself
+			// (not floor+1) so a range whose From is the first visible seq is not mistaken for covering that seq.
+			covered := st.navHistory == history
+			if through >= floor+1 {
+				covered = covered && logread.Covers(st.navCoverage, floor, through)
+			}
+			if !covered {
+				backfill = true
 				return nil
 			}
+			cursor := logwire.NavigationRow{Seq: floor}
+			if len(all) > 0 {
+				cursor = all[len(all)-1]
+			}
+			rows, err := tx.Query(ctx, `SELECT `+navigationReadColumns+` FROM conversation_navigation_items
+				WHERE machine_id=$1 AND session_id=$2 AND history=$3 AND seq>$4 AND seq<=$5
+				AND (seq,position,item_id)>($6,$7,$8)
+				ORDER BY seq,position,item_id LIMIT $9`, machine, session, history, floor, through, cursor.Seq, cursor.Position, string(cursor.ID), limit)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			page, err = scanNavigationRows(rows)
+			return err
+		})
+		if err != nil || backfill {
+			return NavigationIndexResult{Backfill: backfill}, err
 		}
-		index := transcript.NavigationUserInputs(navRows, history, metaOnly, highlights, pending, starred)
-		if st.clearFloor != nil {
-			floor := *st.clearFloor
-			index.ClearFloorSeq = &floor
+		plainOnly := metaOnly && !highlights
+		for _, row := range page {
+			if plainOnly && !row.SafePlain || !plainOnly && !row.SafeHighlight {
+				return NavigationIndexResult{}, ctx.Err()
+			}
 		}
-		result.Index = index
-		result.Covered = true
-		result.Backfill = false
-		return nil
-	})
-	return result, err
+		all = append(all, page...)
+		if len(page) < limit {
+			break
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return NavigationIndexResult{}, err
+	}
+	index := transcript.NavigationUserInputs(all, history, metaOnly, highlights, pending, starred)
+	index.ClearFloorSeq = clearFloor
+	if err := ctx.Err(); err != nil {
+		return NavigationIndexResult{}, err
+	}
+	return NavigationIndexResult{Index: index, Covered: true}, nil
 }
 
 // ConversationNavigationPreviews serves bounded input preview windows from the lightweight
@@ -158,6 +182,11 @@ func (d *DB) ConversationNavigationPreviews(ctx context.Context, machine, sessio
 	if !req.Valid() {
 		return NavigationPreviewResult{}, errors.New("invalid input preview request")
 	}
+	type window struct {
+		rows []logwire.NavigationRow
+		refs []proto.UserInputRef
+	}
+	var windows []window
 	var result NavigationPreviewResult
 	err := d.withNavigationSnapshot(ctx, machine, session, history, func(tx pgx.Tx, st conversationNavigationState) error {
 		floor := navigationFloor(st)
@@ -247,12 +276,21 @@ func (d *DB) ConversationNavigationPreviews(ctx context.Context, machine, sessio
 					}
 				}
 			}
-			out.Inputs = append(out.Inputs, transcript.NavigationInputPreviews(navRows, group, req.Highlights)...)
+			windows = append(windows, window{navRows, group})
 		}
 		result = NavigationPreviewResult{Previews: out, Covered: true}
 		return nil
 	})
-	return result, err
+	if err != nil || !result.Covered {
+		return result, err
+	}
+	for _, w := range windows {
+		if err := ctx.Err(); err != nil {
+			return NavigationPreviewResult{}, err
+		}
+		result.Previews.Inputs = append(result.Previews.Inputs, transcript.NavigationInputPreviews(w.rows, w.refs, req.Highlights)...)
+	}
+	return result, ctx.Err()
 }
 
 // BackfillConversationNavigation projects up to limit existing conversation_items rows of the

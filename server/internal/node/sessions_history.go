@@ -3,7 +3,6 @@ package node
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 	"github.com/nwverse/persona/server/internal/sessionhistory"
 	"github.com/nwverse/persona/server/internal/sessionhistory/historyread"
 	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
@@ -28,45 +28,32 @@ import (
 // runtimeHistoryTimeout bounds one runtime's answer to one sessions.history page.
 var runtimeHistoryTimeout = 30 * time.Second
 
-// The node names its built-in sources. The hub relays these strings unchanged.
+// The node names its built-in sources. The hub relays these strings unchanged;
+// the canonical constants live with the history rules in sessionexec.
 const (
-	historySourceTraex  = "traex"
-	historySourceOmp    = "omp"
-	historySourceCursor = "cursor" // Cursor CLI conversations, once Cursor is on for this computer (cursor_history.go)
+	historySourceTraex  = sessionexec.HistorySourceTraex
+	historySourceOmp    = sessionexec.HistorySourceOmp
+	historySourceCursor = sessionexec.HistorySourceCursor
 )
 
-type historyParams struct {
-	Since   string `json:"since"`
-	Until   string `json:"until"`
-	Cursor  string `json:"cursor"`
-	Limit   int    `json:"limit"`
-	Source  string `json:"source"`
-	Runtime string `json:"runtime"`
-	// Assistant selects the assistant-conversation history window behind assistant.conversations: the
-	// node's own Claude/Codex assistant scans (Codex archived_sessions included) and the assistant-classified
-	// rows of runtimes that declare caps.history. The default (false) is the Agent sessions history the hub's
-	// /api/v1/sessions?include_inactive=1 serves and keeps assistant conversations out.
-	Assistant bool `json:"assistant"`
-}
+// historyParams is the node-facing alias of the core request record.
+type historyParams = sessionexec.HistoryParams
 
 func init() { nodeRPC("sessions.history", (*Node).sessionsHistory) } // sessions active in a time window, inactive ones too
 
 // sessionsHistory answers sessions.history: one page of every source's sessions in the window (or of the one source
 // asked), merged newest first, and how each source answered.
 func (n *Node) sessionsHistory(ctx context.Context, raw json.RawMessage) (historywire.Answer, error) {
-	var p historyParams
-	if len(raw) > 0 && json.Unmarshal(raw, &p) != nil {
-		return historywire.Answer{}, errors.New("sessions.history: malformed params")
+	p, err := sessionexec.ParseHistoryParams(raw)
+	if err != nil {
+		return historywire.Answer{}, err
 	}
 	q, err := historywire.Parse(p.Since, p.Until, p.Cursor, p.Limit, time.Now())
 	if err != nil {
 		return historywire.Answer{}, err
 	}
-	switch p.Source {
-	case "", historywire.SourceClaude, historywire.SourceCodex, historywire.SourceRuntime,
-		historySourceTraex, historySourceOmp, historySourceCursor:
-	default:
-		return historywire.Answer{}, errors.Join(historywire.ErrInvalid, errors.New("unknown source "+p.Source))
+	if !sessionexec.ValidHistorySource(p.Source) {
+		return historywire.Answer{}, sessionexec.UnknownHistorySourceError(p.Source)
 	}
 	after := historyread.CursorKey(q)
 	wants := func(source string) bool { return p.Source == "" || p.Source == source }
@@ -135,20 +122,7 @@ func (n *Node) sessionsHistory(ctx context.Context, raw json.RawMessage) (histor
 		local(historySourceCursor, n.cursorHistory(q, ownedOnly, runtimeHistoryIDs))
 	}
 	ans := historyread.Answer(parts, sources, q.Limit)
-	for i := range ans.Rows {
-		r := &ans.Rows[i]
-		if r.Session.Agent == "" {
-			// Every history row names its runtime: the built-in sources set Agent explicitly and runtime rows are
-			// normalized from the hello agent; this keeps the wire invariant for any future source.
-			if r.Runtime != "" {
-				r.Session.Agent = r.Runtime
-			} else {
-				r.Session.Agent = r.Source
-			}
-		}
-		r.Session.Title = transcript.ListTitle(r.Session.Title) // as the live list's rows (sessionListIn, #16343)
-	}
-	return ans, nil
+	return sessionexec.FinalizeHistoryAnswer(ans), nil
 }
 
 // historyItem is the shared assembly point for the node's own history rows. It restores launch provenance before the

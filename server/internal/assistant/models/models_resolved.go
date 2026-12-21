@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec/builtin"
+	"github.com/nwverse/persona/server/internal/agentdesc"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -153,7 +153,7 @@ func (s *Component) cachedLocalDefault(machine, launcher, agent string) (*proto.
 // "omp" is an external launcher without a built-in descriptor and stays exact;
 // unknown names infer no agent.
 func InferAgentFromLauncherName(name string) string {
-	if d, ok := builtin.DescriptorForFamily(name); ok {
+	if d, ok := agentdesc.DescriptorForFamily(name); ok {
 		return string(d.Identity.Family)
 	}
 	if name == "omp" {
@@ -165,7 +165,7 @@ func InferAgentFromLauncherName(name string) string {
 // AgentDisplayName returns the branded display name for a known agent family
 // from its DriverDescriptor, falling back to the raw name for external agents.
 func AgentDisplayName(agent string) string {
-	if d, ok := builtin.DescriptorForFamily(agent); ok {
+	if d, ok := agentdesc.DescriptorForFamily(agent); ok {
 		return d.Presentation.DisplayName
 	}
 	return agent

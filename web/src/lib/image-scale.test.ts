@@ -112,17 +112,20 @@ describe("fitPicture", () => {
       expect(await fitPicture(png(), DEFAULT_IMAGE_LIMITS, undefined, { ...room, count: 0 })).toEqual({ overflow: "count", sliceTotal: 4 });
     });
 
-    it("sends one slice as a plain picture", async () => {
-      // 1080 × 2300: no room for two slices, and at 720 wide the whole picture is one
+    it("scales a moderately long capture whole even when a slice room is given (#36170)", async () => {
+      // 1080 × 2300 is only 2.13:1, under the tall 2.5 gate, so it takes the ordinary scaling path, not slices.
       globalThis.createImageBitmap = bitmap(1080, 2300) as unknown as typeof createImageBitmap;
       const fit = await fitPicture(png(), DEFAULT_IMAGE_LIMITS, undefined, { ...room, count: 1 });
       expect(fit).toEqual({ mime: "image/jpeg", data: "300000" });
-      expect(drawn).toEqual([{ width: 720, height: 1533, quality: 0.6 }]);
+      expect(drawn).toEqual([{ width: 751, height: 1600, quality: 0.75 }]);
     });
 
     it.each([
       { what: "a camera photo", width: 4032, height: 3024 },
       { what: "a picture exactly twice as tall as wide", width: 1000, height: 2000 },
+      { what: "a moderate landscape diagram", width: 1800, height: 850 },
+      { what: "an ultrawide diagram under the 3:1 gate", width: 2560, height: 1080 },
+      { what: "a moderately tall capture under the 2.5 gate", width: 1080, height: 2600 },
       { what: "a strip already within max_side", width: 600, height: 1500 },
     ])("leaves $what on the ordinary path", async ({ width, height }) => {
       globalThis.createImageBitmap = bitmap(width, height) as unknown as typeof createImageBitmap;

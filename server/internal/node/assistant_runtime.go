@@ -36,6 +36,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionexec"
+	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/writeboundary"
 )
 
@@ -310,11 +311,11 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			if label == "" {
 				label = launcher
 			}
-			return "", errRuntimeAway(label)
+			return "", n.runtimeAway(ctx, label)
 		}
 	}
 	if h == nil {
-		return "", errRuntimeAway(launcher)
+		return "", n.runtimeAway(ctx, launcher)
 	}
 	ctxGuestTools := guestFrom(ctx)
 	guestTools := canonicalGuestTools(ctxGuestTools)
@@ -557,7 +558,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		requestedStartMode := mode
 		startAutoDegraded := false
 		s, err := n.runtimeStartWith(ctx, h, startParams)
-		if err != nil && origin != originInbox && !isGuest && h.agent() == agyAgent && mode == "auto" && isAgyAutoModeUnavailableErr(err) {
+		if err != nil && origin != originInbox && !isGuest && h.agent() == agyAgent && mode == "auto" && runtimeextras.IsAgyAutoModeUnavailableErr(err) {
 			mode = proto.ModeBypass
 			startAutoDegraded = true
 			startParams["permission_mode"] = mode
@@ -907,8 +908,10 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	defer cancel()
 	var said json.RawMessage
 	sentAt := time.Now()
+	ttftGen := h.currentProfileGen()
+	ttftKey := n.runtimeTrackKey(h, ttftGen, id)
 	if !command {
-		n.ttft.arm(id, sentAt, "")
+		n.ttft.armOwned(ttftKey, h.serial, ttftGen, sentAt, "")
 	}
 	requestedSendMode, _ := params["mode"].(string)
 	if ack := n.runtimeModeAckOf(id); requestedSendMode == "" || ack.host != h || ack.mode != requestedSendMode {
@@ -918,7 +921,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	n.invalidateRuntimeReadFlights(id)
 	defer n.invalidateRuntimeReadFlights(id)
 	finishAgy := n.runtimes.agyWorkBegin(h, "session.send", id)
-	err := h.peer.Call(cctx, "session.send", params, &said)
+	err := telemetry.NodeSendOf(ctx).Runtime(&said, func() error { return h.peer.Call(cctx, "session.send", params, &said) })
 	if err != nil && revision && !revisionDeferred && supportsPolicy && !isGuest && rpcCode(err) == assistantwire.CodeConversationBusy {
 		// The runtime still works although its row did not say so (it refuses a policy change until its turn ends, and
 		// nothing was typed): the message goes in on the policy and card it runs, as above.
@@ -926,10 +929,10 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		params["supervision_instructions"] = joinInstructionRemainderAndPolicy(runtimeextras.RuntimeMainPolicy(main && isAgy, n.preparedPrompt(cwd).guidedReference, role, policy), style)
 		n.logf("assistant %s: the runtime refused a revised supervision policy text for the same role (%s) while it works: sent again on the current text", short(id), role)
 		rctx, rcancel := context.WithTimeout(ctx, runtimeSendCallTimeout(h))
-		err = h.peer.Call(rctx, "session.send", params, &said)
+		err = telemetry.NodeSendOf(ctx).Runtime(&said, func() error { return h.peer.Call(rctx, "session.send", params, &said) })
 		rcancel()
 	}
-	if err != nil && origin != originInbox && !isGuest && h.agent() == agyAgent && params["mode"] == "auto" && isAgyAutoModeUnavailableErr(err) {
+	if err != nil && origin != originInbox && !isGuest && h.agent() == agyAgent && params["mode"] == "auto" && runtimeextras.IsAgyAutoModeUnavailableErr(err) {
 		mode = proto.ModeBypass
 		params["mode"] = mode
 		sendAutoDegraded = true
@@ -939,7 +942,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			n.setAutoDegraded(id, true)
 		}
 		rctx, rcancel := context.WithTimeout(ctx, runtimeSendCallTimeout(h))
-		err = h.peer.Call(rctx, "session.send", params, &said)
+		err = telemetry.NodeSendOf(ctx).Runtime(&said, func() error { return h.peer.Call(rctx, "session.send", params, &said) })
 		rcancel()
 	} else if err == nil && isGuest && len(said) > 0 {
 		var sendResp struct {
@@ -1001,7 +1004,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			}
 		}
 		if !command && !maybeDelivered(err) {
-			n.ttft.disarm(id, sentAt)
+			n.ttft.disarmOwned(ttftKey, h.serial, ttftGen, sentAt)
 		}
 		if isRPCError(err) {
 			return "", n.localizeSupervisionRefusal(ctx, n.runtimeBackgroundRefusal(ctx, id, err))
@@ -1035,7 +1038,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	queued := runtimeAnswerFlag(said, "queued")
 	if queued {
 		if !command {
-			n.ttft.disarm(id, sentAt)
+			n.ttft.disarmOwned(ttftKey, h.serial, ttftGen, sentAt)
 		}
 		sessionexec.MarkQueued(ctx, runtimeAnswerFlag(said, "queued_durable"))
 	}
@@ -1099,24 +1102,12 @@ func clientMsgIDFrom(ctx context.Context) string {
 	return id
 }
 
-// isAgyAutoModeUnavailableErr reports whether an older Antigravity runtime rejected permission_mode=auto because OS
-// terminal sandbox auto mode is unavailable. Updated runtimes degrade to bypassPermissions inside the runtime itself.
-func isAgyAutoModeUnavailableErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "auto mode") &&
-		(strings.Contains(msg, "not available") || strings.Contains(msg, "unavailable") || strings.Contains(msg, "unsupported") || strings.Contains(msg, "sandbox"))
-}
-
-// assistantSendResult builds the assistant.send RPC payload, including the settled permission_mode when known so the
-// hub reflects runtime-side mode degradation (for example agy falling back from auto to bypassPermissions). Queued
-// means the runtime accepted the input behind its active turn; it is not yet a transcript delivery.
-func (n *Node) assistantSendResult(id string, queued sessionexec.QueueReceipt) map[string]any {
+// assistantSendResult builds the assistant.send answer: queued (the runtime holds the input behind its active turn;
+// nil: this send cannot tell, left out), queued_durable, and the permission_mode a runtime may have degraded to.
+func (n *Node) assistantSendResult(id string, queued *sessionexec.QueueReceipt) map[string]any {
 	res := map[string]any{"session_id": id}
-	if queued.Queued() {
-		res["queued"] = true
+	if queued != nil {
+		res["queued"] = queued.Queued()
 		if queued.Durable() {
 			res["queued_durable"] = true
 		}
@@ -1152,7 +1143,7 @@ func (n *Node) assistantModeOf(id string) string {
 func (n *Node) assistantInterruptRuntime(ctx context.Context, id string) error {
 	h, label, _ := n.runtimes.belongs(id)
 	if h == nil {
-		return errRuntimeAway(label)
+		return n.runtimeAway(ctx, label)
 	}
 	_, err := n.interruptRuntimeTurn(ctx, h, id, false)
 	if err == nil {
@@ -1165,6 +1156,15 @@ func (n *Node) assistantInterruptRuntime(ctx context.Context, id string) error {
 // interruptRuntimeTurn asks the current owner to stop just the turn. Only
 // an explicit Stop revokes the conversation's startup authorizations.
 func (n *Node) interruptRuntimeTurn(ctx context.Context, h *runtimeConn, id string, interactive bool) (bool, error) {
+	if h != nil && h.quarantined() {
+		return false, runtimeextras.ErrRuntimeQuarantined(h.label())
+	}
+	dctx := runtimeDispatchFrom(ctx)
+	if n.runtimes != nil {
+		if _, err := n.runtimes.checkDispatchCtx(h, id, isAgyDesktopSessionID(id), dctx); err != nil {
+			return false, err
+		}
+	}
 	cctx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
 	defer cancel()
 	var out json.RawMessage
@@ -1205,16 +1205,17 @@ func (n *Node) runtimeStartWith(ctx context.Context, h *runtimeConn, params map[
 	if callParams == nil {
 		callParams = map[string]any{}
 	}
-	if ms := runtimeStartTimeoutMS(cctx); ms > 0 {
+	if ms := runtimeextras.RuntimeStartTimeoutMS(cctx); ms > 0 {
 		callParams["timeout_ms"] = ms
 	}
+	startGen := h.currentProfileGen()
 	var res struct {
 		Session proto.Session `json:"session"`
 	}
 	if err := h.peer.Call(cctx, "session.start", callParams, &res); err != nil {
 		return nil, err
 	}
-	return n.listStarted(h, res.Session, "")
+	return n.listStartedAtGen(h, startGen, res.Session, "")
 }
 
 // runtimeInstructions is the first message's instructions for an assistant on a runtime: the memory it shares with
@@ -1296,18 +1297,12 @@ func (n *Node) restoreAssistantInstructionFallback(cwd string) {
 	}
 }
 
-// gateScript is a command gate's script in the assistant's directory, "" when its skill is not there.
+// gateScript finds a command gate's skill in this runtime view, the owner's skills, or the main assistant.
 func (n *Node) gateScript(cwd string, g *proto.CommandGate) string {
-	if g == nil || g.Script == "" {
+	if g == nil {
 		return ""
 	}
-	for _, dir := range []string{filepath.Join(cwd, ".agents", "skills"), filepath.Join(cwd, ".claude", "skills")} {
-		p := filepath.Join(dir, filepath.FromSlash(g.Script))
-		if strings.HasPrefix(filepath.Clean(p), filepath.Clean(dir)+string(os.PathSeparator)) && fileExists(p) {
-			return p
-		}
-	}
-	return ""
+	return assistantskills.GateScript(cwd, n.assistantDirOf(".persona/assistant"), assistantskills.UserDir(), g.Script)
 }
 
 // gateTool is the command gate offering the runtime tool name, nil when none does.
@@ -1332,7 +1327,7 @@ func (n *Node) gateTools() []proto.Tool {
 		if g.Tool == nil || g.Tool.Name == "" {
 			continue
 		}
-		if !fileExists(filepath.Join(assistantskills.UserDir(), filepath.FromSlash(g.Script))) && n.gateScript(identity.AssistantDir(n.home), &g) == "" {
+		if n.gateScript(identity.AssistantDir(n.home), &g) == "" {
 			continue
 		}
 		out = append(out, proto.Tool{Name: g.Tool.Name, Description: g.Tool.Description, InputSchema: gateToolSchema(g),

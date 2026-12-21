@@ -3,6 +3,7 @@ package closeoutgate
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Kind identifies one closeout gap. It is a plain string constant set rather
@@ -120,6 +121,23 @@ type ReviewFacts struct {
 // NewReviewFacts builds the report-version fact set.
 func NewReviewFacts(present, current, confirmed bool, supervisor string) ReviewFacts {
 	return ReviewFacts{present: present, current: current, confirmed: confirmed, supervisor: supervisor}
+}
+
+// UnreportedInvestigation reports whether an investigation_findings payload is
+// an empty legacy placeholder without an active opt-in or report (no version,
+// confirmation, round, stale or required marker, report timestamp, reporting
+// worker, or finding items). Closeout-rejection bookkeeping alone does not
+// constitute a findings report.
+func UnreportedInvestigation(version, confirmed uint64, round int, stale, required bool, reportedAt time.Time, workerMachine, workerSession string, itemCount int) bool {
+	return version == 0 &&
+		confirmed == 0 &&
+		round == 0 &&
+		!stale &&
+		!required &&
+		reportedAt.IsZero() &&
+		workerMachine == "" &&
+		workerSession == "" &&
+		itemCount == 0
 }
 
 // ReviewRequired returns the single version gate gap when the findings report

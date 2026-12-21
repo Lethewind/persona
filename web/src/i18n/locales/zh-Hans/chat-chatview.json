@@ -61,6 +61,8 @@
   "interrupt": "中断",
   "session_overview": "会话概览",
   "session_info": "会话信息",
+  "expand_full_log": "展开完整日志",
+  "restore_default_fold": "恢复默认折叠",
   "rename": "重命名…",
   "auto_rename": "自动命名",
   "auto_renaming": "正在命名…",

@@ -182,7 +182,8 @@ func (c *Component) retryPromotedLoad() {
 			return
 		}
 		c.promotedRetryAt.Store(0)
-		if !wasLoaded && nowLoaded {
+		// Republish only lists a fail-open answer decided; a list no answer read is already what the load would tell.
+		if !wasLoaded && nowLoaded && c.promotedFailOpen.Swap(false) {
 			c.host.UnreadChanged(true)
 		}
 	}()
@@ -200,6 +201,7 @@ func (c *Component) IsUnreadPromoted(machine, session string, seenAt, updatedAt 
 	snap := c.promotedSnap.Load()
 	if snap == nil {
 		if c.host.Store() != nil {
+			c.promotedFailOpen.Store(true)
 			c.retryPromotedLoad()
 			return true
 		}

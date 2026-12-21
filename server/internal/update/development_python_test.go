@@ -178,8 +178,27 @@ exec "$FIXTURE_GIT" "$@"
 	if gotHead := git(remote, "", "rev-parse", "refs/heads/main"); gotHead != later {
 		t.Fatalf("remote main = %s, want later commit %s", gotHead, later)
 	}
+	// The protocol pre-read probes one path, so it may lazily load the trees on
+	// the lookup path; it must never pull the fixture's unrelated file blob.
 	objects := git(filepath.Join(work, "metadata"), "", "cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)")
-	if want := "commit " + pinned; objects != want {
-		t.Fatalf("metadata object store = %q, want only %q", objects, want)
+	var hasPinnedCommit bool
+	for _, line := range strings.Split(objects, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		switch fields[0] {
+		case "commit":
+			if fields[1] == pinned {
+				hasPinnedCommit = true
+			}
+		case "tree":
+			// Lookup-path trees are the only objects the single path probe adds.
+		default:
+			t.Fatalf("resolve fetched an unexpected %s object: %q", fields[0], line)
+		}
+	}
+	if !hasPinnedCommit {
+		t.Fatalf("metadata store %q does not contain the pinned commit %s", objects, pinned)
 	}
 }

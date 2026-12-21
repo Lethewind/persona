@@ -25,8 +25,10 @@ func (d *DB) PutInboxItem(ctx context.Context, id string, data []byte, updatedAt
 	if err != nil {
 		return err
 	}
-	_, err = d.pool.Exec(ctx, putInboxItemSQL, id, data, updatedAt, doneAt)
-	return err
+	return d.fencedWrite(ctx, "inbox_items", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, putInboxItemSQL, id, data, updatedAt, doneAt)
+		return err
+	})
 }
 
 // InboxRow is one inbox item for PutInboxItems.
@@ -51,6 +53,9 @@ func (d *DB) PutInboxItems(ctx context.Context, rows []InboxRow) error {
 // Each row's JSON string values are sanitized of NUL bytes and \u0000 / \U0000 escapes before queueing;
 // object keys containing NUL fail closed with ErrSettingJSONBNULKey and abort the transaction.
 func WriteInboxItems(ctx context.Context, tx pgx.Tx, rows []InboxRow) error {
+	if err := checkFencedWriterTx(ctx, tx, "inbox_items"); err != nil {
+		return err
+	}
 	var batch pgx.Batch
 	for _, row := range rows {
 		data, err := sanitizeSettingJSONB("inbox_items "+row.ID, row.Data)
@@ -70,7 +75,7 @@ func (d *DB) PutConversationInboxItems(ctx context.Context, machine, session str
 	if len(rows) == 0 {
 		return nil
 	}
-	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+	return d.fencedWriteTx(ctx, "inbox_items", func(ctx context.Context, tx pgx.Tx) error {
 		if err := conversationAvailableTx(ctx, tx, machine, session); err != nil {
 			return err
 		}
@@ -86,17 +91,33 @@ const deleteInboxSourceSQL = `DELETE FROM inbox_items WHERE id = ANY($1) OR sour
 // holds) and every other row whose item has that source, the done ones kept as history included. It returns the ids
 // of the rows it deleted.
 func (d *DB) DeleteInboxSource(ctx context.Context, source string, ids []string) ([]string, error) {
-	rows, err := d.pool.Query(ctx, deleteInboxSourceSQL, ids, source)
+	var deleted []string
+	err := d.fencedWrite(ctx, "inbox_items", func(ctx context.Context, q writerFenceQuerier) error {
+		rows, err := q.Query(ctx, deleteInboxSourceSQL, ids, source)
+		if err != nil {
+			return err
+		}
+		deleted, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	return deleted, nil
 }
 
 // PurgeInboxItems deletes the items done before doneBefore (the history kept is over) and says how many went.
 func (d *DB) PurgeInboxItems(ctx context.Context, doneBefore time.Time) (int64, error) {
-	tag, err := d.pool.Exec(ctx, `DELETE FROM inbox_items WHERE done_at < $1`, doneBefore)
-	return tag.RowsAffected(), err
+	var purged int64
+	err := d.fencedWrite(ctx, "inbox_items", func(ctx context.Context, q writerFenceQuerier) error {
+		tag, err := q.Exec(ctx, `DELETE FROM inbox_items WHERE done_at < $1`, doneBefore)
+		if err != nil {
+			return err
+		}
+		purged = tag.RowsAffected()
+		return nil
+	})
+	return purged, err
 }
 
 // inboxItemsSQL has no ORDER BY: the manager keys what it loads by id, so the order was never used, and the sort cost

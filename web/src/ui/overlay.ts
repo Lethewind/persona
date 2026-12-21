@@ -1,5 +1,5 @@
 // The pure parts of the overlays in atoms.tsx (#1996): where Tab goes in a dialog, where a menu sits on screen.
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { currentMacTitlebarInset } from "../lib/mac-chrome";
 import { NARROW, PHONE, useMedia } from "../lib/viewport";
 
@@ -68,14 +68,22 @@ export function useModalFocus(ref: RefObject<HTMLElement | null>, open = true): 
   // What had the focus inside at the last cleanup. StrictMode replays the effect of a modal mounted open (cleanup, which
   // gives the focus back to the opener, then setup), and an autoFocus field does not take it again by itself.
   const inside = useRef<Element | null>(null);
-  useEffect(() => {
+  // The focus moves in from a layout effect, inside this modal's own commit. Taking it from the app's root runs that
+  // root's blur handlers, a synchronous update there. From a passive effect of a modal in a root of its own (askConfirm,
+  // What's New), React can run that while it commits a Suspense reveal it held on a timer in the app's root, and then
+  // throws #177 "Cannot commit the same tree as before" (react/react#37762, React 19.1 and later). Giving the focus back
+  // stays in the passive cleanup: after a commit's DOM changes React puts the focus back where it was before them.
+  useLayoutEffect(() => {
     const el = ref.current;
     const was = inside.current;
+    if (open && el && !el.contains(document.activeElement)) (was instanceof HTMLElement && el.contains(was) ? was : el).focus({ preventScroll: true });
+  }, [ref, open]);
+  useEffect(() => {
+    const el = ref.current;
     inside.current = null;
     if (!open || !el) return;
     closedOpeners.delete(el);
     const back = handedOver(opener.current);
-    if (!el.contains(document.activeElement)) (was instanceof HTMLElement && el.contains(was) ? was : el).focus({ preventScroll: true });
     const tab = (e: KeyboardEvent) => {
       if (e.key !== "Tab") return;
       const list = focusables(el);

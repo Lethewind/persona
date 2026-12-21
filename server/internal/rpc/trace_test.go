@@ -126,3 +126,102 @@ func TestValidTraceparent(t *testing.T) {
 		}
 	}
 }
+
+func TestLineagePropagationAndOwnedDecode(t *testing.T) {
+	const lin LineageID = "lin_4bf92f3577b34da6"
+	hub, node := pipePair(t, "h", "n", func(hub, node *Peer) {
+		node.AcceptTrace = true
+		node.OnRequest = func(ctx context.Context, _ string, _ json.RawMessage) (any, error) {
+			if got := lineageOf(ctx); got != "" {
+				t.Errorf("handler outbound calls carry lineage %q without WithLineage", got)
+			}
+			return map[string]string{"trace": CallerTrace(ctx), "lineage": string(CallerLineage(ctx))}, nil
+		}
+		hub.OnRequest = func(ctx context.Context, _ string, _ json.RawMessage) (any, error) {
+			return string(CallerLineage(ctx)), nil
+		}
+	})
+	ctx := testTimeout(t, 5*time.Second)
+	withBoth := WithLineage(WithTrace(ctx, testTraceparent), lin)
+	for _, tc := range []struct {
+		name    string
+		ctx     context.Context
+		params  any
+		wantTP  string
+		wantLin string
+	}{
+		{"trace and lineage", withBoth, map[string]any{"a": 1}, testTraceparent, string(lin)},
+		{"lineage only", WithLineage(ctx, lin), Marshaled(`{"a":1}`), "", string(lin)},
+		{"lineage invalid dropped", WithLineage(ctx, LineageID("bad\nlineage")), map[string]any{"a": 1}, "", ""},
+		{"IfUnset preserves explicit", WithLineageIfUnset(WithTraceIfUnset(withBoth, "00-11111111111111111111111111111111-1111111111111111-01"), "lin_other"), map[string]any{"a": 1}, testTraceparent, string(lin)},
+		{"IfUnset fills when empty", WithLineageIfUnset(WithTraceIfUnset(ctx, testTraceparent), lin), map[string]any{"a": 1}, testTraceparent, string(lin)},
+	} {
+		var got map[string]string
+		if err := hub.Call(tc.ctx, "session.send", tc.params, &got); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got["trace"] != tc.wantTP || got["lineage"] != tc.wantLin {
+			t.Errorf("%s: got %+v, want trace=%q lineage=%q", tc.name, got, tc.wantTP, tc.wantLin)
+		}
+	}
+	// Peer without AcceptTrace ignores incoming lineage_id.
+	var refused string
+	if err := node.Call(withBoth, "hub.ping", nil, &refused); err != nil {
+		t.Fatal(err)
+	}
+	if refused != "" {
+		t.Errorf("peer with AcceptTrace=false handed lineage %q to handler", refused)
+	}
+
+	// Verify wire placement before params, older peer ignoring, and unmarshalOwned preserving Lineage.
+	p := New("h", nil)
+	line, err := p.prepareCallWithLineage("h1", "session.send", testTraceparent, lin, map[string]any{"a": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"id":"h1","method":"session.send","trace":"` + testTraceparent + `","lineage_id":"` + string(lin) + `","params":{"a":1}}` + "\n"
+	if string(line) != want {
+		t.Fatalf("line = %s, want %s", line, want)
+	}
+	body := bytes.TrimSuffix(line, []byte("\n"))
+	if kind, _, _, _ := canonicalEnvelope(body, true); kind != envUnknown {
+		t.Fatalf("fast path must skip line with lineage_id, got %v", kind)
+	}
+	for _, owned := range []bool{false, true} {
+		var d envelopeDecoder
+		var m message
+		if err := d.decodeEnvelope(bytes.Clone(body), owned, false, &m); err != nil {
+			t.Fatal(err)
+		}
+		if m.Trace != testTraceparent || m.Lineage != lin || string(m.Params) != `{"a":1}` {
+			t.Errorf("owned=%v decoded %+v", owned, m)
+		}
+	}
+}
+
+func TestEventContextPropagation(t *testing.T) {
+	const lin LineageID = "lin_event_1234"
+	gotCh := make(chan [3]string, 2)
+	hub, node := pipePair(t, "h", "n", func(hub, node *Peer) {
+		node.AcceptTrace = true
+		node.OnEventContext = func(ctx context.Context, event string, _ json.RawMessage) {
+			gotCh <- [3]string{event, CallerTrace(ctx), string(CallerLineage(ctx))}
+		}
+	})
+	_ = node
+	ctx := testTimeout(t, 5*time.Second)
+	if err := hub.NotifyContext(WithLineage(WithTrace(ctx, testTraceparent), lin), "ws.broadcast", map[string]any{"ok": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Notify("ws.broadcast", map[string]any{"ok": true}); err != nil {
+		t.Fatal(err)
+	}
+	first := <-gotCh
+	if first != [3]string{"ws.broadcast", testTraceparent, string(lin)} {
+		t.Fatalf("traced event = %+v", first)
+	}
+	second := <-gotCh
+	if second != [3]string{"ws.broadcast", "", ""} {
+		t.Fatalf("untraced event = %+v", second)
+	}
+}

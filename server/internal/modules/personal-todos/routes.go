@@ -77,7 +77,12 @@ func (s service) readRoute(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s service) list(w http.ResponseWriter, r *http.Request) {
-	result, err := s.listItems(r.Context())
+	ctx := r.Context()
+	// Only a valid extension role (readRoute already scope-checked it) gets the HideFromExtensions scope.
+	if role, _, valid := assistantwire.SingleRoleHeader(r); valid && role == "extension" {
+		ctx = modapi.WithPersonalTodoExtensionScope(ctx)
+	}
+	result, err := s.listItems(ctx)
 	if err != nil {
 		s.fail(w, err)
 		return

@@ -159,7 +159,7 @@ func (s *Recordings) handoffSend(ctx context.Context, store followupStore, rec r
 // asked, within handoffTranscriptRunes) in a context block, then the owner's line.
 func (s *Recordings) handoffText(ctx context.Context, store followupStore, rec recordingwire.Recording, text string, transcript bool) string {
 	loc := s.location(ctx)
-	d := prompts.MeetingHandoff{Title: feedMeetingName(rec, loc), Started: rec.StartedAt.In(loc).Format("2006-01-02 15:04 MST"), Text: text}
+	d := prompts.MeetingHandoff{Title: feedMeetingName(rec, loc), Started: rec.StartLabelWithZone(loc), Text: text}
 	if rec.Calendar != nil {
 		d.Calendar = oneLine(rec.Calendar.Title)
 	}

@@ -1,4 +1,8 @@
 {
   "background_empty": "No completed quiet rounds in the loaded history.",
-  "background_load_earlier": "Load earlier activity"
+  "background_load_earlier": "Load earlier activity",
+  "open_routines": "Scheduled tasks",
+  "mark_seen_one": "Mark 1 seen",
+  "mark_seen_other": "Mark {count} seen",
+  "unseen_badge": "New"
 }

@@ -306,8 +306,13 @@ func (e *swapError) Error() string {
 	if len(live) > 0 {
 		message += "; " + strings.Join(live, ", ")
 	}
-	message += fmt.Sprintf("; Previous hub database: %s; previous built-in manager database: %s (a name is a database that may still exist; (none) was put back or never made)",
-		nameOrNone(e.outcome[0].parked), nameOrNone(e.outcome[1].parked))
+	if e.outcome[1].label != "" {
+		message += fmt.Sprintf("; Previous hub database: %s; previous built-in manager database: %s (a name is a database that may still exist; (none) was put back or never made)",
+			nameOrNone(e.outcome[0].parked), nameOrNone(e.outcome[1].parked))
+	} else {
+		message += fmt.Sprintf("; Previous hub database: %s (a name is a database that may still exist; (none) was put back or never made)",
+			nameOrNone(e.outcome[0].parked))
+	}
 	if len(stages) > 0 {
 		message += "; staged copies of the bundle's databases that may remain, not in use and safe to drop: " + strings.Join(stages, ", ")
 	}
@@ -385,7 +390,12 @@ func (o *Operator) rollBack(parts []*swapPart, cause error) (swapOutcome, error)
 			}
 		}
 	}
-	outcome := swapOutcome{parts[0].outcome(), parts[1].outcome()}
+	var outcome swapOutcome
+	for i, part := range parts {
+		if i < len(outcome) {
+			outcome[i] = part.outcome()
+		}
+	}
 	var errs []error
 	settled := true
 	for _, part := range parts {

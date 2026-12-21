@@ -14,7 +14,7 @@ const MAIN_DIR = resolve(new URL('../entry/src/main', import.meta.url).pathname)
 
 test('all catalog intents match API 26 InsightIntent naming, versioning, and file-export contracts', () => {
   const seenNames = new Set();
-  assert.equal(XIAOYI_INTENT_CATALOG.length, 12);
+  assert.equal(XIAOYI_INTENT_CATALOG.length, 16);
 
   for (const desc of XIAOYI_INTENT_CATALOG) {
     assert.match(desc.intentName, INTENT_NAME_PATTERN, desc.intentName);

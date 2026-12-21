@@ -1,0 +1,33 @@
+<resources>
+    <string name="designsystem_perm_mode_default">リクエストごとに確認</string>
+    <string name="designsystem_perm_mode_auto">自動レビュー</string>
+    <string name="designsystem_perm_mode_bypass">フルアクセス</string>
+    <string name="designsystem_perm_mode_accept_edits">編集を自動承認</string>
+    <string name="designsystem_perm_mode_plan">プランのみ</string>
+    <string name="designsystem_perm_desc_default">Agent 組み込みの確認モードに従います。</string>
+    <string name="designsystem_perm_desc_auto">Agent 組み込みの自動レビューに従います。</string>
+    <string name="designsystem_perm_desc_bypass">Agent 組み込みのフルアクセスモードで確認なしに実行します。</string>
+    <string name="designsystem_perm_desc_accept_edits">Agent 組み込みのモードに従い、ファイル編集を自動承認します。</string>
+    <string name="designsystem_perm_desc_plan">読み取り専用のプランモードです。ファイルは変更されません。</string>
+    <string name="designsystem_perm_desc_unknown">Agent 組み込みの権限モード（%1$s）に従います。</string>
+    <string name="designsystem_perm_source_agent_default">「Agent の既定の権限」から</string>
+    <string name="designsystem_perm_source_role">ロールの権限から</string>
+    <string name="designsystem_perm_source_task">タスクの上書き設定から</string>
+    <string name="designsystem_perm_source_model_config">モデル設定から</string>
+    <string name="designsystem_perm_source_safety_boundary">読み取り専用の安全境界により制限</string>
+    <string name="designsystem_perm_source_launcher_default">Agent の既定設定から</string>
+    <string name="designsystem_perm_source_named">「%1$s」から</string>
+    <string name="designsystem_perm_tool_permission">ツール権限</string>
+    <string name="designsystem_perm_role_label">担当ロール</string>
+    <string name="designsystem_perm_runtime_label">実行環境</string>
+    <string name="designsystem_perm_workspace_label">ワークスペース</string>
+    <string name="designsystem_perm_adjust_once">今回のみ変更</string>
+    <string name="designsystem_perm_adjust_done">完了</string>
+    <string name="designsystem_perm_adjusted_once">このタスクのみ適用</string>
+    <string name="designsystem_perm_use_default_once">今回はリクエストごとに確認を使う</string>
+    <string name="designsystem_perm_reason_readonly">このタスクは読み取り専用のため、書き込み権限に切り替えられません。</string>
+    <string name="designsystem_perm_reason_unsupported">この実行環境は指定された権限モードに対応していません。</string>
+    <string name="designsystem_perm_reason_blocked_dependency">前提タスクが未完了のため保留されています。</string>
+    <string name="designsystem_perm_reason_generic">権限チェックでブロックされました：%1$s</string>
+    <string name="designsystem_perm_changed_notice">権限が変更されました。最新の内容を確認してから再承認してください。</string>
+</resources>

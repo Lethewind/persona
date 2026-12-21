@@ -2,7 +2,6 @@ package node
 
 import (
 	"bufio"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhistory"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/codexrewrite"
@@ -147,7 +147,7 @@ var rolloutCaches = struct {
 	byHome map[string]*rolloutCache
 }{byHome: map[string]*rolloutCache{}}
 
-var rolloutIDRe = lazyre.New(`([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?:_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})*\.jsonl(?:\.zst)?$`)
+var rolloutIDRe = lazyre.New(codexhistory.RolloutIDPatternSource)
 
 // rolloutFile is a rollout's path and the thread id its name ends in.
 type rolloutFile struct {
@@ -460,29 +460,22 @@ func readRolloutMeta(path string) (m rolloutMeta, whole bool) {
 	r.Reset(nil)
 	codexLineReaders.Put(r)
 	whole = err == nil
-	p, ok := usagemeterlocal.ParseRolloutHeader(line)
-	if !ok {
+	// Classification (UUID identity, extended-path strip, fork/subagent/root
+	// rules) is the node-free rule shared with codexhistory.MetaCache.
+	meta, recognized := codexhistory.ParseSessionMeta(line, whole)
+	if !recognized {
 		return rolloutMeta{}, whole
 	}
 	if err == io.EOF {
 		whole = true // complete JSON session_meta at EOF without trailing newline (consistent with readCodexOriginIn)
 	}
-	m = rolloutMeta{cwd: stripWinExtendedPath(p.Cwd), valid: whole}
-	if rolloutUUID(p.ID) {
-		m.threadID = p.ID
-	}
-	if rolloutUUID(p.ForkedFrom) && p.ForkedFrom != p.ID {
-		m.forkedFrom = p.ForkedFrom
-	}
-	var source map[string]json.RawMessage
-	m.sub = p.ThreadSource == "subagent" || (json.Unmarshal(p.Source, &source) == nil && source["subagent"] != nil)
-	if m.sub {
-		for _, id := range []string{p.SessionID, p.ParentThread} {
-			if id != "" && id != p.ID {
-				m.root = id
-				break
-			}
-		}
+	m = rolloutMeta{
+		threadID:   meta.ThreadID(),
+		cwd:        meta.Cwd(),
+		sub:        meta.Subagent(),
+		root:       meta.Root(),
+		forkedFrom: meta.ForkedFrom(),
+		valid:      whole,
 	}
 	return m, whole
 }

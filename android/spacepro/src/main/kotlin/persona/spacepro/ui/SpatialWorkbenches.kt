@@ -158,7 +158,11 @@ object SpatialWorkbenchModel {
                     it.sourceKind != persona.spacepro.state.SpatialSessionStreamCoordinator.READ_ONLY_ARCHIVED_STUB_SOURCE_KIND
             }
             .groupBy { it.machineId }
-        return machines.map { machine ->
+        val deduplicatedMachines = LinkedHashMap<String, Machine>(machines.size)
+        for (machine in machines) {
+            deduplicatedMachines.putIfAbsent(machine.id, machine)
+        }
+        return deduplicatedMachines.values.map { machine ->
             val machineSessions = agentSessionsByMachine[machine.id].orEmpty()
             val sample = parity.machineLoads[machine.id]?.takeIf { machine.online }
             val memPercent = if (sample?.memUsed != null && sample.memTotal != null && sample.memTotal!! > 0L) {
@@ -204,11 +208,6 @@ fun SpatialWorkbenchPane(
     onOpenComputerSessions: (machineId: String) -> Unit,
     onOpenRemoteScreen: (Machine) -> Unit,
     onStartQuickAgentOnMachine: (machineId: String) -> Unit,
-    onSelectKnowledgeKind: (persona.core.contracts.api.KnowledgeKind) -> Unit = {},
-    onRefreshKnowledge: () -> Unit = {},
-    onKnowledgeSearchChange: (String) -> Unit = {},
-    onOpenKnowledgeEntry: (persona.core.contracts.api.KnowledgeKind, String) -> Unit = { _, _ -> },
-    onCloseKnowledgeEntry: () -> Unit = {},
     onLoadInboxThread: (itemId: String, feedId: String?) -> Unit = { _, _ -> },
     onReplyInboxItem: (itemId: String, feedId: String?, text: String) -> Unit = { _, _, _ -> },
     onLoadInboxDoneHistory: () -> Unit = {},
@@ -218,6 +217,12 @@ fun SpatialWorkbenchPane(
     onAcceptTodoDelivery: (todoId: String, askedAt: String) -> Unit = { _, _ -> },
     onRequestSecondOpinion: (targetKey: String, request: SecondOpinionRequest) -> Unit = { _, _ -> },
     terminalPaneCallbacks: TerminalPaneCallbacks = TerminalPaneCallbacks(),
+    worktreeCallbacks: WorktreeManagerCallbacks = WorktreeManagerCallbacks(),
+    knowledgeCallbacks: KnowledgeWorkbenchCallbacks = KnowledgeWorkbenchCallbacks(),
+    extensionsCallbacks: ExtensionsWorkbenchCallbacks = ExtensionsWorkbenchCallbacks(),
+    extensionMarketsCallbacks: ExtensionMarketsCallbacks = ExtensionMarketsCallbacks(),
+    todosDeepCallbacks: TodosDeepCallbacks = TodosDeepCallbacks(),
+    inboxDeepCallbacks: InboxDeepCallbacks = InboxDeepCallbacks(),
     onLoadMachineHistory: (machineId: String, range: MetricRange, expectedHubGen: Long) -> Unit = { _, _, _ -> },
     onAttachHistoryTrend: (machineId: String) -> Long = { 0L },
     onDetachHistoryTrend: (machineId: String, consumerId: Long) -> Unit = { _, _ -> },
@@ -240,6 +245,9 @@ fun SpatialWorkbenchPane(
                 doneHistoryLoading = state.inboxDoneHistoryLoading,
                 threadsByItemId = state.inboxThreads,
                 mutatingIds = state.mutatingInboxIds,
+                inboxState = state.inboxWorkbench,
+                deepCallbacks = inboxDeepCallbacks,
+                hubGeneration = state.machineTelemetry.hubGeneration,
                 badge = badge,
                 loading = state.hubParity.loading,
                 canOpenWeb = canOpenWeb,
@@ -257,6 +265,9 @@ fun SpatialWorkbenchPane(
                 secondOpinions = state.secondOpinions,
                 mutatingIds = state.mutatingTodoIds,
                 creating = state.creatingTodo,
+                todosState = state.todosWorkbench,
+                closedCursors = state.hubParity.todoClosedCursors,
+                deepCallbacks = todosDeepCallbacks,
                 badge = badge,
                 loading = state.hubParity.loading,
                 canOpenWeb = canOpenWeb,
@@ -284,6 +295,7 @@ fun SpatialWorkbenchPane(
                 onOpenRemoteScreen = onOpenRemoteScreen,
                 onStartQuickAgentOnMachine = onStartQuickAgentOnMachine,
                 terminalPaneCallbacks = terminalPaneCallbacks,
+                worktreeCallbacks = worktreeCallbacks,
                 onLoadMachineHistory = onLoadMachineHistory,
                 onAttachHistoryTrend = onAttachHistoryTrend,
                 onDetachHistoryTrend = onDetachHistoryTrend,
@@ -303,6 +315,14 @@ fun SpatialWorkbenchPane(
             HubWebDestination.Extensions -> SpatialExtensionsWorkbench(
                 extensions = state.hubParity.extensions,
                 subscriptions = state.hubParity.subscriptions,
+                extensionsState = state.extensions,
+                marketsState = state.extensionMarkets,
+                canInstall = state.hubParity.extensionsCanInstall,
+                marketsEnabled = state.hubParity.extensionsMarketsEnabled,
+                machines = state.machines,
+                hubFeatures = state.hubFeatures,
+                callbacks = extensionsCallbacks,
+                marketsCallbacks = extensionMarketsCallbacks,
                 badge = badge,
                 loading = state.hubParity.loading,
                 canOpenWeb = canOpenWeb,
@@ -312,13 +332,10 @@ fun SpatialWorkbenchPane(
             )
             HubWebDestination.Knowledge -> SpatialKnowledgeWorkbench(
                 knowledge = state.knowledge,
+                assistantMemory = state.assistantMemory,
                 badge = badge,
                 canOpenWeb = canOpenWeb,
-                onSelectKind = onSelectKnowledgeKind,
-                onRefresh = onRefreshKnowledge,
-                onSearchQueryChange = onKnowledgeSearchChange,
-                onOpenEntry = onOpenKnowledgeEntry,
-                onCloseEntry = onCloseKnowledgeEntry,
+                callbacks = knowledgeCallbacks,
                 onOpenWebView = onOpenWebView,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )

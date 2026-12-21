@@ -3,6 +3,7 @@ package hub
 import (
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/extwire"
@@ -50,4 +51,50 @@ func TestMachineDiagnosticRoutesRequireFullCredentials(t *testing.T) {
 			t.Errorf("route_scopes.txt missing full-credentials-only entry for %s", route)
 		}
 	}
+}
+
+func TestMachineRosterSnapshotIsolationAndRace(t *testing.T) {
+	h := newTestHub(t)
+	a, b := newMachine(h, MachineConfig{ID: "a"}), newMachine(h, MachineConfig{ID: "b"})
+	registerMachine(h, a)
+	registerMachine(h, b)
+	sn := h.snapshotRoster()
+	if sn.order[0] != a || sn.index["b"] != b {
+		t.Fatal("snapshot must copy the current order and index")
+	}
+	sn.order[0], sn.index["a"] = nil, nil // mutate the private copies
+	if got := h.machinesNow(); got[0] != a {
+		t.Fatal("returned order mutation polluted the live fleet")
+	}
+	if h.machineByID("a") != a {
+		t.Fatal("snapshot index mutation polluted the live byID map")
+	}
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				if w == 0 { // a report replaces order and index whole under fleet.mu
+					order := []*Machine{a, b}
+					if i&1 == 1 {
+						order[0], order[1] = b, a
+					}
+					h.fleet.mu.Lock()
+					h.machines, h.byID = order, map[string]*Machine{"a": a, "b": b}
+					h.fleet.mu.Unlock()
+					continue
+				}
+				s := h.snapshotRoster()
+				for _, m := range s.order {
+					if s.index[m.cfg.ID] != m {
+						t.Error("snapshot index and order are not one generation")
+					}
+				}
+				s.order[0], s.index["a"] = nil, nil // private copies may mutate while others run
+				_ = h.machineByID("b")
+			}
+		}(w)
+	}
+	wg.Wait()
 }

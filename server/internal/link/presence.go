@@ -73,6 +73,8 @@ type Message struct {
 	// attention (hub → persona-link): the "Needs you" summary, to links whose hello listed FeatureAttention.
 	Attention     *Attention `json:"attention,omitempty"`
 	Endpoints     []Endpoint `json:"endpoints,omitempty"` // The hub advertises routes and optionally identifies its mesh
+	FP            string     `json:"fp,omitempty"`        // The hub's active SPKI pin (endpoints)
+	FPNext        string     `json:"fp_next,omitempty"`   // The hub's staged next SPKI pin during smooth rotation (endpoints)
 	HubName       string     `json:"hub_name,omitempty"`
 	MeshHubs      int        `json:"mesh_hubs,omitempty"`
 	PingMS        int        `json:"ping_ms,omitempty"` // Omitted heartbeat fields retain the local defaults

@@ -16,11 +16,40 @@ func metaWithNameSource(raw []byte) []byte {
 	}
 	src := r.NameSource()
 	var meta map[string]json.RawMessage
-	if src == "" || json.Unmarshal(raw, &meta) != nil || meta == nil {
+	if src == "" && r.DateOnly() == "" || json.Unmarshal(raw, &meta) != nil || meta == nil {
 		return raw
 	}
-	meta["name_source"], _ = json.Marshal(src)
+	if src != "" {
+		meta["name_source"], _ = json.Marshal(src)
+	}
+	if date := r.DateOnly(); date != "" {
+		meta["date_only"], _ = json.Marshal(date)
+	}
 	out, err := json.Marshal(meta)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+// PromptMeta omits placeholder clocks from model input while preserving the
+// original timestamps on the recording detail API.
+func PromptMeta(kind string, raw []byte) []byte {
+	if kind != KindRecording {
+		return raw
+	}
+	r := dateOnlyRecording(raw)
+	if r == nil {
+		return raw
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw
+	}
+	delete(fields, "started_at")
+	delete(fields, "ended_at")
+	fields["date_only"], _ = json.Marshal(r.DateOnly())
+	out, err := json.MarshalIndent(fields, "", "  ")
 	if err != nil {
 		return raw
 	}

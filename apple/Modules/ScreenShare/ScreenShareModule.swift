@@ -116,12 +116,13 @@ extension AppModel {
     /// Whether this Mac's node advertises the live-screen hardware video channel (#3954), from whichever extension shows
     /// its screen. The Picture / Quality switcher appears only then, so no Mac shows a control it cannot use.
     func screenVideoAdvertised(_ ref: MachineRef) -> Bool { machine(ref).map(Self.advertisesVideo) ?? false }
-    /// The video channel as the extension showing this Mac's screen reports it (#3954): its version, codecs and whether
-    /// Screen Recording is granted for it; nil when no shown extension advertises it.
+    /// The video channel as the extension showing this Mac's screen reports it (#3954), or as a Linux or Windows
+    /// computer's desktop does: its version, codecs and whether capture is granted for it; nil when none advertises it.
     func screenVideo(_ ref: MachineRef) -> MachineScreenVideo? {
         guard let m = machine(ref) else { return nil }
         if let c = m.computer, c.enabled, c.screenSharing, let v = c.screenVideo, v.advertised { return v }
         if let b = m.browser, b.enabled, b.screenSharing, let v = b.screenVideo, v.advertised { return v }
+        if let v = m.desktop?.screenVideo, v.advertised { return v }
         return nil
     }
     /// Pixel scrolling as the extension showing this Mac's screen reports it (#7775): whether its node reads scroll records
@@ -142,6 +143,7 @@ extension AppModel {
     nonisolated static func advertisesVideo(_ m: Machine) -> Bool {
         (m.computer.map { $0.enabled && $0.screenSharing && ($0.screenVideo?.advertised ?? false) } ?? false)
             || (m.browser.map { $0.enabled && $0.screenSharing && ($0.screenVideo?.advertised ?? false) } ?? false)
+            || (m.desktop?.screenVideo?.advertised ?? false)
     }
     nonisolated static func showsScreen(_ m: Machine) -> Bool {
         (m.computer.map { $0.enabled && $0.screenSharing } ?? false) || (m.browser.map { $0.enabled && $0.screenSharing } ?? false)

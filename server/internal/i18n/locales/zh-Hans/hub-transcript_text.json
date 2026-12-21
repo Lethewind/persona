@@ -117,6 +117,7 @@
   "attention_claude_desktop_computer": "它在等 Claude 桌面端的安全复核或仅限电脑确认的请求：Claude Code 仅允许在电脑端批准此类操作，请到电脑上处理",
   "attention_claude_plugin_passed_over": "Claude Code 的管理设置策略跳过了 Persona 插件的权限钩子，所以此类请求只能在电脑上批准。请在电脑上处理，或从 Persona 用终端引擎启动会话后在手机上批准",
   "attention_claude_answer": "它在问你一个问题：在卡片上作答，或者直接回复",
+  "agy_first_eligibility": "Antigravity 未通过账号资格检查。请在电脑上检查账号和网络，确认首条消息没有开始执行后再重发。",
   "work_agent_first_dialog": "终端上开着一个对话框，重试发送首条消息被拦截了：请先在终端里处理它，并确认首条消息是否已经开始执行，没收到再重发。",
   "model_refusal": "Claude Code 拒绝通知（{subtype}）。",
   "model_refusal_fallback": "Claude Code 在上游拒绝请求后，从 {original} 切换到了 {fallback}。类别：{category}。范围：{scope}。如果备用模型不可用，请新开对话，或在 Claude Code 终端中用 /model 选择配置的模型。请求仍可能再次被拒绝。",

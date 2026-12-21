@@ -49,7 +49,7 @@ func TestLogicalAdoptedConversationRowIsReadFromTheFleet(t *testing.T) {
 		{SessionID: "side-chat", Cwd: "/home/u/.persona/assistant", Assistant: true, Agent: "claude", Rev: 100},
 		{SessionID: "target-chat", Cwd: "/home/u/.persona/assistant", Assistant: true, Agent: "codex", Rev: 100},
 	})
-	s.devs = &logicalDevices{Devices: raw, s: s}
+	s.devs = logicalTestDevices(raw, s)
 	s.logicalChanged()
 	row, ok := s.session(ctx, "server", "side-chat")
 	if !ok || !row.Assistant || row.SessionID != "side-chat" {

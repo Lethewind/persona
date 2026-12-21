@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/donealert"
+	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -47,28 +48,10 @@ func (t fleetTimings) backgroundHold() time.Duration {
 }
 func (t fleetTimings) hookTimeout() time.Duration { return msOr(t.HookTimeoutMS, 30*time.Minute) }
 
-// noteStop keeps what a hook event says about completions for stopDuplicate: a Stop's reply signature, and that a
-// prompt starts something new.
 func (s *Service) noteStop(machine, sid string, p map[string]any) {
 	event, _ := p["event"].(string)
-	k := [2]string{machine, sid}
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	switch event {
-	case "UserPromptSubmit":
-		delete(s.fleet.pushedSig, k)
-		delete(s.fleet.stopSig, k)
-	case "Stop":
-		sig, _ := p["stop_sig"].(string)
-		if sig == "" {
-			delete(s.fleet.stopSig, k)
-			return
-		}
-		if s.fleet.stopSig == nil {
-			s.fleet.stopSig = map[[2]string]string{}
-		}
-		s.fleet.stopSig[k] = sig
-	}
+	sig, _ := p["stop_sig"].(string)
+	s.fleet.stopSigs.NoteHook(machine, sid, event, sig)
 }
 
 // notifyFinished decides, after the delay, whether this end of a turn is worth a push and to which devices. The delay
@@ -159,11 +142,11 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 	s.fleet.mu.Unlock()
 	verdict, took := s.turnsBook().Settle(machine+"/"+id, gen, sess, sess.Archived || agentState(sess, s.seenAt(machine, id)) == proto.StateIdle, s.muted(machine, id), pushed, time.Now(), t.backgroundHold())
 	if verdict == donealert.FinishHold {
-		s.holdAutopullQuietTurn(machine, id)
+		s.autopull.HoldQuietTurn(s.autopullCanonMachine(machine), id)
 		return // background work still running: its mark waits for how it ends
 	}
 	if verdict == donealert.FinishStale {
-		s.clearAutopullStaleTurns(machine, id)
+		s.autopull.ClearStaleTurns(s.autopullCanonMachine(machine), id)
 		return // superseded by a newer turn or state change
 	}
 	// A supervision turn about a failed start ended: what it left of the start ends too (start_remedy.go, #2570).
@@ -183,7 +166,7 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 	// A turn woken by internal idle-direction autopull during quiet hours suppresses every non-P0
 	// turn-end push and chat copy (normal finish, unconfirmed relay hold, or failed/cut-off turn).
 	s.clearAutopullReplenishTurn(machine, id)
-	if s.consumeAutopullQuietTurn(machine, id) {
+	if s.autopull.ConsumeQuietTurn(s.autopullCanonMachine(machine), id) {
 		return
 	}
 	if verdict != donealert.FinishPush {
@@ -332,29 +315,40 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 }
 
 func (s *Service) quietBackgroundReply(machine string, sess proto.Session) bool {
-	if !sess.Assistant || sess.AwaitsReply || strings.TrimSpace(sess.FailureReason) != "" || sess.TurnErrorKind != "" ||
-		sess.Status == proto.StatusBlocked || sess.Status == proto.StatusInterrupted || !assistantwire.NormalFinish(sess) {
+	if !scheduledrun.QuietBackgroundReplyEligible(sess) {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cfg := s.settings(ctx)
-	foldRelay := sess.SessionID != "" && sess.SessionID == cfg.Main && cfg.foldRoutineRelayReplies() && quietOn(cfg.MainBackgroundFolded)
+	isMain := sess.SessionID != "" && sess.SessionID == cfg.Main
+	strictMain := isMain && cfg.mainBackgroundToNotifications()
+	foldRelay := isMain && ((cfg.foldRoutineRelayReplies() && quietOn(cfg.MainBackgroundFolded)) || strictMain)
 	// Only the native agents reliably distinguish an empty turn from a service failure. A different runtime
 	// can skip an alert only for an opted-in relay with an actual successful answer in its transcript.
 	knownFinish := assistantwire.SupervisedFinish(sess, true)
 	if !knownFinish && !foldRelay {
 		return false
 	}
-	var page struct {
-		Items []proto.Item `json:"items"`
+	type quietPage struct {
+		Items    []proto.Item `json:"items"`
+		HasMore  bool         `json:"has_more"`
+		History  string       `json:"history"`
+		Partial  bool         `json:"partial"`
+		Fallback bool         `json:"fallback"`
 	}
-	if err := s.call(ctx, machine, DeviceSessionItems, map[string]any{
-		"session_id": sess.SessionID, "turns": 2, "lazy_images": true,
-	}, &page); err != nil {
+	var page quietPage
+	if err := s.call(ctx, machine, DeviceSessionItems, map[string]any{"session_id": sess.SessionID, "turns": 2, "lazy_images": true}, &page); err != nil || page.Partial || page.Fallback {
 		return false
 	}
-	return knownFinish && transcript.BackgroundReplyMissing(page.Items) || foldRelay && transcript.RoutineConversationReply(page.Items)
+	items, hasMore := scheduledrun.FetchQuietBackgroundItems(page.Items, page.HasMore, page.History, strictMain, func(beforeSeq int) ([]proto.Item, bool, string, bool, error) {
+		var earlier quietPage
+		err := s.call(ctx, machine, DeviceSessionItems, map[string]any{"session_id": sess.SessionID, "turns": 2, "before_seq": beforeSeq, "lazy_images": true}, &earlier)
+		return earlier.Items, earlier.HasMore, earlier.History, earlier.Partial || earlier.Fallback, err
+	})
+	return scheduledrun.QuietReplyBoundToSession(sess, items, strictMain) &&
+		transcript.QuietBackgroundReplyWithHistory(items, hasMore, knownFinish, foldRelay, strictMain) &&
+		scheduledrun.QuietReplyMatchesSession(sess, strictMain, func() (proto.Session, bool) { return s.session(ctx, machine, sess.SessionID) })
 }
 
 // reportSlack is how long before its turn started a scheduled run or notice may have been sent (the node starts the

@@ -32,6 +32,10 @@ func TestReadonlyReuseNeedsExplicitScopeChange(t *testing.T) {
 
 func TestOwnerReadonlyApproval(t *testing.T) {
 	at := time.Now().UTC()
+	scoped := db.TodoDecisionRow{Source: db.DecisionCard, CreatedAt: at.Add(time.Minute), ExecutionMode: "default"}
+	if _, ok := OwnerReadonlyApproval([]db.TodoDecisionRow{scoped}, at); ok {
+		t.Fatal("a scoped permission cannot authorize an unrelated writable assignment")
+	}
 	for _, tc := range []struct {
 		name           string
 		source         string

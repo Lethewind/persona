@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build (linux || darwin) && (!node_shard || node_session)
 
 package node
 
@@ -17,27 +17,6 @@ import (
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
-
-func reclaimWorkspace(t *testing.T, layout repository.Layout, upstreams ...string) (*Node, *fakeHerdr, taskworkspace.Request, taskworkspace.Record) {
-	t.Helper()
-	streamingHerdr()
-	stubProcesses(t, func(context.Context, string) (bool, error) { return false, nil })
-	n, host, home := herdrNode(t)
-	host.reply("session.snapshot", snapshot(nil, nil, nil, nil))
-	plan := workspacePlan(t, resolved(t, home), layout, upstreams...)
-	// The Manager sends back the plan the node resolved: it names the node's home as the node spells it and only the
-	// workspace paths as they are on disk, which differ where home is under a link (/tmp on macOS).
-	if own := n.localWorkspace().ResolveWorkspacePlan(plan.Source).Plan; own != nil {
-		plan = *own
-	}
-	req := taskworkspace.Request{WorkspaceID: "ws_reclaim", OperationID: "op_reclaim", Plan: plan}
-	ready := workspaceCall(t, n, "prepare", req)
-	if ready.State != "ready" || ready.Error != nil {
-		t.Fatalf("prepare: %+v", ready)
-	}
-	req.Reclaim = &taskworkspace.ReclaimRequest{Attempt: 10}
-	return n, host, req, ready
-}
 
 func TestSafeReclaimSquashMergeWithDeletedSource(t *testing.T) {
 	for _, extra := range []bool{false, true} {

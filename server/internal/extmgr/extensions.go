@@ -228,6 +228,9 @@ type runtimeApplyLock struct {
 
 // plugins is the registry and what runs of it.
 type extensions struct {
+	// Only subprocesses outlive Run cancellation, until shutdown finishes its bounded drain.
+	processCtx    context.Context
+	stopProcesses context.CancelFunc
 	// checks limit how often each extension's settings.check runs (extension_settings_check.go).
 	checks checkLimiter
 	// resolves limit how often each secret provider is asked for a value; words keeps references' descriptions
@@ -919,10 +922,11 @@ func (ps *extensions) changed(c extension.Change) {
 		if held, ok := ps.upgradeBackups.take(p.Record.StorageKey(), to, false); ok {
 			backup = &held
 		}
+		auto := ps.h != nil && ps.h.extensionUpgrades().isInflight(p.Record.StorageKey(), to)
 		go func() {
-			rolledBack, why := ps.watchUpgrade(ctx, p, hp, backup)
+			verdict, why := ps.watchUpgrade(ctx, p, hp, backup, auto)
 			if ps.h != nil {
-				ps.h.extensionUpgrades().watched(ctx, c.ID, from, to, rolledBack, why)
+				ps.h.extensionUpgrades().watched(ctx, c.ID, from, to, verdict, why)
 			}
 		}()
 	}
@@ -930,13 +934,55 @@ func (ps *extensions) changed(c extension.Change) {
 	// statement of this hook via h.scheduleRegistryChanged; nothing scheduler-specific remains at the tail.
 }
 
+// Startup-watch outcomes. They are untyped constants (not a named primitive
+// type) because extmgr's app-named-primitive ratchet is full; the values are
+// local control-flow verdicts, not domain value objects.
+const (
+	watchConfirmed      = iota // the new version came up (or has no program to run)
+	watchRolledBack            // the rollback commit and data restore succeeded
+	watchUncertain             // the new version was never confirmed; nothing was rolled back
+	watchRollbackFailed        // the rollback commit failed
+	watchRestoreFailed         // the rollback committed, but restoring its data failed
+	watchSuperseded            // a newer upgrade or operator action owns the slot
+)
+
 // watchUpgrade rolls an upgraded plugin back when it does not come up (only one that runs by itself or for a
 // connector that is on: a plugin started by calls is not started for this, unless it declares upgrade.health_check),
-// or when its upgrade.health check fails, and says whether it did and why. The snapshot of its data taken before an
-// automatic upgrade goes back with the old version (extension_upgrade_backup.go).
-func (ps *extensions) watchUpgrade(ctx context.Context, p *extension.Extension, hp *hubExtension, backup *pendingBackup) (rolledBack bool, why string) {
-	if p == nil || hp == nil || hp.proc == nil {
-		return false, ""
+// or when its upgrade.health check fails, and says how it ended. The snapshot of its data taken before an automatic
+// upgrade goes back with the old version (extension_upgrade_backup.go).
+func (ps *extensions) watchUpgrade(ctx context.Context, p *extension.Extension, hp *hubExtension, backup *pendingBackup, auto bool) (int, string) {
+	if p == nil || hp == nil {
+		return watchSuperseded, ""
+	}
+	if hp.proc == nil {
+		// No process is not itself a failure: a declarations-only extension is
+		// already live, and a switched-off or setup-pending extension is
+		// intentionally not running. Only a real instance-creation failure
+		// (hp.status carries the error) must roll back instead of being
+		// reported as a successful upgrade.
+		switch hp.status {
+		case host.StateRunning:
+			if p.Manifest != nil && p.Manifest.Runtime == nil {
+				return watchConfirmed, ""
+			}
+			return watchUncertain, "no process but running status"
+		case extensionDisabled, extensionNeedsSetup:
+			return watchConfirmed, ""
+		case host.StateError, extensionIncompatible:
+			why := hp.err
+			if why == "" {
+				why = hp.status
+			}
+			// The unattended path rolls instance-creation failure back; an
+			// explicit owner handoff keeps the committed row and its own
+			// retry/rollback controls (pre-PR behavior, e.g. no bwrap).
+			if auto {
+				return ps.rollBackUpgrade(ctx, p, hp, backup, why)
+			}
+			return watchConfirmed, ""
+		default:
+			return watchUncertain, "no process: " + hp.status
+		}
 	}
 	id, checks := p.Record.ID, p.Manifest.UpgradeHealthCheck()
 	wctx, cancel := context.WithTimeout(ctx, host.ReadyWithin+5*time.Second)
@@ -944,18 +990,25 @@ func (ps *extensions) watchUpgrade(ctx context.Context, p *extension.Extension, 
 	onCall := hp.proc.Spec().OnCall
 	for wctx.Err() == nil {
 		if ps.runtimeAt(id) != hp || !sameExtensionRevision(ps.reg.SnapshotExact(id), p) {
-			return false, ""
+			return watchSuperseded, ""
 		}
 		ch := hp.proc.Changes()
 		state, why := hp.proc.Status()
 		switch {
-		case state == host.StateRunning, state == host.StateStopped && checks && onCall:
+		case state == host.StateRunning, state == host.StateStopped && onCall:
+			// A call-started (on-call) process rests in StateStopped until a call
+			// holds it; the committed upgrade is already installed and no process
+			// error occurred, so that quiet stop is the legitimate confirmed state.
+			// Without upgrade.health_check there is nothing to probe, so confirm
+			// immediately. A declared health check still has to pass below. A
+			// startup-type process (onCall=false) in StateStopped does not match
+			// here and keeps waiting for the honest timeout verdict.
 			if !checks {
-				return false, ""
+				return watchConfirmed, ""
 			}
 			why := ps.upgradeHealth(wctx, id, hp)
 			if why == "" {
-				return false, ""
+				return watchConfirmed, ""
 			}
 			if ps.h != nil && extensionHasAnyModelChannels(p) {
 				ps.h.notifyModelChannelsChanged(ctx, id, "", assistantwire.ExtensionChannelEventUpgradeFailed, sanitizeChannelDetail(why))
@@ -972,7 +1025,15 @@ func (ps *extensions) watchUpgrade(ctx context.Context, p *extension.Extension, 
 		case <-ch:
 		}
 	}
-	return false, ""
+	if ctx.Err() != nil {
+		// The watcher's own context was cancelled (test teardown, hub stop):
+		// the slot's outcome is owned by the runtime lifecycle, not this watch.
+		return watchSuperseded, ""
+	}
+	// Startup window elapsed without a confirmable state. Never report this as
+	// a successful upgrade; a lazy process nobody held may simply be waiting for
+	// a call, so do not roll it back either.
+	return watchUncertain, "startup did not confirm within the health window"
 }
 
 // runtimeContext is the long-lived lifecycle context for extension processes and manager-owned restarts. Once the
@@ -1054,6 +1115,7 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		// Switched off, upgraded (maybe to fewer scopes), uninstalled or reconfigured: its token goes now, and a new
 		// one comes with its next start.
 		ps.h.extTokens.revoke(id, why)
+		ps.h.revokeTranscriptionBridge(id)
 	}
 	ps.forgetEgress(id) // the same for its proxy credential (extension_sandbox.go)
 	if ps.h != nil {
@@ -1071,9 +1133,12 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 	if ps.h != nil {
 		// Stop waits for the old start/initialize callbacks too: a token minted during shutdown must not survive.
 		ps.h.extTokens.revoke(id, why)
+		ps.h.revokeTranscriptionBridge(id)
 	}
 	if restore != nil {
-		ps.restoreUpgradeBackup(id, *restore)
+		// The restore runs before the old program is constructed or started;
+		// its failure is recorded for watchUpgrade's honest verdict.
+		_ = ps.restoreUpgradeBackup(id, *restore)
 	}
 	p, epoch := ps.reg.SnapshotExactWithSettingsEpoch(id)
 	if (id == githubwire.ID || id == mailID) && ps.reg.ModuleHeld(id) {
@@ -1134,6 +1199,12 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 			hp.status, hp.err = host.StateError, err.Error()
 			break
 		}
+		// Wave C2c: the approved recording run gets its per-instance transcription bridge grant injected into its
+		// environment and revoked when the run exits or is replaced. No-op for every other extension and until the
+		// bridge is started.
+		if ps.h != nil {
+			ps.h.bindTranscriptionBridge(id, &spec)
+		}
 		if ps.h != nil {
 			name := func(l i18n.Lang) string { return p.L10n.Name(l, p.Full.Name) }
 			spec.OnPaused = func(health host.RestartHealth) {
@@ -1173,7 +1244,11 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		if p.SpeechProvider() != nil {
 			ps.bindSpeechProvider(p, hp, &spec, published)
 		}
-		hp.proc = host.Start(ctx, spec)
+		processCtx := ctx
+		if ps.processCtx != nil {
+			processCtx = ps.processCtx
+		}
+		hp.proc = host.Start(processCtx, spec)
 		for _, l := range hp.links {
 			l.Proc = hp.proc
 		}
@@ -1962,6 +2037,7 @@ func (ps *extensions) remoteManifest(ctx context.Context, r extension.Remote) (*
 	}
 	defer conn.Close()
 	peer := rpc.New("h", conn)
+	peer.Limits = host.DefaultRPCLimits("manifest", ps.logf)
 	go func() { _ = peer.Serve(ctx, bufio.NewReader(conn)) }()
 	ictx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

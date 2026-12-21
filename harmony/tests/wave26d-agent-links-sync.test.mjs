@@ -40,7 +40,7 @@ registerHooks({
         '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet',
         '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue',
         '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder', '../core/ConversationPins',
-        '../core/FollowUpDelivery', '../core/PendingWriteSummary',
+        '../core/FollowUpDelivery', '../core/PendingWriteSummary', '../core/RuntimeMemoryBudget',
         '../platform/NativeFormSync'
       ].includes(specifier)) {
         const base = new URL(specifier, context.parentURL);

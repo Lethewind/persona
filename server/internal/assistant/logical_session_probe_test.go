@@ -90,7 +90,7 @@ func TestPhysicalSessionMissingSingleSessionProbe(t *testing.T) {
 				return tc.raw, tc.err
 			}
 			s.devs = probe.devs()
-			if got := s.physicalSessionMissing(t.Context(), "box", "worker"); got != tc.want {
+			if got := s.logicalHistory().PhysicalSessionMissing(t.Context(), "box", "worker"); got != tc.want {
 				t.Fatalf("physicalSessionMissing = %v, want %v", got, tc.want)
 			}
 			if probe.calls != 1 {
@@ -148,7 +148,7 @@ func TestPhysicalSessionMissingOldNodeFallback(t *testing.T) {
 				return nil, tc.err
 			}
 			s.devs = probe.devs()
-			if got := s.physicalSessionMissing(t.Context(), "box", "worker"); got != tc.want {
+			if got := s.logicalHistory().PhysicalSessionMissing(t.Context(), "box", "worker"); got != tc.want {
 				t.Fatalf("physicalSessionMissing = %v, want %v", got, tc.want)
 			}
 			if probe.calls != tc.probeWant {
@@ -186,7 +186,7 @@ func TestPhysicalSessionMissingCacheAndCancellationStayFailClosed(t *testing.T) 
 				return json.RawMessage(`{"exists":false}`), nil
 			}
 			s.devs = probe.devs()
-			if s.physicalSessionMissing(t.Context(), "box", "worker") {
+			if s.logicalHistory().PhysicalSessionMissing(t.Context(), "box", "worker") {
 				t.Fatal("display-cache-only or live-cache match declared the session missing")
 			}
 			if probe.calls != 0 || len(d.callsTo("box", DeviceSessionsList)) != 0 {
@@ -204,7 +204,7 @@ func TestPhysicalSessionMissingCacheAndCancellationStayFailClosed(t *testing.T) 
 		s.devs = probe.devs()
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if s.physicalSessionMissing(ctx, "box", "worker") {
+		if s.logicalHistory().PhysicalSessionMissing(ctx, "box", "worker") {
 			t.Fatal("cancelled probe declared the session missing")
 		}
 		if probe.calls != 0 || len(d.callsTo("box", DeviceSessionsList)) != 0 {
@@ -228,7 +228,7 @@ func TestPhysicalSessionMissingBudgetAndParentDeadline(t *testing.T) {
 		return json.RawMessage(`{"exists":false}`), nil
 	}
 	s.devs = probe.devs()
-	if !s.physicalSessionMissing(t.Context(), "box", "worker") {
+	if !s.logicalHistory().PhysicalSessionMissing(t.Context(), "box", "worker") {
 		t.Fatal("confirmed absence did not return true")
 	}
 
@@ -240,7 +240,7 @@ func TestPhysicalSessionMissingBudgetAndParentDeadline(t *testing.T) {
 		}
 		return nil, context.DeadlineExceeded
 	}
-	if s.physicalSessionMissing(parent, "box", "worker") {
+	if s.logicalHistory().PhysicalSessionMissing(parent, "box", "worker") {
 		t.Fatal("deadline error declared the session missing")
 	}
 }

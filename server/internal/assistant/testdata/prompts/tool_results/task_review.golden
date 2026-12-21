@@ -65,7 +65,7 @@ needs_user is refused: it is not yet a decision the user can answer. Missing: he
 the user answered this decision "You decide": don't ask them the same thing again. Decide it, tell the task's agent (agent_send) and say in a line what you assumed. When nothing needs the user, don't use needs_user: decide it yourself and send the agent on (agent_send), send the work back (rework), or close it (accepted or cancelled). A task that only waits for something or someone is no decision either: park it (parked, with reason, waiting_on, evidence and until), and it comes back to you at that time.
 
 ## a review from a conversation that did not hand the task out [error]
-task todo_<id> was not handed out from this conversation
+task todo_<id> was not handed out from this conversation: only the conversation supervising it can review it (task_get shows it as review.supervisor). Send what you found there with conversation_send, or leave the review to it; nothing was written
 
 ## can_wait on accepted [error]
 can_wait applies to needs_user only

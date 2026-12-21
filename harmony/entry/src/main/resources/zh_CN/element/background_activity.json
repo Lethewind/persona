@@ -95,6 +95,54 @@
     {
       "name": "activity_list_separator",
       "value": "、"
+    },
+    {
+      "name": "bg_unified_summary",
+      "value": "共 {count} 条后台活动"
+    },
+    {
+      "name": "bg_cat_supervision",
+      "value": "督办"
+    },
+    {
+      "name": "bg_cat_conversation",
+      "value": "跨对话转达"
+    },
+    {
+      "name": "bg_cat_patrol",
+      "value": "巡检"
+    },
+    {
+      "name": "bg_cat_scheduled_task",
+      "value": "定时任务"
+    },
+    {
+      "name": "bg_cat_internal_review",
+      "value": "内部复核"
+    },
+    {
+      "name": "bg_cat_settled_approval",
+      "value": "已结案审批"
+    },
+    {
+      "name": "bg_cat_extension",
+      "value": "扩展"
+    },
+    {
+      "name": "bg_cat_notice",
+      "value": "通知"
+    },
+    {
+      "name": "bg_cat_auto_forward",
+      "value": "自动转发"
+    },
+    {
+      "name": "bg_cat_auto_routed",
+      "value": "自动路由"
+    },
+    {
+      "name": "bg_cat_auto_section",
+      "value": "自动分段"
     }
   ]
 }

@@ -59,6 +59,7 @@ type Deferred = { url: string; resolve: (res: Response) => void };
 let host: HTMLDivElement;
 let root: Root;
 let opening = 0;
+let statHandler: (path: string) => Response | Promise<Response>;
 let dirsHandler: (mid: string, path: string) => Response | Promise<Response>;
 let launchersHandler: (mid: string) => Response | Promise<Response>;
 
@@ -107,6 +108,7 @@ beforeEach(() => {
   state.machines = [{ id: "fresh", name: "Fresh PC", online: true, home: "/home/me" }];
   state.sessions = {};
   state.sessionSummaries = [];
+  statHandler = () => json({});
   dirsHandler = () => json({ path: "/home/me", parent: "/home", entries: [], recent: [] });
   launchersHandler = () => json({ launchers: [{ name: "claude", agent: "claude" }] });
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
@@ -115,6 +117,7 @@ beforeEach(() => {
     if (url.pathname.includes("/model-config/purposes/")) return json({ error: "not found" }, 404);
     const launchersMatch = /\/machines\/([^/]+)\/launchers$/.exec(url.pathname);
     if (launchersMatch) return launchersHandler(decodeURIComponent(launchersMatch[1]!));
+    if (url.pathname.endsWith("/stat")) return statHandler(url.searchParams.get("path") ?? "");
     const dirsMatch = /\/machines\/([^/]+)\/dirs$/.exec(url.pathname);
     if (dirsMatch) return dirsHandler(decodeURIComponent(dirsMatch[1]!), url.searchParams.get("path") ?? "");
     return json({});
@@ -131,6 +134,56 @@ afterEach(() => {
 });
 
 describe("NewAgent default directory fallback on a new computer (#21299)", () => {
+  it("rejects a deleted remembered folder before launching and keeps a verified recent folder", async () => {
+    localStorage.setItem("new.cwd.fresh", "/old/project");
+    const pending: Deferred[] = [];
+    statHandler = (path) => new Promise<Response>((resolve) => pending.push({ url: path, resolve }));
+    dirsHandler = () => json({ path: "/home/me", entries: [], recent: [{ path: "/work/app", name: "app" }] });
+    await openDialog();
+    expect(startButton().disabled).toBe(true);
+    expect(pending[0]?.url).toBe("/old/project");
+    await act(async () => pending[0]!.resolve(json({ stats: [{ path: "/old/project", kind: "missing", missing_confirmed: true }] })));
+    await flush();
+    expect(await folderValue()).toBe("/work/app");
+    expect(localStorage.getItem("new.cwd.fresh")).toBeNull();
+    await act(async () => startButton().click());
+    expect(launched.map((l) => l.cwd)).toEqual(["/work/app"]);
+  });
+
+  it("does not fall back to a session folder that became a file", async () => {
+    state.sessions = { fresh: [{ machine_id: "fresh", cwd: "/old" } as Session] };
+    statHandler = (path) => json({ stats: [{ path, kind: "file" }] });
+    await openDialog();
+    expect(await folderValue()).toBe("/home/me");
+  });
+
+  it("preserves a manual edit made while the remembered folder is being checked", async () => {
+    localStorage.setItem("new.cwd.fresh", "/old");
+    const pending: Deferred[] = [];
+    statHandler = (path) => new Promise<Response>((resolve) => pending.push({ url: path, resolve }));
+    await openDialog();
+    expect(startButton().disabled).toBe(true);
+    if (!advancedOpen()) await toggleAdvanced();
+    await act(async () => {
+      const input = folderInput();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "/work/new");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => pending[0]!.resolve(json({ stats: [{ path: "/old", kind: "missing", missing_confirmed: true }] })));
+    await flush();
+    expect(await folderValue()).toBe("/work/new");
+    await act(async () => startButton().click());
+    expect(launched.map((l) => l.cwd)).toEqual(["/work/new"]);
+  });
+
+  it("does not evict a remembered path on a stat timeout", async () => {
+    localStorage.setItem("new.cwd.fresh", "/remembered");
+    statHandler = (path) => json({ stats: [{ path, kind: "missing" }] });
+    await openDialog();
+    expect(await folderValue()).toBe("/remembered");
+    expect(localStorage.getItem("new.cwd.fresh")).toBe("/remembered");
+  });
+
   it("defaults to the computer's most recent primary project directory when localStorage has no folder", async () => {
     dirsHandler = () => json({
       path: "/home/me",

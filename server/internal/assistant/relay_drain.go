@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"maps"
@@ -477,15 +479,18 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 	ctx := context.Background()
 	cfg := s.settings(ctx)
 	leads := s.queueLeads(ctx)
+	pendingIx := s.pendingInteractions()
 	placeholders := make([]bool, len(list))
 	undeliveredWaiting := make([]bool, len(list))
+	views := make([]reconcile.ExecutionView, len(list))
 	for i := range list {
 		if list[i].LogicalPlaceholder {
 			placeholders[i] = true
 		} else if list[i].Assistant && list[i].Cwd == "" && list[i].Space == "" {
-			placeholders[i] = s.isLogicalOfflineRow(list[i])
+			placeholders[i] = s.logicalHistory().IsLogicalOfflineRow(list[i])
 		}
-		undeliveredWaiting[i] = s.keptMessages().HasWaiting(list[i].SessionID) || s.directionClearInProgress(ctx, machine, list[i].SessionID) || s.isShadowedAssistant(cfg, machine, list[i].SessionID)
+		undeliveredWaiting[i] = s.keptMessages().HasWaiting(list[i].SessionID) || s.logicalHistory().DirectionClearInProgress(ctx, machine, list[i].SessionID) || s.isShadowedAssistant(cfg, machine, list[i].SessionID)
+		views[i] = s.conversationExecutionViewWith(ctx, machine, list[i].SessionID, list[i], false, pendingIx, false)
 	}
 	b.mu.Lock()
 	if !s.relayLocked(context.Background()) || len(b.st.Queue) == 0 {
@@ -543,6 +548,9 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			if ready && !s.a2aInTurn.Busy(id) {
 				pending = append(pending, id)
 			}
+			continue
+		}
+		if views[i].SuppressDirectSend() {
 			continue
 		}
 		if s.a2aInTurn.Busy(id) {
@@ -621,7 +629,8 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			msg := q[0]
 			original := msg
 			b.mu.Unlock()
-			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			fenced, unfence := s.writerLease.Bind(context.Background()) // what it sends ends with the lease fence
+			ctx, cancel := context.WithTimeout(fenced, 90*time.Second)
 			// A needs notice may have been answered on the phone after it queued while the agent's node still
 			stale, keep := msg.Withdrawn || s.chatReplyStale(ctx, msg), false
 			if !stale && msg.Tool == noticeTool && msg.Signals != "" {
@@ -730,7 +739,17 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 					stale, err = true, nil
 				}
 			}
+			lost := errors.Is(context.Cause(ctx), db.ErrWriterLeaseLost)
 			cancel()
+			unfence()
+			if lost && (err != nil || stale || keep) { // the fence ended before it was sent: the queue stays as it was
+				b.mu.Lock()
+				delete(b.draining, id)
+				b.drainTurns.End(id, false, b.clock(), 0)
+				s.drainAfterLocked(machine, id, relayRetryGap) // nothing while stopping: the next manager sends it
+				b.mu.Unlock()
+				return
+			}
 			// Withdrawing the text does not erase an earlier send's outcome. If its in-doubt line has since landed, the
 			landed = landed || msg.Withdrawn && s.relayLanded(machine, id, msg)
 			// What the failure says (relayFailureOf): refused for good, it leaves the queue once unless its kind keeps it
@@ -860,7 +879,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 				now := b.clock()
 				b.failedAt[id] = now
 				b.recordMsgFailedLocked(id, msg, now)
-				if failure == relayFailedSetup {
+				if supervisequeue.UsesSetupBackoff(failure, err) {
 					setupWait, notify := s.recordSetupFailureLocked(machine, id, err, now)
 					retry = max(retry, setupWait)
 					then = supervisequeue.ChainCtxFunc(then, notify)
@@ -1008,7 +1027,7 @@ func (s *Service) scheduleQueuedRetry(machine, id string, err error) {
 	if machine == "" || id == "" || err == nil {
 		return
 	}
-	if relayFailureOf(err) == relayFailedSetup {
+	if supervisequeue.UsesSetupBackoff(relayFailureOf(err), err) {
 		b := &s.relays
 		b.mu.Lock()
 		now := b.clock()

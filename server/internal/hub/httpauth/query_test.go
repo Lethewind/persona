@@ -14,6 +14,7 @@ func TestLoggedQueryShape(t *testing.T) {
 		want string
 	}{
 		{"turn window", "turns=2&fold_work=1&lazy_images=1", "?fold_work=1&lazy_images=1&turns=2"},
+		{"background fold", "turns=2&fold_background=1", "?fold_background=1&turns=2"},
 		{"turn count", "turns=2", "?turns=2"},
 		{"delta", "after_seq=94", "?after_seq=94"},
 		{"sequence range", "from_seq=24&through_seq=81", "?from_seq=24&through_seq=81"},

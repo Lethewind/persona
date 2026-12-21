@@ -720,6 +720,12 @@ func TestReadsOfManySessionsNeverReviveAnEarlierRoundsEnd(t *testing.T) {
 		t.Fatalf("round 2 judged before the reads: judged=%d", judged)
 	}
 
+	// Require cumulative distinct-session reads across waves rather than a per-wave wall-clock throughput floor:
+	// each /deliverables call carries a 5s context deadline, so a loaded host may finish fewer sessions per wave
+	// while still making forward progress and overflowing the transcript-read cache over enough waves.
+	const minTotalChurnReads int32 = 4800
+	var totalReads int32
+	reconnectChecks := 0
 	falselyJudged := false
 	for w := 0; w < churnWaves; w++ {
 		readsBefore := hub.itemReads.Load()
@@ -741,12 +747,15 @@ func TestReadsOfManySessionsNeverReviveAnEarlierRoundsEnd(t *testing.T) {
 		for msg := range errCh {
 			t.Fatal(msg)
 		}
-		if got := hub.itemReads.Load() - readsBefore; got < waveWidth*perBatch/2 {
-			t.Fatalf("churn wave %d read only %d sessions, want >= %d", w, got, waveWidth*perBatch/2)
+		got := hub.itemReads.Load() - readsBefore
+		if got == 0 {
+			t.Fatalf("churn wave %d read 0 sessions, want > 0", w)
 		}
-		if (w+1)*waveWidth*perBatch < 4800 {
+		totalReads += got
+		if totalReads < minTotalChurnReads {
 			continue
 		}
+		reconnectChecks++
 		callsAfterChurn := hub.judgeCalls.Load()
 		hub.setConnectedAt("box", time.Now().UTC().Add(time.Duration(w+1)*time.Second))
 		hub.setSessions("box", cHist, pHist)
@@ -758,6 +767,10 @@ func TestReadsOfManySessionsNeverReviveAnEarlierRoundsEnd(t *testing.T) {
 			falselyJudged = true
 			break
 		}
+	}
+	if totalReads < minTotalChurnReads || reconnectChecks == 0 {
+		t.Fatalf("churn waves read %d total sessions across %d waves (%d reconnect checks), want >= %d reads",
+			totalReads, churnWaves, reconnectChecks, minTotalChurnReads)
 	}
 
 	cur, receipts := readTodoDetail(t, s, todoID), readTodoReceipts(t, database, todoID)

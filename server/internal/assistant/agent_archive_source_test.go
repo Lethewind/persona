@@ -305,7 +305,7 @@ func TestAgentArchiveSourceTrackingAcrossPaths(t *testing.T) {
 			s.UpdatedAt = time.Now().Add(-30 * time.Minute).UTC()
 		})
 		doneAt := time.Now().Add(-20 * time.Minute).UTC()
-		todo := &Todo{ID: "todo_retire1", Title: "Done task", DoneAt: &doneAt}
+		todo := &Todo{ID: "todo_retire1", Title: "Done task", Origin: "assistant", DoneAt: &doneAt, Agents: []TodoAgent{{MachineID: "mac", SessionID: row.SessionID}}}
 		ft.s.todos.mu.Lock()
 		ft.s.todos.loaded = true
 		ft.s.todos.todos = map[string]*Todo{todo.ID: todo}
@@ -324,6 +324,16 @@ func TestAgentArchiveSourceTrackingAcrossPaths(t *testing.T) {
 		}
 		if !rec.Archived || !rec.Source.Equal(want) {
 			t.Fatalf("task_retired source = %+v, want %+v", rec.Source, want)
+		}
+		// Released link on the same completed task must abort post-retire archival.
+		ft2, row2 := closeTestService(t, func(s *proto.Session) { s.UpdatedAt = time.Now().Add(-30 * time.Minute).UTC() })
+		relAt := doneAt.Add(-time.Minute)
+		ft2.s.todos.mu.Lock()
+		ft2.s.todos.loaded, ft2.s.todos.todos = true, map[string]*Todo{"t_rel": {ID: "t_rel", Origin: "assistant", DoneAt: &doneAt, Agents: []TodoAgent{{MachineID: "mac", SessionID: row2.SessionID, ReleasedAt: &relAt}}}}
+		ft2.s.todos.mu.Unlock()
+		ft2.s.archiveRetiredTaskAgent(context.Background(), doneTaskAgent{todo: "t_rel", doneAt: doneAt, machine: "mac", session: row2.SessionID}, row2)
+		if archivedIDs(t, ft2.s)[row2.SessionID] {
+			t.Fatal("released task link was still archived by archiveRetiredTaskAgent")
 		}
 	})
 }

@@ -58,6 +58,7 @@ func (s *Service) ownQuestionExpired(ix proto.Interaction) bool {
 
 // askExpired opens the to-do ask_user ix becomes now that its card expired (or finds the one it became already).
 func (s *Service) askExpired(ctx context.Context, ix proto.Interaction) (Todo, error) {
+	s.autopull.ObserveCard(ix, "expired", proto.Resolution{})
 	return s.questionTodo(ctx, ix, prompts.AskTodoNotes(s.lang(ctx), s.location(ctx), ix))
 }
 

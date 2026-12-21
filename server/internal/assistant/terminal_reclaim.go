@@ -9,13 +9,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func herdrTerminalGraceMinutes(prefs Settings) int {
-	if n := prefs.HerdrTerminalGraceMinutes; n != nil && *n >= 1 && *n <= 1440 {
-		return *n
-	}
-	return 30
-}
-
 func (s *Service) terminalReclaimAllowed(ctx context.Context, machine string, q assistantwire.TerminalReclaimQuery, now time.Time) bool {
 	if q.GraceSeconds <= 0 {
 		return false
@@ -25,7 +18,7 @@ func (s *Service) terminalReclaimAllowed(ctx context.Context, machine string, q 
 		return false
 	}
 	if !q.GraceOverride && prefs.HerdrTerminalGraceMinutes != nil {
-		q.GraceSeconds = int64(herdrTerminalGraceMinutes(prefs)) * 60
+		q.GraceSeconds = int64(idleclose.TerminalGraceMinutes(prefs.HerdrTerminalGraceMinutes)) * 60
 	}
 	if q.IdleSeconds != nil && *q.IdleSeconds < q.GraceSeconds {
 		return false
@@ -34,7 +27,10 @@ func (s *Service) terminalReclaimAllowed(ctx context.Context, machine string, q 
 		return true // The node found a Persona-owned pane with no associated session.
 	}
 	sessionID := string(q.SessionID)
-	row, listed := s.nodeSession(machine, sessionID)
+	row, listed, err := s.readNodeSession(machine, sessionID)
+	if err != nil {
+		return false // An unreadable logical index is not evidence that the pane's session is gone.
+	}
 	if listed && (row.State == proto.StateNeedsYou || row.State == proto.StateWorking ||
 		row.Status == proto.StatusWorking || row.Status == proto.StatusBlocked || row.Starting || idleclose.HasUnresolvedCard(row)) {
 		return false

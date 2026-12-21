@@ -1,5 +1,5 @@
 import { conversationDeleted, conversationDeletionRevision, conversationDeletionScope } from "../../../lib/conversation-deleted";
-import { isAside } from "../../../lib/conversation-origins";
+import { isAside } from "../../../lib/conversation-origin-reads";
 import { shownManager, useShownManager } from "../../../lib/manager-choice";
 // ⌘K: Beautiful UI's Search, over every agent and Persona conversation — and the terminal panes of the computers
 // (lib/terminals.ts, the /terminal page's data). `>` first (or ⌘⇧P) is command mode: the registered commands with their

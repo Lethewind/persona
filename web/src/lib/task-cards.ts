@@ -1,4 +1,4 @@
-import type { FeedItem, TaskPlan } from "./feed";
+import { hasDeferredPlanTasks, type FeedItem, type TaskPlan } from "./feed";
 import { todoBucket, type TodoBucket } from "./todo-triage";
 import { isCancelled, isClosedForHistory, type SessionLookup, type Todo } from "./todos";
 import type { Session } from "./types";
@@ -143,5 +143,6 @@ export function taskSubtaskMeter(todo: Todo, subtasks: readonly Todo[]): TaskMet
  *  none of it. */
 export function cardBucket(card: TaskCardMetadata, todo: Todo | undefined, plans: Record<string, TaskPlan>, lookup: SessionLookup | undefined, now: number, restoredAt = 0, superseded = false): TodoBucket | "start" {
   if (card.todo_id) return todo ? todoBucket(todo, lookup, now, restoredAt, superseded) : "closed";
-  return card.plan_id && plans[card.plan_id]?.state === "open" ? "start" : "closed";
+  const plan = card.plan_id ? plans[card.plan_id] : undefined;
+  return plan && (plan.state === "open" || hasDeferredPlanTasks(plan)) ? "start" : "closed";
 }

@@ -215,6 +215,64 @@ func (p RoundProofs) ProvenSet(listed []proto.Session) map[[2]string]bool {
 	return out
 }
 
+// Owners is the tasks c belongs to (links[i] are task i's linked sessions, by machine and session): none unless c, its
+// parent or its root session is linked; else those c is linked to, or else those its nearest linked ancestor is, up its
+// parent sessions through listed and then its root. A session linked to a task, and every session under it, is that
+// task's and never one's further up: the worker a leader spawned for another task is that task's.
+func Owners(c proto.Session, listed []proto.Session, links []map[[2]string]bool) []int {
+	linked := func(session string) []int {
+		var to []int
+		for i, l := range links {
+			if session != "" && l[[2]string{c.MachineID, session}] {
+				to = append(to, i)
+			}
+		}
+		return to
+	}
+	root := linked(c.RootSessionID)
+	if to := linked(c.SessionID); len(to) > 0 || len(root) == 0 && len(linked(c.ParentSessionID)) == 0 {
+		return to
+	}
+	for seen, at := map[string]bool{c.SessionID: true}, c.ParentSessionID; at != "" && !seen[at]; {
+		if to := linked(at); len(to) > 0 {
+			return to
+		}
+		seen[at] = true
+		i := slices.IndexFunc(listed, func(r proto.Session) bool { return r.MachineID == c.MachineID && r.SessionID == at })
+		if i < 0 {
+			break
+		}
+		at = listed[i].ParentSessionID
+	}
+	return root
+}
+
+// ProvenByTask is the sessions of listed proven for every task they belong to (Owners; links[i] are task i's linked
+// sessions), each task's by its own proofs over its own sessions (proofs): one task's clean end never stands for another
+// task's child.
+func ProvenByTask(listed []proto.Session, links []map[[2]string]bool, proofs func(task int, own []proto.Session) RoundProofs) map[[2]string]bool {
+	owners, own := make([][]int, len(listed)), make([][]proto.Session, len(links))
+	for n, c := range listed {
+		owners[n] = Owners(c, listed, links)
+		for _, i := range owners[n] {
+			own[i] = append(own[i], c)
+		}
+	}
+	by := make([]RoundProofs, len(links))
+	for i := range own {
+		if len(own[i]) > 0 {
+			by[i] = proofs(i, own[i])
+		}
+	}
+	out := map[[2]string]bool{}
+	for n, c := range listed {
+		if len(owners[n]) > 0 && !slices.ContainsFunc(owners[n], func(i int) bool { return !by[i].Proven(c) }) {
+			out[[2]string{c.MachineID, c.SessionID}] = true
+		}
+	}
+	return out
+}
+
 // SettledRows is listed with each proven session (Proven) whose row says it stopped, or not what it does, read as idle;
 // listed itself when there is none.
 func (p RoundProofs) SettledRows(listed []proto.Session) []proto.Session {

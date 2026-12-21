@@ -1,4 +1,4 @@
-//go:build herdrlive
+//go:build herdrlive && (!node_shard || node_extgate)
 
 package node
 

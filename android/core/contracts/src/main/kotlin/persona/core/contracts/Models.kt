@@ -1361,6 +1361,18 @@ data class Item(
     @SerialName("retired_segment") val retiredSegment: Boolean = false,
     /** Prior edited/rewound versions anchored at this user message (#18238); absent on unedited items and older hubs. */
     @SerialName("branch_group") val branchGroup: BranchGroup? = null,
+    /** Durable-copy completeness marker for an oversized/truncated history row (#36137); absent when complete. */
+    @SerialName("stored") val stored: StoredItem? = null,
+)
+
+/**
+ * Wire `proto.StoredItem`: [complete] is false when the persisted row is truncated, so its arguments cannot prove an
+ * internal verdict and the background fold boundary fails visible. The remaining source-locator fields are not needed
+ * by the client classifier and are ignored under the lenient wire JSON.
+ */
+@Serializable
+data class StoredItem(
+    @SerialName("complete") val complete: Boolean = true,
 )
 
 /** One selectable entry inside a [BranchGroup] version switcher (`‹ 1/2 ›`, #18238). */

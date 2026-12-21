@@ -289,7 +289,7 @@ func (n *Node) leaveClaimedCodex(s proto.CodexServer, by string) {
 	r.mu.Lock()
 	c := r.remotes[s.ID]
 	delete(r.remotes, s.ID) // c's run no longer counts its end as a failed attempt (codex_backoff.go)
-	delete(r.retries, s.ID)
+	r.retryBook.Forget(s.ID)
 	was := r.claimed[s.ID]
 	if r.claimed == nil {
 		r.claimed = map[string]string{}

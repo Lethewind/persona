@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/codexwake"
 )
 
 type taskWait struct {
@@ -76,6 +77,33 @@ func TestWakeAttemptError(t *testing.T) {
 		held, err := WakeAttemptError(tc.reply, tc.callErr, tc.wakeCheck)
 		if got := errText(err); held != tc.held || got != tc.err {
 			t.Errorf("%s: held=%v err=%q; want held=%v err=%q", tc.name, held, got, tc.held, tc.err)
+		}
+	}
+}
+
+// A failure of a terminal class is final for the wake's recovery, coded by the node or, from an older node, in its own
+// words; a dialog, a lost call or an uncoded reason is not (#35534). Either way the error keeps the node's reason.
+func TestWakeAttemptErrorMarksATerminalFailureFinal(t *testing.T) {
+	coded := func(code assistantwire.GoalSyncErrorCode, reason string) assistantwire.GoalSyncReply {
+		return assistantwire.GoalSyncReply{Action: assistantwire.GoalSyncFailed, Code: code, Error: assistantwire.GoalSyncError(reason)}
+	}
+	for _, tc := range []struct {
+		name    string
+		reply   assistantwire.GoalSyncReply
+		callErr error
+		final   bool
+		err     string
+	}{
+		{"the terminal ended", coded(assistantwire.GoalSyncErrorTerminalFinished, "ended"), nil, true, "ended"},
+		{"the thread is gone", coded(assistantwire.GoalSyncErrorThreadMissing, "gone"), nil, true, "gone"},
+		{"the goal is gone", coded(assistantwire.GoalSyncErrorNoGoal, "no goal"), nil, true, "no goal"},
+		{"an older node's words", coded("", "terminal finished"), nil, true, "terminal finished"},
+		{"a dialog", coded("", "dialog open"), nil, false, "dialog open"},
+		{"a lost call", assistantwire.GoalSyncReply{}, errors.New("node offline"), false, "node offline"},
+	} {
+		held, err := WakeAttemptError(tc.reply, tc.callErr, true)
+		if !held || errors.Is(err, codexwake.ErrFinal) != tc.final || errText(err) != tc.err {
+			t.Errorf("%s: held=%v final=%v err=%q; want held, final=%v, err=%q", tc.name, held, errors.Is(err, codexwake.ErrFinal), errText(err), tc.final, tc.err)
 		}
 	}
 }

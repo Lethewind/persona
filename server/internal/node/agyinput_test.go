@@ -1,11 +1,11 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net"
@@ -341,7 +341,7 @@ func (fx *agyInputFixture) expireScans() {
 	fx.n.cx.input.mu.Lock()
 	defer fx.n.cx.input.mu.Unlock()
 	for k, sc := range fx.n.cx.input.scans {
-		sc.at = sc.at.Add(-agyInputScanKeep)
+		sc.SetAt(sc.At().Add(-agyInputScanKeep))
 		fx.n.cx.input.scans[k] = sc
 	}
 }
@@ -691,17 +691,6 @@ func TestReadAgyProcEnv(t *testing.T) {
 	}
 }
 
-func TestLoopbackAddress(t *testing.T) {
-	for addr, want := range map[string]bool{
-		"127.0.0.1:5387": true, "localhost:5387": true, "[::1]:5387": true, "127.0.0.2:80": true,
-		"192.0.2.10:5387": false, "ls.example.com:80": false, "127.0.0.1": false, "127.0.0.1:0": false, "localhost:x": false,
-	} {
-		if got := loopbackAddress(addr); got != want {
-			t.Errorf("loopbackAddress(%q) = %v, want %v", addr, got, want)
-		}
-	}
-}
-
 func TestAgyInputMessagesRetriesIncompleteAndUnreadableFiles(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -776,25 +765,5 @@ func TestAgyInputMessagesRetriesIncompleteAndUnreadableFiles(t *testing.T) {
 	inputs.mu.Unlock()
 	if !cached {
 		t.Fatalf("settled.json should be cached in read map after complete read")
-	}
-}
-
-func TestAgyInputShortReadAt(t *testing.T) {
-	const (
-		conv = "11111111-2222-4333-8444-555555555555"
-		task = "task-7"
-	)
-	step := fmt.Sprintf(`{"content":"task id: %s/%s\nTask Description: Run migrations\n"}`, conv, task)
-	if got := agyTaskCommandAt(bytes.NewReader([]byte(step)), int64(len(step)+32), conv, task); got != "Run migrations" {
-		t.Fatalf("agyTaskCommandAt(short ReadAt) = %q, want %q", got, "Run migrations")
-	}
-
-	logPath := filepath.Join(t.TempDir(), "task.log")
-	if err := os.WriteFile(logPath, []byte(agyTestSignIn), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	prompt, _, _, ok := agyLogPrompt(logPath, int64(len(agyTestSignIn)+32))
-	if !ok || prompt != "Enter the authorization code:" {
-		t.Fatalf("agyLogPrompt(short ReadAt) = (%q, ok=%v), want (%q, true)", prompt, ok, "Enter the authorization code:")
 	}
 }

@@ -81,9 +81,9 @@ func putApprovalJournal(t *testing.T, ft *fleetTest, entry approvaldurable.Journ
 // reloadApprovalJournalForRestart drops process-local live markers so the next recovery
 // reads the persisted journal exactly as a new Service would.
 func reloadApprovalJournalForRestart(s *Service) {
-	s.approvals.mu.Lock()
-	s.approvals.journal.ResetLoaded()
-	s.approvals.mu.Unlock()
+	s.approvals.Mu.Lock()
+	s.approvals.Journal.ResetLoaded()
+	s.approvals.Mu.Unlock()
 }
 
 func TestApprovalResultJournalRemovesHandedOffEntries(t *testing.T) {
@@ -124,6 +124,12 @@ func TestApprovalResultJournalRemovesHandedOffEntries(t *testing.T) {
 	})
 }
 
+func approvalResultRetryScheduled(s *Service) bool {
+	s.approvals.Mu.Lock()
+	defer s.approvals.Mu.Unlock()
+	return s.approvals.Retry
+}
+
 func TestApprovalResultJournalStopsRetryingDeletedConversation(t *testing.T) {
 	ft := newFleetTest(t)
 	other := proto.Session{MachineID: "mac", SessionID: "other", Assistant: true, Agent: "claude", Status: proto.StatusIdle}
@@ -136,17 +142,14 @@ func TestApprovalResultJournalStopsRetryingDeletedConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	putApprovalJournal(t, ft, entry)
-	if err := ft.s.deliverApprovalResult(entry); !errors.Is(err, errApprovalConversationGone) {
+	if err := ft.s.deliverApprovalResult(t.Context(), entry); !errors.Is(err, errApprovalConversationGone) {
 		t.Fatalf("missing originating conversation error = %v", err)
 	}
 	ft.s.deliverApprovalResults()
 	if got := storedApprovalJournal(t, ft); len(got) != 0 {
 		t.Fatalf("permanently undeliverable result was retained: %+v", got)
 	}
-	ft.s.approvals.mu.Lock()
-	retry := ft.s.approvals.retry
-	ft.s.approvals.mu.Unlock()
-	if retry {
+	if approvalResultRetryScheduled(ft.s) {
 		t.Fatal("a deleted originating conversation scheduled another retry")
 	}
 	ft.s.deliverApprovalResults()
@@ -171,7 +174,7 @@ func TestApprovalResultJournalStopsRetryingNotFoundConversation(t *testing.T) {
 		Result: "Approval ix_journal_not_found is approved.", UpdatedAt: time.Now().UTC()}
 	putApprovalJournal(t, ft, entry)
 
-	if err := ft.s.deliverApprovalResult(entry); !errors.Is(err, errApprovalConversationGone) {
+	if err := ft.s.deliverApprovalResult(t.Context(), entry); !errors.Is(err, errApprovalConversationGone) {
 		t.Fatalf("not_found originating conversation error = %v, want errApprovalConversationGone", err)
 	}
 	ft.s.deliverApprovalResults()
@@ -196,10 +199,7 @@ func TestApprovalResultJournalRetainsUncertainOutcomeForDeletedConversation(t *t
 	if got := storedApprovalJournal(t, ft); len(got) != 1 || got[0].Status != "failed" || got[0].Result == "" {
 		t.Fatalf("a deleted destination silently discarded the uncertain execution outcome: %+v", got)
 	}
-	ft.s.approvals.mu.Lock()
-	retry := ft.s.approvals.retry
-	ft.s.approvals.mu.Unlock()
-	if retry {
+	if approvalResultRetryScheduled(ft.s) {
 		t.Fatal("an explicitly deleted destination scheduled an endless uncertain-result retry")
 	}
 }
@@ -221,10 +221,7 @@ func TestDeletedUncertainResultRetriesFailedGrantRevocation(t *testing.T) {
 		fail.Store(true)
 		putApprovalJournal(t, ft, entry)
 		ft.s.deliverApprovalResults()
-		ft.s.approvals.mu.Lock()
-		retry := ft.s.approvals.retry
-		ft.s.approvals.mu.Unlock()
-		if !retry {
+		if !approvalResultRetryScheduled(ft.s) {
 			t.Fatal("failed durable revocation did not schedule a retry for a deleted destination")
 		}
 
@@ -237,10 +234,7 @@ func TestDeletedUncertainResultRetriesFailedGrantRevocation(t *testing.T) {
 		if got := storedApprovalJournal(t, ft); len(got) != 1 || got[0].Status != "failed" {
 			t.Fatalf("uncertain deleted-conversation evidence was discarded: %+v", got)
 		}
-		ft.s.approvals.mu.Lock()
-		retry = ft.s.approvals.retry
-		ft.s.approvals.mu.Unlock()
-		if retry {
+		if approvalResultRetryScheduled(ft.s) {
 			t.Fatal("successful revocation kept scheduling retries for a deleted destination")
 		}
 	})
@@ -255,10 +249,7 @@ func TestApprovalResultJournalKeepsTransientFailureForRetry(t *testing.T) {
 	if got := storedApprovalJournal(t, ft); len(got) != 1 || got[0].Result == "" {
 		t.Fatalf("transient failure discarded the result: %+v", got)
 	}
-	ft.s.approvals.mu.Lock()
-	retry := ft.s.approvals.retry
-	ft.s.approvals.mu.Unlock()
-	if !retry {
+	if !approvalResultRetryScheduled(ft.s) {
 		t.Fatal("a transient delivery failure did not schedule a retry")
 	}
 

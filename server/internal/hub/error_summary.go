@@ -138,7 +138,7 @@ func (h *Hub) errorBucketOf(message string) errorBucketKey {
 		return errorBucketKey{category: errorPanic, route: h.errorRoute(http.MethodGet, path)}
 	}
 	switch {
-	case strings.HasPrefix(message, "bus: "):
+	case strings.HasPrefix(message, "bus: "), strings.Contains(message, "component=bus"):
 		return errorBucketKey{category: errorBus}
 	case strings.HasPrefix(message, "relay: "), strings.HasPrefix(message, "relay "):
 		return errorBucketKey{category: errorRelay}

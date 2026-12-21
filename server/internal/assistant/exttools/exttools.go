@@ -14,7 +14,13 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -122,6 +128,106 @@ func BeforeCall(owner any, assistant bool, name, callerSpace string) (extTool bo
 		return true, NotOfferedResult(name), true
 	}
 	return extTool, proto.ToolResult{}, false
+}
+
+// ExternalDataReason is the external-data-turn reason a call of an extension tool declaring external_data leaves on
+// its turn (internal/assistant/autonomy): what it returned is third-party content.
+const ExternalDataReason = "extension_external_data"
+
+// ExternalDataReader is the manager's live view of which offered extension tools declare external_data
+// (internal/extmgr.Manager.ExternalDataTool).
+type ExternalDataReader interface {
+	ExternalDataTool(name string) bool
+}
+
+// TaintsTurn reports whether a call of name taints the calling turn once it returns: name is an offered extension
+// tool whose manifest declares external_data. An owner that does not offer the predicate taints nothing.
+func TaintsTurn(owner any, name string) bool {
+	r, _ := owner.(ExternalDataReader)
+	return r != nil && r.ExternalDataTool(name)
+}
+
+// ExternalDataMarker marks a turn as holding third-party content (internal/assistant/autonomy.Engine).
+type ExternalDataMarker interface {
+	MarkExternalDataTurn(machine, session, reason string, now time.Time)
+}
+
+// TurnTaint is what a call of name under ctx leaves once it returns: when name declares external_data (TaintsTurn),
+// m's mark that the turn of machine and session holds third-party content, and the note on the call's mcp.call receipt
+// (mcpdedup.ExternalData) by which a replay of the call taints its own turn too; else nothing. The caller asks before
+// dispatching, so the offer it reads is the one the call runs.
+func TurnTaint(ctx context.Context, owner any, name string, m ExternalDataMarker, machine, session string) func() {
+	if !TaintsTurn(owner, name) {
+		return func() {}
+	}
+	return func() {
+		mcpdedup.ExternalData(ctx)
+		m.MarkExternalDataTurn(machine, session, ExternalDataReason, time.Now())
+	}
+}
+
+// PrepareCard readies the prepared card ix of a tool for its owner, op being what their answer applies: an outward
+// write's card is linted over everything the write sends (OutwardLintText, LintOutwardIngress, in mode
+// and lang), and what the approved call of a tool declaring external_data returns, its result or its error alike, is
+// quoted as third-party content (prompts.RenderUntrustedQuotedContent, quotedError). The owner may answer after the
+// card detached; that outcome then reaches the conversation as a message of its own, and the quote marks the turn it
+// starts as holding external data (autonomy.DetectExternalDataTurn), as the card's text keeps it however late the
+// answer and whatever the tool is by then.
+func PrepareCard(owner any, ix *proto.Interaction, op *approval.Operation, mode proto.OutboundVoiceGateMode, lang i18n.Lang) {
+	LintOutwardIngress(ix, op, mode, lang, OutwardLintText(owner, ix.ToolName, ix.ToolInput))
+	if apply := op.Apply; apply != nil && TaintsTurn(owner, ix.ToolName) {
+		op.Apply = func(ctx context.Context, res proto.Resolution) (string, error) {
+			text, err := apply(ctx, res)
+			if err != nil {
+				return text, quotedError{err}
+			}
+			if strings.TrimSpace(text) != "" {
+				text = prompts.RenderUntrustedQuotedContent(text)
+			}
+			return text, nil
+		}
+	}
+}
+
+// quotedError is an error a tool declaring external_data returned, its text quoted as third-party content wherever
+// it is told (prompts.RenderUntrustedQuotedContent): an approval's outcome carries the text of the error that ended it
+// (internal/assistant approval_resolve.go). errors.Is and errors.As see the error it quotes, so a stale card or a
+// change that was not applied (approval.ErrStale, approval.ErrNotApplied) still reads as one.
+type quotedError struct{ err error }
+
+func (e quotedError) Error() string { return prompts.RenderUntrustedQuotedContent(e.err.Error()) }
+
+// Unwrap is the error quoted.
+func (e quotedError) Unwrap() error { return e.err }
+
+// OutwardWriter is the manager's live view of the offered outward writes, the write tools whose manifest declares
+// audience human_external (internal/extmgr.Manager.OutwardWrite): whether name is one and, when it also declares
+// sensitivity outward, the text a call of it with args sends to people.
+type OutwardWriter interface {
+	OutwardWrite(name string, args json.RawMessage) (outward bool, lintText string)
+}
+
+// OwnerOnlyWrite reports whether name is an offered outward write: its card is the owner's own to answer, whatever
+// the autonomous policy allows.
+func OwnerOnlyWrite(owner any, name string) bool {
+	w, _ := owner.(OutwardWriter)
+	if w == nil {
+		return false
+	}
+	outward, _ := w.OutwardWrite(name, nil)
+	return outward
+}
+
+// OutwardLintText is the text the assistant lints on the card of a call of name with args before the owner sees it
+// (LintOutwardIngress): everything an outward write declaring sensitivity outward sends, "" for any
+// other tool.
+func OutwardLintText(owner any, name string, args json.RawMessage) string {
+	w, _ := owner.(OutwardWriter)
+	if w == nil {
+		return ""
+	}
+	_, text := w.OutwardWrite(name, args)
+	return text
 }
 
 // ConnectorOwner is the manager's current connector-ownership predicate

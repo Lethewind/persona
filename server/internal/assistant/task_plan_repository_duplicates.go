@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/dispatchmatch"
 	"github.com/nwverse/persona/server/internal/assistant/duphints"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/task/records"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -80,9 +82,19 @@ func (s *Service) findPlanParents(ctx context.Context, machine, self string, tas
 	}
 	s.todos.mu.RUnlock()
 	slices.Sort(matchIDs)
+	var selected map[string]bool
+	var batch map[string]*taskBrief
+	if request != nil && request.MessageID != "" && request.Conversation != "" {
+		links := s.briefLinksNow()
+		selected = records.ConversationTodos(matchIDs, current.ID, request.Conversation, links.Of, links.Convs)
+		var err error
+		batch, err = links.history.Batch(ctx, &s.tbriefs.mu, links.hot, links.Of, selected)
+		if err != nil {
+			return err
+		}
+	}
 	candidates := make([][]assistantwire.ParentCandidate, len(tasks))
-	var checkIDs []string
-	seen := map[string]bool{}
+	checkIDs := map[string]bool{}
 	for _, id := range matchIDs {
 		todo := book[id]
 		root := planParentRoot(book, todo)
@@ -97,8 +109,8 @@ func (s *Service) findPlanParents(ctx context.Context, machine, self string, tas
 		var source string
 		if id == current.ID {
 			source = "Source session is bound to this open task."
-		} else if request != nil && request.MessageID != "" && request.Conversation != "" {
-			if brief, ok := s.briefOfTodo(id); ok && brief.Request != nil &&
+		} else if selected[id] {
+			if brief, ok := s.briefFrom(id, batch); ok && brief.Request != nil &&
 				brief.Request.Conversation == request.Conversation && brief.Request.MessageID == request.MessageID {
 				source = "Task brief cites the same owner message."
 			}
@@ -115,20 +127,13 @@ func (s *Service) findPlanParents(ctx context.Context, machine, self string, tas
 			candidates[i] = append(candidates[i], assistantwire.ParentCandidate{
 				TodoID: wireids.TodoID(id), Title: todo.Title, SuggestedPartOf: wireids.TodoID(root), Evidence: evidence,
 			})
-			for _, check := range []string{id, root} {
-				if !seen[check] {
-					checkIDs = append(checkIDs, check)
-					seen[check] = true
-				}
-			}
+			checkIDs[id], checkIDs[root] = true, true
 		}
 	}
 	if len(checkIDs) == 0 {
 		return nil
 	}
-	visible, err := s.todoVerdictsReadFor(ctx, checkIDs, nil, nil, func(policy TrackPolicy) bool {
-		return policy.DenyMainRead
-	})
+	visible, err := s.todoVerdictsReadFor(ctx, slices.Sorted(maps.Keys(checkIDs)), nil, nil, func(policy TrackPolicy) bool { return policy.DenyMainRead })
 	if err != nil {
 		return err
 	}

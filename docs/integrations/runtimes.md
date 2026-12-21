@@ -64,7 +64,7 @@ Optional (for each one present, the SDK declares the capability in `runtime.hell
 | --- | --- |
 | `cursor(sessionId)` | The current `to_seq`, or `{to_seq, history}` (with history, a rewrite with the same item count can still be detected; if omitted, the `to_seq` and `history` of a `turns: 1` page are used) |
 | `image(params)` / `item(params)` | Raw image data / the full text of a truncated item |
-| `send({session_id, text, images, client_msg_id, steer?})` | Sending a message from the phone. **Dedup by `client_msg_id`**: the App resends on reconnect. Resolve to `{queued: true}` when the message only waits behind the running turn, so that nobody takes it for read (#8097). With `caps.steer` (or on `agy`), the node forwards `steer: true` for mid-turn interjections such as `agent_send` (#24726) |
+| `send({session_id, text, images, client_msg_id, steer?})` | Sending a message from the phone. **Dedup by `client_msg_id`**: the App resends on reconnect. Resolve to `{queued: true}` when the message only waits behind the running turn, so that nobody takes it for read (#8097). It may also give `timing`: the milliseconds after it had the call that it began the send's turn, checked the sign-in, had its worker to itself, had the agent's process running, had the conversation loaded and wrote the prompt (`turn`, `credentials`, `worker`, `process`, `session`, `sent`, each only when reached), and `ready` when it answered; the SDK passes on the numbers only, and the node places them on its span of the send (`runtime_*` phases, protocol.md "Spans a node relays"; #36136). With `caps.steer` (or on `agy`), the node forwards `steer: true` for mid-turn interjections such as `agent_send` (#24726) |
 | `input({session_id, task, wait_id, line})` | `caps.input` on the local runtime socket. Deliver one owner-supplied line to the waiting command. See "Commands waiting for input" below. |
 | `editQueue({session_id, keep})` | `caps.queue_edit`: keep the given queue indexes in that order. Return the original `{queue, images?}`; each `images` entry is the message's image array or `null`. Refuse an empty queue with `nothing_queued`, and invalid indexes with `queue_changed`. |
 | `sendNow({session_id})` | `caps.queue_send_now`: start delivering the waiting messages without waiting for the active turn to finish naturally. Refuse an empty queue with `nothing_queued`. The SDK answers `{sent: true}` on success. |
@@ -968,7 +968,12 @@ Cycling free or personal accounts to bypass an individual's quota may trigger th
 and abuse controls. Each managed profile still uses its own credential file and conversation index.
 
 The scheduler ranks eligible accounts by headroom for the selected model family, then by fewest active sessions and
-configured priority. Duplicate bindings are excluded from the automatic candidate pool. Changing the account for
+configured priority. An account running low, with 10% or less left in a current window of the model's family (its
+5-hour or weekly window, `agyLowWaterUsed` in `server/internal/assistant/models/agy_schedule.go`), goes after every
+account that is not, those without a reading included, because pace headroom alone rates it the same as a healthy
+account that is merely ahead of its pace. It stays eligible: when every account runs low, the one with the most left
+is picked first. Explicit isolation keeps its saved order. Duplicate bindings are excluded from the automatic
+candidate pool. Changing the account for
 an existing Assistant conversation creates a new segment with a summary handoff.
 
 An API purpose that runs on an Antigravity account through `model.run` follows the same modes
@@ -1613,7 +1618,10 @@ during cancellation wait for a separate turn (#32861).
 For automatic compaction the node sends `silent_compaction: true`. The companion reports `session.compaction.checkpoint`
 to let waiting input reach the queue, then settles when the prompt finishes or a new message is successfully steered
 into it (#31119). This keeps the previous reply and timestamp in the session list while agy runs tools or acknowledges
-the checkpoint. A runtime without checkpoint notifications releases waiting input on settlement.
+the checkpoint. A runtime without checkpoint notifications releases waiting input on settlement. Input waits only for
+a compaction close to the model's hard limit: one the node starts at an Assistant conversation's turn end below it
+lets input reach the queue at once, before the checkpoint (#35565;
+see `docs/assistant/assistant.md`, "Antigravity idle compaction").
 
 The prompt can stay open after the checkpoint, for example when a restart notice wakes the model and it leaves a
 background command running. Once exported work follows the checkpoint, the queued messages are steered into

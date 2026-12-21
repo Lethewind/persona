@@ -96,7 +96,15 @@ func encodeLine(v any) ([]byte, error) {
 }
 
 func (p *Peer) prepareCall(id, method, trace string, params any) ([]byte, error) {
-	layout := rawEnvelope{head: callHead, id: id, middle: callMid, name: method, field: traceField(trace)}
+	return p.prepareCallWithHeader(id, method, trace, "", 0, params)
+}
+
+func (p *Peer) prepareCallWithLineage(id, method, trace string, lineage LineageID, params any) ([]byte, error) {
+	return p.prepareCallWithHeader(id, method, trace, lineage, 0, params)
+}
+
+func (p *Peer) prepareCallWithHeader(id, method, trace string, lineage LineageID, epoch int64, params any) ([]byte, error) {
+	layout := rawEnvelope{head: callHead, id: id, middle: callMid, name: method, field: envelopeFieldWithEpoch(trace, lineage, epoch)}
 	limit := p.writeLimit()
 	if a, ok := params.(Appended); ok {
 		if a.Size > 0 && plain(id) && plain(method) {
@@ -111,7 +119,7 @@ func (p *Peer) prepareCall(id, method, trace string, params any) ([]byte, error)
 	if raw, ok := params.(Marshaled); ok && limit > 0 && len(raw) > 0 && plain(id) && plain(method) && layout.size(len(raw)) > limit {
 		return nil, p.writeTooLarge(FrameRequest, method, layout.size(len(raw)), limit)
 	}
-	return p.encodeParams(message{ID: MessageID(id), Method: method, Trace: trace}, layout, params)
+	return p.encodeParams(message{ID: MessageID(id), Method: method, Trace: trace, Lineage: lineage, Epoch: epoch}, layout, params)
 }
 
 // A streaming marshaler observes the root of its payload, including when nested in a struct.
@@ -154,8 +162,9 @@ func (p *Peer) notifyRoute(ctx context.Context, event string, params any, r rout
 	if event == "" {
 		kind = frameMessage
 	}
+	trace, lineage, epoch := traceOf(ctx), lineageOf(ctx), p.outboundEpoch(ctx)
 	_, err := p.sendPrepared(ctx, r, frameLabel{kind: kind, name: event}, false, func() ([]byte, error) {
-		layout := rawEnvelope{head: eventHead, name: event, field: eventMid}
+		layout := rawEnvelope{head: eventHead, name: event, field: envelopeFieldWithEpoch(trace, lineage, epoch)}
 		if len(body) > 0 && plain(event) && (trusted || compactValue(body, 0) == len(body)) {
 			size := layout.size(len(body))
 			if limit := p.writeLimit(); limit > 0 && size > limit {
@@ -164,12 +173,12 @@ func (p *Peer) notifyRoute(ctx context.Context, event string, params any, r rout
 			return layout.withPayload(body, size), nil
 		}
 		if len(body) > 0 {
-			return encodeLine(wireMessage[json.RawMessage]{Event: event, Params: body})
+			return encodeLine(wireMessage[json.RawMessage]{Event: event, Trace: trace, Lineage: lineage, Epoch: epoch, Params: body})
 		}
 		if trusted {
 			params = json.RawMessage(body)
 		}
-		return p.encodeParams(message{Event: event}, layout, params)
+		return p.encodeParams(message{Event: event, Trace: trace, Lineage: lineage, Epoch: epoch}, layout, params)
 	})
 	return err
 }
@@ -216,7 +225,7 @@ func unmarshalOwned(line []byte, m *message) bool {
 	if !paramsOK || !resultOK {
 		return false
 	}
-	*m = message{ID: o.ID, Method: o.Method, Event: o.Event, Trace: o.Trace, Params: Marshaled(params), Result: Marshaled(result), Error: o.Error}
+	*m = message{ID: o.ID, Method: o.Method, Event: o.Event, Trace: o.Trace, Lineage: o.Lineage, Epoch: o.Epoch, Params: Marshaled(params), Result: Marshaled(result), Error: o.Error}
 	return true
 }
 

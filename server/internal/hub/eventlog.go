@@ -240,7 +240,7 @@ func (h *Hub) registerAndReplay(r *http.Request, c *client, hello wsHello) bool 
 	audience := h.audienceLocked()
 	h.clients[c] = struct{}{}
 	audience.add(c)
-	if c.role == roleScoped {
+	if c.role == roleScoped || c.role == roleExtension {
 		c.sendJSON(hello)
 	} else {
 		h.helloLocked(c, hello, stream, after, resuming)

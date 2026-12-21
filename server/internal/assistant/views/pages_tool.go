@@ -19,6 +19,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extwire"
@@ -32,7 +33,9 @@ import (
 // guests, the background supervisor, routine runs, and non-built-in managers do not write dashboards. Drafts present a
 // preview card and only enter the sidebar when the owner taps Keep (applyPageOffer).
 
-const PageToolName = "page"
+// PageToolName is the stable wire name of the page tool. Its value is owned by the shared page-routine rule in
+// sessionauth so mcpdiscovery and views filter the same single tool identity.
+const PageToolName = sessionauth.PageToolName
 
 // The preview card's choices (its actions' ids): the hub's own, as on a page (wire.AgentPageActionPrefix).
 const (

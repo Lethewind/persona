@@ -1000,7 +1000,7 @@ def is_public_go_archive_member(path):
     if name in {"personad", "persona-hub", "persona-manager", "persona-node", "persona-link"}:
         return True
     return bool(re.fullmatch(
-        r"(personad|persona-hub|persona-manager|persona-node|persona-link)(?:-windows-(?:amd64|arm64))?[.]exe",
+        r"(personad|persona-hub|persona-manager|persona-node|persona-link|persona-screen)(?:-windows-(?:amd64|arm64))?[.]exe",
         name,
     ))
 

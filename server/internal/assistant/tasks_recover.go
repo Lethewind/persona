@@ -26,10 +26,7 @@ func (s *Service) recoverTaskStarts(ctx context.Context, before time.Time) error
 	// its other interrupted starts. Old plans are left alone rather than reviving historical work on deployment.
 	plans := map[string]*TaskPlan{}
 	conversations := map[string]bool{}
-	for _, t := range s.todosOf(ctx, "*") {
-		if !todoWaitsForStart(t, before) {
-			continue
-		}
+	for _, t := range s.todosWhere(ctx, "*", func(t *Todo) bool { return todoWaitsForStart(*t, before) }) {
 		if t.PlanID == "" {
 			// A reused topic to-do intentionally has no PlanID; its plan holds ReuseTodo instead.
 			conversations[t.Origin] = true

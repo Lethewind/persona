@@ -734,6 +734,66 @@ func TestRapidAdoptionClearsOnlyConfirmedLeaves(t *testing.T) {
 	})
 }
 
+// TestRapidAdoptionPreImageIsStableAndReplayable pins the property the server's protected undo relies on: Decide is a
+// pure transition, so the retained pre-adoption Layout is untouched by the commit and replaying the same adoption
+// batch against that same pre-image reproduces the identical sheets (apart from the freshly minted revision).
+func TestRapidAdoptionPreImageIsStableAndReplayable(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		world := rpDrawWorld(t)
+		entry := world.entries[0]
+		scope := "web:regular"
+		target := rpTarget(scope, world.region, opt.Some(entry))
+
+		recommended := uiplacements.NewEntryPresentation(
+			opt.Some(uiplacements.ParseVisibility("more")),
+			opt.Some(mustRPSlot("bottom")),
+			opt.Some(mustRPEntryVariant("bar")),
+		)
+		recEntry := uiplacements.NewEntry(entry, opt.Some(uiplacements.NewBinding(rpZeroLabel, world.hosts)), recommended)
+		recBucket := rpMustBucket(t, uiplacements.RestoreBucket(
+			uiplacements.NewLocation(uiplacements.ParseScope("global"), world.region),
+			[]uiplacements.Entry{recEntry}, []uiplacements.Key{}, uiplacements.NewStyle(opt.None[uiplacements.Limit](), opt.None[uiplacements.Label](), rpZeroIndent)))
+		recBaseline := rpMustSheet(t, uiplacements.RestoreSheet([]uiplacements.Bucket{recBucket}))
+		rec := uiplacements.NewRecommendation(world.digest, recBaseline, world.choices)
+
+		overridePres := uiplacements.NewEntryPresentation(
+			opt.Some(uiplacements.ParseVisibility("hidden")),
+			opt.Some(mustRPSlot("inline")),
+			opt.Some(mustRPEntryVariant("ring")),
+		)
+		overrideEntry := uiplacements.NewEntry(entry, opt.None[uiplacements.Binding](), overridePres)
+		overrideBucket := rpMustBucket(t, uiplacements.RestoreBucket(
+			uiplacements.NewLocation(uiplacements.ParseScope(scope), world.region),
+			[]uiplacements.Entry{overrideEntry}, []uiplacements.Key{}, uiplacements.NewStyle(opt.None[uiplacements.Limit](), opt.None[uiplacements.Label](), rpZeroIndent)))
+		overrides := rpMustSheet(t, uiplacements.RestoreSheet([]uiplacements.Bucket{overrideBucket}))
+		layout := uiplacements.NewLayout(world.owner, world.revision, world.baseline, overrides)
+		preImage := rpSnapshotLayout(layout)
+
+		confirmation := uiplacements.NewConfirmation(target, uiplacements.ParseLeaf("slot"))
+		adoption := uiplacements.NewAdoption(world.revision, world.digest, []uiplacements.Confirmation{confirmation})
+		batch := uiplacements.NewBatch(world.owner, world.revision, []uiplacements.Command{adoption})
+
+		first, failure := outcome.Unpack(uiplacements.Decide(layout, rec, batch, mustRPRevision("rev-adopted")))
+		if failure != nil {
+			t.Fatalf("adoption rejected: %s", domaintest.Describe(failure))
+		}
+		// The retained pre-image the undo restores is never mutated by the commit.
+		if got := rpSnapshotLayout(layout); !reflect.DeepEqual(got, preImage) {
+			t.Fatalf("Decide mutated the retained pre-image:\nbefore=%#v\nafter =%#v", preImage, got)
+		}
+		// Replaying the identical batch on that same pre-image yields the same sheets.
+		second, failure := outcome.Unpack(uiplacements.Decide(layout, rec, batch, mustRPRevision("rev-adopted-2")))
+		if failure != nil {
+			t.Fatalf("replay adoption rejected: %s", domaintest.Describe(failure))
+		}
+		firstSnap, secondSnap := rpSnapshotLayout(first), rpSnapshotLayout(second)
+		// The fresh revision differs by construction; the committed sheets must be identical.
+		if !reflect.DeepEqual(firstSnap.baseline, secondSnap.baseline) || !reflect.DeepEqual(firstSnap.overrides, secondSnap.overrides) {
+			t.Fatalf("adoption replay is not deterministic:\nfirst =%#v\nsecond=%#v", firstSnap, secondSnap)
+		}
+	})
+}
+
 // TestRapidAdoptionRejectsStaleRevisionOrDigest checks both preview preconditions and empty confirmation.
 func TestRapidAdoptionRejectsStaleRevisionOrDigest(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {

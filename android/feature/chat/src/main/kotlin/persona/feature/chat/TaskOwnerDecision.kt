@@ -119,7 +119,7 @@ internal fun TaskOwnerDecision(
             if (recheckWaiting) {
                 AcceptanceRecheckStatus(recheck = recheck, todoId = todo.id)
             }
-            if (ask.askedAt.isNotBlank() && (ask.outcome != "decide" || !ask.recommend.isNullOrBlank())) {
+            if (ask.askedAt.isNotBlank() && !ask.hasExecutionOffer && (ask.outcome != "decide" || !ask.recommend.isNullOrBlank())) {
                 Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
                     JButton(
                         stringResource(if (userCheck) R.string.chat_tray_pass else R.string.chat_tray_accept),
@@ -198,7 +198,7 @@ internal fun TaskDecisionCard(
         }
         ?: return
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-        if (todo.isBlockedDecision || ask.decisionOptions.isNotEmpty()) {
+        if (todo.isBlockedDecision || ask.decisionOptions.isNotEmpty() || ask.hasExecutionOffer) {
             TaskDecisionAnswers(todo, ask, host, enabled, onOpen, onExpandedChange)
         } else {
             TaskDecisionRecommendation(todo, ask, host, enabled, onOpen)

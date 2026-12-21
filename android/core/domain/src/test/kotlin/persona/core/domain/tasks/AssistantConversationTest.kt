@@ -301,9 +301,10 @@ class AssistantConversationTest {
             reply(4, "Notified the owner about completion."),
             user(5, "Quiet supervision check", MessageSource("supervision")),
             narration(6, "Still working quietly."),
-            user(7, "Accepted review round", MessageSource("supervision")),
+            user(7, "Owner-confirmed review round", MessageSource("supervision")),
             Item("use8", 8, role = "assistant", kind = "tool_use", toolUseId = "call8",
-                toolName = "mcp_persona_55a1c59d_task_review", toolInput = buildJsonObject { put("verdict", "accepted") }),
+                toolName = "mcp_persona_55a1c59d_task_review",
+                toolInput = buildJsonObject { put("verdict", "accepted"); put("user_check", true) }),
             Item("res9", 9, role = "user", kind = "tool_result", toolUseId = "call8", text = "Accepted."),
             reply(10, "Task accepted."),
         )

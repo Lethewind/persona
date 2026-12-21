@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from "react";
-import { loadRoutedItem, useInbox, type InboxItem } from "./inbox";
+import { useInbox, type InboxItem } from "./inbox";
+import { loadRoutedItem } from "./inbox-more";
 import { sameManager } from "./manager-choice";
 import { useStore } from "./store";
 import type { AssistantInfo, Session } from "./types";

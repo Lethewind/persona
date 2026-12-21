@@ -20,7 +20,7 @@ const jobColumns = `id, supervisor_id, todo_id, title, probe_kind,
     consecutive_probe_err, incident_key, incident_opened_at, last_notified_at, notify_count,
     acked_at, ack_until, ack_note, escalated_at, completed_notified_at,
     created_at, updated_at, stopped_at, management_mode, config_revision,
-    reconcile_suspended, owner_binding`
+    reconcile_suspended, owner_binding, latest_reason_code`
 
 // HistorySupervisedJobs returns every built-in history registration, including
 // disabled and completed rows, so reconciliation can adopt the exact identity
@@ -50,6 +50,19 @@ func (d *DB) SupervisedJob(ctx context.Context, id bgjobwire.JobID) (bgjobwire.J
 	if err != nil {
 		return bgjobwire.Job{}, err
 	}
+	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[bgjobwire.Job])
+}
+
+// SupervisedJobByDedupKey finds the newest registration for a probe identity.
+// Discovery treats any historical row as evidence that the operator already
+// owns or removed that line; it never recreates a disabled or completed row.
+func (d *DB) SupervisedJobByDedupKey(ctx context.Context, key string) (bgjobwire.Job, error) {
+	rows, err := d.pool.Query(ctx, `SELECT `+jobColumns+` FROM supervised_jobs
+ WHERE dedup_key=$1 ORDER BY created_at DESC, id DESC LIMIT 1`, key)
+	if err != nil {
+		return bgjobwire.Job{}, err
+	}
+	defer rows.Close()
 	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[bgjobwire.Job])
 }
 
@@ -101,14 +114,14 @@ func (d *DB) SaveSupervisedJob(ctx context.Context, j bgjobwire.Job) error {
 			j.ConsecutiveProbeErr, j.IncidentKey, j.IncidentOpenedAt, j.LastNotifiedAt, j.NotifyCount,
 			j.AckedAt, j.AckUntil, j.AckNote, j.EscalatedAt, j.CompletedNotifiedAt,
 			j.CreatedAt, j.UpdatedAt, j.StoppedAt, managementMode(j.ManagementMode), j.ConfigRevision,
-			j.ReconcileSuspended, j.OwnerBinding}
+			j.ReconcileSuspended, j.OwnerBinding, j.LatestReasonCode}
 		if j.Revision == 0 {
 			_, err := tx.Exec(ctx, `INSERT INTO supervised_jobs (`+jobColumns+`) VALUES (
  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
     $11, $12, $13, $14, $15, $16, $17::bigint+1, $18, $19, $20,
     $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
     $31, $32, $33, $34, $35, $36, $37, $38, $39, $40,
-    $41, $42, $43, $44, $45, $46, $47)`, args...)
+    $41, $42, $43, $44, $45, $46, $47, $48)`, args...)
 			return err
 		}
 		tag, err := tx.Exec(ctx, `UPDATE supervised_jobs SET
@@ -126,7 +139,8 @@ func (d *DB) SaveSupervisedJob(ctx context.Context, j bgjobwire.Job) error {
     notify_count=$35, acked_at=$36, ack_until=$37,
     ack_note=$38, escalated_at=$39, completed_notified_at=$40,
     created_at=$41, updated_at=$42, stopped_at=$43, management_mode=$44,
-    config_revision=$45, reconcile_suspended=$46, owner_binding=$47
+    config_revision=$45, reconcile_suspended=$46, owner_binding=$47,
+    latest_reason_code=$48
  WHERE id=$1 AND revision=$17`, args...)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrJobChanged

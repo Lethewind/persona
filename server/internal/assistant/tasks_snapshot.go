@@ -131,12 +131,11 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 			}
 			children[parentID] = children[parentID].Count(outcome)
 		}
-		t := copyTodoLocked(row)
-		if asked[t.ID] {
+		if asked[row.ID] {
 			continue // questions have their own line in the snapshot
 		}
-		if t.DoneAt == nil || (includeRecent && t.Origin != "" && time.Since(*t.DoneAt) < 24*time.Hour && time.Since(t.UpdatedAt) < 7*24*time.Hour) {
-			list = append(list, t)
+		if row.DoneAt == nil || (includeRecent && row.Origin != "" && time.Since(*row.DoneAt) < 24*time.Hour && time.Since(row.UpdatedAt) < 7*24*time.Hour) {
+			list = append(list, copyTodoLocked(row))
 		}
 	}
 	s.todos.mu.RUnlock()

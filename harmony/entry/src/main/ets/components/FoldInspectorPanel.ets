@@ -29,13 +29,30 @@ import {
   classifyInspectorDetent,
   computeInspectorWidthBounds,
   detectCrossedInspectorDetent,
+  findNearestInspectorDetent,
   INSPECTOR_SPLITTER_HIT_VP,
   snapInspectorWidthOnRelease
 } from '../core/WorkstationLayout';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 import { NativeLiveView, nativeLiveView } from '../platform/NativeLiveView';
+import { NativeFloatWindow, nativeFloatWindow } from '../platform/NativeFloatWindow';
 import { Haptics } from '../platform/Haptics';
 import { SessionTools } from './SessionTools';
+import { SwarmBoardPanel } from './SwarmBoardPanel';
+import { SwarmBoardModel } from '../models/SwarmBoardModel';
+import type { SwarmBoardTarget } from '../core/SwarmBoard';
+import {
+  collectAllFleetSwarmEntries,
+  summarizeActiveFleetSwarms,
+  SwarmFoldPollController,
+  swarmSelectionDigest
+} from '../core/SwarmFoldInspector';
+import type {
+  SwarmFleetRowInput,
+  SwarmPollContext,
+  SwarmPollSnapshot,
+  SwarmSelectionInput
+} from '../core/SwarmFoldInspector';
 import { NeedsYouPulseDot, WorkingArcSpinner } from './StatusMotionMarks';
 import { PersonaEmptyState } from './PersonaEmptyState';
 import { PersonaSkeleton } from './PersonaSkeleton';
@@ -102,8 +119,10 @@ export struct FoldInspectorPanel {
   @Event onToggleFloatPulse: () => void = () => {};
   @Event onOpenShortcutsHud: () => void = () => {};
   @Event onFocusPane: () => void = () => {};
+  @Event onTabChanged: (tab: number) => void = (_tab: number) => {};
   @Local private env: NativeEnvironment = nativeEnvironment;
   @Local private liveView: NativeLiveView = nativeLiveView;
+  @Local private floatWindow: NativeFloatWindow = nativeFloatWindow;
   @Local private rootWidth: number = 0;
   @Local private rootTopVp: number = -1;
   @Local private workbenchTab: number = 0;
@@ -129,14 +148,147 @@ export struct FoldInspectorPanel {
   @Local private limitSheetKind: 'processes' | 'open_files' = 'processes';
   @Local private limitSheetFallback: MachineProblem | undefined = undefined;
   private telemetryRevision: number = 0;
+  @Local private swarmModel: SwarmBoardModel = new SwarmBoardModel();
+  @Local private swarmOwnerEpoch: number = 1;
+  private swarmController: SwarmFoldPollController | undefined = undefined;
+
+  @Monitor('model', 'detailModel')
+  swarmOwnerChanged(): void {
+    this.swarmOwnerEpoch += 1;
+  }
+
+  private swarmSelectionFromOwner(owner: ClientModel): SwarmSelectionInput | null {
+    const row = owner.selected;
+    if (!row || !((row.id || '').trim() || (row.session || '').trim())) return null;
+    return { kind: row.kind, id: row.id, session: row.session, machine: row.machine, data: row.data() };
+  }
+
+  private ensureSwarmController(): SwarmFoldPollController {
+    if (!this.swarmController) {
+      this.swarmController = new SwarmFoldPollController({
+        readContext: (): SwarmPollContext => {
+          const owner = this.activeOwner();
+          return {
+            ownerEpoch: this.swarmOwnerEpoch,
+            ownerScope: owner.scope(),
+            ownerGen: owner.connectionGeneration(),
+            connected: owner.connected,
+            demo: owner.demo,
+            selection: this.swarmSelectionFromOwner(owner)
+          };
+        },
+        isCurrentOwner: (ctx: SwarmPollContext): boolean => {
+          const owner = this.activeOwner();
+          return this.swarmOwnerEpoch === ctx.ownerEpoch && owner.owns(ctx.ownerGen, ctx.ownerScope);
+        },
+        refresh: async (ctx: SwarmPollContext, target: SwarmBoardTarget, preferIncremental: boolean): Promise<void> => {
+          const owner = this.activeOwner();
+          if (this.swarmOwnerEpoch !== ctx.ownerEpoch || !owner.owns(ctx.ownerGen, ctx.ownerScope)) return;
+          await this.swarmModel.refreshBoard(owner, target, preferIncremental, 200, ctx.demo);
+        },
+        readState: (): SwarmPollSnapshot => ({
+          unavailable: this.swarmModel.unavailable,
+          forbidden: this.swarmModel.forbidden,
+          present: !!(this.swarmModel.board && this.swarmModel.board.present),
+          active: !!(this.swarmModel.board && this.swarmModel.board.active),
+          errorCode: this.swarmModel.errorCode,
+          recoveryFailed: this.swarmModel.recoveryFailed,
+          consecutiveErrors: this.swarmModel.consecutiveErrors,
+          hasMore: this.swarmModel.hasPendingCatchup
+        }),
+        detach: (): void => {
+          this.swarmModel.detach();
+        },
+        reset: (): void => {
+          this.swarmModel.reset();
+        }
+      }, {
+        setTimeout: (fn: () => void, delayMs: number): number => setTimeout(fn, delayMs),
+        clearTimeout: (handle: number): void => {
+          clearTimeout(handle);
+        },
+        now: (): number => Date.now()
+      });
+    }
+    return this.swarmController;
+  }
 
   aboutToAppear(): void {
     this.workbenchTab = Math.max(0, Math.min(2, this.initialTab));
     this.followedWorkerKey = this.followedSelectionKey;
     if (this.followedWorkerKey) this.lastNonEmptyWorkerKey = this.followedWorkerKey;
+    this.ensureSwarmController().mount(this.workbenchTab === 0);
     if (this.workbenchTab === 2) {
       this.refreshMachinesTelemetry();
     }
+    this.publishFleetSwarmPulse();
+  }
+
+  aboutToDisappear(): void {
+    if (this.swarmController) {
+      this.swarmController.dispose();
+    } else {
+      this.swarmModel.reset();
+    }
+    const owner = this.activeOwner();
+    const activeEnv = this.floatWindow.syncHub.currentEnvelope;
+    if (
+      owner.profile.id &&
+      activeEnv !== null &&
+      activeEnv.ownerScope === owner.scope() &&
+      activeEnv.hubId === owner.profile.id
+    ) {
+      this.floatWindow.publishSwarmPulse(owner.scope(), owner.profile.id, 0, 0, 0);
+    }
+  }
+
+  @Computed get swarmSelectionKey(): string {
+    const owner = this.activeOwner();
+    return swarmSelectionDigest(
+      owner.scope(),
+      owner.connectionGeneration(),
+      owner.connected,
+      this.swarmSelectionFromOwner(owner),
+      owner.demo,
+      this.swarmOwnerEpoch
+    );
+  }
+
+  @Monitor('swarmSelectionKey')
+  swarmSelectionChanged(): void {
+    if (this.swarmController) {
+      this.swarmController.onSelectionChanged();
+    }
+  }
+
+  @Computed private get activeFleetSwarmText(): string {
+    const rows = this.activeFleetSessions();
+    const entries = collectAllFleetSwarmEntries(rows.map((row: ResourceRow): SwarmFleetRowInput => ({
+      key: row.key(),
+      machine: row.machine,
+      session: row.session,
+      id: row.id,
+      title: this.displaySessionTitle(row),
+      data: row.data()
+    })));
+    const summary = summarizeActiveFleetSwarms(entries);
+    if (summary.activeCount === 0) return '';
+    return tr('swarm_fleet_active_tally')
+      .replace(/\{count\}/g, String(summary.activeCount))
+      .replace(/\{working\}/g, String(summary.workingCount))
+      .replace(/\{total\}/g, String(summary.workerCount));
+  }
+
+  @Monitor('activeFleetSwarmText', 'floatWindow.syncRevision')
+  publishFleetSwarmPulse(): void {
+    const owner = this.activeOwner();
+    if (!owner.profile.id || this.floatWindow.syncHub.currentEnvelope === null) return;
+    const rows = this.activeFleetSessions();
+    const entries = collectAllFleetSwarmEntries(rows.map((row: ResourceRow): SwarmFleetRowInput => ({
+      key: row.key(), machine: row.machine, session: row.session, id: row.id, title: this.displaySessionTitle(row), data: row.data()
+    })));
+    const summary = summarizeActiveFleetSwarms(entries);
+    this.floatWindow.publishSwarmPulse(owner.scope(), owner.profile.id, summary.activeCount, summary.workingCount, summary.workerCount);
   }
 
   @Monitor('tabSignal', 'initialTab')
@@ -149,6 +301,10 @@ export struct FoldInspectorPanel {
 
   @Monitor('workbenchTab')
   workbenchTabChanged(): void {
+    this.onTabChanged(this.workbenchTab);
+    if (this.swarmController) {
+      this.swarmController.setVisible(this.workbenchTab === 0);
+    }
     if (this.workbenchTab === 1 && this.pendingWorkerReconcile) {
       this.applyWorkerWorkspaceSync();
     } else if (this.workbenchTab === 2) {
@@ -974,6 +1130,27 @@ export struct FoldInspectorPanel {
         }.width('100%').padding({ left: Tokens.spaceXxs, right: Tokens.spaceXxs })
       }
 
+      if (this.activeFleetSwarmText !== '') {
+        Row({ space: Tokens.spaceSm }) {
+          Circle().width(7).height(7).fill(Colors.working)
+          Text(this.activeFleetSwarmText)
+            .fontSize(Tokens.typeSize('label', this.isCompactPane))
+            .minFontScale(Tokens.typeMinScale('label'))
+            .maxFontScale(Tokens.typeMaxScale('label'))
+            .fontFeature(Tokens.tabularNumerals)
+            .fontColor(Colors.link)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: Tokens.spaceS, right: Tokens.spaceS, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
+        .borderRadius(Tokens.radiusControl)
+        .backgroundColor(Colors.accentWell)
+        .accessibilityGroup(true)
+        .id('fold.inspector.fleet_swarm_summary')
+      }
+
       if (this.prioritizedSessions().length > 0) {
         Column({ space: Tokens.spaceSm }) {
           ForEach(this.prioritizedSessions(), (row: ResourceRow) => {
@@ -1214,6 +1391,13 @@ export struct FoldInspectorPanel {
           .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: Tokens.radiusCard })
           .shadow(PhoneStyle.cardElevation(this.env.dark))
         }
+        if (this.swarmModel.hasVisibleBoard) {
+          SwarmBoardPanel({
+            swarmModel: this.swarmModel,
+            compact: this.isCompactPane,
+            triFoldExpanded: this.isTriFold
+          })
+        }
         this.fleetPulseCard()
         this.tokenUsageQuickCard()
       }.width('100%').padding({ left: Tokens.spaceM, right: Tokens.spaceM, bottom: Tokens.spaceXl })
@@ -1429,11 +1613,11 @@ export struct FoldInspectorPanel {
           .maxLines(1)
       }.width('100%')
       Stack({ alignContent: Alignment.Start }) {
-        Row().width('100%').height(6).borderRadius(3).backgroundColor(Colors.divider)
+        Row().width('100%').height(6).borderRadius(Tokens.radiusCapsule).backgroundColor(Colors.divider)
         Row()
           .width(String(Math.max(0, Math.min(100, percent))) + '%')
           .height(6)
-          .borderRadius(3)
+          .borderRadius(Tokens.radiusCapsule)
           .backgroundColor(tint)
       }.width('100%').height(6).clip(true)
     }.width('100%').id(identity)
@@ -1461,11 +1645,11 @@ export struct FoldInspectorPanel {
           .maxLines(1)
       }.width('100%')
       Stack({ alignContent: Alignment.Start }) {
-        Row().width('100%').height(6).borderRadius(3).backgroundColor(Colors.divider)
+        Row().width('100%').height(6).borderRadius(Tokens.radiusCapsule).backgroundColor(Colors.divider)
         Row()
           .width(String(Math.max(0, Math.min(100, w.percent))) + '%')
           .height(6)
-          .borderRadius(3)
+          .borderRadius(Tokens.radiusCapsule)
           .backgroundColor(w.percent >= 80 ? Colors.working : Colors.link)
       }.width('100%').height(6).clip(true)
     }.width('100%')
@@ -1712,7 +1896,7 @@ export struct FoldInspectorPanel {
       Row()
         .width(this.splitterDragging ? 4 : 3)
         .height(this.splitterDragging ? 52 : 36)
-        .borderRadius(2)
+        .borderRadius(Tokens.radiusCapsule)
         .backgroundColor(this.splitterDragging ? Colors.link : Colors.tertiary)
         .opacity(this.splitterDragging ? 1 : 0.72)
         .animation(Motion.press(this.env.reduceMotion))
@@ -1752,7 +1936,8 @@ export struct FoldInspectorPanel {
               this.masterWidthVp,
               this.detailMinVp
             );
-            if (Math.abs(snapped - this.lastDragWidth) >= 2) {
+            if (Math.abs(snapped - this.dragStartWidth) >= 2 &&
+              (Math.abs(snapped - this.lastDragWidth) >= 2 || findNearestInspectorDetent(snapped, 0) !== null)) {
               Haptics.selection();
             }
             this.splitterDragging = false;

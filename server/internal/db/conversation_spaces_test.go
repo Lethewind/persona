@@ -79,6 +79,39 @@ func TestConversationSpaces(t *testing.T) {
 	}
 }
 
+// The exact (machine, session) read keeps two computers' same-named sessions apart: a hidden note on one machine must
+// not answer for the visible note on the other, and an empty (assistant's own) note is still a present row.
+func TestConversationSpacesByRefs(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	if err := d.NoteConversationSpaces(ctx, []ConversationSpace{
+		{MachineID: "server", SessionID: "shared", Space: ""},
+		{MachineID: "box", SessionID: "shared", Space: "health"},
+		{MachineID: "server", SessionID: "hidden", Space: "health"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.ConversationSpacesByRefs(ctx, [][2]string{
+		{"server", "shared"},
+		{"box", "shared"},
+		{"server", "hidden"},
+		{"server", "missing"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[[2]string]string{
+		{"server", "shared"}: "",
+		{"box", "shared"}:    "health",
+		{"server", "hidden"}: "health",
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("spaces by refs = %v, want %v", got, want)
+	}
+	if got, err := d.ConversationSpacesByRefs(ctx, nil); err != nil || len(got) != 0 {
+		t.Fatalf("no refs = %v, %v", got, err)
+	}
+}
+
 // The retention catalog carries the newest durable activity and generation for each registered Space chat, and a
 // lookup by id or prefix also finds a history row whose space note is missing.
 func TestSpaceConversationCatalogAndRegistrationLookup(t *testing.T) {

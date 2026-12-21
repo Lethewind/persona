@@ -302,8 +302,12 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 	if !r.At.IsZero() && r.At.Before(now) {
 		at = r.At.UTC()
 	}
-	if agyModel != "" && scopeMatches && r.Source == HealthSourceSession && kind == ErrKindUsageLimit &&
-		!at.After(rec.ModelSucceededAt[stripNUL(agyModel)]) {
+	// A native agy turn under another account (#36260: the scopes differ only by the account folded in) is as old
+	// as it is: a model success since supersedes it, and a turn of an earlier account is not this one's, whatever
+	// scope it now carries (earlierAgyAccountTurn).
+	if agyModel != "" && rec != nil && r.Source == HealthSourceSession && kind == ErrKindUsageLimit &&
+		((scopeMatches || nativeAgyScope(launcher, rec.QuotaScope) && nativeAgyScope(launcher, r.Scope)) && !at.After(rec.ModelSucceededAt[stripNUL(agyModel)]) ||
+			rec.earlierAgyAccountTurn(r.Scope, at)) {
 		return keep(false)
 	}
 	if o := r.Observed; o != nil {
@@ -318,7 +322,8 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 			stale = rec == nil && !o.CheckedAt.IsZero() || rec != nil && (!rec.CheckedAt.Equal(o.CheckedAt) || rec.Rev != o.Rev)
 		}
 		if stale {
-			if !limited || kind != ErrKindUsageLimit {
+			// An answer from before an account switch (#36260) does not fold either: it is the previous account's.
+			if !limited || kind != ErrKindUsageLimit || rec.agyAccountMovedSince(*o) {
 				return keep(false)
 			}
 			changed := FoldLimit(rec, families, LimitResetOf(r, at))
@@ -392,6 +397,18 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 	}
 	if !scopeMatches {
 		rec.ModelSucceededAt = nil
+	}
+	if rec.AccountScope == "" {
+		// Until the computer lists one (forgetPreviousAgyAccountQuota): the account the record's evidence so far
+		// carried (a record stored before AccountScope), else this evidence's, which a turn also dates.
+		if known := old.agyAccount(); known != "" {
+			rec.AccountScope = known
+		} else if nativeAgyScope(launcher, r.Scope) {
+			rec.AccountScope = r.Scope
+			if r.Source == HealthSourceSession && !r.At.IsZero() {
+				rec.AccountSeenAt = at
+			}
+		}
 	}
 	if agyModel != "" && r.Ok {
 		rec.recordModelSuccess(agyModel, at)
@@ -537,6 +554,10 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 	}
 	if rec.State != HealthNotLoggedIn {
 		rec.SignedOutAt = time.Time{}
+	}
+	rec.RouteModel, rec.RouteWide = "", false
+	if !(target.multiProto && target.protocol != "") && rec.Kind == ErrKindModelRoute { // an endpoint's kind is not the record's
+		rec.RouteModel, rec.RouteWide = nextRouteModel(old, kind, r, r.Err)
 	}
 	rec.recordModelCooldown(r, at)
 	if r.Ok {
@@ -877,6 +898,9 @@ func (c *Component) RecordLauncherSessionLimit(ctx context.Context, machine stri
 	if lim.TurnErrorKind != proto.TurnErrorUsageLimit || lim.TurnError == "" {
 		return
 	}
+	if agy {
+		c.agyAccountTurnRead(ctx, machine, sess.Launcher, sess.QuotaScope(), lim.UpdatedAt)
+	}
 	now := time.Now()
 	obsModel := sessionObservedModel(&sess)
 	multiModel := !agy && c.IsMultiModelQuotaLauncher(ctx, machine, sess.Launcher, sess.Agent)
@@ -956,7 +980,7 @@ var startRequestErr = lazyre.New(`^directory .* does not exist$|^invalid launche
 // not broken, and its check, which runs it on the command line, would pass and clear any record of it.
 var startRefusalCodes = []string{"bad_request", "codex_needs_prompt", "codex_resume", "codex_read_only", "orca_resume", "open_elsewhere", "runtime_session",
 	"native_archive_failed", "native_archive_busy", "native_archive_live",
-	proto.CodeResumeUnknown, "identity_conflict", "ultracode_unsupported", "readonly_unsupported", proto.CodeDirectoryUntypable, proto.CodeNodeOutdated,
+	proto.CodeResumeUnknown, "identity_conflict", "ultracode_unsupported", "readonly_unsupported", proto.CodeDirectoryUntypable, proto.CodeDirectoryMissing, proto.CodeDirectoryUnavailable, proto.CodeNodeOutdated,
 	proto.CodeLauncherKindMissing, proto.CodeLauncherIncompatible, proto.CodeAgyCompanionOffline,
 	proto.CodeAgyPoolFull, proto.CodeAgyUpgrading, proto.CodeAgyColdStartTimeout,
 	proto.CodeWorkspaceStartInFlight, proto.CodeWorkspaceSessionActive}

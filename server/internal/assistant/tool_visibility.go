@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/foldadapt"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -138,7 +139,7 @@ func (s *Service) toolVisibilityRole(ctx context.Context, machine, session strin
 			return true
 		}
 		// The logical caller has already been mapped to the root by the tool entry point.
-		caller, ok := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated)
+		caller, ok := ctx.Value(logicalhistory.LogicalAuthenticatedKey{}).(logicalhistory.LogicalAuthenticated)
 		return ok && caller.Machine == machine && caller.Session == session && s.sameMachine(caller.PhysicalMachine, expected)
 	}
 	switch {

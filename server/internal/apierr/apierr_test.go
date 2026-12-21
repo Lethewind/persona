@@ -127,7 +127,7 @@ func TestCallNotFoundReason(t *testing.T) {
 // The hub localizes start refusals with no parameters for both a session's start_error and the HTTP response.
 func TestPlainStartRefusalLocalization(t *testing.T) {
 	for _, code := range []string{
-		"readonly_unsupported", "directory_untypable", "omp_options", proto.CodeAgyCompanionOffline,
+		"readonly_unsupported", "directory_untypable", "directory_missing", "directory_unavailable", "omp_options", proto.CodeAgyCompanionOffline,
 		proto.CodeAgyPoolFull, proto.CodeAgyUpgrading, proto.CodeAgyColdStartTimeout, proto.CodeAgyIncompatible,
 		proto.CodeWorkspaceStartInFlight, proto.CodeWorkspaceSessionActive,
 	} {
@@ -1143,4 +1143,15 @@ func TestNodeSendErrorMapping(t *testing.T) {
 			t.Fatalf("bare deadline: %d %v", status, body)
 		}
 	})
+}
+
+func TestAgyEligibilityRefusalLocalization(t *testing.T) {
+	for _, lang := range []i18n.Lang{i18n.En, i18n.Ja, i18n.Default} {
+		rec := httptest.NewRecorder()
+		err := &rpc.Error{Code: "not_delivered", Message: "refused before typing", Data: json.RawMessage(`{"reason":"agy_eligibility","delivered":"none","retryable":false}`)}
+		body := call(t, langWriter{rec, lang}, rec, err)
+		if body["error"] != i18n.T(lang, "rpc-errors.agy_eligibility") || body["delivered"] != "none" || body["retryable"] != false {
+			t.Errorf("%s: %d %v", lang, rec.Code, body)
+		}
+	}
 }

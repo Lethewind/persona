@@ -200,8 +200,15 @@ export struct SpacesSheet {
     const winId = nativeHarmonyShare.resolveWindowId(this.getUIContext());
     if (winId <= 0) return;
     nativeHarmonyShare.register(this.harmonyShareId, winId, async () => {
+      const owner = this.model;
+      if (!this.mounted) {
+        return { clarifyMessage: tr('harmony_share_empty') };
+      }
+      if (owner.demo) {
+        return { clarifyMessage: tr('harmony_share_demo_blocked') };
+      }
       const track = this.activeTrack;
-      if (!this.mounted || this.mode !== 'home' || !track) {
+      if (this.mode !== 'home' || !track) {
         return { clarifyMessage: tr('harmony_share_select_space') };
       }
       const title = trackDisplayName(track);

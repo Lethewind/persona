@@ -85,10 +85,13 @@ func (s *Service) enqueueTodoWake(ctx context.Context, g superviseSignal, covers
 	if g.ClosedChildren != nil {
 		covers = append(covers, wakeDeliveryKey(superviseSignal{Todo: g.Todo, Kind: sigParentCloseout, Key: g.ClosedChildren.Key}))
 	}
-	if _, inserted, err := box.Enqueue(ctx, key, g, covers...); err != nil {
+	if entry, inserted, err := box.Enqueue(ctx, key, g, covers...); err != nil {
 		return err
 	} else if inserted {
 		s.signal(g)
+	} else if g.Kind == sigTodoReady && entry.State() == todoruntime.Acked() {
+		// Repair a missed wait write on replay without repeating the notification.
+		return s.releaseAfterWait(ctx, g, entry.Predates)
 	}
 	return nil
 }

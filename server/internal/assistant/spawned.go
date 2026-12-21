@@ -187,10 +187,11 @@ func (s *Service) relayOrQueueOn(ctx context.Context, machine, to string, msg re
 		machine = s.directionMachine(ctx, s.settings(ctx), to)
 	}
 	c, ok := s.session(ctx, machine, to)
-	if !ok || c.Status == proto.StatusWorking || c.Starting || s.relayWaits(to, msg) {
+	suppress := ok && s.conversationExecutionView(machine, to, c, false).SuppressDirectSend()
+	if !ok || c.Status == proto.StatusWorking || c.Starting || suppress || s.relayWaits(to, msg) {
 		if s.queueRelay(to, msg) > 0 {
 			s.publish(ctx) // shown waiting above its composer
-			if ok {
+			if ok && !suppress {
 				if c.Status != proto.StatusWorking && !c.Starting {
 					s.drainRelays(machine, []proto.Session{c})
 				} else {

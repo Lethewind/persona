@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -66,6 +67,19 @@ type Host interface {
 	AppLang(ctx context.Context, lang string) i18n.Lang
 }
 
+// poolReservationStore persists execution-pool concurrency reservations across manager restarts (optional on Host.Settings()).
+type poolReservationStore interface {
+	PutExecutionPoolReservation(ctx context.Context, reservationKey, poolKey, groupName string, ttl time.Duration) error
+	DeleteExecutionPoolReservation(ctx context.Context, reservationKey string) error
+	DeleteExpiredExecutionPoolReservation(ctx context.Context, reservationKey string) error
+	ListExecutionPoolReservations(ctx context.Context, each func(reservationKey, poolKey, groupName, holder string, writerEpoch int64, remaining time.Duration)) error
+}
+
+type poolRestoreFlight struct {
+	done chan struct{}
+	err  error
+}
+
 // Service is the module's layer on one manager (internal/execpoolhost.Layer).
 type Service struct {
 	h    Host
@@ -75,6 +89,17 @@ type Service struct {
 	resMu          sync.Mutex
 	reservations   map[assistantwire.ExecutionPoolReservationID]*poolReservation
 	reservationTTL time.Duration
+	restoreMu      sync.Mutex
+	restoreFlight  *poolRestoreFlight
+	restored       atomic.Bool
+}
+
+func (s *Service) reservationStore() poolReservationStore {
+	if s.h != nil {
+		st, _ := s.h.Settings().(poolReservationStore)
+		return st
+	}
+	return nil
 }
 
 // New makes the module's layer on h.

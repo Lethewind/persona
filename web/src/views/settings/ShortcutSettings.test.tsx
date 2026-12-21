@@ -5,7 +5,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { initI18n } from "../../i18n";
-import { getBindings, getConfigured, resetAllBindings, setShortcutEnabled } from "../../lib/shortcuts";
+import { getBindings, getConfigured } from "../../lib/shortcuts";
+import { resetAllBindings, setShortcutEnabled } from "../../lib/shortcuts-edit";
 import { ShortcutSettings } from "./ShortcutSettings";
 
 let host: HTMLDivElement;

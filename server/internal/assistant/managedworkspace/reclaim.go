@@ -182,18 +182,7 @@ func (c Component) reclaimClosed(ctx context.Context, st reclaimStore, candidate
 		return skip(problem("unsupported"))
 	}
 	if r.ReclaimClaim == nil {
-		if len(r.Uses) != 0 {
-			if err := c.ReleaseStoppedUses(ctx, &r, "", false); err != nil {
-				return skip(problem("worktree_in_use").WithReason(err))
-			}
-			current, err := c.TaskWorkspace(ctx, source.TodoID, r.OperationID)
-			if err != nil || current == nil {
-				return err
-			}
-			r = *current
-			candidate = taskworkspace.NewReclaimCandidate(r, closedAt)
-		}
-		if len(r.Uses) != 0 {
+		if !r.OnlyLaunchUses() || c.host.TaskStartOnWay(source.TodoID) {
 			return skip(problem("worktree_in_use"))
 		}
 		// Establish that the operation has a physical receipt before fencing
@@ -219,6 +208,9 @@ func (c Component) reclaimClosed(ctx context.Context, st reclaimStore, candidate
 	}
 	var merges []taskworkspace.MergeProof
 	if !abort {
+		if c.host.TaskStartOnWay(source.TodoID) {
+			return skip(problem("worktree_in_use"))
+		}
 		claimed, evidence, err := st.ClaimWorkspaceReclaim(ctx, candidate, window)
 		if err != nil {
 			return err
@@ -230,7 +222,7 @@ func (c Component) reclaimClosed(ctx context.Context, st reclaimStore, candidate
 		return nil
 	}
 	req := r.Request()
-	req.Reclaim = &taskworkspace.ReclaimRequest{Attempt: r.ReclaimClaim.Attempt, Abort: abort, Merges: merges}
+	req.Reclaim = &taskworkspace.ReclaimRequest{Attempt: r.ReclaimClaim.Attempt, Abort: abort, Merges: merges, ReconcileLaunches: !abort}
 	result, err := c.call(ctx, taskworkspace.ReclaimMethod, req)
 	if err != nil {
 		result.Error = err.(*taskworkspace.Problem)

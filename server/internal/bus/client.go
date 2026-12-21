@@ -7,12 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/causaltrace"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -62,19 +67,44 @@ type Client struct {
 	StopWhenRevoked bool
 	// StopWhenRejected also accepts a legacy plain refusal when StopWhenRevoked is enabled.
 	StopWhenRejected bool
+	// StopWhenSuperseded returns ErrSuperseded from Run in enforce mode so callers can
+	// tear down devices, extensions, DB pools, and writer leases before standing by.
+	StopWhenSuperseded bool
+	// EpochMode overrides PERSONA_BUS_EPOCH_MODE when non-nil.
+	EpochMode func() EpochMode
+	// OnSuperseded runs when enforce mode yields on a structured CloseReplaced (4001).
+	OnSuperseded func(ReplacedInfo)
+	// OnHelloError observes any coded *rpc.Error returned by HelloMethod before retry handling.
+	OnHelloError func(*rpc.Error)
+	// OnWake runs synchronously after pause detects system sleep/wake and BEFORE the next dial to the hub.
+	// A non-nil error defers reconnect (retrying with backoff until verified or ctx ends).
+	OnWake func(context.Context) error
 	// Uncompressed skips permessage-deflate for local services.
 	Uncompressed bool
 	// ManagerLanes enables framing for a manager that offers assistantwire.CapabilityBusLanes in HelloParams.
 	ManagerLanes bool
+	// QueryNodeTraces optionally fans out MethodDebugTraceQuery to connected worker nodes.
+	QueryNodeTraces func(ctx context.Context, q assistantwire.TraceQuery) ([]assistantwire.TraceSpan, []assistantwire.TraceSourceStatus, bool)
+	// TraceRing optionally overrides causaltrace.Default() for tests.
+	TraceRing *causaltrace.Ring
 
 	// Tests can override the probe schedule, message limit, and wall clock.
 	probeOver, probeEvery time.Duration
 	maxMessage            int
 	wallNow               func() time.Time
 
-	mu   sync.Mutex
-	peer *rpc.Peer     // the connection that said its handshake; nil between connections
-	up   chan struct{} // closed while peer is set
+	instanceTagOnce    sync.Once
+	instanceTagVal     string
+	currentEpoch       atomic.Int64
+	observedSuperseded atomic.Int64
+	enforcedStandby    atomic.Int64
+	inStandby          atomic.Bool
+
+	mu           sync.Mutex
+	peer         *rpc.Peer     // the connection that said its handshake; nil between connections
+	up           chan struct{} // closed while peer is set
+	lastReplaced ReplacedInfo
+	resumeCh     chan struct{}
 }
 
 func orDefault[T ~int | ~int64](d, def T) T {
@@ -90,7 +120,79 @@ func (c *Client) logf(format string, args ...any) {
 	}
 }
 
-// Run keeps the connection up until ctx ends, and returns ctx's error (or ErrRevoked, with StopWhenRevoked).
+func (c *Client) slog() *slog.Logger {
+	return causaltrace.NewLogfAdapter(c.logf, "bus")
+}
+
+// InstanceTag returns this client's stable per-instance tag sent in X-Persona-Bus-Instance.
+func (c *Client) InstanceTag() string {
+	c.instanceTagOnce.Do(func() {
+		c.instanceTagVal = newInstanceTag()
+	})
+	return c.instanceTagVal
+}
+
+func (c *Client) epochMode() EpochMode {
+	if c.EpochMode != nil {
+		return c.EpochMode()
+	}
+	return EpochModeFromEnv()
+}
+
+// EpochStats returns a point-in-time snapshot of this client's bus_epoch fencing counters.
+func (c *Client) EpochStats() EpochStats {
+	c.mu.Lock()
+	last := c.lastReplaced
+	c.mu.Unlock()
+	return EpochStats{
+		mode:               c.epochMode(),
+		instanceTag:        c.InstanceTag(),
+		currentEpoch:       c.currentEpoch.Load(),
+		observedSuperseded: c.observedSuperseded.Load(),
+		enforcedStandby:    c.enforcedStandby.Load(),
+		inStandby:          c.inStandby.Load(),
+		lastReplaced:       last,
+	}
+}
+
+// ResumeStandby wakes a client parked in in-process standby (StopWhenSuperseded == false) so it
+// attempts to reconnect. Reports true when a standby waiter was woken.
+func (c *Client) ResumeStandby() bool {
+	c.mu.Lock()
+	ch := c.resumeCh
+	c.resumeCh = nil
+	c.mu.Unlock()
+	if ch != nil {
+		close(ch)
+		return true
+	}
+	return false
+}
+
+func (c *Client) waitStandby(ctx context.Context) error {
+	resume := make(chan struct{})
+	c.mu.Lock()
+	c.resumeCh = resume
+	c.inStandby.Store(true)
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.inStandby.Store(false)
+		if c.resumeCh == resume {
+			c.resumeCh = nil
+		}
+		c.mu.Unlock()
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-resume:
+		c.slog().Info("resumed from superseded standby; reconnecting", slog.String("event", "standby_resumed"))
+		return nil
+	}
+}
+
+// Run keeps the connection up until ctx ends, and returns ctx's error (or ErrRevoked / ErrSuperseded when configured).
 func (c *Client) Run(ctx context.Context) error {
 	if c.HelloMethod == "" {
 		return errors.New("bus: the client has no HelloMethod")
@@ -101,15 +203,58 @@ func (c *Client) Run(ctx context.Context) error {
 	reach := c.prober()
 	for {
 		began := time.Now()
-		helloed, err := c.session(ctx)
+		sessionWallBegan := c.wallTime(began)
+		helloed, sessionEpoch, err := c.runSession(ctx)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if helloed && time.Since(began) >= stableAfter {
+		afterSession := time.Now()
+		sessionElapsed := afterSession.Sub(began)
+		sessionWallElapsed := c.wallTime(afterSession).Sub(sessionWallBegan)
+		sessionSlept := sessionWallElapsed > sessionElapsed && sessionWallElapsed-sessionElapsed > sleepThreshold
+		if helloed && sessionElapsed >= stableAfter {
 			delay = first
 		}
+		var rep *replacedError
+		if errors.As(err, &rep) && ShouldSupersede(rep.parsed, c.InstanceTag(), sessionEpoch, helloed) {
+			c.mu.Lock()
+			c.lastReplaced = rep.parsed
+			c.mu.Unlock()
+			if c.epochMode().IsObserve() {
+				c.observedSuperseded.Add(1)
+				c.slog().Warn("[observe] would enter standby",
+					slog.String("event", "superseded_observe"),
+					slog.Int64("epoch", rep.parsed.Epoch()),
+					slog.Int64("mine_epoch", sessionEpoch),
+					slog.String("by", rep.parsed.By()),
+					slog.String("reason", rep.reason),
+				)
+			} else {
+				c.enforcedStandby.Add(1)
+				c.slog().Warn("[enforce] standing by to break 4001 loop",
+					slog.String("event", "superseded_enforce"),
+					slog.Int64("epoch", rep.parsed.Epoch()),
+					slog.Int64("mine_epoch", sessionEpoch),
+					slog.String("by", rep.parsed.By()),
+				)
+				if c.OnSuperseded != nil {
+					c.OnSuperseded(rep.parsed)
+				}
+				if c.StopWhenSuperseded {
+					return fmt.Errorf("%w: %s", ErrSuperseded, rep.reason)
+				}
+				if err := c.waitStandby(ctx); err != nil {
+					return err
+				}
+				delay = first
+				continue
+			}
+		}
 		if c.StopWhenRevoked && (errors.Is(err, ErrRevoked) || c.StopWhenRejected && errors.Is(err, ErrRejected)) {
-			c.logf("bus: the hub refused this token: %v; not trying again", err)
+			c.slog().Warn("the hub refused this token; not trying again",
+				slog.String("event", "token_revoked"),
+				slog.Any("reason", err),
+			)
 			if !errors.Is(err, ErrRevoked) {
 				err = fmt.Errorf("%w (%v)", ErrRevoked, err)
 			}
@@ -122,14 +267,44 @@ func (c *Client) Run(ctx context.Context) error {
 		} else {
 			delay += min(delay, most-delay)
 		}
-		c.logf("bus: the connection to the hub ended: %v; again in %s", err, wait)
-		slept, err := c.pause(ctx, wait, reach, rejected)
-		if err != nil {
-			return err
+		c.slog().Warn(fmt.Sprintf("the connection to the hub ended; again in %s", wait),
+			slog.String("event", "disconnected"),
+			slog.Duration("wait", wait),
+			slog.Int64("wait_ms", wait.Milliseconds()),
+			slog.Bool("rejected", rejected),
+			slog.Any("reason", err),
+		)
+		slept := sessionSlept && !rejected
+		if !slept {
+			slept, err = c.pause(ctx, wait, reach, rejected)
+			if err != nil {
+				return err
+			}
 		}
 		if slept {
 			delay = first
-			c.logf("bus: the computer slept; reconnecting now")
+			c.slog().Info("the computer slept; reconnecting now", slog.String("event", "sleep_wake"))
+			if c.OnWake != nil {
+				for {
+					werr := c.OnWake(ctx)
+					if werr == nil {
+						break
+					}
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					wait := delay
+					delay += min(delay, most-delay)
+					c.slog().Warn("wake verification failed; deferring hub reconnect",
+						slog.String("event", "sleep_wake_verify_failed"),
+						slog.Duration("wait", wait),
+						slog.Any("reason", werr),
+					)
+					if _, perr := c.pause(ctx, wait, nil, true); perr != nil {
+						return perr
+					}
+				}
+			}
 		}
 	}
 }
@@ -193,7 +368,7 @@ func (c *Client) pause(ctx context.Context, d time.Duration, reach func(context.
 				return true, nil
 			}
 			if recovered {
-				c.logf("bus: the hub answers again; trying now")
+				c.slog().Info("the hub answers again; trying now", slog.String("event", "hub_recovered"))
 				return false, nil
 			}
 		}
@@ -254,41 +429,58 @@ func HTTPURL(hub, path string) (string, error) {
 
 // session is one connection: dial, handshake, serve until it drops. helloed: the handshake went through.
 func (c *Client) session(ctx context.Context) (helloed bool, err error) {
+	helloed, _, err = c.runSession(ctx)
+	return helloed, err
+}
+
+func (c *Client) runSession(ctx context.Context) (helloed bool, sessionEpoch int64, err error) {
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	mode := websocket.CompressionContextTakeover
 	if c.Uncompressed {
 		mode = websocket.CompressionDisabled
 	}
-	ws, err := upgrade(sctx, c.Hub, c.Token, c.HTTPClient, Path, "", mode, false)
+	ws, err := upgradeWithInstance(sctx, c.Hub, c.Token, c.HTTPClient, Path, "", mode, false, c.InstanceTag())
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	defer ws.CloseNow()
 	limit := orDefault(c.maxMessage, MaxMessage)
 	conn := newConn(sctx, ws, int64(limit))
 	p := rpc.New("s", conn)
-	p.ReadLimit, p.WriteLimit = limit, limit
+	ApplyLimits(p, limit, "client", c.logf)
 	p.AcceptTrace = true // the hub's is the one trace a program here continues (rpc.CallerTrace)
-	p.OnWriteRejected = func(kind, op string, size, max int) {
-		c.logf("bus: rejected outgoing %s %s: %d bytes (limit %d)", kind, op, size, max)
-	}
 	p.OnRequest, p.OnEvent, p.Cancels = c.OnRequest, c.OnEvent, c.Cancels
 	if c.ManagerLanes {
 		EnableManagerLanes(p)
 		enableManagerReplies(p)
 		// The manager is the sole initiator of an upgrade, after reading the hub's hello.
 		p.AcceptLanes = func() bool { return false }
-		answer := p.OnRequest
-		p.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
-			if method == MethodPing {
+	}
+	answer := p.OnRequest
+	p.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+		switch method {
+		case MethodPing:
+			if c.ManagerLanes {
 				return struct{}{}, nil
 			}
-			if answer == nil {
-				return nil, fmt.Errorf("no handler for %s", method)
-			}
-			return answer(ctx, method, params)
+		case assistantwire.MethodDebugGoroutineDump:
+			return captureGoroutineDump(), nil
+		case assistantwire.MethodDebugTraceQuery:
+			return c.handleTraceQuery(ctx, params)
 		}
+		if answer == nil {
+			return nil, fmt.Errorf("no handler for %s", method)
+		}
+		spanCtx, endSpan := causaltrace.StartSpan(ctx, c.TraceRing, causaltrace.ProcessManager, c.InstanceTag(), "bus", method, rpc.CallerTrace(ctx), string(rpc.CallerLineage(ctx)))
+		res, reqErr := answer(spanCtx, method, params)
+		errCode := ""
+		var re *rpc.Error
+		if errors.As(reqErr, &re) {
+			errCode = re.Code
+		}
+		endSpan(reqErr, errCode)
+		return res, reqErr
 	}
 	onHello := c.OnHello
 	if c.OnConnecting != nil {
@@ -299,7 +491,7 @@ func (c *Client) session(ctx context.Context) (helloed bool, err error) {
 	go func() {
 		err := conn.Keepalive(sctx, p, orDefault(c.PingEvery, PingEvery), orDefault(c.PingTimeout, PingTimeout))
 		if sctx.Err() == nil {
-			c.logf("bus: %v: hanging up", err)
+			c.slog().Warn("keepalive failed; hanging up", slog.String("event", "keepalive_timeout"), slog.Any("reason", err))
 			_ = ws.CloseNow()
 		}
 	}()
@@ -312,36 +504,54 @@ func (c *Client) session(ctx context.Context) (helloed bool, err error) {
 	hctx, hcancel := context.WithTimeout(sctx, HelloTimeout)
 	err = p.Call(hctx, c.HelloMethod, params, &res)
 	if err != nil {
+		var coded *rpc.Error
+		if errors.As(err, &coded) && c.OnHelloError != nil {
+			c.OnHelloError(coded)
+		}
 		err = helloError(err, p, served, sctx, hctx)
 		hcancel()
-		return false, fmt.Errorf("%s: %w", c.HelloMethod, err)
+		return false, 0, fmt.Errorf("%s: %w", c.HelloMethod, err)
 	}
 	hcancel()
+	var epochReply assistantwire.BusEpochHello
+	_ = json.Unmarshal(res, &epochReply)
+	sessionEpoch = epochReply.BusEpoch
+	c.currentEpoch.Store(sessionEpoch)
 	if c.ManagerLanes {
 		c.upgradeManagerLanes(sctx, p, res)
 	}
 	if onHello != nil {
 		if err := onHello(res); err != nil {
-			return false, err
+			return false, sessionEpoch, err
 		}
 	}
 	c.setPeer(p)
 	defer c.setPeer(nil)
 	select {
 	case err := <-served:
-		return true, closeReason(err)
+		return true, sessionEpoch, closeReason(err)
 	case <-p.Done():
 		// A service can close its peer while Serve is still in a handler. Retire the socket immediately.
-		return true, closeReason(cmp.Or(p.Err(), rpc.ErrClosed))
+		return true, sessionEpoch, closeReason(cmp.Or(p.Err(), rpc.ErrClosed))
 	}
 }
 
-// helloError preserves a refusal or explicit revocation that raced with the handshake write.
+// helloError preserves a refusal, revocation, or CloseReplaced that raced with the handshake.
 func helloError(err error, p *rpc.Peer, served <-chan error, sctx, hctx context.Context) error {
 	var coded *rpc.Error
 	if errors.As(err, &coded) {
-		if coded.Code == CodeWrongIdentity {
+		switch coded.Code {
+		case CodeWrongIdentity:
 			return fmt.Errorf("%w: %s", ErrRejected, coded.Message)
+		case CodeTokenRevoked:
+			return fmt.Errorf("%w: %s", ErrRevoked, coded.Message)
+		case CodeStaleConnection:
+			if parsed := ParseReplacedReason(coded.Message); parsed.HasEpoch() {
+				return &replacedError{reason: coded.Message, parsed: parsed, cause: err}
+			}
+			if ceErr := waitCloseReplaced(p, served, sctx, hctx); ceErr != nil {
+				return ceErr
+			}
 		}
 		return err
 	}
@@ -372,6 +582,26 @@ func helloError(err error, p *rpc.Peer, served <-chan error, sctx, hctx context.
 	return err
 }
 
+func waitCloseReplaced(p *rpc.Peer, served <-chan error, sctx, hctx context.Context) error {
+	var ce websocket.CloseError
+	if perr := p.Err(); perr != nil && errors.As(perr, &ce) && ce.Code == CloseReplaced {
+		return closeReason(perr)
+	}
+	if sctx.Err() != nil || hctx.Err() != nil {
+		return nil
+	}
+	select {
+	case serr := <-served:
+		if serr != nil && errors.As(serr, &ce) && ce.Code == CloseReplaced {
+			return closeReason(serr)
+		}
+	case <-time.After(2 * time.Second):
+	case <-hctx.Done():
+	case <-sctx.Done():
+	}
+	return nil
+}
+
 // closeReason says why the hub closed the connection: a revoked token or a refused handshake is ErrRejected.
 func closeReason(err error) error {
 	var ce websocket.CloseError
@@ -384,7 +614,7 @@ func closeReason(err error) error {
 	case CloseRefused:
 		return fmt.Errorf("%w: %s", ErrRejected, ce.Reason)
 	case CloseReplaced:
-		return fmt.Errorf("replaced by a newer connection: %s", ce.Reason)
+		return &replacedError{reason: ce.Reason, parsed: ParseReplacedReason(ce.Reason), cause: err}
 	}
 	return err
 }
@@ -434,16 +664,29 @@ func (c *Client) Call(ctx context.Context, method string, params, out any) error
 	if p == nil {
 		return ErrOffline
 	}
+	ctx = rpc.WithTraceIfUnset(ctx, causaltrace.TraceparentOf(ctx))
+	ctx = rpc.WithLineageIfUnset(ctx, rpc.LineageID(causaltrace.LineageOf(ctx)))
 	return p.Call(ctx, method, params, out)
 }
 
 // Notify sends the hub a one-way event on the current connection (ErrOffline while there is none).
 func (c *Client) Notify(event string, params any) error {
+	return c.NotifyContext(context.Background(), event, params)
+}
+
+// NotifyContext sends the hub a one-way event on the current connection (ErrOffline while there is none),
+// propagating any active causal traceparent and lineage_id from ctx onto the wire envelope.
+func (c *Client) NotifyContext(ctx context.Context, event string, params any) error {
 	p := c.Peer()
 	if p == nil {
 		return ErrOffline
 	}
-	return p.Notify(event, params)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx = rpc.WithTraceIfUnset(ctx, causaltrace.TraceparentOf(ctx))
+	ctx = rpc.WithLineageIfUnset(ctx, rpc.LineageID(causaltrace.LineageOf(ctx)))
+	return p.NotifyContext(ctx, event, params)
 }
 
 const (
@@ -470,4 +713,19 @@ func CredentialRevoked(ctx context.Context, call func(context.Context, string, a
 	var status CredentialStatus
 	err := call(ctx, MethodCredentialRevoked, DeviceCredential{ID: id}, &status)
 	return status.Revoked, err
+}
+
+// maxGoroutineDumpBytes bounds assistant.debug.goroutine_dump replies so control-lane dumps
+// stay within bus message limits and avoid unbounded allocations during goroutine leaks.
+const maxGoroutineDumpBytes = 128 << 10
+
+func captureGoroutineDump() assistantwire.GoroutineDumpResult {
+	buf := make([]byte, maxGoroutineDumpBytes)
+	n := runtime.Stack(buf, true)
+	return assistantwire.GoroutineDumpResult{
+		Stack:      string(buf[:n]),
+		Goroutines: runtime.NumGoroutine(),
+		Truncated:  n == len(buf),
+		CapturedAt: time.Now().UTC(),
+	}
 }

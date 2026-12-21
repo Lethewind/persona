@@ -18,11 +18,12 @@ import (
 // kept in the order it asked.
 type fakeHost struct {
 	*platformtest.FakeBase
-	hubKeeps bool
-	window   time.Duration
-	live     map[string]time.Time
-	journal  bool
-	asked    []string
+	hubKeeps     bool
+	window       time.Duration
+	live         map[string]time.Time
+	journal      bool
+	recordEndErr error
+	asked        []string
 }
 
 var _ Host = (*fakeHost)(nil)
@@ -94,7 +95,7 @@ func (h *fakeHost) RecordEnd(ix proto.Interaction, status string, _ *proto.Resol
 
 func (h *fakeHost) RecordEndBy(ix proto.Interaction, status, by string, _ *proto.Resolution) error {
 	h.asked = append(h.asked, "end "+ix.ID+" "+status+" by "+by)
-	return nil
+	return h.recordEndErr
 }
 
 func (h *fakeHost) RestoresItself(ix proto.Interaction) bool { return ix.ToolName == "restores_itself" }

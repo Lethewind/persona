@@ -231,7 +231,7 @@ func TestPhotoNoteRule(t *testing.T) {
 func TestDropPhotosRemovesCitationsAndRenumbers(t *testing.T) {
 	m := &Minutes{
 		Points:    []Point{{Text: "p1", Photo: 1}, {Text: "p2"}},
-		Decisions: []Item{{Text: "d1", Photo: 1}, {Text: "d2"}},
+		Decisions: []Point{{Text: "d1", Photo: 1}, {Text: "d2", Who: "Ada"}},
 		Actions:   []Action{{ID: "a1", What: "x", Photo: 1}, {ID: "a2", What: "y"}},
 		Open:      []Item{{Text: "o1", Photo: 1}, {Text: "o2"}},
 	}
@@ -239,7 +239,7 @@ func TestDropPhotosRemovesCitationsAndRenumbers(t *testing.T) {
 	if len(m.Points) != 1 || m.Points[0].Text != "p2" {
 		t.Fatalf("points = %+v", m.Points)
 	}
-	if len(m.Decisions) != 1 || m.Decisions[0].Text != "d2" {
+	if len(m.Decisions) != 1 || m.Decisions[0].Text != "d2" || m.Decisions[0].Who != "Ada" {
 		t.Fatalf("decisions = %+v", m.Decisions)
 	}
 	if len(m.Open) != 1 {

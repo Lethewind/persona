@@ -46,6 +46,17 @@ func TestTodoAfterReadyPromptRendering(t *testing.T) {
 		}
 	}
 
+	if !strings.Contains(got, "未自动启动") || !strings.Contains(worker, "not auto-started") {
+		t.Fatal("unstarted task lost its dispatch guidance")
+	}
+	entry.TodoReady.ResumeAgent = true
+	got = RenderSupervise(Supervise{Entries: []SuperviseEntry{entry}})
+	worker = RenderWorkerSupervise([]SuperviseEntry{entry})
+	if !strings.Contains(got, "agent_send 让原 Agent 继续，不要重新派发") || strings.Contains(got, "未自动启动") ||
+		!strings.Contains(worker, "agent_send to continue with the linked Agent. Do not dispatch another Agent") || strings.Contains(worker, "not auto-started") {
+		t.Fatalf("linked Agent received dispatch guidance: %s / %s", got, worker)
+	}
+
 	// The delivered level keeps the same signal kind but says owner verification is still pending.
 	delivered := SuperviseEntry{
 		ID:    "todo_dep2",

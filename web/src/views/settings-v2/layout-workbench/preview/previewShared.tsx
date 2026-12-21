@@ -43,7 +43,10 @@ export function entryOf(region: ResolvedWorkbenchRegion, id: string): ResolvedWo
 }
 
 export function isEntryShown(entry: ResolvedWorkbenchItem | undefined, showHidden: boolean): boolean {
-  return Boolean(entry && (entry.visibility !== "hidden" || showHidden));
+  return Boolean(
+    entry &&
+      (entry.item.id === "core/message.background-activity" || entry.visibility !== "hidden" || showHidden),
+  );
 }
 
 export function PreviewZone({

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -5,7 +7,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -25,14 +26,7 @@ func TestManagedLauncherNamedLikeARuntimeProviderIsNotTheRuntimes(t *testing.T) 
 		}
 		return map[string]any{"ok": true}, nil
 	}
-	launcherCache.Lock()
-	launcherCache.at, launcherCache.list = time.Now(), []proto.Launcher{{Name: "claude"}}
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = time.Time{}, nil
-		launcherCache.Unlock()
-	})
+	shellLaunchersOf(t, proto.Launcher{Name: "claude"})
 	if n.runtimeOf("dsh") == nil {
 		t.Fatal("the runtime's own launcher: the runtime runs it")
 	}
@@ -56,14 +50,7 @@ func TestEngineRuntimeProvidersNeedTheHostEnabled(t *testing.T) {
 	hello := dshHello()
 	hello["runtime"], hello["launcher"] = proto.EnginePaseo, "cc-relay"
 	dialRuntime(t, n, hello)
-	launcherCache.Lock()
-	launcherCache.at, launcherCache.list = time.Now(), []proto.Launcher{{Name: "claude"}}
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = time.Time{}, nil
-		launcherCache.Unlock()
-	})
+	shellLaunchersOf(t, proto.Launcher{Name: "claude"})
 	names := func() []string {
 		raw, err := nodeCall(t, n, "launchers.list", map[string]any{})
 		if err != nil {
@@ -86,13 +73,6 @@ func TestEngineRuntimeProvidersNeedTheHostEnabled(t *testing.T) {
 	if got := names(); len(got) != 2 || got[1] != "cc-relay" || n.runtimeOf("cc-relay") == nil {
 		t.Fatalf("Paseo enabled: listed %v", got)
 	}
-}
-
-// enablePaseo makes Paseo one of n's hosts: its runtime's providers are offered and started only then.
-func enablePaseo(n *Node) {
-	n.eng.mu.Lock()
-	n.eng.set = &proto.EngineChoice{Hosts: []string{proto.EngineHerdr, proto.EnginePaseo}, Default: proto.EngineHerdr}
-	n.eng.mu.Unlock()
 }
 
 // With Paseo as the start's host, a managed launcher named like one of Paseo's providers starts on that provider:

@@ -56,6 +56,21 @@ type PRFollowup struct {
 	WatchUpdatedAt *time.Time `json:"watch_updated_at,omitempty"`
 }
 
+// UnreadableRecheck is the least time a subscription whose PR no code host reads (PRFollowupReasonUnsupportedHost)
+// waits before it is polled again (#36291): such a host rarely gains a reader in between, while every poll is a
+// code-host lookup and a write.
+const UnreadableRecheck = time.Hour
+
+// Recheck is how long after its last poll f is polled again, every being the sweep's usual cadence (0: on every
+// sweep). A subscription no code host reads waits at least UnreadableRecheck; one whose host is only not connected
+// keeps the usual cadence, so it resumes soon after the host is connected.
+func (f PRFollowup) Recheck(every time.Duration) time.Duration {
+	if every > 0 && f.WatchReason == PRFollowupReasonUnsupportedHost {
+		return max(every, UnreadableRecheck)
+	}
+	return every
+}
+
 // EffectiveWatchStatus returns PRFollowupWatchActive for legacy rows whose WatchStatus is empty.
 func (f PRFollowup) EffectiveWatchStatus() string {
 	if f.WatchStatus == "" {

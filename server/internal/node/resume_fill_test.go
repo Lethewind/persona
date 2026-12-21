@@ -46,21 +46,6 @@ func TestFillResumeKeepsWhatTheSessionRanWith(t *testing.T) {
 	}
 }
 
-// withFreshLaunchers has this computer's launcher list hold list, fresh (no rescan of the login shell starts), for
-// one test; managed launchers stay as the node has them.
-func withFreshLaunchers(t *testing.T, list []proto.Launcher) {
-	t.Helper()
-	launcherCache.Lock()
-	oldAt, oldList := launcherCache.at, launcherCache.list
-	launcherCache.at, launcherCache.list = time.Now(), list
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = oldAt, oldList
-		launcherCache.Unlock()
-	})
-}
-
 // A stopped session Persona has no launcher on record for (it did not start it, or its record lost the launcher) and
 // whose process is gone resumes on the launcher whose config directory holds its transcript, not on plain claude,
 // which reads another profile that may not be signed in (#30251). Only a unique Claude launcher counts: with two on
@@ -81,7 +66,7 @@ func TestResumeLauncherFromTheTranscriptsProfile(t *testing.T) {
 	other := proto.Launcher{Name: "claude-other", ConfigDir: filepath.Join(n.home, "other")}
 	codex := proto.Launcher{Name: "codex-work", Agent: "codex", ConfigDir: profile}
 
-	withFreshLaunchers(t, []proto.Launcher{{Name: "claude"}, work, other, codex})
+	shellLaunchersOf(t, proto.Launcher{Name: "claude"}, work, other, codex)
 	launcher, ran := n.resumeLauncher(sessionState{Model: "opus", ModelFingerprint: "fp"}, inProfile, sendOpts{Launcher: "picked"})
 	if launcher != "claude-work" || ran.launcherGuessed || ran.Model != "opus" || ran.Fingerprint != "fp" {
 		t.Errorf("profile match = %q %+v, want claude-work with the model it ran with, not a guess", launcher, ran)
@@ -93,7 +78,7 @@ func TestResumeLauncherFromTheTranscriptsProfile(t *testing.T) {
 		t.Errorf("default profile = %q guessed=%t, want plain claude marked as a guess", launcher, ran.launcherGuessed)
 	}
 
-	withFreshLaunchers(t, []proto.Launcher{{Name: "claude"}, work, {Name: "claude-work-2", ConfigDir: profile}, other})
+	shellLaunchersOf(t, proto.Launcher{Name: "claude"}, work, proto.Launcher{Name: "claude-work-2", ConfigDir: profile}, other)
 	if launcher, ran := n.resumeLauncher(sessionState{}, inProfile, sendOpts{}); launcher != "claude" || !ran.launcherGuessed {
 		t.Errorf("two launchers on the profile = %q guessed=%t, want plain claude marked as a guess", launcher, ran.launcherGuessed)
 	}
@@ -101,7 +86,7 @@ func TestResumeLauncherFromTheTranscriptsProfile(t *testing.T) {
 		t.Errorf("hub's pick = %q guessed=%t, want picked, not a guess", launcher, ran.launcherGuessed)
 	}
 
-	withFreshLaunchers(t, []proto.Launcher{{Name: "claude"}, other, codex})
+	shellLaunchersOf(t, proto.Launcher{Name: "claude"}, other, codex)
 	if launcher, ran := n.resumeLauncher(sessionState{}, inProfile, sendOpts{}); launcher != "claude" || !ran.launcherGuessed {
 		t.Errorf("no Claude launcher on the profile = %q guessed=%t, want plain claude marked as a guess", launcher, ran.launcherGuessed)
 	}

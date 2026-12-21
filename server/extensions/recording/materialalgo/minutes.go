@@ -24,7 +24,7 @@ func DropUnlistedPhotos(m *Minutes, b PhotoBook) {
 func DropPhotos(m *Minutes, gone func(n int) bool) {
 	cites := func(n int) bool { return n > 0 && gone(n) }
 	m.Points = slices.DeleteFunc(m.Points, func(x Point) bool { return cites(x.Photo) })
-	var keptDecisions []Item
+	var keptDecisions []Point
 	remap := make([]int, len(m.Decisions))
 	for i, d := range m.Decisions {
 		if cites(d.Photo) {

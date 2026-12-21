@@ -267,6 +267,7 @@ func (h *Hub) finalizeReconciledHeldStart(ctx context.Context, mid, sid string, 
 		Cwd:       cwd,
 		Agent:     agent,
 		Prompt:    nameFrom,
+		Started:   p.ResumeSessionID == "",
 	}); err != nil {
 		h.logf("held start reconcile: link todo %s for %s/%s failed: %v", p.TodoID, m.cfg.ID, sid, err)
 	}

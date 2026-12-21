@@ -13,7 +13,7 @@ import (
 
 // Persona does not close an agent's terminal when it stops it (#4754, docs/integrations/engines.md "Agents run in a terminal"): session.stop and session.retire quit the agent and keep its pane.
 // Only the functions below close a pane or tab (n.close, or a host's Close with a pane, workspace and tab): for a user ask, a failed start, or a finished Agent's terminal after its grace period. A new closer fails here: stop the agent instead (quitAgent), or add it with the reason.
-// The scan also covers the extracted ../agentexec/termhost tree so a move cannot hide a closer.
+// The scan also covers the extracted ../agentexec/termhost and ../agentexec/codex/codexstart trees so a move cannot hide a closer.
 var paneClosers = map[string]string{
 	"handleMethod":            "session.close: the user's Close, or a session with no terminal (hub supervise_leader.go)",
 	"closePane":               "panes.close: the user closes a pane or tab",
@@ -29,7 +29,7 @@ var paneClosers = map[string]string{
 	"closeOrcaTaskTerminal":   "the owner's opted-in Orca task terminal after durable acceptance (#17041)",
 	"CloseVerified":           "the Orca host's verified close primitive in termhost/orcahost, called only by the documented Orca closers after the same checks (#17041)",
 	"closeTaskTerminal":       "session.close_task_terminal: the owner's opted-in task tab after durable acceptance (#10201)",
-	"closeCodexStart":         "a Codex start abandoned before Codex ran",
+	"CloseStart":              "a Codex start abandoned before Codex ran (codexstart; node's closeCodexStart until #35871)",
 	"closeNewTab":             "a start whose command never ran",
 	"closeRejectedBackendTab": "a newly created backend terminal that failed directory verification before the first message",
 	"failedTerminal":          "a Herdr App terminal whose launch failed",
@@ -45,8 +45,8 @@ func TestOnlyUserActionsClosePanes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = filepath.WalkDir(filepath.Join("..", "agentexec", "termhost"), func(p string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && !strings.Contains(filepath.ToSlash(p), "/testdata/") && strings.HasSuffix(p, ".go") && !strings.HasSuffix(p, "_test.go") {
+	_ = filepath.WalkDir(filepath.Join("..", "agentexec"), func(p string, d os.DirEntry, err error) error {
+		if s := filepath.ToSlash(p); err == nil && !d.IsDir() && (strings.Contains(s, "/termhost/") || strings.Contains(s, "/codex/codexstart/")) && !strings.Contains(s, "/testdata/") && strings.HasSuffix(p, ".go") && !strings.HasSuffix(p, "_test.go") {
 			files = append(files, p)
 		}
 		return nil

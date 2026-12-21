@@ -197,8 +197,17 @@ func localizeAttentionReason(l i18n.Lang, s string) string {
 	if got := claudeLiveText(l, s); got != s {
 		return got
 	}
-	if s == tt(i18n.Default, "work_agent_first_dialog") {
-		return tt(l, "work_agent_first_dialog")
+	if s == "" {
+		return s
+	}
+	for _, key := range [...]string{
+		transcriptNS + "work_agent_first_dialog",
+		"rpc-errors.agy_eligibility",
+		transcriptNS + "agy_first_eligibility",
+	} {
+		if s == i18n.T(i18n.Default, key) {
+			return i18n.T(l, key)
+		}
 	}
 	return s
 }

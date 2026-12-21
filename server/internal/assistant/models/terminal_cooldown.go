@@ -1,12 +1,14 @@
 package models
 
 import (
+	"cmp"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/breakerreg"
 )
 
 // Terminal model-unavailable cooldown (#31977).
@@ -40,14 +42,17 @@ type terminalCooldownKey struct {
 }
 
 type terminalCooldownEntry struct {
-	state        assistantwire.PurposeCircuitState
-	openedAt     time.Time
-	openUntil    time.Time
-	probing      bool
-	probeStarted time.Time
-	probeSeq     uint64
-	failures     int
-	lastFailedAt time.Time
+	state           assistantwire.PurposeCircuitState
+	openedAt        time.Time
+	openUntil       time.Time
+	probing         bool
+	probeStarted    time.Time
+	probeSeq        uint64
+	failures        int
+	lastFailedAt    time.Time
+	canaryOnly      bool
+	probeFromCanary bool
+	reason          string
 }
 
 // terminalCooldownBook is the in-memory (provider, model) terminal-failure cooldown. Its zero value is ready.
@@ -74,10 +79,7 @@ func (b *terminalCooldownBook) clock() time.Time {
 }
 
 func (b *terminalCooldownBook) term() time.Duration {
-	if b.Cooldown > 0 {
-		return b.Cooldown
-	}
-	return ModelTerminalCooldownDefault
+	return cmp.Or(max(0, b.Cooldown), ModelTerminalCooldownDefault)
 }
 
 // SetCooldown updates the active term under the book lock (config refresh).
@@ -87,26 +89,32 @@ func (b *terminalCooldownBook) SetCooldown(d time.Duration) {
 	b.mu.Unlock()
 }
 
-// Configure applies the resolved term and gate in one critical section. Disabling drops every open entry so pairs
-// already cooling down are served again immediately rather than waiting for their term; enabling starts with an
-// empty book.
+func (b *terminalCooldownBook) dropNonCanaryLocked() {
+	for k, e := range b.entries {
+		if !e.canaryOnly {
+			delete(b.entries, k)
+		}
+	}
+}
+
+// Configure applies the resolved term and gate in one critical section. Disabling drops every non-canary open entry so
+// pairs already cooling down from model-unavailable are served again immediately, while active canary-enforced entries stay isolated.
 func (b *terminalCooldownBook) Configure(d time.Duration, enabled bool) {
 	b.mu.Lock()
-	b.Cooldown = d
-	b.disabled = !enabled
+	b.Cooldown, b.disabled = d, !enabled
 	if !enabled {
-		b.entries = nil
+		b.dropNonCanaryLocked()
 	}
 	b.mu.Unlock()
 }
 
-// SetEnabled switches the gate. Disabling drops every open entry so pairs already cooling down are served again
-// immediately rather than waiting for their term; enabling starts with an empty book.
+// SetEnabled switches the gate. Disabling drops every non-canary open entry so pairs already cooling down from
+// model-unavailable are served again immediately, while active canary-enforced entries stay isolated.
 func (b *terminalCooldownBook) SetEnabled(on bool) {
 	b.mu.Lock()
 	b.disabled = !on
 	if !on {
-		b.entries = nil
+		b.dropNonCanaryLocked()
 	}
 	b.mu.Unlock()
 }
@@ -119,10 +127,7 @@ func (b *terminalCooldownBook) Enabled() bool {
 }
 
 func (b *terminalCooldownBook) probeLimit() time.Duration {
-	if b.ProbeTimeout > 0 {
-		return b.ProbeTimeout
-	}
-	return purposeCircuitProbeTimeout
+	return cmp.Or(max(0, b.ProbeTimeout), purposeCircuitProbeTimeout)
 }
 
 func (b *terminalCooldownBook) entryLocked(key terminalCooldownKey) *terminalCooldownEntry {
@@ -146,7 +151,9 @@ func (b *terminalCooldownBook) Acquire(key terminalCooldownKey) (int, uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.disabled {
-		return purposeRoutePrimary, 0
+		if e := b.entries[key]; e == nil || !e.canaryOnly {
+			return purposeRoutePrimary, 0
+		}
 	}
 	e := b.entryLocked(key)
 	now := b.clock()
@@ -155,15 +162,20 @@ func (b *terminalCooldownBook) Acquire(key terminalCooldownKey) (int, uint64) {
 		if now.Before(e.openUntil) {
 			return purposeRouteFallback, 0
 		}
-		e.state = assistantwire.PurposeCircuitHalfOpen
-		e.probing = true
-		e.probeStarted = now
+		e.state, e.probing, e.probeStarted = assistantwire.PurposeCircuitHalfOpen, true, now
+		e.probeFromCanary = e.canaryOnly
+		if !b.disabled {
+			e.canaryOnly = false
+		}
 		e.probeSeq++
 		return PurposeRouteProbe, e.probeSeq
 	case assistantwire.PurposeCircuitHalfOpen:
 		if !e.probing || (!e.probeStarted.IsZero() && now.Sub(e.probeStarted) >= b.probeLimit()) {
-			e.probing = true
-			e.probeStarted = now
+			e.probing, e.probeStarted = true, now
+			e.probeFromCanary = e.canaryOnly || e.probeFromCanary
+			if !b.disabled {
+				e.canaryOnly = false
+			}
 			e.probeSeq++
 			return PurposeRouteProbe, e.probeSeq
 		}
@@ -188,15 +200,32 @@ func (b *terminalCooldownBook) Trip(key terminalCooldownKey) bool {
 	}
 	e := b.entryLocked(key)
 	now := b.clock()
-	newPeriod := e.state != assistantwire.PurposeCircuitOpen
+	newPeriod := e.state != assistantwire.PurposeCircuitOpen || e.canaryOnly
 	e.failures++
-	e.lastFailedAt = now
-	e.state = assistantwire.PurposeCircuitOpen
-	e.openedAt = now
-	e.openUntil = now.Add(b.term())
-	e.probing = false
-	e.probeStarted = time.Time{}
+	e.canaryOnly, e.probeFromCanary, e.reason = false, false, "model_unavailable"
+	e.lastFailedAt, e.state, e.openedAt, e.openUntil = now, assistantwire.PurposeCircuitOpen, now, now.Add(b.term())
+	e.probing, e.probeStarted = false, time.Time{}
 	return newPeriod
+}
+
+// TripCanary opens an isolated canary cooldown for key when key is currently closed or already canary-owned.
+// It never overwrites an active production model-unavailable cooldown or an in-flight non-canary half-open probe.
+func (b *terminalCooldownBook) TripCanary(key terminalCooldownKey, reason string) bool {
+	if key.Provider == "" || key.Model == "" {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.entryLocked(key)
+	if e.state != assistantwire.PurposeCircuitClosed && !e.canaryOnly {
+		return false
+	}
+	now := b.clock()
+	e.failures++
+	e.canaryOnly, e.probeFromCanary, e.reason = true, false, "canary:"+cmp.Or(strings.TrimSpace(reason), "unhealthy")
+	e.lastFailedAt, e.state, e.openedAt, e.openUntil = now, assistantwire.PurposeCircuitOpen, now, now.Add(b.term())
+	e.probing, e.probeStarted = false, time.Time{}
+	return true
 }
 
 // RecordProbe observes the single half-open probe: success closes the book and resets the streak; failure re-opens.
@@ -209,17 +238,34 @@ func (b *terminalCooldownBook) RecordProbe(key terminalCooldownKey, token uint64
 		return
 	}
 	now := b.clock()
-	e.probing = false
-	e.probeStarted = time.Time{}
+	e.probing, e.probeStarted, e.probeFromCanary = false, time.Time{}, false
 	if success {
-		e.state = assistantwire.PurposeCircuitClosed
-		e.openUntil = time.Time{}
-		e.failures = 0
+		e.state, e.openUntil, e.failures = assistantwire.PurposeCircuitClosed, time.Time{}, 0
+		e.canaryOnly, e.reason = false, ""
 		return
 	}
-	e.state = assistantwire.PurposeCircuitOpen
-	e.openedAt = now
-	e.openUntil = now.Add(b.term())
+	if !b.disabled {
+		e.canaryOnly = false
+		if e.reason == "" || strings.HasPrefix(e.reason, "canary:") {
+			e.reason = "probe_failed"
+		}
+	}
+	e.lastFailedAt, e.state, e.openedAt, e.openUntil = now, assistantwire.PurposeCircuitOpen, now, now.Add(b.term())
+}
+
+// ClearCanary closes an open or half-open cooldown for key ONLY when it is canary-owned,
+// preserving any production model-unavailable cooldown that superseded it.
+func (b *terminalCooldownBook) ClearCanary(key terminalCooldownKey) {
+	if key.Provider == "" || key.Model == "" {
+		return
+	}
+	b.mu.Lock()
+	if e := b.entries[key]; e != nil && e.canaryOnly {
+		e.state, e.openUntil, e.failures = assistantwire.PurposeCircuitClosed, time.Time{}, 0
+		e.probing, e.probeStarted, e.probeFromCanary = false, time.Time{}, false
+		e.canaryOnly, e.reason = false, ""
+	}
+	b.mu.Unlock()
 }
 
 // ReleaseProbe clears an in-flight probe that never reached the upstream (local pause, cancellation, panic), so the
@@ -231,8 +277,10 @@ func (b *terminalCooldownBook) ReleaseProbe(key terminalCooldownKey, token uint6
 	if e == nil || !e.probing || (token != 0 && e.probeSeq != token) {
 		return
 	}
-	e.probing = false
-	e.probeStarted = time.Time{}
+	e.probing, e.probeStarted = false, time.Time{}
+	if e.probeFromCanary {
+		e.canaryOnly, e.probeFromCanary = true, false
+	}
 	if e.state == assistantwire.PurposeCircuitHalfOpen {
 		e.state = assistantwire.PurposeCircuitOpen
 	}
@@ -248,8 +296,10 @@ func (b *terminalCooldownBook) DeferProbeUntil(key terminalCooldownKey, token ui
 		return
 	}
 	now := b.clock()
-	e.probing = false
-	e.probeStarted = time.Time{}
+	e.probing, e.probeStarted = false, time.Time{}
+	if e.probeFromCanary {
+		e.canaryOnly, e.probeFromCanary = true, false
+	}
 	e.state = assistantwire.PurposeCircuitOpen
 	next := until.UTC()
 	if next.IsZero() || !next.After(now) {
@@ -265,13 +315,28 @@ func (b *terminalCooldownBook) DeferProbeUntil(key terminalCooldownKey, token ui
 func (b *terminalCooldownBook) CoolingDown(key terminalCooldownKey) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	e := b.entries[key]
+	if e == nil || e.state == assistantwire.PurposeCircuitClosed || (b.disabled && !e.canaryOnly) {
+		return false
+	}
+	return b.coolingEntryLocked(e)
+}
+
+// CoolingDownNonCanary reports whether key is actively cooling from a non-canary (production) terminal failure.
+func (b *terminalCooldownBook) CoolingDownNonCanary(key terminalCooldownKey) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.disabled {
 		return false
 	}
 	e := b.entries[key]
-	if e == nil || e.state == assistantwire.PurposeCircuitClosed {
+	if e == nil || e.canaryOnly || e.state == assistantwire.PurposeCircuitClosed {
 		return false
 	}
+	return b.coolingEntryLocked(e)
+}
+
+func (b *terminalCooldownBook) coolingEntryLocked(e *terminalCooldownEntry) bool {
 	now := b.clock()
 	switch e.state {
 	case assistantwire.PurposeCircuitOpen:
@@ -296,43 +361,49 @@ func (b *terminalCooldownBook) ActiveKeys() []terminalCooldownKey {
 	return out
 }
 
-// parseTerminalCooldown parses a Go duration with sane bounds. Empty/invalid values fall back to the default; an
-// operator override is clamped to [min, max] so a typo cannot disable the protection or freeze it for a day.
-func parseTerminalCooldown(text string) time.Duration {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return ModelTerminalCooldownDefault
-	}
-	d, err := time.ParseDuration(text)
-	if err != nil {
-		return ModelTerminalCooldownDefault
-	}
-	if d < modelTerminalCooldownMin {
-		return modelTerminalCooldownMin
-	}
-	if d > modelTerminalCooldownMax {
-		return modelTerminalCooldownMax
-	}
-	return d
+func clampTerminalCooldown(d time.Duration) time.Duration {
+	return min(max(d, modelTerminalCooldownMin), modelTerminalCooldownMax)
 }
 
-// terminalCooldownFromEnv reads the operator override; zero when unset, so the stored setting/default wins. An
-// invalid value is ignored (the parse helper otherwise falls back to the default, which must not masquerade as an
-// explicit override).
+func parseTerminalCooldown(text string) time.Duration {
+	if d, err := time.ParseDuration(strings.TrimSpace(text)); err == nil {
+		return clampTerminalCooldown(d)
+	}
+	return ModelTerminalCooldownDefault
+}
+
 func terminalCooldownFromEnv() time.Duration {
-	raw := strings.TrimSpace(os.Getenv(modelTerminalCooldownEnv))
-	if raw == "" {
-		return 0
+	if d, err := time.ParseDuration(strings.TrimSpace(os.Getenv(modelTerminalCooldownEnv))); err == nil {
+		return clampTerminalCooldown(d)
 	}
-	d, err := time.ParseDuration(raw)
-	if err != nil {
-		return 0
+	return 0
+}
+
+// TerminalCooldownSnapshots returns read-only breaker snapshots for cooling (provider, model) pairs.
+func (c *Component) TerminalCooldownSnapshots(now time.Time) []breakerreg.Snapshot {
+	if c == nil {
+		return nil
 	}
-	if d < modelTerminalCooldownMin {
-		d = modelTerminalCooldownMin
+	b := &c.terminalCooldown
+	b.mu.Lock()
+	var active []breakerreg.Snapshot
+	if now.IsZero() {
+		now = b.clock()
 	}
-	if d > modelTerminalCooldownMax {
-		d = modelTerminalCooldownMax
+	for k, e := range b.entries {
+		if b.disabled && !e.canaryOnly {
+			continue
+		}
+		scope := k.Provider + ":" + k.Model
+		switch {
+		case e.state == assistantwire.PurposeCircuitOpen && now.Before(e.openUntil):
+			active = append(active, breakerreg.NewSnapshot("models.terminal_cooldown", scope, breakerreg.StateOpen, e.openedAt, cmp.Or(e.reason, "model_unavailable")))
+		case e.state == assistantwire.PurposeCircuitOpen:
+			active = append(active, breakerreg.NewSnapshot("models.terminal_cooldown", scope, breakerreg.StateHalfOpen, e.openedAt, "probe_due"))
+		case e.state == assistantwire.PurposeCircuitHalfOpen:
+			active = append(active, breakerreg.NewSnapshot("models.terminal_cooldown", scope, breakerreg.StateHalfOpen, cmp.Or(e.probeStarted, e.openedAt), "probing"))
+		}
 	}
-	return d
+	b.mu.Unlock()
+	return breakerreg.SummarizeClosed("models.terminal_cooldown", active, breakerreg.DefaultMaxActive)
 }

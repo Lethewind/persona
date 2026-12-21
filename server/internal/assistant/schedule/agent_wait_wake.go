@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/platform"
+	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -88,5 +89,5 @@ func wakeRefusalPermanent(err error) bool {
 		assistantwire.ToolSearchRefused(text) {
 		return true
 	}
-	return hasBoundedHTTPStatus(text, transientPermanentStatusCodes) || containsAnyFold(text, transientPermanentMarkers)
+	return scheduledrun.HasPermanentTransientMarker(text)
 }

@@ -128,7 +128,7 @@ func TestExtensionScopedToken(t *testing.T) {
 		{"PUT /api/v1/push/grading/layer", "/api/v1/push/grading/layer", "push.grading"},
 		{"DELETE /api/v1/push/grading/layer", "/api/v1/push/grading/layer", "push.grading"},
 		{"POST /api/v1/push/grading/preview", "/api/v1/push/grading/preview", "push.grading"},
-		{"GET /api/v1/ws", "/api/v1/ws", ""},
+		{"GET /api/v1/ws", "/api/v1/ws", extwire.ScopeAgentsRead},
 		{"POST /api/v1/auth/tokens", "/api/v1/auth/tokens", ""},
 	} {
 		if a := hubRoute(c.pattern, c.path); a.OK || a.Extension != "scoped" || a.Scope != c.scope {
@@ -260,6 +260,12 @@ func TestScopeOpens(t *testing.T) {
 		{[]string{extension.ScopeNotify}, "PUT /api/v1/push/grading/layer", "/api/v1/push/grading/layer", false, extension.ScopePushGrading},
 		{[]string{extension.ScopePushGrading}, "PUT /api/v1/push/grading", "/api/v1/push/grading", false, ""},
 		{[]string{extension.ScopePushGrading}, "PUT /api/v1/push/ln-mode", "/api/v1/push/ln-mode", false, ""},
+		{[]string{extension.ScopeAgentsControl}, "PUT /api/v1/assistant/live-calls/{id}", "/api/v1/assistant/live-calls/voice-1", true, extension.ScopeAgentsControl},
+		{[]string{extension.ScopeAgentsControl}, "DELETE /api/v1/assistant/live-calls/{id}", "/api/v1/assistant/live-calls/voice-1", true, extension.ScopeAgentsControl},
+		{nil, "PUT /api/v1/assistant/live-calls/{id}", "/api/v1/assistant/live-calls/voice-1", false, extension.ScopeAgentsControl},
+		{nil, "DELETE /api/v1/assistant/live-calls/{id}", "/api/v1/assistant/live-calls/voice-1", false, extension.ScopeAgentsControl},
+		{[]string{extension.ScopeAgentsRead}, "GET /api/v1/ws", "/api/v1/ws", true, extension.ScopeAgentsRead},
+		{[]string{extension.ScopeKBRead}, "GET /api/v1/ws", "/api/v1/ws", false, extension.ScopeAgentsRead},
 	} {
 		if ok, scope := scopeOpens(c.scopes, c.pattern, c.path); ok != c.ok || scope != c.scope {
 			t.Errorf("%v on %s %s: %v %q, want %v %q", c.scopes, c.pattern, c.path, ok, scope, c.ok, c.scope)

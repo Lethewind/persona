@@ -1,7 +1,19 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { healthStore } from '@kit.HealthServiceKit';
-import { buildHealthKitDailySummary } from '../core/HealthKitBridge';
+import {
+  MAX_DAILY_ACTIVE_MINUTES,
+  MAX_DAILY_CALORIES_KCAL,
+  MAX_DAILY_DISTANCE_METERS,
+  MAX_DAILY_STEPS,
+  buildHealthKitDailySummary,
+  dedupeAndSortWatchedSamples,
+  isDemoHealthScope,
+  isHealthSnapshotRefreshDue,
+  normalizeDailyActivitySample,
+  sanitizeHealthScopeKey,
+  utf8HealthByteLength
+} from '../core/HealthKitBridge';
 import type { HealthKitDailySummary, HealthKitSyncState } from '../core/HealthKitBridge';
 import type { HealthSummarySnapshot } from '../core/PhoneToolsCatalog';
 import { HEALTH_SNAPSHOT_REFRESH_MS, formatDayKey } from '../core/PhoneToolsCatalog';
@@ -38,8 +50,7 @@ export interface HealthSyncResult {
 }
 
 function normalizeScope(scope: string): string {
-  const clean = (scope || '').trim();
-  return clean || 'default';
+  return sanitizeHealthScopeKey(scope);
 }
 
 function summaryKeyFor(scope: string): string {
@@ -56,10 +67,18 @@ function watchedSampleKeyFor(scope: string, typeName: string): string {
 
 function mergeSummarySnapshots(
   existing: HealthSummarySnapshot | undefined,
-  incoming: HealthSummarySnapshot
+  incoming: HealthSummarySnapshot,
+  repairClockSkew: boolean = false
 ): HealthSummarySnapshot {
   const mergedRows: Record<string, Record<string, Object>> = {};
   const metricSet: Set<string> = new Set<string>();
+  const existingAsOf = existing && typeof existing.asOfMs === 'number' && Number.isFinite(existing.asOfMs)
+    ? existing.asOfMs
+    : 0;
+  const incomingAsOf = typeof incoming.asOfMs === 'number' && Number.isFinite(incoming.asOfMs)
+    ? incoming.asOfMs
+    : 0;
+  const incomingIsOlder = !repairClockSkew && existing !== undefined && incomingAsOf > 0 && existingAsOf > 0 && incomingAsOf < existingAsOf;
   if (existing && existing.rows) {
     for (const m of existing.metrics || []) metricSet.add(m);
     for (const day of Object.keys(existing.rows)) {
@@ -79,9 +98,12 @@ function mergeSummarySnapshots(
       dst = {};
       mergedRows[day] = dst;
     }
-    for (const k of Object.keys(src)) dst[k] = src[k];
+    for (const k of Object.keys(src)) {
+      if (incomingIsOlder && dst[k] !== undefined) continue;
+      dst[k] = src[k];
+    }
   }
-  // Enforce bounded RDB payload ceiling (<= 256 KiB) by pruning oldest days first.
+  // Enforce bounded RDB payload ceiling (<= 256 KiB UTF-8 bytes) by pruning oldest days first.
   const days = Object.keys(mergedRows).sort();
   let keptStart = Math.max(0, days.length - 90);
   const buildBounded = (startIdx: number): HealthSummarySnapshot => {
@@ -90,14 +112,14 @@ function mergeSummarySnapshots(
       trimmedRows[days[i]] = mergedRows[days[i]];
     }
     return {
-      asOfMs: incoming.asOfMs,
+      asOfMs: repairClockSkew ? incomingAsOf : Math.max(existingAsOf, incomingAsOf),
       windowDays: Math.max(existing?.windowDays || 0, incoming.windowDays),
       metrics: Array.from(metricSet),
       rows: trimmedRows
     };
   };
   let candidate = buildBounded(keptStart);
-  while (JSON.stringify(candidate).length > HEALTH_SNAPSHOT_MAX_BYTES && keptStart < days.length - 1) {
+  while (utf8HealthByteLength(JSON.stringify(candidate)) > HEALTH_SNAPSHOT_MAX_BYTES && keptStart < days.length - 1) {
     keptStart++;
     candidate = buildBounded(keptStart);
   }
@@ -108,6 +130,37 @@ class NativeHealthSyncController {
   private initializedContext: common.Context | undefined;
   private memoryStore: Map<string, string> = new Map();
   private lastSnapshotRefreshByScope: Map<string, number> = new Map();
+  private scopeWriteQueues: Map<string, Promise<void>> = new Map();
+  private scopeDeletionGen: Map<string, number> = new Map();
+  private scopeRefreshGen: Map<string, number> = new Map();
+  private scopeWriteRev: Map<string, number> = new Map();
+
+  private currentDeletionGen(normScope: string): number {
+    return this.scopeDeletionGen.get(normScope) || 0;
+  }
+
+  private currentRefreshGen(normScope: string): number {
+    return this.scopeRefreshGen.get(normScope) || 0;
+  }
+
+  private currentWriteRev(normScope: string): number {
+    return this.scopeWriteRev.get(normScope) || 0;
+  }
+
+  private runSerializedForScope<T>(scope: string, task: () => Promise<T>): Promise<T> {
+    const normScope = normalizeScope(scope);
+    const prev = this.scopeWriteQueues.get(normScope) || Promise.resolve();
+    const next = prev.then(task, task);
+    const tail = next.then((): void => {}, (): void => {});
+    this.scopeWriteQueues.set(normScope, tail);
+    // Prune settled queue tail only if it is still the active tail (Astra P3-R2-01).
+    tail.then((): void => {
+      if (this.scopeWriteQueues.get(normScope) === tail) {
+        this.scopeWriteQueues.delete(normScope);
+      }
+    });
+    return next;
+  }
 
   isCapable(): boolean {
     try {
@@ -184,7 +237,7 @@ class NativeHealthSyncController {
   }
 
   private async writeBacking(backing: HealthSnapshotBacking | undefined, key: string, value: string): Promise<void> {
-    if (value.length > HEALTH_SNAPSHOT_MAX_BYTES) return;
+    if (utf8HealthByteLength(value) > HEALTH_SNAPSHOT_MAX_BYTES) return;
     this.memoryStore.set(key, value);
     if (backing) {
       try { await backing.put(key, value); } catch (_) { }
@@ -201,24 +254,57 @@ class NativeHealthSyncController {
   resetMemoryCache(): void {
     this.memoryStore.clear();
     this.lastSnapshotRefreshByScope.clear();
+    // Do NOT clear scopeWriteQueues so in-flight writes never detach from serialization (Astra P1-R2-04).
   }
 
   async saveSummarySnapshot(
     backing: HealthSnapshotBacking | undefined,
     snapshot: HealthSummarySnapshot,
-    scope: string = 'default'
-  ): Promise<void> {
-    const existing = await this.loadSummarySnapshot(backing, scope);
-    const merged = mergeSummarySnapshots(existing, snapshot);
-    const key = summaryKeyFor(scope);
-    await this.writeBacking(backing, key, JSON.stringify(merged));
-    this.lastSnapshotRefreshByScope.set(normalizeScope(scope), merged.asOfMs);
+    scope: string = 'default',
+    repairClockSkew: boolean = false,
+    authoritativeRefresh: boolean = false,
+    expectedDeletionGen?: number,
+    expectedRefreshGen?: number,
+    expectedPreReadAsOfMs?: number,
+    expectedPreReadWriteRev?: number
+  ): Promise<boolean> {
+    if (isDemoHealthScope(scope)) return false;
+    const normScope = normalizeScope(scope);
+    const capturedGen = expectedDeletionGen !== undefined ? expectedDeletionGen : this.currentDeletionGen(normScope);
+    return await this.runSerializedForScope<boolean>(normScope, async (): Promise<boolean> => {
+      if (this.currentDeletionGen(normScope) !== capturedGen) return false;
+      if (expectedRefreshGen !== undefined && this.currentRefreshGen(normScope) !== expectedRefreshGen) return false;
+      const existing = await this.loadSummarySnapshot(backing, normScope);
+      if (this.currentDeletionGen(normScope) !== capturedGen) return false;
+      if (expectedRefreshGen !== undefined && this.currentRefreshGen(normScope) !== expectedRefreshGen) return false;
+      // Repair pre-existing future timestamps on authoritative refreshes ONLY when neither write revision
+      // nor persisted timestamp changed since pre-read (Astra P1-R3-02 / P1-R4-01).
+      const persistedSkew = authoritativeRefresh &&
+        existing !== undefined &&
+        expectedPreReadAsOfMs !== undefined &&
+        expectedPreReadWriteRev !== undefined &&
+        this.currentWriteRev(normScope) === expectedPreReadWriteRev &&
+        existing.asOfMs === expectedPreReadAsOfMs &&
+        existing.asOfMs > snapshot.asOfMs;
+      const shouldRepair = authoritativeRefresh ? persistedSkew : repairClockSkew;
+      const merged = mergeSummarySnapshots(existing, snapshot, shouldRepair);
+      const key = summaryKeyFor(normScope);
+      await this.writeBacking(backing, key, JSON.stringify(merged));
+      this.scopeWriteRev.set(normScope, this.currentWriteRev(normScope) + 1);
+      const stillCurrent = this.currentDeletionGen(normScope) === capturedGen &&
+        (expectedRefreshGen === undefined || this.currentRefreshGen(normScope) === expectedRefreshGen);
+      if (stillCurrent) {
+        this.lastSnapshotRefreshByScope.set(normScope, shouldRepair ? snapshot.asOfMs : merged.asOfMs);
+      }
+      return stillCurrent;
+    });
   }
 
   async loadSummarySnapshot(
     backing: HealthSnapshotBacking | undefined,
     scope: string = 'default'
   ): Promise<HealthSummarySnapshot | undefined> {
+    if (isDemoHealthScope(scope)) return undefined;
     const raw = await this.readBacking(backing, summaryKeyFor(scope));
     if (!raw) return undefined;
     try {
@@ -237,13 +323,20 @@ class NativeHealthSyncController {
     types: string[],
     scope: string = 'default'
   ): Promise<void> {
-    await this.writeBacking(backing, watchedTypesKeyFor(scope), JSON.stringify(types));
+    if (isDemoHealthScope(scope)) return;
+    const normScope = normalizeScope(scope);
+    const capturedGen = this.currentDeletionGen(normScope);
+    await this.runSerializedForScope<void>(normScope, async (): Promise<void> => {
+      if (this.currentDeletionGen(normScope) !== capturedGen) return;
+      await this.writeBacking(backing, watchedTypesKeyFor(normScope), JSON.stringify(types));
+    });
   }
 
   async loadWatchedTypes(
     backing: HealthSnapshotBacking | undefined,
     scope: string = 'default'
   ): Promise<string[]> {
+    if (isDemoHealthScope(scope)) return [];
     const raw = await this.readBacking(backing, watchedTypesKeyFor(scope));
     if (!raw) return [];
     try {
@@ -261,15 +354,35 @@ class NativeHealthSyncController {
     snapshot: HealthWatchedTypeSnapshot,
     scope: string = 'default'
   ): Promise<void> {
-    let samples = snapshot.samples.slice();
-    let payload: HealthWatchedTypeSnapshot = { asOfMs: snapshot.asOfMs, type: snapshot.type, samples: samples };
-    let encoded = JSON.stringify(payload);
-    while (encoded.length > HEALTH_SNAPSHOT_MAX_BYTES && samples.length > 1) {
-      samples = samples.slice(Math.ceil(samples.length / 4));
-      payload = { asOfMs: snapshot.asOfMs, type: snapshot.type, samples: samples };
-      encoded = JSON.stringify(payload);
-    }
-    await this.writeBacking(backing, watchedSampleKeyFor(scope, typeName), encoded);
+    if (isDemoHealthScope(scope)) return;
+    const normScope = normalizeScope(scope);
+    const capturedGen = this.currentDeletionGen(normScope);
+    await this.runSerializedForScope<void>(normScope, async (): Promise<void> => {
+      if (this.currentDeletionGen(normScope) !== capturedGen) return;
+      const deduped = dedupeAndSortWatchedSamples(snapshot.samples);
+      // Discard individually oversized records FIRST so valid older samples survive (Astra P3-05).
+      const envelopeBudget = Math.max(0, HEALTH_SNAPSHOT_MAX_BYTES - 128);
+      const fittingSamples: HealthWatchedSampleRecord[] = [];
+      for (let i = 0; i < deduped.length; i++) {
+        const rec = deduped[i];
+        if (utf8HealthByteLength(JSON.stringify(rec)) <= envelopeBudget) {
+          fittingSamples.push(rec);
+        }
+      }
+      let samples = fittingSamples;
+      let payload: HealthWatchedTypeSnapshot = { asOfMs: snapshot.asOfMs, type: snapshot.type, samples: samples };
+      let encoded = JSON.stringify(payload);
+      while (utf8HealthByteLength(encoded) > HEALTH_SNAPSHOT_MAX_BYTES && samples.length > 0) {
+        if (samples.length === 1) {
+          samples = [];
+        } else {
+          samples = samples.slice(Math.ceil(samples.length / 4));
+        }
+        payload = { asOfMs: snapshot.asOfMs, type: snapshot.type, samples: samples };
+        encoded = JSON.stringify(payload);
+      }
+      await this.writeBacking(backing, watchedSampleKeyFor(normScope, typeName), encoded);
+    });
   }
 
   async loadWatchedSampleSnapshot(
@@ -277,6 +390,7 @@ class NativeHealthSyncController {
     typeName: string,
     scope: string = 'default'
   ): Promise<HealthWatchedTypeSnapshot | undefined> {
+    if (isDemoHealthScope(scope)) return undefined;
     const raw = await this.readBacking(backing, watchedSampleKeyFor(scope, typeName));
     if (!raw) return undefined;
     try {
@@ -293,7 +407,28 @@ class NativeHealthSyncController {
     typeName: string,
     scope: string = 'default'
   ): Promise<void> {
-    await this.removeBacking(backing, watchedSampleKeyFor(scope, typeName));
+    const normScope = normalizeScope(scope);
+    await this.runSerializedForScope<void>(normScope, async (): Promise<void> => {
+      await this.removeBacking(backing, watchedSampleKeyFor(normScope, typeName));
+    });
+  }
+
+  async clearScopeData(
+    backing: HealthSnapshotBacking | undefined,
+    scope: string
+  ): Promise<void> {
+    const normScope = normalizeScope(scope);
+    // Synchronously fence any in-flight save/refresh captured prior to deletion (Astra P1-R2-04).
+    this.scopeDeletionGen.set(normScope, this.currentDeletionGen(normScope) + 1);
+    await this.runSerializedForScope<void>(normScope, async (): Promise<void> => {
+      const watched = await this.loadWatchedTypes(backing, normScope);
+      for (let i = 0; i < watched.length; i++) {
+        await this.removeBacking(backing, watchedSampleKeyFor(normScope, watched[i]));
+      }
+      await this.removeBacking(backing, watchedTypesKeyFor(normScope));
+      await this.removeBacking(backing, summaryKeyFor(normScope));
+      this.lastSnapshotRefreshByScope.delete(normScope);
+    });
   }
 
   async refreshLockedSnapshotIfStale(
@@ -302,15 +437,28 @@ class NativeHealthSyncController {
     nowMs: number = Date.now(),
     scope: string = 'default'
   ): Promise<boolean> {
-    if (!context || !this.isCapable()) return false;
+    if (!context || !this.isCapable() || isDemoHealthScope(scope)) return false;
     const normScope = normalizeScope(scope);
+    const capturedGen = this.currentDeletionGen(normScope);
     const lastMs = this.lastSnapshotRefreshByScope.get(normScope) || 0;
-    if (lastMs > 0 && nowMs - lastMs < HEALTH_SNAPSHOT_REFRESH_MS) {
+    if (!isHealthSnapshotRefreshDue(lastMs, nowMs, HEALTH_SNAPSHOT_REFRESH_MS)) {
       return false;
     }
+    // Synchronously fence superseded overlapping authoritative refreshes (Astra P1-R3-02).
+    const refreshGen = this.currentRefreshGen(normScope) + 1;
+    this.scopeRefreshGen.set(normScope, refreshGen);
     try {
+      const preReadWriteRev = this.currentWriteRev(normScope);
+      const preReadExisting = await this.loadSummarySnapshot(backing, normScope);
+      const preReadAsOfMs = preReadExisting ? preReadExisting.asOfMs : undefined;
+      if (this.currentDeletionGen(normScope) !== capturedGen || this.currentRefreshGen(normScope) !== refreshGen) {
+        return false;
+      }
       const status = await this.checkStatus(context);
       if (status !== 'ready') return false;
+      if (this.currentDeletionGen(normScope) !== capturedGen || this.currentRefreshGen(normScope) !== refreshGen) {
+        return false;
+      }
       const dailyType = healthStore.samplePointHelper.dailyActivities.DATA_TYPE;
       if (!dailyType) return false;
       const startDate = new Date(nowMs);
@@ -321,40 +469,40 @@ class NativeHealthSyncController {
         endTime: nowMs,
         samplePointDataType: dailyType
       });
+      // Fence empty AND non-empty reads against deletion/newer refresh (Astra P2-R3-03 / Reviewer B P2).
+      if (this.currentDeletionGen(normScope) !== capturedGen || this.currentRefreshGen(normScope) !== refreshGen) {
+        return false;
+      }
       if (!Array.isArray(samples) || samples.length === 0) {
         this.lastSnapshotRefreshByScope.set(normScope, nowMs);
         return false;
       }
       const rows: Record<string, Record<string, Object>> = {};
       for (const point of samples) {
+        const delta = normalizeDailyActivitySample(point.fields as Record<string, Object>);
+        if (!delta.hasValidMetric) continue;
         const day = formatDayKey(point.startTime || nowMs);
         let row = rows[day];
         if (!row) {
           row = {};
           rows[day] = row;
         }
-        const fields = point.fields as Record<string, Object>;
-        const stepVal = fields['step'];
-        const distVal = fields['distance'];
-        const calVal = fields['calorie'];
-        if (typeof stepVal === 'number' && Number.isFinite(stepVal)) {
-          row['steps'] = (typeof row['steps'] === 'number' ? (row['steps'] as number) : 0) + Math.round(stepVal);
-        }
-        if (typeof distVal === 'number' && Number.isFinite(distVal)) {
-          row['distance'] = Math.round(((typeof row['distance'] === 'number' ? (row['distance'] as number) : 0) + distVal) * 10) / 10;
-        }
-        // DailyActivities.calorie is reported in small calories (cal); convert to kcal (/ 1000).
-        if (typeof calVal === 'number' && Number.isFinite(calVal)) {
-          row['active_energy'] = Math.round(((typeof row['active_energy'] === 'number' ? (row['active_energy'] as number) : 0) + calVal / 1000) * 10) / 10;
-        }
+        const prevSteps = typeof row['steps'] === 'number' ? (row['steps'] as number) : 0;
+        const prevDist = typeof row['distance'] === 'number' ? (row['distance'] as number) : 0;
+        const prevEnergy = typeof row['active_energy'] === 'number' ? (row['active_energy'] as number) : 0;
+        row['steps'] = Math.min(MAX_DAILY_STEPS, prevSteps + delta.steps);
+        row['distance'] = Math.round(Math.min(MAX_DAILY_DISTANCE_METERS, prevDist + delta.distanceMeters) * 10) / 10;
+        row['active_energy'] = Math.round(Math.min(MAX_DAILY_CALORIES_KCAL, prevEnergy + delta.caloriesKcal) * 10) / 10;
       }
-      await this.saveSummarySnapshot(backing, {
+      if (this.currentDeletionGen(normScope) !== capturedGen || this.currentRefreshGen(normScope) !== refreshGen) {
+        return false;
+      }
+      return await this.saveSummarySnapshot(backing, {
         asOfMs: nowMs,
         windowDays: 90,
         metrics: ['steps', 'distance', 'active_energy'],
         rows: rows
-      }, normScope);
-      return true;
+      }, normScope, false, true, capturedGen, refreshGen, preReadAsOfMs, preReadWriteRev);
     } catch (_) {
       return false;
     }
@@ -419,8 +567,13 @@ class NativeHealthSyncController {
     }
   }
 
-  async syncDailySummary(context: common.UIAbilityContext | undefined, waterMl: number = 0, proteinGrams: number = 0): Promise<HealthSyncResult> {
-    if (!context || !this.isCapable()) {
+  async syncDailySummary(
+    context: common.UIAbilityContext | undefined,
+    waterMl: number = 0,
+    proteinGrams: number = 0,
+    isDemo: boolean = false
+  ): Promise<HealthSyncResult> {
+    if (!context || !this.isCapable() || isDemo) {
       return { state: 'unavailable', summary: undefined };
     }
     try {
@@ -451,12 +604,10 @@ class NativeHealthSyncController {
       };
       const samples = await healthStore.readData(sampleReq);
       for (const point of samples) {
-        const fields = point.fields as Record<string, Object>;
-        const stepVal = fields['step'];
-        const calVal = fields['calorie'];
-        if (typeof stepVal === 'number' && Number.isFinite(stepVal)) steps += stepVal;
-        // DailyActivities.calorie is in small calories (cal); convert to kcal.
-        if (typeof calVal === 'number' && Number.isFinite(calVal)) caloriesKcal += calVal / 1000;
+        const delta = normalizeDailyActivitySample(point.fields as Record<string, Object>);
+        if (!delta.hasValidMetric) continue;
+        steps = Math.min(MAX_DAILY_STEPS, steps + delta.steps);
+        caloriesKcal = Math.min(MAX_DAILY_CALORIES_KCAL, caloriesKcal + delta.caloriesKcal);
       }
 
       try {
@@ -468,10 +619,10 @@ class NativeHealthSyncController {
         const workouts = await healthStore.readData(workoutReq);
         workoutCount = workouts.length;
         for (const item of workouts) {
-          const dur = typeof item.duration === 'number' && item.duration > 0
+          const dur = typeof item.duration === 'number' && Number.isFinite(item.duration) && item.duration > 0
             ? item.duration
             : Math.max(0, item.endTime - item.startTime);
-          activeMinutes += Math.round(dur / 60000);
+          activeMinutes = Math.min(MAX_DAILY_ACTIVE_MINUTES, activeMinutes + Math.round(dur / 60000));
         }
       } catch (_) {}
 

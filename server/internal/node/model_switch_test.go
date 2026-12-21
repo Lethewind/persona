@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -12,57 +14,11 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestModelCommand(t *testing.T) {
-	for in, want := range map[string]string{
-		"opus":                 "/model opus",
-		" sonnet ":             "/model sonnet",
-		"default":              "/model default",
-		"opus[1m]":             "/model opus[1m]",
-		"claude-opus-4-1":      "/model claude-opus-4-1",
-		"gateway/model-x:free": "/model gateway/model-x:free",
-		"gpt-5.1-codex":        "/model gpt-5.1-codex",
-		"claude-x@20250101":    "/model claude-x@20250101", // a typed id (#1644): the same rule as a start's
-		"qwen3:32b":            "/model qwen3:32b",
-		"~vendor/model-latest": "/model ~vendor/model-latest", // a gateway's latest alias
-	} {
-		got, err := modelCommand(in)
-		if err != nil || got != want {
-			t.Errorf("modelCommand(%q) = %q, %v; want %q", in, got, err, want)
-		}
-	}
-	// Nothing that is more than one word, a flag, another command, or a bare /model (which opens the picker).
-	for _, bad := range []string{"", "  ", "-p", "--model", "/clear", "opus; rm -rf ~", "opus\n/clear", "a b", "opus\x1b[A", strings.Repeat("a", proto.MaxModelIDLen+1), "$(id)", "`id`", "~", "~/x"} {
-		if got, err := modelCommand(bad); err == nil {
-			t.Errorf("modelCommand(%q) = %q, want an error", bad, got)
-		}
-	}
-}
+// TestModelCommand (the pure /model line builder) moved to
+// agentexec/modelswitch/model_command_rules_test.go (W10-1b3).
 
-func TestModelOutcome(t *testing.T) {
-	if err := modelOutcome("❯ /model opus\n  ⎿  Set model to Opus 4.1 (claude-opus-4-1)\n", "opus"); err != nil {
-		t.Errorf("set: %v", err)
-	}
-	// An earlier switch's line above the command we typed does not count.
-	old := "  ⎿  Set model to Sonnet 4\n❯ /model opus\n"
-	if err := modelOutcome(old, "opus"); err == nil || !strings.Contains(err.Error(), "可能没切到") {
-		t.Errorf("stale line: %v", err)
-	}
-	if err := modelOutcome("❯ /model nope\n  ⎿  Model 'nope' not found\n", "nope"); err == nil || !strings.Contains(err.Error(), "没接受") {
-		t.Errorf("not found: %v", err)
-	}
-	if err := modelOutcome("", "opus"); err == nil {
-		t.Error("empty screen claimed as done")
-	}
-}
-
-func TestModelPicker(t *testing.T) {
-	if !modelPicker("Select model\n ❯ 1. Default\n") {
-		t.Error("picker not recognised")
-	}
-	if modelPicker("❯ /model opus\n  ⎿  Set model to Opus\n") {
-		t.Error("a finished switch is not a picker")
-	}
-}
+// TestModelOutcome and TestModelPicker (pure screen parsing) moved to
+// agentexec/modelswitch/model_screen_rules_test.go (W10-1b3).
 
 func TestShownModelHoldsThePickUntilTheTranscriptMovesOn(t *testing.T) {
 	n := &Node{modes: map[string]sessionModes{}}
@@ -91,12 +47,6 @@ func TestShownModelHoldsThePickUntilTheTranscriptMovesOn(t *testing.T) {
 	if got := n.shownModel("b", "x"); got != "opus" {
 		t.Errorf("modes dropped the model: %q", got)
 	}
-}
-
-func setModel(t *testing.T, n *Node, id, model string) error {
-	t.Helper()
-	_, err := request(t, n, "session.modes", map[string]any{"session_id": id, "model": model})
-	return err
 }
 
 // The switch types /model <id> after the same checks as a message, reads the screen again, and reports the pick.
@@ -510,17 +460,17 @@ func TestCCPluginSetSettingsHonorsContextCancel(t *testing.T) {
 	t.Cleanup(func() { ccPluginPickupWait = oldPick })
 
 	writeOutsideClaude(t, home, sidA, "claude-desktop", "idle", nil, nil)
-	n.ccPlugins.mu.Lock()
-	if n.ccPlugins.sessions == nil {
-		n.ccPlugins.sessions = map[string]*ccPluginSession{}
+	n.ccPlugins.Mu.Lock()
+	if n.ccPlugins.Sessions == nil {
+		n.ccPlugins.Sessions = map[string]*ccPluginSession{}
 	}
-	n.ccPlugins.sessions[sidA] = &ccPluginSession{
-		pid:  os.Getpid(),
-		caps: ccPluginCaps{settings: true},
-		seen: time.Now(),
-		acks: map[string]chan ccPluginAck{},
+	n.ccPlugins.Sessions[sidA] = &ccPluginSession{
+		Pid:  os.Getpid(),
+		Caps: ccPluginCaps{Settings: true},
+		Seen: time.Now(),
+		Acks: map[string]chan ccPluginAck{},
 	}
-	n.ccPlugins.mu.Unlock()
+	n.ccPlugins.Mu.Unlock()
 
 	t.Run("already canceled context does not queue settings", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -529,9 +479,9 @@ func TestCCPluginSetSettingsHonorsContextCancel(t *testing.T) {
 		if !handled || !errors.Is(err, context.Canceled) {
 			t.Fatalf("ccPluginSetSettings = (%v, %v), want (true, context.Canceled)", handled, err)
 		}
-		n.ccPlugins.mu.Lock()
-		_, queued := n.ccPlugins.queued[sidA]
-		n.ccPlugins.mu.Unlock()
+		n.ccPlugins.Mu.Lock()
+		_, queued := n.ccPlugins.Queued[sidA]
+		n.ccPlugins.Mu.Unlock()
 		if queued {
 			t.Fatal("canceled ccPluginSetSettings queued settings for later delivery")
 		}
@@ -552,10 +502,10 @@ func TestCCPluginSetSettingsHonorsContextCancel(t *testing.T) {
 		}()
 
 		waitFor(t, "ccPluginSetSettings entered handOver", func() bool {
-			n.ccPlugins.mu.Lock()
-			defer n.ccPlugins.mu.Unlock()
-			s := n.ccPlugins.sessions[sidA]
-			return s != nil && len(s.acks) > 0
+			n.ccPlugins.Mu.Lock()
+			defer n.ccPlugins.Mu.Unlock()
+			s := n.ccPlugins.Sessions[sidA]
+			return s != nil && len(s.Acks) > 0
 		})
 		cancel()
 
@@ -563,9 +513,9 @@ func TestCCPluginSetSettingsHonorsContextCancel(t *testing.T) {
 		if !res.handled || !errors.Is(res.err, context.Canceled) {
 			t.Fatalf("ccPluginSetSettings = (%v, %v), want (true, context.Canceled)", res.handled, res.err)
 		}
-		n.ccPlugins.mu.Lock()
-		_, queued := n.ccPlugins.queued[sidA]
-		n.ccPlugins.mu.Unlock()
+		n.ccPlugins.Mu.Lock()
+		_, queued := n.ccPlugins.Queued[sidA]
+		n.ccPlugins.Mu.Unlock()
 		if queued {
 			t.Fatal("canceled handOver queued settings for later delivery")
 		}
@@ -578,17 +528,17 @@ func TestSetModelAndModesRefusesPluginDuringSwitch(t *testing.T) {
 	shortPluginWaits(t)
 
 	writeOutsideClaude(t, home, sidA, "claude-desktop", "idle", nil, nil)
-	n.ccPlugins.mu.Lock()
-	if n.ccPlugins.sessions == nil {
-		n.ccPlugins.sessions = map[string]*ccPluginSession{}
+	n.ccPlugins.Mu.Lock()
+	if n.ccPlugins.Sessions == nil {
+		n.ccPlugins.Sessions = map[string]*ccPluginSession{}
 	}
-	n.ccPlugins.sessions[sidA] = &ccPluginSession{
-		pid:  os.Getpid(),
-		caps: ccPluginCaps{settings: true},
-		seen: time.Now(),
-		acks: map[string]chan ccPluginAck{},
+	n.ccPlugins.Sessions[sidA] = &ccPluginSession{
+		Pid:  os.Getpid(),
+		Caps: ccPluginCaps{Settings: true},
+		Seen: time.Now(),
+		Acks: map[string]chan ccPluginAck{},
 	}
-	n.ccPlugins.mu.Unlock()
+	n.ccPlugins.Mu.Unlock()
 
 	done := n.markSwitching(sidA)
 	defer done()
@@ -597,9 +547,9 @@ func TestSetModelAndModesRefusesPluginDuringSwitch(t *testing.T) {
 	if code, _ := refusalOf(t, err); code != proto.CodeSwitchUnderWay {
 		t.Fatalf("setModelAndModes during switch err = %v (code %q), want %s", err, code, proto.CodeSwitchUnderWay)
 	}
-	n.ccPlugins.mu.Lock()
-	_, queued := n.ccPlugins.queued[sidA]
-	n.ccPlugins.mu.Unlock()
+	n.ccPlugins.Mu.Lock()
+	_, queued := n.ccPlugins.Queued[sidA]
+	n.ccPlugins.Mu.Unlock()
 	if queued {
 		t.Fatal("plugin settings were queued while session was switching launchers")
 	}

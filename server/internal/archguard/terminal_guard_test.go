@@ -32,6 +32,7 @@ var terminalClosers = map[string][]string{
 	},
 	"session.retire_guarded": {
 		"retireArchived", // guarded idle archive-and-close with activity-version verification
+		"retireAgent",    // guarded idle retirement of non-pane reversible runtime sessions (PaneID == "", never closes a terminal)
 	},
 	"panes.close": {},
 	"tabs.close":  {},
@@ -58,9 +59,11 @@ func TestOnlyUserActionsCloseAgentTerminals(t *testing.T) {
 	consts := map[string]string{
 		"deviceSessionRetire":        "session.retire",
 		"deviceSessionRetireGuarded": "session.retire_guarded",
+		"RetireGuarded":              "session.retire_guarded",
 		"deviceSessionStop":          "session.stop",
 		"MethodCloseTaskTerminal":    "session.close_task_terminal",
 		"methodSessionClose":         "session.close",
+		"SessionClose":               "session.close",
 	}
 	fset := token.NewFileSet()
 	found := map[string][]string{}

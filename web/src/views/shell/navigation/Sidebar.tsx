@@ -45,7 +45,7 @@ import { backgroundWaiting, baseName, sessionTitle, stateOf, tabLabel } from "..
 import { cardState } from "../../../lib/card-focus";
 import { agentKey, isSpacePinned, pinnedSessions } from "../../../lib/pins";
 import { firstAndCurrent } from "../../../lib/persona-nav";
-import { isAside } from "../../../lib/conversation-origins";
+import { isAside } from "../../../lib/conversation-origin-reads";
 import { availableConversation } from "../../../lib/conversation-deleted";
 import { useGroupPreview } from "../../../lib/conversation-groups";
 import { groupProfileCurrent } from "../../../lib/conversation-groups-scope";

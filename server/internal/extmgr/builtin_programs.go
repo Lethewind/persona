@@ -27,7 +27,7 @@ var builtinConnected = []func(h *Manager, ctx context.Context, m *Machine){
 	func(h *Manager, ctx context.Context, m *Machine) { h.tellCursor(ctx, m) },      // cua's "Show the agent's cursor" (computer_cursor.go)
 	func(h *Manager, ctx context.Context, m *Machine) { h.refreshBrowser(ctx, m) },  // ego (browser.go)
 	func(h *Manager, ctx context.Context, m *Machine) { h.refreshIPhone(ctx, m) },   // iphone (iphone.go)
-	func(h *Manager, ctx context.Context, m *Machine) { h.refreshDesktop(ctx, m) },  // a Linux desktop's VNC (desktop.go)
+	func(h *Manager, ctx context.Context, m *Machine) { h.refreshDesktop(ctx, m) },  // a Linux or Windows desktop's VNC (desktop.go)
 }
 
 // reconcileNodePrograms brings a machine that just connected in line with what should run on it: the built-in

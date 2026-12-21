@@ -1,12 +1,14 @@
 package codexstart
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // NewChatHomeDir creates the folder a new App chat owns when no start
@@ -34,4 +36,25 @@ func NewChatHomeDir(home, first string) (string, error) {
 			return "", fmt.Errorf("建不了文件夹 %s：%v", p, err)
 		}
 	}
+}
+
+// Slug is a folder name from a line of text, as the App names one: its ASCII
+// words, lower case, joined by "-", whole words up to 40 characters; "chat"
+// when it has none.
+func Slug(title string) string {
+	words := strings.FieldsFunc(strings.ToLower(title), func(r rune) bool {
+		return r > unicode.MaxASCII || !(unicode.IsLetter(r) || unicode.IsDigit(r))
+	})
+	slug := ""
+	for _, w := range words {
+		next := w
+		if slug != "" {
+			next = slug + "-" + w
+		}
+		if len(next) > 40 {
+			break
+		}
+		slug = next
+	}
+	return cmp.Or(slug, "chat")
 }

@@ -30,15 +30,15 @@ type explanation struct {
 // DomainInputs is the immutable part of one merge used by non-task settings.
 // The bus owns the decoded launcher lists. No input points back into the file.
 type DomainInputs struct {
-	pin                                            batchPin
-	machines                                       []string
-	defaults                                       defaults
-	why                                            explanation
-	language                                       i18n.Lang
-	owner, name                                    string
-	standby, occurrences, kbOff, kbReadOnly        bool
-	autonomy, reversible, rewindOff, autoMemoryOff bool
-	launchers                                      map[string][]assistantwire.ConfiguredLauncher
+	pin                                                   batchPin
+	machines                                              []string
+	defaults                                              defaults
+	why                                                   explanation
+	language                                              i18n.Lang
+	owner, name                                           string
+	standby, drQuarantine, occurrences, kbOff, kbReadOnly bool
+	autonomy, reversible, rewindOff, autoMemoryOff        bool
+	launchers                                             map[string][]assistantwire.ConfiguredLauncher
 }
 
 // A zero-minute pin is distinct from leaving the saved interval in control.
@@ -65,7 +65,7 @@ func domainInputs(h assistantwire.Hello, own ownconfig.Config) DomainInputs {
 			notes: strings.TrimSpace(h.OwnerNotes), voice: p.OutboundVoiceGate, dreaming: p.MemoryDreaming,
 		},
 		language: i18n.Lang(h.Locale).Or(i18n.Default), owner: strings.TrimSpace(h.Owner), name: h.AssistantName,
-		standby: p.Standby, occurrences: h.NotifyOccurrences,
+		standby: p.Standby, drQuarantine: p.DRQuarantine, occurrences: h.NotifyOccurrences,
 		autonomy: p.InternalFleetAutonomy, reversible: p.AutoApproveReversibleSettings,
 		rewindOff: p.AssistantRewindOff, autoMemoryOff: p.AutoMemoryOff,
 	}
@@ -202,7 +202,7 @@ func externalChanges(a, b DomainInputs) SourceChanges {
 	c := SourceChanges{pin: a.pin != b.pin, inventory: !slices.Equal(a.machines, b.machines), language: a.language != b.language,
 		knowledge: a.kbOff != b.kbOff || a.kbReadOnly != b.kbReadOnly}
 	c.extensions = c.inventory || c.knowledge || c.language || a.owner != b.owner ||
-		a.standby != b.standby || a.occurrences != b.occurrences
+		a.standby != b.standby || a.drQuarantine != b.drQuarantine || a.occurrences != b.occurrences
 	c.view = c.pin || c.inventory || c.knowledge || c.language || a.owner != b.owner || a.name != b.name ||
 		a.autonomy != b.autonomy || a.reversible != b.reversible || a.rewindOff != b.rewindOff || a.autoMemoryOff != b.autoMemoryOff
 	for id, list := range a.launchers {

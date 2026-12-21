@@ -38,8 +38,16 @@ func Bound(it proto.Item) (logwire.Item, error) {
 		FullSize: max(it.FullSize, len(it.Text))}
 	row.Item.From = prefix(it.From, 512)
 	if it.Source != nil {
-		row.Item.Source = &proto.MessageSource{Kind: prefix(it.Source.Kind, 64),
-			ConversationID: prefix(it.Source.ConversationID, 512), Title: prefix(it.Source.Title, 512)}
+		row.Item.Source = &proto.MessageSource{
+			Kind:             prefix(it.Source.Kind, 64),
+			ConversationID:   prefix(it.Source.ConversationID, 512),
+			Title:            prefix(it.Source.Title, 512),
+			Push:             prefix(it.Source.Push, 64),
+			ScheduleRunID:    prefix(it.Source.ScheduleRunID, 512),
+			TaskResultTurnID: proto.TaskResultTurnID(prefix(string(it.Source.TaskResultTurnID), 512)),
+			OwnerSubscribed:  it.Source.OwnerSubscribed,
+			OwnerQuoted:      it.Source.OwnerQuoted,
+		}
 	}
 	if it.Injected != nil {
 		row.Item.Injected = &proto.Injected{Kind: prefix(it.Injected.Kind, 64), State: prefix(it.Injected.State, 64),

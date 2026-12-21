@@ -13,23 +13,23 @@ import (
 	"time"
 )
 
-// Listed is the launcher list a lookup was made against: the generation of the list the login shell last published
-// and how many times the node's PATH setup invalidated it. The zero Listed is the list before any read.
+// Listed is the launcher list a lookup was made against: how many times the login shell's list changed or a refresh or
+// rc edit read it again, and how many times the node's PATH setup invalidated it. The zero Listed is before any read.
 type Listed struct {
-	generation, invalidated uint64
+	lookups, invalidated uint64
 }
 
-// ListedAs is the launcher list of that generation after that many invalidations.
-func ListedAs(generation, invalidated uint64) Listed {
-	return Listed{generation: generation, invalidated: invalidated}
+// ListedAs is the launcher list after that many changes or refreshes and that many invalidations.
+func ListedAs(lookups, invalidated uint64) Listed {
+	return Listed{lookups: lookups, invalidated: invalidated}
 }
 
 // ExecutableBook is where the login shell found each CLI, and when and against which list it found none. A miss
 // stands while the list it was looked up against does, so that an ordinary read (a launchers.list looks for the Codex
 // App's codex on every read) does not start a login shell each time and run past the hub's timeout on a machine with
-// slow rc files; a new list (a refresh reads one at once) or a PATH change looks again. A miss the shell settled (it
-// ran the lookup to the end) stands missTTL; one it did not (it exited first or timed out) only retryAfter. The zero
-// ExecutableBook is not usable; NewExecutableBook makes one.
+// slow rc files; a changed list, one a refresh or rc edit read again, or a PATH change looks again. A miss the shell
+// settled (it ran the lookup to the end) stands missTTL; one it did not (it exited first or timed out) only retryAfter.
+// The zero ExecutableBook is not usable; NewExecutableBook makes one.
 type ExecutableBook struct {
 	mu         sync.Mutex
 	missTTL    time.Duration

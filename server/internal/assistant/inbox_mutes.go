@@ -308,12 +308,9 @@ func inboxItemMuteOpt(b *inboxBook, itemID, tag string) (string, MuteOption, boo
 
 func (s *Service) inboxMuteRoutes() {
 	s.handle("GET /api/v1/inbox/mutes", func(w http.ResponseWriter, r *http.Request) {
-		inboxcontext.ServeInboxRuleList(inboxVisGate(s), w, r, "mutes",
-			func(visCfg *assistantwire.InboxVisibilityConfig, allowed map[string]bool, ext bool) []InboxMute {
-				return inboxcontext.FilterVisibleRules(s.listedMutes(), ext, s.inbox.mu.Lock, s.inbox.mu.Unlock,
-					func() func(string, string) bool { return inboxVisibleGroupChatsLocked(&s.inbox, visCfg) },
-					func(m InboxMute) (string, string, string) { return m.Source, m.Tag, m.Value }, visCfg, allowed)
-			})
+		inboxcontext.ServeInboxRuleList(inboxVisGate(s), w, r, "mutes", s.listedMutes, &s.inbox.mu, s.inbox.visibleGroupChatsLocked,
+			func(m *InboxMute) (string, string, string) { return m.Source, m.Tag, m.Value },
+			func(m *InboxMute) *string { return &m.CreatedByExtension })
 	})
 	// Mute what an item has under a tag ({"item_id", "tag"}): the value is read off the item.
 	s.handle("POST /api/v1/inbox/mutes", func(w http.ResponseWriter, r *http.Request) {
@@ -330,7 +327,7 @@ func (s *Service) inboxMuteRoutes() {
 				if err != nil {
 					return nil, err
 				}
-				m.SourceName = s.inbox.sourceName(m.Source)
+				m.SourceName, m.CreatedByExtension = s.inbox.sourceName(m.Source), inboxcontext.ShownCreator(ctx, m.CreatedByExtension)
 				return map[string]any{"mute": m, "settled": settled}, nil
 			})
 	})

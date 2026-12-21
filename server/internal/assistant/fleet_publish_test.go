@@ -7,14 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
-	"slices"
-	"sync/atomic"
-	"testing"
-	"testing/synctest"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -22,6 +14,13 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
 )
 
 // lineOf is the line the bus writes for an event and its params.
@@ -177,7 +176,6 @@ func (st *logicalIndexTestStore) LogicalConversations(ctx context.Context) ([]db
 	}
 	return st.logicalConversationStore.LogicalConversations(ctx)
 }
-
 func newLogicalIndexFleet(t *testing.T, apart bool) (*fleetTest, *logicalIndexTestStore) {
 	t.Helper()
 	backend := &logicalExecutionMemStore{convs: []db.LogicalConversation{{
@@ -199,7 +197,6 @@ func newLogicalIndexFleet(t *testing.T, apart bool) (*fleetTest, *logicalIndexTe
 	s := New(Options{Hub: f, Store: func() Store { return st }, Devices: d, Logf: func(string, ...any) {}})
 	return &fleetTest{t: t, s: s, d: d, f: f, st: st.fleetMem}, st
 }
-
 func TestFleetLogicalIndexTransientRead(t *testing.T) {
 	for _, mode := range []struct {
 		name  string
@@ -213,7 +210,6 @@ func TestFleetLogicalIndexTransientRead(t *testing.T) {
 			published := ft.lastList("mac")
 			assertLogicalIndexFleetRows(t, published)
 			sent, archived := len(ft.toldOf(assistantwire.EventFleetSessions)), len(ft.toldOf(assistantwire.EventFleetArchived))
-
 			s.logicalChanged()
 			store.failNext.Store(true)
 			sameRowsJSON(t, "publish during failed read", s.publishList("mac"), before)
@@ -221,7 +217,6 @@ func TestFleetLogicalIndexTransientRead(t *testing.T) {
 				t.Fatal("publish did not attempt an index read")
 			}
 			sameRowsJSON(t, "publish after recovery", s.publishList("mac"), before)
-
 			live := s.decoratedInto("mac", nil)
 			assertLogicalIndexFleetRows(t, live)
 			s.logicalChanged()
@@ -240,7 +235,6 @@ func TestFleetLogicalIndexTransientRead(t *testing.T) {
 		})
 	}
 }
-
 func TestFleetLogicalIndexUnknownRead(t *testing.T) {
 	for _, mode := range []struct {
 		name  string
@@ -262,7 +256,6 @@ func TestFleetLogicalIndexUnknownRead(t *testing.T) {
 				assertLogicalIndexFleetRows(t, before)
 				live := s.decoratedInto("mac", nil)
 				sent, archived := len(ft.toldOf(assistantwire.EventFleetSessions)), len(ft.toldOf(assistantwire.EventFleetArchived))
-
 				time.Sleep(fleetinventory.MaxStale) // sleep-ok: advances the synctest clock to the expiry boundary
 				store.fail.Store(true)
 				checkMarks := func(step string) {
@@ -305,7 +298,6 @@ func TestFleetLogicalIndexUnknownRead(t *testing.T) {
 				if n, a := len(ft.toldOf(assistantwire.EventFleetSessions)), len(ft.toldOf(assistantwire.EventFleetArchived)); n != sent || a != archived {
 					t.Fatalf("published an unknown list: sessions %d → %d, archived %d → %d", sent, n, archived, a)
 				}
-
 				store.fail.Store(false)
 				ft.d.setSessions("mac", []proto.Session{
 					{SessionID: "idle", Agent: "claude", Status: proto.StatusWorking},
@@ -337,7 +329,6 @@ func TestFleetLogicalIndexUnknownRead(t *testing.T) {
 		})
 	}
 }
-
 func assertLogicalIndexFleetRows(t *testing.T, rows []proto.Session) {
 	t.Helper()
 	seen := map[string]string{}
@@ -351,7 +342,6 @@ func assertLogicalIndexFleetRows(t *testing.T, rows []proto.Session) {
 		t.Fatalf("want offline, idle and projected logical rows, got %v", seen)
 	}
 }
-
 func TestFleetLogicalIndexRemovedMachine(t *testing.T) {
 	for _, logical := range []bool{false, true} {
 		name := "physical"
@@ -410,14 +400,12 @@ func (d *unknownSessionListDevices) Sessions(machine string) ([]proto.Session, b
 	}
 	return d.fleetDevs.Sessions(machine)
 }
-
 func (d *unknownSessionListDevices) AppendSessions(dst []proto.Session, machine string) ([]proto.Session, bool) {
 	if d.unknown.Load() {
 		return dst, false
 	}
 	return d.fleetDevs.AppendSessions(dst, machine)
 }
-
 func TestFleetUnknownDeviceSessionList(t *testing.T) {
 	ft := newFleetTest(t)
 	s := ft.s
@@ -460,7 +448,6 @@ func TestFleetLogicalIndexProjectedOnlyRoot(t *testing.T) {
 		if !s.devs.Has(root) || ft.d.Has(root) {
 			t.Fatal("fixture must start with a projected-only root")
 		}
-
 		child := proto.Session{SessionID: "root-segment", ParentSessionID: "idle", Agent: "claude", Status: proto.StatusWorking}
 		child.SetParentMachineID("mac")
 		physical, _ := ft.d.Sessions("mac")
@@ -486,7 +473,6 @@ func TestFleetLogicalIndexProjectedOnlyRoot(t *testing.T) {
 			}
 		}
 		isRoot := func(m fleetMachine) bool { return m.ID == root }
-
 		store.fail.Store(true)
 		s.logicalChanged()
 		checkFold("fresh outage", true)
@@ -510,7 +496,6 @@ func TestFleetLogicalIndexProjectedOnlyRoot(t *testing.T) {
 			t.Fatal("fresh outage: the live fleet round omitted the projected root's row")
 		}
 		synctest.Wait()
-
 		time.Sleep(fleetinventory.MaxStale + time.Millisecond) // sleep-ok: advances the synctest clock past expiry
 		if machines := s.fleetMachines(); len(machines) != 1 || machines[0].ID != "mac" {
 			t.Fatalf("expired outage: want only the physical machine, got %v", machines)
@@ -521,7 +506,6 @@ func TestFleetLogicalIndexProjectedOnlyRoot(t *testing.T) {
 		if len(ft.toldOf(assistantwire.EventFleetSessions)) != sent || rowNamed(ft.lastList(root), session) == nil {
 			t.Fatal("expired outage: publication did not leave the last list at the hub")
 		}
-
 		store.fail.Store(false)
 		checkFold("recovered with root", true)
 		if !slices.ContainsFunc(s.fleetMachines(), isRoot) {
@@ -535,7 +519,6 @@ func TestFleetLogicalIndexProjectedOnlyRoot(t *testing.T) {
 		}
 	})
 }
-
 func TestFleetListBurstReusesLogicalIndex(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ft, store := newLogicalIndexFleet(t, false)
@@ -564,7 +547,6 @@ func TestFleetListBurstReusesLogicalIndex(t *testing.T) {
 		}
 	})
 }
-
 func TestFleetLogicalAppendPreservesPrefixAndSource(t *testing.T) {
 	ft, _ := newLogicalIndexFleet(t, false)
 	buf := make([]proto.Session, 1, 8)
@@ -627,7 +609,6 @@ func TestFleetOfflineSpaceBatch(t *testing.T) {
 		}
 	})
 }
-
 func offlineSpaceFleet() (*Service, *slowSpaceStore) {
 	st := &slowSpaceStore{logicalSpaceMemStore: &logicalSpaceMemStore{fleetMem: newFleetMem(), spaces: map[string]string{}}}
 	for _, root := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
@@ -640,7 +621,6 @@ func offlineSpaceFleet() (*Service, *slowSpaceStore) {
 	d := newFleetDevs()
 	d.add("mac", "Mac")
 	s := New(Options{Hub: newFakeHub(), Store: func() Store { return st }, Devices: d})
-
 	return s, st
 }
 
@@ -658,7 +638,6 @@ func TestFleetOfflineDirectionRead(t *testing.T) {
 		s.todos.todos[task.ID] = task
 		s.todos.indexTodoLocked(task, true)
 		s.todos.mu.Unlock()
-
 		start := time.Now()
 		time.AfterFunc(time.Second, s.directionTreeSoon)
 		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
@@ -681,7 +660,6 @@ func TestFleetOfflineDirectionRead(t *testing.T) {
 		t.Fatal("tree omitted the open task")
 	})
 }
-
 func TestFleetOfflineSidebarBatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, st := offlineSpaceFleet()

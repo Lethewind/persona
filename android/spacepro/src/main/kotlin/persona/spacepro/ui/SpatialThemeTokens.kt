@@ -84,6 +84,7 @@ import persona.spacepro.R
 import persona.spacepro.i18n.SpatialLocale
 import persona.spacepro.state.SpatialAppController
 import persona.spacepro.state.SpatialAppearance
+import persona.spacepro.state.SpatialTypographyScale
 
 /**
  * Spatial ergonomics tokens aligned with Persona DESIGN_SYSTEM.md and PICO OS 6 Cloud Crystal:
@@ -111,7 +112,7 @@ object SpatialTokens {
     val MetaFontSize = 14.sp
     val Heading5FontSize = 15.sp
     val SubTitleFontSize = 18.sp
-    val Heading2FontSize = 19.sp
+    val Heading2FontSize = 20.sp
     val TitleFontSize = 22.sp
     val HeroTitleFontSize = 28.sp
     val NestedListIndent = 16.dp
@@ -287,6 +288,9 @@ data class SpatialPalette(
     val assistantCardSurface: Color,
     val controlFill: Color,
     val accent: Color,
+    val accentFill: Color,
+    val onAccent: Color,
+    val strongAccentInk: Color,
     val needsYouDot: Color,
     val needsYouText: Color,
     val workingDot: Color,
@@ -297,6 +301,7 @@ data class SpatialPalette(
     val cautionContainer: Color,
     val cautionText: Color,
     val dangerAccent: Color,
+    val onDangerAccent: Color,
     val dangerContainer: Color,
     val primaryInk: Color,
     val secondaryInk: Color,
@@ -332,6 +337,9 @@ object SpatialPalettes {
         assistantCardSurface = Color(0x00FFFFFF),
         controlFill = Color(0xDCE6E9EE),
         accent = Color(0xFF007AFF),
+        accentFill = Color(0xFF0056B8),
+        onAccent = Color.White,
+        strongAccentInk = Color(0xFF0051A8),
         needsYouDot = Color(0xFF007AFF),
         needsYouText = Color(0xFF0064C8),
         workingDot = Color(0xFFE8890C),
@@ -342,6 +350,7 @@ object SpatialPalettes {
         cautionContainer = Color(0xF5FFF5E3),
         cautionText = Color(0xFF964F00),
         dangerAccent = Color(0xFFB81D18),
+        onDangerAccent = Color.White,
         dangerContainer = Color(0xF5FFEEEE),
         primaryInk = Color(0xFF0D0D0D),
         secondaryInk = Color(0xFF454A52),
@@ -376,6 +385,9 @@ object SpatialPalettes {
         assistantCardSurface = Color(0x00000000),
         controlFill = Color(0xD9333336),
         accent = Color(0xFF0A84FF),
+        accentFill = Color(0xFF0A54B8),
+        onAccent = Color.White,
+        strongAccentInk = Color(0xFF6BB5FF),
         needsYouDot = Color(0xFF0A84FF),
         needsYouText = Color(0xFF409CFF),
         workingDot = Color(0xFFFFB224),
@@ -386,6 +398,7 @@ object SpatialPalettes {
         cautionContainer = Color(0xEB36250B),
         cautionText = Color(0xFFFFC24D),
         dangerAccent = Color(0xFFFF8A82),
+        onDangerAccent = Color(0xFF1A0708),
         dangerContainer = Color(0xEB3B1818),
         primaryInk = Color(0xFFF2F2F2),
         secondaryInk = Color(0xFFC8CCD2),
@@ -421,6 +434,13 @@ object SpatialPalettes {
         SpatialAppearance.Light -> Light
         SpatialAppearance.Dark -> Dark
     }
+
+    /**
+     * Unselected foreground ink for PICO OS system-rendered floating chrome (such as `TabBar`),
+     * whose translucent glass pill always follows OS dark mode rather than in-app [SpatialAppearance].
+     */
+    fun systemChromeInk(systemDark: Boolean): Color =
+        if (systemDark) Dark.primaryInk else Color(0xFF1A1C20)
 }
 
 /** Calibrated ANSI-16 terminal palette tokens centralized alongside [SpatialPalettes]. */
@@ -471,6 +491,9 @@ val LocalSpatialPalette = staticCompositionLocalOf { SpatialPalettes.Light }
 /** Reflects system Reduce Motion (`Settings.Global.ANIMATOR_DURATION_SCALE == 0f`) across all spatial windows. */
 val LocalSpatialReduceMotion = staticCompositionLocalOf { false }
 
+/** Persisted Micro-OLED reading comfort scale (`Compact` / `Standard` / `Comfortable`) across all 5 windows. */
+val LocalSpatialTypographyScale = staticCompositionLocalOf { SpatialTypographyScale.Standard }
+
 /**
  * Single theme + locale root shared by all 5 Space Pro WindowContainers in `Main.kt`.
  * Wraps `LocalContext` with `SpatialLocale.wrapContext` (preserving the host `Activity` chain for `SpatialView`)
@@ -480,6 +503,7 @@ val LocalSpatialReduceMotion = staticCompositionLocalOf { false }
 fun SpatialWindowTheme(
     appearance: SpatialAppearance,
     languageTag: String = "",
+    typographyScale: SpatialTypographyScale = SpatialTypographyScale.Standard,
     content: @Composable () -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -520,6 +544,7 @@ fun SpatialWindowTheme(
         LocalConfiguration provides localizedContext.resources.configuration,
         LocalSpatialPalette provides palette,
         LocalSpatialReduceMotion provides reduceMotion,
+        LocalSpatialTypographyScale provides typographyScale,
     ) {
         PicoTheme(colorScheme = palette.picoColorScheme) {
             CompositionLocalProvider(LocalContentColor provides palette.primaryInk) {
@@ -536,6 +561,17 @@ internal fun Modifier.spatialControlFocus(radius: Dp = SpatialTokens.ControlRadi
     var focused by remember { mutableStateOf(false) }
     return onFocusChanged { focused = it.isFocused }
         .then(if (focused) Modifier.border(2.dp, palette.accent, RoundedCornerShape(radius)) else Modifier)
+}
+
+/**
+ * Hardware-keyboard focus ring paired with Light-mode gaze hover.
+ * PICO OS 6's `spatialHoverEffect()` renders a light gray scrim over dark glass, so Dark Cloud Crystal
+ * keeps crisp focus framing without gray wash-out.
+ */
+@Composable
+internal fun Modifier.spatialAdaptiveHover(radius: Dp = SpatialTokens.ControlRadius): Modifier {
+    val palette = LocalSpatialPalette.current
+    return spatialControlFocus(radius).then(if (palette.isDark) Modifier else Modifier.spatialHoverEffect())
 }
 
 @Composable
@@ -577,37 +613,123 @@ fun SpatialLeadingIcon(
     )
 }
 
-@Composable
-fun spatialBodyStyle(): TextStyle = PicoTheme.typography.bodyLargeMultiline.copy(
-    fontSize = SpatialTokens.BodyFontSize,
-    fontWeight = FontWeight.Medium,
-    lineHeight = 25.sp,
-)
+/**
+ * Pure JVM typography scale metrics ensuring monotonic heading hierarchy (H1 > H2 > H3 > H4 == Body > H5 > Meta)
+ * and readable line-height ratios (`>= 1.2x` font size) across Compact, Standard, and Comfortable scales.
+ */
+internal object SpatialTypographyMetrics {
+    fun bodyFontSp(scale: SpatialTypographyScale): Float =
+        scale.scaleSp(SpatialTokens.BodyFontSize.value, minSp = 15.5f)
+
+    fun bodyLineHeightSp(scale: SpatialTypographyScale): Float =
+        scale.scaleSp(25f, minSp = 22f)
+
+    fun metaFontSp(scale: SpatialTypographyScale): Float =
+        scale.scaleSp(SpatialTokens.MetaFontSize.value, minSp = SpatialTypographyScale.MIN_READABLE_SP)
+
+    fun metaLineHeightSp(scale: SpatialTypographyScale): Float =
+        scale.scaleSp(19f, minSp = 17f)
+
+    fun subtitleFontSp(scale: SpatialTypographyScale): Float =
+        scale.scaleSp(SpatialTokens.SubTitleFontSize.value, minSp = 16.5f)
+
+    fun subtitleLineHeightSp(scale: SpatialTypographyScale): Float =
+        scale.scaleSp(24f, minSp = 21.5f)
+
+    fun titleFontSp(scale: SpatialTypographyScale): Float =
+        scale.scaleSp(SpatialTokens.TitleFontSize.value, minSp = 20f)
+
+    fun titleLineHeightSp(scale: SpatialTypographyScale): Float =
+        scale.scaleSp(29f, minSp = 26f)
+
+    fun heroTitleFontSp(scale: SpatialTypographyScale): Float =
+        scale.scaleSp(SpatialTokens.HeroTitleFontSize.value, minSp = 25f)
+
+    fun heroTitleLineHeightSp(scale: SpatialTypographyScale): Float =
+        scale.scaleSp(34f, minSp = 30f)
+
+    fun headingFontSp(level: Int, scale: SpatialTypographyScale): Float = when (level) {
+        1 -> titleFontSp(scale)
+        2 -> scale.scaleSp(SpatialTokens.Heading2FontSize.value, minSp = 18.2f)
+        3 -> subtitleFontSp(scale)
+        4 -> bodyFontSp(scale)
+        else -> scale.scaleSp(SpatialTokens.Heading5FontSize.value, minSp = 13.8f)
+    }
+
+    fun headingLineHeightSp(level: Int, scale: SpatialTypographyScale): Float = when (level) {
+        1 -> titleLineHeightSp(scale)
+        2 -> scale.scaleSp(26.5f, minSp = 24f)
+        3 -> subtitleLineHeightSp(scale)
+        4 -> bodyLineHeightSp(scale)
+        else -> scale.scaleSp(20.5f, minSp = 18.5f)
+    }
+}
 
 @Composable
-fun spatialMetaStyle(): TextStyle = PicoTheme.typography.labelMedium.copy(
-    fontSize = SpatialTokens.MetaFontSize,
-    fontWeight = FontWeight.Medium,
-)
+fun spatialBodyStyle(): TextStyle {
+    val scale = LocalSpatialTypographyScale.current
+    return PicoTheme.typography.bodyLargeMultiline.copy(
+        fontSize = SpatialTypographyMetrics.bodyFontSp(scale).sp,
+        fontWeight = FontWeight.Medium,
+        lineHeight = SpatialTypographyMetrics.bodyLineHeightSp(scale).sp,
+    )
+}
 
 @Composable
-fun spatialSubtitleStyle(): TextStyle = PicoTheme.typography.titleMedium.copy(
-    fontSize = SpatialTokens.SubTitleFontSize,
-    fontWeight = FontWeight.SemiBold,
-)
+fun spatialMetaStyle(): TextStyle {
+    val scale = LocalSpatialTypographyScale.current
+    return PicoTheme.typography.labelMedium.copy(
+        fontSize = SpatialTypographyMetrics.metaFontSp(scale).sp,
+        fontWeight = FontWeight.Medium,
+        lineHeight = SpatialTypographyMetrics.metaLineHeightSp(scale).sp,
+    )
+}
 
 @Composable
-fun spatialTitleStyle(): TextStyle = PicoTheme.typography.titleLarge.copy(
-    fontSize = SpatialTokens.TitleFontSize,
-    fontWeight = FontWeight.SemiBold,
-)
+fun spatialSubtitleStyle(): TextStyle {
+    val scale = LocalSpatialTypographyScale.current
+    return PicoTheme.typography.titleMedium.copy(
+        fontSize = SpatialTypographyMetrics.subtitleFontSp(scale).sp,
+        fontWeight = FontWeight.SemiBold,
+        lineHeight = SpatialTypographyMetrics.subtitleLineHeightSp(scale).sp,
+    )
+}
 
 @Composable
-fun spatialHeroTitleStyle(): TextStyle = PicoTheme.typography.titleLarge.copy(
-    fontSize = SpatialTokens.HeroTitleFontSize,
-    fontWeight = FontWeight.SemiBold,
-    lineHeight = 34.sp,
-)
+fun spatialTitleStyle(): TextStyle {
+    val scale = LocalSpatialTypographyScale.current
+    return PicoTheme.typography.titleLarge.copy(
+        fontSize = SpatialTypographyMetrics.titleFontSp(scale).sp,
+        fontWeight = FontWeight.SemiBold,
+        lineHeight = SpatialTypographyMetrics.titleLineHeightSp(scale).sp,
+    )
+}
+
+@Composable
+fun spatialHeroTitleStyle(): TextStyle {
+    val scale = LocalSpatialTypographyScale.current
+    return PicoTheme.typography.titleLarge.copy(
+        fontSize = SpatialTypographyMetrics.heroTitleFontSp(scale).sp,
+        fontWeight = FontWeight.SemiBold,
+        lineHeight = SpatialTypographyMetrics.heroTitleLineHeightSp(scale).sp,
+    )
+}
+
+@Composable
+fun spatialHeadingStyle(level: Int): TextStyle {
+    val scale = LocalSpatialTypographyScale.current
+    val base = when (level) {
+        1 -> PicoTheme.typography.titleLarge
+        2, 3 -> PicoTheme.typography.titleMedium
+        4 -> PicoTheme.typography.bodyLargeMultiline
+        else -> PicoTheme.typography.labelMedium
+    }
+    return base.copy(
+        fontSize = SpatialTypographyMetrics.headingFontSp(level, scale).sp,
+        fontWeight = FontWeight.SemiBold,
+        lineHeight = SpatialTypographyMetrics.headingLineHeightSp(level, scale).sp,
+    )
+}
 
 /**
  * Light baseline accents shared with non-composable 3D orb visuals (`VoiceOrbVisuals`) and `SpaceProGlassTest`.

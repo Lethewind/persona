@@ -121,7 +121,7 @@ func (b *cindyBridge) run(ctx context.Context, version string) error {
 		"agent":     "claude",
 		"version":   version,
 		"instance":  agentutil.NewUUID(),
-		"caps":      agentjson.Object{"send": w, "interrupt": w, "start": w, "resume": w, "close": w, "modes": w, "backend_workspace_root": w},
+		"caps":      agentjson.Object{"check_idle": true, "send": w, "interrupt": w, "start": w, "resume": w, "close": w, "modes": w, "backend_workspace_root": w},
 		"launchers": launchers,
 	}
 	if err := b.peer.Call(ctx, "runtime.hello", hello, nil); err != nil {
@@ -422,4 +422,33 @@ func (b *cindyBridge) loadSessions(ctx context.Context) ([]cindyDBRow, map[strin
 		return rows, running, aliases, err
 	}
 	return nil, nil, nil, errors.New("no Cindy endpoint or database")
+}
+
+// The presentation list can fall back to a database or omit live state on
+// failure. Only an explicit runtime answer can authorize a handover.
+func (b *cindyBridge) checkIdle(ctx context.Context) bool {
+	if !b.writable() || b.http == nil {
+		return false
+	}
+	var live []struct {
+		ID      string `json:"sessionId"`
+		Running *bool  `json:"isTurnRunning"`
+	}
+	if err := b.postJSON(ctx, "/api/runtime/sessions", agentjson.Object{}, &live); err != nil || live == nil {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, r := range live {
+		if r.ID == "" || seen[r.ID] || r.Running == nil || *r.Running {
+			return false
+		}
+		seen[r.ID] = true
+		var pending []cindyPendingInteraction
+		if err := b.postJSON(ctx, "/api/interactions/pending", agentjson.Object{"sessionId": r.ID}, &pending); err != nil || pending == nil || len(pending) != 0 {
+			return false
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.asks) == 0
 }

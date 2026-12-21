@@ -1240,6 +1240,26 @@ func TestEnforcedReadonlyAgyResolutionAndRefusal(t *testing.T) {
 		}
 	})
 
+	t.Run("companion agy without EnforceReadonly refuses FailClosedReadonly", func(t *testing.T) {
+		c, h := newRoleLaunchComponent(t,
+			proto.Launcher{Name: "agy", Agent: "agy", Source: "agy", EnforceReadonly: false},
+		)
+		h.settings.collaborationRoles = false
+		putRoleLaunchProfile(t, h, map[string]ModelTier{"light": {Launcher: "agy"}})
+
+		_, _, err := c.ResolveLaunch(t.Context(), LaunchResolveReq{
+			Draft:              assistantwire.LaunchDraftInput{Machine: "box", Preset: "light", Capability: "readonly"},
+			DraftFn:            launchadapt.DraftFromAgentStart,
+			EntryPoint:         "agent_start",
+			DescribePreset:     true,
+			FailClosedReadonly: true,
+			Caller:             assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+		})
+		if !IsReadonlyRefusal(err) {
+			t.Fatalf("agy companion with EnforceReadonly=false must fail closed with readonly_unsupported, got %v", err)
+		}
+	})
+
 	t.Run("compatibleReadonlyTiers includes agy tier only when EnforceReadonly=true", func(t *testing.T) {
 		c, h := newRoleLaunchComponent(t,
 			proto.Launcher{Name: "agy", Agent: "agy", Source: "agy", EnforceReadonly: true},
@@ -1352,5 +1372,62 @@ func TestTaskSuccessorPreservesPlanAcrossCandidates(t *testing.T) {
 	}
 	if _, _, err := c.ResolveTaskSuccessor(t.Context(), target, last, "todo", "agy", &prev); err == nil {
 		t.Fatal("substituted a different runtime or dropped the plan requirement")
+	}
+}
+
+func TestResolveLaunchProbesFailingAgyCatalogOncePerRequest(t *testing.T) {
+	c, h := newRoleLaunchComponent(t, proto.Launcher{Name: "agy", Agent: "agy", Source: "zshrc"}, proto.Launcher{Name: "cursor", Agent: "cursor", Source: "zshrc"})
+	probes := 0
+	h.HandleCalls(func(_ context.Context, machine, method string, params any) (any, error) {
+		switch method {
+		case assistantwire.DeviceLaunchersList:
+			return map[string]any{"launchers": c.models.Zshrc[machine]}, nil
+		case assistantwire.DeviceLaunchersModels:
+			if params.(map[string]any)["name"] == "agy" {
+				probes++
+			}
+			return nil, context.DeadlineExceeded
+		}
+		return nil, assistantwire.ErrNoDevice
+	})
+	for i := 1; i <= 2; i++ {
+		req := LaunchResolveReq{Draft: assistantwire.LaunchDraftInput{Machine: "box", Launcher: "agy", Model: "gemini-test"}, DraftFn: launchadapt.DraftFromHTTPSession}
+		wire, _, err := c.ResolveLaunch(t.Context(), req)
+		if err != nil || wire.LegacyLauncher != "agy" {
+			t.Fatalf("unexpected resolution %v, %v", wire, err)
+		}
+		if probes != i {
+			t.Fatalf("after %d starts, got %d catalog probes, want one per start", i, probes)
+		}
+	}
+}
+
+func TestAgentStartParamsSkipsUnrelatedModelDiscovery(t *testing.T) {
+	for _, selected := range []string{"codex", ""} {
+		t.Run("launcher="+selected, func(t *testing.T) {
+			c, h := newRoleLaunchComponent(t,
+				proto.Launcher{Name: "codex", Agent: "codex", Source: "zshrc"},
+				proto.Launcher{Name: "agy", Agent: "agy", Source: "zshrc"},
+				proto.Launcher{Name: "cursor", Agent: "cursor", Source: "zshrc"})
+			asked := map[string]bool{}
+			h.HandleCalls(func(_ context.Context, machine, method string, params any) (any, error) {
+				switch method {
+				case assistantwire.DeviceLaunchersList:
+					return map[string]any{"launchers": c.models.Zshrc[machine]}, nil
+				case assistantwire.DeviceLaunchersModels:
+					asked[params.(map[string]any)["name"].(string)] = true
+					return nil, context.DeadlineExceeded
+				}
+				return nil, assistantwire.ErrNoDevice
+			})
+			p := assistantwire.AgentStartParams{MachineID: "box", Params: map[string]any{"cwd": "/work", "launcher": selected, "model": "gpt-5.4"}}
+			got, _, _, err := c.ResolveHTTPStart(t.Context(), p, i18n.En)
+			if selected != "" && (err != nil || got.LegacyLauncher != "codex" || asked["cursor"] || asked["agy"]) {
+				t.Fatalf("explicit launch: %v %v probes=%v", got, err, asked)
+			}
+			if selected == "" && (!asked["cursor"] || !asked["agy"]) {
+				t.Fatalf("implicit route lost discovery: %v, %v", asked, err)
+			}
+		})
 	}
 }

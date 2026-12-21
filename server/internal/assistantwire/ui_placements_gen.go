@@ -45,6 +45,21 @@ type UIPlacementRevision string
 // String returns the ID as it is on the wire.
 func (v UIPlacementRevision) String() string { return string(v) }
 
+// UIPlacementPresetID: A stable built-in layout preset ID such as compact_focus. Preset IDs are issued by the server
+// recommendation and are never reused.
+type UIPlacementPresetID string
+
+// String returns the ID as it is on the wire.
+func (v UIPlacementPresetID) String() string { return string(v) }
+
+// UIPlacementPreset: A curated set of canonical placement overrides the server offers for one owner. Applying a
+// preset is a normal batch of leaf writes tagged with its ID; the same single-slot protected undo restores the
+// pre-preset image.
+type UIPlacementPreset struct {
+	ID        UIPlacementPresetID `json:"id"`
+	Overrides []UIPlacementBucket `json:"overrides"`
+}
+
 // UIPlacementOwnerKind is a closed set of values.
 // A value this side does not know keeps its raw string and is not Valid.
 type UIPlacementOwnerKind string
@@ -218,6 +233,9 @@ type UIPlacementRecommendation struct {
 	VariantChoices []UIPlacementVariantChoices `json:"variant_choices,omitempty"`
 	EntryChoices   []UIPlacementEntryChoices   `json:"entry_choices,omitzero"`
 	IndentChoices  []UIPlacementIndentChoices  `json:"indent_choices,omitzero"`
+	// The built-in curated presets available for this owner. Absent (empty) for owners without a catalog, such as the
+	// assistant-private owner; older clients ignore the member.
+	Presets []UIPlacementPreset `json:"presets,omitempty"`
 }
 
 type UIPlacementTarget struct {
@@ -295,15 +313,16 @@ const (
 	UIPlacementOpSetIndent           UIPlacementOpOp = "set_indent"
 	UIPlacementOpClearOverride       UIPlacementOpOp = "clear_override"
 	UIPlacementOpAdoptRecommendation UIPlacementOpOp = "adopt_recommendation"
+	UIPlacementOpUndoGroupedAdoption UIPlacementOpOp = "undo_grouped_adoption"
 )
 
 // UIPlacementOpOps are the ops of UIPlacementOp, in order.
-var UIPlacementOpOps = []UIPlacementOpOp{UIPlacementOpSetVisibility, UIPlacementOpMoveBefore, UIPlacementOpSetLimit, UIPlacementOpSetVariant, UIPlacementOpSetSlot, UIPlacementOpSetEntryVariant, UIPlacementOpSetIndent, UIPlacementOpClearOverride, UIPlacementOpAdoptRecommendation}
+var UIPlacementOpOps = []UIPlacementOpOp{UIPlacementOpSetVisibility, UIPlacementOpMoveBefore, UIPlacementOpSetLimit, UIPlacementOpSetVariant, UIPlacementOpSetSlot, UIPlacementOpSetEntryVariant, UIPlacementOpSetIndent, UIPlacementOpClearOverride, UIPlacementOpAdoptRecommendation, UIPlacementOpUndoGroupedAdoption}
 
 // Valid reports whether v is one of UIPlacementOpOps.
 func (v UIPlacementOpOp) Valid() bool {
 	switch v {
-	case UIPlacementOpSetVisibility, UIPlacementOpMoveBefore, UIPlacementOpSetLimit, UIPlacementOpSetVariant, UIPlacementOpSetSlot, UIPlacementOpSetEntryVariant, UIPlacementOpSetIndent, UIPlacementOpClearOverride, UIPlacementOpAdoptRecommendation:
+	case UIPlacementOpSetVisibility, UIPlacementOpMoveBefore, UIPlacementOpSetLimit, UIPlacementOpSetVariant, UIPlacementOpSetSlot, UIPlacementOpSetEntryVariant, UIPlacementOpSetIndent, UIPlacementOpClearOverride, UIPlacementOpAdoptRecommendation, UIPlacementOpUndoGroupedAdoption:
 		return true
 	}
 	return false
@@ -374,11 +393,31 @@ type UIPlacementPatch struct {
 	Owner      UIPlacementOwnerRef `json:"owner"`
 	Revision   UIPlacementRevision `json:"revision"`
 	Operations []UIPlacementOp     `json:"operations"`
+	// When set, the batch applies the named built-in preset catalog. The server validates the ID against the owner's
+	// recommendation and tags the single protected undo with it; the operations still carry every leaf write. Must be
+	// empty for a singleton undo_grouped_adoption.
+	PresetID UIPlacementPresetID `json:"preset_id,omitempty"`
+}
+
+// UIPlacementProtectedUndo: the one protected undo currently available for this owner's latest grouped recommendation
+// adoption or preset application. It is emitted only while the layout revision still equals the commit revision, so
+// it doubles as the availability flag. The large previous image stays server-side and is never projected. Older
+// clients ignore the member.
+type UIPlacementProtectedUndo struct {
+	// The committed revision of the grouped adoption or preset the undo restores; the undo operation must carry this
+	// same revision.
+	Revision UIPlacementRevision `json:"revision"`
+	// Scopes the grouped batch changed; the undo broadcast invalidates them.
+	Scopes []UIPlacementScope `json:"scopes,omitempty"`
+	// Set when the protected undo restores a preset application rather than a grouped recommendation adoption, so the
+	// undo banner can distinguish the two.
+	PresetID UIPlacementPresetID `json:"preset_id,omitempty"`
 }
 
 // UIPlacementReceipt: the owner's canonical layout and new revision after the whole batch commits.
 type UIPlacementReceipt struct {
-	Layout UIPlacementLayout `json:"layout"`
+	Layout        UIPlacementLayout         `json:"layout"`
+	ProtectedUndo *UIPlacementProtectedUndo `json:"protected_undo,omitempty"`
 }
 
 // UIPlacementRejectCode is a closed set of values.
@@ -422,6 +461,7 @@ type UIPlacementInvalidation struct {
 
 // uiPlacementsDefs makes a value of each definition, for tests that read examples by definition name.
 var uiPlacementsDefs = map[string]func() any{
+	"UIPlacementPreset":         func() any { return new(UIPlacementPreset) },
 	"UIPlacementOwnerRef":       func() any { return new(UIPlacementOwnerRef) },
 	"UIPlacementBinding":        func() any { return new(UIPlacementBinding) },
 	"UIPlacementEntry":          func() any { return new(UIPlacementEntry) },
@@ -436,6 +476,7 @@ var uiPlacementsDefs = map[string]func() any{
 	"UIPlacementConfirmation":   func() any { return new(UIPlacementConfirmation) },
 	"UIPlacementOp":             func() any { return new(UIPlacementOp) },
 	"UIPlacementPatch":          func() any { return new(UIPlacementPatch) },
+	"UIPlacementProtectedUndo":  func() any { return new(UIPlacementProtectedUndo) },
 	"UIPlacementReceipt":        func() any { return new(UIPlacementReceipt) },
 	"UIPlacementRejection":      func() any { return new(UIPlacementRejection) },
 	"UIPlacementInvalidation":   func() any { return new(UIPlacementInvalidation) },

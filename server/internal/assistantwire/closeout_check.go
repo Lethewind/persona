@@ -10,7 +10,8 @@ const MethodCloseoutCheck = "agents.closeout.check"
 var CloseoutCheckMethod = buswire.Method[CloseoutCheckRequest, CloseoutCheckResponse]{Name: MethodCloseoutCheck}
 
 type CloseoutCheckRequest struct {
-	SessionID string `json:"session_id"`
+	SessionID            string   `json:"session_id"`
+	PendingApprovalFiles []string `json:"pending_approval_files,omitempty"`
 }
 
 // CloseoutCheckResponse: Reason is what the agent is told when its stop is held; empty lets it stop.

@@ -1,6 +1,6 @@
 // The plan card's per-task choice between one Agent and a capability-driven role pipeline. The heavy stage composer
 // is a chunk of its own, loaded only when the owner asks to customize; with collaboration_roles off this renders null.
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { t } from "../../i18n";
 import type { RolePipelinePlanSpec } from "../../lib/role-pipeline";
 import { useStore } from "../../lib/store";
@@ -17,6 +17,10 @@ export default function PlanPipelineChoice({ manager, value, onChange }: {
   const on = useStore((s) => s.assistant?.collaboration_roles === true);
   const [enabled, setEnabled] = useState(value?.enabled === true);
   const [customizing, setCustomizing] = useState(false);
+  useEffect(() => {
+    setEnabled(value?.enabled === true);
+    if (value?.enabled !== true) setCustomizing(false);
+  }, [value?.enabled]);
   if (!on) return null;
   const choose = (next: boolean) => {
     setEnabled(next);

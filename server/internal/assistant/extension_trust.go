@@ -78,7 +78,7 @@ type conversationReader struct {
 
 func (reader conversationReader) hides(ctx context.Context, c proto.Session) bool {
 	s := reader.service
-	space, known := s.conversationRowSpace(ctx, c)
+	space, known := s.logicalHistory().ConversationRowSpace(ctx, c)
 	if !known || reader.excludeSensitive && (space == SpaceHealth || runSpace(c) == SpaceHealth) {
 		return true
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // The asking conversation's side of #18759, end to end through the exported Service API: an expired ask_user becomes a
@@ -108,7 +109,7 @@ func TestIrreversibleAskTodoClosedByItsAskerTakesConfirmation(t *testing.T) {
 	e := newAskerEnv(t)
 	id := e.askTodoOf(askDeadlineArgs)
 	declined := false
-	go func() {
+	testkit.Go(t, func() {
 		card := e.hub.nextCard(t)
 		if card.ToolName != "todo_complete" || card.SessionID != "c1x1x1" {
 			t.Errorf("card %+v", card)
@@ -117,7 +118,7 @@ func TestIrreversibleAskTodoClosedByItsAskerTakesConfirmation(t *testing.T) {
 		if _, err := e.s.Action(context.Background(), assistant.Action{Op: "answer", InteractionID: card.ID, Answer: raw}); err != nil {
 			t.Errorf("answer card: %v", err)
 		}
-	}()
+	})
 	if res := e.closeTodo("c1x1x1", id); !strings.Contains(res, "declined") {
 		t.Fatalf("declined close: %q", res)
 	}
@@ -126,13 +127,13 @@ func TestIrreversibleAskTodoClosedByItsAskerTakesConfirmation(t *testing.T) {
 	}
 
 	allowed := true
-	go func() {
+	testkit.Go(t, func() {
 		card := e.hub.nextCard(t)
 		raw, _ := json.Marshal(proto.Resolution{Allow: &allowed})
 		if _, err := e.s.Action(context.Background(), assistant.Action{Op: "answer", InteractionID: card.ID, Answer: raw}); err != nil {
 			t.Errorf("answer card: %v", err)
 		}
-	}()
+	})
 	if res := e.closeTodo("c1x1x1", id); !strings.HasPrefix(res, "Completed: ") {
 		t.Fatalf("allowed close: %q", res)
 	}
@@ -151,7 +152,7 @@ func TestIrreversibleAskTodoClosedByAnotherConversationTakesConfirmation(t *test
 	e := newAskerEnv(t)
 	id := e.askTodoOf(askDeadlineArgs)
 	declined := false
-	go func() {
+	testkit.Go(t, func() {
 		card := e.hub.nextCard(t)
 		if card.ToolName != "todo_complete" || card.SessionID != "m1" {
 			t.Errorf("card %+v", card)
@@ -160,7 +161,7 @@ func TestIrreversibleAskTodoClosedByAnotherConversationTakesConfirmation(t *test
 		if _, err := e.s.Action(context.Background(), assistant.Action{Op: "answer", InteractionID: card.ID, Answer: raw}); err != nil {
 			t.Errorf("answer card: %v", err)
 		}
-	}()
+	})
 	if res := e.closeTodo("m1", id); !strings.Contains(res, "declined") {
 		t.Fatalf("declined close: %q", res)
 	}

@@ -1,10 +1,10 @@
 package node
 
-// A Linux computer's own desktop over VNC (#18142, docs/extensions/computer-use.md "Linux desktops"): desktop.status
-// says whether an RFB server answers on the loopback, on which port (PERSONA_DESKTOP_VNC_PORT, else 5900-5909), and
-// what it offers before any sign-in. The node
-// reads the handshake only: it never signs in, keeps nothing and opens no listener. The app's VNC reaches the server
-// over the hub's authorized port relay (port.dial), as for a Mac's Screen Sharing.
+// A Linux or Windows computer's own desktop over VNC (docs/extensions/computer-use.md "Linux and Windows desktops"):
+// desktop.status says whether an RFB server answers on the loopback, on which port (PERSONA_DESKTOP_VNC_PORT, else
+// 5900-5909), what it offers before any sign-in, and which hardware video channel this node advertises. The node reads
+// the handshake only: it never signs in, keeps nothing and opens no listener; the app's VNC reaches the server over
+// the hub's authorized port relay (port.dial), as for a Mac's Screen Sharing.
 
 import (
 	"context"
@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/screenport"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -47,12 +48,11 @@ func desktopPorts(getenv func(string) string) []int {
 	return out
 }
 
-// desktopStatus is desktop.status: the first RFB server that greets on this computer's loopback among desktopPorts,
-// with the port it greeted on.
+// desktopStatus is desktop.status: the RFB server that greets on this computer's loopback, its port, and the video channel.
 func desktopStatus(ctx context.Context) proto.Desktop {
-	return probeDesktop(ctx, desktopPorts(os.Getenv), func(port int) string {
+	return screenport.AttachDesktopVideo(ctx, probeDesktop(ctx, desktopPorts(os.Getenv), func(port int) string {
 		return net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	})
+	}), screenVideoStatus)
 }
 
 // probeDesktop is desktopStatus with the ports and their addresses given (the tests' own listeners).

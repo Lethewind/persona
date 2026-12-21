@@ -43,6 +43,9 @@ func (c *nodeConn) cut() { c.pipe().close() }
 // openPipe opens a new transport to the node on path p, by via; it lasts as long as ctx. Its close may come twice
 // (a resume cutting it while the connection ends), and runs once: an ssh pipe's waits for its process.
 func (m *Machine) openPipe(ctx context.Context, p *nodePath, via string) (*nodePipe, error) {
+	if m.d != nil && m.d.isMachineRevoked(m) {
+		return nil, errMachineRevoked
+	}
 	var l *nodePipe
 	var err error
 	if via == viaHub {
@@ -72,21 +75,41 @@ func (m *Machine) resumeConn(c *nodeConn, err error) {
 		return // the connection is ending anyway (its run loop closes the transport)
 	}
 	c.cut() // a write still stuck on it returns
+	if c.revoked.Load() || m.d.isMachineRevoked(m) {
+		c.revoked.Store(true)
+		c.peer.Close(fmt.Errorf("machine revoked: %w", err))
+		m.fellBack(lostAt, "machine revoked")
+		return
+	}
 	if c.restarting.Load() {
 		// The resident node said it restarts: the next process has none of this connection.
 		c.peer.Close(fmt.Errorf("the node restarts: %w", err))
 		m.fellBack(lostAt, "the node restarts")
 		return
 	}
+	c.resumeExpired.Store(true)
+	m.d.metrics.onLost(m.cfg.ID)
 	_, lostVia := c.route()
 	m.d.logf("[%s] connection over %s lost (%v): resuming within %s", m.cfg.ID, lostVia, oneLineErr(err), resumeWindow)
 	deadline := lostAt.Add(resumeWindow)
 	wait := 200 * time.Millisecond
 	for try := 1; time.Until(deadline) > 0; try++ {
+		if c.revoked.Load() || m.d.isMachineRevoked(m) {
+			c.revoked.Store(true)
+			c.peer.Close(fmt.Errorf("machine revoked: %w", err))
+			m.fellBack(lostAt, "machine revoked")
+			return
+		}
 		p, via := c.route()
 		rerr := m.tryResume(c, p, via, nil)
 		if rerr == nil {
 			m.resumeSucceeded(c, lostAt, try)
+			return
+		}
+		if c.revoked.Load() || errors.Is(rerr, errMachineRevoked) || m.d.isMachineRevoked(m) {
+			c.revoked.Store(true)
+			c.peer.Close(fmt.Errorf("machine revoked: %w", err))
+			m.fellBack(lostAt, "machine revoked")
 			return
 		}
 		if errors.Is(rerr, rpc.ErrResumeRefused) {
@@ -95,6 +118,12 @@ func (m *Machine) resumeConn(c *nodeConn, err error) {
 			return
 		}
 		if better, _ := m.d.choosePath(m); better != nil && better.key != p.key {
+			if c.revoked.Load() || m.d.isMachineRevoked(m) {
+				c.revoked.Store(true)
+				c.peer.Close(fmt.Errorf("machine revoked: %w", err))
+				m.fellBack(lostAt, "machine revoked")
+				return
+			}
 			// Its path failed and the machine has a better one now (a network changed): the same resident node can take
 			// the connection back over that path too. Only a failed resume there makes the run loop connect anew.
 			oldErr := rerr
@@ -108,10 +137,17 @@ func (m *Machine) resumeConn(c *nodeConn, err error) {
 			m.fellBack(lostAt, "another path: "+pathName(m.d, better)+": "+oneLineErr(rerr))
 			return
 		}
+		sleepWait := m.d.fullJitter(min(wait, time.Until(deadline)))
 		select {
-		case <-time.After(min(wait, time.Until(deadline))):
+		case <-time.After(sleepWait):
 		case <-c.peer.Done():
 		case <-c.ctx.Done():
+			return
+		}
+		if c.revoked.Load() || m.d.isMachineRevoked(m) {
+			c.revoked.Store(true)
+			c.peer.Close(fmt.Errorf("machine revoked: %w", err))
+			m.fellBack(lostAt, "machine revoked")
 			return
 		}
 		if c.peer.Err() != nil {
@@ -128,12 +164,17 @@ func (m *Machine) resumeConn(c *nodeConn, err error) {
 
 // resumeSucceeded counts and logs a connection taken back, naming the path it now uses.
 func (m *Machine) resumeSucceeded(c *nodeConn, lostAt time.Time, try int) {
-	took := time.Since(lostAt)
+	c.resumeExpired.Store(false)
+	now := time.Now()
+	took := now.Sub(lostAt)
 	m.mu.Lock()
 	m.resumes.resumed++
 	m.resumes.last, m.resumes.most = took, max(m.resumes.most, took)
 	counts := m.resumes
 	m.mu.Unlock()
+	if m.nodeConnected(c.peer) {
+		m.d.metrics.onResumed(m.cfg.ID, m.d.metrics.clockNow())
+	}
 	p, via := c.route()
 	m.d.logf("[%s] connection over %s resumed after %s (try %d, path %s): %s %s", m.cfg.ID, via, took.Round(time.Millisecond),
 		try, pathName(m.d, p), counts, c.peer.LaneStats())
@@ -143,6 +184,7 @@ func (m *Machine) resumeSucceeded(c *nodeConn, lostAt time.Time, try int) {
 	if f := m.d.opts.OnResumed; f != nil && m.nodeConnected(c.peer) {
 		go f(m.cfg.ID)
 	}
+	m.syncStopLossOnResume(c)
 }
 
 // tryResumePath tries a newly better path's transports in the same order establish would. If it moves the route,
@@ -172,6 +214,9 @@ func (m *Machine) tryResumePath(c *nodeConn, p *nodePath, moveCause error) error
 // route gone quiet) gives up for the next try. The transport lasts as long as the connection. The recorded route moves
 // only after the peer accepted the resume.
 func (m *Machine) tryResume(c *nodeConn, p *nodePath, via string, moveCause error) error {
+	if c.revoked.Load() || m.d.isMachineRevoked(m) {
+		return errMachineRevoked
+	}
 	tctx, cancel := context.WithTimeout(c.ctx, resumeTryWait)
 	defer cancel()
 	type opened struct {
@@ -196,6 +241,10 @@ func (m *Machine) tryResume(c *nodeConn, p *nodePath, via string, moveCause erro
 	}
 	if o.err != nil {
 		return o.err
+	}
+	if c.revoked.Load() || m.d.isMachineRevoked(m) {
+		o.l.close()
+		return errMachineRevoked
 	}
 	prev := c.pipeNow.Swap(o.l) // in use from the moment it may be: a loss right after the resume cuts this one
 	if err := c.peer.Resume(tctx, o.l.r, o.l.w); err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -22,14 +23,14 @@ type jobFleet struct {
 	*fixture
 	jobs              []w.Job
 	hints             chan w.JobHint
-	scans, hintWrites int
+	scans, hintWrites atomic.Int64
 	scoped            bool
 }
 
 func (f *jobFleet) JobStore() Store            { return f }
 func (f *jobFleet) JobHints() <-chan w.JobHint { return f.hints }
 func (f *jobFleet) DueSupervisedJobs(_ context.Context, now time.Time, _ string) ([]w.Job, error) {
-	f.scans++
+	f.scans.Add(1)
 	var due []w.Job
 	for _, j := range f.jobs {
 		if j.Enabled && !j.NextPollAt.After(now) {
@@ -49,7 +50,7 @@ func (f *jobFleet) SaveSupervisedJob(_ context.Context, j w.Job) error {
 	return errors.New("revision mismatch")
 }
 func (f *jobFleet) WakeSupervisedJobs(_ context.Context, h w.JobHint) error {
-	f.hintWrites++
+	f.hintWrites.Add(1)
 	for i, j := range f.jobs {
 		if j.ProbeTarget == string(h.ExtensionID) && j.ProbeSpec.JobKey == h.JobKey {
 			f.jobs[i].NextPollAt = time.Now()
@@ -152,8 +153,8 @@ func TestJobsChangedLoop(t *testing.T) {
 		defer cancel()
 		go m.loop(ctx)
 		synctest.Wait()
-		if f.scans != 1 || f.reads != 0 {
-			t.Fatal(f.scans, f.reads)
+		if f.scans.Load() != 1 || f.reads != 0 {
+			t.Fatal(f.scans.Load(), f.reads)
 		}
 		for range 32 {
 			f.hints <- w.JobHint{ExtensionID: "demo", JobKey: "a"}
@@ -161,8 +162,8 @@ func TestJobsChangedLoop(t *testing.T) {
 		m.extensions.Bind(f)
 		<-time.After(5 * time.Second)
 		synctest.Wait()
-		if f.hintWrites != 1 || f.scans != 3 || f.reads != 1 || f.jobs[0].ObservedState != w.StateRunning || len(f.wakes) > 0 {
-			t.Fatal(f.hintWrites, f.scans, f.reads, f.jobs)
+		if f.hintWrites.Load() != 1 || f.scans.Load() != 3 || f.reads != 1 || f.jobs[0].ObservedState != w.StateRunning || len(f.wakes) > 0 {
+			t.Fatal(f.hintWrites.Load(), f.scans.Load(), f.reads, f.jobs)
 		}
 	})
 }

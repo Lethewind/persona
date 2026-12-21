@@ -2,8 +2,8 @@ package node
 
 import (
 	"sort"
-	"strings"
 
+	"github.com/nwverse/persona/server/internal/agentexec/runtimereg"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -14,33 +14,11 @@ import (
 // so the hub's admission gate can hold a start back while the pool is full instead of letting the runtime refuse it.
 // A runtime on the socket is offered the push with the "runtime_pools" hello feature; an older node never sees it, and
 // a daemon (a runtime the node dials, daemons.go) is not offered it: its workers run on another computer.
-
-// maxRuntimePools bounds one runtime's report; a runtime has one or two pools.
-const maxRuntimePools = 8
+//
+// The validate-and-bound rule lives in agentexec/runtimereg/pools.go; the JSON wire DTO is that record's alias.
 
 // runtimePoolReport is one pool as a runtime reports it.
-type runtimePoolReport struct {
-	Name    string `json:"name"`
-	Limit   int    `json:"limit"`
-	Busy    int    `json:"busy"`
-	Waiting int    `json:"waiting"`
-}
-
-// cleanRuntimePools keeps the well-formed pools of a report: a name, a positive limit and no negative count.
-func cleanRuntimePools(in []runtimePoolReport) []runtimePoolReport {
-	var out []runtimePoolReport
-	for _, p := range in {
-		p.Name = strings.TrimSpace(p.Name)
-		if p.Name == "" || len(p.Name) > 64 || p.Limit <= 0 || p.Busy < 0 || p.Waiting < 0 {
-			continue
-		}
-		out = append(out, p)
-		if len(out) == maxRuntimePools {
-			break
-		}
-	}
-	return out
-}
+type runtimePoolReport = runtimereg.PoolReport
 
 // setPools replaces h's pools with its latest report.
 func (h *runtimeConn) setPools(pools []runtimePoolReport) {

@@ -8,9 +8,10 @@ import (
 // CountsWithHeld augments the index counts with the held/supervised-needs-You totals: the state count that drives
 // the extra card-grading ids. The index and the per-machine ownership scope are supplied by the hub (the index is
 // the shared transport index; the limited path counts each owned machine separately). This is the pure projection
-// core of Hub.countsWithHeld; locking and the interaction read stay in the root.
+// core of Hub.countsWithHeld; locking and the interaction read stay in the root. interactions is read after the
+// index is counted, so the held totals are no older than the counts.
 func CountsWithHeld(index *sessionlist.Index, opts sessionlist.Options, own []string, limited bool,
-	interactions []proto.Interaction) (sessionlist.Counts, error) {
+	interactions func() []proto.Interaction) (sessionlist.Counts, error) {
 	var (
 		counts sessionlist.Counts
 		err    error
@@ -23,7 +24,7 @@ func CountsWithHeld(index *sessionlist.Index, opts sessionlist.Options, own []st
 	if err != nil {
 		return sessionlist.Counts{}, err
 	}
-	held, supervised := HeldNeedsIDs(interactions, opts.CrossMachineHierarchy)
+	held, supervised := HeldNeedsIDs(interactions(), opts.CrossMachineHierarchy)
 	if counts.State[proto.StateNeedsYou] == 0 {
 		return counts, nil
 	}

@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { t } from "../../../i18n";
 import { Icon } from "../../../ui/icons";
+import { MESSAGE_BACKGROUND_ACTIVITY } from "../../chat/message-process-blocks-placements";
 import { supportsWorkbenchReorder, type ResolvedWorkbenchItem, type ResolvedWorkbenchRegion } from "../interface-layout-model";
 import {
   EntryDestinationPicker,
@@ -100,7 +101,7 @@ export function RegionEditorBody({
   onlyHidden = false,
   controller,
 }: RegionEditorBodyProps) {
-  const { navigation, layout, sidebar, status, edits } = controller;
+  const { navigation, layout, sidebar, status, adoption, edits } = controller;
   const { deckFilter, setDeckFilter, focusedItemId, syncCanvasToRegion, jumpToManagement } = navigation;
   const { assistantName } = layout;
   const { canWritePlacements, canResetEntry } = status;
@@ -122,6 +123,7 @@ export function RegionEditorBody({
 
   const { region, items, variant, offeredVariants } = resolved;
   const variants = visibleRegionVariants(resolved);
+  const adoptionPlan = !onlyHidden ? adoption.plansByRegion.get(region.id) : undefined;
 
   const hiddenCount = items.filter((e) => e.visibility === "hidden").length;
   const showOnlyHidden = onlyHidden || (compact && deckFilter === "hidden");
@@ -140,7 +142,7 @@ export function RegionEditorBody({
     const isAdoptable = source === "adoptable";
     const isDraggable = isOverviewCards
       ? items.length > 1
-      : supportsReorder && (isLive || isAdoptable) && canWritePlacements && reorderableCount > 1;
+      : supportsReorder && item.id !== MESSAGE_BACKGROUND_ACTIVITY && (isLive || isAdoptable) && canWritePlacements && reorderableCount > 1;
     const isDragging = dragId === item.id;
     const dropPos = dropTarget?.id === item.id ? dropTarget.pos : undefined;
     const canEditRow = isOverviewCards ? true : canWritePlacements && (isLive || isAdoptable);
@@ -432,7 +434,7 @@ export function RegionEditorBody({
                     else handleVisibilityChange(region, entry, mode);
                   }}
                 >
-                  {visibilityLabelFor(region, mode)}
+                  {visibilityLabelFor(region, mode, item.id)}
                 </button>
               ))}
             </div>
@@ -460,6 +462,44 @@ export function RegionEditorBody({
 
   return (
     <>
+      {/* Restrained single-region grouped recommendation update banner (shown only when effective diffs exist) */}
+      {adoptionPlan && adoptionPlan.changes.length > 0 && (
+        <div
+          className="uil-adopt-banner"
+          data-testid="uil-region-adopt-banner"
+          data-adopt-region={region.id}
+        >
+          <div className="uil-adopt-banner-copy">
+            <Icon name="spark" size={13} stroke={1.9} className="shrink-0 text-accent-ink" />
+            <div className="uil-adopt-banner-text">
+              <span className="uil-adopt-banner-title">
+                {t("settings-ui-layout.adopt_banner_title", { count: adoptionPlan.changes.length })}
+              </span>
+              <span className="uil-adopt-banner-meta">
+                {adoptionPlan.safeCount > 0 && (
+                  <span>{t("settings-ui-layout.adopt_banner_safe", { count: adoptionPlan.safeCount })}</span>
+                )}
+                {adoptionPlan.safeCount > 0 && adoptionPlan.overrideCount > 0 && (
+                  <span aria-hidden="true">·</span>
+                )}
+                {adoptionPlan.overrideCount > 0 && (
+                  <span>{t("settings-ui-layout.adopt_banner_custom_kept", { count: adoptionPlan.overrideCount })}</span>
+                )}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="uil-adopt-review-btn"
+            data-testid="uil-region-adopt-trigger"
+            data-adopt-trigger={region.id}
+            onClick={() => adoption.expand(region.id)}
+          >
+            {t("settings-ui-layout.adopt_review_btn")}
+          </button>
+        </div>
+      )}
+
       {/* Compact 1-row visual style thumbnails */}
       {!onlyHidden && variants.length > 0 && (
         <div

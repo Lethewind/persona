@@ -74,7 +74,7 @@ func TestCoreRepositoryTaskLinksReadMemory(t *testing.T) {
 		!reflect.DeepEqual(got("task_links", `,"action":"list"`), list) {
 		t.Fatal("Core task detail, HTTP link list and MCP link views differ")
 	}
-	outward, err := e.s.toolTaskGet(withOutwardReader(ctx), json.RawMessage(fmt.Sprintf(`{"id":%q}`, td.ID)))
+	outward, err := e.s.toolTaskGet(withOutwardReader(ctx), "", json.RawMessage(fmt.Sprintf(`{"id":%q}`, td.ID)))
 	if err != nil || strings.Contains(outward, `"links"`) {
 		t.Fatalf("outward task_get = %s (%v)", outward, err)
 	}

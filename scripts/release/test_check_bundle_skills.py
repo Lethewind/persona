@@ -42,7 +42,7 @@ var Redistributable = map[string]string{
         self.assertIn("copied-skill", problems[0])
 
     def test_antigravity_runtime_agent_is_not_a_bundled_skill(self):
-        source = (Path(__file__).resolve().parents[2] / "server" / "internal" / "node" / "modelrun.go").read_text()
+        source = (Path(__file__).resolve().parents[2] / "server" / "internal" / "agentexec" / "modelpool" / "agy_coldrun.go").read_text()
         body = source.split('return "---\\n" +', 1)[1].split("body + \"\\n\"", 1)[0]
         # The runtime definition is generated from string literals in Go, not a file the build embeds as a skill.
         agent = "\n".join(line.strip().split('" +', 1)[0].strip().rstrip('"').lstrip('"')

@@ -53,52 +53,59 @@ func writeAgyProfileStatus(home, id string, asJSON bool, out io.Writer, profiles
 }
 
 func readAgyProfileSignIn(home, id string) (string, bool, error) {
+	identity, _, valid, err := readAgyProfileSignInAccount(home, id)
+	return identity, valid, err
+}
+
+// readAgyProfileSignInAccount is readAgyProfileSignIn plus the email the sign-in names ("" when none), read from the
+// same open of the token file.
+func readAgyProfileSignInAccount(home, id string) (identity, email string, valid bool, err error) {
 	root, err := openAgyProfileRegistry(home, false)
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	defer root.Close()
 	virtual, err := openAgyVirtualHome(root, id, false)
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	defer virtual.Close()
 	data, err := openAgyProfileData(virtual, false)
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	defer data.Close()
 	tokenName := agyProfileToken
 	if sessionInfo, sessionErr := data.Lstat(agy.UnifiedSessionFile); sessionErr == nil {
 		if !sessionInfo.Mode().IsRegular() {
-			return "", false, errors.New("agy-profile: unable to read private sign-in")
+			return "", "", false, errors.New("agy-profile: unable to read private sign-in")
 		}
 		tokenName = agy.UnifiedTokenFile
 	} else if !errors.Is(sessionErr, os.ErrNotExist) {
-		return "", false, errors.New("agy-profile: unable to read private sign-in")
+		return "", "", false, errors.New("agy-profile: unable to read private sign-in")
 	}
 	info, err := data.Lstat(tokenName)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", false, nil
+		return "", "", false, nil
 	}
 	if err != nil || !info.Mode().IsRegular() {
-		return "", false, errors.New("agy-profile: unable to read private sign-in")
+		return "", "", false, errors.New("agy-profile: unable to read private sign-in")
 	}
 	file, err := openNoBlockInRoot(data, tokenName)
 	if err != nil {
-		return "", false, errors.New("agy-profile: unable to read private sign-in")
+		return "", "", false, errors.New("agy-profile: unable to read private sign-in")
 	}
 	defer file.Close()
 	if opened, err := file.Stat(); err != nil || !os.SameFile(info, opened) {
-		return "", false, errors.New("agy-profile: sign-in file changed during access")
+		return "", "", false, errors.New("agy-profile: sign-in file changed during access")
 	}
 	const maxTokenSize = 1 << 20
 	contents, err := io.ReadAll(io.LimitReader(file, maxTokenSize+1))
 	if err != nil || len(contents) > maxTokenSize {
-		return "", false, errors.New("agy-profile: unable to read private sign-in")
+		return "", "", false, errors.New("agy-profile: unable to read private sign-in")
 	}
-	identity, valid := agy.ParseToken(string(contents))
-	return identity, valid, nil
+	identity, valid = agy.ParseToken(string(contents))
+	return identity, agy.TokenEmail(string(contents)), valid, nil
 }
 
 func agyProfileBinding(identity string, signedIn bool) string {

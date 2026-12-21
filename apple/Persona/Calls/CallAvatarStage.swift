@@ -309,7 +309,7 @@ struct CallAvatarModeSwitch: View {
 
     var body: some View {
         if avatar.negotiated {
-            let mode = Binding(get: { avatar.mode }, set: { avatar.setMode($0) })
+            let mode = Binding(get: { avatar.mode }, set: { avatar.setDisplayMode($0) })
             let options = VoiceAvatarMode.allCases.map { (value: $0, label: $0.label) }
             ViewThatFits(in: .horizontal) {
                 SegmentedChoice(String(localized: "Avatar Display [Call Control]"), options, selection: mode)

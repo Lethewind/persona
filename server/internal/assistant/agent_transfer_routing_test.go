@@ -339,16 +339,15 @@ func TestAgentTransferDeliversIssueSignalsOnlyOnceAcrossRestart(t *testing.T) {
 }
 
 func TestAgentTransferInDoubtCardKeepsRelayIdentityAndMovesPendingQuestion(t *testing.T) {
-	e := newRouteEnv(t, nil, true)
+	e := newRouteEnvWith(t, nil, true, func(rows []proto.Session) { rows[0].Status = proto.StatusWorking })
 	if _, _, err := e.s.updateSupervision(t.Context(), e.todo.ID, func(v *Supervision) bool { v.Supervisor = "conv1"; return true }); err != nil {
 		t.Fatal(err)
 	}
-	e.supervisorState(proto.StatusWorking, proto.StatusIdle)
 	e.raise(askQuestion("in-doubt", "worker-1"))
 	waitFor(t, "queued question", func() bool { return e.s.queuedFor("conv1") == 1 })
 	e.s.relays.mu.Lock()
 	original := e.s.relays.st.Queue["conv1"][0]
-	original.TriedAt = time.Now()
+	original.TriedAt = time.Now().UTC()
 	e.s.relays.st.Queue["conv1"][0] = original
 	e.s.relays.mu.Unlock()
 	transferPlannedTask(t, e.s, e.f, todoNow(e.s, e.todo.ID), "lead1")

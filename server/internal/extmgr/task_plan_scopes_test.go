@@ -71,6 +71,8 @@ func TestTasksPlanNamedOnlyScopeEnforcement(t *testing.T) {
 	}{
 		{"GET /api/v1/task-plans", "/api/v1/task-plans"},
 		{"GET /api/v1/task-plans/{id}", "/api/v1/task-plans/plan_1"},
+		{assistantwire.RoutePlanPermissionPreview, "/api/v1/task-plans/plan_1/permission-preview"},
+		{assistantwire.RoutePlanPermissionStart, "/api/v1/task-plans/plan_1/permission-start"},
 		{"POST /api/v1/task-plans/{id}/start", "/api/v1/task-plans/plan_1/start"},
 		{"POST /api/v1/task-plans/{id}/dismiss", "/api/v1/task-plans/plan_1/dismiss"},
 		{"POST /api/v1/task-plans/{id}/workspace-preview", "/api/v1/task-plans/plan_1/workspace-preview"},

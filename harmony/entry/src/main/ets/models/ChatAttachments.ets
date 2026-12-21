@@ -10,6 +10,20 @@ import { HttpFailure } from '../platform/HubTransport';
 import { LocalStore } from '../platform/LocalStore';
 import { isHubStateKey } from '../core/StorageOwnership';
 import { attachmentExtension, attachmentMimeType, isAttachmentCopyName } from '../core/AttachmentTypes';
+import {
+  appendLongImageSliceNote,
+  chooseLongImageSlices,
+  estimateLongImageSliceCount,
+  shouldSliceLongImage
+} from '../core/LongImageSlices';
+import type {
+  EncodedLongImageSlice,
+  LongImageSliceChoice,
+  LongImageSliceNoteSpec,
+  LongImageSliceRect,
+  LongImageSliceRoom
+} from '../core/LongImageSlices';
+import { tr } from '../design/Strings';
 import { ImageLimits, ResourceRow, Wire } from './Wire';
 
 const MAX_FILES: number = 8;
@@ -65,6 +79,7 @@ export class ChatAttachment {
   @Trace remoteName: string = '';
   @Trace overflowReason: string = '';
   @Trace revision: number = 0;
+  @Trace sliceCount: number = 0;
 }
 
 export class ChatImagePayload {
@@ -482,6 +497,7 @@ export class ChatAttachments {
           continue;
         }
         item.mime = info.mime; item.width = info.width; item.height = info.height;
+        item.sliceCount = estimateLongImageSliceCount(info.width, info.height, operation.model.imageLimits(operation.row).maxSide);
         item.revision = ++this.selectionRevision;
         const storage = await this.openStorage(operation.context);
         if (!this.current(operation) || this.consumePreparingCancelled(placeholder.id)) {
@@ -528,6 +544,7 @@ export class ChatAttachments {
       item.size = this.copyIntoSandbox(uri, staged, MAX_IMAGE_BYTES).size; item.previewUri = fileUri.getUriFromPath(staged);
       const info = await this.inspectImage(staged); if (!this.current(operation)) return;
       item.mime = info.mime; item.width = info.width; item.height = info.height;
+      item.sliceCount = estimateLongImageSliceCount(info.width, info.height, operation.model.imageLimits(operation.row).maxSide);
       const storage = await this.openStorage(operation.context); if (!this.current(operation)) return;
       const saved = await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
         item.revision = draft.selectionRevision + 1; draft.selectionRevision = item.revision; draft.attachments.push(item);
@@ -625,6 +642,7 @@ export class ChatAttachments {
       item.mime = resultInfo.mime;
       item.width = resultInfo.width;
       item.height = resultInfo.height;
+      item.sliceCount = estimateLongImageSliceCount(resultInfo.width, resultInfo.height, operation.model.imageLimits(operation.row).maxSide);
       if (!ownerCurrent()) return;
       const saved = await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
         item.revision = draft.selectionRevision + 1;
@@ -733,6 +751,7 @@ export class ChatAttachments {
           item.mime = decoded.mime;
           item.width = decoded.width;
           item.height = decoded.height;
+          item.sliceCount = estimateLongImageSliceCount(decoded.width, decoded.height, operation.model.imageLimits(operation.row).maxSide);
           item.previewUri = fileUri.getUriFromPath(localPath);
         } catch (_) {
           if (copied.size > MAX_FILE_BYTES) throw new Error('chat_attachment_file_too_large');
@@ -864,6 +883,7 @@ export class ChatAttachments {
         item.mime = info.mime;
         item.width = info.width;
         item.height = info.height;
+        item.sliceCount = estimateLongImageSliceCount(info.width, info.height, this.model ? this.model.imageLimits(this.row || this.model.selected).maxSide : 1600);
         item.size = size;
         item.status = 'selected';
         item.revision = ++this.selectionRevision;
@@ -925,6 +945,7 @@ export class ChatAttachments {
       item.mime = info.mime;
       item.width = info.width;
       item.height = info.height;
+      item.sliceCount = estimateLongImageSliceCount(info.width, info.height, operation.model.imageLimits(operation.row).maxSide);
       item.size = size;
       item.status = 'selected';
       const storage = await this.openStorage(operation.context);
@@ -995,6 +1016,7 @@ export class ChatAttachments {
       snapshot.attachments = selected;
       const limits = operation.model.imageLimits(operation.row);
       const imagePayloads: ChatImagePayload[] = [];
+      const sliceNotes: LongImageSliceNoteSpec[] = [];
       const filePaths: string[] = [];
       let base64Room = limits.requestBytes - PICTURE_BODY_ROOM;
       let countOverflow = false, sizeOverflow = false;
@@ -1004,26 +1026,63 @@ export class ChatAttachments {
         if (item.kind === 'image') {
           // Reevaluate unsent photos against this selection and the hub's current limits.
           if (item.status === 'selected' || item.status === 'failed') {
-            const overCount = imagePayloads.length >= limits.perMessage;
-            let encoded: EncodedAttachmentImage | undefined;
-            if (!overCount && base64Room >= 4) {
-              encoded = await this.encodeImage(item, limits);
-            } else {
-              // Even if the budget skips encoding, only a verified photo can take the overflow path.
-              const original = await this.inspectImage(item.localPath);
-              if (original.mime !== item.mime) throw new Error('chat_attachment_image_unsupported');
-            }
-            const fits = encoded !== undefined && 4 * Math.ceil(encoded.data.byteLength / 3) <= base64Room;
-            const reason = overCount ? 'count' : fits ? '' : 'bytes';
-            if (item.overflowReason !== reason) {
-              item.overflowReason = reason;
+            // Inspect disk metadata once so stale draft dimensions are repaired durably in both directions.
+            const disk = await this.inspectImage(item.localPath);
+            if (disk.mime !== item.mime) throw new Error('chat_attachment_image_unsupported');
+            const diskSliceCount = estimateLongImageSliceCount(disk.width, disk.height, limits.maxSide);
+            if (item.width !== disk.width || item.height !== disk.height || item.sliceCount !== diskSliceCount) {
+              item.width = disk.width;
+              item.height = disk.height;
+              item.sliceCount = diskSliceCount;
               await this.replaceItemAndSave(operation, item);
             }
-            if (fits && encoded) {
-              const base64 = new util.Base64Helper().encodeToStringSync(new Uint8Array(encoded.data));
-              imagePayloads.push(new ChatImagePayload(encoded.mime, base64));
-              base64Room -= base64.length;
-              continue;
+            // Long scrolling screenshots (> 2:1 and still past maxSide) travel as ordered JPEG slices (#35106).
+            const handledAsLong = shouldSliceLongImage(disk.width, disk.height, limits.maxSide);
+            if (handledAsLong) {
+              const room: LongImageSliceRoom = {
+                count: Math.max(0, limits.perMessage - imagePayloads.length),
+                bytes: Math.max(0, base64Room)
+              };
+              let choice: LongImageSliceChoice | undefined;
+              if (room.count >= 1 && room.bytes >= 4) {
+                choice = await ChatAttachments.encodeLongImageSlices(item.localPath, item.mime, limits, room);
+              }
+              if (choice && (choice.kind === 'all' || choice.kind === 'prefix')) {
+                if (item.overflowReason !== '') {
+                  item.overflowReason = '';
+                  await this.replaceItemAndSave(operation, item);
+                }
+                for (let s = 0; s < choice.slices.length; s++) {
+                  const sl = choice.slices[s];
+                  imagePayloads.push(new ChatImagePayload(sl.mime, sl.data));
+                  base64Room -= sl.data.length;
+                }
+                sliceNotes.push({ attached: choice.slices.length, total: choice.total });
+                continue;
+              }
+              const sliceOverflowReason = choice && choice.why ? choice.why : (room.count < 1 ? 'count' : 'bytes');
+              if (item.overflowReason !== sliceOverflowReason) {
+                item.overflowReason = sliceOverflowReason;
+                await this.replaceItemAndSave(operation, item);
+              }
+            } else {
+              const overCount = imagePayloads.length >= limits.perMessage;
+              let encoded: EncodedAttachmentImage | undefined;
+              if (!overCount && base64Room >= 4) {
+                encoded = await this.encodeImage(item, limits);
+              }
+              const fits = encoded !== undefined && 4 * Math.ceil(encoded.data.byteLength / 3) <= base64Room;
+              const reason = overCount ? 'count' : fits ? '' : 'bytes';
+              if (item.overflowReason !== reason) {
+                item.overflowReason = reason;
+                await this.replaceItemAndSave(operation, item);
+              }
+              if (fits && encoded) {
+                const base64 = new util.Base64Helper().encodeToStringSync(new Uint8Array(encoded.data));
+                imagePayloads.push(new ChatImagePayload(encoded.mime, base64));
+                base64Room -= base64.length;
+                continue;
+              }
             }
           }
           // A ready item keeps the cause it was uploaded for: an inline-impossible photo (no upload_attachment
@@ -1035,7 +1094,17 @@ export class ChatAttachments {
       }
       if (!this.connected(operation, repository)) throw new Error('scope_changed');
       if (admit && !admit()) throw new Error('chat_attachment_target_unavailable');
-      const messageText = this.appendPaths(text, filePaths);
+      let messageText = this.appendPaths(text, filePaths);
+      for (let i = 0; i < sliceNotes.length; i++) {
+        const note = sliceNotes[i];
+        messageText = appendLongImageSliceNote(
+          messageText,
+          note.attached,
+          note.total,
+          tr('chat_long_image_note'),
+          tr('chat_long_image_note_partial')
+        );
+      }
       if (this.byteLength(messageText) > TEXT_LIMIT || this.requestBytes(messageText, imagePayloads) > limits.requestBytes)
         throw new Error('chat_attachment_request_too_large');
       if (snapshot.attachments.length !== this.attachments.length || !snapshot.attachments.every((item: AttachmentRevision) =>
@@ -1365,6 +1434,75 @@ export class ChatAttachments {
     }
   }
 
+  private static async encodeLongImageSlices(
+    path: string,
+    expectedMime: string,
+    limits: ImageLimits,
+    room: LongImageSliceRoom
+  ): Promise<LongImageSliceChoice | undefined> {
+    let source: image.ImageSource | undefined;
+    let packer: image.ImagePacker | undefined;
+    try {
+      source = image.createImageSource(path);
+      const info = await source.getImageInfo();
+      if (expectedMime && (expectedMime !== 'image/jpeg' && expectedMime !== 'image/png' || info.mimeType !== expectedMime)) {
+        throw new Error('chat_attachment_image_unsupported');
+      }
+      if (info.size.width <= 0 || info.size.height <= 0 || info.size.width * info.size.height > MAX_IMAGE_PIXELS) {
+        throw new Error('chat_attachment_image_unsupported');
+      }
+      if (!shouldSliceLongImage(info.size.width, info.size.height, limits.maxSide)) {
+        return undefined;
+      }
+      const src = source;
+      const pkr = image.createImagePacker();
+      packer = pkr;
+      const encoder = new util.Base64Helper();
+      const choice = await chooseLongImageSlices(
+        info.size.width,
+        info.size.height,
+        { maxSide: limits.maxSide, imageBytes: limits.imageBytes },
+        room,
+        async (rect: LongImageSliceRect, quality: number): Promise<EncodedLongImageSlice | null> => {
+          let pixels: image.PixelMap | undefined;
+          try {
+            pixels = await src.createPixelMap({
+              desiredRegion: {
+                x: rect.sx,
+                y: rect.sy,
+                size: { width: rect.sw, height: rect.sh }
+              },
+              desiredSize: { width: rect.width, height: rect.height },
+              cropAndScaleStrategy: image.CropAndScaleStrategy.CROP_FIRST
+            });
+            const data = await pkr.packToData(pixels, { format: 'image/jpeg', quality: quality });
+            if (!data || data.byteLength <= 0) return null;
+            const b64 = encoder.encodeToStringSync(new Uint8Array(data));
+            return { mime: 'image/jpeg', data: b64, bytes: data.byteLength };
+          } catch (_) {
+            return null;
+          } finally {
+            if (pixels) {
+              try { await pixels.release(); } catch (_) {}
+            }
+          }
+        }
+      );
+      if (!choice) throw new Error('chat_attachment_image_unsupported');
+      return choice;
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('chat_attachment_')) throw error;
+      throw new Error('chat_attachment_image_unsupported');
+    } finally {
+      if (packer) {
+        try { await packer.release(); } catch (_) {}
+      }
+      if (source) {
+        try { await source.release(); } catch (_) {}
+      }
+    }
+  }
+
   private byteLength(text: string): number { return util.TextEncoder.create('utf-8').encodeInto(text).byteLength; }
 
   private requestBytes(text: string, images: ChatImagePayload[]): number {
@@ -1432,6 +1570,7 @@ export class ChatAttachments {
     copy.previewUri = item.previewUri; copy.mime = item.mime; copy.size = item.size; copy.width = item.width;
     copy.height = item.height; copy.status = item.status; copy.remotePath = item.remotePath;
     copy.remoteName = item.remoteName; copy.overflowReason = item.overflowReason; copy.revision = item.revision;
+    copy.sliceCount = item.sliceCount;
     return copy;
   }
 
@@ -1574,6 +1713,10 @@ export class ChatAttachments {
       if (!item.id || !['image', 'file'].includes(item.kind) || !this.ownedPath(item.localPath) || !item.name || item.revision <= 0)
         throw new Error('chat_attachment_storage_unavailable');
       if (item.kind === 'image' && !['image/jpeg', 'image/png'].includes(item.mime)) throw new Error('chat_attachment_storage_unavailable');
+      if (item.kind === 'image') {
+        const defaultMaxSide = this.model ? this.model.imageLimits(this.row || this.model.selected).maxSide : 1600;
+        item.sliceCount = estimateLongImageSliceCount(item.width, item.height, defaultMaxSide);
+      }
       if (!['selected', 'uploading', 'ready', 'unknown', 'failed'].includes(item.status)) item.status = 'unknown';
       return item;
     });

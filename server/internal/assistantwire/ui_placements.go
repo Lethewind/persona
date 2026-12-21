@@ -37,8 +37,10 @@ type UIPlacementEventType string
 
 // UIPlacementState contains the accepted layout, the previewable recommendation and the effective
 // Manager projections for the shared scopes and any projectable scopes named in the layout or recommendation.
+// ProtectedUndo is present only while the current revision still matches the latest grouped adoption commit.
 type UIPlacementState struct {
 	Layout         UIPlacementLayout         `json:"layout"`
 	Recommendation UIPlacementRecommendation `json:"recommendation"`
 	Effective      []UIPlacementBucket       `json:"effective"`
+	ProtectedUndo  *UIPlacementProtectedUndo `json:"protected_undo,omitempty"`
 }

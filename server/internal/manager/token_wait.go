@@ -10,10 +10,10 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/link"
+	"github.com/nwverse/persona/server/internal/managerconf"
 )
 
 // revokedPoll is how often a manager whose token was refused looks for a new one in manager.json.
@@ -28,27 +28,61 @@ var revokedRetry = 10 * time.Minute
 // it should start again: a new token in manager.json, or the hub no longer refusing the token. Nothing of the manager
 // runs meanwhile (no bots, connectors, extensions, inbox): the sources it had may be another manager's now. Every
 // revokedRetry the token alone is tried with a bare dial (probeToken), never the whole manager.
-func awaitRestart(ctx context.Context, dir string, before *assistant.ManagerConfig, out io.Writer) error {
+func awaitRestart(ctx context.Context, dir string, before *managerconf.ManagerConfig, out io.Writer) error {
 	return awaitRestartLang(ctx, i18n.Terminal(), dir, before, out)
 }
 
-func awaitRestartLang(ctx context.Context, l i18n.Lang, dir string, before *assistant.ManagerConfig, out io.Writer) error {
-	return awaitRestartWithLang(ctx, l, before, func() string {
-		c, err := assistant.ReadManagerConfig(dir)
+func managerToken(dir string) func() string {
+	return func() string {
+		c, err := managerconf.ReadManagerConfig(dir)
 		if err != nil {
 			return ""
 		}
 		return c.Token
-	}, out)
+	}
+}
+
+func awaitRestartLang(ctx context.Context, l i18n.Lang, dir string, before *managerconf.ManagerConfig, out io.Writer) error {
+	return awaitRestartWithLang(ctx, l, before, managerToken(dir), out)
+}
+
+// awaitSupersededStandby parks a superseded manager silently after its devices, extensions, DB
+// pools, and writer lease have already shut down. Unlike awaitRestart, it never probes or redials
+// the hub with the superseded token (which would trigger a 4001 kick-loop); it wakes only if
+// manager.json receives a new token, or exits cleanly when ctx ends.
+func awaitSupersededStandby(ctx context.Context, id string, before *managerconf.ManagerConfig, token func() string, out io.Writer) error {
+	if out != nil {
+		fmt.Fprintf(out, "manager: [%s] superseded by a newer bus connection: standing by without reconnecting "+
+			"(write a new token to manager.json or restart after the active instance stops)\n", id)
+	}
+	if token == nil {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	t := time.NewTicker(revokedPoll)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+		if tok := token(); tok != "" && (before == nil || tok != before.Token) {
+			if out != nil {
+				fmt.Fprintf(out, "manager: [%s] manager.json has a new token; resuming from superseded standby\n", id)
+			}
+			return nil
+		}
+	}
 }
 
 // awaitRestartWith is awaitRestart with token reading the manager's token where it keeps it ("" when it does not
 // read).
-func awaitRestartWith(ctx context.Context, before *assistant.ManagerConfig, token func() string, out io.Writer) error {
+func awaitRestartWith(ctx context.Context, before *managerconf.ManagerConfig, token func() string, out io.Writer) error {
 	return awaitRestartWithLang(ctx, i18n.Terminal(), before, token, out)
 }
 
-func awaitRestartWithLang(ctx context.Context, l i18n.Lang, before *assistant.ManagerConfig, token func() string, out io.Writer) error {
+func awaitRestartWithLang(ctx context.Context, l i18n.Lang, before *managerconf.ManagerConfig, token func() string, out io.Writer) error {
 	id := ""
 	if before != nil {
 		id = before.ID
@@ -85,11 +119,11 @@ var probeAgain = time.Minute
 // probeToken dials the hub's bus with c's token and hangs up at once: nil when the hub took it (the upgrade went
 // through), bus.ErrRevoked while it still refuses it, another error when it said nothing about it. Nothing is said on
 // the connection.
-var probeToken = func(ctx context.Context, c *assistant.ManagerConfig) error {
+var probeToken = func(ctx context.Context, c *managerconf.ManagerConfig) error {
 	if c == nil {
 		return nil
 	}
-	client := probeTokenClient(c.Fingerprint)
+	client := probeTokenClient(c.Fingerprint, c.FingerprintNext)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	ws, err := bus.Dial(ctx, c.Hub, c.Token, client)
@@ -103,18 +137,18 @@ var probeToken = func(ctx context.Context, c *assistant.ManagerConfig) error {
 // probeTokenClient returns the HTTP client probeToken dials the hub's bus with: pinned when a TLS fingerprint is
 // configured (link.Pinned already disables redirects), or a non-redirecting client so 3xx responses cannot leak the
 // bearer token across origins/downgrades or spoof a 101 upgrade.
-func probeTokenClient(fingerprint string) *http.Client {
+func probeTokenClient(fingerprint string, extra ...string) *http.Client {
 	if fingerprint != "" {
-		return link.Pinned(fingerprint)
+		return link.Pinned(fingerprint, extra...)
 	}
 	return &http.Client{CheckRedirect: noRedirect}
 }
 
 // waitNewToken returns once manager.json in dir has a token other than before's (renewed), after most (not renewed:
 // try the same token again), or with ctx's error.
-func waitNewToken(ctx context.Context, dir string, before *assistant.ManagerConfig, most time.Duration) (renewed bool, err error) {
+func waitNewToken(ctx context.Context, dir string, before *managerconf.ManagerConfig, most time.Duration) (renewed bool, err error) {
 	return waitToken(ctx, func() string {
-		c, err := assistant.ReadManagerConfig(dir)
+		c, err := managerconf.ReadManagerConfig(dir)
 		if err != nil {
 			return ""
 		}
@@ -123,7 +157,7 @@ func waitNewToken(ctx context.Context, dir string, before *assistant.ManagerConf
 }
 
 // waitToken is waitNewToken with token reading the token ("" when it does not read: not renewed).
-func waitToken(ctx context.Context, token func() string, before *assistant.ManagerConfig, most time.Duration) (renewed bool, err error) {
+func waitToken(ctx context.Context, token func() string, before *managerconf.ManagerConfig, most time.Duration) (renewed bool, err error) {
 	t := time.NewTicker(revokedPoll)
 	defer t.Stop()
 	deadline := time.NewTimer(most)

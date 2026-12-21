@@ -183,6 +183,7 @@ test('HandoffPrerequisites: server-resolved prerequisites, legacy fallbacks, com
 test('PhoneBackgroundActivity & AssistantCards wire prerequisite waiting state cleanly', async () => {
   const { ResourceRow, Wire } = await import('../entry/src/main/ets/models/Wire.ets');
   const prereqMod = await import('../entry/src/main/ets/core/HandoffPrerequisites.ts');
+  const { BackgroundExpansionGeneration } = await import('../entry/src/main/ets/core/UnifiedBackgroundFold.ts');
   const enMap = loadBgStrings('en_US');
 
   // Instantiate PhoneBackgroundActivity status/prerequisiteState directly (same harness pattern as wave44c-background-audit).
@@ -216,6 +217,7 @@ test('PhoneBackgroundActivity & AssistantCards wire prerequisite waiting state c
     parsePrerequisiteTodoRaw: prereqMod.parsePrerequisiteTodoRaw,
     resolveHandoffPrerequisites: prereqMod.resolveHandoffPrerequisites,
     todoWorkspaceStatus: () => 'working',
+    BackgroundExpansionGeneration,
     tr: (k) => enMap.get(k) || k
   };
   const Page = new Function(...Object.keys(bindings), stripTypeScriptTypes(plain, { mode: 'transform' }) + '\nreturn PhoneBackgroundActivity;')(...Object.values(bindings));

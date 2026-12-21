@@ -12,11 +12,10 @@ import {
   isMachineRef,
   joinPath,
   linkLine,
-  markdownChunks,
   resolveRef,
-  simplifyHTML,
   type FileContent,
 } from "../../../lib/files";
+import { markdownChunks, simplifyHTML } from "../../../lib/markdown-doc";
 import {
   base64Bytes,
   columns,

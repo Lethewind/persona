@@ -1,0 +1,15 @@
+[Unit]
+Description=Persona hub backup: read back a sample of the repository
+Documentation=https://github.com/nwverse/persona/blob/main/docs/operations/hub-backup.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/lib/persona-backup/persona_backup.py check
+Nice=19
+IOSchedulingClass=idle
+UMask=0077
+TimeoutStartSec=6h
+TimeoutStopSec=60
+KillMode=control-group

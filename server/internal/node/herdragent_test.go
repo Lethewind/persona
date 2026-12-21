@@ -1,3 +1,5 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
@@ -7,17 +9,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/testkit"
 )
-
-// withPaneShell makes the shell herdr opens panes with shell for the test (TestMain: zsh).
-func withPaneShell(t *testing.T, shell string) {
-	t.Helper()
-	old := herdrPaneShell
-	herdrPaneShell = func() string { return shell }
-	t.Cleanup(func() { herdrPaneShell = old })
-}
 
 // HERDR_AGENT (hostherdr.go, #3454): herdr is told the agent only for what Persona starts in a herdr pane, Claude and
 // Codex only, and typed only into a shell that takes `VAR=val cmd`; a launcher run without a pane (the assistant,
@@ -175,16 +168,6 @@ func TestHerdrStartPastTheTrustDialogSaysWhenHerdrDoesNotRecogniseClaude(t *test
 	}
 }
 
-// screenHost is a bareHost whose panes all show screen.
-type screenHost struct {
-	bareHost
-	screen string
-}
-
-func (h *screenHost) Read(context.Context, host.PaneRef, host.ReadOpts) (string, error) {
-	return h.screen, nil
-}
-
 // Another engine's pane with Claude's input box up and no claude reported: the wait ends as before, without herdr's
 // message, since neither herdr nor HERDR_AGENT has a part there.
 func TestUnrecognisedClaudeIsSaidOnlyOfHerdr(t *testing.T) {
@@ -194,14 +177,6 @@ func TestUnrecognisedClaudeIsSaidOnlyOfHerdr(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "the tab's shell had not run it yet") || strings.Contains(err.Error(), "herdr") {
 		t.Fatalf("wait: %v", err)
 	}
-}
-
-// stateless is a screenHost whose engine sees claude in front of every pane but reports no state for it, as an Orca
-// fork does after the tab's rename until claude's first hook (#4438).
-type stateless struct{ screenHost }
-
-func (h *stateless) Agent(context.Context, host.PaneRef) (*host.Agent, error) {
-	return &host.Agent{Agent: "claude", AgentStatus: proto.StatusUnknown}, nil
 }
 
 // With no state from the engine, claude's input box on screen is ready; its trust dialog, a first-run screen or a

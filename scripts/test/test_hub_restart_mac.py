@@ -49,17 +49,19 @@ class HubRestartOnMac(unittest.TestCase):
         p.write_text(f'#!/bin/sh\necho "personad $*" >> "$HOME/calls"\nexit {rc}\n')
         p.chmod(0o755)
 
-    def run_script(self, home: Path, jobs: dict) -> subprocess.CompletedProcess:
-        (home / 'Library/LaunchAgents').mkdir(parents=True)
+    def run_script(self, home: Path, jobs: dict, **extra) -> subprocess.CompletedProcess:
+        (home / 'Library/LaunchAgents').mkdir(parents=True, exist_ok=True)
         for name, job in jobs.items():
             with open(home / 'Library/LaunchAgents' / f'{name}.plist', 'wb') as f:
                 plistlib.dump(job, f)
         fake = home / 'fakebin'
-        fake.mkdir()
+        fake.mkdir(exist_ok=True)
         (fake / 'launchctl').write_text('#!/bin/sh\necho "launchctl $*" >> "$HOME/calls"\n')
         (fake / 'launchctl').chmod(0o755)
         env = {**os.environ, 'HOME': str(home), 'PATH': f'{fake}:{os.environ["PATH"]}',
                '_PERSONA_STATE_DIR': str(home / '.persona')}
+        env.pop('PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT', None)
+        env.update(extra)
         return subprocess.run(['/bin/bash', str(SCRIPT)], capture_output=True, text=True, env=env)
 
     def test_restarts_the_agent_running_this_roots_hub(self):
@@ -88,6 +90,21 @@ class HubRestartOnMac(unittest.TestCase):
             calls = (home / 'calls').read_text().splitlines()
             self.assertEqual(len(calls), 1, calls)
             self.assertIn(calls[0], switch_calls(home))
+
+    def test_allow_client_incompat_env_forwards_flag_on_mac(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            (home / '.persona/bin').mkdir(parents=True)
+            self.personad(home, 0)
+            os.symlink(home / '.persona', home / '.state-link')
+            r = self.run_script(home, agents(home), PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT='1')
+            self.assertEqual(r.returncode, 0, r.stderr)
+            calls = (home / 'calls').read_text().splitlines()
+            self.assertEqual(len(calls), 1, calls)
+            self.assertIn(calls[0], {c + ' --allow-client-incompat' for c in switch_calls(home)})
+            r_bad = self.run_script(home, agents(home), PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT='nope')
+            self.assertEqual(r_bad.returncode, 2)
+            self.assertIn('PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT must be 0 or 1', r_bad.stderr)
 
     def test_no_agent_is_an_error_not_a_silent_success(self):
         with tempfile.TemporaryDirectory() as d:

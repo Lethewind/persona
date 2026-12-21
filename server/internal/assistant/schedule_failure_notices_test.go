@@ -3,7 +3,6 @@
 package assistant
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -25,34 +24,30 @@ func successNoticeRun(at time.Time) schedule.ScheduleRun {
 	return schedule.ScheduleRun{ID: "run_" + randomHex(6), RefID: "p", Title: "Patrol", Status: schedule.RunOK, At: at, Of: at}
 }
 
+func checkNoticeRoute(t *testing.T, s *Service, task schedule.Task, machine, session, target string) {
+	t.Helper()
+	now := time.Now().UTC()
+	failed, success := failureNoticeRun(now, "API Error: 503"), successNoticeRun(now.Add(time.Minute))
+	failed.MachineID, failed.SessionID = machine, session
+	success.MachineID, success.SessionID = machine, session
+	check := func(source string) {
+		t.Helper()
+		if !hasRelayFrom(s, target, source, "Patrol") || hasRelayFrom(s, "conv1", source, "Patrol") {
+			t.Fatalf("%s should reach %s only: target=%+v main=%+v", source, target, laterFor(s, target), laterFor(s, "conv1"))
+		}
+	}
+	s.schedule().SettleFailureNoticeFailure(t.Context(), task, failed, failed.Error, false)
+	check(cardScheduleFailed)
+	s.schedule().SettleFailureNoticeSuccess(t.Context(), task, success)
+	check(cardScheduleRecovered)
+}
+
 func TestFailureAndRecoveryNoticesUseTheTaskOriginSession(t *testing.T) {
 	s, _ := newQuietService(t)
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead-origin"} })
-	ctx := context.Background()
-	now := time.Now().UTC()
 	task := failureNoticeTask()
 	task.SessionID = "lead-origin"
-	run := failureNoticeRun(now, "API Error: 503")
-	run.SessionID = "task-own"
-	s.schedule().SettleFailureNoticeFailure(ctx, task, run, run.Error, false)
-	if !hasRelayFrom(s, "lead-origin", cardScheduleFailed, "Patrol") {
-		t.Fatalf("the failure did not return to the task origin: lead=%+v main=%+v",
-			laterFor(s, "lead-origin"), laterFor(s, "conv1"))
-	}
-	if hasRelayFrom(s, "conv1", cardScheduleFailed, "Patrol") {
-		t.Fatalf("the failure was routed by the run's own conversation: %+v", laterFor(s, "conv1"))
-	}
-
-	success := successNoticeRun(now.Add(time.Minute))
-	success.SessionID = "task-own"
-	s.schedule().SettleFailureNoticeSuccess(ctx, task, success)
-	if !hasRelayFrom(s, "lead-origin", cardScheduleRecovered, "Patrol") {
-		t.Fatalf("the recovery did not return to the task origin: lead=%+v main=%+v",
-			laterFor(s, "lead-origin"), laterFor(s, "conv1"))
-	}
-	if hasRelayFrom(s, "conv1", cardScheduleRecovered, "Patrol") {
-		t.Fatalf("the recovery was routed by the run's own conversation: %+v", laterFor(s, "conv1"))
-	}
+	checkNoticeRoute(t, s, task, "", "task-own", task.SessionID)
 }
 
 func TestFailureAndRecoveryNoticesUseTheTaskOriginMachine(t *testing.T) {
@@ -62,30 +57,31 @@ func TestFailureAndRecoveryNoticesUseTheTaskOriginMachine(t *testing.T) {
 		Agents:      []TodoAgent{{MachineID: "source-box", SessionID: "origin-session"}},
 		Supervision: &Supervision{Supervisor: "supervisor"},
 	})
-	ctx := context.Background()
-	now := time.Now().UTC()
 	task := failureNoticeTask()
 	task.MachineID, task.SessionID = "source-box", "origin-session"
-	run := failureNoticeRun(now, "API Error: 503")
-	run.MachineID, run.SessionID = "run-box", "run-session"
-	s.schedule().SettleFailureNoticeFailure(ctx, task, run, run.Error, false)
-	if !hasRelayFrom(s, "supervisor", cardScheduleFailed, "Patrol") {
-		t.Fatalf("the failure used the run machine instead of the origin machine: supervisor=%+v main=%+v",
-			laterFor(s, "supervisor"), laterFor(s, "conv1"))
-	}
-	if hasRelayFrom(s, "conv1", cardScheduleFailed, "Patrol") {
-		t.Fatalf("the failure fell back to main: %+v", laterFor(s, "conv1"))
-	}
+	checkNoticeRoute(t, s, task, "run-box", "run-session", "supervisor")
+}
 
-	success := successNoticeRun(now.Add(time.Minute))
-	success.MachineID, success.SessionID = "run-box", "run-session"
-	s.schedule().SettleFailureNoticeSuccess(ctx, task, success)
-	if !hasRelayFrom(s, "supervisor", cardScheduleRecovered, "Patrol") {
-		t.Fatalf("the recovery used the run machine instead of the origin machine: supervisor=%+v main=%+v",
-			laterFor(s, "supervisor"), laterFor(s, "conv1"))
-	}
-	if hasRelayFrom(s, "conv1", cardScheduleRecovered, "Patrol") {
-		t.Fatalf("the recovery fell back to main: %+v", laterFor(s, "conv1"))
+func TestScheduleFailureTargetHonorsOnlyActiveBindings(t *testing.T) {
+	e := newRouteEnv(t, nil, true)
+	for _, td := range []Todo{
+		{ID: "accepted", Supervision: &Supervision{State: reviewAccepted}},
+		{ID: "cancelled", Supervision: &Supervision{State: reviewCancelled}},
+		{ID: "done", DoneAt: new(time.Now()), Supervision: &Supervision{}},
+		{ID: "withdrawn", CancelledAt: new(time.Now()), Supervision: &Supervision{}},
+		{ID: "active", Supervision: &Supervision{}},
+	} {
+		td.Supervision.Supervisor = "bound"
+		putTodo(e.s, td)
+		for session, want := range map[string]string{"": "conv1", "lead1": "lead1", "worker-1": "lead1"} {
+			if td.ID == "active" {
+				want = "bound"
+			}
+			task := schedule.Task{TodoID: td.ID, SessionID: session, MachineID: "mac"}
+			if got, ok := e.s.scheduleFailureTarget(t.Context(), task); !ok || got != want {
+				t.Fatalf("%s/%s routed to %q, want %q", td.ID, session, got, want)
+			}
+		}
 	}
 }
 
@@ -133,46 +129,26 @@ func TestScheduleFailurePushRedactsTaskName(t *testing.T) {
 }
 
 func TestRunTaskFailureNoticeKeepsOriginAcrossDispatchMutations(t *testing.T) {
+	base := failureNoticeTask()
+	base.Prompt, base.MachineID, base.SessionID, base.Space = "go", "source-box", "origin-session", "missing-space"
+	fresh := base
+	fresh.FreshEachRun = true
+	quiet := schedule.Task{ID: "quiet", Title: "Quiet", Prompt: "go", Repeat: schedule.RepeatInterval, EveryMinutes: 30,
+		Enabled: true, Push: schedule.PushAsked, RunSessionID: "origin-session"}
 	for _, tc := range []struct {
-		name  string
-		task  schedule.Task
-		extra []schedule.Task
-		cfg   func(*Settings)
+		name   string
+		task   schedule.Task
+		extra  []schedule.Task
+		former []FormerMain
 	}{
-		{
-			name: "fresh run",
-			task: schedule.Task{ID: "p", Title: "Patrol", Prompt: "go", Repeat: schedule.RepeatInterval, EveryMinutes: 30,
-				Enabled: true, MachineID: "source-box", SessionID: "origin-session", FreshEachRun: true, Space: "missing-space"},
-		},
-		{
-			name: "quiet conversation",
-			task: schedule.Task{ID: "p", Title: "Patrol", Prompt: "go", Repeat: schedule.RepeatInterval, EveryMinutes: 30,
-				Enabled: true, MachineID: "source-box", SessionID: "origin-session", Space: "missing-space"},
-			extra: []schedule.Task{{ID: "quiet", Title: "Quiet", Prompt: "go", Repeat: schedule.RepeatInterval, EveryMinutes: 30,
-				Enabled: true, Push: schedule.PushAsked, RunSessionID: "origin-session"}},
-		},
-		{
-			name: "pre-dispatch with an unmutated source",
-			task: schedule.Task{ID: "p", Title: "Patrol", Prompt: "go", Repeat: schedule.RepeatInterval, EveryMinutes: 30,
-				Enabled: true, MachineID: "source-box", SessionID: "origin-session", Space: "missing-space"},
-		},
-		{
-			name: "former main handover",
-			task: schedule.Task{ID: "p", Title: "Patrol", Prompt: "go", Repeat: schedule.RepeatInterval, EveryMinutes: 30,
-				Enabled: true, MachineID: "source-box", SessionID: "origin-session", Space: "missing-space"},
-			cfg: func(v *Settings) {
-				v.Former = []FormerMain{{SessionID: "origin-session"}}
-			},
-		},
+		{"fresh run", fresh, nil, nil},
+		{"quiet conversation", base, []schedule.Task{quiet}, nil},
+		{"pre-dispatch with an unmutated source", base, nil, nil},
+		{"former main handover", base, nil, []FormerMain{{SessionID: "origin-session"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _ := newQuietService(t)
-			setSettings(t, s, func(v *Settings) {
-				v.Main = "wrong-main"
-				if tc.cfg != nil {
-					tc.cfg(v)
-				}
-			})
+			setSettings(t, s, func(v *Settings) { v.Main, v.Former = "wrong-main", tc.former })
 			putTodo(s, Todo{
 				ID: "todo-origin", Title: "Patrol", Origin: "origin-session",
 				Agents:      []TodoAgent{{MachineID: "source-box", SessionID: "origin-session"}},

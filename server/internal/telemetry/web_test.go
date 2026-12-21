@@ -99,6 +99,15 @@ func TestWebSpanRules(t *testing.T) {
 		"a request with a query":   {func(w *webSpan) { w.Kind, w.Name, w.ParentID = "http", "GET /search?q=trip", webOpID }, false},
 		"a request with no method": {func(w *webSpan) { w.Kind, w.Name, w.ParentID = "http", "/agents", webOpID }, false},
 		"a frame named otherwise":  {func(w *webSpan) { w.Kind, w.Name, w.ParentID = "long_frame", "chat.send", webOpID }, false},
+		"a dropped socket":         {func(w *webSpan) { w.Kind, w.Name = "net", "ws.drop" }, true},
+		"an offline stretch":       {func(w *webSpan) { w.Kind, w.Name = "net", "net.offline" }, true},
+		"a connection change":      {func(w *webSpan) { w.Kind, w.Name, w.Duration = "net", "net.change", 0 }, true},
+		"a retried request":        {func(w *webSpan) { w.Kind, w.Name = "net", "http.retry" }, true},
+		"a link span named an op":  {func(w *webSpan) { w.Kind, w.Name = "net", "chat.send" }, false},
+		"a link span with a route": {func(w *webSpan) { w.Kind, w.Name = "net", "GET /agents" }, false},
+		"a layout probe":           {func(w *webSpan) { w.Kind, w.Name, w.ParentID, w.Status = "probe", "layout", webOpID, "" }, true},
+		"a probe without parent":   {func(w *webSpan) { w.Kind, w.Name, w.Status = "probe", "layout", "" }, false},
+		"a probe named otherwise":  {func(w *webSpan) { w.Kind, w.Name, w.ParentID = "probe", "chat.send", webOpID }, false},
 	} {
 		w := good
 		c.edit(&w)
@@ -170,6 +179,38 @@ func TestWebAttributes(t *testing.T) {
 	}
 }
 
+// The layout probe carries its times, the page's counts, whether the inbox was shown and its ages, each an integer in
+// its range; a probe attribute on another kind of span, and an operation's on a probe, leave nothing.
+func TestWebProbeAttributes(t *testing.T) {
+	emitted := func(w webSpan) map[string]string {
+		got := map[string]string{}
+		for _, kv := range w.attributes(nil) {
+			got[string(kv.Key)] = kv.Value.Emit()
+		}
+		return got
+	}
+	got := emitted(webSpan{Kind: "probe", Attrs: webAttrsOf(t, map[string]any{
+		"page": "session.chat", "build": "6EAXKiiT", "layout_us": 24_100, "style_us": 3_000, "composer_us": 51_200,
+		"counts_us": 2_100, "elements": 2_498, "sheets": 32, "rules": 5_115, "has_rules": 66, "fonts": 2, "fonts_loading": 0,
+		"animations": 12, "inbox": 1, "since_route_s": 54, "age_s": 3_661,
+		"inbox2": 1, "keys": 3, "rules_text": ".a:has(.b)", "elements_x": 1.5,
+	})})
+	want := map[string]string{"persona.web.kind": "probe", "persona.web.page": "session.chat", "persona.web.build": "6EAXKiiT",
+		"persona.web.layout_us": "24100", "persona.web.style_us": "3000", "persona.web.composer_us": "51200",
+		"persona.web.counts_us": "2100", "persona.web.elements": "2498", "persona.web.sheets": "32", "persona.web.rules": "5115",
+		"persona.web.has_rules": "66", "persona.web.fonts": "2", "persona.web.fonts_loading": "0", "persona.web.animations": "12",
+		"persona.web.inbox": "1", "persona.web.since_route_s": "54", "persona.web.age_s": "3661"}
+	if !maps.Equal(got, want) {
+		t.Errorf("a probe's attributes:\n got %v\nwant %v", got, want)
+	}
+	if got := emitted(webSpan{Kind: "probe", Attrs: webAttrsOf(t, map[string]any{"inbox": 2, "layout_us": "24100", "rules": -1})}); len(got) != 1 {
+		t.Errorf("out of range or of the wrong kind, a probe left %v", got)
+	}
+	if got := emitted(webSpan{Kind: "op", Attrs: webAttrsOf(t, map[string]any{"layout_us": 24_100, "inbox": 1})}); len(got) != 1 {
+		t.Errorf("probe attributes left on an operation: %v", got)
+	}
+}
+
 // The ratio the web app samples at is the one the sampler keeps a trace it starts at.
 // The page's own build leaves on every kind of span when it is an 8-character hash, and a stretch of typing's key
 // count and latencies on an operation, each within its range; anything else of them leaves nothing.
@@ -181,7 +222,7 @@ func TestWebBuildAndTyping(t *testing.T) {
 		}
 		return got
 	}
-	for _, kind := range []string{"page", "op", "http", "long_frame"} {
+	for _, kind := range []string{"page", "op", "http", "long_frame", "net", "probe"} {
 		got := emitted(webSpan{Kind: extwire.WebSpanKind(kind), Attrs: webAttrsOf(t, map[string]any{"build": "6EAXKiiT"})})
 		if got["persona.web.build"] != "6EAXKiiT" {
 			t.Errorf("%s: build %q", kind, got["persona.web.build"])
@@ -202,6 +243,64 @@ func TestWebBuildAndTyping(t *testing.T) {
 	}
 	if got := emitted(webSpan{Kind: "page", Attrs: webAttrsOf(t, map[string]any{"keys": 3})}); got["persona.web.keys"] != "" {
 		t.Error("keys left on a page view")
+	}
+}
+
+// The page's link: the connection on an operation, a page view and a net span, each value from its closed set or an
+// integer in its range; a drop's or a retry's own numbers only on a net span, and an operation's retried requests only on
+// it. A value out of its set or range, or on another kind of span, leaves nothing.
+func TestWebNetAttributes(t *testing.T) {
+	emitted := func(w webSpan) map[string]string {
+		got := map[string]string{}
+		for _, kv := range w.attributes(nil) {
+			got[string(kv.Key)] = kv.Value.Emit()
+		}
+		return got
+	}
+	conn := map[string]any{"net.state": "online", "net.type": "cellular", "net.effective_type": "3g", "net.rtt": 450,
+		"net.downlink_kbps": 1450, "net.save_data": "on"}
+	for _, kind := range []string{"op", "page", "net"} {
+		got := emitted(webSpan{Kind: extwire.WebSpanKind(kind), Attrs: webAttrsOf(t, conn)})
+		for k, v := range map[string]string{"state": "online", "type": "cellular", "effective_type": "3g", "rtt": "450",
+			"downlink_kbps": "1450", "save_data": "on"} {
+			if got["persona.web.net."+k] != v {
+				t.Errorf("%s: net.%s %q, want %q", kind, k, got["persona.web.net."+k], v)
+			}
+		}
+	}
+	for _, kind := range []string{"http", "long_frame"} {
+		if got := emitted(webSpan{Kind: extwire.WebSpanKind(kind), Attrs: webAttrsOf(t, conn)}); got["persona.web.net.rtt"] != "" {
+			t.Errorf("the connection left on a %s span: %v", kind, got)
+		}
+	}
+	bad := emitted(webSpan{Kind: "op", Attrs: webAttrsOf(t, map[string]any{"net.state": "true", "net.type": "5g",
+		"net.effective_type": "5g", "net.rtt": -25, "net.downlink_kbps": 1.5, "net.save_data": true})})
+	for k := range bad {
+		if strings.HasPrefix(k, "persona.web.net.") {
+			t.Errorf("%s left: %s", k, bad[k])
+		}
+	}
+	drop := emitted(webSpan{Kind: "net", Name: "ws.drop", Status: "ok", Attrs: webAttrsOf(t, map[string]any{"attempts": 3,
+		"cause": "restart", "hidden_ms": 0, "offline_ms": 1200, "down_ms": 4_200, "retries": 2})})
+	want := map[string]string{"persona.web.kind": "net", "persona.web.status": "ok", "persona.web.attempts": "3",
+		"persona.web.cause": "restart", "persona.web.hidden_ms": "0", "persona.web.offline_ms": "1200",
+		"persona.web.down_ms": "4200"}
+	if !maps.Equal(drop, want) {
+		t.Errorf("a dropped socket:\n got %v\nwant %v", drop, want)
+	}
+	retry := emitted(webSpan{Kind: "net", Name: "http.retry", Status: "failed", Attrs: webAttrsOf(t, map[string]any{
+		"route": "/sessions/:id/:id/items", "method": "GET", "attempts": 3, "status_code": 0, "cause": "sometimes"})})
+	want = map[string]string{"persona.web.kind": "net", "persona.web.status": "failed", "persona.web.route": "/sessions/:id/:id/items",
+		"persona.web.method": "GET", "persona.web.attempts": "3", "persona.web.status_code": "0"}
+	if !maps.Equal(retry, want) {
+		t.Errorf("a retried request:\n got %v\nwant %v", retry, want)
+	}
+	op := emitted(webSpan{Kind: "op", Attrs: webAttrsOf(t, map[string]any{"retries": 2, "attempts": 3, "down_ms": 5})})
+	if op["persona.web.retries"] != "2" || op["persona.web.attempts"] != "" || op["persona.web.down_ms"] != "" {
+		t.Errorf("an operation's link numbers: %v", op)
+	}
+	if got := emitted(webSpan{Kind: "net", Attrs: webAttrsOf(t, map[string]any{"down_ms": webWeekMs + 1})}); got["persona.web.down_ms"] != "" {
+		t.Errorf("a drop over a week left: %v", got)
 	}
 }
 

@@ -50,7 +50,7 @@ func writtenMinutes(t *testing.T, e *Engine, id string) {
 	r := recordingNow(t, e, id)
 	m := Minutes{Version: 1, Revision: r.Revision, Title: "发布评审", When: "2026-11-10 14:00", Where: "三号会议室",
 		Points:    []MinutesPoint{{Text: "导出超过 4 MB 的条目会被丢掉", At: 10, Who: "Ada"}},
-		Decisions: []MinutesItem{{Text: "这一版先保留上限", At: 20}},
+		Decisions: []MinutesPoint{{Text: "这一版先保留上限", At: 20}},
 		Actions:   []MinutesAction{{ID: "a1", Who: "Bo", What: "补上回归测试", By: "周五前", At: 30}},
 		Open:      []MinutesItem{{Text: "上限按条还是按录音", At: 40}}}
 	m.Markdown = "# 发布评审\n\n## 要点\n\n- [14:00:10] 导出超过 4 MB 的条目会被丢掉（Ada）\n\n## 决定\n\n- [14:00:20] 这一版先保留上限\n\n" +

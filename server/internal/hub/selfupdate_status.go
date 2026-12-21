@@ -55,17 +55,9 @@ func publicUpdateView(v updateView, lang i18n.Lang) updateView {
 
 type updateBroadcastEnvelope = updateprogram.BroadcastEnvelope
 
-// redactUpdateEnvelope projects a raw hub_update envelope for broadcast/replay.
+// redactUpdateEnvelope projects a raw hub_update envelope for broadcast/replay. An envelope without an update fails,
+// so the caller drops it (or restarts the replay) instead of sending a made-up idle status.
 func redactUpdateEnvelope(e updateBroadcastEnvelope, lang i18n.Lang) ([]byte, error) {
-	body, matched, err := updateprogram.RedactEnvelope(mustMarshalEnvelope(e), lang)
-	if err != nil {
-		return nil, err
-	}
-	if matched {
-		return body, nil
-	}
-	// A non-hub_update envelope reaches the historical generic path through newHubUpdateEvent; the callers only
-	// invoke redaction for hub_update bodies, so this branch preserves the old re-marshal behavior.
 	var view updateView
 	if err := json.Unmarshal(e.Update, &view); err != nil {
 		return nil, err
@@ -73,9 +65,4 @@ func redactUpdateEnvelope(e updateBroadcastEnvelope, lang i18n.Lang) ([]byte, er
 	projected := newHubUpdateEvent(publicUpdateView(view, lang))
 	projected.Redacted = true
 	return json.Marshal(projected)
-}
-
-func mustMarshalEnvelope(e updateBroadcastEnvelope) []byte {
-	b, _ := json.Marshal(e)
-	return b
 }

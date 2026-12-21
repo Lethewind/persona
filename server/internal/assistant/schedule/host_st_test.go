@@ -264,6 +264,8 @@ func (h *hostST) ValidateScheduleTodo(_ context.Context, _ string, id *string) e
 // assistant's own.
 func (h *hostST) SkillOwner() string { return assistantwire.AssistantID }
 
+func (h *hostST) SignalScheduledTodoSaveFailed(Task, ScheduleRun, string) {}
+
 // SkillCatalogFor is the root's skillCatalogFor: its tool inventory's SkillCatalog (tooltelemetry), over the
 // Service's machines and calls, and the assistant's directory on a machine (assistantCwd), which is none on a machine
 // that has not reported its home, as none of the hub's here has. What else the root gives the inventory (guests, the

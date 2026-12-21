@@ -16,7 +16,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,81 +23,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/execpolicy"
 	"github.com/nwverse/persona/server/internal/localport"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// proxiedGate is the example gate as a hub hands it over since #1317: its credentials go on the requests at the
-// node's proxy (Authorization: Bearer ${EXAMPLE_TOKEN}), not into the assistant's environment.
-func proxiedGate(base string, user ...proto.LarkRule) proto.CommandGate {
-	g := exampleGate(base, user...)
-	g.Auth = &proto.GateAuth{Header: "Authorization", Value: "Bearer ${EXAMPLE_TOKEN}"}
-	return g
-}
-
-// apiSeen is a request the example API got.
-type apiSeen struct {
-	Method, Path, Query, Auth, Origin, Host, Account, Cookie, Other, Body string
-}
-
-// portProbeAgents are the User-Agents of the port probe of any node a machine may run: today's, and that of a node
-// installed before the Persona-only rename (#6079), which keeps sending it until it is replaced.
-var portProbeAgents = []string{localport.Agent, compat.PortProbeAgent}
-
-func isFakeAPICardContextPath(p string) bool {
-	parts := strings.Split(strings.Trim(p, "/"), "/")
-	if len(parts) >= 2 && (parts[0] == "api" || parts[0] == "agent") && parts[1] == "v1" {
-		parts = parts[2:]
-	}
-	return len(parts) == 2 && (parts[0] == "conversations" || parts[0] == "messages") && parts[1] != ""
-}
-
-type fakeAPI struct {
-	*httptest.Server
-	mu   sync.Mutex
-	seen []apiSeen
-}
-
-func newFakeAPI(t *testing.T) *fakeAPI {
-	t.Helper()
-	a := &fakeAPI{}
-	a.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/" && slices.Contains(portProbeAgents, r.Header.Get("User-Agent")) {
-			// A Persona node on the machine running these tests (the tests run under its agents) finds this server
-			// among an agent's ports and probes it (ports.go): that GET / is not a request the gate passed on. Only
-			// the probe's whole shape is left out, never a request the gate forwards.
-			return
-		}
-		if r.Method == http.MethodGet && r.Header.Get("User-Agent") == larkCardContextAgent && isFakeAPICardContextPath(r.URL.Path) {
-			// The node's read-only approval-card context lookup is not a gated command forwarded by the proxy.
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		b, _ := io.ReadAll(r.Body)
-		a.mu.Lock()
-		a.seen = append(a.seen, apiSeen{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Auth: r.Header.Get("Authorization"),
-			Origin: r.Header.Get("Origin"), Host: r.Host, Account: r.Header.Get("X-Example-Account"), Cookie: r.Header.Get("Cookie"),
-			Other: r.Header.Get("X-Other"), Body: string(b)})
-		a.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		if i := strings.LastIndex(r.URL.Path, "/status/"); i >= 0 { // the API answers this one with the status it names
-			code, _ := strconv.Atoi(r.URL.Path[i+len("/status/"):])
-			w.WriteHeader(code)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/boom") { // the API fails this one
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"ok":false}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}))
-	t.Cleanup(a.Close)
-	return a
-}
 
 // A node's port probe of the example API is not counted as a request the gate passed on: on a machine where Persona
 // runs the agents, the node probes the tests' servers too, and a count of the API's requests saw one more.
@@ -120,65 +48,6 @@ func TestFakeAPIIgnoresPortProbes(t *testing.T) {
 	if code, _ := send(t, "GET", api.URL+"/", ""); code != http.StatusOK || len(api.requests()) != 1 {
 		t.Fatalf("a GET / that is not the probe: %d, %d requests", code, len(api.requests()))
 	}
-}
-
-func (a *fakeAPI) requests() []apiSeen {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return append([]apiSeen(nil), a.seen...)
-}
-
-// gateNode is a node the hub gave the proxied example gate on api, with the example skill in cwd.
-func gateNode(t *testing.T, api string, user ...proto.LarkRule) (*Node, string) {
-	t.Helper()
-	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
-	n := &Node{dir: t.TempDir(), logger: log.New(io.Discard, "", 0)}
-	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(api, user...)}}, time.Now())
-	t.Cleanup(func() { n.gates().close() })
-	cwd := t.TempDir()
-	skill := filepath.Join(cwd, ".claude", "skills", "example", "scripts")
-	_ = os.MkdirAll(skill, 0o755)
-	_ = os.WriteFile(filepath.Join(skill, "ex.sh"), []byte("#!/bin/bash\n"), 0o755)
-	return n, cwd
-}
-
-// send is a request to url, as the gated command's script, or anything else the assistant runs, would make it;
-// header is name, value, ….
-func send(t *testing.T, method, url, body string, header ...string) (int, string) {
-	t.Helper()
-	var r io.Reader
-	if body != "" {
-		r = strings.NewReader(body)
-	}
-	req, err := http.NewRequest(method, url, r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if body != "" {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	for i := 0; i+1 < len(header); i += 2 {
-		req.Header.Set(header[i], header[i+1])
-	}
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
-	b, err := io.ReadAll(res.Body)
-	if err != nil { // an answer cut short is not an empty or a shorter one
-		t.Errorf("%s %s: the answer broke off after %d bytes: %v", method, url, len(b), err)
-	}
-	return res.StatusCode, string(b)
-}
-
-func envOf(env []string, name string) (string, bool) {
-	for _, kv := range env {
-		if k, v, ok := strings.Cut(kv, "="); ok && k == name {
-			return v, true
-		}
-	}
-	return "", false
 }
 
 // The assistant's process gets its own address at the node's proxy for a gate with Auth, never the credentials;
@@ -499,106 +368,6 @@ fi
 		b, _ = json.Marshal(got)
 		t.Fatalf("the API got %s", b)
 	}
-}
-
-// ledgerHub is the manager as the gate proxy meets it: it takes lark.sent and keeps what it was told.
-type ledgerHub struct {
-	mu   sync.Mutex
-	got  []proto.LarkSent
-	hold chan struct{} // when set, a report waits for it to close before it is answered
-	fail bool          // the manager answers with an error
-}
-
-// lockedLog is a log the test reads while the node writes it.
-type lockedLog struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (l *lockedLog) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-
-func (l *lockedLog) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
-}
-
-// ledgerNode is gateNode with a hub behind it that takes the proxy's reports.
-func ledgerNode(t *testing.T, api string, user ...proto.LarkRule) (*Node, *ledgerHub, *lockedLog) {
-	t.Helper()
-	n, _ := gateNode(t, api, user...)
-	logs := &lockedLog{}
-	n.logger = log.New(logs, "", 0)
-	h := &ledgerHub{}
-	ctx, cancel := context.WithCancel(context.Background())
-	n2hR, n2hW := io.Pipe()
-	h2nR, h2nW := io.Pipe()
-	n.peer = rpc.New("n", n2hW)
-	hub := rpc.New("h", h2nW)
-	hub.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
-		if method != proto.MethodLarkSent {
-			return nil, nil
-		}
-		h.mu.Lock()
-		hold, fail := h.hold, h.fail
-		h.mu.Unlock()
-		if hold != nil {
-			<-hold
-		}
-		if fail {
-			return nil, errors.New("manager down")
-		}
-		var s proto.LarkSent
-		_ = json.Unmarshal(params, &s)
-		h.mu.Lock()
-		h.got = append(h.got, s)
-		h.mu.Unlock()
-		return struct{}{}, nil
-	}
-	peer := n.peer
-	go func() { _ = hub.Serve(ctx, n2hR) }()
-	go func() { _ = peer.Serve(ctx, h2nR) }()
-	t.Cleanup(func() { cancel(); _ = n2hW.Close(); _ = h2nW.Close() })
-	return n, h, logs
-}
-
-// reportList waits for at least want reports and then a moment more, so one too many shows; they come in the order the
-// manager took them, which is not the order of the writes.
-func (h *ledgerHub) reportList(t *testing.T, want int) []proto.LarkSent {
-	t.Helper()
-	waitFor(t, "reports to the manager", func() bool { // catchup_test.go: on every platform, unlike fullWait (#5924)
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		return len(h.got) >= want
-	})
-	time.Sleep(100 * time.Millisecond)
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if len(h.got) != want {
-		t.Fatalf("%d reports, want %d: %+v", len(h.got), want, h.got)
-	}
-	return append([]proto.LarkSent(nil), h.got...)
-}
-
-// reportsNow is the reports taken so far, without waiting for more.
-func (h *ledgerHub) reportsNow() []proto.LarkSent {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return append([]proto.LarkSent(nil), h.got...)
-}
-
-// reports is reportList by path (the last report of a path stands for it).
-func (h *ledgerHub) reports(t *testing.T, want int) map[string]proto.LarkSent {
-	t.Helper()
-	out := map[string]proto.LarkSent{}
-	for _, s := range h.reportList(t, want) {
-		out[s.Path] = s
-	}
-	return out
 }
 
 // A write the proxy forwarded and the API answered with a 2xx is told to the manager, with how the gate let it
@@ -1357,53 +1126,6 @@ func TestGateProxyReadsAnAnswerItsTransportDecompressed(t *testing.T) {
 	}
 	if r := hub.reports(t, 1)["/conversations/c1/messages"]; r.MessageRef != "om_z" {
 		t.Fatalf("told %+v", r)
-	}
-}
-
-// gunzipCapped and readCapped read at most most+1 bytes: an answer gzipped from a few kilobytes into many megabytes (a
-// bomb) is refused after the cap, not inflated.
-func TestGunzipCapped(t *testing.T) {
-	const most = 1 << 10
-	for _, c := range []struct {
-		name string
-		in   []byte
-		ok   bool
-	}{
-		{"a small answer", gzipped(t, `{"message_id":"om_1"}`), true},
-		{"exactly the most", gzipped(t, strings.Repeat("a", most)), true},
-		{"one byte over", gzipped(t, strings.Repeat("a", most+1)), false},
-		{"a bomb", gzipped(t, strings.Repeat("\x00", 8<<20)), false},
-		{"not gzip", []byte(`{"message_id":"om_2"}`), false},
-		{"cut off", gzipped(t, strings.Repeat("a", most))[:20], false},
-	} {
-		if got, ok := gunzipCapped(c.in, most); ok != c.ok || (ok && len(got) == 0) || len(got) > most {
-			t.Errorf("%s: %d bytes, %v, want %v", c.name, len(got), ok, c.ok)
-		}
-	}
-}
-
-// endless is a reader that never ends: it fails once it has served far more than anyone should read, so a read without a
-// limit ends in a failure of the test and not a hang.
-type endless struct{ served, giveUp int }
-
-func (e *endless) Read(p []byte) (int, error) {
-	if e.served >= e.giveUp {
-		return 0, errors.New("read far past the limit")
-	}
-	n := min(len(p), e.giveUp-e.served)
-	clear(p[:n])
-	e.served += n
-	return n, nil
-}
-
-func TestReadCappedReadsOneByteOverAtMost(t *testing.T) {
-	const most = 1 << 10
-	e := &endless{giveUp: 8 << 20}
-	if got, ok := readCapped(e, most); ok || got != nil || e.served > most+1 {
-		t.Fatalf("an endless reader: %d bytes, %v, after %d bytes served (at most %d may be)", len(got), ok, e.served, most+1)
-	}
-	if got, ok := readCapped(strings.NewReader(strings.Repeat("a", most)), most); !ok || len(got) != most {
-		t.Fatalf("exactly the most: %d bytes, %v", len(got), ok)
 	}
 }
 
@@ -2547,17 +2269,6 @@ func TestGateURLQueryStdinCannotBeConfirmed(t *testing.T) {
 	}
 }
 
-func (p *gateProxy) grant(command, session string, c larkCall, through proto.LarkLetThrough) {
-	snapshot := p.cur.Load().gateStore().Snapshot()
-	for _, gate := range snapshot.Config().Gates {
-		if gate.Command == command {
-			p.issue(snapshot, gate, session, c, through, time.Now())
-			return
-		}
-	}
-	panic("unknown gate in test")
-}
-
 func TestGateProxyCannotSpendApprovalAfterRevalidation(t *testing.T) {
 	api := newFakeAPI(t)
 	n, _ := gateNode(t, api.URL)
@@ -2578,4 +2289,60 @@ func TestGateProxyCannotSpendApprovalAfterRevalidation(t *testing.T) {
 	if code, _ := send(t, c.Method, base+"/api/v1"+c.Path, c.Body); code != http.StatusForbidden || len(api.requests()) != 0 {
 		t.Fatalf("revalidated policy forwarded stale approval: status %d", code)
 	}
+}
+
+func gateNode(t *testing.T, api string, user ...proto.LarkRule) (*Node, string) {
+	t.Helper()
+	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
+	n := &Node{dir: t.TempDir(), logger: log.New(io.Discard, "", 0)}
+	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(api, user...)}}, time.Now())
+	t.Cleanup(func() { n.gates().close() })
+	cwd := t.TempDir()
+	skill := filepath.Join(cwd, ".claude", "skills", "example", "scripts")
+	_ = os.MkdirAll(skill, 0o755)
+	_ = os.WriteFile(filepath.Join(skill, "ex.sh"), []byte("#!/bin/bash\n"), 0o755)
+	return n, cwd
+}
+
+// ledgerHub is the manager as the gate proxy meets it: it takes lark.sent and keeps what it was told.
+type ledgerHub struct {
+	mu   sync.Mutex
+	got  []proto.LarkSent
+	hold chan struct{} // when set, a report waits for it to close before it is answered
+	fail bool          // the manager answers with an error
+}
+
+// reportList waits for at least want reports and then a moment more, so one too many shows; they come in the order the
+// manager took them, which is not the order of the writes.
+func (h *ledgerHub) reportList(t *testing.T, want int) []proto.LarkSent {
+	t.Helper()
+	waitFor(t, "reports to the manager", func() bool { // catchup_test.go: on every platform, unlike fullWait (#5924)
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return len(h.got) >= want
+	})
+	time.Sleep(100 * time.Millisecond)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.got) != want {
+		t.Fatalf("%d reports, want %d: %+v", len(h.got), want, h.got)
+	}
+	return append([]proto.LarkSent(nil), h.got...)
+}
+
+// reportsNow is the reports taken so far, without waiting for more.
+func (h *ledgerHub) reportsNow() []proto.LarkSent {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]proto.LarkSent(nil), h.got...)
+}
+
+// reports is reportList by path (the last report of a path stands for it).
+func (h *ledgerHub) reports(t *testing.T, want int) map[string]proto.LarkSent {
+	t.Helper()
+	out := map[string]proto.LarkSent{}
+	for _, s := range h.reportList(t, want) {
+		out[s.Path] = s
+	}
+	return out
 }

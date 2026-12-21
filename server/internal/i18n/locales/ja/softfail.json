@@ -1,0 +1,8 @@
+{
+  "default_title": "ワーカー",
+  "signal_tool_loop": "同一ツール呼び出しの繰り返し",
+  "signal_zero_progress": "複数ターンにわたりファイル変更なし",
+  "signal_protocol_error": "プロトコルまたはストリームエラーの連続発生",
+  "signal_generic": "進行停止",
+  "paused_notice": "{title}は自動リトライ・やり直しを一時停止しました（{signal}）。"
+}

@@ -41,8 +41,8 @@ func (d *Devices) Request(ctx context.Context, method string, params json.RawMes
 		})
 	case devicewire.MethodRetireCall:
 		return handleDeviceRequest(devicewire.RetireCallMethod, decode, func(p devicewire.NodeCall) (json.RawMessage, error) {
-			if p.Method != nodeproto.StopIfIdle {
-				return nil, &rpc.Error{Code: "invalid_params", Message: "devices.retire_call requires session.stop_if_idle"}
+			if !nodeproto.SupportsRetireCancel(p.Method) {
+				return nil, &rpc.Error{Code: "invalid_params", Message: "devices.retire_call requires session.stop_if_idle, session.retire_guarded, or session.close"}
 			}
 			return d.Call(ctx, p)
 		})
@@ -106,6 +106,10 @@ func (d *Devices) Request(ctx context.Context, method string, params json.RawMes
 		return handleDeviceRequest(devicewire.SSHProbeMethod, decode, func(p devicewire.SSHProbeRequest) (devicewire.SSHProbeReply, error) {
 			return devicewire.SSHProbeReply{Outcome: probeSSH(ctx, p, runSSHProbe)}, nil
 		})
+	case devicewire.MethodRevokeMachine:
+		return handleDeviceRequest(devicewire.RevokeMachineMethod, decode, func(p devicewire.RevokeMachineRequest) (devicewire.RevokeMachineReply, error) {
+			return d.RevokeMachine(p), nil
+		})
 	}
 	return nil, false, nil
 }
@@ -134,6 +138,7 @@ func (d *Devices) Event(name string, params json.RawMessage) bool {
 		if json.Unmarshal(params, &p) == nil && p.ID != "" {
 			d.heldCredentialRevoked(p.ID)
 			d.netCredentialRevoked(p.ID)
+			d.linkCredentialRevoked(p.ID)
 		}
 	case devicewire.EventNotify:
 		var p devicewire.NodeEvent
@@ -164,6 +169,7 @@ func (d *Devices) Hello(res json.RawMessage) {
 		Devices *devicewire.Config `json:"devices"`
 	}
 	if json.Unmarshal(res, &h) == nil && h.Devices != nil {
+		d.invalidateServiceCreds()
 		d.Configure(*h.Devices)
 	}
 }
@@ -250,6 +256,11 @@ func (d *Devices) rehook(ctx context.Context) {
 					return
 				}
 			}
+			release, err := d.acquireResync(ctx, peer)
+			if err != nil {
+				return
+			}
+			defer release()
 			m.configureConnectedNode(ctx, peer, at, false)
 		}()
 	}
@@ -374,6 +385,7 @@ func (d *Devices) Handler(next http.Handler) http.Handler {
 	d.transferRoutes(mux)
 	d.metricsRoutes(mux)
 	d.usageRoutes(mux)
+	d.liveRateRoutes(mux)
 	d.usageHistoryRoutes(mux)
 	d.usageDayRoutes(mux)
 	d.usageProjectRoutes(mux)

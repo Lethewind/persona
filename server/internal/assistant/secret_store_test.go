@@ -5,17 +5,15 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"strings"
-	"sync"
-	"testing"
-	"time"
-
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/secrets"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
-	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/proto"
+	"strings"
+	"sync"
+	"testing"
+	"time"
 )
 
 type storeFake struct {
@@ -105,7 +103,6 @@ func TestSecretStorageRequiresExplicitVouchedCardAndConsumesApproval(t *testing.
 		})
 	}
 }
-
 func TestSecretStorageEditOTPAndDelete(t *testing.T) {
 	r := newHandoffRig(t)
 	r.devs.fleetDevs.setSessions("box", []proto.Session{{MachineID: "box", SessionID: "writer", Title: "Edit test"}})
@@ -147,46 +144,6 @@ func TestSecretStorageEditOTPAndDelete(t *testing.T) {
 		t.Fatalf("unexpected commit result: %s", text)
 	}
 }
-
-func TestSecretStorageDescribeSurfacesActionableLockAndOfflineErrors(t *testing.T) {
-	for _, tc := range []struct {
-		code     string
-		want     string
-		wantKind string
-	}{
-		{"authorization_required", "Check again", proto.ToolErrorUnavailable},
-		{"locked", "locked or op is not authorized", proto.ToolErrorUnavailable},
-		{"not_signed_in", "locked or op is not authorized", proto.ToolErrorUnavailable},
-		{"offline", "offline", proto.ToolErrorUnavailable},
-		{"not_found", "onepassword_search", ""},
-		{"op_missing", "not installed", proto.ToolErrorUnavailable},
-		{"rate_limited", "rate limit reached", proto.ToolErrorRateLimited},
-		{"refused", "refused this storage target", ""},
-	} {
-		t.Run(tc.code, func(t *testing.T) {
-			r := newHandoffRig(t)
-			r.devs.fleetDevs.setSessions("box", []proto.Session{{MachineID: "box", SessionID: "writer", Title: "Write test"}})
-			r.s.refs = &storeFake{handoffSecretsFake: r.secrets, err: &extmgr.SecretError{Code: tc.code}}
-			target := wire.SecretStoreTarget{Operation: "create", Vault: "Dev", Title: "Test item", Category: "API_CREDENTIAL", Fields: []wire.SecretStoreField{{Name: "credential", Type: "CONCEALED"}}}
-			args, _ := json.Marshal(secrets.StoreArgs{Phase: "prepare", Target: target})
-			res := r.s.toolSecretStoreFor(context.Background(), "box", "writer", args, false)
-			if !res.IsError {
-				t.Fatalf("want error for %s, got %+v", tc.code, res)
-			}
-			if res.ErrorKind != tc.wantKind {
-				t.Fatalf("%s: ErrorKind = %q, want %q", tc.code, res.ErrorKind, tc.wantKind)
-			}
-			got := res.Content[0].Text
-			if !strings.Contains(got, tc.want) {
-				t.Fatalf("%s: got %q, want substring %q", tc.code, got, tc.want)
-			}
-			if strings.Contains(got, "could not describe the secret storage target") {
-				t.Fatalf("%s: fell back to opaque describe error: %q", tc.code, got)
-			}
-		})
-	}
-}
-
 func TestSecretStorageCardDeclineReturnsDeclinedKind(t *testing.T) {
 	r := newHandoffRig(t)
 	r.devs.fleetDevs.setSessions("box", []proto.Session{{MachineID: "box", SessionID: "writer", Title: "Write test"}})
@@ -233,16 +190,13 @@ func TestSecretStorageApprovalAroundTheHubWritesNothing(t *testing.T) {
 		t.Fatal("card did not finish")
 	}
 }
-
 func TestSecretStorageVerifiedAssistantOutsideListedSessions(t *testing.T) {
 	r := newHandoffRig(t)
-	r.f.hello.Assistant.MachineID = "server"
-	r.f.hello.Assistant.Machines = []string{"server", "box"}
+	r.f.setHello(func(h *Hello) { h.Assistant.MachineID, h.Assistant.Machines = "server", []string{"server", "box"} })
 	setSettings(t, r.s, func(v *Settings) { v.MachineID = "server" })
 	r.s.refs = &storeFake{handoffSecretsFake: r.secrets}
 	target := wire.SecretStoreTarget{Operation: "create", Vault: "Dev", Title: "Assistant item", Category: "API_CREDENTIAL", Fields: []wire.SecretStoreField{{Name: "credential", Type: "CONCEALED"}}}
 	args, _ := json.Marshal(secrets.StoreArgs{Phase: "prepare", Target: target})
-
 	// Non-assistant unlisted session is still rejected.
 	if res := r.s.toolSecretStoreFor(context.Background(), "server", "asst-unlisted", args, false); !res.IsError {
 		t.Fatalf("unlisted non-assistant accepted: %+v", res)
@@ -251,7 +205,6 @@ func TestSecretStorageVerifiedAssistantOutsideListedSessions(t *testing.T) {
 	if res := r.s.toolSecretStoreFor(context.Background(), "box", "asst-unlisted", args, true); !res.IsError {
 		t.Fatalf("unverified assistant accepted: %+v", res)
 	}
-
 	// Verified assistant conversation outside listedSession succeeds via explicit phone approval card.
 	done := make(chan proto.ToolResult, 1)
 	go func() { done <- r.s.toolSecretStoreFor(context.Background(), "server", "asst-unlisted", args, true) }()

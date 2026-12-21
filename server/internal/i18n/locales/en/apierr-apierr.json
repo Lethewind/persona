@@ -39,6 +39,8 @@
   "computer_offline_here": "This computer is offline, so Persona couldn’t send this request. Make sure it is on, connected to the internet, and running Persona Link, then try again.",
   "computer_reconnecting": "The connection to {machine} just dropped and is reconnecting, so this request wasn’t sent. Wait a few seconds and try again.",
   "computer_reconnecting_here": "The connection to this computer just dropped and is reconnecting, so this request wasn’t sent. Wait a few seconds and try again.",
+  "computer_updating": "{machine} is updating Persona. Try again in a moment.",
+  "computer_updating_here": "This computer is updating Persona. Try again in a moment.",
   "computer_unreachable": "The connection to {machine} dropped mid-request (it may be reconnecting), so no result came back. Wait a moment, check whether your action went through on {machine}, then try again if needed.",
   "computer_unreachable_here": "The connection to this computer dropped mid-request (it may be reconnecting), so no result came back. Wait a moment, check whether your action went through, then try again if needed.",
   "computer_timeout": "{machine} didn’t answer in time. It may be busy or its network may be slow—check whether your action went through, then try again.",

@@ -445,6 +445,10 @@ struct CollaborationRoleEditor: View {
                             .font(Theme.Font.caption)
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("collaboration-role-readonly-permission-hint")
+                    } else {
+                        Text("Manage role tool permissions in Settings › Permissions. [Agent Permissions]")
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(.secondary)
                     }
                 } else if draft.readonly {
                     Text("Read-only roles run in Plan. The runtime enforces this permission as an upper bound.")

@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/publicshare"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -115,41 +115,22 @@ func (h *Hub) acceptPeerStream(l *peerLink, id string) error {
 	if ps == nil {
 		return errors.New("not serving other hubs")
 	}
-	if err := l.mux.Open(id); err != nil {
+	if err := l.Mux.Open(id); err != nil {
 		return err
 	}
 	mine, theirs := net.Pipe()
-	l.mux.Start(id, theirs)
+	l.Mux.Start(id, theirs)
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
 	select {
 	case ps.ln.ch <- incomingPeerConn{mine, l}:
 		return nil
 	case <-ps.ln.done:
-	case <-l.ctx.Done():
+	case <-l.Ctx.Done():
 	case <-timer.C:
 	}
 	_ = mine.Close()
 	return errors.New("not serving other hubs")
-}
-
-// dialStream opens a stream to the other hub's peer server.
-func (l *peerLink) dialStream(ctx context.Context) (net.Conn, error) {
-	side := "a"
-	if l.dialer == l.h.hubID() {
-		side = "d"
-	}
-	id := side + strconv.FormatInt(l.streamN.Add(1), 10) + "_" + randomHex(4)
-	if err := l.mux.Open(id); err != nil {
-		return nil, err
-	}
-	if _, err := buswire.Call(ctx, l.rpc, peerStreamMethod, peerStreamOpen{ID: id}); err != nil {
-		l.mux.Abort(id, err)
-		return nil, err
-	}
-	mine, theirs := net.Pipe()
-	l.mux.Start(id, theirs)
-	return mine, nil
 }
 
 type peerCopyPool struct{ pool sync.Pool }
@@ -161,22 +142,22 @@ func (p *peerCopyPool) Put(b []byte) { p.pool.Put((*[32 << 10]byte)(b)) }
 
 // Proxy HTTP/1.1 over streams opened on this link.
 func (h *Hub) setupPeerHTTP(l *peerLink) {
-	l.transport = &http.Transport{
+	l.Transport = &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return l.dialStream(ctx)
+			return l.DialStream(ctx)
 		},
 		MaxIdleConnsPerHost: 8,
 		IdleConnTimeout:     90 * time.Second,
 		DisableCompression:  true,
 	}
-	l.proxy = &httputil.ReverseProxy{
+	l.Proxy = &httputil.ReverseProxy{
 		BufferPool: &peerCopyBuffers,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.Host = "http", "peer", "peer"
 			compat.SetHeader(pr.Out.Header, hdrPeerTTL, strconv.Itoa(meshTTLOf(pr.In.Context())-1))
 			pr.Out.Header.Del("X-Forwarded-For")
 		},
-		Transport:      l.transport,
+		Transport:      l.Transport,
 		FlushInterval:  -1,
 		ModifyResponse: finishUpgrade,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -291,7 +272,7 @@ func (h *Hub) servePeerHTTP(w http.ResponseWriter, r *http.Request) {
 		r.TLS = &tls.ConnectionState{HandshakeComplete: true} // it reached the member over TLS
 	}
 	r = r.WithContext(context.WithValue(r.Context(), forwardedKey{}, fs))
-	if localHub != "" && fs.src == sourceLAN && incoming != nil && localHub == incoming.hubID && r.Header.Get("Authorization") == "" {
+	if localHub != "" && fs.src == sourceLAN && incoming != nil && localHub == incoming.HubID && r.Header.Get("Authorization") == "" {
 		if rec := h.recordOf(localHub); rec != nil && rec.Center == h.hubID() {
 			r = r.WithContext(context.WithValue(r.Context(), forwardedLocalKey{}, true))
 		}
@@ -323,18 +304,18 @@ func parseForwardedSource(v string) (forwardedSource, bool) {
 // meshForwardTo passes the request on toward hub `to`; false (nothing written) when there is no way there.
 func (h *Hub) meshForwardTo(w http.ResponseWriter, r *http.Request, to string) bool {
 	l := h.nextLink(to)
-	if l == nil || l.proxy == nil {
+	if l == nil || l.Proxy == nil {
 		return false
 	}
 	from, _ := r.Context().Value(incomingPeerKey{}).(*peerLink)
-	if meshTTLOf(r.Context()) <= 1 || from != nil && from.hubID == l.hubID {
+	if meshTTLOf(r.Context()) <= 1 || from != nil && from.HubID == l.HubID {
 		h.meshLoopError(w, r)
 		return true
 	}
 	// Go's HTTP/1 server would close the body as the answer starts, while the proxy may still read it:
 	// docs/lessons/server.md, "A reverse proxy behind an HTTP/1 server enables full duplex".
 	_ = http.NewResponseController(w).EnableFullDuplex()
-	l.proxy.ServeHTTP(w, r)
+	l.Proxy.ServeHTTP(w, r)
 	return true
 }
 
@@ -613,15 +594,8 @@ func isPublicArtifactRoute(path string) bool {
 		strings.HasPrefix(path, publicArtifactPreviewPrefix)
 }
 
-// isPublicArtifactStateRoute is a page's (or preview's) __state route as the dispatcher passes it on.
-func isPublicArtifactStateRoute(path string) bool {
-	rest, ok := strings.CutPrefix(path, publicArtifactSitePrefix)
-	if !ok {
-		rest, ok = strings.CutPrefix(path, publicArtifactPreviewPrefix)
-	}
-	_, rel, _ := strings.Cut(rest, "/")
-	return ok && strings.HasPrefix(rel, "__state/")
-}
+// isPublicArtifactStateRoute is a one-line forwarder to artifactrules.IsPublicStateRoute.
+func isPublicArtifactStateRoute(path string) bool { return artifactrules.IsPublicStateRoute(path) }
 
 // codeWriter remembers the final status written (and lets WebSocket upgrades through), stripping the peer-only auth
 // verdict header before any response reaches a client.

@@ -630,6 +630,16 @@ func TestManagerWriterLeaseMigrationBackfillsLegacySettings(t *testing.T) {
 		t.Fatalf("read migration: %v", err)
 	}
 	sqlText := string(sqlBytes)
+	t.Cleanup(func() {
+		handoverSQL, err := migrations.ReadFile("migrations/manager/20261220220557_manager_writer_lease_handover.sql")
+		if err != nil {
+			t.Errorf("read handover migration: %v", err)
+			return
+		}
+		if _, err := d.pool.Exec(context.Background(), string(handoverSQL)); err != nil {
+			t.Errorf("restore handover columns after backfill test: %v", err)
+		}
+	})
 
 	// Case 1: Existing valid legacy row in settings before the table exists.
 	if _, err := d.pool.Exec(ctx, `DROP TABLE IF EXISTS `+managerWriterLeasesTable); err != nil {

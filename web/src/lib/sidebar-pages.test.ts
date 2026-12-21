@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // The sidebar's pages as arranged in Settings › General › Sidebar pages: the order, the list and More, the defaults for new pages.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { adoptSidebarPrefs, arrangePages, arrangeSections, clearPageGroup, EXTENSION_CAP, getSidebarPrefs, inList, movePage, ordered, parsePrefs, resetSidebarPrefs, setPageGroup, setPageOrder, setPageShown, showTurnedOnPage, TOP_PAGES, type SidebarPrefs } from "./sidebar-pages";
+import { adoptSidebarPrefs, arrangePages, arrangeSections, clearPageGroup, EXTENSION_CAP, getSidebarPrefs, ordered, parsePrefs, resetSidebarPrefs, setPageGroup, setPageShown, TOP_PAGES, type SidebarPrefs } from "./sidebar-pages";
+import { inList, movePage, setPageOrder, showTurnedOnPage } from "./sidebar-page-more";
 
 const NONE: SidebarPrefs = { order: [], shown: [], hidden: [] };
 const pages = (...ks: string[]) => ks.map((k) => ({ k }));

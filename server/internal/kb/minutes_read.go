@@ -25,6 +25,24 @@ type Minutes = recordingwire.Minutes
 
 // ReadMinutes is recording id's minutes, ErrNotFound when it has none (or there is no such recording).
 func (s *Store) ReadMinutes(id string) (*Minutes, error) {
+	m, err := s.storedMinutes(id)
+	if err != nil {
+		return nil, err
+	}
+	if m.Start.IsZero() && m.End.IsZero() {
+		if _, err := time.Parse(time.DateOnly, m.When); err == nil {
+			return m, nil
+		}
+	}
+	var r Recording
+	if ok, err := s.readEntityJSON(KindRecording, strings.ToLower(strings.TrimSpace(id)), &r); ok && err == nil {
+		m.UseRecordingDate(&r)
+	}
+	return m, nil
+}
+
+// Retention reads citations under recFilesMu and must not acquire it again.
+func (s *Store) storedMinutes(id string) (*Minutes, error) {
 	id, ok := RecordingID(id)
 	if !ok {
 		return nil, ErrNotFound
@@ -56,21 +74,27 @@ func minutesSpan(r *Recording, zone *time.Location) (time.Time, time.Time) {
 }
 
 // minutesWithSpan is minutes.json as a recording's detail sends it: minutes written before Start and End were get them
-// from the recording (spanOf), every other field as stored.
+// from the recording. Date-only imports lose synthetic spans even when already stored.
 func minutesWithSpan(raw []byte, r *Recording, zone *time.Location) []byte {
 	var stored struct {
 		Start time.Time `json:"start"`
 	}
-	if json.Unmarshal(raw, &stored) != nil || !stored.Start.IsZero() || r == nil || r.StartedAt.IsZero() {
+	if json.Unmarshal(raw, &stored) != nil || r == nil || r.StartedAt.IsZero() || !stored.Start.IsZero() && r.DateOnly() == "" {
 		return raw
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
 		return raw
 	}
-	start, end := minutesSpan(r, zone)
-	fields["start"], _ = json.Marshal(start)
-	fields["end"], _ = json.Marshal(end)
+	if date := r.DateOnly(); date != "" {
+		delete(fields, "start")
+		delete(fields, "end")
+		fields["when"], _ = json.Marshal(date)
+	} else {
+		start, end := minutesSpan(r, zone)
+		fields["start"], _ = json.Marshal(start)
+		fields["end"], _ = json.Marshal(end)
+	}
 	out, err := json.Marshal(fields)
 	if err != nil {
 		return raw

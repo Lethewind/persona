@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/steerrest"
 	"github.com/nwverse/persona/server/internal/node/subagentlife"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -412,11 +413,10 @@ func (n *Node) assistantStopBackgroundTasks(ctx context.Context, id string) ([]s
 	return subagentlife.Names(i18n.From(ctx), stopped), nil
 }
 
-// stopAgyBackground ends the request an Antigravity conversation's background work holds open (#32474): agy stops
-// those commands with it, and the runtime keeps its queue, whose head goes in as a new turn. A running turn or a
-// question waiting for the owner is never stopped this way.
+// stopAgyBackground ends the request background work holds open (#32474/#32423): agy stops those commands and the
+// runtime keeps its FIFO queue, admitting the head as a new turn. A live foreground turn or owner question is refused; only a background-held Working projection passes the turnfsm StopGate.
 func (n *Node) stopAgyBackground(ctx context.Context, h *runtimeConn, id string, row proto.Session) ([]string, error) {
-	if row.Status == proto.StatusWorking || row.Status == proto.StatusBlocked {
+	if !steerrest.AgyStopAllow(row, n.runtimes.agyTurnActive(h, id)) {
 		return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_stop_background_busy"), map[string]any{"reason": assistantwire.BusyReasonTurn})
 	}
 	params, _ := json.Marshal(map[string]any{"session_id": id, "stop_background": true})

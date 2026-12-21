@@ -54,14 +54,18 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	defer c.sched.End(t.ID)
 	fallback, fallbackFrom := t.fallback, t.fallbackFrom
 	t, model, err := c.taskRunSnapshot(ctx, t, fallback)
+	// Capture dispatch-time NoticeOrigin before launcher fallback clears t.SessionID so a main-targeted task
+	// keeps its fail-open veto even when the fallback executes in a fresh conversation.
+	run.NoticeOrigin = failureNoticeOrigin{MachineID: t.MachineID, SessionID: t.SessionID}
+	run.NoticeOriginSet = true
 	if fallback != nil {
 		// A launcher fallback rerun goes into a new conversation for this round, with no grant: the task's own
 		// conversation, launcher and grant stay for its next runs (schedule_launcher_fallback.go).
 		t.SessionID, t.RunMachineID, t.RunSessionID, t.RunLauncher, t.RunGrantBasis = "", "", "", "", ""
 		run.fallbackFrom = fallbackFrom
 	}
-	run.NoticeOrigin = failureNoticeOrigin{MachineID: t.MachineID, SessionID: t.SessionID}
-	run.NoticeOriginSet = true
+	run.Push = freezePushMode(t.Push)
+	run.Briefing = t.Facts || t.Report
 	run.Kind, run.Title, run.SpaceAtRun = t.Kind(), t.Label(), new(t.Space)
 	if t.TodoID != "" && t.Repeat != RepeatOnce {
 		run.TodoProgress = &ScheduleTodoAssessment{TodoID: t.TodoID, State: "pending"}
@@ -110,6 +114,10 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 		}
 		pageHeader := t.PageHeader
 		t, model = refreshed, refreshedModel
+		run.NoticeOrigin = failureNoticeOrigin{MachineID: t.MachineID, SessionID: t.SessionID}
+		run.NoticeOriginSet = true
+		run.Push = freezePushMode(t.Push)
+		run.Briefing = t.Facts || t.Report
 		run.Kind, run.Title, run.SpaceAtRun = t.Kind(), t.Label(), new(t.Space)
 		if t.PageID != "" {
 			t.SessionID = ""

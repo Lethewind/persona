@@ -1303,6 +1303,10 @@ failed, draining it again then (`TestNothingGoesIntoABackgroundSupervisorBeingRe
 
 ## Personal verification is unfinished work (#10047)
 
+Owner Pass must carry the current supervisor's saved acceptance proof through the same investigation handoff
+guard as direct supervisor acceptance (#35683). Reuse only a current accepted review with complete evidence;
+reopened work, changed criteria and unreviewed completion must still fail closed.
+
 A supervisor's accepted review is not the owner's personal verification. Keep an explicit `user_check` task open
 until Pass, so both completed-task and ordinary idle retirement leave its Agent available. Feedback starts a new
 work round even though the task was already open: otherwise its old Pass can verify rework. Test open counts and
@@ -1403,6 +1407,17 @@ slash-only message on its own, leaves the snapshot unsent for the next message, 
 snapshot the conversation has seen (`TestAssistantOnARuntimeSendsASlashCommandOnItsOwn`). The chat bubble showed the
 doubled text because the chat is drawn from the agent's own transcript: when a user bubble looks wrong, compare it with
 the hub's record of what was sent before looking at the client.
+
+## Maintenance in front of a message is the message's wait (#35565)
+
+An Antigravity Assistant conversation at its soft window (`assistant.main_compact_window`) was compacted before the
+next message whenever that message came within the idle sweep's one-minute grace: on one production hub 23 of 25 of
+these compactions, each holding the send 24 to 75 seconds until the checkpoint. Run such maintenance in the pause after
+a turn, let a message that arrives meanwhile reach the runtime's queue, and hold a message only when its turn could
+overflow (close to the model's hard limit). A start that has to happen at a given moment cannot use `TryTake` on the
+session's write lock: a session list being built takes that lock for a moment (`refreshAgyCompactions`), and the
+turn-end start was skipped in one of the first runs of its test. Check that no input is pending, wait for the lock,
+and check again (`sessionexec.Directory.TakeIdle`, used by `compactAgyAtTurnEnd`; `TestAgyAssistantCompactionOffTheSendPath`).
 
 ## Permanent conversation errors outrank silent-turn hints (#10399)
 

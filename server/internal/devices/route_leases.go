@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -491,7 +492,7 @@ func (m *Machine) loadRoutePinsErr(ctx context.Context) error {
 		return nil
 	}
 	var saved map[string]proto.SessionRouteRef
-	ok, err := m.d.opts.Store.Setting(ctx, routePinsKey(m.cfg.ID), &saved)
+	ok, err := m.d.opts.Store.Setting(db.Background(ctx), routePinsKey(m.cfg.ID), &saved)
 	if err != nil {
 		return err
 	}
@@ -582,11 +583,12 @@ func (d *Devices) SetSessionRoutePin(ctx context.Context, machineID, sessionID s
 		}
 		m.sessions = updated
 	}
+	complete := m.currentConnectionListCompleteLocked(time.Now())
 	m.mu.Unlock()
 	m.lanes.observeSessions(updated)
 	m.sendRouteFences(fences)
 	if changed {
-		d.forward(m.cfg.ID, "sessions.changed", map[string]any{"sessions": updated})
+		d.forward(m.cfg.ID, "sessions.changed", sessionEventPayload(updated, complete))
 	}
 	return nil
 }
@@ -629,7 +631,7 @@ func isSessionWriteMethod(method string) bool {
 	case "session.send", proto.MethodSessionSendUnseen, "session.send_once", "session.a2a.send", "session.send.a2a_idle",
 		"session.a2a.wake", "session.interrupt", "session.attach", "session.modes", "session.speed", "session.ultracode",
 		"session.rewind", "codex.answer", "session.keys", "session.queue.edit", "session.queue.send_now",
-		"session.rename", "session.close", nodeproto.MethodSessionClear, "session.archive", "session.unarchive",
+		"session.rename", "session.close", nodeproto.MethodSessionClear, "session.archive", "session.archive_guarded", "session.unarchive",
 		"session.retire", "session.retire_guarded", "session.stop", nodeproto.StopIfIdle:
 		return true
 	default:

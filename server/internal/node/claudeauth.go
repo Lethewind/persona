@@ -6,28 +6,20 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // claude.auth_status (docs/assistant/onboarding.md 4.3): whether Claude Code is signed in, as the launcher runs it, without a
-// model request. `claude auth status --json` answers from what Claude Code finds where it runs: the credentials in its
-// config directory, and a key or gateway token in its environment or --settings. So it runs exactly as a start does:
-// the launcher's command in the login shell (launcherCommand: plain claude with the machine's claude_start_dir, a
-// ~/.zshrc function, `personad launch <name>` for a managed one) with the --settings a start gives it (claudeSettings:
-// a managed launcher's gateway over the user's global settings env). Run elsewhere it would say signed in for a key
-// the launcher does not use, or signed out for a login it does.
-
-// claudeAuthMinVersion: `claude auth login / status / logout` came with Claude Code 2.1.41. An older claude would
-// reject the arguments (or, without --json, take them for a prompt), so it is not asked.
-var claudeAuthMinVersion = [3]int{2, 1, 41}
+// model request. The JSON parsing, key-source filtering, version comparison and profile-context decision live in
+// agentexec/claude/runflow_w9b.go; this file keeps the launcher/exec/timeout drivers and the Node profile resolution.
 
 // claudeAuthTimeout bounds one status run (an interactive zsh, then Claude Code reading its credentials, which may
-// refresh a token).
+// refresh a token). The test temporarily shrinks it.
 var claudeAuthTimeout = 20 * time.Second
 
 // claudeAuthOpts is what claude.auth_status asks for besides the launcher: with assistant context (purpose "assistant",
@@ -40,7 +32,7 @@ type claudeAuthOpts struct {
 }
 
 func (o claudeAuthOpts) hasAssistantProfile() bool {
-	return o.purpose == "assistant" || o.conversation != "" || o.configDir != ""
+	return claude.HasAssistantProfile(o.purpose, o.conversation, o.configDir)
 }
 
 // claudeAuthStatus answers claude.auth_status for launcher name ("" is plain claude). Anything it cannot read is
@@ -108,7 +100,7 @@ func (n *Node) claudeAuthPreflight(ctx context.Context, name string) (string, *p
 	// The login shell's claude, as the self-check reads it (cached). An older known CLI is not asked because it
 	// would reject `claude auth`.
 	version := n.claudeV.get(ctx)
-	if version != "" && !versionAtLeast(version, claudeAuthMinVersion) {
+	if version != "" && !claude.AuthVersionAtLeast(version, claude.AuthMinVersion) {
 		st := unknown(proto.ClaudeAuthOld)
 		st.Version = version
 		return "", st, nil
@@ -144,10 +136,7 @@ func (n *Node) claudeAuthStatusRun(ctx context.Context, name, command, version s
 	// and `claude auth status` itself takes no --settings.
 	cctx, cancel := context.WithTimeout(ctx, claudeAuthTimeout)
 	defer cancel()
-	line := command + scriptSettingsFlag(n.claudeSettings(ctx, name, ours, dir, configPath...)) + ` auth status --json`
-	if runtime.GOOS != "windows" {
-		line += " </dev/null"
-	}
+	line := claude.AuthStatusCommandLine(command, scriptSettingsFlag(n.claudeSettings(ctx, name, ours, dir, configPath...)), runtime.GOOS == "windows")
 	cmd := loginShell(cctx, localDirectoryCommand(dir, line))
 	if assistant {
 		// Match assistant starts and assistant-turn checks: `personad launch` preserves the resolved
@@ -157,8 +146,7 @@ func (n *Node) claudeAuthStatusRun(ctx context.Context, name, command, version s
 	killGroupOnCancel(cmd)
 	out, _ := cmd.CombinedOutput() // not signed in exits 1, with the same JSON
 	if cctx.Err() != nil {
-		st := proto.ClaudeAuthStatus{State: proto.ClaudeAuthUnknown, Reason: proto.ClaudeAuthTimeout, Version: version}
-		return st, nil
+		return claude.AuthTimeoutStatus(version), nil
 	}
 	st, ok := parseClaudeAuthStatus(string(out))
 	if !ok {
@@ -191,56 +179,12 @@ func (n *Node) assistantNewProfileAuth(ctx context.Context, launcher, asked, sel
 		return nil
 	}
 	dir := n.assistantConfigDir(launcher, selected)
-	message := "the new conversation's dedicated Claude Code profile is not signed in; on this computer run " +
-		"CLAUDE_CONFIG_DIR=" + shellQuote(dir) + " " + launcher +
-		` and sign in, or start a new conversation with config_dir "legacy" to reuse an existing login`
+	message := claude.ProfileNotSignedInMessage(shellQuote(dir), launcher)
 	data, _ := json.Marshal(map[string]any{"delivered": "none", "retryable": false, "launcher": launcher})
 	return &rpc.Error{Code: proto.TurnErrorNotLoggedIn, Message: message, Data: data}
 }
 
-// parseClaudeAuthStatus reads `claude auth status --json`'s object out of what the shell printed (an interactive zsh
-// may print banners and escape codes first): the last JSON object with a boolean loggedIn. Only the fields
-// ClaudeAuthStatus carries are read; the account's email and organization stay here.
+// parseClaudeAuthStatus is the node symbol white-box tests call; the parser core lives in the sink.
 func parseClaudeAuthStatus(out string) (proto.ClaudeAuthStatus, bool) {
-	out = terminalEscapes.ReplaceAllString(out, "")
-	var found *proto.ClaudeAuthStatus
-	for i := strings.IndexByte(out, '{'); i >= 0; {
-		var r struct {
-			LoggedIn     *bool  `json:"loggedIn"`
-			AuthMethod   string `json:"authMethod"`
-			APIProvider  string `json:"apiProvider"`
-			APIKeySource string `json:"apiKeySource"`
-		}
-		dec := json.NewDecoder(strings.NewReader(out[i:]))
-		if dec.Decode(&r) == nil && r.LoggedIn != nil {
-			st := proto.ClaudeAuthStatus{State: proto.ClaudeNotLoggedIn, AuthMethod: r.AuthMethod, APIProvider: r.APIProvider,
-				KeySource: keySourceName(r.APIKeySource)}
-			if *r.LoggedIn {
-				st.State = proto.ClaudeLoggedIn
-			}
-			found = &st
-			i += int(dec.InputOffset())
-		} else {
-			i++
-		}
-		next := strings.IndexByte(out[i:], '{')
-		if next < 0 {
-			break
-		}
-		i += next
-	}
-	if found == nil {
-		return proto.ClaudeAuthStatus{}, false
-	}
-	return *found, true
-}
-
-// keySourceName keeps a key's source only when it is a name (ANTHROPIC_API_KEY, apiKeyHelper, "/login managed key"),
-// never something that could be a key itself.
-func keySourceName(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" || len(s) > 40 || tokenLike.MatchString(s) {
-		return ""
-	}
-	return s
+	return claude.ParseAuthStatus(out)
 }

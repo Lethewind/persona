@@ -74,7 +74,8 @@ vi.mock("./ConnectorThread", async (original) => ({
 import { connectModuleHub, MODULES_FEATURE, registerModule, resetModulesForTest, type ModuleDescriptor } from "../../core/module-host";
 import { forgetModuleSwitches, setModuleSwitchedOff } from "../../core/module-switch";
 import { initI18n, t } from "../../i18n";
-import { itemPath, reloadInbox, resetInboxForTests, type InboxItem } from "../../lib/inbox";
+import { reloadInbox, resetInboxForTests, type InboxItem } from "../../lib/inbox";
+import { itemPath } from "../../lib/inbox-more";
 import { resetMailForTests } from "../../lib/mail";
 import { resetManagerChoice, settleRosterDefault } from "../../lib/manager-choice";
 import { reset } from "../../lib/store";

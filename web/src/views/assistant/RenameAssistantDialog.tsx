@@ -2,7 +2,8 @@
 // bundle (#6401). The rename itself goes through PATCH /managers/{id}, which the hub keeps for every device.
 import { useEffect, useState } from "react";
 import { errorText } from "../../lib/api";
-import { NAME_MAX, renameManager, validName, type Manager } from "../../lib/managers";
+import type { Manager } from "../../lib/managers";
+import { NAME_MAX, renameManager, validName } from "../../lib/managers-admin";
 import { Button, Dialog, toast } from "../../ui/atoms";
 import { t } from "../../i18n";
 

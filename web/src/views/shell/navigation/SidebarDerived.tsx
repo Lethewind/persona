@@ -64,6 +64,7 @@ import { AgentsAdd } from "../../agents/AgentsAdd";
 import { hasActiveDimensionFilters } from "../../../lib/agent-chatlist-filter";
 import { useAgentListFilters } from "../../../lib/agent-list-filters";
 import { indexDerivedByConversation } from "../../../lib/conversation-derived";
+import { useSidebarDerivedClickPopover } from "../../../lib/ui-lab-preferences";
 import { NoComputers, useAddComputer } from "../../machines/AddComputerEntry";
 import { SectionAdd } from "../../SectionAdd";
 import { SidebarFilterSegments } from "../../SidebarFilterSegments";
@@ -180,6 +181,7 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
   const conversationTrees = useMemo(() => new Map(conversationNodes.map((node) => [node.id, node])), [conversationNodes]);
   const hasConversationChildren = (c: Session) => hasDirectionChildren(conversationTrees.get(c.session_id));
   const narrow = useMedia(NARROW);
+  const clickPopoverEnabled = useSidebarDerivedClickPopover(manager);
   const routeKey = useActiveKey(route);
   const activeKey = route.name === "history" ? "history" : routeKey;
   const workBrowserReady = useStore((s) => s.features.includes("sessions_dimensions"));
@@ -580,15 +582,24 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
       || (derived?.needs ? t("sidebar.derived_needs", { count: derived.needs })
         : derived?.working ? t("sidebar.derived_running", { count: derived.working })
         : undefined);
+    // When row clicks no longer open the popover, an idle derived total still offers a numeric opener.
+    const entryHint = hint ?? (derived && derived.total > 0 ? String(derived.total) : undefined);
+    const derivedOpenLabel = hint ?? t("sidebar.derived_open", { count: derived?.total ?? 0 });
     const isDir = isLeader(c.session_id);
     const isPin = Boolean(opts?.pinned) || displayedPinIds.has(c.session_id);
     const title = opts?.label ?? conversationTitle(c);
-    const hasDerivedPopover = !narrow;
+    // Wide screens historically open the derived popover from the row click. The Labs sub-switch lets the owner opt
+    // out; the count hint then becomes the popover's explicit, keyboard-reachable opener.
+    const rowOpensPopover = !narrow && clickPopoverEnabled;
+    const popoverOpen = derivedPopover?.target.kind === "conversation" && derivedPopover.target.conversation.session_id === c.session_id;
+    // With click-to-popover off, the trailing slot becomes the explicit opener and may show a bare total count.
+    const rowHint = rowOpensPopover ? hint : entryHint;
     return <SessionRow key={c.session_id} s={c} k={`j:${c.session_id}`} reg={reg} hover={hover} active={activeKey === `j:${c.session_id}`} to={chatRoute(c)} go={go}
-      label={isDir && !opts?.label ? directionLabel(directionNames, c.session_id, title) : title} isDirection={orthogonal && isDir} arrangeId={!canArrangeRecent || isDir || isPin ? undefined : c.session_id} hint={hint} hintFull keepTrailing={isDir || Boolean(hint)}
+      label={isDir && !opts?.label ? directionLabel(directionNames, c.session_id, title) : title} isDirection={orthogonal && isDir} arrangeId={!canArrangeRecent || isDir || isPin ? undefined : c.session_id} hint={rowHint} hintFull keepTrailing={isDir || Boolean(rowHint)}
       showState={showState} directionId={isDir || conversationTrees.has(c.session_id) ? c.session_id : undefined} workingMark={Boolean(count?.running || (derived && derived.working > 0))} leading={opts?.leading} onMenu={onConvMenu} menuLabel={t("conversation-menu.actions")} noNativeDrag={opts?.noNativeDrag}
       background={background} taskChats={taskChats}
-      onRowClick={hasDerivedPopover ? onChatRowClick : undefined} hasPopover={hasDerivedPopover} popoverOpen={derivedPopover?.target.kind === "conversation" && derivedPopover.target.conversation.session_id === c.session_id} />;
+      onRowClick={rowOpensPopover ? onChatRowClick : undefined} hasPopover={rowOpensPopover} popoverOpen={rowOpensPopover && popoverOpen}
+      hintAction={!rowOpensPopover && !narrow && entryHint ? { label: derivedOpenLabel, open: popoverOpen, onOpen: (anchor) => onChatRowClick(c, anchor) } : undefined} />;
   };
   const conversationRow = (c: Session, reserveSlot: boolean, pinned = false, noNativeDrag = false, dragHeaderProps?: DirectionDragHeaderProps) => {
     if (orthogonal && isLeader(c.session_id)) {

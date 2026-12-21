@@ -173,7 +173,7 @@ func (n *Node) handleCodexHook(req sockRequest) bool {
 	n.mu.Unlock()
 	if !subagent && req.Pane != "" {
 		if sig, ok := n.watcherSignal(host.ParsePane(req.Pane).Kind); ok {
-			sig.poke(false)
+			sig.Poke(false)
 		}
 	}
 	n.notifyCodex()

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/push/rules"
 )
 
 const (
@@ -19,22 +20,13 @@ const (
 
 var errPushGradingLayerTaken = errors.New("layer_taken")
 
-// pushGradingLayer is the persisted singleton extension layer. Manager stays
-// internal: extension IDs are unique only within one manager's registry. Source
-// remains the public extension:<id> attribution used by GET and preview.
-type pushGradingLayer struct {
-	Source    string            `json:"source"`
-	Manager   string            `json:"manager"`
-	UpdatedAt time.Time         `json:"updated_at"`
-	Revision  int64             `json:"revision"`
-	Config    pushGradingConfig `json:"config"`
-}
+// pushGradingLayer is the persisted singleton extension layer. Its shape and the
+// per-manager matching rule live in hub/push/rules; the root keeps the historical
+// lowercase spelling as an alias so the store/HTTP wiring and tests are unchanged.
+type pushGradingLayer = rules.Layer
 
-type pushGradingSnapshot struct {
-	Base      *pushGradingConfig
-	Layer     *pushGradingLayer
-	Effective pushGradingEffective
-}
+// pushGradingSnapshot is the consistent base/layer pair the cache engines carry.
+type pushGradingSnapshot = rules.Snapshot
 
 // pushGradingStoreAPI is the narrow persistence seam push grading needs. It is
 // deliberately a type assertion instead of new methods on the hub's central

@@ -98,7 +98,7 @@ func (h readinessHost) MainSession(ctx context.Context, machine, conversation st
 func (h readinessHost) Models() *models.Component { return h.s.models() }
 
 func (h readinessHost) NodeAnnounced(machine, capability string) bool {
-	nodes, ok := h.s.physicalDevices().(nodeAnnouncer)
+	nodes, ok := h.s.logicalHistory().PhysicalDevices().(nodeAnnouncer)
 	return ok && nodes.NodeAnnounced(machine, capability)
 }
 

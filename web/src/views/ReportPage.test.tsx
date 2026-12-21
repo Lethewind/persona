@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReportPage } from "./ReportPage";
+import { ApiError } from "../lib/api";
 import type { Route } from "../lib/router";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -57,24 +58,66 @@ afterEach(() => {
 });
 
 describe("ReportPage manager scope (#33237)", () => {
-  it("sends no manager header and skips implicit selection when the URL has no manager", async () => {
+  it("reads the canonical /tasks report path with no manager header and skips implicit selection when the URL has no manager", async () => {
     blobMock.mockResolvedValue(jsonBlob("# Report"));
     mount({ name: "report", todoId: "t1", reportId: "r1" });
     await flush();
     expect(blobMock).toHaveBeenCalledTimes(1);
     const [path, init] = blobMock.mock.calls[0];
-    expect(path).toBe("/todos/t1/reports/r1");
+    expect(path).toBe("/tasks/t1/reports/r1");
     expect(init.headers?.["X-Persona-Manager"]).toBeUndefined();
     expect(init.skipManagerSelection).toBe(true);
   });
 
-  it("sends the explicit URL manager header and does not skip selection", async () => {
+  it("sends the explicit URL manager header on the /tasks path and does not skip selection", async () => {
     blobMock.mockResolvedValue(jsonBlob("# Report"));
     mount({ name: "report", todoId: "t1", reportId: "r1", manager: "team-mgr" });
     await flush();
-    const [, init] = blobMock.mock.calls[0];
+    const [path, init] = blobMock.mock.calls[0];
+    expect(path).toBe("/tasks/t1/reports/r1");
     expect(init.headers?.["X-Persona-Manager"]).toBe("team-mgr");
     expect(init.skipManagerSelection).toBeUndefined();
+  });
+});
+
+describe("ReportPage route twin fallback (W2-S5a)", () => {
+  it("falls back once to /todos when /tasks is pre-handler absent (hub jsonRouteErrors 404)", async () => {
+    const absent = new ApiError(404, "Not Found", { code: "not_found", error: "Not Found" });
+    blobMock.mockRejectedValueOnce(absent).mockResolvedValueOnce(jsonBlob("# Report from legacy"));
+    const { host } = mount({ name: "report", todoId: "t1", reportId: "r1" });
+    await flush();
+    expect(blobMock).toHaveBeenCalledTimes(2);
+    expect(blobMock.mock.calls[0][0]).toBe("/tasks/t1/reports/r1");
+    expect(blobMock.mock.calls[1][0]).toBe("/todos/t1/reports/r1");
+    expect(host.textContent).toContain("Report from legacy");
+  });
+
+  it("falls back on a non-JSON 405 (ServeMux method mismatch) but keeps the same manager scope", async () => {
+    const absent = new ApiError(405, "Method Not Allowed", {}, false);
+    blobMock.mockRejectedValueOnce(absent).mockResolvedValueOnce(jsonBlob("# Report"));
+    mount({ name: "report", todoId: "t1", reportId: "r1", manager: "team-mgr" });
+    await flush();
+    expect(blobMock).toHaveBeenCalledTimes(2);
+    expect(blobMock.mock.calls[0][0]).toBe("/tasks/t1/reports/r1");
+    expect(blobMock.mock.calls[1][0]).toBe("/todos/t1/reports/r1");
+    expect(blobMock.mock.calls[1][1].headers?.["X-Persona-Manager"]).toBe("team-mgr");
+  });
+
+  it("never replays after a handler-level 404 (task_not_found)", async () => {
+    const handlerMissing = new ApiError(404, "task not found", { code: "task_not_found", error: "task not found" });
+    blobMock.mockRejectedValue(handlerMissing);
+    const { host } = mount({ name: "report", todoId: "t1", reportId: "r1" });
+    await flush();
+    expect(blobMock).toHaveBeenCalledTimes(1);
+    expect(blobMock.mock.calls[0][0]).toBe("/tasks/t1/reports/r1");
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+  });
+
+  it("never replays after a transport/timeout error", async () => {
+    blobMock.mockRejectedValue(new Error("network down"));
+    mount({ name: "report", todoId: "t1", reportId: "r1" });
+    await flush();
+    expect(blobMock).toHaveBeenCalledTimes(1);
   });
 });
 

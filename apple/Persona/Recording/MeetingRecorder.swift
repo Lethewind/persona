@@ -177,7 +177,7 @@ import UserNotifications
     /// drawn: the engine's restart takes a moment, and the speaker answers the tap first.
     private func setSpeaks(_ on: Bool) {
         capture.setPlaysAloud(on)
-        let experiment = UserDefaults.standard.bool(forKey: Self.echoWithSpeakerKey)
+        let experiment = DeviceFeatureChannel.on(Self.echoWithSpeakerKey, feature: DeviceFeatureChannel.echoWithSpeaker)
         guard Self.echoWithSpeaker(speaks: on, experiment: experiment, simulator: VoiceCapture.simulator) else { return }
         // A few frames later, so the tap's new state is on screen before the main actor is busy with the engine (a main
         // queue block can run before the frame it follows is drawn).

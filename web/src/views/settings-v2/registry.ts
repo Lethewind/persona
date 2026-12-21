@@ -1,5 +1,5 @@
 // Settings v2 information architecture registry (#23352, #24153, #28869):
-// - 18 categories across 4 groups, matching SETTINGS_CATEGORY_GROUPS
+// - 19 categories across 4 groups, matching SETTINGS_CATEGORY_GROUPS
 // - Zero compound "A & B" / "与" labels; zero group/item name collisions
 import { readModuleSwitches } from "../../core/module-switch";
 import { t } from "../../i18n";
@@ -51,7 +51,7 @@ export const V2_GROUPS: readonly V2GroupMeta[] = [
   { id: "system", labelKey: "settings-v2.group_system" },
 ];
 
-/** Strictly 18 concise categories: 5 + 5 + 5 + 3. */
+/** Strictly 19 concise categories: 5 + 6 + 5 + 3. */
 export const V2_CATEGORIES: readonly V2CategoryMeta[] = [
   // Preferences (5)
   { id: "general", group: "preferences", icon: "gear", labelKey: "settings-v2.cat_general", hintKey: "settings-v2.hint_general" },
@@ -60,12 +60,13 @@ export const V2_CATEGORIES: readonly V2CategoryMeta[] = [
   { id: "notifications", group: "preferences", icon: "bell", labelKey: "settings-v2.cat_notifications", hintKey: "settings-v2.hint_notifications" },
   { id: "shortcuts", group: "preferences", icon: "keyboard", labelKey: "settings-v2.cat_shortcuts", hintKey: "settings-v2.hint_shortcuts" },
 
-  // Intelligence (5)
+  // Intelligence (6)
   { id: "assistant", group: "intelligence", icon: "spark", labelKey: "settings-v2.cat_assistant", hintKey: "settings-v2.hint_assistant", assistantScoped: true },
   { id: "memory", group: "intelligence", icon: "book", labelKey: "settings-v2.cat_memory", hintKey: "settings-v2.hint_memory", assistantScoped: true },
   { id: "knowledge", group: "intelligence", icon: "filter", labelKey: "settings-v2.cat_knowledge", hintKey: "settings-v2.hint_knowledge", assistantScoped: true },
   { id: "automation", group: "intelligence", icon: "loop", labelKey: "settings-v2.cat_automation", hintKey: "settings-v2.hint_automation", assistantScoped: true },
   { id: "safety", group: "intelligence", icon: "shield", labelKey: "settings-v2.cat_safety", hintKey: "settings-v2.hint_safety", assistantScoped: true },
+  { id: "background-ai", group: "intelligence", icon: "sparkles", labelKey: "settings-v2.cat_background_ai", hintKey: "settings-v2.hint_background_ai", assistantScoped: true },
 
   // Capabilities (5)
   { id: "models", group: "capabilities", icon: "layers", labelKey: "settings-v2.cat_models", hintKey: "settings-v2.hint_models", assistantScoped: true },
@@ -121,7 +122,7 @@ export const V2_EXTRA_SEARCH: readonly {
 
 const norm = (s: string) => s.toLocaleLowerCase().replace(/\s+/g, "");
 
-/** Live cross-page search across all 17 categories, shared Settings rows, and v2 controls. */
+/** Live cross-page search across all 19 categories, shared Settings rows, and v2 controls. */
 export function searchV2Settings(
   rawQuery: string,
   hasInboxSources?: boolean,
@@ -237,10 +238,14 @@ export function detectModifiedCategories(
     // ignore storage failures
   }
   const sidebarDecision = decisions?.find((d) => d.id === "sidebar_keep_place");
+  const sidebarHubValue = assistant?.sidebar_keep_place;
+  // An upgraded hub can return the field as null while this browser still keeps a pre-upgrade local choice.
+  // ui-lab-source resolves `raw ?? local ?? channel`, so that local choice stays the effective value until the
+  // hub stores one; it must count as modified even when the decision projection is present (#35626 review).
+  const sidebarLocalWins = typeof sidebarHubValue !== "boolean" && sidebarLocalChoice !== null;
   const sidebarKeepPlaceModified = sidebarDecision
-    ? sidebarDecision.source === "override" || typeof assistant?.sidebar_keep_place === "boolean"
-    : typeof assistant?.sidebar_keep_place === "boolean"
-      || (assistant?.sidebar_keep_place === undefined && sidebarLocalChoice !== null);
+    ? sidebarDecision.source === "override" || typeof sidebarHubValue === "boolean" || sidebarLocalWins
+    : typeof sidebarHubValue === "boolean" || sidebarLocalWins;
   if (sidebarKeepPlaceModified) {
     const placed = resolveFeaturePlacement("sidebar_keep_place", decisions);
     modified.add(placed.placement === "advanced" ? placed.target.category : "labs");

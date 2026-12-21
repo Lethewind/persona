@@ -12,6 +12,8 @@ registerHooks({
     if (specifier === '@kit.AccessibilityKit') return {url:'native-environment:accessibility',shortCircuit:true};
     if (specifier === '@kit.ArkUI') return { url: 'native-environment:display', shortCircuit: true };
     if (specifier.endsWith('/core/FoldPosture')) return { url: new URL('../core/FoldPosture.ts', context.parentURL).href, shortCircuit: true };
+    if (specifier.endsWith('/core/VisualMorphMatrix')) return { url: new URL('../core/VisualMorphMatrix.ts', context.parentURL).href, shortCircuit: true };
+    if (specifier.endsWith('/core/RuntimeMemoryBudget')) return { url: new URL('../core/RuntimeMemoryBudget.ts', context.parentURL).href, shortCircuit: true };
     return next(specifier, context);
   },
   load(url, context, next) {
@@ -287,4 +289,28 @@ test('keyboardWillShow/keyboardWillHide populate animation metrics and unsubscri
   assert.equal(events.has('keyboardWillShow'), false);
   assert.equal(events.has('keyboardWillHide'), false);
   assert.equal(events.has('keyboardHeightChange'), false);
+});
+
+test('NativeEnvironment caches morphMetrics reference within identical morph/fontBand/compact/theme key', () => {
+  const env = new NativeEnvironment();
+  env.foldPosture = 'straight';
+  env.isTriFold = false;
+  env.fontScale = 1.0;
+  env.dark = false;
+  env.windowWidthVp = 390;
+  const slab390 = env.morphMetrics;
+  assert.equal(slab390.morph, 'slab');
+  env.windowWidthVp = 410;
+  assert.equal(env.morphMetrics, slab390, 'resize within same morph/band must reuse cached metrics reference');
+  env.windowWidthVp = 360;
+  const compact360 = env.morphMetrics;
+  assert.notEqual(compact360, slab390);
+  assert.equal(compact360.pagePaddingVp, 12);
+  env.windowWidthVp = 720;
+  const dual720 = env.morphMetrics;
+  assert.notEqual(dual720, compact360);
+  assert.equal(dual720.morph, 'dual_unfolded');
+  env.dark = true;
+  assert.notEqual(env.morphMetrics, dual720);
+  assert.equal(env.morphMetrics.dark, true);
 });

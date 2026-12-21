@@ -222,7 +222,7 @@ func TestQuietRunItemsRecognizesWrappedCalls(t *testing.T) {
 		{Role: "user", Kind: proto.KindText, TS: now, Text: prompt},
 		{Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "quiet", ToolName: "mcp__persona__persona_call",
 			ToolInput: []byte(`{"name":"schedule_run_quiet","arguments":{"summary":"All clear."}}`)},
-		{Role: "user", Kind: proto.KindToolResult, ToolUseID: "quiet", Text: "ok"},
+		{Role: "user", Kind: proto.KindToolResult, ToolUseID: "quiet", Text: `{"quiet":true,"summary":"All clear."}`},
 	}
 	if !quietRunItems(items, call) {
 		t.Error("a wrapped quiet receipt should keep this run quiet")

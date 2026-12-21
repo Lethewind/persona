@@ -242,10 +242,7 @@ func (s *Service) feedItem(ctx context.Context, id string) (*FeedItem, error) {
 // activeTasks are the tasks going on, as the inbox's judge and AI twin see them.
 func (s *Service) activeTasks(ctx context.Context) []prompts.InboxTask {
 	var out []prompts.InboxTask
-	for _, t := range s.todosOf(ctx, "*") {
-		if t.Origin == "" || t.DoneAt != nil || t.Cancelled() {
-			continue
-		}
+	for _, t := range s.todosWhere(ctx, "*", func(t *Todo) bool { return t.DoneAt == nil && !t.Cancelled() }) {
 		agents := s.taskAgents(ctx, t)
 		task := snapshotTask(t, taskState(t, agents), agents, time.Now())
 		out = append(out, prompts.InboxTask{ID: t.ID, Title: t.Title, State: task.State, Last: task.Last, Notes: clip(t.Notes, 1200)})

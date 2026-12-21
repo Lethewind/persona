@@ -39,15 +39,16 @@ export function uiLabSource(manager: string, id: "focused_directions" | "task_de
 
 export function uiLabFormSource(manager: string | undefined, id: UILabId, field: string,
   render: (enabled: boolean, revision: string, shared: boolean) => ConfigurationDocument,
-  writeLocal = (on: boolean) => writeLocalUILab(id, on)): ConfigurationSource {
+  writeLocal: (on: boolean) => boolean | void = (on) => writeLocalUILab(id, on), defaultEnabled = false): ConfigurationSource {
   const headers = manager ? { [MANAGER_HEADER]: manager } : undefined;
   function document(profile: Profile): ConfigurationDocument {
     if (manager && !sameManager(profile.manager, manager)) throw new ConfigurationError("configuration_unavailable");
     const raw = profile[id];
     const local = localUILabChoice(id);
     const channel = raw === null && local === null && channelChoice(profile, id) === true;
-    const enabled = raw ?? local ?? channel;
-    const revision = raw !== undefined ? `hub:${raw}${channel ? CHANNEL_ON : ""}` : String(id === "sidebar_keep_place" ? local : enabled);
+    // `channel` is a plain boolean: a false channel decision must not shadow a default-on preference.
+    const enabled = raw ?? local ?? (channel ? true : undefined) ?? defaultEnabled;
+    const revision = raw !== undefined ? `hub:${raw}${channel ? CHANNEL_ON : ""}` : String(id === "sidebar_keep_place" || id === "sidebar_derived_click_popover" ? local : enabled);
     return render(enabled, revision, raw !== undefined);
   }
   const read = async (signal?: AbortSignal) => document(manager ? await api<Profile>("/assistant", { headers, signal }) : {});
@@ -75,8 +76,9 @@ export function uiLabFormSource(manager: string | undefined, id: UILabId, field:
       const reset = update.reset?.includes(field);
       const next = !reset && update.changes?.[field] === true;
       if (!shared) {
-        const saved = reset && id === "sidebar_keep_place" ? writeLocalUILab(id, null) : writeLocal(next);
-        if (!saved) throw new ConfigurationError("storage_failed", t("settings-labs.save_failed"));
+        const clearOnReset = id === "sidebar_keep_place" || id === "sidebar_derived_click_popover";
+        const saved = reset && clearOnReset ? writeLocalUILab(id, null) : writeLocal(next);
+        if (saved === false) throw new ConfigurationError("storage_failed", t("settings-labs.save_failed"));
         return document({ manager });
       }
       if (!manager) throw new ConfigurationError("configuration_unavailable");

@@ -121,15 +121,13 @@ features:
     stored: {field: main_context_menu}
     beta_since: 2026-12-17
     refs: [30067]
+  # Graduated in #35466 (Phase 3B of #28869): the permanent direction timeline bar is gone and its
+  # background rounds fold into the stream by default; the old hide-bar switch has no surface left.
   - id: hide_leader_view_bar
-    summary: Hide the Focused and Full log switch bar in direction conversations.
-    stage: beta
-    audience: agents
-    scope: manager
-    clients: [web]
-    stored: {field: hide_leader_view_bar}
-    beta_since: 2026-12-17
-    refs: [33228, 33314]
+    summary: The direction timeline bar hide switch, retired with the bar.
+    stage: removed
+    removed: {graduated: true}
+    refs: [35466]
   - id: health_main_chat
     summary: An ongoing Health conversation.
     stage: beta

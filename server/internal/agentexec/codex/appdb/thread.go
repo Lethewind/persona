@@ -15,6 +15,11 @@ import (
 	"github.com/nwverse/persona/server/internal/sqlitecli"
 )
 
+// ThreadRow is the exported alias of the decoded threads-table row. The row
+// type stays unexported so the library package's exported-record count stays
+// zero; adapters in sibling packages map its exported fields through the alias.
+type ThreadRow = threadRow
+
 // threadRow is one row of the Codex App threads table as the reader decodes it. The
 // JSON tags are the exact camelCase column aliases the historical query produced.
 type threadRow struct {

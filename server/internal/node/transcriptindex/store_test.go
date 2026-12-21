@@ -234,6 +234,26 @@ func TestStoreLeavesNoTempAndClosesHandles(t *testing.T) {
 	}
 }
 
+func TestAgyScreenErrorBook(t *testing.T) {
+	typedAt := time.Date(2026, 12, 19, 10, 0, 1, 500_000_000, time.UTC)
+	// AgyScreenErrorBook keeps bounded per-key steps and bumps monotonic version.
+	var book AgyScreenErrorBook
+	if !book.Due("k1", 1, 32) {
+		t.Fatal("fresh key should be Due")
+	}
+	step := AgyScreenErrorStep("conv-1", 2, "quota reached", typedAt)
+	if !book.Record("k1", 1, false, true, step, 3, 8, 256) {
+		t.Fatal("Record first error step returned false")
+	}
+	if book.Due("k1", 1, 32) {
+		t.Fatal("already recorded key should not be Due")
+	}
+	gotSteps, ver := book.Steps("k1")
+	if len(gotSteps) != 1 || ver != 1 || gotSteps[0].Error() != "quota reached" {
+		t.Fatalf("Steps = (%+v, %d), want 1 error step at version 1", gotSteps, ver)
+	}
+}
+
 func BenchmarkCheckpointSaveLoad(b *testing.B) {
 	s, err := Open(filepath.Join(b.TempDir(), "antigravity"), 64<<20)
 	if err != nil {

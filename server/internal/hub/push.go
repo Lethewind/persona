@@ -83,6 +83,7 @@ type Pusher struct {
 	// onZeroAccepted runs asynchronously when an alert push targeted at least one APNs/relay device, finished with
 	// zero devices accepting, and no live WebSocket or Web Push delivery took it.
 	onZeroAccepted func(manager string, ev assistantwire.PushDeliveryFailed)
+	drQuarantined  func() bool
 
 	// sends counts the APNs and relay posts still on their way (sendBuiltWith, sendLiveActivity): each runs in its own
 	// goroutine and logs when it ends, so whoever closes what they post to (a test's fake APNs) waits for them first.

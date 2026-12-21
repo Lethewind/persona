@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/idleness"
+	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
@@ -114,7 +115,7 @@ func boundBinaryEnv(t *testing.T) (dir, bin string, write func(script string, mo
 	t.Helper()
 	home := isolate(t)
 	dir = filepath.Join(home, ".persona", "managers", "m-0a1b2c")
-	if err := assistant.WriteManagerConfig(dir, assistant.ManagerConfig{
+	if err := managerconf.WriteManagerConfig(dir, managerconf.ManagerConfig{
 		ID: "m-0a1b2c", Name: "work", Hub: "http://127.0.0.1:1", Token: "jb_tok",
 		DatabaseURL: "postgres://persona:pw@127.0.0.1:25432/persona?sslmode=disable",
 	}); err != nil {

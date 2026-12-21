@@ -75,7 +75,7 @@ func agyPresenceLockStates(paths []string) []agyLockState {
 			states[i] = agyLockUnknown
 			continue
 		}
-		files[i], exist = lockedFile{unix.Major(uint64(st.Dev)), unix.Minor(uint64(st.Dev)), uint64(st.Ino)}, true
+		files[i], exist = lockedFile{Major: unix.Major(uint64(st.Dev)), Minor: unix.Minor(uint64(st.Dev)), Ino: uint64(st.Ino)}, true
 		states[i] = agyLockFree // until /proc/locks says otherwise
 	}
 	if !exist {

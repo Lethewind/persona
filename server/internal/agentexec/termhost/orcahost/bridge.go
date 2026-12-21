@@ -41,6 +41,7 @@ type chatErrorData struct {
 
 // runtimeHelloCaps is the caps object of runtime.hello.
 type runtimeHelloCaps struct {
+	CheckIdle bool `json:"check_idle"`
 	Send      bool `json:"send"`
 	Interrupt bool `json:"interrupt"`
 	Close     bool `json:"close"`
@@ -191,7 +192,7 @@ func (b *Bridge) Run(ctx context.Context, version, instance string, poll, tabsPo
 	go func() { served <- b.peer.Serve(ctx, b.conn) }()
 	hello := runtimeHello{Runtime: proto.EngineOrca, Name: proto.EngineNames[proto.EngineOrca], Agent: "claude",
 		Version: version, Instance: instance,
-		Caps: runtimeHelloCaps{Send: true, Interrupt: true, Close: true, Modes: true, Model: true, Rename: true,
+		Caps: runtimeHelloCaps{CheckIdle: true, Send: true, Interrupt: true, Close: true, Modes: true, Model: true, Rename: true,
 			Rewind: true, Seen: true, Start: true}}
 	if err := b.peer.Call(ctx, "runtime.hello", hello, nil); err != nil {
 		return fmt.Errorf("hello: %w", err)
@@ -849,6 +850,9 @@ func (b *Bridge) write(orca, key string) orcart.Write {
 
 // request answers the node's calls about the bridge's sessions.
 func (b *Bridge) request(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	if method == "runtime.check_idle" {
+		return map[string]bool{"idle": b.checkIdle(ctx) && ctx.Err() == nil}, nil
+	}
 	var p struct {
 		SessionID      string        `json:"session_id"`
 		Text           string        `json:"text"`
@@ -1014,4 +1018,32 @@ func firstOf(s ...string) string {
 func firstLine(s string) string {
 	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
 	return textfmt.Cut(s, 200)
+}
+
+// Ask Orca for a complete snapshot without a cached snapshot ID. Its folded
+// status includes active children even if the main agent has finished.
+func (b *Bridge) checkIdle(ctx context.Context) bool {
+	if b.c == nil {
+		return false
+	}
+	trees, err := b.c.AllWorktrees(ctx)
+	if err != nil && !errors.Is(err, orcart.ErrNotRunning) || err == nil && trees == nil {
+		return false
+	}
+	for _, tree := range trees {
+		if tree.HostID != "" && tree.HostID != "local" {
+			continue
+		}
+		for _, a := range tree.Agents {
+			if _, chat := orcart.SessionOf(a.PaneKey); !chat {
+				continue
+			}
+			if a.State != "done" || a.OwnState() != "done" {
+				return false
+			}
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.asks) == 0 && len(b.starts) == 0
 }

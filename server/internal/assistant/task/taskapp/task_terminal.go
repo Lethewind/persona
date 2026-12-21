@@ -2,6 +2,8 @@ package taskapp
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -224,11 +226,13 @@ const maxTerminalQueueDepth = 256
 // TerminalQueue serializes asynchronous task-terminal re-evaluation workers with bounded depth,
 // per-task coalescing, and clean shutdown draining without leaking goroutines or slice backing arrays.
 type TerminalQueue struct {
-	mu     sync.Mutex
-	cond   *sync.Cond
-	queue  []TerminalEvent
-	busy   bool
-	closed bool
+	mu       sync.Mutex
+	cond     *sync.Cond
+	queue    []TerminalEvent
+	drained  []TerminalEvent
+	restored []TerminalEvent
+	busy     bool
+	closed   bool
 }
 
 func (q *TerminalQueue) condLocked() *sync.Cond {
@@ -247,6 +251,9 @@ func (q *TerminalQueue) Enqueue(ev TerminalEvent, run func(TerminalEvent)) {
 	}
 	q.mu.Lock()
 	if q.closed {
+		if len(q.drained) < maxTerminalQueueDepth {
+			q.drained = append(q.drained, ev)
+		}
 		q.mu.Unlock()
 		return
 	}
@@ -364,15 +371,166 @@ func (q *TerminalQueue) Wait() {
 	}
 }
 
-// CloseAndWait prevents new dispatches, clears pending backlog, and waits for any active worker.
+// CloseAndWait prevents new dispatches, preserves pending backlog for handover snapshot, and waits for any active worker.
 func (q *TerminalQueue) CloseAndWait() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.closed = true
+	if len(q.queue) > 0 {
+		q.drained = append(q.drained[:0], q.queue...)
+	}
 	clear(q.queue)
 	q.queue = nil
 	for q.busy {
 		q.condLocked().Wait()
+	}
+}
+
+type terminalEventWire struct {
+	Task          string    `json:"task"`
+	Title         string    `json:"title,omitempty"`
+	Summary       string    `json:"summary,omitempty"`
+	LegacyItem    string    `json:"legacy_item,omitempty"`
+	EventAt       time.Time `json:"event_at"`
+	EventTag      string    `json:"event_tag,omitempty"`
+	Personal      bool      `json:"personal,omitempty"`
+	Progress      bool      `json:"progress,omitempty"`
+	Recovery      bool      `json:"recovery,omitempty"`
+	ProgressTag   string    `json:"progress_tag,omitempty"`
+	TransitionKey string    `json:"transition_key,omitempty"`
+}
+
+type terminalQueueSnapshotV1 struct {
+	Events []terminalEventWire `json:"events,omitempty"`
+}
+
+// HandoverSnapshot encodes all queued, drained-on-close, and un-replayed restored Inbox task events.
+func (q *TerminalQueue) HandoverSnapshot(_ context.Context) (int, []byte, error) {
+	if q == nil {
+		return 1, []byte("{}"), nil
+	}
+	q.mu.Lock()
+	combined := make([]TerminalEvent, 0, len(q.restored)+len(q.drained)+len(q.queue))
+	combined = append(combined, q.restored...)
+	combined = append(combined, q.drained...)
+	combined = append(combined, q.queue...)
+	q.mu.Unlock()
+
+	if len(combined) > maxTerminalQueueDepth {
+		combined = combined[len(combined)-maxTerminalQueueDepth:]
+	}
+	snap := terminalQueueSnapshotV1{Events: make([]terminalEventWire, 0, len(combined))}
+	for _, ev := range combined {
+		if !ev.Valid() {
+			continue
+		}
+		w := terminalEventWire{
+			Task:          ev.taskID,
+			Title:         ev.title,
+			Summary:       ev.summary,
+			LegacyItem:    ev.legacyInboxItem,
+			EventAt:       ev.eventAt.UTC(),
+			Personal:      ev.personal,
+			Progress:      ev.progress,
+			Recovery:      ev.recovery,
+			TransitionKey: ev.transitionKey,
+		}
+		switch {
+		case ev.progress:
+			if ev.progressKind.IsBlocked() {
+				w.ProgressTag = "blocked"
+			} else if ev.progressKind.IsNeedsOwner() {
+				w.ProgressTag = "needs_owner"
+			}
+		case !ev.recovery:
+			switch {
+			case ev.eventKind.IsCancelled():
+				w.EventTag = "cancelled"
+			case ev.eventKind.IsFailedStart():
+				w.EventTag = "failed_start"
+			default:
+				w.EventTag = "done"
+			}
+		}
+		snap.Events = append(snap.Events, w)
+	}
+	raw, err := json.Marshal(snap)
+	return 1, raw, err
+}
+
+// HandoverRestore decodes Inbox task events into q's restored buffer without triggering side effects during Stage A.
+func (q *TerminalQueue) HandoverRestore(_ context.Context, version int, payload []byte) error {
+	if q == nil || len(payload) == 0 {
+		return nil
+	}
+	if version != 1 {
+		return fmt.Errorf("inbox_task_events: unsupported version %d", version)
+	}
+	var snap terminalQueueSnapshotV1
+	if err := json.Unmarshal(payload, &snap); err != nil {
+		return err
+	}
+	cut := time.Now().Add(-24 * time.Hour)
+	events := make([]TerminalEvent, 0, len(snap.Events))
+	for _, w := range snap.Events {
+		if !w.EventAt.IsZero() && w.EventAt.Before(cut) {
+			continue
+		}
+		var ev TerminalEvent
+		switch {
+		case w.Progress:
+			var pk inboxfollow.TaskProgressKind
+			switch w.ProgressTag {
+			case "blocked":
+				pk = inboxfollow.TaskProgressKindBlocked()
+			case "needs_owner":
+				pk = inboxfollow.TaskProgressKindNeedsOwner()
+			default:
+				continue
+			}
+			ev = NewProgressEvent(w.Task, w.Title, w.Summary, w.LegacyItem, w.TransitionKey, w.EventAt, pk)
+		case w.Recovery:
+			ev = NewRecoveryEvent(w.Task, w.Title, w.LegacyItem, w.EventAt)
+		default:
+			cancelled := w.EventTag == "cancelled"
+			startErr := ""
+			if w.EventTag == "failed_start" {
+				startErr = w.Summary
+				if startErr == "" {
+					startErr = "failed_start"
+				}
+			}
+			ev = NewTerminalEvent(w.Task, w.Title, w.Summary, w.LegacyItem, w.EventAt, cancelled, startErr)
+		}
+		ev = ev.WithPersonal(w.Personal)
+		if ev.Valid() {
+			events = append(events, ev)
+		}
+	}
+	if len(events) > maxTerminalQueueDepth {
+		events = events[len(events)-maxTerminalQueueDepth:]
+	}
+	q.mu.Lock()
+	q.restored = events
+	q.mu.Unlock()
+	return nil
+}
+
+// ReplayRestored drains any restored handover events and passes each to dispatch.
+func (q *TerminalQueue) ReplayRestored(dispatch func(TerminalEvent)) {
+	if q == nil || dispatch == nil {
+		return
+	}
+	q.mu.Lock()
+	if len(q.restored) == 0 || q.closed {
+		q.mu.Unlock()
+		return
+	}
+	events := q.restored
+	q.restored = nil
+	q.mu.Unlock()
+	for _, ev := range events {
+		dispatch(ev)
 	}
 }
 

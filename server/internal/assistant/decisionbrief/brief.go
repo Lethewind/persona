@@ -23,9 +23,13 @@ func AskUserRequired(decisionScope, ownerAction string) bool {
 }
 
 type askUserWire struct {
+	Scope         string `json:"decision_scope"`
+	Action        string `json:"owner_action"`
+	Reason        string `json:"reason"`
 	PriorDecision string `json:"prior_decision"`
 	NewContext    string `json:"new_context"`
 	Questions     []struct {
+		Question  string `json:"question"`
 		Recommend string `json:"recommend"`
 		Options   []struct {
 			Label string `json:"label"`
@@ -54,15 +58,37 @@ func (p Policy) CheckAskUserFindings(raw []byte, decisionScope, ownerAction stri
 		return nil
 	}
 	var a askUserWire
-	if json.Unmarshal(raw, &a) != nil {
-		return nil // parseAskUserArgs reports malformed arguments before this point
+	if err := json.Unmarshal(raw, &a); err != nil {
+		// parseAskUserArgs reports malformed arguments before this point
+		// except for brief-only fields that its wire shape does not decode.
+		return []error{p.Required(fmt.Errorf("invalid decision brief: use text for prior_decision, new_context, reason and recommend"))}
 	}
 	recommends := make([]string, len(a.Questions))
 	for i := range a.Questions {
 		recommends[i] = a.Questions[i].Recommend
 	}
 	var errs []error
-	if missing := p.missing(a.PriorDecision, a.NewContext, recommends, true, true); len(missing) > 0 {
+	missing := p.missing(a.PriorDecision, a.NewContext, recommends, true, true)
+	if a.Reason != "" && isPlaceholder(a.Reason) {
+		missing = append(missing, "reason (explain the decision)")
+	}
+	contextReported := invalidContext(a.PriorDecision, a.NewContext)
+	for i, q := range a.Questions {
+		if isPlaceholder(q.Question) {
+			missing = append(missing, fmt.Sprintf("questions[%d].question (state the decision clearly)", i))
+		}
+		if !contextReported && repeats(a.NewContext, q.Question) {
+			contextReported = true
+			missing = append(missing, fmt.Sprintf("new_context (add facts beyond questions[%d].question)", i))
+		}
+		for _, o := range q.Options {
+			if isPlaceholder(o.Label) {
+				missing = append(missing, fmt.Sprintf("questions[%d].options (give each choice a meaningful label)", i))
+				break
+			}
+		}
+	}
+	if len(missing) > 0 {
 		if err := p.Required(refuse(missing)); err != nil {
 			errs = append(errs, err)
 		}
@@ -120,19 +146,28 @@ func refuse(missing []string) error {
 	return fmt.Errorf("owner decision is missing required context: %s. Supply every listed field and retry", strings.Join(missing, "; "))
 }
 
+func invalidContext(prior, changed string) bool {
+	return isNoSubstanceContext(changed) || repeats(changed, prior)
+}
+
 func (p Policy) missing(priorDecision, newContext string, recommends []string, questions, label bool) []string {
 	out := []string{}
-	if strings.TrimSpace(priorDecision) == "" {
+	badPrior := isNoSubstanceContext(priorDecision) && !noHistory(priorDecision)
+	badChange := invalidContext(priorDecision, newContext)
+	if badPrior {
 		out = append(out, `prior_decision (the owner's earlier decision or position and its date; say "none" or "not previously discussed" when there is none)`)
 	}
-	if strings.TrimSpace(newContext) == "" {
+	if badChange {
 		out = append(out, `new_context (what changed, or why the earlier decision does not cover this; e.g. "this request now covers production data")`)
 	}
-	if len(out) > 0 && p.ctx != nil && p.contextFields.Resolve(p.ctx, p.tool, refuse(out)) == nil {
+	// A stale schema can omit the new fields. Supplied placeholders are still invalid.
+	invalidPrior := priorDecision != "" && badPrior
+	invalidChange := newContext != "" && badChange
+	if len(out) > 0 && !invalidPrior && !invalidChange && p.ctx != nil && p.contextFields.Resolve(p.ctx, p.tool, refuse(out)) == nil {
 		out = out[:0]
 	}
 	for i, recommend := range recommends {
-		if strings.TrimSpace(recommend) != "" {
+		if !isPlaceholder(recommend) {
 			continue
 		}
 		field := "recommend"

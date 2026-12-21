@@ -46,7 +46,8 @@ func (s *Service) rulebooks() *rulebooks.Component {
 	if c := s.rulebooksComponent.Load(); c != nil {
 		return c
 	}
-	s.rulebooksComponent.CompareAndSwap(nil, rulebooks.New(rulebooksHost{s, s}))
+	books := rulebooks.New(rulebooksHost{s, s}).WithAdvisor(s.models(), s.directionLeadIDs, s.directionMachineNow, s.outwardReader)
+	s.rulebooksComponent.CompareAndSwap(nil, books)
 	return s.rulebooksComponent.Load()
 }
 
@@ -57,16 +58,8 @@ func (s *Service) LoadRulebooks(ctx context.Context) []assistantwire.RulebookCon
 
 // The settings assistant.rulebooks and assistant.factbooks, as the settings tool lists them.
 
-func (s *Service) getRulebooks(ctx context.Context) (string, error) {
-	return s.rulebooks().GetRulebooks(ctx)
-}
-
 func (s *Service) setRulebooks(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
 	return bookChange(s.rulebooks().SetRulebooks(ctx, raw))
-}
-
-func (s *Service) getFactbooks(ctx context.Context) (string, error) {
-	return s.rulebooks().GetFactbooks(ctx)
 }
 
 func (s *Service) setFactbooks(ctx context.Context, raw json.RawMessage) (*ownChange, error) {

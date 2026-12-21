@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { t } from "../../i18n";
-import { clickLink, linkHref } from "../../lib/links";
+import { clickLink, linkHref } from "../../lib/link-more";
 import { useLinkManager } from "../../lib/manager-choice";
 import { Icon } from "../../ui/icons";
 import { MarkdownOnDemand } from "../../ui/MarkdownOnDemand";

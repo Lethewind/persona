@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/ownercard"
+	"github.com/nwverse/persona/server/internal/breakerreg"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -547,4 +548,37 @@ func (t *Tracker) evictOldestIDLocked() {
 	if !first {
 		delete(t.byID, oldestID)
 	}
+}
+
+// BreakerSnapshots returns read-only snapshots of active card-burst circuit breakers.
+func (t *Tracker) BreakerSnapshots(now time.Time) []breakerreg.Snapshot {
+	if t == nil {
+		return breakerreg.SummarizeClosed("assistant.card_burst", nil, breakerreg.DefaultMaxActive)
+	}
+	t.mu.Lock()
+	if now.IsZero() && t.now != nil {
+		now = t.now()
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	var active []breakerreg.Snapshot
+	for k, b := range t.buckets {
+		if !b.openUntil.IsZero() && now.Before(b.openUntil) {
+			var since time.Time
+			if t.cooldown > 0 {
+				since = b.openUntil.Add(-t.cooldown)
+			}
+			// Never emit b.label (may contain raw command/question/plan text); derive safe enum from fingerprint kind.
+			kind, _, _ := strings.Cut(k.fingerprint, ":")
+			reason := "approval_card_burst"
+			if kind != "" {
+				reason = "card_burst:" + kind
+			}
+			scope := strings.ReplaceAll(k.scope, "\x00", "/") + "/" + k.fingerprint
+			active = append(active, breakerreg.NewSnapshot("assistant.card_burst", scope, breakerreg.StateOpen, since, reason))
+		}
+	}
+	t.mu.Unlock()
+	return breakerreg.SummarizeClosed("assistant.card_burst", active, breakerreg.DefaultMaxActive)
 }

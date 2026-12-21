@@ -12,7 +12,7 @@ unchanged (Go `server/internal/assistantwire/todo_view_gen_test.go`, Kotlin
 
 | File | What it pins | Cases |
 | --- | --- | --- |
-| `todo_view.json` | One to-do, its runs' sessions and pending cards → its view | 65: every phase and section at least once, every reason the hub produces, each kind of ask's risk, and compatibility edge cases, unfinished closeout and pending acceptance |
+| `todo_view.json` | One to-do, its runs' sessions and pending cards → its view | 66: every phase and section at least once, every reason the hub produces, each kind of ask's risk, and compatibility edge cases, unfinished closeout and pending acceptance |
 
 ## Format
 
@@ -64,6 +64,7 @@ failed start reads as open although `done_at` is stored: `done` holds exactly wh
 | `agent_asks_held_by_supervisor` | working · working · `persona_working`, the card `delegating` | rows 2, 5 | waiting · agent_asks |
 | `interrupted_turn` | needs_you · needs_you · `interrupted` | row 2 | waiting · agent_asks |
 | `owner_decides_decision` | needs_you · needs_you · `owner_decides` | row 3 | waiting · owner_decides |
+| `owner_decides_execution_permission` | needs_you · needs_you · `owner_decides`, its ask options carry an execution permission offer | row 3 | waiting · owner_decides |
 | `can_wait_decision` | needs_you · needs_you · `can_wait` | row 4 | waiting · owner_decides |
 | `awaits_reply` | needs_you · can_wait · `awaits_reply` | row 4 | just_done · finished_unseen |
 | `agent_running_with_steps` | working · working · `agent_running` | row 5 | working · agent_running |

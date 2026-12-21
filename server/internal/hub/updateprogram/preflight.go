@@ -136,7 +136,6 @@ type preflightDeps struct {
 	Topology      func(context.Context, installupgrade.CutoverPlan, bool) string
 	Inventory     ClientInventory
 	Requesters    func(context.Context) []Requester
-	NowBy         Requester
 	UpdateActive  func() bool
 }
 
@@ -241,7 +240,9 @@ func CandidatePreflight(ctx context.Context, r *update.Published, bin string, d 
 		}
 		defer activeHub.Close()
 	}
-	if activeHub != nil {
+	// A floor-only web-dev resolve preview has no built feed or declaration yet: database/contract
+	// verdicts wait for the compiled binary's export; this preview evaluates clients only.
+	if activeHub != nil && !update.DevelopmentResolveFloorPreview(r) {
 		databases, err := InspectHubDatabases(ctx, d.Config, activeHub, policy)
 		if err != nil {
 			logf("update: cannot select active databases: %v", err)
@@ -441,9 +442,6 @@ func VisitUpgradeClients(ctx context.Context, d preflightDeps, apps map[string]a
 	var requests []Requester
 	if d.Requesters != nil {
 		requests = d.Requesters(ctx)
-	}
-	if d.NowBy != (Requester{}) && !slices.Contains(requests, d.NowBy) {
-		requests = append(requests, d.NowBy)
 	}
 	live := d.Inventory.LiveClients()
 	initiatorSeen := make([]bool, len(requests))

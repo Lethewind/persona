@@ -6,7 +6,8 @@ import { bindInboxEntityToTask, linkInboxItemsToTask, listTasks, rebindInboxItem
 import { parseCoreTaskPhase, type TaskSummary } from "../../features/tasks/types";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
-import { refreshInboxItem, type InboxItem, type InboxLinkedTask } from "../../lib/inbox";
+import { type InboxItem, type InboxLinkedTask } from "../../lib/inbox";
+import { refreshInboxItem } from "../../lib/inbox-more";
 import { useInboxWorkScope } from "../../lib/inbox-work";
 import { Button, cx, Dialog, Loading, Pill, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";

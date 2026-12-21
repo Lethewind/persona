@@ -278,7 +278,7 @@ func (f Finder) Counts(user bool, name string) bool {
 // UnitPrograms are the programs a systemd unit starts: the first word of each ExecStart in its [Service] (key and value
 // trimmed), the drop-ins read after the unit file, where an empty ExecStart= clears the ones before (systemd's order).
 // hub-systemd.sh reads a unit the same way (unit_program; scripts/test/test_hub_switch_deploy.py runs it over
-// testdata/exec_start.json, as TestExecProgram does here).
+// testdata/exec_start.json, as TestExecProgramFromFixture does here).
 func UnitPrograms(file string, dropins []string, home string) []string {
 	starts := UnitExecStarts(file, dropins)
 	programs := make([]string, 0, len(starts))

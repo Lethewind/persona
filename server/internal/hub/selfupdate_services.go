@@ -17,21 +17,11 @@ type (
 // systemServices builds the machine's default service finder.
 func systemServices() serviceFinder { return updateprogram.SystemServices() }
 
-func cgroupUnit(cgroup string) (string, bool) { return updateprogram.CgroupUnit(cgroup) }
-
-func unitOn(show string) (bool, bool) { return updateprogram.UnitOn(show) }
-
 func sortedKeys[V any](m map[string]V) []string { return updateprogram.SortedKeys(m) }
 
 func unitPrograms(file string, dropins []string, home string) []string {
 	return updateprogram.UnitPrograms(file, dropins, home)
 }
-
-func unitExecStarts(file string, dropins []string) []string {
-	return updateprogram.UnitExecStarts(file, dropins)
-}
-
-func execProgram(value, home string) string { return updateprogram.ExecProgram(value, home) }
 
 func homePath(p, home string) string { return updateprogram.HomePath(p, home) }
 

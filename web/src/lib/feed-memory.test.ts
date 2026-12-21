@@ -25,6 +25,8 @@ describe("feed memory bounds", () => {
     expect(Object.keys(capPlans(plans, 2))).toEqual(["a", "c"]);
     const open = { a: plan("a"), b: plan("b") };
     expect(capPlans(open, 1)).toBe(open);
+    const partial = { ...plan("partial"), state: "started" as const, tasks: [{ title: "Deferred", prompt: "p", cwd: "/", machine: "m", permission_deferred: true }] };
+    expect(Object.keys(capPlans({ a: plan("a"), dismissed: { ...plan("d"), state: "dismissed" }, partial }, 1))).toEqual(["a", "partial"]);
   });
 
   it("moves an updated plan to the newest end before evicting", () => {

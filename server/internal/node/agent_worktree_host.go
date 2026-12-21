@@ -9,6 +9,7 @@ package node
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
 	"strings"
 
@@ -168,18 +169,24 @@ func (n *Node) agentRunsIn(dir string) bool {
 
 // agentRunningIn returns a live agent's session id and directory when it runs in dir or inside it.
 func (n *Node) agentRunningIn(dir string) (string, string, bool) {
+	id, cwd, _ := n.workspaceAgent(dir)
+	return id, cwd, cwd != ""
+}
+
+func (n *Node) workspaceAgent(dir string) (string, string, string) {
 	d := realPath(filepath.Clean(dir))
 	n.mu.Lock()
-	defer n.mu.Unlock()
-	for id, a := range n.agents {
+	agents := maps.Clone(n.agents)
+	n.mu.Unlock()
+	for id, a := range agents {
 		if a.AgentStatus == proto.StatusOffline {
 			continue
 		}
 		for _, cwd := range []string{a.Cwd, a.ForegroundCwd} {
 			if cwd != "" && within(realPath(filepath.Clean(cwd)), d) {
-				return id, cwd, true
+				return id, cwd, firstOf(a.Name, a.Title)
 			}
 		}
 	}
-	return "", "", false
+	return "", "", ""
 }

@@ -3,17 +3,26 @@
 import { useSyncExternalStore } from "react";
 import { credentialOwner, getToken, onCredentialChange, subscribeCredentialOwner } from "./api";
 import { BASE } from "./base";
-import { chosenManager, defaultManager, onManagerChoice } from "./manager-choice";
+import { chosenManager, confirmedDefaultManager, defaultManager, onDefaultManager, onManagerChoice } from "./manager-choice";
 import { getState, useStore, type State } from "./store";
 
 const selfHub = (s: State) => s.mesh.find((hub) => hub.self)?.hub_id ?? "";
-const owner = () => JSON.stringify([globalThis.location?.origin, BASE, credentialOwner(), defaultManager(), chosenManager()]);
+const owner = () => {
+  const chosen = chosenManager();
+  return JSON.stringify([
+    globalThis.location?.origin,
+    BASE,
+    credentialOwner(),
+    chosen ? `chosen:${chosen}` : `default:${confirmedDefaultManager() ?? ""}:${defaultManager()}`,
+  ]);
+};
 const key = (hub: string, owner: string) => JSON.stringify([hub, owner]);
 
 function subscribeOwner(changed: () => void) {
   const stopCredential = subscribeCredentialOwner(changed);
   const stopManager = onManagerChoice(changed);
-  return () => { stopCredential(); stopManager(); };
+  const stopDefault = onDefaultManager(changed);
+  return () => { stopCredential(); stopManager(); stopDefault(); };
 }
 
 export const currentListViewKey = () => key(selfHub(getState()), owner());

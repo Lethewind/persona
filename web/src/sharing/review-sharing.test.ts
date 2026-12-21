@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../i18n";
-import { setToken } from "../lib/api";
+import { clientCompatRefusal, resetClientCompatRefusal, setToken } from "../lib/api";
 import { defaultReviewTitle, extractLocalReviewAssets, resolveLocalReviewAssets } from "./review-assets";
 import { parse, routePath } from "../lib/router";
 import { connectModuleHub, MODULES_FEATURE, registerModule, resetModulesForTest } from "../core/module-host";
@@ -19,7 +19,7 @@ import {
   type ReviewInviteSummary,
 } from "./review-client";
 import { matchReviewSnapshotForFile } from "./review-file-match";
-import { resetReviewsUnreadForTest, sumUnreadReviewComments } from "./review-unread";
+import { refreshReviewsUnread, resetReviewsUnreadForTest, sumUnreadReviewComments } from "./review-unread";
 import ReviewShareDialog from "./ReviewShareDialog";
 
 function jsonResp(data: unknown, status = 200) {
@@ -33,6 +33,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.unstubAllGlobals();
+  resetClientCompatRefusal();
   setToken("");
   resetReviewsUnreadForTest();
   await initI18n("zh-Hans");
@@ -727,5 +728,19 @@ describe("review snapshot assets & owner dialog", () => {
     expect(matchReviewSnapshotForFile(reviews, { mid: "m1", path: "/docs/legacy.md", markdownTitle: "Legacy Doc" })?.id).toBe(
       "rev-legacy-same-machine",
     );
+  });
+
+  it("latches HTTP 409 app_too_old in review-list and stops subsequent unread badge refreshes", async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResp({ code: "app_too_old", error: "Hub updated." }, 409))
+      .mockResolvedValue(jsonResp({ reviews: [] }, 200));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await refreshReviewsUnread();
+    expect(clientCompatRefusal()).toMatchObject({ code: "app_too_old", message: "Hub updated." });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await refreshReviewsUnread();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

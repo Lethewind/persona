@@ -423,6 +423,7 @@ func TestUnconfirmedSupervisionHandsNoticeToAnotherConversation(t *testing.T) {
 
 	t.Run("main conversation to background supervisor", func(t *testing.T) {
 		s, f := newQuietServiceOn(t, &memStore{})
+		s.noBackground = false // the switch is on: a background supervisor is available only then (#34858)
 		t.Cleanup(func() { stopRelayTimer(s, "conv2") })
 		s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 		setSettings(t, s, func(v *Settings) {

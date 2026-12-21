@@ -12,7 +12,8 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
-	"github.com/nwverse/persona/server/internal/node/codexdesktop"
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
+	cdx "github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 )
 
 // The Codex App's bus on Windows (codex_desktop.go): the App's main process (ChatGPT.exe, package OpenAI.Codex) serves
@@ -22,15 +23,14 @@ import (
 // codexDesktopPipe is the App's bus. A variable for tests: none of them may reach the user's App.
 var codexDesktopPipe = `\\.\pipe\codex-ipc`
 
-// Recent builds expose the native thread queue without the legacy follower pipe.
-// A queue can accept a message, but cannot interrupt a turn on the follower bus.
-func codexDesktopAvailable(home string) bool {
-	return codexDesktopBusAvailable(home) || codexDesktopQueueCLI(home) != ""
+// Bridge the node-owned, test-redirectable pipe vars into the engine seams at call time.
+func init() {
+	cdx.CodexPipeName = func() string { return codexDesktopPipe }
+	cdx.CodexPipeUp = func(name string) bool { return codexPipeUp(name) }
 }
 
-func codexDesktopBusAvailable(home string) bool {
-	return home != "" && codexPipeUp(codexDesktopPipe) && codexGlobalStateExists(home)
-}
+func codexDesktopAvailable(home string) bool    { return cdx.CodexDesktopAvailable(home) }
+func codexDesktopBusAvailable(home string) bool { return cdx.CodexDesktopBusAvailable(home) }
 
 func runningCodexDesktopCLI(home string) string {
 	user, err := os.UserHomeDir()

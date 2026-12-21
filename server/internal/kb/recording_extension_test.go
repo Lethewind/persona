@@ -551,3 +551,24 @@ func TestPutExtensionRecordingTranscriptOnlyRestorePlansMinutesPending(t *testin
 		t.Fatalf("transcript.md missing after prune: %q %v", raw, err)
 	}
 }
+
+func TestPutExtensionRecordingDecisionAttribution(t *testing.T) {
+	e := goldenEngine(t, nil)
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, goldenZone)
+	const id = "55555555-5555-4555-8555-555555555555"
+	w := extMinutesWrite(id, now.Add(-time.Hour), "# Supplied minutes")
+	w.Minutes.Decisions = []MinutesPoint{{Text: "Ship", At: 12}}
+	for i, who := range []string{"", "  Ada  ", strings.Repeat("A", 256), "  "} {
+		w.Minutes.Points[0].Who = who
+		w.Minutes.Decisions[0].Who = who
+		res, err := e.PutExtensionRecording(w, "minutes-ext", now.Add(time.Duration(i)*time.Minute))
+		if err != nil || res.Unchanged {
+			t.Fatalf("write %d: %+v %v", i, res, err)
+		}
+		m, err := e.Store.ReadMinutes(id)
+		if err != nil || !slices.Equal(m.Decisions, w.Minutes.Decisions) || len(m.Points) != 1 ||
+			m.Points[0].Who != who || m.Decisions[0].Who != who || m.Markdown != w.Minutes.Markdown {
+			t.Fatalf("read %d: %+v %v", i, m, err)
+		}
+	}
+}

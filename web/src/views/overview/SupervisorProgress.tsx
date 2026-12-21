@@ -2,7 +2,7 @@
 import { formatDate, t } from "../../i18n";
 import { directionStateName, directionTitle, leaderDirections, useDirectionTree, type Direction, type DirectionAgent, type DirectionCounts, type DirectionTree, type SpaceSupervisor } from "../../lib/direction-tree";
 import { href, onLinkClick, type Route } from "../../lib/router";
-import { clickLink, linkHref } from "../../lib/links";
+import { clickLink, linkHref } from "../../lib/link-more";
 import { Rule } from "./MorningParts";
 import { stateName } from "../../lib/state-labels";
 

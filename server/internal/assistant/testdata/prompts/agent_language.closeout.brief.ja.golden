@@ -17,5 +17,5 @@ next: <optional on done: one short reply naming the proposed action in the owner
 - did：変更したことを平易な一文で一行ずつ、最大三行。変更がなければ省略します。
 - artifact：ブランチ、PR、コミット、文書、ビルド、リンクを一行に一つ。なければ省略します。
 - verified：実際に実行・測定した検証と数値。未検証はuntestedとし、推測を実測として書きません。
-- missing：ユーザーや他者からまだ必要なもの。なければ行を省略します。
+- missing：ユーザーや他者からまだ必要なもの。なければ行を省略します。作成・更新したファイルに承認待ちやユーザー判断待ちの印（status: awaiting_approval 等）を残す場合は、unblock: user と正確なファイルパスを含む waiting または missing を必ず記録します。
 - 属性名、行頭の語、statusの値は原文どおりで翻訳しません。コロン以降の内容は日本語にします。

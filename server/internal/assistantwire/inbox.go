@@ -879,6 +879,13 @@ type InboxNeedsYou struct {
 	HasOpenHandoffs *bool `json:"has_open_handoffs,omitempty"`
 }
 
+// InboxChainMessage is one message of a received batch.
+type InboxChainMessage struct {
+	Sender string     `json:"sender,omitempty"`
+	Text   string     `json:"text"`
+	At     *time.Time `json:"at,omitempty"`
+}
+
 // InboxChanged is EventInboxChanged's params: the items that changed and were stored (the extension manager tells the
 // extensions, inbox.changed, and the apps through the hub, {"type":"inbox"}); none: only what the apps see moved (the
 // triage status).

@@ -109,12 +109,16 @@ func (s *Service) projectTodoReads(ctx context.Context, list []listedTodo, now t
 		p.tasks[i].listed = assistantwire.ListedTaskRow(row.hasChildren,
 			workspaceHasTaskWork(row.Todo, len(reposByTodo[row.ID]) > 0), checklist, row.isConcern(), isAskTodo(row.ID), assistantwire.OwnerRowsEnabled(ctx))
 		var mode assistantwire.CompletionMode
-		if brief := b.briefs[b.links[f.ID].Brief]; brief != nil {
+		id := b.links[f.ID].Brief
+		if brief := b.briefs[id]; brief != nil {
 			contract := brief.contract()
 			f.WorkModeNow, mode = contract.WorkMode, contract.CompletionMode
 			if len(brief.rec.DoneWhen) > 0 {
 				p.tasks[i].listed = true
 			}
+		} else if head, ok := b.history.Header(id); ok {
+			f.WorkModeNow, mode = assistantwire.WorkMode(head.WorkMode), assistantwire.CompletionMode(head.CompletionMode)
+			p.tasks[i].listed = p.tasks[i].listed || head.HasCriteria
 		}
 		f.RequiresDeployment = taskapp.EffectiveDeliveryGate(deliveryGateOf(cfg), mode) == deliveryGateLive
 	}
@@ -1000,7 +1004,7 @@ func projectionFacts(t listedTodo, sessions map[[2]string]proto.Session, loc *ti
 			f.Ask.Deadline = &d
 		}
 		for _, o := range a.Options {
-			f.Ask.Options = append(f.Ask.Options, assistantwire.OwnerAskOption{Label: o.Label, LeadsTo: o.LeadsTo})
+			f.Ask.Options = append(f.Ask.Options, assistantwire.OwnerAskOption{Label: o.Label, LeadsTo: o.LeadsTo, ExecutionPermission: o.ExecutionPermission})
 		}
 	}
 	if r := t.DecisionReview; r != nil {

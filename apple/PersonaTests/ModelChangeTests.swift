@@ -59,6 +59,13 @@ struct ModelChangeTests {
             switch line.content {
             case .modelChange: [line]
             case .supervision(_, let children, _, _): modelLines(children)
+            case .backgroundGroup(_, let members, _, _):
+                members.flatMap { member -> [ChatLine] in
+                    if case .round(let round) = member, case .supervision(_, let children, _, _) = round.content {
+                        return modelLines(children)
+                    }
+                    return []
+                }
             default: []
             }
         }
@@ -164,8 +171,15 @@ struct ModelChangeTests {
             user(1, "first"), answer(2, Self.opus), supervise, hiddenSupervision, scheduled, hiddenBackground,
             user(7, "second"), answer(8, Self.sonnet),
         ], folded: true)
-        #expect(lines.filter { if case .supervision = $0.content { true } else { false } }.count == 2,
-                "the fixture really folded both hidden rounds")
+        let foldedRounds = lines.flatMap { line -> [ChatLine] in
+            switch line.content {
+            case .supervision: return [line]
+            case .backgroundGroup(_, let members, _, _):
+                return members.compactMap { member in if case .round(let round) = member { return round } else { return nil } }
+            default: return []
+            }
+        }
+        #expect(foldedRounds.count == 2, "the fixture really folded both hidden rounds into the unified background group")
         #expect(changes(lines) == ["\(Self.opus) → \(Self.sonnet)"])
         #expect(changeIDs(lines) == ["mc-7#0"], "neither folded model replaces Opus as the previous visible reply")
     }

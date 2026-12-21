@@ -26,6 +26,30 @@ type DeviceToken struct {
 }
 
 func (d *DB) CreateDeviceToken(ctx context.Context, t DeviceToken, hash string) error {
+	if t.MachineID != "" && t.Role == "link" {
+		var revoked bool
+		err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('machine_revoke:' || $1))`, t.MachineID); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM machine_revocations WHERE machine_id = $1)`, t.MachineID).Scan(&revoked); err != nil {
+				return err
+			}
+			if revoked {
+				return nil
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO device_tokens (id, name, kind, role, token_hash, machine_id, scopes, expires_at)
+				VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7, $8)`, t.ID, t.Name, t.Kind, t.Role, hash, t.MachineID, t.Scopes, t.ExpiresAt)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if revoked {
+			return ErrMachineRevoked
+		}
+		return nil
+	}
 	_, err := d.pool.Exec(ctx, `INSERT INTO device_tokens (id, name, kind, role, token_hash, machine_id, scopes, expires_at)
 		VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7, $8)`, t.ID, t.Name, t.Kind, t.Role, hash, t.MachineID, t.Scopes, t.ExpiresAt)
 	return err

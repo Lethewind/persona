@@ -10,8 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardburst"
 	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -34,14 +36,14 @@ import (
 
 // Why only the owner can decide (task_review why_owner).
 const (
-	whyIrreversible  = "irreversible"
-	whyVisible       = "visible_to_others"
-	whyPriority      = "priority"
-	whyAcceptance    = "acceptance"
-	whyOnlyOwnerKnow = "only_owner_knows"
+	whyIrreversible  = cardburst.WhyIrreversible
+	whyVisible       = cardburst.WhyVisible
+	whyPriority      = cardburst.WhyPriority
+	whyAcceptance    = cardburst.WhyAcceptance
+	whyOnlyOwnerKnow = cardburst.WhyOnlyOwnerKnow
 )
 
-var whyOwners = []string{whyIrreversible, whyVisible, whyPriority, whyAcceptance, whyOnlyOwnerKnow}
+var whyOwners = cardburst.WhyOwners
 
 // The fixed answers every decision takes besides its options: the owner cannot answer it as asked.
 const (
@@ -124,16 +126,7 @@ type decisionSpec struct {
 	VisualEvidence                                                       *visualEvidence
 }
 
-// decisionPushLevel is the push level of a decision the owner is asked, by why it is theirs. Choosing what comes
-// first (priority) is the owner's call but no emergency: P1, in Needs you without ringing through low-distraction
-// mode. A step that cannot be undone, one others will see, a delivery to accept or what only the owner knows stays
-// P0 (decision rights).
-func decisionPushLevel(why string) string {
-	if why == whyPriority {
-		return assistantwire.LevelP1
-	}
-	return assistantwire.LevelP0
-}
+func decisionPushLevel(why string) string { return cardburst.DecisionPushLevel(why) }
 
 // neverDefault: the decision is never taken by default (it cannot be undone, or other people will see it).
 func neverDefault(why string) bool { return why == whyIrreversible || why == whyVisible }
@@ -171,100 +164,27 @@ func readDecisionForPolicy(why, reason, recommend, cost string, options []Decisi
 }
 
 func readDecisionSpec(in decisionSpec, modelLed bool) (reviewDecision, error) {
-	cleanHead := cleanDecisionText(in.Headline)
-	cleanReason := clip(cleanDecisionText(in.Reason), decisionReasonMaxRunes)
-	cleanDetail := cleanDecisionText(in.EvidenceDetail)
-
-	var detailParts []string
-	var headline, storedReason string
-	switch {
-	case cleanHead != "":
-		var headOverflow string
-		headline, headOverflow = splitDecisionText(cleanHead, decisionHeadlineMaxRunes)
-		switch {
-		case cleanReason != "":
-			storedReason = cleanReason
-		case headOverflow != "":
-			storedReason = clip(cleanHead, decisionReasonMaxRunes)
-		default:
-			storedReason = headline
-		}
-		if headOverflow != "" {
-			detailParts = append(detailParts, headOverflow)
-		}
-		if cleanReason != "" && cleanReason != headline && cleanReason != cleanHead {
-			detailParts = append(detailParts, cleanReason)
-		}
-		if cleanDetail != "" {
-			detailParts = append(detailParts, cleanDetail)
-		}
-	case cleanReason != "":
-		var reasonOverflow string
-		headline, reasonOverflow = splitDecisionText(cleanReason, decisionHeadlineMaxRunes)
-		storedReason = cleanReason
-		if reasonOverflow != "" {
-			detailParts = append(detailParts, reasonOverflow)
-		}
-		if cleanDetail != "" {
-			detailParts = append(detailParts, cleanDetail)
-		}
-	}
-
-	costFull := clipWordSafe(oneLine(in.CostOfWaiting), decisionCostFullMaxRunes)
-	costShort, costOverflow := splitDecisionText(costFull, decisionCostOfWaitingMaxRunes)
-	var costOfWaitingFull string
-	if costOverflow != "" {
-		costOfWaitingFull = costFull
-	}
-
+	head, storedReason, costShort, costFull, evidenceDetail := permconfirm.NormalizeDecisionTexts(
+		in.Headline, in.Reason, in.EvidenceDetail, in.CostOfWaiting,
+		decisionHeadlineMaxRunes, decisionReasonMaxRunes, decisionCostOfWaitingMaxRunes, decisionCostFullMaxRunes,
+		cleanDecisionText, oneLine, clip, clipWordSafe, splitDecisionText, appendDecisionDetail,
+	)
 	d := reviewDecision{
 		WhyOwner:          strings.TrimSpace(in.WhyOwner),
-		Headline:          headline,
+		Headline:          head,
 		Reason:            storedReason,
 		Recommend:         clipWordSafe(oneLine(in.Recommend), 120),
 		CostOfWaiting:     costShort,
-		CostOfWaitingFull: costOfWaitingFull,
+		CostOfWaitingFull: costFull,
 	}
-	var optionLeadsFull []string
-	var optionFollowUps []*compositeBotMessage
-	anyLeadsOverflow := false
-	anyFollowUp := false
-	for idx, o := range in.Options {
-		var rawFollowUp *compositeBotMessage
-		if idx < len(in.OptionFollowUps) {
-			rawFollowUp = in.OptionFollowUps[idx]
-		}
-		validFollowUp, err := validateCompositeBotMessage(rawFollowUp)
-		if err != nil {
-			return reviewDecision{}, fmt.Errorf("needs_user is refused: options[%d]: %w", idx, err)
-		}
-		label := clipWordSafe(oneLine(o.Label), 120)
-		leadsFull := clipWordSafe(oneLine(o.LeadsTo), decisionOptionFullMaxRunes)
-		leadsShort, leadsOverflow := splitDecisionText(leadsFull, decisionOptionLeadsToMaxRunes)
-		o.Label, o.LeadsTo = label, leadsShort
-		if modelLed && o.Label != "" && o.LeadsTo == "" {
-			o.LeadsTo = o.Label
-		}
-		if o.Label != "" || o.LeadsTo != "" || validFollowUp != nil {
-			d.Options = append(d.Options, o)
-			if leadsOverflow != "" {
-				optionLeadsFull = append(optionLeadsFull, leadsFull)
-				anyLeadsOverflow = true
-			} else {
-				optionLeadsFull = append(optionLeadsFull, "")
-			}
-			optionFollowUps = append(optionFollowUps, validFollowUp)
-			if validFollowUp != nil {
-				anyFollowUp = true
-			}
-		}
+	opts, leadsFull, followUps, err := permconfirm.NormalizeDecisionOptions(
+		in.Options, in.OptionFollowUps, modelLed, decisionOptionLeadsToMaxRunes, decisionOptionFullMaxRunes,
+		validateCompositeBotMessage, oneLine, clipWordSafe, splitDecisionText,
+	)
+	if err != nil {
+		return reviewDecision{}, err
 	}
-	if anyLeadsOverflow {
-		d.OptionLeadsFull = optionLeadsFull
-	}
-	if anyFollowUp {
-		d.OptionFollowUps = optionFollowUps
-	}
+	d.Options, d.OptionLeadsFull, d.OptionFollowUps = opts, leadsFull, followUps
 	if in.VisualEvidence != nil {
 		validVisual, err := validateVisualEvidence(in.VisualEvidence)
 		if err != nil {
@@ -272,74 +192,20 @@ func readDecisionSpec(in decisionSpec, modelLed bool) (reviewDecision, error) {
 		}
 		d.VisualEvidence = validVisual
 	}
-	d.EvidenceDetail = appendDecisionDetail(detailParts...)
-	if modelLed && d.Recommend == "" && len(d.Options) >= 2 && d.Options[0].Label != "" {
-		d.Recommend = d.Options[0].Label
+	d.EvidenceDetail = evidenceDetail
+	moveToFront, rec, cost, err := permconfirm.ValidateDecisionSpec(d.Options, d.WhyOwner, d.Headline, d.Recommend, d.CostOfWaiting, in.BriefMissing, modelLed, whyOwners, decisionElse)
+	if err != nil {
+		return reviewDecision{}, err
 	}
-	if modelLed && d.CostOfWaiting == "" {
-		d.CostOfWaiting = "Delayed until decided."
-	}
-	missing := in.BriefMissing
-	if !slices.Contains(whyOwners, d.WhyOwner) {
-		missing = append(missing, "why_owner (why only the user can decide: "+strings.Join(whyOwners, ", ")+")")
-	}
-	if d.Headline == "" {
-		missing = append(missing, "headline or reason (one sentence, <= 120 chars: what is to be decided)")
-	}
-	if d.Recommend == "" && in.BriefMissing == nil {
-		missing = append(missing, "recommend (the option you recommend)")
-	}
-	hasDuplicateOptionLabel := func(opts []DecisionOption) bool {
-		seen := make(map[string]struct{}, len(opts))
-		for _, o := range opts {
-			if o.Label == "" {
-				continue
-			}
-			if _, dup := seen[o.Label]; dup {
-				return true
-			}
-			seen[o.Label] = struct{}{}
+	d.Recommend, d.CostOfWaiting = rec, cost
+	if moveToFront > 0 {
+		n := len(d.Options)
+		d.Options = slices.Insert(slices.Delete(slices.Clone(d.Options), moveToFront, moveToFront+1), 0, d.Options[moveToFront])
+		if len(d.OptionLeadsFull) == n {
+			d.OptionLeadsFull = slices.Insert(slices.Delete(slices.Clone(d.OptionLeadsFull), moveToFront, moveToFront+1), 0, d.OptionLeadsFull[moveToFront])
 		}
-		return false
-	}
-	switch n := len(d.Options); {
-	case n < 2 || n > 4:
-		missing = append(missing, "options (2 to 4, the recommended first, each {label, leads_to})")
-	case slices.ContainsFunc(d.Options, func(o DecisionOption) bool { return o.Label == "" || (!modelLed && o.LeadsTo == "") }):
-		missing = append(missing, "options (each needs a label and leads_to: what choosing it leads to)")
-	case hasDuplicateOptionLabel(d.Options):
-		missing = append(missing, "options (each option label must be distinct)")
-	case d.Recommend != "":
-		i := slices.IndexFunc(d.Options, func(o DecisionOption) bool { return o.Label == d.Recommend })
-		if i < 0 {
-			missing = append(missing, "options (recommend must be the label of one of them)")
-		} else if i > 0 { // the recommended one goes first
-			o := d.Options[i]
-			d.Options = slices.Insert(slices.Delete(d.Options, i, i+1), 0, o)
-			if len(d.OptionLeadsFull) == n {
-				f := d.OptionLeadsFull[i]
-				d.OptionLeadsFull = slices.Insert(slices.Delete(d.OptionLeadsFull, i, i+1), 0, f)
-			}
-			if len(d.OptionFollowUps) == n {
-				fu := d.OptionFollowUps[i]
-				d.OptionFollowUps = slices.Insert(slices.Delete(d.OptionFollowUps, i, i+1), 0, fu)
-			}
-		}
-	}
-	if d.CostOfWaiting == "" {
-		missing = append(missing, "cost_of_waiting (one sentence, <= 80 chars: what waiting costs)")
-	}
-	if len(missing) > 0 {
-		return reviewDecision{}, fmt.Errorf("needs_user is refused: it is not yet a decision the user can answer. Missing: %s. %s",
-			strings.Join(missing, "; "), decisionElse)
-	}
-	if slices.ContainsFunc(d.Options, func(o DecisionOption) bool { return o.GrantsExecute }) {
-		labels := make(map[string]bool, len(d.Options))
-		for _, option := range d.Options {
-			if labels[option.Label] {
-				return reviewDecision{}, errors.New("options with grants_execute require distinct labels")
-			}
-			labels[option.Label] = true
+		if len(d.OptionFollowUps) == n {
+			d.OptionFollowUps = slices.Insert(slices.Delete(slices.Clone(d.OptionFollowUps), moveToFront, moveToFront+1), 0, d.OptionFollowUps[moveToFront])
 		}
 	}
 	return d, nil
@@ -442,65 +308,13 @@ func outsideKind(a *acceptAsk) assistantwire.TodoDecisionOutsideKind {
 // decisionOriginShort returns a concise source title + date reference without quoting brief.Request.Text.
 // Full request context and stands live in backgroundText (inside the card's collapsible panel).
 func decisionOriginShort(l i18n.Lang, loc *time.Location, a *acceptAsk) string {
-	if a.OutsideID != "" {
-		return i18n.T(l, "assistant-reports.decision_outside_source_"+string(outsideKind(a)), i18n.Args{"source": a.OutsideSource})
-	}
-	f := a.From
-	if f == nil {
-		return ""
-	}
-	where := i18n.T(l, "assistant-reports.decision_where_other")
-	switch {
-	case f.Main:
-		where = i18n.T(l, "assistant-reports.decision_where_main")
-	case f.Title != "":
-		where = i18n.T(l, "assistant-reports.decision_where_named", i18n.Args{"title": clipWordSafe(f.Title, 24)})
-	}
-	return i18n.T(l, "assistant-reports.decision_origin_short", i18n.Args{
-		"where": where,
-		"date":  f.At.In(loc).Format("2006-01-02"),
-	})
+	return permconfirm.DecisionOriginShort(l, loc, a.OutsideID, string(outsideKind(a)), a.OutsideSource, a.From, clipWordSafe)
 }
 
 // backgroundText is a decision's one line of background: where its task came from, when, and where it stands. "" for
 // an ask that has none (not a decision, or one from before #3804).
 func backgroundText(l i18n.Lang, loc *time.Location, a *acceptAsk) string {
-	if a.OutsideID != "" {
-		line := i18n.T(l, "assistant-reports.decision_outside_source_"+string(outsideKind(a)), i18n.Args{"source": a.OutsideSource})
-		if a.OutsideBackground != "" {
-			line += " · " + a.OutsideBackground
-		}
-		return line
-	}
-	f := a.From
-	if f == nil {
-		return ""
-	}
-	where := i18n.T(l, "assistant-reports.decision_where_other")
-	switch {
-	case f.Main:
-		where = i18n.T(l, "assistant-reports.decision_where_main")
-	case f.Title != "":
-		where = i18n.T(l, "assistant-reports.decision_where_named", i18n.Args{"title": f.Title})
-	}
-	args := i18n.Args{"where": where, "date": f.At.In(loc).Format("2006-01-02"), "message": f.Message}
-	origin := "assistant-reports.decision_from_assistant"
-	switch f.StartedBy {
-	case briefByLeader:
-		origin = "assistant-reports.decision_from_leader"
-	case briefByRoutine:
-		origin = "assistant-reports.decision_from_routine"
-	case briefByHub:
-		origin = "assistant-reports.decision_from_hub"
-	}
-	line := i18n.T(l, origin, args)
-	if !f.ByAssistant && f.Message != "" {
-		line = i18n.T(l, "assistant-reports.decision_from_owner", args)
-	}
-	if a.Stands != "" {
-		line += " · " + i18n.T(l, "assistant-reports.decision_stands", i18n.Args{"stands": a.Stands})
-	}
-	return line
+	return permconfirm.DecisionBackgroundText(l, loc, a.OutsideID, string(outsideKind(a)), a.OutsideSource, a.OutsideBackground, a.Stands, a.From, briefByLeader, briefByRoutine, briefByHub)
 }
 
 // decisionLines are what a decision adds to its push and its card below the verdict and the recommendation: the
@@ -509,28 +323,17 @@ func decisionLines(l i18n.Lang, loc *time.Location, a *acceptAsk) []string {
 	if !decideAsk(a) {
 		return nil
 	}
-	var out []string
-	if b := backgroundText(l, loc, a); b != "" {
-		out = append(out, b)
-	}
-	for i, o := range a.Options {
-		out = append(out, i18n.T(l, "assistant-reports.decision_option", i18n.Args{"n": i + 1, "label": o.Label, "leads_to": o.LeadsTo}))
-		if fu := optionFollowUpMessage(a, i); fu != nil {
-			out = append(out, formatCompositeFollowUpPlainLine(l, fu))
-		}
-	}
-	if a.CostOfWaiting != "" {
-		out = append(out, i18n.T(l, "assistant-reports.decision_cost", i18n.Args{"cost": a.CostOfWaiting}))
-	}
-	if (neverDefault(a.WhyOwner) || optionFollowUpMessage(a, 0) != nil || a.OutsideID != "" && !a.DefaultAllowed) && a.Deadline.IsZero() {
-		out = append(out, i18n.T(l, "assistant-reports.decision_never_default"))
-	}
+	var visual string
 	if a.VisualEvidence.HasAny() {
-		if plain := formatVisualEvidencePlain(l, a.VisualEvidence); plain != "" {
-			out = append(out, plain)
-		}
+		visual = formatVisualEvidencePlain(l, a.VisualEvidence)
 	}
-	return out
+	nd := (neverDefault(a.WhyOwner) || optionFollowUpMessage(a, 0) != nil || a.OutsideID != "" && !a.DefaultAllowed) && a.Deadline.IsZero()
+	return permconfirm.DecisionLines(l, backgroundText(l, loc, a), a.Options, a.CostOfWaiting, nd, func(i int) string {
+		if fu := optionFollowUpMessage(a, i); fu != nil {
+			return formatCompositeFollowUpPlainLine(l, fu)
+		}
+		return ""
+	}, visual)
 }
 
 // ---- answering ----
@@ -676,6 +479,7 @@ func ownerDecisionProvenance(ctx context.Context, todo Todo, ask acceptAsk, opti
 	row.SourceMessage = projection.DecisionAskID(ask.AskedAt)
 	row.GrantsExecute = option.GrantsExecute && decideAsk(&ask) && ask.Check == "" && ask.OutsideID == "" &&
 		ask.MachineID == agent.MachineID && ask.SessionID == agent.SessionID
+	permconfirm.ApplyDecisionProvenance(ctx, &row)
 	return row
 }
 
@@ -689,13 +493,16 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 	label = strings.TrimSpace(label)
 	i := slices.IndexFunc(a.Options, func(o DecisionOption) bool { return o.Label == label })
 	asked = a.AskedAt.Format(timeKeyLayout)
+	t, _ := s.todoNow(id)
+	if ctx, err = s.checkExecutionMode(ctx, t, a, i); err != nil {
+		return acceptResult{}, err
+	}
 	if a.OutsideID != "" {
 		if i < 0 {
 			return acceptResult{}, errDecisionOption
 		}
 		return s.answerOutside(ctx, id, asked, outsideAnswer{Option: label}, false)
 	}
-	t, _ := s.todoNow(id)
 	if i >= 0 && terminalResumeLabel(label, t.Agents) {
 		return acceptResult{}, i18n.Err("assistant-reports.manual_terminal_resume")
 	}

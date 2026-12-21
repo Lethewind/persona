@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
 )
 
@@ -30,7 +31,7 @@ func TestOtherAgentStartCommand(t *testing.T) {
 func TestOtherAgentStartCommandHasNoControls(t *testing.T) {
 	const prompt = "hi\x15touch pwned\r\x03\x1b[201~\t;touch pwned"
 	cmd := otherAgentCommand("wrapper", "00000000-0000-4000-8000-000000000001", prompt, "/bin/sh")
-	if strings.ContainsFunc(cmd, pasteControl) || strings.Contains(cmd, "\t") {
+	if strings.ContainsFunc(cmd, nodekit.PasteControl) || strings.Contains(cmd, "\t") {
 		t.Fatalf("command %q keeps a control character or a tab", cmd)
 	}
 	out, err := exec.Command("sh", "-c", `wrapper() { printf '%s\n' "$#" "$@"; }; `+cmd).Output()
@@ -62,11 +63,12 @@ func TestOtherAgentStartCommandLineBreaks(t *testing.T) {
 }
 
 // startOtherAgent builds its command for the shell of the pane it made: a zsh pane sources it from a start file, and a
-// tcsh pane (no `.`) gets it typed out with the first message on one line.
+// tcsh pane (no `.`) gets it typed out with the first message on one line. The TRAE model/effort flags that used to be
+// injected here are retired with the private launch path; the generic command still quotes the message per shell.
 func TestOtherAgentStartTypesForThePaneShell(t *testing.T) {
-	for shell, tc := range map[string]struct{ model, want string }{
-		"/bin/zsh":  {"", "traex 'a b\nc'"},
-		"/bin/tcsh": {"example-fast", "traex -m example-fast -- 'a b c'"},
+	for shell, want := range map[string]string{
+		"/bin/zsh":  "traex 'a b\nc'",
+		"/bin/tcsh": "traex 'a b c'",
 	} {
 		t.Run(shell, func(t *testing.T) {
 			withPaneShell(t, shell)
@@ -80,8 +82,7 @@ func TestOtherAgentStartTypesForThePaneShell(t *testing.T) {
 					cancel()
 				}
 			})
-			_, _ = n.startOtherAgent(ctx, n.hosts.Get(host.Herdr).(*herdrHost), home, traexAgent, traexAgent, "a\tb\nc", "", "w1", "", modelExecution{Model: tc.model})
-			want := tc.want
+			_, _ = n.startOtherAgent(ctx, n.hosts.Get(host.Herdr).(*herdrHost), home, traexAgent, traexAgent, "a\tb\nc", "", "w1", "", modelExecution{})
 			if shell == "/bin/zsh" {
 				want = inAgentEnv(n.dir, want, shellQuote)
 			}
@@ -100,11 +101,12 @@ func TestOtherAgentStartTypesForThePaneShell(t *testing.T) {
 
 // Orca reports no shell, so the login shell is the guess: one that sources a file gets the start file, which keeps the
 // first message's line break as herdr's does (#5450); for csh, where a typed line break would run what follows it,
-// the command is typed with the message on one line.
+// the command is typed with the message on one line. The generic compatible-CLI path is exercised with omp; the retired
+// TRAE-specific model/effort flags are covered by the flag removal rather than asserted here.
 func TestOtherAgentStartFlattensForAGuessedShell(t *testing.T) {
 	for shell, want := range map[string]string{
-		"/bin/zsh":  "traex -m example-fast -c 'model_reasoning_effort=xhigh' -- 'a\nb'",
-		"/bin/tcsh": "traex -m example-fast -c 'model_reasoning_effort=xhigh' -- 'a b'",
+		"/bin/zsh":  "omp 'a\nb'",
+		"/bin/tcsh": "omp 'a b'",
 	} {
 		t.Run(shell, func(t *testing.T) {
 			withPaneShell(t, shell)
@@ -115,10 +117,10 @@ func TestOtherAgentStartFlattensForAGuessedShell(t *testing.T) {
 			starts := orcaTypedStarts(o)
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second) // until the agent would show up
 			defer cancel()
-			_, _ = n.start(ctx, projDir, traexAgent, "a\nb", "", "", "", "xhigh", "", "", "", modelExecution{Model: "example-fast"})
+			_, _ = n.start(ctx, projDir, ompAgent, "a\nb", "", "", "", "", "", "", "", modelExecution{})
 			ran := starts()
 			for _, p := range o.Params("terminal.send") {
-				if text, _ := p["text"].(string); strings.Contains(text, traexAgent+" ") {
+				if text, _ := p["text"].(string); strings.Contains(text, ompAgent+" ") {
 					if strings.Contains(text, "\n") {
 						t.Errorf("a line break typed: %q", text)
 					}

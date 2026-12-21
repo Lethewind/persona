@@ -357,79 +357,8 @@ func validateBoardProject(state workspaceboard.State, op workspaceboard.Mutation
 	return err
 }
 
-func workspaceDirectory(p string) string {
-	if canonical, err := workspaceboard.CanonicalCwd(p); err == nil {
-		return canonical
-	}
-	return p
-}
-
 func qualifyWorkspace(machine string, w proto.Workspace) proto.Workspace {
-	w.Cwd = workspaceDirectory(w.Cwd)
-	if w.Source == "" {
-		w.Source = "workspace"
-	}
-	if w.SourceID == "" {
-		w.SourceID = w.ID
-	}
-	if w.SourceID == "" {
-		w.SourceID = w.Cwd
-	}
-	identity := machine + "\x00" + w.Source + "\x00" + w.SourceID
-	if w.Source == "codex_app" || w.Source == proto.SourceClaudeDesktop {
-		// A native desktop project can have several roots, each selectable on the board.
-		identity += "\x00" + workspaceboard.CwdKey(w.Cwd)
-	}
-	sum := sha256.Sum256([]byte(identity))
-	w.ID, w.MachineID = "ws_"+hex.EncodeToString(sum[:12]), machine
-	w.HiddenByDirectory = false
-	return w
-}
-
-// numberNativePins keeps one computer's native pins (proto.Workspace.PinOrder) numbered 1, 2, … in one order, whatever
-// mix of rows the catalog was merged from: the order its node decided (node's rankNativePins), the pins an older node
-// gave only a time (pinned_at) after those, newest first, and the rows of a source that failed this time (kept, from the
-// snapshot) after the rows listed now, each in its own order. Numbering a catalog that is already consistent changes
-// nothing, so a snapshot read back while its computer is unreachable keeps its order.
-func numberNativePins(rows []proto.Workspace, kept map[string]bool) {
-	type pin struct {
-		row   int
-		kept  bool
-		order int
-		at    time.Time
-	}
-	var pins []pin
-	for i := range rows {
-		at, err := time.Parse(time.RFC3339Nano, rows[i].PinnedAt)
-		if err != nil {
-			at = time.Time{}
-		}
-		if rows[i].PinOrder <= 0 && at.IsZero() {
-			rows[i].PinOrder = 0
-			continue
-		}
-		pins = append(pins, pin{row: i, kept: kept[rows[i].ID], order: max(rows[i].PinOrder, 0), at: at})
-	}
-	slices.SortStableFunc(pins, func(a, b pin) int {
-		switch {
-		case a.kept != b.kept:
-			if b.kept {
-				return -1
-			}
-			return 1
-		case (a.order > 0) != (b.order > 0):
-			if a.order > 0 {
-				return -1
-			}
-			return 1
-		case a.order > 0:
-			return cmp.Compare(a.order, b.order)
-		}
-		return b.at.Compare(a.at)
-	})
-	for i, p := range pins {
-		rows[p.row].PinOrder = i + 1
-	}
+	return workspaceboard.Qualify(machine, w)
 }
 
 type sessionDirectory struct {
@@ -449,7 +378,7 @@ func (s *Service) boardSessions(machine string) ([]sessionDirectory, int) {
 		}
 		named[dir] = true
 		if !identity.IsGoSuiteScratch(dir) {
-			dirs = append(dirs, sessionDirectory{cwd: workspaceDirectory(dir), title: cmp.Or(sess.SpaceName, sess.Cwd)})
+			dirs = append(dirs, sessionDirectory{cwd: workspaceboard.Directory(dir), title: cmp.Or(sess.SpaceName, sess.Cwd)})
 		}
 		return false // the projection above is all we need from this session
 	})
@@ -780,10 +709,8 @@ func (s *Service) workspaceCatalog(r *http.Request, store workspaceBoardStore, c
 				if prev, ok := previousFor(cwd); ok {
 					item.Available = prev.Available
 					item.LastSeen = prev.LastSeen
-				} else {
-					item.Available = true
-					item.LastSeen = result.at.Format(time.RFC3339Nano)
 				}
+				// History alone cannot establish that a directory still exists.
 			}
 			entries = append(entries, item)
 		}
@@ -818,7 +745,7 @@ func (s *Service) workspaceCatalog(r *http.Request, store workspaceBoardStore, c
 				}
 			}
 		}
-		numberNativePins(entries, kept)
+		workspaceboard.NumberNativePins(entries, kept)
 		// Persist the merged directory catalog, not only spaces that still have a host terminal.
 		if !cachedOnly && online && (result.err == nil || result.listed > 0) {
 			raw, _ := json.Marshal(entries)

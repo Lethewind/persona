@@ -24,17 +24,15 @@ import (
 // the component, which New is handed them: the root's follow-ups, quotes and snapshot read take the same lock, the
 // follow-ups mark records in place, and stale_todo_sweep_test.go (#19908's lane) reads the records.
 type notificationBook struct {
-	mu                sync.Mutex
-	items             []assistantwire.NotificationRecord
-	log               atomic.Pointer[notifylog.Component] // the log, made on first use (notifyLog)
-	quotesLoaded      bool
-	ownerQuotes       []consumedOwnerQuote
-	followupTurns     map[string]*deliveryFollowupTurn
-	feishuCopied      map[string]time.Time
-	p0FallbackClaimed map[string]time.Time
-	deliveryWG        sync.WaitGroup
-	warmMu            sync.Mutex
-	warmCh            chan struct{} // closed when the read that fills the log's view is over; nil when none is under way
+	mu           sync.Mutex
+	items        []assistantwire.NotificationRecord
+	log          atomic.Pointer[notifylog.Component] // the log, made on first use (notifyLog)
+	quotesLoaded bool
+	ownerQuotes  []consumedOwnerQuote
+	followups    notifylog.FollowupBook
+	deliveryWG   sync.WaitGroup
+	warmMu       sync.Mutex
+	warmCh       chan struct{} // closed when the read that fills the log's view is over; nil when none is under way
 }
 
 // notifyLog is the Service's notifications log (internal/assistant/notifylog). A Service gets it at its first use, a

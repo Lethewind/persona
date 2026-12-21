@@ -51,12 +51,9 @@ func newHost(t *testing.T) *testHost {
 	store := &testStore{MemStore: base.MemStore()}
 	base.SetStore(store)
 	archive, err := kb.NewStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := archive.Rezone(time.UTC); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
+	_, err = archive.Rezone(time.UTC)
+	requireNoError(t, err)
 	return &testHost{FakeBase: base, store: store, engine: &kb.Engine{Store: archive}}
 }
 
@@ -130,9 +127,7 @@ func TestEmptyAndInvalidWindows(t *testing.T) {
 
 func TestCivilHourCountsAndDST(t *testing.T) {
 	zone, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	host := newHost(t)
 	host.SetLocation(zone)
 	from := time.Date(2026, 11, 1, 0, 0, 0, 0, zone)
@@ -181,9 +176,7 @@ func TestVerifiedWordsAndBounds(t *testing.T) {
 	other, hidden, late, command := event, event, event, event
 	other.Kind, hidden.SessionID, late.At = "turn", "health", to
 	command.Detail = nil
-	if err := json.Unmarshal([]byte(`{"text":"/compact"}`), &command.Detail); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, json.Unmarshal([]byte(`{"text":"/compact"}`), &command.Detail))
 	host.store.events = []db.WorkEvent{event, other, hidden, late, command}
 	agent := read(t, host, wire.ActivityReadParamsOwnerAgentWords, from, to)
 	if len(agent.AgentWords) != 1 || agent.AgentWords[0].Text != "User request" {

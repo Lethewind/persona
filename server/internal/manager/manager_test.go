@@ -20,7 +20,6 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -85,7 +84,7 @@ func TestJoin(t *testing.T) {
 	if want := filepath.Join(home, ".persona", "managers", "m-0a1b2c"); dir != want {
 		t.Fatalf("dir %s, want %s", dir, want)
 	}
-	got, err := assistant.ReadManagerConfig(dir)
+	got, err := managerconf.ReadManagerConfig(dir)
 	if err != nil || *got != *c || got.Token != "jb_secret" || got.Hub != srv.URL || got.HubID != "h1" || got.DatabaseURL != "" {
 		t.Fatalf("manager.json %+v %v", got, err)
 	}
@@ -102,7 +101,7 @@ func TestJoin(t *testing.T) {
 	// Into a directory of its own with its own database; a directory that is another manager's is left alone.
 	j.trades.Store(0)
 	other := filepath.Join(t.TempDir(), "mgr")
-	if err := assistant.WriteManagerConfig(other, assistant.ManagerConfig{ID: "m-ffffff", Hub: srv.URL, Token: "jb_other"}); err != nil {
+	if err := managerconf.WriteManagerConfig(other, managerconf.ManagerConfig{ID: "m-ffffff", Hub: srv.URL, Token: "jb_other"}); err != nil {
 		t.Fatal(err)
 	}
 	own := "postgres://me@[fd00::21]:5432/mine"
@@ -113,10 +112,10 @@ func TestJoin(t *testing.T) {
 	if dir2 == other {
 		t.Fatal("overwrote another manager's directory")
 	}
-	if kept, _ := assistant.ReadManagerConfig(other); kept == nil || kept.ID != "m-ffffff" {
+	if kept, _ := managerconf.ReadManagerConfig(other); kept == nil || kept.ID != "m-ffffff" {
 		t.Fatalf("other manager's config: %+v", kept)
 	}
-	if c2, _ := assistant.ReadManagerConfig(dir2); c2 == nil || c2.DatabaseURL != own {
+	if c2, _ := managerconf.ReadManagerConfig(dir2); c2 == nil || c2.DatabaseURL != own {
 		t.Fatalf("own database not kept: %+v", c2)
 	}
 }
@@ -145,7 +144,7 @@ func TestNoDatabaseSpendsNoCode(t *testing.T) {
 	if j.trades.Load() != 0 {
 		t.Fatalf("%d codes traded", j.trades.Load())
 	}
-	if _, err := os.Stat(filepath.Join(dir, assistant.ManagerFile)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, managerconf.File)); !os.IsNotExist(err) {
 		t.Fatal("manager.json written")
 	}
 }
@@ -231,7 +230,7 @@ func TestInstallReplacesTheServiceFile(t *testing.T) {
 			home := isolate(t)
 			const id = "m-0a1b2c"
 			dir := filepath.Join(home, ".persona", "managers", id)
-			if err := assistant.WriteManagerConfig(dir, assistant.ManagerConfig{ID: id, Name: "work", Hub: "http://[fd00::20]:18660", Token: "t"}); err != nil {
+			if err := managerconf.WriteManagerConfig(dir, managerconf.ManagerConfig{ID: id, Name: "work", Hub: "http://[fd00::20]:18660", Token: "t"}); err != nil {
 				t.Fatal(err)
 			}
 			bin := "/opt/personad"
@@ -292,7 +291,7 @@ func TestInstallSystemd(t *testing.T) {
 	assumeManagerDatabaseCompatible(t)
 	home := isolate(t)
 	dir := filepath.Join(home, ".persona", "managers", "m-0a1b2c")
-	if err := assistant.WriteManagerConfig(dir, assistant.ManagerConfig{ID: "m-0a1b2c", Name: "工作", Hub: "http://[fd00::20]:18660", Token: "t"}); err != nil {
+	if err := managerconf.WriteManagerConfig(dir, managerconf.ManagerConfig{ID: "m-0a1b2c", Name: "工作", Hub: "http://[fd00::20]:18660", Token: "t"}); err != nil {
 		t.Fatal(err)
 	}
 	var calls []string
@@ -309,7 +308,7 @@ func TestInstallSystemd(t *testing.T) {
 	if err := cmdInstall(context.Background(), e, nil); err != nil { // the only manager: no --dir needed
 		t.Fatal(err)
 	}
-	c, _ := assistant.ReadManagerConfig(dir)
+	c, _ := managerconf.ReadManagerConfig(dir)
 	if c.DatabaseContainer != "persona-mgr-m-0a1b2c-pg" || !strings.HasPrefix(c.DatabaseURL, "postgres://persona:") ||
 		!strings.Contains(c.DatabaseURL, "@127.0.0.1:25432/persona") || !d.called("docker run -d --name persona-mgr-m-0a1b2c-pg") ||
 		!d.called("docker volume create persona-mgr-m-0a1b2c-data") || !strings.Contains(out.String(), "建好了它自己的 Postgres") {
@@ -336,7 +335,7 @@ func TestInstallSystemd(t *testing.T) {
 	if _, err := os.Stat(unit); !os.IsNotExist(err) {
 		t.Fatal("unit still there")
 	}
-	if c, err := assistant.ReadManagerConfig(dir); err != nil || c.DatabaseContainer == "" {
+	if c, err := managerconf.ReadManagerConfig(dir); err != nil || c.DatabaseContainer == "" {
 		t.Fatalf("uninstall took the directory or the database: %+v %v", c, err)
 	}
 	if !d.called("docker stop persona-mgr-m-0a1b2c-pg") || d.called("docker volume rm") || !strings.Contains(out.String(), "数据卷 persona-mgr-m-0a1b2c-data 和里面的数据都留着") {
@@ -344,12 +343,12 @@ func TestInstallSystemd(t *testing.T) {
 	}
 
 	// Installed again: the same container and password, started again; nothing made.
-	before, _ := assistant.ReadManagerConfig(dir)
+	before, _ := managerconf.ReadManagerConfig(dir)
 	runs := d.count("docker run")
 	if err := cmdInstall(context.Background(), e, []string{"--dir", dir}); err != nil {
 		t.Fatal(err)
 	}
-	if after, _ := assistant.ReadManagerConfig(dir); after.DatabaseURL != before.DatabaseURL || d.count("docker run") != runs {
+	if after, _ := managerconf.ReadManagerConfig(dir); after.DatabaseURL != before.DatabaseURL || d.count("docker run") != runs {
 		t.Fatalf("installed again: %+v", after)
 	}
 
@@ -357,7 +356,7 @@ func TestInstallSystemd(t *testing.T) {
 	if err := cmdUninstall(context.Background(), e, []string{"--dir", dir, "--purge"}); err != nil {
 		t.Fatal(err)
 	}
-	if c, _ := assistant.ReadManagerConfig(dir); c.DatabaseURL != "" || c.DatabaseContainer != "" ||
+	if c, _ := managerconf.ReadManagerConfig(dir); c.DatabaseURL != "" || c.DatabaseContainer != "" ||
 		!d.called("docker rm -f persona-mgr-m-0a1b2c-pg") || !d.called("docker volume rm persona-mgr-m-0a1b2c-data") ||
 		!strings.Contains(out.String(), "它的数据没了") {
 		t.Fatalf("purge: %+v\n%s", c, out.String())
@@ -379,7 +378,7 @@ func TestInstallSystemd(t *testing.T) {
 func TestInstallLaunchdRetriesBootstrap(t *testing.T) {
 	home := isolate(t)
 	dir := filepath.Join(home, ".persona", "managers", "m-0a1b2c")
-	if err := assistant.WriteManagerConfig(dir, assistant.ManagerConfig{ID: "m-0a1b2c", Name: "Work", Hub: "http://[fd00::20]:18660", Token: "t"}); err != nil {
+	if err := managerconf.WriteManagerConfig(dir, managerconf.ManagerConfig{ID: "m-0a1b2c", Name: "Work", Hub: "http://[fd00::20]:18660", Token: "t"}); err != nil {
 		t.Fatal(err)
 	}
 	defer func(w time.Duration) { bootstrapWait = w }(bootstrapWait)
@@ -536,7 +535,7 @@ func TestRunJoinWaitsOnARefusedCode(t *testing.T) {
 	}
 	// manager.json appears (a join by hand): it goes on to run the manager in it, which here stops at once on the
 	// database this manager.json does not name (no Docker to make it).
-	if err := assistant.WriteManagerConfig(dir, assistant.ManagerConfig{ID: "m-0a1b2c", Name: "工作", Hub: srv.URL, Token: "jb_secret"}); err != nil {
+	if err := managerconf.WriteManagerConfig(dir, managerconf.ManagerConfig{ID: "m-0a1b2c", Name: "工作", Hub: srv.URL, Token: "jb_secret"}); err != nil {
 		t.Fatal(err)
 	}
 	var ce ConfigError
@@ -566,7 +565,7 @@ func TestRunJoinWithoutDirDoesNotTakeAnotherManager(t *testing.T) {
 	revokedPoll = 10 * time.Millisecond
 	t.Cleanup(func() { revokedPoll = old })
 	other := filepath.Join(managersRoot(), "m-0d0d0d")
-	if err := assistant.WriteManagerConfig(other, assistant.ManagerConfig{ID: "m-0d0d0d", Name: "别的", Hub: srv.URL, Token: "jb_other"}); err != nil {
+	if err := managerconf.WriteManagerConfig(other, managerconf.ManagerConfig{ID: "m-0d0d0d", Name: "别的", Hub: srv.URL, Token: "jb_other"}); err != nil {
 		t.Fatal(err)
 	}
 	own := "postgres://u:p@[fd00::20]:5432/own?sslmode=disable"
@@ -608,8 +607,8 @@ func TestWaitNewToken(t *testing.T) {
 	defer func(p time.Duration) { revokedPoll = p }(revokedPoll)
 	revokedPoll = 10 * time.Millisecond
 	dir := t.TempDir()
-	c := assistant.ManagerConfig{ID: "m-0a1b2c", Hub: "http://[fd00::20]:18660", Token: "jb_old"}
-	if err := assistant.WriteManagerConfig(dir, c); err != nil {
+	c := managerconf.ManagerConfig{ID: "m-0a1b2c", Hub: "http://[fd00::20]:18660", Token: "jb_old"}
+	if err := managerconf.WriteManagerConfig(dir, c); err != nil {
 		t.Fatal(err)
 	}
 	if renewed, err := waitNewToken(context.Background(), dir, &c, 50*time.Millisecond); renewed || err != nil {
@@ -619,7 +618,7 @@ func TestWaitNewToken(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 		n := c
 		n.Token = "jb_new"
-		_ = assistant.WriteManagerConfig(dir, n)
+		_ = managerconf.WriteManagerConfig(dir, n)
 	}()
 	if renewed, err := waitNewToken(context.Background(), dir, &c, 5*time.Second); !renewed || err != nil {
 		t.Fatalf("new token: %v %v", renewed, err)
@@ -629,19 +628,19 @@ func TestWaitNewToken(t *testing.T) {
 // After a refusal nothing of the manager starts again on the timer alone: every revokedRetry only the token is
 // probed, and the manager comes back when the probe is no longer refused, or when manager.json gets a new token.
 func TestAwaitRestartProbesTheTokenOnly(t *testing.T) {
-	defer func(p, r time.Duration, f func(context.Context, *assistant.ManagerConfig) error) {
+	defer func(p, r time.Duration, f func(context.Context, *managerconf.ManagerConfig) error) {
 		revokedPoll, revokedRetry, probeToken = p, r, f
 	}(revokedPoll, revokedRetry, probeToken)
 	revokedPoll, revokedRetry = 5*time.Millisecond, 20*time.Millisecond
 	dir := t.TempDir()
-	c := assistant.ManagerConfig{ID: "m-0a1b2c", Hub: "http://[fd00::20]:18660", Token: "jb_old"}
-	if err := assistant.WriteManagerConfig(dir, c); err != nil {
+	c := managerconf.ManagerConfig{ID: "m-0a1b2c", Hub: "http://[fd00::20]:18660", Token: "jb_old"}
+	if err := managerconf.WriteManagerConfig(dir, c); err != nil {
 		t.Fatal(err)
 	}
 	var probes atomic.Int32
 	refused := atomic.Bool{}
 	refused.Store(true)
-	probeToken = func(_ context.Context, got *assistant.ManagerConfig) error {
+	probeToken = func(_ context.Context, got *managerconf.ManagerConfig) error {
 		probes.Add(1)
 		if got.Token != "jb_old" {
 			t.Errorf("probed %q", got.Token)
@@ -675,13 +674,13 @@ func TestAwaitRestartProbesTheTokenOnly(t *testing.T) {
 	}
 
 	// A new token comes back at once, probing nothing.
-	probeToken = func(context.Context, *assistant.ManagerConfig) error { t.Error("probed"); return bus.ErrRevoked }
+	probeToken = func(context.Context, *managerconf.ManagerConfig) error { t.Error("probed"); return bus.ErrRevoked }
 	revokedRetry = time.Hour
 	go func() {
 		time.Sleep(20 * time.Millisecond)
 		n := c
 		n.Token = "jb_new"
-		_ = assistant.WriteManagerConfig(dir, n)
+		_ = managerconf.WriteManagerConfig(dir, n)
 	}()
 	if err := awaitRestart(context.Background(), dir, &c, &out); err != nil {
 		t.Fatal(err)
@@ -691,18 +690,18 @@ func TestAwaitRestartProbesTheTokenOnly(t *testing.T) {
 // A probe that gets no verdict (the hub unreachable, a proxy's 401 or 503) is never taken for yes: the manager keeps
 // waiting and tries again sooner; only a probe the hub took brings it back.
 func TestAwaitRestartHubDown(t *testing.T) {
-	defer func(p, r, a time.Duration, f func(context.Context, *assistant.ManagerConfig) error) {
+	defer func(p, r, a time.Duration, f func(context.Context, *managerconf.ManagerConfig) error) {
 		revokedPoll, revokedRetry, probeAgain, probeToken = p, r, a, f
 	}(revokedPoll, revokedRetry, probeAgain, probeToken)
 	revokedPoll, revokedRetry, probeAgain = 5*time.Millisecond, 10*time.Millisecond, 10*time.Millisecond
 	dir := t.TempDir()
-	c := assistant.ManagerConfig{ID: "m-0a1b2c", Hub: "http://[fd00::20]:18660", Token: "jb_old"}
-	if err := assistant.WriteManagerConfig(dir, c); err != nil {
+	c := managerconf.ManagerConfig{ID: "m-0a1b2c", Hub: "http://[fd00::20]:18660", Token: "jb_old"}
+	if err := managerconf.WriteManagerConfig(dir, c); err != nil {
 		t.Fatal(err)
 	}
 	var probes atomic.Int32
 	var up atomic.Bool
-	probeToken = func(context.Context, *assistant.ManagerConfig) error {
+	probeToken = func(context.Context, *managerconf.ManagerConfig) error {
 		// From the second probe on the waits must be probeAgain's: revokedRetry is made an hour.
 		if probes.Add(1) == 1 {
 			revokedRetry = time.Hour
@@ -741,14 +740,14 @@ func TestGivenDatabaseIsLeftAlone(t *testing.T) {
 	home := isolate(t)
 	dir := filepath.Join(home, "m")
 	given := "postgres://me:pw@[fd00::21]:5432/mine"
-	if err := assistant.WriteManagerConfig(dir, assistant.ManagerConfig{ID: "m-0a1b2c", Hub: "http://[fd00::20]:18660", Token: "t", DatabaseURL: given}); err != nil {
+	if err := managerconf.WriteManagerConfig(dir, managerconf.ManagerConfig{ID: "m-0a1b2c", Hub: "http://[fd00::20]:18660", Token: "t", DatabaseURL: given}); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
 	d := &fakeDocker{}
 	e := &env{stdout: &out, goos: "plan9", home: home, look: func(string) (string, error) { return "", os.ErrNotExist }}
 	d.wire(e)
-	c, _ := assistant.ReadManagerConfig(dir)
+	c, _ := managerconf.ReadManagerConfig(dir)
 	if made, err := e.prepareDatabase(context.Background(), dir, c); err != nil || made || len(d.calls) != 0 {
 		t.Fatalf("given: %v %v %v", made, err, d.calls)
 	}
@@ -756,7 +755,7 @@ func TestGivenDatabaseIsLeftAlone(t *testing.T) {
 		!strings.Contains(out.String(), "--database-url 给的，没动它") {
 		t.Fatalf("uninstall: %v %v %s", err, d.calls, out.String())
 	}
-	if c, _ := assistant.ReadManagerConfig(dir); c.DatabaseURL != given {
+	if c, _ := managerconf.ReadManagerConfig(dir); c.DatabaseURL != given {
 		t.Fatalf("its URL changed: %+v", c)
 	}
 }
@@ -765,8 +764,8 @@ func TestGivenDatabaseIsLeftAlone(t *testing.T) {
 func TestOwnDatabaseNeedsDocker(t *testing.T) {
 	home := isolate(t)
 	dir := filepath.Join(home, "m")
-	_ = assistant.WriteManagerConfig(dir, assistant.ManagerConfig{ID: "m-0a1b2c", Hub: "http://[fd00::20]:18660", Token: "t"})
-	c, _ := assistant.ReadManagerConfig(dir)
+	_ = managerconf.WriteManagerConfig(dir, managerconf.ManagerConfig{ID: "m-0a1b2c", Hub: "http://[fd00::20]:18660", Token: "t"})
+	c, _ := managerconf.ReadManagerConfig(dir)
 	d := &fakeDocker{}
 	e := &env{stdout: io.Discard, look: func(string) (string, error) { return "", os.ErrNotExist }}
 	d.wire(e)
@@ -847,16 +846,16 @@ func TestJoinAgainAndDatabaseFromTheEnvironment(t *testing.T) {
 	srv := httptest.NewServer(&joinHub{})
 	defer srv.Close()
 	dir := filepath.Join(home, ".persona", "managers", "m-0a1b2c")
-	own := assistant.ManagerConfig{ID: "m-0a1b2c", Hub: srv.URL, Token: "jb_old",
+	own := managerconf.ManagerConfig{ID: "m-0a1b2c", Hub: srv.URL, Token: "jb_old",
 		DatabaseURL: "postgres://persona:pw@127.0.0.1:25432/persona?sslmode=disable", DatabaseContainer: "persona-mgr-m-0a1b2c-pg"}
-	if err := assistant.WriteManagerConfig(dir, own); err != nil {
+	if err := managerconf.WriteManagerConfig(dir, own); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
 	if err := Main(context.Background(), update.Build{}, []string{"join", srv.URL, "mi_good", "--dir", dir}, &out); err != nil {
 		t.Fatalf("join again without docker: %v", err)
 	}
-	if c, _ := assistant.ReadManagerConfig(dir); c.Token != "jb_secret" || c.DatabaseURL != own.DatabaseURL || c.DatabaseContainer != own.DatabaseContainer {
+	if c, _ := managerconf.ReadManagerConfig(dir); c.Token != "jb_secret" || c.DatabaseURL != own.DatabaseURL || c.DatabaseContainer != own.DatabaseContainer {
 		t.Fatalf("joined again: %+v", c)
 	}
 
@@ -874,7 +873,7 @@ func TestJoinAgainAndDatabaseFromTheEnvironment(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = cmdRun(ctx, e, update.Build{}, []string{"--dir", dir2, "--join", srv2.URL, "mi_good"})
-	if c, err := assistant.ReadManagerConfig(dir2); err != nil || c.DatabaseURL != "postgres://persona:secret@persona-mgr-m-0a1b2c-pg:5432/persona?sslmode=disable" || c.DatabaseContainer != "" {
+	if c, err := managerconf.ReadManagerConfig(dir2); err != nil || c.DatabaseURL != "postgres://persona:secret@persona-mgr-m-0a1b2c-pg:5432/persona?sslmode=disable" || c.DatabaseContainer != "" {
 		t.Fatalf("from the environment: %+v %v", c, err)
 	}
 
@@ -896,9 +895,9 @@ func TestJoinAgainAndDatabaseFromTheEnvironment(t *testing.T) {
 func TestLostDatabaseAndDockerDown(t *testing.T) {
 	home := isolate(t)
 	dir := filepath.Join(home, "m")
-	c := assistant.ManagerConfig{ID: "m-0a1b2c", Hub: "http://[fd00::20]:18660", Token: "t",
+	c := managerconf.ManagerConfig{ID: "m-0a1b2c", Hub: "http://[fd00::20]:18660", Token: "t",
 		DatabaseURL: "postgres://persona:pw@127.0.0.1:25432/persona?sslmode=disable", DatabaseContainer: "persona-mgr-m-0a1b2c-pg"}
-	_ = assistant.WriteManagerConfig(dir, c)
+	_ = managerconf.WriteManagerConfig(dir, c)
 	var out bytes.Buffer
 	d := &fakeDocker{}
 	e := &env{stdout: &out, goos: "linux", home: home, look: func(n string) (string, error) { return "/usr/bin/" + n, nil },
@@ -983,7 +982,7 @@ func TestJoinDoesNotFollowRedirects(t *testing.T) {
 			if hits := targetHits.Load(); hits != 0 {
 				t.Fatalf("redirect target received %d request(s) from Join", hits)
 			}
-			if _, err := os.Stat(filepath.Join(dir, assistant.ManagerFile)); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(dir, managerconf.File)); !os.IsNotExist(err) {
 				t.Fatalf("manager.json written after %d redirect", status)
 			}
 
@@ -1008,7 +1007,7 @@ func TestJoinDoesNotFollowRedirects(t *testing.T) {
 			if hits := targetHits.Load(); hits != 0 {
 				t.Fatalf("redirect target received %d request(s) from custom HTTPClient", hits)
 			}
-			if _, err := os.Stat(filepath.Join(dir, assistant.ManagerFile)); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(dir, managerconf.File)); !os.IsNotExist(err) {
 				t.Fatalf("manager.json written after custom HTTPClient %d redirect", status)
 			}
 
@@ -1069,7 +1068,7 @@ func TestJoinDoesNotFollowRedirects(t *testing.T) {
 		if hits := targetHits.Load(); hits != 0 {
 			t.Fatalf("plaintext target received %d request(s) after https->http downgrade", hits)
 		}
-		if _, err := os.Stat(filepath.Join(dir, assistant.ManagerFile)); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(dir, managerconf.File)); !os.IsNotExist(err) {
 			t.Fatal("manager.json written after https->http downgrade redirect")
 		}
 	})
@@ -1107,7 +1106,7 @@ func TestJoinDoesNotFollowRedirects(t *testing.T) {
 		if hits := targetHits.Load(); hits != 0 {
 			t.Fatalf("plaintext target received %d request(s) from pinned Join", hits)
 		}
-		if _, err := os.Stat(filepath.Join(dir, assistant.ManagerFile)); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(dir, managerconf.File)); !os.IsNotExist(err) {
 			t.Fatal("manager.json written after pinned TLS 307 redirect")
 		}
 	})
@@ -1144,7 +1143,7 @@ func TestProbeTokenDoesNotFollowRedirects(t *testing.T) {
 			}))
 			defer hub.Close()
 
-			err := probeToken(context.Background(), &assistant.ManagerConfig{
+			err := probeToken(context.Background(), &managerconf.ManagerConfig{
 				Hub:   hub.URL,
 				Token: "jb_live_secret",
 			})
@@ -1178,7 +1177,7 @@ func TestProbeTokenDoesNotFollowRedirects(t *testing.T) {
 		}))
 		defer tlsHub.Close()
 
-		err := probeToken(context.Background(), &assistant.ManagerConfig{
+		err := probeToken(context.Background(), &managerconf.ManagerConfig{
 			Hub:         tlsHub.URL,
 			Token:       "jb_pinned_secret",
 			Fingerprint: link.Pin(tlsHub.Certificate()),

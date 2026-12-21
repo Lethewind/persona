@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db/settingmap"
 )
 
 // ErrTodoRepositoryRevision means delivery must be checked against the current repository links.
@@ -184,6 +185,9 @@ func (d *DB) PutTodoSupervision(ctx context.Context, r TodoSupervisionRow) error
 			return err
 		}
 		if delivery := r.StateGuard.Delivery; delivery != nil {
+			if err := checkProjectionWriter(ctx, tx); err != nil {
+				return err
+			}
 			if delivery.RepoRevision != nil && edit.record.RepoRevision != *delivery.RepoRevision {
 				return ErrTodoRepositoryRevision
 			}
@@ -317,7 +321,7 @@ func (g TodoReviewGuard) checkDelivery(ctx context.Context, tx pgx.Tx, id string
 			return err
 		}
 		var stage TodoReviewStage
-		if err := tx.QueryRow(ctx, `SELECT COALESCE(value->$2::text, '{}'::jsonb) FROM settings WHERE key = $1 FOR SHARE`, TodoStagesKey, id).Scan(&stage); err != nil {
+		if err := settingmap.LockedEntry(ctx, tx, TodoStagesKey, id, true, &stage); err != nil {
 			return err
 		}
 		if stage.PR != g.Stage.PR || !slices.Equal(stage.PRs, g.Stage.PRs) {
@@ -381,6 +385,9 @@ func (d *DB) ReviewTodo(ctx context.Context, id, reason string, accepted bool, a
 }
 
 func reviewDoneTodo(ctx context.Context, tx pgx.Tx, id, reason string, accepted bool, at time.Time, ledger *TodoSupervisionRow, expected TodoReviewGuard, machine TodoStateMachine) (*TodoRow, bool, error) {
+	if err := checkProjectionWriter(ctx, tx); err != nil {
+		return nil, false, err
+	}
 	cur, edit, err := lockTodoStateEdit(ctx, tx, id, machine)
 	if err != nil {
 		return nil, false, err
@@ -410,8 +417,7 @@ func reviewDoneTodo(ctx context.Context, tx pgx.Tx, id, reason string, accepted 
 			return nil, false, ErrTodoStateConflict
 		}
 		var raw json.RawMessage
-		if err := tx.QueryRow(ctx, `SELECT value->$1::text FROM settings
-			WHERE key = 'assistant.acceptance' FOR UPDATE`, id).Scan(&raw); err != nil {
+		if err := settingmap.LockedEntry(ctx, tx, "assistant.acceptance", id, false, &raw); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil, false, ErrTodoStateConflict
 			}

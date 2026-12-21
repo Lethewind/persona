@@ -2,7 +2,8 @@
 // Settings › Managers' words (docs/assistant/managers.md): where one runs, its status line, why Delete is off, and the hub's refusals.
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, errorText } from "./api";
-import { deleteBlocked, deployText, hostedManagerAttention, hostedManagersForMachine, listManagers, managerError, managerVersionLag, minutesLeft, rosterMain, statusLine, unsupported, validName, whereText, type Manager, type ManagerList } from "./managers";
+import { listManagers, minutesLeft, rosterMain, statusLine, unsupported, type Manager, type ManagerList } from "./managers";
+import { deleteBlocked, deployText, hostedManagerAttention, hostedManagersForMachine, managerError, managerVersionLag, validName, whereText } from "./managers-admin";
 import type { Machine } from "./types";
 import { extensionInfoAccessMode } from "./scoped-extension-trust";
 

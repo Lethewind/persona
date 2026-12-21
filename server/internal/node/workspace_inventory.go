@@ -18,13 +18,20 @@ type launchInventory struct {
 
 func (n *Node) workspaceLaunchStopped(ctx context.Context, root, id string, confirmedStarted bool) bool {
 	e := launchInventory{n, root}
-	if h, _, known := n.runtimes.belongs(id); known {
+	h, _, known := n.runtimes.belongs(id)
+	if !known && !runtimeSessionID(id) {
+		return e.terminalLaunchStopped(ctx, id, confirmedStarted)
+	}
+	if err := e.refreshTerminalHostsForRelease(ctx); err != nil {
+		return false
+	}
+	if _, live := n.agent(id); live || n.runtimeSessionLocallyHeld(id) {
+		return false
+	}
+	if known {
 		return e.runtimeLaunchStopped(ctx, h, id, confirmedStarted)
 	}
-	if runtimeSessionID(id) {
-		return e.unregisteredRuntimeLaunchStopped(ctx, id, confirmedStarted)
-	}
-	return e.terminalLaunchStopped(ctx, id, confirmedStarted)
+	return e.unregisteredRuntimeLaunchStopped(ctx, id, confirmedStarted)
 }
 
 func (e launchInventory) launchMatchesWorkspace(cwd string) bool {
@@ -56,7 +63,8 @@ func (e launchInventory) runtimeConfirmsStopped(ctx context.Context, h *runtimeC
 		Closed bool              `json:"closed"`
 	}
 	err := h.peer.Call(cctx, "session.items", map[string]any{"session_id": id, "limit": 1}, &page)
-	return rpcCode(err) == codeNotFound || (err == nil && page.Closed)
+	_, listed := h.row(id)
+	return !listed && (rpcCode(err) == codeNotFound || err == nil && page.Closed)
 }
 
 func (e launchInventory) runtimeLaunchStopped(ctx context.Context, h *runtimeConn, id string, confirmedStarted bool) bool {
@@ -75,11 +83,7 @@ func (e launchInventory) runtimeLaunchStopped(ctx context.Context, h *runtimeCon
 			return true
 		}
 		if (row.Status == proto.StatusIdle || row.Status == proto.StatusDone) && h.isClosed(id) {
-			if err := e.refreshTerminalHostsForRelease(ctx); err != nil {
-				return false
-			}
-			_, live := n.agent(id)
-			return !live && !n.runtimeSessionLocallyHeld(id)
+			return true
 		}
 		if row.Status != proto.StatusOffline {
 			return false
@@ -91,12 +95,6 @@ func (e launchInventory) runtimeLaunchStopped(ctx context.Context, h *runtimeCon
 		return hasCause && cause != proto.StopUnknown
 	}
 	if !h.listedSessions() && !h.isClosed(id) {
-		return false
-	}
-	if err := e.refreshTerminalHostsForRelease(ctx); err != nil {
-		return false
-	}
-	if _, live := n.agent(id); live || n.runtimeSessionLocallyHeld(id) {
 		return false
 	}
 	if cause, hasCause := h.stopCause(id); hasCause && cause != proto.StopUnknown {
@@ -117,12 +115,6 @@ func (e launchInventory) unregisteredRuntimeLaunchStopped(ctx context.Context, i
 		return false
 	}
 	if _, pending := n.runtimes.unlistedRuntimeByPrefix(id); pending {
-		return false
-	}
-	if err := e.refreshTerminalHostsForRelease(ctx); err != nil {
-		return false
-	}
-	if _, live := n.agent(id); live || n.runtimeSessionLocallyHeld(id) {
 		return false
 	}
 	if n.stopCause(id) != proto.StopUnknown {
@@ -151,7 +143,11 @@ func (e launchInventory) terminalLaunchStopped(ctx context.Context, id string, c
 	if err := n.refreshHostInventory(ctx, true); err != nil {
 		return false
 	}
-	if _, live := n.agent(id); live {
+	var stoppedAt int64
+	if st, ok := n.state.get(id); ok && st.StopCause != proto.StopUnknown {
+		stoppedAt = st.StopCauseAt
+	}
+	if n.restarting(id) || n.startingSessionAfter(id, stoppedAt) {
 		return false
 	}
 	if n.stopCause(id) != proto.StopUnknown {
@@ -177,10 +173,8 @@ func (e launchInventory) terminalLaunchStopped(ctx context.Context, id string, c
 		}
 		return false
 	}
-	if !confirmedStarted {
-		return false
-	}
-	if !n.recordsLoaded() || n.startingSession(id) || n.restarting(id) || n.runtimes.transcriptOf(id) != "" || n.desktopSession(id) {
+	if !confirmedStarted || !n.recordsLoaded() || n.startingSession(id) ||
+		n.runtimes.transcriptOf(id) != "" || n.desktopSession(id) {
 		return false
 	}
 	f, err := n.file(id)
@@ -226,39 +220,28 @@ func rpcNotFoundReason(err error) string {
 
 func (n *Node) workspaceTerminalIn(root string) bool {
 	root = realPath(root)
+	var paths []string
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	for _, layout := range n.layouts {
 		for _, pane := range layout.panes {
-			if pane.PaneID != "" && (pane.Cwd != "" && within(realPath(pane.Cwd), root) ||
-				pane.ForegroundCwd != "" && within(realPath(pane.ForegroundCwd), root)) {
-				return true
+			if pane.PaneID != "" {
+				paths = append(paths, pane.Cwd, pane.ForegroundCwd)
 			}
+		}
+	}
+	n.mu.Unlock()
+	for _, path := range paths {
+		if path != "" && within(realPath(path), root) {
+			return true
 		}
 	}
 	return false
 }
 
 func (n *Node) checkoutOwner(at string) string {
-	n.mu.Lock()
-	owner := ""
-	for id, a := range n.agents {
-		if a.AgentStatus == proto.StatusOffline {
-			continue
-		}
-		for _, dir := range []string{a.Cwd, a.ForegroundCwd} {
-			if dir != "" && within(realPath(dir), realPath(at)) {
-				owner = id
-				if name := firstOf(a.Name, a.Title); name != "" {
-					owner = name + " (" + id + ")"
-				}
-				break
-			}
-		}
-		if owner != "" {
-			break
-		}
+	id, _, name := n.workspaceAgent(at)
+	if name != "" {
+		return name + " (" + id + ")"
 	}
-	n.mu.Unlock()
-	return owner
+	return id
 }

@@ -22,7 +22,8 @@ import { recommendedPicks, refreshExecutionChannelModels } from "../lib/executio
 import { useExecutionCatalog } from "./execution/hooks";
 import { formChoice, newAgentPanel, newAgentPill, type ModelChoice } from "../lib/new-agent-panel";
 import { launcherBlock } from "../lib/launcher-health";
-import { forgetModel, modelList, readModels, subscribeModelLists, useModelLists, type ModelList } from "../lib/session-models";
+import { modelList, readModels, subscribeModelLists, useModelLists, type ModelList } from "../lib/session-models";
+import { forgetModel } from "../lib/session-model-more";
 import type { Launcher } from "../lib/types";
 import { toast } from "../ui/atoms";
 import { lazyOverlay } from "./LazyOverlay";

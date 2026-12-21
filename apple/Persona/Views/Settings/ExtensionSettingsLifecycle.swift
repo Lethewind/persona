@@ -156,9 +156,17 @@ nonisolated struct ExtensionSettingsPolicy {
     /// The state of its latest operation, the ones that ended included (to read the page again when one went through).
     var operationState: ExtensionOperation.State? { latestOperation?.state }
 
+    /// The market its upgrade comes from: its own, or the official one the hub offers when its own dropped it
+    /// (`moved_from`, #36381).
+    var upgradeMarket: String? {
+        guard let market = policy?.market else { return nil }
+        if let candidate, candidate.movedFrom == market { return candidate.market }
+        return market
+    }
+
     /// Its latest operation from its market; a rename's is under the new ID once its package was read.
     private var latestOperation: ExtensionOperation? {
-        guard let market = policy?.market else { return nil }
+        guard let market = upgradeMarket else { return nil }
         return operations.operation(for: id, market: market, manager: manager)
             ?? candidate?.renameTo.flatMap { operations.operation(for: $0, market: market, manager: manager) }
     }
@@ -219,7 +227,15 @@ nonisolated struct ExtensionSettingsPolicy {
         // A renamed extension is in its market under its new ID (#2511).
         guard let entry = catalog.plugins.first(where: { $0.market == market && $0.pluginID == id })
             ?? catalog.plugins.first(where: { $0.market == market && $0.renameFrom == id }) else {
-            throw APIError(status: 0, message: String(localized: "This extension is no longer listed in its market."))
+            // Gone from its market: the hub offers the official market's version when it moved there (#36381).
+            let upgrades = try await api.pluginUpgrades()
+            globalAuto = upgrades.auto
+            guard let moved = upgrades.upgrades.first(where: { $0.id == id && $0.movedFrom == market }) else {
+                throw APIError(status: 0, message: String(localized: "This extension is no longer listed in its market."))
+            }
+            candidate = moved
+            checked = true
+            return moved
         }
         if let problem = entry.problem, !problem.isEmpty { throw APIError(status: 0, message: problem) }
         let upgrades = try await api.pluginUpgrades()
@@ -277,7 +293,7 @@ nonisolated struct ExtensionSettingsPolicy {
 
     /// Opens the preview an operation waits on (Review Permissions on its card, the page opened again, a retry).
     func review(_ op: ExtensionOperation) async throws {
-        guard op.state == .needsConsent, let market = policy?.market,
+        guard op.state == .needsConsent, let market = upgradeMarket,
               let pv = try await operations.consentPreview(op.id, manager: op.manager) else { return }
         guard previewMatches(pv, market: market) else {
             await operations.dismiss(op.id, manager: op.manager)
@@ -304,7 +320,7 @@ nonisolated struct ExtensionSettingsPolicy {
     @discardableResult func confirmUpgrade(_ agreed: ExtensionPreview? = nil, consent: String? = nil) async -> Bool {
         guard !busy, let preview = agreed ?? preview, policy?.canCheck == true else { return false }
         if let problem = preview.confirmationProblem(at: .now) { error = problem; return false }
-        guard preview.upgrades(id), preview.market == policy?.market, preview.from == detail?.plugin.version else {
+        guard preview.upgrades(id), preview.market == upgradeMarket, preview.from == detail?.plugin.version else {
             error = String(localized: "This assistant does not provide this action.")
             return false
         }

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatNumber, t } from "../../i18n";
 import { ApiError, errorText, invalidateInFlightGets } from "../../lib/api";
+import { BASE } from "../../lib/base";
+import { codingAgentPermissionHref } from "../../lib/agent-permission-copy";
 import { SUPERVISE_PURPOSE } from "../../lib/background-supervisor";
 import { machineBelongsToManager, sameManager } from "../../lib/manager-choice";
 import { modelPurpose, type ModelConfigurationBody, type ModelPurpose } from "../../lib/model-config";
@@ -34,7 +36,6 @@ import { ModelSwitchAllCard } from "./ModelSwitchAllCard";
 import { canSwitchAll } from "../../lib/model-switch-all";
 import { ModelProfiles } from "./ModelProfiles";
 import { PurposeEditor } from "./ModelPurposeEditor";
-import { SafetyApprovalsSettings } from "./SafetyApprovalsSettings";
 import { ConfigurationManager } from "./ConfigurationManager";
 import { Group } from "./SettingsParts";
 
@@ -735,7 +736,9 @@ function ModelConfigurationForManager({
         />
       )}
 
-      <SafetyApprovalsSettings manager={manager} />
+      <a href={BASE + codingAgentPermissionHref(manager)} className="inline-flex min-h-8 items-center gap-2 rounded-control px-2 text-label text-accent-ink hover:bg-hover focus-visible:outline-accent">
+        {t("settings-agent-permissions.open_settings")}
+      </a>
 
       <div data-testid="model-config-advanced" className="mt-4 rounded-card bg-surface px-3.5 py-2.5 shadow-card">
         <DisclosureHeader

@@ -30,9 +30,13 @@ describe("the manager the assistant page shows", () => {
     expect(managerHeaderFor("/assistant/conversations")).toBe("m-1");
     expect(managerHeaderFor("/assistant?archived=1")).toBe("m-1");
     expect(managerHeaderFor("/assistant/tasks/t1/run")).toBe("m-1");
-    // the new-chat page's token calendar is the current assistant's computers' (#9506); the island's totals are not
+    // the new-chat page's token calendar and fleet live throughput are the current assistant's computers' (#9506, #36157);
+    // the island's totals and per-machine path routes stay routed by default/ownership
     expect(managerHeaderFor("/usage/days?days=280")).toBe("m-1");
     expect(managerHeaderFor("/usage/hours")).toBe("m-1");
+    expect(managerHeaderFor("/machines/live-rate")).toBe("m-1");
+    expect(managerHeaderFor("/machines/live-rate?window=10m")).toBe("m-1");
+    expect(managerHeaderFor("/machines/mac-a/usage")).toBeUndefined();
     expect(managerHeaderFor("/usage")).toBeUndefined();
     expect(managerHeaderFor("/usage/windows")).toBeUndefined();
     // the health page has no switcher; others go by ownership
@@ -43,6 +47,7 @@ describe("the manager the assistant page shows", () => {
     expect(managerHeaderFor("/inbox")).toBeUndefined();
     chooseManager("assistant");
     expect(managerHeaderFor("/assistant")).toBeUndefined();
+    expect(managerHeaderFor("/machines/live-rate?window=3m")).toBeUndefined();
   });
 
   it("follows a default that moved: picking it sends no header", () => {
@@ -287,11 +292,20 @@ describe("api", () => {
     }) as typeof fetch;
     try {
       await api("/assistant");
+      await api("/machines/live-rate?window=3m");
       chooseManager("m-1");
       await api("/assistant/conversations", { method: "POST", json: {} });
+      await api("/machines/live-rate?window=3m");
       await api("/machines");
       // picking it also reads its page again (lib/store.ts)
-      expect(seen).toEqual(["GET /assistant null", "GET /assistant m-1", "POST /assistant/conversations m-1", "GET /machines null"]);
+      expect(seen).toEqual([
+        "GET /assistant null",
+        "GET /machines/live-rate?window=3m null",
+        "GET /assistant m-1",
+        "POST /assistant/conversations m-1",
+        "GET /machines/live-rate?window=3m m-1",
+        "GET /machines null",
+      ]);
       // the health space's own requests: modules/health/reports.manager.test.ts
     } finally {
       globalThis.fetch = real;

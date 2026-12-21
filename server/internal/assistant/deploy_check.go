@@ -508,10 +508,7 @@ func (s *Service) sweepPRs(ctx context.Context, now time.Time, hub string, watch
 	if hub == "" {
 		return
 	}
-	for _, t := range s.todosOf(ctx, "*") {
-		if t.DoneAt != nil || t.Cancelled() {
-			continue
-		}
+	for _, t := range s.todosWhere(ctx, "*", func(t *Todo) bool { return t.DoneAt == nil && !t.Cancelled() }) {
 		structured := t.hasTaskRuntime()
 		urls := []string{t.PRURL}
 		if structured {

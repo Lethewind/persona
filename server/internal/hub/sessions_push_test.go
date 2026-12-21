@@ -18,6 +18,8 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/hub/sessioncache"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -236,6 +238,7 @@ func TestSessionsDeltaOverTheSocket(t *testing.T) {
 	h.machines, h.byID["box"] = append(h.machines, m), m
 	m.sessions = []proto.Session{{SessionID: "s1", Status: proto.StatusWorking, LastText: "a"},
 		{SessionID: "h1", Agent: "codex", SourceKind: "codex_history", Status: proto.StatusOffline}}
+	m.sessions[0].SetBackgroundEnded([]proto.BackgroundTask{{ID: "t1", Kind: "shell", Status: proto.BackgroundTaskStatusCompleted}})
 	srv := httptest.NewServer(h.routes())
 	defer srv.Close()
 	dial := func(query string) *websocket.Conn {
@@ -254,12 +257,11 @@ func TestSessionsDeltaOverTheSocket(t *testing.T) {
 		defer cancel()
 		for {
 			_, b, err := c.Read(ctx)
-			if err != nil {
-				t.Fatalf("waiting for %s: %v", typ, err)
-			}
+			requireThat(t, err == nil, "waiting for %s: %v", typ, err)
 			var p pushed
-			_ = json.Unmarshal(b, &p)
+			requireNoError(t, json.Unmarshal(b, &p))
 			if p.Type == typ {
+				requireThat(t, !strings.Contains(string(b), `"background_ended"`), "unexpected outcome in %s", b)
 				return p
 			}
 		}
@@ -270,12 +272,12 @@ func TestSessionsDeltaOverTheSocket(t *testing.T) {
 	if p := next(newer, "sessions"); len(p.Sessions) != 1 || p.Sessions[0].SessionID != "s1" {
 		t.Fatalf("delta snapshot %+v", p)
 	}
-	if p := next(older, "sessions"); len(p.Sessions) != 2 {
-		t.Fatalf("whole snapshot %+v", p)
-	}
-	time.Sleep(50 * time.Millisecond) // both registered
-	m.sessions = []proto.Session{{SessionID: "s1", Status: proto.StatusWorking, LastText: "b"}, m.sessions[1]}
-	h.broadcastSessions(m, h.decorated(m))
+	p := next(older, "sessions")
+	requireThat(t, p.Machine == "box" && len(p.Sessions) == 2 && p.Sessions[0].SessionID == "s1" && p.Sessions[1].SessionID == "h1", "whole snapshot %+v", p)
+	changed := h.decorated(m)
+	requireThat(t, p.Sessions[0].Manager == changed[0].Manager && len(changed[0].BackgroundEnded()) == 1, "bad manager or lost outcome")
+	changed[0].LastText = "b"
+	h.broadcastSessions(m, changed)
 	if p := next(newer, "sessions_delta"); len(p.Upsert) != 1 || p.Upsert[0].LastText != "b" {
 		t.Fatalf("delta %+v", p)
 	}
@@ -523,45 +525,42 @@ func TestEncodeKeptSizedFromLastRows(t *testing.T) {
 	}
 }
 
-// A whole list and a delta carry no background_ended (full session info only, docs/protocol/protocol.md): the rows the
-// paged index keeps for full info (raw) still do, and a session without ended work is the same bytes either way.
-func TestListedRowsLeaveBackgroundEndedOut(t *testing.T) {
-	ended := proto.Session{SessionID: "s-ended", Status: proto.StatusIdle, Agent: "agy"}
-	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	ended.SetBackgroundEnded([]proto.BackgroundTask{{ID: "t1", Kind: "shell", Command: strings.Repeat("c", 400),
-		Description: "ENDED_TASK_DESCRIPTION", StartedAt: at, EndedAt: &at, Status: proto.BackgroundTaskStatusCompleted}})
-	plain := proto.Session{SessionID: "s-plain", Status: proto.StatusWorking, LastText: "hi"}
-	list := []proto.Session{ended, plain}
+// Only the hub's white-box tests need the short names of the cache helpers.
+var (
+	sessionsMessage = sessioncache.SessionsMessage
+	forDelta        = sessioncache.ForDelta
+	sessionsDelta   = sessioncache.Delta
+	sameSessions    = sessioncache.SameRows
+	allAsIs         = sessioncache.AllAsIs
+)
 
-	m := newMachine(newTestHub(t), MachineConfig{ID: "box", Name: "Box", Kind: "local"})
-	raws := map[string]string{"s-ended": "raw-ended", "s-plain": "raw-plain"}
-	for name, enc := range map[string][]sentSession{
-		"encodeStamped":        encodeStamped(list, "mgr"),
-		"encodeKept":           m.encodeKept(list, "mgr", raws),
-		"encodeKept, kept row": m.encodeKept(list, "mgr", raws), // the second time from Machine.rows
-	} {
-		if !strings.Contains(string(enc[0].Raw), "ENDED_TASK_DESCRIPTION") {
-			t.Fatalf("%s: the full row lost background_ended: %s", name, enc[0].Raw)
+func TestEligibilityAttentionPerReader(t *testing.T) {
+	h := newTestHub(t)
+	m := newMachine(h, MachineConfig{ID: "box", Name: "Box", Kind: "local"})
+	h.machines, h.byID["box"] = append(h.machines, m), m
+	const key = "rpc-errors.agy_eligibility"
+	m.sessions = []proto.Session{{SessionID: "s1", Agent: "agy", AttentionReason: i18n.T(i18n.En, key)}}
+	app := &client{out: make(chan []byte, 16), role: roleFull, delta: true, acceptLang: i18n.Ja, have: map[string]map[string][]byte{}}
+	other := &client{out: make(chan []byte, 16), role: roleFull, acceptLang: i18n.En}
+	addTestClient(h, app, other)
+	check := func(c *client, l i18n.Lang) {
+		t.Helper()
+		if got := applyPushed(map[string]proto.Session{}, drainPushed(c))["s1"].AttentionReason; got != i18n.T(l, key) {
+			t.Fatalf("reader %s got %q", l, got)
 		}
-		if enc[1].List != nil {
-			t.Fatalf("%s: a row without ended work was encoded twice", name)
-		}
-		whole := sessionsMessage("box", enc)
-		delta, have := sessionsDelta("box", enc, nil)
-		for kind, b := range map[string][]byte{"sessions": whole, "sessions_delta": delta, "have": have["s-ended"]} {
-			if strings.Contains(string(b), "background_ended") || strings.Contains(string(b), "ENDED_TASK_DESCRIPTION") {
-				t.Fatalf("%s: %s carries background_ended: %s", name, kind, b)
-			}
-		}
-		var msg struct {
-			Sessions []proto.Session `json:"sessions"`
-		}
-		if err := json.Unmarshal(whole, &msg); err != nil || len(msg.Sessions) != 2 || msg.Sessions[0].SessionID != "s-ended" ||
-			msg.Sessions[0].Manager != "mgr" || msg.Sessions[0].Agent != "agy" || msg.Sessions[1].LastText != "hi" {
-			t.Fatalf("%s: whole list %s (%v)", name, whole, err)
-		}
-		if again, _ := sessionsDelta("box", enc, have); again != nil {
-			t.Fatalf("%s: an unchanged list sent a delta: %s", name, again)
+	}
+	h.broadcastSessions(m, m.sessions)
+	check(app, i18n.Ja)
+	check(other, i18n.En)
+	h.onClientHello(app, []byte(`{"locale":"zh-Hans"}`))
+	check(app, i18n.ZhHans)
+	for _, query := range []string{"", "?machine_id=box&session_id=s1"} {
+		req := httptest.NewRequest("GET", "/api/v1/sessions"+query, nil)
+		req.Header.Set("Accept-Language", "ja")
+		rec := httptest.NewRecorder()
+		h.listSessions(rec, req)
+		if !strings.Contains(rec.Body.String(), i18n.T(i18n.Ja, key)) {
+			t.Fatalf("reader %s: %s", query, rec.Body)
 		}
 	}
 }

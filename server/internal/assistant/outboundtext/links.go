@@ -7,6 +7,18 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
+// WebBase is where the links to the hub's web app start: hub, the public_url the hub runs with now (its hello), when
+// the hub sends one, else own, the copy the manager read from hub.json at its own start (an older hub sends none).
+// The two differ when public_url changed and only the hub was started again, and the apps open as the hub's own
+// only the links that start with the hub's (#36081). Surrounding space and a trailing "/" are dropped; "" when
+// neither says.
+func WebBase(hub, own string) string {
+	if hub = strings.TrimRight(strings.TrimSpace(hub), "/"); hub != "" {
+		return hub
+	}
+	return strings.TrimRight(strings.TrimSpace(own), "/")
+}
+
 // SameWebURL reports whether a and b refer to the same http(s) target after lowercasing scheme and
 // host and ignoring a trailing slash on the path.
 func SameWebURL(a, b string) bool {

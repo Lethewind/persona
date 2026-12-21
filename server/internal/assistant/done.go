@@ -231,8 +231,6 @@ var splitLastTurn = turnread.SplitLastTurn
 
 const userStoppedNotice = turnread.UserStoppedNotice
 
-func silentTurn(items []proto.Item) bool { return turnread.Silent(items) }
-
 // sameRequest: ask is the task's own prompt (as sent, maybe with context around it).
 func sameRequest(ask, prompt string) bool { return taskapp.SameTaskRequest(ask, prompt) }
 

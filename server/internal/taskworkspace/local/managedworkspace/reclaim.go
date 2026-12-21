@@ -17,51 +17,85 @@ const seededCacheMarkerFile = ".persona-worktree-cache"
 // ReclaimProblem checks conditions that Git's non-forced removal does not
 // fully cover. In particular, an ignored file can still be the user's work.
 func ReclaimProblem(ctx context.Context, checkout, common string) string {
+	code, _ := CheckReclaim(ctx, checkout, common)
+	return code
+}
+
+// Git protects metadata with exclusive file creation, without flock.
+func gitLock(name string) bool {
+	base, ok := strings.CutSuffix(name, ".lock")
+	if !ok {
+		return false
+	}
+	switch base {
+	case "index", "packed-refs", "config", "config.worktree", "shallow", "commondir", "gitdir":
+		return true
+	}
+	return strings.HasPrefix(base, "MERGE_RR") || strings.HasPrefix(base, "gc.") ||
+		strings.HasPrefix(base, "next-index-") || strings.HasSuffix(base, ".pid") ||
+		(base != "" && strings.Trim(base, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789-") == "")
+}
+
+// CheckReclaim returns the stable refusal code and a diagnostic without Git stderr.
+func CheckReclaim(ctx context.Context, checkout, common string) (string, string) {
 	admin, err := ReadGit(ctx, checkout, "rev-parse", "--absolute-git-dir")
-	if admin = GitPath(admin); err != nil || NoLinks(admin) != nil {
-		return "inspection_failed"
+	if err != nil {
+		return inspectionFailure(err)
+	}
+	if admin = GitPath(admin); NoLinks(admin) != nil {
+		return "inspection_failed", "invalid_git_dir"
 	}
 	for _, dir := range []string{admin, common} {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			return "inspection_failed"
+			return "inspection_failed", "read_git_dir"
 		}
 		for _, entry := range entries {
 			name := entry.Name()
-			if name == "locked" || strings.HasSuffix(name, ".lock") {
-				return "worktree_locked"
-			}
 			switch name {
+			case "locked":
+				return "worktree_locked", name
 			case "MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START", "BISECT_LOG", "sequencer", "gc.pid":
-				return "git_operation_in_progress"
+				return "git_operation_in_progress", name
+			default:
+				if strings.HasSuffix(name, ".pid") || gitLock(name) || strings.HasSuffix(name, ".lock") && (!entry.Type().IsRegular() || !advisoryIdle(filepath.Join(dir, name))) {
+					return "worktree_locked", name
+				}
 			}
 		}
 	}
 	branch, err := ReadGit(ctx, checkout, "symbolic-ref", "HEAD")
 	if err != nil {
-		return "inspection_failed"
+		return inspectionFailure(err)
 	}
 	if _, err = os.Lstat(filepath.Join(common, branch+".lock")); !errors.Is(err, os.ErrNotExist) {
-		return "worktree_locked"
+		return "worktree_locked", branch + ".lock"
 	}
-	status, err := ReadGit(ctx, checkout, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored", "--ignore-submodules=none")
-	if err != nil {
-		return "inspection_failed"
+	dependencies := make(dependencyRoots)
+	status := func(rec string) string {
+		if len(rec) < 4 || !strings.HasPrefix(rec, "!! ") {
+			return "worktree_dirty"
+		}
+		if !isSeededCacheIgnoredPath(checkout, rec[3:]) && !dependencies.generated(checkout, rec[3:]) {
+			return "worktree_ignored_files"
+		}
+		return ""
 	}
-	if problem := reclaimStatusProblem(checkout, status); problem != "" {
-		return problem
+	if code, reason := inspectRecords(ctx, checkout, status, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored", "--ignore-submodules=none"); code != "" {
+		return code, reason
 	}
-	index, err := ReadGit(ctx, checkout, "ls-files", "-v", "-z")
-	if err != nil {
-		return "inspection_failed"
-	}
-	for line := range strings.SplitSeq(index, "\x00") {
+	code, reason := inspectRecords(ctx, checkout, func(line string) string {
 		// Skip-worktree and assume-unchanged can make status hide local edits.
-		if line != "" && line[0] != 'H' {
+		if !strings.HasPrefix(line, "H ") || len(line) < 3 {
 			return "worktree_index_unverified"
 		}
+		dependencies.observeTracked(checkout, line[2:])
+		return ""
+	}, "ls-files", "-v", "-z")
+	if code == "" && !dependencies.reproducible() {
+		return "worktree_ignored_files", ""
 	}
-	return ""
+	return code, reason
 }
 
 // VerifyUpstreamHead intersects fresh remote tips with local Git ancestry.
@@ -103,30 +137,6 @@ func VerifyUpstreamHead(ctx context.Context, common, head, listing string, fetch
 		}
 	}
 	return "worktree_unmerged"
-}
-
-func reclaimStatusProblem(checkout, status string) string {
-	recs := strings.Split(status, "\x00")
-	for i := 0; i < len(recs); i++ {
-		rec := recs[i]
-		if rec == "" {
-			continue
-		}
-		if len(rec) < 4 {
-			return "worktree_dirty"
-		}
-		x, y := rec[0], rec[1]
-		if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
-			return "worktree_dirty"
-		}
-		if !strings.HasPrefix(rec, "!! ") {
-			return "worktree_dirty"
-		}
-		if !isSeededCacheIgnoredPath(checkout, rec[3:]) {
-			return "worktree_ignored_files"
-		}
-	}
-	return ""
 }
 
 func isSeededCacheIgnoredPath(checkout, rawRel string) bool {

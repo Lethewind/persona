@@ -74,7 +74,7 @@ struct ModelChanges {
                 // including a fallback's later tool call, counts beside the final answer.
                 if line.inFoldedRound { continue }
                 switch line.content {
-                case .supervision, .recaps, .row(.recap): continue
+                case .supervision, .backgroundGroup, .backgroundFold, .backgroundFoldStatus, .recaps, .row(.recap): continue
                 case .row(.notice(let item)):
                     if let r = item.modelRefusal, r.isFallback, let to = Reply(r.fallbackModel) {
                         refusals.append((index, r, to))
@@ -254,7 +254,7 @@ struct ModelChanges {
                 let line = lines[index]
                 if line.inFoldedRound { continue }
                 switch line.content {
-                case .supervision, .recaps, .row(.recap):
+                case .supervision, .backgroundGroup, .backgroundFold, .backgroundFoldStatus, .recaps, .row(.recap):
                     continue
                 case .modelChange:
                     modelChangeIndex = index

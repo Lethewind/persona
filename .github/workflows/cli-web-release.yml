@@ -60,6 +60,14 @@ jobs:
           go-version-file: server/go.mod
           cache: true
 
+      # The independent build path must not bypass the release-policy gate just because it passes
+      # no --plan: verify the append-only evidence ledger, the current policy snapshot and
+      # directed-graph reachability before spending the build matrix. publish.sh runs the same
+      # check for local/manual callers, so the two entry points cannot drift.
+      - name: Verify release policy ledger and graph reachability
+        working-directory: server
+        run: go run ./cmd/personad release policy-check
+
       - uses: actions/setup-node@v4
         with:
           node-version-file: web/.nvmrc

@@ -7,21 +7,27 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"golang.org/x/sync/semaphore"
+	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/netshape"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -608,59 +614,171 @@ func TestABroadcastSaysWhoseItIs(t *testing.T) {
 	requireThat(t, stamp == "m-0b0b0b" && item["Manager"] == "Bo", "stamp %q, item %v", stamp, item)
 }
 
-type broadcastOwnerStore struct{ *relayOwnerStore }
+type broadcastOwnerStore struct {
+	*profileManagerStore
+	calls atomic.Int32
+	gate  chan struct{}
+	fail  atomic.Bool
+}
 
-func (s broadcastOwnerStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
+func (s *broadcastOwnerStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if ctx.Err() != nil {
+		return false, ctx.Err()
 	}
-	return s.relayOwnerStore.Setting(ctx, key, out)
+	if key == managerDefaultKey {
+		s.calls.Add(1)
+		if s.gate != nil {
+			select {
+			case <-s.gate:
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+		}
+		if s.fail.Load() {
+			return false, errStoreDown
+		}
+	}
+	return s.profileManagerStore.Setting(ctx, key, out)
 }
 
 func TestBusBroadcastBackpressureAndAdmissionOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newTestHub(t)
 		ctx, cancel := context.WithCancel(t.Context())
-		h.store = broadcastOwnerStore{&relayOwnerStore{memStore: newMemStore(), busStore: &memIdents{}}}
-		c := &busConn{ctx: ctx, ident: db.BusIdentity{ID: busAssistant}, broadcasts: make(chan managerBroadcast, 1),
-			broadcastBudget: semaphore.NewWeighted(int64(h.busMaxMessage()))}
+		h.bus.idents = &broadcastOwnerStore{profileManagerStore: &profileManagerStore{settings: settingsStore{vals: map[string][]byte{}}}}
+		c := &busConn{ctx: ctx, ident: db.BusIdentity{ID: busAssistant}, broadcasts: bus.NewBroadcastQueue(1, int64(h.busMaxMessage()))}
 		h.bus.current = map[string]*busConn{busAssistant: c}
-		app := wsApp(t, h)
+		app, scoped := wsApp(t, h), &client{role: roleScoped, out: make(chan []byte, 4)}
+		h.mu.Lock()
+		h.events, h.clients[scoped] = newEventLog(), struct{}{}
+		streamBefore := h.events.stream
+		h.mu.Unlock()
 		declared := &extwire.Report{EventsDeclared: true, APIs: []extwire.APIPrefix{{Events: []string{"final_update"}}}}
 		h.keepExtReport(busAssistant, declared)
 		h.busBroadcast(c, json.RawMessage(`{"message":{"type":"final_update","i":1}}`))
 		h.keepExtReport(busAssistant, &extwire.Report{EventsDeclared: true})
 		h.busBroadcast(c, json.RawMessage(`{"message":{"type":"final_update","i":2}}`))
 		h.keepExtReport(busAssistant, declared)
-		queued := make(chan struct{})
-		go func() {
-			h.busBroadcast(c, json.RawMessage(`{"message":{"type":"health_items","i":3}}`))
-			close(queued)
-		}()
-		synctest.Wait()
-		select {
-		case <-queued:
-			t.Fatal("full queue failed to backpressure the reader")
-		default:
-		}
-		first := <-c.broadcasts
-		h.deliverManagerBroadcast(ctx, busAssistant, first)
-		c.broadcastBudget.Release(first.weight)
-		<-queued
-		h.bus.mu.Lock()
+		h.busBroadcast(c, json.RawMessage(`{"message":{"type":"health_items","i":3}}`))
 		h.bus.current[busAssistant] = &busConn{ident: c.ident}
-		h.bus.mu.Unlock()
 		h.busEvent(c, string(assistantwire.EventBroadcast), json.RawMessage(`{"message":{"type":"inbox","i":4}}`))
 		cancel()
-		close(c.broadcasts)
+		c.broadcasts.Close()
 		h.drainBroadcasts(c)
-		meshEqual(t, "widget wake after disconnect", h.live.widgets.intake.Load(), uint64(1))
-		for _, want := range []int{1, 3} {
-			var event struct{ I int }
-			requireNoError(t, json.Unmarshal(receiveWithin(t, app.out, time.Second, "accepted broadcast"), &event))
-			meshEqual(t, "broadcast sequence", event.I, want)
+		var first struct{ I int }
+		var resync proto.BroadcastResyncEvent
+		requireNoError(t, json.Unmarshal(receiveWithin(t, app.out, time.Second, "first"), &first))
+		requireNoError(t, json.Unmarshal(receiveWithin(t, app.out, time.Second, "gap"), &resync))
+		requireThat(t, h.live.widgets.intake.Load() == 1 && h.live.shownIntake == 0 && first.I == 1 && resync.Type == proto.BroadcastResyncEventType && resync.Dropped == 1 && h.events.stream != streamBefore && len(app.out) == 0 && len(scoped.out) == 0 && !scoped.dropped.Load(), "intake=%d shown=%d first=%d resync=%+v", h.live.widgets.intake.Load(), h.live.shownIntake, first.I, resync)
+	})
+	h := newTestHub(t)
+	srv := newHubServer(t, h)
+	dial := func(q string) (ws *websocket.Conn, hello map[string]any) {
+		ws, _, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/v1/ws?token="+h.cfg.Token+q, &websocket.DialOptions{HTTPHeader: http.Header{"X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}})
+		requireNoError(t, err)
+		t.Cleanup(func() { _ = ws.CloseNow() })
+		_, raw, err := ws.Read(t.Context())
+		requireNoError(t, err)
+		requireNoError(t, json.Unmarshal(raw, &hello))
+		return ws, hello
+	}
+	ws1, h1 := dial("")
+	oldStream, _ := h1["event_stream"].(string)
+	h.deliverBroadcastGap(t.Context(), busAssistant, 5, false, false)
+	var err error
+	for _, _, err = ws1.Read(t.Context()); err == nil; _, _, err = ws1.Read(t.Context()) {
+	}
+	_, h2 := dial("&event_stream=" + oldStream + "&event_seq=0")
+	requireThat(t, oldStream != "" && websocket.CloseStatus(err) == websocket.StatusGoingAway && h2["resumed"] == false && h2["event_stream"] != oldStream, "close=%v h2=%v", websocket.CloseStatus(err), h2)
+}
+
+func TestBusBroadcastDecoupledFaultInjection30s(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newTestHub(t)
+		app := wsApp(t, h)
+		app.out = make(chan []byte, 256)
+		blockDeliver, entered, cancelSeen := make(chan struct{}), make(chan struct{}), make(chan struct{}, 1)
+		var enteredOnce sync.Once
+		h.bus.onBroadcastDeliver = func() { enteredOnce.Do(func() { close(entered) }); <-blockDeliver }
+		client, _ := startBusLaneManager(t, h, netshape.Config{}, true, func(ctx context.Context, m string, _ json.RawMessage) (any, error) {
+			if m == extwire.MethodHubCall {
+				<-ctx.Done()
+				cancelSeen <- struct{}{}
+				return nil, ctx.Err()
+			}
+			return map[string]any{"got": m}, nil
+		})
+		const id = "lane-manager"
+		h.keepExtReport(id, &extwire.Report{EventsDeclared: true, APIs: []extwire.APIPrefix{{Events: []string{"ext_burst"}}}})
+		h.events = newEventLog()
+		conn, streamBefore, baseG := h.busConnOf(id), h.events.stream, runtime.NumGoroutine()
+		send := func(raw string) {
+			requireNoError(t, client.Notify(assistantwire.EventBroadcast, assistantwire.Broadcast{Message: json.RawMessage(raw)}))
 		}
-		meshEqual(t, "extra broadcasts", len(app.out), 0)
+		send(`{"type":"todos","v":0}`)
+		<-entered
+		send(`{"type":"assistant_settings","sidebar":{"unarchived":9}}`)
+		send(`{"type":"assistant_settings","general":true}`)
+		for i := range 250 {
+			s := strconv.Itoa(i + 1)
+			send(`{"type":"todos","v":` + s + `}`)
+			send(`{"type":"file_transfer","transfer":{"id":"ft-1","pct":` + s + `}}`)
+			send(`{"type":"assistant_feed","i":` + s + `}`)
+			send(`{"type":"ext_burst","i":` + s + `}`)
+		}
+		send(`{"type":"inbox"}`)
+		var echo struct{ Got string }
+		requireNoError(t, client.Call(t.Context(), bus.MethodPing, nil, nil))
+		requireNoError(t, h.callBus(t.Context(), id, "echo", nil, &echo))
+		cctx, ccancel := context.WithCancel(t.Context())
+		cancelDone := make(chan error, 1)
+		go func() { cancelDone <- h.callBus(cctx, id, extwire.MethodHubCall, extwire.HubCall{Method: "slow"}, nil) }()
+		synctest.Wait()
+		ccancel()
+		<-cancelSeen
+		<-cancelDone
+		synctest.Sleep(30 * time.Second)
+		synctest.Wait()
+		requireNoError(t, client.Call(t.Context(), bus.MethodPing, nil, nil))
+		q, qb, coal, drop, _ := conn.broadcasts.Stats()
+		requireThat(t, echo.Got == "echo" && q <= 64 && qb <= 8<<20 && coal >= 498 && drop > 0 && runtime.NumGoroutine()-baseG < 32, "bounds: echo=%q q=%d b=%d c=%d d=%d dG=%d", echo.Got, q, qb, coal, drop, runtime.NumGoroutine()-baseG)
+		close(blockDeliver)
+		synctest.Wait()
+		var gotTodos250, gotSidebar, gotGeneral, gotResync bool
+		for len(app.out) > 0 {
+			raw := <-app.out
+			gotTodos250 = gotTodos250 || (bytes.Contains(raw, []byte(`"type":"todos"`)) && bytes.Contains(raw, []byte(`"v":250`)))
+			gotSidebar = gotSidebar || (bytes.Contains(raw, []byte(`"type":"assistant_settings"`)) && bytes.Contains(raw, []byte(`"sidebar":`)))
+			gotGeneral = gotGeneral || (bytes.Contains(raw, []byte(`"type":"assistant_settings"`)) && bytes.Contains(raw, []byte(`"general":true`)))
+			gotResync = gotResync || bytes.Contains(raw, []byte(`"type":"broadcast_resync"`))
+		}
+		h.mu.Lock()
+		rotated := h.events.stream != streamBefore
+		h.mu.Unlock()
+		requireThat(t, gotTodos250 && gotSidebar && gotGeneral && gotResync && rotated, "post-unblock: %t %t %t %t %t", gotTodos250, gotSidebar, gotGeneral, gotResync, rotated)
+		h2 := newTestHub(t)
+		st := &broadcastOwnerStore{profileManagerStore: &profileManagerStore{settings: settingsStore{vals: map[string][]byte{}}, ids: map[string]bool{"m-0b0b0b": true}}}
+		h2.bus.idents = st
+		requireNoError(t, st.PutSetting(t.Context(), managerDefaultKey, "m-0b0b0b"))
+		o1, ok1 := h2.defaultOwnerForBroadcast(t.Context())
+		o2, ok2 := h2.defaultOwnerForBroadcast(t.Context())
+		requireThat(t, ok1 && ok2 && o1 == "m-0b0b0b" && o2 == "m-0b0b0b" && st.calls.Load() == 1, "cold/warm: %q %q %d", o1, o2, st.calls.Load())
+		st.gate = make(chan struct{})
+		synctest.Sleep(defaultOwnerTTL + time.Millisecond)
+		for range 5 {
+			o, ok := h2.defaultOwnerForBroadcast(t.Context())
+			requireThat(t, ok && o == "m-0b0b0b", "swr: %q %t", o, ok)
+		}
+		synctest.Wait()
+		meshEqual(t, "coalesced refresh", st.calls.Load(), int32(2))
+		h2.ownersChanged()
+		close(st.gate)
+		synctest.Wait()
+		st.gate = nil
+		st.fail.Store(true)
+		_, f1 := h2.defaultOwnerForBroadcast(t.Context())
+		_, f2 := h2.defaultOwnerForBroadcast(t.Context())
+		requireThat(t, !f1 && !f2 && st.calls.Load() == 3, "outage backoff: %t %t %d", f1, f2, st.calls.Load())
 	})
 }
 

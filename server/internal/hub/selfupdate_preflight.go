@@ -23,7 +23,6 @@ import (
 var (
 	errUpgradePreflight       = updateprogram.ErrUpgradePreflight
 	updatePreflightLimit      = updateprogram.PreflightLimit
-	hubMigrationContractCheck = updateprogram.HubMigrationContractCheck
 	migrationContractFindings = updateprogram.MigrationContractFindings
 )
 
@@ -147,7 +146,6 @@ func (u *updater) candidatePreflight(ctx context.Context, r *update.Published, b
 		SetCheckStage: u.setCheckStage,
 		Topology:      u.breakingTopology,
 		Requesters:    u.preflightRequesters,
-		NowBy:         u.nowBy,
 		UpdateActive:  u.updateActiveLocked,
 	}
 	if u.h != nil {
@@ -172,11 +170,14 @@ func activeHubPool(h *Hub) *db.DB {
 }
 
 func (u *updater) preflightRequesters(ctx context.Context) []upgradeRequester {
+	requests := []upgradeRequester{upgradeRequestedBy(ctx)}
 	u.mu.Lock()
 	job, _ := ctx.Value(updateCheckKey{}).(*updateCheckRun)
-	var requests []upgradeRequester
 	if job != nil {
-		requests = append(requests, job.requesters...)
+		requests = slices.Clone(job.requesters)
+	}
+	if u.nowBy != (upgradeRequester{}) && !slices.Contains(requests, u.nowBy) {
+		requests = append(requests, u.nowBy)
 	}
 	u.mu.Unlock()
 	return requests
@@ -231,7 +232,5 @@ func (h *Hub) LiveClients() []updateprogram.LiveClient {
 }
 
 func (u *updater) visitUpgradeClients(ctx context.Context, apps map[string]assistantwire.ClientApp, add func(string, assistantwire.ClientApp, bool, bool)) {
-	updateprogram.VisitUpgradeClients(ctx, updateprogram.PreflightDeps{
-		Inventory: u.h, Requesters: u.preflightRequesters, NowBy: u.nowBy,
-	}, apps, add)
+	updateprogram.VisitUpgradeClients(ctx, updateprogram.PreflightDeps{Inventory: u.h, Requesters: u.preflightRequesters}, apps, add)
 }

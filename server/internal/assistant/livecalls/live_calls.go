@@ -2,6 +2,7 @@ package livecalls
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -26,7 +27,9 @@ import (
 // extension's next report (at most 20 s later) brings each voice call back.
 //
 //   - A voice call is the voice extension's to report with the hub's own token (PUT …/live-calls/{id} when it starts
-//     and every 20 s, DELETE when it ends); one not reported for liveVoiceStale is over. An urgent call answered on a phone is a voice call.
+//     and every 20 s, DELETE when it ends), or with its extension token holding agents.control when its
+//     manager runs as a service of its own; one not reported for liveVoiceStale is over. An urgent call answered on a
+//     phone is a voice call.
 //   - A review meeting's call (#19127) is spoken on the device, with no voice socket: its answered report registers
 //     it and its end removes it, or liveReviewMost after it was answered at the latest.
 //   - The apps are told the list changed (live_calls) only when it does, never on a heartbeat: the hub's event log
@@ -238,11 +241,24 @@ func liveErr(w http.ResponseWriter, status int, code string) {
 	apierr.WriteCode(w, status, "live_call_"+code, i18n.Err("assistant-live_calls."+code))
 }
 
-// callReporter: r comes with the hub's own token, as the built-in voice extension on the hub's manager calls. No
-// extension token reaches these routes (none opens them: extwire.RouteScopes), so a relayed manager's voice extension,
-// whose token is its own, reports nothing and its calls are not listed; no device reports a call either.
+// errOtherManager: an extension's live-call report names a machine or session that is not its manager's
+// (docs/assistant/managers.md "Ownership"); answered 403 other_manager.
+var errOtherManager = errors.New("this extension's manager does not own it")
+
+// extensionReporter: r comes with an extension's token (not the hub's own token or a device's).
+func extensionReporter(r *http.Request) bool {
+	return r.Header.Get(assistantwire.RoleHeader) == roleExtension && r.Header.Get(assistantwire.ExtensionHeader) != ""
+}
+
+// callReporter: r comes with the hub's own token (the built-in voice extension on the hub's manager), or with an
+// extension's token that holds agents.control (extwire.RouteScopes; the hub relays an extension's request
+// here only for the routes its granted scopes open), as the built-in voice extension does when its manager runs as a
+// service of its own. No device reports a call.
 func callReporter(r *http.Request) bool {
-	return requestrole.Full(r) && r.Header.Get(extwire.HeaderDevice) == ""
+	if r.Header.Get(extwire.HeaderDevice) != "" {
+		return false
+	}
+	return requestrole.Full(r) || extensionReporter(r)
 }
 
 // ownSignedInDevice: r came from one of the owner's own signed-in apps (a full device credential, not a pairing one,
@@ -281,6 +297,16 @@ func (c *Component) putLiveCall(w http.ResponseWriter, r *http.Request) {
 	if !liveCallIDPattern.MatchString(id) || body.DeviceID == "" || body.MachineID == "" || body.SessionID == "" || body.StartedAt.IsZero() {
 		liveErr(w, http.StatusBadRequest, "invalid")
 		return
+	}
+	if extensionReporter(r) {
+		if _, ok := c.host.Device(r.Context(), string(body.MachineID)); !ok {
+			apierr.WriteCode(w, http.StatusForbidden, "other_manager", errOtherManager)
+			return
+		}
+		if _, ok := c.host.Session(r.Context(), string(body.MachineID), string(body.SessionID)); !ok {
+			apierr.WriteCode(w, http.StatusForbidden, "other_manager", errOtherManager)
+			return
+		}
 	}
 	call := assistantwire.LiveCall{ID: assistantwire.LiveCallID(id), Kind: assistantwire.LiveCallKindVoice, Device: assistantwire.OwnerDevice{ID: body.DeviceID},
 		MachineID: body.MachineID, SessionID: body.SessionID, StartedAt: body.StartedAt}

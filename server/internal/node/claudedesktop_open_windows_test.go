@@ -1,66 +1,16 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/tailscale/go-winio"
 )
-
-func TestClaudeDesktopWindowsRedirectedAppData(t *testing.T) {
-	home, data := t.TempDir(), t.TempDir()
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("LOCALAPPDATA", filepath.Join(data, "Local"))
-	t.Setenv("APPDATA", filepath.Join(data, "Roaming"))
-	dirs := claudeDesktopDirs(home)
-	for _, base := range []string{"Local", "Roaming"} {
-		if !slices.Contains(dirs, filepath.Join(data, base, "Claude-3p")) {
-			t.Fatalf("redirected %s not found in %v", base, dirs)
-		}
-	}
-}
-
-func TestOpenClaudeDesktopLinkWindows(t *testing.T) {
-	const link = "claude://claude.ai/epitaxy/local_eeeeeeee-0000-4000-8000-000000000001"
-	registered, opener := claudeDesktopLinkRegistered, shellOpenClaudeDesktop
-	t.Cleanup(func() { claudeDesktopLinkRegistered, shellOpenClaudeDesktop = registered, opener })
-	var opened []string
-	available := true
-	claudeDesktopLinkRegistered = func() bool { return available }
-	shellOpenClaudeDesktop = func(link string) error { opened = append(opened, link); return nil }
-	if err := openClaudeDesktopLink(context.Background(), link); err != nil || len(opened) != 1 || opened[0] != link {
-		t.Fatalf("open = %v, links = %v", err, opened)
-	}
-	resume := "claude://resume?session=eeeeeeee-0000-4000-8000-000000000001"
-	if err := openClaudeDesktopLink(context.Background(), resume); err != nil || len(opened) != 2 || opened[1] != resume {
-		t.Fatalf("resume = %v, links = %v", err, opened)
-	}
-	available = false
-	if err := openClaudeDesktopLink(context.Background(), link); err == nil || len(opened) != 2 {
-		t.Fatalf("unregistered handler = %v, links = %v", err, opened)
-	}
-	available = true
-	for _, bad := range []string{"https://claude.ai", "claude://claude.ai/epitaxy/local_../bad", link + "?prompt=x", resume + "&prompt=x", "claude-3p://claude.ai/epitaxy/local_eeeeeeee-0000-4000-8000-000000000001"} {
-		if err := openClaudeDesktopLink(context.Background(), bad); err == nil || len(opened) != 2 {
-			t.Errorf("invalid link %q = %v", bad, err)
-		}
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := openClaudeDesktopLink(ctx, link); !errors.Is(err, context.Canceled) || len(opened) != 2 {
-		t.Fatalf("cancelled open = %v", err)
-	}
-	failed := errors.New("handler unavailable")
-	shellOpenClaudeDesktop = func(string) error { return failed }
-	if err := openClaudeDesktopLink(context.Background(), link); !errors.Is(err, failed) {
-		t.Fatalf("handler error = %v", err)
-	}
-}
 
 func TestClaudeDesktopInboxProbeDoesNotConnectWindows(t *testing.T) {
 	name := `\\.\pipe\LOCAL\cc-msg-test-` + fakeSocketName()

@@ -29,6 +29,8 @@ nonisolated final class ProductionContinuityShadow: @unchecked Sendable {
 
     private struct Chat {
         var items: [Item] = []
+        var pendingSubscribeCursors: [Int64?] = []
+        var pendingAfterCursors: [Int64] = []
         var filling = false
         var loadingOlder = false
         var openingFolds: Set<String> = []
@@ -151,6 +153,62 @@ nonisolated final class ProductionContinuityShadow: @unchecked Sendable {
         try core().dispatch(.openChat(chat: chatID(id), snapshot: Self.snapshot(snapshot, storeKey: storeKey)))
         try flush(id, input: nil)
         try applyInitialSnapshot(id, snapshot: snapshot)
+        if let committed = snapshot.committedToSeq, committed >= 0, committed < snapshot.covered {
+            // `ChatSnapshot` carries no watermark field on the bincode wire; seed the initial watermark via an empty
+            // in-place pushed batch at `covered` so Rust starts with the same `committed_to_seq` and `stable_covered`
+            // without changing items, covered, history, has_more, loaded_once, or emitting any fetch effect.
+            let seed = WireBatch(
+                itemsJson: "[]",
+                history: snapshot.history,
+                fromSeq: Int64(snapshot.covered),
+                toSeq: Int64(snapshot.covered),
+                committedToSeq: Int64(committed),
+                backlog: false,
+                hasMore: nil,
+                moreAfter: false
+            )
+            try core().dispatch(.chat(chat: chatID(id), event: .pushed(batch: seed)))
+            try flush(id, input: nil)
+            let patch = try core().drain(chat: chatID(id))
+            guard var chat = chats[id] else { return }
+            try Self.apply(patch, to: &chat)
+            chats[id] = chat
+            effects.values.withLock { $0.removeAll { $0.id == id } }
+        }
+    }
+
+    /// Compares the actual outgoing WebSocket subscribe `since_seq` against the cursor Rust emitted on `.reconnected`.
+    @MainActor func recordSubscribeCursor(_ sinceSeq: Int?, for store: ChatStore) {
+        guard store.clearFloorSeq == nil, enabled.withLock({ $0 }) else { return }
+        let actual = sinceSeq.map(Int64.init)
+        let pointer = ObjectIdentifier(store)
+        enqueue { [weak self, weak store] in
+            guard let self, let store, let id = self.generations[pointer], self.stores[pointer]?.store === store,
+                  !self.retiredChats.contains(id), !self.failedChats.contains(id),
+                  var chat = self.chats[id], !chat.pendingSubscribeCursors.isEmpty else { return }
+            let rustSince = chat.pendingSubscribeCursors.removeFirst()
+            self.chats[id] = chat
+            if rustSince != actual {
+                self.report(id, rule: "subscribe-cursor", shape: "kind=reconnected cursor=mismatch")
+            }
+        }
+    }
+
+    /// Compares the actual outgoing HTTP catch-up `after_seq` against the cursor Rust emitted in `FetchAfter`.
+    @MainActor func recordAfterCursor(_ afterSeq: Int, for store: ChatStore) {
+        guard store.clearFloorSeq == nil, enabled.withLock({ $0 }) else { return }
+        let actual = Int64(afterSeq)
+        let pointer = ObjectIdentifier(store)
+        enqueue { [weak self, weak store] in
+            guard let self, let store, let id = self.generations[pointer], self.stores[pointer]?.store === store,
+                  !self.retiredChats.contains(id), !self.failedChats.contains(id),
+                  var chat = self.chats[id], !chat.pendingAfterCursors.isEmpty else { return }
+            let rustAfter = chat.pendingAfterCursors.removeFirst()
+            self.chats[id] = chat
+            if rustAfter != actual {
+                self.report(id, rule: "after-cursor", shape: "kind=after cursor=mismatch")
+            }
+        }
     }
 
     @MainActor func loadOlder(_ store: ChatStore) {
@@ -334,9 +392,21 @@ nonisolated final class ProductionContinuityShadow: @unchecked Sendable {
         }
         guard let input else { return }
         var requests: Set<RequestKind> = []
+        var emittedAfterCursors: [Int64] = []
+        var emittedSubscribeCursors: [Int64?] = []
         for entry in pending {
-            guard let kind = Self.requestKind(entry.effect) else { continue }
-            requests.insert(kind)
+            guard case .fetch(_, let request) = entry.effect else { continue }
+            if let kind = Self.requestKind(entry.effect) {
+                requests.insert(kind)
+            }
+            switch request {
+            case .fetchAfter(let afterSeq):
+                emittedAfterCursors.append(afterSeq)
+            case .subscribe(let sinceSeq, _):
+                emittedSubscribeCursors.append(sinceSeq)
+            case .fetchLatest, .fetchOlder, .fetchRange:
+                break
+            }
         }
         let loadingOlder = chats[id]?.loadingOlder == true
         let openingFolds = chats[id]?.openingFolds ?? []
@@ -348,6 +418,7 @@ nonisolated final class ProductionContinuityShadow: @unchecked Sendable {
         }
         if kind == .reloaded || kind == .fillCompleted || kind == .fillFailed {
             chats[id]?.filling = false
+            chats[id]?.pendingAfterCursors.removeAll()
         }
         if kind == .older || kind == .olderFailed {
             chats[id]?.loadingOlder = false
@@ -372,6 +443,12 @@ nonisolated final class ProductionContinuityShadow: @unchecked Sendable {
         }
         if let needed, !requests.contains(needed) {
             report(id, rule: "missing-request", shape: shape)
+        }
+        if kind == .reconnected, !emittedSubscribeCursors.isEmpty {
+            chats[id]?.pendingSubscribeCursors = emittedSubscribeCursors
+        }
+        if !emittedAfterCursors.isEmpty, kind != .reloaded, kind != .fillCompleted, kind != .fillFailed {
+            chats[id]?.pendingAfterCursors = emittedAfterCursors
         }
         if (kind == .latest || kind == .pushed), case .fill = input.gap, filling || requests.contains(.after) {
             chats[id]?.filling = true
@@ -492,7 +569,7 @@ nonisolated final class ProductionContinuityShadow: @unchecked Sendable {
     static func batch(_ input: NativeContinuityInput, storeKey: SessionKey) throws -> WireBatch {
         WireBatch(itemsJson: try encode(input.items, storeKey: storeKey), history: input.span.history,
                   fromSeq: input.span.from.map(Int64.init), toSeq: input.span.to.map(Int64.init),
-                  committedToSeq: nil,
+                  committedToSeq: input.span.committedToSeq.map(Int64.init),
                   backlog: input.backlog, hasMore: input.hasMore, moreAfter: input.moreAfter)
     }
 
@@ -504,7 +581,9 @@ nonisolated final class ProductionContinuityShadow: @unchecked Sendable {
         case .after: event = .after(batch: try batch(input.value, storeKey: input.storeKey))
         case .reloaded:
             event = .reloaded(items_json: try encode(input.value.items, storeKey: input.storeKey), history: input.value.span.history,
-                              to_seq: input.value.span.to.map(Int64.init), committed_to_seq: nil, has_more: input.value.hasMore ?? false)
+                              to_seq: input.value.span.to.map(Int64.init),
+                              committed_to_seq: input.value.span.committedToSeq.map(Int64.init),
+                              has_more: input.value.hasMore ?? false)
         case .older:
             event = .older(items_json: try encode(input.value.items, storeKey: input.storeKey), has_more: input.value.hasMore ?? false)
         case .range:
@@ -524,8 +603,9 @@ nonisolated final class ProductionContinuityShadow: @unchecked Sendable {
     static func shape(_ input: NativeContinuityInput) -> String {
         "kind=\(input.kind.rawValue) items=\(input.items.count) history=\(input.span.history == nil ? "unset" : "set") " +
         "from=\(input.span.from == nil ? "unset" : "set") to=\(input.span.to == nil ? "unset" : "set") " +
+        "committed=\(input.span.committedToSeq == nil ? "unset" : "set") " +
         "backlog=\(input.backlog) hasMore=\(input.hasMore.map(String.init) ?? "null") moreAfter=\(input.moreAfter) " +
-        "rangeMore=\(input.rangeMore) fold=\(input.fold == nil ? "unset" : "set")"
+        "batchMore=\(input.batchMore) rangeMore=\(input.rangeMore) fold=\(input.fold == nil ? "unset" : "set")"
     }
 }
 #endif

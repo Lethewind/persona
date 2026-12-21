@@ -13,6 +13,7 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -322,12 +323,12 @@ var preparedLifecycleEnds = []preparedLifecycleEnd{
 			return
 		}
 		ft.s.fleet.mu.Lock()
-		paused := p.prepared != nil && p.prepared.paused
+		paused := p.prepared != nil && p.prepared.Paused
 		ft.s.fleet.mu.Unlock()
 		if paused {
 			// The pause-budget timer uses this same guarded terminal path once its
 			// cumulative budget is spent; the timer itself has a separate synctest.
-			ft.s.endPreparedIf(p, "expired", "", func(a *preparedApproval) bool { return a.paused })
+			ft.s.endPreparedIf(p, "expired", "", func(a *approvaldurable.Prepared) bool { return a.Paused })
 		} else {
 			ft.s.expirePrepared(p)
 		}

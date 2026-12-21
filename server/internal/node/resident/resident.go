@@ -26,6 +26,9 @@
 package resident
 
 import (
+	"path/filepath"
+	"sync/atomic"
+
 	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/sessionexec"
 )
@@ -48,6 +51,15 @@ type Resident struct {
 	// observe the same pending questions. Its zero value is ready; New builds
 	// one explicitly for the shared kernel.
 	activeAsks hooks.ActiveAsks
+
+	// metricsEpoch issues a process-monotonic connection epoch for node metrics samples.
+	metricsEpoch atomic.Uint64
+
+	// stateDirty retains unconfirmed session state puts and found Claude dirs across reconnects.
+	stateDirty *StateDirty
+
+	// managerEpochs fences incoming non-read-only RPCs from stale manager epochs across reconnects.
+	managerEpochs *ManagerEpochFence
 }
 
 // New builds the kernel with its process-long execution directory. The
@@ -56,9 +68,15 @@ type Resident struct {
 // cross-exec hint file for Claude plugin permission CreatedAt values; pass ""
 // for an in-memory-only ledger (tests and standalone Nodes that do not exec).
 func New(permOccurrencesPath string) *Resident {
+	var managerEpochsPath string
+	if permOccurrencesPath != "" {
+		managerEpochsPath = filepath.Join(filepath.Dir(permOccurrencesPath), "manager-epochs.json")
+	}
 	return &Resident{
-		directory: sessionexec.NewDirectory(),
-		approvals: NewPermLedgerWithOccurrences(permOccurrencesPath),
+		directory:     sessionexec.NewDirectory(),
+		approvals:     NewPermLedgerWithOccurrences(permOccurrencesPath),
+		stateDirty:    NewStateDirty(),
+		managerEpochs: NewManagerEpochFence(managerEpochsPath),
 	}
 }
 
@@ -88,4 +106,28 @@ func (r *Resident) ActiveAsks() *hooks.ActiveAsks {
 		return &hooks.ActiveAsks{}
 	}
 	return &r.activeAsks
+}
+
+// NextMetricsEpoch advances and returns the process-monotonic connection epoch for metrics samples.
+func (r *Resident) NextMetricsEpoch() uint64 {
+	if r == nil {
+		return 1
+	}
+	return r.metricsEpoch.Add(1)
+}
+
+// StateDirty returns the process-long dirty-state tracker, or nil on a standalone/nil kernel.
+func (r *Resident) StateDirty() *StateDirty {
+	if r == nil {
+		return nil
+	}
+	return r.stateDirty
+}
+
+// ManagerEpochs returns the process-long manager epoch fence, or nil on a standalone/nil kernel.
+func (r *Resident) ManagerEpochs() *ManagerEpochFence {
+	if r == nil {
+		return nil
+	}
+	return r.managerEpochs
 }

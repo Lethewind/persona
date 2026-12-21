@@ -597,7 +597,7 @@ func TestLaunchExecHookIntegrationAndGuards(t *testing.T) {
 	n.setManaged([]proto.ManagedLauncher{{Name: "managed_claude"}})
 	t.Setenv(launchhook.EnvVar, wrapHook)
 
-	n.holdResume(context.Background(), hLaunch, "w1:p2", startID, claudeLaunch{Launcher: "managed_claude", managed: true, Settings: filepath.Join(personaDir(hHome), "claude-settings.json")})
+	n.holdResume(context.Background(), hLaunch, "w1:p2", startID, claudeLaunch{Launcher: "managed_claude", Managed: true, Settings: filepath.Join(personaDir(hHome), "claude-settings.json")})
 	if calls := f.calls(); len(calls) == 0 || !strings.Contains(calls[len(calls)-1].Params["resume_argv"].([]any)[1].(string), launchhook.EnvVar+"="+wrapHook) {
 		t.Fatalf("managed resume_argv missing hook env: %+v", calls)
 	}
@@ -609,7 +609,7 @@ func TestLaunchExecHookIntegrationAndGuards(t *testing.T) {
 		t.Fatalf("agy pane resume was overwritten: %q", cmd)
 	}
 	f.reset()
-	n.holdResume(context.Background(), hLaunch, "w1:p4", startID, claudeLaunch{Launcher: "managed_claude", managed: true, Settings: filepath.Join(personaDir(hHome), "bad'settings.json")})
+	n.holdResume(context.Background(), hLaunch, "w1:p4", startID, claudeLaunch{Launcher: "managed_claude", Managed: true, Settings: filepath.Join(personaDir(hHome), "bad'settings.json")})
 	if calls := f.calls(); len(calls) == 0 || !strings.Contains(calls[len(calls)-1].Params["resume_argv"].([]any)[1].(string), "refusing bare agent resume") {
 		t.Fatalf("unsayable managed resume did not report fail-closed refusal: %+v", calls)
 	}

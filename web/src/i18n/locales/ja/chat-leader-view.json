@@ -1,15 +1,4 @@
 {
-  "view_aria": "会話の表示切り替え",
-  "focused": "フォーカス",
-  "full_log": "全ログ",
-  "no_automated": "自動イベントなし",
-  "folded_count_other": "自動イベント {count} 件を折りたたみ",
-  "attention_count_other": "要確認イベント {count} 件を表示",
-  "showing_count_other": "自動イベント {count} 件をすべて表示",
-  "only_folded_hint": "主要な会話のみを表示しています。下のまとめを開くか「全ログ」に切り替えると自動記録を確認できます。",
-  "dismiss_bar": "表示切替バーを閉じる",
-  "show_bar": "上部の表示バーを表示",
-  "hide_bar": "上部の表示バーを隠す",
   "bg_fold_loading": "バックグラウンド詳細を読み込み中…",
   "bg_fold_load_failed": "バックグラウンド詳細の読み込みに失敗しました",
   "bg_fold_load_more": "さらに詳細を読み込む"

@@ -12,9 +12,53 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
 )
 
 const Command = "assistant-write-sandbox"
+
+type supportedOverrideEntry struct {
+	fn func() bool
+}
+
+var supportedOverride atomic.Pointer[supportedOverrideEntry]
+
+// Supported reports whether the host OS supports process write sandboxing.
+func Supported() bool {
+	return supported(testing.Testing())
+}
+
+func supported(inTest bool) bool {
+	if inTest {
+		if entry := supportedOverride.Load(); entry != nil && entry.fn != nil {
+			return entry.fn()
+		}
+	}
+	return supportedOS()
+}
+
+// SetSupportedForTest replaces Supported for the duration of a test and returns
+// a restore function that reinstates the previous value captured at set time.
+// It has no effect outside go test binaries and is not safe for parallel tests.
+func SetSupportedForTest(fn func() bool) func() {
+	return setSupportedForTest(testing.Testing(), fn)
+}
+
+func setSupportedForTest(inTest bool, fn func() bool) func() {
+	if !inTest {
+		return func() {}
+	}
+	next := &supportedOverrideEntry{fn: fn}
+	prev := supportedOverride.Swap(next)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			supportedOverride.CompareAndSwap(next, prev)
+		})
+	}
+}
 
 // Prefix returns the argv used before a native engine's executable.
 func Prefix(bin string, roots []string) ([]string, error) {

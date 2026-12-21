@@ -679,62 +679,261 @@ def affected_commands(packages, database_file, partitions, guards, race=False, v
     return runs
 
 
-def run_commands(runs, results, max_procs=0):
+PANIC_FOLLOW_UPS = 3
+_PANIC_MARKER = "panic: "
+_PANIC_HUNG = re.compile(r"panic: test timed out: ((?:Test|Example|Fuzz)\w*)")
+_PANIC_GOROUTINE = re.compile(r"panic: (?:Fail|Log|Skip)(?:f|Now)? in goroutine after ((?:Test|Example|Fuzz)\w*)")
+_PANIC_RUNNING = re.compile(r"^\s+((?:Test|Example|Fuzz)\w*) \(")
+
+
+def _split_go_test_command(command):
+    """Split a shard command into (prefix_before_go, go_test_flags, run_pattern, packages)."""
+    try:
+        go_idx = command.index("go")
+    except ValueError:
+        return None
+    if go_idx + 1 >= len(command) or command[go_idx + 1] != "test":
+        return None
+    prefix = list(command[:go_idx])
+    rest = list(command[go_idx + 2:])
+    flags = []
+    packages = []
+    run_pattern = None
+    value_flags = {"-p", "-tags", "-run", "-skip", "-timeout", "-count", "-vet", "-gcflags", "-ldflags"}
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        if tok == "-run" and i + 1 < len(rest):
+            run_pattern = rest[i + 1]
+            i += 2
+            continue
+        if tok.startswith("-run="):
+            run_pattern = tok[len("-run="):]
+            i += 1
+            continue
+        if tok in value_flags and i + 1 < len(rest):
+            flags.extend((tok, rest[i + 1]))
+            i += 2
+            continue
+        if tok.startswith("-"):
+            flags.append(tok)
+            i += 1
+            continue
+        packages.append(tok)
+        i += 1
+    return prefix, flags, run_pattern, packages
+
+
+def _exact_list_tests(pattern):
+    if pattern and pattern.startswith("^(") and pattern.endswith(")$"):
+        body = pattern[2:-2]
+        return body.split("|") if body else []
+    return None
+
+
+def _build_listing_flags(flags):
+    """Keep only build-affecting flags for `go test -list .* <pkg>`."""
+    keep_value = {"-tags", "-gcflags", "-ldflags", "-vet"}
+    keep_bool = {"-race", "-trimpath"}
+    out = []
+    i = 0
+    while i < len(flags):
+        tok = flags[i]
+        name = tok.split("=", 1)[0]
+        if "=" not in tok and name in keep_value and i + 1 < len(flags):
+            out.extend((tok, flags[i + 1]))
+            i += 2
+            continue
+        if name in keep_value or name in keep_bool:
+            out.append(tok)
+        i += 1
+    return out
+
+
+def _list_package_tests_for_command(command, package):
+    parts = _split_go_test_command(command)
+    if parts is None:
+        return []
+    prefix, flags, _, _ = parts
+    list_flags = _build_listing_flags(flags)
+    cmd = [*prefix, "go", "test", *list_flags, "-list", ".*", package]
+    output = capture_grouped(cmd, timeout=listing_timeout_seconds(), cwd=ROOT / "server",
+                             label=f"list tests of {package} after panic")
+    return go_partitions.names(output)
+
+
+def _chunked_patterns(remaining, package):
+    count = 1
+    while True:
+        try:
+            return go_partitions.patterns(remaining, count, package)
+        except ValueError as err:
+            if "too long" not in str(err) or count >= len(remaining):
+                raise
+            count += 1
+
+
+def _follow_up_commands(command, panicked_packages, list_tests):
+    """Build fresh-process follow-up commands for every package in command that panicked with unrun tests."""
+    parts = _split_go_test_command(command)
+    if parts is None:
+        return []
+    prefix, flags, run_pattern, _ = parts
+    listed_from_run = _exact_list_tests(run_pattern)
+    follow_ups = []
+    for pkg, (done, culprits) in sorted(panicked_packages.items()):
+        if listed_from_run is not None:
+            all_tests = listed_from_run
+        else:
+            try:
+                all_tests = list_tests(command, pkg)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
+                continue
+        remaining = [name for name in all_tests if name not in done and name not in culprits]
+        if not remaining:
+            continue
+        for pat in _chunked_patterns(remaining, pkg):
+            follow_ups.append([*prefix, "go", "test", *flags, "-run", pat, pkg])
+    return follow_ups
+
+
+def _record_panic_event(pkg_states, event):
+    pkg = event.get("Package", "")
+    if not pkg:
+        return
+    state = pkg_states.setdefault(pkg, {
+        "started": set(), "done": set(), "culprits": set(),
+        "saw_panic": False, "running": False, "failed": False, "build_failed": False,
+    })
+    test = event.get("Test", "")
+    action = event.get("Action", "")
+    if test and "/" not in test:
+        if action == "run":
+            state["started"].add(test)
+        elif action in ("pass", "fail", "skip"):
+            state["done"].add(test)
+    elif action == "fail" and not test:
+        state["failed"] = True
+        if event.get("FailedBuild"):
+            state["build_failed"] = True
+    text = event.get("Output", "")
+    if text:
+        if _PANIC_MARKER in text:
+            state["saw_panic"] = True
+        state["culprits"].update(_PANIC_HUNG.findall(text))
+        state["culprits"].update(_PANIC_GOROUTINE.findall(text))
+        if "running tests:" in text:
+            state["running"] = True
+        elif state["running"] and _PANIC_RUNNING.match(text):
+            state["culprits"].add(_PANIC_RUNNING.match(text).group(1))
+
+
+def _panicked_packages(pkg_states):
+    out = {}
+    for pkg, state in pkg_states.items():
+        if not state["failed"] or state["build_failed"]:
+            continue
+        unfinished_started = state["started"] - state["done"]
+        if not state["saw_panic"] and not unfinished_started:
+            continue
+        out[pkg] = (state["done"], state["culprits"] | unfinished_started)
+    return out
+
+
+def run_commands(runs, results, max_procs=0, list_tests=None):
     """Execute go test command lines, streaming JSON events into results. max_procs=0 runs all commands at once; a
     positive value caps concurrent go test processes (useful for high-partition -race runs on shared hosts). Every
-    worker is its own process group and every exit/error/interrupt path reaps the whole group."""
+    worker is its own process group and every exit/error/interrupt path reaps the whole group.
+
+    If any package run (partitioned or non-partitioned) ends early with a panic, its tests that never ran are
+    executed in fresh processes up to PANIC_FOLLOW_UPS rounds so one panic never hides later test results, while
+    keeping the overall exit status non-zero."""
     if not runs:
         return 0
+    list_tests = list_tests or _list_package_tests_for_command
     lock = threading.Lock()
     active = set()
+    process_counter = 0
 
-    def execute(item):
-        index, command = item
-        process = spawn_group(command, cwd=ROOT / "server", stdout=subprocess.PIPE, text=True)
-        with lock:
-            active.add(process)
-        try:
-            for line in process.stdout:
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    with lock:
-                        print(line, end="", flush=True)
-                    continue
-                with lock:
-                    text = results.take(event, index)
-                    if text is not None:
-                        print(text, end="", flush=True)
-            return process.wait()
-        finally:
-            process.stdout.close()
-            # reap_group is idempotent: on a normal exit it only unregisters the tracked process; on a still-live
-            # worker it TERM/KILLs the whole group. This runs on every exit path, including a worker exception.
-            reap_group(process)
+    def execute_wave(wave_runs):
+        nonlocal process_counter
+        wave_states = [{} for _ in wave_runs]
+
+        def execute(item):
+            wave_idx, proc_idx, command = item
+            process = spawn_group(command, cwd=ROOT / "server", stdout=subprocess.PIPE, text=True)
             with lock:
-                active.discard(process)
+                active.add(process)
+            try:
+                for line in process.stdout:
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        with lock:
+                            print(line, end="", flush=True)
+                        continue
+                    _record_panic_event(wave_states[wave_idx], event)
+                    with lock:
+                        text = results.take(event, proc_idx)
+                        if text is not None:
+                            print(text, end="", flush=True)
+                return process.wait()
+            finally:
+                process.stdout.close()
+                # reap_group is idempotent: on a normal exit it only unregisters the tracked process; on a still-live
+                # worker it TERM/KILLs the whole group. This runs on every exit path, including a worker exception.
+                reap_group(process)
+                with lock:
+                    active.discard(process)
 
-    workers = len(runs) if max_procs <= 0 else min(max_procs, len(runs))
-    pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
-    try:
+        indexed = []
+        for wave_idx, command in enumerate(wave_runs):
+            indexed.append((wave_idx, process_counter, command))
+            process_counter += 1
+
+        workers = len(wave_runs) if max_procs <= 0 else min(max_procs, len(wave_runs))
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
         try:
-            codes = list(pool.map(execute, enumerate(runs)))
-        except BaseException:
-            # Ctrl-C or a worker failure must reap the still-running shard groups now; the pool's default shutdown
-            # would wait on the workers while their go test trees keep running.
+            try:
+                codes = list(pool.map(execute, indexed))
+            except BaseException:
+                # Ctrl-C or a worker failure must reap the still-running shard groups now; the pool's default shutdown
+                # would wait on the workers while their go test trees keep running.
+                with lock:
+                    remaining = list(active)
+                for process in remaining:
+                    reap_group(process)
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
+            pool.shutdown(wait=True)
+            return next((code for code in codes if code), 0), wave_states
+        finally:
             with lock:
                 remaining = list(active)
             for process in remaining:
                 reap_group(process)
-            pool.shutdown(wait=False, cancel_futures=True)
-            raise
-        pool.shutdown(wait=True)
-        return next((code for code in codes if code), 0)
-    finally:
-        with lock:
-            remaining = list(active)
-        for process in remaining:
-            reap_group(process)
+
+    status, wave_states = execute_wave(runs)
+    current_runs = runs
+    for _ in range(PANIC_FOLLOW_UPS):
+        next_runs = []
+        for command, states in zip(current_runs, wave_states):
+            panicked = _panicked_packages(states)
+            if panicked:
+                next_runs.extend(_follow_up_commands(command, panicked, list_tests))
+        if not next_runs:
+            break
+        remaining_tests = sum(
+            len(_exact_list_tests(_split_go_test_command(c)[2]) or ())
+            for c in next_runs if _split_go_test_command(c) is not None
+        )
+        print(f"server-shards: a panic ended {len(next_runs)} package run(s) early; "
+              f"running their {remaining_tests} test(s) that never ran in fresh processes", flush=True)
+        more_status, wave_states = execute_wave(next_runs)
+        if status == 0 and more_status != 0:
+            status = more_status
+        current_runs = next_runs
+    return status
 
 
 def run_main():

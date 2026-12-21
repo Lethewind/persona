@@ -132,7 +132,7 @@ func TestChainCardsReachABusyRungInItsTurn(t *testing.T) {
 		msg := routedCardRelay(ix, cardAgentPermission, held, prompts.RoutedCard{})
 		msg.CardRouted = true
 		cards, queue = append(cards, p), append(queue, msg)
-		s.a2aInTurn.Hold("research", "card:"+id, time.Now(), inTurnNote{card: id, at: msg.At, text: "card " + id, relayed: true})
+		s.a2aInTurn.Hold("research", "card:"+id, time.Now(), inTurnNote{Card: id, At: msg.At, Text: "card " + id, Relayed: true})
 	}
 	s.relays.mu.Lock()
 	s.relayLocked(context.Background())
@@ -403,8 +403,9 @@ func TestCapabilityDecidesBeforeACard(t *testing.T) {
 		{"web read", card("by-main", proto.IxPermission, "WebFetch", `{"url":"https://example.com"}`), true},
 		{"report", card("by-main", proto.IxPermission, "mcp__persona__a2a_report", `{}`), true},
 		{"report with no supervisor", card("by-main", proto.IxPermission, "mcp__persona__report_to_supervisor", `{}`), false},
-		{"read-only command", card("by-main", proto.IxPermission, "Bash", `{"command":"ls"}`), true},
-		{"drifted loop", proto.Interaction{MachineID: "box", SessionID: "by-main", Kind: proto.IxPermission, ToolName: "Bash", Cwd: "other", LoopPathsVerified: true, ToolInput: json.RawMessage(`{"command":"for f in a; do cat $f; done"}`)}, false},
+		{"read-only command", proto.Interaction{MachineID: "box", SessionID: "by-main", Kind: proto.IxPermission, ToolName: "Bash", ReadPathsVerified: true, ToolInput: json.RawMessage(`{"command":"ls"}`)}, true},
+		{"read-only command the computer did not check", card("by-main", proto.IxPermission, "Bash", `{"command":"ls"}`), false},
+		{"drifted loop", proto.Interaction{MachineID: "box", SessionID: "by-main", Kind: proto.IxPermission, ToolName: "Bash", Cwd: "other", LoopPathsVerified: true, ReadPathsVerified: true, ToolInput: json.RawMessage(`{"command":"for f in a; do cat $f; done"}`)}, false},
 		{"unverified command", proto.Interaction{MachineID: "box", SessionID: "by-main", Kind: proto.IxPermission, ToolName: "Bash", Cwd: "project", WorkspaceWriteVerified: true, ToolInput: json.RawMessage(`{"command":"rm file"}`)}, false},
 		{"external claims", proto.Interaction{MachineID: "box", SessionID: "by-main", Kind: proto.IxPermission, Agent: "codex", ToolName: "Edit", Cwd: "project", LoopPathsVerified: true, WorkspaceWriteVerified: true, ToolInput: json.RawMessage(`{"file_path":"draft"}`)}, false},
 		{"verified edit", proto.Interaction{MachineID: "box", SessionID: "by-main", Kind: proto.IxPermission, ToolName: "Edit", Cwd: "project", ToolInput: json.RawMessage(`{"file_path":"a.go"}`), WorkspaceWriteVerified: true}, true},
@@ -412,7 +413,7 @@ func TestCapabilityDecidesBeforeACard(t *testing.T) {
 		{"plan", card("by-main", proto.IxPlan, "ExitPlanMode", `{}`), false},
 		{"started by hand", card("by-hand", proto.IxPermission, "WebFetch", `{"url":"https://example.com"}`), false},
 	} {
-		r, decided, err := s.capabilityDecide(ctx, tc.ix)
+		r, decided, err := s.capabilityDecide(ctx, tc.ix, new(bool))
 		if err != nil || decided != tc.decided {
 			t.Errorf("%s: decided=%v err=%v, want decided=%v", tc.name, decided, err, tc.decided)
 			continue

@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"github.com/nwverse/persona/server/internal/assistant/loadadmit"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -75,7 +76,12 @@ type placementHit struct {
 
 type placementKey struct{}
 type placementBindKey struct{}
-type placementTaskKey struct{}
+
+// placementTaskKey is an alias of the shared wire key so the root placement
+// read and every launch writer (including the a2ahop engine) use the identical
+// context-key type. A package-local duplicate would not compare equal and the
+// task id would be lost.
+type placementTaskKey = assistantwire.PlacementTaskKey
 
 func newPlacement(machine, mode string) *placement {
 	p := &placement{ID: randomHex(16), At: time.Now().UTC(), PolicyVersion: 1, Mode: mode, Status: placementStatusPending, Requested: machine, ReasonKey: "requested_machine"}
@@ -327,7 +333,7 @@ func (s *Service) beginPlacementBind(ctx context.Context, machine string, raw js
 			Resume   string `json:"resume_session_id"`
 		}
 		_ = json.Unmarshal(raw, &target)
-		taskID, _ := ctx.Value(placementTaskKey{}).(string)
+		taskID := assistantwire.PlacementTaskFromContext(ctx)
 		p.TaskID = firstNonEmpty(taskID, p.TaskID, target.TodoID)
 		if p.TaskID == "" && target.Resume != "" {
 			if todo, ok := s.todoOfSession(ctx, machine, target.Resume); ok {
@@ -491,7 +497,7 @@ func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementSt
 	if stage == placementPlan && movable && !admissionline.SharedLimit(violation) {
 		if from, ok := s.machineByName(ctx, t.Machine); ok {
 			firstBlocked := ""
-			for _, ranked := range s.rankedAdmissionCandidates(ctx, from.ID, nil, lim.Workload) {
+			for _, ranked := range s.rankedAdmissionCandidates(placementrank.WithManifestConstraints(ctx, t.PlacementConstraints), from.ID, nil, lim.Workload) {
 				alt := ranked.d
 				if !t.canReroute() && s.isHubDevice(ctx, alt) {
 					continue // spill-only movement keeps the hub excluded; ordinary flexible fallback is unchanged

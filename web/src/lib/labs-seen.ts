@@ -5,6 +5,7 @@ import { feedCacheScope, scopedKey } from "./feed-cache";
 import { LABS_CATALOG, isUnseenLab, type LabId } from "./labs-catalog";
 import { readTerminalRenderer, subscribeTerminalLocalOutput, subscribeTerminalRenderer, terminalLocalOutputEnabled } from "./labs";
 import { useShownManager } from "./manager-choice";
+import { settledAdvancedFeatureIds } from "./settings/feature-targets";
 import { useStore } from "./store";
 import type { AssistantInfo } from "./types";
 
@@ -104,6 +105,11 @@ export function useHasUnseenLabs(): boolean {
   const manager = useShownManager();
   const legacy = useStore(({ assistant, labsSeen }) => labsProfileMatches(assistant, manager) && labsSeen === null);
   const { fallback, waiting, terminal } = useLabsInputs(manager, legacy);
-  return useStore(({ assistant, labsSeen }) => labsSeen !== undefined && labsProfileMatches(assistant, manager)
-    && LABS_CATALOG.some((id) => isUnseenLab(id, assistant, terminal, labsSeen ?? fallback, waiting)));
+  return useStore(({ assistant, labsSeen }) => {
+    if (labsSeen === undefined || !labsProfileMatches(assistant, manager)) return false;
+    // Settled experiments no longer have a Labs card, so they must not keep the Labs dot alive.
+    const settled = settledAdvancedFeatureIds(assistant.features);
+    return LABS_CATALOG.some((id) => !settled.has(id)
+      && isUnseenLab(id, assistant, terminal, labsSeen ?? fallback, waiting));
+  });
 }

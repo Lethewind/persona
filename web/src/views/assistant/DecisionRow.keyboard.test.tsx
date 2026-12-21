@@ -78,6 +78,33 @@ async function activate(button: HTMLButtonElement, key: "Enter" | " ") {
 }
 
 describe("Keyboard navigation on a Needs you decision", () => {
+  it.each([["/another", "v1"], ["/demo", "v2"], ["/demo", "v1"]])("resets a one-time override on a new offer for %s at %s", async (workspace, revision) => {
+    const repair = (workspace: string, revision: string): TodoAsk => ({
+      ...ask, recommend: "Start", options: [
+        { label: "Start", leads_to: "Apply fixes", grants_execute: true,
+          execution_permission: { mode: "auto", source: "agent", workspace, revision, allowed_modes: ["auto", "default"] } },
+        { label: "Stop", leads_to: "" },
+      ],
+    });
+    render({ ask: repair("/demo", "v1") });
+    act(() => host.querySelector<HTMLButtonElement>("[data-execution-adjust]")!.click());
+    const picker = host.querySelector<HTMLSelectElement>("[data-execution-picker]")!;
+    act(() => {
+      picker.focus();
+      picker.value = "default";
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(press(picker, "ArrowUp")).toBe(false);
+    expect(acceptBrief).not.toHaveBeenCalled();
+    if (workspace === "/demo" && revision === "v1") render({ ask: repair("/demo", "intermediate") });
+    render({ ask: repair(workspace, revision) });
+    expect(host.querySelector("[data-execution-picker]")).toBeNull();
+    act(() => buttons()[1].focus());
+    expect(press(buttons()[1], "1")).toBe(true);
+    await activate(buttons()[0], "Enter");
+    expect(acceptBrief).toHaveBeenCalledExactlyOnceWith(todo.id, ask.asked_at, { option: "Start", execution_mode: "auto", execution_revision: revision });
+  });
+
   it("only takes an explicit visible recommendation from the open question, with its usual confirmation", async () => {
     for (const recommend of [undefined, "Friday"]) { // missing or in overflow
       const row = openQuestion(recommend);

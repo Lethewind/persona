@@ -1,18 +1,18 @@
 package node
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
+	larkgate "github.com/nwverse/persona/server/internal/larkgate"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
 // spaceMain is PERSONA_SPACE outside any space: the assistant's main conversations and the ones beside them.
@@ -116,8 +116,8 @@ func (n *Node) assistantLarkEnvWithLease(cwd, session string, sessionScoped bool
 		if !safeCommandName(g.Command) || g.Script == "" {
 			continue
 		}
-		script := filepath.Join(skills, filepath.FromSlash(g.Script))
-		if !fileExists(script) || !strings.HasPrefix(filepath.Clean(script), filepath.Clean(skills)+string(os.PathSeparator)) {
+		script := n.gateScript(cwd, &g)
+		if script == "" {
 			continue
 		}
 		wrapper := gateCommandWrapper(g, script)
@@ -129,7 +129,7 @@ func (n *Node) assistantLarkEnvWithLease(cwd, session string, sessionScoped bool
 			for _, s := range g.Secret {
 				held[s] = true
 			}
-			for _, m := range gateAuthRef.FindAllStringSubmatch(g.Auth.Value, -1) {
+			for _, m := range nodekit.GateAuthRef.FindAllStringSubmatch(g.Auth.Value, -1) {
 				held[m[1]] = true
 			}
 			if g.Relay && g.SocketEnv != "" {
@@ -217,29 +217,12 @@ func (n *Node) assistantLarkEnvWithLease(cwd, session string, sessionScoped bool
 }
 
 // Only the two historical Persona headers identify a managed lark-cli script.
-func removeLarkCLIWrapper(path string) {
-	b, err := os.ReadFile(path)
-	if err != nil || bytes.IndexByte(b, 0) >= 0 || !utf8.Valid(b) {
-		return
-	}
-	for line := range bytes.Lines(b) {
-		if bytes.HasPrefix(line, []byte("# lark-cli as manager.json")) ||
-			bytes.HasPrefix(line, []byte("# lark-cli runtime approval; not a credential sandbox.")) {
-			_ = os.Remove(path)
-			return
-		}
-	}
-}
+func removeLarkCLIWrapper(path string) { larkgate.RemoveLegacyLarkCLIWrapper(path) }
 
-const gateWrapperMark = "# a skill's gated command"
-
-// legacyWrapperMark is in the wrapper an older node wrote for the one gated command it had, before gates were the
-// extensions' ("# <helper> (<skill>), on the assistant's PATH (node/larkgate.go)."): it goes like any gone gate's.
-const legacyWrapperMark = ", on the assistant's PATH (node/larkgate.go)."
+// gateWrapperMark / legacyWrapperMark are defined with the shared wrapper rules
+// in larkgate_usage.go (W10-1d2) and re-exported from internal/larkgate.
 
 var envName = lazyre.New(`^[A-Z_][A-Z0-9_]*$`)
 
 // safeCommandName: a plain file name for a command on PATH.
-func safeCommandName(s string) bool {
-	return commandNameRe.MatchString(s) && s != "lark-cli"
-}
+func safeCommandName(s string) bool { return larkgate.SafeCommandName(s) }

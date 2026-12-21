@@ -311,63 +311,38 @@ func orcaFakePane(handle string) string {
 	return fmt.Sprintf("tab_%d:leaf_%d", idx, idx)
 }
 
-// A stopped TRAE CLI session resumes in Orca as on herdr (#17044): a new terminal in the worktree holding its
-// directory, `cd` there, `<launcher> resume <id>`; the start waits for that TRAE CLI to show the session in the
-// terminal. Before #17044 it was refused (orca_resume).
-func TestOrcaResumesAStoppedTraex(t *testing.T) {
-	n, _, o, procs, home := orcaNode(t)
+// A stopped TRAE CLI session keeps its read-only history and identity, but the main repository no longer resumes it in
+// a terminal: active TRAE runs on the runtime/remote-driver extension. session.start therefore refuses with the
+// generic unsupported-family error and creates no terminal or typed resume command (W7-3c).
+func TestOrcaRefusesToResumeRetiredTraex(t *testing.T) {
+	n, _, o, _, home := orcaNode(t)
 	n.shellSettled = true
 	cwd := mkdir(t, filepath.Join(home, "proj"))
 	o.SetWorktrees(orcarttest.Worktree("wt-proj", cwd, "refs/heads/main"))
-	const id, pid = "01a00000-0000-7000-8000-0000000000e1", 5151
+	const id = "01a00000-0000-7000-8000-0000000000e1"
 	writeMetaRollout(t, n.traexHome(), id, `{"id":"`+id+`","cwd":"`+cwd+`"}`, time.Now().Add(-time.Hour))
 	n.state.put(id, sessionState{Launcher: traexAgent, Cwd: cwd, Pane: "orca:tabOld:leafOld", StartedAt: time.Now().Add(-time.Hour)})
-	withProcessArgvStub(t, func(p int) ([]string, error) {
-		if p == pid {
-			return []string{traexAgent, "resume", id}, nil
-		}
-		return nil, os.ErrNotExist
-	})
-	var mu sync.Mutex
 	var typed []string
 	o.Handle("terminal.send", func(p map[string]any) any {
 		text, _ := p["text"].(string)
 		handle, _ := p["terminal"].(string)
 		_, line, _ := strings.Cut(strings.TrimSuffix(text, "\r"), " && ")
 		if cmd, ok := startFileCommand(line); ok {
-			mu.Lock()
 			typed = append(typed, cmd)
-			mu.Unlock()
-			if pane := orcaFakePane(handle); pane != "" && strings.Contains(cmd, "resume") {
-				procs.set(pane, orcaProc{pid: pid, agent: traexAgent, start: time.Now()})
-			}
 		}
 		return map[string]any{"send": map[string]any{"handle": handle, "accepted": true, "bytesWritten": len(text)}}
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	res, err := requestCtx(t, ctx, n, "session.start", map[string]any{"resume_session_id": id})
-	if err != nil {
-		mu.Lock()
-		defer mu.Unlock()
-		t.Fatalf("resume: %v (typed %q, calls %v)", err, typed, o.Trace("terminal.create", "terminal.send"))
+	_, err := requestCtx(t, ctx, n, "session.start", map[string]any{"resume_session_id": id})
+	if err == nil || !strings.Contains(err.Error(), `unsupported agent type "traex"`) {
+		t.Fatalf("resume error = %v, want the retired-traex unsupported-family refusal", err)
 	}
-	if s, _ := res["session"].(map[string]any); s == nil || s["session_id"] != id || s["pane_id"] != "orca:tab_1:leaf_1" {
-		t.Errorf("session = %v", res["session"])
+	if calls := o.Trace("terminal.create"); len(calls) != 0 {
+		t.Errorf("terminal.create after a refused TRAE resume: %v", calls)
 	}
-	if c := o.Trace("terminal.create"); len(c) != 1 || !strings.Contains(c[0], `"worktree":"id:wt-proj"`) {
-		t.Errorf("terminal.create %v", c)
-	}
-	if s := strings.Join(o.Trace("terminal.send"), "\n"); !strings.Contains(s, "cd -- "+shellQuote(cwd)) {
-		t.Errorf("not started in the session's directory: %s", s)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(typed) != 1 || !strings.Contains(typed[0], traexAgent+" resume "+shellQuote(id)) {
-		t.Errorf("typed %q", typed)
-	}
-	if st, _ := n.state.get(id); st.Pane != "orca:tab_1:leaf_1" || st.Launcher != traexAgent || st.Cwd != cwd {
-		t.Errorf("state = %+v", st)
+	if len(typed) != 0 {
+		t.Errorf("typed a resume command after refusal: %q", typed)
 	}
 }
 

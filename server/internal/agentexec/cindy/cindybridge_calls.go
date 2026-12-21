@@ -14,6 +14,9 @@ import (
 )
 
 func (b *cindyBridge) request(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	if method == "runtime.check_idle" {
+		return map[string]bool{"idle": b.checkIdle(ctx) && ctx.Err() == nil}, nil
+	}
 	var p struct {
 		SessionID      string        `json:"session_id"`
 		Limit          int           `json:"limit"`

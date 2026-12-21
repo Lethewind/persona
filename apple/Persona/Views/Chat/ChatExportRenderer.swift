@@ -1012,12 +1012,11 @@ struct ExportMathText: View {
     var markdown: String
     var dark = false
     var scale: CGFloat = 2
-    /// How much of a formula's picture is under its baseline (KaTeX's strut, about a quarter of an em of its height).
-    static let depth: CGFloat = 0.2
 
     var body: some View {
         segments.reduce(Text(verbatim: "")) { $0 + $1 }
             .font(Theme.Font.secondary)
+            .textRenderer(InlineFormulaBaselines()) // it holds formulas
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -1031,8 +1030,8 @@ struct ExportMathText: View {
             out.append(words(rest[..<open.lowerBound]))
             let tex = String(rest[hit.upperBound..<close]).removingPercentEncoding ?? ""
             if let img = MarkdownRenderer.shared.cached(.inlineMath, tex, dark: false, points: ExportRenderedFence.textPoints) {
-                // KaTeX's box reaches below the baseline: set it down by that much, or it rides above the words.
-                out.append(Text(Image(uiImage: img).renderingMode(.template)).baselineOffset(-img.size.height * Self.depth))
+                // On the words' baseline (`InlineFormula`, `InlineFormulaBaselines` above).
+                out.append(Text(InlineFormula.lineImage(img, points: ExportRenderedFence.textPoints)))
             } else {
                 out.append(Text(verbatim: tex).font(Theme.Font.code))
             }

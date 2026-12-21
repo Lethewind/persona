@@ -507,9 +507,6 @@ func TestStartModeAgentTypesMatchTheNode(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			startLine := "HERDR_AGENT="
-			if kind == traexAgent {
-				startLine = "model_reasoning_effort=high"
-			}
 			f.after(func(c herdrCall) {
 				if c.Method == "pane.send_input" && strings.Contains(c.String(), startLine) {
 					cancel() // the start went through to the agent's command: that is all this asks
@@ -524,9 +521,9 @@ func TestStartModeAgentTypesMatchTheNode(t *testing.T) {
 			switch {
 			case work == none:
 				t.Fatalf("%s: in proto.WorkAgentTypes %v, in proto.NoModeAgentTypes %v: want exactly one", kind, work, none)
-			case kind == ompAgent && !refused:
+			case (kind == ompAgent || kind == traexAgent) && !refused:
 				t.Fatalf("%s with an effort: the node did not refuse it (%v)", kind, err)
-			case (work || kind == traexAgent) && (refused || !ran):
+			case work && (refused || !ran):
 				t.Fatalf("%s with an effort: the node did not start it (%v)", kind, err)
 			}
 		})

@@ -2,9 +2,6 @@ package assistant
 
 import (
 	"context"
-	"net"
-	"net/url"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
@@ -16,56 +13,27 @@ import (
 // skips repository/git-origin lookups completely and preserves existing behavior with zero extra RPCs.
 func (s *Service) anySharedBranchRepository(ctx context.Context) (repositoryDocument, bool) {
 	doc, err := s.repositoryDocument(ctx)
-	if err != nil {
+	if err != nil || !repository.HasSharedBranchWorkflow(len(doc.Repositories), func(i int) string { return doc.Repositories[i].TaskWorkflow }) {
 		return repositoryDocument{}, false
 	}
-	for _, b := range doc.Repositories {
-		if b.TaskWorkflow == repository.TaskWorkflowSharedBranch {
-			return doc, true
-		}
-	}
-	return repositoryDocument{}, false
+	return doc, true
 }
 
 func (s *Service) bindingForTaskRepo(doc repositoryDocument, row repository.TaskRepository) (RepositoryBinding, bool) {
-	for _, b := range doc.Repositories {
-		if b.ID == row.RepoID {
-			return b, true
-		}
-	}
-	for _, b := range doc.Repositories {
-		if s.sameRepository(b.Identity, row.SourceSnapshot.Identity) {
-			return b, true
-		}
+	if i := repository.FindTaskRepositoryBindingIndex(len(doc.Repositories),
+		func(i int) string { return doc.Repositories[i].ID },
+		func(i int) bool { return s.sameRepository(doc.Repositories[i].Identity, row.SourceSnapshot.Identity) },
+		row.RepoID); i >= 0 {
+		return doc.Repositories[i], true
 	}
 	return RepositoryBinding{}, false
 }
 
-func canonicalBindingOrigin(instanceURL, repoPath string) string {
-	u, err := url.Parse(strings.TrimSpace(instanceURL))
-	if err != nil || u.Hostname() == "" {
-		return ""
-	}
-	host := strings.ToLower(u.Hostname())
-	if port := u.Port(); port != "" && !(u.Scheme == "https" && port == "443") && !(u.Scheme == "http" && port == "80") {
-		host = net.JoinHostPort(host, port)
-	}
-	cleanPath := strings.TrimSuffix(strings.Trim(strings.TrimSpace(repoPath), "/"), ".git")
-	if cleanPath == "" {
-		return ""
-	}
-	return strings.ToLower(host + "/" + cleanPath)
-}
-
 func bindingByGitOrigin(doc repositoryDocument, origin string) (RepositoryBinding, bool) {
-	origin = strings.ToLower(strings.TrimSpace(origin))
-	if origin == "" || strings.HasPrefix(origin, "file:") || strings.Contains(origin, "@") {
-		return RepositoryBinding{}, false
-	}
-	for _, b := range doc.Repositories {
-		if canonicalBindingOrigin(b.InstanceURL, b.Path) == origin {
-			return b, true
-		}
+	if i := repository.MatchBindingOriginIndex(origin, len(doc.Repositories), func(i int) (string, string) {
+		return doc.Repositories[i].InstanceURL, doc.Repositories[i].Path
+	}); i >= 0 {
+		return doc.Repositories[i], true
 	}
 	return RepositoryBinding{}, false
 }
@@ -102,26 +70,12 @@ func (s *Service) inferredSharedBranchContainerRepos(ctx context.Context, t Plan
 	if err != nil {
 		return nil
 	}
-	hasShared := false
-	ids := make([]string, 0, len(set.Repositories))
-	for _, row := range set.Repositories {
-		if !managedworkspace.AutomaticRepository(row) {
-			continue
-		}
-		ids = append(ids, row.RepoID)
+	return repository.SharedBranchContainerRepoIDs(set.Repositories, managedworkspace.AutomaticRepository, func(row repository.TaskRepository) string {
 		if b, found := s.bindingForTaskRepo(doc, row); found {
-			switch b.TaskWorkflow {
-			case repository.TaskWorkflowSharedBranch:
-				hasShared = true
-			case repository.TaskWorkflowIsolated:
-				return nil
-			}
+			return b.TaskWorkflow
 		}
-	}
-	if !hasShared || len(ids) < 2 {
-		return nil
-	}
-	return ids
+		return ""
+	})
 }
 
 func (s *Service) canInferContainerWorkspace(ctx context.Context, t PlanTask) bool {
@@ -165,18 +119,8 @@ func (s *Service) singleTaskRepoBinding(ctx context.Context, doc repositoryDocum
 	if err != nil {
 		return RepositoryBinding{}, false
 	}
-	var chosen *repository.TaskRepository
-	for i := range set.Repositories {
-		row := &set.Repositories[i]
-		if !managedworkspace.AutomaticRepository(*row) {
-			continue
-		}
-		if chosen != nil {
-			return RepositoryBinding{}, false
-		}
-		chosen = row
-	}
-	if chosen == nil {
+	chosen, ok := repository.SingleAutomaticTaskRepository(set.Repositories, managedworkspace.AutomaticRepository)
+	if !ok {
 		return RepositoryBinding{}, false
 	}
 	return s.bindingForTaskRepo(doc, *chosen)

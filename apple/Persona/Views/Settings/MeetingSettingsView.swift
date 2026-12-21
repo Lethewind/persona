@@ -36,8 +36,20 @@ struct MeetingSettingsView: View {
             if MeetingAttendees.conversation(model) {
                 // Off until a phone has measured how long the microphone stops and how far-off voices sound with it.
                 Section {
-                    Toggle(isOn: $echoWithSpeaker) { Text("Echo Cancellation with the Speaker") }
-                        .accessibilityIdentifier("settings-meeting-echo-speaker")
+                    // This phone's own choice wins; without one, the assistant's feature channel decides, with its stage.
+                    let key = MeetingRecorder.echoWithSpeakerKey, feature = DeviceFeatureChannel.echoWithSpeaker
+                    let echoOn = DeviceFeatureChannel.chosen(key) ? echoWithSpeaker : DeviceFeatureChannel.channelOn(feature)
+                    let stage = model.hubFeatures.contains(FeatureChannelText.capability)
+                        ? FeatureChannelText.stage(model.assistantConfig?.featureDecision(feature)) : nil
+                    Toggle(isOn: Binding(get: { echoOn }, set: { echoWithSpeaker = $0 })) {
+                        HStack(spacing: Theme.Space.s) {
+                            Text("Echo Cancellation with the Speaker")
+                            if let stage {
+                                Chip(text: stage.text, look: stage.inDevelopment ? .tint(Theme.caution.opacity(0.14), text: Theme.cautionText) : .tint(Theme.accent))
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("settings-meeting-echo-speaker")
                 } header: {
                     Text("Experimental [Meeting Settings]")
                 } footer: {

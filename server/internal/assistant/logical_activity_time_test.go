@@ -53,7 +53,7 @@ func TestLogicalProjectionClampsRewoundZeroTimestamp(t *testing.T) {
 	})
 
 	s := New(Options{Hub: newFakeHub(), Store: func() Store { return st }, Logf: testLogf(t)})
-	s.devs = &logicalDevices{Devices: physical, s: s}
+	s.devs = logicalTestDevices(physical, s)
 	s.logicalChanged()
 
 	list, ok := s.devs.Sessions("mac-book")

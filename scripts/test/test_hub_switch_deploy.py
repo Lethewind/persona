@@ -47,6 +47,7 @@ class HubSwitchOnDeploy(unittest.TestCase):
                'PATH': f'{self.fake}:{os.environ["PATH"]}', '_PERSONA_STATE_DIR': str(self.root)}
         env.pop('PERSONA_HUB_SOCKET', None)
         env.pop('PERSONA_HUB_EDGE', None)
+        env.pop('PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT', None)
         env.update(extra)
         return subprocess.run([host_bash.bash(), str(SCRIPT)], capture_output=True, text=True, env=env)
 
@@ -90,6 +91,44 @@ class HubSwitchOnDeploy(unittest.TestCase):
         calls = self.calls()
         self.assertIn(f'personad hub switch --binary {self.root}/bin/personad --timeout 8m --prev {self.root}/bin/personad.prev', calls)
         self.assertFalse(any(c.startswith('systemctl --user restart') or c.startswith('systemctl --user stop') for c in calls), calls)
+
+    def test_allow_client_incompat_env_forwards_flag_and_rejects_invalid(self):
+        self.first_deploy()
+        self.personad(0)
+        (self.root / 'bin/personad.prev').write_text('#!/bin/sh\n# old\n')
+        (self.root / 'bin/personad.prev').chmod(0o755)
+        r = self.run_script(PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT='1')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self.calls()
+        self.assertIn(
+            f'personad hub switch --binary {self.root}/bin/personad --timeout 8m --prev {self.root}/bin/personad.prev --allow-client-incompat',
+            calls,
+        )
+        r_bad = self.run_script(PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT='yes')
+        self.assertEqual(r_bad.returncode, 2)
+        self.assertIn('PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT must be 0 or 1', r_bad.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_allow_client_incompat_exit_code_matrix(self):
+        # Exit 3 (no edge or older gated edge) restarts; exit 1 or unexpected exit 2 restores .prev and fails.
+        self.first_deploy()
+        self.personad(3)
+        (self.root / 'bin/personad.prev').write_text('#!/bin/sh\n# old\n')
+        (self.root / 'bin/personad.prev').chmod(0o755)
+        r3 = self.run_script(PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT='1')
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        self.assertIn('systemctl --user restart personad', self.calls())
+        self.assertIn('# new', (self.root / 'bin/personad').read_text())
+
+        for rc in (1, 2):
+            with self.subTest(rc=rc):
+                self.personad(rc, content='new')
+                (self.root / 'bin/personad.prev').write_text('#!/bin/sh\n# old\n')
+                (self.root / 'bin/personad.prev').chmod(0o755)
+                r = self.run_script(PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT='1')
+                self.assertEqual(r.returncode, 1)
+                self.assertIn('# old', (self.root / 'bin/personad').read_text())
+                self.assertFalse(any(c.startswith('systemctl --user restart') for c in self.calls()))
 
     def test_restarts_without_an_edge(self):
         self.first_deploy()
@@ -196,7 +235,7 @@ class HubProgramKeptOnDeploy(unittest.TestCase):
     def run_script(self, **extra) -> subprocess.CompletedProcess:
         env = {**os.environ, 'HOME': str(self.home), 'XDG_CONFIG_HOME': str(self.home / '.config'),
                'PATH': f'{self.fake}:{os.environ["PATH"]}', 'PERSONA_HOME': str(self.root)}
-        for key in ('PERSONA_HUB_SOCKET', 'PERSONA_HUB_EDGE', '_PERSONA_STATE_DIR', '_PERSONA_HUB_UNIT'):
+        for key in ('PERSONA_HUB_SOCKET', 'PERSONA_HUB_EDGE', 'PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT', '_PERSONA_STATE_DIR', '_PERSONA_HUB_UNIT'):
             env.pop(key, None)
         env.update(extra)
         return subprocess.run([host_bash.bash(), str(SCRIPT)], capture_output=True, text=True, env=env)
@@ -419,14 +458,14 @@ class HubProgramFormsKept(unittest.TestCase):
 @unittest.skipUnless(host_bash.available() and os.name == 'posix', 'needs bash on a Unix')
 class UnitProgramReader(unittest.TestCase):
     """hub-systemd.sh reads a unit's ExecStart as the hub's self-update does (unitPrograms): both over one table,
-    server/internal/hub/testdata/exec_start.json (TestExecProgram there)."""
+    server/internal/hub/updateprogram/testdata/exec_start.json (TestExecProgramFromFixture there)."""
 
     def read(self, home: Path, unit: Path, **extra) -> subprocess.CompletedProcess:
         return subprocess.run([host_bash.bash(), str(SCRIPT), '--unit-program', str(unit)], capture_output=True, text=True,
                               env={**os.environ, 'HOME': str(home), **extra})
 
     def test_the_table(self):
-        cases = json.loads((ROOT / 'server/internal/hub/testdata/exec_start.json').read_text())
+        cases = json.loads((ROOT / 'server/internal/hub/updateprogram/testdata/exec_start.json').read_text())
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)
             unit = home / 'a.service'

@@ -6,7 +6,7 @@ import { conversationPage } from "../../lib/conversation-page";
 import { addQuote } from "../../lib/drafts";
 import { mainConversationMachine } from "../../lib/feed-cache";
 import { setRoute } from "../../lib/feed";
-import { whenComposer } from "../../lib/links";
+import { whenComposer } from "../../lib/link-more";
 import { ownerHeaders, sameManager, shownManager } from "../../lib/manager-choice";
 import { adoptedConversation, adoptConversation } from "../../lib/outbox";
 import { navigate } from "../../lib/router";

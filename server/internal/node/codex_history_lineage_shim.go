@@ -1,8 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhistory"
-	"github.com/nwverse/persona/server/internal/node/codexdesktop"
 )
 
 // Revert keeps the abandoned rows. A continuation's session_meta names the retained base and its exclusive

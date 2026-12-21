@@ -1,3 +1,5 @@
+//go:build !node_shard || node_extgate
+
 package node
 
 import (

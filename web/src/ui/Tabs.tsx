@@ -6,6 +6,8 @@
 // for the shown panel at the row's end, or under the tabs when the row is too narrow (so the tabs never move).
 // Tabs the user opens and closes (the side panel's side questions, #25791) pass `onClose`: a × after each tab's words,
 // outside the tab so the row stays one keyboard stop, and Delete on a tab closes it (the next chosen tab takes the focus).
+// `after` holds a control right after the last tab, outside the tab list (the workspace's + for a New tab, #35847): it
+// stays in view while the tabs scroll.
 // Picking a value (a view, a filter, a mode) is not a tab bar: that is Segmented (role radiogroup). A route is a link
 // with aria-current. No page hand-writes role="tablist" (src/ui/Tabs.guard.test.ts).
 import { useLayoutEffect, useRef, type HTMLAttributes, type KeyboardEvent, type ReactNode } from "react";
@@ -71,7 +73,7 @@ const LOOK = {
   close: "touch-hit flex size-5 shrink-0 items-center justify-center rounded-control text-ink-3 transition-colors motion-reduce:transition-none hover:bg-hover hover:text-ink-2",
 };
 
-export function Tabs<T extends string>({ items, value, onChange, label, idBase, elementIds, end, onClose, closeLabel, className, ...rest }: {
+export function Tabs<T extends string>({ items, value, onChange, label, idBase, elementIds, end, after, onClose, closeLabel, className, ...rest }: {
   items: readonly TabItem<T>[];
   value: T;
   onChange: (id: T) => void;
@@ -84,6 +86,8 @@ export function Tabs<T extends string>({ items, value, onChange, label, idBase, 
   elementIds?: { tab: (id: T) => string; panel: (id: T) => string };
   /** The shown panel's controls, at the row's end. */
   end?: ReactNode;
+  /** A control right after the last tab, outside the tab list (one that adds a tab). */
+  after?: ReactNode;
   /** Tabs the user opens and closes: each gets a × after its words, and Delete on a tab closes it. The page decides
    *  which tab is chosen next (`value`); that tab then takes the focus. */
   onClose?: (id: T) => void;
@@ -131,9 +135,9 @@ export function Tabs<T extends string>({ items, value, onChange, label, idBase, 
   };
 
   const tabs = (
-    <div className={LOOK.track}>
+    <div className={cx(LOOK.track, after ? "flex items-center gap-1" : undefined)}>
       <span aria-hidden className={LOOK.line} />
-      <div ref={row} role="tablist" aria-label={label} aria-orientation="horizontal" className={LOOK.list}>
+      <div ref={row} role="tablist" aria-label={label} aria-orientation="horizontal" className={cx(LOOK.list, after ? "min-w-0" : undefined)}>
         {items.map((it, i) => {
           const on = it.id === value;
           const closes = Boolean(onClose) && it.closable !== false;
@@ -174,6 +178,7 @@ export function Tabs<T extends string>({ items, value, onChange, label, idBase, 
           );
         })}
       </div>
+      {after}
     </div>
   );
   return (

@@ -1,0 +1,8 @@
+{
+  "default_title": "Worker",
+  "signal_tool_loop": "repeated identical tool calls",
+  "signal_zero_progress": "no file changes across consecutive turns",
+  "signal_protocol_error": "repeated protocol or stream errors",
+  "signal_generic": "stalled progress",
+  "paused_notice": "{title} paused automatic retries/rework ({signal})."
+}

@@ -309,8 +309,8 @@ func TestScreenDialSwitchedOffEndsSessionsAndAnswersUnavailable(t *testing.T) {
 		t.Fatal("disabled session reattached")
 	}
 	body, _ := json.Marshal(map[string]any{"id": "v", "pair": "K", "link": true})
-	if _, err := r.n.screenDial(context.Background(), body); rpcCode(err) != "video_unavailable" {
-		t.Fatalf("screenDial switched off = %q, want video_unavailable", rpcCode(err))
+	if _, err := r.n.screenMethod(context.Background(), "screen.dial", body); rpcCode(err) != "video_unavailable" {
+		t.Fatalf("screen.dial switched off = %q, want video_unavailable", rpcCode(err))
 	}
 }
 
@@ -319,13 +319,13 @@ func TestScreenDialSwitchedOffEndsSessionsAndAnswersUnavailable(t *testing.T) {
 func TestScreenDispatchWithoutMediaPort(t *testing.T) {
 	n := &Node{}
 	body := []byte(`{"id":"v","pair":"K"}`)
-	err := func() error { _, e := n.screenDial(context.Background(), body); return e }()
+	err := func() error { _, e := n.screenMethod(context.Background(), "screen.dial", body); return e }()
 	if code, msg := rpcCode(err), err.Error(); code != "video_unavailable" || !strings.Contains(msg, "no live-screen video helper") {
-		t.Fatalf("screenDial without media: code=%q err=%v", code, err)
+		t.Fatalf("screen.dial without media: code=%q err=%v", code, err)
 	}
-	err = func() error { _, e := n.screenPhone(context.Background(), body); return e }()
+	err = func() error { _, e := n.screenMethod(context.Background(), "screen.phone", body); return e }()
 	if code, msg := rpcCode(err), err.Error(); code != "unavailable" || !strings.Contains(msg, "phone screen needs a Mac") {
-		t.Fatalf("screenPhone without media: code=%q err=%v", code, err)
+		t.Fatalf("screen.phone without media: code=%q err=%v", code, err)
 	}
 }
 

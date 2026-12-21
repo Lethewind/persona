@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/task/gates"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -80,7 +81,7 @@ func (s *Service) todoBlockersRoutes() {
 			return
 		}
 		if core {
-			apierr.WriteJSON(w, assistantwire.TaskGateReply{Gate: taskGateRecord(*row)})
+			apierr.WriteJSON(w, assistantwire.TaskGateReply{Gate: gates.Record(*row)})
 			return
 		}
 		s.todosChanged(ctx)

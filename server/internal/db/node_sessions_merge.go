@@ -102,6 +102,7 @@ func MergeNodeSession(newer *NodeSession, older NodeSession) {
 		newer.AutomaticCompacts = older.AutomaticCompacts
 	}
 	newer.SegmentInputs = mergeSegmentInputs(older.SegmentInputs, newer.SegmentInputs)
+	newer.ContentTaint = newer.ContentTaint.Clone()
 }
 
 // firstNonEmpty matches the SQL terms that keep an existing non-empty value and accept the incoming

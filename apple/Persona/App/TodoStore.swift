@@ -1188,7 +1188,8 @@ final class TodoStore {
             // No round to answer by (an ask from a newer manager the accept route cannot name): nothing went.
             throw APIError(status: 409, message: String(localized: "Already handled"), fields: ["code": TodoAskRefusal.stale])
         }
-        let work = try await api.acceptTodo(target, askedAt: round, option: a.option, response: a.response)
+        let work = try await api.acceptTodo(target, askedAt: round, option: a.option, response: a.response,
+                                            executionMode: a.executionMode, executionRevision: a.executionRevision)
         // it passed it while its Agent still runs something (#25811): the hub says so only then
         if let work {
             StillRunningNotice.show(work, title: byID[target]?.title ?? "", todoID: target, passed: true, group: AppModel.shared.hub?.group ?? "")

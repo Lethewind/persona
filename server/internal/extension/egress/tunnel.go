@@ -64,7 +64,11 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, dial func() (net.
 		buf = nil
 		near, far, err = p.prepareConnect(r.Context(), near, plan)
 		if err != nil {
-			p.logf("egress CONNECT %s: %v", r.Host, err)
+			if plan.key.upstream != "" {
+				p.logf("egress CONNECT %s (via upstream %s, pinned locally): %v", r.Host, plan.key.upstream, err)
+			} else {
+				p.logf("egress CONNECT %s: %v", r.Host, err)
+			}
 			client.Close()
 			return
 		}

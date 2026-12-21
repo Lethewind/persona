@@ -367,7 +367,7 @@ func (e *env) builtinBinding(ctx context.Context, home string, j builtinJoin) (b
 		if j.hub == "" || j.code == "" {
 			return b, false, nil
 		}
-		c := &assistant.ManagerConfig{ID: assistantwire.AssistantID, Hub: b.Hub, Token: b.Token, Fingerprint: b.Fingerprint}
+		c := &managerconf.ManagerConfig{ID: assistantwire.AssistantID, Hub: b.Hub, Token: b.Token, Fingerprint: b.Fingerprint, FingerprintNext: b.FingerprintNext}
 		if probeToken(ctx, c) == nil {
 			return b, false, nil // the code stays unspent and runs out
 		}
@@ -540,7 +540,7 @@ func cmdUninstallBuiltin(ctx context.Context, e *env, args []string) error {
 			return errUsage
 		}
 	}
-	if err := e.removeService(ctx, &assistant.ManagerConfig{ID: assistantwire.AssistantID}); err != nil {
+	if err := e.removeService(ctx, &managerconf.ManagerConfig{ID: assistantwire.AssistantID}); err != nil {
 		return err
 	}
 	fmt.Fprintf(e.stdout, "Its binding and its data stay (%s). While the hub has assistant.mode service nothing runs the "+
@@ -1036,7 +1036,7 @@ func BindBuiltin(ctx context.Context, home, hub string, code func(context.Contex
 	b, err := managerconf.ReadBinding(home)
 	switch {
 	case err == nil:
-		c := &assistant.ManagerConfig{ID: assistantwire.AssistantID, Hub: b.Hub, Token: b.Token, Fingerprint: b.Fingerprint}
+		c := &managerconf.ManagerConfig{ID: assistantwire.AssistantID, Hub: b.Hub, Token: b.Token, Fingerprint: b.Fingerprint, FingerprintNext: b.FingerprintNext}
 		if probeToken(ctx, c) == nil {
 			return false, nil
 		}

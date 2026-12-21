@@ -224,7 +224,7 @@ export function recordingDeviceLabel(device?: string): string {
 /** Projects a recording detail response into the view model shown by RecordingDetail. */
 export function recordingView(kind: string, meta?: Record<string, unknown> | null, segments?: KBSegment[] | null): RecordingView | null {
   if (kind !== "recordings") return null;
-  const started = str(meta?.started_at);
+  const started = meta?.date_only ? undefined : str(meta?.started_at);
   const t0 = started ? Date.parse(started) : NaN;
   const day = str(meta?.kind) === "day";
   const tz = day && knownZone(meta?.tz) ? (meta.tz as string) : undefined;

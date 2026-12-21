@@ -1,0 +1,75 @@
+name: Upgrade cutover formal proof
+
+# Path-gated anti-vacuity proof and Go trace-refinement check for the controlled
+# upgrade cutover state machine (Issue #35566 PR 2). The `paths:` filter means
+# ordinary PRs never start this job: it runs only when the upgrade/update
+# state-machine sources, their drills, the spec, or this gate change.
+#
+# The single command is scripts/ci/upgrade_formal.sh, which is a thin wrapper
+# around server/internal/upgrade/spec/tools/run_suite.sh. It runs the TLC base
+# gates, the reverse fixed-point proof and nine probes, the B3 ablation, the
+# orthogonal mutant matrix, and the JSONL trace refinement/tamper check.
+on:
+  pull_request:
+    paths:
+      - 'server/internal/upgrade/**'
+      - 'server/internal/update/**'
+      - 'server/internal/hub/selfupdate*.go'
+      - 'server/internal/hubcli/**'
+      - 'server/internal/managerupdate/**'
+      - 'server/go.mod'
+      - 'server/go.sum'
+      - 'scripts/ci/upgrade_formal.sh'
+      - '.github/workflows/upgrade-formal.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upgrade-formal-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  formal:
+    name: UnifiedCutover TLC + trace refinement
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Pinned tla2tools v1.8.0; run_suite.sh verifies this SHA-256 even on a
+      # cache hit and re-downloads when the cached jar is missing or corrupt.
+      TLA_JAR_SHA256: b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up OpenJDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: |
+            server/go.sum
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      # Cache the SHA-pinned jar so a cold runner does not re-download it; the
+      # suite re-verifies the checksum on every run. The key embeds the digest,
+      # so bumping the pin moves to a fresh cache entry.
+      - name: Cache pinned tla2tools.jar
+        uses: actions/cache@v4
+        with:
+          path: server/internal/upgrade/spec/build/tla2tools.jar
+          key: tla2tools-1.8.0-${{ env.TLA_JAR_SHA256 }}
+
+      - name: Run formal proof and trace refinement suite
+        run: bash scripts/ci/upgrade_formal.sh

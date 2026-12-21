@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/agentexec/termhost/orcahost"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/orcart"
@@ -43,9 +44,9 @@ func fitNode(t *testing.T) (*Node, *orcarttest.Fake, *rpc.Peer, func() []termEve
 		c, r := o.Size(fitHandle)
 		return c, r, nil
 	}
-	old, oldAge := fitCheckEvery, orcahost.FitListAge
-	fitCheckEvery, orcahost.FitListAge = 20*time.Millisecond, 50*time.Millisecond
-	t.Cleanup(func() { fitCheckEvery, orcahost.FitListAge = old, oldAge })
+	old, oldAge := termhost.FitCheckEvery, orcahost.FitListAge
+	termhost.FitCheckEvery, orcahost.FitListAge = 20*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { termhost.FitCheckEvery, orcahost.FitListAge = old, oldAge })
 	ctx, cancel := context.WithCancel(context.Background())
 	n2hR, n2hW := io.Pipe()
 	h2nR, h2nW := io.Pipe()
@@ -66,7 +67,7 @@ func fitNode(t *testing.T) (*Node, *orcarttest.Fake, *rpc.Peer, func() []termEve
 	go func() { _ = n.peer.Serve(ctx, h2nR) }()
 	t.Cleanup(func() {
 		n.terminalUnwatch(fitPane)
-		waitFor(t, "every fit given back", func() bool { return len(n.fitBook().left()) == 0 && !fitFileThere(n) })
+		waitFor(t, "every fit given back", func() bool { return len(n.fitBook().Left()) == 0 && !fitFileThere(n) })
 		cancel()
 		_ = n2hW.Close()
 		_ = h2nW.Close()
@@ -77,6 +78,29 @@ func fitNode(t *testing.T) (*Node, *orcarttest.Fake, *rpc.Peer, func() []termEve
 func fitFileThere(n *Node) bool {
 	_, err := os.Stat(filepath.Join(n.dir, fitsFile))
 	return err == nil
+}
+
+// testFitRecord is the node-test view of termhost's unexported fitRecord, with the same on-disk JSON shape.
+type testFitRecord struct {
+	ID   string    `json:"id"`
+	Kind string    `json:"kind"`
+	Pane string    `json:"pane"`
+	Hold string    `json:"hold"`
+	At   time.Time `json:"at"`
+}
+
+// seedFitFile writes records to the node's fit file and evicts the cached book so the next access reloads from disk,
+// modelling a fresh process that finds a record an earlier run left.
+func seedFitFile(t *testing.T, n *Node, recs ...testFitRecord) {
+	t.Helper()
+	b, err := json.Marshal(recs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(n.dir, fitsFile), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	termhost.ForgetBook(n.dir)
 }
 
 // fits counts the mobile-fit and restore requests Orca got.
@@ -413,14 +437,7 @@ func TestFitLeftByAnEarlierRunIsGivenBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	hold := `{"pane":"tab1:leaf1","handle":"term_1","incarnation":"inc-term_1","cols":44,"rows":30}`
-	rec := []fitRecord{{ID: "earlier", Kind: host.Orca, Pane: "orca:tab1:leaf1", Hold: hold, At: time.Now()}}
-	b, _ := json.Marshal(rec)
-	if err := os.WriteFile(filepath.Join(n.dir, fitsFile), b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fitBooks.Lock()
-	delete(fitBooks.by, n.dir) // a new process: the book is read from disk
-	fitBooks.Unlock()
+	seedFitFile(t, n, testFitRecord{ID: "earlier", Kind: host.Orca, Pane: "orca:tab1:leaf1", Hold: hold, At: time.Now()})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n.sweepFitsOnce(ctx)
@@ -442,13 +459,7 @@ func TestFitLeftBehindIsGivenBackWithoutOrcaInTheEngineSet(t *testing.T) {
 	n.hosts = host.NewRegistry()
 	n.eng.name = proto.EngineHerdr
 	hold := `{"pane":"tab1:leaf1","handle":"term_1"}`
-	b, _ := json.Marshal([]fitRecord{{ID: "earlier", Kind: host.Orca, Pane: "orca:tab1:leaf1", Hold: hold, At: time.Now()}})
-	if err := os.WriteFile(filepath.Join(n.dir, fitsFile), b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fitBooks.Lock()
-	delete(fitBooks.by, n.dir)
-	fitBooks.Unlock()
+	seedFitFile(t, n, testFitRecord{ID: "earlier", Kind: host.Orca, Pane: "orca:tab1:leaf1", Hold: hold, At: time.Now()})
 	n.sweepFitsOnce(context.Background())
 	if c, r := o.Size(fitHandle); c != 120 || r != 40 || fitFileThere(n) {
 		t.Fatalf("Orca has %dx%d, record %v", c, r, fitFileThere(n))
@@ -459,18 +470,12 @@ func TestFitLeftBehindIsGivenBackWithoutOrcaInTheEngineSet(t *testing.T) {
 func TestFitRecordKeptWhileOrcaIsDown(t *testing.T) {
 	n, o, _, _ := fitNode(t)
 	hold := `{"pane":"tab1:leaf1","handle":"term_1"}`
-	b, _ := json.Marshal([]fitRecord{{ID: "earlier", Kind: host.Orca, Pane: "orca:tab1:leaf1", Hold: hold, At: time.Now()}})
-	if err := os.WriteFile(filepath.Join(n.dir, fitsFile), b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fitBooks.Lock()
-	delete(fitBooks.by, n.dir)
-	fitBooks.Unlock()
+	seedFitFile(t, n, testFitRecord{ID: "earlier", Kind: host.Orca, Pane: "orca:tab1:leaf1", Hold: hold, At: time.Now()})
 	o.Stop()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	n.sweepFit(n.fitBook().left()[0])
-	if !fitFileThere(n) || len(n.fitBook().left()) != 1 {
+	n.sweepFitsOnce(context.Background())
+	if !fitFileThere(n) || len(n.fitBook().Left()) != 1 {
 		t.Fatal("the record went while Orca could not be asked")
 	}
 	if err := o.Start(); err != nil {

@@ -27,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/featurechannel/featurechanneladapt"
 	"github.com/nwverse/persona/server/internal/assistant/instprep"
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
+	"github.com/nwverse/persona/server/internal/assistant/memorycontrols/provenance"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
@@ -158,6 +159,10 @@ type Settings struct {
 	IdleAutoCompact        *bool     `json:"idle_auto_compact,omitempty"`
 	IdleAutoCompactMinutes *int      `json:"idle_auto_compact_minutes,omitempty"`
 	IdleAutoCompactTokens  *int      `json:"idle_auto_compact_tokens,omitempty"`
+	// IdleAutoCompactMainLeadsOnly is opt-in (nil is off, preserving the default behaviour): when true, proactive idle
+	// compaction of Assistant conversations is limited to the main conversation and direction leads; one-off side
+	// conversations are released without an idle compaction. Pre-input compaction and task Agents are unaffected.
+	IdleAutoCompactMainLeadsOnly *bool `json:"idle_auto_compact_main_leads_only,omitempty"`
 	// MainAutoCompactTokens: optional token threshold for post-turn auto-compaction of the main conversation
 	// (main_auto_compact.go); nil or 0 uses 75% of the effective compaction window.
 	MainAutoCompactTokens *int `json:"main_auto_compact_tokens,omitempty"`
@@ -236,14 +241,14 @@ type Settings struct {
 	// Dashboards: conversations may draft pages the owner keeps in the sidebar (#15017, views/pages_ui.go). nil is off
 	// (the default); only the owner changes it (a device with full access).
 	Dashboards *bool `json:"dashboards,omitempty"`
-	// MainBackgroundFolded: the apps fold the main conversation's background rounds (another conversation's message,
-	// a scheduled task or follow-up) into one line that opens on request (#4314). nil is on (the default).
+	// MainBackgroundFolded folds main-chat background rounds (#4314); nil is on.
 	MainBackgroundFolded *bool `json:"main_background_folded,omitempty"`
 	// FoldRoutineRelayReplies opts the main chat into quiet completed relay reports when its background rounds fold.
 	FoldRoutineRelayReplies *bool `json:"fold_routine_relay_replies,omitempty"`
-	// MainBackgroundHoldsTurn: a background message into the main conversation waits beside it for the owner's own next
-	// message instead of starting a round (main_background.go; supervisequeue.HoldsMainTurn). nil is off (the default).
+	// MainBackgroundHoldsTurn holds routine main-chat background messages until the owner's next message; nil is off.
 	MainBackgroundHoldsTurn *bool `json:"main_background_holds_turn,omitempty"`
+	// MainBackgroundToNotifications routes routine main-chat background rounds and routine scheduled conclusions out of main chat (#24004); nil is off.
+	MainBackgroundToNotifications *bool `json:"main_background_to_notifications,omitempty"`
 	// MainCompactWindow: the compaction window, in tokens, the main conversation and each leader conversation are held to
 	// when their launcher declares a larger one (#7314, #15318, main_compact_window.go); nil is 400000, 0 follows the
 	// launcher.
@@ -399,6 +404,14 @@ type Settings struct {
 	AgentAutoNamingMax *int `json:"agent_auto_naming_max,omitempty"`
 	// AgentAutoNamingIntervalHours enables refresh after new output; nil or zero is off.
 	AgentAutoNamingIntervalHours *int `json:"agent_auto_naming_interval_hours,omitempty"`
+
+	// InboxTriageEnabled is the Inbox AI sorting, judging and recheck switch. nil is on.
+	InboxTriageEnabled *bool `json:"inbox_triage_enabled,omitempty"`
+	// InboxTranslateEnabled is the automatic Inbox translation pass. nil is on; manual translation is unaffected.
+	InboxTranslateEnabled *bool `json:"inbox_translate_enabled,omitempty"`
+	// SchedulesPaused stops automatic due-task dispatch while keeping the stored schedule and its state. nil is off.
+	SchedulesPaused *bool `json:"schedules_paused,omitempty"`
+
 	// InboxSignals: new Inbox messages the judge links to a supervised task reach its supervisor as the signal inbox
 	// (#4293, supervise_inbox.go). nil is off (the default): each one is a supervisor turn.
 	InboxSignals *bool `json:"inbox_signals,omitempty"`
@@ -962,6 +975,10 @@ func (s *Service) notes(ctx context.Context) string {
 
 func quietOn(v *bool) bool { return v == nil || *v }
 
+func inboxTriageEnabledOf(v Settings) bool    { return quietOn(v.InboxTriageEnabled) }
+func inboxTranslateEnabledOf(v Settings) bool { return quietOn(v.InboxTranslateEnabled) }
+func schedulesPausedOf(v Settings) bool       { return v.SchedulesPaused != nil && *v.SchedulesPaused }
+
 // mainTasksQuiet: a task opened from the main conversation now is quiet (main_tasks_quiet, on by default).
 func (s *Service) mainTasksQuiet(ctx context.Context) bool {
 	return quietOn(s.settings(ctx).MainTasksQuiet)
@@ -1156,24 +1173,16 @@ func (s *Service) minutesDaysNow() int {
 // kbTopics: the knowledge base organizes knowledge points by topic (kb_topics, on by default).
 func (s *Service) kbTopics(ctx context.Context) bool { return quietOn(s.settings(ctx).KBTopics) }
 
-// mainBackgroundFolded: the apps fold the main conversation's background rounds (main_background_folded, on by default).
 func (s *Service) mainBackgroundFolded(ctx context.Context) bool {
 	return quietOn(s.settings(ctx).MainBackgroundFolded)
 }
-
-func (v Settings) foldRoutineRelayReplies() bool {
-	return v.FoldRoutineRelayReplies != nil && *v.FoldRoutineRelayReplies
+func (v Settings) foldRoutineRelayReplies() bool { return settings.BoolOn(v.FoldRoutineRelayReplies) }
+func (v Settings) mainBackgroundHoldsTurn() bool { return settings.BoolOn(v.MainBackgroundHoldsTurn) }
+func (v Settings) mainBackgroundToNotifications() bool {
+	return settings.BoolOn(v.MainBackgroundToNotifications)
 }
-
-// mainBackgroundHoldsTurn reports whether assistant.main_background_holds_turn is enabled (off by default).
-func (v Settings) mainBackgroundHoldsTurn() bool {
-	return v.MainBackgroundHoldsTurn != nil && *v.MainBackgroundHoldsTurn
-}
-
-// recentTaskChats: the apps' sidebar Recent lists the scheduled tasks' chats too (recent_task_chats, off by default).
 func (s *Service) recentTaskChats(ctx context.Context) bool {
-	v := s.settings(ctx).RecentTaskChats
-	return v != nil && *v
+	return settings.BoolOn(s.settings(ctx).RecentTaskChats)
 }
 
 // kbTopicsNow is kbTopics for the knowledge base loop, from the last settings read well: a database that does not
@@ -1220,7 +1229,7 @@ func (s *Service) profile(ctx context.Context, tasks []TaskView, todos *TodoRepo
 		if placed, err := s.directionKeep(ctx, v); err != nil {
 			s.logf("assistant: keep: %v", err)
 		} else if convs, ok := s.spaceKeep(ctx, v); ok {
-			rows, _, err := s.logicalIndex()
+			rows, _, err := s.logicalHistory().LogicalIndex()
 			if err != nil {
 				return p
 			}
@@ -1229,7 +1238,7 @@ func (s *Service) profile(ctx context.Context, tasks []TaskView, todos *TodoRepo
 				return p
 			}
 			var canon func(string) string
-			if d := s.physicalDevices(); d != nil {
+			if d := s.logicalHistory().PhysicalDevices(); d != nil {
 				canon = d.Canonical
 			}
 			p.Keep = logicalrow.ResolveKeep(keptSessions(v, tasks, todos.Links, s.leadSessions(ctx, v), convs, placed), rows, s.isArchived, canon)
@@ -1354,6 +1363,7 @@ type assistantView struct {
 	IdleAutoCompact               bool                             `json:"idle_auto_compact"`
 	IdleAutoCompactMinutes        int                              `json:"idle_auto_compact_minutes"`
 	IdleAutoCompactTokens         int                              `json:"idle_auto_compact_tokens"`
+	IdleAutoCompactMainLeadsOnly  bool                             `json:"idle_auto_compact_main_leads_only"`
 	MainAutoCompactTokens         int                              `json:"main_auto_compact_tokens"`
 	MainAutoCompactTurnEnd        bool                             `json:"main_auto_compact_turn_end"`
 	IdleAutoRotate                bool                             `json:"idle_auto_rotate"`
@@ -1396,11 +1406,12 @@ type assistantView struct {
 	// KBTopics is in effect, like MainTasksQuiet.
 	KBTopics bool `json:"kb_topics"`
 	// Dashboards is in effect (off until the owner turns it on).
-	Dashboards bool `json:"dashboards"`
-	// MainBackgroundFolded and MainBackgroundHoldsTurn are in effect, like MainTasksQuiet.
-	MainBackgroundFolded    bool `json:"main_background_folded"`
-	FoldRoutineRelayReplies bool `json:"fold_routine_relay_replies"`
-	MainBackgroundHoldsTurn bool `json:"main_background_holds_turn"`
+	Dashboards                    bool                          `json:"dashboards"`
+	MainBackgroundFolded          bool                          `json:"main_background_folded"`
+	FoldRoutineRelayReplies       bool                          `json:"fold_routine_relay_replies"`
+	MainBackgroundHoldsTurn       bool                          `json:"main_background_holds_turn"`
+	MainBackgroundToNotifications bool                          `json:"main_background_to_notifications"`
+	BackgroundSeen                *assistantwire.BackgroundSeen `json:"background_seen,omitempty"`
 	// RecentTaskChats is in effect, like DoneNeedsDelivery.
 	RecentTaskChats               bool     `json:"recent_task_chats"`
 	WorkGuide                     bool     `json:"work_guide"`
@@ -1495,6 +1506,11 @@ type assistantView struct {
 	AgentAutoNaming              bool   `json:"agent_auto_naming"`
 	AgentAutoNamingMax           int    `json:"agent_auto_naming_max"`
 	AgentAutoNamingIntervalHours int    `json:"agent_auto_naming_interval_hours"`
+
+	InboxTriageEnabled    bool `json:"inbox_triage_enabled"`
+	InboxTranslateEnabled bool `json:"inbox_translate_enabled"`
+	SchedulesPaused       bool `json:"schedules_paused"`
+
 	// InboxSignals is in effect, like DoneNeedsDelivery.
 	InboxSignals bool `json:"inbox_signals"`
 	// InboxTodoForward is in effect, like InboxSignals (#12492).
@@ -1595,10 +1611,11 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		ApprovalMirrorTools:           approvalMirrorToolNames(v),
 		StartRequestedTasks:           quietOn(v.StartRequestedTasks), RecordingDays: recordingAudioDaysOf(v), RecordingAudioDays: recordingAudioDaysOf(v),
 		HerdrTerminalReclaim:      quietOn(v.HerdrTerminalReclaim),
-		HerdrTerminalGraceMinutes: herdrTerminalGraceMinutes(v),
+		HerdrTerminalGraceMinutes: idleclose.TerminalGraceMinutes(v.HerdrTerminalGraceMinutes),
 		RecordingTextDays:         recordingTextDaysOf(v), MinutesDays: kb.MinutesDaysFor(minutesDaysSetting(v), recordingTextDaysOf(v)),
 		IdleAutoCompact: idleAutoCompactOf(v), IdleAutoCompactMinutes: idleAutoCompactMinutesOf(v), IdleAutoCompactTokens: idleAutoCompactTokensOf(v),
-		MainAutoCompactTokens: mainAutoCompactTokensOf(v), MainAutoCompactTurnEnd: mainAutoCompactTurnEndOf(v),
+		IdleAutoCompactMainLeadsOnly: idleAutoCompactMainLeadsOnlyOf(v),
+		MainAutoCompactTokens:        mainAutoCompactTokensOf(v), MainAutoCompactTurnEnd: mainAutoCompactTurnEndOf(v),
 		IdleAutoRotate: rotation.enabled, IdleAutoRotateMinutes: rotation.minutes, IdleAutoRotateTurns: rotation.turns, IdleAutoRotateDays: rotation.days,
 		AutoFreshSegment:   s.autoFreshSegmentView(v.AutoFreshSegment),
 		AgyIdleAutoCompact: agyIdleAutoCompactOf(v), AgyIdleAutoCompactMinutes: agyIdleAutoCompactMinutesOf(v), AgyIdleAutoCompactTokens: agyIdleAutoCompactTokensOf(v),
@@ -1623,6 +1640,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		MainBackgroundFolded:            quietOn(v.MainBackgroundFolded),
 		FoldRoutineRelayReplies:         v.foldRoutineRelayReplies(),
 		MainBackgroundHoldsTurn:         v.mainBackgroundHoldsTurn(),
+		MainBackgroundToNotifications:   v.mainBackgroundToNotifications(),
 		WorkGuide:                       v.workGuideOn(),
 		PromptRuntimeSlim:               v.promptRuntimeSlimOn(),
 		AgentNotesDispatch:              v.NotesEnabled(),
@@ -1684,6 +1702,9 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		AgentAutoNaming:                quietOn(v.AgentAutoNaming),
 		AgentAutoNamingMax:             agentNamingLimit(v),
 		AgentAutoNamingIntervalHours:   agentNamingInterval(v),
+		InboxTriageEnabled:             inboxTriageEnabledOf(v),
+		InboxTranslateEnabled:          inboxTranslateEnabledOf(v),
+		SchedulesPaused:                schedulesPausedOf(v),
 		InboxSignals:                   v.InboxSignals != nil && *v.InboxSignals,
 		InboxTodoForward:               v.InboxTodoForward != nil && *v.InboxTodoForward,
 		PREventsRouteToAgent:           autonomy.BoolSetting(v.OrchestrationPolicy, "assistant.pr_events_route_to_agent", v.PREventsRouteToAgent),
@@ -1785,13 +1806,13 @@ func (s *Service) appendMachineConversations(ctx context.Context, convs []proto.
 		if c.LogicalPlaceholder && s.fleetOn() {
 			return c.Space, true
 		}
-		return s.conversationRowSpace(ctx, c)
+		return s.logicalHistory().ConversationRowSpace(ctx, c)
 	})
 }
 
 func (s *Service) appendExtraViewConversations(ctx context.Context, v Settings, withArchived bool, convs []proto.Session) []proto.Session {
 	appendConv := func(machine string, c proto.Session) {
-		convs = sidebar.Append(convs, []proto.Session{c}, machine, "", withArchived, func(c proto.Session) (string, bool) { return s.conversationRowSpace(ctx, c) })
+		convs = sidebar.Append(convs, []proto.Session{c}, machine, "", withArchived, func(c proto.Session) (string, bool) { return s.logicalHistory().ConversationRowSpace(ctx, c) })
 	}
 	if v.MainMachineID != "" && !s.sameMachine(v.MainMachineID, v.MachineID) {
 		if c, ok := s.session(ctx, v.MainMachineID, v.Main); ok && c.Assistant {
@@ -1861,6 +1882,9 @@ func (s *Service) profileRoutes() {
 			cfg.PinnedConversations = pins
 		}
 		out, topicsAvailable, topicsErr := s.viewWithSettingsAndTopics(ctx, s.effective(ctx, cfg), archived == "1" || archived == "true", !isExt, space)
+		if fullRole(r) && !isExt && r.Header.Get(assistantwire.ExtensionHeader) == "" && space == "" && out.MainBackgroundToNotifications {
+			out.BackgroundSeen = s.notifyLog().BackgroundSeen(ctx)
+		}
 		out.ConversationPinCapabilities = caps
 		if !isExt && fullRole(r) && space == SpaceHealth && featurechanneladapt.FromSettings(out.Channel(), out.Settings.UILabs, out.Record, featurechannel.ModuleHealth()).On(featurechannel.FeatureHealthMainChat()) {
 			out.Conversations, out.MainSessionID = s.healthTell().ProjectMainChat(ctx, out.Conversations, s.Session)
@@ -1920,36 +1944,9 @@ func (s *Service) profileRoutes() {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(res)
 	})
-	s.handle("PUT /api/v1/assistant/memory/{name}", func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot change memory"))
-			return
-		}
-		var in struct {
-			Content string `json:"content"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
-		}
-		if err := s.memory(r.Context(), map[string]any{"op": "write", "name": r.PathValue("name"), "content": in.Content, "space": r.URL.Query().Get("space")}, nil); err != nil {
-			apierr.Call(w, err)
-			return
-		}
-		apierr.WriteJSON(w, map[string]any{"ok": true})
-	})
-	s.handle("PATCH /api/v1/assistant/memory/{name}", s.patchMemoryCard)
-	s.handle("DELETE /api/v1/assistant/memory/{name}", func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot change memory"))
-			return
-		}
-		if err := s.memory(r.Context(), map[string]any{"op": "delete", "name": r.PathValue("name"), "space": r.URL.Query().Get("space")}, nil); err != nil {
-			apierr.Call(w, err)
-			return
-		}
-		apierr.WriteJSON(w, map[string]any{"ok": true})
-	})
+	provenance.Serve(provenance.NewHost(s, s, s.memory, s.skillImport().RestoreArchive, s.rulebooks().RestoreSnapshot, func(ctx context.Context) {
+		provenance.ResyncFleetSkills(ctx, s.ext, s.logicalHistory().PhysicalDevices(), s.DeviceList(ctx))
+	}))
 }
 
 // warm gets a process ready (node assistant.warm) for the launcher on the assistant's machine; "" is what the main

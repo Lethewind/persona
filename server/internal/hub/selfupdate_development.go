@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"net/url"
 	"os"
@@ -372,7 +371,8 @@ func (u *updater) checkDevelopment(ctx context.Context) (*update.Published, erro
 		return nil, err
 	}
 	var preflight preflightResult
-	if u.candidateNewer(r) && r.Source != "" {
+	// Resolve-time floors give a read-only client preview before the binary exists; the built export rechecks.
+	if u.candidateNewer(r) && update.DevelopmentPreflightEligible(r) {
 		preflight = u.candidatePreflight(ctx, r, "")
 	}
 	if err := u.admitUpdate(); err != nil {
@@ -398,8 +398,7 @@ func (u *updater) resolveDevelopment(ctx context.Context) (*update.Published, er
 		return nil, i18n.Err("hub-selfupdate.err_resolve_latest")
 	}
 	number := update.DevelopmentNumber(u.h.build.Number)
-	m := &update.Manifest{Version: fmt.Sprintf("web-dev-%s-%d", candidate.Commit[:12], number), Build: number,
-		Commit: candidate.Commit, Released: time.Now(), Edition: u.h.build.Edition.Marker()}
+	m := update.DevelopmentManifest(&candidate, number, u.h.build.Edition.Marker())
 	r := &update.Published{Manifest: m, Development: &candidate}
 	u.mu.Lock()
 	// A repeated check of the same object retains the attempt identity (including
@@ -410,7 +409,7 @@ func (u *updater) resolveDevelopment(ctx context.Context) (*update.Published, er
 		manifest.Edition = m.Edition
 		copy.Manifest = &manifest
 		copy.Development = &candidate
-		r = &copy
+		r = update.RefreshDevelopmentResolveFloors(&copy, r)
 	}
 	for _, record := range u.settings.History {
 		if record.Source == "web-dev" && record.Commit == candidate.Commit && record.Result == "rolled_back" {
@@ -651,20 +650,6 @@ func (u *updater) developmentTopology() error {
 		return i18n.Err("hub-selfupdate.err_development_topology")
 	}
 	return nil
-}
-
-func pendingSource(p update.Pending) string {
-	if p.Development != nil {
-		return "web-dev"
-	}
-	return "release"
-}
-
-func pendingCommit(p update.Pending) string {
-	if p.Development != nil {
-		return p.Development.Commit
-	}
-	return ""
 }
 
 // detachDevelopmentWeb makes the newly embedded Web authoritative. Keep a local

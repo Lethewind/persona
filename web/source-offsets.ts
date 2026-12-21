@@ -2,7 +2,9 @@
 // code of each source file runs, so a long frame's script position names the source file it ran in (docs/web/web.md
 // "Telemetry"). Made only when PERSONA_WEB_OFFSETS names where to write it (scripts/release/publish.sh): the build then
 // makes hidden source maps, reads them, and drops them before anything is written, so web/dist is as it is without it
-// and neither a map nor the index is ever served.
+// and neither a map nor the index is ever served. With PERSONA_WEB_SOURCEMAPS naming a directory, the build also writes
+// each script as served and its map there (assets/<file>.js and .js.map) for scripts/release/upload_sourcemaps.py to
+// send to the Sentry-compatible backend (docs/operations/release.md "Debug symbols"); the maps still leave web/dist.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, posix, relative, resolve, sep } from "node:path";
 import type { Plugin } from "vite";
@@ -92,14 +94,15 @@ export interface SourceOffsets {
   scripts: Record<string, number[]>;
 }
 
-/** Writes the index to out when it is set (PERSONA_WEB_OFFSETS); does nothing otherwise. */
-export function sourceOffsets(out = process.env.PERSONA_WEB_OFFSETS): Plugin {
+/** Writes the index to out when it is set (PERSONA_WEB_OFFSETS), and each script with its map under maps when that is set
+ *  (PERSONA_WEB_SOURCEMAPS); does nothing otherwise. Either way no map stays in the bundle. */
+export function sourceOffsets(out = process.env.PERSONA_WEB_OFFSETS, maps = process.env.PERSONA_WEB_SOURCEMAPS): Plugin {
   let webDir = "";
   let outDir = "";
   return {
     name: "source-offsets",
     apply: "build",
-    config: () => (out ? { build: { sourcemap: "hidden" } } : undefined),
+    config: () => (out || maps ? { build: { sourcemap: "hidden" } } : undefined),
     configResolved(config) {
       webDir = config.root;
       outDir = resolve(config.root, config.build.outDir);
@@ -107,7 +110,20 @@ export function sourceOffsets(out = process.env.PERSONA_WEB_OFFSETS): Plugin {
     generateBundle: {
       order: "post",
       handler(_, bundle) {
-        if (!out) return;
+        if (!out && !maps) return;
+        if (maps) {
+          for (const item of Object.values(bundle)) {
+            const map = item.type === "chunk" ? bundle[`${item.fileName}.map`] : undefined;
+            if (item.type !== "chunk" || map?.type !== "asset") continue;
+            mkdirSync(resolve(maps, posix.dirname(item.fileName)), { recursive: true });
+            writeFileSync(resolve(maps, item.fileName), item.code);
+            writeFileSync(resolve(maps, `${item.fileName}.map`), map.source);
+          }
+        }
+        if (!out) {
+          for (const name of Object.keys(bundle)) if (name.endsWith(".map")) delete bundle[name];
+          return;
+        }
         const index: SourceOffsets = { files: [], scripts: {} };
         const ids = new Map<string, number>();
         for (const item of Object.values(bundle)) {

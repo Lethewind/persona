@@ -3,20 +3,11 @@ import {
   activeBindings,
   ariaKeyshortcuts,
   bindingsOf,
-  clearBinding,
-  conflictOf,
   EMPTY_PREFS,
   getBindings,
   getConfigured,
   getShortcutPrefs,
-  isDefault,
-  replaceBinding,
-  resetAllBindings,
-  resetBinding,
   sanitizePrefs,
-  setBinding,
-  setShortcutEnabled,
-  setShortcutsOn,
   canonChord,
   currentWindowKind,
   chordOfEvent,
@@ -29,7 +20,6 @@ import {
   holdShortcuts,
   isShortcutsHeld,
   jumpHint,
-  LOCAL_SHORTCUTS,
   machineChord,
   matchShortcut,
   parseChord,
@@ -47,6 +37,18 @@ import {
   type Dispatchable,
   type KeyEventLike,
 } from "./shortcuts";
+import {
+  clearBinding,
+  conflictOf,
+  isDefault,
+  LOCAL_SHORTCUTS,
+  replaceBinding,
+  resetAllBindings,
+  resetBinding,
+  setBinding,
+  setShortcutEnabled,
+  setShortcutsOn,
+} from "./shortcuts-edit";
 import { checkBinding, SHORTCUTS as CATALOG_SHORTCUTS } from "./shortcut-catalog";
 
 const key = (k: string, mods: Partial<Pick<KeyEventLike, "ctrlKey" | "metaKey" | "altKey" | "shiftKey">> = {}, extra: Partial<KeyEventLike> = {}): KeyEventLike => ({

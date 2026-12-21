@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && (!node_shard || node_claude)
 
 package node
 
@@ -10,17 +10,6 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func inboxPriority(t *testing.T, inbox *fakeInbox, i int) (priority, content string) {
-	t.Helper()
-	users := inbox.users()
-	if len(users) <= i {
-		t.Fatalf("the inbox read %d messages, want message %d", len(users), i+1)
-	}
-	priority, _ = users[i]["priority"].(string)
-	content, _ = users[i]["message"].(map[string]any)["content"].(string)
-	return priority, content
-}
 
 // askLine is an assistant line of session id calling tool (the call its dialog waits on).
 func askLine(id, tool, input string) string {

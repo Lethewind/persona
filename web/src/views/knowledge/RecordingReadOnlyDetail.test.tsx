@@ -13,22 +13,6 @@ import { RecordingReadOnlyDetail } from "./RecordingReadOnlyDetail";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-interface Deferred<T> {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-  reject: (err: unknown) => void;
-}
-
-function deferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  let reject!: (err: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
 const auth = { token: "token", tokenOwner: "owner", headers: { "X-Persona-Manager": "assistant" } };
 const scroller = createRef<HTMLDivElement>();
 
@@ -128,6 +112,14 @@ describe("RecordingReadOnlyDetail", () => {
     });
   };
 
+  it("shows offsets for date-only minutes even with a stored midnight placeholder", () => {
+    mount(recordingDetail("date", {
+      meta: { date_only: "2026-12-10", started_at: "2026-12-10T00:00:00Z", tz: "America/Los_Angeles" },
+      segments: [{ start: 23, end: 24, text: "Example" }],
+    }));
+    expect(host.querySelector("li span")?.textContent).toBe("0:23");
+  });
+
   it("renders a calm neutral paused strip for paused='module_off' while keeping stored content readable", async () => {
     vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(jsonResp({ photos: [] }))));
     mount(
@@ -183,14 +175,12 @@ describe("RecordingReadOnlyDetail", () => {
   });
 
   it("prevents ABA stale photo list and blob leakage across recording switches and revokes object URLs", async () => {
-    const reqs = new Map<string, Deferred<Response>[]>();
-    const pushReq = (key: string) => {
-      const d = deferred<Response>();
+    const reqs = new Map<string, ((response: Response) => void)[]>();
+    const pushReq = (key: string) => new Promise<Response>((resolve) => {
       const list = reqs.get(key) ?? [];
-      list.push(d);
+      list.push(resolve);
       reqs.set(key, list);
-      return d.promise;
-    };
+    });
     let urlSeq = 0;
     const createObjectURL = vi.fn(() => `blob:photo-${++urlSeq}`);
     const revokeObjectURL = vi.fn();
@@ -206,9 +196,9 @@ describe("RecordingReadOnlyDetail", () => {
 
     // Mount A and resolve its photos + blob
     mount(recordingDetail("rec-a"));
-    reqs.get("/recordings/rec-a/photos")![0]!.resolve(jsonResp({ photos: [photo(1, "pa1", "Alpha whiteboard")] }));
+    reqs.get("/recordings/rec-a/photos")![0]!(jsonResp({ photos: [photo(1, "pa1", "Alpha whiteboard")] }));
     await flush();
-    reqs.get("/recordings/rec-a/photos/1")![0]!.resolve(blobResp("alpha-bytes"));
+    reqs.get("/recordings/rec-a/photos/1")![0]!(blobResp("alpha-bytes"));
     await flush();
     expect(host.textContent).toContain("Alpha whiteboard");
     expect(host.querySelector<HTMLImageElement>("img")?.src).toBe("blob:photo-1");
@@ -226,18 +216,18 @@ describe("RecordingReadOnlyDetail", () => {
     expect(reqs.get("/recordings/rec-a/photos")).toHaveLength(2);
 
     // Resolve B late (ignoring abort): must NOT leak into A
-    reqs.get("/recordings/rec-b/photos")![0]!.resolve(jsonResp({ photos: [photo(1, "pb1", "Beta leak")] }));
+    reqs.get("/recordings/rec-b/photos")![0]!(jsonResp({ photos: [photo(1, "pb1", "Beta leak")] }));
     await flush();
     expect(host.textContent).not.toContain("Beta leak");
 
     // Resolve the second A photo list + blob, then switch away and resolve a stale blob after cleanup
-    reqs.get("/recordings/rec-a/photos")![1]!.resolve(jsonResp({ photos: [photo(2, "pa2", "Alpha fresh")] }));
+    reqs.get("/recordings/rec-a/photos")![1]!(jsonResp({ photos: [photo(2, "pa2", "Alpha fresh")] }));
     await flush();
     expect(host.textContent).toContain("Alpha fresh");
     // Switch to C while A's second blob is still pending
     mount(recordingDetail("rec-c"));
     const callsBeforeStaleBlob = createObjectURL.mock.calls.length;
-    reqs.get("/recordings/rec-a/photos/2")![0]!.resolve(blobResp("stale-alpha-2"));
+    reqs.get("/recordings/rec-a/photos/2")![0]!(blobResp("stale-alpha-2"));
     await flush();
     expect(createObjectURL).toHaveBeenCalledTimes(callsBeforeStaleBlob);
     expect(host.querySelector("img")).toBeNull();

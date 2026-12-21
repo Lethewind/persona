@@ -3,6 +3,7 @@ package skillimport
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,11 +13,16 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/memorycontrols/provenance"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+const methodSkillsImport = "skills.import"
 
 type skillImportInput struct {
 	assistantskills.ImportRequest
@@ -83,10 +89,126 @@ func (c *Component) ImportSkill(w http.ResponseWriter, r *http.Request) {
 		writeSkillImportError(w, err)
 		return
 	}
+	c.recordImportProvenance(r.Context(), before.machine, "", assistantwire.ProvenanceSourceOwnerManual, "owner", in, out)
 	apierr.WriteJSON(w, out)
 }
 
+func (c *Component) recordImportProvenance(ctx context.Context, machine, sessionRef string, source assistantwire.ProvenanceSource, author string, in skillImportInput, out skillImportOutput) {
+	pStore, ok := provenance.StoreOf(c.host.Store())
+	if !ok || out.Name == "" {
+		return
+	}
+	author = strings.TrimSpace(author)
+	if author == "" {
+		if source.IsOwner() {
+			author = "owner"
+		} else {
+			author = "skill_import_tool"
+		}
+	}
+	switch {
+	case in.Op == "install" && out.Status == "installed":
+		if len(in.Archive) > db.ArtifactSkillArchiveMaxRawBytes {
+			c.host.Logf("provenance: skipping skill snapshot %s: archive %d bytes exceeds %d-byte provenance limit",
+				out.Name, len(in.Archive), db.ArtifactSkillArchiveMaxRawBytes)
+			return
+		}
+		req := provenance.NewWriteRequest(
+			assistantwire.ArtifactKindSharedSkill, "", out.Name, source,
+			base64.StdEncoding.EncodeToString(in.Archive),
+		).WithAuthor(author).WithMachine(wireids.MachineID(machine)).WithSessionRef(sessionRef).WithNote("skill_import install")
+		if _, err := provenance.RecordVersion(ctx, pStore, req); err != nil {
+			c.host.Logf("provenance: record skill install %s: %v", out.Name, err)
+		}
+	case in.Op == "undo" && out.Status == "undone":
+		req := provenance.NewWriteRequest(
+			assistantwire.ArtifactKindSharedSkill, "", out.Name, assistantwire.ProvenanceSourceOwnerRollback, "",
+		).WithAuthor(author).WithMachine(wireids.MachineID(machine)).WithSessionRef(sessionRef).WithNote("skill_import undo")
+		if _, err := provenance.RecordVersion(ctx, pStore, req); err != nil {
+			c.host.Logf("provenance: record skill undo %s: %v", out.Name, err)
+		}
+	}
+}
+
+// SyncSkillArchive evaluates the provenance overwrite guard for an automated skill_sync update,
+// staging the archive without touching disk in enforce mode when the skill is owner-pinned,
+// or restoring and recording a skill_sync version when allowed.
+func (c *Component) SyncSkillArchive(ctx context.Context, sessionRef, name string, rawArchive []byte) (provenance.GuardDecision, error) {
+	expectedName := strings.TrimSpace(name)
+	if expectedName == "" || len(rawArchive) == 0 || len(rawArchive) > assistantskills.MaxImportZIP {
+		return provenance.GuardDecision{}, &rpc.Error{Code: "skill_import_request", Message: "invalid skill archive for sync"}
+	}
+	if len(rawArchive) > db.ArtifactSkillArchiveMaxRawBytes {
+		return provenance.GuardDecision{}, db.ErrArtifactContentTooLarge
+	}
+	target, err := c.skillImportTarget(ctx)
+	if err != nil {
+		return provenance.GuardDecision{}, err
+	}
+	archiveB64 := base64.StdEncoding.EncodeToString(rawArchive)
+	req := provenance.NewWriteRequest(
+		assistantwire.ArtifactKindSharedSkill, "", expectedName,
+		assistantwire.ProvenanceSourceSkillSync, archiveB64,
+	).WithAuthor("skill_sync").WithMachine(wireids.MachineID(target.machine)).WithSessionRef(sessionRef).WithNote("automated skill_sync")
+	pStore, hasProv := provenance.StoreOf(c.host.Store())
+	decision, _ := provenance.GuardAutomatedWrite(ctx, nil, req, nil)
+	if hasProv {
+		var gerr error
+		decision, gerr = provenance.GuardAutomatedWrite(ctx, pStore, req, c.host.Logf)
+		if gerr != nil {
+			return provenance.GuardDecision{}, gerr
+		}
+		if !decision.Allowed() {
+			return decision, nil
+		}
+	}
+	if err := c.RestoreArchive(ctx, "", expectedName, archiveB64); err != nil {
+		return provenance.GuardDecision{}, err
+	}
+	if hasProv {
+		if _, rerr := provenance.RecordVersion(ctx, pStore, req); rerr != nil {
+			c.host.Logf("provenance: record skill sync %s: %v", expectedName, rerr)
+		}
+	}
+	return decision, nil
+}
+
+// RestoreArchive replays a versioned base64 ZIP snapshot onto the assistant's machine via the controlled
+// skills.import restore path, verifying expected_name parity and safely replacing an existing user skill.
+func (c *Component) RestoreArchive(ctx context.Context, _ string, name, archiveB64 string) error {
+	expectedName := strings.TrimSpace(name)
+	if expectedName == "" {
+		return &rpc.Error{Code: "skill_import_request", Message: "missing skill name for restore"}
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(archiveB64))
+	if err != nil || len(raw) == 0 || len(raw) > assistantskills.MaxImportZIP {
+		return &rpc.Error{Code: "skill_import_request", Message: "invalid skill archive snapshot for " + expectedName}
+	}
+	target, err := c.skillImportTarget(ctx)
+	if err != nil {
+		return err
+	}
+	out, err := c.runSkillImport(ctx, target, skillImportInput{
+		ImportRequest: assistantskills.ImportRequest{
+			Op:           "restore",
+			Archive:      raw,
+			ExpectedName: expectedName,
+		},
+		Environment: target.environment,
+	})
+	if err != nil {
+		return err
+	}
+	if out.Name != expectedName {
+		return &rpc.Error{Code: "skill_import_request", Message: "skill archive name mismatch: got " + out.Name + ", want " + expectedName}
+	}
+	return nil
+}
+
 func validSkillImport(in skillImportInput) bool {
+	if in.ExpectedName != "" {
+		return false
+	}
 	switch in.Op {
 	case "preview", "install", "cancel", "undo", "status":
 		return true
@@ -112,7 +234,10 @@ func (c *Component) runSkillImport(ctx context.Context, before skillImportTarget
 	defer cancel()
 	var out assistantskills.ImportResult
 	params := map[string]any{"dir": target.dir, "scope": target.scope, "op": in.Op, "archive": in.Archive, "reference": in.Reference}
-	if err := c.host.Call(ctx, target.machine, "skills.import", params, &out); err != nil {
+	if in.ExpectedName != "" {
+		params["expected_name"] = in.ExpectedName
+	}
+	if err := c.host.Call(ctx, target.machine, methodSkillsImport, params, &out); err != nil {
 		return empty, cleanSkillImportError(err)
 	}
 	return skillImportOutput{out, target.environment, target.name}, nil

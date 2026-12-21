@@ -2,7 +2,6 @@ import { common, UIExtensionContentSession } from '@kit.AbilityKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
 import { systemShare } from '@kit.ShareKit';
-import type { ShareRecordInput } from '../core/SharePayload';
 import type {
   ShareDraftMode,
   ShareExtensionPayload,
@@ -15,6 +14,7 @@ import {
   buildShareHandoffEnvelope,
   canDispatchConfirmedSend,
   createInitialShareExtensionState,
+  hydrateSharePayloadFromSerializedJson,
   mergeSharePrefill,
   normalizeShareExtensionPayload,
   setShareExtensionConfirmArmed,
@@ -25,7 +25,6 @@ import { PersonaSectionLabel, PersonaStatusPill } from '../design/NormalizedPrim
 import type { PersonaStatusTone } from '../design/NormalizedPrimitives';
 import { Strings, tr } from '../design/Strings';
 import { Tokens } from '../design/Tokens';
-import { Wire } from '../models/Wire';
 import { Haptics } from '../platform/Haptics';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 import { ShareExtensionPreFill, ShareLaunchBridge } from '../platform/ShareExtensionPreFill';
@@ -131,21 +130,7 @@ struct ShareSheetPage {
   }
 
   private applyPayloadJson(rawJson: string): void {
-    const parsed = Wire.parse(rawJson);
-    const title = Wire.text(parsed, 'title');
-    const text = Wire.text(parsed, 'text');
-    const url = Wire.text(parsed, 'url');
-    const mediaUris = Wire.strings(parsed, 'mediaUris');
-    const records: ShareRecordInput[] = [];
-    if (title || text || url) {
-      const textRecord: ShareRecordInput = { title: title, content: text, uri: url };
-      records.push(textRecord);
-    }
-    for (let i = 0; i < mediaUris.length; i++) {
-      const mediaRecord: ShareRecordInput = { uri: mediaUris[i], title: title };
-      records.push(mediaRecord);
-    }
-    const payload = normalizeShareExtensionPayload(records, url);
+    const payload = hydrateSharePayloadFromSerializedJson(rawJson);
     const prevMode = this.shareState.mode;
     const prevTargetId = this.shareState.selectedTargetId;
     const prevArmed = this.shareState.confirmSendArmed;

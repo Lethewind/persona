@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/searchindex"
 	"github.com/nwverse/persona/server/internal/db"
@@ -29,7 +30,7 @@ func (s *Service) durableHistory() *durablehistory.Component {
 	if c := s.history.Load(); c != nil {
 		return c
 	}
-	s.history.CompareAndSwap(nil, durablehistory.New(durableHistoryHost{s, s, s}))
+	s.history.CompareAndSwap(nil, durablehistory.New(durableHistoryHost{s, s, s}, durablehistory.WithPendingInteractions(s.pendingInteractionsForSession), durablehistory.WithOpenPlanIDs(s.openPlanIDsForSession)))
 	return s.history.Load()
 }
 
@@ -134,7 +135,7 @@ func withHistoryPageMeta(ctx context.Context, meta *historyPageMeta) context.Con
 }
 func (s *Service) historySession(ctx context.Context, machine, sid string) (proto.Session, bool) {
 	if s.devs != nil {
-		if c, ok := s.physicalDevices().Session(machine, sid); ok {
+		if c, ok := s.logicalHistory().PhysicalDevices().Session(machine, sid); ok {
 			if m, exists := s.fleetMachine(machine); exists {
 				c.Assistant = m.isAssistant(c)
 			}
@@ -142,7 +143,7 @@ func (s *Service) historySession(ctx context.Context, machine, sid string) (prot
 		}
 		// Never fall back to logicalDevices.Session on physical segment reads:
 		// the logical row carries the active tail segment's revision, not the retired root's.
-		if _, wrapped := s.devs.(*logicalDevices); wrapped && ctx.Value(logicalSourceKey{}) != nil {
+		if _, wrapped := s.devs.(*logicalhistory.LogicalDevices); wrapped && ctx.Value(logicalSourceKey{}) != nil {
 			return proto.Session{}, false
 		}
 	}
@@ -189,7 +190,7 @@ func (s *Service) historyLoop(ctx context.Context) {
 		if st := s.historyDB(ctx); st != nil {
 			s.historySweep(ctx, st)
 		} else if st, ok := s.store().(conversationHistoryStore); ok {
-			rows, _, err := s.readLogicalIndex(false)
+			rows, _, err := s.logicalHistory().ReadLogicalIndex(false)
 			if err == nil && len(rows) > 0 {
 				syncCtx := context.WithValue(context.WithValue(ctx, logicalSourceKey{}, true), logicalHistoryOnlyKey{}, true)
 				s.historySweep(syncCtx, st)
@@ -247,7 +248,7 @@ func (h durableHistoryHost) SameMachine(a, b string) bool { return h.s.physicalS
 // assistant's by its machine; false when the machine lists none.
 func (h durableHistoryHost) ListedSessions(ctx context.Context, machine string) ([]proto.Session, bool) {
 	s := h.s
-	if physical := s.physicalDevices(); physical != nil {
+	if physical := s.logicalHistory().PhysicalDevices(); physical != nil {
 		list, known := physical.Sessions(machine)
 		if !known {
 			return nil, false
@@ -273,7 +274,7 @@ func (h durableHistoryHost) Shadows(ctx context.Context) func(machine, sid strin
 // LogicalConversation is the logical conversation machine's physical session sid belongs to; nil without one or
 // without a store that keeps them.
 func (h durableHistoryHost) LogicalConversation(ctx context.Context, machine, sid string) (*db.LogicalConversation, error) {
-	if logical, ok := h.s.store().(logicalConversationStore); ok {
+	if logical, ok := h.s.store().(logicalhistory.LogicalConversationStore); ok {
 		return h.s.physicalLogicalConversation(ctx, logical, machine, sid)
 	}
 	return nil, nil
@@ -284,24 +285,24 @@ func (h durableHistoryHost) LogicalConversation(ctx context.Context, machine, si
 // conversations.
 func (h durableHistoryHost) ObserveLogical(ctx context.Context, machine, sid, previous, history string, end int, revision int64) error {
 	s := h.s
-	logical, ok := s.store().(logicalConversationStore)
+	logical, ok := s.store().(logicalhistory.LogicalConversationStore)
 	if !ok {
 		return nil
 	}
 	if err := histguard.ObserveLogicalSource(ctx, previous, history, end,
 		func(cctx context.Context) (histguard.ActiveLogicalState, bool) {
-			return s.activeLogicalState(cctx, logical, machine, sid)
+			return s.logicalHistory().ActiveLogicalState(cctx, logical, machine, sid)
 		},
 		func(cctx context.Context) error {
 			return logical.ObserveConversationSource(cctx, machine, sid, history)
 		},
-		s.logicalChanged, func(m string, payload map[string]any) { s.logicalEmit(m, "session.items", payload) }); err != nil {
+		s.logicalHistory().LogicalChanged, func(m string, payload map[string]any) { s.logicalHistory().LogicalEmit(m, "session.items", payload) }); err != nil {
 		return err
 	}
 	if err := logical.ObserveConversationRevision(ctx, machine, sid, revision); err != nil {
 		return err
 	}
 	// A revision-only sweep keeps the source revision immediately visible; the TTL refreshes the root revision and activity.
-	s.logical.index.ApplyRevisions(machine, map[string]int64{sid: revision}, nil)
+	s.logicalHistory().ApplyIndexRevisions(machine, map[string]int64{sid: revision})
 	return nil
 }

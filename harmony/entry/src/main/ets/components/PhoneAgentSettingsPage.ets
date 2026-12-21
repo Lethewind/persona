@@ -1697,17 +1697,16 @@ export struct PhoneAgentSettingsPage {
   @Computed get machines():ResourceRow[] { return this.form.machines(this.model); }
   @Computed get options():Record<string,Object>[] { return Wire.rows(this.form.data,'settings'); }
   @Computed get rules():Record<string,Object>[] { return Wire.rows(this.form.data,'rules'); }
-  @Computed get follow():string[] { return Object.keys(FOLLOW_FIELDS).filter((key:string) => typeof this.form.data[key] === 'boolean' && (!this.model.demo || !isGovernanceGuardField(key))); }
+  @Computed get follow():string[] { return Object.keys(FOLLOW_FIELDS).filter((key:string) => typeof this.form.data[key] === 'boolean' && (!this.model.demo || !isGovernanceGuardField(key)) && (!this.model.demo || key !== 'main_background_to_notifications')); }
   private canEdit():boolean { return this.model.connected && !this.form.saving && !this.form.loading && !this.form.error && (this.page!=='phone_agent_folders' || Wire.bool(this.form.data,'supports_expected_rules')); }
   private canEditFollowKey(key:string):boolean {
-    return this.canEdit() && (!isGovernanceGuardField(key) || (!this.model.demo && isAssistantProfileOwnerEditable(this.form.data, this.activeManager())));
+    return this.canEdit() && ((!isGovernanceGuardField(key) && key !== 'main_background_to_notifications') || (!this.model.demo && isAssistantProfileOwnerEditable(this.form.data, this.activeManager())));
   }
   private save(key:string,value:Object):void {
     void this.form.setOption(key,value).then((ok:boolean) => {
       if (!ok || !this.govMounted || this.page !== 'phone_agent_followup') return;
-      if (isGovernanceGuardField(key)) {
+      if (isGovernanceGuardField(key) || key === 'main_background_to_notifications') {
         settingsV2StateStore.ingestAssistantRecord(this.model, this.form.data);
-        this.model.refreshAssistantSettings().catch(() => undefined);
         toastCenter.success(tr('saved'));
       }
     }).catch(() => undefined);

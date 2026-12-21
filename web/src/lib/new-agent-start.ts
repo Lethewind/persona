@@ -68,9 +68,12 @@ export function validAbsoluteFolder(path: string | undefined): string {
 }
 
 /** Whether a candidate folder is usable as an automatic project default (absolute and not a Codex scratch dir). */
-function usableProjectFolder(path: string | undefined): string {
+export function usableProjectFolder(path: string | undefined): string {
   const valid = validAbsoluteFolder(path);
-  return valid && !isCodexChatFolder(valid) ? valid : "";
+  // A cache may be reclaimed between starts. An explicit selection remains valid.
+  const canonical = directoryKey(valid);
+  if (!canonical || canonical.split("/").includes(".cache")) return "";
+  return !isCodexChatFolder(valid) ? valid : "";
 }
 
 /** Picks the best default folder from node-reported recent directories (primary project folders ahead of worktrees). */
@@ -94,7 +97,7 @@ export function recentSessionFolder(sessions: readonly Session[], machineId: str
   if (!machineId || !sessions.length) return "";
   const candidates = sessions
     .map((session, index) => ({ session, index }))
-    .filter(({ session }) => session && session.machine_id === machineId && !session.assistant && !session.deleted && Boolean(usableProjectFolder(session.cwd)))
+    .filter(({ session }) => session && session.machine_id === machineId && !session.assistant && !session.deleted && !session.archived && Boolean(usableProjectFolder(session.cwd)))
     .sort((a, b) => {
       const diff = sessionTimestamp(b.session) - sessionTimestamp(a.session);
       return diff !== 0 ? diff : a.index - b.index;
@@ -163,4 +166,14 @@ export function firstStartBlocker(input: StartBlockerInput): StartBlocker | null
     return { code: "prompt_required", key: "newagent.start_blocked_prompt_required", tone: "info" };
   }
   return null;
+}
+
+/** A refused launch must remain editable even with restricted browser storage. */
+export function forgetMissingFolder(machine: string, path: string): void {
+  const key = `new.cwd.${machine}`;
+  try {
+    if (localStorage.getItem(key) === path) localStorage.removeItem(key);
+  } catch {
+    // The next open can validate the remembered path again.
+  }
 }

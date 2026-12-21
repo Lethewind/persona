@@ -10,7 +10,9 @@ export type LandingGuardField =
   | 'accept_unlanded_followup_required'
   | 'handoff_requires_structure';
 
-export type AutomationGuardField = 'park_watch_auto_approve' | LandingGuardField;
+export type AutomationGuardField =
+  | 'park_watch_auto_approve'
+  | LandingGuardField;
 
 export const LANDING_GUARD_FIELDS: readonly LandingGuardField[] = [
   'accept_goal_landing_check',
@@ -32,10 +34,14 @@ export function isGovernanceGuardField(key: string): boolean {
   return false;
 }
 
+export function isConfirmedAssistantFollowField(key: string): boolean {
+  return isGovernanceGuardField(key) || key === 'main_background_to_notifications';
+}
+
 export function governanceGuardUnconfirmedKey(key: string): string {
-  return key === 'park_watch_auto_approve'
-    ? 'park_watch_unconfirmed'
-    : 'accept_landing_guard_unconfirmed';
+  if (key === 'park_watch_auto_approve') return 'park_watch_unconfirmed';
+  if (key === 'main_background_to_notifications') return 'main_background_to_notifications_unconfirmed';
+  return 'accept_landing_guard_unconfirmed';
 }
 
 export function verifyGovernanceGuardEcho(

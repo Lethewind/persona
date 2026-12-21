@@ -178,7 +178,7 @@ func TestTaskStateRunGoesOnAfterItsBackgroundWork(t *testing.T) {
 		if _, err := f.component.ToolScheduleRunQuiet(t.Context(), "mac", f.sid, json.RawMessage(`{"summary":"nothing new"}`)); err != nil {
 			t.Fatalf("quiet identity was lost after the subagent notice: %v", err)
 		}
-		items = append(items, quietUse, proto.Item{ID: "quiet-result", Role: "user", Kind: proto.KindToolResult, ToolUseID: "quiet-subagent", Text: "{}"})
+		items = append(items, quietUse, proto.Item{ID: "quiet-result", Role: "user", Kind: proto.KindToolResult, ToolUseID: "quiet-subagent", Text: `{"quiet":true,"summary":"nothing new"}`})
 		<-time.After(2 * time.Minute)
 		synctest.Wait()
 		if sends, _ := f.host.sendRecords(); len(sends) != 0 {

@@ -16,7 +16,7 @@ import (
 	"github.com/tailscale/go-winio"
 	"golang.org/x/sys/windows"
 
-	"github.com/nwverse/persona/server/internal/node/codexdesktop"
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 

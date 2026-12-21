@@ -1,11 +1,15 @@
 package views
 
 import (
+	"context"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -101,5 +105,70 @@ func TestTimelineImportanceOmittedMarksTreatedAsEmpty(t *testing.T) {
 	}
 	if rows[1].ItemID != "t2" || !slices.Equal(rows[1].Marks, []string{proto.MarkDecision}) {
 		t.Fatalf("rows[1] = %+v, want t2 with [decision]", rows[1])
+	}
+}
+
+// deadlineTimelineChatModel records how long each call had before its context's deadline.
+type deadlineTimelineChatModel struct {
+	mu   sync.Mutex
+	left []time.Duration // time.Until(deadline) per call; -1 when the call had no deadline
+	fn   func(call int) (ai.Reply, error)
+}
+
+func (m *deadlineTimelineChatModel) Chat(ctx context.Context, _ ai.Request) (ai.Reply, error) {
+	left := time.Duration(-1)
+	if dl, ok := ctx.Deadline(); ok {
+		left = time.Until(dl)
+	}
+	m.mu.Lock()
+	m.left = append(m.left, left)
+	call := len(m.left)
+	m.mu.Unlock()
+	return m.fn(call)
+}
+
+// unpausedHost holds no model connection paused, so the judge retries a timed-out call.
+type unpausedHost struct{ onStore }
+
+func (unpausedHost) ModelPaused(error) (bool, bool) { return false, false }
+
+// A CLI-launched background model needs seconds just to start, so each importance call (the first try and every
+// retry) gets at least 45 seconds before its deadline, not the 20 seconds that timed out a quarter of the calls, and
+// a job's own deadline does not cut the last retry short (#36161).
+func TestTimelineImportanceCallDeadlineLeavesRoomForCLIModels(t *testing.T) {
+	if all := (timelineImportanceMaxRetries + 1) * timelineImportanceCallTimeout; timelineImportanceJobTimeout <= all {
+		t.Fatalf("job timeout %v leaves no room past %d attempts of %v", timelineImportanceJobTimeout, timelineImportanceMaxRetries+1, timelineImportanceCallTimeout)
+	}
+	s := New(unpausedHost{onStore{fakeHub: newFakeHub().withMachine(), store: &platformtest.MemStore{}}})
+	// The first two attempts time out (as a slow CLI model does); the third answers.
+	stub := &deadlineTimelineChatModel{fn: func(call int) (ai.Reply, error) {
+		if call < 3 {
+			return ai.Reply{}, context.DeadlineExceeded
+		}
+		return ai.Reply{Text: `{"marks":["decision"],"reason":"User picked the earlier train."}`}, nil
+	}}
+	s.timelineImportanceChat = stub
+	// The job's context, as runTimelineImportanceJob makes it.
+	ctx, cancel := context.WithTimeout(t.Context(), timelineImportanceJobTimeout)
+	defer cancel()
+	turn := timelineTurnMaterial{item: "u1#0", seq: 1, ask: "Book the earlier train", answer: "Booked the 08:10 train.", hash: "h1"}
+	marks, _, err := s.judgeTimelineTurnSingle(ctx, turn, nil)
+	if err != nil {
+		t.Fatalf("judgeTimelineTurnSingle: %v", err)
+	}
+	if !slices.Equal(marks, []string{proto.MarkDecision}) {
+		t.Fatalf("marks = %v, want [decision] from the retried call", marks)
+	}
+	stub.mu.Lock()
+	left := slices.Clone(stub.left)
+	stub.mu.Unlock()
+	if len(left) != 3 {
+		t.Fatalf("calls = %d, want 3 (two timed-out attempts retried, then the answer)", len(left))
+	}
+	const floor = 45 * time.Second
+	for i, d := range left {
+		if d < floor {
+			t.Errorf("attempt %d had %v before its deadline, want at least %v", i+1, d, floor)
+		}
 	}
 }

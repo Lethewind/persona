@@ -47,8 +47,9 @@ func (s *Service) streamHost() screenport.StreamHost {
 }
 
 // New builds the service from the node core host. On macOS it wires the Screen helper starter and the Phone Screen
-// cluster and schedules the leftover restore; elsewhere those stay nil, so Dial and Phone answer the same
-// unavailable errors the node core used to return off a Mac.
+// cluster and schedules the leftover restore; on Windows it wires the stream helper starter
+// (screenhelper_stream.go); elsewhere those stay nil, so Dial and Phone answer the same unavailable errors the
+// node core used to return off a Mac.
 func New(host screenport.Host) *Service {
 	logf := func(string, ...any) {}
 	if host != nil && host.Logf() != nil {
@@ -68,6 +69,8 @@ func New(host screenport.Host) *Service {
 		s.screenStart = s.startScreen
 		s.phones = &phoneScreens{logf: s.logf, signed: s.screens.signedIn, attach: s.screens.attach}
 		go s.phones.restoreLeftovers(context.Background())
+	} else if streamHelperSupported() {
+		s.screenStart = s.startStreamHelper
 	}
 	return s
 }

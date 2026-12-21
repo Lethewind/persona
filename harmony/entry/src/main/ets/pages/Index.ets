@@ -139,30 +139,31 @@ import { AssistantDetailPage } from '../components/AssistantDetailPage';
 import { tr, trError } from '../design/Strings';
 import { Motion } from '../design/Motion';
 import { Haptics } from '../platform/Haptics';
-import { HoverSplitGeometry, pickRelaySessionIndex, resolveFoldKeyboardShortcut, resolveFoldLayout, resolveFoldShortcut, resolveHoverSplitGeometry, widthClassFromBreakpoint } from '../core/FoldPosture';
-import type { FoldAdaptiveLayout } from '../core/FoldPosture';
+import { pickRelaySessionIndex, resolveFoldKeyboardShortcut, resolveFoldLayout, resolveFoldShortcut, widthClassFromBreakpoint } from '../core/FoldPosture';
+import { CoverContinuityLedger, resolveFoldTargetKey, resolveHoverFlexLayout } from '../core/HoverFlexContinuity';
+import type { HoverFlexLayout } from '../core/HoverFlexContinuity';
+import type { FoldAdaptiveLayout, FoldPostureKind } from '../core/FoldPosture';
 import {
-  applyInspectorDragWidth,
-  canDetachCodePane,
-  createDefaultWorkstationLayout,
-  deserializeWorkstationLayout,
-  isInspectorMaximizedForPosture,
-  resolveInspectorWidth,
-  serializeWorkstationLayout,
-  toggleCodeDetached,
-  toggleInspectorMaximize,
+  applyInspectorDragWidth, applyInspectorOpenForPosture, applyInspectorTabForPosture, canDetachCodePane,
+  createDefaultWorkstationLayout, createWorkstationHydrationDirty, deserializeWorkstationLayout,
+  hasAnyWorkstationDirty, isInspectorMaximizedForPosture, mergeWorkstationLayoutHydration,
+  resolvePreferredInspectorWidth, resolvePreferredMasterWidth,
+  serializeWorkstationLayout, solveThreePaneBudget, toggleCodeDetached, toggleInspectorMaximize,
   WORKSTATION_LAYOUT_STORAGE_KEY
 } from '../core/WorkstationLayout';
-import type { WorkstationLayoutState } from '../core/WorkstationLayout';
+import type { ThreePaneBudget, WorkstationHydrationDirty, WorkstationLayoutState } from '../core/WorkstationLayout';
+import { planPostureTransition, reconcileHydrationPlan, TriFoldPostureStabilizer } from '../core/TriFoldCockpit';
+import type { PostureTransitionPlan } from '../core/TriFoldCockpit';
 import { availableWorkstationPanes, cycleWorkstationPane, resolveGlobalShortcut } from '../core/KeyboardShortcuts';
 import type { WorkstationPaneId } from '../core/KeyboardShortcuts';
 import { formatCrossPaneComposerSnippet, formatCrossPaneDropChipLabel, mergeDroppedTextIntoDraft } from '../core/DragDropPayload';
 import type { CrossPaneDropPayload } from '../core/DragDropPayload';
+import { canPublishMainSelection, OverflowToastTracker } from '../core/DetachedWindowSync';
 import { FoldInspectorPanel } from '../components/FoldInspectorPanel';
 import { ShellOverlayHost } from '../components/ShellOverlayHost';
 import { ShellHoverDeck } from '../components/ShellHoverDeck';
 import {
-  compactHeaderUsesCanvas, computeEffectiveMasterWidthVp, computePhoneBottomBarRoomVp, computeToastBottomOffsetVp,
+  compactHeaderUsesCanvas, computePhoneBottomBarRoomVp, computeToastBottomOffsetVp,
   hasAnyShellOverlayOpen, hasCompetingShellModalOverlay, isAdminSettingsPage, isCompactPairingSheet,
   isPhoneHeaderVisible, isPhoneLargeTitle, isPhonePeerMode, isRailMode, isTriFoldPostureKind, isWideShell,
   resolveCompactPeerIndex, resolvePeerIndex, resolveSettingsFamily, resolveSettingsLabelKey,
@@ -344,8 +345,20 @@ struct Index {
   @Local private inChatScreenSession: ResourceRow | undefined = undefined;
   @Local private inChatScreenOpen: boolean = false;
   @Local private workbenchInterruptKey: string = '';
-  private foldInspectorCollapsedRail: boolean = false;
-  private lastFoldPosture: string = '';
+  @Local private foldInspectorCollapsedRail: boolean = false;
+  @Local private committedFoldLayout: FoldAdaptiveLayout | null = null;
+  @Local private committedBpWide: boolean = false;
+  private workstationHydrated: boolean = false;
+  private workstationHydrating: boolean = false;
+  private workstationDirty: WorkstationHydrationDirty = createWorkstationHydrationDirty();
+  private lastFoldPosture: FoldPostureKind | '' = '';
+  private coverContinuity: CoverContinuityLedger = new CoverContinuityLedger();
+  private lastCommittedWide: boolean = false;
+  private postureStabilizer: TriFoldPostureStabilizer = new TriFoldPostureStabilizer({
+    setTimeout: (fn: () => void, delayMs: number): number => setTimeout(fn, delayMs),
+    clearTimeout: (handle: number): void => { clearTimeout(handle); },
+    now: (): number => Date.now()
+  });
   @Local foldWindowWidthVp: number = 0;
   @Local foldWindowHeightVp: number = 0;
   @Local drawerSearch: string = '';
@@ -574,7 +587,7 @@ struct Index {
       this.model.target() === this.model.target(row) && visible >= 0.99;
   }
   @Builder peerTitle(_main: boolean = false) {
-    Row({ space: this.foldLayout.supportsInspector ? 0 : Tokens.gap }) {
+    Row({ space: this.activeFoldLayout.supportsInspector ? 0 : Tokens.gap }) {
       CapsuleSegmentButtonV2({ items: new SegmentButtonV2Items([
         { symbol: Symbols.persona, accessibilityText: tr('persona') },
         { symbol: Symbols.agents, accessibilityText: tr('agents') }]),
@@ -588,13 +601,13 @@ struct Index {
         .width(84)
         .flexShrink(0)
         .id('shell.peer')
-      if (!this.foldLayout.supportsInspector) {
+      if (!this.activeFoldLayout.supportsInspector) {
         Blank().layoutWeight(1)
       }
       this.shellMenu()
     }.width('100%').constraintSize({ minHeight: this.headerHeight() })
-      .justifyContent(this.foldLayout.supportsInspector ? FlexAlign.SpaceBetween : FlexAlign.Start)
-      .padding({ left: this.foldLayout.supportsInspector ? Tokens.spaceS : Tokens.page }).alignItems(VerticalAlign.Center)
+      .justifyContent(this.activeFoldLayout.supportsInspector ? FlexAlign.SpaceBetween : FlexAlign.Start)
+      .padding({ left: this.activeFoldLayout.supportsInspector ? Tokens.spaceS : Tokens.page }).alignItems(VerticalAlign.Center)
   }
   private projectPlace(): boolean {
     return this.model.section === 4;
@@ -1367,21 +1380,16 @@ struct Index {
       nativeHoverAvailable: this.environment.nativeHoverAvailable
     });
   }
-  @Computed get hoverSplit(): HoverSplitGeometry {
-    if (!this.foldLayout.hoverMode || this.environment.creaseHeightPx <= 0) {
-      return { active: false, topPaneHeightVp: 0, creaseBandVp: 0, bottomPaneHeightVp: 0 };
-    }
+  private get activeFoldLayout(): FoldAdaptiveLayout { return this.committedFoldLayout || this.foldLayout; }
+  @Computed get hoverSplit(): HoverFlexLayout {
+    if (!this.activeFoldLayout.hoverMode || this.environment.creaseHeightPx <= 0) return resolveHoverFlexLayout({ hoverMode: false, windowHeightVp: 0, creaseTopVp: 0, creaseHeightVp: 0, keyboardHeightVp: 0, safeTopVp: 0, safeBottomVp: 0 });
     const heightVp = this.foldWindowHeightVp > 0 ? this.foldWindowHeightVp : this.phoneHeight;
-    let creaseTopVp = 0;
-    let creaseHeightVp = 0;
     try {
       const ui = this.getUIContext();
-      creaseTopVp = ui.px2vp(this.environment.creaseTopPx);
-      creaseHeightVp = ui.px2vp(this.environment.creaseHeightPx);
+      return resolveHoverFlexLayout({ hoverMode: true, windowHeightVp: heightVp, creaseTopVp: ui.px2vp(this.environment.creaseTopPx), creaseHeightVp: ui.px2vp(this.environment.creaseHeightPx), keyboardHeightVp: ui.px2vp(this.environment.keyboardHeightPx), safeTopVp: ui.px2vp(this.environment.safeTopPx), safeBottomVp: 0 });
     } catch (_) {
-      return { active: false, topPaneHeightVp: 0, creaseBandVp: 0, bottomPaneHeightVp: 0 };
+      return resolveHoverFlexLayout({ hoverMode: false, windowHeightVp: 0, creaseTopVp: 0, creaseHeightVp: 0, keyboardHeightVp: 0, safeTopVp: 0, safeBottomVp: 0 });
     }
-    return resolveHoverSplitGeometry(heightVp, creaseTopVp, creaseHeightVp);
   }
   private openXiaoYiQuick(): void {
     if (this.wide() && this.model.profile.id) {
@@ -1397,38 +1405,46 @@ struct Index {
     await runInterruptSessionFromWorkbench(this.model, row, () => this.workbenchInterruptKey, (k: string) => { this.workbenchInterruptKey = k; });
   }
   private wide(): boolean {
-    return isWideShell(this.breakpoint === WidthBreakpoint.WIDTH_LG || this.breakpoint === WidthBreakpoint.WIDTH_XL, this.foldLayout.navigationMode);
+    const bpWide = this.committedFoldLayout !== null ? this.committedBpWide : (this.breakpoint === WidthBreakpoint.WIDTH_LG || this.breakpoint === WidthBreakpoint.WIDTH_XL);
+    return isWideShell(bpWide, this.activeFoldLayout.navigationMode);
   }
-  private rail(): boolean { return isRailMode(this.wide(), this.collapsed); }
-  private showFoldInspector(): boolean {
-    return shouldShowFoldInspector(
-      this.wide(),
-      this.foldLayout.supportsInspector,
-      !!this.model.profile.id,
-      this.foldInspectorUserToggled,
-      this.foldInspectorOpen,
-      this.foldLayout.autoShowInspector
-    );
+  private rail(): boolean { return isRailMode(this.wide(), this.cockpitBudget.collapsedRail); }
+  private wantsFoldInspector(): boolean {
+    return shouldShowFoldInspector(this.wide(), this.activeFoldLayout.supportsInspector, !!this.model.profile.id, this.foldInspectorUserToggled, this.foldInspectorOpen, this.activeFoldLayout.autoShowInspector);
+  }
+  @Computed get cockpitBudget(): ThreePaneBudget {
+    const l = this.activeFoldLayout; const p = l.posture;
+    const prefInsp = resolvePreferredInspectorWidth(this.workstationLayout, p, l.inspectorWidth);
+    const prefMaster = resolvePreferredMasterWidth(this.workstationLayout, p, l.masterWidth);
+    return solveThreePaneBudget({ windowWidthVp: this.effectiveWindowWidthVp(), railWidthVp: Tokens.collapsed, preferredMasterWidthVp: prefMaster, masterMinVp: l.masterMin, masterMaxVp: l.masterMax, detailMinVp: l.detailMin, preferredInspectorWidthVp: prefInsp, wantsInspector: this.wantsFoldInspector(), supportsInspector: l.supportsInspector, userCollapsed: this.collapsed && !this.foldInspectorCollapsedRail });
+  }
+  private showFoldInspector(): boolean { return this.cockpitBudget.showInspector; }
+  private applyPostureTransitionPlan(plan: PostureTransitionPlan): void {
+    this.lastFoldPosture = plan.nextPosture; this.foldInspectorOpen = plan.inspectorOpen; this.model.continuationInspectorOpen = plan.inspectorOpen; this.foldInspectorUserToggled = plan.inspectorUserToggled; this.collapsed = plan.collapsed; this.foldInspectorCollapsedRail = plan.inspectorCollapsedRail;
+    if (plan.inspectorTabChanged) { this.foldWorkbenchTab = plan.inspectorTab; this.model.continuationWorkbenchTab = plan.inspectorTab; this.foldWorkbenchTabSignal++; }
+    if (plan.clearPhoneHeaderHeight) this.phoneHeaderHeight = 0;
+    if (plan.clearNarrowFullscreen) { this.narrowFullscreen = false; this.environment.setComputerImmersive(false); }
+  }
+  private reconcileInspectorRailForProfile(): void {
+    if (!this.wantsFoldInspector() && this.foldInspectorCollapsedRail) { this.foldInspectorCollapsedRail = false; this.collapsed = false; }
   }
   private setFoldInspectorOpen(next: boolean): void {
+    const l = this.activeFoldLayout;
     Motion.run(this.getUIContext(), Motion.layout(this.environment.reduceMotion), () => {
-      this.foldInspectorUserToggled = true;
-      this.foldInspectorOpen = next;
-      if (next && this.foldLayout.collapseRailForInspector && !this.collapsed) {
-        this.foldInspectorCollapsedRail = true;
-        this.collapsed = true;
-      } else if (!next && this.foldInspectorCollapsedRail) {
-        this.foldInspectorCollapsedRail = false;
-        this.collapsed = false;
-      }
+      this.foldInspectorUserToggled = true; this.foldInspectorOpen = next; this.model.continuationInspectorOpen = next;
+      if (l.supportsInspector) { this.workstationLayout = applyInspectorOpenForPosture(this.workstationLayout, l.posture, next); if (!this.workstationHydrated) this.workstationDirty.inspectorOpen[l.posture] = true; }
+      if (next && l.collapseRailForInspector && !this.collapsed) { this.foldInspectorCollapsedRail = true; this.collapsed = true; }
+      else if (!next && this.foldInspectorCollapsedRail) { this.foldInspectorCollapsedRail = false; this.collapsed = false; }
     });
+    // Persist user intent after the animated state mutation (deferred until hydration completes).
+    if (l.supportsInspector) this.persistWorkstationLayout();
   }
   private toggleFoldInspector(): void {
     Haptics.selection();
-    this.setFoldInspectorOpen(!this.showFoldInspector());
+    this.setFoldInspectorOpen(!this.wantsFoldInspector());
   }
   private foldPostureLabel(): string {
-    const p = this.foldLayout.posture;
+    const p = this.activeFoldLayout.posture;
     if (p === 'trifold_unfolded') {
       return this.environment.isFoldable ? tr('fold_posture_trifold') : tr('fold_posture_wide_workbench');
     }
@@ -1441,7 +1457,7 @@ struct Index {
     return '';
   }
   private isTriFoldPosture(): boolean {
-    return isTriFoldPostureKind(this.foldLayout.posture);
+    return isTriFoldPostureKind(this.activeFoldLayout.posture);
   }
   private stepFoldRelay(direction: 1 | -1): void {
     const rows = (this.model.directoryReady && this.model.directorySessions.length
@@ -1468,35 +1484,36 @@ struct Index {
     }
   }
   private expandRail(): void {
-    Haptics.tap();
+    Haptics.tap(); const l = this.activeFoldLayout; const p = l.posture;
+    const winW = this.effectiveWindowWidthVp();
+    const prefM = resolvePreferredMasterWidth(this.workstationLayout, p, l.masterWidth);
+    const prefI = resolvePreferredInspectorWidth(this.workstationLayout, p, l.inspectorWidth);
+    const withInsp = solveThreePaneBudget({ windowWidthVp: winW, railWidthVp: Tokens.collapsed, preferredMasterWidthVp: prefM, masterMinVp: l.masterMin, masterMaxVp: l.masterMax, detailMinVp: l.detailMin, preferredInspectorWidthVp: prefI, wantsInspector: this.wantsFoldInspector(), supportsInspector: l.supportsInspector, userCollapsed: false });
+    const withoutInsp = solveThreePaneBudget({ windowWidthVp: winW, railWidthVp: Tokens.collapsed, preferredMasterWidthVp: prefM, masterMinVp: l.masterMin, masterMaxVp: l.masterMax, detailMinVp: l.detailMin, preferredInspectorWidthVp: prefI, wantsInspector: false, supportsInspector: l.supportsInspector, userCollapsed: false });
+    const blockedByInspector = withInsp.collapsedRail && !withoutInsp.collapsedRail;
+    let closedInspector = false;
     Motion.run(this.getUIContext(), Motion.layout(this.environment.reduceMotion), () => {
       this.collapsed = false;
-      if (this.foldInspectorCollapsedRail || (this.foldLayout.collapseRailForInspector && this.showFoldInspector())) {
-        this.foldInspectorCollapsedRail = false;
-        this.foldInspectorUserToggled = true;
-        this.foldInspectorOpen = false;
+      this.foldInspectorCollapsedRail = false;
+      if (blockedByInspector && l.supportsInspector) {
+        this.foldInspectorUserToggled = true; this.foldInspectorOpen = false;
+        this.workstationLayout = applyInspectorOpenForPosture(this.workstationLayout, p, false);
+        if (!this.workstationHydrated) this.workstationDirty.inspectorOpen[p] = true;
+        closedInspector = true;
       }
     });
+    if (closedInspector) this.persistWorkstationLayout();
   }
   private effectiveWindowWidthVp(): number {
     return this.foldWindowWidthVp > 0 ? this.foldWindowWidthVp : this.phoneWidth;
   }
-  private effectiveMasterWidthVp(): number {
-    return computeEffectiveMasterWidthVp(this.rail(), Tokens.collapsed, this.foldLayout.masterWidth);
-  }
+  private effectiveMasterWidthVp(): number { return this.cockpitBudget.masterWidth; }
   private effectiveInspectorWidth(): number {
-    return resolveInspectorWidth(
-      this.workstationLayout,
-      this.foldLayout.posture,
-      this.foldLayout.inspectorWidth,
-      this.effectiveWindowWidthVp(),
-      this.effectiveMasterWidthVp(),
-      this.foldLayout.detailMin
-    );
+    return this.cockpitBudget.inspectorWidth;
   }
   private canDetachCodeNow(): boolean {
     return canDetachCodePane(
-      this.foldLayout.posture,
+      this.activeFoldLayout.posture,
       widthClassFromBreakpoint(Number(this.breakpoint)),
       this.effectiveWindowWidthVp()
     );
@@ -1509,36 +1526,31 @@ struct Index {
       !!this.detailModel.selected?.machine;
   }
   private persistWorkstationLayout(): void {
+    if (!this.workstationHydrated) {
+      if (this.sidebarMounted && !this.workstationHydrating) void this.hydrateWorkstationLayout();
+      return;
+    }
     this.model.saveView(WORKSTATION_LAYOUT_STORAGE_KEY, serializeWorkstationLayout(this.workstationLayout)).catch(() => {});
   }
   private handleInspectorResize(width: number, commit: boolean): void {
-    this.workstationLayout = applyInspectorDragWidth(
-      this.workstationLayout,
-      this.foldLayout.posture,
-      width,
-      this.effectiveWindowWidthVp(),
-      this.effectiveMasterWidthVp(),
-      this.foldLayout.detailMin
-    );
+    const l = this.activeFoldLayout;
+    this.workstationLayout = applyInspectorDragWidth(this.workstationLayout, l.posture, width, this.effectiveWindowWidthVp(), this.effectiveMasterWidthVp(), l.detailMin);
+    if (!this.workstationHydrated) { this.workstationDirty.widths[l.posture] = true; this.workstationDirty.maximized[l.posture] = true; }
     if (commit) this.persistWorkstationLayout();
   }
   private handleInspectorMaximizeToggle(): void {
-    const result = toggleInspectorMaximize(
-      this.workstationLayout,
-      this.foldLayout.posture,
-      this.effectiveInspectorWidth(),
-      this.effectiveWindowWidthVp(),
-      this.effectiveMasterWidthVp(),
-      this.foldLayout.detailMin
-    );
+    const l = this.activeFoldLayout;
+    const result = toggleInspectorMaximize(this.workstationLayout, l.posture, this.effectiveInspectorWidth(), this.effectiveWindowWidthVp(), this.effectiveMasterWidthVp(), l.detailMin);
     Motion.run(this.getUIContext(), Motion.layout(this.environment.reduceMotion), () => {
       this.workstationLayout = result.state;
+      if (!this.workstationHydrated) { this.workstationDirty.widths[l.posture] = true; this.workstationDirty.maximized[l.posture] = true; this.workstationDirty.restores[l.posture] = true; }
     });
     this.persistWorkstationLayout();
   }
   private handleCodeDetachToggle(): void {
     Motion.run(this.getUIContext(), Motion.layout(this.environment.reduceMotion), () => {
       this.workstationLayout = toggleCodeDetached(this.workstationLayout, this.canDetachCodeNow());
+      if (!this.workstationHydrated) this.workstationDirty.codeDetached = true;
     });
     this.desktopStatusBar.setCodeDetached(this.workstationLayout.codeDetached || this.floatWindow.codeSubWindowOpen);
     this.persistWorkstationLayout();
@@ -1665,9 +1677,11 @@ struct Index {
     }
     this.flushPendingDropSnippet();
   }
-  @Monitor('detailModel', 'detailModel.selected', 'detailModel.draftLoading')
+  @Monitor('detailModel', 'detailModel.selected', 'detailModel.draftLoading', 'detailModel.connected', 'foldWorkbenchTab')
   onDetailDraftReadyForDrop(): void {
-    this.flushPendingDropSnippet();
+    const owner = this.detailModel; const sel = owner.selected;
+    if (sel && canPublishMainSelection(owner.connected, owner.demo, owner.profile.id, owner.isChat(), sel.machine || '', sel.session || sel.id || '')) this.floatWindow.publishMainSelection(owner.scope(), owner.profile.id, sel.machine || '', sel.session || sel.id, sel.title || '', this.foldWorkbenchTab);
+    this.flushPendingDropSnippet(); this.tryDrainPendingDrops(true);
   }
   private flushPendingDropSnippet(): void {
     if (!this.pendingDropSnippet || !this.detailModel.isChat() || this.detailModel.draftLoading || !this.detailModel.canCompose()) return;
@@ -1787,11 +1801,11 @@ struct Index {
     } else if (id === 'workspace:settings') {
       this.openSpace('settings');
     } else if (id === 'action:toggle_workbench') {
-      if (this.wide() && this.foldLayout.supportsInspector) this.toggleFoldInspector();
+      if (this.wide() && this.activeFoldLayout.supportsInspector) this.toggleFoldInspector();
     } else if (id === 'action:workbench_code') {
-      if (this.wide() && this.foldLayout.supportsInspector) this.switchFoldWorkbenchTab(1);
+      if (this.wide() && this.activeFoldLayout.supportsInspector) this.switchFoldWorkbenchTab(1);
     } else if (id === 'action:workbench_machines') {
-      if (this.wide() && this.foldLayout.supportsInspector) this.switchFoldWorkbenchTab(2);
+      if (this.wide() && this.activeFoldLayout.supportsInspector) this.switchFoldWorkbenchTab(2);
     } else if (id === 'action:open_token_usage') {
       this.tokenUsageOpen = true;
     } else if (id === 'action:open_xiaoyi') {
@@ -1880,7 +1894,7 @@ struct Index {
           placementFormFactor: this.placementFormFactor(),
           promptDraftVisible: this.detailModel === this.model &&
             (this.shownName === 'conversation' || this.shownName === 'session') && this.targetReady(this.shownName, this.shownParam),
-          showWorkbench: this.wide() && this.foldLayout.supportsInspector,
+          showWorkbench: this.wide() && this.activeFoldLayout.supportsInspector,
           showLiveView: this.liveView.enabled,
           showExportChat: this.detailModel.isChat() && this.detailModel.messages.length > 0,
           showShortcuts: this.wide(),
@@ -2285,12 +2299,13 @@ struct Index {
     if (this.showFoldInspector()) { this.setFoldInspectorOpen(false); return true; }
     return false;
   }
+  private persistFoldWorkbenchTab(tab: number): void {
+    const l = this.activeFoldLayout; this.foldWorkbenchTab = tab; this.model.continuationWorkbenchTab = tab;
+    if (l.supportsInspector) { this.workstationLayout = applyInspectorTabForPosture(this.workstationLayout, l.posture, tab); if (!this.workstationHydrated) this.workstationDirty.inspectorTabs[l.posture] = true; this.persistWorkstationLayout(); }
+  }
   private switchFoldWorkbenchTab(tab: number): void {
-    Haptics.selection();
-    if (!this.showFoldInspector()) this.setFoldInspectorOpen(true);
-    this.foldWorkbenchTab = tab;
-    this.model.continuationWorkbenchTab = tab;
-    this.foldWorkbenchTabSignal++;
+    Haptics.selection(); if (!this.showFoldInspector()) this.setFoldInspectorOpen(true);
+    this.persistFoldWorkbenchTab(tab); this.model.continuationWorkbenchTab = tab; this.foldWorkbenchTabSignal++;
   }
   private handleFoldKeyEvent(event: KeyEvent): void {
     if (event.type !== KeyType.Down || !this.model.profile.id) return;
@@ -2298,7 +2313,7 @@ struct Index {
     const ctrlOrMeta = this.isCtrlOrMetaPressed(event);
     const shift = this.isShiftPressed(event);
     const alt = this.isAltPressed(event);
-    const supportsInspector = this.wide() && this.foldLayout.supportsInspector;
+    const supportsInspector = this.wide() && this.activeFoldLayout.supportsInspector;
     const legacyAction = resolveFoldShortcut(keyName, ctrlOrMeta, supportsInspector);
     const foldAction = resolveFoldKeyboardShortcut(keyName, ctrlOrMeta, supportsInspector);
     const textInputFocused = this.environment.hasActiveTextInput || this.agentSearching || this.projectSearching || this.drawerSearching || this.showSheet;
@@ -2474,45 +2489,29 @@ struct Index {
     this.updateBreakpoint();
   }
   private updateBreakpoint(): void {
-    const oldWide = this.wide();
     const ui = this.getUIContext();
     this.breakpoint = ui.getWindowWidthBreakpoint();
+    const candidateBpWide = this.breakpoint === WidthBreakpoint.WIDTH_LG || this.breakpoint === WidthBreakpoint.WIDTH_XL;
     if (this.environment.windowWidthPx > 0) this.foldWindowWidthVp = ui.px2vp(this.environment.windowWidthPx);
     if (this.environment.windowHeightPx > 0) this.foldWindowHeightVp = ui.px2vp(this.environment.windowHeightPx);
     this.environment.syncPosture(this.foldWindowWidthVp || this.phoneWidth, this.foldWindowHeightVp || this.phoneHeight, Number(this.breakpoint));
-    const posture = this.foldLayout.posture;
+    const candidate = this.foldLayout;
     hilog.info(0x0000, 'PersonaLayout', 'widthBreakpoint=%{public}s posture=%{public}s wide=%{public}s',
-      String(this.breakpoint), posture, String(this.wide()));
-    if (this.lastFoldPosture && posture !== this.lastFoldPosture) {
-      const wasTriFold = this.lastFoldPosture === 'trifold_unfolded' || this.lastFoldPosture === 'trifold_angled';
-      const isNowTriFold = posture === 'trifold_unfolded' || posture === 'trifold_angled';
-      if (wasTriFold !== isNowTriFold) {
-        this.foldInspectorUserToggled = false;
-        this.foldInspectorOpen = this.foldLayout.autoShowInspector;
+      String(this.breakpoint), candidate.posture, String(isWideShell(candidateBpWide, candidate.navigationMode)));
+    this.postureStabilizer.submit(candidate, this.effectiveWindowWidthVp(), (nextLayout: FoldAdaptiveLayout) => {
+      const prevWide = this.lastCommittedWide; const nextWide = isWideShell(candidateBpWide, nextLayout.navigationMode);
+      const captured = this.lastFoldPosture && this.lastFoldPosture !== nextLayout.posture
+        ? this.coverContinuity.capture(this.model.scope(), this.detailModel.selected?.key() || this.model.selected?.key() || '', this.detailModel.draft || '', '', 0, this.foldWorkbenchTab, this.focusedPane, this.lastFoldPosture)
+        : null;
+      this.committedFoldLayout = nextLayout; this.committedBpWide = candidateBpWide; this.lastCommittedWide = nextWide;
+      const plan = planPostureTransition({ previousPosture: this.lastFoldPosture, nextLayout, workstation: this.workstationLayout, oldWide: prevWide, nextWide, currentInspectorOpen: this.foldInspectorOpen, currentInspectorUserToggled: this.foldInspectorUserToggled, currentInspectorTab: this.foldWorkbenchTab, currentCollapsed: this.collapsed, currentInspectorCollapsedRail: this.foldInspectorCollapsedRail, hasProfile: !!this.model.profile.id, narrowFullscreen: this.narrowFullscreen });
+      this.applyPostureTransitionPlan(plan);
+      if (prevWide !== nextWide && nextWide && this.model.section === 1 && this.stack.size() === 0 && this.model.sessions.length) {
+        const restored = captured !== null ? this.coverContinuity.restore(this.model.scope(), nextLayout.posture, this.workstationLayout) : null;
+        const pickKey = resolveFoldTargetKey(this.model.sessions.map((row: ResourceRow) => row.key()), this.model.selected.key(), restored ? restored.snapshot.selectedKey : '');
+        this.openRow(this.model.sessions.find((row: ResourceRow) => row.key() === pickKey) || this.model.sessions[0]);
       }
-    }
-    this.lastFoldPosture = posture;
-    if (!this.foldLayout.supportsInspector) {
-      this.foldInspectorUserToggled = false;
-      this.foldInspectorOpen = false;
-    }
-    if (this.showFoldInspector() && this.foldLayout.collapseRailForInspector && !this.collapsed && !this.foldInspectorUserToggled) {
-      this.collapsed = true;
-      this.foldInspectorCollapsedRail = true;
-    } else if (!this.foldLayout.collapseRailForInspector && this.foldInspectorCollapsedRail) {
-      this.collapsed = false;
-      this.foldInspectorCollapsedRail = false;
-    }
-    if (!this.wide() && (this.collapsed || this.foldInspectorCollapsedRail)) {
-      this.collapsed = false;
-      this.foldInspectorCollapsedRail = false;
-    }
-    if (oldWide && !this.wide()) {
-      this.phoneHeaderHeight = 0;
-    }
-    if (this.wide() && this.narrowFullscreen) { this.narrowFullscreen = false; this.environment.setComputerImmersive(false); }
-    if (oldWide !== this.wide() && this.wide() && this.model.section === 1 && this.stack.size() === 0 && this.model.sessions.length)
-      this.openRow(this.model.sessions.find((row: ResourceRow) => row.key() === this.model.selected.key()) || this.model.sessions[0]);
+    }, candidateBpWide);
   }
   private bindDeviceOwner(model: ClientModel): void {
     bindIndexDeviceAndUrgentCalls(
@@ -2578,9 +2577,7 @@ struct Index {
       this.syncConversationRows();
     });
     this.syncConversationRows(); this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE); this.updateBreakpoint(); this.consumePairingLink(); this.restoreScope(); this.consumeNotification(); this.settingsV2Store.sync(this.model);
-    this.model.loadView(WORKSTATION_LAYOUT_STORAGE_KEY).then((raw: string) => {
-      if (raw) this.workstationLayout = deserializeWorkstationLayout(raw);
-    }).catch(() => {});
+    void this.hydrateWorkstationLayout();
     this.bindDeviceOwner(this.model);
     this.applications.bind(this.model); this.applications.refresh();
     this.notificationsStore.configure(this.model);
@@ -2606,13 +2603,31 @@ struct Index {
     documentScanBridge.registerInteractiveScanner(this.docScanHandler, () => this.cancelActiveDocScan());
   }
   aboutToDisappear(): void {
+    this.postureStabilizer.dispose();
     this.sidebarMounted = false;
     this.unsubscribeSidebar?.(); this.unsubscribeSidebar = undefined;
     this.unsubscribeConversationTree?.(); this.unsubscribeConversationTree = undefined;
     this.conversationGroupActions.close(); this.sidebarDirectionTree.close();
     this.cancelActiveDocScan(); documentScanBridge.clearInteractiveScanner(this.docScanHandler); this.docScanHandler = undefined; this.finishComputerFullscreen(); this.clearPairTransport(); phonePasswordLogin.cancel(); if (this.assistantStatusTimer !== -1) clearInterval(this.assistantStatusTimer); this.agentWorkspace.hide(); this.applications.dispose(); this.extensionConversation.dispose(); this.notificationsStore.dispose(); this.activeRecordings.dispose(); this.sessionReviewMenu.dispose(); this.dismissChatActions();
   }
+  private async hydrateWorkstationLayout(): Promise<void> {
+    if (this.workstationHydrated || this.workstationHydrating) return;
+    this.workstationHydrating = true; let raw = '';
+    try { raw = await this.model.loadView(WORKSTATION_LAYOUT_STORAGE_KEY); } catch (_) { this.workstationHydrating = false; return; }
+    this.workstationHydrating = false; if (!this.sidebarMounted) return;
+    const wasDirty = hasAnyWorkstationDirty(this.workstationDirty); const l = this.activeFoldLayout;
+    const openDirty = !!this.workstationDirty.inspectorOpen[l.posture]; const tabDirty = !!this.workstationDirty.inspectorTabs[l.posture];
+    if (raw) this.workstationLayout = mergeWorkstationLayoutHydration(deserializeWorkstationLayout(raw), this.workstationLayout, this.workstationDirty);
+    this.workstationHydrated = true; if (wasDirty) this.persistWorkstationLayout();
+    if (raw && l.supportsInspector && (!openDirty || !tabDirty)) {
+      const nextWide = this.wide();
+      const plan = planPostureTransition({ previousPosture: '', nextLayout: l, workstation: this.workstationLayout, oldWide: nextWide, nextWide, currentInspectorOpen: this.foldInspectorOpen, currentInspectorUserToggled: openDirty ? this.foldInspectorUserToggled : false, currentInspectorTab: this.foldWorkbenchTab, currentCollapsed: this.collapsed, currentInspectorCollapsedRail: this.foldInspectorCollapsedRail, hasProfile: !!this.model.profile.id, narrowFullscreen: this.narrowFullscreen });
+      this.lastCommittedWide = nextWide;
+      this.applyPostureTransitionPlan(reconcileHydrationPlan(plan, openDirty, tabDirty, { inspectorOpen: this.foldInspectorOpen, inspectorUserToggled: this.foldInspectorUserToggled, inspectorTab: this.foldWorkbenchTab, collapsed: this.collapsed, inspectorCollapsedRail: this.foldInspectorCollapsedRail }));
+    }
+  }
   @Monitor('model.profile', 'model.connected', 'model.features') applicationOwnerChanged(): void {
+    this.reconcileInspectorRailForProfile(); void this.hydrateWorkstationLayout();
     this.applications.bind(this.model); this.applications.connectionChanged();
     this.notificationsStore.configure(this.model);
     this.activeRecordings.configure(this.model);
@@ -2620,7 +2635,7 @@ struct Index {
   @Monitor('model.todos', 'model.machines') notificationsDestinationChanged(): void {
     this.notificationsStore.refreshDestinations(this.model);
   }
-  @Monitor('model.profile') scopeChanged(): void { if (this.activeScope !== this.model.scope()) { this.extensionConversation.dismiss(); this.closeInChatScreen(); this.floatWindow.reconcileScope(this.model.scope(), this.model.profile.id, this.model.connected || this.model.demo).catch(() => {}); this.tokenUsageOpen = false; this.quickPaletteOpen = false; this.shortcutHudOpen = false; this.hoverDecisions.clear(); this.pendingDropTargetKey = ''; this.pendingDropSnippet = ''; this.pendingDropNotice = ''; this.resetInboxTabToInbox(); this.weeklyReviewSheetShown = false; this.weeklyReviewAutoWalk = false; if (this.urgentCalls.hasActiveCall()) this.urgentCalls.hangUp().catch(() => {}); this.pushInterceptsSheetShown = false; this.standingAuthSheetShown = false; this.homeTerminalSheetOpen = false; this.agentSharingSheetOpen = false; this.webPublishSheetOpen = false; this.speechSetupSheetOpen = false; this.fullSearchSheetShown = false; this.autoChatsSheetShown = false; this.chatForward.end(); this.chatForward.clearNew(); this.pendingSearchHit = ''; this.pendingSearchTarget = ''; this.chatSearchShown = false; this.drawerSearching = false; this.phoneSettingsMachine = undefined; this.phoneSettingsQuery = ''; this.phoneSettingsTrail = []; this.phoneSettingsShown = false; this.phoneSettingsDepth = -1; this.pendingInboxHandoff = ''; this.projectCatalog.clear(); this.agentWorktree = undefined; this.pickedAgentTree = ''; this.agentWorkspace.hide(); this.spacesShown = false; this.dismissChatActions(); this.showSheet = false; this.agentFormRevision++; this.creatingAgent = false; this.agentTodo = undefined; this.readerShown = false; this.readerAddress = ''; this.readerTitle = ''; this.detailModel.hideConversation(); this.detailModel = this.model; this.chatReady = false; this.detailRoute = ''; this.routeRevision++; this.bindDeviceOwner(this.model); } this.syncConversationRows(); this.restoreScope(); this.notificationsStore.configure(this.model); this.activeRecordings.configure(this.model); this.settingsV2Store.sync(this.model); deviceFeatures.context(); }
+  @Monitor('model.profile') scopeChanged(): void { this.reconcileInspectorRailForProfile(); if (this.activeScope !== this.model.scope()) { this.coverContinuity.clear(); this.extensionConversation.dismiss(); this.closeInChatScreen(); this.floatWindow.reconcileScope(this.model.scope(), this.model.profile.id, this.model.connected || this.model.demo).catch(() => {}); this.tokenUsageOpen = false; this.quickPaletteOpen = false; this.shortcutHudOpen = false; this.hoverDecisions.clear(); this.pendingDropTargetKey = ''; this.pendingDropSnippet = ''; this.pendingDropNotice = ''; this.resetInboxTabToInbox(); this.weeklyReviewSheetShown = false; this.weeklyReviewAutoWalk = false; if (this.urgentCalls.hasActiveCall()) this.urgentCalls.hangUp().catch(() => {}); this.pushInterceptsSheetShown = false; this.standingAuthSheetShown = false; this.homeTerminalSheetOpen = false; this.agentSharingSheetOpen = false; this.webPublishSheetOpen = false; this.speechSetupSheetOpen = false; this.fullSearchSheetShown = false; this.autoChatsSheetShown = false; this.chatForward.end(); this.chatForward.clearNew(); this.pendingSearchHit = ''; this.pendingSearchTarget = ''; this.chatSearchShown = false; this.drawerSearching = false; this.phoneSettingsMachine = undefined; this.phoneSettingsQuery = ''; this.phoneSettingsTrail = []; this.phoneSettingsShown = false; this.phoneSettingsDepth = -1; this.pendingInboxHandoff = ''; this.projectCatalog.clear(); this.agentWorktree = undefined; this.pickedAgentTree = ''; this.agentWorkspace.hide(); this.spacesShown = false; this.dismissChatActions(); this.showSheet = false; this.agentFormRevision++; this.creatingAgent = false; this.agentTodo = undefined; this.readerShown = false; this.readerAddress = ''; this.readerTitle = ''; this.detailModel.hideConversation(); this.detailModel = this.model; this.chatReady = false; this.detailRoute = ''; this.routeRevision++; this.bindDeviceOwner(this.model); } this.syncConversationRows(); this.restoreScope(); this.notificationsStore.configure(this.model); this.activeRecordings.configure(this.model); this.settingsV2Store.sync(this.model); deviceFeatures.context(); }
   @Monitor('model.assistantSettingsRevision') assistantSettingsRevisionChanged(): void { this.settingsV2Store.sync(this.model); }
   @Monitor('phoneSettingsShown') phoneSettingsShownChanged(): void { if (this.phoneSettingsShown) this.settingsV2Store.sync(this.model); }
   @Monitor('desktopStatusBar.quickCommandSignal') desktopQuickCommandTriggered(): void {
@@ -2641,9 +2656,10 @@ struct Index {
       this.handleCodeDetachToggle();
     }
   }
-  @Monitor('floatWindow.codeSubWindowOpen') floatCodeWindowChanged(): void {
-    this.desktopStatusBar.setCodeDetached(this.floatWindow.codeSubWindowOpen || this.workstationLayout.codeDetached);
-  }
+  @Monitor('floatWindow.codeSubWindowOpen') floatCodeWindowChanged(): void { this.desktopStatusBar.setCodeDetached(this.floatWindow.codeSubWindowOpen || this.workstationLayout.codeDetached); }
+  private dropOverflowToast: OverflowToastTracker = new OverflowToastTracker(); private tryDrainPendingDrops(notifyOnFull: boolean = true): void { const owner = this.detailModel; const sel = owner.selected; if (!owner.profile.id || !owner.isChat() || owner.draftLoading || !owner.canCompose() || !sel) return; const scope = owner.scope(), hubId = owner.profile.id, machine = sel.machine || '', session = sel.session || sel.id || ''; const res = this.floatWindow.drainFittingDropsForMain(scope, hubId, machine, session, owner.draft, Tokens.maxMessage); if (res.mergedCount > 0) owner.updateDraft(res.nextDraft); if (this.dropOverflowToast.shouldNotify(scope, hubId, machine, session, res.overflowKey, notifyOnFull)) toastCenter.info(tr('composer_drop_limit_reached')); }
+  @Monitor('floatWindow.syncRevision') floatSyncRevisionChanged(): void { this.tryDrainPendingDrops(true); }
+  @Monitor('detailModel.draft') onDraftSpaceChanged(): void { if (this.floatWindow.syncHub.pendingDropCount > 0) this.tryDrainPendingDrops(false); }
   @Monitor('model', 'model.profile', 'model.connected')
   directionTreeOwnerChanged(): void { if (this.sidebarMounted) this.sidebarDirectionTree.bind(this.model); }
   @Monitor('model.conversations', 'model.mainId', 'model.mainMachineId', 'model.sidebarConfig', 'model.conversationOrder', 'model.connected', 'spacesShown', 'breakpoint', 'collapsed', 'sidebarTaskHistory.revision',
@@ -2759,11 +2775,11 @@ struct Index {
     dispatchPendingContinuation({
       model: this.model,
       navigationRestoredScope: this.navigationRestoredScope,
-      supportsFoldInspector: this.wide() && this.foldLayout.supportsInspector,
+      supportsFoldInspector: this.wide() && this.activeFoldLayout.supportsInspector,
       closeOverlays: (): void => { this.spacesShown = false; this.phoneSettingsShown = false; },
       openPickedChat: (row: ResourceRow): void => this.openPickedChat(row),
       openSpace: (space: string): void => this.openSpace(space),
-      switchFoldWorkbenchTab: (tab: number): void => this.switchFoldWorkbenchTab(tab)
+      switchFoldWorkbenchTab: (tab: number): void => this.switchFoldWorkbenchTab(tab), setFoldInspectorOpen: (open: boolean): void => this.setFoldInspectorOpen(open), setFoldWorkbenchTab: (tab: number): void => { this.persistFoldWorkbenchTab(tab); this.foldWorkbenchTabSignal++; }
     });
   }
   @Monitor('model.connected', 'model.demo', 'model.ready', 'model.pendingShareTodoRevision')
@@ -3317,7 +3333,7 @@ struct Index {
     ];
   }
   @Builder shellMenu() {
-    Row({ space: this.foldLayout.supportsInspector ? Tokens.spaceXs : Tokens.spaceS }) {
+    Row({ space: this.activeFoldLayout.supportsInspector ? Tokens.spaceXs : Tokens.spaceS }) {
       if (!this.rail() && this.mainDestination(this.shownName, this.shownParam)) {
         this.placedChatTitleActions(this.shownName, this.shownParam, Tokens.chrome, false)
       }
@@ -3338,7 +3354,7 @@ struct Index {
           }).id(index === 0 ? 'shell.new' : 'shell.spaces')
         }
       })
-      if (!this.rail() && this.wide() && this.foldLayout.supportsInspector) {
+      if (!this.rail() && this.wide() && this.activeFoldLayout.supportsInspector) {
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph($r('sys.symbol.info_circle')).fontSize('16vp').fontColor([this.showFoldInspector() ? Colors.link : Colors.ink])
         }.width(36).height(36).padding(0).flexShrink(0)
@@ -3351,7 +3367,7 @@ struct Index {
           .onClick(() => this.toggleFoldInspector())
           .id('shell.fold.inspector')
       }
-    }.constraintSize({ minHeight: this.headerHeight() }).alignItems(VerticalAlign.Center).padding({ right: this.foldLayout.supportsInspector ? Tokens.spaceS : Tokens.page }).flexShrink(0)
+    }.constraintSize({ minHeight: this.headerHeight() }).alignItems(VerticalAlign.Center).padding({ right: this.activeFoldLayout.supportsInspector ? Tokens.spaceS : Tokens.page }).flexShrink(0)
   }
   @Builder navigationMenus(name: string, param: Object) {
     if (this.wide()) this.destinationMenus(name, param)
@@ -3440,7 +3456,7 @@ struct Index {
             this.chatActionsMenu, this.chatMenuOptions(this.chatMenuRevision))
       })
       }
-      if (this.rail() && this.foldLayout.supportsInspector && (name === 'session' || name === 'conversation' || name === 'tools')) {
+      if (this.rail() && this.activeFoldLayout.supportsInspector && (name === 'session' || name === 'conversation' || name === 'tools')) {
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph($r('sys.symbol.info_circle')).fontSize(Tokens.symbolFont).fontColor([this.showFoldInspector() ? Colors.link : Colors.ink])
         }.width(Tokens.chrome).height(Tokens.chrome).padding(0)
@@ -3531,7 +3547,7 @@ struct Index {
     else if (kind === 'notifications') { this.openInboxHistory(); }
     else if (kind === 'inbox') { this.openInboxSectionInternal(true); }
     else if (kind === 'token_usage') { this.tokenUsageOpen = true; }
-    else if (kind === 'collapse') this.collapsed = true;
+    else if (kind === 'collapse') { this.foldInspectorCollapsedRail = false; this.collapsed = true; }
     else {
       const normalized = kind === 'machines' ? 'resources' : kind;
       const index = ['persona', 'agents', 'inbox', 'settings', 'projects', 'todo', 'knowledge', 'health', 'devices', 'schedules', 'recordings', 'applications', 'overview', 'resources'].indexOf(normalized);
@@ -3756,13 +3772,13 @@ struct Index {
       Row({ space: 16 }) {
         SymbolGlyph(this.spaceSymbol(kind)).fontSize(String(this.drawerMetric(this.wide() ? 20 : 22))+'vp').fontColor([Colors.ink]).width(this.drawerMetric(24))
         Text(this.spaceTitle(kind))
-          .fontSize(Tokens.typeSize('bodyUi',this.wide() ? Tokens.isCompactWidth(this.foldLayout.masterWidth) : this.environment.isCompactSlab))
+          .fontSize(Tokens.typeSize('bodyUi',this.wide() ? Tokens.isCompactWidth(this.activeFoldLayout.masterWidth) : this.environment.isCompactSlab))
           .minFontScale(Tokens.typeMinScale('bodyUi'))
           .maxFontScale(Tokens.typeMaxScale('bodyUi'))
           .fontColor(Colors.ink).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1)
         if ((kind === 'inbox' || kind === 'todo') && this.placeCount(kind) > 0) {
           Text(this.placeCount(kind)>99 ? '99+' : String(this.placeCount(kind)))
-            .fontSize(Tokens.typeSize('caption',this.wide() ? Tokens.isCompactWidth(this.foldLayout.masterWidth) : this.environment.isCompactSlab))
+            .fontSize(Tokens.typeSize('caption',this.wide() ? Tokens.isCompactWidth(this.activeFoldLayout.masterWidth) : this.environment.isCompactSlab))
             .minFontScale(Tokens.typeMinScale('caption'))
             .maxFontScale(Tokens.typeMaxScale('caption'))
             .fontFeature(Tokens.tabularNumerals)
@@ -4212,7 +4228,7 @@ struct Index {
   }
   @Builder sidebarChatTile(binding: BoundRow<ResourceRow>, drawer: boolean, showState: boolean) {
     if (drawer && !this.wide()) this.drawerNarrowTile(binding, showState)
-    else SidebarConversationLabel({ model: this.model, row: binding.value, showDirectionBadges: this.showDirectionBadges, compact: Tokens.isCompactWidth(this.foldLayout.masterWidth), showDetail: drawer })
+    else SidebarConversationLabel({ model: this.model, row: binding.value, showDirectionBadges: this.showDirectionBadges, compact: Tokens.isCompactWidth(this.activeFoldLayout.masterWidth), showDetail: drawer })
   }
   @Builder groupEditorSheet() { SystemThemeScope() {
     if (this.conversationGroupActions.editor) ConversationGroupEditorSheet({ actions: this.conversationGroupActions,
@@ -4221,7 +4237,7 @@ struct Index {
   private syncConversationRows(): void {
     if (!this.sidebarMounted) return;
     const scope = JSON.stringify([this.model.scope(), this.model.profile.id, this.model.profile.manager]);
-    this.sidebarTaskHistory.refresh(this.model,this.spacesShown || this.chatSearchShown && !this.startSearchInAgents || this.wide() && !this.collapsed);
+    this.sidebarTaskHistory.refresh(this.model,this.spacesShown || this.chatSearchShown && !this.startSearchInAgents || this.wide() && !this.rail());
     const filteredConvs = filterSidebarConversationRows(this.model.conversations.filter((c: ResourceRow) => !isDeletedConversation(c.data())), isSidebarDerivedNavEnabled(), (c: ResourceRow) => Wire.bool(c.data(), 'derived'), (c: ResourceRow) => Wire.text(c.data(), 'sidebar_kind', c.kind));
     this.conversationGroupActions.bind(this.model);
     const groups = this.sidebarGroups.project(this.model, filteredConvs, this.sidebarTaskHistory.known(this.model.scope()),
@@ -4259,7 +4275,7 @@ struct Index {
   @Builder state() {
     if (this.model.busy) LoadingProgress().height(Tokens.touch).width(Tokens.touch)
     if (this.model.error) {
-      ListItem() { Text(trError(this.model.error)).fontSize(Tokens.typeSize('secondary',Tokens.isCompactWidth(this.foldLayout.masterWidth))).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).padding(Tokens.page) }
+      ListItem() { Text(trError(this.model.error)).fontSize(Tokens.typeSize('secondary',Tokens.isCompactWidth(this.activeFoldLayout.masterWidth))).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).padding(Tokens.page) }
     }
   }
   private retryRoot(): void {
@@ -4268,7 +4284,7 @@ struct Index {
     else this.model.foregrounded();
   }
   @Builder connectionState() {
-    Row({ space: Tokens.gap }) { Text(trError(this.model.error)).fontSize(Tokens.typeSize('secondary',Tokens.isCompactWidth(this.foldLayout.masterWidth))).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).layoutWeight(1)
+    Row({ space: Tokens.gap }) { Text(trError(this.model.error)).fontSize(Tokens.typeSize('secondary',Tokens.isCompactWidth(this.activeFoldLayout.masterWidth))).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).layoutWeight(1)
       Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('retry')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('retry', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('retry')).bindTips(tr('retry')).onClick(() => this.retryRoot())
     }.padding(Tokens.inset)
   }
@@ -4278,7 +4294,7 @@ struct Index {
       (!this.model.mainMachineId || this.detailModel.selected.machine === this.model.mainMachineId);
   }
   @Builder private wideSidebarMainLabel() {
-    Row({ space: Tokens.inset }) { Image(this.look.avatarUri || $r('app.media.foreground')).width(Tokens.symbol).height(Tokens.symbol).objectFit(ImageFit.Contain); Text(tr('main_chat')).fontSize(Tokens.typeSize('bodyUi',Tokens.isCompactWidth(this.foldLayout.masterWidth))).minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi')).fontWeight(FontWeight.Medium).fontColor(Colors.ink).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1) }.padding({ left: 12, right: 12, top: Tokens.inset, bottom: Tokens.inset }).constraintSize({ minHeight: Tokens.header }).width('100%')
+    Row({ space: Tokens.inset }) { Image(this.look.avatarUri || $r('app.media.foreground')).width(Tokens.symbol).height(Tokens.symbol).objectFit(ImageFit.Contain); Text(tr('main_chat')).fontSize(Tokens.typeSize('bodyUi',Tokens.isCompactWidth(this.activeFoldLayout.masterWidth))).minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi')).fontWeight(FontWeight.Medium).fontColor(Colors.ink).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1) }.padding({ left: 12, right: 12, top: Tokens.inset, bottom: Tokens.inset }).constraintSize({ minHeight: Tokens.header }).width('100%')
   }
   @Builder personaList() {
     List() {
@@ -6086,7 +6102,7 @@ struct Index {
     if (this.mainDestination(name, param) && !this.wide()) this.peerTitle(true)
     else Text(this.destinationTitleText(name, param))
       .constraintSize({ minHeight: this.headerHeight() })
-      .fontSize(Tokens.typeSize('navTitle', Tokens.isCompactWidth(this.foldLayout.masterWidth)))
+      .fontSize(Tokens.typeSize('navTitle', Tokens.isCompactWidth(this.activeFoldLayout.masterWidth)))
       .minFontScale(Tokens.typeMinScale('navTitle'))
       .maxFontScale(Tokens.typeMaxScale('navTitle'))
       .fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -6480,9 +6496,9 @@ struct Index {
             .backgroundColor(Colors.canvas)
             .toolbarConfiguration([])
             .hideNavBar(!!this.fullscreenComputer).mode(this.wide() && !this.fullscreenComputer ? NavigationMode.Split : NavigationMode.Stack)
-            .navBarWidth(this.rail() ? Tokens.collapsed : this.foldLayout.masterWidth)
-            .navBarWidthRange(this.rail() ? [Tokens.collapsed, Tokens.collapsed] : [this.foldLayout.masterMin, this.foldLayout.masterMax])
-            .minContentWidth(this.foldLayout.detailMin).enableDragBar(!this.rail()).navDestination(this.destination)
+            .navBarWidth(this.cockpitBudget.masterWidth)
+            .navBarWidthRange(this.cockpitBudget.collapsedRail ? [Tokens.collapsed, Tokens.collapsed] : [this.activeFoldLayout.masterMin, this.activeFoldLayout.masterMax])
+            .minContentWidth(this.activeFoldLayout.detailMin).enableDragBar(!this.cockpitBudget.collapsedRail).navDestination(this.destination)
             .onAreaChange(() => this.updateBreakpoint()).width('100%').layoutWeight(1).padding({ bottom: this.phoneBottomBarRoom() })
 
             .bindSheet($$this.showSheet, this.sheetContent(), { title: this.usesCustomSheetHeader() ? undefined : {title:this.sheetTitle()}, height: this.sheetKind === 'newagent' || this.compactPairing() ? this.compactFormHeight() : SheetSize.LARGE, keyboardAvoidMode: this.sheetKind === 'newagent' ? SheetKeyboardAvoidMode.RESIZE_ONLY : undefined, showClose: !this.usesCustomSheetHeader(), onWillDismiss:(d:DismissSheetAction) => { if (this.sheetKind === 'newagent' && this.agentPanel) this.closeAgentPanel(); else if (!this.creatingAgent) d.dismiss(); }, onDisappear: () => { if (this.sheetKind === 'newagent') { this.newAgentAttachments?.cancelUploads(); this.newAgentAttachments?.reset(); this.agentWaitingForReconnect = false; this.agentReconnectRetry?.disarm(); } } })
@@ -6503,7 +6519,9 @@ struct Index {
               hoverDecisions: this.hoverDecisions,
               hoverActive: this.hoverSplit.active,
               isWide: this.wide(),
-              supportsInspector: this.foldLayout.supportsInspector,
+              supportsInspector: this.activeFoldLayout.supportsInspector,
+              deckHeightVp: this.hoverSplit.bottomPaneHeightVp,
+              deckDensity: this.hoverSplit.density,
               onStepRelay: (direction: 1 | -1) => this.stepFoldRelay(direction),
               onOpenToolsTab: (tab: number) => this.openTools('', tab),
               onOpenXiaoYi: () => this.openXiaoYiQuick(),
@@ -6533,11 +6551,11 @@ struct Index {
         detailModel: this.detailModel,
         panelWidth: this.effectiveInspectorWidth(),
         postureLabel: this.foldPostureLabel(),
-        postureKind: this.foldLayout.posture,
+        postureKind: this.activeFoldLayout.posture,
         windowWidthVp: this.effectiveWindowWidthVp(),
         masterWidthVp: this.effectiveMasterWidthVp(),
-        detailMinVp: this.foldLayout.detailMin,
-        isMaximized: isInspectorMaximizedForPosture(this.workstationLayout, this.foldLayout.posture),
+        detailMinVp: this.activeFoldLayout.detailMin,
+        isMaximized: isInspectorMaximizedForPosture(this.workstationLayout, this.activeFoldLayout.posture),
         canDetachCode: this.canDetachCodeNow(),
         codeDetached: this.workstationLayout.codeDetached,
         canPopOutWindow: this.canPopOutWindowNow(),
@@ -6577,7 +6595,8 @@ struct Index {
         },
         onToggleFloatPulse: () => { void this.toggleFloatPulseWindow(); },
         onOpenShortcutsHud: () => this.toggleShortcutHud(),
-        onFocusPane: () => { this.focusedPane = 'workbench'; }
+        onFocusPane: () => { this.focusedPane = 'workbench'; },
+        onTabChanged: (tab: number) => { if (tab !== this.foldWorkbenchTab) this.persistFoldWorkbenchTab(tab); }
       })
     }
     }.width('100%').height('100%')
@@ -6752,7 +6771,7 @@ struct Index {
       deviceState: this.deviceState,
       urgentCalls: this.urgentCalls,
       isWide: this.wide(),
-      supportsInspector: this.foldLayout.supportsInspector,
+      supportsInspector: this.activeFoldLayout.supportsInspector,
       compactNavInset: this.compactNavigationInset(),
       toastBottomOffset: this.toastBottomOffset(),
       viewingActiveVoiceChat: this.isViewingActiveVoiceChat(),

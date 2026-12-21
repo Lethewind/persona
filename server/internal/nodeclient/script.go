@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 )
 
 // `personad ask`, `personad notify` and the direction write commands (internal/scriptcli) reach the manager through
@@ -107,6 +108,7 @@ type NotifyRequest struct {
 	Silent            bool                             `json:"silent,omitempty"`     // no sound
 	Error             bool                             `json:"error,omitempty"`      // time-sensitive, marked ⚠️, defaults push_level to P0
 	PushLevel         string                           `json:"push_level,omitempty"` // optional push grading urgency: P0, P1, or P2
+	DeadLetter        *nodeproto.DeadLetterNotify      `json:"dead_letter,omitempty"`
 }
 
 // NotifyReply is the node's answer to a notification: Sent is the hub having taken it (not the phone showing it).

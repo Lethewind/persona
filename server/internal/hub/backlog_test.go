@@ -66,12 +66,14 @@ func fakeNode(t *testing.T, n int) *Machine {
 }
 
 type batch struct {
-	Items     []proto.Item `json:"items"`
-	MoreAfter bool         `json:"more_after"`
-	HasMore   *bool        `json:"has_more"`
-	History   string       `json:"history"`
-	FromSeq   *int         `json:"from_seq"`
-	ToSeq     *int         `json:"to_seq"`
+	Items          []proto.Item `json:"items"`
+	MoreAfter      bool         `json:"more_after"`
+	BatchMore      bool         `json:"batch_more"`
+	HasMore        *bool        `json:"has_more"`
+	History        string       `json:"history"`
+	FromSeq        *int         `json:"from_seq"`
+	ToSeq          *int         `json:"to_seq"`
+	CommittedToSeq *int         `json:"committed_to_seq"`
 }
 
 func drain(t *testing.T, c *client) []batch {
@@ -129,9 +131,15 @@ func TestBacklogCatchUpCapsAndSaysSo(t *testing.T) {
 	if !batches[len(batches)-1].MoreAfter {
 		t.Fatal("the last batch of a capped catch-up must say more_after")
 	}
+	if batches[len(batches)-1].BatchMore {
+		t.Fatal("the last capped batch must not set batch_more")
+	}
 	for _, b := range batches[:len(batches)-1] {
 		if b.MoreAfter {
 			t.Fatal("only the last batch says more_after")
+		}
+		if !b.BatchMore {
+			t.Fatal("intermediate catch-up batches must set batch_more")
 		}
 	}
 }
@@ -173,6 +181,14 @@ func TestRuntimeItemsForwardMoreAfter(t *testing.T) {
 		}
 		if fs := drain(t, cl); len(fs) != 1 || fs[0].MoreAfter != c.More {
 			t.Errorf("%s: forwarded %d frames, want more_after=%v", c.SID, len(fs), c.More)
+		} else {
+			var want struct {
+				BatchMore bool `json:"batch_more"`
+			}
+			_ = json.Unmarshal(c.Event, &want)
+			if fs[0].BatchMore != want.BatchMore {
+				t.Errorf("%s: forwarded batch_more=%v, want %v", c.SID, fs[0].BatchMore, want.BatchMore)
+			}
 		}
 	}
 }
@@ -220,5 +236,161 @@ func TestBacklogRequestParams(t *testing.T) {
 	}
 	if _, ok := initial["after_seq"]; ok {
 		t.Fatalf("initial backlog must omit after_seq, got %+v", initial)
+	}
+}
+
+func TestWebSocketItemsAndBacklogSerializeCommittedToSeq(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+	// 1. Live session.items push forwards explicit zero, positive, and omitted committed_to_seq.
+	for _, tc := range []struct {
+		name      string
+		committed *int
+	}{
+		{"zero", intPtr(0)},
+		{"positive", intPtr(40)},
+		{"omitted", nil},
+	} {
+		t.Run("push_"+tc.name, func(t *testing.T) {
+			m := newMachine(&Hub{}, MachineConfig{ID: "m1", Name: "m1"})
+			cl := &client{out: make(chan []byte, 4), subs: map[[2]string]bool{{"m1", "s1"}: true}}
+			m.hub = &Hub{clients: map[*client]struct{}{cl: {}}}
+			payload := map[string]any{
+				"session_id": "s1",
+				"items": []proto.Item{
+					{ID: "41@live#0", Seq: 41, Role: "user", Kind: proto.KindText, Text: "hi"},
+					{ID: "42@live#0", Seq: 42, Role: "assistant", Kind: proto.KindText, Text: "hello"},
+				},
+				"history":  "h1",
+				"from_seq": 40,
+				"to_seq":   42,
+			}
+			if tc.committed != nil {
+				payload["committed_to_seq"] = *tc.committed
+			}
+			rawEvent, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.onEvent("session.items", rawEvent)
+			raw := <-cl.out
+			var got map[string]any
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			v, has := got["committed_to_seq"]
+			if tc.committed == nil {
+				if has {
+					t.Fatalf("expected committed_to_seq to be omitted, got %v", got)
+				}
+			} else if !has || v != float64(*tc.committed) {
+				t.Fatalf("expected committed_to_seq=%d, got %v (present=%v)", *tc.committed, v, has)
+			}
+		})
+	}
+
+	// 2. Subscribe backlog (both since==0 latest page and since>0 catch-up) serializes committed_to_seq.
+	for _, tc := range []struct {
+		name      string
+		since     int
+		committed *int
+	}{
+		{"latest_zero", 0, intPtr(0)},
+		{"latest_positive", 0, intPtr(40)},
+		{"latest_omitted", 0, nil},
+		{"catchup_zero", 1, intPtr(0)},
+		{"catchup_positive", 40, intPtr(40)},
+		{"catchup_omitted", 40, nil},
+	} {
+		t.Run("backlog_"+tc.name, func(t *testing.T) {
+			m := newPipedMachine(t, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+				if method != "session.items" {
+					return nil, fmt.Errorf("unexpected %s", method)
+				}
+				resp := map[string]any{
+					"items":    []proto.Item{{ID: "41@live#0", Seq: 41, Role: "user", Kind: proto.KindText, Text: "hi"}},
+					"has_more": false,
+					"history":  "h1",
+					"to_seq":   42,
+				}
+				if tc.since > 0 {
+					resp["from_seq"] = tc.since
+				}
+				if tc.committed != nil {
+					resp["committed_to_seq"] = *tc.committed
+				}
+				return resp, nil
+			})
+			c := &client{out: make(chan []byte, 4), subs: map[[2]string]bool{}}
+			(&Hub{}).sendBacklog(context.Background(), c, m, "s1", tc.since)
+			raw := <-c.out
+			var got map[string]any
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			v, has := got["committed_to_seq"]
+			if tc.committed == nil {
+				if has {
+					t.Fatalf("expected committed_to_seq to be omitted, got %v", got)
+				}
+			} else if !has || v != float64(*tc.committed) {
+				t.Fatalf("expected committed_to_seq=%d, got %v (present=%v)", *tc.committed, v, has)
+			}
+		})
+	}
+
+	// 3. Multi-page uncapped subscribe backlog sets batch_more on intermediate pages without setting more_after,
+	// so clients replacing an uncommitted tail (40..50) do not reload prematurely after page 1 (40->44).
+	for _, tc := range []struct {
+		name  string
+		endTo int
+	}{
+		{"full_replace_40_44_50", 50},
+		{"shrunk_tail_40_44_47", 47},
+	} {
+		t.Run("multipage_backlog_"+tc.name, func(t *testing.T) {
+			m := newPipedMachine(t, func(_ context.Context, method string, params json.RawMessage) (any, error) {
+				if method != "session.items" {
+					return nil, fmt.Errorf("unexpected %s", method)
+				}
+				var p struct {
+					AfterSeq int `json:"after_seq"`
+				}
+				_ = json.Unmarshal(params, &p)
+				if p.AfterSeq == 40 {
+					return map[string]any{
+						"items":      []proto.Item{{ID: "41@disk#0", Seq: 41, Role: "assistant", Kind: proto.KindText, Text: "p1"}},
+						"history":    "h1",
+						"from_seq":   40,
+						"to_seq":     44,
+						"more_after": true,
+					}, nil
+				}
+				return map[string]any{
+					"items":      []proto.Item{{ID: fmt.Sprintf("%d@disk#0", tc.endTo), Seq: tc.endTo, Role: "assistant", Kind: proto.KindText, Text: "p2"}},
+					"history":    "h1",
+					"from_seq":   44,
+					"to_seq":     tc.endTo,
+					"more_after": false,
+				}, nil
+			})
+			c := &client{out: make(chan []byte, 8), subs: map[[2]string]bool{}}
+			(&Hub{}).sendBacklog(context.Background(), c, m, "s1", 40)
+			batches := drain(t, c)
+			if len(batches) != 2 {
+				t.Fatalf("got %d batches, want 2", len(batches))
+			}
+			if !batches[0].BatchMore || batches[0].MoreAfter {
+				t.Fatalf("page 1 flags: batch_more=%v more_after=%v, want true/false", batches[0].BatchMore, batches[0].MoreAfter)
+			}
+			if batches[0].FromSeq == nil || *batches[0].FromSeq != 40 || batches[0].ToSeq == nil || *batches[0].ToSeq != 44 {
+				t.Fatalf("page 1 span: from=%v to=%v, want 40..44", batches[0].FromSeq, batches[0].ToSeq)
+			}
+			if batches[1].BatchMore || batches[1].MoreAfter {
+				t.Fatalf("page 2 flags: batch_more=%v more_after=%v, want false/false", batches[1].BatchMore, batches[1].MoreAfter)
+			}
+			if batches[1].FromSeq == nil || *batches[1].FromSeq != 44 || batches[1].ToSeq == nil || *batches[1].ToSeq != tc.endTo {
+				t.Fatalf("page 2 span: from=%v to=%v, want 44..%d", batches[1].FromSeq, batches[1].ToSeq, tc.endTo)
+			}
+		})
 	}
 }

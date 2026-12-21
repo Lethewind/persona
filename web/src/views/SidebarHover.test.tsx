@@ -10,8 +10,8 @@ vi.hoisted(() => {
 });
 // Count calls made directly in each body, including a re-render that only changes local state.
 const calls = vi.hoisted(() => ({ sidebar: 0, agents: 0 }));
-vi.mock("../lib/conversation-origins", async (load) => {
-  const real = await load<typeof import("../lib/conversation-origins")>();
+vi.mock("../lib/conversation-origin-reads", async (load) => {
+  const real = await load<typeof import("../lib/conversation-origin-reads")>();
   return { ...real, recentConversations: (...a: Parameters<typeof real.recentConversations>) => (calls.sidebar++, real.recentConversations(...a)) };
 });
 vi.mock("../lib/agent-groups", async (load) => {

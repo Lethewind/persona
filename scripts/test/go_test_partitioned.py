@@ -280,18 +280,21 @@ def describe(command):
 
 
 FOLLOW_UPS = 3
+PANIC_MARKER = "panic: "
 TIMEOUT_PANIC = "panic: test timed out"
 _HUNG = re.compile(r"panic: test timed out: ((?:Test|Example|Fuzz)\w*)")  # testkit.LimitEachTest
+_GOROUTINE_PANIC = re.compile(r"panic: (?:Fail|Log|Skip)(?:f|Now)? in goroutine after ((?:Test|Example|Fuzz)\w*)")
 _RUNNING = re.compile(r"^\s+((?:Test|Example|Fuzz)\w*) \(")  # under Go's "running tests:" after a -timeout panic
+_RUN_START = re.compile(r"^=== RUN\s+((?:Test|Example|Fuzz)\w*)\s*$")
 _RESULT = re.compile(r"^--- (?:PASS|FAIL|SKIP): ((?:Test|Example|Fuzz)\w*) \(")  # a top-level test's end, -v or a fail
 
 
 def partition_tests(command):
-    """A partition command's test names (its exact -run list), or None for any other command."""
+    """An exact-list -run command's test names, or None for any other command."""
     if "-run" not in command:
         return None
     i = command.index("-run")
-    if i + 2 >= len(command) or command[i + 2] not in go_partitions.PACKAGES:  # plan writes -run <pattern> <package>
+    if i + 2 >= len(command) or not command[i + 2] or command[i + 2].startswith("-"):  # plan writes -run <pattern> <package>
         return None
     pattern = command[i + 1]
     if not (pattern.startswith("^(") and pattern.endswith(")$")):
@@ -299,13 +302,12 @@ def partition_tests(command):
     return pattern[2:-2].split("|")
 
 
-def unfinished(command, output):
-    """After a timeout panic in a partition's output, its tests that left no result, less the ones the panic named;
-    None when the command is not a partition or no timeout panic happened."""
-    names = partition_tests(command)
-    if names is None or TIMEOUT_PANIC not in output:
-        return None
-    done, hung, running = set(), set(_HUNG.findall(output)), False
+def _extract_panic_state(output):
+    """Parse done, started, culprits, and per-package panic indicators from go test text or -json output."""
+    done, started, culprits, running = set(), set(), set(), False
+    saw_panic = PANIC_MARKER in output
+    culprits.update(_HUNG.findall(output))
+    culprits.update(_GOROUTINE_PANIC.findall(output))
     for line in output.splitlines():
         if line.startswith("{"):  # -json
             try:
@@ -313,23 +315,99 @@ def unfinished(command, output):
             except ValueError:
                 continue
             test = event.get("Test", "")
-            if test and "/" not in test and event.get("Action") in ("pass", "fail", "skip"):
-                done.add(test)
+            action = event.get("Action", "")
+            if test and "/" not in test:
+                if action == "run":
+                    started.add(test)
+                elif action in ("pass", "fail", "skip"):
+                    done.add(test)
             text = event.get("Output", "")
-            hung.update(_HUNG.findall(text))
+            if PANIC_MARKER in text:
+                saw_panic = True
+            culprits.update(_HUNG.findall(text))
+            culprits.update(_GOROUTINE_PANIC.findall(text))
             if "running tests:" in text:
                 running = True
             elif running and _RUNNING.match(text):
-                hung.add(_RUNNING.match(text).group(1))
+                culprits.add(_RUNNING.match(text).group(1))
             continue
+        start_match = _RUN_START.match(line)
+        if start_match:
+            started.add(start_match.group(1))
         match = _RESULT.match(line)
         if match:
             done.add(match.group(1))
         if "running tests:" in line:
             running = True
         elif running and _RUNNING.match(line):
-            hung.add(_RUNNING.match(line).group(1))
-    return [name for name in names if name not in done and name not in hung]
+            culprits.add(_RUNNING.match(line).group(1))
+    culprits.update(started - done)
+    return saw_panic, done, culprits
+
+
+def unfinished(command, output):
+    """After any panic in an exact-list command's output (timeout, late goroutine t.Error/Log, or runtime panic),
+    return its tests that left no result, less the culprits; None when the command has no exact -run list or no
+    panic occurred."""
+    names = partition_tests(command)
+    if names is None:
+        return None
+    saw_panic, done, culprits = _extract_panic_state(output)
+    if not saw_panic and not culprits:
+        return None
+    return [name for name in names if name not in done and name not in culprits]
+
+
+def _panicked_unpartitioned_packages(command, output):
+    """For a multi-package go test -json command without -run, return {pkg: (done, culprits)} for each package whose
+    binary panicked (excluding compile failures)."""
+    if command[:2] != ["go", "test"] or "-run" in command:
+        return {}
+    per_pkg = {}
+    for line in output.splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        pkg = event.get("Package", "")
+        if not pkg:
+            continue
+        state = per_pkg.setdefault(pkg, {
+            "started": set(), "done": set(), "culprits": set(),
+            "saw_panic": False, "running": False, "failed": False, "build_failed": False,
+        })
+        test = event.get("Test", "")
+        action = event.get("Action", "")
+        if test and "/" not in test:
+            if action == "run":
+                state["started"].add(test)
+            elif action in ("pass", "fail", "skip"):
+                state["done"].add(test)
+        elif action == "fail" and not test:
+            state["failed"] = True
+            if event.get("FailedBuild"):
+                state["build_failed"] = True
+        text = event.get("Output", "")
+        if PANIC_MARKER in text:
+            state["saw_panic"] = True
+        state["culprits"].update(_HUNG.findall(text))
+        state["culprits"].update(_GOROUTINE_PANIC.findall(text))
+        if "running tests:" in text:
+            state["running"] = True
+        elif state["running"] and _RUNNING.match(text):
+            state["culprits"].add(_RUNNING.match(text).group(1))
+    panicked = {}
+    for pkg, state in per_pkg.items():
+        if not state["failed"] or state["build_failed"]:
+            continue
+        unfinished_started = state["started"] - state["done"]
+        if not state["saw_panic"] and not unfinished_started:
+            continue
+        culprits = state["culprits"] | unfinished_started
+        panicked[pkg] = (state["done"], culprits)
+    return panicked
 
 
 def with_tests(command, names):
@@ -338,10 +416,34 @@ def with_tests(command, names):
     return command[:i + 1] + ["^(%s)$" % "|".join(names)] + command[i + 2:]
 
 
-def run(commands, run_once=None):
-    """Run the commands (run_once), then, up to FOLLOW_UPS rounds, each partition a timeout panic cut short again with
-    its tests that never ran. The worst exit status."""
+def _follow_up_commands_for_package(command, package, remaining):
+    """Build exact-list -run follow-up command(s) for a panicked unpartitioned package."""
+    parsed = parse_test_args(command[2:], os.environ.get("GOFLAGS", ""))
+    if not parsed.valid or parsed.passthrough:
+        return []
+    count = 1
+    while True:
+        try:
+            pats = go_partitions.patterns(remaining, count, package)
+            break
+        except ValueError as err:
+            if "too long" not in str(err) or count >= len(remaining):
+                raise
+            count += 1
+    return [["go", "test", *parsed.flags, "-run", pat, package, *parsed.trailing] for pat in pats]
+
+
+def _default_list_pkg_tests(command, package):
+    parsed = parse_test_args(command[2:], os.environ.get("GOFLAGS", ""))
+    dflags = build_flags(parsed.flags) if parsed.valid else []
+    return go_partitions.list_names(os.getcwd(), package, flags=dflags)
+
+
+def run(commands, run_once=None, list_pkg_tests=None):
+    """Run the commands (run_once), then, up to FOLLOW_UPS rounds, each partition or package a panic cut short again
+    with its tests that never ran. The worst exit status."""
     run_once = run_once or run_commands
+    list_pkg_tests = list_pkg_tests or _default_list_pkg_tests
     status, outputs = run_once(commands)
     for _ in range(FOLLOW_UPS):
         again = []
@@ -349,9 +451,18 @@ def run(commands, run_once=None):
             left = unfinished(command, output)
             if left:
                 again.append(with_tests(command, left))
+                continue
+            for pkg, (done, culprits) in sorted(_panicked_unpartitioned_packages(command, output).items()):
+                try:
+                    listed = list_pkg_tests(command, pkg)
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
+                    continue
+                remaining = [name for name in listed if name not in done and name not in culprits]
+                if remaining:
+                    again.extend(_follow_up_commands_for_package(command, pkg, remaining))
         if not again:
             break
-        sys.stdout.write("go_test_partitioned: a timeout panic ended %d partition(s) early; running their %d test(s) "
+        sys.stdout.write("go_test_partitioned: a panic ended %d package run(s) early; running their %d test(s) "
                          "that never ran in fresh processes\n" % (len(again), sum(len(partition_tests(c)) for c in again)))
         sys.stdout.flush()
         more, outputs = run_once(again)

@@ -154,6 +154,34 @@ nonisolated struct MessageSource: Hashable, Sendable {
         return result.found && result.source == nil
     }
 
+    /// Whether the input carries the canonical owner-request quote a relayed request adds: a
+    /// `<persona-context kind="owner-request" message_id="…">` block directly after a canonical relay context block
+    /// (prompts.ParseRelayQuoteID / web `hasOwnerRequestContext`). Such a round carries the owner's own directed words
+    /// and stays visible instead of folding as background activity.
+    static func hasOwnerRequestContext(_ raw: String) -> Bool {
+        let blocks = HubNaming.findLeadingContextBlocks(raw).blocks
+        var relay = false
+        for block in blocks {
+            if relay { return ownerRequestAttrs(block.attributes) }
+            let content = block.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard block.attributes.contains(#"kind="context""#),
+                  let titleMatch = titleAttribute.firstMatch(in: block.attributes, range: NSRange(block.attributes.startIndex..., in: block.attributes)),
+                  let titleRange = Range(titleMatch.range(at: 1), in: block.attributes),
+                  block.attributes[titleRange].hasPrefix("来自对话「"), // i18n-ignore: canonical relay template
+                  let match = relayLine.firstMatch(in: content, range: NSRange(content.startIndex..., in: content)),
+                  let id = Range(match.range(at: 1), in: content), let reply = Range(match.range(at: 2), in: content),
+                  content[id] == content[reply] else { continue }
+            relay = true
+        }
+        return false
+    }
+
+    private static let ownerRequestAttrsRe = try! NSRegularExpression(pattern: #"^\s*kind="owner-request"\s+message_id="[^"]*"\s*$"#)
+
+    private static func ownerRequestAttrs(_ attributes: String) -> Bool {
+        ownerRequestAttrsRe.firstMatch(in: attributes, range: NSRange(attributes.startIndex..., in: attributes)) != nil
+    }
+
     /// The frame may predate persisted source metadata. When present, only supervision metadata permits parsing it.
     static func permitsSupervisionFrame(_ text: String) -> Bool {
         let result = metadata(text)

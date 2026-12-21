@@ -279,7 +279,7 @@ test('a rendered-equivalent user wrapper survives the handoff', async (t) => {
   assert.equal(page.items.find((item) => item.id === liveUser.id)?.text, 'Hello')
 })
 
-test('a branch-aware native ID cannot share a stable handoff with a synthetic ID', async (t) => {
+async function exportedBranch(t, withTimestamps) {
   const { directory, node, calls, update } = await fixture(t)
   writeTranscript(directory, [
     userStep(0, 'Base question', '2026-01-01T00:00:00Z'),
@@ -291,8 +291,26 @@ test('a branch-aware native ID cannot share a stable handoff with a synthetic ID
   const liveUser = live.items.findLast((item) => item.role === 'user' && item.kind === 'text')
   const liveReply = live.items.find((item) => item.role === 'assistant' && item.text === 'Branch answer')
   const batchCount = node.all('session.items').length
-  appendFileSync(transcriptPath(directory), `${JSON.stringify(userStep(2, 'Hello', liveUser.ts))}\n${JSON.stringify(replyStep(3, 'Branch answer', liveReply.ts))}\n`)
-  const batch = await until('branch ID mismatch resets', () => node.all('session.items').slice(batchCount).find((candidate) =>
+  appendFileSync(transcriptPath(directory), `${JSON.stringify(userStep(2, 'Hello', withTimestamps ? liveUser.ts : undefined))}\n${JSON.stringify(replyStep(3, 'Branch answer', withTimestamps ? liveReply.ts : undefined))}\n`)
+  return { node, live, liveReply, batchCount }
+}
+
+test('an equivalent branched export keeps live identities and sends only the changed tail', async (t) => {
+  const { node, live, liveReply, batchCount } = await exportedBranch(t, true)
+  const batch = await until('branched native handoff', () => node.all('session.items').slice(batchCount).find((candidate) =>
+    candidate.history === live.history && candidate.update && candidate.items?.some((item) => item.id === liveReply.id)))
+  assert.ok(batch.items.every((item) => item.seq > 2), 'unchanged committed steps leaked into the update')
+  const page = await node.peer.call('session.items', { session_id: SESSION })
+  assert.equal(page.history, live.history)
+  assert.equal(page.committed_to_seq, undefined)
+  const visible = (p) => p.items.filter(item => item.kind === 'text').map(item => [item.id, item.text])
+  assert.deepEqual(visible(page), visible(live))
+  assert.deepEqual(visible(page).map(item => item[1]), ['Base question', 'Base replacement', 'Hello', 'Branch answer'])
+})
+
+test('a branched export without identity timestamps still resets', async (t) => {
+  const { node, live, batchCount } = await exportedBranch(t, false)
+  const batch = await until('missing native timestamp resets', () => node.all('session.items').slice(batchCount).find((candidate) =>
     candidate.history && candidate.history !== live.history && candidate.items?.length === 0))
   assert.equal(batch.from_seq, batch.to_seq)
   const page = await node.peer.call('session.items', { session_id: SESSION })
@@ -740,4 +758,27 @@ test('cancelling a turn after partial streaming preserves streamed text until ex
   const texts = page.items.filter((i) => i.kind === 'text').map((i) => i.text)
   assert.ok(texts.includes('Stream then cancel'), `expected user input retained, got ${JSON.stringify(texts)}`)
   assert.ok(texts.includes('Partial streamed answer'), `expected partial reply retained, got ${JSON.stringify(texts)}`)
+})
+
+test('rewriting committed usage during handoff invalidates the range and retains the revised metadata', async (t) => {
+  const { directory, node, calls, update } = await fixture(t)
+  const question = userStep(0, 'Base question', '2026-01-01T00:00:00Z')
+  const reply = replyStep(1, 'Base answer', '2026-01-01T00:00:01Z')
+  writeTranscript(directory, [question, reply])
+  await until('base history established', () => node.last('runtime.sessions')?.sessions.find(row => row.session_id === SESSION)?.last_text === 'Base answer')
+  const live = await settleLive(directory, node, calls, update, 'Next answer')
+  const liveUser = live.items.findLast(item => item.role === 'user' && item.kind === 'text')
+  const liveReply = live.items.find(item => item.text === 'Next answer')
+  const start = node.all('session.items').length
+  writeTranscript(directory, [
+    question, { ...reply, model: 'test-model', usage: { input_tokens: 14, output_tokens: 6 } },
+    userStep(2, 'Hello', liveUser.ts), replyStep(3, 'Next answer', liveReply.ts),
+  ])
+  const reset = await until('rewritten prefix reset', () => node.all('session.items').slice(start)
+    .find(b => b.history && b.history !== live.history && b.items?.length === 0))
+  assert.equal(reset.from_seq, reset.to_seq)
+  const page = await node.peer.call('session.items', { session_id: SESSION })
+  assert.equal(page.history, reset.history)
+  assert.ok(page.items.some(i => i.seq === 2 && i.usage))
+  assert.deepEqual(page.items.filter(i => i.kind === 'text').map(i => i.text), ['Base question', 'Base answer', 'Hello', 'Next answer'])
 })

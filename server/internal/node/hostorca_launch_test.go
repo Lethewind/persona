@@ -1,3 +1,5 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
@@ -6,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -240,26 +241,6 @@ func TestOrcaStartOpensGitBashOnWindows(t *testing.T) {
 	}
 }
 
-func orcaTypedStarts(o *orcarttest.Fake) func() []string {
-	var mu sync.Mutex
-	var cmds []string
-	o.Handle("terminal.send", func(p map[string]any) any {
-		text, _ := p["text"].(string)
-		_, line, _ := strings.Cut(strings.TrimSuffix(text, "\r"), " && ")
-		if cmd, ok := startFileCommand(line); ok {
-			mu.Lock()
-			cmds = append(cmds, cmd)
-			mu.Unlock()
-		}
-		return map[string]any{"send": map[string]any{"handle": p["terminal"], "accepted": true, "bytesWritten": len(text)}}
-	})
-	return func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(cmds)
-	}
-}
-
 func TestOrcaFindsANewTerminalOrcaReKeyed(t *testing.T) {
 	n, _, o, procs, home := orcaNode(t)
 	n.claudeStart, n.claudeReady = 5*time.Second, 5*time.Second
@@ -335,44 +316,7 @@ func TestOrcaStartSaysWhenItsPaneIsGone(t *testing.T) {
 	}
 }
 
-func keptOrcaStart(t *testing.T, used bool) (*Node, *orcaHost, *orcarttest.Fake, *host.Created, string) {
-	t.Helper()
-	withPaneShell(t, "/bin/bash")
-	n, _, o, _, home := orcaNode(t)
-	root := mkdir(t, filepath.Join(home, "proj"))
-	o.SetWorktrees(orcarttest.Worktree("wt-proj", root, "refs/heads/main"))
-	h := n.hosts.Get(host.Orca).(*orcaHost)
-	c, err := h.CreateSpace(context.Background(), root, "kept")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if used {
-		if err := h.Run(context.Background(), c.Pane, "claude"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	n.keepStartTab(h, c, "", "")
-	withStartWaits(n, 100*time.Millisecond, 100*time.Millisecond)
-	return n, h, o, c, root
-}
-
 const keptOrcaHandle = "term_fake_1"
-
-func isKept(n *Node, pane string) (until time.Time, kept bool) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	k, ok := n.keptStarts[pane]
-	return k.until, ok && !k.taken
-}
-
-func startLineIn(o *orcarttest.Fake) string {
-	for _, w := range o.Writes() {
-		if !w.Close && strings.Contains(w.Text, " && true "+shellQuote(startID)) {
-			return w.Handle
-		}
-	}
-	return ""
-}
 
 func closedBeforeCreate(t *testing.T, o *orcarttest.Fake) {
 	t.Helper()
@@ -388,22 +332,6 @@ func closedBeforeCreate(t *testing.T, o *orcarttest.Fake) {
 	if closes != 1 || o.Count("terminal.create") != 2 || closeAt >= createAt {
 		t.Errorf("want the kept tab closed once, then one new tab: closes %d, creates %d, trace %v", closes, o.Count("terminal.create"), o.Trace())
 	}
-}
-
-func waitAsyncStart(t *testing.T, n *Node) error {
-	t.Helper()
-	rec := n.starts.get(startID)
-	if rec == nil {
-		t.Fatal("no async start")
-	}
-	select {
-	case <-rec.done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the async start did not end")
-	}
-	n.starts.mu.Lock()
-	defer n.starts.mu.Unlock()
-	return rec.err
 }
 
 func TestOrcaRetryAfterAStalledStartOpensANewTab(t *testing.T) {

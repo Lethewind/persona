@@ -66,12 +66,12 @@ func TestLarkSyncIMPollScheduleToggleAndMutualExclusion(t *testing.T) {
 	nextRes = larksyncwire.Result{
 		Messages: []larksyncwire.Message{{ID: "om_inc", ChatID: "oc_1", ChatType: "p2p", Text: "hi", At: w.now()}},
 		Docs: []larksyncwire.Doc{{
-			Key:      larksyncwire.KeyDoc + "doxNoPerm",
+			Key:      larksyncwire.KeyDoc + "dox000000000036xxxxxxxxxxxx",
 			Kind:     "docs",
-			ObjToken: "doxNoPerm",
+			ObjToken: "dox000000000036xxxxxxxxxxxx",
 			ObjType:  "docx",
-			Title:    "https://my.feishu.cn/docx/doxNoPerm",
-			URL:      "https://my.feishu.cn/docx/doxNoPerm",
+			Title:    "https://my.feishu.cn/docx/dox000000000036xxxxxxxxxxxx",
+			URL:      "https://my.feishu.cn/docx/dox000000000036xxxxxxxxxxxx",
 			Note:     "unreadable: docx document (forbidden, code 1770032)",
 			Revision: 0,
 		}},
@@ -539,35 +539,35 @@ func TestLarkSyncBackfillDroppedLinksIdempotentAndScoped(t *testing.T) {
 	}
 	at := w.now().Add(-2 * time.Hour)
 	if err := w.store.CommitLarkSyncRun(ctx, keyA, map[string]string{
-		larksyncwire.PendingLinksCursor: `["doxAlreadyQueued"]`,
+		larksyncwire.PendingLinksCursor: `["dox000000000006xxxxxxxxxxxx"]`,
 	}, []larksyncwire.IndexRecord{
 		{Key: larksyncwire.KeyMessage + "om_a1", Kind: "message", Sources: []larksyncwire.SourceRef{{Binding: keyA, Entry: larksyncwire.EntryChat}}},
 		{Key: larksyncwire.KeyMessage + "om_b1", Kind: "message", Sources: []larksyncwire.SourceRef{{Binding: keyB, Entry: larksyncwire.EntryChat}}},
-		{Key: larksyncwire.KeyDoc + "doxFetched", Kind: "doc", Revision: 3, BodyHash: "body-hash-1"},
-		{Key: larksyncwire.KeyDoc + "doxStub", Kind: "doc", Revision: 0, BodyHash: ""},
+		{Key: larksyncwire.KeyDoc + "dox000000000018xxxxxxxxxxxx", Kind: "doc", Revision: 3, BodyHash: "body-hash-1"},
+		{Key: larksyncwire.KeyDoc + "dox000000000051xxxxxxxxxxxx", Kind: "doc", Revision: 0, BodyHash: ""},
 	}, []larksyncwire.OutboxRow{
 		seedChat(connectorwire.ChatBatch{
 			Chat: kbwire.SourceChat{ID: "oc_1", Name: "Example Group", Kind: "group"},
 			Messages: []kbwire.SourceMessage{
 				{
 					ID: "om_a1", SenderID: "ou_peer", SenderName: "Peer", At: at,
-					Text: "https://my.feishu.cn/docx/doxFetched " +
-						"https://my.feishu.cn/docx/doxStub " +
-						"https://my.feishu.cn/docx/doxDropped " +
-						"https://my.feishu.cn/wiki/wikFetched " +
-						"https://my.feishu.cn/wiki/wikDropped " +
-						"https://my.feishu.cn/docx/doxAlreadyQueued",
+					Text: "https://my.feishu.cn/docx/dox000000000018xxxxxxxxxxxx " +
+						"https://my.feishu.cn/docx/dox000000000051xxxxxxxxxxxx " +
+						"https://my.feishu.cn/docx/dox000000000014xxxxxxxxxxxx " +
+						"https://my.feishu.cn/wiki/wik000000000006xxxxxxxxxxxx " +
+						"https://my.feishu.cn/wiki/wik000000000003xxxxxxxxxxxx " +
+						"https://my.feishu.cn/docx/dox000000000006xxxxxxxxxxxx",
 				},
 				{
 					ID: "om_b1", SenderID: "ou_other", SenderName: "Other", At: at.Add(time.Minute),
-					Text: "https://my.feishu.cn/docx/doxOtherTenant",
+					Text: "https://my.feishu.cn/docx/dox000000000045xxxxxxxxxxxx",
 				},
 			},
 		}),
 		seedDoc(kbwire.Item{
 			Kind:         "docs",
 			CanonicalKey: larksyncwire.KeyDoc + "doxFromWikFetched",
-			Aliases:      []string{"wikFetched"},
+			Aliases:      []string{"wik000000000006xxxxxxxxxxxx"},
 			Revision:     2,
 			BodyHash:     "wiki-body-hash",
 			Content:      "already synced wiki doc",
@@ -635,7 +635,7 @@ func TestLarkSyncBackfillDroppedLinksIdempotentAndScoped(t *testing.T) {
 	if seenAuthAt.IsZero() || len(seenScopes) == 0 {
 		t.Fatalf("binding auth metadata not passed to Syncer: AuthorizedAt=%v Scopes=%v", seenAuthAt, seenScopes)
 	}
-	wantQueue := `["doxAlreadyQueued","doxDropped","doxStub","wikDropped"]`
+	wantQueue := `["dox000000000006xxxxxxxxxxxx","dox000000000014xxxxxxxxxxxx","dox000000000051xxxxxxxxxxxx","wik000000000003xxxxxxxxxxxx"]`
 	if seenCursor != wantQueue {
 		t.Fatalf("run 1 received links_queue = %s, want %s", seenCursor, wantQueue)
 	}
@@ -656,7 +656,7 @@ func TestLarkSyncBackfillDroppedLinksIdempotentAndScoped(t *testing.T) {
 	}
 
 	if err := w.store.CommitLarkSyncRun(ctx, keyA, nil, []larksyncwire.IndexRecord{
-		{Key: larksyncwire.KeyDoc + "doxDropped", Kind: "doc", Revision: 1, BodyHash: "now-has-body"},
+		{Key: larksyncwire.KeyDoc + "dox000000000014xxxxxxxxxxxx", Kind: "doc", Revision: 1, BodyHash: "now-has-body"},
 	}, nil); err != nil {
 		t.Fatal(err)
 	}

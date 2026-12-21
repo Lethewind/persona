@@ -89,10 +89,8 @@ describe("address-bar token on the open sign-in page (D7)", () => {
 
     await act(async () => {
       pasteHash("#token=jp_d7example");
-      for (let i = 0; i < 6; i++) await Promise.resolve();
     });
-
-    expect(authMock.openLinkedToken).toHaveBeenCalledWith("jp_d7example");
+    await vi.waitFor(() => expect(authMock.openLinkedToken).toHaveBeenCalledWith("jp_d7example"));
     // the credential is gone from the address bar synchronously, not after the exchange
     expect(location.hash).toBe("");
     expect(location.href).not.toContain("token=");
@@ -108,10 +106,9 @@ describe("address-bar token on the open sign-in page (D7)", () => {
 
     await act(async () => {
       pasteHash("#token=jp_first");
-      for (let i = 0; i < 6; i++) await Promise.resolve();
     });
+    await vi.waitFor(() => expect(authMock.openLinkedToken).toHaveBeenCalledWith("jp_first"));
     expect(authMock.openLinkedToken).toHaveBeenCalledTimes(1);
-    expect(authMock.openLinkedToken).toHaveBeenCalledWith("jp_first");
     expect(location.href).not.toContain("jp_first");
     expect(host.textContent).toContain(t("app.joining"));
 

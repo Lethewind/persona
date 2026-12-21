@@ -35,29 +35,37 @@ func ArchivedRowVisible(row proto.Session, hidden func(proto.Session) bool) bool
 type archiveSource struct {
 	MachineID string
 	Owner     string
-	Archived  []proto.Session
-	Kept      []proto.Session
-	// Hidden reports whether the hub's deletion ledger hides the row.
-	Hidden func(proto.Session) bool
+	// Rows reads the machine's archived and kept rows and its deletion ledger's filter (hidden reports whether the
+	// ledger hides a row). CollectArchiveRows calls it only for a machine in the caller's scope.
+	Rows func() (archived, kept []proto.Session, hidden func(proto.Session) bool)
 }
 
 // ArchiveSource is the exported alias the hub root builds.
 type ArchiveSource = archiveSource
 
-// CollectArchiveRows gathers the visible archived Agent rows across machines in visit order, de-duplicated by
-// session id within the collection. It covers the manager-told archived list first and then the kept list (older
-// managers without ArchivedApart keep archived rows inside their sessions). manager/allowedMachines scope the
-// machines exactly as the hub's archived search does; a nil allowedMachines means every machine.
+// archiveKey is the hub identity of one session: the composite (machine_id, session_id). Session ids are only unique
+// within a machine, so de-duplication must not collapse the same id on different machines.
+type archiveKey struct {
+	machine string
+	session string
+}
+
+// CollectArchiveRows gathers the visible archived Agent rows across machines in visit order, de-duplicated by the
+// composite (machine id, session id) key: an archived-then-kept duplicate on one machine collapses, while the same
+// session id on different machines is retained. It covers the manager-told archived list first and then the kept
+// list (older managers without ArchivedApart keep archived rows inside their sessions). manager/allowedMachines
+// scope the machines exactly as the hub's archived search does; a nil allowedMachines means every machine.
 func CollectArchiveRows(sources []ArchiveSource, manager string, allowedMachines []string) []proto.Session {
 	var out []proto.Session
-	seen := map[string]bool{}
+	seen := map[archiveKey]bool{}
 	appendRows := func(mid, owner string, rows []proto.Session, hidden func(proto.Session) bool) {
 		for i := range rows {
 			row := rows[i]
-			if !ArchivedRowVisible(row, hidden) || seen[row.SessionID] {
+			key := archiveKey{machine: mid, session: row.SessionID}
+			if !ArchivedRowVisible(row, hidden) || seen[key] {
 				continue
 			}
-			seen[row.SessionID] = true
+			seen[key] = true
 			row.MachineID = mid
 			row.Manager = owner
 			out = append(out, row)
@@ -70,8 +78,9 @@ func CollectArchiveRows(sources []ArchiveSource, manager string, allowedMachines
 		if manager != "" && s.Owner != manager {
 			continue
 		}
-		appendRows(s.MachineID, s.Owner, s.Archived, s.Hidden)
-		appendRows(s.MachineID, s.Owner, s.Kept, s.Hidden)
+		archived, kept, hidden := s.Rows()
+		appendRows(s.MachineID, s.Owner, archived, hidden)
+		appendRows(s.MachineID, s.Owner, kept, hidden)
 	}
 	return out
 }

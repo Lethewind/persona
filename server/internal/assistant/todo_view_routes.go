@@ -66,32 +66,13 @@ func (s *Service) collectTodoReadRows(ctx context.Context, briefs, resultReports
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return nil, err
 	}
-	b := &s.todos
-	b.mu.RLock()
-	list := b.copyTodoReadRowsLocked(ids)
-	b.mu.RUnlock()
+	list, err := projectBookRows(ctx, &s.todos, ids, nil, func(t Todo) listedTodo {
+		return listedTodo{Todo: formatOwnedTodo(t), hasChildren: len(s.todos.childrenByTodo[t.ID]) > 0}
+	})
+	if err != nil {
+		return nil, err
+	}
 	return s.hydrateTodoReadRows(ctx, list, briefs, resultReports, ids, loc)
-}
-
-// copyTodoReadRowsLocked snapshots the selected rows while the to-do book lock is held.
-func (b *todoBook) copyTodoReadRowsLocked(ids map[string]bool) []listedTodo {
-	copyRow := func(t *Todo) listedTodo {
-		return listedTodo{Todo: formatOwnedTodo(copyTodoLocked(t)), hasChildren: len(b.childrenByTodo[t.ID]) > 0}
-	}
-	if ids == nil {
-		list := make([]listedTodo, 0, len(b.todos))
-		for _, t := range b.todos {
-			list = append(list, copyRow(t))
-		}
-		return list
-	}
-	list := make([]listedTodo, 0, len(ids))
-	for id := range ids {
-		if t := b.todos[id]; t != nil {
-			list = append(list, copyRow(t))
-		}
-	}
-	return list
 }
 
 func (s *Service) hydrateTodoReadRows(ctx context.Context, list []listedTodo, briefs, resultReports bool, ids map[string]bool, loc *time.Location) ([]listedTodo, error) {
@@ -117,6 +98,11 @@ func (s *Service) hydrateTodoReadRows(ctx context.Context, list []listedTodo, br
 	var links briefLinks
 	if briefs {
 		links = s.briefLinksNow() // every lineage below is read from these, not from all the links each time
+		var err error
+		links.batch, err = links.history.Batch(ctx, &s.tbriefs.mu, links.hot, links.Of, ids)
+		if err != nil {
+			return nil, err
+		}
 	}
 	// The request-gated pieces' plans are read in one batch before the row pass, so a list never makes one plan query
 	// per piece. Storeless, each id still reads the in-memory plan; a missing plan maps to nil, as loadPlan's

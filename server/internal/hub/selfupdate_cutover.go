@@ -97,7 +97,7 @@ func (u *updater) switchControlled(p update.Pending) error {
 	ctx := context.Background()
 	u.cutoverShutdown.Store(&p)
 	if u.h.slot != nil {
-		err := u.h.slot.SwitchControlled(ctx, p.RunPath(), p.ToBuild)
+		err := u.h.slot.SwitchControlled(ctx, p.RunPath(), p.ToBuild, !u.forceRequested())
 		if err != nil {
 			u.cutoverShutdown.Store(nil)
 		}
@@ -110,6 +110,10 @@ func (u *updater) switchControlled(p update.Pending) error {
 	if err := u.startWatch(p.Prev, update.PendingPath(u.dir)); err != nil {
 		u.cutoverShutdown.Store(nil)
 		return err
+	}
+	if !u.forceRequested() && !u.h.verifyIdleRoster(true) {
+		u.cutoverShutdown.Store(nil)
+		return errUpdateBusy
 	}
 	u.requestCutoverStop()
 	return nil

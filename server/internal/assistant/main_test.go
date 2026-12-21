@@ -38,8 +38,9 @@ func TestMain(m *testing.M) {
 	os.Exit(testhome.Main(func() int { return staleListedCheck(dbtest.Main(m)) }))
 }
 
-// launcherRecoveryPoll and launcherRecoverySecond are the models' rediscovery waits for a missing launcher.
+// launcherRecoveryPoll and launcherRecoverySecond are the models' rediscovery waits; testGo joins test goroutines in t.Cleanup.
 var launcherRecoveryPoll, launcherRecoverySecond = models.LauncherRecoveryWaits()
+var testGo = testkit.Go
 
 // productionWaits holds the product's values of the waits TestMain shortens: package variables are set before it runs.
 var productionWaits = map[*time.Duration]time.Duration{
@@ -85,8 +86,7 @@ func staleListedCheck(code int) int {
 	return code
 }
 
-// The package's tests never see the developer's HOME or PERSONA_HOME (testhome); most of them need a database and skip
-// in CI, this one keeps the TestMain wiring from being dropped there.
+// The package's tests never see the developer's HOME or PERSONA_HOME (testhome); this keeps TestMain wired in CI.
 func TestTestsRunInAThrowAwayHome(t *testing.T) {
 	if !testhome.Active() || os.Getenv("PERSONA_HOME") != "" {
 		t.Fatalf("not isolated: active %v, PERSONA_HOME %q", testhome.Active(), os.Getenv("PERSONA_HOME"))

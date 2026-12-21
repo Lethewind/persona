@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/dispatchlimit"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -189,7 +190,7 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 		suitable := func(alt Device) bool {
 			return (requireHub || !s.isHubDevice(ctx, alt)) && s.admissionRerouteCompatible(ctx, task, from, alt, s.models().StartLauncher(ctx, a.Launcher))
 		}
-		alt, ok := s.recommendMachine(ctx, machine, suitable, workload...)
+		alt, ok := s.recommendMachine(placementrank.WithManifestConstraints(ctx, task.PlacementConstraints), machine, suitable, workload...)
 		if !ok {
 			return "", errors.New("no available computer can take this task with its directory and launcher; nothing was started")
 		}
@@ -284,6 +285,11 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 		params["client_msg_id"] = a2aDeliveryID(task.ID, 1)
 		params["message_source"] = a2aMessageSource(source)
 	}
+	ct := s.autonomyEngine().PropagateTaint(ctx, s.canonical(machine), session, nil, a.Prompt, nil, "", true, now)
+	if tracker != nil && tracker.task.ContentTaint.Active() {
+		ct = tracker.task.ContentTaint
+	}
+	s.autonomyEngine().PutContentTaint(params, ct)
 	note := ""
 	if branch := launch.Branch; branch != "" {
 		wt, err := s.newWorktree(sctx, am.ID, a.Cwd, branch)
@@ -327,6 +333,7 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 		return "", fmt.Errorf("the start on %s failed: %w", am.Name, startErr)
 	}
 	started.Cwd = cmp.Or(started.Cwd, a.Cwd)
+	s.autonomyEngine().SetSessionContentTaint(s.canonical(am.ID), started.SessionID, ct, now)
 	s.finishDispatchA2A(sctx, tracker, started, true, nil)
 	finished = true
 	title = s.nameStartedAgent(sctx, am.ID, started, title)

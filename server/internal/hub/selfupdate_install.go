@@ -9,14 +9,12 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/secretkey"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -212,7 +210,7 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 		u.mu.Lock()
 		// Finish this attempt's history before a phone sees the failure or starts another install.
 		record := updateRecord{FromVersion: u.h.version, ToVersion: r.Manifest.Version, ToBuild: r.Manifest.Build,
-			Started: started, Ended: time.Now(), Result: "failed", Reason: why, Auto: auto, Source: pendingSource(update.Pending{Development: r.Development}), Commit: r.Manifest.Commit, Backup: backup}
+			Started: started, Ended: time.Now(), Result: "failed", Reason: why, Auto: auto, Source: update.Pending{Development: r.Development}.HistorySource(), Commit: r.Manifest.Commit, Backup: backup}
 		// A failed snapshot still needs its real error and recovery instructions.
 		if u.attempt != nil && u.attempt.cancelling && !recoveryRetained && (u.state != "backing_up" || errors.Is(err, context.Canceled)) {
 			u.recordCancelledLocked(parent, record)
@@ -462,6 +460,12 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 				return
 			}
 		}
+		// Don't replace files or close writer admission on display-only
+		// evidence. This first pass never reserves the nodes.
+		if !u.forceRequested() && !u.h.verifyIdleRoster(false) {
+			retryBusy = true
+			continue
+		}
 		p := update.Pending{FromVersion: u.h.version, FromBuild: u.h.build.Number, ToVersion: m.Version, ToBuild: m.Build,
 			Target: target, Started: started, Online: u.onlineIDs(), Auto: auto, PID: os.Getpid(), Args: os.Args,
 			HealthURL: u.healthURL(), Nodes: nodes, HubPreflight: m.HubPreflight, Development: r.Development, Backup: backup}
@@ -616,6 +620,13 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 		u.set("restarting", "", "")
 		u.h.logf("update: restarting into %s", m.Version)
 		time.Sleep(500 * time.Millisecond) // the apps get the restarting event before the socket goes
+		// No Edge: a node may have started work or gone away while the
+		// watchdog was starting. Restoring removes its pending marker.
+		if !u.forceRequested() && !u.h.verifyIdleRoster(true) {
+			restore()
+			fail(errUpdateBusy)
+			return
+		}
 		if err := u.exec(p.RunPath()); err != nil {
 			restore()
 			fail(err)
@@ -725,78 +736,19 @@ func (u *updater) healthURL() string {
 // without holding the turn"), so such a card does not hold the update back.
 func (h *Hub) updateBusy() []busyItem {
 	var out []busyItem
-	unwaited := h.unwaitedCards()
+	unwaited := updateprogram.UnwaitedCards(h.pendingInteractions())
 	for _, m := range h.machinesNow() {
 		if m.snapshot().Deploying {
 			out = append(out, busyItem{MachineID: m.cfg.ID, Machine: m.name(), Title: su(h.userLang(), "busy_redeploying"), Code: busyMachineRedeploying})
 		}
 		m.mu.Lock()
-		resident := m.info.NodeUpdate // advertised only by a resident supervisor
-		// Sessions hosted by the node's session host (session_host_v1) outlive a Hub restart whatever else the node
-		// advertises: the host is unconditional in current nodes, and node_update only says whether the node can
-		// update itself right now, which says nothing about the sessions. Requiring it kept such sessions "busy" for
-		// hours (the node could not self-update). The legacy node_runner_v1 opt-in keeps its original conditions.
-		sessionHost := m.info.Protocol > 0 && slices.Contains(m.info.Capabilities, nodeproto.SessionHost)
-		legacyRunner := m.info.Protocol > 0 && slices.Contains(m.info.Capabilities, nodeproto.NodeRunner)
+		info := m.info
 		m.mu.Unlock()
-		// Only read, and no copies of them: the manager stamp is not read here. The archived rows told apart
-		// (Machine.archived) as well, as when they were in the list.
 		list, archived := m.keptWhole()
-		for _, rows := range [2][]proto.Session{list, archived} {
-			for i := range rows {
-				s := &rows[i]
-				// Terminal-host sessions outlive the node transport: herdr's and the Herdr App's panes, and Orca's
-				// terminals and chats, belong to that app's own process. Unknown hosts and direct assistant
-				// processes still wait: an ephemeral SSH node may own them.
-				if m.cfg.Kind != "local" && (sessionHost || h.slot != nil && resident && legacyRunner) {
-					continue
-				}
-				if h.slot != nil && !h.upd.nodesEnabled() && m.cfg.Kind != "local" &&
-					(resident || s.Host == proto.EngineHerdr || s.Host == proto.EngineHerdrCore || s.Host == proto.EngineOrca) {
-					continue
-				}
-				// On a turn, not working on in the background (#2228): a server an agent left running would hold the
-				// update back for as long as it runs, and the restart does not stop it.
-				if s.Status == proto.StatusWorking || s.State == proto.StateNeedsYou && !waitsOnlyUnwaited(s, unwaited[[2]string{m.cfg.ID, s.SessionID}]) {
-					code := busyConversationNeedsYou
-					if s.Status == proto.StatusWorking {
-						code = busyConversationTurn
-					}
-					out = append(out, busyItem{MachineID: m.cfg.ID, Machine: m.name(), SessionID: s.SessionID, Title: agentTitle(*s), Code: code})
-				}
-			}
-		}
+		out = updateprogram.AppendBlockers(out, m.cfg.ID, m.name(), info, m.cfg.Kind == "local", h.slot != nil,
+			h.slot != nil && !h.upd.nodesEnabled(), list, archived, unwaited, agentTitle)
 	}
 	return out
-}
-
-// unwaitedCards counts each session's authoritative pending cards (by machine and session): all of them, and those
-// that no live turn waits on and restart recovery restores without changing the decision. Display copies never make a
-// destination conversation block a restart on their own.
-func (h *Hub) unwaitedCards() map[[2]string][2]int {
-	out := map[[2]string][2]int{}
-	for _, ix := range h.pendingInteractions() {
-		if ix.MirrorOf != "" {
-			continue // restart interruption is counted from authoritative operations only
-		}
-		k := [2]string{ix.MachineID, ix.SessionID}
-		n := out[k]
-		n[0]++
-		if ix.UnwaitedAcrossRestart() {
-			n[1]++
-		}
-		out[k] = n
-	}
-	return out
-}
-
-// waitsOnlyUnwaited: s needs the user only for cards no turn waits on: its turn is not running, nothing blocks its
-// terminal, and every card it counts is one from proto.Interaction.UnwaitedAcrossRestart (cards, all and unwaited,
-// from unwaitedCards). A card the manager counts that the hub was not shown keeps it busy.
-func waitsOnlyUnwaited(s *proto.Session, cards [2]int) bool {
-	all, unwaited := cards[0], cards[1]
-	return s.Status != proto.StatusWorking && s.Status != proto.StatusBlocked && unwaited > 0 && unwaited == all &&
-		s.PendingInteractions <= unwaited
 }
 
 // agentTitle is an agent's title for the update's busy list.
@@ -813,4 +765,32 @@ func (u *updater) nodeSigningConfigPath() string {
 		return filepath.Join(u.h.cfg.dir, update.MacSignFile)
 	}
 	return update.MacSignPath()
+}
+
+// verifyIdleRoster checks the live fleet. Only the final check reserves admission.
+func (h *Hub) verifyIdleRoster(reserve bool) bool {
+	roster := func() []*Machine {
+		ms := h.machinesNow()
+		for _, entry := range h.knownEntries() {
+			if h.machineByID(entry.ID) == nil {
+				return nil
+			}
+		}
+		if len(ms) == 0 {
+			if !h.devicesUp() {
+				return nil
+			}
+			return []*Machine{} // an explicit, reported empty fleet
+		}
+		return ms
+	}
+	return updateprogram.VerifyIdleRoster(roster, func(m *Machine) updateprogram.IdleSource {
+		cards := updateprogram.UnwaitedCards(h.pendingInteractions())
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if !m.online || !m.listedOnce || time.Now().Before(m.warmUntil) {
+			return updateprogram.IdleSource{}
+		}
+		return updateprogram.NewIdleSource(m.peer, m.connectedAt, m.info, m.owner, m.cfg.ID, m.sessions, cards)
+	}, func() bool { return len(h.updateBusy()) != 0 }, reserve)
 }

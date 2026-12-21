@@ -48,6 +48,9 @@ type Pool struct {
 	accountBuckets []AccountBucket
 	// routingScore is the source's own score, 0 to 100. It can only lower the hub's score, never raise it.
 	routingScore *float64
+	// guardrail is the pool-level protection reading, when the source sent one.
+	guardrail    Guardrail
+	hasGuardrail bool
 }
 
 // AccountBucket is one account's allowance inside a pool.
@@ -61,6 +64,9 @@ type AccountBucket struct {
 	windows       []Window
 	modelBuckets  []ModelBucket
 	routingScore  *float64
+	// guardrail is the account's own protection reading, when the source sent one.
+	guardrail    AccountGuardrail
+	hasGuardrail bool
 }
 
 // ModelBucket is an allowance the account keeps for some models next to its own windows.
@@ -88,16 +94,48 @@ type Window struct {
 
 // Snapshot is a checked quota document with the time its numbers were sampled.
 type Snapshot struct {
-	sampledAt time.Time
-	ttl       time.Duration
-	pools     []Pool
+	sampledAt  time.Time
+	ttl        time.Duration
+	pools      []Pool
+	guardrails []Guardrail
 }
 
 // Pools are the document's pools, in its order.
 func (s Snapshot) Pools() []Pool { return s.pools }
 
+// Guardrails are the document's top-level guardrails, in its order. The returned slice and its readings are copies.
+func (s Snapshot) Guardrails() []Guardrail { return cloneGuardrails(s.guardrails) }
+
+// ProviderGuardrail is the first top-level guardrail for provider, in document order.
+func (s Snapshot) ProviderGuardrail(provider string) (Guardrail, bool) {
+	return matchingProviderGuardrail(s.guardrails, provider)
+}
+
+// PoolGuardrail is the pool's own guardrail when it has one, otherwise the first top-level guardrail for the pool's
+// provider.
+func (s Snapshot) PoolGuardrail(p Pool) (Guardrail, bool) {
+	if g, ok := p.Guardrail(); ok {
+		return g, true
+	}
+	return s.ProviderGuardrail(p.Provider())
+}
+
 // ID is the pool's id in its document (DerivedPoolID for a derived pool).
 func (p Pool) ID() string { return p.id }
+
+// Provider is the provider the pool belongs to.
+func (p Pool) Provider() string { return p.provider }
+
+// Guardrail is the pool-level guardrail attached to this pool. It does not fall back to the document's top-level
+// list; use Snapshot.PoolGuardrail for that.
+func (p Pool) Guardrail() (Guardrail, bool) {
+	return p.guardrail.clone(), p.hasGuardrail
+}
+
+// Guardrail is the account-level guardrail attached to this bucket. It exposes no account identifier.
+func (b AccountBucket) Guardrail() (AccountGuardrail, bool) {
+	return b.guardrail.clone(), b.hasGuardrail
+}
 
 // Unlimited reports whether the pool has no window to run out of.
 func (p Pool) Unlimited() bool { return p.poolKind == KindUnlimited }

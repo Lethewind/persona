@@ -48,6 +48,9 @@ func relayCardSessionMissing(err error) bool {
 	return cardpolicy.CardSessionMissing(code, coded, err.Error())
 }
 func sendNotTaken(err error) bool {
+	// A handover rolls its hold back before the relay returns to the queue.
+	// It needs the same pre-write evidence, including on older nodes.
+	err = supervisequeue.WithWriterRefusal(err)
 	code, _ := relayErrCode(err)
 	return supervisequeue.SendNotTaken(err, int(relayFailureOf(err)), code, CodeMachineOffline)
 }

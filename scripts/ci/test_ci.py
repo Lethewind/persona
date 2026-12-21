@@ -292,9 +292,14 @@ class PullRequestBaseTests(unittest.TestCase):
                    GITHUB_ENV=str(runner / "env"), GITHUB_OUTPUT=str(self.output_file), RUNNER_TEMP=runner.as_posix())
         for path, expected, core in (
             ("docs/guide.md", [], False),
-            ("server/internal/db/migrations/CLAUDE.md", ["archguard=true", "migrations=true", "guides=true"], True),
-            ("schema/example.txt", ["archguard=true"], False),
-            ("schema/core-paths.txt", ["archguard=true"], True),
+            ("docs/assistant/prompts.md", ["cross_cutting=true"], False),
+            ("docs/extensions/lark-migration-inventory.md", ["cross_cutting=true"], False),
+            ("harmony/entry/src/main/ets/core/KnowledgeMapOutline.ts", ["cross_cutting=true"], False),
+            ("scripts/ci/wire_types_baseline.json", ["cross_cutting=true"], False),
+            ("sdk/go/wire/wire_gen.go", ["cross_cutting=true"], True),
+            ("server/internal/db/migrations/CLAUDE.md", ["archguard=true", "cross_cutting=true", "migrations=true", "guides=true"], True),
+            ("schema/example.txt", ["archguard=true", "cross_cutting=true"], False),
+            ("schema/core-paths.txt", ["archguard=true", "cross_cutting=true"], True),
         ):
             self.git("checkout", "-q", "--detach", base)
             head = self.commit(path, "guide", "edit a guide")
@@ -436,6 +441,18 @@ class ManualWorkflowTests(unittest.TestCase):
             ]}},
             # #27133: every PR, so the check can be required; PRs without Android changes skip the compile job.
             'android-release-compile.yml': {'pull_request': ''},
+            # #35566: the formal upgrade proof is path-gated to the controlled cutover sources.
+            'upgrade-formal.yml': {'pull_request': {'paths': [
+                'server/internal/upgrade/**',
+                'server/internal/update/**',
+                'server/internal/hub/selfupdate*.go',
+                'server/internal/hubcli/**',
+                'server/internal/managerupdate/**',
+                'server/go.mod',
+                'server/go.sum',
+                'scripts/ci/upgrade_formal.sh',
+                '.github/workflows/upgrade-formal.yml',
+            ]}},
         }
         for workflow in workflows:
             with self.subTest(workflow=workflow.name):
@@ -605,8 +622,13 @@ class ManualWorkflowTests(unittest.TestCase):
         self.assertIn('github.event.pull_request.number', workflow['concurrency']['group'])
         self.assertNotIn('pull_request.base.sha', path.read_text())
         jobs = workflow['jobs']
-        for job in jobs.values():
-            checkout = job['steps'][0]['with']
+        for name, job in jobs.items():
+            checkouts = [step for step in job['steps'] if str(step.get('uses', '')).startswith('actions/checkout@')]
+            if name == 'archguard':
+                self.assertEqual(checkouts, [])
+                continue
+            self.assertEqual(len(checkouts), 1)
+            checkout = checkouts[0]['with']
             self.assertEqual(checkout['ref'], '${{ github.sha }}')
             self.assertEqual(checkout['fetch-depth'], '2')
             self.assertEqual(checkout['persist-credentials'], 'false')
@@ -614,8 +636,24 @@ class ManualWorkflowTests(unittest.TestCase):
         # static's formatting step runs the bare `gofmt`, so it pins to the module's Go.
         go_setup = next(step for step in jobs['static']['steps'] if step.get('uses') == 'actions/setup-go@v5')
         self.assertEqual(go_setup['with'], {'go-version-file': 'server/go.mod'})
-        self.assertEqual(jobs['archguard']['needs'], 'static')
+        self.assertEqual(jobs['archguard-checks']['needs'], 'static')
+        self.assertIn("needs.static.outputs.archguard == 'true'", jobs['archguard-checks']['if'])
+        self.assertIn(
+            'AGY turnfsm JSONL trace cross-check',
+            [step.get('name', '') for step in jobs['archguard-checks']['steps']],
+        )
+        self.assertEqual(jobs['cross-cutting-guards']['needs'], 'static')
+        self.assertIn("needs.static.outputs.cross_cutting == 'true'", jobs['cross-cutting-guards']['if'])
+        cross_checkout = next(
+            step for step in jobs['cross-cutting-guards']['steps'] if str(step.get('uses', '')).startswith('actions/checkout@')
+        )
+        self.assertIn('harmony/entry/src/main/ets/core', cross_checkout['with']['sparse-checkout'].splitlines())
+        self.assertEqual(jobs['archguard']['name'], 'Go archguard Delta Gate')
+        self.assertEqual(jobs['archguard']['needs'], ['static', 'archguard-checks', 'cross-cutting-guards'])
+        self.assertIn("!cancelled()", jobs['archguard']['if'])
+        self.assertNotIn("needs.static.result", jobs['archguard']['if'])
         self.assertIn("needs.static.outputs.archguard == 'true'", jobs['archguard']['if'])
+        self.assertIn("needs.static.outputs.cross_cutting == 'true'", jobs['archguard']['if'])
 
     def test_fast_guards_prefetch_missing_diff_blobs_in_one_batch(self):
         root = Path(__file__).resolve().parents[2]
@@ -689,6 +727,7 @@ class ManualWorkflowTests(unittest.TestCase):
             git(base_dir, 'init', '-q', str(clone))
             git(clone, 'remote', 'add', 'origin', origin.as_uri())
             git(clone, 'config', 'core.sparseCheckout', 'true')
+            (clone / '.git/info').mkdir(parents=True, exist_ok=True)
             (clone / '.git/info/sparse-checkout').write_text('/scripts/privacy_check.py\n', encoding='utf-8')
             git(clone, 'fetch', '-q', '--no-tags', '--filter=blob:none', '--depth=2',
                 'origin', '+refs/pull/1/merge:refs/remotes/pull/1/merge')

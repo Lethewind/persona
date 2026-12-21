@@ -5,7 +5,7 @@
   "unknown": "Persona can't automatically determine what this action will affect. Check the request, including any command or arguments, before deciding.",
   "review": "Review request",
   "confirm": "Confirm approval",
-  "approvals": "Approvals",
+  "approvals": "Extra confirmation in this browser",
   "setting": "Confirm actions that affect others or have unclear effects",
   "hint": "In this browser, ask again before sharing code, publishing changes or sending messages, or when the effect is unclear.",
   "deploy": "This changes a shared environment and may affect people using it.",

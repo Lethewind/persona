@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -44,50 +46,9 @@ func TestCodexExactModelIsSentOnStartResumeAndTurn(t *testing.T) {
 	}
 }
 
-func TestModelFingerprintTracksManagedProviderChanges(t *testing.T) {
-	n, _ := testNode(t)
-	option := modelExecution{Model: "specific", Fingerprint: "binding"}
-	n.setManaged([]proto.ManagedLauncher{{Name: "provider", Model: "default", APIKey: "key-one"}})
-	first := n.executionFingerprint("provider", option)
-	n.setManaged([]proto.ManagedLauncher{{Name: "provider", Model: "default", APIKey: "key-two"}})
-	if second := n.executionFingerprint("provider", option); first == second {
-		t.Fatal("credential change reused old process")
-	}
-	if first == n.executionFingerprint("provider", modelExecution{Model: "different", Fingerprint: "binding"}) {
-		t.Fatal("model change reused old process")
-	}
-}
-
-// Every provider field (#2455) is in the fingerprint.
-func TestModelFingerprintTracksProviderFields(t *testing.T) {
-	n, _ := testNode(t)
-	base := proto.ManagedLauncher{Name: "p", Kind: "api", BaseURL: "https://gw.example.com", APIKey: "sk-test-k", Model: "m"}
-	opt := modelExecution{Model: "m", Fingerprint: "b"}
-	n.setManaged([]proto.ManagedLauncher{base})
-	plain := n.executionFingerprint("p", opt)
-	for name, change := range map[string]func(*proto.ManagedLauncher){
-		"models":         func(l *proto.ManagedLauncher) { l.Models = []proto.ProviderModel{{ID: "m", ContextWindow: 1000000}} },
-		"opus":           func(l *proto.ManagedLauncher) { l.OpusModel = "o" },
-		"sonnet":         func(l *proto.ManagedLauncher) { l.SonnetModel = "s" },
-		"haiku":          func(l *proto.ManagedLauncher) { l.HaikuModel = "h" },
-		"fable":          func(l *proto.ManagedLauncher) { l.FableModel = "f" },
-		"subagent force": func(l *proto.ManagedLauncher) { l.SubagentForce = true },
-		"headers":        func(l *proto.ManagedLauncher) { l.Headers = "X-Test: 1" },
-		"proxy":          func(l *proto.ManagedLauncher) { l.Proxy = "http://proxy.example.com" },
-		"no proxy":       func(l *proto.ManagedLauncher) { l.NoProxy = "localhost" },
-		"timeout":        func(l *proto.ManagedLauncher) { l.TimeoutMS = 1 },
-		"compact":        func(l *proto.ManagedLauncher) { l.CompactWindow = 1 },
-		"max context":    func(l *proto.ManagedLauncher) { l.MaxContext = 1 },
-		"effort":         func(l *proto.ManagedLauncher) { l.Effort = "high" },
-	} {
-		l := base
-		change(&l)
-		n.setManaged([]proto.ManagedLauncher{l})
-		if n.executionFingerprint("p", opt) == plain {
-			t.Errorf("%s change reused old process", name)
-		}
-	}
-}
+// The managed-provider fingerprint rules (credential/model/field tracking) moved
+// to agentexec/modelswitch/fingerprint_rules_test.go (W10-1b3). The node-coupled
+// busy-switch and codex start/resume suites stay here.
 
 // A conversation answering or running background tasks takes a message whose model changed on what it runs: a new
 // process would kill the tasks, and refusing it left the user unable to send while it kept starting more (#1554). The

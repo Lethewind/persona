@@ -54,19 +54,61 @@ class LongImageSlicesTest {
 
     @After fun cleanUp() = created.forEach(File::delete)
 
-    // --- threshold ---
+    // --- threshold (#36170, exact parity with web shouldSlice) ---
 
-    @Test fun onlyPicturesMoreThanTwiceAsLongAsWideAndOverMaxSideAreSliced() {
-        assertNull("exactly 2:1 is not long", longImageShortSide(1080, 2160, 1600))
-        assertEquals(1080, longImageShortSide(1080, 2161, 1600))
-        assertEquals(1080, longImageShortSide(1080, 8400, 1600))
-        assertEquals("wide pictures too", 1080, longImageShortSide(8400, 1080, 1600))
+    @Test fun threeReadabilityGatesMatchTheWebParityTable() {
+        // Not sliced: moderate diagrams, moderately tall captures, and a narrow strip under the gain floor.
+        val notSliced = listOf(
+            1800 to 850, 2000 to 900, 2560 to 1080, 3200 to 1200,
+            1080 to 2400, 1080 to 2600, 400 to 2000,
+        )
+        notSliced.forEach { (w, h) -> assertNull("$w × $h must stay whole", longImageShortSide(w, h, 1600)) }
+
+        // Sliced, with the short side the slices use and the overlap-aware range count at s0.
+        val sliced = listOf(
+            Triple(1080, 3000, 2),
+            Triple(1080, 8400, 6),
+            Triple(2160, 6000, 3),
+            Triple(4000, 1000, 3),
+            Triple(400, 3200, 3),
+        )
+        sliced.forEach { (w, h, count) ->
+            val side = checkNotNull(longImageShortSide(w, h, 1600)) { "$w × $h must be sliced" }
+            val short = minOf(w, h)
+            val long = maxOf(w, h)
+            assertEquals("s0 for $w × $h", minOf(short, 1600), side)
+            assertEquals("$w × $h range count", count, sliceRanges(long, short, 1600, side).size)
+        }
+    }
+
+    @Test fun aspectGateIsExactlyTwoPointFiveTallAndThreeWide() {
+        // Tall at a smaller maxSide so the 600 px gate does not bind first: exactly 2.5:1 stays whole.
+        assertNull("exactly 2.5:1 tall is not past it", longImageShortSide(1000, 2500, 1200))
+        assertEquals(1000, longImageShortSide(1000, 2501, 1200))
+        // Wide at maxSide 1600: exactly 3:1 stays whole, one more pixel cuts.
+        assertNull("exactly 3:1 wide is not past it", longImageShortSide(3000, 1000, 1600))
+        assertEquals(1000, longImageShortSide(3001, 1000, 1600))
+    }
+
+    @Test fun wholeImageReadabilityGateIsExactly600ShortSide() {
+        // 1080 × 2880 scales the whole picture to 1600 long, i.e. exactly 600 px short: it stays intact.
+        assertNull("short side exactly 600 is readable", longImageShortSide(1080, 2880, 1600))
+        assertEquals(1080, longImageShortSide(1080, 2881, 1600))
+    }
+
+    @Test fun minimumGainGateIsExactlyOneAndAHalfMaxSide() {
+        // A 400 px-wide strip: 2399 long is below the 2400 px gain floor; 2400 is exactly 1.5 × 1600 and cuts.
+        assertNull("1601–2399 scaled-long band stays whole", longImageShortSide(400, 2399, 1600))
+        assertEquals(400, longImageShortSide(400, 2400, 1600))
+    }
+
+    @Test fun ordinaryPhotosAndBadGeometryAreNotSliced() {
         assertNull("a 4:3 photo is ordinary", longImageShortSide(4000, 3000, 1600))
         assertNull("a 16:9 photo is ordinary", longImageShortSide(1920, 1080, 1600))
+        assertNull("a 2.16:1 phone screenshot is under the tall 2.5 gate", longImageShortSide(1170, 2532, 1600))
         assertNull("a long strip already within max_side goes whole", longImageShortSide(600, 1500, 1600))
-        assertEquals("the short side never exceeds max_side", 1600, longImageShortSide(2000, 5000, 1600))
         assertNull(longImageShortSide(0, 5000, 1600))
-        assertEquals("ratio is a constant", 2, LongImageSlicing.LONG_RATIO)
+        assertNull(longImageShortSide(1080, 8400, 0))
     }
 
     // --- ranges ---
@@ -250,7 +292,9 @@ class LongImageSlicesTest {
     private fun countJustLong(step: SliceStep) = pictureSliceRanges(justLong, 1600, step).size
 
     @Test fun aPlanOfOnePieceIsAnOrdinaryPicture() {
-        assertEquals("1080 × 2300 is long", 1080, longImageShortSide(1080, 2300, 1600))
+        // 1080 × 2300 is below the tightened gates (#36170), so the gate no longer selects it; the planner below is
+        // driven directly to keep covering its one-piece step and the ordinary-picture semantics.
+        assertNull("1080 × 2300 stays whole under the new gate", longImageShortSide(1080, 2300, 1600))
         assertEquals("it takes two slices at full width", 2, countJustLong(SliceStep(1080, 75)))
         assertEquals("and one at 720", 1, countJustLong(SliceStep(720, 60)))
         val measure: (SliceStep) -> List<Long> = { step -> List(countJustLong(step)) { step.shortSide * step.quality * 10L } }
@@ -289,13 +333,16 @@ class LongImageSlicesTest {
         assertNull(spilled.spilledFiles.single().slices)
     }
 
-    @Test fun aRealOnePieceFallbackUploadsThatPieceAsAnOrdinaryPicture() = runTest {
-        val uri = pictureUri("just-long.png", 1080, 2300, lines = false)
-        val long = checkNotNull(longPhoto(context, uri, ImageLimits.Standard))
-        assertEquals(LongImageSlices(1080, 75, 2, 2), long.plan(20, 30L shl 20)?.slices)
-        val plan = checkNotNull(long.plan(1, 30L shl 20))
-        assertNull(plan.slices)
-        assertEquals(LongImageSlices(720, 60, 1, 1), plan.single)
+    @Test fun aCarriedOnePiecePlanUploadsThatPieceAsAnOrdinaryPicture() = runTest {
+        // The tightened gate (#36170) never lets a fresh plan collapse to one piece, but a carried one-piece plan (a
+        // restored draft or a kept piece) still goes up as a single ordinary JPEG through the photo path.
+        val uri = pictureUri("just-long.png", 1080, 3000, lines = false)
+        val geometry = checkNotNull(pictureGeometry(context, uri))
+        val single = LongImageSlices(720, 60, 1, 1)
+        var expectedBytes = 0L
+        encodeLongImageSlices(context, uri, geometry, 1600, SliceStep(720, 60), limit = 1) { bytes ->
+            expectedBytes = bytes.size.toLong()
+        }
 
         val uploads = mutableListOf<String>()
         val sent = mutableListOf<File>()
@@ -314,34 +361,53 @@ class LongImageSlicesTest {
         val session = SessionKey("machine", "session")
         var sliced: LongImageSlices? = null
         val staged = mutableListOf<Long>()
-        // As planned: the piece's plan is on the photo, and the room is gone by the time it goes up (another picture
-        // took it, or a restored draft): the very piece that was counted still goes, not a re-encoded whole picture.
-        val planned = ComposerAttachment("l", "just-long.png", uri.toString(), image = true, slices = plan.single)
+        // The piece's plan is already on the photo, and the room is gone by the time it goes up (another picture took
+        // it, or a restored draft): the very piece that was counted still goes, not a re-encoded whole picture.
+        val planned = ComposerAttachment("l", "just-long.png", uri.toString(), image = true, slices = single)
         val path = uploadAttachment(context, service, session, planned, sliceRoom = { 0 to 0L }, onSliced = { sliced = it }) { staged += it }
-        assertNull("no badge from the upload either", sliced)
+        assertNull("a carried plan is not handed back again", sliced)
         assertEquals("/up/just-long.jpg", path)
         assertEquals(listOf("just-long.jpg"), uploads)
-        assertEquals("the bytes the composer counted are the bytes that went", listOf(plan.minBytes), staged)
-        assertEquals("the uploaded file is that piece", plan.minBytes, sent.single().length())
+        assertEquals("the bytes the piece encodes are the bytes staged", listOf(expectedBytes), staged)
+        assertEquals("the uploaded file is that piece", expectedBytes, sent.single().length())
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }.also { BitmapFactory.decodeFile(sent.single().path, it) }
-        assertTrue("narrower than the picture", bounds.outWidth < 1080)
+        assertEquals("the piece is 720 wide", 720, bounds.outWidth)
         assertTrue("at most max_side long", bounds.outHeight in 1..1600)
-
-        // Unplanned (an old draft): planned at upload in the room then left, and still sent as one ordinary piece.
-        val unplanned = planned.copy(slices = null)
-        assertEquals("/up/just-long.jpg", uploadAttachment(context, service, session, unplanned, sliceRoom = { 1 to (30L shl 20) }, onSliced = { sliced = it }) { staged += it })
-        assertEquals("the plan made at upload is handed back to be kept (#35266)", LongImageSlices(720, 60, 1, 1), sliced)
-        assertNull("kept, it is still no split: no badge or note", unplanned.copy(slices = sliced).split)
-        assertEquals(plan.minBytes, staged.last())
     }
 
-    @Test fun aOnePiecePlanMadeAtUploadIsKeptSoARetryStaysWithinBudget() = runTest {
-        // An unplanned long picture (an older draft) is planned at upload as one piece, the upload fails, and another
-        // picture takes the message's last place before the retry (#35266).
-        val uri = pictureUri("retry-long.png", 1080, 2300, lines = false)
+    @Test fun anUnplannedTightRoomPlanIsAKeptPartialPrefix() = runTest {
+        // An unplanned gated picture planned with room for one slice resolves to the first slice of a multi-piece plan,
+        // handed back to be kept (#35266) and uploaded in slice order.
+        val uri = pictureUri("tight-long.png", 1080, 3000, lines = false)
+        val service = object : ChatComposerService {
+            override val deliveries = MutableStateFlow(emptyMap<String, ComposerDelivery>())
+            override suspend fun upload(session: SessionKey, name: String, file: File): String =
+                error("a slice goes the slice path")
+            override suspend fun upload(session: SessionKey, name: String, file: File, destination: String): String =
+                "/up/$name"
+            override suspend fun interrupt(session: SessionKey) = Unit
+            override suspend fun retryRefused(clientMessageId: String, clearDraft: Boolean) = ComposerDelivery(DeliveryState.Sending)
+        }
+        val session = SessionKey("machine", "session")
+        var sliced: LongImageSlices? = null
+        val attachment = ComposerAttachment("l", "tight-long.png", uri.toString(), image = true)
+        val path = uploadAttachment(context, service, session, attachment, sliceRoom = { 1 to (30L shl 20) }, onSliced = { sliced = it }) {}
+        assertEquals("/up/tight-long-1.jpg", path)
+        assertEquals(LongImageSlices(720, 60, 1, 2), sliced)
+        assertTrue("a one-slice prefix of two is still a partial split", sliced!!.partial)
+    }
+
+    @Test fun aCarriedOnePiecePlanIsKeptSoARetryStaysWithinBudget() = runTest {
+        // A kept one-piece plan (a restored draft, or a piece already planned) survives a failed upload and is reused on
+        // retry even after another picture takes the last place (#35266); the tightened gate still admits the geometry.
+        val uri = pictureUri("retry-long.png", 1080, 3000, lines = false)
+        val geometry = checkNotNull(pictureGeometry(context, uri))
+        val single = LongImageSlices(720, 60, 1, 1)
+        var expectedBytes = 0L
+        encodeLongImageSlices(context, uri, geometry, 1600, SliceStep(720, 60), limit = 1) { bytes ->
+            expectedBytes = bytes.size.toLong()
+        }
         val limits = ImageLimits(perMessage = 2)
-        val planned = checkNotNull(checkNotNull(longPhoto(context, uri, limits)).plan(1, 30L shl 20))
-        assertEquals(LongImageSlices(720, 60, 1, 1), planned.single)
 
         var failNext = true
         val uploads = mutableListOf<Pair<String, Long>>()
@@ -359,23 +425,23 @@ class LongImageSlicesTest {
         val session = SessionKey("machine", "session")
         val state = ChatComposerState().apply {
             attachments = listOf(ComposerAttachment("long", "retry-long.png", uri.toString(), image = true,
-                uploadState = DraftUploadState.Pending, scaledBytes = planned.minBytes), photo("held"))
+                uploadState = DraftUploadState.Pending, scaledBytes = expectedBytes, slices = single), photo("held"))
         }
         val first = runCatching { state.uploadDraftAttachment(context, service, session, state.attachments.first(), null, limits) {} }
         assertTrue("the first upload fails", first.isFailure)
         val kept = state.attachments.first { it.id == "long" }
-        assertEquals("the plan made at upload is kept with the picture", planned.single, kept.slices)
+        assertEquals("the kept plan stays with the picture", single, kept.slices)
         assertNull("and it is still an ordinary picture: no badge, note or markup lock", kept.split)
         assertEquals(1, kept.pictureCount)
 
-        // Another picture takes the last place: re-planning now would find no room at all.
+        // Another picture takes the last place: the carried plan needs no room to re-plan.
         state.attachments = state.attachments + photo("late")
         assertEquals(0, state.sliceRoom("long", limits).first)
         var staged = 0L
         val path = state.uploadDraftAttachment(context, service, session, kept, null, limits) { staged = it }
         assertEquals("/up/retry-long.jpg", path)
-        assertEquals("the retry sends the planned piece, at the bytes the budget counted", listOf("retry-long.jpg" to planned.minBytes), uploads)
-        assertEquals(planned.minBytes, staged)
+        assertEquals("the retry sends the planned piece, at the bytes the piece encodes", listOf("retry-long.jpg" to expectedBytes), uploads)
+        assertEquals(expectedBytes, staged)
     }
 
     @Test fun aRestoredDraftKeepsEachLongPicturesSlicePlan() {

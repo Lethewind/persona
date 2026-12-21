@@ -69,7 +69,7 @@ func TestMachineExtrasEqualDesktop(t *testing.T) {
 		"m1": {Desktop: &proto.Desktop{VNC: true, Port: 5900, Version: "RFB 003.008", SecurityTypes: []int{2}, Checked: ts.In(time.FixedZone("CST", 8*3600))}, ScreenPort: true},
 	}
 	port5901 := map[string]extwire.MachineExtras{
-		"m1": {Desktop: &proto.Desktop{VNC: true, Port: 5901, Version: "RFB 003.008", SecurityTypes: []int{2}, Checked: ts}, ScreenPort: true},
+		"m1": {Desktop: &proto.Desktop{VNC: true, Port: 5901, Version: "RFB 003.008", SecurityTypes: []int{2}, ScreenVideo: &proto.ScreenVideo{Version: 1, Codecs: []string{"h264"}, Permission: "granted"}, Checked: ts}, ScreenPort: true},
 	}
 	handshakeChanged := map[string]extwire.MachineExtras{
 		"m1": {Desktop: &proto.Desktop{VNC: true, Port: 5900, Version: "RFB 003.008", SecurityTypes: []int{19, 2}, Checked: ts}, ScreenPort: true},

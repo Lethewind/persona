@@ -3,8 +3,10 @@ package integration_test
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 )
 
@@ -63,5 +65,19 @@ func TestDoneCloseMinutesHTTPDefaultValidationAndSparseWrite(t *testing.T) {
 	}
 	if got := get(); got.DoneCloseMinutes != 0 {
 		t.Fatalf("explicit zero = %d, want off", got.DoneCloseMinutes)
+	}
+
+	// persona_settings reads the same profile field and effective value; the catalog binding guard
+	// separately covers listing and every catalog key's owner.
+	args, _ := json.Marshal(map[string]any{"action": "get", "key": "assistant.done_close_minutes"})
+	res := s.Tool(t.Context(), assistant.ToolCall{Name: "persona_settings", Arguments: args, MachineID: "server", SessionID: "settings-test"})
+	if text := toolText(res); strings.TrimSpace(text) != "0" {
+		t.Fatalf("persona_settings get done_close_minutes = %q, want exactly 0", text)
+	}
+
+	badArgs, _ := json.Marshal(map[string]any{"action": "set", "key": "assistant.done_close_minutes", "value": 525601})
+	badRes := s.Tool(t.Context(), assistant.ToolCall{Name: "persona_settings", Arguments: badArgs, MachineID: "server", SessionID: "settings-test"})
+	if text := toolText(badRes); !strings.Contains(text, "525600") {
+		t.Fatalf("persona_settings set 525601 = %q, want the documented upper bound rejection", text)
 	}
 }

@@ -1,10 +1,12 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -13,8 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-const clearPaneID = "w1:p1"
 
 func checkClearResult(t *testing.T, n *Node, f *fakeHerdr, old, cwd, wantID string) string {
 	t.Helper()
@@ -73,26 +73,11 @@ func TestSessionClearClaude(t *testing.T) {
 	if !strings.Contains(resume, "--resume "+id) || n.transcriptPath(sidA) == "" || n.transcriptPath(id) != "" {
 		t.Fatalf("resume report or transcript continuity is incorrect: %s", resume)
 	}
-	checkRenamedClearTitle(t, n, id)
-}
-
-func clearCodexNode(t *testing.T) (*Node, *fakeHerdr, string, string) {
-	t.Helper()
-	withCodexWaits(t)
-	withShortCodexWaits(t, time.Second, time.Second)
-	withCodexLaunchers(t, map[string][]string{"codex": {"codex"}})
-	n, f, home, cwd, _ := codexSwitchNode(t)
-	if runtime.GOOS == "windows" {
-		f.reply("pane.process_info", foreground([2]string{"pwsh.exe", "pwsh.exe"}))
+	checkClearTitle(t, n, id, "My agent")
+	if _, err := request(t, n, "session.rename", map[string]any{"session_id": id, "title": "New custom title"}); err != nil {
+		t.Fatal(err)
 	}
-	withShellLaunchers(t, "codex")
-	n.state.update(sidB, func(st *sessionState) bool {
-		st.Pane, st.Model, st.ModelEffort, st.AppMode = clearPaneID, "gpt-6", "high", proto.ModeBypass
-		return true
-	})
-	f.setScreens(clearPaneID, cxReady, cxReady)
-	quitsOn(f, clearPaneID, sidB, nil, shellPane(clearPaneID, "w1:t1", "w1", cwd, sidB))
-	return n, f, home, cwd
+	checkClearTitle(t, n, id, "New custom title")
 }
 
 func TestSessionClearCodex(t *testing.T) {
@@ -127,13 +112,7 @@ func TestSessionClearCodexCanBeRenamed(t *testing.T) {
 	writeFile(t, index, oldNames)
 	codexComesUp(t, f, home, clearPaneID, true)
 	id := checkClearResult(t, n, f, sidB, cwd, switchedThread)
-	checkTitle := func(want string) {
-		t.Helper()
-		if row := paneRow(t, n, id); row.Title != want || !row.TitleManual || row.TitleSource != proto.TitleSourceManual {
-			t.Fatalf("title = %q (%v, manual=%v), want manual title %q", row.Title, row.TitleSource, row.TitleManual, want)
-		}
-	}
-	checkTitle("My agent")
+	checkClearTitle(t, n, id, "My agent")
 
 	n.codices = newCodexRegistry()
 	n.codices.scan = func() []codexProcess { return nil }
@@ -156,7 +135,7 @@ func TestSessionClearCodexCanBeRenamed(t *testing.T) {
 	if got := threadTitle(codexHome, id); got != "New custom title" {
 		t.Fatalf("Codex index title = %q", got)
 	}
-	checkTitle("New custom title")
+	checkClearTitle(t, n, id, "New custom title")
 
 	remote.mu.Lock()
 	remote.reject = "thread/name/set"
@@ -164,7 +143,7 @@ func TestSessionClearCodexCanBeRenamed(t *testing.T) {
 	if _, err := request(t, n, "session.rename", map[string]any{"session_id": id, "title": "Rejected title"}); err == nil {
 		t.Fatal("refused rename was accepted")
 	}
-	checkTitle("New custom title")
+	checkClearTitle(t, n, id, "New custom title")
 }
 
 func TestSessionClearCodexLazyThread(t *testing.T) {
@@ -190,20 +169,6 @@ func TestSessionClearCodexLazyThread(t *testing.T) {
 	if st.InheritedTitle != "My agent" || st.AppMode != proto.ModeBypass || st.Pane != clearPaneID {
 		t.Fatalf("binding lost metadata: %+v", st)
 	}
-}
-
-func clearAgyNode(t *testing.T) (*Node, *fakeHerdr, string, string) {
-	t.Helper()
-	n, f, _, cwd, _ := switchNode(t, proto.StatusIdle, nil)
-	withAgyLauncher(t)
-	id := otherSession(host.Agent{Agent: agyAgent, PaneID: clearPaneID})
-	n.state.put(id, sessionState{Pane: clearPaneID, Launcher: agyAgent, Cwd: cwd, Model: "gemini-4-neon-high", ModelEffort: "high", AppMode: proto.ModePlan})
-	f.reply("session.snapshot", snapshot(nil, nil, []any{agyAgentRow(proto.StatusIdle, clearPaneID, "w1:t1", "w1", cwd, agySwitchConv)}, nil))
-	f.setScreens(clearPaneID, "? for shortcuts\n", "? for shortcuts\n")
-	listSessions(t, n)
-	f.reset()
-	quitsOn(f, clearPaneID, id, nil, shellPane(clearPaneID, "w1:t1", "w1", cwd, id))
-	return n, f, cwd, id
 }
 
 func TestSessionClearAgy(t *testing.T) {
@@ -240,19 +205,16 @@ func TestSessionClearAgy(t *testing.T) {
 		}
 		return false
 	})
-	checkRenamedClearTitle(t, n, id)
+	if _, err := request(t, n, "session.rename", map[string]any{"session_id": id, "title": "New custom title"}); !errors.Is(err, host.ErrUnsupported) {
+		t.Fatalf("rename without a companion = %v, want %v", err, host.ErrUnsupported) // only a companion renames agy (#35580)
+	}
+	checkClearTitle(t, n, id, "My agent") // kept by the clear, and left by the refused rename
 }
 
-func checkRenamedClearTitle(t *testing.T, n *Node, id string) {
+func checkClearTitle(t *testing.T, n *Node, id, want string) {
 	t.Helper()
-	if row := paneRow(t, n, id); row.Title != "My agent" || row.TitleSource != proto.TitleSourceManual {
-		t.Fatalf("clear title = %q (%v)", row.Title, row.TitleSource)
-	}
-	if _, err := request(t, n, "session.rename", map[string]any{"session_id": id, "title": "New custom title"}); err != nil {
-		t.Fatal(err)
-	}
-	if row := paneRow(t, n, id); row.Title != "New custom title" || row.TitleSource != proto.TitleSourceManual {
-		t.Fatalf("renamed title = %q (%v)", row.Title, row.TitleSource)
+	if row := paneRow(t, n, id); row.Title != want || !row.TitleManual || row.TitleSource != proto.TitleSourceManual {
+		t.Fatalf("title = %q (%v, manual=%v), want manual title %q", row.Title, row.TitleSource, row.TitleManual, want)
 	}
 }
 
@@ -324,19 +286,6 @@ func TestSessionClearRollback(t *testing.T) {
 			t.Fatalf("Antigravity resumed %q", conv)
 		}
 	})
-}
-
-func checkClearRollback(t *testing.T, n *Node, f *fakeHerdr, id string) {
-	t.Helper()
-	_, err := request(t, n, nodeproto.MethodSessionClear, map[string]any{"session_id": id})
-	if refusalCode(err) != proto.CodeClearFailed {
-		t.Fatalf("clear = %v, want successful rollback\n%s", err, strings.Join(drove(f), "\n"))
-	}
-	listSessions(t, n)
-	if a, ok := n.agent(id); !ok || a.PaneID != clearPaneID {
-		t.Fatalf("original Agent was not restored: %+v", a)
-	}
-	closesNothing(t, f)
 }
 
 func TestSessionClearAssistantRefused(t *testing.T) {

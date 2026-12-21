@@ -3,7 +3,7 @@ import { lazy, Suspense, useMemo, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { useDirectionName } from "../../lib/direction-names";
 import { injectedOf } from "../../lib/injected";
-import { clickLink, linkHref } from "../../lib/links";
+import { clickLink, linkHref } from "../../lib/link-more";
 import { sameManager, useLinkManager } from "../../lib/manager-choice";
 import { href, onLinkClick, type Route } from "../../lib/router";
 import { useStore } from "../../lib/store";

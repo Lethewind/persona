@@ -30,6 +30,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/supervise/liveness"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -99,7 +100,7 @@ type Spec struct {
 	OOMScoreAdj int
 
 	// RPC: it speaks the plugin protocol, on stdin / stdout when the hub runs it, else on RPCSocket.
-	RPCBounds rpc.Limits // source-runtime budgets; zero preserves legacy process peers
+	RPCBounds rpc.Limits // optional transport budgets; zero uses DefaultRPCLimits
 	RPC       bool
 	RPCSocket string
 	// HTTP: it serves HTTP on Socket (the hub's path for a program it runs: removed before each start and after each run).
@@ -227,6 +228,8 @@ func (r refused) Unwrap() error { return r.error }
 
 // session is one run's protocol connection.
 type session struct {
+	drainSeq uint64 // orders lifecycle calls under Proc.mu
+	drained  bool   // guarded by Proc.mu, valid only for this run
 	lifetime context.Context
 	run      string // host-minted identity of callbacks from this exact process attempt
 	peer     *rpc.Peer
@@ -276,7 +279,7 @@ type Proc struct {
 	busy       int64
 	busyUntil  time.Time
 	lastUse    time.Time
-	strikes    int
+	strikes    liveness.StrikeCounter
 	kill       func() // ends the current run (a restart); nil between runs
 	restarting bool   // set by Restart() so an active run restarts cleanly without counting as a crash
 	health     RestartHealth
@@ -286,6 +289,13 @@ type Proc struct {
 	linkWhy   string
 	linkKind  string
 	said      string
+}
+
+// DefaultRPCLimits returns observe-first RPC budgets for non-source extensions (Deno sets its own RPCBounds).
+func DefaultRPCLimits(id string, logf func(string, ...any)) rpc.Limits {
+	return rpc.Limits{FrameBytes: 32 << 20, ConcurrentRequests: 32, PendingCalls: 64, ControlReserve: 8,
+		Mode: rpc.LimitsModeFromEnv(), ControlMethods: []string{extension.MPing, extension.MDrain, extension.MInitialize, extension.MManifest},
+		OnLimit: rpc.LogLimit("ext:"+id, logf)}
 }
 
 // Start runs spec until Stop or ctx ends. Nothing starts before something needs it, unless spec.Startup.
@@ -610,6 +620,39 @@ func callCode(ctx context.Context, err error) string {
 	return CodeError
 }
 
+// Drain probes an existing session without activating lazy programs or affecting timeout strikes.
+func (p *Proc) Drain(ctx context.Context, params extension.DrainParams) (res extension.DrainResult, supported bool, err error) {
+	p.mu.Lock()
+	s := p.sess
+	if !p.ready || s == nil || s.lifetime.Err() != nil {
+		p.mu.Unlock()
+		return res, false, nil
+	}
+	if params.Action == extension.DrainActionDrain && params.Reason == "manager_shutdown" && s.drained {
+		p.mu.Unlock()
+		return extension.DrainResult{Drained: true, SafeToCutover: true}, true, nil
+	}
+	s.drainSeq++
+	seq := s.drainSeq
+	if params.Action == extension.DrainActionResume {
+		s.drained = false
+	}
+	p.mu.Unlock()
+	err = s.peer.Call(ctx, extension.MDrain, params, &res)
+	var remote *rpc.Error
+	if errors.As(err, &remote) && (remote.Code == extension.CodeUnknownMethod || remote.Code == extension.CodeUnsupported) {
+		return extension.DrainResult{}, false, nil
+	}
+	if err == nil && params.Action != extension.DrainActionResume {
+		p.mu.Lock()
+		if p.sess == s && s.drainSeq == seq {
+			s.drained = res.Drained && res.SafeToCutover && !res.Committing
+		}
+		p.mu.Unlock()
+	}
+	return res, true, err
+}
+
 func (p *Proc) call(ctx context.Context, method string, params, out any) error {
 	if !p.spec.RPC {
 		return i18n.ErrEnglish("extension-status.no_protocol", i18n.Args{"name": p.spec.Name})
@@ -657,7 +700,7 @@ func (p *Proc) call(ctx context.Context, method string, params, out any) error {
 	}
 	if err == nil {
 		p.mu.Lock()
-		p.strikes = 0
+		p.strikes.Reset()
 		p.mu.Unlock()
 	}
 	return err
@@ -682,13 +725,12 @@ func (p *Proc) strike(why string) {
 		p.mu.Unlock()
 		return
 	}
-	p.strikes++
-	n := p.strikes
-	if n >= StrikesToKill {
-		p.strikes = 0
+	n, tripped := p.strikes.RecordFailure(StrikesToKill)
+	if tripped {
+		p.strikes.Reset()
 	}
 	p.mu.Unlock()
-	if n >= StrikesToKill {
+	if tripped {
 		p.note("%s, %d times in a row: restarting it", why, n)
 		kill()
 	}
@@ -761,39 +803,21 @@ func (p *Proc) Healthy(ctx context.Context) bool {
 // Client is an HTTP client to its socket.
 func (p *Proc) Client() *http.Client { return p.client }
 
-func pruneSince(ts []time.Time, cutoff time.Time) []time.Time {
-	out := ts[:0]
-	for _, t := range ts {
-		if !t.Before(cutoff) {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
-func oomBackoff(kills int) time.Duration {
-	if kills <= 1 {
-		return min(OOMRestartFirst, OOMRestartLast)
-	}
-	d := OOMRestartFirst
-	for i := 1; i < kills; i++ {
-		if d >= OOMRestartLast/2 {
-			return OOMRestartLast
-		}
-		d *= 2
-	}
-	return min(d, OOMRestartLast)
+func restartConfig() liveness.RestartConfig {
+	return liveness.DefaultRestartConfig().
+		WithBackoff(RestartFirst, RestartLast, RanAWhile).
+		WithOOMBackoff(OOMRestartFirst, OOMRestartLast).
+		WithCrashWindow(CrashWindow).
+		WithBreakers(OOMBreakerThreshold, CrashBreakerThreshold)
 }
 
 // loop starts the program whenever something needs it, until ctx ends.
 func (p *Proc) loop(ctx context.Context) {
-	wait := RestartFirst
-	var oomExits []time.Time
-	var rapidExits []time.Time
+	attachedWait := RestartFirst
+	var tracker liveness.RestartTracker
 	resetBackoff := func() {
-		wait = RestartFirst
-		oomExits = nil
-		rapidExits = nil
+		attachedWait = RestartFirst
+		tracker.Reset()
 		p.setHealth(RestartHealth{})
 		select {
 		case <-p.resetCh:
@@ -821,7 +845,8 @@ func (p *Proc) loop(ctx context.Context) {
 		if err == nil { // nothing needed it any more
 			p.run(RunStop, "")
 			p.set(StateStopped, "")
-			wait = RestartFirst
+			attachedWait = RestartFirst
+			tracker.ResetWait()
 			p.mu.Lock()
 			p.health.nextRetryAt = time.Time{}
 			p.mu.Unlock()
@@ -832,106 +857,69 @@ func (p *Proc) loop(ctx context.Context) {
 		var pausedHealth RestartHealth // what paused it, as OnPaused hears it
 		if p.spec.attached() {
 			if time.Since(start) >= RanAWhile {
-				wait = RestartFirst
+				attachedWait = RestartFirst
 			}
-			again = wait
+			again = attachedWait
 			if errors.As(err, new(refused)) {
-				wait = min(wait*2, RestartLast)
+				attachedWait = min(attachedWait*2, RestartLast)
 			} else {
-				again, wait = RemoteRetry, RestartFirst
+				again, attachedWait = RemoteRetry, RestartFirst
 			}
 			p.offline(err, wasUp, again)
 		} else {
 			now := time.Now()
-			cutoff := now.Add(-CrashWindow)
-			oomExits = pruneSince(oomExits, cutoff)
-			rapidExits = pruneSince(rapidExits, cutoff)
-
 			var ce *childExitError
 			isChildExit := errors.As(err, &ce)
-			if isChildExit && ce.SuspectedOOM {
-				// Do NOT reset OOM backoff even if the process ran longer than RanAWhile:
-				// a slow memory leak that gets OOM-killed every few minutes must still back off and trip the breaker.
-				oomExits = append(oomExits, now)
-				kills := len(oomExits)
-				if OOMBreakerThreshold > 0 && kills >= OOMBreakerThreshold {
-					paused = true
+			suspectedOOM := isChildExit && ce.SuspectedOOM
+			sig := ""
+			if isChildExit {
+				sig = ce.Signal
+			}
+			dec := tracker.RecordExit(now, time.Since(start), suspectedOOM, sig, restartConfig())
+			health := RestartHealth{
+				paused:         dec.Paused(),
+				killedBySignal: dec.Signal(),
+				suspectedOOM:   dec.SuspectedOOM(),
+				oomKills:       dec.OOMKills(),
+				recentCrashes:  dec.RecentCrashes(),
+				nextRetryAt:    dec.NextRetryAt(),
+				lastExitAt:     dec.LastExitAt(),
+			}
+			p.setHealth(health)
+			if dec.Paused() {
+				paused = true
+				pausedHealth = health
+				if dec.SuspectedOOM() {
 					pauseErr := i18n.ErrEnglish("extension-status.oom_paused", i18n.Args{
-						"count":  kills,
-						"signal": ce.Signal,
+						"count":  dec.OOMKills(),
+						"signal": dec.Signal(),
 						"window": CrashWindow.String(),
 					})
-					pausedHealth = RestartHealth{
-						paused:         true,
-						killedBySignal: ce.Signal,
-						suspectedOOM:   true,
-						oomKills:       kills,
-						recentCrashes:  len(rapidExits),
-						lastExitAt:     now,
-					}
-					p.setHealth(pausedHealth)
 					p.set(StateError, pauseErr.Error())
-					p.run(RunExit, fmt.Sprintf("killed_by_signal=%s suspected_oom=true: %s", ce.Signal, pauseErr.Error()))
-					p.note("killed_by_signal=%s suspected_oom=true (%d/%d in %s): auto-restart paused; manual restart required", ce.Signal, kills, OOMBreakerThreshold, CrashWindow)
+					p.run(RunExit, fmt.Sprintf("killed_by_signal=%s suspected_oom=true: %s", dec.Signal(), pauseErr.Error()))
+					p.note("killed_by_signal=%s suspected_oom=true (%d/%d in %s): auto-restart paused; manual restart required", dec.Signal(), dec.OOMKills(), OOMBreakerThreshold, CrashWindow)
 				} else {
-					again = oomBackoff(kills)
-					p.setHealth(RestartHealth{
-						killedBySignal: ce.Signal,
-						suspectedOOM:   true,
-						oomKills:       kills,
-						recentCrashes:  len(rapidExits),
-						nextRetryAt:    now.Add(again),
-						lastExitAt:     now,
-					})
-					p.set(StateError, err.Error())
-					p.run(RunExit, fmt.Sprintf("killed_by_signal=%s suspected_oom=true: %v", ce.Signal, err))
-					p.note("killed_by_signal=%s suspected_oom=true: %v (again in %s; %d/%d in %s)", ce.Signal, err, again, kills, OOMBreakerThreshold, CrashWindow)
-				}
-			} else {
-				ranLong := time.Since(start) >= RanAWhile
-				if ranLong {
-					wait = RestartFirst
-				} else {
-					rapidExits = append(rapidExits, now)
-				}
-				sig := ""
-				if isChildExit {
-					sig = ce.Signal
-				}
-				if CrashBreakerThreshold > 0 && len(rapidExits) >= CrashBreakerThreshold {
-					paused = true
 					pauseErr := i18n.ErrEnglish("extension-status.crash_paused", i18n.Args{
-						"count":  len(rapidExits),
+						"count":  dec.RecentCrashes(),
 						"window": CrashWindow.String(),
 					})
-					pausedHealth = RestartHealth{
-						paused:         true,
-						killedBySignal: sig,
-						oomKills:       len(oomExits),
-						recentCrashes:  len(rapidExits),
-						lastExitAt:     now,
-					}
-					p.setHealth(pausedHealth)
 					p.set(StateError, pauseErr.Error())
 					p.run(RunExit, pauseErr.Error())
-					p.note("%v (auto-restart paused after %d crashes in %s; manual restart required)", err, len(rapidExits), CrashWindow)
+					p.note("%v (auto-restart paused after %d crashes in %s; manual restart required)", err, dec.RecentCrashes(), CrashWindow)
+				}
+			} else {
+				again = dec.Again()
+				p.set(StateError, err.Error())
+				if dec.SuspectedOOM() {
+					p.run(RunExit, fmt.Sprintf("killed_by_signal=%s suspected_oom=true: %v", dec.Signal(), err))
+					p.note("killed_by_signal=%s suspected_oom=true: %v (again in %s; %d/%d in %s)", dec.Signal(), err, again, dec.OOMKills(), OOMBreakerThreshold, CrashWindow)
 				} else {
-					again = wait
-					p.setHealth(RestartHealth{
-						killedBySignal: sig,
-						oomKills:       len(oomExits),
-						recentCrashes:  len(rapidExits),
-						nextRetryAt:    now.Add(again),
-						lastExitAt:     now,
-					})
-					p.set(StateError, err.Error())
 					p.run(RunExit, err.Error())
-					if sig != "" {
-						p.note("killed_by_signal=%s: %v (again in %s)", sig, err, again)
+					if dec.Signal() != "" {
+						p.note("killed_by_signal=%s: %v (again in %s)", dec.Signal(), err, again)
 					} else {
 						p.note("%v (again in %s)", err, again)
 					}
-					wait = min(wait*2, RestartLast)
 				}
 			}
 		}
@@ -1113,7 +1101,8 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 		p.mu.Lock()
 		wasUp = wasUp || p.ready
 		changed := p.sess != nil || p.ready
-		p.sess, p.ready, p.kill, p.strikes = nil, false, nil, 0
+		p.sess, p.ready, p.kill = nil, false, nil
+		p.strikes.Reset()
 		p.busy, p.busyUntil = 0, time.Time{} // what this run served ended with it
 		if changed {
 			close(p.change)
@@ -1145,7 +1134,11 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 	if p.spec.RPC {
 		peer := rpc.New("h", writerOf(ch))
 		peer.Cancels = cancelableMethods(false)
-		peer.Limits = p.spec.RPCBounds
+		if p.spec.RPCBounds.IsZero() {
+			peer.Limits = DefaultRPCLimits(p.spec.ID, p.spec.Logf)
+		} else {
+			peer.Limits = p.spec.RPCBounds
+		}
 		if p.spec.Handle != nil {
 			peer.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 				call, cancel := context.WithCancel(context.WithValue(ctx, invocationRunKey{}, InvocationRun(runCtx)))
@@ -1202,7 +1195,7 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 	}
 	p.generation++
 	p.sess = s
-	p.strikes = 0
+	p.strikes.Reset()
 	p.mu.Unlock()
 	if p.spec.RPC {
 		p.up()
@@ -1222,7 +1215,7 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 	if s != nil {
 		peerDone = s.peer.Done()
 	}
-	misses, healthMisses := 0, 0
+	var misses, healthMisses liveness.StrikeCounter
 	for {
 		select {
 		case <-ctx.Done():
@@ -1247,7 +1240,8 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 			if !wanted {
 				ready := p.ready
 				if p.sess != nil || p.ready {
-					p.sess, p.ready, p.kill, p.strikes = nil, false, nil, 0
+					p.sess, p.ready, p.kill = nil, false, nil
+					p.strikes.Reset()
 					p.busy, p.busyUntil = 0, time.Time{}
 					close(p.change)
 					p.change = make(chan struct{})
@@ -1262,7 +1256,8 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 			if !wanted {
 				ready := p.ready
 				if p.sess != nil || p.ready {
-					p.sess, p.ready, p.kill, p.strikes = nil, false, nil, 0
+					p.sess, p.ready, p.kill = nil, false, nil
+					p.strikes.Reset()
 					p.busy, p.busyUntil = 0, time.Time{}
 					close(p.change)
 					p.change = make(chan struct{})
@@ -1275,11 +1270,11 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 				continue
 			}
 			if !p.checkHealth(runCtx, health) {
-				healthMisses = 0
-			} else if healthMisses++; healthMisses >= StrikesToKill && p.spec.Command != "" && !p.spec.RPC {
+				healthMisses.Reset()
+			} else if n, tripped := healthMisses.RecordFailure(StrikesToKill); tripped && p.spec.Command != "" && !p.spec.RPC {
 				// A hung HTTP-only program the hub runs: end the run so it is restarted. One elsewhere has
 				// nothing to restart, and a protocol one is covered by its pings.
-				return false, i18n.ErrEnglish("extension-status.missed_health", i18n.Args{"count": healthMisses})
+				return false, i18n.ErrEnglish("extension-status.missed_health", i18n.Args{"count": n})
 			}
 			if !readyBy.IsZero() && time.Now().After(readyBy) {
 				if st, _ := p.Status(); st == StateStarting {
@@ -1295,11 +1290,11 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 			err := s.peer.Call(pctx, extension.MPing, struct{}{}, nil)
 			cancel()
 			if err != nil {
-				if misses++; misses >= StrikesToKill {
-					return false, i18n.ErrEnglish("extension-status.missed_ping", i18n.Args{"count": misses})
+				if n, tripped := misses.RecordFailure(StrikesToKill); tripped {
+					return false, i18n.ErrEnglish("extension-status.missed_ping", i18n.Args{"count": n})
 				}
 			} else {
-				misses = 0
+				misses.Reset()
 			}
 		}
 	}

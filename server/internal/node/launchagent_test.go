@@ -183,7 +183,7 @@ func launchdDoctorAt(t *testing.T, home, label string, loaded bool, spawn string
 	e.healthy(t)
 	f := &fakeLaunchd{t: t, label: label, plist: NodeLaunchAgentPath(home, label), loaded: loaded, spawn: spawn}
 	opts := e.opts
-	opts.withLaunchAgent(context.Background(), home, "gui/501", "", f.run)
+	withLaunchAgent(&opts, context.Background(), home, "gui/501", "", f.run)
 	f.calls = nil
 	return opts, f
 }
@@ -615,7 +615,7 @@ func TestPickNodeLaunchdLabel(t *testing.T) {
 				launchctl = nil
 			}
 			var opts DoctorOptions
-			opts.withLaunchAgent(context.Background(), home, "gui/501", tc.self, launchctl)
+			withLaunchAgent(&opts, context.Background(), home, "gui/501", tc.self, launchctl)
 			wantPath := NodeLaunchAgentPath(home, tc.want)
 			if tc.want == bundled {
 				wantPath = bundled
@@ -673,7 +673,7 @@ func TestDoctorHandlesSMAppServiceNodeAgent(t *testing.T) {
 	opts, f := launchdDoctorAt(t, home, SMAppServiceNodeLaunchdLabel, true, "interactive")
 	f.loaded = true
 	f.spawn = "interactive"
-	opts.withLaunchAgent(context.Background(), home, "gui/501", SMAppServiceNodeLaunchdLabel, f.run)
+	withLaunchAgent(&opts, context.Background(), home, "gui/501", SMAppServiceNodeLaunchdLabel, f.run)
 	f.calls = nil
 	opts.Fix = true
 	rep := RunDoctor(context.Background(), opts)

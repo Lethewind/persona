@@ -157,21 +157,27 @@ func (*vanishedPaneReadHost) Read(context.Context, host.PaneRef, host.ReadOpts) 
 	return "", herdrPaneError(&herdr.Error{Code: "pane_not_found"})
 }
 
+// A screen_unreadable says why the read failed: its class in read_error, its error in the node's log (#36072).
 func TestCheckPaneRefusesVanishedPane(t *testing.T) {
-	n := &Node{hosts: host.NewRegistry(&vanishedPaneReadHost{bareHost{kind: host.Herdr}})}
+	var logs bytes.Buffer
+	n := &Node{hosts: host.NewRegistry(&vanishedPaneReadHost{bareHost{kind: host.Herdr}}), logger: log.New(&logs, "", 0)}
 	for _, tc := range []struct {
 		readBox bool
 		reason  string
+		class   any
 	}{
 		{reason: "terminal_finished"},
-		{readBox: true, reason: "screen_unreadable"},
+		{readBox: true, reason: "screen_unreadable", class: "terminal_finished"},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
 			err := n.checkPaneFor(t.Context(), "w1:p1", "claude", sendOpts{readBox: tc.readBox})
-			if code, data := refusalOf(t, err); code != notDelivered || data["reason"] != tc.reason || data["delivered"] != deliveredNone {
+			if code, data := refusalOf(t, err); code != notDelivered || data["reason"] != tc.reason || data["read_error"] != tc.class || data["delivered"] != deliveredNone {
 				t.Fatalf("pane check = %v, data = %v, want %s", err, data, tc.reason)
 			}
 		})
+	}
+	if got := logs.String(); !strings.Contains(got, "w1:p1 refused: screen unreadable (herdr host, terminal_finished): ") || !strings.Contains(got, "pane_not_found") {
+		t.Fatalf("node log %q lacks the read's error", got)
 	}
 }
 

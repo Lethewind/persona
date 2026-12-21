@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 const (
@@ -79,13 +81,22 @@ func RuleCreator(ctx context.Context) string {
 // naming the publishing extension when publishedBy is non-empty instead of attributing it to the assistant.
 func SuggestedReplyChainText(l i18n.Lang, publishedBy, publishedByName string) string {
 	if publishedBy != "" {
-		label := strings.TrimSpace(publishedByName)
+		label := ExtensionLabel(publishedByName)
 		if label == "" {
-			label = publishedBy
+			label = ExtensionLabel(publishedBy)
 		}
 		return i18n.T(l, "assistant-inbox_chain.suggested_reply_extension", i18n.Args{"extension": label})
 	}
 	return i18n.T(l, "assistant-inbox_chain.suggested_reply")
+}
+
+// extensionLabelMax caps an extension's name where the Inbox shows it: a manifest's display name has no length limit.
+const extensionLabelMax = 64
+
+// ExtensionLabel is an extension's display name as the Inbox shows it (a reply card's published_by_extension_name,
+// the handling chain): on one line and cut at a rune boundary to extensionLabelMax runes, an ellipsis marking the cut.
+func ExtensionLabel(name string) string {
+	return textfmt.Clip(textfmt.OneLine(name), extensionLabelMax)
 }
 
 // ParseDoneDaysZone validates an IANA timezone name for GET /api/v1/inbox/done/days.
@@ -118,8 +129,9 @@ func CountDoneDays[D any](times []time.Time, loc *time.Location, makeDay func(da
 
 // CollectVisibleDone pages through a done-history source and keeps only items allowed by keep,
 // up to limit items, returning the next cursor without exposing hidden item IDs when full.
-// When the scan hits VisibleDoneMaxPages before filling limit or exhausting the source, truncated is true
-// and hasNext is false (no hidden item cursor is exposed).
+// When the scan hits VisibleDoneMaxPages before filling limit while more history exists past its last page,
+// truncated is true and hasNext is false (no hidden item cursor is exposed); a last full page that ends the
+// history is not truncated.
 func CollectVisibleDone[T any](
 	limit int,
 	before time.Time,
@@ -155,11 +167,25 @@ func CollectVisibleDone[T any](
 		}
 		curBefore, curBeforeID = lastAt, lastID
 	}
-	return kept, time.Time{}, "", false, true, nil
+	more, err := moreDone(fetch, curBefore, curBeforeID)
+	if err != nil {
+		return nil, time.Time{}, "", false, false, err
+	}
+	return kept, time.Time{}, "", false, more, nil
+}
+
+// moreDone reports whether the source holds any row past the cursor where a scan stopped at VisibleDoneMaxPages: a
+// one-row read, so a page budget that ends exactly on the history's last full page is not reported as truncated.
+func moreDone[T any](
+	fetch func(before time.Time, beforeID string, fetchLimit int) (items []T, lastAt time.Time, lastID string, rawCount int, err error),
+	before time.Time, beforeID string,
+) (bool, error) {
+	_, _, _, rawCount, err := fetch(before, beforeID, 1)
+	return rawCount > 0, err
 }
 
 // CollectVisibleDoneTimes walks a done-history source and collects DoneAt timestamps of visible items.
-// When the scan hits VisibleDoneMaxPages before exhausting the source, truncated is true.
+// When the scan hits VisibleDoneMaxPages while more history exists past its last page, truncated is true.
 func CollectVisibleDoneTimes[T any](
 	fetch func(before time.Time, beforeID string, fetchLimit int) (items []T, lastAt time.Time, lastID string, rawCount int, err error),
 	keep func(*T) bool,
@@ -187,7 +213,11 @@ func CollectVisibleDoneTimes[T any](
 		}
 		curBefore, curBeforeID = lastAt, lastID
 	}
-	return times, true, nil
+	more, err := moreDone(fetch, curBefore, curBeforeID)
+	if err != nil {
+		return nil, false, err
+	}
+	return times, more, nil
 }
 
 // FilterInboxTree enforces ai_visible filtering on an inbox tree response: if the target inbox item
@@ -703,27 +733,49 @@ func VisibleGroupChats[I any](
 	}
 }
 
-// FilterVisibleRules returns all when ext is false, or acquires the book lock once, builds the
-// visible-group lookup, and keeps only rules allowed by ExtensionRuleVisible.
+// FilterVisibleRules returns all when caller (the calling extension's id) is "", the owner's request. For an
+// extension it holds the book lock once, builds the visible-group lookup, keeps only the rules ExtensionRuleVisible
+// allows and shows each kept rule's creator (the field creator points at) only when it is the caller (ShownCreator):
+// one extension never learns another's id or which rules it made.
 func FilterVisibleRules[R any](
 	all []R,
-	ext bool,
-	lock, unlock func(),
+	caller string,
+	book sync.Locker,
 	groupVis func() func(source, chatID string) bool,
-	keyOf func(R) (source, tag, value string),
+	keyOf func(*R) (source, tag, value string),
+	creator func(*R) *string,
 	visCfg *assistantwire.InboxVisibilityConfig,
 	allowed map[string]bool,
 ) []R {
-	if !ext {
+	if caller == "" {
 		return all
 	}
-	lock()
-	defer unlock()
+	book.Lock()
+	defer book.Unlock()
 	gv := groupVis()
-	return FilterRules(all, func(r R) bool {
-		src, tag, val := keyOf(r)
-		return ExtensionRuleVisible(src, tag, val, visCfg, allowed, gv)
-	})
+	out := make([]R, 0, len(all))
+	for _, rule := range all {
+		if src, tag, val := keyOf(&rule); !ExtensionRuleVisible(src, tag, val, visCfg, allowed, gv) {
+			continue
+		}
+		by := creator(&rule)
+		*by = shownCreator(caller, *by)
+		out = append(out, rule)
+	}
+	return out
+}
+
+// ShownCreator is the created_by_extension a rule mutation's response shows: any creator to the owner, and to an
+// extension (RuleCreator on ctx) only its own id, so a POST on a target another extension's rule holds names no one.
+func ShownCreator(ctx context.Context, createdBy string) string {
+	return shownCreator(RuleCreator(ctx), createdBy)
+}
+
+func shownCreator(caller, createdBy string) string {
+	if caller == "" || createdBy == caller {
+		return createdBy
+	}
+	return ""
 }
 
 // ExtensionRuleVisible reports whether an inbox mute or policy keyed by (source, tag, value)
@@ -1117,17 +1169,6 @@ func CheckStoredOrLiveItem[I any](
 	return vis, nil
 }
 
-// FilterRules returns the subset of rules visible to an extension caller under the live snapshot.
-func FilterRules[R any](all []R, visible func(R) bool) []R {
-	out := make([]R, 0, len(all))
-	for _, rule := range all {
-		if visible(rule) {
-			out = append(out, rule)
-		}
-	}
-	return out
-}
-
 // ServeInboxItemRule handles item-backed rule creation routes (POST /inbox/mutes and
 // POST /inbox/policies), enforcing fail-closed ai_visible access on item_id and refusing
 // cross-chat rule keys (sender, repo) while a visibility boundary applies to the source for
@@ -1198,26 +1239,33 @@ func ServeInboxItemRule[In any, Opt any](
 	apierr.WriteJSON(w, out)
 }
 
-// ServeInboxRuleList handles GET /api/v1/inbox/mutes and GET /api/v1/inbox/policies, filtering out
-// rules covering hidden chats, cross-chat rules under an active boundary, and undeclared sources
-// for extension callers (503 on unreadable config) while keeping owner behaviour unchanged.
+// ServeInboxRuleList handles GET /api/v1/inbox/mutes and GET /api/v1/inbox/policies. The owner gets every rule list
+// returns. For extension callers (503 on unreadable config) FilterVisibleRules leaves out rules covering hidden chats,
+// cross-chat rules under an active boundary and undeclared sources, and shows created_by_extension only on the
+// caller's own rules. groupVis is VisibleGroupChats for the live config, called under book.
 func ServeInboxRuleList[R any](
 	g VisGate, w http.ResponseWriter, r *http.Request,
 	key string,
-	list func(*assistantwire.InboxVisibilityConfig, map[string]bool, bool) []R,
+	list func() []R,
+	book sync.Locker,
+	groupVis func(*assistantwire.InboxVisibilityConfig) func(source, chatID string) bool,
+	keyOf func(*R) (source, tag, value string),
+	creator func(*R) *string,
 ) {
 	if !g.inboxUp(w, r) {
 		return
 	}
 	if !IsExtensionRequest(r) {
-		apierr.WriteJSON(w, map[string]any{key: list(nil, nil, false)})
+		apierr.WriteJSON(w, map[string]any{key: list()})
 		return
 	}
 	visCfg, allowed, ok := g.FilterConfig(w, r.Context(), true)
 	if !ok {
 		return
 	}
-	apierr.WriteJSON(w, map[string]any{key: list(visCfg, allowed, true)})
+	rules := FilterVisibleRules(list(), ExtensionID(r), book,
+		func() func(string, string) bool { return groupVis(visCfg) }, keyOf, creator, visCfg, allowed)
+	apierr.WriteJSON(w, map[string]any{key: rules})
 }
 
 // ServeInboxRuleDelete handles DELETE /api/v1/inbox/mutes/{id} and DELETE /api/v1/inbox/policies/{id},

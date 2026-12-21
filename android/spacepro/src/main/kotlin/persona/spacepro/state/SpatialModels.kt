@@ -1,7 +1,11 @@
 package persona.spacepro.state
 
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import persona.core.contracts.AgentState
 import persona.core.contracts.ImagePayload
+import persona.core.contracts.InboxFolder
+import persona.core.contracts.InboxSuggestion
 import persona.core.contracts.Interaction
 import persona.core.contracts.Item
 import persona.core.contracts.Machine
@@ -12,22 +16,50 @@ import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.SessionReviewStateResponse
 import persona.core.contracts.Todo
+import persona.core.contracts.TodoDecision
+import persona.core.contracts.TodoDecisionBatchResult
+import persona.core.contracts.TodoState
+import persona.core.contracts.api.AgentWorkspace
+import persona.core.contracts.api.TodoHistoryCursor
 import persona.core.contracts.api.ComputerOs
 import persona.core.contracts.api.ConnectionState
+import persona.core.contracts.api.ExtensionCatalog
+import persona.core.contracts.api.ExtensionDependent
+import persona.core.contracts.api.ExtensionDetail
+import persona.core.contracts.api.ExtensionFailedMember
+import persona.core.contracts.api.ExtensionOperation
+import persona.core.contracts.api.ExtensionPreview
 import persona.core.contracts.api.HubExtension
+import persona.core.contracts.api.InboxBulkAction
+import persona.core.contracts.api.InboxDoneTarget
 import persona.core.contracts.api.ItemsErrorKind
 import persona.core.contracts.api.KnowledgeDetailResponse
 import persona.core.contracts.api.KnowledgeEntry
 import persona.core.contracts.api.KnowledgeHit
 import persona.core.contracts.api.KnowledgeKind
+import persona.core.contracts.api.KnowledgeProjectTreeUndo
+import persona.core.contracts.api.ProjectLesson
+import persona.core.contracts.api.SessionDirectory
+import persona.core.contracts.api.SessionFileContent
+import persona.core.contracts.api.SessionGitBranch
 import persona.core.contracts.api.SessionGitCommit
 import persona.core.contracts.api.SessionGitDiff
+import persona.core.contracts.api.SessionGitPullRequest
+import persona.core.contracts.api.SessionGitStashEntry
 import persona.core.contracts.api.SessionGitStatus
+import persona.core.contracts.api.SessionGitWriteErrorCode
 import persona.core.contracts.api.SubscriptionSummaryLine
 import persona.core.contracts.api.UsageDay
 import persona.core.contracts.api.UsageHours
 import persona.core.contracts.api.UsageProjects
+import persona.core.contracts.api.WorktreeCreateRequest
+import persona.core.contracts.api.WorktreeCreated
+import persona.core.contracts.api.WorktreeDeletionPreview
+import persona.core.contracts.api.WorktreeDeletionResult
+import persona.core.contracts.api.WorktreePrepare
+import persona.core.contracts.api.WorktreeSource
 import persona.core.contracts.parseTime
+import persona.core.contracts.state
 import persona.spacepro.photo.PendingPhoto
 import persona.spacepro.photo.PhotoFailure
 import persona.spacepro.photo.PhotoMessage
@@ -183,6 +215,34 @@ enum class SpatialAppearance(val prefKey: String) {
     }
 }
 
+/**
+ * Spatial Micro-OLED reading comfort scale persisted per headset user:
+ * - [Compact] (0.92x, floored >= 13 sp metadata / >= 15.5 sp body) for high-density multi-window review.
+ * - [Standard] (1.00x) canonical PICO Space Pro baseline (17 sp body / 14 sp meta).
+ * - [Comfortable] (1.14x) relaxed arm's-length reading scale.
+ */
+enum class SpatialTypographyScale(
+    val prefKey: String,
+    val factor: Float,
+) {
+    Compact("compact", 0.92f),
+    Standard("standard", 1.00f),
+    Comfortable("comfortable", 1.14f);
+
+    fun scaleSp(baseSp: Float, minSp: Float = MIN_READABLE_SP): Float =
+        (baseSp * factor).coerceAtLeast(minSp)
+
+    companion object {
+        const val MIN_READABLE_SP: Float = 13f
+
+        fun fromPrefKey(raw: String?): SpatialTypographyScale = when (raw?.trim()?.lowercase()) {
+            "compact", "dense", "small" -> Compact
+            "comfortable", "relaxed", "large" -> Comfortable
+            else -> Standard
+        }
+    }
+}
+
 /** Discrete voice capture & dictation state (high-frequency RMS updates live in [VoiceMeterFrame]). */
 data class VoiceOrbState(
     val status: VoiceCaptureStatus = VoiceCaptureStatus.Idle,
@@ -222,6 +282,27 @@ internal fun SpatialUiState.withVoiceCapture(capture: VoiceOrbState): SpatialUiS
     voiceListening = capture.isListening,
 )
 
+/** One mute option advertised by an Inbox item (`mutes[]`: `repo`, `chat`, or `sender`). */
+data class SpatialInboxMuteOption(
+    val tag: String,
+    val value: String,
+    val name: String,
+) {
+    val shortName: String get() = if (tag == "repo") name.substringAfterLast('/') else name
+}
+
+/** One active Inbox mute entry returned by `GET /api/v1/inbox/mutes`. */
+data class SpatialInboxMuteEntry(
+    val id: String,
+    val source: String,
+    val sourceName: String? = null,
+    val tag: String,
+    val value: String,
+    val name: String,
+    val createdAt: String? = null,
+    val manager: String? = null,
+)
+
 data class InboxItemSummary(
     val id: String,
     val title: String,
@@ -241,6 +322,11 @@ data class InboxItemSummary(
     val feedId: String? = null,
     val hubId: String = id,
     val mailReplyTarget: persona.core.contracts.api.MailReplyTarget? = null,
+    val version: String? = null,
+    val folder: String? = null,
+    val folderBy: String? = null,
+    val suggestion: InboxSuggestion? = null,
+    val muteOptions: List<SpatialInboxMuteOption> = emptyList(),
 )
 
 data class InboxThreadMessage(
@@ -337,9 +423,12 @@ data class TokenUsageSummary(
 data class HubParitySnapshot(
     val inboxItems: List<InboxItemSummary> = emptyList(),
     val todos: List<Todo> = emptyList(),
+    val todoClosedCursors: List<TodoHistoryCursor> = emptyList(),
     val directions: List<DirectionSummary> = emptyList(),
     val tokenUsage: TokenUsageSummary = TokenUsageSummary(),
     val extensions: List<HubExtension> = emptyList(),
+    val extensionsCanInstall: Boolean = false,
+    val extensionsMarketsEnabled: Boolean = false,
     val subscriptions: List<SubscriptionSummaryLine> = emptyList(),
     val machineLoads: Map<String, MetricSample> = emptyMap(),
     val machineMetrics: Map<String, persona.core.contracts.MachineMetrics> = emptyMap(),
@@ -464,7 +553,7 @@ data class ToolStepSummary(
     val isError: Boolean = false,
 )
 
-/** Per-session `/items` tail-load recovery state (#22336). */
+/** Per-session `/items` tail-load, older-history paging, and full-item expansion state (#22336, Wave 37). */
 data class SessionItemsLoadState(
     val anchored: Boolean = false,
     val partial: Boolean = false,
@@ -472,6 +561,13 @@ data class SessionItemsLoadState(
     val errorMessage: String? = null,
     val retrying: Boolean = false,
     val autoRetryPending: Boolean = false,
+    val hasOlder: Boolean = false,
+    val oldestSeq: Int? = null,
+    val historyToken: String? = null,
+    val loadingOlder: Boolean = false,
+    val olderError: String? = null,
+    val expandingItemIds: Set<String> = emptySet(),
+    val itemExpandErrorsById: Map<String, String> = emptyMap(),
 )
 
 /** Per-session state for explicit independent session reviews in SpacePro. */
@@ -483,21 +579,406 @@ data class SpatialSessionReviewState(
     val pickerOpen: Boolean = false,
 )
 
+/** Structured outcome notices for Wave 32 Writable Knowledge Workbench & Project Lessons. */
+enum class SpatialKnowledgeNoticeKind {
+    EntrySaved,
+    MilestoneSaved,
+    MilestoneRemoved,
+    TreeUndone,
+    LinkRemoved,
+    LinkRestored,
+    LessonUpdated,
+    LessonDeleted,
+    LessonConflict,
+    TopicsCurationUpdated,
+    InvalidTargetDate,
+    LessonTooLong,
+}
+
+data class SpatialKnowledgeFeedback(
+    val noticeKind: SpatialKnowledgeNoticeKind? = null,
+    val detail: String? = null,
+    val isError: Boolean = false,
+)
+
+data class SpatialKnowledgeTreeUndo(
+    val entryKey: String,
+    val undo: KnowledgeProjectTreeUndo,
+)
+
+/** Preserved unsaved lesson draft when a 409 `lesson_changed` conflict supersedes the edited lesson ID. */
+data class SpatialKnowledgeLessonConflictDraft(
+    val entryKey: String,
+    val lessonId: String,
+    val text: String,
+)
+
 data class SpatialKnowledgeState(
     val selectedKind: KnowledgeKind = KnowledgeKind.Projects,
+    val selectedTag: String? = null,
+    val availableTags: List<String> = emptyList(),
     val entries: List<KnowledgeEntry> = emptyList(),
     val searchQuery: String = "",
     val searchHits: List<KnowledgeHit> = emptyList(),
     val searching: Boolean = false,
     val searchError: String? = null,
     val selectedEntryKey: String? = null,
+    val selectedEntryQuery: String? = null,
     val selectedDetail: KnowledgeDetailResponse? = null,
     val detailLoading: Boolean = false,
+    val savingEntry: Boolean = false,
+    val entrySaveEpoch: Long = 0L,
+    val milestoneSaveEpoch: Long = 0L,
+    val pendingTreeUndo: SpatialKnowledgeTreeUndo? = null,
+    val mutatingLinkKeys: Set<String> = emptySet(),
+    val lessonsSupported: Boolean = true,
+    val lessonsLoaded: Boolean = false,
+    val lessonsLoading: Boolean = false,
+    val lessonsEnabled: Boolean = false,
+    val lessons: List<ProjectLesson> = emptyList(),
+    val lessonsError: String? = null,
+    val mutatingLessonIds: Set<String> = emptySet(),
+    val lessonSaveEpoch: Long = 0L,
+    val lessonConflictDraft: SpatialKnowledgeLessonConflictDraft? = null,
+    val topicsCurationSupported: Boolean = true,
+    val topicsCurationLoaded: Boolean = false,
+    val topicsCurationEnabled: Boolean? = null,
+    val togglingTopicsCuration: Boolean = false,
+    val feedback: SpatialKnowledgeFeedback? = null,
     val loading: Boolean = false,
     val error: String? = null,
 )
 
+/** Structured outcome notices for Wave 33 Native Extensions Manager. */
+enum class SpatialExtensionNoticeKind {
+    Enabled,
+    Disabled,
+    CascadeDisabled,
+    AutoUpgradeSaved,
+    GlobalAutoUpgradeSaved,
+    ContributionSaved,
+    ConfigSaved,
+    ConfigConflict,
+    SecretSaved,
+    SecretCleared,
+    HandoffRuleRemoved,
+    Unsupported,
+}
+
+data class SpatialExtensionFeedback(
+    val noticeKind: SpatialExtensionNoticeKind? = null,
+    val detail: String? = null,
+    val isError: Boolean = false,
+)
+
+/** Inline 2-step confirmation prompt for disabling an extension with enabled dependents or pack members. */
+data class SpatialExtensionCascadePrompt(
+    val extensionId: String,
+    val extensionName: String,
+    val dependents: List<ExtensionDependent>,
+    val isPack: Boolean = false,
+)
+
+/** Preserved extension configuration conflict state after `409 settings_moved` or dirty refresh divergence. */
+data class SpatialExtensionConfigConflict(
+    val extensionId: String,
+    val latestRevision: String? = null,
+    val latestConfig: JsonObject? = null,
+    val latestLoaded: Boolean = false,
+    val immediatePath: List<String>? = null,
+    val immediateValue: JsonElement? = null,
+)
+
+/** State for Wave 33 Native Extensions Manager (detail inspection, lifecycle, schema config, write-only secrets, contributions, schedules, handoff rules). */
+data class SpatialExtensionsState(
+    val selectedExtensionId: String? = null,
+    val selectedDetail: ExtensionDetail? = null,
+    val detailLoading: Boolean = false,
+    val detailError: String? = null,
+    val draftConfig: JsonObject = JsonObject(emptyMap()),
+    val numberInputs: Map<String, String> = emptyMap(),
+    val numberErrors: Map<String, String> = emptyMap(),
+    val fieldErrors: Map<String, String> = emptyMap(),
+    val configConflict: SpatialExtensionConfigConflict? = null,
+    val pendingCascade: SpatialExtensionCascadePrompt? = null,
+    val globalAutoUpgradesSupported: Boolean = true,
+    val globalAutoUpgradesLoaded: Boolean = false,
+    val globalAutoUpgrades: Boolean? = null,
+    val togglingGlobalAutoUpgrades: Boolean = false,
+    val mutatingExtension: Boolean = false,
+    val savingConfig: Boolean = false,
+    val mutatingContributionKeys: Set<String> = emptySet(),
+    val mutatingSecretNames: Set<String> = emptySet(),
+    val removingHandoffIds: Set<String> = emptySet(),
+    val secretSaveEpoch: Long = 0L,
+    val configSaveEpoch: Long = 0L,
+    val feedback: SpatialExtensionFeedback? = null,
+)
+
+/** Top-level tab inside the Extensions workbench (Wave 34). */
+enum class SpatialExtensionsTab { Installed, Market }
+
+/** Structured outcome notices for Wave 34 Native Extension Markets, Catalog Discovery & Uninstall. */
+enum class SpatialMarketNoticeKind {
+    MarketAdded,
+    MarketRemoved,
+    MarketRefreshed,
+    MarketTokenSaved,
+    MarketTokenCleared,
+    Installed,
+    Upgraded,
+    Uninstalled,
+    PreviewExpired,
+    OperationCanceled,
+    OperationRetried,
+    Unsupported,
+}
+
+data class SpatialMarketFeedback(
+    val noticeKind: SpatialMarketNoticeKind? = null,
+    val detail: String? = null,
+    val isError: Boolean = false,
+)
+
+/** 2-step confirmation state for uninstalling a market-installed extension or pack. */
+data class SpatialUninstallPrompt(
+    val extensionId: String,
+    val extensionName: String,
+    val isPack: Boolean = false,
+    val resolvingPack: Boolean = false,
+    val keepData: Boolean = true,
+    val includeMembers: Boolean = false,
+    val cascadeDependents: List<ExtensionDependent> = emptyList(),
+    val awaitingCascade: Boolean = false,
+)
+
+/** Structured report for `409 partial_uninstall` when some pack members could not be removed. */
+data class SpatialPartialUninstallReport(
+    val extensionName: String,
+    val removed: List<String>,
+    val failed: List<ExtensionFailedMember>,
+    val remaining: List<String>,
+)
+
+/** Post-uninstall cleanup warnings left for the user (operation succeeded). */
+data class SpatialRemovalWarningsNotice(
+    val extensionName: String,
+    val warnings: List<String>,
+)
+
+/** State for Wave 34 Native Extension Markets, Catalog Discovery, Consent Preview, Stepped Operations & Uninstall. */
+data class SpatialExtensionMarketsState(
+    val activeTab: SpatialExtensionsTab = SpatialExtensionsTab.Installed,
+    val catalog: ExtensionCatalog? = null,
+    val catalogLoading: Boolean = false,
+    val catalogError: String? = null,
+    val searchQuery: String = "",
+    val selectedMarketId: String? = null,
+    val marketsRegistryOpen: Boolean = false,
+    val marketActionBusy: Boolean = false,
+    val marketAddEpoch: Long = 0L,
+    val marketTokenEpoch: Long = 0L,
+    val previewTargetMarket: String? = null,
+    val previewTargetId: String? = null,
+    val previewUpgradeOf: String? = null,
+    val previewing: Boolean = false,
+    val activePreview: ExtensionPreview? = null,
+    val committingPreview: Boolean = false,
+    val activeOperation: ExtensionOperation? = null,
+    val uninstallPrompt: SpatialUninstallPrompt? = null,
+    val uninstalling: Boolean = false,
+    val partialUninstall: SpatialPartialUninstallReport? = null,
+    val removalWarnings: SpatialRemovalWarningsNotice? = null,
+    val feedback: SpatialMarketFeedback? = null,
+)
+
+/** Structured outcome notices for Wave 35 Deep Todos Workbench. */
+enum class SpatialTodoNoticeKind {
+    Saved,
+    PriorityUpdated,
+    DueUpdated,
+    DueCleared,
+    SeenUpdated,
+    Deleted,
+    HistoryLoaded,
+    HistoryUpToDate,
+    DecisionRecorded,
+    BatchSubmitted,
+    BatchPartial,
+    WatchChecked,
+    WatchStopped,
+    Unsupported,
+}
+
+data class SpatialTodoFeedback(
+    val noticeKind: SpatialTodoNoticeKind? = null,
+    val detail: String? = null,
+    val count: Int = 0,
+    val failedCount: Int = 0,
+    val isError: Boolean = false,
+)
+
+/** Per-to-do decision log state (`GET /api/v1/todos/{id}/decisions?all=1`). */
+data class SpatialTodoDecisionsEntry(
+    val loading: Boolean = false,
+    val loaded: Boolean = false,
+    val supported: Boolean = true,
+    val items: List<TodoDecision> = emptyList(),
+    val error: String? = null,
+    val adding: Boolean = false,
+    val saveEpoch: Long = 0L,
+)
+
+/** Staged explicit option or custom reply for one round in the Batch Pending Decisions queue. */
+data class SpatialBatchDecisionDraft(
+    val option: String? = null,
+    val reply: String? = null,
+) {
+    val isReady: Boolean get() = !option.isNullOrBlank() || !reply.isNullOrBlank()
+}
+
+/** Client-side paging progress anchored to the server's start cursor so window shifts reset cleanly. */
+data class SpatialHistoryCursorProgress(
+    val serverAnchorCursor: String,
+    val nextCursor: TodoHistoryCursor?,
+)
+
+/** State for Wave 35 Deep Todos Workbench (edit, priority, due, seen, delete, Done history, decisions, batch queue & watch controls). */
+data class SpatialTodosWorkbenchState(
+    val mutatingTodoIds: Set<String> = emptySet(),
+    val editSaveEpoch: Long = 0L,
+    val historyTodos: List<Todo> = emptyList(),
+    /** Client-side paging progress per manager key (`""` for default manager), bound to the server start cursor. */
+    val historyCursorProgress: Map<String, SpatialHistoryCursorProgress> = emptyMap(),
+    val historyLoading: Boolean = false,
+    val historyError: String? = null,
+    val decisionsByTodoId: Map<String, SpatialTodoDecisionsEntry> = emptyMap(),
+    val batchQueueOpen: Boolean = false,
+    val batchDraftsByRoundKey: Map<String, SpatialBatchDecisionDraft> = emptyMap(),
+    val submittingBatch: Boolean = false,
+    val batchResultsByRoundKey: Map<String, TodoDecisionBatchResult> = emptyMap(),
+    val feedback: SpatialTodoFeedback? = null,
+)
+
+/** Structured outcome notices for Wave 36 Deep Inbox Workbench. */
+enum class SpatialInboxNoticeKind {
+    Collected,
+    DraftReady,
+    SuggestionConfirmed,
+    SuggestionRejected,
+    SuggestionInstructed,
+    SuggestionStale,
+    BulkDone,
+    BulkDismissed,
+    BulkUndone,
+    FolderMoved,
+    Muted,
+    Unmuted,
+    TaskCreated,
+    PersonalTodoCreated,
+    PersonalTodoSkipped,
+    HandedOff,
+    Unsupported,
+}
+
+/** Undo payload retained after a bulk Done or Dismiss operation (`InboxBulkAction.Reopen`). */
+data class SpatialInboxUndoToken(
+    val action: InboxBulkAction,
+    val targets: List<InboxDoneTarget>,
+    val appIds: Set<String>,
+    val appIdByTargetKey: Map<String, String> = emptyMap(),
+)
+
+data class SpatialInboxFeedback(
+    val noticeKind: SpatialInboxNoticeKind? = null,
+    val detail: String? = null,
+    val count: Int = 0,
+    val skippedCount: Int = 0,
+    val isError: Boolean = false,
+)
+
+/** Per-item AI draft generation state (`POST /api/v1/inbox/{id}/draft`). */
+data class SpatialInboxItemDraftState(
+    val drafting: Boolean = false,
+    val generatedDraft: String? = null,
+    val draftEpoch: Long = 0L,
+    val error: String? = null,
+)
+
+/** State for Wave 36 Deep Inbox Workbench (collect, drafts, suggestions, folders, mutes, bulk undo, task/todo creation & handoff). */
+data class SpatialInboxWorkbenchState(
+    val collecting: Boolean = false,
+    val folderFilter: String = "",
+    val foldersEnabled: Boolean = false,
+    val folders: List<InboxFolder> = emptyList(),
+    val foldersLoading: Boolean = false,
+    val foldersSupported: Boolean = true,
+    val mutesPanelOpen: Boolean = false,
+    val mutes: List<SpatialInboxMuteEntry> = emptyList(),
+    val mutesLoading: Boolean = false,
+    val mutesError: String? = null,
+    val mutesSupported: Boolean = true,
+    val bulkRunning: Boolean = false,
+    /** Durable bulk-undo payload surviving failed/partial Undo retries and unrelated draft completions. */
+    val pendingBulkUndo: SpatialInboxUndoToken? = null,
+    val actingItemIds: Set<String> = emptySet(),
+    val draftsByItemId: Map<String, SpatialInboxItemDraftState> = emptyMap(),
+    val personalTodoSections: List<String> = emptyList(),
+    val personalTodoSectionsLoaded: Boolean = false,
+    val personalTodoSectionsByManager: Map<String, List<String>> = emptyMap(),
+    val personalTodoSectionsLoadedManagers: Set<String> = emptySet(),
+    val personalTodoSectionsErrorsByManager: Map<String, String> = emptyMap(),
+    val actionEpoch: Long = 0L,
+    val feedback: SpatialInboxFeedback? = null,
+) {
+    /** Returns cached personal-to-do sections strictly scoped to [manager] (blank/null/`assistant` for default manager). */
+    fun personalTodoSectionsFor(manager: String?): List<String> {
+        val key = normalizedManagerKey(manager)
+        personalTodoSectionsByManager[key]?.let { return it }
+        return if (key.isEmpty()) personalTodoSections else emptyList()
+    }
+
+    /** Returns the redacted personal-to-do sections fetch error strictly scoped to [manager], if any. */
+    fun personalTodoSectionsErrorFor(manager: String?): String? =
+        personalTodoSectionsErrorsByManager[normalizedManagerKey(manager)]
+
+    private fun normalizedManagerKey(manager: String?): String =
+        manager?.trim()
+            ?.takeIf { it.isNotEmpty() && it != persona.core.contracts.api.ManagerRoster.ASSISTANT_MANAGER }
+            .orEmpty()
+}
+
+enum class SpatialSessionFilesTab { Changes, Browse, Transcript }
+
+enum class SpatialGitWriteNoticeKind {
+    Committed,
+    Pulled,
+    PullUpToDate,
+    Pushed,
+    SwitchedBranch,
+    CreatedBranch,
+    Stashed,
+    AppliedStash,
+    PoppedStash,
+    DroppedStash,
+    CreatedPullRequest,
+    MergedPullRequest,
+    AutoMergeEnabled,
+    AutoMergeDisabled,
+}
+
+data class SpatialGitWriteFeedback(
+    val noticeKind: SpatialGitWriteNoticeKind? = null,
+    val detail: String? = null,
+    val errorCode: SessionGitWriteErrorCode? = null,
+    val errorRaw: String? = null,
+    val conflictFiles: List<String> = emptyList(),
+    val readOnly403: Boolean = false,
+    val hubUnsupported: Boolean = false,
+)
+
 data class SpatialSessionFilesState(
+    val activeTab: SpatialSessionFilesTab = SpatialSessionFilesTab.Changes,
     val status: SessionGitStatus? = null,
     val commits: List<SessionGitCommit> = emptyList(),
     val selectedDiffPath: String? = null,
@@ -506,7 +987,199 @@ data class SpatialSessionFilesState(
     val loading: Boolean = false,
     val diffLoading: Boolean = false,
     val error: String? = null,
+    val browseRootPath: String? = null,
+    val browsePath: String? = null,
+    val directory: SessionDirectory? = null,
+    val dirLoading: Boolean = false,
+    val dirError: String? = null,
+    val browseUnavailable: Boolean = false,
+    val findQuery: String = "",
+    val findRootPath: String? = null,
+    val findResults: List<String> = emptyList(),
+    val findLoading: Boolean = false,
+    val findTruncated: Boolean = false,
+    val findFallbackLocalOnly: Boolean = false,
+    val findError: String? = null,
+    val previewPath: String? = null,
+    val previewContent: SessionFileContent? = null,
+    val previewLoading: Boolean = false,
+    val previewError: String? = null,
+    val previewTooLarge: Boolean = false,
+    val previewBinary: Boolean = false,
+    val gitWriteSupported: Boolean = false,
+    val gitWriteBusy: Boolean = false,
+    val gitWriteFeedback: SpatialGitWriteFeedback? = null,
+    val gitBranches: List<SessionGitBranch> = emptyList(),
+    val gitDefaultBranch: String? = null,
+    val gitBranchesLoading: Boolean = false,
+    val gitBranchesLoaded: Boolean = false,
+    val gitStashes: List<SessionGitStashEntry> = emptyList(),
+    val gitStashesLoading: Boolean = false,
+    val gitStashesLoaded: Boolean = false,
+    val gitPullRequest: SessionGitPullRequest? = null,
+    val gitPullRequestLoading: Boolean = false,
+    val gitPullRequestLoaded: Boolean = false,
+    val gitPullRequestError: SpatialGitWriteFeedback? = null,
 )
+
+/** Whether this headset holds full-device worktree mutation access on a given computer. */
+enum class SpatialWorktreeAccess {
+    Checking,
+    Full,
+    ReadOnly,
+}
+
+/** Structured outcome notices for Wave 31 native Worktree Manager actions. */
+enum class SpatialWorktreeNoticeKind {
+    Created,
+    Renamed,
+    Removed,
+    PresetSaved,
+}
+
+data class SpatialWorktreeFeedback(
+    val noticeKind: SpatialWorktreeNoticeKind? = null,
+    val detail: String? = null,
+    val isError: Boolean = false,
+)
+
+/** Stable identity of a single engine worktree on a computer (folders and labels are never identities). */
+data class SpatialWorktreeTarget(
+    val machineId: String,
+    val workspaceId: String,
+    val kind: String,
+    val cwd: String,
+    val label: String,
+) {
+    val key: String get() = "$machineId\u0000$kind\u0000$workspaceId\u0000$cwd"
+}
+
+enum class SpatialWorktreeCreatePhase {
+    Preparing,
+    Ready,
+    PrepareFailed,
+    Sending,
+    Pending,
+    Unknown,
+    Refused,
+    Created,
+}
+
+data class SpatialWorktreeDraft(
+    val name: String = "",
+    val branch: String = "",
+    val path: String = "",
+    val pathEdited: Boolean = false,
+    val automaticName: Boolean = false,
+    val note: String = "",
+    val baseRef: String = "",
+    val presetId: String = "",
+    val source: WorktreeSource? = null,
+    val basicMode: Boolean = false,
+) {
+    val hasAdvancedComposerFields: Boolean
+        get() = name.isNotBlank() || note.isNotBlank() || baseRef.isNotEmpty() || presetId.isNotEmpty() || source != null
+}
+
+/** Localized client-side or protocol-guard error kinds for Worktree Manager surfaces. */
+enum class SpatialWorktreeErrorKind {
+    BranchRequired,
+    BranchLeadingDash,
+    BranchInvalidChars,
+    BranchInvalidPattern,
+    BranchInvalidEdges,
+    BranchInvalidPart,
+    PathRequired,
+    BaseRefMissing,
+    Unsupported,
+    PreviewMismatch,
+    RenameUncertain,
+    DeleteUncertain,
+    Unavailable,
+}
+
+data class SpatialWorktreeCreateSession(
+    val target: SpatialWorktreeTarget,
+    val phase: SpatialWorktreeCreatePhase = SpatialWorktreeCreatePhase.Preparing,
+    val prepare: WorktreePrepare? = null,
+    val prepareError: String? = null,
+    val prepareOutdated: Boolean = false,
+    val basicFallbackAvailable: Boolean = false,
+    val draft: SpatialWorktreeDraft = SpatialWorktreeDraft(),
+    val operationId: String? = null,
+    val lockedRequest: WorktreeCreateRequest? = null,
+    val created: WorktreeCreated? = null,
+    val errorKind: SpatialWorktreeErrorKind? = null,
+    val error: String? = null,
+    val searchQuery: String = "",
+    val searchingSources: Boolean = false,
+    val sources: List<WorktreeSource> = emptyList(),
+    val sourcesMessage: String? = null,
+    val savingPreset: Boolean = false,
+    val presetSaveEpoch: Long = 0L,
+) {
+    val locked: Boolean
+        get() = operationId != null && phase in setOf(
+            SpatialWorktreeCreatePhase.Sending,
+            SpatialWorktreeCreatePhase.Pending,
+            SpatialWorktreeCreatePhase.Unknown,
+            SpatialWorktreeCreatePhase.Created,
+        )
+    val sending: Boolean get() = phase == SpatialWorktreeCreatePhase.Sending
+}
+
+enum class SpatialWorktreeMutationPhase {
+    Idle,
+    Renaming,
+    Previewing,
+    Ready,
+    Deleting,
+    Checking,
+    Uncertain,
+    Removed,
+}
+
+data class SpatialWorktreeMutationSession(
+    val target: SpatialWorktreeTarget,
+    val phase: SpatialWorktreeMutationPhase = SpatialWorktreeMutationPhase.Idle,
+    val preview: WorktreeDeletionPreview? = null,
+    val result: WorktreeDeletionResult? = null,
+    val errorKind: SpatialWorktreeErrorKind? = null,
+    val error: String? = null,
+    val dispatched: Boolean = false,
+) {
+    val busy: Boolean
+        get() = phase in setOf(
+            SpatialWorktreeMutationPhase.Renaming,
+            SpatialWorktreeMutationPhase.Previewing,
+            SpatialWorktreeMutationPhase.Deleting,
+            SpatialWorktreeMutationPhase.Checking,
+        )
+}
+
+data class SpatialWorktreeMachineState(
+    val loading: Boolean = false,
+    val loaded: Boolean = false,
+    val complete: Boolean = true,
+    val failedSources: Set<String> = emptySet(),
+    val workspaces: List<AgentWorkspace> = emptyList(),
+    val access: SpatialWorktreeAccess = SpatialWorktreeAccess.Checking,
+    val accessProbeFailed: Boolean = false,
+    val error: String? = null,
+    val feedback: SpatialWorktreeFeedback? = null,
+)
+
+data class SpatialWorktreesState(
+    val byMachine: Map<String, SpatialWorktreeMachineState> = emptyMap(),
+    val createBySourceKey: Map<String, SpatialWorktreeCreateSession> = emptyMap(),
+    val mutationByTargetKey: Map<String, SpatialWorktreeMutationSession> = emptyMap(),
+    val activeCreateSourceKey: String? = null,
+    val activeRenameTargetKey: String? = null,
+    val activeDeleteTargetKey: String? = null,
+) {
+    fun machine(machineId: String): SpatialWorktreeMachineState =
+        byMachine[machineId] ?: SpatialWorktreeMachineState()
+}
 
 /** Surface that owns the active inline dictation capture, preventing cross-window shortcut interruption. */
 enum class SpatialDictationOwner {
@@ -555,14 +1228,20 @@ data class SpatialUiState(
     val inboxThreads: Map<String, SpatialInboxThreadState> = emptyMap(),
     val inboxDoneHistory: List<InboxItemSummary> = emptyList(),
     val inboxDoneHistoryLoading: Boolean = false,
+    val inboxWorkbench: SpatialInboxWorkbenchState = SpatialInboxWorkbenchState(),
     val knowledge: SpatialKnowledgeState = SpatialKnowledgeState(),
+    val extensions: SpatialExtensionsState = SpatialExtensionsState(),
+    val extensionMarkets: SpatialExtensionMarketsState = SpatialExtensionMarketsState(),
+    val todosWorkbench: SpatialTodosWorkbenchState = SpatialTodosWorkbenchState(),
     val sessionFilesBySession: Map<SessionKey, SpatialSessionFilesState> = emptyMap(),
+    val transcriptMutationsBySession: Map<SessionKey, SpatialTranscriptMutationState> = emptyMap(),
     val secondOpinions: Map<String, SpatialSecondOpinionState> = emptyMap(),
     val savedPrompts: SpatialSavedPromptsState = SpatialSavedPromptsState(),
     val starredMessages: SpatialStarredMessagesState = SpatialStarredMessagesState(),
     val highlightedMessageTarget: HighlightedMessageTarget? = null,
     val agentLifecycle: SpatialAgentLifecycleState = SpatialAgentLifecycleState(),
     val terminalPanes: SpatialTerminalPanesState = SpatialTerminalPanesState(),
+    val worktrees: SpatialWorktreesState = SpatialWorktreesState(),
     val drafts: Map<SessionKey, String> = emptyMap(),
     /** Monotonic per-session composer generation bumped on programmatic send, restore, receipt-clear, and photo attach/remove. */
     val composerGenerations: Map<SessionKey, Long> = emptyMap(),
@@ -582,6 +1261,7 @@ data class SpatialUiState(
     val dictationSettings: HubDictationSettings = HubDictationSettings(),
     val sidebarCollapsed: Boolean = false,
     val spatialAppearance: SpatialAppearance = SpatialAppearance.System,
+    val spatialTypographyScale: SpatialTypographyScale = SpatialTypographyScale.Standard,
     val selectedLanguageTag: String = "",
     val pairingLinkInput: String = "",
     val pairingTokenInput: String = "",
@@ -595,12 +1275,23 @@ data class SpatialUiState(
     val quickSwitcherOpen: Boolean = false,
     val savedWorkspace: SpatialWorkspaceSnapshot? = null,
     val activeDeskPreset: SpatialDeskPresetKind? = null,
+    val customDeskPresets: List<SpatialCustomDeskPreset> = emptyList(),
+    val activeCustomDeskPresetId: String? = null,
     val hubFeatures: Set<String> = emptySet(),
     val sessionReviews: Map<SessionKey, SpatialSessionReviewState> = emptyMap(),
     val agentModes: SpatialAgentModesState = SpatialAgentModesState(),
     val swarmBoard: SpatialSwarmBoardState = SpatialSwarmBoardState(),
     val machineTelemetry: SpatialMachineTelemetryState = SpatialMachineTelemetryState(),
     val serverSettings: SpatialServerSettingsState = SpatialServerSettingsState(),
+    val assistantThreads: SpatialAssistantThreadsState = SpatialAssistantThreadsState(),
+    val assistantMemory: SpatialAssistantMemoryState = SpatialAssistantMemoryState(),
+    val assistantRoutines: SpatialAssistantRoutinesState = SpatialAssistantRoutinesState(),
+    val assistantModels: SpatialAssistantModelsState = SpatialAssistantModelsState(),
+    /**
+     * Value-transparent cross-copy memo preserving derived session/machine/interaction projections
+     * across high-frequency `copy(...)` mutations (`terminalSnapshots`, `drafts`, `voiceState`, notices).
+     */
+    val projectionMemo: SpatialUiProjectionMemo = SpatialUiProjectionMemo(),
 ) {
     /** Clears strictly the top-most visible notice (`bannerNotice`, then `photoNotice`, then `approvalReceipt`). */
     fun withShownNoticeDismissed(): SpatialUiState = when {
@@ -616,75 +1307,478 @@ data class SpatialUiState(
 
     fun remoteScreenTargetFor(machineId: String): RemoteScreenTarget? = RemoteScreenTargets.resolve(this, machineId)
 
-    /** Memoized per-snapshot index of assistant session keys (O(1) reuse across badge & filter reads). */
-    private val assistantSessionKeySet: Set<SessionKey> by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        sessions.asSequence().filter { it.assistant }.map { it.key }.toHashSet()
-    }
+    /** O(1) first-occurrence session lookup index (reused across high-frequency copies). */
+    val sessionByKey: Map<SessionKey, Session>
+        get() = projectionMemo.sessionIndex(sessions).byKey
 
-    /** Authoritative pending interactions sorted oldest-first (memoized once per immutable snapshot). */
-    val actionableInteractions: List<Interaction> by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        val readOnlyStubKeys = sessions
-            .filter(SpatialSwarmBoardModel::isReadOnlySwarmStub)
-            .mapTo(HashSet()) { it.key }
-        pendingInteractions
-            .filterNot { it.isDisplayMirror || it.isSupervisorHeld || it.sessionKey in readOnlyStubKeys }
-            .map { it to (parseTime(it.createdAt)?.toEpochMilli() ?: Long.MAX_VALUE) }
-            .sortedBy { it.second }
-            .map { it.first }
-    }
+    /** O(1) first-occurrence machine lookup index (reused across high-frequency copies). */
+    val machineById: Map<String, Machine>
+        get() = projectionMemo.machineIndex(machines).byId
+
+    /** First-occurrence deduplicated machine roster (cached across high-frequency copies). */
+    val deduplicatedMachines: List<Machine>
+        get() = projectionMemo.machineIndex(machines).deduplicated
+
+    /** First-occurrence deduplicated online machine roster (cached across high-frequency copies). */
+    val onlineMachines: List<Machine>
+        get() = projectionMemo.machineIndex(machines).onlineMachines
+
+    /** IDs of online machines in the first-occurrence deduplicated roster (O(1) cached lookup). */
+    val onlineMachineIds: Set<String>
+        get() = projectionMemo.machineIndex(machines).onlineIds
+
+    /** First online machine in first-occurrence deduplicated order (O(1) cached lookup). */
+    val firstOnlineMachine: Machine?
+        get() = projectionMemo.machineIndex(machines).firstOnline
+
+    /** First online machine with Screen Sharing enabled in first-occurrence deduplicated order (O(1) cached lookup). */
+    val firstOnlineScreenSharingMachine: Machine?
+        get() = projectionMemo.machineIndex(machines).firstOnlineScreenSharing
+
+    /** Count of online machines in the first-occurrence deduplicated roster (O(1) cached lookup). */
+    val onlineMachineCount: Int
+        get() = projectionMemo.machineIndex(machines).onlineCount
+
+    /** Authoritative pending interactions sorted oldest-first (reused across high-frequency copies). */
+    val actionableInteractions: List<Interaction>
+        get() = projectionMemo.actionable(sessions, pendingInteractions).sorted
+
+    /** Authoritative pending interactions grouped per session key in oldest-first order (O(1) lookup). */
+    val actionableBySession: Map<SessionKey, List<Interaction>>
+        get() = projectionMemo.actionable(sessions, pendingInteractions).bySession
+
+    /** All session keys that have ANY raw pending interaction (including display mirrors & supervisor-held). */
+    internal val rawPendingSessionKeys: Set<SessionKey>
+        get() = projectionMemo.actionable(sessions, pendingInteractions).rawPendingSessionKeys
+
+    /** 0-based indices of open to-dos currently in [TodoState.FollowUp], memoized across high-frequency copies for Overview. */
+    internal val openTodoFollowUpIndices: Set<Int>
+        get() = projectionMemo.openTodoFollowUpIndices(sessions, hubParity.todos)
 
     /** Actionable count indexed per session key (O(1) lookup for sidebar rows). */
-    val actionableCountBySession: Map<SessionKey, Int> by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        actionableInteractions.groupingBy { it.sessionKey }.eachCount()
-    }
+    val actionableCountBySession: Map<SessionKey, Int>
+        get() = projectionMemo.actionable(sessions, pendingInteractions).countBySession
 
     /** Actionable count indexed per machine id (O(1) lookup for machine sidebar rows). */
-    val actionableCountByMachine: Map<String, Int> by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        actionableInteractions.groupingBy { it.sessionKey.machineId }.eachCount()
-    }
+    val actionableCountByMachine: Map<String, Int>
+        get() = projectionMemo.actionable(sessions, pendingInteractions).countByMachine
 
-    val assistantNeedsYouCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        val keys = assistantSessionKeySet
-        actionableInteractions.count { it.sessionKey in keys }
-    }
+    val assistantNeedsYouCount: Int
+        get() = projectionMemo.actionable(sessions, pendingInteractions).assistantCount
 
-    val agentNeedsYouCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        val keys = assistantSessionKeySet
-        actionableInteractions.count { it.sessionKey !in keys }
-    }
+    val agentNeedsYouCount: Int
+        get() = projectionMemo.actionable(sessions, pendingInteractions).agentCount
 
-    val needsYouCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        actionableInteractions.size
-    }
+    val needsYouCount: Int
+        get() = actionableInteractions.size
 
-    val assistantSessions: List<Session> by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        sessions
-            .filter { it.assistant }
-            .map { it to (parseTime(it.updatedAt)?.toEpochMilli() ?: 0L) }
-            .sortedByDescending { it.second }
-            .map { it.first }
-    }
+    val assistantSessions: List<Session>
+        get() = projectionMemo.assistantSessions(sessions)
 
     /** True when [session] requires user attention via either folded state or a pending actionable interaction. */
     fun isSessionNeedsYou(session: Session): Boolean =
         session.foldedState == AgentState.NeedsYou || (actionableCountBySession[session.key] ?: 0) > 0
 
-    val agentSessions: List<Session> by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        val pinnedPaths = agentLifecycle.pins.sessions.toHashSet()
-        val pendingRemovals = agentLifecycle.pendingRemovals
-        sessions
+    /** O(1) cached pin membership check matching [SpatialAgentLifecycleModel.isPinned]. */
+    fun isSessionPinned(session: Session): Boolean =
+        projectionMemo.lifecyclePreferences(agentLifecycle).isPinned(session)
+
+    /** O(1) cached mute membership check matching [SpatialAgentLifecycleModel.isMuted]. */
+    fun isSessionMuted(session: Session): Boolean =
+        projectionMemo.lifecyclePreferences(agentLifecycle).isMuted(session)
+
+    val agentSessions: List<Session>
+        get() = projectionMemo.agentSessions(
+            sessions = sessions,
+            actionableCountBySession = actionableCountBySession,
+            agentLifecycle = agentLifecycle,
+        )
+
+    val filteredAgentSessions: List<Session>
+        get() = projectionMemo.filteredAgentSessions(
+            agentSessions = agentSessions,
+            actionableCountBySession = actionableCountBySession,
+            selectedMachineFilterId = selectedMachineFilterId,
+            agentFilter = agentFilter,
+        )
+
+    val agentTree: List<MachineAgentTree>
+        get() = projectionMemo.agentTree(
+            machines = machines,
+            filteredAgentSessions = filteredAgentSessions,
+            pinnedSessions = agentLifecycle.pins.sessions,
+            actionableCountBySession = actionableCountBySession,
+        )
+
+    val activeAssistantSession: Session?
+        get() = projectionMemo.activeAssistantSession(
+            assistantSessions = assistantSessions,
+            selectedAssistantSessionKey = selectedAssistantSessionKey,
+            mainAssistantSessionId = mainAssistantSessionId,
+        )
+
+    val activeConversationSession: Session?
+        get() {
+            val inspected = (subwindowMode as? SubwindowMode.AgentInspector)?.sessionKey
+                ?.let { key -> sessionByKey[key] }
+            return inspected
+                ?: activeDictationSessionKey?.let { key -> sessionByKey[key] }
+                ?: activeAssistantSession
+        }
+}
+
+/**
+ * Lock-free, value-transparent projection cache carried across immutable [SpatialUiState.copy] chains.
+ * High-frequency updates (`terminalSnapshots` at 15–30 Hz, composer `drafts`, voice meter) keep identical
+ * `sessions`, `machines`, and `pendingInteractions` references, hitting `@Volatile` entries in O(1)
+ * with zero re-sorting or tree reconstruction while preserving standard data-class `equals`/`hashCode`.
+ */
+class SpatialUiProjectionMemo {
+    internal class SessionIndex(
+        val sessionsRef: List<Session>,
+        val sessionsSize: Int,
+        val byKey: Map<SessionKey, Session>,
+        val lastByKey: Map<SessionKey, Session>,
+        val assistantKeys: Set<SessionKey>,
+        val readOnlySwarmStubKeys: Set<SessionKey>,
+    )
+
+    internal class MachineIndex(
+        val machinesRef: List<Machine>,
+        val machinesSize: Int,
+        val byId: Map<String, Machine>,
+        val deduplicated: List<Machine>,
+        val onlineMachines: List<Machine>,
+        val onlineIds: Set<String>,
+        val firstOnline: Machine?,
+        val firstOnlineScreenSharing: Machine?,
+        val onlineCount: Int,
+    )
+
+    internal class LifecyclePreferenceIndex(
+        val pinnedSessionsRef: List<String>,
+        val pinnedSessionsSize: Int,
+        val mutedSpacesRef: List<String>,
+        val mutedSpacesSize: Int,
+        val mutedSessionsRef: List<String>,
+        val mutedSessionsSize: Int,
+        val mutedAllowedRef: Set<String>,
+        val mutedAllowedSize: Int,
+        val pinnedSessionPaths: Set<String>,
+        val mutedSpaces: Set<String>,
+        val mutedSessions: Set<String>,
+        val mutedAllowed: Set<String>,
+    ) {
+        fun isPinned(session: Session): Boolean = session.key.path in pinnedSessionPaths
+
+        fun isMuted(session: Session): Boolean {
+            val path = session.key.path
+            if (path in mutedSessions) return true
+            if (path in mutedAllowed) return false
+            val spaceKey = SpatialAgentLifecycleModel.spacePreferenceKey(session)
+            return spaceKey != null && spaceKey in mutedSpaces
+        }
+    }
+
+    internal class ActionableProjection(
+        val sessionIndexRef: SessionIndex,
+        val pendingRef: List<Interaction>,
+        val pendingSize: Int,
+        val rawPendingSessionKeys: Set<SessionKey>,
+        val sorted: List<Interaction>,
+        val bySession: Map<SessionKey, List<Interaction>>,
+        val countBySession: Map<SessionKey, Int>,
+        val countByMachine: Map<String, Int>,
+        val assistantCount: Int,
+        val agentCount: Int,
+    )
+
+    private class TodoFollowUpEntry(
+        val sessionIndexRef: SessionIndex,
+        val todosRef: List<Todo>,
+        val todosSize: Int,
+        val followUpIndices: Set<Int>,
+    )
+
+    private class AssistantListEntry(
+        val sessionsRef: List<Session>,
+        val sessionsSize: Int,
+        val list: List<Session>,
+    )
+
+    private class AgentListEntry(
+        val sessionsRef: List<Session>,
+        val sessionsSize: Int,
+        val actionableCountRef: Map<SessionKey, Int>,
+        val pinsRef: List<String>,
+        val pinsSize: Int,
+        val removalsRef: Set<SessionKey>,
+        val removalsSize: Int,
+        val renamesRef: Map<SessionKey, String>,
+        val renamesSize: Int,
+        val list: List<Session>,
+    )
+
+    private class FilteredAgentsEntry(
+        val agentSessionsRef: List<Session>,
+        val actionableCountRef: Map<SessionKey, Int>,
+        val machineFilterId: String?,
+        val agentFilter: AgentQuickFilter,
+        val list: List<Session>,
+    )
+
+    private class AgentTreeEntry(
+        val machinesRef: List<Machine>,
+        val machinesSize: Int,
+        val filteredAgentsRef: List<Session>,
+        val pinsRef: List<String>,
+        val pinsSize: Int,
+        val actionableCountRef: Map<SessionKey, Int>,
+        val tree: List<MachineAgentTree>,
+    )
+
+    private class ActiveAssistantEntry(
+        val assistantSessionsRef: List<Session>,
+        val selectedKey: SessionKey?,
+        val mainAssistantId: String?,
+        val session: Session?,
+    )
+
+    @Volatile private var sessionIndexCache: SessionIndex? = null
+    @Volatile private var machineIndexCache: MachineIndex? = null
+    @Volatile private var lifecyclePreferenceCache: LifecyclePreferenceIndex? = null
+    @Volatile private var actionableCache: ActionableProjection? = null
+    @Volatile private var assistantListCache: AssistantListEntry? = null
+    @Volatile private var agentListCache: AgentListEntry? = null
+    @Volatile private var filteredAgentsCache: FilteredAgentsEntry? = null
+    @Volatile private var agentTreeCache: AgentTreeEntry? = null
+    @Volatile private var activeAssistantCache: ActiveAssistantEntry? = null
+    @Volatile private var todoFollowUpCache: TodoFollowUpEntry? = null
+
+    internal fun sessionIndex(sessions: List<Session>): SessionIndex {
+        val cached = sessionIndexCache
+        val size = sessions.size
+        if (cached != null && cached.sessionsRef === sessions && cached.sessionsSize == size) {
+            return cached
+        }
+        val byKey = LinkedHashMap<SessionKey, Session>(size)
+        val lastByKey = LinkedHashMap<SessionKey, Session>(size)
+        val assistantKeys = HashSet<SessionKey>()
+        val stubKeys = HashSet<SessionKey>()
+        for (session in sessions) {
+            byKey.putIfAbsent(session.key, session)
+            lastByKey[session.key] = session
+            if (session.assistant) assistantKeys.add(session.key)
+            if (SpatialSwarmBoardModel.isReadOnlySwarmStub(session)) stubKeys.add(session.key)
+        }
+        return SessionIndex(sessions, size, byKey, lastByKey, assistantKeys, stubKeys).also { sessionIndexCache = it }
+    }
+
+    internal fun machineIndex(machines: List<Machine>): MachineIndex {
+        val cached = machineIndexCache
+        val size = machines.size
+        if (cached != null && cached.machinesRef === machines && cached.machinesSize == size) {
+            return cached
+        }
+        val byId = LinkedHashMap<String, Machine>(size)
+        val deduplicated = ArrayList<Machine>(size)
+        val online = ArrayList<Machine>(size)
+        val onlineIds = HashSet<String>(size)
+        var firstOnline: Machine? = null
+        var firstOnlineScreenSharing: Machine? = null
+        for (machine in machines) {
+            if (byId.putIfAbsent(machine.id, machine) == null) {
+                deduplicated.add(machine)
+                if (machine.online) {
+                    online.add(machine)
+                    onlineIds.add(machine.id)
+                    if (firstOnline == null) firstOnline = machine
+                    if (firstOnlineScreenSharing == null && machine.computer?.screenSharing == true) {
+                        firstOnlineScreenSharing = machine
+                    }
+                }
+            }
+        }
+        return MachineIndex(
+            machinesRef = machines,
+            machinesSize = size,
+            byId = byId,
+            deduplicated = java.util.Collections.unmodifiableList(deduplicated),
+            onlineMachines = java.util.Collections.unmodifiableList(online),
+            onlineIds = if (onlineIds.isEmpty()) emptySet() else java.util.Collections.unmodifiableSet(onlineIds),
+            firstOnline = firstOnline,
+            firstOnlineScreenSharing = firstOnlineScreenSharing,
+            onlineCount = online.size,
+        ).also { machineIndexCache = it }
+    }
+
+    internal fun lifecyclePreferences(agentLifecycle: SpatialAgentLifecycleState): LifecyclePreferenceIndex {
+        val pinnedSessions = agentLifecycle.pins.sessions
+        val mutedSpaces = agentLifecycle.mutes.spaces
+        val mutedSessions = agentLifecycle.mutes.sessions
+        val mutedAllowed = agentLifecycle.mutes.allowed
+        val cached = lifecyclePreferenceCache
+        if (cached != null &&
+            cached.pinnedSessionsRef === pinnedSessions &&
+            cached.pinnedSessionsSize == pinnedSessions.size &&
+            cached.mutedSpacesRef === mutedSpaces &&
+            cached.mutedSpacesSize == mutedSpaces.size &&
+            cached.mutedSessionsRef === mutedSessions &&
+            cached.mutedSessionsSize == mutedSessions.size &&
+            cached.mutedAllowedRef === mutedAllowed &&
+            cached.mutedAllowedSize == mutedAllowed.size
+        ) {
+            return cached
+        }
+        return LifecyclePreferenceIndex(
+            pinnedSessionsRef = pinnedSessions,
+            pinnedSessionsSize = pinnedSessions.size,
+            mutedSpacesRef = mutedSpaces,
+            mutedSpacesSize = mutedSpaces.size,
+            mutedSessionsRef = mutedSessions,
+            mutedSessionsSize = mutedSessions.size,
+            mutedAllowedRef = mutedAllowed,
+            mutedAllowedSize = mutedAllowed.size,
+            pinnedSessionPaths = if (pinnedSessions.isEmpty()) emptySet() else pinnedSessions.toHashSet(),
+            mutedSpaces = if (mutedSpaces.isEmpty()) emptySet() else mutedSpaces.toHashSet(),
+            mutedSessions = if (mutedSessions.isEmpty()) emptySet() else mutedSessions.toHashSet(),
+            mutedAllowed = if (mutedAllowed.isEmpty()) emptySet() else HashSet(mutedAllowed),
+        ).also { lifecyclePreferenceCache = it }
+    }
+
+    internal fun actionable(sessions: List<Session>, pendingInteractions: List<Interaction>): ActionableProjection {
+        val sIdx = sessionIndex(sessions)
+        val pendingSize = pendingInteractions.size
+        val cached = actionableCache
+        if (cached != null &&
+            cached.sessionIndexRef === sIdx &&
+            cached.pendingRef === pendingInteractions &&
+            cached.pendingSize == pendingSize
+        ) {
+            return cached
+        }
+        val stubKeys = sIdx.readOnlySwarmStubKeys
+        val rawPendingKeys = HashSet<SessionKey>(pendingSize)
+        for (interaction in pendingInteractions) {
+            rawPendingKeys.add(interaction.sessionKey)
+        }
+        val sorted = pendingInteractions
+            .filterNot { it.isDisplayMirror || it.isSupervisorHeld || it.sessionKey in stubKeys }
+            .map { it to (parseTime(it.createdAt)?.toEpochMilli() ?: Long.MAX_VALUE) }
+            .sortedBy { it.second }
+            .map { it.first }
+        val bySession = LinkedHashMap<SessionKey, MutableList<Interaction>>()
+        val countByMachine = LinkedHashMap<String, Int>()
+        var assistantCount = 0
+        var agentCount = 0
+        val assistantKeys = sIdx.assistantKeys
+        for (interaction in sorted) {
+            bySession.getOrPut(interaction.sessionKey) { ArrayList(2) }.add(interaction)
+            val machineId = interaction.sessionKey.machineId
+            countByMachine[machineId] = (countByMachine[machineId] ?: 0) + 1
+            if (interaction.sessionKey in assistantKeys) assistantCount++ else agentCount++
+        }
+        val immutableBySession = LinkedHashMap<SessionKey, List<Interaction>>(bySession.size)
+        val countBySession = LinkedHashMap<SessionKey, Int>(bySession.size)
+        for ((k, v) in bySession) {
+            immutableBySession[k] = java.util.Collections.unmodifiableList(v)
+            countBySession[k] = v.size
+        }
+        return ActionableProjection(
+            sessionIndexRef = sIdx,
+            pendingRef = pendingInteractions,
+            pendingSize = pendingSize,
+            rawPendingSessionKeys = java.util.Collections.unmodifiableSet(rawPendingKeys),
+            sorted = sorted,
+            bySession = immutableBySession,
+            countBySession = countBySession,
+            countByMachine = countByMachine,
+            assistantCount = assistantCount,
+            agentCount = agentCount,
+        ).also { actionableCache = it }
+    }
+
+    internal fun openTodoFollowUpIndices(sessions: List<Session>, todos: List<Todo>): Set<Int> {
+        if (todos.isEmpty()) return emptySet()
+        val sIdx = sessionIndex(sessions)
+        val todosSize = todos.size
+        val cached = todoFollowUpCache
+        if (cached != null &&
+            cached.sessionIndexRef === sIdx &&
+            cached.todosRef === todos &&
+            cached.todosSize == todosSize
+        ) {
+            return cached.followUpIndices
+        }
+        // Match historical `sessions.associateBy(Session::key)` last-occurrence semantics and preserve per-row eligibility.
+        val lastByKey = sIdx.lastByKey
+        val result = LinkedHashSet<Int>()
+        for (index in todos.indices) {
+            val todo = todos[index]
+            if (!todo.isDone && todo.state { key -> lastByKey[key] } == TodoState.FollowUp) {
+                result.add(index)
+            }
+        }
+        val reused = when {
+            cached != null && result == cached.followUpIndices -> cached.followUpIndices
+            result.isEmpty() -> emptySet()
+            else -> java.util.Collections.unmodifiableSet(result)
+        }
+        todoFollowUpCache = TodoFollowUpEntry(sIdx, todos, todosSize, reused)
+        return reused
+    }
+
+    internal fun assistantSessions(sessions: List<Session>): List<Session> {
+        val size = sessions.size
+        val cached = assistantListCache
+        if (cached != null && cached.sessionsRef === sessions && cached.sessionsSize == size) {
+            return cached.list
+        }
+        val computed = sessions
+            .filter { it.assistant }
+            .map { it to (parseTime(it.updatedAt)?.toEpochMilli() ?: 0L) }
+            .sortedByDescending { it.second }
+            .map { it.first }
+        assistantListCache = AssistantListEntry(sessions, size, computed)
+        return computed
+    }
+
+    internal fun agentSessions(
+        sessions: List<Session>,
+        actionableCountBySession: Map<SessionKey, Int>,
+        agentLifecycle: SpatialAgentLifecycleState,
+    ): List<Session> {
+        val pins = agentLifecycle.pins.sessions
+        val removals = agentLifecycle.pendingRemovals
+        val renames = agentLifecycle.pendingRenames
+        val cached = agentListCache
+        if (cached != null &&
+            cached.sessionsRef === sessions &&
+            cached.sessionsSize == sessions.size &&
+            cached.actionableCountRef === actionableCountBySession &&
+            cached.pinsRef === pins &&
+            cached.pinsSize == pins.size &&
+            cached.removalsRef === removals &&
+            cached.removalsSize == removals.size &&
+            cached.renamesRef === renames &&
+            cached.renamesSize == renames.size
+        ) {
+            return cached.list
+        }
+        val pinnedPaths = lifecyclePreferences(agentLifecycle).pinnedSessionPaths
+        val computed = sessions
             .asSequence()
             .filter {
                 !it.assistant &&
                     !it.archived &&
                     it.sourceKind != SpatialSessionStreamCoordinator.READ_ONLY_ARCHIVED_STUB_SOURCE_KIND &&
-                    it.key !in pendingRemovals
+                    it.key !in removals
             }
             .map { agentLifecycle.effectiveSession(it) }
             .map { it to (parseTime(it.updatedAt)?.toEpochMilli() ?: 0L) }
             .sortedWith(
                 compareBy<Pair<Session, Long>>(
-                    { !isSessionNeedsYou(it.first) },
+                    { !(it.first.foldedState == AgentState.NeedsYou || (actionableCountBySession[it.first.key] ?: 0) > 0) },
                     { it.first.key.path !in pinnedPaths },
                     { it.first.foldedState.priority },
                     { -it.second },
@@ -692,43 +1786,132 @@ data class SpatialUiState(
             )
             .map { it.first }
             .toList()
+        agentListCache = AgentListEntry(
+            sessionsRef = sessions,
+            sessionsSize = sessions.size,
+            actionableCountRef = actionableCountBySession,
+            pinsRef = pins,
+            pinsSize = pins.size,
+            removalsRef = removals,
+            removalsSize = removals.size,
+            renamesRef = renames,
+            renamesSize = renames.size,
+            list = computed,
+        )
+        return computed
     }
 
-    val filteredAgentSessions: List<Session> by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        agentSessions.filter { session ->
+    internal fun filteredAgentSessions(
+        agentSessions: List<Session>,
+        actionableCountBySession: Map<SessionKey, Int>,
+        selectedMachineFilterId: String?,
+        agentFilter: AgentQuickFilter,
+    ): List<Session> {
+        val cached = filteredAgentsCache
+        if (cached != null &&
+            cached.agentSessionsRef === agentSessions &&
+            cached.actionableCountRef === actionableCountBySession &&
+            cached.machineFilterId == selectedMachineFilterId &&
+            cached.agentFilter == agentFilter
+        ) {
+            return cached.list
+        }
+        val computed = agentSessions.filter { session ->
             val machineOk = selectedMachineFilterId == null || session.machineId == selectedMachineFilterId
             val stateOk = when (agentFilter) {
                 AgentQuickFilter.All -> true
-                AgentQuickFilter.NeedsYou -> isSessionNeedsYou(session)
+                AgentQuickFilter.NeedsYou ->
+                    session.foldedState == AgentState.NeedsYou || (actionableCountBySession[session.key] ?: 0) > 0
                 AgentQuickFilter.Working -> session.foldedState == AgentState.Working
             }
             machineOk && stateOk
         }
+        filteredAgentsCache = FilteredAgentsEntry(
+            agentSessionsRef = agentSessions,
+            actionableCountRef = actionableCountBySession,
+            machineFilterId = selectedMachineFilterId,
+            agentFilter = agentFilter,
+            list = computed,
+        )
+        return computed
     }
 
-    val agentTree: List<MachineAgentTree> by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        buildAgentTree(
+    internal fun agentTree(
+        machines: List<Machine>,
+        filteredAgentSessions: List<Session>,
+        pinnedSessions: List<String>,
+        actionableCountBySession: Map<SessionKey, Int>,
+    ): List<MachineAgentTree> {
+        val cached = agentTreeCache
+        if (cached != null &&
+            cached.machinesRef === machines &&
+            cached.machinesSize == machines.size &&
+            cached.filteredAgentsRef === filteredAgentSessions &&
+            cached.pinsRef === pinnedSessions &&
+            cached.pinsSize == pinnedSessions.size &&
+            cached.actionableCountRef === actionableCountBySession
+        ) {
+            return cached.tree
+        }
+        val prefIndex = lifecyclePreferenceCache
+        val pinnedPaths = if (prefIndex != null &&
+            prefIndex.pinnedSessionsRef === pinnedSessions &&
+            prefIndex.pinnedSessionsSize == pinnedSessions.size
+        ) {
+            prefIndex.pinnedSessionPaths
+        } else if (pinnedSessions.isEmpty()) {
+            emptySet()
+        } else {
+            pinnedSessions.toHashSet()
+        }
+        val computed = buildAgentTree(
             machines = machines,
             sessions = filteredAgentSessions,
-            pinnedSessionPaths = agentLifecycle.pins.sessions.toHashSet(),
+            pinnedSessionPaths = pinnedPaths,
             actionableCountBySession = actionableCountBySession,
         )
+        agentTreeCache = AgentTreeEntry(
+            machinesRef = machines,
+            machinesSize = machines.size,
+            filteredAgentsRef = filteredAgentSessions,
+            pinsRef = pinnedSessions,
+            pinsSize = pinnedSessions.size,
+            actionableCountRef = actionableCountBySession,
+            tree = computed,
+        )
+        return computed
     }
 
-    val activeAssistantSession: Session? by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        val list = assistantSessions
-        selectedAssistantSessionKey?.let { key -> list.firstOrNull { it.key == key } }
-            ?: mainAssistantSessionId?.let { id -> list.firstOrNull { it.sessionId == id } }
-            ?: list.firstOrNull()
+    internal fun activeAssistantSession(
+        assistantSessions: List<Session>,
+        selectedAssistantSessionKey: SessionKey?,
+        mainAssistantSessionId: String?,
+    ): Session? {
+        val cached = activeAssistantCache
+        if (cached != null &&
+            cached.assistantSessionsRef === assistantSessions &&
+            cached.selectedKey == selectedAssistantSessionKey &&
+            cached.mainAssistantId == mainAssistantSessionId
+        ) {
+            return cached.session
+        }
+        val selected = selectedAssistantSessionKey?.let { key ->
+            assistantSessions.firstOrNull { it.machineId == key.machineId && it.sessionId == key.sessionId }
+        }
+            ?: mainAssistantSessionId?.let { id -> assistantSessions.firstOrNull { it.sessionId == id } }
+            ?: assistantSessions.firstOrNull()
+        activeAssistantCache = ActiveAssistantEntry(
+            assistantSessionsRef = assistantSessions,
+            selectedKey = selectedAssistantSessionKey,
+            mainAssistantId = mainAssistantSessionId,
+            session = selected,
+        )
+        return selected
     }
 
-    val activeConversationSession: Session? by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        val inspected = (subwindowMode as? SubwindowMode.AgentInspector)?.sessionKey
-            ?.let { key -> sessions.firstOrNull { it.key == key } }
-        inspected
-            ?: activeDictationSessionKey?.let { key -> sessions.firstOrNull { it.key == key } }
-            ?: activeAssistantSession
-    }
+    override fun equals(other: Any?): Boolean = other is SpatialUiProjectionMemo
+    override fun hashCode(): Int = 0
+    override fun toString(): String = "SpatialUiProjectionMemo"
 }
 
 private fun pathBasename(path: String?): String {
@@ -747,7 +1930,11 @@ internal fun buildAgentTree(
     if (sessions.isEmpty()) return emptyList()
     fun isNeedsYou(session: Session): Boolean =
         session.foldedState == AgentState.NeedsYou || (actionableCountBySession[session.key] ?: 0) > 0
-    val machineLookup = machines.associateBy { it.id }
+    val machineLookup = LinkedHashMap<String, Machine>(machines.size).apply {
+        for (machine in machines) {
+            putIfAbsent(machine.id, machine)
+        }
+    }
     val updatedMs = sessions.associate { it.key to (parseTime(it.updatedAt)?.toEpochMilli() ?: 0L) }
     return sessions
         .groupBy { it.machineId }

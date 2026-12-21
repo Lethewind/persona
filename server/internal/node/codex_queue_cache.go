@@ -31,17 +31,7 @@ func (n *Node) codexQueuedTexts(threadID string) []string {
 }
 
 func (n *Node) codexTerminalQueueDispatch(ctx context.Context, id, kind string) (bool, error) {
-	if kind != "codex" {
-		return false, nil
-	}
-	route, routed := sessionRouteFrom(ctx)
-	if !routed || route.Kind != proto.SessionRouteTerminal {
-		return false, nil
-	}
-	if _, err := n.paneForRoute(id, route); err != nil {
-		return false, err
-	}
-	return n.codexBusyAppServerRoute(id), nil
+	return n.cdxDriver().CodexTerminalQueueDispatch(ctx, id, kind)
 }
 
 func (n *Node) codexBusyAppServerRoute(id string) bool {

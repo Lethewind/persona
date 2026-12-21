@@ -1,6 +1,6 @@
 {
   "name": "schedule_routine",
-  "description": "Create/edit routine (`id`: list_followups). `time`+`weekdays` or 5-field `cron` in the user's zone (\u003e=5m; aliases; 0/7=Sun; Vixie OR; no seconds/@every/TZ=; check next runs).\n\nInherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (\"\"=clear; tracks progress/stalls). `page_id`: immutable dashboard; options enforced. Recurring writes need a card unless `user_requested` (verified) or `autonomous`; pause/delete need none.",
+  "description": "Create/edit routine (`id`: list_followups). `time` (HH:MM 24h)+`weekdays` (1=Mon-7=Sun; omit=daily) or `cron` (5-field or @hourly/@daily/@weekly/@monthly/@yearly) in the user's zone (≥5m; 0/7=Sun; Vixie OR; no seconds/@every/TZ=; check next runs). Inherits Main launcher/model/effort (`launcher` empty=Main; `model` id, empty=default); `tier` (role) replaces them. `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (\"\"=clear; tracks progress/stalls). `page_id` (pg_): immutable dashboard; options enforced. `report`: daily north-star lines. `until`: RFC3339 or 30m/2h/1d; null clears. `run_if`: owner-approved pre-run shell check (0 runs/1 skips; null removes). Recurring writes need a card unless `user_requested` or `autonomous`; pause/delete need none. Clear a resolved current radar alert: only `id`, `ack_alert` (row's alert_id), optional audit `ack_note`; responsible supervisor only; later occurrences alert again.",
   "input_schema": {
     "type": "object",
     "properties": {
@@ -8,8 +8,7 @@
         "type": "string"
       },
       "page_id": {
-        "type": "string",
-        "description": "pg_ page"
+        "type": "string"
       },
       "fresh_each_run": {
         "type": "boolean"
@@ -37,8 +36,7 @@
         "type": "string"
       },
       "time": {
-        "type": "string",
-        "description": "HH:MM (24h)"
+        "type": "string"
       },
       "weekdays": {
         "type": "array",
@@ -46,19 +44,16 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 7
-        },
-        "description": "1=Mon-7=Sun; omit=daily"
+        }
       },
       "cron": {
-        "type": "string",
-        "description": "5-field cron or @hourly/@daily/@weekly/@monthly/@yearly"
+        "type": "string"
       },
       "enabled": {
         "type": "boolean"
       },
       "report": {
-        "type": "boolean",
-        "description": "daily north-star lines"
+        "type": "boolean"
       },
       "push": {
         "type": "string",
@@ -75,7 +70,7 @@
           "worthy",
           "every"
         ],
-        "description": "off (default)/worthy/every"
+        "description": "default off"
       },
       "inbox_source": {
         "type": "string",
@@ -84,14 +79,14 @@
       },
       "inbox_folder": {
         "type": "string",
-        "description": "folder (\"\"=default; omit=keep)"
+        "description": "\"\"=default; omit=keep"
       },
       "delivery": {
         "type": [
           "object",
           "null"
         ],
-        "description": "Feishu result thread (ids from context); omit=DM",
+        "description": "Feishu result thread from context (oc_ chat_id; omt_ or om_ root thread_id); omit=DM",
         "required": [
           "channel",
           "chat_id",
@@ -105,12 +100,10 @@
             ]
           },
           "chat_id": {
-            "type": "string",
-            "description": "oc_ chat id"
+            "type": "string"
           },
           "thread_id": {
-            "type": "string",
-            "description": "omt_ thread or om_ root"
+            "type": "string"
           }
         }
       },
@@ -119,7 +112,6 @@
           "object",
           "null"
         ],
-        "description": "owner-approved pre-run shell check (0 runs/1 skips; null removes)",
         "properties": {
           "command": {
             "type": "string",
@@ -149,22 +141,19 @@
         "type": [
           "string",
           "null"
-        ],
-        "description": "RFC3339 or 30m/2h/1d; null clears"
+        ]
       },
       "catch_up_window_minutes": {
         "type": "integer",
         "minimum": 0,
         "maximum": 1440,
-        "description": "daily/cron: max late minutes (0=30m; 30-1440); one latest run only; omit=keep"
+        "description": "daily/cron: max late minutes (0=30m; 30-1440); latest run only; omit=keep"
       },
       "launcher": {
-        "type": "string",
-        "description": "own launcher; empty=Main"
+        "type": "string"
       },
       "model": {
-        "type": "string",
-        "description": "model id; empty=default"
+        "type": "string"
       },
       "effort": {
         "type": "string",
@@ -177,8 +166,14 @@
         ]
       },
       "tier": {
+        "type": "string"
+      },
+      "ack_alert": {
+        "type": "string"
+      },
+      "ack_note": {
         "type": "string",
-        "description": "role; replaces launcher/model/effort"
+        "maxLength": 300
       }
     }
   }

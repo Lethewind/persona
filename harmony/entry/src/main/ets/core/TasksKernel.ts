@@ -233,6 +233,7 @@ export interface TasksKernelLinkItem {
 export interface TasksKernelAskOption {
   readonly label: string;
   readonly leads_to: string;
+  readonly execution_permission?: Record<string, Object>;
 }
 
 export interface TasksKernelAskInfo {
@@ -709,13 +710,21 @@ export function buildCoreTaskSeenRequest(id: string, seen: boolean, manager?: st
 
 export function buildCoreTaskAcceptRequest(
   id: string,
-  input: { readonly asked_at: string; readonly option?: string; readonly response?: string },
+  input: {
+    readonly asked_at: string;
+    readonly option?: string;
+    readonly response?: string;
+    readonly execution_mode?: string;
+    readonly execution_revision?: string;
+  },
   manager?: string
 ): TasksKernelHttpRequest {
   const body: Record<string, Object> = {};
   body['asked_at'] = input.asked_at;
   if (input.option !== undefined) body['option'] = input.option;
   if (input.response !== undefined) body['response'] = input.response;
+  if (input.execution_mode) body['execution_mode'] = input.execution_mode;
+  if (input.execution_revision) body['execution_revision'] = input.execution_revision;
   return {
     path: '/api/v1/tasks/' + enc((id || '').trim()) + '/accept',
     method: 'POST',
@@ -1036,7 +1045,12 @@ export function parseCoreTaskDetailResponse(
     const optObj = asObj(rawOpt);
     const label = asStr(optObj, 'label').trim();
     if (label) {
-      askOptions.push({ label, leads_to: asStr(optObj, 'leads_to').trim() });
+      const execRaw = asObj(optObj?.['execution_permission']);
+      askOptions.push({
+        label,
+        leads_to: asStr(optObj, 'leads_to').trim(),
+        execution_permission: execRaw ? execRaw : undefined
+      });
     }
   }
   const askLinks = extractTaskAskDeliverables(askObj, id);

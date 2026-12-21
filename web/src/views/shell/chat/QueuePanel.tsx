@@ -497,6 +497,7 @@ function QueuePanelBody({
     if (inFlight.current !== null) return;
     const targetMid = session.machine_id;
     const targetSid = session.session_id;
+    const targetManager = session.manager;
     const targetSendNow = onSendNow;
     const targetAgent = agent;
     const affected = (r: Row) => sendsOne ? r === nextInput : canSend(r);
@@ -504,7 +505,7 @@ function QueuePanelBody({
     void run(row.id, async (ctx) => {
       try {
         if (targetSendNow) await targetSendNow();
-        else if (!await sendQueuedNow(targetMid, targetSid)) return false; // kept queued behind the background work
+        else if (!await sendQueuedNow(targetMid, targetSid, targetManager)) return false; // kept queued behind the background work
       } catch (e) {
         ctx.notifyIfSameSession(t("chat-queuepanel.send_now_failed", { error: errorText(e) }), "error");
         return false;

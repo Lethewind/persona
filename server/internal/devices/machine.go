@@ -92,8 +92,9 @@ type Machine struct {
 	ctx   context.Context
 	stop  context.CancelFunc
 
-	spooled   spoolSeen        // spool_ids of what a resident node replayed (spooldedupe.go)
-	readSched readPriorityGate // per-machine foreground read/watch priority over bulk backfill
+	spooled     spoolSeen        // spool_ids of what a resident node replayed (spooldedupe.go)
+	readSched   readPriorityGate // per-machine foreground read/watch priority over bulk backfill
+	capManifest capManifestState // cached read-only capability manifest (capability_manifest.go)
 
 	mu   sync.Mutex
 	peer *rpc.Peer
@@ -172,6 +173,12 @@ type Machine struct {
 	stateWriterOnce sync.Once
 	stateWriter     *nodeStateWriter
 	stateWriterMu   sync.Mutex // guards stateWriter for state.load, which reads it off the read loop
+	// claudeDirsWriterOnce/claudeDirsWriter coalesce claude.dirs writes behind a dirty-bit backoff worker.
+	claudeDirsWriterOnce sync.Once
+	claudeDirsWriter     *claudeDirsWriter
+	claudeDirsWriterMu   sync.Mutex
+	// connEpoch advances on every m.serve connection to fence stale metrics and versioned state puts.
+	connEpoch atomic.Uint64
 	// eventQueueOnce/eventQueue move all non-stream node events off Peer.Serve's read loop onto one
 	// ordered worker goroutine per Machine (machine_event_queue.go, #18578).
 	eventQueueOnce  sync.Once
@@ -253,6 +260,7 @@ type Machine struct {
 	routeRev  uint64 // the serving connection's route generation, for late probes and callbacks
 	uid       string
 	next      *nodeConn
+	liveConns map[*nodeConn]struct{}
 	parked    string
 	svc       serviceState
 	// attWake wakes a service machine's sender of the "Needs you" summary (attentionLoop); one wake waits at most.
@@ -263,6 +271,11 @@ func newMachine(d *Devices, cfg MachineConfig) *Machine {
 	m := &Machine{cfg: cfg, d: d, watched: map[string]bool{}, lastSeq: map[string]int{}, kick: make(chan struct{}, 1),
 		timings: defaultTailcatTimings, deployRetry: 2 * time.Second, deployIdleLogEvery: deployIdleLogEvery, reconnectGrace: reconnectGrace,
 		linkUp: make(chan struct{}, 1), first: make(chan struct{}), attWake: make(chan struct{}, 1), storeWait: nodeStoreWait}
+	if d != nil {
+		if floor := d.metrics.activeEpochOf(cfg.ID); floor > 0 {
+			m.connEpoch.Store(floor)
+		}
+	}
 	m.setName(cfg.Name)
 	if dial := d.opts.DialNode; dial != nil {
 		m.dialNode = dial(cfg.ID)
@@ -274,6 +287,20 @@ func newMachine(d *Devices, cfg MachineConfig) *Machine {
 		m.err = "waiting for the connector"
 	}
 	return m
+}
+
+// advanceConnEpoch raises connEpoch to at least floor so a replacement Machine starts
+// strictly ahead of any previously observed connection epoch for the same machine ID.
+func (m *Machine) advanceConnEpoch(floor uint64) {
+	for {
+		cur := m.connEpoch.Load()
+		if cur >= floor {
+			return
+		}
+		if m.connEpoch.CompareAndSwap(cur, floor) {
+			return
+		}
+	}
 }
 
 // sameConfig: a and b are the same entry but perhaps for the name, which a running machine takes as it is (rename).
@@ -970,6 +997,13 @@ func (m *Machine) callOnce(ctx context.Context, method string, params any, out a
 			method = nodeproto.SourceSend
 		}
 	}
+	if gate := m.d.opts.SideEffectGate; gate != nil && !isReadOnlyDeviceMethod(method) {
+		releaseGate, gerr := gate.Acquire(ctx, "devices:"+method)
+		if gerr != nil {
+			return rpc.NotSent(gerr)
+		}
+		defer releaseGate()
+	}
 	if dial, ok := params.(devicewire.PortDial); method == devicewire.MethodPortDial && ok && dial.ID != "" {
 		return m.callPortDial(ctx, p, dial, out)
 	}
@@ -978,6 +1012,30 @@ func (m *Machine) callOnce(ctx context.Context, method string, params any, out a
 		return reconnectingNotSent(err)
 	}
 	return err
+}
+
+func isReadOnlyDeviceMethod(method string) bool {
+	if method == "manager.handover" || strings.HasPrefix(method, "manager.handover.") {
+		return false
+	}
+	if devicewire.IsReadCallMethod(method) {
+		return true
+	}
+	switch method {
+	case "ping", proto.MethodDebugTraceQuery, "telemetry.spans",
+		"sessions.history", "sessions.exists", "session.item", "session.image",
+		"session.skills", "session.echo_status",
+		"herdr.server.status", "herdr.sessions.list",
+		"launchers.list", "launchers.models", "start.status",
+		"machine.diagnose", "machine.storage.usage",
+		"fs.list", "fs.read", "fs.stat", "fs.task.list",
+		"task.workspace.capabilities", "update.inventory", "usage.windows",
+		"agentbot.roster", "agentbot.items", "agentbot.describe", "agentbot.history",
+		"clipboard.get", "preview.servers",
+		"assistant.segment.check", "assistant.segment.receipt":
+		return true
+	}
+	return false
 }
 
 // taskExecutionParams selects the protocol before the first send to the connected node.
@@ -1255,7 +1313,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 	if m.onNetStreamEvent(event, params) {
 		return // tunnel stream events (net-*) stay in the manager bridge (net_bridge.go)
 	}
-	if event == "hook.event" && m.spooled.repeat(params) {
+	if event == "hook.event" && m.repeatHookEvent(params) {
 		return // replayed twice by a resident node (spooldedupe.go)
 	}
 	var patchedList []proto.Session
@@ -1310,7 +1368,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 				m.listBase.take(list, raws, patched)
 			}
 			if m.setSessionsEvent(list, !incomplete) {
-				if raw, err := json.Marshal(map[string]any{"sessions": list}); err == nil {
+				if raw, err := json.Marshal(sessionEventPayload(list, !incomplete)); err == nil {
 					params = raw
 				}
 			}
@@ -1352,22 +1410,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 			m.mu.Unlock()
 		}
 	case "state.put":
-		var p struct {
-			SessionID string         `json:"session_id"`
-			State     db.NodeSession `json:"state"`
-		}
-		if json.Unmarshal(params, &p) != nil || p.SessionID == "" {
-			devicewire.ShareCreationLog(m.d.logf, "", "manager_persist", "invalid_state")
-			return
-		}
-		if hasCreationReceiptField(p.State) {
-			received := "received_without_receipt"
-			if p.State.CreationID != "" && p.State.Incarnation != "" {
-				received = "received_with_receipt"
-			}
-			devicewire.ShareCreationLog(m.d.logf, p.SessionID, "manager_persist", received)
-		}
-		m.persistNodeState(p.SessionID, p.State)
+		m.onStatePutForEpoch(0, params)
 		return // the manager's alone
 	case proto.EventModeSet:
 		m.onModeSet(params)
@@ -1404,6 +1447,12 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 			m.forgetIfStopped()
 		}
 		return
+	case proto.EventLiveRate:
+		if !m.stopped() {
+			m.d.onLiveRate(m.cfg.ID, params, time.Now())
+			m.forgetIfStopped()
+		}
+		return
 	}
 	if strings.HasPrefix(event, "net.") {
 		return // net.* events belong solely to the manager
@@ -1414,12 +1463,31 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 	m.d.forward(m.cfg.ID, event, params)
 }
 
-// nodeStoreWait bounds a store call a node's event makes on its connection's read loop (state.put, claude.dirs):
-// while Postgres does not answer, the loop would read nothing else of the node, replies to the manager's calls
-// included. A write given up stays lost until the node sends it again, which it does not do on reconnect: a session's
-// state when it next changes (a node restarted before that loads the hub's rows without it), its config dirs when it
-// sees one it had not seen since it started or one is unblocked. Each machine copies it (Machine.storeWait), so a test
-// shortens it on its own machine.
+func (m *Machine) onStatePutForEpoch(mgrEpoch uint64, params json.RawMessage) {
+	var p struct {
+		SessionID string         `json:"session_id"`
+		State     db.NodeSession `json:"state"`
+		Version   uint64         `json:"version,omitempty"`
+		ConnEpoch uint64         `json:"conn_epoch,omitempty"`
+	}
+	if json.Unmarshal(params, &p) != nil || p.SessionID == "" {
+		devicewire.ShareCreationLog(m.d.logf, "", "manager_persist", "invalid_state")
+		return
+	}
+	if hasCreationReceiptField(p.State) {
+		received := "received_without_receipt"
+		if p.State.CreationID != "" && p.State.Incarnation != "" {
+			received = "received_with_receipt"
+		}
+		devicewire.ShareCreationLog(m.d.logf, p.SessionID, "manager_persist", received)
+	}
+	m.persistNodeStateVersioned(p.SessionID, p.State, mgrEpoch, p.ConnEpoch, p.Version)
+}
+
+// nodeStoreWait bounds each Store attempt for node state/claude.dirs persistence and the bare/shutdown inline
+// fallback. Live Machines enqueue state.put and claude.dirs onto bounded async dirty-bit writers (with node-side
+// reconnect resync) so transient Postgres stalls never block the RPC read loop or silently drop updates. Each machine
+// copies it (Machine.storeWait), so tests can shorten it on their own machine.
 const nodeStoreWait = 10 * time.Second
 
 // storeCtx is the context of a store call a node event makes: not the machine's (the last put of a machine being let
@@ -1460,6 +1528,12 @@ func (m *Machine) onRequest(ctx context.Context, method string, params json.RawM
 	case "state.load":
 		m.awaitQueuedEvents(ctx) // flush prior queued events (including state.put) before awaiting stateWriter (#18578)
 		m.awaitQueuedStates(ctx) // read what the node put before it (machine_state_writer.go, #17974)
+		releaseLoad, acqErr := m.d.acquireStateLoad(ctx, nil)
+		if acqErr != nil {
+			return nil, acqErr
+		}
+		defer releaseLoad()
+		bgCtx := db.Background(ctx)
 		// Older managers ignore this selector and return the same sessions envelope.
 		var q struct {
 			ID string `json:"stop_session_id"`
@@ -1468,7 +1542,7 @@ func (m *Machine) onRequest(ctx context.Context, method string, params json.RawM
 			if store, ok := m.d.opts.Store.(interface {
 				NodeSessionStop(context.Context, string, string) (db.NodeSession, bool, error)
 			}); ok {
-				row, found, err := store.NodeSessionStop(ctx, m.cfg.ID, q.ID)
+				row, found, err := store.NodeSessionStop(bgCtx, m.cfg.ID, q.ID)
 				if err != nil {
 					return nil, err
 				}
@@ -1482,28 +1556,33 @@ func (m *Machine) onRequest(ctx context.Context, method string, params json.RawM
 		out := map[string]db.NodeSession{}
 		if s, ok := m.d.opts.Store.(nodeStateStore); ok {
 			var err error
-			if out, err = s.NodeSessions(ctx, m.cfg.ID); err != nil {
+			if out, err = s.NodeSessions(bgCtx, m.cfg.ID); err != nil {
 				return nil, err
 			}
 		}
-		answer := map[string]any{"sessions": out}
+		slSnap, slErr := m.d.stopLossSnapshotForMachine(bgCtx, m.cfg.ID)
+		if slErr != nil {
+			return nil, slErr
+		}
+		answer := map[string]any{"sessions": out, "stop_loss": slSnap}
 		var request struct {
 			AgyIdleQuotas bool `json:"agy_idle_quotas"`
 		}
 		if store, ok := m.d.opts.Store.(agyIdleQuotaStore); ok && json.Unmarshal(params, &request) == nil && request.AgyIdleQuotas {
-			quotas, err := m.loadAgyIdleQuotas(ctx, store)
+			quotas, err := m.loadAgyIdleQuotas(bgCtx, store)
 			if err != nil {
 				return nil, err
 			}
 			answer["agy_idle_quotas"] = quotas
 		}
-		if m.personaSessionFilter(ctx) {
-			ids, err := m.olderPersonaStarts(ctx)
+		if m.personaSessionFilter(bgCtx) {
+			ids, err := m.olderPersonaStarts(bgCtx)
 			if err != nil {
 				return nil, err
 			}
 			answer["older_persona_starts"] = ids
 		}
+		m.hydrateSpoolDedupe(bgCtx) // hydrate before state.load unblocks node replaySpool
 		return answer, nil
 	case "usage.features": // what this manager keeps of the usage a node meters (usage_projects.go)
 		// temp_dirs: a temporary folder by its path, resolved like any directory (#16827), not only as :temp.
@@ -1531,25 +1610,7 @@ func (m *Machine) onRequest(ctx context.Context, method string, params json.RawM
 	}
 	if method == "notify" {
 		if id := spoolID(params); id != "" { // replayed by a resident node (spooldedupe.go)
-			dup, busy := m.spooled.begin(id)
-			switch {
-			case dup:
-				return map[string]any{"sent": true, "duplicate": true}, nil
-			case busy: // the last try is still with the hub: this one is not sent, nor taken for sent
-				return nil, &rpc.Error{Code: nodeproto.ErrSpoolBusy, Message: "this notification is still being sent"}
-			}
-			out, err := m.passOn(ctx, method, params)
-			// Remembered once the hub took it, and also once it went out to the hub and the link dropped before the
-			// answer (rpc.ErrDropped): the hub may have pushed it, and it does not tell a repeat itself, so a try
-			// again would push it twice (at most once). Anything else failed is tried again.
-			dropped := errors.Is(err, rpc.ErrDropped)
-			m.spooled.end(id, err == nil || dropped)
-			if err != nil && !dropped && ctx.Err() == nil && (!m.d.busUp() || errors.Is(err, rpc.ErrClosed)) {
-				// It never reached the hub: this manager has no connection to it now. The node keeps it, counting no
-				// try.
-				return nil, &rpc.Error{Code: nodeproto.ErrHubAway, Message: "the manager cannot reach the hub now"}
-			}
-			return out, err
+			return m.handleSpooledNotify(ctx, id, method, params)
 		}
 	}
 	if method == "interaction.create" {

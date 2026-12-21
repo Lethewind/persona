@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -14,19 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 )
-
-func prepareAssistantForTest(t *testing.T, n *Node, dir string, connectors []string, clis map[string]string) string {
-	t.Helper()
-	params, err := json.Marshal(map[string]any{"dir": dir, "claude_md": "# Example", "connectors": connectors, "clis": clis})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := n.handle(context.Background(), "assistant.prepare", params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out.(map[string]any)["cwd"].(string)
-}
 
 func TestAssistantPreparePerDirectory(t *testing.T) {
 	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())

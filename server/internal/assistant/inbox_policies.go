@@ -266,16 +266,13 @@ func (s *Service) inboxPolicyRoutes() {
 		if err != nil {
 			return nil, err
 		}
-		saved.SourceName = s.inbox.sourceName(saved.Source)
+		saved.SourceName, saved.CreatedByExtension = s.inbox.sourceName(saved.Source), inboxcontext.ShownCreator(ctx, saved.CreatedByExtension)
 		return map[string]any{"policy": saved, "applied": applied}, nil
 	}
 	s.handle("GET /api/v1/inbox/policies", func(w http.ResponseWriter, r *http.Request) {
-		inboxcontext.ServeInboxRuleList(inboxVisGate(s), w, r, "policies",
-			func(visCfg *assistantwire.InboxVisibilityConfig, allowed map[string]bool, ext bool) []InboxPolicy {
-				return inboxcontext.FilterVisibleRules(s.listedPolicies(), ext, s.inbox.mu.Lock, s.inbox.mu.Unlock,
-					func() func(string, string) bool { return inboxVisibleGroupChatsLocked(&s.inbox, visCfg) },
-					func(p InboxPolicy) (string, string, string) { return p.Source, p.Tag, p.Value }, visCfg, allowed)
-			})
+		inboxcontext.ServeInboxRuleList(inboxVisGate(s), w, r, "policies", s.listedPolicies, &s.inbox.mu, s.inbox.visibleGroupChatsLocked,
+			func(p *InboxPolicy) (string, string, string) { return p.Source, p.Tag, p.Value },
+			func(p *InboxPolicy) *string { return &p.CreatedByExtension })
 	})
 	s.handle("POST /api/v1/inbox/policies", func(w http.ResponseWriter, r *http.Request) {
 		type policyIn struct {

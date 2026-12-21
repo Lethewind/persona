@@ -65,15 +65,15 @@ func TestCheckQuestionsNamesTheQuestion(t *testing.T) {
 }
 
 func TestCheckAskUserExemptionsAndRawFields(t *testing.T) {
-	complete := []byte(`{"prior_decision":"none","new_context":"new facts","questions":[{"recommend":"Yes"}]}`)
+	complete := []byte(`{"prior_decision":"none","new_context":"new facts","questions":[{"question":"Proceed?","recommend":"Yes"}]}`)
 	if err := CheckAskUser(complete, "owner", ""); err != nil {
 		t.Fatalf("complete owner ask rejected: %v", err)
 	}
 	for _, raw := range [][]byte{
-		[]byte(`{"new_context":"new facts","questions":[{"recommend":"Yes"}]}`),
-		[]byte(`{"prior_decision":"none","questions":[{"recommend":"Yes"}]}`),
+		[]byte(`{"new_context":"new facts","questions":[{"question":"Proceed?","recommend":"Yes"}]}`),
+		[]byte(`{"prior_decision":"none","questions":[{"question":"Proceed?","recommend":"Yes"}]}`),
 		[]byte(`{"prior_decision":"none","new_context":"new facts","questions":[{}]}`),
-		[]byte(`{"prior_decision":"  ","new_context":"\n","questions":[{"recommend":""}]}`),
+		[]byte(`{"prior_decision":"  ","new_context":"\n","questions":[{"question":"Proceed?","recommend":""}]}`),
 	} {
 		if err := CheckAskUser(raw, "owner", ""); err == nil {
 			t.Fatalf("incomplete owner ask passed: %s", raw)
@@ -159,7 +159,7 @@ func TestContextRenderingKeepsHistoricalText(t *testing.T) {
 }
 
 func TestCheckAskUserRejectsARecommendationThatIsNotAnOptionLabel(t *testing.T) {
-	raw := []byte(`{"prior_decision":"none","new_context":"new facts","questions":[{"recommend":"Yes, with a canary","options":[{"label":"Yes"},{"label":"No"}]}]}`)
+	raw := []byte(`{"prior_decision":"none","new_context":"new facts","questions":[{"question":"Proceed?","recommend":"Yes, with a canary","options":[{"label":"Yes"},{"label":"No"}]}]}`)
 	err := CheckAskUser(raw, "owner", "")
 	if err == nil || !strings.Contains(err.Error(), "exact label") {
 		t.Fatalf("error = %v, want an exact-label refusal", err)

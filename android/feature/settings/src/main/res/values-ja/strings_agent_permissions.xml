@@ -1,0 +1,28 @@
+<resources>
+    <string name="settings_agent_perm_default_header">Agent の既定の権限</string>
+    <string name="settings_agent_perm_default_row">既定モード</string>
+    <string name="settings_agent_perm_default_caption">新しい Agent と既定に従うロールに適用されます。各 Agent 組み込みの権限モードを使います。</string>
+    <string name="settings_agent_perm_supervision_header">確認リクエストの担当者</string>
+    <string name="settings_agent_perm_supervision_row">確認リクエストの扱い</string>
+    <string name="settings_agent_perm_supervision_main_only">メインチャットのタスクは監督、その他はあなた</string>
+    <string name="settings_agent_perm_supervision_supervised">監督付きタスクを先に処理、その他はあなた</string>
+    <string name="settings_agent_perm_supervision_all">すべて監督が先に処理を試みる</string>
+    <string name="settings_agent_perm_supervision_off">常に直接あなたに確認する</string>
+    <string name="settings_agent_perm_supervision_caption">実行中の Agent からの確認リクエストを監督が先に処理するか、直接あなたに送るかを決めます。</string>
+    <string name="settings_agent_perm_roles_header">ロールの権限</string>
+    <string name="settings_agent_perm_role_follows">既定に従う · %1$s</string>
+    <string name="settings_agent_perm_role_exception">例外</string>
+    <string name="settings_agent_perm_role_stricter">既定より厳格</string>
+    <string name="settings_agent_perm_role_follow_default">既定に従う</string>
+    <string name="settings_agent_perm_role_readonly">読み取り専用ロール</string>
+    <string name="settings_agent_perm_persona_header">Persona 自身の権限</string>
+    <string name="settings_agent_perm_persona_row">Persona の既定の権限</string>
+    <string name="settings_agent_perm_persona_unset">未設定</string>
+    <string name="settings_agent_perm_persona_unset_warning">Persona 自身の既定の権限が未設定です。新しい Persona の会話のモードを選択してください。</string>
+    <string name="settings_agent_perm_persona_caption">派出した Agent とは別に、Persona 自身の会話の権限を設定します。</string>
+    <string name="settings_agent_perm_conflict">他の端末で設定が変更されました。最新の値を読み込みました。</string>
+    <string name="settings_agent_perm_save_failed">権限設定を保存できませんでした。</string>
+    <string name="settings_agent_perm_sheet_role_title">ロールの権限：%1$s</string>
+    <string name="settings_agent_perm_sheet_default_title">Agent の既定の権限</string>
+    <string name="settings_agent_perm_sheet_persona_title">Persona の既定の権限</string>
+</resources>

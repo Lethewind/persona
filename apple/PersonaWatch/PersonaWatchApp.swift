@@ -1268,6 +1268,10 @@ struct WatchInboxItemView: View {
                 if item.connector != nil {
                     Text("Reply on Your iPhone").font(.footnote).foregroundStyle(.tertiary)
                 } else if let draft {
+                    if let publisher = WatchInboxText.replyPublisher(for: draft, in: item) {
+                        Text("Suggested by \(publisher)")
+                            .font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
                     Text(draft)
                         .font(.footnote)
                         .padding(Theme.Watch.bubblePadding)

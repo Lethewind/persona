@@ -1041,15 +1041,17 @@ public nonisolated struct TodoDecisionOption: Codable, Hashable, Sendable {
     public var label: String
     public var leadsTo: String
     public var grantsExecute: Bool?
+    public var executionPermission: TodoExecutionPermission?
     /// The owner's explicit option confirms an external deployment or release is live; used as an owner-attested
     /// deployment proof for the delivery gate.
     public var attestsDelivery: Bool?
 
-    public init(id: TodoDecisionOptionID? = nil, label: String = "", leadsTo: String = "", grantsExecute: Bool? = nil, attestsDelivery: Bool? = nil) {
+    public init(id: TodoDecisionOptionID? = nil, label: String = "", leadsTo: String = "", grantsExecute: Bool? = nil, executionPermission: TodoExecutionPermission? = nil, attestsDelivery: Bool? = nil) {
         self.id = id
         self.label = label
         self.leadsTo = leadsTo
         self.grantsExecute = grantsExecute
+        self.executionPermission = executionPermission
         self.attestsDelivery = attestsDelivery
     }
 
@@ -1058,6 +1060,7 @@ public nonisolated struct TodoDecisionOption: Codable, Hashable, Sendable {
         case label
         case leadsTo = "leads_to"
         case grantsExecute = "grants_execute"
+        case executionPermission = "execution_permission"
         case attestsDelivery = "attests_delivery"
     }
 
@@ -1067,6 +1070,7 @@ public nonisolated struct TodoDecisionOption: Codable, Hashable, Sendable {
         self.label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
         self.leadsTo = (try? c.decodeIfPresent(String.self, forKey: .leadsTo)) ?? ""
         self.grantsExecute = try? c.decodeIfPresent(Bool.self, forKey: .grantsExecute)
+        self.executionPermission = try? c.decodeIfPresent(TodoExecutionPermission.self, forKey: .executionPermission)
         self.attestsDelivery = try? c.decodeIfPresent(Bool.self, forKey: .attestsDelivery)
     }
 }

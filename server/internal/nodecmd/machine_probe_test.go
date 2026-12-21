@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -161,5 +162,31 @@ func TestMachinesExecIsBound(t *testing.T) {
 	var re *rpc.Error
 	if _, err := call(context.Background(), "machines.exec", json.RawMessage(`{"machine_id":"m"}`)); !errors.As(err, &re) || re.Code != "invalid_params" {
 		t.Fatalf("machines.exec without a command: %v, want invalid_params", err)
+	}
+}
+
+func TestMachineCapabilityManifestIsBoundAndNegotiated(t *testing.T) {
+	if !slices.Contains(nodeproto.Announced, nodeproto.MachineCapabilityManifest) {
+		t.Fatal("nodeproto.Announced lacks machine.capability_manifest")
+	}
+	if !slices.Contains(proto.Features, proto.FeatureMachineCapabilityManifest) {
+		t.Fatal("proto.Features lacks machine.capability_manifest")
+	}
+	if !devicewire.IsReadCallMethod(proto.MethodMachineCapabilityManifest) {
+		t.Fatal("devicewire.ReadCallMethods lacks machine.capability_manifest")
+	}
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
+	call := probeCall(t.TempDir())
+	if _, err := call(context.Background(), proto.MethodMachineCapabilityManifest, json.RawMessage(`{"refresh":"bad"}`)); err == nil {
+		t.Fatal("expected malformed params error")
+	}
+	out, err := call(context.Background(), proto.MethodMachineCapabilityManifest, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("machine.capability_manifest: %v", err)
+	}
+	rep, ok := out.(proto.MachineCapabilityManifest)
+	if !ok || rep.SchemaVersion != proto.CapabilityManifestSchemaV1 || rep.OS != runtime.GOOS {
+		t.Fatalf("unexpected manifest reply: %#v", out)
 	}
 }

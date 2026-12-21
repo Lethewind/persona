@@ -49,11 +49,8 @@ var (
 	forcedReplyRoutes     = inboxsend.ForcedLegacyReplyRoutes
 )
 
-// validReplyRoute is the root forwarder of inboxsend.ValidLegacyReplyRoute (#34788, Lane I1).
-func validReplyRoute(route string) bool {
-	return inboxsend.ValidLegacyReplyRoute(route)
-}
-
+// validReplyRoute was the root forwarder of inboxsend.ValidLegacyReplyRoute (#34788, Lane I1);
+// callers now use the shared rule directly.
 // validReplyPolicyConfig is the root forwarder of
 // inboxsend.ValidLegacyReplyPolicyConfig (#34788, Lane I1).
 func validReplyPolicyConfig(cfg *assistantwire.InboxReplyPolicyConfig) bool {

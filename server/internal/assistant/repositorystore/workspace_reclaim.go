@@ -42,6 +42,9 @@ func (d *Store) ReclaimCandidates(ctx context.Context, manager string, window ta
 			if err := json.Unmarshal(raw, &r); err != nil {
 				return err
 			}
+			if r.ReclaimPaused(closed) {
+				continue
+			}
 			r.InferLegacyOrigins()
 			r.Revision = revision
 			candidates = append(candidates, taskworkspace.NewReclaimCandidate(r, closed))
@@ -91,7 +94,7 @@ func (d *Store) claimWorkspaceReclaim(ctx context.Context, candidate taskworkspa
 			return err
 		}
 		_, closedAt := candidate.Snapshot()
-		eligible := window.Includes(closedAt)
+		eligible := window.Includes(closedAt) && !r.ReclaimPaused(closedAt)
 		if selected != nil {
 			var currentEpoch int64
 			if err := tx.QueryRow(ctx, `SELECT reopen_epoch FROM todos WHERE id=$1`, r.Plan.Source.TodoID).Scan(&currentEpoch); err != nil {
@@ -99,7 +102,7 @@ func (d *Store) claimWorkspaceReclaim(ctx context.Context, candidate taskworkspa
 			}
 			eligible = currentEpoch == reopenEpoch && !closedAt.After(window.Cutoff) && r.ReclaimClaim == nil
 		}
-		if !eligible || len(r.Uses) != 0 || r.NodeOperationID != "" && r.NodeOperationID != r.OperationID {
+		if !eligible || !r.OnlyLaunchUses() || r.NodeOperationID != "" && r.NodeOperationID != r.OperationID {
 			return workspaceProblem("not_ready", r.OperationID)
 		}
 		if r.ReclaimClaim != nil && r.ReclaimClaim.Attempt < 0 {
@@ -150,25 +153,8 @@ func (d *Store) SaveWorkspaceReclaim(ctx context.Context, candidate taskworkspac
 		if err != nil {
 			return err
 		}
-		r.ReclaimError = reply.Error
-		if r.ReclaimClaim != nil && reply.ReclaimAttempt == taskworkspace.ClaimAttempt(*r) &&
-			reply.OperationID == r.OperationID && reply.NodeOperationID == r.OperationID && reply.WorkspaceID == r.WorkspaceID &&
-			reply.InputDigest == r.InputDigest && reply.Plan.Digest == r.Plan.Digest {
-			r.State = string(r.ReclaimClaim.PriorState)
-			if reply.Cleanup != nil {
-				if err := taskworkspace.ValidateCleanup(reply); err != nil {
-					r.ReclaimError = taskworkspace.Failure("result_mismatch", "reclaim", r.OperationID, "", r.Plan.RootPath)
-				} else {
-					r.Repositories, r.Cleanup = reply.Repositories, reply.Cleanup
-					r.State = "cancelled"
-					if reply.State == "removed" && reply.Cleanup.Removed {
-						r.State = "removed"
-					}
-				}
-			}
-			r.NodeOperationID, r.ReclaimClaim = reply.NodeOperationID, nil
-			r.Revision++
-		}
+		_, closed := candidate.Snapshot()
+		r.ApplyReclaimReply(closed, reply)
 		return writeTaskWorkspace(ctx, tx, r)
 	})
 }

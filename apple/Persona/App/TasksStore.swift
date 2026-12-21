@@ -358,7 +358,7 @@ final class TasksStore {
 
     func received(_ plan: TaskPlan) {
         if plans[plan.id] != plan { plans[plan.id] = plan }
-        if plan.state != .open { planOverlaps[plan.id] = nil }
+        if !plan.isPendingStart { planOverlaps[plan.id] = nil }
         // A plan can name a to-do whose `todos` notification is still in the delayed/backoff path: fetch it now.
         for task in plan.tasks {
             if let id = task.todoID, todoStore.byID[id] == nil {
@@ -810,6 +810,11 @@ final class TasksStore {
             guard generation == ticket else { return false }
             Haptics.success()
             return true
+        } catch let apiError as APIError where apiError.code == TodoAskRefusal.executionPermissionChanged {
+            guard generation == ticket else { return false }
+            showToast(Toast(String(localized: "Retry paused because the confirmed permissions can’t be verified. Review the launch settings before retrying."), style: .info))
+            reloadTodos(api: injected)
+            return false
         } catch {
             guard generation == ticket else { return false }
             showToast(Toast(String(localized: "Couldn't start it again: \(error.localizedDescription)"), style: .error))
@@ -887,21 +892,41 @@ final class TasksStore {
         return model.api?.manager(model.feedManager(of: plan.conversation, group: model.hub?.group ?? ""))
     }
 
+    enum PlanStartResult: Equatable, Sendable {
+        case started, overlap, permissionChanged, failed
+    }
+
+    func previewPlanPermissions(_ plan: TaskPlan, edits: [PlanTask]? = nil,
+                                api injected: APIClient? = nil) async throws -> PlanPermissionReview {
+        guard let api = injected ?? client(for: plan) else {
+            throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]"))
+        }
+        return try await api.previewPlanPermissions(plan.id, edits: edits)
+    }
+
+    @discardableResult
     func start(_ plan: TaskPlan, edits: [PlanTask]? = nil, remember: Bool = false, scheduleGrant: Bool = false,
-               api injected: APIClient? = nil) async {
-        guard let api = injected ?? client(for: plan), !busyPlans.contains(plan.id) else { return }
+               permissions: [TaskPermissionPreview]? = nil, startReadyOnly: Bool = false, confirmUnverified: [Int] = [],
+               api injected: APIClient? = nil) async -> PlanStartResult {
+        guard let api = injected ?? client(for: plan), !busyPlans.contains(plan.id) else { return .failed }
         let ticket = generation
         planOverlaps[plan.id] = nil
         busyPlans.insert(plan.id)
         defer { if generation == ticket { busyPlans.remove(plan.id) } }
         do {
-            let started = try await api.startPlan(plan.id, edits: edits, remember: remember, scheduleGrant: scheduleGrant)
-            guard generation == ticket else { return }
+            let started = try await api.startPlan(plan.id, edits: edits, remember: remember, scheduleGrant: scheduleGrant,
+                                                  permissions: permissions, startReadyOnly: startReadyOnly,
+                                                  confirmUnverified: confirmUnverified)
+            guard generation == ticket else { return .failed }
             received(started)
             reloadTodos(api: injected)
             Haptics.success()
+            return .started
+        } catch let apiError as APIError where apiError.code == "permission_preview_changed" {
+            guard generation == ticket else { return .failed }
+            return .permissionChanged
         } catch let apiError as APIError where apiError.code == "plan_overlap" {
-            guard generation == ticket else { return }
+            guard generation == ticket else { return .failed }
             let notice = PlanOverlapNotice(error: apiError) ?? PlanOverlapNotice(message: apiError.message)
             planOverlaps[plan.id] = notice
             self.error = notice.message
@@ -909,10 +934,12 @@ final class TasksStore {
                 self?.openPlanOverlap(notice)
             } : nil
             showToast(Toast(notice.message, style: .error, action: action))
+            return .overlap
         } catch {
-            guard generation == ticket else { return }
+            guard generation == ticket else { return .failed }
             self.error = error.localizedDescription
             showToast(Toast(String(localized: "Didn't start: \(error.localizedDescription) [Tasks Store 38bbb7]"), style: .error))
+            return .failed
         }
     }
 

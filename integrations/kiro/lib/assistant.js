@@ -31,14 +31,17 @@ export function isAssistantCwd(cwd, env = process.env) {
   return isAssistantDir(cwd, userHome(env), env)
 }
 
-// The node's personad, discovered the way the daemon binary is: an explicit option, then
-// Persona's state root and the legacy locations. Null means the assistant cannot start.
+// The node's program, discovered the way the daemon binary is: an explicit option, then
+// Persona's state root and the legacy locations, preferring persona-node over the
+// legacy personad and jarvisd names (#14582, #35857). Null means the assistant cannot start.
 export function personadBinary(env = process.env, options = {}) {
   const exe = (options.platform || process.platform) === 'win32' ? '.exe' : ''
   const home = userHome(env)
   const root = stateDir(home, env)
   const candidates = [
     options.personadBin,
+    join(root, 'bin', 'persona-node' + exe),
+    join(home, '.persona', 'bin', 'persona-node' + exe),
     join(root, 'bin', 'personad' + exe),
     join(root, 'bin', 'jarvisd' + exe),
     join(home, '.persona', 'bin', 'personad' + exe),

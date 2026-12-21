@@ -1,6 +1,6 @@
 // The conversation rows and direction targets shared by the sidebar and Assistant composer.
 import { availableConversation } from "./conversation-deleted";
-import { isAside } from "./conversation-origins";
+import { isAside } from "./conversation-origin-reads";
 import type { ExternalDirection } from "./direction-tree";
 import { sameManager } from "./manager-choice";
 import type { Session } from "./types";

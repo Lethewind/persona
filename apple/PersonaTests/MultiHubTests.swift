@@ -1136,6 +1136,106 @@ struct PairingViaTests {
 
         #expect(link.live.currentConfig?.url == memberURL)
     }
+
+    @MainActor @Test func singleAddressPairingPreservesSPKIPinAndNextAndAppliesWSHelloRotation() async throws {
+        let (model, boxes) = try freshModel()
+        let fpA = "43YZE9hfQiS_lt5Jcl-UeAT3jQvIioSjYYBWEGfG5wY"
+        let fpB = "aAXjxfewbLJxAa-suB36yp9z_YhkdaS6yagRIamlOB0"
+        let fpAttacker = "pFKJn0Cj7FqAz-MRi9q8lQnD7Q941dYssUoObAX7pSA"
+        let pinA = try #require(HubTLSPin(fpA))
+        let pinB = try #require(HubTLSPin(fpB))
+
+        let raw = "persona://pair?url=https%3A%2F%2F192.0.2.10%3A18663&token=jp_single&fp=\(fpA)&fp_next=\(fpB)&tls=18663"
+        let link = try #require(PairingLink(link: raw))
+        #expect(!link.usesMultiAddressPairing)
+        #expect(link.pairingPrimary.spkiPin == pinA)
+        #expect(link.pairingPrimary.spkiPinNext == pinB)
+
+        let hub = FakeHub(url: "https://192.0.2.10:18663")
+        hub.on("GET", "/api/v1/machines", json: #"{"machines":[]}"#)
+        hub.on("GET", "/api/v1/health", json: #"{"ok":true,"hub_id":"hub-direct","hub_name":"Direct"}"#)
+        model.pairingClientForTests = { config in
+            #expect(config.spkiPin == pinA)
+            #expect(config.spkiPinNext == pinB)
+            var client = hub.client
+            client.config = config
+            return client
+        }
+
+        try await model.pair(link)
+        #expect(model.registry.hubs.first?.config.spkiPin == pinA)
+        #expect(model.registry.hubs.first?.config.spkiPinNext == pinB)
+        #expect(boxes[0].saved.last?.hubs.first?.config.spkiPin == pinA)
+
+        // Add pinned secondary LAN address + unpinned reverse proxy + watch config to verify multi-address rotation.
+        model.registry.hubs[0].addresses = [
+            HubAddress(url: URL(string: "https://hub.local:18663")!, spkiPin: pinA, spkiPinNext: pinB),
+            HubAddress(url: URL(string: "https://proxy.example.com")!)
+        ]
+        model.registry.hubs[0].watch = ServerConfig(url: URL(string: "https://192.0.2.10:18663")!, token: "jw_1", spkiPin: pinA, spkiPinNext: pinB)
+
+        // Decode wsHello with fp & fp_next and verify cutover, surfaceCapabilitiesConfig lockstep, multi-address sync, and malformed/MITM refusal.
+        let helloData = Data(#"{"type":"hello","hub_id":"hub-direct","fp":"\#(fpB)"}"#.utf8)
+        guard case .hello(let cutoverHello)? = ServerEvent.decode(helloData) else {
+            Issue.record("expected hello event")
+            return
+        }
+        #expect(cutoverHello.fp == fpB && cutoverHello.fpNext == nil)
+        let activeLink = try #require(model.link(""))
+        activeLink.live.adoptRoute(model.registry.hubs[0].config)
+        activeLink.received(HubHello(features: ["extension_widgets"], hubID: "hub-direct"))
+        // Malformed non-empty fp_next must leave staged pinB intact.
+        model.learned(HubHello(hubID: "hub-direct", fp: fpA, fpNext: "corrupt-pin"), group: "")
+        #expect(model.registry.hubs[0].config.spkiPin == pinA && model.registry.hubs[0].config.spkiPinNext == pinB)
+
+        model.learned(cutoverHello, group: "")
+        #expect(model.registry.hubs[0].config.spkiPin == pinB)
+        #expect(model.registry.hubs[0].config.spkiPinNext == nil)
+        #expect(model.registry.hubs[0].watch?.spkiPin == pinB && model.registry.hubs[0].watch?.spkiPinNext == nil)
+        #expect(model.registry.hubs[0].addresses?[0].spkiPin == pinB && model.registry.hubs[0].addresses?[0].spkiPinNext == nil)
+        #expect(model.registry.hubs[0].addresses?[1].spkiPin == nil)
+        #expect(activeLink.live.currentConfig?.spkiPin == pinB)
+        #expect(activeLink.surfaceCapabilitiesConfig == activeLink.config)
+        #expect(model.extensionSurfaceCapabilities[""] == ["extension_widgets"])
+
+        // Unknown attacker fp must never overwrite pinned primary.
+        model.learned(HubHello(hubID: "hub-direct", fp: fpAttacker), group: "")
+        #expect(model.registry.hubs[0].config.spkiPin == pinB)
+    }
+
+    @Test func meshAndViaCandidatesPropagatePinsForDirectEndpointsOnly() throws {
+        let fpA = "43YZE9hfQiS_lt5Jcl-UeAT3jQvIioSjYYBWEGfG5wY"
+        let fpB = "aAXjxfewbLJxAa-suB36yp9z_YhkdaS6yagRIamlOB0"
+        let pinA = try #require(HubTLSPin(fpA))
+        let pinB = try #require(HubTLSPin(fpB))
+
+        let link = try #require(PairingLink(link:
+            "persona://pair?url=https%3A%2F%2Fcenter.example.com&token=jp_1&hub=hub-center&via=https%3A%2F%2Fproxy.example.com&via=https%3A%2F%2F203.0.113.10%3A18663&via_fp=&via_fp=\(fpA)&via_fp_next=&via_fp_next=\(fpB)"
+        ))
+        let pairCands = link.pairingCandidates()
+        #expect(pairCands.first { $0.url.absoluteString == "https://proxy.example.com" }?.config.spkiPin == nil)
+        let directVia = try #require(pairCands.first { $0.url.absoluteString == "https://203.0.113.10:18663" })
+        #expect(directVia.config.spkiPin == pinA && directVia.config.spkiPinNext == pinB)
+
+        let member = MeshHub(hubID: "hub-m1", name: "M1", online: true,
+                             endpoints: ["https://member-proxy.example.com", "https://203.0.113.20:18663", "https://member.local:18663"],
+                             center: false, tlsPort: 18663, fp: fpA, fpNext: fpB)
+        let paired = PairedHub(config: ServerConfig(url: URL(string: "https://center.example.com")!, token: "jd_1"),
+                               hubID: "hub-center", mesh: [member])
+        let routeCands = HubRoute.candidates(HubRegistry(hubs: [paired]), group: "")
+        #expect(routeCands.first { $0.url.absoluteString == "https://member-proxy.example.com" }?.config.spkiPin == nil)
+        #expect(routeCands.first { $0.url.absoluteString == "https://203.0.113.20:18663" }?.config.spkiPin == pinA)
+        #expect(routeCands.first { $0.url.absoluteString == "https://203.0.113.20:18663" }?.config.spkiPinNext == pinB)
+        #expect(routeCands.first { $0.url.absoluteString == "https://member.local:18663" }?.config.spkiPin == pinA)
+
+        // Extension surface export preserves both pins.
+        let exported = ExtensionSurfaceSync.export(
+            ["": ServerConfig(url: URL(string: "https://192.0.2.10:18663")!, token: "jd_1", spkiPin: pinA, spkiPinNext: pinB)],
+            names: ["": "Direct"]
+        )
+        #expect(exported[""]?.spkiPin == pinA.spki)
+        #expect(exported[""]?.spkiPinNext == pinB.spki)
+    }
 }
 
 private final class HubRegistryBox: @unchecked Sendable {

@@ -240,49 +240,10 @@ func (n *Node) decorateCodexSessionIn(s *proto.Session, src codexSource, legacy 
 // pins and clients' remembered sections name spaces by it.
 const projectSpace = "codex-project:"
 
-// Public IDs isolate Codex homes. Missing parents remain explicit; cycles terminate.
+// resolveCodexHierarchy delegates to the node-free core; the parent-chain walk
+// and space propagation are pure session rules.
 func resolveCodexHierarchy(sessions []proto.Session) {
-	byID := make(map[string]int, len(sessions))
-	for i, s := range sessions {
-		byID[s.SessionID] = i
-	}
-	for i := range sessions {
-		s := &sessions[i]
-		if !s.IsSubagent {
-			continue
-		}
-		visited := map[string]bool{s.SessionID: true}
-		parent := s.ParentSessionID
-		rootIndex := -1
-		metadataRoot := s.RootSessionID
-		for parent != "" && !visited[parent] {
-			visited[parent] = true
-			s.RootSessionID = parent
-			index, ok := byID[parent]
-			if !ok {
-				if metadataRoot != "" {
-					s.RootSessionID = metadataRoot
-					if idx, exists := byID[metadataRoot]; exists {
-						rootIndex = idx
-					}
-				}
-				parent = ""
-				break
-			}
-			rootIndex = index
-			parent = sessions[index].ParentSessionID
-		}
-		if parent != "" && visited[parent] {
-			s.RootSessionID = ""
-		}
-		if rootIndex >= 0 {
-			// The whole place, so a sub-Agent's space id, name, role and parent always agree (a root in the home
-			// space makes its sub-Agents' space the home space too, role included).
-			root := sessions[rootIndex]
-			s.RepoRoot, s.SpaceID, s.SpaceKind, s.SpaceName, s.SpaceIndex = root.RepoRoot, root.SpaceID, root.SpaceKind, root.SpaceName, root.SpaceIndex
-			s.SpaceRole, s.ParentSpaceID = root.SpaceRole, root.ParentSpaceID
-		}
-	}
+	codexhierarchy.ResolveSessions(sessions)
 }
 
 // programRun: a one-shot run a program started (`codex exec`, an SDK; an evaluation opens dozens at once, #2131),

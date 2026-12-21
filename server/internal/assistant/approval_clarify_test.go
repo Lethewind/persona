@@ -431,17 +431,17 @@ func TestRestoredOwnerClaimPreservesUncertainApply(t *testing.T) {
 	}
 	// Recovery has made the interrupted apply's outcome durable, but its terminal
 	// interaction finalization has not won before the restored owner claim.
-	ft.s.approvals.mu.Lock()
-	i := slices.IndexFunc(ft.s.approvals.journal.List(), func(a approvaldurable.JournalEntry) bool { return a.ID == ix.ID })
+	ft.s.approvals.Mu.Lock()
+	i := slices.IndexFunc(ft.s.approvals.Journal.List(), func(a approvaldurable.JournalEntry) bool { return a.ID == ix.ID })
 	if i < 0 {
-		ft.s.approvals.mu.Unlock()
+		ft.s.approvals.Mu.Unlock()
 		t.Fatal("missing applying journal")
 	}
-	ft.s.approvals.journal.List()[i].Status = "failed"
-	ft.s.approvals.journal.List()[i].Result = approvalResultText(ix.ID, "failed", "The earlier execution outcome is uncertain; do not assume it did nothing.")
-	ft.s.approvals.journal.List()[i].Finalized = false
-	ft.s.approvals.journal.List()[i].Live = false
-	ft.s.approvals.mu.Unlock()
+	ft.s.approvals.Journal.List()[i].Status = "failed"
+	ft.s.approvals.Journal.List()[i].Result = approvalResultText(ix.ID, "failed", "The earlier execution outcome is uncertain; do not assume it did nothing.")
+	ft.s.approvals.Journal.List()[i].Finalized = false
+	ft.s.approvals.Journal.List()[i].Live = false
+	ft.s.approvals.Mu.Unlock()
 	ft.s.fleet.mu.Lock()
 	p := ft.s.fleet.interactions[ix.ID]
 	ft.s.fleet.mu.Unlock()
@@ -554,11 +554,11 @@ func TestStartPreparedTimerDoesNotClobberPausedOrClarifiedCard(t *testing.T) {
 		// Simulate startPreparedTimer running after an early clarify already paused the card.
 		ft.s.fleet.mu.Lock()
 		p := ft.s.fleet.interactions["ix_timer_race"]
-		beforePaused := p.prepared.decisionTimer
+		beforePaused := p.prepared.DecisionTimer
 		ft.s.fleet.mu.Unlock()
 		ft.s.startPreparedTimer(p)
 		ft.s.fleet.mu.Lock()
-		afterPaused := p.prepared.decisionTimer
+		afterPaused := p.prepared.DecisionTimer
 		ft.s.fleet.mu.Unlock()
 		if afterPaused != beforePaused {
 			t.Fatal("startPreparedTimer replaced decisionTimer on an already-paused card")
@@ -599,11 +599,11 @@ func TestClarifyReturnsUnavailableWhenCardRemovedInFlight(t *testing.T) {
 		ft.f.onSendOnce = func(_ *fakeHub, _ map[string]any) {
 			ft.s.fleet.mu.Lock()
 			if p := ft.s.fleet.interactions["ix_removed_in_flight"]; p != nil && p.prepared != nil {
-				if p.prepared.decisionTimer != nil {
-					p.prepared.decisionTimer.Stop()
+				if p.prepared.DecisionTimer != nil {
+					p.prepared.DecisionTimer.Stop()
 				}
-				if p.prepared.pauseTimer != nil {
-					p.prepared.pauseTimer.Stop()
+				if p.prepared.PauseTimer != nil {
+					p.prepared.PauseTimer.Stop()
 				}
 			}
 			delete(ft.s.fleet.interactions, "ix_removed_in_flight")
@@ -632,7 +632,7 @@ func TestStaleDecisionTimerDoesNotExpireClarifiedResumedCard(t *testing.T) {
 
 		ft.s.fleet.mu.Lock()
 		p := ft.s.fleet.interactions["ix_stale_timer"]
-		staleGen := p.prepared.decisionGen
+		staleGen := p.prepared.DecisionGen
 		ft.s.fleet.mu.Unlock()
 
 		if err := ft.s.clarify(context.Background(), "ix_stale_timer", "Explain first", "owner-q-stale", nil); err != nil {
@@ -685,11 +685,11 @@ func TestClarifyRemovedInFlightWhilePausedDoesNotResumeOrShowCard(t *testing.T) 
 		ft.f.onSendOnce = func(_ *fakeHub, _ map[string]any) {
 			ft.s.fleet.mu.Lock()
 			// Answer turn finishes while second clarify attempt is in flight, and the card is removed.
-			p.prepared.turnActive = false
-			p.prepared.answeredSeq = max(p.prepared.answeredSeq, p.prepared.turnSeq)
-			if p.prepared.pauseTimer != nil {
-				p.prepared.pauseTimer.Stop()
-				p.prepared.pauseTimer = nil
+			p.prepared.TurnActive = false
+			p.prepared.AnsweredSeq = max(p.prepared.AnsweredSeq, p.prepared.TurnSeq)
+			if p.prepared.PauseTimer != nil {
+				p.prepared.PauseTimer.Stop()
+				p.prepared.PauseTimer = nil
 			}
 			delete(ft.s.fleet.interactions, "ix_paused_removed")
 			ft.s.fleet.mu.Unlock()
@@ -701,7 +701,7 @@ func TestClarifyRemovedInFlightWhilePausedDoesNotResumeOrShowCard(t *testing.T) 
 			t.Fatalf("second clarify error = %v, want errClarifyUnavailable", err)
 		}
 		ft.s.fleet.mu.Lock()
-		resumedTimer := p.prepared.decisionTimer
+		resumedTimer := p.prepared.DecisionTimer
 		ft.s.fleet.mu.Unlock()
 		if resumedTimer != nil {
 			t.Fatal("finishClarifyAttempt resumed a decisionTimer on a removed card")

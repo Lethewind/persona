@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -23,24 +25,14 @@ var hostileModels = []string{
 
 // A model id the user typed (#1644) is refused before it reaches anything when it is not an id: a start's check (which
 // every start, the assistant's included, runs first), the launcher check, and the `/model` line typed into a running
-// Claude Code.
+// Claude Code. The pure Check/ModelCommand halves of this matrix moved to
+// agentexec/modelswitch/model_validation_rules_test.go (W10-1b3); this root
+// half keeps the *Node launcherModelCheck integration.
 func TestHostileModelIsRefusedEverywhere(t *testing.T) {
 	for _, m := range hostileModels {
-		if err := (modelExecution{Model: m}).check("claude"); err == nil || err.Error() != "invalid model" {
-			t.Errorf("check(%q) = %v, want invalid model", m, err)
-		}
-		if _, err := modelCommand(m); err == nil && strings.TrimSpace(m) != "opus" {
-			t.Errorf("modelCommand(%q) built a line", m)
-		}
 		n, _ := testNode(t)
 		if _, err := n.launcherModelCheck(context.Background(), "claude", m); err == nil {
 			t.Errorf("launcherModelCheck(%q) passed", m)
-		}
-	}
-	for _, m := range []string{"", "opus", "opus[1m]", "vendor/model-x", "qwen3:32b", "claude-x@20250101",
-		"~anthropic/claude-opus-latest", "~anthropic/claude-sonnet-latest[1m]"} {
-		if err := (modelExecution{Model: m}).check("claude"); err != nil {
-			t.Errorf("check(%q) = %v", m, err)
 		}
 	}
 }

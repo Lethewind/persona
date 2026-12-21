@@ -21,23 +21,53 @@ const agentOf = (ex: TaskExecution) => ex.agent || "claude";
 const scopeOf = ({ execution: ex, skill_scope }: InputContext) =>
   JSON.stringify([fileScope(ex), agentOf(ex), ex.model, ex.effort, ex.fingerprint, skill_scope]);
 
-export function TaskPromptEditor({ draft, saved, disabled, onChange }: { draft: Task; saved: Task | null; disabled: boolean; onChange: (value: string, hasSelections: boolean) => void }) {
+export function TaskPromptEditor({
+  draft,
+  saved,
+  manager: explicitManager,
+  readOptions,
+  isCurrent,
+  disabled,
+  onChange,
+}: {
+  draft: Task;
+  saved: Task | null;
+  manager?: string;
+  readOptions?: Parameters<typeof api>[1];
+  isCurrent?: () => boolean;
+  disabled: boolean;
+  onChange: (value: string, hasSelections: boolean) => void;
+}) {
   const { Composer } = useChatSurface();
   const id = useId();
-  const manager = useShownManager();
+  const shown = useShownManager();
+  const hasReadOptions = readOptions !== undefined;
+  const manager = hasReadOptions ? explicitManager : (explicitManager ?? shown);
+  const baseHeaders = readOptions?.headers;
+  const reqHeaders = useMemo(
+    () => (hasReadOptions ? (explicitManager ? { ...baseHeaders, [MANAGER_HEADER]: explicitManager } : baseHeaders) : { [MANAGER_HEADER]: manager! }),
+    [hasReadOptions, baseHeaders, explicitManager, manager],
+  );
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, () => "");
   const request = JSON.stringify({ id: saved?.id, ...taskInputSettings(draft, saved) });
-  const key = JSON.stringify([owner, manager, request]);
+  const key = JSON.stringify([owner, explicitManager ?? manager ?? "", request]);
   const [state, setState] = useState<{ key: string; context?: InputContext; error?: string }>({ key: "" });
   useEffect(() => {
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      api<InputContext>("/assistant/tasks/input-context", { method: "POST", json: JSON.parse(request), signal: controller.signal, headers: { [MANAGER_HEADER]: manager } })
-        .then((context) => { if (!controller.signal.aborted) setState({ key, context }); })
-        .catch((error) => { if (!controller.signal.aborted) setState({ key, error: errorText(error) }); });
+      if (isCurrent && !isCurrent()) return;
+      api<InputContext>("/assistant/tasks/input-context", {
+        ...readOptions,
+        method: "POST",
+        json: JSON.parse(request),
+        signal: controller.signal,
+        headers: reqHeaders,
+      })
+        .then((context) => { if (!controller.signal.aborted && (!isCurrent || isCurrent())) setState({ key, context }); })
+        .catch((error) => { if (!controller.signal.aborted && (!isCurrent || isCurrent())) setState({ key, error: errorText(error) }); });
     }, 150);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [key, request, manager]);
+  }, [key, request, readOptions, reqHeaders, isCurrent]);
   const current = state.key === key ? state : undefined;
   const context = current?.context;
   const ex = context?.execution;
@@ -59,16 +89,22 @@ export function TaskPromptEditor({ draft, saved, disabled, onChange }: { draft: 
     referenceFiles: fileScope(ex),
     fileManager: manager,
     allowsFileQuery: (query) => !/^(?:[~/]|[A-Za-z]:)/.test(query) && !query.includes("\\") && !query.split("/").includes(".."),
-    skills: { manager, launcher: ex.launcher, environment: JSON.stringify([owner, manager, scope]), catalog: async (signal) => {
-      const reply = await api<InputContext>("/assistant/tasks/input-context", { method: "POST", json: { ...JSON.parse(request), catalog: true }, signal, headers: { [MANAGER_HEADER]: manager } });
+    skills: { manager: manager ?? "", launcher: ex.launcher, environment: JSON.stringify([owner, explicitManager ?? manager ?? "", scope]), catalog: async (signal) => {
+      const reply = await api<InputContext>("/assistant/tasks/input-context", {
+        ...readOptions,
+        method: "POST",
+        json: { ...JSON.parse(request), catalog: true },
+        signal,
+        headers: reqHeaders,
+      });
       if (reply.task_input !== true) {
-        if (!signal.aborted) setState((previous) => previous.key === key ? { key, context: reply } : previous);
+        if (!signal.aborted && (!isCurrent || isCurrent())) setState((previous) => previous.key === key ? { key, context: reply } : previous);
         throw new Error(reply.input_error || t("assistant-taskeditor.input_unsupported"));
       }
       if (scopeOf(reply) !== scope || !reply.catalog) throw new Error(reply.skill_error || t("chat-composer.skills_changed"));
       return reply.catalog;
     } },
-  } : undefined, [ex, supported, key, manager, owner, request, scope]);
+  } : undefined, [ex, supported, key, manager, explicitManager, owner, readOptions, reqHeaders, isCurrent, request, scope]);
   return (
     <div>
       <fieldset disabled={disabled} className="min-w-0">

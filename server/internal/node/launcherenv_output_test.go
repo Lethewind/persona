@@ -1,3 +1,5 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
@@ -42,9 +44,7 @@ func unreportedProviders() []struct {
 }
 
 // A provider whose models report no output limit and no "no thinking level" launches exactly as before #8798. Every one
-// but the fifth declares a gateway model list without Claude Code's refusal fallback models, so it also turns that
-// fallback off (#7319, lacksRefusalFallback); the fifth declares no list and keeps it. Each is behind a gateway, so
-// each has tool search off since (#10365).
+// is behind a gateway, so each turns Claude Code's automatic refusal fallback off and keeps tool search off (#10365).
 func TestProviderEnvUnchangedWithoutReportedLimits(t *testing.T) {
 	golden := []struct{ env, clear []string }{
 		{
@@ -64,7 +64,7 @@ func TestProviderEnvUnchangedWithoutReportedLimits(t *testing.T) {
 			clear: []string{"ANTHROPIC_*", "CLAUDE_CODE_USE_BEDROCK*", "CLAUDE_CODE_USE_VERTEX*", "CLAUDE_CODE_USE_FOUNDRY*", "CLAUDE_CODE_OAUTH_TOKEN*", "CLAUDE_CODE_SUBAGENT_MODEL*", "CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "API_TIMEOUT_MS"},
 		},
 		{
-			env:   []string{"ANTHROPIC_BASE_URL=https://gw.example.com", "ANTHROPIC_API_KEY=sk-test-k", "ANTHROPIC_AUTH_TOKEN=", "ANTHROPIC_MODEL=other", "ANTHROPIC_DEFAULT_FABLE_MODEL=other", "ANTHROPIC_DEFAULT_OPUS_MODEL=other", "ANTHROPIC_DEFAULT_SONNET_MODEL=other", "CLAUDE_CODE_SUBAGENT_MODEL=other", "ANTHROPIC_DEFAULT_HAIKU_MODEL=other", "ANTHROPIC_SMALL_FAST_MODEL=other", "CLAUDE_CODE_DISABLE_ARTIFACT=1", "API_TIMEOUT_MS=3000000", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "ENABLE_TOOL_SEARCH=false", "NO_PROXY=localhost", "no_proxy=localhost"},
+			env:   []string{"ANTHROPIC_BASE_URL=https://gw.example.com", "ANTHROPIC_API_KEY=sk-test-k", "ANTHROPIC_AUTH_TOKEN=", "ANTHROPIC_MODEL=other", "ANTHROPIC_DEFAULT_FABLE_MODEL=other", "ANTHROPIC_DEFAULT_OPUS_MODEL=other", "ANTHROPIC_DEFAULT_SONNET_MODEL=other", "CLAUDE_CODE_SUBAGENT_MODEL=other", "ANTHROPIC_DEFAULT_HAIKU_MODEL=other", "ANTHROPIC_SMALL_FAST_MODEL=other", "CLAUDE_CODE_DISABLE_ARTIFACT=1", "API_TIMEOUT_MS=3000000", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1", "ENABLE_TOOL_SEARCH=false", "NO_PROXY=localhost", "no_proxy=localhost"},
 			clear: []string{"ANTHROPIC_*", "CLAUDE_CODE_USE_BEDROCK*", "CLAUDE_CODE_USE_VERTEX*", "CLAUDE_CODE_USE_FOUNDRY*", "CLAUDE_CODE_OAUTH_TOKEN*", "CLAUDE_CODE_SUBAGENT_MODEL*", "CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "API_TIMEOUT_MS", "NO_PROXY", "no_proxy"},
 		},
 		{

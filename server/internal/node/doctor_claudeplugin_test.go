@@ -60,7 +60,7 @@ func TestCCPluginRequestRefreshesUnknownPID(t *testing.T) {
 	if scans.Load() != 1 {
 		t.Fatalf("refresh was not rate limited: %d scans", scans.Load())
 	}
-	n.ccPlugins.refreshed.Store(time.Now().Add(-3 * time.Second).UnixNano())
+	n.ccPlugins.Refreshed.Store(time.Now().Add(-3 * time.Second).UnixNano())
 	pluginPost(t, client, "ack", map[string]any{"session_id": sidB})
 	if scans.Load() != 2 {
 		t.Fatalf("refresh did not resume after cooldown: %d scans", scans.Load())

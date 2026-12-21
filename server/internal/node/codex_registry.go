@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdaemon"
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -65,9 +66,9 @@ type codexRegistry struct {
 	desktopAsks        map[string]codexSource
 	unknownDesktopAsks map[string]bool
 	remotes            map[string]*codexRemote
-	retries            map[string]codexRetry   // server id -> attempts that did not connect (codex_backoff.go)
-	rejects            map[string]*codexReject // endpoint -> refused handshakes not yet logged (codex_reject_log.go)
-	daemonRestarts     map[string]time.Time    // canonical home -> last idle restart attempt, under mu
+	retryBook          *codexdaemon.RetryBook // server id -> attempts that did not connect (codex_backoff.go)
+	rejectLog          *codexdaemon.RejectLog // endpoint -> refused handshakes not yet logged (codex_reject_log.go)
+	daemonRestarts     map[string]time.Time   // canonical home -> last idle restart attempt, under mu
 	report             func(proto.CodexConfig)
 	// handed: the hub handed this connection the inventory it keeps for the computer (node.configure's codex, every
 	// connection: devices.connected). Until then the registry is a new Node's, without the threads the user joined, the
@@ -99,6 +100,8 @@ func newCodexRegistry() *codexRegistry {
 		autoHomes:       map[string]bool{},
 		remoteDiags:     map[string]codexRemoteDiag{},
 		remotes:         map[string]*codexRemote{},
+		retryBook:       codexdaemon.NewRetryBook(),
+		rejectLog:       codexdaemon.NewRejectLog(),
 		scan:            scanCodexProcesses,
 		checked:         scanCodexProcessesChecked,
 		kick:            make(chan struct{}, 1),
@@ -326,19 +329,21 @@ func (n *Node) registerCanonicalCodex(home, thread, path string) string {
 	if path == "" {
 		path = oldPath
 	} else if oldPath != "" && oldPath != path {
-		// A process may still hold an older segment, or SQLite/remote metadata may still name a stale .jsonl
-		// path after Codex compressed it to .jsonl.zst. Never replace a live existing path with a missing or older one.
-		if runtime.GOOS == "windows" && strings.EqualFold(filepath.Clean(oldPath), filepath.Clean(path)) {
-			path = oldPath
-		} else if previous, err := os.Stat(oldPath); err == nil {
-			if next, err := os.Stat(path); err == nil {
-				if previous.ModTime().After(next.ModTime()) || previous.ModTime().Equal(next.ModTime()) && oldPath > path {
-					path = oldPath
-				}
-			} else if errors.Is(err, os.ErrNotExist) {
-				path = oldPath
-			}
+		// The merge decision is the codexhome path rule (W9-A5a); the node
+		// supplies the two Stat facts.
+		oldFact := codexhome.PathStat{}
+		if previous, err := os.Stat(oldPath); err == nil {
+			oldFact.OK = true
+			oldFact.ModTime = previous.ModTime().UnixNano()
 		}
+		newFact := codexhome.PathStat{}
+		if next, err := os.Stat(path); err == nil {
+			newFact.OK = true
+			newFact.ModTime = next.ModTime().UnixNano()
+		} else if errors.Is(err, os.ErrNotExist) {
+			newFact.Missing = true
+		}
+		path = codexhome.MergeRolloutPath(oldPath, path, oldFact, newFact)
 	}
 	r.threads[id] = codexSource{home, thread, path}
 	return id
@@ -734,7 +739,23 @@ func (n *Node) registerRollouts(home string, run *codexHomeRun) {
 		r.mu.Unlock()
 	}
 	canonical := canonicalCodexHome(home, n.home)
-	for _, f := range snap.rollouts {
+	// A rescan replaces the snapshot even when only the tail of one file
+	// changed. The registry holds paths, not activity or metadata. Avoid
+	// resolving the same directory policy for every unchanged mapping.
+	pending := snap.rollouts
+	if r := n.codices; r != nil {
+		pending = nil
+		r.mu.Lock()
+		for _, f := range snap.rollouts {
+			id := codexSourceID(canonical, f.id, r.config.LegacyHome)
+			src, found := r.threads[id]
+			if !found || src.home != canonical || src.thread != f.id || src.path != f.path {
+				pending = append(pending, f)
+			}
+		}
+		r.mu.Unlock()
+	}
+	for _, f := range pending {
 		n.registerCanonicalCodex(canonical, f.id, f.path)
 	}
 	if r := n.codices; r != nil {

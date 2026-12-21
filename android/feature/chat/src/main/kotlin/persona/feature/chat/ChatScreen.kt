@@ -504,6 +504,12 @@ private class ChatPageContext(
     val search get() = pageHeaderFold.search
     val timeline get() = pageAwait.timeline
 
+    /**
+     * Session-memory cache of lazily expanded server background folds by fold id (#35466). In-memory only: it never
+     * reaches the Room history cache budget and is dropped with this page context.
+     */
+    private val backgroundFoldCache = java.util.concurrent.ConcurrentHashMap<String, List<Item>>()
+
     fun deliveryAction(message: OutboxMessage, action: DeliveryAction) =
         interactionController.deliveryAction(message, action)
 
@@ -565,6 +571,12 @@ private class ChatPageContext(
 
     fun expand(item: Item) {
         val fold = item.fold ?: return
+        // Server scope="background" placeholders use the dedicated fold_work=1 range read with more continuation and
+        // a fold-id session-memory cache (#35466); ordinary work folds keep the reducer-driven expandFold path.
+        if (fold.scope == "background") {
+            expandBackgroundFold(item)
+            return
+        }
         var folding by pageFolds.folding
         var foldErrors by pageFolds.foldErrors
         if (item.id in folding) return
@@ -584,6 +596,60 @@ private class ChatPageContext(
                     FoldExpandOutcome.Failed -> foldErrors = foldErrors + (item.id to res.getString(R.string.chat_screen_fold_failed))
                 }
             } finally { folding = folding - item.id }
+        }
+    }
+
+    /**
+     * Lazy expansion of a server background fold: reads `[item.seq, fold.throughSeq]` with `fold_work=1`, follows
+     * `more` under a bounded page cap, caches the accumulated items in session memory by fold id, and splices them into
+     * the timeline (the same in-memory unfold as ordinary folds). Nothing here writes the persistent history cache.
+     */
+    private fun expandBackgroundFold(item: Item) {
+        val fold = item.fold ?: return
+        var folding by pageFolds.folding
+        var foldErrors by pageFolds.foldErrors
+        if (item.id in folding) return
+        backgroundFoldCache[item.id]?.let { cached ->
+            timeline.unfold(item, cached)
+            pageAwait.timelineVersion.intValue++
+            pageAwait.projectionVersion.intValue++
+            return
+        }
+        folding = folding + item.id; foldErrors = foldErrors - item.id
+        scope.launch {
+            try {
+                val accumulated = LinkedHashMap<String, Item>()
+                var from = item.seq
+                var more = true
+                var pages = 0
+                while (more && pages < persona.core.domain.tasks.MAX_BACKGROUND_FOLD_PAGES) {
+                    val page = inputs.repository.loadBackgroundFoldPage(key, from, fold.throughSeq)
+                    pages++
+                    page.items.forEach { accumulated[it.id] = it }
+                    val lastSeq = page.items.lastOrNull()?.seq
+                    val next = persona.core.domain.tasks.backgroundFoldNextFromSeq(
+                        currentFrom = from, throughSeq = fold.throughSeq, lastSeq = lastSeq, more = page.more,
+                    )
+                    if (next == null) { more = false } else { from = next }
+                }
+                val items = accumulated.values.toList()
+                // A non-empty page is valid even when every row is an inner work fold: fold_work=1 returns those
+                // collapsed tool runs, which the timeline renders as expandable work folds ("inner fold expansion").
+                if (items.isEmpty()) {
+                    foldErrors = foldErrors + (item.id to res.getString(R.string.chat_background_fold_failed))
+                } else {
+                    backgroundFoldCache[item.id] = items
+                    timeline.unfold(item, items)
+                    pageAwait.timelineVersion.intValue++
+                    pageAwait.projectionVersion.intValue++
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                foldErrors = foldErrors + (item.id to res.getString(R.string.chat_background_fold_failed))
+            } finally {
+                folding = folding - item.id
+            }
         }
     }
 
@@ -931,7 +997,13 @@ private fun ChatPage(inputs: ChatPageInputs) {
         pageProjection.projection, rewindEdit.displayedFeed, rewindEdit.taskPlans, rewindEdit.taskCards,
         childCards.list, modeChanges = pageModeChanges.changes, modeChangesUntil = pageModeChanges.until,
         collaborationRoles = chrome.collaborationRolesEnabled,
+        pendingInteractions = allRequests,
     )
+    // Opt latest / before_seq reads into fold_background=1 for default-folded main and direction conversations (#35466).
+    // Any real on/off change re-reads with the new hint so the placeholder window is rebuilt in both directions.
+    LaunchedEffect(key, pageTrays.foldsBackground) {
+        repository.setBackgroundFoldRequest(key, pageTrays.foldsBackground)
+    }
     val earlierEngines = rememberEarlierEngines(
         repository, key, windows, sourceSnapshot,
         ready = snapshot.olderBoundaryKnown && !snapshot.hasOlder && !snapshot.loading,
@@ -1214,6 +1286,7 @@ private fun ChatPage(inputs: ChatPageInputs) {
         hasWithheld = hasWithheldState,
         onRevealWithheld = actions.onRevealWithheldTimeline,
         onJumpToRow = onQuestionReadJump,
+        onExpandFold = actions.onExpand,
     )
     ChatPageBodyHost(ctx)
 }

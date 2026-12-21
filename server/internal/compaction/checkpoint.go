@@ -218,13 +218,19 @@ func Load(dir, id string) string {
 	return discussion.Cached(id, load(dir, id), Discussion())
 }
 
+// load waits at most 250 ms for a capture of the session to finish, then reports no cache.
 func load(dir, id string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	return loadWithin(ctx, dir, id)
+}
+
+// loadWithin reads the session's cache once no capture holds its stripe, or "" when ctx ends first.
+func loadWithin(ctx context.Context, dir, id string) string {
 	if dir == "" || id == "" || !cacheOK(dir, false) {
 		return ""
 	}
 	name := path(dir, id)
-	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-	defer cancel()
 	unlock := acquire(ctx, name)
 	if unlock == nil {
 		return ""

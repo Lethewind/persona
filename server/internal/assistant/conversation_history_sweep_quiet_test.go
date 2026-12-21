@@ -167,7 +167,7 @@ func newQuietSweep(t *testing.T, st *quietSweepStore, ids ...string) *quietSweep
 func (q *quietSweep) start() {
 	q.t.Helper()
 	q.s = withSettings(q.t, q.f, New(Options{Hub: q.f, Store: func() Store { return q.st }, Logf: testLogf(q.t)}))
-	q.s.devs = &logicalDevices{Devices: q.physical, s: q.s}
+	q.s.devs = logicalTestDevices(q.physical, q.s)
 	q.s.logicalChanged()
 	durablehistory.UseClock(q.s.durableHistory(), func() time.Time {
 		q.mu.Lock()

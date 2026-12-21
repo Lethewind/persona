@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/workspace/gitops"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -50,34 +51,34 @@ func TestInPersonalFolder(t *testing.T) {
 	}
 }
 
+// fakeGitCaches are the caches withFakeGitCaches installed; the tests inspect them through the gitops seam.
+var (
+	fakeGitPlaces    *gitops.PlaceCache
+	fakePhysicalDirs *gitops.PlaceCache
+)
+
 // withFakeGitCaches replaces both git caches with ones whose reader counts its calls.
 func withFakeGitCaches(t *testing.T) *atomic.Int32 {
 	t.Helper()
 	var reads atomic.Int32
-	read := func(cwd string) gitPlace {
+	read := func(cwd string) gitops.Place {
 		reads.Add(1)
-		return gitPlace{root: cwd, worktree: cwd, branch: "main"}
+		return gitops.NewPlace(cwd, cwd, "main")
 	}
-	swap(t, &gitPlaces, newGitPlaceCache(read))
-	swap(t, &physicalDirs, newGitPlaceCache(read))
+	fakeGitPlaces = gitops.NewPlaceCache(read)
+	fakePhysicalDirs = gitops.NewPlaceCache(read)
+	t.Cleanup(gitops.SwapGitPlacesForTest(fakeGitPlaces))
+	t.Cleanup(gitops.SwapPhysicalDirsForTest(fakePhysicalDirs))
 	return &reads
 }
 
 // noReadScheduled fails t if either git cache started a read: an active reader or a pending entry.
 func noReadScheduled(t *testing.T) {
 	t.Helper()
-	for name, c := range map[string]*gitPlaceCache{"gitPlaces": gitPlaces, "physicalDirs": physicalDirs} {
-		c.mu.Lock()
-		active := c.active + c.stalled
-		pending := 0
-		for _, e := range c.entries {
-			if e.pending != nil {
-				pending++
-			}
-		}
-		c.mu.Unlock()
-		if active != 0 || pending != 0 {
-			t.Fatalf("%s started a read (%d active, %d pending)", name, active, pending)
+	for name, c := range map[string]*gitops.PlaceCache{"gitPlaces": fakeGitPlaces, "physicalDirs": fakePhysicalDirs} {
+		active, stalled, pending, _ := c.Counts()
+		if active+stalled != 0 || pending != 0 {
+			t.Fatalf("%s started a read (%d active, %d pending)", name, active+stalled, pending)
 		}
 	}
 }
@@ -100,7 +101,10 @@ func TestOfflinePersonalFolderRowStartsNoRead(t *testing.T) {
 		}
 	}
 	noReadScheduled(t)
-	if len(gitPlaces.entries) != 0 || len(physicalDirs.entries) != 0 || len(n.workspaceDirs.entries) != 0 {
+	if _, _, _, gitEntries := fakeGitPlaces.Counts(); gitEntries != 0 {
+		t.Fatal("a git place cache entry was created")
+	}
+	if _, _, _, physicalEntries := fakePhysicalDirs.Counts(); physicalEntries != 0 || len(n.workspaceDirs.entries) != 0 {
 		t.Fatal("a cache entry was created")
 	}
 	if got := reads.Load(); got != 0 {
@@ -113,7 +117,7 @@ func TestOfflinePersonalFolderRowUsesCachedLabels(t *testing.T) {
 	swap(t, &listGOOS, "darwin")
 	reads := withFakeGitCaches(t)
 	cwd := fakeHome + "/Documents/project"
-	gitPlaces.entries[cwd] = &gitPlaceEntry{place: gitPlace{root: cwd, worktree: cwd, branch: "feature"}, at: time.Now().Add(-time.Hour)}
+	fakeGitPlaces.Seed(cwd, gitops.NewPlace(cwd, cwd, "feature"), time.Now().Add(-time.Hour))
 	n := &Node{home: fakeHome}
 	n.workspaceDirs.entries = map[string]workspaceDirectoryEntry{cwd: {cwd: cwd, at: time.Now().Add(-time.Hour)}}
 

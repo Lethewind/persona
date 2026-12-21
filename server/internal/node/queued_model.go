@@ -223,7 +223,7 @@ func (n *Node) atRest(id, status string) {
 	if (previous == proto.StatusWorking || previous == proto.StatusBlocked) &&
 		(status == proto.StatusIdle || status == proto.StatusDone) {
 		if events, ok := n.watcherSignal(host.ParsePane(q.Pane).Kind); ok {
-			events.poke(true)
+			events.Poke(true)
 		} else {
 			n.notifySessionsSoon()
 		}

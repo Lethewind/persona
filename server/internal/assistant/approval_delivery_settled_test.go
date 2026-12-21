@@ -29,9 +29,9 @@ func settledApprovalTerminalResults(t *testing.T, ft *fleetTest, id string) []st
 	// A result's direct try can hand it to the durable relay, whose drain runs
 	// asynchronously. Waiting for the first visible result misses that later lane.
 	waitFor(t, "approval "+id+" direct and relay delivery to settle", func() bool {
-		ft.s.approvals.mu.Lock()
-		delivering := ft.s.approvals.delivering
-		ft.s.approvals.mu.Unlock()
+		ft.s.approvals.Mu.Lock()
+		delivering := ft.s.approvals.Delivering
+		ft.s.approvals.Mu.Unlock()
 		return !delivering && !drainingNow(ft.s, "s1") && len(approvalTerminalResults(ft, id)) > 0
 	})
 	return approvalTerminalResults(ft, id)

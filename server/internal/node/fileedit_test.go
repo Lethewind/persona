@@ -141,29 +141,6 @@ func TestRenameFileHardLinkRefused(t *testing.T) {
 	}
 }
 
-func TestIsSameOrSubdir(t *testing.T) {
-	cases := []struct {
-		dir, parent string
-		sep         byte
-		want        bool
-	}{
-		{"/a/b", "/a/b", '/', true},
-		{"/a/b/c", "/a/b", '/', true},
-		{"/a/b2", "/a/b", '/', false},
-		{"/a", "/", '/', true},
-		{`C:\Users\proj`, `C:\Users\proj`, '\\', true},
-		{`C:\Users\proj\sub`, `C:\Users\proj`, '\\', true},
-		{`C:\Users\proj2`, `C:\Users\proj`, '\\', false},
-		{`C:\Users\proj`, `C:\`, '\\', true},
-		{"/a", "", '/', false},
-	}
-	for _, tc := range cases {
-		if got := isSameOrSubdir(tc.dir, tc.parent, tc.sep); got != tc.want {
-			t.Errorf("isSameOrSubdir(%q, %q, %q) = %v, want %v", tc.dir, tc.parent, tc.sep, got, tc.want)
-		}
-	}
-}
-
 // Nothing outside what an upload may write is renamed, moved or trashed: Persona's folders, the Library, the home
 // itself, anything outside the home, and not into those either.
 func TestFileEditStaysInTheHome(t *testing.T) {

@@ -1,22 +1,9 @@
+//go:build windows
+
 package node
 
-import (
-	"fmt"
+import "github.com/nwverse/persona/server/internal/agentexec/codex/codexstart"
 
-	"golang.org/x/sys/windows"
-
-	"github.com/nwverse/persona/server/internal/i18n"
-)
-
-// Check the final native command line, including quoting and its NUL terminator.
-// Never truncate or retry a too-large message through terminal paste.
-func codexStartCommandLine(argv []string) error {
-	line, err := windows.UTF16FromString(windows.ComposeCommandLine(argv))
-	if err != nil {
-		return err
-	}
-	if len(line) > 32767 {
-		return fmt.Errorf("%s", i18n.T(i18n.Default, "node-codex-start.command_line_too_long", i18n.Args{"units": len(line), "limit": 32767}))
-	}
-	return nil
-}
+// Check the final native command line, including quoting and its NUL
+// terminator. The check itself lives in codexstart; this is the node shell.
+func codexStartCommandLine(argv []string) error { return codexstart.CheckCommandLine(argv) }

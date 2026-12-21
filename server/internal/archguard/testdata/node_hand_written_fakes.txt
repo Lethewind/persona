@@ -45,7 +45,7 @@ claudetmux_attention_test.go 1
 clicall_test.go 2
 clipboard_test.go 4
 codex_bundled_test.go 1
-codex_catalog_test.go 6
+codex_catalog_test.go 2
 codex_desktop_effort_test.go 1
 codex_project_root_test.go 1
 codex_session_start_speed_test.go 1
@@ -120,7 +120,6 @@ terminal_test.go 2
 thumb_test.go 1
 tool_visibility_test.go 2
 toolpath_test.go 1
-traex_fresh_test.go 1
 traex_history_revision_test.go 1
 transfer_pack_test.go 2
 usagewindows_claude_test.go 1

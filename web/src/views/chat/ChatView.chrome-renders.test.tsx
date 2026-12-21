@@ -63,7 +63,7 @@ vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" })
 
 import { applyCompleteSessions, applyMachine, getSession, getState, refreshTodos, reset } from "../../lib/store";
 import { runtimeAgents, SESSIONS_LOOKUP_FEATURE } from "../../lib/runtime-list";
-import { whenComposer } from "../../lib/links";
+import { whenComposer } from "../../lib/link-more";
 import { closePanel, getPanel, openPanel } from "../../lib/panel";
 import { currentPlatform } from "../../lib/shortcuts";
 import { useShortcuts } from "../../lib/use-shortcuts";

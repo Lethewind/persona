@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
@@ -106,7 +107,8 @@ func TestClientAdmissionHTTP(t *testing.T) {
 			return
 		}
 		body := errorResponse(t, got)
-		if got.Code != http.StatusConflict || body["code"] != code || body["error"] == "" {
+		if got.Code != http.StatusConflict || body["code"] != code || body["error"] == "" ||
+			body["min_client_protocol"] != float64(proto.MinClientProtocol) || body["hub_protocol"] != float64(proto.Protocol) {
 			t.Fatalf("GET: %d %v, want %s", got.Code, body, code)
 		}
 	}
@@ -280,6 +282,39 @@ func TestClientAdmissionBeforeReplay(t *testing.T) {
 	}
 	check(query+"&min_hub_protocol=1", nil, "")
 	check("", admissionHeaders(), "")
+}
+
+func TestClientAdmissionRecoveryWiring(t *testing.T) {
+	h := newTestHub(t)
+	h.routes()
+	oldHub := admissionHeaders()
+	oldHub.Set("X-Persona-Min-Hub-Protocol", strconv.Itoa(proto.Protocol+1)) // hub_too_old
+	admit := func(method, path string, who principal, hdr http.Header) *http.Request {
+		r := httptest.NewRequest(method, path, nil)
+		r.Header = hdr.Clone()
+		return h.admitClient(httptest.NewRecorder(), r, who)
+	}
+	if admit("POST", "/api/v1/hub/update/check", principal{}, oldHub) == nil {
+		t.Fatal("hub_too_old update check blocked")
+	}
+	if admit("POST", "/api/v1/hub/update/check", principal{}, nil) != nil {
+		t.Fatal("app_too_old must not steer a hub update")
+	}
+	who := principal{ID: "dev1", Role: roleFull}
+	r := admit("GET", "/api/v1/auth/tokens", who, oldHub)
+	if r == nil || !compat.RecoverySelfList(r.Context()) {
+		t.Fatal("self list not marked")
+	}
+	rec := httptest.NewRecorder()
+	h.apiMux.ServeHTTP(rec, r)
+	if rec.Code != http.StatusOK || rec.Body.String() != `{"current":"dev1"}`+"\n" {
+		t.Fatalf("self list scope: %d %q", rec.Code, rec.Body.String())
+	}
+	for id, allowed := range map[string]bool{"dev1": true, "dev2": false} {
+		if got := admit("DELETE", "/api/v1/auth/tokens/"+id, who, oldHub); (got != nil) != allowed {
+			t.Fatalf("delete %s admitted=%v want %v", id, got != nil, allowed)
+		}
+	}
 }
 
 func TestClientAdmissionBrowserSignIn(t *testing.T) {

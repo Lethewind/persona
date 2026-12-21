@@ -12,8 +12,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -64,12 +67,12 @@ var hubMessageTypes = map[string]bool{
 	"device_relay_cancel":                      true, // reserved targeted transport; never a manager broadcast
 	"assistant_surface_stream":                 true, // hub-validated stream protocol 2 relay (surface_stream.go)
 	string(extwire.EventWebBundleGrantRevoked): true,
+	string(proto.BroadcastResyncEventType):     true,
 }
 
 type managerBroadcast struct {
-	typ    string
-	data   []byte
-	weight int64
+	typ  string
+	data []byte
 }
 
 func (h *Hub) relayBroadcastFrom(from string, message json.RawMessage) error {
@@ -102,16 +105,67 @@ func (h *Hub) deliverManagerBroadcast(parent context.Context, from string, event
 	}
 	var intake uint64 // the widget revision this event carries to the open apps (widget_wake.go)
 	if (typ == "health_intake" || typ == "health_items") && h.live != nil {
-		ctx, cancel := context.WithTimeout(parent, 3*time.Second)
-		owner, err := h.defaultOwnerOrErr(ctx)
-		cancel()
-		if err == nil && from == owner {
+		if owner, ok := h.defaultOwnerForBroadcast(parent); ok && from == owner {
 			intake = h.live.intakeChanged()
 		}
 	}
 	h.broadcastRaw(typ, out)
 	if intake != 0 {
 		h.live.intakeSent(intake)
+	}
+}
+
+// deliverBroadcastGap rotates the event log so reconnecting apps never resume across dropped
+// frames, preserves inbox/health side effects, sends broadcast_resync, and silently closes
+// real sockets with StatusGoingAway (1001) outside all locks so N/N-1 clients resync cleanly.
+func (h *Hub) deliverBroadcastGap(parent context.Context, from string, dropped int64, inboxInv, healthInv bool) {
+	if h.bus.broadcastGapLog.Allow(time.Now()) {
+		h.logf("bus: [%s] ws.broadcast queue overflowed: dropped=%d; rotating event stream for resync", from, dropped)
+	}
+	if inboxInv {
+		h.inboxAnswers.changed(from)
+	}
+	if healthInv && h.live != nil {
+		if owner, ok := h.defaultOwnerForBroadcast(parent); ok && from == owner {
+			h.live.intakeChanged()
+		}
+	}
+	raw, err := json.Marshal(proto.NewBroadcastResyncEvent(from, dropped, "bus_broadcast_overflow"))
+	if err != nil {
+		return
+	}
+	var toClose []*client
+	h.bus.audience.broadcast.Lock()
+	h.mu.Lock()
+	h.events = newEventLog()
+	targets := make([]*client, 0, len(h.clients))
+	for c := range h.clients {
+		targets = append(targets, c)
+	}
+	h.mu.Unlock()
+	var legacy []byte
+	for _, c := range targets {
+		c.mu.Lock()
+		if c.role != roleScoped {
+			frame := raw
+			if !c.canonical() {
+				if legacy == nil {
+					legacy = compat.ProjectJSON(raw, false)
+				}
+				frame = legacy
+			}
+			c.queueProjected(frame)
+			if c.conn != nil {
+				toClose = append(toClose, c)
+			}
+		}
+		c.mu.Unlock()
+	}
+	h.bus.audience.broadcast.Unlock()
+	for _, c := range toClose {
+		if c.dropped.CompareAndSwap(false, true) {
+			go c.conn.Close(websocket.StatusGoingAway, "broadcast resync")
+		}
 	}
 }
 

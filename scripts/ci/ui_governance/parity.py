@@ -477,6 +477,14 @@ def harmony_registry(sources, size):
             value = required(r"\bid\s*:\s*(" + VALUE + ")", action)
             default = required(r"\bdefaultVisibility\s*:\s*" + STRING, action)
             yield region, resolve(value, constants), Default(True, visibility(default))
+    # Optional in historical snapshots: the process-blocks array was introduced with the
+    # background-activity placement, so a base source may predate it. A current source that drops
+    # a catalogued entry still fails the host/catalog cross-check below.
+    for _, process_blocks in blocks(r"const\s+messageProcessBlocks\b[^=]*=\s*\[", text):
+        for action in parts(process_blocks):
+            value = required(r"\bid\s*:\s*(" + VALUE + ")", action)
+            default = required(r"\bdefaultVisibility\s*:\s*" + STRING, action)
+            yield "core/message.process-blocks", resolve(value, constants), Default(True, visibility(default))
     text = sources[HARMONY_SECONDARY]
     secondary = body(r"const\s+regions\b[^=]*=\s*\[", text)
     fallback = required(r"defaultVisibility\s*:\s*UIPlacementVisibility\s*=\s*" + STRING, text)

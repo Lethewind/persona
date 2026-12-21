@@ -178,12 +178,12 @@ func TestRapidReleaseBridgeSwitchContract(t *testing.T) {
 				rt.Fatalf("bridge=none rejected a non-breaking policy: %v", err)
 			}
 		case "self":
-			wantOK := stable && current.bridgeSafe()
+			wantOK := stable && bridgeAnchorSafe(previous, current)
 			if wantOK && err != nil {
 				rt.Fatalf("bridge=self should pass for stable safe policy: %v", err)
 			}
 			if !wantOK && err == nil {
-				rt.Fatalf("bridge=self accepted unstable/unsafe policy stable=%v safe=%v", stable, current.bridgeSafe())
+				rt.Fatalf("bridge=self accepted unstable/unsafe policy stable=%v safe=%v", stable, bridgeAnchorSafe(previous, current))
 			}
 			if wantOK && intent.bridgeTag != "v"+version {
 				rt.Fatalf("bridge=self tag = %q, want v%s", intent.bridgeTag, version)
@@ -237,7 +237,8 @@ func TestRapidInvalidPreviousPolicyIsRejected(t *testing.T) {
 }
 
 // TestRapidTrackPredicatesMatchTheirDefinition pins raisedSince/needsBridge and
-// the bridgeSafe projection to their exact source semantics and determinism.
+// the relation-based bridgeAnchorSafe projection to their exact source semantics
+// and determinism.
 func TestRapidTrackPredicatesMatchTheirDefinition(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
 		p := rapidValidTrack(rt)
@@ -254,12 +255,22 @@ func TestRapidTrackPredicatesMatchTheirDefinition(t *testing.T) {
 		if p.needsBridge() != p.needsBridge() || p.raisedSince(old) != p.raisedSince(old) {
 			rt.Fatal("track predicate is not deterministic")
 		}
+		previous := rapidValidPreviousPolicy(rt)
 		policy := rapidRandomPolicy(rt)
-		if policy.bridgeSafe() {
-			if policy.format != 1 || policy.MinClientProtocol != 0 || policy.MinAppBuild != 0 ||
-				policy.Hub.needsBridge() || policy.Manager.needsBridge() {
-				rt.Fatalf("bridgeSafe contradicted its own windows: %+v", policy)
-			}
+		preserves := func(cur, old releaseTrack) bool {
+			return cur.Read[0] <= old.Read[0] && cur.Write[0] <= old.Write[0] &&
+				cur.Read[1] >= old.Read[1] && cur.Write[1] >= old.Write[1]
+		}
+		wantAnchorSafe := policy.format == preflightFormat &&
+			!clientFloorRaised(previous, policy) &&
+			policy.Hub.From == 0 && policy.Manager.From == 0 &&
+			preserves(policy.Hub, previous.Hub) && preserves(policy.Manager, previous.Manager)
+		if bridgeAnchorSafe(previous, policy) != wantAnchorSafe {
+			rt.Fatalf("bridgeAnchorSafe=%v, want %v for %+v vs %+v",
+				bridgeAnchorSafe(previous, policy), wantAnchorSafe, policy, previous)
+		}
+		if bridgeAnchorSafe(previous, policy) != bridgeAnchorSafe(previous, policy) {
+			rt.Fatal("bridgeAnchorSafe is not deterministic")
 		}
 	})
 }

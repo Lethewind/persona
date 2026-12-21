@@ -184,7 +184,9 @@ func TestNegotiatedPresentationCatalog(t *testing.T) {
 	if legacy.Recommendation.EntryChoices != nil {
 		t.Fatal("V1 advertised presentation choices")
 	}
-	if want := len(fixture.Web.Scopes)*(len(fixture.Web.Choices)+len(fixture.Web.EntryChoices)) + len(fixture.Mobile.Scopes); len(rec.EntryChoices) != want {
+	// The negotiated matrix contributes the per-scope choices; the global core/message.background-activity
+	// two-state choice (#36137) is the one additional global entry choice.
+	if want := len(fixture.Web.Scopes)*(len(fixture.Web.Choices)+len(fixture.Web.EntryChoices)) + len(fixture.Mobile.Scopes) + 1; len(rec.EntryChoices) != want {
 		t.Fatalf("got %d scoped choices, want %d", len(rec.EntryChoices), want)
 	}
 	checkChoice := func(want assistantwire.UIPlacementEntryChoices) {
@@ -193,6 +195,7 @@ func TestNegotiatedPresentationCatalog(t *testing.T) {
 			t.Errorf("missing choice: %+v", want)
 		}
 	}
+	checkChoice(backgroundActivityChoice())
 	for _, scope := range fixture.Web.Scopes {
 		for _, choice := range fixture.Web.Choices {
 			checkChoice(assistantwire.UIPlacementEntryChoices{Scope: scope, RegionID: actionsRegion, ID: choice.ID,

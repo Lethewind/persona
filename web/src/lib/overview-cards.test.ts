@@ -3,7 +3,8 @@
 // among them, where they are by default unless named; the edits (move, drop, hide, widen) and what an arrangement
 // writes (lib/overview-edit.ts).
 import { describe, expect, it } from "vitest";
-import { ALWAYS_SHOWN, arrangeOverview, entryKey, halvesPaired, keepSections, overviewRuns, readOverview, SECTIONS, type ArrangedCard, type OverviewEntry } from "./overview-cards";
+import { ALWAYS_SHOWN, halvesPaired, keepSections, overviewRuns, readOverview, SECTIONS, type ArrangedCard, type OverviewEntry } from "./overview-cards";
+import { arrangeOverview, entryKey } from "./overview-card-more";
 import { changeEntry, dropEntry, entriesOf, moveEntry, OVERVIEW_MOST, written } from "./overview-edit";
 
 const card = (extension: string, id: string) => ({ extension, id, title: id, placement: "overview_card" });

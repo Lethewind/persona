@@ -2,6 +2,7 @@ package roundbind
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -230,5 +231,76 @@ func TestRoundProofsKeepWhatTheyRead(t *testing.T) {
 	})
 	if earlier.Clean() || earlier.Released(child) || !earlier.Aborted(child) {
 		t.Error("relinked to a round that starts at the parent's end, the child is still released")
+	}
+}
+
+// TestProvenByTaskKeepsEachTasksProofs: two tasks share an all-stopped group. Each task's round starts on its own
+// links where its bases say, and a clean end counts only for the task the session is linked to. The task whose
+// parent closed within its round has its interrupted sub-agents proven; the other task's interrupted sub-agents (one
+// under its parent, one under it only by its root session) are not proven by that end, in either direction.
+func TestProvenByTaskKeepsEachTasksProofs(t *testing.T) {
+	at := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	row := func(sid, parent, root string) proto.Session {
+		c := historyRow(sid, parent != "" || root != "" || sid == "both", at)
+		c.ParentSessionID, c.RootSessionID = parent, root
+		return c
+	}
+	listed := []proto.Session{
+		row("parent-a", "", ""), row("child-a", "parent-a", ""), // under A by its parent session alone
+		row("both", "", ""),                                          // linked to both tasks: proven only once each has proven it
+		row("parent-b", "", ""), row("deep-b", "gone-b", "parent-b"), // under B by its root session alone
+		row("worker-b", "parent-a", "parent-a"), // linked to B, spawned by A's leader: B's
+		row("sub-w", "worker-b", "parent-a"),    // under B's worker: B's, not A's by its root
+		row("deep-w", "sub-w", "parent-a"),      // under it, two sessions down: B's too
+		row("stray", "", ""),
+	}
+	links := []map[[2]string]bool{
+		{{"box", "parent-a"}: true, {"box", "both"}: true},
+		{{"box", "parent-b"}: true, {"box", "both"}: true, {"box", "worker-b"}: true},
+	}
+	ends := map[string]string{"parent-a": "a1", "parent-b": "b1"} // each parent's last turn closed cleanly with this end
+	for _, tc := range []struct {
+		name          string
+		bases         [2]string // where task A's and task B's rounds start on their parents
+		proven, apart []string
+	}{
+		{"a_closed_within_its_round", [2]string{"a0", "b1"}, []string{"parent-a", "child-a", "parent-b"},
+			[]string{"both", "deep-b", "worker-b", "sub-w", "deep-w", "stray"}},
+		{"b_closed_within_its_round", [2]string{"a1", "b0"}, []string{"parent-b", "deep-b", "worker-b", "sub-w", "deep-w", "parent-a"},
+			[]string{"child-a", "both", "stray"}},
+		{"both_closed_within_their_rounds", [2]string{"a0", "b0"},
+			[]string{"parent-a", "child-a", "both", "parent-b", "deep-b", "worker-b", "sub-w", "deep-w"}, []string{"stray"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked [][]string
+			proven := ProvenByTask(listed, links, func(i int, own []proto.Session) RoundProofs {
+				var ids []string
+				for _, c := range own {
+					ids = append(ids, c.SessionID)
+				}
+				asked = append(asked, ids)
+				return NewRoundProofs(own, func(c proto.Session, end string) (bool, RoundStart) {
+					linked := links[i][[2]string{c.MachineID, c.SessionID}]
+					return c.IsSubagent, RoundStart{end: end, base: tc.bases[i], known: linked && strings.HasPrefix(c.SessionID, "parent-"), linked: linked}
+				}, func(c proto.Session) (bool, bool, string) {
+					end, clean := ends[c.SessionID]
+					return clean, !clean, end
+				})
+			})
+			for _, id := range tc.proven {
+				if !proven[[2]string{"box", id}] {
+					t.Errorf("%s is not proven by the round of every task it belongs to: %v", id, proven)
+				}
+			}
+			for _, id := range tc.apart {
+				if proven[[2]string{"box", id}] {
+					t.Errorf("%s is proven by another task's clean end, or by none: %v", id, proven)
+				}
+			}
+			want := [][]string{{"parent-a", "child-a", "both"}, {"both", "parent-b", "deep-b", "worker-b", "sub-w", "deep-w"}}
+			if !slices.EqualFunc(asked, want, slices.Equal[[]string]) {
+				t.Errorf("each task's proofs read %v, want %v", asked, want)
+			}
+		})
 	}
 }

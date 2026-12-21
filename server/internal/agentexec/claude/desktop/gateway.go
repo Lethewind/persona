@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -190,13 +191,13 @@ type gatewayModelsBody struct {
 	} `json:"data"`
 }
 
-// MapGatewayModels maps a /v1/models response body against the active profile:
+// MapGatewayModels maps a /v1/models response, its first JSON value read from r, against the active profile:
 // it filters to configured ids when the profile lists models, applies labels
 // and reasoning levels, and marks the opus family default (or the first row).
 // It returns nil when the body is unreadable or yields no usable model.
-func MapGatewayModels(body []byte, cfg AppConfig) []proto.AgentModel {
+func MapGatewayModels(r io.Reader, cfg AppConfig) []proto.AgentModel {
 	var decoded gatewayModelsBody
-	if err := json.Unmarshal(body, &decoded); err != nil {
+	if err := json.NewDecoder(r).Decode(&decoded); err != nil {
 		return nil
 	}
 	out := make([]proto.AgentModel, 0, len(decoded.Data))

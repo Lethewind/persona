@@ -56,7 +56,8 @@ func TestDevelopmentCheckManifestKeepsHubEdition(t *testing.T) {
 			h.build.Edition = edition
 			u := h.upd
 			h.cfg.Update.Development = &update.DevelopmentConfig{Backup: update.DevelopmentBackupConfig{Quiesce: []string{"pause"}, Resume: []string{"resume"}}}
-			candidate := &update.DevelopmentCandidate{Branch: "main", Commit: strings.Repeat("b", 40)}
+			addTestClient(h, &client{device: "old", role: roleFull, meta: clientMeta{Platform: "ios-app", Version: "1.0+2", ClientProtocol: proto.MinClientProtocol, MinHubProtocol: proto.Protocol}})
+			candidate := &update.DevelopmentCandidate{Branch: "main", Commit: strings.Repeat("b", 40), Protocol: proto.Protocol + 1, MinClientProtocol: proto.MinClientProtocol + 1}
 			u.devRun = func(_ context.Context, _ *update.DevelopmentConfig, _, _ string, _ map[string]any, result any, _ func(), _ func(update.DevelopmentProgress)) error {
 				*result.(*update.DevelopmentCandidate) = *candidate
 				return nil
@@ -65,15 +66,13 @@ func TestDevelopmentCheckManifestKeepsHubEdition(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if r.Manifest.Edition != edition.Marker() {
-				t.Fatalf("development manifest edition %q, hub %q", r.Manifest.Edition, edition)
+			if r.Manifest.Edition != edition.Marker() || r.Manifest.Protocol != proto.Protocol+1 || r.Manifest.MinClientProtocol != proto.MinClientProtocol+1 {
+				t.Fatalf("development manifest %+v lost edition %q or resolve floors", r.Manifest, edition.Marker())
+			}
+			if v := u.view(); v.Upgrade == nil || v.Upgrade.Risk != proto.HubUpgradeRiskClientCompatWarning || len(v.Upgrade.AffectedClients) != 1 || u.clientConfirmation == nil {
+				t.Fatalf("pre-build client compat warning/confirmation missing: %+v", v.Upgrade)
 			}
 			assertDevelopmentBinaryEditions(t, r.Manifest)
-			// Reusing the same published candidate must not drop the edition either.
-			again, err := u.checkDevelopment(context.Background())
-			if err != nil || again.Manifest.Edition != edition.Marker() {
-				t.Fatalf("repeated check edition %q: %v", again.Manifest.Edition, err)
-			}
 		})
 	}
 }

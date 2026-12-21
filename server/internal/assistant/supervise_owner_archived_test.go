@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -57,7 +58,7 @@ func TestOwnerResultArchivedAgent(t *testing.T) {
 		s, _, devs, todo, _ := archivedOwnerDeliveryTask(t, true)
 		agent := todo.Agents[0]
 		devs.setSessions(agent.MachineID, []proto.Session{archivedOwnerAliasRow(agent, "pane-alias-live")})
-		if physicalSessionUnlisted(devs, agent.MachineID, agent.SessionID) {
+		if logicalhistory.PhysicalSessionUnlisted(devs, agent.MachineID, agent.SessionID) {
 			t.Fatal("an alias-only live row must not count as an unlisted archived session")
 		}
 		assertOwnerResultRefused(t, s, todo.ID, reviewOwnerDelivery(t, s, todo, "note"))

@@ -71,6 +71,70 @@
     {
       "name": "remote_notification_ability_desc",
       "value": "Persona remote push notification handler"
+    },
+    {
+      "name": "live_view_meeting_upcoming_title",
+      "value": "Upcoming meeting"
+    },
+    {
+      "name": "live_view_meeting_starting_soon_title",
+      "value": "Meeting starting soon"
+    },
+    {
+      "name": "live_view_meeting_live_title",
+      "value": "Meeting in progress"
+    },
+    {
+      "name": "live_view_meeting_default_title",
+      "value": "Meeting"
+    },
+    {
+      "name": "live_view_meeting_capsule_upcoming",
+      "value": "Soon"
+    },
+    {
+      "name": "live_view_meeting_capsule_live",
+      "value": "Live"
+    },
+    {
+      "name": "live_view_meeting_auto_join",
+      "value": "Auto-join"
+    },
+    {
+      "name": "live_view_meeting_redacted",
+      "value": "Scheduled meeting"
+    },
+    {
+      "name": "live_view_swarm_active_title",
+      "value": "Swarm running"
+    },
+    {
+      "name": "live_view_swarm_waiting_title",
+      "value": "Swarm waiting"
+    },
+    {
+      "name": "live_view_swarm_done_title",
+      "value": "Swarm completed"
+    },
+    {
+      "name": "live_view_swarm_default_title",
+      "value": "Swarm"
+    },
+    {
+      "name": "live_view_swarm_capsule",
+      "value": "Swarm"
+    },
+    {
+      "name": "live_view_swarm_workers_summary",
+      "value": "{working}/{total} active"
+    },
+    {
+      "name": "live_view_swarm_threads_summary",
+      "value": "{done}/{total} threads"
+    },
+    {
+      "name": "live_view_swarm_redacted",
+      "value": "Team run"
     }
   ]
 }

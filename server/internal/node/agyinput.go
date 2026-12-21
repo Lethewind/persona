@@ -1,7 +1,6 @@
 package node
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,25 +8,21 @@ import (
 	"io"
 	"io/fs"
 	"maps"
-	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec/agy"
+	"github.com/nwverse/persona/server/internal/agentexec/agy/agyinput"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/procinfo"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
-	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // Commands waiting for input in Antigravity (agy) panes (#14527, docs/integrations/engines.md "Commands waiting for
@@ -48,42 +43,31 @@ import (
 //	                     then "Task Description: <command>")
 
 const (
-	// agyInputQuiet: a prompt is asked once it has been the output's last line this long, so progress output that
-	// passes through a line ending in ':' is never taken for one.
-	agyInputQuiet = 2 * time.Second
+	// agyInputQuiet: a prompt is asked once it has been the output's last line this long.
+	agyInputQuiet = agyinput.Quiet
 	// agyInputMaxAge: task logs not written for longer are not looked at.
-	agyInputMaxAge = 24 * time.Hour
-	// agyInputTail is how much of a task log's end is read: the prompt and the lines before it.
-	agyInputTail = 8 << 10
-	// agyInputOutputLines: at most this many lines before the prompt go on the card (blank lines not counted: dropped).
-	agyInputOutputLines = 20
-	// agyInputTranscriptTail: the transcript's end searched for a task's description.
-	agyInputTranscriptTail = 2 << 20
+	agyInputMaxAge = agyinput.MaxAge
 	// agyInputStartKeep: how long a pane's agy start time is kept before it is read again.
-	agyInputStartKeep = 30 * time.Second
+	agyInputStartKeep = agyinput.StartKeep
 	// agyInputSendWait bounds finding agy's language server and its answer to the line.
-	agyInputSendWait = 10 * time.Second
-	// agyInputMaxProcs: at most this many processes under a pane are looked at for agy's language server.
-	agyInputMaxProcs = 256
-	// agyInputScanKeep: how long the card list takes one reading of a pane's processes (whether any command of agy's
-	// still runs there) before it reads them again.
-	agyInputScanKeep = 5 * time.Second
+	agyInputSendWait = agyinput.SendWait
+	// agyInputScanKeep: how long the card list takes one reading of a pane's processes.
+	agyInputScanKeep = agyinput.ScanKeep
 )
 
 // Codes of a refusal to type an answer; the manager says each in the answering app's language (fleet_ix_command.go).
 const (
-	codeCommandInputLine        = "command_input_line"        // the line cannot be typed (empty, a line break, too long)
-	codeCommandInputUnreachable = "command_input_unreachable" // agy's language server could not be found or reached
-	codeCommandInputRefused     = "command_input_refused"     // agy answered the line with an error: it was not typed
-	codeCommandInputUnconfirmed = "command_input_unconfirmed" // the line went out and agy did not answer in time
-	codeCommandInputGone        = "command_input_gone"        // the command waits for nothing any more: the card ends
+	codeCommandInputLine        = agyinput.CodeLine
+	codeCommandInputUnreachable = agyinput.CodeUnreachable
+	codeCommandInputRefused     = agyinput.CodeRefused
+	codeCommandInputUnconfirmed = agyinput.CodeUnconfirmed
+	codeCommandInputGone        = agyinput.CodeGone
 )
 
-// agyInputEnv names the variables agy puts in the environment of every command it runs: its language server's
-// address and the CSRF token that server asks for (agy's built-in customization skill calls the server the same way).
+// agyInputEnv names the variables agy puts in the environment of every command it runs.
 const (
-	agyLSAddressEnv = "ANTIGRAVITY_LS_ADDRESS"
-	agyLSTokenEnv   = "ANTIGRAVITY_CSRF_TOKEN"
+	agyLSAddressEnv = agyinput.LSAddressEnv
+	agyLSTokenEnv   = agyinput.LSTokenEnv
 )
 
 // agyInputs is what the node remembers between two readings of the agy panes' tasks.
@@ -130,7 +114,9 @@ type agyInputPane struct {
 	id, pane, cwd, conversation string
 }
 
-// agyWaitingTask is a task stopped at a prompt.
+// agyWaitingTask is a task stopped at a prompt. The root shape keeps the
+// white-box tests on the lowercase fields; the card-id rule itself lives in
+// agentexec/agy/agyinput (CommandID).
 type agyWaitingTask struct {
 	conversation, task string
 	path               string // the task's log
@@ -141,7 +127,7 @@ type agyWaitingTask struct {
 
 // commandInputID is a waiting task's card id: its conversation, its task and where in its output the prompt is.
 func commandInputID(w agyWaitingTask) string {
-	return proto.CommandInputPrefix + shortHash(w.conversation+"\x00"+w.task+"\x00"+strconv.FormatInt(w.size, 10))
+	return agyinput.CommandID(w.conversation, w.task, w.size)
 }
 
 // commandInputCards are the cards of the commands waiting for input in agy panes, for the node's card list
@@ -208,7 +194,7 @@ func (n *Node) agyWaiting(ctx context.Context, p agyInputPane, now time.Time, qu
 		}
 		if quiet {
 			// A prompt nobody can answer any more: the command that printed it no longer runs.
-			if scan := n.agyPaneScanKept(ctx, p.pane, now); scan.none() && c.info.ModTime().Before(scan.at) {
+			if scan := n.agyPaneScanKept(ctx, p.pane, now); scan.None() && c.info.ModTime().Before(scan.At()) {
 				n.cx.input.markOver(c.path, c.info, now)
 				continue
 			}
@@ -295,61 +281,11 @@ func (w *agyTaskWords) over(ctx context.Context, p agyInputPane, task string, in
 }
 
 // agyTaskRe is a background task's name as agy gives it.
-var agyTaskRe = lazyre.New(`^task-[0-9]+$`)
+var agyTaskRe = agyinput.TaskRe
 
-// agyLogPrompt reads the end of a task log of size bytes: the prompt its output stops at (the last line, no newline
-// after it, proto.CommandPrompt), the lines before it (blank ones dropped, at most agyInputOutputLines and
-// proto.CommandInputMaxOutput bytes), and whether the prompt reads as secret. Escapes and control characters are removed.
+// agyLogPrompt reads the end of a task log of size bytes.
 func agyLogPrompt(path string, size int64) (prompt, output string, secret, ok bool) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", "", false, false
-	}
-	defer f.Close()
-	if size <= 0 {
-		return "", "", false, false
-	}
-	from := max(size-agyInputTail, 0)
-	buf := make([]byte, size-from)
-	n, err := f.ReadAt(buf, from)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", "", false, false
-	}
-	text := textfmt.StripTerminalEscapes(string(buf[:n]))
-	if from > 0 { // the first line was cut: not shown
-		if _, rest, cut := strings.Cut(text, "\n"); cut {
-			text = rest
-		}
-	}
-	if strings.HasSuffix(text, "\n") {
-		return "", "", false, false // a newline after the last line: the command is not at a prompt
-	}
-	before, last, _ := cutLast(text, "\n")
-	if prompt, secret, ok = proto.CommandPrompt(last); !ok {
-		return "", "", false, false
-	}
-	return prompt, agyLastLines(before, agyInputOutputLines, proto.CommandInputMaxOutput), secret, true
-}
-
-// cutLast is strings.Cut at sep's last occurrence: before is "" and after is s when there is none.
-func cutLast(s, sep string) (before, after string, found bool) {
-	if i := strings.LastIndex(s, sep); i >= 0 {
-		return s[:i], s[i+len(sep):], true
-	}
-	return "", s, false
-}
-
-// agyLastLines is the end of s without its blank lines: at most lines lines and limit bytes, cut at a line. A card has
-// little room, and a command's blank lines only space out what it says.
-func agyLastLines(s string, lines, limit int) string {
-	rows := slices.DeleteFunc(strings.Split(s, "\n"), func(r string) bool { return strings.TrimSpace(r) == "" })
-	if len(rows) > lines {
-		rows = rows[len(rows)-lines:]
-	}
-	for len(rows) > 0 && len(strings.Join(rows, "\n")) > limit {
-		rows = rows[1:]
-	}
-	return strings.Join(rows, "\n")
+	return agyinput.LogPrompt(path, size)
 }
 
 // agyPaneStart is when the agy running pane started, zero when that cannot be told (kept agyInputStartKeep).
@@ -419,46 +355,7 @@ func (n *Node) agyTaskCommand(conversation, task string) string {
 }
 
 func agyTaskCommandAt(r io.ReaderAt, size int64, conversation, task string) string {
-	if size <= 0 {
-		return ""
-	}
-	from := max(size-agyInputTranscriptTail, 0)
-	buf := make([]byte, size-from)
-	n, err := r.ReadAt(buf, from)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return ""
-	}
-	mark := []byte("task id: " + conversation + "/" + task)
-	for _, line := range bytes.Split(buf[:n], []byte("\n")) {
-		if !bytes.Contains(line, mark) {
-			continue
-		}
-		var step struct {
-			Content string `json:"content"`
-		}
-		if json.Unmarshal(line, &step) != nil {
-			continue
-		}
-		if !strings.Contains(step.Content, string(mark)+"\n") { // task-7, not task-70
-			continue
-		}
-		if m := agyTaskDescRe.FindStringSubmatch(step.Content); m != nil {
-			return agyClip(strings.TrimSpace(m[1]), 300)
-		}
-	}
-	return ""
-}
-
-// agyTaskDescRe is the description line of a task's start step.
-var agyTaskDescRe = lazyre.New(`(?m)^Task Description: (.+)$`)
-
-// agyClip is s cut to at most n characters, an ellipsis marking the cut.
-func agyClip(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n-1]) + "…"
+	return agyinput.TaskCommandAt(r, size, conversation, task)
 }
 
 // commandInputAnswer types the owner's answer to a command-input card into its task (codexAnswer hands it over).
@@ -487,7 +384,7 @@ func (n *Node) commandInputAnswer(ctx context.Context, session, id string, r pro
 	ctx, cancel := context.WithTimeout(ctx, agyInputSendWait)
 	defer cancel()
 	scan, err := n.agyScanPane(ctx, p.pane, now)
-	if err == nil && scan.none() {
+	if err == nil && scan.None() {
 		n.logf("command input %s: no command of agy's runs under the pane any more", id)
 		if info, err := os.Stat(w.path); err == nil && info.Size() == w.size {
 			n.cx.input.markOver(w.path, info, now)
@@ -496,13 +393,13 @@ func (n *Node) commandInputAnswer(ctx context.Context, session, id string, r pro
 	}
 	var ls agyLS
 	if err == nil {
-		ls, err = scan.languageServer()
+		ls, err = scan.LanguageServer()
 	}
 	if err != nil {
 		n.logf("command input %s: %v", id, err)
 		return refusal(codeCommandInputUnreachable, i18n.T(i18n.Default, "command-input.unreachable"), nil)
 	}
-	if err := ls.sendTaskInput(ctx, w.conversation, w.task, line); err != nil {
+	if err := ls.SendTaskInput(ctx, w.conversation, w.task, line); err != nil {
 		n.logf("command input %s: %v", id, err) // the error never holds the line or the token
 		if errors.Is(err, errAgyUnconfirmed) {
 			// The request went out: agy may have typed the line. Not "nothing typed", so sending it again is the
@@ -554,108 +451,40 @@ func (n *Node) agyCardFor(ctx context.Context, session, id string, now time.Time
 }
 
 // agyLS is an agy language server: where it listens, and the CSRF token it asks for.
-type agyLS struct {
-	addr, token string
-}
+type agyLS = agyinput.LS
 
 // agyProcEnv reads the language server's two variables from a process's environment: nil when the environment cannot
 // be read, empty when it names neither. Tests stand in for it.
 var agyProcEnv = readAgyProcEnv
 
-// agyPaneScan is a reading of the processes under a pane's agy. agy gives its language server's address and token to
-// every command it runs and to nothing else (not to its hooks or its MCP servers, agyoutside.go), so a process whose
-// environment names them is one of agy's commands.
-type agyPaneScan struct {
-	ls       agyLS // the language server the first command found names (zero in a kept reading)
-	foreign  bool  // that language server is not on this computer
-	commands int   // agy's commands found: the scan stops at the first
-	// unread: a process below the pane's own whose environment could not be read (another user's, a system binary
-	// on macOS, a zombie), or more than agyInputMaxProcs: a command may run unseen.
-	unread bool
-	at     time.Time // when the reading began
-}
+// agyPaneScan is a reading of the processes under a pane's agy.
+type agyPaneScan = agyinput.PaneScan
 
-// none: no command of agy's runs under the pane, as far as every process there could be read.
-func (s agyPaneScan) none() bool { return s.commands == 0 && !s.unread }
-
-// languageServer is the loopback language server a command names.
-func (s agyPaneScan) languageServer() (agyLS, error) {
-	switch {
-	case s.foreign:
-		return agyLS{}, errors.New("agy's language server is not on this computer")
-	case s.ls.addr == "":
-		return agyLS{}, errors.New("no command under the pane's agy names its language server")
-	}
-	return s.ls, nil
-}
-
-// agyLanguageServer is the language server of the agy running pane. agy gives its address and token to every command
-// it runs, so they are read from the environment of a process under the pane's agy: the waiting command's own, or
-// another one's. Only a loopback address is taken: the line and the token never leave the computer.
+// agyLanguageServer is the language server of the agy running pane.
 func (n *Node) agyLanguageServer(ctx context.Context, pane string) (agyLS, error) {
 	scan, err := n.agyScanPane(ctx, pane, time.Now())
 	if err != nil {
 		return agyLS{}, err
 	}
-	return scan.languageServer()
+	return scan.LanguageServer()
 }
 
 // agyScanPane reads the processes under pane, breadth first from what the pane runs, up to the first of agy's commands.
-// What the pane runs itself (agy, or the shell it was started from) is never one of agy's commands, so only a process
-// below it that cannot be read leaves the reading unsure.
+// The traversal and language-server rule live in agentexec/agy/agyinput; the node supplies process discovery.
 func (n *Node) agyScanPane(ctx context.Context, pane string, now time.Time) (agyPaneScan, error) {
-	scan := agyPaneScan{at: now}
 	roots, err := n.paneProcesses(ctx, pane)
 	if err != nil {
-		return scan, fmt.Errorf("the pane's processes: %w", err)
+		return agyPaneScan{}, fmt.Errorf("the pane's processes: %w", err)
 	}
 	if len(roots) == 0 {
-		return scan, errors.New("the pane runs no process the engine names")
+		return agyPaneScan{}, errors.New("the pane runs no process the engine names")
 	}
 	procs, err := listProcs(ctx)
 	if err != nil {
-		return scan, fmt.Errorf("the process table: %w", err)
+		return agyPaneScan{}, fmt.Errorf("the process table: %w", err)
 	}
 	children := procChildren(procs)
-	seen := map[int]bool{}
-	root := map[int]bool{}
-	for _, pid := range roots {
-		root[pid] = true
-	}
-	queue := slices.Clone(roots)
-	for len(queue) > 0 {
-		if ctx.Err() != nil {
-			return scan, ctx.Err()
-		}
-		pid := queue[0]
-		queue = queue[1:]
-		if seen[pid] || pid <= 0 {
-			continue
-		}
-		if len(seen) >= agyInputMaxProcs {
-			scan.unread = true
-			break
-		}
-		seen[pid] = true
-		queue = append(queue, children[pid]...)
-		env := agyProcEnv(pid)
-		if env == nil {
-			scan.unread = scan.unread || !root[pid]
-			continue
-		}
-		addr, token := env[agyLSAddressEnv], env[agyLSTokenEnv]
-		if addr == "" || token == "" {
-			continue
-		}
-		scan.commands++
-		if !loopbackAddress(addr) {
-			scan.foreign = true
-		} else {
-			scan.ls = agyLS{addr: addr, token: token}
-		}
-		break
-	}
-	return scan, nil
+	return agyinput.ScanProcessTreeAt(ctx, roots, children, agyProcEnv, now)
 }
 
 // agyPaneScanKept is a reading of pane's processes for the card list, at most agyInputScanKeep old. A reading that
@@ -666,16 +495,15 @@ func (n *Node) agyPaneScanKept(ctx context.Context, pane string, now time.Time) 
 	}
 	s, err := n.agyScanPane(ctx, pane, now)
 	if err != nil {
-		s = agyPaneScan{unread: true, at: now}
+		s = agyinput.NewPaneScan(now)
+		s.SetUnread(true)
 	}
-	s.ls = agyLS{}
+	s.ClearLS()
 	n.cx.input.setScan(pane, s)
 	return s
 }
 
-// readAgyProcEnv reads the two variables from pid's environment as it was started (/proc/<pid>/environ on Linux,
-// kern.procargs2 on macOS, in-process): empty for a process that has exited, nil for one whose environment cannot be
-// read or is empty (macOS gives none of a system binary's, Linux none of a zombie's).
+// readAgyProcEnv reads the two variables from pid's environment as it was started.
 func readAgyProcEnv(pid int) map[string]string {
 	env, err := readProcEnviron(pid)
 	switch {
@@ -684,72 +512,28 @@ func readAgyProcEnv(pid int) map[string]string {
 	case err != nil || env == "":
 		return nil
 	}
-	out := map[string]string{}
-	for kv := range strings.SplitSeq(env, "\x00") {
-		name, value, ok := strings.Cut(kv, "=")
-		if ok && value != "" && (name == agyLSAddressEnv || name == agyLSTokenEnv) {
-			out[name] = value
-		}
-	}
-	return out
+	return agyinput.ReadProcEnvBlob(env)
 }
 
-// loopbackAddress: addr is host:port with a loopback host (localhost, 127.0.0.0/8, ::1) and a port.
-func loopbackAddress(addr string) bool {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return false
-	}
-	if p, err := strconv.Atoi(port); err != nil || p <= 0 || p > 65535 {
-		return false
-	}
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
+// loopbackAddress: addr is host:port with a loopback host.
+func loopbackAddress(addr string) bool { return agyinput.LoopbackAddress(addr) }
 
-const agyLSService = "/exa.language_server_pb.LanguageServerService/"
-const agyLSMethod = agyLSService + "SendAgentMessage"
-
-// sendTaskInput types line into task of conversation: a message to the task with the line and a newline, the way
-// manage_task send_input sends it (sender: the conversation). The request goes to a loopback address with no proxy and
-// no redirect; its body is cleared once sent. Errors say what failed, never the line or the token.
-func (ls agyLS) sendTaskInput(ctx context.Context, conversation, task, line string) error {
-	return ls.call(ctx, agyLSMethod, struct {
-		Recipient string `json:"recipient"`
-		SenderID  string `json:"senderId"`
-		Content   string `json:"content"`
-	}{conversation + "/" + task, conversation, line + "\n"})
-}
-
-func (ls agyLS) sendCascadeMessage(ctx context.Context, conversation, text string) error {
-	items := []map[string]string{{"text": text}}
-	return ls.call(ctx, agyLSService+"SendUserCascadeMessage", map[string]any{"cascadeId": conversation, "items": items})
-}
-
-func (ls agyLS) cancelCascadeInvocation(ctx context.Context, conversation string) error {
-	return ls.call(ctx, agyLSService+"CancelCascadeInvocation", map[string]string{"cascadeId": conversation})
-}
-
-func (ls agyLS) handleCascadeInteraction(ctx context.Context, conversation string, interaction json.RawMessage) error {
-	return ls.call(ctx, agyLSService+"HandleCascadeUserInteraction", map[string]any{"conversationId": conversation, "interaction": interaction})
-}
+const agyLSService = agyinput.LSService
+const agyLSMethod = agyinput.LSMethod
 
 func (n *Node) agyTerminalDirectSend(ctx context.Context, id, text string) error {
 	return n.agyTerminalDirect(ctx, id, func(ls agyLS, ctx context.Context, conversation string) error {
-		return ls.sendCascadeMessage(ctx, conversation, text)
+		return ls.SendCascadeMessage(ctx, conversation, text)
 	})
 }
 
 func (n *Node) agyTerminalDirectCancel(ctx context.Context, id string) error {
-	return n.agyTerminalDirect(ctx, id, agyLS.cancelCascadeInvocation)
+	return n.agyTerminalDirect(ctx, id, agyLS.CancelCascadeInvocation)
 }
 
 func (n *Node) agyTerminalDirectInteraction(ctx context.Context, id string, interaction json.RawMessage) error {
 	return n.agyTerminalDirect(ctx, id, func(ls agyLS, ctx context.Context, conversation string) error {
-		return ls.handleCascadeInteraction(ctx, conversation, interaction)
+		return ls.HandleCascadeInteraction(ctx, conversation, interaction)
 	})
 }
 
@@ -784,54 +568,8 @@ func (n *Node) agyCompanionDriving(conversation string) bool {
 		(listed && n.isBuiltinAgyRuntime(owner) && agyRuntimeRowActive(row) && !n.runtimes.agyNativeRows()[runtimeID])
 }
 
-func (ls agyLS) call(ctx context.Context, path string, payload any) error {
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return errors.New("invalid language server request")
-	}
-	defer clear(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+ls.addr+path, bytes.NewReader(body))
-	if err != nil {
-		return errors.New("the language server's address")
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Connect-Protocol-Version", "1")
-	req.Header.Set("X-Codeium-Csrf-Token", ls.token)
-	req.Header.Set("X-Antigravity-Csrf-Token", ls.token)
-	client := &http.Client{
-		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		var op *net.OpError
-		if errors.As(err, &op) && op.Op == "dial" {
-			return errors.New("the language server is not reachable") // nothing went out
-		}
-		return errAgyUnconfirmed
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		return nil
-	}
-	var e struct {
-		Code string `json:"code"`
-	}
-	_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&e)
-	if code := agyLSCodeRe.FindString(e.Code); code != "" {
-		return fmt.Errorf("HTTP %d, %s", resp.StatusCode, code)
-	}
-	return fmt.Errorf("HTTP %d", resp.StatusCode)
-}
-
-// errAgyUnconfirmed: the line went to agy's language server and no answer came back (a timeout, a dropped connection),
-// so whether agy typed it is not known.
-var errAgyUnconfirmed = errors.New("the language server did not confirm the line")
-
-// agyLSCodeRe is a Connect error code (not_found, permission_denied…): nothing else of the language server's answer is
-// repeated.
-var agyLSCodeRe = lazyre.New(`^[a-z_]{1,40}$`)
+// errAgyUnconfirmed mirrors the leaf sentinel for root callers.
+var errAgyUnconfirmed = agyinput.ErrUnconfirmed
 
 // messages is what conversation's messages directory says of its tasks now: the files not read yet are read once.
 func (s *agyInputs) messages(conversation, dir string, now time.Time) agyConvSeen {
@@ -873,8 +611,7 @@ func (s *agyInputs) messages(conversation, dir string, now time.Time) agyConvSee
 	return agyConvSeen{ended: maps.Clone(c.ended), restart: c.restart}
 }
 
-// agyMessageNote is what one message file says of the conversation's tasks: the task whose end it reports, or when a
-// restart stopped them all.
+// agyMessageNote is what one message file says of the conversation's tasks.
 type agyMessageNote struct {
 	task    string
 	restart time.Time
@@ -928,7 +665,7 @@ func (s *agyInputs) scan(pane string, now time.Time) (agyPaneScan, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sc, ok := s.scans[pane]
-	return sc, ok && now.Sub(sc.at) < agyInputScanKeep
+	return sc, ok && now.Sub(sc.At()) < agyInputScanKeep
 }
 
 func (s *agyInputs) setScan(pane string, sc agyPaneScan) {
@@ -1012,7 +749,7 @@ func (s *agyInputs) prune(now time.Time) {
 		}
 	}
 	for k, sc := range s.scans {
-		if now.Sub(sc.at) > keep {
+		if now.Sub(sc.At()) > keep {
 			delete(s.scans, k)
 		}
 	}

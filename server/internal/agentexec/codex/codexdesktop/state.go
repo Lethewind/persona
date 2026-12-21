@@ -9,7 +9,7 @@ import (
 
 // AppStateBuild is the pure merge of the App's legacy sidebar state with its
 // native project catalog and thread assignments. The node package owns the
-// cache and the live codexAppState type; this is the node-free assembly.
+// cache and the live AppStateView type; this is the node-free assembly.
 type AppStateBuild struct {
 	unread      map[string]bool
 	projectless map[string]bool
@@ -29,27 +29,50 @@ func (b AppStateBuild) Assigned() map[string]string { return b.assigned }
 // Sidebar returns the valid sidebar thread ids, sorted and compacted.
 func (b AppStateBuild) Sidebar() []string { return b.sidebar }
 
+// appStateInput is the node-free projection inputs for mergeAppState.
+type appStateInput struct {
+	Unread            []string
+	Projectless       []string
+	LegacyAssignments map[string]string // thread → project id from global state
+	ThreadProjects    map[string]string // thread → canonical project id; "" = confirmed projectless
+	NativeProjectIDs  map[string]string // native project id → canonical project id
+}
+
 // BuildAppState merges one project snapshot into the sidebar maps and ordered
-// id list. maxSidebar bounds the list; invalid session ids are dropped.
+// id list. The node package owns the cache and the live AppStateView type; this
+// is the node-free assembly.
 func BuildAppState(snapshot appdb.Snapshot, maxSidebar int) AppStateBuild {
+	return mergeAppState(appStateInput{
+		Unread:            snapshot.Unread(),
+		Projectless:       snapshot.Projectless(),
+		LegacyAssignments: snapshot.LegacyAssignments(),
+		ThreadProjects:    snapshot.ThreadProjects(),
+		NativeProjectIDs:  snapshot.NativeProjectIDs(),
+	}, maxSidebar)
+}
+
+// mergeAppState is the pure merge of the App's legacy sidebar state with its
+// native project catalog and thread assignments. maxSidebar bounds the list;
+// invalid session ids are dropped.
+func mergeAppState(in appStateInput, maxSidebar int) AppStateBuild {
 	b := AppStateBuild{
 		unread:      map[string]bool{},
 		projectless: map[string]bool{},
 		assigned:    map[string]string{},
 	}
-	for _, id := range snapshot.Unread() {
+	for _, id := range in.Unread {
 		b.unread[id] = true
 	}
-	for _, id := range snapshot.Projectless() {
+	for _, id := range in.Projectless {
 		b.projectless[id] = true
 	}
-	for id, pid := range snapshot.LegacyAssignments() {
-		if canonical := snapshot.NativeProjectIDs()[pid]; canonical != "" {
+	for id, pid := range in.LegacyAssignments {
+		if canonical := in.NativeProjectIDs[pid]; canonical != "" {
 			pid = canonical
 		}
 		b.assigned[id] = pid
 	}
-	for id, pid := range snapshot.ThreadProjects() {
+	for id, pid := range in.ThreadProjects {
 		if pid == "" {
 			delete(b.assigned, id)
 			b.projectless[id] = true

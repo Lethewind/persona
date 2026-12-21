@@ -112,8 +112,8 @@ func TestA2ARepeatedBusyRequeuesFailAndReleaseNextSender(t *testing.T) {
 	if err := s.a2aSave(ctx, st, first); err != nil {
 		t.Fatal(err)
 	}
-	view := first.view()
-	meta := first.wire(nil, false).Metadata
+	view := first.View()
+	meta := a2aTaskWire(first, nil, false).Metadata
 	if view.WaitingSeconds < 600 || view.WaitingReason == "" || (meta["personaWaitingSeconds"].(int64) < view.WaitingSeconds || meta["personaWaitingSeconds"].(int64) > view.WaitingSeconds+1) || meta["personaWaitingReason"] != view.WaitingReason {
 		t.Fatalf("sender lacks waiting age/reason: %+v, %+v", view, meta)
 	}

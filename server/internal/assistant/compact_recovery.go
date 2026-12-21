@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/autocompact"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
 	"github.com/nwverse/persona/server/internal/assistant/promisecheck"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
@@ -205,7 +206,7 @@ func (s *Service) prepareCompactRecovery(ctx context.Context, p ContextParams) {
 		return
 	}
 	key := [2]string{p.MachineID, p.SessionID}
-	caller, _ := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated)
+	caller, _ := ctx.Value(logicalhistory.LogicalAuthenticatedKey{}).(logicalhistory.LogicalAuthenticated)
 	s.compactRecovery.Prepare(ctx, key, caller.Epoch, func(ctx context.Context) compactRecoveryData { return s.compactRecoverySource(ctx, p) })
 }
 
@@ -220,7 +221,7 @@ func (s *Service) compactRecoveryContext(ctx context.Context, p ContextParams) C
 	var data compactRecoveryData
 	cached := false
 	if p.RecoveryOnly {
-		caller, _ := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated)
+		caller, _ := ctx.Value(logicalhistory.LogicalAuthenticatedKey{}).(logicalhistory.LogicalAuthenticated)
 		data, cached = s.compactRecovery.Load([2]string{p.MachineID, p.SessionID}, caller.Epoch)
 	}
 	if !cached {

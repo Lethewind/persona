@@ -165,7 +165,8 @@ func ConfirmedNotDelivered(err error) bool {
 }
 
 // Uncertain marks a failure while typing into the pane: the message may have arrived. A refusal (nothing delivered)
-// stays one.
+// stays one. A coded RPC failure keeps its code and data; only delivered becomes unknown so callers do not lose the
+// original failure category while learning that retry replay is unsafe.
 func Uncertain(err error) error {
 	if err == nil {
 		return nil
@@ -173,10 +174,32 @@ func Uncertain(err error) error {
 	if ConfirmedNotDelivered(err) {
 		return err
 	}
+	var coded *rpc.Error
+	if errors.As(err, &coded) {
+		out := *coded
+		out.Message = err.Error()
+		out.Data = mergeDeliveredUnknown(coded.Data)
+		return &out
+	}
 	b, _ := json.Marshal(struct {
 		Delivered string `json:"delivered"`
 	}{DeliveredUnknown})
 	return &rpc.Error{Message: err.Error(), Data: b}
+}
+
+func mergeDeliveredUnknown(data json.RawMessage) json.RawMessage {
+	fields := map[string]json.RawMessage{}
+	if len(data) > 0 {
+		if err := json.Unmarshal(data, &fields); err != nil {
+			fields = map[string]json.RawMessage{}
+		}
+	}
+	if fields == nil {
+		fields = map[string]json.RawMessage{}
+	}
+	fields["delivered"] = json.RawMessage(`"` + DeliveredUnknown + `"`)
+	out, _ := json.Marshal(fields)
+	return out
 }
 
 func MaybeDelivered(err error) bool {

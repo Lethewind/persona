@@ -45,6 +45,7 @@ var toolNodeWait = map[string]time.Duration{
 	"session.interrupt":               20 * time.Second, // agent_interrupt
 	"session.close":                   30 * time.Second, // agent_archive with close, task_close
 	"session.archive":                 20 * time.Second, // the engine's own archive (internal/assistant/nativearchive)
+	"session.archive_guarded":         20 * time.Second, // guarded retirement archive (requires companion token)
 	assistantwire.DeviceSessionRename: 20 * time.Second,
 }
 

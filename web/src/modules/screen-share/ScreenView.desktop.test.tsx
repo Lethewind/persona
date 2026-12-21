@@ -6,6 +6,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
+import { webVideo } from "./video";
 
 const rfbs = vi.hoisted(() => [] as (EventTarget & { sent: unknown[] })[]);
 const hub = vi.hoisted(() => ({ machines: [] as unknown[], desktop: null as unknown, asked: [] as string[] }));
@@ -42,6 +43,13 @@ vi.mock("../../lib/api", async (actual) => {
     },
   };
 });
+// The video chunk (#6558), so a desktop that advertises the hardware video channel needs no WebCodecs here.
+vi.mock("./VideoPicture", () => ({
+  probeHere: async () => ({ codecs: ["h264"] }),
+  VideoChannel: () => null,
+  FallbackLine: () => null,
+  MobileDataCard: () => null,
+}));
 import { ScreenView } from "./ScreenView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -182,5 +190,30 @@ describe("ScreenView on a Linux desktop", () => {
     await open("mac");
     expect(hub.asked.some((p) => p.endsWith("/desktop"))).toBe(false);
     expect(sockets[0]).toContain("/api/v1/machines/mac/ports/5900/connect");
+  });
+});
+
+describe("ScreenView on a Windows desktop with the hardware video channel", () => {
+  it("binds the video channel to the RFB connection when the desktop advertises screen_video", async () => {
+    webVideo.plays = true;
+    hub.machines = [{ id: "win", name: "Win", online: true, desktop: { vnc: true, port: 5900 } }];
+    hub.desktop = {
+      vnc: true,
+      port: 5900,
+      version: "RFB 003.008",
+      security_types: [2],
+      screen_video: { version: 1, codecs: ["h264"], permission: "granted" },
+    };
+    await open("win");
+    expect(rfbs).toHaveLength(1);
+    expect(sockets[0]).toContain("pair=");
+  });
+
+  it("carries no pair for a desktop that advertises no video", async () => {
+    webVideo.plays = true;
+    hub.machines = [{ id: "box", name: "Box", online: true, desktop: { vnc: true, port: 5900 } }];
+    hub.desktop = { vnc: true, port: 5900, version: "RFB 003.008", security_types: [2] };
+    await open("box");
+    expect(sockets[0]).not.toContain("pair=");
   });
 });

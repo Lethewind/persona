@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -51,7 +53,7 @@ func agyParseNow(t *testing.T, n *Node, dir string) ([]agyStep, agyRevision, []b
 		t.Fatal("read did not retain a snapshot")
 	}
 	parsed := snapshot.primary
-	return agyOwnSteps(parsed.fold.Steps()), parsed.fold.Revision(parsed.length, [32]byte(parsed.digest.Sum(nil))), raw
+	return agyOwnSteps(parsed.Fold().Steps()), parsed.Fold().Revision(parsed.Length(), parsed.DigestSum()), raw
 }
 
 // Going on from the last parse gives what a whole parse gives, whatever happened to the file in between (#13470): the
@@ -123,7 +125,7 @@ func TestAgyParseGoesOnFromTheLastFold(t *testing.T) {
 	n.mu.Lock()
 	snapshot, ok := n.agySnapshots.peek(filepath.Join(dir, agyTestID))
 	if ok {
-		snapshot.primary.fold.Steps()[0].SetContent("marked")
+		snapshot.primary.Fold().Steps()[0].SetContent("marked")
 	}
 	n.mu.Unlock()
 	if !ok {
@@ -167,7 +169,7 @@ func TestAgyParseHandsOutItsOwnSteps(t *testing.T) {
 	n.mu.Lock()
 	snapshot, ok := n.agySnapshots.peek(filepath.Join(dir, agyTestID))
 	n.mu.Unlock()
-	if !ok || !reflect.DeepEqual(snapshot.primary.fold.Steps(), want) {
+	if !ok || !reflect.DeepEqual(snapshot.primary.Fold().Steps(), want) {
 		t.Fatal("restoring the reply changed the parse kept to go on from")
 	}
 

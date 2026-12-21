@@ -1,4 +1,5 @@
 {
+  "review_permissions": "タスクを開始する前に権限を確認してください。",
   "result_waiting": "結果が出ました。エージェントにメッセージを送ったばかりなので、結果は後ほど届きます。",
   "result_owner_only": "タスクの結果を送信できるのはオーナーだけです。",
   "result_id_required": "現在の結果を選んでください。",
@@ -90,8 +91,8 @@
   "readonly_overlap_closed": "To-do {todo} は完了済みの読み取り専用調査であり、そのブリーフは task_scope で変更できません。オーナーの承認なしに自動実行や agent_start で読み取り専用調査を書き込み可能な作業に昇格させないでください。task_plan で別の書き込み可能なタスクを計画し、distinct_from に {todo} を明記してください（{todo} にオーナー決定がまだ記録されていない場合は owner_step=\"irreversible\" も設定し、オーナーが「開始」カードから承認・開始できるようにしてください）。何も開始していません。",
   "plan_launcher_unsupported": "{machine} の {launcher} は {agent} を実行し、初期計画フェーズを提供できないため、何も開始していません。plan モードに対応した Claude Code または Codex のランチャーを選ぶか、capability=plan を省略して capability=workspace を指定し、必須の計画フェーズなしで書き込み可能に開始してください。このコンピューターの plan 対応ランチャー：{launchers}",
   "readonly_alias_blocked": "{machine} の {launcher} の起動オプションにより、{agent} で読み取り専用を強制できないため、何も起動しませんでした。読み取り専用を強制できるランチャーを選んでください：{launchers}",
-  "readonly_role_alias_blocked": "{machine} の {launcher} の起動オプションにより、{agent} で読み取り専用を強制できないため、何も起動しませんでした。読み取り専用を強制できる協力ロールを選んでください。",
-  "readonly_role_unsupported": "{machine} の {agent} では読み取り専用を強制できないため、何も起動しませんでした。読み取り専用を強制できる協力ロールを選んでください。",
+  "readonly_role_alias_blocked": "{machine} の {launcher} の起動オプションにより、{agent} で読み取り専用を強制できないため、何も起動しませんでした。書き込み可能なタスク（readonly false）として計画するか、Claude Code や Codex を実行するロールなど、読み取り専用を強制できる Agent の協力ロールを選んでください。",
+  "readonly_role_unsupported": "{machine} の {agent} では読み取り専用を強制できないため、何も起動しませんでした。書き込み可能なタスク（readonly false）として計画するか、Claude Code や Codex を実行するロールなど、読み取り専用を強制できる Agent の協力ロールを選んでください。",
   "readonly_launcher_unsupported": "{machine} の {launcher} が起動する {agent} には読み取り専用モードがないため、この読み取り専用タスクは拒否されました。何も起動しておらず、別のランチャーで代わりに実行することもありません。書き込み可能なタスク（readonly false）として計画するか、このコンピューターの Claude Code または Codex のランチャーで読み取り専用として計画してください：{launchers}",
   "readonly_launcher_unsupported_dispatch": "{machine} の {launcher} は {agent} を実行し、ツール実行前に読み取り専用を強制できないため、何も開始しておらず、別のランチャーで代行することもありません。読み取り専用を強制できる Claude Code または Codex のランチャーを選んでください：{launchers}。呼び出し元の上限が書き込みを許可する場合は、readonly ではなく capability=workspace を使用してください。",
   "start_identity_conflict": "起動応答で、指定したコンピューター上のセッションを確認できませんでした。",
@@ -202,7 +203,7 @@
   "placement_hit_capability_mismatch": "能力 {capability} が不足",
   "placement_hit_dedicated_machine": "専用コンピューター（対象機能：{capabilities}）",
   "placement_hit_assistant_workspace": "ディレクトリがアシスタントのワークスペース",
-  "placement_directory_missing": "{machine} に作業ディレクトリ {directory} がありません。",
+  "placement_directory_missing": "{machine} に作業ディレクトリ {directory} がありません。タスクは計画されていません。repositories_list でそのコンピューターの既知のフォルダを確認できます。workspace \"scratch\" を指定すると、そのコンピューターの一時フォルダを使います。",
   "placement_directory_unknown": "{machine} の作業ディレクトリ {directory} を確認できませんでした。",
   "placement_hit_directory_missing": "ディレクトリが存在しない",
   "placement_hit_directory_unknown": "ディレクトリを確認できない",
@@ -232,5 +233,11 @@
   "placement_auto_selected_hub": "自動選択（利用可能なほかのコンピューターがオンラインでないため、Persona サーバーを動かしているコンピューターを選択）：{headroom}",
   "placement_auto_selected_bare": "自動選択",
   "placement_auto_selected_hub_bare": "自動選択（利用可能なほかのコンピューターがオンラインでないため、Persona サーバーを動かしているコンピューターを選択）",
-  "auto_machine_local_bound": "このタスクはローカルのチェックアウト、ワークスペース、またはターミナルペインに紐付いているため、自動選択に切り替えられません。"
+  "auto_machine_local_bound": "このタスクはローカルのチェックアウト、ワークスペース、またはターミナルペインに紐付いているため、自動選択に切り替えられません。",
+  "placement_hit_manifest_unavailable": "ノード能力マニフェストが未取得です",
+  "placement_hit_cli_missing": "必要な CLI {required} が見つかりません",
+  "placement_hit_cli_version_mismatch": "CLI バージョン {actual} は {required} を満たしません",
+  "placement_hit_repo_missing": "必要なリポジトリ {required} が見つかりません",
+  "placement_hit_egress_mismatch": "出口クラス {actual} が要求された {required} と一致しません",
+  "placement_hit_skill_fingerprint_mismatch": "共有スキル指紋 {actual} が要求された {required} と一致しません"
 }

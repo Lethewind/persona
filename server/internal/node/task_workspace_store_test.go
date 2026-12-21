@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -13,21 +15,7 @@ import (
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
-	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
-
-func sharedStoreRequest(t *testing.T, home, upstream, name, branch string) taskworkspace.Request {
-	t.Helper()
-	plan := workspacePlan(t, home, repository.LayoutRoot, upstream)
-	plan.Source.TodoID = "todo_" + name
-	plan.Source.Repositories.TodoID = plan.Source.TodoID
-	plan.Source.TaskBranch = branch
-	resolved := workspacenaming.Resolve(plan.Source, plan.Node)
-	if resolved.Plan == nil {
-		t.Fatal(resolved)
-	}
-	return taskworkspace.Request{WorkspaceID: "ws_" + name, OperationID: "op_" + name, Plan: *resolved.Plan}
-}
 
 func TestBackendWorkspaceSharesStoreAcrossConcurrentTasks(t *testing.T) {
 	for _, separateNodes := range []bool{false, true} {
@@ -245,35 +233,4 @@ func TestBackendWorkspaceLeavesSharedTemporaryPacksAlone(t *testing.T) {
 	if got, err := os.ReadFile(pack); err != nil || string(got) != "receiving" {
 		t.Fatalf("another task's pack changed: %q, %v", got, err)
 	}
-}
-
-// seedLegacyWorkspace writes the pre-shared-store layout before preparation.
-func seedLegacyWorkspace(t *testing.T, n *Node, req taskworkspace.Request, identities map[string]string) string {
-	t.Helper()
-	storage := filepath.Join(n.dir, "task-workspaces", taskworkspace.Hash(req.WorkspaceID))
-	if err := os.MkdirAll(storage, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if identities == nil {
-		identities = make(map[string]string)
-	}
-	j := workspaceJournal{
-		Record: taskworkspace.Record{
-			SchemaVersion: 1, Plan: req.Plan, State: "preparing", WorkspaceID: req.WorkspaceID,
-			OperationID: req.OperationID, InputDigest: taskworkspace.InputKey(req.Plan),
-		},
-		Identities: identities,
-	}
-	for i, repo := range req.Plan.Repositories {
-		j.Repositories = append(j.Repositories, taskworkspace.Instance{
-			RepoID: repo.RepoID, Input: req.Plan.Source.Repositories.Repositories[i],
-			RelativePath: repo.RelativePath, Path: repo.AbsolutePath, TaskBranch: repo.TaskBranch, State: "pending",
-			CommonDir: filepath.Join(storage, "git", taskworkspace.Hash(repo.RepoID)+".git"),
-		})
-	}
-	receipt := filepath.Join(storage, "receipt.json")
-	if err := localws.WriteReceipt(receipt, &j); err != nil {
-		t.Fatal(err)
-	}
-	return receipt
 }

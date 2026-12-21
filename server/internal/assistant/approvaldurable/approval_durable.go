@@ -17,7 +17,11 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+// ErrDRQuarantined is returned when approval execution is refused because the manager is in DR quarantine safe mode.
+var ErrDRQuarantined = &rpc.Error{Code: assistantwire.CodeDRQuarantined, Message: "approval execution refused: manager is in DR quarantine safe mode"}
 
 // ErrExecutionUncertain distinguishes a durable interrupted/unknown apply from an operation that is known not to have
 // started: a claim wraps it when the card's row says an earlier execution began. A restored owner claim must never
@@ -197,6 +201,9 @@ func (c *Component) SaveExpiry(ctx context.Context, ix proto.Interaction, d appr
 // Claim claims card ix's durable row for the one execution of the owner's answer. It wraps approvalops.ErrNotApplied
 // when the row cannot be claimed, and ErrExecutionUncertain when an earlier execution began.
 func (c *Component) Claim(ctx context.Context, ix proto.Interaction, d *approvalops.Durable) error {
+	if c.host != nil && c.host.Hello(ctx).Assistant.DRQuarantine {
+		return ErrDRQuarantined
+	}
 	if d == nil {
 		return nil
 	}
@@ -216,7 +223,7 @@ func (c *Component) Claim(ctx context.Context, ix proto.Interaction, d *approval
 	if state == db.PreparedApprovalWithdrawn {
 		return fmt.Errorf("%w: %w", ErrWithdrawn, approvalops.ErrNotApplied)
 	}
-	if state == db.PreparedApprovalExecuting || state == db.PreparedApprovalFailed {
+	if state == db.PreparedApprovalExecuting || state == db.PreparedApprovalFailed || state == db.PreparedApprovalUncertain {
 		return fmt.Errorf("%w: durable approval state is %s", ErrExecutionUncertain, state)
 	}
 	return fmt.Errorf("%w: durable approval is no longer claimable (%s)", approvalops.ErrNotApplied, cmp.Or(state, "missing"))
@@ -239,6 +246,15 @@ func (c *Component) Finish(ctx context.Context, ix proto.Interaction, d *approva
 	}
 }
 
+func readPreparedApprovalWithClock(ctx context.Context, st preparedApprovalStore, id string) (state string, createdAt, expiresAt, dbNow time.Time, envelope []byte, found bool, err error) {
+	if lst, ok := st.(preparedApprovalLifecycleStore); ok {
+		row, okFound, qErr := lst.GetPreparedApprovalLifecycle(ctx, id)
+		return row.State, row.CreatedAt, row.ExpiresAt, row.DBNow, row.Envelope, okFound, qErr
+	}
+	state, createdAt, expiresAt, envelope, found, err = st.GetPreparedApproval(ctx, id)
+	return state, createdAt, expiresAt, time.Time{}, envelope, found, err
+}
+
 // FinishExpired ends the durable row of card ix, which the restart's sweep cancelled, if it still waits: expired when
 // its deadline passed, cancelled otherwise.
 func (c *Component) FinishExpired(ctx context.Context, ix proto.Interaction) {
@@ -248,7 +264,7 @@ func (c *Component) FinishExpired(ctx context.Context, ix proto.Interaction) {
 		return
 	}
 	readCtx, cancel := context.WithTimeout(ctx, c.host.HistoryTimeout())
-	state, createdAt, expiresAt, envelope, found, err := st.GetPreparedApproval(readCtx, ix.ID)
+	state, createdAt, expiresAt, dbNow, envelope, found, err := readPreparedApprovalWithClock(readCtx, st, ix.ID)
 	cancel()
 	if err != nil || !found || state != db.PreparedApprovalPending {
 		return
@@ -261,8 +277,12 @@ func (c *Component) FinishExpired(ctx context.Context, ix proto.Interaction) {
 	} else if !ix.CreatedAt.IsZero() && !sameTimestampMicro(createdAt, ix.CreatedAt) {
 		return
 	}
+	refNow := time.Now()
+	if !dbNow.IsZero() {
+		refNow = dbNow
+	}
 	targetState := db.PreparedApprovalCancelled
-	if !expiresAt.After(time.Now()) {
+	if !expiresAt.After(refNow) {
 		targetState = db.PreparedApprovalExpired
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, c.host.HistoryTimeout())
@@ -355,9 +375,7 @@ func (c *Component) reconcileExecutingRows(ctx context.Context, st preparedAppro
 		histErr := c.host.RecordEndBy(ix, "failed", db.EndedByCleared, &r)
 		c.host.TellResolved(assistantwire.FleetResolved{ID: assistantwire.FleetResolvedID(ix.ID), CreatedAt: ix.CreatedAt})
 		if ix.MachineID != "" && ix.SessionID != "" {
-			c.host.FinishJournal(ctx, ix, "failed",
-				"The assistant restarted while the approved operation was executing. Its execution outcome is uncertain: check current state before retrying; do not assume it applied or that nothing changed.",
-				histErr == nil)
+			c.host.FinishJournal(ctx, ix, "failed", journalUncertainApplyText, histErr == nil)
 		}
 	}
 }
@@ -366,6 +384,13 @@ func (c *Component) reconcileExecutingRows(ctx context.Context, st preparedAppro
 // after a restart: the live manager owns it (owns), or its prepared_approvals row and its interaction both still wait,
 // unexpired, for an answer that a known executor can carry out.
 func (c *Component) RetainWaiting(ctx context.Context, id string, createdAt time.Time, owns func() bool) (bool, error) {
+	return c.RetainWaitingWithAbort(ctx, JournalEntry{ID: id, CreatedAt: createdAt}, owns, nil)
+}
+
+// RetainWaitingWithAbort is RetainWaiting with the root's locked journal abort hook so an
+// unfinished journal entry whose durable row already transitioned to 'withdrawn' before a crash
+// is cleanly aborted instead of being terminalized as a generic restart cancellation.
+func (c *Component) RetainWaitingWithAbort(ctx context.Context, entry JournalEntry, owns func() bool, abortJournal func(context.Context, proto.Interaction)) (bool, error) {
 	if owns() {
 		return true, nil
 	}
@@ -373,34 +398,126 @@ func (c *Component) RetainWaiting(ctx context.Context, id string, createdAt time
 	if !ok {
 		return false, nil
 	}
+	readCtx, cancel := context.WithTimeout(ctx, c.host.HistoryTimeout())
+	defer cancel()
+	state, storedAt, expiresAt, dbNow, envelope, found, err := readPreparedApprovalWithClock(readCtx, st, entry.ID)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return false, nil
+	}
+	var d approvalops.Durable
+	hasDurable := len(envelope) > 0 && json.Unmarshal(envelope, &d) == nil && d.Family() != ""
+	if state == db.PreparedApprovalWithdrawn {
+		matches := entry.CreatedAt.IsZero() || sameTimestampMicro(storedAt, entry.CreatedAt) || (hasDurable && d.CreatedAt().Equal(entry.CreatedAt))
+		if matches {
+			var rec *db.InteractionRecord
+			if recorder, ok := c.host.Store().(interactionRecords); ok {
+				var recErr error
+				rec, recErr = recorder.InteractionRecord(readCtx, entry.ID)
+				if recErr != nil {
+					return false, recErr
+				}
+			}
+			occurAt := storedAt
+			if hasDurable && !d.CreatedAt().IsZero() {
+				occurAt = d.CreatedAt()
+			}
+			ix := entry.JournalInteraction()
+			if ix.CreatedAt.IsZero() {
+				ix.CreatedAt = occurAt
+			}
+			if hasDurable {
+				ix.MachineID = cmp.Or(d.MachineID(), ix.MachineID)
+				ix.SessionID = cmp.Or(d.SessionID(), ix.SessionID)
+				ix.ToolName = cmp.Or(d.ToolName(), ix.ToolName)
+				ix.DecisionClass = d.DecisionClass()
+				ix.Private = d.Private()
+			}
+			recMatched := rec != nil && sameInteractionOrigin(ix, rec.Interaction) &&
+				(sameTimestampMicro(rec.Interaction.CreatedAt, occurAt) || sameTimestampMicro(rec.Interaction.CreatedAt, storedAt))
+			if recMatched {
+				ix = rec.Interaction
+			}
+			journalIx := entry.JournalInteraction()
+			if hasDurable || recMatched {
+				if err := c.finalizeWithdrawnInteraction(ctx, ix, &journalIx, abortJournal, nil); err != nil {
+					return false, err
+				}
+			} else {
+				c.ClearCardNotice(ix.ID, ix.CreatedAt)
+				c.abortJournalEntry(ctx, journalIx, abortJournal)
+			}
+		}
+		return false, nil
+	}
+	if state == db.PreparedApprovalUncertain {
+		matches := entry.CreatedAt.IsZero() || sameTimestampMicro(storedAt, entry.CreatedAt) || (hasDurable && d.CreatedAt().Equal(entry.CreatedAt))
+		if matches {
+			var rec *db.InteractionRecord
+			if recorder, ok := c.host.Store().(interactionRecords); ok {
+				var recErr error
+				rec, recErr = recorder.InteractionRecord(readCtx, entry.ID)
+				if recErr != nil {
+					return false, recErr
+				}
+			}
+			occurAt := storedAt
+			if hasDurable && !d.CreatedAt().IsZero() {
+				occurAt = d.CreatedAt()
+			}
+			ix := entry.JournalInteraction()
+			if ix.CreatedAt.IsZero() {
+				ix.CreatedAt = occurAt
+			}
+			if hasDurable {
+				ix.MachineID = cmp.Or(d.MachineID(), ix.MachineID)
+				ix.SessionID = cmp.Or(d.SessionID(), ix.SessionID)
+				ix.ToolName = cmp.Or(d.ToolName(), ix.ToolName)
+				ix.DecisionClass = d.DecisionClass()
+				ix.Private = d.Private()
+			}
+			if rec != nil && sameInteractionOrigin(ix, rec.Interaction) &&
+				(sameTimestampMicro(rec.Interaction.CreatedAt, occurAt) || sameTimestampMicro(rec.Interaction.CreatedAt, storedAt)) {
+				ix = rec.Interaction
+			}
+			c.ClearCardNotice(ix.ID, ix.CreatedAt)
+			res := proto.Resolution{Dismiss: true, Reason: "assistant_restarted"}
+			histErr := c.host.RecordEnd(ix, "failed", &res)
+			c.host.TellResolved(assistantwire.FleetResolved{ID: assistantwire.FleetResolvedID(ix.ID), CreatedAt: ix.CreatedAt})
+			journalIx := ix
+			if !entry.CreatedAt.IsZero() {
+				journalIx.CreatedAt = entry.CreatedAt
+			}
+			if journalIx.MachineID != "" && journalIx.SessionID != "" {
+				c.host.FinishJournal(ctx, journalIx, "failed", journalUncertainApplyText, histErr == nil)
+			}
+		}
+		return false, nil
+	}
+	if state != db.PreparedApprovalPending || !hasDurable {
+		return false, nil
+	}
 	recorder, ok := c.host.Store().(interactionRecords)
 	if !ok {
 		return false, nil
 	}
-	readCtx, cancel := context.WithTimeout(ctx, c.host.HistoryTimeout())
-	defer cancel()
-	state, storedAt, expiresAt, envelope, found, err := st.GetPreparedApproval(readCtx, id)
-	if err != nil {
-		return false, err
-	}
-	if !found || state != db.PreparedApprovalPending {
-		return false, nil
-	}
-	var d approvalops.Durable
-	if err := json.Unmarshal(envelope, &d); err != nil {
-		return false, nil
-	}
-	if !createdAt.IsZero() && !d.CreatedAt().Equal(createdAt) && !sameTimestampMicro(storedAt, createdAt) {
+	if !entry.CreatedAt.IsZero() && !d.CreatedAt().Equal(entry.CreatedAt) && !sameTimestampMicro(storedAt, entry.CreatedAt) {
 		return false, nil
 	}
 	if !c.hasPreparedExecutor(d.Family()) {
 		return false, nil
 	}
 	now := time.Now()
-	if !expiresAt.After(now) {
+	refNow := now
+	if !dbNow.IsZero() {
+		refNow = dbNow
+	}
+	if !expiresAt.After(refNow) {
 		return false, nil
 	}
-	rec, err := recorder.InteractionRecord(readCtx, id)
+	rec, err := recorder.InteractionRecord(readCtx, entry.ID)
 	if err != nil {
 		return false, err
 	}
@@ -418,6 +535,7 @@ type RestoreSnapshot struct {
 	state        string
 	createdAt    time.Time
 	expiresAt    time.Time
+	dbNow        time.Time
 	durable      approvalops.Durable
 	validDurable bool
 	hasJournal   bool
@@ -441,7 +559,7 @@ func (c *Component) ReadForRestore(ctx context.Context, store platform.Store, ix
 		return RestoreSnapshot{}, nil
 	}
 	readCtx, cancel := context.WithTimeout(ctx, c.host.HistoryTimeout())
-	state, createdAt, expiresAt, envelope, found, err := st.GetPreparedApproval(readCtx, ix.ID)
+	state, createdAt, expiresAt, dbNow, envelope, found, err := readPreparedApprovalWithClock(readCtx, st, ix.ID)
 	cancel()
 	if err != nil {
 		return RestoreSnapshot{}, err
@@ -454,6 +572,7 @@ func (c *Component) ReadForRestore(ctx context.Context, store platform.Store, ix
 		state:     state,
 		createdAt: createdAt,
 		expiresAt: expiresAt,
+		dbNow:     dbNow,
 	}
 	if err := json.Unmarshal(envelope, &snap.durable); err == nil {
 		snap.validDurable = true
@@ -495,14 +614,30 @@ func (c *Component) RestoreLocked(stored proto.Interaction, snap RestoreSnapshot
 	if !hasExec {
 		return false, time.Time{}, db.PreparedApprovalCancelled
 	}
-	if !snap.expiresAt.After(now) || !stored.ExpiresAt.After(now) {
+	refNow := now
+	if !snap.dbNow.IsZero() {
+		refNow = snap.dbNow
+	}
+	if !snap.expiresAt.After(refNow) || !stored.ExpiresAt.After(now) {
 		return false, time.Time{}, db.PreparedApprovalExpired
 	}
 
 	effectiveDeadline := stored.ExpiresAt.UTC()
-	durableExpires := snap.expiresAt.UTC()
-	if !snap.durable.ExpiresAt().IsZero() && sameTimestampMicro(snap.durable.ExpiresAt(), snap.expiresAt) {
-		durableExpires = snap.durable.ExpiresAt().UTC()
+	var durableExpires time.Time
+	if !snap.dbNow.IsZero() {
+		remDB := snap.expiresAt.Sub(snap.dbNow)
+		durableExpires = now.Add(remDB).UTC()
+		if !snap.durable.ExpiresAt().IsZero() {
+			remDurable := snap.durable.ExpiresAt().Sub(now)
+			if diff := remDurable - remDB; diff >= -5*time.Second && diff <= 5*time.Second {
+				durableExpires = snap.durable.ExpiresAt().UTC()
+			}
+		}
+	} else {
+		durableExpires = snap.expiresAt.UTC()
+		if !snap.durable.ExpiresAt().IsZero() && sameTimestampMicro(snap.durable.ExpiresAt(), snap.expiresAt) {
+			durableExpires = snap.durable.ExpiresAt().UTC()
+		}
 	}
 	if durableExpires.Before(effectiveDeadline) {
 		effectiveDeadline = durableExpires
@@ -540,16 +675,34 @@ func (c *Component) RestoreLocked(stored proto.Interaction, snap RestoreSnapshot
 // FinalizeUnrestored reconciles a durable card that could not be restored
 // (expired while down, unsupported version, or already terminal in prepared_approvals).
 func (c *Component) FinalizeUnrestored(ctx context.Context, ix proto.Interaction, snap RestoreSnapshot, state string) {
-	c.ClearCardNotice(ix.ID, ix.CreatedAt)
+	_ = c.FinalizeUnrestoredWithAbort(ctx, ix, snap, state, nil)
+}
+
+// FinalizeUnrestoredWithAbort is FinalizeUnrestored with the root's locked journal abort hook
+// so a withdrawn row that crashed before journal cleanup has its surviving journal entry aborted
+// cleanly rather than replaced with generic restart-cancellation text. A transient interaction
+// write failure on a withdrawn row leaves the journal intact and returns an error so startup
+// recovery retries the occurrence.
+func (c *Component) FinalizeUnrestoredWithAbort(ctx context.Context, ix proto.Interaction, snap RestoreSnapshot, state string, abortJournal func(context.Context, proto.Interaction)) error {
 	if state == db.PreparedApprovalExecuting {
-		c.ReconcileInterrupted(ctx)
-		return
+		c.ClearCardNotice(ix.ID, ix.CreatedAt)
+		c.ReconcileInterruptedWithAbort(ctx, abortJournal)
+		return nil
 	}
 	if st, ok := c.host.Store().(preparedApprovalStore); ok && snap.state == db.PreparedApprovalPending {
 		writeCtx, cancel := context.WithTimeout(ctx, c.host.HistoryTimeout())
 		_ = st.FinishPreparedApproval(writeCtx, ix.ID, snap.createdAt, state)
 		cancel()
 	}
+	if state == db.PreparedApprovalWithdrawn {
+		var journalIx *proto.Interaction
+		if snap.hasJournal {
+			j := ix
+			journalIx = &j
+		}
+		return c.finalizeWithdrawnInteraction(ctx, ix, journalIx, abortJournal, nil)
+	}
+	c.ClearCardNotice(ix.ID, ix.CreatedAt)
 	historyStatus := "cancelled"
 	journalStatus := "cancelled"
 	res := proto.Resolution{Dismiss: true, Reason: "assistant_restarted"}
@@ -560,15 +713,10 @@ func (c *Component) FinalizeUnrestored(ctx context.Context, ix proto.Interaction
 		journalStatus = "expired"
 		res = proto.Resolution{Dismiss: true, Reason: proto.DismissedExpired}
 		notice = "The approval window ended before the owner answered; nothing was executed."
-	case db.PreparedApprovalFailed:
+	case db.PreparedApprovalFailed, db.PreparedApprovalUncertain:
 		historyStatus = "failed"
 		journalStatus = "failed"
-		notice = "The assistant restarted while the approved operation was executing. Its execution outcome is uncertain: check current state before retrying; do not assume it applied or that nothing changed."
-	case db.PreparedApprovalWithdrawn:
-		historyStatus = "cancelled"
-		journalStatus = "cancelled"
-		res = proto.Resolution{Dismiss: true, Reason: proto.DismissedWithdrawn}
-		notice = "The approval card was withdrawn before the owner answered; nothing was applied."
+		notice = journalUncertainApplyText
 	case db.PreparedApprovalCompleted:
 		historyStatus = "resolved"
 		journalStatus = "resolved"
@@ -583,9 +731,10 @@ func (c *Component) FinalizeUnrestored(ctx context.Context, ix proto.Interaction
 	histErr := c.host.RecordEnd(ix, historyStatus, &res)
 	c.host.TellResolved(assistantwire.FleetResolved{ID: assistantwire.FleetResolvedID(ix.ID), CreatedAt: ix.CreatedAt})
 	if snap.hasJournal && ix.MachineID != "" && ix.SessionID != "" &&
-		(state == db.PreparedApprovalExpired || state == db.PreparedApprovalCancelled || state == db.PreparedApprovalFailed) {
+		(state == db.PreparedApprovalExpired || state == db.PreparedApprovalCancelled || state == db.PreparedApprovalFailed || state == db.PreparedApprovalUncertain) {
 		c.host.FinishJournal(ctx, ix, journalStatus, notice, histErr == nil)
 	}
+	return nil
 }
 
 // ---- Assistant durable builders and deterministic executors ----

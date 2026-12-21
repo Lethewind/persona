@@ -46,6 +46,7 @@ export struct DetachedWindowContent {
   @Local sessionId: string = '';
   @Local title: string = '';
   @Local tab: number = 0;
+  @Local openedAtMs: number = 0;
 
   @Local private env: NativeEnvironment = nativeEnvironment;
   @Local private floatWindow: NativeFloatWindow = nativeFloatWindow;
@@ -71,6 +72,7 @@ export struct DetachedWindowContent {
       this.sessionId = readLocalString(storage, 'sessionId', '');
       this.title = readLocalString(storage, 'title', tr('persona'));
       this.tab = readLocalNumber(storage, 'tab', 0);
+      this.openedAtMs = readLocalNumber(storage, 'openedAtMs', 0);
     } catch (_) {}
 
     this.reconcileOwnerBinding();
@@ -81,6 +83,31 @@ export struct DetachedWindowContent {
     this.reconcileOwnerBinding();
   }
 
+  @Monitor('floatWindow.syncRevision')
+  onSyncRevisionChanged(): void {
+    if (this.mode !== 'float_pulse') {
+      const res = this.floatWindow.syncHub.reconcileDetachedTarget(this.scope, this.hubId, this.machineId, this.sessionId, false);
+      if (res.action === 'close') {
+        this.closeSelfIfStillLive();
+        return;
+      }
+      if (res.targetTitle) {
+        this.title = res.targetTitle;
+      }
+    }
+    this.reconcileOwnerBinding();
+  }
+
+  private closeSelfIfStillLive(): void {
+    this.floatWindow.closeSubWindowIfIdentityMatches(this.activeKind(), {
+      hubId: this.hubId,
+      scope: this.scope,
+      machineId: this.machineId,
+      sessionId: this.sessionId,
+      openedAtMs: this.openedAtMs
+    }).catch(() => {});
+  }
+
   private reconcileOwnerBinding(): void {
     if (this.mode === 'float_pulse') return;
     const kind: DetachedWindowKind = isDetachedWindowKind(this.mode) ? this.mode : 'code';
@@ -89,7 +116,7 @@ export struct DetachedWindowContent {
     this.ownerModel = owner;
     this.boundRow = row;
     if (!owner || !row) {
-      this.floatWindow.closeSubWindow(kind).catch(() => {});
+      this.closeSelfIfStillLive();
     }
   }
 
@@ -220,6 +247,9 @@ export struct DetachedWindowContent {
           this.pulsePill(this.floatWindow.pulseNeedsYou, tr('needs_you'), Colors.needs, Colors.needsWash, 'float.pulse.needs')
           this.pulsePill(this.floatWindow.pulseWorking, tr('working'), Colors.working, Colors.workingWash, 'float.pulse.working')
           this.pulsePill(this.floatWindow.pulseUnread, tr('agent_group_unread'), Colors.unread, Colors.unreadWash, 'float.pulse.unread')
+          if (this.floatWindow.pulseSwarmCount > 0) {
+            this.pulsePill(this.floatWindow.pulseSwarmCount, tr('swarm_board_title'), Colors.working, Colors.workingWash, 'float.pulse.swarm')
+          }
         }
         .width('100%')
 

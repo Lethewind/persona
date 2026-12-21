@@ -15,6 +15,7 @@
 # bundles need documented builtin_standard approval.
 internal/acceptloop legacy
 internal/actionbatch legacy
+internal/agentdesc refactor-split extracted the plane-neutral built-in DriverDescriptor table and lookup rules from internal/agentexec/builtin (W10-1a0, #33387) so assistant/models and the device plane share one leaf without linking the execution-named shell
 internal/agentexec legacy
 internal/agentjson legacy
 internal/agentprompt legacy
@@ -372,14 +373,18 @@ internal/assistantwire legacy
 internal/bgjobwire legacy
 internal/botcard legacy
 internal/botport legacy
+internal/breakerreg core-capability read-only circuit breaker snapshot registry aggregating existing breakers for deep health and hub doctor (PR-W1-3)
 internal/browsersite refactor-split Wave 8 P2 W8-2a (#33387) pure HTTPS-origin canonicalization and site-matching rules extracted from internal/extension so the computer-use nodebrowser module can share them through a leaf library
 internal/buildtags legacy
 internal/builtinext legacy
 internal/bus legacy
 internal/buswire legacy
 internal/cachewarm legacy
+internal/capturetext refactor-split shared quick-capture sensitivity redaction and filed-line wording extracted from internal/assistant/captures so the Core read plane and the optional modules/captures write/push plane share one implementation (Phase A PR-C3, tracking #35361)
+internal/captureshost refactor-split Core-to-modules/captures seam (moduleswitch Port, narrow Host/Layer/Track) extracted from internal/assistant/capture_sort.go for Phase A PR-C3 (#35361)
 internal/captureswire core-capability domain-neutral quick-capture persistence contract (strong ids/enums, Reader/Writer/Store) split from internal/assistant/captures so the capture component can stop importing internal/db ahead of the Phase-A module move in tracking issue #35361 (preceding store-interface split PR-C1 #35372)
 internal/carrier legacy
+internal/causaltrace core-capability bounded per-process causal trace ring buffer, W3C traceparent/lineage context helpers, sanitized slog bridge, and native atomic bus counters (issue-35984 / PR-35985)
 internal/changelogwire legacy
 internal/channel legacy
 internal/chatexport legacy
@@ -430,6 +435,7 @@ internal/hub legacy
 internal/hubcli legacy
 internal/hubclient legacy
 internal/hubedge legacy
+internal/hubhealth refactor-split extracted four-threshold manager health circuit state machine from internal/hub
 internal/i18n legacy
 internal/identity legacy
 internal/imageorient legacy
@@ -479,39 +485,30 @@ internal/netproxy legacy
 internal/netshape legacy
 internal/node legacy
 internal/node/actionbatchgate legacy
-internal/node/agygeminidir legacy
 internal/node/agysubagent legacy
 internal/node/agyswarm core-capability Live Swarm Board node side from PR 34453
 internal/node/assistantrecovery refactor-split extracted node-free recovery error classification, next-model selection, fallback-hold timing, usage repair and JSON-line scanning from node root assistant_recovery.go, assistant_model_recovery.go, assistant_fallback_hold.go, assistant_fallback_window.go and assistant_usage.go
-internal/node/bgmatch legacy
-internal/node/bridgehub refactor-split AdapterKey-indexed driver bridge registry, typed State accessor and missing-entry error converging the per-driver bridge fields and node.go injection that lived in the node root runtimehost.go
 internal/node/checkpointrewind legacy
-internal/node/claudemodelpick legacy
 internal/node/clipshare legacy
 internal/node/codexapptest legacy
-internal/node/codexdesktop legacy
 internal/node/codexqueue refactor-split extracted from the node root codex queue files in PR 32591
 internal/node/codexrewrite legacy
 internal/node/codexspare legacy
 internal/node/compactbeforeinput legacy
 internal/node/compactliveness legacy
 internal/node/computerport refactor-split Wave 8 P2 W8-2a (#33387) strongly typed BrowserBridge port and fill-taker seam separating the computer-use nodebrowser module from the node core; the browser implementation moved to internal/modules/computer-use/nodebrowser
-internal/node/displays legacy
 internal/node/echomatch legacy
 internal/node/engineport legacy
-internal/node/goalpause legacy
 internal/node/hubwatch legacy
 internal/node/imessageport legacy
 internal/node/iphoneport legacy
 internal/node/larkgateport legacy
 internal/node/launchhook legacy
 internal/node/localext refactor-split coarse Node local-extension domain (#33387 W8-1b) absorbing the former node/mcpcatalog MCP discovery catalog and node/memoryselect guest memory selector, plus the node root skill/memory/MCP/plugin pure cores
-internal/node/machinesexec legacy
 internal/node/mcpcatalog refactor-split extracted the zero-Persona-MCP startup predicate and bounded idle-rebuild state from the node root and consolidated the former claudediscovery package so the direct-child count does not grow (#35329)
 internal/node/modelrunreg refactor-split extracted the stateless claude/codex/agy ModelInvoker adapters and registry assembly from the node root modelrun dispatch
 internal/node/netdiag refactor-split coarse network and machine-diagnostics domain (#33387 W8-1c) absorbing the former node/machdiag diagnosis/cleanup catalog and node/tailcatnode tailcat reader, plus the node root port/proxy/expose/tunnel/health/doctor pure cores
 internal/node/nodekit legacy
-internal/node/opencodeusage legacy
 internal/node/resident refactor-split process-long resident kernel skeleton, injectable Handle/Table containers and the extracted private record store moved from the node root hot-upgrade globals in issue-33387 Wave6-1
 internal/node/runtimeextras legacy
 internal/node/runtimerelay core-capability W7-2b (#33387) per-plugin 0600 runtime.sock relay, short-lived run tickets and ext-namespace identity extracted so the node root stays line-neutral
@@ -522,7 +519,6 @@ internal/node/startreceipt refactor-split extracted the Agent start receipt stor
 internal/node/steerrest legacy
 internal/node/subagentlife legacy
 internal/node/transcriptindex legacy
-internal/node/transcripttail legacy
 internal/node/tuisubmit legacy
 internal/node/turnresume legacy
 internal/node/usagezst legacy
@@ -572,6 +568,7 @@ internal/rpc legacy
 internal/runtimepkg legacy
 internal/screen legacy
 internal/scriptcli legacy
+internal/scriptnotify refactor-split extracted script notification decoding, body fitting and dead-letter localization from internal/hub notify_api.go (#35735)
 internal/secretkey legacy
 internal/secretref refactor-split Wave 8 P2 W8-2a (#33387) pure secret-provider reference scheme parsing extracted from internal/extension so the computer-use nodebrowser module shares the rule through a leaf library
 internal/selfprofile legacy
@@ -590,10 +587,12 @@ internal/shareproxy legacy
 internal/shellcmd legacy
 internal/shellread legacy
 internal/slowlinksoak legacy
+internal/softfail core-capability deterministic progress soft-failure observation (tool-loop, zero-progress, protocol-error) and breakerreg visibility (issue-36095)
 internal/spacedoc legacy
 internal/spendcap legacy
 internal/sqlitecli legacy
 internal/startdir legacy
+internal/stoploss core-capability persistent propagating drain/cancel stop-loss directives, ControlLane preemption, and offline reconnect sync barrier (issue-36095)
 internal/streams legacy
 internal/subscriptions legacy
 internal/subscriptionsui legacy
@@ -627,6 +626,7 @@ internal/voicelint legacy
 internal/webasset legacy
 internal/webpush legacy
 internal/wireids legacy
+internal/workflowbudget core-capability durable workflow/lineage budget ledger, atomic pre-dispatch reservation, narrowing-only inheritance, hourly digest, and shadow/enforce pause controller (issue-36019)
 internal/workspaceboard legacy
 internal/workspacenaming legacy
 internal/writeboundary legacy

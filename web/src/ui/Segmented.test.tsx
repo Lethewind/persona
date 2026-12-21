@@ -130,6 +130,34 @@ describe("segmented track resize observer", () => {
     expect(ro.watched.has(seg("a")) && ro.watched.has(c)).toBe(true);
   });
 
+  it("reads no layout when it re-renders with the same segment chosen, and measures once another one is chosen (#36378)", async () => {
+    await act(async () => root.render(<Track segs={["a", "b"]} sel="a" tick={0} />));
+    let reads = 0;
+    for (const [name, box] of [["a", { x: 2, w: 40 }], ["b", { x: 44, w: 52 }]] as const) {
+      Object.defineProperty(seg(name), "offsetWidth", { configurable: true, get: () => (reads++, box.w) });
+      Object.defineProperty(seg(name), "offsetLeft", { configurable: true, value: box.x });
+    }
+    for (let i = 1; i <= 3; i++) await act(async () => root.render(<Track segs={["a", "b"]} sel="a" tick={i} />));
+    expect(reads).toBe(0);
+    await act(async () => root.render(<Track segs={["a", "b"]} sel="b" tick={4} />));
+    expect(reads).toBeGreaterThan(0);
+    expect(host.querySelector<HTMLElement>('[data-testid="seg-thumb"]')!.style.transform).toBe("translate(44px, 0px)");
+  });
+
+  it("measures again when a segment before the chosen one goes", async () => {
+    await act(async () => root.render(<Track segs={["a", "b", "c"]} sel="c" />));
+    lay(seg("a"), { x: 2, w: 40 });
+    lay(seg("b"), { x: 44, w: 40 });
+    const c = { x: 86, w: 40 };
+    lay(seg("c"), c);
+    await act(async () => FakeResizeObserver.all[0].fire());
+    const thumb = () => host.querySelector<HTMLElement>('[data-testid="seg-thumb"]')!;
+    expect(thumb().style.transform).toBe("translate(86px, 2px)");
+    c.x = 44;
+    await act(async () => root.render(<Track segs={["a", "c"]} sel="c" />));
+    expect(thumb().style.transform).toBe("translate(44px, 2px)");
+  });
+
   it("moves the thumb when a segment is resized", async () => {
     await act(async () => root.render(<Track segs={["a", "b"]} sel="b" />));
     const a = { x: 2, w: 40 };

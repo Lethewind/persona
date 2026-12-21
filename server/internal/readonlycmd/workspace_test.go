@@ -58,6 +58,37 @@ func TestWorkspaceNativePaths(t *testing.T) {
 		t.Fatal("duplicate path")
 	}
 }
+func TestWorkspaceReadResolvesLinks(t *testing.T) {
+	cwd, outside := t.TempDir(), t.TempDir()
+	for _, name := range []string{filepath.Join(cwd, "notes.txt"), filepath.Join(outside, "notes.txt")} {
+		if err := os.WriteFile(name, []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(cwd, "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"inner": filepath.Join(cwd, "notes.txt"), "inner-dir": filepath.Join(cwd, "sub"), "outer": filepath.Join(outside, "notes.txt"), "outer-dir": outside, "system": "/etc/hosts"} {
+		if err := os.Symlink(target, filepath.Join(cwd, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, line := range []string{"cat notes.txt", "cat inner", "ls inner-dir", "ls", "git status", "rg foo", "head -n 2 sub/missing", "for f in notes.txt; do cat $f; done"} {
+		if raw := workspaceInput(line); !SafeCard(raw, cwd, true) || !WorkspaceRead(raw, cwd) {
+			t.Errorf("rejected %s", line)
+		}
+	}
+	// The card policy sees only names; these pass it and must fail where the links resolve.
+	for _, line := range []string{"cat outer", "cat outer-dir/notes.txt", "ls outer-dir", "cat system", "wc -l notes.txt outer", "rg foo outer-dir", "for f in outer; do cat $f; done"} {
+		raw := workspaceInput(line)
+		if !SafeCard(raw, cwd, true) {
+			t.Fatalf("%s is no card inspection", line)
+		}
+		if WorkspaceRead(raw, cwd) {
+			t.Errorf("accepted %s", line)
+		}
+	}
+}
 func TestFixedReadLoop(t *testing.T) {
 	cwd := t.TempDir()
 	for _, line := range []string{`for f in a b; do cat "$f"; wc -l $f; done`, `for file in a.json b.json; do jq '.name' "${file}"; done`} {

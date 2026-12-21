@@ -1,6 +1,14 @@
 package node
 
-import "github.com/nwverse/persona/server/internal/procinfo"
+import (
+	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/procinfo"
+)
+
+// alive says whether the process behind a pid file this user's claude or a compatible CLI wrote still runs. A pid now held by
+// another user's process is a reused one, not the program that wrote the file (#2141). The cost: a claude run as
+// another user that still writes into this user's home (`sudo claude`, sudo keeping HOME on macOS) counts as gone.
+func alive(pid int) bool { return osproc.AliveMine(pid) }
 
 // parentPID is pid's parent process.
 func parentPID(pid int) (int, error) { return procinfo.Parent(pid) }

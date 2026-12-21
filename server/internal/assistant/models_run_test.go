@@ -184,8 +184,8 @@ func TestInboxGroupUsageReportsBothRoutes(t *testing.T) {
 	}
 	const fields = `result=ok usage_reported=true input_tokens=14 output_tokens=7 cache_read_input_tokens=95 cache_creation_input_tokens=83`
 	for _, want := range []string{
-		`model_usage purpose="inbox.triage" operation="inbox_group" route=api provider="legacy.kb" model="relay-model" ` + fields,
-		`model_usage purpose="inbox.triage" operation="inbox_group" route=cli provider="launcher.claude" model="m-run" ` + fields,
+		`INFO model_usage purpose=inbox.triage operation=inbox_group route=api provider=legacy.kb model=relay-model ` + fields,
+		`INFO model_usage purpose=inbox.triage operation=inbox_group route=cli provider=launcher.claude model=m-run ` + fields,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)

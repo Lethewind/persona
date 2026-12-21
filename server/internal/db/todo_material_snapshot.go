@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/db/settingmap"
 )
 
 // TodoMaterialSnapshot is one coherent repeatable-read view of the todo, complete decision
@@ -53,7 +54,7 @@ func (d *DB) TodoMaterialSnapshot(ctx context.Context, todoID string) (*TodoMate
 		return nil, err
 	}
 	var stage json.RawMessage
-	err = tx.QueryRow(ctx, `SELECT COALESCE(value->$2::text, '{}'::jsonb) FROM `+d.settingsTable()+` WHERE key=$1`,
+	err = tx.QueryRow(ctx, `SELECT COALESCE(`+settingmap.Entry("$2::text")+`, '{}'::jsonb) FROM `+d.settingsTable()+` WHERE key=$1`,
 		TodoStagesKey, todoID).Scan(&stage)
 	if errors.Is(err, pgx.ErrNoRows) {
 		stage = json.RawMessage(`{}`)

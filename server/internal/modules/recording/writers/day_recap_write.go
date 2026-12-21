@@ -580,7 +580,7 @@ func (e *engine) dayMeetings(r *Recording, zone *time.Location, now time.Time) [
 	var out []dayMeeting
 	from, to := e.daySpan(r, now)
 	for _, o := range e.Store.Recordings() {
-		if o.ID == r.ID || !isMeeting(o) || o.StartedAt.After(to) || !recordingEnd(o).After(from) {
+		if o.ID == r.ID || !isMeeting(o) || !o.HasClock() || o.StartedAt.After(to) || !recordingEnd(o).After(from) {
 			continue
 		}
 		out = append(out, dayMeeting{Ref: MeetingRef{Kind: KindRecording, ID: recordingwire.ItemID(o.ID), Name: o.Name}, From: o.StartedAt,

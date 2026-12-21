@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/readonlycmd"
 )
 
 // EchoTask is Echo for a plan task's persisted resolved-launch snapshot and settled permission mode.
@@ -121,11 +122,35 @@ func EchoLaunchPermission(params map[string]any, capability, resolvedLegacyMode 
 }
 
 // NativeClaims excludes external, folded, gated and outward-facing calls.
-func NativeClaims(ix proto.Interaction) (loop, write bool) {
+func NativeClaims(ix proto.Interaction) (loop, write, read bool) {
 	if ix.Kind != proto.IxPermission || ix.OutwardWrite || ix.GatedCommand != nil || ix.Agent != "" || ix.MCPServerName != "" || ix.MCPConfigSource != "" {
-		return false, false
+		return false, false, false
 	}
-	return ix.LoopPathsVerified && ix.ToolName == "Bash", ix.WorkspaceWriteVerified
+	bash := ix.ToolName == "Bash"
+	return ix.LoopPathsVerified && bash, ix.WorkspaceWriteVerified, ix.ReadPathsVerified && bash
+}
+
+// BashInspection settles a native Bash permission request for the session level. ask leaves it to a person at every
+// level: the request names no command, or it is unconfirmed, an inspection to the card policy that its computer did
+// not prove (loopProven covers fixed loop operands, readProven every path it names); its card says so. Otherwise
+// inspection says it only reads in its workspace, and anything else is a write.
+func BashInspection(ix proto.Interaction, loopProven, readProven bool) (inspection, ask, unconfirmed bool) {
+	if bashCommand(ix.ToolInput) == "" {
+		return false, true, false
+	}
+	inspection = !ix.OutwardWrite && ix.GatedCommand == nil && readonlycmd.SafeCard(ix.ToolInput, ix.Cwd, loopProven)
+	return inspection && readProven, inspection && !readProven, inspection && !readProven
+}
+
+// bashCommand is a Bash permission's command text, trimmed; empty when it has none.
+func bashCommand(raw json.RawMessage) string {
+	var in struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal(raw, &in) != nil {
+		return ""
+	}
+	return strings.TrimSpace(in.Command)
 }
 
 // TaskWorkspaceMode binds a named workspace grant before launcher defaults

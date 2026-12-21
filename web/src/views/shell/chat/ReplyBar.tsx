@@ -37,7 +37,7 @@ import { starUserText } from "../../chat/star-user-text";
 import type { RewindRestore } from "../../../lib/rewind";
 import { rewindBlockReasonText } from "../../../lib/rewind-edit";
 import { addQuote } from "../../../lib/drafts";
-import { whenComposer } from "../../../lib/links";
+import { whenComposer } from "../../../lib/link-more";
 import { checkpointInSession, chooseCheckpointTurn, clearCheckpointTurn } from "../../../lib/rewind-checkpoints";
 
 export { TurnUsage };

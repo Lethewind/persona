@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -18,7 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/agentexec/cursor"
-	"github.com/nwverse/persona/server/internal/aiwire"
+	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modelhttp"
@@ -250,17 +249,18 @@ func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherChec
 		return res
 	}
 	if agent == "claude" {
-		if r, ok := claudeResult(text); ok {
-			res.Model, res.Answer = r.model, clipText(textfmt.StripTerminalEscapes(r.result), 200)
-			if turn.on && r.subtype == "error_max_turns" {
+		if r, ok := modelpool.ParseClaudeResult(text); ok {
+			isError := r.IsError()
+			res.Model, res.Answer = r.Model(), clipText(textfmt.StripTerminalEscapes(r.Result()), 200)
+			if turn.on && r.Subtype() == "error_max_turns" {
 				// The model answered with a tool call, which the one turn allowed did not run: the request went through.
-				r.isError, res.Answer = false, ""
+				isError, res.Answer = false, ""
 			}
-			if r.isError {
-				res.Error = clipText(redactCheck(textfmt.LauncherErrorSummary(r.result, 400)), 400)
+			if isError {
+				res.Error = clipText(redactCheck(textfmt.LauncherErrorSummary(r.Result(), 400)), 400)
 				// A result that is only its kind (error_during_execution…) says nothing of why; what claude printed
 				// besides its result line often does.
-				if r.bare {
+				if r.Bare() {
 					if tail := checkOutput(withoutResultLines(text)); tail != "" {
 						res.Error += "；" + tail
 					}
@@ -268,20 +268,20 @@ func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherChec
 			} else {
 				res.OK = true
 			}
-			if r.millis > 0 {
-				res.Millis = r.millis
+			if r.Millis() > 0 {
+				res.Millis = r.Millis()
 			}
 			return res
 		}
 	} else if agent == agyAgent && model != "" {
-		out := parseAgyStreamOutput(text)
-		res.Model = out.model
-		if err == nil && out.hasResult && out.status == "SUCCESS" && strings.TrimSpace(out.response) != "" {
-			res.OK, res.Answer = true, clipText(textfmt.StripTerminalEscapes(out.response), 200)
+		out := modelpool.ParseAgyStreamOutput(text)
+		res.Model = out.Model()
+		if err == nil && out.HasResult() && out.Status() == "SUCCESS" && strings.TrimSpace(out.Response()) != "" {
+			res.OK, res.Answer = true, clipText(textfmt.StripTerminalEscapes(out.Response()), 200)
 			return res
 		}
-		if out.errMsg != "" {
-			text = out.errMsg
+		if out.ErrMsg() != "" {
+			text = out.ErrMsg()
 		}
 	} else if err == nil && text != "" {
 		lines := strings.Split(textfmt.StripTerminalEscapes(text), "\n")
@@ -680,99 +680,6 @@ func withoutResultLines(text string) string {
 		}
 	}
 	return strings.TrimSpace(strings.Join(keep, "\n"))
-}
-
-type claudeOut struct {
-	result  string
-	subtype string
-	isError bool
-	bare    bool // an error whose result was empty: it says only its subtype
-	model   string
-	millis  int
-	usage   aiwire.Usage
-}
-
-// claudeResult reads `claude -p --output-format json`'s answer: the last line that holds a JSON result, from its first
-// "{" that starts one (an interactive zsh may print banners first, and a shell integration's escape codes on the same
-// line, #3412). With Claude Code's verbose setting on, the answer is instead one line holding a JSON array of every
-// event (init, assistant, rate_limit_event, result, ...): the last "result" element of such an array is the answer
-// (#24079). A line whose array has no usable result element is read as before, object by object.
-func claudeResult(out string) (claudeOut, bool) {
-	// Escape sequences the shell integration leaves around the line (or on it) must not reach the JSON parser.
-	lines := strings.Split(textfmt.StripTerminalEscapes(out), "\n")
-	for l := len(lines) - 1; l >= 0; l-- {
-		line := lines[l]
-		if r, ok := claudeResultArray(line); ok {
-			return r, true
-		}
-		for i := strings.IndexByte(line, '{'); i >= 0; {
-			if r, ok := claudeResultJSON(line[i:]); ok {
-				return r, true
-			}
-			next := strings.IndexByte(line[i+1:], '{')
-			if next < 0 {
-				break
-			}
-			i += 1 + next
-		}
-	}
-	return claudeOut{}, false
-}
-
-// claudeResultArray reads the verbose form of the answer: a JSON array of events on line (maybe behind banner text),
-// of which the last "result" event is the answer. The same fields are read as for a single object (claudeResultJSON).
-func claudeResultArray(line string) (claudeOut, bool) {
-	for i := strings.Index(line, "[{"); i >= 0; {
-		var events []json.RawMessage
-		if json.Unmarshal([]byte(strings.TrimSpace(line[i:])), &events) == nil {
-			for e := len(events) - 1; e >= 0; e-- {
-				var head struct {
-					Type string `json:"type"`
-				}
-				if json.Unmarshal(events[e], &head) != nil || head.Type != "result" {
-					continue
-				}
-				if r, ok := claudeResultJSON(string(events[e])); ok {
-					return r, true
-				}
-			}
-		}
-		next := strings.Index(line[i+1:], "[{")
-		if next < 0 {
-			break
-		}
-		i += 1 + next
-	}
-	return claudeOut{}, false
-}
-
-func claudeResultJSON(body string) (claudeOut, bool) {
-	var r struct {
-		Result     string                     `json:"result"`
-		IsError    bool                       `json:"is_error"`
-		Subtype    string                     `json:"subtype"`
-		DurationMS int                        `json:"duration_ms"`
-		ModelUsage map[string]json.RawMessage `json:"modelUsage"`
-		Usage      json.RawMessage            `json:"usage"`
-	}
-	if json.Unmarshal([]byte(strings.TrimSpace(body)), &r) != nil || (r.Result == "" && r.Subtype == "" && r.ModelUsage == nil) {
-		return claudeOut{}, false
-	}
-	c := claudeOut{result: r.Result, subtype: r.Subtype, isError: r.IsError || (r.Subtype != "" && r.Subtype != "success"), millis: r.DurationMS}
-	if c.isError && c.result == "" {
-		c.result, c.bare = r.Subtype, true
-	}
-	// Missing or malformed usage must not turn a valid answer into an error.
-	var usage aiwire.Usage
-	if len(r.Usage) > 0 && json.Unmarshal(r.Usage, &usage) == nil {
-		c.usage = usage
-	}
-	for m := range r.ModelUsage {
-		if c.model == "" || len(m) > len(c.model) { // the main model; the small one is usually a prefix-free other name
-			c.model = m
-		}
-	}
-	return c, true
 }
 
 // clipText truncates a note to n runes. The shared implementation is in nodekit so the computer-use browser fill

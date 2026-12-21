@@ -702,39 +702,3 @@ func TestTraexCompletionMetadataAndStoppedThreadHistoryRefresh(t *testing.T) {
 		t.Fatal("phase 3 eagerly projected unrelated cold offline history")
 	}
 }
-
-// Verify traexLiveThread confirms an explicit foreground resume even when the shared app-server writer's
-// environment belongs to a different terminal.
-func TestTraexLiveThreadSharedServerForegroundResumeConfirmation(t *testing.T) {
-	n, f, home := herdrNode(t)
-	sharedPID := os.Getpid()
-	const fgPID = 53001
-	withProcessArgvStub(t, func(pid int) ([]string, error) {
-		switch pid {
-		case sharedPID:
-			return []string{"traecli", "app-server", "--listen", "unix:///tmp/trae.sock"}, nil
-		case fgPID:
-			return []string{"traecli", "resume", threadNew}, nil
-		default:
-			return nil, os.ErrNotExist
-		}
-	})
-	seedTraexPane(sharedPID, "w1:p1") // shared server belongs to p1, NOT p2
-	writeTraexOwnerWithName(t, home, threadMain, sharedPID, "TRAE CLI", time.Now().Add(-time.Minute))
-	writeTraexOwnerWithName(t, home, threadNew, sharedPID, "TRAE CLI", time.Now())
-
-	f.reply("pane.process_info", map[string]any{"process_info": map[string]any{"foreground_processes": []any{
-		map[string]any{"pid": fgPID, "name": "traecli", "argv0": "traecli"},
-	}}})
-
-	if got := n.traexLiveThread("w1:p2", threadNew); got != threadNew {
-		t.Fatalf("traexLiveThread(w1:p2, %s) = %q, want %q", threadNew, got, threadNew)
-	}
-	// Shared server env on w1:p1 must NOT confirm an unrelated thread for w1:p1 when p1 is just running zsh.
-	f.reply("pane.process_info", map[string]any{"process_info": map[string]any{"foreground_processes": []any{
-		map[string]any{"pid": 53002, "name": "zsh", "argv0": "-zsh"},
-	}}})
-	if got := n.traexLiveThread("w1:p1", ""); got != "" {
-		t.Fatalf("traexLiveThread(w1:p1, '') unexpectedly adopted shared-server thread %q", got)
-	}
-}

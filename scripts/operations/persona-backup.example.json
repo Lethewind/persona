@@ -1,0 +1,13 @@
+{
+  "repository": "sftp:<backup host>:/srv/persona-backup/restic",
+  "password_file": "~/.config/persona-backup/restic-password",
+  "restic": "~/.local/bin/restic",
+  "host": "persona-hub",
+  "persona_home": "~/.persona",
+  "dr_key_file": "~/.config/persona-backup/dr.key",
+  "offsite_env_file": "~/.config/persona-backup/offsite.env",
+  "retention": {"hourly": 24, "daily": 14, "weekly": 8, "monthly": 6},
+  "dr_retention": {"daily": 7, "weekly": 4},
+  "check_read_data_subset": "5%",
+  "stale_after_hours": 3
+}

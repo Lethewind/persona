@@ -9,7 +9,7 @@ import { forgetForwards } from "./forward-memory";
 import { forgetHandOffs } from "./handoff-memory-storage";
 import { forgetPanels } from "./panel-memory-session";
 import { forgetTranslations } from "./reply-translation-memory";
-import { keepUnrevoked } from "./auth";
+import { keepUnrevoked } from "./auth-token";
 import { BASE } from "./base";
 import { storeCredentials, storedCredentials } from "./compatibility";
 import { reset } from "./store";

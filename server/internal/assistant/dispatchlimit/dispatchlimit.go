@@ -61,3 +61,33 @@ const (
 	BasisConfigured    = loadadmit.BasisConfigured
 	BasisFleetHeadroom = loadadmit.BasisFleetHeadroom
 )
+
+// A2AStatus maps an A2A task state and disconnect flag into the human status label shown by dispatch_read.
+func A2AStatus(state string, disconnected, terminal bool) string {
+	if disconnected && !terminal {
+		return "computer offline"
+	}
+	switch state {
+	case "submitted", "working":
+		return "working"
+	case "input_required":
+		return "waiting for your input"
+	case "auth_required":
+		return "waiting for the user"
+	case "completed":
+		return "stopped"
+	default:
+		return state
+	}
+}
+
+// A2AResult formats a dispatched A2A task summary with optional unconfirmed-start and latest status notes.
+func A2AResult(taskID, state, firstDelivery, latestStatus, head string) string {
+	if state == "submitted" && firstDelivery == "uncertain" {
+		head += " The start or first message is awaiting confirmation."
+	}
+	if latestStatus != "" {
+		head += "\n\n" + latestStatus
+	}
+	return fmt.Sprintf("%s\n\nA2A task %s.", head, taskID)
+}

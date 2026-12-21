@@ -5,7 +5,7 @@ import type { CodeSpot } from "./comments";
 import { addQuote, getQuotes, type DraftQuote } from "./drafts";
 import { sessionCan } from "./format";
 import { stripBase } from "./base";
-import { activeComposer } from "./links";
+import { activeComposer } from "./link-more";
 import { parse, navigate } from "./router";
 import { readView } from "./session-view";
 import { getSession } from "./store";

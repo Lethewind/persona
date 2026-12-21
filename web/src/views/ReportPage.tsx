@@ -3,9 +3,10 @@
 // authenticated API and renders the full text with the shared Markdown renderer.
 import { useCallback, useEffect, useState } from "react";
 import { t } from "../i18n";
-import { apiBlob, errorText, isAbort } from "../lib/api";
+import { errorText, isAbort } from "../lib/api";
 import { navigate, type Route } from "../lib/router";
 import { MANAGER_HEADER } from "../lib/manager-choice";
+import { apiTaskTwinBlob } from "../lib/task-twin";
 import { Markdown } from "../ui/Markdown";
 import { Button, Loading } from "../ui/atoms";
 import { Icon } from "../ui/icons";
@@ -32,10 +33,14 @@ export function ReportPage({ route }: { route: ReportRoute }) {
   useEffect(() => {
     const ac = new AbortController();
     setPhase({ kind: "loading" });
-    const path = `/todos/${encodeURIComponent(route.todoId)}/reports/${encodeURIComponent(route.reportId)}`;
+    const taskPath = `/tasks/${encodeURIComponent(route.todoId)}/reports/${encodeURIComponent(route.reportId)}`;
+    const legacyPath = `/todos/${encodeURIComponent(route.todoId)}/reports/${encodeURIComponent(route.reportId)}`;
     void (async () => {
       try {
-        const blob = await apiBlob(path, {
+        // W2-S5a: read the report bytes from the canonical /tasks twin first; a pre-handler route absence on an
+        // N-1 hub falls back once to /todos. The report pattern stays in the hub's byTodo owner route, so the
+        // manager-less request keeps skipManagerSelection and the explicit manager header keeps its scope.
+        const blob = await apiTaskTwinBlob(taskPath, legacyPath, {
           signal: ac.signal,
           ...(manager
             ? { headers: { [MANAGER_HEADER]: manager } }

@@ -1,13 +1,11 @@
 package hub
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
-	"path"
 	"strings"
 	"time"
 
@@ -19,9 +17,11 @@ import (
 	"github.com/nwverse/persona/server/internal/publicpage"
 )
 
+// The public mount prefixes and the state-route / HTML-path predicates are pure rules in artifactrules; these
+// root constants keep the dispatcher, HTTP wiring and log masking naming the same literals at root call sites.
 const (
-	publicArtifactSitePrefix    = "/api/public/artifacts/site/"
-	publicArtifactPreviewPrefix = "/api/public/artifacts/preview/"
+	publicArtifactSitePrefix    = artifactrules.PublicSitePrefix
+	publicArtifactPreviewPrefix = artifactrules.PublicPreviewPrefix
 )
 
 type artifactServedOriginKey struct{}
@@ -66,13 +66,8 @@ func artifactNotFound(w http.ResponseWriter, r *http.Request) {
 	publicpage.WriteUnavailableHTML(w, r, http.StatusNotFound)
 }
 
-func isArtifactHTMLRequestPath(rel string) bool {
-	if rel == "" || strings.HasSuffix(rel, "/") {
-		return true
-	}
-	ext := strings.ToLower(path.Ext(rel))
-	return ext == "" || ext == ".html" || ext == ".htm"
-}
+// isArtifactHTMLRequestPath is a one-line forwarder to artifactrules.IsHTMLRequestPath.
+func isArtifactHTMLRequestPath(rel string) bool { return artifactrules.IsHTMLRequestPath(rel) }
 
 // artifactsDispatcher handles requests addressed to artifacts.public_origin (and alias_origins),
 // completely isolating published static sites and pre-publish previews from the App, Admin,
@@ -369,7 +364,7 @@ func (h *Hub) serveCenterArtifact(w http.ResponseWriter, r *http.Request, isPrev
 	}
 	if !isPreview && h.cfg != nil && h.cfg.Artifacts != nil && h.cfg.Artifacts.Banner &&
 		strings.HasPrefix(string(matched.ContentType), "text/html") && cleaned == entryPath {
-		body = injectArtifactBanner(body)
+		body = artifactrules.InjectBanner(body)
 	}
 
 	if !isPreview && r.Method == http.MethodGet && cleaned == entryPath {
@@ -380,19 +375,4 @@ func (h *Hub) serveCenterArtifact(w http.ResponseWriter, r *http.Request, isPrev
 	if r.Method == http.MethodGet {
 		_, _ = w.Write(body)
 	}
-}
-
-const artifactBannerHTML = `<div style="position:fixed;right:12px;bottom:10px;z-index:2147483647;font:12px/1.3 -apple-system,BlinkMacSystemFont,sans-serif;padding:4px 8px;border-radius:6px;background:rgba(15,23,42,.72);color:#f8fafc;pointer-events:none">Published with Persona</div>`
-
-func injectArtifactBanner(htmlBytes []byte) []byte {
-	low := bytes.ToLower(htmlBytes)
-	idx := bytes.LastIndex(low, []byte("</body>"))
-	if idx < 0 {
-		return append(bytes.Clone(htmlBytes), []byte(artifactBannerHTML)...)
-	}
-	out := make([]byte, 0, len(htmlBytes)+len(artifactBannerHTML))
-	out = append(out, htmlBytes[:idx]...)
-	out = append(out, []byte(artifactBannerHTML)...)
-	out = append(out, htmlBytes[idx:]...)
-	return out
 }

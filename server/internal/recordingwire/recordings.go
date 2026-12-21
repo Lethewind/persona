@@ -338,9 +338,10 @@ type Recording struct {
 // RecordingWriter is who wrote an extension's recording and the digest of what it last wrote, so the same write again
 // changes nothing.
 type RecordingWriter struct {
-	By  string    `json:"by"`  // "ext:<extension id>"
-	Sum string    `json:"sum"` // sha256 of the last write's params, hex
-	At  time.Time `json:"at"`
+	KeySum string    `json:"key_sum,omitempty"` // Digest only, since metadata may be read by others.
+	By     string    `json:"by"`                // "ext:<extension id>"
+	Sum    string    `json:"sum"`               // sha256 of the last write's params, hex
+	At     time.Time `json:"at"`
 }
 
 // Trimmed: the transcript went with recording_days; only the metadata and the minutes are left.

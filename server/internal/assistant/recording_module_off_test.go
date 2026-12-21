@@ -36,7 +36,7 @@ const (
 // them (the round is the module's own; a Core test writes the files it leaves).
 var moduleOffMinutes = kb.Minutes{Version: 1, Revision: 1, Title: "Export review", When: "today",
 	Points:    []kb.MinutesPoint{{Text: "Entries over 4 MB are dropped by the export", At: 10}},
-	Decisions: []kb.MinutesItem{{Text: "This version keeps the quota", At: 20}},
+	Decisions: []kb.MinutesPoint{{Text: "This version keeps the quota", At: 20}},
 	Markdown:  "# Export review\n\n## Points\n\n- [00:00:10] Entries over 4 MB are dropped by the export\n\n## Decisions\n\n- [00:00:20] This version keeps the quota"}
 
 // seedModuleOffUpload stores upload u of a meeting as recording id the way the module's upload leaves it, through the

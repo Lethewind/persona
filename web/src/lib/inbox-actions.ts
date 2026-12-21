@@ -2,7 +2,8 @@
 // choices, the toasts with Undo. A merge and a to-do each go to one manager (the hub sends them to the manager named); rows of
 // several managers cannot be merged, but each manager's rows make their own to-dos.
 import { api, errorText } from "./api";
-import { applyInboxChange, itemKey, reloadInbox, type InboxItem } from "./inbox";
+import { itemKey, reloadInbox, type InboxItem } from "./inbox";
+import { applyInboxChange } from "./inbox-more";
 import { itemHeaders, otherManager } from "./manager-choice";
 import { t } from "../i18n";
 import { toast } from "../ui/atoms";

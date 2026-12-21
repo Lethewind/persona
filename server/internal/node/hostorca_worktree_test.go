@@ -1,12 +1,12 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
 	"cmp"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,69 +19,6 @@ import (
 // "New worktree…" on Orca against a real temp Git repository and a fake Orca whose worktree.create does what Orca
 // 1.4.250 does: a real `git worktree add` under <home>/orca/workspaces/<repo>/<name>, a terminal opened in it, and no
 // failure when the folder (even an empty one) or the branch is taken: "-2" for both instead.
-
-type orcaWorktreeFixture struct {
-	n        *Node
-	o        *orcarttest.Fake
-	home     string
-	repo     string // the source workspace: the repository itself, on branch dev
-	src      string // its Orca worktree id
-	devHead  string
-	terminal bool // the fake opens a terminal in each new worktree
-	dir      string
-}
-
-func orcaWorktreeNode(t *testing.T) *orcaWorktreeFixture {
-	t.Helper()
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_AUTHOR_NAME", "Sample Dev")
-	t.Setenv("GIT_AUTHOR_EMAIL", "dev@example.com")
-	t.Setenv("GIT_COMMITTER_NAME", "Sample Dev")
-	t.Setenv("GIT_COMMITTER_EMAIL", "dev@example.com")
-	n, _, o, _, home := orcaNode(t)
-	repo := mkdir(t, filepath.Join(home, "proj"))
-	runPullGit(t, repo, "init", "--initial-branch=main")
-	runPullGit(t, repo, "commit", "--allow-empty", "-m", "first")
-	runPullGit(t, repo, "branch", "spare")
-	runPullGit(t, repo, "checkout", "-b", "dev")
-	runPullGit(t, repo, "commit", "--allow-empty", "-m", "on dev only")
-	w := &orcaWorktreeFixture{n: n, o: o, home: home, repo: repo, src: "repo1::" + repo, terminal: true,
-		devHead: runPullGit(t, repo, "rev-parse", "HEAD"), dir: filepath.Join(home, "orca", "workspaces", "proj")}
-	src := orcarttest.Worktree(w.src, repo, "refs/heads/dev")
-	o.SetWorktrees(src)
-	o.Handle("worktree.create", func(p map[string]any) any {
-		name, branch, base := str(p["name"]), str(p["branchNameOverride"]), str(p["baseBranch"])
-		if branch == "" {
-			branch = "devuser/" + name
-		}
-		path := filepath.Join(w.dir, name)
-		at, _ := branchCheckedOutAt(t.Context(), repo, branch)
-		if _, err := os.Lstat(path); err == nil || at != "" {
-			path = path + "-2"
-			if p["branchIntent"] != "open-existing-v2" && p["branchIntent"] != "open-existing" {
-				branch += "-2"
-			} // Legacy naming may suffix the branch too.
-		}
-		args := []string{"worktree", "add", "-b", branch, "--", path}
-		if base != "" {
-			args = append(args, base)
-		}
-		if _, err := git(t.Context(), repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
-			args = []string{"worktree", "add", "--", path, branch}
-		}
-		if out, err := gitRun(t.Context(), repo, gitOpTimeout, args...); err != nil {
-			return orcarttest.Fail{Code: "git: " + out}
-		}
-		id := "repo1::" + path
-		o.SetWorktrees(src, orcarttest.Worktree(id, path, "refs/heads/"+branch))
-		if w.terminal {
-			o.SetTerminals(orcarttest.Terminal("term_new", "tab-new", "leaf-new", id, path, "refs/heads/"+branch, "zsh", ""))
-		}
-		return map[string]any{"worktree": map[string]any{"id": id, "path": path, "branch": "refs/heads/" + branch}}
-	})
-	return w
-}
 
 func TestOrcaAutomaticWorktreeUsesHostNamingAndKeepsItsSourceAndParent(t *testing.T) {
 	w := orcaWorktreeNode(t)
@@ -123,12 +60,6 @@ func TestOrcaAutomaticWorktreeRefusesMissingParentsAndExplicitOverrides(t *testi
 	if w.o.Count("worktree.create") != 0 {
 		t.Fatal("refused requests reached Orca")
 	}
-}
-
-func (w *orcaWorktreeFixture) create(t *testing.T, branch string) (map[string]any, error) {
-	t.Helper()
-	return request(t, w.n, "worktree.create", map[string]any{"workspace_id": w.src, "branch": branch,
-		"path": filepath.Join(w.dir, strings.ReplaceAll(branch, "/", "-"))})
 }
 
 // The dialog offers Orca's folder; the new worktree is Orca's, on a new branch from the workspace's branch, under the
@@ -286,94 +217,6 @@ func TestOrcaWorktreeReportsARenamedBranch(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "feat-z-2") || !strings.Contains(err.Error(), "可能刚被别处检出") ||
 		strings.Contains(err.Error(), "目录级工作区") {
 		t.Errorf("err = %v, want it to name the branch Orca made and why it may have", err)
-	}
-}
-
-// directoryWorkspace has the fake answer worktree.create as Orca does for a folder project, even one whose folder is a
-// Git checkout (#13363): ok, with a directory-level workspace in that checkout at path (id
-// "<repo id>::<path>::workspace:<uuid>", no branch, no head) and no git worktree add.
-func (w *orcaWorktreeFixture) directoryWorkspace(path string) {
-	w.o.Handle("worktree.create", func(map[string]any) any {
-		return map[string]any{"worktree": map[string]any{"id": "repo1::" + path + "::workspace:eec1dd91-0000-4000-8000-000000000001",
-			"path": path, "branch": "", "head": "", "isMainWorktree": false}}
-	})
-}
-
-// orcaProjects has the fake keep Orca's projects as Orca 1.4.284 does: repo.show tells each one's folder and kind,
-// repo.add of a folder Orca does not hold makes a Git project whose one worktree is that checkout (id
-// "<project id>::<path>", not the main checkout, on the branch git has there), and repo.rm forgets a project and its
-// worktrees. kind is repo1's (the source's project): "folder", "git", or "" for an Orca whose repo.show says nothing;
-// extra are more of its worktrees.
-func (w *orcaWorktreeFixture) orcaProjects(kind string, extra ...map[string]any) {
-	type project struct{ path, kind string }
-	projects := map[string]project{"repo1": {w.repo, kind}}
-	main := orcarttest.Worktree(w.src, w.repo, "refs/heads/dev")
-	main["isMainWorktree"], main["hostId"] = true, "local"
-	if kind == "folder" {
-		main["branch"] = "" // Orca reads no Git state in a folder project
-	}
-	rows := append([]map[string]any{main}, extra...)
-	w.o.SetWorktrees(rows...)
-	w.o.Handle("repo.show", func(p map[string]any) any {
-		id := strings.TrimPrefix(str(p["repo"]), "id:")
-		pr, ok := projects[id]
-		if !ok {
-			return orcarttest.Refuse("selector_not_found", "Project not found")
-		}
-		repo := map[string]any{"id": id, "path": pr.path}
-		if pr.kind != "" {
-			repo["kind"] = pr.kind
-		}
-		return map[string]any{"repo": repo}
-	})
-	w.o.Handle("repo.add", func(p map[string]any) any {
-		path := str(p["path"])
-		for id, pr := range projects {
-			if pr.path == path {
-				return map[string]any{"repo": map[string]any{"id": id, "path": path, "kind": pr.kind}}
-			}
-		}
-		id := fmt.Sprintf("added%d", len(projects))
-		projects[id] = project{path, "git"}
-		row := orcarttest.Worktree(id+"::"+path, path, "refs/heads/"+branchOfPath(path))
-		row["isMainWorktree"], row["hostId"], row["repoId"], row["worktreeInstanceId"] = false, "local", id, id+"-instance"
-		rows = append(rows, row)
-		w.o.SetWorktrees(rows...)
-		return map[string]any{"repo": map[string]any{"id": id, "path": path, "kind": "git"}}
-	})
-	w.o.Handle("repo.rm", func(p map[string]any) any {
-		id := strings.TrimPrefix(str(p["repo"]), "id:")
-		delete(projects, id)
-		rows = slices.DeleteFunc(rows, func(r map[string]any) bool { return strings.HasPrefix(str(r["worktreeId"]), id+"::") })
-		w.o.SetWorktrees(rows...)
-		return map[string]any{"removed": true}
-	})
-}
-
-// wantGitWorktree: res is a Git worktree of the repository on branch at path, from base, which Orca holds as a project
-// of its own (added<n>::<path>) listed under parent with a comment saying why; the source checkout is untouched.
-func (w *orcaWorktreeFixture) wantGitWorktree(t *testing.T, res map[string]any, branch, path, base, parent string) {
-	t.Helper()
-	if str(res["path"]) != path || res["branch"] != branch || !strings.HasSuffix(str(res["workspace_id"]), "::"+path) ||
-		!strings.HasPrefix(str(res["workspace_id"]), "added") || res["parent_workspace_id"] != parent {
-		t.Fatalf("create = %v", res)
-	}
-	if branchOf(t, path) != branch || runPullGit(t, path, "rev-parse", "HEAD") != runPullGit(t, w.repo, "rev-parse", base) {
-		t.Fatalf("the checkout at %s is not on %s from %s", path, branch, base)
-	}
-	if branchOf(t, w.repo) != "dev" {
-		t.Fatal("the source checkout changed branch")
-	}
-	if got := w.o.Params("repo.add"); len(got) == 0 || got[len(got)-1]["path"] != path || got[len(got)-1]["kind"] != "git" {
-		t.Fatalf("repo.add %v", got)
-	}
-	set := w.o.Params("worktree.set")
-	if len(set) == 0 || set[len(set)-1]["worktree"] != "id:"+str(res["workspace_id"]) || set[len(set)-1]["parentWorktree"] != "id:"+parent ||
-		!strings.Contains(str(set[len(set)-1]["comment"]), "文件夹项目") {
-		t.Fatalf("worktree.set %v", set)
-	}
-	if inv := w.o.Invalid(); len(inv) != 0 {
-		t.Fatalf("params Orca would refuse: %v", inv)
 	}
 }
 

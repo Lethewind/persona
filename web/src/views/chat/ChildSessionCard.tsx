@@ -14,7 +14,7 @@ import { stateOf } from "../../lib/format";
 import { openPanel, useReadOnlyFile, type Panel } from "../../lib/panel";
 import { effortTitle } from "../../lib/session-actions";
 import { getSession, useStore } from "../../lib/store";
-import { modelChipLabel } from "../../lib/tasks";
+import { modelChipLabel } from "../../lib/task-more";
 import { useChildRow } from "../../lib/use-child-sessions";
 import { mcpServer, toolDisplayName, toolLabel } from "../../lib/turns";
 import type { Session } from "../../lib/types";

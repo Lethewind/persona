@@ -82,18 +82,20 @@ func TestSocketRecoveryHintWireFields(t *testing.T) {
 }
 
 type decodedItemsFrame struct {
-	Type      string       `json:"type"`
-	MachineID string       `json:"machine_id"`
-	SessionID string       `json:"session_id"`
-	Items     []proto.Item `json:"items"`
-	Backlog   bool         `json:"backlog"`
-	Partial   bool         `json:"partial"`
-	Fallback  bool         `json:"fallback"`
-	HasMore   *bool        `json:"has_more"`
-	MoreAfter bool         `json:"more_after"`
-	History   string       `json:"history"`
-	FromSeq   *int         `json:"from_seq"`
-	ToSeq     *int         `json:"to_seq"`
+	Type           string       `json:"type"`
+	MachineID      string       `json:"machine_id"`
+	SessionID      string       `json:"session_id"`
+	Items          []proto.Item `json:"items"`
+	Backlog        bool         `json:"backlog"`
+	Partial        bool         `json:"partial"`
+	Fallback       bool         `json:"fallback"`
+	HasMore        *bool        `json:"has_more"`
+	MoreAfter      bool         `json:"more_after"`
+	BatchMore      bool         `json:"batch_more"`
+	History        string       `json:"history"`
+	FromSeq        *int         `json:"from_seq"`
+	ToSeq          *int         `json:"to_seq"`
+	CommittedToSeq *int         `json:"committed_to_seq"`
 }
 
 func decodeItemsFrame(t *testing.T, raw []byte) decodedItemsFrame {
@@ -264,7 +266,7 @@ func TestSendBacklogAndItemsToSubscribersSplitLargeFrames(t *testing.T) {
 	cSub := &client{out: make(chan []byte, 32), subs: map[[2]string]bool{{"m1", "s1"}: true}}
 	h := &Hub{clients: map[*client]struct{}{cSub: {}}}
 	from, to := 0, len(largeItems)
-	h.itemsToSubscribers("m1", "s1", largeItems, itemSpan{History: "h1", FromSeq: &from, ToSeq: &to}, true)
+	h.itemsToSubscribers("m1", "s1", largeItems, itemSpan{History: "h1", FromSeq: &from, ToSeq: &to}, true, false)
 	if len(cSub.out) < 3 {
 		t.Fatalf("itemsToSubscribers queued %d frames, want >=3", len(cSub.out))
 	}
@@ -446,7 +448,7 @@ func TestItemsToSubscribersDowngradesOversizedRewriteBroadcast(t *testing.T) {
 	h := &Hub{logger: logger, clients: map[*client]struct{}{cSub: {}}}
 
 	from, to := 0, len(oversized)
-	h.itemsToSubscribers("m1", "s1", oversized, itemSpan{History: "h-new", FromSeq: &from, ToSeq: &to}, true)
+	h.itemsToSubscribers("m1", "s1", oversized, itemSpan{History: "h-new", FromSeq: &from, ToSeq: &to}, true, false)
 	sessionsFrame := []byte(`{"type":"sessions","machine_id":"m1","sessions":[{"session_id":"s1","status":"done"}]}`)
 	if !cSub.queue(sessionsFrame) {
 		t.Fatal("failed to queue sessions status frame behind downgraded rewrite")
@@ -607,5 +609,137 @@ func TestOversizedSessionsFrameNamesRowsAndLargestRow(t *testing.T) {
 	c.warnOversizedFrameAt(frame, len(frame)+1)
 	if buf.Len() != 0 {
 		t.Fatalf("a frame under the threshold warned: %q", buf.String())
+	}
+}
+
+func TestMarshalItemsFramesPreservesCommittedToSeqAcrossSplit(t *testing.T) {
+	items := make([]proto.Item, 6)
+	for i := range items {
+		items[i] = proto.Item{
+			ID:   fmt.Sprintf("live#%d", i+1),
+			Seq:  i + 1,
+			Role: "assistant",
+			Kind: proto.KindText,
+			Text: strings.Repeat("x", 600),
+		}
+	}
+	to := 6
+	for _, want := range []int{0, 2} {
+		committed := want
+		frames, err := marshalItemsFramesWithBudget(itemsFrameOpts{
+			machineID: "m1",
+			sessionID: "s1",
+			items:     items,
+			backlog:   true,
+			span:      itemSpan{History: "h1", ToSeq: &to, CommittedToSeq: &committed},
+		}, 1600)
+		if err != nil {
+			t.Fatalf("marshalItemsFramesWithBudget(committed=%d): %v", want, err)
+		}
+		if len(frames) < 2 {
+			t.Fatalf("expected split into >=2 frames, got %d", len(frames))
+		}
+		for i, raw := range frames {
+			f := decodeItemsFrame(t, raw)
+			if f.CommittedToSeq == nil || *f.CommittedToSeq != want {
+				t.Fatalf("chunk %d committed_to_seq = %v, want %d", i, f.CommittedToSeq, want)
+			}
+			wantBatchMore := i < len(frames)-1
+			if f.BatchMore != wantBatchMore {
+				t.Fatalf("chunk %d batch_more = %v, want %v", i, f.BatchMore, wantBatchMore)
+			}
+			if f.MoreAfter {
+				t.Fatalf("chunk %d unexpectedly set more_after", i)
+			}
+		}
+	}
+
+	// Splitting an intermediate batch (opts.batchMore == true) keeps batch_more=true on every chunk including the last,
+	// while never setting more_after.
+	from, toSplit := 40, 44
+	committed := 40
+	splitBatch, err := marshalItemsFramesWithBudget(itemsFrameOpts{
+		machineID: "m1",
+		sessionID: "s1",
+		items:     items[:4],
+		batchMore: true,
+		span:      itemSpan{History: "h1", FromSeq: &from, ToSeq: &toSplit, CommittedToSeq: &committed},
+	}, 1600)
+	if err != nil {
+		t.Fatalf("marshalItemsFramesWithBudget(batchMore=true): %v", err)
+	}
+	if len(splitBatch) < 2 {
+		t.Fatalf("expected >=2 chunks, got %d", len(splitBatch))
+	}
+	for i, raw := range splitBatch {
+		f := decodeItemsFrame(t, raw)
+		if !f.BatchMore || f.MoreAfter {
+			t.Fatalf("chunk %d flags: batch_more=%v more_after=%v, want true/false", i, f.BatchMore, f.MoreAfter)
+		}
+		if f.CommittedToSeq == nil || *f.CommittedToSeq != committed {
+			t.Fatalf("chunk %d committed_to_seq = %v, want %d", i, f.CommittedToSeq, committed)
+		}
+	}
+}
+
+func TestMarshalItemsFramesKeepsSameSeqBlocksTogetherWhenPossible(t *testing.T) {
+	// Budget fits ~2 items of 600 bytes (~1550 bytes), so greedy byte splitting would cut between 41#0 and 41#1.
+	// Seq-boundary backoff must emit [40#0], [41#0, 41#1], [42#0] instead of splitting seq 41 across frames.
+	from, to, committed := 39, 42, 40
+	items := []proto.Item{
+		{ID: "40#0", Seq: 40, Role: "assistant", Kind: proto.KindText, Text: strings.Repeat("a", 600)},
+		{ID: "41#0", Seq: 41, Role: "assistant", Kind: proto.KindThinking, Text: strings.Repeat("b", 600)},
+		{ID: "41#1", Seq: 41, Role: "assistant", Kind: proto.KindText, Text: strings.Repeat("c", 600)},
+		{ID: "42#0", Seq: 42, Role: "assistant", Kind: proto.KindText, Text: strings.Repeat("d", 600)},
+	}
+	frames, err := marshalItemsFramesWithBudget(itemsFrameOpts{
+		machineID: "m1",
+		sessionID: "s1",
+		items:     items,
+		span:      itemSpan{History: "h1", FromSeq: &from, ToSeq: &to, CommittedToSeq: &committed},
+	}, 1850)
+	if err != nil {
+		t.Fatalf("marshalItemsFramesWithBudget: %v", err)
+	}
+	if len(frames) != 3 {
+		t.Fatalf("got %d frames, want 3 ([40#0], [41#0,41#1], [42#0])", len(frames))
+	}
+	f0 := decodeItemsFrame(t, frames[0])
+	f1 := decodeItemsFrame(t, frames[1])
+	f2 := decodeItemsFrame(t, frames[2])
+	if len(f0.Items) != 1 || f0.Items[0].ID != "40#0" || !f0.BatchMore || f0.ToSeq == nil || *f0.ToSeq != 40 {
+		t.Fatalf("frame 0 = %+v, want [40#0] to=40 batch_more=true", f0)
+	}
+	if len(f1.Items) != 2 || f1.Items[0].ID != "41#0" || f1.Items[1].ID != "41#1" || !f1.BatchMore || f1.FromSeq == nil || *f1.FromSeq != 40 || f1.ToSeq == nil || *f1.ToSeq != 41 {
+		t.Fatalf("frame 1 = %+v, want [41#0,41#1] 40..41 batch_more=true", f1)
+	}
+	if len(f2.Items) != 1 || f2.Items[0].ID != "42#0" || f2.BatchMore || f2.FromSeq == nil || *f2.FromSeq != 41 || f2.ToSeq == nil || *f2.ToSeq != 42 {
+		t.Fatalf("frame 2 = %+v, want [42#0] 41..42 batch_more=false", f2)
+	}
+
+	// When a single seq alone exceeds the frame budget, splitting inside that seq still makes progress with batch_more.
+	singleSeq := []proto.Item{
+		{ID: "41#0", Seq: 41, Role: "assistant", Kind: proto.KindThinking, Text: strings.Repeat("b", 1200)},
+		{ID: "41#1", Seq: 41, Role: "assistant", Kind: proto.KindText, Text: strings.Repeat("c", 1200)},
+	}
+	from40, to41 := 40, 41
+	splitSingle, err := marshalItemsFramesWithBudget(itemsFrameOpts{
+		machineID: "m1",
+		sessionID: "s1",
+		items:     singleSeq,
+		span:      itemSpan{History: "h1", FromSeq: &from40, ToSeq: &to41, CommittedToSeq: &committed},
+	}, 1850)
+	if err != nil {
+		t.Fatalf("marshalItemsFramesWithBudget(oversized single seq): %v", err)
+	}
+	if len(splitSingle) != 2 {
+		t.Fatalf("got %d frames for oversized single seq, want 2", len(splitSingle))
+	}
+	s0, s1 := decodeItemsFrame(t, splitSingle[0]), decodeItemsFrame(t, splitSingle[1])
+	if len(s0.Items) != 1 || s0.Items[0].ID != "41#0" || !s0.BatchMore {
+		t.Fatalf("single-seq chunk 0 = %+v, want [41#0] batch_more=true", s0)
+	}
+	if len(s1.Items) != 1 || s1.Items[0].ID != "41#1" || s1.BatchMore {
+		t.Fatalf("single-seq chunk 1 = %+v, want [41#1] batch_more=false", s1)
 	}
 }

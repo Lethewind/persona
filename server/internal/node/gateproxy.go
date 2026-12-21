@@ -2,7 +2,6 @@ package node
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -10,7 +9,6 @@ import (
 	"errors"
 	"io"
 	"log"
-	"mime"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -21,15 +19,14 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/actionbatch"
 	"github.com/nwverse/persona/server/internal/execpolicy"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/actionbatchgate"
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -500,56 +497,14 @@ func (p *gateProxy) close() {
 }
 
 func gateAgentToken(g proto.CommandGate) (string, bool) {
-	if execpolicy.GatePathPrefix(g.PathPrefix) != "/agent/v1" || g.Auth == nil || !strings.EqualFold(g.Auth.Header, "Authorization") {
-		return "", false
-	}
-	token, ok := strings.CutPrefix(gateAuthValue(g.Auth.Value, g.Env), "Bearer ")
-	token = strings.TrimSpace(token)
-	return token, ok && token != ""
+	return nodekit.GateAgentToken(g, execpolicy.GatePathPrefix(g.PathPrefix))
 }
-
-func normalizeAgentAccount(account string) string {
-	if account == "1" {
-		return ""
-	}
-	return account
-}
-
-func gateAgentQueryAccount(raw string) string {
-	query, _ := url.ParseQuery(raw)
-	return query.Get("ol_account")
-}
-
-func gateAgentAccountHeader(g proto.CommandGate) string {
-	for i := len(g.Headers) - 1; i >= 0; i-- {
-		if strings.HasSuffix(g.Headers[i], "-account") {
-			return g.Headers[i]
-		}
-	}
-	return ""
-}
-
-func gateAgentAccountEnv(g proto.CommandGate) string {
-	for i := len(g.AllowedEnv) - 1; i >= 0; i-- {
-		if strings.HasSuffix(strings.ToLower(g.AllowedEnv[i]), "_account") {
-			return g.AllowedEnv[i]
-		}
-	}
-	return ""
-}
-
+func normalizeAgentAccount(account string) string       { return nodekit.NormalizeAgentAccount(account) }
+func gateAgentQueryAccount(raw string) string           { return nodekit.GateAgentQueryAccount(raw) }
+func gateAgentAccountHeader(g proto.CommandGate) string { return nodekit.GateAgentAccountHeader(g) }
+func gateAgentAccountEnv(g proto.CommandGate) string    { return nodekit.GateAgentAccountEnv(g) }
 func gateAgentRequestAccount(g proto.CommandGate, r *http.Request) string {
-	if _, ok := gateAgentToken(g); !ok {
-		return ""
-	}
-	account := ""
-	if header := gateAgentAccountHeader(g); header != "" {
-		account = r.Header.Get(header)
-	}
-	if account == "" {
-		account = gateAgentQueryAccount(r.URL.RawQuery)
-	}
-	return normalizeAgentAccount(account)
+	return nodekit.GateAgentRequestAccount(g, execpolicy.GatePathPrefix(g.PathPrefix), r)
 }
 
 // The adapter knows which shell bodies are literal. Pin every inspectable
@@ -562,7 +517,7 @@ func (p *gateProxy) issue(snapshot execpolicy.Snapshot, gate proto.CommandGate, 
 		}
 		if v, ok := decodeGateJSON([]byte(c.Body)); ok {
 			match = matchGateBody(v)
-		} else if !c.FileBodyTruncated && isAmbiguousJSONPayload([]byte(c.Body)) {
+		} else if !c.FileBodyTruncated && nodekit.IsAmbiguousJSONPayload([]byte(c.Body)) {
 			return
 		}
 	}
@@ -583,70 +538,21 @@ func matchGateBody(confirmed any) func([]byte) bool {
 	}
 }
 
-func (p *gateProxy) take(store *execpolicy.PolicyStore, snapshot execpolicy.Snapshot, k gateKey, c larkCall, body []byte, isJSON bool) (string, proto.LarkLetThrough, []byte, bool) {
+func (p *gateProxy) take(store *execpolicy.PolicyStore, snapshot execpolicy.Snapshot, k gateKey, c larkCall, body []byte, isJSON bool, requireSession ...bool) (string, proto.LarkLetThrough, []byte, bool) {
 	if !isJSON {
 		body = nil
 	}
-	return p.grants.Consume(store, snapshot, execpolicy.NewTarget(k.command, k.session, c.Method, c.Path, c.Query, c.Account), k.space || k.remote, body, time.Now())
+	bound := k.space || k.remote || (len(requireSession) > 0 && requireSession[0])
+	return p.grants.Consume(store, snapshot, execpolicy.NewTarget(k.command, k.session, c.Method, c.Path, c.Query, c.Account), bound, body, time.Now())
 }
 
 const gateJSONDepthMax = actionbatch.DepthMax
 
-// isAmbiguousJSONPayload reports whether raw (which already failed decodeGateJSON) is an ambiguous or non-canonical
-// JSON payload rather than ordinary plain text: invalid UTF-8, valid JSON with BOM/format-char prefix, duplicate or
-// case-folded keys, depth > gateJSONDepthMax, lone surrogates, or a JSON value followed by trailing data/tokens.
-func isAmbiguousJSONPayload(raw []byte) bool {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return false
-	}
-	if !utf8.Valid(raw) {
-		return true
-	}
-	trimmed := bytes.TrimLeftFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) })
-	if len(trimmed) == 0 {
-		return false
-	}
-	if json.Valid(trimmed) {
-		return true
-	}
-	var first any
-	return json.NewDecoder(bytes.NewReader(trimmed)).Decode(&first) == nil
-}
-
 func decodeGateJSON(data []byte) (any, bool) { return actionbatch.DecodeJSON(data) }
 
-// hasNonIdentityContentEncoding reports whether Content-Encoding headers specify any coding other than
-// RFC 9110 "identity" (uncompressed). Non-empty comma-only headers fail closed as opaque.
+// hasNonIdentityContentEncoding keeps the root entry point; the rule lives in secgate.
 func hasNonIdentityContentEncoding(vals []string) bool {
-	for _, v := range vals {
-		if strings.TrimSpace(v) == "" {
-			continue
-		}
-		sawToken := false
-		for _, tok := range strings.Split(v, ",") {
-			tok = strings.TrimSpace(tok)
-			if tok == "" {
-				continue
-			}
-			sawToken = true
-			if !strings.EqualFold(tok, "identity") {
-				return true
-			}
-		}
-		if !sawToken {
-			return true
-		}
-	}
-	return false
-}
-
-func inspectableJSONObject(data []byte) bool {
-	v, ok := decodeGateJSON(data)
-	if !ok {
-		return false
-	}
-	_, isObj := v.(map[string]any)
-	return isObj
+	return secgate.HasNonIdentityContentEncoding(vals)
 }
 
 func gateJSONEqual(a, b any) bool { return actionbatch.EqualJSON(a, b) }
@@ -708,20 +614,7 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Account: gateAgentRequestAccount(g, r)}
 	var body []byte
 	isJSON := false
-	hasEncoding := hasNonIdentityContentEncoding(r.Header.Values("Content-Encoding"))
-	cts := r.Header.Values("Content-Type")
-	jsonCT := false
-	// Reject RFC 2231 '*' continuation parameters (charset*, charset*0) which mime.ParseMediaType silently lets
-	// overwrite params["charset"], as well as any extra parameters beyond optional charset=utf-8/utf8.
-	if !hasEncoding && len(cts) == 1 && !strings.Contains(cts[0], "*") {
-		if mt, params, perr := mime.ParseMediaType(cts[0]); perr == nil && (mt == "application/json" || strings.HasSuffix(mt, "+json")) {
-			cs, hasCS := params["charset"]
-			if (!hasCS || strings.EqualFold(cs, "utf-8") || strings.EqualFold(cs, "utf8")) && (len(params) == 0 || (len(params) == 1 && hasCS)) {
-				jsonCT = true
-			}
-		}
-	}
-	if jsonCT {
+	if nodekit.IsInspectableJSONContentType(r.Header.Values("Content-Encoding"), r.Header.Values("Content-Type"), hasNonIdentityContentEncoding) {
 		if body, err = io.ReadAll(io.LimitReader(r.Body, gateBodyMax+1)); err != nil {
 			gateRefuse(w, http.StatusBadRequest, "读不完请求："+err.Error())
 			return
@@ -730,19 +623,15 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if isJSON {
 			if len(bytes.TrimSpace(body)) == 0 {
 				c.Body = ""
-			} else if inspectableJSONObject(body) {
+			} else if actionbatchgate.InspectableJSONObject(body) {
 				c.Body = string(body)
 			} else {
 				c.OpaqueBody = true
 			}
-			// All of the body is in hand, so it goes on from here and not from the server's: once the proxy begins to
-			// answer, net/http closes the server's body and a read of it fails, and the transport does read it, past the
-			// body's length, to see that there was no more. Where that read comes after the API's answer has begun, the
-			// failed read closes the connection to the API with the answer half read.
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		} else {
 			c.OpaqueBody = true
-			r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), gateRest(r, len(body))))
+			r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), nodekit.GateRest(r, len(body))))
 		}
 	} else {
 		if r.ContentLength > 0 {
@@ -752,7 +641,7 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			n, perr := io.ReadFull(r.Body, peek[:])
 			if n > 0 {
 				c.OpaqueBody = true
-				r.Body = gateBody{io.MultiReader(bytes.NewReader(peek[:n]), r.Body), r.Body}
+				r.Body = nodekit.NewGateBody(io.MultiReader(bytes.NewReader(peek[:n]), r.Body), r.Body)
 			} else if perr != nil && perr != io.EOF {
 				gateRefuse(w, http.StatusBadRequest, "读不完请求："+perr.Error())
 				return
@@ -763,8 +652,7 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if r.ContentLength > 0 {
-			// Not read here: it goes on from the server's, to the length it says and no further (see gateRest).
-			r.Body = gateBody{gateRest(r, 0), r.Body}
+			r.Body = nodekit.NewGateBody(nodekit.GateRest(r, 0), r.Body)
 		}
 	}
 	// Reading a request body can outlive a lease, transport or policy.
@@ -780,15 +668,19 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	actual := c
 	actual.Path = restPath
 	session, through := gk.session, proto.LarkLetThrough{}
+	taintEnf := false
+	if te, ok := n.(interface{ taintEnforcesSession(string) bool }); ok {
+		taintEnf = te.taintEnforcesSession(session)
+	}
 	var rewriteBody []byte
 	switch larkDecision(cfg, c) {
 	case "allow":
-		// A call larkCheck confirmed and a rule allows too (a space or remote runtime conversation confirms what a rule allows)
-		// was let through by the card: it uses up its grant, as a confirmed call does. In a space or remote runtime conversation
+		// A call larkCheck confirmed and a rule allows too (a space, remote runtime, or tainted enforcing conversation confirms what a rule allows)
+		// was let through by the card: it uses up its grant, as a confirmed call does. In those conversations
 		// a write goes only so: a rule's allow is not the phone's yes.
-		if owner, proof, rewrite, ok := p.take(n.gateStore(), snapshot, gk, actual, body, isJSON); ok {
+		if owner, proof, rewrite, ok := p.take(n.gateStore(), snapshot, gk, actual, body, isJSON, taintEnf); ok {
 			session, through, rewriteBody = firstNonEmpty(owner, session), proof, rewrite
-		} else if (gk.space || gk.remote || n.isRemoteRuntimeSession(session)) && !larkGateRead(g, c) {
+		} else if (gk.space || gk.remote || taintEnf || n.isRemoteRuntimeSession(session)) && !larkGateRead(g, c) {
 			gateNeedsPhone(w, command, c)
 			return
 		} else if rule, ok := firstLarkForGate(g, c); ok {
@@ -798,13 +690,13 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		gateRefuse(w, http.StatusForbidden, "这个操作按配置不允许（"+c.Method+" "+c.Path+"）。")
 		return
 	default:
-		if isJSON && !c.OpaqueBody && !gk.space && !gk.remote && actionbatchgate.ExactHTTP(r, g, rest, c.Path, gateAgentAccountHeader(g)) {
+		if isJSON && !c.OpaqueBody && !gk.space && !gk.remote && !taintEnf && actionbatchgate.ExactHTTP(r, g, rest, c.Path, gateAgentAccountHeader(g)) {
 			if proof, ok := n.matchBatch(r.Context(), snapshot.Generation(), session, g, c, true); ok {
 				through = proof
 				break
 			}
 		}
-		owner, proof, rewrite, ok := p.take(n.gateStore(), snapshot, gk, actual, body, isJSON)
+		owner, proof, rewrite, ok := p.take(n.gateStore(), snapshot, gk, actual, body, isJSON, taintEnf)
 		if !ok {
 			gateNeedsPhone(w, command, c)
 			return
@@ -817,7 +709,7 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.Body = ""
 		c.OpaqueBody = false
 		if len(bytes.TrimSpace(body)) > 0 {
-			if inspectableJSONObject(body) {
+			if actionbatchgate.InspectableJSONObject(body) {
 				c.Body = string(body)
 			} else {
 				c.OpaqueBody = true
@@ -834,16 +726,17 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set("Content-Type", "application/json; charset=utf-8")
 		r.TransferEncoding = nil
 	}
-	sw := &statusWriter{ResponseWriter: w}
+	var replyBuf *nodekit.GateReplyCopy
 	if !larkGateRead(g, c) {
-		sw.reply = &replyCopy{}
+		replyBuf = nodekit.NewGateReplyCopy(gateReplyMax, gunzipCapped)
 	}
+	sw := nodekit.NewGateStatusWriter(w, replyBuf, gateJSON)
 	// Told once the answer has been passed on, also when ReverseProxy gives up on its body halfway (it panics with
 	// http.ErrAbortHandler then): the API had taken the write by the time it answered 2xx. A client that went away
 	// before the API answered leaves no 2xx, and whether the API executed the call is not known: nothing is told.
 	defer func() {
-		if sw.status/100 == 2 && !larkGateRead(g, c) {
-			p.reportSent(n, proto.LarkSent{Command: command, Method: c.Method, Path: c.Path, SessionID: session, Account: c.Account, LetThrough: through}, body, isJSON && !c.OpaqueBody, sw.reply)
+		if sw.Code()/100 == 2 && !larkGateRead(g, c) {
+			p.reportSent(n, proto.LarkSent{Command: command, Method: c.Method, Path: c.Path, SessionID: session, Account: c.Account, LetThrough: through}, body, isJSON && !c.OpaqueBody, sw.Reply())
 		}
 	}()
 	if g.Relay {
@@ -876,173 +769,21 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rp.ServeHTTP(sw, r)
 }
 
-// validateGateProxyPath validates and unescapes the escaped path after /<key>/
-// so every segment seen by gate rules, AgentAPIWriteGET, grant matching, and
-// the upstream or relayed server agrees unambiguously. It rejects empty
-// interior segments ("//"), dot segments (".", "..", literal or
-// percent-encoded), percent-encoded path separators ("%2f"), backslashes, URL
-// delimiters ("?", "#"), and ASCII control characters.
-func validateGateProxyPath(rawRest string) (string, error) {
-	if rawRest == "" {
-		return "/", nil
-	}
-	segs := strings.Split(rawRest, "/")
-	var b strings.Builder
-	b.Grow(len(rawRest) + 1)
-	for i, rawSeg := range segs {
-		if rawSeg == "" {
-			if i == len(segs)-1 && len(segs) > 1 {
-				b.WriteByte('/')
-				continue
-			}
-			return "", errors.New("empty path segment")
-		}
-		seg, err := url.PathUnescape(rawSeg)
-		if err != nil {
-			return "", err
-		}
-		if seg == "." || seg == ".." {
-			return "", errors.New("dot path segment")
-		}
-		for j := 0; j < len(seg); j++ {
-			ch := seg[j]
-			if ch < 0x20 || ch == 0x7f || ch == '/' || ch == '\\' || ch == '?' || ch == '#' {
-				return "", errors.New("disallowed character in path")
-			}
-		}
-		b.WriteByte('/')
-		b.WriteString(seg)
-	}
-	return b.String(), nil
-}
+// validateGateProxyPath keeps the lowercase root entry point; the rule lives in secgate.
+func validateGateProxyPath(rawRest string) (string, error) { return secgate.ValidateProxyPath(rawRest) }
 
-// gateBody is a request's body on its way to the API: what is read of it, and the server's body to close.
-type gateBody struct {
-	io.Reader
-	io.Closer
-}
+// gateJSON keeps the root entry point; the rule lives in secgate.
+func gateJSON(contentType string) bool { return secgate.GateJSONContentType(contentType) }
 
-// gateRest is what is left of the request's body after got bytes of it were read, no more than its Content-Length says.
-// The transport reads once past the length of a body it sends, to see that there was no more, and that read must end
-// here and not reach the server's body: net/http closes that as soon as the proxy begins to answer, and a read of it
-// then fails and closes the connection to the API with the answer half read. A body of unknown length (chunked) goes
-// on as it is: it is sent to its end, and nothing reads past that.
-func gateRest(r *http.Request, got int) io.Reader {
-	if r.ContentLength < 0 {
-		return r.Body
-	}
-	return io.LimitReader(r.Body, max(r.ContentLength-int64(got), 0))
-}
-
-// statusWriter keeps the status the API answered with, which ReverseProxy writes through it, and, for a write (reply is
-// set), a copy of the start of a JSON answer. Unwrap lets the response controller reach the real writer for flushing
-// (streams go as they come) and upgrades.
-type statusWriter struct {
-	http.ResponseWriter
-	status int
-	reply  *replyCopy
-}
-
-func (s *statusWriter) WriteHeader(code int) {
-	if code >= 200 && s.status == 0 { // not an informational 1xx before the answer
-		s.answered(code)
-	}
-	s.ResponseWriter.WriteHeader(code)
-}
-
-func (s *statusWriter) Write(b []byte) (int, error) {
-	if s.status == 0 {
-		s.answered(http.StatusOK)
-	}
-	n, err := s.ResponseWriter.Write(b)
-	s.reply.add(b[:n]) // only what the command got, after it got it
-	return n, err
-}
-
-func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
-
-// answered notes the status the API answered with, and starts copying the body when it is a 2xx JSON one of a write.
-func (s *statusWriter) answered(code int) {
-	s.status = code
-	if s.reply != nil && code/100 == 2 && gateJSON(s.Header().Get("Content-Type")) {
-		s.reply.on = true
-		s.reply.encoding = strings.ToLower(strings.TrimSpace(s.Header().Get("Content-Encoding")))
-	}
-}
-
-// gateJSON says whether a Content-Type is JSON's (the gate reads a request's body by the same words).
-func gateJSON(contentType string) bool {
-	mt, _, _ := mime.ParseMediaType(contentType)
-	return mt == "application/json" || strings.HasSuffix(mt, "+json")
-}
-
-// replyCopy is the start of an answer's body, as it went to the command: at most gateReplyMax bytes, and whether there
-// was more. Nothing is kept for an answer that is not a 2xx JSON one.
-type replyCopy struct {
-	on       bool
-	encoding string // the answer's Content-Encoding
-	buf      []byte
-	over     bool
-}
-
-func (r *replyCopy) add(b []byte) {
-	if r == nil || !r.on || len(b) == 0 {
-		return
-	}
-	room := gateReplyMax - len(r.buf)
-	if len(b) > room {
-		b, r.over = b[:max(room, 0)], true
-	}
-	r.buf = append(r.buf, b...)
-}
-
-// takeBytes returns the copied (and gunzipped, if gzip-encoded) response body, dropping the buffer once read.
-func (r *replyCopy) takeBytes() []byte {
-	if r == nil {
-		return nil
-	}
-	body := r.buf
-	r.buf = nil
-	if !r.on || r.over || len(body) == 0 {
-		return nil
-	}
-	switch r.encoding {
-	case "", "identity":
-		return body
-	case "gzip", "x-gzip":
-		if body, ok := gunzipCapped(body, gateReplyMax); ok {
-			return body
-		}
-	}
-	return nil
-}
-
-// gunzipCapped is b gunzipped, which may be at most most bytes; false when it is not gzip or has more. It reads most+1
-// bytes at the most, so a small stream that inflates to gigabytes costs no more than an answer of most bytes.
-func gunzipCapped(b []byte, most int) ([]byte, bool) {
-	zr, err := gzip.NewReader(bytes.NewReader(b))
-	if err != nil {
-		return nil, false
-	}
-	return readCapped(zr, most)
-}
-
-// readCapped is all of r, which may be at most most bytes; false when it has more or fails. It reads most+1 bytes at
-// the most.
-func readCapped(r io.Reader, most int) ([]byte, bool) {
-	body, err := io.ReadAll(io.LimitReader(r, int64(most)+1))
-	if err != nil || len(body) > most {
-		return nil, false
-	}
-	return body, true
-}
+// gunzipCapped keeps the root entry point for reply decompression; the rule lives in secgate.
+func gunzipCapped(b []byte, most int) ([]byte, bool) { return secgate.GunzipCapped(b, most) }
 
 // reportSent tells the manager of a write the API took. It runs once the API's answer has gone to the command and does
 // not wait for the manager's: the words it said come from the body when it was JSON (proto.WrittenText), the id of the
 // message from the copy of the answer's start (replyCopy), and a report that fails is only logged, the write is done all
 // the same. At most gateReportsMax are in flight, the one over waiting up to gateReportWait for a place; a node without
 // a hub has nobody to tell.
-func (p *gateProxy) reportSent(n gateEndpoint, s proto.LarkSent, body []byte, isJSON bool, reply *replyCopy) {
+func (p *gateProxy) reportSent(n gateEndpoint, s proto.LarkSent, body []byte, isJSON bool, reply *nodekit.GateReplyCopy) {
 	peer := n.runtimePeer()
 	if peer == nil {
 		return
@@ -1061,7 +802,7 @@ func (p *gateProxy) reportSent(n gateEndpoint, s proto.LarkSent, body []byte, is
 		if isJSON {
 			reqJSON, s.Text = body, proto.WrittenText(body, gateTextMost)
 		}
-		respBody := reply.takeBytes()
+		respBody := reply.TakeBytes()
 		s.MessageRef = larkgateport.ExtractGateMessageRef(respBody)
 		if s.DocRef == "" && (s.Method == http.MethodPost || s.Method == http.MethodPut || s.Method == http.MethodPatch) {
 			s.DocRef = larkgateport.ExtractGateDocRef(s.Path, reqJSON, respBody)
@@ -1075,22 +816,11 @@ func (p *gateProxy) reportSent(n gateEndpoint, s proto.LarkSent, body []byte, is
 	}()
 }
 
-// gatePassHeader: a header of the request that goes on to the API. A credential of the sender's own, cookies and
-// forwarding headers stay here.
-func gatePassHeader(name string, allowed []string) bool {
-	switch name = strings.ToLower(name); name {
-	case "accept", "accept-encoding", "accept-language", "content-type", "user-agent", "origin", "range", "if-none-match",
-		"if-modified-since":
-		return true
-	}
-	return name != "authorization" && slices.Contains(allowed, name)
-}
+// gatePassHeader keeps the root entry point for gaterelay.go and the proxy; the rule lives in secgate.
+func gatePassHeader(name string, allowed []string) bool { return secgate.PassHeader(name, allowed) }
 
-var gateAuthRef = lazyre.New(`\$\{([A-Z_][A-Z0-9_]*)\}`)
-
-// gateAuthValue is a gate's Auth.Value with its credentials filled in.
 func gateAuthValue(tmpl string, env map[string]string) string {
-	return gateAuthRef.ReplaceAllStringFunc(tmpl, func(m string) string { return env[m[2:len(m)-1]] })
+	return nodekit.GateAuthValue(tmpl, env)
 }
 
 // gateNeedsPhone refuses a call that goes only after the user confirmed it on the phone, and says how to ask.

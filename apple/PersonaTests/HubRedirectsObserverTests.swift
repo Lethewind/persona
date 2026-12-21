@@ -81,4 +81,29 @@ private final class MetricsCatcher: NSObject, URLSessionTaskDelegate, @unchecked
         // Unchanged it is 0; each read used to add two thunk frames (2000 reads: tens of KB).
         #expect(growth < 1024, "one call through HubRedirects.finished grew by \(growth) bytes after 2000 reads")
     }
+
+    /// The telemetry's observer (`HubRedirects.measured`, #36371) lives beside it in the same way: reading it leaves the
+    /// next call as deep as the first, and the delegate hands each finished request to both.
+    @Test func theTelemetrysObserverIsReadTheSameWayAndHeardBesideTheOther() async throws {
+        let (task, metrics) = await finishedTask()
+        let previous = (HubRedirects.finished, HubRedirects.measured)
+        defer { (HubRedirects.finished, HubRedirects.measured) = previous }
+        let used = OSAllocatedUnfairLock<[UInt]>(initialState: [])
+        let top = stackAddress()
+        HubRedirects.measured = { @Sendable _, _ in
+            let here = stackAddress()
+            used.withLock { $0.append(top - here) }
+        }
+        HubRedirects.measured?(task, metrics)
+        for _ in 0..<2000 { _ = HubRedirects.measured }
+        HubRedirects.measured?(task, metrics)
+        let depths = used.withLock { $0 }
+        try #require(depths.count == 2, "another test replaced HubRedirects.measured")
+        #expect(depths[1] <= depths[0] + 1024, "one call through HubRedirects.measured grew from \(depths[0]) to \(depths[1]) bytes")
+        let heard = OSAllocatedUnfairLock<[String]>(initialState: [])
+        HubRedirects.finished = { @Sendable _, _ in heard.withLock { $0.append("finished") } }
+        HubRedirects.measured = { @Sendable _, _ in heard.withLock { $0.append("measured") } }
+        HubRedirects.shared.urlSession(URLSession.shared, task: task, didFinishCollecting: metrics)
+        #expect(heard.withLock { $0 } == ["finished", "measured"])
+    }
 }

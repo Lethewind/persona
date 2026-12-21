@@ -5,6 +5,7 @@ package kb
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -107,8 +108,24 @@ func (s *Store) Recording(id string) (*Recording, bool) {
 
 // Recordings lists them all (the tombstones file is not one).
 func (s *Store) Recordings() []*Recording {
+	out, _ := s.RecordingsContext(context.Background())
+	return out
+}
+
+// RecordingsContext lists recordings, stopping before the next one when ctx is canceled.
+func (s *Store) RecordingsContext(ctx context.Context) ([]*Recording, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ids, _ := s.entityIDs(KindRecording)
 	var out []*Recording
-	for _, id := range s.IDs(KindRecording) {
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
 		if strings.HasPrefix(id, ".") {
 			continue
 		}
@@ -116,7 +133,7 @@ func (s *Store) Recordings() []*Recording {
 			out = append(out, r)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // RecordingSegments reads a recording's transcript of record (TranscriptOfRecord): its upload's segments, in hub mode
@@ -146,6 +163,9 @@ func (s *Store) recordingName(r *Recording) string {
 			return "全天录音 " + r.Day // Engine.recordingName has it in the owner's language
 		}
 	}
+	if date := r.DateOnly(); date != "" {
+		return date
+	}
 	return "录音 " + r.StartedAt.In(s.Zone()).Format("2006-01-02 15:04")
 }
 
@@ -169,6 +189,9 @@ func nonNilSegments(s []RecordingSegment) []RecordingSegment {
 func (s *Store) renderTranscript(r *Recording, segs []RecordingSegment) string {
 	zone := s.RecordingZone(r)
 	at := func(sec float64) string {
+		if r.DateOnly() != "" {
+			return ""
+		}
 		return r.StartedAt.Add(time.Duration(sec * float64(time.Second))).In(zone).Format("15:04:05")
 	}
 	type line struct {
@@ -192,7 +215,7 @@ func (s *Store) renderTranscript(r *Recording, segs []RecordingSegment) string {
 	if t := cmp.Or(r.Title, r.AITitle); t != "" {
 		b.WriteString(t + " · ")
 	}
-	fmt.Fprintf(&b, "%s · %s\n\n", r.StartedAt.In(zone).Format("2006-01-02 15:04"), zone)
+	fmt.Fprintf(&b, "%s · %s\n\n", r.StartLabel(zone), zone)
 	for _, l := range lines {
 		b.WriteString(strings.TrimRight(l.text, " "))
 		b.WriteByte('\n')

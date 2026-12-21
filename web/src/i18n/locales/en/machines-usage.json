@@ -41,5 +41,17 @@
   "today_title": "Today's tokens",
   "tokens": "Tokens",
   "tokens_last_hour": "Tokens over the last hour",
-  "today_value": "Today {n}"
+  "today_value": "Today {n}",
+  "live_tps_value": "{n} tok/s",
+  "live_rpm_value": "~{n} req/min",
+  "live_output_tps": "Output TPS",
+  "live_approx_rpm": "Approx. RPM",
+  "live_active_sessions": "Active sessions",
+  "live_state_live": "Live",
+  "live_state_idle": "Idle",
+  "live_basis_note": "Output TPS and approximate RPM are derived from recorded session transcripts; gateway retries and 429s are excluded.",
+  "chart_rpm": "~RPM",
+  "rpm_title": "Approx. requests per minute",
+  "rpm_per_minute_value": "~{n} req/min",
+  "rpm_chart_summary": "Approximate requests per minute: {total} requests in this range, peak {peak} per minute"
 }

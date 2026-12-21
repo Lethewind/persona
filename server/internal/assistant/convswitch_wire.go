@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -37,7 +37,7 @@ func (h convswitchHost) AccessibleConversationOnMachine(ctx context.Context, mac
 }
 
 func (h convswitchHost) ConversationSwitch() convswitch.ConversationSwitch {
-	st, ok := h.s.store().(logicalSwitchStore)
+	st, ok := h.s.store().(logicalhistory.LogicalSwitchStore)
 	if !ok {
 		return nil
 	}
@@ -49,11 +49,8 @@ func (h convswitchHost) ConfirmOutbound(ctx context.Context, machine string, sel
 }
 
 func (h convswitchHost) ConversationSwitchBlocked(machine string, id string, row proto.Session, fresh bool) (blocked, needsYou bool) {
-	pending := slices.ContainsFunc(h.s.pendingInteractions(), func(ix proto.Interaction) bool { return ix.SessionID == id && h.s.sameMachine(ix.MachineID, machine) })
-	pendingCompact := fresh && h.s.autoCompact().HasPendingInteraction(machine, id)
-	needsYou = row.State == proto.StateNeedsYou || row.PendingInteractions > 0 || pending || pendingCompact
-	blocked = h.s.conversationSwitchBlocked(machine, id, row) || pendingCompact
-	return blocked, needsYou
+	v := h.s.conversationExecutionView(machine, id, row, fresh)
+	return v.SwitchBlocked(), v.NeedsYou()
 }
 
 func (h convswitchHost) DirectionMachine(ctx context.Context, id string) string {
@@ -85,7 +82,7 @@ func (h convswitchHost) LinkDown(err error) bool {
 	return errors.Is(linkErr, apierr.ErrOffline) || errors.Is(linkErr, rpc.ErrClosed)
 }
 
-func (h convswitchHost) LogicalChanged() { h.s.logicalChanged() }
+func (h convswitchHost) LogicalChanged() { h.s.logicalHistory().LogicalChanged() }
 
 func (h convswitchHost) MachineID(ctx context.Context) string { return h.s.settings(ctx).MachineID }
 

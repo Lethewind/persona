@@ -126,7 +126,7 @@ func (n *Node) removeCodexHomesLocked(shouldRemove func(string) bool) ([]string,
 		return true
 	})
 	for id := range serverIDs {
-		delete(r.retries, id)
+		r.retryBook.Forget(id)
 		delete(r.config.Joined, id)
 	}
 	for sid, inst := range r.config.Joined {
@@ -167,7 +167,7 @@ func (n *Node) removeCodexHomesLocked(shouldRemove func(string) bool) ([]string,
 		homes = append(homes, c.spec.Home)
 		closed = append(closed, c)
 		delete(r.remotes, id)
-		delete(r.retries, id)
+		r.retryBook.Forget(id)
 		delete(r.remoteDiags, c.spec.Endpoint)
 	}
 	return homes, closed

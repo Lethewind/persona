@@ -21,7 +21,6 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -47,7 +46,7 @@ import (
 //
 // Each config directory is probed at most once per claudeUsageMinInterval, and after the first poll only when Claude
 // Code was active in that directory or a previously observed window has reset. A directory that answered no windows is
-// re-read only at claudeUsageIdleBackoff even while it is active: activity there cannot make a probe that cannot sign
+// re-read only at the usagequota.ClaudeIdleBackoff interval even while it is active: activity there cannot make a probe that cannot sign
 // in succeed, and a round costs one process per directory. A fresh status-line file (`usage/claude*.json`) still wins
 // over a CLI reading for the same account.
 
@@ -56,9 +55,6 @@ const (
 	claudeUsagePollTimeout  = 45 * time.Second // each CLI invocation, covering slow login shells and launcher wrappers
 	claudeUsageExitGrace    = 5 * time.Second  // for the control probe's claude to exit on end of input (about 0.5 s)
 	claudeUsageMinInterval  = 5 * time.Minute  // minimum interval between probes for one config dir
-	claudeUsageIdleBackoff  = 30 * time.Minute // retry interval when an idle dir had no subscription windows
-	claudeUsageStatusFresh  = 15 * time.Minute // status-line drop newer than this wins over a CLI probe
-	claudeResetSlack        = 2 * time.Hour    // clock skew slack when inferring year/day for text reset times
 	claudeUsagePrefix       = "claude-cli:"
 	claudeUsageBeginMarker  = "__PERSONA_CLAUDE_USAGE_BEGIN__"
 	claudeUsageEndMarker    = "__PERSONA_CLAUDE_USAGE_END__"
@@ -72,10 +68,6 @@ var (
 	claudeUsageNow = time.Now
 
 	errClaudeControlUnsupported = errors.New("claude control get_usage unsupported")
-
-	claudeUsageLineRE   = lazyre.New(`^Current (session|week(?: \(([^)]+)\))?):\s*([0-9.]+)% used(?:\s*·\s*resets (.+))?$`)
-	claudeUsageCountsRE = lazyre.New(`(?: · )?Last [0-9]+[a-z]+ · [0-9][0-9,]* requests? · [0-9][0-9,]* sessions?`)
-	claudeUsageDeniedRE = lazyre.New(`(?i)\b(401|403)\b|not (logged|signed) in|signed out|sign-in (has )?expired|unauthorized|forbidden|authentication (failed|required)|invalid (access )?token`)
 )
 
 type claudeUsageProbe struct {
@@ -206,10 +198,6 @@ func shouldProbeClaudeDir(now time.Time, prev claudeUsageProbe, seen, active, si
 func hasFreshClaudeStatusFile(found map[string]proto.UsageNodeAccount, now time.Time) bool {
 	return usagequota.HasFreshClaudeStatusFile(found, now)
 }
-
-func isClaudeStatusKey(k string) bool { return usagequota.IsClaudeStatusKey(k) }
-
-func isClaudeStreamKey(k string) bool { return usagequota.IsClaudeStreamKey(k) }
 
 func earliestWindowReset(wins []proto.UsageWindow) time.Time {
 	return usagequota.EarliestReset(wins)
@@ -509,8 +497,6 @@ func parseClaudeGetUsage(data []byte, fallbackPlan string, now time.Time) (acct 
 	return usagequota.ParseClaudeGetUsage(data, fallbackPlan, now)
 }
 
-const claudePlanMaxBytes = 64
-
 var (
 	// claudeLocalPlanMaxBytes caps .claude.json reads (swapped in tests to exercise oversized files).
 	claudeLocalPlanMaxBytes int64 = 32 << 20 // .claude.json also stores per-project state and caches
@@ -698,14 +684,6 @@ func parseClaudeLocalPlan(data []byte) claudeLocalPlan {
 	return claudeLocalPlan{plan: p.Plan, fromDisplayName: p.FromDisplayName, accountKey: p.AccountKey}
 }
 
-func sanitizeClaudeAccountUUID(raw string) string {
-	return usagequota.SanitizeClaudeAccountUUID(raw)
-}
-
-func claudeLocalAccountKey(accountUUID, orgUUID string) string {
-	return usagequota.ClaudeLocalAccountKey(accountUUID, orgUUID)
-}
-
 // applyClaudeLocalPlan fills or refines a Claude UsageAccount's Plan and Name from non-secret local config metadata.
 // An explicit planDisplayName (e.g. "Ultra") or a more specific tier within the same family (e.g. "max 20x" over "max")
 // updates the account's plan and display name, without downgrading an already more specific same-family tier.
@@ -713,20 +691,8 @@ func applyClaudeLocalPlan(acct *proto.UsageAccount, local claudeLocalPlan) {
 	usagequota.ApplyClaudeLocalPlan(acct, local.plan, local.fromDisplayName, local.accountKey)
 }
 
-func sanitizeClaudePlanText(raw string) string {
-	return usagequota.SanitizeClaudePlanText(raw)
-}
-
 func normalizeClaudePlan(raw string) string {
 	return usagequota.NormalizeClaudePlan(raw)
-}
-
-func normalizeClaudeTier(raw string) string {
-	return usagequota.NormalizeClaudeTier(raw)
-}
-
-func isClaudeMultiplierWord(w string) bool {
-	return usagequota.IsClaudeMultiplierWord(w)
 }
 
 func claudeAccountName(plan string) string {
@@ -783,49 +749,4 @@ func extractClaudeUsageOutput(data []byte) []byte {
 // the response and reports modelTurn=true so the caller stops using the `-p /usage` fallback for that directory.
 func parseClaudePrintUsage(data []byte, now time.Time) (acct proto.UsageAccount, ok bool, modelTurn bool) {
 	return usagequota.ParseClaudePrintUsage(data, now)
-}
-
-// parseClaudeUsageText parses human-readable `/usage` lines into a Claude UsageAccount.
-func parseClaudeUsageText(text string, now time.Time) (proto.UsageAccount, bool) {
-	return usagequota.ParseClaudeUsageText(text, now)
-}
-
-// parseClaudeResetTime parses `/usage` reset strings such as "Nov 21 at 6:30pm (UTC)", "Oct 9, 2:59pm (America/New_York)",
-// "3pm (UTC)", or RFC 3339 timestamps. When no zone is named, it uses now's location.
-func parseClaudeResetTime(s string, now time.Time, span time.Duration) (time.Time, bool) {
-	return usagequota.ParseClaudeResetTime(s, now, span)
-}
-
-// dedupeClaudeUsage reconciles CLI readings (`claude-cli:*`) with status-line drops (`claude:*`) and live stream
-// readings (`claude-stream:*`, #12855) that describe the same Claude account on this machine.
-func dedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time) {
-	usagequota.DedupeClaudeUsage(accounts, now)
-}
-
-func mergeClaudeUsageAccount(primary, secondary proto.UsageNodeAccount, now time.Time) proto.UsageNodeAccount {
-	return usagequota.MergeClaudeUsageAccount(primary, secondary, now)
-}
-
-func sanitizeClaudeDetailsAccount(a *proto.UsageNodeAccount) bool {
-	return usagequota.SanitizeClaudeDetailsAccount(a)
-}
-
-func namedDropsOf(accounts map[string]proto.UsageNodeAccount, statusKeys []string, a proto.UsageNodeAccount) int {
-	return usagequota.NamedDropsOf(accounts, statusKeys, a)
-}
-
-func applyCarriedClaudePlan(stAcct *proto.UsageNodeAccount, cliAcct proto.UsageNodeAccount) bool {
-	return usagequota.ApplyCarriedClaudePlan(stAcct, cliAcct)
-}
-
-func carryClaudeCLIPlansToStatus(accounts map[string]proto.UsageNodeAccount) {
-	usagequota.CarryClaudeCLIPlansToStatus(accounts)
-}
-
-func sameClaudeNodeAccount(a, b proto.UsageNodeAccount) bool {
-	return usagequota.SameClaudeNodeAccount(a, b)
-}
-
-func sameClaudeAccount(a, b proto.UsageAccount) bool {
-	return usagequota.SameClaudeAccount(a, b)
 }

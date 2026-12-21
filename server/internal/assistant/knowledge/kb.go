@@ -210,7 +210,7 @@ func (c *Component) kbOpenLocked(ctx context.Context, set assistantwire.KBSettin
 			return nil, err
 		}
 		if k.keyDir != "" && k.key == nil {
-			if key, err := handleKey(k.keyDir); err != nil {
+			if key, err := kb.LoadOrCreateHandleKey(k.keyDir); err != nil {
 				c.host.Logf("kb: identity hints off: %v", err) // never the key
 			} else {
 				k.key = key

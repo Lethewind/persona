@@ -127,3 +127,31 @@ func TestFollowUpCriteriaSatisfyAndCompletedMet(t *testing.T) {
 		t.Fatal("auto-closed follow-up must not satisfy CompletedMet")
 	}
 }
+
+func TestBindPlanPieceUsesRequestRoot(t *testing.T) {
+	next := "Inspect missing logs"
+	unbound := NewFollowUp("todo_follow", "todo_piece", "", "Follow-up", "generic notes", "agent", "",
+		nil, nil, nil, nil, false, false, true).WithBindRoot("todo_root")
+	plan := unbound.BindPlanFor(next)
+	if !plan.SetPartOf() {
+		t.Fatal("unbound follow-up under a piece must request PartOf binding to the root")
+	}
+	if !strings.Contains(plan.Note(), next) {
+		t.Fatalf("missing exact next in notes must still be appended, got %q", plan.Note())
+	}
+
+	sibling := NewFollowUp("todo_follow", "todo_piece", "todo_root", "Follow-up", "generic notes", "agent", "",
+		nil, nil, nil, nil, false, false, true).WithBindRoot("todo_root")
+	if sibling.BindPlanFor(next).SetPartOf() {
+		t.Fatal("sibling already bound to request root must not rewrite PartOf")
+	}
+	if !sibling.HandoffBound(next) {
+		t.Fatal("sibling bound to request root must satisfy HandoffBound")
+	}
+
+	rootTarget := NewFollowUp("todo_root", "todo_piece", "", "Request root", "generic notes", "agent", "",
+		nil, nil, nil, nil, false, false, true).WithBindRoot("todo_root")
+	if rootTarget.BindPlanFor(next).SetPartOf() {
+		t.Fatal("follow-up targeting the request root itself must not set self PartOf")
+	}
+}

@@ -25,13 +25,12 @@ import { SlashCommandChoice, SlashContext, typedLocalCommand } from '../core/Sla
 import { pickerAvailable } from '../core/AssistantModelSwitchLogic';
 import { sideQuestionTabsStore } from '../models/SideSessions';
 import {
+  applyComposerDropToDraft,
+  crossPaneDropIdentityKey,
   CrossPaneDropPayload,
-  extractCrossPanePayloads,
-  formatCrossPaneComposerSnippet,
   formatCrossPaneDropChipLabel,
-  mergeDroppedTextIntoDraft,
-  RawDropRecord,
-  sanitizeDropRecords
+  normalizeExternalDropToComposer,
+  RawDropRecord
 } from '../core/DragDropPayload';
 import { extractUnifiedDropRecords } from '../models/ConversationWave38Support';
 import { Colors } from '../design/Colors';
@@ -457,65 +456,83 @@ export function runConversationComposerDrop(host: ConversationDropHost, event: D
   } catch (_) {
     rawRecords = [];
   }
-  const split = extractCrossPanePayloads(rawRecords);
-  let handled = 0;
-  let firstStructured: CrossPaneDropPayload | undefined = undefined;
-  if (split.structured.length > 0) {
-    const currentKey = host.model.selected?.key() || '';
-    if (currentKey !== host.getDroppedChipsTargetKey()) {
+  const currentKey = host.model.selected?.key() || '';
+  const sameTarget = currentKey === host.getDroppedChipsTargetKey();
+  const existingKeys: Set<string> = new Set();
+  if (sameTarget) {
+    const currentChips = host.getDroppedRefChips();
+    for (let i = 0; i < currentChips.length; i++) {
+      existingKeys.add(host.dropChipKey(currentChips[i]));
+    }
+  }
+  const norm = normalizeExternalDropToComposer(rawRecords, existingKeys);
+  let nextChips: CrossPaneDropPayload[] = [];
+  if (norm.structured.length > 0) {
+    if (!sameTarget) {
       host.setDroppedChipsTargetKey(currentKey);
       host.setDroppedRefChips([]);
       host.droppedRefSnippets.clear();
     }
-    let nextDraft = host.model.draft;
-    const nextChips = host.getDroppedRefChips().slice();
-    const existingKeys = new Set<string>(nextChips.map((item: CrossPaneDropPayload) => host.dropChipKey(item)));
-    for (const item of split.structured) {
-      const snippet = formatCrossPaneComposerSnippet(item);
-      if (!snippet) continue;
-      if (item.kind === 'code_file' && nextDraft && !/\s$/.test(nextDraft)) {
-        nextDraft = (nextDraft + ' ' + snippet).slice(0, Tokens.maxMessage);
-      } else {
-        nextDraft = mergeDroppedTextIntoDraft(nextDraft, snippet, Tokens.maxMessage);
-      }
+    nextChips = host.getDroppedRefChips().slice();
+  }
+  const applied = applyComposerDropToDraft(host.model.draft, norm, Tokens.maxMessage, existingKeys);
+  let handled = 0;
+  let firstStructured: CrossPaneDropPayload | undefined = undefined;
+  if (applied.acceptedStructured.length > 0) {
+    for (let i = 0; i < applied.acceptedStructured.length; i++) {
+      const item = applied.acceptedStructured[i];
+      const snippet = applied.acceptedSnippets[i];
       const chipKey = host.dropChipKey(item);
       host.droppedRefSnippets.set(chipKey, snippet);
-      if (!existingKeys.has(chipKey)) {
-        existingKeys.add(chipKey);
-        nextChips.push(item);
-      }
+      existingKeys.add(chipKey);
+      nextChips.push(item);
       if (!firstStructured) firstStructured = item;
       handled++;
     }
-    if (handled > 0) {
-      host.model.updateDraft(nextDraft);
-      host.setDroppedRefChips(nextChips);
-    }
+    host.setDroppedRefChips(nextChips);
   }
-  const payload = sanitizeDropRecords(split.remainingRecords);
-  if (payload.texts.length > 0) {
-    host.model.updateDraft(mergeDroppedTextIntoDraft(host.model.draft, payload.texts.join('\n'), Tokens.maxMessage));
+  if (applied.acceptedPlainCount > 0) {
+    handled += applied.acceptedPlainCount;
+  }
+  if (handled > 0 && applied.nextDraft !== host.model.draft) {
+    host.model.updateDraft(applied.nextDraft);
+  }
+  if (norm.attachments.length > 0 && !host.model.demo) {
+    host.attachments.addDroppedUris(norm.attachments).catch(() => {});
     handled++;
   }
-  if (payload.uris.length > 0 && !host.model.demo) {
-    host.attachments.addDroppedUris(payload.uris).catch(() => {});
-    handled++;
-  }
-  const totalRejected = split.rejectedCount + payload.rejectedCount;
+  const totalRejected = norm.rejectedCount;
   if (handled === 0) {
+    if (applied.capacityRejectedCount > 0) {
+      event.setResult(DragResult.DRAG_FAILED);
+      Haptics.semantic('drop_limit_hit');
+      toastCenter.info(tr('composer_drop_limit_reached'));
+      return;
+    }
+    if (norm.duplicateExistingCount > 0 && totalRejected === 0 && !(host.model.demo && norm.attachments.length > 0)) {
+      // Supported repeat drop of already-present references is an intentional quiet no-op.
+      event.setResult(DragResult.DRAG_SUCCESSFUL);
+      return;
+    }
     event.setResult(DragResult.DRAG_FAILED);
-    if (totalRejected > 0 || (host.model.demo && payload.uris.length > 0)) {
+    if (totalRejected > 0 || (host.model.demo && norm.attachments.length > 0)) {
+      Haptics.semantic('action_blocked');
       toastCenter.error(tr('composer_drop_rejected'));
     }
     return;
   }
-  Haptics.tick();
-  if (firstStructured && firstStructured.kind === 'code_file') {
-    toastCenter.success(tr('dnd_dropped_file_toast').replace('{file}', formatCrossPaneDropChipLabel(firstStructured)));
-  } else if (firstStructured) {
-    toastCenter.success(tr('dnd_dropped_context_toast').replace('{title}', formatCrossPaneDropChipLabel(firstStructured)));
+  if (applied.capacityRejectedCount > 0) {
+    Haptics.semantic('drop_limit_hit');
+    toastCenter.info(tr('composer_drop_limit_reached'));
   } else {
-    toastCenter.success(tr('composer_drop_added'));
+    Haptics.semantic('drop_accept');
+    if (firstStructured && firstStructured.kind === 'code_file') {
+      toastCenter.success(tr('dnd_dropped_file_toast').replace('{file}', formatCrossPaneDropChipLabel(firstStructured)));
+    } else if (firstStructured) {
+      toastCenter.success(tr('dnd_dropped_context_toast').replace('{title}', formatCrossPaneDropChipLabel(firstStructured)));
+    } else {
+      toastCenter.success(tr('composer_drop_added'));
+    }
   }
   event.setResult(DragResult.DRAG_SUCCESSFUL);
 }
@@ -707,12 +724,14 @@ export function stripConversationDroppedSnippet(draft: string, snippet: string):
 }
 
 export function conversationDropChipKey(payload: CrossPaneDropPayload): string {
-  return payload.kind === 'code_file' ? 'code:' + payload.path : payload.kind + ':' + payload.id;
+  return crossPaneDropIdentityKey(payload);
 }
 
 export function conversationDropChipSymbol(payload: CrossPaneDropPayload): Resource {
   if (payload.kind === 'code_file') return Symbols.document;
   if (payload.kind === 'inbox_item') return Symbols.inbox;
+  if (payload.kind === 'meeting_item') return Symbols.calendar;
+  if (payload.kind === 'agent_session' || payload.kind === 'swarm_worker') return Symbols.agents;
   return $r('sys.symbol.list_checkmark');
 }
 

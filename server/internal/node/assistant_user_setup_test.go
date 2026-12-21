@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -10,53 +12,6 @@ import (
 	"strings"
 	"testing"
 )
-
-// userSetupNode is a node whose home is home and whose own default Claude profile is ~/.claude.
-func userSetupNode(t *testing.T, home string) *Node {
-	t.Helper()
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	os.Unsetenv("CLAUDE_CONFIG_DIR")
-	n := assistantNode(t)
-	n.home, n.dir = home, filepath.Join(home, ".persona")
-	return n
-}
-
-// writtenSettings is what assistantCompactionSettings writes for a conversation in cwd and profile on settings.
-func writtenSettings(t *testing.T, n *Node, cwd, settings, profile string) map[string]any {
-	t.Helper()
-	path, err := n.assistantCompactionSettings("test-id", cwd, settings, assistantCompaction{profile: profile})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := readLauncherSettings(path, cwd, n.home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s
-}
-
-func excludesOf(s map[string]any) []string {
-	var out []string
-	list, _ := s["claudeMdExcludes"].([]any)
-	for _, v := range list {
-		f, _ := v.(string)
-		out = append(out, f)
-	}
-	return out
-}
-
-// homeSpellings is home as written and, when it differs, as its symlinks resolve (t.TempDir is below one on macOS).
-func homeSpellings(t *testing.T, home string) []string {
-	t.Helper()
-	real, err := filepath.EvalSymlinks(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if real != home {
-		return []string{home, real}
-	}
-	return []string{home}
-}
 
 // A conversation in a private profile no longer reads ~/.claude/CLAUDE.md and ~/.claude/rules as the home's project
 // instructions, under either spelling of a symlinked home, and keeps the excludes it had; its own instructions and

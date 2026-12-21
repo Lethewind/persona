@@ -714,3 +714,34 @@ func serveDuplex(t *testing.T, left *Peer, a io.ReadWriteCloser, right *Peer, b 
 	readers.Go(func() { right.Serve(context.Background(), b) })
 	t.Cleanup(func() { _ = a.Close(); _ = b.Close(); readers.Wait() })
 }
+
+func TestQuiescentRejectsBothEndsOfPackageRequest(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	a, b := pipePair(t, "node", "runtime", func(a, b *Peer) {
+		a.OnRequest = func(context.Context, string, json.RawMessage) (any, error) {
+			close(entered)
+			<-release
+			return true, nil
+		}
+	})
+	if !a.Quiescent() || !b.Quiescent() {
+		t.Fatal("quiet peers rejected")
+	}
+	done := make(chan error, 1)
+	go func() { done <- b.Call(t.Context(), "runtime.package", struct{}{}, nil) }()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("request not delivered")
+	}
+	busy := !a.Quiescent() && !b.Quiescent()
+	close(release)
+	if err := <-done; err != nil || !busy {
+		t.Fatalf("in-flight request: busy=%v err=%v", busy, err)
+	}
+	a.Close(io.EOF)
+	if a.Quiescent() {
+		t.Fatal("closed peer declared idle")
+	}
+}

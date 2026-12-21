@@ -4,7 +4,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { linkHref } from "../../lib/links";
+import { linkHref } from "../../lib/link-more";
 import { safeApiPath } from "../../lib/safe-media-url";
 import { cardButtons, profileRows } from "../../lib/lark-chat";
 import { leaveFor } from "../../lib/lark-sync";

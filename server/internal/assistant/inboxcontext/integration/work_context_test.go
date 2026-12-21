@@ -730,6 +730,8 @@ func TestExtensionAllInboxWriteRoutesEnforceAIVisiblePostgres(t *testing.T) {
 	hidOwnerPolChat.Where = "PGSECRET_OWNER_POL_WHERE"
 	hidOwnerPolPeer := mkItem("lark:pg:hid-owner-pol-peer", "chat-hidden-opol", "PGSECRET_OWNER_POL_PEER", nil)
 	hidOwnerPolPeer.Where = "PGSECRET_OWNER_POL_WHERE"
+	hidOwnerPolReopen := mkItem("lark:pg:hid-owner-pol-reopen", "chat-hidden-opol", "PGSECRET_OWNER_POL_REOPEN", &doneAt)
+	hidOwnerPolReopen.Where = "PGSECRET_OWNER_POL_WHERE"
 	hidFolderItem := mkItem("lark:pg:hid-folder", "chat-hidden", "PGSECRET_FOLDER_ITEM", nil)
 	for _, it := range []*assistant.InboxItem{
 		vis, visMerge1, visMerge2, visMerge3, visSenderMute, visSenderPol,
@@ -737,7 +739,7 @@ func TestExtensionAllInboxWriteRoutesEnforceAIVisiblePostgres(t *testing.T) {
 		visChatPolCtrl, isoChatPolCtrl, svChatPolCtrlBase, svChatPolCtrlHid, visFolderItem,
 		hidDoneTarget, hidBulkReopen, hidBulkFilter, hidTodo, hidTodoUndo, hidRecheck, hidReply, hidParent,
 		hidMuteLark, hidMuteConn, hidPolicyLark, hidPolicyConn, hidMergeConn, hidLaterMember, hidConnMember,
-		hidCrossMute1, hidCrossMute2, hidCrossPol, hidOwnerMuteChat, hidOwnerPolChat, hidOwnerPolPeer, hidFolderItem,
+		hidCrossMute1, hidCrossMute2, hidCrossPol, hidOwnerMuteChat, hidOwnerPolChat, hidOwnerPolPeer, hidOwnerPolReopen, hidFolderItem,
 	} {
 		seedPG(it)
 	}
@@ -783,6 +785,14 @@ func TestExtensionAllInboxWriteRoutesEnforceAIVisiblePostgres(t *testing.T) {
 		}
 		if code, _, raw = callWorkContext(t, svc, http.MethodPut, "/api/v1/inbox/"+visFolderItem.ID+"/folder", `{"folder":"public-folder"}`, nil); code != http.StatusOK {
 			t.Fatalf("owner visible folder setup: %d %s", code, raw)
+		}
+		// Open rows of the soon-hidden chats that the owner's own mute and policy cover but have not applied to: the
+		// muted row reopened, and a row done when the policy came that is reopened with its old tier. An extension's
+		// request must not apply the owner's rules to them: its immediate apply only reaches rows visible to AI.
+		for _, id := range []string{hidOwnerMuteChat.ID, hidOwnerPolReopen.ID} {
+			if code, _, raw = callWorkContext(t, svc, http.MethodPost, "/api/v1/inbox/"+id+"/done", `{"done":false}`, nil); code != http.StatusOK {
+				t.Fatalf("owner reopen setup %s: %d %s", id, code, raw)
+			}
 		}
 	}
 	hub.mu.Lock()
@@ -864,7 +874,9 @@ func TestExtensionAllInboxWriteRoutesEnforceAIVisiblePostgres(t *testing.T) {
 	}
 
 	// Cross-chat rule keys (sender) from a visible item are refused (403 extension_rule_forbidden) while a
-	// visibility boundary applies to the source; chat-scoped rules on visible chats succeed and count only visible rows.
+	// visibility boundary applies to the source; chat-scoped rules on visible chats succeed and count only visible rows:
+	// not the isolated row and merge survivor in the same chat, and not the reopened hidden rows the owner's mute and
+	// policy cover (settled/applied would be 2 if the request applied every rule to every row).
 	for _, tc := range []struct{ name, path, body string }{
 		{"sender mute", "/api/v1/inbox/mutes", `{"item_id":"` + visSenderMute.ID + `","tag":"sender"}`},
 		{"sender policy", "/api/v1/inbox/policies", `{"item_id":"` + visSenderPol.ID + `","tag":"sender","tier":"noise"}`},
@@ -951,6 +963,8 @@ func TestExtensionAllInboxWriteRoutesEnforceAIVisiblePostgres(t *testing.T) {
 		{hidCrossMute2.ID, false},
 		{hidCrossPol.ID, false},
 		{hidOwnerPolPeer.ID, false},
+		{hidOwnerMuteChat.ID, false},
+		{hidOwnerPolReopen.ID, false},
 		{isoChatControl.ID, false},
 		{chatCtrlSurvivor, false},
 		{isoChatPolCtrl.ID, false},
@@ -970,6 +984,9 @@ func TestExtensionAllInboxWriteRoutesEnforceAIVisiblePostgres(t *testing.T) {
 		}
 		if tc.id == hidOwnerPolPeer.ID && out["tier"] != assistant.TierFYI {
 			t.Fatalf("hidden owner-policy peer %s tier mutated to %v, want fyi", tc.id, out["tier"])
+		}
+		if tc.id == hidOwnerPolReopen.ID && out["tier"] != assistant.TierAction {
+			t.Fatalf("an extension's request applied the owner's policy to hidden row %s: tier %v, want action", tc.id, out["tier"])
 		}
 		if tc.id == hidMergeConn.ID && out["merged_into"] != nil && out["merged_into"] != "" {
 			t.Fatalf("hidden connector item %s was merged: %s", tc.id, raw)

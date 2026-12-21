@@ -1,3 +1,5 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
@@ -10,19 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/herdrcore"
 	"github.com/nwverse/persona/server/internal/host"
 )
-
-// appDoc is a Herdr app layout document: one space for folder with one tab holding t1, plus a key the node does not
-// know, which an edit must keep.
-func appDoc(folder string) map[string]any {
-	return map[string]any{"spaces": []any{map[string]any{"id": "S1", "name": "", "folder": folder, "tabs": []any{
-		map[string]any{"id": "T1", "name": "", "root": map[string]any{"id": "T1", "type": "row", "children": []any{
-			map[string]any{"id": "P1", "type": "block", "content": map[string]any{"terminal": "t1"}},
-		}}},
-	}}}, "sidebar": map[string]any{"width": 240}}
-}
 
 // docOf is the fake's layout document as JSON-decoded maps.
 func docOf(t *testing.T, hc *fakeHC) map[string]any {
@@ -51,10 +42,6 @@ func layoutTabs(space map[string]any) []map[string]any {
 		out = append(out, t.(map[string]any))
 	}
 	return out
-}
-
-func hcHost(hc *fakeHC) *herdrCoreHost {
-	return newHerdrCoreHost(&herdrcore.Client{Socket: hc.sock})
 }
 
 // A start on a Herdr App machine opens a shell the way the app does (kept, its terminal identity, the app's labels)

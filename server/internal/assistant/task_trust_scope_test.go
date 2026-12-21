@@ -55,7 +55,7 @@ func TestTaskTrustSettingsTool(t *testing.T) {
 		return tool(`{"action":"` + action + `","key":"tasks.trust","value":` + value + `}`)
 	}
 	approve := func(card string) {
-		go func() {
+		testGo(t, func() {
 			q, ok := awaitCard(s)
 			if !ok {
 				t.Error("no card appeared")
@@ -69,7 +69,7 @@ func TestTaskTrustSettingsTool(t *testing.T) {
 			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: raw}); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 	setSettings(t, s, func(v *Settings) { v.SettingsV2.state = labsOff })
 	if out, _ := tool(`{"action":"list","category":"tasks"}`); !strings.Contains(out, "- tasks.trust [tasks] (") {
@@ -125,7 +125,7 @@ func TestTaskTrustSettingsToolWindows(t *testing.T) {
 		return tool(`{"action":"` + action + `","key":"tasks.trust","value":` + value + `}`)
 	}
 	approve := func(card string) {
-		go func() {
+		testGo(t, func() {
 			q, ok := awaitCard(s)
 			if !ok {
 				t.Error("no card appeared")
@@ -139,7 +139,7 @@ func TestTaskTrustSettingsToolWindows(t *testing.T) {
 			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: raw}); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 
 	for _, bad := range []string{

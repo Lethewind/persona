@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -20,33 +22,6 @@ import (
 // The tests of #2368: Claude Code writes the shell's directory after a Bash `cd` into every transcript line's cwd
 // (and a hook's), so an assistant conversation that `cd`s into a skill's folder had its latest cwd there, and the
 // hub took it for an agent. An assistant or health conversation is where it started; an agent is where it is now.
-
-// driftLines is a Claude transcript that starts in start and goes on in later after a `cd`, as Claude Code writes
-// it, padded past the offline scan's smallest transcript.
-func driftLines(start, later string) string {
-	q := func(s string) string { b, _ := json.Marshal(s); return string(b) }
-	return strings.Join([]string{
-		`{"type":"user","uuid":"u1","timestamp":"2026-11-09T01:00:00Z","cwd":` + q(start) + `,"message":{"role":"user","content":"look at the skill"}}`,
-		`{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":"2026-11-09T01:00:02Z","cwd":` + q(start) + `,"message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cd ` + later + `"}}]}}`,
-		`{"type":"user","uuid":"u2","parentUuid":"a1","timestamp":"2026-11-09T01:00:03Z","cwd":` + q(later) + `,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":""}]}}`,
-		`{"type":"assistant","uuid":"a2","parentUuid":"u2","timestamp":"2026-11-09T01:00:05Z","cwd":` + q(later) + `,"message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`,
-		strings.Repeat(" ", 4096),
-	}, "\n") + "\n"
-}
-
-// writeDrift writes driftLines(start, later) as session id under the projects directory Claude Code keeps for start.
-func writeDrift(t *testing.T, home, id, start, later string) string {
-	t.Helper()
-	dir := filepath.Join(home, ".claude", "projects", nonAlnum.ReplaceAllString(start, "-"))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	p := filepath.Join(dir, id+".jsonl")
-	if err := os.WriteFile(p, []byte(driftLines(start, later)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return p
-}
 
 func quickMetaOf(t *testing.T, path string) quickMeta {
 	t.Helper()

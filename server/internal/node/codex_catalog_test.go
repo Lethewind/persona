@@ -75,12 +75,9 @@ func forgetCodexCatalogs(t *testing.T) {
 		codexCatalogCache.Lock()
 		codexCatalogCache.got = map[string]codexCatalogAnswer{}
 		codexCatalogCache.Unlock()
-		codexVersionCache.Lock()
-		codexVersionCache.stamp, codexVersionCache.version, codexVersionCache.read, codexVersionCache.until = "", "", false, time.Time{}
-		codexVersionCache.Unlock()
-		codexMissingUntil.Lock()
-		codexMissingUntil.until = time.Time{}
-		codexMissingUntil.Unlock()
+		// The version SWR and missing-codex backoff state machines moved to
+		// codexdiscovery; reset the node-bound probe's shared caches.
+		codexProbe.Reset()
 		agentExecutables.Forget("codex")
 	}
 	reset()
@@ -373,32 +370,6 @@ func TestCodexCatalogKeptAndAskedAgain(t *testing.T) {
 	}
 }
 
-// A codex whose --version fails is not run again on every start, and is again once codexCatalogRetry has passed.
-func TestCodexVersionFailureKeptBriefly(t *testing.T) {
-	fakeCodex(t, "0.167.0")
-	exe, err := agentExecutable("codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	runs := filepath.Join(t.TempDir(), "runs")
-	writeFile(t, exe, "#!/bin/sh\necho run >> '"+runs+"'\nexit 1\n")
-	for range 3 {
-		if _, v := codexVersion(context.Background()); v != "" {
-			t.Fatalf("version %q", v)
-		}
-	}
-	if b, _ := os.ReadFile(runs); strings.Count(string(b), "run") != 1 {
-		t.Fatalf("ran codex --version %d times", strings.Count(string(b), "run"))
-	}
-	codexVersionCache.Lock()
-	codexVersionCache.until = time.Now().Add(-time.Second)
-	codexVersionCache.Unlock()
-	codexVersion(context.Background())
-	if b, _ := os.ReadFile(runs); strings.Count(string(b), "run") != 2 {
-		t.Fatal("not asked again after codexCatalogRetry")
-	}
-}
-
 // launcher.env carries the catalog URL to personad launch, and nothing when there is none.
 func TestLauncherEnvCodexCatalog(t *testing.T) {
 	fakeCodex(t, "0.167.0")
@@ -437,57 +408,6 @@ func cutOff(part string) func(w http.ResponseWriter, r *http.Request) {
 
 // A catalog is one Codex can read: every entry with every field Codex requires, of its kind, nested ones too. One that
 // lacks any (Codex then fails the whole list, lists nothing and runs models on fallback metadata) is none.
-func TestIsCodexCatalogNeedsWhatCodexNeeds(t *testing.T) {
-	if !isCodexCatalog([]byte(codexCatalogBody)) {
-		t.Fatal("a whole catalog is none")
-	}
-	without := func(field string) map[string]any {
-		e := catalogEntry("a", "list", "low")
-		delete(e, field)
-		return e
-	}
-	with := func(field string, v any) map[string]any {
-		e := catalogEntry("a", "list", "low")
-		e[field] = v
-		return e
-	}
-	cases := map[string]string{
-		"empty":         `{"models":[]}`,
-		"not JSON":      `{"models":[`,
-		"OpenAI's list": openAIModelsBody,
-		"the four fields the first check read": catalogJSON(map[string]any{"slug": "a", "display_name": "A", "visibility": "list",
-			"supported_reasoning_levels": []any{}}),
-		"duplicate slug":         catalogJSON(catalogEntry("a", "list"), catalogEntry("a", "list")),
-		"empty slug":             catalogJSON(catalogEntry(" ", "list")),
-		"slug a number":          catalogJSON(with("slug", 7)),
-		"nothing listed":         catalogJSON(catalogEntry("a", "hide")),
-		"priority a string":      catalogJSON(with("priority", "1")),
-		"priority a fraction":    catalogJSON(with("priority", 1.5)),
-		"limit in exponent form": catalogJSON(with("truncation_policy", map[string]any{"mode": "tokens", "limit": json.RawMessage("1e4")})),
-		"levels null":            catalogJSON(with("supported_reasoning_levels", nil)),
-		"a level no description": catalogJSON(with("supported_reasoning_levels", []any{map[string]any{"effort": "low"}})),
-		"a level a word":         catalogJSON(with("supported_reasoning_levels", []any{"low"})),
-		"truncation no limit":    catalogJSON(with("truncation_policy", map[string]any{"mode": "tokens"})),
-		"tools null":             catalogJSON(with("experimental_supported_tools", nil)),
-		"no slug":                catalogJSON(without("slug")),
-	}
-	for field := range codexCatalogFields {
-		cases["no "+field] = catalogJSON(without(field))
-	}
-	for name, body := range cases {
-		if isCodexCatalog([]byte(body)) {
-			t.Errorf("%s: taken for a catalog", name)
-		}
-	}
-	// What Codex reads with a default may be missing.
-	e := catalogEntry("a", "list")
-	delete(e, "description")
-	delete(e, "context_window")
-	if !isCodexCatalog([]byte(catalogJSON(e))) {
-		t.Error("an entry without the optional fields is none")
-	}
-}
-
 // launcher.env waits for the lookup at most codexCatalogWait (nodecmd's TestLaunchWaitsLongerThanTheCatalogLookup
 // keeps it well under what personad launch waits for the node): a gateway or a codex --version that does not answer
 // starts the provider's codex without a catalog and never fails the start, and the lookup goes on, so a later start
@@ -575,54 +495,6 @@ func TestCodexCatalogKeptThroughACutOffAnswer(t *testing.T) {
 	}
 }
 
-// A codex behind a shim is the same file before and after an upgrade: its version is read again after
-// codexCatalogTTL, in the background, the version read before given meanwhile, so a slow shim holds no start.
-func TestCodexVersionReadAgainBehindAShim(t *testing.T) {
-	fakeCodex(t, "0.167.0")
-	exe, _ := agentExecutable("codex")
-	dir := t.TempDir()
-	said, slow := filepath.Join(dir, "version"), filepath.Join(dir, "slow")
-	writeFile(t, said, "codex-cli 0.160.0\n")
-	writeFile(t, exe, "#!/bin/sh\nif [ -e '"+slow+"' ]; then /bin/sleep 1; fi\n/bin/cat '"+said+"'\n")
-	if _, v := codexVersion(context.Background()); v != "0.160.0" {
-		t.Fatalf("version %q", v)
-	}
-	writeFile(t, said, "codex-cli 0.167.0\n") // upgraded behind the shim; the shim is unchanged
-	writeFile(t, slow, "")
-	if _, v := codexVersion(context.Background()); v != "0.160.0" {
-		t.Fatalf("read again at once: %q", v)
-	}
-	codexVersionCache.Lock()
-	kept := time.Until(codexVersionCache.until)
-	codexVersionCache.until = time.Now().Add(-time.Second) // as if codexCatalogTTL had passed
-	codexVersionCache.Unlock()
-	if kept <= 0 || kept > codexCatalogTTL {
-		t.Fatalf("the version is kept %s, want at most %s", kept, codexCatalogTTL)
-	}
-	start := time.Now()
-	if _, v := codexVersion(context.Background()); v != "0.160.0" || time.Since(start) > 500*time.Millisecond {
-		t.Fatalf("past codexCatalogTTL: %q after %s, want the one read before at once", v, time.Since(start))
-	}
-	waitWithin(t, 10*time.Second, "the version read again", func() bool {
-		_, v := codexVersion(context.Background())
-		return v == "0.167.0"
-	})
-}
-
-// A run its caller gave up on says nothing of codex: it is not kept as a failure.
-func TestCodexVersionCallerGivingUpKeepsNothing(t *testing.T) {
-	fakeCodex(t, "0.167.0")
-	exe, _ := agentExecutable("codex")
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if v := codexVersionAt(ctx, exe); v != "" {
-		t.Fatalf("version %q", v)
-	}
-	if v := codexVersionAt(context.Background(), exe); v != "0.167.0" {
-		t.Fatalf("after a caller gave up: %q", v)
-	}
-}
-
 // A provider whose gateway and key come only from its own env is looked up like any other.
 func TestCodexCatalogForAGatewayInTheProvidersEnv(t *testing.T) {
 	fakeCodex(t, "0.167.0")
@@ -648,46 +520,6 @@ func TestCodexCatalogLookupSurvivesAPanic(t *testing.T) {
 	}()
 	if !strings.Contains(logged.String(), "boom") { // the panic is reported, in whatever words
 		t.Fatalf("logged %q", logged.String())
-	}
-}
-
-// A codex --version whose child keeps stdout open does not hold the answer past the timeout.
-func TestCodexVersionDoesNotWaitOnAChildsOutput(t *testing.T) {
-	fakeCodex(t, "0.167.0")
-	exe, _ := agentExecutable("codex")
-	writeFile(t, exe, "#!/bin/sh\n/bin/sleep 8 &\n/bin/sleep 8\n")
-	old := codexVersionTimeout
-	codexVersionTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { codexVersionTimeout = old })
-	start := time.Now()
-	if v := codexVersionAt(context.Background(), exe); v != "" {
-		t.Fatalf("version %q", v)
-	}
-	if took := time.Since(start); took > 4*time.Second {
-		t.Fatalf("waited %s", took)
-	}
-}
-
-// No codex found is kept for codexCatalogRetry: agentExecutable may run a login shell for it.
-func TestCodexMissingKeptBriefly(t *testing.T) {
-	fakeCodex(t, "")
-	if exe, v := codexVersion(context.Background()); exe != "" || v != "" {
-		t.Fatalf("no codex: %q %q", exe, v)
-	}
-	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "codex"), "#!/bin/sh\necho 'codex-cli 0.167.0'\n")
-	if err := os.Chmod(filepath.Join(dir, "codex"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir)
-	if _, v := codexVersion(context.Background()); v != "" {
-		t.Fatalf("looked again at once: %q", v)
-	}
-	codexMissingUntil.Lock()
-	codexMissingUntil.until = time.Now().Add(-time.Second)
-	codexMissingUntil.Unlock()
-	if _, v := codexVersion(context.Background()); v != "0.167.0" {
-		t.Fatalf("after codexCatalogRetry: %q", v)
 	}
 }
 

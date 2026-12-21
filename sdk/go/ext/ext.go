@@ -45,6 +45,9 @@ type Program struct {
 	// Init is called once, with what the hub sent; it says what the program contributes this run (a subset of its
 	// manifest's; nil is all of them), and may start the program's own work with ctx (which ends with the program).
 	Init func(ctx context.Context, init *Init, hub *Hub) (contributes map[string]any, err error)
+	// Drain handles idempotent requests to pause background work, resume it or report progress.
+	// It can run concurrently with business handlers. Status must never change admission.
+	Drain func(ctx context.Context, req wire.DrainParams) (wire.DrainResult, error)
 	// Namespaces are the handlers by namespace ("connector", "quota", …). "ui" is UI's unless given here.
 	Namespaces map[string]Handler
 	// UI are the pages by ui contribution id: ui.render and ui.action go to them (widgets too: placement widget).
@@ -303,6 +306,16 @@ func (s *server) handle(ctx context.Context, method string, params json.RawMessa
 	}
 	if method == wire.MethodPing {
 		return struct{}{}, nil
+	}
+	if method == wire.MethodDrain {
+		if s.prog.Drain == nil {
+			return nil, UnknownMethod(method)
+		}
+		var req wire.DrainParams
+		if err := json.Unmarshal(params, &req); err != nil || !req.Action.Valid() || req.TimeoutMS < 0 {
+			return nil, &Error{Code: "invalid_params", Message: "invalid drain request"}
+		}
+		return s.prog.Drain(ctx, req)
 	}
 	ns, rest, found := strings.Cut(method, ".")
 	if !found {

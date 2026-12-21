@@ -165,12 +165,9 @@ func (s *Service) plannedLead(ctx context.Context, t Todo) string {
 // leaders' workers, explicit transfers and tasks other conversations planned keep their recorded supervisor.
 func (s *Service) backfillPlanSupervisors(ctx context.Context) {
 	cfg := s.settings(ctx)
-	todos := s.todosOf(ctx, "*")
+	todos := s.todosWhere(ctx, "*", func(t *Todo) bool { return t.Supervision != nil && !t.Supervision.assigned() })
 	moved := map[string]map[string]bool{} // former supervisor → the tasks the lead took back
 	for _, t := range todos {
-		if t.Supervision == nil || t.Supervision.assigned() || t.PlanID == "" && t.Origin == "" {
-			continue
-		}
 		old := t.Supervision.Supervisor
 		if _, _, worker := parseLeaderRef(old); worker {
 			continue

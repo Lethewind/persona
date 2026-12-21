@@ -1,3 +1,5 @@
+//go:build !node_shard || node_larkgate
+
 package node
 
 import (
@@ -10,37 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func newBypassScriptPolicyTestNode(t *testing.T, policy proto.CommandGatePolicy, mode string, authProxy bool, extraRules ...proto.LarkRule) (*Node, *fakeHub, string, string) {
-	t.Helper()
-	home := t.TempDir()
-	work := filepath.Join(home, "work")
-	if err := os.MkdirAll(work, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	olGate := exampleGate("http://127.0.0.1:18000", extraRules...)
-	olGate.Command = "ol"
-	olGate.Script = "example/scripts/ol.sh"
-	if authProxy {
-		olGate.Auth = &proto.GateAuth{Header: "Authorization", Value: "Bearer ${EXAMPLE_TOKEN}"}
-	}
-	cfg := proto.AssistantLark{
-		CLI:    &proto.LarkCLI{Bin: "/nonexistent/lark-cli"},
-		Gates:  []proto.CommandGate{olGate},
-		Policy: policy,
-	}
-	n, fh := readCardBypassNode(t, cfg)
-	n.home = home
-	n.dir = filepath.Join(home, ".persona")
-	n.persistModes(testThread, mode, "")
-	n.larkRisks = map[string]string{
-		"\x00im +chat-messages-list": "read",
-		"\x00auth status":            "read",
-		"\x00im +messages-send":      "write",
-		"\x00im +messages-reply":     "write",
-	}
-	return n, fh, home, work
-}
 
 func TestLarkBypassScriptPolicyMatrix(t *testing.T) {
 	needsLarkGate(t)

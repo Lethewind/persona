@@ -143,60 +143,8 @@ struct CodeBlockStack: View {
         case .code(_, let c):
             CodeFileBlock(code: c, model: model, link: $link, fills: false)
                 .padding(.horizontal, Theme.Space.page).padding(.vertical, Theme.Space.s)
-        case .diffHeader(_, let key, let d, let folded):
-            CodeDiffFileHeader(path: d.path, oldPath: d.oldPath, status: d.status, additions: d.additions,
-                               deletions: d.deletions, folded: folded,
-                               similarity: d.status == "renamed" ? d.similarity : nil,
-                               generated: CodeReview.isGenerated(d.path, said: d.generated),
-                               viewed: state.isViewed(d), setViewed: { setViewed(d, key: key, $0) }) {
-                withAnimation(Theme.Motion.state) { state.toggle(diff: key, initially: state.initiallyFolded(d)) }
-            }
-            .clipShape(UnevenRoundedRectangle(topLeadingRadius: Theme.Radius.control, topTrailingRadius: Theme.Radius.control))
-            .padding(.horizontal, Theme.Space.page)
-            .id(Self.diffAnchor(d.path))
-        case .hunk(_, let d, let i, let header):
-            CodeHunkHeader(header: header, expand: d.context != nil ? nil : d.expand.map { a in { run(a, ["path": d.path, "hunk": String(i), "direction": "up"]) } })
-                .padding(.horizontal, Theme.Space.page)
-        case .diffLine(_, let key, let d, let line, let language, let digits):
-            CodeDiffRow(line: line, language: language, digits: digits,
-                        comment: d.comment == nil ? nil : { compose(key, line) })
-                .overlay { if picked(key, line) { pickedFill } }
-                .padding(.horizontal, Theme.Space.page)
-        case .diffPair(_, let key, let d, let left, let right, let language, let digits):
-            CodeDiffPairRow(left: left, right: right, language: language, digits: digits,
-                            comment: d.comment == nil ? nil : { compose(key, $0) })
-                .overlay { if picked(key, left) || picked(key, right) { pickedFill } }
-                .padding(.horizontal, Theme.Space.page)
-        case .diffNote(_, let text):
-            Text(text).font(Theme.Font.secondary).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Theme.Space.m)
-                .background(Theme.Fill.chip.opacity(0.5))
-                .padding(.horizontal, Theme.Space.page)
-        case .diffLoad(_, let d):
-            Button { if let a = d.load { run(a, ["path": d.path]) } } label: {
-                HStack(spacing: Theme.Space.s) {
-                    if model.running == d.load?.id { ProgressView().controlSize(.small) }
-                    Text(String(localized: "Load Diff")).lineLimit(1)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(Theme.Space.m)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Theme.accent)
-            .background(Theme.Fill.chip.opacity(0.5))
-            .padding(.horizontal, Theme.Space.page)
-            .accessibilityIdentifier("code-diff-load-\(d.path)")
-        case .diffMore(_, let d, let i):
-            Button { if let a = d.expand { run(a, ["path": d.path, "hunk": String(i), "direction": "down"]) } } label: {
-                Label(String(localized: "Show Lines Below"), systemImage: Theme.Icon.expand).font(Theme.Font.caption).lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Theme.Space.s).padding(.vertical, Theme.Space.xs)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Theme.accent)
-            .background(Theme.Fill.chip)
-            .padding(.horizontal, Theme.Space.page)
+        case .diffHeader, .hunk, .diffLine, .diffPair, .diffNote, .diffLoad, .diffMore:
+            diffBlock(b)
         case .inlineThread(let id, let d, let t):
             inlineThread(id: id, d, t).id(Self.threadAnchor(id))
         case .diffFolded(_, let key, let note):
@@ -250,6 +198,75 @@ struct CodeBlockStack: View {
                 .padding(.horizontal, Theme.Space.page).padding(.vertical, Theme.Space.s)
         case .gap:
             Color.clear.frame(height: Theme.Space.l)
+        }
+    }
+
+    // Keep the large diff payloads and their view temporaries out of the other rows' Debug stack frame.
+    @ViewBuilder private func diffBlock(_ b: CodePageBlock) -> some View {
+        switch b {
+        case .diffHeader(_, let key, let d, let folded):
+            CodeDiffFileHeader(path: d.path, oldPath: d.oldPath, status: d.status, additions: d.additions,
+                               deletions: d.deletions, folded: folded,
+                               similarity: d.status == "renamed" ? d.similarity : nil,
+                               generated: CodeReview.isGenerated(d.path, said: d.generated),
+                               viewed: state.isViewed(d), setViewed: { setViewed(d, key: key, $0) }) {
+                withAnimation(Theme.Motion.state) { state.toggle(diff: key, initially: state.initiallyFolded(d)) }
+            }
+            .clipShape(UnevenRoundedRectangle(topLeadingRadius: Theme.Radius.control, topTrailingRadius: Theme.Radius.control))
+            .padding(.horizontal, Theme.Space.page)
+            .id(Self.diffAnchor(d.path))
+        case .hunk(_, let d, let i, let header):
+            CodeHunkHeader(header: header, expand: d.context != nil ? nil : d.expand.map { a in { run(a, ["path": d.path, "hunk": String(i), "direction": "up"]) } })
+                .padding(.horizontal, Theme.Space.page)
+        case .diffLine, .diffPair, .diffNote:
+            diffRow(b)
+        case .diffLoad(_, let d):
+            Button { if let a = d.load { run(a, ["path": d.path]) } } label: {
+                HStack(spacing: Theme.Space.s) {
+                    if model.running == d.load?.id { ProgressView().controlSize(.small) }
+                    Text(String(localized: "Load Diff")).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(Theme.Space.m)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.accent)
+            .background(Theme.Fill.chip.opacity(0.5))
+            .padding(.horizontal, Theme.Space.page)
+            .accessibilityIdentifier("code-diff-load-\(d.path)")
+        case .diffMore(_, let d, let i):
+            Button { if let a = d.expand { run(a, ["path": d.path, "hunk": String(i), "direction": "down"]) } } label: {
+                Label(String(localized: "Show Lines Below"), systemImage: Theme.Icon.expand).font(Theme.Font.caption).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Theme.Space.s).padding(.vertical, Theme.Space.xs)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.accent)
+            .background(Theme.Fill.chip)
+            .padding(.horizontal, Theme.Space.page)
+        default: EmptyView()
+        }
+    }
+
+    @ViewBuilder private func diffRow(_ b: CodePageBlock) -> some View {
+        switch b {
+        case .diffLine(_, let key, let d, let line, let language, let digits):
+            CodeDiffRow(line: line, language: language, digits: digits,
+                        comment: d.comment == nil ? nil : { compose(key, line) })
+                .overlay { if picked(key, line) { pickedFill } }
+                .padding(.horizontal, Theme.Space.page)
+        case .diffPair(_, let key, let d, let left, let right, let language, let digits):
+            CodeDiffPairRow(left: left, right: right, language: language, digits: digits,
+                            comment: d.comment == nil ? nil : { compose(key, $0) })
+                .overlay { if picked(key, left) || picked(key, right) { pickedFill } }
+                .padding(.horizontal, Theme.Space.page)
+        case .diffNote(_, let text):
+            Text(text).font(Theme.Font.secondary).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(Theme.Space.m)
+                .background(Theme.Fill.chip.opacity(0.5))
+                .padding(.horizontal, Theme.Space.page)
+        default: EmptyView()
         }
     }
 

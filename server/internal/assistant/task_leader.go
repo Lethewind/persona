@@ -838,17 +838,20 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 		return "", fmt.Errorf("task %s is done already (%s): hand out a new worker for what is left", t.ID, cmp.Or(t.DoneReason, "closed"))
 	}
 	reviewFallback := codereview.BudgetLimits(s.reviewConfig(ctx)).MaxDuration
-	if a.Verdict == reviewAccepted && t.Supervision != nil && t.Supervision.AutoReview != nil {
-		if err := codereview.RunningAcceptRefusal(t.Supervision.AutoReview.viewInput(t.ID, time.Now().UTC()), reviewFallback); err != nil {
-			return "", err
-		}
-	}
-	if a.Verdict == reviewAccepted && t.Supervision != nil && t.DoneAt == nil && t.Supervision.ResumedAt != nil {
-		if err := s.staleAcceptRefusalWithDetail(t.ID, a.Verdict, true, false, t.Supervision.ResumedAt, s.resumedAcceptWaitDetail(ctx, t)); err != nil {
-			return "", err
-		}
-	}
 	if a.Verdict == reviewAccepted {
+		if t.Supervision != nil && t.Supervision.AutoReview != nil {
+			if err := codereview.RunningAcceptRefusal(t.Supervision.AutoReview.viewInput(t.ID, time.Now().UTC()), reviewFallback); err != nil {
+				return "", err
+			}
+		}
+		if t.Supervision != nil && t.DoneAt == nil && t.Supervision.ResumedAt != nil {
+			if err := s.staleAcceptRefusalWithDetail(t.ID, a.Verdict, true, false, t.Supervision.ResumedAt, s.resumedAcceptWaitDetail(ctx, t)); err != nil {
+				return "", err
+			}
+		}
+		if err := deliveryHoldAcceptError(t, "", false, false, true, a.Note, a.Reason); err != nil {
+			return "", err
+		}
 		if err := s.todoCloseDeclineError(ctx, t); err != nil {
 			return "", err
 		}
@@ -908,12 +911,14 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	var guard func(Todo) bool
 	if verdict == reviewAccepted || verdict == reviewCancelled {
 		guard = func(cur Todo) bool {
-			curOpen = cur.DoneAt == nil
-			if curOpen && verdict == reviewAccepted {
-				if findingErr = cur.requireMatterReport(readonly); findingErr != nil {
-					return false
+			if curOpen = cur.DoneAt == nil; curOpen && verdict == reviewAccepted {
+				if findingErr = cur.requireMatterReport(readonly); findingErr == nil {
+					findingErr = deliveryHoldAcceptError(cur, "", false, false, true, note, a.Reason)
 				}
-				if findingErr = s.acceptMatterStep(ctx, cur, acceptanceGapDisposition{}, false, true); findingErr != nil {
+				if findingErr == nil {
+					findingErr = s.acceptMatterStep(ctx, cur, acceptanceGapDisposition{}, false, true)
+				}
+				if findingErr != nil {
 					return false
 				}
 			}
@@ -1073,9 +1078,9 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 		displayMax = reworkCap
 	}
 	text := prompts.RenderSuperviseRework(prompts.SuperviseRework{Round: v.Round, Max: displayMax, Checks: taskapp.ReworkChecks(checks), Note: note})
-	if s.reworkEscalate(ctx, t, v, reworkescalation.LadderKind(a.ReworkKind, a.QualityDefect), text) {
+	if action, done := s.reworkEscalate(ctx, t, v, reworkescalation.LadderKind(a.ReworkKind, a.QualityDefect), text); done {
 		stalled := v.stalledReworkRounds()
-		return reworkescalation.LeaderReply(v.Round, reworkCap, maxTotalReworkRounds, "started on the next model candidate", a.ReworkKind, stalled, modelLed), nil
+		return reworkescalation.LeaderReply(v.Round, reworkCap, maxTotalReworkRounds, reworkescalation.SentNote(action), a.ReworkKind, stalled, modelLed), nil
 	}
 	sent, err := s.sendToTask(ctx, t, text)
 	if err != nil {

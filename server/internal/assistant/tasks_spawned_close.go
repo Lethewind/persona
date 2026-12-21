@@ -3,7 +3,6 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
@@ -22,58 +21,14 @@ var spawnedCloseIdle = 45 * time.Second
 
 // spawnedDoneBook remembers when each task_spawn session reported completion (in memory).
 // Any follow-up message (agent_send, user_spoke) or non-done report clears the entry.
-type spawnedDoneBook struct {
-	mu   sync.Mutex
-	done map[[2]string]time.Time
-}
-
-func (b *spawnedDoneBook) note(machine, session string, at time.Time) {
-	if machine == "" || session == "" {
-		return
-	}
-	if at.IsZero() {
-		at = time.Now()
-	}
-	b.mu.Lock()
-	if b.done == nil {
-		b.done = map[[2]string]time.Time{}
-	}
-	b.done[[2]string{machine, session}] = at
-	b.mu.Unlock()
-}
-
-func (b *spawnedDoneBook) clear(machine, session string) {
-	if machine == "" || session == "" {
-		return
-	}
-	b.mu.Lock()
-	delete(b.done, [2]string{machine, session})
-	b.mu.Unlock()
-}
-
-func (b *spawnedDoneBook) get(machine, session string) (time.Time, bool) {
-	b.mu.Lock()
-	at, ok := b.done[[2]string{machine, session}]
-	b.mu.Unlock()
-	return at, ok
-}
-
-func (b *spawnedDoneBook) prune(active map[[2]string]bool) {
-	b.mu.Lock()
-	for k := range b.done {
-		if !active[k] {
-			delete(b.done, k)
-		}
-	}
-	b.mu.Unlock()
-}
+type spawnedDoneBook = idleclose.DoneBook
 
 func (s *Service) noteSpawnedDone(machine, session string, at time.Time) {
-	s.spawnedDone.note(s.canonical(machine), session, at)
+	s.spawnedDone.Note(s.canonical(machine), session, at)
 }
 
 func (s *Service) clearSpawnedDone(machine, session string) {
-	s.spawnedDone.clear(s.canonical(machine), session)
+	s.spawnedDone.Clear(s.canonical(machine), session)
 }
 
 type spawnedTaskAgent struct {
@@ -102,7 +57,7 @@ func (s *Service) openSpawnedAgents() []spawnedTaskAgent {
 // spawnedTaskAgentStillEligible rechecks task ownership and completion state right before stopping.
 func (s *Service) spawnedTaskAgentStillEligible(a spawnedTaskAgent, doneAt time.Time, byWork bool) bool {
 	if !byWork {
-		got, ok := s.spawnedDone.get(a.machine, a.session)
+		got, ok := s.spawnedDone.Get(a.machine, a.session)
 		if !ok || !sameTaskCompletion(got, doneAt) {
 			return false
 		}
@@ -131,27 +86,30 @@ func (s *Service) closeDoneSpawnedAgents(ctx context.Context, refused taskCloseR
 	agents := s.openSpawnedAgents()
 	if len(agents) == 0 {
 		clear(seen)
-		s.spawnedDone.prune(nil)
+		s.spawnedDone.Prune(nil)
 		return
 	}
-	now := time.Now()
-	reachable := map[string]bool{}
-	for _, d := range s.devices(ctx) {
-		reachable[d.ID] = d.Reachable
+	now, reachable, lists, active := time.Now(), s.reachableDeviceMap(ctx), map[string]map[string]proto.Session{}, make(map[[2]string]bool, len(agents))
+	type spawnedRow struct {
+		a      spawnedTaskAgent
+		key    [2]string
+		c      proto.Session
+		doneAt time.Time
+		byWork bool
+		w      doneSeenAgent
 	}
-	lists := map[string]map[string]proto.Session{}
-	active := make(map[[2]string]bool, len(agents))
+	var ready []spawnedRow
 	for _, a := range agents {
 		key := [2]string{a.machine, a.session}
 		active[key] = true
-		if !reachable[a.machine] {
+		if _, ok := reachable[a.machine]; !ok {
 			continue
 		}
 		c, ok := s.doneTaskAgentRow(ctx, lists, doneTaskAgent{todo: a.todo, machine: a.machine, session: a.session})
 		if !ok {
 			continue
 		}
-		doneAt, reported := s.spawnedDone.get(a.machine, a.session)
+		doneAt, reported := s.spawnedDone.Get(a.machine, a.session)
 		byWork := false
 		if !reported && c.Work != nil && c.Work.Phase == proto.WorkDone && c.Work.RetiredAt.IsZero() {
 			doneAt = cmp.Or(c.Work.TurnAt, c.Work.At, c.UpdatedAt)
@@ -161,36 +119,35 @@ func (s *Service) closeDoneSpawnedAgents(ctx context.Context, refused taskCloseR
 			delete(seen, key)
 			continue
 		}
-		w := seen.see(key, doneAt, c, now, false)
-		if w.resumed || w.running.IsZero() {
+		ready = append(ready, spawnedRow{a: a, key: key, c: c, doneAt: doneAt, byWork: byWork, w: seen.see(key, doneAt, c, now, false)})
+	}
+	for _, item := range ready {
+		a, key, c, doneAt, byWork, w := item.a, item.key, item.c, item.doneAt, item.byWork, item.w
+		if seen.resumedFor(a.machine, c, w) {
 			continue
 		}
-		if c.Work != nil && (c.Work.Phase == proto.WorkBlocked || !c.Work.WakeAt.IsZero()) {
+		skipRun := a.session
+		if byWork {
+			skipRun = "" // persisted WorkDone retains first-running restart grace
+		}
+		since := seen.sinceFor(a.machine, c, doneAt, skipRun)
+		startupBlocked := now.Sub(seen.sinceFor(a.machine, c, doneAt, a.session)) >= spawnedCloseIdle && idleclose.BlockedAtTaskStartup(c)
+		if (!startupBlocked && !idleclose.RetirableAfter(c, since, now, spawnedCloseIdle)) ||
+			s.autoRetireBlocked(ctx, refused, a.machine, c, now, a.todo) || !s.spawnedTaskAgentStillEligible(a, doneAt, byWork) {
 			continue
 		}
-		if !idleclose.RetirableAfter(c, doneAt, now, spawnedCloseIdle) {
-			continue
-		}
-		if s.sessionActivityReason(ctx, a.machine, a.session, now) != "" {
-			continue
-		}
-		if r, ok := refused[key]; ok && r.updated.Equal(c.UpdatedAt) && now.Sub(r.at) < taskCloseRetry {
-			continue
-		}
-		if !s.spawnedTaskAgentStillEligible(a, doneAt, byWork) {
-			continue
-		}
-		if !s.retireAgent(ctx, refused, "spawned "+a.todo, a.machine, c, now) {
+		if startupBlocked {
+			cards := s.taskStartupScreenCards(a.machine, a.session)
+			if len(cards) == 0 || len(cards) < c.PendingInteractions || !s.stopTaskStartup(ctx, refused, doneTaskAgent{todo: a.todo, machine: a.machine, session: a.session}, c, cards, now) {
+				continue
+			}
+		} else if !s.retireAgent(ctx, refused, "spawned "+a.todo, a.machine, c, now) {
 			continue
 		}
 		w.stopped, w.running, w.lastStop = true, time.Time{}, now
 		seen[key] = w
 		s.clearSpawnedDone(a.machine, a.session)
 	}
-	for k := range seen {
-		if !active[k] {
-			delete(seen, k)
-		}
-	}
-	s.spawnedDone.prune(active)
+	seen.prune(active)
+	s.spawnedDone.Prune(active)
 }

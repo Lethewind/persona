@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -12,19 +14,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// The hub's answer when the conversation's last reply drew a view that failed its check (assistant/views/view_errors.go).
-var viewErrorsAnswer = map[string]any{
-	"text":                "- 现在：测试时间",
-	"view_errors":         "<persona-view-errors>\nexample problem\n</persona-view-errors>",
-	"view_error_receipts": []map[string]any{{"item_id": "item-1", "digest": "d1"}},
-}
-
-func (h *fakeHub) ackCount() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.acks)
-}
 
 // failingStdin plays a claude whose stdin is gone: the message does not go out.
 type failingStdin struct{}

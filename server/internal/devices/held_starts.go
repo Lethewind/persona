@@ -441,9 +441,9 @@ const (
 
 // nextLocked finds the next held start on machine that can act now. Unlike messages to one session, independent Agent
 // starts on the same computer do not block each other when one fails or awaits the owner.
-func (h *heldStartBook) nextLocked(machine string, connAt time.Time, ready bool, now time.Time) (*heldStartRow, heldStartAction) {
+func (h *heldStartBook) nextLocked(machine string, connAt time.Time, ready bool, now time.Time, skipped map[int64]bool) (*heldStartRow, heldStartAction) {
 	for _, r := range h.rows[machine] {
-		if r.taken() || r.stale || r.State == db.HeldSending {
+		if r.taken() || r.stale || r.State == db.HeldSending || skipped[r.Seq] {
 			continue
 		}
 		switch {
@@ -487,7 +487,7 @@ func (d *Devices) heldStartWake(machine string) {
 		h.mu.Unlock()
 		return
 	}
-	if _, act := h.nextLocked(machine, connAt, ready, now); act == heldStartDoNothing {
+	if _, act := h.nextLocked(machine, connAt, ready, now, nil); act == heldStartDoNothing {
 		h.mu.Unlock()
 		return
 	}
@@ -503,6 +503,7 @@ func (d *Devices) heldStartWake(machine string) {
 func (d *Devices) heldStartRun(ctx context.Context, machine string) {
 	h := &d.heldStarts
 	st := d.heldStore()
+	skipped := map[int64]bool{}
 	for {
 		m := d.machineByID(machine)
 		var connAt time.Time
@@ -515,12 +516,12 @@ func (d *Devices) heldStartRun(ctx context.Context, machine string) {
 		var r *heldStartRow
 		act := heldStartDoNothing
 		if ctx.Err() == nil {
-			r, act = h.nextLocked(machine, connAt, ready, now)
+			r, act = h.nextLocked(machine, connAt, ready, now, skipped)
 		}
 		if act == heldStartDoNothing || r == nil {
 			delete(h.running, machine)
 			h.mu.Unlock()
-			if m != nil && ctx.Err() == nil {
+			if m != nil && ctx.Err() == nil && len(skipped) == 0 {
 				if c, ok := m.heldStartOn(); ok != ready || !c.Equal(connAt) {
 					d.heldStartWake(machine)
 				}
@@ -546,7 +547,58 @@ func (d *Devices) heldStartRun(ctx context.Context, machine string) {
 			}
 			continue
 		}
-		r.State = db.HeldSending
+		meta, fromState := r.meta, r.State
+		r.busy = true
+		h.mu.Unlock()
+		dec := d.stopLossDecision(ctx, heldStartStopLossTarget(machine, meta))
+		if dec.Blocked() {
+			if dec.CancelsActive() {
+				sctx, cancel := heldStoreCtx(ctx)
+				ok, serr := st.SettleHeldOperation(sctx, seq, fromState, db.HeldFailed, db.HeldRefused, dec.Reason())
+				cancel()
+				var failedSnap heldStartRow
+				changed := false
+				h.mu.Lock()
+				if row := h.rowLocked(machine, seq); row != nil {
+					row.busy = false
+					if ok {
+						row.State, row.Failure, row.Error = db.HeldFailed, db.HeldRefused, dec.Reason()
+						failedSnap, changed = *row, true
+					}
+				}
+				h.mu.Unlock()
+				if serr != nil {
+					d.logf("[%s] fail held start %s for stop-loss: %v", machine, opID, serr)
+					skipped[seq] = true
+				} else if !ok {
+					d.heldStartSync(ctx, machine, seq)
+					skipped[seq] = true
+				}
+				if changed {
+					d.pushHeldStartRow(failedSnap)
+				}
+				continue
+			}
+			// Drain directive: skip this start for the current pass so unaffected starts on the same machine proceed.
+			h.mu.Lock()
+			if row := h.rowLocked(machine, seq); row != nil {
+				row.busy = false
+			}
+			h.mu.Unlock()
+			skipped[seq] = true
+			continue
+		}
+		h.mu.Lock()
+		row := h.rowLocked(machine, seq)
+		if row == nil || row.stale || row.State != db.HeldWaiting {
+			if row != nil {
+				row.busy = false
+			}
+			h.mu.Unlock()
+			continue
+		}
+		row.busy = false
+		row.State = db.HeldSending
 		h.mu.Unlock()
 		sctx, cancel := heldStoreCtx(ctx)
 		claim, claimed, err := st.ClaimHeldOperation(sctx, seq, now)

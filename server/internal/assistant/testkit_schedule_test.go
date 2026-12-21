@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -480,7 +481,7 @@ func answerOutbound(t *testing.T, s *Service, self, tool, says string, allow boo
 // answerOutboundIn is answerOutbound for a conversation in directory cwd.
 func answerOutboundIn(t *testing.T, s *Service, self, tool, says, cwd string, allow bool) {
 	t.Helper()
-	go func() {
+	testGo(t, func() {
 		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) { // sleep-ok: poll interval of a deadline loop; moved unchanged from health_test.go (#22704)
 			if qs := s.pendingQuestions(); len(qs) == 1 {
 				ix := qs[0]
@@ -500,7 +501,7 @@ func answerOutboundIn(t *testing.T, s *Service, self, tool, says, cwd string, al
 			}
 		}
 		t.Error("no card on the phone")
-	}()
+	})
 }
 
 func askRecord(t *testing.T, database *db.DB, id string) *db.InteractionRecord {
@@ -1037,7 +1038,7 @@ func retried(h *Service) bool {
 func newTaskExecutionWaitService(t *testing.T, f *fakeHub, h Hub, assistantConfig string) *Service {
 	t.Helper()
 	if assistantConfig != "" {
-		file := filepath.Join(t.TempDir(), ManagerFile)
+		file := filepath.Join(t.TempDir(), managerconf.File)
 		raw := `{"assistant":` + assistantConfig + `}`
 		if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
 			t.Fatal(err)

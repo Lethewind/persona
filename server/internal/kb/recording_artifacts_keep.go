@@ -177,14 +177,14 @@ func artifactWords(a ArtifactText, clipped bool) string {
 
 // citedArtifacts returns the artifact numbers recording id's current minutes cite.
 func (s *Store) citedArtifacts(id string) map[int]bool {
-	m, _ := s.ReadMinutes(id)
+	m, _ := s.storedMinutes(id)
 	return recordingwire.MinutesArtifacts(m)
 }
 
 // keptArtifactsForTrim returns the artifact numbers kept when trimming recording id:
 // every artifact cited in its minutes or listed in its References section.
 func (s *Store) keptArtifactsForTrim(id string) map[int]bool {
-	m, _ := s.ReadMinutes(id)
+	m, _ := s.storedMinutes(id)
 	out := recordingwire.MinutesArtifacts(m)
 	if m != nil {
 		for _, ref := range m.References {

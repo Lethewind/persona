@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setToken } from "./api";
 import { chooseManager, setRosterDefault } from "./manager-choice";
-import { assistantCatalogScope, assistantLaunchers, forgetModel, modelList, readAssistantLaunchers, readModels } from "./session-models";
+import { assistantCatalogScope, assistantLaunchers, modelList, readAssistantLaunchers, readModels } from "./session-models";
+import { forgetModel } from "./session-model-more";
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };

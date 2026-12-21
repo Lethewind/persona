@@ -6,17 +6,19 @@
 // A list read from the agent takes seconds the first time, so what was read is kept per computer, launcher and host for the
 // page's life: the pill and a later opening show the last list at once, and an opening reads every list again behind it
 // (the session's own first, at most three at a time).
+// Forgetting a typed model ID and whether an Agent's engine can switch, which only the model panels use, are in
+// lib/session-model-more.ts and load with them.
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { ApiError, credentialOwner, errorText, onCredentialChange } from "./api";
 import { agentId, sessionAgent } from "./agent-kind";
 import { modelDisplayName, withoutContextQualifier } from "./model-display";
 import { isExecutionProviderId } from "./execution-id";
-import { sessionCan, activityOf, isStoppedAgent, stateOf } from "./format";
+import { activityOf, stateOf } from "./format";
 import { runsAssistant, type AssistantLauncher } from "./assistant-chat";
 import { SUPERVISE_PURPOSE } from "./background-supervisor";
 import {
-  defaultModel, effortOfModel, effortVariantBase, forgetCustomModel, LAUNCHER_DEFAULT_MODEL_ID, launcherModels, listedModel, machineLaunchers, modelName, withoutCustom, withoutEffortQualifier,
+  defaultModel, effortOfModel, effortVariantBase, LAUNCHER_DEFAULT_MODEL_ID, launcherModels, listedModel, machineLaunchers, modelName, withoutCustom, withoutEffortQualifier,
 } from "./launcher-model-reads";
 import type { AgentModel, LauncherDefault, LauncherModels, UnavailableLauncher } from "./launcher-models";
 import { canSwitchModel, isCurrentModel, namesWholeModel, rowModelIds, sessionLauncher, stoppedClaudeModes } from "./model-switch";
@@ -357,54 +359,6 @@ export function readForPanel(mid: string, own: string, host?: string): void {
   });
 }
 
-/** Forgets an ID typed before (#1644): off the list at once, back where it was when the hub says no. "": done; else why not. */
-export async function forgetModel(mid: string, launcher: string, id: string, purpose?: "assistant", host?: string): Promise<string> {
-  if (!launcher || isExecutionProviderId(launcher)) return "";
-  const scope = catalogScope(purpose);
-  const sharedKey = JSON.stringify(launcherKeyParts(mid, launcher, scope));
-  const pending = forgetting.get(sharedKey) ?? new Map<string, ModelForget>();
-  const existing = pending.get(id);
-  if (existing) return existing.promise;
-  if (!lists.get(listKey(mid, launcher, purpose, scope, host))?.list) return "";
-  const prefix = sharedKey.slice(0, -1) + ",";
-  const keys = () => [...lists.keys()].filter((key) => key.startsWith(prefix));
-  const mutation: ModelForget = {
-    restore: new Map(),
-    promise: Promise.resolve().then(async () => {
-      try {
-        if (scope.owner !== credentialOwner()) return "";
-        await forgetCustomModel(mid, launcher, id, { manager: scope.manager });
-        return "";
-      } catch (e) {
-        for (const key of keys()) {
-          reads.get(key)?.hidden.delete(id);
-          const now = lists.get(key);
-          const restore = mutation.restore.get(key);
-          if (now?.list && restore) lists.set(key, { ...now, list: restore(now.list) });
-        }
-        changed();
-        return t("composer.forget_failed", { id, error: errorText(e) });
-      } finally {
-        pending.delete(id);
-        if (!pending.size) forgetting.delete(sharedKey);
-      }
-    }),
-  };
-  pending.set(id, mutation);
-  forgetting.set(sharedKey, pending);
-  for (const key of keys()) {
-    const current = lists.get(key);
-    if (current?.list) {
-      const removed = withoutCustom(current.list, id);
-      mutation.restore.set(key, removed.restore);
-      lists.set(key, { ...current, list: removed.list });
-    }
-    reads.get(key)?.hidden.add(id);
-  }
-  changed();
-  return mutation.promise;
-}
-
 // ── the session's model, from what was read ──────────────────────────────────
 
 /** The catalog host for a session owned by an AGY companion runtime. Its session has no terminal host. */
@@ -414,20 +368,6 @@ export function sessionModelHost(s: Session): "agy" | undefined {
 
 /** The engine a session runs (AgentMark ids: claude, codex, agy…; one of Paseo's providers is that provider, grok…). */
 export const sessionEngine = (s: Session): string => agentId(sessionAgent(s).agent);
-
-/** The hub moves a running Agent between Claude Code and Codex with the user's next message (#5054,
- *  docs/protocol/protocol.md). */
-export const ENGINE_SWITCH_FEATURE = "engine_switch";
-
-/** Whether `s` may move to the other engine on a hub with ENGINE_SWITCH_FEATURE: a running Claude Code Agent whose model
- *  the app switches in a terminal (as for another launcher, #5035), or a Codex Agent in a terminal (its own row: a Codex
- *  app thread or a runtime's session has a source; a runtime's Claude Code switches its model there, not its engine,
- *  #8142). The node refuses the rest (`switch_unsupported`). */
-export function engineSwitchable(s: Session): boolean {
-  const engine = sessionEngine(s);
-  if (engine === "claude") return !s.source_kind && activityOf(s) !== "offline" && !isStoppedAgent(s) && canSwitchModel(s);
-  return (engine === "codex" || engine === "agy") && !s.assistant && !s.source_kind && Boolean(s.pane_id) && sessionCan(s, "send") && activityOf(s) !== "offline";
-}
 
 /** What the pill and the panel can change on the session now: its model (Claude Code in a terminal, a runtime that says
  *  so), its effort (the composer's chips used to; a Codex thread on its app-server too). Neither: the pill is a label. */
@@ -593,3 +533,7 @@ export function resetModelListsForTests(): void {
 
 /** Subscribes to every change of what was read (views/NewAgentModel.tsx useModelList follows one list with it). */
 export const subscribeModelLists = subscribe;
+
+// For lib/session-model-more.ts only: the model panels' half, which loads with the panels rather than with the first
+// screen.
+export { lists, reads, type ModelForget, forgetting, changed, catalogScope, launcherKeyParts, listKey };

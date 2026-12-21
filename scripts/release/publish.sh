@@ -66,12 +66,13 @@ settled() {
 }
 served_is() { [ "$(curl -fsSL "$PERSONA_PUBLISH_URL/dl/$1" 2>/dev/null)" = "$(cat "$2")" ]; }
 # node_archives <dir>: the node builds among the downloads (personad-<os>-<arch>.gz, persona-node-<os>-<arch>.gz), the
-# connector's (persona-link-<os>-<arch>.gz, which a switch of an ssh computer to Persona Link sends it) and the iPhone
-# helper's (persona-iphone-bridge-<os>-<arch>.gz), the only ones fetched from dl/<version>/.
+# connector's (persona-link-<os>-<arch>.gz, which a switch of an ssh computer to Persona Link sends it) and the
+# helpers' (persona-iphone-bridge-<os>-<arch>.gz, persona-screen-<os>-<arch>[.exe].gz), the only ones fetched from
+# dl/<version>/.
 node_archives() {
   local gz
   for gz in "$1"/*.gz; do
-    [[ "${gz##*/}" =~ ^(personad|persona-node|persona-link|persona-iphone-bridge)-(linux|darwin|windows)-(amd64|arm64)(\.exe)?\.gz$ ]] && printf '%s\n' "$gz"
+    [[ "${gz##*/}" =~ ^(personad|persona-node|persona-link|persona-iphone-bridge|persona-screen)-(linux|darwin|windows)-(amd64|arm64)(\.exe)?\.gz$ ]] && printf '%s\n' "$gz"
   done
   return 0
 }
@@ -251,6 +252,10 @@ if [ -n "$(git status --porcelain -- server web)" ]; then
   [ -n "${NO_DEPLOY:-}" ] || { echo "server/ or web/ has changes not committed: commit them first" >&2; exit 1; }
   STAMP="$COMMIT-dirty"
 fi
+# Policy gate for every build path, including the independent cli-web-release workflow, which passes no --plan:
+# verify the append-only release-policy ledger, the committed current snapshot and deterministic directed-graph
+# reachability before the expensive web/cross builds. The coupled release-PR chain additionally validates the plan.
+(cd server && go run ./cmd/personad release policy-check)
 OUT=build-publish
 rm -rf "$OUT"
 mkdir -p "$OUT/bin"
@@ -260,15 +265,20 @@ WEBDIST=server/internal/hub/webdist
 # The same build's index of its script files (web/source-offsets.ts) goes into the manager alone, never into web/dist:
 # it names the source file a long frame ran in (server/internal/telemetry/webindex, docs/web/web.md "Telemetry").
 WEBINDEX=server/internal/telemetry/webindex/data/offsets.json
+# And its scripts with their source maps, only for the Sentry-compatible backend (scripts/release/upload_sourcemaps.py),
+# in a directory of their own that is removed on exit: never in web/dist or the binary.
+WEBMAPS="$(mktemp -d)"
 cleanup() { find "$WEBDIST" -mindepth 1 ! -name README.md -exec rm -rf {} + 2>/dev/null || true; }
-trap 'cleanup; rm -f "$WEBINDEX"' EXIT
+trap 'cleanup; rm -f "$WEBINDEX"; rm -rf "${WEBMAPS:?}"' EXIT
 rm -f "$WEBINDEX"
 # The public registry, whatever this machine's npm is set to: package-lock.json resolves there, and a mirror can miss
 # a package (2026-11-06 one lacked elkjs and the release stopped here).
 NPM_REGISTRY="${PERSONA_NPM_REGISTRY:-https://registry.npmjs.org/}"
 (cd web && { [ -d node_modules ] || npm ci --no-audit --no-fund --registry="$NPM_REGISTRY"; } &&
-  PERSONA_WEB_OFFSETS="$PWD/../$WEBINDEX" npm run build) >/dev/null
+  PERSONA_WEB_OFFSETS="$PWD/../$WEBINDEX" PERSONA_WEB_SOURCEMAPS="$WEBMAPS" npm run build) >/dev/null
 [ -s "$WEBINDEX" ] || { echo "the web build wrote no index of its script files ($WEBINDEX)" >&2; exit 1; }
+# A release never stops for its source maps: not configured is one line, a failure one warning.
+python3 scripts/release/upload_sourcemaps.py "$WEBMAPS" web/dist || echo "warning: the web build's source maps were not uploaded (above)" >&2
 cleanup
 cp -R web/dist/. "$WEBDIST/"
 # The binaries' privacy scan below reads printable strings, which gzip hides: scan the web client as built first. Then
@@ -357,6 +367,10 @@ fi
 # directory is kept between runs.
 CARGO_TARGET_DIR="${PERSONA_BRIDGE_TARGET:-$HOME/.cache/persona/iphone-bridge-target}" \
   native/iphone-bridge/release.sh "$OUT/bin" || echo "note: some persona-iphone-bridge builds failed; this release goes without them" >&2
+# The Windows live-screen video helper (persona-screen, Rust, native/persona-screen): latest.json under helpers and
+# kept with the node builds under dl/<version>/, where a Windows node fetches it when the hub installs it. It exits
+# 0 with its own note when a toolchain is missing; any other non-zero exit is a real failure and must stop the release.
+native/persona-screen/release.sh "$OUT/bin" windows/amd64
 # adhoc_identifiers <dir>: the darwin builds in dir, signed ad hoc again under their program's identifier
 # (com.nwverse.personad, com.nwverse.persona-node, ...) in place of the a.out Go's linker always writes. Only the name
 # changes: an ad-hoc signature's designated requirement stays the build's cdhash, so keeping macOS privacy permissions
@@ -413,7 +427,7 @@ fi
 
 # The privacy scan checked the raw binaries; only the gzipped ones are published (to the bucket, see above).
 for bin in "$OUT/bin"/personad-* "$OUT/bin"/persona-link-* "$OUT/bin"/persona-node-* "$OUT/bin"/persona-hub-* "$OUT/bin"/persona-manager-* \
-  "$OUT/bin"/persona-iphone-bridge-*; do
+  "$OUT/bin"/persona-iphone-bridge-* "$OUT/bin"/persona-screen-*; do
   [ -f "$bin" ] || continue # no helper built here
   gzip -n -9 -c "$bin" > "$bin.gz"
 done

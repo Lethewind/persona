@@ -16,7 +16,6 @@ import { Composer } from "../shell/chat/Composer";
 import {
   CONVERSATION_CHROME_REGION,
   CONVERSATION_GOAL_BAR,
-  CONVERSATION_LEADER_TIMELINE,
   CONVERSATION_NAV_RAIL,
   CONVERSATION_PINNED_ANCHOR_BAR,
   CONVERSATION_QUEUE_STRIP,
@@ -35,10 +34,7 @@ function webEntry(id: string, visibility: UIPlacementVisibility): UIPlacementEnt
   return { id: uIPlacementID(id), visibility, binding: { hosts: ["web"] } };
 }
 
-function makeChromeSnapshot(
-  overrides: UIPlacementEntry[] = [],
-  opts: { includeLeaderTimeline?: boolean; leaderDefault?: UIPlacementVisibility } = {},
-): PublicPlacements {
+function makeChromeSnapshot(overrides: UIPlacementEntry[] = []): PublicPlacements {
   const baselineEntries = [
     webEntry(CONVERSATION_NAV_RAIL, "pinned"),
     webEntry(CONVERSATION_RELATION_BAR, "pinned"),
@@ -47,9 +43,6 @@ function makeChromeSnapshot(
     webEntry(CONVERSATION_GOAL_BAR, "pinned"),
     webEntry(CONVERSATION_RUNNING_STATUS_BAR, "pinned"),
     webEntry(CONVERSATION_QUEUE_STRIP, "pinned"),
-    ...(opts.includeLeaderTimeline !== false
-      ? [webEntry(CONVERSATION_LEADER_TIMELINE, opts.leaderDefault ?? "hidden")]
-      : []),
   ];
   const region_id = uIPlacementRegionID(CONVERSATION_CHROME_REGION);
   return {
@@ -83,8 +76,8 @@ describe("core/conversation.chrome placements (#28869 Phase 8-2)", () => {
     host.remove();
   });
 
-  it("defaults existing 7 chrome slots to shown and leader-timeline to hidden across cold start, new install, upgrade, and old hub", () => {
-    const expected = {
+  it("defaults the 7 chrome slots to shown across cold start, new install, upgrade, and old hub", () => {
+    expect(DEFAULT_CONVERSATION_CHROME).toEqual({
       showNavRail: true,
       showRelationBar: true,
       showTopicsBar: true,
@@ -92,53 +85,40 @@ describe("core/conversation.chrome placements (#28869 Phase 8-2)", () => {
       showGoalBar: true,
       showRunningStatusBar: true,
       showQueueStrip: true,
-      showLeaderTimeline: false,
-    };
-    expect(DEFAULT_CONVERSATION_CHROME).toEqual(expected);
+    });
     // Cold start / placements not fetched yet
-    expect(projectConversationChrome(undefined, "regular")).toEqual(expected);
-    // Fresh install (leader-timeline registered as hidden)
-    expect(projectConversationChrome(makeChromeSnapshot(), "regular")).toEqual(expected);
-    // Upgrade from older accepted layout without leader-timeline entry
-    expect(projectConversationChrome(makeChromeSnapshot([], { includeLeaderTimeline: false }), "regular")).toEqual(expected);
+    expect(projectConversationChrome(undefined, "regular")).toEqual(DEFAULT_CONVERSATION_CHROME);
+    // Fresh install
+    expect(projectConversationChrome(makeChromeSnapshot(), "regular")).toEqual(DEFAULT_CONVERSATION_CHROME);
     // Older Hub with empty chrome region
     const emptyHub: PublicPlacements = {
       layout: { owner, revision: uIPlacementRevision("rev-old"), baseline: [], overrides: [] },
       recommendation: { digest: "digest-old", baseline: [] },
     };
-    expect(projectConversationChrome(emptyHub, "regular")).toEqual(expected);
+    expect(projectConversationChrome(emptyHub, "regular")).toEqual(DEFAULT_CONVERSATION_CHROME);
   });
 
-  it("enables leader-timeline when explicitly pinned even if zero other chrome entries are hidden (#33369)", () => {
-    const snap = makeChromeSnapshot([{ id: uIPlacementID(CONVERSATION_LEADER_TIMELINE), visibility: "pinned" }]);
-    expect(projectConversationChrome(snap, "regular")).toEqual({
-      ...DEFAULT_CONVERSATION_CHROME,
-      showLeaderTimeline: true,
-    });
-    // Compact scope remains hidden until opted in on compact
-    expect(projectConversationChrome(snap, "compact")).toEqual(DEFAULT_CONVERSATION_CHROME);
-  });
+  it("ignores a historical core/conversation.leader-timeline override left in an old layout (#35466)", () => {
+    // Old hubs/accounts may still carry a pinned or hidden leader-timeline entry. The leaf is retired and the bar is
+    // gone, so the stale entry must neither throw nor change any live chrome slot.
+    const stalePinned = webEntry("core/conversation.leader-timeline", "pinned");
+    const snap = makeChromeSnapshot([stalePinned]);
+    expect(projectConversationChrome(snap, "regular")).toEqual(DEFAULT_CONVERSATION_CHROME);
 
-  it("keeps leader-timeline false when binding is missing, non-web, or visibility is not pinned", () => {
     const region_id = uIPlacementRegionID(CONVERSATION_CHROME_REGION);
-    const makeSingle = (entry: UIPlacementEntry): PublicPlacements => ({
+    const legacyOnly: PublicPlacements = {
       layout: {
         owner,
-        revision: uIPlacementRevision("rev-binding"),
-        baseline: [{ scope: uIPlacementScope("global"), region_id, entries: [entry] }],
+        revision: uIPlacementRevision("rev-legacy"),
+        baseline: [{ scope: uIPlacementScope("global"), region_id, entries: [stalePinned] }],
         overrides: [],
       },
-      recommendation: { digest: "digest-binding", baseline: [] },
-    });
-    // Missing binding
-    expect(projectConversationChrome(makeSingle({ id: uIPlacementID(CONVERSATION_LEADER_TIMELINE), visibility: "pinned" }), "regular").showLeaderTimeline).toBe(false);
-    // Non-web binding
-    expect(projectConversationChrome(makeSingle({ id: uIPlacementID(CONVERSATION_LEADER_TIMELINE), visibility: "pinned", binding: { hosts: ["ios"] } }), "regular").showLeaderTimeline).toBe(false);
-    // Non-pinned visibility ("more")
-    expect(projectConversationChrome(makeSingle(webEntry(CONVERSATION_LEADER_TIMELINE, "more")), "regular").showLeaderTimeline).toBe(false);
+      recommendation: { digest: "digest-legacy", baseline: [] },
+    };
+    expect(projectConversationChrome(legacyOnly, "regular")).toEqual(DEFAULT_CONVERSATION_CHROME);
   });
 
-  it("hides each of the 7 existing chrome slots independently when overridden to hidden without enabling leader-timeline", () => {
+  it("hides each of the 7 existing chrome slots independently when overridden to hidden", () => {
     const snap = makeChromeSnapshot([
       { id: uIPlacementID(CONVERSATION_NAV_RAIL), visibility: "hidden" },
       { id: uIPlacementID(CONVERSATION_RELATION_BAR), visibility: "hidden" },
@@ -156,7 +136,6 @@ describe("core/conversation.chrome placements (#28869 Phase 8-2)", () => {
       showGoalBar: false,
       showRunningStatusBar: false,
       showQueueStrip: false,
-      showLeaderTimeline: false,
     });
     expect(projectConversationChrome(snap, "compact")).toEqual(DEFAULT_CONVERSATION_CHROME);
   });

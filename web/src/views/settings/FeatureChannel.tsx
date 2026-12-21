@@ -2,15 +2,14 @@
 // which features are on; this page only shows its decision and writes the owner's choices: the channel, after a
 // confirmation listing what it turns on and off, a feature back to its default, and a kept feature to its new version.
 // Part of the Labs page, so it loads with it, never on the first screen.
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { api, ApiError } from "../../lib/api";
 import { ConfigurationError } from "../../lib/configuration/contract";
-import { CHANNEL_LATER } from "../../lib/labs-catalog";
 import { devModeSince } from "../../lib/dev-probe";
 import { MANAGER_HEADER, sameManager } from "../../lib/manager-choice";
 import { resolveFeaturePlacement } from "../../lib/settings/feature-targets";
-import { getState, patchAssistant, refreshAssistant, useStore } from "../../lib/store";
+import { getState, onHubEvent, patchAssistant, refreshAssistant, useStore } from "../../lib/store";
 import type { AssistantInfo, FeatureChannel, FeatureDecision } from "../../lib/types";
 import { Button, Dialog, Pill } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -44,7 +43,6 @@ export const WEB_FEATURES: Readonly<Record<string, { title: string; field: strin
   intelligent_ui_v1: { title: "settings-labs.intelligent_ui_v1_title", field: "assistant-visual-answers/intelligent_ui_v1" },
   visual_answers_lane2b: { title: "settings-labs.visual_answers_lane2b_title", field: "assistant-visual-answers/visual_answers_lane2b" },
   main_context_menu: { title: "settings-labs.main_context_menu_title", field: "assistant-main-context-menu/main_context_menu" },
-  hide_leader_view_bar: { title: "settings-labs.hide_leader_view_bar_title", field: "hide-leader-view-bar/hide_leader_view_bar" },
   readable_work_rows: { title: "settings-labs.readable_work_rows_title", field: "assistant-readable-work-rows/readable_work_rows" },
   health_strength_atlas: { title: "settings-labs.health_strength_atlas_title", field: "assistant-health-strength-atlas/health_strength_atlas" },
   todo_detail_layout: { title: "settings-labs.todo_detail_title", field: "todo-detail-layout/layout" },
@@ -68,7 +66,7 @@ export const WEB_FEATURES: Readonly<Record<string, { title: string; field: strin
 const BY_FIELD = new Map(Object.entries(WEB_FEATURES).map(([id, f]) => [f.field, id]));
 
 /** Whether the channel turning `id` on or off changes it in this browser. */
-const follows = (id: string) => Boolean(WEB_FEATURES[id]) && !BROWSER_FEATURES.has(id) && id !== CHANNEL_LATER;
+const follows = (id: string) => Boolean(WEB_FEATURES[id]) && !BROWSER_FEATURES.has(id);
 
 /** The labs a browser keeps on its own (spec/features.yaml `scope: device`). The browser still reads only its own choice
  *  for them ("Not yet" in the doc's status), so the confirmation and the count leave them out; their cards show the
@@ -84,12 +82,41 @@ interface Channels {
   changes: NonNullable<AssistantInfo["feature_channel_changes"]>;
 }
 
-/** The manager's channel and decisions while it names `feature_channels` and the store holds `manager`'s settings. */
-function useChannels(manager: string): Channels | null {
+/** The manager's channel and decisions while it names `feature_channels`. The global store holds only the shown
+ *  manager; a linked manager opened by `?manager=` (e.g. `/settings?tab=agents&manager=work`) is read through the same
+ *  manager-routed `/assistant` projection the feature forms use, without replacing the global assistant. Identical
+ *  in-flight reads coalesce in `api`, so the marks and the settled-control gate share one projection. */
+export function useFeatureChannels(manager: string): Channels | null {
   const on = useStore(({ features }) => features.includes(FEATURE_CHANNELS));
   const assistant = useStore(({ assistant }) => assistant);
-  if (!on || !assistant?.feature_channel || !assistant.features || !sameManager(assistant.manager, manager)) return null;
-  return { channel: assistant.feature_channel, features: assistant.features, changes: assistant.feature_channel_changes ?? {} };
+  const storeMatches = Boolean(assistant && sameManager(assistant.manager, manager));
+  const [linked, setLinked] = useState<AssistantInfo | null>(null);
+
+  useEffect(() => {
+    if (!manager || storeMatches) return;
+    let alive = true;
+    const controller = new AbortController();
+    const load = () => {
+      api<AssistantInfo>("/assistant", { headers: { [MANAGER_HEADER]: manager }, signal: controller.signal })
+        .then((view) => { if (alive) setLinked(view); })
+        .catch(() => {
+          // An unavailable linked projection leaves the settled control hidden, matching the store-miss path.
+        });
+    };
+    load();
+    const unsubscribe = onHubEvent("assistant_settings", (event) => {
+      if (event.manager === manager) load();
+    });
+    return () => {
+      alive = false;
+      controller.abort();
+      unsubscribe();
+    };
+  }, [manager, storeMatches]);
+
+  const view = storeMatches ? assistant : linked;
+  if (!on || !view?.feature_channel || !view.features || !sameManager(view.manager, manager)) return null;
+  return { channel: view.feature_channel, features: view.features, changes: view.feature_channel_changes ?? {} };
 }
 
 /** A PUT of feature fields to `manager`'s settings; the answer's channel fields at once, the rest with the next read. */
@@ -115,7 +142,7 @@ function earlyOn(features: readonly FeatureDecision[]): number {
 
 /** The channel at the top of Labs, with what it turns on below the choice. */
 export function FeatureChannelChoice({ manager }: { manager: string }) {
-  const view = useChannels(manager);
+  const view = useFeatureChannels(manager);
   const [target, setTarget] = useState<FeatureChannel | null>(null);
   // Without channels the page starts with its labs; Settings search still lands at its top.
   if (!view) return <div data-settings-group="labs" />;
@@ -193,8 +220,20 @@ function ChannelConfirm({ manager, view, target, onClose }: { manager: string; v
 
 /** The marks Labs adds to a registered lab's field: its stage, a choice of the owner's own with the way back to the
  *  default, and a feature kept on its previous version with the way to the new one. */
-export function useFeatureMarks(manager: string): ((doc: string, field: string) => FieldMarks | undefined) | null {
-  const view = useChannels(manager);
+export type FeatureMarks = (doc: string, field: string) => FieldMarks | undefined;
+
+/** One manager projection shared by the settled-control gate and its field marks, so a screen that needs both reads
+ *  the target manager once instead of owning two linked projections. */
+export function useFeatureProjection(manager: string): { channels: Channels | null; marks: FeatureMarks | null } {
+  const channels = useFeatureChannels(manager);
+  return { channels, marks: useFeatureMarksView(manager, channels) };
+}
+
+export function useFeatureMarks(manager: string): FeatureMarks | null {
+  return useFeatureMarksView(manager, useFeatureChannels(manager));
+}
+
+function useFeatureMarksView(manager: string, view: Channels | null): FeatureMarks | null {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<{ id: string; text: string } | null>(null);
   if (!view) return null;

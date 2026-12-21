@@ -4,7 +4,8 @@ import { CriterionSummary } from "./CriterionSummary";
 import { openTask } from "../../lib/handoff";
 import { lazy, Suspense, useRef, useState } from "react";
 import { t } from "../../i18n";
-import { api, credentialOwner, enc, errorText } from "../../lib/api";
+import { credentialOwner, enc, errorText } from "../../lib/api";
+import { apiTaskTwin } from "../../lib/task-twin";
 import { decisionLaterKey, decisionRound } from "../../lib/assistant-entries";
 import { askRow } from "../../lib/brief-rows";
 import { blockedChoice } from "../../lib/answer-taken";
@@ -60,10 +61,14 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
     if (now && decisionRound(now) === round) putTodo({ ...now, decision_review: state });
     void refreshTodos();
   };
-  const write = (undo?: string) => api<Review>(`/todos/${enc(todo.id)}/decision-${undo ? "undo-dismiss" : "dismiss"}`, {
-    method: "POST", json: { review_at: round, ...(undo ? { dismissal_id: undo } : {}) },
-    headers: { [MANAGER_HEADER]: manager }, isAuthContextCurrent: current,
-  });
+  const write = (undo?: string) => apiTaskTwin<Review>(
+    `/tasks/${enc(todo.id)}/decision-${undo ? "undo-dismiss" : "dismiss"}`,
+    `/todos/${enc(todo.id)}/decision-${undo ? "undo-dismiss" : "dismiss"}`,
+    {
+      method: "POST", json: { review_at: round, ...(undo ? { dismissal_id: undo } : {}) },
+      headers: { [MANAGER_HEADER]: manager }, isAuthContextCurrent: current,
+    },
+  );
   const dismiss = async () => {
     if (admission.current || (!kept && (!round || dismissBlocked)) || !current()) return;
     admission.current = true;
@@ -74,10 +79,15 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
     try {
       if (kept && ask) {
         // Don't handle on a blocked round hands its recorded answer to the supervisor to pass on (#25534): the asks
-        // route's decline, not a dismissal of the decision, so nothing to undo
-        await api(`/todos/${enc(todo.id)}/asks/${enc(`todo:decision@${ask.asked_at}`)}/answer`, {
-          method: "POST", json: { outcome: "decline" }, headers: { [MANAGER_HEADER]: manager }, isAuthContextCurrent: current,
-        });
+        // route's decline, not a dismissal of the decision, so nothing to undo.
+        const answerSegment = enc(`todo:decision@${ask.asked_at}`);
+        await apiTaskTwin(
+          `/tasks/${enc(todo.id)}/asks/${answerSegment}/answer`,
+          `/todos/${enc(todo.id)}/asks/${answerSegment}/answer`,
+          {
+            method: "POST", json: { outcome: "decline" }, headers: { [MANAGER_HEADER]: manager }, isAuthContextCurrent: current,
+          },
+        );
         if (!current()) return;
         setBlockedDeclinedRound(ask.asked_at);
         toast(t("assistant-brief.recorded_not_delivered"), "ok");

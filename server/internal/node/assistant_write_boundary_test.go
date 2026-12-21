@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -14,22 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/writeboundary"
 )
-
-func newMainWriteBoundaryNode(t *testing.T, mode proto.AssistantWriteMode) (*Node, *fakeHub, string, string) {
-	t.Helper()
-	n, fh, _, repo := newBypassScriptPolicyTestNode(t, proto.CommandGatePolicy{}, proto.ModeBypass, false)
-	cwd := n.assistantDirOf(".persona/assistant")
-	if err := os.MkdirAll(filepath.Join(cwd, "memory"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	st, _ := n.state.get(testThread)
-	st.IsMain, st.Cwd = true, cwd
-	n.state.put(testThread, st)
-	n.mu.Lock()
-	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = mode })
-	n.mu.Unlock()
-	return n, fh, cwd, repo
-}
 
 func TestMainWriteBoundaryClaudeHooks(t *testing.T) {
 	n, fh, cwd, repo := newMainWriteBoundaryNode(t, proto.AssistantWriteEnforce)

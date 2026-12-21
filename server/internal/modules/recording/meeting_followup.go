@@ -203,7 +203,7 @@ func (s *Recordings) followupFound(ctx context.Context, id string, f *recordingw
 // followup_seed.md), then the owner's text.
 func (s *Recordings) followupSeed(ctx context.Context, store followupStore, rec recordingwire.Recording, m recordingwire.Meeting, text string) string {
 	loc := s.location(ctx)
-	d := prompts.MeetingFollowupSeed{Title: feedMeetingName(rec, loc), Started: rec.StartedAt.In(loc).Format("2006-01-02 15:04 MST"),
+	d := prompts.MeetingFollowupSeed{Title: feedMeetingName(rec, loc), Started: rec.StartLabelWithZone(loc),
 		RecordingID: string(rec.ID), Trimmed: rec.Trimmed(), Text: text}
 	if rec.Calendar != nil {
 		d.Calendar = oneLine(rec.Calendar.Title)

@@ -1,103 +1,15 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
-
-// fakeClaudeHome puts a fake claude on PATH, run through the interactive zsh the assistant starts in.
-func fakeClaudeHome(t *testing.T, script string) {
-	t.Helper()
-	if _, err := exec.LookPath("zsh"); err != nil {
-		t.Skip("no zsh")
-	}
-	fakeClaudeHomeFiles(t, script)
-}
-
-// fakeClaudeSignedIn, put before a fake claude's script, answers the sign-in check (`claude auth status --json`,
-// claudeauth.go) as a signed-in Claude Code. A cold start in a new private profile and the launcher check ask it
-// first; a script that does not answer it keeps the check waiting out claudeAuthTimeout (20 s), after which the start
-// or the check goes on just as it does for a signed-in profile.
-const fakeClaudeSignedIn = `case " $* " in *" auth status "*) echo '{"loggedIn":true}'; exit 0 ;; esac
-`
-
-// fakeClaudeHomeBash uses the assistant's production bash fallback for a regression that must execute without zsh.
-func fakeClaudeHomeBash(t *testing.T, script string) {
-	t.Helper()
-	// bash is the login shell where zsh is missing; a Windows node runs PowerShell, and a bare bash there is WSL's.
-	if _, err := exec.LookPath("bash"); err != nil && runtime.GOOS != "windows" {
-		t.Fatalf("no bash: %v", err)
-	}
-	fakeClaudeHomeFiles(t, script)
-	// Only here: the launcher profile probe dates every shell file it reads (assistant_profile_probe.go), and the
-	// zsh fixtures settle only ~/.zshrc, so a fresh ~/.bashrc beside it would read as a profile still being edited.
-	bashrc := filepath.Join(os.Getenv("HOME"), ".bashrc")
-	_ = os.WriteFile(bashrc, nil, 0o600)
-	settleFile(t, bashrc)
-}
-
-func fakeClaudeHomeFiles(t *testing.T, script string) {
-	t.Helper()
-	// Short: tests put the node's data directory at $HOME/.persona, and the runner's socket mirror lives under
-	// $HOME/.cache when a data directory is too long for its sockets.
-	home := shortTempDir(t)
-	bin := filepath.Join(home, "bin")
-	if err := os.MkdirAll(bin, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	fakeexe.WriteMode(t, filepath.Join(bin, "claude"), "#!/bin/sh\n"+script, 0o700) // claude.exe on Windows (#32726)
-	_ = os.WriteFile(filepath.Join(home, ".zshrc"), nil, 0o600)
-	// The launcher's zsh is a login shell on macOS (shellFlagFor), and /etc/zprofile's path_helper puts /etc/paths and
-	// /etc/paths.d ahead of the PATH below: Homebrew's /opt/homebrew/bin among them, so a claude installed there would
-	// answer instead of the fake. The shell keeps the PATH it started with, as on Linux, where it is no login shell:
-	// ~/.zshenv, read before /etc/zprofile, keeps it, and ~/.zprofile, read after, puts it back. Both are dated back
-	// (settleFile), as a profile nobody is editing.
-	for name, text := range map[string]string{
-		".zshenv":   "persona_test_path=$PATH\n",
-		".zprofile": "[[ -n $persona_test_path ]] && PATH=$persona_test_path\n",
-	} {
-		path := filepath.Join(home, name)
-		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		settleFile(t, path)
-	}
-	// The fake claude is meant to work, so mark its first-run setup finished: the launcher check's onboarding gate
-	// (claudeonboarding.go) otherwise stops before it ever runs.
-	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"hasCompletedOnboarding":true}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", home)
-	t.Setenv("ZDOTDIR", home)
-	path := bin + string(os.PathListSeparator) + "/usr/bin" + string(os.PathListSeparator) + "/bin"
-	if runtime.GOOS == "windows" {
-		path = bin // PowerShell starts claude.exe from here; Windows has no /usr/bin
-	}
-	t.Setenv("PATH", path)
-	// The launcher assertions are about what the launcher declares, not what the developer's own shell exports (a
-	// gateway of its own included: tool search follows it, #10365, and resumeModelOf follows claudeModelVars).
-	for _, k := range append([]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "ENABLE_TOOL_SEARCH", "ANTHROPIC_BASE_URL"}, claudeModelVars...) {
-		t.Setenv(k, "")
-		os.Unsetenv(k)
-	}
-	// Nor the machine's managed Claude Code policy (claudeEndpoint and resumeModelOf read it first).
-	managed := claudeManagedSettingsFiles
-	managedPaths, managedDirs := claudeManagedSettings, claudeManagedSettingsDirs
-	claudeManagedSettingsFiles = func() []string { return nil }
-	claudeManagedSettings, claudeManagedSettingsDirs = nil, nil
-	t.Cleanup(func() {
-		claudeManagedSettingsFiles = managed
-		claudeManagedSettings, claudeManagedSettingsDirs = managedPaths, managedDirs
-	})
-}
 
 // A launcher that exits before reading the message (its node socket gone: "no persona node") lost it: the send says
 // so with what it printed, instead of answering ok and leaving the message at "Delivering" for good.

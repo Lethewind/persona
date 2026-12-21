@@ -2,6 +2,7 @@ package publicshare
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"net/http"
 	"time"
@@ -11,7 +12,14 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+// ErrNoBusStore is returned by Host.BusIdentities when the hub has no
+// bus-identity store. It distinguishes that capability absence from a present
+// store whose roster is empty: registration checks then fall back to live
+// presence, while a store that answered makes its roster authoritative.
+var ErrNoBusStore = errors.New("bus identity store is not configured")
 
 // Host is the root-hub capability surface the stateful sharing takeover needs
 // that remains in package hub. The root adapter (hub/sharing_host.go) implements
@@ -57,6 +65,8 @@ type Host interface {
 	// Manager presence and bus.
 	ManagerPresence(id string) (connected, capable bool)
 	ManagerCaller(id string) buswire.Caller
+	// BusIdentities returns the persisted manager roster. A missing store is
+	// reported as ErrNoBusStore rather than an empty list.
 	BusIdentities(ctx context.Context) ([]db.BusIdentity, error)
 
 	// Shared concurrency primitives that remain root-owned (the review surface and
@@ -70,6 +80,7 @@ type Host interface {
 
 	// Machines and sessions.
 	LocalMachine(id string) MachineView
+	IsMachineRevoked(id wireids.MachineID) bool
 	MachinesNow() []MachineView
 	AdminMachines() []AdminMachineView
 	MachineOwner(mid string) string

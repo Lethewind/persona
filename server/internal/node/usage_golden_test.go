@@ -90,18 +90,18 @@ func TestUsageMeterGolden(t *testing.T) {
 	}
 	// The live meter over everything (a cutoff before every fixture), each file's replies under its session.
 	m := newUsageMeter()
-	m.launcherOf = func(s string) string { return "launcher-of-" + s }
+	m.LauncherOf = func(s string) string { return "launcher-of-" + s }
 	var cutoff time.Time
 	for _, f := range n.usageFiles(cutoff) {
 		got.Files++
-		scanFile(t, m, f.path, cutoff)
+		scanFile(t, m, f.Path, cutoff)
 	}
-	for _, b := range m.buckets {
+	for _, b := range m.Buckets {
 		got.Meter = append(got.Meter, b.UsageBucket)
 	}
 	got.Meter = sorted(got.Meter)
 	// The backfill over the same files, by the hour.
-	lim := &readLimiter{rate: 1 << 40, start: time.Now()}
+	lim := &readLimiter{Rate: 1 << 40, Start: time.Now()}
 	since := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	files := n.backfillFiles(context.Background(), since, lim)
 	got.Backfill, err = n.backfillScan(context.Background(), files, nil, since, time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), lim)

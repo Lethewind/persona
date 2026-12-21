@@ -12,6 +12,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import persona.core.contracts.UIPlacementAccess
 import persona.core.contracts.UIPlacementEdit
 import persona.core.contracts.UIPlacementEditorState
+import persona.core.contracts.generated.UIPlacementVisibility
 import persona.core.designsystem.JModelPill
 import persona.core.designsystem.JRadio
 import persona.core.designsystem.JRow
@@ -21,7 +22,9 @@ import persona.core.moduleapi.SecondaryPlacementRegion
 import persona.core.moduleapi.UIPlacementEntryVariantTarget
 import persona.core.moduleapi.UIPlacementFormFactor
 import persona.core.moduleapi.entryVariantTarget
+import persona.core.moduleapi.globalVisibilityTarget
 import persona.core.moduleapi.moveBefore
+import persona.core.moduleapi.restoreGlobalRegion
 import persona.core.moduleapi.restoreRegion
 import persona.core.moduleapi.visibilityTarget
 import persona.feature.chat.ChatActionPlacement
@@ -32,7 +35,9 @@ import persona.feature.chat.ConversationShell
 import persona.feature.chat.LocalSavedPromptPlacements
 import persona.feature.chat.LocalSavedPrompts
 import persona.feature.chat.MessageFooterAction
+import persona.feature.chat.MessageProcessBlock
 import persona.feature.chat.SavedPromptPlacement
+import persona.feature.chat.backgroundActivityVisibility
 import persona.feature.settings.ConversationPlacements
 import persona.feature.settings.PlacementRow
 import persona.feature.settings.PlacementSection
@@ -73,6 +78,31 @@ internal object AppConversationPlacements : ConversationPlacements {
             MessageFooterAction.entries.map { PlacementRow(it.id, stringResource(it.label), layout.choice(it)) } +
                 SecondaryPlacementRegion.MessageFooter.actions.map { PlacementRow(it.id, stringResource(it.layoutLabel), layout.choice(it)) }
         }
+
+    @Composable
+    override fun processBlocks(state: UIPlacementEditorState, form: UIPlacementFormFactor): PlacementSection {
+        val shell = remember(state, form) { ConversationShell(state, form) }
+        val preview = shell.actionSnapshot
+        val region = MessageProcessBlock.region
+        val id = MessageProcessBlock.BackgroundActivity.id
+        val choice = preview?.backgroundActivityVisibility(form)
+            ?: MessageProcessBlock.BackgroundActivity.defaultVisibility
+        val choiceLabels = mapOf(
+            UIPlacementVisibility.Hidden to stringResource(R.string.settings_layout_background_collapsed),
+            UIPlacementVisibility.Pinned to stringResource(R.string.settings_layout_background_expanded),
+        )
+        val row = PlacementRow(
+            id = id,
+            title = stringResource(R.string.settings_layout_background_activity),
+            choice = choice,
+            // The fold toggle is one global product decision bridged to assistant.main_background_folded; its write
+            // and reset must target the global scope, not this window's android:compact/regular override (#36137).
+            target = preview?.globalVisibilityTarget(region, id),
+            choices = listOf(UIPlacementVisibility.Hidden, UIPlacementVisibility.Pinned),
+            choiceLabels = choiceLabels,
+        )
+        return PlacementSection(listOf(row), preview?.restoreGlobalRegion(region))
+    }
 
     @Composable
     override fun composer(state: UIPlacementEditorState, form: UIPlacementFormFactor) =

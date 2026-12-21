@@ -8,14 +8,21 @@ public struct HubAccount: Codable, Equatable, Sendable {
     public var url: URL
     public var hubID: String?
     public var pin: HubPin?
+    public var pinNext: HubPin?
     public var token: String
     public var credentialID: String?
     public var deviceName: String
 
-    public init(url: URL, hubID: String? = nil, pin: HubPin? = nil, token: String, credentialID: String? = nil, deviceName: String) {
+    public var pinSet: SPKIPinSet? {
+        pin.map { SPKIPinSet(primary: $0.spki, next: pinNext?.spki) }
+    }
+
+    public init(url: URL, hubID: String? = nil, pin: HubPin? = nil, pinNext: HubPin? = nil, token: String,
+                credentialID: String? = nil, deviceName: String) {
         self.url = url
         self.hubID = hubID
         self.pin = pin
+        self.pinNext = (pin != nil && pinNext != pin) ? pinNext : nil
         self.token = token
         self.credentialID = credentialID
         self.deviceName = deviceName

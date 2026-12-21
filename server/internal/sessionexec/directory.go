@@ -72,6 +72,20 @@ func (d *Directory) Begin(ctx context.Context, id string, a Admission, ready fun
 	return func() { release(); finish() }, nil
 }
 
+// TakeIdle takes id's write lock for work that gives way to input: it refuses while an input is pending, waits for
+// the lock (a reader may hold it for a moment), and refuses again if an input arrived meanwhile and now waits behind it.
+func (d *Directory) TakeIdle(id string) (func(), bool) {
+	if !d.input.Idle(id, 0) {
+		return nil, false
+	}
+	release := d.writes.Take(id)
+	if !d.input.Idle(id, 0) {
+		release()
+		return nil, false
+	}
+	return release, true
+}
+
 // Waiting identifies the last queued request, including one waiting for startup.
 func (d *Directory) Waiting(id string) <-chan struct{} { return d.order.tailOf(id) }
 
@@ -139,10 +153,12 @@ func (q *Queue) Enter(ctx context.Context, id string) (func(), error) {
 }
 
 type Input struct {
-	clock    func() time.Time
-	mu       sync.Mutex
-	activity map[string]activity
-	last     map[string]typedText
+	clock     func() time.Time
+	mu        sync.Mutex
+	activity  map[string]activity
+	last      map[string]typedText
+	nextWatch uint64
+	watchers  map[string]map[uint64]func()
 }
 
 func (t *Input) UseClock(clock func() time.Time) {
@@ -163,20 +179,63 @@ type activity struct {
 	pending int
 }
 
+// WatchArrival registers cancel to fire immediately when new input arrives for id (or right away if input is already
+// pending). The returned cleanup unregisters the watcher.
+func (t *Input) WatchArrival(id string, cancel func()) func() {
+	if t == nil || id == "" || cancel == nil {
+		return func() {}
+	}
+	t.mu.Lock()
+	if t.activity[id].pending > 0 {
+		t.mu.Unlock()
+		cancel()
+		return func() {}
+	}
+	if t.watchers == nil {
+		t.watchers = map[string]map[uint64]func(){}
+	}
+	t.nextWatch++
+	tok := t.nextWatch
+	if t.watchers[id] == nil {
+		t.watchers[id] = map[uint64]func(){}
+	}
+	t.watchers[id][tok] = cancel
+	t.mu.Unlock()
+	return func() {
+		t.mu.Lock()
+		if m := t.watchers[id]; m != nil {
+			delete(m, tok)
+			if len(m) == 0 {
+				delete(t.watchers, id)
+			}
+		}
+		t.mu.Unlock()
+	}
+}
+
 func (t *Input) Arrive(id string) func() {
 	t.change(id, 1)
 	return func() { t.change(id, -1) }
 }
 
 func (t *Input) change(id string, delta int) {
+	var cancels []func()
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.activity == nil {
 		t.activity = map[string]activity{}
 	}
 	v := t.activity[id]
 	v.last, v.pending = t.now(), v.pending+delta
 	t.activity[id] = v
+	if delta > 0 {
+		for _, fn := range t.watchers[id] {
+			cancels = append(cancels, fn)
+		}
+	}
+	t.mu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
 }
 
 func (t *Input) Idle(id string, idle time.Duration) bool {

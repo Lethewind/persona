@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -150,5 +152,3 @@ func TestAssistantSignedInResumeBoundaries(t *testing.T) {
 		}
 	})
 }
-
-func ptr[T any](v T) *T { return &v }

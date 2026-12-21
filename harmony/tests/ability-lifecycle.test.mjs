@@ -14,6 +14,8 @@ registerHooks({
    if(specifier==='../core/HomeShortcuts')return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
    if(specifier==='../core/ShareExtensionFlow')return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
    if(specifier==='../core/MeetingGuard')return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+   if(specifier==='../core/FleetLiveState')return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+   if(specifier==='../core/PushNotificationPolicy')return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
    if(specifier==='../models/Wire')return {url:new URL(specifier+'.ets',context.parentURL).href,shortCircuit:true};
    return {url:'ability-test:'+specifier,shortCircuit:true};
   }
@@ -50,7 +52,7 @@ registerHooks({
      receive(parameters){if(parameters.personaMeetingType==='persona.meeting.reminder' && parameters.occurrence)s.meetingOpens=(s.meetingOpens||0)+1}};
    export const NOTIFICATION_ACTION='persona.notification.OPEN';export const nativeNotifications={refresh:()=>s.query};
    export const LIVE_VIEW_ACTION='persona.liveview.OPEN';export const LIVE_VIEW_BACKGROUND_GRACE_MS=15000;
-   export const nativeLiveView={setBackgroundGraceMs(){},async startOrUpdateRecording(){},async stopRecording(){},async receiveFleetEvent(){},async stopNow(){}};
+   export const nativeLiveView={setBackgroundGraceMs(){},async startOrUpdateRecording(){},async stopRecording(){},async startOrUpdateMeeting(){},async stopMeeting(){},async startOrUpdateSwarm(){},async stopSwarm(){},async receiveFleetEvent(){},async stopNow(){}};
    export const DeviceFeatures={onVoiceLifecycle:undefined};
    export const deviceFeatures={voiceActive:false,async background(){},async foreground(){},async stopBackgroundVoiceIfCancelled(){}};
    export const UrgentCallCenter={onUrgentCallLifecycle:undefined};

@@ -288,6 +288,26 @@ func Static(line string) bool { _, ok := SplitStatic(line); return ok }
 
 func SplitStatic(line string) ([][]string, bool) { return SplitPipeline(line, StreamFilter) }
 
+// SingleCommandName identifies a literal, bare command in an otherwise denied
+// invocation. It leaves compound or unparseable syntax unattributed.
+func SingleCommandName(line string) string {
+	if len(line) > maxCommandBytes {
+		return ""
+	}
+	file, err := syntax.NewParser().Parse(strings.NewReader(line), "")
+	if err != nil || len(file.Stmts) != 1 {
+		return ""
+	}
+	call, ok := file.Stmts[0].Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Args) == 0 {
+		return ""
+	}
+	if name, pattern, ok := wordLiteral(call.Args[0], false); ok && pattern == noPattern && BareName(name) {
+		return name
+	}
+	return ""
+}
+
 // SplitPipeline applies the caller's stdin policy to each downstream stage.
 func SplitPipeline(line string, filter func([]string) bool) ([][]string, bool) {
 	return CheckedPipeline(line, filter, nil)

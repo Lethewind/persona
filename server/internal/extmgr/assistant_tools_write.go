@@ -56,6 +56,10 @@ const mcpWriteDeniedText = "The user declined: nothing was done. Do not retry un
 // uncertain, or the prepared card's non-final clarification text.
 func (h *Manager) callMCPWrite(ctx context.Context, by asker, t offeredTool, args json.RawMessage) proto.ToolResult {
 	name := string(t.item.ID)
+	args, err := mcpOutwardArgs(t.item, args) // an outward write's field names as the tool spells them, each once (mcp_tools_outward.go)
+	if err != nil {
+		return proto.TextResult(name+": "+err.Error(), true)
+	}
 	ps := h.extensions
 	hp := ps.get(t.ext.Record.ID)
 	if hp == nil || hp.proc == nil {
@@ -121,6 +125,9 @@ func (h *Manager) callMCPWrite(ctx context.Context, by asker, t offeredTool, arg
 		CreatedAt:     now,
 		ExpiresAt:     now.Add(mcpWriteCardTTL),
 	}
+	// An outward write (audience human_external) takes the owner's own answer with its text editable on the card
+	// (mcp_tools_outward.go).
+	outward, textField := mcpOutward(t.item), mcpOutwardCard(&ix, t.item, approvedArgs)
 	unansweredText := prompts.RenderSettingUnanswered()
 	// The replacement scope names the tool so a newer card for the same conversation/tool replaces a pending one,
 	// exactly as the subscription and connector prepared cards scope theirs.
@@ -153,7 +160,8 @@ func (h *Manager) callMCPWrite(ctx context.Context, by asker, t offeredTool, arg
 		Replacement: repScope,
 		Denied:      mcpWriteDeniedText,
 		Unanswered:  unansweredText,
-		Apply: func(actx context.Context, _ proto.Resolution) (string, error) {
+		OwnerOnly:   outward,
+		Apply: func(actx context.Context, res proto.Resolution) (string, error) {
 			recordApply(func() { applyRan = true })
 			// approval.Operation requires Apply to recheck current state immediately before changing anything. The
 			// card was built from the call-time offeredTool snapshot; while it waits the contribution can be switched
@@ -171,6 +179,17 @@ func (h *Manager) callMCPWrite(ctx context.Context, by asker, t offeredTool, arg
 				recordApply(func() { applyErr = wrapped })
 				return "", wrapped
 			}
+			settle := func(bool) {}
+			if outward {
+				if doArgs, settle, err = h.mcpOutwardApply(actx, by, t, ix, res, doArgs, textField); err != nil {
+					wrapped := fmt.Errorf("%w: %w", approval.ErrNotApplied, err)
+					recordApply(func() { applyErr = wrapped })
+					return "", wrapped
+				}
+				// A do that never returns (a panic) still settles its row, as outcome_unknown, and takes it out of
+				// flight; after the do's own settle this does nothing.
+				defer settle(false)
+			}
 			doParams := wire.MCPToolDoParams{
 				Contribution: t.item.ID,
 				Args:         wire.MCPToolArguments(doArgs),
@@ -184,21 +203,26 @@ func (h *Manager) callMCPWrite(ctx context.Context, by asker, t offeredTool, arg
 			// the host default is 30s. Call the live proc from the recheck; Proc.Call itself holds and starts an
 			// on_call program, including after a clarified card's original wait released its call-time Hold.
 			if err := proc.Call(host.WithCallTimeout(dctx, mcpToolCallTimeout), extwire.MCPToolsDoMethod, doParams, &raw); err != nil {
+				settle(false)
 				recordApply(func() { applyErr = err })
 				return "", err
 			}
 			var result wire.MCPToolCallResult
 			if err := json.Unmarshal(raw, &result); err != nil {
+				settle(false)
 				recordApply(func() { applyErr = err })
 				return "", err
 			}
+			settle(true)
 			recordApply(func() { doSucceeded = true; doText = result.Text })
 			observeMCPToolWrite(string(t.ext.Record.ID), name, t.item, true, doArgs, h.logf)
 			return result.Text, nil
 		},
 	}
+	if outward {
+		op.InitialWait = mcpOutwardInitialWait
+	}
 	var outcome approval.Outcome
-	var err error
 	if mixedRead(ctx, t, approvedArgs, describeRaw, describe) {
 		outcome.Text, err = op.Apply(ctx, proto.Resolution{})
 	} else {

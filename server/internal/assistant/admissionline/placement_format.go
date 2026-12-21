@@ -102,6 +102,31 @@ func PlacementHitText(lang i18n.Lang, h PlacementHitView) string {
 		})
 	case "no_resources":
 		return i18n.T(lang, "assistant-tasks.placement_hit_no_resources")
+	case "manifest_unavailable":
+		return i18n.T(lang, "assistant-tasks.placement_hit_manifest_unavailable")
+	case "cli_missing":
+		return i18n.T(lang, "assistant-tasks.placement_hit_cli_missing", i18n.Args{
+			"required": PlacementArg(h.args, "required", "unknown"),
+		})
+	case "cli_version_mismatch":
+		return i18n.T(lang, "assistant-tasks.placement_hit_cli_version_mismatch", i18n.Args{
+			"required": PlacementArg(h.args, "required", "unknown"),
+			"actual":   PlacementArg(h.args, "actual", "unknown"),
+		})
+	case "repo_missing":
+		return i18n.T(lang, "assistant-tasks.placement_hit_repo_missing", i18n.Args{
+			"required": PlacementArg(h.args, "required", "unknown"),
+		})
+	case "egress_mismatch":
+		return i18n.T(lang, "assistant-tasks.placement_hit_egress_mismatch", i18n.Args{
+			"required": PlacementArg(h.args, "required", "unknown"),
+			"actual":   PlacementArg(h.args, "actual", "unspecified"),
+		})
+	case "skill_fingerprint_mismatch":
+		return i18n.T(lang, "assistant-tasks.placement_hit_skill_fingerprint_mismatch", i18n.Args{
+			"required": PlacementArg(h.args, "required", "unknown"),
+			"actual":   PlacementArg(h.args, "actual", "none"),
+		})
 	default:
 		return h.key
 	}

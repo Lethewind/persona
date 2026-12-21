@@ -1171,10 +1171,10 @@ func TestPeerLocalHeaderMustMatchAuthenticatedPeer(t *testing.T) {
 	})
 
 	linkA := memberA.h.peerLinkTo(hubC)
-	if linkA == nil || linkA.transport == nil {
+	if linkA == nil || linkA.Transport == nil {
 		t.Fatal("memberA has no peer transport to center")
 	}
-	peerClient := &http.Client{Transport: linkA.transport}
+	peerClient := &http.Client{Transport: linkA.Transport}
 
 	// Spoofed identity: memberA's authenticated peer link claims X-Persona-Peer-Local=hubB with no Authorization.
 	// Center must reject this as unauthenticated (401), never granting roleFull.
@@ -1242,10 +1242,10 @@ func TestPeerLocalHeaderMustMatchAuthenticatedPeer(t *testing.T) {
 		})
 
 		linkBA := transitB.h.peerLinkTo(hubA)
-		if linkBA == nil || linkBA.transport == nil {
+		if linkBA == nil || linkBA.Transport == nil {
 			t.Fatal("transitB has no peer transport to transitA")
 		}
-		transitClient := &http.Client{Transport: linkBA.transport}
+		transitClient := &http.Client{Transport: linkBA.Transport}
 		req, _ := http.NewRequest(http.MethodGet, "http://peer/api/v1/machines", nil)
 		req.Header.Set(hdrPeerTTL, itoa(meshTTL))
 		req.Header.Set(hdrPeerSource, "lan 127.0.0.1 plain")

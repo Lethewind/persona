@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/managerconf"
@@ -57,7 +56,7 @@ func TestManagerRejectsFutureGenerationBeforeBindingOrMovingConfig(t *testing.T)
 	if err := Main(t.Context(), update.Build{}, []string{"run", "--dir", dir, "--join", srv.URL, "mi_good", "--database-url", url}, io.Discard); !errors.Is(err, db.ErrUnsupportedGeneration) || j.trades.Load() != 0 {
 		t.Fatalf("joining a future generation: error %v, trades %d", err, j.trades.Load())
 	}
-	config := filepath.Join(dir, assistant.ManagerFile)
+	config := filepath.Join(dir, managerconf.File)
 	if _, err := os.Stat(config); !os.IsNotExist(err) {
 		t.Fatalf("run --join wrote manager.json: %v", err)
 	}
@@ -140,10 +139,10 @@ func TestRunJoinAndInstallRefuseRecoveryBeforeChangingManager(t *testing.T) {
 			if !errors.Is(err, upgrade.ErrInstallState) || j.trades.Load() != 0 {
 				t.Fatalf("run --join: error %v, trades %d", err, j.trades.Load())
 			}
-			if _, err := os.Stat(filepath.Join(dir, assistant.ManagerFile)); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(dir, managerconf.File)); !os.IsNotExist(err) {
 				t.Fatalf("manager.json changed: %v", err)
 			}
-			if err := assistant.WriteManagerConfig(dir, assistant.ManagerConfig{ID: "work", Hub: srv.URL, Token: "fixture"}); err != nil {
+			if err := managerconf.WriteManagerConfig(dir, managerconf.ManagerConfig{ID: "work", Hub: srv.URL, Token: "fixture"}); err != nil {
 				t.Fatal(err)
 			}
 			if err := cmdInstall(t.Context(), e, []string{"--dir", dir}); !errors.Is(err, upgrade.ErrInstallState) {

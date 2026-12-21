@@ -10,7 +10,9 @@ vi.mock("./store", () => ({
 }));
 vi.mock("../ui/atoms", () => ({ toast: vi.fn() }));
 
-import { applyInboxDelta, badgeCount, bulkMessage, connectorReference, conversationRoute, getInbox, interactionAsk, interactionAskLine, interactionMuted, interactionTitle, itemPath, loadOlderDone, loadRoutedItem, mergeMessages, moveToFolder, needFullInbox, needInboxPage, refreshInbox, reloadInbox, resetInboxForTests, sendReply, setAllDone, setDocStatus, setDone, shortTime, triage, muteCovers, muteItem, unsentReplies, withToken, type InboxFilter, type InboxItem, type InboxTriage, type LarkMessage } from "./inbox";
+import { applyInboxDelta, badgeCount, conversationRoute, interactionAsk, interactionAskLine, interactionMuted, interactionTitle, mergeMessages, needFullInbox, needInboxPage, reloadInbox, resetInboxForTests, shortTime, triage, unsentReplies, withToken, type InboxFilter, type InboxItem, type InboxTriage, type LarkMessage } from "./inbox";
+import { connectorReference, getInbox, itemPath, loadOlderDone, loadRoutedItem, refreshInbox, setDone, muteCovers } from "./inbox-more";
+import { bulkMessage, moveToFolder, muteItem, sendReply, setAllDone, setDocStatus } from "./inbox-writes";
 import { kindLabel, sections, waitingAgents } from "./inbox-list";
 import { fromLine } from "./inbox-now";
 import { labelIsUrgent } from "./inbox-page";

@@ -386,7 +386,7 @@ func TestMainAutoCompactTokensSettingToolAndAPI(t *testing.T) {
 	s := newTestService(t, newFakeHub().withMachine())
 	tool := settingsToolAs(ctx, s, "c1")
 	approve := func(wantCard string) {
-		go func() {
+		testGo(t, func() {
 			q, ok := awaitCard(s)
 			if !ok {
 				return
@@ -399,7 +399,7 @@ func TestMainAutoCompactTokensSettingToolAndAPI(t *testing.T) {
 			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
 				t.Errorf("approve: %v", err)
 			}
-		}()
+		})
 	}
 
 	if settingTitles["assistant.main_auto_compact_tokens"] != "title_main_auto_compact_tokens" {
@@ -453,7 +453,7 @@ func TestMainAutoCompactTokensSettingToolAndAPI(t *testing.T) {
 	if got, _ := tool(`{"action":"get","key":"assistant.main_auto_compact_tokens"}`); got != "250000" {
 		t.Fatalf("after set 250000: get=%q", got)
 	}
-	if got := s.idleAutoCompactTokens(ctx); got != defaultIdleAutoCompactTokens {
+	if got := s.idleAutoCompactTokens(ctx); got != assistantwire.DefaultAssistantIdleAutoCompactTokens {
 		t.Fatalf("idle_auto_compact_tokens mutated to %d", got)
 	}
 	if policy := s.idleCompactionPolicy(ctx); policy.ReleaseTokens != 0 {
@@ -919,7 +919,7 @@ func TestMainAutoCompactTurnEndSettingToolAndAPI(t *testing.T) {
 	s := newTestService(t, newFakeHub().withMachine())
 	tool := settingsToolAs(ctx, s, "c1")
 	approve := func(wantCard string) {
-		go func() {
+		testGo(t, func() {
 			q, ok := awaitCard(s)
 			if !ok {
 				return
@@ -932,7 +932,7 @@ func TestMainAutoCompactTurnEndSettingToolAndAPI(t *testing.T) {
 			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
 				t.Errorf("approve: %v", err)
 			}
-		}()
+		})
 	}
 
 	if settingTitles["assistant.main_auto_compact_turn_end"] != "title_main_auto_compact_turn_end" || isSensitiveSettingKey("assistant.main_auto_compact_turn_end") {

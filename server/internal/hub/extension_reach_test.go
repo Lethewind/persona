@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	xt "github.com/nwverse/persona/server/internal/hub/extterminal/extsocket/extsockettest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -469,8 +470,8 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"GET /api/v1/agents/triage":          "manager", // the token's manager's switches (byRequest; TestVoiceProgramOnAnExtensionsToken)
 		"GET /api/v1/assistant":              "manager",
 		"GET /api/v1/assistant/capabilities": "manager",
-		"GET /api/v1/assistant/entries":      "manager", // TestAssistantEntriesStayOnTokenManager
-		"GET /api/v1/style/resolve":          "manager", // the token manager's tone cards, relayed like every assistant route
+		"GET /api/v1/assistant/entries":      "manager",                                                                                                                                                // TestAssistantEntriesStayOnTokenManager
+		"GET /api/v1/ws":                     "own", "PUT /api/v1/assistant/live-calls/{id}": "manager", "DELETE /api/v1/assistant/live-calls/{id}": "manager", "GET /api/v1/style/resolve": "manager", // an extension's socket (hub/extterminal/extsocket), the voice extension's calls (#35806), and the token manager's tone cards
 		// The Health archive's reads (health.archive.read): the token manager's own archive, relayed like every assistant route; no selector reaches another manager's.
 		"GET /api/v1/assistant/health/archive/changes":      "manager",
 		"GET /api/v1/assistant/health/archive/samples":      "manager",
@@ -516,7 +517,7 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"GET /api/v1/assistant/start-defaults":                             "manager",
 		"PUT /api/v1/assistant/start-defaults":                             "manager",
 		"POST /api/v1/assistant/start-defaults/preview":                    "manager",
-		"GET /api/v1/assistant/machine-resources":                          "manager", "POST /api/v1/assistant/placement/recommend": "manager",
+		"GET /api/v1/assistant/machine-resources":                          "manager", "GET /api/v1/assistant/machine-capabilities": "manager", "POST /api/v1/assistant/placement/recommend": "manager",
 		"GET /api/v1/assistant/placement/pending":           "manager",
 		"PUT /api/v1/assistant/placement/machine-verdicts":  "manager",
 		"GET /api/v1/assistant/placement/audit":             "manager",
@@ -589,3 +590,18 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		}
 	}
 }
+func init() { xt.Use(newExtensionSocketHub, newHubServer, tokenDo, extTokensOf, (*fakeExt).issue) }
+
+// newExtensionSocketHub is newTestHub with one computer, mac, owning session conv, so an extension's live-call report
+// names its own manager's machine and session.
+func newExtensionSocketHub(t *testing.T) *Hub {
+	t.Helper()
+	h := newTestHub(t)
+	m := newMachine(h, MachineConfig{ID: "mac", Name: "mac", Kind: "local"})
+	m.sessions = []proto.Session{{MachineID: "mac", SessionID: "conv"}}
+	h.machines, h.byID["mac"] = []*Machine{m}, m
+	return h
+}
+
+func TestExtensionLiveCallsReportScope(t *testing.T)       { xt.ReportScope(t) }
+func TestExtensionEventSocketNeedsAgentsRead(t *testing.T) { xt.AgentsRead(t) }

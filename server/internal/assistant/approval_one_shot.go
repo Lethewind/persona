@@ -104,13 +104,6 @@ func hasOptionFollowUps(a *acceptAsk) bool {
 	return false
 }
 
-func compositePreviewMessage(m *compositeBotMessage) (editable string, boundMentions, plainMentions []string) {
-	if m == nil {
-		return "", nil, nil
-	}
-	return outboundvoice.CompositePreviewMessage(m.Text, m.PlainTextMentions)
-}
-
 func formatCompositeFollowUpPreview(l i18n.Lang, idx int, label string, m *compositeBotMessage, targetDisplay string, markdown bool) string {
 	if m == nil {
 		return ""

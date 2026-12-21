@@ -69,6 +69,7 @@
   "permission_title": "{tool}の使用を許可しますか？",
   "gated_script_unknown": "このスクリプトには承認が必要なツールが含まれます。",
   "gated_local_files": "ローカルファイルにアクセスする可能性があります",
+  "read_paths_unconfirmed": "作業ディレクトリの外のファイルを読む可能性があります",
   "gated_parameters": "Agent から渡された元の引数",
   "permission_load_failed": "承認の読み込み失敗",
   "permission_load_hint": "待機中。接続後に再試行。",

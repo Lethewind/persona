@@ -7,12 +7,20 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/spendcap"
+	"github.com/nwverse/persona/server/internal/workflowbudget"
 )
+
+type workflowBudgetHost interface {
+	WorkflowBudgetController() *workflowbudget.Controller
+	OnWorkflowBudgetResumed(ctx context.Context, workflowID assistantwire.WorkflowID)
+}
 
 // withCard tags a push's card-ledger source through the shared platform context key the assistant root reads.
 func withCard(ctx context.Context, source string) context.Context {
@@ -33,6 +41,7 @@ func (c *Component) SpendingCapRoutesWith(lim *spendcap.Limiter) {
 	if lim == nil {
 		lim = spendcap.Default()
 	}
+	ctrl, onResume := c.workflowBudgetWiring()
 	lim.Configure(
 		spendcap.WithPricer(c.modelPrice),
 		spendcap.WithLocation(func() *time.Location {
@@ -50,9 +59,18 @@ func (c *Component) SpendingCapRoutesWith(lim *spendcap.Limiter) {
 			}
 		}),
 		spendcap.WithNotify(c.notifySpendingCap),
+		spendcap.WithWindowStore(c.spendingCapWindowStore()),
+		spendcap.WithUsageObserver(c.workflowModelUsageObserver(ctrl)),
 	)
 	c.loadSpendingCapPolicy(context.Background(), lim)
+	c.loadWorkflowBudgetPolicy(context.Background(), ctrl)
 
+	langFn := func(r *http.Request) i18n.Lang {
+		if c.host == nil {
+			return i18n.Default
+		}
+		return c.RequestCtxLang(r.Context())
+	}
 	spendcap.Routes(
 		c.host.Handle,
 		func() spendcap.Store {
@@ -63,17 +81,97 @@ func (c *Component) SpendingCapRoutesWith(lim *spendcap.Limiter) {
 		},
 		lim,
 		requestrole.Full,
-		func(r *http.Request) i18n.Lang {
+		langFn,
+	)
+	workflowbudget.Routes(
+		c.host.Handle,
+		func() workflowbudget.DigestStore {
 			if c.host == nil {
-				return i18n.Default
+				return nil
 			}
-			return c.RequestCtxLang(r.Context())
+			return c.host.Store()
 		},
+		func() *workflowbudget.Controller { return ctrl },
+		requestrole.Full,
+		langFn,
+		onResume,
 	)
 }
 
+func (c *Component) workflowBudgetWiring() (*workflowbudget.Controller, func(context.Context, assistantwire.WorkflowID)) {
+	if c != nil && c.host != nil {
+		if h, ok := c.host.(workflowBudgetHost); ok {
+			return h.WorkflowBudgetController(), h.OnWorkflowBudgetResumed
+		}
+		var st workflowbudget.Store
+		if raw, ok := c.host.Store().(workflowbudget.Store); ok {
+			st = raw
+		}
+		var dst workflowbudget.DigestStore
+		if raw, ok := c.host.Store().(workflowbudget.DigestStore); ok {
+			dst = raw
+		}
+		return workflowbudget.NewController(st, workflowbudget.WithDigest(dst, time.Hour)), nil
+	}
+	return workflowbudget.NewController(nil), nil
+}
+
+func (c *Component) loadWorkflowBudgetPolicy(ctx context.Context, ctrl *workflowbudget.Controller) {
+	if c == nil || c.host == nil || ctrl == nil {
+		return
+	}
+	if st := c.host.Store(); st != nil {
+		if err := workflowbudget.LoadPolicy(ctx, st, ctrl); err != nil {
+			c.host.Logf("workflowbudget: load policy: %v", err)
+		}
+	}
+	if err := ctrl.HydratePaused(ctx); err != nil {
+		c.host.Logf("workflowbudget: hydrate paused: %v", err)
+	}
+}
+
+func (c *Component) workflowModelUsageObserver(ctrl *workflowbudget.Controller) spendcap.UsageObserver {
+	if ctrl == nil {
+		return nil
+	}
+	return func(ctx context.Context, _, _ string, usage aiwire.Usage, costUSD float64) {
+		sc, ok := workflowbudget.ExplicitScopeFromContext(ctx)
+		if !ok {
+			return
+		}
+		delta := workflowbudget.NewUsageDelta(
+			int64(usage.InputTokens),
+			int64(usage.OutputTokens),
+			int64(usage.CacheReadInputTokens),
+			int64(usage.CacheCreationInputTokens),
+			costUSD,
+			0,
+		)
+		if delta.TotalTokens() == 0 && costUSD <= 0 {
+			return
+		}
+		bgCtx, cancel := context.WithTimeout(db.Background(context.WithoutCancel(ctx)), db.BackgroundWriteTimeout)
+		defer cancel()
+		if _, err := ctrl.RecordModelUsage(bgCtx, sc, delta); err != nil && c != nil && c.host != nil {
+			c.host.Logf("workflowbudget: record model usage (%s): %v", sc.WorkflowID(), err)
+		}
+	}
+}
+
+func (c *Component) spendingCapWindowStore() spendcap.WindowStore {
+	if c == nil || c.host == nil {
+		return nil
+	}
+	ws, _ := c.host.Store().(spendcap.WindowStore)
+	return ws
+}
+
 func (c *Component) loadSpendingCapPolicy(ctx context.Context, lim *spendcap.Limiter) {
-	if c.host == nil {
+	if lim == nil {
+		return
+	}
+	lim.Configure(spendcap.WithWindowStore(c.spendingCapWindowStore()))
+	if c == nil || c.host == nil {
 		return
 	}
 	st := c.host.Store()
@@ -82,6 +180,9 @@ func (c *Component) loadSpendingCapPolicy(ctx context.Context, lim *spendcap.Lim
 	}
 	if err := spendcap.LoadPolicy(ctx, st, lim); err != nil {
 		c.host.Logf("spendcap: load policy: %v", err)
+	}
+	if err := lim.HydrateWindows(ctx); err != nil {
+		c.host.Logf("spendcap: hydrate windows: %v", err)
 	}
 }
 

@@ -86,6 +86,9 @@ export interface PlanTask {
   /** An Agent preset (#2225): a tier of the model profile in use, resolved when the task starts. */
   tier?: string;
   permission?: string;
+  permission_deferred?: boolean;
+  permission_confirmation?: TaskPermissionPreview;
+  native_permission?: string;
   /** The agent starts with Claude Code's ultracode on (#12). On start, `true` / `false` overrides it; left out, the hub keeps the assistant's choice. */
   ultracode?: boolean;
   readonly?: boolean;
@@ -131,6 +134,18 @@ export interface PlanTask {
 export interface PlanStartOptions {
   skipIndices?: number[];
   allowOverlapIndices?: number[];
+  permissions?: TaskPermissionPreview[];
+  startReadyOnly?: boolean;
+  /** Rows the owner starts on their own confirmation although their permission is unverified (owner_confirmable). */
+  confirmUnverified?: number[];
+}
+
+import type { PlanPermissionReview, TaskPermissionPreview } from "./plan-permissions-wire";
+export type { PlanPermissionReview, TaskPermissionPreview };
+export type PlanPermissionPreview = PlanPermissionReview;
+
+export function hasDeferredPlanTasks(plan: TaskPlan): boolean {
+  return plan.state === "started" && plan.tasks.some((task) => task.permission_deferred);
 }
 
 export interface TaskPlan {
@@ -567,12 +582,12 @@ export function capPlans(plans: Record<string, TaskPlan>, max = MAX_PLANS): Reco
   if (entries.length <= max) return plans;
   // An open plan may still be waiting for the user to start it. Unknown states are protected too; only plans already
   // started or dismissed are safe to evict, and the map may exceed max when there are not enough of those.
-  const evictable = entries.filter(([, plan]) => plan.state === "started" || plan.state === "dismissed");
+  const evictable = entries.filter(([, plan]) => (plan.state === "started" && !hasDeferredPlanTasks(plan)) || plan.state === "dismissed");
   const protectedCount = entries.length - evictable.length;
   const keepEnded = Math.max(0, max - protectedCount);
-  const endedIds = new Set(evictable.slice(-keepEnded).map(([id]) => id));
+  const endedIds = new Set(evictable.slice(evictable.length - keepEnded).map(([id]) => id));
   const kept = entries.filter(([id, plan]) =>
-    plan.state === "open" || (plan.state !== "started" && plan.state !== "dismissed") || endedIds.has(id));
+    hasDeferredPlanTasks(plan) || (plan.state !== "started" && plan.state !== "dismissed") || endedIds.has(id));
   if (kept.length === entries.length) return plans;
   return Object.fromEntries(kept);
 }
@@ -682,7 +697,7 @@ function received(items: FeedItem[], plans?: Record<string, TaskPlan>, beforeCle
       const plan = itemPlan(it);
       const live = plan && currentPlans[plan.id];
       // A standalone feed update can recover a decision without the separate task_plan event.
-      if (plan && (plan.state === "started" || plan.state === "dismissed") && (!live || (!history && live.state === "open"))) {
+      if (plan && (plan.state === "started" || plan.state === "dismissed") && (!live || (!history && (live.state === "open" || hasDeferredPlanTasks(live))))) {
         currentPlans = mergePlans(currentPlans, {
           [plan.id]: { ...plan, manager: live?.manager ?? draftOwners.get(it) ?? defaultManager() },
         });
@@ -884,7 +899,7 @@ function applyFeedPage(conversation: string, res: FeedPage, readingAt: number, o
     const current = new Set(res.pending_plan_ids);
     const plans = { ...st.plans };
     for (const [id, plan] of Object.entries(plans)) {
-      if (plan.manager === manager && plan.state === "open" && !current.has(id) && (planRevisions.get(id) ?? 0) <= readingAt) delete plans[id];
+      if (plan.manager === manager && (plan.state === "open" || hasDeferredPlanTasks(plan)) && !current.has(id) && (planRevisions.get(id) ?? 0) <= readingAt) delete plans[id];
     }
     set({ plans });
   }

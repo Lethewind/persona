@@ -25,8 +25,8 @@
 /apple/Packages/PersonaWire/ @chyroc @szupzj18 @zhangqian-silk
 /apple/Packages/TasksKernel/Sources/TasksKernel/ @chyroc @szupzj18 @zhangqian-silk
 /apple/Persona/App/Modules.swift @chyroc @szupzj18 @zhangqian-silk
-/native/ @chyroc @szupzj18 @zhangqian-silk
-/native/iphone-bridge/
+/native/app-core/ @chyroc @szupzj18 @zhangqian-silk
+/native/terminal-vt/ @chyroc @szupzj18 @zhangqian-silk
 /schema/core-paths.txt @chyroc @szupzj18 @zhangqian-silk
 /schema/module-classification.txt @chyroc @szupzj18 @zhangqian-silk
 /schema/module.schema.json @chyroc @szupzj18 @zhangqian-silk
@@ -87,6 +87,7 @@
 /server/internal/lark/
 /server/internal/protectedapps/
 /server/internal/knowledgeuihost/historyadapt/
+/server/internal/modules/captures/
 /server/internal/modules/computer-use/
 /server/internal/modules/engines-extra/
 /server/internal/modules/execution-pools/

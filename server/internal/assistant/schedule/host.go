@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/routinecheck"
+	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -237,7 +238,7 @@ type Component struct {
 	wakeOns                  wakeOnBook   // schedule_wake_on.go: the chats follow-ups wait on for a reply
 	quietRuns                QuietRunBook // scheduled runs with nothing to report (schedule_quiet.go)
 	// conclusions are the runs whose conclusion the main conversation got (schedule_conclusion_relay.go).
-	conclusions conclusionRelayBook
+	conclusions scheduledrun.ConclusionBook
 	// escalated are the runs whose failure went to the main conversation and the Inbox (schedule_launcher_fallback.go).
 	escalated fallbackBook
 	// retryNow is the clock a due retry checks the task's time against (retryStillDue; nil: time.Now, tests set it).

@@ -98,6 +98,7 @@ func (e *Engine) PutDoc(w DocWrite, writer, source string, now time.Time) (DocWr
 	if !exists {
 		it = &Item{Kind: KindDoc, ID: id, Seen: now}
 	}
+	restrict := exists && norm.Sensitive && (!it.Sensitive || it.Category != norm.Category)
 	it.Source = source
 	it.Title = norm.Title
 	it.Summary = norm.Summary
@@ -136,6 +137,11 @@ func (e *Engine) PutDoc(w DocWrite, writer, source string, now time.Time) (DocWr
 	if err := st.putEntity(KindDoc, id, it, &it.Tagging, true); err != nil {
 		return DocWriteResult{ID: norm.ID}, err
 	}
+	// Changed files are read directly until the incremental index catches up.
+	// A tighter visibility policy must also discard the prior physical entry.
+	if restrict {
+		st.SearchIndexPurge()
+	}
 	for _, slug := range linked {
 		if p, ok := st.Project(slug); ok && !slices.Contains(p.Items, KindDoc+"/"+id) {
 			p.Items = addUnique(p.Items, KindDoc+"/"+id)
@@ -143,9 +149,6 @@ func (e *Engine) PutDoc(w DocWrite, writer, source string, now time.Time) (DocWr
 				return DocWriteResult{ID: norm.ID}, err
 			}
 		}
-	}
-	if exists {
-		st.SearchIndexPurge()
 	}
 	e.index(KindDoc, id, it.Title, it.Tagging, it.Note, it.At)
 	return DocWriteResult{

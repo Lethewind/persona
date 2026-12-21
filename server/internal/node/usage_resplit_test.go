@@ -187,7 +187,7 @@ func TestResplitUsageTempPass(t *testing.T) {
 		n.peer = rpc.New("resplit-test", w)
 		go func() { _ = n.peer.Serve(context.Background(), in) }()
 		dirs := newUsageDirs(n.home)
-		dirs.temps = temps
+		dirs.Temps = temps
 		n.usageDirs.p.Store(dirs)
 		ready := make(chan struct{})
 		close(ready)

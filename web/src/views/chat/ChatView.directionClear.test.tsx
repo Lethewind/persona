@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import { ApiError } from "../../lib/api";
+import { forgetSharedConversationStates } from "../../lib/conversation-switch";
 import type { Session } from "../../lib/types";
 import type { Outgoing } from "../shell/chat/Composer";
 
@@ -104,6 +105,7 @@ describe("ChatView direction clear error banner", () => {
   let clearReplies: { status: number; body: Record<string, unknown> }[];
 
   beforeEach(() => {
+    forgetSharedConversationStates(); // each test answers /segments its own way; a read shared from the last one would answer instead
     captured.modern = false;
     captured.items = undefined;
     captured.session.session_id = "dir-1";

@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { credentialOwner, onCredentialChange, subscribeCredentialOwner } from "./api";
-import { base64File, releaseAttachments } from "./attachments";
+import { base64File, releaseAttachments } from "./attachment-reads";
 import { forgetImageDraftMarker, hasImageDraft, imageDraftMarkers, imageDraftOwner, imageDraftPrefix } from "./composer-images-index";
 import { conversationDeletionScope, conversationKeyDeleted, onConversationDeleted } from "./conversation-deleted";
 import type { DraftImage } from "./drafts";

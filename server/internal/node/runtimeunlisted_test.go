@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -39,14 +41,12 @@ func TestRuntimeNamesItsUnlistedTranscripts(t *testing.T) {
 		}
 		_ = host.peer.Notify("runtime.sessions", p)
 	}
-
 	// Named by nobody: both are one-shot runs to the node. The session the runtime lists is its row.
 	push()
 	waitFor(t, "the runtime's session", func() bool { return listed(t, n)[running].SourceKind == proto.SourceRuntime })
 	if got := listed(t, n); got[archived].SessionID != "" || got[helper].SessionID != "" {
 		t.Fatalf("one-shot runs listed: %q %q", got[archived].Status, got[helper].Status)
 	}
-
 	// Named: a session not running, as any transcript of the user's; the list scans again at once, not when its
 	// cached scan runs out. A name that is no transcript's id is dropped.
 	push(archived, "not an id", running)
@@ -61,7 +61,6 @@ func TestRuntimeNamesItsUnlistedTranscripts(t *testing.T) {
 	if s := got[running]; s.SourceKind != proto.SourceRuntime || s.Status != proto.StatusIdle {
 		t.Fatalf("a session it lists and names: %+v", s)
 	}
-
 	// A list that says nothing about them (the runtime was just started and has not read its archive) leaves them.
 	push()
 	waitFor(t, "the list taken", func() bool { return listed(t, n)[running].SourceKind == proto.SourceRuntime })
@@ -99,6 +98,9 @@ func TestRuntimeNamesItsUnlistedTranscripts(t *testing.T) {
 	n.runtimes.mu.Unlock()
 	if got := n.runtimes.unlistedTranscripts(); got != nil {
 		t.Fatalf("still named after it stayed away: %v", got)
+	}
+	if _, stale := n.runtimes.unlisted["paseo"]; stale {
+		t.Fatal("expired unlisted entry retained in place")
 	}
 	freshOffline()
 	if got := listed(t, n); got[archived].SessionID != "" || got[running].SessionID != "" {

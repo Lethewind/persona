@@ -16,6 +16,12 @@ type StandardExtension = struct {
 	Run                   Program
 	EnabledByDefault      bool
 	DisableBuiltinHandoff bool
+	// AutoHandoff opts this extension in to the hub's automatic, unattended
+	// built-in-to-official-market handoff. It is distinct from
+	// DisableBuiltinHandoff, which only gates the explicit owner-initiated
+	// handoff. Every production extension stays opted out until its own bridge
+	// and pilot evidence land.
+	AutoHandoff bool
 }
 
 var standards []StandardExtension

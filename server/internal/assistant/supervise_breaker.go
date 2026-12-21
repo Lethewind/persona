@@ -7,6 +7,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
+	"github.com/nwverse/persona/server/internal/breakerreg"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -61,20 +63,26 @@ type superviseBreaker struct {
 	authUntil      time.Time
 	authAlerted    bool
 	lastDeniedTool string
+	extraProbes    breakerreg.Registry
 }
 
 func backgroundBreakerBackoff(trips int) time.Duration {
-	if trips <= 1 {
-		return backgroundBreakerBase
+	return supervisepure.BackgroundBreakerBackoff(trips, backgroundBreakerBase, backgroundBreakerMax)
+}
+
+func (r *superviseRounds) breakerSnapshots(now time.Time) []breakerreg.Snapshot {
+	r.mu.Lock()
+	var active []breakerreg.Snapshot
+	if br := &r.breaker; !br.authUntil.IsZero() && now.Before(br.authUntil) {
+		active = append(active, breakerreg.NewSnapshot("assistant.supervise_breaker", "auth", breakerreg.StateOpen, time.Time{}, cmp.Or(br.lastDeniedTool, "assistant_denied")))
 	}
-	d := backgroundBreakerBase
-	for i := 1; i < trips && d < backgroundBreakerMax; i++ {
-		if d > backgroundBreakerMax/2 {
-			return backgroundBreakerMax
+	for id, st := range r.breaker.byTodo {
+		if st != nil && !st.trippedUntil.IsZero() && now.Before(st.trippedUntil) {
+			active = append(active, breakerreg.NewSnapshot("assistant.supervise_breaker", "todo:"+id, breakerreg.StateOpen, time.Time{}, cmp.Or(st.reason, "repeated_noop")))
 		}
-		d *= 2
 	}
-	return min(d, backgroundBreakerMax)
+	r.mu.Unlock()
+	return append(breakerreg.SummarizeClosed("assistant.supervise_breaker", active, breakerreg.DefaultMaxActive), r.breaker.extraProbes.Snapshots(now)...)
 }
 
 // backgroundProgressTools are the tools whose successful execution proves a supervision round made progress.
@@ -157,9 +165,7 @@ func (s *Service) noteAssistantDenied(ctx context.Context, machine, session, too
 	}
 	br.authTrips++
 	backoff := backgroundBreakerBackoff(br.authTrips)
-	br.authUntil = now.Add(backoff)
-	br.authAlerted = false
-	br.lastDeniedTool = tool
+	br.authUntil, br.authAlerted, br.lastDeniedTool = now.Add(backoff), false, tool
 	if br.active != nil {
 		if br.byTodo == nil {
 			br.byTodo = map[string]*allStoppedBreakerState{}
@@ -171,9 +177,7 @@ func (s *Service) noteAssistantDenied(ctx context.Context, machine, session, too
 				br.byTodo[todoID] = st
 			}
 			st.trips++
-			st.trippedUntil = br.authUntil
-			st.reason = "assistant_denied"
-			st.alerted = false
+			st.trippedUntil, st.reason, st.alerted = br.authUntil, "assistant_denied", false
 		}
 	}
 	s.logf("supervise: background supervisor hit assistant_denied on %s (session %s); backing off for %s", tool, short(session), backoff)
@@ -214,10 +218,7 @@ func (s *Service) noteBackgroundToolProgress(ctx context.Context, self, name str
 	if todoID != "" {
 		delete(br.byTodo, todoID)
 	}
-	br.authTrips = 0
-	br.authUntil = time.Time{}
-	br.authAlerted = false
-	br.lastDeniedTool = ""
+	br.authTrips, br.authUntil, br.authAlerted, br.lastDeniedTool = 0, time.Time{}, false, ""
 }
 
 // resetBackgroundBreakerForTodo clears per-task all_stopped circuit-breaker state when the task makes real progress
@@ -270,10 +271,7 @@ func (s *Service) finalizeBackgroundRoundLocked(ctx context.Context, now time.Ti
 		for todoID := range active.allStopped {
 			delete(br.byTodo, todoID)
 		}
-		br.authTrips = 0
-		br.authUntil = time.Time{}
-		br.authAlerted = false
-		br.lastDeniedTool = ""
+		br.authTrips, br.authUntil, br.authAlerted, br.lastDeniedTool = 0, time.Time{}, false, ""
 		return
 	}
 	for todoID, snap := range active.allStopped {

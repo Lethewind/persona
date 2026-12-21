@@ -107,7 +107,7 @@ func TestWatchScheduledRunStateSaveOrdering(t *testing.T) {
 
 			quietUse := proto.Item{ID: "quiet-use", Role: "assistant", Kind: proto.KindToolUse,
 				ToolName: "mcp__persona__" + ScheduleRunQuietTool, ToolUseID: "q1"}
-			quietResult := proto.Item{ID: "quiet-result", Role: "user", Kind: proto.KindToolResult, ToolUseID: "q1", Text: "{}"}
+			quietResult := proto.Item{ID: "quiet-result", Role: "user", Kind: proto.KindToolResult, ToolUseID: "q1", Text: `{"quiet":true,"summary":"CI on main passed"}`}
 			host.setItems(prompt, quietUse)
 			if _, err := c.ToolScheduleRunQuiet(t.Context(), "mac", "chat-state", json.RawMessage(`{"summary":"CI on main passed"}`)); err != nil {
 				t.Fatal(err)

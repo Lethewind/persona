@@ -251,30 +251,46 @@ func TestEventQueueStrictPerMachineOrder(t *testing.T) {
 }
 
 // TestEventQueueStateLoadFlushBarrier verifies that state.load waits for all prior queued events
-// (including a state.put queued behind a slower claude.dirs event) to finish and flush through
+// (including a state.put queued behind a slower event) to finish and flush through
 // nodeStateWriter before reading NodeSessions.
 func TestEventQueueStateLoadFlushBarrier(t *testing.T) {
 	st := newBlockingSettingsStore()
-	st.stallSetting.Store(true)
-	d := New(Options{Hub: &fakeHost{}, Store: st, Logf: func(string, ...any) {}})
+	entered := make(chan struct{}, 1)
+	releaseCh := make(chan struct{})
+	d := New(Options{
+		Hub:   &fakeHost{},
+		Store: st,
+		Logf:  func(string, ...any) {},
+		OnEvent: func(_ string, event string, _ json.RawMessage) bool {
+			if event != "slow.barrier" {
+				return false
+			}
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-releaseCh
+			return true
+		},
+	})
 	m := newMachine(d, MachineConfig{ID: "box-barrier", Name: "BoxBarrier", Kind: "ssh"})
 	m.storeWait = 10 * time.Second
 	m.ctx, m.stop = context.WithCancel(context.Background())
 	defer m.stop()
 
 	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(st.release) }) }
+	release := func() { releaseOnce.Do(func() { close(releaseCh) }) }
 	defer release()
 
-	// 1. Enqueue a slow claude.dirs event that blocks the machine event queue worker.
-	m.dispatchPeerEvent(nil, "claude.dirs", json.RawMessage(`{"dirs":["/work/barrier"]}`))
+	// 1. Enqueue a slow event that blocks the machine event queue worker.
+	m.dispatchPeerEvent(nil, "slow.barrier", json.RawMessage(`{}`))
 	select {
-	case <-st.entered:
+	case <-entered:
 	case <-time.After(3 * time.Second):
-		t.Fatal("claude.dirs did not enter Store")
+		t.Fatal("slow.barrier did not enter worker")
 	}
 
-	// 2. Enqueue state.put right behind claude.dirs; it cannot run until claude.dirs unblocks.
+	// 2. Enqueue state.put right behind slow.barrier; it cannot run until slow.barrier unblocks.
 	m.dispatchPeerEvent(nil, "state.put", json.RawMessage(`{"session_id":"s-barrier","state":{"launcher":"claude","cwd":"/work/barrier"}}`))
 
 	// 3. Issue state.load on a separate goroutine (matching Peer.Serve's request dispatch).
@@ -288,15 +304,14 @@ func TestEventQueueStateLoadFlushBarrier(t *testing.T) {
 		loaded <- loadResult{out: out, err: err}
 	}()
 
-	// state.load must stay behind the flush barrier while claude.dirs (and thus state.put) is still pending.
+	// state.load must stay behind the flush barrier while slow.barrier (and thus state.put) is still pending.
 	select {
 	case r := <-loaded:
 		t.Fatalf("state.load bypassed flush barrier before prior state.put completed: %+v (err=%v)", r.out, r.err)
 	case <-time.After(150 * time.Millisecond):
 	}
 
-	// Release claude.dirs; state.put now runs, commits to Store, and state.load must see it.
-	st.stallSetting.Store(false)
+	// Release slow.barrier; state.put now runs, commits to Store, and state.load must see it.
 	release()
 
 	select {

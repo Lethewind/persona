@@ -6,7 +6,7 @@ import {
 import { shellProjection, type ShellContribution, type ShellHost } from "./index";
 
 const banner = {
-  role: "banner", region: "core/conversation.chrome", id: "core/conversation.leader-timeline",
+  role: "banner", region: "core/conversation.chrome", id: "core/conversation.queue-strip",
 } as const satisfies ShellContribution;
 
 it("pairs contributions with the host role and the region's bound IDs", () => {

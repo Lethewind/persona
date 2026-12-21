@@ -47,13 +47,14 @@ func TestQueueOrderAndPageLimit(t *testing.T) {
 func TestExternalLinksRespectLiveWindow(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	cut := now.Add(-24 * time.Hour)
+	tok := validDocxToken
 	refs := ExternalLinks([]LinkReference{
-		{URL: "https://tenant.feishu.cn/wiki/abc", At: cut},
-		{URL: " https://tenant.feishu.cn/docx/abc ", At: cut.Add(-time.Hour)},
-		{URL: "https://tenant.feishu.cn/minutes/def", At: cut.Add(-time.Nanosecond)},
+		{URL: "https://tenant.feishu.cn/wiki/" + tok, At: cut},
+		{URL: " https://tenant.feishu.cn/docx/" + tok + " ", At: cut.Add(-time.Hour)},
+		{URL: "https://tenant.feishu.cn/minutes/defghijklmnopqrs", At: cut.Add(-time.Nanosecond)},
 	})
 	got, n := MergePendingLinks("", refs, now)
-	const want = `{"items":[{"token":"abc","obj_type":"wiki","url":"https://tenant.feishu.cn/docx/abc","message_at":1799913600},{"token":"def","obj_type":"minutes","url":"https://tenant.feishu.cn/minutes/def","message_at":1799913599,"backfill":true}]}`
+	want := `{"items":[{"token":"` + tok + `","obj_type":"wiki","url":"https://tenant.feishu.cn/docx/` + tok + `","message_at":1799913600},{"token":"defghijklmnopqrs","obj_type":"minutes","url":"https://tenant.feishu.cn/minutes/defghijklmnopqrs","message_at":1799913599,"backfill":true}]}`
 	if n != 2 || got != want {
 		t.Fatalf("added %d links: %s", n, got)
 	}
@@ -168,7 +169,7 @@ func TestRenderedMessageIdentity(t *testing.T) {
 	if got := Bound("a"+strings.Repeat("é", 5), 9); got != "aé\n\n…" {
 		t.Fatalf("cut = %q", got)
 	}
-	if kind, token := TokenFromURL(TrimLinkURL(link + ").")); kind != "doc" || token != "A1" {
+	if kind, token := TokenFromURL(TrimLinkURL("https://tenant.feishu.cn/docx/" + validDocxToken + "?x=a+b).")); kind != "doc" || token != validDocxToken {
 		t.Fatalf("link = %s, %s", kind, token)
 	}
 	if _, _, ok := DocLinkFromURL("https://feishu.cn.example.com/docx/A1"); ok {

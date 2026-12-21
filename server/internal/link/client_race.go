@@ -1167,13 +1167,17 @@ func tunnelBaseURL(c *Config, cfg SSH) string {
 
 // Run the hub's TLS policy over the local SSH forward. Only the credential-free TestSSH probe can use nil c.
 func tunnelClient(c *Config, t *sshTunnel) *http.Client {
+	return tunnelClientLive(c, t, nil)
+}
+
+func tunnelClientLive(c *Config, t *sshTunnel, pins *livePins) *http.Client {
 	var cfg *tls.Config
 	if c == nil {
 		// Only the credential-free TestSSH health request may use an unpaired tunnel.
 		cfg = systemTLSConfig()
 		cfg.InsecureSkipVerify = true
 	} else {
-		cfg = hubTLSConfig(c)
+		cfg = hubTLSConfigLive(c, pins)
 	}
 	return tlsClient(cfg, func(ctx context.Context, _, _ string) (net.Conn, error) {
 		ctx, cancel := t.dialBudget(ctx)
@@ -1230,8 +1234,12 @@ func dialSSH(ctx context.Context, c *Config, sshBin string) (*link, error) {
 		if err != nil {
 			return nil, sshAttemptError(cfg.Server, err)
 		}
-		return &link{conn: conn, ep: Endpoint{URL: cfg.Server, Kind: KindSSH}, baseURL: base,
-			streams: client, tunnel: t, token: c.Token}, nil
+		l := &link{conn: conn, ep: Endpoint{URL: cfg.Server, Kind: KindSSH}, baseURL: base,
+			tunnel: t, token: c.Token}
+		l.pins.set(c.FP, c.FPNext)
+		client.CloseIdleConnections()
+		l.streams = tunnelClientLive(c, t, &l.pins)
+		return l, nil
 	})
 }
 

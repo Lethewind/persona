@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -26,16 +28,6 @@ func liveSwitchStart(t *testing.T) (*cliFixture, string, *assistantProc) {
 	}
 	f.idle(t, id)
 	return f, id, f.proc(id)
-}
-
-func (f *cliFixture) starts() int {
-	n := 0
-	for _, line := range strings.Split(f.file("cli-argv"), "\n") {
-		if strings.Contains(line, "--model") {
-			n++
-		}
-	}
-	return n
 }
 
 // L0 (docs/assistant/execution-spec.md, "Switch levels"): another model on the same process key goes into the running

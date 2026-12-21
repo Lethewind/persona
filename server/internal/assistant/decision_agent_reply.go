@@ -566,7 +566,7 @@ var promptHoldFor = ownerwords.PromptHoldFor // how long a prompt waits for its 
 // with its words, so an exact option still answers (#28478). Elsewhere it pauses it now, as before.
 func (s *Service) holdForLine(r SessionRef, at time.Time) {
 	todo := s.activeTodoOf(r.MachineID, r.SessionID)
-	if todo == "" || !s.ownerWords().LinesReported(r.MachineID, s.physicalDevices()) {
+	if todo == "" || !s.ownerWords().LinesReported(r.MachineID, s.logicalHistory().PhysicalDevices()) {
 		s.agentDecisionSpoke(context.Background(), r, at, "")
 		return
 	}

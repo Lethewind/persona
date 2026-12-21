@@ -8,6 +8,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -233,21 +234,209 @@ func publishPrivate(path string, data []byte, replace, durable bool) error {
 	return os.Link(f.Name(), path)
 }
 
-// Pinned creates an HTTP/1.1 client that authenticates the hub by its SPKI hash.
-func Pinned(fp string) *http.Client { return tlsClient(pinnedTLSConfig(fp), directDial(nil), nil) }
-
-func pinnedTLSConfig(fp string) *tls.Config {
+// decodePin decodes a canonical 43-character unpadded base64url SHA-256 SPKI pin.
+func decodePin(fp string) ([sha256.Size]byte, bool) {
 	var want [sha256.Size]byte
 	encoding := base64.RawURLEncoding.Strict()
-	valid := len(fp) == encoding.EncodedLen(len(want))
-	if valid {
-		n, err := encoding.Decode(want[:], []byte(fp))
-		valid = err == nil && n == len(want)
+	if len(fp) != encoding.EncodedLen(len(want)) {
+		return want, false
+	}
+	n, err := encoding.Decode(want[:], []byte(fp))
+	return want, err == nil && n == len(want)
+}
+
+// ValidPin reports whether fp is a canonical 43-character unpadded base64url SHA-256 SPKI pin.
+func ValidPin(fp string) bool {
+	_, ok := decodePin(fp)
+	return ok
+}
+
+// MatchPin verifies cert's SPKI SHA-256 digest against any valid non-empty pin in pins using constant-time comparison.
+func MatchPin(cert *x509.Certificate, pins ...string) bool {
+	if cert == nil {
+		return false
+	}
+	got := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	matched := 0
+	for _, raw := range pins {
+		if raw == "" {
+			continue
+		}
+		want, ok := decodePin(raw)
+		if !ok {
+			continue
+		}
+		matched |= subtle.ConstantTimeCompare(got[:], want[:])
+	}
+	return matched == 1
+}
+
+// ApplyPinAnnouncement applies an authenticated (fp, fp_next) announcement from a hub or mesh peer.
+// It accepts announcedFP only when it matches curFP (updating fp_next) or curFPNext (promoting curFPNext -> fp).
+// Unknown announcedFP values are strictly rejected to prevent MITM pin downgrade or hijacking.
+// When curFP is a canonical SPKI pin, malformed announcedFP or non-empty malformed announcedFPNext leaves state unchanged.
+func ApplyPinAnnouncement(curFP, curFPNext, announcedFP, announcedFPNext string) (fp, fpNext string, changed bool) {
+	curFP = strings.TrimSpace(curFP)
+	curFPNext = strings.TrimSpace(curFPNext)
+	announcedFP = strings.TrimSpace(announcedFP)
+	announcedFPNext = strings.TrimSpace(announcedFPNext)
+	if curFP == "" || announcedFP == "" {
+		return curFP, curFPNext, false
+	}
+	if ValidPin(curFP) {
+		if !ValidPin(announcedFP) {
+			return curFP, curFPNext, false
+		}
+		if announcedFPNext != "" && !ValidPin(announcedFPNext) {
+			return curFP, curFPNext, false
+		}
+	}
+	if announcedFPNext == announcedFP {
+		announcedFPNext = ""
+	}
+	if subtle.ConstantTimeCompare([]byte(announcedFP), []byte(curFP)) == 1 {
+		return curFP, announcedFPNext, announcedFPNext != curFPNext
+	}
+	if curFPNext != "" && subtle.ConstantTimeCompare([]byte(announcedFP), []byte(curFPNext)) == 1 {
+		return curFPNext, announcedFPNext, true
+	}
+	return curFP, curFPNext, false
+}
+
+// PinContinues reports whether an incoming active pin newFP is authorized by an existing pairing's
+// (oldFP, oldFPNext). Unlike PinsIntersect, it is strictly unidirectional: an incoming {fp: unknown, fp_next: oldFP}
+// can never satisfy continuity against oldFP.
+func PinContinues(oldFP, oldFPNext, newFP string) bool {
+	oldFP = strings.TrimSpace(oldFP)
+	oldFPNext = strings.TrimSpace(oldFPNext)
+	newFP = strings.TrimSpace(newFP)
+	if oldFP == "" {
+		return newFP == ""
+	}
+	if newFP == "" {
+		return false
+	}
+	if len(oldFP) == len(newFP) && subtle.ConstantTimeCompare([]byte(oldFP), []byte(newFP)) == 1 {
+		return true
+	}
+	if oldFPNext != "" && len(oldFPNext) == len(newFP) && subtle.ConstantTimeCompare([]byte(oldFPNext), []byte(newFP)) == 1 {
+		return true
+	}
+	return false
+}
+
+// PinsIntersect reports whether the non-empty pin sets {a1, a2} and {b1, b2} share a pin (or are both empty).
+func PinsIntersect(a1, a2, b1, b2 string) bool {
+	var as, bs []string
+	for _, p := range []string{strings.TrimSpace(a1), strings.TrimSpace(a2)} {
+		if p != "" {
+			as = append(as, p)
+		}
+	}
+	for _, p := range []string{strings.TrimSpace(b1), strings.TrimSpace(b2)} {
+		if p != "" {
+			bs = append(bs, p)
+		}
+	}
+	if len(as) == 0 && len(bs) == 0 {
+		return true
+	}
+	if len(as) == 0 || len(bs) == 0 {
+		return false
+	}
+	matched := 0
+	for _, a := range as {
+		for _, b := range bs {
+			if len(a) == len(b) {
+				matched |= subtle.ConstantTimeCompare([]byte(a), []byte(b))
+			}
+		}
+	}
+	return matched == 1
+}
+
+// Pinned creates an HTTP/1.1 client that authenticates the hub by its SPKI hash(es).
+func Pinned(fp string, fpNext ...string) *http.Client {
+	pins := append([]string{fp}, fpNext...)
+	return tlsClient(PinnedTLSConfig(pins...), directDial(nil), nil)
+}
+
+// PinnedLive creates an HTTP/1.1 client whose TLS handshake verifies the hub leaf SPKI against a
+// live (fp, fp_next) pin pair, together with an apply function that validates authenticated
+// announcements via ApplyPinAnnouncement, updates the live pins, closes idle pooled connections
+// when the active pin promotes, and reports the updated (fp, fpNext, changed).
+func PinnedLive(fp, fpNext string) (client *http.Client, apply func(announcedFP, announcedFPNext string) (newFP, newFPNext string, changed bool)) {
+	fp = strings.TrimSpace(fp)
+	fpNext = strings.TrimSpace(fpNext)
+	if fpNext == fp || (ValidPin(fp) && fpNext != "" && !ValidPin(fpNext)) {
+		fpNext = ""
+	}
+	var pins livePins
+	pins.set(fp, fpNext)
+	client = tlsClient(livePinnedTLSConfig(pins.get), directDial(nil), nil)
+	var applyMu sync.Mutex
+	apply = func(announcedFP, announcedFPNext string) (string, string, bool) {
+		applyMu.Lock()
+		defer applyMu.Unlock()
+		curFP, curFPNext := pins.get()
+		nextFP, nextFPNext, changed := ApplyPinAnnouncement(curFP, curFPNext, announcedFP, announcedFPNext)
+		if !changed {
+			return curFP, curFPNext, false
+		}
+		pins.set(nextFP, nextFPNext)
+		pinRemoved := nextFP != curFP || (curFPNext != "" && curFPNext != nextFP && curFPNext != nextFPNext)
+		if pinRemoved {
+			client.CloseIdleConnections()
+		}
+		return nextFP, nextFPNext, true
+	}
+	return client, apply
+}
+
+// PinnedTLSConfig returns a TLS config verifying the server leaf SPKI against any valid non-empty pin in pins.
+func PinnedTLSConfig(pins ...string) *tls.Config {
+	var wants [][sha256.Size]byte
+	for _, raw := range pins {
+		if raw == "" {
+			continue
+		}
+		if want, ok := decodePin(raw); ok {
+			wants = append(wants, want)
+		}
 	}
 	return &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"},
-		InsecureSkipVerify: true, // the pin below is the check
+		InsecureSkipVerify: true, // the pin check below authenticates the peer
 		VerifyConnection: func(cs tls.ConnectionState) error {
-			if !valid || len(cs.PeerCertificates) == 0 || sha256.Sum256(cs.PeerCertificates[0].RawSubjectPublicKeyInfo) != want {
+			if len(wants) == 0 || len(cs.PeerCertificates) == 0 {
+				return errPin
+			}
+			got := sha256.Sum256(cs.PeerCertificates[0].RawSubjectPublicKeyInfo)
+			matched := 0
+			for _, want := range wants {
+				matched |= subtle.ConstantTimeCompare(got[:], want[:])
+			}
+			if matched != 1 {
+				return errPin
+			}
+			return nil
+		}}
+}
+
+func pinnedTLSConfig(pins ...string) *tls.Config {
+	return PinnedTLSConfig(pins...)
+}
+
+// livePinnedTLSConfig evaluates the live active/staged pins on each TLS handshake so long-lived links
+// can open new streams seamlessly across SPKI rotation commits without reconnecting.
+func livePinnedTLSConfig(get func() (fp, fpNext string)) *tls.Config {
+	return &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"},
+		InsecureSkipVerify: true, // the pin check below authenticates the peer
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
+				return errPin
+			}
+			fp, fpNext := get()
+			if !MatchPin(cs.PeerCertificates[0], fp, fpNext) {
 				return errPin
 			}
 			return nil
@@ -353,14 +542,28 @@ func directDial(onConn func(net.Conn)) func(context.Context, string, string) (ne
 // hubTLSConfig gives a configured pin precedence over system trust.
 func hubTLSConfig(c *Config) *tls.Config {
 	if c.FP != "" {
-		return pinnedTLSConfig(c.FP)
+		return PinnedTLSConfig(c.FP, c.FPNext)
+	}
+	return systemTLSConfig()
+}
+
+func hubTLSConfigLive(c *Config, pins *livePins) *tls.Config {
+	if c.FP != "" {
+		if pins != nil {
+			return livePinnedTLSConfig(pins.get)
+		}
+		return PinnedTLSConfig(c.FP, c.FPNext)
 	}
 	return systemTLSConfig()
 }
 
 // hubClient applies the same hub identity check on direct and CONNECT routes.
 func hubClient(c *Config, p *url.URL, onConn func(net.Conn)) *http.Client {
-	cfg := hubTLSConfig(c)
+	return hubClientLive(c, p, onConn, nil)
+}
+
+func hubClientLive(c *Config, p *url.URL, onConn func(net.Conn), pins *livePins) *http.Client {
+	cfg := hubTLSConfigLive(c, pins)
 	if p != nil {
 		return tlsClient(cfg, proxyDial(p, onConn), nil)
 	}

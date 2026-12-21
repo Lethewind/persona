@@ -42,28 +42,38 @@ func (s *Service) taskActivityNow() time.Time {
 
 // Register before the final activity read so input cannot fall between the read
 // and the cancellable RPC. No storage or fleet mutex is held across the stop.
-func (s *Service) retirementContext(ctx context.Context, machine, session string) (context.Context, func()) {
+func (s *Service) retirementContext(ctx context.Context, machine string, sessions ...string) (context.Context, func()) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	r := &taskRetirement{cancel: cancel}
-	b, key := &s.taskActivity, runtimeListID(machine, session)
+	r, b, keys := &taskRetirement{cancel: cancel}, &s.taskActivity, make([]string, 0, len(sessions))
 	b.mu.Lock()
 	if b.retiring == nil {
 		b.retiring = map[string]map[*taskRetirement]struct{}{}
 	}
-	if b.retiring[key] == nil {
-		b.retiring[key] = map[*taskRetirement]struct{}{}
+	for _, sid := range sessions {
+		if sid == "" {
+			continue
+		}
+		key := runtimeListID(machine, sid)
+		if b.retiring[key] == nil {
+			b.retiring[key] = map[*taskRetirement]struct{}{}
+		}
+		b.retiring[key][r], keys = struct{}{}, append(keys, key)
 	}
-	b.retiring[key][r] = struct{}{}
 	b.mu.Unlock()
-	if s.sessionActivityReason(ctx, machine, session, s.taskActivityNow()) != "" {
-		cancel()
+	for _, sid := range sessions {
+		if sid != "" && s.sessionActivityReason(ctx, machine, sid, s.taskActivityNow()) != "" {
+			cancel()
+			break
+		}
 	}
 	return ctx, func() {
 		cancel()
 		b.mu.Lock()
-		delete(b.retiring[key], r)
-		if len(b.retiring[key]) == 0 {
-			delete(b.retiring, key)
+		for _, key := range keys {
+			delete(b.retiring[key], r)
+			if len(b.retiring[key]) == 0 {
+				delete(b.retiring, key)
+			}
 		}
 		b.mu.Unlock()
 	}
@@ -228,7 +238,7 @@ func (s *Service) taskCloseActivitySnapshotErrorExcept(t Todo, now time.Time, ex
 
 // taskCloseInteractionPending checks the cached node state and the hub's interaction registry at the close boundary.
 func (s *Service) taskCloseInteractionPending(machine, session string) bool {
-	if c, ok := s.nodeSessionNoDB(machine, session); ok && (c.PendingInteractions > 0 || c.State == proto.StateNeedsYou) {
+	if c, ok := s.logicalHistory().NodeSessionNoDB(machine, session); ok && (c.PendingInteractions > 0 || c.State == proto.StateNeedsYou) {
 		return true
 	}
 	s.fleet.mu.Lock()

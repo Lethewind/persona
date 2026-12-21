@@ -98,6 +98,8 @@ struct NewAgentDefaultFolderTests {
         launchersJSON: String = #"{"launchers":[{"name":"claude"}]}"#,
         sessions: [Session] = [],
         savedCwd: String? = nil,
+        statJSON: String? = nil,
+        refuseStart: Bool = false,
         appearance: ColorScheme = .light,
         shotName: String? = nil
     ) async throws -> [RenderedElement] {
@@ -131,7 +133,15 @@ struct NewAgentDefaultFolderTests {
         let hub = FakeHub()
         hub.on("GET", "/api/v1/machines/\(machine.id)/launchers", json: launchersJSON)
         hub.on("GET", "/api/v1/machines/\(machine.id)/dirs", json: dirsJSON)
+        if let statJSON { hub.on("GET", "/api/v1/machines/\(machine.id)/stat", json: statJSON) }
         hub.on("GET", "/api/v1/workspaces", json: #"{"workspaces":[]}"#)
+
+        if refuseStart {
+            hub.on("POST", "/api/v1/sessions") { _ in
+                throw APIError(status: 400, message: "Choose another folder",
+                               fields: ["code": "directory_missing", "delivered": "none"])
+            }
+        }
 
         let stateDir = FileManager.default.temporaryDirectory.appending(path: "new-agent-default-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: stateDir) }
@@ -146,7 +156,7 @@ struct NewAgentDefaultFolderTests {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let root = NewChatView { _ in }
+        let root = NewChatView(initialPrompt: refuseStart ? "Review the release notes" : "") { _ in }
             .environment(model)
             .environment(\.colorScheme, appearance)
         window.rootViewController = UIHostingController(rootView: root)
@@ -175,7 +185,39 @@ struct NewAgentDefaultFolderTests {
             window.layoutIfNeeded()
             elements = windowElements(in: window)
         }
-        if let shotName {
+        if refuseStart {
+            let start = try #require(elements.first { $0.traits.contains(.button) && $0.label == startTitle })
+            try #require(start.object.accessibilityActivate())
+            for _ in 0..<40 {
+                try await Task.sleep(for: .milliseconds(50))
+                window.layoutIfNeeded()
+                elements = windowElements(in: window)
+                if elements.contains(where: { $0.id == "newChat.error" }) { break }
+            }
+            #expect(hub.sent("POST", "/api/v1/sessions").count == 1)
+            #expect(defaults.string(forKey: "cwd.\(machine.id)") == nil)
+            if let shotName { shot(window, shotName) }
+            // Read the request after a real second tap. The first-message
+            // field can be below the fold on a smaller iPhone.
+            let alternate = try #require(elements.first { $0.traits.contains(.button) && $0.label.contains("recovered") })
+            try #require(alternate.object.accessibilityActivate())
+            try await Task.sleep(for: .milliseconds(150))
+            window.layoutIfNeeded()
+            let retry = try #require(windowElements(in: window).first { $0.traits.contains(.button) && $0.label == startTitle })
+            hub.on("POST", "/api/v1/sessions", json: #"{"session":{"machine_id":"removed","session_id":"new","title":"Started","cwd":"/work/recovered","status":"idle","state":"idle"}}"#)
+            try #require(retry.object.accessibilityActivate())
+            for _ in 0..<40 {
+                try await Task.sleep(for: .milliseconds(50))
+                if hub.sent("POST", "/api/v1/sessions").count == 2 { break }
+            }
+            let requests = hub.sent("POST", "/api/v1/sessions")
+            try #require(requests.count == 2)
+            let body = try #require(requests.last?.body)
+            let sent = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            #expect(sent["cwd"] as? String == "/work/recovered")
+            #expect(sent["name_hint"] as? String == "Review the release notes")
+        }
+        if !refuseStart, let shotName {
             shot(window, shotName)
         }
         return elements.map {
@@ -209,6 +251,65 @@ struct NewAgentDefaultFolderTests {
     }
 
     // MARK: - Rendered NewChatView regression tests (failed before fix, pass after)
+
+    @Test func deletedAfterOpeningKeepsTheDraftAndRequiresAnotherFolder() async throws {
+        let machine = try decodeMachine(id: "removed", name: "Work Mac", home: "/home/alice")
+        let elements = try await renderNewChat(
+            machine: machine,
+            dirsJSON: #"{"path":"/home/alice","entries":[],"recent":[{"path":"/work/old","name":"old"},{"path":"/work/recovered","name":"recovered"}]}"#,
+            savedCwd: "/work/old", refuseStart: true, shotName: "missing-at-dispatch"
+        )
+        #expect(elements.contains { $0.id == "newChat.error" })
+        #expect(!elements.contains { $0.id == "newChat.directory" && $0.label.contains("old") })
+        #expect(elements.contains { $0.button && $0.label == String(localized: "Start Chat") && !$0.enabled })
+    }
+
+    @Test func missingRememberedFolderDoesNotOverrideLiveRecentDirectory() async throws {
+        let machine = try decodeMachine(id: "stale", name: "Work Mac", home: "/home/alice")
+        for appearance in [ColorScheme.light, .dark] {
+            let elements = try await renderNewChat(
+                machine: machine,
+                dirsJSON: #"{"path":"/home/alice","entries":[],"recent":[{"path":"/home/alice/project","name":"project"}]}"#,
+                savedCwd: "/home/alice/gone",
+                statJSON: #"{"stats":[{"path":"/home/alice/gone","kind":"missing","missing_confirmed":true}]}"#,
+                appearance: appearance,
+                shotName: "recovered-\(appearance == .dark ? "dark" : "light")"
+            )
+            let folder = try #require(elements.first { $0.id == "newChat.directory" })
+            #expect(folder.label.contains("project"))
+            #expect(!folder.label.contains("gone"))
+            #expect(elements.contains { $0.button && $0.label == String(localized: "Start Chat") && $0.enabled })
+        }
+    }
+
+    @Test func missingSessionFolderFallsBackToHome() async throws {
+        let machine = try decodeMachine(id: "stale-history", name: "Work Mac", home: "/home/alice")
+        let session = try decodeSession(machineID: machine.id, sessionID: "old", cwd: "/old")
+        let elements = try await renderNewChat(
+            machine: machine,
+            dirsJSON: #"{"path":"/home/alice","entries":[],"recent":[]}"#,
+            sessions: [session],
+            statJSON: #"{"stats":[{"path":"/old","kind":"file"}]}"#
+        )
+        #expect(elements.first { $0.id == "newChat.directory" }?.label.contains("alice") == true)
+    }
+
+    @Test func ambiguousStatDoesNotForgetRememberedFolder() async throws {
+        let machine = try decodeMachine(id: "unconfirmed", name: "Work Mac", home: "/home/alice")
+        let elements = try await renderNewChat(
+            machine: machine,
+            dirsJSON: #"{"path":"/home/alice","entries":[],"recent":[]}"#,
+            savedCwd: "/remembered",
+            statJSON: #"{"stats":[{"path":"/remembered","kind":"missing"},{"path":"/other","kind":"file"}]}"#
+        )
+        #expect(elements.first { $0.id == "newChat.directory" }?.label.contains("remembered") == true)
+    }
+
+    @Test func cacheFoldersAreNeverImplicitProjectDefaults() {
+        #expect(NewAgentStart.usableProjectFolder("/home/me/.cache/run/tmp") == nil)
+        #expect(NewAgentStart.usableProjectFolder("/home/me/.cache-repos/project") != nil)
+        #expect(NewAgentStart.validAbsoluteFolder("/home/me/.cache/run/tmp") != nil)
+    }
 
     @Test func newComputerWithoutRecentFoldersFallsBackToMachineHomeAndEnablesStart() async throws {
         let machine = try decodeMachine(id: "fresh", name: "Fresh Mac", home: "/home/alice")

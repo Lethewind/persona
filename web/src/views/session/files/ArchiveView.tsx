@@ -6,10 +6,9 @@ import { downloadHubFile, fetchWithAuth, useSignedURL } from "../../../lib/url-s
 import { ModuleFilePreview } from "../../../core/ModuleFilePreview";
 import {
   extOf,
-  markdownChunks,
-  simplifyHTML,
   type FileContent,
 } from "../../../lib/files";
+import { markdownChunks, simplifyHTML } from "../../../lib/markdown-doc";
 import {
   columns,
   prettyJSON,

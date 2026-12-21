@@ -1,7 +1,8 @@
 import { baseName, byAttention, stateOf } from "./format";
 import { summaryState, type ChildStates } from "./herdr-tree";
 import type { Machine, Session } from "./types";
-import { byWorkspacePin, workspaceKey, workspacePin, workspaceTarget, type HostWorkspace } from "./workspace-catalog";
+import { byWorkspacePin, workspacePin, type HostWorkspace } from "./workspace-catalog";
+import { workspaceKey, workspaceTarget } from "./workspace-catalog-more";
 import { isAtsTaskSession, sessionHost } from "./agent-groups";
 import { directoryKey } from "./workspace-directory";
 import {

@@ -1,74 +1,13 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/prompts"
 )
-
-func TestContextDeltaTopicRows(t *testing.T) {
-	for _, tc := range []struct{ language, trailer1, trailer2 string }{
-		{"zh-Hans", "（另有 1 项未列出）", "（另有 2 项未列出）"},
-		{"English", "(+1 more omitted)", "(+2 more omitted)"},
-		{"日本語", "（ほか 1 件省略）", "（ほか 2 件省略）"},
-	} {
-		t.Run(tc.language, func(t *testing.T) {
-			entries := []prompts.ConversationTopicEntry{{Status: "needs_action", Title: "Confirm trip dates"}}
-			for i := range 5 {
-				entries = append(entries, prompts.ConversationTopicEntry{
-					Status: "resolved", Title: fmt.Sprintf("Unchanged topic %d", i),
-					Detail: strings.Repeat("Retained details. ", 6),
-				})
-			}
-			render := func(entries []prompts.ConversationTopicEntry, omitted int) string {
-				return prompts.RenderConversationTopicsSnapshot(prompts.ConversationTopicsSnapshot{
-					Language: tc.language, Entries: entries, Omitted: omitted,
-				})
-			}
-			before := render(entries, 1)
-			_, seen := contextDelta(nil, before)
-			newTopic := prompts.ConversationTopicEntry{Status: "needs_action", Title: "Reserve train tickets"}
-			after := render(append([]prompts.ConversationTopicEntry{newTopic}, entries...), 2)
-			block, seen := contextDelta(seen, after)
-			whole := deltaBlock(after)
-			if !strings.Contains(block, rowsMark) || !strings.Contains(block, newTopic.Title) ||
-				!strings.Contains(block, tc.trailer2) || strings.Contains(block, tc.trailer1) ||
-				strings.Contains(block, rowsRemoved) || strings.Contains(block, rowsOrder) ||
-				strings.Contains(block, "Unchanged topic") || strings.Contains(block, "Confirm trip dates") {
-				t.Fatalf("expected only the new topic and changed count:\n%s", block)
-			}
-			if len(block)*2 >= len(whole) {
-				t.Fatalf("expected at least half the bytes saved, got %d vs %d", len(block), len(whole))
-			}
-			t.Logf("new topic and count change: %d vs %d rendered bytes", len(block), len(whole))
-
-			entries[0].Status = "resolved"
-			entries[0].Detail = "Confirmed with the group"
-			block, _ = contextDelta(seen, render(entries, 0))
-			_, previousRows := sectionRows(after)
-			removed := rowsRemoved + strings.Join([]string{
-				strings.TrimPrefix(previousRows[0], "  - "),
-				strings.TrimPrefix(previousRows[1], "  - "),
-				tc.trailer2,
-			}, "；") + "）"
-			if !strings.Contains(block, removed) || !strings.Contains(block, "Confirm trip dates — Confirmed with the group") ||
-				strings.Contains(block, "Unchanged topic") {
-				t.Fatalf("expected the changed topic, removal of old rows and removal of the omitted count:\n%s", block)
-			}
-
-			duplicate := render(append(entries, entries[0]), 0)
-			malformed := strings.Replace(after, "  - "+tc.trailer2, "  - Unknown topic row", 1)
-			for _, snapshot := range []string{duplicate, malformed, render(entries[:1], 0)} {
-				block, _ := contextDelta(seen, snapshot)
-				if want := deltaBlock(snapshot); block != want {
-					t.Fatalf("expected whole topic section:\n%s\nwant\n%s", block, want)
-				}
-			}
-		})
-	}
-}
 
 func TestTurnContextConversationTopicsIncrementalAndCompaction(t *testing.T) {
 	for _, tc := range []struct {

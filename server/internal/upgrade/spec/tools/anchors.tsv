@@ -1,0 +1,25 @@
+area	file	symbol	meaning
+phases	internal/upgrade/install_state.go	preFencePhases	pre-commit phases from which rollback may start
+phases	internal/upgrade/install_state.go	prepared\s*=|quiesced\s*=|rollingBack\s*=|mayCommit\s*=|committed\s*=|commitUnknown\s*=|recoveryBlocked\s*=|resolved\s*=	finite journal phase vocabulary
+verdict	internal/upgrade/install_state.go	func \(r installRecord\) rollbackVerdict	rollback direction verdict and fence block
+claim-b1	internal/upgrade/install_state.go	func \(s InstallState\) ClaimRollback	lock-first controlled claim (B1)
+rollback-b3	internal/upgrade/install_state.go	func \(s InstallState\) RollbackPrograms	restore plus resolved+receipt write
+fence	internal/upgrade/install_state.go	func \(s InstallState\) markCutoverMayCommit	durable commit-fence crossing
+commit	internal/upgrade/install_state.go	func \(s InstallState\) RecordCommitted	all-track commit record
+unknown	internal/upgrade/install_state.go	func \(s InstallState\) RecordCommitUnknown	post-fence unknown outcome retained
+resolve	internal/upgrade/install_state.go	func \(s InstallState\) Resolve	commit-side resolution clears marker
+pending-path	internal/update/install.go	func PendingPath	pending.json path
+restore-all	internal/update/install.go	func RestoreAll	rollback program restoration
+watch-b1	internal/update/watch.go	func Watch	watchdog deadline driver
+watch-rename	internal/update/watch.go	func claimedPath	pending.json.watch rename target
+watch-unclaim-b2	internal/update/watch.go	func Unclaim	watch -> pending restore before phase branch
+watch-rolled-back	internal/update/watch.go	RolledBackPath	rollback history marker
+identity-b3	internal/update/restore_identity.go	func VerifyRestoredGroup	SHA-256 restored-group identity proof
+reconcile-b3	internal/upgrade/retired_rollback.go	func ReconcileNoAttemptPending	strict retired-rollback evidence gate
+hub-boot-b2	internal/hub/selfupdate.go	update\.Unclaim\(update\.PendingPath	B2 Unclaim ordered ahead of committed branch
+hub-boot-test	internal/hub/selfupdate.go	func BootRecoveryForTest	real boot recovery entry used by drills
+hub-prepare	internal/hub/selfupdate_cutover.go	func \(u \*updater\) prepareControlled	BeginCutover save callback wiring
+hubcli-claim-b1	internal/hubcli/updatewatch.go	func claimWatchRollback	watchdog atomic claim before rename
+builtin-admit	internal/upgrade/builtin.go	func \(s InstallState\) AdmitBuiltin	new Hub track writer admission
+manager-admit	internal/managerupdate/controlled.go	func AdmitManagerStartup	Solo manager startup admission/block
+guardian-prev	internal/managerupdate/transaction.go	previous_restored	Guardian previous_restored receipt

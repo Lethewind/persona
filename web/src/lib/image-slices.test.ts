@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   chooseSlices,
   fittingPrefix,
-  LONG_RATIO,
   MIN_SLICE_SHORT,
   planSlices,
   shortSides,
@@ -18,34 +17,71 @@ const MAX = 1600;
 const LIMITS = { max_side: MAX, image_bytes: 3_750_000 };
 const ROOM = { count: 20, bytes: 31 * 1024 * 1024 };
 
+describe("slice constants", () => {
+  it("keeps the overlap and budget floor", () => {
+    expect([SLICE_OVERLAP, MIN_SLICE_SHORT]).toEqual([48, 720]);
+  });
+});
+
 describe("shouldSlice", () => {
-  it("keeps the shared thresholds", () => {
-    expect([LONG_RATIO, SLICE_OVERLAP, MIN_SLICE_SHORT]).toEqual([2, 48, 720]);
+  // The exact cross-client parity table (#36170), checked with max_side = 1600 on web and Android.
+  const notSliced: [number, number][] = [
+    [1800, 850], // moderate landscape diagram, 2.12:1
+    [2000, 900], // landscape diagram, 2.22:1
+    [2560, 1080], // ultrawide screenshot, 2.37:1
+    [3200, 1200], // wide diagram, 2.67:1 but only 3:1-wide gate and 600 px floor
+    [1080, 2400], // moderate tall capture, 2.22:1
+    [1080, 2600], // tall capture, 2.41:1, still under 2.5
+    [400, 2000], // narrow strip, but scaled long side 2000 < 2400 gain floor
+  ];
+  const sliced: [number, number, number][] = [
+    [1080, 3000, 2], // true scrolling capture, 2.78:1
+    [1080, 8400, 6], // long scrolling capture
+    [2160, 6000, 3], // high-resolution tall capture, s0 = 1600
+    [4000, 1000, 3], // extreme wide panorama, 4:1
+    [400, 3200, 3], // narrow strip; overlap-aware geometry needs three (two cover only 3152 px)
+  ];
+
+  it.each(notSliced)("does not slice %s × %s", (width, height) => {
+    expect(shouldSlice(width, height, MAX)).toBe(false);
   });
 
-  it("cuts only a picture more than twice as long as it is wide", () => {
-    expect(shouldSlice(1000, 2000, MAX)).toBe(false); // exactly 2:1
-    expect(shouldSlice(2000, 1000, MAX)).toBe(false);
-    expect(shouldSlice(1000, 2001, MAX)).toBe(true);
-    expect(shouldSlice(2001, 1000, MAX)).toBe(true);
+  it.each(sliced)("slices %s × %s into %s ranges at s0", (width, height, expectedSlices) => {
+    expect(shouldSlice(width, height, MAX)).toBe(true);
+    const short = Math.min(width, height);
+    const long = Math.max(width, height);
+    const s0 = Math.min(short, MAX);
+    expect(sliceRanges(long, short, s0, MAX)).toHaveLength(expectedSlices);
   });
 
-  it("leaves a strip that is already within max_side once its short side is", () => {
-    expect(shouldSlice(700, 1500, MAX)).toBe(false);
-    expect(shouldSlice(300, 1600, MAX)).toBe(false);
-    expect(shouldSlice(300, 1601, MAX)).toBe(true);
+  it("draws the orientation-aware aspect line exactly (2.5:1 tall, 3:1 wide)", () => {
+    // Tall: use a smaller max_side so the 600 px gate (a 2.0:1 floor there) does not bind first. Exactly 2.5:1 is
+    // not past the gate; one more pixel is.
+    expect(shouldSlice(1000, 2500, 1200)).toBe(false); // 2*2500 == 5*1000
+    expect(shouldSlice(1000, 2501, 1200)).toBe(true); // 2*2501 > 5*1000
+    // Wide: at max_side 1600 the 3:1 aspect gate is the binding one. Exactly 3:1 is not past it; one more pixel is.
+    expect(shouldSlice(3000, 1000, MAX)).toBe(false); // long == 3*short
+    expect(shouldSlice(3001, 1000, MAX)).toBe(true);
+  });
+
+  it("uses the 600 px whole-image readability line exactly", () => {
+    // 1080 × 2880 scales the whole picture to 1600 long, so its short side is exactly 600 px: it stays intact.
+    expect(shouldSlice(1080, 2880, MAX)).toBe(false); // short*maxSide == 600*long
+    expect(shouldSlice(1080, 2881, MAX)).toBe(true); // just under 600 px when scaled whole
+  });
+
+  it("uses the 1.5× max_side minimum-gain line exactly (2400 px at max_side 1600)", () => {
+    // A 400 px-wide strip at 2400 long has scaled long side exactly 2400: gain gate passes (inclusive).
+    expect(shouldSlice(400, 2399, MAX)).toBe(false); // 1601–2399 band must stay intact
+    expect(shouldSlice(400, 2400, MAX)).toBe(true);
   });
 
   it("leaves ordinary photos and screens alone", () => {
     expect(shouldSlice(4032, 3024, MAX)).toBe(false);
-    expect(shouldSlice(1170, 2532, MAX)).toBe(true); // a phone screenshot is long (2.16:1)
+    expect(shouldSlice(1170, 2532, MAX)).toBe(false); // 2.16:1 phone screenshot, under the tall 2.5 gate
     expect(shouldSlice(1080, 2160, MAX)).toBe(false); // 2:1
     expect(shouldSlice(0, 4000, MAX)).toBe(false);
-  });
-
-  it("scales the short side down to max_side before comparing", () => {
-    // 4000 × 9000: s0 = 1600, k = 0.4, the long side 3600 > 1600
-    expect(shouldSlice(4000, 9000, MAX)).toBe(true);
+    expect(shouldSlice(1080, 8400, 0)).toBe(false);
   });
 });
 
@@ -215,5 +251,14 @@ describe("chooseSlices", () => {
     const { encode, calls } = encoder(() => 300);
     expect(await chooseSlices(8400, 1080, LIMITS, ROOM, encode)).toMatchObject({ kind: "all", total: 6 });
     expect(calls[0]).toEqual({ width: 1600, height: 1080, quality: 0.75 });
+  });
+
+  it("keeps the budget engine able to return a single piece at the narrowest side", async () => {
+    // 1080 × 2300 at 720 wide is one 720 × 1533 piece. The gate (#36170) no longer routes this geometry here, but the
+    // planner's one-piece result is still what an already-planned/restored single piece resolves through.
+    const { encode, calls } = encoder(() => 300);
+    const choice = await chooseSlices(1080, 2300, LIMITS, { count: 1, bytes: ROOM.bytes }, encode);
+    expect(choice).toMatchObject({ kind: "all", total: 1 });
+    expect(calls).toEqual([{ width: 720, height: 1533, quality: 0.6 }]);
   });
 });

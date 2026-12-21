@@ -164,8 +164,8 @@ struct TerminalPanel: View {
         }
         .onChange(of: sizeMode) { _, mode in feed.setWantsControl(mode == "phone", model) }
         #if os(iOS)
-        .onChange(of: nativeVT) { _, enabled in
-            feed.setWantsNativeVT(TerminalPrefs.nativeVTRequested(stored: enabled), model)
+        .onChange(of: nativeVT) { _, _ in
+            feed.setWantsNativeVT(TerminalPrefs.nativeVTRequested(stored: DeviceFeatureChannel.on(TerminalPrefs.nativeVT, feature: DeviceFeatureChannel.nativeTerminal)), model)
         }
         #endif
         .photosPicker(isPresented: $pickingPhotos, selection: $photoPicks, maxSelectionCount: 10,
@@ -195,7 +195,7 @@ struct TerminalPanel: View {
             if feed.key != key { feed = TerminalFeed(key: key) }
             feed.wantsControl = sizeMode == "phone"
             #if os(iOS)
-            feed.wantsNativeVT = TerminalPrefs.nativeVTRequested(stored: nativeVT)
+            feed.wantsNativeVT = TerminalPrefs.nativeVTRequested(stored: DeviceFeatureChannel.on(TerminalPrefs.nativeVT, feature: DeviceFeatureChannel.nativeTerminal))
             #endif
             #if DEBUG
             // `-terminalPages N`: load N pages of history once the screen is there (what scrolling up does).

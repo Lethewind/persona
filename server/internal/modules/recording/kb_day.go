@@ -316,12 +316,6 @@ func (s *Recordings) dayRecapTodoNotes(ctx context.Context, loc *time.Location, 
 	return func(a recordingwire.MinutesAction) string {
 		clock := rec.StartedAt.Add(time.Duration(a.At * float64(time.Second))).In(loc).Format("15:04")
 		notes := i18n.T(l, "assistant-day-recap.todo_notes", i18n.Args{"day": day, "clock": clock})
-		if a.By != "" {
-			notes += "\n" + i18n.T(l, "assistant-minutes.todo_by", i18n.Args{"by": a.By})
-		}
-		if link != "" {
-			notes += "\n" + link
-		}
-		return notes
+		return actionNotes(l, notes, a.By, link)
 	}
 }

@@ -11393,6 +11393,10 @@
       "value": "未対応のドロップ項目です"
     },
     {
+      "name": "composer_drop_limit_reached",
+      "value": "下書きがいっぱいです。文字を減らすと追加できます"
+    },
+    {
       "name": "health_kit_sync_title",
       "value": "Huawei Health 連携"
     },
@@ -11627,6 +11631,14 @@
     {
       "name": "conversation_layout_hidden",
       "value": "非表示"
+    },
+    {
+      "name": "conversation_layout_background_fold",
+      "value": "折りたたむ"
+    },
+    {
+      "name": "conversation_layout_background_activity_hint",
+      "value": "バックグラウンドのラウンドを1行に折りたたむか、すべて展開します。"
     },
     {
       "name": "conversation_layout_prompt_shortcuts",
@@ -14215,6 +14227,282 @@
     {
       "name": "agent_launch_discard_hint",
       "value": "破棄すると、この失敗した起動と未送信のメッセージ・添付ファイルが削除されます。"
+    },
+    {
+      "name": "perm_mode_default",
+      "value": "リクエストごとに確認"
+    },
+    {
+      "name": "perm_mode_auto",
+      "value": "自動レビュー"
+    },
+    {
+      "name": "perm_mode_bypass",
+      "value": "フルアクセス"
+    },
+    {
+      "name": "perm_mode_accept_edits",
+      "value": "編集を自動承認"
+    },
+    {
+      "name": "perm_mode_plan",
+      "value": "プランのみ"
+    },
+    {
+      "name": "perm_desc_default",
+      "value": "Agent 組み込みの確認モードに従います。"
+    },
+    {
+      "name": "perm_desc_auto",
+      "value": "Agent 組み込みの自動レビューに従います。"
+    },
+    {
+      "name": "perm_desc_bypass",
+      "value": "Agent 組み込みのフルアクセスモードで確認なしに実行します。"
+    },
+    {
+      "name": "perm_desc_accept_edits",
+      "value": "Agent 組み込みのモードに従い、ファイル編集を自動承認します。"
+    },
+    {
+      "name": "perm_desc_plan",
+      "value": "読み取り専用のプランモードです。ファイルは変更されません。"
+    },
+    {
+      "name": "perm_source_agent_default",
+      "value": "「Agent の既定の権限」から"
+    },
+    {
+      "name": "perm_source_role",
+      "value": "ロールの権限から"
+    },
+    {
+      "name": "perm_source_task",
+      "value": "タスクの上書き設定から"
+    },
+    {
+      "name": "perm_source_model_config",
+      "value": "モデル設定から"
+    },
+    {
+      "name": "perm_source_safety_boundary",
+      "value": "読み取り専用の安全境界により制限"
+    },
+    {
+      "name": "perm_source_launcher_default",
+      "value": "Agent の既定設定から"
+    },
+    {
+      "name": "perm_tool_permission",
+      "value": "ツール権限"
+    },
+    {
+      "name": "perm_role_label",
+      "value": "担当ロール"
+    },
+    {
+      "name": "perm_runtime_label",
+      "value": "実行環境"
+    },
+    {
+      "name": "perm_workspace_label",
+      "value": "ワークスペース"
+    },
+    {
+      "name": "perm_adjust_once",
+      "value": "今回のみ変更"
+    },
+    {
+      "name": "perm_adjust_done",
+      "value": "完了"
+    },
+    {
+      "name": "perm_adjusted_once",
+      "value": "このタスクのみ適用"
+    },
+    {
+      "name": "perm_use_default_once",
+      "value": "今回はリクエストごとに確認を使う"
+    },
+    {
+      "name": "perm_reason_readonly",
+      "value": "このタスクは読み取り専用のため、書き込み権限に切り替えられません。"
+    },
+    {
+      "name": "perm_reason_unsupported",
+      "value": "この実行環境は指定された権限モードに対応していません。"
+    },
+    {
+      "name": "perm_reason_blocked_dependency",
+      "value": "前提タスクが未完了のため保留されています。"
+    },
+    {
+      "name": "perm_changed_notice",
+      "value": "権限が変更されました。最新の内容を確認してから再承認してください。"
+    },
+    {
+      "name": "perm_preview_checking",
+      "value": "権限を確認しています…"
+    },
+    {
+      "name": "perm_preview_failed",
+      "value": "現在、権限を確認できませんでした。"
+    },
+    {
+      "name": "perm_preview_retry",
+      "value": "再確認"
+    },
+    {
+      "name": "perm_start_ready_only",
+      "value": "準備済みの {n} 件を開始"
+    },
+    {
+      "name": "perm_deferred_heading",
+      "value": "権限確認待ち（{n}）"
+    },
+    {
+      "name": "perm_deferred_badge",
+      "value": "保留中"
+    },
+    {
+      "name": "perm_all_blocked",
+      "value": "開始できるタスクはまだありません。上の権限案内を確認してください。"
+    },
+    {
+      "name": "perm_resume_button",
+      "value": "確認して残り {n} 件を開始"
+    },
+    {
+      "name": "perm_settings_agent_default_header",
+      "value": "Agent の既定の権限"
+    },
+    {
+      "name": "perm_settings_agent_default_row",
+      "value": "既定モード"
+    },
+    {
+      "name": "perm_settings_agent_default_caption",
+      "value": "新しい Agent と既定に従うロールに適用されます。各 Agent 組み込みの権限モードを使います。"
+    },
+    {
+      "name": "perm_settings_supervision_header",
+      "value": "確認リクエストの担当者"
+    },
+    {
+      "name": "perm_settings_supervision_row",
+      "value": "確認リクエストの扱い"
+    },
+    {
+      "name": "perm_supervision_main_only",
+      "value": "メインチャットのタスクは監督、その他はあなた"
+    },
+    {
+      "name": "perm_supervision_supervised",
+      "value": "監督付きタスクを先に処理、その他はあなた"
+    },
+    {
+      "name": "perm_supervision_all",
+      "value": "すべて監督が先に処理を試みる"
+    },
+    {
+      "name": "perm_supervision_off",
+      "value": "常に直接あなたに確認する"
+    },
+    {
+      "name": "perm_settings_roles_header",
+      "value": "ロールの権限"
+    },
+    {
+      "name": "perm_settings_role_follows",
+      "value": "既定に従う · {mode}"
+    },
+    {
+      "name": "perm_settings_role_exception",
+      "value": "例外"
+    },
+    {
+      "name": "perm_settings_role_stricter",
+      "value": "既定より厳格"
+    },
+    {
+      "name": "perm_settings_role_follow_default",
+      "value": "既定に従う"
+    },
+    {
+      "name": "perm_settings_role_readonly",
+      "value": "読み取り専用ロール"
+    },
+    {
+      "name": "perm_settings_persona_header",
+      "value": "Persona 自身の権限"
+    },
+    {
+      "name": "perm_settings_persona_unset",
+      "value": "未設定"
+    },
+    {
+      "name": "perm_settings_persona_unset_warning",
+      "value": "Persona 自身の既定の権限が未設定です。新しい Persona の会話のモードを選択してください。"
+    },
+    {
+      "name": "perm_settings_conflict",
+      "value": "他の端末で設定が変更されました。最新の値を読み込みました。"
+    },
+    {
+      "name": "perm_settings_save_failed",
+      "value": "権限設定を保存できませんでした。"
+    },
+    {
+      "name": "chat_long_image_note",
+      "value": "（長い画像を順番に {total} 枚に分割）"
+    },
+    {
+      "name": "chat_long_image_note_partial",
+      "value": "（長い画像を順番に {total} 枚に分割、最初の {attached} 枚のみ添付）"
+    },
+    {
+      "name": "chat_long_image_slices_badge",
+      "value": "{count} 枚"
+    },
+    {
+      "name": "main_background_to_notifications",
+      "value": "定期巡回とバックグラウンド更新を定期タスクへ分離"
+    },
+    {
+      "name": "main_background_to_notifications_hint",
+      "value": "既定ではオフ。オンにすると、確認済みの定期巡回・監督・定期タスク・通常の転送更新をメイン会話から「バックグラウンド活動」へ分離し、質問・承認・エラー・あなたの発言は残します。"
+    },
+    {
+      "name": "main_background_to_notifications_unconfirmed",
+      "value": "Persona サーバーがメイン会話の振り分け設定を確認できませんでした。再読み込みして再試行してください。"
+    },
+    {
+      "name": "background_activity_mark_seen",
+      "value": "既読にする"
+    },
+    {
+      "name": "background_activity_unseen_badge",
+      "value": "{count} 件未読"
+    },
+    {
+      "name": "background_activity_all_seen",
+      "value": "すべて確認済み"
+    },
+    {
+      "name": "perm_reason_unverified",
+      "value": "{machine} でリクエストされた権限を確認できませんでした。"
+    },
+    {
+      "name": "perm_unverified_confirm_note",
+      "value": "このコンピュータで実際にどの Agent が動くか、Persona では確認できません。確認すると、選択した権限で開始します。"
+    },
+    {
+      "name": "perm_unverified_confirm_action",
+      "value": "確認して{mode}で開始"
+    },
+    {
+      "name": "perm_unverified_confirmed_status",
+      "value": "確認済み：{mode}で開始します"
     }
   ]
 }

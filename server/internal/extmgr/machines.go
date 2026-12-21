@@ -62,9 +62,11 @@ type Machine struct {
 	// iphone, iphoneAt: the same for the iPhones it reaches (iphone.status, the extension iphone; iphone.go).
 	iphone   *proto.IPhone
 	iphoneAt time.Time
-	// desktop, desktopAt: the same for a Linux computer's VNC (desktop.status, the screen-share module; desktop.go).
+	// desktop, desktopAt: the same for a Linux or Windows computer's VNC (desktop.status, the screen-share module; desktop.go).
 	desktop   *proto.Desktop
 	desktopAt time.Time
+	// screenHelper: the Persona Screen install state for a Windows computer (desktop_helper.go).
+	screenHelper *screenHelperInstall
 	// streams are the manager's streams to its node (portStreams).
 	streams *streams.Mux
 	// noLockMu and cursorMu send computer.nolock and computer.cursor to the node one at a time (tellNoLock,
@@ -108,6 +110,22 @@ func (m *Machine) isOnline() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.online
+}
+
+// screenHelperReconnected ends the screen helper's check window and clears its retry state (desktop_helper.go) when
+// the computer comes back online: the node may report another helper now, and a new connection gets a new try, as the
+// manual install does.
+func (m *Machine) screenHelperReconnected() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := m.screenHelper
+	if st == nil {
+		return
+	}
+	st.CheckedKey, st.CheckedAt = "", time.Time{}
+	if st.State == "failed" || st.State == "unavailable" {
+		st.Attempts, st.NextTry, st.State, st.Err, st.Version = 0, time.Time{}, "", "", ""
+	}
 }
 
 // mcpWaitCapable is the target node's authenticated handshake promise to preserve call_id through a nested elicitation.
@@ -199,6 +217,7 @@ func (h *Manager) machinesNow() []*Machine {
 			m.listed.Store(&cfg)
 		}
 		m.mu.Lock()
+		wasOnline := m.online
 		m.info, m.online = h.switchedInfo(d.Info), d.Online
 		if d.Reachable {
 			m.peer = devicesPeer{d: h.opts.Devices, id: d.ID}
@@ -206,6 +225,11 @@ func (h *Manager) machinesNow() []*Machine {
 			m.peer = nil
 		}
 		m.mu.Unlock()
+		// Only a computer that comes back online gets a new try: the hub losing and regaining its peer while the
+		// computer stays online is not a reconnect.
+		if !wasOnline && m.online {
+			m.screenHelperReconnected()
+		}
 		if !d.Online {
 			h.cancelIPhoneFollowup(d.ID)
 		}

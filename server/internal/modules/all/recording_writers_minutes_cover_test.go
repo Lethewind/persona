@@ -252,7 +252,7 @@ func TestMinutesLongMeetingKeepsItsEnd(t *testing.T) {
 		}
 	}
 	at := func(line int) float64 { return u.Segments[line-1].Start }
-	if !slices.ContainsFunc(m.Decisions, func(d recordingwire.MinutesItem) bool { return d.At == at(441) && strings.Contains(d.Text, "12 ms") }) {
+	if !slices.ContainsFunc(m.Decisions, func(d recordingwire.MinutesPoint) bool { return d.At == at(441) && strings.Contains(d.Text, "12 ms") }) {
 		t.Errorf("decisions %+v", m.Decisions)
 	}
 	if !slices.ContainsFunc(m.Actions, func(a recordingwire.MinutesAction) bool {

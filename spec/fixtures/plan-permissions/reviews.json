@@ -1,0 +1,87 @@
+{
+  "cases": [
+    {
+      "name": "ready task with full target metadata",
+      "expected": {
+        "review": {
+          "permissions": [
+            {
+              "requested": "auto",
+              "effective": "bypassPermissions",
+              "source": "agent",
+              "revision": "rev-ready-1",
+              "allowed_modes": ["default", "auto", "bypassPermissions"],
+              "machine": "m-studio",
+              "role_id": "builder",
+              "role": "Builder",
+              "workspace": "/Users/me/app",
+              "launcher": "claude",
+              "host": "herdr",
+              "agent": "claude",
+              "model": "claude-sonnet"
+            }
+          ],
+          "ready_count": 1,
+          "blocked_count": 0
+        }
+      }
+    },
+    {
+      "name": "blocked task awaiting fallback override",
+      "expected": {
+        "review": {
+          "permissions": [
+            {
+              "requested": "bypassPermissions",
+              "effective": "",
+              "source": "agent",
+              "reason": "unsupported",
+              "revision": "rev-blocked-1",
+              "allowed_modes": ["default"],
+              "machine": "m-linux",
+              "workspace": "/code/service",
+              "launcher": "codex",
+              "agent": "codex"
+            }
+          ],
+          "ready_count": 0,
+          "blocked_count": 1
+        }
+      }
+    },
+    {
+      "name": "partial resume with empty slot for started task",
+      "expected": {
+        "review": {
+          "permissions": [
+            {
+              "requested": "",
+              "effective": "",
+              "source": "",
+              "revision": "",
+              "allowed_modes": [],
+              "machine": "",
+              "workspace": "",
+              "launcher": "",
+              "agent": ""
+            },
+            {
+              "requested": "default",
+              "effective": "default",
+              "source": "once",
+              "revision": "rev-resume-2",
+              "allowed_modes": ["default", "auto"],
+              "machine": "m-linux",
+              "workspace": "/code/service",
+              "launcher": "claude",
+              "host": "herdr",
+              "agent": "claude"
+            }
+          ],
+          "ready_count": 1,
+          "blocked_count": 0
+        }
+      }
+    }
+  ]
+}

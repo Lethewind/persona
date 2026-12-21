@@ -159,6 +159,26 @@
     {
       "name": "shortcut_home_recent_2",
       "value": "Previous Chat"
+    },
+    {
+      "name": "widget_swarm_label",
+      "value": "Swarm"
+    },
+    {
+      "name": "widget_meeting_live",
+      "value": "Live"
+    },
+    {
+      "name": "widget_meeting_join",
+      "value": "Join"
+    },
+    {
+      "name": "widget_meeting_redacted",
+      "value": "Scheduled meeting"
+    },
+    {
+      "name": "widget_meeting_auto_join",
+      "value": "Auto-join"
     }
   ]
 }

@@ -7,13 +7,23 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import persona.core.chatlist.ChatReadingPosition
 import persona.core.contracts.Fold
+import persona.core.contracts.FoldCategoryCount
 import persona.core.contracts.Item
 import persona.core.contracts.JsonCodec
+import persona.core.contracts.MessageSource
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.ChatRepository
 import persona.core.contracts.api.ChatSnapshot
+import persona.core.domain.lines.ChatLine
 import persona.core.domain.lines.chatLines
 import persona.core.domain.lines.LineOptions
+import persona.core.domain.tasks.AssistantConversation
+import persona.core.domain.tasks.BackgroundFoldCategories
+import persona.core.domain.tasks.BackgroundFolding
+import persona.core.domain.tasks.BackgroundRound
+import persona.core.domain.tasks.UnifiedBackgroundGroup
+import persona.core.domain.tasks.UnifiedFoldMember
+import persona.core.domain.tasks.serverFoldCounts
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -154,5 +164,100 @@ class ChatSearchTest {
         assertEquals(SearchGo.Waiting, searchGo(lines, "inner", setOf(line!!), "fold1", emptySet()))
         assertEquals(SearchGo.Missing, searchGo(lines, "inner", setOf(line), "fold1", setOf("fold1")))
         assertEquals(SearchGo.Missing, searchGo(lines, "inner", emptySet(), null, emptySet()))
+    }
+
+    private fun serverFoldItem(id: String = "bgfold1#0"): Item {
+        val fold = Fold(
+            throughSeq = 40, scope = "background", rounds = 2,
+            categories = listOf(FoldCategoryCount("patrol", 2)),
+        )
+        return Item(id, 20, role = "assistant", kind = "fold", fold = fold)
+    }
+
+    private fun serverFoldMember(foldItem: Item) = UnifiedFoldMember.ServerFold(
+        foldItem = foldItem,
+        category = BackgroundFoldCategories.PATROL,
+        rounds = foldItem.fold!!.rounds,
+        categories = serverFoldCounts(foldItem.fold!!),
+    )
+
+    // #35946 follow-up P2: a hit inside a server scope="background" fold is rendered as a ServerFold Extra, never a
+    // ChatLine.Work. Navigation must trigger the dedicated fold_work=1 read instead of reporting Missing.
+    @Test fun hitInsideStandaloneServerBackgroundFoldAsksToExpandTheServerFold() {
+        val foldItem = serverFoldItem()
+        val member = serverFoldMember(foldItem)
+        val lines = listOf<ChatLine>(ChatLine.Extra(member.id, member))
+
+        val reveal = serverFoldReveal(lines, foldItem.id)
+        assertNotNull(reveal)
+        assertNull(reveal!!.groupId)
+        assertSame(foldItem, reveal.foldItem)
+
+        assertEquals(
+            SearchGo.ExpandServerFold(foldItem.id),
+            searchGo(lines, "hidden-hit", emptySet(), foldItem.id, emptySet()),
+        )
+        // A fold that failed to load must stay Missing rather than retrying forever.
+        assertEquals(
+            SearchGo.Missing,
+            searchGo(lines, "hidden-hit", emptySet(), foldItem.id, setOf(foldItem.id)),
+        )
+        // No fold owner means there is nothing to reveal.
+        assertEquals(SearchGo.Missing, searchGo(lines, "hidden-hit", emptySet(), null, emptySet()))
+    }
+
+    @Test fun hitInsideServerFoldMergedIntoUnifiedGroupExpandsGroupFirstThenServerFold() {
+        val foldItem = serverFoldItem()
+        val server = serverFoldMember(foldItem)
+        val round = UnifiedFoldMember.Round(
+            BackgroundRound("bg-u7", MessageSource("patrol"), live = false, open = false, lines = emptyList()),
+            BackgroundFoldCategories.PATROL,
+        )
+        val group = UnifiedBackgroundGroup(
+            id = persona.core.domain.tasks.unifiedGroupId(server.id),
+            count = 3,
+            counts = listOf(persona.core.domain.tasks.BackgroundCategoryCount(BackgroundFoldCategories.PATROL, 3)),
+            live = false,
+            open = false,
+            members = listOf(round, server),
+        )
+        val lines = listOf<ChatLine>(ChatLine.Extra(group.id, group))
+
+        assertEquals(group.id, serverFoldReveal(lines, foldItem.id)?.groupId)
+        // Collapsed group: first expand the group row.
+        assertEquals(
+            SearchGo.Expand(setOf(group.id)),
+            searchGo(lines, "hidden-hit", emptySet(), foldItem.id, emptySet()),
+        )
+        // Group already expanded: now start the dedicated server fold read.
+        assertEquals(
+            SearchGo.ExpandServerFold(foldItem.id),
+            searchGo(lines, "hidden-hit", setOf(group.id), foldItem.id, emptySet()),
+        )
+        // A failed server fold stays Missing even with the group open.
+        assertEquals(
+            SearchGo.Missing,
+            searchGo(lines, "hidden-hit", setOf(group.id), foldItem.id, setOf(foldItem.id)),
+        )
+    }
+
+    @Test fun projectedServerBackgroundFoldIsRecognizedBySearchNavigation() {
+        val foldItem = serverFoldItem()
+        val items = listOf(
+            Item("u1", 1, role = "user", kind = "text", text = "Question"),
+            Item("a2", 2, role = "assistant", kind = "text", text = "Answer"),
+            foldItem,
+        )
+        val lines = AssistantConversation.project(
+            chatLines(items.map(Item::asLineItem), LineOptions()).lines,
+            items,
+            BackgroundFolding(unified = true),
+        ).foreground
+        assertNotNull(serverFoldReveal(lines, foldItem.id))
+        val go = searchGo(lines, "hidden-in-fold", emptySet(), foldItem.id, emptySet())
+        assertTrue(
+            "Expected a server-fold expansion step, got $go",
+            go is SearchGo.ExpandServerFold || go is SearchGo.Expand,
+        )
     }
 }

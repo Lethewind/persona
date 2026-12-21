@@ -191,6 +191,8 @@
               "kind": "thinking",
               "text": "先读取示例文件。"
             },
+            "owner_alert": "none",
+            "unrecovered_error": "none",
             "changes": []
           }
         },
@@ -279,6 +281,8 @@
               "kind": "thinking",
               "text": "先读取示例文件。"
             },
+            "owner_alert": "none",
+            "unrecovered_error": "none",
             "changes": []
           }
         },

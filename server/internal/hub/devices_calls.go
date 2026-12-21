@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -19,19 +20,17 @@ import (
 
 // ---- calls through the manager ----
 
-// deviceBusMethod keeps cancellation scoped to guarded retirement, long file operations, and
-// side-effect-free read-only queries (devices.read_call, #18578).
 func deviceBusMethod(method string) buswire.Method[devicewire.NodeCall, json.RawMessage] {
-	if method == nodeproto.StopIfIdle {
+	switch {
+	case nodeproto.SupportsRetireCancel(method):
 		return devicewire.RetireCallMethod
-	}
-	if method == "file.copy" || method == "file.zip" {
+	case method == "file.copy" || method == "file.zip":
 		return devicewire.FileCallMethod
-	}
-	if devicewire.IsReadCallMethod(method) {
+	case devicewire.IsReadCallMethod(method):
 		return devicewire.ReadCallMethod
+	default:
+		return devicewire.CallMethod
 	}
-	return devicewire.CallMethod
 }
 
 // busNode is a machine's node as the hub reaches it: through the manager.
@@ -42,6 +41,9 @@ type busNode struct {
 }
 
 func (b *busNode) Call(ctx context.Context, method string, params, out any) error {
+	if b.h.isRevokedID(b.id) {
+		return &rpc.Error{Code: "machine_revoked", Message: "machine is revoked"}
+	}
 	owner := b.h.machineOwner(b.id)
 	if caller, ok := callerOf(ctx); ok && caller != owner { // a manager's device.call, the machine moved since its check
 		return b.h.otherManagersMachine(b.id, fmt.Sprintf("%s on machine %q: another manager's now", clip(method, 64), clip(b.id, 64)))
@@ -59,7 +61,7 @@ func (b *busNode) Call(ctx context.Context, method string, params, out any) erro
 	if err != nil {
 		return err
 	}
-	p := devicewire.NodeCall{MachineID: b.id, Method: method, Params: raw, StreamVersion: streamVersion}
+	p := devicewire.NodeCall{MachineID: b.id, Method: method, Params: raw, StreamVersion: streamVersion, ContentTaintAttested: contentTaintAttested(ctx)}
 	if method == "session.interrupt" {
 		attachNodeCaller(ctx, &p)
 	}
@@ -93,9 +95,8 @@ func (b *busNode) Call(ctx context.Context, method string, params, out any) erro
 	}
 	res, err := buswire.Call(ctx, caller, busMethod, p)
 	var rpcErr *rpc.Error
-	if (busMethod == devicewire.FileCallMethod || busMethod == devicewire.ReadCallMethod) && errors.As(err, &rpcErr) && rpcErr.Code == bus.CodeUnknownMethod {
-		// An older manager rejects file_call / read_call before reaching the node. Preserve legacy
-		// behavior by falling back to devices.call only on this explicit unknown-method refusal.
+	if errors.As(err, &rpcErr) && (((busMethod == devicewire.FileCallMethod || busMethod == devicewire.ReadCallMethod) && rpcErr.Code == bus.CodeUnknownMethod) ||
+		(busMethod == devicewire.RetireCallMethod && nodeproto.FallsBackToLegacyCall(method) && rpcErr.Code == bus.CodeInvalidParams && strings.Contains(rpcErr.Message, "devices.retire_call requires"))) {
 		res, err = buswire.Call(ctx, caller, devicewire.CallMethod, p)
 	}
 	if err != nil {

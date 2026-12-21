@@ -20,8 +20,11 @@ import (
 // The refusals carry stable codes, so a client tells them from a route an older hub lacks (404 not_found there too).
 
 // markTodo writes one of the owner's marks on todo id: with the store through write, else on the memory row through
-// edit. Taken under todoBook.writing as seeTodo is, and the apps are told. db.ErrTodoNotFound when it is not there.
+// edit. Taken under todoBook.writing for all marks, and the apps are told. db.ErrTodoNotFound when it is not there.
 func (s *Service) markTodo(ctx context.Context, id string, write func(todoStore) (*db.TodoRow, error), edit func(*db.TodoRow) error) (Todo, error) {
+	if err := s.todos.warm(ctx, id); err != nil {
+		return Todo{}, err
+	}
 	s.todos.writing.Lock()
 	cur, ok := s.todoNow(id)
 	if !ok {

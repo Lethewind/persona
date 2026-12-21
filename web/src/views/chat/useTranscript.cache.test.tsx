@@ -1663,4 +1663,75 @@ describe("Phase 2 fold_background=1, background fold lazy expansion, and continu
     expect(capped?.items.at(-1)?.id).toBe("bulk-2341");
     expect(capped?.hasMore).toBe(true);
   });
+
+  it("ignores cached scope=background folded pages when foldBackground=false and preserves cache in readOnly/skipCacheSave mode (#24004)", async () => {
+    vi.useFakeTimers();
+    const bgFold: Item = {
+      id: "bg:10:15", seq: 10, role: "assistant", kind: "fold",
+      fold: { through_seq: 15, items: 6, tools: 0, thoughts: 0, scope: "background", rounds: 2 },
+    };
+    const foldedPage = saved({
+      sessionID: "bg-drawer",
+      items: [bgFold, item("q20", 20, "Owner", "user"), item("a21", 21, "Reply")],
+      hasMore: false,
+      history: "v1",
+    });
+    writeMemoryPage(scope, foldedPage);
+    writeFeedCache(scope, foldedPage);
+
+    // BackgroundActivity reads with foldBackground=false, readOnly=true, skipCacheSave=true:
+    // must NOT hydrate the server-folded cache or send after_seq, and must NOT delete or overwrite the folded cache.
+    render({ sid: "bg-drawer", main: true, foldBackground: false, readOnly: true, skipCacheSave: true });
+    expect(renders[0]).toEqual({ loading: true, ids: [] });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].path).toContain("turns=2");
+    expect(calls[0].path).not.toContain("after_seq=");
+    expect(calls[0].path).not.toContain("fold_background=1");
+
+    await answer({
+      items: [item("raw-10", 10, "Raw patrol", "user"), item("raw-11", 11, "Quiet reply"), item("q20", 20, "Owner", "user"), item("a21", 21, "Reply")],
+      has_more: false,
+      history: "v1",
+      to_seq: 21,
+    });
+    act(() => { vi.advanceTimersByTime(FEED_CACHE_SAVE_MS + 100); });
+    expect(ids()).toEqual(["raw-10", "raw-11", "q20", "a21"]);
+    // Folded cache was preserved intact because readOnly+skipCacheSave never evicts or overwrites it.
+    expect(readMemoryPage(scope, "m", "bg-drawer")?.items[0]?.id).toBe("bg:10:15");
+    expect(readFeedCache(scope)?.items[0]?.id).toBe("bg:10:15");
+  });
+
+  it("preserves inherited ownerAlertAttempt and protectedSpan in saved memory cache across reconciliation (B04)", async () => {
+    vi.useFakeTimers();
+    const wideAlertFold: Item = {
+      id: "fold:2", seq: 2, role: "assistant", kind: "fold",
+      fold: { items: 8, tools: 4, thoughts: 1, through_seq: 10, supervision_user: true, owner_alert: "attempt" },
+    };
+    render({ sid: "b04-cache", main: true });
+    await answer({
+      items: [item("u1", 1, "Relay", "user"), wideAlertFold, item("a11", 11, "Done")],
+      history: "v1", has_more: false, to_seq: 11, committed_to_seq: 11,
+    });
+    // Partial real step inside 2..10 replaces the wide fold while transferring ownerAlertAttempt + protectedSpan.
+    push({
+      items: [{ id: "step-8#0", seq: 8, role: "assistant", kind: "thinking", text: "checking" }],
+      history: "v1", from_seq: 7, to_seq: 11,
+    });
+    expect(shown.items.find((i) => i.id === "step-8#0")?.ownerAlertAttempt).toBe(true);
+
+    // Reload reconciles overlapping tail [7..12] with a shorter clean fold [7..10]: BOTH live items AND saved cache keep step-8#0 protection.
+    shown.reload();
+    const cleanSuffixFold: Item = {
+      id: "fold:7", seq: 7, role: "assistant", kind: "fold",
+      fold: { items: 4, tools: 1, thoughts: 1, through_seq: 10, supervision_user: false, owner_alert: "none" },
+    };
+    await answer({
+      items: [cleanSuffixFold, item("a11", 11, "Done"), item("a12", 12, "More")],
+      history: "v1", has_more: true, to_seq: 12, committed_to_seq: 12,
+    });
+    expect(shown.items.find((i) => i.id === "step-8#0")?.ownerAlertAttempt).toBe(true);
+    const cachedStep8 = readMemoryPage(scope, "m", "b04-cache")?.items.find((i) => i.id === "step-8#0");
+    expect(cachedStep8?.ownerAlertAttempt).toBe(true);
+    expect(cachedStep8?.protectedSpan).toBeDefined();
+  });
 });

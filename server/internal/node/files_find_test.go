@@ -13,16 +13,13 @@ import (
 
 func resetFinds(t *testing.T) {
 	t.Helper()
-	finds.mu.Lock()
-	finds.m = map[string]*findEntry{}
-	finds.mu.Unlock()
+	finds.Reset()
 	was := findTTL
 	findTTL = 0 // each test lists afresh unless it sets its own
+	finds.TTL = 0
 	t.Cleanup(func() {
 		findTTL = was
-		finds.mu.Lock()
-		finds.m = map[string]*findEntry{}
-		finds.mu.Unlock()
+		finds.Reset()
 	})
 }
 

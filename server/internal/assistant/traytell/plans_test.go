@@ -212,3 +212,48 @@ func TestSessionsOfTheRound(t *testing.T) {
 		t.Fatal("no agents: sessions are not nil")
 	}
 }
+
+func TestRoundKeepsOnlyLivePlans(t *testing.T) {
+	now := time.Date(2025, 5, 10, 8, 0, 0, 0, time.UTC)
+	edge := now.Add(-liveFor)
+	rows := []assistantwire.TrayTodo{
+		{ID: "past", PlanID: "old", DoneAt: edge.Add(-time.Second)},
+		{ID: "shared", PlanID: "active", DoneAt: edge.Add(-time.Hour)},
+		{ID: "open", PlanID: "active"},
+		{ID: "boundary", PlanID: "edge", DoneAt: edge},
+		{ID: "closed", PlanID: "recent", DoneAt: now.Add(-time.Hour)},
+	}
+	var tl Teller
+	st := &planStore{rows: map[string]db.TaskPlanRow{}}
+	for _, id := range []string{"old", "active", "edge", "recent"} {
+		st.rows[id] = db.TaskPlanRow{ID: id, Tasks: json.RawMessage("[]")}
+	}
+	var requested []string
+	r := round{gen: 1, rows: trayRowsJSON(t, rows), in: assistantwire.TrayInput{Now: now}, plans: func(ids []string) []byte {
+		requested = append(requested, ids...)
+		return PlanJSON(t.Context(), &tl, ids, st.load, st.decode)
+	}}
+	check := func(want ...string) {
+		t.Helper()
+		tl.run(r)
+		if len(tl.plans) != len(want) || len(tl.planSums) != len(want) || len(tl.planRows) != len(want) {
+			t.Fatalf("kept %v, sums %v, rows %v, want %v", tl.plans, tl.planSums, tl.planRows, want)
+		}
+		for _, id := range want {
+			if string(tl.plans[id].ID) != id || len(tl.planRows[id].raw) == 0 {
+				t.Fatalf("missing plan %s", id)
+			}
+		}
+	}
+	check("active", "edge", "recent")
+	r.in.Now = now.Add(time.Second)
+	check("active", "recent")
+	r.in.Now = now.Add(liveFor)
+	check("active")
+	r.gen++
+	r.rows = trayRowsJSON(t, rows[:1])
+	check()
+	if !slices.Equal(requested, []string{"active", "edge", "recent"}) {
+		t.Fatalf("requested %v", requested)
+	}
+}

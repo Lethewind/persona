@@ -6,21 +6,27 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/herdr"
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // A start already gave its prompt to Codex as an argument. Leaving its dialog open would let it run that prompt
 // later without a task tracking it. Close that start's pane before answering, including after cancellation. Unlike
 // closeNewTab, failure is retained and reported: a retry must finish this cleanup before creating another pane.
+//
+// The node keeps its own lowercase-field shape so the white-box cleanup tests keep their keyed literals; the
+// codexstart engine works on the exported AbandonedStart alias mapped at the boundary.
 type codexAbandonedStart struct {
 	launch    host.Launcher
 	created   *host.Created
 	workspace string
 	session   string // only a fresh thread explicitly identified by this pane
+}
+
+func (s codexAbandonedStart) leaf() codexstart.AbandonedStart {
+	return codexstart.NewAbandonedStart(s.launch, s.created, s.workspace, s.session)
 }
 
 // closeAbandonedCodex serializes cleanup only when failed panes are pending. Independent starts do not hold
@@ -93,85 +99,78 @@ func (n *Node) failedCodexSession(ctx context.Context, pane string, began time.T
 	return id
 }
 
-// Closing removes the process; native archive also removes an already-published
-// thread from history/attention. Both retain the transcript and are reversible.
-// Archive is attempted only after the launch's own pane has closed successfully.
-func (n *Node) closeFailedCodexStart(ctx context.Context, start codexAbandonedStart) error {
-	if err := closeCodexStart(ctx, start); err != nil {
-		n.logf("codex failed start pane %s: close failed: %v", start.created.Pane.String(), err)
-		return err
-	}
-	n.logf("codex failed start pane %s: closed", start.created.Pane.String())
-	if start.session == "" {
-		return nil
-	}
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	n.mu.Lock()
-	if a, ok := n.agents[start.session]; ok && a.PaneID == start.created.Pane.String() {
-		delete(n.agents, start.session)
-	}
-	n.mu.Unlock()
-	n.state.stopped(start.session, proto.StopExit)
-	interrupted := false
-	for {
-		_, err := n.nativeArchive(cleanup, start.session, true)
-		if err == nil {
-			n.logf("codex failed start pane %s: native archive done for %s", start.created.Pane.String(), start.session)
-			n.unclaimCodexThread(start.session)
-			n.notifySessions()
-			return nil
-		}
-		var coded *rpc.Error
-		if !interrupted && errors.As(err, &coded) && coded.Code == nativeArchiveBusy {
-			// A shared app-server can keep a turn waiting for input after its
-			// TUI exits. Only this failed launch's identified thread may stop.
-			if a, live := n.agent(start.session); live && a.PaneID != start.created.Pane.String() {
-				return err
-			}
-			_ = n.interruptCodex(cleanup, start.session)
-			interrupted = true // a lost reply is resolved by the next archive attempt
-		}
-		select {
-		case <-cleanup.Done():
-			return errors.New(i18n.T(i18n.Default, "node-codex-start.session_cleanup_failed", i18n.Args{"reason": err.Error()}))
-		case <-time.After(250 * time.Millisecond): // the closed process releases its rollout writer lock
-		}
+func (n *Node) codexCleanupPorts() codexstart.CleanupPorts {
+	return codexstart.CleanupPorts{
+		Logf:                  n.logf,
+		PaneGone:              n.abandonedPaneGoneLeaf,
+		DeleteAgent:           n.deleteFailedAgent,
+		StopState:             func(session string) { n.state.stopped(session, proto.StopExit) },
+		NativeArchive:         n.nativeArchiveLeaf,
+		ArchiveBusyCode:       nativeArchiveBusy,
+		AgentPane:             n.agentPaneForCleanup,
+		Interrupt:             n.interruptCodex,
+		Unclaim:               n.unclaimCodexThread,
+		Notify:                n.notifySessions,
+		CleanupFailedMessage:  cleanupFailedMessage,
+		CleanupTimeoutMessage: cleanupTimeoutMessage,
 	}
 }
 
-// closeCodexStart stops one abandoned start independently of other starts in the same directory.
+func cleanupFailedMessage(pane, reason string) string {
+	return i18n.T(i18n.Default, "node-codex-start.cleanup_failed", i18n.Args{"pane": pane, "reason": reason})
+}
+
+func cleanupTimeoutMessage(reason string) string {
+	return i18n.T(i18n.Default, "node-codex-start.session_cleanup_failed", i18n.Args{"reason": reason})
+}
+
+// closeFailedCodexStart delegates the close/archive state machine to the
+// codexstart cleanup core; the Node supplies the archive/agent/state ports.
+func (n *Node) closeFailedCodexStart(ctx context.Context, start codexAbandonedStart) error {
+	return codexstart.CloseFailed(ctx, start.leaf(), n.codexCleanupPorts())
+}
+
+func (n *Node) deleteFailedAgent(session, pane string) {
+	n.mu.Lock()
+	if a, ok := n.agents[session]; ok && a.PaneID == pane {
+		delete(n.agents, session)
+	}
+	n.mu.Unlock()
+}
+
+func (n *Node) nativeArchiveLeaf(ctx context.Context, id string) error {
+	_, err := n.nativeArchive(ctx, id, true)
+	return err
+}
+
+func (n *Node) agentPaneForCleanup(id string) (string, bool) {
+	a, live := n.agent(id)
+	return a.PaneID, live
+}
+
+func (n *Node) abandonedPaneGoneLeaf(ctx context.Context, start codexstart.AbandonedStart) bool {
+	return abandonedCodexPaneGone(ctx, codexAbandonedStart{
+		launch:    start.Launch,
+		created:   start.Created,
+		workspace: start.Workspace,
+		session:   start.Session,
+	})
+}
+
+// closeCodexStart stops one abandoned start independently of other starts in the same directory. It is the
+// package-level shell retained for the terminal-guard naming table; the live failure path uses
+// (*Node).closeFailedCodexStart with the full Node ports.
 func closeCodexStart(ctx context.Context, start codexAbandonedStart) error {
-	org, ok := start.launch.(host.Organizer)
-	var err error
-	if !ok {
-		err = host.ErrUnsupported
-	} else {
-		space := start.created.SpaceID
-		if space == "" {
-			space = start.workspace
-		}
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		err = org.Close(cleanup, start.created.Pane, space, start.created.SlotID)
-		var he *herdr.Error
-		if errors.As(err, &he) {
-			switch he.Code {
-			case "pane_not_found":
-				err = nil
-			case "tab_not_found", "workspace_not_found":
-				// A pane may have moved out of the missing tab. Only a fresh layout proving it absent clears it.
-				if abandonedCodexPaneGone(cleanup, start) {
-					err = nil
-				}
-			}
-		}
-		cancel()
-	}
-	if err != nil {
-		return &rpc.Error{Code: proto.CodeAgentStartStalled,
-			Message: i18n.T(i18n.Default, "node-codex-start.cleanup_failed", map[string]any{"pane": start.created.Pane.String(), "reason": err.Error()})}
-	}
-	return nil
+	return codexstart.CloseStart(ctx, start.leaf(), abandonedCodexPaneGoneLeafFn, cleanupFailedMessage)
+}
+
+func abandonedCodexPaneGoneLeafFn(ctx context.Context, start codexstart.AbandonedStart) bool {
+	return abandonedCodexPaneGone(ctx, codexAbandonedStart{
+		launch:    start.Launch,
+		created:   start.Created,
+		workspace: start.Workspace,
+		session:   start.Session,
+	})
 }
 
 func abandonedCodexPaneGone(ctx context.Context, start codexAbandonedStart) bool {
@@ -188,6 +187,5 @@ func abandonedCodexPaneGone(ctx context.Context, start codexAbandonedStart) bool
 	if err != nil || layout == nil {
 		return false
 	}
-	matches := func(a host.Agent) bool { return a.PaneID == start.created.Pane.String() }
-	return !slices.ContainsFunc(layout.Panes, matches) && !slices.ContainsFunc(layout.Agents, matches)
+	return codexstart.PaneGone(layout.Panes, layout.Agents, start.created.Pane.String())
 }

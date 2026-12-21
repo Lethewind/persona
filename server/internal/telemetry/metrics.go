@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -25,6 +26,7 @@ type instruments struct {
 
 	extensionMu      sync.Mutex
 	extensionMethods map[string]map[string]bool // by extension id, the methods sent apart in this run
+	busNative        atomic.Bool                // set once BusFrame records natively; suppresses totals() regex double-count
 }
 
 // An extension's methods (an HTTP relay's routes, which its callers choose) are sent apart up to extensionMostMethods
@@ -115,6 +117,39 @@ func RelayPull(outcome string) {
 	}
 }
 
+// BusFrame records one hub↔manager bus frame directly into OTel counters without PERSONA_BUS_STATS=1
+// log-line regex parsing. Once called, totals() still consumes "bus traffic minute=" lines (preventing
+// OTel log leakage) while skipping counter additions so PERSONA_BUS_STATS=1 never double-counts.
+func BusFrame(inbound bool, kind, name string, frameBytes int) {
+	in := meterOf()
+	if in == nil {
+		return
+	}
+	in.busNative.Store(true)
+	dir := "out"
+	if inbound {
+		dir = "in"
+	}
+	switch kind {
+	case "event", "method", "reply":
+	default:
+		kind = "method"
+	}
+	if name == "" {
+		name = "unknown"
+	}
+	attrs := metric.WithAttributes(
+		attribute.String(keyBusDirection.name, dir),
+		attribute.String(keyBusKind.name, kind),
+		attribute.String(keyBusName.name, name),
+	)
+	ctx := context.Background()
+	in.busFrames.Add(ctx, 1, attrs)
+	if frameBytes > 0 {
+		in.busSize.Add(ctx, int64(frameBytes), attrs)
+	}
+}
+
 // MetricsOn says whether metrics are being sent: what a program tells its apps (their feature) before they send their
 // own measures.
 func MetricsOn() bool { return meterOf() != nil }
@@ -174,6 +209,9 @@ func (in *instruments) totals(message string) bool {
 	}
 	ctx := context.Background()
 	if bus {
+		if in.busNative.Load() {
+			return true
+		}
 		kind, name := "method", f["method"]
 		if ev, ok := f["event"]; ok {
 			kind, name = "event", ev

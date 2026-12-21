@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -246,7 +248,7 @@ func cursorStartMode(mode string) string { return cmp.Or(mode, proto.ModeBypass)
 func cursorModeFlags(mode string) string { return agentexec.CursorModeFlags(mode) }
 
 // agyStartMode is the permission mode an agy start runs in: the one it names, else Allow all, as Persona starts Claude
-// Code. plan never gets here: a read-only start on a work agent is refused (control.go).
+// Code. A new terminal start with plan runs --mode plan unless EnforceReadonly is requested or the launcher conflicts.
 func agyStartMode(mode string) string { return cmp.Or(mode, proto.ModeBypass) }
 
 // agyAutoModeUnavailable reports whether this node's connected Antigravity runtime has advertised a restricted
@@ -404,7 +406,7 @@ func (n *Node) startWorkAgentWithConfig(ctx context.Context, launch host.Launche
 		rawCmd = workAgentResume(agyAgent, rawCmd, resumeConv)
 	}
 	cmd := withHerdrAgent(typedHerdrAgent(launch, herdrName, shells...), rawCmd)
-	cmd = n.agentStartCommand(cmd, localShellQuote, shells...)
+	cmd = n.workAgentStartCommand(ctx, launch, kind, command, cmd, shells...)
 	if cdFirst(ctx) {
 		cmd = cdThen(cwd, cmd, shells...)
 	}
@@ -468,6 +470,23 @@ func (n *Node) startWorkAgentWithConfig(ctx context.Context, launch host.Launche
 		session.AutoDegraded = true
 	}
 	return session, nil
+}
+
+// A resident terminal server has its own environment. The plain CLI gets the
+// companion's validated system default only in a private POSIX start script.
+// Never copy node credentials into the pane, persist a proxy in a resume line,
+// or replace a managed command, shell function or alias with a direct exec.
+func (n *Node) workAgentStartCommand(ctx context.Context, launch host.Launcher, kind, command, cmd string, shells ...string) string {
+	prepare := func(line string) string { return n.agentStartCommand(line, localShellQuote, shells...) }
+	if kind != agyAgent || command != agyAgent || !n.typesStartFile(launch, shells...) || !takesAssign(shells...) {
+		return prepare(cmd)
+	}
+	for _, sh := range shells {
+		if strings.TrimPrefix(filepath.Base(sh), "-") == "fish" {
+			return prepare(cmd)
+		}
+	}
+	return netdiag.PaneProxyCommand(command, cmd, detectSystemProxy(ctx), prepare)
 }
 
 // finishPiStart waits for the extension in the pi just started to list its session, then sends the first message

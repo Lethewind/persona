@@ -74,6 +74,10 @@ type StoredLauncher struct {
 	// record from before scopes, every confirmed computer as then.
 	Share         string   `json:"share,omitempty"`
 	ScopeMachines []string `json:"scope_machines,omitempty"`
+	// RemoteBaseURL and MachineBaseURLs are the Base URLs other computers get (models_launchers_baseurl.go): every
+	// computer but the hub's own, and single computers by id. Empty: the stored Base URL, unless it is loopback.
+	RemoteBaseURL   string            `json:"remote_base_url,omitempty"`
+	MachineBaseURLs map[string]string `json:"machine_base_urls,omitempty"`
 	// ViaMachine (kind api): the computer whose node sends this connection's requests (models_via.go); "" the manager.
 	ViaMachine string    `json:"via_machine,omitempty"`
 	Created    time.Time `json:"created"`
@@ -149,10 +153,13 @@ type LauncherView struct {
 	// saved before scopes, read as all (work computers too) + push + use. KeyMachines: the computers with a key of their own.
 	Share         string   `json:"share,omitempty"`
 	ScopeMachines []string `json:"scope_machines,omitempty"`
-	Delivery      string   `json:"delivery,omitempty"`
-	OwnService    string   `json:"own_service,omitempty"`
-	KeyMachines   []string `json:"key_machines,omitempty"`
-	LegacyScope   bool     `json:"legacy_scope,omitempty"`
+	// RemoteBaseURL and MachineBaseURLs (managed): the Base URLs other computers get (models_launchers_baseurl.go).
+	RemoteBaseURL   string            `json:"remote_base_url,omitempty"`
+	MachineBaseURLs map[string]string `json:"machine_base_urls,omitempty"`
+	Delivery        string            `json:"delivery,omitempty"`
+	OwnService      string            `json:"own_service,omitempty"`
+	KeyMachines     []string          `json:"key_machines,omitempty"`
+	LegacyScope     bool              `json:"legacy_scope,omitempty"`
 	// Pi (managed): pi can use it too on the computers in its scope (proto.ManagedLauncher.PiAPI,
 	// docs/integrations/pi.md "Persona's model providers").
 	Pi bool `json:"pi,omitempty"`
@@ -191,7 +198,7 @@ func launcherView(l StoredLauncher) LauncherView {
 		SubagentForce: l.SubagentForce, HasHeaders: l.HeadersSealed != "", HasEnv: l.EnvSealed != "", Proxy: l.Proxy, NoProxy: l.NoProxy, TimeoutMS: l.TimeoutMS,
 		CompactWindow: l.CompactWindow, MaxContext: l.MaxContext, DisableOneMillionSuffix: l.DisableOneMillionSuffix, Effort: l.Effort, Origin: l.Source,
 		Channel: l.ChannelAlias,
-		Share:   l.share(), ScopeMachines: l.ScopeMachines, Delivery: l.delivery(), OwnService: l.ownService(), LegacyScope: l.Share == "",
+		Share:   l.share(), ScopeMachines: l.ScopeMachines, RemoteBaseURL: l.RemoteBaseURL, MachineBaseURLs: l.MachineBaseURLs, Delivery: l.delivery(), OwnService: l.ownService(), LegacyScope: l.Share == "",
 		Pi: l.PiAPI() != "" && l.share() != ShareNone, ViaMachine: l.ViaMachine, keySealed: l.KeySealed}
 	if l.Kind == proto.KindFallback {
 		v.Share, v.Delivery, v.OwnService, v.LegacyScope, v.Pi = "", "", "", false, false

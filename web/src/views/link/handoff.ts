@@ -2,7 +2,8 @@
 // conversation on screen, or the one last typed in. With none on the page ("Overview", "Machines", "Settings"…), or one that can't send
 // (a read-only source), it goes to Persona's main conversation (a new one when there is none): the page moves there and
 // the panel stays open, as on the Mac.
-import { addContext, editMessage, usableComposer, whenComposer, type ContextRef } from "../../lib/links";
+import { addContext, type ContextRef } from "../../lib/links";
+import { editMessage, usableComposer, whenComposer } from "../../lib/link-more";
 import { conversationPage } from "../../lib/conversation-page";
 import { shownManager } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";

@@ -164,6 +164,20 @@ def feature_appends(sources):
     return found
 
 
+def imported_package(package, qualifier):
+    """The directory under server/internal that package's non-test files import as qualifier (the import path's last
+    element, or the name written before it), so pkg.Name finds a package that is not directly under server/internal
+    (#35646 put sessioncache under hub). Without such an import, the directory server/internal/<qualifier>."""
+    spec = re.compile(r'^\s*(?:(\w+)\s+)?"github\.com/nwverse/persona/' + INTERNAL + r'/([\w./-]+)"', re.M)
+    for source in sorted((ROOT / INTERNAL / package).glob("*.go")):
+        if source.name.endswith("_test.go"):
+            continue
+        for alias, path in spec.findall(source.read_text()):
+            if (alias or path.rsplit("/", 1)[-1]) == qualifier:
+                return path
+    return qualifier
+
+
 def resolve(element, package):
     """The value of a string or integer literal, or of a constant (Name in package, or pkg.Name) defined in a
     non-test file of that package under server/internal, followed through constants defined as other constants."""
@@ -172,7 +186,8 @@ def resolve(element, package):
     if element.isdigit():
         return int(element)
     if "." in element:
-        package, element = element.split(".", 1)
+        qualifier, element = element.split(".", 1)
+        package = imported_package(package, qualifier)
     if not re.fullmatch(r"[A-Za-z_]\w*", element):
         raise AssertionError(f"cannot resolve {element!r}: not a literal or a constant name")
     # `Name = value` or `const Name type = value` at the start of a line: a constant, alone or in a const ( … ) group.
@@ -550,6 +565,26 @@ class ParserTests(unittest.TestCase):
                 for unknown in ("featureT", "featureZ", "h.more()"):
                     with self.assertRaises(AssertionError):
                         resolve(unknown, "hub")
+
+    def test_resolve_follows_the_import_to_a_subpackage(self):
+        # #35646: hub's alias of a constant in server/internal/hub/sessioncache, not server/internal/sessioncache. The
+        # import decides, even with a same-named package directly under server/internal; an alias names it too.
+        with tempfile.TemporaryDirectory(prefix="doc-wire-") as directory:
+            root = Path(directory)
+            for package in ("hub/sessioncache", "hub/other", "sessioncache"):
+                (root / INTERNAL / package).mkdir(parents=True)
+            (root / INTERNAL / "hub/a.go").write_text(
+                'package hub\n\nimport (\n\t"github.com/nwverse/persona/server/internal/hub/sessioncache"\n'
+                '\tsc2 "github.com/nwverse/persona/server/internal/hub/other"\n)\n\n'
+                'const (\n\tfeatureS = sessioncache.FeatureS\n\tfeatureO = sc2.FeatureO\n)\n')
+            (root / INTERNAL / "hub/sessioncache/f.go").write_text('package sessioncache\n\nconst FeatureS = "s"\n')
+            (root / INTERNAL / "hub/other/f.go").write_text('package other\n\nconst FeatureO = Base\n\nconst Base = "o"\n')
+            (root / INTERNAL / "sessioncache/f.go").write_text('package sessioncache\n\nconst FeatureS = "decoy"\n')
+            with patch(__name__ + ".ROOT", root):
+                self.assertEqual("s", resolve("featureS", "hub"))
+                self.assertEqual("s", resolve("sessioncache.FeatureS", "hub"))
+                self.assertEqual("o", resolve("featureO", "hub"))
+                self.assertEqual("decoy", resolve("sessioncache.FeatureS", "other"))  # no import: server/internal/<pkg>
 
     def test_appended(self):
         features = ('package hub\n\nconst (\n\tfeatureA = "a"\n\tfeatureB = "b"\n\tfeatureC = "c"\n)\n\n'

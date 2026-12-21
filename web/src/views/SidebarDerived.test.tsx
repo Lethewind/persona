@@ -576,3 +576,129 @@ describe("SidebarDerived pinned directions and expansion", () => {
     }
   });
 });
+
+describe("SidebarDerived click-popover preference", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    localStorage.clear();
+    reset();
+    resetDirectionNames();
+    resetDirectionTree();
+    history.replaceState(null, "", "/persona");
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    reset();
+    resetDirectionNames();
+    resetDirectionTree();
+  });
+
+  const settle = async () => {
+    for (let i = 0; i < 6; i++) {
+      await act(async () => {
+        await vi.dynamicImportSettled();
+        await Promise.resolve();
+      });
+    }
+  };
+
+  const mountWithDerivedChild = async (popoverChoice: string | null) => {
+    const conv = (session_id: string, title: string): Session => ({
+      machine_id: "m1",
+      manager: "assistant",
+      session_id,
+      title,
+      assistant: true,
+      origin: "user",
+      cwd: "",
+      status: "idle",
+      state: "idle",
+      updated_at: "2026-12-10T09:00:00Z",
+    });
+    const conversations = [conv("main", "Main"), conv("c1", "Discuss launches")];
+    const child: Session = {
+      machine_id: "m1",
+      session_id: "agent-1",
+      title: "Launch worker",
+      parent_session_id: "c1",
+      cwd: "",
+      status: "working",
+      state: "working",
+      updated_at: "2026-12-10T09:05:00Z",
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        const path = new URL(url, "http://x").pathname;
+        const body = path === "/api/v1/assistant"
+          ? { machine_id: "m1", main: "main", name: "Assistant", conversations }
+          : path === "/api/v1/machines"
+            ? { machines: [{ id: "m1", name: "Hub", online: true }] }
+            : {};
+        return Promise.resolve(new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }));
+      }),
+    );
+    await refreshAssistant();
+    upsertSession(child);
+    writeSidebarDerivedNav(true);
+    if (popoverChoice !== null) localStorage.setItem("persona.labs.sidebar_derived_click_popover", popoverChoice);
+    await act(async () => {
+      root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+    });
+    await settle();
+    return host.querySelector<HTMLAnchorElement>('a[href="/persona/c1"]')!;
+  };
+
+  const plainClick = (el: HTMLElement) => {
+    act(() => {
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail: 1 }));
+    });
+  };
+
+  it("keeps the default: a plain row click opens the derived popover", async () => {
+    const link = await mountWithDerivedChild(null);
+    expect(link.getAttribute("aria-haspopup")).toBe("dialog");
+    plainClick(link);
+    await settle();
+    expect(link.getAttribute("aria-expanded")).toBe("true");
+    expect(document.body.querySelector("[data-derived-chats]")).not.toBeNull();
+  });
+
+  it("when click-popover is off, a plain row click only navigates and the count entry opens the popover", async () => {
+    const link = await mountWithDerivedChild("0");
+    expect(link.getAttribute("aria-haspopup")).toBeNull();
+    plainClick(link);
+    await settle();
+    expect(link.getAttribute("aria-expanded")).toBeNull();
+    expect(document.body.querySelector("[data-derived-chats]")).toBeNull();
+
+    const entry = link.querySelector<HTMLElement>("[data-derived-open]")!;
+    expect(entry).not.toBeNull();
+    expect(entry.getAttribute("role")).toBe("button");
+    expect(entry.getAttribute("tabindex")).toBe("0");
+    expect(entry.textContent).toContain("1");
+
+    plainClick(entry);
+    await settle();
+    expect(document.body.querySelector("[data-derived-chats]")).not.toBeNull();
+  });
+
+  it("opens the popover from the count entry with the keyboard when click-popover is off", async () => {
+    const link = await mountWithDerivedChild("0");
+    const entry = link.querySelector<HTMLElement>("[data-derived-open]")!;
+    await act(async () => {
+      entry.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    await settle();
+    expect(document.body.querySelector("[data-derived-chats]")).not.toBeNull();
+  });
+});

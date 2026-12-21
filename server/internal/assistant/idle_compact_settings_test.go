@@ -44,7 +44,7 @@ func TestIdleCompactSettingsToolApprovalAndValidation(t *testing.T) {
 		t.Fatalf("same value should be a no-op: %q error=%v", out, isErr)
 	}
 	card := i18n.T(i18n.Default, "assistant-settings_tool.change_idle_auto_compact", i18n.Args{"before": i18n.T(i18n.Default, "assistant-settings_tool.on"), "after": i18n.T(i18n.Default, "assistant-settings_tool.off")})
-	go func() {
+	testGo(t, func() {
 		q, ok := awaitCard(s)
 		if !ok {
 			return
@@ -57,7 +57,7 @@ func TestIdleCompactSettingsToolApprovalAndValidation(t *testing.T) {
 		if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
 			t.Errorf("approve: %v", err)
 		}
-	}()
+	})
 	if out, isErr := tool(`{"action":"set","key":"assistant.idle_auto_compact","value":false}`); isErr || !strings.Contains(out, "saved") && !strings.Contains(out, "保存") {
 		t.Fatalf("approved change: %q error=%v", out, isErr)
 	}
@@ -70,7 +70,7 @@ func TestIdleCompactSettingsToolApprovalAndValidation(t *testing.T) {
 		{"assistant.agent_notes_dispatch_bytes", "1024", "1024", "8192 → 1024"},
 		{"assistant.agent_notes_dispatch_bytes", "32768", "32768", "1024 → 32768"},
 	} {
-		go func() {
+		testGo(t, func() {
 			q, ok := awaitCard(s)
 			if !ok {
 				return
@@ -83,7 +83,7 @@ func TestIdleCompactSettingsToolApprovalAndValidation(t *testing.T) {
 			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
 				t.Errorf("approve %s: %v", c.key, err)
 			}
-		}()
+		})
 		out, isErr := tool(fmt.Sprintf(`{"action":"set","key":%q,"value":%s}`, c.key, c.value))
 		if isErr {
 			t.Fatalf("valid %s: %q", c.key, out)

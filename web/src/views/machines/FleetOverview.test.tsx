@@ -7,13 +7,29 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Machine, MachineMetrics } from "../../lib/types";
 
-const hub = vi.hoisted(() => ({ answer: null as unknown, status: 200 }));
+const hub = vi.hoisted(() => ({
+  answer: null as unknown,
+  status: 200,
+  features: [] as string[],
+  liveRate: null as unknown,
+  livePaths: [] as string[],
+}));
 vi.mock("../../lib/api", async (orig) => {
   const real = await orig<typeof import("../../lib/api")>();
   return {
     ...real,
-    api: () => (hub.status === 200 ? Promise.resolve(hub.answer) : Promise.reject(new real.ApiError(hub.status, "not found", {}))),
+    api: (path: string) => {
+      if (path.startsWith("/machines/live-rate")) {
+        hub.livePaths.push(path);
+        return hub.liveRate ? Promise.resolve(hub.liveRate) : Promise.reject(new real.ApiError(404, "not found", {}));
+      }
+      return hub.status === 200 ? Promise.resolve(hub.answer) : Promise.reject(new real.ApiError(hub.status, "not found", {}));
+    },
   };
+});
+vi.mock("../../lib/store", async (orig) => {
+  const real = await orig<typeof import("../../lib/store")>();
+  return { ...real, useStore: <T,>(select: (s: { features: string[] }) => T): T => select({ features: hub.features }) };
 });
 import { FleetOverview } from "./FleetOverview";
 
@@ -28,6 +44,9 @@ beforeEach(() => {
   root = createRoot(host);
   hub.status = 200;
   hub.answer = null;
+  hub.features = [];
+  hub.liveRate = null;
+  hub.livePaths = [];
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -101,5 +120,85 @@ describe("the load overview", () => {
     expect([...host.querySelectorAll<HTMLElement>("[data-fleet-row]")].map((r) => r.dataset.fleetRow)).toEqual(["a", "b", "c"]);
     expect(host.querySelector("[data-fleet-row=a]")?.textContent).toContain("40%");
     expect(host.querySelector("[data-fleet-suggest]")).toBeNull();
+    expect(host.querySelector("[data-fleet-live-rate]")).toBeNull();
+    expect(hub.livePaths).toEqual([]);
+  });
+
+  it("shows live TPS/RPM columns, handles unsupported nodes, and renders the 5s live throughput chart with window and metric switches", async () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
+    hub.features = ["machines_live_rate"];
+    hub.answer = {
+      machines: [resource("a", "Server", 35, 10, 2), resource("b", "Studio", 15, 12, 0), resource("c", "Lab", null, 0, 0, false)],
+      recommendations: [
+        { machine_id: "a", name: "Server", eligible: true, rank: 1, summary: "ready" },
+        { machine_id: "b", name: "Studio", eligible: true, rank: 2, summary: "ready" },
+      ],
+    };
+    hub.liveRate = {
+      window_seconds: 180,
+      bucket_seconds: 5,
+      series_started_at: 1_788_480_000,
+      series_ended_at: 1_788_480_180,
+      generated_at: 1_788_480_182,
+      state: "live",
+      basis: "output",
+      latest_tps: 120.4,
+      avg_tps: 45.2,
+      tpm: 2712,
+      latest_rpm: 14,
+      avg_rpm: 6.5,
+      active_sessions: 3,
+      points: [0, 50, 120.4],
+      rpm_points: [0, 12, 36],
+      sessions: [0, 1, 3],
+      machines: [
+        {
+          machine: "a", name: "Server", online: true, supported: true, state: "live",
+          latest_tps: 120.4, avg_tps: 45.2, tpm: 2712, latest_rpm: 14, avg_rpm: 6.5, active_sessions: 3, output: 8136, requests: 20,
+        },
+        {
+          machine: "b", name: "Studio", online: true, supported: false, state: "idle",
+          latest_tps: 0, avg_tps: 0, tpm: 0, latest_rpm: 0, avg_rpm: 0, active_sessions: 0, output: 0, requests: 0,
+        },
+        {
+          machine: "c", name: "Lab", online: false, supported: false, state: "idle",
+          latest_tps: 0, avg_tps: 0, tpm: 0, latest_rpm: 0, avg_rpm: 0, active_sessions: 0, output: 0, requests: 0,
+        },
+      ],
+      models: [{ name: "claude-opus-4-6", output: 8136, requests: 20, tps: 45.2, rpm: 6.5 }],
+      launchers: [{ name: "claude", output: 8136, requests: 20, tps: 45.2, rpm: 6.5 }],
+    };
+    const opened: string[] = [];
+    await show((id) => opened.push(id));
+
+    // Table shows live TPS/RPM for supported node "a", and "—" for unsupported node "b"
+    expect(host.querySelector('[data-fleet-tps="a"]')?.textContent).toContain("120");
+    expect(host.querySelector('[data-fleet-rpm="a"]')?.textContent).toContain("14");
+    expect(host.querySelector('[data-fleet-tps="b"]')?.textContent).toContain("—");
+
+    // 5s live throughput card renders with TPS headline, breakdowns and basis caption
+    const card = host.querySelector<HTMLElement>("[data-fleet-live-rate]")!;
+    expect(card).not.toBeNull();
+    expect(card.querySelector("[data-live-primary]")?.textContent).toContain("120 tok/s");
+    expect(card.querySelector('[data-live-model-row="claude-opus-4-6"]')).not.toBeNull();
+    expect(card.querySelector("[data-live-basis-note]")?.textContent).toContain("429");
+
+    // Switch metric to RPM
+    await act(async () => card.querySelector<HTMLButtonElement>('[data-live-metric="rpm"]')!.click());
+    expect(card.querySelector("[data-live-primary]")?.textContent).toContain("14");
+
+    // Switch window to 10m and 30m
+    await act(async () => card.querySelector<HTMLButtonElement>('[data-live-window="10m"]')!.click());
+    await act(async () => {});
+    expect(hub.livePaths).toContain("/machines/live-rate?window=10m");
+
+    await act(async () => card.querySelector<HTMLButtonElement>('[data-live-window="30m"]')!.click());
+    await act(async () => {});
+    expect(hub.livePaths).toContain("/machines/live-rate?window=30m");
+
+    // Clicking a computer breakdown row opens that computer
+    act(() => card.querySelector<HTMLButtonElement>('[data-live-machine-row="a"]')!.click());
+    expect(opened).toEqual(["a"]);
+    vi.restoreAllMocks();
   });
 });

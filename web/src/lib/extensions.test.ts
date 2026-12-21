@@ -389,6 +389,12 @@ describe("auto-upgrade (docs/extensions/extensions.md「Auto-upgrade」)", () =>
     expect(upgradeDetail(up("skipped", { skipped_by: "user" }))).toBe("你已将该版本回滚至 1.0.0，因此不会再自动升级到此版本");
     expect(upgradeAction(up("skipped", { skipped_by: "user" }))).toBe("升级");
     expect(upgradeDetail(up("failed", { detail: "下载失败" }))).toBe("安装失败：下载失败");
+    // Moved to the official market (#36381): confirmed for the new source, also while its auto-upgrade is off.
+    const moved = up("needs_permission", { market: "official", moved_from: "private", added_permissions: [{ key: "network", title: "访问更多网络" }] });
+    expect([upgradeDetail(moved), upgradeAction(moved)]).toEqual(["已改由官方扩展市场提供", "去确认"]);
+    expect(upgradeDetail({ ...moved, detail: "Hub 的说法" })).toBe("Hub 的说法");
+    expect([upgradeDetail(up("off", { moved_from: "private" })), upgradeAction(up("off", { moved_from: "private" }))]).toEqual(["已改由官方扩展市场提供", "升级"]);
+    expect(upgradeDetail(up("incompatible", { moved_from: "private" }))).toBe(upgradeDetail(up("incompatible")));
     expect(morePermissions([])).toBe("所需权限已变更");
     expect(morePermissions([{ key: "a", title: "甲" }, { key: "b", title: "乙", detail: "x" }])).toBe("需新增两项权限：甲、乙（x）");
   });

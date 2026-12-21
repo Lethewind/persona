@@ -12,18 +12,20 @@ function harness(result: () => Promise<Response>) {
   const scope = { fetch: original as unknown as typeof fetch };
   const seen: { method: string; path: string }[] = [];
   const ends: number[] = [];
+  const opIds: string[] = [];
   let give: RequestHook | null = { headers: { traceparent: "00-t-s-01", "X-Client-Request-Id": "s" }, end: (status) => ends.push(status) };
   const unhook = hookFetch(scope, {
     origin: ORIGIN,
     base: "/p",
     href: () => `${ORIGIN}/p/s/m/s`,
     now: () => 5,
-    onRequest: (method, path) => {
+    onRequest: (method, path, _at, opId) => {
       seen.push({ method, path });
+      opIds.push(opId);
       return give;
     },
   });
-  return { scope, original, calls, seen, ends, unhook, setGive: (g: RequestHook | null) => (give = g) };
+  return { scope, original, calls, seen, ends, opIds, unhook, setGive: (g: RequestHook | null) => (give = g) };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -56,6 +58,21 @@ describe("the fetch wrapper", () => {
     await h.scope.fetch("/p/api/v1/x", init);
     expect(h.seen).toHaveLength(1);
     expect(h.original).toHaveBeenLastCalledWith("/p/api/v1/x", init);
+  });
+
+  it("passes a write's op id on, and leaves a request as it is when the hook adds no header but still times it", async () => {
+    const h = harness(async () => new Response("{}", { status: 503 }));
+    await h.scope.fetch("/p/api/v1/sessions/m/s/messages", { method: "POST", headers: { "X-Persona-Op-Id": "op-7" } });
+    await h.scope.fetch(new Request(`${ORIGIN}/p/api/v1/todos`, { headers: { "x-persona-op-id": "op-8" } }));
+    await h.scope.fetch("/p/api/v1/agents");
+    expect(h.opIds).toEqual(["op-7", "op-8", ""]);
+    const ends: number[] = [];
+    h.setGive({ headers: {}, end: (status) => ends.push(status) });
+    const init = { headers: { a: "b" } };
+    await h.scope.fetch("/p/api/v1/x", init);
+    await settle();
+    expect(h.original).toHaveBeenLastCalledWith("/p/api/v1/x", init);
+    expect(ends).toEqual([503]);
   });
 
   it("tells a request that never got there from one that was aborted", async () => {

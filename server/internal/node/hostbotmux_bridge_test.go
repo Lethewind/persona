@@ -637,18 +637,28 @@ func TestBotmuxNonBotmuxSessionNotDecorated(t *testing.T) {
 	}
 }
 
-// A send to a botmux session routes through the registered port host's Prompt (no concrete type assertion).
+// A send to a botmux session routes through the registered port host's Prompt (no concrete type assertion). So does a
+// steer (the assistant's agent_send), idle or working: botmux has no screen to read for it, nor Escape (#36072).
 func TestBotmuxSendRoutesThroughPort(t *testing.T) {
-	n, stub, _, home := bmxBridgeNode(t)
-	stub.mu.Lock()
-	stub.agents = []host.Agent{bmxAgent(sidA, "claude", proto.StatusIdle)}
-	stub.mu.Unlock()
-	writeTranscript(t, home, bmxCwd, sidA, time.Now().Add(-time.Minute), `{"type":"user","message":{"role":"user","content":"hi"}}`)
-	listSessions(t, n)
-	if err := n.send(context.Background(), sidA, "继续", nil, sendOpts{}); err != nil {
-		t.Fatal(err)
-	}
-	if got := stub.promptTexts(); !slices.Equal(got, []string{"继续"}) {
-		t.Fatalf("prompts %v", got)
+	for _, c := range []struct {
+		status string
+		opts   sendOpts
+	}{{proto.StatusIdle, sendOpts{}}, {proto.StatusIdle, sendOpts{Steer: true}}, {proto.StatusWorking, sendOpts{Steer: true}}} {
+		n, stub, _, home := bmxBridgeNode(t)
+		stub.mu.Lock()
+		stub.agents = []host.Agent{bmxAgent(sidA, "claude", c.status)}
+		stub.mu.Unlock()
+		writeTranscript(t, home, bmxCwd, sidA, time.Now().Add(-time.Minute), `{"type":"user","message":{"role":"user","content":"hi"}}`)
+		listSessions(t, n)
+		if err := n.send(context.Background(), sidA, "继续", nil, c.opts); err != nil {
+			t.Fatalf("%s steer=%v: %v", c.status, c.opts.Steer, err)
+		}
+		if got := stub.promptTexts(); !slices.Equal(got, []string{"继续"}) {
+			t.Fatalf("%s steer=%v: prompts %v", c.status, c.opts.Steer, got)
+		}
+		// A send that must read the box still cannot: refused, its read's class said (#36072).
+		if _, data := refusalOf(t, n.checkPaneFor(t.Context(), "botmux:"+sidA, "claude", sendOpts{readBox: true})); data["read_error"] != "unsupported" {
+			t.Errorf("botmux read refusal %v, want read_error unsupported", data)
+		}
 	}
 }

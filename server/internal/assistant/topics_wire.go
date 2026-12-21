@@ -71,10 +71,10 @@ func (h topicsHost) IsGuest(ctx context.Context, machine string, session string)
 
 func (h topicsHost) KnowledgeModel() topics.JSONModel { return h.s.models().PurposeModel("kb") }
 
-func (h topicsHost) LogicalChanged() { h.s.logicalChanged() }
+func (h topicsHost) LogicalChanged() { h.s.logicalHistory().LogicalChanged() }
 
 func (h topicsHost) LogicalConversationSpace(ctx context.Context, c *db.LogicalConversation) (string, bool) {
-	return h.s.logicalConversationSpace(ctx, c)
+	return h.s.logicalHistory().LogicalConversationSpace(ctx, c)
 }
 
 func (h topicsHost) LogicalFullItem(ctx context.Context, c *db.LogicalConversation, method string, p historyParams) (json.RawMessage, error) {

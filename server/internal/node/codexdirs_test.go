@@ -367,7 +367,7 @@ func TestPruneStaleCodexHomesClosesRemoteAndClearsState(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	r.remotes["srv"] = &codexRemote{n: n, ctx: ctx, spec: proto.CodexServer{ID: "srv", Home: missing}, cancel: cancel, done: done}
-	r.retries = map[string]codexRetry{"srv": {}}
+	r.retryBook.Begin("srv", proto.CodexServer{ID: "srv"}, time.Now(), "p")
 	r.daemonRestarts = map[string]time.Time{missing: time.Now()}
 	r.autoHomes[missing], r.config.Homes = true, []string{missing}
 	r.foundHomes = []string{missing}
@@ -384,7 +384,9 @@ func TestPruneStaleCodexHomesClosesRemoteAndClearsState(t *testing.T) {
 	t.Cleanup(func() { codexNativeQueueCache.Delete(missing) })
 	testhome.RequireTrue(t, n.pruneStaleCodexHomes(time.Now(), true), "missing home was not pruned")
 	testhome.RequireNoMapKey(t, r.remotes, "srv")
-	testhome.RequireNoMapKey(t, r.retries, "srv")
+	if r.retryBook.Has("srv") {
+		t.Fatal("retry book entry for srv should be gone")
+	}
 	testhome.RequireNoMapKey(t, r.daemonRestarts, missing)
 	testhome.RequireNoMapKey(t, r.threads, id)
 	testhome.RequireNoMapKey(t, r.lastRows, id)

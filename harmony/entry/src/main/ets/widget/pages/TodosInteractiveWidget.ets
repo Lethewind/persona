@@ -46,13 +46,44 @@ struct TodosInteractiveWidget {
   @LocalStorageProp('pendingToggleCount') pendingToggleCount: number = 0;
   @LocalStorageProp('demoMode') demoMode: boolean = false;
   @LocalStorageProp('dimension') dimension: string = '2*4';
+  @LocalStorageProp('profileId') profileId: string = '';
+  @LocalStorageProp('managerId') managerId: string = '';
+  @LocalStorageProp('nextMeetingId') nextMeetingId: string = '';
+  @LocalStorageProp('nextMeetingPhase') nextMeetingPhase: string = 'none';
+  @LocalStorageProp('nextMeetingTitle') nextMeetingTitle: string = '';
+  @LocalStorageProp('nextMeetingProvider') nextMeetingProvider: string = '';
+  @LocalStorageProp('nextMeetingAutoJoin') nextMeetingAutoJoin: boolean = false;
+  @LocalStorageProp('nextMeetingRedacted') nextMeetingRedacted: boolean = false;
+  @LocalStorageProp('nextMeetingCountdown') nextMeetingCountdown: string = '';
+
+  private hasMeeting(): boolean {
+    return this.nextMeetingPhase !== 'none';
+  }
 
   private isLarge(): boolean {
     return this.dimension === '4*4';
   }
 
   private visibleRows(): CardTodoRow[] {
-    return parseCardTodos(this.todosJson, this.isLarge() ? 5 : 2);
+    const limit = this.isLarge()
+      ? (this.hasMeeting() ? 4 : 5)
+      : (this.hasMeeting() ? 1 : 2);
+    return parseCardTodos(this.todosJson, limit);
+  }
+
+  private openNextMeeting(): void {
+    const params: Record<string, Object> = {};
+    params['personaWidgetDest'] = 'meetings';
+    if (this.nextMeetingId) {
+      params['meetingId'] = this.nextMeetingId;
+      if (this.profileId) params['profile'] = this.profileId;
+      if (this.managerId) params['manager'] = this.managerId;
+    }
+    postCardAction(this, {
+      action: 'router',
+      abilityName: 'EntryAbility',
+      params: params
+    });
   }
 
   private toggleTodo(todoId: string): void {
@@ -77,7 +108,11 @@ struct TodosInteractiveWidget {
     });
   }
 
-  private openAllTodos(): void {
+  private openAllTodos(openMeeting: boolean = false): void {
+    if (openMeeting) {
+      this.openNextMeeting();
+      return;
+    }
     postCardAction(this, {
       action: 'router',
       abilityName: 'EntryAbility',
@@ -207,6 +242,40 @@ struct TodosInteractiveWidget {
     Column({ space: 6 }) {
       this.headerBar()
 
+      if (this.hasMeeting()) {
+        Row({ space: 6 }) {
+          Text(this.nextMeetingPhase === 'live' ? $r('app.string.widget_meeting_live') : (this.nextMeetingCountdown || $r('app.string.widget_meeting_join')))
+            .fontSize(Tokens.cappedFontVp('badge', 1, true))
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.nextMeetingPhase === 'live' ? $r('app.color.persona_positive') : $r('app.color.persona_ai'))
+            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+            .borderRadius(999)
+            .backgroundColor(this.nextMeetingPhase === 'live' ? $r('app.color.persona_working_wash') : $r('app.color.persona_ai_wash'))
+            .maxLines(1)
+          Text(this.nextMeetingRedacted || !this.nextMeetingTitle ? $r('app.string.widget_meeting_redacted') : this.nextMeetingTitle)
+            .fontSize(Tokens.cappedFontVp('caption', 1, true))
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.persona_ink'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          if (this.nextMeetingId.length > 0) {
+            Text($r('app.string.widget_meeting_join'))
+              .fontSize(Tokens.cappedFontVp('badge', 1, true))
+              .fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.persona_ai'))
+              .maxLines(1)
+          }
+        }
+        .width('100%')
+        .constraintSize({ minHeight: 44 })
+        .padding({ left: 10, right: 10 })
+        .borderRadius(12)
+        .backgroundColor($r('app.color.persona_ai_wash'))
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => this.openAllTodos(true))
+      }
+
       if (this.visibleRows().length === 0) {
         Column() {
           Text($r('app.string.widget_todos_empty'))
@@ -219,7 +288,6 @@ struct TodosInteractiveWidget {
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
-        .onClick(() => this.openAllTodos())
       } else {
         Column({ space: 6 }) {
           ForEach(this.visibleRows(), (item: CardTodoRow) => {

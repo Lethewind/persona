@@ -183,3 +183,11 @@ func DecodeStrictJSON(raw []byte, dst any, trailingErr string) error {
 	}
 	return nil
 }
+
+// AppendReceipt preserves the original note, including indentation and trailing whitespace.
+func AppendReceipt(notes, marker, text string) string {
+	if notes == "" {
+		return marker + "\n" + text
+	}
+	return notes + "\n\n" + marker + "\n" + text
+}

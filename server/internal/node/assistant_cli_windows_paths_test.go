@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -46,6 +48,13 @@ func TestAssistantCLICommandWindowsPathsUseForwardSlashes(t *testing.T) {
 	}
 }
 
+func TestCodexAssistantPowerShellPath(t *testing.T) {
+	line := powerShellCodexCommand("custom app-server", nil, false)
+	if !strings.Contains(line, "$env:PERSONA_ASSISTANT_BIN") || !strings.HasSuffix(line, "custom app-server") || strings.Contains(line, "function codex") {
+		t.Fatal(line)
+	}
+}
+
 func TestCodexAssistantCommandWindowsPathsUseForwardSlashes(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows native process boundary")
@@ -53,6 +62,10 @@ func TestCodexAssistantCommandWindowsPathsUseForwardSlashes(t *testing.T) {
 	n := windowsScriptNode(t, `C:\Program Files\Persona\personad.exe`, "box")
 	cmd := n.codexAssistantCommand("pwsh.exe", "box", []string{"--listen", "stdio://", "a' $[]"})
 	script := strings.Join(cmd.Args, " ")
+	custom := n.codexAssistantCommand("pwsh.exe", "custom", nil)
+	if !strings.Contains(strings.Join(custom.Args, " "), "$env:PERSONA_ASSISTANT_BIN") {
+		t.Fatal("custom launcher lost the assistant PATH")
+	}
 	if !strings.Contains(script, "& "+powerShellQuote(n.bin)+" launch 'box' app-server") || !strings.Contains(script, powerShellQuote("a' $[]")) || strings.Contains(script, `"$@"`) {
 		t.Fatal(script)
 	}

@@ -109,6 +109,70 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it.each(["disconnected", "terminal-ready"] as const)(
+  "keeps an active draft and IME selection across %s without changing send permissions",
+  async (change) => {
+    answering();
+    const render = async (offline?: string) => {
+      await act(async () => root.render(<ChatView mid="hub" sid="c1" inPage offline={offline} />));
+      await flush();
+    };
+    const writable = captured.session;
+    await render();
+    const field = box();
+    act(() => field.focus());
+    typeInto("a draft");
+    field.setSelectionRange(2, 4);
+    act(() => { field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); });
+
+    const disconnected = change === "disconnected";
+    const terminalReady = change === "terminal-ready";
+    if (terminalReady) {
+      captured.session = { ...writable, capabilities: { read: true, send: true, terminal: true } };
+    }
+    await render(disconnected ? "Offline" : undefined);
+    expect(box()).toBe(field);
+    expect(document.activeElement).toBe(field);
+    expect(field.disabled).toBe(false);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([2, 4]);
+    typeInto("a longer draft");
+    act(() => { field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })); });
+    expect(sendButton().disabled).toBe(!terminalReady);
+    await saved(); // Past the IME tail, the keyboard shortcut must still respect send capability.
+    expect(storedValue(DRAFT_KEY)).toBe("a longer draft");
+    if (!terminalReady) act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true })); });
+    await flush();
+    expect(posts()).toHaveLength(0);
+
+    captured.session = writable;
+    await render();
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("a longer draft");
+    expect(sendButton().disabled).toBe(false);
+  },
+);
+
+it.each([false, true])("keeps the read-only or stopped footer and restores the saved draft on recovery (terminal %s)", async (terminal) => {
+  answering();
+  const writable = captured.session;
+  const render = async () => {
+    await act(async () => root.render(<ChatView mid="hub" sid="c1" />));
+    await flush();
+  };
+  await render();
+  act(() => box().focus());
+  typeInto("keep this draft");
+  captured.session = { ...writable, status: "offline", state: "offline", capabilities: { read: true, send: false, terminal } };
+  await render();
+  await flush();
+  expect(box()).toBeNull();
+  expect(storedValue(DRAFT_KEY)).toBe("keep this draft");
+  captured.session = writable;
+  await render();
+  expect(box().value).toBe("keep this draft");
+  expect(posts()).toHaveLength(0);
+});
+
 describe("Clear and send after the computer's box refused a send (input_draft, #6409)", () => {
   it.each(["dialog", "failed bubble"])("sends once from the %s, clearing the computer's draft, and leaves the web box and its saved draft empty", async (from) => {
     answering(refused, ok);

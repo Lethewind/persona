@@ -40,7 +40,7 @@ func approvalRetryManager(t *testing.T, f *fakeHub, d *fleetDevs, st *fleetMem) 
 		mu.Unlock()
 		logf(format, args...)
 	}})
-	s.approvals.retryDelay = 20 * time.Millisecond
+	s.approvals.RetryDelay = 20 * time.Millisecond
 	run, end := context.WithCancel(context.Background())
 	s.running.Store(&run)
 	t.Cleanup(end)
@@ -85,9 +85,9 @@ func TestApprovalResultRetryEndsWithItsRun(t *testing.T) {
 		if got := approvalResultSends(a.f, id); got != 0 {
 			t.Fatalf("the stopped manager delivered %d results after its run ended", got)
 		}
-		a.s.approvals.mu.Lock()
-		rearmed := a.s.approvals.retry
-		a.s.approvals.mu.Unlock()
+		a.s.approvals.Mu.Lock()
+		rearmed := a.s.approvals.Retry
+		a.s.approvals.Mu.Unlock()
 		if rearmed {
 			t.Fatal("the stopped manager armed another retry")
 		}

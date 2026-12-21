@@ -105,15 +105,7 @@ func TestInferLauncherRejectsSharedDefaultConfigDir(t *testing.T) {
 	n.managed.byID = map[string]proto.ManagedLauncher{
 		"managed": {Name: "managed", Env: "CLAUDE_CONFIG_DIR=" + dir},
 	}
-	launcherCache.Lock()
-	oldAt, oldList := launcherCache.at, launcherCache.list
-	launcherCache.at, launcherCache.list = time.Now(), []proto.Launcher{{Name: "claude-work", ConfigDir: dir}}
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = oldAt, oldList
-		launcherCache.Unlock()
-	})
+	shellLaunchersOf(t, proto.Launcher{Name: "claude-work", ConfigDir: dir})
 	if got := n.inferLauncher(id); got != "" {
 		t.Errorf("matched %q despite two launchers sharing the directory", got)
 	}

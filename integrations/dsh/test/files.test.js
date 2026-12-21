@@ -37,7 +37,7 @@ async function setup(t, opts = {}) {
   const wakes = []
   const rt = createDshFiles({
     persistence: st,
-    readJson: (path) => json.get(path),
+    readJson: (path) => json.get(path.replaceAll('\\', '/')),
     mtime: (path) => st.sessions.get(path.replace('/store/', ''))?.at,
     wake: opts.noWake ? undefined : async () => { wakes.push(Date.now()) },
   }, { home: HOME, socketPath: n.path, pushDelayMs: 5, retryMs: 20, diskEveryMs: 0 })
@@ -61,7 +61,7 @@ test('lists the recent sessions in the store as offline DSH rows, titled from DS
   await n.ready
   assert.equal(n.hello.runtime, 'dsh-files')
   assert.equal(n.hello.agent, 'dsh')
-  assert.deepEqual(n.hello.caps, { start: false, send: true, history: true, interrupt: false, queue_edit: false, queue_send_now: false, rename: false, close: false, assistant: false })
+  assert.deepEqual(n.hello.caps, { check_idle: true, start: false, send: true, history: true, interrupt: false, queue_edit: false, queue_send_now: false, rename: false, close: false, assistant: false })
   await until('listed', () => n.last('runtime.sessions'))
   const rows = n.last('runtime.sessions').sessions
   assert.deepEqual(rows.map((r) => r.session_id).sort(), ['session-a', 'session-b'])
@@ -73,6 +73,7 @@ test('lists the recent sessions in the store as offline DSH rows, titled from DS
   assert.equal(a.agent_label, 'DSH')
   assert.equal(a.space_name, 'app')
   assert.equal(rows.find((r) => r.session_id === 'session-b').title, 'app', 'a cache record of another log is not used')
+  assert.deepEqual(await n.peer.call('runtime.check_idle', {}), { idle: true })
 })
 
 test('offline turn outlines skip marker-only replies on the first inventory', async (t) => {

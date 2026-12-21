@@ -8,8 +8,10 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compaction"
+	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 // assistantIdleTimeout: how long an idle process is kept, unless the main conversation's release policy says otherwise
@@ -24,16 +26,10 @@ type assistantRelease struct {
 	compactAt int
 }
 
-// releaseOf reads a policy's release fields; one out of range is left at zero, as if it were not sent.
+// releaseOf reads a policy's release fields via the node-free assistant core; one out of range stays zero.
 func releaseOf(c assistantwire.IdleCompaction) assistantRelease {
-	var r assistantRelease
-	if assistantwire.ReleaseMinutesValid(c.ReleaseMinutes) {
-		r.after = time.Duration(c.ReleaseMinutes) * time.Minute
-	}
-	if assistantwire.ReleaseTokensValid(c.ReleaseTokens) {
-		r.compactAt = c.ReleaseTokens
-	}
-	return r
+	after, compactAt := assistant.ReleaseWindow(c)
+	return assistantRelease{after: after, compactAt: compactAt}
 }
 
 // assistantReleases returns the release policy of each managed conversation (the main conversation
@@ -348,18 +344,17 @@ func (p *assistantProc) reapableWith(now time.Time, subagentActive bool) bool {
 	return now.Sub(p.lastActive) > idle
 }
 
-// idleCompactable: about to be let go with a context worth compacting first (assistantIdleCompact); p.mu is held. A
-// supervision round's process never is (assistantProc.round): its next round starts from the first turn anyway. The
-// main conversation's release policy, when it sets a threshold, replaces the window's (assistantRelease).
+// idleCompactable: about to be let go with a context worth compacting first; p.mu is held. Threshold/role rules live
+// in compactbeforeinput and are unit-tested there; the release token threshold replaces the window default.
 func (p *assistantProc) idleCompactable() bool {
-	threshold := p.compactIdleAt
-	if threshold == 0 {
-		threshold = assistantIdleCompact
-	}
-	if p.release.compactAt > 0 {
-		threshold = p.release.compactAt
-	}
-	return p.agent == "claude" && !p.round && !p.compacting && !p.compacted && p.context >= threshold
+	threshold := compactbeforeinput.IdleThreshold(p.compactIdleAt, p.release.compactAt, assistantIdleCompact)
+	return compactbeforeinput.IdleCompactEligible(p.agent, p.round, p.compacting, p.compacted, p.context, threshold)
+}
+
+func (n *Node) idleReleaseCompactionSuppressed(id string) bool {
+	st, ok := n.state.get(id)
+	return ok && compactbeforeinput.ReleaseCompactionSuppressed(
+		n.agyIdleCompactionPolicy().AssistantMainLeadsOnly, st.IsMain, st.IsLeader, st.TaskID != "")
 }
 
 // compactIdle sends /compact to an idle process before releasing it and reports it as session maintenance.
@@ -534,7 +529,8 @@ func (n *Node) sweepAssistants() {
 				p.releaseCompaction = false
 				timedOut = append(timedOut, id)
 			}
-			if !reloading && attributable && len(p.tasks) == 0 && !subActive && p.idleCompactable() {
+			if !reloading && attributable && len(p.tasks) == 0 && !subActive && p.idleCompactable() &&
+				!n.idleReleaseCompactionSuppressed(id) {
 				compact = append(compact, p)
 			} else {
 				idle = append(idle, idleCandidate{id: id, p: p})

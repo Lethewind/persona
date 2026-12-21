@@ -192,7 +192,7 @@ func TestSupervisorTimeoutMovesOnlyAgedStructuredMessage(t *testing.T) {
 	}
 	// Put an unrelated relay ahead of the aged digest: timeout recovery must not require it to be the queue head.
 	s.relays.mu.Lock()
-	prefix := relayMsg{From: "owner", Tool: askAnswerTool, Text: "keep this answer", At: time.Now(), QueuedAt: time.Now(), Owner: true}
+	prefix := relayMsg{From: "owner", Tool: askAnswerTool, Text: "keep this answer", At: time.Now().UTC().Round(0), QueuedAt: time.Now().UTC().Round(0), Owner: true} // as stored: UTC with no monotonic reading, as JSON decodes it
 	s.relays.st.Queue["conv2"] = append([]relayMsg{prefix}, s.relays.st.Queue["conv2"]...)
 	if err := s.saveRelayLocked(); err != nil {
 		s.relays.mu.Unlock()

@@ -99,16 +99,23 @@ internal fun ChatSearchNavigation(
     search: ChatSearchState, list: ChatListState, lines: List<ChatLine>, foldFailed: Set<String> = emptySet(),
     navigationKey: suspend (String) -> String = { it },
     onJumpToRow: ((String) -> Unit)? = null,
+    onExpandServerFold: ((Item) -> Unit)? = null,
 ) {
     val resources = LocalResources.current
     val resolve by rememberUpdatedState(navigationKey)
     val jumpRead by rememberUpdatedState(onJumpToRow)
+    val expandServerFold by rememberUpdatedState(onExpandServerFold)
     LaunchedEffect(search.pending, search.selected, lines, foldFailed) {
         val hit = search.selected ?: return@LaunchedEffect
         if (!search.pending) return@LaunchedEffect
         when (val step = searchGo(lines, hit.itemId, list.position.expanded, search.foldOfItem[hit.itemId], foldFailed)) {
             is SearchGo.Expand -> if (step.groups != list.position.expanded) list.setExpanded(step.groups)
             SearchGo.Waiting -> Unit
+            is SearchGo.ExpandServerFold -> {
+                // The group is open now; start the fold_work=1 read. The unfold changes [lines] and the effect then
+                // resolves the hit to a Scroll; expand() deduplicates an in-flight fold by id.
+                serverFoldReveal(lines, step.foldId)?.foldItem?.let { expandServerFold?.invoke(it) }
+            }
             SearchGo.Missing -> {
                 search.pending = false
                 search.notice = resources.getString(R.string.chat_search_unlocatable)

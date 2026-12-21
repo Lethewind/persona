@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -20,19 +22,6 @@ func profileProbeLauncher(t *testing.T, profile string) string {
 	writeFile(t, filepath.Join(home, ".zshrc"), `function work { print -r -- run >> `+shellQuote(runs)+`; CLAUDE_CONFIG_DIR=`+
 		shellQuote(profile)+` command claude "$@"; }`+"\n")
 	return runs
-}
-
-// settleFile dates path back past profileProbeSettle, as a ~/.zshrc nobody is editing.
-func settleFile(t *testing.T, path string) { settleFileBy(t, path, time.Hour) }
-
-// settleFileBy dates path back by ago: two edits settled by different amounts keep different times on a file system
-// that keeps only whole seconds.
-func settleFileBy(t *testing.T, path string, ago time.Duration) {
-	t.Helper()
-	old := time.Now().Add(-ago)
-	if err := os.Chtimes(path, old, old); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func launcherRuns(t *testing.T, runs string) int {

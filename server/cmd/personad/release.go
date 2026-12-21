@@ -204,6 +204,36 @@ func runRelease(args []string) error {
 			}
 			return err == nil, err
 		})
+	case "policy-check":
+		// Deterministic release-policy ledger + directed-graph gate used by the
+		// independent CLI/Web release workflow and publish.sh. It needs no plan
+		// file and no database: it verifies the embedded evidence ledger, the
+		// current snapshot and BFS reachability of every verified release.
+		fs := flag.NewFlagSet("release policy-check", flag.ContinueOnError)
+		asJSON := fs.Bool("json", false, "print the reachability report as JSON")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if err := noReleaseArgs("release policy-check", fs.Args()); err != nil {
+			return err
+		}
+		report, err := upgrade.VerifyReleaseLedger()
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			b, err := json.MarshalIndent(report, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(b))
+			return nil
+		}
+		fmt.Printf("release policy ledger OK: %d verified releases, %d explicitly missing evidence\n", report.VerifiedCount(), report.MissingEvidenceCount())
+		for tag, path := range report.Paths() {
+			fmt.Printf("  %s reaches %s via %s\n", tag, "HEAD", strings.Join(path, " -> "))
+		}
+		return nil
 	}
 	return usageError(fmt.Sprintf("unknown release command %q\n%s", args[0], releaseUsage()))
 }
@@ -233,5 +263,6 @@ func releaseUsage() string {
 	return "usage: " + commandName() + " release manifest --dir D [--version V] [--plan release-plan.json] --build N --commit C --out latest.json […]\n" +
 		"       " + commandName() + " release verify --dir D [--manifest latest.json] [--plan release-plan.json]\n" +
 		"       " + commandName() + " release check-next <served latest.json> --build N --commit C\n" +
+		"       " + commandName() + " release policy-check [--json]\n" +
 		"(" + commandName() + " release manifest -h for its flags)"
 }

@@ -180,19 +180,25 @@ public struct HubHelloContract: Equatable, Sendable {
     public let protocolVersion: Int?
     public let minClientProtocol: Int?
     public let minAppBuild: Int?
+    public let fp: String?
+    public let fpNext: String?
 
     public init(
         serverVersion: String? = nil,
         build: Int64? = nil,
         protocolVersion: Int? = nil,
         minClientProtocol: Int? = nil,
-        minAppBuild: Int? = nil
+        minAppBuild: Int? = nil,
+        fp: String? = nil,
+        fpNext: String? = nil
     ) {
         self.serverVersion = serverVersion
         self.build = build
         self.protocolVersion = protocolVersion
         self.minClientProtocol = minClientProtocol
         self.minAppBuild = minAppBuild
+        self.fp = fp
+        self.fpNext = fpNext
     }
 
     public static func decode(from data: Data) -> HubHelloContract? {
@@ -200,12 +206,17 @@ public struct HubHelloContract: Equatable, Sendable {
               (object["type"] as? String) == "hello" else {
             return nil
         }
+        func nonEmpty(_ key: String) -> String? {
+            (object[key] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        }
         return HubHelloContract(
-            serverVersion: (object["server_version"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            serverVersion: nonEmpty("server_version"),
             build: Self.int64Value(object["build"]),
             protocolVersion: Self.intValue(object["protocol"]),
             minClientProtocol: Self.intValue(object["min_client_protocol"]),
-            minAppBuild: Self.intValue(object["min_app_build"])
+            minAppBuild: Self.intValue(object["min_app_build"]),
+            fp: nonEmpty("fp"),
+            fpNext: nonEmpty("fp_next")
         )
     }
 

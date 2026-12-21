@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
@@ -158,6 +158,14 @@ func (b *BusHub) queued() bool { return b.out.waiting.Load() > 0 || !b.Connected
 
 // sendPush queues notify.request behind older items, while disconnected, or after an unconfirmed delivery.
 func (b *BusHub) sendPush(ctx context.Context, p NotifyRequest) (NotifyResult, error) {
+	if b.drQuarantined() {
+		return NotifyResult{}, &rpc.Error{Code: assistantwire.CodeDRQuarantined, Message: "manager is in disaster-recovery quarantine safe mode"}
+	}
+	release, gerr := b.opts.SideEffectGate.Acquire(ctx, "outbox.push")
+	if gerr != nil {
+		return NotifyResult{}, gerr
+	}
+	defer release()
 	o, id := b.out, p.Notification.ID
 	var raw []byte
 	if o != nil && id != "" {
@@ -185,6 +193,14 @@ func (b *BusHub) sendPush(ctx context.Context, p NotifyRequest) (NotifyResult, e
 // sendBroadcast is ws.broadcast, kept in the outbox while the hub is away (or while older ones wait there), and when
 // it could not be written.
 func (b *BusHub) sendBroadcast(ctx context.Context, m Broadcast) error {
+	if b.drQuarantined() {
+		return &rpc.Error{Code: assistantwire.CodeDRQuarantined, Message: "manager is in disaster-recovery quarantine safe mode"}
+	}
+	release, gerr := b.opts.SideEffectGate.Acquire(ctx, "outbox.broadcast")
+	if gerr != nil {
+		return gerr
+	}
+	defer release()
 	if discard, err := b.deletedBroadcast(ctx, m.Message); err != nil {
 		return err
 	} else if discard {
@@ -194,7 +210,7 @@ func (b *BusHub) sendBroadcast(ctx context.Context, m Broadcast) error {
 	if o != nil && b.queued() && b.keep(ctx, "bc_"+randomHex(8), outboxBroadcast, m.Message) {
 		return nil
 	}
-	err := b.client.Notify(assistantwire.EventBroadcast, m)
+	err := b.client.NotifyContext(context.WithoutCancel(ctx), assistantwire.EventBroadcast, m)
 	if err != nil && o != nil && b.keep(ctx, "bc_"+randomHex(8), outboxBroadcast, m.Message) {
 		return nil
 	}
@@ -251,6 +267,9 @@ func (b *BusHub) down() <-chan struct{} {
 
 // handOver sends oldest first and keeps the delivery on the connection whose handshake it reads.
 func (b *BusHub) handOver(ctx context.Context) error {
+	if b.drQuarantined() {
+		return nil
+	}
 	o, peer := b.out, b.client.Peer()
 	if peer == nil {
 		return bus.ErrOffline
@@ -260,6 +279,9 @@ func (b *BusHub) handOver(ctx context.Context) error {
 	var after int64
 	var syncErr error
 	for {
+		if b.drQuarantined() {
+			return nil
+		}
 		seen := o.waiting.Load() // before the read: one kept after it counts, and is not lost by the reset below
 		items, err := o.store.OutboxItemsAfter(ctx, after, outboxBatch)
 		if err != nil {
@@ -275,58 +297,16 @@ func (b *BusHub) handOver(ctx context.Context) error {
 		now := time.Now()
 		var send []assistantwire.OutboxItem
 		var stale []string
-		var validSync map[string]bool
-		size := 0
-		for _, it := range items {
-			if size+len(it.Body) > outboxBatchBytes && len(send) > 0 {
-				break // this item starts the next page
-			}
-			after = it.Seq
-			keepFor := pushKeep
-			if it.Kind == outboxBroadcast {
-				keepFor = broadcastKeep
-			}
-			if now.Sub(it.CreatedAt) > keepFor {
-				stale = append(stale, it.ID)
-				continue
-			}
-			w := assistantwire.OutboxItem{ID: it.ID, At: it.CreatedAt}
-			switch it.Kind {
-			case outboxPush:
-				var n Notification
-				if json.Unmarshal(it.Body, &n) != nil {
-					stale = append(stale, it.ID)
-					continue
-				}
-				if strings.HasPrefix(it.ID, connectorwire.SyncNoticePrefix) {
-					if validSync == nil && syncErr == nil {
-						validSync, syncErr = b.activeSourceSyncNotices(ctx, now)
-					}
-					if syncErr != nil {
-						continue
-					}
-					if !validSync[it.ID] {
-						stale = append(stale, it.ID)
-						continue
-					}
-				}
-				n, deliver := n.ForQuestionPreviewHub(b.helloNow(), now, b.service().pendingIx, i18n.PrivateCardReminder)
-				if !deliver {
-					stale = append(stale, it.ID)
-					continue
-				}
-				w.Notification = &n
-			default:
-				if discard, err := b.deletedBroadcast(ctx, it.Body); err != nil {
-					return err
-				} else if discard {
-					stale = append(stale, it.ID)
-					continue
-				}
-				w.Message = json.RawMessage(it.Body)
-			}
-			size += len(it.Body)
-			send = append(send, w)
+		send, stale, after, syncErr, err = reconcile.SelectOutboxBatch(
+			items, now, pushKeep, broadcastKeep, outboxBatchBytes, outboxPush, outboxBroadcast, syncErr,
+			func() (map[string]bool, error) { return b.activeSourceSyncNotices(ctx, now) },
+			func(n Notification) (Notification, bool) {
+				return n.ForQuestionPreviewHub(b.helloNow(), now, b.service().pendingIx, i18n.PrivateCardReminder)
+			},
+			func(body []byte) (bool, error) { return b.deletedBroadcast(ctx, body) },
+		)
+		if err != nil {
+			return err
 		}
 		done, err := b.deliverOutbox(ctx, peer, send)
 		if err := o.store.OutboxDone(ctx, append(stale, done...)); err != nil {
@@ -343,26 +323,14 @@ func (b *BusHub) handOver(ctx context.Context) error {
 	}
 }
 
-// Durable broadcasts can predate deletion, including a manager restart. Drop
-// their content before replay, even before the hub has its first fleet snapshot.
 func (b *BusHub) deletedBroadcast(ctx context.Context, raw []byte) (bool, error) {
-	var event struct {
-		Type         string `json:"type"`
-		Conversation string `json:"conversation"`
-	}
-	if json.Unmarshal(raw, &event) != nil || !conversationContentEvent(event.Type) {
-		return false, nil
-	}
 	s := b.service()
 	if s == nil {
 		return false, nil
 	}
-	err := s.conversationIDAvailable(ctx, event.Conversation)
-	var re *rpc.Error
-	if errors.As(err, &re) && re.Code == "conversation_deleted" {
-		return true, nil
-	}
-	return false, err
+	return reconcile.CheckDeletedBroadcast(raw, conversationContentEvent, func(conv string) error {
+		return s.conversationIDAvailable(ctx, conv)
+	})
 }
 
 // deliverOutbox hands items to the hub: in one manager.outbox, or one by one to a hub from before it. It returns the
@@ -371,6 +339,11 @@ func (b *BusHub) deliverOutbox(ctx context.Context, peer *rpc.Peer, items []assi
 	if len(items) == 0 {
 		return nil, nil
 	}
+	release, gerr := b.opts.SideEffectGate.Acquire(ctx, "outbox.deliver")
+	if gerr != nil {
+		return nil, gerr
+	}
+	defer release()
 	o := b.out
 	if o.legacy.Load() != peer {
 		res, err := buswire.Call(ctx, peer, assistantwire.OutboxMethod, assistantwire.Outbox{Items: items})

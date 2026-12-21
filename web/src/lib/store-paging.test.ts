@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { boundedCounts, useCounts } from "./sessions";
-import { applyCompleteSessions, connect, getSession, getState, rememberSessionRow, reset, upsertSession } from "./store";
+import { applyCompleteSessions, connect, getSession, getState, patchAssistant, rememberSessionRow, reset, upsertSession } from "./store";
 import { archiveAgent, appArchiveDeps } from "./agent-archives";
 import { runtimeAgents, runtimeSessions } from "./runtime-list";
 import { isWaiting } from "./agent-groups";
@@ -367,5 +367,102 @@ describe("archive failure rollback with negotiated lists", () => {
 
     Socket.last.push({ type: "push_grading", enabled: false });
     expect(countsShown().badge).toBe(3);
+  });
+
+  it("clears stale blocking background tasks on summary upsert while preserving daemons and queued rows (#33727)", async () => {
+    hello(["sessions_list", "sessions_lookup"]);
+    await settle();
+    upsertSession(session("s0", {
+      waiting: undefined,
+      state: "working",
+      status: "working",
+      background_working: true,
+      queued: ["Follow-up"],
+      background: [
+        { id: "bg-shell", kind: "shell", command: "make check", started_at: "2026-12-18T00:00:00Z" },
+        { id: "bg-wf", kind: "workflow", description: "Review" },
+        { id: "bg-daemon", kind: "shell", command: "dev-server", daemon: true },
+      ],
+    }));
+
+    // Summary says shell tasks ended (background_tasks_count: 0) while a workflow is still running: drop only the shell task.
+    upsertSession(session("s0", {
+      waiting: true,
+      state: "working",
+      status: "working",
+      background_working: true,
+      background_count: 1,
+      background_tasks_count: 0,
+      running_workflows: 1,
+    }));
+    expect(getSession("demo", "s0")?.background).toEqual([
+      { id: "bg-wf", kind: "workflow", description: "Review" },
+      { id: "bg-daemon", kind: "shell", command: "dev-server", daemon: true },
+    ]);
+    expect(getSession("demo", "s0")?.queued).toEqual(["Follow-up"]);
+
+    // Summary transitions to idle with zero active background tasks: drop remaining blocking entries, keep non-blocking daemons.
+    upsertSession(session("s0", {
+      waiting: false,
+      state: "idle",
+      status: "done",
+      background_tasks_count: 0,
+    }));
+    expect(getSession("demo", "s0")?.background).toEqual([
+      { id: "bg-daemon", kind: "shell", command: "dev-server", daemon: true },
+    ]);
+    expect(getSession("demo", "s0")?.background_working).toBeUndefined();
+    expect(getSession("demo", "s0")?.queued).toEqual(["Follow-up"]);
+  });
+
+  it("clears stale blocking background tasks and omitted summary scalars on assistant conversation updates (#33727)", async () => {
+    hello(["sessions_list", "sessions_lookup"]);
+    await settle();
+    const initial = session("conv-1", {
+      waiting: undefined,
+      assistant: true,
+      state: "working",
+      status: "working",
+      background_working: true,
+      background_count: 1,
+      running_workflows: 1,
+      background_tasks_count: 1,
+      workflow_progress: { task_id: "wf-1", status: "running", running: true },
+      background: [{ id: "bg-1", kind: "shell", command: "npm test", started_at: "2026-12-18T00:00:00Z" }],
+    });
+    patchAssistant({
+      configured: true,
+      machine_id: "demo",
+      conversations: [initial],
+    } as NonNullable<ReturnType<typeof getState>["assistant"]>);
+    upsertSession(initial);
+
+    // Summary delta reports idle with zero background tasks (omitting background_count/running_workflows/workflow_progress).
+    changed = [session("conv-1", {
+      assistant: true,
+      waiting: false,
+      state: "idle",
+      status: "done",
+      background_tasks_count: 0,
+    })];
+    Socket.last.push({ type: "sessions_list", revision: "r2" });
+    await settleThrottled();
+
+    const conv = getState().assistant?.conversations.find((c) => c.session_id === "conv-1");
+    expect(conv?.state).toBe("idle");
+    expect(conv?.background).toBeUndefined();
+    expect(conv?.background_working).toBeUndefined();
+    expect(conv?.background_count).toBeUndefined();
+    expect(conv?.running_workflows).toBeUndefined();
+    expect(conv?.workflow_progress).toBeUndefined();
+    expect(getSession("demo", "conv-1")?.background).toBeUndefined();
+
+    // Complete row upserted later also clears stale background fields on assistant.conversations.
+    upsertSession({ ...initial, background: [{ id: "bg-2", kind: "shell", command: "sleep 60" }], background_working: true });
+    expect(getState().assistant?.conversations.find((c) => c.session_id === "conv-1")?.background).toHaveLength(1);
+    upsertSession(session("conv-1", { waiting: undefined, assistant: true, state: "idle", status: "done" }));
+    const reconciled = getState().assistant?.conversations.find((c) => c.session_id === "conv-1");
+    expect(reconciled?.background).toBeUndefined();
+    expect(reconciled?.background_working).toBeUndefined();
   });
 });

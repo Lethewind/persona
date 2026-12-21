@@ -1,37 +1,30 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
-	"runtime"
-	"strings"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/db/lockhealth"
+	"github.com/nwverse/persona/server/internal/hubhealth"
 )
 
-// EnvSelfHealAutoRestart controls whether threshold 4 of the four-threshold hysteresis circuit
-// actively restarts a saturated child manager process. Default is OFF (observe + /ready 503 +
-// alert log + goroutine stack dump only); set to "1", "true", or "on" to enable auto-restart
-// (#18578).
-const EnvSelfHealAutoRestart = "PERSONA_SELF_HEAL_AUTO_RESTART"
+// EnvSelfHealAutoRestart controls whether threshold 4 actively restarts a saturated child manager.
+// Default is OFF (#18578).
+const EnvSelfHealAutoRestart = hubhealth.EnvSelfHealAutoRestart
 
-func selfHealAutoRestartEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvSelfHealAutoRestart))) {
-	case "1", "true", "on", "yes":
-		return true
-	default:
-		return false
-	}
-}
+func selfHealAutoRestartEnabled() bool { return hubhealth.AutoRestartEnabled() }
 
 type healthProbeStore interface {
 	QueryRow(ctx context.Context, query string, args ...any) pgx.Row
@@ -40,333 +33,32 @@ type healthProbeStore interface {
 	LockWaits(ctx context.Context, minAge time.Duration) ([]db.LockWait, error)
 }
 
-type healthCircuitConfig struct {
-	ProbeInterval       time.Duration
-	WarnAfter           time.Duration // threshold 1: log warning
-	ReadyAfter          time.Duration // threshold 2: flip /api/v1/ready to 503
-	DumpAfter           time.Duration // threshold 3: capture goroutine stack dump
-	RestartAfter        time.Duration // threshold 4: trigger self-heal restart (when enabled)
-	RecoverSamples      int           // consecutive healthy samples required to recover /ready -> 200
-	RestartCooldown     time.Duration // minimum gap between self-heal restarts
-	RestartWindow       time.Duration // sliding window for max restarts
-	MaxRestartsInWindow int
-}
-
-func defaultHealthCircuitConfig() healthCircuitConfig {
-	return healthCircuitConfig{
-		ProbeInterval:       5 * time.Second,
-		WarnAfter:           10 * time.Second,
-		ReadyAfter:          20 * time.Second,
-		DumpAfter:           40 * time.Second,
-		RestartAfter:        60 * time.Second,
-		RecoverSamples:      2,
-		RestartCooldown:     5 * time.Minute,
-		RestartWindow:       30 * time.Minute,
-		MaxRestartsInWindow: 3,
-	}
-}
-
-type healthSample struct {
-	Now              time.Time
-	HubPGReachable   bool
-	ManagerConnected bool
-	ManagerSaturated bool
-	Reason           string
-}
-
-type healthCircuitState struct {
-	Ready              bool       `json:"ready"`
-	Stage              string     `json:"stage"` // healthy | postgres_unreachable | warn | not_ready | stack_dump | self_heal
-	Reason             string     `json:"reason,omitempty"`
-	AutoRestartEnabled bool       `json:"auto_restart_enabled"`
-	ConsecutiveBad     int        `json:"consecutive_bad"`
-	ConsecutiveGood    int        `json:"consecutive_good"`
-	UnhealthySince     *time.Time `json:"unhealthy_since,omitempty"`
-	StackDumps         int        `json:"stack_dumps"`
-	LastStackDumpAt    *time.Time `json:"last_stack_dump_at,omitempty"`
-	Restarts           int        `json:"restarts"`
-	RestartsSuppressed int        `json:"restarts_suppressed"`
-	LastRestartAt      *time.Time `json:"last_restart_at,omitempty"`
-}
-
-// healthCircuit implements the four-threshold hysteresis circuit breaker for child manager health.
-// Invariant: when Hub's own Postgres probe is unreachable, readiness flips 503 immediately and the
-// saturation timer/counters freeze and reset so a Postgres outage NEVER causes a restart storm.
-type healthCircuit struct {
-	mu                 sync.Mutex
-	cfg                healthCircuitConfig
-	autoRestart        func() bool
-	onDump             func(stack string)
-	onRestart          func() bool
-	logf               func(string, ...any)
-	ready              bool
-	stage              string
-	reason             string
-	unhealthySince     time.Time
-	consecutiveBad     int
-	consecutiveGood    int
-	warnedThisEpisode  bool
-	dumpedThisEpisode  bool
-	stackDumps         int
-	lastStackDumpAt    time.Time
-	lastStackDump      string
-	restarts           int
-	restartsSuppressed int
-	lastRestartAt      time.Time
-	restartHistory     []time.Time
-}
-
-func newHealthCircuit(cfg healthCircuitConfig, autoRestart func() bool, onDump func(string), onRestart func() bool, logf func(string, ...any)) *healthCircuit {
-	if cfg.RecoverSamples <= 0 {
-		cfg.RecoverSamples = 2
-	}
-	if autoRestart == nil {
-		autoRestart = selfHealAutoRestartEnabled
-	}
-	return &healthCircuit{
-		cfg:         cfg,
-		autoRestart: autoRestart,
-		onDump:      onDump,
-		onRestart:   onRestart,
-		logf:        logf,
-		ready:       true,
-		stage:       "healthy",
-	}
-}
-
-func captureGoroutineStack() string {
-	buf := make([]byte, 64<<10)
-	n := runtime.Stack(buf, true)
-	return string(buf[:n])
-}
-
-func (c *healthCircuit) Evaluate(s healthSample) healthCircuitState {
-	now := s.Now
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-
-	var doDump bool
-	var doRestart bool
-	var logMsg string
-
-	c.mu.Lock()
-	autoOn := c.autoRestart()
-
-	// Hard safety valve: if Postgres itself is unreachable from the hub, report not-ready
-	// immediately and reset the saturation episode so PG outages NEVER trigger restart storms.
-	if !s.HubPGReachable {
-		c.ready = false
-		c.stage = "postgres_unreachable"
-		c.reason = "postgres_unreachable"
-		c.unhealthySince = time.Time{}
-		c.consecutiveBad = 0
-		c.consecutiveGood = 0
-		c.warnedThisEpisode = false
-		c.dumpedThisEpisode = false
-		st := c.snapshotLocked(autoOn)
-		c.mu.Unlock()
-		return st
-	}
-
-	if !s.ManagerSaturated {
-		c.consecutiveBad = 0
-		c.consecutiveGood++
-		if c.ready || c.stage == "postgres_unreachable" || c.consecutiveGood >= c.cfg.RecoverSamples {
-			c.ready = true
-			c.stage = "healthy"
-			c.reason = ""
-			c.unhealthySince = time.Time{}
-			c.warnedThisEpisode = false
-			c.dumpedThisEpisode = false
-		}
-		st := c.snapshotLocked(autoOn)
-		c.mu.Unlock()
-		return st
-	}
-
-	// Hub PG is healthy, but the manager is saturated / aged idle-in-tx / unresponsive.
-	c.consecutiveGood = 0
-	c.consecutiveBad++
-	if c.unhealthySince.IsZero() {
-		c.unhealthySince = now
-		c.warnedThisEpisode = false
-		c.dumpedThisEpisode = false
-	}
-	elapsed := now.Sub(c.unhealthySince)
-	if s.Reason != "" {
-		c.reason = s.Reason
-	} else {
-		c.reason = "manager_pool_saturated"
-	}
-
-	// Threshold 1: Observe & Warn.
-	if elapsed >= c.cfg.WarnAfter {
-		if c.stage == "healthy" || c.stage == "postgres_unreachable" {
-			c.stage = "warn"
-		}
-		if !c.warnedThisEpisode {
-			c.warnedThisEpisode = true
-			logMsg = "health: threshold-1 warn: child manager unhealthy (" + c.reason + ")"
-		}
-	}
-
-	// Threshold 2: Trip readiness (/api/v1/ready -> 503), keeping /api/v1/health at 200.
-	if elapsed >= c.cfg.ReadyAfter {
-		c.ready = false
-		c.stage = "not_ready"
-	}
-
-	// Threshold 3: Capture goroutine stack dump once per unhealthy episode.
-	if elapsed >= c.cfg.DumpAfter {
-		c.stage = "stack_dump"
-		if !c.dumpedThisEpisode {
-			c.dumpedThisEpisode = true
-			c.stackDumps++
-			c.lastStackDumpAt = now
-			doDump = true
-		}
-	}
-
-	// Threshold 4: Self-heal restart (strictly gated by cooldown, sliding window, and kill switch).
-	if elapsed >= c.cfg.RestartAfter {
-		c.stage = "self_heal"
-		if !autoOn {
-			c.restartsSuppressed++
-			if logMsg == "" {
-				logMsg = "health: threshold-4 reached but self-heal auto-restart is disabled (" + EnvSelfHealAutoRestart + "=off)"
-			}
-		} else if c.canRestartLocked(now) {
-			doRestart = true
-		}
-	}
-
-	st := c.snapshotLocked(autoOn)
-	c.mu.Unlock()
-
-	if logMsg != "" && c.logf != nil {
-		c.logf("%s", logMsg)
-	}
-	if doDump {
-		stack := captureGoroutineStack()
-		c.mu.Lock()
-		c.lastStackDump = stack
-		c.mu.Unlock()
-		if c.onDump != nil {
-			c.onDump(stack)
-		} else if c.logf != nil {
-			head := stack
-			if len(head) > 4096 {
-				head = head[:4096]
-			}
-			c.logf("health: threshold-3 goroutine stack dump:\n%s", head)
-		}
-	}
-	if doRestart && c.onRestart != nil {
-		if c.onRestart() {
-			c.mu.Lock()
-			c.restarts++
-			c.lastRestartAt = now
-			c.restartHistory = append(c.restartHistory, now)
-			// Reset episode timers after triggering restart so the restarted manager gets a fresh window.
-			c.unhealthySince = time.Time{}
-			c.warnedThisEpisode = false
-			c.dumpedThisEpisode = false
-			st = c.snapshotLocked(autoOn)
-			c.mu.Unlock()
-			if c.logf != nil {
-				c.logf("health: threshold-4 triggered self-heal restart of child manager (count=%d)", st.Restarts)
-			}
-		}
-	}
-	return st
-}
-
-func (c *healthCircuit) canRestartLocked(now time.Time) bool {
-	if !c.lastRestartAt.IsZero() && now.Sub(c.lastRestartAt) < c.cfg.RestartCooldown {
-		return false
-	}
-	if c.cfg.MaxRestartsInWindow > 0 && c.cfg.RestartWindow > 0 {
-		cutoff := now.Add(-c.cfg.RestartWindow)
-		kept := c.restartHistory[:0]
-		for _, ts := range c.restartHistory {
-			if ts.After(cutoff) {
-				kept = append(kept, ts)
-			}
-		}
-		c.restartHistory = kept
-		if len(c.restartHistory) >= c.cfg.MaxRestartsInWindow {
-			return false
-		}
-	}
-	return true
-}
-
-func (c *healthCircuit) snapshotLocked(autoOn bool) healthCircuitState {
-	st := healthCircuitState{
-		Ready:              c.ready,
-		Stage:              c.stage,
-		Reason:             c.reason,
-		AutoRestartEnabled: autoOn,
-		ConsecutiveBad:     c.consecutiveBad,
-		ConsecutiveGood:    c.consecutiveGood,
-		StackDumps:         c.stackDumps,
-		Restarts:           c.restarts,
-		RestartsSuppressed: c.restartsSuppressed,
-	}
-	if !c.unhealthySince.IsZero() {
-		ts := c.unhealthySince
-		st.UnhealthySince = &ts
-	}
-	if !c.lastStackDumpAt.IsZero() {
-		ts := c.lastStackDumpAt
-		st.LastStackDumpAt = &ts
-	}
-	if !c.lastRestartAt.IsZero() {
-		ts := c.lastRestartAt
-		st.LastRestartAt = &ts
-	}
-	return st
-}
-
-func (c *healthCircuit) State() healthCircuitState {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.snapshotLocked(c.autoRestart())
-}
-
-// healthMonitor holds the Hub's deep-health circuit and optional test hooks.
+// healthMonitor holds per-manager deep-health circuits and optional test hooks.
 type healthMonitor struct {
-	once    sync.Once
-	circuit *healthCircuit
-	// probeHubPG overrides Hub Postgres reachability check in tests.
-	probeHubPG func(context.Context) (bool, string)
-	// probeManager overrides manager assistant.health_deep RPC in tests.
-	probeManager func(context.Context) (assistantwire.HealthDeepReport, bool, error)
+	registry         hubhealth.Registry
+	circuit          *hubhealth.Circuit // optional test override for AssistantID
+	probeHubPG       func(context.Context) (bool, string)
+	probeManager     func(context.Context) (assistantwire.HealthDeepReport, bool, error)
+	probeManagerByID func(context.Context, string) (assistantwire.HealthDeepReport, bool, error)
+	dumpManagerStack func(context.Context, string) hubhealth.DumpResult
 }
 
-func (h *Hub) ensureHealthCircuit() *healthCircuit {
-	h.healthMon.once.Do(func() {
-		if h.healthMon.circuit == nil {
-			h.healthMon.circuit = newHealthCircuit(
-				defaultHealthCircuitConfig(),
-				selfHealAutoRestartEnabled,
-				nil,
-				func() bool { return h.assistantProc.restartIfRunning() },
-				h.logf,
-			)
+func (h *Hub) managerCircuit(id string) *hubhealth.Circuit {
+	if id == assistantwire.AssistantID && h.healthMon.circuit != nil {
+		return h.healthMon.circuit
+	}
+	return h.healthMon.registry.Get(id, func() *hubhealth.Circuit {
+		var onRestart func() bool
+		if id == assistantwire.AssistantID {
+			onRestart = func() bool { return h.assistantProc.restartIfRunning() }
 		}
+		return hubhealth.NewCircuit(id, hubhealth.DefaultConfig(), selfHealAutoRestartEnabled,
+			func() hubhealth.DumpResult { return h.requestManagerGoroutineDump(id) }, onRestart, h.logf)
 	})
-	return h.healthMon.circuit
 }
 
 func (h *Hub) healthMonitorLoop(ctx context.Context) {
-	c := h.ensureHealthCircuit()
-	interval := c.cfg.ProbeInterval
-	if interval <= 0 {
-		interval = 5 * time.Second
-	}
-	t := time.NewTicker(interval)
+	t := time.NewTicker(hubhealth.DefaultConfig().ProbeInterval())
 	defer t.Stop()
 	for {
 		select {
@@ -389,22 +81,37 @@ type hubDeepSection struct {
 	DBPoolReentrantAcquireTotal int64                         `json:"db_pool_reentrant_acquire_total"`
 	DBPoolSaturatedTotal        int64                         `json:"db_pool_saturated_total"`
 	DBLockWaiting               int                           `json:"db_lock_waiting"`
+	DBLockWaitRows              []assistantwire.LockWaitView  `json:"db_lock_wait_rows,omitempty"`
 	DBLockNotAvailableTotal     int64                         `json:"db_lock_not_available_total"`
 }
 
+type managerDeepSection struct {
+	Connected            bool                            `json:"connected"`
+	Unsupported          bool                            `json:"unsupported,omitempty"`
+	Report               *assistantwire.HealthDeepReport `json:"report,omitempty"`
+	ProbeFailure         string                          `json:"error,omitempty"`
+	Circuit              hubhealth.State                 `json:"circuit"`
+	LastStackDumpFailure string                          `json:"last_stack_dump_error,omitempty"`
+}
+
 type healthDeepResponse struct {
-	Ready                         bool                            `json:"ready"`
-	Reason                        string                          `json:"reason,omitempty"`
-	Hub                           hubDeepSection                  `json:"hub"`
-	Manager                       *assistantwire.HealthDeepReport `json:"manager,omitempty"`
-	ManagerError                  string                          `json:"manager_error,omitempty"`
-	AgedIdleInTx                  int                             `json:"aged_idle_in_tx"`
-	DBPoolReentrantAcquireTotal   int64                           `json:"db_pool_reentrant_acquire_total"`
-	DBLockWaiting                 int                             `json:"db_lock_waiting"`
-	DBLockNotAvailableTotal       int64                           `json:"db_lock_not_available_total"`
-	ExtensionLeaseRenewAgeSeconds float64                         `json:"extension_lease_renew_age_seconds"`
-	Circuit                       healthCircuitState              `json:"circuit"`
-	Timestamp                     time.Time                       `json:"timestamp"`
+	Ready                         bool                              `json:"ready"`
+	Reason                        string                            `json:"reason,omitempty"`
+	Hub                           hubDeepSection                    `json:"hub"`
+	Manager                       *assistantwire.HealthDeepReport   `json:"manager,omitempty"`
+	ManagerError                  string                            `json:"manager_error,omitempty"`
+	LastStackDumpFailure          string                            `json:"last_stack_dump_error,omitempty"`
+	Managers                      map[string]managerDeepSection     `json:"managers,omitempty"`
+	AgedIdleInTx                  int                               `json:"aged_idle_in_tx"`
+	DBPoolReentrantAcquireTotal   int64                             `json:"db_pool_reentrant_acquire_total"`
+	DBLockWaiting                 int                               `json:"db_lock_waiting"`
+	DBLockNotAvailableTotal       int64                             `json:"db_lock_not_available_total"`
+	ExtensionLeaseRenewAgeSeconds float64                           `json:"extension_lease_renew_age_seconds"`
+	Circuit                       hubhealth.State                   `json:"circuit"`
+	Breakers                      []assistantwire.BreakerSnapshot   `json:"breakers,omitempty"`
+	BusCounters                   *assistantwire.BusCountersSummary `json:"bus_counters,omitempty"`
+	Timestamp                     time.Time                         `json:"timestamp"`
+	readyStage                    string
 }
 
 func (h *Hub) probeHubDB(ctx context.Context) hubDeepSection {
@@ -428,14 +135,8 @@ func (h *Hub) probeHubDB(ctx context.Context) hubDeepSection {
 	for _, p := range stats.Pools {
 		sat := p.MaxConns > 0 && p.Acquired >= p.MaxConns && p.Waiting > 0
 		sec.Pools = append(sec.Pools, assistantwire.PoolStatView{
-			Role:        assistantwire.PoolRole(p.Role),
-			Application: p.Application,
-			MaxConns:    p.MaxConns,
-			Total:       p.Total,
-			Acquired:    p.Acquired,
-			Idle:        p.Idle,
-			Waiting:     p.Waiting,
-			Saturated:   sat,
+			Role: assistantwire.PoolRole(p.Role), Application: p.Application,
+			MaxConns: p.MaxConns, Total: p.Total, Acquired: p.Acquired, Idle: p.Idle, Waiting: p.Waiting, Saturated: sat,
 		})
 	}
 	pctx, cancel := context.WithTimeout(db.Control(ctx), 1500*time.Millisecond)
@@ -455,142 +156,206 @@ func (h *Hub) probeHubDB(ctx context.Context) hubDeepSection {
 	}
 	if waits, err := hdb.LockWaits(pctx, 0); err == nil {
 		sec.DBLockWaiting = len(waits)
+		sec.DBLockWaitRows = lockhealth.LockWaitViews(waits)
 	}
 	return sec
 }
 
-func (h *Hub) probeManagerHealthDeep(ctx context.Context) (assistantwire.HealthDeepReport, bool, error) {
-	if h.healthMon.probeManager != nil {
-		return h.healthMon.probeManager(ctx)
+// requestManagerGoroutineDump asks the target manager for its goroutine stacks over the bus
+// control lane. It never falls back to dumping the hub's own goroutines.
+func (h *Hub) requestManagerGoroutineDump(id string) hubhealth.DumpResult {
+	dctx, cancel := context.WithTimeout(cmp.Or(h.deployCtx, context.Background()), 3*time.Second)
+	defer cancel()
+	if h.healthMon.dumpManagerStack != nil {
+		return h.healthMon.dumpManagerStack(dctx, id)
 	}
-	if h.busConnOf(assistantwire.AssistantID) == nil {
-		return assistantwire.HealthDeepReport{}, false, nil
+	if h.busConnOf(id) == nil {
+		return hubhealth.DumpFailed("manager_offline")
+	}
+	res, err := buswire.Call(dctx, h.managerCaller(id), assistantwire.DebugGoroutineDumpMethod, buswire.None{})
+	return hubhealth.ClassifyGoroutineDump(res, err, errors.Is(err, errBusOffline))
+}
+
+type managerProbeOutcome struct {
+	id          string
+	connected   bool
+	unsupported bool
+	report      assistantwire.HealthDeepReport
+	err         error
+}
+
+func (h *Hub) probeOneManager(ctx context.Context, id string) managerProbeOutcome {
+	if h.healthMon.probeManagerByID != nil {
+		rep, conn, err := h.healthMon.probeManagerByID(ctx, id)
+		return managerProbeOutcome{id: id, connected: conn, unsupported: buswire.IsUnknownMethodErr(err), report: rep, err: err}
+	}
+	if id == assistantwire.AssistantID && h.healthMon.probeManager != nil {
+		rep, conn, err := h.healthMon.probeManager(ctx)
+		return managerProbeOutcome{id: id, connected: conn, unsupported: buswire.IsUnknownMethodErr(err), report: rep, err: err}
+	}
+	conn := h.busConnOf(id)
+	if conn == nil {
+		return managerProbeOutcome{id: id}
+	}
+	if conn.healthDeepUnsupported.Load() {
+		return managerProbeOutcome{id: id, connected: true, unsupported: true}
 	}
 	mctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
-	rep, err := buswire.Call(mctx, h.managerCaller(assistantwire.AssistantID), assistantwire.HealthDeepMethod, buswire.None{})
+	rep, err := buswire.Call(mctx, conn, assistantwire.HealthDeepMethod, buswire.None{})
 	if err != nil {
-		return assistantwire.HealthDeepReport{}, true, err
+		unsupported := buswire.IsUnknownMethodErr(err)
+		if unsupported {
+			conn.healthDeepUnsupported.Store(true)
+		}
+		return managerProbeOutcome{id: id, connected: true, unsupported: unsupported, err: err}
 	}
-	return rep, true, nil
+	return managerProbeOutcome{id: id, connected: true, report: rep}
 }
 
-func managerReportSaturated(rep assistantwire.HealthDeepReport) (bool, string) {
-	if !rep.DBReachable {
-		return true, "manager_db_unreachable"
-	}
-	for _, p := range rep.Pools {
-		if (p.Role == assistantwire.PoolRoleForeground || p.Role == assistantwire.PoolRoleSingle) && p.MaxConns > 0 && p.Acquired >= p.MaxConns && p.Waiting > 0 {
-			return true, "manager_fg_pool_saturated"
+func (h *Hub) probeAllManagers(ctx context.Context) ([]managerProbeOutcome, map[string]bool) {
+	roster := h.busRoster()
+	connected := make(map[string]bool, len(roster))
+	ids := make([]string, 0, len(roster)+1)
+	for _, p := range roster {
+		if p.Role == bus.RoleManager && (h.healthMon.probeManagerByID != nil || h.busConnOf(p.ID) != nil) {
+			connected[p.ID] = true
+			ids = append(ids, p.ID)
 		}
 	}
-	if rep.AgedIdleInTx > 0 {
-		return true, "manager_aged_idle_in_tx"
+	if h.healthMon.probeManager != nil && h.healthMon.probeManagerByID == nil && !connected[assistantwire.AssistantID] {
+		ids = append(ids, assistantwire.AssistantID)
+		slices.Sort(ids)
 	}
-	return false, ""
+	if len(ids) == 0 {
+		return nil, connected
+	}
+	outcomes := make([]managerProbeOutcome, len(ids))
+	if len(ids) == 1 {
+		outcomes[0] = h.probeOneManager(ctx, ids[0])
+		return outcomes, connected
+	}
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		wg.Go(func() { outcomes[i] = h.probeOneManager(ctx, id) })
+	}
+	wg.Wait()
+	return outcomes, connected
 }
 
 func (h *Hub) probeDeepHealth(ctx context.Context, advanceCircuit bool) (healthDeepResponse, bool, error) {
 	now := time.Now().UTC()
-	c := h.ensureHealthCircuit()
 	hubSec := h.probeHubDB(ctx)
-	mgrRep, mgrConn, mgrErr := h.probeManagerHealthDeep(ctx)
-
-	var mgrSaturated bool
-	var reason string
-	if !hubSec.DBReachable {
-		reason = "postgres_unreachable"
-	} else if mgrConn {
-		if mgrErr != nil {
-			if !errors.Is(mgrErr, context.Canceled) {
-				mgrSaturated = true
-				reason = "manager_probe_failed"
-			}
-		} else {
-			mgrSaturated, reason = managerReportSaturated(mgrRep)
-		}
-	}
-
-	var cState healthCircuitState
+	outcomes, connected := h.probeAllManagers(ctx)
 	if advanceCircuit {
-		cState = c.Evaluate(healthSample{
-			Now:              now,
-			HubPGReachable:   hubSec.DBReachable,
-			ManagerConnected: mgrConn,
-			ManagerSaturated: mgrSaturated,
-			Reason:           reason,
-		})
-	} else {
-		cState = c.State()
-		// Even on read-only /ready requests, an immediate PG outage reflects immediately as not ready.
-		if !hubSec.DBReachable {
-			cState.Ready = false
-			cState.Stage = "postgres_unreachable"
-			cState.Reason = "postgres_unreachable"
-		}
+		h.healthMon.registry.PruneExcept(assistantwire.AssistantID, connected)
 	}
-
 	resp := healthDeepResponse{
-		Ready:                       cState.Ready,
-		Reason:                      cState.Reason,
+		Ready:                       hubSec.DBReachable,
 		Hub:                         hubSec,
 		AgedIdleInTx:                hubSec.AgedIdleInTx,
 		DBPoolReentrantAcquireTotal: hubSec.DBPoolReentrantAcquireTotal,
 		DBLockWaiting:               hubSec.DBLockWaiting,
 		DBLockNotAvailableTotal:     hubSec.DBLockNotAvailableTotal,
-		Circuit:                     cState,
 		Timestamp:                   now,
+		readyStage:                  "healthy",
 	}
-	if mgrConn {
-		if mgrErr != nil {
-			resp.ManagerError = mgrErr.Error()
-		} else {
-			repCopy := mgrRep
-			resp.Manager = &repCopy
-			resp.AgedIdleInTx += mgrRep.AgedIdleInTx
-			resp.DBPoolReentrantAcquireTotal += mgrRep.DBPoolReentrantAcquireTotal
-			resp.DBLockWaiting += mgrRep.DBLockWaiting
-			resp.DBLockNotAvailableTotal += mgrRep.DBLockNotAvailableTotal
-			resp.ExtensionLeaseRenewAgeSeconds = mgrRep.ExtensionLeaseRenewAgeSeconds
+	if len(outcomes) > 0 {
+		resp.Managers = make(map[string]managerDeepSection, len(outcomes))
+	}
+	if !hubSec.DBReachable {
+		resp.Reason, resp.readyStage = "postgres_unreachable", "postgres_unreachable"
+	}
+	var assistantState hubhealth.State
+	var sawAssistant bool
+	mgrBreakers := map[string][]assistantwire.BreakerSnapshot{}
+	for _, o := range outcomes {
+		if o.id != assistantwire.AssistantID && !o.connected {
+			continue
+		}
+		probeFailed := o.err != nil && !errors.Is(o.err, context.Canceled) && !errors.Is(o.err, errBusOffline)
+		st := hubhealth.EvaluateProbe(h.managerCircuit(o.id), now, hubSec.DBReachable, o.connected, o.unsupported, probeFailed, o.report, advanceCircuit)
+		sec := managerDeepSection{Connected: o.connected, Unsupported: o.unsupported, Circuit: st, LastStackDumpFailure: st.LastDumpFailure()}
+		if o.connected && o.err != nil {
+			sec.ProbeFailure = o.err.Error()
+		} else if o.connected && !o.unsupported {
+			repCopy := o.report
+			sec.Report = &repCopy
+			resp.AgedIdleInTx += o.report.AgedIdleInTx
+			resp.DBPoolReentrantAcquireTotal += o.report.DBPoolReentrantAcquireTotal
+			resp.DBLockWaiting += o.report.DBLockWaiting
+			resp.DBLockNotAvailableTotal += o.report.DBLockNotAvailableTotal
+			resp.ExtensionLeaseRenewAgeSeconds = max(resp.ExtensionLeaseRenewAgeSeconds, o.report.ExtensionLeaseRenewAgeSeconds)
+			if len(o.report.Breakers) > 0 {
+				mgrBreakers[o.id] = o.report.Breakers
+			}
+		}
+		resp.Managers[o.id] = sec
+		if o.id == assistantwire.AssistantID {
+			sawAssistant, assistantState, resp.Manager = true, st, sec.Report
+			if o.connected && o.err != nil {
+				resp.ManagerError = o.err.Error()
+			}
+			if st.LastDumpFailure() != "" {
+				resp.LastStackDumpFailure = st.LastDumpFailure()
+			}
+		} else if resp.LastStackDumpFailure == "" {
+			resp.LastStackDumpFailure = st.LastDumpFailure()
+		}
+		if !o.unsupported {
+			resp.readyStage = hubhealth.WorstStage(resp.readyStage, st.Stage())
+		}
+		if !o.unsupported && !st.Ready() {
+			resp.Ready = false
+			if resp.Reason == "" {
+				if o.id == assistantwire.AssistantID {
+					resp.Reason = st.Reason()
+				} else {
+					resp.Reason = o.id + ":" + st.Reason()
+				}
+			}
 		}
 	}
+	if !sawAssistant {
+		assistantState = hubhealth.EvaluateProbe(h.managerCircuit(assistantwire.AssistantID), now, hubSec.DBReachable, false, false, false, assistantwire.HealthDeepReport{}, advanceCircuit)
+		resp.readyStage = hubhealth.WorstStage(resp.readyStage, assistantState.Stage())
+		if resp.LastStackDumpFailure == "" {
+			resp.LastStackDumpFailure = assistantState.LastDumpFailure()
+		}
+		if !assistantState.Ready() {
+			resp.Ready = false
+			if resp.Reason == "" {
+				resp.Reason = assistantState.Reason()
+			}
+		}
+	}
+	reason := lockhealth.HubReason(hubSec.DBLockWaiting, hubSec.DBLockWaitRows)
+	if lockState := h.healthMon.registry.EvaluateHubLocks(now, hubSec.DBReachable, advanceCircuit, reason); !lockState.Ready() {
+		resp.Ready = false
+		resp.readyStage = hubhealth.WorstStage(resp.readyStage, lockState.Stage())
+		if resp.Reason == "" {
+			resp.Reason = lockState.Reason()
+		}
+	}
+	resp.Circuit = assistantState
+	resp.Breakers = hubhealth.CollectDeepBreakers(&h.healthMon.registry, h.healthMon.circuit, hubSec.DBReachable, h.bus.storeDown.Load(), mgrBreakers, now)
+	resp.BusCounters = hubhealth.BusCountersSummary(&h.bus.counters)
 	return resp, resp.Ready, nil
 }
 
-// ready answers GET /api/v1/ready with 200 when Hub PG and child manager are ready,
-// or 503 when PG is unreachable or the hysteresis readiness threshold has tripped (#18578).
+// ready answers GET /api/v1/ready with 200 when Hub PG and monitored managers are ready,
+// or 503 when PG is unreachable or any supported manager's hysteresis readiness threshold has tripped (#18578).
 // GET /api/v1/health stays pure in-memory 200 for the self-update watchdog.
 func (h *Hub) ready(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	resp, ok, _ := h.probeDeepHealth(r.Context(), false)
-	status := http.StatusOK
-	if !ok {
-		status = http.StatusServiceUnavailable
-	}
-	body := map[string]any{"ready": ok}
-	if resp.Reason != "" {
-		body["reason"] = resp.Reason
-	}
-	if h.sourceOf(r) != sourcePublic {
-		body["stage"] = resp.Circuit.Stage
-		body["hub_db_reachable"] = resp.Hub.DBReachable
-		body["aged_idle_in_tx"] = resp.AgedIdleInTx
-		body["db_pool_reentrant_acquire_total"] = resp.DBPoolReentrantAcquireTotal
-		body["extension_lease_renew_age_seconds"] = resp.ExtensionLeaseRenewAgeSeconds
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	hubhealth.WriteReadyResponse(w, ok, h.sourceOf(r) != sourcePublic, resp.Reason, resp.readyStage, resp.Hub.DBReachable, resp.AgedIdleInTx, resp.DBPoolReentrantAcquireTotal, resp.ExtensionLeaseRenewAgeSeconds)
 }
 
-// healthz answers GET /healthz, the path general-purpose monitors probe: GET /api/v1/ready's answer (200 while the
-// hub can serve, else 503, as JSON), and on a member hub also 503 center_unreachable while it has no way to its
-// center, since every app request then fails there. Before it was a route it fell through to the web app, whose
-// index.html answered 200 whatever the hub's state (#28863). /api/v1/health stays the in-memory liveness answer the
-// update watchdog and the container's health check read.
+// healthz answers GET /healthz with GET /api/v1/ready's answer, plus 503 center_unreachable on a disconnected member (#28863).
 func (h *Hub) healthz(w http.ResponseWriter, r *http.Request) {
 	if h.isMember() {
-		if l := h.nextLink(h.centerID()); l == nil || l.proxy == nil { // as forwardToCenter finds no way there
+		if l := h.nextLink(h.centerID()); l == nil || l.Proxy == nil { // as forwardToCenter finds no way there
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -602,8 +367,7 @@ func (h *Hub) healthz(w http.ResponseWriter, r *http.Request) {
 }
 
 // healthDeep answers GET /api/v1/health/deep with full three-pool (:fg/:bg/:ctl), aged_idle_in_tx,
-// db_pool_reentrant_acquire_total, extension_lease_renew_age_seconds, and circuit breaker diagnostics.
-// Public unauthenticated callers are denied with 403.
+// db_pool_reentrant_acquire_total, extension_lease_renew_age_seconds, and per-manager circuit diagnostics.
 func (h *Hub) healthDeep(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if h.sourceOf(r) == sourcePublic {

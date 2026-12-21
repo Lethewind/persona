@@ -7,7 +7,7 @@
 // session) opens there, any other in a new tab. Shown in Persona conversations and Agent sessions, never while the turn
 // runs (super rule 2: the calls stay in the folded work).
 import { memo, useMemo, useState } from "react";
-import { clickLink, linkHref } from "../../lib/links";
+import { clickLink, linkHref } from "../../lib/link-more";
 import { useLinkManager } from "../../lib/manager-choice";
 import { turnSources } from "../../lib/turn-sources";
 import type { Step } from "../../lib/turns";

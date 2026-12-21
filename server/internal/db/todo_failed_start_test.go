@@ -189,6 +189,33 @@ func TestFailTodoForPlanTaskMatchingAndMissingPlan(t *testing.T) {
 			t.Fatalf("todo mutated despite missing plan: %+v, %v", got, err)
 		}
 	})
+
+	// No newer attempt can settle an unkeyed start (an older node, or a plan never saved), so a missing plan does not
+	// leave its definite failure, or its Agent's link, unrecorded.
+	t.Run("missing_plan_unkeyed_still_settles", func(t *testing.T) {
+		if err := d.CreateTodo(ctx, TodoRow{ID: "todo_unkeyed", Title: "Unkeyed start", CreatedAt: base, UpdatedAt: base}); err != nil {
+			t.Fatal(err)
+		}
+		run, err := d.QueueTodoRun(ctx, "todo_unkeyed", false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		failAt := base.Add(time.Minute)
+		row, err := d.FailTodoForPlanTask(ctx, "todo_unkeyed", "deadline exceeded", failAt, "plan_does_not_exist", 0, "", &run)
+		if err != nil || row == nil || row.StartError != "deadline exceeded" || row.DoneAt == nil {
+			t.Fatalf("FailTodoForPlanTask without a key = %+v, %v", row, err)
+		}
+		if err := d.CreateTodo(ctx, TodoRow{ID: "todo_unkeyed_link", Title: "Unkeyed link", CreatedAt: base, UpdatedAt: base}); err != nil {
+			t.Fatal(err)
+		}
+		linkRun, err := d.QueueTodoRun(ctx, "todo_unkeyed_link", false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.LinkTodoAgentForPlanTask(ctx, "todo_unkeyed_link", "box", "sess-unkeyed", "Unkeyed link", "/code", "claude", "", "assistant_start", "", false, failAt, "plan_does_not_exist", 0, "", &linkRun); err != nil {
+			t.Fatalf("LinkTodoAgentForPlanTask without a key: %v", err)
+		}
+	})
 }
 
 func TestFailTodoForPlanTaskConcurrentKeySwapWhileLocked(t *testing.T) {

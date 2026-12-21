@@ -556,6 +556,14 @@ func (d *DB) PurgeExtensionRetention(ctx context.Context, id string, install []e
 	return found || removed.RowsAffected() != 0 || sources.RowsAffected() != 0, extensionCommitResult(tx.Commit(ctx))
 }
 
+// RetainedSlotExists reports whether extension_retained_settings still holds an
+// uninstalled generation for storage slot id.
+func (d *DB) RetainedSlotExists(ctx context.Context, id string) (bool, error) {
+	var exists bool
+	err := d.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM extension_retained_settings WHERE storage_id=$1 OR extension_key=$1)`, id).Scan(&exists)
+	return exists, err
+}
+
 func (d *DB) PrepareExtensionReinstall(ctx context.Context, candidate *extension.Record) error {
 	var slot, id, provider, version string
 	var installed time.Time

@@ -7,7 +7,7 @@ const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export const EFFORT_SUFFIX = new RegExp(`-(${EFFORTS.join("|")})$`);
 const ORCHESTRATOR_MODEL_RE = /^gemini-(?:pro-)?orchestrator(?:-([a-z0-9-]+))?$/i;
 const SIGNIN_CORE_PATTERN =
-  String.raw`\b(?:signed out|logged out|not signed in|not logged in|(?:log|sign)[ -]?in required|please (?:sign|log)[ -]?in|invalid_grant|re-?authenticat\w*|refresh[ _-]?token\b.*\b(?:expired|revoked|invalid)|(?:expired|revoked|invalid) refresh[ _-]?token|revoked\b.*\b(?:log[ -]?in|credentials?))\b`;
+  String.raw`\b(?:signed out|logged out|not signed in|not logged in|(?:log|sign)[ -]?in required|please (?:sign|log)[ -]?in|auth(?:entication)?[ _-]required|unauthenticated|401\s+unauthorized|invalid_grant|re-?authenticat\w*|refresh[ _-]?token\b.*\b(?:expired|revoked|invalid)|(?:expired|revoked|invalid) refresh[ _-]?token|revoked\b.*\b(?:log[ -]?in|credentials?))\b`;
 const SIGNIN_STDERR_RE = new RegExp(
   `${SIGNIN_CORE_PATTERN}|flowName=GlifWebSignIn|/auth_success_gemini\\b`,
   "i",
@@ -80,34 +80,60 @@ function inferOrchestratorSpec(id: string, seen: ReadonlySet<string>): Orchestra
   return spec;
 }
 
+/** A model label's words as a lower-case slug: "Gemini 4 Neon (XHigh)" is "gemini-4-neon-xhigh". */
+function labelSlug(label: string): string {
+  return label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+/**
+ * The catalog entry a settings.json `model` value names: an exact ID, else an exact display name, else the one ID the
+ * label's words spell. agy keeps accepting an older label after its catalog renames a model ("Gemini 4 Neon (XHigh)"
+ * for "Gemini Neon (XHigh)", ID gemini-4-neon-xhigh), and settings.json can still hold that label. No match, or a
+ * display name or spelling shared by two entries, is undefined: the value names no model agy accepts by ID.
+ */
+export function findConfiguredModel<T extends { id: string; name?: string }>(
+  entries: readonly T[],
+  value: unknown,
+): T | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  const configured = value.trim();
+  const byId = entries.find((entry) => entry.id === configured);
+  if (byId) return byId;
+  const named = entries.filter((entry) => entry.name === configured);
+  if (named.length) return named.length === 1 ? named[0] : undefined;
+  const slug = labelSlug(configured);
+  const spelled = slug ? entries.filter((entry) => entry.id.toLowerCase() === slug) : [];
+  return spelled.length === 1 ? spelled[0] : undefined;
+}
+
 export function mapModels(entries: readonly RawModelEntry[], configured = ""): MappedModel[] {
   const seen = new Set<string>();
-  return entries
-    .flatMap((entry) => {
-      const id = entry?.modelId || entry?.id;
-      if (typeof id !== "string" || !id || seen.has(id)) return [];
-      seen.add(id);
-      return [{ id, name: entry.name || id, ...(entry.context_window ? { context_window: entry.context_window } : {}) }];
-    })
-    .map((model) => {
-      if (isOrchestratorModel(model.id)) {
-        const orchestrator = inferOrchestratorSpec(model.id, seen);
-        return {
-          ...model,
-          default: model.id === configured || model.name === configured,
-          efforts: [],
-          ...(orchestrator ? { orchestrator } : {}),
-        };
-      }
-      const [base, effort] = model.id.split(EFFORT_SUFFIX);
-      const efforts = EFFORTS.filter((level) => seen.has(`${base ?? ""}-${level}`));
+  const models = entries.flatMap((entry) => {
+    const id = entry?.modelId || entry?.id;
+    if (typeof id !== "string" || !id || seen.has(id)) return [];
+    seen.add(id);
+    return [{ id, name: entry.name || id, ...(entry.context_window ? { context_window: entry.context_window } : {}) }];
+  });
+  const selected = findConfiguredModel(models, configured)?.id;
+  return models.map((model) => {
+    if (isOrchestratorModel(model.id)) {
+      const orchestrator = inferOrchestratorSpec(model.id, seen);
       return {
         ...model,
-        default: model.id === configured || model.name === configured,
-        efforts,
-        ...(effort ? { default_effort: effort } : {}),
+        default: model.id === selected,
+        efforts: [],
+        ...(orchestrator ? { orchestrator } : {}),
       };
-    });
+    }
+    const [base, effort] = model.id.split(EFFORT_SUFFIX);
+    const efforts = EFFORTS.filter((level) => seen.has(`${base ?? ""}-${level}`));
+    return {
+      ...model,
+      default: model.id === selected,
+      efforts,
+      ...(effort ? { default_effort: effort } : {}),
+    };
+  });
 }
 
 function catalogContextWindow(columns: string[]): number | undefined {

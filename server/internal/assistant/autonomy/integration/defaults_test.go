@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -139,14 +140,21 @@ func TestLimitFallbacksByTier(t *testing.T) {
 func TestLimitFallbackOrder(t *testing.T) {
 	ls := []proto.Launcher{{Name: "claude"}, {Name: " "}, {Name: "codex"}, {Name: proto.ExternalLauncherName("adapter", "tool")},
 		{Name: "codex"}, {Name: "glm"}, {Name: "kimi"}}
-	if got, want := autonomy.LimitFallbackOrder(ls, "claude", 8), []string{"codex", "glm", "kimi"}; !slices.Equal(got, want) {
+	if got, want := fallback.LimitFallbackOrder(ls, "claude", 8), []string{"codex", "glm", "kimi"}; !slices.Equal(got, want) {
 		t.Fatalf("order = %v, want %v", got, want)
 	}
-	if got, want := autonomy.LimitFallbackOrder(ls, "glm", 2), []string{"claude", "codex"}; !slices.Equal(got, want) {
+	if got, want := fallback.LimitFallbackOrder(ls, "glm", 2), []string{"claude", "codex"}; !slices.Equal(got, want) {
 		t.Fatalf("capped order = %v, want %v", got, want)
 	}
-	if got := autonomy.LimitFallbackOrder([]proto.Launcher{{Name: "claude"}}, "claude", 8); len(got) != 0 {
+	if got := fallback.LimitFallbackOrder([]proto.Launcher{{Name: "claude"}}, "claude", 8); len(got) != 0 {
 		t.Fatalf("no other launcher: %v", got)
+	}
+	// A non-positive cap yields an empty result while still excluding the current launcher.
+	if got := fallback.LimitFallbackOrder(ls, "claude", 0); len(got) != 0 {
+		t.Fatalf("zero limit = %v, want empty", got)
+	}
+	if got := fallback.LimitFallbackOrder(ls, "claude", -1); len(got) != 0 {
+		t.Fatalf("negative limit = %v, want empty", got)
 	}
 }
 

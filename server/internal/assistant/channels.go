@@ -55,8 +55,6 @@ type channelsState struct {
 	ChannelAnchor channelroute.Anchors `json:"channel_anchor,omitempty"`
 }
 
-const channelSeenKeep = 300
-
 // channelsBook is the channels' state in memory.
 type channelsBook struct {
 	// routingMu serializes channel settings snapshots and writes, including calls to the transport manager.

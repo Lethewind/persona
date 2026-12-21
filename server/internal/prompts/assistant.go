@@ -1013,7 +1013,7 @@ type SuperviseEntry struct {
 	// LastReview: the task's last review, shown only in a Fresh message (#7315): a round that does not see the earlier
 	// ones does not ask or send back the same thing again. nil when it was never reviewed.
 	LastReview *SuperviseLastReview
-	// TodoReady: an open, unstarted dependent to-do whose after prerequisites are all satisfied (#12606).
+	// TodoReady: an open dependent to-do whose after prerequisites are all satisfied (#12606).
 	TodoReady *SuperviseTodoReady
 	// ExternalInfo: new external information received while a needs_user ask is still pending (#13112).
 	ExternalInfo *NeedsUserExternalInfo
@@ -1031,10 +1031,11 @@ type SuperviseEntry struct {
 	DeliveryEvidence string
 }
 
-// SuperviseTodoReady describes an open, unstarted to-do whose prerequisites are settled.
+// SuperviseTodoReady describes an open to-do whose prerequisites are settled.
 type SuperviseTodoReady struct {
-	PartOf string // parent request to-do id (when set)
-	Notes  string // saved notes / launch instructions on the ready to-do
+	ResumeAgent bool   // an existing Agent can continue after its dependency wait
+	PartOf      string // parent request to-do id (when set)
+	Notes       string // saved notes / launch instructions on the ready to-do
 	// Satisfied lists the resolved prerequisites, with any merged PR URLs. When Delivered is true, the entries are
 	// supervisor-accepted but still in owner user_check (Reason "user_check"): an advisory to prepare/advance, never
 	// proof the owner passed verification.

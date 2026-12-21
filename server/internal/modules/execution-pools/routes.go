@@ -121,7 +121,7 @@ func (s *Service) Routes(handle func(pattern string, fn http.HandlerFunc)) {
 			return
 		}
 		if err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
+			apierr.Write(w, http.StatusServiceUnavailable, err)
 			return
 		}
 		apierr.WriteJSON(w, res)

@@ -33,7 +33,7 @@ var supervisorActors = []string{
 var supervisorActions = []string{
 	"merge", "merging", "merged", "land the", "approve", "approval", "approved", "sign off",
 	"sign-off", "signoff", "ruling", "rule on", "decide", "decision", "call on",
-	"合并", "合入", "审批", "批准", "核准", "签批", "裁定", "裁决", "拍板", "定夺",
+	"合并", "合入", "审批", "批准", "核准", "签批", "裁定", "裁决", "拍板", "定夺", // i18n-ignore: literal match data
 	"决策", "决定", // i18n-ignore: literal match data
 }
 
@@ -43,7 +43,7 @@ var supervisorActions = []string{
 var decisionActions = []string{
 	"approval", "approve", "approved", "sign off", "sign-off", "signoff", "ruling", "rule on",
 	"decision", "decide",
-	"审批", "批准", "核准", "签批", "裁定", "裁决", "拍板", "定夺",
+	"审批", "批准", "核准", "签批", "裁定", "裁决", "拍板", "定夺", // i18n-ignore: literal match data
 }
 
 // externalMarkers name observable outside systems, objects and workflow bindings. A bare approval or
@@ -57,8 +57,8 @@ var externalMarkers = []string{
 	"platform", "webhook", "external", "registry", "rollout", "staging", "pr", "mr", "issue",
 	"pull request", "merge request", "github", "gitlab", "git", "http", "url", "permission",
 	"access", "grant", "quota", "pid", "receipt", "reviewer", "maintainer", "card",
-	"工单", "平台", "流水线", "部署", "发布", "构建", "编译", "跑批", "批处理", "作业",
-	"系统", "外部", "网关", "集群", "实例", "订单", "审批流", "权限", "授权", "申请单",
+	"工单", "平台", "流水线", "部署", "发布", "构建", "编译", "跑批", "批处理", "作业", // i18n-ignore: literal match data
+	"系统", "外部", "网关", "集群", "实例", "订单", "审批流", "权限", "授权", "申请单", // i18n-ignore: literal match data
 	"审批单", "回执", "预发", "环境", "卡片", "确认卡", "生产", "路由", "评审人", "评审", // i18n-ignore: literal match data
 }
 

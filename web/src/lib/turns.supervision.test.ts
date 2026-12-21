@@ -3,6 +3,7 @@ import { injectedOf, parseInjected } from "./injected";
 import { lineOfItem } from "./chat-search";
 import { displayLines } from "./feed";
 import { chatLines, mergeItems, segments, stripToolResultTimestampHeaders } from "./turns";
+import { splitBackgroundActivity } from "./quiet-activity";
 import type { Item } from "./types";
 
 // i18n-ignore: the fixed supervision header and marker are protocol data.
@@ -128,7 +129,7 @@ describe("supervision rounds", () => {
     const relay = user(4, "Check the fictional release notes.", { queued: true, source: { kind: "conversation", conversation_id: "side-1", title: "Release desk" } });
     const relayed = [owner, read, result(3, read), relay, reply];
     const cases: [Item[], Parameters<typeof chatLines>[1]][] = [[items, {}], [items, { background: true, main: true }], [silent, { background: true, main: true }],
-      [relayed, { background: true, main: true, foldRoutineRelayReplies: true }]];
+      [relayed, { background: true, main: true }]];
     for (const [feed, opts] of cases) {
       const lines = chatLines(feed, opts);
       expect(lines.map((l) => l.kind)).toEqual(["segment", "segment"]);
@@ -253,8 +254,68 @@ describe("supervision rounds", () => {
 
   it.each(["accepted", "needs_user", "rework", "cancelled"])("keeps successful task_review %s consistent with fold promotion", (verdict) => {
     const use = call(2, "mcp__persona__task_review", { verdict });
-    expect(chatLines([user(1), use, result(3, use)])[0].kind).toBe(verdict === "accepted" || verdict === "needs_user" ? "segment" : "supervision");
+    // Plan A (#36137) mirrors server taskReviewIsOwnerFacing: only needs_user stays owner-visible; a complete
+    // autonomous accepted closeout (no user_check) folds like rework/cancelled without an escalation receipt.
+    expect(chatLines([user(1), use, result(3, use)])[0].kind).toBe(verdict === "needs_user" ? "segment" : "supervision");
     expect(chatLines([user(1), use, result(3, use, "error", true)])[0].kind).toBe("supervision");
+  });
+
+  it("keeps an accepted task_review with user_check visible while a bare autonomous acceptance folds", () => {
+    const ownerUse = call(2, "mcp__persona__task_review", { verdict: "accepted", user_check: true });
+    expect(chatLines([user(1), ownerUse, result(3, ownerUse, '{"background":true}')])[0].kind).toBe("segment");
+    const autonomousUse = call(2, "mcp__persona__task_review", { verdict: "accepted" });
+    expect(chatLines([user(1), autonomousUse, result(3, autonomousUse, "{}")])[0].kind).toBe("supervision");
+  });
+
+  it("keeps an unpaired/truncated task_review on the main triage timeline instead of the legacy activity fold (#36137 rework)", () => {
+    // `user(1)` is the unsourced supervision injection, so triage = opts.main && !round.source is true. roundSignal
+    // returning "owner" only removes foldCategory; the old disposition undefined path still tagged the round
+    // activity:true and splitBackgroundActivity stripped it. supervisionDisposition must return "user" first.
+    const fullFold = { background: true, main: true, pushGrading: true } as const;
+    const noResultUse = call(2, "mcp__persona__task_review", { verdict: "accepted" });
+    const cutResultUse = call(2, "mcp__persona__task_review", { verdict: "accepted" });
+    const cutResult = { ...result(3, cutResultUse, '{"ok":true'), stored: { complete: false } };
+    const fullSizeUse = call(2, "mcp__persona__task_review", { verdict: "accepted" });
+    const fullSizeResult = { ...result(3, fullSizeUse, "{}"), full_size: 123456 };
+    const cutErrorUse = call(2, "mcp__persona__task_review", { verdict: "accepted" });
+    const cutError = { ...result(3, cutErrorUse, "boom", true), stored: { complete: false } };
+    const cutUse = { ...call(2, "mcp__persona__task_review", { verdict: "accepted" }), stored: { complete: false } };
+
+    const cases: { name: string; items: Item[] }[] = [
+      { name: "missing result", items: [user(1), noResultUse] },
+      { name: "truncated result stored.complete=false", items: [user(1), cutResultUse, cutResult] },
+      { name: "full_size result", items: [user(1), fullSizeUse, fullSizeResult] },
+      { name: "truncated error result", items: [user(1), cutErrorUse, cutError] },
+      { name: "truncated use", items: [user(1), cutUse, result(3, cutUse, "{}")] },
+    ];
+    for (const testCase of cases) {
+      const lines = chatLines(testCase.items, fullFold);
+      const split = splitBackgroundActivity(lines, []);
+      expect(split.activity, testCase.name).toEqual([]);
+      expect(split.timeline.length, testCase.name).toBeGreaterThan(0);
+      expect(lines.some((l) => l.kind === "supervision" && (l.activity === true || l.foldCategory !== undefined)), testCase.name).toBe(false);
+    }
+
+    // Control: a complete non-error autonomous acceptance still folds under Plan A in the same triage round.
+    const completeUse = call(2, "mcp__persona__task_review", { verdict: "accepted" });
+    const completeSplit = splitBackgroundActivity(chatLines([user(1), completeUse, result(3, completeUse, "{}")], fullFold), []);
+    expect(completeSplit.activity).toHaveLength(1);
+  });
+
+  it("keeps a zz_persona_clipped task_review input visible in main triage even with a complete receipt (#36137 rework)", () => {
+    // clip_bound.go marks oversized arguments with zz_persona_clipped while leaving stored.complete and full_size
+    // empty, so the incomplete-tool guard does not fire. roundSignal already treats the input as owner-facing;
+    // supervisionDisposition must align at its `if (!input)` check.
+    const fullFold = { background: true, main: true, pushGrading: true } as const;
+    const clippedUse = call(2, "mcp__persona__task_review", {
+      verdict: "accepted",
+      zz_persona_clipped: { note: "Omitted large review payload" },
+    });
+    const lines = chatLines([user(1), clippedUse, result(3, clippedUse, "{}")], fullFold);
+    const split = splitBackgroundActivity(lines, []);
+    expect(split.activity).toEqual([]);
+    expect(split.timeline.length).toBeGreaterThan(0);
+    expect(lines.some((l) => l.kind === "supervision" && (l.activity === true || l.foldCategory !== undefined))).toBe(false);
   });
 
   it("associates a late result with its call rather than the next real user's turn", () => {

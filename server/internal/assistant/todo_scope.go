@@ -331,7 +331,11 @@ func (s *Service) unshownConversations(ctx context.Context, conversations []stri
 func (s *Service) unshownConversationsFor(ctx context.Context, conversations []string, blocked func(TrackPolicy) bool) map[string]bool {
 	out := map[string]bool{}
 	for c, t := range s.conversationSpaces(ctx, conversations) {
-		if !t.known || blocked(s.trackPolicy(ctx, t.space)) {
+		spaces := t.spaces
+		if spaces == nil {
+			spaces = []string{t.space}
+		}
+		if !t.known || slices.ContainsFunc(spaces, func(sp string) bool { return blocked(s.trackPolicy(ctx, sp)) }) {
 			out[c] = t.known
 		}
 	}

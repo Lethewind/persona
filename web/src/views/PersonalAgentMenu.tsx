@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { t } from "../i18n";
-import { assignSection, personalHideDeps, removeAgentSession, togglePin, type AgentSession, addSection, GROUP_LABEL, isDefaultView, providerLabel, resetView, setView, SHOW_LABEL, SORT_LABEL, toggleProvider, updateAgentPrefs, viewOf, type AgentPrefs, type GroupBy, type ShowMode, type SortBy } from "../lib/agents";
+import { removeAgentSession, togglePin, type AgentSession, isDefaultView, providerLabel, updateAgentPrefs, viewOf, type AgentPrefs, type GroupBy, type ShowMode, type SortBy } from "../lib/agents";
+import { assignSection, personalHideDeps, addSection, GROUP_LABEL, resetView, setView, SHOW_LABEL, SORT_LABEL, toggleProvider } from "../lib/agent-more";
 import { navigate } from "../lib/router";
 import { Menu, type MenuItem } from "../ui/atoms";
 

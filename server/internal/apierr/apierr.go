@@ -64,6 +64,16 @@ func WriteCode(w http.ResponseWriter, status int, code string, err error) {
 	WriteBody(w, status, CodeBody(w, status, code, err))
 }
 
+// WriteProtocolConflict writes a compatibility boundary rejection (app_too_old/hub_too_old) with
+// the stable code/error contract plus the two protocol floors a client or operator needs to act:
+// the minimum client protocol this hub accepts and the protocol this hub speaks.
+func WriteProtocolConflict(w http.ResponseWriter, code string, err error) {
+	body := CodeBody(w, http.StatusConflict, code, err)
+	body["min_client_protocol"] = proto.MinClientProtocol
+	body["hub_protocol"] = proto.Protocol
+	WriteBody(w, http.StatusConflict, body)
+}
+
 // CodeBody is the body WriteCode writes, for a caller that adds to it (a to-do's write says delivered on every
 // refusal).
 func CodeBody(w http.ResponseWriter, status int, code string, err error) map[string]any {
@@ -219,7 +229,7 @@ func Body(status int, code string, err error) map[string]any {
 		body["retryable"], body["delivered"] = false, "none"
 	case "input_draft", "dialog_open", "prompt_changed":
 		body["retryable"], body["delivered"] = false, "none"
-	case "node_reconnecting":
+	case "node_reconnecting", proto.CodeNodeUpdating:
 		body["retryable"], body["delivered"] = true, "none"
 	case proto.CodeCodexNotLoggedIn, proto.CodeCodexInvalidConfigModel: // refused before anything was typed; fixing Codex auth or config.toml clears it
 		body["retryable"], body["delivered"] = false, "none"
@@ -315,11 +325,11 @@ func callStatus(err error) int {
 				status = http.StatusGone
 			case proto.CodeNotFound: // no such session or file there: the client asked for something that is not (#9551)
 				status = http.StatusNotFound
-			case "conversation_protected":
+			case "conversation_protected", proto.CodeDirectoryMissing, proto.CodeDirectoryUnavailable:
 				status = http.StatusBadRequest
 			case "internal", "node_unreachable", "timeout", "delivery_unknown":
 				status = http.StatusBadGateway
-			case "node_reconnecting", proto.CodeTerminalNotReady: // the connection is reconnecting or the new tab would not take the start command; nothing ran
+			case "node_reconnecting", proto.CodeTerminalNotReady, proto.CodeNodeUpdating: // reconnecting, the new tab would not take the start command, or a read while the computer updates: nothing ran
 				status = http.StatusServiceUnavailable
 			case "deadline":
 				status = http.StatusGatewayTimeout
@@ -625,6 +635,8 @@ func callUserMessage(l i18n.Lang, status int, code string, err error, body map[s
 		base = "apierr-apierr.computer_partial_failed"
 	case code == "node_reconnecting" || errors.Is(err, ErrReconnecting) || errors.Is(err, rpc.ErrSuspended):
 		base = "apierr-apierr.computer_reconnecting"
+	case code == proto.CodeNodeUpdating:
+		base = "apierr-apierr.computer_updating"
 	case errors.Is(err, ErrOffline) || (code == "node_unreachable" && body["delivered"] == "none"):
 		base = "apierr-apierr.computer_offline"
 	case code == "node_unreachable":
@@ -701,6 +713,8 @@ func LocalizeErrorJSON(l i18n.Lang, body []byte) []byte {
 			}
 		case "node_reconnecting":
 			key = "rpc-errors.reconnecting"
+		case proto.CodeNodeUpdating:
+			key = "rpc-errors.updating"
 		case "delivery_unknown":
 			key = "rpc-errors.in_doubt"
 			if reason, _ := m["reason"].(string); reason == "guide_retry_refused" {
@@ -764,6 +778,7 @@ var rpcFailureKeys = map[string]string{
 	"skill_unavailable":            "rpc-errors.skill_unavailable",
 	"timeout":                      "rpc-errors.timeout",
 	"node_reconnecting":            "rpc-errors.reconnecting",
+	proto.CodeNodeUpdating:         "rpc-errors.updating", // a read while Persona updates the computer (devices deploy_reads.go, #35788)
 	"node_unreachable":             "rpc-errors.unreachable",
 	"data_dir_too_long":            "rpc-errors.data_dir_too_long", // no directory holds the runner's socket names (node/assistant_runner.go)
 	"internal":                     "rpc-errors.failed",
@@ -910,7 +925,9 @@ var rpcFailureKeys = map[string]string{
 	// a call a stopped omp has nothing to answer with: rename, interrupt, modes, queue, close (node/ompcalls.go)
 	"omp_stopped": "rpc-errors.omp_stopped",
 	// a start in a directory whose name can't be typed into a terminal (node/hostorca_launch.go)
-	proto.CodeDirectoryUntypable: "rpc-errors.directory_untypable",
+	proto.CodeDirectoryUntypable:   "rpc-errors.directory_untypable",
+	proto.CodeDirectoryMissing:     "rpc-errors.directory_missing",
+	proto.CodeDirectoryUnavailable: "rpc-errors.directory_unavailable",
 	// a running Agent's switch to another launcher, picked and carried out by the next message (node/launcher_switch.go)
 	proto.CodeSwitchStale:           "rpc-errors.switch_stale",
 	proto.CodeSwitchPickModel:       "rpc-errors.switch_pick_model",
@@ -982,8 +999,6 @@ var reasonKeys = map[string]map[string]string{
 		"agy_companion_launcher_unsupported":  "rpc-errors.agy_companion_launcher_unsupported",
 		"inbox_launcher_unsupported":          "rpc-errors.inbox_launcher_unsupported",
 		"runtime_launcher_switch_unsupported": "rpc-errors.runtime_launcher_switch_unsupported",
-		"traex_inbox_only":                    "rpc-errors.traex_inbox_only",
-		"traex_assistant_origin":              "rpc-errors.traex_assistant_origin",
 	},
 }
 
@@ -1135,6 +1150,7 @@ func otherEngineNames(available any, refused string) []string {
 // screen the node could not read before typing (screen_unreadable, #17057); specific refusals that carry their own
 // recovery instructions (a cut dialog, a botmux probe failure) omit reason and keep their own words.
 var notDeliveredKeys = map[string]string{
+	"agy_eligibility":   "rpc-errors.agy_eligibility",
 	"terminal_refused":  "rpc-errors.not_delivered",
 	"terminal_finished": "rpc-errors.not_delivered_finished",
 	"screen_unreadable": "rpc-errors.not_delivered_screen_unreadable",
@@ -1343,6 +1359,8 @@ var codeActions = map[string]string{
 // offer: the fix is on that computer (Codex's sign-in, node/codex_start.go; Claude's sign-in, node/claude_start_signin.go;
 // invalid config.toml model, node/codex_models_cache.go).
 var wordedWithoutAction = map[string]bool{
+	proto.CodeDirectoryMissing:        true,
+	proto.CodeDirectoryUnavailable:    true,
 	proto.CodeCodexNotLoggedIn:        true,
 	proto.CodeCodexInvalidConfigModel: true,
 	proto.CodeClaudeNotLoggedIn:       true,
@@ -1445,7 +1463,7 @@ func Summary(l i18n.Lang, code string, data map[string]any) string {
 // file the launchers are listed in (launcher_shell, rc_file). What a 409 says, and a session's start_error.
 func Sentence(l i18n.Lang, code string, data map[string]any) string {
 	switch code {
-	case "readonly_unsupported", proto.CodeDirectoryUntypable, "omp_options", proto.CodeAgyCompanionOffline,
+	case "readonly_unsupported", proto.CodeDirectoryUntypable, proto.CodeDirectoryMissing, proto.CodeDirectoryUnavailable, "omp_options", proto.CodeAgyCompanionOffline,
 		proto.CodeAgyPoolFull, proto.CodeAgyUpgrading, proto.CodeAgyColdStartTimeout, proto.CodeAgyIncompatible,
 		proto.CodeWorkspaceStartInFlight, proto.CodeWorkspaceSessionActive: // refusal needs no request parameters
 		return i18n.T(l, rpcFailureKeys[code])

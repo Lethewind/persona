@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/aiwire"
@@ -80,24 +81,46 @@ type windowState struct {
 	estimatedCostUSD float64
 	breached         bool
 	breachMetric     string
+	breachedAt       time.Time
 	ownerNotified    bool
 	ownerNotifiedAt  *time.Time
+	hydratedGen      uint64
+	hydratedStart    time.Time
+	resetGen         uint64
+	dirtyGen         uint64
+	persistedGen     uint64
 }
 
 // Limiter tracks cumulative model and Agent usage across daily and monthly
 // calendar windows and enforces the configured SpendingCapPolicy.
 type Limiter struct {
-	mu        sync.Mutex
-	clock     func() time.Time
-	location  func() *time.Location
-	price     func(model string) *proto.ModelPrice
-	onNotify  func(context.Context, assistantwire.SpendingCapNotice)
-	logf      func(string, ...any)
-	policy    assistantwire.SpendingCapPolicy
-	daily     windowState
-	monthly   windowState
-	bySource  map[string]assistantwire.SpendingCapSourceUsage
-	updatedAt time.Time
+	mu                 sync.Mutex
+	clock              func() time.Time
+	location           func() *time.Location
+	price              func(model string) *proto.ModelPrice
+	onNotify           func(context.Context, assistantwire.SpendingCapNotice)
+	logf               func(string, ...any)
+	policy             assistantwire.SpendingCapPolicy
+	daily              windowState
+	monthly            windowState
+	bySource           map[string]assistantwire.SpendingCapSourceUsage
+	updatedAt          time.Time
+	windowStore        WindowStore
+	storeGen           uint64
+	persistMu          sync.Mutex
+	persistInterval    time.Duration
+	persistIntervalSet bool
+	lastPersistAt      time.Time
+	persistTimer       *time.Timer
+	persistTimerGen    uint64
+	persistClosed      bool
+	usageObserver      UsageObserver
+	safetyMode         assistantwire.BudgetMode
+	safetyDailyUSD     float64
+	safetyWouldTrip    bool
+	safetySince        time.Time
+	safetyReason       string
+	breakerSnap        atomic.Pointer[breakerCache]
 }
 
 // New constructs a Limiter with the supplied options. By default the policy is
@@ -111,6 +134,7 @@ func New(opts ...Option) *Limiter {
 		monthly:  windowState{name: assistantwire.SpendingCapWindowMonthly},
 		bySource: map[string]assistantwire.SpendingCapSourceUsage{},
 	}
+	l.applySafetyEnvLocked()
 	for _, opt := range opts {
 		if opt != nil {
 			opt(l)
@@ -118,7 +142,10 @@ func New(opts ...Option) *Limiter {
 	}
 	now := l.now()
 	l.rolloverLocked(now)
+	l.refreshBreachStateLocked()
+	l.evalSafetyDailyLocked(now)
 	l.updatedAt = now
+	l.publishBreakerLocked()
 	return l
 }
 
@@ -132,6 +159,13 @@ func (l *Limiter) Configure(opts ...Option) {
 			opt(l)
 		}
 	}
+	// Avoid rolloverLocked here: invoking l.loc() during constructor wiring
+	// can read host configuration before startup or tests seed it. Active
+	// read, write, policy, and non-nil-store hydration paths roll over on use.
+	now := l.now()
+	l.refreshBreachStateLocked()
+	l.evalSafetyDailyLocked(now)
+	l.publishBreakerLocked()
 }
 
 // Policy returns a copy of the active spending cap policy.
@@ -149,12 +183,27 @@ func (l *Limiter) SetPolicy(p assistantwire.SpendingCapPolicy) error {
 		return err
 	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	now := l.now()
 	l.rolloverLocked(now)
+	prevDB, prevDM := l.daily.breached, l.daily.breachMetric
+	prevMB, prevMM := l.monthly.breached, l.monthly.breachMetric
 	l.policy = normalized
 	l.refreshBreachStateLocked()
+	l.evalSafetyDailyLocked(now)
+	dailyChanged := l.daily.breached != prevDB || l.daily.breachMetric != prevDM
+	monthlyChanged := l.monthly.breached != prevMB || l.monthly.breachMetric != prevMM
+	if dailyChanged {
+		l.daily.dirtyGen++
+	}
+	if monthlyChanged {
+		l.monthly.dirtyGen++
+	}
 	l.updatedAt = now
+	l.publishBreakerLocked()
+	l.mu.Unlock()
+	if dailyChanged || monthlyChanged {
+		l.maybePersist(context.Background(), true)
+	}
 	return nil
 }
 
@@ -162,25 +211,36 @@ func (l *Limiter) SetPolicy(p assistantwire.SpendingCapPolicy) error {
 // or "all"/"").
 func (l *Limiter) Reset(window string) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	now := l.now()
 	l.rolloverLocked(now)
+	explicitReset := func(w *windowState, start, end time.Time) {
+		l.resetWindowLocked(w, start, end)
+		w.resetGen++
+		w.hydratedGen = l.storeGen
+		w.hydratedStart = start
+		w.dirtyGen++
+	}
 	switch window {
 	case assistantwire.SpendingCapWindowDaily:
 		dStart, dEnd := dailyBounds(now, l.loc())
-		l.resetWindowLocked(&l.daily, dStart, dEnd)
+		explicitReset(&l.daily, dStart, dEnd)
+		l.clearSafetyStateLocked()
 		clear(l.bySource)
 	case assistantwire.SpendingCapWindowMonthly:
 		mStart, mEnd := monthlyBounds(now, l.loc())
-		l.resetWindowLocked(&l.monthly, mStart, mEnd)
+		explicitReset(&l.monthly, mStart, mEnd)
 	default:
 		dStart, dEnd := dailyBounds(now, l.loc())
 		mStart, mEnd := monthlyBounds(now, l.loc())
-		l.resetWindowLocked(&l.daily, dStart, dEnd)
-		l.resetWindowLocked(&l.monthly, mStart, mEnd)
+		explicitReset(&l.daily, dStart, dEnd)
+		explicitReset(&l.monthly, mStart, mEnd)
+		l.clearSafetyStateLocked()
 		clear(l.bySource)
 	}
 	l.updatedAt = now
+	l.publishBreakerLocked()
+	l.mu.Unlock()
+	l.maybePersist(context.Background(), true)
 }
 
 // Snapshot returns the current policy, daily/monthly window usage, and
@@ -191,6 +251,8 @@ func (l *Limiter) Snapshot() assistantwire.SpendingCapSnapshot {
 	now := l.now()
 	l.rolloverLocked(now)
 	l.refreshBreachStateLocked()
+	l.evalSafetyDailyLocked(now)
+	l.publishBreakerLocked()
 	var sources map[string]assistantwire.SpendingCapSourceUsage
 	if len(l.bySource) > 0 {
 		sources = make(map[string]assistantwire.SpendingCapSourceUsage, len(l.bySource))
@@ -219,10 +281,14 @@ func (l *Limiter) BeginModelCall(ctx context.Context, model, route string) (func
 	l.mu.Lock()
 	now := l.now()
 	l.rolloverLocked(now)
-	blockErr, notices, notifyFn, logf := l.admitLocked(now, priority, source)
+	blockErr, notices, stateChanged, notifyFn, logf := l.admitLocked(now, priority, source)
+	l.publishBreakerLocked()
 	if blockErr != nil {
 		l.mu.Unlock()
 		l.dispatchNotices(ctx, notices, notifyFn, logf)
+		if len(notices) > 0 || stateChanged {
+			l.maybePersist(ctx, true)
+		}
 		return nil, blockErr
 	}
 	dailyStart := l.daily.periodStart
@@ -231,6 +297,9 @@ func (l *Limiter) BeginModelCall(ctx context.Context, model, route string) (func
 	l.monthly.inflightCalls++
 	l.mu.Unlock()
 	l.dispatchNotices(ctx, notices, notifyFn, logf)
+	if len(notices) > 0 || stateChanged {
+		l.maybePersist(ctx, true)
+	}
 
 	var once sync.Once
 	finish := func(resolvedModel string, usage aiwire.Usage, ran bool, failed bool) {
@@ -247,11 +316,23 @@ func (l *Limiter) BeginModelCall(ctx context.Context, model, route string) (func
 			var postNotices []assistantwire.SpendingCapNotice
 			var postNotify func(context.Context, assistantwire.SpendingCapNotice)
 			var postLog func(string, ...any)
+			var obs UsageObserver
+			var costUSD float64
+			var forcePersist bool
+			resolved := cmp.Or(resolvedModel, model)
 			if ran {
-				postNotices, postNotify, postLog = l.recordModelLocked(now, cmp.Or(resolvedModel, model), source, usage)
+				postNotices, postNotify, postLog, costUSD, forcePersist = l.recordModelLocked(now, resolved, source, usage)
+				obs = l.usageObserver
 			}
+			l.publishBreakerLocked()
 			l.mu.Unlock()
 			l.dispatchNotices(ctx, postNotices, postNotify, postLog)
+			if ran {
+				l.maybePersist(ctx, forcePersist)
+				if obs != nil {
+					obs(ctx, resolved, source, usage, costUSD)
+				}
+			}
 		})
 	}
 	return finish, nil
@@ -267,10 +348,17 @@ func (l *Limiter) CheckModelCall(ctx context.Context, model, route string) error
 	l.mu.Lock()
 	now := l.now()
 	l.rolloverLocked(now)
-	blockErr, notices, notifyFn, logf := l.admitLocked(now, priority, source)
+	blockErr, notices, stateChanged, notifyFn, logf := l.admitLocked(now, priority, source)
+	l.publishBreakerLocked()
 	l.mu.Unlock()
 	l.dispatchNotices(ctx, notices, notifyFn, logf)
-	return blockErr
+	if len(notices) > 0 || stateChanged {
+		l.maybePersist(ctx, true)
+	}
+	if blockErr != nil {
+		return blockErr
+	}
+	return nil
 }
 
 // RecordModelCall records one completed or attempted model call and its usage.
@@ -281,9 +369,15 @@ func (l *Limiter) RecordModelCall(ctx context.Context, model, route string, usag
 	l.mu.Lock()
 	now := l.now()
 	l.rolloverLocked(now)
-	notices, notifyFn, logf := l.recordModelLocked(now, model, source, usage)
+	notices, notifyFn, logf, costUSD, forcePersist := l.recordModelLocked(now, model, source, usage)
+	obs := l.usageObserver
+	l.publishBreakerLocked()
 	l.mu.Unlock()
 	l.dispatchNotices(ctx, notices, notifyFn, logf)
+	l.maybePersist(ctx, forcePersist)
+	if obs != nil {
+		obs(ctx, model, source, usage, costUSD)
+	}
 }
 
 // AdmitAgentRun atomically checks the global spending cap for an Agent start or
@@ -296,21 +390,27 @@ func (l *Limiter) AdmitAgentRun(ctx context.Context, machine, source string) err
 	l.mu.Lock()
 	now := l.now()
 	l.rolloverLocked(now)
-	blockErr, notices, notifyFn, logf := l.admitLocked(now, priority, attr)
+	blockErr, notices, stateChanged, notifyFn, logf := l.admitLocked(now, priority, attr)
 	if blockErr != nil {
+		l.publishBreakerLocked()
 		l.mu.Unlock()
 		l.dispatchNotices(ctx, notices, notifyFn, logf)
+		if len(notices) > 0 || stateChanged {
+			l.maybePersist(ctx, true)
+		}
 		return blockErr
 	}
 	l.daily.calls++
 	l.daily.agentRuns++
+	l.daily.dirtyGen++
 	l.monthly.calls++
 	l.monthly.agentRuns++
+	l.monthly.dirtyGen++
 	s := l.bySource[attr]
 	s.Calls++
 	l.bySource[attr] = s
 	l.updatedAt = now
-	postNotices := l.checkPostRecordLocked(now, attr)
+	postNotices, newlyBreached := l.checkPostRecordLocked(now, attr)
 	notices = append(notices, postNotices...)
 	if notifyFn == nil {
 		notifyFn = l.onNotify
@@ -318,8 +418,10 @@ func (l *Limiter) AdmitAgentRun(ctx context.Context, machine, source string) err
 	if logf == nil {
 		logf = l.logf
 	}
+	l.publishBreakerLocked()
 	l.mu.Unlock()
 	l.dispatchNotices(ctx, notices, notifyFn, logf)
+	l.maybePersist(ctx, newlyBreached || stateChanged || len(notices) > 0)
 	return nil
 }
 
@@ -356,6 +458,7 @@ func (l *Limiter) RecordAgentUsage(ctx context.Context, machine, model, agent st
 		w.cacheWriteTokens += cwTok
 		w.totalTokens += total
 		w.estimatedCostUSD += cost
+		w.dirtyGen++
 	}
 	addTokens(&l.daily)
 	addTokens(&l.monthly)
@@ -364,14 +467,16 @@ func (l *Limiter) RecordAgentUsage(ctx context.Context, machine, model, agent st
 	s.EstimatedCostUSD += cost
 	l.bySource[source] = s
 	l.updatedAt = now
-	notices := l.checkPostRecordLocked(now, source)
+	notices, newlyBreached := l.checkPostRecordLocked(now, source)
 	notifyFn := l.onNotify
 	logf := l.logf
+	l.publishBreakerLocked()
 	l.mu.Unlock()
 	l.dispatchNotices(ctx, notices, notifyFn, logf)
+	l.maybePersist(ctx, newlyBreached || len(notices) > 0)
 }
 
-func (l *Limiter) recordModelLocked(now time.Time, model, source string, usage aiwire.Usage) ([]assistantwire.SpendingCapNotice, func(context.Context, assistantwire.SpendingCapNotice), func(string, ...any)) {
+func (l *Limiter) recordModelLocked(now time.Time, model, source string, usage aiwire.Usage) ([]assistantwire.SpendingCapNotice, func(context.Context, assistantwire.SpendingCapNotice), func(string, ...any), float64, bool) {
 	inTok := max(int64(usage.InputTokens), 0)
 	outTok := max(int64(usage.OutputTokens), 0)
 	crTok := max(int64(usage.CacheReadInputTokens), 0)
@@ -393,6 +498,7 @@ func (l *Limiter) recordModelLocked(now time.Time, model, source string, usage a
 		w.cacheWriteTokens += cwTok
 		w.totalTokens += total
 		w.estimatedCostUSD += cost
+		w.dirtyGen++
 	}
 	add(&l.daily)
 	add(&l.monthly)
@@ -402,28 +508,32 @@ func (l *Limiter) recordModelLocked(now time.Time, model, source string, usage a
 	s.EstimatedCostUSD += cost
 	l.bySource[source] = s
 	l.updatedAt = now
-	notices := l.checkPostRecordLocked(now, source)
-	return notices, l.onNotify, l.logf
+	notices, newlyBreached := l.checkPostRecordLocked(now, source)
+	return notices, l.onNotify, l.logf, cost, newlyBreached || len(notices) > 0
 }
 
-func (l *Limiter) admitLocked(now time.Time, priority, source string) (*ExceededError, []assistantwire.SpendingCapNotice, func(context.Context, assistantwire.SpendingCapNotice), func(string, ...any)) {
+func (l *Limiter) admitLocked(now time.Time, priority, source string) (*ExceededError, []assistantwire.SpendingCapNotice, bool, func(context.Context, assistantwire.SpendingCapNotice), func(string, ...any)) {
 	if !l.policy.Enabled {
-		return nil, nil, nil, nil
+		return l.admitSafetyLocked(now, priority, source), nil, false, nil, l.logf
 	}
+	l.clearSafetyStateLocked()
 	var notices []assistantwire.SpendingCapNotice
 	var firstErr *ExceededError
+	var stateChanged bool
 
 	eval := func(w *windowState, cfg assistantwire.SpendingCapWindowConfig) {
 		metric, exceeded := checkWindowExceeded(w, cfg, true)
 		if !exceeded {
 			return
 		}
-		w.breached = true
-		if w.breachMetric == "" {
-			w.breachMetric = metric
-		}
+		prevBreached, prevMetric, prevNotified := w.breached, w.breachMetric, w.ownerNotified
+		w.breached, w.breachMetric, w.breachedAt = true, cmp.Or(w.breachMetric, metric), cmp.Or(w.breachedAt, now.UTC())
 		if notice, ok := l.maybeMarkNotifiedLocked(w, cfg, metric, now, source); ok {
 			notices = append(notices, notice)
+		}
+		if w.breached != prevBreached || w.breachMetric != prevMetric || w.ownerNotified != prevNotified {
+			w.dirtyGen++
+			stateChanged = true
 		}
 		if firstErr == nil {
 			firstErr = buildExceededError(w, cfg, metric, l.policy.Action, source)
@@ -434,50 +544,53 @@ func (l *Limiter) admitLocked(now time.Time, priority, source string) (*Exceeded
 	eval(&l.monthly, l.policy.Monthly)
 
 	if firstErr == nil {
-		return nil, notices, l.onNotify, l.logf
+		return nil, notices, stateChanged, l.onNotify, l.logf
 	}
 	if l.policy.Action == assistantwire.SpendingCapActionWarnOnly {
-		return nil, notices, l.onNotify, l.logf
+		return nil, notices, stateChanged, l.onNotify, l.logf
 	}
 	if l.policy.ExemptP0 && priority == assistantwire.SpendingCapPriorityP0 {
-		return nil, notices, l.onNotify, l.logf
+		return nil, notices, stateChanged, l.onNotify, l.logf
 	}
-	return firstErr, notices, l.onNotify, l.logf
+	return firstErr, notices, stateChanged, l.onNotify, l.logf
 }
 
-func (l *Limiter) checkPostRecordLocked(now time.Time, source string) []assistantwire.SpendingCapNotice {
+func (l *Limiter) checkPostRecordLocked(now time.Time, source string) ([]assistantwire.SpendingCapNotice, bool) {
 	if !l.policy.Enabled {
-		return nil
+		return nil, l.evalSafetyDailyLocked(now)
 	}
+	l.clearSafetyStateLocked()
 	var notices []assistantwire.SpendingCapNotice
+	var newly bool
 	check := func(w *windowState, cfg assistantwire.SpendingCapWindowConfig) {
 		metric, exceeded := checkWindowExceeded(w, cfg, false)
 		if !exceeded {
 			return
 		}
-		w.breached = true
-		if w.breachMetric == "" {
-			w.breachMetric = metric
-		}
+		newly = newly || !w.breached
+		w.breached, w.breachMetric, w.breachedAt = true, cmp.Or(w.breachMetric, metric), cmp.Or(w.breachedAt, now.UTC())
 		if notice, ok := l.maybeMarkNotifiedLocked(w, cfg, metric, now, source); ok {
 			notices = append(notices, notice)
 		}
 	}
 	check(&l.daily, l.policy.Daily)
 	check(&l.monthly, l.policy.Monthly)
-	return notices
+	return notices, newly
 }
 
 func (l *Limiter) refreshBreachStateLocked() {
 	refresh := func(w *windowState, cfg assistantwire.SpendingCapWindowConfig) {
 		if !l.policy.Enabled {
-			w.breached = false
-			w.breachMetric = ""
+			w.breached, w.breachMetric, w.breachedAt = false, "", time.Time{}
 			return
 		}
 		metric, exceeded := checkWindowExceeded(w, cfg, false)
-		w.breached = exceeded
-		w.breachMetric = metric
+		w.breached, w.breachMetric = exceeded, metric
+		if exceeded {
+			w.breachedAt = cmp.Or(w.breachedAt, l.now().UTC())
+		} else {
+			w.breachedAt = time.Time{}
+		}
 	}
 	refresh(&l.daily, l.policy.Daily)
 	refresh(&l.monthly, l.policy.Monthly)
@@ -593,6 +706,7 @@ func (l *Limiter) rolloverLocked(now time.Time) {
 	dStart, dEnd := dailyBounds(now, loc)
 	if l.daily.periodStart.IsZero() || !now.Before(l.daily.resetsAt) || !l.daily.periodStart.Equal(dStart) {
 		l.resetWindowLocked(&l.daily, dStart, dEnd)
+		l.clearSafetyStateLocked()
 		clear(l.bySource)
 	}
 	mStart, mEnd := monthlyBounds(now, loc)
@@ -602,11 +716,14 @@ func (l *Limiter) rolloverLocked(now time.Time) {
 }
 
 func (l *Limiter) resetWindowLocked(w *windowState, start, end time.Time) {
-	name := w.name
+	name, resetGen, dirtyGen := w.name, w.resetGen, w.dirtyGen
 	*w = windowState{
-		name:        name,
-		periodStart: start,
-		resetsAt:    end,
+		name:         name,
+		periodStart:  start,
+		resetsAt:     end,
+		resetGen:     resetGen,
+		dirtyGen:     dirtyGen,
+		persistedGen: dirtyGen,
 	}
 }
 

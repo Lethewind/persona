@@ -18,6 +18,10 @@ export function launch(bin, args) {
 // are rediscovered after a restart.
 export const ACP_ARGS = Object.freeze(['acp', '--agent-engine', 'v2'])
 
+export function acpArgs(effort) {
+  return effort ? [...ACP_ARGS, '--effort', effort] : ACP_ARGS
+}
+
 export class KiroAcp {
   constructor({ bin, args = ACP_ARGS, cwd, env, onUpdate, onNotify, onPermission, onExit }) {
     this.processGroup = process.platform !== 'win32'

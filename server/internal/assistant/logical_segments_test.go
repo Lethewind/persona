@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory/logicalhistorytest"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -474,7 +476,7 @@ func TestLogicalPreparationRecoversTheDurablePositiveReceipt(t *testing.T) {
 		return segmentTarget{Registered: true, Engine: "codex", Prepare: true, SupervisionPolicy: true}, nil
 	})
 	// Recreate the manager's projection book; no in-memory start receipt survives.
-	s.logical = logicalDeviceState{}
+	s.logicalHistory().ResetDeviceState()
 	c, _ := d.LogicalConversation(ctx, "server", "side-chat")
 	if err := s.advanceLogicalConversation(ctx, d, c); err != nil {
 		t.Fatal(err)
@@ -542,7 +544,7 @@ func TestLogicalRootTransportSurvivesItsPhysicalMachine(t *testing.T) {
 	}
 	raw := devicewire.States{Machines: []devicewire.State{{Machine: proto.Machine{ID: "server"}, Connected: true}}}
 	s.logicalChanged() // direct DB writes above stand in for a completed manager activation
-	projected := s.logicalProjectStates(raw)
+	projected := s.logicalHistory().LogicalProjectStates(raw)
 	if len(projected.Machines) != 2 || projected.Machines[1].Machine.ID != "removed-source" || projected.Machines[1].TransportFor != "server" || !projected.Machines[1].Connected {
 		t.Fatalf("root transport: %+v", projected)
 	}
@@ -552,7 +554,7 @@ func TestLogicalRootTransportSurvivesItsPhysicalMachine(t *testing.T) {
 	physical := newFleetDevs()
 	physical.add("server", "Target")
 	physical.add("removed-source", "Source").away = true
-	logical := &logicalDevices{Devices: physical, s: s}
+	logical := logicalTestDevices(physical, s)
 	if summary, ok := logical.Summary("removed-source"); !ok || !summary.Online || summary.Name != "Source" {
 		t.Fatalf("retained offline source hid active transport: %+v", summary)
 	}
@@ -668,7 +670,7 @@ func TestLogicalToolPermissionIsVerifiedBeforeRemapping(t *testing.T) {
 		t.Run(session, func(t *testing.T) {
 			proof := testSourcePermission(session, "report_to_supervisor", args, "bypass")
 			raw, _ := json.Marshal(map[string]any{"session_id": "target-chat", "name": "report_to_supervisor", "args": args, "source_permission": proof})
-			_, handled, err := s.logicalNodeRequest(t.Context(), "server", "mcp.call", raw, func(_ context.Context, machine, method string, raw json.RawMessage) (any, bool, error) {
+			_, handled, err := s.logicalHistory().LogicalNodeRequest(t.Context(), "server", "mcp.call", raw, func(_ context.Context, machine, method string, raw json.RawMessage) (any, bool, error) {
 				var p struct {
 					Session string                 `json:"session_id"`
 					Proof   proto.SourcePermission `json:"source_permission"`
@@ -716,7 +718,7 @@ func TestLogicalApprovalPublicationIsSanitizedAndEpochFenced(t *testing.T) {
 	if err := d.ReserveConversationInteraction(ctx, ix, "server", "side-chat", "server", "side-chat", 1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.logicalPublishInteraction(ctx, ix); err == nil {
+	if _, err := s.logicalHistory().LogicalPublishInteraction(ctx, ix); err == nil {
 		t.Fatal("source card appeared after switch began")
 	}
 	if row, err := d.InteractionRecord(ctx, ix.ID); err != nil || row != nil {
@@ -730,7 +732,7 @@ func TestLogicalApprovalPublicationIsSanitizedAndEpochFenced(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, wantFresh := range []bool{true, false} {
-		fresh, err := s.logicalPublishInteraction(ctx, ix)
+		fresh, err := s.logicalHistory().LogicalPublishInteraction(ctx, ix)
 		if err != nil || fresh != wantFresh {
 			t.Fatalf("fresh publication=%v want=%v err=%v", fresh, wantFresh, err)
 		}
@@ -773,7 +775,7 @@ func TestLogicalRetiredCardControlsNeverReachTheActiveSegment(t *testing.T) {
 	allow := true
 	for _, resolution := range []proto.Resolution{{Allow: &allow}, {Dismiss: true}, {Cancel: true}} {
 		called := false
-		err := s.logicalInteractionAnswer(ctx, "old-card", resolution, func() error { called = true; return nil })
+		err := s.logicalHistory().LogicalInteractionAnswer(ctx, "old-card", resolution, func() error { called = true; return nil })
 		if err == nil || called {
 			t.Fatalf("retired control escaped its epoch: %+v %v", resolution, err)
 		}
@@ -1176,7 +1178,7 @@ func TestLogicalTerminalReplayDoesNotReopen(t *testing.T) {
 			}
 			replay := original
 			replay.CreatedAt = original.CreatedAt.Add(time.Second)
-			fresh, err := s.logicalPublishInteraction(ctx, replay)
+			fresh, err := s.logicalHistory().LogicalPublishInteraction(ctx, replay)
 			if err != nil || fresh {
 				t.Fatalf("terminal replay: fresh=%v err=%v", fresh, err)
 			}
@@ -1203,7 +1205,7 @@ func TestLogicalUnreachableClaimedLiveCardDoesNotWriteDismissal(t *testing.T) {
 	s.fleet.mu.Lock()
 	s.ixMapLocked()[ix.ID] = p
 	s.fleet.mu.Unlock()
-	fresh, err := s.logicalPublishInteraction(ctx, ix)
+	fresh, err := s.logicalHistory().LogicalPublishInteraction(ctx, ix)
 	if err != nil || fresh {
 		t.Fatalf("claimed live unreachable publication: fresh=%v err=%v", fresh, err)
 	}
@@ -1257,7 +1259,7 @@ func TestLogicalNonResumableNewOccurrenceReplacesEndedRecord(t *testing.T) {
 	}
 	replacement := original
 	replacement.CreatedAt = created.Add(time.Second)
-	fresh, err := s.logicalPublishInteraction(ctx, replacement)
+	fresh, err := s.logicalHistory().LogicalPublishInteraction(ctx, replacement)
 	if err != nil || !fresh {
 		t.Fatalf("new non-resumable occurrence publication: fresh=%v err=%v; a replacement must announce, not restore", fresh, err)
 	}
@@ -1271,11 +1273,11 @@ func TestLogicalPublicationLeavesOrdinaryCardLifetimeUnchanged(t *testing.T) {
 	s, _, _, _ := logicalPair(t, "codex")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if fresh, err := s.logicalPublishInteraction(ctx, proto.Interaction{ID: "owner-card", MachineID: "server", SessionID: "side-chat"}); err != nil || fresh {
+	if fresh, err := s.logicalHistory().LogicalPublishInteraction(ctx, proto.Interaction{ID: "owner-card", MachineID: "server", SessionID: "side-chat"}); err != nil || fresh {
 		t.Fatalf("ordinary card inherited runtime cancellation: %v %v", fresh, err)
 	}
 	called := false
-	if err := s.logicalInteractionAnswer(ctx, "ordinary-owner-card", proto.Resolution{Dismiss: true}, func() error { called = true; return nil }); err != nil || !called {
+	if err := s.logicalHistory().LogicalInteractionAnswer(ctx, "ordinary-owner-card", proto.Resolution{Dismiss: true}, func() error { called = true; return nil }); err != nil || !called {
 		t.Fatalf("ordinary card cancellation changed: %v %v", called, err)
 	}
 }
@@ -1313,8 +1315,17 @@ func TestLogicalProviderScopeUsesTheActualExecutionMachine(t *testing.T) {
 	if _, err := s.logicalTarget(ctx, "server", "target-only"); codeOf(err) != proto.CodeLauncherOutOfScope {
 		t.Fatalf("target scope: %v", err)
 	}
-	if _, err := s.logicalPhysical(leasedPhysicalForTest(ctx, 1), "server", DeviceAssistantSend, map[string]any{"session_id": "physical-scoped", "launcher": "target-only", "text": "must not send"}); codeOf(err) != proto.CodeLauncherOutOfScope {
+	if _, err := s.logicalPhysical(leasedPhysical(logicalhistorytest.HeldLease(t, ctx, 1)), "server", DeviceAssistantSend, map[string]any{"session_id": "physical-scoped", "launcher": "target-only", "text": "must not send"}); codeOf(err) != proto.CodeLauncherOutOfScope {
 		t.Fatalf("release scope: %v", err)
+	}
+}
+
+// The zero basis and any basis past the three named ones are no basis: refused before a node is asked.
+func TestLogicalPhysicalCallRefusesAnUnknownBasis(t *testing.T) {
+	for _, basis := range []logicalhistory.PhysicalBasis{0, logicalhistory.PhysicalLeased + 1, 255} {
+		if _, err := (logicalHistoryHost{s: &Service{}}).PhysicalCall(t.Context(), basis, 0, nil, "server", DeviceSessionItems, nil); !errors.Is(err, errNoPhysicalBasis) {
+			t.Fatalf("basis %d: %v, want refused", basis, err)
+		}
 	}
 }
 

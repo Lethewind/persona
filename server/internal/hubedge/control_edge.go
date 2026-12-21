@@ -140,13 +140,15 @@ func (e *edge) status() Msg {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	gate := e.o.AdmitStart != nil && e.o.AdmitSwitch != nil
-	st := Msg{T: MsgStatus, Proto: Proto, Edge: e.o.Version, EdgeReplaced: replaced, RecoveryGate: gate, Controlled: gate,
+	st := Msg{T: MsgStatus, Proto: Proto, Edge: e.o.Version, EdgeReplaced: replaced, RecoveryGate: gate,
+		ClientCompatOverride: gate, Controlled: gate,
 		EdgeRefresh: e.canRefresh(), ExternalSlots: e.o.ExternalSlots, Held: e.held}
 	if gate && e.o.ClaimActivationRollback != nil && e.o.RestoreUpdate != nil {
 		st.CutoverProto = CutoverProto
 	}
 	if p := e.active; p != nil {
 		h := p.helloMsg()
+		st.NativeIdle = h.NativeIdle
 		st.Version, st.Build, st.PID, st.Slot, st.Binary = h.Version, h.Build, h.PID, p.name, p.binary
 		if p.cmd != nil && p.cmd.Process != nil {
 			st.PID = p.cmd.Process.Pid

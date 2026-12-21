@@ -174,10 +174,11 @@ export function chooseManager(id: string | null) {
 /** The roster's default changed (GET /managers `default`): picking it means no header. */
 export function setRosterDefault(id: string) {
   const was = { id: rosterDefault, settled: defaultSettled };
+  const wasConfirmed = defaultConfirmed;
   defaultSettled = true;
   defaultConfirmed = Boolean(id);
   if (!id || id === rosterDefault) {
-    if (!was.settled) defaultListeners.forEach((l) => l(was));
+    if (!was.settled || (!wasConfirmed && defaultConfirmed)) defaultListeners.forEach((l) => l(was));
     return;
   }
   const shown = shownManager();
@@ -198,7 +199,9 @@ export function confirmedDefaultManager(): string | undefined {
 
 /** Clears the confirmed-roster marker (tests resetting the roster). */
 export function clearConfirmedDefault() {
+  if (!defaultConfirmed) return;
   defaultConfirmed = false;
+  defaultListeners.forEach((l) => l({ id: rosterDefault, settled: defaultSettled }));
 }
 
 /** The hub has no roster (from before it), or it could not be read: the default stays the hub's own assistant, and
@@ -231,6 +234,11 @@ export const knownDefaultManager = (): string => defaultSnapshot();
 
 export function useKnownDefault(): string {
   return useSyncExternalStore(subscribeDefault, defaultSnapshot, defaultSnapshot);
+}
+
+/** Reactive confirmed roster default (`undefined` until a live roster confirms one). */
+export function useConfirmedDefault(): string | undefined {
+  return useSyncExternalStore(subscribeDefault, confirmedDefaultManager, confirmedDefaultManager);
 }
 
 // The things a merged list showed with their manager (an inbox item), and the conversations each manager's page listed,
@@ -355,9 +363,10 @@ function itemManager(path: string): string | undefined {
 
 const CONVERSATION = /^\/assistant\/conversations\/[^/?]+/;
 // The routes that are the current assistant's as a whole: its page, conversations, scheduled tasks and memory
-// (`/assistant…`), its knowledge base with the recordings it keeps there, and its computers' token history (the
-// new-chat page's calendar, #9506; the island's `/usage` stays the default's).
-const CURRENT = /^\/(?:assistant|kb|kb-search|recordings|usage\/days|usage\/hours)(?=$|[/?])/;
+// (`/assistant…`), its knowledge base with the recordings it keeps there, its computers' token history (the
+// new-chat page's calendar, #9506; the island's `/usage` stays the default's), and its fleet live throughput
+// (`/machines/live-rate`, #36157).
+const CURRENT = /^\/(?:assistant|kb|kb-search|recordings|usage\/days|usage\/hours|machines\/live-rate)(?=$|[/?])/;
 
 /** The header value for a request to path (under /api/v1), or undefined.
  *  - One conversation's routes name its manager when a page listed it, else none: the hub then sends them to the

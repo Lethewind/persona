@@ -69,6 +69,12 @@ var ErrNoNode = errors.New("no persona node")
 // Non-Desktop processes spawning it receive an empty tool list; authorization always relies on kernel lineage.
 const MCPScopeDesktop = "desktop"
 
+// MCPScopeAgyAgent marks the scoped MCP server entry installed in Persona's native Antigravity plugin
+// (~/.gemini/config/plugins/persona-agy/mcp_config.json). Only verified Persona-started interactive Antigravity CLI
+// panes receive Agent tools; Antigravity Desktop, ACP assistant/guest/inbox workers, and user-opened external agy
+// sessions receive an empty tool list.
+const MCPScopeAgyAgent = "agy-agent"
+
 // Request is one line a client sends on the node socket; the node answers with one line.
 const (
 	ReadonlyReportTokenEnv = "PERSONA_READONLY_REPORT_TOKEN"

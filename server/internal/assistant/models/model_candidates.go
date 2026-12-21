@@ -443,6 +443,12 @@ func (s *Component) runCandidates(ctx context.Context, purpose, who string, c Ch
 		a.Seconds = time.Since(attemptStarted).Round(time.Millisecond).Seconds()
 		a.Usage = usageSince(before, usage)
 		attempts = append(attempts, a)
+		if isContentPolicyRefusal(err) && !c.continueOnRefusal {
+			s.host.Logf("assistant: %s model call%s: stopping candidate chain after candidate %d/%d %s refused in %s, %d request(s), %d input + %d output tokens",
+				who, labelPart(c.P.Label), i+1, len(chain), cand.model, time.Since(started).Round(time.Millisecond),
+				usage.Requests, usage.InputTokens, usage.OutputTokens)
+			return assistantwire.ModelCompleteResult{}, err
+		}
 		if len(chain) == 1 { // one candidate fails as a call without candidates would: its own code and data
 			return assistantwire.ModelCompleteResult{}, err
 		}
@@ -456,6 +462,16 @@ func (s *Component) runCandidates(ctx context.Context, purpose, who string, c Ch
 		strings.Join(parts, "; "))
 	data, _ := json.Marshal(assistantwire.ModelCandidatesFailed{Attempts: attempts, Usage: usage})
 	return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelCandidatesFailed, Message: "model.complete: every candidate failed: " + strings.Join(parts, "; "), Data: data}
+}
+
+// isContentPolicyRefusal reports whether err is a model content-policy refusal
+// (CodeModelRefused RPC error or ai.ErrRefused sentinel) rather than an availability failure.
+func isContentPolicyRefusal(err error) bool {
+	if errors.Is(err, ai.ErrRefused) {
+		return true
+	}
+	var re *rpc.Error
+	return errors.As(err, &re) && re.Code == assistantwire.CodeModelRefused
 }
 
 // usageSince is what was spent from before to now.

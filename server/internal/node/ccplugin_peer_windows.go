@@ -6,37 +6,16 @@ import (
 	"fmt"
 	"net"
 	"runtime"
-	"syscall"
 	"unsafe"
 
+	"github.com/nwverse/persona/server/internal/agentexec/claude/peer"
 	"github.com/nwverse/persona/server/internal/procinfo"
 	"golang.org/x/sys/windows"
 )
 
-// sioAFUnixGetPeerPID is SIO_AF_UNIX_GETPEERPID (_WSAIOR(IOC_VENDOR, 256)): the process id at the other end of an
-// AF_UNIX socket, on Windows 10 1803 and later.
-const sioAFUnixGetPeerPID = 0x58000100
-
-// ccPluginPeerPID identifies local plugin and hook callers. Keep peerPID unknown for callers relying on its fallback.
-func ccPluginPeerPID(c net.Conn) (int, error) {
-	uc, ok := c.(*net.UnixConn)
-	if !ok {
-		return 0, fmt.Errorf("not a unix socket")
-	}
-	raw, err := uc.SyscallConn()
-	if err != nil {
-		return 0, err
-	}
-	var pid uint32
-	var serr error
-	if err := raw.Control(func(fd uintptr) {
-		var n uint32
-		serr = syscall.WSAIoctl(syscall.Handle(fd), sioAFUnixGetPeerPID, nil, 0, (*byte)(unsafe.Pointer(&pid)), 4, &n, nil, 0)
-	}); err != nil {
-		return 0, err
-	}
-	return int(pid), serr
-}
+// ccPluginPeerPID identifies local plugin and hook callers. The Windows
+// SIO_AF_UNIX_GETPEERPID syscall lives in agentexec/claude/peer.
+func ccPluginPeerPID(c net.Conn) (int, error) { return peer.SocketPeerPID(c) }
 
 // peerRestrictedSIDs reads the peer's primary token, never request metadata or
 // process environment. A failed query cannot grant the general node protocol.

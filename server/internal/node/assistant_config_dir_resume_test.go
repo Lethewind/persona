@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -47,15 +49,6 @@ func resumeTest(t *testing.T) (*cliFixture, string) {
 	f.n.cdirs = newClaudeDirs()
 	f.n.cdirs.scan = func() map[int]procEnv { return nil }
 	return f, real
-}
-
-func lookupEnv(env []string, key string) (string, bool) {
-	for _, kv := range env {
-		if k, v, ok := strings.Cut(kv, "="); ok && k == key {
-			return v, true
-		}
-	}
-	return "", false
 }
 
 func writeProfileTranscript(t *testing.T, profile, cwd, id string) {

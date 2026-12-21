@@ -95,7 +95,7 @@ func TestA2ACrossHarnessTaskAndWakeAfterRestart(t *testing.T) {
 	h.setItems(append(items, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Integration target passed."})...)
 	setStatus(h.fakeHub, child.Machine, child.Session, proto.StatusDone)
 	tk = a2aProcessOne(t, restarted, st, cfg, tk.ID)
-	if tk.State != a2aComplete || len(tk.wire(nil, true).Artifacts) != 1 {
+	if tk.State != a2aComplete || len(a2aTaskWire(tk, nil, true).Artifacts) != 1 {
 		t.Fatalf("outcome: state=%s events=%+v", tk.State, tk.Events)
 	}
 	setStatus(h.fakeHub, parent.Ref.Machine, parent.Ref.Session, proto.StatusDone)
@@ -252,7 +252,7 @@ func TestA2ALaunchesShareTheDispatchLimitAndDepth(t *testing.T) {
 	if _, err := start(parent, "box", "second-launch"); err == nil || !strings.Contains(err.Error(), "the limit is 1") {
 		t.Fatalf("a second launch exceeded the dispatch limit: %v", err)
 	}
-	if _, err := start(a2aSessionCaller(task.target()), "mac", "child-launch"); err == nil || !strings.Contains(err.Error(), "does not dispatch") {
+	if _, err := start(a2aSessionCaller(task.Target()), "mac", "child-launch"); err == nil || !strings.Contains(err.Error(), "does not dispatch") {
 		t.Fatalf("a child could dispatch another child: %v", err)
 	}
 }
@@ -1213,7 +1213,7 @@ func TestA2ASubagentPersistenceAndVisibilityDecoupling(t *testing.T) {
 
 	// Simulate manager restart: fresh Service reading Postgres a2a_tasks must restore subagent provenance.
 	restarted := New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)})
-	subRef := tk.target()
+	subRef := tk.Target()
 	subRow := proto.Session{
 		MachineID: subRef.Machine, SessionID: subRef.Session, Status: proto.StatusIdle, Agent: "codex",
 		Capabilities: &proto.SessionCapabilities{Send: true, Read: true},
@@ -1346,7 +1346,7 @@ func TestA2AReceiptOutOfRangeDoesNotPanic(t *testing.T) {
 	}
 	for _, state := range []string{a2aInput, a2aComplete} {
 		updated.Events = []a2aEvent{{Seq: 1, Kind: "status", State: a2aAuth, Delivery: a2aSending, DeliveryReason: "old"}}
-		updated.append(a2aEvent{Kind: "status", State: state})
+		updated.Append(a2aEvent{Kind: "status", State: state})
 		if err := s.a2aSave(ctx, st, updated); err != nil {
 			t.Fatal(err)
 		}

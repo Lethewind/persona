@@ -5,7 +5,6 @@ import (
 	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -16,50 +15,6 @@ import (
 
 // The process tables below are what a real Windows 11 machine showed under a herdr 0.9.5 pane (#9854): Git Bash's
 // bin\bash.exe starts usr\bin\bash.exe, which forks once more before it runs a Windows program.
-
-func TestFrontBelow(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		procs map[int]proc
-		want  []string
-		ok    bool
-	}{
-		{"the shell alone", map[int]proc{10: {ppid: 1, cmd: "powershell.exe"}, 99: {ppid: 1, cmd: "explorer.exe"}}, nil, true},
-		{"Git Bash in Windows PowerShell", map[int]proc{
-			10: {ppid: 1, cmd: "powershell.exe"}, 11: {ppid: 10, cmd: "bash.exe"}, 12: {ppid: 11, cmd: "bash.exe"},
-		}, []string{"bash.exe", "bash.exe"}, true},
-		{"pwsh in Git Bash", map[int]proc{
-			10: {ppid: 1, cmd: "bash.exe"}, 11: {ppid: 10, cmd: "bash.exe"}, 12: {ppid: 11, cmd: "bash.exe"}, 13: {ppid: 12, cmd: "pwsh.exe"},
-		}, []string{"bash.exe", "bash.exe", "pwsh.exe"}, true},
-		{"a program in front", map[int]proc{10: {ppid: 1, cmd: "pwsh.exe"}, 30: {ppid: 10, cmd: "PING.EXE"}}, []string{"PING.EXE"}, true},
-		{"two children of the shell", map[int]proc{
-			10: {ppid: 1, cmd: "pwsh.exe"}, 31: {ppid: 10, cmd: "bash.exe"}, 32: {ppid: 10, cmd: "node.exe"},
-		}, nil, false},
-		{"two children further down", map[int]proc{
-			10: {ppid: 1, cmd: "powershell.exe"}, 11: {ppid: 10, cmd: "bash.exe"}, 12: {ppid: 11, cmd: "bash.exe"}, 13: {ppid: 11, cmd: "sleep.exe"},
-		}, nil, false},
-		{"a process that names itself its parent", map[int]proc{10: {ppid: 1, cmd: "pwsh.exe"}, 40: {ppid: 40, cmd: "x.exe"}}, nil, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, ok := frontBelow(tc.procs, 10)
-			if ok != tc.ok || !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("frontBelow = %q, %v; want %q, %v", got, ok, tc.want, tc.ok)
-			}
-		})
-	}
-}
-
-func TestWindowsPromptShell(t *testing.T) {
-	for name, want := range map[string]bool{
-		`C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe`: true, "POWERSHELL.EXE": true, "powershell": true,
-		`C:\Users\u\pwsh7\pwsh.exe`: true, "pwsh": true, "C:/Program Files/Git/bin/bash.exe": true, "bash.exe": true, "-bash": true,
-		"cmd.exe": false, `C:\WINDOWS\system32\cmd.exe`: false, "PING.EXE": false, "claude.exe": false, "node.exe": false, "": false,
-	} {
-		if got := windowsPromptShell(name); got != want {
-			t.Errorf("windowsPromptShell(%q) = %t, want %t", name, got, want)
-		}
-	}
-}
 
 // withWindowsHerdrFront puts the Windows build's Run Agent Here reading in place on any OS.
 func withWindowsHerdrFront(t *testing.T) {

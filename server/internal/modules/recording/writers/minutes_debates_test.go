@@ -458,7 +458,7 @@ func TestMinutesDebateDecisionAfterPhotoDrop(t *testing.T) {
 	// Direct dropPhotos check when a linked decision itself is dropped: Outcome.Decision becomes nil, debate stays.
 	idx0, idx1 := 0, 1
 	direct := &Minutes{
-		Decisions: []MinutesItem{{Text: "Board decision", At: 5, Photo: 1}, {Text: "Spoken decision", At: 20}},
+		Decisions: []MinutesPoint{{Text: "Board decision", At: 5, Photo: 1}, {Text: "Spoken decision", At: 20, Who: "Ada"}},
 		Debates: []MinutesDebate{
 			{Question: "Q1", Status: DebateSettled, At: 1,
 				Positions: []MinutesDebatePosition{{Stance: "A", At: 1}, {Stance: "B", At: 2}},
@@ -469,6 +469,9 @@ func TestMinutesDebateDecisionAfterPhotoDrop(t *testing.T) {
 		},
 	}
 	dropPhotos(direct, func(n int) bool { return n == 1 })
+	if len(direct.Decisions) != 1 || direct.Decisions[0].Who != "Ada" {
+		t.Fatalf("remaining decisions: %+v", direct.Decisions)
+	}
 	if len(direct.Debates) != 2 || direct.Debates[0].Outcome.Decision != nil ||
 		direct.Debates[1].Outcome.Decision == nil || *direct.Debates[1].Outcome.Decision != 0 {
 		t.Errorf("direct dropPhotos remap: %+v", direct.Debates)

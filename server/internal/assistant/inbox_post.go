@@ -129,8 +129,7 @@ func (s *Service) postToInbox(ctx context.Context, machine, session string, a in
 	// A delayed tool call or scheduled completion must not copy a deleted
 	// transcript into a new or existing Inbox row. Keep the check and save
 	// together with respect to deletion, while preserving already saved rows.
-	s.conversationWrites.RLock()
-	defer s.conversationWrites.RUnlock()
+	defer s.conversationGuard.HoldRead()()
 	if err := s.conversationAvailable(ctx, machine, session); err != nil {
 		return inboxPosted{}, err
 	}

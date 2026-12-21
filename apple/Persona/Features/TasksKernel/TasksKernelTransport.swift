@@ -46,10 +46,7 @@ nonisolated enum TasksKernelTransportAdapter {
 
         return TaskTransport(baseURL: baseConfig.url) { incoming in
             try Task.checkCancellation()
-            var config = baseConfig
-            if let routed = try await requestRoute?() {
-                config = routed
-            }
+            let config = (try await requestRoute?()) ?? baseConfig
             try Task.checkCancellation()
 
             var request = Self.prepareRequest(
@@ -61,7 +58,8 @@ nonisolated enum TasksKernelTransportAdapter {
 
             // Preserve X-Persona-Manager exactly as supplied by TasksKernel / PersonalTodos.
             let sender: RawSend = rawSend ?? { req in
-                try await session.data(for: req, delegate: HubRedirects.shared)
+                try await config.session(for: req, otherwise: session)
+                    .data(for: req, delegate: config.spkiPin != nil ? HubOriginRedirects.strict : HubRedirects.shared)
             }
             if request.timeoutInterval <= 0 {
                 request.timeoutInterval = 30

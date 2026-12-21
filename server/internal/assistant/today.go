@@ -91,12 +91,7 @@ func (s *Service) ensureTodayAt(ctx context.Context, conversation string, now ti
 		}
 	}
 	if s.ensureTodosLoaded(ctx) == nil {
-		var mine []Todo
-		for _, t := range s.todosOf(ctx, conversation) {
-			if t.Origin == conversation && t.DoneAt == nil {
-				mine = append(mine, t)
-			}
-		}
+		mine := s.todosWhere(ctx, conversation, func(t *Todo) bool { return t.Origin == conversation && t.DoneAt == nil })
 		slices.SortFunc(mine, func(a, b Todo) int { return a.CreatedAt.Compare(b.CreatedAt) })
 		lists := machineSessions{}
 		for _, t := range mine {
@@ -163,10 +158,7 @@ func dayStart(now time.Time) time.Time { return feedwindow.DayStart(now) }
 // how many there were in all.
 func (s *Service) todayFailures(ctx context.Context, conversation string, since time.Time, loc *time.Location) ([]todayFailed, int) {
 	var out []todayFailed
-	for _, t := range s.todosOf(ctx, conversation) {
-		if conversation != "*" && t.Origin != conversation || t.DoneAt == nil || t.StartError == "" || t.DoneAt.Before(since) {
-			continue
-		}
+	for _, t := range s.todosWhere(ctx, conversation, func(t *Todo) bool { return t.DoneAt != nil && t.StartError != "" && !t.DoneAt.Before(since) }) {
 		out = append(out, todayFailed{Kind: assistantwire.TodayFailureKindTask, ID: assistantwire.TodayFailureID(t.ID), Title: t.Title, At: t.DoneAt.In(loc),
 			Why: clip(oneLine(t.StartError), 60)})
 	}
@@ -185,10 +177,7 @@ func (s *Service) todayFailures(ctx context.Context, conversation string, since 
 // conversation's): the finished side of todayFailures, read from the tasks themselves.
 func (s *Service) todayFinished(ctx context.Context, conversation string, since time.Time, loc *time.Location) []todayDone {
 	var out []todayDone
-	for _, t := range s.todosOf(ctx, conversation) {
-		if conversation != "*" && t.Origin != conversation || t.DoneAt == nil || t.StartError != "" || t.DoneAt.Before(since) {
-			continue
-		}
+	for _, t := range s.todosWhere(ctx, conversation, func(t *Todo) bool { return t.DoneAt != nil && t.StartError == "" && !t.DoneAt.Before(since) }) {
 		out = append(out, todayDone{ID: t.ID, Title: t.Title, At: t.DoneAt.In(loc)})
 	}
 	slices.SortStableFunc(out, func(a, b todayDone) int {

@@ -573,7 +573,10 @@ picture (from #3067's frames: 0.27–0.31 Mbit/s as HEVC at SSIM ≥ 0.98, again
 input, the clipboard and as the fallback; only the picture moves to video. The iPhone offers it for a Mac whose node
 advertises `screen_video`, which a node does once it has the helper (the picture switcher in ⋯ stays hidden
 otherwise). The web plays it too (Chrome, Edge and Safari as HEVC, Firefox as H.264; "Browser" below). The Mac app and
-Android don't decode video yet: they keep RFB and show no switcher.
+Android don't decode video yet: they keep RFB and show no switcher. A Windows computer offers the same channel
+through the Rust helper in `native/persona-screen` (DXGI, Windows.Graphics.Capture or GDI capture + Media
+Foundation encoding), on the same wire ("Linux and
+Windows desktops" below).
 
 - **Persona Screen** (`apple/PersonaLink/Sources/PersonaScreen`, `apple/Packages/PersonaScreenCore`): a Swift helper app inside
   Persona Link.app (`Contents/Helpers/Persona Screen.app`, bundle id `<link id>.screen`) that captures one display
@@ -1364,20 +1367,23 @@ keeps its notice, `THIRD_PARTY_NOTICES.md`).
   yet. With displays of mixed scales chained away from the main display, RFB may still not find the virtual display
   (video captures it by id either way).
 
-## Linux desktops
+## Linux and Windows desktops
 
-A Linux computer's own desktop can be viewed and controlled from the app over VNC (#18142), independently of Cua
-Driver and the plugins `cua` and `ego`, and without any of a Mac's controls (no displays, video channel, Phone Screen,
-pixel scrolling, clipboard extras or unlock).
+A Linux or Windows computer's own desktop can be viewed and controlled from the app over VNC, independently of Cua
+Driver and the plugins `cua` and `ego`, and without any of a Mac's controls (no displays, Phone Screen,
+pixel scrolling, clipboard extras or unlock). A Windows computer with the Persona Screen helper also offers the
+hardware video channel ("Windows video channel" below).
 
 - **Capability report (node).** `desktop.status` reads the RFB handshake of a server on the node's loopback: its
   greeting and the security types it offers. It never chooses a type, signs in, keeps a credential or opens a
   listener (`server/internal/node/desktop.go`). The port is configurable: `PERSONA_DESKTOP_VNC_PORT` in the node's
   environment names it, and only it is checked; without it the node checks 5900 (the documented default, display
   `:0`) then 5901-5909 (displays `:1`-`:9`, where TigerVNC's `vncserver` puts a desktop) and reports the first that
-  greets, with its `port`.
-- **Projection (manager, hub).** While the `screen-share` module is on, the manager asks each online Linux node when
-  it connects and when the machine page asks (`GET /api/v1/machines/{mid}/desktop`), and reports
+  greets, with its `port`. On Windows the node runs in the signed-in user's session (`persona-link install`'s
+  scheduled task), so the same loopback probe reaches a VNC server installed there (TightVNC, TigerVNC or UltraVNC,
+  5900 by default).
+- **Projection (manager, hub).** While the `screen-share` module is on, the manager asks each online Linux or Windows
+  node when it connects and when the machine page asks (`GET /api/v1/machines/{mid}/desktop`), and reports
   `proto.Machine.desktop` `{vnc, port?, version?, security_types?, checked?}` (`server/internal/extmgr/desktop.go`).
   An offline computer reports no VNC. A server that greeted sets the report's `screen_port`, so the hub's existing
   port relay (`…/ports/{port}/connect`, a full device only) opens that one port and no other for the computer
@@ -1392,8 +1398,36 @@ pixel scrolling, clipboard extras or unlock).
   can do (the first type noVNC knows in the server's order; XVP counts as unsupported, since noVNC also wants a
   target the form does not ask for); the setup or unsupported line otherwise. `/screen/<mid>` asks the node again (`GET …/desktop`) and opens the
   hub's port relay on the reported port (5900 only when none is reported) with the page's own token, drawn by noVNC
-  with no displays menu or video channel. A server that asks for a password only (VNC Authentication) gets no
+  with no displays menu, and a video channel only where the desktop advertises one. A server that asks for a
+  password only (VNC Authentication) gets no
   account field; the account is guessed from `/home/<name>` when one is asked for.
+- **Windows.** The VNC server's own sign-in is in front of the picture, as on Linux: VNC Authentication (type 2, a
+  password) or no authentication (type 1) are the sign-ins every client can do, so the server should offer one of
+  them and listen on loopback or the LAN only. The Windows node is a user-session process with no administrator
+  rights, so the desktop is reachable while the user stays signed in, and the secure desktop (UAC prompts, the lock
+  screen, Ctrl+Alt+Del) is outside what a VNC server running as that user can show or control. Without the
+  Persona Screen helper (below) the picture is the VNC server's own encoding, drawn by the app's RFB client and
+  by noVNC on the web. This path has not been checked on a real Windows machine.
+- **Windows video channel.** A Windows node whose screen-share module finds the Persona Screen helper
+  (`native/persona-screen`: `persona-screen.exe` next to the node's executable or in `~/.persona/bin`;
+  `PERSONA_SCREEN_HELPER` names it) advertises `screen_video` in `desktop.status`, and the hub projects it in
+  `Machine.desktop.screen_video`. The helper is installed by the hub: the release publishes it as a helper program,
+  and while the computer is online with the module on, the hub hands the node the addresses and hashes and the node
+  verifies and installs it into `~/.persona/bin` (`server/internal/extmgr/desktop_helper.go`); a helper named by
+  `PERSONA_SCREEN_HELPER` is the user's own and the hub never replaces it. A helper placed next to the node's own
+  executable is the user's own as well: the node refuses the hub's install (`externally_managed`) and the state
+  endpoint shows `external` until that file is removed. The helper captures the desktop with DXGI desktop duplication
+  (or with Windows.Graphics.Capture, or GDI, where the desktop has no DXGI output), scales and converts to NV12 with
+  the D3D11 video processor, and encodes with the Media Foundation hardware encoder (H.264 High, HEVC Main where the
+  GPU offers one) in low-latency mode. It speaks the same video wire as the Mac's Persona Screen, so the node joins it
+  to the pair's screen session (`screenhelper_stream.go`), the phone and the browser decode it as they do a Mac's, and
+  the tier and adaptation rules are the same. Input, clipboard and the fallback picture stay on RFB (the VNC server
+  above), and the helper pauses with `locked` on the secure desktop. **Not checked end to end on a real Windows machine
+  yet**: the helper's portable core is covered by tests and its Windows backends type-check for
+  `x86_64-pc-windows-msvc`; on a real Windows 11 machine `--diagnose`, `--preflight` and `--bench 10` ran (Media
+  Foundation encoded 1080p HEVC and H.264 in hardware, and Windows.Graphics.Capture captured real pixels from a moving
+  window), but that machine's desktop had no display attached, so its monitor capture, DXGI desktop duplication and the
+  node-to-hub-to-client path have not been seen with real pixels.
 
 The node's report is a tested RFB handshake, not an authenticated session: whether the sign-in and the first frame
 work is only known once the live screen connects with the user's password.

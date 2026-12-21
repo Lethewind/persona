@@ -259,3 +259,5 @@ Every PR that introduces a file or directory under `~/.persona/` must:
    Undeclared paths are excluded by default. Review nested exclusions when adding a subtree.
 4. Version a change to the backup scope and add a collection or exclusion case to the upgrade-backup tests.
    Keep existing snapshots recoverable without applying the new file selection policy to them.
+5. Classify the purpose key in `CLASSIFICATION` in `scripts/operations/persona_backup.py`: kept by the scheduled
+   backup, or skipped with a reason ([hub-backup.md](hub-backup.md)). Its test fails until you do.

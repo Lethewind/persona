@@ -2,18 +2,18 @@ package node
 
 import (
 	"encoding/json"
-	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/runtimereg"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 const (
-	maxRuntimeLiveVerbRunes       = 120
-	maxRuntimeLiveRetryErrorRunes = 256
+	maxRuntimeLiveVerbRunes       = runtimereg.MaxLiveVerbRunes
+	maxRuntimeLiveRetryErrorRunes = runtimereg.MaxLiveRetryErrorRunes
 	// liveAtMillis formats timestamps with millisecond precision so Web token-rate
 	// measuring uses the runtime's generation clock even when nanoseconds happen to be 0.
-	liveAtMillis = "2006-01-02T15:04:05.000Z"
+	liveAtMillis = runtimereg.LiveAtMillis
 )
 
 // runtimeLiveEntry tracks the last live status pushed to the hub for a watched runtime session.
@@ -42,58 +42,7 @@ func (n *Node) runtimeLiveEvent(h *runtimeConn, params json.RawMessage) {
 }
 
 func sanitizeRuntimeLive(in *proto.SessionLive, now time.Time) *proto.SessionLive {
-	if in == nil {
-		return nil
-	}
-	cp := *in
-	cp.Verb = clipLiveLine(cp.Verb, maxRuntimeLiveVerbRunes)
-	cp.RetryError = clipLiveLine(cp.RetryError, maxRuntimeLiveRetryErrorRunes)
-	if cp.ElapsedS < 0 {
-		cp.ElapsedS = 0
-	}
-	if cp.TokensDown < 0 {
-		cp.TokensDown = 0
-	}
-	if cp.ThoughtS < 0 {
-		cp.ThoughtS = 0
-	}
-	if cp.RetryAttempt < 0 {
-		cp.RetryAttempt = 0
-	}
-	if cp.RetryMax < 0 {
-		cp.RetryMax = 0
-	}
-	if cp.Verb == "" && cp.ElapsedS == 0 && cp.TokensDown == 0 && !cp.Thinking && cp.ThoughtS == 0 && !cp.Paused &&
-		cp.RetryError == "" && cp.RetryAttempt == 0 && cp.RetryMax == 0 {
-		return nil
-	}
-	cp.At = formatRuntimeLiveAt(cp.At, now)
-	return &cp
-}
-
-func formatRuntimeLiveAt(raw string, now time.Time) string {
-	t := now
-	if s := strings.TrimSpace(raw); s != "" {
-		if parsed, err := time.Parse(time.RFC3339Nano, s); err == nil {
-			t = parsed
-		}
-	}
-	t = t.UTC()
-	if t.Nanosecond() == 0 {
-		return t.Format(liveAtMillis)
-	}
-	return t.Format(time.RFC3339Nano)
-}
-
-func clipLiveLine(s string, maxRunes int) string {
-	s = strings.TrimSpace(strings.Join(strings.Fields(s), " "))
-	if s == "" {
-		return ""
-	}
-	if r := []rune(s); len(r) > maxRunes {
-		return string(r[:maxRunes])
-	}
-	return s
+	return runtimereg.SanitizeLive(in, now)
 }
 
 // setLive records a runtime's live status for a watched working session and reports whether the hub should be notified.

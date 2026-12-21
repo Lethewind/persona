@@ -15,5 +15,9 @@
   "embed_loading": "Loading embedded view…",
   "embed_load_failed": "Could not load embedded view",
   "embed_not_found": "File not found",
-  "embed_retry": "Retry"
+  "embed_retry": "Retry",
+  "link_todo": "To-do",
+  "link_conversation": "Persona chat",
+  "link_session": "Session on {machine}",
+  "link_message": "{name} · go to message"
 }

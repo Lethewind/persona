@@ -47,6 +47,7 @@ export function useUserInputs(mid: string, sid: string, history: string | undefi
   scopeNow.current = enabled ? scope : null;
   const reloadNow = useRef(reload);
   reloadNow.current = reload;
+  const reloadedFor = useRef(""); // the disagreement (chat's history, index's) a read last reloaded the chat for
   const requestRefresh = useRef<(() => void) | undefined>(undefined);
   const historyChanged = useCallback(() => {
     resetScope();
@@ -105,9 +106,15 @@ export function useUserInputs(mid: string, sid: string, history: string | undefi
         if (!validUserInputIndex(index)) throw new Error("incomplete user input index");
         if (scopeNow.current === scope) {
           if (history && index.history && index.history !== history) {
-            // A complete scan can discover a historical rewrite outside the tail. Refresh bodies before accepting it.
+            // A complete scan can discover a historical rewrite outside the tail. Refresh bodies before accepting it,
+            // once for each disagreement: when the chat still has its history after that, reading it again would only
+            // repeat, and every refresh (a new input, a highlight) would reload the chat in front of its reader.
             setState({ scope, index: null });
-            reloadNow.current?.();
+            const pair = JSON.stringify([mid, sid, history, index.history]);
+            if (reloadedFor.current !== pair) {
+              reloadedFor.current = pair;
+              reloadNow.current?.();
+            }
           } else {
             setState((prev) => (prev && prev.scope === scope && prev.index && sameUserInputIndex(prev.index, index) ? prev : { scope, index }));
           }

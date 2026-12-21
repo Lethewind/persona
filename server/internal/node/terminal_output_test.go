@@ -79,7 +79,7 @@ func outputLease(n *Node, nonce string) devicewire.TerminalOutputLeaseUpdate {
 }
 
 func installLocalOutputWatch(ctx context.Context, n *Node, id devicewire.TerminalOutputWatchID) *termStream {
-	s := &termStream{output: n.terminalOutputWatch(ctx, id), cancel: func() {}}
+	s := newTestStream(func() {}, n.terminalOutputWatch(ctx, id))
 	n.setTermStream(outputTestSession, s)
 	return s
 }
@@ -134,9 +134,7 @@ func TestTerminalOutputNegotiationAndLease(t *testing.T) {
 		}
 		time.Sleep(devicewire.TerminalOutputLease - time.Nanosecond) // sleep-ok: virtual synctest time stops just before expiry
 		synctest.Wait()
-		n.termOutput.mu.Lock()
-		active := n.termOutput.viewers[nonce] != nil
-		n.termOutput.mu.Unlock()
+		active := n.termOutput.Viewer(nonce) != nil
 		if !active {
 			t.Fatal("renewed lease expired early")
 		}
@@ -159,7 +157,7 @@ func TestTerminalOutputRevocation(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				n := &Node{machineID: "canonical", peer: rpc.New("n", io.Discard), reload: &ResidentReload{}}
-				n.reload.peer(n.peer, func() {}, n.termOutput.revokeAll)
+				n.reload.peer(n.peer, func() {}, n.termOutput.RevokeAll)
 				nonce := localOutputSecret(3)
 				u := outputLease(n, nonce)
 				installLocalOutputWatch(ctx, n, u.WatchID)
@@ -335,7 +333,7 @@ func TestTerminalOutputSlowReaderDoesNotDelayHub(t *testing.T) {
 				start := time.Now()
 				emitter := newTerminalEmitter(n, outputTestSession, stream)
 				for i := range tc.count {
-					emitter.emit(host.Frame{Full: true, Width: 40, Height: 2, Data: tc.data})
+					emitter.Emit(host.Frame{Full: true, Width: 40, Height: 2, Data: tc.data})
 					if tc.count > 1 {
 						var frame devicewire.TerminalFrame
 						if err := fastSock.dec.Decode(&frame); err != nil || frame.Seq != i+1 {

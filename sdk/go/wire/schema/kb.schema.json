@@ -118,7 +118,7 @@
       "required": ["kind", "value"]
     },
     "KBListParams": {
-      "description": "kb.list: one kind's entities, ranked; pages are not a snapshot (deduplicate, read again when needed).",
+      "description": "kb.list: one kind's entities, ranked; pages are not a snapshot (deduplicate, read again when needed). With bodyless_only, kind may be empty for docs and meetings or name docs, meetings or events; untitled link-only stubs are included, sensitive entries hidden from the caller are omitted before paging, and limit defaults to 500 and may be at most 2000. bodyless_only cannot be combined with body_state, tag or since; exclude_source is valid only with bodyless_only.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -126,11 +126,13 @@
         "body_state": {"type": "array", "items": {"type": "string"}, "description": "Match any listed body state before pagination. An empty list allows all states."},
         "include_untitled": {"type": "boolean"},
         "tag": {"type": "string"},
-        "limit": {"type": "integer", "minimum": 0, "maximum": 200, "description": "0 is 30."},
+        "limit": {"type": "integer", "minimum": 0, "maximum": 2000, "description": "0 is 30, or 500 with bodyless_only. Ordinary lists reject more than 200; bodyless_only allows up to 2000."},
         "offset": {"type": "integer", "minimum": 0},
-        "since": {"type": "string", "description": "An RFC 3339 time: only entities updated at or after it (a chat: its last message)."}
-      },
-      "required": ["kind"]
+        "since": {"type": "string", "description": "An RFC 3339 time: only entities updated at or after it (a chat: its last message)."},
+        "bodyless_only": {"type": "boolean", "description": "Return only URL-bearing items with no stored body content or body hash."},
+        "observed_since": {"type": "string", "description": "Both list modes include entries whose updated (event or update time) or seen (first discovery in the KB) is at or after this RFC 3339 time. Repeated links and edits that leave both times unchanged cannot move an entry past a newer cutoff. Periodically page through the full list with time filters omitted to reconcile current state. Empty disables this filter."},
+        "exclude_source": {"type": "string", "description": "With bodyless_only, an optional connector/source id to skip."}
+      }
     },
     "KBListResult": {
       "type": "object",
@@ -138,7 +140,8 @@
         "items": {"type": "array", "items": {"$ref": "#/$defs/KBEntry"}},
         "tags": {"type": "array", "items": {"type": "string"}, "description": "The kind's most used tags."},
         "total": {"type": "integer"},
-        "next_offset": {"type": "integer", "x-go-pointer": true, "description": "Where the next page starts; none at the end."}
+        "next_offset": {"type": "integer", "x-go-pointer": true, "description": "Where the next page starts; none at the end."},
+        "bodyless_only": {"type": "boolean", "description": "True when this answer is a bodyless_only request; absent from older hubs and ordinary lists."}
       },
       "required": ["items", "tags", "total"]
     },
@@ -153,6 +156,7 @@
         "relevance": {"type": "integer", "description": "0–100: how much it concerns the owner."},
         "tags": {"type": "array", "items": {"type": "string"}},
         "updated": {"type": "string", "format": "date-time"},
+        "seen": {"type": "string", "format": "date-time", "description": "When the KB first stored this item. Later sightings preserve this time. Omitted when unknown."},
         "body_state": {"type": "string", "enum": ["complete", "pending_sync", "truncated", "denied_permission", "restricted_l4", "unsupported_type", "no_minutes", "not_found", "too_large"]},
         "body_bytes": {"type": "integer", "minimum": 0},
         "body_fetched_at": {"type": "string", "format": "date-time"},
@@ -197,22 +201,37 @@
       "required": ["items", "total"]
     },
     "KBGetParams": {
-      "description": "kb.get: one entity, with its most recent messages (recent_chars, none is 12000; 0 leaves them out). Live agents are not in it.",
+      "description": "kb.get: ordered document batches by ids with optional bodies, or one entity, with its most recent messages (recent_chars, none is 12000; 0 leaves them out). Live agents are not in it.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "kind": {"$ref": "#/$defs/KBKind"},
         "id": {"type": "string", "minLength": 1},
+        "ids": {"type": "array", "x-go-name": "IDs", "minItems": 1, "maxItems": 32, "items": {"$ref": "#/$defs/KBDocID", "minLength": 1, "maxLength": 256}},
+        "include_body": {"type": "boolean"},
         "recent_chars": {"type": "integer", "minimum": 0, "maximum": 20000, "x-go-pointer": true}
       },
-      "required": ["kind", "id"]
+      "required": ["kind"],
+      "oneOf": [{"required": ["id"]}, {"required": ["ids"]}]
     },
     "KBGetResult": {
       "type": "object",
       "properties": {
-        "detail": {"$ref": "#/$defs/KBDetail"}
+        "detail": {"$ref": "#/$defs/KBDetail"},
+        "documents": {"type": "array", "items": {"$ref": "#/$defs/KBGetDocument"}}
       },
       "required": ["detail"]
+    },
+    "KBGetDocument": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/KBDocID"},
+        "status": {"type": "string", "enum": ["ok", "not_found", "too_large"]},
+        "title": {"type": "string"},
+        "revision": {"type": "integer", "x-go-type": "int64"},
+        "body": {"type": "string"}
+      },
+      "required": ["id", "status"]
     },
     "KBDetail": {
       "type": "object",
@@ -872,6 +891,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "idempotency_key": {"type": "string", "maxLength": 256},
         "id": {"type": "string", "x-id": "KBRecordingID", "description": "A UUID the extension picks; one derived from its own source id makes a retry land on the same recording."},
         "title": {"type": "string"},
         "started_at": {"type": "string", "format": "date-time", "description": "An RFC 3339 time."},
@@ -893,7 +913,7 @@
         "where": {"type": "string"},
         "attendees": {"type": "array", "items": {"type": "string"}, "maxItems": 200},
         "points": {"type": "array", "items": {"$ref": "#/$defs/KBMinutesPoint"}, "maxItems": 200},
-        "decisions": {"type": "array", "items": {"$ref": "#/$defs/KBMinutesItem"}, "maxItems": 200},
+        "decisions": {"type": "array", "items": {"$ref": "#/$defs/KBMinutesPoint"}, "maxItems": 200},
         "actions": {"type": "array", "items": {"$ref": "#/$defs/KBMinutesAction"}, "maxItems": 200},
         "open": {"type": "array", "items": {"$ref": "#/$defs/KBMinutesItem"}, "maxItems": 200},
         "language": {"type": "string", "description": "An i18n code: what the minutes are written in."},
@@ -902,8 +922,9 @@
       "required": ["markdown"]
     },
     "KBMinutesItem": {
-      "description": "A decision or an open question of the minutes.",
+      "description": "An open question of the minutes.",
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "text": {"type": "string"},
         "at": {"type": "number", "description": "Seconds from the recording's start."},
@@ -913,8 +934,9 @@
       "required": ["text", "at"]
     },
     "KBMinutesPoint": {
-      "description": "A point discussed; who only when the source names the person.",
+      "description": "A point or decision. Include who only when the source names the person.",
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "text": {"type": "string"},
         "at": {"type": "number", "description": "Seconds from the recording's start."},

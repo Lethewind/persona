@@ -7,13 +7,13 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/managerconf"
 )
 
 // managersRoot is where the managers of this machine are by default (~/.persona/managers).
-func managersRoot() string { return filepath.Dir(assistant.DefaultManagerDir("x")) }
+func managersRoot() string { return filepath.Dir(managerconf.DefaultManagerDir("x")) }
 
 // localManagers are the directories under managersRoot with a manager.json, but the built-in manager's (the
 // assistant the hub runs, managerconf.DefaultDir: its manager.json holds only its configuration).
@@ -25,7 +25,7 @@ func localManagers() []string {
 		if ent.Name() == assistantwire.AssistantID {
 			continue
 		}
-		if ent.IsDir() && fileExists(filepath.Join(d, assistant.ManagerFile)) {
+		if ent.IsDir() && fileExists(filepath.Join(d, managerconf.File)) {
 			out = append(out, d)
 		}
 	}

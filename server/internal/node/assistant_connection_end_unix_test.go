@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && (!node_shard || node_assistant)
 
 package node
 
@@ -12,34 +12,6 @@ import (
 	"testing"
 	"time"
 )
-
-// connectionEndProcs starts, as a node without a resident keeper runs them, a conversation that ignores SIGTERM, one
-// that ends on it, and a warm spare.
-func connectionEndProcs(t *testing.T, n *Node) (stubborn, polite, spare *assistantProc) {
-	t.Helper()
-	k := newAssistantKeeper() // keptShell's bookkeeping only: n has no keeper
-	stubborn = keptShell(t, k, "11111111-2222-3333-4444-000000000031", `trap '' TERM; echo ready; exec sleep 60`)
-	polite = keptShell(t, k, "11111111-2222-3333-4444-000000000032", `echo ready; exec cat`)
-	spare = keptShell(t, k, "11111111-2222-3333-4444-000000000033", `echo ready; exec cat`)
-	n.mu.Lock()
-	n.processes.Register(stubborn.id, "", stubborn)
-	n.processes.Register(polite.id, "", polite)
-	n.spare = spare
-	n.mu.Unlock()
-	return stubborn, polite, spare
-}
-
-// allExited fails unless every process in procs has exited.
-func allExited(t *testing.T, what string, procs ...*assistantProc) {
-	t.Helper()
-	for _, p := range procs {
-		select {
-		case <-p.exited:
-		default:
-			t.Errorf("%s: %s still running", what, p.id)
-		}
-	}
-}
 
 // Without a resident keeper the end of a connection is the end of its conversations: reapAssistants stops them and
 // the warm spare and returns only once they have exited, the one ignoring SIGTERM killed (#4259). Left to stop()'s

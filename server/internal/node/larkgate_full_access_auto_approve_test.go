@@ -1,11 +1,11 @@
+//go:build !node_shard || node_larkgate
+
 package node
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -13,18 +13,6 @@ import (
 // #25228: an owner's local Full access Assistant conversation never asks, while refusals stay refusals and every
 // other kind of conversation keeps its cards. The reconciled red line: an owner-identity message send still asks
 // per use even in Full access; only the documented --as bot shortcut and non-message writes stay auto-approved.
-
-var autoApprovePolicy = proto.CommandGatePolicy{}
-
-func autoApproveCheck(t *testing.T, n *Node, cwd, cmd string) larkCheckOutcome {
-	t.Helper()
-	res, err := n.larkCheckOutcome(context.Background(), testThread, cwd, cmd,
-		proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return res
-}
 
 func TestFullAccessAutoApproveLetsCardsThrough(t *testing.T) {
 	needsLarkGate(t)

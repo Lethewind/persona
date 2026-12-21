@@ -27,9 +27,82 @@ type TaskBriefTodoRow struct {
 
 // ListTaskBriefs returns every brief and every to-do's link to one (links oldest first).
 func (d *DB) ListTaskBriefs(ctx context.Context) ([]TaskBriefRow, []TaskBriefTodoRow, error) {
-	rows, err := d.pool.Query(ctx, `SELECT id, brief, state, created_at, updated_at FROM task_briefs`)
+	briefs, _, links, err := d.TaskBriefWindow(ctx, time.Time{})
+	return briefs, links, err
+}
+
+// TaskBriefHeader keeps just the inputs to task list projection and conversation
+// access checks. These are needed even for closed tasks whose details are cold.
+type TaskBriefHeader struct {
+	WorkMode, CompletionMode string
+	HasCriteria              bool
+	Conversations            []string
+}
+
+// TaskBriefWindow reads full records only for recent changes and work with at
+// least one open or recently closed to-do. A zero cutoff selects every brief.
+// Keep the cold projection in sync with contract and briefConversationsOf.
+func (d *DB) TaskBriefWindow(ctx context.Context, since time.Time) ([]TaskBriefRow, map[string]TaskBriefHeader, []TaskBriefTodoRow, error) {
+	rows, err := d.pool.Query(ctx, `WITH windowed AS (
+		SELECT b.*, ($1::timestamptz IS NULL OR b.updated_at >= $1 OR b.id IN (
+			SELECT l.brief_id FROM task_brief_todos l JOIN todos t ON t.id = l.todo_id
+			WHERE t.done_at IS NULL OR t.done_at >= $1
+		)) AS hot FROM task_briefs b
+	)
+	SELECT id, created_at, updated_at, hot,
+		CASE WHEN hot THEN brief END, CASE WHEN hot THEN state END,
+		CASE WHEN NOT hot THEN coalesce(
+			jsonb_path_query_array(state, '$.log[*] ? (@.kind == "scope").work_mode ? (@ != "")')->>-1,
+			brief->>'work_mode', '') ELSE '' END,
+		CASE WHEN NOT hot THEN coalesce(
+			jsonb_path_query_array(state, '$.log[*] ? (@.kind == "scope").completion_mode ? (@ != "")')->>-1,
+			brief->>'completion_mode', '') ELSE '' END,
+		CASE WHEN NOT hot THEN jsonb_path_exists(brief, '$.done_when[0] ? (@ != null)') ELSE false END,
+		CASE WHEN NOT hot THEN ARRAY(
+			SELECT DISTINCT ref FROM (
+				SELECT brief->>'conversation' AS ref
+				UNION ALL SELECT brief#>>'{request,conversation}'
+				UNION ALL SELECT jsonb_array_elements_text(jsonb_path_query_array(brief, '$.request.via[*]'))
+				UNION ALL SELECT jsonb_array_elements_text(jsonb_path_query_array(state, '$.log[*].by'))
+				UNION ALL SELECT jsonb_array_elements_text(jsonb_path_query_array(state, '$.log[*].approval.conversation'))
+				UNION ALL SELECT jsonb_array_elements_text(jsonb_path_query_array(state, '$.log[*].approval.via[*]'))
+			) refs WHERE ref <> '' ORDER BY ref
+		) END
+	FROM windowed`, nullableTime(since))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	defer rows.Close()
+	var hot []TaskBriefRow
+	cold := map[string]TaskBriefHeader{}
+	for rows.Next() {
+		var r TaskBriefRow
+		var h TaskBriefHeader
+		var full bool
+		if err := rows.Scan(&r.ID, &r.CreatedAt, &r.UpdatedAt, &full, &r.Brief, &r.State, &h.WorkMode, &h.CompletionMode, &h.HasCriteria, &h.Conversations); err != nil {
+			return nil, nil, nil, err
+		}
+		if full {
+			hot = append(hot, r)
+		} else {
+			cold[r.ID] = h
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	links, err := d.taskBriefLinks(ctx)
+	return hot, cold, links, err
+}
+
+// TaskBriefsByID fetches complete records for a detail or a batch of list rows.
+func (d *DB) TaskBriefsByID(ctx context.Context, ids []string) ([]TaskBriefRow, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := d.pool.Query(ctx, `SELECT id, brief, state, created_at, updated_at FROM task_briefs WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
 	}
 	var briefs []TaskBriefRow
 	for rows.Next() {
@@ -37,29 +110,33 @@ func (d *DB) ListTaskBriefs(ctx context.Context) ([]TaskBriefRow, []TaskBriefTod
 		var brief, state []byte
 		if err := rows.Scan(&r.ID, &brief, &state, &r.CreatedAt, &r.UpdatedAt); err != nil {
 			rows.Close()
-			return nil, nil, err
+			return nil, err
 		}
 		r.Brief, r.State = brief, state
 		briefs = append(briefs, r)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	rows, err = d.pool.Query(ctx, `SELECT todo_id, brief_id, continues, reason, linked_at FROM task_brief_todos ORDER BY linked_at, todo_id`)
+	return briefs, nil
+}
+
+func (d *DB) taskBriefLinks(ctx context.Context) ([]TaskBriefTodoRow, error) {
+	rows, err := d.pool.Query(ctx, `SELECT todo_id, brief_id, continues, reason, linked_at FROM task_brief_todos ORDER BY linked_at, todo_id`)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer rows.Close()
 	var links []TaskBriefTodoRow
 	for rows.Next() {
 		var l TaskBriefTodoRow
 		if err := rows.Scan(&l.TodoID, &l.BriefID, &l.Continues, &l.Reason, &l.LinkedAt); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		links = append(links, l)
 	}
-	return briefs, links, rows.Err()
+	return links, rows.Err()
 }
 
 // CreateTaskBrief writes a brief once: one already there under that id stays as it is (false), since a brief is never

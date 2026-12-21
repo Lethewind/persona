@@ -96,10 +96,10 @@ func TestNotifySessionsSoonFoldsAsks(t *testing.T) {
 }
 
 // A message under a once_id goes in once: the manager tries a relay again under the same id when no answer came in its
-// time, and that try, whether the first still runs or has been answered, writes nothing more. The id is no
-// client_msg_id: no line is tied to it, since a tied line reads as the owner's own message. Another id goes in as usual.
+// time, and that try writes nothing more and answers with its first send's receipt. The id is no client_msg_id: no
+// line is tied to it (it would read as the owner's). Another id goes in as usual; written into the busy turn: queued.
 func TestAssistantSendWithAOnceIDGoesOnce(t *testing.T) {
-	fakeClaudeHome(t, testkit.BusyClaude("2.1.200"))
+	fakeClaudeHomeBash(t, testkit.BusyClaude("2.1.200"))
 	n := codexTestNode(t)
 	withFakeHub(t, n)
 	id, err := n.assistantSend(context.Background(), "", t.TempDir(), "claude", "first", nil, "", "")
@@ -115,21 +115,21 @@ func TestAssistantSendWithAOnceIDGoesOnce(t *testing.T) {
 		defer p.mu.Unlock()
 		return p.claudeVersion != ""
 	})
-	send := func(text, onceID string) {
+	send := func(text, onceID string, repeat bool) {
 		t.Helper()
 		params, _ := json.Marshal(map[string]any{"session_id": id, "text": text, "once_id": onceID, "resume_only": true})
 		out, err := n.handle(context.Background(), "assistant.send", params)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, _ := out.(map[string]any)["session_id"].(string); got != id {
-			t.Fatalf("answered %v, want the conversation %s", out, id)
+		if out.(map[string]any)["session_id"] != id || out.(map[string]any)["queued"] != true {
+			t.Fatalf("answered %v, want the conversation %s and queued: true, a repeat's its first send's (%v)", out, id, repeat)
 		}
 	}
-	send("relayed once", "relay-1")
-	send("relayed once", "relay-1")
-	send("relayed once", "relay-1")
-	send("another one", "relay-2")
+	send("relayed once", "relay-1", false)
+	send("relayed once", "relay-1", true)
+	send("relayed once", "relay-1", true)
+	send("another one", "relay-2", false)
 	waitFor(t, "the other message", func() bool { return strings.Contains(interjectLog(t), "another one") })
 	if got := strings.Count(interjectLog(t), "relayed once"); got != 1 {
 		t.Fatalf("a message sent three times under one id was written %d times, want once", got)

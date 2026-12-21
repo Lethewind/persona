@@ -34,7 +34,8 @@ enum ChildSessionLines {
         return ChildSessions.sessionKey(fromCallID: call.id)
     }
 
-    /// The work line and step anchor holding `key`'s child card, including one nested inside a supervision round.
+    /// The work line and step anchor holding `key`'s child card, including one nested inside a supervision round or
+    /// a background group. A round folded into a background group maps to the group id, whose open state reveals it.
     static func target(of key: SessionKey, in lines: [ChatLine], supervisionID: String? = nil) -> Target? {
         for line in lines {
             switch line.content {
@@ -46,6 +47,11 @@ enum ChildSessionLines {
                 }
             case .supervision(let sid, let inner, _, _):
                 if let found = target(of: key, in: inner, supervisionID: supervisionID ?? sid) { return found }
+            case .backgroundGroup(let gid, let members, _, _):
+                for member in members {
+                    guard case .round(let round) = member else { continue }
+                    if let found = target(of: key, in: [round], supervisionID: gid) { return found }
+                }
             default:
                 break
             }
@@ -66,6 +72,11 @@ enum ChildSessionLines {
                 }
             case .supervision(let sid, let inner, _, _):
                 if let found = target(matching: reveal, in: inner, supervisionID: supervisionID ?? sid) { return found }
+            case .backgroundGroup(let gid, let members, _, _):
+                for member in members {
+                    guard case .round(let round) = member else { continue }
+                    if let found = target(matching: reveal, in: [round], supervisionID: gid) { return found }
+                }
             default:
                 break
             }

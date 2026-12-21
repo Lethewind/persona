@@ -1,14 +1,17 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
 	"context"
 	"errors"
-	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
@@ -18,12 +21,6 @@ import (
 // Regression tests for the idle herdr terminal reclaim gaps left after #18179: a background job behind the shell, a
 // transient engine error, a lost persona_tab mark, a session that moved panes, a hub reconnect and a symlinked
 // working directory. Everything runs against the fake herdr socket and an injected process table.
-
-// zshWithShellPID answers pane.process_info with a login zsh in front whose shell PID is pid.
-func zshWithShellPID(f *fakeHerdr, pid int) {
-	f.reply("pane.process_info", map[string]any{"process_info": map[string]any{"shell_pid": pid, "foreground_processes": []any{
-		map[string]any{"pid": pid, "name": "zsh", "argv0": "-zsh"}}}})
-}
 
 // withProcs makes the node's herdr host read procs instead of the machine's own process table.
 func withProcs(t *testing.T, n *Node, procs map[int]proc) {
@@ -215,7 +212,7 @@ func TestFinishedTerminalSessionMovedPanes(t *testing.T) {
 		[]any{shellPane("w1:p1", "w1:t1", "w1", cwd, sidA), claudePane(sidA, "w1:p2", "w1:t2", "w1", cwd)}))
 	f.setScreen("w1:p1", "% ")
 	listSessions(t, n)
-	n.setTermStream(sidA, &termStream{cancel: func() {}})
+	n.setTermStream(sidA, newTestStream(func() {}, nil))
 	got := rounds(t, n, time.Now(), 0, testGrace)
 	if !slices.Equal(got[1], []string{"w1:p1"}) {
 		t.Fatalf("closed %q", got)

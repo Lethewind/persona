@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/machinecards"
 	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -246,7 +247,7 @@ func (m *Machine) snapshot() proto.Machine {
 			choice = *m.engineHosts
 		}
 		s.EngineHosts, s.EngineDefault = choice.Hosts, choice.Default
-		s.NodeMismatch = m.online && nodeMismatch(m.hub.version, m.info.Version)
+		s.NodeMismatch = m.online && machinecards.NodeMismatch(m.hub.version, m.info.Version)
 		can, why := m.canDeployLocked()
 		s.CanDeploy, s.DeployReason = &can, why
 	}
@@ -275,7 +276,7 @@ func (m *Machine) snapshot() proto.Machine {
 	return s
 }
 
-// desktopOf is machine m's Linux desktop (VNC, #18142) as the manager reports it, nil when it reports none.
+// desktopOf is machine m's Linux or Windows desktop (VNC) as the manager reports it, nil when it reports none.
 func (h *Hub) desktopOf(m *Machine) *proto.Desktop {
 	d := h.extReport().Machines[m.cfg.ID].Desktop
 	if d == nil {
@@ -841,11 +842,10 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 		m.hub.reindexSessions(m)
 	case "session.items":
 		var p struct {
-			SessionID      string       `json:"session_id"`
-			Items          []proto.Item `json:"items"`
-			MoreAfter      bool         `json:"more_after"`
-			BatchMore      bool         `json:"batch_more"`
-			CommittedToSeq *int         `json:"committed_to_seq"`
+			SessionID string       `json:"session_id"`
+			Items     []proto.Item `json:"items"`
+			MoreAfter bool         `json:"more_after"`
+			BatchMore bool         `json:"batch_more"`
 			itemSpan
 		}
 		// A batch without items still matters when it has a span: it moves the apps' "complete up to" forward.
@@ -875,7 +875,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 			sessioncache.NewSpan(p.History, p.FromSeq, p.ToSeq, p.ClearFloorSeq), p.MoreAfter, p.BatchMore, p.CommittedToSeq, p.Items)
 		p.Items = m.hub.withInjected(p.Items)
 		m.hub.ttft.Annotate(m.cfg.ID, p.SessionID, p.Items, true)
-		m.hub.itemsToSubscribers(m.cfg.ID, p.SessionID, p.Items, p.itemSpan, p.MoreAfter)
+		m.hub.itemsToSubscribers(m.cfg.ID, p.SessionID, p.Items, p.itemSpan, p.MoreAfter, p.BatchMore)
 	case "session.screen":
 		var p struct {
 			SessionID string `json:"session_id"`
@@ -969,15 +969,6 @@ func (m *Machine) onRequest(_ context.Context, method string, params json.RawMes
 		return m.checkAssistantView(params)
 	}
 	return nil, fmt.Errorf("unknown method %s", method)
-}
-
-// nodeMismatch: the node's personad is another build than the hub's. Builds are named <commit>[-dirty]-<time>
-// (deploy.sh); dev builds ("dev", empty) are never flagged. The local node is the hub binary itself.
-func nodeMismatch(hub, node string) bool {
-	if hub == "" || node == "" || hub == "dev" || node == "dev" {
-		return false
-	}
-	return hub != node
 }
 
 func (m *Machine) isOnline() bool {

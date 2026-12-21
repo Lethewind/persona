@@ -247,9 +247,14 @@ func (n *Node) spawnAssistantWith(id, cwd, launcher string, resume, spare bool, 
 			return nil, errGuestAgent
 		}
 	}
+	if agent == traexAgent {
+		// The main-repo TRAE app-server launch is retired; active TRAE runs on the runtime/remote-driver extension.
+		// Refuse instead of falling through to the Claude spawner, which would start the wrong agent on this id.
+		return nil, unsupportedAgentTypeError(traexAgent)
+	}
 	if rt, ok := runnerRuntimes[agent].(codexRunner); ok {
-		// Codex and the TRAE CLI run their app-server through their runtime adapter, hosted in a runner with runner
-		// hosting on (sessionhost_codex.go).
+		// Codex runs its app-server through its runtime adapter, hosted in a runner with runner hosting on
+		// (sessionhost_codex.go).
 		return rt.spawn(n, id, cwd, launcher, resume, spare, "", options...)
 	}
 	if id == "" {

@@ -556,6 +556,7 @@ class RegistryTests(unittest.TestCase):
 # goldens): mock_hub.py then has the domain a second time, the module's routes answer first, the old copy's state goes
 # its own way, and nothing fails. A domain that moves out of mock_hub.py lists its names here.
 MOVED = {
+    "math_inline_mock": ("#36131", ("MATH_INLINE", "MATH_INLINE_REPLY", "mock_math_inline", "MOCK_MATH_INLINE")),
     "task_plans_mock": ("#29669", ("TASKPLANS", "mock_task_plans")),  # MOCK_TASK_PLANS
     "machine_resources_mock": ("#29746", ("machine_resources",)),  # MOCK_RESOURCES
     "voice_extension_mock": ("#29133", ("VOICE_EXTENSION", "MOCK_VOICE_EXTENSION", "_VOICE_FORM", "_VOICE_SECRETS",
@@ -616,6 +617,7 @@ MOVED = {
     "answered_via_mock": ("#22663", ()),  # MOCK_ANSWERED_VIA: its records and help line stay out of mock_hub.py
     "model_roles_mock": ("#31065", ("MODEL_ROLES_FIXTURE", "model_roles_catalog")),  # MOCK_MODEL_ROLES
     "sent_ledger_mock": ("#31065", ()),  # MOCK_AUTO_ALLOW card; the MOCK_SENT ledger routes stay in this module too
+    "telemetry_sdk_mock": ("#35954", ("MOCK_TELEMETRY_SDK", "MOCK_TELEMETRY_RUM", "TELEMETRY_ENVELOPES", "telemetry_envelope")),  # its routes too
 }
 
 

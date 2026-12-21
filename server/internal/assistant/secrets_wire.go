@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -81,14 +82,36 @@ func (h secretsHost) MachineIDs(ctx context.Context) string { return h.s.machine
 
 func (h secretsHost) MachineName(id string) string { return h.s.machineName(id) }
 
-func (h secretsHost) ListedSession(machine, sid string) (proto.Session, bool) {
-	return h.s.listedSession(machine, sid)
+// VerifySession reads the deletion ledger itself, since decorateInventory keeps a non-assistant row while that ledger
+// is unreadable, and refuses a deleted or archived row: an unreadable index or ledger is an error, never a pass. A
+// live hit with no row is not a pass either: sessions.exists also answers for an alias, which would hide the
+// conversation's tombstone, archive record and guest record, so the live probe decides only absence.
+func (h secretsHost) VerifySession(ctx context.Context, machine, sid string, assumePresent bool) (proto.Session, bool, bool, error) {
+	mark := h.s.archiveMark()
+	row, ok, err := h.s.readNodeSession(machine, sid)
+	if err != nil {
+		return proto.Session{}, false, false, err
+	}
+	if !ok && !assumePresent {
+		return proto.Session{}, false, h.s.probeUnlistedSession(ctx, machine, sid, false).absent, nil
+	}
+	if !ok {
+		row = proto.Session{MachineID: machine, SessionID: sid}
+	}
+	for _, id := range slices.Compact([]string{sid, row.SessionID}) {
+		if _, deleted, err := h.s.deletedConversation(ctx, machine, id); err != nil || deleted {
+			return proto.Session{}, false, deleted, err
+		}
+	}
+	row, ok, err = h.s.listedRowLedger(ctx, machine, row, mark)
+	if err != nil || !ok || row.Archived || row.IsDeleted() {
+		return proto.Session{}, false, err == nil, err
+	}
+	return row, true, false, nil
 }
-
 func (h secretsHost) AssistantCaller(ctx context.Context, machine, session string) bool {
 	return h.s.assistantCaller(ctx, machine, session)
 }
-
 func (h secretsHost) IsGuestSession(ctx context.Context, machine, session string) (bool, error) {
 	_, guest, err := h.s.guestOf(ctx, machine, session)
 	return guest, err

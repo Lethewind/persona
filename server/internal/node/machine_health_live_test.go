@@ -29,7 +29,7 @@ func TestLiveStartHealth(t *testing.T) {
 	for _, p := range problems {
 		t.Logf("problem: %s", healthLine(p))
 	}
-	_, readDisk := n.health.readers()
+	_, readDisk := n.health.Readers()
 	own, ownFull := readDisk(cwd, proto.DiskHoldsWorkspace)
 	ownFull = ownFull && own.Severity == proto.ProblemCritical
 	if !slices.ContainsFunc(problems, proto.MachineProblem.RefusesStarts) && !ownFull {

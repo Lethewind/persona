@@ -12,27 +12,6 @@ import (
 )
 
 // A claude reaches Allow All from its terminal only when one of these flags started it (#1379).
-func TestArgsCanBypass(t *testing.T) {
-	for _, c := range []struct {
-		args []string
-		want bool
-	}{
-		{[]string{"claude", "--dangerously-skip-permissions"}, true},
-		{[]string{"node", "/opt/claude/cli.js", "--verbose", "--allow-dangerously-skip-permissions"}, true},
-		{[]string{"claude", "--permission-mode", "bypassPermissions", "--resume", "s"}, true},
-		{[]string{"claude", "--permission-mode=bypassPermissions"}, true},
-		{[]string{"claude", "--permission-mode", "plan"}, false},
-		{[]string{"claude", "--permission-mode"}, false},
-		{[]string{"claude", "--resume", "s"}, false},
-		{[]string{"claude", "--", "--dangerously-skip-permissions"}, false}, // after "--": the prompt
-		{[]string{"claude", "explain --dangerously-skip-permissions"}, false},
-		{nil, false},
-	} {
-		if got := argsCanBypass(c.args); got != c.want {
-			t.Errorf("argsCanBypass(%q) = %v, want %v", c.args, got, c.want)
-		}
-	}
-}
 
 // The arguments come from the system's own record of the process (kern.procargs2, /proc/<pid>/cmdline).
 func TestClaudeCanBypassReadsTheProcess(t *testing.T) {

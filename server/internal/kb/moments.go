@@ -1,6 +1,7 @@
 package kb
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -71,7 +72,7 @@ func (s *Store) PutMomentPost(p *MomentPost, comments []MomentComment) error {
 	}
 	md := filepath.Join(dir, SafeID(p.ID)+".md")
 	if comments != nil {
-		if err := writeFile(md, []byte(momentMarkdown(p, comments, s.Zone()))); err != nil {
+		if err := writeMomentFile(md, []byte(momentMarkdown(p, comments, s.Zone()))); err != nil {
 			return err
 		}
 	} else if _, err := os.Stat(md); os.IsNotExist(err) {
@@ -105,7 +106,12 @@ func (s *Store) WriteMomentIndex() (int, error) {
 		return 0, ErrReadOnly
 	}
 	ps := s.MomentPosts()
-	sort.Slice(ps, func(i, j int) bool { return ps[i].At.After(ps[j].At) })
+	sort.Slice(ps, func(i, j int) bool {
+		if ps[i].At.Equal(ps[j].At) {
+			return ps[i].ID < ps[j].ID
+		}
+		return ps[i].At.After(ps[j].At)
+	})
 	var b strings.Builder
 	for _, p := range ps {
 		line, _ := json.Marshal(map[string]any{"id": p.ID, "at": p.At.Format(time.RFC3339), "author": p.Author,
@@ -114,7 +120,18 @@ func (s *Store) WriteMomentIndex() (int, error) {
 		b.Write(line)
 		b.WriteByte('\n')
 	}
-	return len(ps), writeFile(filepath.Join(s.Dir, "moments", "index.jsonl"), []byte(b.String()))
+	return len(ps), writeMomentFile(filepath.Join(s.Dir, "moments", "index.jsonl"), []byte(b.String()))
+}
+
+// Feed observations can advance SeenAt and CommentsAt without changing
+// either rendered file. Compare only regular files of the expected size.
+func writeMomentFile(path string, data []byte) error {
+	if st, err := os.Lstat(path); err == nil && st.Mode().IsRegular() && st.Size() == int64(len(data)) {
+		if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, data) {
+			return nil
+		}
+	}
+	return writeFile(path, data)
 }
 
 // PruneMoments deletes posts written before cutoff (text retention).

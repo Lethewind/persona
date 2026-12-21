@@ -24,18 +24,11 @@ const (
 // agyBackgroundTasks is the reconciled background state owned by the leaf.
 type agyBackgroundTasks = agy.BackgroundTasks
 
-func agyBackground(steps []agyStep, conversation, dir string, brain *os.Root) agyBackgroundTasks {
-	return agy.Background(steps, conversation, dir, brain)
-}
-
 func agyBackgroundAt(steps []agyStep, conversation, dir string, brain *os.Root, now time.Time) agyBackgroundTasks {
 	return agy.BackgroundAt(steps, conversation, dir, brain, now)
 }
 
 func agyStopped(status string) bool { return agy.BackgroundStopped(status) }
-
-func agyTaskEndIn(content string) []string     { return agy.TaskEndIn(content) }
-func agyTaskMessageIn(content string) []string { return agy.TaskMessageIn(content) }
 
 // agyRowExtras is what the Antigravity companion says on its rows beyond what the apps see.
 type agyRowExtras struct {
@@ -127,11 +120,6 @@ func (n *Node) agyRuntimeTaskLogs(s *proto.Session, conversation string, pass *c
 	agysubagent.AttachBackgroundMetadata(s, meta.background.Running(), meta.background.Ended())
 	n.setAgyBackgroundWait(s, conversation, meta.background, time.Now())
 }
-
-var (
-	agyTaskEnd     = agy.TaskEndRe
-	agyTaskMessage = agy.TaskMessageRe
-)
 
 const agyTimerExpiryGrace = agy.TimerExpiryGrace
 

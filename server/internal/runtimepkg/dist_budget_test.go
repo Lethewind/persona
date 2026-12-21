@@ -776,7 +776,30 @@ func TestDistBudget(t *testing.T) {
 	// native/terminal-started sessions via .persona-title with ensureBrainDir, whitespace/size normalization,
 	// O_NONBLOCK reads, and title_manual/title_source provenance in `integrations/antigravity/lib/{runtime,session-state}.js`)
 	// adds 373 B packed (536,647 B -> 537,020 B, exact measured size).
-	const budget = 537_020
+	// Kiro context usage on session rows (#35800, +231 B) and choosing Kiro reasoning effort when starting a
+	// session (#35801, +233 B) in `integrations/kiro/lib/{catalog,runtime}.js` together pack to 537,679 B
+	// (537,020 B -> 537,679 B, exact measured size by CI on the PR merge ref).
+	// Preferring persona-node over legacy personad/jarvisd and accepting --personad-bin in the Kiro companion
+	// (`integrations/kiro/{companion.mjs,lib/assistant.js}`, #35857) adds 23 B packed (537,679 B -> 537,702 B,
+	// exact measured size by CI on the PR merge ref).
+	// Reporting Kiro session effort on rows and refusing mid-chat effort changes in `session.modes`
+	// (#35801 follow-up to #35841, `integrations/kiro/lib/runtime.js`) adds 71 B packed
+	// (537,702 B -> 537,773 B, exact measured size by CI on the PR merge ref).
+	// #35511 PR 2 adds the typed Antigravity send-now escape and the preserved
+	// FIFO queue-handoff decision to the packed runtime; the releasecheck
+	// generation path measures 538,009 B on Linux (537,773 B -> 538,009 B,
+	// +236 B). Raise the measured ceiling rather than weakening the gate.
+	// Antigravity Desktop native archive/unarchive, dedicated session.archive_guarded with compensating unarchive
+	// recovery, reversible guarded/force close, strict step/settlement/conversation validation, evidence-ledger &
+	// retirement-token fencing, live-LS prompt-less 404/cold-rehydration handling, and SDK AbortSignal/data_dir
+	// handling (`integrations/antigravity/lib/desktop.js`, `integrations/runtime-sdk/lib/runtime.js`, #35263): exact
+	// measured packed runtime size on the rebased tree is 554,114 B (+16,105 B over 538,009 B, zero spare headroom).
+	// Mapping an older agy settings.json model label to the catalog ID it spells, and sending a settings model to ACP only
+	// once the catalog resolves it, on every entry including effort-only mode changes and their rollback, with the
+	// catalog's retry backoff lifted once the sign-in differs from the one a failed discovery started with (#35881,
+	// `integrations/antigravity/{src,lib}/models.{ts,js}` and `lib/runtime.js`), adds 604 B packed (main measured
+	// 554,114 B at 6792437212; 554,718 B with this change, exact measured size).
+	const budget = 554_718
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

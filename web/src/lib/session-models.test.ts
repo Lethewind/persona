@@ -6,7 +6,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../i18n";
 import type { LauncherModels } from "./launcher-models";
-import { currentModelRow, defaultRunsName, forgetModel, mainDefault, modelLabel, modelList, pillView, readAssistantLaunchers, readMainDefault, readModels, sessionModelHost, sessionSwitches, type ModelList } from "./session-models";
+import { currentModelRow, defaultRunsName, mainDefault, modelLabel, modelList, pillView, readAssistantLaunchers, readMainDefault, readModels, sessionModelHost, sessionSwitches, type ModelList } from "./session-models";
+import { forgetModel } from "./session-model-more";
 import { pickPlan, sessionPanel, speedStep } from "./session-panel";
 import type { Launcher, Session } from "./types";
 

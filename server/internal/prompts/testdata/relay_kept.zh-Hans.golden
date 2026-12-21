@@ -5,4 +5,4 @@
 - 你在 12-01 07:30 发给对话「Infra」（conv-d）的消息一直没被读，已被丢弃：那里保留的消息超过了 20 条。消息开头：fyi
 （这是 Persona 的通知，不是用户发的消息，也不是那些对话发来的；每条消息只通知这一次。）
 还有要紧的，就唤醒对方、自己接手，或者告诉用户；没什么要做的就不用回应。
-跨对话用 Persona 的 `conversation_send`。运行时的 `send_message` 用于它的子 Agent。Persona 工具折叠时，先用 `persona_tools_search` 按全名查找，再用 `persona_tool_call` 调用。
+跨对话用 Persona 的 `conversation_send`，运行时 `send_message` 给其子 Agent。Persona 工具折叠时先用 `persona_tools_search` 按全名查，再用 `persona_tool_call` 调用。`kb_search`/`kb_get` 缺失须明说，禁谎称故障或手拼 JSON-RPC 绕调 `personad`。

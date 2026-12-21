@@ -4,18 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
-	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // ---- kind service's credentials (service.go there) ----
 
 // connectorCred is a service machine's pin and credential, opened for the manager.
 func (h *Hub) connectorCred(ctx context.Context, machine string) (devicewire.ConnectorCred, error) {
+	if h.isMachineRevoked(wireids.MachineID(machine), "") {
+		return devicewire.ConnectorCred{}, errors.New("machine is revoked")
+	}
 	cs := h.centerStore()
 	if cs == nil {
 		return devicewire.ConnectorCred{}, errors.New("no database")
@@ -36,6 +39,9 @@ func (h *Hub) connectorCred(ctx context.Context, machine string) (devicewire.Con
 
 // keepConnectorCred seals and keeps what pairing made.
 func (h *Hub) keepConnectorCred(ctx context.Context, c devicewire.ConnectorCred) error {
+	if h.isMachineRevoked(wireids.MachineID(c.MachineID), "") {
+		return errors.New("machine is revoked")
+	}
 	cs := h.centerStore()
 	if cs == nil {
 		return errors.New("no database")
@@ -57,6 +63,9 @@ func (h *Hub) keepConnectorCred(ctx context.Context, c devicewire.ConnectorCred)
 // pairConnector has the machine's manager (the carrier for one being added) pair a service machine's connector (the
 // admin page); it keeps the credential (devices.connector_paired, its own machine's only).
 func (h *Hub) pairConnector(ctx context.Context, pairLink, id, address, proxyURL string) (string, string, error) {
+	if h.isMachineRevoked(wireids.MachineID(id), "") {
+		return "", "", errors.New("machine is revoked")
+	}
 	owner := h.machineOwner(id)
 	_ = h.waitDevicesFor(ctx, owner) // the hub just started: its manager is on its way
 	out, err := buswire.Call(ctx, h.managerCaller(owner), devicewire.PairConnectorMethod, devicewire.PairConnector{
@@ -74,13 +83,4 @@ func (h *Hub) pairConnector(ctx context.Context, pairLink, id, address, proxyURL
 const kindService = "service"
 
 // validProxy checks a socks5:// proxy for a service machine (the manager dials through it).
-func validProxy(proxyURL string) error {
-	if proxyURL == "" {
-		return nil
-	}
-	if !strings.HasPrefix(proxyURL, "socks5://") && !strings.HasPrefix(proxyURL, "socks5h://") ||
-		strings.TrimPrefix(strings.TrimPrefix(proxyURL, "socks5h://"), "socks5://") == "" {
-		return i18n.Err("hub-devices_link.bad_proxy")
-	}
-	return nil
-}
+func validProxy(proxyURL string) error { return httpauth.ValidProxy(proxyURL) }

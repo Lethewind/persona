@@ -8,7 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-func interruptions(ctx context.Context, manager *db.DB, weeks []Week, days [][]northstar.Readout, finished [][]string, ready bool, now time.Time) Row {
+func interruptions(ctx context.Context, manager weeklyStore, weeks []Week, days [][]northstar.Readout, finished [][]string, ready bool, now time.Time) Row {
 	row := rowCells("interruptions_per_finished_todo", len(days))
 	for i, week := range days {
 		if !ready || windowUnknown(week, now) {

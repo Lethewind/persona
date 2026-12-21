@@ -101,3 +101,19 @@ func (t *turnTracker) pruneLocked(now time.Time) {
 		}
 	}
 }
+
+func (t *turnTracker) quiet() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, s := range t.signals {
+		select {
+		case <-s.done:
+		default:
+			return false
+		}
+	}
+	return true
+}

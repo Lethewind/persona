@@ -245,6 +245,16 @@ export function extractMermaidSummary(source: string): string {
   return lines[0] || 'mermaid';
 }
 
+export function normalizedRenderByteCost(cost: number): number {
+  if (!Number.isFinite(cost)) return 0;
+  return Math.max(1, Math.ceil(cost));
+}
+
+export interface RenderCacheStoreResult {
+  readonly admitted: boolean;
+  readonly evictedKeys: string[];
+}
+
 interface PendingJobRecord {
   readonly spec: MarkdownRenderJobSpec;
   readonly waiters: Set<string>;
@@ -252,6 +262,7 @@ interface PendingJobRecord {
 
 export class MarkdownRenderMemoryCache {
   private readonly entries = new Map<string, MarkdownRenderEntry>();
+  private readonly entryCosts = new Map<string, number>();
   private readonly failures = new Map<string, string>();
   private readonly jobs = new Map<string, PendingJobRecord>();
   private readonly waiting: string[] = [];
@@ -261,8 +272,8 @@ export class MarkdownRenderMemoryCache {
   private readonly maxFailures: number;
 
   constructor(maxBytes: number = 48 * 1024 * 1024, maxFailures: number = 256) {
-    this.maxBytes = maxBytes;
-    this.maxFailures = maxFailures;
+    this.maxBytes = Number.isFinite(maxBytes) ? Math.max(0, Math.floor(maxBytes)) : 0;
+    this.maxFailures = Number.isFinite(maxFailures) ? Math.max(0, Math.floor(maxFailures)) : 0;
   }
 
   getCached(key: string): MarkdownRenderEntry | undefined {
@@ -273,33 +284,109 @@ export class MarkdownRenderMemoryCache {
     return hit;
   }
 
+  peekCached(key: string): MarkdownRenderEntry | undefined {
+    return this.entries.get(key);
+  }
+
   getFailure(key: string): string | undefined {
     return this.failures.get(key);
   }
 
   storeSuccess(entry: MarkdownRenderEntry): void {
-    const prev = this.entries.get(entry.key);
-    if (prev) {
-      this.totalBytes = Math.max(0, this.totalBytes - prev.byteCost);
-      this.entries.delete(entry.key);
-    }
+    this.storeSuccessChecked(entry);
+  }
+
+  storeSuccessChecked(entry: MarkdownRenderEntry): RenderCacheStoreResult {
+    const evictedKeys: string[] = [];
     this.failures.delete(entry.key);
-    const cost = Math.max(1, entry.byteCost);
+    const cost = normalizedRenderByteCost(entry.byteCost);
+    if (this.maxBytes <= 0) {
+      this.entries.forEach((_value: MarkdownRenderEntry, key: string): void => {
+        evictedKeys.push(key);
+      });
+      this.entries.clear();
+      this.entryCosts.clear();
+      this.totalBytes = 0;
+      return { admitted: false, evictedKeys };
+    }
+    if (cost <= 0 || cost > this.maxBytes) {
+      if (this.entries.has(entry.key)) {
+        const oldCost = this.entryCosts.get(entry.key) ?? 1;
+        this.entries.delete(entry.key);
+        this.entryCosts.delete(entry.key);
+        this.totalBytes = Math.max(0, this.totalBytes - oldCost);
+        if (this.entries.size === 0) this.totalBytes = 0;
+        evictedKeys.push(entry.key);
+      }
+      return { admitted: false, evictedKeys };
+    }
+    if (this.entries.has(entry.key)) {
+      const oldCost = this.entryCosts.get(entry.key) ?? 1;
+      this.entries.delete(entry.key);
+      this.entryCosts.delete(entry.key);
+      this.totalBytes = Math.max(0, this.totalBytes - oldCost);
+      if (this.entries.size === 0) this.totalBytes = 0;
+    }
     while (this.entries.size > 0 && this.totalBytes + cost > this.maxBytes) {
-      const oldestKey = this.entries.keys().next().value as string | undefined;
-      if (!oldestKey) break;
-      const oldest = this.entries.get(oldestKey);
+      const oldest = this.entries.keys().next();
+      if (oldest.done) break;
+      const oldestKey = oldest.value as string;
+      const oldCost = this.entryCosts.get(oldestKey) ?? 1;
       this.entries.delete(oldestKey);
-      if (oldest) this.totalBytes = Math.max(0, this.totalBytes - oldest.byteCost);
+      this.entryCosts.delete(oldestKey);
+      this.totalBytes = Math.max(0, this.totalBytes - oldCost);
+      evictedKeys.push(oldestKey);
     }
     this.entries.set(entry.key, entry);
+    this.entryCosts.set(entry.key, cost);
     this.totalBytes += cost;
+    return { admitted: true, evictedKeys };
+  }
+
+  storeSuccessEvicting(entry: MarkdownRenderEntry): string[] {
+    return this.storeSuccessChecked(entry).evictedKeys;
+  }
+
+  trimToBytes(targetMaxBytes: number): string[] {
+    const budget = Number.isFinite(targetMaxBytes) ? Math.max(0, Math.floor(targetMaxBytes)) : 0;
+    const evicted: string[] = [];
+    while (this.entries.size > 0 && (budget === 0 || this.totalBytes > budget)) {
+      const oldest = this.entries.keys().next();
+      if (oldest.done) break;
+      const oldestKey = oldest.value as string;
+      const oldCost = this.entryCosts.get(oldestKey) ?? 1;
+      this.entries.delete(oldestKey);
+      this.entryCosts.delete(oldestKey);
+      this.totalBytes = Math.max(0, this.totalBytes - oldCost);
+      evicted.push(oldestKey);
+    }
+    if (this.entries.size === 0) this.totalBytes = 0;
+    return evicted;
+  }
+
+  clearFailures(): number {
+    const count = this.failures.size;
+    this.failures.clear();
+    return count;
+  }
+
+  entryCount(): number {
+    return this.entries.size;
+  }
+
+  failureCount(): number {
+    return this.failures.size;
+  }
+
+  maxByteBudget(): number {
+    return this.maxBytes;
   }
 
   storeFailure(key: string, reason: string): void {
-    if (this.failures.size >= this.maxFailures) {
-      const oldest = this.failures.keys().next().value as string | undefined;
-      if (oldest) this.failures.delete(oldest);
+    if (this.maxFailures <= 0) return;
+    if (!this.failures.has(key) && this.failures.size >= this.maxFailures) {
+      const oldest = this.failures.keys().next();
+      if (!oldest.done) this.failures.delete(oldest.value as string);
     }
     this.failures.set(key, reason);
   }
@@ -349,6 +436,14 @@ export class MarkdownRenderMemoryCache {
     this.jobs.delete(entry.key);
     if (this.activeKey === entry.key) this.activeKey = '';
     return waiters;
+  }
+
+  completeActiveEvicting(entry: MarkdownRenderEntry): { waiters: string[]; evictedKeys: string[]; admitted: boolean } {
+    const stored = this.storeSuccessChecked(entry);
+    const waiters = Array.from(this.jobs.get(entry.key)?.waiters ?? []);
+    this.jobs.delete(entry.key);
+    if (this.activeKey === entry.key) this.activeKey = '';
+    return { waiters, evictedKeys: stored.evictedKeys, admitted: stored.admitted };
   }
 
   failActive(key: string, reason: string): string[] {

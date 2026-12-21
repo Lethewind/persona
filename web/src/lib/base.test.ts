@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { baseOf, stripBase } from "./base";
 import { href, parse, routePath, type Route } from "./router";
-import { linkHref, linkRoute } from "./links";
+import { linkRoute } from "./links";
+import { linkHref } from "./link-more";
 
 describe("baseOf", () => {
   it("is empty at the root", () => {

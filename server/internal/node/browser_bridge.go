@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/machineops/displays"
 	"github.com/nwverse/persona/server/internal/node/computerport"
-	"github.com/nwverse/persona/server/internal/node/displays"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 

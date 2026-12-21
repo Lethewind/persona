@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
@@ -23,20 +24,24 @@ import (
 // A delayed retry keeps scheduledLimitRetry as its pre-dispatch authority and attaches this record under its claim
 // immediately before runTask; RunID then has the same watching meaning as it does for an initial run.
 type ScheduledRunDispatch struct {
-	TaskID    string    `json:"task_id"`
-	Kind      string    `json:"kind"`
-	Repeat    string    `json:"repeat"`
-	Title     string    `json:"title,omitempty"`
-	Due       time.Time `json:"due"`
-	StartedAt time.Time `json:"started_at"`
-	MachineID string    `json:"machine_id,omitempty"`
-	SessionID string    `json:"session_id,omitempty"`
-	Space     string    `json:"space,omitempty"`
-	Facts     bool      `json:"facts,omitempty"`
-	Report    bool      `json:"report,omitempty"`
-	PageID    string    `json:"page_id,omitempty"`
+	TaskID          string    `json:"task_id"`
+	Kind            string    `json:"kind"`
+	Repeat          string    `json:"repeat"`
+	Title           string    `json:"title,omitempty"`
+	Due             time.Time `json:"due"`
+	StartedAt       time.Time `json:"started_at"`
+	MachineID       string    `json:"machine_id,omitempty"`
+	SessionID       string    `json:"session_id,omitempty"`
+	Space           string    `json:"space,omitempty"`
+	Push            string    `json:"push,omitempty"`
+	DispatchPush    string    `json:"dispatch_push,omitempty"`
+	NoticeOriginSet bool      `json:"notice_origin_set,omitempty"`
+	Facts           bool      `json:"facts,omitempty"`
+	Report          bool      `json:"report,omitempty"`
+	PageID          string    `json:"page_id,omitempty"`
 
 	RunManual       bool      `json:"run_manual,omitempty"`
+	RunBriefing     bool      `json:"run_briefing,omitempty"`
 	RunID           string    `json:"run_id,omitempty"`
 	RunAt           time.Time `json:"run_at,omitzero"`
 	RunOf           time.Time `json:"run_of,omitzero"`
@@ -62,6 +67,20 @@ type ScheduledRunDispatch struct {
 func (d *ScheduledRunDispatch) SetWatching(run ScheduleRun, machineName, promptRunID string, quietOK bool, stateRunKey string, stateRevision uint64) {
 	d.RunID = run.ID
 	d.RunManual = run.Manual
+	if run.Push != "" {
+		d.DispatchPush = run.Push
+		if run.Push == PushAsked {
+			d.Push = PushAsked
+		} else {
+			d.Push = PushEvery
+		}
+	}
+	d.RunBriefing = run.Briefing
+	if run.NoticeOriginSet {
+		d.MachineID = run.NoticeOrigin.MachineID
+		d.SessionID = run.NoticeOrigin.SessionID
+		d.NoticeOriginSet = true
+	}
 	d.RunAt = run.At.UTC()
 	d.RunOf = run.Of.UTC()
 	d.RunMachineID = run.MachineID
@@ -131,18 +150,20 @@ func NewScheduledDispatchWait(t Task, due, startedAt, readyAt time.Time) Delayed
 		Kind: DelayedScheduledDispatch,
 		At:   readyAt.UTC(),
 		Dispatch: &ScheduledRunDispatch{
-			TaskID:    t.ID,
-			Kind:      t.Kind(),
-			Repeat:    t.Repeat,
-			Title:     t.Label(),
-			Due:       due.UTC(),
-			StartedAt: startedAt.UTC(),
-			MachineID: t.MachineID,
-			SessionID: t.SessionID,
-			Space:     t.Space,
-			Facts:     t.Facts,
-			Report:    t.Report,
-			PageID:    t.PageID,
+			TaskID:       t.ID,
+			Kind:         t.Kind(),
+			Repeat:       t.Repeat,
+			Title:        t.Label(),
+			Due:          due.UTC(),
+			StartedAt:    startedAt.UTC(),
+			MachineID:    t.MachineID,
+			SessionID:    t.SessionID,
+			Space:        t.Space,
+			Push:         t.Push,
+			DispatchPush: freezePushMode(t.Push),
+			Facts:        t.Facts,
+			Report:       t.Report,
+			PageID:       t.PageID,
 		},
 	}
 }
@@ -525,6 +546,7 @@ func (s *Component) recoverUnknownScheduledDispatch(ctx context.Context, w Delay
 		MachineID: d.MachineID,
 		SessionID: d.SessionID,
 		Space:     d.Space,
+		Push:      d.Push,
 		Facts:     d.Facts,
 		Report:    d.Report,
 		PageID:    d.PageID,
@@ -598,6 +620,7 @@ func (s *Component) recoverScheduledDispatchWatch(ctx context.Context, w Delayed
 		MachineID: d.MachineID,
 		SessionID: d.SessionID,
 		Space:     d.Space,
+		Push:      d.Push,
 		Facts:     d.Facts,
 		Report:    d.Report,
 		PageID:    d.PageID,
@@ -608,6 +631,36 @@ func (s *Component) recoverScheduledDispatchWatch(ctx context.Context, w Delayed
 	sc.Mu.Unlock()
 
 	if runFound && (run.Status != RunOK || run.Phase != "" && run.Phase != assistantwire.ScheduleAccepted && run.Phase != assistantwire.ScheduleRunning) {
+		finishWatch := func() {
+			if err := s.completeScheduledDispatchWatch(context.Background(), w.ID, w.Claim, d.RunID); err != nil {
+				s.logf("clear completed scheduled watcher %s: %v", w.ID, err)
+			}
+		}
+		// If a crash happened after settlement committed a terminal phase but before conclusion delivery
+		// finished and the watch cleared, attempt delivery synchronously and re-arm async retry on failure
+		// without blocking delayedRestoredDone for unrelated due schedules (R9-11).
+		run.Manual = run.Manual || d.RunManual
+		run.NoticeOrigin = failureNoticeOrigin{MachineID: d.MachineID, SessionID: d.SessionID}
+		run.NoticeOriginSet = true
+		if run.Status == RunOK && run.Phase == assistantwire.ScheduleSucceeded && !run.Quiet &&
+			!run.ConclusionRelayed && strings.TrimSpace(run.Summary) == "" && task.PageID == "" && run.SessionID != "" {
+			if run.Push == "" {
+				run.Push = d.DispatchPush
+			}
+			run.Briefing = run.Briefing || d.RunBriefing || d.Facts || d.Report
+			task.StateRunKey = d.StateRunKey
+			sess, _ := s.host.Session(ctx, run.MachineID, run.SessionID)
+			if !s.relayConclusionVerified(ctx, task, run, run.MachineID, sess, "", nil, true, true) {
+				go s.retryIncompleteWatch(context.Background(), task, run, run.MachineID, sess, false, quietRunCall{}, nil, false, false, finishWatch)
+				return true
+			}
+		} else if run.Status == RunFailed && run.Phase == assistantwire.ScheduleFailed && !run.ConclusionRelayed && task.PageID == "" && run.Error != "" {
+			sess, _ := s.host.Session(ctx, run.MachineID, run.SessionID)
+			if !s.relayConclusionVerified(ctx, task, run, run.MachineID, sess, run.Error, nil, true, false) {
+				go s.retryIncompleteFailureRelay(context.Background(), task, run, run.MachineID, sess, run.Error, finishWatch)
+				return true
+			}
+		}
 		if err := s.completeScheduledDispatchWatch(context.Background(), w.ID, w.Claim, d.RunID); err != nil {
 			s.logf("clear completed scheduled watcher %s: %v", w.ID, err)
 			return false
@@ -641,6 +694,15 @@ func (s *Component) recoverScheduledDispatchWatch(ctx context.Context, w Delayed
 	if w.scheduledRetry() != nil {
 		run.Retried = true
 	}
+	run.Manual = run.Manual || d.RunManual
+	if run.Push == "" {
+		if d.DispatchPush != "" {
+			run.Push = d.DispatchPush
+		} else if d.Push == PushAsked {
+			run.Push = PushAsked
+		}
+	}
+	run.Briefing = run.Briefing || d.RunBriefing || d.Facts || d.Report
 	run.NoticeOrigin = failureNoticeOrigin{MachineID: d.MachineID, SessionID: d.SessionID}
 	run.NoticeOriginSet = true
 	task.promptRunID = d.PromptRunID

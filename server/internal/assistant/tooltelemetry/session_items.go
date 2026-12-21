@@ -156,7 +156,7 @@ func observedTool(engine assistantwire.CLIEngine, builtins []assistantwire.CLIBu
 }
 
 func externalMCPCall(server, tool, id string) (assistantwire.CapabilityUsageKind, string, string) {
-	if tool == "" || !validName(server) || compat.IsMCPServer(server) || server == "persona-desktop" {
+	if tool == "" || !validName(server) || compat.IsMCPServer(server) || server == "persona-desktop" || server == "persona-agy" {
 		return "", "", id
 	}
 	return assistantwire.CapabilityMCPServer, server, id

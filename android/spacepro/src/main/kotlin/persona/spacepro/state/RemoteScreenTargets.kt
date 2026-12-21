@@ -27,7 +27,7 @@ data class RemoteScreenCredentials(
 object RemoteScreenTargets {
     /** An explicitly opened target wins; otherwise the target is hydrated from online [SpatialUiState.machines]. */
     fun resolve(state: SpatialUiState, machineId: String): RemoteScreenTarget? {
-        val machine = state.machines.firstOrNull { it.id == machineId }
+        val machine = state.machineById[machineId]
         val demo = state.workspaceMode == WorkspaceMode.Demo || state.remoteScreenCredentials?.demoMode == true
         if (machine != null && !demo && !machine.online) return null
         if (!demo && state.machines.isNotEmpty() && machine == null) return null
@@ -118,17 +118,21 @@ object RemoteScreenTargets {
 
     /**
      * The computer an "open Remote Screen" request shows. An explicit [requestedId] names it, and an unknown one never
-     * falls back to another computer. Without one: the computer already chosen (if still eligible), then [defaultMachine].
+     * falls back to another computer. Without one: the computer already chosen (if still eligible), then [defaultMachine]
+     * over the first-occurrence deduplicated machine roster.
      */
     fun machineForRequest(state: SpatialUiState, requestedId: String?): Machine? {
         if (requestedId != null) {
-            return state.machines.firstOrNull { it.id == requestedId }
+            return state.machineById[requestedId]
         }
         val isDemo = state.workspaceMode == WorkspaceMode.Demo || state.remoteScreenCredentials?.demoMode == true
         val active = state.activeRemoteScreenMachineId?.let { id ->
-            state.machines.firstOrNull { it.id == id && (isDemo || it.online) }
+            state.machineById[id]?.takeIf { isDemo || it.online }
         }
-        return active ?: defaultMachine(state.machines)
+        return active
+            ?: state.firstOnlineScreenSharingMachine
+            ?: state.firstOnlineMachine
+            ?: state.machineById.values.firstOrNull()
     }
 
     /** A hub without a pinned fingerprint, or reached on an origin the system trusts, needs no SPKI preflight. */

@@ -575,16 +575,12 @@ func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput)
 			a.ResumeTerminal = s.todos.takeResumeTerminal(t.ID, in.Reviewer, a.AskedAt)
 		}
 		a.WhyOwner, a.Options, a.OptionLeadsFull = in.Decision.WhyOwner, in.Decision.Options, in.Decision.OptionLeadsFull
-		if slices.ContainsFunc(a.Options, func(option DecisionOption) bool { return option.GrantsExecute }) {
+		if in.Check == "" && slices.ContainsFunc(a.Options, func(option DecisionOption) bool { return option.GrantsExecute }) {
 			a.Options = slices.Clone(a.Options)
-			a.OptionLeadsFull = slices.Clone(a.OptionLeadsFull)
-			prefix := i18n.T(l, "assistant-reports.decision_executes") + " "
+			offer := s.executionOffer(ctx, t)
 			for index, option := range a.Options {
 				if option.GrantsExecute {
-					a.Options[index].LeadsTo = prefix + option.LeadsTo
-					if index < len(a.OptionLeadsFull) && a.OptionLeadsFull[index] != "" {
-						a.OptionLeadsFull[index] = prefix + a.OptionLeadsFull[index]
-					}
+					a.Options[index].ExecutionPermission = offer
 				}
 			}
 		}
@@ -852,6 +848,9 @@ func (s *Service) userDecided(ctx context.Context, id string, askedAt time.Time)
 	_, _, err := s.updateSupervisionGuarded(ctx, id, nil, func(v *Supervision) bool {
 		if v.State != reviewNeedsUser {
 			return false
+		}
+		if n := len(v.Reviews); n > 0 && v.Reviews[n-1].DecisionKey != "" {
+			v.Reviews[n-1].OwnerResponseAt = time.Now().UTC()
 		}
 		v.State = ""
 		if v.Round > 0 {

@@ -47,7 +47,7 @@ func TestMeshRoutesAgainstSimplePaths(t *testing.T) {
 				if i == j || rng.IntN(4) == 0 {
 					continue
 				}
-				records[strconv.Itoa(i)].Neighbors = append(records[strconv.Itoa(i)].Neighbors, recNeighbor{strconv.Itoa(j), rng.IntN(4)})
+				records[strconv.Itoa(i)].Neighbors = append(records[strconv.Itoa(i)].Neighbors, recNeighbor{HubID: strconv.Itoa(j), RTTMS: rng.IntN(4)})
 			}
 		}
 		type path struct {
@@ -80,7 +80,7 @@ func TestMeshRoutesAgainstSimplePaths(t *testing.T) {
 				if visited[n.HubID] {
 					continue
 				}
-				back, ok := records[n.HubID].lists(id)
+				back, ok := recordLists(records[n.HubID], id)
 				if !ok {
 					continue
 				}
@@ -108,7 +108,7 @@ func TestMeshRoutesAgainstSimplePaths(t *testing.T) {
 			}
 		}
 	}
-	records := map[string]*hubRecord{"a": {HubID: "a", Neighbors: []recNeighbor{{"b", math.MaxInt}}}, "b": {HubID: "b", Neighbors: []recNeighbor{{"a", math.MaxInt}, {"c", math.MaxInt}}}, "c": {HubID: "c", Neighbors: []recNeighbor{{"b", math.MaxInt}}}}
+	records := map[string]*hubRecord{"a": {HubID: "a", Neighbors: []recNeighbor{{HubID: "b", RTTMS: math.MaxInt}}}, "b": {HubID: "b", Neighbors: []recNeighbor{{HubID: "a", RTTMS: math.MaxInt}, {HubID: "c", RTTMS: math.MaxInt}}}, "c": {HubID: "c", Neighbors: []recNeighbor{{HubID: "b", RTTMS: math.MaxInt}}}}
 	v := computeView(records["a"], records)
 	if v.rttTo("b") != math.MaxInt || v.rttTo("c") != math.MaxInt {
 		t.Fatal("overflowed a measured RTT")
@@ -138,7 +138,7 @@ func TestMeshSeenAndSnapshotRetention(t *testing.T) {
 	p := h.mesh.peers["other"]
 	meshNoError(t, s.SavePeer(t.Context(), p))
 	for i := range 64 {
-		r := &hubRecord{HubID: "other", Name: "office", Rev: int64(i), Neighbors: []recNeighbor{{"self", 1 + i%3}}, Endpoints: []string{"https://office.example.test"}}
+		r := &hubRecord{HubID: "other", Name: "office", Rev: int64(i), Neighbors: []recNeighbor{{HubID: "self", RTTMS: 1 + i%3}}, Endpoints: []string{"https://office.example.test"}}
 		h.meshRecord(nil, r)
 		h.flushPeerSeen(t.Context())
 	}

@@ -1,136 +1,16 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// fakeClaudeIn is a headless claude's stdin: it keeps the user messages written to it and answers the queue's
-// control requests as Claude Code 2.1.322 does (assistant_queue.go).
-type fakeClaudeIn struct {
-	p *assistantProc
-
-	mu       sync.Mutex
-	users    []fakeUserLine
-	controls []map[string]any
-	taken    map[string]bool // ids claude took in already: cancel_async_message answers cancelled false
-	sendNow  string          // the interrupt's send_now answer
-	refuse   string          // an error for every control request (a Claude Code without them)
-	// queueAtOnce: claude says it queued a user message before the write returns, as its reader may get the line
-	// before the writer goes on (assistant_round_hold_test.go).
-	queueAtOnce bool
-	failUsers   error                        // the write of every user message fails with it
-	onControl   func(request map[string]any) // runs before a control request is answered, no lock held
-}
-
-type fakeUserLine struct {
-	id   string
-	text string // the last text block: the user's words
-}
-
-func (f *fakeClaudeIn) Write(b []byte) (int, error) {
-	var m struct {
-		Type      string         `json:"type"`
-		UUID      string         `json:"uuid"`
-		RequestID string         `json:"request_id"`
-		Request   map[string]any `json:"request"`
-		Message   struct {
-			Content []map[string]any `json:"content"`
-		} `json:"message"`
-	}
-	if err := json.Unmarshal(b, &m); err != nil {
-		return 0, err
-	}
-	var answer *assistantControlResponse
-	f.mu.Lock()
-	switch m.Type {
-	case "user":
-		if err := f.failUsers; err != nil {
-			f.mu.Unlock()
-			return 0, err
-		}
-		text, _ := m.Message.Content[len(m.Message.Content)-1]["text"].(string)
-		f.users = append(f.users, fakeUserLine{id: m.UUID, text: text})
-		if f.queueAtOnce {
-			defer f.p.commandLifecycle(m.UUID, "queued")
-		}
-	case "control_request":
-		f.controls = append(f.controls, m.Request)
-		a := assistantControlResponse{RequestID: m.RequestID, Subtype: "success"}
-		switch {
-		case f.refuse != "":
-			a.Subtype, a.Error = "error", f.refuse
-		case m.Request["subtype"] == "cancel_async_message":
-			id, _ := m.Request["message_uuid"].(string)
-			a.Response, _ = json.Marshal(map[string]bool{"cancelled": !f.taken[id]})
-		case m.Request["subtype"] == "interrupt":
-			a.Response, _ = json.Marshal(map[string]any{"send_now": f.sendNow})
-		}
-		answer = &a
-	}
-	onControl := f.onControl
-	f.mu.Unlock()
-	if answer != nil {
-		if onControl != nil {
-			onControl(m.Request)
-		}
-		f.p.controlResponse(*answer)
-	}
-	return len(b), nil
-}
-
-func (f *fakeClaudeIn) Close() error { return nil }
-
-func (f *fakeClaudeIn) userLines() []fakeUserLine {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.users)
-}
-
-func (f *fakeClaudeIn) requests() []map[string]any {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.controls)
-}
-
-const queueTestID = "11111111-2222-3333-4444-555555555555"
-
-// queueTestProc is a busy Persona conversation on the CLI with texts written to it while it worked, each one queued
-// by claude.
-func queueTestProc(t *testing.T, texts ...string) (*Node, *assistantProc, *fakeClaudeIn) {
-	t.Helper()
-	n := assistantNode(t)
-	f := &fakeClaudeIn{taken: map[string]bool{}}
-	p := &assistantProc{id: queueTestID, agent: "claude", stdin: f, exited: make(chan struct{}), busy: true}
-	f.p = p
-	n.processes.Register(queueTestID, "", p)
-	for _, text := range texts {
-		writeQueued(t, n, p, f, text)
-	}
-	return n, p, f
-}
-
-// writeQueued writes text as assistantSend does and has claude queue it, through its stdout.
-func writeQueued(t *testing.T, n *Node, p *assistantProc, f *fakeClaudeIn, text string) {
-	t.Helper()
-	in := assistantInput{text: text, content: []map[string]any{{"type": "text", "text": "<snapshot>"}, {"type": "text", "text": text}}}
-	if err := p.writeInput(in); err != nil {
-		t.Fatal(err)
-	}
-	lines := f.userLines()
-	lifecycle(n, p, lines[len(lines)-1].id, "queued")
-}
-
-func lifecycle(n *Node, p *assistantProc, id, state string) {
-	n.readAssistant(p, strings.NewReader(`{"type":"command_lifecycle","command_uuid":"`+id+`","state":"`+state+`"}`+"\n"))
-}
 
 func queuedNow(p *assistantProc) []string {
 	p.mu.Lock()

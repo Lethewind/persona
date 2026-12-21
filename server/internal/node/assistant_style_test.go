@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -13,9 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
-
-// testToneCard stands for the manager's rendered tone card block (style_instructions); the node treats it as opaque.
-const testToneCard = "<tone-card name=\"Short\">\nKey points first, no greetings.\n</tone-card>"
 
 // The system layer is the policy, then the card after one blank line; without a card it is the policy byte for byte,
 // and an empty card leaves the execution fingerprint exactly as it was before the field existed.

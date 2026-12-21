@@ -15,6 +15,13 @@ const MethodHealthDeep = "assistant.health_deep"
 // HealthDeepMethod is the typed bus descriptor for MethodHealthDeep.
 var HealthDeepMethod = buswire.Method[buswire.None, HealthDeepReport]{Name: MethodHealthDeep}
 
+// MethodDebugGoroutineDump captures a bounded goroutine stack dump on the target manager over
+// the bus control lane so hub threshold-3 diagnostics attribute stalls to the stuck manager.
+const MethodDebugGoroutineDump = "assistant.debug.goroutine_dump"
+
+// DebugGoroutineDumpMethod is the typed bus descriptor for MethodDebugGoroutineDump.
+var DebugGoroutineDumpMethod = buswire.Method[buswire.None, GoroutineDumpResult]{Name: MethodDebugGoroutineDump}
+
 // PoolRole is which of a database's connection pools a PoolStatView describes (#18578).
 type PoolRole string
 
@@ -95,15 +102,56 @@ type HealthDeepReport struct {
 	DBReachable bool            `json:"db_reachable"`
 	DBError     HealthDBFailure `json:"db_error,omitempty"`
 	// DBErrorMessage is the database driver's own words for DBError, for a person reading the report.
-	DBErrorMessage                string         `json:"db_error_message,omitempty"`
-	Pools                         []PoolStatView `json:"pools"`
-	AgedIdleInTx                  int            `json:"aged_idle_in_tx"`
-	AgedIdleInTxRows              []IdleInTxView `json:"aged_idle_in_tx_rows,omitempty"`
-	DBPoolReentrantAcquireTotal   int64          `json:"db_pool_reentrant_acquire_total"`
-	DBPoolSaturatedTotal          int64          `json:"db_pool_saturated_total"`
-	DBLockWaiting                 int            `json:"db_lock_waiting"`
-	DBLockWaitRows                []LockWaitView `json:"db_lock_wait_rows,omitempty"`
-	DBLockNotAvailableTotal       int64          `json:"db_lock_not_available_total"`
-	ExtensionLeaseRenewAgeSeconds float64        `json:"extension_lease_renew_age_seconds"`
-	Timestamp                     time.Time      `json:"timestamp"`
+	DBErrorMessage                string                       `json:"db_error_message,omitempty"`
+	Pools                         []PoolStatView               `json:"pools"`
+	AgedIdleInTx                  int                          `json:"aged_idle_in_tx"`
+	AgedIdleInTxRows              []IdleInTxView               `json:"aged_idle_in_tx_rows,omitempty"`
+	DBPoolReentrantAcquireTotal   int64                        `json:"db_pool_reentrant_acquire_total"`
+	DBPoolSaturatedTotal          int64                        `json:"db_pool_saturated_total"`
+	DBLockWaiting                 int                          `json:"db_lock_waiting"`
+	DBLockWaitRows                []LockWaitView               `json:"db_lock_wait_rows,omitempty"`
+	DBLockNotAvailableTotal       int64                        `json:"db_lock_not_available_total"`
+	ExtensionLeaseRenewAgeSeconds float64                      `json:"extension_lease_renew_age_seconds"`
+	Breakers                      []BreakerSnapshot            `json:"breakers,omitempty"`
+	CapabilityDrift               *FleetCapabilityDriftSummary `json:"capability_drift,omitempty"`
+	Timestamp                     time.Time                    `json:"timestamp"`
+}
+
+// BreakerState is the closed wire state reported for a circuit breaker snapshot in deep health.
+type BreakerState string
+
+const (
+	BreakerClosed      BreakerState = "closed"
+	BreakerDegraded    BreakerState = "degraded"
+	BreakerHalfOpen    BreakerState = "half_open"
+	BreakerPaused      BreakerState = "paused"
+	BreakerQuarantined BreakerState = "quarantined"
+	BreakerOpen        BreakerState = "open"
+)
+
+// Valid reports whether s is a supported wire circuit breaker state.
+func (s BreakerState) Valid() bool {
+	switch s {
+	case BreakerClosed, BreakerDegraded, BreakerHalfOpen, BreakerPaused, BreakerQuarantined, BreakerOpen:
+		return true
+	default:
+		return false
+	}
+}
+
+// BreakerSnapshot is one read-only circuit breaker status entry in /api/v1/health/deep.
+type BreakerSnapshot struct {
+	Name   string       `json:"name"`
+	Scope  string       `json:"scope,omitempty"`
+	State  BreakerState `json:"state"`
+	Since  time.Time    `json:"since,omitzero"`
+	Reason string       `json:"reason,omitempty"`
+}
+
+// GoroutineDumpResult is returned by assistant.debug.goroutine_dump on the bus control lane.
+type GoroutineDumpResult struct {
+	Stack      string    `json:"stack"`
+	Goroutines int       `json:"goroutines"`
+	Truncated  bool      `json:"truncated,omitempty"`
+	CapturedAt time.Time `json:"captured_at"`
 }

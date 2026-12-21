@@ -106,10 +106,14 @@ func ApplyReviewChecks(doneWhen []string, criteria []db.TodoCriterion, checks []
 
 // CompleteReviewCriteriaError refuses an ordinary acceptance whose checks do not prove every current criterion.
 // Callers use it only for accepted/done reviews: cannot, cancelled, criteria-free tasks and the judge keep their rules.
+// It names every problem at once, so one corrected review can pass; a single problem reads as it always has.
 func CompleteReviewCriteriaError(doneWhen []string, checks []assistantwire.ReviewCheck) error {
 	if len(doneWhen) == 0 {
 		return nil
 	}
+	const everyCriterion = "supply exactly one met check with non-empty evidence for every criterion"
+	var problems []reviewCriteriaProblem
+	add := func(what, next string) { problems = append(problems, reviewCriteriaProblem{what, next}) }
 	matched := make([]int, len(doneWhen))
 	for i, check := range checks {
 		criterion := textfmt.Clip(textfmt.OneLine(check.Criterion), 200)
@@ -121,24 +125,48 @@ func CompleteReviewCriteriaError(doneWhen []string, checks []assistantwire.Revie
 		}
 		switch {
 		case matches == 0:
-			return fmt.Errorf("accepted: check %d names unknown current done_when %q; use the current criteria and exactly one met check with non-empty evidence for each; nothing was written", i+1, criterion)
+			add(fmt.Sprintf("check %d names unknown current done_when %q", i+1, criterion), "use the current criteria and exactly one met check with non-empty evidence for each")
 		case matches > 1:
-			return fmt.Errorf("accepted: check %d criterion %q matches more than one current done_when entry; nothing was written", i+1, criterion)
+			add(fmt.Sprintf("check %d criterion %q matches more than one current done_when entry", i+1, criterion), "")
 		case matched[at] != 0:
-			return fmt.Errorf("accepted: current done_when %q has duplicate checks; supply exactly one met check with non-empty evidence for every criterion; nothing was written", doneWhen[at])
+			add(fmt.Sprintf("current done_when %q has duplicate checks", doneWhen[at]), everyCriterion)
 		case !check.Met:
-			return fmt.Errorf("accepted: current done_when %q is not met; use rework for what is missing; nothing was written", doneWhen[at])
+			matched[at] = i + 1
+			add(fmt.Sprintf("current done_when %q is not met", doneWhen[at]), "use rework for what is missing")
 		case strings.TrimSpace(check.Evidence) == "" && len(check.Artifacts) == 0:
-			return fmt.Errorf("accepted: current done_when %q needs non-empty evidence; nothing was written", doneWhen[at])
+			matched[at] = i + 1
+			add(fmt.Sprintf("current done_when %q needs non-empty evidence", doneWhen[at]), "")
+		default:
+			matched[at] = i + 1
 		}
-		matched[at] = i + 1
 	}
 	for i, current := range doneWhen {
 		if matched[i] == 0 {
-			return fmt.Errorf("accepted: current done_when %q has no check; supply exactly one met check with non-empty evidence for every criterion; nothing was written", current)
+			add(fmt.Sprintf("current done_when %q has no check", current), everyCriterion)
 		}
 	}
-	return nil
+	switch len(problems) {
+	case 0:
+		return nil
+	case 1:
+		return fmt.Errorf("accepted: %s; nothing was written", problems[0].full())
+	}
+	parts := make([]string, len(problems))
+	for i, p := range problems {
+		parts[i] = fmt.Sprintf("(%d) %s", i+1, p.what)
+	}
+	return fmt.Errorf("accepted: %d problems, fix them all in one review: %s; %s (an unmet criterion is rework, not accepted); nothing was written",
+		len(problems), strings.Join(parts, "; "), everyCriterion)
+}
+
+// reviewCriteriaProblem is one reason an acceptance's checks fall short, and the next step when it is the only one.
+type reviewCriteriaProblem struct{ what, next string }
+
+func (p reviewCriteriaProblem) full() string {
+	if p.next == "" {
+		return p.what
+	}
+	return p.what + "; " + p.next
 }
 
 // ModelLedReviewCriteriaError relaxes 1:1 done_when repetition in model_led mode while still

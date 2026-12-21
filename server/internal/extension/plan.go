@@ -101,9 +101,9 @@ type packageMove struct {
 
 // planTools installs the command-line programs of the plan's packages (StepTools) before anything is committed: a
 // tool that does not install leaves the extension as it was. It answers the manifests it installed tools for.
-func (r *Registry) planTools(ctx context.Context, id, previewID, digest string, refs []PreviewRef, complete bool) ([]plannedRecord, error) {
+func (r *Registry) planTools(ctx context.Context, id, previewID, digest string, refs []PreviewRef, complete, autoHandoff bool) ([]plannedRecord, error) {
 	r.mu.Lock()
-	plans, err := r.validatePlan(ctx, id, previewID, digest, refs, complete)
+	plans, err := r.validatePlan(ctx, id, previewID, digest, refs, complete, autoHandoff)
 	r.mu.Unlock()
 	if err != nil {
 		return nil, nil // commitPlan says why
@@ -150,18 +150,26 @@ func (r *Registry) dropPlanTools(plans []plannedRecord) {
 
 // InstallPlan/UpgradePlan execute the complete confirmation, not a sequence of independently activated installs.
 func (r *Registry) InstallPlan(ctx context.Context, previewID, digest string, refs []PreviewRef, actor string) (*Extension, error) {
-	return r.applyPlan(ctx, "", previewID, digest, refs, actor, true)
+	return r.applyPlan(ctx, "", previewID, digest, refs, actor, true, false)
 }
 func (r *Registry) UpgradePlan(ctx context.Context, id, previewID, digest string, refs []PreviewRef, actor string) (*Extension, error) {
-	return r.applyPlan(ctx, id, previewID, digest, refs, actor, true)
+	return r.applyPlan(ctx, id, previewID, digest, refs, actor, true, false)
 }
 
-func (r *Registry) applyPlan(ctx context.Context, id, previewID, digest string, refs []PreviewRef, actor string, complete bool) (*Extension, error) {
-	tooled, err := r.planTools(ctx, id, previewID, digest, refs, complete)
+// AutoUpgradePlan is the unattended upgrade entry point. Besides the ordinary
+// digest and identity checks it enforces the explicit auto-handoff policy and
+// refuses a retained-slot collision instead of adopting another install's
+// slot or configuration.
+func (r *Registry) AutoUpgradePlan(ctx context.Context, id, previewID, digest string, refs []PreviewRef, actor string) (*Extension, error) {
+	return r.applyPlan(ctx, id, previewID, digest, refs, actor, true, true)
+}
+
+func (r *Registry) applyPlan(ctx context.Context, id, previewID, digest string, refs []PreviewRef, actor string, complete, autoHandoff bool) (*Extension, error) {
+	tooled, err := r.planTools(ctx, id, previewID, digest, refs, complete, autoHandoff)
 	if err != nil {
 		return nil, err
 	}
-	plans, main, err := r.commitPlan(ctx, id, previewID, digest, refs, complete)
+	plans, main, err := r.commitPlan(ctx, id, previewID, digest, refs, complete, autoHandoff)
 	if err != nil {
 		r.dropPlanTools(tooled)
 		return nil, err
@@ -194,7 +202,7 @@ func (r *Registry) applyPlan(ctx context.Context, id, previewID, digest string, 
 	return main, nil
 }
 
-func (r *Registry) commitPlan(ctx context.Context, id, previewID, digest string, refs []PreviewRef, complete bool) (plans []plannedRecord, main *Extension, err error) {
+func (r *Registry) commitPlan(ctx context.Context, id, previewID, digest string, refs []PreviewRef, complete, autoHandoff bool) (plans []plannedRecord, main *Extension, err error) {
 	unlock, err := r.beginOperation()
 	if err != nil {
 		return nil, nil, err
@@ -205,7 +213,7 @@ func (r *Registry) commitPlan(ctx context.Context, id, previewID, digest string,
 	}
 	r.expire()
 	r.mu.Lock()
-	plans, err = r.validatePlan(ctx, id, previewID, digest, refs, complete)
+	plans, err = r.validatePlan(ctx, id, previewID, digest, refs, complete, autoHandoff)
 	r.mu.Unlock()
 	if err != nil {
 		return nil, nil, &PlanError{"校验", err}
@@ -245,7 +253,7 @@ func (r *Registry) commitPlan(ctx context.Context, id, previewID, digest string,
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	// Recheck previews after callbacks; callbacks may read the registry, but no operation can update installed rows.
-	plans, err = r.validatePlan(ctx, id, previewID, digest, refs, complete)
+	plans, err = r.validatePlan(ctx, id, previewID, digest, refs, complete, autoHandoff)
 	if err != nil {
 		return nil, nil, &PlanError{"校验", err}
 	}
@@ -378,7 +386,7 @@ func (r *Registry) commitPlan(ctx context.Context, id, previewID, digest string,
 }
 
 // validatePlan is called with r.mu held. It validates the complete candidate graph and namespace before any write.
-func (r *Registry) validatePlan(ctx context.Context, id, previewID, digest string, refs []PreviewRef, complete bool) ([]plannedRecord, error) {
+func (r *Registry) validatePlan(ctx context.Context, id, previewID, digest string, refs []PreviewRef, complete, autoHandoff bool) ([]plannedRecord, error) {
 	main := r.previews[previewID]
 	if main == nil || !r.now().Before(main.ExpiresAt) {
 		return nil, errors.New("预览过期了，重新预览一次")
@@ -478,7 +486,11 @@ func (r *Registry) validatePlan(ctx context.Context, id, previewID, digest strin
 		row := Record{ID: m.ID, Source: SourceInstalled, Origin: pv.source.String(), Version: m.Version, Granted: m.Permissions, GrantedDigest: pv.Digest, Enabled: true, Config: json.RawMessage(`{}`), InstalledAt: r.now(), UpdatedAt: r.now()}
 		if pv.Upgrade {
 			if old != nil && (pv.builtinHandoff || old.Record.BuiltinPredecessor) {
-				if err := r.checkHandoffPreview(old, pv, requested); err != nil {
+				if autoHandoff && pv.builtinHandoff {
+					if err := r.checkAutoHandoffPreview(ctx, old, pv, requested); err != nil {
+						return nil, err
+					}
+				} else if err := r.checkHandoffPreview(old, pv, requested); err != nil {
 					return nil, err
 				}
 			}
@@ -564,6 +576,16 @@ func (r *Registry) validatePlan(ctx context.Context, id, previewID, digest strin
 				return nil, ErrIdentity
 			}
 		} else if row.NewInstallation || pv.builtinHandoff || r.yielding(old) {
+			if pv.builtinHandoff && autoHandoff {
+				// The unattended handoff only continues the live installation.
+				// An uninstalled retained slot may hold another generation's
+				// configuration; adopting it here would silently rebind the
+				// slot, so the automatic path fails closed and leaves the
+				// explicit restore/reinstall action to the owner.
+				if err := r.checkRetainedSlotCollision(ctx, &row); err != nil {
+					return nil, err
+				}
+			}
 			if err := r.prepareReinstall(ctx, &row); err != nil {
 				return nil, err
 			}

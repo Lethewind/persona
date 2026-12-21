@@ -5,6 +5,7 @@ import type { UIPlacementFormFactor } from "../../../lib/ui-placements-projectio
 import { uIPlacementID, type UIPlacementID, type UIPlacementScope } from "../../../lib/ui-placements-wire";
 import { COMPOSER_ACTIONS_REGION } from "../../chat/composer-actions-placements";
 import { COMPOSER_STATUS_BAR_REGION } from "../../chat/composer-status-bar-placements";
+import { MESSAGE_BACKGROUND_ACTIVITY } from "../../chat/message-process-blocks-placements";
 import { NAV_CONVERSATION_ROW_DIRECTION_BADGE, SIDEBAR_CONVERSATIONS_REGION } from "../../sidebar-placements";
 import { WORKBENCH_DOMAINS, WORKBENCH_REGIONS, type WorkbenchDomainId } from "../interface-layout-catalog";
 import {
@@ -139,7 +140,7 @@ export function reorderableOrderOf(resolved: ResolvedWorkbenchRegion) {
   const order: UIPlacementID[] = [];
   const adoptable: UIPlacementID[] = [];
   for (const entry of resolved.items) {
-    if (entry.item.hostProtected) continue;
+    if (entry.item.hostProtected || entry.item.id === MESSAGE_BACKGROUND_ACTIVITY) continue;
     if (entry.source !== "live" && entry.source !== "adoptable") continue;
     const pid = uIPlacementID(entry.item.id);
     order.push(pid);

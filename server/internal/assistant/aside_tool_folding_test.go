@@ -4,7 +4,6 @@ package assistant
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"slices"
 	"testing"
@@ -137,7 +136,7 @@ func TestAsideToolsListIsItsSourcesByteForByte(t *testing.T) {
 // no side start in flight the backfill's guess stands, and the same claim from that conversation still fails closed.
 func TestAsideStartKeepsBackfillOffItsNewConversation(t *testing.T) {
 	s := asideFoldingService(t, false)
-	hub, rows := s.hub, s.devs.(*fleetDevs).machines["server"].sessions
+	hub, rows := s.hub.(*fakeHub), s.devs.(*fleetDevs).machines["server"].sessions
 	listed := func(id string) assistantwire.MCPToolsReply {
 		rows = append(slices.Clone(rows), proto.Session{SessionID: id, Assistant: true})
 		s.devs.(*fleetDevs).setSessions("server", rows)
@@ -146,13 +145,10 @@ func TestAsideStartKeepsBackfillOffItsNewConversation(t *testing.T) {
 		return asideDiscovery(t, s, id, true)
 	}
 	var first assistantwire.MCPToolsReply
-	s.hub = &hubOver{Hub: hub, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
-		if p.Method != DeviceAssistantSend {
-			return hub.DeviceCall(ctx, p)
-		}
-		first = listed("side-new")
-		return json.Marshal(map[string]any{"session_id": "side-new"})
-	}}
+	hub.mu.Lock()
+	hub.beforeAssistantSend = func() { first = listed("side-new") }
+	hub.assistantAnswer = func(map[string]any) map[string]any { return map[string]any{"session_id": "side-new"} }
+	hub.mu.Unlock()
 	if _, err := s.Start(t.Context(), StartParams{Text: "who is blocked?", Origin: OriginAside, OriginRef: "main1"}); err != nil {
 		t.Fatal(err)
 	}

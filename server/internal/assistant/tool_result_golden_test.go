@@ -315,6 +315,7 @@ func TestGoldenTaskReviewResults(t *testing.T) {
 // ratchet does not admit (docs/server/architecture.md "The assistant root package"). The calls are spread over the
 // task's Agent s1 (7) and its subagent sub-1 (3), so neither comes near reportLimit.
 func TestGoldenReportToSupervisorResults(t *testing.T) {
+	needsBriefingModule(t) // the golden holds the queued answers of urgent:false, which need the module that lists them
 	r := newToolResults(t, "report_to_supervisor")
 	say := func(s *Service, session, args string) func(*testing.T) (string, error) {
 		return func(*testing.T) (string, error) { // what the Agent gets: nobody to receive it is no error (agentTool)
@@ -346,10 +347,8 @@ func TestGoldenReportToSupervisorResults(t *testing.T) {
 	r.run("urgent:false, the queue is full", say(s, "s1", `{"kind":"question","text":"One more","urgent":false}`))
 	briefingOn(s, false)
 	r.run("urgent:false, no briefing lists it", say(s, "s1", `{"kind":"question","text":"Another one","urgent":false}`))
-	r.run("an external wait without until", say(s, "sub-1", `{"kind":"progress","phase":"waiting","text":"Waiting for the build",`+
-		`"wait_state":{"waiting_on":"external","wait_target":{"ref":"the build"},"reason":"The build must finish"}}`))
-	r.run("findings on a task not started with multi_issue_report", say(s, "s1", `{"kind":"done","text":"Found one.","findings":`+
-		`[{"id":"logs","summary":"Missing detailed log","next":"Diagnose the missing log","source":"report#logs"}]}`))
+	r.run("an external wait without until", say(s, "sub-1", `{"kind":"progress","phase":"waiting","text":"Waiting for the build","wait_state":{"waiting_on":"external","wait_target":{"ref":"the build"},"reason":"The build must finish"}}`))
+	r.run("findings on a task not started with multi_issue_report", say(s, "s1", `{"kind":"done","text":"Found one.","findings":[{"id":"logs","summary":"Missing detailed log","next":"Diagnose the missing log","source":"report#logs"}]}`))
 	r.run("a subagent's done while its primary works", say(s, "sub-1", `{"kind":"done","text":"Sub-part finished"}`))
 	rs, _ := reportingWithTask(t)
 	agentTasksOn(t, rs)

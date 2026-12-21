@@ -36,6 +36,29 @@ type guidedPgStore struct {
 	compareErr    error
 	onSettingRead func(key string)
 	compareHook   func(key string, rev int64)
+	onPlanRead    func(id string)
+	afterClaim    func(changed bool, err error) // a started plan task's launch claim (standing revision checked)
+}
+
+func (s *guidedPgStore) TaskPlan(ctx context.Context, id string) (*db.TaskPlanRow, error) {
+	s.mu.Lock()
+	hook := s.onPlanRead
+	s.mu.Unlock()
+	if hook != nil {
+		hook(id)
+	}
+	return s.Store.TaskPlan(ctx, id)
+}
+
+func (s *guidedPgStore) EditStartedPlanTaskWithSettingRevision(ctx context.Context, id string, index int, key string, rev int64, edit func(json.RawMessage) (json.RawMessage, error)) (*db.TaskPlanRow, bool, error) {
+	row, changed, err := s.Store.EditStartedPlanTaskWithSettingRevision(ctx, id, index, key, rev, edit)
+	s.mu.Lock()
+	hook := s.afterClaim
+	s.mu.Unlock()
+	if hook != nil {
+		hook(changed, err)
+	}
+	return row, changed, err
 }
 
 func (s *guidedPgStore) Setting(ctx context.Context, key string, out any) (bool, error) {

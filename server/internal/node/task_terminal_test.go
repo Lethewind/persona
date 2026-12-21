@@ -1,19 +1,16 @@
+// Universal re-exec child entry for -test.run=^TestTaskTerminalFixtureProcess$; keep this file out of node_shard tags (Refs #33387).
 package node
 
 import (
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
-	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-const taskTerminalTestToken = "838e2748-4eee-46e2-9bcb-69bc5f760512"
 
 func TestTaskTerminalFixtureProcess(t *testing.T) {
 	if os.Getenv("PERSONA_TEST_IDLE_TASK_TERMINAL") == "1" {
@@ -21,30 +18,6 @@ func TestTaskTerminalFixtureProcess(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-}
-
-// The pane owns an idle foreground process. The package test runner may have
-// children from unrelated tests, which are live work to the real cleanup check.
-func idleTaskTerminalPID(t *testing.T) int {
-	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestTaskTerminalFixtureProcess$")
-	cmd.Env = append(os.Environ(), "PERSONA_TEST_IDLE_TASK_TERMINAL=1")
-	cmd.SysProcAttr = osproc.DetachedAttr()
-	input, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		input.Close()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		input.Close()
-		if err := cmd.Wait(); err != nil {
-			t.Error(err)
-		}
-	})
-	return cmd.Process.Pid
 }
 
 func taskTerminalFixture(t *testing.T) (*Node, *fakeHerdr, devicewire.TaskTerminal, string, string) {

@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && (!node_shard || node_assistant)
 
 package node
 
@@ -27,13 +27,6 @@ func writeGateScript(t *testing.T, body string) string {
 	return p
 }
 
-func resultText(r proto.ToolResult) string {
-	if len(r.Content) == 0 {
-		return ""
-	}
-	return r.Content[0].Text
-}
-
 // runGateScriptWithin runs the script and fails the test when it has not returned within limit (the result is then
 // left to the goroutine; the cleanup kills what the script started).
 func runGateScriptWithin(t *testing.T, ctx context.Context, script string, limit time.Duration) (proto.ToolResult, time.Duration) {
@@ -48,18 +41,6 @@ func runGateScriptWithin(t *testing.T, ctx context.Context, script string, limit
 		t.Fatalf("runGateScript still running after %v: a child holding the output pipe keeps the tool call", limit)
 		return proto.ToolResult{}, 0
 	}
-}
-
-// killPidFileAtCleanup kills the pid the script writes to pidFile when the test ends, even one that failed before
-// reading it.
-func killPidFileAtCleanup(t *testing.T, pidFile string) {
-	t.Cleanup(func() {
-		if b, err := os.ReadFile(pidFile); err == nil {
-			if pid, _ := strconv.Atoi(strings.TrimSpace(string(b))); pid > 0 {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
-			}
-		}
-	})
 }
 
 // leftoverPid reads the pid the script wrote down.

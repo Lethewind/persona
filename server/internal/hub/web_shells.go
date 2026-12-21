@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/webasset"
 )
 
 const (
@@ -193,7 +194,7 @@ func readWebShellCookie(r *http.Request) (ext, id string, ok bool) {
 }
 
 func webShellCookiePath(r *http.Request) string {
-	if p := forwardedPrefix(r); p != "" {
+	if p := webasset.ForwardedPrefix(r); p != "" {
 		return p + "/"
 	}
 	return "/"
@@ -208,7 +209,7 @@ func cleanShellRedirect(r *http.Request) string {
 		ep = "/"
 	}
 	ep = "/" + strings.TrimLeft(ep, "/")
-	if prefix := forwardedPrefix(r); prefix != "" {
+	if prefix := webasset.ForwardedPrefix(r); prefix != "" {
 		ep = prefix + ep
 	}
 	q := r.URL.Query()

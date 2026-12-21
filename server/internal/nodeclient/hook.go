@@ -103,6 +103,10 @@ func RunHook(ctx context.Context, args []string, stdin io.Reader, stdout io.Writ
 		ReportHook(ctx, input, HookPane(os.Getenv))
 		return
 	}
+	if blockedPersonadRPCBash(input) {
+		_, _ = stdout.Write(append(personadRPCDenyOutput(ctx), '\n'))
+		return
+	}
 	if err := persistAssistantShellPATH(input, os.Getenv); err != nil {
 		out, _ := json.Marshal(map[string]any{
 			"continue":   false,
@@ -184,7 +188,8 @@ func mentionsWord(s, word string) bool {
 	}
 	for _, seg := range segs {
 		for _, w := range seg.Words {
-			if w == word || filepath.Base(w) == word {
+			if w == word || filepath.Base(w) == word ||
+				strings.HasPrefix(w, "$") && strings.EqualFold(strings.Trim(w[1:], "{}"), word) {
 				return true
 			}
 		}

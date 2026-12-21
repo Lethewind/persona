@@ -1,0 +1,624 @@
+package permconfirm
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+// Revision hashes a canonical snapshot into a deterministic hex revision token.
+func Revision(v any) string {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+// FillTarget populates target identity fields on p from the resolved machine, launch, and runtime fit.
+func FillTarget(p *assistantwire.TaskPermissionPreview, machineID, machineEngine string, r assistantwire.ResolvedLaunchWire, fit models.StartAgent) {
+	p.Machine, p.RoleHandle = machineID, r.Preset
+	p.RoleLabel = cmp.Or(r.PresetDisplayName, r.Preset)
+	p.Launcher, p.Host = cmp.Or(r.LegacyLauncher, r.Runtime), cmp.Or(r.Host, machineEngine)
+	p.Agent, p.Model = fit.Agent, r.EffectiveModel()
+}
+
+// SameTarget reports whether two previews name the exact same effective mode and execution target.
+func SameTarget(a, b assistantwire.TaskPermissionPreview) bool {
+	return a.Effective == b.Effective && a.Machine == b.Machine && a.RoleHandle == b.RoleHandle &&
+		a.Launcher == b.Launcher && a.Agent == b.Agent && a.Host == b.Host &&
+		a.Model == b.Model && a.Workspace == b.Workspace
+}
+
+// MarkAgentManaged marks p as an engine-managed launch with no explicit permission override.
+func MarkAgentManaged(p *assistantwire.TaskPermissionPreview) {
+	p.Source, p.Requested, p.Effective, p.Reason = "native", "", "", ""
+}
+
+// IsNativeConfirmation reports whether fresh represents an unpinned native-default launch.
+func IsNativeConfirmation(fresh assistantwire.TaskPermissionPreview) bool {
+	return fresh.Source == "native" && fresh.Reason == "" && fresh.Requested == "" && fresh.Effective == ""
+}
+
+// PermissionWorkspace pins the resolved destination workspace path for confirmation.
+// When a non-"none" workspace is requested without a resolved path on the target machine,
+// it returns empty so callers treat the destination as unverified.
+func PermissionWorkspace(resolvedPath, resolvedMachine, taskMachine, cwd string, hasNonNoneWorkspace bool) string {
+	if resolvedPath != "" && resolvedMachine == taskMachine && proto.NodeAbs(resolvedPath) {
+		return resolvedPath
+	}
+	if hasNonNoneWorkspace {
+		return ""
+	}
+	return cwd
+}
+
+// SupportsConfirmedMode reports whether the host/launcher/agent combination supports
+// passing and enforcing mode explicitly. Terminal Claude takes an explicit permission flag.
+// Generic runtimes can degrade auto to bypass, and terminal Codex uses local config for modes
+// other than plan and bypass.
+func SupportsConfirmedMode(machineEngine string, launch assistantwire.ResolvedLaunchWire, fit models.StartAgent, mode string) bool {
+	if mode == "" || fit.Snapshot == "" || fit.Snapshot != fit.Agent || !fit.SupportsPermissionMode(mode) || fit.PermissionModes != 0 && !fit.PermissionModes.Has(mode) ||
+		proto.IsExternalLauncher(launch.LegacyLauncher) {
+		return false
+	}
+	host := cmp.Or(launch.Host, machineEngine)
+	terminal := models.IsTerminalLauncherSource(fit.Source, fit.Agent) &&
+		(host == "" || host == proto.EngineHerdrBoth || proto.IsEngineHost(host) && !proto.RuntimeEngine(host))
+	if mode == proto.ModeBypass {
+		return terminal && (fit.Agent == "claude" || fit.Agent == "codex" || fit.Agent == "agy") ||
+			fit.Agent == "agy" && (host == proto.HostAgy || host == "companion")
+	}
+	return fit.Agent == "claude" && !fit.AutoAccept && terminal
+}
+
+// TaskModeSource labels the configuration layer responsible for the resolved mode.
+func TaskModeSource(resolved assistantwire.ResolvedLaunchWire, fit models.StartAgent, mode, defaultPerm string) string {
+	switch resolved.Sources.Capability {
+	case "preset":
+		return "role"
+	case "space_default":
+		return "space"
+	case "model_config":
+		return "agent"
+	case "explicit":
+		return "explicit"
+	}
+	if !fit.AllowAll() && mode != "" && defaultPerm == mode {
+		return "global"
+	}
+	return "launcher"
+}
+
+// AgentManagedPermission reports whether a task carries no explicit or inherited permission
+// intent and may stay on the Agent's native default path.
+func AgentManagedPermission(ctx context.Context, modelSvc *models.Component, defaultPerm string, collabRolesOn, readonly bool, execDecisionID, capability, permission string, hasConfirmation bool, resolvedConfiguredMode, tier string) bool {
+	if readonly || execDecisionID != "" || capability != "" || permission != "" ||
+		hasConfirmation || defaultPerm != "" || resolvedConfiguredMode != "" {
+		return false
+	}
+	if tier != "" || collabRolesOn {
+		_, role, found, err := modelSvc.RolePolicy(ctx, tier)
+		if err != nil || !found || role.Readonly || role.PermissionMode != "" {
+			return false
+		}
+		for _, c := range role.Candidates {
+			if c.PermissionMode != "" {
+				return false
+			}
+		}
+	}
+	b, err := modelSvc.ResolveModel(ctx, "agent.new")
+	return err == nil && b.PermissionMode == ""
+}
+
+// BuildExecutionOffer derives the owner decision card execution permission offer from preview.
+func BuildExecutionOffer(preview assistantwire.TaskPermissionPreview, sessionID string, linkedAt time.Time, scope string) *assistantwire.TodoExecutionPermission {
+	offer := &assistantwire.TodoExecutionPermission{
+		Mode: cmp.Or(preview.Effective, preview.Requested, proto.ModeDefault), Source: preview.Source,
+		RoleLabel: preview.RoleLabel, RoleHandle: preview.RoleHandle, Machine: preview.Machine, Launcher: preview.Launcher,
+		Agent: preview.Agent, Host: preview.Host, Workspace: preview.Workspace, Reason: preview.Reason,
+		AllowedModes: preview.AllowedModes,
+	}
+	switch {
+	case preview.Source == "native":
+		// A new writable grant always needs a verifiable explicit mode.
+		offer.Reason, offer.AllowedModes = "unverified", []string{}
+	case offer.Mode == proto.ModePlan || offer.Reason == "readonly":
+		offer.Reason, offer.AllowedModes = "readonly", []string{}
+	case offer.Reason == "unsupported" && slices.Contains(offer.AllowedModes, proto.ModeDefault):
+		// A narrower alternative requires its own explicit selection.
+		offer.AllowedModes = []string{proto.ModeDefault}
+	case offer.Reason != "":
+		offer.AllowedModes = []string{}
+	}
+	offer.Revision = Revision([]any{preview.Revision, sessionID, linkedAt, scope})
+	return offer
+}
+
+// RefreshAskOptionOffers re-evaluates pending decision option permission offers against live settings.
+func RefreshAskOptionOffers(options []assistantwire.TodoDecisionOption, fetchOffer func() *assistantwire.TodoExecutionPermission) []assistantwire.TodoDecisionOption {
+	if !slices.ContainsFunc(options, func(o assistantwire.TodoDecisionOption) bool { return o.ExecutionPermission != nil }) {
+		return options
+	}
+	offer := fetchOffer()
+	cloned := slices.Clone(options)
+	for i, o := range cloned {
+		if o.ExecutionPermission != nil {
+			if offer == nil || offer.Workspace != o.ExecutionPermission.Workspace {
+				cloned[i].ExecutionPermission = &assistantwire.TodoExecutionPermission{Mode: proto.ModeDefault, Source: "device", Reason: "unverified", AllowedModes: []string{}}
+			} else {
+				cloned[i].ExecutionPermission = offer
+			}
+		}
+	}
+	return cloned
+}
+
+// CheckExecutionMode validates the owner-selected execution mode and offer revision against current settings.
+func CheckExecutionMode(ctx context.Context, ownerCard, byDefault bool, check, outsideID string, hasOption bool, grantsExecute bool, offer *assistantwire.TodoExecutionPermission, currentOffer func() *assistantwire.TodoExecutionPermission) (context.Context, error) {
+	mode := ExecutionMode(ctx)
+	if mode == "" {
+		if hasOption && offer != nil && ownerCard {
+			return ctx, ErrExecutionPermissionChanged
+		}
+		return ctx, nil
+	}
+	if !hasOption || !ownerCard || byDefault || check != "" || outsideID != "" {
+		return ctx, ErrExecutionPermissionChanged
+	}
+	if !grantsExecute || offer == nil {
+		return ctx, ErrExecutionPermissionChanged
+	}
+	revision := ExecutionRevision(ctx)
+	current := currentOffer()
+	if current == nil || revision == "" || revision != current.Revision || offer.Workspace != current.Workspace ||
+		!slices.Contains(current.AllowedModes, mode) {
+		return ctx, ErrExecutionPermissionChanged
+	}
+	return WithVerifiedOffer(ctx, current), nil
+}
+
+// ValidateExecutionGrant ensures a continuation task still matches the exact assignment approved on the card.
+func ValidateExecutionGrant(grant db.TodoDecisionRow, launcher, host, tier, cwd, runDir string, sameMachine bool, hasMachine bool, permission, capability string, wsNonNone, wsExisting bool, wsExistingPath string) error {
+	if grant.ExecutionWorkspace == "" || !proto.NodeAbs(grant.ExecutionWorkspace) ||
+		grant.ExecutionLauncher == "" || grant.ExecutionAgent == "" ||
+		launcher != "" && launcher != grant.ExecutionLauncher ||
+		host != "" && host != grant.ExecutionHost ||
+		tier != "" && tier != grant.ExecutionRole ||
+		cwd != grant.ExecutionWorkspace || runDir != grant.ExecutionWorkspace ||
+		hasMachine && !sameMachine ||
+		permission != "" && permission != grant.ExecutionMode ||
+		capability != "" && capability != dispatchcap.ModeRequiredCeiling(grant.ExecutionMode) {
+		return ErrExecutionPermissionChanged
+	}
+	if wsNonNone && (!wsExisting || wsExistingPath != grant.ExecutionWorkspace) {
+		return ErrExecutionPermissionChanged
+	}
+	return nil
+}
+
+// ValidateExecutionStart verifies a continuation launch against its recorded owner decision grant.
+func ValidateExecutionStart(readonly bool, permission, machineID, machineEngine, taskMachine, execDecisionID string, launch assistantwire.ResolvedLaunchWire, fit models.StartAgent, grant db.TodoDecisionRow, grantOK bool) error {
+	if !SupportsConfirmedMode(machineEngine, launch, fit, permission) || readonly ||
+		machineID != taskMachine || launch.Capability == "readonly" || launch.LegacyMode != permission {
+		return ErrExecutionPermissionChanged
+	}
+	if !grantOK || grant.ID != execDecisionID || grant.ExecutionMode != permission || grant.ExecutionRole != launch.Preset ||
+		grant.ExecutionLauncher != cmp.Or(launch.LegacyLauncher, launch.Runtime) || grant.ExecutionAgent != fit.Agent ||
+		grant.ExecutionHost != cmp.Or(launch.Host, machineEngine) {
+		return ErrExecutionPermissionChanged
+	}
+	return nil
+}
+
+// CheckStartPreconditions rejects deferred starts or drifted confirmed permissions before dispatch.
+func CheckStartPreconditions(deferred bool, p *assistantwire.TaskPermissionPreview, permission string, callerPermission *string) error {
+	if deferred {
+		return ErrExecutionPermissionChanged
+	}
+	if p != nil {
+		if p.Reason != "" && !ownerConfirmed(*p) || p.Revision == "" || p.Effective == "" || permission != p.Effective ||
+			callerPermission == nil || *callerPermission != p.Effective {
+			return ErrExecutionPermissionChanged
+		}
+	}
+	return nil
+}
+
+// ValidateTaskPermissionStart verifies that a confirmed plan task still matches its resolved start target.
+func ValidateTaskPermissionStart(p *assistantwire.TaskPermissionPreview, readonly bool, permission, machineID, machineEngine, workspace, backendHost string, r assistantwire.ResolvedLaunchWire, fit models.StartAgent) error {
+	if p == nil {
+		return nil
+	}
+	actual := assistantwire.TaskPermissionPreview{}
+	FillTarget(&actual, machineID, machineEngine, r, fit)
+	actual.Effective, actual.Workspace = permission, workspace
+	if p.Revision == "" || p.Reason != "" && !ownerConfirmed(*p) || p.Effective == "" || !SameTarget(*p, actual) || !slices.Contains(p.AllowedModes, permission) ||
+		backendHost != "" && backendHost != p.Host {
+		return ErrExecutionPermissionChanged
+	}
+	if p.Effective == proto.ModePlan {
+		if !fit.SupportsPermissionMode(proto.ModePlan) || !models.StartTakesModes(fit.Agent) || fit.Snapshot == "" {
+			return ErrExecutionPermissionChanged
+		}
+		return nil
+	}
+	if readonly || r.Capability == "readonly" || r.LegacyMode != permission ||
+		!SupportsConfirmedMode(machineEngine, r, fit, permission) && !(ownerConfirmed(*p) && fit.SupportsPermissionMode(permission)) {
+		return ErrExecutionPermissionChanged
+	}
+	return nil
+}
+
+// CheckLaunchParams verifies that final launch parameters preserve the confirmed cwd and permission mode.
+func CheckLaunchParams(execDecisionID string, p *assistantwire.TaskPermissionPreview, sourceCwd, taskPerm string, params map[string]any) error {
+	if execDecisionID != "" && (params["cwd"] != sourceCwd || params["permission_mode"] != taskPerm) {
+		return ErrExecutionPermissionChanged
+	}
+	if p != nil && (params["cwd"] != p.Workspace || params["permission_mode"] != p.Effective) {
+		return ErrExecutionPermissionChanged
+	}
+	return nil
+}
+
+// EvaluateResolvedPermission finishes previewTaskPermission once machine, launch, and runtime fit are resolved.
+func EvaluateResolvedPermission(
+	p *assistantwire.TaskPermissionPreview,
+	machineID, machineEngine string,
+	r assistantwire.ResolvedLaunchWire,
+	fit models.StartAgent,
+	readonly, taskReadonly bool,
+	taskPerm, taskCap, execDecisionID, permSource, requested, defaultPerm string,
+	callerPerm *string,
+	taskPermissionFn func() string,
+	agentManagedFn func() bool,
+) {
+	if readonly || taskReadonly || r.Capability == "readonly" || r.LegacyMode == proto.ModePlan || dispatchcap.IsPlanCapability(taskCap) {
+		p.Effective, p.Source = proto.ModePlan, "explicit"
+		if requested != "" && requested != proto.ModePlan {
+			p.Reason = "readonly"
+			return
+		}
+		p.Requested = proto.ModePlan
+		if !fit.SupportsPermissionMode(proto.ModePlan) || !models.StartTakesModes(fit.Agent) {
+			p.Reason = "unsupported"
+			return
+		}
+		p.AllowedModes, p.Reason = []string{proto.ModePlan}, ""
+		return
+	}
+	mode := cmp.Or(taskPerm, dispatchcap.TaskWorkspaceMode(taskCap, r, callerPerm, false), r.ConfiguredLegacyMode())
+	if mode == "" {
+		mode = dispatchcap.TaskDefault(fit, false, "", "", nil)
+		if mode == "" {
+			mode = taskPermissionFn()
+		}
+	}
+	p.Requested, p.Source = mode, TaskModeSource(r, fit, mode, defaultPerm)
+	if execDecisionID != "" {
+		p.Source = permSource
+	} else if requested != "" {
+		p.Source = "once"
+	}
+	for _, candidate := range []string{proto.ModeDefault, "acceptEdits", "auto", proto.ModeBypass} {
+		if execDecisionID != "" && candidate != mode ||
+			taskCap == "workspace" && dispatchcap.ModeRequiredCeiling(candidate) == "full" {
+			continue
+		}
+		if SupportsConfirmedMode(machineEngine, r, fit, candidate) {
+			p.AllowedModes = append(p.AllowedModes, candidate)
+		}
+	}
+	if !slices.Contains(p.AllowedModes, mode) {
+		if agentManagedFn() {
+			MarkAgentManaged(p)
+			return
+		}
+		p.Reason = "unsupported"
+		return
+	}
+	p.Effective, p.Reason = mode, ""
+}
+
+// UnverifiedPreview builds an unverified preview for a task whose target cannot be verified ahead of start.
+func UnverifiedPreview(title, prompt, machine, cwd string, workspace any, launcher, runDir, requested string, rolePipeline any) assistantwire.TaskPermissionPreview {
+	return assistantwire.TaskPermissionPreview{
+		Requested: requested, Reason: "unverified", Machine: machine,
+		Launcher: launcher, Workspace: runDir, AllowedModes: []string{},
+		Revision: Revision([]any{title, prompt, machine, cwd, workspace, launcher, requested, rolePipeline}),
+	}
+}
+
+// BlockDependents propagates deferred status across after/part_of links and returns (readyCount, blockedCount).
+func BlockDependents(previews []assistantwire.TaskPermissionPreview, afters [][]string, partOfs, reservedIDs, reuseIDs []string) (readyCount, blockedCount int) {
+	dependents := make(map[string][]int)
+	var blocked []int
+	for i, preview := range previews {
+		if preview.Revision == "" && preview.Reason == "" {
+			continue
+		}
+		readyCount++
+		if preview.Reason != "" {
+			blocked = append(blocked, i)
+		} else {
+			for _, id := range afters[i] {
+				if trimmed := strings.TrimSpace(id); trimmed != "" {
+					dependents[trimmed] = append(dependents[trimmed], i)
+				}
+			}
+			if parent := strings.TrimSpace(partOfs[i]); parent != "" {
+				dependents[parent] = append(dependents[parent], i)
+			}
+		}
+	}
+	for len(blocked) > 0 {
+		idx := blocked[0]
+		blocked = blocked[1:]
+		blockedCount++
+		readyCount--
+		for _, id := range []string{reservedIDs[idx], reuseIDs[idx]} {
+			if id == "" {
+				continue
+			}
+			for _, dep := range dependents[id] {
+				if previews[dep].Reason != "" {
+					continue
+				}
+				previews[dep].Reason = "blocked_dependency"
+				blocked = append(blocked, dep)
+			}
+		}
+	}
+	return readyCount, blockedCount
+}
+
+// RewriteSkippedIntraPlanDeps rebinds or drops intra-plan After and PartOf references pointing
+// to skipped tasks' reserved IDs so downstream tasks never wait on uncreated tasks.
+func RewriteSkippedIntraPlanDeps(
+	n int,
+	skipped func(int) bool,
+	reservedID func(int) string,
+	coveredTodoID func(int) string,
+	partOf func(int) string,
+	setPartOf func(int, string),
+	after func(int) []string,
+	setAfter func(int, []string),
+) {
+	if n == 0 {
+		return
+	}
+	replacements := map[string]string{}
+	for i := range n {
+		if !skipped(i) {
+			continue
+		}
+		res := strings.TrimSpace(reservedID(i))
+		if res == "" {
+			continue
+		}
+		replacements[res] = coveredTodoID(i)
+	}
+	if len(replacements) == 0 {
+		return
+	}
+	for i := range n {
+		if skipped(i) {
+			continue
+		}
+		if po := strings.TrimSpace(partOf(i)); po != "" {
+			if rep, ok := replacements[po]; ok {
+				setPartOf(i, rep)
+			}
+		}
+		deps := after(i)
+		if len(deps) == 0 {
+			continue
+		}
+		next := make([]string, 0, len(deps))
+		seen := make(map[string]bool, len(deps))
+		for _, id := range deps {
+			trimmed := strings.TrimSpace(id)
+			if trimmed == "" {
+				continue
+			}
+			if rep, ok := replacements[trimmed]; ok {
+				if rep == "" || seen[rep] {
+					continue
+				}
+				seen[rep] = true
+				next = append(next, rep)
+				continue
+			}
+			if seen[trimmed] {
+				continue
+			}
+			seen[trimmed] = true
+			next = append(next, trimmed)
+		}
+		setAfter(i, next)
+	}
+}
+
+type planPermissionConflict struct {
+	review assistantwire.PlanPermissionReview
+}
+
+func (e *planPermissionConflict) Error() string {
+	return i18n.ErrEnglish("assistant-tasks.review_permissions").Error()
+}
+
+func samePreviewSlice(a, b []assistantwire.TaskPermissionPreview) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		pa, pb := a[i], b[i]
+		if len(pa.AllowedModes) == 0 && len(pb.AllowedModes) == 0 {
+			pa.AllowedModes, pb.AllowedModes = nil, nil
+		}
+		if ownerConfirms(pa, pb) {
+			pa.Source = pb.Source // the owner's confirmation marks the row it confirms, nothing else differs
+		}
+		if !reflect.DeepEqual(pa, pb) {
+			return false
+		}
+	}
+	return true
+}
+
+// CheckConfirmedReview refuses a plan start whose submitted preview drifted from the fresh review
+// or still has blocked rows when startReadyOnly is false or nothing is ready.
+func CheckConfirmedReview(submitted, fresh []assistantwire.TaskPermissionPreview, readyCount, blockedCount int, startReadyOnly bool) error {
+	ready, blocked := readyCount, blockedCount
+	for i := range min(len(submitted), len(fresh)) {
+		if ownerConfirms(submitted[i], fresh[i]) {
+			ready, blocked = ready+1, blocked-1
+		}
+	}
+	if !samePreviewSlice(submitted, fresh) || blocked > 0 && (!startReadyOnly || ready == 0) {
+		return &planPermissionConflict{review: assistantwire.PlanPermissionReview{
+			Permissions: fresh, ReadyCount: readyCount, BlockedCount: blockedCount,
+		}}
+	}
+	return nil
+}
+
+// ConflictReview extracts the fresh PlanPermissionReview when err is a permission preview conflict.
+func ConflictReview(err error) (*assistantwire.PlanPermissionReview, bool) {
+	var conflict *planPermissionConflict
+	if errors.As(err, &conflict) {
+		review := conflict.review
+		return &review, true
+	}
+	return nil, false
+}
+
+// FindContinuationDecision matches an execute-granting decision card recorded after linkedAt and before scopeAt.
+func FindContinuationDecision(decisions []db.TodoDecisionRow, todoID, decisionID, machineID, sessionID, askDecisionPrefix string, linkedAt, scopeAt time.Time) (db.TodoDecisionRow, bool) {
+	if decisionID == "" || linkedAt.IsZero() {
+		return db.TodoDecisionRow{}, false
+	}
+	for _, decision := range decisions {
+		if decision.ID != decisionID || decision.TodoID != todoID || !decision.GrantsExecute || decision.Source != db.DecisionCard ||
+			decision.SourceMachine != machineID || decision.SourceSession != sessionID ||
+			!decision.CreatedAt.After(linkedAt) || decision.CreatedAt.After(scopeAt) {
+			continue
+		}
+		if stamp, ok := strings.CutPrefix(decision.SourceMessage, askDecisionPrefix); ok {
+			asked, err := time.Parse(time.RFC3339Nano, stamp)
+			return decision, err == nil && asked.After(linkedAt) && !asked.After(decision.CreatedAt)
+		}
+		return db.TodoDecisionRow{}, false
+	}
+	return db.TodoDecisionRow{}, false
+}
+
+// ContinuationPermissionAllowed reports whether a provider-switch continuation stays within
+// its predecessor's permission rank or matches a verified owner execute grant.
+func ContinuationPermissionAllowed(source, target string, predPlanReadonly, targetReadonly, ownerWritableApproval bool, predMachine, targetMachine string, grantOK bool, grant db.TodoDecisionRow) bool {
+	source = cmp.Or(source, "default")
+	target = strings.TrimSpace(target)
+	if (target == "" && !targetReadonly) || taskapp.PermissionRank(target, targetReadonly) <= taskapp.PermissionRank(source, predPlanReadonly) {
+		return true
+	}
+	if targetMachine == predMachine && ownerWritableApproval && predPlanReadonly && !targetReadonly {
+		return true
+	}
+	if !targetReadonly && grantOK && target == cmp.Or(grant.ExecutionMode, proto.ModeDefault) &&
+		(grant.ExecutionMode == "" || targetMachine == grant.SourceMachine) {
+		return true
+	}
+	return false
+}
+
+// SessionUnresolvedApproval reports whether c has an unresolved approval or pending interaction.
+func SessionUnresolvedApproval(c proto.Session, pending []proto.Interaction) bool {
+	if c.PendingInteractions > 0 || c.Status == proto.StatusBlocked {
+		return true
+	}
+	if c.MachineID != "" && c.SessionID != "" {
+		for _, ix := range pending {
+			if ix.MachineID == c.MachineID && ix.SessionID == c.SessionID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// PredecessorModel chooses the effective model label for a predecessor agent.
+func PredecessorModel(sess proto.Session, planModel string) string {
+	requested := ""
+	if sess.RequestedModel != nil {
+		requested = *sess.RequestedModel
+	}
+	return strings.TrimSpace(cmp.Or(requested, planModel, sess.Model))
+}
+
+// PredecessorLauncher chooses the effective launcher label for a predecessor agent.
+func PredecessorLauncher(hasSess bool, sess proto.Session, planLauncher, agentName string) string {
+	if hasSess && sess.Launcher != "" {
+		return sess.Launcher
+	}
+	if planLauncher != "" {
+		return planLauncher
+	}
+	if hasSess && sess.Agent != "" {
+		return sess.Agent
+	}
+	if agentName != "" {
+		return agentName
+	}
+	return "claude"
+}
+
+// PredecessorAgentKind chooses the effective agent kind for a predecessor agent.
+func PredecessorAgentKind(hasSess bool, sess proto.Session, agentName string) string {
+	if hasSess && sess.Agent != "" {
+		return sess.Agent
+	}
+	if agentName != "" {
+		return agentName
+	}
+	return "claude"
+}
+
+// PredecessorCwd chooses the working directory for a predecessor agent.
+func PredecessorCwd(hasSess bool, sess proto.Session, agentCwd string) string {
+	if hasSess && sess.Cwd != "" {
+		return sess.Cwd
+	}
+	return agentCwd
+}
+
+// PredecessorPermission chooses the effective permission mode for a predecessor agent.
+func PredecessorPermission(hasSess bool, sess proto.Session, planPerm string, planReadonly bool) string {
+	if hasSess {
+		if m := strings.TrimSpace(sess.PermissionMode); m != "" {
+			return m
+		}
+	}
+	if planPerm != "" {
+		return planPerm
+	}
+	if planReadonly {
+		return "plan"
+	}
+	return ""
+}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 func TestClientHelloMetadata(t *testing.T) {
@@ -158,6 +159,40 @@ func TestWSLegacyAndNegotiation(t *testing.T) {
 	readCtx := conn.CloseRead(ctx)
 	if err := conn.Ping(readCtx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestClientHelloDowngradeRejected(t *testing.T) {
+	h := newTestHub(t)
+	s := httptest.NewServer(h.routes())
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, s.URL+"/api/v1/ws?token="+h.cfg.Token+"&client_protocol=2&min_hub_protocol=1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"client_hello","platform":"android","client_protocol":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	var frame struct{ Type, Code string }
+	for frame.Type != "error" { // skips the handshake hello frame
+		if err := wsjson.Read(ctx, conn, &frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if frame.Code != "app_too_old" {
+		t.Fatalf("downgrade code: %v", frame)
+	}
+	if _, _, err := conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+		t.Fatalf("wanted policy close: %v", err)
+	}
+	h.apps.mu.Lock()
+	polluted := len(h.apps.byCred) + len(h.apps.pending)
+	h.apps.mu.Unlock()
+	if polluted != 0 {
+		t.Fatalf("rejected hello recorded client_apps: %d", polluted)
 	}
 }
 

@@ -119,7 +119,7 @@ services:
     image: ${PERSONA_IMAGE-${JARVIS_IMAGE:-}}
     restart: unless-stopped
     init: true
-    stop_grace_period: 15s
+    stop_grace_period: ${PERSONA_MANAGER_STOP_GRACE:-30s}
     command: ["supervise", "--manager-only", "--hub", "http://edge:18660"]
     # Non-root bubblewrap uses a nested user namespace, not host CAP_SYS_ADMIN.
     # See docs/operations/docker.md "Extension sandboxes" for host kernel requirements.
@@ -144,6 +144,7 @@ services:
       JARVIS_IMAGE: ${PERSONA_IMAGE-${JARVIS_IMAGE:-}}
       PERSONA_NODE_PACKAGES: ${PERSONA_NODE_PACKAGES:-}
       PERSONA_SPLIT_PROGRAMS: ${PERSONA_SPLIT_PROGRAMS:-}
+      PERSONA_MANAGER_STOP_WAIT_SECONDS: ${PERSONA_MANAGER_STOP_WAIT_SECONDS:-}
     volumes:
       - ./data:/home/persona/.persona
       - ./data:/home/jarvis/.jarvis

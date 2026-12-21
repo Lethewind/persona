@@ -1,3 +1,5 @@
+//go:build !node_shard || node_t3codebridge
+
 package node
 
 import (

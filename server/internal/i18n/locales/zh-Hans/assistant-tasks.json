@@ -1,4 +1,5 @@
 {
+  "review_permissions": "请先核对这些任务的权限，再启动。",
   "result_waiting": "结果已准备好。你刚给 Agent 发过消息，结果会稍后发回。",
   "result_owner_only": "只有本人可以发回任务结果。",
   "result_id_required": "请选择当前可发送的结果。",
@@ -90,8 +91,8 @@
   "readonly_overlap_closed": "待办 {todo} 是已关闭的只读调查，其任务说明已封存，不能再用 task_scope 修改。在未获得所有者批准前，不要自动派发或用 agent_start 将只读调查直接升级为可写任务。请用 task_plan 规划一个独立的可写任务，在 distinct_from 中写明 {todo} 及原因（若 {todo} 上尚无所有者决定记录，请同时设置 owner_step=\"irreversible\"，让所有者在「开始」卡片上批准并启动）。未派发任何任务。",
   "plan_launcher_unsupported": "{machine} 上的 {launcher} 运行 {agent}，无法提供初始计划阶段，因此没有启动任何 Agent。请改用支持 plan 模式的 Claude Code 或 Codex 启动器，或省略 capability=plan、改用 capability=workspace 进行不强制先出计划的可写启动。这台电脑支持 plan 的启动器：{launchers}",
   "readonly_alias_blocked": "{machine} 上的 {launcher} 启动参数阻止了 {agent} 强制只读，未启动任何 Agent。请选择支持强制只读的启动器：{launchers}",
-  "readonly_role_alias_blocked": "{machine} 上的 {launcher} 启动参数阻止了 {agent} 强制只读，未启动任何 Agent。请选择支持强制只读的协作角色。",
-  "readonly_role_unsupported": "{machine} 上的 {agent} 无法强制只读，未启动任何 Agent。请选择支持强制只读的协作角色。",
+  "readonly_role_alias_blocked": "{machine} 上的 {launcher} 启动参数阻止了 {agent} 强制只读，未启动任何 Agent。可以把任务规划成可写（readonly false），或选择其 Agent 能强制只读的协作角色，例如运行 Claude Code 或 Codex 的角色。",
+  "readonly_role_unsupported": "{machine} 上的 {agent} 无法强制只读，未启动任何 Agent。可以把任务规划成可写（readonly false），或选择其 Agent 能强制只读的协作角色，例如运行 Claude Code 或 Codex 的角色。",
   "readonly_launcher_unsupported": "{machine} 上的 {launcher} 启动的是 {agent}，它没有只读模式，所以这个只读任务被拒绝：没有启动任何 Agent，也不会改用别的启动器。可以把它规划成可写任务（readonly false），或用这台电脑上 Claude Code 或 Codex 的启动器以只读方式规划：{launchers}",
   "readonly_launcher_unsupported_dispatch": "{machine} 上的 {launcher} 运行 {agent}，无法在工具执行前强制只读，因此没有启动任何 Agent，也不会改用别的启动器。请选用能强制只读的 Claude Code 或 Codex 启动器：{launchers}。如果调用方上限允许写入，请改用 capability=workspace 而不是 readonly。",
   "start_identity_conflict": "启动响应未确认所请求电脑上的会话身份。",
@@ -202,7 +203,7 @@
   "placement_hit_capability_mismatch": "缺少能力 {capability}",
   "placement_hit_dedicated_machine": "专用电脑（仅限能力：{capabilities}）",
   "placement_hit_assistant_workspace": "目录为助手工作区",
-  "placement_directory_missing": "{machine} 上的工作目录 {directory} 不存在。",
+  "placement_directory_missing": "{machine} 上的工作目录 {directory} 不存在，任务没有规划。repositories_list 可以查看这台电脑上已知的目录；workspace \"scratch\" 会在那台电脑上使用临时目录。",
   "placement_directory_unknown": "无法检查 {machine} 上的工作目录 {directory}。",
   "placement_hit_directory_missing": "目录不存在",
   "placement_hit_directory_unknown": "无法检查目录",
@@ -232,5 +233,11 @@
   "placement_auto_selected_hub": "自动选机（没有其他可用电脑在线，回退到运行 Persona 服务器的电脑）：{headroom}",
   "placement_auto_selected_bare": "自动选机",
   "placement_auto_selected_hub_bare": "自动选机（没有其他可用电脑在线，回退到运行 Persona 服务器的电脑）",
-  "auto_machine_local_bound": "这个任务绑定了本机目录、工作区或终端窗格，无法切换为自动选机。"
+  "auto_machine_local_bound": "这个任务绑定了本机目录、工作区或终端窗格，无法切换为自动选机。",
+  "placement_hit_manifest_unavailable": "尚未获取到节点能力清单",
+  "placement_hit_cli_missing": "缺少所需 CLI {required}",
+  "placement_hit_cli_version_mismatch": "CLI 版本 {actual} 不满足 {required}",
+  "placement_hit_repo_missing": "缺少所需代码仓库 {required}",
+  "placement_hit_egress_mismatch": "网络出口 {actual} 不匹配要求的 {required}",
+  "placement_hit_skill_fingerprint_mismatch": "共享技能指纹 {actual} 不匹配要求的 {required}"
 }

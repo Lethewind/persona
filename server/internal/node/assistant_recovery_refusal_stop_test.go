@@ -1,9 +1,10 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -34,17 +35,6 @@ func refusalReplyLine(extra, text, stop string) string {
 	return `{"type":"assistant","uuid":"e","parentUuid":"r1","timestamp":"2026-01-01T12:00:02Z","isSidechain":false,` + extra +
 		`"message":{"id":"m-e","model":"<synthetic>","role":"assistant",` + stop +
 		`"usage":{"input_tokens":0,"output_tokens":0},"content":[{"type":"text","text":"` + text + `"}]}}`
-}
-
-// writeRefusalTranscript puts lines as conversation id's transcript on n.
-func writeRefusalTranscript(t *testing.T, n *Node, id string, lines ...string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), id+".jsonl")
-	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	n.paths[id] = path
-	return path
 }
 
 func TestAssistantRecoversARefusalStopWithoutFallback(t *testing.T) {

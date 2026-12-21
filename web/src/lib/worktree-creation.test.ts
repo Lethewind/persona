@@ -7,7 +7,7 @@ import { setRosterDefault } from "./manager-choice";
 import { creationSession, creationBody, createdWorkspace, openChildWorktree, unsupportedWorktreeParent, type CreationDraft } from "./worktree-creation";
 import { onOpenNewWorktree, type WorktreePrepare, type WorktreeRequest } from "./worktree";
 
-vi.mock("./workspace-catalog", () => ({ refreshWorkspaceCatalog: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("./workspace-catalog-more", () => ({ refreshWorkspaceCatalog: vi.fn().mockResolvedValue(undefined) }));
 
 const prepared: WorktreePrepare = { root: "/projects/demo", repoName: "Demo", path: "/worktrees", branch: "feature/current",
   composer: { project: "Demo", base_ref: "origin/main", refs: ["origin/main", "feature/existing"], presets: [{ id: "small", name: "Web", directories: ["web"] }],

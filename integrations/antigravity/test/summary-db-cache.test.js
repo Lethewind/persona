@@ -56,7 +56,7 @@ test('100 cached reads open and scan the database once and reuse parsed rows', (
         ['file:///workspace/demo', 'file:///workspace/demo-12'])
       for (let i = 0; i < 99; i++) assert.equal(store.states(), first, 'unchanged signature returns the same Map')
       assert.deepEqual(store.stats, {
-        opens: 1, closes: 0, fullScans: 1, pointLookups: 0, cacheHits: 99, reopens: 0, probes: 0, modeReads: 0,
+        opens: 1, closes: 0, fullScans: 1, pointLookups: 0, cacheHits: 99, reopens: 0, probes: 0, modeReads: 0, contextReads: 0,
       })
     } finally {
       store.close()

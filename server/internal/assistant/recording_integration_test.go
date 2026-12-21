@@ -661,7 +661,7 @@ func TestMeetingAttendanceDefaultSettingsTool(t *testing.T) {
 	}
 	role := func(r string) string { return i18n.T(i18n.Default, "assistant-settings_tool.meeting_role_"+r) }
 	card := i18n.T(i18n.Default, "assistant-settings_tool.change_meeting_attendance_default", i18n.Args{"before": role("off"), "after": role("participant")})
-	go func() {
+	testGo(t, func() {
 		q, ok := awaitCard(s)
 		if !ok || cardChange(q.Summary) != card {
 			t.Errorf("card %+v, want %q", q, card)
@@ -672,7 +672,7 @@ func TestMeetingAttendanceDefaultSettingsTool(t *testing.T) {
 		if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: raw}); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
 	if out, _ := set(`"participant"`); !strings.HasPrefix(out, key+" is participant") || get() != "participant" {
 		t.Fatalf("approved: %s", out)
 	}

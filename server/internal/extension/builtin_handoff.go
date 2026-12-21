@@ -16,6 +16,43 @@ func (r *Registry) AllowBuiltinHandoff(id string) {
 	r.handoffs[id] = true
 }
 
+// AllowAutoBuiltinHandoff additionally opts this built-in into the hub's
+// unattended first handoff to the official market. It is independent of
+// AllowBuiltinHandoff, which only permits the explicit owner-initiated handoff.
+// Register before Load.
+func (r *Registry) AllowAutoBuiltinHandoff(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.autoHandoffs[id] = true
+}
+
+// PersistedBuiltinRow returns the persisted SourceBuiltin row for id, or nil
+// when no such row exists in the store. The unattended auto-handoff uses it to
+// distinguish a real database installation from a memory-only registration.
+func (r *Registry) PersistedBuiltinRow(ctx context.Context, id string) *Record {
+	if r.store == nil {
+		return nil
+	}
+	rows, err := r.store.Extensions(ctx)
+	if err != nil {
+		return nil
+	}
+	for i := range rows {
+		if rows[i].ID == id && rows[i].Source == SourceBuiltin {
+			return &rows[i]
+		}
+	}
+	return nil
+}
+
+// AutoBuiltinHandoffOptedIn reports the host's explicit automatic-handoff
+// policy for id.
+func (r *Registry) AutoBuiltinHandoffOptedIn(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.autoHandoffs[id]
+}
+
 // CanHandoffBuiltin is the host's declaration for the current built-in. A held
 // provider (for example, one disabled by legacy configuration) cannot switch.
 func (r *Registry) CanHandoffBuiltin(id string) bool {
@@ -64,6 +101,56 @@ func (r *Registry) checkHandoffPreview(old *Extension, pv *Preview, requested st
 		}
 	}
 	return nil
+}
+
+// checkAutoHandoffPreview applies the unattended path's stricter policy at plan
+// validation, inside the commit lock. Manual handoff may replace a disabled
+// built-in row and keep it disabled; automatic handoff may only continue a
+// real, enabled, finalized installation that the host explicitly opted in.
+func (r *Registry) checkAutoHandoffPreview(ctx context.Context, old *Extension, pv *Preview, requested string) error {
+	if err := r.checkHandoffPreview(old, pv, requested); err != nil {
+		return err
+	}
+	id := old.Record.ID
+	if !r.autoHandoffs[id] || !old.Record.Enabled || old.bootstrapFailed || old.PendingBuiltin != nil ||
+		old.Record.SupersedesPackage() || old.Record.InstalledAt.IsZero() || old.Record.UpdatedAt.IsZero() {
+		return ErrIdentity
+	}
+	if r.keptOff[id] != nil {
+		return ErrIdentity
+	}
+	if hold, ok := r.moduleHolds[id]; ok && hold.off {
+		return ErrIdentity
+	}
+	return r.guardAutoHandoffGrants(ctx, old)
+}
+
+// guardAutoHandoffGrants re-reads the persisted row and confirms the grants the
+// preview and compatibility decision were made against are still the ones in
+// the database. The ordinary guardHandoff pins identity, revision, enabled and
+// configuration; this adds the grant binding the unattended path requires.
+func (r *Registry) guardAutoHandoffGrants(ctx context.Context, old *Extension) error {
+	if r.store == nil {
+		return ErrIdentity
+	}
+	rows, err := r.store.Extensions(ctx)
+	if err != nil {
+		return err
+	}
+	want := old.Record.settingsRow()
+	for _, saved := range rows {
+		if saved.StorageKey() != want.StorageKey() {
+			continue
+		}
+		if saved.Source != SourceBuiltin || saved.ID != want.ID || !saved.Enabled {
+			return ErrIdentity
+		}
+		if saved.GrantedDigest != want.GrantedDigest || !reflect.DeepEqual(saved.Granted, want.Granted) {
+			return ErrSettingsMoved
+		}
+		return nil
+	}
+	return ErrIdentity
 }
 
 // guardHandoff pins the database state to the owner choices being transferred.

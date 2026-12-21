@@ -13,6 +13,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "test"))
 import fake_exe  # noqa: E402
+import file_modes  # noqa: E402
 spec = importlib.util.spec_from_file_location("traffic_report", HERE / "hub_traffic_report.py")
 report = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(report)
@@ -145,12 +146,53 @@ class TrafficReportTests(unittest.TestCase):
         self.assertIn("disconnected_at IS NULL OR disconnected_at >= '2026-01-02T00:00:00Z'", sql)
         self.assertEqual(run.call_args.kwargs["timeout"], 30)
 
+    def empty_export(self, root):
+        (root / "journal.jsonl").write_text("")
+        (root / "connections.json").write_text("[]")
+        return [str(HERE / "hub_traffic_report.py"), "--since", "2026-01-01T00:00:00Z", "--until", "2026-01-02T00:00:00Z",
+                "--journal-file", str(root / "journal.jsonl"), "--connections-file", str(root / "connections.json"),
+                "--output", str(root / "out.json")]
+
+    def test_failed_write_leaves_the_output_available_for_retry(self):
+        def fail_after_prefix(data, stream, **kwargs):
+            stream.write("{")
+            raise OSError("write failed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(sys, "argv", self.empty_export(root)):
+                inputs = set(root.iterdir())
+                with patch.object(report.json, "dump", fail_after_prefix), self.assertRaisesRegex(OSError, "write failed"):
+                    report.main()
+                self.assertEqual(set(root.iterdir()), inputs)
+                with patch("builtins.print"):
+                    report.main()
+                output = root / "out.json"
+                self.assertEqual(set(root.iterdir()), inputs | {output})
+                self.assertTrue(json.loads(output.read_text())["full_day"])
+                file_modes.assert_mode(self, output, 0o600)
+
+    def test_concurrent_report_is_never_replaced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "out.json"
+            dump = json.dump
+
+            def publish_during_write(data, stream, **kwargs):
+                output.write_text("other report")
+                dump(data, stream, **kwargs)
+
+            with patch.object(sys, "argv", self.empty_export(root)):
+                inputs = set(root.iterdir())
+                with patch.object(report.json, "dump", publish_during_write), self.assertRaises(FileExistsError):
+                    report.main()
+                self.assertEqual(output.read_text(), "other report")
+                self.assertEqual(set(root.iterdir()), inputs | {output})
+
     def test_cli_and_refuses_overwrite(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "journal.jsonl").write_text("")
-            (root / "connections.json").write_text("[]")
-            command = [sys.executable, "-I", str(HERE / "hub_traffic_report.py"), "--since", "2026-01-01T00:00:00Z", "--until", "2026-01-02T00:00:00Z", "--journal-file", str(root / "journal.jsonl"), "--connections-file", str(root / "connections.json"), "--output", str(root / "out.json")]
+            command = [sys.executable, "-I", *self.empty_export(root)]
             run = subprocess.run(command, text=True, capture_output=True, timeout=10)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertTrue(json.loads((root / "out.json").read_text())["full_day"])

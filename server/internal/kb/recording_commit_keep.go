@@ -71,6 +71,10 @@ func (s *Store) recoverRecordings() error {
 		if err := s.recoverRecordingLocked(id); err != nil {
 			return err
 		}
+		// A KBDoc commit group may have crashed with its own journal left.
+		if err := s.recoverKBDocGroupLocked(id); err != nil {
+			return err
+		}
 	}
 	return nil
 }

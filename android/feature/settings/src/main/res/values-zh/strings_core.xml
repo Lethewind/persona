@@ -511,6 +511,11 @@
     <string name="settings_ready_phone_header">这台手机</string>
     <string name="settings_layout_message_actions">消息操作</string>
     <string name="settings_layout_composer_tools">输入框工具</string>
+    <string name="settings_layout_message_process_blocks">消息过程块</string>
+    <string name="settings_layout_background_activity">后台活动</string>
+    <string name="settings_layout_background_activity_hint">将已完成的后台轮次和任务汇总折叠成一行；提问、审批卡片和错误始终保持可见。</string>
+    <string name="settings_layout_background_collapsed">折叠</string>
+    <string name="settings_layout_background_expanded">展开</string>
     <string name="settings_layout_model_full">完整名称</string>
     <string name="settings_layout_model_compact">紧凑</string>
     <string name="settings_layout_model_restore">恢复模型默认显示方式</string>
@@ -518,6 +523,15 @@
     <string name="settings_layout_model_provider_example">Claude</string>
     <string name="settings_layout_toolbar">在工具栏显示</string>
     <string name="settings_layout_restore_section">恢复此区域的默认设置</string>
+    <string name="settings_layout_undo_last_change">撤销上次布局更改</string>
+    <string name="settings_layout_undo_preset_compact_focus">撤销「简洁聚焦」</string>
+    <string name="settings_layout_preset_compact_focus">简洁聚焦</string>
+    <string name="settings_layout_preset_compact_focus_hint">减少顶栏固定操作，并将后台活动折叠为一行，让对话视图更清爽。</string>
+    <string name="settings_layout_preset_compact_focus_confirm_title">应用「简洁聚焦」？</string>
+    <string name="settings_layout_preset_compact_focus_confirm_body">这会在你的 Persona 服务器上，为所有与本机版式尺寸相同（紧凑或常规）的 Android 设备更新「简洁聚焦」布局，可一键恢复之前的布局。</string>
+    <string name="settings_layout_preset_compact_focus_confirm_global">「后台活动」是全局开关：会在所有设备和平台上更改；任何会让旧值继续生效的旧版按版式覆盖都会被清除。</string>
+    <string name="settings_layout_preset_compact_focus_apply">应用</string>
+    <string name="settings_layout_preset_compact_focus_applied">「简洁聚焦」已应用</string>
     <string name="settings_layout_move_up">上移</string>
     <string name="settings_layout_move_down">下移</string>
 </resources>

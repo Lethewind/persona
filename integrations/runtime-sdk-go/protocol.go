@@ -32,6 +32,7 @@ const (
 
 // Standard runtime.sock RPC method names (dot-delimited).
 const (
+	MethodRuntimeCheckIdle  = "runtime.check_idle"
 	MethodRuntimeHello      = "runtime.hello"
 	MethodRuntimePackage    = "runtime.package"
 	MethodSessionStart      = "session.start"
@@ -196,6 +197,7 @@ type CodexClaim struct {
 
 // HelloCaps declares the operations supported by the runtime connection.
 type HelloCaps struct {
+	CheckIdle                bool `json:"check_idle,omitempty"`
 	Start                    bool `json:"start"`
 	Send                     bool `json:"send"`
 	Steer                    bool `json:"steer,omitempty"`

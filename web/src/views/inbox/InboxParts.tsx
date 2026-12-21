@@ -2,7 +2,9 @@
 // the AI twin's draft card, a document row's status menu, a chat list's hold on its newest message, and the few glyphs
 // the shared icon set does not have.
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
-import { agentDraft, isDone, isLark, itemKey, movingKey, setDocStatus, useDroppedChanges, useInbox, useUnsentReply, withToken, type DocChange, type DocRow, type DocStatus, type InboxItem } from "../../lib/inbox";
+import { isDone, itemKey, useInbox, withToken, type DocChange, type DocRow, type DocStatus, type InboxItem } from "../../lib/inbox";
+import { agentDraft, isLark, movingKey, useDroppedChanges, useUnsentReply } from "../../lib/inbox-more";
+import { setDocStatus } from "../../lib/inbox-writes";
 import { kindLabel } from "../../lib/inbox-list";
 import { useSignedURL } from "../../lib/url-sign";
 import { docChangeKey, docChangeLine, keptChanges, KIND_FILTERS, labelIsUrgent } from "../../lib/inbox-page";

@@ -14,7 +14,7 @@ type Item struct {
 	Where    string    `json:"where,omitempty"` // where it came from (a chat id, "calendar"…)
 	Projects []string  `json:"projects,omitempty"`
 	Note     string    `json:"note,omitempty"`
-	Seen     time.Time `json:"seen"`
+	Seen     time.Time `json:"seen"` // ingestion assigns first discovery and preserves it on updates
 	// Signals are why the item concerns the owner, as far as the source can tell (Signal*): the knowledge base's
 	// selection decides by them which documents it keeps. A source that cannot tell one leaves it out.
 	Signals []string `json:"signals,omitempty"`

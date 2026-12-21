@@ -14,39 +14,30 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
-const offlineWindow = 7 * 24 * time.Hour
+const offlineWindow = sessionexec.OfflineWindow
 
 // spaceOfflineWindow keeps Space-directory transcripts readable longer than ordinary workspace sessions. They are
 // counted in their own bucket below, so a busy coding-agent machine cannot crowd them out of the others' budget.
-const spaceOfflineWindow = 30 * 24 * time.Hour
+const spaceOfflineWindow = sessionexec.SpaceOfflineWindow
 
 // maxSpaceOffline bounds the separate Space bucket. The manager's keep set is checked before either window/cap and
 // can protect up to its own larger bound; this cap only applies to unkept Space transcripts.
-const maxSpaceOffline = 100
+const maxSpaceOffline = sessionexec.MaxSpaceOffline
 
 const (
 	// offlineCacheTTL is how long the offline transcript list is reused on a normal machine.
-	offlineCacheTTL = 20 * time.Second
+	offlineCacheTTL = sessionexec.OfflineCacheTTL
 	// offlineCacheMaxTTL bounds the adaptive extension: a very slow scan must not make the list stale for minutes.
-	offlineCacheMaxTTL = 2 * time.Minute
+	offlineCacheMaxTTL = sessionexec.OfflineCacheMaxTTL
 )
 
-// offlineRefreshTTL paces full rescans by their measured cost. A fixed short TTL lets a scan that takes longer than
-// the TTL be immediately repeated by the next list rebuild (pollAgents builds the list every second): on a machine
-// with thousands of automation-generated transcripts that becomes a near-continuous filesystem walk and parse,
-// saturating the node. Reuse the result for at least the scan's own duration (capped) so a slow scan cannot chain
-// back-to-back, while keeping the 20s freshness floor on ordinary machines.
+// offlineRefreshTTL paces full rescans by their measured cost. The decision
+// lives in sessionexec; this wrapper keeps the node test name.
 func offlineRefreshTTL(lastScan time.Duration) time.Duration {
-	ttl := offlineCacheTTL
-	if lastScan > ttl {
-		ttl = lastScan
-	}
-	if ttl > offlineCacheMaxTTL {
-		ttl = offlineCacheMaxTTL
-	}
-	return ttl
+	return sessionexec.OfflineRefreshTTL(lastScan)
 }
 
 var offlineCache struct {
@@ -464,11 +455,11 @@ var nonAlnum = lazyre.New(`[^A-Za-z0-9]`)
 
 // maxAssistantOffline is how many of the assistant directory's quiet transcripts the list keeps, apart from the 80
 // newest of every other directory.
-const maxAssistantOffline = 100
+const maxAssistantOffline = sessionexec.MaxAssistantOffline
 
 // assistantProject is the projects directory name Claude Code keeps for this node's assistant directory.
 func (n *Node) assistantProject() string {
-	return nonAlnum.ReplaceAllString(identity.AssistantDir(n.home), "-")
+	return sessionexec.AssistantProjectName(n.home)
 }
 
 // assistantDirOfProject is the directory of this node's assistant (or its health space) whose projects directory
@@ -476,34 +467,19 @@ func (n *Node) assistantProject() string {
 // lossy ("/", ".", "-" and "_" all become "-"), so the former state directory's or a symlinked home's cannot be told
 // apart from another directory's (assistant-bin, another manager's assistant-m-<hex>).
 func (n *Node) assistantDirOfProject(base string) string {
-	switch own := n.assistantProject(); base {
-	case own:
-		return identity.AssistantDir(n.home)
-	case strings.TrimSuffix(own, "-assistant") + "-health":
-		return identity.HealthDir(n.home)
-	}
-	return ""
+	return sessionexec.AssistantProjectOf(n.home, base)
 }
 
 // spaceProjectPossible says an encoded Claude projects directory could belong to a Space: a default tracks path, the
 // built-in Health directory, or a manager-named track directory (including a session started in one of its subtrees).
 func spaceProjectPossible(base string) bool {
-	if healthSpaceProject(base) || strings.Contains(base, "-tracks-") {
-		return true
-	}
-	for dir := range identity.TrackDirs() {
-		encoded := projectName(dir)
-		if base == encoded || strings.HasPrefix(base, encoded+"-") {
-			return true
-		}
-	}
-	return false
+	return sessionexec.SpaceProjectPossible(base)
 }
 
 // healthSpaceProject recognizes current and former Health directory names, including a manager's health-m-<hex>
 // directory and a session started below one. The Claude project name is lossy, so match its encoded path suffixes.
 func healthSpaceProject(base string) bool {
-	return strings.HasSuffix(base, "-health") || strings.Contains(base, "-health-m-")
+	return sessionexec.HealthSpaceProject(base)
 }
 
 // assistantHome is the directory session id is listed in at rest: the directory its node record says it started in,
@@ -531,12 +507,7 @@ var meetingProjectMarkers = sync.OnceValue(func() [2]string {
 // isMeetingRoomProject: base is the projects folder of a meeting room's directory (guest-meeting/<recording id> in the
 // node's state directory, either spelling).
 func isMeetingRoomProject(base string) bool {
-	for _, mark := range meetingProjectMarkers() {
-		if i := strings.LastIndex(base, mark); i >= 0 && uuidRe.MatchString(base[i+len(mark):]) {
-			return true
-		}
-	}
-	return false
+	return sessionexec.IsMeetingRoomProject(base)
 }
 
 // isLauncherCheckRun: the transcript at path is a launcher health check's: its directory — a temp directory the check
@@ -544,13 +515,11 @@ func isMeetingRoomProject(base string) bool {
 // Claude Code names even after `cd`s; the check never runs a Bash that could move). A directory of the user's own with
 // a similar name exists, so the name alone is not enough (#2959). The head is the meta the listing has already read.
 func isLauncherCheckRun(path string, m quickMeta) bool {
-	if !isLauncherCheckProject(filepath.Base(filepath.Dir(path))) {
+	base := filepath.Base(filepath.Dir(path))
+	if !sessionexec.LauncherCheckProject(base) {
 		return false
 	}
-	if st, err := os.Stat(m.start); err == nil && st.IsDir() {
-		return false // the directory exists: not one of the check's
-	}
-	// Before a big first read the head is still running: it holds the check's prompt or nothing, never a start
-	// directory; decide on what is known, and let the next pass (the read finishes) be exact.
-	return m.start == "" || isLauncherCheckDir(m.start)
+	st, err := os.Stat(m.start)
+	startDirExists := err == nil && st.IsDir()
+	return sessionexec.LauncherCheckRun(base, m.start, startDirExists)
 }

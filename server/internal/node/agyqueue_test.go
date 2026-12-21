@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -11,40 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func TestAgyQueueDeduplicatesMarkedPreview(t *testing.T) {
-	const prompt = "Check the screenshot carefully"
-	previews := nodekit.ParseAgyQueuedLines("▸ Check the screenshot... (alt+m to send immediately)")
-	for _, tc := range []struct {
-		name string
-		text string
-	}{
-		{"without attachment", prompt},
-		{"with attachment", "<attached_images>\n/tmp/a.png\n</attached_images>\n" + prompt},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tracked := []*agyQueuedItem{{text: tc.text}}
-			if got := combineAgyQueued(tracked, previews); !slices.Equal(got, []string{tc.text}) {
-				t.Fatalf("combineAgyQueued() = %q, want [%q]", got, tc.text)
-			}
-		})
-	}
-}
-
-func TestAgyPreviewMatchesText(t *testing.T) {
-	if !agyPreviewMatchesText("Also run the linter...", "Also run the linter and report back") {
-		t.Fatal("expected ellipsis preview to match full prompt")
-	}
-	if !agyPreviewMatchesText("Check this screenshot…", "<attached_images>\n/tmp/a.png\n</attached_images>\nCheck this screenshot carefully") {
-		t.Fatal("expected preview to match prompt with attached_images block")
-	}
-	if agyPreviewMatchesText("Unrelated follow-up...", "Also run the linter") {
-		t.Fatal("unexpected match for unrelated text")
-	}
-}
 
 func TestAgyBusyQueueLifecycleAndClear(t *testing.T) {
 	defer func(d time.Duration) { agyQueuePollEvery = d }(agyQueuePollEvery)

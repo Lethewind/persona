@@ -3,15 +3,12 @@ package node
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/json"
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -92,63 +89,46 @@ func (n *Node) launcherModelEnvironment(p Probe, cwd string) (map[string]string,
 	return env, true
 }
 
+// configuredClaudeModelDefault is the root map-shaped adapter for the strongly
+// typed modelswitch rule: production callers still pass the parsed
+// settings.json map, and the white-box tests keep their original fixture.
 func configuredClaudeModelDefault(settings map[string]any, inherited map[string]string, args []string, models []proto.AgentModel) ([]proto.AgentModel, int) {
-	model := claudeSettingsModel(settings)
-	if model == "" {
-		return models, -1
-	}
-	env := make(map[string]string, len(inherited))
-	maps.Copy(env, inherited)
-	maps.Copy(env, settingsEnv(settings))
-	override := modelArg(args)
-	if override == "" {
-		override = env["ANTHROPIC_MODEL"]
-	}
-	if override != "" && override != model {
-		return models, -1 // the effective command or environment declares another default
-	}
-	out, selected := configuredModelDefault(model, models)
-	if selected < 0 {
-		return models, selected
-	}
-	// Environment beats --effort, which beats the persisted default. An unknown or unsupported override is not
-	// permission to display the lower-priority setting; keep the native catalog's effort in that case.
-	effort := env["CLAUDE_CODE_EFFORT_LEVEL"]
-	if effort == "" {
-		effort = claudeCatalogEffortArg(args)
-	}
-	if effort == "" {
-		// A saved per-model level beats effortLevel in the same file. Native matching also covers aliases, dated
-		// snapshots and provider-specific IDs; keep its answer whenever that matching may apply.
-		if value, present := settings["modelSettings"]; present {
-			perModel, readable := value.(map[string]any)
-			if !readable || len(perModel) > 0 {
-				return out, selected
-			}
-		}
-		if configured, _ := settings["effortLevel"].(string); configured != effortAuto {
-			for _, setting := range claudeSettings {
-				if setting.Key == "effortLevel" && slices.Contains(setting.Options, configured) {
-					effort = configured
-				}
+	return modelswitch.ConfiguredClaudeModelDefault(claudeDefaultSettingsFromMap(settings), inherited, args, models)
+}
+
+// claudeDefaultSettingsFromMap projects a parsed settings.json document into
+// the typed port. Non-string env values are ignored exactly as SettingsEnv
+// does; a present non-object modelSettings is flagged malformed.
+func claudeDefaultSettingsFromMap(raw map[string]any) modelswitch.ClaudeDefaultSettings {
+	var s modelswitch.ClaudeDefaultSettings
+	s.Model, _ = raw["model"].(string)
+	if env, ok := raw["env"].(map[string]any); ok {
+		s.Env = map[string]string{}
+		for k, v := range env {
+			if sv, ok := v.(string); ok {
+				s.Env[k] = sv
 			}
 		}
 	}
-	if slices.Contains(out[selected].Efforts, effort) {
-		out[selected].DefaultEffort = effort
+	s.EffortLevel, _ = raw["effortLevel"].(string)
+	if value, present := raw["modelSettings"]; present {
+		if perModel, ok := value.(map[string]any); ok {
+			s.ModelSettings = make(map[string]struct{}, len(perModel))
+			for k := range perModel {
+				s.ModelSettings[k] = struct{}{}
+			}
+		} else {
+			s.ModelSettingsMalformed = true
+		}
 	}
-	return out, selected
+	return s
 }
 
 // claudeSettingsModel finds a default declared by an explicit settings file, including env-only profiles.
 func claudeSettingsModel(settings map[string]any) string {
 	model, _ := settings["model"].(string)
 	envModel, _ := settingValue(settings, "env.ANTHROPIC_MODEL").(string)
-	model = cmp.Or(strings.TrimSpace(model), strings.TrimSpace(envModel))
-	if !proto.ValidModelID(model) {
-		return ""
-	}
-	return model
+	return modelswitch.ClaudeSettingsModel(model, envModel)
 }
 
 func (n *Node) launcherCodexModelConfig(ctx context.Context, launcher string) (home, model, effort, stamp string) {
@@ -169,80 +149,16 @@ func (n *Node) launcherCodexModelConfig(ctx context.Context, launcher string) (h
 	return codexCatalogConfig(append([]string{"codex"}, p.Args...), envList(env), n.home)
 }
 
+// codexCatalogConfig is the root wrapper for the modelswitch rule; the argv/env
+// resolution and config fingerprint now live in the execution domain.
 func codexCatalogConfig(argv, env []string, home string) (codexHome, model, effort, stamp string) {
-	if codexOnRemote(argv) {
-		return "", "", "", ""
-	}
-	config, err := codexSourceConfig(argv, env, os.TempDir(), home)
-	if err != nil {
-		return "", "", "", ""
-	}
-	home = cmp.Or(envValue(env, "HOME"), envValue(env, "USERPROFILE"), home)
-	codexHome = cmp.Or(envValue(env, "CODEX_HOME"), filepath.Join(home, ".codex"))
-	model, _ = config["model"].(string)
-	effort, _ = config["model_reasoning_effort"].(string)
-	if override := modelArg(argv); override != "" {
-		model = override
-	}
-	raw, _ := json.Marshal(config)
-	return codexHome, model, effort, fmt.Sprintf("%x", sha256.Sum256(raw))
+	return modelswitch.CodexCatalogConfig(argv, env, home)
 }
 
+// configuredCodexModelDefault projects a Codex config selection onto the
+// catalog via the modelswitch rule.
 func configuredCodexModelDefault(model, effort string, models []proto.AgentModel) []proto.AgentModel {
-	if !proto.ValidModelID(model) {
-		return models
-	}
-	out, selected := configuredModelDefault(model, models)
-	if selected >= 0 && effort != "" && slices.Contains(out[selected].Efforts, effort) {
-		out[selected].DefaultEffort = effort
-	}
-	return out
-}
-
-func configuredModelDefault(model string, models []proto.AgentModel) ([]proto.AgentModel, int) {
-	// An exact ID is the explicit selection; only without one may a uniquely
-	// resolved alias stand for it. Several aliases for one model are ambiguous.
-	match := func(exact bool) int {
-		found := -1
-		for i, m := range models {
-			if exact && m.ID == model || !exact && m.Resolved == model {
-				if found >= 0 {
-					return -2
-				}
-				found = i
-			}
-		}
-		return found
-	}
-	selected := match(true)
-	if selected == -1 {
-		selected = match(false)
-	}
-	if selected < 0 {
-		return models, selected
-	}
-	out := slices.Clone(models)
-	for i := range out {
-		out[i].Default = i == selected
-	}
-	return out, selected
-}
-
-// As modelArg does for --model, only flags before the prompt separator affect the invocation.
-func claudeCatalogEffortArg(args []string) string {
-	var effort string
-	for i := 0; i < len(args); i++ {
-		switch a := args[i]; {
-		case a == "--":
-			return effort
-		case a == "--effort" && i+1 < len(args):
-			i++
-			effort = args[i]
-		case strings.HasPrefix(a, "--effort="):
-			effort = strings.TrimPrefix(a, "--effort=")
-		}
-	}
-	return effort
+	return modelswitch.ConfiguredCodexModelDefault(model, effort, models)
 }
 
 // localCLIDefault returns read-only local CLI config metadata (and any warning) for unmanaged launchers.

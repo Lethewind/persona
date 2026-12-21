@@ -38,7 +38,30 @@
     "Method": {
       "description": "Methods of the base; every other method is <namespace>.<method>, the namespace an extension point's.",
       "type": "string",
-      "enum": ["initialize", "ping", "manifest"]
+      "enum": ["initialize", "ping", "manifest", "drain"],
+      "x-plugin-values": ["drain"]
+    },
+    "DrainAction": {"type": "string", "enum": ["drain", "resume", "status"], "x-enum": "closed", "x-side": "plugin"},
+    "DrainParams": {
+      "type": "object", "x-side": "plugin",
+      "properties": {
+        "action": {"$ref": "#/$defs/DrainAction"},
+        "timeout_ms": {"type": "integer", "x-go-name": "TimeoutMS"},
+        "reason": {"type": "string"}
+      },
+      "required": ["action"]
+    },
+    "DrainResult": {
+      "type": "object", "x-side": "plugin",
+      "properties": {
+        "drained": {"type": "boolean"},
+        "resumed": {"type": "boolean"},
+        "safe_to_cutover": {"type": "boolean"},
+        "committing": {"type": "boolean"},
+        "estimated_drain_ms": {"type": "integer", "x-go-name": "EstimatedDrainMS"},
+        "detail": {"type": "string"}
+      },
+      "required": ["drained", "safe_to_cutover"]
     },
     "AuthState": {"type": "string", "enum": ["signed_out", "pending", "signed_in", "expired", "error"]},
     "AuthStatus": {
@@ -121,7 +144,7 @@
       "required": ["ok"]
     },
     "HubRole": {"type": "string", "enum": ["center", "member"]},
-    "HubCapability": {"type": "string", "enum": ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system"]},
+    "HubCapability": {"type": "string", "enum": ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system", "extension_drain"], "x-plugin-values": ["extension_drain"]},
     "InitializeParams": {
       "description": "What the hub sends first. The extension is under extension; hubs before the rename (#1844) send it as plugin, newer hubs send both.",
       "type": "object",

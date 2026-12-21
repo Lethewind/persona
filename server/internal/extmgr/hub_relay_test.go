@@ -390,7 +390,11 @@ func TestAnotherManagersFullHubExtension(t *testing.T) {
 		{"GET /api/v1/machines", "/api/v1/machines", true},
 		{"/api/v1/extensions/{id}/", "/api/v1/extensions/third/x", true},
 		{"POST /api/v1/sessions/{mid}/{sid}/modes", "/api/v1/sessions/m/s/modes", false},
-		{"GET /api/v1/ws", "/api/v1/ws", false},
+		{"PUT /api/v1/assistant/live-calls/{id}", "/api/v1/assistant/live-calls/voice-1", true},
+		{"DELETE /api/v1/assistant/live-calls/{id}", "/api/v1/assistant/live-calls/voice-1", true},
+		{"GET /api/v1/assistant/live-calls", "/api/v1/assistant/live-calls", false},
+		{"POST /api/v1/assistant/live-calls/{id}/end", "/api/v1/assistant/live-calls/voice-1/end", false},
+		{"GET /api/v1/ws", "/api/v1/ws", true},
 		{"POST /api/v1/auth/tokens", "/api/v1/auth/tokens", false},
 		{"/api/v1/extensions/{id}/", "/api/v1/extensions/third/-/", false},
 		{"/api/v1/extensions/", "/api/v1/extensions/", false},
@@ -430,6 +434,35 @@ func TestAnotherManagersConfiguredExtension(t *testing.T) {
 	if code := relayDo(t, "GET", echo["hub"]+"/api/v1/machines", map[string]string{"Authorization": "Bearer " + echo["token"]}); code != 200 ||
 		f.last().Get("Authorization") != "Bearer "+echo["token"] {
 		t.Fatalf("through the relay: %d %v", code, f.last())
+	}
+}
+
+// A built-in manager running as a service of its own hands the built-in voice extension (hub_api, the old way) a
+// token of every scope: its call reports and event socket are among the scopes it opens.
+func TestSeparatedBuiltinFullHubExtensionOpensVoiceRoutes(t *testing.T) {
+	h := newTestManager(t)
+	h.opts.ManagerID = assistantwire.AssistantID
+	h.opts.HubRemote = true
+	h.routes()
+	if !h.relayed() {
+		t.Fatal("a built-in manager running as a service of its own is relayed")
+	}
+	v := needsVoiceModule(t)
+	m := voiceManifest(h, v, "voice", "")
+	if !m.Permissions.FullHub() {
+		t.Fatalf("the built-in voice manifest must carry the legacy full-hub grant: %+v", m.Permissions)
+	}
+	tok := h.extTokens.issueAll("voice", m.Name)
+	for _, c := range []struct{ pattern, path string }{
+		{"GET /api/v1/ws", "/api/v1/ws"},
+		{"PUT /api/v1/assistant/live-calls/{id}", "/api/v1/assistant/live-calls/voice-1"},
+		{"DELETE /api/v1/assistant/live-calls/{id}", "/api/v1/assistant/live-calls/voice-1"},
+	} {
+		method, _, _ := strings.Cut(c.pattern, " ")
+		a := h.authorize(extwire.Authorize{Hash: hashToken(tok), Pattern: c.pattern, Method: method, Path: c.path})
+		if !a.OK || a.Extension != "voice" {
+			t.Fatalf("%s: %+v, want open", c.pattern, a)
+		}
 	}
 }
 

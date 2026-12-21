@@ -28,7 +28,8 @@ const modelCallTimeout = 9 * time.Second
 // is supplied once in Program.Init; before that (direct unit construction) it
 // is nil and every call fails open as unconfigured without touching the RPC.
 type hubCompleter struct {
-	hub atomic.Pointer[ext.Hub]
+	drain ext.DrainGate
+	hub   atomic.Pointer[ext.Hub]
 }
 
 func (c *hubCompleter) setHub(h *ext.Hub) { c.hub.Store(h) }
@@ -41,6 +42,11 @@ func (c *hubCompleter) Complete(ctx context.Context, req engine.CompletionReques
 	if hub == nil {
 		return engine.CompletionResponse{}, engine.ErrModelUnconfigured
 	}
+	finish, ok := c.drain.Begin()
+	if !ok {
+		return engine.CompletionResponse{}, engine.ErrModelUnconfigured
+	}
+	defer finish()
 	temp := req.Temperature()
 	params := wire.ModelCompleteParams{
 		System: req.System(),

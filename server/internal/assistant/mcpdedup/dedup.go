@@ -62,6 +62,7 @@ type Outcome struct {
 	err       error
 	retryable bool
 	uncertain bool
+	external  bool // the result is third-party content (ExternalData)
 }
 
 // Done constructs a terminal Outcome whose ToolResult is cached as done (when !IsError) or failed (when IsError).
@@ -452,7 +453,7 @@ func (d *Deduper) Do(
 		}
 		if existing.addWaiter() {
 			d.mu.Unlock()
-			return waitFlight(ctx, existing)
+			return waitFlight(ctx, existing, req)
 		}
 	}
 	execCtx, execCancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -494,15 +495,23 @@ func (d *Deduper) Do(
 	if ctx.Err() != nil && execCtx.Err() != nil && out.err == nil && len(out.result.Content) == 0 && !out.result.IsError {
 		return proto.ToolResult{}, ctx.Err()
 	}
+	req.noteExternal(out.external)
 	return out.result, out.err
 }
 
-func waitFlight(ctx context.Context, f *flight) (proto.ToolResult, error) {
+func (r Request) noteExternal(external bool) {
+	if external && r.external != nil {
+		r.external.Store(true)
+	}
+}
+
+func waitFlight(ctx context.Context, f *flight, req Request) (proto.ToolResult, error) {
 	select {
 	case <-f.done:
 		if !f.hasResult {
 			return uncertainResult(), nil
 		}
+		req.noteExternal(f.outcome.external)
 		return f.outcome.result, f.outcome.err
 	case <-ctx.Done():
 		f.releaseWaiter()
@@ -598,6 +607,24 @@ func (d *Deduper) isExpired(op *db.MCPCallOp) bool {
 
 type privateReceiptKey struct{}
 
+type externalDataKey struct{}
+
+// ExternalData notes that the operation run under ctx hands its caller third-party content: the result of a tool
+// declaring external_data, which taints the turn it reaches. The operation's receipt keeps the note, so a replay of it
+// taints its turn too (Request.ExternalData) though the tool is no longer offered by then.
+func ExternalData(ctx context.Context) {
+	if external, ok := ctx.Value(externalDataKey{}).(*atomic.Bool); ok {
+		external.Store(true)
+	}
+}
+
+// storedReceipt is a receipt's result as mcp_call_ops keeps it: the tool result, and whether it is third-party content
+// (ExternalData). A manager before taints_turn reads the tool result alone.
+type storedReceipt struct {
+	proto.ToolResult
+	TaintsTurn bool `json:"taints_turn,omitempty"`
+}
+
 // PrivateReceipt keeps a successful operation id spent, but never persists a
 // result whose visibility depends on a live grant. A retry needs a fresh read.
 func PrivateReceipt(ctx context.Context) {
@@ -612,11 +639,12 @@ func (d *Deduper) executeAndPersist(
 	key opKey,
 	run func(context.Context) Outcome,
 ) Outcome {
-	var private atomic.Bool
-	out := run(context.WithValue(ctx, privateReceiptKey{}, &private))
-	receipt := out.result
+	var private, external atomic.Bool
+	out := run(context.WithValue(context.WithValue(ctx, privateReceiptKey{}, &private), externalDataKey{}, &external))
+	out.external = external.Load()
+	receipt := storedReceipt{out.result, out.external}
 	if private.Load() {
-		receipt = proto.TextResult("This read requires a fresh request. Check your task access and call the tool again.", true)
+		receipt = storedReceipt{ToolResult: proto.TextResult("This read requires a fresh request. Check your task access and call the tool again.", true)}
 	}
 
 	// Persist outcome on a detached context so a caller disconnect after execution cannot drop the receipt.
@@ -688,7 +716,7 @@ func (d *Deduper) resolveExisting(
 			if !ok {
 				return Uncertain(uncertainResult(), nil), false
 			}
-			return Done(res), false
+			return Outcome{result: res.ToolResult, external: res.TaintsTurn}, false
 		case db.MCPCallOpUnknown:
 			if !d.MayStillFinish(op, d.now()) {
 				return Uncertain(uncertainResult(), nil), false
@@ -725,13 +753,13 @@ func (d *Deduper) resolveExisting(
 	}
 }
 
-func decodeToolResult(raw json.RawMessage) (proto.ToolResult, bool) {
+func decodeToolResult(raw json.RawMessage) (storedReceipt, bool) {
 	if len(bytes.TrimSpace(raw)) == 0 {
-		return proto.ToolResult{}, false
+		return storedReceipt{}, false
 	}
-	var res proto.ToolResult
+	var res storedReceipt
 	if err := json.Unmarshal(raw, &res); err != nil {
-		return proto.ToolResult{}, false
+		return storedReceipt{}, false
 	}
 	return res, true
 }

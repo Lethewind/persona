@@ -282,7 +282,7 @@ func (s *Service) migrateSupervisors(ctx context.Context) {
 	s.supervisors(ctx).Migrate(ctx, func(slug string, err error) {
 		s.logf("space supervisor migration %q: %v", slug, err)
 		if main := s.settings(ctx).Main; main != "" && errors.Is(err, supervisionstore.ErrAssignment) {
-			s.relayOrQueue(ctx, main, relayMsg{From: "supervisors", FromTitle: "Persona", Tool: taskEndTool, Text: i18n.T(s.lang(ctx), "assistant-supervisors.warning", i18n.Args{"space": slug}), At: time.Now().UTC()})
+			s.relayOrQueue(ctx, main, relayMsg{From: "supervisors", FromTitle: "Persona", Tool: taskEndTool, WakeReason: "supervisor_migration:" + slug, Text: i18n.T(s.lang(ctx), "assistant-supervisors.warning", i18n.Args{"space": slug}), At: time.Now().UTC()})
 		}
 	})
 	s.tracksChanged()

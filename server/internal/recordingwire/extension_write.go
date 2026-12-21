@@ -26,11 +26,12 @@ const (
 
 // RecordingWrite is kb.put_recording's params.
 type RecordingWrite struct {
-	ID        ID        `json:"id"` // a UUID
-	Title     string    `json:"title,omitempty"`
-	StartedAt time.Time `json:"started_at"`
-	EndedAt   time.Time `json:"ended_at,omitzero"`
-	Language  string    `json:"language,omitempty"` // an i18n code (zh-Hans, en, ja)
+	IdempotencyKey string    `json:"idempotency_key,omitempty"`
+	ID             ID        `json:"id"` // a UUID
+	Title          string    `json:"title,omitempty"`
+	StartedAt      time.Time `json:"started_at"`
+	EndedAt        time.Time `json:"ended_at,omitzero"`
+	Language       string    `json:"language,omitempty"` // an i18n code (zh-Hans, en, ja)
 	// Minutes are written as minutes.json and minutes.md: a recording with minutes is kept past recording_days, its
 	// minutes until minutes_days (forever by default).
 	Minutes *RecordingWriteMinutes `json:"minutes,omitempty"`
@@ -49,7 +50,7 @@ type RecordingWriteMinutes struct {
 	Where     string          `json:"where,omitempty"`
 	Attendees []string        `json:"attendees,omitempty"`
 	Points    []MinutesPoint  `json:"points,omitempty"`
-	Decisions []MinutesItem   `json:"decisions,omitempty"`
+	Decisions []MinutesPoint  `json:"decisions,omitempty"`
 	Actions   []MinutesAction `json:"actions,omitempty"`
 	Open      []MinutesItem   `json:"open,omitempty"`
 	Language  string          `json:"language,omitempty"`

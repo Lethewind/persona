@@ -78,7 +78,11 @@ func docExpired(it *Item, now time.Time, days int) bool {
 func (s *Store) removeExpiredDoc(id string, now time.Time, days int) bool {
 	s.metaMu.Lock()
 	it, ok := s.Item(KindDoc, id)
-	removed := ok && docExpired(it, now, days) && os.Remove(s.entityPath(KindDoc, id)) == nil
+	path := s.entityPath(KindDoc, id)
+	removed := ok && docExpired(it, now, days) && os.Remove(path) == nil
+	if removed {
+		s.itemMeta.drop(path)
+	}
 	s.metaMu.Unlock()
 	if removed {
 		s.notify(KindDoc, id, "metadata")

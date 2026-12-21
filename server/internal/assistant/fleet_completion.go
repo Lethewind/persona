@@ -1,9 +1,6 @@
 package assistant
 
 import (
-	"fmt"
-	"strings"
-
 	"github.com/nwverse/persona/server/internal/assistant/donealert"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -43,46 +40,10 @@ func (s *Service) completionChildrenRunning(machine string, root proto.Session) 
 	return false
 }
 
-// Codex has no Claude Stop signature. Its source transcript revision identifies
-// an unchanged completion replayed after a status flap; a new turn advances it.
-// Do not deduplicate by answer text: two real turns can have the same answer.
 func (s *Service) finishedDuplicate(machine string, sess proto.Session) bool {
-	if (sess.Agent != "codex" && !strings.HasPrefix(sess.SourceKind, "codex_")) || sess.Rev <= 0 {
-		return s.stopDuplicate(machine, sess.SessionID)
-	}
-	k := [2]string{machine, sess.SessionID}
-	sig := fmt.Sprintf("codex-rev:%d", sess.Rev)
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	if s.fleet.pushedSig[k] == sig {
-		return true
-	}
-	if s.fleet.pushedSig == nil {
-		s.fleet.pushedSig = map[[2]string]string{}
-	}
-	s.fleet.pushedSig[k] = sig
-	return false
+	return s.fleet.stopSigs.FinishedDuplicate(machine, sess)
 }
 
-// stopDuplicate says whether the "finished" push about to go out repeats one already sent: the same reply (by the
-// signature the node hashed from the Stop hook's last_assistant_message) with no prompt in between. That is the same
-// completion seen twice, as when the status flaps working → done → working → done around one turn. A session without
-// hooks, or a Stop without a reply, has no signature and is never held back. Otherwise it records the push. In
-// memory: after a manager restart at worst one repeat gets through.
 func (s *Service) stopDuplicate(machine, sid string) bool {
-	k := [2]string{machine, sid}
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	sig := s.fleet.stopSig[k]
-	if sig == "" {
-		return false
-	}
-	if s.fleet.pushedSig[k] == sig {
-		return true
-	}
-	if s.fleet.pushedSig == nil {
-		s.fleet.pushedSig = map[[2]string]string{}
-	}
-	s.fleet.pushedSig[k] = sig
-	return false
+	return s.fleet.stopSigs.StopDuplicate(machine, sid)
 }

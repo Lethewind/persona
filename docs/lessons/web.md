@@ -254,6 +254,15 @@ moved the idle count by −12 to +34 B a step and +49 B in all; in the +34 B ste
 more than 3 B. Before chasing such a change, check that the idle chunks hold the same modules (source maps) and compare
 their raw sizes.
 
+When the half a module's first-screen importers read cannot move, move the other half (#36006). `changed_ratchets.py
+--ui-only` keys a helper it reads as UI (an `out.push(…)` under an `if`, a `.filter` on items, an undo entry) by its
+file, so moving one into a new file reports a new item and a lost filter, however unchanged (#32943): moving
+`lib/inbox.ts`'s list out failed that way, moving its lazy-only half into `lib/inbox-more.ts` passed. The old module then
+exports the state and helpers the new one changes the list through, and re-exports nothing from it; functions the check
+reads, names an idle page imports (else the new module joins that idle chunk and the early catalog check fails) and
+state the module's test reset clears stay where they are. After the move, read the build's surplus line: a catalog key
+only the early chunks still read moves from the startup list to the early list.
+
 ## Split a click-only overlay without moving its owner state
 
 A lazy overlay saves useful first-screen code only when its items and rendering move too. Keep the button or chip,
@@ -769,6 +778,15 @@ off. Measure the branch and `main` at the same commit, after the last merge, and
 size. Every build prints each language's count (#7418; before, a build under its budget printed none, and the way to
 see them was a scratch build with the constant at 1 B). While the PR waits, `main` may raise the budget for its own
 changes: merge it, keep its note, and append yours with a new pair.
+
+## An automatic pager needs a stop that its own scrolling cannot reset (#36511)
+
+- The chat pages older history by itself while the top is in reach, at most `MAX_AUTO_EARLIER_FILLS` in a row. The scroll that keeps the reader's place after a page lands is a scroll too: counted as the reader's (any `scrollTop >= 300`, any upward delta), it re-armed the pager forever, and a page that came back with nothing new while it said more was left was asked for again at the same cursor. In production that was the same 703-byte page every few hundred milliseconds, and the chat redrawing each time. Re-arm only on the reader's own wheel, touch, key or scrollbar drag, and don't ask again for a cursor that brought nothing.
+
+## A new top-level function moves the first screen by more than its own bytes (#36378)
+
+- The minifier names a chunk's top-level bindings in order. One more top-level function (a helper, a new hook module) renames everything after it in `app-first`, and the first screen's brotli count moves with the renames. #36378's few dozen lines measured +179, +295, +307 and +369 B for ja depending on how they were arranged, and inlining its hook into ChatView came out larger than keeping it in a module of its own. A helper used by only one function costs less nested inside it.
+- Compare arrangements with full builds in the same tree, each into a fresh `--outDir`: `vite build --outDir` outside `web/` does not empty the directory, so older chunks stay beside the new ones. Report the real pair; do not chase a smaller number by rewriting other code.
 
 ## A startup namespace ships every one of its strings in every first screen (#7418)
 
@@ -1292,6 +1310,7 @@ A successful new sign-in is a new generation even when the token is identical. A
 
 ## Modal focus and autoFocus (2026-11-09, #1822)
 
+- A dialog in a React root of its own (`askConfirm`, What's New, the export and fork dialogs) must not take the focus from a passive effect (#36199). React 19.1 and later can hold a Suspense reveal in the app's root on a timer, and that timer can fire before the dialog root's passive effects have run. React flushes them first, the focus move runs the app root's blur handlers (a synchronous update), and the held commit then throws #177 "Cannot commit the same tree as before" from the timer (react/react#37762). `useModalFocus` moves the focus in from a layout effect, inside the dialog's own commit. Giving it back stays in the passive cleanup. Right after a commit's DOM changes, React DOM focuses again whatever had the focus before them, if it is still in the document. So a focus move from a layout-effect cleanup is undone while the dialog is still mounted (its exit). The race only shows with real timers and two roots: `act()` runs everything in order (`web/src/ui/overlay.focus-roots.test.tsx`).
 - React focuses an `autoFocus` field (and runs a child's `useLayoutEffect` focus) while it commits, before any `useEffect`. A modal that reads `document.activeElement` in its effect to learn where focus goes back on close sees its own field, so a closed `Dialog` gave focus to that field during the exit and then to `<body>`. `useModalFocus` (`web/src/ui/overlay.ts`) notes the opener while rendering the first open frame. StrictMode then replays the effect of a dialog mounted open: its cleanup gives the focus to the opener and `autoFocus` does not run again, so the hook puts the focus back on what had it inside. A modal can open in the same render another closes (a Palette command such as Keyboard shortcuts, or a Dialog button that opens the next Dialog): the opener read while rendering is then inside the closing modal, which unmounts after its exit, so the closing modal's cleanup notes its own opener by element and the new one takes that over (every cleanup in a commit runs before any setup). A focus-return test needs a body with an `autoFocus` field (a plain button inside never takes the focus first), a case under `StrictMode` and a handoff case (`web/src/ui/dialog-focus.test.tsx`, `web/src/views/Palette.a11y.test.tsx`).
 
 ## New sessions and multimodal input
@@ -1736,6 +1755,20 @@ Nothing may float under a page's header assuming its height: the connection-stat
 - Autosizing textareas set `height: 0` before reading `scrollHeight`. In that layout, the dock shrinks and chat grows; the browser clamps chat `scrollTop` to the larger viewport, so restoring composer height leaves chat above the latest row by exactly that height. Below the cap, chat keeps shrinking and ResizeObserver restores the bottom, hiding the issue. At the 240px cap, chat height no longer changes, ResizeObserver does not fire, and every keystroke leaves the gap. Hold the textarea parent's original height with `min-height` during measurement.
 - Cap the dock (`[data-chat-dock]`) at `DOCK_MAX` at every width, putting content above the composer in a shrinkable, independently scrolling `[data-chat-dock-above]`. Previously only narrow screens / side panels were capped; in short wide windows, main-chat task questions + cards + composer exceeded available height and squeezed chat to 0. On capped narrow screens, dock contents overflowed upward over chat.
 - Test beyond the cap (20–30 lines), measuring "chat bottom = dock top" and `scrollHeight - scrollTop - clientHeight`. An e2e test typing only 6 lines cannot expose it.
+
+## Composer: one layout per key (#36302)
+
+- The collapse-and-measure above forces four synchronous layouts of the whole page per key (the holder's rect, the box's `scrollTop`, `scrollHeight` at `height: 0`, the `scrollTop` written back) and a style pass for `getComputedStyle`. Each costs what one layout of the page costs, not what the box costs. Production profiles of a heavy page measured 25–60 ms per forced layout, so 40–90 ms of every key went into this effect. In some bursts keys queued for seconds.
+- Words only added (longer, no fewer line breaks, same box and conversation) cannot make the box shorter. While `scrollHeight <= clientHeight` the effect keeps the height and returns after one read. A new line, a deletion, another conversation or a new box still take the full measure. The test fakes `clientHeight` from the set height (jsdom lays nothing out) and counts the writes that leave `height: 0px` behind.
+- When a key feels slow, count the forced layouts per key before shaving render work: CDP `Performance.getMetrics` `LayoutCount` per key went from 5.4 to 1.5 in the mock with this change.
+- Every other autosizing box needs the same treatment. The selection's comment bar (`CommentBar.tsx`, #36369) also collapsed to measure on every key, re-placed itself from an effect keyed on the words (the bar's width is fixed; only the box's lines and an empty note change its size), and let React rewrite the controlled textarea's `defaultValue` (the `:has()` lesson below). That cost about 72 ms a key in production. In the mock at 4x CPU, style time per key fell from 10.0-13.0 ms to 2.1-2.7 ms and layouts per key from 3.4-3.5 to 1.4-1.7.
+
+## A layout read after every render is a whole-page layout per render (#36378)
+
+- A `useLayoutEffect` with no dependencies that reads a box (`offsetWidth`, `getBoundingClientRect`) makes the browser lay out the whole page every time its component renders, at whatever one layout of the page costs: 24–48 ms in production profiles of a heavy page. Three of them sat in components that render on every push and click (`SegmentedTrack` in the sidebar, the sidebar's `useReorderGlide` while the pointer is in it, ChatView's flow-row preview). Together with the composer they made about 11 forced layouts per chat switch, about 0.34 s.
+- Read a box when what it depends on changes. Compare something that reads no layout first (which element is chosen, which rows are mounted). Leave size changes to a `ResizeObserver`, whose callbacks come after layout. Or note the box after the next paint (`requestAnimationFrame`, then `setTimeout(…, 0)`), when layout is already clean.
+- Count forced layouts with a CDP trace (`devtools.timeline`): the forced ones are the `Layout` events inside a script event (`FunctionCall`, `RunMicrotasks`, `EventDispatch`, `TimerFire`, `FireAnimationFrame`).
+- The first forced layout of a commit only does the frame's own layout early; the ones read after a write cost extra. Taking away a read that comes first hands its cost to the next read in the commit (#36404 measured that in the sidebar), so a commit saves only once none of its reads follows a write. The mock hub's later layouts cost about 1 ms where production's cost 24–48 ms, so it shows the count, not the time (#36422 opened the comment bar with one layout instead of two).
 
 ## A 14 px mark slid ⓘ under Interrupt only in English (2026-11-06, #3428)
 

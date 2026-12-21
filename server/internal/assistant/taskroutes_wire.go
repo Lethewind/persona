@@ -14,6 +14,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/stoploss"
 )
 
 // The Core Task write routes' side of the root package (internal/assistant/task/routes): the component and its Host,
@@ -156,6 +158,9 @@ func (s *Service) taskLinkRoutes() {
 	c := taskRoutesOf(s)
 	taskapp.NewLinks(s).Register(c.HandleTask, c.OwnerTaskID, c.WriteLinkError)
 	taskapp.RegisterInbox(c.HandleTask, fullRole, s)
+	taskapp.RegisterStopLoss(s.handle, fullRole, func() *stoploss.Controller { return stopLossCtrl(s) }, s.observeStoreWriteErr, func(ctx context.Context, d proto.StopLossDirective, snap proto.StopLossSnapshot) (int, int) {
+		return applyStopLossChange(s, ctx, d, snap)
+	})
 }
 
 func (s *Service) RepositoryTaskLinks(ctx context.Context, id string) ([]assistantwire.TaskLinkRecord, error) {

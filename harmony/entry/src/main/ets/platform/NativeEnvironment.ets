@@ -2,8 +2,15 @@ import { ConfigurationConstant } from '@kit.AbilityKit';
 import type { Configuration } from '@kit.AbilityKit';
 import { display, window } from '@kit.ArkUI';
 import { accessibility } from '@kit.AccessibilityKit';
-import { classifyFoldPosture, widthClassFromBreakpoint } from '../core/FoldPosture';
+import { classifyFoldPosture, selectHorizontalFoldCrease, widthClassFromBreakpoint } from '../core/FoldPosture';
 import type { FoldPostureKind } from '../core/FoldPosture';
+import {
+  classifyFontScaleBand,
+  classifyVisualMorph,
+  resolveMorphVisualMetricsFromBand
+} from '../core/VisualMorphMatrix';
+import type { FontScaleBand, MorphVisualMetrics, VisualMorphKind } from '../core/VisualMorphMatrix';
+import { resolveActivePaneCountForMorph } from '../core/RuntimeMemoryBudget';
 
 class ViewerSystemBars {
   layoutFull: boolean;
@@ -57,6 +64,8 @@ export class NativeEnvironment {
   private avoidChanged: (event: window.AvoidAreaOptions) => void = (_event: window.AvoidAreaOptions): void => this.refreshWindow();
   private foldStatusListener: ((status: display.FoldStatus) => void) | undefined;
   private foldModeListener: ((mode: display.FoldDisplayMode) => void) | undefined;
+  private cachedMorphKey: string = '';
+  private cachedMorphMetrics: MorphVisualMetrics | undefined;
 
   viewingOrientation(): window.Orientation {
     const rect = this.windowRef?.getWindowProperties().windowRect;
@@ -116,6 +125,41 @@ export class NativeEnvironment {
 
   @Computed get isCompactSlab(): boolean {
     return this.windowWidthVp > 0 && this.windowWidthVp <= 380;
+  }
+
+  @Computed get isCoverPosture(): boolean {
+    return this.foldPosture === 'cover';
+  }
+
+  @Computed get visualMorph(): VisualMorphKind {
+    return classifyVisualMorph(this.foldPosture, this.isTriFold, this.windowWidthVp);
+  }
+
+  @Computed get activePaneCount(): number {
+    return resolveActivePaneCountForMorph(this.visualMorph);
+  }
+
+  @Computed get morphKey(): string {
+    const morph = this.visualMorph;
+    const band = classifyFontScaleBand(this.fontScale);
+    const compact = morph === 'slab' && this.windowWidthVp > 0 && this.windowWidthVp <= 380 ? '1' : '0';
+    return `${morph}:${band}:${compact}:${this.dark ? '1' : '0'}`;
+  }
+
+  get morphMetrics(): MorphVisualMetrics {
+    // Read ONLY @Computed morphKey so ArkUI V2 consumers never subscribe directly to raw
+    // @Trace width/fontScale fields on a cache miss.
+    const key = this.morphKey;
+    if (this.cachedMorphKey !== key || !this.cachedMorphMetrics) {
+      const parts = key.split(':');
+      const morph = parts[0] as VisualMorphKind;
+      const band = parts[1] as FontScaleBand;
+      const compact = parts[2] === '1';
+      const dark = parts[3] === '1';
+      this.cachedMorphKey = key;
+      this.cachedMorphMetrics = resolveMorphVisualMetricsFromBand(morph, band, compact, dark);
+    }
+    return this.cachedMorphMetrics;
   }
 
   get reduceMotion(): boolean {
@@ -266,17 +310,10 @@ export class NativeEnvironment {
         this.foldDisplayMode = 0;
       }
       const region = foldable ? display.getCurrentFoldCreaseRegion() : undefined;
-      const valid = !!region && region.creaseRects.length > 0 && region.creaseRects.every((rect: display.Rect): boolean =>
-        Number.isFinite(rect.left) && Number.isFinite(rect.top) && Number.isFinite(rect.width) && Number.isFinite(rect.height) && rect.width > 0 && rect.height > 0);
-      this.nativeHoverAvailable = valid;
-      if (valid && region) {
-        const horizontal = region.creaseRects.find((rect: display.Rect): boolean => rect.width >= rect.height) || region.creaseRects[0];
-        this.creaseTopPx = horizontal.top;
-        this.creaseHeightPx = horizontal.height;
-      } else {
-        this.creaseTopPx = 0;
-        this.creaseHeightPx = 0;
-      }
+      const crease = selectHorizontalFoldCrease(region?.creaseRects);
+      this.nativeHoverAvailable = crease.valid && crease.isHorizontal;
+      this.creaseTopPx = crease.isHorizontal ? crease.topPx : 0;
+      this.creaseHeightPx = crease.isHorizontal ? crease.heightPx : 0;
     } catch (_) {
       this.isFoldable = false;
       this.foldStatus = 0;

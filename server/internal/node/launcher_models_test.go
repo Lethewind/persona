@@ -359,15 +359,10 @@ fixed() { LAUNCHER_MODEL=fixed-model command claude --model fixed-model "$@" }
 			os.Unsetenv(name)
 		}
 	}
+	shellLaunchersOf(t, proto.Launcher{Name: "mine"}, proto.Launcher{Name: "fixed"})
 	launcherCache.Lock()
-	oldAt, oldList, oldSettings := launcherCache.at, launcherCache.list, launcherCache.settings
-	launcherCache.at, launcherCache.list, launcherCache.settings = time.Now(), []proto.Launcher{{Name: "mine"}, {Name: "fixed"}}, map[string]string{}
+	launcherCache.settings = map[string]string{}
 	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list, launcherCache.settings = oldAt, oldList, oldSettings
-		launcherCache.Unlock()
-	})
 	return home
 }
 

@@ -15,6 +15,20 @@ import persona.core.contracts.parseTime
 
 const val ASK_DELIVERY_BLOCKED = "blocked"
 const val CODE_ANSWER_RECORDED = "answer_recorded"
+const val CODE_EXECUTION_PERMISSION_CHANGED = "execution_permission_changed"
+const val CODE_PERMISSION_PREVIEW_CHANGED = "permission_preview_changed"
+
+/** True when [error] is HTTP 409 `execution_permission_changed`: never treat as already handled elsewhere. */
+fun isExecutionPermissionChanged(error: Throwable): Boolean {
+    val coded = hubCodedFailure(error) ?: return false
+    return coded.status == 409 && coded.code == CODE_EXECUTION_PERMISSION_CHANGED
+}
+
+/** True when [error] is HTTP 409 `permission_preview_changed`: never silently auto-start; re-preview first. */
+fun isPermissionPreviewChanged(error: Throwable): Boolean {
+    val coded = hubCodedFailure(error) ?: return false
+    return coded.status == 409 && coded.code == CODE_PERMISSION_PREVIEW_CHANGED
+}
 
 /**
  * The recorded answer of a blocked round (`delivery == "blocked"`, #25490), kept verbatim without stripping Markdown.

@@ -84,11 +84,11 @@ describe("Background activity projection", () => {
   });
 
   it("keeps every promoted action visible on either side of a silent finish", () => {
-    const cases: { name: string; input: Record<string, unknown>; receipt: string }[] = [
+    const cases: { name: string; label?: string; input: Record<string, unknown>; receipt: string }[] = [
       { name: "ask_user", input: {}, receipt: "{}" },
       { name: "notify_user", input: {}, receipt: "{}" },
-      { name: "task_review", input: { verdict: "accepted" }, receipt: "{}" },
-      { name: "task_review", input: { verdict: "needs_user" }, receipt: "{}" },
+      { name: "task_review", label: "task_review user_check", input: { verdict: "accepted", user_check: true }, receipt: "{}" },
+      { name: "task_review", label: "task_review needs_user", input: { verdict: "needs_user" }, receipt: "{}" },
       { name: "supervision_finish", input: { visibility: "user" }, receipt: '{"visibility":"user"}' },
     ];
     for (const test of cases) for (const promotionFirst of [true, false]) {
@@ -96,7 +96,7 @@ describe("Background activity projection", () => {
       const result = item(0, "user", "tool_result", { tool_use_id: "promotion", text: test.receipt });
       const items = ordered(promotionFirst ? [input, use, result, finish, receipt, answer, next] : [input, finish, receipt, use, result, answer, next]);
       const lines = chatLines(items, { main: true });
-      expect(splitBackgroundActivity(lines, []).activity, `${test.name}, promotionFirst=${promotionFirst}`).toEqual([]);
+      expect(splitBackgroundActivity(lines, []).activity, `${test.label ?? test.name}, promotionFirst=${promotionFirst}`).toEqual([]);
     }
   });
 
@@ -126,21 +126,37 @@ describe("Background activity projection", () => {
     }
   });
 
-  it("keeps user-requested acceptance, owner verification, and needs_user visible", () => {
-    const cases = [
-      { name: "user_requested accepted", verdict: "accepted", receipt: '{"background":false,"message":"accepted"}', userCheck: false },
-      { name: "malformed accepted receipt", verdict: "accepted", receipt: "not JSON", userCheck: false },
-      { name: "non-boolean marker", verdict: "accepted", receipt: '{"background":"true"}', userCheck: false },
+  it("keeps owner-verified acceptance and needs_user visible while autonomous accepted receipts fold under Plan A", () => {
+    const visibleCases = [
       { name: "user_check accepted", verdict: "accepted", receipt: '{"background":true,"message":"accepted"}', userCheck: true },
       { name: "needs_user", verdict: "needs_user", receipt: '{"background":true,"message":"decision card sent"}', userCheck: false },
     ];
-    for (const test of cases) {
+    for (const test of visibleCases) {
       const lines = chatLines(reviewRound(test.verdict, test.receipt, test.userCheck), { main: true });
       const taskCard = feed("visible", "task", 3);
       const split = splitBackgroundActivity(lines, [taskCard]);
       expect(split.timeline, test.name).toEqual(lines);
       expect(split.timelineFeed, test.name).toEqual([taskCard]);
       expect(split.activity, test.name).toEqual([]);
+    }
+
+    // Plan A (#36137) mirrors server taskReviewIsOwnerFacing: a complete autonomous accepted closeout folds even when
+    // the receipt says background:false, is malformed, carries a non-boolean marker, or is an empty object; only an
+    // explicit user_check or needs_user verdict keeps the round owner-visible.
+    const foldedCases = [
+      { name: "accepted background:false", verdict: "accepted", receipt: '{"background":false,"message":"accepted"}' },
+      { name: "accepted malformed receipt", verdict: "accepted", receipt: "not JSON" },
+      { name: "accepted non-boolean marker", verdict: "accepted", receipt: '{"background":"true"}' },
+      { name: "accepted empty object", verdict: "accepted", receipt: "{}" },
+    ];
+    for (const test of foldedCases) {
+      const lines = chatLines(reviewRound(test.verdict, test.receipt), { main: true });
+      const taskCard = feed("visible", "task", 3);
+      const split = splitBackgroundActivity(lines, [taskCard]);
+      expect(split.timeline, test.name).toEqual([lines[lines.length - 1]]);
+      expect(split.timelineFeed, test.name).toEqual([]);
+      expect(split.activity, test.name).toHaveLength(1);
+      expect(split.activity[0].feed, test.name).toEqual([taskCard]);
     }
   });
 

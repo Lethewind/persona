@@ -96,7 +96,7 @@ func TestWebSettingApprovalWithDeadCallerWithdrawsBeforeFieldValidation(t *testi
 	dead, cancel := context.WithCancel(context.Background())
 	cancel()
 	ft.s.fleet.mu.Lock()
-	ft.s.fleet.interactions["ix_dead_mail"].prepared.caller = dead
+	ft.s.fleet.interactions["ix_dead_mail"].prepared.Caller = dead
 	ft.s.fleet.mu.Unlock()
 	w := httptest.NewRecorder()
 	ft.s.fleetHandler(http.NotFoundHandler()).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/interactions/ix_dead_mail/resolve", strings.NewReader(`{"allow":true}`)))

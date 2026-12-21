@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/externalbinding/externalbindingadapt"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/triagepace"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
@@ -278,6 +279,7 @@ func (s *Service) externalTargetBriefs(ctx context.Context, config w.ExternalRou
 func (s *Service) externalInboxGate(ctx context.Context, store externalInboxStore, work w.ExternalInboxWork, cfg *w.InboxVisibilityConfig) (string, error) {
 	b := &s.inbox
 	id := string(work.InboxID)
+	syncExtRuleVis(inboxcontext.WithBulkVisibility(ctx, cfg, s.inboxVisibilityProviders(cfg)), s) // cfg is fresh: no second read
 	b.mu.Lock()
 	it := b.items[id]
 	if it == nil {

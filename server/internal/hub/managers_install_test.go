@@ -19,13 +19,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/nodeproto"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/managerconf"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 )
 
 // A new manager's answer carries the commands that install it; GET /i/<code> is the script they fetch, a valid
@@ -405,7 +404,7 @@ func runDockerScript(t *testing.T, n, id, hub, code, script string) {
 	}
 
 	// What the manager writes on its first start: manager.json with the URL it was given, in its home volume.
-	if err := assistant.WriteManagerConfig(filepath.Join(state, "homevol", "managers", id), assistant.ManagerConfig{ID: id,
+	if err := managerconf.WriteManagerConfig(filepath.Join(state, "homevol", "managers", id), managerconf.ManagerConfig{ID: id,
 		Hub: hub, Token: "jb_x", DatabaseURL: read("mdb")}); err != nil {
 		t.Fatal(err)
 	}

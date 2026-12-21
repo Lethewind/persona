@@ -186,6 +186,11 @@ type BusLanesHello struct {
 	BusLanes bool `json:"bus_lanes,omitempty"`
 }
 
+// BusEpochHello carries the hub-assigned monotonic bus_epoch for the accepted connection.
+type BusEpochHello struct {
+	BusEpoch int64 `json:"bus_epoch,omitempty"`
+}
+
 // ManagerStatusHello advertises support for live module and capability lists in manager.status.
 type ManagerStatusHello struct {
 	LiveManagerStatus bool `json:"live_manager_status,omitempty"`
@@ -387,6 +392,10 @@ const (
 	// CodeBodyIncomplete: MethodHTTPStreamed's body did not arrive whole (the relay was not there, broke or carried
 	// another size). Nothing ran: the hub sends the request again as MethodHTTP.
 	CodeBodyIncomplete = "body_incomplete"
+	// CodeDRQuarantined: the hub or manager is in disaster-recovery quarantine safe mode and refuses outbound side effects.
+	CodeDRQuarantined = "dr_quarantined"
+	// CodeDRSelfFenced: a stale primary detected a newer incarnation of the same hub identity and self-fenced.
+	CodeDRSelfFenced = "dr_self_fenced"
 )
 
 // HTTPRequest is http.request's params: an app's request on one of Routes, with an escaped URL path (header without

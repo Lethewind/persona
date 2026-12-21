@@ -9,15 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/agentexec/cursor"
+	"github.com/nwverse/persona/server/internal/agentexec/runtimereg"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -110,7 +108,11 @@ func (n *Node) runtimeEvent(h *runtimeConn, event string, params json.RawMessage
 			FromSeq   *int         `json:"from_seq"`
 			History   string       `json:"history"`
 		}
-		if json.Unmarshal(params, &p) != nil || !n.runtimes.owns(h, p.SessionID) {
+		if json.Unmarshal(params, &p) != nil {
+			return
+		}
+		pushGen, ownsPush := n.runtimes.ownsGen(h, p.SessionID)
+		if !ownsPush {
 			return
 		}
 		if n.runtimeTranscript(p.SessionID) != "" {
@@ -126,10 +128,15 @@ func (n *Node) runtimeEvent(h *runtimeConn, event string, params json.RawMessage
 		n.runtimes.pushed(p.SessionID, last, p.History, p.FromSeq != nil && *p.FromSeq == 0)
 		n.runtimeUserInputsFlights.invalidate(p.SessionID)
 		if n.peer != nil {
-			raw := n.echoedRaw(p.SessionID, params, "items") // echo.go
-			raw = n.toolViews.attachRaw(p.SessionID, raw, "items", true)
-			raw = n.ttft.annotateRaw(p.SessionID, raw, "items", true)
+			scopeKey := n.runtimeTrackKey(h, pushGen, p.SessionID)
+			allow := func() bool { return n.runtimes.ownsAtGen(h, p.SessionID, pushGen) }
+			raw := n.echoedRawOwned(scopeKey, h.serial, pushGen, params, "items", allow) // echo.go
+			raw = n.toolViews.attachRawOwnedChecked(scopeKey, h.serial, pushGen, raw, "items", true, allow)
+			raw = n.ttft.annotateRawOwnedChecked(scopeKey, h.serial, pushGen, raw, "items", true, allow)
 			raw = markTextLangRaw(raw, "items")
+			if !allow() {
+				return
+			}
 			_ = n.peer.Notify("session.items", raw)
 		}
 	case "session.delta":
@@ -137,13 +144,17 @@ func (n *Node) runtimeEvent(h *runtimeConn, event string, params json.RawMessage
 			SessionID string `json:"session_id"`
 			Text      string `json:"text"`
 		}
-		if json.Unmarshal(params, &p) != nil || !n.runtimes.owns(h, p.SessionID) {
+		if json.Unmarshal(params, &p) != nil {
+			return
+		}
+		deltaGen, ownsDelta := n.runtimes.ownsGen(h, p.SessionID)
+		if !ownsDelta {
 			return
 		}
 		n.runtimes.agyWorkDelta(h, p.SessionID)
 		// TTFT is turn telemetry, not live-reply fan-out: record it even when the hub is absent or the delta is suppressed.
 		if p.Text != "" {
-			n.ttft.firstToken(p.SessionID, time.Now(), "")
+			n.ttft.firstTokenOwned(n.runtimeTrackKey(h, deltaGen, p.SessionID), h.serial, deltaGen, time.Now(), "")
 		}
 		if n.peer == nil {
 			return
@@ -157,7 +168,9 @@ func (n *Node) runtimeEvent(h *runtimeConn, event string, params json.RawMessage
 			return
 		}
 		n.deltaMu.Lock()
-		_ = n.peer.Notify("session.delta", params)
+		if n.runtimes.ownsAtGen(h, p.SessionID, deltaGen) {
+			_ = n.peer.Notify("session.delta", params)
+		}
 		n.deltaMu.Unlock()
 	case "session.live":
 		n.runtimeLiveEvent(h, params)
@@ -179,32 +192,7 @@ func (n *Node) normalizeRuntimeSessionsWithForkDenied(h *runtimeConn, list []pro
 
 // runtimeForkDenied extracts session IDs whose runtime row explicitly set capabilities.fork=false.
 func runtimeForkDenied(raw json.RawMessage) map[string]bool {
-	var snap struct {
-		Sessions []struct {
-			ID           string `json:"session_id"`
-			Capabilities *struct {
-				Fork *bool `json:"fork"`
-			} `json:"capabilities"`
-		} `json:"sessions"`
-	}
-	if json.Unmarshal(raw, &snap) != nil {
-		return nil
-	}
-	var denied map[string]bool
-	seen := make(map[string]bool, len(snap.Sessions))
-	for _, row := range snap.Sessions {
-		if seen[row.ID] {
-			continue
-		}
-		seen[row.ID] = true
-		if row.Capabilities != nil && row.Capabilities.Fork != nil && !*row.Capabilities.Fork {
-			if denied == nil {
-				denied = map[string]bool{}
-			}
-			denied[row.ID] = true
-		}
-	}
-	return denied
+	return runtimereg.ForkDenied(raw)
 }
 
 // normalizeRuntimeRows keeps the sessions a runtime may list (valid ids, once each) and fills what the apps expect:
@@ -272,8 +260,11 @@ func (n *Node) normalizeRuntimeRowsWithForkDenied(h *runtimeConn, list []proto.S
 		seen[s.SessionID] = true
 		// Preserve a runtime's wait as a blocked turn before clearing the
 		// manager-owned state and count. A follow-up must not cancel its card.
-		if s.Status == proto.StatusWorking && (s.State == proto.StateNeedsYou || s.PendingInteractions > 0) {
+		if (s.Status == proto.StatusWorking || s.Status == proto.StatusIdle || s.Status == proto.StatusDone) &&
+			(s.State == proto.StateNeedsYou || s.PendingInteractions > 0) {
 			s.Status = proto.StatusBlocked
+		} else if (s.Status == proto.StatusIdle || s.Status == proto.StatusDone) && s.State == proto.StateWorking {
+			s.Status = proto.StatusWorking
 		}
 		s.MachineID, s.State, s.PendingInteractions = "", "", 0 // the hub's to fill
 		// Started from Persona is the runtime's word for a session the hub started through it (Paseo keeps it on the
@@ -372,7 +363,7 @@ func (n *Node) normalizeRuntimeRowsWithForkDenied(h *runtimeConn, list []proto.S
 		rowCaps := proto.SessionCapabilities{Read: true, Send: canSend, Interrupt: caps.Interrupt, Approve: true,
 			A2AWakeOnSend:     canSend && own.A2AWakeOnSend && !sub && !s.Archived,
 			SupervisionPolicy: caps.Assistant && caps.SupervisionPolicy && !sub,
-			Close:             capBool(caps.Close), Rename: capBool(caps.Rename && !sub), Modes: capBool(claudeModes),
+			Close:             capBool(caps.Close), ReversibleClose: caps.Close && caps.ReversibleClose, Rename: capBool(caps.Rename && !sub), Modes: capBool(claudeModes),
 			Rewind: capBool(rewind), RewindCode: capBool(rewindCode), EditInPlace: rewind, Fork: caps.Fork && !sub && forkTarget(s) && !forkDenied[s.SessionID],
 			QueueEdit: capBool(caps.QueueEdit && !sub), QueueSendNow: capBool(caps.QueueSendNow && !sub),
 			Model:           capBool(caps.Modes && caps.Model && keeps(own.Model) && !strings.Contains(s.SessionID, subagentSep)),
@@ -634,10 +625,13 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 	ownID := ix.ID != "" && runtimeIDRe.MatchString(ix.ID)
 	if !ownID {
 		key := ix.ToolUseID
-		if key == "" {
+		var sum [32]byte
+		if key != "" {
+			sum = sha256.Sum256([]byte(rt + "\x00" + h.agyDataDir() + "\x00" + ix.SessionID + "\x00" + ix.Kind + "\x00" + key))
+		} else {
 			key = newUUID()
+			sum = sha256.Sum256([]byte(rt + "\x00" + h.agyDataDir() + "\x00" + ix.SessionID + "\x00" + ix.Kind + "\x00" + ix.ToolName + "\x00" + string(ix.ToolInput) + "\x00" + key))
 		}
-		sum := sha256.Sum256([]byte(rt + "\x00" + ix.SessionID + "\x00" + ix.Kind + "\x00" + key))
 		ix.ID = "ix_" + hex.EncodeToString(sum[:])[:16]
 	}
 	// Who asks, as on a Codex card (proto.Interaction.Agent): the apps draw a runtime's card as its own agent's
@@ -675,8 +669,8 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 	now := time.Now().UTC()
 	ix.MachineID, ix.Screen, ix.Dialog, ix.Secret, ix.OutwardWrite, ix.DecisionClass, ix.EditableText, ix.SenderOptions, ix.DefaultSender = "", "", nil, false, false, "", "", nil, ""
 	ix.LintReport, ix.DraftSHA256 = nil, ""
-	ix.GatedCommand, ix.ReadOnlyCommand, ix.MessagePreview = nil, false, nil
-	ix.LoopPathsVerified, ix.WorkspaceWriteVerified = false, false
+	ix.GatedCommand, ix.ReadOnlyCommand, ix.ReadPathsUnconfirmed, ix.MessagePreview = nil, false, false, nil
+	ix.LoopPathsVerified, ix.WorkspaceWriteVerified, ix.ReadPathsVerified = false, false, false
 	ix.ContextView = nil
 	ix = ix.WithoutQuestionBodies()
 	if isAsstSession {
@@ -1073,18 +1067,12 @@ func (n *Node) scopedRuntimeAlwaysKeys(toolName string, toolInput json.RawMessag
 }
 
 func isKnownUnscopedAlwaysTool(toolName string) bool {
-	if strings.HasPrefix(toolName, "mcp__") {
-		return true
-	}
-	switch toolName {
-	case "WebSearch", "WebFetch", "Grep", "Glob", "Agent":
-		return true
-	}
-	return false
+	return runtimereg.IsKnownUnscopedAlwaysTool(toolName)
 }
 
-// hasPathOrCommandInput reports whether raw tool input is malformed or carries any path-like or command-like field
-// (checked case-insensitively across nested JSON objects), causing unrecognized tools to fail closed.
+// hasPathOrCommandInput reports whether raw tool input is malformed or carries
+// any path-like or command-like field, checked case-insensitively across nested
+// JSON objects, causing unrecognized tools to fail closed.
 func hasPathOrCommandInput(raw json.RawMessage) bool {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
@@ -1124,127 +1112,15 @@ func valueHasPathOrCommandKey(v any, depth int) bool {
 	return false
 }
 
-func isWindowsDriveOrUNC(p string) bool {
-	if len(p) >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '\\' || p[2] == '/') {
-		return true
-	}
-	return strings.HasPrefix(p, `\\`)
-}
-
-// runtimeFileRuleScope extracts the directory rule ("//abs/dir/**") for a runtime file tool call.
-// Returns "" for missing, relative, traversal (".."), trailing-separator, bare-home, truncated,
-// root, space-targeted, or symlink-escaping paths so callers fail closed.
+// runtimeFileRuleScope extracts the directory rule for a runtime file tool call.
 func runtimeFileRuleScope(input json.RawMessage, home string) string {
-	var a struct {
-		FilePath     string `json:"file_path"`
-		NotebookPath string `json:"notebook_path"`
-	}
-	if json.Unmarshal(input, &a) != nil {
-		return ""
-	}
-	p := strings.TrimSpace(a.FilePath)
-	if p == "" {
-		p = strings.TrimSpace(a.NotebookPath)
-	}
-	if p == "" || truncatedCommandNoteRe.MatchString(p) {
-		return ""
-	}
-	p = proto.ExpandHome(p, home)
-	// Reject bare ".", trailing separators, or any ".." path segment before Clean can collapse them.
-	if p == "." || strings.HasSuffix(p, "/") || strings.HasSuffix(p, `\`) {
-		return ""
-	}
-	for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
-		if seg == "." || seg == ".." {
-			return ""
+	return runtimereg.FileRuleScope(input, home, truncatedCommandNoteRe.MatchString, func(p string) (bool, bool) {
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return false, false
 		}
-	}
-	winPath := isWindowsDriveOrUNC(p)
-	if !winPath && !filepath.IsAbs(p) {
-		return ""
-	}
-	cleanHome := ""
-	if home != "" {
-		cleanHome = filepath.Clean(home)
-	}
-	if winPath {
-		slash := strings.ReplaceAll(p, `\`, "/")
-		if strings.HasPrefix(slash, "//") {
-			parts := strings.Split(strings.TrimPrefix(slash, "//"), "/")
-			// //server/share/dir/file requires at least 4 segments; //server/share/file's parent is the share root.
-			if len(parts) < 4 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
-				return ""
-			}
-		}
-		dir := path.Dir(slash)
-		if len(dir) <= 3 && strings.HasSuffix(strings.TrimSuffix(dir, "/"), ":") {
-			return ""
-		}
-		if dir == "." || dir == "/" || path.Dir(dir) == dir {
-			return ""
-		}
-		if cleanHome != "" {
-			homeSlash := strings.TrimSuffix(strings.ReplaceAll(cleanHome, `\`, "/"), "/")
-			if strings.EqualFold(strings.TrimSuffix(slash, "/"), homeSlash) || strings.EqualFold(strings.TrimSuffix(dir, "/"), homeSlash) {
-				return ""
-			}
-		}
-		if identity.InSpace(slash) || identity.InSpace(dir) {
-			return ""
-		}
-		// On non-Windows hosts, return the lexically validated Windows directory key;
-		// on Windows, fall through to run native os.Lstat / realPath symlink and dir checks.
-		if runtime.GOOS != "windows" {
-			if !strings.HasPrefix(dir, "/") {
-				dir = "/" + dir
-			}
-			trimmed := strings.TrimSuffix(dir, "/")
-			if trimmed == "" {
-				return ""
-			}
-			return "/" + trimmed + "/**"
-		}
-	}
-	cleanP := filepath.Clean(p)
-	dir := filepath.Dir(cleanP)
-	if filepath.Dir(dir) == dir {
-		return ""
-	}
-	samePath := func(a, b string) bool {
-		if runtime.GOOS == "windows" {
-			return strings.EqualFold(a, b)
-		}
-		return a == b
-	}
-	if cleanHome != "" && (samePath(cleanP, cleanHome) || samePath(dir, cleanHome)) {
-		return ""
-	}
-	// Reject direct file symlinks (both live and dangling), existing directories (whose Dir would widen
-	// to the parent), and any symlink-based parent escape, while preserving lexical keys
-	// (e.g. /tmp vs /private/tmp) when no escape occurs.
-	if fi, err := os.Lstat(cleanP); err == nil && (fi.Mode()&os.ModeSymlink != 0 || fi.IsDir()) {
-		return ""
-	}
-	realP := realPath(cleanP)
-	realDir := realPath(dir)
-	if !samePath(filepath.Dir(realP), realDir) || samePath(filepath.Dir(realDir), realDir) {
-		return ""
-	}
-	if cleanHome != "" && samePath(realDir, realPath(cleanHome)) {
-		return ""
-	}
-	if identity.InSpace(cleanP) || identity.InSpace(dir) || identity.InSpace(realP) || identity.InSpace(realDir) {
-		return ""
-	}
-	slashDir := filepath.ToSlash(dir)
-	if !strings.HasPrefix(slashDir, "/") {
-		slashDir = "/" + slashDir
-	}
-	trimmed := strings.TrimSuffix(slashDir, "/")
-	if trimmed == "" {
-		return ""
-	}
-	return "/" + trimmed + "/**"
+		return fi.Mode()&os.ModeSymlink != 0 || fi.IsDir(), true
+	}, realPath)
 }
 
 // runtimeInSpace: the card's session is in a space (its cwd or the row's), where every write is confirmed
@@ -1266,20 +1142,10 @@ func runtimeInSpace(h *runtimeConn, ix proto.Interaction) bool {
 // opencode or any other agent gets none, and older apps show no chips there; its row lists the modes it takes instead
 // (capabilities.permission_modes, #8261).
 func runtimeModes(declared bool, rt, rtAgent string, s proto.Session) bool {
-	own := (s.Agent == rt || (rtAgent != "" && s.Agent == rtAgent)) && rt != paseoRuntimeID
-	return declared && !strings.Contains(s.SessionID, subagentSep) && (s.Agent == "claude" || own)
+	return runtimereg.Modes(declared, rt, rtAgent, s, subagentSep, paseoRuntimeID)
 }
 
-// runtimeLastText bounds a runtime row's last_text, its preview (docs/integrations/runtimes.md), as the node's own
-// rows' are (#16343): a runtime may report the whole reply there, which every list and frame would then carry. The
-// question a long reply ends with is read off the whole of it first, as for a host's answer (sessionListIn): the
-// manager reads a question off last_text itself only while it is the whole reply (assistant decorateAwaits).
+// runtimeLastText bounds a runtime row's last_text, its preview.
 func runtimeLastText(s *proto.Session) {
-	if utf8.RuneCountInString(s.LastText) <= maxRuntimeLastText {
-		return
-	}
-	if !s.AsksRead && s.Asks == "" {
-		s.Asks, s.AsksRead = closeout.AskOf(s.LastText), true
-	}
-	s.LastText = snippet(s.LastText)
+	runtimereg.LastText(s, snippet, closeout.AskOf)
 }

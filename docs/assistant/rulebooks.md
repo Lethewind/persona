@@ -129,3 +129,44 @@ Managed factbooks (`docs/assistant/factbooks.md`) are the sibling managed-book m
 entries (`fact` part, `factbook:<slug>` tag, the `assistant.factbooks` setting with an extension self-write switch).
 They reuse the same ledger transaction, idempotency, head checks and change events but have no rendering,
 `rulebook_read` tool, writer-role flow or computer materialization; rulebook behavior and wire bytes are unchanged.
+
+## Optional conversation audits
+
+Owners who want feedback on repeated lapses can set `PERSONA_RULE_ADVISOR` in the assistant
+manager environment and restart the manager. Leave it unset to keep audits off. Choose a
+trusted, separately budgeted API provider and a model that can judge the rules. This example
+uses a synthetic saved provider name.
+
+```json
+{"enabled":true,"provider":"launcher.audit","model":"review","interval_minutes":60,"threshold":2,"cooldown_hours":24}
+```
+
+The provider and model are required. The last three values show the defaults. Intervals range
+from 15 to 1440 minutes, thresholds from 1 to 3360 findings, and cooldowns from 1 to 168 hours.
+Remove the variable or set `enabled` to false and restart to stop sampling and reminders.
+No change to the main conversation model is needed. The evaluator uses the saved provider's
+credentials and normal spend accounting. An unavailable route skips the sample. CLI routes
+are excluded. Choose a dedicated provider to isolate quota.
+
+Each interval rotates to one main or open direction conversation. Guest and outward-writing
+conversations are excluded. The manager sends the evaluator up to 64 applicable active rules
+(24,000 bytes of rule text, in book order and highest priority first within each book),
+the latest eligible visible reply from the last 24 hours (12,000 bytes), and the preceding
+visible user request when available (4,096 bytes). The evaluator can see private content.
+Use a provider authorized to receive it. Tool results and hidden context are excluded.
+
+An atomic manager setting keeps up to 3,360 samples for 35 days, pruned on audit ticks.
+It stores hashed message keys, conversation and direction references, verdicts, short
+model-generated descriptions and counts. Each reply counts once per violated ledger entry.
+A changed rule with a new entry ID starts its own count. Uncertain judgments are separate
+from compliance and violations. They leave pending reminders intact. A compliant reply
+clears pending advice. A threshold crossing gives the responsible conversation one
+private reminder on its next context read within 24 hours, including after a restart.
+The highest-count rule that still applies to the sampled reply takes precedence. A new lapse after cooldown can
+qualify again. The reminder includes only the entry ID and count. It opens no approval card.
+
+The existing self-check response includes `rule_audit` when enabled and sampled. The
+`assistant north-star --weekly` command reads retained history in its usual local calendar
+windows, even after sampling stops. Its optional `rule_violations` row counts samples and
+violations by audit time, ranks up to five repeated rules and shows up to three examples.
+Missing cells mean there were no samples. Findings are model judgments for review.

@@ -389,7 +389,7 @@ func feedMeetingName(r recordingwire.Recording, loc *time.Location) string {
 		name = strings.TrimSpace(r.Calendar.Title)
 	}
 	if name == "" {
-		name = r.StartedAt.In(loc).Format("2006-01-02 15:04")
+		name = r.StartLabel(loc)
 	}
 	return cutRunes(strings.Join(strings.Fields(name), " "), feedTitleRunes)
 }

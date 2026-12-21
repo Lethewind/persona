@@ -1,4 +1,7 @@
 {
   "background_empty": "已加载的记录中暂无已完成的静默督办轮次。",
-  "background_load_earlier": "加载更早的后台活动"
+  "background_load_earlier": "加载更早的后台活动",
+  "open_routines": "定时任务",
+  "mark_seen_other": "标记 {count} 条已读",
+  "unseen_badge": "未读"
 }

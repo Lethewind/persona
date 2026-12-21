@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/usagemeter"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Machine monitoring (docs/server/machines.md) is the manager's: every node sends a sample every 10 s (sysmon); the manager
@@ -37,6 +39,14 @@ const (
 	metricsGather = 2 * time.Second
 	// metricsStopWrite: how long the samples that came before the manager stopped may take to be stored.
 	metricsStopWrite = 2 * time.Second
+
+	// clockSkewWindow is the rolling sample count for median per-node clock skew estimation.
+	clockSkewWindow = 5
+	// clockSkewWarnThreshold triggers a node.doctor warning when |skew| exceeds 5 seconds.
+	clockSkewWarnThreshold = 5 * time.Second
+	// resumeBacklogWindow / resumeBacklogSkewGrace reject stale buffered samples replayed right after resume.
+	resumeBacklogWindow    = 5 * time.Second
+	resumeBacklogSkewGrace = 5 * time.Second
 )
 
 type metricsStore interface {
@@ -54,10 +64,148 @@ type metricsBatchStore interface {
 	InsertMetrics(ctx context.Context, samples []db.MachineSample) (rejected []error, err error)
 }
 
+type metricEntry struct {
+	sample     proto.MetricSample
+	hasSample  bool
+	receivedAt time.Time
+	mgrEpoch   uint64
+	nodeEpoch  uint64
+	lastSeq    uint64
+	skewRing   [clockSkewWindow]time.Duration
+	skewCount  int
+	skewIdx    int
+	resuming   bool
+	resumedAt  time.Time
+	backstepT  int64
+	backstepAt time.Time
+}
+
+func (e *metricEntry) medianSkew() (time.Duration, bool) {
+	if e == nil || e.skewCount == 0 {
+		return 0, false
+	}
+	var vals [clockSkewWindow]time.Duration
+	n := e.skewCount
+	copy(vals[:n], e.skewRing[:n])
+	slices.Sort(vals[:n])
+	if n%2 == 0 {
+		return (vals[n/2-1] + vals[n/2]) / 2, true
+	}
+	return vals[n/2], true
+}
+
 type metricsBook struct {
-	mu      sync.Mutex
-	latest  map[string]proto.MetricSample
-	systems map[string]proto.System
+	mu          sync.Mutex
+	nowFn       func() time.Time
+	entries     map[string]*metricEntry
+	activeEpoch map[string]uint64
+	systems     map[string]proto.System
+}
+
+func (b *metricsBook) clockNow() time.Time {
+	if b.nowFn != nil {
+		return b.nowFn()
+	}
+	return time.Now()
+}
+
+func (b *metricsBook) activeEpochOf(machine string) uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.activeEpoch[machine]
+}
+
+// raiseEpochFloor records a process-lifetime monotonic epoch floor for machine without
+// disturbing its live entry or clock-skew window until the next connection calls onConnect.
+func (b *metricsBook) raiseEpochFloor(machine string, epoch uint64) {
+	if machine == "" || epoch == 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.activeEpoch == nil {
+		b.activeEpoch = map[string]uint64{}
+	}
+	if epoch > b.activeEpoch[machine] {
+		b.activeEpoch[machine] = epoch
+	}
+}
+
+func (b *metricsBook) onConnect(machine string, mgrEpoch uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.activeEpoch == nil {
+		b.activeEpoch = map[string]uint64{}
+	}
+	active := b.activeEpoch[machine]
+	if mgrEpoch > 0 && mgrEpoch < active {
+		return
+	}
+	advanced := mgrEpoch > active
+	if advanced {
+		b.activeEpoch[machine] = mgrEpoch
+	}
+	if e := b.entries[machine]; e != nil {
+		e.resuming, e.resumedAt = false, time.Time{}
+		e.backstepT, e.backstepAt = 0, time.Time{}
+		if advanced {
+			e.skewCount, e.skewIdx = 0, 0
+		}
+	}
+}
+
+func (b *metricsBook) onLost(machine string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.entries == nil {
+		b.entries = map[string]*metricEntry{}
+	}
+	e := b.entries[machine]
+	if e == nil {
+		e = &metricEntry{}
+		b.entries[machine] = e
+	}
+	e.resuming = true
+	e.resumedAt = time.Time{}
+}
+
+func (b *metricsBook) onResumed(machine string, resumedAt time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if resumedAt.IsZero() {
+		resumedAt = b.clockNow()
+	}
+	if b.entries == nil {
+		b.entries = map[string]*metricEntry{}
+	}
+	e := b.entries[machine]
+	if e == nil {
+		e = &metricEntry{}
+		b.entries[machine] = e
+	}
+	e.resuming = false
+	e.resumedAt = resumedAt
+}
+
+func (b *metricsBook) clockSkew(machine string) (time.Duration, int, bool) {
+	return b.clockSkewAt(machine, b.clockNow())
+}
+
+func (b *metricsBook) clockSkewAt(machine string, at time.Time) (time.Duration, int, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.entries[machine]
+	if e == nil || !e.hasSample || e.skewCount == 0 {
+		return 0, 0, false
+	}
+	if active := b.activeEpoch[machine]; active > 0 && e.mgrEpoch < active {
+		return 0, 0, false
+	}
+	if at.Sub(e.receivedAt) > metricsFresh {
+		return 0, 0, false
+	}
+	skew, ok := e.medianSkew()
+	return skew, e.skewCount, ok
 }
 
 func (b *metricsBook) system(machine string) *proto.System {
@@ -78,15 +226,105 @@ func (b *metricsBook) setSystem(machine string, s proto.System) {
 	b.systems[machine] = s
 }
 
-// now is a machine's latest sample if it is recent.
+// now is a machine's latest sample if it belongs to the active connection epoch and arrived recently
+// according to the manager's local monotonic clock.
 func (b *metricsBook) now(machine string, at time.Time) *proto.MetricSample {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	s, ok := b.latest[machine]
-	if !ok || at.Sub(time.Unix(s.T, 0)) > metricsFresh {
+	e, ok := b.entries[machine]
+	if !ok || !e.hasSample {
 		return nil
 	}
+	if active := b.activeEpoch[machine]; active > 0 && e.mgrEpoch < active {
+		return nil
+	}
+	if at.Sub(e.receivedAt) > metricsFresh {
+		return nil
+	}
+	s := e.sample
 	return &s
+}
+
+func (b *metricsBook) record(machine string, mgrEpoch, nodeEpoch, seq uint64, sample proto.MetricSample) (proto.MetricSample, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	receivedAt := b.clockNow()
+	if active := b.activeEpoch[machine]; mgrEpoch > 0 && mgrEpoch < active {
+		return proto.MetricSample{}, false
+	}
+	if b.entries == nil {
+		b.entries = map[string]*metricEntry{}
+	}
+	e := b.entries[machine]
+	if e == nil {
+		e = &metricEntry{}
+		b.entries[machine] = e
+	}
+	sameMgrConn := e.hasSample && e.mgrEpoch == mgrEpoch
+	inResumeBacklog := false
+	if sameMgrConn {
+		if e.resuming {
+			inResumeBacklog = true
+		} else if !e.resumedAt.IsZero() {
+			if receivedAt.Sub(e.resumedAt) <= resumeBacklogWindow {
+				inResumeBacklog = true
+			} else {
+				e.resumedAt = time.Time{}
+			}
+		}
+		if nodeEpoch > 0 && e.nodeEpoch > 0 && nodeEpoch < e.nodeEpoch {
+			return proto.MetricSample{}, false
+		}
+		if seq > 0 && nodeEpoch == e.nodeEpoch && seq <= e.lastSeq {
+			return proto.MetricSample{}, false
+		}
+		if seq == 0 && sample.T < e.sample.T {
+			if inResumeBacklog {
+				return proto.MetricSample{}, false
+			}
+			confirmed := receivedAt.Sub(e.receivedAt) > metricsFresh ||
+				(e.backstepT > 0 && sample.T > e.backstepT && receivedAt.Sub(e.backstepAt) >= proto.MetricEvery/2)
+			if !confirmed {
+				if e.backstepT == 0 || sample.T <= e.backstepT {
+					e.backstepT, e.backstepAt = sample.T, receivedAt
+				}
+				return proto.MetricSample{}, false
+			}
+			e.skewCount, e.skewIdx = 0, 0
+			e.backstepT, e.backstepAt = 0, time.Time{}
+		} else if seq == 0 {
+			e.backstepT, e.backstepAt = 0, time.Time{}
+		}
+		if inResumeBacklog && e.skewCount >= 2 {
+			if medianSkew, hasSkew := e.medianSkew(); hasSkew {
+				implied := time.Unix(sample.T, 0).Add(-medianSkew)
+				if receivedAt.Sub(implied) > resumeBacklogSkewGrace {
+					return proto.MetricSample{}, false
+				}
+			}
+		}
+	} else {
+		e.resuming, e.resumedAt = false, time.Time{}
+		e.backstepT, e.backstepAt = 0, time.Time{}
+	}
+	sample.ReceivedAt = receivedAt
+	skew := time.Unix(sample.T, 0).Sub(receivedAt)
+	e.skewRing[e.skewIdx] = skew
+	e.skewIdx = (e.skewIdx + 1) % clockSkewWindow
+	if e.skewCount < clockSkewWindow {
+		e.skewCount++
+	}
+	e.sample = sample
+	e.hasSample = true
+	e.receivedAt = receivedAt
+	e.mgrEpoch = mgrEpoch
+	if nodeEpoch > 0 || !sameMgrConn {
+		e.nodeEpoch = nodeEpoch
+	}
+	if seq > 0 || !sameMgrConn {
+		e.lastSeq = seq
+	}
+	return sample, true
 }
 
 // MachineResources returns the retained machine snapshot and latest sample, including stale samples so callers can report their age.
@@ -118,7 +356,13 @@ func (d *Devices) MachineResources(id string) (*proto.Machine, *proto.MetricSamp
 		}
 	}
 	d.metrics.mu.Lock()
-	sample, ok := d.metrics.latest[id]
+	entry, ok := d.metrics.entries[id]
+	var sample proto.MetricSample
+	if ok && entry.hasSample {
+		sample = entry.sample
+	} else {
+		ok = false
+	}
 	d.metrics.mu.Unlock()
 	if !ok {
 		return &machine, nil, outdated
@@ -126,12 +370,14 @@ func (d *Devices) MachineResources(id string) (*proto.Machine, *proto.MetricSamp
 	return &machine, &sample, outdated
 }
 
-// forget drops a machine's latest sample (it is no longer one of the machines). What it is (systems) stays: it is
-// kept in Postgres as well and is only shown for a machine the apps list.
+// forget drops a machine's latest sample (it is no longer one of the machines) while retaining
+// activeEpoch as a process-lifetime monotonic floor so a removed-and-readded machine or handover
+// cannot reuse an older connection epoch and race with late frames from the stopping instance.
+// What it is (systems) stays: it is kept in Postgres as well and is only shown for a machine the apps list.
 func (b *metricsBook) forget(machine string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	delete(b.latest, machine)
+	delete(b.entries, machine)
 }
 
 // forgetMachine drops what is kept in memory of a machine that went away (no longer in hub.json, or a member's
@@ -142,6 +388,7 @@ func (d *Devices) forgetMachine(id string) {
 		return
 	}
 	d.usage.forget(id)
+	d.liveRate.forget(id)
 	d.metrics.forget(id)
 }
 
@@ -159,7 +406,7 @@ func (d *Devices) onSystem(machine string, s *proto.System) {
 	}
 	d.metrics.setSystem(machine, *s)
 	if st := d.metricsStore(); st != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(db.Background(context.Background()), 10*time.Second)
 		defer cancel()
 		if err := st.PutMachineSystem(ctx, machine, *s); err != nil {
 			d.logf("[%s] save system: %v", machine, err)
@@ -167,24 +414,29 @@ func (d *Devices) onSystem(machine string, s *proto.System) {
 	}
 }
 
-// onMetrics takes a node's "metrics" notification.
+// onMetrics takes a node's "metrics" notification without an explicit connection epoch.
 func (d *Devices) onMetrics(machine string, params json.RawMessage) {
+	d.onMetricsForEpoch(machine, 0, params)
+}
+
+// onMetricsForEpoch takes a node's "metrics" notification tagged with the manager connection epoch.
+func (d *Devices) onMetricsForEpoch(machine string, mgrEpoch uint64, params json.RawMessage) {
 	var p struct {
-		Sample proto.MetricSample `json:"sample"`
+		Sample    proto.MetricSample `json:"sample"`
+		Seq       uint64             `json:"seq,omitempty"`
+		ConnEpoch uint64             `json:"conn_epoch,omitempty"`
 	}
 	if json.Unmarshal(params, &p) != nil || p.Sample.T == 0 {
 		return
 	}
-	d.metrics.mu.Lock()
-	if d.metrics.latest == nil {
-		d.metrics.latest = map[string]proto.MetricSample{}
+	accepted, ok := d.metrics.record(machine, mgrEpoch, p.ConnEpoch, p.Seq, p.Sample)
+	if !ok {
+		return
 	}
-	d.metrics.latest[machine] = p.Sample
-	d.metrics.mu.Unlock()
 	if d.metricsStore() == nil {
 		return
 	}
-	s := db.MachineSample{Machine: machine, Sample: p.Sample}
+	s := db.MachineSample{Machine: machine, Sample: accepted}
 	// Per-core and per-GPU readings are available in the latest sample only.
 	s.Sample.Cores = nil
 	s.Sample.GPUs = nil
@@ -392,6 +644,8 @@ type MachineMetrics struct {
 	Points    []proto.MetricPoint `json:"points"`
 	// Usage: its tokens, on the dashboard only (usage.go); nil there when its node never reported usage.
 	Usage *UsageCard `json:"usage,omitempty"`
+	// ClockSkewSeconds is the median observed (node_clock - manager_clock) offset in seconds; nil when unknown.
+	ClockSkewSeconds *float64 `json:"clock_skew_seconds,omitempty"`
 }
 
 func (d *Devices) machineMetrics(ctx context.Context, ids []string, span time.Duration, step int, now time.Time) ([]MachineMetrics, error) {
@@ -411,8 +665,16 @@ func (d *Devices) machineMetrics(ctx context.Context, ids []string, span time.Du
 			continue
 		}
 		id = m.cfg.ID
+		var skewSec *float64
+		if skew, _, ok := d.metrics.clockSkewAt(id, now); ok {
+			v := math.Round(skew.Seconds()*10) / 10
+			if v == 0 {
+				v = 0
+			}
+			skewSec = &v
+		}
 		out = append(out, MachineMetrics{MachineID: id, Online: m.snapshot().Online, System: d.metrics.system(id),
-			Latest: d.metrics.now(id, now), Points: withGaps(series[id], step, now)})
+			Latest: d.metrics.now(id, now), Points: withGaps(series[id], step, now), ClockSkewSeconds: skewSec})
 	}
 	return out, nil
 }
@@ -490,7 +752,8 @@ func keyOf(b proto.UsageBucket) usageKey {
 }
 
 type machineUsage struct {
-	buckets map[usageKey]proto.UsageBucket
+	buckets        map[usageKey]proto.UsageBucket
+	sessionBuckets map[usageKey]map[string]proto.UsageCounts
 	// dirs: what the node resolved its directories to (usage_projects.go), the latest of each.
 	dirs map[string]proto.UsageDir
 	load float64
@@ -514,17 +777,33 @@ func (u *usageBook) apply(machine string, params json.RawMessage, now time.Time)
 // applyWithDeltas takes a node's "usage" notification and returns the newly
 // observed positive token deltas without double-counting replayed snapshots.
 func (u *usageBook) applyWithDeltas(machine string, params json.RawMessage, now time.Time) (bool, []proto.UsageBucket) {
+	ok, deltas, _ := u.applyWithSessionDeltas(machine, params, now)
+	return ok, deltas
+}
+
+type sessionUsage struct {
+	machine     wireids.MachineID
+	sessionID   wireids.SessionID
+	agent       string
+	byModel     map[string]proto.UsageCounts
+	incremental bool
+}
+
+// applyWithSessionDeltas takes a node's "usage" notification and returns both
+// bucket-level deltas (for global spendcap) and per-session usage reports
+// (rolling window totals for file-metered agents; additive deltas for runtime-metered agents).
+func (u *usageBook) applyWithSessionDeltas(machine string, params json.RawMessage, now time.Time) (bool, []proto.UsageBucket, []sessionUsage) {
 	var p struct {
-		Buckets   []proto.UsageBucket `json:"buckets"`
-		Full      bool                `json:"full"`
-		Add       bool                `json:"add"`
-		Load      float64             `json:"load"`
-		CPUs      int                 `json:"cpus"`
-		Launchers bool                `json:"launchers"`
-		Dirs      []proto.UsageDir    `json:"dirs"`
+		Buckets   []proto.UsageReportBucket `json:"buckets"`
+		Full      bool                      `json:"full"`
+		Add       bool                      `json:"add"`
+		Load      float64                   `json:"load"`
+		CPUs      int                       `json:"cpus"`
+		Launchers bool                      `json:"launchers"`
+		Dirs      []proto.UsageDir          `json:"dirs"`
 	}
 	if json.Unmarshal(params, &p) != nil || p.Full && p.Add {
-		return false, nil
+		return false, nil, nil
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -545,6 +824,7 @@ func (u *usageBook) applyWithDeltas(machine string, params json.RawMessage, now 
 		for k := range m.buckets {
 			if k.agent == "" || usagemeter.FileMetered(k.agent) {
 				delete(m.buckets, k)
+				delete(m.sessionBuckets, k)
 			}
 		}
 	}
@@ -557,6 +837,7 @@ func (u *usageBook) applyWithDeltas(machine string, params json.RawMessage, now 
 	for k := range m.buckets {
 		if k.minute < cutoff {
 			delete(m.buckets, k)
+			delete(m.sessionBuckets, k)
 		}
 	}
 	for _, x := range usableDirs(p.Dirs) {
@@ -567,8 +848,11 @@ func (u *usageBook) applyWithDeltas(machine string, params json.RawMessage, now 
 			m.dirs[x.Dir] = x
 		}
 	}
+	var touched map[string]string
 	var deltas []proto.UsageBucket
-	for _, b := range p.Buckets {
+	var sessionUsages []sessionUsage
+	for _, rb := range p.Buckets {
+		b := rb.UsageBucket
 		k := keyOf(b)
 		if b.Minute < cutoff && !p.Add {
 			continue
@@ -576,6 +860,25 @@ func (u *usageBook) applyWithDeltas(machine string, params json.RawMessage, now 
 		if p.Add {
 			if b.Input > 0 || b.Output > 0 || b.CacheRead > 0 || b.CacheWrite > 0 {
 				deltas = append(deltas, b)
+			}
+			for sid, c := range rb.Sessions {
+				if sid == "" || (c.Input <= 0 && c.Output <= 0 && c.CacheRead <= 0 && c.CacheWrite <= 0) {
+					continue
+				}
+				sessionUsages = append(sessionUsages, sessionUsage{
+					machine:   wireids.MachineID(machine),
+					sessionID: wireids.SessionID(sid),
+					agent:     b.Agent,
+					byModel: map[string]proto.UsageCounts{
+						b.Model: {
+							Input:      max(c.Input, 0),
+							Output:     max(c.Output, 0),
+							CacheRead:  max(c.CacheRead, 0),
+							CacheWrite: max(c.CacheWrite, 0),
+						},
+					},
+					incremental: true,
+				})
 			}
 			old := m.buckets[k]
 			b.Input += old.Input
@@ -600,13 +903,74 @@ func (u *usageBook) applyWithDeltas(machine string, params json.RawMessage, now 
 			if delta.Input > 0 || delta.Output > 0 || delta.CacheRead > 0 || delta.CacheWrite > 0 {
 				deltas = append(deltas, delta)
 			}
+			if len(rb.Sessions) > 0 {
+				if m.sessionBuckets == nil {
+					m.sessionBuckets = map[usageKey]map[string]proto.UsageCounts{}
+				}
+				prevSess := m.sessionBuckets[k]
+				for sid, c := range rb.Sessions {
+					if sid == "" {
+						continue
+					}
+					if p.Full || prevSess == nil || prevSess[sid] != c {
+						if touched == nil {
+							touched = map[string]string{}
+						}
+						touched[sid] = b.Agent
+					}
+				}
+				m.sessionBuckets[k] = maps.Clone(rb.Sessions)
+			} else if m.sessionBuckets != nil {
+				delete(m.sessionBuckets, k)
+			}
 		}
 		m.buckets[k] = b
 	}
 	if !p.Add {
 		m.load, m.cpus, m.at, m.launchers = p.Load, p.CPUs, now, p.Launchers
+		if len(touched) > 0 {
+			sums := make(map[string]map[string]proto.UsageCounts, len(touched))
+			for bk, sessMap := range m.sessionBuckets {
+				for sid := range touched {
+					if c, ok := sessMap[sid]; ok {
+						in, out, cr, cw := max(c.Input, 0), max(c.Output, 0), max(c.CacheRead, 0), max(c.CacheWrite, 0)
+						if in+out+cr+cw == 0 {
+							continue
+						}
+						perModel := sums[sid]
+						if perModel == nil {
+							perModel = map[string]proto.UsageCounts{}
+							sums[sid] = perModel
+						}
+						cur := perModel[bk.model]
+						cur.Input += in
+						cur.Output += out
+						cur.CacheRead += cr
+						cur.CacheWrite += cw
+						perModel[bk.model] = cur
+					}
+				}
+			}
+			for sid, agent := range touched {
+				perModel := sums[sid]
+				if len(perModel) == 0 {
+					continue
+				}
+				sessionUsages = append(sessionUsages, sessionUsage{
+					machine:   wireids.MachineID(machine),
+					sessionID: wireids.SessionID(sid),
+					agent:     agent,
+					byModel:   perModel,
+				})
+			}
+		}
 	}
-	return true, deltas
+	if len(sessionUsages) > 1 {
+		sort.Slice(sessionUsages, func(i, j int) bool {
+			return sessionUsages[i].sessionID < sessionUsages[j].sessionID
+		})
+	}
+	return true, deltas, sessionUsages
 }
 
 // forget drops a machine's usage: it is no longer one of the machines.

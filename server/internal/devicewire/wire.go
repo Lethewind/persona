@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/linkwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // LegacyTaskExecution is an internal assistant.send hint for unconfigured scheduled turns.
@@ -178,6 +179,7 @@ var readCallMethodList = []string{
 	"storage.list",
 	"network.list",
 	"skills.list",
+	proto.MethodMachineCapabilityManifest,
 }
 
 // IsReadCallMethod reports whether a node RPC method is a side-effect-free read that is safe to
@@ -280,6 +282,9 @@ type Config struct {
 	HubID      string `json:"hub_id"`
 	HubName    string `json:"hub_name"`
 	HubVersion string `json:"hub_version"`
+	// HubFP and HubFPNext carry the hub's active and staged SPKI pins for Persona Link smooth TLS rotation.
+	HubFP     string `json:"hub_fp,omitempty"`
+	HubFPNext string `json:"hub_fp_next,omitempty"`
 	// Endpoints are the hub's https addresses and MeshHubs how many hubs its mesh has: what Persona Link is told.
 	Endpoints []LinkEndpoint `json:"endpoints,omitempty"`
 	MeshHubs  int            `json:"mesh_hubs,omitempty"`
@@ -319,6 +324,10 @@ type Config struct {
 	// LinkSwitch: this hub answers devices.link_switch.* (link_switch.go) and takes Persona Link now (its TLS port or
 	// an https public_url); an older hub, or one no Persona Link can reach, leaves it out and no switch is offered.
 	LinkSwitch bool `json:"link_switch,omitempty"`
+	// RevokedMachines and RevokedNodeUIDs carry the hub's persistent compromised-node revocation blacklist so
+	// managers enforce immediate blocking across restarts, re-handovers, and alternate paths.
+	RevokedMachines []wireids.MachineID `json:"revoked_machines,omitempty"`
+	RevokedNodeUIDs []NodeUID           `json:"revoked_node_uids,omitempty"`
 }
 
 // LinkEndpoint is one address Persona Link may use (internal/link.Endpoint).
@@ -442,15 +451,16 @@ type NodeEvent struct {
 
 // NodeCall is devices.call's and devices.request's params.
 type NodeCall struct {
-	Caller              *Caller           `json:"caller,omitempty"`
-	Submission          *Submission       `json:"submission,omitempty"`
-	Authority           *ShareAuthority   `json:"share_authority,omitempty"`
-	ShareMode           ShareCreationMode `json:"share_mode,omitempty"`
-	LegacyTodoStart     bool              `json:"legacy_todo_start,omitempty"`
-	AllowTodoCreationID bool              `json:"allow_todo_creation_id,omitempty"`
-	MachineID           string            `json:"machine_id"`
-	Method              string            `json:"method"`
-	Params              json.RawMessage   `json:"params,omitempty"`
+	Caller               *Caller           `json:"caller,omitempty"`
+	Submission           *Submission       `json:"submission,omitempty"`
+	Authority            *ShareAuthority   `json:"share_authority,omitempty"`
+	ShareMode            ShareCreationMode `json:"share_mode,omitempty"`
+	LegacyTodoStart      bool              `json:"legacy_todo_start,omitempty"`
+	AllowTodoCreationID  bool              `json:"allow_todo_creation_id,omitempty"`
+	ContentTaintAttested bool              `json:"content_taint_attested,omitempty"`
+	MachineID            string            `json:"machine_id"`
+	Method               string            `json:"method"`
+	Params               json.RawMessage   `json:"params,omitempty"`
 	// StreamVersion is an offer for port.dial. The manager passes it into the node's params.
 	StreamVersion int `json:"stream_version,omitempty"`
 	// TimeoutMS bounds the call on the manager's side too, a little before the caller gives up: the manager's
@@ -666,6 +676,7 @@ var MetricsRoutes = []string{
 	"GET /api/v1/metrics",
 	"GET /api/v1/machines/{id}/metrics",
 	"GET /api/v1/machines/{id}/usage",
+	"GET /api/v1/machines/live-rate", // fleet five-second live TPS/RPM (devices/liverate.go, #36157)
 	"GET /api/v1/usage",
 	"GET /api/v1/usage/days",
 	"GET /api/v1/usage/day", // one day by machine and by model (usage_day.go)

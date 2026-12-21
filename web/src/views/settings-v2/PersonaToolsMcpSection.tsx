@@ -13,6 +13,11 @@ import { onSegmentKey, SegmentedTrack } from "../../ui/Segmented";
 import { TabPanel, Tabs } from "../../ui/Tabs";
 import { Group, Pill, RowConfirm, RowFailed, SettingsHint } from "../settings/SettingsParts";
 import {
+  resolveExtensionDetailJump,
+  type ManagerExtensionCatalog,
+  type OpenIntegrationHandler,
+} from "../settings/extension-detail-jump";
+import {
   buildCustomMCPServerUpdate,
   effectiveMCPPinMode,
   formatAvgDuration,
@@ -39,6 +44,7 @@ const PIN_MODES: readonly CapabilityPinMode[] = ["default", "pinned", "folded"];
 const TRANSPORTS: readonly MCPTransport[] = ["stdio", "http"];
 
 export interface PersonaToolsMcpSectionProps {
+  manager?: string;
   scene: CapabilityScene;
   usageLoading: boolean;
   usageError: string;
@@ -49,10 +55,12 @@ export interface PersonaToolsMcpSectionProps {
   mcpLoading: boolean;
   mcpError: string;
   mcpUnsupported: boolean;
+  installedExtensions?: ManagerExtensionCatalog | null;
   busyKey: string | null;
   onSetToolPin: (toolName: string, mode: CapabilityPinMode) => Promise<void>;
   onToggleToolVisibility: (toolName: string, enabled: boolean) => Promise<void>;
   onSaveMCPServer: (update: MCPServerUpdate, clearOverride?: boolean) => Promise<void>;
+  onOpenIntegration?: OpenIntegrationHandler;
   onInspectTool?: (toolName: string) => void;
   onRetryUsage: () => void;
   onRetryMcp: () => void;
@@ -102,6 +110,7 @@ function sourceLabel(source: string): string {
 }
 
 export function PersonaToolsMcpSection({
+  manager,
   scene,
   usageLoading,
   usageError,
@@ -112,10 +121,12 @@ export function PersonaToolsMcpSection({
   mcpLoading,
   mcpError,
   mcpUnsupported,
+  installedExtensions,
   busyKey,
   onSetToolPin,
   onToggleToolVisibility,
   onSaveMCPServer,
+  onOpenIntegration,
   onInspectTool,
   onRetryUsage,
   onRetryMcp,
@@ -562,6 +573,12 @@ export function PersonaToolsMcpSection({
                       const isCustom = srv.source === "custom";
                       const busy = busyKey === `mcp:${srv.source}:${srv.name}`;
                       const endpoint = srv.transport === "http" ? srv.url_host : srv.command;
+                      const extensionJump =
+                        !isCustom && srv.enabled && onOpenIntegration
+                          ? resolveExtensionDetailJump(manager, srv.extension_id, installedExtensions?.extensions, {
+                              catalogManagerId: installedExtensions?.managerId,
+                            })
+                          : null;
                       return (
                         <div
                           key={`${srv.source}:${srv.extension_id ?? ""}:${srv.name}`}
@@ -620,8 +637,23 @@ export function PersonaToolsMcpSection({
                               )}
                             </div>
 
-                            {!readOnly && (
+                            {(!readOnly || extensionJump) && (
                             <div className="sv2-cap-row-actions">
+                              {extensionJump && onOpenIntegration && (
+                                <Button
+                                  tone="quiet"
+                                  size="sm"
+                                  icon="plug"
+                                  testId={`cap-mcp-open-ext-${srv.name}`}
+                                  data-extension-jump-manager={extensionJump.managerId}
+                                  data-extension-jump-id={extensionJump.extensionId}
+                                  onClick={() => onOpenIntegration(extensionJump.route)}
+                                >
+                                  {t("settings-v2.cap_mcp_manage_in_extension")}
+                                </Button>
+                              )}
+                              {!readOnly && (
+                              <>
                               <PinModeControl
                                 itemName={srv.name}
                                 value={pinValue}
@@ -693,6 +725,8 @@ export function PersonaToolsMcpSection({
                                     }
                                   />
                                 </>
+                              )}
+                              </>
                               )}
                             </div>
                             )}

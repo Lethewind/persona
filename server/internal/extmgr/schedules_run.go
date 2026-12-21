@@ -207,7 +207,7 @@ func (s *scheduler) runDue(ctx context.Context) {
 	}
 	// Design 7.8: a mesh member runs nothing, exactly like the assistant's scheduleLoop. Rows stay reconciled and
 	// kept; after the hub leaves the group the missed-run rules apply.
-	if h.isMember() {
+	if h.isMember() || h.drQuarantined() {
 		return
 	}
 	// A planned shutdown has begun: admit no new claims. Dispatches already launched are joined
@@ -362,9 +362,9 @@ func (s *scheduler) dispatch(ctx context.Context, job scheduleJob, row db.Extens
 	// absorbs setup latency and clock skew, so the call window closes before lease_until in real time (I1/F4).
 	deadline := sent.Add(remaining - scheduleLeaseMargin)
 
-	// D3: last gates before reaching the program: a mesh transition, F1 binding moved, F5 off-generation moved, or
+	// D3: last gates before reaching the program: a mesh transition, DR quarantine, F1 binding moved, F5 off-generation moved, or
 	// the deadline already passed. Any failure skips the call and closes the claimed attempt interrupted.
-	if h.isMember() || !s.bound(ctx, job) || s.offGenOf(key) != off0 || !time.Now().Before(deadline) {
+	if h.isMember() || h.drQuarantined() || !s.bound(ctx, job) || s.offGenOf(key) != off0 || !time.Now().Before(deadline) {
 		s.finishUncalled(ctx, ss, job, row, token, started, off0)
 		return
 	}

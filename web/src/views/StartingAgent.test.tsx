@@ -193,3 +193,36 @@ it("replays an inline TRAE CLI attempt with the same operation and payload after
   expect(new Headers(starts[1][1]!.headers).get("X-Persona-Op-Id")).toBe("00000000-1111-4000-8000-000000000002");
   expect(fixture.fetcher.mock.calls.filter(([url]) => url.endsWith("/messages"))).toHaveLength(0);
 });
+
+it("retries a refused folder with the edited directory and the original draft", async () => {
+  const deliver = vi.fn();
+  const failed = launch({ text: "Draft", correctFolder: true, workspaceId: "old", desktopProjectId: "stale" });
+  let live = failed;
+  const put = vi.fn((updated: AgentLaunch) => { live = updated; });
+  await act(async () => root.render(<StartingAgent launch={failed} deps={{ getLaunch: () => live, putLaunch: put, deliverLaunch: deliver }} />));
+  await flush();
+  const folder = host.querySelector<HTMLInputElement>('input[aria-label="' + t("newagent.folder") + '"]');
+  expect(folder?.value).toBe(failed.cwd);
+  const retry = () => [...host.querySelectorAll("button")].find((b) => b.textContent === t("startingagent.retry"))!;
+  const edit = async (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(folder, value);
+    folder!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await edit("relative");
+  expect(retry().disabled).toBe(true);
+  await edit("/work/next");
+  await act(async () => retry().click());
+  expect(put.mock.calls[0]?.[0]).toMatchObject({ cwd: "/work/next", workspaceId: undefined, desktopProjectId: undefined, text: "Draft" });
+  expect(deliver).toHaveBeenCalledTimes(1);
+});
+
+it("sends a corrected path through the store and delivery module once", async () => {
+  const fixture = await retryFixture({ agentType: "codex", correctFolder: true, workspaceId: "previous", desktopProjectId: "old" });
+  typeRetry(host.querySelector<HTMLInputElement>('input[aria-label="' + t("newagent.folder") + '"]')!, "/work/recovered");
+  await retry(fixture);
+  const body = JSON.parse(fixture.starts()[0][1]!.body as string);
+  expect(body).toMatchObject({ cwd: "/work/recovered", prompt: "Original task" });
+  expect(body).not.toHaveProperty("workspace_id");
+  expect(body).not.toHaveProperty("desktop_project_id");
+  expect(fixture.starts()).toHaveLength(1);
+});

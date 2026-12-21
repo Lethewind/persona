@@ -6,6 +6,7 @@ import test from 'node:test';
 import { MAX_REVIEW_ASSETS, parseReviewDetailResponse, rewriteReviewMarkdownAssets } from '../entry/src/main/ets/core/ReviewShares.ts';
 import { ConversationMarkdownCache, parseMarkdown } from '../entry/src/main/ets/core/Markdown.ts';
 import { rewriteMathMarkdown } from '../entry/src/main/ets/core/MathMarkdown.ts';
+import { planMemoryTrim } from '../entry/src/main/ets/core/RuntimeMemoryBudget.ts';
 
 const read = name => readFileSync(new URL(`../entry/src/main/ets/components/${name}.ets`, import.meta.url), 'utf8');
 const parent = read('ReviewCenterPage');
@@ -29,7 +30,9 @@ const makeDetail = (markdown, assets = [], id = 'share') => parseReviewDetailRes
 function mount(first) {
   const stats = {indexes: 0, rewrites: [], parses: []}, links = [];
   const owner = {store: {detail: first}, openExternalUrl: url => links.push(url)};
-  const scope = {...core, rewriteMathMarkdown, MAX_REVIEW_ASSETS,
+  const scope = {...core, rewriteMathMarkdown, MAX_REVIEW_ASSETS, planMemoryTrim,
+    nativeEnvironment: { activePaneCount: 1 },
+    nativeMemoryOptimizer: { addTrimListener: () => () => {} },
     indexReviewMarkdown: (...args) => { stats.indexes++; return core.indexReviewMarkdown(...args); },
     rewriteReviewMarkdownAssets: (value, assets) => { stats.rewrites.push(value.length); return rewriteReviewMarkdownAssets(value, assets); },
     ConversationMarkdownCache: class extends ConversationMarkdownCache {

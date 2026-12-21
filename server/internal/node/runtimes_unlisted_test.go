@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -7,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -114,28 +117,38 @@ func TestRuntimeRefusingToLoadASessionStillOwnsIt(t *testing.T) {
 	}
 }
 
-// A session of a runtime that has gone (DSH closed) is refused with a reason, not resumed in herdr.
+// A session of a runtime that has gone is refused with a reason, not resumed in herdr. One the user ran and quit (DSH
+// closed) is said not to be connected at once, even while the node relaunches built-in companions; a built-in companion
+// the node relaunches (Kiro CLI) is said to be restarting, to be tried again in a few seconds (#35543).
 func TestRuntimeAwaySessionIsRefusedNotResumed(t *testing.T) {
-	n, _ := runtimeNode(t)
-	host := dialRuntime(t, n, dshHello())
-	const id = "0a000000-0000-4000-8000-0000000000a1"
-	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{{"session_id": id, "status": "done"}}})
-	waitFor(t, "listed", func() bool { _, ok := listed(t, n)[id]; return ok })
-	_ = host.conn.Close()
-	waitFor(t, "gone", func() bool { _, ok := listed(t, n)[id]; return !ok })
-	_, err := nodeCall(t, n, "session.send", map[string]any{"session_id": id, "text": "hi", "client_msg_id": "m-6"})
-	var re *rpc.Error
-	if !errors.As(err, &re) || re.Code != "runtime_away" || !strings.Contains(re.Message, "DSH 没有连上") || strings.Contains(re.Message, "herdr") {
-		t.Fatalf("got %v", err)
+	kiro := map[string]any{"runtime": "kiro", "name": "Kiro CLI", "launcher": "kiro", "caps": map[string]any{"send": true}}
+	for _, c := range []struct {
+		hello map[string]any
+		want  string
+	}{{dshHello(), "DSH 没有连上这台电脑上的 Persona"}, {kiro, "Kiro CLI 正在重启"}} {
+		n, _ := runtimeNode(t)
+		n.runtimes.rejoins = runtimeextras.NewRejoins(time.Now().Add(-time.Hour)) // the runtime socket opened long ago
+		n.runtimeHost.autoCompanions = true                                       // set after Listen: no real companion is started
+		host := dialRuntime(t, n, c.hello)
+		const id = "0a000000-0000-4000-8000-0000000000a1"
+		_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{{"session_id": id, "status": "done"}}})
+		waitFor(t, "listed", func() bool { _, ok := listed(t, n)[id]; return ok })
+		_ = host.conn.Close()
+		waitFor(t, "gone", func() bool { _, ok := listed(t, n)[id]; return !ok })
+		_, err := nodeCall(t, n, "session.send", map[string]any{"session_id": id, "text": "hi", "client_msg_id": "m-6"})
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != "runtime_away" || !strings.Contains(re.Message, c.want) || strings.Contains(re.Message, "herdr") {
+			t.Fatalf("got %v, want %q", err, c.want)
+		}
+		if !strings.Contains(string(re.Data), `"none"`) {
+			t.Fatalf("data %s", re.Data)
+		}
+		// Unwatching stays quiet.
+		if _, err := nodeCall(t, n, "session.unwatch", map[string]any{"session_id": id}); err != nil {
+			t.Fatalf("unwatch: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	if !strings.Contains(string(re.Data), `"none"`) {
-		t.Fatalf("data %s", re.Data)
-	}
-	// Unwatching stays quiet.
-	if _, err := nodeCall(t, n, "session.unwatch", map[string]any{"session_id": id}); err != nil {
-		t.Fatalf("unwatch: %v", err)
-	}
-	time.Sleep(10 * time.Millisecond)
 }
 
 // Two runtimes list one session: pi's web server from disk (offline), a pi in a terminal running it. The one running

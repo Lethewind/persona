@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 )
 
@@ -39,14 +38,4 @@ func randomHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-// knownReadError is a read code this build has words for; any other (a newer hub's) is ReadFailed, so no raw i18n key
-// shows (the root's inbox_admit.go).
-func knownReadError(code string) string {
-	switch code {
-	case assistantwire.ReadTimeout, assistantwire.ReadRateLimited, assistantwire.ReadLoginRefused, assistantwire.ReadFailed:
-		return code
-	}
-	return assistantwire.ReadFailed
 }

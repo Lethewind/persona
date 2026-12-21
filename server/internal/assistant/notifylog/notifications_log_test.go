@@ -116,7 +116,7 @@ func ackNotificationForTest(t *testing.T, l *testLog, id, state string) {
 
 func TestNewTakesNoService(t *testing.T) {
 	l := newTestLog(t)
-	want := []string{"GET /api/v1/assistant/notifications", "POST /api/v1/assistant/notifications/{id}/ack"}
+	want := []string{"GET /api/v1/assistant/notifications", "POST /api/v1/assistant/notifications/{id}/ack", "POST /api/v1/assistant/notifications/seen"}
 	if got := l.h.Patterns(); !slices.Equal(got, want) {
 		t.Fatalf("routes = %v, want %v", got, want)
 	}

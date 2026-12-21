@@ -20,6 +20,7 @@ import { coveredByTaskLabsSource } from "../../lib/labs-covered-by-task";
 import { sidebarKeepPlaceLabsSource } from "../../lib/labs-sidebar-keep-place";
 import { codeProjectsLabsSource } from "../../lib/labs-code-projects";
 import { sidebarDerivedNavLabsSource } from "../../lib/labs-sidebar-derived-nav";
+import { DerivedClickPopoverOption } from "./DerivedClickPopoverOption";
 import { verifyDrawerLabsSource } from "../../lib/labs-verify-drawer";
 import { uiLabSource } from "../../lib/ui-lab-source";
 import { todoDetailLayoutLabsSource } from "../../lib/labs-todo-detail-layout";
@@ -29,18 +30,16 @@ import { graphNarrowLabsSource } from "../../lib/labs-graph-narrow";
 import { readableWorkRowsLabsSource } from "../../lib/labs-readable-work-rows";
 import { timelineHighlightsLabsSource } from "../../lib/labs-timeline-highlights";
 import { mainContextMenuLabsSource } from "../../lib/labs-main-context-menu";
-import { hideLeaderViewBarLabsSource } from "../../lib/labs-hide-leader-view-bar";
 import { normalizeVisualAnswersDensity, visualAnswersLabsSource } from "../../lib/labs-visual-answers";
 import { healthMainChatLabsSource } from "../../lib/labs-health-main-chat";
 import { healthStrengthAtlasLabsSource } from "../../lib/labs-health-strength-atlas";
 import { useChosenManager, useKnownDefault, useShownManager, sameManager } from "../../lib/manager-choice";
-import { resolveFeaturePlacement } from "../../lib/settings/feature-targets";
+import { resolveFeaturePlacement, settledAdvancedFeatureIds } from "../../lib/settings/feature-targets";
 import { MODEL_ROLES_FEATURE } from "../../lib/model-profiles";
 import { useStore } from "../../lib/store";
 import { workspaceLabsSource } from "../../lib/labs-workspace";
 import { selectionAutofocusLabsSource } from "../../lib/labs-selection-autofocus";
 import { selectionMenuLabsSource } from "../../lib/labs-selection-menu";
-import { leaderTimelineLabsSource } from "./labs-leader-timeline";
 import { meetingAutoJoinLabsSource } from "./labs-meeting-auto-join";
 import { onlineMeetingsLabsSource } from "./labs-online-meetings";
 import { TERMINAL_LABS_FIELD, TERMINAL_LOCAL_OUTPUT_FIELD, terminalLabsSource, terminalLocalOutputLabsSource } from "../../lib/labs-terminal";
@@ -72,7 +71,6 @@ const sessionInsights = sessionInsightsLabsSource();
 const graphNarrow = graphNarrowLabsSource();
 const selectionMenu = selectionMenuLabsSource();
 const selectionAutofocus = selectionAutofocusLabsSource();
-const leaderTimeline = leaderTimelineLabsSource();
 const meetingAutoJoin = meetingAutoJoinLabsSource();
 const onlineMeetings = onlineMeetingsLabsSource();
 function labTocTitle(doc: ConfigurationDocument, group: ConfigurationGroup): string | undefined {
@@ -467,10 +465,8 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
     })),
     visual_answers: manager && <VisualAnswersLab key={manager} manager={manager} labCard={labCard} />,
     main_context_menu: manager && anchored("main-context-menu-lab", form(mainContextMenuLabsSource(manager), { fieldBadge: badge("main_context_menu") })),
-    leader_timeline: anchored("leader-timeline-lab", form(leaderTimeline)),
     meeting_auto_join: anchored("meeting-auto-join-lab", form(meetingAutoJoin)),
     online_meetings: anchored("online-meetings-lab", form(onlineMeetings)),
-    hide_leader_view_bar: manager && anchored("hide-leader-view-bar-lab", form(hideLeaderViewBarLabsSource(manager), { fieldBadge: badge("hide_leader_view_bar") })),
     readable_work_rows: manager && anchored("readable-work-rows-lab", form(readableWorkRowsLabsSource(manager))),
     health_strength_atlas: healthManager && form(healthStrengthAtlasLabsSource(healthManager)),
     todo_detail_layout: anchored("todo-detail-layout-lab", form(todoDetailLayoutLabsSource(manager), { fieldBadge: badge("todo_detail_layout", "layout") })),
@@ -494,9 +490,14 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
     kb_topic_tree: form(kbTopicTree),
     code_projects: form(codeProjectsLabsSource(manager), { fieldBadge: badge("code_projects", "enabled") }),
     sidebar_derived_nav: form(sidebarDerivedNavLabsSource(manager), {
-      fieldExtra: (field, _ctl, state) => field.id === "derived_nav"
-        ? <SidebarDerivedNavPreview on={(state.fields[field.id]?.pending ?? state.doc?.values[field.id]) === true} />
-        : undefined,
+      fieldExtra: (field, _ctl, state) => field.id === "derived_nav" ? (
+        <>
+          <SidebarDerivedNavPreview on={(state.fields[field.id]?.pending ?? state.doc?.values[field.id]) === true} />
+          {(state.fields[field.id]?.pending ?? state.doc?.values[field.id]) === true
+            ? <DerivedClickPopoverOption manager={manager} />
+            : null}
+        </>
+      ) : undefined,
     }),
     verify_drawer: anchored("verify-drawer-lab", form(verifyDrawerLabsSource(manager), { fieldBadge: badge("verify_drawer", "enabled") })),
     side_workspace: anchored("side-workspace-lab", form(sideWorkspace)),
@@ -518,7 +519,7 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
 
   const categoryCards: Partial<Record<V2CategoryId, readonly (keyof typeof cards)[]>> = {
     appearance: ["rpg_role_icons", "visual_answers", "readable_work_rows", "graph_narrow"],
-    "interface-layout": ["focused_directions", "leader_timeline", "hide_leader_view_bar", "sidebar_keep_place", "code_projects", "sidebar_derived_nav", "side_workspace", "todo_detail_layout", "task_detail_tabs", "verify_drawer"],
+    "interface-layout": ["focused_directions", "sidebar_keep_place", "code_projects", "sidebar_derived_nav", "side_workspace", "todo_detail_layout", "task_detail_tabs", "verify_drawer"],
     assistant: ["timeline_highlights", "main_context_menu", "session_insights", "selection_menu", "selection_autofocus"],
     knowledge: ["kb_topic_tree"],
     automation: ["collaboration_workspace", "covered_by_task", "review_report"],
@@ -549,10 +550,17 @@ function LabsVisit({ manager }: { manager: string }) {
   const visible = useStore(({ assistant }) => labsProfileMatches(assistant, shown) ? visibleLabs(assistant) : NO_LABS);
   const unseen = useStore(({ assistant, labsSeen }) => labsSeen !== undefined && labsProfileMatches(assistant, shown)
     ? unseenLabs(assistant, terminal, labsSeen ?? fallback, waiting) : NO_LABS);
+  // Settled trials leave Labs for an advanced destination: drop them from both the new badges and the
+  // seen-remnant write so they neither light the dot nor linger in visit tracking (#35626 review).
+  const settled = useStore(({ assistant }) =>
+    labsProfileMatches(assistant, shown) ? [...settledAdvancedFeatureIds(assistant.features)] : NO_LABS);
+  const settledSet = new Set<string>(settled);
+  const visibleInLabs = visible.filter((id) => !settledSet.has(id));
+  const unseenInLabs = unseen.filter((id) => !settledSet.has(id));
   const seen = confirmed ?? fallback;
   const [entry, setEntry] = useState<{ unseen: readonly LabId[]; remaining: LabId[]; synced: boolean } | null>(null);
   if (entry === null && manager && confirmed !== undefined) {
-    setEntry({ unseen, remaining: visible.filter((id) => !seen.includes(id) && !waiting.includes(id)), synced: Array.isArray(confirmed) });
+    setEntry({ unseen: unseenInLabs, remaining: visibleInLabs.filter((id) => !seen.includes(id) && !waiting.includes(id)), synced: Array.isArray(confirmed) });
   }
   useLayoutEffect(() => {
     if (entry) void markLabsSeen(manager, entry.remaining, entry.synced);

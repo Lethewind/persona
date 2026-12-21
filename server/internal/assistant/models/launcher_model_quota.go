@@ -62,26 +62,29 @@ func (c *Component) modelQuotaUnavailable(ctx context.Context, machine, launcher
 	if model == "" {
 		return h, false
 	}
-	// Explicit starts have no candidate inventory. Resolve the current account
-	// only when a live limit could apply to the requested model.
+	now := time.Now()
+	limitRows := c.liveQuotaLimits(ctx, machine, now)
+	sessions, _ := c.host.NodeSessionsWhere(machine, func(sess *proto.Session) bool {
+		if sess.Archived || sess.IsDeleted() || sess.Agent == "agy" || proto.IsAgyAccountLauncher(sess.Launcher) {
+			return false
+		}
+		if sess.TurnErrorKind != proto.TurnErrorUsageLimit || sess.TurnErrorResetsAt == nil || !sess.TurnErrorResetsAt.After(now) {
+			return false
+		}
+		return sess.QuotaScope() != "" || sess.Launcher == launcher
+	})
+	// Explicit starts have no candidate inventory. Resolve the current account (its lookups read the hub's
+	// inventory) only when a live limit could apply to the requested model.
+	limited := h.Kind == ErrKindUsageLimit && h.QuotaScope == "" && h.Unusable()
+	if !limited && len(limitRows) == 0 && len(sessions) == 0 {
+		return h, false
+	}
 	multiModel := c.IsMultiModelQuotaLauncher(ctx, machine, launcher, h.Agent)
 	aliases := c.LauncherModelAliases(ctx, machine, launcher, model)
 	hOpt := c.recoveryOptForHealth(ctx, h, launcher, model)
-	now := time.Now()
-	if h.Kind == ErrKindUsageLimit && h.QuotaScope == "" && h.Unusable() &&
-		!multiModelUsageIgnored(multiModel, h, model, aliases) {
+	if limited && !multiModelUsageIgnored(multiModel, h, model, aliases) {
 		return h, true
 	}
-	book := &c.health
-	book.Mu.Lock()
-	c.HealthLoadLocked(ctx)
-	var limitRows []AccountQuotaLimit
-	for key, limit := range book.QuotaLimits {
-		if key.Machine == machine && limit.Reset.After(now) {
-			limitRows = append(limitRows, limit)
-		}
-	}
-	book.Mu.Unlock()
 	possible := false
 	for _, limit := range limitRows {
 		key := limit.AccountQuotaKey
@@ -112,15 +115,6 @@ func (c *Component) modelQuotaUnavailable(ctx context.Context, machine, launcher
 		}
 	}
 	if !possible {
-		sessions, _ := c.host.NodeSessionsWhere(machine, func(sess *proto.Session) bool {
-			if sess.Archived || sess.IsDeleted() || sess.Agent == "agy" || proto.IsAgyAccountLauncher(sess.Launcher) {
-				return false
-			}
-			if sess.TurnErrorKind != proto.TurnErrorUsageLimit || sess.TurnErrorResetsAt == nil || !sess.TurnErrorResetsAt.After(now) {
-				return false
-			}
-			return sess.QuotaScope() != "" || sess.Launcher == launcher
-		})
 		for _, sess := range sessions {
 			sm := c.IsMultiModelQuotaLauncher(ctx, machine, sess.Launcher, sess.Agent)
 			if sess.QuotaScope() != "" && !c.launchersShareScope(ctx, machine, sess.Launcher, sm, launcher, multiModel) {
@@ -216,6 +210,153 @@ func (c *Component) AgyDefaultModelExhausted(ctx context.Context, machine, launc
 		}
 	}
 	return false
+}
+
+// forgetPreviousAgyAccountQuota keeps up with the signed-in account of native Antigravity launchers on machine (#36260),
+// as a listing asked for at asked names it. The node folds the account into the launcher's QuotaScope
+// (node/quota_scope.go), so another OAuth account, or a switch between OAuth and a Gemini API key, changes the scope
+// listed launchers carry. A model's quota belongs to the account that used it up. A listing that names the account a
+// record knows (agyAccount) only dates it (AccountSeenAt), and one for a record that knows none teaches it. One that
+// names another account is a switch, which happened after the last moment the hub knows the previous account was
+// signed in and no later than this listing: that moment becomes AccountSince and fences every older turn off as an
+// earlier account's, the record takes the new account, and whatever was read from it before is outdated (its rev
+// moves, healthy or not, so a check in flight cannot bring the previous account's answer in). A quota failure is
+// dropped so the new account starts from a clean slate, unless the new account met it itself: its evidence already
+// carries the listed scope and is newer than the fence. With nothing to date the previous account (a record stored
+// before AccountSeenAt, or one a check made since the last listing), the fence is this listing, and everything before
+// it counts as the previous account's. Success times are kept, and switching back does not bring an earlier account's
+// failures back.
+func (c *Component) forgetPreviousAgyAccountQuota(ctx context.Context, machine string, listed []proto.LauncherEnvelope, asked time.Time) {
+	current := map[string]string{}
+	for _, env := range listed {
+		if l := proto.Launcher(env); nativeAgyScope(l.Name, l.QuotaScope) {
+			current[l.Name] = l.QuotaScope
+		}
+	}
+	if len(current) == 0 {
+		return
+	}
+	canon := c.host.Canonical(machine)
+	type change struct {
+		out    LauncherHealth
+		before string
+		models int
+	}
+	var changes []change
+	save := false
+	now := time.Now().UTC()
+	b := &c.health
+	b.Mu.Lock()
+	c.HealthLoadLocked(ctx)
+	for _, rec := range b.Recs {
+		scope, listed := current[rec.Launcher]
+		if !listed || (rec.Machine != machine && (canon == "" || rec.Machine != canon)) {
+			continue
+		}
+		if known := rec.agyAccount(); known == scope || known == "" {
+			if rec.AccountScope != scope {
+				rec.AccountScope, save = scope, true
+			}
+			if asked.After(rec.AccountSeenAt) {
+				// In memory at once; stored with the record's next change, or by itself once a minute.
+				save = save || asked.Sub(rec.AccountSeenAt) >= agyAccountSeenSaveEvery
+				rec.AccountSeenAt = asked
+			}
+			continue
+		}
+		since := rec.AccountSeenAt
+		if since.IsZero() {
+			since = asked
+		}
+		if since.Before(rec.AccountSince) {
+			since = rec.AccountSince
+		}
+		own := !rec.AccountSeenAt.IsZero() && rec.QuotaScope == scope && rec.CheckedAt.After(since)
+		rec.AccountScope, rec.AccountSince, rec.AccountSeenAt, rec.QuotaScope, save = scope, since, asked, scope, true
+		b.rev++
+		rec.Rev = b.rev
+		if own || !rec.AgyQuota() || rec.State == HealthOK {
+			continue
+		}
+		before, models := rec.State, 0
+		for _, key := range rec.LimitModels {
+			if strings.HasPrefix(key, "model:") {
+				models++
+			}
+		}
+		rec.State, rec.Kind, rec.Error, rec.Fails, rec.BlockedReason = HealthOK, "", "", 0, ""
+		rec.LimitModels, rec.LimitResets, rec.ResetsAt, rec.ModelCooldowns = nil, nil, nil, nil
+		rec.CheckedAt = now
+		changes = append(changes, change{out: *rec, before: before, models: models})
+	}
+	if save {
+		c.healthSaveLocked(ctx)
+	}
+	b.Mu.Unlock()
+	for _, ch := range changes {
+		c.host.Logf("launcher health: %s on %s: signed-in account changed; dropped %d model quota failures of the previous one", ch.out.Launcher, ch.out.Machine, ch.models)
+		c.healthChanged(ctx, ch.out, ch.before)
+	}
+}
+
+// agyAccountSeenSaveEvery bounds how often a listing that only confirms the account is written to the store.
+const agyAccountSeenSaveEvery = time.Minute
+
+// agyAccount is the native Antigravity account r knows: its AccountScope, or for a record stored before it kept one
+// the native scope its evidence carried.
+func (r LauncherHealth) agyAccount() string {
+	if r.AccountScope == "" && nativeAgyScope(r.Launcher, r.QuotaScope) {
+		return r.QuotaScope
+	}
+	return r.AccountScope
+}
+
+// earlierAgyAccountTurn: a native Antigravity turn of at that now carries scope did not meet the quota of the account
+// signed in now (#36260). It is no newer than the last moment an earlier account is known to have been signed in
+// (AccountSince). Or it carries another account's label and is no newer than a moment the account r knows was signed
+// in (AccountSeenAt): it ran under that account or one before and was published under another, so whichever of the
+// two is signed in now, the turn is not its own.
+func (r LauncherHealth) earlierAgyAccountTurn(scope string, at time.Time) bool {
+	if !r.AccountSince.IsZero() && !at.After(r.AccountSince) {
+		return true
+	}
+	known := r.agyAccount()
+	return known != "" && scope != known && nativeAgyScope(r.Launcher, scope) && !at.After(r.AccountSeenAt)
+}
+
+// agyAccountMovedSince: the hub saw r's native Antigravity account change after o was read from the record, so what
+// o's reader then asked the computer was answered by an account before the one r knows.
+func (r LauncherHealth) agyAccountMovedSince(o LauncherHealth) bool {
+	return !r.AccountSince.Equal(o.AccountSince) || o.AccountScope != "" && o.AccountScope != r.AccountScope
+}
+
+// agyAccountTurnRead: the hub read a native Antigravity turn of at under the label scope. The node labels a turn with
+// the scope in force when it publishes it, no earlier than the turn, so when scope is the account the record knows,
+// that account was signed in until then at least (AccountSeenAt). The turn stays an earlier account's when the node
+// publishes it again under the next one.
+func (c *Component) agyAccountTurnRead(ctx context.Context, machine, launcher, scope string, at time.Time) {
+	if at.IsZero() || !nativeAgyScope(launcher, scope) {
+		return
+	}
+	if now := time.Now(); at.After(now) {
+		at = now
+	}
+	at = at.UTC()
+	target := c.ResolveHealthTarget(ctx, machine, launcher)
+	b := &c.health
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	c.HealthLoadLocked(ctx)
+	if rec, _ := b.RecordFor(machine, launcher, target); rec != nil && rec.agyAccount() == scope && at.After(rec.AccountSeenAt) {
+		rec.AccountScope, rec.AccountSeenAt = scope, at
+		c.healthSaveLocked(ctx)
+	}
+}
+
+// nativeAgyScope: scope is the bare or account-qualified runtime quota scope of launcher on the agy runtime, the
+// node's own Antigravity sign-in (a managed agy@<id> profile has a scope of its own that no sign-in changes).
+func nativeAgyScope(launcher, scope string) bool {
+	return scope != "" && proto.MatchesRuntimeQuotaScope(scope, "agy", launcher)
 }
 
 func (c *Component) LauncherModelQuotaView(ctx context.Context, machine, launcher string, models proto.LauncherModels) (map[string]*time.Time, []string) {

@@ -54,7 +54,8 @@ vi.mock("../NewAgentModel", () => ({
 }));
 
 import { t } from "../../i18n";
-import { itemPath, itemRequest, resetInboxForTests, type InboxItem } from "../../lib/inbox";
+import { resetInboxForTests, type InboxItem } from "../../lib/inbox";
+import { itemPath, itemRequest } from "../../lib/inbox-more";
 import { navigate } from "../../lib/router";
 import { getState } from "../../lib/store";
 import { DraftDialog } from "./InboxDialogs";

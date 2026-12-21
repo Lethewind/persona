@@ -77,6 +77,14 @@ type Filter struct {
 	Limit        int
 }
 
+// Category is one information-category tag on a capture, in the neutral shape the read plane and the optional
+// capture module share. RemovedByUser is true when the user took the category away; such a row is kept so nothing
+// but the user adds it back, but it is not projected as a live category.
+type Category struct {
+	Category      string
+	RemovedByUser bool
+}
+
 // Reader is the read plane of quick capture: the list projection and the briefing
 // lines read only rows. It stays available when the write/sort plane moves with an
 // optional module that is switched off.

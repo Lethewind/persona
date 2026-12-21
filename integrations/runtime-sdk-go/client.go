@@ -672,6 +672,7 @@ func (c *Client) buildHelloRequest() HelloRequest {
 	c.mu.Unlock()
 
 	caps := c.cfg.Caps
+	caps.CheckIdle = c.handlers[MethodRuntimeCheckIdle] != nil
 	if c.cfg.OnSend != nil {
 		caps.Send = true
 	}

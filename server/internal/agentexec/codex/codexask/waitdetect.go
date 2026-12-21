@@ -108,6 +108,15 @@ func NewThreadFilter(pane, waitCwd, resolvedCwd string, began time.Time, ownerPa
 	}
 }
 
+// MetaAccepts is the cheap completed-index gate that runs before a rollout is
+// opened/parsed or its public id is registered. It reads only index metadata:
+// subagent rollouts, a directory other than the wait's (raw or symlink-resolved)
+// and a file older than the wait's start window are rejected without IO.
+func (f ThreadFilter) MetaAccepts(sub bool, cwd string, mtime time.Time) bool {
+	return !sub && (cwd == f.waitCwd || cwd == f.resolvedCwd) &&
+		!mtime.Before(f.began.Add(-time.Second))
+}
+
 // SelectNewThreads applies rule 3's filters in the original order: subagent
 // rollouts, directory match (raw or symlink-resolved), freshness of the file
 // and of the parsed thread start, blank first message, dedup by public id,
@@ -116,7 +125,7 @@ func SelectNewThreads(candidates []ThreadCandidate, f ThreadFilter) []Thread {
 	var out []Thread
 	seen := map[string]bool{}
 	for _, r := range candidates {
-		if r.sub || (r.cwd != f.waitCwd && r.cwd != f.resolvedCwd) || r.mtime.Before(f.began.Add(-time.Second)) {
+		if !f.MetaAccepts(r.sub, r.cwd, r.mtime) {
 			continue
 		}
 		if r.began.Before(f.began.Add(-2*time.Second)) || strings.TrimSpace(r.first) == "" {
@@ -138,6 +147,44 @@ func SelectNewThreads(candidates []ThreadCandidate, f ThreadFilter) []Thread {
 		out = append(out, NewThread(id, r.first, r.began))
 	}
 	return out
+}
+
+// LazyThread is one completed rollout's cheap index metadata plus the two
+// expensive operations the scanner defers until the metadata gate accepts it:
+// ReadStart opens/parses the rollout (start time and first message), and
+// PublicID resolves/registers its public thread id.
+type LazyThread struct {
+	cwd       string
+	mtime     time.Time
+	sub       bool
+	readStart func() (time.Time, string)
+	publicID  func() string
+}
+
+// NewLazyThread builds a lazy rollout entry from cheap index metadata and the
+// deferred read/registration operations.
+func NewLazyThread(cwd string, mtime time.Time, sub bool, readStart func() (time.Time, string), publicID func() string) LazyThread {
+	return LazyThread{cwd: cwd, mtime: mtime, sub: sub, readStart: readStart, publicID: publicID}
+}
+
+// SelectNewLazyThreads restores the pre-extraction order: the cheap metadata
+// gate runs before either expensive operation. ReadStart (disk parse) runs only
+// for metadata survivors; the parsed-content gate then runs; PublicID (registry
+// write) runs only after that, matching the node scan's original order. Dedup
+// and pane ownership are the same rules as SelectNewThreads.
+func SelectNewLazyThreads(lazy []LazyThread, f ThreadFilter) []Thread {
+	loaded := make([]ThreadCandidate, 0, len(lazy))
+	for _, l := range lazy {
+		if !f.MetaAccepts(l.sub, l.cwd, l.mtime) {
+			continue
+		}
+		began, first := l.readStart()
+		if began.Before(f.began.Add(-2*time.Second)) || strings.TrimSpace(first) == "" {
+			continue
+		}
+		loaded = append(loaded, NewThreadCandidate(l.publicID(), l.cwd, l.mtime, l.sub, began, first))
+	}
+	return SelectNewThreads(loaded, f)
 }
 
 // Thread is a thread begun since a waiting row, with its first message.

@@ -557,7 +557,8 @@ func pack(files []File) ([]byte, error) {
 	sorted := append([]File(nil), files...)
 	// Keep small files and their headers together. Write the large files largest first so the following
 	// files can reuse more of the 32 KiB gzip window. Paths break ties for reproducibility.
-	// The 21 KiB cutoff keeps the current runtime packages within the embedded size budget.
+	// Also try the two natural orders. The best gzip locality changes as
+	// driver and SDK sizes change. Break ties in favor of the existing order.
 	const largeFile = 21 << 10
 	sort.Slice(sorted, func(i, j int) bool {
 		a, b := sorted[i], sorted[j]
@@ -570,6 +571,30 @@ func pack(files []File) ([]byte, error) {
 		}
 		return aSize < bSize
 	})
+	best, err := packOrdered(sorted)
+	if err != nil || len(sorted) < 2 {
+		return best, err
+	}
+	for _, byPath := range []bool{false, true} {
+		sort.Slice(sorted, func(i, j int) bool {
+			a, b := sorted[i], sorted[j]
+			if byPath || len(a.Data) == len(b.Data) {
+				return a.Path < b.Path
+			}
+			return len(a.Data) < len(b.Data)
+		})
+		part, err := packOrdered(sorted)
+		if err != nil {
+			return nil, err
+		}
+		if len(part) < len(best) {
+			best = part
+		}
+	}
+	return best, nil
+}
+
+func packOrdered(sorted []File) ([]byte, error) {
 	var buf bytes.Buffer
 	zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
 	if err != nil {

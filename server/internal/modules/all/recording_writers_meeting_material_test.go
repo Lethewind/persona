@@ -62,7 +62,7 @@ func TestMeetingMaterialOnlyMeetingMaterial(t *testing.T) {
 	putMeetingMinutes(t, e, earlier, recordingwire.Minutes{Version: 3, Revision: 1, GeneratedAt: now, Title: "Design review", When: "2026-11-03 14:00–15:10",
 		Where: "SECRET-WHERE", Attendees: []string{"Ada", "Bo"}, Partial: true, Markdown: "SECRET-MARKDOWN",
 		Points:    []recordingwire.MinutesPoint{{Text: "Exports over 4 MB are dropped.", At: 312, Who: "Ada"}},
-		Decisions: []recordingwire.MinutesItem{{Text: "Keep the cap for this release.", At: 1504}},
+		Decisions: []recordingwire.MinutesPoint{{Text: "Keep the cap for this release.", At: 1504}},
 		Actions:   []recordingwire.MinutesAction{{ID: "a1", Who: "Bo", What: "Add the regression test.", By: "Friday", DueDate: "2026-11-07", At: 2100, TodoID: "todo-1"}},
 		Open:      []recordingwire.MinutesItem{{Text: "Per entry or per recording?", At: 2408}}})
 	if err := e.Store.PutSummary(recordingwire.KindRecording, earlier, "SECRET-EARLIER-SUMMARY"); err != nil {
@@ -102,7 +102,7 @@ func TestMeetingMaterialOnlyMeetingMaterial(t *testing.T) {
 	putRecording(t, e, asked, recUpload(1, now.Add(-2*day), true, "SECRET-ASKED-TRANSCRIPT"), now)
 	changeRecording(t, e, asked, func(r *recordingwire.Recording) { r.MinutesAsked = true })
 	putMeetingMinutes(t, e, asked, recordingwire.Minutes{Version: 1, Title: "Weekly sync", When: "2026-11-08 10:00–10:30",
-		Decisions: []recordingwire.MinutesItem{{Text: "Move the demo to Monday.", At: 10}}})
+		Decisions: []recordingwire.MinutesPoint{{Text: "Move the demo to Monday.", At: 10}}})
 
 	// Never: a meeting only through a calendar overlap, a note with minutes from when it was one, a note, a meeting
 	// without minutes.
@@ -131,7 +131,7 @@ func TestMeetingMaterialOnlyMeetingMaterial(t *testing.T) {
 		}
 		putRecording(t, e, id, mu, now)
 		putMeetingMinutes(t, e, id, recordingwire.Minutes{Version: 1, Title: "SECRET-PRIVATE-MINUTES export cap", When: "z",
-			Decisions: []recordingwire.MinutesItem{{Text: "SECRET-PRIVATE-DECISION export cap"}}})
+			Decisions: []recordingwire.MinutesPoint{{Text: "SECRET-PRIVATE-DECISION export cap"}}})
 		if mark != nil {
 			markPrivate(t, e, id, *mark)
 		}
@@ -204,7 +204,7 @@ func TestMeetingMaterialOnlyMeetingMaterial(t *testing.T) {
 	}
 	want := recordingwire.Minutes{Title: "Design review", When: "2026-11-03 14:00–15:10", Attendees: []string{"Ada", "Bo"},
 		Points:    []recordingwire.MinutesPoint{{Text: "Exports over 4 MB are dropped.", Who: "Ada"}},
-		Decisions: []recordingwire.MinutesItem{{Text: "Keep the cap for this release."}},
+		Decisions: []recordingwire.MinutesPoint{{Text: "Keep the cap for this release."}},
 		Actions:   []recordingwire.MinutesAction{{Who: "Bo", What: "Add the regression test.", By: "Friday", DueDate: "2026-11-07", TodoID: "todo-1"}},
 		Open:      []recordingwire.MinutesItem{{Text: "Per entry or per recording?"}}}
 	if got, exp := fmt.Sprintf("%+v", first.Minutes), fmt.Sprintf("%+v", want); got != exp {
@@ -248,7 +248,7 @@ func TestMeetingMaterialRanking(t *testing.T) {
 		markPrivate(t, e, ids[i], false)
 	}
 	minutes := func(title string, attendees []string, decision string) recordingwire.Minutes {
-		return recordingwire.Minutes{Version: 1, Title: title, When: title, Attendees: attendees, Decisions: []recordingwire.MinutesItem{{Text: decision}}}
+		return recordingwire.Minutes{Version: 1, Title: title, When: title, Attendees: attendees, Decisions: []recordingwire.MinutesPoint{{Text: decision}}}
 	}
 	// ids[0] is the most recent, ids[8] the oldest.
 	putMeetingMinutes(t, e, ids[0], minutes("Hiring", nil, "Open two roles."))

@@ -78,6 +78,21 @@ interface ChatRepository {
     suspend fun expandFold(session: SessionKey, fromSeq: Int, toSeq: Int): List<Item>
 
     /**
+     * One `from_seq..through_seq` page for lazily expanding a server-side `scope="background"` fold (#35466), requested
+     * with `fold_work=1`. The returned [ItemsResponse.more] drives continuation; the caller keeps the expanded items
+     * in session memory only. Defaults to unsupported for repositories without a range read.
+     */
+    suspend fun loadBackgroundFoldPage(session: SessionKey, fromSeq: Int, throughSeq: Int): ItemsResponse =
+        throw UnsupportedOperationException("Background fold expansion unavailable")
+
+    /**
+     * Opt this session's latest / `before_seq` list reads into `fold_background=1` (default-folded main and
+     * direction conversations, #35466). Best-effort hint: repositories without the switch ignore it. Suspend so
+     * multi-hub wrappers can route to the owning stack's repository like [expandFold] / [loadRange].
+     */
+    suspend fun setBackgroundFoldRequest(session: SessionKey, enabled: Boolean) = Unit
+
+    /**
      * Items in `[fromSeq, throughSeq]` for search in chat, without opening the fold in the transcript
      * (`GET …/items?from_seq=&through_seq=`, the same pages [expandFold] reads). Empty where a repository
      * cannot read a range on its own.

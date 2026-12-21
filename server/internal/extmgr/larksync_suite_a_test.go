@@ -50,7 +50,7 @@ type suiteAOpen struct {
 const (
 	suiteAChat     = "oc_team"
 	suiteAChatName = "Team"
-	suiteADocURL   = "https://tenant.feishu.cn/docx/doxP"
+	suiteADocURL   = "https://tenant.feishu.cn/docx/testtoken50f7f3a9c1d2e4b6a8"
 	suiteAText1    = "The rollout plan is ready for review"
 	suiteAText2    = "Thanks, I will read it this afternoon"
 )
@@ -141,7 +141,7 @@ func (f *suiteAOpen) serve(w http.ResponseWriter, r *http.Request) {
 	case p == "/open-apis/drive/v1/files":
 		files := []any{}
 		if view.drive {
-			files = append(files, map[string]any{"token": "doxP", "name": "Plan", "type": "docx", "url": suiteADocURL, "modified_time": edited})
+			files = append(files, map[string]any{"token": "testtoken50f7f3a9c1d2e4b6a8", "name": "Plan", "type": "docx", "url": suiteADocURL, "modified_time": edited})
 		}
 		suiteAData(w, map[string]any{"files": files})
 	case p == "/open-apis/wiki/v2/spaces":
@@ -151,15 +151,15 @@ func (f *suiteAOpen) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		suiteAData(w, map[string]any{"items": spaces})
 	case p == "/open-apis/wiki/v2/spaces/sp1/nodes":
-		suiteAData(w, map[string]any{"items": []any{map[string]any{"node_token": "wikP", "obj_token": "doxP", "obj_type": "docx",
+		suiteAData(w, map[string]any{"items": []any{map[string]any{"node_token": "wikP", "obj_token": "testtoken50f7f3a9c1d2e4b6a8", "obj_type": "docx",
 			"title": "Plan", "obj_edit_time": edited}}})
-	case p == "/open-apis/docx/v1/documents/doxP":
+	case p == "/open-apis/docx/v1/documents/testtoken50f7f3a9c1d2e4b6a8":
 		suiteAData(w, map[string]any{"document": map[string]any{"revision_id": view.docRev, "title": "Plan"}})
-	case p == "/open-apis/docx/v1/documents/doxP/blocks":
+	case p == "/open-apis/docx/v1/documents/testtoken50f7f3a9c1d2e4b6a8/blocks":
 		suiteAData(w, map[string]any{"items": []any{
-			map[string]any{"block_id": "doxP", "block_type": 1, "children": []string{"p1"},
+			map[string]any{"block_id": "testtoken50f7f3a9c1d2e4b6a8", "block_type": 1, "children": []string{"p1"},
 				"page": map[string]any{"elements": []any{map[string]any{"text_run": map[string]any{"content": "Plan"}}}}},
-			map[string]any{"block_id": "p1", "parent_id": "doxP", "block_type": 2,
+			map[string]any{"block_id": "p1", "parent_id": "testtoken50f7f3a9c1d2e4b6a8", "block_type": 2,
 				"text": map[string]any{"elements": []any{map[string]any{"text_run": map[string]any{"content": suiteABody(view.docRev)}}}}},
 		}})
 	default:
@@ -332,7 +332,7 @@ func TestLarkSyncSuiteA(t *testing.T) {
 	}
 	arch := conn.(connector.Archive)
 	itemsSrc := conn.(connector.Items)
-	const msgKey, docKey = larksyncwire.KeyMessage + "om_1", larksyncwire.KeyDoc + "doxP"
+	const msgKey, docKey = larksyncwire.KeyMessage + "om_1", larksyncwire.KeyDoc + "testtoken50f7f3a9c1d2e4b6a8"
 
 	// 1. Dedup across bindings. A finds the docx in its Drive, B as the wiki node wikP; both read om_1 in the chat.
 	open.view("tok-a", suiteAView{docRev: 1, drive: true})
@@ -343,10 +343,10 @@ func TestLarkSyncSuiteA(t *testing.T) {
 		t.Fatalf("om_1's sources %v, want %v", got, want)
 	}
 	if got, want := suiteABindings(store.index[docKey].Sources), []string{keyA + "/drive", keyB + "/wiki"}; !slices.Equal(got, want) {
-		t.Fatalf("doxP's sources %v, want %v", got, want)
+		t.Fatalf("testtoken50f7f3a9c1d2e4b6a8's sources %v, want %v", got, want)
 	}
 	if rec := store.index[docKey]; rec.Revision != 1 || rec.Kind != "doc" {
-		t.Fatalf("doxP's record: %+v", rec)
+		t.Fatalf("testtoken50f7f3a9c1d2e4b6a8's record: %+v", rec)
 	}
 	batches := suiteAChanges(t, arch)
 	if len(batches) != 1 || batches[0].Chat.ID != suiteAChat || batches[0].Chat.Name != suiteAChatName {
@@ -369,7 +369,7 @@ func TestLarkSyncSuiteA(t *testing.T) {
 	if it := items[0]; it.CanonicalKey != docKey || it.Revision != 1 || it.Content != suiteABody(1) || it.URL != suiteADocURL || it.Source != larksyncwire.ConnectorID {
 		t.Fatalf("item: %+v", it)
 	}
-	if n := open.count("tok-b", "/open-apis/docx/v1/documents/doxP/blocks"); n != 0 {
+	if n := open.count("tok-b", "/open-apis/docx/v1/documents/testtoken50f7f3a9c1d2e4b6a8/blocks"); n != 0 {
 		t.Fatalf("B read the body %d times", n)
 	}
 
@@ -377,7 +377,7 @@ func TestLarkSyncSuiteA(t *testing.T) {
 	open.view("tok-a", suiteAView{docRev: 2, drive: true})
 	run(keyA)
 	if rec := store.index[docKey]; rec.Revision != 2 || rec.BodyHash == "" {
-		t.Fatalf("doxP's record after rev2: %+v", rec)
+		t.Fatalf("testtoken50f7f3a9c1d2e4b6a8's record after rev2: %+v", rec)
 	}
 	hash2 := store.index[docKey].BodyHash
 	items, err = itemsSrc.ItemSource().Items(ctx)
@@ -403,15 +403,15 @@ func TestLarkSyncSuiteA(t *testing.T) {
 		t.Fatalf("the late rev1 moved the record: %+v", rec)
 	}
 	if got, want := suiteABindings(rec.Sources), []string{keyA + "/drive", keyB + "/drive", keyB + "/wiki"}; !slices.Equal(got, want) {
-		t.Fatalf("doxP's sources after the late read %v, want %v", got, want)
+		t.Fatalf("testtoken50f7f3a9c1d2e4b6a8's sources after the late read %v, want %v", got, want)
 	}
 	if after := docRows(); after != before {
 		t.Fatalf("the late rev1 was handed over: %d document rows, were %d", after, before)
 	}
-	if n := open.count("tok-b", "/open-apis/docx/v1/documents/doxP/blocks"); n != 0 {
+	if n := open.count("tok-b", "/open-apis/docx/v1/documents/testtoken50f7f3a9c1d2e4b6a8/blocks"); n != 0 {
 		t.Fatalf("B read the stale body %d times", n)
 	}
-	if n := open.count("tok-a", "/open-apis/docx/v1/documents/doxP/blocks"); n != 2 {
+	if n := open.count("tok-a", "/open-apis/docx/v1/documents/testtoken50f7f3a9c1d2e4b6a8/blocks"); n != 2 {
 		t.Fatalf("A read the body %d times, want twice (rev1, rev2)", n)
 	}
 	items, err = itemsSrc.ItemSource().Items(ctx)
@@ -480,7 +480,10 @@ func TestLarkSyncSuiteA(t *testing.T) {
 			}
 			t.Fatalf("documents %v, want the gateway's one", got)
 		}
-		d := docs[0]
+		d, ok := st.Item(kb.KindDoc, docs[0].ID)
+		if !ok {
+			t.Fatalf("the listed document %s cannot be read in full", docs[0].ID)
+		}
 		if d.ID != "gw_plan" || d.Source != "lark" || d.Content != suiteABody(2) || d.Revision != 2 || d.BodyHash != hash2 || d.CanonicalKey != docKey {
 			t.Fatalf("the gateway's document: %+v", d)
 		}

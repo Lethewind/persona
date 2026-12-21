@@ -3534,7 +3534,7 @@ export struct AgentListPage {
           }
         }
         ForEach(this.railBindings, (rowBinding: BoundAgentRow) => this.railAvatar(rowBinding), (rowBinding: BoundAgentRow) => rowBinding.key + ':' + (this.dropTargetAgentKey === rowBinding.bound.value.key() ? 'd' : '0'))
-      }.cachedCount(5)
+      }.cachedCount(this.model.listCachedCount('agents', this.environment.activePaneCount))
       .width('100%')
       .height('100%')
       .alignListItem(ListItemAlign.Center)
@@ -3652,7 +3652,7 @@ export struct AgentListPage {
             }
           })
         }.id('agents.empty')
-      }.cachedCount(5).width('100%').height('100%').onSizeChange((_:SizeOptions,size:SizeOptions)=>{this.listWidth=Number(size.width);}).padding({ left: this.floatingStatusCards ? 0 : 12, right: this.floatingStatusCards ? 0 : 12, bottom: this.batchSelection.active ? 132 : Tokens.listTail }).backgroundColor(Colors.grouped)
+      }.cachedCount(this.model.listCachedCount('agents', this.environment.activePaneCount)).width('100%').height('100%').onSizeChange((_:SizeOptions,size:SizeOptions)=>{this.listWidth=Number(size.width);}).padding({ left: this.floatingStatusCards ? 0 : 12, right: this.floatingStatusCards ? 0 : 12, bottom: this.batchSelection.active ? 132 : Tokens.listTail }).backgroundColor(Colors.grouped)
         .onScrollStart(() => { this.listMoving = true; })
         .onScrollStop(() => this.finishListScroll())
         .onTouch((event: TouchEvent) => this.trackPull(event)).id('agents.list.'+this.workspace.groupingMode)

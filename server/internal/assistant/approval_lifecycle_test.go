@@ -21,7 +21,7 @@ func preparedPauseState(ft *fleetTest, id string) (paused bool, accepted, answer
 	if p == nil || p.prepared == nil {
 		return false, 0, 0, 0
 	}
-	return p.prepared.paused, p.prepared.acceptedSeq, p.prepared.answeredSeq, len(p.prepared.channelRuns)
+	return p.prepared.Paused, p.prepared.AcceptedSeq, p.prepared.AnsweredSeq, len(p.prepared.ChannelRuns)
 }
 
 func TestClarificationTurnsCoverOnlyTheirAcceptedQuestions(t *testing.T) {
@@ -644,7 +644,7 @@ func TestClarificationTurnEndOrderSurvivesDelayedTurnEnded(t *testing.T) {
 	// Turn 2 is STILL running, so the delayed TurnEnded from Turn 1 must NOT have resumed the pause or cleared turnActive.
 	paused, accepted, answered, _ := preparedPauseState(ft, "ix_delayed_turn_end")
 	ft.s.fleet.mu.Lock()
-	turnActive := ft.s.fleet.interactions["ix_delayed_turn_end"].prepared.turnActive
+	turnActive := ft.s.fleet.interactions["ix_delayed_turn_end"].prepared.TurnActive
 	ft.s.fleet.mu.Unlock()
 	if !paused || accepted != 1 || answered != 0 || !turnActive {
 		t.Fatalf("delayed Turn 1 TurnEnded corrupted Turn 2: paused=%v accepted=%d answered=%d turnActive=%v", paused, accepted, answered, turnActive)

@@ -69,8 +69,8 @@ type engine struct {
 type store struct {
 	core recordingwire.Core
 	// kb is the domain-neutral coarse document store (core.KBDoc()) the structured
-	// minutes, recap and book reads go through. It is the same six-method port the
-	// standalone recording extension uses.
+	// minutes, recap and book reads go through. It is the same eight-method port
+	// the standalone recording extension uses.
 	kb       kbport.Store
 	readOnly bool
 	// recMu guards a recording's read-compare-write, meetMu meeting.json's read-modify-write, recFilesMu its files
@@ -374,14 +374,6 @@ func addUnique(list []string, v ...string) []string {
 		}
 	}
 	return list
-}
-
-// minutesSpanOf gives minutes written before they had a span the one of their recording (the knowledge base's,
-// minutes_read.go).
-func minutesSpanOf(m *Minutes, r *Recording, zone *time.Location) {
-	if m.Start.IsZero() && r != nil && !r.StartedAt.IsZero() {
-		m.Start, m.End = minutesSpan(r, zone)
-	}
 }
 
 // readJSON reads the JSON file p into out; false when there is no such file.
@@ -1294,7 +1286,7 @@ func fromAlgoMinutes(m livealgo.Minutes) Minutes {
 		out.Points = append(out.Points, MinutesPoint{Text: p.Text, Who: p.Who})
 	}
 	for _, d := range m.Decisions {
-		out.Decisions = append(out.Decisions, MinutesItem{Text: d.Text})
+		out.Decisions = append(out.Decisions, MinutesPoint{Text: d.Text})
 	}
 	for _, a := range m.Actions {
 		out.Actions = append(out.Actions, MinutesAction{Who: a.Who, What: a.What, By: a.By,

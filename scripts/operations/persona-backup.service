@@ -1,0 +1,16 @@
+[Unit]
+Description=Persona hub backup: both databases and the runtime files into restic
+Documentation=https://github.com/nwverse/persona/blob/main/docs/operations/hub-backup.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/lib/persona-backup/persona_backup.py run
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=200%
+UMask=0077
+TimeoutStartSec=2h
+TimeoutStopSec=60
+KillMode=control-group

@@ -15,11 +15,12 @@ import { LocalApprovalSettings } from "../settings/LocalApprovalSettings";
 import { ConfigurationManager } from "../settings/ConfigurationManager";
 import { SafetyApprovalsSettings } from "../settings/SafetyApprovalsSettings";
 import { Group, Row, settingsFieldClass, Switch } from "../settings/SettingsParts";
+import { AgentApprovalRouting, type AgentRoutingProfile } from "./AgentApprovalRouting";
 
 const OutboundMessages = lazyPage(() => import("../settings/OutboundMessages").then((m) => m.OutboundMessages));
 const StandingAuthorizations = lazyPage(() => import("../settings/StandingAuthorizations").then((m) => m.StandingAuthorizations));
 
-interface PermissionsProfile {
+interface PermissionsProfile extends AgentRoutingProfile {
   manager?: string;
   readonly_mode?: "sandbox" | "prompt";
   approval_mirror_main?: boolean;
@@ -197,7 +198,14 @@ function PermissionsPageInner({ manager }: { manager: string }) {
     <>
       {/* 1. Default permissions, plain-language explanations & per-purpose overrides */}
       <div id="default-permissions">
-        <SafetyApprovalsSettings manager={manager} />
+        <SafetyApprovalsSettings manager={manager} approvalRouting={info && (
+          <AgentApprovalRouting
+            info={info}
+            manager={manager}
+            scopedApi={scopedApi}
+            onSaved={(patch) => setInfo((cur) => cur && { ...cur, ...patch })}
+          />
+        )} />
       </div>
 
       {/* 2. Read-only protection & approval routing */}

@@ -147,10 +147,35 @@ func (d *DB) ConnectorCredential(ctx context.Context, machine string) (*Connecto
 
 // SaveConnectorCredential adds or replaces a machine's (pairing again replaces the pin and the credential).
 func (d *DB) SaveConnectorCredential(ctx context.Context, c ConnectorCredential) error {
-	_, err := d.pool.Exec(ctx, `INSERT INTO connector_credentials (machine_id, fp, token, version) VALUES ($1, $2, $3, $4)
+	if c.MachineID == "" {
+		_, err := d.pool.Exec(ctx, `INSERT INTO connector_credentials (machine_id, fp, token, version) VALUES ($1, $2, $3, $4)
 		ON CONFLICT (machine_id) DO UPDATE SET fp = $2, token = $3, version = $4, updated_at = now()`,
-		c.MachineID, c.FP, c.Token, c.Version)
-	return err
+			c.MachineID, c.FP, c.Token, c.Version)
+		return err
+	}
+	var revoked bool
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('machine_revoke:' || $1))`, c.MachineID); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM machine_revocations WHERE machine_id = $1)`, c.MachineID).Scan(&revoked); err != nil {
+			return err
+		}
+		if revoked {
+			return nil
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO connector_credentials (machine_id, fp, token, version) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (machine_id) DO UPDATE SET fp = $2, token = $3, version = $4, updated_at = now()`,
+			c.MachineID, c.FP, c.Token, c.Version)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if revoked {
+		return ErrMachineRevoked
+	}
+	return nil
 }
 
 func (d *DB) DeleteConnectorCredential(ctx context.Context, machine string) (bool, error) {

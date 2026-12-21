@@ -11,12 +11,15 @@ vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof impor
 import { setToken } from "../../lib/api";
 import { initI18n, t } from "../../i18n";
 import { toast } from "../../ui/atoms";
+import { agentApprovalModeTitle } from "../../lib/agent-permission-copy";
 import { bypassWarning, modeTitle } from "../../lib/session-actions";
 import { agyModels, claudeModels, codexModels, neon } from "../../lib/launcher-model-binding.fixture";
 import type { ModelBinding, ModelProvider, ModelPurpose } from "../../lib/model-config";
+import type { ModelRoles } from "../../lib/model-profiles";
 import { modelPurposeID } from "../../lib/model-inheritance-wire";
 import { getState, reset } from "../../lib/store";
 import { ModelConfiguration } from "./ModelConfiguration";
+import { SafetyApprovalsSettings } from "./SafetyApprovalsSettings";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -38,6 +41,7 @@ let inbox: ModelPurpose;
 let triage: ModelPurpose;
 let extraPurposes: ModelPurpose[] = [];
 let twinEnabled: boolean;
+let roles: ModelRoles;
 let writes: { path: string; body: Record<string, unknown> }[] = [];
 let host: HTMLDivElement;
 let root: Root;
@@ -83,6 +87,13 @@ function makeTriage(): ModelPurpose {
 async function hub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const path = String(input).split("?")[0];
   if (path === "/api/v1/settings/inbox-twin") return json({ enabled: twinEnabled, writable: true });
+  if (path === "/api/v1/model-roles") return json(roles);
+  if (path === "/api/v1/model-roles/dev" && init?.method === "PUT") {
+    const { revision, ...role } = JSON.parse(String(init.body));
+    writes.push({ path, body: { revision, ...role } });
+    roles = { ...roles, revision: roles.revision + 1, roles: { ...roles.roles, dev: role } };
+    return json(roles);
+  }
   if (path === "/api/v1/model-profiles") return json({ error: "not found" }, 404);
   if (path === "/api/v1/execution/catalog") return json({ runtimes: [], channels: [], machines: [] });
   if (path === "/api/v1/model-config") return json({ purposes: [agents, lark, inbox, triage, ...extraPurposes], providers: PROVIDERS });
@@ -162,9 +173,18 @@ async function openPurpose(id: string) {
   await flush();
 }
 
+async function renderSafety() {
+  await act(async () => root.render(<SafetyApprovalsSettings manager="assistant" />));
+  await flush();
+}
+
 async function openSafety(id: string) {
-  await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>(`[data-safety-purpose="${id}"] button`)).not.toBeNull());
-  await act(async () => host.querySelector<HTMLButtonElement>(`[data-safety-purpose="${id}"] button`)!.click());
+  if (!host.querySelector('[data-testid="safety-approvals"]')) await renderSafety();
+  const selector = id === "agent.new"
+    ? '[data-settings-group="coding-agent-permission"] button'
+    : `[data-safety-purpose="${id}"] button`;
+  await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>(selector)).not.toBeNull());
+  await act(async () => host.querySelector<HTMLButtonElement>(selector)!.click());
   await flush();
 }
 
@@ -194,6 +214,7 @@ beforeEach(async () => {
   triage = makeTriage();
   extraPurposes = [];
   twinEnabled = true;
+  roles = { revision: 0, roles: {} };
   writes = [];
   vi.mocked(toast).mockClear();
   vi.stubGlobal("fetch", vi.fn(hub));
@@ -230,8 +251,76 @@ afterEach(async () => {
 });
 
 describe("Safety & approvals permission mode", () => {
+  it("explains native modes and saves the coding-agent permission on the Permissions page", async () => {
+    await renderSafety();
+    const group = host.querySelector<HTMLElement>('[data-settings-group="coding-agent-permission"]')!;
+    expect(group.textContent).toContain(t("settings-agent-permissions.mode_full_detail"));
+    expect(group.textContent).toContain(t("settings-agent-permissions.persona_task_limit"));
+    expect(group.querySelector("code")).toBeNull();
+
+    const radio = group.querySelector<HTMLInputElement>('input[value="default"]')!;
+    await act(async () => radio.click());
+    expect(radio.checked).toBe(true);
+    expect(writes).toEqual([]);
+    await act(async () => button(t("common.save"), group).click());
+    await flush();
+    expect(writes).toEqual([{ path: "/api/v1/model-config/purposes/agent.new", body: { revision: 3, permission_mode: "default" } }]);
+  });
+
+  it("edits the existing role's primary mode and preserves its fallback mode", async () => {
+    Object.assign(getState(), {
+      features: ["model_roles"],
+      assistant: { manager: "assistant", collaboration_roles: true },
+    });
+    const primary = { launcher: "claude", model: "primary", permission_mode: "auto" };
+    const fallback = { launcher: "claude", model: "fallback", permission_mode: "acceptEdits" };
+    roles = { revision: 4, effective_default_role: "dev", roles: {
+      dev: { ...primary, display_name: "Development", candidates: [primary, fallback] },
+    } };
+    await renderSafety();
+    const row = host.querySelector<HTMLButtonElement>('[data-settings-group="coding-agent-role-permissions"] button')!;
+    expect(row.textContent).toContain(agentApprovalModeTitle("auto"));
+    await act(async () => row.click());
+    await selectValue(dialog().querySelector("select")!, "default");
+    await act(async () => button(t("common.save"), dialog()).click());
+    await flush();
+    expect(writes).toEqual([{
+      path: "/api/v1/model-roles/dev",
+      body: { ...primary, revision: 4, display_name: "Development", permission_mode: "default",
+        candidates: [{ ...primary, permission_mode: "default" }, fallback] },
+    }]);
+  });
+
+  it("shows roles following the Agent default and lets a stricter exception follow it again", async () => {
+    Object.assign(getState(), {
+      features: ["model_roles"],
+      assistant: { manager: "assistant", collaboration_roles: true },
+    });
+    const strict = { launcher: "claude", model: "strict", permission_mode: "default" };
+    roles = { revision: 4, effective_default_role: "dev", roles: {
+      dev: { ...strict, display_name: "Development", candidates: [strict] },
+      docs: { launcher: "claude", model: "docs", display_name: "Docs" },
+    } };
+    await renderSafety();
+    const group = host.querySelector<HTMLElement>('[data-settings-group="coding-agent-role-permissions"]')!;
+    const dev = group.querySelector<HTMLElement>('[data-role-permission="dev"]')!;
+    const docs = group.querySelector<HTMLElement>('[data-role-permission="docs"]')!;
+    expect(docs.textContent).toContain(t("settings-agent-permissions.role_follow", { mode: agentApprovalModeTitle("acceptEdits") }));
+    expect(docs.querySelector("[data-role-permission-exception]")).toBeNull();
+    expect(dev.querySelector("[data-role-permission-exception]")?.textContent).toBe(t("settings-agent-permissions.role_exception"));
+    expect(dev.querySelector("[data-role-permission-stricter]")?.textContent).toContain(t("settings-agent-permissions.role_stricter"));
+    await act(async () => button(t("settings-agent-permissions.role_reset"), dev).click());
+    await flush();
+    expect(writes).toEqual([{
+      path: "/api/v1/model-roles/dev",
+      body: { launcher: "claude", model: "strict", revision: 4, display_name: "Development", candidates: [{ launcher: "claude", model: "strict" }] },
+    }]);
+  });
+
   it("shows permission mode outside the model editor, inherits parent mode, warns on bypass, and saves sparse patches", async () => {
     await render();
+    expect(host.querySelector('[data-testid="safety-approvals"]')).toBeNull();
+    expect(host.querySelector('a[href$="#coding-agent-permission"]')).not.toBeNull();
     await openPurpose("lark.agent");
     expect(permSelect()).toBeNull();
     await act(async () => button(t("common.cancel"), dialog()).click());
@@ -265,7 +354,7 @@ describe("Safety & approvals permission mode", () => {
     await render();
     await openSafety("inbox.agent");
     let select = permSelect()!;
-    expect(select.options[0].textContent).toContain(modeTitle("default"));
+    expect(select.options[0].textContent).toContain(agentApprovalModeTitle("default"));
     expect(select.options[0].textContent).not.toContain(modeTitle("bypassPermissions"));
     expect([...select.options].map((o) => o.value)).toEqual(["", "default", "acceptEdits", "auto", "bypassPermissions"]);
 
@@ -285,7 +374,7 @@ describe("Safety & approvals permission mode", () => {
     expect(writes[1].body).toEqual({ revision: 5, permission_mode: null });
     await openSafety("inbox.agent");
     select = permSelect()!;
-    expect(select.options[0].textContent).toContain(modeTitle("default"));
+    expect(select.options[0].textContent).toContain(agentApprovalModeTitle("default"));
     expect(select.options[0].textContent).not.toContain(modeTitle("bypassPermissions"));
   });
 
@@ -323,8 +412,6 @@ describe("Safety & approvals permission mode", () => {
     await render();
     await openSafety("lark.agent");
     lark = makeLark({ permission_mode: "acceptEdits" }, 6);
-    await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("settings-modelconfiguration.refresh")}"]`)!.click());
-    await flush();
     await selectValue(permSelect()!, "bypassPermissions");
     await act(async () => button(t("common.save"), dialog()).click());
     await flush();
@@ -379,7 +466,7 @@ describe("Safety & approvals permission mode", () => {
     const select = permSelect()!;
     expect(select.value).toBe("");
     expect([...select.options].map((o) => o.value)).toEqual(["", "default", "acceptEdits", "auto", "bypassPermissions"]);
-    expect(host.querySelector('[data-safety-purpose="inbox.agent"]')?.textContent).toContain(modeTitle("default"));
+    expect(host.querySelector('[data-safety-purpose="inbox.agent"]')?.textContent).toContain(agentApprovalModeTitle("default"));
   });
 
   it.each([
@@ -395,13 +482,14 @@ describe("Safety & approvals permission mode", () => {
 
   it("filters Safety & approvals by the current provider and keeps every model editor free of permission controls", async () => {
     agents = makeAgents({ provider: "launcher.grok", permission_mode: "default" });
-    await render();
+    await renderSafety();
     expect(host.querySelector('[data-safety-purpose="inbox.triage"]')).toBeNull();
     await openSafety("agent.new");
     expect([...permSelect()!.options].map((o) => o.value)).toEqual(["", "default", "bypassPermissions"]);
     await act(async () => button(t("common.cancel"), dialog()).click());
     await flush();
 
+    await render();
     await openPurpose("inbox.triage");
     expect(permSelect()).toBeNull();
     await act(async () => button(t("common.cancel"), dialog()).click());
@@ -637,11 +725,11 @@ describe("Model configuration model and effort", () => {
       }
       return hub(input, init);
     }));
-    await render();
+    await renderSafety();
 
     expect(host.querySelector('[data-safety-purpose="meeting.room"]')).toBeNull();
     expect(host.querySelector('[data-testid="safety-global-default-warning"]')).not.toBeNull();
-    expect(host.querySelector('[data-safety-purpose="agent.new"]')?.textContent).toContain(t("settings-modelconfiguration.overview_coding"));
+    expect(host.querySelector('[data-settings-group="coding-agent-permission"]')?.textContent).toContain(t("settings-agent-permissions.manual_title"));
     const mainRow = host.querySelector('[data-safety-purpose="assistant.main"]')!;
     expect(mainRow.querySelector('[data-safety-source]')?.textContent).toContain("Implicit fallback");
     expect(mainRow.querySelector('[data-safety-parent-broken]')?.textContent).toContain("New Persona chats");
@@ -682,7 +770,7 @@ describe("Model configuration model and effort", () => {
       revision: 3, fields: ["provider", "model", "effort", "permission_mode"], provider_ids: ["launcher.claude", "launcher.codex"],
     };
     extraPurposes = [assistantParent, mainPinnedCrossProvider];
-    await render();
+    await renderSafety();
 
     // Pinned child's list row does not display the parent-broken notice until it unpins.
     const mainRow = host.querySelector('[data-safety-purpose="assistant.main"]')!;
@@ -719,7 +807,7 @@ describe("Model configuration model and effort", () => {
       }
       return hub(input, init);
     }));
-    await render();
+    await renderSafety();
 
     const globalSelect = host.querySelector<HTMLSelectElement>('[data-testid="safety-global-default-select"]')!;
     await selectValue(globalSelect, "acceptEdits");

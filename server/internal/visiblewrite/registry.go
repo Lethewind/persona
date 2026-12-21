@@ -84,7 +84,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		// github, imessage, inbox, iphone
 		"github_checks", "github_diff", "github_read", "github_search",
 		"imessage_chats", "imessage_inbox_things", "imessage_read", "imessage_search",
-		"inbox_folders",
+		"inbox_folders", "inbox_get", "inbox_list",
 		"iphone_look", "iphone_status",
 		// kb, larkcli, mail, meeting, messaging, orca
 		"kb_agent_read", "kb_agent_search", "kb_folder_read", "kb_folder_search",

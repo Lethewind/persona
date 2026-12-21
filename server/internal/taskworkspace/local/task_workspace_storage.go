@@ -45,15 +45,15 @@ func (e *Executor) storageMember(target repository.StorageTarget) *taskworkspace
 	return nil
 }
 
-func (e *Executor) storageReclaimProblem(ctx context.Context, targets []repository.StorageTarget) string {
+func (e *Executor) storageReclaimProblem(ctx context.Context, req taskworkspace.ReclaimRequest) string {
 	j := &e.journal
-	if len(j.Uses) != 0 || j.Launch != nil {
+	if j.State == "removed" && (len(j.Uses) != 0 || j.Launch != nil) {
 		return "worktree_in_use"
 	}
 	if err := taskworkspace.ValidateCleanup(j.Record); err != nil {
 		return "identity_mismatch"
 	}
-	if problem := e.lockReclaimStores(ctx, targets); problem != nil {
+	if problem := e.lockReclaimStores(ctx, req.Targets); problem != nil {
 		return problem.Code
 	}
 	if j.State == "removed" {
@@ -66,10 +66,7 @@ func (e *Executor) storageReclaimProblem(ctx context.Context, targets []reposito
 	if problem := e.inspectWorkspaceContainer(); problem != nil {
 		return problem.Code
 	}
-	if problem := e.inspectIdleWorkspace(ctx); problem != nil {
-		return problem.Code
-	}
-	return e.reclaimOccupant(ctx, root)
+	return e.checkReclaimLeases(ctx, req)
 }
 
 func (e *Executor) inspectCheckoutStorage(ctx context.Context, r *taskworkspace.Instance, revision int64) (repository.StorageTarget, string) {
@@ -80,8 +77,8 @@ func (e *Executor) inspectCheckoutStorage(ctx context.Context, r *taskworkspace.
 	if err := ctx.Err(); err != nil {
 		return target, "scan_budget"
 	}
-	if code := e.checkReclaimCheckout(ctx, r); code != "" {
-		return target, code
+	if problem := e.checkReclaimCheckout(ctx, r); problem != nil {
+		return target, problem.Code
 	}
 	admin, err := managedworkspace.ReadGit(ctx, r.Path, "rev-parse", "--absolute-git-dir")
 	if err != nil {
@@ -113,7 +110,7 @@ func (e *Executor) inspectEmptyWorkspaceStorage(revision int64) (repository.Stor
 
 func (e *Executor) previewStorageReclaim(ctx context.Context, req taskworkspace.ReclaimRequest) taskworkspace.Record {
 	j := &e.journal
-	problem := e.storageReclaimProblem(ctx, req.Targets)
+	problem := e.storageReclaimProblem(ctx, req)
 	var items []repository.StorageResource
 	for _, target := range req.Targets {
 		item := repository.StorageResource{StorageTarget: target, SkipReason: problem}
@@ -166,7 +163,7 @@ func (e *Executor) reclaimStorageSelection(ctx context.Context, req taskworkspac
 		}
 		var problem string
 		if !req.Abort {
-			problem = e.storageReclaimProblem(ctx, req.Targets)
+			problem = e.storageReclaimProblem(ctx, req)
 		}
 		lastCheckoutRemoved := -1
 		for _, target := range req.Targets {
@@ -189,6 +186,7 @@ func (e *Executor) reclaimStorageSelection(ctx context.Context, req taskworkspac
 					code = "resource_changed"
 				}
 				if code == "" {
+					e.settleReclaimLeases(req)
 					if j.Cleanup == nil {
 						j.Cleanup = &taskworkspace.CleanupResult{RetainedPaths: []string{}, ReleasedBytes: new(int64)}
 					}
@@ -212,8 +210,9 @@ func (e *Executor) reclaimStorageSelection(ctx context.Context, req taskworkspac
 					j.Cleanup.RetainedPaths = slices.DeleteFunc(j.Cleanup.RetainedPaths, func(path string) bool { return path == item.Path })
 				}
 			case target.Kind == repository.StorageManagedWorktree:
-				result.SkipReason = e.confirmStorageCheckout(ctx, target, r, revision, req.Merges)
+				result.SkipReason = e.confirmStorageCheckout(ctx, target, r, revision, req)
 				if result.SkipReason == "" {
+					e.settleReclaimLeases(req)
 					result.FreedBytes, result.Removed = e.removeReclaimCheckout(ctx, r)
 					if result.Removed {
 						result.ObjectStorePresence = repository.StoragePresent
@@ -269,7 +268,7 @@ func (e *Executor) reclaimStorageSelection(ctx context.Context, req taskworkspac
 	return result, nil
 }
 
-func (e *Executor) confirmStorageCheckout(ctx context.Context, target repository.StorageTarget, r *taskworkspace.Instance, revision int64, merges []taskworkspace.MergeProof) string {
+func (e *Executor) confirmStorageCheckout(ctx context.Context, target repository.StorageTarget, r *taskworkspace.Instance, revision int64, req taskworkspace.ReclaimRequest) string {
 	current, code := e.inspectCheckoutStorage(ctx, r, revision)
 	if code != "" {
 		return code
@@ -277,10 +276,10 @@ func (e *Executor) confirmStorageCheckout(ctx context.Context, target repository
 	if current != target {
 		return "resource_changed"
 	}
-	if code = e.proveReclaimHead(ctx, r, merges, true); code != "" {
+	if code = e.proveReclaimHead(ctx, r, req.Merges, true); code != "" {
 		return code
 	}
-	if code = e.reclaimOccupant(ctx, e.journal.Plan.RootPath); code != "" {
+	if code = e.checkReclaimLeases(ctx, req); code != "" {
 		return code
 	}
 	current, code = e.inspectCheckoutStorage(ctx, r, revision)
@@ -289,6 +288,9 @@ func (e *Executor) confirmStorageCheckout(ctx context.Context, target repository
 	}
 	if current != target {
 		return "resource_changed"
+	}
+	if r.Input.Local != nil {
+		return e.proveReclaimHead(ctx, r, req.Merges, false)
 	}
 	return ""
 }

@@ -1,0 +1,18 @@
+{
+  "err_forbidden": "ワークフロー予算設定の閲覧および変更にはフルアクセス権限が必要です。",
+  "err_no_database": "ワークフロー予算設定の保存にはデータベースが必要です。",
+  "err_invalid_state": "状態フィルタは active、paused、completed のいずれかを指定してください。",
+  "err_not_found": "対象のワークフロー予算が見つかりません。",
+  "err_completed": "完了済みのワークフロー予算は再開できません。",
+  "dim_tokens": "トークン上限",
+  "dim_cost_usd": "費用上限",
+  "dim_deadline": "期限",
+  "dim_attempts": "試行回数上限",
+  "dim_depth": "ネスト階層上限",
+  "dim_children": "子タスク数上限",
+  "dim_global_daily_spend": "グローバル日次利用上限",
+  "dim_limit": "予算上限",
+  "paused_feed_notice": "ワークフローが{dimension}に達したため一時停止しました（{workflow_id}）。続行するには予算設定から再開してください。",
+  "paused_queue_reason": "ワークフロー予算により一時停止中（{dimension}）",
+  "digest_notice": "ワークフロー予算サマリー：{count}件のワークフローが一時停止しました（{summary}）。"
+}

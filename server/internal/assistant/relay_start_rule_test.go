@@ -345,3 +345,19 @@ func TestWhatStillWaitsWithTheHandOverMark(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyWriterRefusalReleasesOnlyNewHandover(t *testing.T) {
+	for _, before := range []bool{false, true} {
+		d := newStartRuleHarness(t, nil)
+		stopHolds(t, d.s)
+		if before {
+			d.handOver(t)
+		}
+		refuseSendsTo(d.f, d.leaderID, &rpc.Error{Code: "-32600", Message: "codex: thread example already has an active writer"})
+		d.f.setItems(ownerItem("m-owner-2", "and the import as well"))
+		d.send(t, d.mainID, d.leaderID, `"text":"and the import","quote":"latest"`)
+		if d.s.handedOver(d.leaderID) != before || d.s.queuedFor(d.leaderID) != 1 {
+			t.Fatalf("writer refusal changed prior hold=%v or lost queued handover", before)
+		}
+	}
+}

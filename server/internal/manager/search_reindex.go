@@ -6,6 +6,7 @@ import (
 	"flag"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/managerconf"
 )
 
 // cmdSearchReindex is `personad manager search-reindex [--dir D]` (#6340): the chat search index of a manager made in
@@ -28,7 +29,7 @@ func cmdSearchReindex(ctx context.Context, e *env, args []string) error {
 			return ConfigError{err}
 		}
 	}
-	c, err := assistant.ReadManagerConfig(d)
+	c, err := managerconf.ReadManagerConfig(d)
 	if err != nil {
 		return ConfigError{err}
 	}

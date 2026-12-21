@@ -199,7 +199,104 @@ const aside = (which: 0 | 1) => {
 };
 const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
 
+const repairDecision = (allowed_modes = ["default", "auto", "bypassPermissions"], revision?: string): TodoAsk => ({
+  ...decision, recommend: "Start fixes", default: "never", deadline: undefined,
+  options: [
+    { label: "Start fixes", leads_to: "Local changes only", grants_execute: true, execution_permission: {
+      mode: "bypassPermissions", source: "agent", role_label: "Developer", workspace: "/demo", machine: "demo", host: "herdr", agent: "claude", allowed_modes, revision,
+    } },
+    { label: "Keep report", leads_to: "" },
+  ],
+});
+
 describe("a decision in the Needs you tray", () => {
+  it("shows the scope and resolved permission before one press starts the repair", async () => {
+    ask = repairDecision();
+    await mount();
+    const detail = row().querySelector("[data-execution-permission]")!;
+    expect(detail.textContent).toContain("Local changes only");
+    expect(detail.textContent).toContain("Developer");
+    expect(detail.textContent).toContain("demo · herdr · Claude Code");
+    expect(detail.textContent).toContain("/demo");
+    expect(detail.querySelector("[data-execution-source]")?.textContent).toBe(t("assistant-decisionrow.execution_from_agent"));
+    expect(detail.querySelector("[data-execution-picker]")).toBeNull();
+    const [start] = optionButtons();
+    expect(start.getAttribute("aria-describedby")).toBe(detail.id);
+    act(() => start.click());
+    await flush();
+    expect(posts.map((p) => p.body)).toEqual([{ asked_at: at, option: "Start fixes", execution_mode: "bypassPermissions" }]);
+  });
+
+  it("adjusts only this offer and sends nothing until its option is chosen", async () => {
+    ask = repairDecision(undefined, "v1");
+    await mount();
+    act(() => row().querySelector<HTMLButtonElement>("[data-execution-adjust]")!.click());
+    const picker = row().querySelector<HTMLElement>("[data-execution-picker]")!;
+    const buttons = [...picker.querySelectorAll<HTMLButtonElement>("button[data-execution-mode]")];
+    expect(buttons.map((b) => b.dataset.executionMode)).toEqual(["default", "auto", "bypassPermissions"]);
+    expect(buttons.find((b) => b.getAttribute("aria-pressed") === "true")?.dataset.executionMode).toBe("bypassPermissions");
+    act(() => buttons.find((b) => b.dataset.executionMode === "default")!.click());
+    expect(row().textContent).toContain(t("assistant-decisionrow.execution_once"));
+    expect(posts).toEqual([]);
+    act(() => optionButtons()[0].click());
+    await flush();
+    expect(posts.map((p) => p.body)).toEqual([{ asked_at: at, option: "Start fixes", execution_mode: "default", execution_revision: "v1" }]);
+  });
+
+  it("blocks an unverified offer while keeping the non-executing alternative available", async () => {
+    ask = repairDecision([]);
+    await mount();
+    expect(row().textContent).toContain(t("assistant-decisionrow.execution_unverified"));
+    expect(row().querySelector("[data-execution-adjust]")).toBeNull();
+    const [start, keep] = optionButtons();
+    expect(start.disabled).toBe(true);
+    act(() => keep.click());
+    await flush();
+    expect(posts.map((p) => p.body)).toEqual([{ asked_at: at, option: "Keep report" }]);
+  });
+
+  it("does not treat a changed permission as an answered decision", async () => {
+    ask = repairDecision(["bypassPermissions"]);
+    status = 409;
+    refusal = { code: "execution_permission_changed", error: "permission changed" };
+    await mount();
+    expect(row().querySelector("[data-execution-adjust]")).toBeNull();
+    act(() => optionButtons()[0].click());
+    await flush();
+    expect(posts).toHaveLength(1);
+    expect(row().querySelector("[data-decision-done]")).toBeNull();
+    expect(optionButtons()[1].disabled).toBe(false);
+  });
+
+  it("requires an explicit choice before using a less capable device's fallback mode", async () => {
+    ask = repairDecision(["default"], "v3");
+    ask.options![0].execution_permission!.reason = "unsupported";
+    await mount();
+    const [start] = optionButtons();
+    expect(start.disabled).toBe(true);
+    expect(row().textContent).toContain(t("assistant-decisionrow.execution_unsupported"));
+    act(() => row().querySelector<HTMLButtonElement>("[data-execution-permission] button")!.click());
+    expect(posts).toEqual([]);
+    expect(row().textContent).toContain(t("assistant-decisionrow.execution_once"));
+    act(() => optionButtons()[0].click());
+    await flush();
+    expect(posts.map((p) => p.body)).toEqual([{ asked_at: at, option: "Start fixes", execution_mode: "default", execution_revision: "v3" }]);
+  });
+
+  it("still shows the role source and execution preview for a single offered action", async () => {
+    ask = repairDecision(["auto"], "v4");
+    ask.options = ask.options!.slice(0, 1);
+    Object.assign(ask.options[0].execution_permission!, { mode: "auto", source: "role" });
+    await mount();
+    const link = row().querySelector<HTMLButtonElement>("[data-execution-source]")!;
+    expect(link.textContent).toBe(t("assistant-decisionrow.execution_from_role"));
+    act(() => link.click());
+    expect(location.hash).toBe("#coding-agent-role-permissions");
+    act(() => optionButtons()[0].click());
+    await flush();
+    expect(posts.map((p) => p.body)).toEqual([{ asked_at: at, option: "Start fixes", execution_mode: "auto", execution_revision: "v4" }]);
+  });
+
   it("opens the existing main composer with a decision quote and clears an earlier task reply route", async () => {
     await mount();
     const key = "main-node/main-chat";
@@ -683,7 +780,7 @@ describe("a decision in the Needs you tray", () => {
     expect(optionButtons()).toEqual([]);
     { const press = aside(1); expect(press.textContent).toContain(t("assistant-task-actions.dismiss_blocked_detail", { option: decision.options![1].label })); await act(async () => press.click()); }
     await flush();
-    expect(posts).toEqual([{ path: expect.stringContaining(`/todos/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } }]);
+    expect(posts).toEqual([{ path: expect.stringContaining(`/tasks/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } }]);
   });
 
   it("renders an inline Dismiss button beside Send again on a blocked round and clears Needs you on decline (#34424)", async () => {
@@ -697,7 +794,7 @@ describe("a decision in the Needs you tray", () => {
     const dismiss = buttons.find((b) => b.textContent === t("tasks-core.ask_dismiss"))!;
     await act(async () => dismiss.click());
     await flush();
-    expect(posts).toEqual([{ path: expect.stringContaining(`/todos/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } }]);
+    expect(posts).toEqual([{ path: expect.stringContaining(`/tasks/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } }]);
     expect(row()).toBeNull();
     expect(host.querySelector('[data-tray-entry="needs"]')?.textContent).toBe(t("lib-state-labels.needs_you"));
     expect(toast).toHaveBeenCalledWith(t("assistant-brief.recorded_not_delivered"), "ok");
@@ -721,7 +818,7 @@ describe("a decision in the Needs you tray", () => {
     await act(async () => dismiss.click());
     await flush();
     expect(posts).toHaveLength(2);
-    expect(posts[1]).toEqual({ path: expect.stringContaining(`/todos/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } });
+    expect(posts[1]).toEqual({ path: expect.stringContaining(`/tasks/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } });
     expect(row()).toBeNull();
   });
 
@@ -756,7 +853,7 @@ describe("a decision in the Needs you tray", () => {
     expect(directDismiss.disabled).toBe(true);
     expect(directDismiss.getAttribute("aria-busy")).toBe("true");
     expect(directResend.disabled).toBe(true);
-    expect(posts).toEqual([{ path: expect.stringContaining(`/todos/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } }]);
+    expect(posts).toEqual([{ path: expect.stringContaining(`/tasks/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } }]);
     await act(async () => releaseDismiss());
     await flush();
     expect(host.querySelector("[data-decision-kept]")).toBeNull();
@@ -877,7 +974,7 @@ describe("a decision in the Needs you tray", () => {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => row().querySelector<HTMLButtonElement>('[data-decision-reply] button[type="submit"]')!.click());
-    expect(posts).toEqual([{ path: `/api/v1/todos/${todo.id}/asks/${encodeURIComponent(own.id)}/answer`, body: { text: "Try again tomorrow." } }]);
+    expect(posts).toEqual([{ path: `/api/v1/tasks/${todo.id}/asks/${encodeURIComponent(own.id)}/answer`, body: { text: "Try again tomorrow." } }]);
     expect(row().querySelector("[data-decision-done]")?.textContent).toBe(t("assistant-brief.recorded_not_delivered"));
     expect(optionButtons()).toEqual([]);
     expect(getPanel()).toBeNull();
@@ -1009,7 +1106,7 @@ describe("a decision in the Needs you tray", () => {
     });
     await act(async () => row().querySelector<HTMLButtonElement>('[data-decision-reply] button[type="submit"]')!.click());
     expect(posts).toEqual([{
-      path: `/api/v1/todos/${todo.id}/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`,
+      path: `/api/v1/tasks/${todo.id}/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`,
       body: { text: "Use the fallback route." },
     }]);
     expect(row().querySelector("[data-decision-done]")?.textContent).toBe(t("assistant-decisionrow.answer_recorded"));
@@ -1070,7 +1167,7 @@ describe("a decision in the Needs you tray", () => {
     const dismissRow = aside(1);
     const laterRow = aside(0);
     await act(async () => { dismissRow.click(); firstOption.click(); laterRow.click(); });
-    expect(posts).toEqual([{ path: expect.stringContaining("/todos/decision-task/decision-dismiss"), body: { review_at: at } }]);
+    expect(posts).toEqual([{ path: expect.stringContaining("/tasks/decision-task/decision-dismiss"), body: { review_at: at } }]);
     expect(row()).toBeNull();
     expect(todo.done_at).toBeUndefined();
     expect(todo.ask).toEqual(decision);

@@ -5,7 +5,15 @@
   "head_quiet": "今天没有安排，可以从容开始",
   "head_separator": "，",
   "failed_other": "{count} 件没跑成",
-  "needs_other": "主对话里有 {count} 件事等你",
+  "needs_other": "{count} 件事等你处理",
+  "view_request": "查看请求",
+  "answer_question": "去回答",
+  "review_request": "查看并审批",
+  "view_plan": "查看计划",
+  "view_prompt": "查看提示",
+  "private_request": "私密请求",
+  "open_terminal": "打开终端",
+  "open_session": "打开会话",
   "decision_recheck_title": "待复核 / 可能已失效",
   "decision_recheck_other": "{count} 项可能已失效，待复核",
   "decision_recheck_hint": "这些决定可能已过期：原问题无人应答而失效、接收方已失效，或已等待 14 天以上。打开条目核对后再处理；不会自动关闭任何事项。",
@@ -80,5 +88,9 @@
   "todo_status_can_wait": "可以晚点",
   "todo_status_todo": "待处理",
   "todo_status_someday": "以后再做",
-  "todo_chart_detail": "已完成 {done} · 已取消 {cancelled}"
+  "todo_chart_detail": "已完成 {done} · 已取消 {cancelled}",
+  "live_now": "实时",
+  "live_tps": "{n} tok/s",
+  "live_rpm": "约 {n} 请求/分",
+  "live_sessions_other": "{count} 个活跃会话"
 }

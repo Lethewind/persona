@@ -1,6 +1,7 @@
 // "Edit" on an open plan card (iOS PlanEditSheet): the task comes first; engineering choices stay under Advanced options.
-import { useEffect, useMemo, useRef, useState } from "react";
-import { conversationHeaders, type PlanTask, type PlanTaskEdit, type TaskPlan } from "../../lib/feed";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { agentApprovalModeTitle } from "../../lib/agent-permission-copy";
+import { conversationHeaders, type PlanPermissionPreview, type PlanTask, type PlanTaskEdit, type TaskPlan } from "../../lib/feed";
 import { AUTO_MACHINE, isAutoMachineValue, PLAN_PERMISSIONS, planEditsChanged, planEditsOf, planEditsToSend } from "../../lib/plan-edits";
 import {
   formatRecommendationSummary,
@@ -19,19 +20,21 @@ import { UltracodeStartRow } from "../chat/UltracodeControls";
 import { t } from "../../i18n";
 import { TaskWorkspaceEditor } from "./TaskWorkspace";
 
+const PlanPipelineChoice = lazy(() => import("./PlanPipelineChoice"));
+
 const FIELD = "w-full rounded-control border border-line bg-canvas px-3 py-1.5 text-[13.5px] text-ink outline-none focus:border-accent";
 const LABEL = "mb-1 block text-[12px] font-medium text-ink-2";
 
-export function permissionLabel(mode: string): string {
-  return mode === "acceptEdits"
-    ? t("assistant-tasks.perm_accept_edits")
-    : mode === "plan"
-      ? t("assistant-tasks.perm_plan")
-      : mode === "auto"
-        ? t("assistant-tasks.perm_auto")
-        : mode === "bypassPermissions"
-          ? t("assistant-tasks.perm_bypass")
-          : t("assistant-tasks.perm_default");
+// An omitted mode stays omitted when starting from this editor (planEditsToSend).
+export function permissionLabel(mode: string, inherited = false): string {
+  switch (mode) {
+    case "acceptEdits": return t("assistant-tasks.perm_accept_edits");
+    case "plan": return t("assistant-tasks.perm_plan");
+    case "auto": return t("assistant-tasks.perm_auto");
+    case "bypassPermissions": return t("assistant-tasks.perm_bypass");
+    case "default": return inherited ? t("assistant-tasks.perm_default") : agentApprovalModeTitle(mode);
+    default: return mode;
+  }
 }
 
 /** The hub keeps the plan's model when the field is sent empty (applyPlanEdit): say so rather than "use the default". */
@@ -44,7 +47,7 @@ export function modelPlaceholder(planned?: string, tier?: string): string {
 /** `ultracode`: each task's choice on the card, where "Edit" starts from: kept while its computer can't (the switch is
  *  drawn off, and what Start sends turns it off there), so moving the task to one that can turns it back on.
  *  Keep the submit-only normalization here, off the first screen, and compare against the unedited plan. */
-export function PlanEditDialog({ plan, original, coveredIndices, ultracode, onClose, onStart }: { plan: TaskPlan; original: TaskPlan; coveredIndices?: ReadonlySet<number>; ultracode?: readonly boolean[]; onClose: () => void; onStart: (edits: Partial<PlanTask>[]) => void }) {
+export function PlanEditDialog({ plan, original, manager, coveredIndices, ultracode, permissionPreview, reviewPermissions, onClose, onStart }: { plan: TaskPlan; original: TaskPlan; manager?: string; coveredIndices?: ReadonlySet<number>; ultracode?: readonly boolean[]; permissionPreview?: PlanPermissionPreview; reviewPermissions?: boolean; onClose: () => void; onStart: (edits: Partial<PlanTask>[]) => void }) {
   const machines = useStore((s) => s.machines);
   const features = useStore((s) => s.features);
   const ultracodeOffered = hubHas(features, ULTRACODE_FEATURE);
@@ -57,8 +60,18 @@ export function PlanEditDialog({ plan, original, coveredIndices, ultracode, onCl
     headers: recommendHeaders,
     debounceMs: 200,
   });
+  const focusIndex = useMemo(() => {
+    const idx = permissionPreview?.permissions.findIndex((item) => Boolean(item.reason));
+    return idx !== undefined && idx >= 0 ? idx : undefined;
+  }, [permissionPreview]);
   const firstPrompt = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => firstPrompt.current?.focus({ preventScroll: true }), []);
+  const dialogBody = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const row = focusIndex === undefined ? null : dialogBody.current?.querySelector<HTMLElement>(`[data-plan-edit-task="${focusIndex}"]`);
+    if (!row) return firstPrompt.current?.focus({ preventScroll: true });
+    row.scrollIntoView?.({ block: "start" });
+    row.querySelector<HTMLElement>("select, input, textarea")?.focus({ preventScroll: true });
+  }, []);
   const set = (i: number, patch: Partial<PlanTaskEdit>) => setTasks((list) => list.map((x, j) => (j === i ? { ...x, ...patch } : x)));
   const close = () => {
     if (!planEditsChanged(before, tasks)) return onClose();
@@ -81,12 +94,12 @@ export function PlanEditDialog({ plan, original, coveredIndices, ultracode, onCl
         <>
           <Button onClick={close}>{t("common.cancel")}</Button>
           <Button tone="accent" disabled={!ready} onClick={() => onStart(planEditsToSend(original, tasks, (machine) => Boolean(machineStartBlocked(getState(), machine))))}>
-            {t("assistant-tasks.plan_start")}
+            {t(reviewPermissions ? "assistant-tasks.plan_permission_apply" : "assistant-tasks.plan_start")}
           </Button>
         </>
       }
     >
-      <div className="flex flex-col gap-5" data-testid="plan-edit">
+      <div ref={dialogBody} className="flex flex-col gap-5" data-testid="plan-edit">
         {tasks.map((task, i) => {
           if (isCoveredRow(i)) {
             const origTask = original.tasks[i];
@@ -94,7 +107,7 @@ export function PlanEditDialog({ plan, original, coveredIndices, ultracode, onCl
               <div key={i} className="flex items-center justify-between gap-2 rounded-control bg-inset px-3 py-2 text-meta text-ink-2">
                 <span className="truncate font-medium line-through decoration-ink-3/50">{task.title}</span>
                 <span className="shrink-0 whitespace-nowrap rounded-full bg-field px-2 py-0.5 text-submeta">
-                  {origTask?.covered_by ? t("assistant-tasks.plan_covered_running") : t("assistant-tasks.plan_overlap_skipped_label")}
+                  {origTask?.covered_by ? t("assistant-tasks.plan_covered_running") : origTask?.todo_id && !origTask.skipped ? t("assistant-tasks.plan_permission_dispatched") : t("assistant-tasks.plan_overlap_skipped_label")}
                 </span>
               </div>
             );
@@ -159,11 +172,22 @@ export function PlanEditDialog({ plan, original, coveredIndices, ultracode, onCl
           const advancedSummary = [
             task.cwd.trim(),
             task.model?.trim() || "",
-            task.permission && task.permission !== "default" ? permissionLabel(task.permission) : "",
+            task.permission && (task.permission !== "default" || plan.tasks[i]?.permission) ? permissionLabel(task.permission) : "",
             task.workspace ? t("assistant-tasks.workspace") : "",
+            task.role_pipeline?.enabled ? t("role-pipeline.role_pipeline") : "",
           ].filter(Boolean).join(" · ");
+          const permissionBlocked = Boolean(permissionPreview?.permissions[i]?.reason);
+          const permissionField = !origTask.readonly && (
+            <div>
+              <label htmlFor={`${id}-permission`} className={LABEL}>{t("assistant-taskeditor.plan_edit_permission")}</label>
+              <select id={`${id}-permission`} value={task.permission} onChange={(e) => set(i, { permission: e.target.value })} className={FIELD}>
+                {(!origTask.permission ? ["", ...PLAN_PERMISSIONS] : PLAN_PERMISSIONS).map((p) => <option key={p} value={p}>{p === "" ? t("assistant-tasks.perm_default") : permissionLabel(p)}</option>)}
+              </select>
+              {permissionBlocked && <p className="mt-1 text-label text-ink-3">{t("assistant-tasks.plan_permission_edit_hint")}</p>}
+            </div>
+          );
           return (
-            <fieldset key={i} className="flex min-w-0 flex-col gap-3">
+            <fieldset key={i} data-plan-edit-task={i} className="flex min-w-0 flex-col gap-3">
               <legend className="mb-2 text-[12px] font-semibold text-ink-3">{tasks.length > 1 ? t("assistant-taskeditor.plan_edit_task_n", { n: i + 1 }) : t("assistant-taskeditor.plan_edit_task")}</legend>
               <div>
                 <label htmlFor={`${id}-prompt`} className={LABEL}>{t("assistant-taskeditor.plan_edit_prompt")}</label>
@@ -186,6 +210,7 @@ export function PlanEditDialog({ plan, original, coveredIndices, ultracode, onCl
                   </select>
                 </div>
               </div>
+              {permissionBlocked && permissionField}
               {showMachineStatus && (
                 <div
                   data-testid={`plan-edit-machine-status-${i}`}
@@ -281,16 +306,12 @@ export function PlanEditDialog({ plan, original, coveredIndices, ultracode, onCl
                     <label htmlFor={`${id}-model`} className={LABEL}>{t("assistant-taskeditor.plan_edit_model")}</label>
                     <input id={`${id}-model`} value={task.model ?? ""} spellCheck={false} autoCapitalize="off" autoCorrect="off" placeholder={modelPlaceholder(plan.tasks[i]?.model, plan.tasks[i]?.tier)} onChange={(e) => set(i, { model: e.target.value })} className={FIELD} />
                   </div>
-                  <div>
-                    <label htmlFor={`${id}-permission`} className={LABEL}>{t("assistant-taskeditor.plan_edit_permission")}</label>
-                    <select id={`${id}-permission`} value={task.permission} onChange={(e) => set(i, { permission: e.target.value })} className={FIELD}>
-                      {PLAN_PERMISSIONS.map((p) => (
-                        <option key={p} value={p}>
-                          {permissionLabel(p)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  {!permissionBlocked && permissionField}
+                  {!origTask.readonly && (
+                    <Suspense fallback={null}>
+                      <PlanPipelineChoice manager={manager} value={task.role_pipeline} onChange={(role_pipeline) => set(i, { role_pipeline })} />
+                    </Suspense>
+                  )}
                   {ultracodeOffered && planOffersUltracode(plan.tasks[i]!) && (
                     <div data-testid="plan-edit-ultracode">
                       <UltracodeStartRow on={task.ultracode} blocked={machineStartBlocked({ features, machines }, task.machine)} onChange={(on) => set(i, { ultracode: on })} />

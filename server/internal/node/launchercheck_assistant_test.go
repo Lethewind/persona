@@ -1,3 +1,5 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
@@ -38,19 +40,6 @@ func checkNode(t *testing.T, result string) (*Node, string) {
 	n := &Node{home: home, dir: filepath.Join(home, ".persona"), state: newState(), logger: log.New(io.Discard, "", 0)}
 	n.setPolicy(proto.AssistantLark{MCPServers: []proto.AssistantMCPServer{{ID: "ext", Command: "sh"}}}, n.policy.Snapshot().FetchedAt())
 	return n, home
-}
-
-func checkRun(t *testing.T, n *Node, params map[string]any) proto.LauncherCheck {
-	t.Helper()
-	res, err := nodeCall(t, n, "launchers.check", params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var check proto.LauncherCheck
-	if err := json.Unmarshal(res, &check); err != nil {
-		t.Fatalf("%s: %v", res, err)
-	}
-	return check
 }
 
 // recorded is what the fake claude was started with: its environment's three values and its arguments.

@@ -63,7 +63,7 @@ extension MarkdownUI.Theme {
                 ReplyQuote(config: config)
             }
             .table { config in FittedTable(config: config).oneBlockInLift() } // fits the width it gets; scrolls only when it cannot
-            .tableCell { config in FittedTableCell(config: config).runFonts() }
+            .tableCell { config in FittedTableCell(config: config).runFonts().formulaBaselines() }
     }
 }
 
@@ -110,25 +110,26 @@ extension MarkdownUI.Theme {
         .background(Theme.codeBackground, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
     }
 
-    /// The reply's paragraph (also `personaBilingual`'s, with a block's translation under it).
+    /// The reply's paragraph (also `personaBilingual`'s, with a block's translation under it). Its words and headings',
+    /// cells' and list items' (paragraphs too) are drawn with their inline formulas on the baseline (`formulaBaselines`).
     @MainActor static func personaParagraph(_ config: BlockConfiguration) -> some View {
         // Words a reading surface makes tappable for lookup (#10977, `textLookupSurface`); as they were elsewhere.
-        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().fixedSize(horizontal: false, vertical: true).relativeLineSpacing(.em(ReplyMetrics.lineSpacing))
+        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().formulaBaselines().fixedSize(horizontal: false, vertical: true).relativeLineSpacing(.em(ReplyMetrics.lineSpacing))
             .markdownMargin(top: 0, bottom: ReplyMetrics.paragraphBottom)
     }
 
     @MainActor static func personaHeading1(_ config: BlockConfiguration) -> some View {
-        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().markdownMargin(top: ReplyMetrics.heading1.top, bottom: ReplyMetrics.heading1.bottom)
+        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().formulaBaselines().markdownMargin(top: ReplyMetrics.heading1.top, bottom: ReplyMetrics.heading1.bottom)
             .markdownTextStyle { FontWeight(.bold); FontSize(.em(ReplyMetrics.heading1.size)) }
     }
 
     @MainActor static func personaHeading2(_ config: BlockConfiguration) -> some View {
-        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().markdownMargin(top: ReplyMetrics.heading2.top, bottom: ReplyMetrics.heading2.bottom)
+        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().formulaBaselines().markdownMargin(top: ReplyMetrics.heading2.top, bottom: ReplyMetrics.heading2.bottom)
             .markdownTextStyle { FontWeight(.semibold); FontSize(.em(1)) }
     }
 
     @MainActor static func personaHeading3(_ config: BlockConfiguration) -> some View {
-        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().markdownMargin(top: ReplyMetrics.heading3.top, bottom: ReplyMetrics.heading3.bottom)
+        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().formulaBaselines().markdownMargin(top: ReplyMetrics.heading3.top, bottom: ReplyMetrics.heading3.bottom)
             .markdownTextStyle { FontWeight(.semibold); FontSize(.em(1)) }
     }
 
@@ -136,7 +137,7 @@ extension MarkdownUI.Theme {
     /// below the third level (the secondary level's size), semibold in the quieter ink, more space above than below.
     /// Its label is built as heading1–3's are: a modifier theirs gains (the style's run fonts, say) belongs here too.
     @MainActor static func minorHeading(_ config: BlockConfiguration) -> some View {
-        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().markdownMargin(top: ReplyMetrics.heading4.top, bottom: ReplyMetrics.heading4.bottom)
+        config.label.lookUpWords(config.content).pressableLinks(config.content).runFonts().formulaBaselines().markdownMargin(top: ReplyMetrics.heading4.top, bottom: ReplyMetrics.heading4.bottom)
             .markdownTextStyle {
                 FontWeight(.semibold)
                 FontSize(.em(ReplyMetrics.heading4.size))
@@ -1121,6 +1122,7 @@ struct AssistantText: View, Equatable {
         VStack(alignment: .leading, spacing: Theme.Space.sm) {
             answer(d, key: key)
                 .environment(\.pressesLinks, d.pressesLinks) // a long press on a link shows its address (#26211)
+                .environment(\.drawsFormulas, d.drawsFormulas) // formulas on the baseline (#36057)
                 .task(id: key) { await Self.preloadLinks(item) }
                 .contentShape(.rect)
                 // A boxed answer is lifted in its own box, a bare one on a card.
@@ -1753,6 +1755,7 @@ private struct StreamingMarkdown: View {
         }
         .markdownSoftBreakMode(.lineBreak) // as the finished reply (`AssistantText`)
         .environment(\.replyStreaming, true) // its quotes fold once it is done
+        .environment(\.drawsFormulas, InlineFormula.mayBeIn(text)) // formulas on the baseline (#36057)
         .readingContent()
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -2025,11 +2028,14 @@ nonisolated struct AssistantRowText {
     let chips: [String]
     /// It has a web link: its blocks read where their links are, for a long press on one (#26211, `pressableLinks`).
     let pressesLinks: Bool
+    /// It has an inline formula: its blocks are drawn with formulas on the baseline (#36057, `formulaBaselines`).
+    let drawsFormulas: Bool
     init(_ text: String) {
         pressesLinks = !Links.scan(text).isEmpty
         // Steps that go on at "5." under a line of text are a list (`ReplyBreaks`, #2088); bold next to CJK punctuation
         // closes (`CJKEmphasis`, #3863); links end where `Links` says, not at the next space; formulas as pictures.
         let source = Links.markdown(MathMarkdown.rewrite(CJKEmphasis.apply(InlineCodeGap.apply(ReplyImages.apply(ReplyBreaks.apply(text))))))
+        drawsFormulas = source.contains("](\(MathMarkdown.scheme):")
         markdown = MarkdownContent(SingleTildeEscape.apply(source))
         let paths = PathMarkdown(source)
         self.paths = paths

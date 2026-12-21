@@ -171,7 +171,7 @@ func (s *Service) approveParkWatch(ctx context.Context, ask parkWatchAsk, w *par
 // runParkWatchCheck executes once through the same capability and node path as polling. It never runs on the hub.
 func (s *Service) runParkWatchCheck(ctx context.Context, w *parkWatch) (proto.RoutineCheckResult, error) {
 	if s.devs != nil {
-		if err := routinecheck.RequireWatchCapabilities(w, s.physicalDevices()); err != nil {
+		if err := routinecheck.RequireWatchCapabilities(w, s.logicalHistory().PhysicalDevices()); err != nil {
 			return proto.RoutineCheckResult{}, err
 		}
 		return routinecheck.RunWatch(ctx, w, s.nodeCall)

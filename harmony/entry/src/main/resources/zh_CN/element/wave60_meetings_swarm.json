@@ -173,6 +173,22 @@
       "value": "无法刷新 Swarm 看板"
     },
     {
+      "name": "swarm_threads_heading",
+      "value": "任务线"
+    },
+    {
+      "name": "swarm_role_coordinator",
+      "value": "协调者"
+    },
+    {
+      "name": "swarm_truncated_notice",
+      "value": "仅显示最新消息"
+    },
+    {
+      "name": "swarm_fleet_active_tally",
+      "value": "{count} 个活跃 Swarm · {working}/{total} 工作者"
+    },
+    {
       "name": "meetings_rule_title_pending",
       "value": "未保存——添加关键词并点击保存以开启"
     },

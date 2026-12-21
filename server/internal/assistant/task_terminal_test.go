@@ -328,7 +328,7 @@ func TestRuntimeTaskSessionStaysOpenOnAccept(t *testing.T) {
 	}
 }
 
-// #17918: once a runtime task session is done, the same closeEndedTerminal path retires it exactly once.
+// #17918 / #35263: completed-task sweeps retire reversible non-pane runtimes once via guarded retire and isolate irreversible ones.
 func TestCloseDoneTaskAgentsRetiresRuntimeSessions(t *testing.T) {
 	old := taskCloseIdle
 	taskCloseIdle = 0
@@ -336,10 +336,12 @@ func TestCloseDoneTaskAgentsRetiresRuntimeSessions(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		terminal   bool
+		reversible bool
 		wantRetire bool
 	}{
-		{name: "no terminal retires once", wantRetire: true},
-		{name: "declared terminal stays refused", terminal: true},
+		{name: "reversible runtime retires once via guarded retire", reversible: true, wantRetire: true},
+		{name: "irreversible runtime stays isolated", reversible: false},
+		{name: "declared terminal stays refused", terminal: true, reversible: true},
 	} {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
@@ -347,40 +349,29 @@ func TestCloseDoneTaskAgentsRetiresRuntimeSessions(t *testing.T) {
 			closeOnEnd(t, s, true)
 			doneAt := time.Now().Add(-5 * time.Minute)
 			row := runtimeTaskRow("agy-done-task", tc.terminal, doneAt)
+			row.Capabilities.ReversibleClose = tc.reversible
 			f.mu.Lock()
 			f.sessions["box"] = []proto.Session{row}
 			f.mu.Unlock()
 			var retireCalls, closeCalls int
-			f.answerNode(deviceSessionRetire, func(machine string, raw json.RawMessage) (any, error) {
+			f.answerNode(deviceSessionRetireGuarded, func(machine string, raw json.RawMessage) (any, error) {
 				retireCalls++
-				var in struct {
-					SessionID     string `json:"session_id"`
-					CloseTerminal bool   `json:"close_terminal"`
-					AfterExit     bool   `json:"after_exit"`
-					StopCause     string `json:"stop_cause"`
-				}
-				if err := json.Unmarshal(raw, &in); err != nil {
-					return nil, err
-				}
-				if in.SessionID != row.SessionID || !in.CloseTerminal || !in.AfterExit || in.StopCause != string(proto.StopTaskCompleted) {
-					t.Errorf("session.retire params = %+v, want %s close_terminal=true after_exit=true stop_cause=%s", in, row.SessionID, proto.StopTaskCompleted)
-				}
-				return map[string]any{"closed": true}, nil
+				return map[string]any{"closed": true, "guard_verified": true}, nil
 			})
 			f.answerNode("session.close", func(machine string, raw json.RawMessage) (any, error) {
 				closeCalls++
 				return map[string]any{"ok": true}, nil
 			})
-			putTodo(s, Todo{ID: fmt.Sprintf("todo_rt_done_%t", tc.terminal), Origin: "conv1", Title: "Done runtime task",
+			putTodo(s, Todo{ID: fmt.Sprintf("todo_rt_done_%t_%t", tc.terminal, tc.reversible), Origin: "conv1", Title: "Done runtime task",
 				DoneAt: &doneAt, DoneBy: db.DoneByReview,
 				Agents: []TodoAgent{{MachineID: "box", SessionID: row.SessionID, Cwd: "/work"}}})
 			seen := doneSeen{}
 			s.closeDoneTaskAgents(t.Context(), taskCloseRefused{}, seen)
 			s.closeDoneTaskAgents(t.Context(), taskCloseRefused{}, seen)
 			if (retireCalls == 1) != tc.wantRetire || retireCalls > 1 || closeCalls != 0 {
-				t.Fatalf("session.retire calls = %d, session.close calls = %d, want retire=%t close=0", retireCalls, closeCalls, tc.wantRetire)
+				t.Fatalf("session.retire_guarded calls = %d, session.close calls = %d, want retire=%t close=0", retireCalls, closeCalls, tc.wantRetire)
 			}
-			if got := stopsAndCloses(f, row.SessionID); tc.wantRetire && (len(got) != 1 || got[0] != deviceSessionRetire) || !tc.wantRetire && len(got) != 0 {
+			if got := stopsAndCloses(f, row.SessionID); tc.wantRetire && (len(got) != 1 || got[0] != deviceSessionRetireGuarded) || !tc.wantRetire && len(got) != 0 {
 				t.Fatalf("runtime task calls = %v, want retire=%t", got, tc.wantRetire)
 			}
 		})

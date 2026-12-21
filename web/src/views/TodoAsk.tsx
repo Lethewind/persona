@@ -13,8 +13,9 @@ import { acceptBrief } from "../lib/feed";
 import { blockedChoice, recordedRefusal } from "../lib/answer-taken";
 import type { AskAnswer } from "../lib/accept-brief";
 import { stateName } from "../lib/state-labels";
+import { navigate } from "../lib/router";
 import { hubHas, refreshTodos, useStore } from "../lib/store";
-import { askTake, askTone, openAsk, type AskTake, type Todo, type TodoAsk } from "../lib/todos";
+import { askTake, askTone, hasExecutionOffer, openAsk, type AskTake, type Todo, type TodoAsk } from "../lib/todos";
 import { Button, cx, toast, type ToastAction } from "../ui/atoms";
 import { Icon, type IconName } from "../ui/icons";
 
@@ -76,7 +77,7 @@ function takenText(what: AskTake, taking: AskTaking): string {
  * the hub could not save) says why and leaves the button to try again. A newer round starts over.
  */
 export function useTakeAsk(
-  todo: Pick<Todo, "id">,
+  todo: Pick<Todo, "id" | "manager">,
   ask: TodoAsk,
   { onAccept = acceptBrief, onRefresh = refreshTodos, onNotice = toast, onAnswered }: TodoAskControls = {},
   admission?: { current: boolean },
@@ -104,6 +105,10 @@ export function useTakeAsk(
     }
   };
   const take = async () => {
+    if (!kept && hasExecutionOffer(ask)) {
+      navigate({ name: "todos", id: todo.id, manager: todo.manager });
+      return;
+    }
     if (running.current || taking !== "idle" || !what) return;
     running.current = true;
     const round = ask.asked_at;
@@ -144,6 +149,7 @@ function AskLine({ todo, ask, className, ...controls }: TodoAskLineProps & { ask
   const { taking, take } = useTakeAsk(todo, ask, controls);
   const kept = blockedChoice(ask);
   const what = kept ? "take" : askTake(ask);
+  const reviewPermissions = !kept && hasExecutionOffer(ask);
   const tone = askTone(ask);
   const recommend = kept ? t("todos.ask_blocked", { option: kept }) : ask.recommend ? t("assistant-brief.recommend", { option: ask.recommend }) : "";
   return (
@@ -176,8 +182,8 @@ function AskLine({ todo, ask, className, ...controls }: TodoAskLineProps & { ask
             type="button"
             disabled={taking === "busy"}
             aria-busy={taking === "busy" || undefined}
-            aria-label={takeTitle(what, todo.title)}
-            title={takeTitle(what, todo.title)}
+            aria-label={reviewPermissions ? t("assistant-decisionrow.execution_review") : takeTitle(what, todo.title)}
+            title={reviewPermissions ? t("assistant-decisionrow.execution_review") : takeTitle(what, todo.title)}
             onClick={(e) => {
               e.stopPropagation();
               take();
@@ -185,7 +191,7 @@ function AskLine({ todo, ask, className, ...controls }: TodoAskLineProps & { ask
             className="touch-hit inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-semibold text-accent-ink hover:underline disabled:opacity-50 disabled:hover:no-underline"
           >
             <Icon name={kept ? "send" : "check"} size={11} stroke={2.4} />
-            {kept ? t("todos.ask_resend") : takeLabel(what, true)}
+            {reviewPermissions ? t("assistant-decisionrow.execution_review") : kept ? t("todos.ask_resend") : takeLabel(what, true)}
           </button>
         ))}
     </div>
@@ -214,6 +220,7 @@ function AskPanel({ todo, ask, onOpenConversation, ...controls }: TodoAskPanelPr
   const what = kept ? "take" : askTake(ask);
   const tone = askTone(ask);
   const decide = ask.outcome === "decide";
+  const reviewPermissions = !kept && hasExecutionOffer(ask);
   // a blocked round takes only its recorded answer again (#25534): no words of one's own
   const target = decide && !kept ? decisionReplyTarget(todo, ask, todoAsks) : undefined;
   const controlledConversation = decide && todo.origin && onOpenConversation;
@@ -244,9 +251,9 @@ function AskPanel({ todo, ask, onOpenConversation, ...controls }: TodoAskPanelPr
                 {takenText(what, taking)}
               </span>
             ) : (
-              <Button tone="primary" icon={kept ? "send" : "check"} busy={taking === "busy"} disabled={replyBusy || replyUncertain} title={kept ? t("todos.ask_resend") : takeTitle(what, todo.title)} onClick={take}
+              <Button tone="primary" icon={kept ? "send" : "check"} busy={taking === "busy"} disabled={replyBusy || replyUncertain} title={reviewPermissions ? t("assistant-decisionrow.execution_review") : kept ? t("todos.ask_resend") : takeTitle(what, todo.title)} onClick={take}
                 className={decide ? "max-sm:min-h-11" : undefined}>
-                {kept ? t("todos.ask_resend") : takeLabel(what, false)}
+                {reviewPermissions ? t("assistant-decisionrow.execution_review") : kept ? t("todos.ask_resend") : takeLabel(what, false)}
               </Button>
             ))}
           {taking === "idle" && (!ask.outcome ? <GoalReturn todo={todo} disabled={replyBusy || replyUncertain} onBusyChange={(busy) => setReplyBusyRound(busy ? ask.asked_at : null)} /> : <VerificationFollowUp todo={todo} />)}

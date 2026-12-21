@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/launch"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/domainkit/opt"
 	"github.com/nwverse/persona/server/internal/domainkit/outcome"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -85,16 +86,9 @@ func ResolveDraft(
 	in assistantwire.LaunchResolveInput,
 ) (out outcome.Of[assistantwire.ResolvedLaunchWire, launch.Fail]) {
 	normalizePlanDraft(&in.Draft)
-	facts, ff := outcome.Unpack(BuildLaunchFacts(in.Facts))
-	if ff != nil {
-		return out.Err(ff)
-	}
-	if draftFn == nil {
-		draftFn = DraftFromAgentStart
-	}
-	draft, df := outcome.Unpack(draftFn(in.Draft))
-	if df != nil {
-		return out.Err(df)
+	draft, facts, f := draftAndFacts(draftFn, in)
+	if f != nil {
+		return out.Err(f)
 	}
 	resolved, rf := outcome.Unpack(launch.Resolve(draft, facts))
 	if rf != nil {
@@ -129,6 +123,41 @@ func ResolveDraft(
 		}
 	}
 	return out.Ok(wire)
+}
+
+// MergedModel is the pick ResolveDraft's launch.Resolve merges for in before it looks at any computer
+// (launch.MergedModel). Only its Model is set: "" when no layer names one, so the launcher's own default runs. It fails
+// as that merge does.
+func MergedModel(
+	draftFn func(assistantwire.LaunchDraftInput) outcome.Of[launch.LaunchDraft, launch.Fail],
+	in assistantwire.LaunchResolveInput,
+) (out outcome.Of[proto.ModelPick, launch.Fail]) {
+	normalizePlanDraft(&in.Draft)
+	draft, facts, f := draftAndFacts(draftFn, in)
+	if f != nil {
+		return out.Err(f)
+	}
+	model, mf := outcome.Unpack(launch.MergedModel(draft, facts))
+	if mf != nil {
+		return out.Err(mf)
+	}
+	return out.Ok(proto.ModelPick{Model: opt.Fold(model, launch.ModelQuery.Wire, func() string { return "" })})
+}
+
+// draftAndFacts builds the launch facts and the draft (draftFn, else DraftFromAgentStart) Resolve and MergedModel read.
+func draftAndFacts(
+	draftFn func(assistantwire.LaunchDraftInput) outcome.Of[launch.LaunchDraft, launch.Fail],
+	in assistantwire.LaunchResolveInput,
+) (draft launch.LaunchDraft, facts launch.LaunchFacts, f launch.Fail) {
+	facts, f = outcome.Unpack(BuildLaunchFacts(in.Facts))
+	if f != nil {
+		return draft, facts, f
+	}
+	if draftFn == nil {
+		draftFn = DraftFromAgentStart
+	}
+	draft, f = outcome.Unpack(draftFn(in.Draft))
+	return draft, facts, f
 }
 
 // SynthesizeUnknownPatch builds fallback runtime, channel, and alias entries for requested aliases on an unreadable machine.

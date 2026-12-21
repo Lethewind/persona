@@ -1,3 +1,5 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
@@ -176,14 +178,6 @@ func temporaryClaudeDiscoveryNode(t *testing.T) (*Node, string, string) {
 	n := &Node{home: home, dir: filepath.Join(home, "node"), cdirs: newClaudeDirs(),
 		state: &stateFile{Sessions: map[string]sessionState{}}}
 	return n, home, tempRoot
-}
-
-func claudeRoot(t *testing.T, dir string) string {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Join(dir, "projects"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return dir
 }
 
 func completeEmptyClaudeScan(n *Node) {

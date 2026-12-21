@@ -2,54 +2,22 @@ package hub
 
 import (
 	"math"
+
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"slices"
 	"strconv"
 )
 
-// A newer (epoch, rev) replaces every earlier record from the same hub.
-type hubRecord struct {
-	HubID                  string              `json:"hub_id"`
-	Name                   string              `json:"name"`
-	Version                string              `json:"version,omitempty"`
-	Epoch                  int64               `json:"epoch"` // when the hub started (Unix ns): a restarted hub's records are newer
-	Rev                    int64               `json:"rev"`
-	TLSPort                int                 `json:"tls_port,omitempty"`
-	FP                     string              `json:"fp,omitempty"`
-	Endpoints              []string            `json:"endpoints,omitempty"` // its https candidates
-	PlainEndpoints         []string            `json:"plain_endpoints,omitempty"`
-	Neighbors              []recNeighbor       `json:"neighbors,omitempty"` // hubs it has a live link to
-	Center                 string              `json:"center,omitempty"`
-	Term                   int64               `json:"term,omitempty"`
-	Machines               []recMachine        `json:"machines,omitempty"`
-	AppOrigins             []string            `json:"app_origins,omitempty"`
-	ShareOrigins           []string            `json:"share_origins,omitempty"`
-	SharingOrigin          string              `json:"sharing_origin,omitempty"`
-	SharingDedicated       bool                `json:"sharing_dedicated,omitempty"`
-	ArtifactsOrigin        string              `json:"artifacts_origin,omitempty"`
-	ArtifactsAliasOrigins  []string            `json:"artifacts_alias_origins,omitempty"`
-	ArtifactsAllowIndexing bool                `json:"artifacts_allow_indexing,omitempty"`
-	SignIn                 *meshSignInIdentity `json:"sign_in,omitempty"`
-}
+// The topology record graph lives in the federation package so the shared mesh
+// handle and the root view are the same type. Root keeps the historical names
+// as aliases; JSON tags and field order are unchanged.
+type (
+	hubRecord   = federation.Record
+	recNeighbor = federation.Neighbor
+	recMachine  = federation.RecMachine
+)
 
-type recNeighbor struct {
-	HubID string `json:"hub_id"`
-	RTTMS int    `json:"rtt_ms,omitempty"` // the link's last ping round trip; 0 unknown
-}
-
-// recMachine advertises a route without disclosing its address or credentials.
-type recMachine struct {
-	ID    string        `json:"id"` // its id in that hub's hub.json
-	Cfg   MachineConfig `json:"cfg"`
-	Kind  string        `json:"kind"` // how that hub reaches it: local | ssh | tailcat | link | service
-	Avail bool          `json:"avail,omitempty"`
-	RTTMS int           `json:"rtt_ms,omitempty"`
-}
-
-func (r *hubRecord) newer(than *hubRecord) bool {
-	return than == nil || r.Epoch > than.Epoch || r.Epoch == than.Epoch && r.Rev > than.Rev
-}
-
-func (r *hubRecord) lists(hubID string) (recNeighbor, bool) {
+func recordLists(r *hubRecord, hubID string) (recNeighbor, bool) {
 	for _, n := range r.Neighbors {
 		if n.HubID == hubID {
 			return n, true
@@ -143,7 +111,7 @@ func (v *meshView) routes(root *viewHub) {
 	var indexed map[*viewHub]map[string]int
 	lookup := func(hub *viewHub, id string) (int, bool) {
 		if len(hub.rec.Neighbors) <= 8 {
-			n, found := hub.rec.lists(id)
+			n, found := recordLists(hub.rec, id)
 			return n.RTTMS, found
 		}
 		if indexed == nil {
@@ -221,3 +189,7 @@ func shortID(hubID string) string {
 
 // peer_node.go also formats the wire hop budget with this helper.
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// Exported View boundary methods for the federation Host adapter.
+func (v *meshView) Reachable(id string) bool { return v.reachable(id) }
+func (v *meshView) Next(id string) string    { return v.next(id) }

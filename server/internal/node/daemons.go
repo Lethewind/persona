@@ -43,6 +43,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -325,7 +326,7 @@ func (rh *RuntimeHost) syncDaemons(ctx context.Context) {
 	rh.dmu.Unlock()
 	for _, r := range stop {
 		r.cancel()
-		rh.logger.Printf("daemon %s: config changed or removed, disconnecting", r.cfg.ID)
+		runtimeextras.LogDaemon(rh.logger.Printf, "config_disconnect", r.cfg.ID, "", nil)
 	}
 }
 
@@ -347,10 +348,10 @@ func (rh *RuntimeHost) runDaemon(ctx context.Context, r *daemonRun) {
 			if time.Since(began) > 30*time.Second {
 				wait = tm.backoffMin // it was up a while: a drop, not a daemon refusing us
 			}
-			rh.logger.Printf("daemon %s: disconnected: %v", c.ID, err)
+			runtimeextras.LogDaemon(rh.logger.Printf, "disconnected", c.ID, "", err)
 		} else if msg := fmt.Sprint(err); msg != lastErr {
 			lastErr = msg // the same failure again is not logged again
-			rh.logger.Printf("daemon %s (%s): %v; retrying", c.ID, c.endpoint(), err)
+			runtimeextras.LogDaemon(rh.logger.Printf, "dial_retry", c.ID, c.endpoint(), err)
 		}
 		select {
 		case <-ctx.Done():
@@ -394,20 +395,19 @@ func (rh *RuntimeHost) dialDaemon(ctx context.Context, c daemonConfig) (connecte
 		return false, fmt.Errorf("the endpoint did not answer with subprotocol %s", DaemonSubprotocol)
 	}
 	ws.SetReadLimit(daemonMaxMessage)
-	rh.logger.Printf("daemon %s: connected to %s", c.ID, c.endpoint())
+	runtimeextras.LogDaemon(rh.logger.Printf, "connected", c.ID, c.endpoint(), nil)
 
 	lctx, lcancel := context.WithCancel(ctx)
 	defer lcancel()
 	nodeEnd, linkEnd := net.Pipe()
 	stream := &wsStream{c: ws, ctx: lctx}
-	l := &daemonLink{cfg: c}
-	l.dp = rpc.New("n", stream)
+	l := &daemonLink{cfg: c, dp: rpc.New("n", stream), rp: rpc.New("d", linkEnd)}
+	l.rp.AcceptTrace = true
+	runtimeextras.ApplyRuntimeLimits(l.dp, "daemon:"+c.ID, rh.logger.Printf)
+	runtimeextras.ApplyRuntimeLimits(l.rp, "daemon-link:"+c.ID, rh.logger.Printf)
 	l.dp.Cancels = map[string]bool{"session.start": true, "session.items": true, "session.item": true, "session.image": true}
-	l.rp = rpc.New("d", linkEnd)
-	l.dp.OnRequest = l.fromDaemon
-	l.dp.OnEvent = l.fromDaemonEvent
-	l.rp.OnRequest = l.toDaemon
-	l.rp.OnEvent = l.toDaemonEvent
+	l.dp.OnRequest, l.dp.OnEvent = l.fromDaemon, l.fromDaemonEvent
+	l.rp.OnRequest, l.rp.OnEvent = l.toDaemon, l.toDaemonEvent
 	var why error
 	var whyOnce sync.Once
 	end := func(err error) {
@@ -415,11 +415,7 @@ func (rh *RuntimeHost) dialDaemon(ctx context.Context, c daemonConfig) (connecte
 		lcancel()
 	}
 	l.fail = end
-	stop := context.AfterFunc(lctx, func() {
-		_ = linkEnd.Close()
-		_ = nodeEnd.Close()
-		_ = ws.Close(websocket.StatusNormalClosure, "")
-	})
+	stop := context.AfterFunc(lctx, func() { _ = linkEnd.Close(); _ = nodeEnd.Close(); _ = ws.Close(websocket.StatusNormalClosure, "") })
 	defer stop()
 	go func() { end(l.dp.Serve(lctx, stream)) }()
 	go func() { _ = l.rp.Serve(lctx, linkEnd); end(errors.New("the node ended the connection")) }()
@@ -799,7 +795,7 @@ func (l *daemonLink) toDaemon(ctx context.Context, method string, params json.Ra
 	cctx, cancel := context.WithTimeout(ctx, daemonCallTimeout)
 	defer cancel()
 	var out json.RawMessage
-	if err := l.dp.Call(cctx, method, p, &out); err != nil {
+	if err := l.dp.Call(runtimeextras.PropagateRuntimeTrace(cctx), method, p, &out); err != nil {
 		// A send handed over goes to another runtime that answers for the session (Node.handOver): never out of the
 		// daemon's corner. It is refused here instead, with nothing sent.
 		if rpcCode(err) == runtimeHandover {
@@ -837,7 +833,7 @@ func (l *daemonLink) historyFromDaemon(ctx context.Context, p map[string]json.Ra
 		NextCursor string                       `json:"next_cursor"`
 		Complete   bool                         `json:"complete"`
 	}
-	if err := l.dp.Call(cctx, "sessions.history", p, &res); err != nil {
+	if err := l.dp.Call(runtimeextras.PropagateRuntimeTrace(cctx), "sessions.history", p, &res); err != nil {
 		return nil, err
 	}
 	rows := make([]map[string]json.RawMessage, 0, len(res.Rows))

@@ -32,7 +32,7 @@ func TestLogicalOfflinePlaceholderSurvivesDecorationAndTools(t *testing.T) {
 	physical := newFleetDevs()
 	physical.add("server", "Computer")
 	physical.setSessions("server", []proto.Session{{SessionID: "main-chat", Cwd: "/home/u/.persona/assistant", Assistant: true, Rev: 100}})
-	s.devs = &logicalDevices{Devices: physical, s: s}
+	s.devs = logicalTestDevices(physical, s)
 	s.logicalChanged()
 	listed, err := s.toolConversationsList(ctx, "main-chat", []byte(`{}`))
 	if err != nil {
@@ -71,7 +71,7 @@ func TestLogicalOfflinePlaceholderSessionGetKeepsAssistantForRestore(t *testing.
 		{SessionID: "main-chat", Cwd: "/home/u/.persona/assistant", Rev: 100},
 		{SessionID: "ordinary", Cwd: "/home/u/project", Assistant: true, Rev: 100},
 	})
-	s.devs = &logicalDevices{Devices: physical, s: s}
+	s.devs = logicalTestDevices(physical, s)
 	s.logicalChanged()
 	placeholder, known := s.nodeSession("server", "side-chat")
 	if !known || !placeholder.LogicalPlaceholder || !placeholder.Assistant {

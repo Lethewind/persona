@@ -93,6 +93,8 @@ func searchable(rel string) bool {
 		}
 	}
 	switch {
+	case slash == IndexFile:
+		return false
 	case parts[0] == "cursors" || parts[0] == "history" || parts[0] == selectDir || parts[0] == "attachments" || parts[0] == opReplayDir:
 		return false
 	case len(parts) == 3 && parts[0] == KindChat && (parts[2] == retentionFile || parts[2] == retentionLog):
@@ -280,11 +282,12 @@ func (e *Engine) Find(query string, limit int) []Result {
 	var unread atomic.Bool
 	each(len(all), workers, func(i int) {
 		f := all[i]
-		if f.kind == "" { // a file Matches does not read (shown)
+		if f.kind() == "" { // a file Matches does not read (shown)
 			return
 		}
+		path := f.fullPath(e.Store.Dir)
 		if recordingViewFile(f.rel) {
-			c, st, ok := e.searchText(f.path, gen, recording)
+			c, st, ok := e.searchText(path, gen, recording)
 			stats[i], state[i] = st, findDone
 			if ok {
 				var fh fileHits
@@ -294,11 +297,11 @@ func (e *Engine) Find(query string, limit int) []Result {
 			}
 			return
 		}
-		st := statFile(f.path)
+		st := statFile(path)
 		if !st.ok {
 			return
 		}
-		stats[i] = fileStat{path: f.path, mod: st.mod, size: st.size}
+		stats[i] = fileStat{path: path, mod: st.mod, size: st.size}
 		if filter != nil && filter.skip(f.rel, st) {
 			unread.Store(true)
 			return
@@ -308,7 +311,7 @@ func (e *Engine) Find(query string, limit int) []Result {
 	// The entries the lists show depend only on the JSON files (meta.json, docs/<id>.json): kept while none changed.
 	var metas []fileStat
 	for i, f := range all {
-		if f.kind != "" && strings.HasSuffix(f.path, ".json") {
+		if f.kind() != "" && strings.HasSuffix(f.rel, ".json") {
 			metas = append(metas, stats[i])
 		}
 	}
@@ -344,10 +347,10 @@ func (e *Engine) Find(query string, limit int) []Result {
 		if state[i] == findSkip {
 			continue
 		}
-		g := groups[entryKey{f.kind, f.id}]
+		g := groups[entryKey{f.kind(), f.id}]
 		if g == nil {
-			g = &entryFiles{key: f.kind + "/" + f.id, batch: 16}
-			groups[entryKey{f.kind, f.id}] = g
+			g = &entryFiles{key: f.kind() + "/" + f.id, batch: 16}
+			groups[entryKey{f.kind(), f.id}] = g
 			if _, ok := known[g.key]; ok {
 				order = append(order, g)
 			}
@@ -398,7 +401,7 @@ func (e *Engine) Find(query string, limit int) []Result {
 				}
 				return
 			}
-			if c, ok := e.find.textAt(all[i].path, gen, stats[i]); ok {
+			if c, ok := e.find.textAt(stats[i].path, gen, stats[i]); ok {
 				hits[n].found, hits[n].count = read(c, all[i].rel)
 			}
 		})
@@ -485,7 +488,7 @@ func (e *Engine) files() *dirWalk {
 }
 
 // walkLocked is files with walkMu held. Unchanged directories cost a stat each: their listings are kept with every
-// child's paths and kind, and the lists are gathered into scratch slices, copied only when something changed.
+// child's relative path and kind, and the lists are gathered into scratch slices, copied only when something changed.
 func (e *Engine) walkLocked() *dirWalk {
 	c := &e.find
 	c.walkGen++
@@ -500,7 +503,7 @@ func (e *Engine) walkLocked() *dirWalk {
 			case d.dir:
 				// Attachments hold no text; dotfiles/dotdirs, history/, select/ and cursors/ hold bookkeeping, not searched.
 				if d.name != "attachments" && !strings.HasPrefix(d.name, ".") && d.rel != "history" && d.rel != selectDir && d.rel != "cursors" {
-					walk(d.path, d.rel)
+					walk(d.fullPath(e.Store.Dir), d.rel)
 				}
 			case d.day:
 				days = append(days, d)
@@ -560,7 +563,7 @@ func (e *Engine) searchFiles() *searchOrder {
 		}
 	}
 	sort.Slice(o.days, func(i, j int) bool { return o.days[i].name > o.days[j].name })
-	sort.Slice(o.moments, func(i, j int) bool { return o.moments[i].path > o.moments[j].path }) // newer post ids first
+	sort.Slice(o.moments, func(i, j int) bool { return o.moments[i].rel > o.moments[j].rel }) // newer post ids first
 	w.search = o
 	return o
 }

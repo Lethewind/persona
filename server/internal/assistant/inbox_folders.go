@@ -3,8 +3,6 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -12,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -364,153 +363,38 @@ const folderToolItems = 50
 // toolInboxFolders lists the folders in use (every source's) and, given a folder (that folder and below) or unfiled
 // (items in no folder), the items there, open first and then newest first, with the ids inbox_move takes.
 func (s *Service) toolInboxFolders(ctx context.Context, args json.RawMessage) (string, error) {
-	var a struct {
-		Folder  string `json:"folder"`
-		Unfiled bool   `json:"unfiled"`
+	req, err := inboxreconcile.ParseFoldersRequest(args)
+	if err != nil {
+		return "", err
 	}
-	if err := json.Unmarshal(args, &a); err != nil {
-		return "", fmt.Errorf("arguments: %v", err)
+	cfg, err := s.inboxConfigFresh(ctx)
+	if err == nil {
+		err = s.inboxReady(ctx)
 	}
-	f := normalizeFolder(a.Folder)
-	if f == "" && strings.TrimSpace(a.Folder) != "" {
-		return "", fmt.Errorf("folder %q has no name between the slashes", a.Folder)
-	}
-	fullCfg, configErr := s.inboxConfigFresh(ctx)
-	if configErr != nil {
-		return "", configErr
-	}
-	if err := s.inboxReady(ctx); err != nil {
+	if err != nil {
 		return "", err
 	}
 	b := &s.inbox
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	var out strings.Builder
-	if b.folderCfg.Enabled {
-		out.WriteString("Automatic filing is on: the triage model files new items that have no folder.\n")
-	} else {
-		out.WriteString("Automatic filing is off: only moves by the user (or inbox_move) file items.\n")
+	rawFolders := b.foldersWithVisibility(true, cfg.Visibility)
+	folders := make([]inboxreconcile.FolderStat, len(rawFolders))
+	for i, x := range rawFolders {
+		folders[i] = inboxreconcile.NewFolderStat(x.Path, x.Count, x.Open)
 	}
-	folders := b.foldersWithVisibility(true, fullCfg.Visibility)
-	if len(folders) == 0 {
-		out.WriteString("No folders in use.\n")
-	} else {
-		out.WriteString("Folders in use (items, open):\n")
-		for _, x := range folders {
-			fmt.Fprintf(&out, "- %s (%d, %d open)\n", x.Path, x.Count, x.Open)
-		}
+	var items []inboxreconcile.ReadItem
+	if req.WantsItems() {
+		items = s.inboxVisibleReadItemsLocked(cfg.Visibility, false)
 	}
-	if f == "" && !a.Unfiled {
-		return out.String(), nil
-	}
-	cutoff := time.Now().Add(-inboxKeepDone)
-	var items []*InboxItem
-	for _, it := range b.items {
-		if inboxVisibilityWithMembersExcludedLocked(b, it, fullCfg.Visibility) {
-			continue
-		}
-		if it.DoneAt != nil && it.DoneAt.Before(cutoff) {
-			continue
-		}
-		if f != "" && (it.Folder == f || strings.HasPrefix(it.Folder, f+"/")) || f == "" && it.Folder == "" {
-			items = append(items, it)
-		}
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].open() != items[j].open() {
-			return items[i].open()
-		}
-		return items[i].UpdatedAt.After(items[j].UpdatedAt)
-	})
-	where := "in no folder"
-	if f != "" {
-		where = "in " + f + " and below"
-	}
-	fmt.Fprintf(&out, "\n%s %s", countItems(len(items)), where)
-	if len(items) > folderToolItems {
-		fmt.Fprintf(&out, " (the %d most recent open ones first)", folderToolItems)
-		items = items[:folderToolItems]
-	}
-	out.WriteString(":\n")
-	for _, it := range items {
-		fmt.Fprintf(&out, "- id=%s · %s · %s", it.ID, b.sourceName(it.Source), clip(oneLine(it.Title), 80))
-		if it.Sender != "" {
-			fmt.Fprintf(&out, " · from %s", oneLine(it.Sender))
-		}
-		if it.Folder != "" && it.Folder != f {
-			fmt.Fprintf(&out, " · folder %s", it.Folder)
-		}
-		if !it.open() {
-			out.WriteString(" · done")
-		}
-		out.WriteString("\n")
-	}
-	return out.String(), nil
+	return inboxreconcile.FormatFolders(b.folderCfg.Enabled, folders, items, req, folderToolItems), nil
 }
 
-// toolInboxMove files the items given into folder ("" out of every folder), as the user's move: the triage model
-// leaves them alone afterwards. Every id is checked before anything moves.
 func (s *Service) toolInboxMove(ctx context.Context, args json.RawMessage) (string, error) {
-	var a struct {
-		Items  []string `json:"items"`
-		Folder *string  `json:"folder"`
-	}
-	if err := json.Unmarshal(args, &a); err != nil {
-		return "", fmt.Errorf("arguments: %v", err)
-	}
-	if len(a.Items) == 0 || a.Folder == nil {
-		return "", errors.New("items (ids from inbox_folders) and folder are required; folder \"\" takes the items out of every folder")
-	}
-	f := normalizeFolder(*a.Folder)
-	if f == "" && strings.TrimSpace(*a.Folder) != "" {
-		return "", fmt.Errorf("folder %q has no name between the slashes; nothing was moved", *a.Folder)
-	}
-	if err := s.inboxReady(ctx); err != nil {
-		return "", err
-	}
-	b := &s.inbox
-	ids, unknown := []string{}, []string{}
-	seen := map[string]bool{}
-	b.mu.Lock()
-	for _, id := range a.Items {
-		id = strings.TrimSpace(id)
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		if b.items[id] == nil {
-			unknown = append(unknown, id)
-		} else {
-			ids = append(ids, id)
-		}
-	}
-	b.mu.Unlock()
-	if len(unknown) > 0 {
-		return "", fmt.Errorf("no inbox item %s (ids come from inbox_folders); nothing was moved", strings.Join(unknown, ", "))
-	}
-	var failed []string
-	for _, id := range ids {
-		if _, _, err := s.setInboxFolder(ctx, id, &f); err != nil {
-			failed = append(failed, id+" ("+err.Error()+")")
-		}
-	}
-	moved := len(ids) - len(failed)
-	where := "into " + f
-	if f == "" {
-		where = "out of every folder"
-	}
-	if len(failed) > 0 {
-		return "", fmt.Errorf("moved %d of %d items %s; not moved: %s", moved, len(ids), where, strings.Join(failed, "; "))
-	}
-	return fmt.Sprintf("Moved %s %s. They stay where they are put: the triage model no longer files them.", countItems(moved), where), nil
-}
-
-// countItems is "1 item", "2 items".
-func countItems(n int) string {
-	if n == 1 {
-		return "1 item"
-	}
-	return fmt.Sprintf("%d items", n)
+	return inboxreconcile.RunMove(args, func() error { return s.inboxReady(ctx) }, func(fn func(func(string) bool)) {
+		s.inbox.mu.Lock()
+		defer s.inbox.mu.Unlock()
+		fn(func(id string) bool { return s.inbox.items[id] != nil })
+	}, func(id string, f *string) error { _, _, err := s.setInboxFolder(ctx, id, f); return err })
 }
 
 func (s *Service) inboxFolderRoutes() {

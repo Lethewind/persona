@@ -276,7 +276,7 @@ func (s *Service) resumeCodexGoalForWake(ctx context.Context, t Todo, ref Sessio
 				return nil
 			}
 			failureCode = codexgoal.FailureCode(reply, callErr)
-			s.logf("task %s: Codex goal/wake recovery attempt %d/3 failed for %s (wake held=%v): %v", t.ID, attempt, ref.SessionID, held, callErr)
+			s.logf("task %s: Codex goal/wake recovery attempt %d/3 of %s failed for %s (wake held=%v): %v", t.ID, attempt, params.Generation, ref.SessionID, held, callErr)
 			if !held {
 				return nil // the live read itself failed: the send goes as it did before the barrier read anything
 			}

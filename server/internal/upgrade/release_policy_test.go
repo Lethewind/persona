@@ -129,14 +129,21 @@ func TestReleaseBridgeRoles(t *testing.T) {
 			t.Errorf("accepted %q without an anchor", role)
 		}
 	}
+	// A self-bridge is a non-tightening waypoint relative to the release it
+	// follows. Raising the format, either client floor or a database minimum /
+	// cutover is unsafe; widening a maximum generation window is exactly the
+	// forward-compatible move a bridge may carry (the old hardcoded fingerprint
+	// wrongly rejected those two widenings).
 	for _, change := range []func(*releasePolicy){
 		func(p *releasePolicy) { p.format = 2 },
 		func(p *releasePolicy) { p.MinClientProtocol = 2 },
 		func(p *releasePolicy) { p.MinAppBuild++ },
 		func(p *releasePolicy) { p.Hub.From = 1 },
 		func(p *releasePolicy) { p.Manager.From = 1 },
-		func(p *releasePolicy) { p.Manager.Write[1]++ },
-		func(p *releasePolicy) { p.Hub.Read[1]++ },
+		func(p *releasePolicy) { p.Hub.Read[0] = 2 },
+		// Shrinking a maximum generation window drops support the anchor must keep.
+		func(p *releasePolicy) { p.Hub.Read[1] = 1 },
+		func(p *releasePolicy) { p.Hub.Write[1] = 1 },
 	} {
 		p := base
 		change(&p)
@@ -144,6 +151,45 @@ func TestReleaseBridgeRoles(t *testing.T) {
 		plan.Bridge = "self"
 		if _, err := ValidateReleaseTransition(&base, p, plan); err == nil {
 			t.Errorf("accepted unsafe bridge %+v", p)
+		}
+	}
+	// Retaining an active cutover that the source already carried is still an
+	// unsafe self-bridge: the anchor itself must have both cutovers off.
+	retainedCutover := base
+	retainedCutover.Hub.From = 1
+	selfPlan := ordinary
+	selfPlan.Bridge = "self"
+	if _, err := ValidateReleaseTransition(&retainedCutover, retainedCutover, selfPlan); err == nil {
+		t.Fatal("accepted a self-bridge retaining an active cutover")
+	}
+	// The generalized relation must still admit the future 2 -> 3 bridge: the
+	// source stable already sits at client floor 2, the bridge keeps that floor
+	// and only widens the database maxima with cutovers off.
+	futureSource := compiledReleasePolicy(t)
+	futureBridge := futureSource
+	futureBridge.Hub.Read[1], futureBridge.Hub.Write[1] = 3, 3
+	futureBridge.Manager.Read[1], futureBridge.Manager.Write[1] = 2, 2
+	if intent, err := ValidateReleaseTransition(&futureSource, futureBridge, selfPlan); err != nil {
+		t.Fatalf("floor-2 multi-generation bridge rejected: %v", err)
+	} else if intent.bridgeTag != "v0.10.0" {
+		t.Fatalf("future bridge tag = %q, want v0.10.0", intent.bridgeTag)
+	}
+	for _, change := range []func(*releasePolicy){
+		func(p *releasePolicy) { p.Manager.Write[1]++ },
+		func(p *releasePolicy) { p.Hub.Read[1]++ },
+		func(p *releasePolicy) { p.Manager.Read[1] = 2 },
+	} {
+		p := base
+		change(&p)
+		plan := ordinary
+		plan.Bridge = "self"
+		intent, err := ValidateReleaseTransition(&base, p, plan)
+		if err != nil {
+			t.Errorf("rejected non-tightening window widening %+v: %v", p, err)
+			continue
+		}
+		if intent.bridgeTag != "v0.10.0" {
+			t.Errorf("bridge tag = %q, want v0.10.0", intent.bridgeTag)
 		}
 	}
 	unsafe := base

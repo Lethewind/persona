@@ -42,6 +42,17 @@ func SameListView(a, b assistantwire.SessionView) bool {
 		slices.EqualFunc(a.Undelivered, b.Undelivered, sameUndelivered) && sameModelPick(a.ModelPick, b.ModelPick)
 }
 
+// UnreadInputsChanged reports whether a snapshot changed what the lists' Unread projection reads of it, so every list
+// is told again: the supervised tasks' quiet Unread, read with no rule on, and, only while an opt-in quiet rule is on
+// (rulesOn), the readiness, profile protection and inbox ownership AssistantProtected reads. With every rule off no
+// row reads them, and a list told again unchanged is a whole list copied for nothing.
+func UnreadInputsChanged(rulesOn, oldReady, ready bool, old, cur *assistantwire.Profile, oldInbox, inbox map[string]bool) bool {
+	if (old != nil && old.SupervisedTasksQuietUnread) != (cur != nil && cur.SupervisedTasksQuietUnread) {
+		return true
+	}
+	return rulesOn && (oldReady != ready || ProfileProtectionChanged(old, cur) || InboxChanged(oldInbox, inbox))
+}
+
 // ProfileProtectionChanged reports whether profile fields governing Unread quiet/protection rules changed.
 func ProfileProtectionChanged(old, cur *assistantwire.Profile) bool {
 	if old == cur {

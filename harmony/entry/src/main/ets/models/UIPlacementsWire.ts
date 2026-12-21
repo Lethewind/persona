@@ -56,6 +56,25 @@ export function uIPlacementRevision(raw: string): UIPlacementRevision {
   return raw;
 }
 
+/**
+ * A stable built-in layout preset ID such as compact_focus. Preset IDs are issued by the server recommendation and
+ * are never reused.
+ */
+export type UIPlacementPresetID = string;
+/** A UIPlacementPresetID from its raw string. */
+export function uIPlacementPresetID(raw: string): UIPlacementPresetID {
+  return raw;
+}
+
+/**
+ * A curated set of canonical placement overrides the server offers for one owner. Applying a preset is a normal batch
+ * of leaf writes tagged with its ID; the same single-slot protected undo restores the pre-preset image.
+ */
+export interface UIPlacementPreset {
+  id: UIPlacementPresetID;
+  overrides: UIPlacementBucket[];
+}
+
 export type UIPlacementOwnerKind = "hub_public" | "assistant_private";
 export const UIPLACEMENT_OWNER_KINDS: readonly UIPlacementOwnerKind[] = ["hub_public", "assistant_private"];
 
@@ -239,6 +258,11 @@ export interface UIPlacementRecommendation {
   variant_choices?: UIPlacementVariantChoices[];
   entry_choices?: UIPlacementEntryChoices[];
   indent_choices?: UIPlacementIndentChoices[];
+  /**
+   * The built-in curated presets available for this owner. Absent (empty) for owners without a catalog, such as the
+   * assistant-private owner; older clients ignore the member.
+   */
+  presets?: UIPlacementPreset[];
 }
 
 export interface UIPlacementTarget {
@@ -287,8 +311,9 @@ export type UIPlacementOp =
   | UIPlacementSetEntryVariant
   | UIPlacementSetIndent
   | UIPlacementClearOverride
-  | UIPlacementAdoptRecommendation;
-export const UIPLACEMENT_OP_OPS: readonly string[] = ["set_visibility", "move_before", "set_limit", "set_variant", "set_slot", "set_entry_variant", "set_indent", "clear_override", "adopt_recommendation"];
+  | UIPlacementAdoptRecommendation
+  | UIPlacementUndoGroupedAdoption;
+export const UIPLACEMENT_OP_OPS: readonly string[] = ["set_visibility", "move_before", "set_limit", "set_variant", "set_slot", "set_entry_variant", "set_indent", "clear_override", "adopt_recommendation", "undo_grouped_adoption"];
 
 /**
  * Set visibility on an accepted entry. A newly available binding can be added by confirming it in an adoption.
@@ -361,10 +386,47 @@ export interface UIPlacementAdoptRecommendation {
   confirmed: UIPlacementConfirmation[];
 }
 
+/**
+ * Restore the exact pre-image of the latest explicit grouped adoption. The server accepts it only while the supplied
+ * revision equals both the current layout revision and the adoption commit revision; any concurrent edit fails with
+ * revision_conflict and reread.
+ */
+export interface UIPlacementUndoGroupedAdoption {
+  op: "undo_grouped_adoption";
+  revision: UIPlacementRevision;
+}
+
 export interface UIPlacementPatch {
   owner: UIPlacementOwnerRef;
   revision: UIPlacementRevision;
   operations: UIPlacementOp[];
+  /**
+   * When set, the batch applies the named built-in preset catalog. The server validates the ID against the owner's
+   * recommendation and tags the single protected undo with it; the operations still carry every leaf write. Must be
+   * empty for a singleton undo_grouped_adoption.
+   */
+  preset_id?: UIPlacementPresetID;
+}
+
+/**
+ * The one protected undo currently available for this owner's latest grouped recommendation adoption or preset
+ * application. It is emitted only while the layout revision still equals the commit revision, so it doubles as the
+ * availability flag. The large previous image stays server-side and is never projected. Older clients ignore the
+ * member.
+ */
+export interface UIPlacementProtectedUndo {
+  /**
+   * The committed revision of the grouped adoption or preset the undo restores; the undo operation must carry this
+   * same revision.
+   */
+  revision: UIPlacementRevision;
+  /** Scopes the grouped batch changed; the undo broadcast invalidates them. */
+  scopes?: UIPlacementScope[];
+  /**
+   * Set when the protected undo restores a preset application rather than a grouped recommendation adoption, so the
+   * undo banner can distinguish the two.
+   */
+  preset_id?: UIPlacementPresetID;
 }
 
 /**
@@ -372,6 +434,7 @@ export interface UIPlacementPatch {
  */
 export interface UIPlacementReceipt {
   layout: UIPlacementLayout;
+  protected_undo?: UIPlacementProtectedUndo;
 }
 
 export type UIPlacementRejectCode = "invalid_operation" | "unknown_operation" | "owner_mismatch" | "revision_conflict" | "recommendation_conflict" | "anchor_unavailable";

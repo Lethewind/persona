@@ -191,7 +191,7 @@ func clientOpRetry(kind string, body []byte) bool {
 	return false
 }
 
-// Match messageSendState. Only failures that reached no session let the same client_msg_id run again.
+// Match messageSendState: explicit none and legacy bodies without unknown/yes may retry; unknown stays ambiguous.
 func messageTypedNothing(status int, body []byte) bool {
 	if status >= 200 && status < 300 {
 		return false

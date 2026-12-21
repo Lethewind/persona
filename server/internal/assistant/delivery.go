@@ -316,9 +316,9 @@ func deliverySummary(t Todo) string {
 // oldest snapshotApprovalLimit of its own).
 func (s *Service) snapshotApprovals(ctx context.Context, web string) []prompts.SnapshotApproval {
 	var list []Todo
-	for _, t := range s.todosOf(ctx, "*") {
+	for _, t := range s.todosWhere(ctx, "*", func(t *Todo) bool { return t.DoneAt == nil }) {
 		t.Delivery = currentDelivery(t)
-		if t.Origin != "" && t.DoneAt == nil && t.Delivery.waitsForOwner() {
+		if t.Delivery.waitsForOwner() {
 			list = append(list, t)
 		}
 	}

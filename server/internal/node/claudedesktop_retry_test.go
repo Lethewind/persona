@@ -1,3 +1,5 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
@@ -241,9 +243,9 @@ func TestClaudeDesktopPartialSeedRecoveryKeepsStartSettings(t *testing.T) {
 			if got := importedDesktopMode(t, n.transcriptPath(s.SessionID)); got != mode {
 				t.Fatalf("partial seed mode = %q, want %q", got, mode)
 			}
-			n.ccPlugins.mu.Lock()
-			prepared := n.ccPlugins.queued[s.SessionID].settings
-			n.ccPlugins.mu.Unlock()
+			n.ccPlugins.Mu.Lock()
+			prepared := n.ccPlugins.Queued[s.SessionID].Settings
+			n.ccPlugins.Mu.Unlock()
 			if prepared.Model != params.Model || prepared.Effort != params.Effort {
 				t.Fatalf("the partial seed lost settings before direct-send recovery: %+v", prepared)
 			}
@@ -258,9 +260,9 @@ func TestClaudeDesktopPartialSeedRecoveryKeepsStartSettings(t *testing.T) {
 			if got := app.importedMode(s.SessionID); got != mode {
 				t.Fatalf("imported mode = %q, want %q", got, mode)
 			}
-			n.ccPlugins.mu.Lock()
-			settings := n.ccPlugins.queued[s.SessionID].settings
-			n.ccPlugins.mu.Unlock()
+			n.ccPlugins.Mu.Lock()
+			settings := n.ccPlugins.Queued[s.SessionID].Settings
+			n.ccPlugins.Mu.Unlock()
 			if recovered.Model != params.Model || recovered.Effort != params.Effort || settings.Model != params.Model || settings.Effort != params.Effort {
 				t.Fatalf("recovered settings = %+v, queued = %+v", recovered, settings)
 			}

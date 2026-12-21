@@ -69,6 +69,7 @@
   "permission_title": "允许使用 {tool}？",
   "gated_script_unknown": "此脚本涉及需要审批的工具。",
   "gated_local_files": "可能访问本地文件",
+  "read_paths_unconfirmed": "可能会读到工作目录外面的文件",
   "gated_parameters": "Agent 提供的原始参数",
   "permission_load_failed": "审批控件加载失败",
   "permission_load_hint": "请求仍在等待处理。请检查连接后重试。",

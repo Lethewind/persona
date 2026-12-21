@@ -8,7 +8,8 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { TodoDialogHost } from "./InboxTodoDialog";
 import { InboxTaskDialogsHost } from "./InboxTaskDialogsHost";
-import { useInbox, reloadInbox, refreshInbox, loadRoutedItem, needInboxPage, markInbox, type InboxItem } from "../../lib/inbox";
+import { useInbox, reloadInbox, needInboxPage, markInbox, type InboxItem } from "../../lib/inbox";
+import { refreshInbox, loadRoutedItem } from "../../lib/inbox-more";
 import type { InboxChatStack } from "../../lib/inbox-groups";
 import { useScope } from "../../lib/current-assistant";
 import { ItemManager, otherManager, sameManager } from "../../lib/manager-choice";

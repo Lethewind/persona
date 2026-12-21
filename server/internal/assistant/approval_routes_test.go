@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -182,7 +183,7 @@ func TestChannelClarifyRejectsPrivateAndInvalidBeforeUsingOwnerAction(t *testing
 	})
 	for _, tc := range []struct{ ch, text string }{{channel.Feishu, "Private must stay out"}, {channel.Feishu, " \n "}, {channel.Feishu, strings.Repeat("界", 1001)}} {
 		if _, err := ft.s.channelClarify(context.Background(), tc.ch, "ix_channel_guards", tc.text, "invalid-question", "owner-action-unused",
-			&clarificationOrigin{Channel: tc.ch, ChatID: "oc_owner", MessageID: "om_card"}); err == nil {
+			&approvaldurable.ClarificationOrigin{Channel: tc.ch, ChatID: "oc_owner", MessageID: "om_card"}); err == nil {
 			t.Fatalf("channelClarify accepted private or invalid input %q", tc.text)
 		}
 	}
@@ -231,7 +232,7 @@ func TestFeishuFieldCardCanAskButStillCannotAllowInChannel(t *testing.T) {
 		return map[string]any{}, nil
 	})
 	if _, err := ft.s.channelClarify(context.Background(), channel.Feishu, "ix_field_question", "Why is a password needed?", "owner-field-question", "oa_field_question",
-		&clarificationOrigin{Channel: channel.Feishu, ChatID: "oc_owner", MessageID: "om_card"}); err != nil {
+		&approvaldurable.ClarificationOrigin{Channel: channel.Feishu, ChatID: "oc_owner", MessageID: "om_card"}); err != nil {
 		t.Fatal(err)
 	}
 	awaitPreparedTest(t, done)

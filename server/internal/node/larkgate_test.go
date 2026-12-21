@@ -1,3 +1,5 @@
+//go:build !node_shard || node_larkgate
+
 package node
 
 import (
@@ -13,15 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// olGate is the example gate with its API on host.
-func olGate(host string) []proto.CommandGate {
-	return []proto.CommandGate{exampleGate("https://" + host)}
-}
-
-func olCfg(user ...proto.LarkRule) proto.AssistantLark {
-	return proto.AssistantLark{Gates: []proto.CommandGate{exampleGate("", user...)}}
-}
 
 func TestAssistantLarkAccountEnvironment(t *testing.T) {
 	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
@@ -97,78 +90,8 @@ func TestGatedCommandOnlyWithTheSkill(t *testing.T) {
 }
 
 // zsh precommand modifiers must not hide a gated call, and emulate -c is opaque when its code names a gate.
-func TestLarkGateZshPrecommandModifiersAndCodeBuiltins(t *testing.T) {
-	gates := olGate("")
-	for _, tc := range []struct {
-		name, command string
-		method        string
-		unknown       bool
-	}{
-		{"noglob read", `noglob ex GET /links/open`, "GET", false},
-		{"nocorrect read", `nocorrect ex GET /links/open`, "GET", false},
-		{"dash read", `- ex GET /links/open`, "GET", false},
-		{"noglob write", `noglob ex POST /conversations/7123/messages '{"text":"hi"}'`, "POST", false},
-		{"nocorrect write", `nocorrect ex POST /messages/99/recall`, "POST", false},
-		{"dash write", `- ex POST /conversations/7123/messages '{"text":"hi"}'`, "POST", false},
-		{"emulate read", `emulate zsh -c 'ex GET /links/open'`, "", true},
-		{"emulate write", `emulate sh -c 'ex POST /conversations/7123/messages'`, "", true},
-		{"emulate -- read", `emulate -- zsh -c 'ex GET /links/open'`, "", true},
-		{"emulate -- write", `emulate -- sh -c 'ex POST /messages/99/recall'`, "", true},
-		{"trap read", `trap 'ex GET /links/open' ZERR`, "", true},
-		{"trap write", `trap 'ex POST /messages/99/recall' ZERR`, "", true},
-		{"trap shell action", `trap 'sh -c "ex POST /messages/99/recall"' EXIT`, "", true},
-		{"trap -- action", `trap -- 'ex POST /messages/99/recall' EXIT`, "", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			v := classifyLark(tc.command, gates, "", nil)
-			if tc.unknown {
-				if !v.Other || !v.Unknown || len(v.Calls) != 0 || v.Deny != "" {
-					t.Fatalf("%s: got %+v, want an opaque whole command", tc.command, v)
-				}
-				return
-			}
-			if v.Other || v.Unknown || v.Unparsed || v.Unsure || v.Deny != "" || len(v.Calls) != 1 {
-				t.Fatalf("%s: got %+v, want one classified call", tc.command, v)
-			}
-			if v.Calls[0].Method != tc.method {
-				t.Fatalf("%s: method %q, want %q", tc.command, v.Calls[0].Method, tc.method)
-			}
-			if got := larkDecision(olCfg(), v.Calls[0]); got != "confirm" {
-				t.Fatalf("%s: decision %q, want confirm", tc.command, got)
-			}
-			if tc.method == "POST" {
-				if _, write := gateWrite(gates, tc.command); !write {
-					t.Fatalf("%s: write was not classified as a write", tc.command)
-				}
-			}
-		})
-	}
-}
 
 // Every ex write is confirmed: followed ones by their calls, the rest whole through olWriteRe.
-func TestGatedWriteInComplexCommands(t *testing.T) {
-	for cmd, want := range map[string]bool{
-		`for i in 1 2; do ex POST /messages/$i/recall; done`:               true,
-		`X=$(date); ex post /conversations/1/messages "{\"text\":\"$X\"}"`: true,
-		`bash ~/.claude/skills/example/scripts/ex.sh DELETE /x`:            true,
-		`M=POST; ex "$M" /x`:                         true,
-		`for i in 1 2; do ex GET /messages/$i; done`: false,
-		`echo hello`:                                 false,
-		`cat tool.go | grep "ex POST"`:               false,
-	} {
-		v := classifyLark(cmd, olGate(""), "", nil)
-		_, write := gateWrite(olGate(""), cmd)
-		got := v.Other && write // followed or not, a write is confirmed
-		for _, c := range v.Calls {
-			if !v.Other && larkDecision(olCfg(), c) == "confirm" {
-				got = true
-			}
-		}
-		if got != want {
-			t.Errorf("%s: write caught %v, want %v (other %v)", cmd, got, want, v.Other)
-		}
-	}
-}
 
 // Every assistant process learns its conversation's space from its trusted directory, so a command meant for the
 // health space alone need not trust its working directory, which a `cd` changes (#6003).
@@ -195,34 +118,6 @@ func TestAssistantProcessKnowsItsSpace(t *testing.T) {
 	}
 }
 
-func TestLarkCallHasVoiceHardBlocksRespectsGateMode(t *testing.T) {
-	gate := exampleGate("https://api.example.test")
-	gate.Auth = &proto.GateAuth{Header: "Authorization", Value: "Bearer test-token"}
-	call := larkCall{
-		Gate:   0,
-		Method: "POST",
-		Path:   "/conversations/oc_1/messages",
-		Body:   `{"text":"我直接帮你把配置改掉"}`, // i18n-ignore: Chinese unprompted-commitment fixture
-	}
-	for _, tc := range []struct {
-		mode proto.OutboundVoiceGateMode
-		want bool
-	}{
-		{"", false},
-		{proto.OutboundVoiceGateModeOff, false},
-		{proto.OutboundVoiceGateModeAdvisory, false},
-		{proto.OutboundVoiceGateModeStrict, true},
-	} {
-		cfg := proto.AssistantLark{
-			Gates:             []proto.CommandGate{gate},
-			OutboundVoiceGate: tc.mode,
-		}
-		if got := larkCallHasVoiceHardBlocks(cfg, call); got != tc.want {
-			t.Errorf("mode=%q: larkCallHasVoiceHardBlocks = %v, want %v", tc.mode, got, tc.want)
-		}
-	}
-}
-
 // Full access can approve classified calls. Mixed scripts still cannot obtain
 // proxy grants, and explicit denials and credential protection take precedence.
 func TestLarkGateFullAccessBoundaries(t *testing.T) {
@@ -245,5 +140,42 @@ func TestLarkGateFullAccessBoundaries(t *testing.T) {
 				t.Errorf("%q: decision %q, reason %q, err %v, cards %d; want %s without a card or payload", cmd, decision, reason, err, len(fh.interactions()), want)
 			}
 		}
+	}
+}
+
+func TestLarkGateScriptedReadsNeverCreateCards(t *testing.T) {
+	n, fh, _, work := newBypassScriptPolicyTestNode(t, proto.CommandGatePolicy{}, proto.ModeDefault, false)
+	for want, commands := range map[string][]string{
+		"deny": {
+			`$OL GET "/items/$(python3 date_part.py)"`, `ol HEAD "/items/$id"`,
+			`bash -c 'ol GET /me'`, `env bash -c 'ol GET "/items/$id"'`, `env -S 'ol GET /me'`,
+		},
+		"allow": {
+			`ol GET /me | sed -n '1,20p'`, `ol GET /me | awk '{print $1}'`,
+			`ol GET /me | cat`, `ol GET /me | yq '.items'`, `ol HEAD /me | nl`,
+		},
+	} {
+		for _, command := range commands {
+			res := autoApproveCheck(t, n, work, command)
+			if res.decision != want || len(fh.interactions()) != 0 || want == "deny" && !strings.Contains(res.reason, "ol GET <") {
+				t.Errorf("%s: decision %q, reason %q, cards %d", command, res.decision, res.reason, len(fh.interactions()))
+			}
+		}
+	}
+}
+
+func TestAssistantLarkSpaceRuntimeSkillPath(t *testing.T) {
+	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
+	n, _, _, _ := newBypassScriptPolicyTestNode(t, proto.CommandGatePolicy{}, proto.ModeDefault, false)
+	cwd := filepath.Join(n.dir, identity.SpaceHealth)
+	writeFile(t, filepath.Join(cwd, ".agents", "skills", "example", "scripts", "ol.sh"), "echo example\n")
+	env, release := n.assistantLarkEnv(cwd, testThread)
+	defer release()
+	bin := n.assistantBin(cwd)
+	if envValue(env, "PERSONA_ASSISTANT_BIN") != bin || !strings.HasPrefix(envValue(env, "PATH"), bin+string(os.PathListSeparator)) {
+		t.Fatal("Space process did not inherit the managed bin first")
+	}
+	if !n.hasGateUsageWrapper(cwd, n.assistantLark(t.Context()).Gates[0]) {
+		t.Fatal("Space runtime skill did not produce a usable ol wrapper")
 	}
 }

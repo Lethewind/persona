@@ -70,6 +70,34 @@ func TestWrappedAmbiguousDelivery(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestInputWatchArrival(t *testing.T) {
+	var in Input
+	// Cancels on concurrent Arrive while watched.
+	var fired atomic.Int32
+	unwatch := in.WatchArrival("s1", func() { fired.Add(1) })
+	leave := in.Arrive("s1")
+	if fired.Load() != 1 {
+		t.Fatalf("WatchArrival fired = %d on Arrive, want 1", fired.Load())
+	}
+	unwatch()
+	leave()
+
+	// Unwatching stops notifications on subsequent Arrive.
+	leave2 := in.Arrive("s1")
+	if fired.Load() != 1 {
+		t.Fatalf("unwatched callback fired = %d, want 1", fired.Load())
+	}
+
+	// Watching while input is already pending cancels immediately.
+	var immediate atomic.Int32
+	unwatch2 := in.WatchArrival("s1", func() { immediate.Add(1) })
+	unwatch2()
+	leave2()
+	if immediate.Load() != 1 {
+		t.Fatalf("immediate pending WatchArrival fired = %d, want 1", immediate.Load())
+	}
+}
 func TestSendsToOneSessionTakeTurns(t *testing.T) {
 	var l Queue
 	unlock := l.Take("s1")

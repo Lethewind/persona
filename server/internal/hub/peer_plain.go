@@ -4,14 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
-
-	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // Plaintext hub links (docs/server/mesh.md "Plaintext links", #4514): off unless hub.json lists mesh.plaintext.allow. Then pairing
@@ -20,7 +19,7 @@ import (
 // passes on (with their credentials) and node streams can be read and changed on the way. The credentials each hub
 // issued the other are all that is checked.
 
-var errPlainNotAllowed = i18n.Err("hub-peer_dial.plain_not_allowed")
+var errPlainNotAllowed = federation.ErrPlainNotAllowed
 
 // plainRules is mesh.plaintext.allow parsed. Each entry is one of:
 //   - "*": every address;

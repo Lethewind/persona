@@ -35,19 +35,17 @@ func TestNodeRPCDecodesParamsIntoTheMethodsType(t *testing.T) {
 		return "ok:" + p.Name, nil
 	})
 	for _, raw := range []string{`{"name":"a","count":2,"added_by_a_newer_manager":{"x":[1]}}`, ``, `null`} {
-		out, err, _ := table.Dispatch(t.Context(), "planted.decode", json.RawMessage(raw))
-		if err != nil || out == nil {
+		if out, err, _ := table.Dispatch(t.Context(), "planted.decode", json.RawMessage(raw)); err != nil || out == nil {
 			t.Fatalf("%q: %v, %v", raw, out, err)
 		}
 	}
 	if want := []params{{"a", 2}, {}, {}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("decoded %+v, want %+v", got, want)
 	}
-	out, err, _ := table.Dispatch(t.Context(), "planted.decode", json.RawMessage(`{"count":"two"}`))
 	var cause *json.UnmarshalTypeError
 	var refused paramsError
-	if out != nil || !errors.As(err, &refused) || refused.method != "planted.decode" || !errors.As(err, &cause) ||
-		strings.Contains(err.Error(), cause.Error()) {
+	if out, err, _ := table.Dispatch(t.Context(), "planted.decode", json.RawMessage(`{"count":"two"}`)); out != nil || !errors.As(err, &refused) ||
+		refused.method != "planted.decode" || !errors.As(err, &cause) || strings.Contains(err.Error(), cause.Error()) {
 		t.Fatalf("undecodable params: %v, %v (want bad planted.decode params, caused by the decoder's error)", out, err)
 	}
 	if len(got) != 3 {
@@ -128,14 +126,12 @@ func TestNodeRPCPanicsOnARefusedName(t *testing.T) {
 }
 
 // The methods that moved from handleMethod's switch into the table answer through Node.handle as the switch had them
-// answer: the same result and the same error, for params they take and params they refuse. before is the switch's
-// case as it was. Calls with effects (a kill, a service action, a secret, a model request) use params refused before anything
-// runs. clipboard.get is only looked up: answering it reads this computer's clipboard.
+// answer: the same result and error, for params they take and refuse; before is the switch's case as it was. Calls
+// with effects use params refused before anything runs. clipboard.get is only looked up: answering it reads the clipboard.
 func TestMethodsMovedToTheTableAnswerAsBefore(t *testing.T) {
-	moved := []methodName{"sessions.history", "workspace.naming.resolve", "node.doctor", "node.doctor.fix",
-		proto.MethodRoutineCheck, proto.MethodSecretRun, proto.MethodSecretStage,
-		proto.MethodModelHTTP, proto.MethodModelRun, methodClipboardGet, methodClipboardSet,
-		proto.MethodMachineProcessKill, proto.MethodMachineServiceAction}
+	moved := []methodName{"sessions.history", "workspace.naming.resolve", "node.doctor", "node.doctor.fix", proto.MethodRoutineCheck,
+		proto.MethodSecretRun, proto.MethodSecretStage, "screen.helper_install", proto.MethodModelHTTP, proto.MethodModelRun,
+		methodClipboardGet, methodClipboardSet, proto.MethodMachineProcessKill, proto.MethodMachineServiceAction}
 	for _, m := range moved {
 		if nodeBindings[m] == nil {
 			t.Errorf("%s is not in the method table", m)
@@ -155,41 +151,33 @@ func TestMethodsMovedToTheTableAnswerAsBefore(t *testing.T) {
 		{"sessions.history", `{"since":"2026-01-01T00:00:00Z","source":"runtime","limit":1}`, plain,
 			func(n *Node, ctx context.Context, p json.RawMessage) (any, error) { return n.sessionsHistory(ctx, p) }, ""},
 		{"sessions.history", `{"since":`, plain,
-			func(n *Node, ctx context.Context, p json.RawMessage) (any, error) { return n.sessionsHistory(ctx, p) },
-			"sessions.history: malformed params"},
+			func(n *Node, ctx context.Context, p json.RawMessage) (any, error) { return n.sessionsHistory(ctx, p) }, "sessions.history: malformed params"},
 		{"workspace.naming.resolve", `{`, plain, localRPC((*localws.Service).ResolveWorkspaceNaming), "unexpected end of JSON input"},
 		{"node.doctor", `{"fix":"yes"}`, plain,
-			func(n *Node, ctx context.Context, p json.RawMessage) (any, error) { return n.doctor(ctx, p, false) },
-			"bad node.doctor params"},
+			func(n *Node, ctx context.Context, p json.RawMessage) (any, error) { return n.doctor(ctx, p, false) }, "bad node.doctor params"},
 		{"node.doctor.fix", `{"fix":"yes"}`, plain,
-			func(n *Node, ctx context.Context, p json.RawMessage) (any, error) { return n.doctor(ctx, p, true) },
-			"bad node.doctor params"},
+			func(n *Node, ctx context.Context, p json.RawMessage) (any, error) { return n.doctor(ctx, p, true) }, "bad node.doctor params"},
 		{proto.MethodRoutineCheck, `{"command":"","timeout":1}`, plain,
-			func(_ *Node, ctx context.Context, p json.RawMessage) (any, error) { return routineCheck(ctx, p) },
-			"invalid routine check command or timeout"},
+			func(_ *Node, ctx context.Context, p json.RawMessage) (any, error) { return routineCheck(ctx, p) }, "invalid routine check command or timeout"},
 		{proto.MethodSecretRun, `{"password":`, plain, (*Node).secretRun, "secret.run: bad params"},
 		{proto.MethodSecretStage, `{"env":`, plain,
-			func(n *Node, _ context.Context, p json.RawMessage) (any, error) { return n.secretStageCall(p) },
-			"unexpected end of JSON input"},
-		{proto.MethodModelHTTP, `{"url":1}`, plain,
-			func(_ *Node, ctx context.Context, p json.RawMessage) (any, error) { return modelHTTP(ctx, p) }, ""},
+			func(n *Node, _ context.Context, p json.RawMessage) (any, error) { return n.secretStageCall(p) }, "unexpected end of JSON input"},
+		{proto.MethodModelHTTP, `{"url":1}`, plain, func(_ *Node, ctx context.Context, p json.RawMessage) (any, error) { return modelHTTP(ctx, p) }, ""},
 		{proto.MethodModelRun, `{"launcher":`, plain, (*Node).modelRun, "model.run: bad params"},
-		{methodClipboardSet, `{"mime":`, plain,
-			func(_ *Node, ctx context.Context, p json.RawMessage) (any, error) { return clipshare.Set(ctx, p) }, ""},
+		{methodClipboardSet, `{"mime":`, plain, func(_ *Node, ctx context.Context, p json.RawMessage) (any, error) { return clipshare.Set(ctx, p) }, ""},
 		{proto.MethodMachineProcessKill, ``, plain, (*Node).machineProcessKill, "bad machine.process.kill params"},
-		{proto.MethodMachineProcessKill, `{"pid":1,"signal":"SIGTERM"}`, plain, (*Node).machineProcessKill,
-			"refusing to signal system or invalid PID"},
+		{proto.MethodMachineProcessKill, `{"pid":1,"signal":"SIGTERM"}`, plain, (*Node).machineProcessKill, "refusing to signal system or invalid PID"},
 		{proto.MethodMachineServiceAction, `{"kind":"systemd"}`, plain, (*Node).machineServiceAction, ""},
+		{"screen.helper_install", `{}`, plain, func(n *Node, ctx context.Context, p json.RawMessage) (any, error) {
+			return n.screenMethod(ctx, "screen.helper_install", p)
+		}, "no live-screen video helper on this node"},
 	} {
 		t.Run(string(tc.method)+" "+tc.params, func(t *testing.T) {
 			// Each call has its own params: secret.run and model.run clear the ones they are handed.
 			got, gotErr := tc.node().handle(t.Context(), string(tc.method), json.RawMessage(tc.params))
 			want, wantErr := tc.before(tc.node(), t.Context(), json.RawMessage(tc.params))
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("answered %#v, before %#v", got, want)
-			}
-			if wireError(gotErr) != wireError(wantErr) {
-				t.Errorf("answered error %q, before %q", wireError(gotErr), wireError(wantErr))
+			if !reflect.DeepEqual(got, want) || wireError(gotErr) != wireError(wantErr) {
+				t.Errorf("answered %#v, %q; before %#v, %q", got, wireError(gotErr), want, wireError(wantErr))
 			}
 			if tc.want != "" && (gotErr == nil || gotErr.Error() != tc.want) {
 				t.Errorf("error %v, want %q", gotErr, tc.want)
@@ -302,4 +290,16 @@ func TestBindDrainsAfterReplyWrite(t *testing.T) {
 		t.Fatalf("reply %q: %v", line, err)
 	}
 	waitFor(t, "reply to release admission", func() bool { return n.reload.admitted() == 0 })
+}
+
+// InstallHelper lets fakeLinkMedia (screenlink_test.go) answer screen.helper_install, driven from this file.
+func (m *fakeLinkMedia) InstallHelper(context.Context, json.RawMessage) (any, error) {
+	return "installed", nil
+}
+
+func TestScreenHelperInstallReachesTheInstaller(t *testing.T) {
+	needsScreenLinkModule(t)
+	if out, err := (&Node{media: &fakeLinkMedia{}}).handle(t.Context(), "screen.helper_install", json.RawMessage(`{}`)); err != nil || out != "installed" {
+		t.Fatalf("answered %v, %v, want installed", out, err)
+	}
 }

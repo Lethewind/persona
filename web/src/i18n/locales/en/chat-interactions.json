@@ -70,6 +70,7 @@
   "permission_title": "Allow {tool}?",
   "gated_script_unknown": "A tool named in this script needs approval.",
   "gated_local_files": "May access local files",
+  "read_paths_unconfirmed": "May read files outside its working directory",
   "gated_parameters": "Raw parameters from the Agent",
   "permission_load_failed": "The approval controls didn’t load",
   "permission_load_hint": "The request is still waiting. Check your connection and retry.",

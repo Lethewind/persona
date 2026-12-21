@@ -257,6 +257,9 @@ func (d *Store) SaveTaskWorkspaceResult(ctx context.Context, todo, op string, ve
 			result.State = "cancelled"
 		}
 		result.Uses = slices.Clone(cur.Uses)
+		result.ReclaimFailures = cur.ReclaimFailures
+		result.LastSelection = cur.LastSelection
+		result.ReconciledAttempt = cur.ReconciledAttempt
 		result.DeliveryMerges, result.MergeProbes, result.ReclaimError = cur.DeliveryMerges, cur.MergeProbes, cur.ReclaimError
 		result.Revision = cur.Revision + 1
 		if err = writeTaskWorkspace(ctx, tx, &result); err != nil {

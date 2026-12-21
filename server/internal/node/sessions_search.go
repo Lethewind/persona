@@ -2,91 +2,56 @@ package node
 
 import (
 	"context"
-	"errors"
-	"strings"
-	"sync/atomic"
-	"time"
 
-	"github.com/nwverse/persona/server/internal/chatsearch/searchtext"
 	"github.com/nwverse/persona/server/internal/devicewire"
-	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
-// sessions.search's own bounds (docs/plans/plan-session-search.md "Limits" and "Answer"). searchDefaultLimit and
-// searchMaxLimit bound how many sessions a scan returns; searchDefaultBudget and searchMaxBudget bound how long
-// one scan runs before it answers partial; searchMaxHitsPerSession and searchResultCap bound the answer's size.
+// sessions.search's bounds live with the decision core in sessionexec; these
+// package-node aliases keep the node wiring and its white-box tests naming the
+// same constants.
 const (
-	searchDefaultLimit      = 20
-	searchMaxLimit          = 50
-	searchDefaultBudget     = 2500 * time.Millisecond
-	searchMaxBudget         = 5000 * time.Millisecond
-	searchMaxHitsPerSession = 3
-	searchResultCap         = 64 << 10 // 64 KiB of snippet text, across every session
-	searchMaxQueryRunes     = 200
+	searchDefaultLimit      = sessionexec.SearchDefaultLimit
+	searchMaxLimit          = sessionexec.SearchMaxLimit
+	searchDefaultBudget     = sessionexec.SearchDefaultBudget
+	searchMaxBudget         = sessionexec.SearchMaxBudget
+	searchMaxHitsPerSession = sessionexec.SearchMaxHitsPerSession
+	searchResultCap         = sessionexec.SearchResultCap
+	searchMaxQueryRunes     = sessionexec.SearchMaxQueryRunes
 )
 
-// codeSearchSuperseded is sessions.search's refusal when a newer search on the same node cancelled this one: one
-// scan runs at a time per node (docs/plans/plan-session-search.md "When the scan stops").
-const codeSearchSuperseded = "superseded"
+// codeSearchSuperseded is sessions.search's refusal when a newer search on the same node cancelled this one.
+const codeSearchSuperseded = sessionexec.CodeSearchSuperseded
 
 func init() {
 	nodeRPC(devicewire.MethodSessionsSearch, (*Node).sessionsSearch)
 }
 
-// searchSlot is one in-flight sessions.search call's cancellation. A new call stores its own slot in
-// Node.searchActive and, finding an old one there, marks it superseded and cancels its context; the old call's
-// own handler sees ctx end, notices superseded and answers codeSearchSuperseded instead of a part-built result.
-type searchSlot struct {
-	cancel     context.CancelFunc
-	superseded atomic.Bool
-}
+// searchSlot is the node's alias of the core's single-flight cancellation slot;
+// Node.searchActive is touched directly by the supersession tests.
+type searchSlot = sessionexec.SearchSlot
 
 // sessionsSearch answers sessions.search: a bounded local scan of this node's own Agent sessions
 // (sessions_search_scan.go), never a transcript, a path or the query itself in anything it logs. Only one scan
 // runs per node at a time; a new call supersedes whatever sessions.search call is still running.
 func (n *Node) sessionsSearch(ctx context.Context, p devicewire.SessionsSearchParams) (devicewire.SessionsSearchReply, error) {
 	var none devicewire.SessionsSearchReply
-	query := strings.TrimSpace(p.Query)
-	if query == "" {
-		return none, errors.New("sessions.search: query is required")
-	}
-	if len([]rune(query)) > searchMaxQueryRunes {
-		return none, errors.New("sessions.search: query is too long")
-	}
-	switch p.Harness {
-	case "", "claude", "codex", "codex_app":
-	default:
-		return none, errors.New("sessions.search: unknown harness")
-	}
-	words := searchtext.Words(query)
-	if len(words) == 0 {
-		return none, errors.New("sessions.search: query has no searchable words")
-	}
-	limit := p.Limit
-	if limit <= 0 {
-		limit = searchDefaultLimit
-	} else if limit > searchMaxLimit {
-		limit = searchMaxLimit
-	}
-	budget := time.Duration(p.BudgetMS) * time.Millisecond
-	if budget <= 0 {
-		budget = searchDefaultBudget
-	} else if budget > searchMaxBudget {
-		budget = searchMaxBudget
+	prep, err := sessionexec.PrepareSearch(p.Query, p.Harness, p.Limit, p.BudgetMS)
+	if err != nil {
+		return none, err
 	}
 
 	parent := ctx // distinct from the budget's own deadline below: parent.Err() is the caller's own cancellation/deadline, never ours
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	ctx, cancel := context.WithTimeout(ctx, prep.Budget)
 	defer cancel()
 
-	slot := &searchSlot{cancel: cancel}
+	slot := sessionexec.NewSearchSlot(cancel)
 	n.searchMu.Lock()
 	prev := n.searchActive
 	n.searchActive = slot
 	n.searchMu.Unlock()
 	if prev != nil {
-		prev.superseded.Store(true)
-		prev.cancel()
+		prev.Supersede()
 	}
 	defer func() {
 		n.searchMu.Lock()
@@ -96,9 +61,9 @@ func (n *Node) sessionsSearch(ctx context.Context, p devicewire.SessionsSearchPa
 		n.searchMu.Unlock()
 	}()
 
-	reply := n.sessionsSearchScan(ctx, words, p, limit)
-	if slot.superseded.Load() {
-		return none, &rpc.Error{Code: codeSearchSuperseded, Message: "sessions.search: superseded by a newer search on this node"}
+	reply := n.sessionsSearchScan(ctx, prep.Words, p, prep.Limit)
+	if slot.Superseded() {
+		return none, sessionexec.SupersededError()
 	}
 	if err := parent.Err(); err != nil {
 		// The caller's own context ended — cancelled (rpc.cancel) or its own deadline, shorter than our budget —

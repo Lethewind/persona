@@ -19,6 +19,7 @@ import { SessionWorkspace } from '../models/SessionWorkspace';
 import { ActiveRecordingsStore } from '../models/ActiveRecordingsStore';
 import type { ActiveHubRecording } from '../core/SupervisionFleet';
 import { formatElapsedRecordingClock, recordingDeviceLabelKey } from '../core/SupervisionFleet';
+import { ShellBannerMetrics, shellBannerMetrics } from '../models/ShellBannerMetrics';
 
 export function buildIndexDocScannerConfig(docScanType: string, maxPages: number): DocumentScannerConfig {
   const cfg = new DocumentScannerConfig();
@@ -402,6 +403,7 @@ export struct IndexDetachedCodePane {
 export struct IndexActiveRecordingBanner {
   @Require @Param recordings: ActiveHubRecording[];
   @Require @Param activeRecordings: ActiveRecordingsStore;
+  @Local private bannerMetrics: ShellBannerMetrics = shellBannerMetrics;
   @Local private env: NativeEnvironment = nativeEnvironment;
   @Event onOpenRecordings: () => void = () => {};
   @Event onConfirmStop: (rec: ActiveHubRecording) => void = (_rec: ActiveHubRecording) => {};
@@ -477,7 +479,7 @@ export struct IndexActiveRecordingBanner {
       }, (rec: ActiveHubRecording) => rec.id + ':' + rec.name + ':' + (this.activeRecordings.isStopping(rec.id) ? '1' : '0'))
     }
     .width('100%')
-    .padding({ left: Tokens.page, right: Tokens.page, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
+    .padding({ left: Tokens.page, right: Tokens.page, top: this.bannerMetrics.activeRecordingBannerTopPadding(Tokens.spaceXs), bottom: Tokens.spaceXs })
   }
 }
 

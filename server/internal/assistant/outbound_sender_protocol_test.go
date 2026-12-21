@@ -380,33 +380,17 @@ func TestMessageSendExternalPluginEditMentionsPruningAndSettlement(t *testing.T)
 		defer func() {
 			_ = st.PutSetting(context.Background(), outboundIdentityKey, "bot")
 		}()
-		done := make(chan struct {
-			out string
-			err error
-		}, 1)
-		go func() {
-			out, err := h.Service.runTool(context.Background(), "server", "s1", "message_send",
-				json.RawMessage(`{"channel":"larkcli","target":"oc_example_group","text":"Draft before identity corruption.","idempotency_key":"plug-edit-iderr-1"}`))
-			done <- struct {
-				out string
-				err error
-			}{out, err}
-		}()
-		card, ok := awaitCard(h.Service)
-		if !ok {
-			t.Fatal("missing card")
-		}
+		card, done := startMessageSendCard(t, h.Service, "server", "s1",
+			`{"channel":"larkcli","target":"oc_example_group","text":"Draft before identity corruption.","idempotency_key":"plug-edit-iderr-1"}`)
 		if err := st.PutSetting(context.Background(), outboundIdentityKey, "corrupt"); err != nil {
 			t.Fatal(err)
 		}
 		yes := true
 		const edited = "Owner edited text kept on identity read error."
 		if _, err := h.Service.Action(context.Background(), Action{
-			Op:            "answer",
-			InteractionID: card.ID,
-			Answer:        standingJSON(t, proto.Resolution{Allow: &yes, EditedText: edited}),
-		}); err != nil {
-			t.Fatal(err)
+			Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &yes, EditedText: edited}),
+		}); !answerEnded(err, "approval_not_applied") { // nothing was sent: the owner's answer is 410 (#35410)
+			t.Fatalf("identity-error answer = %v, want approval_not_applied", err)
 		}
 		select {
 		case res := <-done:
@@ -520,26 +504,18 @@ func TestMessageSendStandingGrantNeverSwitchesSenderAndFailureNeverFallsBack(t *
 		}
 		h.in.conns = []connector.Connector{botConn, plugConn}
 
-		done := make(chan error, 1)
-		go func() {
-			_, err := h.Service.runTool(context.Background(), "server", "s1", "message_send",
-				json.RawMessage(`{"channel":"larkcli","target":"oc_example_group","text":"Try bot only.","idempotency_key":"nofallback-1"}`))
-			done <- err
-		}()
-		card, ok := awaitCard(h.Service)
-		if !ok {
-			t.Fatal("missing card")
-		}
+		card, done := startMessageSendCard(t, h.Service, "server", "s1",
+			`{"channel":"larkcli","target":"oc_example_group","text":"Try bot only.","idempotency_key":"nofallback-1"}`)
 		yes := true
 		if _, err := h.Service.Action(context.Background(), Action{
 			Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &yes, SelectedSender: "larkcli:bot"}),
-		}); err != nil {
-			t.Fatal(err)
+		}); !answerEnded(err, "approval_not_applied") { // the refused send delivered nothing: 410 (#35410)
+			t.Fatalf("refused-send answer = %v, want approval_not_applied", err)
 		}
 		select {
-		case err := <-done:
-			if err == nil || !strings.Contains(err.Error(), "bot removed from group") {
-				t.Fatalf("expected refusal error, got: %v", err)
+		case res := <-done:
+			if res.err == nil || !strings.Contains(res.err.Error(), "bot removed from group") {
+				t.Fatalf("expected refusal error, got: %v", res.err)
 			}
 		case <-time.After(3 * time.Second):
 			t.Fatal("send did not finish")
@@ -585,27 +561,20 @@ func TestMessageSendIdempotencyKeyAcrossSendersAndTransitions(t *testing.T) {
 		return h, st, botConn, plugConn
 	}
 
-	runAndApprove := func(t *testing.T, h *inboxHub, payload string, sender proto.SenderKey) error {
+	// want is the owner answer's outcome (answerEnded): a send the idempotency key refuses never starts, so 410 (#35410).
+	runAndApprove := func(t *testing.T, h *inboxHub, payload string, sender proto.SenderKey, want string) error {
 		t.Helper()
-		done := make(chan error, 1)
-		go func() {
-			_, err := h.Service.runTool(context.Background(), "server", "s1", "message_send", json.RawMessage(payload))
-			done <- err
-		}()
-		card, ok := awaitCard(h.Service)
-		if !ok {
-			t.Fatal("missing approval card")
-		}
+		card, done := startMessageSendCard(t, h.Service, "server", "s1", payload)
 		yes := true
 		if _, err := h.Service.Action(context.Background(), Action{
 			Op: "answer", InteractionID: card.ID,
 			Answer: standingJSON(t, proto.Resolution{Allow: &yes, SelectedSender: sender}),
-		}); err != nil {
-			t.Fatalf("answer failed: %v", err)
+		}); !answerEnded(err, want) {
+			t.Fatalf("answer = %v, want %q", err, want)
 		}
 		select {
-		case err := <-done:
-			return err
+		case res := <-done:
+			return res.err
 		case <-time.After(3 * time.Second):
 			t.Fatal("toolMessageSend timed out")
 			return nil
@@ -622,10 +591,10 @@ func TestMessageSendIdempotencyKeyAcrossSendersAndTransitions(t *testing.T) {
 			},
 		)
 		payload := `{"channel":"larkcli","target":"oc_example_group","text":"Deploy done.","idempotency_key":"idem-cross-1"}`
-		if err := runAndApprove(t, h, payload, "larkcli:bot"); err != nil {
+		if err := runAndApprove(t, h, payload, "larkcli:bot", ""); err != nil {
 			t.Fatalf("first send failed: %v", err)
 		}
-		if err := runAndApprove(t, h, payload, "plugone:user"); !errors.Is(err, errOutboundAlreadyAttempted) {
+		if err := runAndApprove(t, h, payload, "plugone:user", "approval_not_applied"); !errors.Is(err, errOutboundAlreadyAttempted) {
 			t.Fatalf("cross-sender retry err = %v, want errOutboundAlreadyAttempted", err)
 		}
 		if len(botConn.sentList()) != 1 || len(plugConn.sentList()) != 0 {
@@ -648,10 +617,10 @@ func TestMessageSendIdempotencyKeyAcrossSendersAndTransitions(t *testing.T) {
 			},
 		)
 		payload := `{"channel":"larkcli","target":"oc_example_group","text":"Uncertain send.","idempotency_key":"idem-unk-1"}`
-		if err := runAndApprove(t, h, payload, "larkcli:bot"); err == nil {
+		if err := runAndApprove(t, h, payload, "larkcli:bot", ""); err == nil {
 			t.Fatal("expected unknown error on first send")
 		}
-		if err := runAndApprove(t, h, payload, "plugone:user"); !errors.Is(err, errOutboundAlreadyAttempted) {
+		if err := runAndApprove(t, h, payload, "plugone:user", "approval_not_applied"); !errors.Is(err, errOutboundAlreadyAttempted) {
 			t.Fatalf("retry after SendStateUnknown on another sender err = %v, want errOutboundAlreadyAttempted", err)
 		}
 		if len(botConn.sentList()) != 1 || len(plugConn.sentList()) != 0 {
@@ -688,7 +657,7 @@ func TestMessageSendIdempotencyKeyAcrossSendersAndTransitions(t *testing.T) {
 			},
 		}
 		h.in.conns = []connector.Connector{plugConn}
-		if err := runAndApprove(t, h, payload, "plugone:user"); !errors.Is(err, errOutboundAlreadyAttempted) {
+		if err := runAndApprove(t, h, payload, "plugone:user", "approval_not_applied"); !errors.Is(err, errOutboundAlreadyAttempted) {
 			t.Fatalf("grant->card retry err = %v, want errOutboundAlreadyAttempted", err)
 		}
 		if len(plugConn.sentList()) != 0 {

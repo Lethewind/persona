@@ -77,7 +77,7 @@ func TestSearchLoopUsesBackgroundPoolWhenForegroundSaturated(t *testing.T) {
 	t.Run("postgres pool", func(t *testing.T) {
 		database := pooltest.OpenManager(t)
 		s := backgroundSearchService(t, database, database)
-		s.logical.index.SetReadTimeout(50 * time.Millisecond) // the sweep's logical index read waits out the held foreground pool, 2 s
+		s.logicalHistory().SetIndexReadTimeout(50 * time.Millisecond) // the sweep's logical index read waits out the held foreground pool, 2 s
 		pooltest.HoldForeground(t, database)
 		pooltest.StartLoop(t, s.searchIndex().Loop)
 		waitFor(t, "committed background index entry", func() bool {

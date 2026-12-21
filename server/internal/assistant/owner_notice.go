@@ -3,6 +3,7 @@ package assistant
 import (
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/a2ahop"
 	"github.com/nwverse/persona/server/internal/assistant/inturn"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -62,7 +63,7 @@ func appendOwnerWaitingNotice(result proto.ToolResult, sessionID string, s *Serv
 	notice := s.relays.ownerNoticeTextFiltered(sessionID, time.Now().UTC(), func(m relayMsg) bool {
 		once := relayMsgID(sessionID, m)
 		return s.a2aInTurn.HasMatching(sessionID, func(n inTurnNote) bool {
-			return n.conv != nil && relayMsgID(sessionID, *n.conv) == once
+			return n.Conv != nil && a2ahop.MsgID(sessionID, *n.Conv) == once
 		})
 	})
 	if notice == "" {

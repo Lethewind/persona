@@ -19,7 +19,7 @@ func cleanCriterionArtifacts(t Todo, callerMachine string, input []assistantwire
 
 func (t Todo) bindCriterionPRArtifact(a *assistantwire.CriterionArtifact) error {
 	if m := ciPRURL.FindStringIndex(a.URL); m == nil || m[0] != 0 {
-		return fmt.Errorf("artifacts: pull-request URL required")
+		return fmt.Errorf(`artifacts: pull-request URL required: kind "pr" takes a GitHub pull request (https://github.com/<owner>/<repo>/pull/<n>); put a merge request on another host in kind "url"`)
 	}
 	if a.HeadOid == "" {
 		facts := slices.Clone(t.OtherPRs)

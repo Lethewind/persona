@@ -1,7 +1,8 @@
 // Co-located Manager assistants hosted on a computer (MachineDetail & AlertDeploy, #14964).
 // Shared across lazy machine views so both show the same status, deploy mode, version, hints and Settings link.
 import { t } from "../../i18n";
-import { deployText, hostedManagerAttention, type Manager } from "../../lib/managers";
+import type { Manager } from "../../lib/managers";
+import { deployText, hostedManagerAttention } from "../../lib/managers-admin";
 import { href, navigate } from "../../lib/router";
 import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";

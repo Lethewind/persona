@@ -63,6 +63,7 @@ function tileTone(status: ExternalWatchView["status"]): "accent" | "green" | "mu
 
 export function ExternalWatchesSection({
   viewKey,
+  cacheAllowed = true,
   originManager,
   readOptions,
   current,
@@ -70,13 +71,14 @@ export function ExternalWatchesSection({
   refreshSignal,
 }: {
   viewKey: string;
+  cacheAllowed?: boolean;
   originManager: string;
   readOptions?: Parameters<typeof api>[1];
   current: () => boolean;
   now: Date;
   refreshSignal: number;
 }) {
-  const [snapshot, setSnapshot] = useState<WatchesSnapshot | null>(() => watchViews.read(viewKey) ?? null);
+  const [snapshot, setSnapshot] = useState<WatchesSnapshot | null>(() => (cacheAllowed ? watchViews.read(viewKey) : undefined) ?? null);
   const [unsupported, setUnsupported] = useState(false);
   const [error, setError] = useState("");
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
@@ -98,7 +100,7 @@ export function ExternalWatchesSection({
         if (mine !== seq.current || !current()) return;
         const watches = Array.isArray(reply.watches) ? reply.watches : [];
         const next: WatchesSnapshot = { watches, counts: computeWatchCounts(watches, reply.counts) };
-        watchViews.keep(viewKey, next);
+        if (cacheAllowed) watchViews.keep(viewKey, next);
         setSnapshot(next);
         setUnsupported(false);
         setError("");
@@ -113,7 +115,7 @@ export function ExternalWatchesSection({
         setError(errorText(err));
       },
     );
-  }, [current, readOptions, viewKey]);
+  }, [cacheAllowed, current, readOptions, viewKey]);
 
   useEffect(() => {
     void load();
@@ -143,10 +145,10 @@ export function ExternalWatchesSection({
     setSnapshot((prev) => {
       const nextWatches = update(prev?.watches ?? []);
       const next: WatchesSnapshot = { watches: nextWatches, counts: computeWatchCounts(nextWatches) };
-      watchViews.keep(viewKey, next);
+      if (cacheAllowed) watchViews.keep(viewKey, next);
       return next;
     });
-  }, [current, viewKey]);
+  }, [cacheAllowed, current, viewKey]);
 
   const toggleStatus = async (watch: ExternalWatchView) => {
     if (!current() || busyIds[watch.id]) return;

@@ -29,7 +29,8 @@ const routes = vi.hoisted(() => [] as unknown[]);
 vi.mock("../../lib/router", async (original) => ({ ...(await original<typeof import("../../lib/router")>()), navigate: (to: unknown) => routes.push(to) }));
 import { ExtensionNavPage } from "./ExtensionSlots";
 import { OverviewCards } from "./ExtensionPlaces";
-import { arrangeOverview, type ArrangedCard } from "../../lib/overview-cards";
+import { type ArrangedCard } from "../../lib/overview-cards";
+import { arrangeOverview } from "../../lib/overview-card-more";
 import type { UIPlace } from "../../lib/extension-ui";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

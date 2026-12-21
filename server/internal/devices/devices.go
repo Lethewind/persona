@@ -40,6 +40,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/secretkey"
 	"github.com/nwverse/persona/server/internal/spendcap"
+	"github.com/nwverse/persona/server/internal/stoploss"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -64,6 +65,14 @@ type nodeStateStore interface {
 	NodeSessions(ctx context.Context, machine string) (map[string]db.NodeSession, error)
 }
 
+func (d *Devices) spoolDedupeStore() spoolDedupeStore {
+	if d != nil {
+		st, _ := d.opts.Store.(spoolDedupeStore)
+		return st
+	}
+	return nil
+}
+
 // Options are what Devices needs from the manager it runs in.
 type Options struct {
 	// Edition is the edition this manager was built as (update.Build.Edition; the zero value is the full build): the
@@ -74,6 +83,11 @@ type Options struct {
 	// UsageOwners snapshots direction membership once per background write batch.
 	// Managers without the assistant never ask a node for session identities.
 	UsageOwners func(context.Context) (UsageOwnerLookup, error)
+	// OnSessionUsage observes per-session coding-agent usage from live node usage notifications.
+	// byModel maps model name to token counts: when incremental is false, counts are cumulative
+	// across the node's rolling window for (machine, sessionID); when incremental is true, counts
+	// are a single additive delta.
+	OnSessionUsage func(ctx context.Context, machine wireids.MachineID, sessionID wireids.SessionID, agent string, byModel map[string]proto.UsageCounts, incremental bool)
 	// PackageHub supplies the bound address, TLS transport and manager credential for confirmed development packages.
 	PackageHub func() *bus.Client
 	Hub        Host
@@ -166,6 +180,18 @@ type Options struct {
 	// SpendCap overrides the global spending cap limiter used for Agent run
 	// admission and node usage accounting (nil uses spendcap.Default()).
 	SpendCap *spendcap.Limiter
+	// WriterEpoch returns the manager's current writer lease epoch (0 when unleased).
+	// Propagated on node.info handshakes and outbound RPC frames (W5-1 Hook #8).
+	WriterEpoch func() int64
+	// SideEffectGate fences outbound side-effecting node calls/notifications when the
+	// manager's writer lease is fenced, frozen, or in probation. Nil disables gating.
+	SideEffectGate *rpc.SideEffectGate
+	// OnStaleManagerEpoch is called when a node rejects an RPC with CodeStaleManagerEpoch.
+	OnStaleManagerEpoch func()
+	// StopLossSnapshot supplies the authoritative stop-loss snapshot included in state.load replies.
+	StopLossSnapshot func(ctx context.Context) (proto.StopLossSnapshot, error)
+	// StopLossCheck evaluates active stop-loss directives before replaying held messages or held starts.
+	StopLossCheck func(ctx context.Context, target stoploss.Target) stoploss.Decision
 }
 
 // Devices is every computer the manager carries.
@@ -214,6 +240,8 @@ type Devices struct {
 	// orcaChats: the machines the user turned "Start new Agents as Orca chats" on for (orca_chat_starts.go).
 	orcaChats       orcaChatSwitches
 	links           linkSet
+	revoked         revokedBook      // compromised-node revocation blacklist (revoke.go)
+	centerStreams   centerStreamBook // active center-relayed node streams (relay.go, revoke.go)
 	shareSecretOnce sync.Once
 	shareSecret     *secretkey.Box
 	stopping        atomic.Bool
@@ -244,8 +272,9 @@ type Devices struct {
 	packages nodePackages // the node builds for the machines' platforms (packages.go)
 	switches linkSwitches // the switches of ssh computers to Persona Link (link_switch.go)
 
-	metrics metricsBook // the machines' monitoring (metrics.go)
-	usage   usageBook   // their token usage (metrics.go)
+	metrics  metricsBook  // the machines' monitoring (metrics.go)
+	usage    usageBook    // their token usage (metrics.go)
+	liveRate liveRateBook // their five-second live-rate rings (liverate.go, #36157)
 	// usageWrites: the usage notifications to store, in order (usage.go's usageLoop); usageWait: how long it takes the
 	// ones that come after one to store them together (usageGather as New found it).
 	usageWrites chan usageWrite
@@ -261,9 +290,12 @@ type Devices struct {
 	usageBal    usageBalances   // the launchers' prepaid balances that add accounts to it (usagebalance.go, #11825)
 
 	// reqPrefix and reqSeq make the nodes' requests' keys for the hub (devices.request), unique across managers.
-	reqPrefix    string
-	reqSeq       atomic.Uint64
-	backfillGate readPriorityGate // yields bulk history backfills to foreground reads/watches (read_priority.go)
+	reqPrefix     string
+	reqSeq        atomic.Uint64
+	backfillGate  readPriorityGate // yields bulk history backfills to foreground reads/watches (read_priority.go)
+	jitterFn      func(max time.Duration) time.Duration
+	resyncGate    resyncGate // bounds concurrent fleet resync handshakes / rehooks (resync_throttle.go)
+	stateLoadGate resyncGate // independent leaf gate for state.load DB reads (resync_throttle.go)
 }
 
 // New makes the manager's devices; Run connects them once the hub handed over its config.
@@ -377,6 +409,7 @@ func (d *Devices) Configure(cfg devicewire.Config) {
 	wasMember := d.cfg.Mesh != nil && d.cfg.Mesh.Member
 	old := d.cfg
 	d.cfg, d.got = cfg, true
+	revChanged, revAny := d.swapRevokedSetsLocked(cfg.RevokedMachines, cfg.RevokedNodeUIDs)
 	ctx := d.ctx
 	if d.cfgChanged != nil {
 		close(d.cfgChanged)
@@ -385,6 +418,7 @@ func (d *Devices) Configure(cfg devicewire.Config) {
 	d.mu.Unlock()
 	d.keepOwnListLocked() // in manager.json, for a start without the hub (ownlist.go)
 	d.ownMu.Unlock()
+	d.finishRevokedConfig(revChanged, revAny)
 	if first {
 		close(d.gotCh) // Run starts them, if it is not running yet
 	}
@@ -430,7 +464,7 @@ func (d *Devices) Configure(cfg devicewire.Config) {
 // linkSays is what the links are told of the hub in cfg (linkEndpoints): with its heartbeat, which they follow, and
 // what it calls each computer.
 func linkSays(cfg devicewire.Config) string {
-	b, _ := json.Marshal([]any{cfg.HubName, cfg.MeshHubs, cfg.Endpoints, cfg.LinkPingMS, cfg.LinkPingTimeoutMS, cfg.Pending,
+	b, _ := json.Marshal([]any{cfg.HubName, cfg.HubFP, cfg.HubFPNext, cfg.MeshHubs, cfg.Endpoints, cfg.LinkPingMS, cfg.LinkPingTimeoutMS, cfg.Pending,
 		entryNames(cfg), cfg.LinkVia})
 	return string(b)
 }
@@ -480,7 +514,12 @@ func (d *Devices) PendingMachineIDs(context.Context) ([]string, error) {
 // startMachines makes a machine for every hub.json entry it has none for and starts its run loop; an entry no
 // longer there stops.
 func (d *Devices) startMachines(ctx context.Context) {
+	type replacedPair struct {
+		old  *Machine
+		next *Machine
+	}
 	var started, replaced, renamed []*Machine
+	var replacements []replacedPair
 	d.mu.Lock()
 	cfg := d.cfg // read with the machines it is laid over: an edit meanwhile is never undone by an older list
 	seen := map[string]bool{}
@@ -507,7 +546,9 @@ func (d *Devices) startMachines(ctx context.Context) {
 		m := newMachine(d, mc)
 		m.raw = raw
 		if old != nil {
+			m.advanceConnEpoch(old.connEpoch.Load())
 			replaced = append(replaced, old)
+			replacements = append(replacements, replacedPair{old: old, next: m})
 			old.mu.Lock()
 			for id := range old.watched { // what the hub watches is watched again on the new connection
 				m.watched[id], m.lastSeq[id] = true, old.lastSeq[id]
@@ -549,7 +590,7 @@ func (d *Devices) startMachines(ctx context.Context) {
 		d.logf("[%s] no longer in the list: let go", m.cfg.ID)
 		m.stop()
 		m.closeLink("no longer in the list") // acceptLink refuses it when it comes back
-		d.forgetMachine(m.cfg.ID)
+		d.metrics.raiseEpochFloor(m.cfg.ID, m.connEpoch.Load())
 	}
 	for _, m := range renamed {
 		d.logf("[%s] renamed", m.cfg.ID)
@@ -558,11 +599,19 @@ func (d *Devices) startMachines(ctx context.Context) {
 		d.logf("[%s] its entry changed: connected again with it", m.cfg.ID)
 		m.stop()
 		m.closeLink("its entry changed") // Persona Link comes back to the new machine
+		d.metrics.raiseEpochFloor(m.cfg.ID, m.connEpoch.Load())
 	}
 	if len(started) > 0 || len(gone) > 0 {
 		d.fleetRegroup()
 	}
+	for _, m := range gone {
+		d.forgetMachine(m.cfg.ID)
+	}
+	for _, pair := range replacements {
+		pair.next.advanceConnEpoch(max(pair.old.connEpoch.Load(), d.metrics.activeEpochOf(pair.next.cfg.ID)))
+	}
 	for _, m := range started {
+		m.advanceConnEpoch(d.metrics.activeEpochOf(m.cfg.ID))
 		d.workers.Add(1)
 		go func() {
 			defer d.workers.Done()
@@ -713,6 +762,7 @@ func (d *Devices) BusUp() {
 		list := slices.Clone(m.sessions)
 		has := m.online || m.warmLocked(time.Now()) || len(list) > 0
 		unknown := list == nil && !m.sessionsListed
+		complete := m.currentConnectionListCompleteLocked(time.Now())
 		m.mu.Unlock()
 		if unknown {
 			// No snapshot has arrived on the current connection: nil is unknown, not an empty snapshot.
@@ -723,7 +773,7 @@ func (d *Devices) BusUp() {
 			if list == nil {
 				list = []proto.Session{}
 			}
-			d.forward(m.cfg.ID, "sessions.changed", map[string]any{"sessions": list})
+			d.forward(m.cfg.ID, "sessions.changed", sessionEventPayload(list, complete))
 		}
 	}
 }
@@ -756,10 +806,15 @@ func (d *Devices) forward(machine, event string, params any) {
 }
 
 // Call is devices.call: a call to a machine's node, coded for the hub (no_device, machine_offline, node_closed;
-// the node's own coded errors as they are; held for a session.send that may be, held.go).
+// the node's own coded errors as they are; held for a session.send that may be, held.go). A read of a computer being
+// updated says so instead of waiting (deploy_reads.go).
 func (d *Devices) Call(ctx context.Context, p devicewire.NodeCall) (json.RawMessage, error) {
+	ctx, settle, refused := d.updatingRead(ctx, p)
+	if refused != nil {
+		return nil, refused
+	}
 	out, err := d.callNode(ctx, p)
-	if err != nil {
+	if err = settle(err); err != nil {
 		return nil, wireError(err)
 	}
 	return out, nil
@@ -792,6 +847,9 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 	if p.Method == proto.MethodTelemetrySpans {
 		return nil, errReservedTelemetrySpans
 	}
+	if p.Method == proto.MethodDebugTraceQuery {
+		return nil, errReservedDebugTraceQuery
+	}
 	m := d.machineByID(p.MachineID)
 	if m == nil {
 		return nil, &rpc.Error{Code: devicewire.CodeNoDevice, Message: fmt.Sprintf("no machine %q", p.MachineID)}
@@ -807,9 +865,10 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(p.TimeoutMS)*time.Millisecond)
 		defer cancel()
 	}
-	// The trace the hub's call carried goes on to the node, where a send's span starts under it (rpc.CallerTrace).
-	ctx = rpc.WithTrace(ctx, rpc.CallerTrace(ctx))
-	d.handedTrace(m.cfg.ID, rpc.CallerTrace(ctx)) // its node may relay spans of that trace (node_spans.go)
+	// The trace and lineage the hub's call carried go on to the node (rpc.CallerTrace / causaltrace).
+	var handedTP string
+	ctx, handedTP = propagateNodeTrace(ctx)
+	d.handedTrace(m.cfg.ID, handedTP) // its node may relay spans of that trace (node_spans.go)
 	params := p.Params
 	if len(params) == 0 {
 		params = json.RawMessage(`{}`)
@@ -835,6 +894,12 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 			ctx = context.WithValue(ctx, ownerControlKey{}, p.Method)
 		}
 	}
+	if carriesContentTaint(p.Method) {
+		var err error
+		if params, err = sanitizeContentTaintParams(p, params); err != nil {
+			return nil, err
+		}
+	}
 	if refusesHandoff(p.Method, params) {
 		return nil, errHandoffRefused
 	}
@@ -853,6 +918,12 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 	if prepareErr != nil {
 		d.observeCreationCall(p, nil, nil, preparation, prepareErr)
 		return nil, prepareErr
+	}
+	if carriesContentTaint(p.Method) {
+		var err error
+		if params, err = sanitizeContentTaintParams(p, params); err != nil {
+			return nil, err
+		}
 	}
 	if refusesHandoff(p.Method, params) { // and on what actually goes (prepareShareCall re-marshals it)
 		return nil, errHandoffRefused
@@ -1277,6 +1348,9 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 	if strings.HasPrefix(method, "net.") {
 		return nil, errReservedNetMethod
 	}
+	if method == proto.MethodDebugTraceQuery {
+		return nil, errReservedDebugTraceQuery
+	}
 	m := d.machineByID(id)
 	if m == nil {
 		return nil, ErrNoMachine
@@ -1294,6 +1368,12 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 			ctx = context.WithValue(ctx, ownerControlKey{}, method)
 		}
 	}
+	if carriesContentTaint(method) {
+		var err error
+		if params, err = sanitizeContentTaintParams(devicewire.NodeCall{Method: method, ContentTaintAttested: true}, params); err != nil {
+			return nil, err
+		}
+	}
 	var languageErr error
 	params, languageErr = d.promptLanguageParams(method, params)
 	if languageErr != nil {
@@ -1303,11 +1383,12 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 	var sharePrep string
 	if devicewire.IsSessionStart(method) && d.NodeAnnounced(m.cfg.ID, nodeproto.TodoCreationID) {
 		nc := devicewire.NodeCall{
-			MachineID:           m.cfg.ID,
-			Method:              method,
-			Params:              params,
-			Caller:              &devicewire.Caller{Kind: devicewire.CallerKindSystem},
-			AllowTodoCreationID: true,
+			MachineID:            m.cfg.ID,
+			Method:               method,
+			Params:               params,
+			Caller:               &devicewire.Caller{Kind: devicewire.CallerKindSystem},
+			AllowTodoCreationID:  true,
+			ContentTaintAttested: true,
 		}
 		if del, ok := devicewire.ShareDelegationOf(ctx); ok &&
 			d.shareDB() != nil && d.opts.Hub != nil &&
@@ -1355,6 +1436,8 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 	} else if isForegroundCallNodeRead(method, params) {
 		defer d.enterForegroundRead(m)()
 	}
+	ctx, handedTP := propagateNodeTrace(ctx)
+	d.handedTrace(m.cfg.ID, handedTP)
 	var out json.RawMessage
 	_, routeMeta, err := m.callWithSessionLane(ctx, method, params, func(callParams json.RawMessage) error {
 		out = nil

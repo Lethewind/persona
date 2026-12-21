@@ -215,7 +215,7 @@ func TestB24BRenderMinutesLegacy(t *testing.T) {
 		Title: "Weekly", When: "2026-11-10 14:00–15:00", Where: "Room 3",
 		Attendees:  []string{"Ada", "Bo"},
 		Points:     []BuiltPoint{{Text: "Ship Friday", At: 0, Who: "Ada"}},
-		Decisions:  []BuiltItem{{Text: "Keep cap", At: 10, Artifact: 1}},
+		Decisions:  []BuiltPoint{{Text: "Keep cap", At: 10, Artifact: 1}, {Text: "Ship", At: 15, Who: "Bo"}},
 		Actions:    []BuiltAction{{ID: "a1", Who: "Bo", What: "Write tests", At: 20, By: "Friday"}},
 		Open:       []BuiltItem{{Text: "What next", At: 30, Photo: 1}},
 		References: []MinutesReference{{N: 1, Kind: ArtifactDoc, Title: "Spec [v2]", URL: "https://e/s?a=1&b=2"}},
@@ -225,7 +225,7 @@ func TestB24BRenderMinutesLegacy(t *testing.T) {
 	for _, want := range []string{
 		"# Weekly", "When: 2026-11-10 14:00–15:00", "Where: Room 3", "Attendees: Ada, Bo",
 		"## Points", "- [00:00:00] Ship Friday (Ada)",
-		"## Decisions", "Keep cap [M1]",
+		"## Decisions", "Keep cap [M1]", "- [00:00:15] Ship (Bo)",
 		"## Actions", "(Bo) Write tests — Friday",
 		"## Open", "What next [P1]",
 		"## References", "[M1] [Spec \\[v2\\]](https://e/s?a=1&b=2)",

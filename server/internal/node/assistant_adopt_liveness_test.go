@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -21,14 +23,6 @@ func fakeAssistantProc(id string, pid int, start string, dead, reaped bool) *ass
 	}
 	p.reaped.Store(reaped)
 	return p
-}
-
-// stubStartMarks makes procStartMarkOf answer from marks ("" for a pid not in it: gone).
-func stubStartMarks(t *testing.T, marks map[int]string) {
-	t.Helper()
-	was := procStartMarkOf
-	t.Cleanup(func() { procStartMarkOf = was })
-	procStartMarkOf = func(pid int) string { return marks[pid] }
 }
 
 // A kept process whose Wait returns while adopt installs it is never left in the new Node's tables: its pid, given to another process, would name the conversation there for as long as the node runs.

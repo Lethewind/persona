@@ -16,6 +16,7 @@ import type {
   TaskPageCursor,
   TaskSummary,
   TaskTitle,
+  TaskWritten,
   UnknownCoreTaskPhase,
 } from "../../lib/task-core-wire";
 import type {
@@ -61,6 +62,7 @@ export type {
   TaskPageCursor,
   TaskSummary,
   TaskTitle,
+  TaskWritten,
   UnknownCoreTaskPhase,
 };
 
@@ -426,20 +428,11 @@ export interface TaskDetailsResponse {
   handoffs?: TaskContextHandoff[];
 }
 
-/** Committed task row returned by Core write endpoints (`assistantwire.TaskWritten`). */
-export interface TaskWritten {
-  id: TaskID;
-  manager: TaskManagerID;
-  title: TaskTitle;
-  notes: string;
-  created_at: string;
-  updated_at: string;
-  done_at?: string;
-  reopened_at?: string;
-  seen_at?: string;
-  quiet: boolean;
-  external_run?: TaskExternalRun | null;
-}
+/**
+ * Committed task row returned by Core write endpoints (`assistantwire.TaskWritten`). It is the schema-generated
+ * contract from `schema/wire/task-core.schema.json` (re-exported in the type block above), so the closed priority set
+ * and the v2 scalars cannot drift from the server's wire shape (#34745, W2-S5b review P3).
+ */
 
 export interface TaskWriteReply {
   task: TaskWritten;
@@ -474,6 +467,8 @@ export interface TaskEditInput {
 export interface TaskAcceptInput {
   asked_at: string;
   option?: string;
+  execution_mode?: string;
+  execution_revision?: string;
   response?: AskResponse;
   answers?: Record<string, string>;
 }
@@ -488,6 +483,8 @@ export interface TaskAcceptReply {
 
 export interface TaskAskAnswerInput {
   option?: string;
+  execution_mode?: string;
+  execution_revision?: string;
   response?: AskResponse;
   text?: string;
   outcome?: "later" | "decline" | "undo";

@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/availability"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/leaderdown"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -237,7 +238,7 @@ func (s *Service) limitFallbackStartLauncher(ctx context.Context, machine, purpo
 
 // limitFallbackStart binds the trigger to the failed route before probing any backup.
 func (s *Service) limitFallbackStart(ctx context.Context, machine, sid string, now time.Time, fb convswitch.ConversationSwitchFallback) {
-	st, ok := s.store().(logicalSwitchStore)
+	st, ok := s.store().(logicalhistory.LogicalSwitchStore)
 	if !ok {
 		return
 	}
@@ -387,7 +388,7 @@ func (s *Service) limitFallbackContinue(ctx context.Context, b *convswitch.Conve
 		fb.Continued = true
 		return
 	}
-	if st, ok := s.store().(logicalSwitchStore); ok {
+	if st, ok := s.store().(logicalhistory.LogicalSwitchStore); ok {
 		pending, err := st.ConversationInputPending(ctx, item.Machine, item.ConversationID)
 		if err != nil || pending {
 			fb.Continued = pending

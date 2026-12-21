@@ -58,10 +58,10 @@ func (n *Node) runtimeUsageReport(h *runtimeConn, params json.RawMessage, now ti
 				cwd = row.Cwd
 			}
 		}
-		dir = n.usageDirKey(cwd, dirs.temps)
-		dirs.want(dir)
+		dir = n.usageDirKey(cwd, dirs.Temps)
+		dirs.Want(dir)
 	}
-	n.runtimeUsage.Record(h.serial, p.SessionID, p.RequestID, now, proto.UsageBucket{
+	n.runtimeUsage.Record(h.serial, p.SessionID, p.RequestID, now, p.TS, proto.UsageBucket{
 		Minute: minute.Unix(), Model: p.Model, Launcher: st.Launcher, Agent: agent, Dir: dir,
 		Input: p.Input, Output: p.Output, CacheRead: p.CacheRead, CacheWrite: p.CacheWrite, Requests: 1,
 	})
@@ -72,7 +72,7 @@ func (n *Node) flushRuntimeUsage() {
 		return
 	}
 	dirs := n.usageDirs.get()
-	n.runtimeUsage.Flush(dirs != nil && dirs.sessions, func(buckets []proto.UsageReportBucket) error {
+	n.runtimeUsage.Flush(dirs != nil && dirs.Sessions, func(buckets []proto.UsageReportBucket) error {
 		return n.peer.Notify("usage", map[string]any{"add": true, "buckets": buckets})
 	})
 }

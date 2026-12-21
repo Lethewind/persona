@@ -430,52 +430,6 @@ func TestWorkspaceBoardSettingsBodyLimit(t *testing.T) {
 	}
 }
 
-func TestPaseoWorkspacePinsSurviveSnapshotsAndClearOnRefresh(t *testing.T) {
-	store := newMemoryBoardStore()
-	d := newBoardDevs()
-	pin := "2026-11-16T13:00:00Z"
-	d.add("laptop", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
-		if method != "workspaces.list" {
-			return nil, errors.New("unexpected workspace mutation")
-		}
-		return proto.WorkspacesResponse{Workspaces: []proto.Workspace{
-			{ID: "pinned", Source: "paseo", SourceID: "pinned", ProjectID: "project", Cwd: "/w/app", PinnedAt: pin, Available: true},
-			{ID: "sibling", Source: "paseo", SourceID: "sibling", ProjectID: "project", Cwd: "/w/app", Available: true},
-		}}, nil
-	})
-	s, _ := newBoardService(t, store, d)
-	read := func(service *Service) []proto.Workspace {
-		t.Helper()
-		w := discoverBoardCatalog(service)
-		var result proto.WorkspacesResponse
-		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Workspaces) != 2 {
-			t.Fatalf("workspace catalog: %d %s", w.Code, w.Body)
-		}
-		return result.Workspaces
-	}
-	assertPin := func(rows []proto.Workspace, expected string) {
-		t.Helper()
-		for _, w := range rows {
-			want := ""
-			if w.SourceID == "pinned" {
-				want = expected
-			}
-			if w.PinnedAt != want || w.MachineID != "laptop" || w.Source != "paseo" {
-				t.Fatalf("native pin lost or assigned to its sibling: %+v", w)
-			}
-		}
-	}
-	assertPin(read(s), pin)
-	d.setOnline("laptop", false)
-	restarted, _ := newBoardService(t, store, d)
-	assertPin(read(restarted), pin)
-	pin = ""
-	d.setOnline("laptop", true)
-	assertPin(read(restarted), "")
-	d.setOnline("laptop", false)
-	assertPin(read(restarted), "")
-}
-
 func TestWorkspacesHiddenByDirectoryFlagPreservesBoardCardsAndAvoidsStaleSnapshots(t *testing.T) {
 	store := newMemoryBoardStore()
 	d := newBoardDevs()

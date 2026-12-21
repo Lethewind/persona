@@ -29,6 +29,7 @@ import { AgentsPage } from "../settings-v2/AgentsPage";
 import { AppearancePage } from "../settings-v2/AppearancePage";
 import { detectModifiedCategories, searchV2Settings } from "../settings-v2/registry";
 import { FEATURE_CHANNELS } from "./FeatureChannel";
+import { SettledFeatureSetting } from "./SettledFeatureSetting";
 import { settingsPath, type Changelog } from "./hub-changelog";
 import { LabsSettings } from "./Labs";
 import { searchSettings } from "./search";
@@ -352,6 +353,123 @@ describe("Labs discovery window display placement on Web (#35437)", () => {
     expect(detectModifiedCategories({})).toEqual(new Set(["labs"]));
     localStorage.removeItem(SIDEBAR_KEEP_PLACE_KEY);
     expect(detectModifiedCategories({})).toEqual(new Set());
+  });
+
+  it("counts a pre-upgrade local sidebar choice when the upgraded hub projects null plus a decision", () => {
+    const settledDecision = decision("sidebar_keep_place", {
+      source: "channel",
+      display_placement: "advanced",
+      settings_target: "appearance.sidebar-keep-place",
+    });
+    const labsDecision = decision("sidebar_keep_place", {
+      source: "channel",
+      display_placement: "labs",
+      settings_target: "appearance.sidebar-keep-place",
+    });
+
+    // The review scenario: hub field null, a decision is present, and the browser keeps an old local opt-in/out.
+    // ui-lab-source resolves raw ?? local ?? channel, so the local choice is effective and Modified-only must
+    // surface the advanced category the feature settled into.
+    for (const local of ["1", "0"]) {
+      localStorage.setItem(SIDEBAR_KEEP_PLACE_KEY, local);
+      expect(detectModifiedCategories({ sidebar_keep_place: null, features: [settledDecision] }))
+        .toEqual(new Set(["appearance"]));
+      // Before the window ends the same effective local choice maps to Labs.
+      expect(detectModifiedCategories({ sidebar_keep_place: null, features: [labsDecision] }))
+        .toEqual(new Set(["labs"]));
+    }
+
+    // A null hub field without a decision projection still honors the local choice (raw ?? local).
+    expect(detectModifiedCategories({ sidebar_keep_place: null })).toEqual(new Set(["labs"]));
+
+    localStorage.removeItem(SIDEBAR_KEEP_PLACE_KEY);
+    // No local choice and a channel decision: nothing is modified.
+    expect(detectModifiedCategories({ sidebar_keep_place: null, features: [settledDecision] })).toEqual(new Set());
+    expect(detectModifiedCategories({ sidebar_keep_place: null, features: [labsDecision] })).toEqual(new Set());
+  });
+
+  it("renders the settled control for a linked manager whose decisions live outside the global store", async () => {
+    const workView = {
+      manager: "work",
+      feature_channel: "stable",
+      features: LABS_WINDOW_SETTLED,
+      feature_channel_changes: {},
+      sidebar_keep_place: null,
+      agents_highlights: true,
+    };
+    const defaultView = {
+      manager: "assistant",
+      feature_channel: "stable",
+      features: LABS_WINDOW_OPEN,
+      feature_channel_changes: {},
+      sidebar_keep_place: null,
+      agents_highlights: false,
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const manager = new Headers(init?.headers).get(MANAGER_HEADER);
+      if (url.endsWith("/api/v1/assistant")) {
+        return Response.json(manager === "work" ? workView : defaultView);
+      }
+      return Response.json({ manager: "assistant" });
+    });
+    // The global store holds the default assistant, not the linked `work` manager.
+    seedStore(defaultView);
+
+    act(() => root.render(<SettledFeatureSetting target="agents.highlights" manager="work" />));
+    await settle();
+
+    const hostRow = host.querySelector<HTMLElement>('[data-settings-target="agents.highlights"]');
+    expect(hostRow).not.toBeNull();
+    expect(hostRow!.querySelector('[role="switch"]')).not.toBeNull();
+
+    // The same projection drives the marks, so the settled beta stage is shown for the linked manager.
+    expect(hostRow!.querySelector("[data-feature-stage]")?.textContent).toBe(t("settings-labs.channel_beta"));
+  });
+
+  it("does not write settled experiments into the Labs seen-remnant receipt", async () => {
+    const seenPuts: unknown[][] = [];
+    const view = {
+      manager: "assistant",
+      feature_channel: "stable",
+      features: LABS_WINDOW_SETTLED,
+      feature_channel_changes: {},
+      // A broad available catalog so the visit still has other labs to mark.
+      timeline_highlights: false,
+      collaboration_roles: false,
+      workspace_checkpoint_rewind: false,
+      agents_highlights: false,
+      sidebar_keep_place: null,
+      todo_detail_layout: null,
+      verify_drawer: true,
+      review_report: false,
+      code_projects: false,
+      focused_directions: null,
+      task_detail_tabs: null,
+      rpg_role_icons: null,
+      main_context_menu: null,
+      hide_leader_view_bar: null,
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/assistant") && init?.method === "PUT") {
+        const body = JSON.parse(String(init.body)) as { labs_seen?: unknown[] };
+        if (Array.isArray(body.labs_seen)) seenPuts.push(body.labs_seen);
+        return Response.json({ manager: "assistant", ...(body.labs_seen ? { labs_seen: body.labs_seen } : {}) });
+      }
+      if (url.endsWith("/api/v1/assistant")) return Response.json(view);
+      return Response.json({ manager: "assistant" });
+    });
+    seedStore(view);
+    Object.assign(getState(), { labsSeen: [] });
+
+    act(() => root.render(<LabsSettings />));
+    await settle();
+
+    const receipt = seenPuts.flat();
+    expect(receipt.length).toBeGreaterThan(0);
+    expect(receipt).not.toContain("sidebar_keep_place");
+    expect(receipt).not.toContain("agents_highlights");
   });
 
   it("resolves Settings search uniquely with zero duplicates before and after expiry", () => {

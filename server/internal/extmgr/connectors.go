@@ -102,6 +102,9 @@ const subscriptionKickWait = 10 * time.Second
 // callConnector runs a connector's tool for an agent or assistant conversation (by: none when the user acts in a
 // connector's thread); a write the gate leaves to the user is asked on the phone like mail_send, in that conversation.
 func (h *Manager) callConnector(ctx context.Context, by asker, name string, args json.RawMessage) proto.ToolResult {
+	if h.drQuarantined() {
+		return proto.TextResult("blocked: manager is in disaster-recovery quarantine safe mode ("+assistantwire.CodeDRQuarantined+")", true)
+	}
 	h.requestLarkCLIRecovery(ctx)
 	// Same-source /agent duplicate guard: refuse before PrepareCall so no phone
 	// approval card is opened and nothing is sent twice (#35082).

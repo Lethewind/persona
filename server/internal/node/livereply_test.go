@@ -685,7 +685,7 @@ func TestLiveRepliesSettingQuickSwitchLeavesTheNewestResumeCommand(t *testing.T)
 	waitCalls(t, f, "pane.report_agent_session", 1)
 	f.reset()
 
-	inFlight := n.resumes.lock("w1:p2") // a report of the pane still waiting on herdr
+	inFlight := n.resumes.Lock("w1:p2") // a report of the pane still waiting on herdr
 	for _, on := range []bool{false, true} {
 		if _, err := request(t, n, "node.configure", map[string]any{"claude_live_replies": on}); err != nil {
 			t.Fatal(err)

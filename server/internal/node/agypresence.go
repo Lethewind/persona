@@ -1,19 +1,15 @@
 package node
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
-	"path/filepath"
 	"reflect"
 	"runtime"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy/panebind"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
@@ -32,39 +28,32 @@ import (
 // the presence file plus recent transcript writes by another process.
 
 // agyPresenceSource is where a herdr-core terminal's agy conversation comes from: the presence lock its agy holds open.
-const agyPresenceSource = "herdr-core:agy-presence"
+const agyPresenceSource = panebind.PresenceSource
 
 const (
 	// agyPresenceActiveWindow is how long a recent transcript write by another process treats a presence-file
 	// conversation as open when the probe cannot determine the lock state (matches the companion's cliActiveMs).
-	agyPresenceActiveWindow = time.Minute
+	agyPresenceActiveWindow = panebind.PresenceActiveWindow
 	// agyExportSettleWindow is how long after the companion finishes work on a conversation its own transcript export
 	// may still update the transcript file (matches the Antigravity companion's exportSettleTimeoutMs).
-	agyExportSettleWindow   = 15 * time.Second
-	agyPresenceProbeTimeout = 2 * time.Second
+	agyExportSettleWindow   = panebind.ExportSettleWindow
+	agyPresenceProbeTimeout = panebind.ProbeTimeout
 )
 
 // agyLockState is what the node can tell about presence/<conversation>.lock without taking flock.
-type agyLockState uint8
+type agyLockState = panebind.LockState
 
 const (
-	agyLockMissing  agyLockState = iota // presence file is missing or is a directory
-	agyLockHeld                         // kernel lock table or open-file probe indicates a holder
-	agyLockFree                         // probe completed and found no holder
-	agyLockUnknown                      // a read failed or the platform has no exit evidence
-	agyLockUnprobed                     // Windows can see the file but relies on the process table for exit evidence
+	agyLockMissing  = panebind.LockMissing  // presence file is missing or is a directory
+	agyLockHeld     = panebind.LockHeld     // kernel lock table or open-file probe indicates a holder
+	agyLockFree     = panebind.LockFree     // probe completed and found no holder
+	agyLockUnknown  = panebind.LockUnknown  // a read failed or the platform has no exit evidence
+	agyLockUnprobed = panebind.LockUnprobed // Windows can see the file but relies on the process table for exit evidence
 )
 
 // agyPresenceFile distinguishes a missing file from a failed read.
 func agyPresenceFile(path string) (os.FileInfo, agyLockState) {
-	info, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) || err == nil && info.IsDir() {
-		return nil, agyLockMissing
-	}
-	if err != nil {
-		return nil, agyLockUnknown
-	}
-	return info, agyLockUnprobed
+	return panebind.PresenceFile(path)
 }
 
 // agyPresenceOf is the conversation whose presence lock the process pid holds open, else "" (none, several, or a
@@ -126,10 +115,7 @@ var agyProcFiles = agyOpenFiles
 // conversation open, or when that cannot be told of a lock the node could read (missing or free); else state. An
 // unknown lock stays unknown, as on systems with no open-file probe at all.
 func agyBrainState(state agyLockState, path string, open map[string][]int, ok bool) agyLockState {
-	if len(open[strings.TrimSuffix(filepath.Base(path), ".lock")]) > 0 || !ok && (state == agyLockMissing || state == agyLockFree) {
-		return agyLockHeld
-	}
-	return state
+	return panebind.BrainState(state, path, open, ok)
 }
 
 // agyBrainTTL is how long a read of the agy processes' open files is reused: the session list and the checks on each
@@ -172,24 +158,14 @@ func agyBrainHolders(ctx context.Context) (map[string][]int, bool) {
 	if err != nil {
 		return nil, false
 	}
-	open := map[string][]int{}
+	var terminals []int
 	self := os.Getpid()
 	for pid, p := range procs {
-		if p.cmd != agyAgent || procUnder(procs, pid, self) || agyIsACP(pid) {
-			continue
-		}
-		files, ok := agyProcFiles(ctx, pid)
-		if !ok {
-			if !alive(pid) {
-				continue
-			}
-			return nil, false
-		}
-		for _, conversation := range agyBrainConversations(files) {
-			open[conversation] = append(open[conversation], pid)
+		if p.cmd == agyAgent && !procUnder(procs, pid, self) && !agyIsACP(pid) {
+			terminals = append(terminals, pid)
 		}
 	}
-	return open, ctx.Err() == nil
+	return panebind.ProbeBrainHolders(ctx, terminals, agyProcFiles, alive)
 }
 
 // agyIsACP: pid is an `agy acp`, a companion's agy, under this node or not (including Inbox/Guest workers started
@@ -200,72 +176,14 @@ var agyIsACP = func(pid int) bool {
 }
 
 // agyArgvIsACP reports whether argv starts an `agy acp` process after skipping known leading global flags.
-// Unknown leading flags and missing flag values fail closed so terminal invocations (e.g. `agy --settings acp`) are never skipped.
-func agyArgvIsACP(argv []string) bool {
-	for i := 1; i < len(argv); i++ {
-		arg := argv[i]
-		if arg == "--" {
-			return i+1 < len(argv) && argv[i+1] == "acp"
-		}
-		if !strings.HasPrefix(arg, "-") || arg == "-" {
-			return arg == "acp"
-		}
-		// Go's flag package accepts both -name and --name, while rejecting ---name or leading "=".
-		trimmed := arg[1:]
-		if strings.HasPrefix(trimmed, "-") {
-			trimmed = trimmed[1:]
-		}
-		if trimmed == "" || strings.HasPrefix(trimmed, "-") || strings.HasPrefix(trimmed, "=") {
-			return false
-		}
-		name, _, hasInline := strings.Cut(trimmed, "=")
-		switch name {
-		case "settings", "gemini_dir", "app_data_dir", "log-file", "add-dir", "agent",
-			"conversation", "r", "resume", "effort", "i", "prompt-interactive",
-			"input-format", "json-schema", "mode", "model", "output-format",
-			"p", "print", "prompt", "print-timeout", "project":
-			if !hasInline {
-				i++
-			}
-		case "c", "continue", "dangerously-skip-permissions", "disable-slash-commands",
-			"new-project", "remote-agent", "remote-control", "sandbox":
-		default:
-			return false
-		}
-	}
-	return false
-}
+func agyArgvIsACP(argv []string) bool { return panebind.ArgvIsACP(argv) }
 
-// procUnder: pid descends from ancestor in procs.
+// procUnder: pid descends from ancestor in procs, via a copy-free parent lookup.
 func procUnder(procs map[int]proc, pid, ancestor int) bool {
-	for range 64 {
+	return panebind.ProcUnderParent(func(pid int) (int, bool) {
 		p, ok := procs[pid]
-		if !ok || p.ppid <= 1 {
-			return false
-		}
-		if p.ppid == ancestor {
-			return true
-		}
-		pid = p.ppid
-	}
-	return false
-}
-
-// agyBrainConversations are the conversations whose brain/<uuid> directory (or a file in it) is among files.
-func agyBrainConversations(files []string) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, f := range files {
-		parts := strings.Split(filepath.ToSlash(f), "/")
-		for i := 0; i+1 < len(parts); i++ {
-			if parts[i] == "brain" && uuidRe.MatchString(parts[i+1]) && !seen[parts[i+1]] {
-				seen[parts[i+1]] = true
-				out = append(out, parts[i+1])
-				break
-			}
-		}
-	}
-	return out
+		return p.ppid, ok
+	}, pid, ancestor)
 }
 
 // agyPresenceNow is the clock for presence transcript-write windows; tests override it to avoid sleeping.
@@ -273,36 +191,14 @@ var agyPresenceNow = time.Now
 
 // agyConversationID extracts the UUID from the companion's agy-<conversation> session ID.
 func agyConversationID(id string) (string, bool) {
-	conversation, ok := strings.CutPrefix(id, agyAgent+"-")
-	if !ok || !uuidRe.MatchString(conversation) {
-		return "", false
-	}
-	return conversation, true
+	return panebind.ConversationID(id, agyAgent)
 }
 
 // agyPresenceConversation picks the conversation from a process's open files: exactly one presence/<uuid>.lock, else,
 // when it holds no presence lock at all, its only open brain/<uuid> (an agy that opened a conversation whose lock
 // another process held: agyBrainOpen above). Several of either leave it unknown.
 func agyPresenceConversation(files []string) string {
-	found, locks := "", 0
-	for _, f := range files {
-		dir, name := filepath.Split(f)
-		id, ok := strings.CutSuffix(name, ".lock")
-		if !ok || filepath.Base(filepath.Clean(dir)) != "presence" || !uuidRe.MatchString(id) {
-			continue
-		}
-		if found != "" && found != id {
-			return ""
-		}
-		found, locks = id, locks+1
-	}
-	if locks > 0 {
-		return found
-	}
-	if brain := agyBrainConversations(files); len(brain) == 1 {
-		return brain[0]
-	}
-	return ""
+	return panebind.PresenceConversation(files)
 }
 
 // agyPresenceSession is what a herdr-core terminal running agy reports about its conversation, nil when unknown.
@@ -405,113 +301,27 @@ func (n *Node) enrichAgyPresence(ctx context.Context, h host.Host, agents []host
 	return rawByPane
 }
 
-// procLocksHasDevIno reports whether a Linux /proc/locks snapshot contains a held FLOCK WRITE lock on the inode
-// identified by (major, minor, ino). Blocked waiter lines ("->") are ignored because a waiter does not hold the lock.
+// procLocksHasDevIno reports whether a Linux /proc/locks snapshot holds a held FLOCK WRITE lock on the inode.
 func procLocksHasDevIno(data []byte, major, minor uint32, ino uint64) bool {
-	for _, raw := range bytes.Split(data, []byte{'\n'}) {
-		if file, ok := procLockedFile(raw); ok && file == (lockedFile{major, minor, ino}) {
-			return true
-		}
-	}
-	return false
+	return panebind.LocksHasDevIno(data, major, minor, ino)
 }
 
 // lockedFile is a file /proc/locks names: its device's major and minor numbers and its inode.
-type lockedFile struct {
-	major, minor uint32
-	ino          uint64
-}
+type lockedFile = panebind.LockFile
 
-// procLocksHeld is every file a /proc/locks snapshot shows a held FLOCK WRITE lock on, read once for many lock files
-// (procLocksHasDevIno reads the snapshot again for each).
+// procLocksHeld is every file a /proc/locks snapshot shows a held FLOCK WRITE lock on.
 func procLocksHeld(data []byte) map[lockedFile]bool {
-	held := map[lockedFile]bool{}
-	for _, raw := range bytes.Split(data, []byte{'\n'}) {
-		if file, ok := procLockedFile(raw); ok {
-			held[file] = true
-		}
-	}
-	return held
+	return panebind.LocksHeld(data)
 }
 
-// procLockedFile is the file one /proc/locks line holds a FLOCK WRITE lock on; ok is false for any other line.
-func procLockedFile(raw []byte) (lockedFile, bool) {
-	fields := strings.Fields(string(raw))
-	// Linux fs/locks.c prints:
-	//   "<id>: FLOCK ADVISORY WRITE <pid> <major_hex>:<minor_hex>:<ino_dec> <start> <end>"
-	// Waiter lines insert "->" as fields[1], so checking fields[1] == "FLOCK" skips them.
-	if len(fields) < 8 {
-		return lockedFile{}, false
-	}
-	if !strings.HasSuffix(fields[0], ":") || fields[1] != "FLOCK" || fields[3] != "WRITE" {
-		return lockedFile{}, false
-	}
-	if _, err := strconv.ParseUint(strings.TrimSuffix(fields[0], ":"), 10, 64); err != nil {
-		return lockedFile{}, false
-	}
-	if _, err := strconv.ParseInt(fields[4], 10, 64); err != nil {
-		return lockedFile{}, false
-	}
-	parts := strings.Split(fields[5], ":")
-	if len(parts) != 3 {
-		return lockedFile{}, false
-	}
-	maj, err1 := strconv.ParseUint(parts[0], 16, 32)
-	min, err2 := strconv.ParseUint(parts[1], 16, 32)
-	inode, err3 := strconv.ParseUint(parts[2], 10, 64)
-	if err1 != nil || err2 != nil || err3 != nil {
-		return lockedFile{}, false
-	}
-	return lockedFile{uint32(maj), uint32(min), inode}, true
-}
-
-// agyTranscriptWrittenAt returns the latest modification time across a conversation's exported transcripts, or zero
-// when neither exists.
-func agyTranscriptWrittenAt(dir, conversation string) time.Time {
-	var latest time.Time
-	for _, rel := range []string{agyFullTranscriptPath, agyTranscriptPath} {
-		info, err := os.Stat(filepath.Join(dir, "brain", conversation, rel))
-		if err != nil || info.IsDir() {
-			continue
-		}
-		if mt := info.ModTime(); mt.After(latest) {
-			latest = mt
-		}
-	}
-	return latest
-}
-
-// agyPresenceHeld reports whether an agy in a terminal appears to hold conversation open under dir without acquiring
-// flock on presence/<conversation>.lock (#14561).
+// agyPresenceHeld reports whether an agy in a terminal appears to hold conversation open under dir without flock.
 func agyPresenceHeld(dir, conversation string) bool {
 	return agyPresenceHeldWith(dir, conversation, nil)
 }
 
 func agyPresenceHeldWith(dir, conversation string, companionOwns func(writtenAt, now time.Time) bool) bool {
-	if dir == "" || conversation == "" {
-		return false
-	}
-	switch agyPresenceLockProbe(filepath.Join(dir, "presence", conversation+".lock")) {
-	case agyLockMissing, agyLockFree:
-		return false
-	case agyLockHeld:
-		return true
-	case agyLockUnknown, agyLockUnprobed:
-		writtenAt := agyTranscriptWrittenAt(dir, conversation)
-		if writtenAt.IsZero() {
-			return false
-		}
-		now := agyPresenceNow()
-		if now.Sub(writtenAt) >= agyPresenceActiveWindow {
-			return false
-		}
-		if companionOwns != nil && companionOwns(writtenAt, now) {
-			return false
-		}
-		return true
-	default:
-		return false
-	}
+	return panebind.HeldWith(dir, conversation, agyTranscriptPath, agyFullTranscriptPath, agyPresenceNow(),
+		agyPresenceLockProbe, companionOwns)
 }
 
 // agyCompanionTurn tracks the node's own driving work through the Antigravity companion for one conversation so that,

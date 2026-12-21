@@ -6,69 +6,65 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
 	"runtime"
-	"strconv"
-	"strings"
-	"syscall"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/osproc"
 )
 
+// canStopClaudeWriter reports whether this platform can signal a takeover
+// writer (POSIX). The white-box takeover test reads it to skip on Windows.
 const canStopClaudeWriter = runtime.GOOS == "linux" || runtime.GOOS == "darwin"
 
-type claudeTakeoverWriter struct {
-	pid                  int
-	start, entrypoint    string
-	interactive, matches bool
+// claudeTakeoverWriter is the node name for the sink's identified writer; the
+// scan, identity, stop and wait-loop behaviour lives in agentexec/claude.
+type claudeTakeoverWriter = claude.TakeoverWriter
+
+// takeoverWriterPort adapts the node/OS process primitives to
+// claude.TakeoverWriterPort. Every call reads the current node package helper
+// (including the test-overridable sleepCtx function variable).
+type takeoverWriterPort struct{}
+
+func (takeoverWriterPort) StopSupported() bool { return canStopClaudeWriter }
+func (takeoverWriterPort) Alive(pid int) bool  { return osproc.Alive(pid) }
+func (takeoverWriterPort) AliveMine(pid int) bool {
+	return osproc.AliveMine(pid)
 }
 
-// Read the selected profile's registry afresh. The usual discovery scan ignores PIDs the node cannot signal;
-// takeover needs to distinguish those from a stopped session. Neither a missing start mark nor an unreadable
-// registry proves it is safe to start a second writer.
+func (takeoverWriterPort) ReadProcess(path string) (claude.TakeoverProcess, error) {
+	c, err := readClaudeTakeoverProcess(path)
+	if err != nil {
+		return claude.TakeoverProcess{}, err
+	}
+	return claude.NewTakeoverProcess(c.SessionID, c.Entrypoint, c.Spare, c.ParkedJobID,
+		c.Kind, c.ProcStart, c.StartedAt), nil
+}
+
+func (takeoverWriterPort) StartMark(pid int) string { return procStartMark(pid) }
+func (takeoverWriterPort) ProcGone(pid int, start string) bool {
+	return procGone(pid, start)
+}
+func (takeoverWriterPort) FileStart(procStart string) string { return claudeFileStart(procStart) }
+func (takeoverWriterPort) ProcessArgv(pid int) ([]string, error) {
+	return processArgv(pid)
+}
+func (takeoverWriterPort) IsClaudeCmd(argv []string) bool { return isClaudeCmd(argv) }
+func (takeoverWriterPort) SameProcess(pid int, start string) bool {
+	return sameProcess(pid, start)
+}
+func (takeoverWriterPort) Sleep(ctx context.Context, d time.Duration) bool {
+	return sleepCtx(ctx, d)
+}
+
+// claudeWriterIn reads the selected profile's registry afresh through the sink
+// scan. A duplicate writer is the node's fork_only refusal.
 func claudeWriterIn(id, profile string) (claudeTakeoverWriter, error) {
-	var writer claudeTakeoverWriter
-	dir := filepath.Join(profile, "sessions")
-	files, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return writer, err
+	writer, err := claude.ScanTakeoverWriters(id, profile, takeoverWriterPort{})
+	if errors.Is(err, claude.ErrTakeoverForkOnly) {
+		return writer, claudeTakeoverRefusal("fork_only")
 	}
-	for _, file := range files {
-		name, ok := strings.CutSuffix(file.Name(), ".json")
-		if !ok || !file.Type().IsRegular() {
-			continue
-		}
-		pid, err := strconv.Atoi(name)
-		if err != nil || pid <= 1 || !osproc.Alive(pid) {
-			continue
-		}
-		c, err := readClaudeTakeoverProcess(filepath.Join(dir, file.Name()))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return writer, err
-		}
-		if c.SessionID != id {
-			continue
-		}
-		start := procStartMark(pid)
-		if fileStart := claudeFileStart(c.ProcStart); fileStart != "" && start != "" && fileStart != start {
-			continue
-		}
-		if start == "" && (runtime.GOOS == "linux" && procGone(pid, "") || !osproc.Alive(pid)) {
-			continue
-		}
-		if writer.pid != 0 {
-			return writer, claudeTakeoverRefusal("fork_only")
-		}
-		writer = claudeTakeoverWriter{pid: pid, start: start, entrypoint: c.Entrypoint,
-			interactive: !c.Spare && c.ParkedJobID == "" && (c.Kind == "" || c.Kind == "interactive"),
-			matches:     claudeWriterStartedAs(c, start)}
-	}
-	return writer, nil
+	return writer, err
 }
 
 func readClaudeTakeoverProcess(path string) (claudeProc, error) {
@@ -86,69 +82,35 @@ func claudeWriterStartedAs(c claudeProc, start string) bool {
 	return claude.WriterStartMatches(start, claudeFileStart(c.ProcStart), c.StartedAt)
 }
 
-func (w claudeTakeoverWriter) canStop() bool {
-	if !canStopClaudeWriter || !w.interactive || !w.matches || w.entrypoint != "cli" || w.pid == os.Getpid() || !osproc.AliveMine(w.pid) {
-		return false
-	}
-	argv, err := processArgv(w.pid)
-	return err == nil && isClaudeCmd(argv) && sameProcess(w.pid, w.start)
+func canStopClaudeTakeoverWriter(w claudeTakeoverWriter) bool {
+	return w.CanStop(takeoverWriterPort{})
 }
 
-func (w claudeTakeoverWriter) gone() bool {
-	if procGone(w.pid, w.start) && (runtime.GOOS == "linux" || !osproc.Alive(w.pid)) {
-		return true
-	}
-	mark := procStartMark(w.pid)
-	return w.start != "" && mark != "" && w.start != mark
+func goneClaudeTakeoverWriter(w claudeTakeoverWriter) bool {
+	return w.Gone(takeoverWriterPort{})
 }
 
-func (w claudeTakeoverWriter) fillResume(r *resumed) {
-	if w.pid == 0 {
+// fillClaudeTakeoverResume carries the approved writer's launch model/mode into
+// the resume plan, matching the first-non-empty composition.
+func fillClaudeTakeoverResume(w claudeTakeoverWriter, r *resumed) {
+	model, mode, ok := w.ResumeOverrides(takeoverWriterPort{})
+	if !ok {
 		return
 	}
-	argv, err := processArgv(w.pid)
-	if err != nil || !sameProcess(w.pid, w.start) {
-		return
-	}
-	model, mode := claude.ResumeArgvOverrides(argv)
 	r.execution.Model = firstNonEmpty(r.execution.Model, model)
 	r.mode = firstNonEmpty(r.mode, mode)
 }
 
-func (w claudeTakeoverWriter) stop(ctx context.Context, id, profile string) error {
-	// Go uses a pidfd where supported. Take the handle before rechecking the registry and process identity, so a
-	// reused PID cannot redirect the signal. On macOS the exact identity is checked up to the signal syscall.
-	p, err := os.FindProcess(w.pid)
-	if err != nil {
-		if w.gone() {
-			return nil
-		}
+// stopClaudeTakeoverWriter runs the sink stop/wait loop and maps its sentinel
+// outcomes back to the node's coded takeover refusals.
+func stopClaudeTakeoverWriter(w claudeTakeoverWriter, ctx context.Context, id, profile string) error {
+	err := w.Stop(ctx, id, profile, takeoverWriterPort{}, takeoverExitWait)
+	switch {
+	case errors.Is(err, claude.ErrTakeoverForkOnly):
 		return claudeTakeoverRefusal("fork_only")
-	}
-	defer p.Release()
-	current, err := claudeWriterIn(id, profile)
-	if err != nil {
-		return claudeTakeoverRefusal("fork_only")
-	}
-	if current.pid == 0 && w.gone() {
-		return nil
-	}
-	if current != w || !w.canStop() {
+	case errors.Is(err, claude.ErrTakeoverChanged):
 		return claudeTakeoverRefusal("changed")
-	}
-	if err := ctx.Err(); err != nil {
+	default:
 		return err
 	}
-	// Signal this process only. The shell, other sessions and the desktop app keep running.
-	if err := p.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		return claudeTakeoverRefusal("fork_only")
-	}
-	wait, cancel := context.WithTimeout(ctx, takeoverExitWait)
-	defer cancel()
-	for !w.gone() {
-		if !sleepCtx(wait, 100*time.Millisecond) {
-			return claudeTakeoverRefusal("fork_only")
-		}
-	}
-	return nil
 }

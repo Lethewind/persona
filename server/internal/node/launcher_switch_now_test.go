@@ -1,3 +1,5 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
@@ -10,13 +12,6 @@ import (
 
 // The assistant's agent_switch (#5973): session.send with switch_now carries the switch it just picked out with the
 // message now, or refuses the message with nothing typed and drops the switch (launcher_switch.go switchNowReady).
-
-// tellNow is the assistant's message to sidA with switch_now (apply_switch left out: switch_now implies it).
-func tellNow(t *testing.T, n *Node, id, text string) error {
-	t.Helper()
-	_, err := request(t, n, "session.send", map[string]any{"session_id": id, "text": text, "switch_now": true})
-	return err
-}
 
 // An idle agent is quit and resumed on the launcher picked, and the message goes to it there, as the user's would.
 func TestSwitchNowCarriesTheSwitchOut(t *testing.T) {

@@ -56,10 +56,10 @@ func admitJoinDir(ctx context.Context, dir, database string, lang i18n.Lang) err
 		if err := admitManagerChanges(dir, lang); err != nil {
 			return err
 		}
-		if _, err := managerconf.ReadFile(filepath.Join(dir, assistant.ManagerFile)); err != nil {
+		if _, err := managerconf.ReadFile(filepath.Join(dir, managerconf.File)); err != nil {
 			return ConfigError{err}
 		}
-		if old, err := assistant.ReadManagerConfig(dir); err == nil && old.DatabaseURL != database {
+		if old, err := managerconf.ReadManagerConfig(dir); err == nil && old.DatabaseURL != database {
 			if err := checkManagerDatabase(ctx, dir, old.DatabaseURL, lang); err != nil {
 				return err
 			}

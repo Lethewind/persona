@@ -175,7 +175,7 @@ func (h *Hub) previewSNIMatch(serverName string) bool {
 	if domain == "" {
 		return false
 	}
-	label, matched := previewHostLabel(serverName, domain)
+	label, matched := previeworigin.HostLabel(serverName, domain)
 	return matched && label != ""
 }
 
@@ -565,7 +565,7 @@ func (h *Hub) previewDispatcher(next http.Handler) http.Handler {
 		h.servePreviewHost(w, r, domain)
 	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, matched := previewHostLabel(r.Host, domain); !matched {
+		if _, matched := previeworigin.HostLabel(r.Host, domain); !matched {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -593,7 +593,7 @@ func (h *Hub) servePreviewHost(w http.ResponseWriter, r *http.Request, domain st
 		}
 	}
 
-	label, _ := previewHostLabel(r.Host, domain)
+	label, _ := previeworigin.HostLabel(r.Host, domain)
 	if label == "" {
 		h.writePreviewNotFound(w, "")
 		return
@@ -627,19 +627,6 @@ func (h *Hub) writePreviewNotFound(w http.ResponseWriter, extraAncestor string) 
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Security-Policy", previeworigin.CSPFrameAncestors(h.previewFrameAncestors(extraAncestor)))
 	writeErrCode(w, http.StatusNotFound, "not_found", errors.New("not found"))
-}
-
-func setPreviewSessionCookie(w http.ResponseWriter, value string, maxAge int) {
-	http.SetCookie(w, &http.Cookie{
-		Name:        previewCookieName,
-		Value:       value,
-		Path:        "/",
-		MaxAge:      maxAge,
-		HttpOnly:    true,
-		Secure:      true,
-		SameSite:    http.SameSiteNoneMode,
-		Partitioned: true,
-	})
 }
 
 func (h *Hub) servePreviewAuth(w http.ResponseWriter, r *http.Request, label string) {
@@ -696,7 +683,7 @@ func (h *Hub) servePreviewAuth(w http.ResponseWriter, r *http.Request, label str
 		return
 	}
 	w.Header().Set("Content-Security-Policy", previeworigin.CSPFrameAncestors(h.previewFrameAncestors(entry.ancestor)))
-	setPreviewSessionCookie(w, sealed, int(previewSessionTTL.Seconds()))
+	previeworigin.SetSessionCookie(w, sealed, int(previewSessionTTL.Seconds()))
 	w.Header().Set("Location", entry.path)
 	w.WriteHeader(http.StatusFound)
 }
@@ -709,12 +696,12 @@ func (h *Hub) servePreviewProxy(w http.ResponseWriter, r *http.Request, label st
 	}
 	sess, ok := h.openPreviewSession(cookies[0].Value, label)
 	if !ok {
-		setPreviewSessionCookie(w, "", -1)
+		previeworigin.SetSessionCookie(w, "", -1)
 		h.writePreviewUnreachable(w, r, http.StatusUnauthorized, "auth_failed", "")
 		return
 	}
 	if sess.DeviceID == "" && h.sourceOf(r) == sourcePublic {
-		setPreviewSessionCookie(w, "", -1)
+		previeworigin.SetSessionCookie(w, "", -1)
 		h.writePreviewUnreachable(w, r, http.StatusForbidden, "auth_failed", sess.Ancestor)
 		return
 	}
@@ -724,7 +711,7 @@ func (h *Hub) servePreviewProxy(w http.ResponseWriter, r *http.Request, label st
 		return
 	}
 	if !valid {
-		setPreviewSessionCookie(w, "", -1)
+		previeworigin.SetSessionCookie(w, "", -1)
 		h.writePreviewUnreachable(w, r, http.StatusUnauthorized, "auth_failed", sess.Ancestor)
 		return
 	}
@@ -821,7 +808,7 @@ func (h *Hub) servePreviewProxy(w http.ResponseWriter, r *http.Request, label st
 			}
 			if errors.Is(err, context.Canceled) {
 				if sess.DeviceID != "" && h.isDeviceRevoked(sess.DeviceID) {
-					setPreviewSessionCookie(rw, "", -1)
+					previeworigin.SetSessionCookie(rw, "", -1)
 					h.writePreviewUnreachable(rw, req, http.StatusUnauthorized, "auth_failed", sess.Ancestor)
 				}
 				return

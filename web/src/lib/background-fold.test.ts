@@ -36,4 +36,15 @@ describe("foldsBackgroundRounds", () => {
   it("a leader id equal to the main does not break the main case", () => {
     expect(foldsBackgroundRounds("main", assistant({ main: "main", leaders: ["main"] }))).toBe(true);
   });
+
+  it("honors core/message.background-activity placement visibility over main_background_folded and falls back when absent (#36137)", () => {
+    const expandedInfo = assistant({ main: "main", leaders: ["lead-1"], main_background_folded: false });
+    const foldedInfo = assistant({ main: "main", leaders: ["lead-1"], main_background_folded: true });
+    expect(foldsBackgroundRounds("main", expandedInfo, true)).toBe(true);
+    expect(foldsBackgroundRounds("lead-1", foldedInfo, false)).toBe(false);
+    expect(foldsBackgroundRounds("main", foldedInfo, false)).toBe(false);
+    expect(foldsBackgroundRounds("side", foldedInfo, true)).toBe(false);
+    expect(foldsBackgroundRounds("main", expandedInfo, undefined)).toBe(false);
+    expect(foldsBackgroundRounds("main", foldedInfo, undefined)).toBe(true);
+  });
 });

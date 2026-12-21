@@ -21,19 +21,8 @@ import {
   type SidebarRowDisplayKey,
 } from "../../../lib/sidebar-display";
 import { useSidebarIconMode } from "../../../lib/sidebar-icons";
-import {
-  addPageGroup,
-  arrangeSections,
-  movePage,
-  pageKey as canonicalPageKey,
-  readSidebarOmitted,
-  removePageGroup,
-  renamePageGroup,
-  placePage,
-  sidebarPageEnabled,
-  useSidebarOmitted,
-  type SidebarPrefs,
-} from "../../../lib/sidebar-pages";
+import { arrangeSections, pageKey as canonicalPageKey, readSidebarOmitted, removePageGroup, placePage, sidebarPageEnabled, useSidebarOmitted, type SidebarPrefs } from "../../../lib/sidebar-pages";
+import { addPageGroup, movePage, renamePageGroup } from "../../../lib/sidebar-page-more";
 import { useLoadedStarredCount, useStarredSetting } from "../../../lib/starred-summary";
 import { patchSidebarVisibility } from "../../../lib/start-page";
 import { useStore } from "../../../lib/store";

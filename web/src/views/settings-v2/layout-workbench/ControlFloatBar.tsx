@@ -323,7 +323,7 @@ export function ControlFloatBar({ controller, effectiveScale }: ControlFloatBarP
                     : handleVisibilityChange(floatResolvedRegion.region, floatResolvedItem, mode)
                 }
               >
-                {visibilityLabelFor(floatResolvedRegion.region, mode)}
+                {visibilityLabelFor(floatResolvedRegion.region, mode, floatResolvedItem.item.id)}
               </button>
             );
           })}

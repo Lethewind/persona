@@ -15,6 +15,15 @@ type managerField struct {
 	feature featurechannel.Feature
 }
 
+// retiredSettingNames are setting keys this version still decodes from stored profile JSON (and old
+// clients may still send) but that no longer back a registered feature choice. Their behavior
+// graduated to the default, so the key is ignored by the decision rather than reported as settings/
+// spec drift. Keep this set explicit: any other leftover name still means the settings and
+// spec/features.yaml disagree (#35466, Phase 3B of #28869).
+var retiredSettingNames = map[string]struct{}{
+	"hide_leader_view_bar": {},
+}
+
 // FromSettings is what every registered feature is for a manager on channel c that runs modules, whose owner chose
 // the Labs choices in labs and the settings in r, and which keeps the previous behaviors r lists (an id this version
 // does not register is passed over). A field that stores no registered feature's choice, or a feature
@@ -41,7 +50,14 @@ func FromSettings(c featurechannel.Channel, labs assistantwire.UILabs, r Record,
 		}
 		delete(all, field.name)
 	}
+	// Auxiliary Labs choices refine a registered feature but are not feature choices, so they never drive the registry.
+	for name := range auxiliaryLabFields {
+		delete(all, name)
+	}
 	for name := range all {
+		if _, retired := retiredSettingNames[name]; retired {
+			continue
+		}
 		defect.Raise("featurechanneladapt.FromSettings", "a setting that stores no registered feature's choice: "+name)
 	}
 	return featurechannel.Decide(featurechannel.RegistryAll(), choices)
@@ -79,3 +95,7 @@ func toggle(on bool) featurechannel.Toggle {
 	}
 	return featurechannel.ToggleOff()
 }
+
+// auxiliaryLabFields lists UILabs choices that refine a registered feature but are not feature choices; they still
+// round-trip through the profile and persona_settings, just not the channel registry.
+var auxiliaryLabFields = map[string]struct{}{"sidebar_derived_click_popover": {}}

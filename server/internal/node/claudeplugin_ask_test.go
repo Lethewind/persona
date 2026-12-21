@@ -1,3 +1,5 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
@@ -10,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/screen"
 )
 
 const askPlugin = "persona@persona"
@@ -35,72 +36,6 @@ func askScreen(question, body string, cursor int, choices ...string) string {
 
 func theAsk() string {
 	return askScreen("Turn on the plugin persona@persona?", pluginAskBody, 1, "Not now", "Turn it on")
-}
-
-func askKeys(text string) []string { return pluginAskKeys(screen.ParseDialog(text), askPlugin) }
-
-// Only Claude Code's own question about this build's plugin, word for word, is answered: "Turn it on", with the keys
-// a card's answer would send.
-func TestPluginAskKeysOnlyThatQuestion(t *testing.T) {
-	if got := askKeys(theAsk()); !slices.Equal(got, []string{"2"}) {
-		t.Fatalf("the question: keys %v, dialog %+v", got, screen.ParseDialog(theAsk()))
-	}
-	// A narrow pane wraps the sentence; the cursor may be on either choice; a header may not be drawn.
-	wrapped := askScreen("Turn on the plugin persona@persona?",
-		"It was installed while this session was open. This reloads\nyour plugins, as /reload-plugins\ndoes.", 2, "Not now", "Turn it on")
-	noHeader := strings.Replace(theAsk(), " ☐ Plugins\n", "", 1)
-	noChat := strings.Replace(theAsk(), "  3. Chat about this\n", "", 1)
-	for name, text := range map[string]string{"wrapped": wrapped, "no header": noHeader, "no chat row": noChat} {
-		if got := askKeys(text); !slices.Equal(got, []string{"2"}) {
-			t.Fatalf("%s: keys %v", name, got)
-		}
-	}
-
-	notIt := map[string]string{
-		"another plugin": askScreen("Turn on the plugin other@persona?", pluginAskBody, 1, "Not now", "Turn it on"),
-		"same name, another marketplace": askScreen("Turn on the plugin persona@elsewhere?", pluginAskBody, 1,
-			"Not now", "Turn it on"),
-		"two plugins": askScreen("Turn on the plugins persona@persona, other@persona?",
-			"They were installed while this session was open. This reloads your plugins, as /reload-plugins does.", 1,
-			"Not now", "Turn them on"),
-		"updates another along": askScreen("Turn on the plugin persona@persona?",
-			"It was installed while this session was open. Turning it on also updates other@persona. This reloads your plugins, as /reload-plugins does.",
-			1, "Not now", "Turn it on"),
-		"other words": askScreen("Turn on the plugin persona@persona?",
-			"It was installed while this session was open. This reloads your plugins.", 1, "Not now", "Turn it on"),
-		"choices swapped":    askScreen("Turn on the plugin persona@persona?", pluginAskBody, 1, "Turn it on", "Not now"),
-		"other choices":      askScreen("Turn on the plugin persona@persona?", pluginAskBody, 1, "Yes", "No"),
-		"a free-text choice": askScreen("Turn on the plugin persona@persona?", pluginAskBody, 1, "Not now", "Turn it on", "Type something."),
-		"another header":     strings.Replace(theAsk(), "☐ Plugins", "☐ Deploy", 1),
-		"no cursor":          askScreen("Turn on the plugin persona@persona?", pluginAskBody, 0, "Not now", "Turn it on"),
-		// An Agent's own AskUserQuestion with the same choices asks something else.
-		"an Agent's question": askScreen("Turn on the new deploy hook?", pluginAskBody, 1, "Not now", "Turn it on"),
-		// The words in the conversation above a permission prompt: the dialog is the prompt.
-		"quoted above a prompt": "Claude Code asked: Turn on the plugin persona@persona?\n" + pluginAskBody + "\n" +
-			screenFixtureText("permission"),
-		// Only the conversation: no dialog.
-		"no dialog": "> Turn on the plugin persona@persona?\n  " + pluginAskBody + "\n\n  1. Not now\n  2. Turn it on\n",
-	}
-	for name, text := range notIt {
-		if got := askKeys(text); got != nil {
-			t.Errorf("%s: answered with %v", name, got)
-		}
-	}
-	if got := pluginAskKeys(screen.ParseDialog(theAsk()), ""); got != nil {
-		t.Fatalf("a node carrying no plugin answered: %v", got)
-	}
-	for _, name := range []string{"claude-2.1.316-questions-single-100.txt", "claude-2.1.316-danger-rm-120.txt",
-		"claude-2.1.312-trust-162.txt"} {
-		if got := askKeys(screenFixture(t, name)); got != nil {
-			t.Errorf("%s: answered with %v", name, got)
-		}
-	}
-}
-
-// screenFixtureText is a permission prompt drawn under conversation rows.
-func screenFixtureText(string) string {
-	return "────────────────────────────────────────────────\n Bash command\n\n   git push origin main\n   Push the release commit\n\n" +
-		" Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for git push commands in /code/app\n   3. No, and tell Claude what to do differently (esc)"
 }
 
 // fakeAskKeeper is the resident keeper as the answer sees it: this build's plugin id and what Owns says for each

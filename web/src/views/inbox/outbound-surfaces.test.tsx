@@ -55,7 +55,8 @@ vi.mock("../../lib/translate", () => ({
 import { t } from "../../i18n";
 import { ApiError } from "../../lib/api";
 import { getFeedState, type FeedItem } from "../../lib/feed";
-import { getInbox, reloadInbox, resetInboxForTests, type InboxItem } from "../../lib/inbox";
+import { reloadInbox, resetInboxForTests, type InboxItem } from "../../lib/inbox";
+import { getInbox } from "../../lib/inbox-more";
 import { noteConversation, noteRoutedConversation, resetManagerChoice, settleRosterDefault } from "../../lib/manager-choice";
 import { getState } from "../../lib/store";
 import type { SenderOption } from "../../lib/types";

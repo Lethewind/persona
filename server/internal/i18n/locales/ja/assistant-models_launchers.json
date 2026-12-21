@@ -59,6 +59,7 @@
   "role_optional": "選択可能なモデル",
   "err_scope_none": "{provider} は Persona サーバーのみで使われ、どのコンピューターにもキーを渡しません。設定 › モデルプロバイダーで「コンピューター」を変更するか、別のプロバイダーを選んでください",
   "err_scope_machine": "{provider} は {machine} では使えるように設定されていません。設定 › モデルプロバイダーでこのコンピューターを「コンピューター」に追加するか、別のプロバイダーを選んでください",
+  "err_scope_loopback": "{provider} は {machine} に配布されていません。そこで使えるアドレスがループバックアドレス {url} だけで、Persona サーバー自身のコンピューターからしか届きません。そのコンピューターから届くリモートの Base URL（remote_base_url）をプロバイダーに設定するか、別のプロバイダーを選んでください",
   "err_own_service": "{machine} にはすでに独自の {harness} サービスがあり、{provider} はそうしたコンピューターを対象外にしています。「コンピューター」で「サインイン済みのコンピューターでも使う」をオンにするか、別のプロバイダーを選んでください",
   "err_pull_unknown": "{provider} はもう Persona のモデルプロバイダーではありません",
   "err_share": "「コンピューター」は all、selected、none のいずれかです",

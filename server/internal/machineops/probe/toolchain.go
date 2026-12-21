@@ -70,6 +70,7 @@ var coreToolchainSpecs = []toolchainSpec{
 	{id: "docker", category: "core", cmds: []string{"docker"}, args: []string{"--version"}},
 	{id: "pg_dump", category: "core", cmds: []string{"pg_dump"}, args: []string{"--version"}},
 	{id: "psql", category: "core", cmds: []string{"psql"}, args: []string{"--version"}},
+	{id: "swift", category: "core", cmds: []string{"swift"}, args: []string{"--version"}},
 }
 
 var agentToolchainSpecs = []toolchainSpec{
@@ -82,6 +83,7 @@ var agentToolchainSpecs = []toolchainSpec{
 var toolchainMacShims = map[string]bool{
 	"git":     true,
 	"python3": true,
+	"swift":   true,
 }
 
 type toolchainDeps struct {

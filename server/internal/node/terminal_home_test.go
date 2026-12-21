@@ -106,13 +106,11 @@ func TestTerminalControlGivesThePaneItsSizeBack(t *testing.T) {
 	if len(got) < 3 || got[len(got)-2] != homeResize || got[len(got)-1] != "released" {
 		t.Fatalf("herdr got %q, want the resize to 189×52 right before the release", got)
 	}
-	if !stream.isLeaving() {
+	if !stream.IsLeaving() {
 		t.Fatal("the control did not begin leaving")
 	}
 	waitFor(t, "the last frame's timer", func() bool {
-		stream.mu.Lock()
-		defer stream.mu.Unlock()
-		return time.Since(stream.lease) >= 30*time.Millisecond
+		return stream.LeaseAge() >= 30*time.Millisecond
 	})
 	if k := countFrames(events()); k != 2 {
 		t.Fatalf("%d frames went to the hub, want 2 (none after letting go)", k)

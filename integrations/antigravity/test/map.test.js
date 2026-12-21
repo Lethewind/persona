@@ -2095,4 +2095,26 @@ describe('antigravity transcript and tool mapping', () => {
       },
     )
   })
+
+  it('reserves the content sub-slot before tool_calls so late content never shifts tool_use item IDs (#35572)', () => {
+    const base = {
+      step_index: 0,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: '2026-12-10T10:00:00Z',
+      tool_calls: [{ name: 'view_file', args: { AbsolutePath: '/repo/a.go' } }],
+    }
+    const withoutText = stepsToItems([base]).items
+    const withText = stepsToItems([{ ...base, content: 'Inspecting a.go' }]).items
+    assert.deepEqual(withoutText.map((it) => [it.kind, it.id.slice(it.id.indexOf('#'))]), [['tool_use', '#1']])
+    assert.deepEqual(withText.map((it) => [it.kind, it.id.slice(it.id.indexOf('#'))]), [['text', '#0'], ['tool_use', '#1']])
+    assert.equal(withText[1].id, withoutText[0].id)
+
+    const thinkOnly = stepsToItems([{ ...base, thinking: 'Check a.go' }]).items
+    const thinkAndText = stepsToItems([{ ...base, thinking: 'Check a.go', content: 'Inspecting a.go' }]).items
+    assert.deepEqual(thinkOnly.map((it) => [it.kind, it.id.slice(it.id.indexOf('#'))]), [['thinking', '#0'], ['tool_use', '#2']])
+    assert.deepEqual(thinkAndText.map((it) => [it.kind, it.id.slice(it.id.indexOf('#'))]), [['thinking', '#0'], ['text', '#1'], ['tool_use', '#2']])
+    assert.equal(thinkAndText[2].id, thinkOnly[1].id)
+  })
 })

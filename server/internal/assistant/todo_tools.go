@@ -129,17 +129,15 @@ func (s *Service) toolTodoListFor(ctx context.Context, self string, args json.Ra
 		project = slug
 	}
 
-	var list []Todo
-	s.todos.mu.RLock()
-	for _, t := range s.todos.todos {
-		list = append(list, formatOwnedTodo(copyTodoLocked(t)))
+	list, err := projectBookRows(ctx, &s.todos, nil, func(t *Todo) bool {
+		return !(status == "open" && t.DoneAt != nil && t.StartError == "" || status == "done" && t.DoneAt == nil) &&
+			(project == "" || t.Project == project) && (waitingKind == "" || t.WaitingKind == waitingKind) &&
+			(kind == "" || (kind == db.KindConcern) == t.isConcern())
+	}, formatOwnedTodo)
+	if err != nil {
+		return "", err
 	}
-	s.todos.mu.RUnlock()
 	list = slices.DeleteFunc(list, func(t Todo) bool {
-		done := t.DoneAt != nil
-		if status == "open" && done && t.StartError == "" || status == "done" && !done {
-			return true
-		}
 		by, hasDue := t.dueBy(loc)
 		if (!before.IsZero() || !after.IsZero()) && !hasDue || !before.IsZero() && by.After(before) || !after.IsZero() && by.Before(after) {
 			return true
@@ -150,16 +148,7 @@ func (s *Service) toolTodoListFor(ctx context.Context, self string, args json.Ra
 		if a.WithAgents != nil && *a.WithAgents != todoHasAgents(t) {
 			return true
 		}
-		if project != "" && t.Project != project {
-			return true
-		}
-		if kind == db.KindConcern && !t.isConcern() || kind == "todo" && t.isConcern() {
-			return true
-		}
 		if convID != "" && !s.todoMatchesConversation(ctx, t, convID) {
-			return true
-		}
-		if waitingKind != "" && t.WaitingKind != waitingKind {
 			return true
 		}
 		return q != "" && !strings.Contains(strings.ToLower(t.Title+"\n"+t.Notes), q)
@@ -185,11 +174,10 @@ func (s *Service) toolTodoListFor(ctx context.Context, self string, args json.Ra
 }
 
 func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
-	t, err := s.toolTodoArg(args)
+	t, err := s.toolTodoArg(ctx, args)
 	if err != nil {
 		return "", err
 	}
-	t = formatTodo(t)
 	now, loc := time.Now(), s.location(ctx)
 	var b strings.Builder
 	b.WriteString(todoLine(t, now, loc) + "\n")
@@ -317,7 +305,7 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 		b.WriteString("For explicit owner cancellation, its supervisor may use task_review verdict=cancelled with owner_cancel_decision_id from this follow-up and a note; it must also supervise the sources. This records owner abandonment on each source finding without completion. Otherwise the parent to-do's supervisor must dispose of each received finding with task_review verdict=findings and findings_review (for example, owner_drop_decision_id).\n")
 	}
 	if t.Supervision != nil {
-		if report := t.Supervision.Investigation; report != nil {
+		if report := t.Supervision.Investigation; !report.unreportedEmpty() {
 			body, err := json.Marshal(report)
 			if err != nil {
 				return "", err
@@ -637,7 +625,10 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", fmt.Errorf("arguments: %w", err)
 	}
-	t, ok := s.todoNow(strings.TrimSpace(a.ID))
+	t, ok, readErr := s.todo(ctx, strings.TrimSpace(a.ID))
+	if readErr != nil {
+		return "", readErr
+	}
 	if !ok {
 		return "", fmt.Errorf("no to-do %q: todo_list has their ids", a.ID)
 	}
@@ -852,7 +843,7 @@ func (s *Service) toolTodoDone(ctx context.Context, machine, self, name string, 
 			return s.reopenAndResumeTodo(ctx, machine, self, req)
 		}
 	}
-	t, err := s.toolTodoArg(args)
+	t, err := s.toolTodoArg(ctx, args)
 	if err != nil {
 		return "", err
 	}
@@ -1013,14 +1004,17 @@ func todoNotAllowed(outcome string, err error) (string, error) {
 // ---- helpers ----
 
 // toolTodoArg is the todo the arguments' id names.
-func (s *Service) toolTodoArg(args json.RawMessage) (Todo, error) {
+func (s *Service) toolTodoArg(ctx context.Context, args json.RawMessage) (Todo, error) {
 	var a struct {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return Todo{}, fmt.Errorf("arguments: %w", err)
 	}
-	t, ok := s.todoNow(strings.TrimSpace(a.ID))
+	t, ok, err := s.todo(ctx, strings.TrimSpace(a.ID))
+	if err != nil {
+		return Todo{}, err
+	}
 	if !ok {
 		return Todo{}, fmt.Errorf("no to-do %q: todo_list has their ids", a.ID)
 	}

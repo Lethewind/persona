@@ -22,7 +22,7 @@ const narration = (seq: number): Item => ({ ...answer(seq, "Checking."), narrati
 const call = (seq: number, name: string, tool_input: Record<string, unknown> = {}): Item => ({ id: `t${seq}#0`, seq, role: "assistant", kind: "tool_use", tool_use_id: `call${seq}`, tool_name: name, tool_input });
 const result = (seq: number, use: Item, text = "ok", is_error = false): Item => ({ id: `r${seq}#0`, seq, role: "user", kind: "tool_result", tool_use_id: use.tool_use_id, text, is_error });
 
-const on = { background: true, foldRoutineRelayReplies: true };
+const on = { background: true };
 const kinds = (lines: ChatLine[]) => lines.map((l) => l.kind);
 const users = (lines: ChatLine[]) => lines.flatMap((l) => l.kind === "segment" ? [l.seg.user] : l.kind === "supervision" ? l.lines.flatMap((c) => c.kind === "segment" ? [c.seg.user] : []) : []);
 
@@ -70,24 +70,35 @@ describe("background rounds in the main conversation", () => {
     expect(kinds(chatLines([notice, tell, result(3, tell)], on))).toEqual(["segment"]);
   });
 
-  it("shows final replies from scheduled runs under the default fold setting", () => {
+  it("folds scheduled runs under the default fold but keeps their final reply replayable", () => {
     for (const input of [scheduled(1, "daily"), scheduled(1, "once")]) {
       const reply = answer(2, "The new release is ready.");
       const [line] = chatLines([input, reply], on);
-      expect(line.kind === "segment" && line.seg.answer).toEqual(reply);
-      expect(users([line])[0]?.promptHidden).toBe(input.injected ? true : undefined);
+      // Phase 3B converges main and direction conversations onto one default fold: the scheduled round collapses into
+      // the background group, while its substantive reply stays inside the group and is reachable when expanded.
+      expect(line.kind).toBe("supervision");
+      expect(line.kind === "supervision" && line.foldCategory).toBe("patrol");
+      expect(line.kind === "supervision" && line.lines.flatMap((child) => child.kind === "segment" ? [child.seg.answer] : [])).toContainEqual(reply);
+      expect(users([line])[0]?.promptHidden).toBe(true);
     }
   });
 
-  it.each([undefined, false, true])("uses only an explicit opt-in for a nonempty relay reply (%s)", (preference) => {
+  it("folds a nonempty routine relay reply by default; background off keeps it visible", () => {
     const reply = answer(2, "The delegated check finished.");
     const items = [relayed(1), reply];
-    const [line] = chatLines(items, { background: true, foldRoutineRelayReplies: preference });
-    expect(line.kind).toBe(preference === true ? "supervision" : "segment");
-    expect(kinds(chatLines(items, { background: false, foldRoutineRelayReplies: preference }))).toEqual(["segment"]);
+    const [line] = chatLines(items, { background: true });
+    expect(line.kind).toBe("supervision");
+    expect(kinds(chatLines(items, { background: false }))).toEqual(["segment"]);
     const direct = answer(4, "Here is your requested result.");
-    const withPendingRelay = chatLines([...items, mine(3), direct, relayed(5)], { background: true, foldRoutineRelayReplies: preference });
+    const withPendingRelay = chatLines([...items, mine(3), direct, relayed(5)], { background: true });
     expect(withPendingRelay.some((l) => l.kind === "segment" && l.seg.answer === direct)).toBe(true);
+  });
+
+  it("also folds a routine relay on the older main path (push grading off), since relay folding is now default", () => {
+    const reply = answer(2, "The delegated check finished.");
+    // Main + background + pushGrading off: the full-caliber category set stays off, but a routine conversation
+    // relay is still a quiet background round and collapses via the long-standing relay path.
+    expect(kinds(chatLines([relayed(1), reply], { background: true, main: true, pushGrading: false }))).toEqual(["supervision"]);
   });
 
   it("keeps the latest failed or blocked reply visible without opening older routine replies", () => {
@@ -131,9 +142,11 @@ describe("background rounds in the main conversation", () => {
     const [line] = chatLines([relayed(1), reply], on);
     expect(line.kind).toBe("supervision");
     expect(line.kind === "supervision" && line.lines.flatMap((child) => child.kind === "segment" ? [child.seg.answer] : [])).toContainEqual(reply);
-    // The same round in a leader conversation keeps the existing visible-reply behavior.
-    const [leader] = chatLines([relayed(1), reply], { background: true });
-    expect(leader.kind).toBe("segment");
+    // Direction conversations use the same default fold after the Phase 3B convergence (no legacy/focused/full mode):
+    // the relay collapses too and its reply stays replayable inside the group.
+    const [direction] = chatLines([relayed(1), reply], { background: true, main: false });
+    expect(direction.kind).toBe("supervision");
+    expect(direction.kind === "supervision" && direction.lines.flatMap((child) => child.kind === "segment" ? [child.seg.answer] : [])).toContainEqual(reply);
   });
 
   it("marks only an explicitly promoted main relay input for full source folding", () => {
@@ -149,11 +162,13 @@ describe("background rounds in the main conversation", () => {
     expect(pending.kind).toBe("segment");
     expect(users([pending])[0]?.promotedRelay).toBe(true);
 
-    // Ordinary visible replies, leader and switch-off rounds, quiet rounds, and owner input keep their existing rules.
+    // Ordinary visible replies, main switch-off rounds, quiet rounds, and owner input keep their existing rules.
     const [ordinary] = chatLines([relayed(1), answer(2)], { background: true, main: true });
     expect(users([ordinary])[0]?.promotedRelay).toBeUndefined();
-    const [leader] = chatLines(items, { background: true });
-    expect(users([leader])[0]?.promotedRelay).toBeUndefined();
+    // Direction conversations render automated inputs as compact strips by default (the former Focused treatment is now
+    // the unified default). That is the compactAutomated strip marker, distinct from the main inline-promotion path.
+    const [leader] = chatLines(items, { background: true, main: false });
+    expect(users([leader])[0]?.compactAutomated).toBe(true);
     const [off] = chatLines(items, { main: true });
     expect(users([off])[0]?.promotedRelay).toBeUndefined();
     const [quiet] = chatLines([relayed(1)], { ...on, main: true });
@@ -163,10 +178,13 @@ describe("background rounds in the main conversation", () => {
     expect(users([own])[0]?.promotedRelay).toBeUndefined();
   });
 
-  it("keeps a round that asked the user (ask_user) shown, its prompt still hidden", () => {
+  it("keeps an active ask_user round shown and collapses a settled one, with its prompt hidden", () => {
     const ask = call(2, "mcp__persona__ask_user", { question: "Send the brief?" });
+    // A settled ask_user (the owner already answered) collapses into the settled-approval background group by default;
+    // the scheduled prompt stays hidden and the full exchange remains replayable inside the group.
     const lines = chatLines([scheduled(1), ask, result(3, ask, "Yes"), answer(4)], on);
-    expect(kinds(lines)).toEqual(["segment"]);
+    expect(kinds(lines)).toEqual(["supervision"]);
+    expect(lines[0].kind === "supervision" && lines[0].foldCategory).toBe("settled_approval");
     expect(users(lines)[0]?.promptHidden).toBe(true);
     const tell = call(2, "notify_user");
     expect(kinds(chatLines([relayed(1), tell, result(3, tell), answer(4)], on))).toEqual(["segment"]);
@@ -176,9 +194,15 @@ describe("background rounds in the main conversation", () => {
     expect(kinds(chatLines([relayed(1), ask, result(3, ask, "error", true)], on))).toEqual(["supervision"]);
   });
 
-  it("keeps a round with a task_review verdict card shown", () => {
-    const review = call(2, "task_review", { verdict: "accepted" });
-    expect(kinds(chatLines([relayed(1), review, result(3, review), answer(4)], on))).toEqual(["segment"]);
+  it("folds autonomous accepted task_review closeouts while keeping owner-facing verdicts visible (#36137)", () => {
+    const autonomousAccepted = call(2, "task_review", { verdict: "accepted" });
+    expect(kinds(chatLines([relayed(1), autonomousAccepted, result(3, autonomousAccepted), answer(4)], on))).toEqual(["supervision"]);
+    const userCheck = call(2, "task_review", { verdict: "accepted", user_check: true });
+    expect(kinds(chatLines([relayed(1), userCheck, result(3, userCheck), answer(4)], on))).toEqual(["segment"]);
+    const needsUser = call(2, "task_review", { verdict: "needs_user" });
+    expect(kinds(chatLines([relayed(1), needsUser, result(3, needsUser), answer(4)], on))).toEqual(["segment"]);
+    const escalated = call(2, "task_review", { verdict: "parked" });
+    expect(kinds(chatLines([relayed(1), escalated, result(3, escalated, "The owner was asked whether to postpone it."), answer(4)], on))).toEqual(["segment"]);
   });
 
   it("changes nothing with the switch off or outside the main conversation", () => {

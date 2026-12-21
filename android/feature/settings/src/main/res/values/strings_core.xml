@@ -520,6 +520,11 @@
     <string name="settings_ready_phone_header">This phone</string>
     <string name="settings_layout_message_actions">Message actions</string>
     <string name="settings_layout_composer_tools">Composer tools</string>
+    <string name="settings_layout_message_process_blocks">Message process blocks</string>
+    <string name="settings_layout_background_activity">Background activity</string>
+    <string name="settings_layout_background_activity_hint">Fold completed background rounds and task summaries into one line. Questions, approval cards and errors always stay visible.</string>
+    <string name="settings_layout_background_collapsed">Collapsed</string>
+    <string name="settings_layout_background_expanded">Expanded</string>
     <string name="settings_layout_model_full">Full name</string>
     <string name="settings_layout_model_compact">Compact</string>
     <string name="settings_layout_model_restore">Restore model display</string>
@@ -527,6 +532,15 @@
     <string name="settings_layout_model_provider_example">Claude</string>
     <string name="settings_layout_toolbar">Show in toolbar</string>
     <string name="settings_layout_restore_section">Restore defaults for this section</string>
+    <string name="settings_layout_undo_last_change">Undo last layout change</string>
+    <string name="settings_layout_undo_preset_compact_focus">Undo Compact Focus</string>
+    <string name="settings_layout_preset_compact_focus">Compact Focus</string>
+    <string name="settings_layout_preset_compact_focus_hint">Fewer pinned header actions and a folded background-activity row for a calmer conversation view.</string>
+    <string name="settings_layout_preset_compact_focus_confirm_title">Apply Compact Focus?</string>
+    <string name="settings_layout_preset_compact_focus_confirm_body">This updates the Compact Focus layout on every Android device using this layout size (compact or regular) on your Persona server. You can restore the previous layout with one tap.</string>
+    <string name="settings_layout_preset_compact_focus_confirm_global">Background Activity is a global switch: this changes it on every device and platform, and any older per-size override that would keep the old value is cleared.</string>
+    <string name="settings_layout_preset_compact_focus_apply">Apply</string>
+    <string name="settings_layout_preset_compact_focus_applied">Compact Focus is already applied</string>
     <string name="settings_layout_move_up">Move up</string>
     <string name="settings_layout_move_down">Move down</string>
 </resources>

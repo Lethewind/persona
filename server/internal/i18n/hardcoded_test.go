@@ -211,7 +211,7 @@ var terminalSources = []string{
 	"internal/hub/setup_finish.go",
 	"internal/hub/setup_service.go",
 	"internal/hub/setup_manager.go",
-	"internal/node/doctor.go",
+	"internal/machineops/doctor/doctor.go",
 	"internal/node/preflight.go",
 	"internal/manager/join.go",
 	"internal/manager/run.go",
@@ -221,12 +221,14 @@ var terminalSources = []string{
 }
 
 // hardcodedCounts are the CJK string literals per file under sources (directories or files, relative to server/),
-// less tests, test kits and the files skip refuses.
-func hardcodedCounts(t *testing.T, sources []string, skip func(rel string) bool) (map[string]int, map[string][]hardcodedHit) {
+// less tests, test kits and the files skip refuses. A missing or unreadable source is reported with t.Errorf and
+// recorded in failed so later sources and the baseline comparison still run.
+func hardcodedCounts(t *testing.T, sources []string, skip func(rel string) bool) (map[string]int, map[string][]hardcodedHit, map[string]bool) {
 	t.Helper()
 	root := filepath.Join("..", "..")
 	counts := map[string]int{}
 	hits := map[string][]hardcodedHit{}
+	failed := map[string]bool{}
 	for _, source := range sources {
 		err := filepath.WalkDir(filepath.Join(root, source), func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -253,14 +255,16 @@ func hardcodedCounts(t *testing.T, sources []string, skip func(rel string) bool)
 			return nil
 		})
 		if err != nil {
-			t.Fatalf("%s: %v", source, err)
+			t.Errorf("%s: %v", source, err)
+			failed[source] = true
+			continue
 		}
 	}
-	return counts, hits
+	return counts, hits, failed
 }
 
 func TestHardcodedChineseBaseline(t *testing.T) {
-	counts, hits := hardcodedCounts(t, hardcodedDirs, func(rel string) bool {
+	counts, hits, _ := hardcodedCounts(t, hardcodedDirs, func(rel string) bool {
 		return strings.HasSuffix(rel, "cli.go") || hardcodedSkip[rel] != ""
 	})
 	for rel := range hardcodedSkip {
@@ -273,8 +277,11 @@ func TestHardcodedChineseBaseline(t *testing.T) {
 }
 
 func TestHardcodedTerminalBaseline(t *testing.T) {
-	counts, hits := hardcodedCounts(t, terminalSources, func(string) bool { return false })
+	counts, hits, failed := hardcodedCounts(t, terminalSources, func(string) bool { return false })
 	for _, rel := range terminalSources {
+		if failed[rel] {
+			continue
+		}
 		if _, err := os.Stat(filepath.Join("..", "..", rel)); err != nil {
 			t.Errorf("terminalSources lists %s, which is gone: drop it", rel)
 		}
@@ -318,6 +325,9 @@ func checkHardcodedBaseline(t *testing.T, name string, counts map[string]int, hi
 		return // Update mode must not bless an increase either.
 	}
 	if os.Getenv("UPDATE_I18N_BASELINE") != "" {
+		if t.Failed() {
+			return
+		}
 		if err := updateHardcodedBaseline(name, counts, baseline); err != nil {
 			t.Fatal(err)
 		}

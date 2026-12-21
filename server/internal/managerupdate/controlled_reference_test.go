@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/operations/backup"
 	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/upgrade"
+	"github.com/nwverse/persona/server/internal/upgrade/cutovertrace"
 )
 
 const managerDrill = "PERSONA_TEST_MANAGER_CUTOVER"
@@ -348,12 +349,17 @@ func TestReferenceStandaloneManagerSplitTableRecovery(t *testing.T) {
 				})
 			}
 			state := managerInstallState(dir)
+			trace := cutovertrace.Open("mgr_ref_" + name)
+			defer trace.Close()
 			switch name {
 			case "complete", "chain":
 				verifyReferenceCandidate(t, dir, true, run)
 				if name == "chain" {
 					assertManagerChain(t, state, url)
 				}
+				trace.CheckpointSeed(cutovertrace.State{
+					Site: "Solo", Phase: "resolved", Image: "new", Run: "end", Receipt: "none",
+				})
 				verifyReferenceCandidate(t, dir, false, run)
 				// A later startup failure must not turn the launcher or the generation-1 worker into a fallback.
 				if err := os.Remove(candidate.binary(dir)); err != nil {
@@ -370,6 +376,9 @@ func TestReferenceStandaloneManagerSplitTableRecovery(t *testing.T) {
 				if status, err := state.Inspect(); err != nil || status.Phase() != upgrade.NoAttempt() {
 					t.Fatalf("pre-commit failure did not resolve rollback: %v, %v", status.Phase(), err)
 				}
+				trace.CheckpointSeed(cutovertrace.State{
+					Site: "Solo", Phase: "resolved", Image: "old", Run: "end", Receipt: "rollback",
+				})
 				if tried, err := DevelopmentTried(dir, candidate.Target); tried || err != nil {
 					t.Fatalf("pre-commit failure blacklisted the candidate: tried=%t err=%v", tried, err)
 				}
@@ -414,6 +423,9 @@ func TestReferenceStandaloneManagerSplitTableRecovery(t *testing.T) {
 				if err != nil || status.Phase() != phase {
 					t.Fatalf("state %v, error %v, want %v", status.Phase(), err, phase)
 				}
+				trace.CheckpointSeed(cutovertrace.State{
+					Site: "Solo", Phase: phase.String(), Run: "off",
+				})
 				if tried, err := DevelopmentTried(dir, candidate.Target); !tried || err != nil {
 					t.Fatalf("failed post-fence trial was not recorded: tried=%t err=%v", tried, err)
 				}

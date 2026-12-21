@@ -23,5 +23,20 @@
   "check_write_window": "This build does not support reading and writing the {track} database at generation {generation}.",
   "check_controlled": "This build requires a database cutover. Install it through the Hub's controlled update.",
   "check_contract_ddl": "Embedded migration {migration} contains non-expand-only DDL ({rule}) that breaks N-1 compatibility.",
-  "check_candidate": "The candidate could not report a startup verdict. Run upgrade check using a build that supports it."
+  "check_candidate": "The candidate could not report a startup verdict. Run upgrade check using a build that supports it.",
+  "client_compat_title_one": "One registered device is too old for this build:",
+  "client_compat_title_other": "{count} registered devices are too old for this build:",
+  "client_compat_next_step": "Update the Persona app on the listed devices, then run the check again. To start this build anyway, rerun with --allow-client-incompat.",
+  "client_compat_unnamed": "unnamed device",
+  "client_compat_never": "never reported",
+  "client_compat_reason_app": "client app too old",
+  "client_compat_reason_hub": "client requires a newer server protocol",
+  "client_compat_field_name": "Name",
+  "client_compat_field_platform": "Platform",
+  "client_compat_field_version": "Version",
+  "client_compat_field_build": "Build",
+  "client_compat_field_protocol": "Client protocol",
+  "client_compat_field_seen": "Last active",
+  "client_compat_field_reason": "Reason",
+  "check_client_inventory": "The registered client version inventory could not be read."
 }

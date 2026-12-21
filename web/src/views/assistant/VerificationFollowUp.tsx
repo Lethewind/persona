@@ -6,7 +6,7 @@ import { conversationDeleted } from "../../lib/conversation-deleted";
 import { addQuote } from "../../lib/drafts";
 import { setRoute } from "../../lib/feed";
 import { mainConversationMachine } from "../../lib/feed-cache";
-import { whenComposer } from "../../lib/links";
+import { whenComposer } from "../../lib/link-more";
 import { ownerHeaders, sameManager, shownManager } from "../../lib/manager-choice";
 import { closePanel } from "../../lib/panel";
 import { navigate } from "../../lib/router";

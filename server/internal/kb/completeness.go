@@ -8,16 +8,22 @@ import (
 )
 
 func (it *Item) normalizeBody() {
-	if !kbwire.ValidBodyState(it.BodyState) || it.BodyState == kbwire.BodyComplete && it.Content == "" {
+	it.normalizeBodyLen(it.Content != "", len(it.Content))
+}
+
+// normalizeBodyLen is normalizeBody for a metadata-only decode, which knows whether the stored content was non-empty
+// and its decoded length without holding the content string.
+func (it *Item) normalizeBodyLen(present bool, contentLen int) {
+	if !kbwire.ValidBodyState(it.BodyState) || it.BodyState == kbwire.BodyComplete && !present {
 		it.BodyState = ""
 	}
 	it.BodyBytes = max(0, it.BodyBytes)
-	if it.Content != "" {
+	if present {
 		if it.BodyState == "" {
 			it.BodyState = kbwire.BodyComplete
 		}
 		if it.BodyBytes == 0 {
-			it.BodyBytes = len(it.Content)
+			it.BodyBytes = contentLen
 		}
 	}
 }
@@ -68,7 +74,12 @@ func (it *Item) inheritBody(old *Item) {
 }
 
 func (it Item) taggingChanged(old *Item) bool {
-	return it.Title != old.Title || it.Content != old.Content || it.BodyState != old.BodyState || !it.At.Equal(old.At)
+	contentChanged := it.Content != old.Content
+	if old.contentOmitted {
+		// The list copy never carried Content; compare a fingerprint of the decoded body and the body metadata.
+		contentChanged = it.contentSum != old.contentSum || it.BodyHash != old.BodyHash || it.BodyBytes != old.BodyBytes
+	}
+	return it.Title != old.Title || contentChanged || it.BodyState != old.BodyState || !it.At.Equal(old.At)
 }
 
 func (it Item) bodyChanged(old *Item) bool {

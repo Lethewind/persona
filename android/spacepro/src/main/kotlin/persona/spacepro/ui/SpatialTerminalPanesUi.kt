@@ -76,12 +76,6 @@ data class TerminalPaneCallbacks(
     val onTakeOverTerminal: (SessionKey) -> Unit = {},
 )
 
-/** WCAG AA+ (>= 6.3:1 with white ink in both Light & Dark Cloud Crystal) selected & primary fill. */
-private val TERMINAL_PRIMARY_FILL = Color(0xFF005EC4)
-
-private fun terminalDangerOnInk(palette: SpatialPalette): Color =
-    if (palette.isDark) Color(0xFF1A0708) else Color.White
-
 private sealed interface PendingDestructiveTarget {
     data class ClosePane(val pane: PaneItem, val hostKind: String) : PendingDestructiveTarget
     data class CloseTab(val tab: PaneTab, val hostKind: String, val paneTerminals: List<String>) : PendingDestructiveTarget
@@ -383,7 +377,7 @@ internal fun SpatialMachineTerminalPanesDrawer(
                             modifier = Modifier.spatialCompactHitTarget(),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = palette.dangerAccent,
-                                contentColor = terminalDangerOnInk(palette),
+                                contentColor = palette.onDangerAccent,
                             ),
                         ) {
                             Text(
@@ -467,7 +461,7 @@ internal fun SpatialMachineTerminalPanesDrawer(
                             modifier = Modifier.spatialCompactHitTarget(),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = palette.dangerAccent,
-                                contentColor = terminalDangerOnInk(palette),
+                                contentColor = palette.onDangerAccent,
                             ),
                         ) {
                             Text(
@@ -739,7 +733,7 @@ private fun TerminalHostSection(
                                             .weight(1f)
                                             .clip(RoundedCornerShape(SpatialTokens.ControlRadius))
                                             .background(palette.readingInset)
-                                            .border(1.dp, TERMINAL_PRIMARY_FILL, RoundedCornerShape(SpatialTokens.ControlRadius))
+                                            .border(1.dp, palette.strongAccentInk, RoundedCornerShape(SpatialTokens.ControlRadius))
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
                                         contentAlignment = Alignment.CenterStart,
                                     ) {
@@ -756,7 +750,7 @@ private fun TerminalHostSection(
                                             onValueChange = onRenameDraftChange,
                                             singleLine = true,
                                             textStyle = spatialMetaStyle().copy(color = palette.primaryInk),
-                                            cursorBrush = SolidColor(TERMINAL_PRIMARY_FILL),
+                                            cursorBrush = SolidColor(palette.strongAccentInk),
                                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                             keyboardActions = KeyboardActions(onDone = { onSubmitRenameTab(tab) }),
                                             modifier = Modifier.fillMaxWidth(),
@@ -769,8 +763,8 @@ private fun TerminalHostSection(
                                         size = ButtonDefaults.Regular,
                                         modifier = Modifier.spatialCompactHitTarget(),
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = TERMINAL_PRIMARY_FILL,
-                                            contentColor = Color.White,
+                                            containerColor = palette.accentFill,
+                                            contentColor = palette.onAccent,
                                         ),
                                     ) {
                                         Text(stringResource(R.string.spacepro_agent_rename_save), style = spatialMetaStyle(), maxLines = 1)
@@ -1011,7 +1005,7 @@ internal fun SpatialStandaloneTerminalToolbar(
                         modifier = Modifier.spatialCompactHitTarget(),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = palette.dangerAccent,
-                            contentColor = terminalDangerOnInk(palette),
+                            contentColor = palette.onDangerAccent,
                         ),
                     ) {
                         Text(stringResource(R.string.spacepro_terminals_close_pane_confirm), style = spatialMetaStyle(), maxLines = 1)
@@ -1113,7 +1107,7 @@ internal fun TerminalDrawerToggleButton(
             .spatialCompactHitTarget()
             .semantics { stateDescription = if (expanded) expandedDesc else collapsedDesc },
         colors = ButtonDefaults.buttonColors(
-            containerColor = if (expanded) TERMINAL_PRIMARY_FILL else palette.controlFill,
+            containerColor = if (expanded) palette.accentFill else palette.controlFill,
             contentColor = if (expanded) Color.White else palette.primaryInk,
         ),
     ) {

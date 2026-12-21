@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Item } from "../../lib/types";
-import { landComment } from "./land-message";
+import { landComment, landSearchHit } from "./land-message";
 import type { Transcript } from "./useTranscript";
 
 const mocks = vi.hoisted(() => ({ fullItem: vi.fn(), loadFold: vi.fn(), toast: vi.fn() }));
@@ -92,5 +92,25 @@ describe("comment jumps through transcript history", () => {
     await landComment(h.options, undefined, anchor.exact, h.land, h.light, h.flash);
     expect(h.land).not.toHaveBeenCalled();
     expect(h.light).not.toHaveBeenCalled();
+  });
+
+  it("routes detached search hits to openDetached instead of falling back to a nearby timeline row (R17)", async () => {
+    const detachedItem = reply("detached#0", 25, "Detached patrol output");
+    const h = harness([detachedItem]);
+    const opened: string[] = [];
+    const endSeek = vi.fn();
+    await landSearchHit(detachedItem.id, undefined, {
+      ...h.options.view,
+      endSeek,
+      lineFor: () => "preceding-owner-line",
+      openDetached: (id) => {
+        opened.push(id);
+        return true;
+      },
+    }, () => true);
+    expect(opened).toEqual([detachedItem.id]);
+    expect(endSeek).toHaveBeenCalledOnce();
+    expect(h.options.view.land).not.toHaveBeenCalled();
+    expect(mocks.toast).not.toHaveBeenCalled();
   });
 });

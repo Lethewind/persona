@@ -22,9 +22,7 @@ import (
 // below.
 //
 // This is the package's list, not the built-in's. The built-in in this tree (server/internal/modules/voice) runs on
-// the hub's own token and calls four more kinds of route, which no scope opens and the package does without:
-//   - GET /api/v1/ws (hublink.go), its wake-up: the package is told of changes by an extension event instead
-//     (agent.changed, the other part of #17851);
+// the hub's own token and calls three more kinds of route, which no scope opens and the package does without (its GET /api/v1/ws is open to agents.read; hub/extterminal/extsocket):
 //   - GET /api/v1/recordings/{id}/live (hub.go meetingRoom): the package tells a meeting's room by its session row,
 //     origin "meeting" and origin_ref the recording;
 //   - GET /api/v1/channels (hub.go channels): the package names the built-in channels itself;
@@ -64,8 +62,6 @@ var voiceRoutes = []struct {
 // closedToExtensions are routes no scope may ever open, and why: giving one a scope hands an extension more than the
 // route's name says.
 var closedToExtensions = []struct{ pattern, why string }{
-	{"GET /api/v1/ws", "the apps' socket: a connection that is not a scoped or read-only device's is served as the owner's (the " +
-		"event log, every manager's sessions, terminals); extensions are told of changes through contributes.events"},
 	{"GET /api/v1/recordings/{id}/live", "a meeting's live lines, questions, photos and highlights; its room is on the session row (origin, origin_ref)"},
 	{"POST /api/v1/recordings/{id}/live", "the phone's live sentences of a meeting"},
 	{"PUT /api/v1/agents/triage", "changing the triage's switches; reading them is agents.read's"},

@@ -235,6 +235,60 @@ func TestScrubReportLimits(t *testing.T) {
 	}
 }
 
+// The generic device names an iPhone or an iPad is given ("iPhone", "iPad") are no names to hide; a real one still is.
+func TestScrubGenericDeviceNames(t *testing.T) {
+	s := NewScrubber("iPhone", " IPAD ", "studio", "Alices-iPhone")
+	for in, want := range map[string]string{
+		"on iPhone and iPad":      "on iPhone and iPad",
+		"on studio, studio.lan":   "on <machine>, <machine>.lan",
+		"from Alices-iPhone":      "from <machine>",
+		"iPhone19,7 on iPhone OS": "iPhone19,7 on iPhone OS",
+	} {
+		if got := s.Text(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A short machine name is not looked for inside what scrubbing already put in: a computer called "Mac" left
+// "<<machine>hine>" where another name had been, one called "red" took "<redacted>" apart.
+func TestScrubNamesLeavePlaceholdersWhole(t *testing.T) {
+	s := NewScrubber("Mac", "studio", "red", "host", "mail")
+	for in, want := range map[string]string{
+		"on Mac and studio":             "on <machine> and <machine>",
+		"studio.lan, Studio, MAC":       "<machine>.lan, <machine>, <machine>",
+		"token=abc123 on red":           "token=<redacted> on <machine>",
+		"https://example.com/x on host": "https://<host>/x on <machine>",
+		"me@example.com by mail":        "<email> by <machine>",
+		"192.0.2.1 then Mac":            "<ip> then <machine>",
+	} {
+		if got := s.Text(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A device model that is a hardware model identifier stays whole even when a machine's name is part of it (a computer
+// called "Mac"); any other model is scrubbed as text.
+func TestScrubDeviceModel(t *testing.T) {
+	s := NewScrubber("Mac", "studio")
+	for in, want := range map[string]string{
+		"Mac15,3":                "Mac15,3",
+		"iPhone19,7":             "iPhone19,7",
+		"RealityDevice14,1":      "RealityDevice14,1",
+		"Pixel 9":                "Pixel 9",
+		"Mac mini":               "<machine> mini",
+		"studio 2":               "<machine> 2",
+		"Mac15,3 me@example.com": "<machine>15,3 <email>",
+	} {
+		r := wire.ErrorReport{DeviceModel: in}
+		s.Report(&r)
+		if r.DeviceModel != want {
+			t.Errorf("%q: %q, want %q", in, r.DeviceModel, want)
+		}
+	}
+}
+
 func TestScrubCrumbLevelAndTime(t *testing.T) {
 	r := wire.ErrorReport{Breadcrumbs: []wire.ErrorBreadcrumb{
 		{Category: "nav", Level: "/home/alice", Time: "token=abcdefghijk me@example.com"},

@@ -310,6 +310,11 @@ func runActive(ctx context.Context, o Options, rep *reporter, b backoff) {
 				l.gen = rep.links
 				var handoff *directHandoff
 				handoff, end = l.serve(ctx, c, o, rep, &memory)
+				if c.FP != "" {
+					if fp, fpNext := l.pins.get(); fp != "" {
+						c.FP, c.FPNext = fp, fpNext
+					}
+				}
 				if time.Since(start) > time.Minute {
 					b = backoff{}
 				}
@@ -598,6 +603,9 @@ func parsePairLink(raw string) (token string, c Config, err error) {
 	}
 	q := u.Query()
 	token, c.Hub, c.FP, c.Machine = q.Get("token"), q.Get("hub"), q.Get("fp"), q.Get("machine")
+	if fpNext := strings.TrimSpace(q.Get("fp_next")); c.FP != "" && fpNext != "" && fpNext != c.FP && ValidPin(fpNext) {
+		c.FPNext = fpNext
+	}
 	if token == "" {
 		return "", c, NewTextError("link-errors.pair_token_missing", nil)
 	}

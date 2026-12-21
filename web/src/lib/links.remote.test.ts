@@ -30,7 +30,8 @@ vi.mock("./store", () => ({
 }));
 
 import { setAgentOpenMode } from "./agent-open";
-import { hubLinkTarget, isHubPortLink, isOwnImageURL, linkHref, linkRoute, openLink, opensInApp, previewTarget } from "./links";
+import { linkRoute, openLink, opensInApp, previewTarget } from "./links";
+import { hubLinkTarget, isHubPortLink, isOwnImageURL, linkHref } from "./link-more";
 import { closePanel, getPanel } from "./panel";
 import { navigate } from "./router";
 import { NARROW } from "./viewport";

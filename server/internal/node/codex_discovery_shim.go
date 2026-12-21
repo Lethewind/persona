@@ -68,10 +68,6 @@ func codexDesktopAppGUI(exe string) bool { return codexdiscovery.DesktopAppGUI(e
 
 func isRegularFile(path string) bool { return codexdiscovery.IsRegularFile(path) }
 
-func reassemblePSCommand(args []string, isFile func(string) bool) []string {
-	return codexdiscovery.ReassemblePSCommand(args, isFile)
-}
-
 func scanCodexProcesses() []codexProcess {
 	out, _ := scanCodexProcessesChecked()
 	return out

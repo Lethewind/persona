@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // fakeNode records what the handler asked the node, and answers like the hub's callNode would.
@@ -18,6 +20,7 @@ type fakeNode struct {
 	calls       []string
 	params      []map[string]any
 	points      []checkpointEntry
+	listErr     error // checkpoint.list's failure; onErr may answer it, otherwise a 502 as callNode writes
 	convAnswer  map[string]any
 	convCode    string
 	restoreCode string
@@ -66,6 +69,12 @@ func (f *fakeNode) CallNode(w http.ResponseWriter, _ *http.Request, method strin
 	}
 	switch method {
 	case assistantwire.DeviceCheckpointList:
+		if f.listErr != nil {
+			if onErr == nil || !onErr(f.listErr) {
+				f.WriteErr(w, http.StatusBadGateway, f.listErr)
+			}
+			return nil, false
+		}
 		points := f.points
 		if points == nil {
 			points = []checkpointEntry{{Turn: 1}, {Turn: 2}, {Turn: 3}}
@@ -135,15 +144,17 @@ func TestCheckpointIsAtomicAndConversationFirst(t *testing.T) {
 	}
 }
 
-// A missing checkpoint is refused before conversation or file changes.
+// A missing checkpoint is refused before conversation or file changes, and so is any checkpoint of a session whose
+// folder is outside Git (#35821): not a 502.
 func TestCheckpointMissingTouchesNothing(t *testing.T) {
-	f := &fakeNode{points: []checkpointEntry{{Turn: 1}}}
-	w := post(t, f, checkpointBody())
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"checkpoint_not_found"`) {
-		t.Fatalf("missing checkpoint: %d %s", w.Code, w.Body.String())
-	}
-	if strings.Join(f.calls, ",") != assistantwire.DeviceCheckpointList {
-		t.Fatalf("calls = %v, want only the existence check", f.calls)
+	for _, f := range []*fakeNode{{points: []checkpointEntry{{Turn: 1}}}, {listErr: &rpc.Error{Code: proto.CodeNotGit, Message: "not a Git repository"}}} {
+		w := post(t, f, checkpointBody())
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"checkpoint_not_found"`) {
+			t.Fatalf("missing checkpoint: %d %s", w.Code, w.Body.String())
+		}
+		if strings.Join(f.calls, ",") != assistantwire.DeviceCheckpointList {
+			t.Fatalf("calls = %v, want only the existence check", f.calls)
+		}
 	}
 }
 

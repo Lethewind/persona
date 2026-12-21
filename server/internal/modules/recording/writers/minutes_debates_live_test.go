@@ -66,7 +66,7 @@ func TestMinutesDebatesScenariosAreWellFormed(t *testing.T) {
 		{
 			name: "settled",
 			good: &Minutes{
-				Decisions: []MinutesItem{{Text: "Per item", At: 60}},
+				Decisions: []MinutesPoint{{Text: "Per item", At: 60}},
 				Debates: []MinutesDebate{{
 					Question: "Export cap?", Status: DebateSettled, At: 20,
 					Positions: []MinutesDebatePosition{{Stance: "Per item", At: 20}, {Stance: "Per recording", At: 30}},
@@ -74,7 +74,7 @@ func TestMinutesDebatesScenariosAreWellFormed(t *testing.T) {
 				}},
 			},
 			bad: &Minutes{
-				Decisions: []MinutesItem{{Text: "Per item", At: 60}},
+				Decisions: []MinutesPoint{{Text: "Per item", At: 60}},
 				Debates: []MinutesDebate{{
 					Question: "Export cap?", Status: DebateSettled, At: 20,
 					Positions: []MinutesDebatePosition{{Stance: "Per item", At: 20}, {Stance: "Per recording", At: 30}},

@@ -1,6 +1,7 @@
 package kb
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -198,7 +199,7 @@ func (e *Engine) projectSources(p *Project, catalog func() map[string]kbwire.Pro
 	}
 	for _, ref := range p.Items {
 		if kind, id, ok := strings.Cut(ref, "/"); ok && slices.Contains([]string{KindDoc, KindMeeting, KindEvent}, kind) {
-			if item, ok := e.Store.Item(kind, id); ok {
+			if item, ok, _ := e.Store.itemMetadata(context.Background(), kind, id); ok {
 				if item.MetadataOnly() {
 					continue
 				}

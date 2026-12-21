@@ -163,6 +163,19 @@
         "exported": false
       },
       {
+        "name": "EntryBackupAbility",
+        "srcEntry": "./ets/entrybackupability/EntryBackupAbility.ets",
+        "type": "backup",
+        "description": "$string:module_desc",
+        "exported": false,
+        "metadata": [
+          {
+            "name": "ohos.extension.backup",
+            "resource": "$profile:backup_config"
+          }
+        ]
+      },
+      {
         "name": "PersonaShareExtensionAbility",
         "srcEntry": "./ets/shareability/PersonaShareExtensionAbility.ets",
         "type": "share",
@@ -189,12 +202,12 @@
               {
                 "scheme": "file",
                 "utd": "general.image",
-                "maxFileSupported": 5
+                "maxFileSupported": 8
               },
               {
                 "scheme": "file",
                 "utd": "general.file",
-                "maxFileSupported": 5
+                "maxFileSupported": 8
               },
               {
                 "type": "text/plain"

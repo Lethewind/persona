@@ -228,3 +228,34 @@ func TestFleetTakeSnapshotIgnoresStaleSeq(t *testing.T) {
 		t.Fatalf("unsequenced snapshot not applied: link=%+v", gotLink2)
 	}
 }
+
+func TestMissedCardsDeliverThreeBoundedRemindersWithoutPushingOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name, to string
+		leaders  bool
+		ix       proto.Interaction
+	}{
+		{"screen", "conv1", false, commandScreen("ix_scr_missed", "worker-1")},
+		{"quiet_permission", "lead1", true, askPermission("ix_remind3", "worker-1")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRouteEnv(t, nil, tc.leaders)
+			shorten(t, &askHoldFor, time.Second)
+			pushQuietFor(t, e.s, true)
+			rows := append([]proto.Session(nil), e.agents...)
+			rows[0].Status, rows[0].UpdatedAt = proto.StatusBlocked, time.Now().UTC()
+			e.sessions("mac", rows...)
+			done := e.raise(tc.ix)
+			e.noticeWith(tc.to, "interaction_id="+tc.ix.ID)
+			for step := 1; step <= 4; step++ {
+				e.s.askTick(time.Now().Add(time.Duration(2*step) * askHoldFor))
+				e.settle()
+			}
+			if len(workEventsOf(e.s, "ask_quiet_reminded")) != askRemindMax || len(e.f.noticesTo(tc.to)) != 1+askRemindMax || !e.lastShown(tc.ix.ID).Delegating || e.pushesOf(tc.ix.ID) != 0 {
+				t.Fatalf("reminded=%d notices=%d pushes=%d", len(workEventsOf(e.s, "ask_quiet_reminded")), len(e.f.noticesTo(tc.to)), e.pushesOf(tc.ix.ID))
+			}
+			mustDo(t, e.s.resolve(tc.ix.ID, proto.Resolution{Dismiss: true}))
+			answerOf(t, done)
+		})
+	}
+}

@@ -35,16 +35,16 @@ func TestPendingLinkedDocsResumeAcrossBudgetTruncationAndModeIM(t *testing.T) {
 			return
 		}
 		writeData(w, map[string]any{"items": []any{
-			textMsg("om_1", "oc_1", "ou_peer", "https://my.feishu.cn/docx/doxOld1", testNow.Add(-10*24*time.Hour)),
-			textMsg("om_2", "oc_1", "ou_peer", "https://my.feishu.cn/docx/doxOld2", testNow.Add(-5*24*time.Hour)),
-			textMsg("om_3", "oc_1", "ou_peer", "https://my.feishu.cn/docx/doxMid", testNow.Add(-2*time.Hour)),
-			textMsg("om_4", "oc_1", "ou_peer", "https://my.feishu.cn/docx/doxNew", testNow.Add(-10*time.Minute)),
+			textMsg("om_1", "oc_1", "ou_peer", "https://my.feishu.cn/docx/dox000000000041xxxxxxxxxxxx", testNow.Add(-10*24*time.Hour)),
+			textMsg("om_2", "oc_1", "ou_peer", "https://my.feishu.cn/docx/dox000000000042xxxxxxxxxxxx", testNow.Add(-5*24*time.Hour)),
+			textMsg("om_3", "oc_1", "ou_peer", "https://my.feishu.cn/docx/dox000000000032xxxxxxxxxxxx", testNow.Add(-2*time.Hour)),
+			textMsg("om_4", "oc_1", "ou_peer", "https://my.feishu.cn/docx/dox000000000033xxxxxxxxxxxx", testNow.Add(-10*time.Minute)),
 		}})
 	})
 	emptySearch(f)
 	emptyDocs(f)
 
-	allTokens := []string{"doxOld1", "doxOld2", "doxMid", "doxNew"}
+	allTokens := []string{"dox000000000041xxxxxxxxxxxx", "dox000000000042xxxxxxxxxxxx", "dox000000000032xxxxxxxxxxxx", "dox000000000033xxxxxxxxxxxx"}
 	f.handle("/open-apis/drive/v1/metas/batch_query", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			RequestDocs []struct {
@@ -104,16 +104,16 @@ func TestPendingLinkedDocsResumeAcrossBudgetTruncationAndModeIM(t *testing.T) {
 	if len(res1.Docs) != 2 {
 		t.Fatalf("run 1 docs = %+v, want 2 newest docs", res1.Docs)
 	}
-	if _, ok := docByKey(res1.Docs, larksyncwire.KeyDoc+"doxNew"); !ok {
-		t.Fatalf("run 1 missing doxNew: %+v", res1.Docs)
+	if _, ok := docByKey(res1.Docs, larksyncwire.KeyDoc+"dox000000000033xxxxxxxxxxxx"); !ok {
+		t.Fatalf("run 1 missing dox000000000033xxxxxxxxxxxx: %+v", res1.Docs)
 	}
-	if _, ok := docByKey(res1.Docs, larksyncwire.KeyDoc+"doxMid"); !ok {
-		t.Fatalf("run 1 missing doxMid: %+v", res1.Docs)
+	if _, ok := docByKey(res1.Docs, larksyncwire.KeyDoc+"dox000000000032xxxxxxxxxxxx"); !ok {
+		t.Fatalf("run 1 missing dox000000000032xxxxxxxxxxxx: %+v", res1.Docs)
 	}
 	qRaw := res1.Cursors[larksyncwire.PendingLinksCursor]
 	st := parsePendingLinksState(qRaw)
-	if len(st.Items) != 2 || st.Items[0].Token != "doxOld2" || st.Items[1].Token != "doxOld1" {
-		t.Fatalf("persisted links_queue after run 1 = %+v, want [doxOld2, doxOld1]", st.Items)
+	if len(st.Items) != 2 || st.Items[0].Token != "dox000000000042xxxxxxxxxxxx" || st.Items[1].Token != "dox000000000041xxxxxxxxxxxx" {
+		t.Fatalf("persisted links_queue after run 1 = %+v, want [dox000000000042xxxxxxxxxxxx, dox000000000041xxxxxxxxxxxx]", st.Items)
 	}
 
 	// Run 2 (ModeIM, 15 minutes later): zero new messages arrive, yet ModeIM resumes and drains links_queue in
@@ -135,11 +135,11 @@ func TestPendingLinkedDocsResumeAcrossBudgetTruncationAndModeIM(t *testing.T) {
 	if len(res2.Docs) != 2 {
 		t.Fatalf("run 2 docs = %+v, want 2 remaining docs", res2.Docs)
 	}
-	if _, ok := docByKey(res2.Docs, larksyncwire.KeyDoc+"doxOld2"); !ok {
-		t.Fatalf("run 2 missing doxOld2: %+v", res2.Docs)
+	if _, ok := docByKey(res2.Docs, larksyncwire.KeyDoc+"dox000000000042xxxxxxxxxxxx"); !ok {
+		t.Fatalf("run 2 missing dox000000000042xxxxxxxxxxxx: %+v", res2.Docs)
 	}
-	if _, ok := docByKey(res2.Docs, larksyncwire.KeyDoc+"doxOld1"); !ok {
-		t.Fatalf("run 2 missing doxOld1: %+v", res2.Docs)
+	if _, ok := docByKey(res2.Docs, larksyncwire.KeyDoc+"dox000000000041xxxxxxxxxxxx"); !ok {
+		t.Fatalf("run 2 missing dox000000000041xxxxxxxxxxxx: %+v", res2.Docs)
 	}
 	if res2.Cursors[larksyncwire.PendingLinksCursor] != "{}" {
 		t.Fatalf("run 2 links_queue = %q, want cleared \"{}\"", res2.Cursors[larksyncwire.PendingLinksCursor])
@@ -151,7 +151,7 @@ func TestPendingLinkedDocsResumeAcrossBudgetTruncationAndModeIM(t *testing.T) {
 	orderMu.Lock()
 	gotOrder := slices.Clone(fetchOrder)
 	orderMu.Unlock()
-	if want := []string{"doxNew", "doxMid", "doxOld2", "doxOld1"}; !slices.Equal(gotOrder, want) {
+	if want := []string{"dox000000000033xxxxxxxxxxxx", "dox000000000032xxxxxxxxxxxx", "dox000000000042xxxxxxxxxxxx", "dox000000000041xxxxxxxxxxxx"}; !slices.Equal(gotOrder, want) {
 		t.Fatalf("fetch order = %v, want %v (newest first)", gotOrder, want)
 	}
 }
@@ -174,7 +174,7 @@ func TestPendingLinkedDocsPersistedWhenBudgetExhaustedBeforeReadLinkedDocs(t *te
 			return
 		}
 		writeData(w, map[string]any{"items": []any{
-			textMsg("om_1", "oc_1", "ou_peer", "https://my.feishu.cn/docx/doxSaved", testNow.Add(-5*time.Minute)),
+			textMsg("om_1", "oc_1", "ou_peer", "https://my.feishu.cn/docx/dox000000000049xxxxxxxxxxxx", testNow.Add(-5*time.Minute)),
 		}})
 	})
 	var burned atomic.Bool
@@ -188,12 +188,12 @@ func TestPendingLinkedDocsPersistedWhenBudgetExhaustedBeforeReadLinkedDocs(t *te
 	f.data("/open-apis/drive/v1/files", map[string]any{"files": []any{}})
 	f.data("/open-apis/wiki/v2/spaces", map[string]any{"items": []any{}})
 	f.data("/open-apis/drive/v1/metas/batch_query", map[string]any{"metas": []any{
-		map[string]any{"doc_token": "doxSaved", "doc_type": "docx", "title": "Saved Doc", "latest_modify_time": secs(testNow.Add(-5 * time.Minute)), "url": "https://my.feishu.cn/docx/doxSaved"},
+		map[string]any{"doc_token": "dox000000000049xxxxxxxxxxxx", "doc_type": "docx", "title": "Saved Doc", "latest_modify_time": secs(testNow.Add(-5 * time.Minute)), "url": "https://my.feishu.cn/docx/dox000000000049xxxxxxxxxxxx"},
 	}})
-	f.data("/open-apis/docx/v1/documents/doxSaved", map[string]any{"document": map[string]any{"revision_id": 1, "title": "Saved Doc"}})
-	f.data("/open-apis/docx/v1/documents/doxSaved/blocks", map[string]any{"items": []any{
-		map[string]any{"block_id": "doxSaved", "block_type": 1, "children": []string{"p1"}},
-		map[string]any{"block_id": "p1", "parent_id": "doxSaved", "block_type": 2, "text": map[string]any{"elements": []any{
+	f.data("/open-apis/docx/v1/documents/dox000000000049xxxxxxxxxxxx", map[string]any{"document": map[string]any{"revision_id": 1, "title": "Saved Doc"}})
+	f.data("/open-apis/docx/v1/documents/dox000000000049xxxxxxxxxxxx/blocks", map[string]any{"items": []any{
+		map[string]any{"block_id": "dox000000000049xxxxxxxxxxxx", "block_type": 1, "children": []string{"p1"}},
+		map[string]any{"block_id": "p1", "parent_id": "dox000000000049xxxxxxxxxxxx", "block_type": 2, "text": map[string]any{"elements": []any{
 			map[string]any{"text_run": map[string]any{"content": "saved body"}},
 		}}},
 	}})
@@ -206,8 +206,8 @@ func TestPendingLinkedDocsPersistedWhenBudgetExhaustedBeforeReadLinkedDocs(t *te
 		t.Fatalf("run 1 partial=%v docs=%+v, want partial with 0 docs", res1.Partial, res1.Docs)
 	}
 	st := parsePendingLinksState(res1.Cursors[larksyncwire.PendingLinksCursor])
-	if len(st.Items) != 1 || st.Items[0].Token != "doxSaved" {
-		t.Fatalf("run 1 failed to persist doxSaved into links_queue: %+v", st.Items)
+	if len(st.Items) != 1 || st.Items[0].Token != "dox000000000049xxxxxxxxxxxx" {
+		t.Fatalf("run 1 failed to persist dox000000000049xxxxxxxxxxxx into links_queue: %+v", st.Items)
 	}
 
 	clk.advance(15 * time.Minute)
@@ -217,7 +217,7 @@ func TestPendingLinkedDocsPersistedWhenBudgetExhaustedBeforeReadLinkedDocs(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, ok := docByKey(res2.Docs, larksyncwire.KeyDoc+"doxSaved")
+	d, ok := docByKey(res2.Docs, larksyncwire.KeyDoc+"dox000000000049xxxxxxxxxxxx")
 	if !ok || d.Body != "saved body" || res2.Cursors[larksyncwire.PendingLinksCursor] != "{}" {
 		t.Fatalf("run 2 doc=%+v cursors=%v", d, res2.Cursors)
 	}
@@ -236,8 +236,8 @@ func TestPendingLinkedDocsNewerLivePriorityOverHistoricalBackfill(t *testing.T) 
 
 	// Seed links_queue with two historical backfill links.
 	seeded, added := s.MergePendingLinks("", []larksyncwire.PendingLinkCandidate{
-		{Token: "doxHistOlder", ObjType: "docx", URL: "https://my.feishu.cn/docx/doxHistOlder", MessageAt: testNow.Add(-15 * 24 * time.Hour)},
-		{Token: "doxHistNewer", ObjType: "docx", URL: "https://my.feishu.cn/docx/doxHistNewer", MessageAt: testNow.Add(-5 * 24 * time.Hour)},
+		{Token: "dox000000000024xxxxxxxxxxxx", ObjType: "docx", URL: "https://my.feishu.cn/docx/dox000000000024xxxxxxxxxxxx", MessageAt: testNow.Add(-15 * 24 * time.Hour)},
+		{Token: "dox000000000023xxxxxxxxxxxx", ObjType: "docx", URL: "https://my.feishu.cn/docx/dox000000000023xxxxxxxxxxxx", MessageAt: testNow.Add(-5 * 24 * time.Hour)},
 	})
 	if added != 2 {
 		t.Fatalf("seeded added = %d, want 2", added)
@@ -248,8 +248,8 @@ func TestPendingLinkedDocsNewerLivePriorityOverHistoricalBackfill(t *testing.T) 
 	f.handle("/open-apis/im/v1/messages", func(w http.ResponseWriter, _ *http.Request) {
 		if msgRound.Add(1) == 1 {
 			writeData(w, map[string]any{"items": []any{
-				textMsg("om_live1", "oc_1", "ou_peer", "https://my.feishu.cn/docx/doxLiveOld", testNow.Add(-10*time.Minute)),
-				textMsg("om_live2", "oc_1", "ou_peer", "https://my.feishu.cn/docx/doxLiveNew", testNow.Add(-1*time.Minute)),
+				textMsg("om_live1", "oc_1", "ou_peer", "https://my.feishu.cn/docx/dox000000000031xxxxxxxxxxxx", testNow.Add(-10*time.Minute)),
+				textMsg("om_live2", "oc_1", "ou_peer", "https://my.feishu.cn/docx/dox000000000030xxxxxxxxxxxx", testNow.Add(-1*time.Minute)),
 			}})
 			return
 		}
@@ -280,7 +280,7 @@ func TestPendingLinkedDocsNewerLivePriorityOverHistoricalBackfill(t *testing.T) 
 	var fetchOrder []string
 	var stopAfter atomic.Int32
 	var fetchedThisRound atomic.Int32
-	for _, tok := range []string{"doxHistOlder", "doxHistNewer", "doxLiveOld", "doxLiveNew"} {
+	for _, tok := range []string{"dox000000000024xxxxxxxxxxxx", "dox000000000023xxxxxxxxxxxx", "dox000000000031xxxxxxxxxxxx", "dox000000000030xxxxxxxxxxxx"} {
 		tok := tok
 		f.handle("/open-apis/docx/v1/documents/"+tok, func(w http.ResponseWriter, _ *http.Request) {
 			orderMu.Lock()
@@ -326,8 +326,8 @@ func TestPendingLinkedDocsNewerLivePriorityOverHistoricalBackfill(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res2.Partial || len(res2.Docs) != 1 || res2.Docs[0].ObjToken != "doxHistNewer" {
-		t.Fatalf("round 2 partial=%v docs=%+v, want [doxHistNewer]", res2.Partial, res2.Docs)
+	if !res2.Partial || len(res2.Docs) != 1 || res2.Docs[0].ObjToken != "dox000000000023xxxxxxxxxxxx" {
+		t.Fatalf("round 2 partial=%v docs=%+v, want [dox000000000023xxxxxxxxxxxx]", res2.Partial, res2.Docs)
 	}
 	cursors = mergeTestCursors(cursors, res2.Cursors)
 
@@ -339,14 +339,14 @@ func TestPendingLinkedDocsNewerLivePriorityOverHistoricalBackfill(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res3.Partial || len(res3.Docs) != 1 || res3.Docs[0].ObjToken != "doxHistOlder" || res3.Cursors[larksyncwire.PendingLinksCursor] != "{}" {
+	if res3.Partial || len(res3.Docs) != 1 || res3.Docs[0].ObjToken != "dox000000000024xxxxxxxxxxxx" || res3.Cursors[larksyncwire.PendingLinksCursor] != "{}" {
 		t.Fatalf("round 3 partial=%v docs=%+v cursors=%v", res3.Partial, res3.Docs, res3.Cursors)
 	}
 
 	orderMu.Lock()
 	gotOrder := slices.Clone(fetchOrder)
 	orderMu.Unlock()
-	if want := []string{"doxLiveNew", "doxLiveOld", "doxHistNewer", "doxHistOlder"}; !slices.Equal(gotOrder, want) {
+	if want := []string{"dox000000000030xxxxxxxxxxxx", "dox000000000031xxxxxxxxxxxx", "dox000000000023xxxxxxxxxxxx", "dox000000000024xxxxxxxxxxxx"}; !slices.Equal(gotOrder, want) {
 		t.Fatalf("fetch order = %v, want %v", gotOrder, want)
 	}
 }
@@ -363,14 +363,14 @@ func TestPendingLinkedDocsDeduplicationByObjTokenAndWikiAlias(t *testing.T) {
 
 	// Seed a backfill entry for doxDup1; a fresh message links both /docx/doxDup1 and /wiki/wikDup1 -> doxDup1.
 	seeded, added := s.MergePendingLinks("", []larksyncwire.PendingLinkCandidate{
-		{Token: "doxDup1", ObjType: "docx", URL: "https://my.feishu.cn/docx/doxDup1", MessageAt: testNow.Add(-10 * 24 * time.Hour)},
+		{Token: "dox000000000015xxxxxxxxxxxx", ObjType: "docx", URL: "https://my.feishu.cn/docx/dox000000000015xxxxxxxxxxxx", MessageAt: testNow.Add(-10 * 24 * time.Hour)},
 	})
 	if added != 1 {
 		t.Fatalf("added = %d, want 1", added)
 	}
 	// Repeating MergePendingLinks with the same token is a no-op (idempotent).
 	again, addedAgain := s.MergePendingLinks(seeded, []larksyncwire.PendingLinkCandidate{
-		{Token: "doxDup1", ObjType: "docx", URL: "https://my.feishu.cn/docx/doxDup1", MessageAt: testNow.Add(-10 * 24 * time.Hour)},
+		{Token: "dox000000000015xxxxxxxxxxxx", ObjType: "docx", URL: "https://my.feishu.cn/docx/dox000000000015xxxxxxxxxxxx", MessageAt: testNow.Add(-10 * 24 * time.Hour)},
 	})
 	if addedAgain != 0 || again != seeded {
 		t.Fatalf("duplicate MergePendingLinks added=%d cursor=%q", addedAgain, again)
@@ -379,21 +379,21 @@ func TestPendingLinkedDocsDeduplicationByObjTokenAndWikiAlias(t *testing.T) {
 	f.data("/open-apis/im/v1/chats", map[string]any{"items": []any{map[string]any{"chat_id": "oc_1"}}})
 	f.data("/open-apis/im/v1/messages", map[string]any{"items": []any{
 		textMsg("om_1", "oc_1", "ou_peer",
-			"https://my.feishu.cn/docx/doxDup1 and https://my.feishu.cn/wiki/wikDup1 and https://my.feishu.cn/docx/doxDup1",
+			"https://my.feishu.cn/docx/dox000000000015xxxxxxxxxxxx and https://my.feishu.cn/wiki/wik000000000004xxxxxxxxxxxx and https://my.feishu.cn/docx/dox000000000015xxxxxxxxxxxx",
 			testNow.Add(-2*time.Minute)),
 	}})
 	emptySearch(f)
 	f.data("/open-apis/wiki/v2/spaces/get_node", map[string]any{"node": map[string]any{
-		"node_token": "wikDup1", "obj_token": "doxDup1", "obj_type": "docx", "title": "Unified Doc",
+		"node_token": "wik000000000004xxxxxxxxxxxx", "obj_token": "dox000000000015xxxxxxxxxxxx", "obj_type": "docx", "title": "Unified Doc",
 		"obj_edit_time": secs(testNow.Add(-2 * time.Minute)),
 	}})
 	f.data("/open-apis/drive/v1/metas/batch_query", map[string]any{"metas": []any{
-		map[string]any{"doc_token": "doxDup1", "doc_type": "docx", "title": "Unified Doc", "latest_modify_time": secs(testNow.Add(-2 * time.Minute)), "url": "https://my.feishu.cn/docx/doxDup1"},
+		map[string]any{"doc_token": "dox000000000015xxxxxxxxxxxx", "doc_type": "docx", "title": "Unified Doc", "latest_modify_time": secs(testNow.Add(-2 * time.Minute)), "url": "https://my.feishu.cn/docx/dox000000000015xxxxxxxxxxxx"},
 	}})
-	f.data("/open-apis/docx/v1/documents/doxDup1", map[string]any{"document": map[string]any{"revision_id": 3, "title": "Unified Doc"}})
-	f.data("/open-apis/docx/v1/documents/doxDup1/blocks", map[string]any{"items": []any{
-		map[string]any{"block_id": "doxDup1", "block_type": 1, "children": []string{"p1"}},
-		map[string]any{"block_id": "p1", "parent_id": "doxDup1", "block_type": 2, "text": map[string]any{"elements": []any{
+	f.data("/open-apis/docx/v1/documents/dox000000000015xxxxxxxxxxxx", map[string]any{"document": map[string]any{"revision_id": 3, "title": "Unified Doc"}})
+	f.data("/open-apis/docx/v1/documents/dox000000000015xxxxxxxxxxxx/blocks", map[string]any{"items": []any{
+		map[string]any{"block_id": "dox000000000015xxxxxxxxxxxx", "block_type": 1, "children": []string{"p1"}},
+		map[string]any{"block_id": "p1", "parent_id": "dox000000000015xxxxxxxxxxxx", "block_type": 2, "text": map[string]any{"elements": []any{
 			map[string]any{"text_run": map[string]any{"content": "deduped body"}},
 		}}},
 	}})
@@ -407,11 +407,11 @@ func TestPendingLinkedDocsDeduplicationByObjTokenAndWikiAlias(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Docs) != 1 || res.Docs[0].ObjToken != "doxDup1" || !slices.Equal(res.Docs[0].Aliases, []string{"wikDup1"}) {
-		t.Fatalf("docs = %+v, want 1 unified doxDup1 with alias wikDup1", res.Docs)
+	if len(res.Docs) != 1 || res.Docs[0].ObjToken != "dox000000000015xxxxxxxxxxxx" || !slices.Equal(res.Docs[0].Aliases, []string{"wik000000000004xxxxxxxxxxxx"}) {
+		t.Fatalf("docs = %+v, want 1 unified dox000000000015xxxxxxxxxxxx with alias wik000000000004xxxxxxxxxxxx", res.Docs)
 	}
-	if got := f.count("/open-apis/docx/v1/documents/doxDup1/blocks"); got != 1 {
-		t.Fatalf("doxDup1 blocks fetched %d times, want 1", got)
+	if got := f.count("/open-apis/docx/v1/documents/dox000000000015xxxxxxxxxxxx/blocks"); got != 1 {
+		t.Fatalf("dox000000000015xxxxxxxxxxxx blocks fetched %d times, want 1", got)
 	}
 	if res.Cursors[larksyncwire.PendingLinksCursor] != "{}" {
 		t.Fatalf("links_queue = %q, want \"{}\"", res.Cursors[larksyncwire.PendingLinksCursor])
@@ -441,11 +441,11 @@ func TestPendingLinkedDocsForbiddenAndScopeMissingAutoRetryOnRecovery(t *testing
 		}
 		writeData(w, map[string]any{"items": []any{
 			textMsg("om_1", "oc_1", "ou_peer",
-				"1. https://my.feishu.cn/docx/dox403\n"+
-					"2. https://my.feishu.cn/sheets/shtScope1\n"+
-					"3. https://my.feishu.cn/wiki/wikScope1\n"+
-					"4. https://my.feishu.cn/file/boxMetaScope1\n"+
-					"5. https://my.feishu.cn/docx/doxOK",
+				"1. https://my.feishu.cn/docx/dox000000000003xxxxxxxxxxxx\n"+
+					"2. https://my.feishu.cn/sheets/sht000000000005xxxxxxx\n"+
+					"3. https://my.feishu.cn/wiki/wik000000000012xxxxxxxxxxxx\n"+
+					"4. https://my.feishu.cn/file/boxMetaScope1000\n"+
+					"5. https://my.feishu.cn/docx/dox000000000039xxxxxxxxxxxx",
 				testNow.Add(-5*time.Minute)),
 		}})
 	})
@@ -458,7 +458,7 @@ func TestPendingLinkedDocsForbiddenAndScopeMissingAutoRetryOnRecovery(t *testing
 			return
 		}
 		writeData(w, map[string]any{"node": map[string]any{
-			"node_token": "wikScope1", "obj_token": "doxFromWik1", "obj_type": "docx",
+			"node_token": "wik000000000012xxxxxxxxxxxx", "obj_token": "doxFromWik1", "obj_type": "docx",
 			"title": "Recovered Wiki Doc", "obj_edit_time": secs(testNow),
 		}})
 	})
@@ -468,33 +468,33 @@ func TestPendingLinkedDocsForbiddenAndScopeMissingAutoRetryOnRecovery(t *testing
 			return
 		}
 		writeData(w, map[string]any{"metas": []any{
-			map[string]any{"doc_token": "boxMetaScope1", "doc_type": "file", "title": "notes.md", "latest_modify_time": secs(testNow), "url": "https://my.feishu.cn/file/boxMetaScope1"},
-			map[string]any{"doc_token": "shtScope1", "doc_type": "sheet", "title": "Metrics", "latest_modify_time": "0", "url": "https://my.feishu.cn/sheets/shtScope1"},
+			map[string]any{"doc_token": "boxMetaScope1000", "doc_type": "file", "title": "notes.md", "latest_modify_time": secs(testNow), "url": "https://my.feishu.cn/file/boxMetaScope1000"},
+			map[string]any{"doc_token": "sht000000000005xxxxxxx", "doc_type": "sheet", "title": "Metrics", "latest_modify_time": "0", "url": "https://my.feishu.cn/sheets/sht000000000005xxxxxxx"},
 		}})
 	})
-	f.handle("/open-apis/docx/v1/documents/dox403", func(w http.ResponseWriter, _ *http.Request) {
+	f.handle("/open-apis/docx/v1/documents/dox000000000003xxxxxxxxxxxx", func(w http.ResponseWriter, _ *http.Request) {
 		if !allowDoc403.Load() {
 			writeCode(w, http.StatusForbidden, 1770032, "forbidden")
 			return
 		}
 		writeData(w, map[string]any{"document": map[string]any{"revision_id": 5, "title": "Unlocked Doc"}})
 	})
-	f.handle("/open-apis/docx/v1/documents/dox403/blocks", func(w http.ResponseWriter, _ *http.Request) {
+	f.handle("/open-apis/docx/v1/documents/dox000000000003xxxxxxxxxxxx/blocks", func(w http.ResponseWriter, _ *http.Request) {
 		if !allowDoc403.Load() {
 			writeCode(w, http.StatusForbidden, 1770032, "forbidden")
 			return
 		}
 		writeData(w, map[string]any{"items": []any{
-			map[string]any{"block_id": "dox403", "block_type": 1, "children": []string{"p1"}},
-			map[string]any{"block_id": "p1", "parent_id": "dox403", "block_type": 2, "text": map[string]any{"elements": []any{
+			map[string]any{"block_id": "dox000000000003xxxxxxxxxxxx", "block_type": 1, "children": []string{"p1"}},
+			map[string]any{"block_id": "p1", "parent_id": "dox000000000003xxxxxxxxxxxx", "block_type": 2, "text": map[string]any{"elements": []any{
 				map[string]any{"text_run": map[string]any{"content": "now unlocked"}},
 			}}},
 		}})
 	})
-	f.handle("/open-apis/docx/v1/documents/dox403/raw_content", func(w http.ResponseWriter, _ *http.Request) {
+	f.handle("/open-apis/docx/v1/documents/dox000000000003xxxxxxxxxxxx/raw_content", func(w http.ResponseWriter, _ *http.Request) {
 		writeCode(w, http.StatusForbidden, 1770032, "forbidden")
 	})
-	for _, pair := range [][2]string{{"doxOK", "ok body"}, {"doxFromWik1", "wiki recovered body"}} {
+	for _, pair := range [][2]string{{"dox000000000039xxxxxxxxxxxx", "ok body"}, {"doxFromWik1", "wiki recovered body"}} {
 		id, text := pair[0], pair[1]
 		f.data("/open-apis/docx/v1/documents/"+id, map[string]any{"document": map[string]any{"revision_id": 2, "title": id}})
 		f.data("/open-apis/docx/v1/documents/"+id+"/blocks", map[string]any{"items": []any{
@@ -504,7 +504,7 @@ func TestPendingLinkedDocsForbiddenAndScopeMissingAutoRetryOnRecovery(t *testing
 			}}},
 		}})
 	}
-	f.handle("/open-apis/sheets/v3/spreadsheets/shtScope1/sheets/query", func(w http.ResponseWriter, _ *http.Request) {
+	f.handle("/open-apis/sheets/v3/spreadsheets/sht000000000005xxxxxxx/sheets/query", func(w http.ResponseWriter, _ *http.Request) {
 		if !allowSheetScope.Load() {
 			writeCode(w, http.StatusBadRequest, 99991672, "missing sheets scope")
 			return
@@ -513,10 +513,10 @@ func TestPendingLinkedDocsForbiddenAndScopeMissingAutoRetryOnRecovery(t *testing
 			map[string]any{"sheet_id": "s1", "title": "Summary", "resource_type": "sheet"},
 		}})
 	})
-	f.data("/open-apis/sheets/v2/spreadsheets/shtScope1/values/s1!A1:T200", map[string]any{
+	f.data("/open-apis/sheets/v2/spreadsheets/sht000000000005xxxxxxx/values/s1!A1:T200", map[string]any{
 		"valueRange": map[string]any{"values": [][]any{{"Col"}, {"Val"}}},
 	})
-	f.handle("/open-apis/drive/v1/files/boxMetaScope1/download", func(w http.ResponseWriter, _ *http.Request) {
+	f.handle("/open-apis/drive/v1/files/boxMetaScope1000/download", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("recovered markdown file"))
 	})
 
@@ -525,8 +525,8 @@ func TestPendingLinkedDocsForbiddenAndScopeMissingAutoRetryOnRecovery(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d, ok := docByKey(res1.Docs, larksyncwire.KeyDoc+"doxOK"); !ok || d.Body != "ok body" {
-		t.Fatalf("run 1 doxOK = %+v", d)
+	if d, ok := docByKey(res1.Docs, larksyncwire.KeyDoc+"dox000000000039xxxxxxxxxxxx"); !ok || d.Body != "ok body" {
+		t.Fatalf("run 1 dox000000000039xxxxxxxxxxxx = %+v", d)
 	}
 	q1 := parsePendingLinksState(res1.Cursors[larksyncwire.PendingLinksCursor])
 	byTok1 := map[string]pendingLink{}
@@ -536,10 +536,10 @@ func TestPendingLinkedDocsForbiddenAndScopeMissingAutoRetryOnRecovery(t *testing
 	if len(byTok1) != 4 {
 		t.Fatalf("run 1 links_queue = %+v, want 4 blocked links", q1.Items)
 	}
-	if byTok1["dox403"].Status != linkStatusForbidden || !strings.Contains(byTok1["dox403"].Reason, "forbidden") {
-		t.Fatalf("dox403 queued state = %+v", byTok1["dox403"])
+	if byTok1["dox000000000003xxxxxxxxxxxx"].Status != linkStatusForbidden || !strings.Contains(byTok1["dox000000000003xxxxxxxxxxxx"].Reason, "forbidden") {
+		t.Fatalf("dox000000000003xxxxxxxxxxxx queued state = %+v", byTok1["dox000000000003xxxxxxxxxxxx"])
 	}
-	for _, tok := range []string{"shtScope1", "wikScope1", "boxMetaScope1"} {
+	for _, tok := range []string{"sht000000000005xxxxxxx", "wik000000000012xxxxxxxxxxxx", "boxMetaScope1000"} {
 		if byTok1[tok].Status != linkStatusScopeMissing || byTok1[tok].Reason == "" {
 			t.Fatalf("%s queued state = %+v, want scope_missing with reason", tok, byTok1[tok])
 		}
@@ -550,8 +550,8 @@ func TestPendingLinkedDocsForbiddenAndScopeMissingAutoRetryOnRecovery(t *testing
 	bIM := b
 	bIM.Mode = larksyncwire.ModeIM
 	cursors := res1.Cursors
-	dox403Before := f.count("/open-apis/docx/v1/documents/dox403")
-	sheetBefore := f.count("/open-apis/sheets/v3/spreadsheets/shtScope1/sheets/query")
+	dox403Before := f.count("/open-apis/docx/v1/documents/dox000000000003xxxxxxxxxxxx")
+	sheetBefore := f.count("/open-apis/sheets/v3/spreadsheets/sht000000000005xxxxxxx/sheets/query")
 	wikiBefore := f.count("/open-apis/wiki/v2/spaces/get_node")
 	res2, err := s.Run(t.Context(), bIM, staticToken("tok"), cursors, idx)
 	if err != nil {
@@ -560,14 +560,14 @@ func TestPendingLinkedDocsForbiddenAndScopeMissingAutoRetryOnRecovery(t *testing
 	if res2.Partial || len(res2.Docs) != 0 {
 		t.Fatalf("run 2 during backoff: partial=%v docs=%+v", res2.Partial, res2.Docs)
 	}
-	if f.count("/open-apis/docx/v1/documents/dox403") != dox403Before ||
-		f.count("/open-apis/sheets/v3/spreadsheets/shtScope1/sheets/query") != sheetBefore ||
+	if f.count("/open-apis/docx/v1/documents/dox000000000003xxxxxxxxxxxx") != dox403Before ||
+		f.count("/open-apis/sheets/v3/spreadsheets/sht000000000005xxxxxxx/sheets/query") != sheetBefore ||
 		f.count("/open-apis/wiki/v2/spaces/get_node") != wikiBefore {
 		t.Fatalf("run 2 retried blocked links before RetryAfter elapsed")
 	}
 
 	// Run 3 (10 minutes later, scopes recovered via re-auth / expanded GrantedScopes):
-	// shtScope1, wikScope1, and boxMetaScope1 immediately wake up and succeed (even with edited==0 on shtScope1!),
+	// shtScope1, wikScope1, and boxMetaScope1000 immediately wake up and succeed (even with edited==0 on shtScope1!),
 	// while dox403 is still 403 and remains queued without emitting a duplicate rev-0 stub.
 	clk.advance(10 * time.Minute)
 	allowSheetScope.Store(true)
@@ -583,22 +583,22 @@ func TestPendingLinkedDocsForbiddenAndScopeMissingAutoRetryOnRecovery(t *testing
 	if len(res3.Errors) != 0 {
 		t.Fatalf("run 3 errors = %+v", res3.Errors)
 	}
-	if d, ok := docByKey(res3.Docs, larksyncwire.KeyDoc+"shtScope1"); !ok || !strings.Contains(d.Body, "## Summary") || d.Revision < 1 {
-		t.Fatalf("run 3 recovered shtScope1 = %+v", d)
+	if d, ok := docByKey(res3.Docs, larksyncwire.KeyDoc+"sht000000000005xxxxxxx"); !ok || !strings.Contains(d.Body, "## Summary") || d.Revision < 1 {
+		t.Fatalf("run 3 recovered sht000000000005xxxxxxx = %+v", d)
 	}
-	if d, ok := docByKey(res3.Docs, larksyncwire.KeyDoc+"doxFromWik1"); !ok || d.Body != "wiki recovered body" || !slices.Equal(d.Aliases, []string{"wikScope1"}) {
-		t.Fatalf("run 3 recovered wikScope1 = %+v", d)
+	if d, ok := docByKey(res3.Docs, larksyncwire.KeyDoc+"doxFromWik1"); !ok || d.Body != "wiki recovered body" || !slices.Equal(d.Aliases, []string{"wik000000000012xxxxxxxxxxxx"}) {
+		t.Fatalf("run 3 recovered wik000000000012xxxxxxxxxxxx = %+v", d)
 	}
-	if d, ok := docByKey(res3.Docs, larksyncwire.KeyDoc+"boxMetaScope1"); !ok || d.Body != "recovered markdown file" {
-		t.Fatalf("run 3 recovered boxMetaScope1 = %+v", d)
+	if d, ok := docByKey(res3.Docs, larksyncwire.KeyDoc+"boxMetaScope1000"); !ok || d.Body != "recovered markdown file" {
+		t.Fatalf("run 3 recovered boxMetaScope1000 = %+v", d)
 	}
-	if d, ok := docByKey(res3.Docs, larksyncwire.KeyDoc+"dox403"); ok {
+	if d, ok := docByKey(res3.Docs, larksyncwire.KeyDoc+"dox000000000003xxxxxxxxxxxx"); ok {
 		t.Fatalf("still-403 doc should not emit duplicate rev-0 stub: %+v", d)
 	}
 	cursors = mergeTestCursors(cursors, res3.Cursors)
 	q3 := parsePendingLinksState(cursors[larksyncwire.PendingLinksCursor])
-	if len(q3.Items) != 1 || q3.Items[0].Token != "dox403" || q3.Items[0].Status != linkStatusForbidden {
-		t.Fatalf("run 3 remaining links_queue = %+v, want only [dox403]", q3.Items)
+	if len(q3.Items) != 1 || q3.Items[0].Token != "dox000000000003xxxxxxxxxxxx" || q3.Items[0].Status != linkStatusForbidden {
+		t.Fatalf("run 3 remaining links_queue = %+v, want only [dox000000000003xxxxxxxxxxxx]", q3.Items)
 	}
 
 	// Run 4 (after dox403's RetryAfter elapses, without any OAuth change, doc owner grants access to dox403):
@@ -612,9 +612,9 @@ func TestPendingLinkedDocsForbiddenAndScopeMissingAutoRetryOnRecovery(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	d403, ok := docByKey(res4.Docs, larksyncwire.KeyDoc+"dox403")
+	d403, ok := docByKey(res4.Docs, larksyncwire.KeyDoc+"dox000000000003xxxxxxxxxxxx")
 	if !ok || d403.Revision != 5 || d403.Body != "now unlocked" || d403.Note != "" {
-		t.Fatalf("run 4 unlocked dox403 = %+v", d403)
+		t.Fatalf("run 4 unlocked dox000000000003xxxxxxxxxxxx = %+v", d403)
 	}
 	if res4.Cursors[larksyncwire.PendingLinksCursor] != "{}" {
 		t.Fatalf("run 4 links_queue = %q, want \"{}\"", res4.Cursors[larksyncwire.PendingLinksCursor])
@@ -625,33 +625,33 @@ func TestPendingLinkedDocsForbiddenAndScopeMissingAutoRetryOnRecovery(t *testing
 // MergePendingLinks preserves existing live entries and resolved wiki aliases idempotently.
 func TestExtractDocLinksAndMergePendingLinksIdempotent(t *testing.T) {
 	s := NewSyncer(nil, nil)
-	got := s.ExtractDocLinks("see https://my.feishu.cn/docx/dox1, https://my.larksuite.com/sheets/sht1, " +
-		"https://my.feishu.cn/wiki/wik1, https://my.feishu.cn/minutes/obcn1, and https://example.com/docx/nope")
+	got := s.ExtractDocLinks("see https://my.feishu.cn/docx/dox000000000001xxxxxxxxxxxx, https://my.larksuite.com/sheets/sht000000000001xxxxxxx, " +
+		"https://my.feishu.cn/wiki/wik000000000001xxxxxxxxxxxx, https://my.feishu.cn/minutes/obcn100000000000, and https://example.com/docx/nope")
 	var tokens []string
 	for _, c := range got {
 		tokens = append(tokens, string(c.ObjType)+":"+c.Token)
 	}
-	if want := []string{"docx:dox1", "sheet:sht1", "wiki:wik1"}; !slices.Equal(tokens, want) {
+	if want := []string{"docx:dox000000000001xxxxxxxxxxxx", "sheet:sht000000000001xxxxxxx", "wiki:wik000000000001xxxxxxxxxxxx"}; !slices.Equal(tokens, want) {
 		t.Fatalf("ExtractDocLinks = %v, want %v", tokens, want)
 	}
 
 	existing, err := marshalPendingLinksState("ep1", []pendingLink{
-		{Token: "doxLive", ObjType: "docx", URL: "https://my.feishu.cn/docx/doxLive", Alias: "wikResolved", MessageAt: testNow.Unix(), Backfill: false},
+		{Token: "dox000000000029xxxxxxxxxxxx", ObjType: "docx", URL: "https://my.feishu.cn/docx/dox000000000029xxxxxxxxxxxx", Alias: "wik000000000011xxxxxxxxxxxx", MessageAt: testNow.Unix(), Backfill: false},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cands := []larksyncwire.PendingLinkCandidate{
-		{Token: "doxLive", ObjType: "docx", URL: "https://my.feishu.cn/docx/doxLive", MessageAt: testNow.Add(-24 * time.Hour)},
-		{Token: "wikResolved", ObjType: "wiki", URL: "https://my.feishu.cn/wiki/wikResolved", MessageAt: testNow.Add(-24 * time.Hour)},
-		{Token: "doxDropped", ObjType: "docx", URL: "https://my.feishu.cn/docx/doxDropped", MessageAt: testNow.Add(-48 * time.Hour)},
+		{Token: "dox000000000029xxxxxxxxxxxx", ObjType: "docx", URL: "https://my.feishu.cn/docx/dox000000000029xxxxxxxxxxxx", MessageAt: testNow.Add(-24 * time.Hour)},
+		{Token: "wik000000000011xxxxxxxxxxxx", ObjType: "wiki", URL: "https://my.feishu.cn/wiki/wik000000000011xxxxxxxxxxxx", MessageAt: testNow.Add(-24 * time.Hour)},
+		{Token: "dox000000000014xxxxxxxxxxxx", ObjType: "docx", URL: "https://my.feishu.cn/docx/dox000000000014xxxxxxxxxxxx", MessageAt: testNow.Add(-48 * time.Hour)},
 	}
 	merged, added := s.MergePendingLinks(existing, cands)
 	if added != 1 {
 		t.Fatalf("first MergePendingLinks added = %d, want 1", added)
 	}
 	st := parsePendingLinksState(merged)
-	if len(st.Items) != 2 || st.Items[0].Token != "doxLive" || st.Items[0].Backfill || st.Items[1].Token != "doxDropped" || !st.Items[1].Backfill {
+	if len(st.Items) != 2 || st.Items[0].Token != "dox000000000029xxxxxxxxxxxx" || st.Items[0].Backfill || st.Items[1].Token != "dox000000000014xxxxxxxxxxxx" || !st.Items[1].Backfill {
 		t.Fatalf("merged queue = %+v", st.Items)
 	}
 	merged2, added2 := s.MergePendingLinks(merged, cands)

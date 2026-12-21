@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestDurableReportDeadLettersPermanentRefusal(t *testing.T) {
@@ -170,6 +171,7 @@ func TestDurableReportDoesNotQueueOtherToolsOrClaimedSessions(t *testing.T) {
 		{Name: "agent_send", CodexThreadID: "thread"},
 		{Name: "report_to_supervisor", SessionID: "claimed"},
 		{Name: "report_to_supervisor", Assistant: true, CodexThreadID: "thread"},
+		{Name: "report_to_supervisor", MCPScope: MCPScopeDesktop, Pane: "w0:p1"},
 	} {
 		_, err := DurableReportCall(t.Context(), req, func(context.Context, any) ([]byte, error) { return nil, ErrNoNode })
 		if !errors.Is(err, ErrNoNode) {
@@ -178,6 +180,29 @@ func TestDurableReportDoesNotQueueOtherToolsOrClaimedSessions(t *testing.T) {
 	}
 	if _, err := os.Stat(ReportQueuePath()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unexpected queue: %v", err)
+	}
+}
+
+func TestDurableReportQueuesAgyAgentScope(t *testing.T) {
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	req := Request{
+		Kind:     "mcp.call",
+		Name:     "report_to_supervisor",
+		Pane:     "w0:p1",
+		MCPScope: MCPScopeAgyAgent,
+		Args:     json.RawMessage(`{"kind":"done","text":"Complete."}`),
+	}
+	line, err := DurableReportCall(t.Context(), req, func(context.Context, any) ([]byte, error) { return nil, ErrNoNode })
+	if err != nil {
+		t.Fatalf("DurableReportCall: %v", err)
+	}
+	var queued proto.ToolResult
+	if json.Unmarshal(line, &queued) != nil || queued.IsError {
+		t.Fatalf("expected queued ack for agy-agent scope, got: %s", line)
+	}
+	entries, err := os.ReadDir(ReportQueuePath())
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("queue entries = %v, err = %v", entries, err)
 	}
 }
 
@@ -220,5 +245,52 @@ func TestReadOnlyWorkerReportHandoff(t *testing.T) {
 			!strings.Contains(res.Content[0].Text, outcome) {
 			t.Fatalf("wrong outcome for %v: %s, %v", cause, line, err)
 		}
+	}
+}
+
+func TestReadonlyStopUnsupportedMatchesLegacyManagerErrors(t *testing.T) {
+	if !ReadonlyStopUnsupported(ReadonlyStopReport, &rpc.Error{Code: "method_not_found"}) {
+		t.Fatal("expected method_not_found to match")
+	}
+	if !ReadonlyStopUnsupported(ReadonlyStopReport, &rpc.Error{Code: "unknown_method"}) {
+		t.Fatal("expected unknown_method to match")
+	}
+	if !ReadonlyStopUnsupported(ReadonlyStopReport, &rpc.Error{Message: "unknown method agent.readonly_stop"}) {
+		t.Fatal("expected unknown method message to match")
+	}
+	if ReadonlyStopUnsupported(BoundReport, &rpc.Error{Code: "method_not_found"}) {
+		t.Fatal("ordinary BoundReport must not match ReadonlyStopUnsupported")
+	}
+}
+
+func TestReplayReportsAdmitsReadonlyStopReport(t *testing.T) {
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	req := Request{
+		Kind:      ReadonlyStopReport,
+		Name:      "report_to_supervisor",
+		SessionID: "sess-1",
+		Args:      json.RawMessage(`{"readonly_tool":"PowerShell","readonly_reason":"write_denied","report_id":"11111111-1111-4111-8111-111111111111","report_todo_id":"todo_1"}`),
+	}
+	// First send fails transiently so the record stays in the outbox.
+	res := DeliverBoundReport(context.Background(), req, func(context.Context, any) ([]byte, error) {
+		return nil, errors.New("temporary offline")
+	})
+	if res.IsError {
+		t.Fatalf("expected queued delivery result, got error %+v", res)
+	}
+	replayed := 0
+	err := ReplayReports(context.Background(), func(_ context.Context, raw any) ([]byte, error) {
+		got := raw.(Request)
+		if got.Kind != ReadonlyStopReport {
+			t.Fatalf("unexpected replayed kind %q", got.Kind)
+		}
+		replayed++
+		return json.Marshal(proto.TextResult("delivered", false))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayed != 1 {
+		t.Fatalf("replayed = %d, want 1", replayed)
 	}
 }

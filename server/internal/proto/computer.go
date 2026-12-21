@@ -96,6 +96,19 @@ type ScreenVideo struct {
 	// so x264 can be turned on for this Mac (docs/extensions/computer-use.md "x264 on a direct LAN (#8859)").
 	// Absent: none found, or not tested yet.
 	X264 string `json:"x264,omitempty"`
+	// Helper: the helper binary behind the channel; absent when none is installed or its origin is unknown.
+	Helper *ScreenVideoHelper `json:"helper,omitempty"`
+}
+
+// ScreenVideoHelper identifies the helper binary behind the video channel.
+type ScreenVideoHelper struct {
+	// Version: the helper's own version (the second field of its `version` line).
+	Version string `json:"version,omitempty"`
+	// SHA256: of the installed binary.
+	SHA256 string `json:"sha256,omitempty"`
+	// Managed: who owns the binary: "hub" (installed by screen.helper_install) or "external" (the one
+	// PERSONA_SCREEN_HELPER names, which the hub never replaces).
+	Managed string `json:"managed,omitempty"`
 }
 
 // Browser is a Mac's ego lite, the agent browser the assistant may drive (the built-in plugin ego,

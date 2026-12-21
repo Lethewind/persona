@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -34,8 +35,10 @@ func (s *Service) foldSeedMachine(machine string, opts ...inventoryOption) []fle
 		return nil
 	}
 	rows := s.decorateInventory(machine, raw, false, opts...)
-	if snap := s.agentArchives.snapshot.Load(); snap != nil && len(*snap) > 0 {
+	if snap := s.agentArchives.snapshot.Load(); snap != nil {
+		release := s.agentArchives.snapshot.Read()
 		archiveread.MarkSessions(machine, rows, *snap, nil, 0)
+		release()
 	}
 	for i := range rows {
 		rows[i].SetHiddenByDirectory(s.hiddenByDirectory(machine, rows[i]))
@@ -122,9 +125,9 @@ func (s *Service) dropRemovedFoldMachinesLocked() []string {
 		return nil
 	}
 	keep := s.devs.Has
-	if d, ok := s.devs.(*logicalDevices); ok {
+	if d, ok := s.devs.(*logicalhistory.LogicalDevices); ok {
 		keep = fleetinventory.FoldMachinePresence(d.Devices.Has, func() ([]db.LogicalConversation, error) {
-			rows, _, err := s.readLogicalIndex(true)
+			rows, _, err := s.logicalHistory().ReadLogicalIndex(true)
 			return rows, err
 		})
 	}

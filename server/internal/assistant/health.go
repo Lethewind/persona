@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/privacy"
+	"github.com/nwverse/persona/server/internal/assistant/spacework"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -74,22 +75,9 @@ func (s *Service) healthPrompt(ctx context.Context, here string) prompts.Assista
 	return d
 }
 
-// spaceOf is the space of an assistant conversation: its own Space when the hub set it, else its directory's.
-func spaceOf(c proto.Session) string {
-	if c.Space != "" {
-		return c.Space
-	}
-	return identity.SpaceOf(c.Cwd)
-}
-
-// runSpace is the space session c works in for hiding and confirming: its own Space or its directory's, a directory
-// inside a space counting as the space (identity.SpaceAt: this only hides, so a subfolder counts).
-func runSpace(c proto.Session) string {
-	if sp := spaceOf(c); sp != "" {
-		return sp
-	}
-	return identity.SpaceAt(c.Cwd)
-}
+// spaceOf/runSpace are the state-independent space helpers in spacework, kept as root aliases for the call sites.
+func spaceOf(c proto.Session) string  { return spacework.SpaceOf(c) }
+func runSpace(c proto.Session) string { return spacework.RunSpace(c) }
 
 // What leaves a conversation (docs/assistant/health.md "Outbound", #3194, "Using information by scene", #13246): the
 // user may share their health with anyone they like (a doctor, a coach, family), so nothing is refused for being

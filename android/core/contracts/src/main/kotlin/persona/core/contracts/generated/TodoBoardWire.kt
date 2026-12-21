@@ -607,6 +607,7 @@ data class TodoDecisionOption(
     val label: String = "",
     @SerialName("leads_to") val leadsTo: String = "",
     @SerialName("grants_execute") val grantsExecute: Boolean? = null,
+    @SerialName("execution_permission") val executionPermission: TodoExecutionPermission? = null,
     /**
      * The owner's explicit option confirms an external deployment or release is live; used as an owner-attested
      * deployment proof for the delivery gate.

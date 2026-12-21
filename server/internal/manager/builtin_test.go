@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/managerconf"
@@ -126,15 +125,15 @@ func TestRunBuiltinNotBound(t *testing.T) {
 func TestBuiltinWaitsForANewToken(t *testing.T) {
 	home := isolate(t)
 	data := filepath.Join(home, ".persona")
-	defer func(p, r time.Duration, f func(context.Context, *assistant.ManagerConfig) error) {
+	defer func(p, r time.Duration, f func(context.Context, *managerconf.ManagerConfig) error) {
 		revokedPoll, revokedRetry, probeToken = p, r, f
 	}(revokedPoll, revokedRetry, probeToken)
 	revokedPoll, revokedRetry = 20*time.Millisecond, time.Hour
-	probeToken = func(context.Context, *assistant.ManagerConfig) error { return bus.ErrRevoked }
+	probeToken = func(context.Context, *managerconf.ManagerConfig) error { return bus.ErrRevoked }
 	if err := managerconf.WriteBinding(data, managerconf.Binding{Hub: "http://127.0.0.1:1", Token: "old"}); err != nil {
 		t.Fatal(err)
 	}
-	before := &assistant.ManagerConfig{ID: assistantwire.AssistantID, Hub: "http://127.0.0.1:1", Token: "old"}
+	before := &managerconf.ManagerConfig{ID: assistantwire.AssistantID, Hub: "http://127.0.0.1:1", Token: "old"}
 	done := make(chan error, 1)
 	var out strings.Builder
 	go func() { done <- awaitRestartWith(context.Background(), before, builtinToken(data), &out) }()

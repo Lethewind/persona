@@ -53,7 +53,7 @@ type pathScan struct {
 
 var lastPathScan struct {
 	sync.Mutex
-	running bool
+	running bool // a scan that ran out of time has not come back: no other starts until it does
 	got     *pathScan
 }
 
@@ -66,30 +66,30 @@ func pathLaunchers(pathVar string, taken map[string]bool) (list []proto.Launcher
 
 func pathLaunchersWithAgyEnv(pathVar string, taken map[string]bool) (list []proto.Launcher, settings, files map[string]string, agyEnvs map[string]map[string]string) {
 	lastPathScan.Lock()
+	defer lastPathScan.Unlock()
 	if lastPathScan.running {
-		got := lastPathScan.got
-		lastPathScan.Unlock()
-		return got.resultWithAgyEnv(taken)
+		return lastPathScan.got.resultWithAgyEnv(taken)
 	}
-	lastPathScan.running = true
-	lastPathScan.Unlock()
-	done := make(chan *pathScan, 1)
+	var s *pathScan // this call's own: another call's scan, still in its time, may be of another PATH
+	late, ended := false, make(chan struct{})
 	go func() {
-		s := scanPath(pathVar, taken)
+		got := scanPath(pathVar, taken)
 		lastPathScan.Lock()
-		lastPathScan.running, lastPathScan.got = false, s
+		s, lastPathScan.got, lastPathScan.running = got, got, lastPathScan.running && !late
 		lastPathScan.Unlock()
-		done <- s
+		close(ended)
 	}()
+	lastPathScan.Unlock() // while it scans; held again for the result
 	select {
-	case s := <-done:
-		return s.resultWithAgyEnv(taken)
+	case <-ended:
 	case <-time.After(pathScanTimeout):
-		lastPathScan.Lock()
-		got := lastPathScan.got
-		lastPathScan.Unlock()
-		return got.resultWithAgyEnv(taken)
 	}
+	lastPathScan.Lock()
+	if s == nil { // it ran out of time: this call and the ones after it get the last scan's scripts until it is back
+		late, lastPathScan.running = true, true
+		return lastPathScan.got.resultWithAgyEnv(taken)
+	}
+	return s.resultWithAgyEnv(taken)
 }
 
 // result is the scan without the names taken now (a function defined since it ran is what the shell runs).

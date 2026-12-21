@@ -7,7 +7,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inboxtranslate"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
-	"github.com/nwverse/persona/server/internal/assistant/translatesegment"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -55,8 +54,6 @@ func (h inboxtranslateHost) StoredMailTranslation(ctx context.Context, ref assis
 
 type InboxTranslation = assistantwire.InboxTranslation
 
-func foreignScript(text, target string) bool { return translatesegment.ForeignScript(text, target) }
-
 type translateJob struct {
 	it      *InboxItem
 	target  string
@@ -70,6 +67,9 @@ type translateJob struct {
 func (s *Service) translateInbox(ctx context.Context) {
 	// Like triageInbox: the pass outlives the caller, since a pull to refresh answers before it is done.
 	ctx = context.WithoutCancel(ctx)
+	if v, _ := s.settingsLastGood(ctx); !inboxTranslateEnabledOf(v) {
+		return // automatic translation is off; POST /translate/mail still works
+	}
 	cfg := s.inboxConfig(ctx)
 	targets := cfg.Translate
 	if len(targets) == 0 {
@@ -83,17 +83,16 @@ func (s *Service) translateInbox(ctx context.Context) {
 	b.mu.Lock()
 	var jobs []translateJob
 	for _, it := range b.items {
-		if it.Mail == nil || !it.open() || len(it.Mail.UIDs) == 0 || it.BodyOf != it.Last {
-			continue
+		uidCount := 0
+		if it.Mail != nil {
+			uidCount = len(it.Mail.UIDs)
 		}
 		for _, t := range targets {
-			if have := it.Translations[t]; have != nil && have.Of == it.Last && have.ModelFingerprint == fingerprint {
+			if !inboxtranslate.MailPassCandidate(it.Mail != nil, it.open(), uidCount, it.BodyOf == it.Last,
+				it.Translations[t], it.Last, fingerprint, it.Title+"\n"+it.Preview, t) {
 				continue
 			}
-			if !foreignScript(it.Title+"\n"+it.Preview, t) {
-				continue
-			}
-			jobs = append(jobs, translateJob{it, t, it.Mail.AccountID, it.Mail.Mailbox, it.Mail.UIDs[len(it.Mail.UIDs)-1], it.Last})
+			jobs = append(jobs, translateJob{it, t, it.Mail.AccountID, it.Mail.Mailbox, it.Mail.UIDs[uidCount-1], it.Last})
 		}
 	}
 	b.mu.Unlock()
@@ -107,6 +106,9 @@ func (s *Service) translateInbox(ctx context.Context) {
 		for _, j := range jobs {
 			if ctx.Err() != nil {
 				return
+			}
+			if v, _ := s.settingsLastGood(ctx); !inboxTranslateEnabledOf(v) {
+				return // switched off while this pass was queued: the remaining jobs wait
 			}
 			allowed, visibilityErr := s.inboxVisibilityModelAllowed(ctx, j.it)
 			if visibilityErr != nil {

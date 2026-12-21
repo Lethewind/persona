@@ -393,12 +393,19 @@ func (b *organizationBuild) machineAvailability(machine string) orgAvailability 
 	if sample == nil {
 		return orgObserved(orgUnknown, "no_current_node_evidence", "machine_metrics", nil)
 	}
-	at := time.Unix(sample.T, 0)
+	at := sample.ObservedAt()
+	if at.IsZero() {
+		return orgObserved(orgUnknown, "no_current_node_evidence", "machine_metrics", nil)
+	}
 	age := b.now.Sub(at)
 	if age < 0 {
-		return orgObserved(orgUnknown, "metrics_clock_in_future", "machine_metrics", orgTime(at))
+		if !sample.ReceivedAt.IsZero() {
+			age = 0
+		} else {
+			return orgObserved(orgUnknown, "metrics_clock_in_future", "machine_metrics", orgTime(at))
+		}
 	}
-	if at.Unix() <= currentConn.Unix() {
+	if at.Before(currentConn) || sample.ReceivedAt.IsZero() && at.Unix() <= currentConn.Unix() {
 		return orgObserved(orgStale, "metrics_before_current_connection", "machine_metrics", orgTime(at))
 	}
 	if age > admissionSampleFresh {

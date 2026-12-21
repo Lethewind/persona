@@ -86,7 +86,7 @@ func TestHiddenDirectorySettingConfirmation(t *testing.T) {
 		t.Run(map[bool]string{false: "declined", true: "approved"}[allow], func(t *testing.T) {
 			ft := newFleetTest(t)
 			f := useAgentDirs(ft.s)
-			go func() {
+			testGo(t, func() {
 				q, ok := awaitCard(ft.s)
 				if !ok {
 					t.Error("missing phone confirmation")
@@ -99,7 +99,7 @@ func TestHiddenDirectorySettingConfirmation(t *testing.T) {
 				if _, err := ft.s.Action(context.Background(), Action{Op: "answer", InteractionID: q.ID, Answer: raw}); err != nil {
 					t.Error(err)
 				}
-			}()
+			})
 			result := settingsTool(ft.s, `{"action":"add","key":"agents.hidden_dirs","value":{"machine":"mac","pattern":"/work/"}}`)
 			if result.IsError {
 				t.Fatalf("tool: %+v", result)
@@ -127,7 +127,7 @@ func TestHiddenDirectorySettingActions(t *testing.T) {
 		t.Fatalf("no-op add: %+v", got)
 	}
 	approve := func() {
-		go func() {
+		testGo(t, func() {
 			q, ok := awaitCard(ft.s)
 			if !ok {
 				t.Error("missing phone confirmation")
@@ -136,7 +136,7 @@ func TestHiddenDirectorySettingActions(t *testing.T) {
 			yes := true
 			raw, _ := json.Marshal(proto.Resolution{Allow: &yes})
 			_, _ = ft.s.Action(context.Background(), Action{Op: "answer", InteractionID: q.ID, Answer: raw})
-		}()
+		})
 	}
 	approve()
 	if got := settingsTool(ft.s, `{"action":"add","key":"agents.hidden_dirs","value":{"machine":"mac","pattern":"/work","enabled":false}}`); got.IsError {

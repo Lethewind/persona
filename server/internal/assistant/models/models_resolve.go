@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/agentexec/builtin"
+	"github.com/nwverse/persona/server/internal/agentdesc"
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -85,7 +85,7 @@ func modelRunAgentSupported(agent string) bool {
 	if agent == "" {
 		return true
 	}
-	d, ok := builtin.DescriptorForFamily(agent)
+	d, ok := agentdesc.DescriptorForFamily(agent)
 	return ok && d.Behaviors.ModelRun
 }
 

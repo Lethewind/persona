@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -137,14 +138,14 @@ func TestTerminalSpeedConfirmation(t *testing.T) {
 	writeFile(t, path, codexSpeedEvent(started.Add(-time.Second), "priority")+"\n"+
 		fmt.Sprintf(`{"type":"turn_context","timestamp":%q,"payload":{"service_tier":"priority"}}`, started.Format(time.RFC3339Nano))+"\n")
 	st, _ := os.Stat(path)
-	if terminalSpeedRecorded(path, st.Size(), "priority", started) {
+	if termhost.SpeedRecorded(path, st.Size(), "priority", started) {
 		t.Fatal("old setting or turn context confirmed a new command")
 	}
 	refused := "■ Speed 'ultrafast' is unavailable for example. Available: standard, priority."
 	target := codexTerminalSettings{tier: "ultrafast"}
 	if codexTerminalOutcome(refused, refused, target) != nil ||
 		codexTerminalOutcome(refused, refused+"\n"+refused, target) == nil ||
-		claudeTerminalSpeedRefusal("", "⎿ Fast mode requires usage credits") == "" {
+		termhost.TerminalSpeedRefusal("", "⎿ Fast mode requires usage credits") == "" {
 		t.Fatal("did not distinguish current runtime refusals from old screen text")
 	}
 }

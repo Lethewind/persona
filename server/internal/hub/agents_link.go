@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/machinecards"
 	"github.com/nwverse/persona/server/internal/hub/startplan"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -98,7 +99,7 @@ func (h *Hub) managerConnected() {
 		version = c.presence.Version
 	}
 	h.bus.mu.Unlock()
-	if c != nil && nodeMismatch(h.version, version) {
+	if c != nil && machinecards.NodeMismatch(h.version, version) {
 		h.logf("assistant: its build %q is not the hub's %q: the Agents triage may run in both or in neither", version, h.version)
 	}
 }

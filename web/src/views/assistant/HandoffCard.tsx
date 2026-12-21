@@ -1,5 +1,6 @@
 import { memo, useEffect, useId, useRef, useState } from "react";
-import { handOffToMain, itemRoute, itemKey, getInbox, loadRoutedItem, sameItem, suggestionAct, uncertainReplyKey, useInbox, type InboxItem } from "../../lib/inbox";
+import { itemRoute, itemKey, sameItem, uncertainReplyKey, useInbox, type InboxItem } from "../../lib/inbox";
+import { handOffToMain, getInbox, loadRoutedItem, suggestionAct } from "../../lib/inbox-more";
 import { chainTime, suggestionButtons } from "../../lib/inbox-events";
 import { handoffCardBody, handoffCardState, wrapUpWait, type HandoffCardBody, type HandoffCardState } from "../../lib/handoff-card";
 import { later, useFeed, type FeedItem } from "../../lib/feed";

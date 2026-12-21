@@ -6,6 +6,7 @@
 import { containsRootEscalationText, containsSecretOrCredentialText } from './XiaoYiInteractiveCardState';
 
 export type LockScreenPhase = 'needsYou' | 'working' | 'done' | 'none';
+export type LockScreenMeetingPhase = 'upcoming' | 'live' | 'none';
 
 export interface LockScreenSummaryState {
   workingCount: number;
@@ -13,6 +14,10 @@ export interface LockScreenSummaryState {
   unreadCount: number;
   phase: LockScreenPhase;
   statusLabel: string;
+  meetingPhase: LockScreenMeetingPhase;
+  meetingLabel: string;
+  swarmWorkingCount: number;
+  swarmTotalCount: number;
   canApproveOnLockScreen: false;
   unlockRequiredForActions: true;
   redacted: boolean;
@@ -49,9 +54,13 @@ const LOCKSCREEN_SENSITIVE_PATTERNS: readonly RegExp[] = [
   /\bssh(?::\/\/|\s+-[a-zA-Z]|\s+[^\s]+@)/i,
   /\bid_(?:rsa|ed25519|ecdsa|dsa)\b/i,
   /\bkeychain\b/i,
-  /\bcookie\s*[:=]/i,
+  /\bcookie["']?\s*[:=]/i,
   /---\s*a\/|\+\+\+\s*b\//,
-  /\bsecret_handoff\b|\bsecret_run\b/i
+  /\bsecret_handoff\b|\bsecret_run\b/i,
+  /\bbearer\s+[A-Za-z0-9._\-]{8,}/i,
+  /(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9_-]*?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|secret[_-]?key|token|secret|password|passwd|passcode|pwd))["']?\s*[:=]\s*\S+/i,
+  /[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i,
+  /[?&][A-Za-z0-9_-]*(?:token|key|secret|sig|signature|auth|passwd|password|passcode|pwd)=[^&\s]+/i
 ];
 
 function readStr(map: Record<string, Object>, key: string): string {
@@ -81,17 +90,32 @@ function clipText(raw: string, maxChars: number): string {
  * Returns an empty string with `redacted: true` whenever sensitive material is detected.
  */
 export function sanitizeLockScreenText(raw: string): LockScreenSanitizeResult {
-  const clean = clipText(raw, 96);
-  if (!clean) return { text: '', redacted: false };
-  if (containsSecretOrCredentialText(clean) || containsRootEscalationText(clean)) {
+  const source = raw || '';
+  const nfkc = typeof source.normalize === 'function' ? source.normalize('NFKC') : source;
+  const spaced = nfkc
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!spaced) return { text: '', redacted: false };
+  const stripped = nfkc
+    .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '')
+    .trim();
+  if (
+    containsSecretOrCredentialText(spaced) ||
+    containsRootEscalationText(spaced) ||
+    containsSecretOrCredentialText(stripped) ||
+    containsRootEscalationText(stripped)
+  ) {
     return { text: '', redacted: true };
   }
   for (let i = 0; i < LOCKSCREEN_SENSITIVE_PATTERNS.length; i++) {
-    if (LOCKSCREEN_SENSITIVE_PATTERNS[i].test(clean)) {
+    const pattern = LOCKSCREEN_SENSITIVE_PATTERNS[i];
+    if (pattern.test(spaced) || pattern.test(stripped)) {
       return { text: '', redacted: true };
     }
   }
-  return { text: clean, redacted: false };
+  return { text: clipText(spaced, 96), redacted: false };
 }
 
 /**
@@ -118,23 +142,54 @@ export function parseLockScreenState(params?: Record<string, Object>): LockScree
 
   const candidateLabel = readStr(map, 'statusLabel') || readStr(map, 'subtitle') || readStr(map, 'status');
   const sanitized = sanitizeLockScreenText(candidateLabel);
+  const rawMeetingPhase = readStr(map, 'meetingPhase').trim();
+  const meetingPhase: LockScreenMeetingPhase =
+    rawMeetingPhase === 'live'
+      ? 'live'
+      : rawMeetingPhase === 'upcoming' || rawMeetingPhase === 'starting_soon'
+        ? 'upcoming'
+        : 'none';
+  const rawMeetingLabel = readStr(map, 'meetingLabel') || readStr(map, 'meetingTitle');
+  const sanitizedMeeting = sanitizeLockScreenText(rawMeetingLabel);
+  const rawLockDetails = map['lockDetails'];
+  const statusDetailsDenied =
+    rawLockDetails === false ||
+    rawLockDetails === 0 ||
+    readStr(map, 'lockDetails') === '0' ||
+    readStr(map, 'lockDetails') === 'false';
+  const meetingDetailsAllowed =
+    rawLockDetails === true ||
+    rawLockDetails === 1 ||
+    readStr(map, 'lockDetails') === '1' ||
+    readStr(map, 'lockDetails') === 'true';
+  const swarmWorkingCount = readNum(map, 'swarmWorkingCount') || readNum(map, 'swarmWorking');
+  const swarmTotalCount = Math.max(
+    readNum(map, 'swarmTotalCount') || readNum(map, 'swarmTotal'),
+    swarmWorkingCount
+  );
   const rawDetail = readStr(map, 'detail');
   const rawCommand = readStr(map, 'command');
   // Check raw detail/command/mode flags too so sensitive state always forces redaction even if statusLabel was blank.
   const hasSensitiveHint = sanitizeLockScreenText(rawDetail).redacted ||
     sanitizeLockScreenText(rawCommand).redacted ||
+    sanitizedMeeting.redacted ||
     readStr(map, 'mode') === 'bypassPermissions' ||
     readStr(map, 'planThen') === 'bypassPermissions';
+  const anyRedacted = sanitized.redacted || hasSensitiveHint;
 
   return {
     workingCount: workingCount,
     pendingCount: pendingCount,
     unreadCount: unreadCount,
     phase: phase,
-    statusLabel: hasSensitiveHint ? '' : sanitized.text,
+    statusLabel: anyRedacted || statusDetailsDenied ? '' : sanitized.text,
+    meetingPhase: meetingPhase,
+    meetingLabel: anyRedacted || !meetingDetailsAllowed ? '' : sanitizedMeeting.text,
+    swarmWorkingCount: swarmWorkingCount,
+    swarmTotalCount: swarmTotalCount,
     canApproveOnLockScreen: false,
     unlockRequiredForActions: true,
-    redacted: sanitized.redacted || hasSensitiveHint
+    redacted: anyRedacted
   };
 }
 

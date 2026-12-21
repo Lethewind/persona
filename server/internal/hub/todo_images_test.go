@@ -75,8 +75,8 @@ func checkHandoffImage(t *testing.T, params json.RawMessage, data string) {
 	}
 }
 
-// The manager's stored bytes cross the hub/node boundary for either explicit handoff. Nothing runs merely because the
-// to-do was created, and its media URL is not a public link.
+// The manager's stored bytes cross the hub/node boundary for either explicit handoff; only the existing Agent's link
+// reads its last turn (#34163). Nothing runs merely because the to-do was created; its media URL is not a public link.
 func TestTodoImageHandoffCarriesStoredBytes(t *testing.T) {
 	h := newTestHub(t)
 	data := hubTodoPNG(t)
@@ -108,8 +108,8 @@ func TestTodoImageHandoffCarriesStoredBytes(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("new-Agent handoff: %d %s", w.Code, w.Body)
 	}
-	if len(calls) != 2 || calls[0] != "session.send" || calls[1] != "session.start" {
-		t.Fatalf("handoff calls = %v", calls)
+	if want := []string{"session.send", "session.items", "session.start"}; !slices.Equal(calls, want) {
+		t.Fatalf("handoff calls = %v, want %v", calls, want)
 	}
 
 	anonymous := todoRequest(http.MethodGet, imageURL, nil)

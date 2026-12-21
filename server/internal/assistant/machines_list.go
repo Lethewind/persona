@@ -165,7 +165,9 @@ func (s *Service) collectMachineSnapshots(ctx context.Context, excludeSpaceSessi
 			row.SetFailingLaunchers(known(failed))
 			sum.FailingLaunchers = names
 		}
-		snaps = append(snaps, placementrank.NewResourceSnapshot(row, sum, d, m).WithDedicatedCapabilities(admissionline.DedicatedCapabilitiesFor(admCfg, d.ID, s.canonical)))
+		snaps = append(snaps, placementrank.NewResourceSnapshot(row, sum, d, m).
+			WithDedicatedCapabilities(admissionline.DedicatedCapabilitiesFor(admCfg, d.ID, s.canonical)).
+			WithCapabilityManifest(placementrank.CachedManifest(s.devs, d.ID)))
 	}
 	return snaps, listed.Complete, len(listed.Others), nil
 }
@@ -249,7 +251,9 @@ func (s *Service) dispatchPlacementRecommendations(ctx context.Context, snaps []
 		assistantWorkspace,
 		func(ctx context.Context, machine, dir string) string {
 			return s.taskDirectoryStatus(context.WithValue(ctx, placementKey{}, probe), machine, dir)
-		})
+		}).WithManifestObserve(func(machineID string, hits []placementrank.Hit) {
+		s.logf("placement manifest_would_exclude machine=%s reasons=%s", machineID, placementrank.FormatHits(hits))
+	})
 	if req.CheckCwd {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, placementrank.DispatchCwdProbeTimeout)
@@ -263,6 +267,9 @@ func (s *Service) MachineResources(ctx context.Context, query assistantwire.Mach
 	snaps, complete, excluded, err := s.collectMachineSnapshots(ctx, query.ExcludeSpaces)
 	if err != nil {
 		return assistantwire.MachineResourcesResult{}, err
+	}
+	if query.Capabilities {
+		return assistantwire.MachineResourcesResult{Capabilities: placementrank.BuildMachineCapabilitiesResponse(snaps, s.devs, s.machineNowTime())}, nil
 	}
 	if query.Recommendation != nil {
 		response := s.dispatchPlacementRecommendations(ctx, snaps, query.ExcludeSpaces, *query.Recommendation)

@@ -29,6 +29,8 @@ const (
 	stateWriteBackoffMax = 2 * time.Second
 	// stateWriterDrainWait bounds how long a retired/stopped Machine's writer keeps flushing pending states.
 	stateWriterDrainWait = 3 * time.Second
+	// maxStateClientVersions bounds the per-session monotonic version fence map.
+	maxStateClientVersions = 4096
 )
 
 // nodeStateWrite is the Store call the writer makes (nodeStateStore.PutNodeSession).
@@ -43,6 +45,13 @@ type nodeStatePending struct {
 	// state.load's mark). inflight is the version of the call under way (0: none) and after the sequence number of the
 	// first state coalesced while it ran, which becomes oldest when that call succeeds without removing the entry.
 	oldest, inflight, after uint64
+}
+
+type stateClientVersion struct {
+	mgrEpoch    uint64
+	clientEpoch uint64
+	clientVer   uint64
+	seq         uint64
 }
 
 type nodeStateWriter struct {
@@ -62,11 +71,12 @@ type nodeStateWriter struct {
 	wake chan struct{}
 	done chan struct{}
 
-	mu      sync.Mutex
-	order   []string
-	pending map[string]*nodeStatePending
-	seq     uint64        // the sequence number of the last enqueued state
-	written chan struct{} // closed and replaced whenever a write succeeds or the writer stops (flushed waits on it; nil until needed)
+	mu        sync.Mutex
+	order     []string
+	pending   map[string]*nodeStatePending
+	clientVer map[string]stateClientVersion // highest accepted (mgrEpoch, clientEpoch, clientVer) per session
+	seq       uint64                        // the sequence number of the last enqueued state
+	written   chan struct{}                 // closed and replaced whenever a write succeeds or the writer stops (flushed waits on it; nil until needed)
 	// exited is the terminal seal, set under mu exactly when the writer has stopped (or is committed to stop
 	// after a bounded drain give-up). enqueue reads it under the same mu as its insert, making the
 	// insert-versus-exit handshake atomic: an enqueue that sees false is owned by the writer and drained; one
@@ -106,12 +116,51 @@ func newNodeStateWriter(m *Machine, put nodeStateWrite) *nodeStateWriter {
 // state was NOT inserted, and the caller must write it itself through the bounded storeCtx fallback. This closes
 // the shutdown/removal window in which an admitted last put used to enter a map no goroutine reads.
 func (w *nodeStateWriter) enqueue(session string, state db.NodeSession) bool {
+	owned, _ := w.enqueueVersioned(session, state, 0, 0, 0)
+	return owned
+}
+
+// enqueueVersioned enqueues state if its (mgrEpoch, clientEpoch, clientVer) is not older than
+// the last accepted versioned put for session. N-1 callers omit clientEpoch/clientVer (0) and
+// remain accepted; equal versions on the same epoch remain accepted for idempotent reconnect resync.
+func (w *nodeStateWriter) enqueueVersioned(session string, state db.NodeSession, mgrEpoch, clientEpoch, clientVer uint64) (owned, accepted bool) {
 	w.mu.Lock()
 	if w.exited {
 		w.mu.Unlock()
-		return false
+		return false, false
+	}
+	prev, has := w.clientVer[session]
+	if has {
+		effMgr := mgrEpoch
+		if effMgr == 0 && prev.mgrEpoch > 0 {
+			effMgr = prev.mgrEpoch
+		}
+		stale := (mgrEpoch > 0 && prev.mgrEpoch > 0 && mgrEpoch < prev.mgrEpoch) ||
+			(effMgr == prev.mgrEpoch && ((clientEpoch > 0 && prev.clientEpoch > 0 && clientEpoch < prev.clientEpoch) ||
+				(clientEpoch == prev.clientEpoch && clientVer > 0 && clientVer < prev.clientVer)))
+		if stale {
+			w.mu.Unlock()
+			return true, false
+		}
 	}
 	w.seq++
+	if mgrEpoch > 0 || clientEpoch > 0 || clientVer > 0 {
+		if w.clientVer == nil {
+			w.clientVer = map[string]stateClientVersion{}
+		}
+		next := stateClientVersion{mgrEpoch: mgrEpoch, clientEpoch: clientEpoch, clientVer: clientVer, seq: w.seq}
+		if has {
+			if next.mgrEpoch == 0 && prev.mgrEpoch > 0 {
+				next.mgrEpoch = prev.mgrEpoch
+			}
+			if next.mgrEpoch == prev.mgrEpoch && clientEpoch == 0 && clientVer == 0 {
+				next.clientEpoch, next.clientVer = prev.clientEpoch, prev.clientVer
+			}
+		} else if len(w.clientVer) >= maxStateClientVersions {
+			w.pruneClientVersionsLocked(next.mgrEpoch)
+		}
+		w.clientVer[session] = next
+	}
 	if p := w.pending[session]; p != nil {
 		mergePendingNodeState(&state, p.state)
 		p.state = state
@@ -128,7 +177,30 @@ func (w *nodeStateWriter) enqueue(session string, state db.NodeSession) bool {
 	case w.wake <- struct{}{}:
 	default: // a wake is already pending
 	}
-	return true
+	return true, true
+}
+
+func (w *nodeStateWriter) pruneClientVersionsLocked(curEpoch uint64) {
+	if curEpoch > 1 {
+		for k, v := range w.clientVer {
+			if v.mgrEpoch > 0 && v.mgrEpoch < curEpoch-1 {
+				delete(w.clientVer, k)
+			}
+		}
+	}
+	for len(w.clientVer) >= maxStateClientVersions {
+		var oldestKey string
+		var oldestSeq uint64
+		for k, v := range w.clientVer {
+			if oldestKey == "" || v.seq < oldestSeq {
+				oldestKey, oldestSeq = k, v.seq
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(w.clientVer, oldestKey)
+	}
 }
 
 // sealIfEmpty is the writer's atomic terminal handshake. It seals the writer only when no state remains queued.
@@ -317,25 +389,25 @@ func (w *nodeStateWriter) committed(session string, writtenVersion uint64) {
 	}
 }
 
-func (w *nodeStateWriter) backoffDelay(failures int) time.Duration {
-	min, max := w.backoffMin, w.backoffMax
-	if min <= 0 {
-		min = stateWriteBackoffMin
+func expBackoff(lo, hi, defLo, defHi time.Duration, failures int) time.Duration {
+	if lo <= 0 {
+		lo = defLo
 	}
-	if max <= 0 {
-		max = stateWriteBackoffMax
+	if hi <= 0 {
+		hi = defHi
 	}
-	d := min
-	for i := 0; i < failures && d < max; i++ {
-		if d > max/2 {
-			return max
+	d := lo
+	for i := 0; i < failures && d < hi; i++ {
+		if d > hi/2 {
+			return hi
 		}
 		d *= 2
 	}
-	if d > max {
-		return max
-	}
-	return d
+	return min(d, hi)
+}
+
+func (w *nodeStateWriter) backoffDelay(failures int) time.Duration {
+	return expBackoff(w.backoffMin, w.backoffMax, stateWriteBackoffMin, stateWriteBackoffMax, failures)
 }
 
 func (w *nodeStateWriter) callContext(parent context.Context) (context.Context, context.CancelFunc) {
@@ -350,9 +422,8 @@ func (w *nodeStateWriter) callContext(parent context.Context) (context.Context, 
 	return context.WithTimeout(parent, wait)
 }
 
-// drain keeps flushing pending states after the Machine was retired/stopped, but no longer than drainWait overall.
-// It is best effort: a Store that stays down leaves the newest states unwritten, the same bounded give-up class as
-// the old per-event storeCtx timeout; the node resends a session's state when it next changes.
+// drain keeps flushing pending states after the Machine was retired/stopped, up to drainWait overall.
+// If the Store stays down past drainWait, a live node retains dirty state and resyncs on reconnect.
 //
 // The empty-queue exit goes through sealIfEmpty, the atomic terminal handshake against a concurrent enqueue. If
 // the drain budget expires with the Store down, seal marks the writer finished anyway so later admits take the
@@ -413,6 +484,10 @@ func (w *nodeStateWriter) waitDone(timeout time.Duration) bool {
 // eventRetire itself; in production the event wrapper may already hold eventRetire, exactly as the pre-PR inline
 // state.put and the bare-Machine branch did, and the call is bounded by storeCtx.
 func (m *Machine) persistNodeState(session string, state db.NodeSession) {
+	m.persistNodeStateVersioned(session, state, 0, 0, 0)
+}
+
+func (m *Machine) persistNodeStateVersioned(session string, state db.NodeSession, mgrEpoch, clientEpoch, clientVer uint64) {
 	s, ok := m.d.opts.Store.(nodeStateStore)
 	if !ok {
 		devicewire.ShareCreationLog(m.d.logf, session, "manager_persist", "store_unavailable")
@@ -433,7 +508,7 @@ func (m *Machine) persistNodeState(session string, state db.NodeSession) {
 			w.run()
 		}()
 	})
-	if m.stateWriter.enqueue(session, state) {
+	if owned, _ := m.stateWriter.enqueueVersioned(session, state, mgrEpoch, clientEpoch, clientVer); owned {
 		return
 	}
 	// The writer sealed/exited in the Machine-stop window. Keep this admitted last put instead of dropping it

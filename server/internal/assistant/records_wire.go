@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"github.com/nwverse/persona/server/internal/assistant/platform"
+	"github.com/nwverse/persona/server/internal/assistant/task/gates"
 	"github.com/nwverse/persona/server/internal/assistant/task/records"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -69,7 +70,7 @@ func (h recordsHost) AddTaskGate(ctx context.Context, id string, in assistantwir
 	if row == nil {
 		return assistantwire.TaskGateRecord{}, errTodosUnavailable
 	}
-	return taskGateRecord(*row), nil
+	return gates.Record(*row), nil
 }
 
 func (h recordsHost) FinishTaskGate(ctx context.Context, id, blocker string, satisfied bool) error {

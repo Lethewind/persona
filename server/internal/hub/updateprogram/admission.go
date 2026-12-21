@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/clitext"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -110,7 +111,7 @@ func AdmitEdgeSwitch(ctx context.Context, dir string, m hubedge.Msg) error {
 		return err
 	}
 	if m.Kind == hubedge.KindDeploy {
-		return AdmitDirectSwitchAt(ctx, filepath.Dir(dir), m.Binary)
+		return AdmitDirectSwitchAt(ctx, filepath.Dir(dir), m.Binary, m.AllowClientIncompat)
 	}
 	status, err := InstallState(dir).Inspect()
 	if err != nil {
@@ -145,28 +146,56 @@ func ClaimEdgeRollback(dir string, build int64, controlled bool) error {
 
 // AdmitDirectSwitch is the CLI entry: it protects an operator using a new CLI against an Edge started by an older
 // build, reading the installation's update directory from the current home.
-func AdmitDirectSwitch(ctx context.Context, binary string) error {
-	return AdmitDirectSwitchAt(ctx, filepath.Dir(update.Dir()), binary)
+func AdmitDirectSwitch(ctx context.Context, binary string, allowClientIncompat bool) error {
+	return AdmitDirectSwitchAt(ctx, filepath.Dir(update.Dir()), binary, allowClientIncompat)
 }
 
 // AdmitDirectSwitchAt runs the direct-switch admission against an explicit home directory.
-func AdmitDirectSwitchAt(ctx context.Context, home, binary string) error {
+func AdmitDirectSwitchAt(ctx context.Context, home, binary string, allowClientIncompat bool) error {
 	if path := UnfinishedInstall(filepath.Join(home, "update")); path != "" {
 		return fmt.Errorf("%s: %s", BlockedRecovery.Code, i18n.T(i18n.Terminal(), "upgrade-recovery.check_journal", i18n.Args{"path": path}))
 	}
 	ctx, cancel := context.WithTimeout(ctx, UpgradeCheckLimit+time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, "upgrade", "check")
-	cmd.Env = append(os.Environ(), "PERSONA_HOME="+home)
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
-	line := strings.TrimSpace(string(out))
-	if err == nil && line == DirectStart.Code {
+	runCheck := func(args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, binary, args...)
+		cmd.Env = append(os.Environ(), "PERSONA_HOME="+home)
+		cmd.WaitDelay = time.Second
+		return cmd.Output()
+	}
+	var out []byte
+	var err error
+	if allowClientIncompat {
+		out, err = runCheck("upgrade", "check", "--allow-client-incompat")
+		// Older candidates predating --allow-client-incompat reject the flag with exit 2 and bare usage on stderr.
+		// Retry once with strict bare `upgrade check`; any build with client-compat enforcement still fails closed.
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 2 && len(strings.TrimSpace(string(out))) == 0 && strings.Contains(string(ee.Stderr), "upgrade check") {
+			out, err = runCheck("upgrade", "check")
+		}
+	} else {
+		out, err = runCheck("upgrade", "check")
+	}
+	// The client-compat verdict prints its code on the first line followed by the device list; read just that line.
+	first, rest, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	first = strings.TrimRight(first, "\r")
+	if err == nil && first == DirectStart.Code {
 		return nil
 	}
-	verdict, reason, _ := strings.Cut(line, ": ")
+	verdict, reason, _ := strings.Cut(first, ": ")
 	switch verdict {
-	case ControlledUpdate.Code, IncompatibleStart.Code, BlockedRecovery.Code, UnknownStart.Code:
+	case ControlledUpdate.Code, IncompatibleStart.Code, BlockedRecovery.Code, UnknownStart.Code, ClientCompatWarning.Code:
+		if reason == "" && verdict == ClientCompatWarning.Code {
+			if summary, _, _ := strings.Cut(rest, "\n"); summary != "" {
+				summary = strings.TrimRight(summary, "\r")
+				if strings.TrimSpace(summary) != "" && !strings.HasPrefix(summary, " ") && !strings.HasPrefix(summary, "\t") {
+					reason = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(summary), ":"), "：") // i18n-ignore: matched, the colon ending a zh-Hans candidate's summary line
+				}
+			}
+		}
+		if reason == "" {
+			return fmt.Errorf("%s", verdict)
+		}
 		return fmt.Errorf("%s: %s", verdict, clitext.Inert(reason))
 	default:
 		return i18n.Err("upgrade-recovery.check_candidate")
@@ -177,14 +206,17 @@ func AdmitDirectSwitchAt(ctx context.Context, home, binary string) error {
 func ClientIncompatibility(minAppBuild, minClientProtocol int, client BuildInfo) (string, error) {
 	policy := installupgrade.HubPolicy{}.WithClientFloors(minAppBuild, minClientProtocol)
 	result := policy.CheckClient(proto.Protocol, client.Build, client.ClientProtocol, client.MinHubProtocol, installupgrade.ApplyAppBuildFloor(client.Platform))
+	var code string
 	switch result {
 	case installupgrade.ClientCompatible():
 		return "", nil
 	case installupgrade.HubTooOld():
-		return "hub_too_old", i18n.Err("hub-selfupdate.hub_too_old")
+		code = compat.CodeHubTooOld
 	default:
-		return "app_too_old", i18n.Err("hub-selfupdate.app_too_old")
+		code = compat.CodeAppTooOld
 	}
+	// The CLI is a program, not the Persona app, so it receives command-line-specific wording.
+	return code, i18n.Err(compat.TooOldMessageKey(code, client.Platform))
 }
 
 // BuildInfo is the client version vocabulary the incompatibility rule reads.

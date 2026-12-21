@@ -45,7 +45,7 @@ func (c Component) storageEligibility(r *taskworkspace.Record, closedAt time.Tim
 	if closedAt.After(window.Cutoff) {
 		return "retention_pending"
 	}
-	if len(r.Uses) != 0 {
+	if !r.OnlyLaunchUses() || c.host.TaskStartOnWay(r.Plan.Source.TodoID) {
 		return "worktree_in_use"
 	}
 	if r.ReclaimClaim != nil || r.State == "cleaning" {
@@ -187,7 +187,7 @@ func (c Component) previewWorkspaceStorage(ctx context.Context, st workspaceStor
 		return false
 	}
 	req := record.Request()
-	req.Reclaim = &taskworkspace.ReclaimRequest{Targets: targets, Merges: merges}
+	req.Reclaim = &taskworkspace.ReclaimRequest{Targets: targets, Merges: merges, ReconcileLaunches: true}
 	callCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	reply, err := c.call(callCtx, taskworkspace.ReclaimPreviewMethod, req)

@@ -83,9 +83,6 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	// The effort is checked against the agent this start actually dispatches: an explicit agentType wins over the
 	// launcher's name, so a Claude start refuses ultra even on a launcher named codex.
 	kind := n.startAgentType(launcher, agentType)
-	if kind == traexAgent && effort == "" {
-		effort = execution.Effort
-	}
 	if err := execution.check(kind); err != nil {
 		return nil, err
 	}
@@ -95,7 +92,7 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	if explicitSpeed {
 		argv, codex = n.codexLauncher(ctx, launcher)
 		if execution.ServiceTier != "" {
-			if !codex || kind == traexAgent {
+			if !codex {
 				return nil, unsupportedStartSpeed(launcher, execution.ServiceTier)
 			}
 		} else {
@@ -150,6 +147,9 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	if err != nil {
 		return nil, err
 	}
+	// Main-repo TRAE active launch is retired: active TRAE runs through the runtime/remote-driver extension, which
+	// intercepts earlier in node.go. traex stays exempted from this generic unknown-family gate so the read-only/plan
+	// block below keeps its structured readonly refusal; the writable retirement refusal follows that block.
 	if kind != "claude" && kind != "codex" && kind != traexAgent && kind != ompAgent && workAgentKind(launcher, kind) == "" {
 		return nil, unsupportedAgentTypeError(kind)
 	}
@@ -252,13 +252,15 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 		return nil, refusal(secretEnvAgentCode, secretEnvAgentText, nil)
 	}
 	if mode == "plan" || execution.EnforceReadonly || (codex && codexModeIsReadOnly(mode)) {
-		if codex && kind != traexAgent {
+		if codex {
 			if argv, err = n.codexReadonlyArgs(launcher, argv, mode); err != nil {
 				return nil, err
 			}
-		} else if kind != "claude" && !(mode == proto.ModePlan && resume == "" && workAgentKind(launcher, kind) == cursorAgent) {
-			// This launcher path has no verified read-only argument mapping. A new Cursor start has one: --mode plan
-			// (cursorModeFlags).
+		} else if kind != "claude" && !(mode == proto.ModePlan && resume == "" && !execution.EnforceReadonly &&
+			(workAgentKind(launcher, kind) == cursorAgent || (workAgentKind(launcher, kind) == agyAgent && n.agyPlanStartAllowed(ctx, launcher, argv)))) {
+			// This launcher path has no verified read-only argument mapping. New Cursor and Antigravity starts have
+			// --mode plan (cursorModeFlags / agyModeFlags), unless OS-sandboxed EnforceReadonly is requested or the
+			// Antigravity launcher carries conflicting permission flags.
 			return nil, readonlyStartUnsupported()
 		}
 	}
@@ -270,11 +272,7 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 		if err != nil {
 			return nil, err
 		}
-		if kind == traexAgent {
-			if agent != traexAgent || resume != "" {
-				return nil, errors.New("TRAE CLI model overrides require a new session on a TRAE CLI launcher")
-			}
-		} else if agent != "claude" && agent != "codex" {
+		if agent != "claude" && agent != "codex" {
 			return nil, errors.New("普通 Agent 的启动只支持 Claude Code 或 Codex 启动器")
 		}
 	}
@@ -320,6 +318,13 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 			execution.TaskInstructions = st.TaskInstructions
 		}
 	}
+	// Main-repo TRAE active launch is retired. A live TRAE pane attached above and a runtime/remote-driver-owned
+	// session returned earlier; plan/read-only requests returned the structured readonly refusal. What remains is a new
+	// TRAE start or a resume of a stopped local thread, which has no in-tree launcher and is refused with the generic
+	// unsupported-family error. Read-only history and pane identity stay available independently of this gate.
+	if kind == traexAgent {
+		return nil, unsupportedAgentTypeError(traexAgent)
+	}
 
 	// New sessions start in the host the start named, else the default host.
 	if launch == nil {
@@ -331,7 +336,7 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	var instructionFile, instructionChannel string
 	if execution.TaskInstructions != "" {
 		switch {
-		case codex && kind != traexAgent && len(codexTaskConfig(execution.TaskInstructions)) < maxResumeArgv-2048 &&
+		case codex && len(codexTaskConfig(execution.TaskInstructions)) < maxResumeArgv-2048 &&
 			n.taskCodexChannel(ctx, launcher, cwd, argv, codexPaneEnv(launch)):
 			instructionChannel = "codex"
 			argv = codexTaskArgs(argv, execution.TaskInstructions)
@@ -357,7 +362,7 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	if err != nil {
 		return nil, err
 	}
-	if codex && kind != traexAgent { // codex_start.go
+	if codex { // codex_start.go
 		if resume != "" { // a Codex thread is resumed above: this id is not one
 			return nil, refusal(codexResumeRefused, "找不到这个 Codex 会话的记录，没法接着它：请在电脑上恢复（codex resume）。", nil)
 		}
@@ -375,11 +380,8 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 		return n.startWorkAgentWithConfig(ctx, launch, cwd, launcher, work, execution.Model, effort, mode, prompt, ws, tabName, "", execution.Orchestrator)
 	}
 	if kind != "claude" { // start_agent.go
-		if mode != "" || (effort != "" && (kind != traexAgent || resume != "")) {
+		if mode != "" || effort != "" {
 			return nil, fmt.Errorf("permission mode and effort are only supported for Claude starts")
-		}
-		if kind == traexAgent && resume == "" {
-			execution.Effort = effort
 		}
 		return n.startOtherAgent(ctx, launch, cwd, launcher, kind, prompt, resume, ws, tabName, execution)
 	}
@@ -441,7 +443,7 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	// No tier alias on the command line for a gateway provider (#10365): its model for that tier, else its default.
 	mcpPolicy := n.agentMCPolicyForStart(id, resume, launcher, cwd)
 	mcpPolicy = n.withResolvedConfigFile(ctx, mcpPolicy, launcher, execution.ConfigDir)
-	spec := claudeLaunch{Source: execution.Source, Launcher: launcher, ConfigDir: execution.ConfigDir, Settings: settings, Hooks: hooks, Display: n.liveRepliesPlugin(hooks), Model: modelArg, Effort: effort, managed: managedRestart,
+	spec := claudeLaunch{Source: execution.Source, Launcher: launcher, ConfigDir: execution.ConfigDir, Settings: settings, Hooks: hooks, Display: n.liveRepliesPlugin(hooks), Model: modelArg, Effort: effort, Managed: managedRestart,
 		Plugins: n.claudeLoadsPlugins(ctx), TaskInstructionFile: instructionFile, Cwd: cwd, MCPPolicy: mcpPolicy}
 	// A managed Space task runs in a sibling isolation directory: authorize its Space data root and exclude the
 	// Space assistant instructions and control tree. Ordinary cwds return unchanged.
@@ -830,9 +832,18 @@ func (n *Node) checkStart(cwd, launcher, resume, mode, effort, agentType string)
 		cwd = n.home
 	}
 	if st, err := os.Stat(cwd); err != nil || !st.IsDir() {
-		return "", "", fmt.Errorf("directory %s does not exist", cwd)
+		return "", "", startDirectoryRefusal(cwd, err)
 	}
 	return cwd, launcher, nil
+}
+
+// A nil stat error here means the path exists but is not a directory.
+func startDirectoryRefusal(cwd string, err error) error {
+	data := map[string]any{"directory": cwd, "retryable": false}
+	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errWorkspaceNotDirectory) {
+		return refusal(proto.CodeDirectoryUnavailable, "cannot access start directory", data)
+	}
+	return refusal(proto.CodeDirectoryMissing, fmt.Sprintf("directory %s does not exist", cwd), data)
 }
 
 // tabLabels are the names of the workspace's tabs.

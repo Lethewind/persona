@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -32,7 +33,8 @@ const probeShellEnv = `printf '\n%s' '` + probeMarker + ` base '; __jp_env; prin
 
 // errProbeUnseen means a completed probe saw no agent: the launcher is undefined or never reached a stub.
 // It provides no evidence of the launcher's agent or profile; starts must not infer either from its name.
-var errProbeUnseen = errors.New("看不出这个启动器的网关和模型：它没有直接调用 claude / codex（比如经过别的脚本、按绝对路径启动），试运行时截不到；照常能用")
+// The sentinel lives in usagequota so the quota answer rule can classify it without importing the node root.
+var errProbeUnseen = usagequota.ErrProbeUnseen
 
 // probeScript runs launcher `name` with the agents stubbed, unless the shell finds a file for it (PATH): a script runs
 // in a process of its own, which the stubs do not reach, so it would start the real agent; it is reported ("file") and

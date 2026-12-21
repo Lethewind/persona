@@ -297,6 +297,7 @@ func (h *Hub) pagedSessions(w http.ResponseWriter, r *http.Request, manager stri
 			sessionListErr(w, err)
 			return
 		}
+		sessioncache.LocalizePage(h.requestLang(r), page.Sessions)
 		// A successful empty search still identifies this contract to new clients.
 		writeJSON(w, struct {
 			sessionlist.Page
@@ -345,6 +346,7 @@ func (h *Hub) pagedSessions(w http.ResponseWriter, r *http.Request, manager stri
 			return
 		}
 	}
+	sessioncache.LocalizePage(h.requestLang(r), page.Sessions)
 	var counts *sessionlist.Counts
 	if with := r.URL.Query().Get("with_counts"); with == "1" || with == "true" {
 		o := opts
@@ -392,7 +394,7 @@ func (h *Hub) heldNeedsIDs(crossMachine bool) (held, supervised []string) {
 }
 
 func (h *Hub) countsWithHeld(index *sessionlist.Index, opts sessionlist.Options, own []string, limited bool) (sessionlist.Counts, error) {
-	return sessioncache.CountsWithHeld(index, opts, own, limited, h.pendingInteractions())
+	return sessioncache.CountsWithHeld(index, opts, own, limited, h.pendingInteractions)
 }
 
 // pruneSessionListMachines scans only machine ids, never session rows. Called

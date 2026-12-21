@@ -5,6 +5,7 @@ import persona.core.contracts.SessionKey
 import persona.core.contracts.parseTime
 import persona.core.domain.lines.LineItem
 import persona.core.domain.lines.Fold
+import persona.core.domain.lines.FoldCategory
 import persona.core.domain.lines.TaskNote
 
 data class CachedChat(
@@ -59,5 +60,9 @@ interface ChatItemsCache {
 }
 
 internal fun Item.lineItem() = LineItem(this,
-    fold?.let { Fold(it.items, it.tools, it.thoughts, it.throughSeq, it.throughId, parseTime(it.until)) },
+    fold?.let {
+        Fold(it.items, it.tools, it.thoughts, it.throughSeq, it.throughId, parseTime(it.until),
+            scope = it.scope, rounds = it.rounds,
+            categories = it.categories.map { c -> FoldCategory(c.kind, c.count) })
+    },
     task?.let { TaskNote(it.kind, it.title, it.status, it.toolUseId, it.taskId, it.detail, it.exitCode) })

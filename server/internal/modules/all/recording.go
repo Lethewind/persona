@@ -20,10 +20,11 @@ import (
 // (Wave B2-3a.5, Tracking #34719).
 var _ recordingkbport.Store = (*kbdocadapt.Adapter)(nil)
 
-// The recordingwire-side domain-neutral port is the same six-method surface as
-// the extension kbport.Store, and the Core adapter satisfies it too (PR-B2-5a,
-// Tracking #34719): the recording module consumes core.KBDoc() directly as
-// recordingkbport.Store.
+// Compile-time binding of the recordingwire-side domain-neutral port to the
+// extension kbport.Store. Both are the same eight-method surface (Commit,
+// UpdateBook, PutAsset, GetAsset, ReadSnapshot, ReadPart, ReadBook, List) and
+// the Core adapter satisfies it too (Wave B2-5, Tracking #34719): the
+// recording module consumes core.KBDoc() directly as recordingkbport.Store.
 var _ recordingkbport.Store = (recordingwire.KBDocStore)(nil)
 var _ recordingwire.KBDocStore = (*kbdocadapt.Adapter)(nil)
 
@@ -44,17 +45,26 @@ func init() {
 		})
 
 	// Transitional registration for the standalone recording standard extension
-	// (Tracking #34719, PR-B2-3a). The extension ships its kbport store contract
-	// and the Core kbdocadapt adapter first; the recording writers still live in
-	// internal/modules/recording. It is bundled but off by default so the
-	// installed extension is inert until the later Wave B PRs move the writers.
-	// The existing recordinghost seam above is untouched and stays the active path.
+	// (Tracking #34719, Wave B; Wave C1b #36339 unifies its launch entry). Wave B
+	// landed the extension's kbport/sessionport contracts and its pure algorithm
+	// packages, with the Core kbdocadapt and meetingsessionapp.PortAdapter binding
+	// them; the runtime writers, the write-path cutover, HTTP routes and the
+	// audio WebSocket still run in internal/modules/recording. The extension stays
+	// bundled but off by default until the Wave C runtime cutover moves those
+	// paths. DisableBuiltinHandoff additionally seals both the explicit
+	// owner-initiated and the automatic built-in-to-market handoff before the C5/C6
+	// cutover and bridge evidence land: no market package may take over the
+	// recording slot while the old recordinghost writer is still the only live
+	// writer. AutoHandoff stays false. The existing recordinghost seam above is
+	// untouched and remains the active path.
 	builtinext.RegisterStandard(builtinext.StandardExtension{
-		Module:           "recording",
-		Subcommand:       "recording",
-		Summary:          "Run the recording standard extension",
-		Manifest:         recordingext.Manifest,
-		Run:              recordingext.Run,
-		EnabledByDefault: false,
+		Module:                "recording",
+		Subcommand:            "recording",
+		Summary:               "Run the recording standard extension",
+		Manifest:              recordingext.Manifest,
+		Run:                   recordingext.Run,
+		EnabledByDefault:      false,
+		DisableBuiltinHandoff: true,
+		AutoHandoff:           false,
 	})
 }

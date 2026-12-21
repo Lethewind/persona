@@ -1,0 +1,15 @@
+# Checked-in baseline registry for `// test-goroutine-join: <reason>` exemptions in
+# server/internal/archguard/test_goroutine_guard_test.go.
+#
+# Format: one unique entry per exempted function or method (at most once per key; duplicate lines
+# fail TestTestGoroutinesAreJoined so the Go parser matches changed_ratchets.py's set check):
+#   <rel/path_test.go>:<FuncName>
+#   <rel/path_test.go>:(<RecvType>).<MethodName>
+# Method keys use the bare receiver type name without a leading `*` or generic type parameters
+# (for example, `(MyHelper).Run`, not `(*MyHelper).Run` or `(MyHelper[T]).Run`).
+#
+# Ratchet: starts at 0 entries. Adding an entry — or moving or renaming an exempted test or file,
+# since changed_ratchets.py checks list items by exact line — is refused by
+# scripts/ci/changed_ratchets.py (*_baseline.txt never-raise check) unless reviewed; every entry
+# must pair with a non-trivial `// test-goroutine-join: <reason>` comment directly above or on the
+# `go` line, and unused entries fail TestTestGoroutinesAreJoined.

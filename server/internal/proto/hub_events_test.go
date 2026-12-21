@@ -40,6 +40,8 @@ func TestHubEventsMatchTheirMapBytes(t *testing.T) {
 			map[string]any{"type": "conversation_deleted", "machine_id": "m1", "session_id": "s1"}},
 		{"hub_restarting", NewHubRestartingEvent(3 * time.Second),
 			map[string]any{"type": "hub_restarting", "back_in_ms": int64(3000)}},
+		{"broadcast_resync", NewBroadcastResyncEvent("m-1", 12, "bus_broadcast_overflow"),
+			map[string]any{"type": "broadcast_resync", "dropped": int64(12), "manager": "m-1", "reason": "bus_broadcast_overflow"}},
 	}
 	for _, tc := range cases {
 		got, err := json.Marshal(tc.typed)

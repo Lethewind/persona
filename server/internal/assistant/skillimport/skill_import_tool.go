@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -78,6 +79,8 @@ func (c *Component) Tool(ctx context.Context, machine, self string, raw json.Raw
 	if err != nil {
 		return "", skillImportToolError(err, in.Op == "install" || in.Op == "undo")
 	}
+	// Install and undo reach this line only after the owner approved the permission card above.
+	c.recordImportProvenance(ctx, target.machine, self, assistantwire.ProvenanceSourceOwnerManual, "skill_import_tool", in, out)
 	b, err := json.Marshal(out)
 	return string(b), err
 }

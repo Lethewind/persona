@@ -2,7 +2,8 @@
 import { t } from "../i18n";
 import { api, ApiError, errorText } from "./api";
 import { itemHeaders } from "./manager-choice";
-import { appendDoneHistory, getInbox, groupNext, hasText, inboxLookupKey, pastListed, updateDoneHistory, type DoneCursor, isDone, isLarkSource, type InboxFilter, type InboxItem, type InboxSections, type SectionKey } from "./inbox";
+import { groupNext, hasText, inboxLookupKey, type DoneCursor, isDone, type InboxFilter, type InboxItem, type InboxSections, type SectionKey } from "./inbox";
+import { appendDoneHistory, getInbox, pastListed, updateDoneHistory, isLarkSource } from "./inbox-more";
 import { inFolderFilter } from "./inbox-folder-filter";
 import { statusOf } from "./inbox-suggestion";
 import { byTime } from "./times";

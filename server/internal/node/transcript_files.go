@@ -92,6 +92,11 @@ func (n *Node) knownSession(id string) bool {
 // A read of any other session without one is not_found (readErr): what it had to read is gone, or it never got a
 // message (#11388, #11450).
 func (n *Node) startingSession(id string) bool {
+	return n.startingSessionAfter(id, 0)
+}
+
+// Only a later recorded stop can supersede a recent start time. Live holds always win.
+func (n *Node) startingSessionAfter(id string, stoppedAt int64) bool {
 	n.mu.Lock()
 	proc := n.processes.Has(id)
 	n.mu.Unlock()
@@ -101,12 +106,12 @@ func (n *Node) startingSession(id string) bool {
 	if _, live := n.agent(id); live {
 		return true
 	}
-	if n.starts.get(id) != nil || n.startsBegun.within(id, n.startWait()) {
+	if n.starts.get(id) != nil || n.startsBegun.withinAfter(id, n.startWait(), stoppedAt) {
 		return true
 	}
 	st, ok := n.state.get(id)
 	if ok && (st.AwaitingFirstMessage || isCodexWaitID(id) && st.Pane != "" ||
-		!st.StartedAt.IsZero() && time.Since(st.StartedAt) < n.startWait()) {
+		!st.StartedAt.IsZero() && st.StartedAt.UnixNano() >= stoppedAt && time.Since(st.StartedAt) < n.startWait()) {
 		return true
 	}
 	_, live := n.outsideClaude(id)
@@ -147,10 +152,14 @@ func (b *startsBegun) begin(id string, keep time.Duration) (drop func()) {
 
 // within: a start of id began less than d ago.
 func (b *startsBegun) within(id string, d time.Duration) bool {
+	return b.withinAfter(id, d, 0)
+}
+
+func (b *startsBegun) withinAfter(id string, d time.Duration, stoppedAt int64) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	at, ok := b.m[id]
-	return ok && time.Since(at) < d
+	return ok && at.UnixNano() >= stoppedAt && time.Since(at) < d
 }
 
 // codexLoaded: a ready Codex app-server of this machine has session id's thread loaded (codexOwner), with or without

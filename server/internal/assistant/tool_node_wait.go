@@ -26,8 +26,8 @@ func (s *Service) toolNodeContext(ctx context.Context, method string) (context.C
 func (s *Service) nodeSilent(device, method string, err error) error {
 	lastReport := time.Duration(-1) // none known
 	if s.devs != nil {
-		if _, sample, _ := s.devs.MachineResources(device); sample != nil && sample.T > 0 {
-			lastReport = max(time.Since(time.Unix(sample.T, 0)), 0)
+		if _, sample, _ := s.devs.MachineResources(device); sample != nil && !sample.ObservedAt().IsZero() {
+			lastReport = max(time.Since(sample.ObservedAt()), 0)
 		}
 	}
 	return toolnodewait.NewSilentError(err, s.machineName(device), method, s.toolNodeWait, lastReport)

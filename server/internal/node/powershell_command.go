@@ -75,8 +75,12 @@ func powerShellStartScript(path, command, prelude string) string {
 		"[Console]::Out.WriteLine(" + powerShellQuote("__PERSONA_START_EXIT__:"+filepath.Base(path)+":") + " + $LASTEXITCODE)\n}\n"
 }
 
-func powerShellCodexCommand(command string, args []string) string {
-	return codexstart.PowerShellCodexPrelude + command + localShellArgs(args)
+func powerShellCodexCommand(command string, args []string, routeCodex bool) string {
+	prelude := codexstart.PowerShellAssistantPathPrelude
+	if routeCodex {
+		prelude = codexstart.PowerShellCodexPrelude
+	}
+	return prelude + command + localShellArgs(args)
 }
 
 func localEnvironment(name, value, command string) string {

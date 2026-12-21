@@ -30,6 +30,9 @@ function history(): AgentMessage[] {
 vi.mock("../../lib/agents", async (original) => ({
   ...(await original<typeof import("../../lib/agents")>()),
   useAgentList: () => ({ sessions: [session], loaded: true, error: "", hints: [], sources: [{ source: "bot_research", enabled: true, accounts: [{}] }] }),
+}));
+vi.mock("../../lib/agent-more", async (original) => ({
+  ...(await original<typeof import("../../lib/agent-more")>()),
   fetchMessages: async () => ({ session, messages: history(), hasMore: false }),
   fetchHiddenSessions: async () => [],
   markRead: async () => {},

@@ -17,6 +17,7 @@
   "market_title": "Extension market",
   "upgrade_title": "Updates",
   "upgrade_footer": "When the market has a new version, it's installed while the extension is idle. If it asks for more permissions, you're asked first. A version that fails to start rolls back to the previous one.",
+  "upgrade_moved_footer": "This extension is now provided by the official extension market, and the market you installed it from no longer updates it. Once you confirm the upgrade, it upgrades automatically from the official market.",
   "upgrade_paused_footer": "Auto-upgrade is paused while this extension is off. Turn the extension back on and your auto-upgrade setting applies again.",
   "auto_upgrade": "Auto-upgrade",
   "new_version": "New version {version}",

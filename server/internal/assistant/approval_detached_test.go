@@ -559,7 +559,7 @@ func TestDetachedWaitingRestartFinishesTheRestoredCard(t *testing.T) {
 
 				// Stop the previous manager's clock when simulating its process exit.
 				ft.s.fleet.mu.Lock()
-				ft.s.fleet.interactions[ix.ID].prepared.decisionTimer.Stop()
+				ft.s.fleet.interactions[ix.ID].prepared.DecisionTimer.Stop()
 				ft.s.fleet.mu.Unlock()
 
 				st := &restoreMem{fleetMem: ft.st}
@@ -905,18 +905,18 @@ func TestInitialJournalReadFailureRetriesRecovery(t *testing.T) {
 		fail.Store(true)
 		restarted := newRestartedService(t, Options{Hub: ft.f, Store: func() Store { return st }, Logf: testLogf(t), Devices: ft.d})
 		restarted.recoverApprovalJournals(context.Background())
-		restarted.approvals.mu.Lock()
-		recovering, done, retry := restarted.approvals.recovering, restarted.approvals.recoveryDone, restarted.approvals.recoveryRetry
-		restarted.approvals.mu.Unlock()
+		restarted.approvals.Mu.Lock()
+		recovering, done, retry := restarted.approvals.Recovering, restarted.approvals.RecoveryDone, restarted.approvals.RecoveryRetry
+		restarted.approvals.Mu.Unlock()
 		if !recovering || done || !retry {
 			t.Fatalf("failed initial read did not retain a closed retry gate: recovering=%v done=%v retry=%v", recovering, done, retry)
 		}
 		fail.Store(false)
 		elapse(time.Minute)
 		waitFakeApprovalResult(t, ft.f, ix.ID)
-		restarted.approvals.mu.Lock()
-		recovering, done = restarted.approvals.recovering, restarted.approvals.recoveryDone
-		restarted.approvals.mu.Unlock()
+		restarted.approvals.Mu.Lock()
+		recovering, done = restarted.approvals.Recovering, restarted.approvals.RecoveryDone
+		restarted.approvals.Mu.Unlock()
 		if recovering || !done {
 			t.Fatalf("retry did not complete recovery: recovering=%v done=%v", recovering, done)
 		}
@@ -973,9 +973,9 @@ func TestRecoveryKeepsAnOwnerResolutionNewerThanItsStaleJournal(t *testing.T) {
 	st := &restoreMem{fleetMem: ft.st}
 	restarted := newRestartedService(t, Options{Hub: ft.f, Store: func() Store { return st }, Logf: testLogf(t), Devices: ft.d})
 	restarted.recoverApprovalJournals(context.Background())
-	restarted.approvals.mu.Lock()
-	recovering, done := restarted.approvals.recovering, restarted.approvals.recoveryDone
-	restarted.approvals.mu.Unlock()
+	restarted.approvals.Mu.Lock()
+	recovering, done := restarted.approvals.Recovering, restarted.approvals.RecoveryDone
+	restarted.approvals.Mu.Unlock()
 	if recovering || !done {
 		t.Fatalf("the owner's terminal outcome left recovery stuck: recovering=%v done=%v", recovering, done)
 	}
@@ -1264,9 +1264,9 @@ func TestLiveJournaledDetachedReconnectStillWaitsForTheOwner(t *testing.T) {
 		if got := awaitDetachedTest(t, done); got.err != nil || !got.res.Pending {
 			t.Fatalf("initial result = %+v, %v", got.res, got.err)
 		}
-		ft.s.approvals.mu.Lock()
-		ft.s.approvals.recoveryDone = true
-		ft.s.approvals.mu.Unlock()
+		ft.s.approvals.Mu.Lock()
+		ft.s.approvals.RecoveryDone = true
+		ft.s.approvals.Mu.Unlock()
 		reconnected := startDetachedTest(t, ft, detachedTestCard(ix.ID))
 		elapse(30 * time.Millisecond)
 		got := awaitDetachedTest(t, reconnected)
@@ -1395,7 +1395,7 @@ func TestDetachedWaitingWinsAnInFlightTerminalReconcile(t *testing.T) {
 	})
 	ix := detachedTestCard("ix_detached_reconcile_race")
 	ix.ToolUseID, ix.CreatedAt, ix.ExpiresAt = "bash-call", at, at.Add(time.Hour)
-	p := &pending{ix: ix, done: make(chan proto.Resolution, 1), prepared: &preparedApproval{}}
+	p := &pending{ix: ix, done: make(chan proto.Resolution, 1), prepared: &approvaldurable.Prepared{}}
 	putPending(ft.s, p)
 	done := make(chan struct{})
 	go func() {
@@ -1404,7 +1404,7 @@ func TestDetachedWaitingWinsAnInFlightTerminalReconcile(t *testing.T) {
 	}()
 	<-started
 	ft.s.fleet.mu.Lock()
-	p.prepared.clarified, p.prepared.waiting = true, true
+	p.prepared.Clarified, p.prepared.Waiting = true, true
 	ft.s.fleet.mu.Unlock()
 	close(release)
 	select {
@@ -1710,7 +1710,7 @@ func TestAlwaysAllowClosesLateSiblingWithoutAnotherContinuation(t *testing.T) {
 		if got := len(ft.s.pendingInteractions()); got != 0 {
 			t.Fatalf("the covered sibling stayed actionable; pending = %d", got)
 		}
-		if siblingGrant, sourceGrant := ft.s.approvals.detached.Contains(sibling.ID), ft.s.approvals.detached.Contains(source.ID); siblingGrant || !sourceGrant {
+		if siblingGrant, sourceGrant := ft.s.approvals.Detached.Contains(sibling.ID), ft.s.approvals.Detached.Contains(source.ID); siblingGrant || !sourceGrant {
 			t.Fatalf("grants after Always: sibling=%v source=%v, want no sibling grant and the source's one retry", siblingGrant, sourceGrant)
 		}
 	})
@@ -2167,7 +2167,7 @@ func TestDetachedApprovalEditedTextDualFingerprint(t *testing.T) {
 					t.Fatalf("tampered retry %s unexpectedly consumed grant: %+v ok=%v err=%v", tc.name, got, ok, err)
 				}
 				// Grant must still remain intact after rejected tamper probe.
-				stillPresent := ft.s.approvals.detached.Contains(ix.ID)
+				stillPresent := ft.s.approvals.Detached.Contains(ix.ID)
 				if !stillPresent {
 					t.Fatalf("rejected tamper probe %s evicted unused grant", tc.name)
 				}
@@ -2184,7 +2184,7 @@ func TestDetachedApprovalEditedTextDualFingerprint(t *testing.T) {
 		if err := ft.s.putDetachedGrant(context.Background(), ix, proto.Resolution{Allow: &allow, EditedText: "edited body"}); err != nil {
 			t.Fatal(err)
 		}
-		if editedFingerprint := ft.s.approvals.detached.EditedFingerprint(ix.ID); editedFingerprint != "" {
+		if editedFingerprint := ft.s.approvals.Detached.EditedFingerprint(ix.ID); editedFingerprint != "" {
 			t.Fatalf("non-rewritable input unexpectedly populated EditedFingerprint=%q", editedFingerprint)
 		}
 		msg := detachedContinuationText(ix, proto.Resolution{Allow: &allow, EditedText: "edited body"})

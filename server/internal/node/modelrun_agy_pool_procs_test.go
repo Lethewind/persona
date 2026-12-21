@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -14,45 +16,6 @@ import (
 // The warm agy pool keeps one worker per process key (the launcher and its channel connection), several at once, and
 // never reads or writes agy's machine-wide modelProvider.
 
-// soleWorkerLocked is the worker of the pool's only process key, nil when it has none; the caller holds p.mu. Tests
-// that run a single launcher use it.
-func (p *agyModelRunPool) soleWorkerLocked() *agyWarmWorker {
-	var newest *agyWarmSlot
-	for _, s := range p.slots {
-		if newest == nil || s.lastUsed > newest.lastUsed {
-			newest = s
-		}
-	}
-	if newest == nil {
-		return nil
-	}
-	return newest.worker
-}
-
-// workerPIDs is the PID of each process key's worker, by launcher key.
-func (p *agyModelRunPool) workerPIDs() map[string]int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	out := map[string]int{}
-	for k, s := range p.slots {
-		if s.worker != nil {
-			out[k.launcherKey] = s.worker.pid
-		}
-	}
-	return out
-}
-
-func setAgyWarmManaged(n *Node, launchers ...proto.ManagedLauncher) {
-	n.managed.mu.Lock()
-	defer n.managed.mu.Unlock()
-	if n.managed.byID == nil {
-		n.managed.byID = map[string]proto.ManagedLauncher{}
-	}
-	for _, l := range launchers {
-		n.managed.byID[l.Name] = l
-	}
-}
-
 func countAgyStartups(t *testing.T, tracePath string) []fakeAgyTraceEvent {
 	t.Helper()
 	var out []fakeAgyTraceEvent
@@ -62,19 +25,6 @@ func countAgyStartups(t *testing.T, tracePath string) []fakeAgyTraceEvent {
 		}
 	}
 	return out
-}
-
-func mustAgyWarmRun(t *testing.T, n *Node, p proto.ModelRunParams) proto.ModelRunAnswer {
-	t.Helper()
-	got, err := runModelWithNode(t, n, p)
-	a, ok := got.(proto.ModelRunAnswer)
-	if err != nil || !ok {
-		t.Fatalf("model.run %s: %#v %v", p.Launcher, got, err)
-	}
-	if !strings.HasPrefix(a.Text, "warm(") {
-		t.Fatalf("model.run %s went cold: %q", p.Launcher, a.Text)
-	}
-	return a
 }
 
 func TestModelRunAgyWarmProcessKeysCoexist(t *testing.T) {
@@ -128,22 +78,16 @@ func TestModelRunAgyWarmLRUEvictsLeastRecentlyUsedIdle(t *testing.T) {
 		proto.ManagedLauncher{Name: "gw-c", Agent: agyAgent, APIKey: "fixture-c"},
 	)
 	pool := fx.node.agyPool()
-	pool.mu.Lock()
-	pool.maxWorkers = 2
-	pool.mu.Unlock()
+	pool.SetMaxWorkers(2)
 
 	mustAgyWarmRun(t, fx.node, proto.ModelRunParams{Launcher: "gw-a", Prompt: "a1"})
 	mustAgyWarmRun(t, fx.node, proto.ModelRunParams{Launcher: "gw-b", Prompt: "b1"})
 	mustAgyWarmRun(t, fx.node, proto.ModelRunParams{Launcher: "gw-a", Prompt: "a2"}) // a is now the most recent
 	before := pool.workerPIDs()
-	pool.mu.Lock()
 	var dirB string
-	for k, s := range pool.slots {
-		if k.launcherKey == "managed:gw-b" {
-			dirB = s.worker.workerDir
-		}
+	if w := agyWarmWorkerFromMP(pool.WorkerForLauncher("managed:gw-b")); w != nil {
+		dirB = w.WorkerDir()
 	}
-	pool.mu.Unlock()
 
 	mustAgyWarmRun(t, fx.node, proto.ModelRunParams{Launcher: "gw-c", Prompt: "c1"})
 	after := pool.workerPIDs()
@@ -158,22 +102,9 @@ func TestModelRunAgyWarmLRUEvictsLeastRecentlyUsedIdle(t *testing.T) {
 	}
 }
 
-func TestModelRunAgyWarmLRUNeverEvictsBusy(t *testing.T) {
-	pool := newAgyModelRunPool()
-	pool.maxWorkers = 1
-	busyKey := agyWarmKey{proc: agyProcKey{launcherKey: "managed:busy"}}
-	if _, _, ok := pool.acquire(busyKey, "hello"); !ok {
-		t.Fatal("first acquire failed")
-	}
-	otherKey := agyWarmKey{proc: agyProcKey{launcherKey: "managed:other"}}
-	if _, victim, ok := pool.acquire(otherKey, "hello"); ok || victim != nil {
-		t.Fatalf("a full pool of busy workers must send the request cold, got ok=%v victim=%v", ok, victim != nil)
-	}
-	pool.release(busyKey.proc, nil, false, false)
-	if _, _, ok := pool.acquire(otherKey, "hello"); !ok {
-		t.Fatal("acquire after the busy slot was freed failed")
-	}
-}
+// TestModelRunAgyWarmLRUNeverEvictsBusy moved to
+// internal/agentexec/modelpool/warm_pool_rules_whitebox_test.go (#33387,
+// W10-1b1): it exercises the exported Pool state machine directly.
 
 func TestModelRunAgyWarmModelChangeReusesWorker(t *testing.T) {
 	fx := setupFakeAgyWarm(t, nil)
@@ -214,17 +145,17 @@ func TestAgyWarmKeyManagedPooledWithoutSecretInKey(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("a managed agy launcher with a key and base URL must be pooled: ok=%v err=%v", ok, err)
 	}
-	if key.provider != agyGeminiProvider || req.Model != "gemini-4-neon-high" {
-		t.Fatalf("provider=%q model=%q", key.provider, req.Model)
+	if key.Provider() != agyGeminiProvider || req.Model != "gemini-4-neon-high" {
+		t.Fatalf("provider=%q model=%q", key.Provider(), req.Model)
 	}
-	for _, form := range []string{fmt.Sprintf("%v", key), fmt.Sprintf("%+v", key), fmt.Sprintf("%#v", key), fmt.Sprintf("%#v", key.proc)} {
+	for _, form := range []string{fmt.Sprintf("%v", key), fmt.Sprintf("%+v", key), fmt.Sprintf("%#v", key), fmt.Sprintf("%#v", key.Proc())} {
 		for _, leak := range []string{secret, base, "header-secret", "env-secret", "proxy.example"} {
 			if strings.Contains(form, leak) {
 				t.Fatalf("pool key string form carries %q: %s", leak, form)
 			}
 		}
 	}
-	if !strings.Contains(strings.Join(launch.managedEnv, "\n"), "GEMINI_API_KEY="+secret) {
+	if !strings.Contains(strings.Join(launch.ManagedEnv(), "\n"), "GEMINI_API_KEY="+secret) {
 		t.Fatal("the key must reach the worker's environment")
 	}
 
@@ -242,7 +173,7 @@ func TestAgyWarmKeyManagedPooledWithoutSecretInKey(t *testing.T) {
 	} {
 		setAgyWarmManaged(n, change)
 		k, _, _, _, _ := n.agyWarmKeyFor(context.Background(), proto.ModelRunParams{Launcher: "agy-gw"}, false)
-		if k.proc == key.proc {
+		if k.Proc() == key.Proc() {
 			t.Fatalf("a channel change kept the process key: %+v", change.Name)
 		}
 	}
@@ -250,8 +181,8 @@ func TestAgyWarmKeyManagedPooledWithoutSecretInKey(t *testing.T) {
 	// A launcher without a key or base URL runs on agy's own sign-in.
 	setAgyWarmManaged(n, proto.ManagedLauncher{Name: "agy-plain", Agent: agyAgent})
 	plain, plainLaunch, _, ok, _ := n.agyWarmKeyFor(context.Background(), proto.ModelRunParams{Launcher: "agy-plain"}, false)
-	if !ok || plain.provider != "" || strings.Contains(string(plainLaunch.settingsJSON), "modelProvider") {
-		t.Fatalf("sign-in managed launcher: ok=%v provider=%q settings=%s", ok, plain.provider, plainLaunch.settingsJSON)
+	if !ok || plain.Provider() != "" || strings.Contains(string(plainLaunch.SettingsJSON()), "modelProvider") {
+		t.Fatalf("sign-in managed launcher: ok=%v provider=%q settings=%s", ok, plain.Provider(), plainLaunch.SettingsJSON())
 	}
 }
 

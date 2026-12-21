@@ -59,6 +59,14 @@ func NormalizePlacementRecommendRequest(req assistantwire.PlacementRecommendRequ
 		}
 	}
 	req.CandidateMachines = candidates
+	reqCLIs, reqRepo, reqEgress, reqSkill, err := admissionline.NormalizeManifestConstraints(
+		req.RequiredCLIs, req.RequiredRepoOrigin, req.RequiredEgressClass, req.RequiredSkillFingerprint,
+		admissionline.MaxManifestRequiredCLIs, dispatchMaxTagRunes,
+	)
+	if err != nil {
+		return req, err
+	}
+	req.RequiredCLIs, req.RequiredRepoOrigin, req.RequiredEgressClass, req.RequiredSkillFingerprint = reqCLIs, reqRepo, reqEgress, reqSkill
 	return req, nil
 }
 
@@ -71,6 +79,8 @@ type DispatchHooks struct {
 	launcherUnusable   func(context.Context, string, string) (string, bool)
 	assistantWorkspace func(assistantwire.Device, string) bool
 	directoryStatus    func(context.Context, string, string) string
+	manifestMode       assistantwire.ManifestPlacementMode
+	onManifestObserve  func(machineID string, hits []Hit)
 }
 
 // NewDispatchHooks constructs the operations shared with automatic dispatch. directoryStatus must use the assistant's
@@ -85,6 +95,31 @@ func NewDispatchHooks(
 ) DispatchHooks {
 	return DispatchHooks{canonical: canonical, resolveLauncher: resolveLauncher, launcherOn: launcherOn,
 		launcherUnusable: launcherUnusable, assistantWorkspace: assistantWorkspace, directoryStatus: directoryStatus}
+}
+
+// WithManifestMode overrides the manifest placement mode for this recommendation call (tests and explicit callers).
+func (h DispatchHooks) WithManifestMode(mode assistantwire.ManifestPlacementMode) DispatchHooks {
+	h.manifestMode = mode
+	return h
+}
+
+// WithManifestObserve registers a callback invoked when observe mode detects a manifest mismatch (manifest_would_exclude).
+func (h DispatchHooks) WithManifestObserve(fn func(machineID string, hits []Hit)) DispatchHooks {
+	h.onManifestObserve = fn
+	return h
+}
+
+func manifestConstraintsFromRecommend(req assistantwire.PlacementRecommendRequest) *assistantwire.PlacementConstraints {
+	c := &assistantwire.PlacementConstraints{
+		RequiredCLIs:             req.RequiredCLIs,
+		RequiredRepoOrigin:       req.RequiredRepoOrigin,
+		RequiredEgressClass:      req.RequiredEgressClass,
+		RequiredSkillFingerprint: req.RequiredSkillFingerprint,
+	}
+	if !HasManifestConstraints(c) {
+		return nil
+	}
+	return c
 }
 
 func dispatchMachineLabel(d assistantwire.Device) string {
@@ -137,6 +172,19 @@ func filterDispatchCandidate(ctx context.Context, req assistantwire.PlacementRec
 	}
 	if key, args, err := admissionline.CheckPlatformConstraints(dispatchMachineLabel(d), PlatformOS(m), PlatformArch(m), in.isHub, req.OS, req.Capabilities); err != nil {
 		return []Hit{NewHit(key, args)}, false, false
+	}
+	if mc := manifestConstraintsFromRecommend(req); mc != nil {
+		mode := hooks.manifestMode
+		if !mode.Valid() {
+			mode = ManifestPlacementModeFromEnv()
+		}
+		eval := EvaluateManifestConstraints(snap.manifest, mc, mode)
+		if eval.Exclude() {
+			return eval.Hits(), false, false
+		}
+		if eval.WouldExclude() && hooks.onManifestObserve != nil {
+			hooks.onManifestObserve(d.ID, eval.Hits())
+		}
 	}
 	dir := ""
 	if req.WorkspaceMode == assistantwire.WorkspaceModeScratch {
@@ -199,6 +247,17 @@ func dispatchEligible(inputs []RecommendationInput) int {
 // BuildDispatchRecommendations applies task constraints, default hub exclusion and runPlacementFallback's hub fallback
 // to the common resource review, then delegates ranking and scoped-count redaction to BuildScopedRecommendations.
 func BuildDispatchRecommendations(ctx context.Context, snaps []ResourceSnapshot, req assistantwire.PlacementRecommendRequest, lang i18n.Lang, excludeSpaces bool, review ResourceReviewFunc, hooks DispatchHooks) assistantwire.PlacementRecommendResponse {
+	if hooks.onManifestObserve != nil {
+		orig := hooks.onManifestObserve
+		observed := map[string]bool{}
+		hooks.onManifestObserve = func(machineID string, hits []Hit) {
+			if observed[machineID] {
+				return
+			}
+			observed[machineID] = true
+			orig(machineID, hits)
+		}
+	}
 	base := BuildRecommendationInputs(snaps, excludeSpaces, review)
 	nonHubStructural := false
 	apply := func(allowHubFallback, checkPresence bool, hubsOnly bool, previous []RecommendationInput) ([]RecommendationInput, int) {
@@ -220,6 +279,18 @@ func BuildDispatchRecommendations(ctx context.Context, snaps []ResourceSnapshot,
 			next[i].exclusions = append(next[i].exclusions, hits...)
 			if !eligible && len(hits) == 0 {
 				next[i].exclusions = append(next[i].exclusions, NewHit("directory_unknown", nil))
+			}
+			if eligible && next[i].score != nil {
+				if mc := manifestConstraintsFromRecommend(req); mc != nil {
+					mode := hooks.manifestMode
+					if !mode.Valid() {
+						mode = ManifestPlacementModeFromEnv()
+					}
+					if eval := EvaluateManifestConstraints(snaps[i].manifest, mc, mode); eval.Matched() {
+						updated := next[i].score.WithManifestMatch(true)
+						next[i].score = &updated
+					}
+				}
 			}
 		}
 		return next, dispatchEligible(next)

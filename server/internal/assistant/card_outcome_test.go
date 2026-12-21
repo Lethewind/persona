@@ -25,7 +25,7 @@ import (
 // (its expiry, its withdrawal, someone answering for the user).
 func endOutbound(t *testing.T, s *Service, self, tool string, r proto.Resolution) {
 	t.Helper()
-	go func() {
+	testGo(t, func() {
 		tick := time.NewTicker(5 * time.Millisecond)
 		defer tick.Stop()
 		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); <-tick.C {
@@ -42,7 +42,7 @@ func endOutbound(t *testing.T, s *Service, self, tool string, r proto.Resolution
 			}
 		}
 		t.Error("no card on the phone")
-	}()
+	})
 }
 
 // unansweredEnds are the ways a card ends without the user's own answer, as the one waiting on it gets them.

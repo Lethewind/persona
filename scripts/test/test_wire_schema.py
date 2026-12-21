@@ -278,6 +278,15 @@ def model_switch_all():
             yield definition, f"model-switch-all/commands.json {definition}[{i}]", sample
 
 
+def plan_permissions():
+    """(definition, sample) of every plan permission review plan-permissions pins (#35900)."""
+    for where, c in domain_cases("plan-permissions"):
+        review = c["expected"]["review"]
+        yield "PlanPermissionReview", f"{where}.expected.review", review
+        for i, preview in enumerate(review["permissions"]):
+            yield "TaskPermissionPreview", f"{where}.expected.review.permissions[{i}]", preview
+
+
 def plan_starts():
     """(definition, sample) of every open-plan start presentation plan-start expects (#17853)."""
     for where, c in domain_cases("plan-start"):
@@ -445,7 +454,7 @@ SAMPLES = {"agent-engine-switch.schema.json": agent_engine_switch,
            "inbox-offers.schema.json": inbox_offers, "inbox-sources.schema.json": inbox_sources,
            "integrations-projection.schema.json": integrations_projections, "live-calls.schema.json": live_calls_values,
            "lark-meeting-join.schema.json": lark_meeting_join_values,
-           "machine-handoff.schema.json": machine_handoffs, "meetings.schema.json": meetings_values, "map-tiles.schema.json": map_tiles, "memory-dream.schema.json": memory_dream_statuses, "memory-dream-proposals.schema.json": memory_dream_proposals, "plan-start.schema.json": plan_starts, "prompt-cache.schema.json": prompt_caches,
+           "machine-handoff.schema.json": machine_handoffs, "meetings.schema.json": meetings_values, "map-tiles.schema.json": map_tiles, "memory-dream.schema.json": memory_dream_statuses, "memory-dream-proposals.schema.json": memory_dream_proposals, "plan-permissions.schema.json": plan_permissions, "plan-start.schema.json": plan_starts, "prompt-cache.schema.json": prompt_caches,
            "memory-quality.schema.json": memory_quality_values,
            "model-inheritance.schema.json": model_inheritance,
            "model-switch-all.schema.json": model_switch_all,

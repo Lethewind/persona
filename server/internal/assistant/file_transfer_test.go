@@ -111,7 +111,7 @@ func TestFileTransferLogicalConversationNodeRequest(t *testing.T) {
 	}
 	st := &logicalRouteMemStore{fleetMem: ft.st, logical: newLogicalHistoryMemStore(conv), routes: map[string]*logicalRouteRecord{}}
 	ft.s.setStore(func() Store { return st })
-	ft.s.devs = &logicalDevices{s: ft.s, Devices: ft.d}
+	ft.s.devs = logicalTestDevices(ft.d, ft.s)
 	ft.s.originSet(t.Context(), "retired-root", "logical-chat", OriginUser, "", "")
 	ft.s.logicalChanged()
 	ft.f.devices = []Device{

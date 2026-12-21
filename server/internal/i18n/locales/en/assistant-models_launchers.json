@@ -59,6 +59,7 @@
   "role_optional": "Optional model",
   "err_scope_none": "{provider} stays with the Persona server: no computer gets its key. Change its Devices in Settings › Model providers, or pick another provider",
   "err_scope_machine": "{provider} is not set up for {machine}. Add this computer to its Devices in Settings › Model providers, or pick another provider",
+  "err_scope_loopback": "{provider} is not given to {machine}: its only address there, {url}, is a loopback address that only the Persona server's own computer reaches. Give the provider a remote Base URL (remote_base_url) that computer can reach, or pick another provider",
   "err_own_service": "{machine} already has its own {harness} service, and {provider} skips such computers. Turn on “Also use on computers with their own sign-in” in its Devices, or pick another provider",
   "err_pull_unknown": "{provider} is no longer a model provider in Persona",
   "err_share": "Devices must be all, selected or none",

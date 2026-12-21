@@ -16,7 +16,8 @@ import {
   type UIMapMarker, type UIMapRoute, type UIMapTravelMode,
 } from "../../lib/extension-ui";
 import { colorOf, hue } from "../../lib/extension-ui-v6";
-import { linkHref, openLink, opensInApp } from "../../lib/links";
+import { openLink, opensInApp } from "../../lib/links";
+import { linkHref } from "../../lib/link-more";
 import { useLinkManager } from "../../lib/manager-choice";
 import { cx, IconButton, Spinner } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";

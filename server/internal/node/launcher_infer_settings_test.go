@@ -1,3 +1,5 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
@@ -5,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -115,15 +116,10 @@ func TestInferLauncherFromWrapperSettings(t *testing.T) {
 	}
 
 	setCache := func(list []proto.Launcher, settings map[string]string) {
+		shellLaunchersOf(t, list...)
 		launcherCache.Lock()
-		oldAt, oldList, oldSettings := launcherCache.at, launcherCache.list, launcherCache.settings
-		launcherCache.at, launcherCache.list, launcherCache.settings = time.Now(), list, settings
+		launcherCache.settings = settings
 		launcherCache.Unlock()
-		t.Cleanup(func() {
-			launcherCache.Lock()
-			launcherCache.at, launcherCache.list, launcherCache.settings = oldAt, oldList, oldSettings
-			launcherCache.Unlock()
-		})
 	}
 
 	setCache(

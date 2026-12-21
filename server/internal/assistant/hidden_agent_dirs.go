@@ -19,8 +19,6 @@ import (
 // not block yet are hidden at least. The authoritative pending interaction inventory is never filtered by them
 // (pendingInteractions): hiding is a view, not a lifecycle change.
 
-const hiddenAgentDirsKey = "agents.hidden_dirs"
-
 // AgentDirs is where each computer's hidden Agent folders are kept (internal/devices.Devices).
 type AgentDirs interface {
 	// HiddenAgentDirs are machine id's rules and its home ("" before its node said); an unknown machine has none.

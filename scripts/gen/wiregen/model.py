@@ -78,6 +78,7 @@ class Def:
     strict: bool = False  # x-decode "strict": decoding throws on a missing or mistyped field instead of defaulting
     reason: str = ""  # x-opaque: why this JSON stays open
     keyed: str = ""  # a struct made from an enum-keyed map: the closed enum its fields are the values of
+    plugin_values: list[str] = field(default_factory=list)  # SDK-only members of an open enum
     external: str = ""  # a definition from a sibling wire schema: referenced, never emitted again
     embedded: str = ""  # x-embed: a flat object whose fields precede this object's own
 
@@ -351,7 +352,15 @@ def load(schema_dir: Path, schema_files: list[str], *, shared: tuple[str, ...] =
             if defs[name].extra:
                 raise SchemaError(f"{name}: x-decode strict with additionalProperties is not in the subset")
             defs[name].strict = True
-        defs[name].side = sides[f]
+        defs[name].side = s.get("x-side", sides[f])
+        if "x-side" in s and defs[name].side != "plugin":
+            raise SchemaError(f"{name}: x-side must be plugin")
+        if "x-plugin-values" in s:
+            values = s["x-plugin-values"]
+            d = defs[name]
+            if d.closed or d.kind != "enum" or not isinstance(values, list) or not set(values) < set(d.values):
+                raise SchemaError(f"{name}: x-plugin-values must be a subset of an open enum")
+            d.plugin_values = values
         defs[name].preserve_required = bool(s.get("x-preserve-required"))
         defs[name].unknown_policy = s.get("x-unknown-policy", "skip")
         if defs[name].unknown_policy not in ("skip", "recover", "reject"):
@@ -486,7 +495,8 @@ def reserved_keys(defs: dict[str, Def], d: Def) -> list[str]:
 
 def for_apps(defs: dict[str, Def]) -> dict[str, Def]:
     """The definitions the apps read: none of a plugin-side file's, which the apps' own may not refer to."""
-    apps = {n: replace(d, fields=[f for f in d.fields if not f.side]) for n, d in defs.items() if not d.side}
+    apps = {n: replace(d, fields=[f for f in d.fields if not f.side],
+                       values=[v for v in d.values if v not in d.plugin_values]) for n, d in defs.items() if not d.side}
 
     def refs(t: TypeRef):
         while t is not None:

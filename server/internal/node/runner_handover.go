@@ -745,7 +745,7 @@ func (n runnerAdoption) install() {
 	snap := pending.snap
 	report := sessionhost.Report{Update: snap.Update, Generation: snap.Generation, Outcome: sessionhost.OutcomeRefused}
 	opts := []handover.Option{handover.WithInstance(n.version)}
-	if verify := handoverVerifyFaultHook(); verify != nil { // fault injection for drills and tests; nil unless the explicit env is set
+	if verify := handover.VerifyFaultHook(); verify != nil { // fault injection for drills and tests; nil unless the explicit env is set
 		opts = append(opts, handover.WithVerify(verify))
 	}
 	var attached []sessionhost.Attached

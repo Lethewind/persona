@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"time"
 
 	"github.com/coder/websocket"
@@ -25,7 +26,13 @@ const (
 // EnableManagerLanes configures both bus peers before Serve. Cancel and credit acknowledgements already use control.
 // Large request/reply traffic is still interactive. HTTP upload bodies and relay streams use separate sockets.
 func EnableManagerLanes(p *rpc.Peer) {
-	p.EnableLanes([]string{MethodPing, assistantwire.MethodHello}, nil)
+	p.EnableLanes([]string{
+		MethodPing,
+		assistantwire.MethodHello,
+		assistantwire.MethodHealthDeep,
+		assistantwire.MethodDebugGoroutineDump,
+		assistantwire.MethodDebugTraceQuery,
+	}, nil)
 }
 
 func enableManagerReplies(p *rpc.Peer) {
@@ -52,7 +59,7 @@ func (c *Client) upgradeManagerLanes(ctx context.Context, p *rpc.Peer, res json.
 	defer cancel()
 	if err := p.UpgradeLanes(ctx); err != nil {
 		// A refusal leaves JSON lines. A late grant still switches both directions in rpc.Peer.
-		c.logf("bus: lanes: %v", err)
+		c.slog().Warn("lanes upgrade fallback", slog.String("event", "lanes_fallback"), slog.Any("reason", err))
 	}
 }
 

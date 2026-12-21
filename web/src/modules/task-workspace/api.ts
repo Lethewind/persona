@@ -6,6 +6,7 @@ import { api, ApiError, credentialOwner, enc, onCredentialChange } from "../../l
 import { currentHeaders, MANAGER_HEADER } from "../../lib/manager-choice";
 import type { RepositoryBinding } from "../../lib/task-repositories";
 import type { TodosV2DigestWindowMinutes } from "../../lib/types";
+import type { TodoExecutionPermission } from "../../lib/todo-view-wire";
 import type {
   TodoBoardCounts,
   TodoBoardEntry,
@@ -99,6 +100,7 @@ export interface WorkspaceDecisionOption {
   id?: string;
   label: string;
   leads_to?: string;
+  execution_permission?: TodoExecutionPermission;
 }
 
 export interface WorkspaceDecisionAsk {

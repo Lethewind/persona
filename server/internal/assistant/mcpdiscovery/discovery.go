@@ -7,7 +7,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/exttools"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
-	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -58,7 +57,7 @@ func (c *Component) Discover(ctx context.Context, machine, session string, assis
 		}
 		cursor, err := c.mcpVisibilityCursor(view, machine, session, assistant, base, decision, digest)
 		if err != nil {
-			return views.PageRoutineIdentityFailure(view, err, tools, language)
+			return pageRoutineIdentityFailure(view, err, tools, language)
 		}
 		out := map[string]any{"revision": cursor, "catalog_digest": digest}
 		if session != "" || decision.Mode != assistantwire.ToolVisibilityOpen {
@@ -115,7 +114,17 @@ func (c *Component) mcpVisibilityCursor(ctx context.Context, machine, session st
 func listingFailure(ctx context.Context, err error, tools []proto.Tool, language string) map[string]any {
 	var authorization *sessionauth.PageRoutineAuthorization
 	if errors.As(err, &authorization) {
-		return views.PageRoutineIdentityFailure(ctx, err, tools, language)
+		return pageRoutineIdentityFailure(ctx, err, tools, language)
 	}
 	return map[string]any{"error": err.Error()}
+}
+
+// pageRoutineIdentityFailure shapes a page-routine identity failure for discovery using the same identity fact and
+// fallback filter as views (sessionauth): an attested routine is answered with the explicit error, while any other
+// caller gets an ordered, non-nil degraded list with no revision or catalog digest.
+func pageRoutineIdentityFailure(ctx context.Context, err error, tools []proto.Tool, language string) map[string]any {
+	if sessionauth.PageRoutineAttested(ctx) {
+		return map[string]any{"error": err.Error()}
+	}
+	return map[string]any{"tools": sessionauth.PageRoutineFallbackTools(tools), "tool_language": language}
 }

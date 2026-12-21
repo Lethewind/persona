@@ -789,12 +789,3 @@ func TestArtifactRuntimeInjection(t *testing.T) {
 		t.Fatalf("a nested __state folder is not reserved: %v", err)
 	}
 }
-
-func TestIsPublicArtifactStateRoute(t *testing.T) {
-	if !isPublicArtifactStateRoute(publicArtifactSitePrefix+strings.Repeat("a", 43)+"/__state/_session") ||
-		!isPublicArtifactStateRoute(publicArtifactPreviewPrefix+strings.Repeat("a", 43)+"/__state/mine/list") ||
-		isPublicArtifactStateRoute(publicArtifactSitePrefix+strings.Repeat("a", 43)+"/index.html") ||
-		isPublicArtifactStateRoute("/api/v1/artifacts/x/state") {
-		t.Fatal("isPublicArtifactStateRoute")
-	}
-}

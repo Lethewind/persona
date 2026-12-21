@@ -76,7 +76,7 @@ func (h outboundComposeHost) Knowledge() (*kb.Engine, string) {
 func (h outboundComposeHost) ActiveTodoContext(ctx context.Context, machine, session, explicitTodoID string) (outboundcomposeadapt.TodoContext, bool) {
 	t, ok := h.s.openTodoOfAgent(machine, session)
 	if !ok && explicitTodoID != "" {
-		t, ok = h.s.todoNow(explicitTodoID)
+		t, ok, _ = h.s.todo(ctx, explicitTodoID)
 	}
 	if !ok {
 		return outboundcomposeadapt.TodoContext{}, false

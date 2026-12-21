@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -82,15 +84,10 @@ func TestRuntimePoolsReportedWithLaunchers(t *testing.T) {
 	}
 }
 
-func TestCleanRuntimePoolsBoundsTheReport(t *testing.T) {
-	in := make([]runtimePoolReport, maxRuntimePools+3)
-	for i := range in {
-		in[i] = runtimePoolReport{Name: " p ", Limit: 1}
-	}
-	out := cleanRuntimePools(in)
-	if len(out) != maxRuntimePools || out[0].Name != "p" {
-		t.Fatalf("clean = %+v", out)
-	}
+// The validate-and-bound rule moved with cleanRuntimePools to
+// agentexec/runtimereg (pools_rules_whitebox_test.go). The nil-registry guard
+// stays here because it exercises the root registry receiver.
+func TestRuntimePoolsNilRegistryReportsNone(t *testing.T) {
 	var nilReg *runtimeRegistry
 	if nilReg.runtimePools() != nil {
 		t.Fatal("a node without a registry reports no pools")

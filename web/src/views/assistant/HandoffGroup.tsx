@@ -2,7 +2,7 @@ import { useRpgRoleIcons } from "../../ui/RpgRoleIcon";
 // Collapsible summary card and consecutive-run batching for multi-task hand-offs (#17766).
 // Loaded with task feed entries, keeping the grouping and its copy off the cold first screen.
 import { Fragment, memo, useContext, useEffect, useId, useMemo, useState } from "react";
-import { feedItemManager, field, itemPlan, useFeed, type FeedItem, type PlanTask, type TaskPlan } from "../../lib/feed";
+import { feedItemManager, field, hasDeferredPlanTasks, itemPlan, useFeed, type FeedItem, type PlanTask, type TaskPlan } from "../../lib/feed";
 import { interruption, isCancelled, isSupersededFailedStart, todoStatus, type Todo, type TodoAgent } from "../../lib/todos";
 import { supersededFailedStarts, supersededFailedStartTargets, workTitleKey, type SupersededTarget } from "../../lib/todo-triage";
 import { stateOf } from "../../lib/format";
@@ -545,6 +545,7 @@ function retriedFailedStart(plan: TaskPlan, i: number, plans: Record<string, Tas
 function planHandoffs(plan: TaskPlan, plans: Record<string, TaskPlan>, state: State, since?: string, supersededTargets?: ReadonlyMap<string, SupersededTarget>): Handoff[] {
   const targets = supersededTargets ?? supersededFailedStartTargets(state.todos, Date.now());
   return plan.tasks.flatMap((task, i) => {
+    if (task.permission_deferred) return [];
     if (task.covered_by) {
       const targetId = String(task.covered_by.todo_id ?? "").trim() || undefined;
       const targetTitle = task.covered_by.todo_title?.trim()
@@ -719,7 +720,7 @@ export const HandoffFeedRun = memo(function HandoffFeedRun({
       if (item.kind === "plan") {
         const shown = (item.ref ? plans[item.ref] : undefined) ?? itemPlan(item);
         if (!shown) continue;
-        if (shown.state !== "started") {
+        if (shown.state !== "started" || hasDeferredPlanTasks(shown)) {
           flush();
           out.push({ kind: "other", item });
         } else {

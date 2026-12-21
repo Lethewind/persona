@@ -5,7 +5,7 @@ import { closePanel, getPanel, getPanelHistory, openPanel, type Panel } from "./
 import { getState } from "./store";
 import type { Session } from "./types";
 import { conversationTasks } from "../views/chat/ConversationTasksPanel";
-import { chatTasks, chooseSubject, chooseTab, closeTempTab, homeTab, openWorkerTab, pageOfRoute, resetWorkspace, watchWorkspace, WORKSPACE_LAB_KEY, workspaceOf } from "./workspace";
+import { chatTasks, chooseSubject, chooseTab, closeTempTab, homeTab, openNewTab, openWorkerTab, pageOfRoute, pickPage, resetWorkspace, watchWorkspace, WORKSPACE_LAB_KEY, workspaceOf } from "./workspace";
 
 const page = { mid: "m1", sid: "s1" };
 const files: Panel = { kind: "files", mid: "m1", sid: "s1", cwd: "/code" };
@@ -14,6 +14,7 @@ const terminal: Panel = { kind: "terminal", mid: "m1", sid: "s1" };
 const screen: Panel = { kind: "screen", mid: "m1" };
 const link: Panel = { kind: "link", url: "https://example.com/doc" };
 const file: Panel = { kind: "file", mid: "m1", path: "/code/a.ts" };
+const blank: Panel = { kind: "new-tab", mid: "m1", sid: "s1" };
 const own = (tab: string): Panel | undefined => (tab === "files" ? files : tab === "terminal" ? terminal : tab === "screen" ? screen : undefined);
 
 beforeEach(() => {
@@ -100,7 +101,7 @@ describe("workspace", () => {
   it("closes the temporary tab with the panel, and goes back to the last fixed tab when it is closed", () => {
     openPanel(files);
     openPanel(link, { push: false });
-    closeTempTab(page, own);
+    closeTempTab(page, own, true);
     expect(getPanel()).toEqual(files);
     expect(workspaceOf(page)).toMatchObject({ active: "files", temp: undefined });
     openPanel(link, { push: false });
@@ -108,10 +109,60 @@ describe("workspace", () => {
     expect(workspaceOf(page)).toMatchObject({ active: "files", temp: undefined });
   });
 
-  it("closes the panel when the temporary tab was all there was", () => {
+  it("leaves a New tab when the temporary tab was all there was, and closes the panel when that closes (#35847)", () => {
     openPanel(link);
-    closeTempTab(page, () => undefined);
+    closeTempTab(page, () => undefined, true);
+    expect(getPanel()).toEqual(blank);
+    expect(workspaceOf(page)).toMatchObject({ active: "temp", temp: blank });
+    closeTempTab(page, () => undefined, true);
     expect(getPanel()).toBeNull();
+    expect(workspaceOf(page)).toMatchObject({ active: undefined, temp: undefined });
+    // with the New tab's placement hidden, the panel closes at once, as before
+    openPanel(link);
+    closeTempTab(page, () => undefined, false);
+    expect(getPanel()).toBeNull();
+  });
+
+  it("puts a New tab in the temporary tab's place, the other tabs kept as they were (#35847)", () => {
+    openPanel(files);
+    openPanel(file, { push: true });
+    openPanel(link, { push: false });
+    openNewTab(page);
+    expect(getPanel()).toEqual(blank);
+    expect(getPanelHistory()).toEqual([]);
+    expect(workspaceOf(page)).toMatchObject({ active: "temp", temp: blank });
+    // a panel opened from outside replaces it, as it does any temporary tab
+    openPanel(link, { push: false });
+    expect(workspaceOf(page)).toMatchObject({ active: "temp", temp: link });
+    openNewTab(page);
+    chooseTab(page, "files", files);
+    expect(getPanel()).toEqual(file);
+    // still there, to go back to
+    expect(workspaceOf(page).temp).toEqual(blank);
+  });
+
+  it("shows the tab of a page chosen on the New tab as it was, or puts the page in the New tab's place (#35847)", () => {
+    openPanel(files);
+    openPanel(file, { push: true });
+    openNewTab(page);
+    pickPage(page, "files", files);
+    expect(getPanel()).toEqual(file);
+    expect(getPanelHistory()).toEqual([files]);
+    expect(workspaceOf(page)).toMatchObject({ active: "files", temp: undefined });
+    // a tab not shown yet opens its own page
+    openNewTab(page);
+    pickPage(page, "terminal", terminal);
+    expect(getPanel()).toEqual(terminal);
+    expect(workspaceOf(page)).toMatchObject({ active: "terminal", temp: undefined });
+    // a page of no tab of its own takes the New tab's place
+    const review: Panel = { kind: "review", mid: "m1", sid: "s1", cwd: "/code" };
+    openNewTab(page);
+    pickPage(page, "temp", review);
+    expect(getPanel()).toEqual(review);
+    expect(workspaceOf(page)).toMatchObject({ active: "temp", temp: review });
+    // the temporary tab's × goes back to the last fixed tab, as before
+    closeTempTab(page, own, true);
+    expect(getPanel()).toEqual(terminal);
   });
 
   it("files nothing while the trial is off", () => {

@@ -28,7 +28,7 @@ func TestRadarObservationsCarryOwnerTimeReasonAndLinks(t *testing.T) {
 		t.Fatalf("row=%+v", row)
 	}
 	for _, want := range []string{"upstream_502", "failed_at=2030-01-02T04:00:00Z", "Platform direction",
-		"occurrences=5", "link=https://hub.example/todos/todo_review"} {
+		"occurrences=5", "task=routine", "alert_id=failure:1893556800", "link=https://hub.example/todos/todo_review"} {
 		if !strings.Contains(row.Reason, want) {
 			t.Errorf("missing %q in %q", want, row.Reason)
 		}
@@ -42,5 +42,14 @@ func TestRadarObservationsCarryOwnerTimeReasonAndLinks(t *testing.T) {
 	}
 	if got := RadarObservations(failures, takenOver, links); len(got) != 0 {
 		t.Fatalf("manual takeover must clear: %+v", got)
+	}
+
+	terminal := func(id string) (RadarTodo, bool) {
+		view, _ := todo(id)
+		view.Done = true // completed or cancelled; the assistant maps both to Done
+		return view, true
+	}
+	if got := RadarObservations(failures, terminal, links); len(got) != 0 {
+		t.Fatalf("terminal linked to-do must clear: %+v", got)
 	}
 }

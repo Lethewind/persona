@@ -87,6 +87,8 @@ func (t laneTable) method(method string) Lane {
 	return LaneInteractive
 }
 
+func (t laneTable) isControl(method string) bool { return t != nil && t.method(method) == LaneControl }
+
 func (t laneTable) request(method string) route {
 	l := t.method(method)
 	return route{lane: l, credit: creditLane(l)}
@@ -193,6 +195,17 @@ func (p *Peer) CreditReplies(methods ...string) {
 func (p *Peer) replyRoute(method string) route {
 	lane := p.lanes.method(method)
 	return route{lane: lane, credit: lane == LaneBulk || lane == LaneInteractive && p.creditReplies[method]}
+}
+
+func (p *Peer) rejectRoute(method string) route {
+	if p.isControlMethod(method) {
+		return controlRoute
+	}
+	lane := p.lanes.method(method)
+	if lane == LaneBulk {
+		lane = LaneInteractive
+	}
+	return route{lane: lane, credit: false}
 }
 
 // NotifyBulk puts a push on the credited bulk lane when lanes are enabled.

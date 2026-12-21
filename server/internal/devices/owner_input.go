@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // ownerInputParams rebuilds owner_input on session.send from the Hub's verified full-device provenance.
@@ -74,6 +75,42 @@ func rewriteOwnerInput(params json.RawMessage, owner bool) (json.RawMessage, err
 		}
 		fields["owner_input"] = json.RawMessage("true")
 	} else if !claimed {
+		return params, nil
+	}
+	return json.Marshal(fields)
+}
+
+func carriesContentTaint(method string) bool {
+	return devicewire.IsSessionStart(method) || method == "session.send" || method == "session.send_once" ||
+		method == "session.a2a.send" || method == "session.a2a.wake" || method == "assistant.send"
+}
+
+// sanitizeContentTaintParams strips forged content_taint / clear_content_taint fields case-insensitively
+// unless the hub/manager explicitly attested the call (NodeCall.ContentTaintAttested == true). Even on
+// attested calls, non-canonical case variants are stripped so Go's case-insensitive struct unmarshal (#9607)
+// cannot be abused.
+func sanitizeContentTaintParams(p devicewire.NodeCall, params json.RawMessage) (json.RawMessage, error) {
+	if !carriesContentTaint(p.Method) || len(params) == 0 {
+		return params, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(params, &fields); err != nil {
+		return nil, err
+	}
+	trusted := p.ContentTaintAttested
+	changed := false
+	for k := range fields {
+		isTaint := strings.EqualFold(k, proto.ParamContentTaint)
+		isClear := strings.EqualFold(k, proto.ParamClearContentTaint)
+		if !isTaint && !isClear {
+			continue
+		}
+		if !trusted || (isTaint && k != proto.ParamContentTaint) || (isClear && k != proto.ParamClearContentTaint) {
+			delete(fields, k)
+			changed = true
+		}
+	}
+	if !changed {
 		return params, nil
 	}
 	return json.Marshal(fields)

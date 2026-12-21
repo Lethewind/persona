@@ -1,40 +1,22 @@
 package node
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"io"
+	"errors"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/screen"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 func claudeFastModel(model, version string, env procEnv) bool {
-	model, _, _ = strings.Cut(model, "[")
-	if i := strings.LastIndexAny(model, "-@"); i >= 0 && len(model[i+1:]) == 8 &&
-		strings.IndexFunc(model[i+1:], func(r rune) bool { return r < '0' || r > '9' }) == -1 {
-		model = model[:i]
-	}
-	if env.FastUnavailable {
-		return false
-	}
-	switch model {
-	case "claude-fable-5-2":
-		return versionAtLeast(version, [3]int{2, 1, 321})
-	case "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8":
-		// On Vertex, /fast can switch an Opus session to Fable.
-		return !env.Vertex && versionAtLeast(version, [3]int{2, 1, 205})
-	default:
-		return false
-	}
+	return termhost.FastModel(model, version, env.FastUnavailable, env.Vertex)
 }
 
 func (n *Node) terminalSpeedPane(id, pane string) bool {
@@ -102,118 +84,64 @@ func (n *Node) setTerminalSpeed(ctx context.Context, id, tier string) error {
 }
 
 func (n *Node) setClaudeTerminalSpeed(ctx context.Context, id, pane, tier string) error {
-	path := n.transcriptPath(id)
-	st, err := os.Stat(path)
-	if err != nil {
+	err := termhost.SetClaudeSpeed(claudeSpeedDeps{n: n}, ctx, id, pane, tier)
+	switch {
+	case errors.Is(err, termhost.ErrSpeedUnsupported):
 		return speedUnsupported()
+	case errors.Is(err, termhost.ErrSpeedUnconfirmed):
+		return terminalSpeedUnconfirmed()
+	default:
+		var refused *termhost.SpeedRefused
+		if errors.As(err, &refused) {
+			return refusal("session_speed_refused", refused.Reason(), nil)
+		}
+		return err
 	}
-	m := n.metaNow(path, st)
-	if !slices.ContainsFunc(n.claudeTerminalSpeedChoices(id, m), func(choice proto.ServiceTier) bool {
+}
+
+// claudeSpeedDeps adapts the Node seams to the termhost /fast confirmation state machine.
+type claudeSpeedDeps struct{ n *Node }
+
+var _ termhost.ClaudeSpeedDeps = claudeSpeedDeps{}
+
+func (d claudeSpeedDeps) TranscriptPath(id string) string { return d.n.transcriptPath(id) }
+
+func (d claudeSpeedDeps) TierAllowed(id, path string, st os.FileInfo, tier string) bool {
+	m := d.n.metaNow(path, st)
+	return slices.ContainsFunc(d.n.claudeTerminalSpeedChoices(id, m), func(choice proto.ServiceTier) bool {
 		return choice.ID == tier
-	}) {
-		return speedUnsupported()
+	})
+}
+
+func (d claudeSpeedDeps) CheckPaneReady(ctx context.Context, pane string) error {
+	return d.n.checkPaneFor(ctx, pane, "claude", sendOpts{readBox: true, boxByCaller: true})
+}
+
+func (d claudeSpeedDeps) PlainDraftRefusal(ctx context.Context, pane string) error {
+	if !d.n.plainScreen(pane) { // checkPaneFor reads the box with colors elsewhere; a plain screen's is read here
+		return nil
 	}
-	if err := n.checkPaneFor(ctx, pane, "claude", sendOpts{readBox: true, boxByCaller: true}); err != nil {
-		return err
-	}
-	if n.plainScreen(pane) { // checkPaneFor reads the box with colors elsewhere; a plain screen's is read (and probed) here
-		box, err := n.claudeBox(ctx, pane, true)
-		if err != nil {
-			return err
-		}
-		if box.draft {
-			return inputDraftRefusal("speed", box)
-		}
-	}
-	before, err := n.readPane(ctx, pane, "visible", 60)
+	box, err := d.n.claudeBox(ctx, pane, true)
 	if err != nil {
 		return err
 	}
-	cmd := "/fast off"
-	if tier == "priority" {
-		cmd = "/fast on"
+	if box.draft {
+		return inputDraftRefusal("speed", box)
 	}
-	started := time.Now()
-	if err := n.prompt(ctx, pane, cmd); err != nil {
-		if r := deliveryRefusal(err); r != nil {
-			return r
-		}
-		return uncertain(err)
-	}
-	n.execution().Input().Typed(pane, cmd)
-	wait, cancel := context.WithTimeout(ctx, codexEffortTimeout)
-	defer cancel()
-	tick := time.NewTicker(modelLook)
-	defer tick.Stop()
-	for {
-		if now, err := os.Stat(path); err == nil && (now.Size() != st.Size() || !now.ModTime().Equal(st.ModTime())) {
-			st = now
-			if terminalSpeedRecorded(path, st.Size(), tier, started) {
-				n.metaNow(path, st)
-				n.notifySessionsSoon()
-				return nil
-			}
-		}
-		if shown, err := n.readPane(wait, pane, "visible", 60); err == nil {
-			if reason := claudeTerminalSpeedRefusal(before, shown); reason != "" {
-				return refusal("session_speed_refused", reason, nil)
-			}
-		}
-		select {
-		case <-wait.Done():
-			return terminalSpeedUnconfirmed()
-		case <-tick.C:
-		}
-	}
+	return nil
 }
 
-// Only a native settings acknowledgment after typing counts. Read a bounded suffix because Claude may rewrite its
-// trailing metadata when it appends the command.
-func terminalSpeedRecorded(path string, size int64, tier string, started time.Time) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	start := max(size-modelRecordMost, 0)
-	r := bufio.NewReader(io.NewSectionReader(f, start, size-start))
-	if start > 0 {
-		_, _ = r.ReadBytes('\n') // partial first record
-	}
-	for {
-		line, err := r.ReadBytes('\n')
-		if err != nil {
-			return false
-		}
-		s := transcript.SessionSpeed(line)
-		if s.Applied && s.Tier == tier && !s.At.Before(started.Truncate(time.Millisecond)) {
-			return true
-		}
-	}
+func (d claudeSpeedDeps) ReadPane(ctx context.Context, pane string) (string, error) {
+	return d.n.readPane(ctx, pane, "visible", 60)
 }
 
-func claudeTerminalSpeedRefusal(before, shown string) string {
-	lines := func(s string) []string {
-		return strings.Split(screen.Plain(s), "\n")
-	}
-	old := make(map[string]int)
-	clean := func(s string) string { return strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(s), "■•⎿")) }
-	for _, line := range lines(before) {
-		old[clean(line)]++
-	}
-	for _, line := range lines(shown) {
-		line = clean(line)
-		if old[line] > 0 {
-			old[line]--
-			continue
-		}
-		if strings.HasPrefix(line, "Fast mode ") {
-			if strings.HasPrefix(line, "Fast mode is not available") || strings.HasPrefix(line, "Fast mode has been disabled") ||
-				strings.HasPrefix(line, "Fast mode requires") || strings.HasPrefix(line, "Fast mode unavailable") ||
-				strings.HasPrefix(line, "Fast mode needs") {
-				return line
-			}
-		}
-	}
-	return ""
+func (d claudeSpeedDeps) Prompt(ctx context.Context, pane, cmd string) error {
+	return d.n.prompt(ctx, pane, cmd)
 }
+func (d claudeSpeedDeps) DeliveryRefusal(err error) error         { return deliveryRefusal(err) }
+func (d claudeSpeedDeps) Uncertain(err error) error               { return uncertain(err) }
+func (d claudeSpeedDeps) Typed(pane, cmd string)                  { d.n.execution().Input().Typed(pane, cmd) }
+func (d claudeSpeedDeps) RefreshMeta(path string, st os.FileInfo) { d.n.metaNow(path, st) }
+func (d claudeSpeedDeps) NotifySessionsSoon()                     { d.n.notifySessionsSoon() }
+func (d claudeSpeedDeps) WaitTimeout() time.Duration              { return codexEffortTimeout }
+func (d claudeSpeedDeps) PollInterval() time.Duration             { return modelLook }

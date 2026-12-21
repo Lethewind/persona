@@ -70,6 +70,11 @@ func RunEnv(base []string, home, id string) []string { return agyProfileRunEnv(b
 // ReadSignIn reads the profile's sign-in identity and validity.
 func ReadSignIn(home, id string) (string, bool, error) { return readAgyProfileSignIn(home, id) }
 
+// ReadSignInAccount is ReadSignIn plus the email the sign-in names, or "" when it names none.
+func ReadSignInAccount(home, id string) (identity, email string, signedIn bool, err error) {
+	return readAgyProfileSignInAccount(home, id)
+}
+
 // Binding maps a sign-in identity to a dedupe binding key.
 func Binding(identity string, signedIn bool) string { return agyProfileBinding(identity, signedIn) }
 

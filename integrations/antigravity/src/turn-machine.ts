@@ -317,6 +317,46 @@ export function decideQueueDrive(
 }
 
 /**
+ * Send-now escape decision for the waiting/open-prompt tail of `sendNow`
+ * (#32423). A sendable head exists and the runner is in the waiting gate
+ * (`waiting && (!finishPending || released)`). When the open native prompt is
+ * not handoff-eligible the old code threw `queuedPromptBusy` for the whole
+ * cell, permanently trapping a compatible-ish head behind background work.
+ * The correction is to cancel the held wait and let the unchanged FIFO pump
+ * release the preserved head as a fresh turn. A busy refusal survives only when
+ * cancellation is not safe (for example an owner approval/question pending).
+ * This is the TypeScript twin of `turnfsm.DecideSendNow`.
+ */
+export type SendNowEscape =
+  | { op: "no_head" }
+  | { op: "wake" }
+  | { op: "cancel_admit" }
+  | { op: "fallthrough_cancel" }
+  | { op: "busy"; reason: "cancel_unavailable" };
+
+export interface SendNowEscapeInput {
+  hasHead: boolean;
+  waiting: boolean;
+  finishPending: boolean;
+  released: boolean;
+  nativeOpen: boolean;
+  handoffEligible: boolean;
+  /** False only when the held wait cannot be cancelled safely. */
+  cancelAvailable: boolean;
+}
+
+export function decideSendNowEscape(input: SendNowEscapeInput): SendNowEscape {
+  if (!input.hasHead) return { op: "no_head" };
+  const inWaitingGate = input.waiting && (!input.finishPending || input.released);
+  if (!inWaitingGate) return { op: "fallthrough_cancel" };
+  if (input.nativeOpen && !input.handoffEligible) {
+    if (!input.cancelAvailable) return { op: "busy", reason: "cancel_unavailable" };
+    return { op: "cancel_admit" };
+  }
+  return { op: "wake" };
+}
+
+/**
  * Full in-memory machine state used by the property harness. It extends the
  * production `SettleLatch` with normalized activity, transcript evidence and the
  * executor's residue ledger so traces can assert every hard invariant after each step.

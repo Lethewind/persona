@@ -127,6 +127,24 @@ func TestAgyReadonlySandboxPrefixAndDarwinEnforcement(t *testing.T) {
 	}
 }
 
+func TestAgyReadonlySandboxUnsupportedOS(t *testing.T) {
+	restore := ossandbox.SetSupportedForTest(func() bool { return false })
+	defer restore()
+
+	if AgyReadonlySandboxSupported() {
+		t.Fatal("AgyReadonlySandboxSupported = true when ossandbox.Supported() is false")
+	}
+	home := t.TempDir()
+	nodeDir := t.TempDir()
+	agyCfg := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(agyCfg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if prefix, err := AgyReadonlySandboxPrefix(filepath.Join(t.TempDir(), "personad"), nodeDir, home, KnownAgyDirs(agyCfg, home), nil); err == nil {
+		t.Fatalf("AgyReadonlySandboxPrefix succeeded when ossandbox.Supported() is false: %v", prefix)
+	}
+}
+
 func TestCodexGuardConfigHelpers(t *testing.T) {
 	home := t.TempDir()
 	proj := filepath.Join(home, "repo", "sub")

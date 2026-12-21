@@ -40,7 +40,7 @@ func contextWindowOf(model string, recorded, used int) int {
 	// agy 1.5.15 reports the active models' capacities in ACP usage_update.size. Older Gemini text
 	// models also publish their input limits. Match whole IDs so custom and media variants stay unknown.
 	switch id {
-	case "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-4-hydrogen",
+	case "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-4-hydrogen", "gemini-helium",
 		"gemini-pro-orchestrator", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-argon",
 		"gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash",
 		"gemini-3.1-pro-preview", "gemini-3-pro-preview", "gemini-3-flash-preview",

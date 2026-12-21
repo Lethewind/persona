@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { personaID } from '../lib/identity.js'
+import { personadBinary } from '../lib/assistant.js'
 import { createKiroRuntime } from '../lib/runtime.js'
 
 const fixture = fileURLToPath(new URL('./acp-fixture.mjs', import.meta.url))
+const companion = fileURLToPath(new URL('../companion.mjs', import.meta.url))
 const personadName = process.platform === 'win32' ? 'personad.exe' : 'personad'
 const removeRoot = (root) => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -103,6 +106,89 @@ function mcpServers(sessionID, personad) {
     ],
   }]
 }
+
+test('personadBinary prefers persona-node over personad and jarvisd', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'kiro-personad-'))
+  t.after(() => removeRoot(root))
+  let n = 0
+  const layout = async (...paths) => {
+    const base = join(root, `case-${++n}`)
+    const env = { HOME: join(base, 'home'), USERPROFILE: join(base, 'home'), PERSONA_HOME: join(base, 'state') }
+    for (const rel of paths) {
+      const p = join(base, rel)
+      await mkdir(dirname(p), { recursive: true })
+      await writeFile(p, '')
+    }
+    return { env, path: (rel) => join(base, rel) }
+  }
+  const options = { platform: 'linux' }
+
+  const none = await layout()
+  assert.equal(personadBinary(none.env, options), null)
+
+  const onlyNode = await layout('state/bin/persona-node')
+  assert.equal(personadBinary(onlyNode.env, options), onlyNode.path('state/bin/persona-node'))
+
+  const onlyPersonad = await layout('state/bin/personad')
+  assert.equal(personadBinary(onlyPersonad.env, options), onlyPersonad.path('state/bin/personad'))
+
+  const onlyLegacy = await layout('home/.jarvis/bin/jarvisd')
+  assert.equal(personadBinary(onlyLegacy.env, options), onlyLegacy.path('home/.jarvis/bin/jarvisd'))
+
+  const both = await layout('state/bin/personad', 'state/bin/persona-node')
+  assert.equal(personadBinary(both.env, options), both.path('state/bin/persona-node'))
+
+  const homeNode = await layout('state/bin/personad', 'home/.persona/bin/persona-node')
+  assert.equal(personadBinary(homeNode.env, options), homeNode.path('home/.persona/bin/persona-node'))
+
+  const explicit = await layout('state/bin/persona-node', 'elsewhere/persona-node')
+  assert.equal(personadBinary(explicit.env, { ...options, personadBin: explicit.path('elsewhere/persona-node') }),
+    explicit.path('elsewhere/persona-node'))
+
+  const windows = await layout('state/bin/persona-node.exe')
+  assert.equal(personadBinary(windows.env, { platform: 'win32' }), windows.path('state/bin/persona-node.exe'))
+})
+
+test('the companion forwards --personad-bin to the Kiro assistant MCP server', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'kiro-companion-cli-'))
+  const storage = join(root, 'state')
+  const home = join(root, 'home')
+  const personaHome = join(root, 'persona')
+  const assistantCwd = join(personaHome, 'assistant')
+  const stale = join(personaHome, 'bin', personadName)
+  const named = join(root, 'elsewhere', personadName)
+  await Promise.all([
+    mkdir(storage), mkdir(home), mkdir(assistantCwd, { recursive: true }),
+    mkdir(join(personaHome, 'bin'), { recursive: true }), mkdir(join(root, 'elsewhere')),
+  ])
+  await writeFile(stale, '')
+  await writeFile(named, '')
+  const node = await startFakeNode(t, { strict: true, features: ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'keep_sessions'] })
+  const child = spawn(process.execPath,
+    [companion, '--socket', node.path, '--kiro-bin', fixture, '--personad-bin', named, '--parent-stdin'], {
+      env: {
+        ...process.env, HOME: home, USERPROFILE: home,
+        PERSONA_HOME: personaHome, KIRO_PERSONA_STATE: storage, KIRO_TEST_STATE: storage,
+      },
+      stdio: ['pipe', 'ignore', 'pipe'],
+    })
+  const stderr = []
+  child.stderr.on('data', (chunk) => stderr.push(String(chunk)))
+  const exited = new Promise((resolve) => child.once('exit', resolve))
+  t.after(async () => {
+    child.stdin.end()
+    const timer = setTimeout(() => child.kill(), 1_000)
+    await exited
+    clearTimeout(timer)
+    await removeRoot(root)
+  })
+  await node.ready
+  const { session } = await node.peer.call('session.start', { cwd: assistantCwd, assistant: true })
+  const calls = (await readFile(join(storage, 'acp-calls.jsonl'), 'utf8'))
+    .trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
+  const created = calls.find((entry) => entry.type === 'new')
+  assert.deepEqual(created?.mcpServers, mcpServers(session.session_id, named), stderr.join(''))
+})
 
 test('hello declares the assistant capability and its launcher runs the assistant', async (t) => {
   const f = await setup(t)

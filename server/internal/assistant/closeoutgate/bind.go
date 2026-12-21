@@ -26,7 +26,7 @@ func (f FollowUp) BindPlanFor(next string) BindPlan {
 	if f.doneAt != nil || !f.supervised {
 		return BindPlan{}
 	}
-	p := BindPlan{setPartOf: f.partOf != f.parentID}
+	p := BindPlan{setPartOf: f.id != f.bindRoot() && f.partOf != f.bindRoot()}
 	if !taskapp.FindingDoneWhenHas(f.doneWhen, next) {
 		p.note = BoundNote(f.notes, next)
 	}

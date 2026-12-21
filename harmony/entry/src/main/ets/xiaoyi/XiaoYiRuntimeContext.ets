@@ -69,6 +69,12 @@ function fallbackErrorText(key: string): string {
     case 'xy2_watch_not_found': return 'Could not find a matching watch rule.';
     case 'xy2_watch_not_toggleable': return 'Completed watch rules cannot be paused or resumed.';
     case 'xy2_watch_invalid_action': return 'Watch action must be pause, resume, or toggle.';
+    case 'xy2_meeting_not_found': return 'Could not find a matching meeting.';
+    case 'xy2_meeting_ambiguous': return 'Multiple meetings matched. Specify which meeting you mean.';
+    case 'xy2_meeting_not_skippable': return 'Only booked meetings can be skipped.';
+    case 'xy2_meeting_not_joinable': return 'This meeting cannot be joined right now.';
+    case 'xy2_meeting_invalid_action': return 'Meeting action must be join or skip.';
+    case 'xy2_capture_empty': return 'Say what you want to capture first.';
     default: return 'Unable to complete the request. Open Persona to check details.';
   }
 }

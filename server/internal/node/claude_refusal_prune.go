@@ -1,18 +1,11 @@
 package node
 
 import (
-	"os"
-
 	"github.com/nwverse/persona/server/internal/agentexec/claude"
 )
 
-func hasTrailingClaudeRefusalFile(path string) bool {
-	return claude.HasTrailingClaudeRefusalFile(path)
-}
-
-func pruneClaudeRefusalFile(path string) (pruned bool, hasCleanTurns bool, err error) {
-	return claude.PruneClaudeRefusalFile(path)
-}
+// The pure transcript-pruning core lives in agentexec/claude; this file keeps
+// the Node heal orchestration (cache invalidation, open-elsewhere guard).
 
 // transcriptHasTrailingClaudeRefusal reports whether conversation id's transcript ends on a terminal synthetic refusal.
 func (n *Node) transcriptHasTrailingClaudeRefusal(id string) bool {
@@ -23,7 +16,7 @@ func (n *Node) transcriptHasTrailingClaudeRefusal(id string) bool {
 	if path == "" {
 		return false
 	}
-	return hasTrailingClaudeRefusalFile(path)
+	return claude.HasTrailingClaudeRefusalFile(path)
 }
 
 // healClaudeRefusalTranscript prunes a trailing refused turn from conversation id's transcript before it is resumed.
@@ -41,7 +34,7 @@ func (n *Node) healClaudeRefusalTranscript(id string) (pruned bool, hasCleanTurn
 	if _, _, ok := n.claudeOpenElsewhere(id); ok {
 		return false, true // the CLI that has it open writes the same file
 	}
-	pruned, hasCleanTurns, err := pruneClaudeRefusalFile(path)
+	pruned, hasCleanTurns, err := claude.PruneClaudeRefusalFile(path)
 	if err != nil {
 		n.logf("claude %s: could not prune a refused turn from the transcript: %v", short(id), err)
 		return false, hasCleanTurns
@@ -62,7 +55,3 @@ func (n *Node) healClaudeRefusalTranscript(id string) (pruned bool, hasCleanTurn
 }
 
 const refusalBackupSuffix = claude.RefusalBackupSuffix
-
-func backupRefusalFile(f *os.File, path string) error {
-	return claude.BackupRefusalFile(f, path)
-}

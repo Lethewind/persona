@@ -39,6 +39,8 @@
   "computer_offline_here": "这台电脑当前不在线，Persona 无法向它发送请求。请确认它已开机、已联网，并且 Persona Link 正在运行，然后再试。",
   "computer_reconnecting": "和 {machine} 的连接刚断开，正在重连，这次请求还没有发出。请稍等几秒再试。",
   "computer_reconnecting_here": "和这台电脑的连接刚断开，正在重连，这次请求还没有发出。请稍等几秒再试。",
+  "computer_updating": "{machine} 正在更新 Persona，请稍后再试。",
+  "computer_updating_here": "这台电脑正在更新 Persona，请稍后再试。",
   "computer_unreachable": "和 {machine} 的连接在请求中途断开了（可能正在重连），没有收到结果。请稍等片刻，确认刚才的操作在 {machine} 上是否生效，需要时再试。",
   "computer_unreachable_here": "和这台电脑的连接在请求中途断开了（可能正在重连），没有收到结果。请稍等片刻，确认刚才的操作是否生效，需要时再试。",
   "computer_timeout": "{machine} 响应超时，可能正忙或网络不稳定。请先确认刚才的操作是否生效，稍后再试。",

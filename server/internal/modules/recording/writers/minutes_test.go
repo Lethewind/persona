@@ -121,3 +121,26 @@ func TestMinutesModelLine(t *testing.T) {
 		}
 	}
 }
+
+func TestCalendarRequiresRecordingTime(t *testing.T) {
+	at := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	r := &Recording{Kind: recordingwire.RecordingMeeting, StartedAt: at, Writer: &recordingwire.RecordingWriter{By: "ext:notes"}}
+	event := &Item{At: at, Title: "Example review"}
+	items := []*Item{event}
+	if matchCalendar(r, items) != nil || minutesWhen(r, time.UTC) != "2026-12-10" {
+		t.Fatal("date-only minutes acquired a calendar time")
+	}
+	m := &Minutes{Start: at, End: at.Add(time.Minute)}
+	m.ApplyRecordingSpan(r, time.UTC)
+	if !m.Start.IsZero() || !m.End.IsZero() || m.When != "2026-12-10" {
+		t.Fatalf("earlier material retained a clock: %+v", m)
+	}
+	r.Duration = 60
+	if matchCalendar(r, items) != event {
+		t.Fatal("lost a timed midnight meeting")
+	}
+	r.Duration, r.Writer = 0, nil
+	if matchCalendar(r, items) != event {
+		t.Fatal("lost a native recording")
+	}
+}

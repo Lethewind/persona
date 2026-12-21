@@ -1,7 +1,6 @@
 package node
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -247,30 +246,6 @@ func (n *Node) moveOne(e editEntry, realDir, name, conflict string) (string, err
 // trashID is what file.restore needs to put a trashed file back: its name in the trash, the real path it had and
 // the path as the app knew it. Restoring checks the place again like any write, so a made-up id can do nothing a
 // move could not.
-type trashID struct {
-	Name  string `json:"n"`
-	Real  string `json:"r"`
-	Shown string `json:"s"`
-}
-
-func (t trashID) encode() string {
-	b, _ := json.Marshal(t)
-	return base64.RawURLEncoding.EncodeToString(b)
-}
-
-func decodeTrashID(s string) (trashID, error) {
-	var t trashID
-	b, err := base64.RawURLEncoding.DecodeString(s)
-	if err == nil {
-		err = json.Unmarshal(b, &t)
-	}
-	if err != nil || checkName(t.Name) != nil || !filepath.IsAbs(t.Real) || filepath.Clean(t.Real) != t.Real ||
-		filepath.Dir(t.Real) == t.Real || checkName(filepath.Base(t.Real)) != nil {
-		return trashID{}, fmt.Errorf("bad trash_id")
-	}
-	return t, nil
-}
-
 // verifyTrashDirs refuses symlinked or non-directory trash components below the trash base so a remote
 // client cannot redirect file.trash, file.restore, or machine.storage.purge into a protected directory
 // by symlinking ~/.Trash, ~/.local/share/Trash/files, or an XDG_DATA_HOME path.

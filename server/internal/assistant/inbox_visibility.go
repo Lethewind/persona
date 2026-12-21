@@ -213,7 +213,7 @@ func inboxChatTagOf(it *InboxItem) (string, string, bool) {
 	return inboxcontext.ChatTagOf(it.Source, tags, it.Connector != nil, feed, hasLark)
 }
 
-func inboxVisibleGroupChatsLocked(b *inboxBook, visCfg *assistantwire.InboxVisibilityConfig) func(string, string) bool {
+func (b *inboxBook) visibleGroupChatsLocked(visCfg *assistantwire.InboxVisibilityConfig) func(string, string) bool {
 	if visCfg == nil || !visCfg.DirectChats {
 		return nil
 	}
@@ -221,7 +221,7 @@ func inboxVisibleGroupChatsLocked(b *inboxBook, visCfg *assistantwire.InboxVisib
 }
 
 func inboxRuleVisibleLocked(b *inboxBook, source, tag, value string, visCfg *assistantwire.InboxVisibilityConfig, allowed map[string]bool) bool {
-	return inboxcontext.ExtensionRuleVisible(source, tag, value, visCfg, allowed, inboxVisibleGroupChatsLocked(b, visCfg))
+	return inboxcontext.ExtensionRuleVisible(source, tag, value, visCfg, allowed, b.visibleGroupChatsLocked(visCfg))
 }
 
 func inboxExtRuleAllowsLocked(b *inboxBook, it *InboxItem) bool {
@@ -250,7 +250,7 @@ func inboxExtensionName(s *Service, id string, l i18n.Lang) string {
 	if named, ok := s.ext.(interface {
 		ExtensionDisplayName(string, i18n.Lang) string
 	}); id != "" && ok {
-		return named.ExtensionDisplayName(id, l)
+		return inboxcontext.ExtensionLabel(named.ExtensionDisplayName(id, l))
 	}
 	return ""
 }

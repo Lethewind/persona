@@ -42,7 +42,10 @@ func cleanEntries(in []Entry) []Entry {
 			strings.HasSuffix(strings.ToLower(u.Hostname()), tunnelSuffix) {
 			continue
 		}
-		clean := Entry{URL: "https://" + strings.ToLower(u.Host), FP: strings.TrimSpace(e.FP)}
+		clean := Entry{URL: "https://" + strings.ToLower(u.Host), FP: strings.TrimSpace(e.FP), FPNext: strings.TrimSpace(e.FPNext)}
+		if clean.FP == "" || clean.FPNext == clean.FP || !ValidPin(clean.FPNext) {
+			clean.FPNext = ""
+		}
 		if seen[clean.URL] {
 			continue
 		}
@@ -54,14 +57,18 @@ func cleanEntries(in []Entry) []Entry {
 	return out
 }
 
-// viaOfPairLink reads a pairing link's entry hubs: via, each with the pin at the same place in via_fp when there is one.
+// viaOfPairLink reads a pairing link's entry hubs: via, each with the pins at the same place in via_fp / via_fp_next when present.
 func viaOfPairLink(q url.Values) []Entry {
 	pins := q["via_fp"]
+	nextPins := q["via_fp_next"]
 	var entries []Entry
 	for i, raw := range q["via"] {
 		e := Entry{URL: raw}
 		if i < len(pins) {
 			e.FP = pins[i]
+		}
+		if i < len(nextPins) {
+			e.FPNext = nextPins[i]
 		}
 		entries = append(entries, e)
 	}
@@ -122,12 +129,20 @@ func entryCandidates(entries []Entry) []Endpoint {
 
 // entryClient reaches the hub through entry e with the hub's own TLS check; onConn sees each connection to e.
 func entryClient(c *Config, e Entry, onConn func(net.Conn)) *http.Client {
-	return tlsClient(hubTLSConfig(c), entryDial(e, onConn), nil)
+	return entryClientLive(c, e, onConn, nil, nil)
+}
+
+func entryClientLive(c *Config, e Entry, onConn func(net.Conn), hubPins, entryPins *livePins) *http.Client {
+	return tlsClient(hubTLSConfigLive(c, hubPins), entryDialLive(e, onConn, entryPins), nil)
 }
 
 // entryDial opens a CONNECT tunnel through entry e to the address the transport dials (the hub's tunnel name). The
-// member is checked first and on its own: with its pin when the hub gave one, else with the system's CAs and its name.
+// member is checked first and on its own: with its pin(s) when the hub gave them, else with the system's CAs and its name.
 func entryDial(e Entry, onConn func(net.Conn)) func(context.Context, string, string) (net.Conn, error) {
+	return entryDialLive(e, onConn, nil)
+}
+
+func entryDialLive(e Entry, onConn func(net.Conn), entryPins *livePins) func(context.Context, string, string) (net.Conn, error) {
 	u, err := url.Parse(e.URL)
 	if err != nil || u.Hostname() == "" {
 		return func(context.Context, string, string) (net.Conn, error) {
@@ -136,7 +151,11 @@ func entryDial(e Entry, onConn func(net.Conn)) func(context.Context, string, str
 	}
 	var secure *tls.Config
 	if e.FP != "" {
-		secure = pinnedTLSConfig(e.FP)
+		if entryPins != nil {
+			secure = livePinnedTLSConfig(entryPins.get)
+		} else {
+			secure = PinnedTLSConfig(e.FP, e.FPNext)
+		}
 	} else {
 		secure = systemTLSConfig()
 	}
@@ -189,9 +208,13 @@ func dialEntry(ctx context.Context, c *Config) (*link, error) {
 	if err != nil {
 		return nil, err
 	}
+	l.pins.set(c.FP, c.FPNext)
 	for _, e := range entries {
 		if e.URL == ep.URL {
-			l.streams = entryClient(c, e, nil)
+			if e.FP != "" {
+				l.entryPins.set(e.FP, e.FPNext)
+			}
+			l.streams = entryClientLive(c, e, nil, &l.pins, &l.entryPins)
 			break
 		}
 	}

@@ -12,7 +12,8 @@ vi.hoisted(() => {
   window.matchMedia = ((query: string) => ({ matches: query === "(any-pointer: fine)", media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 import { setSidebarCollapsed } from "../lib/layout";
-import { getSidebarPrefs, resetSidebarPrefs, setPageOrder } from "../lib/sidebar-pages";
+import { getSidebarPrefs, resetSidebarPrefs } from "../lib/sidebar-pages";
+import { setPageOrder } from "../lib/sidebar-page-more";
 import { reset } from "../lib/store";
 import { Sidebar } from "./shell/navigation/Sidebar";
 

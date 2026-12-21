@@ -381,7 +381,11 @@ func TestMCPMenuRestartPostgres(t *testing.T) {
 			restarted.FleetUp(ctx)
 			// FleetUp also broadcasts the initial sidebar under the same event type.
 			eventsBefore := hub.events.Load()
-			answerCard(t, ctx, restarted, card.ID, true)
+			if tc.stale { // the restored apply finds the source changed and applies nothing: the answer is 410 (#35410)
+				answerCardExpectEnded(t, ctx, restarted, card.ID, true)
+			} else {
+				answerCard(t, ctx, restarted, card.ID, true)
+			}
 			if _, err := restarted.Action(ctx, assistant.Action{Op: "answer", InteractionID: card.ID, Answer: json.RawMessage(`{"allow":true}`)}); err == nil {
 				t.Fatal("duplicate approval succeeded")
 			}

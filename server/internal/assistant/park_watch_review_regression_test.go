@@ -329,7 +329,7 @@ func TestParkWatchAutoApproveSettingToolAndView(t *testing.T) {
 	if got, isErr := tool(`{"action":"get","key":"assistant.park_watch_auto_approve"}`); isErr || got != "false" {
 		t.Fatalf("default readback: %q error=%v", got, isErr)
 	}
-	go func() {
+	testGo(t, func() {
 		q, ok := awaitCard(s)
 		if !ok {
 			return
@@ -339,7 +339,7 @@ func TestParkWatchAutoApproveSettingToolAndView(t *testing.T) {
 		if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
 			t.Errorf("approve setting: %v", err)
 		}
-	}()
+	})
 	out, isErr := tool(`{"action":"set","key":"assistant.park_watch_auto_approve","value":true}`)
 	if got, _ := tool(`{"action":"get","key":"assistant.park_watch_auto_approve"}`); isErr || !strings.Contains(out, "true") || got != "true" {
 		t.Fatalf("approved setting: %q error=%v; persisted readback = %q, want true", out, isErr, got)

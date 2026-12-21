@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Persona Link in active mode (internal/link, docs/operations/link.md): a computer the manager cannot reach — a laptop on
@@ -124,9 +125,17 @@ func (s *linkSet) closeAll(why string) {
 // acceptLink serves a Persona Link the hub relayed: its hello, then its messages until it goes away.
 func (d *Devices) acceptLink(conn *websocket.Conn, a devicewire.Accept) {
 	defer conn.CloseNow()
+	if d.isRevoked(wireids.MachineID(a.MachineID), d.uidOfMachine(a.MachineID)) {
+		_ = conn.Close(link.CloseRevoked, "machine revoked")
+		return
+	}
 	m := d.cfgMachine(a.MachineID)
 	if m == nil || m.cfg.Kind != kindLink {
 		_ = conn.Close(link.CloseRefused, fmt.Sprintf("hub.json has no machine %q of kind link", a.MachineID))
+		return
+	}
+	if d.isMachineRevoked(m) {
+		_ = conn.Close(link.CloseRevoked, "machine revoked")
 		return
 	}
 	conn.SetReadLimit(1 << 20)
@@ -139,6 +148,10 @@ func (d *Devices) acceptLink(conn *websocket.Conn, a devicewire.Accept) {
 	}
 	if err != nil || hello.Type != "hello" || hello.Machine != m.cfg.ID {
 		_ = conn.Close(link.CloseRefused, "expected the hello of machine "+m.cfg.ID)
+		return
+	}
+	if d.isMachineRevoked(m) {
+		_ = conn.Close(link.CloseRevoked, "machine revoked")
 		return
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
@@ -154,6 +167,12 @@ func (d *Devices) acceptLink(conn *websocket.Conn, a devicewire.Accept) {
 	defer d.links.remove(l)
 	if old := m.setLink(l); old != nil {
 		old.close(link.CloseReplaced, "a newer link of this machine connected")
+	}
+	// Register-then-check barrier: closes TOCTOU window if RevokeMachine ran concurrently with acceptLink.
+	if d.isMachineRevoked(m) {
+		m.dropLink(l, errMachineRevoked)
+		l.close(link.CloseRevoked, "machine revoked")
+		return
 	}
 	d.logf("[%s] link up: Persona Link %s via %s from %s", m.cfg.ID, l.version, l.address, a.Source)
 	_ = l.send(d.linkEndpoints(m.cfg.ID))
@@ -189,7 +208,15 @@ func (d *Devices) acceptLink(conn *websocket.Conn, a devicewire.Accept) {
 // acceptLinkStream takes a stream Persona Link opened on the manager's asking.
 func (d *Devices) acceptLinkStream(conn *websocket.Conn, a devicewire.Accept) {
 	defer conn.CloseNow()
+	if d.isRevoked(wireids.MachineID(a.MachineID), d.uidOfMachine(a.MachineID)) {
+		_ = conn.Close(link.CloseRevoked, "machine revoked")
+		return
+	}
 	m := d.cfgMachine(a.MachineID)
+	if m != nil && d.isMachineRevoked(m) {
+		_ = conn.Close(link.CloseRevoked, "machine revoked")
+		return
+	}
 	var l *mgrLink
 	if m != nil {
 		l = m.currentLink()
@@ -296,7 +323,7 @@ func (l *mgrLink) info() *proto.MachineLink {
 // Link pings as the hub does; whether the computer still waits for the user to confirm it; and what the hub calls it.
 func (d *Devices) linkEndpoints(machine string) link.Message {
 	cfg := d.config()
-	msg := link.Message{Type: "endpoints", HubName: cfg.HubName, MeshHubs: cfg.MeshHubs, Pending: slices.Contains(cfg.Pending, machine),
+	msg := link.Message{Type: "endpoints", FP: cfg.HubFP, FPNext: cfg.HubFPNext, HubName: cfg.HubName, MeshHubs: cfg.MeshHubs, Pending: slices.Contains(cfg.Pending, machine),
 		MachineName: entryNames(cfg)[machine], Via: cfg.LinkVia}
 	for _, e := range cfg.Endpoints {
 		msg.Endpoints = append(msg.Endpoints, link.Endpoint{URL: e.URL, Kind: e.Kind})

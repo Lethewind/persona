@@ -5,6 +5,7 @@
 // and lines are memoized layers, so a move redraws the crosshair and the read-outs only.
 import { memo, useEffect, useMemo, useState } from "react";
 import { api, ApiError, enc, errorText, isAbort } from "../../lib/api";
+import { formatRateAxis, formatRpm, formatTps, useLiveRate, type LiveRateMachine, type LiveRateReport } from "../../lib/live-rate";
 import { clockTicks, hm, scale, timeAt, yAxis } from "../../lib/machine-detail";
 import {
   formatTokens,
@@ -23,7 +24,7 @@ import {
   type UsagePoint,
   type UsageRange,
 } from "../../lib/tokens";
-import { perMinute, stackLayers } from "../../lib/usage-rate";
+import { perMinute, requestsPerMinute, stackLayers } from "../../lib/usage-rate";
 import { Button, cx, Loading } from "../../ui/atoms";
 import { formatDate, t } from "../../i18n";
 import { useWidth } from "../../lib/use-width";
@@ -51,17 +52,24 @@ function dayLabel(tSec: number): string {
   return formatDate(tSec * 1000, { weekday: "short" });
 }
 
-export function UsageSection({ mid, heading }: { mid: string; heading: (right: React.ReactNode) => React.ReactNode }) {
+export function UsageSection({ mid, manager, heading }: { mid: string; manager?: string; heading: (right: React.ReactNode) => React.ReactNode }) {
   // A different computer starts with its own controls, catalogs and request lifetime.
-  return <UsageReport key={mid} mid={mid} heading={heading} />;
+  return <UsageReport key={mid} mid={mid} manager={manager} heading={heading} />;
 }
 
-function UsageReport({ mid, heading }: { mid: string; heading: (right: React.ReactNode) => React.ReactNode }) {
+type ChartMode = "total" | "by_kind" | "rpm";
+
+function UsageReport({ mid, manager, heading }: { mid: string; manager?: string; heading: (right: React.ReactNode) => React.ReactNode }) {
   const [range, setRange] = useState<UsageRange>("24h");
   const [model, setModel] = useState<string | null>(null);
   const [launcher, setLauncher] = useState<string | null>(null);
-  const [stacked, setStacked] = useState(true);
+  const [chartMode, setChartMode] = useState<ChartMode>("by_kind");
   const [hidden, setHidden] = useState<Set<UsageKind>>(new Set());
+  const stacked = chartMode === "by_kind";
+  const rpmMode = chartMode === "rpm";
+  const live = useLiveRate({ machine: mid, manager, model, launcher });
+  const machineLive = live.report?.machines.find((m) => m.machine === mid);
+  const showLive = Boolean(live.report && machineLive?.supported);
   const scope = JSON.stringify([mid, range, model, launcher]);
   const [accepted, setAccepted] = useState<{ scope: string; data: MachineUsage } | null>(null);
   // Menus are a catalog, not report totals: keep them usable while another scope is being read.
@@ -136,7 +144,7 @@ function UsageReport({ mid, heading }: { mid: string; heading: (right: React.Rea
           aria-checked={range === k}
           onClick={() => (setRange(k), setHover(null))}
           className={cx(
-            "flex h-7 items-center whitespace-nowrap rounded-[6px] px-2.5 text-label transition-[background-color,color] duration-150",
+            "flex h-7 items-center whitespace-nowrap rounded-chip px-2.5 text-label transition-[background-color,color] duration-150",
             range === k ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2",
           )}
         >
@@ -170,20 +178,22 @@ function UsageReport({ mid, heading }: { mid: string; heading: (right: React.Rea
             />
             <span className="flex-1" />
             <div className="flex items-center gap-0.5 rounded-control bg-inset p-0.5 shadow-hairline" role="radiogroup" aria-label={t("machines-usage.chart")}>
-              {[false, true].map((s) => (
+              {(["total", "by_kind", "rpm"] as const).map((m) => (
                 <button
-                  key={String(s)}
+                  key={m}
                   type="button"
                   role="radio"
-                  aria-checked={stacked === s}
-                  onClick={() => setStacked(s)}
-                  className={cx("flex h-6 items-center whitespace-nowrap rounded-[6px] px-2 text-submeta", stacked === s ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2")}
+                  aria-checked={chartMode === m}
+                  data-usage-chart-mode={m}
+                  onClick={() => setChartMode(m)}
+                  className={cx("flex h-6 items-center whitespace-nowrap rounded-chip px-2 text-submeta", chartMode === m ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2")}
                 >
-                  {s ? t("machines-usage.by_kind") : t("machines-usage.total")}
+                  {m === "by_kind" ? t("machines-usage.by_kind") : m === "rpm" ? t("machines-usage.chart_rpm") : t("machines-usage.total")}
                 </button>
               ))}
             </div>
           </div>
+          {showLive && live.report && machineLive && <LiveUsageStrip report={live.report} machine={machineLive} />}
           {catalog?.launchers_known === false && <p className="mt-1.5 text-submeta text-ink-3">{t("machines-usage.old_node")}</p>}
           {(current.failure || current.unsupported) && (
             <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -199,15 +209,24 @@ function UsageReport({ mid, heading }: { mid: string; heading: (right: React.Rea
             <>
               <Totals data={data} />
               <div className="mt-3 flex items-baseline gap-2">
-                <h3 className="text-tree-row font-medium text-ink-2">{t("machines-usage.throughput")}</h3>
+                <h3 className="text-tree-row font-medium text-ink-2">{rpmMode ? t("machines-usage.rpm_title") : t("machines-usage.throughput")}</h3>
                 <span className="flex-1" />
-                <span className="font-mono text-[11px] text-ink-3 tabular-nums">{picked ? stamp(picked.t, data.range) : t("machines-usage.per_minute")}</span>
-                <span className="text-[14px] font-medium text-ink tabular-nums">
-                  {t("machines-usage.per_minute_value", { n: formatTokens(shownNow(data, picked, stacked ? kinds : USAGE_KINDS)) })}
+                <span className="font-mono text-submeta text-ink-3 tabular-nums">{picked ? stamp(picked.t, data.range) : t("machines-usage.per_minute")}</span>
+                <span className="text-meta font-medium text-ink tabular-nums" data-usage-rate-readout>
+                  {rpmMode
+                    ? t("machines-usage.rpm_per_minute_value", { n: formatRpm(shownRpmNow(data, picked)) })
+                    : t("machines-usage.per_minute_value", { n: formatTokens(shownNow(data, picked, stacked ? kinds : USAGE_KINDS)) })}
                 </span>
               </div>
-              <Throughput data={data} kinds={kinds} hover={hover} onHover={setHover} model={model} launcher={launcher} onClear={() => (setModel(null), setLauncher(null))} />
-              {stacked && <Legend data={data} picked={picked} hidden={hidden} onToggle={toggle} />}
+              {rpmMode ? (
+                <RpmChart data={data} hover={hover} onHover={setHover} model={model} launcher={launcher} onClear={() => (setModel(null), setLauncher(null))} />
+              ) : (
+                <>
+                  <Throughput data={data} kinds={kinds} hover={hover} onHover={setHover} model={model} launcher={launcher} onClear={() => (setModel(null), setLauncher(null))} />
+                  {stacked && <Legend data={data} picked={picked} hidden={hidden} onToggle={toggle} />}
+                </>
+              )}
+              {(rpmMode || showLive) && <p className="mt-1.5 text-submeta text-ink-3" data-live-basis-note>{t("machines-usage.live_basis_note")}</p>}
               {data.points.some((p) => p.gap) && <p className="mt-1.5 text-submeta text-ink-3">{t("machines-usage.offline_note")}</p>}
               <div className="mt-3 flex items-baseline gap-2">
                 <h3 className="text-tree-row font-medium text-ink-2">{t("machines-usage.hit_rate_title")}</h3>
@@ -238,6 +257,44 @@ function stamp(tSec: number, range: UsageRange): string {
 function shownNow(data: MachineUsage, picked: UsagePoint | undefined, kinds: UsageKind[]): number {
   const at = picked ?? [...data.points].reverse().find((p) => !p.gap);
   return at ? perMinute(kinds.reduce((s, k) => s + (at[k] ?? 0), 0), data, at.t) : 0;
+}
+
+/** The approximate RPM by the RPM chart title: the held moment's, or the latest non-gap step's. */
+function shownRpmNow(data: MachineUsage, picked: UsagePoint | undefined): number {
+  const at = picked ?? [...data.points].reverse().find((p) => !p.gap);
+  return at ? requestsPerMinute(at.req ?? 0, data, at.t) : 0;
+}
+
+/** Compact live TPS / approximate RPM / active sessions readout at the top of the machine's usage card. */
+function LiveUsageStrip({ report, machine }: { report: LiveRateReport; machine: LiveRateMachine }) {
+  const isLive = machine.state === "live";
+  const basisNote = t("machines-usage.live_basis_note");
+  return (
+    <div
+      className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-control bg-inset px-3 py-2 text-label tabular-nums"
+      data-usage-live-strip
+      title={basisNote}
+    >
+      <span className="inline-flex items-center gap-1.5">
+        <span aria-hidden className={cx("size-1.5 shrink-0 rounded-full", isLive ? "bg-green" : "bg-line-strong")} />
+        <span className={cx("font-medium", isLive ? "text-green" : "text-ink-3")}>
+          {t(isLive ? "machines-usage.live_state_live" : "machines-usage.live_state_idle")}
+        </span>
+      </span>
+      <span className="inline-flex items-baseline gap-1.5" data-usage-live-tps>
+        <span className="text-submeta text-ink-3">{t("machines-usage.live_output_tps")}</span>
+        <span className="font-mono font-medium text-ink">{t("machines-usage.live_tps_value", { n: formatTps(report.latest_tps) })}</span>
+      </span>
+      <span className="inline-flex items-baseline gap-1.5" data-usage-live-rpm>
+        <span className="text-submeta text-ink-3">{t("machines-usage.live_approx_rpm")}</span>
+        <span className="font-mono font-medium text-ink">{t("machines-usage.live_rpm_value", { n: formatRpm(report.latest_rpm) })}</span>
+      </span>
+      <span className="inline-flex items-baseline gap-1.5" data-usage-live-sessions>
+        <span className="text-submeta text-ink-3">{t("machines-usage.live_active_sessions")}</span>
+        <span className="font-mono font-medium text-ink">{report.active_sessions}</span>
+      </span>
+    </div>
+  );
 }
 
 function Totals({ data }: { data: MachineUsage }) {
@@ -304,7 +361,7 @@ function Legend({ data, picked, hidden, onToggle }: { data: MachineUsage; picked
             aria-pressed={!off}
             onClick={() => onToggle(k)}
             title={t("machines-usage.legend_hint")}
-            className={cx("flex items-center gap-1.5 whitespace-nowrap rounded-[6px] px-1 py-0.5 text-label hover:bg-inset", off ? "text-ink-3 line-through decoration-ink-3/60" : "text-ink-2")}
+            className={cx("flex items-center gap-1.5 whitespace-nowrap rounded-chip px-1 py-0.5 text-label hover:bg-inset", off ? "text-ink-3 line-through decoration-ink-3/60" : "text-ink-2")}
           >
             <span aria-hidden className="inline-block size-2 rounded-full" style={{ background: off ? "var(--line)" : USAGE_COLOR[k] }} />
             {kindName(k)}
@@ -345,7 +402,7 @@ function Throughput({ data, kinds, hover, onHover, model, launcher, onClear }: {
   return (
     <div ref={box} className="relative mt-1.5">
       {width > 0 && (
-        <svg width={width} height={H + AXIS_H} role="img" aria-label={summary} tabIndex={0} onKeyDown={(e) => keyHover(e, data, picked, onHover)} onBlur={() => onHover(null)} className="block rounded-[4px] outline-none focus-visible:shadow-[0_0_0_2px_var(--accent)]">
+        <svg width={width} height={H + AXIS_H} role="img" aria-label={summary} tabIndex={0} onKeyDown={(e) => keyHover(e, data, picked, onHover)} onBlur={() => onHover(null)} className="block rounded-sm outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
           <Grid axis={axis} y={y} W={W} format={formatTokens} />
           <XTicks ticks={ticks} x={x} W={W} range={data.range} hoverX={picked ? mid(picked.t) : null} />
           <ThroughputLayers data={data} layers={layers} tops={tops} stacked={kinds.length > 0} t0={t0} t1={t1} W={W} top={axis.top} />
@@ -369,6 +426,104 @@ function Throughput({ data, kinds, hover, onHover, model, launcher, onClear }: {
     </div>
   );
 }
+
+/** Approximate requests per minute over the selected range (reusing GET /machines/{id}/usage's `req` counts). */
+function RpmChart({ data, hover, onHover, model, launcher, onClear }: {
+  data: MachineUsage;
+  hover: number | null;
+  onHover: (t: number | null) => void;
+  model: string | null;
+  launcher: string | null;
+  onClear: () => void;
+}) {
+  const [box, width] = useWidth<HTMLDivElement>();
+  const W = Math.max(0, width - AXIS_W);
+  const t0 = data.points[0]?.t ?? 0;
+  const t1 = (data.points[data.points.length - 1]?.t ?? t0) + data.step;
+  const rpmRuns = useMemo(() => {
+    const out: { t: number; v: number }[][] = [];
+    let cur: { t: number; v: number }[] = [];
+    for (const p of data.points) {
+      if (p.gap) {
+        if (cur.length) out.push(cur);
+        cur = [];
+        continue;
+      }
+      cur.push({ t: p.t, v: requestsPerMinute(p.req ?? 0, data, p.t) });
+    }
+    if (cur.length) out.push(cur);
+    return out;
+  }, [data]);
+  const peak = useMemo(() => Math.max(0, ...rpmRuns.flat().map((p) => p.v)), [rpmRuns]);
+  const axis = useMemo(() => yAxis(Math.max(1, peak)), [peak]);
+  const x = scale(t0, t1, 0, W);
+  const y = scale(0, axis.top, H, TOP);
+  const picked = hover !== null ? nearestStep(data, hover) : undefined;
+  const ticks = useMemo(() => ticksFor(t0, t1, data.range, W < 360 ? 3 : 5), [t0, t1, data.range, W]);
+  const empty = (data.total.req ?? 0) === 0;
+  const mid = (tt: number) => x(tt + data.step / 2);
+  const summary = t("machines-usage.rpm_chart_summary", { total: formatTokens(data.total.req ?? 0), peak: formatRpm(peak) });
+
+  return (
+    <div ref={box} className="relative mt-1.5" data-usage-rpm-chart>
+      {width > 0 && (
+        <svg width={width} height={H + AXIS_H} role="img" aria-label={summary} tabIndex={0} onKeyDown={(e) => keyHover(e, data, picked, onHover)} onBlur={() => onHover(null)} className="block rounded-sm outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+          <Grid axis={axis} y={y} W={W} format={formatRateAxis} />
+          <XTicks ticks={ticks} x={x} W={W} range={data.range} hoverX={picked ? mid(picked.t) : null} />
+          <RpmLayers data={data} runs={rpmRuns} t0={t0} t1={t1} W={W} top={axis.top} />
+          {picked && (
+            <circle cx={mid(picked.t)} cy={y(Math.min(requestsPerMinute(picked.req ?? 0, data, picked.t), axis.top))} r={4} fill="var(--accent)" stroke="var(--surface)" strokeWidth={2} pointerEvents="none" />
+          )}
+          <Crosshair at={picked ? mid(picked.t) : null} H={H} label={picked ? stamp(picked.t, data.range) : ""} W={W} />
+          <rect x={0} y={0} width={W} height={H + AXIS_H} fill="transparent" onPointerMove={(e) => pointer(e, t0, t1, data, onHover)} onPointerDown={(e) => pointer(e, t0, t1, data, onHover)} onPointerLeave={() => onHover(null)} style={{ touchAction: "pan-y" }} />
+        </svg>
+      )}
+      {width === 0 && <div style={{ height: H + AXIS_H }} />}
+      {empty && width > 0 && (
+        <div className="pointer-events-auto absolute inset-x-0 top-[42%] -translate-y-1/2 text-center text-label text-ink-3" style={{ paddingRight: AXIS_W }}>
+          {model !== null || launcher !== null ? (
+            <>
+              {t("machines-usage.empty_filtered")}{" "}
+              <button type="button" className="text-accent hover:underline" onClick={onClear}>{t("machines-usage.clear_filters")}</button>
+            </>
+          ) : (
+            t(data.range === "7d" ? "machines-usage.empty_week" : "machines-usage.empty")
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const RpmLayers = memo(function RpmLayers({ data, runs, t0, t1, W, top }: {
+  data: MachineUsage;
+  runs: { t: number; v: number }[][];
+  t0: number;
+  t1: number;
+  W: number;
+  top: number;
+}) {
+  const x = scale(t0, t1, 0, W);
+  const y = scale(0, top, H, TOP);
+  const mid = (tt: number) => x(tt + data.step / 2);
+  return (
+    <>
+      {offlineRuns(data).map(([a, b]) => (
+        <rect key={a} x={x(a)} y={TOP} width={Math.max(1, x(b) - x(a))} height={H - TOP} fill="var(--ink)" fillOpacity={0.05} />
+      ))}
+      {runs.map((r, i) => {
+        if (r.length === 1) return <circle key={i} cx={mid(r[0].t)} cy={y(r[0].v)} r={2} fill="var(--accent)" />;
+        const pts = r.map((p) => `${mid(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ");
+        return (
+          <g key={i}>
+            <polygon points={`${mid(r[0].t).toFixed(1)},${H} ${pts} ${mid(r[r.length - 1].t).toFixed(1)},${H}`} fill="var(--accent)" fillOpacity={0.12} />
+            <polyline points={pts} fill="none" stroke="var(--accent)" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+          </g>
+        );
+      })}
+    </>
+  );
+});
 
 function HitRate({ data, hover, onHover }: { data: MachineUsage; hover: number | null; onHover: (t: number | null) => void }) {
   const [box, width] = useWidth<HTMLDivElement>();
@@ -533,7 +688,7 @@ function Shares({ title, shares, selected, onPick }: { title: string; shares: { 
       {shares.map((s, i) => {
         const rate = hitRate(s.tokens);
         return (
-          <button key={s.key} type="button" onClick={() => onPick(s.key)} aria-pressed={selected === s.key} className={cx("block w-full rounded-[6px] py-2 text-left hover:bg-inset/60", i > 0 && "border-t border-line")}>
+          <button key={s.key} type="button" onClick={() => onPick(s.key)} aria-pressed={selected === s.key} className={cx("block w-full rounded-chip py-2 text-left hover:bg-inset/60", i > 0 && "border-t border-line")}>
             <div className="flex items-baseline gap-2">
               <span className={cx("min-w-0 flex-1 truncate text-label", !s.note && "font-mono", selected === s.key ? "text-accent" : "text-ink")}>
                 {s.label}

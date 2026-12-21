@@ -39,12 +39,18 @@ type Scrubber struct {
 	names []string
 }
 
-// NewScrubber hides these machine names and host names (case-insensitive; short ones are left: "a" is no name).
+// genericNames are device names that name only the kind of device: what iOS and iPadOS tell an app its device is
+// called ("iPhone", "iPad"), so the name an app's token carries. They tell no one apart, and hiding them would take
+// the word out of every report.
+var genericNames = []string{"iphone", "ipad"}
+
+// NewScrubber hides these machine names and host names (case-insensitive; short ones are left: "a" is no name, and
+// so are the generic device names, genericNames).
 func NewScrubber(names ...string) *Scrubber {
 	s := &Scrubber{}
 	for _, n := range names {
 		n = strings.TrimSpace(n)
-		if utf8.RuneCountInString(n) < 3 || slices.Contains(s.names, strings.ToLower(n)) {
+		if utf8.RuneCountInString(n) < 3 || slices.Contains(s.names, strings.ToLower(n)) || slices.Contains(genericNames, strings.ToLower(n)) {
 			continue
 		}
 		s.names = append(s.names, strings.ToLower(n))
@@ -127,9 +133,26 @@ func (s *Scrubber) Text(v string) string {
 	v = ipv6.ReplaceAllString(v, "<ip>")
 	v = ipv4.ReplaceAllString(v, "<ip>")
 	for _, n := range s.names {
-		v = replaceFold(v, n, "<machine>")
+		v = outsidePlaceholders(v, func(part string) string { return replaceFold(part, n, "<machine>") })
 	}
 	return v
+}
+
+// placeholder is what scrubbing writes in place of what it took out. A machine's name is not looked for inside one: a
+// computer called "mac" would take "<machine>" apart, one called "red" "<redacted>".
+var placeholder = lazyre.New(`<(?:machine|redacted|email|host|ip)>`)
+
+// outsidePlaceholders is v with f applied to each part of it between the placeholders, which stay as they are.
+func outsidePlaceholders(v string, f func(string) string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range placeholder.FindAllStringIndex(v, -1) {
+		b.WriteString(f(v[last:m[0]]))
+		b.WriteString(v[m[0]:m[1]])
+		last = m[1]
+	}
+	b.WriteString(f(v[last:]))
+	return b.String()
 }
 
 // sourceExt are the last labels of a source or data file's name, which "name.ext:line" writes like a host and port.
@@ -251,7 +274,7 @@ func (s *Scrubber) Report(r *wire.ErrorReport) {
 	r.Commit = cut(s.Text(r.Commit), FieldMost)
 	r.OS = cut(s.Text(r.OS), 32)
 	r.OSVersion = cut(s.Text(r.OSVersion), FieldMost)
-	r.DeviceModel = cut(s.Text(r.DeviceModel), FieldMost)
+	r.DeviceModel = cut(s.model(r.DeviceModel), FieldMost)
 	if len(r.Exceptions) > ExceptionsMost {
 		r.Exceptions = r.Exceptions[len(r.Exceptions)-ExceptionsMost:] // the innermost cause is last: keep it
 	}
@@ -292,6 +315,19 @@ func (s *Scrubber) Report(r *wire.ErrorReport) {
 		}
 		r.Tags = tags
 	}
+}
+
+// modelID is a hardware model identifier as the apps send it (iPhone17,1, iPad16,3, Mac15,3, Watch7,1): the system's
+// name for the hardware, never one a person chose.
+var modelID = lazyre.New(`^[A-Za-z]+[0-9]+,[0-9]+$`)
+
+// model scrubs a device model: a hardware model identifier stays as it is, anything else is scrubbed as text. A
+// machine name that happens to be part of one (a computer called "Mac" and the model "Mac15,3") does not take it apart.
+func (s *Scrubber) model(v string) string {
+	if modelID.MatchString(v) {
+		return v
+	}
+	return s.Text(v)
 }
 
 // Addresses and image UUIDs are kept only in their exact form: they are not text, and the text rules would take a UUID

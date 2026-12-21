@@ -821,6 +821,8 @@ func (d *Devices) heldSend(ctx context.Context, machine, session string) {
 		if m != nil {
 			listed, ready = m.heldOn(session)
 		}
+		// Evaluate stop-loss target outside h.mu to preserve strict lock ordering (never hold h.mu over m.mu/store).
+		slDec := d.stopLossDecision(ctx, d.heldMessageStopLossTarget(m, machine, session))
 		now := h.clock()
 		h.mu.Lock()
 		r, head := h.headLocked(machine, session)
@@ -862,6 +864,36 @@ func (d *Devices) heldSend(ctx context.Context, machine, session string) {
 			continue // look at the current head again, which the owner could have deleted during the check
 		}
 		checkedUnseen = 0
+		if slDec.Blocked() {
+			if slDec.CancelsActive() {
+				r.busy = true
+				fromState := r.State
+				h.mu.Unlock()
+				sctx, cancel := heldStoreCtx(ctx)
+				ok, serr := st.SettleHeldOperation(sctx, seq, fromState, db.HeldFailed, db.HeldRefused, slDec.Reason())
+				cancel()
+				h.mu.Lock()
+				if row := h.rowLocked(machine, seq); row != nil {
+					row.busy = false
+					if ok {
+						row.State, row.Failure, row.Error = db.HeldFailed, db.HeldRefused, slDec.Reason()
+					}
+				}
+				delete(h.sending, key)
+				h.mu.Unlock()
+				if serr != nil {
+					d.logf("[%s] %s: fail held message for stop-loss: %v", machine, session, serr)
+				} else if !ok {
+					d.heldSync(ctx, machine, seq)
+				}
+				d.heldChanged(machine)
+				return
+			}
+			// Drain directive: defer replay without failing until the directive clears.
+			delete(h.sending, key)
+			h.mu.Unlock()
+			return
+		}
 		r.State = db.HeldSending // from now on Delete answers that it is being sent
 		h.mu.Unlock()
 		sctx, cancel := heldStoreCtx(ctx)

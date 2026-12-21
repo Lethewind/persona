@@ -8,7 +8,8 @@
 import { useEffect, useId, useRef } from "react";
 import { t } from "../../i18n";
 import type { UIPlace } from "../../lib/extension-ui";
-import { ALWAYS_SHOWN, cardKey, getOverviewPrefs, overviewRevision, saveOverview, sectionKey, useOverviewKept, useOverviewPrefs, useSectionsLocal, type ArrangedItem, type CardSpan, type OverviewEntry, type SectionId } from "../../lib/overview-cards";
+import { ALWAYS_SHOWN, getOverviewPrefs, type ArrangedItem, type CardSpan, type OverviewEntry, type SectionId } from "../../lib/overview-cards";
+import { cardKey, overviewRevision, saveOverview, sectionKey, useOverviewKept, useOverviewPrefs, useSectionsLocal } from "../../lib/overview-card-more";
 import { changeEntry, dropEntry, entriesOf, moveEntry, written } from "../../lib/overview-edit";
 import { useStartPageSynced } from "../../lib/start-page";
 import { Button, cx, IconButton, Switch, toast } from "../../ui/atoms";

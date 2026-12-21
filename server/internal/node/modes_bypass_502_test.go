@@ -216,40 +216,6 @@ func TestTUISetModeRefusalsAreCodedNot502(t *testing.T) {
 
 // tuiMode recognizes footers with a trailing divider below the status bar, "← for agents" default hint, and
 // multi-line footers where an explicit non-default mode appears after "? for shortcuts".
-func TestTuiModeFooterVariants(t *testing.T) {
-	withTrailingRule := strings.Join([]string{
-		"────────────────────────",
-		"❯ ",
-		"────────────────────────",
-		"  ? for shortcuts · ← for agents",
-		"────────────────────────",
-		"  status line",
-	}, "\n")
-	if got := tuiMode(withTrailingRule); got != "default" {
-		t.Errorf("trailing rule footer = %q, want default", got)
-	}
-
-	explicitSecondLine := strings.Join([]string{
-		"────────────────────────",
-		"❯ ",
-		"────────────────────────",
-		"  ? for shortcuts",
-		"  ⏵⏵ accept edits on (shift+tab to cycle)",
-	}, "\n")
-	if got := tuiMode(explicitSecondLine); got != "acceptEdits" {
-		t.Errorf("explicit second line = %q, want acceptEdits", got)
-	}
-
-	agentsHint := strings.Join([]string{
-		"────────────────────────",
-		"❯ ",
-		"────────────────────────",
-		"  ← for agents",
-	}, "\n")
-	if got := tuiMode(agentsHint); got != "default" {
-		t.Errorf("agents hint footer = %q, want default", got)
-	}
-}
 
 // On a stopped Persona-started Claude session, switching permission_mode records the choice to apply on next Resume
 // (applied: "resume"), survives clearing in-memory mode overrides (node restart), and feeds fillResume/resumeWith.

@@ -123,16 +123,5 @@ func (n *Node) drainAgyProfile(id string) error {
 }
 
 func (pool *agyModelRunPool) stopProfile(id string) {
-	pool.mu.Lock()
-	var workers []*agyWarmWorker
-	for key, slot := range pool.slots {
-		if key.launcherKey == agyProfileScope(id) {
-			workers = append(workers, slot.worker)
-			pool.dropSlotLocked(key, slot)
-		}
-	}
-	pool.mu.Unlock()
-	for _, worker := range workers {
-		worker.destroy()
-	}
+	pool.StopProfile(agyProfileScope(id))
 }

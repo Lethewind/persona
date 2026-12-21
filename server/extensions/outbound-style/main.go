@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -33,7 +34,9 @@ func Program() ext.Program {
 		Manifest: Manifest,
 		// Init receives the hub handle; only then can the engine call
 		// model.complete. Until then the completer fails open as unconfigured.
-		Init: func(_ context.Context, _ *ext.Init, hub *ext.Hub) (map[string]any, error) {
+		Drain: completer.drain.Handler(),
+		Init: func(_ context.Context, init *ext.Init, hub *ext.Hub) (map[string]any, error) {
+			completer.drain.Enable(init != nil && slices.Contains(init.Hub.Capabilities, wire.HubCapabilityExtensionDrain))
 			completer.setHub(hub)
 			return nil, nil
 		},

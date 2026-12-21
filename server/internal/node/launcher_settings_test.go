@@ -1,3 +1,5 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
@@ -184,56 +186,6 @@ alias other="ls --settings x"
 	}
 }
 
-// withLauncherSettings is the launcher list's --settings for the test, put back after it.
-func withLauncherSettings(t *testing.T, settings map[string]string) {
-	t.Helper()
-	launcherCache.Lock()
-	old, oldAt := launcherCache.settings, launcherCache.at
-	launcherCache.settings, launcherCache.at = settings, time.Now()
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.settings, launcherCache.at = old, oldAt
-		launcherCache.Unlock()
-	})
-}
-
-func writeFile(t *testing.T, path, body string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func readSettings(t *testing.T, path string) map[string]any {
-	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var v map[string]any
-	if err := json.Unmarshal(b, &v); err != nil {
-		t.Fatal(err)
-	}
-	return v
-}
-
-func hookCommands(t *testing.T, s map[string]any, event string) []string {
-	t.Helper()
-	hooks, _ := s["hooks"].(map[string]any)
-	list, _ := hooks[event].([]any)
-	var out []string
-	for _, m := range list {
-		for _, h := range m.(map[string]any)["hooks"].([]any) {
-			out = append(out, h.(map[string]any)["command"].(string))
-		}
-	}
-	return out
-}
-
 // A claude start of a launcher with its own settings passes one file that is both: the launcher's env (its token)
 // and keys, and Persona's hooks after its own. Claude Code keeps only the last --settings: before, the launcher's
 // was dropped and claude was "Not logged in".
@@ -282,16 +234,6 @@ func TestClaudeSettingsMergesTheLaunchers(t *testing.T) {
 			t.Errorf("%s: %s, want %s", launcher, got, ours)
 		}
 	}
-}
-
-func pluginWorktreeHomeExcludes(t *testing.T, home string) []string {
-	t.Helper()
-	var paths []string
-	for _, h := range homeSpellings(t, home) {
-		paths = append(paths, filepath.Join(h, ".claude", "CLAUDE.md"),
-			filepath.Join(h, ".claude", "AGENTS.md"), filepath.Join(h, ".claude", "rules", "**"))
-	}
-	return paths
 }
 
 func TestPluginWorktreeCwd(t *testing.T) {

@@ -12,7 +12,8 @@ extension APIClient {
         authorize(&req)
         req.setValue(LanguageStore.shared.launched, forHTTPHeaderField: "Accept-Language")
         for (name, value) in routing(path, query) { req.setValue(value, forHTTPHeaderField: name) }
-        let (data, resp) = try await session.data(for: req, delegate: HubRedirects.shared)
+        let (data, resp) = try await config.session(for: req, otherwise: session)
+            .data(for: req, delegate: config.spkiPin != nil ? HubOriginRedirects.strict : HubRedirects.shared)
         try CloudflareAccessError.check(resp, body: data, access: config.access)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { throw FeishuDocsFailure.decode(status: status, from: data) }

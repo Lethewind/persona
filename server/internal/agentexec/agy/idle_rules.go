@@ -6,6 +6,9 @@ import (
 	"strings"
 	"time"
 
+	agytranscript "github.com/nwverse/persona/server/internal/agentexec/agy/transcript"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -19,10 +22,36 @@ const (
 	RetryCooldown    = 5 * time.Minute
 	RetryCooldownMax = 4 * time.Hour
 
-	// WarmCompactGrace allows an extra sweep while the last turn is still recent.
-	WarmCompactGrace  = time.Minute
+	// WarmCompactMaxAge bounds how long after a turn's end its warm compaction may still start. The end of the turn
+	// starts it at once; the reaper, which sweeps once a minute, retries one that could not start then (no free slot,
+	// an input holding the write lock, a paused account) while the turn is still recent.
 	WarmCompactMaxAge = 3 * time.Minute
 )
+
+// PreInputDue reports whether an Antigravity conversation's context is close enough to its model's hard limit that
+// the next input must wait for a compaction first: tokens fill proto.ContextNearlyFullShare of window, the model's
+// window (the one agy reports with its usage, else the launcher's or the model catalog's). It is the share at which
+// compact_if_full and agent_send already compact an Agent ahead of a message, because the next turn would make the
+// runtime compact mid-turn or run out as it reads. An unknown window (0) is never close (#35565).
+func PreInputDue(tokens, window int) bool {
+	return proto.ContextNearlyFull(tokens, window)
+}
+
+// WarmDue reports whether an Assistant conversation whose context reached its soft window (soft > 0, the
+// assistant.main_compact_window) is due its silent compaction. At a turn's end (atTurnEnd) it is, once the turn has
+// settled and while the conversation's last activity (endedAt) is at most WarmCompactMaxAge old, so a restart or a
+// lowered window does not wake old conversations. Before an input it is only when the context is close to the hard
+// limit (PreInputDue): below that the input is written right away and the end of its turn compacts (#35565).
+func WarmDue(soft, tokens, window int, endedAt, now time.Time, atTurnEnd bool) bool {
+	if soft <= 0 || tokens < soft {
+		return false
+	}
+	if !atTurnEnd {
+		return PreInputDue(tokens, window)
+	}
+	age := now.Sub(endedAt)
+	return !endedAt.IsZero() && age >= 0 && age <= WarmCompactMaxAge
+}
 
 // RetryDelay is the wait after failures failed attempts in a row.
 func RetryDelay(failures int) time.Duration {
@@ -79,6 +108,30 @@ func UnreadableMessage(msg string) bool {
 		strings.Contains(lower, "antigravity session is closed") ||
 		strings.Contains(lower, "conversation not found") ||
 		strings.Contains(lower, "session not found")
+}
+
+// QuotaFailure reports whether an automatic compaction failed for lack of account quota, which pauses automatic
+// compaction for the launcher or profile rather than the session alone (#19409).
+func QuotaFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	var re *rpc.Error
+	if errors.As(err, &re) {
+		switch strings.ToLower(re.Code) {
+		case proto.TurnErrorUsageLimit, "resource_exhausted", "resourceexhausted", "quota_exhausted", "insufficient_quota", "429":
+			return true
+		}
+	}
+	message := err.Error()
+	if message == "" || assistantwire.GatewayCapacityText(message) {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(message))
+	return agytranscript.ClassifyTurnErrorKind(message) == proto.TurnErrorUsageLimit || modelretry.RateLimited(message) ||
+		strings.Contains(lower, "resource_exhausted") || strings.Contains(lower, "resourceexhausted") ||
+		strings.HasPrefix(lower, "quota exceeded") || strings.HasPrefix(lower, "quota exhausted") ||
+		strings.HasPrefix(lower, "usage_limit")
 }
 
 // RowSafeIdle reports whether a session row itself is quiescent enough to

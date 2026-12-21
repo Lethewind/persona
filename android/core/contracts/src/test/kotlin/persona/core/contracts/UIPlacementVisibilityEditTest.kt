@@ -56,4 +56,26 @@ class UIPlacementVisibilityEditTest {
             }
         """), JsonCodec.encodeToJsonElement(UIPlacementPatch.serializer(), patch))
     }
+
+    @Test fun additionalVisibilityClearsJoinTheSameAtomicPatchForSetAndReset() {
+        val legacy = UIPlacementTarget(
+            UIPlacementScope("android:regular"), UIPlacementRegionID("core/conversation.header"), UIPlacementID("core/conversation.find"),
+        )
+        val setPatch = UIPlacementVisibilityEdit(
+            target = target, visibility = UIPlacementVisibility.Hidden, additionalVisibilityClears = listOf(legacy),
+        ).patch(preview)
+        assertEquals(
+            listOf("set_visibility", "clear_override"),
+            setPatch.operations.map { it.op },
+        )
+        assertEquals(legacy, (setPatch.operations.last() as persona.core.contracts.generated.UIPlacementClearOverride).target)
+
+        val resetPatch = UIPlacementVisibilityEdit(
+            target = target, visibility = null, additionalVisibilityClears = listOf(legacy),
+        ).patch(preview)
+        assertEquals(
+            listOf("clear_override", "clear_override"),
+            resetPatch.operations.map { it.op },
+        )
+    }
 }

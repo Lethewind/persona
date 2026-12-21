@@ -260,6 +260,12 @@ func (s *Store) PruneSelected(now time.Time, sel *Selection, ret Retention) (rem
 	if s.readOnly {
 		return 0
 	}
+	refsPruned := false
+	defer func() {
+		if refsPruned {
+			s.syncIndexIfExists()
+		}
+	}()
 	s.chatMu.Lock()
 	defer s.chatMu.Unlock()
 	s.lockArchive()
@@ -271,13 +277,15 @@ func (s *Store) PruneSelected(now time.Time, sel *Selection, ret Retention) (rem
 	cut := func(days int) string { return now.AddDate(0, 0, -days).In(zone).Format("2006-01-02") }
 	livePool := map[string]bool{}
 	for _, id := range s.IDs(KindChat) {
-		removed += s.pruneChatLocked(id, sel, ret, cut, livePool)
+		n, rp := s.pruneChatLocked(id, sel, ret, cut, livePool)
+		removed += n
+		refsPruned = refsPruned || rp
 	}
 	removed += s.sweepAttachmentPoolLocked(livePool)
 	return removed
 }
 
-func (s *Store) pruneChatLocked(id string, sel *Selection, ret Retention, cut func(int) string, livePool map[string]bool) (removed int) {
+func (s *Store) pruneChatLocked(id string, sel *Selection, ret Retention, cut func(int) string, livePool map[string]bool) (removed int, refsPruned bool) {
 	var source, sourceID, rule string
 	selected := true
 	if c, ok := s.Chat(id); ok {
@@ -392,6 +400,7 @@ func (s *Store) pruneChatLocked(id string, sel *Selection, ret Retention, cut fu
 		}
 	}
 	_ = s.pruneReceipts(id, cut(minText), zone)
+	refsPruned = s.pruneChatReactionRefsLocked(id, zone)
 
 	// Mark content-addressed pool blobs still referenced by any retained message line within attachment retention.
 	for _, d := range s.Days(id) {
@@ -469,7 +478,7 @@ func (s *Store) pruneChatLocked(id string, sel *Selection, ret Retention, cut fu
 			removed++
 		}
 	}
-	return removed
+	return removed, refsPruned
 }
 
 // pruneDay is a day file's text without the message lines keep refuses: every other row (headers, blank rows, kept

@@ -122,7 +122,7 @@ func TestComponentBus(t *testing.T) {
 	var hello map[string]any
 	requireNoError(t, peer.call(busHello, info, &hello))
 	requireEqual(t, hello["role"], bus.RoleComponent, "hello role")
-	requireEqual(t, len(hello), 2, "component hello fields")
+	requireEqual(t, len(hello), 3, "component hello fields")
 	requireEqual(t, rpcCode(peer.call("test.echo", nil, nil)), bus.CodeUnknownMethod, "manager RPC from component")
 	requireNoError(t, peer.call("ping", nil, nil))
 	requireEqual(t, h.knownManager(ctx, id), false, "component in manager roster")

@@ -22,5 +22,6 @@
   "shell_env_unavailable": "The session stopped because Assistant could not set up its commands.",
   "custom_rule_denied": "This command is blocked by a configured command gate rule.",
   "custom_rule_confirm": "This command requires your approval under a configured command gate rule.",
-  "custom_rule_allowed": "Allowed by a configured command gate rule."
+  "custom_rule_allowed": "Allowed by a configured command gate rule.",
+  "scripted_readonly_query": "Do not build an ol GET/HEAD query with variables, command substitution, loops, inline scripts, or an unapproved pipeline. Run one direct `ol GET <literal-path>` or `ol HEAD <literal-path>` command with the full path and query written literally. Compute dates or transform output in a separate step, or pipe only to a read-only filter such as jq, head, or grep."
 }

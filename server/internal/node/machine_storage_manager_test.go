@@ -59,7 +59,6 @@ func (h storageIntegrationHost) MirrorSource(context.Context, string) (repositor
 func (h storageIntegrationHost) WriteRepositoryError(w http.ResponseWriter, err error) {
 	http.Error(w, err.Error(), http.StatusBadRequest)
 }
-
 func TestMachineStoragePostgresAndGit(t *testing.T) {
 	base := os.Getenv(dbtest.Env)
 	if base == "" {

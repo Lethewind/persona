@@ -110,6 +110,15 @@ object SecureHubStore {
 
     internal fun encryptToken(plaintext: String): String? = runCatching {
         val key = getOrCreateSecretKey() ?: return null
+        encryptWithKey(plaintext, key)
+    }.getOrNull()
+
+    internal fun decryptToken(encoded: String): String? = runCatching {
+        val key = getExistingSecretKey() ?: return null
+        decryptWithKey(encoded, key)
+    }.getOrNull()
+
+    internal fun encryptWithKey(plaintext: String, key: SecretKey): String? = runCatching {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key)
         val iv = cipher.iv
@@ -120,8 +129,7 @@ object SecureHubStore {
         Base64.getEncoder().encodeToString(combined)
     }.getOrNull()
 
-    internal fun decryptToken(encoded: String): String? = runCatching {
-        val key = getExistingSecretKey() ?: return null
+    internal fun decryptWithKey(encoded: String, key: SecretKey): String? = runCatching {
         val combined = Base64.getDecoder().decode(encoded)
         if (combined.size <= IV_BYTES) return null
         val iv = combined.copyOfRange(0, IV_BYTES)

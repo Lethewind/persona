@@ -644,3 +644,108 @@ func TestOutboundTargetAliasesDefaultAccountSymmetricAndNewestFirstPostgres(t *t
 		}
 	}
 }
+
+func TestQuerySendFactsKeysetPaginationAndTiedSeqPostgres(t *testing.T) {
+	d := open(t)
+	ctx := context.Background()
+
+	// Insert 11 delivered rows, then engineer BOTH tie directions on COALESCE(settled_seq, id):
+	//   Tie 1 (NULL before non-NULL): row #3 has (settled_seq=NULL, id=X), row #4 has (settled_seq=X, id=Y>X)
+	//   Tie 2 (non-NULL before NULL): row #6 has (settled_seq=Z, id=U<Z), row #7 has (settled_seq=NULL, id=Z)
+	//   Tie 3 (non-NULL == non-NULL): row #9 and row #10 share the same settled_seq with distinct IDs
+	// Paginating with Limit=3 places page boundaries squarely across the ties so any dropped or duplicated row fails.
+	baseAt := time.Now().UTC().Add(-10 * time.Minute)
+	var ids []int64
+	for i := 1; i <= 11; i++ {
+		id, err := d.RecordSentAsUser(ctx, SentAsUser{
+			At:         baseAt.Add(time.Duration(i) * time.Second),
+			Connector:  "larkcli",
+			Action:     "message_send",
+			Target:     json.RawMessage(`{"chat":"oc_keyset","target_kind":"group","account_scope":"default"}`),
+			Text:       fmt.Sprintf("keyset msg %d", i),
+			LetThrough: json.RawMessage(`{"outcome":"pending"}`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := d.SetSentAsUserSettlementSeq(ctx, id, string(connectorwire.SendFactOutcomeSent), fmt.Sprintf("om_ks_%d", i), "", nil); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	// Tie 1: (NULL, ids[2]) < (ids[2], ids[3])
+	if _, err := d.pool.Exec(ctx, `UPDATE sent_as_user SET settled_seq = NULL WHERE id = $1`, ids[2]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, `UPDATE sent_as_user SET settled_seq = $1 WHERE id = $2`, ids[2], ids[3]); err != nil {
+		t.Fatal(err)
+	}
+	// Tie 2: (ids[6], ids[5]) < (NULL, ids[6])
+	if _, err := d.pool.Exec(ctx, `UPDATE sent_as_user SET settled_seq = $1 WHERE id = $2`, ids[6], ids[5]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, `UPDATE sent_as_user SET settled_seq = NULL WHERE id = $1`, ids[6]); err != nil {
+		t.Fatal(err)
+	}
+	// Tie 3: (ids[8]+100, ids[8]) < (ids[8]+100, ids[9])
+	tie3Seq := ids[8] + 100
+	if _, err := d.pool.Exec(ctx, `UPDATE sent_as_user SET settled_seq = $1 WHERE id IN ($2, $3)`, tie3Seq, ids[8], ids[9]); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reference full scan without pagination.
+	baseQ := SendFactQuery{
+		AccountScope:    "default",
+		TargetKind:      connectorwire.TargetKindGroup,
+		DeliveredOnly:   true,
+		ExcludeRecalled: true,
+		Targets:         []SendFactTargetFilter{{Connector: "larkcli", Target: "oc_keyset", AllowDefaultAccount: true}},
+		Limit:           100,
+	}
+	wantAll, err := d.QuerySendFacts(ctx, baseQ)
+	if err != nil || len(wantAll) != 11 {
+		t.Fatalf("full scan = %d rows (err=%v), want 11", len(wantAll), err)
+	}
+
+	// Paginate with pageSize=2 and pageSize=3 (both hit ties right on page boundaries)
+	// starting from afterSeq=0 AND starting from afterSeq=firstRowSeq!
+	for _, pageSize := range []int{2, 3} {
+		var got []SentAsUser
+		var afterSeq, afterID int64
+		for pages := 0; pages < 20; pages++ {
+			q := baseQ
+			q.AfterSettledSeq = afterSeq
+			q.AfterRowID = afterID
+			q.Limit = pageSize
+			page, err := d.QuerySendFacts(ctx, q)
+			if err != nil {
+				t.Fatalf("pageSize=%d page=%d err=%v", pageSize, pages, err)
+			}
+			if len(page) == 0 {
+				break
+			}
+			got = append(got, page...)
+			last := page[len(page)-1]
+			nextSeq := last.SettledSeq
+			if nextSeq <= 0 {
+				nextSeq = last.ID
+			}
+			if nextSeq < afterSeq || (nextSeq == afterSeq && last.ID <= afterID) {
+				t.Fatalf("pageSize=%d cursor failed to advance: prev=(%d,%d) next=(%d,%d)", pageSize, afterSeq, afterID, nextSeq, last.ID)
+			}
+			afterSeq, afterID = nextSeq, last.ID
+			if len(page) < pageSize {
+				break
+			}
+		}
+		if len(got) != len(wantAll) {
+			t.Fatalf("pageSize=%d got %d rows, want %d", pageSize, len(got), len(wantAll))
+		}
+		for i := range wantAll {
+			if got[i].ID != wantAll[i].ID || got[i].SettledSeq != wantAll[i].SettledSeq {
+				t.Fatalf("pageSize=%d row[%d] = (id=%d seq=%d), want (id=%d seq=%d)",
+					pageSize, i, got[i].ID, got[i].SettledSeq, wantAll[i].ID, wantAll[i].SettledSeq)
+			}
+		}
+	}
+}

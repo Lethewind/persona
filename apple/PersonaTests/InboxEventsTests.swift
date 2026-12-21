@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Persona
 import PersonaWire
@@ -60,6 +61,58 @@ struct InboxEventsTests {
     }
 
     // MARK: Decoding and sections
+
+    @Test func replyPublisherUsesTheLocalizedNameThenTheID() throws {
+        let item = try Self.item(#"{\#(Self.base),"suggestion":{"version":1,"kind":"reply","text":"OK","published_by_extension":"  notes  ","published_by_extension_name":" Notes Plus\n"}}"#)
+        var suggestion = try #require(item.currentSuggestion)
+        #expect(suggestion.publishedByExtension == "  notes  ")
+        #expect(suggestion.publishedByExtensionName == " Notes Plus\n")
+        #expect(suggestion.replyPublisher == "Notes Plus")
+        suggestion.publishedByExtensionName = " \n"
+        #expect(suggestion.replyPublisher == "notes")
+        suggestion.publishedByExtensionName = nil
+        #expect(suggestion.replyPublisher == "notes")
+        suggestion.publishedByExtension = "\t"
+        suggestion.publishedByExtensionName = " "
+        #expect(suggestion.replyPublisher == nil)
+        suggestion.publishedByExtensionName = "Notes Plus"
+        suggestion.kind = "conclusion"
+        #expect(suggestion.replyPublisher == nil)
+    }
+
+    @Test func watchAttributesOnlyTheMirroredReply() throws {
+        var item = try Self.item(#"""
+        {\#(Self.base),"agent":{"state":"drafted","draft":"OK"},
+         "suggestion":{"version":1,"kind":"reply","text":"OK","published_by_extension":" notes "}}
+        """#)
+        let draft = try #require(item.agentDraft)
+        #expect(WatchInboxText.replyPublisher(for: draft, in: item) == "notes")
+        #expect(WatchInboxText.replyPublisher(for: "New draft", in: item) == nil)
+        item.suggestion?.publishedByExtension = nil
+        #expect(WatchInboxText.replyPublisher(for: draft, in: item) == nil)
+        item.suggestion = nil
+        #expect(WatchInboxText.replyPublisher(for: draft, in: item) == nil)
+    }
+
+    @Test(arguments: [DynamicTypeSize.large, .xxxLarge])
+    func replyCardLimitsAttributionToOneLine(size: DynamicTypeSize) throws {
+        let item = try Self.item(#"{\#(Self.base),"suggestion":{"version":1,"kind":"reply","text":"OK"}}"#)
+        let suggestion = try #require(item.currentSuggestion)
+        #expect(suggestion.replyPublisher == nil)
+        let model = model(FakeHub(), Applied())
+        func height(_ name: String?) throws -> Int {
+            var draft = suggestion
+            draft.publishedByExtensionName = name
+            let card = InboxSuggestionCard(item: item, suggestion: draft, model: model, edit: {})
+            let renderer = ImageRenderer(content: card.frame(width: 320).environment(\.dynamicTypeSize, size))
+            return try #require(renderer.cgImage).height
+        }
+        let plain = try height(nil)
+        let named = try height("Notes")
+        #expect(try height(" \n") == plain)
+        #expect(named > plain)
+        #expect(try height(String(repeating: "Notes ", count: 30)) == named)
+    }
 
     /// Fixtures/inbox-events-live.json: what a hub on master listed for a made-up connector source (e2einbox), taken
     /// as it came: consecutive `handling` entries, `concluded`, bare source links, connector items.

@@ -49,13 +49,16 @@ import {
   DEFAULT_MESSAGE_PROCESS_BLOCKS,
   DEFAULT_PROCESS_BLOCK_ORDER,
   MESSAGE_ANSWER_BODY,
+  MESSAGE_BACKGROUND_ACTIVITY,
   MESSAGE_PROCESS_BLOCKS_REGION,
   MESSAGE_THINKING_BLOCK,
   MESSAGE_TURN_CHANGES,
   MESSAGE_TURN_SOURCES,
   MESSAGE_WORK_STEPS,
+  projectBackgroundActivityFolded,
   projectMessageProcessBlocks,
 } from "./message-process-blocks-placements";
+import { projectMessageDisplayMode } from "../shell/chat/message-display-mode";
 import { messageStream } from "../shell/chat/MessageStream";
 import { SegmentView } from "./SegmentView";
 
@@ -355,5 +358,41 @@ describe("core/message.process-blocks placements (#28869 Phase 8-2)", () => {
     expect(answerEl.compareDocumentPosition(thinkingEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(host.querySelector(`[data-ui-placement="${MESSAGE_WORK_STEPS}"]`)).toBeNull();
     expect(host.textContent).toContain("Streaming reply above thinking…");
+  });
+
+  it("projects core/message.background-activity hidden/pinned visibility and falls back cleanly on older hubs (#36137)", () => {
+    expect(projectBackgroundActivityFolded(undefined, "regular")).toBeUndefined();
+    // Legacy hub snapshot lacking core/message.background-activity returns undefined so assistant.main_background_folded is used.
+    const legacy = makeProcessBlocksSnapshot();
+    expect(projectBackgroundActivityFolded(legacy, "regular")).toBeUndefined();
+
+    const makeWithBg = (visibility: "hidden" | "pinned", hosts = ["web"]): PublicPlacements => {
+      const bucket = {
+        region_id: uIPlacementRegionID(MESSAGE_PROCESS_BLOCKS_REGION),
+        scope: uIPlacementScope("web:regular"),
+        entries: [{ id: uIPlacementID(MESSAGE_BACKGROUND_ACTIVITY), visibility, binding: { hosts } }],
+      };
+      return {
+        layout: {
+          owner: { kind: "hub_public", hub_scope: "test", manager_id: uIPlacementManagerID("assistant") },
+          revision: uIPlacementRevision("rev-bg"),
+          baseline: [bucket],
+          overrides: [],
+        },
+        recommendation: { digest: "digest-bg", baseline: [bucket] },
+        effective: [bucket],
+      };
+    };
+
+    expect(projectBackgroundActivityFolded(makeWithBg("hidden"), "regular")).toBe(true);
+    expect(projectBackgroundActivityFolded(makeWithBg("pinned"), "regular")).toBe(false);
+    expect(projectBackgroundActivityFolded(makeWithBg("pinned", ["ios"]), "regular")).toBeUndefined();
+
+    const info = { machine_id: "m1", main: "main", leaders: ["lead-1"], main_background_folded: true, conversations: [] };
+    expect(projectMessageDisplayMode({ assistantInfo: info as never, sid: "main", isMain: true }, false, false)).toEqual({ foldBackground: false });
+    expect(projectMessageDisplayMode({ assistantInfo: { ...info, main_background_folded: false } as never, sid: "main", isMain: true }, false, true)).toEqual({ foldBackground: true });
+    expect(projectMessageDisplayMode({ assistantInfo: { ...info, main_background_folded: false } as never, sid: "main", isMain: true }, false, undefined)).toEqual({ foldBackground: false });
+    expect(projectMessageDisplayMode({ assistantInfo: null, sid: "main", isMain: true }, false, false)).toEqual({ foldBackground: false });
+    expect(projectMessageDisplayMode({ assistantInfo: info as never, sid: "main", isMain: true }, true, true)).toEqual({ foldBackground: false });
   });
 });

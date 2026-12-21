@@ -816,6 +816,10 @@ func messagingOutboundRequestKey(source, convID, clientID string) string {
 // validation, single-channel dispatch with zero fallback, and atomic
 // SentAsUser + sent_messages settlement for recall parity.
 func (h *Manager) serveMessagingOutbound(w http.ResponseWriter, r *http.Request) {
+	if h.drQuarantined() {
+		writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeDRQuarantined, errors.New("manager is in disaster-recovery quarantine safe mode"))
+		return
+	}
 	if refuseMessagingWrite(w, r) {
 		return
 	}

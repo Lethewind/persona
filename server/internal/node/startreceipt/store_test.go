@@ -100,6 +100,38 @@ func TestFinishStartRequestAgyCompanionOfflineRemovesReceipt(t *testing.T) {
 	}
 }
 
+// A pre-dispatch stoploss_blocked refusal (e.g. active drain) must delete the reservation receipt so retrying with
+// the exact same IdempotencyKey succeeds cleanly once the drain clears.
+func TestFinishStartRequestStopLossBlockedRemovesReceiptAndAllowsRetry(t *testing.T) {
+	dir := t.TempDir()
+	key := proto.NewStartIdempotencyKey(time.Now())
+	st := &Store{}
+
+	receipt, finish, err := st.begin(t.Context(), dir, key)
+	if receipt != nil || finish == nil || err != nil {
+		t.Fatalf("first begin: receipt=%v finish=%v err=%v", receipt, finish != nil, err)
+	}
+	drainErr := error(&rpc.Error{Code: proto.CodeStopLossBlocked, Message: "stop-loss drain active"})
+	if err := finish(nil, &drainErr); err != nil {
+		t.Fatalf("finish under drain: %v", err)
+	}
+
+	// Same key retried after drain clears must NOT replay a stale stoploss_blocked error.
+	receipt2, finish2, err := (&Store{}).begin(t.Context(), dir, key)
+	if receipt2 != nil || finish2 == nil || err != nil {
+		t.Fatalf("retry after drain cleared: receipt=%+v finish=%v err=%v (want fresh start)", receipt2, finish2 != nil, err)
+	}
+	var okErr error
+	if err := finish2(map[string]any{"session": map[string]any{"session_id": "sess-ok"}}, &okErr); err != nil {
+		t.Fatalf("finish2 success: %v", err)
+	}
+	// Subsequent redelivery of the now-succeeded key replays the recorded session result.
+	replayed, finish3, err := (&Store{}).begin(t.Context(), dir, key)
+	if err != nil || finish3 != nil || replayed == nil || replayed.Error != nil || !strings.Contains(string(replayed.Result), "sess-ok") {
+		t.Fatalf("post-success replay mismatch: receipt=%+v finish=%v err=%v", replayed, finish3 != nil, err)
+	}
+}
+
 // Only a refusal that ran nothing and invites a retry is dropped; every other recorded refusal is replayed as before.
 // The receipts are read by a Store other than the one that wrote them, as by a node process after an update, which
 // also covers the receipts nodes kept before #33341: their format is the same.

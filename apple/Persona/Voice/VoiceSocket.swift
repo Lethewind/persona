@@ -45,9 +45,14 @@ nonisolated final class HubVoiceSocket: VoiceSocket, @unchecked Sendable {
     private var reader: Task<Void, Never>?
     private var pinger: Task<Void, Never>?
 
-    init(request: URLRequest, session: URLSession) {
+    init(request: URLRequest, session: URLSession, sameOriginOnly: Bool = false) {
         task = session.webSocketTask(with: request)
-        task.delegate = HubRedirects.shared
+        task.delegate = sameOriginOnly ? HubOriginRedirects.strict : HubRedirects.shared
+        task.maximumMessageSize = 16 << 20
+    }
+
+    init(request: URLRequest, api: APIClient) {
+        task = api.webSocketTask(with: request)
         task.maximumMessageSize = 16 << 20
     }
 

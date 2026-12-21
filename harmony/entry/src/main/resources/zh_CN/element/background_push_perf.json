@@ -71,6 +71,70 @@
     {
       "name": "remote_notification_ability_desc",
       "value": "Persona 远程推送通知处理扩展"
+    },
+    {
+      "name": "live_view_meeting_upcoming_title",
+      "value": "即将开始的会议"
+    },
+    {
+      "name": "live_view_meeting_starting_soon_title",
+      "value": "会议即将开始"
+    },
+    {
+      "name": "live_view_meeting_live_title",
+      "value": "会议进行中"
+    },
+    {
+      "name": "live_view_meeting_default_title",
+      "value": "会议"
+    },
+    {
+      "name": "live_view_meeting_capsule_upcoming",
+      "value": "即将"
+    },
+    {
+      "name": "live_view_meeting_capsule_live",
+      "value": "进行中"
+    },
+    {
+      "name": "live_view_meeting_auto_join",
+      "value": "自动参会"
+    },
+    {
+      "name": "live_view_meeting_redacted",
+      "value": "已预约会议"
+    },
+    {
+      "name": "live_view_swarm_active_title",
+      "value": "Swarm 协作执行中"
+    },
+    {
+      "name": "live_view_swarm_waiting_title",
+      "value": "Swarm 等待确认"
+    },
+    {
+      "name": "live_view_swarm_done_title",
+      "value": "Swarm 已完成"
+    },
+    {
+      "name": "live_view_swarm_default_title",
+      "value": "Swarm"
+    },
+    {
+      "name": "live_view_swarm_capsule",
+      "value": "协作"
+    },
+    {
+      "name": "live_view_swarm_workers_summary",
+      "value": "{working}/{total} 活跃"
+    },
+    {
+      "name": "live_view_swarm_threads_summary",
+      "value": "{done}/{total} 线程"
+    },
+    {
+      "name": "live_view_swarm_redacted",
+      "value": "团队任务"
     }
   ]
 }

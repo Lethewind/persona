@@ -373,7 +373,7 @@ func TestLiveCardRestartRecoveryReusesPersistedCardID(t *testing.T) {
 	}, recordingwire.Minutes{
 		Version:   1,
 		Title:     "Incident Review",
-		Decisions: []recordingwire.MinutesItem{{Text: "Add automated circuit breaker"}},
+		Decisions: []recordingwire.MinutesPoint{{Text: "Add automated circuit breaker"}},
 	})
 	if !handled {
 		t.Fatal("restarted Service.OnMinutesReady returned false")
@@ -496,7 +496,7 @@ func TestLiveCardFailureDegradationRateLimitAndSensitiveFallback(t *testing.T) {
 	}, recordingwire.Minutes{
 		Version:   1,
 		Title:     "audit-trigger@example.com",
-		Decisions: []recordingwire.MinutesItem{{Text: "Contact audit-trigger@example.com"}},
+		Decisions: []recordingwire.MinutesPoint{{Text: "Contact audit-trigger@example.com"}},
 	})
 	if !handled {
 		t.Fatal("OnMinutesReady should return true even when first attempt is rate limited")

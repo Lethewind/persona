@@ -77,7 +77,7 @@ func TestA2ALaunchRowsWithoutATierStillWork(t *testing.T) {
 	if err != nil || task == nil || task.Launch == nil || task.Launch.Launcher != "codex" || task.Launch.Tier != "" || task.Launch.Resolved != nil {
 		t.Fatalf("an old launch row: %+v %v", task, err)
 	}
-	raw, err := json.Marshal(task.a2aBody)
+	raw, err := json.Marshal(task.TaskBody)
 	if err != nil || strings.Contains(string(raw), `"tier"`) || strings.Contains(string(raw), `"run"`) {
 		t.Fatalf("a launch without a tier is written differently: %s %v", raw, err)
 	}

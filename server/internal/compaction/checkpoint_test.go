@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nwverse/persona/server/internal/compaction/discussion"
 )
 
 func fixture(t *testing.T, dir string) string {
@@ -114,12 +116,19 @@ func TestCompactConcurrentReadWriteAndExpiry(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			if !Capture(t.Context(), dir, "room", file, Discussion()) || Restore(Load(dir, "room"), Discussion()) == "" {
+			// This reader queues behind the other writers' durable replacements. Seven fsyncs can outlast Load's 250 ms
+			// bound on a busy disk, and Load then reports no cache by design. The publication is what is checked here,
+			// so the reader waits for the stripe as long as the test runs.
+			if !Capture(t.Context(), dir, "room", file, Discussion()) ||
+				Restore(discussion.Cached("room", loadWithin(t.Context(), dir, "room"), Discussion()), Discussion()) == "" {
 				t.Error("unstable publication")
 			}
 		})
 	}
 	wg.Wait()
+	if Restore(Load(dir, "room"), Discussion()) == "" {
+		t.Fatal("published snapshot not loadable")
+	}
 	Prune(t.Context(), dir, time.Now().Add(lifetime+time.Minute))
 	if _, err := os.Lstat(path(dir, "room")); !os.IsNotExist(err) {
 		t.Fatal("expired snapshot retained", err)

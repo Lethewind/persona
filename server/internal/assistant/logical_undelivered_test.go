@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -20,7 +21,7 @@ import (
 
 func logicalUndeliveredFor(t *testing.T, s *Service, machine, session string) []proto.UndeliveredMessage {
 	t.Helper()
-	views, ok := s.logicalUndeliveredViews(t.Context())
+	views, ok := s.logicalHistory().LogicalUndeliveredViews(t.Context())
 	if !ok {
 		t.Fatal("undelivered logical input could not be read")
 	}
@@ -108,7 +109,7 @@ func TestLogicalQueueSettlesOnlyConfirmedStartupRefusals(t *testing.T) {
 				if sends["first"] != 1 || sends["later"] != 0 || receipts != 1 {
 					t.Fatalf("uncertain attempt was retried or overtaken: sends=%v receipt checks=%d", sends, receipts)
 				}
-				if !ok || first.Reason != proto.UndeliveredAwaitingReceipt || first.Deadline.Sub(first.Since) != logicalInputDeliveryDeadline {
+				if !ok || first.Reason != proto.UndeliveredAwaitingReceipt || first.Deadline.Sub(first.Since) != logicalhistory.LogicalInputDeliveryDeadline {
 					t.Fatalf("uncertain attempt lost its delivery deadline: %+v", first)
 				}
 			}
@@ -144,7 +145,7 @@ func TestLogicalOwnerImageAfterCodexSwitch(t *testing.T) {
 				}
 			}
 			images := []proto.Image{{Mime: "image/png", Data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB9sAAAAASUVORK5CYII="}}
-			ingress := &logicalDevices{s: s, Devices: newFleetDevs()}
+			ingress := logicalTestDevices(newFleetDevs(), s)
 			send := func(id, text string, images []proto.Image) logicalQueuedReply {
 				t.Helper()
 				params, err := json.Marshal(map[string]any{"session_id": session, "client_msg_id": id, "text": text, "images": images})
@@ -220,7 +221,7 @@ func TestLogicalOwnerImageAfterCodexSwitch(t *testing.T) {
 			drain()
 			head, ok := undeliveredByID(logicalUndeliveredFor(t, s, machine, session), first)
 			if tc.firstErr != busy {
-				if !ok || head.Reason != proto.UndeliveredAwaitingReceipt || head.Deadline.Sub(head.Since) != logicalInputDeliveryDeadline ||
+				if !ok || head.Reason != proto.UndeliveredAwaitingReceipt || head.Deadline.Sub(head.Since) != logicalhistory.LogicalInputDeliveryDeadline ||
 					sends[first] != 1 || sends[later] != 0 || receipts != 1 {
 					t.Fatalf("uncertain owner input lost its receipt wait: %+v sends=%v receipts=%d", head, sends, receipts)
 				}
@@ -307,7 +308,7 @@ func TestLogicalUnconfirmedInputExpiresReleasesQueueAndRetriesOnce(t *testing.T)
 	}
 	list := logicalUndeliveredFor(t, s, "server", "side-chat")
 	head, ok := undeliveredByID(list, "lost")
-	if !ok || head.Reason != proto.UndeliveredAwaitingReceipt || head.State != proto.UndeliveredWaiting || head.Behind != 1 || head.Deadline.Sub(head.Since) != logicalInputDeliveryDeadline {
+	if !ok || head.Reason != proto.UndeliveredAwaitingReceipt || head.State != proto.UndeliveredWaiting || head.Behind != 1 || head.Deadline.Sub(head.Since) != logicalhistory.LogicalInputDeliveryDeadline {
 		t.Fatalf("unconfirmed head not shown with its deadline: %+v", list)
 	}
 	row := proto.Session{State: proto.StateIdle, Undelivered: &list}
@@ -325,7 +326,7 @@ func TestLogicalUnconfirmedInputExpiresReleasesQueueAndRetriesOnce(t *testing.T)
 	}
 
 	// Past it: expired, the queue goes on by itself in the same pass.
-	now = now.Add(logicalInputDeliveryDeadline + time.Second)
+	now = now.Add(logicalhistory.LogicalInputDeliveryDeadline + time.Second)
 	c, _ = d.LogicalConversation(ctx, "server", "side-chat")
 	if err := s.drainLogicalInput(ctx, d, c); err != nil {
 		t.Fatal(err)
@@ -416,7 +417,7 @@ func TestLogicalExpiredInputDeleteIsAuditedAndIdempotent(t *testing.T) {
 	if code, _ := conversationSwitchTestCall(t, s, "DELETE", path, "", ""); code != 409 {
 		t.Fatalf("input still awaiting its receipt was deleted: %d", code)
 	}
-	now = now.Add(logicalInputDeliveryDeadline + time.Second)
+	now = now.Add(logicalhistory.LogicalInputDeliveryDeadline + time.Second)
 	c, _ = d.LogicalConversation(ctx, "server", "side-chat")
 	if err := s.drainLogicalInput(ctx, d, c); err != nil {
 		t.Fatal(err)
@@ -431,14 +432,5 @@ func TestLogicalExpiredInputDeleteIsAuditedAndIdempotent(t *testing.T) {
 	}
 	if list := logicalUndeliveredFor(t, s, "server", "side-chat"); len(list) != 0 || sends != 1 {
 		t.Fatalf("deleted input still shown or sent again: %+v sends=%d", list, sends)
-	}
-}
-
-func TestLogicalInputDeadlineBounds(t *testing.T) {
-	if _, ok := logicalInputDeadlineFrom("10s"); ok {
-		t.Fatal("deadline below its floor accepted")
-	}
-	if d, ok := logicalInputDeadlineFrom("3m"); !ok || d != 3*time.Minute {
-		t.Fatal("deadline override refused")
 	}
 }

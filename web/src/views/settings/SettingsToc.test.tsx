@@ -599,7 +599,6 @@ describe("SettingsToc integration with real Settings pages", () => {
     // Every existing Group and Row anchor remains present for Settings search & deep links.
     for (const anchor of [
       "background-folded",
-      "relay-replies",
       "recent-task-chats",
       "next-suggestions",
       "dispatch-tasks",

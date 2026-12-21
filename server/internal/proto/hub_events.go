@@ -22,13 +22,14 @@ const (
 	HubRestartingEventType       HubEventType = "hub_restarting"
 	FleetEventType               HubEventType = "fleet"
 	HubUpdateEventType           HubEventType = "hub_update"
+	BroadcastResyncEventType     HubEventType = "broadcast_resync"
 )
 
 // HubEventTypes lists every HubEventType, in a fixed order.
 var HubEventTypes = []HubEventType{
 	MachinesEventType, SessionsEventType, SessionsListEventType, InteractionEventType, InteractionResolvedEventType,
 	RevsEventType, ConversationDeletedEventType, HubRestartingEventType, FleetEventType, HubUpdateEventType,
-	ReadSettingsEventType,
+	ReadSettingsEventType, BroadcastResyncEventType,
 }
 
 // Valid reports whether t is one of HubEventTypes.
@@ -165,3 +166,18 @@ func NewHubRestartingEvent(backIn time.Duration) HubRestartingEvent {
 }
 
 func (HubRestartingEvent) HubEventType() HubEventType { return HubRestartingEventType }
+
+// BroadcastResyncEvent tells connected apps that a manager's broadcast queue overflowed and the event stream rotated.
+type BroadcastResyncEvent struct {
+	Dropped int64        `json:"dropped"`
+	Manager string       `json:"manager,omitempty"`
+	Reason  string       `json:"reason,omitempty"`
+	Type    HubEventType `json:"type"`
+}
+
+// NewBroadcastResyncEvent is the broadcast_resync message for an overflow from manager.
+func NewBroadcastResyncEvent(manager string, dropped int64, reason string) BroadcastResyncEvent {
+	return BroadcastResyncEvent{Dropped: dropped, Manager: manager, Reason: reason, Type: BroadcastResyncEventType}
+}
+
+func (BroadcastResyncEvent) HubEventType() HubEventType { return BroadcastResyncEventType }

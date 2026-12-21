@@ -28,8 +28,6 @@ const (
 // alias keeps the root call sites and white-box tests on the old name.
 type agyProfile = profile.Profile
 
-var agyProfileID = profile.IDPattern
-
 func init() {
 	// The leaf's remove/login flows call back into this node's platform seams.
 	profile.LocalDrain = drainLocalAgyProfile

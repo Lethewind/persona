@@ -2,7 +2,8 @@
 // ui/Tabs with ⤢ and × at its end, a segmented control where the panel covers the page. Beside an Agent chat: Overview,
 // Files, Terminal, Screen, each while the Agent has it. Beside a Persona chat (D12): Tasks, then Chat, Files, Terminal and
 // Screen of the Agent the workspace follows, whose name and computer are a picker in the slim bar of each of those
-// panels (lib/workspace.ts chooseSubject). Both have one temporary tab with × for what was opened from a message.
+// panels (lib/workspace.ts chooseSubject). Both have one temporary tab with × for what was opened from a message, and +
+// after the tabs for a New tab, which lists what the conversation can open (#35847).
 // lib/workspace.ts files each panel under its tab and keeps every tab's back stack; ⌥⌘1–9 (Ctrl+Alt elsewhere) choose
 // the row's tabs while it is shown.
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -14,14 +15,15 @@ import { taskChatAgents } from "../lib/handoff";
 import { executionMachineId } from "../lib/mesh";
 import { outboxKey } from "../lib/outbox";
 import { getPanel, type Panel } from "../lib/panel";
+import { PREVIEW_FEATURE } from "../lib/preview-link";
 import { useRoute } from "../lib/router";
 import { SCREEN_PAGE, showsScreen } from "../lib/screen-offer";
 import { canShowTerminal, terminalWaits } from "../lib/session-view";
 import { chordOfEvent } from "../lib/shortcuts";
-import { getSession, getState, useStore, type State } from "../lib/store";
+import { getSession, getState, hubHas, useStore, type State } from "../lib/store";
 import type { Todo } from "../lib/todos";
-import type { Session } from "../lib/types";
-import { chatTasks, chooseSubject, chooseTab, closeTempTab, homeTab, openWorkerTab, pageOfRoute, replacementSubject, subscribeWorkspace, useWorkspaceLab, watchWorkspace, workspaceOf, workspaceVersion, type WorkspacePage, type WorkspaceSubject, type WorkspaceTab } from "../lib/workspace";
+import { REVIEW_FEATURE, type Session } from "../lib/types";
+import { chatTasks, chooseSubject, chooseTab, closeTempTab, homeTab, openNewTab, openWorkerTab, pageOfRoute, pickPage, replacementSubject, subscribeWorkspace, useWorkspaceLab, watchWorkspace, workspaceOf, workspaceVersion, type WorkspacePage, type WorkspaceSubject, type WorkspaceTab } from "../lib/workspace";
 import type { IconName } from "../ui/icons";
 import type { TabItem } from "../ui/Tabs";
 
@@ -29,6 +31,7 @@ import type { TabItem } from "../ui/Tabs";
 const loadRow = () => import("./WorkspaceRow");
 const WorkspaceTabRow = lazy(() => loadRow().then((m) => ({ default: m.WorkspaceTabRow })));
 const SubjectPicker = lazy(() => loadRow().then((m) => ({ default: m.SubjectPicker })));
+const NewTabPage = lazy(() => loadRow().then((m) => ({ default: m.NewTabPage })));
 
 type Fixed = Exclude<WorkspaceTab, "temp">;
 
@@ -50,6 +53,7 @@ export function panelLabel(p: Panel) {
   if (p.kind === "screen") return t("sidepanel.screen");
   if (p.kind === "terminal") return t("session-terminalpanel.title");
   if (p.kind === "overview") return t("chat-chatview.session_overview");
+  if (p.kind === "new-tab") return t("sidepanel.new_tab");
   return p.kind === "files" ? t("sidepanel.files") : p.kind === "git" ? "Git" : p.kind === "review" ? t("sidepanel.review") : p.kind === "changes" ? t("sidepanel.changes") : p.kind === "file" ? t("sidepanel.files") : p.kind === "preview" ? t("sidepanel.preview") : p.kind === "team" ? t("sidepanel.team") : p.kind === "sides" ? t("sidepanel.sides") : p.kind === "background" ? t("sidepanel.background") : p.kind === "task" ? t("sidepanel.task") : p.kind === "agent" ? t("sidepanel.agent") : t("sidepanel.link");
 }
 
@@ -71,7 +75,7 @@ const TEMP_ICON: Partial<Record<Panel["kind"], IconName>> = {
   overview: "list",
   file: "file", link: "link", review: "git", changes: "git", git: "git", files: "folder", preview: "web", background: "history",
   subagent: "robot", task: "todo", agent: "robot", team: "users", sides: "sideSessions", message: "pin",
-  "conversation-tasks": "todo", "inbox-chat": "inbox", "extension-conversation": "chat", extension: "extension", usage: "gauge", terminal: "terminal", screen: "monitor", "card-details": "info",
+  "new-tab": "layout-grid", "conversation-tasks": "todo", "inbox-chat": "inbox", "extension-conversation": "chat", extension: "extension", usage: "gauge", terminal: "terminal", screen: "monitor", "card-details": "info",
 };
 
 /** The workspace for the panel shown: its tab row, given the controls for its end (⤢, ×); the Terminal and Screen tabs'
@@ -79,6 +83,8 @@ const TEMP_ICON: Partial<Record<Panel["kind"], IconName>> = {
  *  Agent it follows for the panels that are that Agent's. Undefined while the trial is off or the page has no tab. */
 export interface WorkspaceView {
   row: (end: ReactNode) => ReactNode;
+  /** The New tab's page (#35847): what the conversation can open, to choose one. */
+  newTab: ReactNode;
   terminal?: Extract<Panel, { kind: "terminal" }>;
   screen?: Extract<Panel, { kind: "screen" }>;
   pickerFor?: (p: Panel) => ReactNode | undefined;
@@ -110,6 +116,16 @@ function chatAgents(todos: readonly Todo[], sessions: State["sessions"]): ChatAg
     });
   });
   return list.sort((a, b) => (RANK[a.state!] ?? 2) - (RANK[b.state!] ?? 2) || Date.parse(b.todo.updated_at) - Date.parse(a.todo.updated_at));
+}
+
+/** A page the New tab offers: the tab it shows in ("temp": the New tab's own place) and its panel there. */
+interface NewTabChoice {
+  id: string;
+  tab: WorkspaceTab;
+  panel: Panel;
+  label: string;
+  icon: IconName;
+  detail?: string;
 }
 
 const sameAgent = (a: { mid?: string; sid?: string }, b?: { mid?: string; sid?: string }) => Boolean(b && a.mid && a.mid === b.mid && a.sid === b.sid);
@@ -208,6 +224,9 @@ export function useWorkspaceRow(panel: Panel | null, narrow: boolean, sidebarExp
   const session = useStore((s) => (subject?.mid && subject.sid ? (s.sessions[subject.mid] ?? []).find((x) => x.session_id === subject.sid) : undefined));
   const screenMid = session ? executionMachineId(session) : "";
   const screenOffered = useStore((s) => offersScreen(s, screenMid));
+  // what an Agent chat's header and ⋯ offer for its folder besides Files, for the New tab (#35847)
+  const reviews = useStore((s) => hubHas(s.features, REVIEW_FEATURE));
+  const previews = useStore((s) => hubHas(s.features, PREVIEW_FEATURE));
   // the terminal waits on a dialog (#7343): the dot the chat header's terminal button has, on the tab
   const waits = useStore((s) => Boolean(session && terminalWaits(
     session,
@@ -264,6 +283,20 @@ export function useWorkspaceRow(panel: Panel | null, narrow: boolean, sidebarExp
   }));
   if (ws?.temp) items.push({ id: "temp", label: tempLabel(ws.temp), icon: TEMP_ICON[ws.temp.kind] ?? "file", testId: "workspace-tab-temp" });
   const value: WorkspaceTab = ws?.active ?? (page && panel ? homeTab(page, panel) : "temp");
+  const followed = subject && (agents.find((a) => sameAgent(a, subject)) ?? agents.find((a) => a.todo.id === subject.todo));
+  // the New tab's pages (#35847): what the conversation can open now, each tab's own page in the row's order (one there
+  // while it is hidden too, as a Persona chat's terminal is until it waits), then an Agent chat's review and preview. A
+  // Persona chat's pages but Tasks are the followed Agent's, which they name
+  const pages: NewTabChoice[] = (persona ? PERSONA_TABS : AGENT_TABS).flatMap((id) => {
+    const p = own[id];
+    const detail = persona && id !== "tasks" ? followed?.label : undefined;
+    return p ? [{ id, tab: id, panel: p, label: words[id][0], icon: words[id][1], ...(detail ? { detail } : {}) }] : [];
+  });
+  if (!persona && session?.cwd) {
+    const at = { mid: session.machine_id, sid: session.session_id, cwd: session.cwd };
+    if (reviews) pages.push({ id: "review", tab: "temp", panel: { kind: "review", ...at }, label: t("chat-chatview.review_changes"), icon: "pullRequest" });
+    if (previews) pages.push({ id: "preview", tab: "temp", panel: { kind: "preview", ...at }, label: t("chat-chatview.preview"), icon: "web" });
+  }
   const choose = (id: WorkspaceTab) => {
     if (page) chooseTab(page, id, id === "temp" ? undefined : own[id], subject);
   };
@@ -290,7 +323,17 @@ export function useWorkspaceRow(panel: Panel | null, narrow: boolean, sidebarExp
   if (!live || !page) return undefined;
   const row = (end: ReactNode) => (
     <Suspense fallback={null}>
-      <WorkspaceTabRow items={items} value={value} onChange={choose} onClose={() => closeTempTab(page, (id) => own[id])} end={end} narrow={narrow} />
+      <WorkspaceTabRow items={items} value={value} onChange={choose} onClose={(blank) => closeTempTab(page, (id) => own[id], blank)} onAdd={() => openNewTab(page)} end={end} narrow={narrow} />
+    </Suspense>
+  );
+  const open = (id: string) => {
+    const p = pages.find((x) => x.id === id);
+    if (p) pickPage(page, p.tab, p.panel, subject);
+  };
+  // a Persona chat that has handed no task to an Agent yet has only its Tasks: say where the rest comes from
+  const newTab = (
+    <Suspense fallback={null}>
+      <NewTabPage pages={pages} onPick={open} onGone={() => closeTempTab(page, (id) => own[id], false)} note={persona && !own.chat ? t("sidepanel.new_tab_no_agent") : undefined} />
     </Suspense>
   );
   const pick = (a: ChatAgent) => {
@@ -301,9 +344,8 @@ export function useWorkspaceRow(panel: Panel | null, narrow: boolean, sidebarExp
     ((p.kind === "agent" || p.kind === "terminal" || p.kind === "files" || p.kind === "git") && sameAgent(p, subject)) ||
     (p.kind === "screen" && p.mid === screenMid)
   ));
-  const followed = subject && (agents.find((a) => sameAgent(a, subject)) ?? agents.find((a) => a.todo.id === subject.todo));
   const pickerFor = persona && subject && agents.length
     ? (p: Panel) => (belongs(p) ? <Suspense fallback={null}><SubjectPicker agents={agents} shown={followed} onPick={pick} /></Suspense> : undefined)
     : undefined;
-  return { row, terminal: ws?.terminal, screen: ws?.screen, pickerFor };
+  return { row, newTab, terminal: ws?.terminal, screen: ws?.screen, pickerFor };
 }

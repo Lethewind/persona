@@ -1,6 +1,6 @@
 // Context bodies (including selected-skill metadata) load only when the existing disclosure opens.
 import { lazy, Suspense, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { clickLink, contextTextLabel, linkHref } from "../../lib/links";
+import { clickLink, contextTextLabel, linkHref } from "../../lib/link-more";
 import { useLinkManager } from "../../lib/manager-choice";
 import type { Context } from "../../lib/turns";
 import { cx } from "../../ui/atoms";

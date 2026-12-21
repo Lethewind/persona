@@ -24,6 +24,7 @@ import { tr, trError } from '../design/Strings';
 import { decodeContinuationState } from '../core/ContinuationState';
 import { formatSharedDraftText } from '../core/XiaoYiRoutes';
 import type { ShareHandoffEnvelope } from '../core/ShareExtensionFlow';
+import { formatSharedMediaUrisSummary } from '../core/ShareExtensionFlow';
 import type { StarredSnapshot } from '../core/StarredMessages';
 import type { ExtensionUINavigationEffect } from '../models/ExtensionUI';
 import type { ExtensionOpenTarget } from '../core/ExtensionLinks';
@@ -246,6 +247,21 @@ export function dispatchXiaoYiRoute(host: IndexXiaoYiRouteHost): void {
     }
   }
   if (dest === 'todos') { host.openSpace(model.todosPageVisible() ? 'todo' : 'persona'); return; }
+  if (dest === 'meetings') {
+    const targetProfile = Wire.text(parsed, 'profile');
+    const targetManager = Wire.text(parsed, 'manager');
+    if (targetManager && !targetProfile) {
+      return;
+    }
+    if (targetProfile && (model.profile.id !== targetProfile || (targetManager && model.profile.manager !== targetManager))) {
+      model.prepareShareHandoffTarget(targetProfile, targetManager).then((ok: boolean) => {
+        if (ok) host.openSpace('recordings');
+      }).catch(() => {});
+      return;
+    }
+    host.openSpace('recordings');
+    return;
+  }
   if (dest === 'knowledge') { host.openSpace(model.knowledgePageVisible() ? 'knowledge' : 'persona'); return; }
   if (dest === 'health') { host.openSpace('health'); return; }
   if (dest === 'voice' || dest === 'call') {
@@ -298,6 +314,8 @@ export interface IndexContinuationHost {
   openPickedChat: (row: ResourceRow) => void;
   openSpace: (space: string) => void;
   switchFoldWorkbenchTab: (tab: number) => void;
+  setFoldInspectorOpen?: (open: boolean) => void;
+  setFoldWorkbenchTab?: (tab: number) => void;
 }
 
 export function dispatchPendingContinuation(host: IndexContinuationHost): void {
@@ -310,6 +328,7 @@ export function dispatchPendingContinuation(host: IndexContinuationHost): void {
     return;
   }
   const isDemo = model.demo;
+  const isMultiManager = Array.isArray(model.managers) && model.managers.length > 1;
   if (state.demoMode) {
     if (!isDemo && !!model.profile.id) {
       model.pendingContinuation = '';
@@ -318,7 +337,12 @@ export function dispatchPendingContinuation(host: IndexContinuationHost): void {
     }
     if (!isDemo && !model.profile.id) model.useDemo();
   } else {
-    if (isDemo || (!!state.profileScope && !!model.profile.id && model.profile.id !== state.profileScope)) {
+    const mismatchProfile = !state.profileScope || (!!model.profile.id && model.profile.id !== state.profileScope);
+    const mismatchManager = state.version >= 2
+      ? (!!model.profile.id && state.managerId !== model.profile.manager)
+      : ((!!state.managerId && !!model.profile.id && model.profile.manager !== state.managerId) ||
+        (!state.managerId && isMultiManager));
+    if (isDemo || mismatchProfile || mismatchManager) {
       model.pendingContinuation = '';
       model.clearPendingContinuationDraft();
       return;
@@ -326,7 +350,10 @@ export function dispatchPendingContinuation(host: IndexContinuationHost): void {
   }
   if (!model.profile.id || host.navigationRestoredScope !== model.scope()) return;
   const currentScope = model.demo ? 'demo' : model.profile.id;
-  if (!state.demoMode && state.profileScope && currentScope !== state.profileScope) {
+  const currentManager = model.demo ? '' : model.profile.manager;
+  if (!state.demoMode &&
+    (currentScope !== state.profileScope ||
+      (state.version >= 2 ? state.managerId !== currentManager : (!state.managerId && isMultiManager) || (!!state.managerId && state.managerId !== currentManager)))) {
     model.pendingContinuation = '';
     model.clearPendingContinuationDraft();
     return;
@@ -334,6 +361,16 @@ export function dispatchPendingContinuation(host: IndexContinuationHost): void {
   model.pendingContinuation = '';
   host.closeOverlays();
   const sectionSpaces: readonly string[] = ['persona', 'agents', 'inbox', 'settings', 'projects', 'todo', 'knowledge', 'health', 'devices', 'schedules', 'recordings', 'applications', 'overview', 'resources'];
+  const guardHiddenSpace = (space: string): string => {
+    if (space === 'inbox' && !model.inboxPageVisible()) return 'persona';
+    if (space === 'todo' && !model.todosPageVisible()) return 'persona';
+    if (space === 'knowledge' && !model.knowledgePageVisible()) return 'persona';
+    return space;
+  };
+  const explicitChatTarget = state.routeKind === 'session' ||
+    state.routeKind === 'conversation' ||
+    state.machineId.length > 0 ||
+    state.sessionId.length > 0;
   let matchedTarget: ResourceRow | undefined = undefined;
   if ((state.routeKind === 'session' || state.routeKind === 'conversation') && state.machineId && state.sessionId) {
     const pool = state.routeKind === 'session' ? model.sessions : model.conversations;
@@ -346,21 +383,47 @@ export function dispatchPendingContinuation(host: IndexContinuationHost): void {
     if (alreadySelected && !model.draftLoading) {
       if (state.draftPreview && !model.draft.trim()) model.updateDraft(state.draftPreview);
     } else {
-      if (state.draftPreview) model.setPendingContinuationDraft(currentScope, matchedTarget.machine, targetSid, state.draftPreview);
+      if (state.draftPreview) model.setPendingContinuationDraft(currentScope, matchedTarget.machine, targetSid, state.draftPreview, currentManager);
       host.openPickedChat(matchedTarget);
     }
+  } else if (state.routeKind === 'meetings') {
+    host.openSpace('recordings');
+  } else if (state.routeKind === 'swarm') {
+    host.openSpace('agents');
+  } else if (state.routeKind === 'overview') {
+    host.openSpace('overview');
+  } else if (state.routeKind === 'resources') {
+    host.openSpace('resources');
+  } else if (explicitChatTarget) {
+    // Never fall back an unresolved session/conversation draft into the main conversation.
+    model.clearPendingContinuationDraft();
+    const fallbackSpace = state.routeKind === 'session' ? 'agents' :
+      state.routeKind === 'conversation' ? 'persona' :
+        (state.section >= 0 && state.section < sectionSpaces.length ? guardHiddenSpace(sectionSpaces[state.section]) : 'persona');
+    host.openSpace(fallbackSpace);
   } else if (state.section >= 0 && state.section < sectionSpaces.length) {
-    if (state.draftPreview && state.section === 0) {
-      if (model.selected.id && model.selected.id === model.mainId && !model.draftLoading) {
+    const targetSpace = guardHiddenSpace(sectionSpaces[state.section]);
+    if (state.draftPreview && state.section === 0 && targetSpace === 'persona') {
+      if (model.mainId && model.selected.id && model.selected.id === model.mainId && !model.draftLoading) {
         if (!model.draft.trim()) model.updateDraft(state.draftPreview);
       } else if (model.mainId) {
-        model.setPendingContinuationDraft(currentScope, model.mainMachineId, model.mainId, state.draftPreview);
+        model.setPendingContinuationDraft(currentScope, model.mainMachineId, model.mainId, state.draftPreview, currentManager);
       }
     }
-    host.openSpace(sectionSpaces[state.section]);
+    host.openSpace(targetSpace);
   }
-  if (state.workbenchTab > 0 && host.supportsFoldInspector) {
-    host.switchFoldWorkbenchTab(state.workbenchTab);
+  if (host.supportsFoldInspector) {
+    if (state.version >= 2) {
+      const shouldOpen = state.inspectorOpen || state.routeKind === 'swarm';
+      if (host.setFoldWorkbenchTab && host.setFoldInspectorOpen) {
+        host.setFoldWorkbenchTab(state.workbenchTab);
+        host.setFoldInspectorOpen(shouldOpen);
+      } else if (shouldOpen) {
+        host.switchFoldWorkbenchTab(state.workbenchTab);
+      }
+    } else if (state.workbenchTab > 0) {
+      host.switchFoldWorkbenchTab(state.workbenchTab);
+    }
   }
 }
 
@@ -744,15 +807,20 @@ export async function runIndexApplyShareHandoff(
   host: IndexShareHandoffHost,
   handoff: ShareHandoffEnvelope
 ): Promise<void> {
+  if (!handoff || handoff.autoSend !== false) return;
+  if (handoff.targetManagerId && !handoff.targetProfileId) return;
   const initialOwner = host.currentModel();
   if (handoff.targetProfileId) {
     const switched = await initialOwner.prepareShareHandoffTarget(handoff.targetProfileId, handoff.targetManagerId).catch(() => false);
     if (!switched) return;
   }
   const targetOwner = host.currentModel();
+  if (handoff.targetProfileId && (targetOwner.demo || targetOwner.profile.id !== handoff.targetProfileId)) return;
+  if (handoff.targetManagerId && (targetOwner.demo || targetOwner.profile.manager !== handoff.targetManagerId)) return;
   const scope = targetOwner.scope();
   const generation = targetOwner.connectionGeneration();
   const profileScope = targetOwner.demo ? 'demo' : targetOwner.profile.id;
+  const currentManager = targetOwner.demo ? '' : targetOwner.profile.manager;
   host.closeDrawerOverlays();
   if (handoff.mode === 'todo' && (handoff.todoTitle || handoff.draftText)) {
     if (targetOwner.connected || targetOwner.demo) {
@@ -770,9 +838,11 @@ export async function runIndexApplyShareHandoff(
     host.openSpace(targetOwner.todosPageVisible() ? 'todo' : 'persona');
     return;
   }
-  const stagedText = handoff.draftText || formatSharedDraftText(handoff.title, handoff.text, handoff.url);
+  const stagedText = handoff.draftText ||
+    formatSharedDraftText(handoff.title, handoff.text, handoff.url) ||
+    formatSharedMediaUrisSummary(handoff.mediaUris);
   if (!stagedText) return;
-  targetOwner.setPendingShareDraft(profileScope, handoff.targetMachineId, handoff.targetSessionId, stagedText);
+  targetOwner.setPendingShareDraft(profileScope, handoff.targetMachineId, handoff.targetSessionId, stagedText, currentManager);
   if (handoff.targetMachineId && handoff.targetSessionId) {
     const targetProfile = handoff.targetProfileId || targetOwner.profile.id;
     const targetManager = handoff.targetManagerId || targetOwner.profile.manager;

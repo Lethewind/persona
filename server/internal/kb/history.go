@@ -230,8 +230,12 @@ func (e *Engine) WriteHistory(ctx context.Context, c *Chat, msgs []SourceMessage
 			return err
 		}
 	}
+	type keptHistory struct {
+		m SourceMessage
+		l Line
+	}
 	var lines []ingestLine
-	var kept []SourceMessage
+	var kept []keptHistory
 	for _, m := range msgs {
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
@@ -248,7 +252,7 @@ func (e *Engine) WriteHistory(ctx context.Context, c *Chat, msgs []SourceMessage
 			l = Line{At: m.At, Sender: omissionSender, Text: strings.TrimSpace(m.Text)}
 		} else {
 			l = e.buildLine(ctx, download, probe, m, true, d.AttachmentDays)
-			kept = append(kept, m)
+			kept = append(kept, keptHistory{m: m, l: l})
 		}
 		if l.Text != "" {
 			lines = append(lines, ingestLine{Line: l, rule: d.Rule})
@@ -259,6 +263,12 @@ func (e *Engine) WriteHistory(ctx context.Context, c *Chat, msgs []SourceMessage
 	}
 	sort.SliceStable(lines, func(i, j int) bool { return lines[i].At.Before(lines[j].At) })
 
+	syncIndex := false
+	defer func() {
+		if syncIndex {
+			e.Store.syncIndexIfExists()
+		}
+	}()
 	e.Store.chatMu.Lock()
 	defer e.Store.chatMu.Unlock()
 	if err := e.Store.recoverIngest(id); err != nil {
@@ -283,9 +293,20 @@ func (e *Engine) WriteHistory(ctx context.Context, c *Chat, msgs []SourceMessage
 	if added, err = e.Store.mergeMessages(cur, lines, selecting, usual); err != nil {
 		return added, err
 	}
-	for _, m := range kept {
+	allowRefAdd := !selecting || sel.EffectiveMessageRule(facts.Source, RuleMine).On
+	for _, k := range kept {
+		m := k.m
 		e.notePerson(cur, cur.Source, m)
 		cur.Mine = cur.Mine || m.Mine
+		if allowRefAdd && m.ID != "" && k.l.Text != "" {
+			if keys := ownerReactionKeys(m); len(keys) > 0 {
+				ref := reactionRefFromLine(m.ID, m.At, k.l.Sender, k.l.Text, keys)
+				if nextRefs, changed := upsertChatReactionRef(cur.ReactionRefs, ref); changed {
+					cur.ReactionRefs = nextRefs
+					syncIndex = true
+				}
+			}
+		}
 	}
 	cur.Messages += added
 	if opt.Mode != "" {

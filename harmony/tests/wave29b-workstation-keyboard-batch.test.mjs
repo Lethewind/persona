@@ -442,7 +442,8 @@ test('Wave 29B UI components wire splitter, hover approvals, keyboard HUD, palet
 
   const conv = readEts('components/Conversation.ets');
   const convControllers = readEts('components/ConversationControllers.ets');
-  assert.match(conv + '\n' + convControllers, /extractCrossPanePayloads\(/);
+  assert.match(conv + '\n' + convControllers, /normalizeExternalDropToComposer\(/);
+  assert.match(readEts('core/DragDropPayload.ts'), /extractCrossPanePayloads\(/);
   assert.match(conv + '\n' + convControllers, /formatCrossPaneComposerSnippet\(/);
   assert.match(conv, /id\('chat\.composer\.drop_chips'\)/);
   assert.match(conv, /id\('chat\.composer\.drop_hint'\)/);
@@ -573,7 +574,8 @@ test('Wave 29B review regressions B1-B7 & P1-P8: text focus guard, hover safety,
   const convControllers = readEts('components/ConversationControllers.ets');
   assert.match(conv, /this\.environment\.enterTextInput\(\)/);
   assert.match(conv, /this\.environment\.leaveTextInput\(\)/);
-  assert.match(convControllers, /split\.rejectedCount \+ payload\.rejectedCount/);
+  assert.match(convControllers, /const totalRejected = norm\.rejectedCount;/);
+  assert.match(readEts('core/DragDropPayload.ts'), /extracted\.rejectedCount \+ sanitized\.rejectedCount/);
   assert.match(conv, /droppedChipsTargetKey/);
 
   // B2: ShellHoverDeck ownerApprovalPhrase / secret guard + unified target + TOCTOU re-verify

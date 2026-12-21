@@ -58,3 +58,17 @@ func (a *ActiveAsks) CoversAsk(id, toolUseID string) bool {
 		return w.question && (w.toolUseID == "" || w.toolUseID == toolUseID) && w.ctx.Err() == nil
 	})
 }
+
+// PendingToolUseIDs returns the distinct tool-use ids of the session's live asks, for O(1) background-fold safety.
+func (a *ActiveAsks) PendingToolUseIDs(id string) []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []string
+	for _, w := range a.waiting[id] {
+		if w.ctx.Err() != nil || w.toolUseID == "" || slices.Contains(out, w.toolUseID) {
+			continue
+		}
+		out = append(out, w.toolUseID)
+	}
+	return out
+}

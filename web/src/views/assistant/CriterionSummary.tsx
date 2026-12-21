@@ -1,7 +1,7 @@
 import { TaskGoal } from "./TaskGoal";
 import TaskDeliverables from "./TaskDeliverables";
 import { formatDate, t } from "../../i18n";
-import { checkCount, checklist } from "../../lib/supervision";
+import { checkCount, checklist } from "../../lib/supervision-more";
 import type { Todo } from "../../lib/todos";
 import { Button, cx } from "../../ui/atoms";
 import { todoWithDetail, useTodoDetail } from "../../features/tasks/todo-reads";

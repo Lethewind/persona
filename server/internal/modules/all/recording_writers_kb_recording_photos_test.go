@@ -168,7 +168,7 @@ func TestMinutesCitePhotos(t *testing.T) {
 	if jsonOf(t, m.Points) != jsonOf(t, []recordingwire.MinutesPoint{{Text: "第一句说的", At: 0}, {Text: "白板上的排期", At: 5, Photo: 1}, {Text: "拍到的提纲", At: 33.5, Photo: 2}}) {
 		t.Errorf("points %+v", m.Points)
 	}
-	if len(m.Decisions) != 1 || m.Decisions[0] != (recordingwire.MinutesItem{Text: "照预算办", At: 5, Photo: 1}) {
+	if len(m.Decisions) != 1 || m.Decisions[0] != (recordingwire.MinutesPoint{Text: "照预算办", At: 5, Photo: 1}) {
 		t.Errorf("decisions %+v", m.Decisions)
 	}
 	if len(m.Actions) != 1 || m.Actions[0] != (recordingwire.MinutesAction{ID: "a1", What: "整理白板", At: 33.5, Photo: 2}) {

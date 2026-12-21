@@ -32,10 +32,20 @@ describe("lookUpTodo", () => {
     vi.stubGlobal("localStorage", { getItem: () => "mock-token", setItem: () => {}, removeItem: () => {} });
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       const path = new URL(url, "http://hub.example").pathname;
-      if (path.startsWith("/api/v1/todos/")) {
-        const id = decodeURIComponent(path.slice("/api/v1/todos/".length));
+      // W2-S5b: the canonical read is /api/v1/tasks/{id} (envelope { task }); the N-1 fallback is /todos/{id}
+      // (envelope { todo }). The harness answers either prefix with the same row.
+      const legacyMatch = path.match(/^\/api\/v1\/todos\/([^/]+)$/);
+      const taskMatch = path.match(/^\/api\/v1\/tasks\/([^/]+)$/);
+      if (legacyMatch || taskMatch) {
+        const id = decodeURIComponent((legacyMatch ?? taskMatch)![1]!);
         rowReads.push(id);
-        return rowAnswer(id);
+        const response = await rowAnswer(id);
+        // Adapt the legacy { todo } fixture envelope to the core { task } envelope on the tasks prefix.
+        if (taskMatch && response.ok) {
+          const body = await response.clone().json() as { todo?: unknown };
+          return json({ task: body.todo }, response.status);
+        }
+        return response;
       }
       // the bounded list, caught up, without the rows these tests ask about
       if (path === "/api/v1/todos") return new Response(JSON.stringify({ todos: [], todo_write_seq: 5 }), { status: 200, headers: { "Content-Type": "application/json", "X-Persona-Todo-Write-Seq": "5" } });
@@ -114,6 +124,45 @@ describe("lookUpTodo", () => {
     lookUpTodo(closedLong.id);
     await settle();
     expect(rowReads).toEqual([closedLong.id, closedLong.id]);
+  });
+
+  it("falls back from /tasks/{id} to /todos/{id} once on a strict pre-handler route 404 (N-1 hub)", async () => {
+    const paths: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url, "http://hub.example").pathname;
+      if (path === "/api/v1/tasks/todo_legacy") {
+        paths.push(path);
+        // Exact hub route-miss shape for an unmatched mux pattern (jsonRouteErrors, standard English text).
+        return json({ code: "not_found", error: "Not Found" }, 404);
+      }
+      if (path === "/api/v1/todos/todo_legacy") {
+        paths.push(path);
+        return json({ todo: { ...closedLong, id: "todo_legacy" } });
+      }
+      if (path === "/api/v1/todos") return new Response(JSON.stringify({ todos: [] }), { headers: { "Content-Type": "application/json" } });
+      return json({});
+    }));
+    lookUpTodo("todo_legacy");
+    await settle();
+    expect(paths).toEqual(["/api/v1/tasks/todo_legacy", "/api/v1/todos/todo_legacy"]);
+    expect(getState().todos.some((x) => x.id === "todo_legacy")).toBe(true);
+  });
+
+  it("does not fall back when /tasks/{id} answers a handler-level task_not_found", async () => {
+    const paths: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url, "http://hub.example").pathname;
+      if (path === "/api/v1/tasks/todo_missing") {
+        paths.push(path);
+        return json({ code: "task_not_found", error: "task not found" }, 404);
+      }
+      if (path === "/api/v1/todos/todo_missing") paths.push(path);
+      return json({});
+    }));
+    lookUpTodo("todo_missing");
+    await settle();
+    expect(paths).toEqual(["/api/v1/tasks/todo_missing"]);
+    expect(getState().todoGone.todo_missing).toBe(true);
   });
 
   it("reads the rows asked for in one tick a few at a time and brings them in with one update", async () => {

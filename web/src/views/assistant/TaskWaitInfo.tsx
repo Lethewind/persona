@@ -2,7 +2,7 @@ import { Suspense, useId, useState } from "react";
 import { lazyPage } from "../../lib/lazy-page";
 import { formatDate, t } from "../../i18n";
 import { tRich } from "../../i18n/rich";
-import { waitSummary } from "../../lib/state-labels";
+import { waitSummary } from "../../lib/state-label-more";
 import { parseTodoWaitPRBlocker } from "../../lib/todo-wait-wire";
 import { taskWait } from "../../lib/task-wait-info";
 import { waitSource } from "../../lib/task-wait";

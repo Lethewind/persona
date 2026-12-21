@@ -159,6 +159,26 @@
     {
       "name": "shortcut_home_recent_2",
       "value": "上一次对话"
+    },
+    {
+      "name": "widget_swarm_label",
+      "value": "协作团队"
+    },
+    {
+      "name": "widget_meeting_live",
+      "value": "进行中"
+    },
+    {
+      "name": "widget_meeting_join",
+      "value": "入会"
+    },
+    {
+      "name": "widget_meeting_redacted",
+      "value": "已预约会议"
+    },
+    {
+      "name": "widget_meeting_auto_join",
+      "value": "自动参会"
     }
   ]
 }

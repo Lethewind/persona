@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -232,6 +233,9 @@ func (s *Service) retitleTodo(ctx context.Context, id, from, to string) (Todo, b
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return Todo{}, false, err
 	}
+	if err := s.todos.warm(ctx, id); err != nil {
+		return Todo{}, false, err
+	}
 	still := func(t *Todo) bool { return t.Title == from }
 	s.todos.writing.Lock() // memory takes the rows in the order the store committed them (todoBook.writing)
 	now := time.Now().UTC()
@@ -298,14 +302,11 @@ func (s *Service) retitleTodos(ctx context.Context, dryRun bool) (assistantwire.
 		return assistantwire.WorkspaceRetitleResult{}, errTodosUnavailable
 	}
 	max := todoTitleMax(s.hello(ctx).Locale)
-	var todo []Todo
-	s.todos.mu.RLock()
-	for _, t := range s.todos.todos {
-		if t.Origin != "" && retitleable(t.Title, t.Notes, max) {
-			todo = append(todo, copyTodoLocked(t))
-		}
+	todo, err := s.todos.read(ctx, nil, func(t *Todo) bool { return t.Origin != "" })
+	if err != nil {
+		return assistantwire.WorkspaceRetitleResult{}, err
 	}
-	s.todos.mu.RUnlock()
+	todo = slices.DeleteFunc(todo, func(t Todo) bool { return !retitleable(t.Title, t.Notes, max) })
 	sort.Slice(todo, func(i, j int) bool { return todo[i].CreatedAt.After(todo[j].CreatedAt) })
 
 	// The model, a few at a time, with the cleaned title as a fallback.

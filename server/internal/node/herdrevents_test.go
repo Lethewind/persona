@@ -1,3 +1,5 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
@@ -31,15 +33,15 @@ func TestSubscriptionsCoverEachPane(t *testing.T) {
 func TestPanesChangedResubscribes(t *testing.T) {
 	n := &Node{agents: map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, events: newHerdrEvents()}
 	cancelled := 0
-	n.events.panes, n.events.resub = "w1:p1", func() { cancelled++ }
+	n.events.SetSubscription("w1:p1", func() { cancelled++ })
 	n.panesChanged()
 	if cancelled != 0 {
 		t.Fatal("same panes must keep the subscription")
 	}
 	n.agents["s2"] = host.Agent{PaneID: "w2:p1"}
 	n.panesChanged()
-	if cancelled != 1 || !n.events.resubbed || n.events.panes != "w1:p1 w2:p1" {
-		t.Fatalf("cancelled %d resubbed %v panes %q", cancelled, n.events.resubbed, n.events.panes)
+	if cancelled != 1 || !n.events.Resubbed() || n.events.Panes() != "w1:p1 w2:p1" {
+		t.Fatalf("cancelled %d resubbed %v panes %q", cancelled, n.events.Resubbed(), n.events.Panes())
 	}
 }
 
@@ -55,8 +57,8 @@ func TestHostDue(t *testing.T) {
 	if !n.hostDue(host.Herdr, now, false) {
 		t.Fatal("without an event stream herdr is polled every tick")
 	}
-	herdrSig.setLive(herdrSig.watcherID())
-	coreSig.setLive(coreSig.watcherID())
+	herdrSig.SetLive(herdrSig.WatcherID())
+	coreSig.SetLive(coreSig.WatcherID())
 	if n.hostDue(host.Herdr, now, false) {
 		t.Fatal("with events, a fresh snapshot is enough")
 	}
@@ -92,7 +94,7 @@ func TestHostWithoutWatcherAlwaysDue(t *testing.T) {
 func TestALoneEventSnapshotsItsHost(t *testing.T) {
 	sig := newWatcherSignals()
 	sigs := map[string]*watcherSignals{host.Herdr: sig, host.HerdrCore: newWatcherSignals()}
-	sig.poke(false)
+	sig.Poke(false)
 	start := time.Now()
 	kicked, ok := nextChange(context.Background(), nil, sigs, time.Time{})
 	if !ok || !kicked[host.Herdr] || kicked[host.HerdrCore] || time.Since(start) > 500*time.Millisecond {
@@ -100,63 +102,7 @@ func TestALoneEventSnapshotsItsHost(t *testing.T) {
 	}
 }
 
-// The list is rebuilt at most every listEvery on events, but a card's change (into or out of blocked) goes after
-// settle alone, also when it comes while an ordinary change waits.
-func TestACardSkipsThePacing(t *testing.T) {
-	old := listEvery
-	listEvery = 600 * time.Millisecond
-	t.Cleanup(func() { listEvery = old })
-	sig := newWatcherSignals()
-	sigs := map[string]*watcherSignals{host.Herdr: sig}
-	took := func(listed time.Time) time.Duration {
-		start := time.Now()
-		if kicked, ok := nextChange(context.Background(), nil, sigs, listed); !ok || !kicked[host.Herdr] {
-			t.Fatalf("kicked %v", kicked)
-		}
-		return time.Since(start)
-	}
-	sig.poke(false)
-	if d := took(time.Now()); d < 500*time.Millisecond {
-		t.Fatalf("an ordinary change went after %v, inside the pacing", d)
-	}
-	sig.poke(true)
-	if d := took(time.Now()); d < settle || d > 300*time.Millisecond {
-		t.Fatalf("a card's change went after %v", d)
-	}
-	if sig.urgent.Load() {
-		t.Fatal("the urgent mark outlived its snapshot")
-	}
-	sig.poke(false)
-	time.AfterFunc(100*time.Millisecond, func() { sig.poke(true) })
-	if d := took(time.Now()); d > 400*time.Millisecond {
-		t.Fatalf("a card's change during the pacing went after %v", d)
-	}
-	if sig.drained() {
-		t.Fatal("the change during the pacing was left for another snapshot")
-	}
-}
-
-func TestWaitsTellsACardsChange(t *testing.T) {
-	var w waits
-	for i, c := range []struct {
-		pane    string
-		blocked bool
-		want    bool
-	}{
-		{"w1:p1", false, true}, // first heard of
-		{"w1:p1", false, false},
-		{"w1:p1", true, true},
-		{"w1:p1", true, false},
-		{"w1:p1", false, true},
-		{"w1:p2", true, true},
-	} {
-		if got := w.changed(c.pane, c.blocked); got != c.want {
-			t.Errorf("%d: %s blocked=%v: %v", i, c.pane, c.blocked, got)
-		}
-	}
-}
-
-// herdr's status events are urgent into or out of blocked, in the names herdr 0.9 sends (dotted, like the
+// TestHerdrStatusEventsAreUrgent is urgent into or out of blocked, in the names herdr 0.9 sends (dotted, like the
 // subscriptions: #751 found the node only knew the underscored ones) and older herdrs send.
 func TestHerdrStatusEventsAreUrgent(t *testing.T) {
 	dir, err := os.MkdirTemp("", "herdr")

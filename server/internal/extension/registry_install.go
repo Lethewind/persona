@@ -18,7 +18,7 @@ import (
 // Install installs a previewed package, digest being the one the user was shown. It is on at once, so CanEnable is
 // asked first (a refusal keeps the preview).
 func (r *Registry) Install(ctx context.Context, previewID, digest, actor string) (*Extension, error) {
-	p, err := r.applyPlan(ctx, "", previewID, digest, nil, actor, false)
+	p, err := r.applyPlan(ctx, "", previewID, digest, nil, actor, false, false)
 	if errors.Is(err, errPlanDigest) {
 		r.Discard(previewID)
 	} // legacy single-package consent consumes the refused preview
@@ -34,7 +34,7 @@ func (r *Registry) dropStaging(pv *Preview) {
 // Upgrade installs a previewed newer version of id. The digest is needed when it asks for more than was granted. A
 // plugin that is on stays on, so CanEnable is asked about the new version first (a refusal keeps the preview).
 func (r *Registry) Upgrade(ctx context.Context, id, previewID, digest, actor string) (*Extension, error) {
-	p, err := r.applyPlan(ctx, id, previewID, digest, nil, actor, false)
+	p, err := r.applyPlan(ctx, id, previewID, digest, nil, actor, false, false)
 	if errors.Is(err, errPlanDigest) {
 		r.Discard(previewID)
 	}

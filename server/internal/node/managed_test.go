@@ -2,9 +2,7 @@ package node
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -112,16 +110,7 @@ func TestClaudeExecutableFallsBackToNVMAndActionableError(t *testing.T) {
 }
 
 func TestAgentExecutableKeepsSuccessfulShellLookupWithOpenChildOutput(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses Unix shell process groups")
-	}
-	if _, err := exec.LookPath("zsh"); err != nil {
-		t.Skip("no zsh")
-	}
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("ZDOTDIR", home)
-	t.Setenv("SHELL", "/bin/zsh")
+	home := zshHome(t)
 	const name = "persona-test-agent-from-rc"
 	path := writeExecutable(t, filepath.Join(home, "custom agent", name), "#!/bin/sh\n")
 	other := writeExecutable(t, filepath.Join(home, "other agent"), "#!/bin/sh\n")
@@ -137,16 +126,7 @@ func TestAgentExecutableKeepsSuccessfulShellLookupWithOpenChildOutput(t *testing
 }
 
 func TestAgentExecutableRejectsShellStartupPathWithoutLookup(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses Unix shell process groups")
-	}
-	if _, err := exec.LookPath("zsh"); err != nil {
-		t.Skip("no zsh")
-	}
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("ZDOTDIR", home)
-	t.Setenv("SHELL", "/bin/zsh")
+	home := zshHome(t)
 	const name = "persona-test-agent-missing-from-rc"
 	other := writeExecutable(t, filepath.Join(home, "other agent"), "#!/bin/sh\n")
 	writeFile(t, filepath.Join(home, ".zshrc"), "printf '%s\\n' "+shellQuote(other)+"\n/bin/sleep 7 &!\nexit 0\n")

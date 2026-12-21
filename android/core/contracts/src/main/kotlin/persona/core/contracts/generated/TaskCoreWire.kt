@@ -305,6 +305,65 @@ data class TaskList(
 )
 
 /**
+ * The committed scalar row returned by a Core Task write (POST/PATCH/seen/Inbox commit/external-run), the `task`
+ * member of TaskWriteReply. It is the narrow Core receipt: the rich legacy `/todos` write delta carries additional
+ * personal fields and count deltas. The lifecycle clocks use omitzero, so an absent clock is the zero/cleared state;
+ * the v2 scalars (cancelled_at, due_at, project, priority) are additive and omitted by older managers.
+ */
+@Serializable
+data class TaskWritten(
+    val id: TaskID,
+    val manager: TaskManagerID,
+    val title: TaskTitle,
+    /**
+     * The committed note body; always present, possibly empty.
+     */
+    val notes: String,
+    @SerialName("created_at") val createdAt: String,
+    @SerialName("updated_at") val updatedAt: String,
+    /**
+     * When the task was completed; omitted while open. This omitzero clock is authoritative: an absent value means
+     * cleared.
+     */
+    @SerialName("done_at") val doneAt: String? = null,
+    /**
+     * When the task was last reopened; omitted when never reopened or the zero state.
+     */
+    @SerialName("reopened_at") val reopenedAt: String? = null,
+    /**
+     * When the owner last looked; omitted while unseen.
+     */
+    @SerialName("seen_at") val seenAt: String? = null,
+    /**
+     * When the task was cancelled, normalized with the same boundary rule as TaskSummary: a legacy cancellation whose
+     * own marker was never stored borrows the closed row's done_at. Omitted while open.
+     */
+    @SerialName("cancelled_at") val cancelledAt: String? = null,
+    /**
+     * The task's due moment; omitted when no due time is set. This is the moment scalar, not the personal due_date
+     * day field.
+     */
+    @SerialName("due_at") val dueAt: String? = null,
+    /**
+     * The slug of the project the task belongs to; omitted when it belongs to no project.
+     */
+    val project: String? = null,
+    /**
+     * The closed Core Task priority; omitted for the empty normal default. A newer value decodes to the explicit
+     * unknown case instead of a forged known priority.
+     */
+    val priority: CoreTaskPriority? = null,
+    /**
+     * Whether the task is muted from supervision and digest nudges; always present.
+     */
+    val quiet: Boolean,
+    /**
+     * The bound external run, when one exists.
+     */
+    @SerialName("external_run") val externalRun: TaskExternalRun? = null,
+)
+
+/**
  * A to-do pipeline's lifecycle state. A value this app does not know decodes to Unknown with the raw value, and
  * encodes back as it came.
  */

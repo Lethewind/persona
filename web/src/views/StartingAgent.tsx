@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { errorText } from "../lib/api";
+import { directoryKey } from "../lib/workspace-directory";
 import { shortPath } from "../lib/format";
 import { deliverLaunch, discardLaunch, type AgentLaunch } from "../lib/new-agent";
 import { namedLauncher, providerIdNote, providerLabel, providerTitle, useProviderNames, type Named } from "../lib/provider-names";
@@ -73,6 +74,8 @@ export interface StartingAgentViewProps {
   onToggleSidebar?: () => void;
   onTextChange: (text: string) => void;
   onLauncherChange: (launcher: string) => void;
+  folder?: string;
+  onFolderChange?: (path: string) => void;
   onRemoveAttachment?: (id: string) => void;
   onRetry: () => void;
   onViewSession: () => void;
@@ -137,6 +140,7 @@ function retryOperationIdentity(l: AgentLaunch): string {
   return JSON.stringify([
     l.id,
     l.machineId,
+    l.correctFolder,
     l.session?.session_id ?? "",
     l.clearable ?? null,
     Boolean(l.uncertain),
@@ -159,6 +163,8 @@ export function StartingAgentView({
   onToggleSidebar,
   onTextChange,
   onLauncherChange,
+  folder,
+  onFolderChange,
   onRemoveAttachment,
   onRetry,
   onViewSession,
@@ -184,12 +190,16 @@ export function StartingAgentView({
             <p className="text-[12px] text-ink-3">{launch.uncertain ? t("startingagent.uncertain") : t("startingagent.kept")}</p>
             {onDiscard && (launch.text || launch.attachments.length > 0 || launch.draft) && <p className="text-xs text-ink-3">{t("startingagent.discard_hint")}</p>}
             {editable && <div className="flex w-full flex-col gap-2">
+              {folder !== undefined && <label className="text-xs text-ink-2">{t("newagent.folder")}
+                <input aria-label={t("newagent.folder")} value={folder} onChange={(e) => onFolderChange?.(e.target.value)} className="mt-1 w-full rounded-control bg-inset px-3 py-2 font-mono text-sm text-ink shadow-hairline outline-none" />
+                {directoryKey(folder.trim()) === null && <span className="text-red">{t("newagent.folder_absolute_required")}</span>}
+              </label>}
               <label className="text-[12px] text-ink-2">{t("startingagent.launcher_label")}<input value={launcher} onChange={(e) => onLauncherChange(e.target.value)} className="mt-1 w-full rounded-control bg-inset px-3 py-2 font-mono text-[12px] text-ink shadow-hairline outline-none" /></label>
               <label className="text-[12px] text-ink-2">{t("startingagent.first_message")}<textarea value={text} onChange={(e) => onTextChange(e.target.value)} rows={3} className="mt-1 w-full resize-none rounded-control bg-inset px-3 py-2 text-[13px] text-ink shadow-hairline outline-none" /></label>
             </div>}
             {launch.draft && <pre className="max-h-40 max-w-full overflow-auto rounded-control bg-inset px-3 py-2 text-[12px] whitespace-pre-wrap text-ink-2">{launch.draft}</pre>}
             <div className="flex flex-wrap gap-2">
-              <Button icon="retry" disabled={retrying || undefined} onClick={onRetry}>{launch.clearable !== undefined ? t("startingagent.clear_and_send") : t("startingagent.retry")}</Button>
+              <Button icon="retry" disabled={retrying || (folder !== undefined && directoryKey(folder.trim()) === null) || undefined} onClick={onRetry}>{launch.clearable !== undefined ? t("startingagent.clear_and_send") : t("startingagent.retry")}</Button>
               {launch.session && <Button tone="quiet" onClick={onViewSession}>{t("startingagent.view_session")}</Button>}
               {!launch.session && <Button tone="quiet" onClick={onViewList}>{t("startingagent.view_list")}</Button>}
               {onDiscard && <Button tone="quiet" onClick={onDiscard}>{t("startingagent.discard")}</Button>}
@@ -210,6 +220,7 @@ export function StartingAgent({ launch, onToggleSidebar, deps }: StartingAgentPr
 
   const scopeIdentity = JSON.stringify([trackedScope.token, launch.id, launch.machineId]);
   const [scope, setScope] = useState<{ key: string; epoch: number }>(() => ({ key: scopeIdentity, epoch: 1 }));
+  const [folder, setFolder] = useState(launch.cwd);
   const [localText, setLocalText] = useState(launch.text);
   const [localLauncher, setLocalLauncher] = useState(launch.launcher);
   const [localRetrying, setLocalRetrying] = useState(false);
@@ -217,6 +228,7 @@ export function StartingAgent({ launch, onToggleSidebar, deps }: StartingAgentPr
 
   if (scope.key !== scopeIdentity) {
     setScope({ key: scopeIdentity, epoch: scope.epoch + 1 });
+    setFolder(launch.cwd);
     setLocalText(launch.text);
     setLocalLauncher(launch.launcher);
     setLocalRetrying(false);
@@ -306,7 +318,7 @@ export function StartingAgent({ launch, onToggleSidebar, deps }: StartingAgentPr
     const capturedScope = trackedScope.token;
     if (retrying || pendingRetryRef.current !== null || !isScopeCurrent(capturedEpoch, capturedScope, launch.id, launch.machineId)) return;
     const currentLaunch = liveLaunchEligible(launch);
-    if (!currentLaunch) return;
+    if (!currentLaunch || currentLaunch.cwd !== launch.cwd || currentLaunch.correctFolder !== launch.correctFolder) return;
     const expectedOp = retryOperationIdentity(currentLaunch);
 
     const finish = (seq: number) => {
@@ -316,7 +328,7 @@ export function StartingAgent({ launch, onToggleSidebar, deps }: StartingAgentPr
       }
     };
 
-    const stillAdmitted = (seq: number): AgentLaunch | null => {
+    const stillAdmitted = (seq: number, editedFolder?: string): AgentLaunch | null => {
       if (
         pendingRetryRef.current !== seq
         || retrySeqRef.current !== seq
@@ -324,6 +336,8 @@ export function StartingAgent({ launch, onToggleSidebar, deps }: StartingAgentPr
       ) return null;
       const live = liveLaunchEligible(currentLaunch);
       if (!live || retryOperationIdentity(live) !== expectedOp) return null;
+      // React may still have the previous prop after a synchronous store update.
+      if (live.cwd !== currentLaunch.cwd && live.cwd !== editedFolder) return null;
       return live;
     };
 
@@ -334,6 +348,11 @@ export function StartingAgent({ launch, onToggleSidebar, deps }: StartingAgentPr
         return;
       }
       const liveEditable = live.phase === "failed" && !live.session && !live.uncertain && !live.repeatOnly;
+      const changeFolder = liveEditable && live.correctFolder && launch.correctFolder && folder.trim() !== live.cwd;
+      if (changeFolder && directoryKey(folder.trim()) === null) {
+        finish(seq);
+        return;
+      }
       const currentLauncher = launcherRef.current;
       const currentText = textRef.current;
       // the model and effort were picked for the launcher it had: another launcher starts with its own
@@ -343,6 +362,8 @@ export function StartingAgent({ launch, onToggleSidebar, deps }: StartingAgentPr
         try {
           (depsRef.current?.putLaunch ?? putLaunch)({
             ...live,
+            // A host workspace or desktop project belongs to the old directory.
+            ...(changeFolder && { cwd: folder.trim(), workspaceId: undefined, desktopProjectId: undefined }),
             text: currentText.trim(),
             launcher: currentLauncher.trim(),
             outgoing: undefined,
@@ -358,7 +379,7 @@ export function StartingAgent({ launch, onToggleSidebar, deps }: StartingAgentPr
         }
       }
       // Re-verify scope, epoch, retry sequence, and live launch immediately before delivery in case putLaunch switched scope synchronously.
-      const postSaveLive = stillAdmitted(seq);
+      const postSaveLive = stillAdmitted(seq, changeFolder ? folder.trim() : undefined);
       if (!postSaveLive) {
         finish(seq);
         return;
@@ -480,6 +501,8 @@ export function StartingAgent({ launch, onToggleSidebar, deps }: StartingAgentPr
       onToggleSidebar={onToggleSidebar}
       onTextChange={setTextState}
       onLauncherChange={setLauncherState}
+      folder={editable && launch.correctFolder ? folder : undefined}
+      onFolderChange={setFolder}
       onRemoveAttachment={editable ? removeAttachment : undefined}
       onRetry={retry}
       onViewSession={viewSession}

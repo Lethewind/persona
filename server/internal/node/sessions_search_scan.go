@@ -10,25 +10,18 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/chatsearch/searchtext"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/node/sessionsearch"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 	"github.com/nwverse/persona/server/internal/transcript"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-// searchCandidate is one Agent session sessions.search's scan may read, ordered newest first by mtime (the newest
-// file's modification time: for a continued Codex thread, its newest segment's). path is what n.transcriptFile
-// reads through (the same file session.items opens); olderCodexSegments are an earlier physical rollout of the
-// same logical thread (rolloutSegments, codex.go), newest of the rest first, searched only for their own hits
-// ("segment": "older", docs/plans/plan-session-search.md "A continued Codex thread is one session").
-type searchCandidate struct {
-	id, harness, cwd, title string
-	mtime                   time.Time
-	path                    string
-	olderCodexSegments      []string
-}
+// searchCandidate is the node's alias of the sessionexec scan candidate. The
+// discovery and hit readers stay in the node; the ordering/filter/loop rules
+// live in the core.
+type searchCandidate = sessionexec.SearchCandidate
 
 // searchCandidateCache remembers, by a Claude transcript's path, size and modification time, the id, title, cwd
 // and eligibility a previous sessions.search scan already worked out for it (claudeCandidateAllowed,
@@ -95,7 +88,7 @@ func (n *Node) searchClaudeCandidates(ctx context.Context) []searchCandidate {
 		if cached, ok := searchCandidateCacheGet(p, st); ok {
 			seen[id] = true
 			if cached.eligible {
-				out = append(out, searchCandidate{id: id, harness: "claude", cwd: cached.cwd, title: cached.title, mtime: st.ModTime(), path: p})
+				out = append(out, searchCandidate{ID: id, Harness: "claude", Cwd: cached.cwd, Title: cached.title, Mtime: st.ModTime(), Path: p})
 			}
 			continue
 		}
@@ -111,7 +104,7 @@ func (n *Node) searchClaudeCandidates(ctx context.Context) []searchCandidate {
 		seen[id] = true
 		if eligible {
 			n.setPath(id, p)
-			out = append(out, searchCandidate{id: id, harness: "claude", cwd: cwd, title: title, mtime: st.ModTime(), path: p})
+			out = append(out, searchCandidate{ID: id, Harness: "claude", Cwd: cwd, Title: title, Mtime: st.ModTime(), Path: p})
 		}
 	}
 	return out
@@ -119,7 +112,7 @@ func (n *Node) searchClaudeCandidates(ctx context.Context) []searchCandidate {
 
 // searchCodexCandidates lists every Codex (and compatible CLI) rollout thread this node would consider its own
 // Agent work (codexAgentEligible), one candidate per logical thread at its newest segment, with any older
-// continuation segments of the same thread kept for a search of their own (searchCandidate.olderCodexSegments).
+// continuation segments of the same thread kept for a search of their own (searchCandidate.OlderCodexSegments).
 func (n *Node) searchCodexCandidates(ctx context.Context) []searchCandidate {
 	keep := n.keptSessions()
 	var out []searchCandidate
@@ -157,7 +150,7 @@ func (n *Node) searchCodexCandidates(ctx context.Context) []searchCandidate {
 			for _, s := range list[1:] {
 				older = append(older, s.path)
 			}
-			out = append(out, searchCandidate{id: sid, harness: "codex", cwd: newest.cwd, mtime: newest.mtime, path: newest.path, olderCodexSegments: older})
+			out = append(out, searchCandidate{ID: sid, Harness: "codex", Cwd: newest.cwd, Mtime: newest.mtime, Path: newest.path, OlderCodexSegments: older})
 		}
 	}
 	return out
@@ -173,7 +166,7 @@ func (n *Node) searchCodexAppCandidates(ctx context.Context) []searchCandidate {
 			break
 		}
 		for _, c := range n.codexAppSearchCandidates(home, keep) {
-			out = append(out, searchCandidate{id: c.id, harness: "codex_app", cwd: c.cwd, title: c.title, mtime: c.updated, path: c.path})
+			out = append(out, searchCandidate{ID: c.id, Harness: "codex_app", Cwd: c.cwd, Title: c.title, Mtime: c.updated, Path: c.path})
 		}
 	}
 	return out
@@ -188,87 +181,45 @@ func (n *Node) searchCandidates(ctx context.Context) []searchCandidate {
 	out = append(out, n.searchClaudeCandidates(ctx)...)
 	out = append(out, n.searchCodexCandidates(ctx)...)
 	out = append(out, n.searchCodexAppCandidates(ctx)...)
-	sort.SliceStable(out, func(i, j int) bool { return out[i].mtime.After(out[j].mtime) })
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Mtime.After(out[j].Mtime) })
 	return out
 }
 
-// searchCandidateMatchesFilters reports whether c passes the request's project, harness and since filters. project
-// matches as a case-folded substring of the session's working directory (a convenience filter; the manager's own
-// `project:` operator, docs/plans/plan-session-search.md section 3, is a later PR's concern, not this node's).
+// searchCandidateMatchesFilters is the node-facing name of the core filter; kept for the wiring and tests.
 func searchCandidateMatchesFilters(c searchCandidate, project, harness string, since time.Time) bool {
-	if harness != "" && c.harness != harness {
-		return false
-	}
-	if project != "" && !strings.Contains(strings.ToLower(c.cwd), strings.ToLower(project)) {
-		return false
-	}
-	if !since.IsZero() && c.mtime.Before(since) {
-		return false
-	}
-	return true
+	return sessionexec.CandidateMatchesFilters(c, project, harness, since)
+}
+
+// sessionSearchSource adapts the node's discovery, codex_app materialization
+// and hit reading to the sessionexec scan engine. The prefilter is built once
+// per scan, exactly as the old scan built it once for every candidate.
+type sessionSearchSource struct {
+	n  *Node
+	pf *sessionsearch.Prefilter
+}
+
+func (s sessionSearchSource) Candidates(ctx context.Context) []sessionexec.SearchCandidate {
+	return s.n.searchCandidates(ctx)
+}
+
+func (s sessionSearchSource) CodexAppFile(ctx context.Context, id string) (string, bool, bool) {
+	return s.n.codexAppSearchFile(ctx, id)
+}
+
+func (s sessionSearchSource) Hits(ctx context.Context, c sessionexec.SearchCandidate, words []string, includeTools bool) (devicewire.SearchSession, int, bool, bool) {
+	return s.n.searchCandidateHits(ctx, c, words, s.pf, includeTools)
 }
 
 // sessionsSearchScan is sessions.search's only backend today ("scan", docs/plans/plan-session-search.md section
 // 2): ctx carries the request's budget and this node's single-flight cancellation (sessions_search.go); words are
-// the already-folded query (searchtext.Words). It returns at most limit sessions with hits, newest hit first,
-// each capped to searchMaxHitsPerSession hits and the whole answer to searchResultCap bytes of snippet text.
+// the already-folded query (searchtext.Words). The bounded loop, filters and truncation live in sessionexec.Scan;
+// this node supplies discovery and transcript reads.
 func (n *Node) sessionsSearchScan(ctx context.Context, words []string, p devicewire.SessionsSearchParams, limit int) devicewire.SessionsSearchReply {
-	reply := devicewire.SessionsSearchReply{Backend: "scan"}
-	candidates := n.searchCandidates(ctx)
-	if ctx.Err() != nil {
-		reply.Partial = true // discovery itself ran out of budget before any candidate (possibly before any at all) was searched
-	}
-	usedBytes := 0
-	pf := sessionsearch.NewPrefilter(words)
-	for i := range candidates {
-		c := candidates[i]
-		if err := ctx.Err(); err != nil {
-			reply.Partial = true
-			break
-		}
-		if !searchCandidateMatchesFilters(c, p.Project, p.Harness, p.Since) {
-			continue
-		}
-		if c.harness == "codex_app" {
-			path, skip, ok := n.codexAppSearchFile(ctx, c.id)
-			if skip {
-				continue
-			}
-			if !ok || ctx.Err() != nil { // not searched, which is not the same as nothing found: say so
-				reply.Uncovered = addUncovered(reply.Uncovered, "codex_app")
-				continue
-			}
-			c.path = path
-		}
-		sess, hitBytes, sessionPartial, ok := n.searchCandidateHits(ctx, c, words, pf, p.IncludeTools)
-		reply.Partial = reply.Partial || sessionPartial // a session's own search cut short still makes the whole answer partial
-		reply.SearchedBackTo = c.mtime
-		if !ok {
-			continue
-		}
-		if usedBytes+hitBytes > searchResultCap {
-			reply.More = true
-			break
-		}
-		usedBytes += hitBytes
-		sess.Partial = sess.Partial || sessionPartial
-		reply.Sessions = append(reply.Sessions, sess)
-		if len(reply.Sessions) >= limit {
-			if i+1 < len(candidates) {
-				reply.More = true
-			}
-			break
-		}
-	}
-	return reply
+	return sessionexec.Scan(ctx, sessionSearchSource{n: n, pf: sessionsearch.NewPrefilter(words)}, words, p, limit)
 }
 
 func addUncovered(m map[string]int, program string) map[string]int {
-	if m == nil {
-		m = map[string]int{}
-	}
-	m[program]++
-	return m
+	return sessionexec.AddUncovered(m, program)
 }
 
 // searchCandidateHits searches one candidate's newest file, and (for a continued Codex thread) its older
@@ -276,11 +227,11 @@ func addUncovered(m map[string]int, program string) map[string]int {
 // (the caller's own size cap, sessions_search.go), and partial is true when ctx ended before every older segment
 // of a continued Codex thread was searched.
 func (n *Node) searchCandidateHits(ctx context.Context, c searchCandidate, words []string, pf *sessionsearch.Prefilter, includeTools bool) (sess devicewire.SearchSession, hitBytes int, partial bool, ok bool) {
-	sess = devicewire.SearchSession{SessionID: wireids.SessionID(c.id), Harness: c.harness, Cwd: c.cwd, Title: c.title, UpdatedAt: c.mtime}
+	sess = devicewire.SearchSession{SessionID: wireids.SessionID(c.ID), Harness: c.Harness, Cwd: c.Cwd, Title: c.Title, UpdatedAt: c.Mtime}
 	moreHits := 0
-	if c.path != "" {
-		if sessionsearch.FileMayMatch(ctx, c.path, pf) {
-			f, items, err := n.searchTranscript(c.id, c.path)
+	if c.Path != "" {
+		if sessionsearch.FileMayMatch(ctx, c.Path, pf) {
+			f, items, err := n.searchTranscript(c.ID, c.Path)
 			if err == nil {
 				hits, more, n := searchItemsForHits(f, items, words, includeTools, searchMaxHitsPerSession-len(sess.Hits))
 				sess.Hits = append(sess.Hits, hits...)
@@ -291,7 +242,7 @@ func (n *Node) searchCandidateHits(ctx context.Context, c searchCandidate, words
 			return devicewire.SearchSession{}, 0, true, false
 		}
 	}
-	for _, old := range c.olderCodexSegments {
+	for _, old := range c.OlderCodexSegments {
 		if err := ctx.Err(); err != nil {
 			partial = true
 			break
@@ -346,41 +297,8 @@ func (n *Node) searchTranscript(id, path string) (*transcript.File, []proto.Item
 	return f, items, nil
 }
 
-// searchItemsForHits matches words against items, the visible items read from f (newest first), through
-// sessionsearch.ItemText and sessionsearch.HitFor (sessions_search_snippet.go): a candidate item whose text was cut
-// (proto.Item.FullSize) is read whole with f.Full before it is matched, redacted or clipped, and dropped with no hit
-// at all if that fails (the line changed since the page was read). It returns at most max hits, how many further
-// matching items it found beyond that, and the total byte length of the snippets returned.
+// searchItemsForHits is the node-facing name of the sessionexec hit matcher; the
+// matching/redaction rules live in the core and are exercised there.
 func searchItemsForHits(f *transcript.File, items []proto.Item, words []string, includeTools bool, max int) (hits []devicewire.SearchHit, more, totalBytes int) {
-	for i := len(items) - 1; i >= 0; i-- {
-		it := items[i]
-		text, role, ok := sessionsearch.ItemText(it, includeTools)
-		if !ok {
-			continue
-		}
-		if !searchtext.Matches(text, words) {
-			continue
-		}
-		if it.FullSize > 0 {
-			full, err := f.Full(it.ID)
-			if err != nil {
-				continue // the line changed since the page copy was read: no hit, never a stale one
-			}
-			text, role, ok = sessionsearch.ItemText(full, includeTools)
-			if !ok || !searchtext.Matches(text, words) {
-				continue
-			}
-		}
-		if len(hits) >= max {
-			more++
-			continue
-		}
-		snippet, ranges, ok := sessionsearch.HitFor(text, words)
-		if !ok {
-			continue
-		}
-		hits = append(hits, devicewire.SearchHit{ItemID: devicewire.SearchItemID(it.ID), Seq: it.Seq, Role: devicewire.SearchHitRole(role), TS: it.TS, Snippet: snippet, Ranges: ranges})
-		totalBytes += len(snippet)
-	}
-	return hits, more, totalBytes
+	return sessionexec.SearchItemsForHits(f, items, words, includeTools, max)
 }

@@ -893,3 +893,22 @@ func TestClientConcurrentCallsAndEventsRace(t *testing.T) {
 		t.Fatalf("client still reports connected/ready after Close")
 	}
 }
+
+func TestCheckIdleRequiresAnExplicitDriverHandler(t *testing.T) {
+	cfg := Config{Runtime: "toy", Caps: HelloCaps{CheckIdle: true}}
+	old, err := NewClient(cfg)
+	if err != nil || old.buildHelloRequest().Caps.CheckIdle {
+		t.Fatalf("advertised without a handler: %v", err)
+	}
+	cfg.Handlers = map[string]RequestHandler{
+		MethodRuntimeCheckIdle: func(context.Context, string, json.RawMessage) (any, error) { return map[string]bool{"idle": true}, nil },
+	}
+	c, err := NewClient(cfg)
+	if err != nil || !c.buildHelloRequest().Caps.CheckIdle {
+		t.Fatalf("failed to advertise: %v", err)
+	}
+	out, err := c.handleRequest(t.Context(), MethodRuntimeCheckIdle, nil)
+	if err != nil || !reflect.DeepEqual(out, map[string]bool{"idle": true}) {
+		t.Fatalf("reply=%v err=%v", out, err)
+	}
+}

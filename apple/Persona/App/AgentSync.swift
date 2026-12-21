@@ -230,14 +230,14 @@ final class AgentSync {
         lastCatchUp[key] = .now
         catchingUp.insert(key)
         let sent = revReads[key]?.sending ?? 0 // a move heard while this read is on its way is asked about again
-        ChatTrace.shared.note(key, "catch up: no items after covered=\(store.covered)")
+        ChatTrace.shared.note(key, "catch up: no items after covered=\(store.stableCovered)")
         Task {
             do {
                 // Not asked again for this write once one page held all of it: the write may have added no line. After
-                // more pages (`fill`, `reload`, which keep their failures to themselves) the next look asks once more.
-                let gap = try await Self.pullInto(store, key, api, model: model)
-                revReads[key, default: .init()].answered(sent)
-                if gap == .none { caughtUpFor[key] = updatedAt }
+                // more pages (`fill`, `reload`, which keep their failures to themselves) or a degraded fallback page,
+                // the next look asks once more.
+                let result = try await Self.pullInto(store, key, api, model: model)
+                recordStallCatchUpResult(result, key: key, sent: sent, updatedAt: updatedAt)
             } catch is CancellationError {
                 // Its last visible owner left; the next subscription owns missed-sequence replay.
             } catch {
@@ -247,6 +247,28 @@ final class AgentSync {
             checkStall(key) // a newer write meanwhile, or a failure: when to ask again
         }
     }
+
+    private func recordStallCatchUpResult(_ result: (gap: ChatStore.Gap, fallback: Bool), key: SessionKey, sent: Int, updatedAt: Date?) {
+        guard !result.fallback else { return }
+        revReads[key, default: .init()].answered(sent)
+        if result.gap == .none { caughtUpFor[key] = updatedAt }
+    }
+
+    #if DEBUG
+    /// Tests only: drives one visible-chat stall pull directly without waiting for `staleQuiet`, returning whether
+    /// `revReads` remains unread and whether `caughtUpFor` was stamped.
+    func catchUpVisibleForTests(_ key: SessionKey) async throws -> (revUnread: Bool, caughtUpFor: Date?) {
+        let model = self.model()
+        guard let store = model.existingChat(key), let api = model.api(key.group) else {
+            return (revReads[key]?.unread ?? false, caughtUpFor[key])
+        }
+        let updatedAt = model.latest(key)?.updatedAt
+        let sent = revReads[key]?.sending ?? 0
+        let result = try await Self.pullInto(store, key, api, model: model)
+        recordStallCatchUpResult(result, key: key, sent: sent, updatedAt: updatedAt)
+        return (revReads[key]?.unread ?? false, caughtUpFor[key])
+    }
+    #endif
 
     /// Looks at a chat on screen again at `date`: one wait per chat, the earliest wins.
     private func lookAgain(_ key: SessionKey, at date: Date) {
@@ -334,8 +356,8 @@ final class AgentSync {
         guard let api = model.api(key.group) else { return .failed(refused: false) }
 
         do {
-            try await pullToDisk(key, api, cacheFolder: model.stateFolder)
-            return .pulled
+            let synced = try await pullToDisk(key, api, cacheFolder: model.stateFolder, foldBackground: model.requestsBackgroundFolds(key))
+            return synced ? .pulled : .skipped
         } catch let error where Task.isCancelled || error.isCancellation {
             return .stopped
         } catch let e as APIError {
@@ -345,69 +367,133 @@ final class AgentSync {
         }
     }
 
-    /// A store in memory: what came after its `covered` goes into it (filling a hole, or starting over, when the batch
-    /// says so). Returns what the first batch left to do.
+    /// A store in memory: what came after its `stableCovered` goes into it (filling a hole, or starting over, when the
+    /// batch says so). Returns what the first batch left to do and whether it was a degraded fallback snapshot.
     @discardableResult
-    private static func pullInto(_ store: ChatStore, _ key: SessionKey, _ api: APIClient, model: AppModel) async throws -> ChatStore.Gap {
+    private static func pullInto(_ store: ChatStore, _ key: SessionKey, _ api: APIClient, model: AppModel) async throws -> (gap: ChatStore.Gap, fallback: Bool) {
         // Queued work and every follow-up page share the same visibility and store-identity fence.
         let shouldApply: @MainActor () -> Bool = { model.isSubscribed(key) && model.existingChat(key) === store }
         guard shouldApply() else { throw CancellationError() }
-        let r = try await api.items(key, afterSeq: store.covered)
+        let afterSeq = store.stableCovered
+        #if DEBUG && os(iOS)
+        ProductionContinuityShadow.shared.recordAfterCursor(afterSeq, for: store)
+        #endif
+        let r = try await api.items(key, afterSeq: afterSeq)
         guard shouldApply() else { throw CancellationError() }
-        let gap = model.applyPrefetch(store, items: r.items, span: r.span, moreAfter: r.moreAfter == true)
+        let coveredBefore = store.covered
+        let moreAfter = r.moreAfter == true
+        let isFallback = r.fallback == true
+        let contiguousMore = moreAfter && r.span.from.map { $0 <= coveredBefore } == true
+        let gap = model.applyPrefetch(store, items: r.items, span: r.span, moreAfter: moreAfter, fallback: isFallback)
+        var sawFallback = isFallback
         switch gap {
         case .none: break
-        case .fill: await model.fill(key, shouldApply: shouldApply)
-        case .reload: await model.reload(key, shouldApply: shouldApply)
+        case .fill:
+            let nextAfter: Int?
+            if contiguousMore, let to = r.span.to {
+                if store.committedToSeq != nil {
+                    nextAfter = to > afterSeq ? to : store.stableCovered
+                } else {
+                    nextAfter = max(to, store.stableCovered)
+                }
+            } else {
+                nextAfter = nil
+            }
+            if await model.fillCheckingFallback(key, startingAfter: nextAfter, shouldApply: shouldApply) {
+                sawFallback = true
+            }
+        case .reload:
+            if await model.reloadCheckingFallback(key, shouldApply: shouldApply) {
+                sawFallback = true
+            }
         }
-        return gap
+        return (gap, sawFallback)
+    }
+
+    private nonisolated enum DiskLatestOutcome: Sendable {
+        case unchanged
+        case remove
+        case save(ChatCache.Snapshot)
     }
 
     /// No store in memory: update the disk cache the chat will open from (decoding and writing off the main thread).
     /// What comes after the cache's `covered` is added when it continues it; anything else (a capped catch-up, a
     /// replaced transcript) writes the latest page instead. Not cancelled once it writes: a file is never left half done.
-    private func pullToDisk(_ key: SessionKey, _ api: APIClient, cacheFolder: URL?) async throws {
-        let cached = await withCheckedContinuation { continuation in
-            CacheWrites.enqueue { continuation.resume(returning: ChatCache.load(key, in: cacheFolder)) }
+    /// Returns `false` when the hub serves a degraded fallback page that must neither overwrite disk cache nor advance `synced`.
+    private func pullToDisk(_ key: SessionKey, _ api: APIClient, cacheFolder: URL?, foldBackground: Bool) async throws -> Bool {
+        let (cached, hasFile) = await withCheckedContinuation { continuation in
+            CacheWrites.enqueue {
+                let entry = ChatCache.load(key, in: cacheFolder)
+                let exists = entry != nil || ChatCache.hasCacheFile(key, in: cacheFolder)
+                continuation.resume(returning: (entry, exists))
+            }
         }
         try checkDiskPull(key, api)
         if let cached, let covered = cached.covered ?? cached.items.last?.seq {
             let r = try await api.items(key, afterSeq: covered)
+            guard r.fallback != true else { return false }
             let sameFile = r.clearFloorSeq == cached.clearFloorSeq &&
                 (r.history == nil || cached.history == nil || r.history == cached.history)
             if sameFile && r.moreAfter != true && (r.fromSeq ?? covered) <= covered {
-                if r.items.isEmpty && r.toSeq == nil { return }
+                if r.items.isEmpty && r.toSeq == nil && r.committedToSeq == nil { return true }
                 let snapshot = await Task.detached(priority: .utility) {
                     () -> (items: [Item], hasMore: Bool, history: String?, covered: Int)? in
                     let have = Set(cached.items.map(\.id))
                     let all = ChatStore.ordered(cached.items + ChatStore.withImageRefs(r.items, key).filter { !have.contains($0.id) })
-                    let tail = ChatCache.tail(all, turns: 2)
-                    let hasMore = cached.hasMore || tail.count < all.count
-                    let history = r.history ?? cached.history
-                    // With nothing new to show the next read can safely replay from the saved cursor.
-                    guard !Self.unchanged(cached, items: tail, hasMore: hasMore, history: history) else { return nil }
-                    return (tail, hasMore, history, max(covered, r.toSeq ?? all.last?.seq ?? covered))
+                    let rawCovered = max(covered, r.toSeq ?? all.last?.seq ?? covered)
+                    let committed = ChatCache.committedSnapshot(
+                        items: all, hasMore: cached.hasMore, history: r.history ?? cached.history,
+                        covered: rawCovered, committedToSeq: r.committedToSeq, clearFloorSeq: cached.clearFloorSeq
+                    )
+                    let window = ChatCache.continuousWindow(committed.items)
+                    let hasMore = committed.hasMore || window.trimmed || window.items.count < committed.items.count
+                    let nextCovered = committed.covered ?? rawCovered
+                    // With nothing new to show and no cursor pullback, the next read can safely replay from disk.
+                    guard !Self.unchanged(cached, items: window.items, hasMore: hasMore, history: committed.history,
+                                          covered: nextCovered, allowForwardCoveredSkip: true) else { return nil }
+                    return (window.items, hasMore, committed.history, nextCovered)
                 }.value
                 try checkDiskPull(key, api)
-                guard let snapshot else { return }
+                guard let snapshot else { return true }
                 ChatCache.queueSave(key, items: snapshot.items, hasMore: snapshot.hasMore, history: snapshot.history,
-                                    covered: snapshot.covered, clearFloorSeq: cached.clearFloorSeq, in: cacheFolder, trimsTail: false)
+                                    covered: snapshot.covered, clearFloorSeq: cached.clearFloorSeq, in: cacheFolder)
                 await CacheWrites.drain()
-                return
+                return true
             }
         }
-        let page = try await api.items(key, beforeSeq: nil)
-        let items = await Task.detached(priority: .utility) { () -> [Item]? in
+        let page = try await api.items(key, beforeSeq: nil, foldBackground: foldBackground)
+        guard page.fallback != true else { return false }
+        let outcome = await Task.detached(priority: .utility) { () -> DiskLatestOutcome in
             let items = ChatStore.withImageRefs(page.items, key)
-            guard !items.isEmpty || page.clearFloorSeq != nil else { return nil }
-            if let cached, cached.clearFloorSeq == page.clearFloorSeq, Self.unchanged(cached, items: items, hasMore: page.hasMore, history: page.history) { return nil }
-            return items
+            let committed = ChatCache.committedSnapshot(
+                items: items, hasMore: page.hasMore, history: page.history,
+                covered: page.toSeq, committedToSeq: page.committedToSeq,
+                clearFloorSeq: page.clearFloorSeq
+            )
+            guard !committed.items.isEmpty || committed.clearFloorSeq != nil else {
+                return hasFile ? .remove : .unchanged
+            }
+            if let cached, cached.clearFloorSeq == committed.clearFloorSeq,
+               Self.unchanged(cached, items: committed.items, hasMore: committed.hasMore, history: committed.history,
+                              covered: committed.covered, allowForwardCoveredSkip: false) {
+                return .unchanged
+            }
+            return .save(committed)
         }.value
         try checkDiskPull(key, api)
-        guard let items else { return }
-        ChatCache.queueSave(key, items: items, hasMore: page.hasMore, history: page.history, covered: page.toSeq,
-                            clearFloorSeq: page.clearFloorSeq, in: cacheFolder, trimsTail: false)
-        await CacheWrites.drain()
+        switch outcome {
+        case .unchanged:
+            return true
+        case .remove:
+            ChatCache.queueRemoval(group: key.group, key: key, in: cacheFolder)
+            await CacheWrites.drain()
+            return true
+        case .save(let snapshot):
+            ChatCache.queueSave(key, items: snapshot.items, hasMore: snapshot.hasMore, history: snapshot.history, covered: snapshot.covered,
+                                clearFloorSeq: snapshot.clearFloorSeq, in: cacheFolder)
+            await CacheWrites.drain()
+            return true
+        }
     }
 
     private func checkDiskPull(_ key: SessionKey, _ api: APIClient) throws {
@@ -417,8 +503,16 @@ final class AgentSync {
 
     /// What the chat would show from the cache is what it shows already (#10582): a pull whose lines were all there, or
     /// none of whose lines show, rewrote the whole file (a working agent's last two turns, 120–175 KB) for nothing.
-    private nonisolated static func unchanged(_ cached: (items: [Item], hasMore: Bool, history: String?, covered: Int?, clearFloorSeq: Int?),
-                                              items: [Item], hasMore: Bool, history: String?) -> Bool {
-        cached.hasMore == hasMore && cached.history == history && cached.items == items
+    /// Incremental pulls still skip strictly forward `covered` advances with identical visible items, while any
+    /// watermark pullback (`covered < cached.covered`) or authoritative latest-page `covered` change always writes.
+    private nonisolated static func unchanged(
+        _ cached: (items: [Item], hasMore: Bool, history: String?, covered: Int?, clearFloorSeq: Int?),
+        items: [Item], hasMore: Bool, history: String?, covered: Int?, allowForwardCoveredSkip: Bool
+    ) -> Bool {
+        guard cached.hasMore == hasMore && cached.history == history && cached.items == items else { return false }
+        if allowForwardCoveredSkip, let oldCovered = cached.covered, let newCovered = covered {
+            return oldCovered <= newCovered
+        }
+        return cached.covered == covered
     }
 }

@@ -19,7 +19,8 @@ import { cleanSetup, followDefaultRow, type PanelConfig, type PanelModel, type P
 import { canSwitchModel, isCurrentModel, modelBusy, sessionLauncher, stoppedClaudeModes } from "./model-switch";
 import { launcherTitle } from "./provider-titles";
 import { modelQuotaReason } from "./quota";
-import { currentModelRow, defaultRunsName, engineSwitchable, modelLabel, pendingEngine, sessionDisplayModel, sessionEngine, sessionSwitches, type ModelList } from "./session-models";
+import { currentModelRow, defaultRunsName, modelLabel, pendingEngine, sessionDisplayModel, sessionEngine, sessionSwitches, type ModelList } from "./session-models";
+import { engineSwitchable } from "./session-model-more";
 import { speedId, speedOptions, speedTier } from "./session-speed";
 import type { Launcher, Session } from "./types";
 
@@ -77,7 +78,7 @@ export const LAUNCHER_SWITCH_FEATURE = "launcher_switch";
 export interface PanelOptions {
   /** The hub has LAUNCHER_SWITCH_FEATURE. */
   switching?: boolean;
-  /** The hub has ENGINE_SWITCH_FEATURE (lib/session-models.ts). */
+  /** The hub has ENGINE_SWITCH_FEATURE (lib/session-model-more.ts). */
   engineSwitch?: boolean;
   /** The engine each launcher runs, as the panel's providers say (a pick from a list not read yet still knows it). */
   engineOf?: (launcher: string) => string | undefined;

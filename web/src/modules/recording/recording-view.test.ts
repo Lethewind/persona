@@ -87,6 +87,12 @@ describe("recordingView", () => {
     ])!;
     expect(v.lines.map((l) => l.text)).toEqual(["Who owns the regression test?", "Bo owns the regression test."]);
   });
+  it("ignores midnight placeholders on date-only minutes", () => {
+    const meta = { date_only: "2026-12-10", started_at: "2026-12-10T00:00:00Z" };
+    const view = recordingView("recordings", meta, [{ start: 23, end: 24, text: "Example" }])!;
+    expect(view.startedAt).toBeUndefined();
+    expect(view.lines[0].clock).toBe("0:23");
+  });
   it("falls back to offsets without a start", () => {
     expect(recordingView("recordings", { complete: true }, [{ start: 3723, end: 3730, text: "x" }])!.lines[0].clock).toBe("1:02:03");
   });

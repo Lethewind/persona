@@ -16,7 +16,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/exttools"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
-	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -391,7 +390,7 @@ func TestDiscoverPageRoutineIdentityFailureIsNotCacheable(t *testing.T) {
 	identityErr := sessionauth.PageRoutineUnavailable("identity_read", errors.New("identity unavailable"))
 	tools := []proto.Tool{
 		{Name: "a", Description: "first", InputSchema: json.RawMessage(`{"type":"object"}`)},
-		{Name: views.PageToolName, Description: "dashboard", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		{Name: sessionauth.PageToolName, Description: "dashboard", InputSchema: json.RawMessage(`{"type":"object"}`)},
 		{Name: "notify_user", Description: "notify", InputSchema: json.RawMessage(`{"type":"object"}`)},
 	}
 	for _, stage := range []string{"listing", "cursor"} {

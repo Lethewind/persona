@@ -54,10 +54,13 @@ func requireNoUnresolvedConversationInput(ctx context.Context, tx pgx.Tx, machin
 // Also repairs rows claimed by an old binary during a rolling upgrade. This uses
 // committed historical activation evidence only, never the current active target.
 func (d *DB) ConversationUnresolvedInput(ctx context.Context, machine, session string) (*ConversationInput, error) {
-	_, err := d.pool.Exec(ctx, `UPDATE conversation_inputs i SET dispatch_segment=s.id,dispatch_machine=s.machine_id,dispatch_session=s.session_id,dispatch_epoch=i.epoch
+	err := d.fencedWrite(ctx, "logical_conversations", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `UPDATE conversation_inputs i SET dispatch_segment=s.id,dispatch_machine=s.machine_id,dispatch_session=s.session_id,dispatch_epoch=i.epoch
  FROM conversation_segments s WHERE i.logical_machine=$1 AND i.logical_session=$2 AND i.state IN ('sending','in_doubt') AND i.dispatch_epoch=0
  AND s.logical_machine=i.logical_machine AND s.logical_session=i.logical_session
  AND ((i.epoch=1 AND s.ordinal=1) OR EXISTS(SELECT 1 FROM conversation_switches w WHERE w.logical_machine=i.logical_machine AND w.logical_session=i.logical_session AND w.expected_epoch+1=i.epoch AND w.target_segment=s.id AND w.phase IN ('active','accepted')))`, machine, session)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}

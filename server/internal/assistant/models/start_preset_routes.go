@@ -49,7 +49,7 @@ func (c *Component) MachinePresets(ctx context.Context, machine, host string) ([
 	_, tiers := c.PickerTiers(ctx, machine, launchers)
 	out := make([]WorkerPreset, 0, len(tiers))
 	for _, t := range tiers {
-		_, unavailable := c.LauncherUnusable(ctx, machine, t.Launcher)
+		_, unavailable := c.LauncherUnusableFor(ctx, machine, t.Launcher, cmp.Or(t.ResolvedModel, t.Model))
 		out = append(out, WorkerPreset{
 			Name: t.Name, Launcher: t.Launcher, Model: t.Model, ResolvedModel: t.ResolvedModel,
 			Effort: t.Effort, ResolvedEffort: t.ResolvedEffort, Speed: t.Speed, FallbackModels: t.FallbackModels,

@@ -19,6 +19,26 @@ const MaxAttempts = 3
 
 var ErrUnsupported = errors.New("goal sync is unsupported by this node")
 
+// ErrFinal marks a failed attempt that no later attempt can change, such as one that found the Agent's terminal ended
+// (#35534). An attempt returns it through Final.
+var ErrFinal = errors.New("no later attempt can change this failure")
+
+// Final marks a failed attempt's err as ErrFinal: the episode ends at that attempt and alerts at once, instead of
+// waiting for the same answer on the next ones. The error keeps err's text, which the episode stores as its last error.
+func Final(err error) error {
+	if err == nil {
+		return nil
+	}
+	return finalError{err}
+}
+
+// finalError is an attempt's error marked by Final.
+type finalError struct{ err error }
+
+func (e finalError) Error() string        { return e.err.Error() }
+func (e finalError) Unwrap() error        { return e.err }
+func (e finalError) Is(target error) bool { return target == ErrFinal }
+
 // Result and State are storage records owned by the wire contract package.
 type (
 	Result = assistantwire.CodexWakeResult
@@ -41,7 +61,8 @@ type FenceStore interface {
 	SetCodexWakeFence(ctx context.Context, machine, session, generation string, expires time.Time) error
 }
 
-// Attempt performs one node resume. attempt is one-based. Return ErrUnsupported for an old node.
+// Attempt performs one node resume. attempt is one-based. Return ErrUnsupported for an old node, and a failure no later
+// attempt can change through Final.
 type Attempt func(context.Context, int) error
 
 // Terminal receives a newly exhausted episode so the adapter can alert the supervisor once.
@@ -325,7 +346,8 @@ func TerminalError(state State) error {
 }
 
 // Recover runs the remaining attempts for one wake episode and returns its terminal result. Every attempt is
-// persisted before its RPC, so a later manager continues the same budget after cancellation or restart.
+// persisted before its RPC, so a later manager continues the same budget after cancellation or restart. A Final
+// failure ends the episode at the attempt that returned it.
 func (b *Book) Recover(ctx context.Context, store Store, k Key, generation string, wait time.Duration, attempt Attempt) (Result, error) {
 	return b.RecoverLive(ctx, store, k, generation, wait, false, attempt)
 }
@@ -381,7 +403,7 @@ func (b *Book) RecoverLive(ctx context.Context, store Store, k Key, generation s
 			state.Done, state.LastError, state.Alerted = true, "", true
 		default:
 			state.LastError = assistantwire.GoalSyncError(callErr.Error())
-			if state.Attempts >= MaxAttempts {
+			if state.Attempts >= MaxAttempts || errors.Is(callErr, ErrFinal) {
 				state.Done = true
 			}
 		}

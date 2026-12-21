@@ -202,7 +202,7 @@
     },
     {
       "name": "task_failure_secondary",
-      "value": "#62FFFFFF"
+      "value": "#99FFFFFF"
     },
     {
       "name": "phone_readiness_surface",
@@ -254,7 +254,7 @@
     },
     {
       "name": "decision_header_secondary",
-      "value": "#78FFFFFF"
+      "value": "#9EFFFFFF"
     },
     {
       "name": "decision_header_chip",
@@ -402,7 +402,7 @@
     },
     {
       "name": "persona_secondary_glass_ink",
-      "value": "#80FFFFFF"
+      "value": "#A6FFFFFF"
     },
     {
       "name": "persona_surface_transparent",

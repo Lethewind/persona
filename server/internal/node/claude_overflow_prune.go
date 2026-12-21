@@ -1,20 +1,11 @@
 package node
 
 import (
-	"os"
-
 	"github.com/nwverse/persona/server/internal/agentexec/claude"
 )
 
-// The pure transcript-pruning core lives in agentexec/claude; these wrappers
-// preserve the node package's unexported entry points used by the node tests.
-func hasTrailingClaudeContextOverflowFile(path string) bool {
-	return claude.HasTrailingClaudeContextOverflowFile(path)
-}
-
-func pruneClaudeContextOverflowFile(path string) (pruned bool, hasCleanTurns bool, err error) {
-	return claude.PruneClaudeContextOverflowFile(path)
-}
+// The pure transcript-pruning core lives in agentexec/claude; this file keeps
+// the Node heal orchestration (cache invalidation, open-elsewhere guard).
 
 // transcriptHasTrailingClaudeContextOverflow reports whether conversation id's transcript currently ends on a
 // trailing synthetic context-overflow turn. The warm compact path uses it to decide whether to stop the poisoned
@@ -27,7 +18,7 @@ func (n *Node) transcriptHasTrailingClaudeContextOverflow(id string) bool {
 	if path == "" {
 		return false
 	}
-	return hasTrailingClaudeContextOverflowFile(path)
+	return claude.HasTrailingClaudeContextOverflowFile(path)
 }
 
 // healClaudeContextOverflowTranscript prunes a trailing context-overflow turn from conversation id's transcript
@@ -47,7 +38,7 @@ func (n *Node) healClaudeContextOverflowTranscript(id string) (pruned bool, hasC
 	if _, _, ok := n.claudeOpenElsewhere(id); ok {
 		return false, true // the CLI that has it open writes the same file
 	}
-	pruned, hasCleanTurns, err := pruneClaudeContextOverflowFile(path)
+	pruned, hasCleanTurns, err := claude.PruneClaudeContextOverflowFile(path)
 	if err != nil {
 		n.logf("claude %s: could not prune a context-overflow turn from the transcript: %v", short(id), err)
 		return false, hasCleanTurns
@@ -68,9 +59,3 @@ func (n *Node) healClaudeContextOverflowTranscript(id string) (pruned bool, hasC
 }
 
 const overflowBackupSuffix = claude.OverflowBackupSuffix
-
-func isLocalCommandRecord(text string) bool { return claude.IsLocalCommandRecord(text) }
-
-func backupOverflowFile(f *os.File, path string) error {
-	return claude.BackupOverflowFile(f, path)
-}

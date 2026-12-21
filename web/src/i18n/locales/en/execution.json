@@ -121,6 +121,7 @@
   "ext_source_meta_ver": "Synced by extension {extension} · v{version}",
   "ext_degraded_detail": "Extension {extension} is unavailable ({reason}). Models keep serving from the last verified snapshot.",
   "ext_sync": "Sync now",
+  "ext_manage_in_extension": "Extension details",
   "ext_retry_sync": "Retry sync",
   "ext_detach": "Switch to manual",
   "ext_synced": "Synced with extension",

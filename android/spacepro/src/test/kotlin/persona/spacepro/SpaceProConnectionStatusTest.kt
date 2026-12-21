@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -14,89 +15,120 @@ import persona.core.contracts.api.HubCompat
 import persona.core.hub.HubError
 import persona.core.hub.HubFailure
 import persona.spacepro.state.SpatialAppController
+import persona.spacepro.ui.SpatialConnectionRecoveryAction
 import persona.spacepro.ui.SpatialConnectionTone
 import persona.spacepro.ui.SpatialPalettes
+import persona.spacepro.ui.bannerGuidanceColor
+import persona.spacepro.ui.bannerSurfaceColor
+import persona.spacepro.ui.bannerTitleColor
 import persona.spacepro.ui.coreOrHubErrorRes
 import persona.spacepro.ui.dotColor
 import persona.spacepro.ui.labelColor
+import persona.spacepro.ui.labelRes
 import persona.spacepro.ui.spatialPresentation
 
 class SpaceProConnectionStatusTest {
     @Test
-    fun fiveConnectionStatesMapToDistinctTonesBadgesAndGuidance() {
+    fun allNineConnectionStatesMapToDistinctBadgesStatusesGuidanceAndActions() {
         val online = ConnectionState.Online.spatialPresentation()
         assertEquals(SpatialConnectionTone.Online, online.tone)
         assertEquals(R.string.spacepro_hub_live_connected, online.badgeRes)
         assertEquals(R.string.spacepro_hub_live_connected, online.statusRes)
         assertNull(online.guidanceRes)
-        assertFalse(online.isCompatibilityBlocked)
+        assertEquals(SpatialConnectionRecoveryAction.None, online.recoveryAction)
+        assertFalse(online.showsRecoveryBanner)
 
         val connecting = ConnectionState.Connecting.spatialPresentation()
         assertEquals(SpatialConnectionTone.Connecting, connecting.tone)
         assertEquals(R.string.spacepro_connecting_badge, connecting.badgeRes)
         assertEquals(R.string.spacepro_connecting_badge, connecting.statusRes)
         assertNull(connecting.guidanceRes)
-        assertFalse(connecting.isCompatibilityBlocked)
+        assertEquals(SpatialConnectionRecoveryAction.None, connecting.recoveryAction)
+        assertFalse(connecting.showsRecoveryBanner)
 
-        val offline = ConnectionState.WaitingForNetwork.spatialPresentation()
-        assertEquals(SpatialConnectionTone.Offline, offline.tone)
-        assertEquals(R.string.spacepro_offline_badge, offline.badgeRes)
-        assertEquals(R.string.spacepro_sessions_offline, offline.statusRes)
-        assertNull(offline.guidanceRes)
-        assertFalse(offline.isCompatibilityBlocked)
+        val updating = ConnectionState.Updating.spatialPresentation()
+        assertEquals(SpatialConnectionTone.Connecting, updating.tone)
+        assertEquals(R.string.spacepro_connection_updating_badge, updating.badgeRes)
+        assertEquals(R.string.spacepro_connection_updating_status, updating.statusRes)
+        assertNull(updating.guidanceRes)
+        assertEquals(SpatialConnectionRecoveryAction.None, updating.recoveryAction)
+        assertFalse(updating.showsRecoveryBanner)
+
+        val waiting = ConnectionState.WaitingForNetwork.spatialPresentation()
+        assertEquals(SpatialConnectionTone.Offline, waiting.tone)
+        assertEquals(R.string.spacepro_connection_waiting_network_badge, waiting.badgeRes)
+        assertEquals(R.string.spacepro_connection_waiting_network_status, waiting.statusRes)
+        assertEquals(R.string.spacepro_connection_waiting_network_guidance, waiting.guidanceRes)
+        assertEquals(SpatialConnectionRecoveryAction.OpenNetworkSettings, waiting.recoveryAction)
+        assertTrue(waiting.showsRecoveryBanner)
+
+        val localNet = ConnectionState.NeedsLocalNetworkPermission.spatialPresentation()
+        assertEquals(SpatialConnectionTone.Warning, localNet.tone)
+        assertEquals(R.string.spacepro_connection_local_network_badge, localNet.badgeRes)
+        assertEquals(R.string.spacepro_connection_local_network_status, localNet.statusRes)
+        assertEquals(R.string.spacepro_connection_local_network_guidance, localNet.guidanceRes)
+        assertEquals(SpatialConnectionRecoveryAction.OpenAppSettings, localNet.recoveryAction)
+        assertTrue(localNet.showsRecoveryBanner)
 
         val appTooOld = ConnectionState.AppTooOld.spatialPresentation()
         assertEquals(SpatialConnectionTone.Warning, appTooOld.tone)
         assertEquals(R.string.spacepro_connection_app_too_old, appTooOld.badgeRes)
         assertEquals(R.string.spacepro_connection_app_too_old, appTooOld.statusRes)
         assertEquals(R.string.spacepro_connection_app_too_old_guidance, appTooOld.guidanceRes)
-        assertTrue(appTooOld.isCompatibilityBlocked)
+        assertEquals(SpatialConnectionRecoveryAction.Reconnect, appTooOld.recoveryAction)
+        assertTrue(appTooOld.showsRecoveryBanner)
 
         val hubTooOld = ConnectionState.HubTooOld.spatialPresentation()
         assertEquals(SpatialConnectionTone.Warning, hubTooOld.tone)
         assertEquals(R.string.spacepro_connection_hub_too_old, hubTooOld.badgeRes)
         assertEquals(R.string.spacepro_connection_hub_too_old, hubTooOld.statusRes)
         assertEquals(R.string.spacepro_connection_hub_too_old_guidance, hubTooOld.guidanceRes)
-        assertTrue(hubTooOld.isCompatibilityBlocked)
+        assertEquals(SpatialConnectionRecoveryAction.Reconnect, hubTooOld.recoveryAction)
+        assertTrue(hubTooOld.showsRecoveryBanner)
 
-        assertNotEquals(appTooOld.badgeRes, offline.badgeRes)
-        assertNotEquals(hubTooOld.badgeRes, offline.badgeRes)
-        assertNotEquals(appTooOld.statusRes, offline.statusRes)
-        assertNotEquals(hubTooOld.statusRes, offline.statusRes)
-        assertNotEquals(appTooOld.badgeRes, hubTooOld.badgeRes)
-        assertNotEquals(appTooOld.guidanceRes, hubTooOld.guidanceRes)
-    }
+        val certMismatch = ConnectionState.CertificateMismatch.spatialPresentation()
+        assertEquals(SpatialConnectionTone.Warning, certMismatch.tone)
+        assertEquals(R.string.spacepro_connection_cert_mismatch_badge, certMismatch.badgeRes)
+        assertEquals(R.string.spacepro_connection_cert_mismatch_status, certMismatch.statusRes)
+        assertEquals(R.string.spacepro_connection_cert_mismatch_guidance, certMismatch.guidanceRes)
+        assertEquals(SpatialConnectionRecoveryAction.RepairConnection, certMismatch.recoveryAction)
+        assertTrue(certMismatch.showsRecoveryBanner)
 
-    @Test
-    fun otherNonOnlineStatesKeepExistingOfflinePresentation() {
-        val offlineStates = listOf(
-            ConnectionState.Updating,
-            ConnectionState.WaitingForNetwork,
-            ConnectionState.NeedsLocalNetworkPermission,
-            ConnectionState.CertificateMismatch,
-            ConnectionState.Revoked,
-        )
-        for (state in offlineStates) {
-            val presentation = state.spatialPresentation()
-            assertEquals("Expected Offline tone for $state", SpatialConnectionTone.Offline, presentation.tone)
-            assertEquals(R.string.spacepro_offline_badge, presentation.badgeRes)
-            assertEquals(R.string.spacepro_sessions_offline, presentation.statusRes)
-            assertNull(presentation.guidanceRes)
-            assertFalse(presentation.isCompatibilityBlocked)
-        }
+        val revoked = ConnectionState.Revoked.spatialPresentation()
+        assertEquals(SpatialConnectionTone.Warning, revoked.tone)
+        assertEquals(R.string.spacepro_connection_revoked_badge, revoked.badgeRes)
+        assertEquals(R.string.spacepro_connection_revoked_status, revoked.statusRes)
+        assertEquals(R.string.spacepro_connection_revoked_guidance, revoked.guidanceRes)
+        assertEquals(SpatialConnectionRecoveryAction.RepairConnection, revoked.recoveryAction)
+        assertTrue(revoked.showsRecoveryBanner)
+
+        val allPresentations = ConnectionState.entries.map { it.spatialPresentation() }
+        assertEquals(9, ConnectionState.entries.size)
         assertEquals(
-            ConnectionState.entries.toSet(),
-            (offlineStates + listOf(
-                ConnectionState.Online,
-                ConnectionState.Connecting,
-                ConnectionState.AppTooOld,
-                ConnectionState.HubTooOld,
-            )).toSet(),
+            "Every ConnectionState must map to a unique badge string",
+            ConnectionState.entries.size,
+            allPresentations.map { it.badgeRes }.toSet().size,
         )
+        assertEquals(
+            "Every ConnectionState must map to a unique status string",
+            ConnectionState.entries.size,
+            allPresentations.map { it.statusRes }.toSet().size,
+        )
+        val guidanceIds = allPresentations.mapNotNull { it.guidanceRes }
+        assertEquals("Six recovery states must carry unique guidance strings", 6, guidanceIds.toSet().size)
+        for (presentation in allPresentations) {
+            if (presentation.showsRecoveryBanner) {
+                assertNotEquals(SpatialConnectionRecoveryAction.None, presentation.recoveryAction)
+                assertNotNull(presentation.recoveryAction.labelRes())
+            } else {
+                assertEquals(SpatialConnectionRecoveryAction.None, presentation.recoveryAction)
+                assertNull(presentation.recoveryAction.labelRes())
+            }
+        }
     }
 
     @Test
-    fun warningColorsAreDistinctFromOnlineConnectingAndOfflineInLightAndDarkPalettes() {
+    fun warningAndOfflineBannerColorsMeetContrastInLightAndDarkPalettes() {
         for (palette in listOf(SpatialPalettes.Light, SpatialPalettes.Dark)) {
             val onlineDot = SpatialConnectionTone.Online.dotColor(palette)
             val connectingDot = SpatialConnectionTone.Connecting.dotColor(palette)
@@ -114,10 +146,25 @@ class SpaceProConnectionStatusTest {
             assertNotEquals(warningLabel, SpatialConnectionTone.Offline.labelColor(palette))
 
             val backdrop = if (palette.isDark) Color.Black else Color.White
-            val container = palette.cautionContainer.compositeOver(backdrop)
+
+            val warningSurface = SpatialConnectionTone.Warning.bannerSurfaceColor(palette).compositeOver(backdrop)
             assertTrue(
-                "Expected readable caution text contrast on caution container (isDark=${palette.isDark})",
-                contrastRatio(container, warningLabel) >= 4.5f,
+                "Expected readable caution title contrast on warning banner (isDark=${palette.isDark})",
+                contrastRatio(warningSurface, SpatialConnectionTone.Warning.bannerTitleColor(palette)) >= 4.5f,
+            )
+            assertTrue(
+                "Expected readable caution guidance contrast on warning banner (isDark=${palette.isDark})",
+                contrastRatio(warningSurface, SpatialConnectionTone.Warning.bannerGuidanceColor(palette)) >= 4.5f,
+            )
+
+            val offlineSurface = SpatialConnectionTone.Offline.bannerSurfaceColor(palette).compositeOver(backdrop)
+            assertTrue(
+                "Expected readable offline title contrast on offline banner (isDark=${palette.isDark})",
+                contrastRatio(offlineSurface, SpatialConnectionTone.Offline.bannerTitleColor(palette)) >= 4.5f,
+            )
+            assertTrue(
+                "Expected readable offline guidance contrast on offline banner (isDark=${palette.isDark})",
+                contrastRatio(offlineSurface, SpatialConnectionTone.Offline.bannerGuidanceColor(palette)) >= 4.5f,
             )
         }
     }

@@ -161,11 +161,12 @@ private struct ReplySpeechTurnObserver: View {
                 if !turns.matchesPreview(pending) {
                     // The completed session row can precede the final pushed item. Read the hub's
                     // current turn only when its preview does not uniquely name one complete body.
-                    let page = try? await model.api(key.group)?.items(key, beforeSeq: nil, turns: 1)
+                    let page = try? await model.api(key.group)?.items(key, beforeSeq: nil, turns: 1,
+                                                                       foldBackground: model.requestsBackgroundFolds(key))
                     confirmed = page?.items.last(where: { $0.role == "assistant" && $0.kind == .text && $0.narration != true })?.id
                     guard !Task.isCancelled, model.replySpeech === turns, confirmed == pending.id else { return }
                 }
-                guard let item = turns.take(from: store, foldBackground: model.mainBackgroundFolded,
+                guard let item = turns.take(from: store, foldBackground: model.backgroundFolded(for: key.group),
                                             foldRelay: model.assistantConfig?.foldRoutineRelayReplies == true,
                                             needsAttention: ChatLines.needsReplyAttention(model.session(key)),
                                             confirmed: confirmed) else { return }

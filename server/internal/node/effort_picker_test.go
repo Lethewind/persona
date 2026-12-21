@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"os"
 	"slices"
 	"strings"
@@ -154,7 +155,7 @@ func TestTuiSetEffortClosesAPickerLeftOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	open, keys := p.state()
-	if open || len(keys) != 3 || !slices.Equal(keys[0], []string{"esc"}) || !slices.Equal(keys[1], effortPickerKeys("medium")) ||
+	if open || len(keys) != 3 || !slices.Equal(keys[0], []string{"esc"}) || !slices.Equal(keys[1], modelpool.EffortPickerKeys("medium")) ||
 		!slices.Equal(keys[2], []string{"s"}) {
 		t.Fatalf("open %v keys %v, want Esc, the level, then s", open, keys)
 	}

@@ -1,14 +1,11 @@
 package node
 
 import (
-	"bufio"
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,12 +16,12 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdiscovery"
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexmodel"
+	"github.com/nwverse/persona/server/internal/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/shellcmd"
-	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // Model and thinking effort of a Codex on the terminal route, from the phone (#12572,
@@ -53,9 +50,6 @@ var (
 	// codexStartingRetry is the wait before the one retry a Codex that says it is still starting gets.
 	codexStartingRetry = 2 * time.Second
 )
-
-// codexSettingsMost is how much of the rollout written after the typing is read for the change's record.
-const codexSettingsMost = 8 << 20
 
 // codexTerminal is a Codex on the terminal route whose /model takes arguments: the pane to type into, its rollout (where
 // Codex records the change) and the Codex home the rollout is in (its models_cache.json says the efforts of each model).
@@ -347,40 +341,9 @@ func codexTerminalOutcome(before, after string, target codexTerminalSettings) er
 
 // codexSettingsRecorded says whether the rollout at path has, past offset from, Codex's record of the requested
 // settings (empty fields are ignored): the thread_settings_applied it writes as soon as it applies a /model, and
-// again when a turn starts.
+// again when a turn starts. The bounded scan lives in termhost.CodexSettingsRecorded.
 func codexSettingsRecorded(path string, from int64, target codexTerminalSettings) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	if _, err := f.Seek(from, io.SeekStart); err != nil {
-		return false
-	}
-	sc := bufio.NewScanner(io.LimitReader(f, codexSettingsMost))
-	sc.Buffer(make([]byte, 64<<10), 8<<20) // the line carries the thread's instructions
-	for sc.Scan() {
-		if !bytes.Contains(sc.Bytes(), []byte(`"thread_settings_applied"`)) {
-			continue
-		}
-		var l struct {
-			Type    string `json:"type"`
-			Payload struct {
-				Type     string                          `json:"type"`
-				Settings *transcript.CodexThreadSettings `json:"thread_settings"`
-			} `json:"payload"`
-		}
-		if json.Unmarshal(sc.Bytes(), &l) != nil || l.Type != "event_msg" || l.Payload.Type != "thread_settings_applied" || l.Payload.Settings == nil {
-			continue
-		}
-		s := l.Payload.Settings
-		if (target.model == "" || s.Model == target.model) &&
-			(target.effort == "" || s.ReasoningEffort != nil && *s.ReasoningEffort == target.effort) &&
-			(target.tier == "" || codexServiceTier(s.ServiceTier) == target.tier) {
-			return true
-		}
-	}
-	return false
+	return termhost.CodexSettingsRecorded(path, from, target.model, target.effort, target.tier)
 }
 
 // codexSettingsUnconfirmed is the answer when the command went in and the rollout did not show the change in time: it

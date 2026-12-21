@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -5,75 +7,11 @@ import (
 	"encoding/json"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Where a start goes to an engine runtime that runs only its own launchers (Paseo with caps.same_kind, #8140).
-
-// sameKindPaseoHello is Paseo's bridge on a machine shaped like the report's: Claude Code's and Codex's built-in
-// providers off, a Claude Code provider, a Codex one, and one named like a launcher of the login shell's (krcc).
-func sameKindPaseoHello() map[string]any {
-	h := paseoHello()
-	h["caps"] = map[string]any{"start": true, "send": true, "interrupt": true, "rename": true, "close": true, "modes": true,
-		"resume": true, "readonly": true, "same_kind": true}
-	efforts := []string{"low", "medium", "high", "max"}
-	h["launchers"] = []map[string]any{
-		{"name": "claude-sub", "agent": "claude", "model": "Fable", "models": []map[string]any{{"id": "fable[1m]", "default": true, "efforts": efforts}}},
-		{"name": "codex-cpa", "agent": "codex", "model": "GPT", "prompt_optional": true, "models": []map[string]any{{"id": "gpt-x", "default": true, "efforts": efforts}}},
-		{"name": "krcc", "agent": "claude", "model": "Opus", "models": []map[string]any{{"id": "opus-paseo", "default": true, "efforts": efforts}}},
-	}
-	return h
-}
-
-// shellLaunchersOf puts launchers in the login shell's list (as withShellLaunchers does with names alone).
-func shellLaunchersOf(t *testing.T, list ...proto.Launcher) {
-	t.Helper()
-	launcherCache.Lock()
-	oldAt, oldList := launcherCache.at, launcherCache.list
-	launcherCache.at, launcherCache.list = time.Now(), list
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = oldAt, oldList
-		launcherCache.Unlock()
-	})
-}
-
-type listedLaunchers struct {
-	Launchers []struct {
-		proto.Launcher
-		AgentType string `json:"agent_type"`
-	} `json:"launchers"`
-	Host        string `json:"host"`
-	HostRuntime bool   `json:"host_runtime"`
-}
-
-func launchersFor(t *testing.T, n *Node, host string) listedLaunchers {
-	t.Helper()
-	params := map[string]any{}
-	if host != "" {
-		params["host"] = host
-	}
-	raw, err := nodeCall(t, n, "launchers.list", params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ls listedLaunchers
-	if err := json.Unmarshal(raw, &ls); err != nil {
-		t.Fatal(err)
-	}
-	return ls
-}
-
-func (ls listedLaunchers) names() []string {
-	var out []string
-	for _, l := range ls.Launchers {
-		out = append(out, l.Name+"/"+l.Source)
-	}
-	return out
-}
 
 // startAnswer is the node's session.start answer as the hub reads it.
 type startAnswer struct {

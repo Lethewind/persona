@@ -10,6 +10,7 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -241,7 +242,7 @@ func TestResolveOccurrenceConstraintRejectsAReplacementAfterNormalization(t *tes
 			if prepared {
 				current.CanClarify = true
 				p.ix = current
-				p.prepared = &preparedApproval{caller: context.Background(), deliveries: map[string]clarifyDelivery{}, op: approvalops.Operation{Apply: func(context.Context, proto.Resolution) (string, error) {
+				p.prepared = &approvaldurable.Prepared{Caller: context.Background(), Deliveries: map[string]approvaldurable.ClarifyDelivery{}, Op: approvalops.Operation{Apply: func(context.Context, proto.Resolution) (string, error) {
 					applies++
 					return "must not run", nil
 				}}}
@@ -266,7 +267,7 @@ func TestResolveOccurrenceConstraintRejectsAReplacementAfterNormalization(t *tes
 					t.Fatal("the old normalized clarification reached the replacement")
 				}
 				ft.s.fleet.mu.Lock()
-				attempt := p.prepared.attempt
+				attempt := p.prepared.Attempt
 				ft.s.fleet.mu.Unlock()
 				if attempt != nil {
 					t.Fatal("the stale clarification claimed an attempt on the replacement")
@@ -476,17 +477,6 @@ func TestApprovalMirrorToolAllowlistIsConfigurable(t *testing.T) {
 	setSettings(t, ft.s, func(v *Settings) { v.ApprovalMirrorTools = &empty })
 	if ft.s.nonMainAssistantPermission(ctx, read) || len(ft.s.view(ctx, false).ApprovalMirrorTools) != 0 {
 		t.Fatal("an explicitly empty allowlist must disable new copies")
-	}
-}
-
-func TestApprovalMirrorIDNamespaceIsReservedForNodes(t *testing.T) {
-	ix := mirrorTestCard("ix_reserved")
-	ix.ID = approvalMirrorID(proto.Interaction{ID: "ix_some_other_approval"})
-	if !reservedCard(ix) {
-		t.Fatal("a node-controlled card entered the display-copy ID namespace")
-	}
-	if reservedCard(mirrorTestCard("ix_authoritative")) {
-		t.Fatal("an ordinary authoritative ID was rejected")
 	}
 }
 

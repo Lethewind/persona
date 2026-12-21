@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import persona.core.contracts.ImagePayload
 import persona.core.contracts.SessionKey
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Pure Kotlin bounded LRU byte cache (JVM-testable without Android dependencies) so headset RAM stays strictly
@@ -37,11 +38,22 @@ internal class BoundedMemoryLru<K, V>(
     }
 
     /**
-     * Atomically inserts only if [expectedGeneration] matches the current clear generation.
-     * Prevents an in-flight decode started before [clear] from repopulating the cache afterwards.
+     * Atomically inserts only if [expectedGeneration] matches the current clear generation,
+     * [sharedEpoch] (if supplied) matches [expectedEpoch], and [checkActive] (if supplied) confirms
+     * the caller has not been cancelled while waiting for [lock].
      */
-    fun putIfGeneration(key: K, value: V, sizeBytes: Long, expectedGeneration: Long): Boolean = synchronized(lock) {
+    fun putIfGeneration(
+        key: K,
+        value: V,
+        sizeBytes: Long,
+        expectedGeneration: Long,
+        checkActive: (() -> Unit)? = null,
+        sharedEpoch: AtomicLong? = null,
+        expectedEpoch: Long = 0L,
+    ): Boolean = synchronized(lock) {
+        checkActive?.invoke()
         if (generation != expectedGeneration) return@synchronized false
+        if (sharedEpoch != null && sharedEpoch.get() != expectedEpoch) return@synchronized false
         putLocked(key, value, sizeBytes)
         true
     }

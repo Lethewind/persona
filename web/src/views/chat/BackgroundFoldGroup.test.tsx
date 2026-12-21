@@ -10,7 +10,8 @@ import { reset } from "../../lib/store";
 import { emptyTaskIndex } from "../../lib/tasks";
 import { chatLines } from "../../lib/turns";
 import type { Item } from "../../lib/types";
-import { groupAssistantLines, type BackgroundFoldEntry, type BackgroundFoldLine, type FoldGroupLines, type ServerBackgroundFoldLine } from "../assistant/Handoff";
+import { groupAssistantLines, isSettledDispatchedFeed, type BackgroundFoldEntry, type BackgroundFoldLine, type FoldGroupLines, type ServerBackgroundFoldLine } from "../assistant/Handoff";
+import type { Todo } from "../../lib/todos";
 import { ChatContext } from "./chat-context";
 import { BackgroundFoldGroup, summarizeBackgroundGroup } from "./BackgroundFoldGroup";
 import type { ExpandedBackgroundFold } from "./useTranscript";
@@ -45,7 +46,7 @@ const ownerMsg = (id: string, seq: number, ts: string, text: string): Item => ({
 });
 
 function buildFoldLines(items: Item[], opts: { live?: boolean } = {}): BackgroundFoldLine[] {
-  return chatLines(items, { background: true, main: true, pushGrading: true, foldRoutineRelayReplies: true, live: opts.live })
+  return chatLines(items, { background: true, main: true, pushGrading: true, live: opts.live })
     .filter((l): l is BackgroundFoldLine => l.kind === "supervision" && l.foldCategory !== undefined);
 }
 
@@ -360,7 +361,7 @@ describe("groupAssistantLines background coalescing across empty day dividers", 
       ownerMsg("u2#0", 7, at("2026-11-03T10:00:00Z"), "Day 3 request"),
       answer("a2#0", 8, at("2026-11-03T10:00:10Z"), "Day 3 reply"),
     ];
-    const lines = chatLines(items, { background: true, main: true, pushGrading: true, foldRoutineRelayReplies: true });
+    const lines = chatLines(items, { background: true, main: true, pushGrading: true });
     const disp = displayLines(lines, []);
     const grouped = groupAssistantLines(disp);
     expect(grouped.map((g) => (g.kind === "day" ? g.id : g.kind === "background_group" ? `bg:${g.lines.length}` : g.kind))).toEqual([
@@ -383,7 +384,7 @@ describe("groupAssistantLines background coalescing across empty day dividers", 
       ownerMsg("u2#0", 7, at("2026-11-02T10:00:00Z"), "Day 2 request"),
       answer("a2#0", 8, at("2026-11-02T10:00:10Z"), "Day 2 reply"),
     ];
-    const lines = chatLines(items, { background: true, main: true, pushGrading: true, foldRoutineRelayReplies: true });
+    const lines = chatLines(items, { background: true, main: true, pushGrading: true });
     const grouped = groupAssistantLines(displayLines(lines, []));
     expect(grouped.map((g) => (g.kind === "day" ? g.id : g.kind === "background_group" ? `bg:${g.lines.length}` : g.kind))).toEqual([
       "day-2026-11-01",
@@ -401,7 +402,7 @@ describe("groupAssistantLines background coalescing across empty day dividers", 
       relayInput("bg2#0", 3, at("2026-11-02T09:00:00Z")),
       answer("bg2-a#0", 4, at("2026-11-02T09:00:10Z"), "Bg 2"),
     ];
-    const lines = chatLines(items, { background: true, main: true, pushGrading: true, foldRoutineRelayReplies: true });
+    const lines = chatLines(items, { background: true, main: true, pushGrading: true });
     const grouped = groupAssistantLines(displayLines(lines, []));
     expect(grouped.map((g) => (g.kind === "day" ? g.id : g.kind === "background_group" ? `bg:${g.lines.length}` : g.kind))).toEqual([
       "day-2026-11-01",
@@ -476,7 +477,7 @@ describe("groupAssistantLines coalescing automated feed notices and auto-section
       ownerMsg("u2#0", 7, at("2026-12-10T10:00:00Z"), "What is the current status?"),
       answer("a2#0", 8, at("2026-12-10T10:00:05Z"), "Everything is green."),
     ];
-    const lines = chatLines(items, { background: true, main: true, pushGrading: true, foldRoutineRelayReplies: true });
+    const lines = chatLines(items, { background: true, main: true, pushGrading: true });
     const fLead = inboxForward("f-lead", at("2026-12-10T09:08:00Z"), "fallback");
     const fMid = prEventRouted("f-mid", at("2026-12-10T09:20:00Z"));
     const fTail = inboxForward("f-tail", at("2026-12-10T09:35:00Z"), "forwarded");
@@ -736,5 +737,248 @@ describe("BackgroundFoldGroup server KindFold(scope='background') lazy expansion
     renderWithCache();
     expect(expandBackgroundFold).toHaveBeenCalledTimes(2);
     expect(host.textContent).toContain("Continued lazy patrol report.");
+  });
+});
+
+describe("groupAssistantLines Plan A settled dispatched task/plan coalescing (#36137)", () => {
+  const startedPlanFeed = (id: string, ts: string, planId = `plan-${id}`): FeedItem => ({
+    id,
+    conversation: "s1",
+    at: ts,
+    kind: "plan",
+    ref: planId,
+    body: {
+      plan: {
+        id: planId,
+        conversation: "s1",
+        state: "started",
+        tasks: [{ title: "Run verification", prompt: "", machine: "m1", cwd: "/repo" }],
+      },
+    },
+  });
+  const openPlanFeed = (id: string, ts: string, planId = `plan-${id}`): FeedItem => ({
+    id,
+    conversation: "s1",
+    at: ts,
+    kind: "plan",
+    ref: planId,
+    body: {
+      plan: {
+        id: planId,
+        conversation: "s1",
+        state: "open",
+        tasks: [{ title: "Need Start", prompt: "", machine: "m1", cwd: "/repo" }],
+      },
+    },
+  });
+  const dispatchedTaskFeed = (id: string, ts: string): FeedItem => ({
+    id,
+    conversation: "s1",
+    at: ts,
+    kind: "task",
+    ref: `todo-${id}`,
+    body: { title: "Completed task" },
+  });
+
+  it("merges settled dispatched plan/task strips between and after background rounds without splitting, while keeping open Start cards and owner dispatches visible", () => {
+    const items: Item[] = [
+      ownerMsg("u1#0", 1, at("2026-12-10T09:00:00Z"), "Kick off work."),
+      answer("a1#0", 2, at("2026-12-10T09:00:05Z"), "Started."),
+      supervisionInput("bg1#0", 3, at("2026-12-10T09:10:00Z")),
+      answer("bg1-a#0", 4, at("2026-12-10T09:10:05Z"), "Bg 1"),
+      relayInput("bg2#0", 5, at("2026-12-10T09:20:00Z")),
+      answer("bg2-a#0", 6, at("2026-12-10T09:20:05Z"), "Bg 2"),
+      ownerMsg("u2#0", 7, at("2026-12-10T10:00:00Z"), "Status?"),
+      answer("a2#0", 8, at("2026-12-10T10:00:05Z"), "All done."),
+    ];
+    const lines = chatLines(items, { background: true, main: true, pushGrading: true });
+    // 1. Owner turn's own dispatched plan stays standalone; settled plan + task after bg1/bg2 coalesce into one group.
+    const ownerPlan = startedPlanFeed("p-owner", at("2026-12-10T09:00:06Z"));
+    const bgMidPlan = startedPlanFeed("p-mid", at("2026-12-10T09:15:00Z"));
+    const bgTailTask = dispatchedTaskFeed("t-tail", at("2026-12-10T09:25:00Z"));
+    // The live store proves both the plan's task and the standalone task are terminally settled.
+    const settledTodos: Todo[] = [
+      { id: "todo-p-mid", plan_id: "plan-p-mid", title: "Run verification", created_at: at("2026-12-10T09:15:00Z"), updated_at: at("2026-12-10T09:30:00Z"), done_at: at("2026-12-10T09:30:00Z") },
+      { id: "todo-t-tail", title: "Completed task", created_at: at("2026-12-10T09:25:00Z"), updated_at: at("2026-12-10T09:40:00Z"), done_at: at("2026-12-10T09:40:00Z") },
+    ];
+    const grouped = groupAssistantLines(displayLines(lines, [ownerPlan, bgMidPlan, bgTailTask]), { coalesceBackground: true, todos: settledTodos });
+    expect(grouped.map((g) => g.kind)).toEqual(["day", "chat", "feed", "background_group", "chat"]);
+    const group = grouped[3]!;
+    expect(group.kind === "background_group" && group.entries?.map((e) => e.id)).toEqual([
+      "seg:bg1#0",
+      "feed-p-mid",
+      "seg:bg2#0",
+      "feed-t-tail",
+    ]);
+
+    // 2. An open Start plan card between bg1 and bg2 stays fail-visible and splits the run.
+    const openPlan = openPlanFeed("p-open", at("2026-12-10T09:15:00Z"));
+    const splitByOpen = groupAssistantLines(displayLines(lines, [openPlan]), { coalesceBackground: true });
+    expect(splitByOpen.filter((g) => g.kind === "background_group")).toHaveLength(2);
+    expect(splitByOpen.some((g) => g.kind === "feed" && g.item.id === "p-open")).toBe(true);
+
+    // 3. A live plans override marking a started plan as still open also stays fail-visible.
+    const openOverride = {
+      "plan-p-mid": {
+        id: "plan-p-mid",
+        conversation: "s1",
+        state: "open" as const,
+        tasks: [{ title: "Need Start", prompt: "", machine: "m1", cwd: "/repo" }],
+      },
+    };
+    const splitByLivePlan = groupAssistantLines(displayLines(lines, [bgMidPlan]), {
+      coalesceBackground: true,
+      plans: openOverride,
+    });
+    expect(splitByLivePlan.filter((g) => g.kind === "background_group")).toHaveLength(2);
+  });
+
+  const ts = "2026-12-10T09:00:00Z";
+  // Test rows only need the fields the settlement predicate reads; cast the deep partial to the full wire type.
+  const mkTodo = (id: string, patch: Record<string, unknown> = {}): Todo =>
+    ({ id, title: id, created_at: ts, updated_at: ts, ...patch }) as unknown as Todo;
+  const taskItem = (id: string, ref: string): FeedItem => ({ id, conversation: "s1", at: ts, kind: "task", ref });
+  const planItem = (id: string, plan: Record<string, unknown>): FeedItem => ({
+    id, conversation: "s1", at: ts, kind: "plan", ref: plan.id as string, body: { plan },
+  });
+  const startedPlan = (id: string, tasks: unknown[]) => ({ id, conversation: "s1", state: "started" as const, tasks });
+
+  it("isSettledDispatchedFeed folds only proven terminal tasks and fails closed on every open/unknown state", () => {
+    const done = mkTodo("t-done", { done_at: ts });
+    const cancelled = mkTodo("t-cancelled", { done_at: ts, cancelled_at: ts, done_by: "cancelled" });
+    const working = mkTodo("t-working", { agents: [{ machine_id: "m1", session_id: "s1", linked_at: ts }] });
+    const queued = mkTodo("t-queued", { view: { reason: "queued" } });
+    const interrupted = mkTodo("t-interrupted", { agents: [{ machine_id: "m1", session_id: "s2", linked_at: ts }], view: { section: "working" } });
+    const needsYou = mkTodo("t-needs", { view: { section: "needs_you", reason: "ask" } });
+    // A failed start is closed with done_at but must still read failed, not settled.
+    const failedStart = mkTodo("t-failed", { start_error: "launcher unavailable", done_at: ts });
+
+    expect(isSettledDispatchedFeed(taskItem("f-done", "t-done"), undefined, [done])).toBe(true);
+    expect(isSettledDispatchedFeed(taskItem("f-cancelled", "t-cancelled"), undefined, [cancelled])).toBe(true);
+    for (const todo of [working, queued, interrupted, needsYou, failedStart]) {
+      expect(isSettledDispatchedFeed(taskItem(`f-${todo.id}`, todo.id), undefined, [todo]), todo.id).toBe(false);
+    }
+    // Missing / unloaded / unknown to-do cannot be proven settled: fail closed.
+    expect(isSettledDispatchedFeed(taskItem("f-missing", "t-absent"), undefined, [done])).toBe(false);
+    expect(isSettledDispatchedFeed(taskItem("f-notloaded", "t-done"))).toBe(false);
+    expect(isSettledDispatchedFeed(taskItem("f-empty", "t-done"), undefined, [])).toBe(false);
+    // Main handover dispatches are never absorbed by this predicate.
+    const handover: FeedItem = { id: "f-ho", conversation: "s1", at: ts, kind: "task", ref: "t-done", body: { reason: "handover" } };
+    expect(isSettledDispatchedFeed(handover, undefined, [done])).toBe(false);
+  });
+
+  it("isSettledDispatchedFeed requires every started-plan task terminal and keeps dismissed plans foldable", () => {
+    const doneA = mkTodo("todo-a", { plan_id: "plan-x", done_at: ts });
+    const doneB = mkTodo("todo-b", { plan_id: "plan-x", done_at: ts });
+    const runningB = mkTodo("todo-b", { plan_id: "plan-x", agents: [{ machine_id: "m1", session_id: "s1", linked_at: ts }] });
+    const failedB = mkTodo("todo-b", { plan_id: "plan-x", start_error: "boom", done_at: ts });
+    const tasks = [
+      { title: "A", todo_id: "todo-a" },
+      { title: "B", todo_id: "todo-b" },
+    ];
+    const plan = startedPlan("plan-x", tasks);
+
+    expect(isSettledDispatchedFeed(planItem("p", plan), undefined, [doneA, doneB])).toBe(true);
+    expect(isSettledDispatchedFeed(planItem("p", plan), undefined, [doneA, runningB])).toBe(false);
+    expect(isSettledDispatchedFeed(planItem("p", plan), undefined, [doneA, failedB])).toBe(false);
+    // A task whose to-do cannot be resolved is unknown -> fail closed.
+    expect(isSettledDispatchedFeed(planItem("p", plan), undefined, [doneA])).toBe(false);
+    // No todo snapshot at all -> cannot prove settlement.
+    expect(isSettledDispatchedFeed(planItem("p", plan))).toBe(false);
+
+    // A permission-deferred task waits on the owner even if its row is absent.
+    const deferred = startedPlan("plan-d", [{ title: "A", permission_deferred: true }]);
+    expect(isSettledDispatchedFeed(planItem("pd", deferred), undefined, [])).toBe(false);
+
+    // An explicitly skipped task is a terminal resolution; an auto-covered task must have a closed covering to-do.
+    const skippedPlan = startedPlan("plan-s", [{ title: "Skip me", skipped: true }]);
+    expect(isSettledDispatchedFeed(planItem("ps", skippedPlan), undefined, [])).toBe(true);
+    const coverOpen = mkTodo("cover-open", { agents: [{ machine_id: "m1", session_id: "s9", linked_at: ts }] });
+    const coverDone = mkTodo("cover-done", { done_at: ts });
+    const coveredPlan = startedPlan("plan-c", [{ title: "Covered", covered_by: { todo_id: "cover-open" } }]);
+    expect(isSettledDispatchedFeed(planItem("pc", coveredPlan), undefined, [coverOpen])).toBe(false);
+    const coveredDonePlan = startedPlan("plan-c2", [{ title: "Covered", covered_by: { todo_id: "cover-done" } }]);
+    expect(isSettledDispatchedFeed(planItem("pc2", coveredDonePlan), undefined, [coverDone])).toBe(true);
+
+    // A dismissed plan is a terminal plan-level disposition and folds without per-task rows.
+    const dismissed = { id: "plan-dx", conversation: "s1", state: "dismissed" as const, tasks: [] };
+    expect(isSettledDispatchedFeed(planItem("pdx", dismissed))).toBe(true);
+    // An open plan card always stays visible.
+    const open = { id: "plan-o", conversation: "s1", state: "open" as const, tasks: [] };
+    expect(isSettledDispatchedFeed(planItem("po", open), undefined, [])).toBe(false);
+  });
+
+  it("auto-covered tasks persist both skipped and covered_by, so the covering to-do decides settlement (#36137 rework)", () => {
+    // Server plan_overlap.go marks a confirmed overlap with Skipped=true AND CoveredBy{TodoID,Auto:true}. The
+    // covered_by check must win over the skipped short-circuit.
+    const autoCover = startedPlan("plan-auto", [{ title: "Auto covered", skipped: true, covered_by: { todo_id: "cover-auto", auto: true } }]);
+    const coverOpen = mkTodo("cover-auto", { agents: [{ machine_id: "m1", session_id: "s9", linked_at: ts }] });
+    const coverFailed = mkTodo("cover-auto", { start_error: "launcher unavailable", done_at: ts });
+    const coverDone = mkTodo("cover-auto", { done_at: ts });
+
+    expect(isSettledDispatchedFeed(planItem("pa-open", autoCover), undefined, [coverOpen])).toBe(false);
+    expect(isSettledDispatchedFeed(planItem("pa-failed", autoCover), undefined, [coverFailed])).toBe(false);
+    // Covering row not loaded / absent cannot be proven terminal.
+    expect(isSettledDispatchedFeed(planItem("pa-missing", autoCover), undefined, [])).toBe(false);
+    expect(isSettledDispatchedFeed(planItem("pa-done", autoCover), undefined, [coverDone])).toBe(true);
+
+    // A pure manual skip (no covered_by todo id) is terminal on its own even with no rows.
+    const manualSkip = startedPlan("plan-manual", [{ title: "Manual skip", skipped: true }]);
+    expect(isSettledDispatchedFeed(planItem("pm", manualSkip), undefined, [])).toBe(true);
+
+    // Integration: an open covering to-do keeps the plan strip visible and splits the two adjacent background rounds;
+    // a closed covering to-do lets all three coalesce into one group.
+    const bgItems: Item[] = [
+      supervisionInput("bg1#0", 1, at("2026-12-10T09:10:00Z")),
+      answer("bg1-a#0", 2, at("2026-12-10T09:10:05Z"), "Bg 1"),
+      relayInput("bg2#0", 3, at("2026-12-10T09:20:00Z")),
+      answer("bg2-a#0", 4, at("2026-12-10T09:20:05Z"), "Bg 2"),
+    ];
+    const bgLines = chatLines(bgItems, { background: true, main: true, pushGrading: true });
+    const midPlan: FeedItem = {
+      id: "plan-auto-mid", conversation: "s1", at: at("2026-12-10T09:15:00Z"),
+      kind: "plan", ref: "plan-auto", body: { plan: autoCover },
+    };
+
+    const openGrouped = groupAssistantLines(displayLines(bgLines, [midPlan]), { coalesceBackground: true, todos: [coverOpen] });
+    expect(openGrouped.filter((g) => g.kind === "background_group")).toHaveLength(2);
+    expect(openGrouped.some((g) => g.kind === "feed" && g.item.id === "plan-auto-mid")).toBe(true);
+
+    const doneGrouped = groupAssistantLines(displayLines(bgLines, [midPlan]), { coalesceBackground: true, todos: [coverDone] });
+    const doneGroups = doneGrouped.filter((g) => g.kind === "background_group");
+    expect(doneGroups).toHaveLength(1);
+    expect(doneGroups[0]!.entries?.map((e) => e.id)).toContain("feed-plan-auto-mid");
+  });
+
+  it("splits adjacent background folds around an active/failed task but absorbs a terminal one (#36137)", () => {
+    const bgItems: Item[] = [
+      supervisionInput("bg1#0", 1, at("2026-12-10T09:10:00Z")),
+      answer("bg1-a#0", 2, at("2026-12-10T09:10:05Z"), "Bg 1"),
+      relayInput("bg2#0", 3, at("2026-12-10T09:20:00Z")),
+      answer("bg2-a#0", 4, at("2026-12-10T09:20:05Z"), "Bg 2"),
+    ];
+    const bgLines = chatLines(bgItems, { background: true, main: true, pushGrading: true });
+    const midFeed = dispatchedTaskFeed("t-mid", at("2026-12-10T09:15:00Z"));
+
+    // A still-running task between the rounds splits them into two fold groups and stays a visible feed row.
+    const running = mkTodo("todo-t-mid", { agents: [{ machine_id: "m1", session_id: "s1", linked_at: ts }] });
+    const activeGrouped = groupAssistantLines(displayLines(bgLines, [midFeed]), { coalesceBackground: true, todos: [running] });
+    const activeGroups = activeGrouped.filter((g) => g.kind === "background_group");
+    expect(activeGroups).toHaveLength(2);
+    expect(activeGrouped.some((g) => g.kind === "feed" && g.item.id === "t-mid")).toBe(true);
+    expect(activeGroups.every((g) => g.kind !== "background_group" || !g.entries?.some((e) => e.kind === "feed" && e.id === "feed-t-mid"))).toBe(true);
+
+    // A failed-start task likewise stays visible and splits the run.
+    const failed = mkTodo("todo-t-mid", { start_error: "launcher unavailable", done_at: ts });
+    const failedGrouped = groupAssistantLines(displayLines(bgLines, [midFeed]), { coalesceBackground: true, todos: [failed] });
+    expect(failedGrouped.filter((g) => g.kind === "background_group")).toHaveLength(2);
+    expect(failedGrouped.some((g) => g.kind === "feed" && g.item.id === "t-mid")).toBe(true);
+
+    // The same strip with a terminal to-do merges all three into one background group.
+    const done = mkTodo("todo-t-mid", { done_at: ts });
+    const settledGrouped = groupAssistantLines(displayLines(bgLines, [midFeed]), { coalesceBackground: true, todos: [done] });
+    const settledGroups = settledGrouped.filter((g) => g.kind === "background_group");
+    expect(settledGroups).toHaveLength(1);
+    expect(settledGroups[0]!.entries?.map((e) => e.id)).toContain("feed-t-mid");
   });
 });

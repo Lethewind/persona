@@ -196,6 +196,10 @@ func TestValidateCommitAccept(t *testing.T) {
 	if err := ValidateCommit(Commit{DomainID: "d"}); err != nil {
 		t.Fatalf("empty-body commit rejected: %v", err)
 	}
+	// Deleting owned auxiliary parts is a valid strongly typed group member.
+	if err := ValidateCommit(Commit{DomainID: "d", DeleteDocs: []DocKind{DocSummary, DocMinutes, DocRecap}}); err != nil {
+		t.Fatalf("delete-docs commit rejected: %v", err)
+	}
 }
 
 func TestValidateCommitReject(t *testing.T) {
@@ -212,6 +216,15 @@ func TestValidateCommitReject(t *testing.T) {
 				c.Docs[i] = DocPart{Kind: DocMeta, Content: []byte("x")}
 			}
 		}, "docs"},
+		{"too many delete docs", func(c *Commit) {
+			c.DeleteDocs = make([]DocKind, MaxDocParts+1)
+			for i := range c.DeleteDocs {
+				c.DeleteDocs[i] = DocSummary
+			}
+		}, "delete_docs"},
+		{"unknown delete doc kind", func(c *Commit) {
+			c.DeleteDocs = []DocKind{DocKind("nope")}
+		}, "delete_docs[0]"},
 		{"nested bad doc", func(c *Commit) {
 			c.Docs = []DocPart{{Kind: DocMeta, Content: nil}}
 		}, "docs[0].content"},

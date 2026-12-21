@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -176,7 +177,7 @@ func (s *Service) conversationDeletedError(ctx context.Context) error {
 }
 
 func (s *Service) conversationAvailable(ctx context.Context, machine, id string) error {
-	if err := checkReservedWebBundleSessions(id); err != nil || id == "" {
+	if err := logicalhistory.CheckReservedWebBundleSessions(id); err != nil || id == "" {
 		return err
 	}
 	_, deleted, err := s.deletedConversation(ctx, machine, id)
@@ -252,7 +253,7 @@ func (s *Service) deletionRows(ctx context.Context, machine string, list []proto
 	list = list[:w]
 	if complete {
 		var missing []deletedConversation
-		d := s.physicalDevices()
+		d := s.logicalHistory().PhysicalDevices()
 		var canonical string
 		if d != nil && machine != "" {
 			canonical = d.Canonical(machine)
@@ -292,12 +293,11 @@ func (s *Service) deleteConversation(ctx context.Context, machine, id string) er
 		}
 	}
 	// Writes still out on a node for it come back first, with no lock held (conversation_inflight.go).
-	s.conversationsOut.drain(ctx, id, conversationDeleteDrain)
+	s.conversationGuard.drain(ctx, id, conversationDeleteDrain)
 	// Main replacement and sending cannot race the eligibility check and commit.
 	s.main.mu.Lock()
 	defer s.main.mu.Unlock()
-	s.conversationWrites.Lock()
-	defer s.conversationWrites.Unlock()
+	defer s.conversationGuard.HoldExclusive()()
 	if !validSessionID(id) || machine == "" {
 		return &rpc.Error{Code: "bad_request", Message: i18n.T(s.lang(ctx), "assistant-conversation_delete.invalid")}
 	}
@@ -315,7 +315,7 @@ func (s *Service) deleteConversation(ctx context.Context, machine, id string) er
 		}
 		return s.finishDeletedConversation(ctx, machine, id)
 	}
-	if s.conversationsOut.busy(id) { // a write is still out on a node for it
+	if s.conversationGuard.busy(id) { // a write is still out on a node for it
 		return &rpc.Error{Code: "conversation_busy", Message: i18n.T(s.lang(ctx), "assistant-conversation_delete.busy")}
 	}
 	cfg := s.settings(ctx)
@@ -382,7 +382,7 @@ func (s *Service) finishDeletedConversation(ctx context.Context, machine, id str
 	}
 	s.invalidateSpaceCatalog()
 	s.clearConversationOriginDevice(id)
-	s.logicalChanged()
+	s.logicalHistory().LogicalChanged()
 	s.historyWake()
 	if err := errors.Join(s.searchIndex().Drop(ctx, machine, id), s.ownerWords().DropConversation(ctx, machine, id)); err != nil {
 		return err
@@ -590,7 +590,7 @@ func (s *Service) conversationParamsAvailable(ctx context.Context, machine strin
 	if ids == [3]string{} {
 		return nil
 	}
-	if err := checkReservedWebBundleSessions(ids[:]...); err != nil {
+	if err := logicalhistory.CheckReservedWebBundleSessions(ids[:]...); err != nil {
 		return err
 	}
 	var err error

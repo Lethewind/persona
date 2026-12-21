@@ -1,7 +1,8 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -34,20 +35,6 @@ func requireCaseInsensitive(t *testing.T, dir string) {
 	if !workspaceCaseInsensitive(t, dir) {
 		t.Skip("the temporary directory is on a case-sensitive volume")
 	}
-}
-
-func workspaceJournalAt(t *testing.T, n *Node, workspaceID string) (string, workspaceJournal) {
-	t.Helper()
-	path := filepath.Join(n.dir, "task-workspaces", taskworkspace.Hash(workspaceID), "receipt.json")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var journal workspaceJournal
-	if err := json.Unmarshal(raw, &journal); err != nil {
-		t.Fatal(err)
-	}
-	return path, journal
 }
 
 func workspaceBranchExists(t *testing.T, common, branch string) bool {

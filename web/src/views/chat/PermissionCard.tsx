@@ -228,6 +228,7 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
   ];
   if (gated?.risk === "unknown" && impactLine !== "unknown") subtitleParts.push(t("chat-interactions.gated_script_unknown"));
   if (gated?.local_files) subtitleParts.push(t("chat-interactions.gated_local_files"));
+  if (ix.read_paths_unconfirmed) subtitleParts.push(t("chat-interactions.read_paths_unconfirmed"));
   const dangerousConfirm = isDangerousConfirmImpact(review.impact);
   const canOfferAlways = !dangerousConfirm && !hasHardBlocks && !ix.fields?.length && !sender.hasOptions && offersAlways(ix) && !editable.changed;
   // The hub's own choices: offered also for outward actions, since each one is scoped, expires or is revocable, and

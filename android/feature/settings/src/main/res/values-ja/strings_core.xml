@@ -511,6 +511,11 @@
     <string name="settings_ready_phone_header">このスマホ</string>
     <string name="settings_layout_message_actions">メッセージ操作</string>
     <string name="settings_layout_composer_tools">入力ツール</string>
+    <string name="settings_layout_message_process_blocks">メッセージ処理ブロック</string>
+    <string name="settings_layout_background_activity">バックグラウンド活動</string>
+    <string name="settings_layout_background_activity_hint">完了したバックグラウンドのラウンドやタスク概要を1行にまとめます。質問・承認カード・エラーは常に表示されます。</string>
+    <string name="settings_layout_background_collapsed">折りたたむ</string>
+    <string name="settings_layout_background_expanded">展開する</string>
     <string name="settings_layout_model_full">名前を表示</string>
     <string name="settings_layout_model_compact">コンパクト</string>
     <string name="settings_layout_model_restore">モデルの表示を元に戻す</string>
@@ -518,6 +523,15 @@
     <string name="settings_layout_model_provider_example">Claude</string>
     <string name="settings_layout_toolbar">ツールバーに表示</string>
     <string name="settings_layout_restore_section">このセクションを既定に戻す</string>
+    <string name="settings_layout_undo_last_change">最後のレイアウト変更を元に戻す</string>
+    <string name="settings_layout_undo_preset_compact_focus">「コンパクト集中」を元に戻す</string>
+    <string name="settings_layout_preset_compact_focus">コンパクト集中</string>
+    <string name="settings_layout_preset_compact_focus_hint">ヘッダーの固定操作を減らし、バックグラウンド活動を1行に折りたたんで、会話画面をすっきりさせます。</string>
+    <string name="settings_layout_preset_compact_focus_confirm_title">「コンパクト集中」を適用しますか？</string>
+    <string name="settings_layout_preset_compact_focus_confirm_body">このPersonaサーバー上で、この画面サイズ（コンパクトまたはレギュラー）を使うすべてのAndroidデバイスに「コンパクト集中」レイアウトを適用します。ワンタップで元のレイアウトに戻せます。</string>
+    <string name="settings_layout_preset_compact_focus_confirm_global">「バックグラウンド活動」は全体設定です。すべてのデバイスとプラットフォームで変更され、旧値を維持する古い画面サイズ別の上書きは削除されます。</string>
+    <string name="settings_layout_preset_compact_focus_apply">適用</string>
+    <string name="settings_layout_preset_compact_focus_applied">「コンパクト集中」は適用済みです</string>
     <string name="settings_layout_move_up">上へ移動</string>
     <string name="settings_layout_move_down">下へ移動</string>
 </resources>

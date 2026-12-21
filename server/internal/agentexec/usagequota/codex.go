@@ -19,6 +19,27 @@ type codexLimitSample struct {
 	Windows []proto.UsageWindow
 }
 
+// CodexLimitSample is the exported alias of codexLimitSample for white-box tests outside the
+// package; the node shim keeps its own field-shaped view.
+type CodexLimitSample = codexLimitSample
+
+// CodexTailBytes is how much of a rollout's end is searched for the last token_count event.
+const CodexTailBytes = 512 << 10
+
+// LastCodexSampleFromTail scans a rollout tail backward for the newest Codex-owned token_count
+// rate_limits line. The caller is responsible for slicing the file's last CodexTailBytes and
+// removing the first (cut) line; the scan itself is the exact line walk the node used.
+func LastCodexSampleFromTail(buf []byte) (CodexLimitSample, bool) {
+	for end := len(buf); end > 0; {
+		start := bytes.LastIndexByte(buf[:end], '\n') + 1
+		if s, ok := ParseCodexRateLimits(buf[start:end]); ok {
+			return s, true
+		}
+		end = start - 1
+	}
+	return CodexLimitSample{}, false
+}
+
 // codexLimitWindow is the raw primary/secondary window of a Codex rate_limits payload.
 type codexLimitWindow struct {
 	UsedPercent   *float64 `json:"used_percent"`

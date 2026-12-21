@@ -4,12 +4,13 @@ import (
 	"context"
 
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
 type logicalPickStore interface {
-	logicalConversationStore
+	logicalhistory.LogicalConversationStore
 	SetConversationPick(context.Context, string, string, int64, db.ConversationPick) error
 }
 
@@ -70,7 +71,7 @@ func (s *Service) logicalUpdatePick(ctx context.Context, session string, change 
 		if picked {
 			s.models().DropFollowMark(ctx, session) // a model picked again: it no longer follows the defaults
 		}
-		s.logicalChanged()
+		s.logicalHistory().LogicalChanged()
 		s.publish(ctx)
 		s.resumeSetupRelays(ctx, "", session, true)
 		return true, nil

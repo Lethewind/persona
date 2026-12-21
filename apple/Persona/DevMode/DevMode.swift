@@ -106,21 +106,28 @@ final class DevMode {
     /// The tab in front changed (`AppModel.selectedTab`).
     func tab(_ new: AppTab) {
         tab = Self.name(new)
-        guard isOn else { return }
-        recorder.page(current)
+        screenChanged()
     }
 
     /// A screen opened over a tab (`View.devScreen`); `leave` with what it returns.
     func enter(_ name: String) -> UUID {
         let id = UUID()
         screens.append((id, name, tab))
-        if isOn { recorder.page(current) }
+        screenChanged()
         return id
     }
 
     func leave(_ id: UUID) {
         screens.removeAll { $0.id == id }
+        screenChanged()
+    }
+
+    /// The screen in front for the recording while it is on, and for the Sentry SDK's breadcrumbs while it runs (#35649).
+    private func screenChanged() {
         if isOn { recorder.page(current) }
+        #if os(iOS) && canImport(Sentry)
+        SDKTelemetry.screen(current)
+        #endif
     }
 
     /// The newest screen opened on the tab in front, else the tab.
@@ -156,6 +163,8 @@ final class DevMode {
         Task.detached(priority: .utility) { DevMetrics.shared.start() }
         // The main thread's hangs, sampled while they last (#28858); nothing runs for it while the switch is off.
         DevHangRecorder.shared.start { kind, fields in recorder.hang(kind, fields) }
+        // A text-selection handle's drag, sampled while it lasts; off, no recognizer is on any window.
+        DevSelectionProbe.shared.start { fields in recorder.selectionDrag(fields) }
         observe()
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { @Sendable p in
@@ -179,6 +188,7 @@ final class DevMode {
         DevProbe.install(nil)
         DevMetrics.shared.stop()
         DevHangRecorder.shared.stop()
+        DevSelectionProbe.shared.stop()
         recorder.stop()
         #if os(iOS)
         UIDevice.current.isBatteryMonitoringEnabled = false

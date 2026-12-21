@@ -1038,9 +1038,9 @@ func TestArtifactsMemberHubForwardingAndAdmin409(t *testing.T) {
 	member.mesh.running = true
 	member.mesh.group = meshGroup{Center: "center-hub", Term: 1}
 	setAdmin(member, AdminConfig{Access: accessAny})
-	link := &peerLink{h: member, hubID: "center-hub", ctx: ctx}
+	link := &peerLink{H: member, HubID: "center-hub", Ctx: ctx}
 	member.setupPeerHTTP(link)
-	link.proxy.Transport = registrationTransport(func(req *http.Request) (*http.Response, error) {
+	link.Proxy.Transport = registrationTransport(func(req *http.Request) (*http.Response, error) {
 		rw := httptest.NewRecorder()
 		center.servePeerHTTP(rw, req)
 		return rw.Result(), nil
@@ -1332,7 +1332,9 @@ func TestArtifactsPermanentDeleteUniform404GCAndAudit(t *testing.T) {
 		gotHdr := got.Header().Clone()
 		wantHdr := want.Header().Clone()
 		gotHdr.Del("X-Request-Id")
+		gotHdr.Del("X-Persona-Trace-Id")
 		wantHdr.Del("X-Request-Id")
+		wantHdr.Del("X-Persona-Trace-Id")
 		if fmt.Sprintf("%v", gotHdr) != fmt.Sprintf("%v", wantHdr) {
 			t.Fatalf("%s: header mismatch got=%v want=%v", label, gotHdr, wantHdr)
 		}

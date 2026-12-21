@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -10,31 +12,10 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// What Paseo 0.15.4 titles an agent with from its first prompt, as its create-agent-title.js answers for each (a lone
-// surrogate half, which JavaScript keeps when its cut splits a pair, reaches Go as U+FFFD).
-func TestPaseoPromptTitle(t *testing.T) {
-	a := strings.Repeat
-	for _, c := range []struct{ prompt, want string }{
-		{"fix the build", "fix the build"},
-		{"  \n\n  fix  the\tbuild  \n second line", "fix the build"},
-		{`<persona-context kind="context" title="Project · App &quot;1.3&quot; · Background" url="">` + "\nbody\n</persona-context>\n\nfix it",
-			`<persona-context kind="context" title="Project · App &quot;1`},
-		{a("a", 59) + " b", a("a", 59)},
-		{a("a", 60) + " b", a("a", 60)},
-		{a("a", 59) + "\U0001F600tail", a("a", 59) + "\uFFFD"},
-		{a("a", 58) + " \U0001F600b", a("a", 58) + " \uFFFD"},
-		{a("修", 70), a("修", 60)},
-		{"x\u3000 y\u0085z", "x y\u0085z"}, // JavaScript's white space is Go's but U+0085, with U+FEFF
-		{"\uFEFFhello", "hello"},
-		{"\r\n\r\nwindows line\r\nnext", "windows line"},
-		{"   ", ""},
-		{"", ""},
-	} {
-		if got := paseoPromptTitle(c.prompt); got != c.want {
-			t.Errorf("%q: %q, want %q", c.prompt, got, c.want)
-		}
-	}
-}
+// The pure Paseo prompt-title table moved to
+// agentexec/runtimereg/title_prompt_rules_whitebox_test.go. The Paseo-derived
+// provenance pipeline below stays in the root because it drives transcripts
+// and the runtime.sessions listing.
 
 // A Paseo session's title is Paseo's word (#8133): it counts as the session's first prompt (title_source "prompt",
 // which Persona's naming may replace) only when it is what Paseo makes of that prompt, taken as it was sent or as the

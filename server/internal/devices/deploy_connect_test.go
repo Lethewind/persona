@@ -56,7 +56,11 @@ func (n *buildNode) dial(context.Context) (net.Conn, error) {
 				if err != nil {
 					return nil, err
 				}
-				return map[string]any{"sessions": got}, nil
+				rows = got
+			}
+			// Mirror sessions.list's explicit empty array after a clean read.
+			if rows == nil {
+				rows = []proto.Session{}
 			}
 			return map[string]any{"sessions": rows}, nil
 		case "node.update.begin":

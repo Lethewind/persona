@@ -15,13 +15,15 @@ type ProjectReviewOwnerRelay struct {
 // SettleProjectReviewOwner records successful transport and the pending manager
 // notice in one commit. A lost manager acknowledgment leaves the notice queued.
 func (d *DB) SettleProjectReviewOwner(ctx context.Context, p ProjectReviewOwnerRelay) error {
-	_, err := d.pool.Exec(ctx, `WITH settled AS (
-		UPDATE sent_messages SET state=$5 WHERE client_msg_id=$1 RETURNING client_msg_id
-	) INSERT INTO project_review_owner_relay(message_id,manager,machine,session,unscoped)
-	SELECT client_msg_id,$2,$3,$4,$6 FROM settled WHERE EXISTS (
-	    SELECT FROM project_review_owner_managers WHERE manager=$2
-	) ON CONFLICT DO NOTHING`, p.MessageID, p.Manager, p.Machine, p.Session, p.SendOutcome, p.Unscoped)
-	return err
+	return d.fencedWrite(ctx, "sent_messages", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `WITH settled AS (
+			UPDATE sent_messages SET state=$5 WHERE client_msg_id=$1 RETURNING client_msg_id
+		) INSERT INTO project_review_owner_relay(message_id,manager,machine,session,unscoped)
+		SELECT client_msg_id,$2,$3,$4,$6 FROM settled WHERE EXISTS (
+		    SELECT FROM project_review_owner_managers WHERE manager=$2
+		) ON CONFLICT DO NOTHING`, p.MessageID, p.Manager, p.Machine, p.Session, p.SendOutcome, p.Unscoped)
+		return err
+	})
 }
 
 // PendingProjectReviewOwners lists every queued notice, in delivery order.

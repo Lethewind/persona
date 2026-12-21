@@ -262,7 +262,7 @@ func TestEachClientGetsTheRingOrAViewPushed(t *testing.T) {
 		addTestClient(h, c)
 		clients[a.name] = c
 	}
-	h.itemsToSubscribers("m1", "s1", []proto.Item{{ID: "a1", Seq: 1, Role: "assistant", Kind: proto.KindText, Text: ringReply}}, itemSpan{}, false)
+	h.itemsToSubscribers("m1", "s1", []proto.Item{{ID: "a1", Seq: 1, Role: "assistant", Kind: proto.KindText, Text: ringReply}}, itemSpan{}, false, false)
 	for _, a := range apps {
 		var e struct {
 			Items []proto.Item `json:"items"`
@@ -295,7 +295,7 @@ func TestWorkReportProjectionFollowsEachClientWithoutChangingHistory(t *testing.
 		c.meta.features = map[string]bool{featureMarkdownCloseout: known}
 		addTestClient(h, c)
 	}
-	h.itemsToSubscribers("m1", "s1", items, itemSpan{}, false)
+	h.itemsToSubscribers("m1", "s1", items, itemSpan{}, false, false)
 	for c := range h.clients {
 		var event struct{ Items []proto.Item }
 		if err := json.Unmarshal(<-c.out, &event); err != nil || len(event.Items) != len(items) {
@@ -377,7 +377,7 @@ func TestToolViewsGatedByClientFeatureAndPreserveNodeSlice(t *testing.T) {
 	newClient := &client{out: make(chan []byte, 2), subs: map[[2]string]bool{{"m1", "s1"}: true}, device: "d2", meta: clientMeta{Platform: "web", Version: "2.0", features: map[string]bool{proto.FeatureToolViews: true}}}
 	addTestClient(h, oldClient)
 	addTestClient(h, newClient)
-	h.itemsToSubscribers("m1", "s1", items, itemSpan{}, false)
+	h.itemsToSubscribers("m1", "s1", items, itemSpan{}, false, false)
 
 	var oldEv, newEv struct {
 		Items []proto.Item `json:"items"`

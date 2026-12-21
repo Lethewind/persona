@@ -311,7 +311,7 @@ func (h *Hub) admitOwnerDevice(r *http.Request) (devicewire.Caller, string, bool
 
 func (h *Hub) verifyShareDelegation(ctx context.Context, managerID, machineID string, req devicewire.ShareDelegationRequest) devicewire.ShareVerifyDelegationResult {
 	var zero devicewire.ShareVerifyDelegationResult
-	if h.isMember() || managerID == "" || machineID == "" || h.machineOwner(machineID) != managerID || h.machineUntrusted(machineID) || h.localMachine(machineID) == nil {
+	if h.isMember() || managerID == "" || machineID == "" || h.machineOwner(machineID) != managerID || h.machineUntrusted(machineID) || h.isRevokedID(machineID) || h.localMachine(machineID) == nil {
 		return zero
 	}
 	delStore := h.shareDelegationStore()

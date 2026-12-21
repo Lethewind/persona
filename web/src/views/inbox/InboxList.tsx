@@ -4,7 +4,9 @@ import "./inbox-row-focus.css";
 // "Section bar", #9053), filters by source and kind, search, then the section chosen; under All every section stacked,
 // Needs you (agents waiting on you first), In progress, FYI, Collapsed and Done, each opening / closing from its title.
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { agentDraft, conversationRoute, interactionAsk, interactionTitle, isDone, isLark, isStaleAction, itemKey, itemRoute, liveStaleActionItems, muteItem, sameItem, markInbox, reloadInbox, sendReply, setAllDone, setDone, STALE_ACTION_DAYS, useInbox, type InboxItem, type InboxMute, type SectionKey, loadOlderDone } from "../../lib/inbox";
+import { conversationRoute, interactionAsk, interactionTitle, isDone, itemKey, itemRoute, sameItem, markInbox, reloadInbox, STALE_ACTION_DAYS, useInbox, type InboxItem, type InboxMute, type SectionKey } from "../../lib/inbox";
+import { agentDraft, isLark, isStaleAction, liveStaleActionItems, setDone, loadOlderDone } from "../../lib/inbox-more";
+import { muteItem, sendReply, setAllDone } from "../../lib/inbox-writes";
 import { loadDoneDays, loadDoneGroup, inboxSourceLabelFilter, matches, sections, TIERS, waitingAgents, doneWithHistory } from "../../lib/inbox-list";
 import { lineSummary, markdownInSummary, withoutMarks } from "../../lib/inbox-markdown";
 import { canAddInboxTodo, canLinkInboxTask, readPersonalTodoSections, singleManagerOf, useInboxWorkScope } from "../../lib/inbox-work";
@@ -242,7 +244,7 @@ export function InboxList({ selected, routed, picked: requestedPick = null, onPi
   // Clean up all over many items asks first; the items are the ones shown when it was asked.
   const [confirm, setConfirm] = useState<{ items: InboxItem[]; scope: string } | null>(null);
   // Needs you's "Mark {days}d+ as done" (explicit, scoped exception to group-clear.ts's no-batch-on-Needs-you rule;
-  // see lib/inbox.ts isStaleAction): unlike Clean up all, asks every time, however few items, since this is a
+  // see lib/inbox-more.ts isStaleAction): unlike Clean up all, asks every time, however few items, since this is a
   // standing button on an open-ended section rather than a one-off count the user just chose.
   const [staleConfirm, setStaleConfirm] = useState<{ items: InboxItem[] } | null>(null);
 
@@ -879,7 +881,7 @@ export function InboxList({ selected, routed, picked: requestedPick = null, onPi
                 if (!sectionBar.shown.includes(tier.key)) return null;
                 const clear = tier.key === "fyi" ? t("inbox-inboxlist.clear_fyi") : tier.key === "noise" ? t("inbox-inboxlist.clear_noise") : undefined;
                 // Needs you's own "Mark {days}d+ as done" (explicit, scoped exception to group-clear.ts, which still
-                // withholds every other batch action from this tier): stale items only (lib/inbox.ts isStaleAction),
+                // withholds every other batch action from this tier): stale items only (lib/inbox-more.ts isStaleAction),
                 // always asked first (staleConfirm), never silent like Clean up all under BULK_CONFIRM_AT. Shown
                 // (disabled, not hidden) even with none stale, like Clean up all's own button elsewhere on this page.
                 const staleItems = tier.key === "action" ? list.filter((it) => isStaleAction(it, now)) : [];

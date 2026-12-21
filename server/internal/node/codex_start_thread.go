@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -93,24 +92,12 @@ func (n *Node) readyStartRemote(home, endpoint string) *codexRemote {
 }
 
 func codexDaemonNeedsStart(ctx context.Context, socket string) bool {
-	path, err := codexSocketPath(socket)
-	if err != nil {
-		return errors.Is(err, os.ErrNotExist) // the recognized Codex alias has lost its target
-	}
-	if _, err := os.Lstat(path); err != nil {
-		return errors.Is(err, os.ErrNotExist)
-	}
-	if err := privateSocket(path); err != nil {
-		return false
-	}
-	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", path)
-	if err != nil {
-		// Only try Codex's serialized start on a refused connection. It handles a stale socket
-		// itself or waits for an already-starting daemon; never remove the socket or restart it here.
-		return codexSocketRefused(err)
-	}
-	conn.Close()
-	return false
+	return codexstart.DaemonNeedsStart(ctx, socket, codexstart.SocketProbePorts{
+		ResolveSocket: codexSocketPath,
+		Lstat:         os.Lstat,
+		Private:       privateSocket,
+		Refused:       codexSocketRefused,
+	})
 }
 
 func (n *Node) startEffortRemote(ctx context.Context, home, endpoint, exe string, pane []string) *codexRemote {

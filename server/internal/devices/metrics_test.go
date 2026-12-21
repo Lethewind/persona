@@ -63,6 +63,7 @@ func TestMetricGaps(t *testing.T) {
 func TestMetricsBook(t *testing.T) {
 	d := New(Options{})
 	now := time.Unix(10_000, 0)
+	d.metrics.nowFn = func() time.Time { return now }
 	cpu := 42.0
 	b, _ := json.Marshal(map[string]any{"sample": proto.MetricSample{T: now.Unix() - 5, CPU: &cpu, MemTotal: 8}})
 	d.onMetrics("m1", b)
@@ -266,7 +267,8 @@ func TestUsageAndMetricsForgetARemovedMachine(t *testing.T) {
 		t.Fatal("machines not started")
 	}
 	cpu := 1.0
-	sample, _ := json.Marshal(map[string]any{"sample": proto.MetricSample{T: time.Now().Unix(), CPU: &cpu}})
+	nowUnix := time.Now().Unix()
+	sample, _ := json.Marshal(map[string]any{"sample": proto.MetricSample{T: nowUnix, CPU: &cpu}})
 	usage, _ := json.Marshal(map[string]any{"full": true, "load": 1.0, "cpus": 2,
 		"buckets": []proto.UsageBucket{{Minute: time.Now().Unix() / 60 * 60, Model: "m", Output: 10, Requests: 1}}})
 	for _, m := range []*Machine{gone, kept} {
@@ -297,10 +299,12 @@ func TestUsageAndMetricsForgetARemovedMachine(t *testing.T) {
 		t.Fatal("the kept machine lost its live metrics")
 	}
 	// The assistant needs the last sample even when it is no longer current, and no data for a removed machine.
-	d.onMetrics("kept", []byte(`{"sample":{"t":1}}`))
+	if d.metrics.now("kept", time.Now().Add(time.Minute)) != nil {
+		t.Fatal("stale sample was still considered live")
+	}
 	d.onSystem("kept", &proto.System{OS: "linux", Cores: 4})
 	machine, latest, outdated := d.MachineResources("kept")
-	if machine == nil || machine.System == nil || machine.System.Cores != 4 || latest == nil || latest.T != 1 || outdated != nil {
+	if machine == nil || machine.System == nil || machine.System.Cores != 4 || latest == nil || latest.T != nowUnix || outdated != nil {
 		t.Fatalf("retained facts: machine=%+v latest=%+v outdated=%v", machine, latest, outdated)
 	}
 	if machine, latest, outdated := d.MachineResources("gone"); machine != nil || latest != nil || outdated != nil {

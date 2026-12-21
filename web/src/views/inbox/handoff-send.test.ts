@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
 import type { InboxItem } from "../../lib/inbox";
-import { handOffToMain } from "../../lib/inbox";
+import { handOffToMain } from "../../lib/inbox-more";
 import { HANDOFF_PRESETS, handOffMessage } from "../../lib/inbox-page";
 import { machineID, sessionID } from "../../lib/ids-wire";
 import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";

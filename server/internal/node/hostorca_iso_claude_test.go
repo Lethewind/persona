@@ -1,4 +1,4 @@
-//go:build orcaiso
+//go:build orcaiso && (!node_shard || node_host)
 
 package node
 

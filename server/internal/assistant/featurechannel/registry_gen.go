@@ -48,8 +48,7 @@ func FeatureMainContextMenu() Feature {
 	return Feature{feature: "main_context_menu"}
 }
 
-// FeatureHideLeaderViewBar is hide_leader_view_bar: Hide the Focused and Full log switch bar in direction
-// conversations.
+// FeatureHideLeaderViewBar is hide_leader_view_bar: The direction timeline bar hide switch, retired with the bar.
 func FeatureHideLeaderViewBar() Feature {
 	return Feature{feature: "hide_leader_view_bar"}
 }
@@ -237,7 +236,7 @@ func RegistryAll() Registry {
 	r = r.With(NewEntry(FeatureTaskDetailTabs(), StageBeta()))
 	r = r.With(NewEntry(FeatureRPGRoleIcons(), StageBeta()))
 	r = r.With(NewEntry(FeatureMainContextMenu(), StageBeta()))
-	r = r.With(NewEntry(FeatureHideLeaderViewBar(), StageBeta()))
+	r = r.With(NewEntry(FeatureHideLeaderViewBar(), StageRemoved(ToggleOn())))
 	r = r.With(NewEntry(FeatureHealthMainChat(), StageBeta()).NeedingModule(ModuleHealth()))
 	r = r.With(NewEntry(FeatureTimelineHighlights(), StageBeta()))
 	r = r.With(NewEntry(FeatureHideBackgroundUnread(), StageDev()))

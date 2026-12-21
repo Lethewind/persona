@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/workspace/gitops"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -26,9 +27,8 @@ func TestBlockedGitHeadDoesNotHideWorkingSession(t *testing.T) {
 	if err := syscall.Mkfifo(head, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	old := gitPlaces
-	gitPlaces = newGitPlaceCache(readGitPlace)
-	defer func() { gitPlaces = old }()
+	cache := gitops.NewPlaceCache(gitops.ReadGitPlace)
+	defer gitops.SwapGitPlacesForTest(cache)()
 	const id = "0d000000-0000-4000-8000-000000002750"
 	n.agents[id] = host.Agent{Agent: "claude", Cwd: repo, AgentStatus: proto.StatusWorking}
 	n.onAgentsList = map[string]bool{id: true}
@@ -55,13 +55,7 @@ func TestBlockedGitHeadDoesNotHideWorkingSession(t *testing.T) {
 				t.Error("inventory did not recover")
 			}
 		}
-		gitPlaces.mu.Lock()
-		var pending <-chan struct{}
-		if e := gitPlaces.entries[repo]; e != nil {
-			pending = e.pending
-		}
-		gitPlaces.mu.Unlock()
-		if pending != nil {
+		if pending := cache.Pending(repo); pending != nil {
 			select {
 			case <-pending:
 			case <-time.After(2 * time.Second):

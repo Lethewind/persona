@@ -110,11 +110,11 @@ func (s *Service) reconcilePhoneAsks(list []proto.Interaction, canWithdraw func(
 		now[ix.ID] = true
 		f.mu.Lock()
 		p := f.interactions[ix.ID]
-		prepared := p != nil && p.prepared != nil && !p.prepared.terminal
+		prepared := p != nil && p.prepared != nil && !p.prepared.Terminal
 		// A snapshot taken before the owner answered a prepared approval still lists its card: it was answered, not
 		// asked again, so no waiter puts it back on the phone, whether its pending is finishing or gone (#21671).
 		ended, wasPrepared := f.preparedEnded[ix.ID]
-		answered := p != nil && p.prepared != nil && p.prepared.terminal ||
+		answered := p != nil && p.prepared != nil && p.prepared.Terminal ||
 			p == nil && wasPrepared && time.Since(ended) < askAgainAfter
 		f.mu.Unlock()
 		if answered {

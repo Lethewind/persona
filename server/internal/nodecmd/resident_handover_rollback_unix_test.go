@@ -152,6 +152,7 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 		name           string
 		wantStop       bool
 		wantEvent      bool
+		wantReplay     bool
 		wantReasonPart string
 		wantLogPart    string
 		setupPlan      func(t *testing.T, ctx context.Context, cancel context.CancelFunc, p *residentHandoverPlan, hangBarrier chan struct{})
@@ -210,8 +211,10 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 			},
 		},
 		{
-			name:      "announce-real-timeout-keeps-attach-alive",
-			wantEvent: false, // real r.exchange closes the timed-out peer before ReportUpdatePreflightFailure runs
+			name:           "announce-real-timeout-keeps-attach-alive",
+			wantEvent:      false, // the exchange closes the timed-out peer before the report can be written
+			wantReplay:     true,  // the retained failure is delivered to the manager's reconnect
+			wantReasonPart: "not acknowledged",
 			setupPlan: func(_ *testing.T, _ context.Context, _ context.CancelFunc, p *residentHandoverPlan, hangBarrier chan struct{}) {
 				p.preflight = func(context.Context, *log.Logger, string, string) (*nodeupdate.Check, error) {
 					return &nodeupdate.Check{Version: "next", OS: runtime.GOOS, Arch: runtime.GOARCH, ResidentHandover: true}, nil
@@ -290,7 +293,7 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 
 			hangBarrier := make(chan struct{})
 			peer := rpc.New("manager", c)
-			failures := make(chan proto.NodeUpdatePreflightFailure, 1)
+			failures := make(chan proto.NodeUpdatePreflightFailure, 4)
 			drainingSeen := make(chan proto.NodeUpdateDraining, 2)
 			peer.OnEvent = func(event string, raw json.RawMessage) {
 				switch event {
@@ -348,15 +351,16 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 			watchPID := readWatchPID(t, marker)
 
 			plan := residentHandoverPlan{
-				updater:   m,
-				reload:    reload,
-				transport: transport,
-				logger:    logger,
-				program:   info.Program,
+				updater:         m,
+				reload:          reload,
+				transport:       transport,
+				logger:          logger,
+				program:         info.Program,
+				announceTimeout: 200 * time.Millisecond,
 			}
 			tc.setupPlan(t, ctx, cancel, &plan, hangBarrier)
 
-			files, proceed, stop, _ := plan.run(ctx, "update", id)
+			files, proceed, stop, _ := plan.run(ctx, "update", id, true)
 			if files != nil || proceed || stop != tc.wantStop {
 				t.Fatalf("plan.run = (files=%v, proceed=%v, stop=%v), want (nil, false, %v)", files, proceed, stop, tc.wantStop)
 			}
@@ -400,6 +404,14 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 					t.Fatalf("dial attach after refused handover: %v", err)
 				}
 				p2 := rpc.New("manager2", c2)
+				p2.OnEvent = func(event string, raw json.RawMessage) {
+					if event == nodeproto.EventUpdatePreflightFailed {
+						var f proto.NodeUpdatePreflightFailure
+						if json.Unmarshal(raw, &f) == nil {
+							failures <- f
+						}
+					}
+				}
 				go func() { _ = p2.Serve(ctx, c2) }()
 				checkCtx, checkCancel := context.WithTimeout(ctx, 15*time.Second)
 				var info2 proto.NodeInfo
@@ -408,6 +420,19 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 					t.Fatalf("node.info after refused handover: %v", err)
 				}
 				checkCancel()
+
+				if tc.wantReplay {
+					// The failure the closed peer could not receive must be replayed to this reconnect.
+					select {
+					case got := <-failures:
+						if got.ID != id || !strings.Contains(got.Error, tc.wantReasonPart) {
+							t.Fatalf("replayed preflight_failed = %+v, want ID=%q containing %q", got, id, tc.wantReasonPart)
+						}
+					case <-time.After(3 * time.Second):
+						t.Fatal("reconnected peer did not receive the retained preflight failure")
+					}
+				}
+
 				p2.Close(io.EOF)
 				_ = c2.Close()
 

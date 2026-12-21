@@ -113,7 +113,7 @@ func TestInspectCompactToolMatchesTypedSurfaceAndUsage(t *testing.T) {
 				got.Breakdown.DeclarationOverheadBytes != toolfold.DeclarationOverhead {
 				t.Fatalf("inspection disagrees with usage: inspect %+v, usage %+v", got, entry)
 			}
-			if (name == "task_dispatch" && len(got.Properties) != 11) || (name == "agent_send" && len(got.Properties) != 6) {
+			if (name == "task_dispatch" && len(got.Properties) != 12) || (name == "agent_send" && len(got.Properties) != 7) {
 				t.Fatalf("wrong compact schema: %s", got.InputSchema)
 			}
 		})

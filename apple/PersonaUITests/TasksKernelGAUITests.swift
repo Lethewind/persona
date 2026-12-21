@@ -45,9 +45,7 @@ final class TasksKernelGAUITests: XCTestCase {
     }
 
     @MainActor func testCoreTasksAndPersonalTodosDirectGAWithNoLabsToggle() async throws {
-        guard let hub = ProcessInfo.processInfo.environment["PERSONA_MOCK_HUB"] else {
-            throw XCTSkip("needs scripts/mock/mock_hub.py with MOCK_CORE_TASKS=1 MOCK_PERSONAL_TODOS=1 (PERSONA_MOCK_HUB)")
-        }
+        let hub = try UITestHub.url("PERSONA_MOCK_HUB", flags: "MOCK_CORE_TASKS=1 MOCK_PERSONAL_TODOS=1")
         _ = try await call(hub, "/mock/reset")
 
         // 1. Core Tasks renders directly without any Labs switch.

@@ -14,6 +14,10 @@ const (
 	runtimeUsageRetention  = 30 * time.Minute
 	runtimeUsageMaxIDs     = 65536
 	runtimeUsageMaxPending = 4096
+	// runtimeLiveMax bounds accepted-but-not-yet-drained live observations.
+	// The node meter drains on its five-second tick, so this only absorbs a
+	// burst when the drainer has not run; the oldest events are dropped first.
+	runtimeLiveMax = 4096
 )
 
 // UsageReports holds a per-request delta, without a replayable local transcript.
@@ -24,6 +28,10 @@ type UsageReports struct {
 	seen    map[runtimeUsageRequest]struct{}
 	order   list.List
 	pending map[usageKey]proto.UsageReportBucket
+	// live buffers one lightweight LiveRate observation per accepted report.
+	// It is appended only after the request-id duplicate check passes, so a
+	// retried request reaches the five-second window at most once.
+	live []liveObservation
 }
 type runtimeUsageRequest struct {
 	serial           int
@@ -40,8 +48,11 @@ type usageKey struct {
 }
 
 // Record admits one validated request. Count its session only after the
-// runtime connection's request ID has passed the duplicate check.
-func (u *UsageReports) Record(serial int, session, request string, now time.Time, p proto.UsageBucket) {
+// runtime connection's request ID has passed the duplicate check. at is the
+// report's own event timestamp (p.TS), used to place its live observation in
+// the same five-second bucket a file-metered record would use; now is the
+// receipt clock that bounds request-ID retention.
+func (u *UsageReports) Record(serial int, session, request string, now, at time.Time, p proto.UsageBucket) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	bucketKey := usageKey{p.Minute, p.Model, p.Launcher, p.Agent, p.Dir}
@@ -73,6 +84,13 @@ func (u *UsageReports) Record(serial int, session, request string, now time.Time
 	b.Minute, b.Model, b.Launcher, b.Agent, b.Dir = bucketKey.minute, bucketKey.model, bucketKey.launcher, bucketKey.agent, bucketKey.dir
 	b.Add(session, true, proto.UsageCounts{Input: p.Input, Output: p.Output, CacheRead: p.CacheRead, CacheWrite: p.CacheWrite, Requests: p.Requests})
 	u.pending[bucketKey] = b
+	u.appendLiveLocked(liveObservation{
+		atNanos:  at.UnixNano(),
+		session:  session,
+		model:    p.Model,
+		launcher: p.Launcher,
+		output:   p.Output,
+	})
 }
 
 // Flush checks negotiation at send time. A rejected send keeps all the

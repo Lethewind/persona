@@ -491,10 +491,15 @@ nonisolated final class MetricKitReporter: NSObject, MXMetricManagerSubscriber, 
     static let shared = MetricKitReporter(queue: .shared)
 
     let queue: ErrorReportQueue
+    /// The processes that started the Sentry SDK (`SDKProcesses`).
+    let sdkProcesses: URL
     private let lock = NSLock()
     private var started = false
 
-    init(queue: ErrorReportQueue) { self.queue = queue }
+    init(queue: ErrorReportQueue, sdkProcesses: URL = SDKProcesses.file) {
+        self.queue = queue
+        self.sdkProcesses = sdkProcesses
+    }
 
     /// Subscribes once, on a utility queue (any caller, the main actor included). The system delivers what it has at a
     /// launch and about once a day.
@@ -516,8 +521,14 @@ nonisolated final class MetricKitReporter: NSObject, MXMetricManagerSubscriber, 
         }
     }
 
-    /// Writes `d`'s report unless it is a short hang, or an exception the handler wrote.
+    /// Writes `d`'s report unless it is a short hang, or an exception the handler wrote. While the Sentry SDK runs or is
+    /// to run (#35649), its own MetricKit integration takes the hang, CPU, disk-write, memory and launch diagnostics, and
+    /// its crash handler a crash of a process it ran in: only a crash of a process that never started it (one that died
+    /// before its first frame) is written, and the queue hands it to the SDK.
     func keep(_ d: MetricKitReports.Diagnostic) {
+        if queue.sdkMayRun {
+            guard d.kind == .crash, let pid = d.pid, !SDKProcesses.started(pid, file: sdkProcesses) else { return }
+        }
         if d.kind == .crash, let name = d.objcExceptionName, let pid = d.pid, queue.takeExceptionNote(pid: pid, name: name) { return }
         guard let r = MetricKitReports.report(d) else { return }
         queue.write(r)

@@ -22,6 +22,7 @@ import {
 import type { ChatActionEntry } from './SessionReviewMenu';
 import { deviceLookInterfaceTint, deviceLookSelectedFilterInk, deviceLookSurface, usesSystemStyleColors } from '../core/DeviceLook';
 import { phoneInterfaceStyleID } from '../core/PhoneInterfaceStyle';
+import { shellBannerMetrics } from '../models/ShellBannerMetrics';
 import { Colors } from '../design/Colors';
 import { ButtonStyles } from '../design/Controls';
 import { nativeLookTheme } from '../design/LookTheme';
@@ -558,8 +559,20 @@ export struct DemoModeStrip {
   @Event onExit: () => void = (): void => {};
   @Local private env: NativeEnvironment = nativeEnvironment;
 
+  aboutToDisappear(): void {
+    shellBannerMetrics.setDemoStripHeight(0);
+  }
+
   build() {
     Row({ space: Tokens.spaceS }) {
+      Row()
+        .width(1)
+        .height(1)
+        .opacity(0)
+        .position({ x: 0, y: 0 })
+        .hitTestBehavior(HitTestMode.None)
+        .accessibilityLevel('no')
+        .id(this.env.dark ? 'demo.theme.dark' : 'demo.theme.light')
       SymbolGlyph($r('sys.symbol.wand_and_stars'))
         .fontSize('14vp')
         .fontColor([Colors.working])
@@ -595,6 +608,9 @@ export struct DemoModeStrip {
     .backgroundColor(Colors.workingWash)
     .border({ width: { bottom: PhoneStyle.surfaceEdgeWidth(0.5) }, color: Colors.divider })
     .alignItems(VerticalAlign.Center)
+    .onAreaChange((_old: Area, area: Area) => {
+      shellBannerMetrics.setDemoStripHeight(Number(area.height));
+    })
     .id('demo.banner.strip')
   }
 }

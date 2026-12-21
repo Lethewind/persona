@@ -702,16 +702,37 @@ func (c *Component) ExpandPeersForSendFact(ctx context.Context, ev SendFactEvent
 	return peers
 }
 
-// QueryConfirmSendFacts performs the unlock-window authoritative watermark and fact check for
-// confirmSuggestionReplyLocked. It fails open on unavailable/transient DB errors (logging non-unavailable errors).
+const confirmSendFactsPageSize = 200
+
+// QueryConfirmSendFacts performs the unlock-window authoritative watermark and complete ascending
+// keyset-paginated fact scan for confirmSuggestionReplyLocked, ensuring arbitrarily many newer
+// intervening sends never truncate an earlier attributable reply or linked send.
+// It fails open on unavailable/transient DB errors (logging non-unavailable errors).
 func (c *Component) QueryConfirmSendFacts(ctx context.Context, chatKey TargetKey, draftSeq int64) (facts []SendFact, peers []TargetKey) {
-	if c == nil || !chatKey.Valid() {
+	if c == nil || c.host == nil || !chatKey.Valid() {
+		return nil, nil
+	}
+	st, ok := c.host.Store().(sendFactReadStore)
+	if !ok {
 		return nil, nil
 	}
 	chatKey = chatKey.ChatOnly()
-	wm, err := c.TargetWatermark(ctx, chatKey, true)
+	dbq, peers, err := c.buildDBSendFactQueryWithPeers(ctx, NewSendFactQuery(chatKey).
+		WithIncludeChatAliases(true).
+		WithDeliveredOnly(true).
+		WithExcludeRecalled(true))
 	if err != nil {
-		if !errors.Is(err, ErrSendFactStoreUnavailable) && c.host != nil {
+		if !errors.Is(err, ErrSendFactStoreUnavailable) {
+			c.host.Logf("send fact confirm query build (%s/%s): %v", chatKey.Connector(), chatKey.Target(), err)
+		}
+		return nil, nil
+	}
+	if len(peers) == 0 {
+		peers = []TargetKey{chatKey}
+	}
+	wm, err := st.SentAsUserWatermark(ctx, dbq)
+	if err != nil {
+		if !errors.Is(err, ErrSendFactStoreUnavailable) {
 			c.host.Logf("send fact confirm watermark (%s/%s): %v", chatKey.Connector(), chatKey.Target(), err)
 		}
 		return nil, nil
@@ -719,26 +740,41 @@ func (c *Component) QueryConfirmSendFacts(ctx context.Context, chatKey TargetKey
 	if wm <= draftSeq {
 		return nil, nil
 	}
-	q := NewSendFactQuery(chatKey).
-		WithIncludeChatAliases(true).
-		WithAfterSettledSeq(draftSeq).
-		WithDeliveredOnly(true).
-		WithExcludeRecalled(true).
-		WithNewestFirst(true).
-		WithLimit(100)
-	facts, qErr := c.QuerySendFacts(ctx, q)
-	if qErr != nil {
-		if !errors.Is(qErr, ErrSendFactStoreUnavailable) && c.host != nil {
-			c.host.Logf("send fact confirm query (%s/%s): %v", chatKey.Connector(), chatKey.Target(), qErr)
+
+	dbq.NewestFirst = false
+	dbq.Limit = confirmSendFactsPageSize
+	afterSeq, afterID := draftSeq, int64(0)
+	for {
+		if ctx.Err() != nil {
+			break
 		}
-		return nil, nil
+		dbq.AfterSettledSeq = afterSeq
+		dbq.AfterRowID = afterID
+		rows, qErr := st.QuerySendFacts(ctx, dbq)
+		if qErr != nil {
+			if !errors.Is(qErr, ErrSendFactStoreUnavailable) {
+				c.host.Logf("send fact confirm query (%s/%s): %v", chatKey.Connector(), chatKey.Target(), qErr)
+			}
+			break
+		}
+		if len(rows) == 0 {
+			break
+		}
+		for _, row := range rows {
+			facts = append(facts, SendFactFromRow(row))
+		}
+		last := facts[len(facts)-1]
+		nextSeq, nextID := last.SettledSeq(), last.ID()
+		if nextSeq < afterSeq || (nextSeq == afterSeq && nextID <= afterID) {
+			break
+		}
+		if len(rows) < confirmSendFactsPageSize {
+			break
+		}
+		afterSeq, afterID = nextSeq, nextID
 	}
 	if len(facts) == 0 {
 		return nil, nil
-	}
-	peers, err = c.ExpandTargetAliasesSymmetric(ctx, chatKey)
-	if err != nil || len(peers) == 0 {
-		peers = []TargetKey{chatKey}
 	}
 	return facts, peers
 }

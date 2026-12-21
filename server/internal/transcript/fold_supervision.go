@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"slices"
@@ -51,6 +52,338 @@ func StripToolResultTimestampHeaders(text string) string {
 func HasUserVisibleAction(items []proto.Item) bool {
 	uses := pairedToolUses(items)
 	return supervisionUserAction(items, uses)
+}
+
+// PairedToolResults pairs each KindToolUse at index i with its own originating KindToolResult
+// chronologically without letting a reused ToolUseID borrow another call's receipt.
+// Overlapping calls reusing an open ToolUseID or duplicate receipts for the same call are marked
+// ambiguous and left unpaired so strict checks fail visible.
+func PairedToolResults(items []proto.Item) (paired map[int]*proto.Item, ambiguous map[int]bool) {
+	paired = make(map[int]*proto.Item)
+	ambiguous = make(map[int]bool)
+	open := make(map[string]int)
+	ambiguousOpen := make(map[string]bool)
+	lastClosed := make(map[string]int)
+	for i := range items {
+		it := items[i]
+		if it.ToolUseID == "" {
+			continue
+		}
+		switch it.Kind {
+		case proto.KindToolUse:
+			if ambiguousOpen[it.ToolUseID] {
+				ambiguous[i] = true
+			} else if prevOpen, exists := open[it.ToolUseID]; exists {
+				ambiguous[prevOpen] = true
+				ambiguous[i] = true
+				ambiguousOpen[it.ToolUseID] = true
+				delete(open, it.ToolUseID)
+				delete(lastClosed, it.ToolUseID)
+			} else {
+				open[it.ToolUseID] = i
+				delete(lastClosed, it.ToolUseID)
+			}
+		case proto.KindToolResult:
+			if ambiguousOpen[it.ToolUseID] {
+				continue
+			}
+			if useIdx, ok := open[it.ToolUseID]; ok {
+				paired[useIdx] = &items[i]
+				delete(open, it.ToolUseID)
+				lastClosed[it.ToolUseID] = useIdx
+			} else if prevUseIdx, ok := lastClosed[it.ToolUseID]; ok {
+				delete(paired, prevUseIdx)
+				ambiguous[prevUseIdx] = true
+			}
+		}
+	}
+	return paired, ambiguous
+}
+
+// HasOwnerAlertAttempt reports whether items contain any attempted owner-facing alert, question, review,
+// escalation, or user-visible finish call, even when its tool result failed or is missing, including attempts
+// preserved inside a server-side work fold. Internal-only custody climbs (ask_escalate with an internal receipt)
+// and internal accepted task_review receipts (background: true without user_check) are allowed only when paired
+// with a non-error receipt proving internal handling.
+func HasOwnerAlertAttempt(items []proto.Item) bool {
+	paired, ambiguous := PairedToolResults(items)
+	return hasOwnerAlertAttemptInRange(items, 0, len(items), paired, ambiguous)
+}
+
+func legacyFoldMayHideOwnerAlert(f *proto.Fold) bool {
+	if f == nil {
+		return false
+	}
+	// Legacy nodes omitted owner_alert and cap tool_names at FoldToolNamesMax (10).
+	// Fail visible when tool inventory is missing/possibly truncated, contains a dispatcher tool
+	// (persona_call), or contains any potentially owner-facing tool.
+	if f.Tools > 0 && len(f.ToolNames) == 0 || len(f.ToolNames) >= proto.FoldToolNamesMax {
+		return true
+	}
+	for _, raw := range f.ToolNames {
+		if compat.IsFoldMetaTool(raw) {
+			return true
+		}
+		switch PersonaToolName(raw) {
+		case "notify_user", "ask_user", "urgent_call", "ask_escalate", "task_review", "supervision_finish", "task_plan", "persona_call", "persona_tool_call":
+			return true
+		}
+	}
+	return false
+}
+
+// taskPlanNeedsStart reports whether a task_plan tool result asked the owner to tap Start on a plan card.
+func taskPlanNeedsStart(res proto.Item) bool {
+	raw := strings.TrimSpace(StripToolResultTimestampHeaders(res.Text))
+	if raw == "" {
+		return false
+	}
+	if strings.HasPrefix(raw, "Plan ") && strings.Contains(raw, " needs the user's Start") {
+		return true
+	}
+	if strings.HasPrefix(raw, "{") {
+		var obj struct {
+			NeedsStart bool   `json:"needs_start"`
+			State      string `json:"state"`
+		}
+		if json.Unmarshal([]byte(raw), &obj) == nil && (obj.NeedsStart || obj.State == "open") {
+			return true
+		}
+	}
+	return false
+}
+
+// taskReviewEscalatedToOwner reports whether a task_review receipt shows the server converted the call
+// (e.g. internal postponement consent on verdict="parked" or capped/ladder rework converted to needs_user) into
+// an owner-facing decision. Legacy rework-ladder receipts ("started on the next model candidate") are also kept
+// inline because pre-fix TopOwner handoffs emitted the same string (R9-03).
+func taskReviewEscalatedToOwner(res proto.Item) bool {
+	raw := strings.TrimSpace(StripToolResultTimestampHeaders(res.Text))
+	if raw == "" {
+		return false
+	}
+	if strings.Contains(raw, "The owner was asked whether to postpone it") ||
+		strings.Contains(raw, "waits for the user") ||
+		strings.Contains(raw, "started on the next model candidate") {
+		return true
+	}
+	if strings.HasPrefix(raw, "{") {
+		var obj struct {
+			Verdict     string `json:"verdict"`
+			NeedsUser   bool   `json:"needs_user"`
+			OwnerAction bool   `json:"owner_action"`
+		}
+		if json.Unmarshal([]byte(raw), &obj) == nil && (obj.NeedsUser || obj.OwnerAction || obj.Verdict == "needs_user") {
+			return true
+		}
+	}
+	return false
+}
+
+// parseInternalReviewJSON enforces strict whole-object JSON matching Web strictInternalReview:
+// rejects duplicate keys, non-object JSON, trailing tokens, missing background:true, or any non-empty/non-string error.
+func parseInternalReviewJSON(body string) bool {
+	dec := json.NewDecoder(strings.NewReader(body))
+	tok, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return false
+	}
+	seen := make(map[string]bool)
+	backgroundOK := false
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		key, ok := keyTok.(string)
+		if !ok || seen[key] {
+			return false
+		}
+		seen[key] = true
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return false
+		}
+		switch key {
+		case "background":
+			var b bool
+			if json.Unmarshal(raw, &b) != nil || !b {
+				return false
+			}
+			backgroundOK = true
+		case "error":
+			trimmed := bytes.TrimSpace(raw)
+			var s string
+			if len(trimmed) == 0 || trimmed[0] != '"' || json.Unmarshal(trimmed, &s) != nil || strings.TrimSpace(s) != "" {
+				return false
+			}
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	if delim, ok := endTok.(json.Delim); !ok || delim != '}' {
+		return false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return false
+	}
+	return backgroundOK
+}
+
+func isPotentialOwnerToolName(name string) bool {
+	switch name {
+	case "notify_user", "ask_user", "urgent_call", "ask_escalate", "task_review", "supervision_finish", "task_plan", "persona_call", "persona_tool_call":
+		return true
+	}
+	return false
+}
+
+func isIncompleteToolItem(it proto.Item) bool {
+	return (it.Stored != nil && !it.Stored.Complete) || it.FullSize > 0
+}
+
+func hasOwnerAlertAttemptInRange(items []proto.Item, start, end int, paired map[int]*proto.Item, ambiguous map[int]bool) bool {
+	// Index tool_use calls across the full page so a tool_result folded separately from its earlier tool_use
+	// (e.g. a notice separating task_review from its escalated receipt) preserves owner-alert evidence (B05).
+	useIdxByID := make(map[string]int)
+	for i := 0; i < len(items); i++ {
+		if items[i].Kind == proto.KindToolUse && items[i].ToolUseID != "" {
+			if _, dup := useIdxByID[items[i].ToolUseID]; !dup {
+				useIdxByID[items[i].ToolUseID] = i
+			} else {
+				useIdxByID[items[i].ToolUseID] = -1 // ambiguous reuse
+			}
+		}
+	}
+	for idx := start; idx < end; idx++ {
+		it := items[idx]
+		if it.Fold != nil {
+			if it.Fold.OwnerAlert.IsAlert() {
+				return true
+			}
+			if it.Fold.OwnerAlert == proto.FoldOwnerAlertUnknown && legacyFoldMayHideOwnerAlert(it.Fold) {
+				return true
+			}
+		}
+		if it.Kind == proto.KindToolResult {
+			// Scope generic JSON receipt fields (such as {"state":"open"}) to their originating Persona tools so
+			// ordinary Bash/Read output cannot veto quiet runs or background detachment (R9-16).
+			uIdx, hasUse := useIdxByID[it.ToolUseID]
+			if hasUse {
+				if uIdx < 0 {
+					return true
+				}
+				u := items[uIdx]
+				rawName := PersonaToolName(u.ToolName)
+				innerName, _ := PersonaToolCall(u)
+				if !it.IsError {
+					if innerName == "task_review" && taskReviewEscalatedToOwner(it) {
+						return true
+					}
+					if innerName == "task_plan" && taskPlanNeedsStart(it) {
+						return true
+					}
+				}
+				if (uIdx < start || uIdx >= end) && (compat.IsFoldMetaTool(u.ToolName) || isPotentialOwnerToolName(rawName) || isPotentialOwnerToolName(innerName)) {
+					return true
+				}
+			} else if !it.IsError {
+				// Unpaired tool_result (e.g. truncated page): check only unmistakable tool-specific text phrases.
+				raw := strings.TrimSpace(StripToolResultTimestampHeaders(it.Text))
+				if strings.Contains(raw, "The owner was asked whether to postpone it") ||
+					strings.Contains(raw, "waits for the user") ||
+					strings.Contains(raw, "started on the next model candidate") ||
+					(strings.HasPrefix(raw, "Plan ") && strings.Contains(raw, " needs the user's Start")) {
+					return true
+				}
+			}
+			continue
+		}
+		if it.Kind != proto.KindToolUse {
+			continue
+		}
+		incomplete := isIncompleteToolItem(it)
+		// Unresolved, clipped, or incomplete Persona dispatch envelopes cannot prove the inner tool was non-owner.
+		if compat.IsFoldMetaTool(it.ToolName) {
+			if incomplete || bytes.Contains(it.ToolInput, []byte(`"zz_persona_clipped"`)) {
+				return true
+			}
+			if _, _, ok := compat.FoldInnerCall(it.ToolName, it.ToolInput); !ok {
+				return true
+			}
+		}
+		name, input := PersonaToolCall(it)
+		if ambiguous[idx] {
+			return true
+		}
+		if incomplete && (isPotentialOwnerToolName(name) || name == "schedule_run_quiet") {
+			return true
+		}
+		res := paired[idx]
+		switch name {
+		case "notify_user", "ask_user", "urgent_call":
+			return true
+		case "task_plan":
+			if res == nil || (!res.IsError && taskPlanNeedsStart(*res)) {
+				return true
+			}
+		case "ask_escalate":
+			if res == nil || res.IsError || !internalAskEscalateResult(*res) {
+				return true
+			}
+		case "supervision_finish":
+			if bytes.Contains(input, []byte(`"zz_persona_clipped"`)) {
+				return true
+			}
+			var args struct {
+				Visibility string `json:"visibility"`
+			}
+			if json.Unmarshal(input, &args) == nil && args.Visibility == "user" {
+				return true
+			}
+			if res != nil && !res.IsError && supervisionFinishVisibility(*res) == "user" {
+				return true
+			}
+		case "task_review":
+			trimmed := bytes.TrimSpace(input)
+			if len(trimmed) == 0 || trimmed[0] != '{' || bytes.Contains(trimmed, []byte(`"zz_persona_clipped"`)) {
+				return true
+			}
+			if res != nil && !res.IsError && taskReviewEscalatedToOwner(*res) {
+				return true
+			}
+			var review struct {
+				Verdict   string `json:"verdict"`
+				UserCheck bool   `json:"user_check"`
+			}
+			if json.Unmarshal(trimmed, &review) != nil {
+				return true
+			}
+			if review.Verdict == "needs_user" {
+				return true
+			}
+			if review.Verdict == "accepted" {
+				if review.UserCheck || res == nil || res.IsError {
+					return true
+				}
+				if !parseInternalReviewJSON(strings.TrimSpace(StripToolResultTimestampHeaders(res.Text))) {
+					return true
+				}
+			} else if review.Verdict == "parked" || review.Verdict == "rework" {
+				// Parked/rework reviews can be server-converted into owner decisions; require an explicit paired
+				// non-error, complete receipt proving no owner escalation occurred (B05).
+				if res == nil || res.IsError || isIncompleteToolItem(*res) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func pairedToolUses(items []proto.Item) map[string]proto.Item {
@@ -118,7 +451,7 @@ func promotedSupervisionRound(items []proto.Item, uses map[string]proto.Item) bo
 	return false
 }
 
-var supervisionTools = []string{"notify_user", "ask_user", "supervision_finish", "task_review", "ask_escalate"}
+var supervisionTools = []string{"notify_user", "ask_user", "urgent_call", "supervision_finish", "task_review", "ask_escalate"}
 
 // ToolUseMayAffectSupervision reports whether a call can affect a supervision
 // round's visibility, including a dispatcher call with an incomplete stored item.
@@ -130,10 +463,49 @@ func ToolUseMayAffectSupervision(use proto.Item) bool {
 	return slices.Contains(supervisionTools, name)
 }
 
+// PersonaToolName normalizes a Persona MCP, plugin, dotted (`persona.<tool>`), or bare tool name
+// to its canonical bare name, returning "" for tools belonging to non-Persona servers.
+func PersonaToolName(name string) string {
+	name = compat.CanonicalMCPToolName(name)
+	if rest, ok := strings.CutPrefix(name, "mcp__"); ok {
+		i := strings.LastIndex(rest, "__")
+		if i <= 0 || !compat.IsMCPServer(strings.TrimPrefix(rest[:i], "plugin_")) {
+			return ""
+		}
+		tool := rest[i+2:]
+		if tool == "" {
+			return ""
+		}
+		return compat.Tool(tool)
+	}
+	if strings.HasPrefix(name, "mcp_") {
+		return ""
+	}
+	if server, tool, ok := strings.Cut(name, "."); ok {
+		if tool == "" || !compat.IsMCPServer(strings.TrimPrefix(server, "plugin_")) {
+			return ""
+		}
+		return compat.Tool(tool)
+	}
+	if name == "" {
+		return ""
+	}
+	return compat.Tool(name)
+}
+
+// PersonaToolCall resolves a direct or folded Persona tool invocation to its canonical bare tool name and input.
+func PersonaToolCall(use proto.Item) (string, json.RawMessage) {
+	if name, input, ok := compat.FoldInnerCall(use.ToolName, use.ToolInput); ok {
+		return PersonaToolName(name), input
+	}
+	return PersonaToolName(use.ToolName), use.ToolInput
+}
+
 func supervisionToolCall(use proto.Item) (string, json.RawMessage) {
 	if name, input, ok := compat.FoldInnerCall(use.ToolName, use.ToolInput); ok {
-		if slices.Contains(supervisionTools, name) {
-			return name, input
+		bare := PersonaToolName(name)
+		if slices.Contains(supervisionTools, bare) {
+			return bare, input
 		}
 		return "", nil
 	}
@@ -141,15 +513,11 @@ func supervisionToolCall(use proto.Item) (string, json.RawMessage) {
 }
 
 func supervisionToolName(name string) string {
-	name = compat.CanonicalMCPToolName(name)
-	if !strings.HasPrefix(name, "mcp__") {
-		return name
-	}
-	server, tool, ok := strings.Cut(strings.TrimPrefix(name, "mcp__"), "__")
-	if !ok || tool == "" || !compat.IsMCPServer(strings.TrimPrefix(server, "plugin_")) || !slices.Contains(supervisionTools, tool) {
+	bare := PersonaToolName(name)
+	if bare == "" || !slices.Contains(supervisionTools, bare) {
 		return "" // A similarly named tool on another MCP server is not Persona's user action.
 	}
-	return tool
+	return bare
 }
 
 func supervisionFinishVisibility(result proto.Item) string {
@@ -249,7 +617,7 @@ func supervisionUserAction(run []proto.Item, uses map[string]proto.Item) bool {
 		}
 		name, input := supervisionToolCall(use)
 		switch name {
-		case "notify_user", "ask_user":
+		case "notify_user", "ask_user", "urgent_call":
 			return true
 		case "ask_escalate":
 			// Escalating up an internal custody chain stays internal; escalating to the owner is user-visible.
@@ -270,10 +638,7 @@ func supervisionUserAction(run []proto.Item, uses map[string]proto.Item) bool {
 			}
 			internalAccepted := false
 			if review.Verdict == "accepted" && !review.UserCheck {
-				var disposition struct {
-					Background bool `json:"background"`
-				}
-				internalAccepted = json.Unmarshal([]byte(StripToolResultTimestampHeaders(result.Text)), &disposition) == nil && disposition.Background
+				internalAccepted = parseInternalReviewJSON(strings.TrimSpace(StripToolResultTimestampHeaders(result.Text)))
 			}
 			if (review.Verdict == "accepted" || review.Verdict == "needs_user") && !internalAccepted {
 				return true

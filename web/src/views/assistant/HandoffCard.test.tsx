@@ -16,17 +16,20 @@ vi.mock("../../lib/inbox", async (load) => {
   return {
     ...real,
     useInbox: <T,>(select: (s: ReturnType<typeof state>) => T) => select(state()),
-    loadRoutedItem: box.loadRoutedItem,
-    suggestionAct: (...a: unknown[]) => {
-      box.acted.push(a);
-      return Promise.resolve(true);
-    },
-    handOffToMain: (...a: unknown[]) => {
-      box.handed.push(a);
-      return Promise.resolve({ machine_id: "server", session_id: "m1" });
-    },
   };
 });
+vi.mock("../../lib/inbox-more", async (load) => ({
+  ...(await load<typeof import("../../lib/inbox-more")>()),
+  loadRoutedItem: box.loadRoutedItem,
+  suggestionAct: (...a: unknown[]) => {
+    box.acted.push(a);
+    return Promise.resolve(true);
+  },
+  handOffToMain: (...a: unknown[]) => {
+    box.handed.push(a);
+    return Promise.resolve({ machine_id: "server", session_id: "m1" });
+  },
+}));
 
 import { chooseManager, resetManagerChoice } from "../../lib/manager-choice";
 

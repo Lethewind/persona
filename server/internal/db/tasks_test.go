@@ -838,3 +838,45 @@ func TestTaskPlansHasQueueAndSourceVersion(t *testing.T) {
 		t.Fatalf("TaskPlansQueuedForTodo missed N-1 plan: %+v, %v", forTodo, err)
 	}
 }
+
+func TestPendingTaskPlansDeferredPermissions(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	id := fmt.Sprintf("partial_%d", at.UnixNano())
+	task := TaskPlanRow{ID: id, Conversation: id, State: "started", Tasks: json.RawMessage(`[{"todo_id":"running"},{"permission_deferred":true}]`), CreatedAt: at, UpdatedAt: at}
+	if err := d.CreateTaskPlan(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want bool) {
+		t.Helper()
+		plans, err := d.PendingTaskPlans(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, p := range plans {
+			if p.ID == id {
+				found = true
+			}
+		}
+		if found != want {
+			t.Fatalf("pending = %v, want %v", found, want)
+		}
+		items, err := d.FeedPending(ctx, id, at.Add(-time.Minute), at.Add(time.Minute), false, 0, "", 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (len(items) == 1 && items[0].PlanID == id) != want {
+			t.Fatalf("pending feed = %+v, want %v", items, want)
+		}
+		if auto, err := d.TaskPlansForAutomaticRelease(ctx, id); err != nil || len(auto) != 0 {
+			t.Fatalf("partial enters automatic release: %v %v", auto, err)
+		}
+	}
+	check(true)
+	ok, err := d.UpdateTaskPlan(ctx, id, "started", "started", json.RawMessage(`[{"todo_id":"running"},{"todo_id":"resumed"}]`), at.Add(time.Second))
+	if err != nil || !ok {
+		t.Fatalf("resume: %v, %v", ok, err)
+	}
+	check(false)
+}

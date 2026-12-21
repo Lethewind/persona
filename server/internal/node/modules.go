@@ -8,7 +8,6 @@ import (
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/node/screenport"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // hubModules is the run-time module switch as this computer's hub announced it (node.configure's hub_features, by the
@@ -113,22 +112,19 @@ func (n *Node) screenMedia() screenport.Media {
 	return n.media
 }
 
-// screenDial is the screen.dial dispatch. With the module present it delegates to the typed Media service; without it
-// (tag-cut build or hub switch off) it returns the same video_unavailable the node used to return off macOS.
-func (n *Node) screenDial(ctx context.Context, params json.RawMessage) (any, error) {
-	if m := n.screenMedia(); m != nil {
-		return m.Dial(ctx, params)
-	}
-	return nil, &rpc.Error{Code: "video_unavailable", Message: "no live-screen video helper on this node"}
+// screenMethod is the screen.* dispatch. With the module present it delegates to the typed Media service; without it
+// (tag-cut build or hub switch off) screenport.ScreenMethod returns the unavailable error the node used to return.
+func (n *Node) screenMethod(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	return screenport.ScreenMethod(n.screenMedia(), method, ctx, params)
 }
 
-// screenPhone is the screen.phone dispatch; without the module it returns the same unavailable the node used to return
-// off a Mac / without Phone Screen.
-func (n *Node) screenPhone(ctx context.Context, params json.RawMessage) (any, error) {
-	if m := n.screenMedia(); m != nil {
-		return m.Phone(ctx, params)
-	}
-	return nil, &rpc.Error{Code: "unavailable", Message: "phone screen needs a Mac"}
+// screen.helper_install is a node method of its own, dispatched from the node's method table rather than as a label of
+// handleMethod's switch: that switch's labels are a frozen list (central_lists/node_handle_method.txt) and the table is
+// consulted before it (node.go). It reaches the same forwarder as screen.dial and screen.phone.
+func init() {
+	nodeRPC("screen.helper_install", func(n *Node, ctx context.Context, params json.RawMessage) (any, error) {
+		return n.screenMethod(ctx, "screen.helper_install", params)
+	})
 }
 
 // screenVideoStatus is the computer/browser screen_video status through the module's Status port; nil when the

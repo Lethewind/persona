@@ -1,3 +1,5 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
@@ -249,15 +251,6 @@ func TestParentAgentIDOnTheWireAndInTheListKey(t *testing.T) {
 	s.SetParentAgentID("")
 	if s.Hierarchy != nil {
 		t.Fatal("a hierarchy with nothing in it is kept")
-	}
-}
-
-func TestLoopsBack(t *testing.T) {
-	parents := map[string]string{"a": "b", "b": "a", "c": "a", "d": "e"}
-	for id, want := range map[string]bool{"a": true, "b": true, "c": false, "d": false, "x": false} {
-		if got := loopsBack(id, parents); got != want {
-			t.Errorf("loopsBack(%s) = %v, want %v", id, got, want)
-		}
 	}
 }
 

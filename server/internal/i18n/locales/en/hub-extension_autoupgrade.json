@@ -1,5 +1,6 @@
 {
   "bundle_confirmation": "Dependencies or pack members changed and need confirmation together",
+  "moved_to_official": "Now provided by the official extension market",
   "busy_extension": "The extension is in use",
   "busy_assistant": "The assistant is working",
   "no_package": "No package for this Persona server ({platform})",
@@ -28,5 +29,8 @@
   "not_from_market": "Only extensions installed from a marketplace update automatically",
   "prepare_failed": "The extension wasn’t ready to update: {why}",
   "backup_failed": "Its data couldn’t be backed up, and it requires a backup before updating: {why}",
-  "not_running": "its program isn’t running"
+  "not_running": "its program isn’t running",
+  "rollback_failed": "The rollback could not be committed; the extension may still be on the new version. Automatic updates for it are paused until you check it.",
+  "restore_failed": "The previous version was restored, but its data could not be put back. Automatic updates are paused until you check its data.",
+  "startup_unknown": "The new version did not confirm it started within the health window; its outcome is unknown."
 }

@@ -16,7 +16,7 @@ import {
 import { settleRosterDefault } from "../../lib/manager-choice";
 import { setRoster } from "../../lib/managers";
 import { applyCompleteSessions } from "../../lib/store";
-import { reviewVerdictLabel } from "../../lib/supervision";
+import { reviewVerdictLabel } from "../../lib/supervision-more";
 import { TaskDetailView } from "./TaskDetailView";
 import {
   deriveTaskReviewRounds,

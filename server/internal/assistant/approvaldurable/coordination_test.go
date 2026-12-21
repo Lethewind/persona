@@ -421,3 +421,125 @@ func TestSendFactEmptyAccountScopeNormalizationAndStrictCardPeerMatching(t *test
 		t.Fatal("skipped terminal card must not consume the 10m origin wake bucket")
 	}
 }
+
+func TestQueryConfirmSendFactsMultiPagePaginationAndTieSafety(t *testing.T) {
+	h := newFakeHost(t)
+	st := newSendFactMemStore()
+	h.SetStore(st)
+	comp := New(h)
+	ctx := context.Background()
+
+	kLark := NewTargetKey("1", connectorwire.TargetKindGroup, "lark", "feed_pag", "")
+	kCLI := NewTargetKey("1", connectorwire.TargetKindGroup, "larkcli", "oc_pag", "")
+	edge, err := NewTargetAliasEdge(kLark, kCLI, connectorwire.AliasEvidencePrepareCanonical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := comp.RecordTargetAlias(ctx, edge); err != nil {
+		t.Fatal(err)
+	}
+
+	// Baseline send captured at draftSeq.
+	draftSeq, err := st.RecordSentAsUser(ctx, db.SentAsUser{
+		Connector:       "lark",
+		Text:            "baseline before draft",
+		Target:          json.RawMessage(`{"chat":"feed_pag","account_scope":"1","target_kind":"group"}`),
+		LetThrough:      json.RawMessage(`{"outcome":"sent"}`),
+		OutboundEventID: "obe_00000000000000000000000000001000",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Earliest attributable reply right after draftSeq (index 0 of returned facts).
+	earlyID, err := st.RecordSentAsUser(ctx, db.SentAsUser{
+		Connector:       "larkcli",
+		Text:            "early attributable reply",
+		Target:          json.RawMessage(`{"chat":"oc_pag","account_scope":"default","target_kind":"group","reply_to":"om_early"}`),
+		LetThrough:      json.RawMessage(`{"outcome":"sent"}`),
+		OutboundEventID: "obe_00000000000000000000000000001001",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Insert 260 additional intervening sends (> confirmSendFactsPageSize=200) and tie row #200 & #201
+	// on the exact page boundary with identical SettledSeq and distinct IDs!
+	const extraCount = 260
+	var lastID int64
+	for i := 1; i <= extraCount; i++ {
+		conn, chat, acct := "larkcli", "oc_pag", "default"
+		if i%2 == 0 {
+			conn, chat, acct = "lark", "feed_pag", "1"
+		}
+		id, err := st.RecordSentAsUser(ctx, db.SentAsUser{
+			Connector:       conn,
+			Text:            fmt.Sprintf("root send %d", i),
+			Target:          json.RawMessage(fmt.Sprintf(`{"chat":%q,"account_scope":%q,"target_kind":"group"}`, chat, acct)),
+			LetThrough:      json.RawMessage(`{"outcome":"sent"}`),
+			OutboundEventID: connectorwire.OutboundEventID(fmt.Sprintf("obe_%032d", 2000+i)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lastID = id
+	}
+	// Tie row #200 (index 200 in st.rows: 1 baseline + 1 early + 198 extra) and row #201 on the same SettledSeq
+	// so the page break at confirmSendFactsPageSize=200 splits two rows sharing SettledSeq!
+	st.mu.Lock()
+	boundarySeq := st.rows[confirmSendFactsPageSize].SettledSeq
+	st.rows[confirmSendFactsPageSize+1].SettledSeq = boundarySeq
+	tiedSecondID := st.rows[confirmSendFactsPageSize+1].ID
+	st.queryFactCalls = 0
+	st.mu.Unlock()
+
+	facts, peers := comp.QueryConfirmSendFacts(ctx, kLark, draftSeq)
+	wantCount := 1 + extraCount
+	if len(facts) != wantCount {
+		t.Fatalf("QueryConfirmSendFacts returned %d facts, want %d (no truncation, no skipped tied row)", len(facts), wantCount)
+	}
+	if len(peers) != 2 {
+		t.Fatalf("expected 2 aliased peers, got %+v", peers)
+	}
+	if facts[0].ID() != earlyID || facts[0].ReplyTo() != "om_early" {
+		t.Fatalf("earliest attributable reply lost/reordered: got id=%d reply_to=%q, want id=%d reply_to=om_early",
+			facts[0].ID(), facts[0].ReplyTo(), earlyID)
+	}
+	if facts[confirmSendFactsPageSize-1].SettledSeq() != boundarySeq ||
+		facts[confirmSendFactsPageSize].SettledSeq() != boundarySeq ||
+		facts[confirmSendFactsPageSize].ID() != tiedSecondID {
+		t.Fatalf("page-boundary tied rows broken: [%d]=(seq=%d,id=%d) [%d]=(seq=%d,id=%d), want boundarySeq=%d tiedSecondID=%d",
+			confirmSendFactsPageSize-1, facts[confirmSendFactsPageSize-1].SettledSeq(), facts[confirmSendFactsPageSize-1].ID(),
+			confirmSendFactsPageSize, facts[confirmSendFactsPageSize].SettledSeq(), facts[confirmSendFactsPageSize].ID(),
+			boundarySeq, tiedSecondID)
+	}
+	if facts[len(facts)-1].ID() != lastID {
+		t.Fatalf("last fact id = %d, want %d", facts[len(facts)-1].ID(), lastID)
+	}
+	st.mu.Lock()
+	calls := st.queryFactCalls
+	st.mu.Unlock()
+	// 1 call from SentAsUserWatermark (in memStore) + 2 page queries (200 + 61 rows) = 3.
+	if calls != 3 {
+		t.Fatalf("memStore QuerySendFacts calls = %d, want 3 (1 watermark + 2 ascending pages)", calls)
+	}
+
+	// Verify WithAfterCursor directly respects (seq, rowID) tie-breaking.
+	afterTie, err := comp.QuerySendFacts(ctx, NewSendFactQuery(kLark).
+		WithIncludeChatAliases(true).
+		WithDeliveredOnly(true).
+		WithAfterCursor(boundarySeq, facts[confirmSendFactsPageSize-1].ID()).
+		WithLimit(2))
+	if err != nil || len(afterTie) != 2 || afterTie[0].ID() != tiedSecondID {
+		t.Fatalf("WithAfterCursor across tie = %+v (err=%v), want first id=%d", afterTie, err, tiedSecondID)
+	}
+
+	// Verify stalled-cursor guard terminates cleanly without infinite looping if a store misbehaves.
+	st.mu.Lock()
+	st.forceStallOnce = true
+	st.mu.Unlock()
+	stalledFacts, _ := comp.QueryConfirmSendFacts(ctx, kLark, draftSeq)
+	if len(stalledFacts) != confirmSendFactsPageSize {
+		t.Fatalf("stalled cursor should break after first page (%d rows), got %d", confirmSendFactsPageSize, len(stalledFacts))
+	}
+}

@@ -7,6 +7,7 @@ const ScopeTasksSchedule = "tasks.schedule"
 func init() {
 	addRouteScopes(map[string]string{
 		"GET /api/v1/assistant/machine-resources":           ScopeMachinesRead,
+		"GET /api/v1/assistant/machine-capabilities":        ScopeMachinesRead,
 		"POST /api/v1/assistant/placement/recommend":        ScopeMachinesRead,
 		"GET /api/v1/assistant/placement/pending":           ScopeTasksSchedule,
 		"PUT /api/v1/assistant/placement/machine-verdicts":  ScopeTasksSchedule,

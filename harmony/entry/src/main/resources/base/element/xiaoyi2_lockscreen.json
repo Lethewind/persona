@@ -1,44 +1,236 @@
 {
   "string": [
-    { "name": "xy2_lockscreen_ability_desc", "value": "Persona LockScreen LiveView Extension" },
-    { "name": "xy2_liveform_ability_desc", "value": "Persona LiveForm Interactive Widget Extension" },
-    { "name": "xy2_risk_low", "value": "Low risk" },
-    { "name": "xy2_risk_medium", "value": "Standard" },
-    { "name": "xy2_risk_high", "value": "High risk" },
-    { "name": "xy2_risk_critical", "value": "App review required" },
-    { "name": "xy2_card_safety_bypass", "value": "Bypass permissions cannot be approved from XiaoYi. Open Persona to review." },
-    { "name": "xy2_card_safety_root", "value": "Root escalation cannot be approved from XiaoYi. Open Persona to review." },
-    { "name": "xy2_card_safety_secret", "value": "Secret or keychain handoffs require opening Persona directly." },
-    { "name": "xy2_card_safety_owner_phrase", "value": "Owner approval phrases must be confirmed inside Persona." },
-    { "name": "xy2_card_safety_review", "value": "This request needs full review inside Persona." },
-    { "name": "xy2_card_plan_badge", "value": "Plan" },
-    { "name": "xy2_card_plan_approve", "value": "Approve plan" },
-    { "name": "xy2_card_plan_clarify", "value": "Clarify in Persona" },
-    { "name": "xy2_card_question_badge", "value": "Question" },
-    { "name": "xy2_card_question_confirm_prompt", "value": "Send \"{choice}\" as your reply?" },
-    { "name": "xy2_card_question_answered", "value": "Reply sent." },
-    { "name": "xy2_card_question_freeform_hint", "value": "Need a custom reply? Open Persona to type your answer." },
-    { "name": "xy2_watch_status_watching", "value": "Watching" },
-    { "name": "xy2_watch_status_paused", "value": "Paused" },
-    { "name": "xy2_watch_matches_count", "value": "{count} matches" },
-    { "name": "xy2_watch_pause", "value": "Pause" },
-    { "name": "xy2_watch_resume", "value": "Resume" },
-    { "name": "xy2_watch_confirm_pause", "value": "Pause this watch rule?" },
-    { "name": "xy2_watch_confirm_resume", "value": "Resume this watch rule?" },
-    { "name": "xy2_watch_paused_receipt", "value": "Paused watch: {name}" },
-    { "name": "xy2_watch_resumed_receipt", "value": "Resumed watch: {name}" },
-    { "name": "xy2_watch_not_found", "value": "Could not find a matching watch rule." },
-    { "name": "xy2_watch_not_toggleable", "value": "Completed watch rules cannot be paused or resumed." },
-    { "name": "xy2_watch_invalid_action", "value": "Watch action must be pause, resume, or toggle." },
-    { "name": "xy2_lockscreen_title", "value": "Persona" },
-    { "name": "xy2_lockscreen_working", "value": "{count} working" },
-    { "name": "xy2_lockscreen_pending", "value": "{count} pending" },
-    { "name": "xy2_lockscreen_all_clear", "value": "All clear" },
-    { "name": "xy2_lockscreen_unlock_hint", "value": "Unlock device to view details or approve requests" },
-    { "name": "xy2_liveform_title", "value": "Persona Quick Hub" },
-    { "name": "xy2_liveform_check_status", "value": "Check Status" },
-    { "name": "xy2_liveform_quick_ask", "value": "Open Quick Ask" },
-    { "name": "xy2_liveform_view_watches", "value": "View Watches" },
-    { "name": "xy2_liveform_watches_count", "value": "{count} watches" }
+    {
+      "name": "xy2_lockscreen_ability_desc",
+      "value": "Persona LockScreen LiveView Extension"
+    },
+    {
+      "name": "xy2_liveform_ability_desc",
+      "value": "Persona LiveForm Interactive Widget Extension"
+    },
+    {
+      "name": "xy2_risk_low",
+      "value": "Low risk"
+    },
+    {
+      "name": "xy2_risk_medium",
+      "value": "Standard"
+    },
+    {
+      "name": "xy2_risk_high",
+      "value": "High risk"
+    },
+    {
+      "name": "xy2_risk_critical",
+      "value": "App review required"
+    },
+    {
+      "name": "xy2_card_safety_bypass",
+      "value": "Bypass permissions cannot be approved from XiaoYi. Open Persona to review."
+    },
+    {
+      "name": "xy2_card_safety_root",
+      "value": "Root escalation cannot be approved from XiaoYi. Open Persona to review."
+    },
+    {
+      "name": "xy2_card_safety_secret",
+      "value": "Secret or keychain handoffs require opening Persona directly."
+    },
+    {
+      "name": "xy2_card_safety_owner_phrase",
+      "value": "Owner approval phrases must be confirmed inside Persona."
+    },
+    {
+      "name": "xy2_card_safety_review",
+      "value": "This request needs full review inside Persona."
+    },
+    {
+      "name": "xy2_card_plan_badge",
+      "value": "Plan"
+    },
+    {
+      "name": "xy2_card_plan_approve",
+      "value": "Approve plan"
+    },
+    {
+      "name": "xy2_card_plan_clarify",
+      "value": "Clarify in Persona"
+    },
+    {
+      "name": "xy2_card_question_badge",
+      "value": "Question"
+    },
+    {
+      "name": "xy2_card_question_confirm_prompt",
+      "value": "Send \"{choice}\" as your reply?"
+    },
+    {
+      "name": "xy2_card_question_answered",
+      "value": "Reply sent."
+    },
+    {
+      "name": "xy2_card_question_freeform_hint",
+      "value": "Need a custom reply? Open Persona to type your answer."
+    },
+    {
+      "name": "xy2_watch_status_watching",
+      "value": "Watching"
+    },
+    {
+      "name": "xy2_watch_status_paused",
+      "value": "Paused"
+    },
+    {
+      "name": "xy2_watch_matches_count",
+      "value": "{count} matches"
+    },
+    {
+      "name": "xy2_watch_pause",
+      "value": "Pause"
+    },
+    {
+      "name": "xy2_watch_resume",
+      "value": "Resume"
+    },
+    {
+      "name": "xy2_watch_confirm_pause",
+      "value": "Pause this watch rule?"
+    },
+    {
+      "name": "xy2_watch_confirm_resume",
+      "value": "Resume this watch rule?"
+    },
+    {
+      "name": "xy2_watch_paused_receipt",
+      "value": "Paused watch: {name}"
+    },
+    {
+      "name": "xy2_watch_resumed_receipt",
+      "value": "Resumed watch: {name}"
+    },
+    {
+      "name": "xy2_watch_not_found",
+      "value": "Could not find a matching watch rule."
+    },
+    {
+      "name": "xy2_watch_not_toggleable",
+      "value": "Completed watch rules cannot be paused or resumed."
+    },
+    {
+      "name": "xy2_watch_invalid_action",
+      "value": "Watch action must be pause, resume, or toggle."
+    },
+    {
+      "name": "xy2_lockscreen_title",
+      "value": "Persona"
+    },
+    {
+      "name": "xy2_lockscreen_working",
+      "value": "{count} working"
+    },
+    {
+      "name": "xy2_lockscreen_pending",
+      "value": "{count} pending"
+    },
+    {
+      "name": "xy2_lockscreen_all_clear",
+      "value": "All clear"
+    },
+    {
+      "name": "xy2_lockscreen_unlock_hint",
+      "value": "Unlock device to view details or approve requests"
+    },
+    {
+      "name": "xy2_liveform_title",
+      "value": "Persona Quick Hub"
+    },
+    {
+      "name": "xy2_liveform_check_status",
+      "value": "Check Status"
+    },
+    {
+      "name": "xy2_liveform_quick_ask",
+      "value": "Open Quick Ask"
+    },
+    {
+      "name": "xy2_liveform_view_watches",
+      "value": "View Watches"
+    },
+    {
+      "name": "xy2_liveform_watches_count",
+      "value": "{count} watches"
+    },
+    {
+      "name": "xy2_lockscreen_swarm",
+      "value": "Swarm {working}/{total}"
+    },
+    {
+      "name": "xy2_lockscreen_meeting_upcoming",
+      "value": "Scheduled meeting"
+    },
+    {
+      "name": "xy2_lockscreen_meeting_live",
+      "value": "Meeting in progress"
+    },
+    {
+      "name": "xy2_meeting_joined_receipt",
+      "value": "Joining meeting: {name}"
+    },
+    {
+      "name": "xy2_meeting_skipped_receipt",
+      "value": "Skipped meeting: {name}"
+    },
+    {
+      "name": "xy2_meeting_not_found",
+      "value": "Could not find a matching meeting."
+    },
+    {
+      "name": "xy2_meeting_ambiguous",
+      "value": "Multiple meetings matched. Specify which meeting you mean."
+    },
+    {
+      "name": "xy2_meeting_not_skippable",
+      "value": "Only booked meetings can be skipped."
+    },
+    {
+      "name": "xy2_meeting_not_joinable",
+      "value": "This meeting cannot be joined right now."
+    },
+    {
+      "name": "xy2_swarm_label",
+      "value": "Swarm"
+    },
+    {
+      "name": "xy2_capture_todo_receipt",
+      "value": "Saved to-do: {text}"
+    },
+    {
+      "name": "xy2_capture_draft_receipt",
+      "value": "Draft prepared for review (not sent): {text}"
+    },
+    {
+      "name": "xy2_meeting_invalid_action",
+      "value": "Meeting action must be join or skip."
+    },
+    {
+      "name": "xy2_capture_empty",
+      "value": "Say what you want to capture first."
+    },
+    {
+      "name": "xy2_meeting_joined_generic",
+      "value": "Joining meeting."
+    },
+    {
+      "name": "xy2_meeting_skipped_generic",
+      "value": "Skipped meeting."
+    },
+    {
+      "name": "xy2_capture_todo_redacted",
+      "value": "To-do saved. Unlock Persona to view details."
+    },
+    {
+      "name": "xy2_capture_draft_redacted",
+      "value": "Draft needs review inside Persona."
+    }
   ]
 }

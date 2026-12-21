@@ -1,3 +1,5 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
@@ -5,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/agentexec/termhost/orcahost"
@@ -18,29 +19,6 @@ import (
 // A new Agent's own worktree on Orca (#17050): Orca makes it as a child of the worktree the folder is, Orca takes it
 // away again, and an SSH target's worktrees get no local actions. A fake Orca runtime (orcaWorktreeNode's, whose
 // worktree.create runs a real `git worktree add`) and a real temp repository; no test here talks to a real Orca.
-
-// orcaListed makes the fake list the source as the project's main checkout and the others as its children, as
-// Orca 1.4.277's worktree.ps does.
-func (w *orcaWorktreeFixture) orcaListed(children ...string) {
-	main := orcarttest.Worktree(w.src, w.repo, "refs/heads/dev")
-	main["isMainWorktree"], main["hostId"] = true, "local"
-	trees := []map[string]any{main}
-	for _, path := range children {
-		c := orcarttest.Worktree("repo1::"+path, path, "refs/heads/"+branchOfPath(path))
-		c["isMainWorktree"], c["hostId"], c["parentWorktreeId"] = false, "local", w.src
-		trees = append(trees, c)
-	}
-	w.o.SetWorktrees(trees...)
-}
-
-// branchOfPath is the branch the fake checked out at path (orcaWorktreeNode's worktree.create).
-func branchOfPath(path string) string {
-	out, err := git(context.Background(), path, "branch", "--show-current")
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(out)
-}
 
 // worktree.add on Orca asks Orca for a child of the folder's worktree, on persona/<the agent's name> from the
 // worktree's branch; the answer names the new worktree, and the first shell Orca opened in it is Persona's to close.

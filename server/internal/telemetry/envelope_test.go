@@ -51,6 +51,10 @@ const envelopeIn = `{"event_id":"9ec79c33ec9942ab8353589fcb2e04dc","dsn":"https:
 hello
 {"type":"span"}
 {"items":[]}
+{"type":"log"}
+{"items":[]}
+{"type":"trace_metric"}
+{"items":[]}
 {"type":"replay_event"}
 {"replay_id":"r1"}
 {"type":"replay_recording","length":19}
@@ -61,13 +65,15 @@ hello
 // Only the item types the page sends are kept, whether or not an item says its length; the header loses its dsn.
 func TestFilterEnvelope(t *testing.T) {
 	out, kept, err := filterEnvelope([]byte(envelopeIn))
-	if err != nil || kept != 4 {
+	if err != nil || kept != 5 {
 		t.Fatalf("%d kept, %v", kept, err)
 	}
 	want := `{"event_id":"9ec79c33ec9942ab8353589fcb2e04dc","sent_at":"2026-12-19T00:00:00Z"}
 {"type":"event","length":20}
 {"message":"broken"}
 {"type":"span"}
+{"items":[]}
+{"type":"trace_metric"}
 {"items":[]}
 {"type":"replay_event"}
 {"replay_id":"r1"}

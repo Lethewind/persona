@@ -13,16 +13,6 @@ import (
 
 const agyProfileToken = profile.TokenFile
 
-type agyProfileStatus = profile.Status
-
-type agyLoginOutput = profile.LoginOutput
-
-var agyLoginURL = profile.LoginURLPattern
-
-func writeAgyProfileStatus(home, id string, asJSON bool, out io.Writer, profiles []agyProfile) error {
-	return profile.WriteStatusFor(home, id, asJSON, out, profiles)
-}
-
 func readAgyProfileSignIn(home, id string) (string, bool, error) {
 	return profile.ReadSignIn(home, id)
 }
@@ -35,5 +25,3 @@ func agyProfileBinding(identity string, signedIn bool) string {
 func LoginAgyProfile(ctx context.Context, home, id string, noBrowser bool, in io.Reader, out io.Writer) error {
 	return profile.LoginWith(ctx, home, id, noBrowser, in, out, findAgyExecutable)
 }
-
-func agyOAuthAuthorizationURL(raw string) string { return profile.OAuthURL(raw) }

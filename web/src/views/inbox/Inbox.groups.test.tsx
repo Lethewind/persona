@@ -56,7 +56,8 @@ vi.mock("../../lib/store", async (orig) => {
 });
 
 import { t } from "../../i18n";
-import { loadRoutedItem, reloadInbox, resetInboxForTests, setDone, type InboxItem } from "../../lib/inbox";
+import { reloadInbox, resetInboxForTests, type InboxItem } from "../../lib/inbox";
+import { loadRoutedItem, setDone } from "../../lib/inbox-more";
 import { getState } from "../../lib/store";
 import { resetMailForTests } from "../../lib/mail";
 import { Inbox } from "./Inbox";

@@ -38,11 +38,13 @@ type itemsFrameOpts struct {
 	backlog   bool
 	partial   bool
 	fallback  bool
+	stale     bool
 	moreAfter bool
+	batchMore bool
 	hasMore   *bool
 }
 
-func buildItemsFrameMap(opts itemsFrameOpts, items []proto.Item, span itemSpan, includeHasMore, includeMoreAfter bool) map[string]any {
+func buildItemsFrameMap(opts itemsFrameOpts, items []proto.Item, span itemSpan, includeHasMore, includeMoreAfter, includeBatchMore bool) map[string]any {
 	if items == nil {
 		items = []proto.Item{}
 	}
@@ -61,6 +63,9 @@ func buildItemsFrameMap(opts itemsFrameOpts, items []proto.Item, span itemSpan, 
 	if span.ClearFloorSeq != nil {
 		out["clear_floor_seq"] = *span.ClearFloorSeq
 	}
+	if span.CommittedToSeq != nil {
+		out["committed_to_seq"] = *span.CommittedToSeq
+	}
 	if opts.backlog {
 		out["backlog"] = true
 	}
@@ -70,17 +75,23 @@ func buildItemsFrameMap(opts itemsFrameOpts, items []proto.Item, span itemSpan, 
 	if opts.fallback {
 		out["fallback"] = true
 	}
+	if opts.stale {
+		out["stale"] = true
+	}
 	if includeHasMore && opts.hasMore != nil {
 		out["has_more"] = *opts.hasMore
 	}
 	if includeMoreAfter && opts.moreAfter {
 		out["more_after"] = true
 	}
+	if includeBatchMore {
+		out["batch_more"] = true
+	}
 	return out
 }
 
 func splitChunkSpan(orig itemSpan, chunk []proto.Item, first, last bool, prevTo int) itemSpan {
-	sp := itemSpan{History: orig.History, ClearFloorSeq: orig.ClearFloorSeq}
+	sp := itemSpan{History: orig.History, ClearFloorSeq: orig.ClearFloorSeq, CommittedToSeq: orig.CommittedToSeq}
 	if first {
 		sp.FromSeq = orig.FromSeq
 	} else if orig.ToSeq != nil {
@@ -141,7 +152,7 @@ func marshalRewriteResetFrame(opts itemsFrameOpts, resetSeq int) ([][]byte, erro
 		sessionID: opts.sessionID,
 		span:      span,
 	}
-	frame, err := marshalItems(buildItemsFrameMap(resetOpts, []proto.Item{}, span, false, false))
+	frame, err := marshalItems(buildItemsFrameMap(resetOpts, []proto.Item{}, span, false, false, false))
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +174,7 @@ func marshalItemsFramesWithLimits(opts itemsFrameOpts, budget, maxRewriteBytes, 
 	if items == nil {
 		items = []proto.Item{}
 	}
-	full, err := marshalItems(buildItemsFrameMap(opts, items, opts.span, true, true))
+	full, err := marshalItems(buildItemsFrameMap(opts, items, opts.span, true, true, opts.batchMore))
 	if err != nil {
 		return nil, false, err
 	}
@@ -190,12 +201,28 @@ func marshalItemsFramesWithLimits(opts itemsFrameOpts, budget, maxRewriteBytes, 
 		zero := 0
 		sampleSpan.FromSeq = &zero
 	}
-	baseFrame, err := marshalItems(buildItemsFrameMap(opts, []proto.Item{}, sampleSpan, true, true))
+	baseFrame, err := marshalItems(buildItemsFrameMap(opts, []proto.Item{}, sampleSpan, true, true, true))
 	if err != nil {
 		return nil, false, err
 	}
 	// Reserve 64 bytes of slack for multi-digit from_seq/to_seq values.
 	baseBytes := len(baseFrame) + 64
+
+	// Avoid splitting blocks of the same seq across adjacent frames whenever the preceding items form a non-empty
+	// chunk; only split inside a seq when that single seq alone exceeds the frame budget.
+	backOffToSeqBoundary := func(start, end int) int {
+		if end >= len(items) || end <= start+1 || items[end-1].Seq != items[end].Seq {
+			return end
+		}
+		boundary := end - 1
+		for boundary > start && items[boundary-1].Seq == items[end].Seq {
+			boundary--
+		}
+		if boundary > start {
+			return boundary
+		}
+		return end
+	}
 
 	var frames [][]byte
 	var prevTo int
@@ -207,11 +234,12 @@ func marshalItemsFramesWithLimits(opts itemsFrameOpts, budget, maxRewriteBytes, 
 			est += 1 + itemSizes[end]
 			end++
 		}
+		end = backOffToSeqBoundary(start, end)
 		for {
 			last := end == len(items)
 			chunk := items[start:end]
 			chunkSpan := splitChunkSpan(opts.span, chunk, first, last, prevTo)
-			frame, err := marshalItems(buildItemsFrameMap(opts, chunk, chunkSpan, first, last))
+			frame, err := marshalItems(buildItemsFrameMap(opts, chunk, chunkSpan, first, last, !last || opts.batchMore))
 			if err != nil {
 				return nil, false, err
 			}
@@ -223,7 +251,7 @@ func marshalItemsFramesWithLimits(opts itemsFrameOpts, budget, maxRewriteBytes, 
 				start = end
 				break
 			}
-			end--
+			end = backOffToSeqBoundary(start, end-1)
 		}
 	}
 	if canDowngrade && maxRewriteFrames > 0 && len(frames) > maxRewriteFrames {

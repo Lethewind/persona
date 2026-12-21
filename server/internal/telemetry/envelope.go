@@ -42,11 +42,13 @@ const (
 )
 
 // sdkItems are the item types forwarded: errors, transactions and streamed spans, release health, the SDK's own
-// counts of what it dropped, profiles, and an on-error replay (its event and its recording, masked and scrubbed by the
-// app). Anything else (attachments such as screenshots, feedback, logs, metrics, check-ins) is left out.
+// counts of what it dropped, profiles, an on-error replay (its event and its recording, masked and scrubbed by the
+// app), and the SDK's own metrics (trace_metric: numbers with a name and a few attributes the SDK sets, such as the web
+// SDK's back/forward cache restores). Anything else (attachments such as screenshots, feedback, logs, check-ins) is left
+// out.
 var sdkItems = map[string]bool{
 	"event": true, "transaction": true, "span": true, "session": true, "sessions": true, "client_report": true,
-	"profile": true, "profile_chunk": true, "replay_event": true, "replay_recording": true,
+	"profile": true, "profile_chunk": true, "replay_event": true, "replay_recording": true, "trace_metric": true,
 }
 
 var (

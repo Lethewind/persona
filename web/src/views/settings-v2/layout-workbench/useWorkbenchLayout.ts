@@ -1,7 +1,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { useShownManager } from "../../../lib/manager-choice";
 import { currentRoster, managerOf, onRoster } from "../../../lib/managers";
-import { useOverviewPrefs } from "../../../lib/overview-cards";
+import { useOverviewPrefs } from "../../../lib/overview-card-more";
 import { useSavedPromptRowSnapshot } from "../../../lib/saved-prompt-rows";
 import { useSidebarRowDisplay } from "../../../lib/sidebar-display";
 import { chosen, useSidebarPrefs } from "../../../lib/sidebar-pages";

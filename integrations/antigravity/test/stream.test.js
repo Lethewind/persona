@@ -2049,8 +2049,8 @@ test('live synthetic steps record real wall-clock timestamps instead of turn.sta
     [
       ['user', 'text', '2026-11-30T04:07:59.000Z'],
       ['assistant', 'thinking', '2026-11-30T04:08:11.000Z'],
-      ['assistant', 'text', '2026-11-30T04:08:44.000Z'],
-      ['assistant', 'tool_use', '2026-11-30T04:08:44.000Z'],
+      ['assistant', 'text', '2026-11-30T04:08:11.000Z'],
+      ['assistant', 'tool_use', '2026-11-30T04:08:11.000Z'],
       ['user', 'tool_result', '2026-11-30T04:09:24.000Z'],
     ],
   )

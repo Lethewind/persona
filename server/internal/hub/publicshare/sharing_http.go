@@ -324,6 +324,10 @@ func (h *Sharing) forwardShareManagement(w http.ResponseWriter, r *http.Request)
 	}
 	var a *devicewire.ShareAuthority
 	if machine != "" {
+		if h.host.IsMachineRevoked(wireids.MachineID(machine)) {
+			h.shareTransportError(w, r, 403, "machine_revoked")
+			return
+		}
 		m := h.host.LocalMachine(machine)
 		if h.host.MachineOwner(machine) != id || m == nil {
 			h.shareTransportError(w, r, 409, "authority_unavailable")
@@ -994,6 +998,10 @@ func (h *Sharing) AdminSessionOwner(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	r = r.WithContext(ctx)
 	machine := r.PathValue("mid")
+	if h.host.IsMachineRevoked(wireids.MachineID(machine)) {
+		h.shareTransportError(w, r, 403, "machine_revoked")
+		return
+	}
 	m := h.host.LocalMachine(machine)
 	if m == nil {
 		h.shareTransportError(w, r, 409, "authority_unavailable")

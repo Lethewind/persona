@@ -44,6 +44,36 @@ func (d *DB) NoteConversationSpaces(ctx context.Context, rows []ConversationSpac
 	return err
 }
 
+// ConversationSpacesByRefs are the spaces noted for the exact (machine_id, session_id) pairs, keyed by the same
+// composite. Unlike ConversationSpaces it never aggregates a session id across computers: the same id on two
+// machines is two conversations and each keeps its own note. A pair with no note is absent.
+func (d *DB) ConversationSpacesByRefs(ctx context.Context, refs [][2]string) (map[[2]string]string, error) {
+	out := map[[2]string]string{}
+	if len(refs) == 0 {
+		return out, nil
+	}
+	machines, sessions := make([]string, len(refs)), make([]string, len(refs))
+	for i, r := range refs {
+		machines[i], sessions[i] = r[0], r[1]
+	}
+	rows, err := d.pool.Query(ctx, `SELECT sp.machine_id, sp.session_id, sp.space
+		FROM unnest($1::text[], $2::text[]) AS ref(machine_id, session_id)
+		JOIN assistant_conversation_spaces sp
+			ON sp.machine_id = ref.machine_id AND sp.session_id = ref.session_id`, machines, sessions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var machine, session, space string
+		if err := rows.Scan(&machine, &session, &space); err != nil {
+			return nil, err
+		}
+		out[[2]string{machine, session}] = space
+	}
+	return out, rows.Err()
+}
+
 // ConversationSpaces are the spaces noted of the conversations sessions, by session id, on whichever computer each was
 // noted: a space other than the assistant's own when any computer's note says so (the first by name when two do). A
 // conversation never noted is left out.

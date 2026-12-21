@@ -1,5 +1,6 @@
 {
   "bundle_confirmation": "依赖或合集成员有变化，需要一起确认",
+  "moved_to_official": "已改由官方扩展市场提供",
   "busy_extension": "扩展正在用",
   "busy_assistant": "助手正在工作",
   "no_package": "没有这台 Persona 服务器（{platform}）能用的包",
@@ -28,5 +29,8 @@
   "not_from_market": "只有从扩展市场装的扩展会自动升级",
   "prepare_failed": "扩展还没准备好升级：{why}",
   "backup_failed": "数据没能备份，而这个扩展要求升级前必须备份：{why}",
-  "not_running": "它的程序没在运行"
+  "not_running": "它的程序没在运行",
+  "rollback_failed": "回滚未能提交，扩展可能仍停留在新版本。在你检查之前，已暂停它的自动升级。",
+  "restore_failed": "旧版本已恢复，但它的数据未能还原。在你检查数据之前，已暂停自动升级。",
+  "startup_unknown": "新版本在健康检查时间内未能确认启动，结果未知。"
 }

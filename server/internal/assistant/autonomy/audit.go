@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/autonomy/taint"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/uiplacements/uiplacementshttp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -287,27 +288,25 @@ func NewRollbackHooks(
 }
 
 // Engine serializes durable autonomous audit writes, concurrent rollback guards, and per-session
-// external-data-turn taint tracking.
+// external-data-turn taint tracking (a taint.Tracker; taint.go).
 type Engine struct {
-	mu           sync.Mutex
-	inFlight     map[assistantwire.AutonomousAuditID]bool
-	extDataTurns map[externalDataKey]externalDataMark
-	nowFn        func() time.Time
-	idFn         func() assistantwire.AutonomousAuditID
+	mu       sync.Mutex
+	inFlight map[assistantwire.AutonomousAuditID]bool
+	extData  taint.Tracker
+	nowFn    func() time.Time
+	idFn     func() assistantwire.AutonomousAuditID
 }
 
 // NewEngine constructs an Engine with wall-clock UTC time and crypto-random IDs.
 func NewEngine() *Engine {
-	return &Engine{
-		inFlight:     map[assistantwire.AutonomousAuditID]bool{},
-		extDataTurns: map[externalDataKey]externalDataMark{},
-	}
+	return &Engine{inFlight: map[assistantwire.AutonomousAuditID]bool{}}
 }
 
-// WithClock overrides the clock used for RecordedAt and RolledBackAt (tests).
+// WithClock overrides the clock used for RecordedAt and RolledBackAt and by the taint tracking (tests).
 func (e *Engine) WithClock(fn func() time.Time) *Engine {
 	e.mu.Lock()
 	e.nowFn = fn
+	e.extData.SetClock(fn)
 	e.mu.Unlock()
 	return e
 }

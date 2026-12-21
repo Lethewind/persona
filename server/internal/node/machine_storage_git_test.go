@@ -30,12 +30,10 @@ func nodeStoreRequest(t *testing.T, n *Node, upstream, name, branch string) task
 	req.Plan = *own
 	return req
 }
-
 func gitStorageReport(t *testing.T, n *Node) proto.MachineGitStorageReport {
 	t.Helper()
 	return repoMirrorCall[proto.MachineGitStorageReport](t, n, proto.MethodMachineGitStorage, struct{}{})
 }
-
 func TestMachineGitStorageInventoryOwnsAndCountsStoresOnce(t *testing.T) {
 	upstream := workspaceRemote(t, "trunk")
 	n, _, _, first := reclaimWorkspace(t, repository.LayoutRoot, upstream)
@@ -56,7 +54,6 @@ func TestMachineGitStorageInventoryOwnsAndCountsStoresOnce(t *testing.T) {
 	mirror := repoMirrorCall[repository.MirrorInfo](t, n, repository.MethodRepoMirrorEnsure, repository.MirrorEnsureRequest{
 		RepoID: "web", Identity: testRepoIdentity(t, "web"), CloneURL: upstream,
 	})
-
 	report := gitStorageReport(t, n)
 	if report.Partial || len(report.ManagedWorktrees) != 3 || len(report.ObjectStores) != 2 || len(report.RepoMirrors) != 1 {
 		t.Fatalf("inventory: %+v", report)
@@ -107,7 +104,6 @@ func TestMachineGitStorageInventoryOwnsAndCountsStoresOnce(t *testing.T) {
 	workspaceGit(t, first.Repositories[0].Path, "status", "--porcelain")
 	workspaceGit(t, second.Repositories[0].Path, "status", "--porcelain")
 }
-
 func previewNodeStorage(t *testing.T, n *Node, req taskworkspace.Request, items ...repository.StorageTarget) []repository.StorageTarget {
 	t.Helper()
 	req.Reclaim = &taskworkspace.ReclaimRequest{Targets: items}
@@ -129,7 +125,6 @@ func previewNodeStorage(t *testing.T, n *Node, req taskworkspace.Request, items 
 	}
 	return targets
 }
-
 func TestMachineStorageSelectedReclaimOnlyRemovesConfirmedSafeMembers(t *testing.T) {
 	upstream := workspaceRemote(t, "trunk")
 	n, _, req, ready := reclaimWorkspace(t, repository.LayoutContainer, upstream, workspaceRemote(t, "main"))
@@ -187,7 +182,6 @@ func TestMachineStorageSelectedReclaimOnlyRemovesConfirmedSafeMembers(t *testing
 		t.Fatal("retry widened to a later checkout")
 	}
 }
-
 func TestMachineStorageRemovesEmptyWorkspaceAndLegacyPrivateStore(t *testing.T) {
 	upstream := workspaceRemote(t, "trunk")
 	n, _, req, ready := reclaimWorkspace(t, repository.LayoutContainer)
@@ -216,7 +210,6 @@ func TestMachineStorageRemovesEmptyWorkspaceAndLegacyPrivateStore(t *testing.T) 
 		len(got.StorageRemovals) != 1 || got.StorageRemovals[0].FreedBytes == nil || !localws.StoragePathMissing(ready.Plan.RootPath) {
 		t.Fatalf("remove empty workspace: %+v", got)
 	}
-
 	legacy := sharedStoreRequest(t, n.home, upstream, "legacy_empty", "")
 	seedLegacyWorkspace(t, n, legacy, nil)
 	prepared := workspaceCall(t, n, "prepare", legacy)
@@ -245,7 +238,6 @@ func TestMachineStorageRemovesEmptyWorkspaceAndLegacyPrivateStore(t *testing.T) 
 		t.Fatalf("remove orphaned private store: %+v", got)
 	}
 }
-
 func TestMachineStorageMirrorConfirmationRechecksGit(t *testing.T) {
 	upstream := workspaceRemote(t, "trunk")
 	n, _, _, _ := reclaimWorkspace(t, repository.LayoutContainer)
@@ -268,7 +260,6 @@ func TestMachineStorageMirrorConfirmationRechecksGit(t *testing.T) {
 		t.Fatalf("mirror changed after preview: %+v", got)
 	}
 }
-
 func TestMachineStorageSelectedReclaimRejectsReplacementAndNewHead(t *testing.T) {
 	for _, change := range []string{"path", "head", "process"} {
 		t.Run(change, func(t *testing.T) {
@@ -309,7 +300,6 @@ func TestMachineStorageSelectedReclaimRejectsReplacementAndNewHead(t *testing.T)
 		})
 	}
 }
-
 func TestMachineStorageRemovesOnlyEmptyOwnedStores(t *testing.T) {
 	upstream := workspaceRemote(t, "trunk")
 	n, _, _, _ := reclaimWorkspace(t, repository.LayoutRoot, upstream)
@@ -347,7 +337,6 @@ func TestMachineStorageRemovesOnlyEmptyOwnedStores(t *testing.T) {
 		t.Fatalf("empty shared store: %+v", third)
 	}
 }
-
 func TestMachineStorageInventoryReportsTruncation(t *testing.T) {
 	home := workspaceTemp(t)
 	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
@@ -367,7 +356,6 @@ func TestMachineStorageInventoryReportsTruncation(t *testing.T) {
 		t.Fatal("a cancelled scan reported a complete size")
 	}
 }
-
 func TestMachineStorageLegacyWorktreePruneOnlyRemovesMetadata(t *testing.T) {
 	home, repo := workspaceTemp(t), workspaceRemote(t, "trunk")
 	n := &Node{home: home, dir: filepath.Join(home, ".persona")}

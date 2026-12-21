@@ -246,7 +246,7 @@ func (s *Service) resolveWaitMachine(ctx context.Context, caller, requested stri
 			available = append(available, m.Name)
 		}
 	}
-	if views, ok := s.physicalDevices().(interface{ Views() []devices.View }); ok {
+	if views, ok := s.logicalHistory().PhysicalDevices().(interface{ Views() []devices.View }); ok {
 		for _, v := range views.Views() {
 			if v.Info.MachineUID != "" && v.Info.MachineUID == requested {
 				return v.ID, nil

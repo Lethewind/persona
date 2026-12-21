@@ -21,15 +21,22 @@ type TodoFacts = assistantwire.ScheduleRadarTodo
 // ScheduleHealth adds unresolved scheduled-review failures to the matter
 // inventory. A future next run does not erase an unresolved failure.
 func ScheduleHealth(ctx context.Context, src ScheduleReader, now time.Time, web string,
-	todo func(string) TodoFacts, name func(string) string) []prompts.MatterObservation {
+	target func(context.Context, schedule.Task) (string, bool), todo func(string) TodoFacts, name func(string) string) []prompts.MatterObservation {
 	if src == nil {
 		return nil
 	}
-	tasks, runs, _, err := src.PeekSchedule(ctx)
+	tasks, runs, sending, err := src.PeekSchedule(ctx)
 	if err != nil {
 		return nil
 	}
 	failures := schedule.UnresolvedFailures(tasks, runs, now.Add(-7*24*time.Hour))
+	failures = append(failures, missedRoutineFailures(tasks, runs, sending, now, func(task schedule.Task) string {
+		owner, ok := target(ctx, task)
+		if !ok {
+			return ""
+		}
+		return owner
+	})...)
 	return schedule.RadarObservations(failures, func(id string) (schedule.RadarTodo, bool) {
 		if todo == nil {
 			return schedule.RadarTodo{}, false
@@ -45,4 +52,16 @@ func ScheduleHealth(ctx context.Context, src ScheduleReader, now time.Time, web 
 		Conversation: func(_, id string) string { return deeplink.Web(web, deeplink.Conversation(id)) },
 		Name:         name,
 	})
+}
+
+// OwnedTodoIDs returns linked to-do IDs whose enabled next schedule still owns the next step and whose last failure
+// has not gone unresolved. The stale-to-do sweep uses this positive evidence of a concrete next run.
+func OwnedTodoIDs(tasks []schedule.Task, runs []schedule.ScheduleRun, now time.Time, loc *time.Location) map[string]bool {
+	out := make(map[string]bool)
+	for _, task := range tasks {
+		if schedule.NextRunOwned(task, runs, now, loc) {
+			out[task.TodoID] = true
+		}
+	}
+	return out
 }

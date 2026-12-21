@@ -88,3 +88,37 @@ nonisolated struct FeatureChannelChange: Codable, Equatable, Hashable, Sendable 
     var on: [String]
     var off: [String]
 }
+
+/// This device's own experiments (spec/features.yaml `scope: device`): the manager decides them only up to its feature
+/// channel, and the device's own choice wins. A device that never chose follows the channel, which on Stable leaves
+/// every experiment still being tried off, as before channels (docs/architecture/feature-channels.md).
+nonisolated enum DeviceFeatureChannel {
+    /// The device experiments the channel has on, as the app last read them (`record`).
+    static let channelOnKey = "featureChannel.deviceOn"
+    static let nativeTerminal = "terminal_native_vt"
+    static let echoWithSpeaker = "meeting_echo_with_speaker"
+    static let features: Set<String> = [nativeTerminal, echoWithSpeaker]
+
+    /// Whether experiment `feature`, whose own choice is the Bool at `key`, is on on this device.
+    /// A choice reads as `bool(forKey:)` reads it, as `StoredValue` does (a launch argument's value is a string).
+    static func on(_ key: String, feature: String, defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) == nil ? channelOn(feature, defaults: defaults) : defaults.bool(forKey: key)
+    }
+
+    /// Whether the channel has `feature` on, from the last `record`.
+    static func channelOn(_ feature: String, defaults: UserDefaults = .standard) -> Bool {
+        defaults.stringArray(forKey: channelOnKey)?.contains(feature) == true
+    }
+
+    /// Whether this device chose `key` itself.
+    static func chosen(_ key: String, defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) != nil
+    }
+
+    /// Keeps the device experiments `decisions` has on; nil (an older hub, or none read yet) keeps the last record.
+    static func record(_ decisions: [FeatureDecision]?, defaults: UserDefaults = .standard) {
+        guard let decisions else { return }
+        let on = decisions.filter { features.contains($0.id) && $0.effective == true }.map(\.id).sorted()
+        if defaults.stringArray(forKey: channelOnKey) != on { defaults.set(on, forKey: channelOnKey) }
+    }
+}

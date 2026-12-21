@@ -2,6 +2,7 @@ package loadadmit
 
 import (
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -13,6 +14,8 @@ import (
 type ResourceFacts struct {
 	os          string
 	sampleT     int64
+	nodeSampleT int64
+	receivedAt  time.Time
 	cores       int
 	load1       *float64
 	available   int64
@@ -95,8 +98,13 @@ func AssembleResourceFacts(osName string, cores int, sample *proto.MetricSample,
 	if sample.MemTotal <= 0 || sample.MemUsed < 0 || sample.MemUsed > sample.MemTotal {
 		return ResourceFacts{}, "memory_ambiguous"
 	}
+	sampleT := sample.T
+	if obs := sample.ObservedAt(); !obs.IsZero() {
+		sampleT = obs.Unix()
+	}
 	f := ResourceFacts{
-		os: strings.ToLower(strings.TrimSpace(osName)), sampleT: sample.T, cores: cores, load1: sample.Load,
+		os: strings.ToLower(strings.TrimSpace(osName)), sampleT: sampleT, nodeSampleT: sample.T, receivedAt: sample.ReceivedAt,
+		cores: cores, load1: sample.Load,
 		available: sample.MemTotal - sample.MemUsed, memTotal: sample.MemTotal,
 		claudeProcs: sample.ClaudeProcs, problems: sample.Problems, pools: sample.RuntimePools,
 		disks: sample.Disks, diskFree: diskFree, diskTotal: diskTotal, diskMount: diskMount,

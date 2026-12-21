@@ -81,6 +81,7 @@ DOMAINS = [
     "outside_directions_mock",  # conversationless reporting directions (#8236), MOCK_OUTSIDE_DIRECTIONS
     "direction_sessions_mock",  # Move To… and one direction's page (#11516), MOCK_DIRECTION_SESSIONS
     "dock_mock",  # more of the main conversation's tasks waiting in the To Decide pager (#12831), MOCK_DOCK
+    "unconfirmed_read_mock",  # a read-only command card its computer did not confirm (read_paths_unconfirmed), MOCK_UNCONFIRMED_READ
     "meeting_finishing_mock",  # a meeting's final pass in progress for shots of the minutes line (#13461), MOCK_MEETING_FINISHING
     "recordings_now_mock",  # meetings recorded now (GET /api/v1/recordings?now=1, #21156), MOCK_RECORDING_NOW
     "lark_meeting_join_mock",  # the Feishu meeting bot joins a meeting the owner picks (/api/v1/meetings/lark/…), MOCK_LARK_MEETING_JOIN; before recording_stop_mock, whose stop it hands a recording
@@ -173,6 +174,9 @@ DOMAINS = [
     "model_switch_all_mock",  # Switch all models & direction lead pins (#31884), MOCK_SWITCH_ALL
     "sent_ledger_mock",  # the MOCK_AUTO_ALLOW main-chat card (#30587); its MOCK_SENT ledger and auto-allow-rules routes stay wired from mock_hub.py
     "agent_communication_mock",  # default-off Agent outbound communication switch + scoped grant (#31885), MOCK_AGENT_COMMUNICATION
+    "telemetry_sdk_mock",  # Sentry SDK envelopes and the telemetry_sdk feature (#35649, #35954), MOCK_TELEMETRY_SDK
+    "math_inline_mock",  # an Agents chat with inline formulas in its reply (#36057), MOCK_MATH_INLINE
+    "plan_unverified_mock",  # an unverified plan task and the owner's own confirmation (#35900 follow-up), MOCK_PLAN_UNVERIFIED
 ]
 
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")

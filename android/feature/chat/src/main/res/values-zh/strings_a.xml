@@ -298,6 +298,12 @@
     <string name="chat_tasks_preset">预设 %1$s</string>
     <string name="chat_tasks_launcher_preset">%1$s · %2$s</string>
     <string name="chat_tasks_read_only">已要求只读</string>
+    <string name="chat_plan_pipeline_kind_investigate">排查</string>
+    <string name="chat_plan_pipeline_kind_design">设计</string>
+    <string name="chat_plan_pipeline_kind_implement">实现</string>
+    <string name="chat_plan_pipeline_kind_verify">验证</string>
+    <string name="chat_plan_pipeline_kind_review">审查</string>
+    <string name="chat_plan_pipeline_kind_custom">自定义</string>
     <string name="chat_tasks_plan_remember">这些目录及子目录以后直接开</string>
     <plurals name="chat_tasks_plan_start_count">
         <item quantity="other">开始 %1$d 个任务</item>

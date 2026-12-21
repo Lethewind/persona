@@ -4,6 +4,7 @@ package kb
 // section 1; docs/architecture/core-and-modules.md "Recording").
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -46,6 +47,14 @@ func (s *Store) recordingRead(id, name string) ([]byte, error) {
 	}
 	s.recFilesMu.RLock()
 	defer s.recFilesMu.RUnlock()
+	return s.recordingReadLocked(id, name)
+}
+
+// recordingReadLocked is recordingRead with the recFilesMu lock already held
+// (read or write). Aggregations that must be one point-in-time snapshot take
+// the lock once and call this for every file, so a meta read and a later
+// parts/books/assets read cannot straddle a writer's rename.
+func (s *Store) recordingReadLocked(id, name string) ([]byte, error) {
 	undo, err := s.readRecordingUndo(id)
 	if err != nil {
 		return nil, err
@@ -96,6 +105,10 @@ func (s *Store) recordingSearchView() map[string]map[string][]byte {
 				files[name] = raw
 			}
 		}
+		if len(files["transcript.md"]) > 0 && dateOnlyRecording(files["meta.json"]) != nil {
+			// Use the same locked revision to rebuild legacy transcript clocks.
+			files["segments.json"], _ = os.ReadFile(s.path(KindRecording, id, "segments.json"))
+		}
 		view[id] = files
 	}
 	return view
@@ -128,4 +141,31 @@ func (s *Store) readRecordingUndo(id string) (*recordingUndo, error) {
 		}
 	}
 	return &undo, nil
+}
+
+// dateOnlyRecording avoids decoding native capture metadata during text scans.
+func dateOnlyRecording(raw []byte) *Recording {
+	var r Recording
+	if !bytes.Contains(raw, []byte(`"writer"`)) || json.Unmarshal(raw, &r) != nil || r.DateOnly() == "" {
+		return nil
+	}
+	return &r
+}
+
+// recordingSearchText is shared by ranked search and the matching lines opened
+// from a hit. Keep the snapshot intact for identity, ordering and revision reads.
+func (s *Store) recordingSearchText(files map[string][]byte, name string) []byte {
+	raw := files[name]
+	if len(raw) == 0 {
+		return raw
+	}
+	switch name {
+	case "meta.json":
+		return PromptMeta(KindRecording, raw)
+	case "transcript.md":
+		if r := dateOnlyRecording(files["meta.json"]); r != nil {
+			return []byte(s.renderTranscript(r, recordOf(files, nil, HubTranscript{})))
+		}
+	}
+	return raw
 }

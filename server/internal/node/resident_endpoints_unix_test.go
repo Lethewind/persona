@@ -97,6 +97,10 @@ func TestResidentEndpointsSurviveManagerChanges(t *testing.T) {
 		if err := peer.Call(ctx, "ping", nil, nil); err != nil {
 			t.Fatal(err)
 		}
+		// A manager's first call on a connection is node.info; its answer releases the stop-loss sync barrier.
+		if err := peer.Call(ctx, "node.info", map[string]any{}, nil); err != nil {
+			t.Fatal(err)
+		}
 		return c
 	}
 	nextRequest := func(_ context.Context, method string, _ json.RawMessage) (any, error) {

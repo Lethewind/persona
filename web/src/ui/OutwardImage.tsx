@@ -2,7 +2,7 @@
 // a link naming its host instead. Its own chunk with its words, loaded only when outward words hold a picture.
 import type { ComponentProps } from "react";
 import { t } from "../i18n";
-import { linkHref } from "../lib/links";
+import { linkHref } from "../lib/link-more";
 import { outwardPlace } from "./outward-place";
 
 export function OutwardImage({ src, alt }: ComponentProps<"img"> & { node?: unknown }) {

@@ -16,6 +16,24 @@ import type { Interaction, Machine, Session } from "./types";
 
 export type AssistantNotificationAckState = "unhandled" | "handled";
 
+export type BackgroundSeenSurface = "main" | "routines";
+
+export interface BackgroundSeen {
+  main_seen_at?: string;
+  main_seen_by_session?: Record<string, string>;
+  routines_seen_at?: string;
+}
+
+export interface AssistantNotificationsResponse {
+  notifications?: AssistantNotification[];
+  background_seen?: BackgroundSeen;
+  unhandled_count?: number;
+  unhandled_routine_count?: number;
+  schedule_incomplete?: boolean;
+  handled_run_ids?: string[];
+  handled_run_ids_complete?: boolean;
+}
+
 export interface AssistantNotificationAck {
   state: AssistantNotificationAckState | (string & {});
   at?: string;

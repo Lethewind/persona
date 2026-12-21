@@ -142,7 +142,7 @@ func TestLogicalExecutionMachineProjection(t *testing.T) {
 	})
 
 	s := New(Options{Hub: newFakeHub(), Store: func() Store { return st }, Logf: testLogf(t)})
-	s.devs = &logicalDevices{Devices: physical, s: s}
+	s.devs = logicalTestDevices(physical, s)
 	s.logicalChanged()
 
 	list, ok := s.devs.Sessions("origin-mac")
@@ -199,7 +199,7 @@ func TestLogicalExecutionMachineProjection(t *testing.T) {
 
 	// nodeSessionNoDB uses the same projection without touching Postgres again.
 	readsBeforeNoDB := st.reads.Load()
-	noDB, found := s.nodeSessionNoDB("origin-mac", "chat-switched")
+	noDB, found := s.logicalHistory().NodeSessionNoDB("origin-mac", "chat-switched")
 	if !found || noDB.MachineID != "origin-mac" || noDB.ExecutionMachineID() != wireids.MachineID("target-box") {
 		t.Fatalf("nodeSessionNoDB = (%+v, %v), want origin-mac / target-box", noDB, found)
 	}

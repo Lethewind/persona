@@ -30,7 +30,9 @@ func (d *DB) SaveCodexQuestionIntent(ctx context.Context, ix proto.Interaction, 
 	if err != nil {
 		return err
 	}
-	tag, err := d.pool.Exec(ctx, `UPDATE interactions SET payload=CASE WHEN $5::jsonb='null'::jsonb THEN payload-'codex_question_intent'
+	var affected int64
+	err = d.fencedWrite(ctx, "interactions", func(ctx context.Context, q writerFenceQuerier) error {
+		tag, err := q.Exec(ctx, `UPDATE interactions SET payload=CASE WHEN $5::jsonb='null'::jsonb THEN payload-'codex_question_intent'
         ELSE jsonb_set(payload,'{codex_question_intent}',$5::jsonb) END
         WHERE id=$1 AND machine_id=$2 AND session_id=$3 AND status='pending' AND payload->>'tool_use_id'=$6
         AND payload->'native_question_indices' = $7::jsonb
@@ -40,10 +42,16 @@ func (d *DB) SaveCodexQuestionIntent(ctx context.Context, ix proto.Interaction, 
             ELSE NOT (payload ? 'codex_question_intent')
         END
         AND `+interactionOccurrenceTimeSQL("payload->>'created_at'")+` = `+interactionOccurrenceTimeSQL("$4::text"), ix.ID, ix.MachineID, ix.SessionID, ix.CreatedAt.Format(time.RFC3339Nano), raw, ix.ToolUseID, indices)
+		if err != nil {
+			return err
+		}
+		affected = tag.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() != 1 {
+	if affected != 1 {
 		return errors.New("native question submission was already taken or replaced")
 	}
 	return nil

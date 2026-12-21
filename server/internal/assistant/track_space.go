@@ -55,7 +55,7 @@ func trackRel(e trackEntry) string { return path.Join(compat.StateDir, e.DirName
 
 // trackSpaceNode: machine's node keeps a track's directory (nodeproto.TrackSpaces).
 func (s *Service) trackSpaceNode(machine string) bool {
-	nodes, ok := s.physicalDevices().(nodeAnnouncer)
+	nodes, ok := s.logicalHistory().PhysicalDevices().(nodeAnnouncer)
 	return ok && nodes.NodeAnnounced(machine, nodeproto.TrackSpaces)
 }
 

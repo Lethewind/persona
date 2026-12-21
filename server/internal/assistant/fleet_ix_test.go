@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -893,8 +894,8 @@ func TestFinishPreparedCannotFinishReplacement(t *testing.T) {
 	first.CreatedAt = time.Now().UTC()
 	second := first
 	second.CreatedAt = first.CreatedAt.Add(time.Second)
-	old := &pending{ix: first, done: make(chan proto.Resolution, 1), prepared: &preparedApproval{
-		result: proto.Resolution{Dismiss: true},
+	old := &pending{ix: first, done: make(chan proto.Resolution, 1), prepared: &approvaldurable.Prepared{
+		Result: proto.Resolution{Dismiss: true},
 	}}
 	replacement := &pending{ix: second, done: make(chan proto.Resolution, 1)}
 	putPending(ft.s, replacement)

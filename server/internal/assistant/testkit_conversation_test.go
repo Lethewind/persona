@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/readiness"
@@ -654,10 +655,19 @@ func convCode(err error) string { return codeOf(err) }
 func conversationSwitchTestSettle(t *testing.T, s *Service) {
 	t.Helper()
 	waitFor(t, "segment sweeps to finish", func() bool {
-		s.logical.mu.Lock()
-		defer s.logical.mu.Unlock()
-		return len(s.logical.running) == 0
+		return s.logicalHistory().SweepIdle()
 	})
+}
+
+// logicalTestDevices wraps physical devices with the logical projection bound to the service's singleton component,
+// replacing the old root-package logicalDevices literal the moved wrapper no longer names.
+func logicalTestDevices(d Devices, s *Service) *logicalhistory.LogicalDevices {
+	return logicalhistory.NewLogicalDevices(d, s.logicalHistory())
+}
+
+// logicalTestDevicesBare wraps devices without a component for capability-only assertions that never read the index.
+func logicalTestDevicesBare(d Devices) *logicalhistory.LogicalDevices {
+	return logicalhistory.NewLogicalDevices(d, nil)
 }
 
 type memConvSwitchTerminalStore struct {

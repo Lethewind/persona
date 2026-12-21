@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { displayLines, type DisplayLine } from "../../lib/feed";
-import { foldsLeaderChatBackground, foldsMainChatBackground } from "../../lib/main-chat-fold";
+import { foldsMainChatBackground } from "../../lib/main-chat-fold";
 import { chatLines } from "../../lib/turns";
 import type { Item } from "../../lib/types";
 import { groupAssistantLines } from "./Handoff";
@@ -216,23 +216,22 @@ describe("groupAssistantLines blockedReviewIds (P2 projection marker loss)", () 
   });
 });
 
-describe("fold switches and Leader Full log eligibility (P3)", () => {
-  it("the host gate is off in Leader Full log and when main folding switches are incomplete", () => {
-    expect(foldsLeaderChatBackground({ mode: "full", foldBackground: true })).toBe(false);
-    expect(foldsLeaderChatBackground({ mode: "focused", foldBackground: true })).toBe(true);
+describe("fold switches and Full log eligibility (P3)", () => {
+  it("the main gate needs background plus push grading; fullLog suppresses the direction fold", () => {
     expect(foldsMainChatBackground({ isMain: true, foldBackground: true, pushGrading: true })).toBe(true);
     expect(foldsMainChatBackground({ isMain: true, foldBackground: true, pushGrading: false })).toBe(false);
+    expect(foldsMainChatBackground({ isMain: true, foldBackground: false, pushGrading: true })).toBe(false);
   });
 
-  it("real chatLines in Leader Full log keep routed reviews as top-level segments and do not aggregate under the gate", () => {
+  it("real chatLines in the session-temporary full log keep routed reviews as top-level segments and do not aggregate under the gate", () => {
     const items: Item[] = [
       reviewInput("r1-u#0", 1, at("2026-12-11T09:00:00Z"), "agent_permission"),
       answer("r1-a#0", 2, at("2026-12-11T09:00:05Z"), "One."),
       reviewInput("r2-u#0", 3, at("2026-12-11T09:10:00Z"), "agent_permission"),
       answer("r2-a#0", 4, at("2026-12-11T09:10:05Z"), "Two."),
     ];
-    // Leader Full log: no supervision wrapping, every exchange stays a top-level segment.
-    const lines = chatLines(items, { main: false, background: true, leaderTimelineMode: "full" });
+    // Full log: no supervision wrapping, every exchange stays a top-level segment.
+    const lines = chatLines(items, { main: false, background: true, fullLog: true });
     expect(lines.every((l) => l.kind === "segment")).toBe(true);
     const disp = displayLines(lines, []);
     // ChatView computes inlineBackgroundFold=false in Full log and passes internalReviews:false.
@@ -260,7 +259,7 @@ describe("fold switches and Leader Full log eligibility (P3)", () => {
       { id: "s2-tr#0", seq: 7, ts: at("2026-12-11T09:20:03Z"), role: "user", kind: "tool_result", tool_use_id: "c2", text: "ok" },
       answer("s2-a#0", 8, at("2026-12-11T09:20:10Z"), "Reviewed two."),
     ];
-    const lines = chatLines(items, { main: true, background: true, pushGrading: true, foldRoutineRelayReplies: true });
+    const lines = chatLines(items, { main: true, background: true, pushGrading: true });
     // Real supervision provenance is projected as supervision rounds, never bare segments.
     expect(lines.some((l) => l.kind === "supervision" && l.foldCategory !== undefined)).toBe(true);
     const disp = displayLines(lines, []);

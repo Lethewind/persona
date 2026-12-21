@@ -1,3 +1,4 @@
+// Universal re-exec child entry for -test.run=^TestAgyInboxWorkerHelper$; keep this file out of node_shard tags (Refs #33387).
 package node
 
 import (
@@ -28,69 +29,6 @@ func TestAgyInboxWorkerHelper(t *testing.T) {
 		return
 	}
 	_, _ = io.Copy(io.Discard, os.Stdin)
-}
-
-func spawnTestWorkerChild(t *testing.T) int {
-	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestAgyInboxWorkerHelper$")
-	cmd.Env = append(os.Environ(), "PERSONA_TEST_INBOX_WORKER_HELPER=1")
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = stdin.Close()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	})
-	return cmd.Process.Pid
-}
-
-func builtinAgyInboxHello(instance string, capOverrides map[string]any) map[string]any {
-	caps := map[string]any{
-		"start":                 true,
-		"send":                  true,
-		"interrupt":             true,
-		"close":                 true,
-		"modes":                 true,
-		"model":                 true,
-		"assistant":             true,
-		"assistant_environment": true,
-		"inbox_policy":          true,
-	}
-	for k, v := range capOverrides {
-		caps[k] = v
-	}
-	return map[string]any{
-		"runtime":  agyRuntimeID,
-		"name":     "Antigravity",
-		"agent":    agyAgent,
-		"launcher": agyAgent,
-		"instance": instance,
-		"caps":     caps,
-	}
-}
-
-func dialBuiltinAgyForInbox(t *testing.T, n *Node, instance string, capOverrides map[string]any) (*fakeRuntime, *runtimeConn) {
-	t.Helper()
-	n.runtimeHost.agy().mu.Lock()
-	n.runtimeHost.agy().instance = instance
-	n.runtimeHost.agy().mu.Unlock()
-	fr := dialRuntime(t, n, builtinAgyInboxHello(instance, capOverrides))
-	var conn *runtimeConn
-	waitFor(t, "built-in agy registered", func() bool {
-		conn = n.runtimeOf(agyAgent)
-		return conn != nil && conn.ready
-	})
-	// dialRuntime dials from the test process itself, so serveConn zeros h.pid as a same-process relay; assign the
-	// test runner's PID as the companion PID so spawnTestWorkerChild(t) is verified as a real strict descendant.
-	conn.mu.Lock()
-	conn.pid = os.Getpid()
-	conn.mu.Unlock()
-	return fr, conn
 }
 
 func TestAgyInboxOriginAttestationStartAndSend(t *testing.T) {
@@ -2171,7 +2109,7 @@ func TestAgyInboxOriginTokenTTLQueueTimeoutAndRetry(t *testing.T) {
 			t.Fatalf("consumeOriginStart = (%v, %v)", consumedRec, err)
 		}
 		n.runtimes.revokeOriginStartsForSession(conn, sid)
-		if err := n.runtimes.bindAttestedAssistantWorkerWithEpoch(conn, sid, workerPID, false, true, consumedRec.epoch); !errors.Is(err, errOriginTokenRevoked) {
+		if err := n.runtimes.bindAttestedAssistantWorkerWithEpoch(conn, sid, workerPID, false, true, consumedRec.Epoch()); !errors.Is(err, errOriginTokenRevoked) {
 			t.Fatalf("bindAttestedAssistantWorkerWithEpoch after revocation = %v, want errOriginTokenRevoked", err)
 		}
 
@@ -2383,37 +2321,6 @@ func TestAgyInboxOriginTokenTTLQueueTimeoutAndRetry(t *testing.T) {
 			}
 		}
 	})
-}
-
-type manualDeadlineContext struct {
-	context.Context
-	done chan struct{}
-	once sync.Once
-	mu   sync.Mutex
-	err  error
-}
-
-func newManualDeadlineContext(parent context.Context) (*manualDeadlineContext, func()) {
-	c := &manualDeadlineContext{
-		Context: parent,
-		done:    make(chan struct{}),
-	}
-	return c, func() {
-		c.once.Do(func() {
-			c.mu.Lock()
-			c.err = context.DeadlineExceeded
-			c.mu.Unlock()
-			close(c.done)
-		})
-	}
-}
-
-func (c *manualDeadlineContext) Done() <-chan struct{} { return c.done }
-
-func (c *manualDeadlineContext) Err() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.err
 }
 
 // Keep identity import referenced even on non-Unix builds.

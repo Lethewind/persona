@@ -37,8 +37,7 @@ func TestBusStatsFlushesPerMinute(t *testing.T) {
 		first, replaced, other := attach("manager-a"), attach("manager-a"), attach("manager-b")
 		minute := time.Now().UTC().Truncate(time.Minute)
 		wantRow := func(minute time.Time, manager string, generation int, key string, count, total, largest int) string {
-			return fmt.Sprintf("bus traffic minute=%s manager=%q generation=%d %s count=%d frame_bytes=%d max_frame_bytes=%d",
-				minute.Format(time.RFC3339), manager, generation, key, count, total, largest)
+			return fmt.Sprintf("bus traffic minute=%s manager=%q generation=%d %s count=%d frame_bytes=%d max_frame_bytes=%d", minute.Format(time.RFC3339), manager, generation, key, count, total, largest)
 		}
 		expect := func(rows ...string) {
 			t.Helper()
@@ -109,13 +108,16 @@ func TestBusStatsOff(t *testing.T) {
 			h.bus.stats = newBusStats(h.logf)
 			c := &busConn{ident: db.BusIdentity{ID: "manager-a"}, peer: rpc.New("h", io.Discard)}
 			h.observeBus(c)
-			if c.peer.ObserveFrame != nil || h.bus.stats != nil {
-				t.Fatalf("bus stats enabled with setting %q", setting)
+			if h.bus.stats != nil || c.peer.ObserveFrame == nil {
+				t.Fatalf("bus stats=%v observe=%v with setting %q", h.bus.stats, c.peer.ObserveFrame != nil, setting)
 			}
 			requireNoError(t, c.peer.Notify(assistantwire.EventBroadcast, rpc.Marshaled(`{}`)))
 			event := `{"event":"ws.broadcast","params":{}}` + "\n"
 			if err := c.peer.Serve(context.Background(), strings.NewReader(event)); !errors.Is(err, io.EOF) {
 				t.Fatalf("receive event: %v", err)
+			}
+			if got := h.bus.counters.Snapshot().TotalFrames(); got < 2 {
+				t.Fatalf("native bus counters recorded %d frames, want >= 2", got)
 			}
 			synctest.Sleep(time.Minute)
 			if lines := journal.String(); lines != "" {
@@ -157,9 +159,7 @@ func TestBusStatsHTTPRoute(t *testing.T) {
 
 		mux := http.NewServeMux()
 		const route = "GET /api/v1/items/{item}"
-		mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
-			h.forwardHTTP(w, r, c.ident.ID)
-		})
+		mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) { h.forwardHTTP(w, r, c.ident.ID) })
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/items/private-item?query=private", nil))
 		if w.Code != http.StatusOK || w.Body.String() != "private answer" {
@@ -168,10 +168,7 @@ func TestBusStatsHTTPRoute(t *testing.T) {
 		synctest.Sleep(time.Minute)
 		synctest.Wait()
 		lines := journal.String()
-		for _, want := range []string{
-			`direction=out method="http.request" route="` + route + `" count=1`,
-			`direction=in method="http.request:resp" route="` + route + `" count=1`,
-		} {
+		for _, want := range []string{`direction=out method="http.request" route="` + route + `" count=1`, `direction=in method="http.request:resp" route="` + route + `" count=1`} {
 			if !strings.Contains(lines, want) {
 				t.Errorf("missing %q in:\n%s", want, lines)
 			}
@@ -185,13 +182,10 @@ func TestBusStatsHTTPRoute(t *testing.T) {
 func TestBusStatsDeviceOp(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
-		ctx    context.Context
-		method string
-		want   string
+		ctx          context.Context
+		method, want string
 	}{
-		{ctx, "session.item", "session.item"},
-		{withCaller(ctx, "manager-a"), "session.items", "session.items"},
-		{withCaller(ctx, "manager-a"), "some-private-id", ""},
+		{ctx, "session.item", "session.item"}, {withCaller(ctx, "manager-a"), "session.items", "session.items"}, {withCaller(ctx, "manager-a"), "some-private-id", ""},
 	} {
 		if got := busStatsDeviceOp(tc.ctx, tc.method); got != tc.want {
 			t.Errorf("detail for %s = %q, want %q", tc.method, got, tc.want)

@@ -11,6 +11,18 @@ import type { FeedItem, TaskPlan } from "./feed";
 import type { Todo } from "./todos";
 import type { Interaction, Session } from "./types";
 
+it("keeps a partially started plan with deferred tasks in Needs you", () => {
+  const at = "2026-11-10T08:00:00Z";
+  const partial: TaskPlan = { id: "partial", conversation: "main", state: "started", created_at: at, tasks: [
+    { title: "Started work", prompt: "p", cwd: "/w", machine: "box", todo_id: "t1" },
+    { title: "Deferred work", prompt: "p", cwd: "/w", machine: "box", permission_deferred: true },
+  ] };
+  const started: Todo = { id: "t1", title: "Started work", origin: "main", plan_id: "partial", created_at: at, updated_at: at,
+    agents: [{ machine_id: "box", session_id: "s1", linked_at: at }] };
+  const got = assistantEntries({ conversation: "main", main: "main", todos: [started], sessions: [], interactions: [], plans: { partial }, feed: [], now: Date.parse(at) });
+  expect(got.needsYou.some((item) => item.kind === "plan" && item.key === "plan:partial")).toBe(true);
+});
+
 it("keeps a closed to-do with a stale Needs you view out of the tray", () => {
   const at = "2026-11-10T08:00:00Z";
   const closed: Todo = {

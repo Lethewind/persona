@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -88,11 +89,11 @@ func continuesAgentStateUnknownErr(key, todoID, machine, id string, cause error)
 // Devices registry is attached (remote hub / fake tests), it returns true so
 // callers proceed to the live node probe.
 func (s *Service) currentConnectionListed(machine string) bool {
-	physical := s.physicalDevices()
+	physical := s.logicalHistory().PhysicalDevices()
 	if physical == nil {
 		return true
 	}
-	if live, ok := physical.(currentConnectionListState); ok {
+	if live, ok := physical.(logicalhistory.CurrentConnectionListState); ok {
 		return live.CurrentConnectionListed(machine)
 	}
 	sum, known := physical.Summary(machine)
@@ -114,14 +115,14 @@ func (s *Service) probeUnlistedSession(ctx context.Context, machine, id string, 
 	if machine == "" || id == "" {
 		return sessionPresenceUnknown
 	}
-	physical := s.physicalDevices()
-	if physical != nil && !physicalSessionUnlisted(physical, machine, id) {
+	physical := s.logicalHistory().PhysicalDevices()
+	if physical != nil && !logicalhistory.PhysicalSessionUnlisted(physical, machine, id) {
 		return sessionPresenceUnknown
 	}
 	// Never decide absence from the display cache alone: Shown.Listed can hold a
 	// retained pre-reconnect snapshot or lag behind a slow list push. Probe the
 	// live node authoritatively within physicalSessionProbeBudget (8s).
-	probeCtx, cancel := context.WithTimeout(ctx, physicalSessionProbeBudget)
+	probeCtx, cancel := context.WithTimeout(ctx, logicalhistory.PhysicalSessionProbeBudget)
 	defer cancel()
 	if probeCtx.Err() != nil {
 		return sessionPresenceUnknown

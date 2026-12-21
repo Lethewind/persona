@@ -44,7 +44,12 @@ func initLocalTestRepo(t *testing.T, branch string) string {
 
 func executeLocalPrepare(t *testing.T, ctx context.Context, s *Service, repo string) (taskworkspace.Record, taskworkspace.Request) {
 	t.Helper()
-	rawSrc, err := json.Marshal(taskworkspace.LocalSourceRequest{Cwd: repo})
+	return executeLocalSourcePrepare(t, ctx, s, taskworkspace.LocalSourceRequest{Cwd: repo})
+}
+
+func executeLocalSourcePrepare(t *testing.T, ctx context.Context, s *Service, in taskworkspace.LocalSourceRequest) (taskworkspace.Record, taskworkspace.Request) {
+	t.Helper()
+	rawSrc, err := json.Marshal(in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,6 +69,7 @@ func executeLocalPrepare(t *testing.T, ctx context.Context, s *Service, repo str
 		Manager: "example", TodoID: "todo_example", MachineID: "node_example", Title: "Example",
 		PlannedAt: time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC), Timezone: "UTC",
 		Rules: workspacenaming.Defaults(), Layout: repository.LayoutRoot, Repositories: snap,
+		TaskBranch: in.TaskBranch,
 	}
 	preview := workspacenaming.Resolve(source, workspacenaming.NodeContext{Home: s.home, PersonaHome: s.dir})
 	if preview.Plan == nil {

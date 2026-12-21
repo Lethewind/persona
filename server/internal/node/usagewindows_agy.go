@@ -21,6 +21,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/nwverse/persona/server/internal/agentexec/agy"
+	"github.com/nwverse/persona/server/internal/agentexec/agy/profile"
 	"github.com/nwverse/persona/server/internal/agentexec/agy/quota"
 	"github.com/nwverse/persona/server/internal/agentexec/agy/usagedir"
 	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
@@ -46,7 +47,6 @@ const (
 	agyWrapperIdentityRetry = agyUsageErrorBackoff
 	agyUsageParallel        = 3
 	agyUsagePrefix          = "agy-launcher:"
-	agyNativeService        = "/exa.language_server_pb.LanguageServerService/"
 )
 
 var (
@@ -241,21 +241,19 @@ func (n *Node) probeAgyProfileUsage(ctx context.Context, launcher agyUsageLaunch
 	if err != nil {
 		return empty
 	}
-	launcher.path, launcher.profileEnv = n.builtinAgyExecutable(), env
-	launcher.gemini = filepath.Join(env["HOME"], ".gemini")
+	launcher.path, launcher.profileEnv, launcher.gemini = n.builtinAgyExecutable(), env, filepath.Join(env["HOME"], ".gemini")
 	if launcher.path == "" {
 		return empty
 	}
-	before, signedIn, err := readAgyProfileSignIn(n.home, launcher.profileID)
+	before, email, signedIn, err := profile.ReadSignInAccount(n.home, launcher.profileID)
 	if err != nil || !signedIn {
 		return empty
 	}
 	account, result := agyUsageCLIProbe(ctx, launcher)
-	after, _, err := readAgyProfileSignIn(n.home, launcher.profileID)
-	if !result.read || err != nil || before != after {
+	if after, _, _, err := profile.ReadSignInAccount(n.home, launcher.profileID); !result.read || err != nil || before != after {
 		return empty
 	}
-	account.AccountKey = agy.SignInDigest(before)
+	account.AccountKey, account.AccountLabel = profile.UsageAccount(before, email)
 	return account
 }
 
@@ -331,18 +329,6 @@ func invalidateAgyIdentityCache() {
 	agyIdentityCache.mu.Unlock()
 }
 
-func isBuiltinAgyRuntimeSource(source string) bool {
-	return usagequota.IsBuiltinAgyRuntimeSource(source)
-}
-
-func mergeUsageLaunchers(existing, extra []string) []string {
-	return usagequota.MergeUsageLaunchers(existing, extra)
-}
-
-func agySampleLaunchers(source string, account proto.UsageNodeAccount) []string {
-	return usagequota.AgySampleLaunchers(source, account)
-}
-
 func (n *Node) backfillAgyWrapperLaunchers(view map[string]proto.UsageNodeAccount) {
 	need := false
 	for source, account := range view {
@@ -372,12 +358,6 @@ func (n *Node) backfillAgyWrapperLaunchers(view map[string]proto.UsageNodeAccoun
 			}
 		}
 	}
-}
-
-// dedupeAgyUsage keeps the newest sample per account, using an unambiguous email when a key is missing.
-// A tied runtime sample wins. Launchers from deduplicated sources are preserved on the surviving sample.
-func dedupeAgyUsage(accounts map[string]proto.UsageNodeAccount) {
-	usagequota.DedupeAgyUsage(accounts)
 }
 
 func agyUsageEmail(name string) string {
@@ -500,8 +480,7 @@ func (m *agyWrapperMemory) identity(key string, now time.Time) (agyUserIdentity,
 	if !e.ok {
 		ttl = agyWrapperIdentityRetry
 	}
-	age := now.Sub(e.at)
-	return e.value, age >= 0 && age < ttl
+	return e.value, usagequota.Fresh(e.at, now, ttl)
 }
 
 func (m *agyWrapperMemory) storeIdentity(key string, id agyUserIdentity, ok bool, now time.Time) {
@@ -886,13 +865,10 @@ func enrichLegacyAgyUsage(a *proto.UsageAccount, accountKey *string, now time.Ti
 
 func cachedAgyUserStatus(now time.Time) (agyUserIdentity, bool) {
 	agyIdentityCache.mu.Lock()
-	if agyIdentityCache.checked {
-		age := now.Sub(agyIdentityCache.at)
-		if age >= 0 && age < agyStatusCacheTTL {
-			val := agyIdentityCache.value
-			agyIdentityCache.mu.Unlock()
-			return val, val.name != "" || val.accountKey != ""
-		}
+	if agyIdentityCache.checked && usagequota.Fresh(agyIdentityCache.at, now, agyStatusCacheTTL) {
+		val := agyIdentityCache.value
+		agyIdentityCache.mu.Unlock()
+		return val, val.name != "" || val.accountKey != ""
 	}
 	agyIdentityCache.mu.Unlock()
 
@@ -965,11 +941,6 @@ func agyAccountKey(cleanEmail string) string {
 
 func cleanAgyText(s string, maxBytes int) string {
 	return usagequota.CleanText(s, maxBytes)
-}
-
-// Older companions used the account label as the title. Keep that metadata without changing identity keys.
-func normalizeAgyUsageTitle(a *proto.UsageAccount) {
-	usagequota.NormalizeAgyUsageTitle(a)
 }
 
 func agyUsageLabel(a proto.UsageAccount) string {

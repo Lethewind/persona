@@ -23,9 +23,17 @@ const (
 // (sending, delivered, unknown, or later). The empty string means this one is new and now recorded as sending.
 func (d *DB) ClaimSend(ctx context.Context, id, machine, session string) (string, error) {
 	// A restored outbox can retry much later. Expiring an unacknowledged operation makes an old retry execute again.
-	tag, err := d.pool.Exec(ctx, `INSERT INTO sent_messages (client_msg_id, machine_id, session_id, state)
-		VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, id, machine, session, SendStateSending)
-	if err != nil || tag.RowsAffected() == 1 {
+	var inserted bool
+	err := d.fencedWrite(ctx, "sent_messages", func(ctx context.Context, q writerFenceQuerier) error {
+		tag, err := q.Exec(ctx, `INSERT INTO sent_messages (client_msg_id, machine_id, session_id, state)
+			VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, id, machine, session, SendStateSending)
+		if err != nil {
+			return err
+		}
+		inserted = tag.RowsAffected() == 1
+		return nil
+	})
+	if err != nil || inserted {
 		return "", err
 	}
 	var state string
@@ -49,12 +57,14 @@ func (d *DB) SendState(ctx context.Context, id string) (string, error) {
 
 // SettleSend records how a send ended; "" forgets it (nothing was typed: a retry may send it).
 func (d *DB) SettleSend(ctx context.Context, id, state string) error {
-	if state == "" {
-		_, err := d.pool.Exec(ctx, `DELETE FROM sent_messages WHERE client_msg_id = $1`, id)
+	return d.fencedWrite(ctx, "sent_messages", func(ctx context.Context, q writerFenceQuerier) error {
+		if state == "" {
+			_, err := q.Exec(ctx, `DELETE FROM sent_messages WHERE client_msg_id = $1`, id)
+			return err
+		}
+		_, err := q.Exec(ctx, `UPDATE sent_messages SET state = $2 WHERE client_msg_id = $1`, id, state)
 		return err
-	}
-	_, err := d.pool.Exec(ctx, `UPDATE sent_messages SET state = $2 WHERE client_msg_id = $1`, id, state)
-	return err
+	})
 }
 
 // SettleSendingToUnknown transitions a dangling 'sending' claim left behind by
@@ -63,12 +73,20 @@ func (d *DB) SettleSendingToUnknown(ctx context.Context, id string) (bool, error
 	if id == "" {
 		return false, nil
 	}
-	tag, err := d.pool.Exec(ctx, `UPDATE sent_messages SET state = $2 WHERE client_msg_id = $1 AND state = $3`,
-		id, SendStateUnknown, SendStateSending)
+	var settled bool
+	err := d.fencedWrite(ctx, "sent_messages", func(ctx context.Context, q writerFenceQuerier) error {
+		tag, err := q.Exec(ctx, `UPDATE sent_messages SET state = $2 WHERE client_msg_id = $1 AND state = $3`,
+			id, SendStateUnknown, SendStateSending)
+		if err != nil {
+			return err
+		}
+		settled = tag.RowsAffected() == 1
+		return nil
+	})
 	if err != nil {
 		return false, err
 	}
-	return tag.RowsAffected() == 1, nil
+	return settled, nil
 }
 
 // RecordEcho keeps the node's record of where a sent message landed (node/echo.go). A record of a found line is not
@@ -83,12 +101,14 @@ func (d *DB) RecordEcho(ctx context.Context, id, machine string, echo json.RawMe
 		if json.Unmarshal(echo, &receipt) == nil && receipt.Session != "" && receipt.Source != nil && receipt.Source.Kind == proto.SourceConversation {
 			// Manager A2A deliveries skip the app send ledger. A trusted node's
 			// receipt still has to be available when that node reconnects.
-			_, err := d.pool.Exec(ctx, `INSERT INTO sent_messages (client_msg_id, machine_id, session_id, state, echo)
-				VALUES ($1, $2, $3, $4, $5) ON CONFLICT (client_msg_id) DO UPDATE SET echo = EXCLUDED.echo
-				WHERE sent_messages.machine_id = EXCLUDED.machine_id AND sent_messages.session_id = EXCLUDED.session_id
-				AND (coalesce(sent_messages.echo->>'line', '') = '' OR coalesce(EXCLUDED.echo->>'line', '') <> '')`,
-				id, machine, receipt.Session, SendStateUnknown, echo)
-			return err
+			return d.fencedWrite(ctx, "sent_messages", func(ctx context.Context, q writerFenceQuerier) error {
+				_, err := q.Exec(ctx, `INSERT INTO sent_messages (client_msg_id, machine_id, session_id, state, echo)
+					VALUES ($1, $2, $3, $4, $5) ON CONFLICT (client_msg_id) DO UPDATE SET echo = EXCLUDED.echo
+					WHERE sent_messages.machine_id = EXCLUDED.machine_id AND sent_messages.session_id = EXCLUDED.session_id
+					AND (coalesce(sent_messages.echo->>'line', '') = '' OR coalesce(EXCLUDED.echo->>'line', '') <> '')`,
+					id, machine, receipt.Session, SendStateUnknown, echo)
+				return err
+			})
 		}
 	}
 	// An initial prompt never passed through ClaimSend. Its correlation
@@ -125,7 +145,8 @@ func (d *DB) RecordEcho(ctx context.Context, id, machine string, echo json.RawMe
 	// attempt a withdrawal wins over an earlier notice, unless a queued input
 	// has since landed on a real line. An older notice cannot replace a
 	// newer retry. Legacy notices without timestamps use the same-line rule.
-	_, err := d.pool.Exec(ctx, `UPDATE sent_messages SET echo = $3
+	return d.fencedWrite(ctx, "sent_messages", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `UPDATE sent_messages SET echo = $3
 		WHERE client_msg_id = $1 AND machine_id = $2
 		AND (coalesce(echo->>'line', '') = '' OR coalesce($3::jsonb->>'line', '') <> '')
 		AND (
@@ -139,7 +160,8 @@ func (d *DB) RecordEcho(ctx context.Context, id, machine string, echo json.RawMe
 				CASE WHEN pg_input_is_valid(echo->>'sent_at','timestamptz') THEN (echo->>'sent_at')::timestamptz END AS stored_at,
 				CASE WHEN pg_input_is_valid($3::jsonb->>'sent_at','timestamptz') THEN ($3::jsonb->>'sent_at')::timestamptz END AS incoming_at
 			) attempts)`, id, machine, echo)
-	return err
+		return err
+	})
 }
 
 // Echoes are the machine's records from the last day, oldest first: what a node that started again is handed back.

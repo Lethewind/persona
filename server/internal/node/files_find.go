@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
+	filelocal "github.com/nwverse/persona/server/internal/machineops/local"
 	"github.com/nwverse/persona/server/internal/machineops/local/filescan"
 )
 
@@ -33,8 +33,8 @@ const (
 	findCacheMax = 16
 )
 
-// findTTL is how long a directory's list is reused: the palette is opened again and again while someone works.
-var findTTL = 10 * time.Second
+// findTTL is the cache TTL; the canonical value lives in machineops/local.
+var findTTL = filelocal.FindDefaultTTL
 
 // FindResult is the list fs.find returns on the wire. The listing engine lives in
 // machineops/local/filescan and returns an encapsulated result; this is the JSON shape.
@@ -45,17 +45,7 @@ type FindResult struct {
 	Source    string   `json:"source"` // "git" or "walk"
 }
 
-type findEntry struct {
-	done chan struct{}
-	at   time.Time
-	res  *FindResult
-	err  error
-}
-
-var finds = struct {
-	mu sync.Mutex
-	m  map[string]*findEntry
-}{m: map[string]*findEntry{}}
+var finds = filelocal.NewFindCache()
 
 func (n *Node) findScanner() *filescan.Scanner {
 	return filescan.NewScanner(n.home, n.offLimitsResolved)
@@ -84,64 +74,29 @@ func (n *Node) findFiles(ctx context.Context, dir string, limit int) (*FindResul
 		return nil, fmt.Errorf("not a directory: %s", asked)
 	}
 
-	key := fmt.Sprintf("%s\x00%d", real, limit)
-	finds.mu.Lock()
-	e := finds.m[key]
-	if e != nil && e.res != nil && time.Since(e.at) > findTTL {
-		delete(finds.m, key)
-		e = nil
-	}
-	if e == nil {
-		e = &findEntry{done: make(chan struct{})}
-		finds.m[key] = e
-		evictFinds(key)
+	finds.TTL = findTTL
+	key := filelocal.FindKey(real, limit)
+	e, owner := finds.Get(key, time.Now())
+	if owner {
 		go func() {
 			// Not tied to the first caller's request: others may be waiting on this list.
 			lctx, cancel := context.WithTimeout(context.Background(), findGitBudget+findWalkBudget)
 			defer cancel()
 			res, err := n.listFiles(lctx, real, limit)
-			finds.mu.Lock()
-			e.res, e.err, e.at = res, err, time.Now()
-			if err != nil && finds.m[key] == e {
-				delete(finds.m, key) // a failure is not kept
-			}
-			finds.mu.Unlock()
-			close(e.done)
+			finds.Finish(key, e, res, err, time.Now())
 		}()
 	}
-	finds.mu.Unlock()
-
-	select {
-	case <-e.done:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	if err := e.Wait(ctx); err != nil {
+		return nil, err
 	}
-	if e.err != nil {
-		return nil, e.err
+	if e.Err != nil {
+		return nil, e.Err
 	}
-	out := *e.res
+	cached := e.Res.(*FindResult)
+	out := *cached
 	out.Cwd = asked
-	out.Files = slices.Clone(e.res.Files) // the list is shared with later callers
+	out.Files = slices.Clone(cached.Files) // the list is shared with later callers
 	return &out, nil
-}
-
-// evictFinds drops the oldest lists beyond findCacheMax (finds.mu held); keep is the one just added.
-func evictFinds(keep string) {
-	for len(finds.m) > findCacheMax {
-		oldest, oldestAt := "", time.Time{}
-		for k, e := range finds.m {
-			if k == keep || e.res == nil {
-				continue
-			}
-			if oldest == "" || e.at.Before(oldestAt) {
-				oldest, oldestAt = k, e.at
-			}
-		}
-		if oldest == "" {
-			return
-		}
-		delete(finds.m, oldest)
-	}
 }
 
 func (n *Node) listFiles(ctx context.Context, real string, limit int) (*FindResult, error) {

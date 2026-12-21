@@ -1,0 +1,18 @@
+{
+  "err_forbidden": "Only full access may read or change workflow budget settings.",
+  "err_no_database": "Workflow budget settings need a database.",
+  "err_invalid_state": "State filter must be active, paused, or completed.",
+  "err_not_found": "Workflow budget not found.",
+  "err_completed": "Completed workflow budget cannot be resumed.",
+  "dim_tokens": "token limit",
+  "dim_cost_usd": "cost limit",
+  "dim_deadline": "time limit",
+  "dim_attempts": "attempt limit",
+  "dim_depth": "nesting depth limit",
+  "dim_children": "child task limit",
+  "dim_global_daily_spend": "global daily spend cap",
+  "dim_limit": "budget limit",
+  "paused_feed_notice": "Workflow paused after reaching its {dimension} ({workflow_id}). Resume it from budget settings to continue.",
+  "paused_queue_reason": "Paused by workflow budget ({dimension})",
+  "digest_notice": "Workflow budget digest: {count} workflow(s) paused ({summary})."
+}

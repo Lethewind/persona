@@ -28,7 +28,7 @@ import type { LarkPerson } from "../../lib/lark-people";
 import { canAddPin, changeChatPin, needsRecheck, pinProblemText, type ChatPinTarget } from "../../lib/lark-pins";
 import { atNewest, firstAtOrAfter, historyProblem, type HistoryProblem, latestOf, nearTop, newMessagesLineAt, OlderPaging, showsJumpToLatest, showsJumpUp } from "../../lib/lark-history";
 import { initialCursor, LarkReadTracker } from "../../lib/lark-read";
-import { clickLink, linkHref, prefetchLink } from "../../lib/links";
+import { clickLink, linkHref, prefetchLink } from "../../lib/link-more";
 import { isResumed } from "../../lib/reconnect";
 import { adoptConversation } from "../../lib/outbox";
 import { conversationPage } from "../../lib/conversation-page";

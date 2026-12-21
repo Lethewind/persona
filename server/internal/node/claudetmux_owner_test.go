@@ -1,163 +1,18 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
-	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 )
-
-// ownerTmuxPane is the observable terminal behind an outside Claude's tmux pane. A submission is recorded whether
-// the node uses the host's prompt operation or types text and presses Enter. The next screen read makes it visible in
-// Claude's transcript, so a send that never does the ordinary post-prompt confirmation read cannot pass as delivered.
-type ownerTmuxPane struct {
-	mu                  sync.Mutex
-	plain, ansi         string
-	draft               string
-	writes              []string
-	keys                []string
-	submissions         []ownerTmuxSubmission
-	unconfirmed         string
-	confirmRead         func(string)
-	readErr             error
-	failReadAfterPrompt bool
-}
-
-type ownerTmuxSubmission struct {
-	pane, text string
-}
-
-func (h *ownerTmuxPane) Kind() string    { return host.Tmux }
-func (h *ownerTmuxPane) PaneEnv() string { return "TMUX_PANE" }
-func (h *ownerTmuxPane) Version(context.Context) string {
-	return ""
-}
-func (h *ownerTmuxPane) Snapshot(context.Context) (*host.Layout, error) { return &host.Layout{}, nil }
-func (h *ownerTmuxPane) Agents(context.Context) ([]host.Agent, error)   { return nil, nil }
-func (h *ownerTmuxPane) Agent(context.Context, host.PaneRef) (*host.Agent, error) {
-	return nil, fmt.Errorf("%w: tmux", host.ErrNoAgent)
-}
-func (h *ownerTmuxPane) Read(_ context.Context, _ host.PaneRef, opts host.ReadOpts) (string, error) {
-	h.mu.Lock()
-	text := h.plain
-	if opts.ANSI && h.ansi != "" {
-		text = h.ansi
-	}
-	confirm := h.unconfirmed
-	h.unconfirmed = ""
-	readErr := h.readErr
-	h.mu.Unlock()
-	if readErr != nil {
-		return "", readErr
-	}
-	if confirm != "" {
-		h.confirmRead(confirm)
-	}
-	return text, nil
-}
-func (h *ownerTmuxPane) SendText(_ context.Context, _ host.PaneRef, text string) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.writes = append(h.writes, "text")
-	h.draft += text
-	return nil
-}
-func (h *ownerTmuxPane) SendKeys(_ context.Context, pane host.PaneRef, keys ...string) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.writes = append(h.writes, "keys")
-	for _, key := range keys {
-		h.keys = append(h.keys, pane.String()+":"+key)
-		if key == "enter" && h.draft != "" {
-			h.submissions = append(h.submissions, ownerTmuxSubmission{pane: pane.String(), text: h.draft})
-			h.unconfirmed = h.draft
-			h.draft = ""
-		}
-	}
-	return nil
-}
-func (h *ownerTmuxPane) Prompt(_ context.Context, pane host.PaneRef, text string) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.writes = append(h.writes, "prompt")
-	h.submissions = append(h.submissions, ownerTmuxSubmission{pane: pane.String(), text: text})
-	h.unconfirmed = text
-	if h.failReadAfterPrompt {
-		h.readErr = errors.New("capture failed after the prompt")
-	}
-	return nil
-}
-func (h *ownerTmuxPane) PaneProcesses(context.Context, host.PaneRef) ([]int, error) {
-	return nil, nil
-}
-func (h *ownerTmuxPane) CanDriveScreen() bool { return true }
-
-func (h *ownerTmuxPane) writeCount() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.writes)
-}
-
-func (h *ownerTmuxPane) submitted() []ownerTmuxSubmission {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return append([]ownerTmuxSubmission(nil), h.submissions...)
-}
-
-func (h *ownerTmuxPane) sentKeys() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return append([]string(nil), h.keys...)
-}
-
-type ownerTmuxTestNode struct {
-	n          *Node
-	pane       *ownerTmuxPane
-	inbox      *fakeInbox
-	plugin     *fakePlugin
-	transcript string
-}
-
-func newOwnerTmuxTestNode(t *testing.T, status, plain, ansi string, withInbox, withPlugin bool) *ownerTmuxTestNode {
-	t.Helper()
-	n, f, home := herdrNode(t)
-	noPaneEnv(t)
-	shortPeerWait(t, 2*time.Second)
-	withSubmitGrace(t, 20*time.Millisecond)
-	withSubmitWindow(t, 2*time.Second, 20*time.Millisecond)
-	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
-
-	transcript := bgTranscript(t, home, home, sidA, "plan")
-	var inbox *fakeInbox
-	if withInbox {
-		inbox = newFakeInbox(t, transcript)
-	}
-	writeOutsideClaude(t, home, sidA, "cli", status, inbox, map[string]any{"tmux": "orc:@11.%11"})
-
-	pane := &ownerTmuxPane{plain: plain, ansi: ansi}
-	pane.confirmRead = func(text string) {
-		appendTranscript(t, home, home, sidA, promptLine(home, text, 0))
-	}
-	n.hosts.Set(append(n.hosts.All(), pane)...)
-
-	var plugin *fakePlugin
-	if withPlugin {
-		shortPluginWaits(t)
-		plugin = startFakePlugin(t, pluginSocket(t, n), sidA, transcript, "submit")
-		waitPolling(t, n, sidA)
-	}
-	f.reset()
-	return &ownerTmuxTestNode{n: n, pane: pane, inbox: inbox, plugin: plugin, transcript: transcript}
-}
 
 func emptyOwnerTmuxScreens(t *testing.T) (string, string) {
 	t.Helper()

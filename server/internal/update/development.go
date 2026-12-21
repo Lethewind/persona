@@ -76,6 +76,69 @@ type DevelopmentCandidate struct {
 	Commit    string `json:"commit"`
 	UpdatedAt string `json:"updated_at,omitempty"` // Pinned commit's committer date, not check time.
 	BackupID  string `json:"backup_id,omitempty"`
+	// Protocol floors are a best-effort, pre-compilation read of the pinned
+	// commit's server/internal/proto/features_protocol.go. They let the Hub run
+	// the read-only client-compatibility preview before building; the compiled
+	// binary's hub preflight --export remains the authoritative contract. Zero
+	// means the lightweight read could not establish the floor.
+	Protocol          int `json:"protocol,omitempty"`
+	MinClientProtocol int `json:"min_client_protocol,omitempty"`
+	MinAppBuild       int `json:"min_app_build,omitempty"`
+}
+
+// DevelopmentManifest builds the provisional manifest for a pinned web-dev
+// candidate. Its resolve-time floors are best-effort: buildDevelopment replaces
+// them with the compiled binary's hub preflight --export declaration.
+func DevelopmentManifest(c *DevelopmentCandidate, build int64, edition string) *Manifest {
+	return &Manifest{
+		Version:           fmt.Sprintf("web-dev-%s-%d", c.Commit[:12], build),
+		Build:             build,
+		Commit:            c.Commit,
+		Released:          time.Now(),
+		Edition:           edition,
+		Protocol:          c.Protocol,
+		MinClientProtocol: c.MinClientProtocol,
+		MinAppBuild:       c.MinAppBuild,
+	}
+}
+
+// DevelopmentPreflightEligible reports whether a web-dev candidate has enough
+// contract information for the read-only compatibility preview before its
+// binary exists: a compiled local feed, or a resolve-time Hub protocol floor.
+// The protocol floor is mandatory for the floor-only preview because it is the
+// target Protocol CollectUpgradeClients checks client MinHubProtocol against;
+// MinClientProtocol/MinAppBuild alone leave that target at zero and would
+// misclassify every newer client as hub_too_old.
+func DevelopmentPreflightEligible(r *Published) bool {
+	return r != nil && r.Manifest != nil && (r.Source != "" || r.Manifest.Protocol > 0)
+}
+
+// RefreshDevelopmentResolveFloors applies a fresh resolve's protocol floors to
+// a repeated-check candidate that already retains its attempt identity. The
+// floors are refreshed only while the retained candidate is still an unbuilt
+// floor-only preview: once it has a compiled Source or an authoritative
+// HubPreflight exported by the built binary, those values are authoritative
+// and are never overwritten. It returns existing so the caller can adopt it.
+func RefreshDevelopmentResolveFloors(existing, fresh *Published) *Published {
+	if existing == nil || existing.Manifest == nil || fresh == nil || fresh.Manifest == nil {
+		return existing
+	}
+	if existing.Source != "" || len(existing.Manifest.HubPreflight) != 0 {
+		return existing
+	}
+	existing.Manifest.Protocol = fresh.Manifest.Protocol
+	existing.Manifest.MinClientProtocol = fresh.Manifest.MinClientProtocol
+	existing.Manifest.MinAppBuild = fresh.Manifest.MinAppBuild
+	return existing
+}
+
+// DevelopmentResolveFloorPreview reports the pre-build web-dev state: only the
+// resolve-time floors are known, with neither a compiled feed nor the binary's
+// authoritative preflight declaration. The Hub uses this to limit the preview
+// to client compatibility; database and contract verdicts wait for the built
+// binary's export.
+func DevelopmentResolveFloorPreview(r *Published) bool {
+	return r != nil && r.Manifest != nil && r.Development != nil && r.Source == "" && len(r.Manifest.HubPreflight) == 0
 }
 
 // DevelopmentVersion describes the programs saved before an update, not its target.

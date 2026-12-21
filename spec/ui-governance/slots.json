@@ -140,7 +140,7 @@
         "web/src/App.tsx": {
           "containers": ["App", "Shell", "SidePanelHost", "PhoneToasts", "ShortcutHelp"],
           "builders": ["SidebarPeek", "SplitStage", "Palette", "ToastLift", "NewAgent", "ShortcutHelpDialog"],
-          "bindings": ["Toasts", "SidebarRowHoverHost", "SidePanelHost", "IncomingCallHost", "ShortcutHelp", "NewWorktreeHost", "CloseAgentLauncher", "CloseSpaceHost", "ForwardHost", "WorktreeActionsHost", "TextLookupHost", "NodePrompt", "ShellLive", "SingleChatSplitDropDock"]
+          "bindings": ["Toasts", "SidebarRowHoverHost", "SidePanelHost", "IncomingCallHost", "ShortcutHelp", "NewWorktreeHost", "CloseAgentLauncher", "CloseSpaceHost", "ForwardHost", "WorktreeActionsHost", "TextLookupHost", "NodePrompt", "ShellLive", "SingleChatSplitDropDock", "BackgroundAiPage"]
         },
         "web/src/views/shell/root-overlays.ts": {"builders": ["Views", "Globals"]},
         "web/src/core/ShellSlots.tsx": {"containers": ["ShellLive"]},
@@ -278,7 +278,6 @@
         "web/src/views/shell/chat/message-display-mode.ts": {"bindings": ["projectMessageDisplayMode", "useMessageDisplayMode", "useMessageProcessBlocks", "showsTurnUsage"]},
         "web/src/views/shell/chat/ChatView.tsx": {"bindings": ["ActiveChatView"]},
         "web/src/views/chat/ReadOnlyChatView.tsx": {"bindings": ["ReadOnlyChatView"]},
-        "web/src/views/shell/chat/LeaderTimelineBar.tsx": {"containers": ["LeaderTimelineBar"]},
         "web/src/views/chat/SegmentView.tsx": {"bindings": ["SegmentView"]},
         "web/src/views/shell/chat/MessageActions.tsx": {"bindings": ["MessageActions"]},
         "web/src/views/shell/chat/ReplyBar.tsx": {"bindings": ["ReplyBar", "TouchReplyBar"]},
@@ -1280,7 +1279,6 @@
     {"from": "web/src/views/chat/ChatView.tsx", "to": "web/src/views/shell/chat/ChatView.tsx"},
     {"from": "web/src/views/chat/ConversationFrame.tsx", "to": "web/src/views/shell/chat/ConversationFrame.tsx"},
     {"from": "web/src/views/chat/ChatHeaderActions.tsx", "to": "web/src/views/shell/chat/ChatHeaderActions.tsx"},
-    {"from": "web/src/views/chat/LeaderTimelineBar.tsx", "to": "web/src/views/shell/chat/LeaderTimelineBar.tsx"},
     {"from": "web/src/views/chat/Messages.tsx", "to": "web/src/views/shell/chat/Messages.tsx"},
     {"from": "web/src/views/chat/MessageStream.tsx", "to": "web/src/views/shell/chat/MessageStream.tsx"},
     {"from": "web/src/views/chat/message-action-model.ts", "to": "web/src/views/shell/chat/message-action-model.ts"},
@@ -1320,6 +1318,20 @@
       ],
       "reason": "The legacy unreachable Agents to-do shell was retired in #34278 PR-4 after the /todos-to-/tasks cutover made the task kernel the only live route (PersonalTodosScreen / PersonalTodoDetailScreen / CoreTaskDetailScreen hosted by TasksKernelHost and TasksKernelCoreListHost). The TodosScreen builder had no successor slot: the kernel screens are already registered under their own task-toolbar entries, so this builder is removed rather than rebound.",
       "issue": "#34278"
+    },
+    {
+      "path": "web/src/views/shell/chat/LeaderTimelineBar.tsx",
+      "slots": [
+        {
+          "client": "web",
+          "surface": "message-display-mode",
+          "adapter": "react",
+          "role": "containers",
+          "symbol": "LeaderTimelineBar"
+        }
+      ],
+      "reason": "Phase 3B of the conversation display convergence (#35466, part of #28869) graduated core/conversation.leader-timeline out of Labs into default background folding and removed the permanent top-resident timeline bar. All non-user rounds (main and direction conversations) now collapse into in-stream fold groups driven by the derived fold projection, with only a session-temporary 'Expand full log / Restore default fold' item in the conversation overflow menu for troubleshooting; the standalone bar container has no live successor slot, so the source and its migration entry are retired rather than rebound.",
+      "issue": "#35466"
     }
   ]
 }

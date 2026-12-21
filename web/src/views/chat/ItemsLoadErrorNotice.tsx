@@ -1,22 +1,27 @@
+import type { ReactNode } from "react";
 import { t } from "../../i18n";
 import { Button } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import type { ItemsErrorKind } from "./useTranscript";
 
-/** Pinned above the chat scroller when the newest `/items` page fails or times out so feed cards cannot hide it. */
+/** Pinned above the chat scroller when the newest `/items` page fails or times out so feed cards cannot hide it.
+ *  `updating`: shown in its place when the page was refused because the computer is being updated (#35788). */
 export function ItemsLoadErrorNotice({
   error,
   kind = "failed",
   retrying = false,
   autoRetryPending = false,
   onRetry,
+  updating,
 }: {
   error: string;
   kind?: ItemsErrorKind;
   retrying?: boolean;
   autoRetryPending?: boolean;
   onRetry: () => void;
+  updating?: ReactNode;
 }) {
+  if (updating) return updating;
   const headline = t(
     kind === "timeout"
       ? "chat-chatview.items_load_timeout"
@@ -63,16 +68,20 @@ export function ItemsLoadErrorNotice({
 }
 
 /** The middle of a chat whose first page failed to load (#28383): a page left blank under the notice reads as broken,
- *  so it says what still works, with a Retry where a thumb reaches it on a phone (the notice's is in the top corner). */
+ *  so it says what still works, with a Retry where a thumb reaches it on a phone (the notice's is in the top corner).
+ *  `updating`: shown in its place when the page was refused because the computer is being updated (#35788). */
 export function ItemsLoadErrorHint({
   canCompose,
   retrying = false,
   onRetry,
+  updating,
 }: {
   canCompose: boolean;
   retrying?: boolean;
   onRetry: () => void;
+  updating?: ReactNode;
 }) {
+  if (updating) return updating;
   return (
     <div data-testid="chat-items-load-hint" className="flex flex-col items-center gap-3 px-6 py-16 text-center">
       <p className="max-w-[32rem] text-meta leading-relaxed text-ink-3">

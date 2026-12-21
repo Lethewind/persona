@@ -239,8 +239,8 @@ func TestMessageSendCardEditedTextFailsClosedOnInvalidOrOversizeInput(t *testing
 		nearLimit := "@Alice " + strings.Repeat("a", outboundtext.MaxMessageBytes-10)
 		if _, err := h.Service.Action(context.Background(), Action{
 			Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &yes, EditedText: nearLimit}),
-		}); err != nil {
-			t.Fatal(err)
+		}); !answerEnded(err, "approval_not_applied") { // nothing was sent: the owner's answer is 410 (#35410)
+			t.Fatalf("oversize edited answer = %v, want approval_not_applied", err)
 		}
 		select {
 		case res := <-done:

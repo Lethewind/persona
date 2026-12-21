@@ -663,6 +663,7 @@ func (s *Service) endAutoReview(ctx context.Context, todoID, id string, e review
 		switch {
 		case a.State == autoCancelled:
 		case a.State == autoBlocking && a.Error == "" && worker.SessionID != "" &&
+			!s.tasks.softFail.Load().IsSuppressed(s.canonical(worker.MachineID), worker.SessionID) &&
 			codereview.CanAutoRework(reviewerRounds) && v.stalledReworkRounds() < reworkCap && v.Round < maxTotalReworkRounds:
 			beforeRework = *v
 			round, stalled := v.applyReworkAccounting("")

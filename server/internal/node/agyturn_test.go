@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -262,27 +264,4 @@ func TestClassifyAgyTurnErrorKindQuotaAndTransient(t *testing.T) {
 		`{"step_index":2,"type":"GENERIC","status":"DONE","created_at":"2025-01-01T00:00:02Z","content":"duration=8.2s"}`+"\n"+
 		`{"step_index":3,"type":"ERROR_MESSAGE","source":"SYSTEM","status":"DONE","created_at":"2025-01-01T00:00:03Z","error":"resolving message[261] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824"}`+"\n",
 		proto.TurnErrorUser, proto.TurnErrorMediaBudgetExceeded, true)
-}
-
-func TestAgySummarizeSteeredInputResetsCompactAndSkipsTurns(t *testing.T) {
-	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	step := func(index int, typ, source, status, content string, steered bool) agyStep {
-		i := index
-		return *newAgyStep().SetIndex(&i).SetType(typ).SetSource(source).SetStatus(status).SetCreatedAt(at.Add(time.Duration(index) * time.Second).Format(time.RFC3339)).SetContent(content).SetSteered(steered).SetSeq(index + 1)
-	}
-	steps := []agyStep{step(0, "USER_INPUT", "USER_EXPLICIT", "DONE", "/compact", false), step(1, "CHECKPOINT", "SYSTEM", "DONE", "summary", false), step(2, "USER_INPUT", "USER_EXPLICIT", "DONE", "Follow up after compact", true), step(3, "PLANNER_RESPONSE", "MODEL", "DONE", "Real latest reply.", false)}
-	if got := summarizeAgyTurn(steps).LastText(); got != "Real latest reply." {
-		t.Fatalf("lastText after compact and steered follow-up = %q, want the real latest reply", got)
-	}
-	cx := []agyStep{step(0, "USER_INPUT", "USER_EXPLICIT", "CORTEX_STEP_STATUS_DONE", "Ask", false), step(1, "PLANNER_RESPONSE", "MODEL", "CORTEX_STEP_STATUS_DONE", "Done.", false)}
-	if got := summarizeAgyTurn(cx); got.FinalSeq() != 2 {
-		t.Fatalf("summarizeAgyTurn(CORTEX_STEP_STATUS_DONE).finalSeq = %d, want 2", got.FinalSeq())
-	}
-	if got := summarizeAgyTurn(append(cx, step(2, "CORTEX_STEP_TYPE_SYSTEM_MESSAGE", "SYSTEM", "CORTEX_STEP_STATUS_DONE", "Wake", false))); got.FinalSeq() != 0 {
-		t.Fatalf("summarizeAgyTurn(CORTEX_STEP_TYPE_SYSTEM_MESSAGE).finalSeq = %d, want 0", got.FinalSeq())
-	}
-	usage := extractAgyUsage([]agyStep{step(0, "USER_INPUT", "USER_EXPLICIT", "DONE", "Owner", false), step(1, "USER_INPUT", "USER_EXPLICIT", "DONE", "Steered", true), step(2, "USER_INPUT", "USER_EXPLICIT", "DONE", "Next", false)})
-	if usage.Turns() != 2 {
-		t.Fatalf("extractAgyUsage turns = %d, want 2 (steered input excluded)", usage.Turns())
-	}
 }

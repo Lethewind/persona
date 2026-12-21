@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/codexwake"
 )
 
 // waitSeparator joins the wait generations of the tasks that share one session. No generation contains it: a park
@@ -65,7 +66,9 @@ var ErrResumeFailed = errors.New("the paused Codex goal could not be resumed")
 // WakeAttemptError is why one answer to the wake barrier does not let the wake through, nil when it does. A wake
 // that the task's wait requires (wakeCheck) is held back by every failure. A wake that only reads the live goal
 // before delivery is held back when that read found the goal paused and it could not be resumed; a read that
-// itself failed leaves the send as it was before the barrier read anything, and held reports that.
+// itself failed leaves the send as it was before the barrier read anything, and held reports that. A failure of a
+// terminal class (FailureCode, assistantwire.TerminalGoalSyncCode: the terminal ended, the thread or its goal is gone)
+// is codexwake.Final, since no later attempt can change it: the recovery ends and alerts at once (#35534).
 func WakeAttemptError(reply assistantwire.GoalSyncReply, callErr error, wakeCheck bool) (held bool, err error) {
 	if callErr == nil && reply.Action != assistantwire.GoalSyncFailed {
 		return false, nil
@@ -75,6 +78,9 @@ func WakeAttemptError(reply assistantwire.GoalSyncReply, callErr error, wakeChec
 		if reason := strings.TrimSpace(string(reply.Error)); reason != "" {
 			callErr = errors.New(reason)
 		}
+	}
+	if assistantwire.TerminalGoalSyncCode(FailureCode(reply, callErr)) {
+		callErr = codexwake.Final(callErr)
 	}
 	return wakeCheck || reply.Goal == assistantwire.GoalSyncStatusPaused, callErr
 }

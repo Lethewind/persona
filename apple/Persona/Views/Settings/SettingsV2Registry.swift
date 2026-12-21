@@ -245,6 +245,7 @@ enum SettingsV2Registry {
             modified.insert(.automation)
         }
         if let mode = state.defaultPermissionMode, !mode.isEmpty, mode != "default" { modified.insert(.automation) }
+        if let routing = state.agentCardSupervision, !routing.isEmpty, routing != "main_only" { modified.insert(.automation) }
         if let attendance = state.meetingAttendanceDefault, !attendance.isEmpty, attendance != "off" {
             modified.insert(.general)
         }
@@ -292,7 +293,7 @@ enum SettingsV2Registry {
         .init(id: "sent", title: String(localized: "Records sent as you"), symbol: Theme.Icon.sentAsYou,
               group: .assistant, page: .sent, aliases: "", shown: .pairedHub),
         .init(id: "default-permissions", title: String(localized: "Default Permissions"), symbol: Theme.Icon.permissions,
-              group: .assistant, page: .defaultPermissions, aliases: "", shown: .pairedHub),
+              group: .assistant, page: .defaultPermissions, aliases: String(localized: "Tool permissions, approval routing, supervisor"), shown: .pairedHub),
         .init(id: "reply-speech", title: String(localized: "Read Replies Aloud"), symbol: Theme.Icon.answersAloud,
               group: .assistant, page: .assistantProfile(.replySpeech), aliases: "", shown: .phone, row: "reply-speech-settings")
     ]

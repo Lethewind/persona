@@ -183,7 +183,7 @@ func staleTodoCandidate(t Todo, now time.Time, threshold time.Duration, early ..
 		earlyThreshold = early[0]
 	}
 	if reason := staleTodoUnplannedReason(t, now); reason != "" {
-		return "", 0, false
+		return radar.OpenWaitReview(now, radar.OpenWaitAnchor(t.CreatedAt, t.ReopenedAt, t.RestoredAt), t.WaitingKind, t.WaitingOn, reason, t.DueAt != nil || t.DueDate != "" || t.RemindAt != nil || t.WaitState != nil || t.Responsible != nil)
 	}
 	baseline := staleTodoBaseline(t)
 	if baseline.IsZero() {

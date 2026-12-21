@@ -9,6 +9,10 @@
 # Without it, web and full hub deploys use the release build (npm run build).
 # --skip-web (or PERSONA_DEPLOY_SKIP_WEB=1) skips building and uploading the web client during a hub deploy.
 # --go-jobs N or --go-jobs=N (or PERSONA_DEPLOY_GO_JOBS) sets concurrent go build jobs (default: 5; 1 for serial).
+# --allow-client-incompat (or PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT=1) passes --allow-client-incompat to the Hub's
+# staged `personad upgrade check` and blue-green `hub switch`: deploy proceeds even when registered phones/apps are
+# older than this build. The affected devices are still listed. Prefer updating those apps; use this only when you
+# accept the old clients.
 # --platforms LIST or --platforms=LIST overrides PERSONA_DEPLOY_PLATFORMS. Use comma-separated names
 # (linux-amd64,darwin-arm64), host, or auto for reachable targets. Default: build all six platforms.
 # A filtered hub deploy keeps only the selected platforms in the local Redeploy cache.
@@ -48,6 +52,7 @@ platform_filter=${PERSONA_DEPLOY_PLATFORMS:-}
 web_script=${PERSONA_DEPLOY_WEB_SCRIPT:-build}
 skip_web=${PERSONA_DEPLOY_SKIP_WEB:-0}
 go_jobs=${PERSONA_DEPLOY_GO_JOBS:-5}
+allow_client_incompat=${PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT:-0}
 invalid_platform() {
   echo "deploy: invalid platform '$1'; allowed: ${ALL_PLATFORMS[*]} host auto" >&2
   exit 2
@@ -57,6 +62,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --fast-web) web_script=build:development ;;
     --skip-web) skip_web=1 ;;
+    --allow-client-incompat) allow_client_incompat=1 ;;
     --go-jobs)
       [ $# -ge 2 ] || { echo "--go-jobs needs a value" >&2; exit 2; }
       go_jobs=$2; shift ;;
@@ -85,6 +91,11 @@ case "$skip_web" in
   "" | 0) skip_web=0 ;;
   1) ;;
   *) echo "PERSONA_DEPLOY_SKIP_WEB must be 0 or 1" >&2; exit 2 ;;
+esac
+case "$allow_client_incompat" in
+  "" | 0) allow_client_incompat=0 ;;
+  1) ;;
+  *) echo "PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT must be 0 or 1" >&2; exit 2 ;;
 esac
 if [[ ! "$go_jobs" =~ ^[1-9][0-9]*$ ]]; then
   echo "deploy: --go-jobs must be a positive integer (got '$go_jobs')" >&2
@@ -188,7 +199,15 @@ web_deps() {
 # nothing is installed, and its output is printed (the prebuild privacy scan prints its hits on stdout).
 build_web() {
   [ -f ../web/package.json ] || return 0
-  (cd ../web && web_deps && PERSONA_WEB_OFFSETS="${web_offsets:-}" npm run "$web_script")
+  (cd ../web && web_deps && PERSONA_WEB_OFFSETS="${web_offsets:-}" PERSONA_WEB_SOURCEMAPS="${web_maps:-}" npm run "$web_script")
+}
+
+# upload_web_maps: the web build's scripts and source maps (written to $web_maps, never to web/dist) sent to the
+# Sentry-compatible backend the machine's environment configures (scripts/release/upload_sourcemaps.py,
+# docs/operations/release.md "Debug symbols"). A deploy never stops for them: a failure is one warning.
+upload_web_maps() {
+  [ -n "${web_maps:-}" ] && [ -d "$web_maps" ] || return 0
+  python3 ../scripts/release/upload_sourcemaps.py "$web_maps" ../web/dist || echo "warning: the web build's source maps were not uploaded (above); deploying on" >&2
 }
 
 # relink_manager <index>: the hub platform's personad and persona-manager linked again with the web build's index of its
@@ -221,6 +240,9 @@ build_assets() {
   if [ -n "${hub_plat:-}" ] && [ "${TARGETS[*]}" != web ] && [ "$skip_web" != 1 ] && [ -f ../web/package.json ]; then
     web_offsets="$build_dir/offsets.json"
   fi
+  # and its scripts with their source maps for the backend (upload_web_maps), removed with the build directory
+  web_maps=
+  if [ "$skip_web" != 1 ] && [ -f ../web/package.json ]; then web_maps="$build_dir/sourcemaps"; fi
   if [ "${TARGETS[*]}" != web ]; then
     build_go "$build_dir/packages" >"$build_dir/go.log" 2>&1 &
     go_pid=$!
@@ -249,6 +271,7 @@ build_assets() {
   if [ -n "$web_offsets" ] && [ -s "$web_offsets" ]; then
     relink_manager "$web_offsets" || { echo "go: build failed (output above); nothing was deployed" >&2; exit 1; }
   fi
+  upload_web_maps
   rm -rf "$build_dir"
   trap - EXIT
   if [ "$skip_web" != 1 ] && [ -f ../web/package.json ]; then echo "built web"; fi
@@ -295,7 +318,8 @@ hub_program_recovery_guard='for marker in "$PERSONA_HOME/update/pending.json" "$
 done'
 # Run the candidate on the Hub machine before the database or rollback files can change.
 check_hub_upgrade() {
-  local id=$1 bin=$2 prefix script result=0
+  local id=$1 bin=$2 prefix script result=0 check_flag="" check_output
+  [ "${allow_client_incompat:-0}" = 1 ] && check_flag="--allow-client-incompat"
   prefix=$(python3 ../scripts/persona_identity.py --service hub --prefix -) || return 1
   script="$prefix
 set -e
@@ -304,15 +328,23 @@ staging=\$(mktemp -d)
 trap 'rm -rf \"\$staging\"' EXIT
 cat > \"\$staging/personad\"
 chmod 700 \"\$staging/personad\"
-\"\$staging/personad\" upgrade check"
+\"\$staging/personad\" upgrade check $check_flag"
+  # Capture the verdict/device list on stdout for the blocked-verdict hint; stderr (recovery guards, usage errors)
+  # streams through untouched so callers and tests see it in place.
   if declare -F is_here >/dev/null 2>&1 && is_here "$id"; then
-    bash -c "$script" < "$bin" || result=$?
+    check_output=$(bash -c "$script" < "$bin") || result=$?
   else
-    ssh -o ConnectTimeout=10 "$PERSONA_HUB_SSH" "$script" < "$bin" || result=$?
+    check_output=$(ssh -o ConnectTimeout=10 "$PERSONA_HUB_SSH" "$script" < "$bin") || result=$?
   fi
+  # The verdict and device list are the operator's evidence; replay them exactly once.
+  printf '%s\n' "$check_output"
   case "$result" in
     126|127) echo "$id: the ${bin##*/personad-} build does not run there" >&2 ;;
   esac
+  if [ "$result" -ne 0 ] && printf '%s\n' "$check_output" | grep -q '^client_compat_warning'; then
+    echo "$id: the staged build refused to start because registered devices run apps too old for it (see the list above)." >&2
+    echo "$id: update the Persona apps on those devices, then deploy again; or accept the risk and rerun with --allow-client-incompat (or PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT=1)." >&2
+  fi
   return "$result"
 }
 if [ -L bin ]; then
@@ -956,9 +988,9 @@ for t in "${TARGETS[@]}"; do
       ensure_bwrap "$t"
       hub_admin_access
       if is_here "$t"; then
-        python3 ../scripts/persona_identity.py --service hub --prepare --prefix ../scripts/deploy/hub-systemd.sh | bash -s
+        python3 ../scripts/persona_identity.py --service hub --prepare --prefix ../scripts/deploy/hub-systemd.sh | PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT="$allow_client_incompat" bash -s
       else
-        python3 ../scripts/persona_identity.py --service hub --prepare --prefix ../scripts/deploy/hub-systemd.sh | ssh "$PERSONA_HUB_SSH" 'bash -s'
+        python3 ../scripts/persona_identity.py --service hub --prepare --prefix ../scripts/deploy/hub-systemd.sh | ssh "$PERSONA_HUB_SSH" "env PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT=$allow_client_incompat bash -s"
       fi
       hub_state '"$PERSONA_HOME/bin/personad" hub sync-local-node' ||
         echo "hub: could not request an idle restart of its resident node" >&2

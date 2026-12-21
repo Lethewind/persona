@@ -340,6 +340,13 @@ The same Node RPC set includes `delivery.commit_exists`, which needs no verifier
 7–40 character SHA in the Agent's task checkout with local Git and returns the full SHA and current HEAD when
 available. An old Node answers both methods as unknown; the manager records `unverified` and continues the review.
 
+When `delivery.commit_exists` cannot use the task checkout, its error code says why: `checkout_not_absolute` (the
+path is relative), `no_folder` (the folder is not there or cannot be resolved), `checkout_off_limits` (the folder or
+its repository root is off limits to the Node) or `not_git` (not a readable Git repository; this includes Git refusing
+a repository that another account owns). The commit check reports them as the `unverified` reasons
+`checkout_not_absolute`, `checkout_missing`, `checkout_off_limits` and `checkout_not_git`. A Node from before these
+codes answers each of them `invalid_params`, which the commit check reports as `commit_unavailable`.
+
 ## Troubleshoot
 
 - **Source is missing.** Restart the resident Node after changes, confirm the computer is online, and check

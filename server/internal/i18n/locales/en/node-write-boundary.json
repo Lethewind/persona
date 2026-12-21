@@ -2,5 +2,6 @@
   "confirm": "Allow this one operation outside the main conversation’s write limits?",
   "profile_busy": "The main conversation’s write limits changed. Try again after the current turn has finished.",
   "unavailable": "Persona could not verify this operation. Try again when the local node is available.",
-  "policy_unknown": "Persona can't verify this operation until this computer has the write-boundary settings from the manager. Try again shortly."
+  "policy_unknown": "Persona can't verify this operation until this computer has the write-boundary settings from the manager. Try again shortly.",
+  "personad_rpc_bypass": "Blocked: do not hand-build JSON-RPC or MCP frames, pipe them into the local personad/node protocol, or probe local Persona sockets from Bash. Use the official persona MCP tools or a supported CLI such as `personad tool <tool> <json>` or `personad status`. If kb_search/kb_get is absent from this turn's tools, tell the user plainly that the knowledge-base tools were not provided in this turn; never claim the knowledge base is unreachable, returned no results, or that recordings could not be searched."
 }

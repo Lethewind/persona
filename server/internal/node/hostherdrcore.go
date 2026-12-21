@@ -85,10 +85,6 @@ func firstOf(s ...string) string {
 	return ""
 }
 
-// shells are the programs a terminal returns to when its agent exits.
-var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "fish": true, "dash": true, "ksh": true, "tcsh": true,
-	"csh": true, "nu": true, "pwsh": true, "elvish": true, "xonsh": true}
-
 // shellProgram reports whether a foreground program's name or path identifies a shell.
 func shellProgram(name string) bool { return host.ShellProgram(name) }
 

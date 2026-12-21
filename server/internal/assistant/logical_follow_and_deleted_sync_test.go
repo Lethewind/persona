@@ -43,7 +43,7 @@ func TestLogicalSessionFollowRoutesThroughFleetFollow(t *testing.T) {
 		{SessionID: "side-chat", Assistant: true, Agent: "claude", Rev: 100},
 		{SessionID: "target-chat", Assistant: true, Agent: "codex", Rev: 100},
 	})
-	s.devs = &logicalDevices{Devices: devs, s: s}
+	s.devs = logicalTestDevices(devs, s)
 	s.logicalChanged()
 
 	for _, m := range []string{DeviceSessionFollow, DeviceSessionUnfollow} {
@@ -94,7 +94,7 @@ func TestHistorySweepSkipsSoftDeletedPhysicalSessionsSilently(t *testing.T) {
 	physical := newFleetDevs()
 	physical.add("server", "Server")
 	physical.setSessions("server", []proto.Session{deletedSess})
-	s.devs = &logicalDevices{Devices: physical, s: s}
+	s.devs = logicalTestDevices(physical, s)
 	s.logicalChanged()
 
 	if err := database.PutSetting(ctx, deletedConversationsKey, map[string]deletedConversation{

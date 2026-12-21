@@ -150,7 +150,7 @@ func TestEdgeProtocolAdvertHistory(t *testing.T) {
 		if flags == 15 {
 			wantVersion = CutoverProto
 		}
-		if st.Proto != Proto || st.RecoveryGate != (flags&3 == 3) || st.Controlled != st.RecoveryGate || st.CutoverProto != wantVersion {
+		if st.Proto != Proto || st.RecoveryGate != (flags&3 == 3) || st.ClientCompatOverride != st.RecoveryGate || st.Controlled != st.RecoveryGate || st.CutoverProto != wantVersion {
 			t.Fatal(flags, st)
 		}
 	}

@@ -410,7 +410,17 @@ type NotificationRecord struct {
 
 // NotificationsResponse answers GET /api/v1/assistant/notifications, newest first.
 type NotificationsResponse struct {
-	Notifications []NotificationRecord `json:"notifications"`
+	Notifications         []NotificationRecord `json:"notifications"`
+	BackgroundSeen        *BackgroundSeen      `json:"background_seen,omitempty"`
+	UnhandledCount        int                  `json:"unhandled_count,omitempty"`
+	UnhandledRoutineCount *int                 `json:"unhandled_routine_count,omitempty"`
+	ScheduleIncomplete    bool                 `json:"schedule_incomplete,omitempty"`
+	// HandledRunIDs names failed runs already authoritatively handled when a prioritized
+	// routine page is truncated so clients never synthesize stale fallback cards for them.
+	HandledRunIDs []ScheduleRunID `json:"handled_run_ids,omitempty"`
+	// HandledRunIDsComplete is true on surface=routines when schedule state was read completely,
+	// so clients can distinguish an empty HandledRunIDs list from an older hub that omits it.
+	HandledRunIDsComplete bool `json:"handled_run_ids_complete,omitempty"`
 }
 
 // NotificationAckRequest is the optional body of POST /api/v1/assistant/notifications/{id}/ack.

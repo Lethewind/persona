@@ -7,8 +7,8 @@ import (
 	"runtime"
 )
 
-// Supported reports whether the host OS supports process write sandboxing.
-func Supported() bool {
+// supportedOS reports whether the host OS supports process write sandboxing.
+func supportedOS() bool {
 	return runtime.GOOS == "darwin"
 }
 

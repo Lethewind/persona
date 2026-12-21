@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/extmgr"
@@ -32,9 +31,7 @@ func (s *Service) repositoryRegistry() repository.Registry {
 // repositoryProviders puts the built-ins first and sorts custom sources by name and id.
 func (s *Service) repositoryProviders(ctx context.Context) []repository.ProviderInfo {
 	out := s.repositoryRegistry().Providers(ctx)
-	slices.SortStableFunc(out[len(repository.Builtins()):], func(a, b repository.ProviderInfo) int {
-		return cmp.Or(strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
-	})
+	repository.SortCustomProviders(out)
 	return out
 }
 
@@ -70,33 +67,7 @@ func providerCall(ctx context.Context) (context.Context, context.CancelFunc) {
 // providerProblem is err as a provider error that names the provider: its own words, else saved (the name kept with
 // the repository), else the contribution's id. An answer Persona refused, or any other error, is failed.
 func providerProblem(err error, provider, saved string) *repository.ProviderError {
-	var out repository.ProviderError
-	var pe *repository.ProviderError
-	var answer *repository.AnswerError
-	switch {
-	case errors.As(err, &pe):
-		out = *pe
-	case errors.As(err, &answer):
-		out = repository.ProviderError{Code: "failed", Why: "an answer Persona refused: " + answer.Why}
-	default:
-		out = repository.ProviderError{Code: "failed", Why: err.Error()}
-	}
-	if id, node := repositorywire.SplitNodeAdapterProvider(provider); node {
-		out.SourceKind = repositorywire.ProviderSourceNodeAdapter
-		if out.Provider == "" || out.Provider == id {
-			out.Provider = cmp.Or(saved, id)
-		}
-	}
-	if out.Provider == "" {
-		out.Provider = saved
-	}
-	if out.Provider == "" {
-		_, out.Provider, _ = repository.SplitExtensionProvider(provider)
-	}
-	if utf8.RuneCountInString(out.Why) > 200 {
-		out.Why = string([]rune(out.Why)[:199]) + "…"
-	}
-	return &out
+	return repository.NormalizeProviderError(err, provider, saved)
 }
 
 // noProvider is the error for a provider that is not installed.
@@ -107,24 +78,12 @@ func noProvider(provider, saved string) *repository.ProviderError {
 // providerCode is a provider error's code as the catalog (repository_<code>) and the to-dos (task_repositories_<code>)
 // say it; an unknown one is provider_failed.
 func providerCode(pe *repository.ProviderError) string {
-	switch pe.Code {
-	case "no_provider", "provider_off", providersStartingCode:
-		return pe.Code
-	case "not_found", "not_signed_in", "refused":
-		return "provider_" + pe.Code
-	}
-	return "provider_failed"
+	return repository.ProviderErrorCode(pe, providersStartingCode)
 }
 
 // providerMessageCode uses computer-specific guidance while keeping the existing API error codes.
 func providerMessageCode(pe *repository.ProviderError, code string) string {
-	if pe.SourceKind == repositorywire.ProviderSourceNodeAdapter {
-		switch code {
-		case "no_provider", "provider_off", "provider_not_signed_in":
-			return "node_" + code
-		}
-	}
-	return code
+	return repository.ProviderErrorMessageCode(pe, code)
 }
 
 // providerArgs are a provider error's text placeholders.
@@ -221,11 +180,7 @@ func (s *Service) repositoryBinding(ctx context.Context, in repositoryInput, id 
 
 // providerAddress reports whether a custom provider may take the input.
 func providerAddress(in repositoryInput) bool {
-	if in.Provider != "" {
-		return repository.IsCustomProvider(in.Provider)
-	}
-	host, ok := repository.RemoteHost(in.URL)
-	return ok && !slices.Contains(repository.BuiltinHosts, host)
+	return repository.IsCustomProviderAddress(in.Provider, in.URL)
 }
 
 // providersReady waits, within ctx's provider budget, for the providers to be listed (right after a restart); still

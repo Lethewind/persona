@@ -19,8 +19,20 @@ type ShareRoute struct {
 // resolved this machine from the hub's roster, never from manager-reported state.
 func (d *DB) ShareRouting(ctx context.Context, issuer, machine, manager string) (ShareRoute, error) {
 	var route ShareRoute
+	var revoked bool
 	route.Manager = manager
 	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if machine != "" {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('machine_revoke:' || $1))`, machine); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM machine_revocations WHERE machine_id = $1)`, machine).Scan(&revoked); err != nil {
+				return err
+			}
+			if revoked {
+				return nil
+			}
+		}
 		var id string
 		if err := tx.QueryRow(ctx, `SELECT id FROM bus_identities WHERE id=$1 AND role='manager' FOR SHARE`, manager).Scan(&id); err != nil {
 			return err
@@ -44,7 +56,13 @@ func (d *DB) ShareRouting(ctx context.Context, issuer, machine, manager string) 
 		route.Authority.Issuer, route.Authority.Machine = issuer, machine
 		return tx.QueryRow(ctx, `SELECT generation FROM share_machine_authorities WHERE issuer=$1 AND machine_id=$2 AND manager_id=$3 AND retired_at IS NULL`, issuer, machine, manager).Scan(&route.Authority.Generation)
 	})
-	return route, err
+	if err != nil {
+		return ShareRoute{}, err
+	}
+	if revoked {
+		return ShareRoute{}, ErrMachineRevoked
+	}
+	return route, nil
 }
 
 // EnsureManagerShareHandle ensures a registered manager has a permanent active
@@ -79,7 +97,8 @@ func (d *DB) ShareManagerByHandle(ctx context.Context, handle []byte) (string, e
 func (d *DB) VerifyShareAuthority(ctx context.Context, manager string, authority devicewire.ShareAuthority) error {
 	var ok bool
 	err := d.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM share_machine_authorities a JOIN bus_identities b ON b.id=a.manager_id
-  WHERE a.issuer=$1 AND a.machine_id=$2 AND a.manager_id=$3 AND a.generation=$4 AND a.retired_at IS NULL AND b.role='manager')`, authority.Issuer, authority.Machine, manager, authority.Generation).Scan(&ok)
+  WHERE a.issuer=$1 AND a.machine_id=$2 AND a.manager_id=$3 AND a.generation=$4 AND a.retired_at IS NULL AND b.role='manager'
+  AND NOT EXISTS (SELECT 1 FROM machine_revocations r WHERE r.machine_id = a.machine_id))`, authority.Issuer, authority.Machine, manager, authority.Generation).Scan(&ok)
 	if err != nil {
 		return err
 	}

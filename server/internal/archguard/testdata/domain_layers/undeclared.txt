@@ -142,7 +142,6 @@ internal/node/clipshare
 internal/node/imessageport
 internal/node/iphoneport
 internal/node/nodekit
-internal/node/transcripttail
 internal/nodeclient
 internal/nodecmd
 internal/nodecmd/commandport
@@ -182,6 +181,7 @@ internal/runtimepkg/gen
 internal/screen
 internal/scriptcli
 internal/secretkey
+internal/sessionexec/transcripttail
 internal/sessionlist
 internal/sessionorigin
 internal/sessionsearch

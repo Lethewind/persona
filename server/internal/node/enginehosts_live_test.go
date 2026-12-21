@@ -1,4 +1,4 @@
-//go:build enginehostslive
+//go:build enginehostslive && (!node_shard || node_launcher)
 
 package node
 

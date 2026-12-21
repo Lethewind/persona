@@ -34,7 +34,7 @@ nonisolated enum ServerEvent: Sendable {
     case sessionsList(revision: String, changes: SessionListChanges? = nil, spaceOrder: Bool = false)
     /// hasMore is nil when the event cannot know (a catch-up after since_seq): only pages from the end tell. moreAfter:
     /// the hub capped a catch-up, more came after these.
-    case items(SessionKey, [Item], backlog: Bool, hasMore: Bool?, span: ItemSpan, moreAfter: Bool, tailBranches: [BranchSummary]? = nil, fallback: Bool = false)
+    case items(SessionKey, [Item], backlog: Bool, hasMore: Bool?, span: ItemSpan, moreAfter: Bool, tailBranches: [BranchSummary]? = nil, fallback: Bool = false, batchMore: Bool = false)
     case screen(SessionKey, text: String, status: SessionStatus)
     case delta(SessionKey, text: String)
     /// Claude's current status line; nil clears it on recovery, turn end or unwatch.
@@ -173,10 +173,12 @@ nonisolated enum ServerEvent: Sendable {
         var backlog: Bool?
         var hasMore: Bool?
         var moreAfter: Bool?
+        var batchMore: Bool?
         var fallback: Bool?
         var history: String?
         var fromSeq: Int?
         var toSeq: Int?
+        var committedToSeq: Int?
         var clearFloorSeq: Int?
         var text: String?
         var status: SessionStatus?
@@ -224,6 +226,8 @@ nonisolated enum ServerEvent: Sendable {
         var state: String?
         var hubID: String?
         var hubName: String?
+        var fp: String?
+        var fpNext: String?
         var mesh: MeshField?
         var item: FeedItem?
         /// Keep this raw so another event's optional action string cannot break its envelope decoding.
@@ -277,10 +281,11 @@ nonisolated enum ServerEvent: Sendable {
             case answeredBy = "answered_by", createdAt = "created_at", recordingID = "recording_id"
             case grantID = "grant_id"
             case extensionID = "extension"
-            case hubID = "hub_id", hubName = "hub_name", protocolVersion = "protocol", minAppBuild = "min_app_build", minClientProtocol = "min_client_protocol", publicURL = "public_url"
+            case hubID = "hub_id", hubName = "hub_name", fp, fpNext = "fp_next", protocolVersion = "protocol", minAppBuild = "min_app_build", minClientProtocol = "min_client_protocol", publicURL = "public_url"
             case settingsChanged = "settings_changed", olAccount = "ol_account"
             case machineID = "machine_id", sessionID = "session_id", hasMore = "has_more", callID = "call_id",
-                 moreAfter = "more_after", fromSeq = "from_seq", toSeq = "to_seq", tailBranches = "tail_branches",
+                 moreAfter = "more_after", batchMore = "batch_more", fromSeq = "from_seq", toSeq = "to_seq", committedToSeq = "committed_to_seq",
+                 tailBranches = "tail_branches",
                  lastAssistantMessage = "last_assistant_message", feedIDs = "feed_ids", sessionIDs = "session_ids"
         }
     }
@@ -341,7 +346,8 @@ nonisolated enum ServerEvent: Sendable {
                                              sendReceipts: SendReceiptTrust.decode(hello: data),
                                              imageLimits: ImageLimitsTable.decode(hello: data),
                                              readOnly: (try? JSON.decoder.decode(HelloReadOnly.self, from: data))?.readOnly == true,
-                                             uiPlacementsOwner: (try? JSON.decoder.decode(UIPlacementHello.self, from: data))?.owner))
+                                             uiPlacementsOwner: (try? JSON.decoder.decode(UIPlacementHello.self, from: data))?.owner,
+                                             fp: e.fp, fpNext: e.fpNext))
         case UIPlacementHello.invalidationType:
             return (try? JSON.decoder.decode(UIPlacementInvalidation.self, from: data)).map { .uiPlacementsChanged($0) }
         case CountsViewMessage.messageType: return (try? JSON.decoder.decode(CountsViewMessage.self, from: data)).map { .counts($0) }
@@ -365,8 +371,8 @@ nonisolated enum ServerEvent: Sendable {
         case "items":
             guard let key else { return nil }
             return .items(key, e.items ?? [], backlog: e.backlog ?? false, hasMore: e.hasMore,
-                          span: ItemSpan(history: e.history, from: e.fromSeq, to: e.toSeq, clearFloorSeq: e.clearFloorSeq), moreAfter: e.moreAfter ?? false,
-                          tailBranches: e.tailBranches, fallback: e.fallback == true)
+                          span: ItemSpan(history: e.history, from: e.fromSeq, to: e.toSeq, committedToSeq: e.committedToSeq, clearFloorSeq: e.clearFloorSeq), moreAfter: e.moreAfter ?? false,
+                          tailBranches: e.tailBranches, fallback: e.fallback == true, batchMore: e.batchMore == true)
         case "screen":
             guard let key else { return nil }
             return .screen(key, text: e.text ?? "", status: e.status ?? .unknown)
@@ -503,8 +509,8 @@ nonisolated extension ServerEvent {
         switch self {
         case .machines(let list): return .machines(list.map { var m = $0; m.group = group; return m })
         case .sessions(let machine, let list): return .sessions(machineID: machine, list.map { var s = $0; s.group = group; return s })
-        case .items(let key, let items, let backlog, let hasMore, let span, let moreAfter, let tailBranches, let fallback):
-            return .items(k(key), items, backlog: backlog, hasMore: hasMore, span: span, moreAfter: moreAfter, tailBranches: tailBranches, fallback: fallback)
+        case .items(let key, let items, let backlog, let hasMore, let span, let moreAfter, let tailBranches, let fallback, let batchMore):
+            return .items(k(key), items, backlog: backlog, hasMore: hasMore, span: span, moreAfter: moreAfter, tailBranches: tailBranches, fallback: fallback, batchMore: batchMore)
         case .screen(let key, let text, let status): return .screen(k(key), text: text, status: status)
         case .delta(let key, let text): return .delta(k(key), text: text)
         case .conversationDeleted(let key): return .conversationDeleted(k(key))
@@ -927,6 +933,11 @@ final class LiveConnection {
         }
     }
 
+    /// A drop is over: the socket that went while connected said hello again (the app's telemetry, `SDKLink`), with the
+    /// drop and the attempts it took. A socket the app closed itself (the app went to the background, signed out) ends
+    /// its drop without it.
+    static var dropEnded: ((LinkDrop, Int) -> Void)?
+
     /// The hub `route` picked for the next attempt.
     @ObservationIgnored var onRoute: ((ServerConfig) -> Void)?
     /// What an attempt came to at the address it went to (#11390): `answers` once it connects, and when it fails before
@@ -935,6 +946,14 @@ final class LiveConnection {
     @ObservationIgnored var onAttempt: ((ServerConfig, HubOutcome, Date) -> Void)?
     /// When the current attempt began (`open`, before its route is picked): what `onAttempt` reports belongs to it.
     @ObservationIgnored private var attemptBegan = Date()
+
+    /// Updates the active socket config's SPKI pins in place after an authenticated `wsHello` confirms rotation.
+    func updateActivePins(_ pin: HubTLSPin?, next: HubTLSPin?) {
+        guard var current = config else { return }
+        current.spkiPin = pin
+        current.spkiPinNext = next
+        config = current
+    }
 
     private func openSocket(_ given: ServerConfig, _ gen: Int) {
         let config = credential?(given) ?? given
@@ -1144,7 +1163,10 @@ final class LiveConnection {
             return
         }
         let first = state != .connected
-        if first { endDrop() }
+        if first {
+            if let ended = drop, config?.isDemo != true { Self.dropEnded?(ended, max(1, tries + fastTries)) }
+            endDrop()
+        }
         if meta.type != "extension_ui_stream" { note(meta) } // private sessions have no broadcast cursor
         if case .hello(let hello)? = event {
             heard(hello)

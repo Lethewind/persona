@@ -32,7 +32,7 @@ var ErrTranscriptExpired = recordingwire.ErrTranscriptExpired
 
 // hasMinutes: recording id has minutes that can be read.
 func (s *Store) hasMinutes(id string) bool {
-	_, err := s.ReadMinutes(id)
+	_, err := s.storedMinutes(id)
 	return err == nil
 }
 

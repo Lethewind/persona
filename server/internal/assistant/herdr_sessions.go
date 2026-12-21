@@ -15,8 +15,6 @@ import (
 // Persona (internal/devices herdrsessions.go). Same get / add / remove flow as agents.hidden_dirs and
 // agents.blocked_claude_dirs: every change waits for user approval and offers rollback.
 
-const blockedHerdrSessionsKey = settings.BlockedHerdrSessionsKey
-
 // HerdrSessions is where each computer's named herdr sessions and blocked list are kept (internal/devices.Devices).
 type HerdrSessions interface {
 	HerdrSessions(ctx context.Context, id string) (proto.HerdrSessionsState, error)

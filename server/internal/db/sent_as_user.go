@@ -440,40 +440,39 @@ func (d *DB) SetSentAsUserSettlementSeq(ctx context.Context, id int64, outcome, 
 // row actually transitions, moves its associated sent_messages claim from 'sending'
 // to 'unknown' (never altering an already-'delivered' claim).
 func (d *DB) ReconcilePendingSentAsUser(ctx context.Context, id int64, claimKey string) (settledSeq int64, transitioned bool, err error) {
-	tx, err := d.pool.Begin(ctx)
+	err = d.fencedWriteTx(ctx, "sent_messages", func(ctx context.Context, tx pgx.Tx) error {
+		qErr := tx.QueryRow(ctx, `UPDATE sent_as_user
+			SET let_through = let_through || jsonb_build_object('outcome', $2::text),
+				settled_seq = CASE
+					WHEN settled_seq IS NULL
+					THEN nextval(pg_get_serial_sequence('sent_as_user', 'id'))
+					ELSE settled_seq
+				END
+			WHERE id = $1
+			  AND let_through->>'outcome' = 'pending'
+			RETURNING COALESCE(settled_seq, id)`, id, string(connectorwire.SendFactOutcomeOutcomeUnknown)).Scan(&settledSeq)
+		if errors.Is(qErr, pgx.ErrNoRows) {
+			qErr = tx.QueryRow(ctx, `SELECT COALESCE(settled_seq, id) FROM sent_as_user WHERE id = $1`, id).Scan(&settledSeq)
+			if errors.Is(qErr, pgx.ErrNoRows) {
+				return nil
+			}
+			return qErr
+		}
+		if qErr != nil {
+			return qErr
+		}
+		if ck := strings.TrimSpace(claimKey); ck != "" {
+			if _, err := tx.Exec(ctx, `UPDATE sent_messages SET state = $2 WHERE client_msg_id = $1 AND state = $3`, ck, SendStateUnknown, SendStateSending); err != nil {
+				return err
+			}
+		}
+		transitioned = true
+		return nil
+	})
 	if err != nil {
 		return 0, false, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	err = tx.QueryRow(ctx, `UPDATE sent_as_user
-		SET let_through = let_through || jsonb_build_object('outcome', $2::text),
-			settled_seq = CASE
-				WHEN settled_seq IS NULL
-				THEN nextval(pg_get_serial_sequence('sent_as_user', 'id'))
-				ELSE settled_seq
-			END
-		WHERE id = $1
-		  AND let_through->>'outcome' = 'pending'
-		RETURNING COALESCE(settled_seq, id)`, id, string(connectorwire.SendFactOutcomeOutcomeUnknown)).Scan(&settledSeq)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, `SELECT COALESCE(settled_seq, id) FROM sent_as_user WHERE id = $1`, id).Scan(&settledSeq)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return 0, false, nil
-		}
-		return settledSeq, false, err
-	}
-	if err != nil {
-		return 0, false, err
-	}
-	if ck := strings.TrimSpace(claimKey); ck != "" {
-		if _, err := tx.Exec(ctx, `UPDATE sent_messages SET state = $2 WHERE client_msg_id = $1 AND state = $3`, ck, SendStateUnknown, SendStateSending); err != nil {
-			return 0, false, err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, false, err
-	}
-	return settledSeq, true, nil
+	return settledSeq, transitioned, nil
 }
 
 func isUnsafeSentAsUserBidi(r rune) bool {
@@ -811,6 +810,7 @@ type SendFactQuery struct {
 	Since           time.Time
 	Until           time.Time
 	AfterSettledSeq int64
+	AfterRowID      int64
 	DeliveredOnly   bool
 	IncludePending  bool
 	ExcludeRecalled bool
@@ -841,10 +841,16 @@ func buildSendFactWhere(filter SendFactQuery) (string, []any, error) {
 	if !filter.Until.IsZero() {
 		clauses = append(clauses, `at < `+addArg(filter.Until))
 	}
-	if filter.AfterSettledSeq > 0 {
-		seqArg := addArg(filter.AfterSettledSeq)
+	if filter.AfterSettledSeq > 0 || filter.AfterRowID > 0 {
+		afterSeq := max(filter.AfterSettledSeq, 0)
+		seqArg := addArg(afterSeq)
 		clauses = append(clauses, `COALESCE(let_through->>'outcome', '') <> 'pending'`)
-		clauses = append(clauses, `((settled_seq IS NOT NULL AND settled_seq > `+seqArg+`) OR (settled_seq IS NULL AND id > `+seqArg+`))`)
+		if filter.AfterRowID > 0 {
+			idArg := addArg(filter.AfterRowID)
+			clauses = append(clauses, `((settled_seq IS NOT NULL AND settled_seq >= `+seqArg+` AND (settled_seq > `+seqArg+` OR id > `+idArg+`)) OR (settled_seq IS NULL AND id >= `+seqArg+` AND (id > `+seqArg+` OR id > `+idArg+`)))`)
+		} else {
+			clauses = append(clauses, `((settled_seq IS NOT NULL AND settled_seq > `+seqArg+`) OR (settled_seq IS NULL AND id > `+seqArg+`))`)
+		}
 	}
 	if filter.TargetKind.Valid() {
 		switch filter.TargetKind {

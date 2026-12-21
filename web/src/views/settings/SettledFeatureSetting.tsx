@@ -5,15 +5,14 @@ import { useMemo } from "react";
 import type { ConfigurationSource } from "../../lib/configuration/contract";
 import { agentsHighlightsLabsSource } from "../../lib/labs-agents-highlights";
 import { sidebarKeepPlaceLabsSource } from "../../lib/labs-sidebar-keep-place";
-import { sameManager, useChosenManager, useKnownDefault } from "../../lib/manager-choice";
+import { useChosenManager, useKnownDefault } from "../../lib/manager-choice";
 import {
   featureTargetById,
   isFeatureSettledAtTarget,
   type NamedFeatureSettingsTargetId,
 } from "../../lib/settings/feature-targets";
-import { useStore } from "../../lib/store";
 import { ConfigurationForm, FieldMarksContext } from "./configuration/ConfigurationForm";
-import { useFeatureMarks } from "./FeatureChannel";
+import { useFeatureProjection } from "./FeatureChannel";
 
 function sourceForTarget(target: NamedFeatureSettingsTargetId, manager: string): ConfigurationSource {
   switch (target) {
@@ -34,11 +33,10 @@ export function SettledFeatureSetting({
   const chosen = useChosenManager();
   const knownDefault = useKnownDefault();
   const manager = explicitManager ?? chosen ?? knownDefault;
-  const decisions = useStore(({ assistant }) =>
-    assistant && (!manager || sameManager(assistant.manager, manager)) ? assistant.features : undefined,
-  );
-  const settled = isFeatureSettledAtTarget(target, decisions);
-  const marks = useFeatureMarks(manager);
+  // The same target-manager decision projection FeatureChannel's marks use: it reads a linked manager's routed
+  // /assistant when the global store holds another manager, so the settled control is not lost on manager pages.
+  const { channels, marks } = useFeatureProjection(manager);
+  const settled = isFeatureSettledAtTarget(target, channels?.features);
   const spec = featureTargetById(target);
   const source = useMemo(
     () => (settled && manager ? sourceForTarget(target, manager) : null),

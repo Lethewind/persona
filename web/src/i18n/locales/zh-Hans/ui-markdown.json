@@ -15,5 +15,9 @@
   "embed_loading": "正在加载内嵌视图…",
   "embed_load_failed": "无法加载内嵌视图",
   "embed_not_found": "文件不存在",
-  "embed_retry": "重试"
+  "embed_retry": "重试",
+  "link_todo": "待办",
+  "link_conversation": "Persona 对话",
+  "link_session": "{machine} 上的会话",
+  "link_message": "{name} · 跳到那条消息"
 }

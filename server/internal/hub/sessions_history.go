@@ -54,6 +54,11 @@ func (h *Hub) historySessions(w http.ResponseWriter, r *http.Request, named stri
 		machines = append(machines, h.historyMachine(m, owner, noSpaces))
 	}
 	ans := historyread.Machines(r.Context(), window, machines)
+	lang := h.requestLang(r)
+	for i := range ans.Rows {
+		row := &ans.Rows[i].Session
+		row.AttentionReason = sessioncache.AttentionReason(lang, row.AttentionReason)
+	}
 	if restrictedAgentData(r) {
 		now := time.Now()
 		for _, r := range ans.Rows {

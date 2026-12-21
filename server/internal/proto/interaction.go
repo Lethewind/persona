@@ -294,10 +294,16 @@ type Interaction struct {
 	// WorkspaceWriteVerified is set only by the executing node for a native
 	// permission request in a writable mode. Older nodes leave it false.
 	WorkspaceWriteVerified bool `json:"workspace_write_verified,omitempty"`
+	// ReadPathsVerified is set only by the executing node when every path a Bash
+	// inspection names stays in its workspace once links resolve. Older nodes leave it false.
+	ReadPathsVerified bool `json:"read_paths_verified,omitempty"`
 	// ReadOnlyCommand is the manager's proof that the shell command a permission card asks to run only reads
 	// (shellread): clients title it as an inspection and allow it in one step. Only the manager sets it, on a node's
 	// or Codex's permission card; values from nodes, runtimes and extensions are discarded.
 	ReadOnlyCommand bool `json:"read_only_command,omitempty"`
+	// ReadPathsUnconfirmed tells the person a card asks that the session level would have allowed this read-only
+	// command, but its computer did not confirm every path it reads is in its workspace. Only the manager sets it.
+	ReadPathsUnconfirmed bool `json:"read_paths_unconfirmed,omitempty"`
 	// PlanThen is the permission mode recorded at a plan-mode start to use after approval; empty on legacy cards.
 	PlanThen string `json:"plan_then,omitempty"`
 	// EditableText is the outgoing body text an eligible Lark send/reply approval card (Claude Code Bash PreToolUse,

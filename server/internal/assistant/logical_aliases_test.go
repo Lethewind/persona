@@ -48,7 +48,7 @@ func absorbedPair(t *testing.T) (*Service, *fakeHub, *db.DB, *logicalAbsorbedDev
 	raw := &logicalAbsorbedDevices{&aliasDevs{fleetDevs: newFleetDevs(), alias: map[string]string{"server": "connected"}}}
 	raw.add("connected", "Computer")
 	raw.setSessions("connected", []proto.Session{{SessionID: "side-chat", Cwd: "/home/u/.persona/assistant", Assistant: true, Agent: "claude", Rev: 100}, {SessionID: "target-chat", Cwd: "/home/u/.persona/assistant", Assistant: true, Agent: "codex", Rev: 100}, {SessionID: "coding-only", Cwd: "/code/repo", Agent: "claude", Rev: 1}})
-	s.devs = &logicalDevices{Devices: raw, s: s}
+	s.devs = logicalTestDevices(raw, s)
 	s.logicalChanged() // direct test DB activation precedes the installed physical fleet
 	return s, f, st, raw
 }
@@ -97,10 +97,10 @@ func TestLogicalAbsorptionPreservesAuthorityAndLiveProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	called := false
-	if err := s.logicalInteractionAnswer(ctx, "active", proto.Resolution{Dismiss: true}, func() error { called = true; return nil }); err != nil || !called {
+	if err := s.logicalHistory().LogicalInteractionAnswer(ctx, "active", proto.Resolution{Dismiss: true}, func() error { called = true; return nil }); err != nil || !called {
 		t.Fatalf("active card: %v %v", called, err)
 	}
-	states := s.logicalProjectStates(devicewire.States{Machines: []devicewire.State{{Machine: proto.Machine{ID: "connected"}, Connected: true}}, Absorbed: map[string]string{"server": "connected"}})
+	states := s.logicalHistory().LogicalProjectStates(devicewire.States{Machines: []devicewire.State{{Machine: proto.Machine{ID: "connected"}, Connected: true}}, Absorbed: map[string]string{"server": "connected"}})
 	if len(states.Machines) != 2 || states.Machines[1].Machine.ID != "server" || states.Machines[1].TransportFor != "connected" || states.Absorbed["server"] != "connected" {
 		t.Fatalf("retained root transport: %+v", states)
 	}
@@ -193,7 +193,7 @@ func TestLogicalTransportProjectionDoesNotInventPhysicalReachability(t *testing.
 		}
 	}
 	s.logicalChanged()
-	states := s.logicalProjectStates(devicewire.States{Machines: []devicewire.State{{Machine: proto.Machine{ID: "connected"}, Connected: true}, {Machine: proto.Machine{ID: "a-public"}, Connected: false}}})
+	states := s.logicalHistory().LogicalProjectStates(devicewire.States{Machines: []devicewire.State{{Machine: proto.Machine{ID: "connected"}, Connected: true}, {Machine: proto.Machine{ID: "a-public"}, Connected: false}}})
 	for _, state := range states.Machines {
 		if state.Machine.ID == "a-public" && !state.Connected {
 			t.Fatal("retained public root did not reach its own connected target")

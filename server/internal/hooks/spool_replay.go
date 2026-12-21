@@ -41,6 +41,15 @@ func (n *Replay) Run(ctx context.Context, sp *Spool, replayed chan struct{}, sta
 	openGate := func() { once.Do(func() { close(replayed) }) }
 	defer openGate()
 	defer n.ahead.finish() // before the gate opens: hooks after it are not ahead
+	// Control-plane sync barrier: wait until authoritative stop-loss directives have synced (or legacy N-1 fallback
+	// fired) even when stateMissed closes first, so cancelled offline backlog never executes before syncing.
+	if n.controlReady != nil {
+		select {
+		case <-n.controlReady:
+		case <-ctx.Done():
+			return false
+		}
+	}
 	if len(sp.Load()) == 0 {
 		return false
 	}
@@ -59,11 +68,11 @@ func (n *Replay) Run(ctx context.Context, sp *Spool, replayed chan struct{}, sta
 	}
 	sp.replayMu.Lock() // the last connection's replay may still be on its last entry
 	defer sp.replayMu.Unlock()
-	sent, stale, ahead := 0, 0, 0
+	sent, stale, ahead, blocked := 0, 0, 0, 0
 	later := false // a notification timed out, or the hub is away: the others wait for the retries, not the gate
 	defer func() {
-		if sent+stale+ahead > 0 {
-			n.logf("spool: replayed %d taken while the manager was away (%d too old, %d behind new hooks: dropped)", sent, stale, ahead)
+		if sent+stale+ahead+blocked > 0 {
+			n.logf("spool: replayed %d taken while the manager was away (%d too old, %d behind new hooks, %d stop-loss blocked: dropped)", sent, stale, ahead, blocked)
 		}
 	}()
 	done := spoolRemovals{sp: sp, logf: n.logf}
@@ -80,6 +89,8 @@ func (n *Replay) Run(ctx context.Context, sp *Spool, replayed chan struct{}, sta
 		switch {
 		case time.Since(e.At) > SpoolMaxAge:
 			stale++
+		case n.allowEntry != nil && !n.allowEntry(e.Kind, e.Request):
+			blocked++
 		case e.Kind == "hook" && n.ahead.Behind(e):
 			n.replayQuestion(e) // stale news is dropped, but a resumed hook still needs its exact question state
 			ahead++             // its session had a new hook since: older news than what the manager heard
@@ -290,6 +301,11 @@ func (n *Replay) RetryNotificationsOnce(ctx context.Context, sp *Spool) (again b
 			done.add(e.ID)
 			continue
 		}
+		if n.allowEntry != nil && !n.allowEntry(e.Kind, e.Request) {
+			n.logf("spool: notification %s blocked by stop-loss, dropped unsent", e.ID)
+			done.add(e.ID)
+			continue
+		}
 		switch n.ReplayNotify(ctx, sp, e) {
 		case NotifyGone:
 			return false
@@ -351,7 +367,20 @@ type Replay struct {
 	send         func(event) error
 	notifyCall   func(context.Context, nodeclient.Request, string) (nodeclient.NotifyReply, error)
 	disconnected <-chan struct{}
+	controlReady <-chan struct{}
+	allowEntry   func(kind string, req nodeclient.Request) bool
 	logf         func(string, ...any)
+}
+
+// WithControlBarrier configures an optional control-plane readiness channel and per-entry predicate
+// evaluated before replaying spooled entries or opening the live-hook gate.
+func (n *Replay) WithControlBarrier(controlReady <-chan struct{}, allowEntry func(kind string, req nodeclient.Request) bool) *Replay {
+	if n == nil {
+		return nil
+	}
+	n.controlReady = controlReady
+	n.allowEntry = allowEntry
+	return n
 }
 
 func NewReplay(peer *rpc.Peer, ahead *ReplayAhead, questions *Questions, ownPane func(string) string, observe func(nodeclient.Request, hookwire.Input, time.Time) (string, bool), notify func(context.Context, nodeclient.Request, string) (nodeclient.NotifyReply, error), logf func(string, ...any)) *Replay {

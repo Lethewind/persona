@@ -24,9 +24,33 @@ type PairToken struct {
 const endedNow = `LEAST(expires_at, now(), $2)`
 
 func (d *DB) CreatePairToken(ctx context.Context, hash string, expiresAt time.Time, machine string) error {
-	_, err := d.pool.Exec(ctx, `INSERT INTO pair_tokens (token_hash, expires_at, machine_id) VALUES ($1, $2, NULLIF($3, ''))`,
-		hash, expiresAt, machine)
-	return err
+	if machine == "" {
+		_, err := d.pool.Exec(ctx, `INSERT INTO pair_tokens (token_hash, expires_at, machine_id) VALUES ($1, $2, NULL)`,
+			hash, expiresAt)
+		return err
+	}
+	var revoked bool
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('machine_revoke:' || $1))`, machine); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM machine_revocations WHERE machine_id = $1)`, machine).Scan(&revoked); err != nil {
+			return err
+		}
+		if revoked {
+			return nil
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO pair_tokens (token_hash, expires_at, machine_id) VALUES ($1, $2, $3)`,
+			hash, expiresAt, machine)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if revoked {
+		return ErrMachineRevoked
+	}
+	return nil
 }
 
 func (d *DB) PairTokenByHash(ctx context.Context, hash string) (*PairToken, error) {
@@ -86,10 +110,33 @@ func (d *DB) RevokeLinkPair(ctx context.Context, hash, machine string) (credenti
 }
 
 // RedeemPairToken consumes the pairing credential and issues a device credential in the same transaction.
-// A concurrent redemption, an expired credential or a failed insert cannot leave an extra device token.
+// A concurrent redemption, an expired credential, a revoked machine or a failed insert cannot leave an extra device token.
 func (d *DB) RedeemPairToken(ctx context.Context, pairHash string, device DeviceToken, tokenHash string) (bool, error) {
 	var redeemed bool
+	var revoked bool
 	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		var pairMachine string
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(machine_id, '') FROM pair_tokens WHERE token_hash = $1`, pairHash).Scan(&pairMachine); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		targetMachine := device.MachineID
+		if targetMachine == "" {
+			targetMachine = pairMachine
+		}
+		if targetMachine != "" {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('machine_revoke:' || $1))`, targetMachine); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM machine_revocations WHERE machine_id = $1)`, targetMachine).Scan(&revoked); err != nil {
+				return err
+			}
+			if revoked {
+				return nil
+			}
+		}
 		tag, err := tx.Exec(ctx, `UPDATE pair_tokens SET used_at = clock_timestamp(), device_id = $2
 			WHERE token_hash = $1 AND used_at IS NULL AND expires_at > clock_timestamp()`, pairHash, device.ID)
 		if err != nil || tag.RowsAffected() == 0 {
@@ -100,5 +147,11 @@ func (d *DB) RedeemPairToken(ctx context.Context, pairHash string, device Device
 		redeemed = err == nil
 		return err
 	})
-	return redeemed && err == nil, err
+	if err != nil {
+		return false, err
+	}
+	if revoked {
+		return false, ErrMachineRevoked
+	}
+	return redeemed, nil
 }

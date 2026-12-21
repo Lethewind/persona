@@ -20,7 +20,7 @@ var wrapEditedExecutionError = commandgate.WrapEditedExecutionError
 // (approvaldurable.DetachedGrantBook), which owns the fingerprint, idempotency,
 // TTL, capacity and fail-closed persistence rules.
 func (s *Service) putDetachedGrant(ctx context.Context, ix proto.Interaction, r proto.Resolution) error {
-	return s.approvals.detached.Put(ctx, s.store(), ix, r)
+	return s.approvals.Detached.Put(ctx, s.store(), ix, r)
 }
 
 // consumeDetachedGrant adapts the book's ordered matching and single-consume
@@ -30,7 +30,7 @@ func (s *Service) consumeDetachedGrant(ctx context.Context, ix proto.Interaction
 	// retire hook can remove that same record. Consume calls the lookup at most
 	// once for the candidate it goes on to consume.
 	var journal approvaldurable.JournalEntry
-	return s.approvals.detached.Consume(ctx, s.store(), ix,
+	return s.approvals.Detached.Consume(ctx, s.store(), ix,
 		func(ctx context.Context, id, fingerprint string, createdAt time.Time) (string, string, bool, bool, error) {
 			entry, found, err := s.approvalJournalGrantRecord(ctx, id, fingerprint, createdAt)
 			journal = entry
@@ -87,9 +87,9 @@ func (s *Service) journaledDetachedReplay(ctx context.Context, ix proto.Interact
 			// An original hook can arrive before either startup pass. Complete
 			// journal finalization before asking fleet restore to expose the card.
 			b := &s.approvals
-			b.mu.Lock()
-			ready := b.recoveryDone
-			b.mu.Unlock()
+			b.Mu.Lock()
+			ready := b.RecoveryDone
+			b.Mu.Unlock()
 			if ready {
 				s.restoreInteractions(ctx)
 			} else {
@@ -101,9 +101,9 @@ func (s *Service) journaledDetachedReplay(ctx context.Context, ix proto.Interact
 		}
 		if err != nil {
 			s.logf("defer restoring detached approval %s: %v", ix.ID, err)
-			s.approvals.mu.Lock()
+			s.approvals.Mu.Lock()
 			s.retryApprovalRecoveryLocked()
-			s.approvals.mu.Unlock()
+			s.approvals.Mu.Unlock()
 		}
 		if err != nil || waiting {
 			if s.ownsDetachedWaiting(entry) {
@@ -118,20 +118,20 @@ func (s *Service) journaledDetachedReplay(ctx context.Context, ix proto.Interact
 	}
 	s.fleet.mu.Lock()
 	p := s.fleet.interactions[ix.ID]
-	local := p != nil && (p.local != nil || p.prepared != nil && !p.prepared.terminal)
+	local := p != nil && (p.local != nil || p.prepared != nil && !p.prepared.Terminal)
 	s.fleet.mu.Unlock()
 	if local {
 		return proto.Resolution{}, false, nil
 	}
 	b := &s.approvals
-	b.mu.Lock()
-	done := b.recoveryDone
+	b.Mu.Lock()
+	done := b.RecoveryDone
 	if !done {
 		// Recovery will release delivery after its complete batch is final. Until
 		// then, finalizing this replay must not start a drain of its siblings.
-		b.recovering = true
+		b.Recovering = true
 	}
-	b.mu.Unlock()
+	b.Mu.Unlock()
 	if !done {
 		if err := s.finishRecoveredApproval(entry); err != nil {
 			return proto.Resolution{}, true, err
@@ -157,7 +157,7 @@ func (s *Service) detachedOriginalReplay(ctx context.Context, ix proto.Interacti
 	if !ix.Resumable {
 		return false, nil
 	}
-	unused, err := s.approvals.detached.Has(ctx, s.store(), ix.ID)
+	unused, err := s.approvals.Detached.Has(ctx, s.store(), ix.ID)
 	if err != nil {
 		return false, err
 	}
@@ -187,7 +187,7 @@ func (s *Service) detachedOriginalReplay(ctx context.Context, ix proto.Interacti
 // revokeDetachedGrant is the root adapter for the book's fail-closed revocation
 // re-read; the journal occurrence match is the moved pure rule.
 func (s *Service) revokeDetachedGrant(ctx context.Context, entry approvaldurable.JournalEntry) error {
-	return s.approvals.detached.Revoke(ctx, s.store(), entry.ID, func(fingerprint string, createdAt time.Time) bool {
+	return s.approvals.Detached.Revoke(ctx, s.store(), entry.ID, func(fingerprint string, createdAt time.Time) bool {
 		return approvaldurable.DetachedGrantMatchesJournal(fingerprint, createdAt, entry.Fingerprint, entry.UpdatedAt, entry.Status)
 	})
 }
@@ -195,7 +195,7 @@ func (s *Service) revokeDetachedGrant(ctx context.Context, entry approvaldurable
 // detachedContinuationPendingLocked is the root adapter for the book's
 // continuation check; the caller holds the detached book lock across the handoff.
 func (s *Service) detachedContinuationPendingLocked(ctx context.Context, id, digest string, cutoff time.Time) (bool, error) {
-	return s.approvals.detached.ContinuationPendingLocked(ctx, s.store(), id, digest, cutoff)
+	return s.approvals.Detached.ContinuationPendingLocked(ctx, s.store(), id, digest, cutoff)
 }
 
 // A late release acknowledgement can arrive while the manager still has only
@@ -225,11 +225,11 @@ func (s *Service) prepareRestoredDetached(p *pending, stored proto.Interaction, 
 	p.ix.ExpiresAt = stored.ExpiresAt
 	runCtx := s.runCtx()
 	a := s.detachedApproval(runCtx, p.ix)
-	a.clarified, a.waiting = true, true
-	a.decisionDeadline = p.ix.ExpiresAt
-	close(a.release)
+	a.Clarified, a.Waiting = true, true
+	a.DecisionDeadline = p.ix.ExpiresAt
+	close(a.Release)
 	p.prepared = a
-	a.decisionTimer = time.AfterFunc(time.Until(a.decisionDeadline), func() {
+	a.DecisionTimer = time.AfterFunc(time.Until(a.DecisionDeadline), func() {
 		if runCtx.Err() == nil {
 			s.expirePreparedGen(p, 0)
 		}
@@ -237,14 +237,14 @@ func (s *Service) prepareRestoredDetached(p *pending, stored proto.Interaction, 
 	return true
 }
 
-func (s *Service) detachedApproval(ctx context.Context, ix proto.Interaction) *preparedApproval {
-	state := &preparedApproval{caller: ctx, release: make(chan struct{}), deliveries: map[string]clarifyDelivery{}}
-	state.op = approvalops.Operation{
+func (s *Service) detachedApproval(ctx context.Context, ix proto.Interaction) *approvaldurable.Prepared {
+	state := &approvaldurable.Prepared{Caller: ctx, Release: make(chan struct{}), Deliveries: map[string]approvaldurable.ClarifyDelivery{}}
+	state.Op = approvalops.Operation{
 		Denied:     "The owner denied this command. Nothing was executed. Do not retry it or create another approval for the same call.",
 		Unanswered: "The approval ended without an owner Allow. Nothing was executed; do not retry unless the owner asks.",
 		Apply: func(applyCtx context.Context, r proto.Resolution) (string, error) {
 			s.fleet.mu.Lock()
-			continued := state.clarified
+			continued := state.Clarified
 			s.fleet.mu.Unlock()
 			if !continued {
 				if r.Remembered {
@@ -256,13 +256,13 @@ func (s *Service) detachedApproval(ctx context.Context, ix proto.Interaction) *p
 				// A newer explicit Always decision covers this sibling card. Its
 				// late card must not mint another one-time grant or ask the model to
 				// repeat a call that a later owner turn may already have run.
-				state.reportStatus = "covered"
+				state.ReportStatus = "covered"
 				return "A newer Always allow covers this exact call. This older card executed nothing and requests no automatic retry; check whether the call already ran before making a later explicit call.", nil
 			}
 			if err := s.putDetachedGrant(applyCtx, ix, r); err != nil {
 				return "", fmt.Errorf("%w: %v", approvalops.ErrNotApplied, err)
 			}
-			state.reportStatus = "approved"
+			state.ReportStatus = "approved"
 			return detachedContinuationText(ix, r), nil
 		},
 	}
@@ -279,7 +279,7 @@ func (s *Service) waitDetachedCard(ctx context.Context, ix proto.Interaction) (p
 	res, err := s.waitInteractionPrepared(ctx, ix, state)
 	if errors.Is(err, errApprovalClarifying) {
 		s.fleet.mu.Lock()
-		waiting := state.waiting
+		waiting := state.Waiting
 		s.fleet.mu.Unlock()
 		if waiting {
 			return detachedWaitingResolution(ix.ID), nil
@@ -290,8 +290,8 @@ func (s *Service) waitDetachedCard(ctx context.Context, ix proto.Interaction) (p
 	if err != nil {
 		return proto.Resolution{}, err
 	}
-	if state.err != nil {
-		return proto.Resolution{}, state.err
+	if state.Err != nil {
+		return proto.Resolution{}, state.Err
 	}
 	if res.ApprovalID != "" && res.Allow != nil && *res.Allow {
 		// A detached Allow is a continuation fact, never an execution permit. The

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hubhealth"
 	"github.com/nwverse/persona/server/internal/telemetry"
 )
 
@@ -171,7 +172,9 @@ func (h *Hub) observeClientRequest(next http.Handler, w http.ResponseWriter, r *
 	}
 	h.recordTraffic(key, 0, 0)
 	writer := &trafficWriter{ResponseWriter: w}
-	r, traced := telemetry.Request(r, ownDevice(r, p), pattern)
+	own := ownDevice(r, p)
+	hubhealth.AdoptRequestTrace(w, r, own, pattern)
+	r, traced := telemetry.Request(r, own, pattern)
 	next.ServeHTTP(writer, r)
 	key.minute = time.Now()
 	key.action = "completed"

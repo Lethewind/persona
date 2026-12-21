@@ -363,7 +363,7 @@ struct VoiceBar: View {
     /// the call screen.
     @ViewBuilder private var avatarPicker: some View {
         if let avatar = call.avatar, avatar.negotiated {
-            Picker(selection: Binding(get: { avatar.mode }, set: { avatar.setMode($0) })) {
+            Picker(selection: Binding(get: { avatar.mode }, set: { avatar.setDisplayMode($0) })) {
                 ForEach(VoiceAvatarMode.allCases, id: \.self) { Text($0.label).tag($0) }
             } label: {
                 Label { Text("Avatar Display [Call Control]") } icon: { ThemedIcon(Theme.Icon.callAvatarVideo) }

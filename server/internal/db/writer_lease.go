@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nwverse/persona/server/internal/db/settingmap"
 )
 
 // ManagerWriterLeaseKey is the lease key identifying the active single-writer lease and monotonic epoch.
@@ -20,6 +21,10 @@ const managerWriterLeasesTable = "manager_writer_leases"
 
 // ErrWriterLeaseLost reports that this manager's writer lease was superseded by a newer epoch, expired, or released.
 var ErrWriterLeaseLost = errors.New("manager writer lease lost")
+
+// ErrWriterLeaseProbation reports that this manager's writer lease is in handover probation (Stage A),
+// so database writes are refused fail-closed in both observe and enforce modes until ConfirmManagerWriterLease.
+var ErrWriterLeaseProbation = errors.New("manager writer lease is in probation")
 
 // Writer-lease error phases distinguish connection pool acquisition from SQL execution.
 const (
@@ -98,12 +103,13 @@ func (d *DB) withWriterLeaseConn(ctx context.Context, op string, run func(contex
 }
 
 // ManagerWriterLease identifies the active single-writer lease a manager holds over its database.
-// Epoch increases strictly monotonically across acquisitions and takeovers (the row is kept on release).
+// Epoch increases strictly monotonically across acquisitions, handovers, and takeovers (the row is kept on release).
 type ManagerWriterLease struct {
 	Holder    string
 	Token     string
 	Epoch     int64
 	ExpiresAt time.Time
+	Probation bool
 }
 
 const (
@@ -168,10 +174,14 @@ func (d *DB) acquireManagerWriterLease(ctx context.Context, holder string, ttl t
 	ttl = clampWriterLeaseTTL(ttl)
 	token := leaseRandom()
 	op := "acquire"
-	where := `WHERE l.released = true
+	where := `WHERE (
+		l.released = true
 		OR l.expires_at <= clock_timestamp()
+		OR (l.handover_until IS NOT NULL AND l.handover_until > l.acquired_at AND l.handover_until <= clock_timestamp())
 		OR l.holder = $2::text
-		OR ($6::boolean AND l.epoch <= $5::bigint)`
+		OR ($6::boolean AND l.epoch <= $5::bigint)
+	)
+	AND (l.released = true OR l.handover_until IS NULL OR l.handover_until <= l.acquired_at OR l.handover_until <= clock_timestamp())`
 	if force {
 		op = "takeover"
 		where = ""
@@ -258,6 +268,10 @@ func (d *DB) acquireManagerWriterLease(ctx context.Context, holder string, ttl t
 				acquired_at = clock_timestamp(),
 				expires_at = clock_timestamp() + make_interval(secs => $4),
 				released = false,
+				handover_to = '',
+				takeback_token = '',
+				handover_until = NULL,
+				probation = false,
 				updated_at = now()
 			`+where+`
 			RETURNING epoch, acquired_at, expires_at`,
@@ -270,6 +284,13 @@ func (d *DB) acquireManagerWriterLease(ctx context.Context, holder string, ttl t
 				return err
 			}
 
+			// A crashed writer may have left split headers. A compatibility-mode
+			// takeover must restore those before publishing the new epoch.
+			if !settingmap.WritesEnabled() {
+				if err := settingmap.Restore(ctx, tx); err != nil {
+					return err
+				}
+			}
 			mirrorSQL := `INSERT INTO ` + d.settingsTable() + ` (key, value, updated_at)
 			VALUES ($1, jsonb_build_object(
 				'epoch', $2::bigint,
@@ -338,6 +359,7 @@ func (d *DB) extendManagerWriterLease(ctx context.Context, l *ManagerWriterLease
 		op = "reclaim"
 	}
 	var expiresAt time.Time
+	var probation bool
 	// A write can report expiry after the renewal loop has already extended the lease.
 	// Updating only expires_at and updated_at (neither part of any unique index) takes FOR NO KEY UPDATE,
 	// so renewals do not block on same-holder write transactions holding FOR KEY SHARE while still
@@ -354,9 +376,10 @@ func (d *DB) extendManagerWriterLease(ctx context.Context, l *ManagerWriterLease
 		  AND token = $3
 		  AND epoch = $4
 		  AND released = false
+		  AND (handover_until IS NULL OR handover_until <= acquired_at)
 		  AND ($6::boolean OR expires_at > clock_timestamp())
-		RETURNING expires_at`,
-			ManagerWriterLeaseKey, l.Holder, l.Token, l.Epoch, ttl.Seconds(), allowExpired).Scan(&expiresAt)
+		RETURNING expires_at, probation`,
+			ManagerWriterLeaseKey, l.Holder, l.Token, l.Epoch, ttl.Seconds(), allowExpired).Scan(&expiresAt, &probation)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrWriterLeaseLost
 		}
@@ -366,10 +389,20 @@ func (d *DB) extendManagerWriterLease(ctx context.Context, l *ManagerWriterLease
 		return err
 	}
 	l.ExpiresAt = expiresAt
-	if cur := d.writerLease.Load(); cur != nil && cur.Epoch == l.Epoch && cur.Token == l.Token && cur.Holder == l.Holder {
-		cp := *l
-		// A concurrent reclaim must not overwrite a binding changed or cleared by SetWriterLease.
-		d.writerLease.CompareAndSwap(cur, &cp)
+	for {
+		cur := d.writerLease.Load()
+		if cur == nil || cur.Epoch != l.Epoch || cur.Token != l.Token || cur.Holder != l.Holder {
+			break
+		}
+		next := *cur
+		if expiresAt.After(next.ExpiresAt) {
+			next.ExpiresAt = expiresAt
+		}
+		// Probation transitions monotonically true -> false; an in-flight Renew must never flip it back to true.
+		next.Probation = cur.Probation && probation
+		if d.writerLease.CompareAndSwap(cur, &next) {
+			break
+		}
 	}
 	return nil
 }
@@ -388,18 +421,26 @@ func (d *DB) ReleaseManagerWriterLease(ctx context.Context, l *ManagerWriterLeas
 			if err := tx.QueryRow(ctx, `SELECT 1 FROM `+d.settingsTable()+` WHERE key = $1 FOR UPDATE`, ManagerWriterLeaseKey).Scan(&present); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `UPDATE `+managerWriterLeasesTable+`
+			tag, err := tx.Exec(ctx, `UPDATE `+managerWriterLeasesTable+`
 			SET released = true,
+			    handover_to = '',
+			    takeback_token = '',
+			    handover_until = NULL,
+			    probation = false,
 			    updated_at = now()
 			WHERE lease_key = $1
 			  AND holder = $2
 			  AND token = $3
 			  AND epoch = $4
 			  AND released = false`,
-				ManagerWriterLeaseKey, l.Holder, l.Token, l.Epoch); err != nil {
+				ManagerWriterLeaseKey, l.Holder, l.Token, l.Epoch)
+			if err != nil || tag.RowsAffected() == 0 {
 				return err
 			}
-			_, err := tx.Exec(ctx, `UPDATE `+d.settingsTable()+`
+			if err := settingmap.Restore(ctx, tx); err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `UPDATE `+d.settingsTable()+`
 			SET value = jsonb_set(value, '{released}', 'true'::jsonb),
 			    updated_at = now()
 			WHERE key = $1
@@ -416,7 +457,8 @@ func (d *DB) ReleaseManagerWriterLease(ctx context.Context, l *ManagerWriterLeas
 	})
 }
 
-// checkWriterLeaseTx atomically verifies inside tx that l is still the live, active writer epoch.
+// checkWriterLeaseTx atomically verifies inside tx that l is still the live, active writer epoch
+// and stamps the transaction-local persona.writer_epoch GUC in a single roundtrip.
 // Locking the lease row FOR KEY SHARE allows concurrent writes and non-key expiry renewals (FOR NO KEY UPDATE)
 // from the same holder while still serializing against Acquire, Takeover, and Release (which modify
 // unique-indexed epoch/released columns and therefore take FOR UPDATE), closing any window between lease
@@ -425,8 +467,20 @@ func (d *DB) checkWriterLeaseTx(ctx context.Context, tx pgx.Tx, l *ManagerWriter
 	if l == nil || d.sets == HubSet {
 		return nil
 	}
-	var one int
-	err := tx.QueryRow(ctx, `SELECT 1 FROM `+managerWriterLeasesTable+`
+	if w, ok := tx.(*writerTx); ok && w.checked {
+		return nil
+	}
+	var epochStr string
+	var probation bool
+	var handedOver bool
+	err := tx.QueryRow(ctx, `SELECT
+		CASE WHEN NOT probation AND (handover_until IS NULL OR handover_until <= acquired_at)
+			THEN set_config('persona.writer_epoch', epoch::text, true)
+			ELSE ''
+		END,
+		probation,
+		(handover_until IS NOT NULL AND handover_until > acquired_at)
+		FROM `+managerWriterLeasesTable+`
 		WHERE lease_key = $1
 		  AND holder = $2
 		  AND token = $3
@@ -434,21 +488,51 @@ func (d *DB) checkWriterLeaseTx(ctx context.Context, tx pgx.Tx, l *ManagerWriter
 		  AND released = false
 		  AND expires_at > clock_timestamp()
 		FOR KEY SHARE`,
-		ManagerWriterLeaseKey, l.Holder, l.Token, l.Epoch).Scan(&one)
+		ManagerWriterLeaseKey, l.Holder, l.Token, l.Epoch).Scan(&epochStr, &probation, &handedOver)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrWriterLeaseLost
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if probation {
+		return ErrWriterLeaseProbation
+	}
+	if handedOver {
+		return ErrWriterLeaseLost
+	}
+	if w, ok := tx.(*writerTx); ok {
+		w.checked = true // FOR KEY SHARE holds the lease row through commit.
+	}
+	return nil
 }
 
 // writerTx carries the epoch captured before acquiring a connection. This lets
-// a task projection fence a caller-owned transaction (split, inbox import,
-// delegation) without a second pool acquire or locking unrelated reads.
+// a task projection or core-table write fence a caller-owned transaction (split,
+// inbox import, delegation) without a second pool acquire or locking unrelated reads.
 type writerTx struct {
 	pgx.Tx
-	db      *DB
-	lease   *ManagerWriterLease
-	checked bool
+	db            *DB
+	lease         *ManagerWriterLease
+	checked       bool
+	observedStale bool
+}
+
+// Begin creates a savepoint child wrapped in its own *writerTx so checked/observedStale state
+// established by the outer transaction propagates down while savepoint-local checks cannot leak
+// back into the parent on savepoint rollback.
+func (w *writerTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	sub, err := w.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &writerTx{
+		Tx:            sub,
+		db:            w.db,
+		lease:         w.lease,
+		checked:       w.checked,
+		observedStale: w.observedStale,
+	}, nil
 }
 
 func checkProjectionWriter(ctx context.Context, tx pgx.Tx) error {
@@ -456,9 +540,5 @@ func checkProjectionWriter(ctx context.Context, tx pgx.Tx) error {
 	if !ok || w.checked {
 		return nil
 	}
-	if err := w.db.checkWriterLeaseTx(ctx, w.Tx, w.lease); err != nil {
-		return err
-	}
-	w.checked = true // FOR KEY SHARE holds the lease row through commit.
-	return nil
+	return w.db.checkWriterLeaseTx(ctx, w, w.lease)
 }

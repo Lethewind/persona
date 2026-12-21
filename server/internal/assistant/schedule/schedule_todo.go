@@ -505,7 +505,13 @@ func (s *Component) FinishScheduledTodo(ctx context.Context, task Task, run Sche
 	}
 	result := *sc.Runs[j].TodoProgress
 	if s.store() != nil {
-		err = s.saveRunsLocked(ctx, sc)
+		err = s.saveSingleRunUpsertLocked(ctx, sc, sc.Runs[j], func(r ScheduleRun) bool { return r.ID == run.ID }, func(r *ScheduleRun) {
+			if failed {
+				r.Status = RunFailed
+			}
+			cp := result
+			r.TodoProgress = &cp
+		})
 	}
 	cur = sc.Tasks[i]
 	sc.Mu.Unlock()
@@ -537,7 +543,10 @@ func (s *Component) scheduledTodoSaveFailed(ctx context.Context, task Task, run 
 			}
 			sc.Runs[j].TodoProgress = &result
 			if s.store() != nil {
-				if err := s.saveRunsLocked(ctx, sc); err != nil {
+				if err := s.saveSingleRunUpsertLocked(ctx, sc, sc.Runs[j], func(r ScheduleRun) bool { return r.ID == run.ID }, func(r *ScheduleRun) {
+					cp := result
+					r.TodoProgress = &cp
+				}); err != nil {
 					s.logf("task %s run %s: save progress error: %v", task.ID, run.ID, err)
 				}
 			}

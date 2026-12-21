@@ -25,13 +25,14 @@ import (
 // Usage is the hub's commands, as `personad hub …` (clitext.Named puts the program's name in).
 const Usage = `  personad hub [run]        run the hub (config ~/.persona/hub.json); behind its edge on Linux and macOS, which
                            holds the ports and switches to a new binary with no restart (docs/operations/hub-restart.md "Blue-green switching")
-  personad hub switch [--binary <path>] [--prev <path>] [--timeout 8m] [--hub-only] | --to <slot> [--timeout 8m] [--hub-only] | --hold | --unhold | --status
+  personad hub switch [--binary <path>] [--prev <path>] [--timeout 8m] [--hub-only] [--allow-client-incompat] | --to <slot> [--timeout 8m] [--hub-only] | --hold | --unhold | --status
                            have the running edge start <path> (default: the program the hub runs now, personad or
                            persona-hub) and switch to it once it is up, waiting at most --timeout; in external-slots mode,
                            --to <slot> activates a registered standby slot, --hold queues new connections ahead of stopping
                            the old container, and --unhold resumes routing; --status only says what serves now; exit 0
                            switched, 1 it did not (the hub serves on), 3 no edge here (restart the service instead)
                            --hub-only skips requesting an idle reload of this hub's resident node
+                           --allow-client-incompat overrides the registered-client compatibility warning during admission
   personad hub setup [--yes] [--listen :18660] [--tls :18662] [--outside] [--no-service | --manager-service] [--json]
                     [--lang en|zh-Hans|ja]
                                            set this machine up as the hub: hub.json, database, service, pairing (docs/assistant/onboarding.md);
@@ -50,6 +51,14 @@ const Usage = `  personad hub [run]        run the hub (config ~/.persona/hub.js
                            unpair a hub (its credential is revoked on both sides)
   personad hub peer center [<hub_id>] [--confirm]   make that hub (this one by default) the group's center
   personad hub doctor       check the hub's configuration, network and certificates (read only)
+  personad hub tls status [--json] | rotate --prepare [--cert <path> --key <path>] | --commit | --abort [--json]
+                           inspect or smoothly rotate the hub's pinned TLS SPKI key pair (fp_next dual-key flow)
+  personad hub node revoke <machine-id> [--reason <text>] [--json] | unrevoke <machine-id> [--json] | revoked [--json]
+                           immediately revoke or unrevoke a compromised node (old credentials stay permanently revoked)
+  personad hub trace [<id> | --recent] [--nodes] [--limit N] [--json]
+                           inspect causal trace spans across the hub, connected managers, and optionally nodes (read only)
+  personad hub provenance list|history|rollback|staged|approve|reject ...
+                           inspect artifact provenance versions, review staged automated overwrites, and roll back snapshots
   personad hub admin …      the admin UI on this machine: access <scope>, reset-password, setup-code (docs/operations/admin.md)
   personad hub manager-mode [child|service]
                            the built-in manager: started by the hub (child, the default) or a service of its own;
@@ -188,6 +197,14 @@ func Hub(ctx context.Context, build update.Build, args []string) error {
 			return noArguments("doctor")
 		}
 		return doctor(ctx, os.Stdout)
+	case "tls":
+		return TLS(ctx, rest, os.Stdout)
+	case "node":
+		return Node(ctx, rest, os.Stdout)
+	case "trace":
+		return Trace(ctx, rest, os.Stdout)
+	case "provenance":
+		return Provenance(ctx, rest, os.Stdout)
 	case "pair":
 		return pair(ctx, rest)
 	case "setup": // docs/assistant/onboarding.md 4.1

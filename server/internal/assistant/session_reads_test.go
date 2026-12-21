@@ -5,14 +5,13 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 	"maps"
 	"reflect"
 	"slices"
 	"testing"
 	"testing/synctest"
-
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // countLists has s count the whole lists its readers copy. Called before anything starts a goroutine on s.
@@ -21,7 +20,6 @@ func countLists(s *Service) *listCountingDevs {
 	s.devs = o
 	return d
 }
-
 func sessionJSON(t *testing.T, sess proto.Session) string {
 	t.Helper()
 	b, err := json.Marshal(sess)

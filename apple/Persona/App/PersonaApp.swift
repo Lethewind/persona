@@ -172,7 +172,7 @@ struct PersonaApp: App {
                 Task {
                     if old != new { await model.refresh() }
                     #if os(iOS)
-                    await WorkoutReports.shared.refresh(model: model)
+                    await model.workoutReports.refresh(model: model)
                     #endif
                 }
                 #if os(iOS)
@@ -233,6 +233,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         ErrorReports.installExceptionHandler(queue: .shared) // first: a crash while launching is reported too (#5621)
+        #if os(iOS) && canImport(Sentry)
+        // Whether the Sentry SDK is to run (#35649): it starts right after the first frame (`SDKTelemetry.firstFrameShown`),
+        // and until then the handler above and MetricKit cover a crash.
+        SDKTelemetry.launch()
+        #endif
         ExtensionSurfaceAppLease.install() // background time around the App Group store's lock, before anything writes it (#11360)
         LogWaterRefresh.writeSnapshot = { group in
             AppModel.shared.handle(.healthIntake, group: group)
@@ -250,7 +255,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         QuickAction.publish()
         // Here, for HealthKit to wake the app after a workout (#2526); only a build with background delivery reads the
         // reports' small state file this early.
-        if WorkoutReports.deliversInBackground { WorkoutReports.shared.observe() }
+        if WorkoutReports.deliversInBackground { AppModel.shared.workoutReports.syncObservation(for: AppModel.shared) }
         // The observers of the types phone_health_watch keeps current (#13740), for the same reason; a small defaults list.
         HealthSampleWatcher.shared.start()
         // Here too, for a launch iOS made for a significant location change: the Always session and the service are kept

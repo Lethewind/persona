@@ -107,7 +107,7 @@ func (h agentSwitchHost) SupervisedElsewhere(ctx context.Context, self string, a
 // NodeReady asks the node's word of the physical devices (nodeAnnouncer), which the logical devices do not promote:
 // whether this manager connects computer id, and, when it does, whether its node announced capability.
 func (h agentSwitchHost) NodeReady(id, capability string) (connected, announced bool) {
-	nodes, _ := h.s.physicalDevices().(nodeAnnouncer)
+	nodes, _ := h.s.logicalHistory().PhysicalDevices().(nodeAnnouncer)
 	if h.s.devs == nil || nodes == nil || !h.s.devs.Has(id) {
 		return false, false
 	}

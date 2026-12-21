@@ -49,6 +49,7 @@ import { MarkdownDiagramView } from './MarkdownDiagramView';
 import { TranscriptImage } from './TranscriptImage';
 import { conversationImageKey, messageImageGalleryWindow } from '../core/MessageImageGallery';
 import type { ConversationPhotoRequest, LoadedMessageImage, MessageImageGalleryEntry } from '../core/MessageImageGallery';
+import { BoundedLruMap, CODE_BLOCK_CACHE_LIMIT } from '../core/RuntimeMemoryBudget';
 import { MarkdownBlock, MarkdownInline, MarkdownProseRun, MarkdownTableRow, agentReplyBodySize, hasHanProse, markdownProseRuns, parseInlines, parseMarkdown, parseMarkdownEntityRoute, recapGlyphSize, markdownProseText, markdownCodeSelection, ConversationMarkdownCache, chatImagePath, markdownLinkProvider, markdownMediaRuns, MarkdownMediaRun, markdownImagePaths, chatFilePath, markdownInlineText, markdownVisibleText, markdownTableWidths, collectMessageShortFileLabels, shortenedFileLinkLabel, outwardLinkHostSuffix, outwardImageLabel, safeHttpUrl } from '../core/Markdown';
 import type { MarkdownEntityRoute } from '../core/Markdown';
 import { Tokens } from '../design/Tokens';
@@ -418,8 +419,8 @@ export struct MarkdownText {
   private prevExtractSlots: boolean = false;
   private attachedTranslation: ReplyTranslationEntry | undefined = undefined;
   private detachTranslation: (() => void) | undefined = undefined;
-  private codeMetricsCache: Map<string, CodeBlockMetrics> = new Map();
-  private codeRunsCache: Map<string, CodeRun[]> = new Map();
+  private codeMetricsCache: BoundedLruMap<string, CodeBlockMetrics> = new BoundedLruMap<string, CodeBlockMetrics>(CODE_BLOCK_CACHE_LIMIT);
+  private codeRunsCache: BoundedLruMap<string, CodeRun[]> = new BoundedLruMap<string, CodeRun[]>(CODE_BLOCK_CACHE_LIMIT);
   private shortFileLabels: Map<string, string> = new Map();
   @Local private shortFileRevision: number = 0;
   @Local private inlineMathRevision: number = 0;
@@ -465,9 +466,14 @@ export struct MarkdownText {
     this.releaseTranslationAttachment();
     this.clearSelectionSafely();
     this.releaseInlineMath();
+    this.prevText = '';
+    this.prevExtractSlots = false;
     this.wrappedCodeKeys = [];
     this.copiedCodeKey = '';
     this.pressedCodeKey = '';
+    this.codeMetricsCache.clear();
+    this.codeRunsCache.clear();
+    this.shortFileLabels.clear();
   }
   aboutToDisappear(): void {
     this.disposed = true; this.readSequence++; this.pending = false;
@@ -481,6 +487,7 @@ export struct MarkdownText {
     this.pressedCodeKey = '';
     this.codeMetricsCache.clear();
     this.codeRunsCache.clear();
+    this.shortFileLabels.clear();
     if (this.copyResetTimer !== -1) {
       clearTimeout(this.copyResetTimer);
       this.copyResetTimer = -1;
@@ -517,7 +524,6 @@ export struct MarkdownText {
     if (cached) return cached;
     const trimmed = trimCodeForCopy(text);
     const metrics: CodeBlockMetrics = { trimmed: trimmed, lineCount: countCodeLines(trimmed) };
-    if (this.codeMetricsCache.size >= 64) this.codeMetricsCache.clear();
     this.codeMetricsCache.set(text, metrics);
     return metrics;
   }
@@ -794,7 +800,6 @@ export struct MarkdownText {
     const hit = this.codeRunsCache.get(cacheKey);
     if (hit) return hit;
     const runs = chatCodeRuns(trimmed, language);
-    if (this.codeRunsCache.size >= 64) this.codeRunsCache.clear();
     this.codeRunsCache.set(cacheKey, runs);
     return runs;
   }

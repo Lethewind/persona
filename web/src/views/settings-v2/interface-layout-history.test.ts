@@ -760,7 +760,7 @@ describe("interface-layout-history store & anti-churn coalescing", () => {
     );
     expect(
       restoreOps.some(
-        (op) => op.op !== "adopt_recommendation" && op.target.id === "core/conversation.retired-entry",
+        (op) => "target" in op && op.target.id === "core/conversation.retired-entry",
       ),
     ).toBe(false);
 

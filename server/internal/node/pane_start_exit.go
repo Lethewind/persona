@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
 	"github.com/nwverse/persona/server/internal/host"
 )
@@ -111,7 +112,7 @@ func (n *Node) startForegroundState(ctx context.Context, pane string) foreground
 			if len(argv) == 0 || !shellProgram(argv[0]) || hostproc.ShellRunsCommand(argv) {
 				st.allShell = false
 			}
-			if startWrapperArgv(argv) {
+			if termhost.OwnStartWrapperArgv(argv) {
 				st.ownWrapper = true
 			}
 		}
@@ -131,31 +132,6 @@ func (n *Node) startForegroundState(ctx context.Context, pane string) foreground
 		return foregroundState{allShell: all}
 	}
 	return foregroundState{}
-}
-
-// startWrapperMarkers are stable argv fragments that identify Persona's own agent launch chain. The typed line sources
-// agent-start-*.sh; agentCommand encodes the environment as __PERSONA_*_START_* words and invokes persona-codex-start;
-// the node binary runs `personad codex-start <start.json>`. A real launcher that exited back to herdr's interactive
-// shell has none of these.
-var startWrapperMarkers = []string{
-	"persona-codex-start",
-	"__PERSONA_CODEX_START_",
-	"__PERSONA_CLAUDE_START_",
-	"agent-start-",
-	" codex-start ",
-}
-
-func startWrapperArgv(argv []string) bool {
-	if len(argv) == 0 {
-		return false
-	}
-	joined := strings.Join(argv, " ")
-	for _, marker := range startWrapperMarkers {
-		if strings.Contains(joined, marker) {
-			return true
-		}
-	}
-	return false
 }
 
 func startupErrorLine(text string, prefixes ...string) string {

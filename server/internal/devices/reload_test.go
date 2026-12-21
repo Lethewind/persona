@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -280,11 +282,21 @@ func TestResidentBarrierAbortClearsPauseAndReloadWindow(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("old request was not admitted")
 	}
-	m := &Machine{peer: peer, reconnectGrace: 5 * time.Second}
+	var diagnostic strings.Builder
+	m := &Machine{
+		peer:           peer,
+		reconnectGrace: 5 * time.Second,
+		d: &Devices{logf: func(format string, args ...any) {
+			fmt.Fprintf(&diagnostic, format, args...)
+		}},
+	}
 	barrier, end := context.WithTimeout(ctx, 20*time.Millisecond)
 	defer end()
 	if _, err := m.residentRestartBarrier(barrier, peer, true); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("barrier did not wait for the old reply: %v", err)
+	}
+	if got := diagnostic.String(); !strings.Contains(got, "slow") || !strings.Contains(got, "still out") {
+		t.Fatalf("barrier diagnostic = %q, want the stuck method %q named", got, "slow")
 	}
 	m.mu.Lock()
 	until := m.reloadUntil

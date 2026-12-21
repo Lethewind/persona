@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -440,7 +439,7 @@ func (c *Component) recordingLines(ctx context.Context, e *kb.Engine, items []kb
 		if !ok {
 			continue
 		}
-		extra := r.StartedAt.In(loc).Format("2006-01-02 15:04") + " " + strconv.Itoa(int(r.Duration/60)) + "min " + r.Device
+		extra := r.ListTime(loc) + " " + r.Device
 		switch r.MinutesState {
 		case kb.MinutesReady:
 			extra += " minutes"

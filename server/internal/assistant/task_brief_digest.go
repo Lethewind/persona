@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -103,25 +104,15 @@ func (s *Service) briefDigest(ctx context.Context, now, since time.Time, loc *ti
 	}
 	b := &s.tbriefs
 	b.mu.Lock()
-	b.init()
-	ids := make([]string, 0, len(b.briefs))
-	for id := range b.briefs {
-		ids = append(ids, id)
-	}
 	todos := map[string][]string{} // brief → its to-dos, oldest link first
 	for todo, l := range b.links {
 		todos[l.Brief] = append(todos[l.Brief], todo)
 	}
 	for _, list := range todos {
-		slices.SortFunc(list, func(x, y string) int {
-			if c := b.links[x].At.Compare(b.links[y].At); c != 0 {
-				return c
-			}
-			return strings.Compare(x, y)
-		})
+		sortBriefTodos(list, b.links)
 	}
 	b.mu.Unlock()
-	slices.Sort(ids)
+	ids := slices.Sorted(maps.Keys(todos))
 	asks := s.todoAsks(ctx)
 	type row struct {
 		task prompts.BriefTask
@@ -131,22 +122,18 @@ func (s *Service) briefDigest(ctx context.Context, now, since time.Time, loc *ti
 	var opens, dones []row
 	for _, id := range ids {
 		// The to-do that joined last carries the work (briefTip): open, the work goes on; done, it ended with it.
-		var carrier, last *Todo
-		var brief TaskBrief
-		for _, todo := range todos[id] {
-			t, ok := s.todoNow(todo)
-			if !ok {
-				continue
-			}
-			if v, ok := s.briefOfTodo(todo); ok {
-				brief = v
-			}
-			carrier, last = &t, nil
-			if t.DoneAt != nil {
-				carrier, last = nil, &t
+		var carrier *Todo
+		for _, todo := range slices.Backward(todos[id]) {
+			if t, ok := s.todoNow(todo); ok {
+				carrier = &t
+				break
 			}
 		}
-		if brief.ID == "" || carrier == nil && last == nil {
+		if carrier == nil || carrier.DoneAt != nil && carrier.DoneAt.Before(since) {
+			continue
+		}
+		brief, ok := s.briefOfTodo(carrier.ID)
+		if !ok {
 			continue
 		}
 		task := prompts.BriefTask{Goal: clip(oneLine(brief.Goal), 60)}
@@ -154,12 +141,12 @@ func (s *Service) briefDigest(ctx context.Context, now, since time.Time, loc *ti
 		if task.Words == "" && task.By == "" {
 			task.By = briefByUnknown
 		}
-		if carrier == nil {
-			if last.DoneAt.Before(since) || last.StartError != "" && brief.Result == nil {
+		if carrier.DoneAt != nil {
+			if carrier.StartError != "" && brief.Result == nil {
 				continue
 			}
-			task.Now = clip(oneLine(firstNonEmpty(last.CancelledReason, last.DoneReason)), 60)
-			task.Cancelled = last.Cancelled()
+			task.Now = clip(oneLine(firstNonEmpty(carrier.CancelledReason, carrier.DoneReason)), 60)
+			task.Cancelled = carrier.Cancelled()
 			if r := brief.Result; r != nil {
 				for _, c := range r.Criteria {
 					task.Result = append(task.Result, prompts.BriefCriterion{Criterion: clip(c.Criterion, 60), State: c.State, Change: clip(c.Change, 60)})
@@ -168,7 +155,7 @@ func (s *Service) briefDigest(ctx context.Context, now, since time.Time, loc *ti
 					task.AlsoDone = append(task.AlsoDone, clip(x, 60))
 				}
 			}
-			dones = append(dones, row{task: task, at: *last.DoneAt})
+			dones = append(dones, row{task: task, at: *carrier.DoneAt})
 			continue
 		}
 		rank := 3

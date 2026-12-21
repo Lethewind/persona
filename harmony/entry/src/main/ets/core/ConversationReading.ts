@@ -315,3 +315,59 @@ export class DirectionReadingCoordinator {
     return { anchor: out, cancelled: false };
   }
 }
+
+/**
+ * Bound automatic backward fills to prevent a folding/empty-page loop from paging forever.
+ * Mirrors Web `MAX_AUTO_EARLIER_FILLS`. Returns the next allowed fill count or null when capped.
+ */
+export const MAX_AUTO_EARLIER_FILLS = 4;
+
+export function nextAutoEarlierFill(usedFills: number): number | null {
+  if (!Number.isInteger(usedFills) || usedFills < 0) return MAX_AUTO_EARLIER_FILLS;
+  if (usedFills >= MAX_AUTO_EARLIER_FILLS) return null;
+  return usedFills + 1;
+}
+
+/**
+ * Stateful consecutive-auto-fill budget for the reading surface. A manual (button) page resets the
+ * burst; automatic near-top fills are capped so a hub that keeps returning `has_more` with moving
+ * cursors cannot cascade into an infinite paging loop.
+ */
+export class AutoEarlierFillBudget {
+  private used = 0;
+
+  /** Record one automatic fill; returns false once the cap is reached. */
+  allowAutoFill(): boolean {
+    const next = nextAutoEarlierFill(this.used);
+    if (next === null) return false;
+    this.used = next;
+    return true;
+  }
+
+  reset(): void {
+    this.used = 0;
+  }
+
+  /**
+   * A genuine user scroll toward newer rows (positive offset in Conversation's sign convention:
+   * negative pulls toward earlier/top rows) leaves the parked-at-top burst episode. Rearming here
+   * means returning to the top later starts a fresh bounded burst instead of staying rejected by
+   * an already-spent budget (#35940). Callers must only pass user-sourced, non-zero offsets.
+   */
+  observeUserScroll(offset: number): void {
+    if (Number.isFinite(offset) && offset > 0) this.reset();
+  }
+
+  /**
+   * An explicit pull-to-earlier or reach-start gesture is a deliberate new paging request, not
+   * another automatic back-pull in the same parked burst. Rearm so a spent cap cannot reject the
+   * gesture's page.
+   */
+  rearmForGesture(): void {
+    this.reset();
+  }
+
+  get usedFills(): number {
+    return this.used;
+  }
+}

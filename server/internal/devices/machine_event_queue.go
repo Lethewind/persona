@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -48,6 +49,7 @@ type queuedMachineEvent struct {
 	// every event at or before its mark has completed, even across lanes or coalesced metrics.
 	barrierSeq uint64
 	peer       *rpc.Peer
+	mgrEpoch   uint64
 	event      string
 	params     json.RawMessage
 	// listGap: a session-list event queued before this one was evicted, so the manager forgets its copy of the node's
@@ -62,10 +64,11 @@ type queuedMachineEvent struct {
 //   - usage: dedicated ordered FIFO lane so usage reports are never evicted by session load;
 //   - session/general: bounded FIFO lane with telemetry drop priority and list-gap tracking.
 type machineEventQueue struct {
-	machineID string
-	handle    func(peer *rpc.Peer, event string, params json.RawMessage)
-	logf      func(string, ...any)
-	lifecycle context.Context
+	machineID   string
+	handle      func(peer *rpc.Peer, event string, params json.RawMessage)
+	handleEpoch func(peer *rpc.Peer, mgrEpoch uint64, event string, params json.RawMessage)
+	logf        func(string, ...any)
+	lifecycle   context.Context
 
 	maxDepth      int
 	usageMaxDepth int
@@ -124,7 +127,7 @@ func isUsageReportEvent(event string) bool {
 // isDroppableTelemetryEvent marks high-frequency replaceable session telemetry events that may be
 // evicted first if a severely stalled consumer fills the bounded session event queue.
 func isDroppableTelemetryEvent(event string) bool {
-	return event == "sessions.revs"
+	return event == "sessions.revs" || event == proto.EventLiveRate
 }
 
 // isSessionListEvent: the node's session-list events, each read against the one before it (sessions.patch, #18637).
@@ -150,6 +153,10 @@ func (q *machineEventQueue) usageLimitLocked() int {
 // at capacity or coalesced into the latest health reading. False tells the caller to dispatch
 // synchronously after the worker has exited.
 func (q *machineEventQueue) enqueue(peer *rpc.Peer, event string, params json.RawMessage) bool {
+	return q.enqueueWithEpoch(peer, 0, event, params)
+}
+
+func (q *machineEventQueue) enqueueWithEpoch(peer *rpc.Peer, mgrEpoch uint64, event string, params json.RawMessage) bool {
 	cloned := bytes.Clone(params)
 
 	q.mu.Lock()
@@ -168,6 +175,7 @@ func (q *machineEventQueue) enqueue(peer *rpc.Peer, event string, params json.Ra
 			seq:        q.seq,
 			barrierSeq: barrier,
 			peer:       peer,
+			mgrEpoch:   mgrEpoch,
 			event:      event,
 			params:     cloned,
 		}
@@ -185,6 +193,7 @@ func (q *machineEventQueue) enqueue(peer *rpc.Peer, event string, params json.Ra
 			seq:        q.seq,
 			barrierSeq: q.seq,
 			peer:       peer,
+			mgrEpoch:   mgrEpoch,
 			event:      event,
 			params:     cloned,
 		})
@@ -199,6 +208,7 @@ func (q *machineEventQueue) enqueue(peer *rpc.Peer, event string, params json.Ra
 			seq:        q.seq,
 			barrierSeq: q.seq,
 			peer:       peer,
+			mgrEpoch:   mgrEpoch,
 			event:      event,
 			params:     cloned,
 		}
@@ -394,7 +404,11 @@ func (q *machineEventQueue) dispatch(ev queuedMachineEvent) {
 	if ev.listGap && q.onListGap != nil {
 		q.onListGap()
 	}
-	q.handle(ev.peer, ev.event, ev.params)
+	if q.handleEpoch != nil {
+		q.handleEpoch(ev.peer, ev.mgrEpoch, ev.event, ev.params)
+	} else {
+		q.handle(ev.peer, ev.event, ev.params)
+	}
 	q.mu.Lock()
 	if q.inFlightSeq == ev.barrierSeq {
 		q.inFlightSeq = 0
@@ -438,6 +452,10 @@ func (q *machineEventQueue) waitDone(limit time.Duration) bool {
 // Tunnel stream events stay on the O(1) in-memory fast path; all other events go through the
 // per-machine ordered asynchronous event queue when enabled and m.ctx is active.
 func (m *Machine) dispatchPeerEvent(peer *rpc.Peer, event string, params json.RawMessage) {
+	m.dispatchPeerEventWithEpoch(peer, 0, event, params)
+}
+
+func (m *Machine) dispatchPeerEventWithEpoch(peer *rpc.Peer, mgrEpoch uint64, event string, params json.RawMessage) {
 	if m.onNetStreamEvent(event, params) {
 		return // tunnel stream events stay on the O(1) in-memory bridge path
 	}
@@ -447,20 +465,31 @@ func (m *Machine) dispatchPeerEvent(peer *rpc.Peer, event string, params json.Ra
 			return
 		default:
 		}
+		if mgrEpoch == 0 {
+			m.mu.Lock()
+			if m.peer == peer {
+				mgrEpoch = m.connEpoch.Load()
+			}
+			m.mu.Unlock()
+		}
 	}
 	if !asyncEventQueueEnabled() || m.ctx == nil {
-		m.runPeerEventSync(peer, event, params)
+		m.runPeerEventSyncWithEpoch(peer, mgrEpoch, event, params)
 		return
 	}
 	q := m.ensureEventQueue()
-	if q.enqueue(peer, event, params) {
+	if q.enqueueWithEpoch(peer, mgrEpoch, event, params) {
 		return
 	}
 	// Shutdown window after queue exit: preserve legacy bounded synchronous fallback.
-	m.runPeerEventSync(peer, event, params)
+	m.runPeerEventSyncWithEpoch(peer, mgrEpoch, event, params)
 }
 
 func (m *Machine) runPeerEventSync(peer *rpc.Peer, event string, params json.RawMessage) {
+	m.runPeerEventSyncWithEpoch(peer, 0, event, params)
+}
+
+func (m *Machine) runPeerEventSyncWithEpoch(peer *rpc.Peer, mgrEpoch uint64, event string, params json.RawMessage) {
 	m.eventRetire.Lock()
 	defer m.eventRetire.Unlock()
 	if peer != nil {
@@ -470,10 +499,14 @@ func (m *Machine) runPeerEventSync(peer *rpc.Peer, event string, params json.Raw
 		default:
 		}
 	}
-	m.onEvent(event, params)
+	m.dispatchCheckedEventWithEpoch(peer, mgrEpoch, event, params)
 }
 
 func (m *Machine) handleQueuedPeerEvent(peer *rpc.Peer, event string, params json.RawMessage) {
+	m.handleQueuedPeerEventWithEpoch(peer, 0, event, params)
+}
+
+func (m *Machine) handleQueuedPeerEventWithEpoch(peer *rpc.Peer, mgrEpoch uint64, event string, params json.RawMessage) {
 	if peer != nil && event != "state.put" {
 		select {
 		case <-peer.Done():
@@ -481,12 +514,49 @@ func (m *Machine) handleQueuedPeerEvent(peer *rpc.Peer, event string, params jso
 		default:
 		}
 	}
+	m.dispatchCheckedEventWithEpoch(peer, mgrEpoch, event, params)
+}
+
+func (m *Machine) dispatchCheckedEventWithEpoch(peer *rpc.Peer, mgrEpoch uint64, event string, params json.RawMessage) {
+	switch event {
+	case "metrics":
+		if m.stopped() {
+			return
+		}
+		epoch := mgrEpoch
+		if peer != nil {
+			m.mu.Lock()
+			curPeer, curEpoch := m.peer, m.connEpoch.Load()
+			m.mu.Unlock()
+			if curPeer != peer {
+				return
+			}
+			if epoch == 0 {
+				epoch = curEpoch
+			}
+		}
+		m.d.onMetricsForEpoch(m.cfg.ID, epoch, params)
+		m.forgetIfStopped()
+		return
+	case "state.put":
+		epoch := mgrEpoch
+		if epoch == 0 && peer != nil {
+			m.mu.Lock()
+			if m.peer == peer {
+				epoch = m.connEpoch.Load()
+			}
+			m.mu.Unlock()
+		}
+		m.onStatePutForEpoch(epoch, params)
+		return
+	}
 	m.onEvent(event, params)
 }
 
 func (m *Machine) ensureEventQueue() *machineEventQueue {
 	m.eventQueueOnce.Do(func() {
 		q := newMachineEventQueue(m, m.handleQueuedPeerEvent)
+		q.handleEpoch = m.handleQueuedPeerEventWithEpoch
 		m.eventQueueMu.Lock()
 		m.eventQueue = q
 		m.eventQueueMu.Unlock()

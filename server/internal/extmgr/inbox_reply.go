@@ -29,6 +29,9 @@ var errReplyInDoubt = &rpc.Error{Code: assistantwire.CodeAssistantInDoubt, Messa
 // retry. Without an id or the database it is just sent. A failure comes back coded (inboxSendFailure): in doubt, or
 // the reason it did not go out (#9125).
 func (h *Manager) sendInboxOnce(ctx context.Context, sendID, source string, send func(context.Context) error) (already bool, err error) {
+	if h.drQuarantined() {
+		return false, &rpc.Error{Code: assistantwire.CodeDRQuarantined, Message: "manager is in disaster-recovery quarantine safe mode"}
+	}
 	st, _ := h.store.(sendStore)
 	if sendID == "" || st == nil {
 		err = send(ctx)

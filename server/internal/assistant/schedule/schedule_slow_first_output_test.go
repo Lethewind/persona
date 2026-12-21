@@ -101,7 +101,7 @@ func TestWatchScheduledRunSlowFirstOutputDoesNotRetryOrCloseState(t *testing.T) 
 					t.Fatalf("the original run lost its quiet identity: %v", err)
 				}
 
-				quietResult := proto.Item{ID: "quiet-result", Role: "user", Kind: proto.KindToolResult, ToolUseID: "q1", Text: "{}"}
+				quietResult := proto.Item{ID: "quiet-result", Role: "user", Kind: proto.KindToolResult, ToolUseID: "q1", Text: `{"quiet":true,"summary":"CI on main passed"}`}
 				host.setItems(items(quietUse, quietResult,
 					proto.Item{ID: "reply", Role: "assistant", Kind: proto.KindText, Text: "CI on main passed."}, turnDurationItem())...)
 				base.SetSessions("mac", done)

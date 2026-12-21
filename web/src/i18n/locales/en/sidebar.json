@@ -176,8 +176,8 @@
   "unread_messages_count_other": "{count} unread messages",
   "inbox_badge_title_one": "Inbox: {count} unread item; task acceptance is in the main conversation’s Pending acceptance (To verify) filter",
   "inbox_badge_title_other": "Inbox: {count} unread items; task acceptance is in the main conversation’s Pending acceptance (To verify) filter",
-  "home_badge_title_one": "{count} agent needs you",
-  "home_badge_title_other": "{count} agents need you",
+  "home_badge_title_one": "{count} item needs your attention",
+  "home_badge_title_other": "{count} items need your attention",
   "todos_badge_title_one": "{count} to-do needs you",
   "todos_badge_title_other": "{count} to-dos need you",
   "tasks_badge_title_one": "{count} task needs you",
@@ -284,5 +284,6 @@
   "open_todo": "Open to-do",
   "locate_hidden_by_filter": "Current conversation is hidden by sidebar filters",
   "conversation_menu": "Persona chat options",
-  "open_backing_todo": "Open to-do: {title}"
+  "open_backing_todo": "Open to-do: {title}",
+  "derived_open": "Open derived chats and tasks ({count})"
 }

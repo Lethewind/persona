@@ -40,13 +40,15 @@ func TestRapidSeenStoreMonotonicUnread(t *testing.T) {
 			attended := rapid.Bool().Draw(t, "attended")
 			nowMS := int64(rapid.IntRange(0, 1500).Draw(t, "now"))
 
-			got := store.TurnUnread(dir, id, idx, attended, nowMS)
+			asked := false
+			got := store.TurnUnread(dir, id, idx, func() bool { asked = true; return attended }, func() int64 { return nowMS })
 
 			// Independent reference decision.
 			e, ok := idx.Seen[id]
 			at := model[id]
-			want := false
+			want, wantAsked := false, false
 			if ok && e.TurnEdge > max64(e.Focused, at) {
+				wantAsked = idx.Shown(id) // the probe runs only for a shown session's unread turn
 				if idx.Shown(id) && attended {
 					model[id] = nowMS
 					for k, se := range idx.Seen {
@@ -61,6 +63,9 @@ func TestRapidSeenStoreMonotonicUnread(t *testing.T) {
 			if got != want {
 				t.Fatalf("step %d id %s TurnUnread=%v want %v (edge=%+v at=%d shown=%v attended=%v now=%d)",
 					step, id, got, want, e, at, idx.Shown(id), attended, nowMS)
+			}
+			if asked != wantAsked {
+				t.Fatalf("step %d id %s asked the attendance probe=%v, want %v", step, id, asked, wantAsked)
 			}
 		}
 

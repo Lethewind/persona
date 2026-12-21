@@ -97,6 +97,9 @@ func TestLabsToolCatalogAndReversibleRestore(t *testing.T) {
 			value, before, effective = `"compact"`, `""`, `"auto"`
 		case "visual_answers_lane2b", "workspace_checkpoint_rewind", "health_main_chat":
 			tier, reversible = 2, false
+		case "sidebar_derived_click_popover":
+			// Unset keeps the historical click-to-popover behavior, so the effective default is on.
+			effective = "true"
 		}
 		want := fmt.Sprintf("Current: %s. Default: %s. Tier: %d. Reversible: %t.", effective, effective, tier, reversible)
 		line := slices.IndexFunc(strings.Split(catalog, "\n"), func(line string) bool {

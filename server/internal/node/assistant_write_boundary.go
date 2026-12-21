@@ -35,23 +35,9 @@ func (n *Node) writeBoundaryRoots(cfg proto.AssistantWriteBoundary, cwd string) 
 	return roots
 }
 
-// protectedHook: the hook handled on ctx says its conversation was started with the main conversation's write boundary
-// (nodeclient.Request.WriteBoundary, from PERSONA_MAIN_WRITE_BOUNDARY), or ctx carries a Codex process's word for it
-// (withWriteBoundaryVouched). It only ever makes a check stricter.
-func protectedHook(ctx context.Context) bool {
-	if vouched, _ := ctx.Value(writeBoundaryVouchedKey{}).(bool); vouched {
-		return true
-	}
-	return hooks.Protected(ctx)
-}
-
-type writeBoundaryVouchedKey struct{}
-
-// withWriteBoundaryVouched marks a check made for a Codex process started with the write boundary
-// (assistantProc.writeLaunchPolicy): its conversation is checked as the main one, the way protectedHook says for
-// Claude's hook, even while the node's state or policy cannot say so.
+func protectedHook(ctx context.Context) bool { return hooks.ProtectedOrVouched(ctx) }
 func withWriteBoundaryVouched(ctx context.Context) context.Context {
-	return context.WithValue(ctx, writeBoundaryVouchedKey{}, true)
+	return hooks.WithWriteBoundaryVouched(ctx)
 }
 
 // codexBoundaryApplies says a main Codex process runs under the write boundary: the node's policy has it on, or the

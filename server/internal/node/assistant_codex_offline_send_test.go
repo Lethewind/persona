@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -13,33 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func offlineCodexProcessTest(t *testing.T, raw string) (*Node, string) {
-	t.Helper()
-	n, trace, _ := offlineCodexWithHub(t, raw)
-	return n, trace
-}
-
-func offlineCodexWithHub(t *testing.T, raw string) (*Node, string, *fakeHub) {
-	t.Helper()
-	fakeCodexHome(t, raw)
-	trace := t.TempDir()
-	t.Setenv("PERSONA_FAKE_CODEX_TRACE", trace)
-	t.Setenv("PERSONA_FAKE_CODEX_COMPLETE", "1")
-	t.Setenv("PERSONA_FAKE_CODEX_LOOKUP_HOME", "1")
-	n := codexTestNode(t)
-	n.dir = filepath.Join(n.home, ".persona")
-	n.codices = newCodexRegistry()
-	n.codices.scan = func() []codexProcess { return nil }
-	n.codices.checked = func() ([]codexProcess, bool) { return nil, true }
-	fixtureCodexIndex(n.codices)
-	hub := withFakeHub(t, n)
-	if _, err := request(t, n, "node.configure", map[string]any{"machine_id": "box", "manager_id": "assistant"}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(n.stopAllAssistants)
-	return n, trace, hub
-}
 
 func clearOfflineCodexSources(n *Node) {
 	n.codices.mu.Lock()
@@ -62,14 +37,6 @@ func clearOfflineCodexTrace(t *testing.T, trace string) {
 		if err := os.Remove(filepath.Join(trace, entry.Name())); err != nil {
 			t.Fatal(err)
 		}
-	}
-}
-
-func requireNoOfflineCodexFrames(t *testing.T, trace string) {
-	t.Helper()
-	entries, err := os.ReadDir(trace)
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("unexpected native traffic: %v (%v)", entries, err)
 	}
 }
 
@@ -439,24 +406,6 @@ func TestOfflineCodexAssistantColdCompactAfterList(t *testing.T) {
 	}
 	requireOfflineCodexFrame(t, trace, "thread-resume", map[string]string{"threadId": testThread, "cwd": sessionScopePath(cwd)})
 	requireOfflineCodexFrame(t, trace, "thread-compact-start", map[string]string{"threadId": testThread})
-}
-
-func requireOfflineCodexFrame(t *testing.T, trace, method string, want map[string]string) {
-	t.Helper()
-	body, err := os.ReadFile(filepath.Join(trace, method))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var frame struct{ Params map[string]json.RawMessage }
-	if err := json.Unmarshal(body, &frame); err != nil {
-		t.Fatal(err)
-	}
-	for key, value := range want {
-		var got string
-		if err := json.Unmarshal(frame.Params[key], &got); err != nil || got != value {
-			t.Fatalf("%s %s = %q (%v), want %q", method, key, got, err, value)
-		}
-	}
 }
 
 func TestScheduledCodexFirstTurnAfterCatalogChange(t *testing.T) {

@@ -405,10 +405,16 @@ func TestIngestRepairsPre15486SenderNamesAndIsIdempotent(t *testing.T) {
 	}); err != nil || n != 0 {
 		t.Fatalf("repair grp: %d, %v", n, err)
 	}
+	if !e.Store.search.purge.Swap(false) {
+		t.Fatal("removing a duplicate line should purge the old entry")
+	}
 	if n, err := e.Ingest(ctx, named("larksync"), SourceChat{ID: "oc_dm", Name: "Example Carol", Kind: "dm"}, []SourceMessage{
 		{ID: "om_dm", SenderID: "ou_carol", SenderName: "Example Carol", Text: "Direct hello", At: at.Add(40 * time.Second)},
 	}); err != nil || n != 0 {
 		t.Fatalf("repair dm: %d, %v", n, err)
+	}
+	if e.Store.search.purge.Load() {
+		t.Fatal("a sender repair without a deletion should stay incremental")
 	}
 
 	grpText := e.Store.Since("larksync-oc_grp", time.Time{}, 1<<20)

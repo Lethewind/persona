@@ -4,7 +4,8 @@
 // of this app in place, any other site in a new tab. Only http(s) addresses are read, and nothing else in the words is
 // read as Markdown.
 import { Fragment } from "react";
-import { clickLink, linkHref, linkRoute } from "../../lib/links";
+import { linkRoute } from "../../lib/links";
+import { clickLink, linkHref } from "../../lib/link-more";
 import type { CardLinkOptions } from "./card-links";
 import { bareLinkParts, shortLinkLabel } from "./short-links";
 

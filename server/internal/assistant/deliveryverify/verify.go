@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // PRHost is the existing read-only code-host contract.
@@ -488,7 +489,7 @@ func commitChecks(c claims, observations []commitObservation, prs []assistantwir
 			check.Status = assistantwire.DeliveryUnverified
 			check.Reason = ob.reason
 			if check.Reason == "" {
-				check.Reason = nodeFailureReason(ob.err, "commit_unavailable")
+				check.Reason = commitFailureReason(ob.err)
 			}
 			check.Summary = "Claimed commit " + short(ob.claim) + " could not be checked: " + clipError(ob.err.Error())
 			out = append(out, check)
@@ -917,6 +918,25 @@ func repoForPR(pr *assistantwire.DeliveryCheck, repos []repoIdentity) repoIdenti
 		return repos[0]
 	}
 	return repoIdentity{}
+}
+
+// commitFailureReason is why the node could not check a claimed commit. A node that refuses the task checkout says
+// which way (delivery.commit_exists); one from before those codes answers each of them invalid_params, which keeps
+// the catch-all commit_unavailable.
+func commitFailureReason(err error) string {
+	if refusal, ok := errors.AsType[*rpc.Error](err); ok {
+		switch refusal.Code {
+		case repositorywire.DeliveryCheckoutNotAbsolute:
+			return "checkout_not_absolute"
+		case proto.CodeNoFolder:
+			return "checkout_missing"
+		case repositorywire.DeliveryCheckoutOffLimits:
+			return "checkout_off_limits"
+		case proto.CodeNotGit:
+			return "checkout_not_git"
+		}
+	}
+	return nodeFailureReason(err, "commit_unavailable")
 }
 
 func nodeFailureReason(err error, fallback string) string {

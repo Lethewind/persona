@@ -10,6 +10,7 @@ package hub
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"sync"
 	"time"
@@ -162,19 +163,12 @@ type busLosses struct {
 	ended   map[string]time.Time // manager id → when its current connection ended
 }
 
-// lost records that manager id's current bus connection ended at now.
+// lost records that manager id's current bus connection ended, or was cut (busHangUp), at now.
 func (l *busLosses) lost(id string, now time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.ended == nil {
-		l.ended = map[string]time.Time{}
-	}
-	for k, at := range l.ended {
-		if now.Sub(at) >= lostWindow {
-			delete(l.ended, k)
-		}
-	}
-	l.ended[id] = now
+	maps.DeleteFunc(l.ended, func(_ string, at time.Time) bool { return now.Sub(at) >= lostWindow })
+	putEntry(&l.ended, id, now)
 }
 
 // recently says whether now is within lostWindow of this hub's start or of the end of id's last connection here.

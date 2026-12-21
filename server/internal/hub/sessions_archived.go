@@ -65,12 +65,16 @@ func (h *Hub) archivedExactRow(opts sessionlist.Options, sid string) (any, bool)
 func (h *Hub) archivedSearchItems(manager string, allowedMachines []string) []sessionlist.ArchivedItem {
 	sources := make([]sessioncache.ArchiveSource, 0)
 	for _, m := range h.machinesNow() {
-		list, archived := m.keptWhole()
 		mid := m.cfg.ID
-		del := h.deletedAt(mid)
 		sources = append(sources, sessioncache.ArchiveSource{
-			MachineID: mid, Owner: h.machineOwner(mid), Archived: archived, Kept: list,
-			Hidden: func(row proto.Session) bool { return sessionHiddenByDeletion(row, del) },
+			MachineID: mid,
+			Owner:     h.machineOwner(mid),
+			// Read only for a machine in the caller's scope, as before #35646: its rows and its deletion ledger.
+			Rows: func() (archived, kept []proto.Session, hidden func(proto.Session) bool) {
+				list, archived := m.keptWhole()
+				del := h.deletedAt(mid)
+				return archived, list, func(row proto.Session) bool { return sessionHiddenByDeletion(row, del) }
+			},
 		})
 	}
 	rows := sessioncache.CollectArchiveRows(sources, manager, allowedMachines)

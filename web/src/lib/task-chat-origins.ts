@@ -4,7 +4,7 @@
 // no request goes out. A hub that leaves a listed conversation unmarked while online loads them on demand.
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { credentialOwner, subscribeCredentialOwner } from "./api";
-import { needsTaskChatFallback, type TaskChatFallback } from "./conversation-origins";
+import { needsTaskChatFallback, type TaskChatFallback } from "./conversation-origin-reads";
 import { useShownManager } from "./manager-choice";
 import { onDemand } from "./on-demand";
 import { useStore } from "./store";

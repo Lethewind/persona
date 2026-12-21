@@ -29,15 +29,15 @@ internal/ai app-exported-record 6
 internal/ai app-named-primitive 1
 internal/apns app-exported-record 4
 internal/approval app-exported-record 2
-internal/assistant app-exported-record 83
+internal/assistant app-exported-record 77
 internal/assistant app-exported-record ConcernDirection #15068
 internal/assistant app-exported-record ConcernView #15068
 internal/assistant app-exported-record ConcernWord #15068
 internal/assistant app-exported-record InboxFeedback #4512
 internal/assistant app-exported-record InboxProgress #4512
 internal/assistant app-exported-record TaskFollow #15068
-internal/assistant app-lifecycle-write 29
-internal/assistant app-named-primitive 20
+internal/assistant app-lifecycle-write 28
+internal/assistant app-named-primitive 18
 internal/assistant/agentnaming app-exported-record 1
 internal/assistant/agentwait app-exported-record 1
 internal/assistant/archiverecovery app-exported-record 3
@@ -140,8 +140,8 @@ internal/feishubot app-exported-record BotMenu #12964
 internal/herdr app-exported-record 20
 internal/herdrcore app-exported-record 7
 internal/host app-exported-record 12
-internal/hub app-exported-record 26
-internal/hub app-named-primitive 8
+internal/hub app-exported-record 25
+internal/hub app-named-primitive 7
 internal/hubclient app-exported-record 1
 internal/hubedge app-exported-record 3
 internal/i18n app-exported-record 1
@@ -164,7 +164,7 @@ internal/linktray app-exported-record 14
 internal/linktray app-named-primitive 2
 internal/manager app-exported-record 2
 internal/manager app-named-primitive 1
-internal/managerconf app-exported-record 6
+internal/managerconf app-exported-record 7
 internal/managerupdate app-exported-record 7
 internal/mdns app-exported-record 3
 internal/modelhttp app-exported-record 1
@@ -190,10 +190,11 @@ internal/netaddr app-named-primitive 2
 internal/netproxy app-exported-record 1
 internal/netshape app-exported-record 1
 internal/netshape app-named-primitive 1
-internal/node app-exported-record 25
-internal/node app-named-primitive 9
+internal/node app-exported-record 12
+internal/node app-named-primitive 6
 internal/node/netdiag app-exported-record 2
 internal/node/workspace app-exported-record 1
+internal/node/workspace/gitops app-exported-record 11
 internal/nodeclient app-exported-record 13
 internal/nodecmd app-exported-record 1
 internal/nodeupdate app-exported-record 3

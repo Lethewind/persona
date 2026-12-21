@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/sessionhistory"
 	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
+	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -223,7 +224,7 @@ func (n *Node) cursorReadCalls(ctx context.Context, method, id string, params js
 		if err != nil {
 			return nil, err, true
 		}
-		want := cmpOr(p.ItemID, p.ID)
+		want := textfmt.FirstNonEmpty(p.ItemID, p.ID)
 		for _, it := range s.Items() {
 			if it.ID == want {
 				return it, nil, true

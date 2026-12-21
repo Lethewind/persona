@@ -150,7 +150,8 @@ describe("To verify (user_check) visual layering and one-click Pass", () => {
     const passBtn = [...tray.querySelectorAll<HTMLButtonElement>('[data-verify-pass-row="uc-no-ask"] [data-verify-pass-actions] button')].find((b) => b.textContent === t("assistant-tasks.verify_pass"));
     expect(passBtn).toBeTruthy();
     await act(async () => passBtn!.click());
-    expect(calls.some((c) => c.method === "PATCH" && c.url.includes("/todos/uc-no-ask"))).toBe(true);
+    // W2-S5a: one-click Pass PATCH targets the canonical /tasks item twin.
+    expect(calls.some((c) => c.method === "PATCH" && c.url.includes("/tasks/uc-no-ask"))).toBe(true);
   });
 
   it("previews the result before collapsed checks and keeps the decision footer in the drawer", async () => {

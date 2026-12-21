@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/sessionexec"
 )
@@ -38,9 +38,9 @@ const (
 
 func fastCodexDesktopHold(t *testing.T) {
 	t.Helper()
-	poll, grace := codexDesktopHoldPoll, codexDesktopStartGrace
-	codexDesktopHoldPoll, codexDesktopStartGrace = 10*time.Millisecond, time.Minute
-	t.Cleanup(func() { codexDesktopHoldPoll, codexDesktopStartGrace = poll, grace })
+	poll, grace := codexdesktop.HoldPoll, codexdesktop.StartGrace
+	codexdesktop.HoldPoll, codexdesktop.StartGrace = 10*time.Millisecond, time.Minute
+	t.Cleanup(func() { codexdesktop.HoldPoll, codexdesktop.StartGrace = poll, grace })
 }
 
 func turnText(t *testing.T, p map[string]any) string {
@@ -80,7 +80,7 @@ func TestSendCodexDesktopWhileWorkingDeliversOnceAfterTheTurn(t *testing.T) {
 	for range 2 {
 		ctx, queued := sessionexec.WithQueueReceipt(runtimeextras.WithOnceID(t.Context(), "relay-held"))
 		err := n.sendCodexDesktop(ctx, src, "finish the import", nil)
-		if got := n.assistantSendResult("", *queued); err != nil || got["queued"] != true || got["queued_durable"] != nil {
+		if got := n.assistantSendResult("", queued); err != nil || got["queued"] != true || got["queued_durable"] != nil {
 			t.Fatalf("legacy bus hold must be volatile: %v, %v", got, err)
 		}
 	}
@@ -92,25 +92,9 @@ func TestSendCodexDesktopWhileWorkingDeliversOnceAfterTheTurn(t *testing.T) {
 	noTurn(t, bus, 300*time.Millisecond) // and never again
 }
 
-func TestSendCodexDesktopUnavailableNeverHoldsSilently(t *testing.T) {
-	noFakeCodexBus(t)
-	path, _ := appRollout(t, turnStarted)
-	src := codexSource{home: t.TempDir(), thread: newUUID(), path: path}
-	lang := i18n.Lang("ja")
-	ctx, queued := withSendQueued(i18n.With(t.Context(), lang))
-	err := (&Node{}).sendOrHoldCodexDesktop(ctx, src, codexDesktopMessage{text: "hello"})
-	code, data := refusalOf(t, err)
-	if *queued || code != "codex_read_only" || data["delivered"] != deliveredNone {
-		t.Fatalf("unavailable delivery silently held: queued=%t err=%v data=%v", *queued, err, data)
-	}
-	if want := i18n.T(lang, codexDesktopUnavailableKey); err.Error() != want {
-		t.Fatalf("delivery refusal = %q, want %q", err, want)
-	}
-	thread := codexDesktopQueue.thread(src)
-	if len(thread.held) != 0 {
-		t.Fatal("an unavailable delivery retained a message as accepted")
-	}
-}
+// TestSendCodexDesktopUnavailableNeverHoldsSilently moved verbatim by exact
+// name to agentexec/codex/codexdesktop/unavailable_whitebox_test.go (W10-1a5):
+// the zero-Node refusal is driven through the node-free Driver with no bus/CLI.
 
 func TestCodexDesktopWindowsRejectsUnmatchedProfile(t *testing.T) {
 	if runtime.GOOS != "windows" {

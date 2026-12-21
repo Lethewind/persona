@@ -149,8 +149,8 @@ func (h *Hub) openPort(w http.ResponseWriter, r *http.Request, m *Machine) {
 // (docs/extensions/computer-use.md "Live view").
 const screenPort = 5900
 
-// screenPortOf is the port of m's live screen: its Linux desktop's VNC port as its node reported it (#18142,
-// configurable there, 5900 by default), else macOS's Screen Sharing's.
+// screenPortOf is the port of m's live screen: its Linux or Windows desktop's VNC port as its node reported it
+// (configurable there, 5900 by default), else macOS's Screen Sharing's.
 func (h *Hub) screenPortOf(m *Machine) int {
 	if d := h.desktopOf(m); d != nil && d.VNC && d.Port > 0 && d.Port <= 65535 {
 		return d.Port
@@ -162,7 +162,7 @@ func (h *Hub) screenPortOf(m *Machine) int {
 // plugin cua or ego is on for (ego's first-run setup is done over it, #1507). An agent is any row of the manager's
 // list, an archived one too: told apart from the list (Machine.archived, #6836) it allows what it allowed in it.
 func (h *Hub) portAllowed(m *Machine, port int) bool {
-	if port == h.screenPortOf(m) && h.screenAllowed(m) { // the manager's report: cua or ego is on for it, or its Linux VNC answers
+	if port == h.screenPortOf(m) && h.screenAllowed(m) { // the manager's report: cua or ego is on, or its Linux or Windows VNC answers
 		return true
 	}
 	list, archived := m.keptWhole()

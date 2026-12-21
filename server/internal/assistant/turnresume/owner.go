@@ -140,7 +140,7 @@ func (c *Component) recordTurn(ctx context.Context, machine, physicalSession, in
 			}
 		}
 		if !known || !c.host.IsAssistantRow(row) || row.Origin == "meeting" ||
-			proto.AssistantExecutionIdentity(SessionEngineAgent(row), row.SourceKind, row.SourceInstanceID, row.Launcher) == "" {
+			proto.AssistantExecutionIdentity(proto.SessionEngineAgent(row), row.SourceKind, row.SourceInstanceID, row.Launcher) == "" {
 			return
 		}
 		conv, err = c.host.AdoptOrdinary(ctx, machine, physicalSession, row)

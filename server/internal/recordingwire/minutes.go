@@ -2,7 +2,7 @@ package recordingwire
 
 import "time"
 
-// MinutesItem is a decision or an open question; At is seconds from the recording's start (a segment's start, or the
+// MinutesItem is an open question; At is seconds from the recording's start (a segment's start, or the
 // photo's/artifact's time when it cites one).
 type MinutesItem struct {
 	Text     string  `json:"text"`
@@ -11,7 +11,7 @@ type MinutesItem struct {
 	Artifact int     `json:"artifact,omitempty"`
 }
 
-// MinutesPoint is a point discussed; Who only when the transcript or the calendar names the person.
+// MinutesPoint is a point or decision. Who only when the transcript or the calendar names the person.
 type MinutesPoint struct {
 	Text     string  `json:"text"`
 	At       float64 `json:"at"`
@@ -56,7 +56,7 @@ type Minutes struct {
 	Where       string          `json:"where,omitempty"`
 	Attendees   []string        `json:"attendees,omitempty"`
 	Points      []MinutesPoint  `json:"points,omitempty"`
-	Decisions   []MinutesItem   `json:"decisions,omitempty"`
+	Decisions   []MinutesPoint  `json:"decisions,omitempty"`
 	Actions     []MinutesAction `json:"actions,omitempty"`
 	Open        []MinutesItem   `json:"open,omitempty"`
 	// Overview is the same minutes as one summary card (#6563, minutes_overview.go): only when every point and

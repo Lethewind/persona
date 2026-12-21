@@ -668,7 +668,16 @@ internal fun ChatLineContent(
         }
         is ChatLine.Extra -> {
             val round = line.payload as? persona.core.domain.tasks.BackgroundRound
+            val unifiedGroup = line.payload as? persona.core.domain.tasks.UnifiedBackgroundGroup
+            val serverBackground = line.payload as? persona.core.domain.tasks.UnifiedFoldMember.ServerFold
             when {
+                unifiedGroup != null -> UnifiedBackgroundGroupLine(unifiedGroup, onToggle)
+                serverBackground != null -> ServerBackgroundFoldLine(
+                    member = serverBackground,
+                    loading = serverBackground.id in folding,
+                    error = foldErrors[serverBackground.id],
+                    onExpand = { onFold(serverBackground.foldItem) },
+                )
                 round != null && supervisionActivity != null ->
                     SupervisionActivityHeader(supervisionActivity, summary = round.summary, onToggle = { onToggle(round.id) })
                 round != null -> BackgroundRoundLine(round, onToggle)
@@ -797,7 +806,7 @@ internal fun AssistantFoldLine(label: String, open: Boolean, modifier: Modifier 
 }
 
 @Composable
-private fun FoldLoadErrorRow(message: String, onRetry: () -> Unit) {
+internal fun FoldLoadErrorRow(message: String, onRetry: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.xs),
         verticalAlignment = Alignment.CenterVertically,

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
@@ -116,9 +118,9 @@ func TestStartHerdrPaneNotFoundRecoveryFailureRefusesActionably(t *testing.T) {
 // server.stop but still retries the start against the recovered server.
 func TestStartHerdrPaneNotFoundCooldownSharesRecycle(t *testing.T) {
 	n, f, sends := scriptHerdrPaneNotFoundStart(t)
-	n.hstart.mu.Lock()
-	n.hstart.lastRecycle = time.Now().UTC()
-	n.hstart.mu.Unlock()
+	n.hstart.Lock()
+	n.hstart.MarkRecycle(time.Now().UTC())
+	n.hstart.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var secondSend atomic.Bool

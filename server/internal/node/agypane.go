@@ -7,19 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec/agy/panebind"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/agysubagent"
 	"github.com/nwverse/persona/server/internal/node/agyswarm"
 	"github.com/nwverse/persona/server/internal/node/secgate"
@@ -50,8 +46,6 @@ type agyParentSubagentInfo struct {
 	hasInvoke bool
 	children  map[string]bool
 }
-
-var agyEmbeddedUUIDRe = lazyre.New(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
 
 func (n *Node) agyBindEnv(rootFor func(string) string) panebind.Env {
 	return panebind.NewEnv(
@@ -499,40 +493,11 @@ func (n *Node) agyRecordWatchBaseline(id, history string, hashes map[int][32]byt
 	})
 }
 
-type agyPaneFiles struct {
-	source                                             string
-	primary, full, receipts, notices, steered, retries os.FileInfo
-	unverifiedAppend                                   bool
-	screen                                             int // the version of the screen errors read in (agyScreenErrors)
-}
-
 func sameAgyFile(a, b os.FileInfo) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
 	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime() == b.ModTime()
-}
-
-func agyStepsHistory(conversation string) agyHistory {
-	return *newAgyHistory().SetToken("agy-pane:" + conversation + ":steps:context-resources-v3:lazy-media:checkpoints:wakes:file-links:full-text:tool-headers:projection-v2")
-}
-
-func (n *Node) agyReadLock(conversation string) *sync.Mutex {
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(conversation))
-	return &n.agyReadLocks[h.Sum32()%uint32(len(n.agyReadLocks))]
-}
-
-// agyOwnSteps copies a fold's steps for the caller to keep and change: the fold stays the transcript's parse, for the
-// next read to go on from, which can replace steps in place (a late arrival, a rewind, a running step that finished).
-// agyRead restores a truncated reply's full text into its copy (restoreAgyFullText), dropping restored fields from
-// TruncatedFields in place, so each step's list is copied too.
-func agyOwnSteps(steps []agyStep) []agyStep {
-	own := slices.Clone(steps)
-	for i := range own {
-		own[i].SetTruncatedFields(slices.Clone(own[i].TruncatedFields()))
-	}
-	return own
 }
 
 type agyPageParams struct {
@@ -584,11 +549,11 @@ func agyHistoryWithOutputFullSizes(h agyHistory, root *os.Root, items []proto.It
 }
 
 func agyIndex(items []proto.Item, seq int) int {
-	return sort.Search(len(items), func(i int) bool { return items[i].Seq >= seq })
+	return panebind.Index(items, seq)
 }
 
 func agyAfter(items []proto.Item, seq int) int {
-	return sort.Search(len(items), func(i int) bool { return items[i].Seq > seq })
+	return panebind.After(items, seq)
 }
 
 func agyHistoryAfter(h agyHistory, since int) (items []proto.Item, span transcript.Span, more bool) {
@@ -607,7 +572,7 @@ func agyHistoryAfter(h agyHistory, since int) (items []proto.Item, span transcri
 }
 
 func agyUserInput(it proto.Item) bool {
-	return it.Role == "user" && (it.Kind == proto.KindText || (it.Kind == proto.KindImage && it.ToolUseID == ""))
+	return panebind.UserInput(it)
 }
 
 func agyHistoryToolUses(h agyHistory) map[string]proto.Item {
@@ -621,10 +586,6 @@ func agyHistoryToolUses(h agyHistory) map[string]proto.Item {
 		}
 	}
 	return uses
-}
-
-func agyHistoryPage(h agyHistory, p agyPageParams) any {
-	return agyHistoryPageWith(h, p, "", nil)
 }
 
 func agyHistoryPageWith(h agyHistory, p agyPageParams, id string, tv *toolViewTracker) any {
@@ -1213,59 +1174,10 @@ func (n *Node) pollAgyPane(w *watch) {
 	}
 }
 
-const (
-	agyInlineBindMaxItems  = 8
-	agyInlineBindMaxBytes  = 32 << 10
-	agyInitialTailMaxItems = 64
-	agyInitialTailMaxBytes = 64 << 10
-)
-
-func agyTailWithinBudget(items []proto.Item) bool {
-	if len(items) == 0 || len(items) > agyInitialTailMaxItems {
-		return false
-	}
-	total := 0
-	for _, it := range items {
-		total += itemSize(transcript.LightItem(it))
-		if total > agyInitialTailMaxBytes {
-			return false
-		}
-	}
-	return true
-}
-
 func agyLastTurnItems(items []proto.Item) []proto.Item {
-	if len(items) == 0 {
-		return nil
-	}
-	start := -1
-	for i := len(items) - 1; i >= 0; i-- {
-		if agyUserInput(items[i]) {
-			start = agyIndex(items, items[i].Seq)
-			break
-		}
-	}
-	if start < 0 {
-		start = agyIndex(items, items[len(items)-1].Seq)
-	}
-	tail := items[start:]
-	if agyTailWithinBudget(tail) {
-		return tail
-	}
-	tipStart := agyIndex(items, items[len(items)-1].Seq)
-	return items[tipStart:]
+	return panebind.LastTurnItems(items, func(it proto.Item) int { return itemSize(transcript.LightItem(it)) })
 }
 
 func agyCanInlineInitialBind(items []proto.Item) bool {
-	if len(items) == 0 || len(items) > agyInlineBindMaxItems {
-		return false
-	}
-	total := 0
-	for _, it := range items {
-		total += itemSize(transcript.LightItem(it))
-		if total > agyInlineBindMaxBytes {
-			return false
-		}
-	}
-	return true
+	return panebind.CanInlineInitialBind(items, func(it proto.Item) int { return itemSize(transcript.LightItem(it)) })
 }

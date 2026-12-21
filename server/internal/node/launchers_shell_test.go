@@ -1,38 +1,21 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// asBash runs script the way the node does where the login shell is bash (`bash -ic`), with defs as the ~/.bashrc,
-// in asNode's minimal environment (without fixedBins).
-func asBash(t *testing.T, defs, script string) string {
-	t.Helper()
-	return asBashIn(t, t.TempDir(), defs, script)
-}
-
 func TestLauncherScanTimeoutDiscardsIncompleteFramesAndBoundsChildOutput(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses Unix shell process groups")
-	}
-	if _, err := exec.LookPath("zsh"); err != nil {
-		t.Skip("no zsh")
-	}
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("ZDOTDIR", home)
-	t.Setenv("SHELL", "/bin/zsh")
+	home := zshHome(t)
 	const hang = "exec /bin/sh -c '/bin/sleep 8 & wait'"
 	for name, rc := range map[string]string{
 		"startup":       "echo 'Welcome back'\n" + hang,
@@ -55,23 +38,26 @@ func TestLauncherScanTimeoutDiscardsIncompleteFramesAndBoundsChildOutput(t *test
 	}
 }
 
+// The list's login shell carries PERSONA_LAUNCHER_SCAN=1, so an rc file can skip what the list does not read.
+func TestLauncherScanShellCarriesTheScanMarker(t *testing.T) {
+	home := zshHome(t)
+	writeFile(t, filepath.Join(home, ".zshrc"), "[[ $PERSONA_LAUNCHER_SCAN == 1 ]] && alias scanmarked='claude --model opus'\n")
+	out, err := scanLaunchersFunc(t.Context())
+	if list, _, _, _, _ := mergeLaunchersWithAgyEnv(string(out)); err != nil || !slices.ContainsFunc(list, func(l proto.Launcher) bool {
+		return l.Name == "scanmarked"
+	}) {
+		t.Fatalf("scan = %v, %v; want the alias only a shell with PERSONA_LAUNCHER_SCAN=1 defines", list, err)
+	}
+}
+
 func TestConcurrentLaunchersShareFailedShellScan(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses a Unix shell fixture")
-	}
-	if _, err := exec.LookPath("zsh"); err != nil {
-		t.Skip("no zsh")
-	}
+	home := zshHome(t)
 	refreshFinished := func() bool {
 		launcherCache.Lock()
 		defer launcherCache.Unlock()
 		return !launcherCache.fetching
 	}
 	waitFor(t, "previous background launcher refresh", refreshFinished)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("ZDOTDIR", home)
-	t.Setenv("SHELL", "/bin/zsh")
 	stale := []proto.Launcher{{Name: "stale"}}
 	launcherCache.Lock()
 	oldAt, oldList, oldCodex, oldSettings, oldScripts := launcherCache.at, launcherCache.list, launcherCache.codex, launcherCache.settings, launcherCache.scripts
@@ -217,26 +203,6 @@ func TestFreshLauncherCacheDoesNotJoinShellScan(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("fresh cache read waited for the in-flight scan")
 	}
-}
-
-// asBashIn is asBash with dir as the HOME, for a test that puts something in it first.
-func asBashIn(t *testing.T, dir, defs, script string) string {
-	t.Helper()
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Skip("no bash")
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".bashrc"), []byte(defs), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	script = strings.ReplaceAll(script, fixedBins, "")
-	cmd := exec.CommandContext(context.Background(), bash, "-ic", script)
-	cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin", "USER=tester", "TERM=dumb"}
-	out, err := cmd.Output()
-	if err != nil && len(out) == 0 {
-		t.Fatalf("bash: %v", err)
-	}
-	return string(out)
 }
 
 // A machine whose login shell is bash lists the launchers in its ~/.bashrc: the same aliases as in a ~/.zshrc give

@@ -10,7 +10,9 @@ import { PhoneIconButton } from '../design/PhoneStyle';
 import { tr } from '../design/Strings';
 import { Symbols } from '../design/Symbols';
 import { Tokens } from '../design/Tokens';
+import { planMemoryTrim } from '../core/RuntimeMemoryBudget';
 import { nativeEnvironment } from '../platform/NativeEnvironment';
+import { nativeMemoryOptimizer } from '../platform/NativeMemoryOptimizer';
 import { MarkdownText } from './MarkdownText';
 
 @ComponentV2
@@ -27,8 +29,24 @@ export struct ReviewDocument {
   private source: string = '';
   private ranges: ReviewMarkdownRange[] = [];
   private documents: ConversationMarkdownCache = new ConversationMarkdownCache();
+  private detachMemoryTrim: (() => void) | undefined = undefined;
 
-  aboutToAppear(): void { this.detailChanged(); }
+  aboutToAppear(): void {
+    this.detailChanged();
+    if (!this.detachMemoryTrim) {
+      this.detachMemoryTrim = nativeMemoryOptimizer.addTrimListener((level: number): void => {
+        const plan = planMemoryTrim(level, nativeEnvironment.activePaneCount, true);
+        this.documents.trimToBudget(plan.markdownDocMaxEntries, plan.markdownDocMaxChars);
+      });
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.detachMemoryTrim) {
+      this.detachMemoryTrim();
+      this.detachMemoryTrim = undefined;
+    }
+  }
 
   @Monitor('detail') private detailChanged(): void {
     const review = this.detail.review, changedShare = review.id !== this.snapshotId;
@@ -37,7 +55,7 @@ export struct ReviewDocument {
       this.snapshotId = review.id;
       this.source = review.markdown;
       this.ranges = indexReviewMarkdown(this.source);
-      this.documents = new ConversationMarkdownCache();
+      this.documents.clear();
       this.pageCount = this.ranges.length;
       this.pageIndex = changedShare ? 0 : Math.min(this.pageIndex, this.pageCount - 1);
     }

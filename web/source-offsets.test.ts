@@ -77,4 +77,22 @@ describe("source-offsets", () => {
       scripts: { "App-P3jYeJwi.js": [0, 0, 2, -1, 4, 1, 5, -1] },
     });
   });
+
+  it("writes each script with its map for the upload only when asked, and still drops the maps from the bundle", () => {
+    dir = mkdtempSync(join(tmpdir(), "source-maps-"));
+    const maps = join(dir, "maps");
+    const plugin = sourceOffsets(undefined, maps);
+    expect((plugin.config as () => unknown)()).toEqual({ build: { sourcemap: "hidden" } });
+    const b: Record<string, unknown> = {
+      "assets/App-P3jYeJwi.js": { type: "chunk", fileName: "assets/App-P3jYeJwi.js", code: "abc", map: { sources: [], mappings: "" } },
+      "assets/App-P3jYeJwi.js.map": { type: "asset", fileName: "assets/App-P3jYeJwi.js.map", source: '{"version":3}' },
+      "assets/plain-AbCdEfGh.js": { type: "chunk", fileName: "assets/plain-AbCdEfGh.js", code: "x", map: null },
+    };
+    (plugin.configResolved as (c: unknown) => void)({ root: "/repo/web", build: { outDir: "dist" } });
+    (plugin.generateBundle as { handler: (o: unknown, b: unknown) => void }).handler({}, b);
+    expect(Object.keys(b).sort()).toEqual(["assets/App-P3jYeJwi.js", "assets/plain-AbCdEfGh.js"]);
+    expect(readFileSync(join(maps, "assets/App-P3jYeJwi.js"), "utf8")).toBe("abc");
+    expect(readFileSync(join(maps, "assets/App-P3jYeJwi.js.map"), "utf8")).toBe('{"version":3}');
+    expect(() => readFileSync(join(maps, "assets/plain-AbCdEfGh.js"))).toThrow();
+  });
 });

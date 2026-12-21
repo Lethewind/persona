@@ -88,7 +88,7 @@ func (sc *Schedule) commitDue(ctx context.Context, store admissionStore, batch d
 	sc.tasksRev = revs[TasksKey]
 	sc.acceptTasks(batch.tasks)
 	if runs != nil {
-		sc.Runs, sc.persistedRuns, sc.runsRev = runs, cloneRuns(runs), revs[RunsKey]
+		sc.Runs, sc.persistedRuns, sc.persistedRunsLoaded, sc.runsRev = runs, cloneRuns(runs), true, revs[RunsKey]
 	}
 	return nil
 }

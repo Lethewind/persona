@@ -56,7 +56,7 @@ func launchSpaceSubagent(t *testing.T, s *Service, st *memA2AStore, cfg assistan
 		task, err = decodeA2A(st.A2AGet(t.Context(), view.ID))
 		return err == nil && task != nil && task.Launch != nil && !task.Launch.Pending
 	})
-	return view.ID, task.target()
+	return view.ID, task.Target()
 }
 
 // Space conversations participate in A2A with parity and may launch subagents under <space>/work/:

@@ -61,21 +61,15 @@ func TestWeeklyReviewSkipsHealthInTheKnowledgeBase(test *testing.T) {
 			test.Fatal(name)
 		}
 		chat.Tags = tags
-		if err := store.PutChat(chat); err != nil {
-			test.Fatal(err)
-		}
+		requireNoError(test, store.PutChat(chat))
 	}
 	for _, project := range []*kb.Project{
 		{Slug: "billing", Name: "Billing", Status: "active"},
 		{Slug: "checkup", Name: "Checkup", Status: "active", Tagging: kb.Tagging{Tags: []string{"health"}}},
 		{Slug: "records", Name: "Records", Status: "active", Chats: []string{"example-clinic"}},
 	} {
-		if err := store.PutProject(project); err != nil {
-			test.Fatal(err)
-		}
-		if err := store.AppendLog(project.Slug, from, "doc", project.Name); err != nil {
-			test.Fatal(err)
-		}
+		requireNoError(test, store.PutProject(project))
+		requireNoError(test, store.AppendLog(project.Slug, from, "doc", project.Name))
 	}
 	chats := read(test, host, wire.ActivityReadParamsChatDays, from, to).Days
 	projects := read(test, host, wire.ActivityReadParamsProjectActivity, from, to).Projects
@@ -104,9 +98,7 @@ func TestChatDaysWindowTagsAndJSONBudget(t *testing.T) {
 		t.Fatal("missing test chat")
 	}
 	clinic.Tags = []string{" HEALTH "}
-	if err := store.PutChat(clinic); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, store.PutChat(clinic))
 	got := read(t, host, wire.ActivityReadParamsChatDays, from, to)
 	if len(got.Days) != 2 || got.Days[0].Kind != wire.ActivityChatKindChat || got.Days[1].Kind != wire.ActivityChatKindMail {
 		t.Fatalf("chat/mail: %+v", got)
@@ -135,9 +127,7 @@ func TestLiveProjectsExcludeLinkedSensitiveItems(t *testing.T) {
 	to := from.Add(4 * time.Hour)
 	store := host.engine.Store
 	for _, item := range []*kb.Item{{Kind: kb.KindDoc, ID: "medical", Category: "health"}, {Kind: kb.KindDoc, ID: "account", Category: "finance"}, {Kind: kb.KindDoc, ID: "marked", Sensitive: true}} {
-		if err := store.PutItem(item); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, store.PutItem(item))
 	}
 	for _, project := range []*kb.Project{
 		{Slug: "visible", Name: "Visible", Status: "active"},
@@ -146,13 +136,9 @@ func TestLiveProjectsExcludeLinkedSensitiveItems(t *testing.T) {
 		{Slug: "finance", Name: "Hidden", Status: "active", Items: []string{"docs/account"}},
 		{Slug: "marked", Name: "Hidden", Status: "active", Items: []string{"docs/marked"}},
 	} {
-		if err := store.PutProject(project); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, store.PutProject(project))
 		for _, at := range []time.Time{from.Add(-time.Minute), from, to} {
-			if err := store.AppendLog(project.Slug, at, "doc", project.Name); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, store.AppendLog(project.Slug, at, "doc", project.Name))
 		}
 	}
 	got := read(t, host, wire.ActivityReadParamsProjectActivity, from, to)
@@ -160,18 +146,14 @@ func TestLiveProjectsExcludeLinkedSensitiveItems(t *testing.T) {
 		t.Fatalf("visible projects: %+v", got)
 	}
 	for index := range maxProjects {
-		if err := store.AppendLog("visible", from.Add(time.Duration(index+1)*time.Minute), "doc", fmt.Sprint(index)); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, store.AppendLog("visible", from.Add(time.Duration(index+1)*time.Minute), "doc", fmt.Sprint(index)))
 	}
 	got = read(t, host, wire.ActivityReadParamsProjectActivity, from, to)
 	if len(got.Projects) != maxProjects || !got.Truncated {
 		t.Fatalf("projects %d, truncated %v", len(got.Projects), got.Truncated)
 	}
 	for index := range 200 {
-		if err := store.AppendLog("visible", to.Add(time.Duration(index)*time.Minute), "doc", "later"); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, store.AppendLog("visible", to.Add(time.Duration(index)*time.Minute), "doc", "later"))
 	}
 	got = read(t, host, wire.ActivityReadParamsProjectActivity, from, to)
 	if len(got.Projects) != 0 || !got.Truncated {
@@ -183,21 +165,18 @@ func TestStructuredMinutesOnly(t *testing.T) {
 	host := newHost(t)
 	from := time.Now().UTC().Truncate(24 * time.Hour).Add(-12 * time.Hour)
 	to := from.Add(time.Hour)
-	if err := host.engine.Store.PutItem(&kb.Item{Kind: kb.KindEvent, ID: "clinic", Category: "health", Title: "Excluded", At: from}); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, host.engine.Store.PutItem(&kb.Item{Kind: kb.KindEvent, ID: "clinic", Category: "health", Title: "Excluded", At: from}))
 	put := func(index int, at time.Time, private bool) {
 		t.Helper()
 		write := kb.RecordingWrite{ID: recordingwire.ID(fmt.Sprintf("%08d-1234-4123-8123-123456789abc", index)), StartedAt: at, EndedAt: at.Add(time.Minute),
 			Transcript: []kbwire.RecordingSegment{{End: 30, Text: "excluded transcript"}},
 			Minutes: &recordingwire.RecordingWriteMinutes{Title: fmt.Sprint("Review ", index), Markdown: "excluded notes", Attendees: []string{"excluded attendee"},
-				Points: []recordingwire.MinutesPoint{{Text: "Point"}}, Decisions: []recordingwire.MinutesItem{{Text: "Decision"}}, Actions: []recordingwire.MinutesAction{{ID: "a", What: "Action"}}}}
+				Points: []recordingwire.MinutesPoint{{Text: "Point"}}, Decisions: []recordingwire.MinutesPoint{{Text: "Decision"}}, Actions: []recordingwire.MinutesAction{{ID: "a", What: "Action"}}}}
 		if private {
 			write.Meeting = &recordingwire.RecordingWriteMeeting{Kind: recordingwire.CalendarEvents, ID: "clinic"}
 		}
-		if _, err := host.engine.PutExtensionRecording(write, "example", time.Now()); err != nil {
-			t.Fatal(err)
-		}
+		_, err := host.engine.PutExtensionRecording(write, "example", time.Now())
+		requireNoError(t, err)
 	}
 	put(1, from, false)
 	put(2, from.Add(time.Minute), true)
@@ -214,5 +193,33 @@ func TestStructuredMinutesOnly(t *testing.T) {
 	got = read(t, host, wire.ActivityReadParamsMeetingMinutes, from, to)
 	if !got.Truncated || len(got.Meetings) != maxMeetings || got.Meetings[0].Title != "Review 5" {
 		t.Fatalf("meeting cap: %+v", got)
+	}
+}
+
+func requireNoError(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMeetingsRequireClock(t *testing.T) {
+	e := newHost(t).engine
+	at := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	for i, title := range []string{"Date only", "Timed"} {
+		write := kb.RecordingWrite{
+			ID:        recordingwire.ID(fmt.Sprintf("%08d-1234-4123-8123-123456789abc", i)),
+			StartedAt: at,
+			Minutes:   &recordingwire.RecordingWriteMinutes{Title: title, Markdown: title},
+		}
+		if title == "Timed" {
+			write.EndedAt = at.Add(27 * time.Minute)
+		}
+		_, err := e.PutExtensionRecording(write, "example", at)
+		requireNoError(t, err)
+	}
+	got, more, err := Meetings(e.Store, at, at.Add(27*time.Minute), 10)
+	if err != nil || more || len(got) != 1 || got[0].Title != "Timed" || !got[0].At.Equal(at) {
+		t.Fatalf("midnight window: %+v, more=%v, err=%v", got, more, err)
 	}
 }

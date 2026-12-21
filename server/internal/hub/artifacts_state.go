@@ -2,7 +2,6 @@ package hub
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -38,16 +37,17 @@ const (
 	artifactOwnerClaimTTL   = 60 * time.Second
 	hdrArtifactServedOrigin = "X-Persona-Artifact-Origin"     // the publishing origin an entry hub received a request on
 	hdrArtifactAppOrigin    = "X-Persona-Artifact-App-Origin" // the entry hub's web app origin, for the sign-in redirect
-	artifactStateMaxBody    = 300 << 10
-	artifactStateBatchMax   = 50
+	artifactStateMaxBody    = artifactrules.StateMaxBody
+	artifactStateBatchMax   = artifactrules.StateBatchMax
 
 	// The guest-append scope's own caps (#27556; docs/server/web-publishing.md "Guest entries"): an entry's compacted
 	// JSON, an append's request body, and a page's entries and their bytes. Guest bytes also count toward the owner's
-	// and the hub's totals (artifacts.limits.max_state_bytes_per_owner, max_state_total_hub_bytes).
-	artifactGuestAppendMaxValue = 4 << 10
-	artifactGuestAppendMaxBody  = 16 << 10
-	artifactGuestAppendMaxKeys  = 1000
-	artifactGuestAppendMaxBytes = 1 << 20
+	// and the hub's totals (artifacts.limits.max_state_bytes_per_owner, max_state_total_hub_bytes). The canonical
+	// constants live in artifactrules; these aliases keep the root call sites and tests naming the root values.
+	artifactGuestAppendMaxValue = artifactrules.GuestAppendMaxValue
+	artifactGuestAppendMaxBody  = artifactrules.GuestAppendMaxBody
+	artifactGuestAppendMaxKeys  = artifactrules.GuestAppendMaxKeys
+	artifactGuestAppendMaxBytes = artifactrules.GuestAppendMaxBytes
 )
 
 // --- Responses ------------------------------------------------------------------------------------------------------
@@ -75,32 +75,20 @@ func (h *Hub) artifactStateUnavailable(w http.ResponseWriter, r *http.Request) {
 
 func (h *Hub) writeArtifactStateErr(w http.ResponseWriter, r *http.Request, err error, page bool) {
 	var conflict *db.ArtifactStateConflictError
-	switch {
-	case errors.As(err, &conflict):
+	if errors.As(err, &conflict) {
 		var cur any
 		if conflict.Current != nil {
-			cur = artifactStateItemOf(*conflict.Current, !page)
+			cur = artifactrules.StateItemOf(*conflict.Current, !page)
 		}
 		h.artifactStateErr(w, r, http.StatusConflict, "CONFLICT", map[string]any{"current": cur})
-	case errors.Is(err, db.ErrArtifactNotFound):
-		h.artifactStateErr(w, r, http.StatusNotFound, "NOT_FOUND", nil)
-	case errors.Is(err, db.ErrArtifactStateLocked):
-		h.artifactStateErr(w, r, http.StatusForbidden, "STATE_LOCKED", nil)
-	case errors.Is(err, db.ErrArtifactStateQuotaExceeded):
-		h.artifactStateErr(w, r, http.StatusConflict, "QUOTA_EXCEEDED", nil)
-	case errors.Is(err, db.ErrArtifactStateValueTooLarge):
-		h.artifactStateErr(w, r, http.StatusRequestEntityTooLarge, "VALUE_TOO_LARGE", nil)
-	case errors.Is(err, db.ErrArtifactStateInvalidKey), errors.Is(err, db.ErrArtifactStateInvalidScope):
-		h.artifactStateErr(w, r, http.StatusBadRequest, "INVALID_KEY", nil)
-	case errors.Is(err, db.ErrArtifactStateInvalidValue):
-		h.artifactStateErr(w, r, http.StatusBadRequest, "INVALID_VALUE", nil)
-	case errors.Is(err, db.ErrArtifactStateAppendOnly):
-		h.artifactStateErr(w, r, http.StatusForbidden, "APPEND_ONLY", nil)
-	case errors.Is(err, db.ErrArtifactGuestAppendDisabled):
-		h.artifactStateErr(w, r, http.StatusForbidden, "GUEST_APPEND_DISABLED", nil)
-	default:
-		h.artifactStateUnavailable(w, r)
+		return
 	}
+	status, code := artifactrules.StateErrorVerdict(err)
+	if code == "UNAVAILABLE" {
+		h.artifactStateUnavailable(w, r)
+		return
+	}
+	h.artifactStateErr(w, r, status, code, nil)
 }
 
 // --- Who is asking ----------------------------------------------------------------------------------------------------
@@ -120,25 +108,10 @@ func (h *Hub) artifactServedOrigin(r *http.Request) string {
 }
 
 // artifactWriteOriginOK is the CSRF check of every write: its Origin is the publishing origin the request came to,
-// or this hub's publishing origin or one of its aliases. The Host is not used: an entry hub rewrites it.
+// or this hub's publishing origin or one of its aliases. The Host is not used: an entry hub rewrites it. The pure
+// verdict lives in artifactrules.WriteOriginAllowed.
 func (h *Hub) artifactWriteOriginOK(r *http.Request, served string) bool {
-	raw := r.Header.Get("Origin")
-	if raw == "" || raw == "null" || len(r.Header.Values("Origin")) != 1 {
-		return false
-	}
-	o, err := canonicalArtifactOrigin(raw)
-	if err != nil || o == "" {
-		return false
-	}
-	if o == served || o == h.artifactsOrigin() {
-		return true
-	}
-	for _, alias := range h.localArtifactsAliasOrigins() {
-		if o == alias {
-			return true
-		}
-	}
-	return false
+	return artifactrules.WriteOriginAllowed(r.Header.Values("Origin"), served, h.artifactsOrigin(), h.localArtifactsAliasOrigins())
 }
 
 func (h *Hub) artifactAnonymousKeys(r *http.Request, tokenHash string) []artifactrules.RateKey {
@@ -222,49 +195,12 @@ func (h *Hub) resolveArtifactStateCaller(w http.ResponseWriter, r *http.Request,
 	return caller, true
 }
 
-// artifactStateItemDTO is one stored value as the page and the owner's apps see it; updated_by only for the owner.
-// A guest-append entry also says who added it (by: "owner" or "guest"), which a page cannot forge.
-type artifactStateItemDTO struct {
-	Key       string          `json:"key"`
-	Scope     string          `json:"scope"`
-	Value     json.RawMessage `json:"value,omitempty"`
-	Rev       int64           `json:"rev"`
-	Bytes     int             `json:"bytes"`
-	UpdatedAt time.Time       `json:"updated_at"`
-	UpdatedBy string          `json:"updated_by,omitempty"`
-	By        string          `json:"by,omitempty"`
-}
+// artifactStateItemDTO/artifactStateListDTO are the wire projections; their pure construction lives in
+// artifactrules (StateItemOf/StateListOf). The aliases keep the owner-panel response embedding and map types
+// unchanged and add no exported record to the root ratchet.
+type artifactStateItemDTO = artifactrules.StateItemDTO
 
-func artifactStateItemOf(it db.ArtifactStateItem, withWriter bool) artifactStateItemDTO {
-	dto := artifactStateItemDTO{Key: it.Key, Scope: it.Scope, Value: it.Value, Rev: it.Revision, Bytes: it.Bytes, UpdatedAt: it.UpdatedAt.UTC()}
-	if withWriter {
-		dto.UpdatedBy = it.UpdatedBy
-	}
-	if it.Scope == db.ArtifactStateGuestAppend {
-		dto.By = "owner"
-		if it.UpdatedBy == db.ArtifactStateByGuest {
-			dto.By = "guest"
-		}
-	}
-	return dto
-}
-
-type artifactStateListDTO struct {
-	Items      []artifactStateItemDTO `json:"items"`
-	NextCursor *string                `json:"next_cursor"`
-}
-
-func artifactStateListOf(page db.ArtifactStateListPage, withWriter bool) artifactStateListDTO {
-	out := artifactStateListDTO{Items: make([]artifactStateItemDTO, 0, len(page.Items))}
-	for _, it := range page.Items {
-		out.Items = append(out.Items, artifactStateItemOf(it, withWriter))
-	}
-	if page.NextCursor != "" {
-		c := base64.RawURLEncoding.EncodeToString([]byte(page.NextCursor))
-		out.NextCursor = &c
-	}
-	return out
-}
+type artifactStateListDTO = artifactrules.StateListDTO
 
 // --- Routes ---------------------------------------------------------------------------------------------------------
 
@@ -373,7 +309,7 @@ func (h *Hub) serveArtifactState(w http.ResponseWriter, r *http.Request, isPrevi
 			h.writeArtifactStateErr(w, r, err, true)
 			return
 		}
-		artifactrules.WriteStateJSON(w, r, http.StatusOK, artifactStateListOf(page, false))
+		artifactrules.WriteStateJSON(w, r, http.StatusOK, artifactrules.StateListOf(page, false))
 	case "batch-get":
 		var in struct {
 			Keys []string `json:"keys"`
@@ -395,7 +331,7 @@ func (h *Hub) serveArtifactState(w http.ResponseWriter, r *http.Request, isPrevi
 		}
 		out := make(map[string]artifactStateItemDTO, len(items))
 		for k, it := range items {
-			out[k] = artifactStateItemOf(it, false)
+			out[k] = artifactrules.StateItemOf(it, false)
 		}
 		artifactrules.WriteStateJSON(w, r, http.StatusOK, map[string]any{"items": out})
 	case "item":
@@ -460,7 +396,7 @@ func (h *Hub) serveArtifactStateItem(ctx context.Context, w http.ResponseWriter,
 			return
 		}
 		w.Header().Set("ETag", `"`+strconv.FormatInt(it.Revision, 10)+`"`)
-		artifactrules.WriteStateJSON(w, r, http.StatusOK, artifactStateItemOf(it, false))
+		artifactrules.WriteStateJSON(w, r, http.StatusOK, artifactrules.StateItemOf(it, false))
 	case http.MethodPut:
 		if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
 			h.artifactStateErr(w, r, http.StatusBadRequest, "INVALID_VALUE", nil)
@@ -497,7 +433,7 @@ func (h *Hub) serveArtifactStateItem(ctx context.Context, w http.ResponseWriter,
 			return
 		}
 		w.Header().Set("ETag", `"`+strconv.FormatInt(it.Revision, 10)+`"`)
-		artifactrules.WriteStateJSON(w, r, http.StatusOK, artifactStateItemOf(it, false))
+		artifactrules.WriteStateJSON(w, r, http.StatusOK, artifactrules.StateItemOf(it, false))
 	case http.MethodDelete:
 		del := db.ArtifactStateDelete{Scope: scope, Key: key, IfMatch: ifMatch, By: db.ArtifactStateByOwnerPage, Now: now}
 		var deleted bool

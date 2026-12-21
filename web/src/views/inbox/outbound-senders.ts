@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, enc, onCredentialChange } from "../../lib/api";
-import { isDone, itemPath, type InboxItem } from "../../lib/inbox";
+import { isDone, type InboxItem } from "../../lib/inbox";
+import { itemPath } from "../../lib/inbox-more";
 import { itemHeaders, MANAGER_HEADER, onDefaultManager, otherManager, withManager } from "../../lib/manager-choice";
 import type { SenderOption } from "../../lib/types";
 

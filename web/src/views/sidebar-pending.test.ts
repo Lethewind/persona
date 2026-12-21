@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AnsweredCard } from "../lib/store";
 import type { Interaction, Session } from "../lib/types";
-import { sidebarPending } from "./sidebar-pending";
+import { sidebarPending } from "./pending-work-source";
 
 const session = (machine_id: string, session_id = "session"): Session => ({ machine_id, session_id, title: "Example", cwd: "/work/example", status: "blocked" });
 const card = (id: string, machine_id: string, session_id = "session"): Interaction => ({ id, machine_id, session_id, kind: "permission" });

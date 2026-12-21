@@ -1,0 +1,13 @@
+<resources>
+    <string name="chat_plan_perm_checking">正在检查权限…</string>
+    <string name="chat_plan_perm_failed">暂时无法核验权限。</string>
+    <string name="chat_plan_perm_retry">重新检查</string>
+    <string name="chat_plan_perm_changed">权限在核验后已变化，请查看最新设置后重新确认。</string>
+    <string name="chat_plan_perm_start_ready_only">先启动 %1$d 个就绪任务</string>
+    <string name="chat_plan_perm_deferred_heading">等待权限确认（%1$d）</string>
+    <string name="chat_plan_perm_deferred_badge">暂缓</string>
+    <string name="chat_plan_perm_partial_summary">已启动 %1$d 个任务，剩余 %2$d 个任务仍保留在此卡片上等待确认。</string>
+    <string name="chat_plan_perm_all_blocked">暂无可启动的任务，请先查看上方的权限提示。</string>
+    <string name="chat_plan_perm_resume_button">确认并启动剩余 %1$d 个</string>
+    <string name="chat_plan_perm_apply_preview">更新权限核验</string>
+</resources>

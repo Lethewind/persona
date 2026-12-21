@@ -1,11 +1,9 @@
 // A long picture (a scrolling screenshot, #35106) cut into slices a model can read: scaling it whole to max_side on its
 // long side leaves a 1080 × 8400 capture about 205 px wide. Each slice keeps the short side (at most max_side) and is at
 // most max_side long, the slices overlapping by SLICE_OVERLAP output pixels, top to bottom (left to right for a wide
-// one). The Android client cuts with the same numbers (docs/protocol/protocol.md "Pictures in a message"). Pure
+// one). The Android client cuts with the same three gates and numbers (docs/protocol/protocol.md "Long pictures"). Pure
 // functions: the drawing and encoding are lib/image-scale.ts's, passed in, so the arithmetic and budget are tested here.
 
-/** A picture is long when its long side is more than this many times its short side. */
-export const LONG_RATIO = 2;
 /** Output pixels two neighbouring slices share, so a line cut by one edge is whole in the other. */
 export const SLICE_OVERLAP = 48;
 /** The narrowest short side the budget may scale slices down to. */
@@ -33,14 +31,31 @@ export interface SliceRoom {
   bytes: number;
 }
 
-/** Whether a `width` × `height` picture is cut: long, and still past max_side once its short side is at most max_side.
- *  Anything else (a photo, or a strip already within max_side) takes the ordinary path unchanged. */
+/**
+ * Whether a `width` × `height` picture is cut (#36170), identical to Android `longImageShortSide`. All three readability
+ * gates must hold; each ratio check is exact integer math:
+ * 1. Orientation-aware aspect: a tall picture (`height >= width`) is past 2.5:1 (`2*long > 5*short`); a wide one is past
+ *    3:1 (`long > 3*short`). Moderately wide diagrams and flowcharts stay whole.
+ * 2. Whole-image readability: scaling the whole picture to `maxSide` would leave the short side under 600 px
+ *    (`short*maxSide < 600*long`). At/above 600 px the intact scaled image is already clear and is never cut.
+ * 3. Minimum slicing gain: at slice short side `s0 = min(short, maxSide)` the rounded long side is at least 1.5×
+ *    `maxSide` (`2*scaledLong >= 3*maxSide`, i.e. ≥2400 px at `maxSide = 1600`), so a barely-over-max_side image is
+ *    not cut into two mostly duplicate slices.
+ * Anything else (an ordinary photo, a moderate diagram, or a strip still readable whole) takes the ordinary path.
+ */
 export function shouldSlice(width: number, height: number, maxSide: number): boolean {
   const short = Math.min(width, height);
   const long = Math.max(width, height);
-  if (short <= 0 || long <= LONG_RATIO * short) return false;
+  if (short <= 0 || maxSide <= 0) return false;
+  // 1. Orientation-aware aspect ratio.
+  if (height >= width ? 2 * long <= 5 * short : long <= 3 * short) return false;
+  // 2. The whole picture scaled to maxSide must squeeze the short side below 600 px.
+  if (short * maxSide >= 600 * long) return false;
+  // 3. The slices at s0 must gain at least 1.5× maxSide of long side. scaledLong is round(long*s0/short), computed as
+  //    exact integer half-up so it matches the Android gate with no floating-point tie.
   const s0 = Math.min(short, maxSide);
-  return Math.round((long * s0) / short) > maxSide;
+  const scaledLong = Math.floor((2 * long * s0 + short) / (2 * short));
+  return 2 * scaledLong >= 3 * maxSide;
 }
 
 /** Ranges along the long side, in source pixels, for slices with short side `s` (k = s / short): each Ls = floor(max_side

@@ -132,6 +132,9 @@ func (p Page) ToSeq() *int { return p.span.toSeq }
 // ClearFloorSeq is the exclusive lower bound after a clear, when present.
 func (p Page) ClearFloorSeq() *int { return p.span.clearFloorSeq }
 
+// CommittedToSeq is the durable persisted watermark when a live projection extends past disk, or nil.
+func (p Page) CommittedToSeq() *int { return cloneInt(p.committedToSeq) }
+
 // UnmarshalJSON reads the hub/node items wire shape.
 func (p *Page) UnmarshalJSON(raw []byte) error {
 	var w struct {
@@ -207,6 +210,7 @@ type Query struct {
 	turns              int
 	limit              int
 	foldWork           bool
+	foldBackground     bool
 	lazyImages         bool
 }
 
@@ -223,10 +227,14 @@ func QueryFrom(q url.Values) Query {
 		turns:              atoi(q.Get("turns")),
 		limit:              atoi(q.Get("limit")),
 		foldWork:           q.Get("fold_work") == "1",
+		foldBackground:     q.Get("fold_background") == "1",
 		lazyImages:         q.Get("lazy_images") == "1",
 	}
 }
 
+// cacheable reports whether the query may be answered from or stored in the hot tail cache. A background fold is a
+// turns-only, latest-page projection with its own compressed shape, so it is cached under its own foldBackground
+// identity but never mixed with raw or fold_work entries.
 func (q Query) cacheable() bool {
 	return !q.strict && !q.userInputs && !q.includeBeforeClear && !q.foldRange
 }
@@ -243,6 +251,8 @@ func (q Query) Kind() string {
 		return "before_clear"
 	case q.foldRange:
 		return "fold_range"
+	case q.foldBackground:
+		return "fold_background"
 	case q.after:
 		return "after"
 	case q.beforeSeq > 0:
@@ -271,6 +281,12 @@ func (a Answer) String() string { return a.name }
 
 // Served says whether the cache answered the read.
 func (a Answer) Served() bool { return a == AnswerHit || a == AnswerStale }
+
+// backgroundFoldQuery reports whether the query is exactly the supported background-fold shape: opt-in, latest page,
+// turn-windowed, with no after/before/range cursor and no strict read.
+func (q Query) backgroundFoldQuery() bool {
+	return q.foldBackground && q.turns > 0 && !q.after && q.beforeSeq == 0 && !q.foldRange && !q.strict
+}
 
 // atoi matches the hub's query parsing: leading decimal digits, zero when there are none.
 func atoi(s string) int {
@@ -318,6 +334,7 @@ type entry struct {
 	atEnd                 bool // coveredTo is the transcript's current end
 	imagesLazy            bool // items may carry image placeholders without the full bytes
 	folded                bool // items came from a node fold_work response
+	foldBackground        bool // items came from a node fold_background response
 	foldTurns             int  // the folded request's turn count (0 for a limit page)
 	foldLimit             int  // the folded request's normalized limit
 	rereadThrough         *int // end of the last capped page of a safe projected-tail reread
@@ -366,6 +383,7 @@ type Cache struct {
 	generation uint64
 	total      int
 	clock      int64
+	reads      readFlights
 }
 
 // BeginRead mints the ticket a remote read must carry back to StoreRead / StaleRead.
@@ -907,7 +925,7 @@ func (c *Cache) storeLatestLocked(key Key, session Session, q Query, p Page, ite
 	next := &entry{
 		key: key, history: p.span.history, rev: session.rev, clear: clear,
 		items: items, coveredFrom: from, coveredTo: to, older: older || from > 0, atEnd: true,
-		folded: q.foldWork, foldTurns: q.turns, foldLimit: limitOf(q),
+		folded: q.foldWork, foldBackground: q.foldBackground, foldTurns: q.turns, foldLimit: limitOf(q),
 		tailBranches: cloneBranches(p.tailBranches), committedToSeq: cloneInt(p.committedToSeq),
 		imagesLazy: !imagesComplete(items),
 	}
@@ -920,14 +938,14 @@ func (c *Cache) storeLatestLocked(key Key, session Session, q Query, p Page, ite
 			// authorized by its own ticket (checked in commit).
 			c.bumpFenceLocked(key)
 			c.deleteLocked(key)
-		} else if e.folded != next.folded {
-			// Folded and unfolded items cannot be mixed; keep whichever answer is newer.
+		} else if e.folded != next.folded || e.foldBackground != next.foldBackground {
+			// Folded, background-folded and unfolded items cannot be mixed; keep whichever answer is newer.
 			if e.coveredTo > next.coveredTo {
 				return
 			}
 			c.deleteLocked(key)
 		} else if e.coveredTo > next.coveredTo {
-			if e.folded {
+			if e.folded || e.foldBackground {
 				return
 			}
 			// A push advanced the cache while this read was in flight: keep the newer tail and refresh
@@ -947,7 +965,7 @@ func (c *Cache) storeLatestLocked(key Key, session Session, q Query, p Page, ite
 			// Overlapping coverage: keep the older cached items the new page did not carry and extend.
 			// Folded responses are authoritative for their exact window; replacing them avoids mixing
 			// windows folded for different pages.
-			if !e.folded && e.coveredFrom < next.coveredFrom && e.newPageCoversPendingProjection(next) {
+			if !e.folded && !e.foldBackground && e.coveredFrom < next.coveredFrom && e.newPageCoversPendingProjection(next) {
 				olderItems := make([]proto.Item, 0)
 				for _, it := range e.items {
 					if it.Seq <= next.coveredFrom {
@@ -1100,7 +1118,7 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 		if e.history != p.span.history || e.rev != session.rev || !e.clear.same(clear) {
 			c.bumpFenceLocked(key)
 			c.deleteLocked(key)
-		} else if e.folded {
+		} else if e.folded || e.foldBackground {
 			if len(items) == 0 {
 				return
 			}
@@ -1251,7 +1269,7 @@ func (c *Cache) ApplyPushFrame(key Key, session Session, span Span, moreAfter, b
 			c.deleteLocked(key)
 			return
 		}
-		if e.folded {
+		if e.folded || e.foldBackground {
 			// Raw push rows cannot join a folded tail; drop it and seed an unfolded push tail.
 			c.bumpFenceLocked(key)
 			c.deleteLocked(key)
@@ -1352,18 +1370,58 @@ func serveStaleLocked(e *entry, q Query) (Page, bool) {
 	if p, ok := serveLocked(e, q); ok {
 		return p, true
 	}
-	if q.after || q.foldWork || e.folded || !q.lazyImages && e.imagesLazy {
+	if q.after || q.foldBackground || e.folded || e.foldBackground || !q.lazyImages && e.imagesLazy {
 		return Page{}, false
 	}
-	items := cloneItems(e.items)
-	if q.beforeSeq > 0 {
-		items = filterBefore(items, q.beforeSeq)
+	if q.foldWork {
+		if q.beforeSeq > 0 {
+			return Page{}, false
+		}
+		// Never refold raw cached rows on the hub: serve the bounded unfolded tail;
+		// outer stale() marks it stale=true, fallback=true, partial=true.
+		qWithoutFold := q
+		qWithoutFold.foldWork = false
+		if p, ok := servePageLocked(e, qWithoutFold); ok {
+			return p, true
+		}
+		items, truncated := sliceTailItems(e.items, qWithoutFold)
+		return entryPage(e, items, truncated || e.older || e.coveredFrom > 0, e.coveredTo), true
 	}
+	all := e.items
 	to := e.coveredTo
 	if q.beforeSeq > 0 {
+		all = filterBefore(all, q.beforeSeq)
 		to = q.beforeSeq - 1
 	}
-	return entryPage(e, items, e.older || e.coveredFrom > 0, to), true
+	items, truncated := sliceTailItems(all, q)
+	return entryPage(e, items, truncated || e.older || e.coveredFrom > 0, to), true
+}
+
+// sliceTailItems returns the bounded latest tail of all matching q.turns
+// (capped by maxTurns/maxTurnsItems) or limitOf(q), keeping complete Seq groups.
+func sliceTailItems(all []proto.Item, q Query) ([]proto.Item, bool) {
+	end := len(all)
+	if end == 0 {
+		return cloneItems(all), false
+	}
+	var start int
+	if q.turns > 0 {
+		turns := min(q.turns, maxTurns)
+		start = end
+		seen := 0
+		for start > 0 && seen < turns && end-start < maxTurnsItems {
+			start--
+			if transcript.IsPagePrompt(all[start]) {
+				seen++
+			}
+		}
+	} else {
+		start = max(end-limitOf(q), 0)
+	}
+	for start > 0 && start < end && all[start].Seq == all[start-1].Seq {
+		start--
+	}
+	return cloneItems(all[start:end]), start > 0
 }
 
 func filterBefore(items []proto.Item, before int) []proto.Item {
@@ -1394,7 +1452,7 @@ func serveAfterLocked(e *entry, q Query) (Page, bool) {
 	if n < e.coveredFrom || n > e.coveredTo {
 		return Page{}, false
 	}
-	if e.folded {
+	if e.folded || e.foldBackground {
 		for _, it := range e.items {
 			if it.Kind == proto.KindFold && (it.Seq > n || it.Fold != nil && it.Fold.ThroughSeq > n) {
 				return Page{}, false
@@ -1431,6 +1489,25 @@ func serveAfterLocked(e *entry, q Query) (Page, bool) {
 func servePageLocked(e *entry, q Query) (Page, bool) {
 	if !e.atEnd {
 		return Page{}, false
+	}
+	if q.backgroundFoldQuery() {
+		if !e.foldBackground || q.turns <= 0 {
+			return Page{}, false
+		}
+		// A background page is cached with one exact fold_work identity: fold_work=0 and fold_work=1 pages must
+		// never reuse each other (the latter additionally carries nested in-turn work folds).
+		if e.folded != q.foldWork {
+			return Page{}, false
+		}
+		if e.foldTurns != q.turns {
+			return Page{}, false
+		}
+		pageItems := cloneItems(e.items)
+		if len(pageItems) == 0 {
+			return Page{}, false
+		}
+		hasMore := e.older || e.coveredFrom > 0
+		return entryPage(e, pageItems, hasMore, e.coveredTo), true
 	}
 	if q.foldWork {
 		if !e.folded || q.beforeSeq > 0 {
@@ -1478,7 +1555,7 @@ func servePageLocked(e *entry, q Query) (Page, bool) {
 		}
 		return entryPage(e, pageItems, start > 0 || e.older || e.coveredFrom > 0, e.coveredTo), true
 	}
-	if e.folded {
+	if e.folded || e.foldBackground {
 		return Page{}, false
 	}
 	all := e.items

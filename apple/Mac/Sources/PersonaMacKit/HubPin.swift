@@ -1,55 +1,66 @@
-import CryptoKit
 import Foundation
+import os
 import PersonaWire
 import Security
 
-/// The hub certificate's pin: SHA-256 of its SubjectPublicKeyInfo DER, base64url without padding (the `fp` of a pairing
-/// link). The hub's certificate key is P-256 (server/internal/hub/tlscert.go), whose SPKI is a fixed prefix and the
-/// uncompressed point, so no ASN.1 parsing is needed; any other key type does not match.
+/// The hub certificate's pin: SHA-256 of its RFC 5280 DER SubjectPublicKeyInfo, base64url without padding (the `fp`
+/// of a pairing link), backed by `PersonaWire.SPKIPin` for all key algorithms (ECDSA P-256/P-384, RSA, Ed25519).
 public struct HubPin: Equatable, Hashable, Codable, Sendable {
-    public let digest: Data
+    public let spki: SPKIPin
 
-    static let p256Prefix = Data([0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08,
-                                  0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00])
+    public var digest: Data { spki.digest }
+    public var base64URL: String { spki.base64URL }
 
-    public init?(base64URL: String) {
-        var s = base64URL.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        while s.count % 4 != 0 { s += "=" }
-        guard let data = Data(base64Encoded: s), data.count == 32 else { return nil }
-        digest = data
+    private enum CodingKeys: String, CodingKey { case digest }
+
+    public init(_ spki: SPKIPin) { self.spki = spki }
+    public init?(base64URL: String) { guard let s = SPKIPin(base64URL: base64URL) else { return nil }; self.spki = s }
+    public init?(digest: Data) { guard let s = SPKIPin(digest: digest) else { return nil }; self.spki = s }
+
+    public init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(), let raw = try? single.decode(String.self) {
+            guard let s = SPKIPin(base64URL: raw) else {
+                throw DecodingError.dataCorruptedError(in: single, debugDescription: "Invalid hub SPKI pin")
+            }
+            self.spki = s; return
+        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let s = SPKIPin(digest: try c.decode(Data.self, forKey: .digest)) else {
+            throw DecodingError.dataCorruptedError(forKey: .digest, in: c, debugDescription: "Invalid hub SPKI digest length")
+        }
+        self.spki = s
     }
 
-    public init(digest: Data) { self.digest = digest }
-
-    public var base64URL: String {
-        digest.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(spki.digest, forKey: .digest)
     }
 
-    /// The pin of an uncompressed P-256 public key (65 bytes starting 0x04); nil for anything else.
-    public static func p256(rawPublicKey: Data) -> HubPin? {
-        guard rawPublicKey.count == 65, rawPublicKey.first == 0x04 else { return nil }
-        return HubPin(digest: Data(SHA256.hash(data: p256Prefix + rawPublicKey)))
-    }
-
-    /// The pin of the leaf certificate a server presented.
-    public static func leaf(of trust: SecTrust) -> HubPin? {
-        guard let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let leaf = chain.first,
-              let key = SecCertificateCopyKey(leaf), let raw = SecKeyCopyExternalRepresentation(key, nil) as Data? else { return nil }
-        return p256(rawPublicKey: raw)
-    }
-
-    public func matches(_ trust: SecTrust) -> Bool { HubPin.leaf(of: trust) == self }
+    /// The pin of a DER-encoded X.509 certificate or presented server trust leaf.
+    public static func certificate(der: Data) -> HubPin? { SPKIPin.fingerprint(ofCertificateDER: der).map(HubPin.init) }
+    public static func leaf(of trust: SecTrust) -> HubPin? { SPKIPin.leaf(of: trust).map(HubPin.init) }
+    public func matches(_ trust: SecTrust) -> Bool { SPKIPinSet(primary: spki).matches(serverTrust: trust) }
 }
 
-/// URLSession delegate that accepts a server only when its leaf key matches the pin. The hub's certificate is self-signed,
-/// so the pin replaces the system's chain evaluation for that one hub; without a pin the default handling applies.
-/// Every request of the sessions it serves (REST and the event socket) carries the device token in `Authorization`, so
-/// a redirect is followed only within the origin the request was sent to (`redirect(_:from:)`).
+/// URLSession delegate that accepts a server only when its leaf certificate SPKI matches `pinSet` (primary or staged
+/// `fp_next`). Without a pin set, system trust applies. Every request carries the device token in `Authorization`, so
+/// redirects stay within the original origin (`redirect(_:from:)`).
 public final class PinnedSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate {
-    public let pin: HubPin?
+    private let pinState: OSAllocatedUnfairLock<SPKIPinSet?>
+    public let pinnedOrigin: URL?
+    public var pinSet: SPKIPinSet? { pinState.withLock { $0 } }
+    public var pin: HubPin? { pinSet.map { HubPin($0.primary) } }
 
-    public init(pin: HubPin?) { self.pin = pin }
+    public init(pinSet: SPKIPinSet?, pinnedOrigin: URL? = nil) {
+        self.pinState = OSAllocatedUnfairLock(initialState: pinSet)
+        self.pinnedOrigin = pinnedOrigin
+    }
+
+    public convenience init(pin: HubPin?) { self.init(pinSet: pin.map { SPKIPinSet(primary: $0.spki) }, pinnedOrigin: nil) }
+
+    public func updatePinSet(_ newPinSet: SPKIPinSet?) {
+        pinState.withLock { $0 = newPinSet }
+    }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                            newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
@@ -76,19 +87,11 @@ public final class PinnedSessionDelegate: NSObject, URLSessionDelegate, URLSessi
 
     private func decide(_ challenge: URLAuthenticationChallenge,
                         _ completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              let trust = challenge.protectionSpace.serverTrust else {
+        guard let pinSet = pinState.withLock({ $0 }) else {
             completionHandler(.performDefaultHandling, nil)
             return
         }
-        guard let pin else {
-            completionHandler(.performDefaultHandling, nil)
-            return
-        }
-        if pin.matches(trust) {
-            completionHandler(.useCredential, URLCredential(trust: trust))
-        } else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
-        }
+        let (disposition, credential) = pinSet.evaluate(challenge: challenge, pinnedOrigin: pinnedOrigin)
+        completionHandler(disposition, credential)
     }
 }

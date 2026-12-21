@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -154,6 +155,11 @@ type ownerCache struct {
 	until time.Time
 	gen   uint64 // bumped by ownersChanged: a read that began before it does not keep what it read
 
+	lastDef    string    // stale-while-revalidate snapshot for broadcasts; cleared by ownersChanged
+	refreshing bool      // coalesces background default-owner refreshes to one goroutine
+	refreshID  uint64    // monotonic token so stale refreshes cannot clear a newer generation's state
+	errUntil   time.Time // short failure backoff for broadcast hot path
+
 	idents      []db.BusIdentity // nil: none kept
 	identsFrom  busStore         // the store they were read from
 	identsUntil time.Time
@@ -184,10 +190,87 @@ func (h *Hub) defaultOwnerOrErr(ctx context.Context) (string, error) {
 	}
 	c.mu.Lock()
 	if c.gen == gen { // the roster did not change while it was read
-		c.def, c.until = def, time.Now().Add(defaultOwnerTTL)
+		c.def, c.lastDef, c.until = def, def, time.Now().Add(defaultOwnerTTL)
+		c.errUntil = time.Time{}
 	}
 	c.mu.Unlock()
 	return def, nil
+}
+
+// defaultOwnerForBroadcast returns the cached default manager without stalling broadcast delivery
+// on TTL expiry or DB outages: warm hits return immediately, expired hits return lastDef while
+// triggering one coalesced background refresh, and DB failures back off for defaultOwnerTTL.
+func (h *Hub) defaultOwnerForBroadcast(ctx context.Context) (string, bool) {
+	c := &h.owners
+	now := time.Now()
+	c.mu.Lock()
+	if c.def != "" && now.Before(c.until) {
+		def := c.def
+		c.mu.Unlock()
+		return def, true
+	}
+	if c.lastDef != "" {
+		def := c.lastDef
+		if !c.refreshing && !now.Before(c.errUntil) && (h.deployCtx == nil || h.deployCtx.Err() == nil) {
+			c.refreshing = true
+			c.refreshID++
+			myID, gen := c.refreshID, c.gen
+			c.mu.Unlock()
+			parent := ctx
+			if parent == nil || parent.Done() == nil {
+				parent = cmp.Or(h.deployCtx, context.Background())
+			}
+			go h.refreshDefaultOwner(parent, gen, myID)
+			return def, true
+		}
+		c.mu.Unlock()
+		return def, true
+	}
+	if now.Before(c.errUntil) {
+		c.mu.Unlock()
+		return "", false
+	}
+	gen := c.gen
+	c.mu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	lookup, cancel := context.WithTimeout(db.Control(ctx), defaultOwnerTTL)
+	def, err := h.defaultOwnerOrErr(lookup)
+	cancel()
+	if err != nil {
+		c.mu.Lock()
+		if c.gen == gen {
+			c.errUntil = time.Now().Add(defaultOwnerTTL)
+		}
+		c.mu.Unlock()
+		return "", false
+	}
+	return def, true
+}
+
+func (h *Hub) refreshDefaultOwner(parent context.Context, gen, myID uint64) {
+	ctx, cancel := context.WithTimeout(db.Control(parent), defaultOwnerTTL)
+	defer cancel()
+	c := &h.owners
+	defer func() {
+		c.mu.Lock()
+		if c.refreshID == myID {
+			c.refreshing = false
+		}
+		c.mu.Unlock()
+	}()
+	def, err := h.defaultManagerOrErr(ctx)
+	c.mu.Lock()
+	if c.gen == gen {
+		if err != nil {
+			c.errUntil = time.Now().Add(defaultOwnerTTL)
+		} else {
+			c.def, c.lastDef, c.until = def, def, time.Now().Add(defaultOwnerTTL)
+			c.errUntil = time.Time{}
+		}
+	}
+	c.mu.Unlock()
 }
 
 // busIdentities is s's BusIdentities, kept as long as the default (ownersChanged drops them: the roster changed, a
@@ -232,7 +315,9 @@ func (h *Hub) forgetIdentities() {
 func (h *Hub) ownersChanged() {
 	c := &h.owners
 	c.mu.Lock()
-	c.def = ""
+	c.def, c.lastDef, c.errUntil = "", "", time.Time{}
+	c.refreshing = false
+	c.refreshID++
 	c.idents, c.identsFrom = nil, nil
 	c.gen++
 	c.mu.Unlock()

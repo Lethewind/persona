@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -18,73 +20,6 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// assistantRuntimeHello is a runtime whose launcher can run the assistant (caps.assistant).
-func assistantRuntimeHello() map[string]any {
-	return map[string]any{"runtime": "dsh", "name": "DSH", "launcher": "dsh",
-		"caps": map[string]any{"start": true, "send": true, "interrupt": true, "assistant": true}}
-}
-
-type hubCalls struct {
-	mu    sync.Mutex
-	tools []json.RawMessage
-	calls []json.RawMessage
-}
-
-// assistantHub answers what the hub answers an assistant on a runtime: the snapshot, its tools, their calls.
-func assistantHub(hub *runtimeHub) *hubCalls {
-	c := &hubCalls{}
-	hub.mu.Lock()
-	defer hub.mu.Unlock()
-	hub.answer = func(method string, params json.RawMessage) (any, error, bool) {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		switch method {
-		case "assistant.context":
-			return map[string]any{"text": "- 现在：测试时间\n- 在线电脑：测试机"}, nil, true
-		case "assistant.lark":
-			return map[string]any{}, nil, true
-		case "mcp.tools":
-			c.tools = append(c.tools, params)
-			var p struct {
-				Assistant bool `json:"assistant"`
-			}
-			_ = json.Unmarshal(params, &p)
-			tools := []proto.Tool{{Name: "phone_contacts", InputSchema: json.RawMessage(`{"type":"object"}`)}}
-			if p.Assistant {
-				tools = append(tools, proto.Tool{Name: "ask_user", InputSchema: json.RawMessage(`{"type":"object"}`)})
-			}
-			return map[string]any{"tools": tools}, nil, true
-		case "mcp.call":
-			c.calls = append(c.calls, params)
-			return proto.TextResult("ok", false), nil, true
-		}
-		return nil, nil, false
-	}
-	return c
-}
-
-func startedAssistant(t *testing.T, n *Node, host *fakeRuntime) string {
-	t.Helper()
-	host.answer = func(method string, params json.RawMessage) (any, error) {
-		if method == "session.start" {
-			return map[string]any{"session": map[string]any{"session_id": "session-a1", "cwd": filepath.Join(n.home, ".persona", "assistant"), "status": "idle"}}, nil
-		}
-		return map[string]any{"ok": true}, nil
-	}
-	raw, err := nodeCall(t, n, "assistant.send", map[string]any{"launcher": "dsh", "cwd": filepath.Join(n.home, ".persona", "assistant"), "text": "hello"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var res struct {
-		SessionID string `json:"session_id"`
-	}
-	_ = json.Unmarshal(raw, &res)
-	if res.SessionID != "session-a1" {
-		t.Fatalf("assistant.send %s", raw)
-	}
-	return res.SessionID
-}
 
 func TestRuntimeAssistantFirstMessageIsVerbatimWithoutAutomaticCommands(t *testing.T) {
 	for _, engine := range []string{"agy", "cursor", "dsh"} {
@@ -801,14 +736,6 @@ func TestGatedToolGoesThroughTheGate(t *testing.T) {
 	if b, _ := os.ReadFile(ran); strings.Contains(string(b), "/other") {
 		t.Fatal("the gated tool ran for a conversation that is not the assistant's")
 	}
-}
-
-func toolList(ts []proto.Tool) string {
-	var out []string
-	for _, x := range ts {
-		out = append(out, x.Name)
-	}
-	return strings.Join(out, ",")
 }
 
 // A message that is only a slash command goes to the runtime on its own. With the <persona-context> block in front, an

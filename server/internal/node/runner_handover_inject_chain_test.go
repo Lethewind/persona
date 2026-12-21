@@ -22,7 +22,7 @@ import (
 // generation back with TakeBack (which does not run the Verify hook), the runner and conversation are fully
 // recovered, and a new turn reaches the same CLI. All data is synthetic and local.
 func TestVerifyInjectionRollsBackAndRecovers(t *testing.T) {
-	t.Setenv(handoverVerifyFaultEnv, "1")
+	t.Setenv(handover.VerifyFaultEnv, "1")
 	resetRunnerHandover(t)
 	dir, err := os.MkdirTemp("", "handover-")
 	if err != nil {
@@ -86,7 +86,7 @@ func TestVerifyInjectionRollsBackAndRecovers(t *testing.T) {
 	if br == nil || br.Outcome != sessionhost.OutcomeRolledBack || br.FailedStage != sessionhost.StageVerify {
 		t.Fatalf("the injected mismatch must roll the Resume back at Verify: %+v", br)
 	}
-	if !strings.Contains(br.Cause, handoverVerifyFaultEnv) {
+	if !strings.Contains(br.Cause, handover.VerifyFaultEnv) {
 		t.Fatalf("the rollback cause %q does not name the injection switch", br.Cause)
 	}
 	if err := runnerHandoverConfirmable("v2"); !errors.Is(err, errRunnerHandoverIncomplete) {

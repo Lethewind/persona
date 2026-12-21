@@ -145,6 +145,23 @@ describe("useReorderGlide (the sidebar's held Persona chats, 2026-12-11)", () =>
     expect(animated).toEqual([]);
   });
 
+  it("reads no layout in a render while held, and notes the places after the next paint instead (#36378)", () => {
+    draw(["a", "b", "c"], true);
+    const rect = vi.mocked(HTMLElement.prototype.getBoundingClientRect);
+    const read = rect.mock.calls.length;
+    draw(["a", "b", "c", "d"], true);
+    draw(["a", "b", "c", "d"], true);
+    expect(rect.mock.calls.length).toBe(read);
+    tick(16);
+    act(() => vi.runOnlyPendingTimers());
+    expect(rect.mock.calls.length).toBe(read + 5);
+    // the release glides "d" from where it was noted after the paint
+    draw(["d", "a", "b", "c"], false);
+    expect(animated.map((a) => [a.key, a.frames[0].transform])).toEqual([
+      ["d", "translateY(90px)"], ["a", "translateY(-30px)"], ["b", "translateY(-30px)"], ["c", "translateY(-30px)"],
+    ]);
+  });
+
   it("glides nothing with reduced motion", () => {
     (globalThis as { __reduce?: boolean }).__reduce = true;
     draw(["a", "b"], true);

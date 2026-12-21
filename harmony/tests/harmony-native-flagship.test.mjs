@@ -104,12 +104,12 @@ test('WidgetSnapshot clamps counts, truncates topTitle, strips secrets, and reco
   assert.equal(toFormBindingObject(built, 'invalid')['dimension'], '2*4');
 });
 
-test('ContinuationState whitelists navigation fields, strips all secrets, and clamps lengths', () => {
+test('ContinuationState whitelists navigation fields, strips all secrets, and enforces strict fail-closed identities', () => {
   const encoded = encodeContinuationState({
     section: 5,
     routeKind: 'session',
-    machineId: 'm'.repeat(200),
-    sessionId: 's'.repeat(200),
+    machineId: 'mac-studio-1',
+    sessionId: 'sess-alpha-1',
     draftPreview: 'hello\r\n' + 'a'.repeat(2500),
     workbenchTab: 9,
     demoMode: true,
@@ -134,13 +134,39 @@ test('ContinuationState whitelists navigation fields, strips all secrets, and cl
   assert.equal(decoded.version, CONTINUATION_STATE_VERSION);
   assert.equal(decoded.section, 5);
   assert.equal(decoded.routeKind, 'session');
-  assert.equal(decoded.machineId.length, CONTINUATION_MAX_ID_LEN);
-  assert.equal(decoded.sessionId.length, CONTINUATION_MAX_ID_LEN);
+  assert.equal(decoded.machineId, 'mac-studio-1');
+  assert.equal(decoded.sessionId, 'sess-alpha-1');
   assert.equal(decoded.draftPreview.length, CONTINUATION_MAX_DRAFT_PREVIEW_LEN);
   assert.equal(decoded.draftPreview.includes('\r'), false);
   assert.equal(decoded.workbenchTab, 2);
   assert.equal(decoded.demoMode, true);
   assert.equal(decoded.profileScope, 'demo');
+
+  // Overlong identity fields are rejected fail-closed rather than truncated into colliding IDs.
+  assert.equal(encodeContinuationState({
+    section: 1,
+    routeKind: 'session',
+    machineId: 'm'.repeat(CONTINUATION_MAX_ID_LEN + 1),
+    sessionId: 's1',
+    demoMode: false,
+    profileScope: 'hub-alpha'
+  }), '');
+  assert.equal(encodeContinuationState({
+    section: 1,
+    routeKind: 'session',
+    machineId: 'm1',
+    sessionId: 's'.repeat(CONTINUATION_MAX_ID_LEN + 1),
+    demoMode: false,
+    profileScope: 'hub-alpha'
+  }), '');
+  assert.equal(encodeContinuationState({
+    section: 1,
+    routeKind: 'session',
+    machineId: 'm1',
+    sessionId: 's1',
+    demoMode: false,
+    profileScope: 'hub-alpha-' + 'x'.repeat(CONTINUATION_MAX_PROFILE_SCOPE_LEN)
+  }), '');
 
   const realHubEncoded = encodeContinuationState({
     section: 1,
@@ -148,22 +174,19 @@ test('ContinuationState whitelists navigation fields, strips all secrets, and cl
     machineId: 'm1',
     sessionId: 's1',
     demoMode: false,
-    profileScope: 'hub-alpha-' + 'x'.repeat(120)
+    profileScope: 'hub-alpha'
   });
   const realHubDecoded = decodeContinuationState(realHubEncoded);
   assert.ok(realHubDecoded);
   assert.equal(realHubDecoded.demoMode, false);
-  assert.equal(realHubDecoded.profileScope.length, CONTINUATION_MAX_PROFILE_SCOPE_LEN);
-  assert.equal(realHubDecoded.profileScope.startsWith('hub-alpha-'), true);
+  assert.equal(realHubDecoded.profileScope, 'hub-alpha');
 
   for (const unsafeScope of ['https://hub.example.com', 'user@hub.example', 'token=abc', 'Bearer xyz', 'hub 1']) {
-    const cleaned = decodeContinuationState(encodeContinuationState({
+    assert.equal(encodeContinuationState({
       section: 2,
       demoMode: false,
       profileScope: unsafeScope
-    }));
-    assert.ok(cleaned);
-    assert.equal(cleaned.profileScope, '', `unsafe profileScope must be stripped: ${unsafeScope}`);
+    }), '', `unsafe profileScope must fail closed: ${unsafeScope}`);
   }
 
   assert.equal(encodeContinuationState({ section: 0, routeKind: '', machineId: '', sessionId: '', draftPreview: '   ', workbenchTab: 0, demoMode: false }), '');

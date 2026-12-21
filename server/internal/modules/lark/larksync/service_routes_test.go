@@ -268,7 +268,7 @@ func TestLarkSyncSheetScopeGapKeepsHealthAndCounts(t *testing.T) {
 	gap := larksyncwire.ResourceError{Resource: scopeGapResource + "sheet", Kind: larksyncwire.ErrKindScope,
 		Detail: "unreadable: list sheets (" + sheetsScopeRefused + ", code 99991679)"}
 	result := larksyncwire.Result{
-		Docs:    []larksyncwire.Doc{{Key: larksyncwire.KeyDoc + "doxA", Kind: "docs", ObjToken: "doxA", ObjType: "docx", Title: "Plan", Revision: 1, Body: "# Plan", BodyHash: "h1"}},
+		Docs:    []larksyncwire.Doc{{Key: larksyncwire.KeyDoc + "dox000000000004xxxxxxxxxxxx", Kind: "docs", ObjToken: "dox000000000004xxxxxxxxxxxx", ObjType: "docx", Title: "Plan", Revision: 1, Body: "# Plan", BodyHash: "h1"}},
 		Cursors: map[string]string{"drive": "100"},
 		Errors:  []larksyncwire.ResourceError{gap},
 	}
@@ -377,7 +377,7 @@ func TestLarkSyncRestrictedChatKeepsHealthAndIsListed(t *testing.T) {
 		Detail: "lark list messages: unreadable The chat type is not supported, ext=Chat open Restricted Mode, don't allow copying or forwarding messages"}
 	result := larksyncwire.Result{
 		Messages: []larksyncwire.Message{{ID: "om_g1", ChatID: "oc_good", Text: "fine", At: w.now()}},
-		Docs:     []larksyncwire.Doc{{Key: larksyncwire.KeyDoc + "doxA", Kind: "docs", ObjToken: "doxA", ObjType: "docx", Title: "Plan", Revision: 1, Body: "# Plan", BodyHash: "h1"}},
+		Docs:     []larksyncwire.Doc{{Key: larksyncwire.KeyDoc + "dox000000000004xxxxxxxxxxxx", Kind: "docs", ObjToken: "dox000000000004xxxxxxxxxxxx", ObjType: "docx", Title: "Plan", Revision: 1, Body: "# Plan", BodyHash: "h1"}},
 		Cursors:  map[string]string{"im:oc_good": "100", "drive": "100"},
 		Errors:   []larksyncwire.ResourceError{restricted},
 	}

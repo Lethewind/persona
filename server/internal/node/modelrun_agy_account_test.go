@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -14,17 +16,6 @@ import (
 // answered with an account error (#17860). agy's hourly refresh of the same account's token is not a new sign-in
 // (#20670). The pure sign-in identity and keychain resolution tests live with the extracted
 // server/internal/agentexec/agy package; these tests cover the warm-worker integration through the node shim.
-
-func warmWorkerPID(t *testing.T, fx *fakeAgyWarmFixture) int {
-	t.Helper()
-	pool := fx.node.agyPool()
-	pool.mu.Lock()
-	defer pool.mu.Unlock()
-	if pool.soleWorkerLocked() == nil {
-		return 0
-	}
-	return pool.soleWorkerLocked().pid
-}
 
 func TestModelRunAgyWarmFollowsKeychainSignIn(t *testing.T) {
 	fx := setupFakeAgyWarm(t, nil)

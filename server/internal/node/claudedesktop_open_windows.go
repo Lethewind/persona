@@ -2,7 +2,6 @@ package node
 
 import (
 	"context"
-	"errors"
 
 	"github.com/nwverse/persona/server/internal/agentexec/claude/desktop"
 	"golang.org/x/sys/windows/registry"
@@ -24,15 +23,8 @@ var claudeDesktopLinkRegistered = func() bool {
 // A variable so tests never activate the user's desktop app.
 var shellOpenClaudeDesktop = shellOpen
 
+// openClaudeDesktopLink keeps the Windows registry probe and shell open in the
+// node adapter; the validate/register/open decision lives in the desktop core.
 func openClaudeDesktopLink(ctx context.Context, link string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if !desktop.ValidSessionLink(link) {
-		return errors.New("invalid Claude desktop session link")
-	}
-	if !claudeDesktopLinkRegistered() {
-		return errors.New("claude:// is not registered")
-	}
-	return shellOpenClaudeDesktop(link)
+	return desktop.OpenSessionLink(ctx, link, claudeDesktopLinkRegistered, shellOpenClaudeDesktop)
 }

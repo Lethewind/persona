@@ -413,7 +413,7 @@
   },
   {
     "name": "schedule_routine",
-    "description": "Create/edit routine (`id`: list_followups). `time`+`weekdays` or 5-field `cron` in the user's zone (\u003e=5m; aliases; 0/7=Sun; Vixie OR; no seconds/@every/TZ=; check next runs).\n\nInherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (\"\"=clear; tracks progress/stalls). `page_id`: immutable dashboard; options enforced. Recurring writes need a card unless `user_requested` (verified) or `autonomous`; pause/delete need none.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Create/edit routine (`id`: list_followups). `time` (HH:MM 24h)+`weekdays` (1=Mon-7=Sun; omit=daily) or `cron` (5-field or @hourly/@daily/@weekly/@monthly/@yearly) in the user's zone (≥5m; 0/7=Sun; Vixie OR; no seconds/@every/TZ=; check next runs). Inherits Main launcher/model/effort (`launcher` empty=Main; `model` id, empty=default); `tier` (role) replaces them. `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (\"\"=clear; tracks progress/stalls). `page_id` (pg_): immutable dashboard; options enforced. `report`: daily north-star lines. `until`: RFC3339 or 30m/2h/1d; null clears. `run_if`: owner-approved pre-run shell check (0 runs/1 skips; null removes). Recurring writes need a card unless `user_requested` or `autonomous`; pause/delete need none. Clear a resolved current radar alert: only `id`, `ack_alert` (row's alert_id), optional audit `ack_note`; responsible supervisor only; later occurrences alert again.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -421,8 +421,7 @@
           "type": "string"
         },
         "page_id": {
-          "type": "string",
-          "description": "pg_ page"
+          "type": "string"
         },
         "fresh_each_run": {
           "type": "boolean"
@@ -450,8 +449,7 @@
           "type": "string"
         },
         "time": {
-          "type": "string",
-          "description": "HH:MM (24h)"
+          "type": "string"
         },
         "weekdays": {
           "type": "array",
@@ -459,19 +457,16 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 7
-          },
-          "description": "1=Mon-7=Sun; omit=daily"
+          }
         },
         "cron": {
-          "type": "string",
-          "description": "5-field cron or @hourly/@daily/@weekly/@monthly/@yearly"
+          "type": "string"
         },
         "enabled": {
           "type": "boolean"
         },
         "report": {
-          "type": "boolean",
-          "description": "daily north-star lines"
+          "type": "boolean"
         },
         "push": {
           "type": "string",
@@ -488,7 +483,7 @@
             "worthy",
             "every"
           ],
-          "description": "off (default)/worthy/every"
+          "description": "default off"
         },
         "inbox_source": {
           "type": "string",
@@ -497,14 +492,14 @@
         },
         "inbox_folder": {
           "type": "string",
-          "description": "folder (\"\"=default; omit=keep)"
+          "description": "\"\"=default; omit=keep"
         },
         "delivery": {
           "type": [
             "object",
             "null"
           ],
-          "description": "Feishu result thread (ids from context); omit=DM",
+          "description": "Feishu result thread from context (oc_ chat_id; omt_ or om_ root thread_id); omit=DM",
           "required": [
             "channel",
             "chat_id",
@@ -518,12 +513,10 @@
               ]
             },
             "chat_id": {
-              "type": "string",
-              "description": "oc_ chat id"
+              "type": "string"
             },
             "thread_id": {
-              "type": "string",
-              "description": "omt_ thread or om_ root"
+              "type": "string"
             }
           }
         },
@@ -532,7 +525,6 @@
             "object",
             "null"
           ],
-          "description": "owner-approved pre-run shell check (0 runs/1 skips; null removes)",
           "properties": {
             "command": {
               "type": "string",
@@ -562,22 +554,19 @@
           "type": [
             "string",
             "null"
-          ],
-          "description": "RFC3339 or 30m/2h/1d; null clears"
+          ]
         },
         "catch_up_window_minutes": {
           "type": "integer",
           "minimum": 0,
           "maximum": 1440,
-          "description": "daily/cron: max late minutes (0=30m; 30-1440); one latest run only; omit=keep"
+          "description": "daily/cron: max late minutes (0=30m; 30-1440); latest run only; omit=keep"
         },
         "launcher": {
-          "type": "string",
-          "description": "own launcher; empty=Main"
+          "type": "string"
         },
         "model": {
-          "type": "string",
-          "description": "model id; empty=default"
+          "type": "string"
         },
         "effort": {
           "type": "string",
@@ -590,8 +579,14 @@
           ]
         },
         "tier": {
+          "type": "string"
+        },
+        "ack_alert": {
+          "type": "string"
+        },
+        "ack_note": {
           "type": "string",
-          "description": "role; replaces launcher/model/effort"
+          "maxLength": 300
         }
       }
     }
@@ -850,7 +845,7 @@
   },
   {
     "name": "agent_send",
-    "description": "Send the request; busy Agents may queue it. Give task with done_when for new work, or again on your open task (keeps title, updates criteria). For part_of/after use task_plan. Omit task for replies; same-feature follow-ups reuse this Agent. Failed sends create no task. /exit or /quit stops and keeps the tab.\n\ndialog_open: retry with dismiss_notice only when Enter alone closes it; permissions/pickers: tell the user or use interaction_answer.\n\nResume stopped Agents with resume+resume_why (owner/exit stops need the owner; todo_id returns it to its own to-do). For `handoff`, give commit `head` or non-code `artifact_ref` (receiver confirms). Node ack starts result wait.\n\n`wait_seconds` observes ≤50s inline: completed(reply), question(interaction_id), timeout/cancelled/unavailable/interrupted/failed, input/session ids. Never answers questions, accepts tasks, resends, cancels. task_review supervision applies. Older nodes time out.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Send the request; busy Agents may queue it. Give task with done_when for new work, or again on your open task (keeps title, updates criteria). For part_of/after use task_plan. Omit task for replies; same-feature follow-ups reuse this Agent. Failed sends create no task. /exit or /quit stops and keeps the tab.\n\ndialog_open: retry with dismiss_notice only when Enter alone closes it; permissions/pickers: tell the user or use interaction_answer.\n\nResume stopped Agents with resume+resume_why (owner/exit stops need the owner; todo_id returns it to its own to-do). For `handoff`, give commit `head` or non-code `artifact_ref` (receiver confirms). Node ack starts result wait.\n\n`wait_seconds` observes ≤50s after dispatch, inline: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, input/session ids. Never answers questions, accepts tasks, resends, cancels. task_review still supervises. Older nodes time out, no wrong reply.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -1379,15 +1374,15 @@
       "properties": {
         "machine": {
           "type": "string",
-          "description": "Machine ID or name"
+          "description": "ID/name"
         },
         "session_id": {
           "type": "string",
-          "description": "Session ID or first 8 chars"
+          "description": "ID/first 8 chars"
         },
         "title": {
           "type": "string",
-          "description": "English title under 20 characters. Defaults to the Agent title."
+          "description": "English ≤19 chars; default Agent title"
         },
         "role": {
           "type": "string",
@@ -1402,7 +1397,7 @@
             "research",
             "coordinate"
           ],
-          "description": "Default execute. Set \"research\" for writable acceptance, review, investigation or research workers that test or reference another PR; they must not report a delivery_pr. The role is not inferred from the prompt, so an undeclared worker keeps execute."
+          "description": "Default execute; research to review/test another PR"
         },
         "completion_mode": {
           "type": "string",
@@ -3520,7 +3515,7 @@
   },
   {
     "name": "task_plan",
-    "description": "Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work references/task-plan.md.\n\nwait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit: normal receipt. Never answers questions, accepts tasks, resends/cancels. task_review still supervises. Older nodes time out, no wrong reply.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work task-plan.md.\n\nwait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit: normal receipt. Never answers questions, accepts tasks, resends/cancels. task_review still supervises. Older nodes time out, no wrong reply.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -3532,12 +3527,10 @@
           "minimum": 0
         },
         "supervisor": {
-          "type": "string",
-          "description": "leader; omit=self"
+          "type": "string"
         },
         "preview_parents": {
-          "type": "boolean",
-          "description": "candidates+evidence"
+          "type": "boolean"
         },
         "tasks": {
           "type": "array",
@@ -3617,8 +3610,7 @@
                 "enum": [
                   "fixed",
                   "flexible"
-                ],
-                "description": "default fixed; flexible=overflow"
+                ]
               },
               "placement_constraints": {
                 "type": "object",
@@ -3656,6 +3648,22 @@
                     "items": {
                       "type": "string"
                     }
+                  },
+                  "required_clis": {
+                    "type": "array",
+                    "maxItems": 16,
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "required_repo_origin": {
+                    "type": "string"
+                  },
+                  "required_egress_class": {
+                    "type": "string"
+                  },
+                  "required_skill_fingerprint": {
+                    "type": "string"
                   }
                 }
               },
@@ -3840,12 +3848,10 @@
                 "enum": [
                   "worker",
                   "leader"
-                ],
-                "description": "leader starts/reviews workers"
+                ]
               },
               "ultracode": {
-                "type": "boolean",
-                "description": "large tasks; not in prompt"
+                "type": "boolean"
               },
               "agy_mode": {
                 "type": "string",
@@ -3856,8 +3862,7 @@
                 ]
               },
               "multi_issue_report": {
-                "type": "boolean",
-                "description": "needs findings"
+                "type": "boolean"
               },
               "readonly": {
                 "type": "boolean"
@@ -3869,7 +3874,7 @@
                   "research",
                   "coordinate"
                 ],
-                "description": "How the task is carried out. You MUST set \"research\" for every writable acceptance, review, investigation or research ticket testing or referencing another PR (must not report delivery_pr); \"coordinate\" for coordination. Omitted defaults to \"execute\" (only for implementation tickets producing this task's own delivery PR). The server does not infer the role from the prompt, so undeclared tickets keep execute and may be asked for delivery_pr."
+                "description": "research to check another PR (no delivery_pr)"
               },
               "completion_mode": {
                 "type": "string",
@@ -3883,7 +3888,7 @@
               },
               "user_requested": {
                 "type": "boolean",
-                "description": "if user's last message asked"
+                "description": "user's last msg asked"
               },
               "owner_step": {
                 "type": "string",
@@ -3903,7 +3908,7 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "Checkable (English); only guided writes require"
+                "description": "Checkable (English); only guided writes need"
               },
               "goal": {
                 "type": "string",
@@ -3926,8 +3931,7 @@
                 "description": "prior todo+continues_why"
               },
               "scope_revision": {
-                "type": "string",
-                "description": "scope rev"
+                "type": "string"
               },
               "continues_why": {
                 "type": "string"
@@ -3970,11 +3974,11 @@
               },
               "project": {
                 "type": "string",
-                "description": "existing kb project"
+                "description": "existing kb"
               },
               "audience": {
                 "type": "string",
-                "description": "autonomous: caller; human: owner",
+                "description": "autonomous=caller; human=owner",
                 "enum": [
                   "human",
                   "autonomous"
@@ -4000,7 +4004,7 @@
               },
               "inbox_item": {
                 "type": "string",
-                "description": "Inbox id/none"
+                "description": "id/none"
               },
               "tier": {
                 "type": "string",
@@ -4093,6 +4097,9 @@
           ]
         },
         "owner_cancel_decision_id": {
+          "type": "string"
+        },
+        "owner_delivery_decision_id": {
           "type": "string"
         },
         "findings_review": {
@@ -4276,7 +4283,7 @@
             "external_event",
             "date"
           ],
-          "description": "parked req. someone_else prefers wake_on. 14d max unless date+evidence.target=RFC3339 owner decision ID"
+          "description": "parked; someone_else prefers wake_on; max 14d unless date target is RFC3339 owner decision ID"
         },
         "until": {
           "type": "string"
@@ -4683,7 +4690,7 @@
               }
             }
           },
-          "description": "owner=card ID/needs_user. ready=PR. Group wake_on needs from. reply=lark-cli IDs. watch: read-only check, match_regex=Go RE2, match=Literal substring. max_wait_s/stall_after_s(same hash): 0=4h/90m,-1=off"
+          "description": "owner=card/needs_user. ready=PR; wake_on reply=lark IDs. watch: read-only check, match_regex=Go RE2, match=Literal substring. max_wait_s/stall_after_s:0=4h/90m,-1=off"
         }
       }
     },
@@ -4691,7 +4698,7 @@
   },
   {
     "name": "task_scope",
-    "description": "Revise title, criteria, modes or estimate. The owner digest keeps the original brief, edits (including agent_supervise and agent_send), and reasons. Give all done_when criteria; removed criteria appear at completion. For owner-only steps, use ask_user or task_review needs_user; retry in the owner's reply turn. Tell the Agent via agent_send. Scope resets overdue; estimates reset estimate_due. After the settle window, use task_review first if done without an owner card. Use needs_user or accepted with user_check if the owner must act.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Revise title, criteria, modes or estimate. The owner digest keeps the original brief, edits (incl. agent_supervise/agent_send) and reasons. Removed criteria appear at completion. For owner-only steps, use ask_user or task_review needs_user; retry in the owner's reply turn. Tell the Agent via agent_send. Scope resets overdue; estimates reset estimate_due. After the settle window, use task_review first if done without an owner card. Use needs_user or accepted with user_check if the owner must act.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -4727,7 +4734,7 @@
             "research",
             "coordinate"
           ],
-          "description": "New work mode; omit to keep. Set \"research\" for writable acceptance, review, investigation or research work that checks or references another PR; such tasks must not claim a delivery_pr. The server does not infer the role from the prompt, so leaving it undeclared keeps the legacy execute behaviour."
+          "description": "Omit to keep; research to review/test another PR (no delivery_pr)."
         },
         "decision_id": {
           "type": "string",
@@ -6959,6 +6966,58 @@
         "reconcile_id": {
           "type": "string",
           "description": "Chain entry id returned in undo when reversing a specific reconciliation"
+        }
+      }
+    },
+    "defer_loading": true
+  },
+  {
+    "name": "inbox_list",
+    "description": "List items in the user's Persona Inbox (read-only). By default returns open items sorted with urgent and newest first. Use `status` (`open`, `done`, or `all`), `source` (for example `lark`, `mail`, `github`, `imessage`), `folder` (a `/`-separated folder path prefix, or `unfiled` for items in no folder), `query` (case-insensitive substring match across title, sender, summary, preview and recap), and `limit` (default 20, max 50) to filter. Each line includes the item `id` you can pass to `inbox_get` for full details. Excluded chats under Inbox visibility settings are omitted.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "open",
+            "done",
+            "all"
+          ],
+          "description": "Filter by item state: open (default), done, or all"
+        },
+        "source": {
+          "type": "string",
+          "description": "Optional source filter (for example lark, mail, github, imessage)"
+        },
+        "folder": {
+          "type": "string",
+          "description": "Optional folder path prefix (matches the folder and its subfolders), or 'unfiled' for items in no folder"
+        },
+        "query": {
+          "type": "string",
+          "description": "Optional case-insensitive substring filter across title, sender, summary, preview, and recap"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Maximum number of items to return (default 20, max 50)"
+        }
+      }
+    },
+    "defer_loading": true
+  },
+  {
+    "name": "inbox_get",
+    "description": "Read the full read-only details of one Persona Inbox item by its `id` (from `inbox_list` or `inbox_folders`): returns metadata (source, kind, status, tier, folder, sender, timestamps), summary, recap, preview/body text, handling state, pending suggestion summary if present, and linked follow-up or parent references. Respects Inbox visibility boundaries and never modifies or sends anything.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Inbox item id (from inbox_list or inbox_folders)"
         }
       }
     },

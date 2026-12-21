@@ -205,7 +205,8 @@ func TestExtensionAutoUpgradeRequiredBackupFails(t *testing.T) {
 func TestWatchUpgradeNonOnCallHealthCheckWaitsForRunning(t *testing.T) {
 	watch := func(ctx context.Context, h *Manager) (bool, string) {
 		ps := h.extensions
-		return ps.watchUpgrade(ctx, ps.reg.SnapshotExact("example-ui"), ps.runtimeAt("example-ui"), nil)
+		verdict, why := ps.watchUpgrade(ctx, ps.reg.SnapshotExact("example-ui"), ps.runtimeAt("example-ui"), nil, true)
+		return verdict == watchRolledBack || verdict == watchRestoreFailed, why
 	}
 	setupStoppedHealthCheckProc := func(t *testing.T, onCall bool, unhealthy string) (*Manager, *host.Proc) {
 		t.Helper()
@@ -394,7 +395,7 @@ func TestWatchUpgradeNonOnCallHealthCheckWaitsForRunning(t *testing.T) {
 		if got, ok := h.extensions.upgradeBackups.take(key, "1.2.0", false); !ok || got.backup != "backup-1.1.0.tar.gz" {
 			t.Fatalf("superseded watchUpgrade dropped newer version's pending backup: %+v, ok=%v", got, ok)
 		}
-		u.watched(t.Context(), "example-ui", "1.0.0", "1.1.0", false, "")
+		u.watched(t.Context(), "example-ui", "1.0.0", "1.1.0", watchConfirmed, "")
 		u.mu.Lock()
 		inflight := u.inflight[key]
 		u.mu.Unlock()
@@ -415,4 +416,88 @@ func TestWatchUpgradeNonOnCallHealthCheckWaitsForRunning(t *testing.T) {
 			t.Fatalf("installed version = %s, want 1.1.0", v)
 		}
 	})
+}
+
+// installStoppedProc replaces example-ui's runtime with a real process that
+// starts in StateStopped under the given OnCall flag.
+func installStoppedProc(t *testing.T, h *Manager, onCall bool) *host.Proc {
+	t.Helper()
+	ps := h.extensions
+	ps.mu.Lock()
+	old := ps.byID["example-ui"]
+	delete(ps.byID, "example-ui")
+	ps.mu.Unlock()
+	if old != nil && old.proc != nil {
+		old.proc.Stop()
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := host.Start(t.Context(), host.Spec{
+		ID:      "example-ui",
+		Name:    "example-ui",
+		Command: self,
+		Dir:     ps.reg.DataDir("example-ui"),
+		Env:     []string{"PERSONA_TEST_PLUGIN=ui", "EXAMPLE_UI_VERSION=" + ps.reg.Get("example-ui").Record.Version},
+		RPC:     true,
+		Startup: false,
+		OnCall:  onCall,
+	})
+	t.Cleanup(p.Stop)
+	if st, _ := p.Status(); st != host.StateStopped {
+		t.Fatalf("initial proc state = %q, want %q", st, host.StateStopped)
+	}
+	ps.mu.Lock()
+	ps.byID["example-ui"] = &hubExtension{id: "example-ui", proc: p}
+	ps.mu.Unlock()
+	return p
+}
+
+// A call-started (on-call) extension without upgrade.health_check rests in
+// StateStopped until a call holds it. That quiet stop is its legitimate idle
+// state after the committed upgrade: watchUpgrade must confirm it instead of
+// waiting out the window and reporting watchUncertain (which writes a false
+// failed marker and can block the slot).
+func TestWatchUpgradeOnCallWithoutHealthCheckConfirmsStopped(t *testing.T) {
+	h, _, _, _, _, _ := upgradeHub(t)
+	ps := h.extensions
+	p := ps.reg.SnapshotExact("example-ui")
+	if p.Manifest.UpgradeHealthCheck() {
+		t.Fatal("the fixture manifest unexpectedly declares upgrade.health_check")
+	}
+	installStoppedProc(t, h, true)
+
+	// A short parent deadline keeps the pre-fix timeout path fast: the fixed
+	// path returns watchConfirmed on its first poll.
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	verdict, why := ps.watchUpgrade(ctx, p, ps.runtimeAt("example-ui"), nil, false)
+	if verdict != watchConfirmed {
+		t.Fatalf("on-call stopped without health_check: verdict=%v why=%q, want watchConfirmed", verdict, why)
+	}
+}
+
+// A startup-type extension that is abnormally stopped must not be confirmed by
+// the on-call idle rule: watchUpgrade keeps waiting for StateRunning.
+func TestWatchUpgradeStartupStoppedWithoutHealthCheckKeepsWaiting(t *testing.T) {
+	h, _, _, _, _, _ := upgradeHub(t)
+	ps := h.extensions
+	p := ps.reg.SnapshotExact("example-ui")
+	installStoppedProc(t, h, false)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan int, 1)
+	go func() {
+		v, _ := ps.watchUpgrade(ctx, p, ps.runtimeAt("example-ui"), nil, false)
+		done <- v
+	}()
+	select {
+	case v := <-done:
+		t.Fatalf("startup-type stopped extension was confirmed early: verdict=%v", v)
+	case <-time.After(150 * time.Millisecond):
+	}
+	cancel()
+	<-done
 }

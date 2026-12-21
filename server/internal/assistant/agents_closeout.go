@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -29,7 +30,9 @@ func (s *Service) closeoutCheck(ctx context.Context, machine string, p assistant
 		return out
 	}
 	language := answerLanguage(s.hello(ctx).Locale)
-	out.Reason = renderCloseoutRequired(language, s.closeoutForm(machine, language))
+	out.Reason = prompts.RenderAgentCloseoutRequired(prompts.AgentCloseoutRequired{
+		Form: s.closeoutForm(machine, language), Language: language, PendingApprovalFiles: p.PendingApprovalFiles,
+	})
 	s.workEvent(machine, p.SessionID, "closeout_asked", nil)
 	return out
 }
@@ -51,24 +54,12 @@ func closeoutDone(c proto.Closeout, artifacts []proto.WorkArtifact, lang i18n.La
 	return w
 }
 
-// closeoutAsksOwner identifies a done report with an outstanding owner decision (#14899).
-// Delivery holds reach the owner through delivery.go.
-func closeoutAsksOwner(c proto.Closeout) bool {
-	return c.Status == proto.CloseoutDone && c.Unblock == unblockUser && (c.Waiting != "" || c.Missing != "") &&
-		(c.Delivery == "" || c.Delivery == deliveryNone)
-}
-
-// closeoutWaitsOnPerson: the closeout says its turn stopped on a person, the owner or someone else, not on work of its
-// own still running (#14899).
-func closeoutWaitsOnPerson(c proto.Closeout) bool {
-	switch c.Unblock {
-	case unblockUser:
-		return c.Status != proto.CloseoutDone || closeoutAsksOwner(c)
-	case unblockOther:
-		return c.Status == proto.CloseoutBlocked || c.Status == proto.CloseoutNotDone
-	}
-	return false
-}
+var (
+	closeoutAsksOwner     = closeout.AsksOwner
+	closeoutWaitsOnPerson = closeout.WaitsOnPerson
+	workArtifacts         = closeout.WorkArtifacts
+	closeoutDisproved     = closeout.Disproved
+)
 
 // closeoutWork uses the report's status, responsible party and dependency to settle the turn.
 func closeoutWork(c proto.Closeout, artifacts []proto.WorkArtifact, lang i18n.Lang) *proto.WorkState {
@@ -100,17 +91,6 @@ func closeoutWork(c proto.Closeout, artifacts []proto.WorkArtifact, lang i18n.La
 		w.On, w.Wait = proto.WaitExternal, clip(wait, 80)
 	}
 	return w
-}
-
-// workArtifacts keeps the kinds a work state lists (a closeout may also name a branch).
-func workArtifacts(in []proto.WorkArtifact) []proto.WorkArtifact {
-	var out []proto.WorkArtifact
-	for _, a := range in {
-		if strings.TrimSpace(a.Ref) != "" {
-			out = append(out, a)
-		}
-	}
-	return out
 }
 
 // checkCloseout looks at the closeout's pull request itself (deploy_check.go: the pull request's merge, and whether
@@ -151,11 +131,4 @@ func closeoutChecked(r deployResult) *proto.CloseoutChecked {
 		return &proto.CloseoutChecked{Merged: proto.CloseoutYes} // upstream merge was found, deployment could not be checked
 	}
 	return nil
-}
-
-// closeoutDisproved: the closeout says merged or deployed and the hub found it is not.
-func closeoutDisproved(c proto.Closeout) bool {
-	k := c.Checked
-	return k != nil && (c.Merged == proto.CloseoutYes && k.Merged == proto.CloseoutNo ||
-		c.Deployed == proto.CloseoutYes && k.Deployed == proto.CloseoutNo)
 }

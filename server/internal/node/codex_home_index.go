@@ -509,18 +509,10 @@ func (i *codexHomeIndex) scan(home string, deadline time.Time, fn func(*codexHom
 			run.ok = ok
 			run.absent = absent
 			i.mu.Lock()
-			if ok && freshFor > 0 {
-				if absent {
-					s.misses = prevMisses + 1
-				} else {
-					s.misses = 0
-				}
-				s.fresh = time.Now().Add(freshFor)
-			} else {
-				// Never cache failed scans as fresh: a transient error must recover on the next bounded scan.
-				s.fresh = time.Time{}
-				s.misses = 0
-			}
+			// The cache-transition rule lives in codexhome (W9-A5a).
+			completion := codexhome.ApplyScanResult(ok, absent, freshFor, prevMisses, time.Now())
+			s.fresh = completion.FreshUntil
+			s.misses = completion.Misses
 			s.ok = ok
 			s.absent = absent
 			if s.run == run {

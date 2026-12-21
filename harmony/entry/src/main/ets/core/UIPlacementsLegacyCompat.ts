@@ -1,4 +1,4 @@
-import type { UIPlacementLayout, UIPlacementOwnerRef, UIPlacementRecommendation } from '../models/UIPlacementsWire';
+import type { UIPlacementLayout, UIPlacementOwnerRef, UIPlacementProtectedUndo, UIPlacementRecommendation } from '../models/UIPlacementsWire';
 
 export const UI_PLACEMENTS_FEATURE: string = 'ui_placements_v1';
 const ENTRY_PRESENTATION_FEATURE: string = 'ui_placements_entry_presentation_v1';
@@ -6,6 +6,9 @@ const ENTRY_PRESENTATION_FEATURE: string = 'ui_placements_entry_presentation_v1'
 export interface UIPlacementRead {
   layout: UIPlacementLayout;
   recommendation: UIPlacementRecommendation;
+  // Present only while the server marker is bound to the current layout revision. A stale or
+  // malformed marker is dropped, which is the fail-closed availability rule for protected undo.
+  protectedUndo?: UIPlacementProtectedUndo;
   entryPresentation?: boolean;
 }
 
@@ -44,9 +47,31 @@ export function decodePlacementLayout(raw: Record<string, Object> | undefined, e
   return layout;
 }
 
+// Decode the single protected-undo marker. It is usable only when its committed revision equals the
+// current layout revision; an older Hub omits the member entirely and a concurrent edit leaves a stale
+// marker that must not be exposed. The large previous image stays server-side and is never projected.
+export function decodePlacementProtectedUndo(raw: Object | undefined, layoutRevision: string): UIPlacementProtectedUndo | undefined {
+  const marker = raw as UIPlacementProtectedUndo | undefined;
+  if (!marker || typeof marker.revision !== 'string' || marker.revision.length === 0 ||
+    marker.revision !== layoutRevision) return undefined;
+  const decoded: UIPlacementProtectedUndo = { revision: marker.revision };
+  if (Array.isArray(marker.scopes)) {
+    const scopes: string[] = [];
+    for (const scope of marker.scopes as Object[]) {
+      if (typeof scope === 'string' && scope.length > 0) scopes.push(scope);
+    }
+    if (scopes.length > 0) decoded.scopes = scopes;
+  }
+  if (typeof marker.preset_id === 'string' && marker.preset_id.length > 0) decoded.preset_id = marker.preset_id;
+  return decoded;
+}
+
 export function decodePlacementRead(raw: Record<string, Object> | undefined, expected: UIPlacementOwnerRef): UIPlacementRead | undefined {
   const layout = decodePlacementLayout(raw, expected);
   const recommendation = raw?.['recommendation'] as UIPlacementRecommendation | undefined;
   if (!layout || !recommendation || !Array.isArray(recommendation.baseline)) return undefined;
-  return { layout, recommendation };
+  const read: UIPlacementRead = { layout, recommendation };
+  const protectedUndo = decodePlacementProtectedUndo(raw?.['protected_undo'] as Object | undefined, layout.revision);
+  if (protectedUndo) read.protectedUndo = protectedUndo;
+  return read;
 }

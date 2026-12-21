@@ -4,11 +4,13 @@
 package startplan
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // Apply checks the typed reply before projecting it onto the original node
@@ -97,4 +99,28 @@ func workspaceMode(mode string) bool {
 		return true
 	}
 	return false
+}
+
+// CutNameFrom is what a started session is named from: the start of it, at most assistantwire.StartedNameFromRunes.
+func CutNameFrom(s string) string {
+	n := 0
+	for i := range s {
+		if n == assistantwire.StartedNameFromRunes {
+			return s[:i]
+		}
+		n++
+	}
+	return s
+}
+
+// DirectoryRefusal translates only the uncoded missing-directory reply from an older node.
+func DirectoryRefusal(err error, dir string) error {
+	var legacy *rpc.Error
+	if errors.As(err, &legacy) && legacy.Code == "" && len(legacy.Data) == 0 {
+		if dir != "" && legacy.Message == "directory "+dir+" does not exist" {
+			data, _ := json.Marshal(map[string]any{"directory": dir, "delivered": "none", "retryable": false})
+			return &rpc.Error{Code: proto.CodeDirectoryMissing, Message: legacy.Message, Data: data}
+		}
+	}
+	return err
 }

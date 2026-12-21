@@ -18,7 +18,8 @@ vi.mock("../../ui/atoms", async (original) => ({
 }));
 
 import { t } from "../../i18n";
-import { getInbox, itemKey, itemPath, itemRequest, resetInboxForTests, unsentReplies, type InboxItem } from "../../lib/inbox";
+import { itemKey, resetInboxForTests, unsentReplies, type InboxItem } from "../../lib/inbox";
+import { getInbox, itemPath, itemRequest } from "../../lib/inbox-more";
 import { inboxReturnTo } from "../../lib/inbox-nav";
 import { getState } from "../../lib/store";
 import { DraftDialog } from "./InboxDialogs";

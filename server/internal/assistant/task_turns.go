@@ -1869,7 +1869,7 @@ func (s *Service) recoverTurn(ctx context.Context, t Todo, last proto.Session) (
 // The sweep replays its untold signal after matching the revision or the native end. Failed judgment calls use their
 // own durable bounded retry budget. When the last of turnJudgeTries judgments whose result did not land is lost too,
 // the turn is told unjudged at once, so that the supervisor hears of the stop in any case.
-// looked: nothing more to try now.
+// looked: nothing more to try now (a telling the ledger does not store is looked at again).
 func (s *Service) resumeTurn(ctx context.Context, t Todo, e taskTurn) (looked bool) {
 	if e.deferredAction() != nil {
 		return s.resumeDeferredTaskAction(ctx, t, e)
@@ -1929,8 +1929,7 @@ func (s *Service) resumeTurn(ctx context.Context, t Todo, e taskTurn) (looked bo
 		}
 	}
 	s.logf("task %s: the judgment of its agent's turn did not land %d times: told unjudged", t.ID, turnJudgeTries)
-	s.applyTaskDone(ctx, t, stretch(), true, taskDoneCheck{}, errors.New("the judgment did not land")) // for the stretch as it is now
-	return true
+	return !s.applyTaskDone(ctx, t, stretch(), true, taskDoneCheck{}, errors.New("the judgment did not land")) // for the stretch as it is now
 }
 
 func turnClosedEarlier(ctx context.Context, s *Service, t Todo, last proto.Session, end turnClose) bool {

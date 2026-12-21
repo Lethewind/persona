@@ -148,7 +148,7 @@ func (h *Hub) assistantRoutesRelayed(api *http.ServeMux) {
 			api.HandleFunc(pattern, h.startConversationOnce())
 			continue
 		}
-		if pattern == "POST /api/v1/task-plans/{id}/start" {
+		if pattern == "POST /api/v1/task-plans/{id}/start" || pattern == assistantwire.RoutePlanPermissionStart {
 			api.HandleFunc(pattern, h.startPlanRelayed())
 			continue
 		}
@@ -195,6 +195,10 @@ func (h *Hub) assistantRoutesRelayed(api *http.ServeMux) {
 		if pattern == "GET /api/v1/machines/{mid}/launchers/{name}/start-options" {
 			next := relay
 			relay = h.withMachine(func(w http.ResponseWriter, r *http.Request, m *Machine) {
+				if h.isRevokedID(m.cfg.ID) {
+					writeErrCode(w, http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
+					return
+				}
 				if h.machineUntrusted(m.cfg.ID) {
 					writeErrCode(w, http.StatusConflict, "machine_pending", errors.New("Confirm this computer before starting a session."))
 					return
@@ -327,7 +331,9 @@ func (l assistantLink) helloBase() assistantwire.Hello {
 	if h.cfg == nil {
 		return out
 	}
-	out.Assistant = assistantwire.Placement{MachineID: h.defaultAssistantMachine(), Standby: h.isMember()}
+	// The address the apps are told the hub's links start with (hello.go): the managers write theirs from it (#36081).
+	out.PublicURL = strings.TrimRight(strings.TrimSpace(h.cfg.PublicURL), "/")
+	out.Assistant = assistantwire.Placement{MachineID: h.defaultAssistantMachine(), Standby: h.isMember() || h.drQuarantined(), DRQuarantine: h.drQuarantined()}
 	out.Assistant.Machines = h.machineIDs()
 	out.PersonaView, out.HTMLViews = true, true // for a manager from before #5509, which still reads them
 	out.DoneDelayMS = taskSettleDelay(h.cfg.Notify).Milliseconds()
@@ -374,7 +380,7 @@ func (l assistantLink) deviceCallFrom(ctx context.Context, from string, p assist
 			list := []assistantwire.Device{}
 			others := []string{} // ids the hub knows that are not listed: untrusted for now, or absorbed by another entry
 			for _, m := range h.machinesNow() {
-				if h.machineUntrusted(m.cfg.ID) || h.machineOwner(m.cfg.ID) != from { // none of these (machine_trust.go, ownership.go)
+				if h.machineUntrusted(m.cfg.ID) || h.isRevokedID(m.cfg.ID) || h.machineOwner(m.cfg.ID) != from { // none of these (machine_trust.go, ownership.go)
 					others = append(others, m.cfg.ID)
 					continue
 				}
@@ -414,7 +420,7 @@ func (l assistantLink) deviceCallFrom(ctx context.Context, from string, p assist
 		}
 	}
 	m := h.localMachine(p.Device)
-	if m == nil || h.machineUntrusted(m.cfg.ID) {
+	if m == nil || h.machineUntrusted(m.cfg.ID) || h.isRevokedID(m.cfg.ID) {
 		return nil, noDevice(p.Device)
 	}
 	// The node is reached only while the machine is still from's (busNode.Call checks it again as it sends): a move
@@ -644,8 +650,8 @@ func init() {
 	}
 	handleTypedBus(assistantwire.DeviceMethod, assistantwire.MethodDevice+": ", deviceCall)
 	handleTypedBus(assistantwire.DeviceRetireMethod, assistantwire.MethodDeviceRetire+": ", func(h *Hub, ctx context.Context, c *busConn, p assistantwire.DeviceCall) (json.RawMessage, error) {
-		if p.Method != nodeproto.StopIfIdle {
-			return nil, &rpc.Error{Code: bus.CodeInvalidParams, Message: "device.retire requires session.stop_if_idle"}
+		if !nodeproto.SupportsRetireCancel(p.Method) {
+			return nil, &rpc.Error{Code: bus.CodeInvalidParams, Message: "device.retire requires session.stop_if_idle, session.retire_guarded, or session.close"}
 		}
 		return deviceCall(h, ctx, c, p)
 	})
@@ -659,6 +665,9 @@ func init() {
 		return out, busCodedError(err)
 	})
 	handleTypedBus(assistantwire.NotifyMethod, assistantwire.MethodNotify+": ", func(h *Hub, ctx context.Context, c *busConn, p assistantwire.NotifyRequest) (assistantwire.NotifyResult, error) {
+		if h.drQuarantined() {
+			return assistantwire.NotifyResult{}, &rpc.Error{Code: h.admin.dr.ErrorCode(), Message: "hub is in disaster-recovery quarantine safe mode"}
+		}
 		from, id := c.managerID(), p.Notification.ID
 		var release func()
 		if id != "" {
@@ -847,13 +856,27 @@ func (h *Hub) legacyConfig() json.RawMessage {
 // assistantUpdated tells the connected assistant its hello answer changed (manager.updated): this hub's mesh role, the
 // machines (and with them the default machine). It is called wherever one of them may have changed, often (every
 // machine update): bursts are taken together, and only a different answer is sent.
-func (h *Hub) assistantUpdated() {
+func (h *Hub) assistantUpdated() { h.pushAssistantUpdated(false) }
+
+func (h *Hub) forceAssistantUpdated() { h.pushAssistantUpdated(true) }
+
+func (h *Hub) pushAssistantUpdated(force bool) {
 	for _, p := range h.busRoster() {
 		if p.Role == bus.RoleManager && p.ID != assistantwire.AssistantID {
-			h.managerUpdated(p.ID)
+			h.managerUpdatedForce(p.ID, force)
 		}
 	}
-	h.managerUpdated(assistantwire.AssistantID)
+	h.managerUpdatedForce(assistantwire.AssistantID, force)
+}
+
+func (h *Hub) managerUpdatedForce(id string, force bool) {
+	if force {
+		a := h.assistantOf(id)
+		a.helloMu.Lock()
+		a.lastHello = ""
+		a.helloMu.Unlock()
+	}
+	h.managerUpdated(id)
 }
 
 // managerUpdated is assistantUpdated for manager id.

@@ -100,29 +100,29 @@ func TestExplicitClientFloorRequiresConfirmationAndLeavesControlsReachable(t *te
 	}
 }
 
-func TestUpgradeRequestBeforeHello(t *testing.T) {
-	u := newTestHub(t).upd
-	ctx := context.WithValue(t.Context(), principalKey{}, principal{ID: "phone"})
-	for _, test := range []struct {
-		request                  requestClient
-		wantProtocol, wantMinHub int
-	}{
-		{requestClient{Version: "1", Build: 8, ClientProtocol: 2, MinHubProtocol: 1}, 2, 1},
-		{requestClient{Version: "1", Build: 7, ClientProtocol: 2}, 2, 0},
-		{requestClient{Version: "1", Build: 7, MinHubProtocol: 1}, 0, 1},
-		{requestClient{Version: "1", Build: 8}, 0, 0},
-		{requestClient{Version: "2", Build: 7}, 0, 0},
-		{requestClient{Version: "1", Build: 7}, 1, 1},
-	} {
-		c := test.request
-		c.Platform = "android"
-		apps := map[string]assistantwire.ClientApp{"phone": {Platform: "android", Version: "1", Build: "7", ClientProtocol: 1, MinHubProtocol: 1}}
-		var got assistantwire.ClientApp
-		u.visitUpgradeClients(context.WithValue(ctx, requestClientKey{}, c), apps, func(_ string, a assistantwire.ClientApp, _, _ bool) { got = a })
-		if got.Version != c.Version || got.Build != fmt.Sprint(c.Build) || got.ClientProtocol != test.wantProtocol || got.MinHubProtocol != test.wantMinHub {
-			t.Fatalf("request %+v became %+v", c, got)
-		}
+func TestPreflightRequestersNowByLockedConcurrentRace(t *testing.T) {
+	u := &updater{h: &Hub{}}
+	ctx := context.WithValue(context.WithValue(t.Context(), principalKey{}, principal{ID: "phone"}), requestClientKey{}, requestClient{Platform: "android"})
+	var gotID string
+	var requesting bool
+	u.visitUpgradeClients(ctx, map[string]assistantwire.ClientApp{}, func(id string, _ assistantwire.ClientApp, _, req bool) { gotID, requesting = id, req })
+	if gotID != "phone" || !requesting {
+		t.Fatalf("no-job context requester missing: id=%q requesting=%v", gotID, requesting)
 	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			u.mu.Lock()
+			u.nowBy = upgradeRequestedBy(ctx)
+			u.mu.Unlock()
+		}
+	}()
+	for range 100 {
+		_ = u.preflightRequesters(ctx)
+		u.visitUpgradeClients(ctx, nil, func(string, assistantwire.ClientApp, bool, bool) {})
+	}
+	<-done
 }
 
 func TestClientHelloFeedsUpdatePreflightAndCanRenegotiate(t *testing.T) {

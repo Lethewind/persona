@@ -330,3 +330,27 @@ func TestFinalWorkReportInlineCodeAndIndentedFences(t *testing.T) {
 		})
 	}
 }
+
+// LogIdent writes an identifier bare and anything else quoted: text with a space, a quote, an equals sign or a line
+// break could be the user's words or pass for another field, so it stays quoted, and an error report hides it.
+func TestLogIdent(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                       "",
+		"info.tag":               "info.tag",
+		"legacy.kb":              "legacy.kb",
+		"gpt-6.1-terra":          "gpt-6.1-terra",
+		"vendor/model:beta@v2+x": "vendor/model:beta@v2+x",
+		"inbox_group":            "inbox_group",
+		"two words":              `"two words"`,
+		`a"b`:                    `"a\"b"`,
+		"x=1":                    `"x=1"`,
+		"line\nbreak":            `"line\nbreak"`,
+		"café":                   `"café"`,
+		strings.Repeat("a", 128): strings.Repeat("a", 128),
+		strings.Repeat("a", 129): `"` + strings.Repeat("a", 129) + `"`,
+	} {
+		if got := LogIdent(in); got != want {
+			t.Errorf("LogIdent(%q) = %s, want %s", in, got, want)
+		}
+	}
+}

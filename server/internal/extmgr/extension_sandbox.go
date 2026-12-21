@@ -210,6 +210,9 @@ func (ps *extensions) egress() (*egress.Proxy, error) {
 			}
 		}
 		px := &egress.Proxy{HubAddr: hubAddr, Logf: ps.logf}
+		if ps.h != nil && ps.h.cfg != nil {
+			px.DoH = func() string { return strings.TrimSpace(ps.h.cfg.ExtensionEgress.DoH) }
+		}
 		if ps.stats != nil { // the admin UI's counts (extension_metrics.go)
 			stats := ps.stats
 			px.OnDecision = func(ext, _ string, allowed bool) {

@@ -134,10 +134,15 @@ type Proxy struct {
 	// Resolve and Dial: tests replace them.
 	Resolve func(ctx context.Context, host string) ([]net.IP, error)
 	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
-	Logf    func(string, ...any)
+	// DoH is an optional DNS-over-HTTPS JSON endpoint queried through the hub's upstream proxy when one is active
+	// (#36332), avoiding poisoned local DNS while keeping forSettings checks and numeric IP pinning (#3121, #4353).
+	DoH  func() string
+	Logf func(string, ...any)
 
 	unixMu        sync.Mutex // serializes Unix socket bind/replace/close; lock order: unixMu -> mu
 	mu            sync.Mutex
+	dohMu         sync.Mutex
+	dohCache      map[dohKey]dohEntry
 	closed        bool
 	ln            net.Listener
 	rules         map[string]Rule

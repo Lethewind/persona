@@ -8,5 +8,5 @@ How to fill it in:
 - did: at most three lines, each a plain-language sentence describing a change; omit if nothing changed.
 - artifact: one branch, PR, commit, document, build or link per line; omit if none.
 - verified: checks or measurements actually run and their readings; write untested if unverified. Never present inference as testing.
-- missing: what the user or someone else still needs to supply; omit the line if nothing is missing.
+- missing: what the user or someone else still needs to supply; omit the line if nothing is missing. If any produced or updated file leaves a pending-approval or user-decision marker (such as status: awaiting_approval), record unblock: user and name the exact file path in waiting or missing instead of leaving it only in the file.
 - Copy attribute names, line-leading words and status values exactly; do not translate them. Write content after colons in English.

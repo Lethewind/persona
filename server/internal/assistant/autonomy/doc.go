@@ -10,7 +10,8 @@ package autonomy
 import (
 	"context"
 	"errors"
-	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/autonomy/taint"
 )
 
 const (
@@ -28,9 +29,7 @@ const (
 	AutonomousReason = "autonomous"
 
 	// ExternalDataTurnTTL bounds in-memory external-data-turn taint marks when a TurnEnded event is missed.
-	ExternalDataTurnTTL = 2 * time.Hour
-
-	maxExternalDataMarks = 512
+	ExternalDataTurnTTL = taint.ExternalDataTurnTTL
 )
 
 var (

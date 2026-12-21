@@ -612,13 +612,17 @@ func (d *DB) SearchAssistantItems(ctx context.Context, machines, sessions, words
 				-- generation until the indexer prunes/rebuilds. The cursor records the generation the rows belong to;
 				-- hide stale-generation rows in the same query so a replaced transcript is not searchable in the gap.
 				-- Sessions without a durable history row or cursor keep the legacy behavior (indexed live).
+				-- A logical (switched) conversation's generation is its logical history, which the index reads and
+				-- records in the cursor; its root's durable row only holds the first segment's history.
 				SELECT 1 FROM conversation_histories ch
 				JOIN assistant_search_cursors sc
 				  ON sc.machine_id = ch.machine_id AND sc.session_id = ch.session_id
+				LEFT JOIN logical_conversations lc
+				  ON lc.machine_id = ch.machine_id AND lc.session_id = ch.session_id
 				WHERE ch.machine_id = assistant_search_items.machine_id
 				  AND ch.session_id = assistant_search_items.session_id
-				  AND ch.history <> '' AND sc.history <> ''
-				  AND ch.history <> sc.history
+				  AND coalesce(lc.history, ch.history) <> '' AND sc.history <> ''
+				  AND coalesce(lc.history, ch.history) <> sc.history
 			  )
 		) m WHERE n <= $3 ORDER BY ts DESC NULLS LAST, seq DESC, item_id DESC`, args...)
 	if err != nil {

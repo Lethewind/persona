@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
 
 // CanReplaceCleanContinuation reports whether an inspected workspace head old
@@ -37,6 +39,17 @@ func CanReplaceCleanContinuation(old, observed *Record) bool {
 	return true
 }
 
+// OnlyLaunchUses allows a closed task to fence a reconciliation attempt.
+// The Node still has to verify each actual session under its receipt lock.
+func (r Record) OnlyLaunchUses() bool {
+	for _, use := range r.Uses {
+		if !strings.HasPrefix(use, "launch_") || use == "launch_" || !workspacenaming.ValidOperationID(use) {
+			return false
+		}
+	}
+	return r.Launch == nil || slices.Contains(r.Uses, r.Launch.UseID)
+}
+
 // ReleaseStoppedUses inspects and releases stopped, superseded, or unstarted
 // launch_* leases on r while preserving active leases and failing closed when
 // observations are unavailable or a concurrent start is in flight. When r.Uses
@@ -56,6 +69,9 @@ func ReleaseStoppedUses(
 		if use == keep || !strings.HasPrefix(use, "launch_") {
 			continue
 		}
+		if !noConcurrentStart {
+			return Failure("worktree_in_use", "release", r.OperationID, "", r.Plan.RootPath)
+		}
 		// Only release a positively identified stopped session, or a stale lease with no in-flight start.
 		obs, err := inspect(ctx)
 		if err != nil {
@@ -67,7 +83,7 @@ func ReleaseStoppedUses(
 		// A checkout's Git drift says nothing about its launch. Release still
 		// requires the Node to prove that the exact launch is stopped.
 		if obs == nil || obs.Error != nil && obs.Error.Code != "workspace_drift" || obs.OperationID != r.OperationID ||
-			obs.NodeOperationID != r.OperationID || obs.WorkspaceID != r.WorkspaceID || obs.InputDigest != r.InputDigest {
+			obs.NodeOperationID != r.OperationID || obs.WorkspaceID != r.WorkspaceID || obs.InputDigest != r.InputDigest || obs.Plan.Digest != r.Plan.Digest {
 			if firstErr == nil {
 				firstErr = Failure("operation_unknown", "release", r.OperationID, "", r.Plan.RootPath)
 			}
@@ -75,8 +91,8 @@ func ReleaseStoppedUses(
 		}
 		// A confirmed cancellation, a Node receipt with no Launch and no in-flight start,
 		// or a Node receipt owned by a different launch use cannot dispatch this use.
-		unstarted := obs.Launch == nil && (r.State == "cancelled" && obs.State == "cancelled" || noConcurrentStart)
-		superseded := obs.Launch != nil && obs.Launch.UseID != use && noConcurrentStart
+		unstarted := obs.Launch == nil
+		superseded := obs.Launch != nil && obs.Launch.UseID != use
 		launchID := ""
 		if obs.Launch != nil {
 			launchID = obs.Launch.SessionID

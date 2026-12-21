@@ -23,7 +23,7 @@ func findReference(e *Engine, query string, limit int) []Result {
 	}
 	ws := words(query)
 	w := e.files()
-	files, days := walkPaths(w.files), walkPaths(w.days)
+	files, days := walkPaths(e.Store.Dir, w.files), walkPaths(e.Store.Dir, w.days)
 	type fileHits struct {
 		key   string
 		found []Found

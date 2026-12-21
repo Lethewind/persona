@@ -6,13 +6,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api";
 import { parseDocument } from "./configuration/contract";
 import { uiLabStorageKey } from "./labs-catalog";
-import { hideLeaderViewBarLabsSource } from "./labs-hide-leader-view-bar";
 import { mainContextMenuLabsSource } from "./labs-main-context-menu";
 import { verifyDrawerLabsSource } from "./labs-verify-drawer";
 import { getState, reset as resetStore } from "./store";
 import type { FeatureDecision } from "./types";
 import { uiLabPreference } from "./ui-lab-preferences";
-import { projectMessageDisplayMode } from "../views/shell/chat/message-display-mode";
 
 vi.mock("./api", async (original) => ({ ...await original<typeof import("./api")>(), api: vi.fn() }));
 afterEach(() => {
@@ -51,13 +49,12 @@ describe("on Stable, a stored lab reads as it did before channels", () => {
     }
   });
 
-  it.each([undefined, null, true, false] as const)("the context menu and the direction bar, saved %s", async (saved) => {
-    for (const features of [undefined, [...decision("main_context_menu", false), ...decision("hide_leader_view_bar", false)]]) {
+  it.each([undefined, null, true, false] as const)("the context menu, saved %s", async (saved) => {
+    for (const features of [undefined, decision("main_context_menu", false)]) {
       vi.mocked(api).mockResolvedValueOnce({ manager, main_context_menu: saved, ...(features && { features }) });
       const doc = parseDocument(await mainContextMenuLabsSource(manager).read()).doc;
       expect(doc.values.main_context_menu).toBe(saved === true);
       expect(doc.revision).toBe(String(saved));
-      expect(hidden({ hide_leader_view_bar: saved, features })).toBe(saved === true);
     }
   });
 });
@@ -97,32 +94,3 @@ describe("a channel that turns a lab on", () => {
     }));
   });
 });
-
-// The direction bar's switch does not follow the channel on the web yet (CHANNEL_LATER): only a saved choice hides it.
-describe("the direction bar's Labs switch", () => {
-  it.each([
-    ["an explicit on hides it", true, false, true],
-    ["an explicit off keeps it, even when the channel turns it on", false, true, false],
-    ["with no choice, it stays even when the channel turns it on", null, true, false],
-    ["with no choice and no channel, it stays", undefined, undefined, false],
-  ] as const)("%s", (_case, saved, channel, hides) => {
-    expect(hidden({ hide_leader_view_bar: saved, ...(channel !== undefined && { features: decision("hide_leader_view_bar", channel) }) })).toBe(hides);
-  });
-
-  it("shows its Labs form off with no choice, whatever the channel says", async () => {
-    vi.mocked(api).mockResolvedValueOnce({ manager, hide_leader_view_bar: null, features: decision("hide_leader_view_bar", true) });
-    const doc = parseDocument(await hideLeaderViewBarLabsSource(manager).read()).doc;
-    expect(doc.values.hide_leader_view_bar).toBe(false);
-    expect(doc.revision).toBe("hub:null");
-  });
-});
-
-/** Whether a direction conversation hides its Focused / Full log bar for this assistant. */
-function hidden(assistant: { hide_leader_view_bar?: boolean | null; features?: FeatureDecision[] }): boolean {
-  const display = projectMessageDisplayMode({
-    chrome: { showLeaderTimeline: true } as never,
-    assistantInfo: { machine_id: "m", conversations: [], ...assistant } as never,
-    sid: "leader", isMain: false, isDirectionLeader: true, notFound: false,
-  } as never, true);
-  return display.leaderTimelineMode === "focused";
-}

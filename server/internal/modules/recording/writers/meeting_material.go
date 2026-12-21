@@ -114,7 +114,7 @@ func (e *engine) earlierMeetings(r *Recording, question string) []EarlierMeeting
 		if err != nil {
 			continue
 		}
-		minutesSpanOf(mins, o, zone)
+		mins.ApplyRecordingSpan(o, zone)
 		// Named by its minutes only: the recording's name may be the summary's title, made from the transcript.
 		em := EarlierMeeting{ID: string(o.ID), Name: cmp.Or(mins.Title, mins.When), When: mins.When, Start: mins.Start, End: mins.End,
 			Minutes:  materialMinutes(mins),

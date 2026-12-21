@@ -5,6 +5,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { PublicPlacements } from "./ui-placements-client";
+import {
+  buildGroupedAdoptEdit,
+  buildUndoGroupedAdoptionEdit,
+  canReplayPlacementEdits,
+  planRegionGroupedAdopt,
+  scopePlacementEdit,
+} from "./ui-placements-edits";
 import { effectiveUIPlacements } from "./ui-placements-effective";
 import { acceptedPlacementOrder, projectUIPlacements, scopeLayers, webUIPlacementScope } from "./ui-placements-projection";
 import {
@@ -75,7 +82,7 @@ function goAvailable(bin: string): boolean {
 // Builds the go test child environment. The package's TestMain
 // (uiplacementsadapt/activation_db_test.go) routes through dbtest.Main, which connects to
 // PERSONA_TEST_DATABASE_URL even when -run filters to the exporter. The exporter only
-// computes pure projections, so drop the database URL (and its legacy JARVIS alias that
+// computes pure projections, so drop the database URL (and its legacy alias that
 // identity.Getenv also consults); with it absent dbtest.Main runs the tests directly and
 // the DB-backed cases skip themselves. The export therefore needs no external database.
 function exporterEnv(outFile: string): NodeJS.ProcessEnv {
@@ -160,6 +167,10 @@ function checkCase(c: DiffCase): void {
     // placements"; the Go error is recorded for the report.
     expect(c.go_error, `seed=${c.seed} boundary scope ${c.scope} should carry a Go error`).toBeTruthy();
     expect(canonical(webProjection), `boundary projection seed=${c.seed} scope=${c.scope}`).toEqual([]);
+    const snap: PublicPlacements = { layout: c.layout, recommendation: c.recommendation };
+    for (const regionId of new Set(c.recommendation.baseline.map((b) => b.region_id))) {
+      expect(planRegionGroupedAdopt(snap, regionId, scope).changes).toEqual([]);
+    }
     return;
   }
 
@@ -216,6 +227,40 @@ function checkCase(c: DiffCase): void {
   const selected = effectiveUIPlacements(withAggregate, scope);
   expect(canonical(selected), `effective aggregate selection seed=${c.seed}`).toEqual(canonical(aggregateSheet));
   expect(canonical(selected), `effective aggregate vs Project seed=${c.seed}`).toEqual(canonical(c.projection));
+
+  // Slice 2B grouped adoption planner & protected undo invariants across the Go corpus (#35732).
+  const recRegions = new Set(c.recommendation.baseline.map((bucket) => bucket.region_id));
+  for (const regionId of recRegions) {
+    const plan = planRegionGroupedAdopt(withoutAggregate, regionId, scope);
+    expect(plan.revision, `plan.revision seed=${c.seed}`).toBe(c.layout.revision);
+    expect(plan.recommendationDigest, `plan.digest seed=${c.seed}`).toBe(c.recommendation.digest);
+    expect(plan.safeCount + plan.overrideCount, `plan counts seed=${c.seed}`).toBe(plan.changes.length);
+    for (const change of plan.changes) {
+      expect(change.defaultSelected, `defaultSelected protects override seed=${c.seed}`).toBe(!change.overwritesUserOverride);
+      for (const conf of change.confirmations) {
+        const isEntryLeaf = conf.leaf === "binding" || conf.leaf === "visibility" || conf.leaf === "order"
+          || conf.leaf === "slot" || conf.leaf === "entry_variant";
+        expect(Boolean(conf.target.id), `target.id leaf=${conf.leaf} seed=${c.seed}`).toBe(isEntryLeaf);
+      }
+    }
+    const defaultKeys = new Set(plan.changes.filter((change) => change.defaultSelected).map((change) => change.key));
+    const adoptEdit = buildGroupedAdoptEdit(plan, defaultKeys);
+    if (plan.safeCount === 0) {
+      expect(adoptEdit, `empty default adoption seed=${c.seed}`).toBeUndefined();
+    } else {
+      expect(adoptEdit, `non-empty default adoption seed=${c.seed}`).toBeDefined();
+      const scopedOp = scopePlacementEdit(adoptEdit!, scope);
+      expect(canReplayPlacementEdits(withoutAggregate, withoutAggregate, [scopedOp])).toBe(false);
+    }
+  }
+  expect(buildUndoGroupedAdoptionEdit(withoutAggregate)).toBeUndefined();
+  const withUndo: PublicPlacements = {
+    ...withoutAggregate,
+    protected_undo: { revision: c.layout.revision, scopes: [scope] },
+  };
+  const undoEdit = buildUndoGroupedAdoptionEdit(withUndo);
+  expect(undoEdit).toEqual({ op: "undo_grouped_adoption", revision: c.layout.revision });
+  expect(canReplayPlacementEdits(withUndo, withUndo, [scopePlacementEdit(undoEdit!, scope)])).toBe(false);
 }
 
 // Pure-Web characterization of the one deliberate selection boundary in

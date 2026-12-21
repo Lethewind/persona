@@ -73,6 +73,7 @@ describe("recentSessionFolder", () => {
     const picked = recentSessionFolder([
       session({ machine_id: "other", session_id: "o", cwd: "/other/repo", updated_at: "2026-12-02T12:00:00Z" }),
       session({ session_id: "a", cwd: "/home/me/.persona/assistant", assistant: true, updated_at: "2026-12-02T12:00:00Z" }),
+      session({ session_id: "archived", cwd: "/home/me/closed", archived: true, updated_at: "2026-12-02T12:00:00Z" }),
       session({ session_id: "d", cwd: "/home/me/deleted", deleted: true, updated_at: "2026-12-02T12:00:00Z" }),
       session({ session_id: "w", cwd: "/home/me/app_worktrees/wt1", updated_at: "2026-12-02T11:00:00Z" }),
       session({ session_id: "old", cwd: "/home/me/old-app", updated_at: "2026-12-01T08:00:00Z" }),
@@ -122,4 +123,11 @@ describe("firstStartBlocker", () => {
     expect(firstStartBlocker(ready({ targetOnline: false, cwd: "", directoryBlocked: true }))?.code).toBe("machine_offline");
     expect(firstStartBlocker(ready({ loadingModels: true, cwd: "", directoryBlocked: true }))?.code).toBe("loading_models");
   });
+});
+
+it("skips cache directories for automatic suggestions but permits an explicit path", () => {
+  const cached = "/home/me/.cache/tool/run";
+  expect(validAbsoluteFolder(cached)).toBe(cached);
+  expect(recentDirFolder([{ path: cached, name: "run" }, { path: "/home/me/.cache-tools", name: "tools" }])).toBe("/home/me/.cache-tools");
+  expect(recentSessionFolder([{ machine_id: "box", cwd: cached } as Session], "box")).toBe("");
 });

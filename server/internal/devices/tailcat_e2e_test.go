@@ -83,16 +83,24 @@ func TestTailcatEndToEnd(t *testing.T) {
 		go func() { _ = cmd.Wait(); exited <- struct{}{} }()
 	}
 	resident()
+	watchDone := make(chan struct{})
 	go func() {
-		for range exited {
-			if ctx.Err() != nil {
+		defer close(watchDone)
+		for {
+			select {
+			case <-ctx.Done():
 				return
+			case <-exited:
+				if ctx.Err() != nil {
+					return
+				}
+				t.Log("resident node exited: starting it again")
+				time.Sleep(time.Second)
+				resident()
 			}
-			t.Log("resident node exited: starting it again")
-			time.Sleep(time.Second)
-			resident()
 		}
 	}()
+	t.Cleanup(func() { cancel(); <-watchDone })
 
 	// The hub: ssh to that machine does not work (no such host); tailcat does.
 	h := newTestDevices(t)

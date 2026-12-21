@@ -48,7 +48,11 @@ func (p *Proxy) dialOut(ctx context.Context, host, port string, rule Rule) (net.
 		}
 		return p.dial(ctx, "tcp", target) // named as it is in its permissions (Matches)
 	}
-	ips, err := p.resolveAll(ctx, host)
+	up, err := upstream(&url.URL{Scheme: "https", Host: target})
+	if err != nil {
+		return nil, err
+	}
+	ips, err := p.resolveForRoute(ctx, host, up)
 	if err != nil {
 		return nil, err
 	}
@@ -63,10 +67,6 @@ func (p *Proxy) dialOut(ctx context.Context, host, port string, rule Rule) (net.
 	}
 	if len(checked) == 0 {
 		return nil, last
-	}
-	up, err := upstream(&url.URL{Scheme: "https", Host: target})
-	if err != nil {
-		return nil, err
 	}
 	// Each attempt uses a checked numeric address, including through the upstream proxy (#4353).
 	key := connectKey{host: host, port: port, upstream: upstreamEndpoint(up)}

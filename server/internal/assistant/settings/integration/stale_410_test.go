@@ -218,6 +218,13 @@ func newStale410BusEnv(t *testing.T, st *stale410Store) *stale410Env {
 	}, &probe); err != nil {
 		t.Fatalf("bus readiness probe: %v", err)
 	}
+	// The probe is served before the manager finishes its side of the handshake. Until then its Tell of a new card
+	// fails (bus.ErrOffline) and the card only reaches the hub in the handshake's snapshot, which e.cards never reads.
+	up, upCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer upCancel()
+	if err := bh.WaitConnected(up); err != nil {
+		t.Fatalf("timed out waiting for the manager's bus handshake: %v", err)
+	}
 	return &stale410Env{svc: svc, peer: peer, cards: cards}
 }
 

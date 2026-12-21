@@ -21,6 +21,7 @@ object SpatialLocale {
     private const val PREFS_NAME = "persona_spacepro_prefs"
     private const val KEY_LANGUAGE = "ui_language"
     private const val KEY_APPEARANCE = "spatial_appearance"
+    private const val KEY_TYPOGRAPHY_SCALE = "spatial_typography_scale"
     private const val KEY_SIDEBAR_COLLAPSED = "sidebar_collapsed"
 
     fun resolveSystemTag(firstPreferredTag: String?): String {
@@ -77,6 +78,18 @@ object SpatialLocale {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_APPEARANCE, key)
+            .apply()
+    }
+
+    fun loadTypographyScaleKey(context: Context): String =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_TYPOGRAPHY_SCALE, "standard")
+            .orEmpty()
+
+    fun saveTypographyScaleKey(context: Context, key: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_TYPOGRAPHY_SCALE, key)
             .apply()
     }
 

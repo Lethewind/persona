@@ -423,17 +423,17 @@ func TestUsageSweepReportMatchesGlobbedFiles(t *testing.T) {
 	var got []string
 	after := newUsageMeter()
 	for _, f := range n.usageFiles(cutoff) {
-		got = append(got, f.path)
-		after.scan(f, cutoff)
+		got = append(got, f.Path)
+		after.Scan(f, cutoff)
 	}
 	if !slices.Equal(got, want) || len(got) != 4 {
 		t.Fatalf("usage files %q, want %q", got, want)
 	}
-	before.prune(cutoff)
-	after.prune(cutoff)
+	before.Prune(cutoff)
+	after.Prune(cutoff)
 	report := func(m *usageMeter) string { // the buckets in a fixed order: the report lists them in its map's
 		t.Helper()
-		params, ok := m.report(now)
+		params, ok := usageReportMap(m, now)
 		if !ok {
 			t.Fatal("no report")
 		}

@@ -175,6 +175,7 @@ function ComposerBody({
   canSteer,
   followUpMode,
   disabled,
+  keepDraftFocus,
   commands = AGENT_COMMANDS,
   onSend = async () => false,
   onStop,
@@ -218,6 +219,8 @@ function ComposerBody({
   /** Subtle busy-turn toggle between Queue and Steer (synced with PUT /api/v1/assistant). Omitted when idle or guarded. */
   followUpMode?: FollowUpModeToggleProps;
   disabled?: boolean;
+  /** The active chat lost its send capability during editing. Keep only the local text field open. */
+  keepDraftFocus?: boolean;
   commands?: Command[];
   /** False: it did not go and nothing shows it (the chat keeps one that failed as a failed bubble, true), so the words go
    *  back into the box. */
@@ -774,8 +777,9 @@ function ComposerBody({
     });
   }, [draftKey, canWriteDraft, editingPrompt, ime.tracker]);
 
-  // the words the box was last measured with: while it only grows past the cap, it is not measured again
-  const sizedFor = useRef({ draft: "", compact, imageExpanded });
+  // the words the box was last sized for, in which box and conversation: while it only grows past the cap, it is not
+  // measured again
+  const sizedFor = useRef({ draft: "", compact, imageExpanded, el: null as HTMLElement | null, key: draftKey });
   useLayoutEffect(() => {
     const el = input.current?.element;
     if (!el) return;
@@ -790,26 +794,37 @@ function ComposerBody({
       if (h > el.clientHeight) el.style.height = `${h}px`;
       return;
     }
+    // Under the cap, words only added to this box's words cannot make it shorter: while they still fit, it keeps its
+    // height unmeasured. The collapse below makes the page lay out four times, and in a heavy page that was most of a
+    // key's time (docs/lessons/web.md "Composer: one layout per key").
+    if (was.el === el && was.key === draftKey && grows && draft.length > was.draft.length && el.scrollHeight <= el.clientHeight) {
+      sizedFor.current = { ...was, draft };
+      return;
+    }
     // Measuring collapses the box to 0 for one layout: its parent holds its height meanwhile. Otherwise the chat above
     // grows by the box's height for that layout, the browser clamps the chat's scroll offset to the taller view, and
     // with the box back the chat sits that much above its newest line (#5375). Under the cap the chat's own
     // ResizeObserver brought the end back; at the cap the chat's height no longer changes, so every key left it there.
+    // Every read comes before the first write, so they share one layout; the collapse costs one more. Read after a
+    // write, each read laid the page out again: four layouts per measure, on every switch of conversation (#36378).
     const holder = el.parentElement;
     const held = holder?.style.minHeight ?? "";
-    if (holder) holder.style.minHeight = `${holder.getBoundingClientRect().height}px`;
-    sizedFor.current = { draft, compact, imageExpanded };
+    const holderHeight = holder?.getBoundingClientRect().height;
     // the collapse resets the box's own scroll: put it back, or a long draft jumps to its first line on every key
     const top = el.scrollTop;
+    const css = getComputedStyle(el);
+    const line = parseFloat(css.lineHeight) || 24;
+    const pad = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.paddingBottom) || 0);
+    if (holder) holder.style.minHeight = `${holderHeight}px`;
+    sizedFor.current = { draft, compact, imageExpanded, el, key: draftKey };
     el.style.height = "0px";
     const h = el.scrollHeight;
     // Both widths use the measured six-line cap before paint; CSS leaves room for Send in very short viewports.
     // Longer drafts scroll inside the same native textarea.
     el.style.height = `${Math.max(h, 24)}px`;
-    el.scrollTop = top;
+    // writing a scroll offset lays the page out: a box at its top keeps it without one
+    if (top) el.scrollTop = top;
     if (holder) holder.style.minHeight = held;
-    const css = getComputedStyle(el);
-    const line = parseFloat(css.lineHeight) || 24;
-    const pad = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.paddingBottom) || 0);
     const cap = COMPOSER_LINES * line + pad;
     const over = offersExpand(lineCount(h - pad, line), COMPOSER_LINES);
     setGrow((g) => (g.cap === cap && g.over === over ? g : { cap, over }));
@@ -1532,7 +1547,7 @@ function ComposerBody({
           </ComposerStagedArea>
         )}
         {/* a field that turns disabled loses focus with no blur event: the keyboard is down, say so */}
-        <DisabledBlur disabled={Boolean(disabled)} focused={focused} onBlur={() => { setFocused(false); onFocusChange?.(false); }} />
+        <DisabledBlur disabled={Boolean(disabled)} focused={focused && !keepDraftFocus} onBlur={() => { setFocused(false); onFocusChange?.(false); }} />
         <div className="relative">
         <ComposerField
           inputRef={input}
@@ -1540,6 +1555,7 @@ function ComposerBody({
           value={doc}
           resetKey={editingPrompt ? undefined : draftKey}
           disabled={disabled}
+          keepDraftFocus={keepDraftFocus}
           {...ime.handlers}
           readOnly={loadingDraft || dictating}
           aria-haspopup={canMention ? "listbox" : undefined}
@@ -1570,7 +1586,7 @@ function ComposerBody({
           }}
           onSelectionChange={trackCaret}
           onPaste={(e) => {
-            if (editor) return;
+            if (editor || disabled) return;
             const files = Array.from(e.clipboardData.files ?? []);
             if (!files.length) {
               for (const item of Array.from(e.clipboardData.items ?? [])) {
@@ -1602,6 +1618,10 @@ function ComposerBody({
             if (ime.busy(e.nativeEvent)) {
               // the IME's own Escape (cancelling a candidate) must not reach ChatView's interrupt on the window
               if (e.key === "Escape") e.stopPropagation();
+              return;
+            }
+            if (disabled) {
+              if (enterSends(e, hasFinePointer())) e.preventDefault();
               return;
             }
             // Backspace in an empty box takes its last comment off (the owner, 2026-12-02), as a tag field drops its

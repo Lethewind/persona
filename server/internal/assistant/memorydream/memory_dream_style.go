@@ -1132,7 +1132,7 @@ func (c *Component) listMemoryDreamProposals(ctx context.Context) (assistantwire
 		}
 		proposals = append(proposals, prop)
 	}
-	// Run all KB/visibility checks outside conversationWrites.RLock; hold RLock only for the final tombstone check.
+	// Run all KB/visibility checks outside the conversation write guard's read side; hold it only for the final tombstone check.
 	devices := c.host.DeviceList(ctx)
 	vctx, vcancel := context.WithTimeout(ctx, 2*time.Second)
 	refs := FilterProposalSourcesOnly(proposals, c.host.ManagerID(), func(machine, id string) bool {

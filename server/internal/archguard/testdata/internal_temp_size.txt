@@ -7,5 +7,5 @@
 # together with internal_temp.txt when the module is gone.
 lark internal/modules/lark 126 51466
 personal-todos internal/modules/personal-todos 5 632
-recording internal/modules/recording 70 24260
+recording internal/modules/recording 70 24044
 voice internal/modules/voice 72 32404

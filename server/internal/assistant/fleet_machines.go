@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -43,8 +44,8 @@ func (s *Service) listFleetMachines(useLastGood bool) []fleetMachine {
 		return nil
 	}
 	var list []devices.Summary
-	if d, ok := s.devs.(*logicalDevices); ok && useLastGood {
-		list = d.listMachines(true)
+	if d, ok := s.devs.(*logicalhistory.LogicalDevices); ok && useLastGood {
+		list = d.ListMachines(true)
 	} else {
 		list = s.devs.List()
 	}
@@ -68,8 +69,8 @@ func (s *Service) fleetMachineByID(id string, useLastGood bool) (fleetMachine, b
 	}
 	var d devices.Summary
 	var ok bool
-	if logical, wrapped := s.devs.(*logicalDevices); wrapped && useLastGood {
-		d, ok = logical.machineSummary(id, true)
+	if logical, wrapped := s.devs.(*logicalhistory.LogicalDevices); wrapped && useLastGood {
+		d, ok = logical.MachineSummary(id, true)
 	} else {
 		d, ok = s.devs.Summary(id)
 	}
@@ -117,8 +118,8 @@ func (s *Service) readNodeSession(machine, id string) (proto.Session, bool, erro
 	if s.devs == nil {
 		return proto.Session{}, false, nil
 	}
-	if d, ok := s.devs.(*logicalDevices); ok {
-		return d.readSession(machine, id, false)
+	if d, ok := s.devs.(*logicalhistory.LogicalDevices); ok {
+		return d.ReadSession(machine, id, false)
 	}
 	row, ok := s.devs.Session(machine, id)
 	return row, ok, nil
@@ -157,8 +158,8 @@ func nodeSessionsSnapshot(s *Service, machine string, buf []proto.Session, useLa
 	if s.devs == nil {
 		return buf[:0], true, true
 	}
-	if d, ok := s.devs.(*logicalDevices); ok {
-		list, found, complete, err := d.readSessionsSnapshot(buf[:0], machine, useLastGood)
+	if d, ok := s.devs.(*logicalhistory.LogicalDevices); ok {
+		list, found, complete, err := d.ReadSessionsSnapshot(buf[:0], machine, useLastGood)
 		if err != nil {
 			return buf[:0], false, false
 		}
@@ -201,7 +202,7 @@ func (s *Service) assistantSessions(ctx context.Context, m fleetMachine) []proto
 		return (sess.LogicalPlaceholder && sess.Assistant) || isAssistantSession(sess, dir, m.manager) || bgMatch.matches(sess) || startedMatch.Matches(sess)
 	})
 	known := make([]bool, len(list))
-	s.resolvePlaceholderSpaces(ctx, m.ID, list, nil, known)
+	s.logicalHistory().ResolvePlaceholderSpaces(ctx, m.ID, list, nil, known)
 	out := list[:0]
 	for i := range list {
 		if list[i].LogicalPlaceholder && !known[i] {

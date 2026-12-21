@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -695,6 +696,52 @@ func (l *PermLedger) CoversAsk(sessionID, toolUseID string) bool {
 		}
 	}
 	return false
+}
+
+// BackgroundPendingToolUseIDs unions the node's live permission-ledger ids with the hook ask table's ids for one
+// session, deduplicated. It is the O(1) in-memory boundary the transcript background fold uses; it performs no
+// transcript or database scan.
+func BackgroundPendingToolUseIDs(ledger *PermLedger, asks interface{ PendingToolUseIDs(string) []string }, sessionID string) []string {
+	var ids []string
+	seen := map[string]bool{}
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if asks != nil {
+		for _, id := range asks.PendingToolUseIDs(sessionID) {
+			add(id)
+		}
+	}
+	if ledger != nil {
+		for _, id := range ledger.PendingToolUseIDsForSession(sessionID) {
+			add(id)
+		}
+	}
+	return ids
+}
+
+// PendingToolUseIDsForSession returns the distinct tool-use ids of the session's unanswered permission entries,
+// for O(1) background-fold safety (no scan of transcript or database).
+func (l *PermLedger) PendingToolUseIDsForSession(sessionID string) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for _, p := range l.perms {
+		if p.sessionID != sessionID || p.toolUseID == "" {
+			continue
+		}
+		_, _, done := p.Outcome()
+		if done {
+			continue
+		}
+		if !slices.Contains(out, p.toolUseID) {
+			out = append(out, p.toolUseID)
+		}
+	}
+	return out
 }
 
 // Len returns the number of open entries (tests and diagnostics).

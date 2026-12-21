@@ -1,6 +1,6 @@
 import { formatDate, t } from "../../i18n";
 import { briefExpect } from "../../lib/brief";
-import { reviewVerdictLabel } from "../../lib/supervision";
+import { reviewVerdictLabel } from "../../lib/supervision-more";
 import type { TaskDetailRound, TaskDetailRow, TaskRound } from "../../features/tasks";
 
 export type ReviewRoundTone = "green" | "orange" | "muted";

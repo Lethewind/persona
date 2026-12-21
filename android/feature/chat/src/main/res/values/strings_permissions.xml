@@ -1,0 +1,13 @@
+<resources>
+    <string name="chat_plan_perm_checking">Checking permissions…</string>
+    <string name="chat_plan_perm_failed">Could not verify permissions right now.</string>
+    <string name="chat_plan_perm_retry">Check again</string>
+    <string name="chat_plan_perm_changed">Permissions changed since the last check. Review the updated settings and confirm again.</string>
+    <string name="chat_plan_perm_start_ready_only">Start %1$d ready</string>
+    <string name="chat_plan_perm_deferred_heading">Waiting for permission confirmation (%1$d)</string>
+    <string name="chat_plan_perm_deferred_badge">Deferred</string>
+    <string name="chat_plan_perm_partial_summary">Started %1$d task(s). %2$d deferred task(s) remain on this card until confirmed.</string>
+    <string name="chat_plan_perm_all_blocked">No task is ready to start yet. Review the permission notices above.</string>
+    <string name="chat_plan_perm_resume_button">Confirm &amp; start %1$d deferred</string>
+    <string name="chat_plan_perm_apply_preview">Update permission check</string>
+</resources>

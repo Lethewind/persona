@@ -2,7 +2,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { loadPages } from "../../lib/lazy-page";
-import { arrangeOverview, type ArrangedCard } from "../../lib/overview-cards";
+import { type ArrangedCard } from "../../lib/overview-cards";
+import { arrangeOverview } from "../../lib/overview-card-more";
 import type { UIPlace } from "../../lib/extension-ui";
 import { ExtensionNavPage, nameBesideTitle } from "./ExtensionSlots";
 import { MachineExtensionSections, OverviewCards } from "./ExtensionPlaces";

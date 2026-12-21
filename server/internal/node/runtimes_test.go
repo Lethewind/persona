@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -6,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"os"
@@ -17,323 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/runtimepkg"
 )
-
-// runtimeHub is the hub end of a node under test: the events it got and how it answers interactions.
-type runtimeHub struct {
-	modeSets     []proto.ModeSetEvent
-	mu           sync.Mutex
-	events       []string
-	lists        [][]proto.Session
-	items        []json.RawMessage
-	deltas       []json.RawMessage
-	cancels      []string
-	asked        []proto.Interaction
-	askedOrigins []string
-	resolve      func(proto.Interaction) proto.Resolution
-	resolveErr   func(proto.Interaction) error
-	nodePeer     *rpc.Peer
-	cancel       context.CancelFunc
-	// drop ends the link from the hub's side: the node's connection closes, as when the hub goes away.
-	drop func()
-	// answer takes the other hub calls (mcp.tools, assistant.context…); handled false: an unexpected call.
-	answer func(method string, params json.RawMessage) (res any, err error, handled bool)
-}
-
-func (b *runtimeHub) lastList() []proto.Session {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if len(b.lists) == 0 {
-		return nil
-	}
-	return b.lists[len(b.lists)-1]
-}
-
-func (b *runtimeHub) listCount() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return len(b.lists)
-}
-
-// runtimeNode is a node with a runtime socket in a short temp dir (unix socket paths are short on macOS) and a fake hub.
-func runtimeNode(t *testing.T) (*Node, *runtimeHub) {
-	t.Helper()
-	return runtimeNodeOn(t, nil)
-}
-
-// runtimeNodeOn is runtimeNode serving a hub connection on a resident node's shared runtime host (nil: its own socket).
-func runtimeNodeOn(t *testing.T, shared *RuntimeHost) (*Node, *runtimeHub) {
-	t.Helper()
-	return runtimeNodeTapped(t, shared, nil)
-}
-
-// runtimeNodeTapped is runtimeNodeOn writing whatever the node writes to the hub to tap first (nil: no tap). A write
-// that fails on tap fails, and the hub does not get it.
-func runtimeNodeTapped(t *testing.T, shared *RuntimeHost, tap io.Writer) (*Node, *runtimeHub) {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "jb")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	// A launchers.list here fills the package's launcher cache from this test's home, where no claude is: a later test
-	// in the process would be answered that list for its own home until the cache expires, and refused its claude
-	// launcher (TestScheduledPromptDeliveryThroughNode after TestRuntimeLaunchers). The next list reads its own.
-	t.Cleanup(invalidateLauncherCache)
-	n, _ := testNode(t)
-	n.logger = log.New(io.Discard, "", 0)
-	n.runtimes = newRuntimeRegistry()
-	n.hosts = herdrHosts(&herdr.Client{Bin: filepath.Join(dir, "no-herdr")}) // herdr unreachable: no socket, no binary
-	// No running claude to find: the real scan found the hub's assistant, and the list read its transcripts.
-	n.cdirs = newClaudeDirs()
-	n.cdirs.scan = func() map[int]procEnv { return nil }
-	n.metas, n.bgScans = map[string]quickMeta{}, map[string]*bgScan{}
-	n.modes = map[string]sessionModes{}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	n2hR, n2hW := io.Pipe()
-	h2nR, h2nW := io.Pipe()
-	var toHub io.Writer = n2hW
-	if tap != nil {
-		toHub = io.MultiWriter(tap, n2hW)
-	}
-	n.peer = rpc.New("n", toHub)
-	n.peer.OnRequest = n.handle
-	peer := n.peer // served below: a test may give the node another connection later
-	hub := rpc.New("h", h2nW)
-	end := &runtimeHub{nodePeer: hub, cancel: cancel, resolve: func(proto.Interaction) proto.Resolution { return proto.Resolution{Dismiss: true} },
-		drop: func() { _ = h2nW.Close() }}
-	hub.OnEvent = func(event string, params json.RawMessage) {
-		end.mu.Lock()
-		defer end.mu.Unlock()
-		end.events = append(end.events, event)
-		switch event {
-		case proto.EventModeSet:
-			var e proto.ModeSetEvent
-			_ = json.Unmarshal(params, &e)
-			end.modeSets = append(end.modeSets, e)
-		case "sessions.changed":
-			var p struct {
-				Sessions []proto.Session `json:"sessions"`
-			}
-			_ = json.Unmarshal(params, &p)
-			end.lists = append(end.lists, p.Sessions)
-		case "session.items":
-			end.items = append(end.items, params)
-		case "session.delta":
-			end.deltas = append(end.deltas, params)
-		case "interaction.cancel":
-			var p struct {
-				ID string `json:"id"`
-			}
-			_ = json.Unmarshal(params, &p)
-			end.cancels = append(end.cancels, p.ID)
-		}
-	}
-	hub.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
-		switch method {
-		case "interaction.create":
-			var p struct {
-				Interaction proto.Interaction `json:"interaction"`
-				Origin      string            `json:"origin"`
-			}
-			_ = json.Unmarshal(params, &p)
-			end.mu.Lock()
-			end.asked = append(end.asked, p.Interaction)
-			end.askedOrigins = append(end.askedOrigins, p.Origin)
-			resolve := end.resolve
-			resolveErr := end.resolveErr
-			end.mu.Unlock()
-			if resolveErr != nil {
-				return nil, resolveErr(p.Interaction)
-			}
-			return resolve(p.Interaction), nil
-		}
-		end.mu.Lock()
-		answer := end.answer
-		end.mu.Unlock()
-		if answer != nil {
-			if res, err, handled := answer(method, params); handled {
-				return res, err
-			}
-		}
-		return nil, errors.New("unexpected hub call " + method)
-	}
-	go func() { _ = hub.Serve(ctx, n2hR) }()
-	go func() { _ = peer.Serve(ctx, h2nR) }()
-	var ownRH *RuntimeHost
-	if shared != nil {
-		shared.attach(n)
-	} else {
-		rh, err := listenNodeTestRuntime(ctx, n, filepath.Join(dir, "h.sock"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		ownRH = rh
-	}
-	t.Cleanup(func() {
-		cancel()
-		_ = n2hW.Close()
-		_ = h2nW.Close()
-		ownRH.waitDone()
-	})
-	// Runs first, while the hub still reads: an engine switch's list, still being built, goes to it and reads package
-	// state (botmuxBin) that later tests swap.
-	t.Cleanup(n.engLists.Wait)
-	return n, end
-}
-
-// fakeRuntime is a runtime: what it was asked, and how it answers.
-type fakeRuntime struct {
-	answerCtx rpc.Handler
-	peer      *rpc.Peer
-	conn      net.Conn
-	mu        sync.Mutex
-	calls     []string
-	params    map[string][]json.RawMessage
-	answer    func(method string, params json.RawMessage) (any, error)
-	events    []string       // event names the node pushed, in order
-	hubs      []bool         // runtime.hub pushes: whether a hub is connected
-	driven    []string       // runtime.driven pushes: the sessions the hub started through another runtime
-	helloR    map[string]any // what runtime.hello answered
-	closed    chan struct{}  // closed when the connection ends (helloAt)
-}
-
-func (f *fakeRuntime) got(method string) []json.RawMessage {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]json.RawMessage(nil), f.params[method]...)
-}
-
-func dialRuntime(t *testing.T, n *Node, hello map[string]any) *fakeRuntime {
-	t.Helper()
-	return dialRuntimeAt(t, n.runtimeHost.path, hello)
-}
-
-// dialRuntimeAt connects a fake runtime to the runtime socket at path and says hello.
-func dialRuntimeAt(t *testing.T, path string, hello map[string]any) *fakeRuntime {
-	t.Helper()
-	c, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return runtimeOn(t, c, hello)
-}
-
-// runtimeOn is a fake runtime on connection c to the node's runtime host, once it has said hello.
-func runtimeOn(t *testing.T, c net.Conn, hello map[string]any) *fakeRuntime {
-	t.Helper()
-	f := &fakeRuntime{conn: c, params: map[string][]json.RawMessage{}}
-	f.peer = rpc.New("d", c)
-	f.peer.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
-		f.mu.Lock()
-		f.calls = append(f.calls, method)
-		f.params[method] = append(f.params[method], params)
-		answer, answerCtx := f.answer, f.answerCtx
-		f.mu.Unlock()
-		if answerCtx != nil {
-			return answerCtx(ctx, method, params)
-		}
-		if answer != nil {
-			return answer(method, params)
-		}
-		return map[string]any{"ok": true}, nil
-	}
-	f.peer.OnEvent = func(event string, params json.RawMessage) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		f.events = append(f.events, event)
-		if event == "runtime.hub" {
-			var p struct {
-				Connected bool `json:"connected"`
-			}
-			_ = json.Unmarshal(params, &p)
-			f.hubs = append(f.hubs, p.Connected)
-		}
-		if event == "runtime.driven" {
-			var p struct {
-				SessionID string `json:"session_id"`
-			}
-			_ = json.Unmarshal(params, &p)
-			f.driven = append(f.driven, p.SessionID)
-		}
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() { _ = f.peer.Serve(ctx, c) }()
-	t.Cleanup(func() { cancel(); _ = c.Close() })
-	var res map[string]any
-	cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer ccancel()
-	if err := f.peer.Call(cctx, "runtime.hello", hello, &res); err != nil {
-		t.Fatal(err)
-	}
-	if p, _ := res["protocol"].(float64); int(p) != RuntimeProtocol {
-		t.Fatalf("protocol %v", res["protocol"])
-	}
-	f.helloR = res
-	return f
-}
-
-func dshHello() map[string]any {
-	return map[string]any{"runtime": "dsh", "name": "DSH", "version": "test", "launcher": "dsh", "launcher_model": "DeepSeek",
-		"caps": map[string]any{"start": true, "send": true, "interrupt": true, "rename": true}}
-}
-
-// nodeCall is a current-manager call: an existing assistant conversation gets an explicit ordinary origin decision
-// unless the fixture sets origin_known itself. nodeCallWithoutAttestation exercises older-manager/store-error upgrades.
-func nodeCall(t *testing.T, n *Node, method string, params any) (json.RawMessage, error) {
-	t.Helper()
-	raw, _ := json.Marshal(params)
-	if method == "assistant.send" || method == "session.send" {
-		var p map[string]any
-		if json.Unmarshal(raw, &p) == nil && p["session_id"] != "" && p["session_id"] != nil {
-			if _, set := p["origin_known"]; !set {
-				p["origin_known"] = true
-				raw, _ = json.Marshal(p)
-			}
-		}
-	}
-	return nodeCallRaw(t, n, method, raw)
-}
-
-func nodeCallWithoutAttestation(t *testing.T, n *Node, method string, params any) (json.RawMessage, error) {
-	t.Helper()
-	raw, _ := json.Marshal(params)
-	return nodeCallRaw(t, n, method, raw)
-}
-
-func nodeCallRaw(t *testing.T, n *Node, method string, raw json.RawMessage) (json.RawMessage, error) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	res, err := n.handle(ctx, method, raw)
-	if err != nil {
-		return nil, err
-	}
-	b, _ := json.Marshal(res)
-	return b, nil
-}
-
-func listed(t *testing.T, n *Node) map[string]proto.Session {
-	t.Helper()
-	raw, err := nodeCall(t, n, "sessions.list", map[string]any{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var res struct {
-		Sessions []proto.Session `json:"sessions"`
-	}
-	_ = json.Unmarshal(raw, &res)
-	out := map[string]proto.Session{}
-	for _, s := range res.Sessions {
-		out[s.SessionID] = s
-	}
-	return out
-}
 
 func TestRuntimeCloseCapabilityIsIndependentOfTerminal(t *testing.T) {
 	for _, allowed := range []bool{false, true} {
@@ -875,7 +563,7 @@ func TestRuntimeInteractionGoesToThePhone(t *testing.T) {
 	var res proto.Resolution
 	err := host.peer.Call(ctx, "interaction.create", map[string]any{"interaction": map[string]any{
 		"kind": "permission", "session_id": "session-6", "tool_name": "bash", "tool_use_id": "call_1",
-		"tool_input": map[string]any{"command": "rm -rf build"}, "summary": "rm -rf build", "workspace_write_verified": true, "loop_paths_verified": true}}, &res)
+		"tool_input": map[string]any{"command": "rm -rf build"}, "summary": "rm -rf build", "workspace_write_verified": true, "loop_paths_verified": true, "read_paths_verified": true, "read_paths_unconfirmed": true}}, &res)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -885,7 +573,7 @@ func TestRuntimeInteractionGoesToThePhone(t *testing.T) {
 	hub.mu.Lock()
 	ix := hub.asked[0]
 	hub.mu.Unlock()
-	if ix.LoopPathsVerified || ix.WorkspaceWriteVerified || ix.ID == "" || ix.SessionTitle != "deploy" || ix.Cwd != "/w/app" || !ix.Resumable || ix.ExpiresAt.IsZero() {
+	if ix.LoopPathsVerified || ix.WorkspaceWriteVerified || ix.ReadPathsVerified || ix.ReadPathsUnconfirmed || ix.ID == "" || ix.SessionTitle != "deploy" || ix.Cwd != "/w/app" || !ix.Resumable || ix.ExpiresAt.IsZero() {
 		t.Fatalf("asked %+v", ix)
 	}
 	if ix.Agent != "dsh" || ix.AgentLabel != "DSH" { // drawn as DSH's card, not Claude's (whose "Always Allow in Session" DSH cannot keep)
@@ -1000,14 +688,7 @@ func TestRuntimeStartFromTheLauncher(t *testing.T) {
 		}
 		return map[string]any{"ok": true}, nil
 	}
-	launcherCache.Lock()
-	launcherCache.at, launcherCache.list = time.Now(), []proto.Launcher{{Name: "claude"}}
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = time.Time{}, nil
-		launcherCache.Unlock()
-	})
+	shellLaunchersOf(t, proto.Launcher{Name: "claude"})
 	raw, err := nodeCall(t, n, "launchers.list", map[string]any{})
 	if err != nil {
 		t.Fatal(err)

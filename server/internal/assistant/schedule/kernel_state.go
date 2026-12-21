@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -74,6 +75,27 @@ func (current *ScheduleRun) settle(r ScheduleRun, status, errText string) bool {
 	}
 	if r.Ended {
 		current.Ended = true
+	}
+	if phase == assistantwire.ScheduleSucceeded && status == RunOK {
+		if r.Quiet {
+			current.Quiet = true
+			if strings.TrimSpace(r.Summary) != "" {
+				current.Summary = r.Summary
+			}
+			if r.QuietRev != 0 {
+				current.QuietRev = r.QuietRev
+			}
+			if !r.QuietAt.IsZero() {
+				current.QuietAt = r.QuietAt.UTC()
+			}
+		} else if !current.Quiet {
+			if current.CompletedAt.IsZero() && !r.CompletedAt.IsZero() {
+				current.CompletedAt = r.CompletedAt.UTC()
+			}
+			if strings.TrimSpace(current.Summary) == "" && strings.TrimSpace(r.Summary) != "" {
+				current.Summary = r.Summary
+			}
+		}
 	}
 	return true
 }

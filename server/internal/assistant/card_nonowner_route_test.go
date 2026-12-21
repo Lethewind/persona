@@ -913,15 +913,13 @@ func TestHandNonOwnerCardEscalationPromotesHoldAndBlocksSilentFinish(t *testing.
 	if e.lastShown(ix.ID).Delegating {
 		t.Fatal("escalated card still marked delegating")
 	}
-	if _, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
-		"visibility": "silent",
-		"summary":    "Should not hide an escalated turn.",
-	}); err == nil {
-		t.Fatal("supervision_finish(silent) succeeded after ask_escalate promoted the turn")
+	if raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
+		"visibility": "silent", "summary": "Should not hide an escalated turn.",
+	}); !keptVisible(raw, err) {
+		t.Fatalf("supervision_finish(silent) after ask_escalate promoted the turn = %q, %v; want the visible downgraded receipt", raw, err)
 	}
 	raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
-		"visibility": "user",
-		"summary":    "Escalated to owner for confirmation.",
+		"visibility": "user", "summary": "Escalated to owner for confirmation.",
 	})
 	if err != nil {
 		t.Fatalf("supervision_finish(user) failed after ask_escalate: %v", err)
@@ -1229,10 +1227,10 @@ func TestSupervisionHoldInterleavedQueuedDeferPreservesBothPendingWithoutResurre
 	if promB.hold.Visible {
 		t.Fatal("promoteSupervision falsely promoted unrelated future queued relay B")
 	}
-	if _, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
+	if raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
 		"visibility": "silent", "summary": "Should not hide promoted A.",
-	}); err == nil {
-		t.Fatal("supervision_finish(silent) succeeded on promoted queued relay A")
+	}); !keptVisible(raw, err) {
+		t.Fatalf("supervision_finish(silent) on promoted queued relay A = %q, %v; want the visible downgraded receipt", raw, err)
 	}
 	e.s.endSupervisionTurn(ctx, "conv1", time.Now().UTC().Add(time.Second), false)
 	e.f.setItems(proto.Item{ID: "u_b", Seq: 2, Role: "user", Kind: proto.KindText, Text: landedB})
@@ -1265,10 +1263,10 @@ func TestSupervisionHoldRollbackPreservesInFlightPromotion(t *testing.T) {
 	if !cur.active(time.Now()) || !cur.Visible {
 		t.Fatalf("rollback erased in-flight promoted hold: %+v", cur)
 	}
-	if _, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
-		"visibility": "silent", "summary": "Must stay blocked after promotion.",
-	}); err == nil {
-		t.Fatal("supervision_finish(silent) succeeded after promoted hold rollback")
+	if raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
+		"visibility": "silent", "summary": "Must stay visible after promotion.",
+	}); !keptVisible(raw, err) {
+		t.Fatalf("supervision_finish(silent) after promoted hold rollback = %q, %v; want the visible downgraded receipt", raw, err)
 	}
 }
 func TestSupervisionFinishPendingRecoveryDoesNotOverwriteConcurrentHold(t *testing.T) {
@@ -1348,10 +1346,10 @@ func TestSupervisionPromoteActiveAndPendingCoexistTargetsRunningRelay(t *testing
 	if activeB.Visible {
 		t.Fatal("promoteSupervision falsely promoted unrelated in-flight lease B")
 	}
-	if _, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
-		"visibility": "silent", "summary": "Must reject promoted A while B is still in flight.",
-	}); err == nil {
-		t.Fatal("supervision_finish(silent) succeeded for promoted A while B was in flight")
+	if raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
+		"visibility": "silent", "summary": "Must keep promoted A visible while B is still in flight.",
+	}); !keptVisible(raw, err) {
+		t.Fatalf("supervision_finish(silent) for promoted A while B was in flight = %q, %v; want the visible downgraded receipt", raw, err)
 	}
 	e.s.deferSupervisionHoldLease("conv1", leaseB, true)
 	e.s.supervise.mu.Lock()
@@ -1364,10 +1362,10 @@ func TestSupervisionPromoteActiveAndPendingCoexistTargetsRunningRelay(t *testing
 	if pendingB.hold.Visible {
 		t.Fatal("queued future relay B inherited Visible promotion")
 	}
-	if _, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
-		"visibility": "silent", "summary": "Must reject promoted A after B deferred.",
-	}); err == nil {
-		t.Fatal("supervision_finish(silent) succeeded for promoted A after B deferred")
+	if raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
+		"visibility": "silent", "summary": "Must keep promoted A visible after B deferred.",
+	}); !keptVisible(raw, err) {
+		t.Fatalf("supervision_finish(silent) for promoted A after B deferred = %q, %v; want the visible downgraded receipt", raw, err)
 	}
 	e.s.endSupervisionTurn(ctx, "conv1", time.Now().UTC().Add(time.Second), false)
 	e.f.setItems(proto.Item{ID: "u_coexist_b", Seq: 2, Role: "user", Kind: proto.KindText, Text: landedB})
@@ -1652,10 +1650,9 @@ func TestSupervisionHoldDeferNeverResurrectsClearedLeaseAndPreservesLiveState(t 
 		}
 		e.f.setItems(proto.Item{ID: "u_live", Seq: 1, Role: "user", Kind: proto.KindText, Text: landed})
 		if raw, err := runJSON(t, e.s, "conv1", "supervision_finish", map[string]any{
-			"visibility": "silent",
-			"summary":    "Must reject silent finish after concurrent promote before defer.",
-		}); err == nil {
-			t.Fatalf("supervision_finish(silent) succeeded after promoted lease was deferred: %s", raw)
+			"visibility": "silent", "summary": "Must stay visible after concurrent promote before defer.",
+		}); !keptVisible(raw, err) {
+			t.Fatalf("supervision_finish(silent) after promoted lease was deferred = %q, %v; want the visible downgraded receipt", raw, err)
 		}
 		if e.s.supervising("conv1") {
 			t.Fatal("deferred PushReleased lease re-enabled conversation-wide push hold")
@@ -1740,11 +1737,10 @@ func TestSpaceChainTaskAskEscalateStaysInternalAndFoldable(t *testing.T) {
 		if _, _, _, told, _ := chainState(s, p); !told {
 			t.Fatal("owner ask_escalate did not hand card to owner")
 		}
-		if _, err := runJSON(t, s, "writing", "supervision_finish", map[string]any{
-			"visibility": "silent",
-			"summary":    "Should not silence owner escalation.",
-		}); err == nil {
-			t.Fatal("supervision_finish(silent) succeeded after owner ask_escalate")
+		if raw, err := runJSON(t, s, "writing", "supervision_finish", map[string]any{
+			"visibility": "silent", "summary": "Should not silence owner escalation.",
+		}); !keptVisible(raw, err) {
+			t.Fatalf("supervision_finish(silent) after owner ask_escalate = %q, %v; want the visible downgraded receipt", raw, err)
 		}
 		if _, err := runJSON(t, s, "writing", "supervision_finish", map[string]any{
 			"visibility": "user",

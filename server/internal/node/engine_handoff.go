@@ -2,6 +2,7 @@ package node
 
 import (
 	"errors"
+	"github.com/nwverse/persona/server/internal/agentexec/modelswitch"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,14 +17,8 @@ import (
 // what the other engine is given, in front of the user's message, to go on with the conversation. Built by code from
 // the conversation's transcripts, bounded, the same for the same transcripts; no model is asked.
 
-// handoffSpan is one stretch of the conversation a handoff covers: the items of session SessionID (on engine Agent,
-// "claude", "codex", or "agy") after After and up to Until (zero: unbounded on that side).
-type handoffSpan struct {
-	SessionID string
-	Agent     string
-	After     time.Time
-	Until     time.Time
-}
+// handoffSpan is the leaf-owned engine-history stretch shape.
+type handoffSpan = modelswitch.HandoffSpan
 
 // engineHandoff is the handoff text for a switch of the conversation from engine from to engine to ("claude", "codex",
 // or "agy"), covering spans, oldest first. delta: the conversation goes back to a session of to that ran it before

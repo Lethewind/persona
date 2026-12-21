@@ -1,15 +1,19 @@
 // Settings v2 › Interface Layout Workbench (#28869 Phase 10-5 / 12-2 / 12-3 / 12-6).
 // Thin lazy-loaded composition shell backed by layout-workbench controller hooks, modular views,
 // scene-lazy preview canvas, unified canvas drag context, single-edit undo toast, and modular stylesheets.
-import { useCallback } from "react";
+import { Suspense, useCallback } from "react";
 import { createPortal } from "react-dom";
+import { t } from "../../i18n";
+import { lazyPage } from "../../lib/lazy-page";
+import { COMPACT_FOCUS_PRESET_ID } from "../../lib/ui-placements-edits";
+import { Icon } from "../../ui/icons";
 import { useTheme } from "../theme";
 import { ControlFloatBar } from "./layout-workbench/ControlFloatBar";
 import { RegionQuickPopover } from "./layout-workbench/RegionQuickPopover";
 import { UndoToast } from "./layout-workbench/UndoToast";
 import { useStageScale } from "./layout-workbench/useStageScale";
 import { useWorkbenchController } from "./layout-workbench/useWorkbenchController";
-import type { InterfaceLayoutPageProps } from "./layout-workbench/useWorkbenchNavigation";
+import { scopeLabelFor, type InterfaceLayoutPageProps } from "./layout-workbench/useWorkbenchNavigation";
 import { HistoryRestoreContext } from "./layout-workbench/useWorkbenchRestore";
 import { WorkbenchFeed } from "./layout-workbench/WorkbenchFeed";
 import { WorkbenchInspector } from "./layout-workbench/WorkbenchInspector";
@@ -18,11 +22,19 @@ import { WorkbenchStatusBanner } from "./layout-workbench/WorkbenchStatusBanner"
 import { WorkbenchToolbar } from "./layout-workbench/WorkbenchToolbar";
 import "./interface-layout.css";
 
+const RegionAdoptionDialog = lazyPage(() =>
+  import("./layout-workbench/RegionAdoptionDialog").then((m) => m.RegionAdoptionDialog),
+);
+
+const PresetApplyDialog = lazyPage(() =>
+  import("./layout-workbench/PresetApplyDialog").then((m) => m.PresetApplyDialog),
+);
+
 export type { InterfaceLayoutPageProps } from "./layout-workbench/useWorkbenchNavigation";
 
 export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
   const controller = useWorkbenchController({ onNavigate });
-  const { navigation, layout, sidebar, restore, status, undo, edits } = controller;
+  const { navigation, layout, sidebar, restore, status, undo, protectedUndo, adoption, preset, edits } = controller;
   const {
     formFactor,
     scene,
@@ -76,12 +88,79 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
     onInteractStart: handleCanvasInteractStart,
   });
 
+  const handleRestore = useCallback(() => {
+    void protectedUndo.execute();
+  }, [protectedUndo]);
+
+  const handleStageSelectItem = useCallback(
+    (regionId: string, itemId: string, anchor: HTMLElement | null) => {
+      if (regionId === "core/message.process-blocks" && itemId === "core/message.background-activity") {
+        edits.handleToggleBackgroundActivity(anchor);
+        return;
+      }
+      handleSelectItem(regionId, itemId, anchor);
+    },
+    [edits, handleSelectItem],
+  );
+
   const statusBannerEl = (
-    <WorkbenchStatusBanner
-      readOnlyReason={readOnlyReason}
-      conflictNotice={conflictNotice}
-      onDismissConflict={dismissConflict}
-    />
+    <>
+      <WorkbenchStatusBanner
+        readOnlyReason={readOnlyReason}
+        conflictNotice={conflictNotice}
+        onDismissConflict={dismissConflict}
+      />
+      {!readOnlyReason && protectedUndo.available && (() => {
+        const presetId = protectedUndo.available.preset_id;
+        const isPresetUndo = Boolean(presetId);
+        const hintKey =
+          presetId === COMPACT_FOCUS_PRESET_ID
+            ? "settings-ui-layout.protected_undo_preset_compact_focus_hint"
+            : isPresetUndo
+              ? "settings-ui-layout.protected_undo_preset_generic_hint"
+              : "settings-ui-layout.protected_undo_hint";
+        const btnKey = isPresetUndo
+          ? "settings-ui-layout.protected_undo_preset_btn"
+          : "settings-ui-layout.protected_undo_btn";
+        return (
+          <div
+            className="uil-status-banner uil-protected-undo-banner"
+            role="status"
+            data-testid="uil-protected-undo-banner"
+            data-protected-undo-revision={protectedUndo.available.revision}
+            data-protected-undo-preset={presetId ?? undefined}
+          >
+            <Icon name="undo" size={14} className="shrink-0 text-accent-ink" />
+            <span className="uil-protected-undo-copy">
+              <span>{t(hintKey)}</span>
+              {protectedUndo.available.scopes && protectedUndo.available.scopes.length > 0 && (
+                <span className="uil-protected-undo-scopes">
+                  {protectedUndo.available.scopes.map((scope) => (
+                    <span key={scope} className="uil-pop-scope-pill" data-protected-undo-scope={scope}>
+                      {scopeLabelFor(scope)}
+                    </span>
+                  ))}
+                </span>
+              )}
+            </span>
+            <button
+              type="button"
+              className="uil-protected-undo-btn ml-auto"
+              data-testid="uil-protected-undo-btn"
+              disabled={!canWritePlacements || protectedUndo.undoing}
+              onClick={handleRestore}
+            >
+              <Icon name="undo" size={12} stroke={2} />
+              <span>
+                {protectedUndo.undoing
+                  ? t("settings-ui-layout.undo_in_progress")
+                  : t(btnKey)}
+              </span>
+            </button>
+          </div>
+        );
+      })()}
+    </>
   );
 
   const topbarEl = (
@@ -125,7 +204,7 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
       onPinchTransform={applyPinchTransform}
       onInteractStart={handleCanvasInteractStart}
       onSelectZone={handleSelectZone}
-      onSelectItem={handleSelectItem}
+      onSelectItem={handleStageSelectItem}
     />
   );
 
@@ -175,6 +254,30 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
         onUndo={() => void undo.execute()}
         onDismiss={undo.dismiss}
       />
+      {adoption.activePlan && adoption.activeResolved && (
+        <Suspense fallback={null}>
+          <RegionAdoptionDialog
+            plan={adoption.activePlan}
+            resolved={adoption.activeResolved}
+            canWrite={canWritePlacements}
+            busy={status.busy}
+            onConfirm={(plan, selectedKeys) => void adoption.confirmAdoption(plan, selectedKeys)}
+            onCancel={adoption.closePreview}
+          />
+        </Suspense>
+      )}
+      {preset.open && (
+        <Suspense fallback={null}>
+          <PresetApplyDialog
+            plan={preset.plan}
+            canWrite={canWritePlacements}
+            busy={status.busy}
+            conflictNotice={preset.conflictNotice}
+            onConfirm={(plan) => void preset.confirm(plan)}
+            onCancel={preset.closePreview}
+          />
+        </Suspense>
+      )}
     </>
   );
 

@@ -18,9 +18,6 @@ import (
 // agyQueuePollEvery is how often a busy agy pane's screen is read in the background for queued lines. Tests shorten it.
 var agyQueuePollEvery = 2 * time.Second
 
-// agyAttachedImagesBlockRE strips Persona's attached_images block when comparing a TUI preview to the full prompt text.
-var agyAttachedImagesBlockRE = agy.AttachedImagesBlockRE
-
 type agyQueuedItem struct {
 	mu    sync.Mutex // guards watch (and serializes watch.took() / watch.lost outside agyQueues.mu)
 	text  string
@@ -67,8 +64,6 @@ func (q *agyQueues) paneQueueLocked(pane, id, conversation string) *agyPaneQueue
 	}
 	return p
 }
-
-func normalizeAgyQueueText(s string) string { return agy.NormalizeQueueText(s) }
 
 // agyPreviewMatchesText reports whether a TUI queue preview (possibly truncated with "..." or "…") represents fullText.
 func agyPreviewMatchesText(preview, fullText string) bool {

@@ -16,23 +16,25 @@ import { navigate } from "./router";
 import { NARROW } from "./viewport";
 import {
   activeComposer,
-  addContext,
   contextTextLabel,
+  editMessage,
+  linkHref,
+  prefetchLink,
+  usableComposer,
+  whenComposer,
+} from "./link-more";
+import {
+  addContext,
   contextXML,
   docKind,
-  editMessage,
   getContexts,
   hubOrigins,
-  linkHref,
   linkRoute,
   newContext,
   openLink,
   opensInApp,
-  prefetchLink,
   registerComposer,
   removeContext,
-  usableComposer,
-  whenComposer,
   withContexts,
   WHOLE,
 } from "./links";

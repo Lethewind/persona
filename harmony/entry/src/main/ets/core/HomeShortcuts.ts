@@ -28,7 +28,8 @@ export type HomeShortcutRouteDest =
   | 'machines'
   | 'recording'
   | 'dictate'
-  | 'search';
+  | 'search'
+  | 'meetings';
 
 export interface HomeShortcutRoute {
   dest: HomeShortcutRouteDest;
@@ -37,6 +38,7 @@ export interface HomeShortcutRoute {
   machine: string;
   session: string;
   todoId: string;
+  meetingId: string;
   autoStart: boolean;
   source: 'shortcut' | 'widget';
 }
@@ -72,7 +74,8 @@ export interface ShortcutVisibilityItem {
 const SENSITIVE_SHORTCUT_PATTERNS: readonly RegExp[] = [
   /\bBearer\s+[A-Za-z0-9._\-]{8,}/i,
   /\bsk-[A-Za-z0-9_\-]{8,}/i,
-  /\b(?:token|password|secret|apikey|api_key|cookie)\s*[:=]\s*\S+/i,
+  /\b(?:ghp|gho|github_pat)_[A-Za-z0-9_]{8,}/i,
+  /["']?(?:token|password|pwd|passcode|secret|apikey|api_key|access_token|refresh_token|client_secret|cookie)["']?\s*[:=]\s*\S+/i,
   /https?:\/\/[^/\s:@]+:[^/\s@]+@/i,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/i
 ];
@@ -126,6 +129,7 @@ function makeRoute(dest: HomeShortcutRouteDest, source: 'shortcut' | 'widget'): 
     machine: '',
     session: '',
     todoId: '',
+    meetingId: '',
     autoStart: false,
     source: source
   };
@@ -364,10 +368,23 @@ export function parseHomeLaunchWant(
       widgetDest === 'machines' ||
       widgetDest === 'recording' ||
       widgetDest === 'dictate' ||
-      widgetDest === 'search'
+      widgetDest === 'search' ||
+      widgetDest === 'meetings'
     ) {
       const route = makeRoute(widgetDest, 'widget');
       route.todoId = sanitizeId(params['personaTodoId'] || params['todoId']);
+      const rawProfile = typeof params['profile'] === 'string' ? params['profile'].trim() : '';
+      const rawManager = typeof params['manager'] === 'string' ? params['manager'].trim() : '';
+      const safeProfile = sanitizeId(params['profile']);
+      const safeManager = sanitizeId(params['manager']);
+      const invalidScope = (rawProfile.length > 0 && !safeProfile) || (rawManager.length > 0 && !safeManager);
+      route.profile = invalidScope ? '' : safeProfile;
+      route.manager = invalidScope ? '' : safeManager;
+      route.meetingId = invalidScope ? '' : sanitizeId(params['meetingId']);
+      if (widgetDest === 'meetings' && !route.meetingId) {
+        route.profile = '';
+        route.manager = '';
+      }
       route.autoStart = readBoolParam(params['autoStart']);
       return route;
     }
@@ -401,6 +418,7 @@ export function encodeHomeShortcutRoute(route: HomeShortcutRoute): string {
   if (route.machine) payload['machine'] = route.machine;
   if (route.session) payload['session'] = route.session;
   if (route.todoId) payload['todoId'] = route.todoId;
+  if (route.meetingId) payload['meetingId'] = route.meetingId;
   if (route.autoStart) payload['autoStart'] = true;
   return JSON.stringify(payload);
 }

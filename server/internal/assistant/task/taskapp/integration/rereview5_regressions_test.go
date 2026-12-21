@@ -445,8 +445,13 @@ func TestRR5AbortDuringReviewThenRework(t *testing.T) {
 				t.Fatalf("stale abort taken as rework round end before it ran: interrupted %d->%d", i0, iRework)
 			}
 
-			// Real rework turn runs and closes cleanly.
+			// Real rework turn runs and closes cleanly. Its start is heard before its items reach the transcript, so a
+			// look then still finds the review-time abort last: that abort is not the heard turn's end.
 			svc.TurnStarted(ctx, assistant.SessionRef{MachineID: "box", SessionID: parentID})
+			runSupervisionSweeps(t, svc, hub.settleIntegrationHub, 2)
+			if _, iStarted := rr4CountReceipts(t, database, todoID); iStarted != i0 {
+				t.Fatalf("stale abort taken as the heard rework turn's end: interrupted %d->%d", i0, iStarted)
+			}
 			t4 := time.Now().UTC().Add(3 * time.Second)
 			hub.setItems(parentID, closedCodexItems(t4, "r3", "Rework done; edge cases covered.")...)
 			row.UpdatedAt, row.Rev, row.Status = t4, 40, proto.StatusDone

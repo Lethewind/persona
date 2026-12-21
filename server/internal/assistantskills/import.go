@@ -20,9 +20,10 @@ import (
 type ImportTarget struct{ Scope, Cwd string }
 
 type ImportRequest struct {
-	Op        string `json:"op"`
-	Archive   []byte `json:"archive,omitempty"`
-	Reference string `json:"reference,omitempty"`
+	Op           string `json:"op"`
+	Archive      []byte `json:"archive,omitempty"`
+	Reference    string `json:"reference,omitempty"`
+	ExpectedName string `json:"expected_name,omitempty"`
 }
 
 type ImportResult struct {
@@ -79,9 +80,12 @@ func (i *Importer) Import(ctx context.Context, target ImportTarget, in ImportReq
 		}
 	}
 	switch in.Op {
-	case "preview", "install", "cancel", "undo", "status":
+	case "preview", "install", "cancel", "undo", "status", "restore":
 	default:
 		return empty, importErr("skill_import_request")
+	}
+	if in.Op == "restore" {
+		return i.restore(ctx, target, in)
 	}
 	var ref *importReference
 	if in.Op != "preview" {
@@ -220,12 +224,28 @@ func sameImportRoot(ref *importReference) bool {
 }
 
 func importConflict(name, cwd string) error {
+	if err := importConflictOutsideUser(name, cwd); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(UserDir())
+	if err != nil && !os.IsNotExist(err) {
+		return importErr("skill_import_io")
+	}
+	for _, e := range entries {
+		if strings.EqualFold(e.Name(), name) {
+			return importErr("skill_conflict")
+		}
+	}
+	return nil
+}
+
+func importConflictOutsideUser(name, cwd string) error {
 	for _, n := range slices.Concat(builtinNames(), pluginNames(PluginDir())) {
 		if strings.EqualFold(n, name) {
 			return importErr("skill_conflict")
 		}
 	}
-	for _, dir := range []string{UserDir(), filepath.Join(cwd, ".claude", "skills"), filepath.Join(cwd, ".agents", "skills")} {
+	for _, dir := range []string{filepath.Join(cwd, ".claude", "skills"), filepath.Join(cwd, ".agents", "skills")} {
 		entries, err := os.ReadDir(dir)
 		if err != nil && !os.IsNotExist(err) {
 			return importErr("skill_import_io")
@@ -237,6 +257,120 @@ func importConflict(name, cwd string) error {
 		}
 	}
 	return nil
+}
+
+// restore atomically installs or replaces an existing user-installed skill directory under UserDir()
+// while still refusing builtin, plugin, or workspace skill name collisions and verifying archive name parity.
+func (i *Importer) restore(ctx context.Context, target ImportTarget, in ImportRequest) (ImportResult, error) {
+	var empty ImportResult
+	expectedName := strings.TrimSpace(in.ExpectedName)
+	if expectedName == "" || len(in.Archive) == 0 || in.Reference != "" {
+		return empty, importErr("skill_import_request")
+	}
+	p, err := inspectArchive(ctx, in.Archive)
+	if err != nil {
+		return empty, err
+	}
+	if p.name != expectedName {
+		return empty, importErr("skill_import_request")
+	}
+	if err := importConflictOutsideUser(p.name, target.Cwd); err != nil {
+		return empty, err
+	}
+	root, err := filepath.Abs(UserDir())
+	if err != nil {
+		return empty, importErr("skill_import_io")
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return empty, importErr("skill_import_io")
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return empty, importErr("skill_import_io")
+	}
+	rootInfo, err := os.Stat(root)
+	if err != nil || !rootInfo.IsDir() {
+		return empty, importErr("skill_import_io")
+	}
+	stage, err := os.MkdirTemp(root, ".import-")
+	if err != nil {
+		return empty, importErr("skill_import_io")
+	}
+	defer os.RemoveAll(stage)
+	if err := p.extract(ctx, stage); err != nil {
+		if ctx.Err() != nil {
+			return empty, ctx.Err()
+		}
+		return empty, importErr("skill_import_io")
+	}
+	if i.beforePublish != nil {
+		i.beforePublish()
+	}
+	if err := importConflictOutsideUser(p.name, target.Cwd); err != nil {
+		return empty, err
+	}
+	if err := ctx.Err(); err != nil {
+		return empty, err
+	}
+	dest := filepath.Join(root, p.name)
+	existingPath, err := existingUserSkillPath(root, p.name)
+	if err != nil {
+		return empty, err
+	}
+	if existingPath == "" {
+		if err := importRename(stage, dest); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return empty, importErr("skill_conflict")
+			}
+			return empty, importErr("skill_import_io")
+		}
+	} else {
+		backup := filepath.Join(root, ".rollback-backup-"+importID())
+		if err := importRename(existingPath, backup); err != nil {
+			return empty, importErr("skill_import_io")
+		}
+		if err := importRename(stage, dest); err != nil {
+			_ = importRename(backup, existingPath)
+			return empty, importErr("skill_import_io")
+		}
+		_ = os.RemoveAll(backup)
+	}
+	return ImportResult{
+		Status:      "installed",
+		Name:        p.name,
+		Description: p.description,
+		Destination: dest,
+		Files:       len(p.files),
+		Bytes:       p.bytes,
+		Reference:   importID(),
+		ExpiresAt:   time.Now().Add(importReceiptTTL),
+	}, nil
+}
+
+func existingUserSkillPath(root, name string) (string, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return "", importErr("skill_import_io")
+	}
+	var match string
+	for _, e := range entries {
+		if !strings.EqualFold(e.Name(), name) {
+			continue
+		}
+		if match != "" {
+			return "", importErr("skill_conflict")
+		}
+		p := filepath.Join(root, e.Name())
+		info, err := os.Lstat(p)
+		if err != nil {
+			return "", importErr("skill_import_io")
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return "", importErr("skill_conflict")
+		}
+		match = p
+	}
+	return match, nil
 }
 
 func importTree(ctx context.Context, dir string) (string, error) {

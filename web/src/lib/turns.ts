@@ -12,7 +12,27 @@ import { engineSwitchOf, type EngineSwitch } from "./engine-switch";
 import { IMAGE_EXTS, isImagePath } from "./files";
 import { injectedOf } from "./injected";
 import { markModelChanges, markReplyModels, type ModelChange, type ReplyModel } from "./model-change";
-import { backgroundFoldCategory, backgroundNewsNotice, foldsLeaderChatBackground, foldsMainChatBackground, isActiveAskUserCall, ownerVisibleBackgroundRound, receiptOf, type ActivePendingSignals, type BackgroundFoldCategory, type LeaderTimelineMode } from "./main-chat-fold";
+import {
+  backgroundFoldCategory,
+  backgroundNewsNotice,
+  foldHasOwnerAlert,
+  foldHasUnrecoveredError,
+  foldsMainChatBackground,
+  isActiveAskUserCall,
+  isClippedObj,
+  isIncompleteTool,
+  isOwnerInjected,
+  legacyFoldMayHideOwnerAlert,
+  ownerVisibleBackgroundRound,
+  receiptOf,
+  recognizedAutomatedClientId,
+  strictInternalEscalate,
+  strictInternalReview,
+  stripToolResultTimestampHeaders,
+  taskReviewEscalatedToOwner,
+  type ActivePendingSignals,
+  type BackgroundFoldCategory,
+} from "./main-chat-fold";
 import { sourceKey, sourceOf, userSourceSentinel } from "./message-source";
 import { canonicalMcpToolName, isPersonaMcpServer, readPersonaToolCall } from "./persona-tool-call";
 import { isNoopReviewReceipt, parseInternalCardReview, REVIEW_CLOSURE_TOOL_BARE_NAMES } from "./internal-card-review";
@@ -58,6 +78,8 @@ export interface UserMessage {
   /** A scheduled task's or follow-up's input while background rounds fold (docs/assistant/assistant.md "Background
    *  rounds"): only its one line is shown, never the prompt (`injected.detail`, `rawInput`). */
   promptHidden?: boolean;
+  /** Allow explicit inspection of the original scheduled/automated input inside Background Activity (#24004). */
+  revealInput?: boolean;
   /** Inside an opened background round: drawn as its source block, not as the raw model input supervision shows. */
   sourceInTrace?: boolean;
   /** What botmux wrapped, as the node read it (Item.botmux): drawn as written in Lark while the chip decodes (lib/botmux.ts). */
@@ -323,6 +345,27 @@ export function foldsNeedingBoundaryRecovery(items: readonly Item[]): Item[] {
   return [...spanning.values(), ...trailing.reverse()];
 }
 
+type FoldEnd = { seq: number; id?: string };
+type ProtectedSpan = { from: FoldEnd; through: FoldEnd };
+const END_MAX_BLOCK = Number.MAX_SAFE_INTEGER;
+const foldBlock = (id?: string) => {
+  if (!id) return END_MAX_BLOCK;
+  const b = blockPart(id);
+  return Number.isFinite(b) ? b : 0;
+};
+const foldStartOf = (it: Item): FoldEnd => ({ seq: it.seq, id: it.id });
+const foldEndOf = (f: NonNullable<Item["fold"]>): FoldEnd => ({ seq: f.through_seq, id: f.through_id });
+const foldSpanOf = (it: Item): ProtectedSpan => ({ from: foldStartOf(it), through: foldEndOf(it.fold!) });
+const endOrder = (a: FoldEnd, b: FoldEnd) => a.seq - b.seq || foldBlock(a.id) - foldBlock(b.id);
+const minEnd = (a?: FoldEnd, b?: FoldEnd) => (!a ? b : !b ? a : endOrder(a, b) <= 0 ? a : b);
+const maxEnd = (a?: FoldEnd, b?: FoldEnd) => (!a ? b : !b ? a : endOrder(a, b) >= 0 ? a : b);
+const unionSpan = (a?: ProtectedSpan, b?: ProtectedSpan): ProtectedSpan | undefined =>
+  !a ? b : !b ? a : { from: minEnd(a.from, b.from)!, through: maxEnd(a.through, b.through)! };
+const foldCovers = (outer: Item, inner: Item) =>
+  Boolean(outer.fold && inner.fold && blockOrder(outer, inner) <= 0 && endOrder(foldEndOf(outer.fold), foldEndOf(inner.fold)) >= 0);
+const foldCoversSpan = (outer: Item, span?: ProtectedSpan) =>
+  !span || Boolean(outer.fold && endOrder(foldStartOf(outer), span.from) <= 0 && endOrder(foldEndOf(outer.fold), span.through) >= 0);
+
 // Merge a batch into what we have, by id. A fold stands for a range of work: once any real step of that range
 // (within the same user segment before any subsequent real user boundary) is here, the fold goes.
 export function mergeItems(have: Item[], batch: Item[]): Item[] {
@@ -330,8 +373,41 @@ export function mergeItems(have: Item[], batch: Item[]): Item[] {
   for (const it of batch) {
     const old = byId.get(it.id);
     let next = old?.supervisionUser ? { ...it, supervisionUser: true } : it;
+    if (old?.ownerAlertAttempt) next = { ...next, ownerAlertAttempt: true };
+    if (old?.unrecoveredError) next = { ...next, unrecoveredError: true };
+    const inheritedSpan = unionSpan(old?.protectedSpan, next.protectedSpan);
+    if (inheritedSpan) next = { ...next, protectedSpan: inheritedSpan };
     if (old?.branch_group && !next.branch_group) next = { ...next, branch_group: old.branch_group };
-    if (old?.fold?.supervision_user && next.fold && old.fold.through_seq === next.fold.through_seq) next = { ...next, fold: { ...next.fold, supervision_user: true } };
+    const oldFold = old?.fold, nextFold = next.fold;
+    if (old && oldFold && nextFold) {
+      const oldSpan = unionSpan(foldSpanOf(old), old.protectedSpan)!;
+      const newSpan = foldSpanOf(next);
+      const startCmp = endOrder(newSpan.from, oldSpan.from);
+      const endCmp = endOrder(newSpan.through, oldSpan.through);
+      const uncovered = startCmp > 0 || endCmp < 0;
+      const sameRange = startCmp === 0 && endCmp === 0;
+      const keepSup = Boolean(oldFold.supervision_user && (sameRange || uncovered));
+      const keepAlert = Boolean((foldHasOwnerAlert(oldFold) || legacyFoldMayHideOwnerAlert(oldFold)) &&
+        (uncovered || (sameRange && nextFold.owner_alert !== "none")));
+      const keepErr = Boolean(foldHasUnrecoveredError(oldFold) &&
+        (uncovered || (sameRange && nextFold.unrecovered_error !== "none")));
+      if (keepSup || keepAlert || keepErr) {
+        next = {
+          ...next,
+          ...(keepAlert && uncovered && { ownerAlertAttempt: true }),
+          ...(keepErr && uncovered && { unrecoveredError: true }),
+          ...(uncovered && { protectedSpan: unionSpan(oldSpan, newSpan) }),
+          fold: {
+            ...nextFold,
+            ...(keepSup && { supervision_user: true }),
+            ...(keepAlert && { owner_alert: "attempt" }),
+            ...(keepErr && { unrecovered_error: "unrecovered" }),
+          },
+        };
+      } else if (!uncovered && nextFold.owner_alert === "none" && !nextFold.supervision_user && nextFold.unrecovered_error === "none") {
+        delete next.protectedSpan;
+      }
+    }
     byId.set(it.id, next);
   }
   const all = [...byId.values()];
@@ -342,18 +418,46 @@ export function mergeItems(have: Item[], batch: Item[]): Item[] {
   const work = ordered.filter((i) => i.kind === "tool_use" || i.kind === "tool_result" || i.kind === "thinking" ||
     (i.kind === "text" && i.role === "assistant")); // text inside a fold's range is its narration; outside it is the answer
   const nonFold = ordered.filter((i) => i.kind !== "fold");
-  const promotedFolds = folds.filter((i) => i.fold?.supervision_user);
+  const flagged = folds.filter((i) => i.fold?.supervision_user || foldHasOwnerAlert(i.fold) || legacyFoldMayHideOwnerAlert(i.fold) || foldHasUnrecoveredError(i.fold));
   const kept = all.filter((f) => {
     if (f.kind !== "fold" || !f.fold) return true;
     const target = isBackgroundFoldItem(f) ? nonFold : work;
     const [start, end] = foldRange(target, f, boundaries.get(f.id));
     return start === end;
   });
-  // An overlapping page may replace only part of a fold. Its authoritative promotion must survive that replacement,
-  // even if the real visibility tool is on the part that has not arrived yet, or a later receipt says silent.
-  if (!promotedFolds.length) return sortItems(kept);
-  const promotedWork = coveredByFoldRanges(work, promotedFolds.map((fold) => ({ fold, before: boundaries.get(fold.id) })));
-  return sortItems(kept.map((i) => promotedWork.has(i) ? { ...i, supervisionUser: true } : i));
+  // An overlapping page may replace only part of a fold. Its authoritative promotion and full protected span
+  // must survive that replacement, even if a later prefix- or suffix-shortened clean fold arrives.
+  if (!flagged.length) return sortItems(kept);
+  const promotedWork = new Set<Item>();
+  const alertWork = new Set<Item>();
+  const errWork = new Set<Item>();
+  const protectedSpanByItem = new Map<Item, ProtectedSpan>();
+  for (const fold of flagged) {
+    const [start, end] = foldRange(work, fold, boundaries.get(fold.id));
+    if (start >= end) continue;
+    const isSup = Boolean(fold.fold?.supervision_user);
+    const isAlert = Boolean(foldHasOwnerAlert(fold.fold) || legacyFoldMayHideOwnerAlert(fold.fold));
+    const isErr = foldHasUnrecoveredError(fold.fold);
+    const spanMark = unionSpan(foldSpanOf(fold), fold.protectedSpan)!;
+    for (let idx = start; idx < end; idx++) {
+      const item = work[idx];
+      if (isSup) promotedWork.add(item);
+      if (isAlert) alertWork.add(item);
+      if (isErr) errWork.add(item);
+      protectedSpanByItem.set(item, unionSpan(protectedSpanByItem.get(item), spanMark)!);
+    }
+  }
+  return sortItems(kept.map((i) => {
+    const p = promotedWork.has(i), a = alertWork.has(i), e = errWork.has(i), spanMark = protectedSpanByItem.get(i);
+    if (!p && !a && !e) return i;
+    return {
+      ...i,
+      ...(p && { supervisionUser: true }),
+      ...(a && { ownerAlertAttempt: true }),
+      ...(e && { unrecoveredError: true }),
+      protectedSpan: unionSpan(i.protectedSpan, spanMark),
+    };
+  }));
 }
 
 /** `have` without what a fold of this fresh page now stands for. Left in, a step kept from before the fold existed
@@ -388,7 +492,16 @@ export function withoutFolded(have: Item[], page: Item[]): Item[] {
   const workCovered = workFolds.length ? coveredByFoldRanges(sortedHave, workFolds.map((fold) => ({ fold }))) : undefined;
   return have.filter((i) => {
     if (bgCovered?.has(i)) return false;
-    return !((i.kind === "thinking" || (i.kind === "text" && i.role === "assistant") || i.kind === "fold" || i.tool_use_id) && workCovered?.has(i));
+    if (i.kind === "fold" && i.fold && !isBackgroundFoldItem(i)) {
+      return !workFolds.some((wf) => foldCovers(wf, i) && foldCoversSpan(wf, i.protectedSpan));
+    }
+    if ((i.kind === "thinking" || (i.kind === "text" && i.role === "assistant") || i.tool_use_id) && workCovered?.has(i)) {
+      if (i.protectedSpan && !workFolds.some((wf) => insideFold(i, wf) && foldCoversSpan(wf, i.protectedSpan))) {
+        return true;
+      }
+      return false;
+    }
+    return true;
   });
 }
 
@@ -584,22 +697,31 @@ export function segments(items: Item[], results?: ReadonlyMap<string, Item>): Se
     const entry = it.id.split("#")[0];
     if (viewFeedbackOnly(it)) continue;
     if (isUserMessage(it)) {
-      if (cur?.user?.injected && entry === lastUserEntry && !cur.steps.length && !cur.answer && !cur.user.rawInput!.some((i) => i.id === it.id)) {
+      const injected = injectedOf(it);
+      const itemSource = sourceOf(it, injected);
+      const isClientOwnerSend = it.kind === "image"
+        ? Boolean(it.client_msg_id)
+        : Boolean(it.client_msg_id) && !recognizedAutomatedClientId(it, itemSource);
+      // Coalesce untagged multipart continuation blocks into an injected input, while splitting out genuine
+      // owner sends (client_msg_id) and preventing non-injected sourced relays from absorbing owner text.
+      if (cur?.user?.injected && entry === lastUserEntry && !cur.steps.length && !cur.answer && !isClientOwnerSend && !cur.user.rawInput!.some((i) => i.id === it.id)) {
         cur.user.rawInput!.push(it);
         if (it.kind === "image") cur.user.images.push(it);
         continue;
       }
-      const injected = injectedOf(it);
       if (injected) {
         // The line stands for the input; the complete original remains available in the supervision trace.
         cur = open(`seg:${it.id}`);
-        cur.user = { id: it.id, text: injected.line, images: [], ts: it.ts, contexts: [], injected, source: turnSource(it, injected), rawInput: [it] };
+        cur.user = { id: it.id, text: injected.line, images: [], queued: it.queued, ts: it.ts, contexts: [], injected, source: turnSource(it, injected), rawInput: [it] };
         cur.start = it.ts;
         lastUserEntry = entry;
         continue;
       }
+      // Keep default-off multipart continuations (same entry m#0 + untagged m#1) intact while still splitting
+      // out positive distinct owner sends (client_msg_id) or distinct entries (M08).
+      const splitFromSourced = Boolean(cur?.user?.source) && isClientOwnerSend;
       // blocks of one transcript line (text + its images) are one message
-      if (!cur || !cur.user || cur.user.injected || entry !== lastUserEntry || cur.steps.length || cur.answer) {
+      if (!cur || !cur.user || cur.user.injected || splitFromSourced || entry !== lastUserEntry || cur.steps.length || cur.answer) {
         cur = open(`seg:${it.id}`);
         cur.user = { id: it.id, text: "", images: [], queued: it.queued, ts: it.ts, contexts: [], from: it.from || undefined, source: sourceOf(it, null), rawInput: [it] };
         cur.start = it.ts;
@@ -642,7 +764,7 @@ export function segments(items: Item[], results?: ReadonlyMap<string, Item>): Se
     }
     switch (it.kind) {
       case "tool_use": {
-        const st: Extract<Step, { kind: "tool" }> = { kind: "tool", id: it.id, use: it, result: it.tool_use_id ? results?.get(it.tool_use_id) : undefined, images: [] };
+        const st: Extract<Step, { kind: "tool" }> = { kind: "tool", id: it.id, use: it, result: results?.get(it.id) ?? (it.tool_use_id ? results?.get(it.tool_use_id) : undefined), images: [] };
         if (it.tool_use_id) tools.set(it.tool_use_id, st);
         cur.steps.push(st);
         cur.tools++;
@@ -650,7 +772,7 @@ export function segments(items: Item[], results?: ReadonlyMap<string, Item>): Se
       }
       case "tool_result": {
         const st = it.tool_use_id ? tools.get(it.tool_use_id) : undefined;
-        if (st && !results?.has(it.tool_use_id!)) st.result = it;
+        if (st && !results?.has(st.id) && !results?.has(it.tool_use_id!)) st.result = it;
         break; // a result without its call (the call is on an earlier page) has nothing to show
       }
       case "image": {
@@ -912,14 +1034,7 @@ export const TOOL_LABEL: Record<string, string> = {
   apply_patch: t("lib-turns.tool_change"),
 };
 
-const AGY_TOOL_RESULT_HEADER_RE = /^(?:Created At: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\r?\nCompleted At: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})(?:\r?\n|$))+/;
-
-/** Strip leading Antigravity Created At / Completed At RFC3339 wrapper lines (and an immediate Output: line) from tool results. */
-export function stripToolResultTimestampHeaders(text: string): string {
-  if (!text.startsWith("Created At: ")) return text;
-  const m = AGY_TOOL_RESULT_HEADER_RE.exec(text);
-  return m ? text.slice(m[0].length).replace(/^Output:\r?\n/, "") : text;
-}
+export { stripToolResultTimestampHeaders };
 
 export function toolLabel(rawName?: string): string {
   const name = canonicalMcpToolName(rawName);
@@ -1083,6 +1198,7 @@ function supervisionDisposition(
   active: boolean,
   newsFolds = false,
   pending?: ActivePendingSignals,
+  strictDetach = false,
 ): "user" | "silent" | undefined {
   let silent = false;
   for (const use of ordered) {
@@ -1090,7 +1206,12 @@ function supervisionDisposition(
     if (use.kind !== "tool_use") continue;
     const { bareName: name, input } = readPersonaToolCall(use);
     if (!name) continue;
-    const result = use.tool_use_id ? results?.get(use.tool_use_id) : undefined;
+    const result = results?.get(use.id) ?? (use.tool_use_id ? results?.get(use.tool_use_id) : undefined);
+    // An unpaired or truncated task_review is a hard boundary in every projection, including the legacy triage
+    // activity path: returning "user" keeps the round on the main timeline instead of tagging it activity:true and
+    // letting splitBackgroundActivity hide it. Must precede the error skip so a truncated error receipt stays visible
+    // too; mirrors roundSignal (#36137).
+    if (name === "task_review" && (!result || isIncompleteTool(result) || isIncompleteTool(use))) return "user";
     if (result?.is_error) continue;
     // A waiting question is user-facing before its receipt arrives. Under full folding, once ask_user has settled
     // (not in active pending sets) it auto-collapses into the unified background summary instead of staying open forever.
@@ -1099,33 +1220,29 @@ function supervisionDisposition(
       continue;
     }
     if (name === "notify_user" && result && !(newsFolds && backgroundNewsNotice(input))) return "user";
-    // An internal custody-chain ask_escalate climb reports `{"background": true}`: the owner is not asked.
+    // An internal custody-chain ask_escalate climb reports `{"background": true}` (or legacy internal text): the owner is not asked.
     if (name === "ask_escalate") {
-      if (!result || receiptOf(result)?.background !== true) return "user";
+      if (strictDetach ? !strictInternalEscalate(result) : (!result || receiptOf(result)?.background !== true)) return "user";
       continue;
     }
     if (!result || name !== "task_review" && name !== "supervision_finish") continue;
     let receipt: { background?: boolean; visibility?: string } | undefined;
     try { receipt = JSON.parse(stripToolResultTimestampHeaders(result.text ?? "")); } catch { /* Legacy receipts carry no flags. */ }
     if (name === "task_review") {
-      const verdict = input?.verdict;
-      if (verdict === "needs_user" || verdict === "accepted" && (input?.user_check === true || receipt?.background !== true)) return "user";
+      // A server clip marks large arguments with zz_persona_clipped while leaving stored.complete/full_size empty
+      // (clip_bound.go), so the incomplete-tool guard above cannot see it. Align with roundSignal: a clipped input
+      // is not trustworthy enough to accept as a foldable review and stays user-visible (#36137).
+      if (!input || isClippedObj(input)) return "user";
+      const verdict = input.verdict;
+      if (verdict === "needs_user") return "user";
+      if (verdict === "accepted" && (input.user_check === true || (strictDetach && !strictInternalReview(result)))) return "user";
+      if ((verdict === "parked" || verdict === "rework" || strictDetach) && taskReviewEscalatedToOwner(result)) return "user";
     } else {
       if (receipt?.visibility === "user") return "user";
       silent ||= receipt?.visibility === "silent";
     }
   }
   return silent ? "silent" : undefined;
-}
-
-/** A successful explicit P1 notify_user without the owner's words: the round graded itself background news. */
-function sentBackgroundNews(ordered: readonly Item[], results: ReadonlyMap<string, Item>): boolean {
-  return ordered.some((use) => {
-    if (use.kind !== "tool_use" || !use.tool_use_id) return false;
-    const { bareName, input } = readPersonaToolCall(use);
-    const result = results.get(use.tool_use_id);
-    return bareName === "notify_user" && !!result && !result.is_error && backgroundNewsNotice(input);
-  });
 }
 
 export function supervisionVisible(ordered: Item[], results: ReadonlyMap<string, Item>, live: boolean, routineMainRelay = false, attentionReply?: string): boolean {
@@ -1172,16 +1289,19 @@ function fullFoldSource(it: Item): MessageSource | undefined {
   return source && (PROMOTED_SOURCES.has(source.kind) || source.kind === "scheduled_task") ? source : undefined;
 }
 
-function isSupervisionInput(item: Item): boolean {
-  return item.source?.kind === "supervision" || injectedOf(item)?.state === "supervise";
+function isSupervisionInput(item: Item, strictDetach = false): boolean {
+  const inj = injectedOf(item);
+  if (item.source?.kind === "supervision" || inj?.state === "supervise") return true;
+  return strictDetach && item.kind === "text" && sourceOf(item, inj)?.kind === "supervision";
 }
 
 /** `background`: background rounds are separate rounds like supervision ones (a queued real message never joins them).
  *  `wide`: full-caliber folding, where a scheduled task's or extension event's input opens its own round too. */
-export function buildBlocks(items: readonly Item[], background = false, wide = false): Block[] {
+export function buildBlocks(items: readonly Item[], background = false, wide = false, strictDetach = false): Block[] {
   const blocks: Block[] = [];
   let cur: Turn | null = null;
   let lastUserEntry = "";
+  let lastUserSeq = 0;
   let supervisionRound = false;
 
   const close = () => {
@@ -1200,10 +1320,20 @@ export function buildBlocks(items: readonly Item[], background = false, wide = f
     if (viewFeedbackOnly(it)) continue;
     if (isUserInput(it)) {
       const entry = it.id.split("#")[0];
-      const prev: Item | undefined = cur ? cur.ordered[cur.ordered.length - 1] : undefined;
-      // Supervision is a separate round even when queued. A later real message must never join its fold.
-      const sameMessage = prev && isUserInput(prev) && entry === lastUserEntry;
-      const supervision = isSupervisionInput(it) || (background && (wide ? fullFoldSource(it) : backgroundSource(it)) !== undefined);
+      const hasPart = it.id.includes("#");
+      const sameEntry = (x: Item) => {
+        const xBase = x.id.split("#")[0];
+        if (entry && xBase && (hasPart || x.id.includes("#"))) return xBase === entry;
+        return it.seq > 0 && x.seq === it.seq;
+      };
+      // Coalesced blocks in the same transcript entry (including across an intervening tool_result, R9-01) stay together.
+      let sameMessage = false;
+      if (cur && ((entry !== "" && entry === lastUserEntry) || (!hasPart && it.seq > 0 && it.seq === lastUserSeq))) {
+        let j = cur.ordered.length - 1;
+        while (j >= 0 && !isUserInput(cur.ordered[j]) && cur.ordered[j].kind === "tool_result" && sameEntry(cur.ordered[j])) j--;
+        sameMessage = j >= 0 && isUserInput(cur.ordered[j]) && sameEntry(cur.ordered[j]);
+      }
+      const supervision = isSupervisionInput(it, strictDetach) || (background && (wide ? fullFoldSource(it) : backgroundSource(it)) !== undefined);
       const supervising = supervisionRound;
       if (cur && (sameMessage || (it.queued && !supervision && !supervising))) {
         cur.users.push(it);
@@ -1216,6 +1346,7 @@ export function buildBlocks(items: readonly Item[], background = false, wide = f
       }
       if (!sameMessage) supervisionRound = supervision;
       lastUserEntry = entry;
+      lastUserSeq = it.seq;
       continue;
     }
     if (isWake(it)) {
@@ -1299,7 +1430,7 @@ export type ChatLine =
    *  background round's (another conversation, a scheduled task, a follow-up); absent for supervision. */
   | { kind: "supervision"; id: string; lines: ChatLine[]; live: boolean; source?: MessageSource;
     /** Main only: this round and its feed interval belong in Background activity. */
-    activity?: true; start?: string; until?: string;
+    activity?: true; detached?: true; start?: string; until?: string;
     /** Full-caliber folding's classification (lib/main-chat-fold.ts), for the inline background grouping; absent under the older
      *  rules, where only supervision-shaped rounds fold. */
     foldCategory?: BackgroundFoldCategory }
@@ -1326,10 +1457,15 @@ export interface ChatLinesOptions {
   background?: boolean;
   /** This is the main conversation: unpromoted supervision belongs in Background activity. */
   main?: boolean;
-  /** Leader timeline mode (`"legacy"` keeps pre-#33055 rules; `"focused"` / `"full"` enable compact automated strips and Focused/Full log filtering). */
-  leaderTimelineMode?: LeaderTimelineMode;
-  /** The main conversation opted in to folding ordinary nonempty relay replies. Explicit promotions stay visible. */
+  /** Session-temporary "expand full log": draw every round without collapsing background activity (troubleshooting). */
+  fullLog?: boolean;
+  /** @deprecated #35466: the routine-relay fold is now part of the default background fold. Kept as a
+   *  tolerated internal input so the stable visibility-gate identity and older callers keep working. */
   foldRoutineRelayReplies?: boolean;
+  /** The main conversation opted in to detaching routine background rounds off the timeline (#24004). */
+  detachBackground?: boolean;
+  /** Inside Background Activity drawer: keep scheduled/automated prompts inspectable instead of hiding them (#24004). */
+  revealDetachedInputs?: boolean;
   /** The hub's push grading switch. With `main` and `background` on, the main chat folds every background category
    *  lib/main-chat-fold.ts names (patrol/follow-up runs, scheduled tasks, extension info, done task notices), not only
    *  supervision and relays; off or absent keeps the older rules exactly. Fail-visible signals always stay. */
@@ -1434,12 +1570,20 @@ function turnLines(t: Turn, live: boolean, results?: ReadonlyMap<string, Item>, 
 
 /** The unanswered owner segment a queued supervision/background round continues, walking back past notices, recaps,
  *  folded supervision rounds and other queued segments absorbed into the same run. */
-function absorbedOwnerSegment(out: ChatLine[]): Segment | undefined {
+function absorbedOwnerSegment(out: ChatLine[], strictDetach = false, unansweredOwner?: WeakSet<Segment>): Segment | undefined {
   for (let i = out.length - 1; i >= 0; i--) {
     const line = out[i];
     if (line.kind === "notice" || line.kind === "recaps" || line.kind === "compact" || line.kind === "supervision" || line.kind === "background_fold") continue;
     if (line.kind === "apiError") return undefined;
     const seg = line.seg;
+    if (strictDetach) {
+      const unanswered = unansweredOwner ? unansweredOwner.has(seg) : !seg.answer || seg.answer.narration === true;
+      if (!seg.user) {
+        if (unanswered && !seg.cut) continue;
+        return undefined;
+      }
+      if (isOwnMessage(seg.user) || unansweredOwner?.has(seg)) return unanswered && !seg.cut ? seg : undefined;
+    }
     if (seg.user?.queued) continue;
     if (seg.user && isOwnMessage(seg.user) && !seg.answer && !seg.cut) return seg;
     return undefined;
@@ -1449,12 +1593,18 @@ function absorbedOwnerSegment(out: ChatLine[]): Segment | undefined {
 
 function projectTurnDisplay(opts: ChatLinesOptions) {
   const background = opts.background === true;
-  const leaderMode = opts.main ? "legacy" : opts.leaderTimelineMode ?? "legacy";
-  // Full-caliber background folding (lib/main-chat-fold.ts, #7711): the main chat with both switches on, or a
-  // direction leader conversation in Focused view, folds every category that module names.
+  const fullLog = opts.fullLog === true;
+  // Full-caliber background folding (lib/main-chat-fold.ts, #7711): the main chat with the hub push-grading
+  // switch on folds every category that module names.
   const mainFullFold = foldsMainChatBackground({ isMain: opts.main, foldBackground: background, pushGrading: opts.pushGrading });
-  const leaderFold = foldsLeaderChatBackground({ mode: leaderMode, foldBackground: background });
-  return { background, leaderMode, leaderFold, fullFold: mainFullFold || leaderFold };
+  // Direction (leader) conversations fold routine automated rounds by default with the leader-focused
+  // classification; there is no longer a legacy/focused/full mode switch.
+  const directionFold = background && opts.main !== true;
+  const leaderFold = !fullLog && directionFold;
+  // The session-temporary full-log view disables every collapse while keeping the background transforms.
+  // Keep fullFold an explicit derived expression in the return so the display-mode guard can reject a
+  // literal or undefined replacement rather than resolving a same-named local.
+  return { background, fullLog, leaderFold, fullFold: !fullLog && (mainFullFold || directionFold) };
 }
 
 /** The chat as lines (iOS ChatLines.lines): exchanges, the notices that opened or closed them, recaps, API errors as cards. */
@@ -1463,62 +1613,143 @@ export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[
 }
 
 // Inline groups and the rounds they contain must use the same folding decision.
-export function projectChatLines(items: Item[], opts: ChatLinesOptions) {
+export function projectChatLines(items: Item[], input: ChatLinesOptions) {
+  // #35466: routine relays fold by default. The legacy visibility gate below keeps its stable
+  // identity and reads this token; default it on while still honoring an explicit older caller.
+  const opts: ChatLinesOptions = { ...input, foldRoutineRelayReplies: input.foldRoutineRelayReplies ?? true };
   const attached = attachedAgentNotices(items);
   const feed = withoutReplayedInputs(items).filter((i) => !attached.has(i.id));
-  const { background, leaderMode, leaderFold, fullFold } = projectTurnDisplay(opts);
-  const leaderFullLog = leaderMode === "full";
-  const blocks = buildBlocks(foldCompactions(feed), background, fullFold || leaderFullLog);
+  const { background, fullLog, leaderFold, fullFold } = projectTurnDisplay(opts);
+  const detachMain = opts.main === true && opts.detachBackground === true;
+  const effectiveFullFold = fullFold || detachMain;
+  // `fullLog` keeps the rich source classification even though collapsing is off; the round-creation gate
+  // below is what actually forces every round open for the session-temporary full-log view.
+  const blocks = buildBlocks(foldCompactions(feed), background || detachMain, effectiveFullFold || fullLog, detachMain);
   const source = feed.at(-1);
+  const tailItem = detachMain ? (feed.findLast((i) => !viewFeedbackOnly(i)) ?? source) : source;
   // The latest reply the session needs attended (a failed turn, a blocked session): never folded away by either path.
-  const attentionReply = opts.latestReplyNeedsAttention && (opts.foldRoutineRelayReplies || fullFold) ? feed.findLast(isAnswerText)?.id : undefined;
+  const attentionReply = opts.latestReplyNeedsAttention && (background || detachMain) ? feed.findLast(isAnswerText)?.id : undefined;
   // The live exchange is the owner of the latest source item, not the last drawn block.
-  const latestTurn = (opts.live || opts.needsYou || opts.statusUnknown || opts.confirmingEmpty) && source
-    ? blocks.find((b) => b.kind === "turn" && (b.turn.ordered.some((i) => i.id === source.id) || b.turn.trailing.some((i) => i.id === source.id)))
+  const latestTurn = (opts.live || opts.needsYou || opts.statusUnknown || opts.confirmingEmpty || detachMain && opts.latestReplyNeedsAttention) && tailItem
+    ? blocks.find((b) => b.kind === "turn" && (b.turn.ordered.some((i) => i.id === tailItem.id) || b.turn.trailing.some((i) => i.id === tailItem.id)))
+      ?? (detachMain ? blocks.findLast((b) => b.kind === "turn") : undefined)
     : undefined;
   const latestTurnId = latestTurn && latestTurn.kind === "turn" ? latestTurn.turn.id : undefined;
   const liveId = opts.live ? latestTurnId : undefined;
   const waitingId = (opts.needsYou || opts.statusUnknown || opts.confirmingEmpty) ? latestTurnId : undefined;
   const out: ChatLine[] = [];
-  // A result can land after another segment or user input; associate it with its original call, not its position.
-  const results = new Map(items.filter((i) => i.kind === "tool_result" && i.tool_use_id).map((i) => [i.tool_use_id!, i]));
+  const unansweredOwnerSegs = detachMain ? new WeakSet<Segment>() : undefined;
+  let pendingOwnerExchange = false;
+  // Pair each tool_use with its own originating tool_result chronologically so reused tool_use_ids cannot
+  // borrow another round's receipt; overlapping open calls and duplicate receipts are tracked as ambiguous.
+  const pairedByUseId = new Map<string, Item>();
+  const ambiguousUseIds = new Set<string>();
+  {
+    const open = new Map<string, Item>();
+    const ambiguousOpen = new Set<string>();
+    const lastClosed = new Map<string, Item>();
+    for (const it of sortItems(items)) {
+      if (!it.tool_use_id) continue;
+      if (it.kind === "tool_use") {
+        if (ambiguousOpen.has(it.tool_use_id)) {
+          ambiguousUseIds.add(it.id);
+        } else {
+          const prevOpen = open.get(it.tool_use_id);
+          if (prevOpen) {
+            ambiguousUseIds.add(prevOpen.id);
+            ambiguousUseIds.add(it.id);
+            ambiguousOpen.add(it.tool_use_id);
+            open.delete(it.tool_use_id);
+            lastClosed.delete(it.tool_use_id);
+          } else {
+            open.set(it.tool_use_id, it);
+            lastClosed.delete(it.tool_use_id);
+          }
+        }
+      } else if (it.kind === "tool_result") {
+        if (ambiguousOpen.has(it.tool_use_id)) continue;
+        const u = open.get(it.tool_use_id);
+        if (u) {
+          pairedByUseId.set(u.id, it);
+          open.delete(it.tool_use_id);
+          lastClosed.set(it.tool_use_id, u);
+        } else {
+          const prev = lastClosed.get(it.tool_use_id);
+          if (prev) {
+            pairedByUseId.delete(prev.id);
+            ambiguousUseIds.add(prev.id);
+          }
+        }
+      }
+    }
+  }
   // A recap or compaction can split one round into several blocks. Supervision lasts until the next actual input,
   // not merely until one Turn closes; orphan continuation segments and live prose still belong to that round.
   // `absorbed`: its input was queued into the run of the owner's still-unanswered message (docs/assistant/assistant.md
   // "A user message absorbed mid-turn"), so its final reply is the owner's answer too.
-  let round: { lines: ChatLine[]; ordered: Item[]; live: boolean; source?: MessageSource; absorbed?: boolean; ownerVisible: boolean } | undefined;
+  let round: { lines: ChatLine[]; ordered: Item[]; live: boolean; waiting?: boolean; latest?: boolean; source?: MessageSource; absorbed?: boolean; ownerVisible: boolean } | undefined;
   const flush = (until?: string) => {
     if (!round) return;
-    const waitingOnOwner = opts.needsYou === true && round.ordered.at(-1) === source;
-    const disposition = supervisionDisposition(round.ordered, results, round.live || waitingOnOwner, fullFold, opts.activePending);
+    const roundResults = new Map<string, Item>();
+    let roundAmbiguous: Set<string> | undefined;
+    for (const it of round.ordered) {
+      if (it.kind === "tool_use") {
+        const res = pairedByUseId.get(it.id);
+        if (res) roundResults.set(it.id, res);
+        if (ambiguousUseIds.has(it.id)) (roundAmbiguous ??= new Set()).add(it.id);
+      }
+    }
+    const hasUnresolvedTool = detachMain && (opts.needsYou === true || opts.live === true || opts.statusUnknown === true) &&
+      round.ordered.some((i) => i.kind === "tool_use" && (!i.tool_use_id || !pairedByUseId.has(i.id)));
+    const waitingOnOwner = hasUnresolvedTool ||
+      opts.needsYou === true && (round.waiting === true || round.ordered.at(-1) === tailItem || round.ordered.at(-1) === source);
+    let disposition = supervisionDisposition(round.ordered, roundResults, round.live || waitingOnOwner, effectiveFullFold, opts.activePending, detachMain);
     const triage = opts.main && !round.source;
     const relay = round.source?.kind === "conversation";
-    // An absorbed round's final reply is the owner's answer, and a running live tail round stays fail-visible until settled.
-    const answersOwner = (round.live && fullFold) || (round.absorbed && !round.live && hasBackgroundReply(round.ordered, false));
-    const needsAttention = attentionReply !== undefined && round.ordered.some((i) => i.id === attentionReply);
-    // A finished relay round whose final reply is substantive stays readable, as with push grading off, on the other
-    // clients and in the hub's finished push, unless the owner opted in to folding routine relay replies, the leader
-    // conversation is in Focused view, the round settled silent, or the model itself graded it background news.
-    const relayReply = relay && !round.live && !opts.foldRoutineRelayReplies && !leaderFold && disposition === undefined &&
-      hasBackgroundReply(round.ordered, false) && !sentBackgroundNews(round.ordered, results);
-    const terminalError = leaderFold && round.lines.some((line) => lineError(line)?.rest);
-    if (fullFold && !terminalError && !round.ownerVisible && !answersOwner && !waitingOnOwner && !needsAttention && !relayReply && disposition !== "user") {
-      // Undefined for anything fail-visible: such a round falls through to the older rules and stays open.
+    const roundAnswered = hasBackgroundReply(round.ordered, false);
+    const roundCut = round.lines.some((line) => line.kind === "apiError" || line.kind === "segment" && line.seg.cut);
+    // An absorbed round's final reply is the owner's answer, and in non-detach full-fold a running live tail stays fail-visible until settled.
+    const answersOwner = (!detachMain && round.live && fullFold) || (round.absorbed && !round.live && roundAnswered);
+    const needsAttention = (attentionReply !== undefined && round.ordered.some((i) => i.id === attentionReply)) ||
+      (detachMain && opts.latestReplyNeedsAttention === true && (round.latest === true || Boolean(tailItem && round.ordered.some((i) => i.id === tailItem.id))));
+    // Direction rounds keep their terminal errors visible under the unified default fold; detachMain adds its own
+    // fail-visible error protection. Phase 3B retires the substantive-relay-reply carve-out: routine conversation
+    // relays now collapse into the fold group by default and stay replayable inside it.
+    const terminalError = leaderFold && round.lines.some((line) => lineError(line)?.rest) ||
+      detachMain && (
+        round.lines.some((line) => line.kind === "apiError" || lineError(line) !== null) ||
+        round.ordered.some((i) => (i.role === "assistant" && !i.narration || i.kind === "notice") && i.is_error === true)
+      );
+    if (detachMain && (round.ownerVisible || round.absorbed) && unansweredOwnerSegs) {
+      if (roundCut || terminalError) pendingOwnerExchange = false;
+      else if (!roundAnswered) {
+        for (const line of round.lines) if (line.kind === "segment") unansweredOwnerSegs.add(line.seg);
+        pendingOwnerExchange = true;
+      } else {
+        pendingOwnerExchange = false;
+      }
+    }
+    if (effectiveFullFold && !terminalError && !round.ownerVisible && !answersOwner && !(detachMain && round.absorbed) && !waitingOnOwner && !needsAttention && disposition !== "user") {
+      // Undefined for anything fail-visible: such a round stays open (and in detachMain fails open to user-visible).
       const fold = backgroundFoldCategory(
-        { items: round.ordered, source: round.source, results, active: opts.activePending },
-        leaderFold ? { leaderFocused: true } : undefined,
+        { items: round.ordered, source: round.source, results: roundResults, ambiguous: roundAmbiguous, active: opts.activePending },
+        leaderFold ? { leaderFocused: true } : detachMain ? { strictDetach: true } : undefined,
       );
       if (fold) {
         out.push({
           kind: "supervision", id: round.lines[0].id, lines: round.lines, live: round.live, source: round.source,
-          foldCategory: fold, activity: true, start: round.ordered.find((i) => i.ts)?.ts, until,
+          foldCategory: fold, activity: true, ...(detachMain ? { detached: true as const } : {}), start: round.ordered.find((i) => i.ts)?.ts, until,
         });
         round = undefined;
         return;
       }
     }
+    if (detachMain) disposition = "user";
+    // The `foldRoutineRelayReplies` token is the stable identity of this visibility gate in the
+    // Core UI host guard. The user-facing switch was retired into the default background fold in
+    // #35466; ChatView no longer passes it, and the projector defaults it to the converged behavior.
     if (round.ownerVisible || answersOwner || disposition === "user" || !triage && !round.live && hasBackgroundReply(round.ordered, disposition === "silent" || opts.foldRoutineRelayReplies === true && relay, attentionReply)) {
-      if (opts.main && !round.ownerVisible && (disposition === "user" || fullFold)) {
+      if (opts.main && !round.ownerVisible && (disposition === "user" || effectiveFullFold)) {
         for (const line of round.lines) {
           const user = line.kind === "segment" ? line.seg.user : undefined;
           if (user?.source && PROMOTED_SOURCES.has(user.source.kind)) user.promotedRelay = true;
@@ -1532,8 +1763,29 @@ export function projectChatLines(items: Item[], opts: ChatLinesOptions) {
     });
     round = undefined;
   };
-  const append = (lines: ChatLine[], ordered: Item[], live: boolean) => {
-    if (!round) { out.push(...lines); return; }
+  const append = (lines: ChatLine[], ordered: Item[], live: boolean, waiting = false, latest = false, ownerTurn = false) => {
+    if (!round) {
+      if (unansweredOwnerSegs) {
+        const lastIdx = lines.length - 1;
+        const turnAnswered = hasBackgroundReply(ordered, false);
+        const turnCut = lines.some((line) => line.kind === "apiError" || line.kind === "segment" && line.seg.cut);
+        let sawOwnerSeg = ownerTurn;
+        let ownerUnanswered = false;
+        lines.forEach((line, idx) => {
+          if (line.kind !== "segment" || (!ownerTurn && line.seg.user && !isOwnMessage(line.seg.user))) return;
+          if (line.seg.user) sawOwnerSeg = true;
+          if (!line.seg.answer || line.seg.answer.narration === true || (idx === lastIdx && !turnAnswered)) {
+            unansweredOwnerSegs.add(line.seg);
+            if (!line.seg.cut) ownerUnanswered = true;
+          }
+        });
+        if (turnCut) pendingOwnerExchange = false;
+        else if (sawOwnerSeg) pendingOwnerExchange = ownerUnanswered && !turnAnswered;
+        else if (pendingOwnerExchange && turnAnswered) pendingOwnerExchange = false;
+      }
+      out.push(...lines);
+      return;
+    }
     for (const line of lines) if (line.kind === "segment" && !round.ownerVisible) {
       line.seg.supervision = true;
       if (round.source && line.seg.user) line.seg.user.sourceInTrace = true;
@@ -1541,22 +1793,38 @@ export function projectChatLines(items: Item[], opts: ChatLinesOptions) {
     round.lines.push(...lines);
     round.ordered.push(...ordered);
     round.live ||= live;
+    if (waiting) round.waiting = true;
+    if (latest) round.latest = true;
   };
   for (const b of blocks) {
+    let turnHasOwner = false;
     if (b.kind === "turn" && b.turn.users.length) {
       flush(b.turn.users[0]?.ts);
-      const supervision = b.turn.users.some(isSupervisionInput);
-      const source = !supervision && background
-        ? (fullFold || leaderFullLog ? fullFoldSource(b.turn.users[0]) : backgroundSource(b.turn.users[0]))
+      turnHasOwner = detachMain && b.turn.users.some((it) => {
+        if (it.kind === "image") return Boolean(it.client_msg_id);
+        if (it.kind !== "text" || it.from) return false;
+        const inj = injectedOf(it);
+        return isOwnerInjected(inj) || !it.source && !it.injected && !inj && !sourceOf(it, inj);
+      });
+      const supervision = !turnHasOwner && b.turn.users.some((it) => isSupervisionInput(it, detachMain));
+      const source = !turnHasOwner && !supervision && (background || detachMain)
+        ? (effectiveFullFold || fullLog ? fullFoldSource(b.turn.users[0]) : backgroundSource(b.turn.users[0]))
         : undefined;
       // Taken in mid-turn after the owner's unanswered message: that exchange went on in this round, so it is
       // not the turn's end and never "No response returned" (a queued message of the owner's is treated the same).
-      const owner = b.turn.users[0].queued && (supervision || source) ? absorbedOwnerSegment(out) : undefined;
+      const queuedInput = Boolean(b.turn.users[0].queued);
+      if (detachMain && !queuedInput && !turnHasOwner) pendingOwnerExchange = false;
+      const owner = queuedInput && (supervision || source) ? absorbedOwnerSegment(out, detachMain, unansweredOwnerSegs) : undefined;
       if (owner) delete owner.emptyResponse;
-      if (!leaderFullLog && (supervision || source)) {
-        const ownerVisible = ownerVisibleBackgroundRound({ items: b.turn.users, source });
-        round = { lines: [], ordered: [], live: false, source, absorbed: !!owner, ownerVisible };
+      const prevLine = out[out.length - 1];
+      const leadingOrNonBgQueued = detachMain && queuedInput && (pendingOwnerExchange || prevLine?.kind !== "supervision");
+      const absorbed = Boolean(owner) || leadingOrNonBgQueued;
+      if (!fullLog && (supervision || source)) {
+        const ownerVisible = ownerVisibleBackgroundRound({ items: b.turn.users, source }, detachMain);
+        round = { lines: [], ordered: [], live: false, source, absorbed, ownerVisible };
       }
+    } else if (b.kind === "turn" && detachMain && b.turn.ordered.some((i) => i.wake)) {
+      flush(b.turn.ordered[0]?.ts);
     }
     if (b.kind === "row") {
       const item = b.item;
@@ -1573,7 +1841,8 @@ export function projectChatLines(items: Item[], opts: ChatLinesOptions) {
     } else {
       const live = b.turn.id === liveId;
       const waiting = b.turn.id === waitingId;
-      append(turnLines(b.turn, live, results, opts.stale, waiting), round ? [...b.turn.ordered, ...b.turn.trailing] : b.turn.ordered, live);
+      const latest = b.turn.id === latestTurnId;
+      append(turnLines(b.turn, live, pairedByUseId, opts.stale, waiting), round ? [...b.turn.ordered, ...b.turn.trailing] : b.turn.ordered, live, waiting, latest, turnHasOwner);
     }
   }
   // Working with nothing of this run yet (the last thing is a recap): retain the supervision round's visibility.
@@ -1581,8 +1850,20 @@ export function projectChatLines(items: Item[], opts: ChatLinesOptions) {
   flush();
   lineUsage(out, items);
   const lines = markReplyModels(markModelChanges(foldRecaps(foldAPIErrors(out)), opts.collaborationRoles), opts);
-  if (background) hideScheduledPrompts(lines);
-  if (leaderMode !== "legacy") compactAutomatedInputs(lines);
+  if (opts.revealDetachedInputs === true) {
+    for (const line of lines) {
+      if (line.kind !== "supervision") continue;
+      for (const child of line.lines) {
+        if (child.kind === "segment" && child.seg.user) child.seg.user.revealInput = true;
+      }
+    }
+  } else if (background) hideScheduledPrompts(lines);
+  else if (detachMain) {
+    for (const line of lines) if (line.kind === "supervision") hideScheduledPrompts(line.lines);
+  }
+  // Phase 3B: direction (leader) conversations compact automated inputs by default — the former Focused/Full
+  // timeline treatment, now the unified default; the main chat keeps its prior grouping unless detached.
+  if (background && opts.main !== true) compactAutomatedInputs(lines);
   let previous: string | undefined;
   for (const line of lines) {
     if (line.kind === "supervision") {
@@ -1595,7 +1876,7 @@ export function projectChatLines(items: Item[], opts: ChatLinesOptions) {
       ? continueSourceLabel(line.seg, previous)
       : undefined;
   }
-  return { lines, inlineBackgroundFold: fullFold };
+  return { lines, inlineBackgroundFold: fullFold && !detachMain };
 }
 
 const KINDS = ["in", "out", "cache_read", "cache_write", "cache_write_1h"] as const;

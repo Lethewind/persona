@@ -24,14 +24,10 @@ func TestContinuationStopsAndReleasesLiveAgent(t *testing.T) {
 			e := newThreadEnv(t, store)
 			ctx := context.Background()
 			todo, err := e.s.createTaskTodo(ctx, "Ship the fix", "Keep this task's notes.", "m1", "", "")
-			if err != nil {
-				t.Fatal(err)
-			}
+			mustDo(t, err)
 			e.must("PUT", "/api/v1/todos/"+todo.ID+"/agents/box/agent01", "")
 			brief, err := e.s.ensureTaskBrief(ctx, todoNow(e.s, todo.ID))
-			if err != nil {
-				t.Fatal(err)
-			}
+			mustDo(t, err)
 			if _, err := e.s.toolTaskPlan(ctx, "m1", continuesArgs(todo.ID)); err != nil {
 				t.Fatal(err)
 			}
@@ -112,16 +108,12 @@ func TestContinuationReopensClosedTodo(t *testing.T) {
 			e := newThreadEnv(t, store)
 			ctx := context.Background()
 			todo, err := e.s.createTaskTodo(ctx, "Follow up the fix", "Original notes", "m1", "", "")
-			if err != nil {
-				t.Fatal(err)
-			}
+			mustDo(t, err)
 			e.must("PUT", "/api/v1/todos/"+todo.ID+"/agents/box/agent01", "")
 			e.stoppedAgent01()
 			e.must("PATCH", "/api/v1/todos/"+todo.ID, `{"done":true}`)
 			brief, err := e.s.ensureTaskBrief(ctx, todoNow(e.s, todo.ID))
-			if err != nil {
-				t.Fatal(err)
-			}
+			mustDo(t, err)
 			if _, err := e.s.toolTaskPlan(ctx, "m1", continuesArgs(todo.ID)); err != nil {
 				t.Fatal(err)
 			}
@@ -135,9 +127,7 @@ func TestContinuationReopensClosedTodo(t *testing.T) {
 			}
 			if store != nil {
 				loaded := newThreadEnv(t, store)
-				if err := loaded.s.ensureTodosLoaded(ctx); err != nil {
-					t.Fatal(err)
-				}
+				mustDo(t, loaded.s.ensureTodosLoaded(ctx))
 				if got := todoNow(loaded.s, todo.ID); got.DoneAt != nil || got.ReopenedAt == nil {
 					t.Fatalf("reopen did not persist: %+v", got)
 				}
@@ -152,9 +142,7 @@ func TestContinuationStopFailureDoesNotSplitOrReleaseTodo(t *testing.T) {
 		Agents: []TodoAgent{{MachineID: "box", SessionID: "agent01"}}})
 	e.f.retireErr = errors.New("stop refused")
 	result, err := e.s.toolTaskPlan(context.Background(), "m1", continuesArgs("todo_x"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	if !strings.Contains(result, "stop refused") {
 		t.Fatalf("stop failure was not reported: %q", result)
 	}
@@ -186,18 +174,14 @@ func TestContinuationUnknownComputerDoesNotPermitReplacement(t *testing.T) {
 	putTodo(e.s, Todo{ID: "todo_x", Title: "Ship the fix", Origin: "m1",
 		Agents: []TodoAgent{{MachineID: "unknown", SessionID: "agent01"}}})
 	res, err := e.s.toolTaskPlan(context.Background(), "m1", continuesArgs("todo_x"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	// Continuing from machine "unknown" onto "box" is a cross-machine handoff, so task_plan waits for owner Start.
 	planID := planIDRe.FindString(res)
 	if planID == "" || !strings.Contains(res, "nothing has started") {
 		t.Fatalf("expected cross-machine continuation card before Start, got: %q", res)
 	}
 	started, err := e.s.startPlan(ownerStart(context.Background()), planID, nil, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	if len(started.Tasks) != 1 || !strings.Contains(started.Tasks[0].Error, "cannot confirm") || todoCount(e.s) != 1 || len(e.f.starts) != 0 {
 		t.Fatalf("an unconfirmed predecessor permitted a replacement: %+v", started.Tasks)
 	}
@@ -240,9 +224,7 @@ func TestReadonlyCodexContinuationBecomesWritableOnSameTodo(t *testing.T) {
 			}
 			next.Permission = "bypassPermissions"
 			res, err := e.s.toolTaskPlan(ctx, "m1", readonlyTaskArgs(t, next))
-			if err != nil {
-				t.Fatal(err)
-			}
+			mustDo(t, err)
 			if len(e.f.starts) != 1 || len(e.f.stopped) != 0 {
 				t.Fatalf("planning changed running Agents: %s", res)
 			}
@@ -250,9 +232,7 @@ func TestReadonlyCodexContinuationBecomesWritableOnSameTodo(t *testing.T) {
 				t.Fatal("planning reopened the to-do before Start")
 			}
 			plan, err := e.s.startPlan(ownerStart(ctx), planIDRe.FindString(res), nil, false)
-			if err != nil {
-				t.Fatal(err)
-			}
+			mustDo(t, err)
 			waitFor(t, "writable replacement on original to-do", func() bool { return len(todoNow(e.s, id).Agents) == 2 })
 			e.f.mu.Lock()
 			starts := append([]map[string]any(nil), e.f.starts...)
@@ -457,14 +437,10 @@ func failedWritableCodexContinuation(t *testing.T, e *threadEnv) (string, string
 	next.Continues, next.ContinuesWhy = id, "Diagnosis is complete; implement the requested fix."
 	next.Prompt = "Implement the fix and verify it by writing a temporary marker."
 	res, err := e.s.toolTaskPlan(ctx, "m1", readonlyTaskArgs(t, next))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	e.f.failStart = errors.New("replacement failed")
 	plan, err := e.s.startPlan(ownerStart(ctx), planIDRe.FindString(res), nil, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	waitFor(t, "the continuation start failure", func() bool {
 		current := todoNow(e.s, id)
 		if current.DoneAt == nil || current.StartError == "" {
@@ -507,13 +483,9 @@ func TestLegacyContinuationCardRebindsAtStart(t *testing.T) {
 	plan := &TaskPlan{ID: "legacy-plan", Conversation: "m1", State: planOpen,
 		Tasks: []PlanTask{{Title: "Continue the fix", Prompt: "Verify the fix", Machine: "box", Cwd: "/code/app",
 			Readonly: true, Continues: "todo_x", ContinuesWhy: "Follow-up verification"}}}
-	if err := e.s.savePlan(ctx, plan); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, e.s.savePlan(ctx, plan))
 	started, err := e.s.startPlan(ctx, plan.ID, nil, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	newAgentOn(t, e, "todo_x")
 	if started.Tasks[0].TodoID != "todo_x" || todoCount(e.s) != 1 {
 		t.Fatalf("legacy card created a second to-do: %+v", started.Tasks[0])

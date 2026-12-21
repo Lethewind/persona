@@ -37,11 +37,8 @@ func (s *Service) handOverUnreviewed(ctx context.Context, now time.Time) {
 	statuses := map[string]string{} // each side conversation's gone/archived status is checked once
 	originKnown := map[string]bool{}
 	away := map[string]bool{} // each live side conversation is asked after once
-	for _, t := range s.todosOf(ctx, "*") {
+	for _, t := range s.todosWhere(ctx, "*", func(t *Todo) bool { return t.Supervision != nil && !t.closedForGood() }) {
 		v := t.Supervision
-		if v == nil || t.closedForGood() {
-			continue
-		}
 		side := v.Supervisor
 		if !s.sideSupervisor(ctx, side) {
 			continue

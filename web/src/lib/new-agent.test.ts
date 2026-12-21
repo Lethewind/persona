@@ -562,3 +562,38 @@ describe("丢弃失败的启动", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 });
+
+it("keeps the draft and lets the owner correct a missing folder after a definite refusal", async () => {
+  const removeItem = vi.fn();
+  vi.stubGlobal("localStorage", { getItem: (k: string) => k === "new.cwd.desktop" ? input.cwd : "test", removeItem });
+  const fetcher = vi.fn().mockResolvedValueOnce(response({ code: "directory_missing", error: "Choose a folder", delivered: "none" }, 400));
+  vi.stubGlobal("fetch", fetcher);
+  const id = launchAgent(input);
+  const original = getState().launches[id]!.startOpId;
+  await advanceDelivery(0);
+  expect(getState().launches[id]).toMatchObject({ phase: "failed", text: input.text, uncertain: false, correctFolder: true });
+  expect(getState().launches[id]!.startOpId).not.toBe(original);
+  expect(removeItem).toHaveBeenCalledWith("new.cwd.desktop");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the refusal actionable even if browser storage rejects deletion", async () => {
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => key === "new.cwd.desktop" ? input.cwd : "test",
+    removeItem: () => { throw new Error("storage disabled"); },
+  });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(response({ code: "directory_missing", error: "Choose a folder", delivered: "none" }, 400)));
+  const id = launchAgent(input);
+  await advanceDelivery(0);
+  expect(getState().launches[id]).toMatchObject({ phase: "failed", text: input.text, correctFolder: true });
+});
+
+it("lets the owner correct an inaccessible folder without forgetting its location", async () => {
+  const removeItem = vi.fn();
+  vi.stubGlobal("localStorage", { getItem: (k: string) => k === "new.cwd.desktop" ? input.cwd : "test", removeItem });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(response({ code: "directory_unavailable", error: "No access", delivered: "none" }, 400)));
+  const id = launchAgent(input);
+  await advanceDelivery(0);
+  expect(getState().launches[id]).toMatchObject({ phase: "failed", text: input.text, correctFolder: true });
+  expect(removeItem).not.toHaveBeenCalled();
+});

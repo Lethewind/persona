@@ -106,7 +106,7 @@ export struct RolePipelineWorkflowCard {
           .fontSize(Tokens.typeSize('caption', this.compact))
           .minFontScale(Tokens.typeMinScale('caption'))
           .maxFontScale(Tokens.typeMaxScale('caption'))
-          .fontColor(Colors.tertiary)
+          .fontColor(Colors.secondary)
           .copyOption(CopyOptions.LocalDevice)
           .width('100%')
       }
@@ -200,7 +200,7 @@ export struct RolePipelineWorkflowCard {
                   .fontSize(Tokens.typeSize('caption', this.compact))
                   .minFontScale(Tokens.typeMinScale('caption'))
                   .maxFontScale(Tokens.typeMaxScale('caption'))
-                  .fontColor(Colors.tertiary)
+                  .fontColor(Colors.secondary)
               }
             }.width('100%').padding({ top: Tokens.spaceXxs })
           }

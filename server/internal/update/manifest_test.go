@@ -104,3 +104,18 @@ func TestBuildManifestHelperWindowsExePlatform(t *testing.T) {
 		t.Fatalf("Windows helper indexed under .exe platform key: %+v", m.Helpers)
 	}
 }
+
+func TestBuildManifestPersonaScreenHelper(t *testing.T) {
+	dir := t.TempDir()
+	writeGz(t, filepath.Join(dir, "personad-linux-amd64.gz"), []byte("personad"))
+	writeGz(t, filepath.Join(dir, "persona-screen-windows-amd64.exe.gz"), []byte("Windows live-screen helper"))
+
+	m, err := BuildManifest(dir, Manifest{Version: "v1", Build: 202612200000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, ok := m.HelperFile("persona-screen", "windows-amd64")
+	if !ok || f.Name != "persona-screen-windows-amd64.exe.gz" || f.BinarySHA256 == "" {
+		t.Fatalf("HelperFile(persona-screen, windows-amd64) = %+v, %v", f, ok)
+	}
+}

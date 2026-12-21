@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -282,10 +281,13 @@ func (s *Service) tryAutonomousPreparedCard(ctx context.Context, ix *proto.Inter
 }
 
 func (s *Service) tryAutonomousHubCard(ctx context.Context, ix proto.Interaction) (proto.Resolution, bool) {
-	return autonomy.ExecuteHubCard(ctx, s.autonomyEngine(), s.store(), s.autonomousCaller(ctx, ix.MachineID, ix.SessionID), ix, ownerAuthLinkQuestion(ix), func() bool { return s.isPrivacySpaceOutbound(ctx, ix) })
+	return autonomy.ExecuteHubCard(ctx, s.autonomyEngine(), s.store(), s.autonomousCaller(ctx, ix.MachineID, ix.SessionID), ix, ownerAuthLinkQuestion(ix), func() bool { return s.isPrivacySpaceOutbound(ctx, ix) }, s.ext)
 }
 
 func (s *Service) tryAutonomousAgentCard(ctx context.Context, ix proto.Interaction, confirmsOutbound bool) (proto.Resolution, bool) {
+	if ix.Kind == proto.IxPlan {
+		ix.PlanThen = s.planApprovalMode(ix)
+	}
 	return autonomy.ExecuteAgentCard(ctx, s.autonomyEngine(), s.store(), s.autonomousCaller(ctx, ix.MachineID, ix.SessionID), ix, ownerAuthLinkQuestion(ix), func() bool { return confirmsOutbound || s.isPrivacySpaceOutbound(ctx, ix) })
 }
 
@@ -296,27 +298,6 @@ func (s *Service) tryAutonomousPhoneWrite(ctx context.Context, machine, session,
 	return autonomy.PhoneAudit(s.autonomousCaller(ctx, machine, session), name, args, func() bool {
 		return s.selfPolicy(ctx, session).ConfirmOutbound || s.sessionSpacePolicyBlocked(ctx, machine, session)
 	})
-}
-
-func (s *Service) trackAutonomyTurnSource(device string, p map[string]any, source *proto.MessageSource) {
-	id, _ := p["session_id"].(string)
-	if id == "" {
-		return
-	}
-	text, _ := p["text"].(string)
-	if reason := autonomy.DetectExternalDataTurn(text, source, meetingSource(p)); reason != "" {
-		s.autonomyEngine().MarkExternalDataTurn(s.canonical(device), id, reason, time.Now())
-	}
-}
-
-func (s *Service) noteAutonomySendTurn(machine, session, text string, viaMarked bool) {
-	if reason := autonomy.DetectExternalDataSend(text, viaMarked); reason != "" {
-		s.autonomyEngine().MarkExternalDataTurn(s.canonical(machine), session, reason, time.Now())
-	}
-}
-
-func (s *Service) clearAutonomyExternalTurn(machine, session string) {
-	s.autonomyEngine().ClearExternalDataTurn(s.canonical(machine), session)
 }
 
 func (s *Service) tryAutonomousTaskPlan(ctx context.Context, machine, session string, outbound bool, step string, p *TaskPlan, eligible bool) bool {
@@ -408,16 +389,7 @@ func (s *Service) autonomyRollbackHooks() autonomy.RollbackHooks {
 		},
 		func(ctx context.Context, repoID, expectedAfterDigest string) error {
 			return s.changeRepositories(ctx, func(doc *repositoryDocument) error {
-				idx := slices.IndexFunc(doc.Repositories, func(b RepositoryBinding) bool { return b.ID == repoID })
-				if idx < 0 {
-					return fmt.Errorf("%w: repository %s no longer exists", autonomy.ErrRollbackConflict, repoID)
-				}
-				got, err := autonomy.MarshalCanonicalDigest(doc.Repositories[idx])
-				if err != nil || got != expectedAfterDigest {
-					return fmt.Errorf("%w: repository %s changed since audited action", autonomy.ErrRollbackConflict, repoID)
-				}
-				doc.Repositories = slices.Delete(doc.Repositories, idx, idx+1)
-				return nil
+				return autonomy.RollbackSliceEntry(&doc.Repositories, func(b RepositoryBinding) bool { return b.ID == repoID }, "repository", repoID, expectedAfterDigest)
 			})
 		},
 		func(ctx context.Context, action, watchID, expectedAfterDigest string) error {
@@ -444,27 +416,16 @@ func (s *Service) autonomyRollbackHooks() autonomy.RollbackHooks {
 	).WithExtensionConfig(s.ext).WithLayout(s.layoutSetting(), &s.tasks.trustMu)
 }
 
-// setOrchestrationPolicy is assistant.orchestration_policy's persona_settings write. A write of the retired model_led
-// is not an error: it is stored as guided, and its card and result say so (settings.ModelLedRetiredToolNote).
 func (s *Service) setOrchestrationPolicy(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
-	policy, err := settings.ValidateOrchestrationPolicyToolWrite(raw)
+	policy, note, unchanged, cardFn, err := autonomy.OrchestrationPolicyChange(raw, orchestrationPolicyOf(s.settings(ctx)), orchestrationPolicyKey, s.store() != nil)
 	if err != nil {
 		return nil, err
 	}
-	note, cardNote := "", func(i18n.Lang) string { return "" }
-	if settings.OrchestrationPolicyNotice(raw) != "" {
-		note = settings.ModelLedRetiredToolNote
-		cardNote = func(l i18n.Lang) string { return i18n.T(l, "assistant-settings_tool.model_led_retired_note") }
-	}
-	before := orchestrationPolicyOf(s.settings(ctx))
-	if policy == before {
-		return &ownChange{summary: orchestrationPolicyKey + " is unchanged" + note}, nil
-	}
-	if s.store() == nil {
-		return nil, fmt.Errorf("no database on this manager")
+	if unchanged {
+		return &ownChange{summary: note}, nil
 	}
 	return &ownChange{
-		cardText: func(l i18n.Lang) string { return settings.OrchestrationPolicyCardText(l, before, policy) + cardNote(l) },
+		cardText: cardFn,
 		apply: func(ctx context.Context) (string, error) {
 			if _, err := s.updateSettings(ctx, func(v *Settings) error { v.OrchestrationPolicy = policy; return nil }); err != nil {
 				return "", err
@@ -476,37 +437,25 @@ func (s *Service) setOrchestrationPolicy(ctx context.Context, raw json.RawMessag
 }
 
 func validMaxReworkRounds(n int) bool { return n >= 1 && n <= maxTotalReworkRounds }
-
 func effectiveMaxReworkRounds(n int) int {
-	if n <= 0 {
-		return maxReworkRounds
-	}
-	return min(n, maxTotalReworkRounds)
+	return autonomy.EffectiveMaxReworkRounds(n, maxReworkRounds, maxTotalReworkRounds)
 }
-
-func maxReworkRoundsOf(v Settings) int { // the saved value, else the tier's default (autonomy.ReworkRounds)
+func maxReworkRoundsOf(v Settings) int {
 	return effectiveMaxReworkRounds(autonomy.ReworkRounds(v.OrchestrationPolicy, v.MaxReworkRounds))
 }
-
 func (s *Service) maxReworkRounds(ctx context.Context) int { return maxReworkRoundsOf(s.settings(ctx)) }
 
 func (s *Service) setMaxReworkRounds(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
-	var n *int
-	if err := json.Unmarshal(raw, &n); err != nil || n == nil || !validMaxReworkRounds(*n) {
-		return nil, i18n.Err("assistant-profile.bad_max_rework_rounds", i18n.Args{"max": maxTotalReworkRounds})
+	before := s.maxReworkRounds(ctx)
+	next, unchanged, savedMsg, cardFn, err := autonomy.MaxReworkRoundsChange(raw, before, maxTotalReworkRounds, maxReworkRoundsKey, s.store() != nil)
+	if err != nil {
+		return nil, err
 	}
-	next, before := *n, s.maxReworkRounds(ctx)
-	if next == before {
-		return &ownChange{summary: maxReworkRoundsKey + " is unchanged"}, nil
+	if unchanged {
+		return &ownChange{summary: savedMsg}, nil
 	}
-	if s.store() == nil {
-		return nil, errors.New("no database on this manager")
-	}
-	savedMsg := fmt.Sprintf("%s is %d (hard safety cap %d) for subsequent task reviews", maxReworkRoundsKey, next, maxTotalReworkRounds)
 	return &ownChange{
-		cardText: func(l i18n.Lang) string {
-			return i18n.T(l, "assistant-settings_tool.change_max_rework_rounds", i18n.Args{"before": before, "after": next, "max": maxTotalReworkRounds})
-		},
+		cardText: cardFn,
 		apply: func(ctx context.Context) (string, error) {
 			if _, err := s.updateSettings(ctx, func(v *Settings) error { v.MaxReworkRounds = &next; return nil }); err != nil {
 				return "", err
@@ -534,49 +483,22 @@ func (s *Service) getReworkEscalation(ctx context.Context) (string, error) {
 
 // setReworkEscalation validates the full document with the ladder's own parser and replaces the stored document.
 func (s *Service) setReworkEscalation(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		return nil, errors.New("assistant.rework_escalation must be a JSON object")
-	}
-	afterCfg, err := reworkescalation.Parse(raw)
+	beforeRaw, beforeOn, afterOn, unchanged, err := reworkescalation.PrepareToolChange(ctx, s.store(), raw)
 	if err != nil {
 		return nil, err
 	}
-	beforeRaw, err := reworkescalation.Document(ctx, s.store())
-	if err != nil {
-		return nil, err
-	}
-	beforeCfg, err := reworkescalation.Parse(beforeRaw)
-	if err != nil {
-		return nil, err
-	}
-	if reworkescalation.Equal(beforeCfg, afterCfg) {
+	if unchanged {
 		return &ownChange{summary: "assistant.rework_escalation is unchanged"}, nil
 	}
 	return &ownChange{
 		cardText: func(l i18n.Lang) string {
 			return i18n.T(l, "assistant-settings_tool.change_rework_escalation", i18n.Args{
-				"before": reworkEscalationOnOff(l, beforeCfg.Enabled()),
-				"after":  reworkEscalationOnOff(l, afterCfg.Enabled()),
+				"before": reworkescalation.OnOff(l, beforeOn), "after": reworkescalation.OnOff(l, afterOn),
 			})
 		},
-		preview: &settingChangePreview{before: string(beforeRaw), after: string(raw)},
-		apply: func(ctx context.Context) (string, error) {
-			if s.store() == nil {
-				return "", errors.New("no database on this hub")
-			}
-			if err := s.store().PutSetting(ctx, settings.ReworkEscalationKey, raw); err != nil {
-				return "", err
-			}
-			return "assistant.rework_escalation saved; the ladder applies to subsequent task reviews", nil
-		},
+		preview: &settingChangePreview{before: beforeRaw, after: string(raw)},
+		apply:   func(ctx context.Context) (string, error) { return reworkescalation.SaveToolChange(ctx, s.store(), raw) },
 	}, nil
-}
-
-func reworkEscalationOnOff(l i18n.Lang, on bool) string {
-	if on {
-		return i18n.T(l, "assistant-settings_tool.on")
-	}
-	return i18n.T(l, "assistant-settings_tool.off")
 }
 
 // coveredByTaskOn reports whether the opt-in covered-by relation (#31238) is enabled. Nil/false keeps the historical
@@ -611,25 +533,12 @@ func (s *Service) allowWaitBacklogHint(self, todoID, verdict, digest string, act
 	now, taskKey := s.backlogHintTime(), self+"|"+todoID
 	s.backlogHints.mu.Lock()
 	defer s.backlogHints.mu.Unlock()
-	if prev, ok := s.backlogHints.byTask[taskKey]; ok &&
-		((prev.verdict == verdict && now.Sub(prev.at) < backlogHintTaskCooldown) || (prev.digest == digest && now.Sub(prev.at) < backlogHintDirCooldown)) {
-		return false
-	}
-	if prev, ok := s.backlogHints.byDir[self]; ok && prev.digest == digest && prev.active == active && now.Sub(prev.at) < backlogHintDirCooldown {
-		return false
-	}
-	if s.backlogHints.byTask == nil {
-		s.backlogHints.byTask = map[string]backlogHintStamp{}
-	}
-	if s.backlogHints.byDir == nil {
-		s.backlogHints.byDir = map[string]backlogHintStamp{}
-	}
-	stampAt := func(v backlogHintStamp) time.Time { return v.at }
-	autonomy.PruneTimestampMap(s.backlogHints.byTask, backlogHintMaxEntries, taskKey, now, backlogHintTaskCooldown, stampAt)
-	autonomy.PruneTimestampMap(s.backlogHints.byDir, backlogHintMaxEntries, self, now, backlogHintDirCooldown, stampAt)
-	stamp := backlogHintStamp{verdict: verdict, digest: digest, active: active, at: now}
-	s.backlogHints.byTask[taskKey], s.backlogHints.byDir[self] = stamp, stamp
-	return true
+	return autonomy.AllowWaitBacklogHint(&s.backlogHints.byTask, &s.backlogHints.byDir, self, taskKey, verdict, digest, active, now,
+		backlogHintTaskCooldown, backlogHintDirCooldown, backlogHintMaxEntries,
+		func(v backlogHintStamp) (string, string, int, time.Time) { return v.verdict, v.digest, v.active, v.at },
+		func() backlogHintStamp {
+			return backlogHintStamp{verdict: verdict, digest: digest, active: active, at: now}
+		})
 }
 
 func (s *Service) runtimeLeadEligible(ctx context.Context, id string) bool {

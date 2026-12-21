@@ -68,7 +68,7 @@ func TestCrossEpochReconcilerQueriesOriginalDispatchAndDoesNotAcceptNewSwitch(t 
 			c := &db.LogicalConversation{MachineID: "server", SessionID: "side-chat", Epoch: 4, Segments: []logwire.Segment{active}, Switch: &db.ConversationSwitch{OperationID: "new-switch", Phase: "active"}}
 			input := db.ConversationInput{ClientMsgID: "lost-reply", Epoch: 3, State: "in_doubt", DispatchEpoch: 3, DispatchSegment: "old-segment", DispatchMachine: "server", DispatchSession: "original-session"}
 			s.userSpoke(c.SessionID, input.ClientMsgID)
-			if err := s.reconcileLogicalInput(ctx, overrideDB(st.DB, st), c, active, input); err != nil {
+			if err := s.logicalHistory().ReconcileLogicalInput(ctx, overrideDB(st.DB, st), c, active, input); err != nil {
 				t.Fatal(err)
 			}
 			want := ""
@@ -134,7 +134,7 @@ func TestSourceReceiptDoesNotAcceptAnAlreadyPreparingUpgradeSwitch(t *testing.T)
 	active.ID, active.SessionID, active.State = "source", "original-session", "active"
 	c := &db.LogicalConversation{MachineID: "server", SessionID: "side-chat", Epoch: 3, Segments: []logwire.Segment{active}, Switch: &db.ConversationSwitch{OperationID: "pre-upgrade-prepared", ExpectedEpoch: 3, TargetSegment: "prepared-target", Phase: "prepared"}}
 	input := db.ConversationInput{ClientMsgID: "source-reply-lost", Epoch: 3, State: "in_doubt", DispatchEpoch: 3, DispatchSegment: "source", DispatchMachine: "server", DispatchSession: "original-session"}
-	if err := s.reconcileLogicalInput(t.Context(), overrideDB(st.DB, st), c, active, input); err != nil {
+	if err := s.logicalHistory().ReconcileLogicalInput(t.Context(), overrideDB(st.DB, st), c, active, input); err != nil {
 		t.Fatal(err)
 	}
 	if !st.current || st.currentOperation != "" || st.historical != "" || c.Switch.Phase != "prepared" {

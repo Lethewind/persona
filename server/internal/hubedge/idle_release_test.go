@@ -28,7 +28,7 @@ func getBody(t *testing.T, rawURL string) string {
 
 // Reproduces #10826 (HI-CE1): if the active slot becomes busy while the standby is starting,
 // SwitchIfIdle drops the standby and leaves the active slot serving; once idle again, the
-// switch succeeds, and an unconditional Switch ("Update now" / deploy / rollback) still proceeds
+// switch succeeds, and an unconditional Switch ("Update now" / rollback) still proceeds
 // even while busy.
 func TestSwitchIfIdleAbortsWhenActiveBecomesBusyDuringPreflight(t *testing.T) {
 	gate, err := net.Listen("tcp", "127.0.0.1:0")
@@ -142,5 +142,42 @@ func TestCheckIdleIgnoresStaleSeqAndHandlesConfirmed(t *testing.T) {
 	}
 	if e.confirmBy != nil {
 		t.Fatal("racing MsgConfirmed was dropped during checkIdle")
+	}
+}
+
+func TestSlotNeedsBothLocalAndNativeReleaseChecks(t *testing.T) {
+	s := &Slot{}
+	if s.idleForRelease() {
+		t.Fatal("no idle authority")
+	}
+	s.SetIdle(func() bool { return true })
+	if s.idleForRelease() {
+		t.Fatal("missing native check allowed release")
+	}
+	s.SetReleaseCheck(func() bool { return false })
+	if s.idleForRelease() {
+		t.Fatal("cached idle overruled a busy native task")
+	}
+	s.SetReleaseCheck(func() bool { return true })
+	if !s.idleForRelease() {
+		t.Fatal("positive proof not honored")
+	}
+	s.SetIdle(func() bool { return false })
+	if s.idleForRelease() {
+		t.Fatal("native idle overruled a busy local task")
+	}
+}
+
+func TestControlledSwitchRequiresIdleBeforeRelease(t *testing.T) {
+	te := startEdge(t, "v1", nil)
+	if got := getBody(t, te.url+"/busy?on=1"); got != "busy=true" {
+		t.Fatal(got)
+	}
+	u := te.url + "/switch?controlled=1&expect=2&to=" + url.QueryEscape(te.binary("v2"))
+	if got := getBody(t, u); got != "switch: busy" {
+		t.Fatalf("controlled switch did not wait: %q", got)
+	}
+	if got := getBody(t, te.url+"/"); !strings.HasPrefix(got, "v1 a ") {
+		t.Fatalf("lost the serving slot: %q", got)
 	}
 }

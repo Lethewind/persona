@@ -21,7 +21,16 @@ var metadataIPs = []string{"fd00:ec2::254", "100.100.100.200"}
 // upstream proxy when it has one, after the same check, each attempt a CONNECT to one checked address: the proxy
 // never sees the name, so it cannot resolve it again to an address the check refused (#3121).
 func (p *Proxy) dialConfigured(ctx context.Context, host, port string) (net.Conn, error) {
-	ips, err := p.resolveAll(ctx, host)
+	target := net.JoinHostPort(host, port)
+	upstream := p.Upstream
+	if upstream == nil {
+		upstream = fromEnvironment
+	}
+	up, err := upstream(&url.URL{Scheme: "https", Host: target})
+	if err != nil {
+		return nil, err
+	}
+	ips, err := p.resolveForRoute(ctx, host, up)
 	if err != nil {
 		return nil, err
 	}
@@ -32,15 +41,6 @@ func (p *Proxy) dialConfigured(ctx context.Context, host, port string) (net.Conn
 	}
 	if len(ips) == 0 {
 		return nil, fmt.Errorf("%s: no address", host)
-	}
-	target := net.JoinHostPort(host, port)
-	upstream := p.Upstream
-	if upstream == nil {
-		upstream = fromEnvironment
-	}
-	up, err := upstream(&url.URL{Scheme: "https", Host: target})
-	if err != nil {
-		return nil, err
 	}
 	key := connectKey{host: host, port: port, upstream: upstreamEndpoint(up)}
 	return p.dialResolved(ctx, key, ips, p.dialAttemptFor(up))

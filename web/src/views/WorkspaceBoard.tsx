@@ -24,7 +24,8 @@ const CardActivity = lazyPage(() => import("./workspace-board/Activity").then((m
 import { navigate } from "../lib/router";
 import { openAgent } from "../lib/handoff";
 import { useWorkspaceBoardSetting } from "../lib/workspace-board-setting";
-import { CATALOG_POLL_MS, refreshWorkspaceCatalog } from "../lib/workspace-catalog";
+import { CATALOG_POLL_MS } from "../lib/workspace-catalog";
+import { refreshWorkspaceCatalog } from "../lib/workspace-catalog-more";
 import { isResumed } from "../lib/reconnect";
 import { useTodoSearchNotes } from "../features/tasks/todo-reads";
 import { usePublicUIPlacements } from "../lib/ui-placements-client";

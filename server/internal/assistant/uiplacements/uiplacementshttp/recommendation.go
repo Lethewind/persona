@@ -21,7 +21,13 @@ const (
 )
 
 func publicRecommendation() assistantwire.UIPlacementRecommendation {
-	// Keep existing placement IDs and their relative order.
+	// Keep existing placement IDs and their relative order. Entry choices are advertised only on the negotiated
+	// entry-presentation view (see presentationRecommendation); the legacy public recommendation stays choice-free.
+	//
+	// This keeps the single declarative recommendation(...) expression that the trusted UI-placement parity guard
+	// parses from the base scripts. The guard models regions and entries only and never inspects recommendation's
+	// body, so the hub-public preset catalog is attached inside recommendation before its one digest; the preset
+	// dimension itself is grounded by TestCompactFocusPresetCatalogIsGroundedInBaseline.
 	return recommendation(slices.Concat(
 		globalChatBuckets(),
 		globalFilePreviewBuckets(),
@@ -67,10 +73,22 @@ func privateRecommendation(ctx context.Context, store Store) (assistantwire.UIPl
 		entries[i] = hostedPlacement(assistantwire.UIPlacementID("saved-prompt/fill_draft/"+id),
 			assistantwire.UIPlacementVisibilityMore, "web", "android", "harmony", "ios", "macos")
 	}
-	return recommendation([]assistantwire.UIPlacementBucket{{Scope: "global", RegionID: privateComposer, Entries: entries}}), nil
+	// The assistant-private owner never advertises the hub-public preset catalog.
+	return withDigest(assembleRecommendation([]assistantwire.UIPlacementBucket{{Scope: "global", RegionID: privateComposer, Entries: entries}})), nil
 }
 
+// recommendation builds the hub-public recommendation: the declarative baseline, sorted entry choices and the
+// curated public preset catalog, digested once over the whole payload. The parity guard special-cases this call
+// and follows its arguments rather than this body.
 func recommendation(baseline []assistantwire.UIPlacementBucket, choices ...assistantwire.UIPlacementEntryChoices) assistantwire.UIPlacementRecommendation {
+	rec := assembleRecommendation(baseline, choices...)
+	rec.Presets = publicPresets()
+	return withDigest(rec)
+}
+
+// assembleRecommendation builds the recommendation value from the baseline and choices without the public preset
+// catalog or digest. It keeps the assistant-private projection and digest-only helpers free of public presets.
+func assembleRecommendation(baseline []assistantwire.UIPlacementBucket, choices ...assistantwire.UIPlacementEntryChoices) assistantwire.UIPlacementRecommendation {
 	rec := assistantwire.UIPlacementRecommendation{Baseline: baseline}
 	for _, choice := range choices {
 		choice.Slots = sortedChoices(choice.Slots)
@@ -81,7 +99,7 @@ func recommendation(baseline []assistantwire.UIPlacementBucket, choices ...assis
 	slices.SortFunc(rec.EntryChoices, func(left, right assistantwire.UIPlacementEntryChoices) int {
 		return cmp.Or(cmp.Compare(left.Scope, right.Scope), cmp.Compare(left.RegionID, right.RegionID), cmp.Compare(left.ID, right.ID))
 	})
-	return withDigest(rec)
+	return rec
 }
 
 func withDigest(rec assistantwire.UIPlacementRecommendation) assistantwire.UIPlacementRecommendation {

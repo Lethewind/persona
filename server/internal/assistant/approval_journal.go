@@ -1,7 +1,6 @@
 package assistant
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,7 +19,9 @@ import (
 const approvalRestartCancelledText = prompts.ApprovalRestartCancelledText
 
 var (
-	errApprovalConversationGone = errors.New("the originating conversation no longer exists")
+	// errApprovalConversationGone is the root name for the durable flow's sentinel;
+	// the relay delivery and white-box tests name it here.
+	errApprovalConversationGone = approvaldurable.ErrConversationGone
 	// errApprovalExecutionUncertain distinguishes a durable interrupted/unknown
 	// apply from an operation that is known not to have started. A restored owner
 	// claim must never turn the former into a confident cancellation or run it again.
@@ -53,52 +54,29 @@ func recoveredTerminalJournalStatus(ix proto.Interaction, status string, resolut
 	return cardpolicy.RecoveredTerminalStatus(ix, status, resolution)
 }
 
-// loadApprovalJournalLocked reads the durable journal into the shared book. The
-// book owns persistence and the entry rules; this root helper keeps the
-// scheduler gate that a waiting entry makes startup recovery active.
-func (s *Service) loadApprovalJournalLocked(ctx context.Context) bool {
-	b := &s.approvals
-	if b.journal.Loaded() {
-		return true
-	}
-	if err := b.journal.Load(ctx, s.store()); err != nil {
-		s.logf("load approval clarification journal: %v", err)
-		return false
-	}
-	// Reconnect may load the journal before the scheduler. Gate result delivery
-	// before an owner can claim a restored command or durable prepared card from this batch.
-	b.recovering = b.recovering || slices.ContainsFunc(b.journal.List(), approvaldurable.JournalEntry.UnansweredWaiting)
-	return true
+// shouldNotifyRestartInvalidated reports whether a non-resumable interaction
+// cancelled by startup reconciliation needs a safe invalidation notice. It is
+// the root forwarder of the cardpolicy rule (#34788).
+func shouldNotifyRestartInvalidated(ix proto.Interaction) bool {
+	return cardpolicy.RestartInvalidationNotified(ix)
 }
 
-func (s *Service) saveApprovalJournalLocked(ctx context.Context) error {
-	return s.approvals.journal.Save(ctx, s.store())
+// The journal book, its lock/flags and the delivery/recovery state machine live
+// in approvaldurable.JournalFlow (approvaldurable/journal_flow.go, #34788). The
+// *Service methods below are the root's thin entry points for the call sites and
+// tests that name them; the fleet/relay/history side effects stay in the methods
+// further down as the flow's JournalPort callbacks.
+
+func (s *Service) findApprovalJournal(ctx context.Context, matches func(approvaldurable.JournalEntry) bool) (approvaldurable.JournalEntry, bool, error) {
+	return s.approvals.Find(journalPort(s), ctx, matches)
 }
 
 func (s *Service) approvalJournalRecord(ctx context.Context, ix proto.Interaction) (approvaldurable.JournalEntry, bool, error) {
 	return s.findApprovalJournal(ctx, func(a approvaldurable.JournalEntry) bool { return a.Matches(ix) })
 }
 
-func (s *Service) findApprovalJournal(ctx context.Context, matches func(approvaldurable.JournalEntry) bool) (approvaldurable.JournalEntry, bool, error) {
-	b := &s.approvals
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.loadApprovalJournalLocked(ctx) {
-		return approvaldurable.JournalEntry{}, false, errors.New("the clarification journal is unavailable")
-	}
-	entry, found := b.journal.Find(matches)
-	return entry, found, nil
-}
-
 func (s *Service) approvalJournalGrantRecord(ctx context.Context, id, fingerprint string, createdAt time.Time) (approvaldurable.JournalEntry, bool, error) {
-	b := &s.approvals
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.loadApprovalJournalLocked(ctx) {
-		return approvaldurable.JournalEntry{}, false, errors.New("the clarification journal is unavailable")
-	}
-	entry, found := b.journal.GrantRecord(id, fingerprint, createdAt)
-	return entry, found, nil
+	return s.approvals.GrantRecord(journalPort(s), ctx, id, fingerprint, createdAt)
 }
 
 func (s *Service) approvalJournalStarted(ctx context.Context, ix proto.Interaction) error {
@@ -106,100 +84,34 @@ func (s *Service) approvalJournalStarted(ctx context.Context, ix proto.Interacti
 }
 
 func (s *Service) startApprovalJournal(ctx context.Context, ix proto.Interaction, waitingUntil time.Time) error {
-	createdAt, fingerprint, err := approvaldurable.JournalOccurrence(ix)
-	if err != nil {
-		return err
-	}
-	b := &s.approvals
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.loadApprovalJournalLocked(ctx) {
-		return errors.New("the clarification journal is unavailable")
-	}
-	return b.journal.Start(ctx, s.store(), ix, createdAt, fingerprint, waitingUntil)
+	return s.approvals.Start(journalPort(s), ctx, ix, waitingUntil)
 }
 
 // approvalJournalApplying is persisted immediately before the retained
 // operation executes. A restart in this state has an uncertain outcome, never a
 // fabricated cancellation or success.
 func (s *Service) approvalJournalApplying(ctx context.Context, ix proto.Interaction) error {
-	createdAt, fingerprint, err := approvaldurable.JournalOccurrence(ix)
-	if err != nil {
-		return err
-	}
-	b := &s.approvals
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.loadApprovalJournalLocked(ctx) {
-		return errors.New("the clarification journal is unavailable")
-	}
-	return b.journal.Applying(ctx, s.store(), ix, createdAt, fingerprint)
+	return s.approvals.Applying(journalPort(s), ctx, ix)
 }
 
 func (s *Service) approvalJournalAborted(ctx context.Context, ix proto.Interaction) {
-	b := &s.approvals
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.loadApprovalJournalLocked(ctx) {
-		return
-	}
-	if err := b.journal.Aborted(ctx, s.store(), ix); err != nil {
-		s.logf("abort approval clarification journal: %v", err)
-	}
+	s.approvals.Aborted(journalPort(s), ctx, ix)
 }
 
 func (s *Service) approvalJournalFinished(ctx context.Context, ix proto.Interaction, status, text string, finalized bool) approvaldurable.JournalEntry {
-	createdAt, fingerprint, err := approvaldurable.JournalOccurrence(ix)
-	if err != nil {
-		finalized = false
-		s.logf("record approval occurrence %s: %v", ix.ID, err)
-	}
-	b := &s.approvals
-	b.mu.Lock()
-	if !s.loadApprovalJournalLocked(ctx) {
-		b.mu.Unlock()
-		return approvaldurable.JournalEntry{}
-	}
-	entry, saveErr := b.journal.Finished(ctx, s.store(), ix, createdAt, fingerprint, status, text, finalized)
-	if saveErr != nil {
-		s.logf("save approval result %s: %v", ix.ID, saveErr)
-	}
-	deliver := !b.recovering
-	b.mu.Unlock()
-	if deliver {
-		go s.deliverApprovalResults()
-	}
-	return entry
+	return s.approvals.Finished(journalPort(s), ctx, ix, status, text, finalized)
 }
 
 func (s *Service) retireApprovalJournalResult(ctx context.Context, a approvaldurable.JournalEntry) {
-	b := &s.approvals
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if _, err := b.journal.RetireResult(ctx, s.store(), a); err != nil {
-		s.logf("retire approval result %s: %v", a.ID, err)
-	}
+	s.approvals.RetireResult(journalPort(s), ctx, a)
 }
 
 func (s *Service) currentApprovalJournalEntry(ctx context.Context, entry approvaldurable.JournalEntry) (approvaldurable.JournalEntry, bool, error) {
-	b := &s.approvals
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.loadApprovalJournalLocked(ctx) {
-		return approvaldurable.JournalEntry{}, false, errors.New("the clarification journal is unavailable")
-	}
-	entry, found := b.journal.Current(entry)
-	return entry, found, nil
+	return s.approvals.Current(journalPort(s), ctx, entry)
 }
 
 func (s *Service) approvalJournalFinalized(ctx context.Context, entry approvaldurable.JournalEntry) error {
-	b := &s.approvals
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.loadApprovalJournalLocked(ctx) {
-		return errors.New("the clarification journal is unavailable")
-	}
-	return b.journal.Finalized(ctx, s.store(), entry)
+	return s.approvals.Finalized(journalPort(s), ctx, entry)
 }
 
 // adoptRecoveredTerminal reconciles a stale restart-delivery entry with the
@@ -208,158 +120,50 @@ func (s *Service) approvalJournalFinalized(ctx context.Context, entry approvaldu
 // between its history and journal writes. In particular an owner Allow keeps
 // its continuation grant instead of being revoked as a restart cancellation.
 func (s *Service) adoptRecoveredTerminal(ctx context.Context, entry approvaldurable.JournalEntry, ix proto.Interaction, status string, resolution *proto.Resolution) (approvaldurable.JournalEntry, error) {
-	b := &s.approvals
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.loadApprovalJournalLocked(ctx) {
-		return approvaldurable.JournalEntry{}, errors.New("the clarification journal is unavailable")
-	}
-	return b.journal.AdoptRecoveredTerminal(ctx, s.store(), entry, ix, status, resolution)
+	return s.approvals.AdoptRecoveredTerminal(journalPort(s), ctx, entry, ix, status, resolution)
 }
 
-// deliverApprovalResults hands each result to the exact conversation or its
-// durable relay queue. There is deliberately no fallback to today's main chat.
-// A single drain prevents concurrent accepts; a result added during a drain
-// triggers one more pass. Transient failures wait for the retry timer; a result
-// handed to the conversation or durable queue is removed. A result is
-// permanently undeliverable only when the deletion ledger names its original
-// conversation; an uncertain execution outcome stays durable even then.
 func (s *Service) deliverApprovalResults() {
-	b := &s.approvals
-	b.mu.Lock()
-	if !s.loadApprovalJournalLocked(context.Background()) {
-		b.mu.Unlock()
-		return
-	}
-	if b.recovering {
-		b.again = true
-		b.mu.Unlock()
-		return
-	}
-	if b.delivering {
-		b.again = true
-		b.mu.Unlock()
-		return
-	}
-	b.delivering = true
-	for {
-		b.again = false
-		var due []approvaldurable.JournalEntry
-		list := b.journal.List()
-		kept := list[:0]
-		cleaned := false
-		for _, a := range list {
-			if a.Accepted {
-				// Versions before result cleanup retained handed-off entries forever.
-				cleaned = true
-				continue
-			}
-			kept = append(kept, a)
-			if a.Result != "" {
-				due = append(due, a)
-			}
-		}
-		b.journal.SetList(kept)
-		if cleaned {
-			if err := s.saveApprovalJournalLocked(context.Background()); err != nil {
-				s.logf("clean handed-off approval results: %v", err)
-			}
-		}
-		b.mu.Unlock()
-		failed := false
-		for _, a := range due {
-			if !a.Finalized {
-				// A live finalizer and startup recovery share this boundary. Do not
-				// hand off or delete a result until its occurrence is durably terminal.
-				if err := s.finishRecoveredApproval(a); err != nil {
-					failed = true
-					s.logf("finalize approval result %s before delivery: %v", a.ID, err)
-					continue
-				}
-				current, found, err := s.currentApprovalJournalEntry(context.Background(), a)
-				if err != nil || !found {
-					failed = true
-					s.logf("reload finalized approval result %s before delivery: found=%v err=%v", a.ID, found, err)
-					continue
-				}
-				a = current
-			}
-			err := s.deliverApprovalResult(a)
-			gone := errors.Is(err, errApprovalConversationGone)
-			if err != nil && !gone {
-				failed = true
-				s.logf("deliver approval result %s: %v", a.ID, err)
-				continue
-			}
-			if gone {
-				s.logf("discard approval result %s: %v", a.ID, err)
-			}
-			if a.Status != "approved" {
-				// Never discard the last recovery record while a failed durable
-				// revocation could still resurrect an execution grant on restart.
-				if err := s.revokeDetachedGrant(context.Background(), a); err != nil {
-					failed = true
-					s.logf("retain approval result %s until grant revocation persists: %v", a.ID, err)
-					continue
-				}
-			}
-			if gone && a.Status == "failed" {
-				// A deleted destination cannot receive the warning, but its durable
-				// record is the last evidence that execution may have happened. The
-				// revocation above has still run; only its failure schedules a retry.
-				s.logf("retain uncertain approval result %s for recovery: %v", a.ID, err)
-				continue
-			}
-			s.retireApprovalJournalResult(context.Background(), a)
-		}
-		b.mu.Lock()
-		if failed {
-			s.scheduleApprovalResultRetryLocked()
-		}
-		if !b.again {
-			b.delivering = false
-			b.mu.Unlock()
-			return
-		}
-	}
+	s.approvals.DeliverResults(journalPort(s))
 }
 
-// approvalResultRetryDelay is how long a transient delivery failure waits before the next pass
-// (approvalBook.retryDelay shortens it for one manager in tests).
-const approvalResultRetryDelay = time.Minute
-
-// scheduleApprovalResultRetryLocked arms one retry pass. It belongs to the run that armed it: once that run has ended
-// (the manager stopped, its store and bus closed), the pass does nothing and arms no other; the next manager's Run
-// delivers what is left from the durable journal (recoverApprovalJournals, #16045). Before Run, with no run context,
-// it always retries.
-func (s *Service) scheduleApprovalResultRetryLocked() {
-	b := &s.approvals
-	if b.retry {
-		return
-	}
-	b.retry = true
-	run := s.runCtx()
-	time.AfterFunc(cmp.Or(b.retryDelay, approvalResultRetryDelay), func() {
-		b.mu.Lock()
-		b.retry = false
-		b.mu.Unlock()
-		if run.Err() != nil {
-			s.logf("approval results: retry skipped, the manager's run ended; the next run delivers them from the journal")
-			return
-		}
-		s.deliverApprovalResults()
-	})
+// retryApprovalRecoveryLocked re-arms recovery after a failed read/finalize. The
+// caller holds s.approvals.Mu, as the original root book lock did.
+func (s *Service) retryApprovalRecoveryLocked() {
+	s.approvals.RetryRecoveryLocked(journalPort(s))
 }
 
-func (s *Service) deliverApprovalResult(a approvaldurable.JournalEntry) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+// Startup and a reconnect can both start this batch. Give it its own manager
+// deadline independent of the hook and of preceding scheduler recovery work.
+func (s *Service) recoverManagerApprovalJournals() {
+	ctx, cancel := context.WithTimeout(s.runCtx(), taskFailTimeout)
+	defer cancel()
+	s.recoverApprovalJournals(ctx)
+}
+
+func (s *Service) recoverApprovalJournals(ctx context.Context) {
+	s.approvals.Recover(journalPort(s), ctx)
+}
+
+func (s *Service) recordRestartInvalidation(ctx context.Context, ix proto.Interaction) {
+	s.approvals.RecordRestartInvalidation(journalPort(s), ctx, ix)
+}
+
+// deliverApprovalResult hands one finalized entry to the exact conversation or
+// its durable relay queue, within ctx and the writer lease fence: once the fence
+// ended it neither sends nor queues. This is the JournalPort.DeliverResult
+// callback; the conversation/relay mechanics stay in the root.
+func (s *Service) deliverApprovalResult(ctx context.Context, a approvaldurable.JournalEntry) error {
+	ctx, unfence := s.writerLease.Bind(ctx)
+	defer unfence()
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	if a.Continuation {
 		// Serialize with grant consumption through the actual conversation/queue
 		// handoff. If another call consumed first, the late result must not tell
 		// the model to execute that same call again (especially under Always).
-		s.approvals.detached.Lock()
-		defer s.approvals.detached.Unlock()
+		s.approvals.Detached.Lock()
+		defer s.approvals.Detached.Unlock()
 		// An inline consumer can retire the result after the drain took its snapshot.
 		if _, found, err := s.findApprovalJournal(ctx, a.SameResult); err != nil || !found {
 			return err
@@ -405,11 +209,13 @@ func (s *Service) deliverApprovalResult(a approvaldurable.JournalEntry) error {
 	working, placeholder := false, false
 	if c, ok := s.session(ctx, a.MachineID, a.SessionID); ok {
 		working = c.Status == proto.StatusWorking || c.Starting || (a.Continuation && c.Status == proto.StatusBlocked)
-		placeholder = c.LogicalPlaceholder || (c.Assistant && c.Cwd == "" && c.Space == "" && s.isLogicalOfflineRow(c))
+		placeholder = c.LogicalPlaceholder || (c.Assistant && c.Cwd == "" && c.Space == "" && s.logicalHistory().IsLogicalOfflineRow(c))
 	}
 	if !working {
 		if err := s.tryDirectRelay(ctx, a.MachineID, a.SessionID, &msg); err == nil {
 			return nil
+		} else if lost := context.Cause(ctx); errors.Is(lost, db.ErrWriterLeaseLost) {
+			return lost // the fence refused it: the journal keeps it for the next pass or manager, nothing is queued
 		} else if s.refusedDirect(ctx, a.MachineID, a.SessionID, msg, err) {
 			return nil // a runtime conversation that cannot take it: the owner was pushed (relayRefused)
 		} else if !placeholder && relayFailureOf(err) == relayFailedGone {
@@ -419,6 +225,9 @@ func (s *Service) deliverApprovalResult(a approvaldurable.JournalEntry) error {
 			// queue; an actually missing conversation was rejected above.
 			s.logf("approval result %s direct send: %v; queued", a.ID, err)
 		}
+	}
+	if lost := context.Cause(ctx); errors.Is(lost, db.ErrWriterLeaseLost) {
+		return lost
 	}
 	return s.queueApprovalResult(a.MachineID, a.SessionID, msg)
 }
@@ -431,8 +240,8 @@ func (s *Service) tryQueuedApprovalRelay(ctx context.Context, machine, to string
 		return s.tryQueuedRelay(ctx, machine, to, original)
 	}
 	msg := *original
-	s.approvals.detached.Lock()
-	defer s.approvals.detached.Unlock()
+	s.approvals.Detached.Lock()
+	defer s.approvals.Detached.Unlock()
 	id := strings.TrimPrefix(msg.From, approvalResultFrom)
 	pending, err := s.detachedContinuationPendingLocked(ctx, id, msg.ContinuationDigest, msg.At)
 	if err != nil {
@@ -514,95 +323,8 @@ func (s *Service) queueApprovalResult(machine, to string, msg relayMsg) error {
 	return nil
 }
 
-// lookupInteractionSummary backfills a safe summary from the interaction record
-// for entries persisted by an older binary before Summary was recorded.
-func (s *Service) lookupInteractionSummary(ctx context.Context, id string) string {
-	st, ok := s.store().(interactionRecorder)
-	if !ok {
-		return ""
-	}
-	readCtx, cancel := context.WithTimeout(ctx, historyTimeout)
-	rec, err := func() (rec *db.InteractionRecord, err error) {
-		defer guard(&err)
-		return st.InteractionRecord(readCtx, id)
-	}()
-	cancel()
-	if err != nil || rec == nil {
-		return ""
-	}
-	return safeInteractionSummary(rec.Interaction)
-}
-
-// shouldNotifyRestartInvalidated reports whether a non-resumable interaction
-// cancelled by startup reconciliation belongs to an assistant conversation that
-// needs a safe invalidation notice to issue a fresh card. Resumable cards keep
-// their existing restart behavior, and coding-agent / one-shot cards are untouched.
-func shouldNotifyRestartInvalidated(ix proto.Interaction) bool {
-	return cardpolicy.RestartInvalidationNotified(ix)
-}
-
-// recordRestartInvalidation queues one contextual invalidation notice on the
-// originating conversation's durable route for a non-resumable card cancelled
-// during startup reconciliation. It never duplicates an entry already handled by
-// approvalJournal and never overwrites an interrupted applying outcome.
-func (s *Service) recordRestartInvalidation(ctx context.Context, ix proto.Interaction) {
-	if !shouldNotifyRestartInvalidated(ix) {
-		return
-	}
-	summary := safeInteractionSummary(ix)
-	b := &s.approvals
-	b.mu.Lock()
-	if !s.loadApprovalJournalLocked(ctx) {
-		b.mu.Unlock()
-		return
-	}
-	if b.journal.Handled(ix.ID) {
-		b.mu.Unlock()
-		return
-	}
-	list := b.journal.List()
-	if i := slices.IndexFunc(list, func(a approvaldurable.JournalEntry) bool { return a.ID == ix.ID }); i >= 0 {
-		// Already tracked in the approval journal (e.g. clarifying or applying):
-		// backfill a missing summary for older pre-upgrade entries, and let
-		// recoverApprovalJournals decide the exact terminal state.
-		if list[i].Summary == "" && summary != "" {
-			list[i].Summary = summary
-			if err := s.saveApprovalJournalLocked(ctx); err != nil {
-				s.logf("save recovered approval summary %s: %v", ix.ID, err)
-			}
-		}
-		b.mu.Unlock()
-		return
-	}
-	var result string
-	if ix.Kind == proto.IxQuestion {
-		result = questionInvalidationResultText(ix.ID, summary)
-	} else {
-		result = approvalResultTextWithSummary(ix.ID, "cancelled", summary, approvalRestartCancelledText)
-	}
-	list = append(list, approvaldurable.JournalEntry{
-		ID:        ix.ID,
-		MachineID: ix.MachineID,
-		SessionID: ix.SessionID,
-		Kind:      ix.Kind,
-		Summary:   summary,
-		Status:    "cancelled",
-		Result:    result,
-		Private:   ix.Private,
-		UpdatedAt: time.Now().UTC(),
-	})
-	b.journal.SetList(list)
-	b.journal.MarkHandled(ix.ID)
-	if err := s.saveApprovalJournalLocked(ctx); err != nil {
-		s.logf("save restart invalidation %s: %v", ix.ID, err)
-	}
-	b.mu.Unlock()
-	go s.deliverApprovalResults()
-}
-
-// Journal reconciliation classifies the original durable row without starting
-// the fleet expiration sweep. Terminal siblings must finalize in this batch
-// before a reconnecting hook can initiate that sweep.
+// retainDetachedWaiting is the JournalPort.RetainDetachedWaiting callback. It
+// classifies a detached candidate against the interaction record and the live fleet.
 func (s *Service) retainDetachedWaiting(ctx context.Context, entry approvaldurable.JournalEntry) (bool, error) {
 	if s.ownsDetachedWaiting(entry) {
 		return true, nil
@@ -628,218 +350,7 @@ func (s *Service) ownsDetachedWaiting(entry approvaldurable.JournalEntry) bool {
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	p := s.fleet.interactions[entry.ID]
-	return p != nil && p.prepared != nil && p.prepared.waiting && entry.MatchesStored(p.ix)
-}
-
-// Startup gates delivery until its terminal siblings are durable. A later
-// retry of a missing waiting card must leave their results deliverable.
-func (s *Service) retryApprovalRecoveryLocked() {
-	b := &s.approvals
-	b.recovering = !b.recoveryDone
-	s.scheduleApprovalRecoveryLocked()
-}
-
-func (s *Service) scheduleApprovalRecoveryLocked() {
-	b := &s.approvals
-	if !b.recoveryRetry {
-		b.recoveryRetry = true
-		ctx := s.runCtx()
-		time.AfterFunc(time.Minute, func() {
-			b.mu.Lock()
-			b.recoveryRetry = false
-			b.mu.Unlock()
-			if ctx.Err() == nil {
-				s.recoverApprovalJournals(ctx)
-			}
-		})
-	}
-}
-
-// Startup and a reconnect can both start this batch. Give it its own manager
-// deadline independent of the hook and of preceding scheduler recovery work.
-func (s *Service) recoverManagerApprovalJournals() {
-	ctx, cancel := context.WithTimeout(s.runCtx(), taskFailTimeout)
-	defer cancel()
-	s.recoverApprovalJournals(ctx)
-}
-
-// recoverApprovalJournals leaves complete unanswered detachable and durable
-// prepared cards for interaction restore. An interrupted apply remains uncertain.
-func (s *Service) recoverApprovalJournals(ctx context.Context) {
-	s.approvalDurable().ReconcileInterruptedWithAbort(ctx, s.approvalJournalAborted)
-	b := &s.approvals
-	b.mu.Lock()
-	if b.recoverySeq != 0 && ctx.Err() != nil {
-		b.mu.Unlock()
-		return
-	}
-	if !s.loadApprovalJournalLocked(ctx) {
-		s.retryApprovalRecoveryLocked()
-		b.mu.Unlock()
-		return
-	}
-	b.recoverySeq++
-	seq := b.recoverySeq
-	b.recovering = !b.recoveryDone
-	var recovered []approvaldurable.JournalEntry
-	changed := false
-	var needSummary []string
-	var detachedCandidates []approvaldurable.JournalEntry
-	var durableCandidates []approvaldurable.JournalEntry
-	list := b.journal.List()
-	for i := range list {
-		a := list[i]
-		if !a.Live {
-			if a.UnansweredDetached() {
-				detachedCandidates = append(detachedCandidates, a)
-			} else if a.Status == "" && a.Result == "" && !a.Finalized && !a.Accepted {
-				durableCandidates = append(durableCandidates, a)
-			}
-		}
-		if list[i].Result == "" && !list[i].Live && list[i].Summary == "" {
-			needSummary = append(needSummary, list[i].ID)
-		}
-	}
-	b.mu.Unlock()
-
-	backfilled := map[string]string{}
-	for _, id := range needSummary {
-		if summary := s.lookupInteractionSummary(ctx, id); summary != "" {
-			backfilled[id] = summary
-		}
-	}
-
-	waiting := make(map[approvaldurable.JournalEntry]bool, len(detachedCandidates)+len(durableCandidates))
-	for _, a := range detachedCandidates {
-		keep, err := s.retainDetachedWaiting(ctx, a)
-		if err != nil {
-			s.logf("read waiting detached approval %s: %v", a.ID, err)
-			b.mu.Lock()
-			if b.recoverySeq == seq {
-				s.retryApprovalRecoveryLocked()
-			}
-			b.mu.Unlock()
-			return
-		}
-		waiting[a] = keep
-	}
-	for _, a := range durableCandidates {
-		keep, err := s.retainDurableWaiting(ctx, a)
-		if err != nil {
-			s.logf("read waiting durable approval %s: %v", a.ID, err)
-			b.mu.Lock()
-			if b.recoverySeq == seq {
-				s.retryApprovalRecoveryLocked()
-			}
-			b.mu.Unlock()
-			return
-		}
-		waiting[a] = keep
-	}
-
-	b.mu.Lock()
-	if b.recoverySeq != seq {
-		b.mu.Unlock()
-		return
-	}
-	list = b.journal.List()
-	for i := range list {
-		if waiting[list[i]] || (list[i].Result == "" && list[i].Live) {
-			// Restored continuations and approvals created during a startup
-			// retry still belong to an active owner decision.
-			continue
-		}
-		b.journal.MarkHandled(list[i].ID)
-		if list[i].Result == "" && list[i].RestartTerminalize(backfilled[list[i].ID]) {
-			changed = true
-		}
-		// Startup must finalize the whole batch before delivery. Once delivery
-		// is open, its single worker owns terminal writes, including retries.
-		if !b.recoveryDone {
-			recovered = append(recovered, list[i])
-		}
-	}
-	if changed {
-		if err := s.saveApprovalJournalLocked(ctx); err != nil {
-			s.logf("save restarted approval outcomes: %v", err)
-		}
-	}
-	b.mu.Unlock()
-	s.finalizeRecoveredApprovals(ctx, seq, recovered)
-}
-
-// finalizeRecoveredApprovals closes the whole recovered batch before releasing
-// result delivery. A failed terminal interaction write keeps recovery active and
-// reloads the batch on retry; no journal can be delivered and forgotten while its
-// restored interaction is still pending. The sequence prevents an older retry
-// from completing over a newer recovery pass.
-func (s *Service) finalizeRecoveredApprovals(ctx context.Context, seq uint64, recovered []approvaldurable.JournalEntry) {
-	b := &s.approvals
-	b.mu.Lock()
-	if b.recoverySeq != seq {
-		b.mu.Unlock()
-		return
-	}
-	b.mu.Unlock()
-	failed := false
-	for _, a := range recovered {
-		if err := s.finishRecoveredApproval(a); err != nil {
-			failed = true
-			s.logf("finish recovered approval %s: %v", a.ID, err)
-			continue
-		}
-		current, found, err := s.currentApprovalJournalEntry(ctx, a)
-		if err != nil {
-			failed = true
-			s.logf("reload recovered approval %s: %v", a.ID, err)
-			continue
-		}
-		if found && current.Status != "approved" {
-			// A continuation grant is valid only with its completed approved result.
-			// Reload after finalization: a live owner Allow may have replaced the
-			// restart-generated cancellation and must keep its one-time grant.
-			if err := s.revokeDetachedGrant(ctx, current); err != nil {
-				failed = true
-				s.logf("revoke interrupted approval %s: %v", current.ID, err)
-			}
-		}
-	}
-	b.mu.Lock()
-	if b.recoverySeq != seq {
-		b.mu.Unlock()
-		return
-	}
-	if failed {
-		// Re-read the current batch when the timer fires. Another replay may
-		// already have superseded this sequence while the write was failing.
-		s.retryApprovalRecoveryLocked()
-		b.mu.Unlock()
-		return
-	}
-	b.recovering, b.recoveryDone = false, true
-	var waiting []approvaldurable.JournalEntry
-	for _, a := range b.journal.List() {
-		if !a.Live && a.UnansweredWaiting() {
-			waiting = append(waiting, a)
-		}
-	}
-	b.mu.Unlock()
-	if len(waiting) != 0 {
-		// The terminal siblings are durable. The fleet can now run its normal
-		// startup sweep and install the waiting cards before accepting answers.
-		s.restoreInteractions(ctx)
-		for _, a := range waiting {
-			if !s.ownsDetachedWaiting(a) && !s.ownsDurableWaiting(a) {
-				// Expiry or a transient restore failure may have left the journal
-				// without a live timer. Reconcile it, keeping delivery available.
-				b.mu.Lock()
-				s.scheduleApprovalRecoveryLocked()
-				b.mu.Unlock()
-				break
-			}
-		}
-	}
-	s.deliverApprovalResults()
+	return p != nil && p.prepared != nil && p.prepared.Waiting && entry.MatchesStored(p.ix)
 }
 
 // finishRecoveredApproval closes only the journal's occurrence. A different
@@ -934,8 +445,8 @@ func (s *Service) finishRecoveredApproval(entry approvaldurable.JournalEntry) er
 			return fmt.Errorf("interaction %s has an owner claim still finalizing", id)
 		}
 	} else {
-		a := &preparedApproval{terminal: true, clarified: true, result: r,
-			outcome: approvalops.Outcome{Text: text}, reportStatus: journalStatus, finalStatus: historyStatus}
+		a := &approvaldurable.Prepared{Terminal: true, Clarified: true, Result: r,
+			Outcome: approvalops.Outcome{Text: text}, ReportStatus: journalStatus, FinalStatus: historyStatus}
 		p.prepared, p.claimed, p.resolution = a, true, &r
 		p.endedBy = by
 		p.expired = historyStatus == "expired"

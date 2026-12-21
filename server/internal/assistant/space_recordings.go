@@ -118,7 +118,7 @@ func (s *Service) putSpaceRecordingRoute(w http.ResponseWriter, r *http.Request,
 
 // trackRecordingsNode: machine's node writes a track's recordings (nodeproto.TrackRecordings).
 func (s *Service) trackRecordingsNode(machine string) bool {
-	nodes, ok := s.physicalDevices().(nodeAnnouncer)
+	nodes, ok := s.logicalHistory().PhysicalDevices().(nodeAnnouncer)
 	return ok && nodes.NodeAnnounced(machine, nodeproto.TrackRecordings)
 }
 

@@ -81,7 +81,7 @@ func (n *Node) seeTerminalRewind(id, pane, plain string, p *paneDialog) {
 	if ok {
 		n.logf("session %s: rewound in its terminal to before its last prompt (seen on the screen)", id)
 		if n.events != nil {
-			n.events.poke(true)
+			n.events.Poke(true)
 		}
 	}
 }

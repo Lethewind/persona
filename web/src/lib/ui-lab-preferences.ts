@@ -4,8 +4,9 @@ import { sameManager, shownManager } from "./manager-choice";
 import { getState, subscribe, useStore } from "./store";
 
 export function writeLocalUILab(id: UILabId, enabled: boolean | null) {
-  // The sidebar trial stores an explicit opt-out separately from a reset.
-  const value = enabled ? "1" : id === "sidebar_keep_place" && enabled === false ? "0" : null;
+  // The sidebar trials store an explicit opt-out separately from a reset: their unset default is on.
+  const explicitOff = id === "sidebar_keep_place" || id === "sidebar_derived_click_popover";
+  const value = enabled ? "1" : explicitOff && enabled === false ? "0" : null;
   try {
     if (value === null) localStorage.removeItem(key(id));
     else localStorage.setItem(key(id), value);
@@ -36,6 +37,19 @@ export function useUILab(id: UILabId, manager?: string) {
   const subscribe = useCallback((changed: () => void) => subscribeLocalUILab(id, changed), [id]);
   const local = useSyncExternalStore(subscribe, () => localUILabChoice(id), () => null);
   return saved ?? local ?? channel ?? false;
+}
+
+/**
+ * The derived-sidebar row click keeps opening its popover by default; the new
+ * `sidebar_derived_click_popover` lab only adds an explicit opt-out. The manager's saved choice wins, then this
+ * browser's, and an unset choice is on. Older managers omit the field entirely, so the browser choice still applies.
+ */
+export function useSidebarDerivedClickPopover(manager?: string): boolean {
+  const saved = useStore(({ assistant }) => sameManager(assistant?.manager, manager) ? assistant?.sidebar_derived_click_popover : undefined);
+  const subscribe = useCallback((changed: () => void) => subscribeLocalUILab("sidebar_derived_click_popover", changed), []);
+  const local = useSyncExternalStore(subscribe, () => localUILabChoice("sidebar_derived_click_popover"), () => null);
+  if (saved !== undefined) return saved ?? local ?? true;
+  return local ?? true;
 }
 
 // Some features read their preference outside React, including sidebar navigation.

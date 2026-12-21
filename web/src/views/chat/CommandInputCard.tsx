@@ -5,7 +5,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { cardOffer } from "../../lib/card-actions";
-import { clickLink, linkHref } from "../../lib/links";
+import { clickLink, linkHref } from "../../lib/link-more";
 import type { Interaction } from "../../lib/types";
 import { Button, IconButton, SECRET_INPUT } from "../../ui/atoms";
 import { useChatCardTapGuard } from "./card-tap-guard";

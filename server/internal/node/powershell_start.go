@@ -3,6 +3,8 @@ package node
 import (
 	"errors"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/agentexec/termhost"
 )
 
 // Windows platform files classify PowerShell 7 separately from refused legacy shells.
@@ -13,11 +15,7 @@ const (
 )
 
 // windowsShellName normalizes a Windows shell program without depending on the test machine's path semantics.
-func windowsShellName(shell string) string {
-	shell = strings.ReplaceAll(shell, `\`, "/")
-	shell = shell[strings.LastIndex(shell, "/")+1:]
-	return strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(shell), "-"), ".exe")
-}
+func windowsShellName(shell string) string { return termhost.NormalizeShellName(shell) }
 
 // windowsPowerShellProgram reports whether a reported shell program is Windows PowerShell or PowerShell 7.
 func windowsPowerShellProgram(shell string) bool {
@@ -27,10 +25,7 @@ func windowsPowerShellProgram(shell string) bool {
 
 // windowsShellProgram includes cmd and Windows PowerShell for the classic pane's dispatch decision, and on Windows for
 // whether a pane's shell is at rest (paneShellProgram).
-func windowsShellProgram(shell string) bool {
-	name := windowsShellName(shell)
-	return name == "cmd" || name == "powershell" || shells[name]
-}
+func windowsShellProgram(shell string) bool { return termhost.IsWindowsShellProgram(shell) }
 
 // windowsClassicShellKind selects the dispatch mode for the shells classic Herdr uses on Windows.
 func windowsClassicShellKind(shell string) string {

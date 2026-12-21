@@ -37,7 +37,7 @@ func buildInfo() update.Build {
 // usage: the hub's commands without "hub " (persona-hub hub <command> works too: what the edge and older scripts run).
 const usage = `usage:
   persona-hub [run]         run the hub (config ~/.persona/hub.json); behind its edge on Linux and macOS
-  persona-hub switch [--binary <path>] [--prev <path>] [--timeout 8m] [--hub-only] | --to <slot> [--timeout 8m] [--hub-only] | --hold | --unhold | --status
+  persona-hub switch [--binary <path>] [--prev <path>] [--timeout 8m] [--hub-only] [--allow-client-incompat] | --to <slot> [--timeout 8m] [--hub-only] | --hold | --unhold | --status
                            have the running edge switch to another binary or registered external slot, hold/unhold traffic, or say what serves now (docs/operations/hub-restart.md)
   persona-hub setup [--yes] [--listen :18660] [--tls :18662] [--outside] [--no-service | --manager-service] [--json]
                     [--lang en|zh-Hans|ja]
@@ -49,6 +49,12 @@ const usage = `usage:
                            pairing codes for phones, a computer's persona-link, another hub
   persona-hub peer add|list|remove|center …    linked hubs (docs/server/mesh.md)
   persona-hub doctor        check the hub's configuration, network and certificates (read only)
+  persona-hub tls status [--json] | rotate --prepare [--cert <path> --key <path>] | --commit | --abort [--json]
+                           inspect or smoothly rotate the hub's pinned TLS SPKI key pair (fp_next dual-key flow)
+  persona-hub node revoke <machine-id> [--reason <text>] [--json] | unrevoke <machine-id> [--json] | revoked [--json]
+                           immediately revoke or unrevoke a compromised node (old credentials stay permanently revoked)
+  persona-hub trace [<id> | --recent] [--nodes] [--limit N] [--json]
+                           inspect causal trace spans across the hub, connected managers, and optionally nodes (read only)
   persona-hub admin …       the admin UI on this machine (docs/operations/admin.md)
   persona-hub manager-mode [child|service]
                            the built-in manager: started by the hub (child) or a service of its own (service)

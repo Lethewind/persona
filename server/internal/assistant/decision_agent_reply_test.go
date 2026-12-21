@@ -256,7 +256,9 @@ func TestDecisionAgentReplyDoesNotAffectAnsweredOrNextRound(t *testing.T) {
 	s2.taskActivity.times[runtimeListID(a2.MachineID, a2.SessionID)] = time.Now().Add(-taskUserIdle - time.Second)
 	s2.taskActivity.mu.Unlock()
 	waitsForReview(t, s2, f2, todo2.ID, "The agent needs a choice between two rollout options.")
-	if _, err := reviewErr(s2, todo2.ID, rolloutDecision()); err != nil {
+	revised := rolloutDecision()
+	revised["new_context"] = "The revised rollout plan now includes a rollback window."
+	if _, err := reviewErr(s2, todo2.ID, revised); err != nil {
 		t.Fatal(err)
 	}
 	if got := askOf(s2, todo2.ID); got == nil || got.AgentReply != nil || !got.DueAt.IsZero() || got.AskedAt.Equal(a2.AskedAt) {

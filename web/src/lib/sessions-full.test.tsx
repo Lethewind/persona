@@ -11,13 +11,14 @@ const fixture = vi.hoisted(() => ({
   events: new Map<string, Set<(msg?: Record<string, unknown>) => void>>(),
   api: vi.fn(),
   owner: "first-login",
+  appTooOld: false,
 }));
 vi.mock("./api", () => {
   class ApiError extends Error {
     constructor(readonly status: number, message: string, readonly body: Record<string, unknown> = {}) { super(message); }
     get code() { return typeof this.body.code === "string" ? this.body.code : undefined; }
   }
-  return { api: fixture.api, onCredentialChange: () => () => {}, credentialOwner: () => fixture.owner, ApiError, errorText: (e: unknown) => (e instanceof Error ? e.message : String(e)) };
+  return { api: fixture.api, onCredentialChange: () => () => {}, credentialOwner: () => fixture.owner, isAppTooOld: () => fixture.appTooOld, ApiError, errorText: (e: unknown) => (e instanceof Error ? e.message : String(e)) };
 });
 vi.mock("./store", async () => {
   const { useSyncExternalStore } = await import("react");
@@ -74,6 +75,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
   fixture.state = { sessions: {}, features: pagingFeatures, loaded: true, seen: {} };
   fixture.owner = "first-login";
+  fixture.appTooOld = false;
   fixture.api.mockReset();
   host = document.createElement("div");
   document.body.append(host);

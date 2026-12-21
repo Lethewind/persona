@@ -1,5 +1,6 @@
 import { sameValue } from "./stable-lines";
-import { workspaceKey, type HostWorkspace, type WorkspaceCatalogList, type WorkspaceCatalogSnapshot } from "./workspace-catalog";
+import { type HostWorkspace, type WorkspaceCatalogList, type WorkspaceCatalogSnapshot } from "./workspace-catalog";
+import { workspaceKey } from "./workspace-catalog-more";
 
 /** Reconcile a discovery response with its manager's last inventory. Only catalog readers load this code. */
 export function reconcileInventory(previous: WorkspaceCatalogSnapshot, result: WorkspaceCatalogList): WorkspaceCatalogSnapshot {

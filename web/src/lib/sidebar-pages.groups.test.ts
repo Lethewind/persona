@@ -2,10 +2,8 @@
 // The sidebar's groups (#9071): the default layout is Pages alone; an extension's nav_page names its group; the user's
 // arrangement overrides it; groups are made, renamed, moved and removed, and removing one never loses a page.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  adoptSidebarPrefs, addPageGroup, arrangeSections, getSidebarPrefs, movePageGroup, onSidebarPrefsSaved, pageGroups, placePage,
-  readPrefs, removePageGroup, renamePageGroup, resetSidebarPrefs, restoreSidebarPrefs, setPageGroup, type SidebarPrefs,
-} from "./sidebar-pages";
+import { adoptSidebarPrefs, arrangeSections, getSidebarPrefs, onSidebarPrefsSaved, pageGroups, placePage, readPrefs, removePageGroup, resetSidebarPrefs, setPageGroup, type SidebarPrefs } from "./sidebar-pages";
+import { addPageGroup, movePageGroup, renamePageGroup, restoreSidebarPrefs } from "./sidebar-page-more";
 
 const NONE: SidebarPrefs = { order: [], shown: [], hidden: [] };
 const WORK = { id: "workbench", title: "工作台" };

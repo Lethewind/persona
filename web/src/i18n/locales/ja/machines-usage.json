@@ -41,5 +41,17 @@
   "today_title": "今日のトークン",
   "tokens": "トークン",
   "tokens_last_hour": "直近1時間のトークン",
-  "today_value": "今日 {n}"
+  "today_value": "今日 {n}",
+  "live_tps_value": "{n} tok/s",
+  "live_rpm_value": "約 {n} 件/分",
+  "live_output_tps": "リアルタイム出力 TPS",
+  "live_approx_rpm": "概算 RPM",
+  "live_active_sessions": "アクティブセッション",
+  "live_state_live": "稼働中",
+  "live_state_idle": "待機中",
+  "live_basis_note": "出力 TPS と概算 RPM は記録済みのセッションログから集計しており、ゲートウェイの再試行や 429 は含まれません。",
+  "chart_rpm": "概算 RPM",
+  "rpm_title": "概算リクエスト数 / 分（RPM）",
+  "rpm_per_minute_value": "約 {n} 件/分",
+  "rpm_chart_summary": "概算リクエスト数：この期間に {total} 件、最大 1 分あたり {peak}"
 }

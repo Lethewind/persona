@@ -437,6 +437,7 @@ func TestMergedInboxSameAnswer(t *testing.T) {
 	headers := func(rec *httptest.ResponseRecorder) http.Header {
 		hd := rec.Header().Clone()
 		hd.Del("X-Request-Id")
+		hd.Del("X-Persona-Trace-Id")
 		return hd
 	}
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {

@@ -111,7 +111,8 @@ type webPusher struct {
 	sent func(device string, status int, err error)
 	// revoked reports whether a credential has been revoked (Hub.isDeviceRevoked).
 	// Must acquire only leaf locks (h.devtok.mu).
-	revoked func(credential string) bool
+	revoked       func(credential string) bool
+	drQuarantined func() bool
 	// storeTimeout bounds each settings read or write.
 	storeTimeout time.Duration
 
@@ -480,6 +481,9 @@ func (w *webPusher) push(ctx context.Context, s webSub, plaintext []byte, m webp
 }
 
 func (w *webPusher) deliver(ctx context.Context, s webSub, plaintext []byte, m webpush.Message, onPaused func()) (int, bool, error) {
+	if w.drQuarantined != nil && w.drQuarantined() {
+		return 0, false, errors.New("hub is in DR quarantine safe mode")
+	}
 	keys, deferred, err := w.keyOrDefer(ctx, onPaused)
 	if deferred {
 		return 0, true, nil
@@ -555,6 +559,9 @@ func (w *webPusher) postOnce(ctx context.Context, s webSub, keys webpush.Keys, p
 // dispatch sends plaintext to s in the background, the delivery bounded by webPushTimeout and its retries. Dispatches
 // to one subscription run in FIFO order, including the whole retry loop; different subscriptions stay concurrent.
 func (w *webPusher) dispatch(s webSub, plaintext []byte, m webpush.Message) {
+	if w.drQuarantined != nil && w.drQuarantined() {
+		return
+	}
 	key := webPushSubscription{device: s.Device, endpoint: s.Endpoint}
 	queued := &webPushQueued{sub: s, plaintext: plaintext, message: m, done: make(chan struct{})}
 	// Append before starting the worker: a later dispatch must see this tail even if this worker has not run yet.
@@ -606,6 +613,9 @@ func webSubHasFeatures(features, required []string) bool {
 // notifyWSFrom: what is sent goes in the background. It returns how many browsers it was handed to (sent) and how many
 // could take this kind before their settings decided (capable).
 func (h *Hub) webPushNotify(kind string, required []string, wantsOn func(device string) (ok, quiet bool), msgIn func(i18n.Lang) map[string]any) (sent, capable int) {
+	if h.drQuarantined() {
+		return 0, 0
+	}
 	w := h.push.webPusher()
 	subs := w.list()
 	if len(subs) == 0 {

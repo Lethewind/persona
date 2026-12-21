@@ -1,6 +1,7 @@
 package closeoutgate
 
 import (
+	"cmp"
 	"strings"
 	"time"
 
@@ -12,20 +13,21 @@ import (
 // finding coverage rules. Fields are unexported and built through NewFollowUp
 // so the package adds no exported-field record.
 type FollowUp struct {
-	id         string
-	parentID   string
-	partOf     string
-	title      string
-	notes      string
-	doneBy     string
-	doneWhen   []string
-	criteria   []db.TodoCriterion
-	after      []string
-	doneAt     *time.Time
-	cancelled  bool
-	concern    bool
-	startError string
-	supervised bool
+	id           string
+	parentID     string
+	parentPartOf string
+	partOf       string
+	title        string
+	notes        string
+	doneBy       string
+	doneWhen     []string
+	criteria     []db.TodoCriterion
+	after        []string
+	doneAt       *time.Time
+	cancelled    bool
+	concern      bool
+	startError   string
+	supervised   bool
 }
 
 // NewFollowUp builds the follow-up fact set.
@@ -34,6 +36,17 @@ func NewFollowUp(id, parentID, partOf, title, notes, doneBy, startError string, 
 	return FollowUp{id: id, parentID: parentID, partOf: partOf, title: title, notes: notes, doneBy: doneBy,
 		doneWhen: doneWhen, criteria: criteria, after: after, doneAt: doneAt, cancelled: cancelled, concern: concern,
 		startError: startError, supervised: supervised}
+}
+
+// WithBindRoot sets the request root to which piece follow-ups must bind when
+// parent is itself a piece.
+func (f FollowUp) WithBindRoot(parentPartOf string) FollowUp {
+	f.parentPartOf = parentPartOf
+	return f
+}
+
+func (f FollowUp) bindRoot() string {
+	return cmp.Or(f.parentPartOf, f.parentID)
 }
 
 func (f FollowUp) usable() bool {
@@ -46,7 +59,7 @@ func (f FollowUp) HandoffBound(next string) bool {
 	if !f.usable() {
 		return false
 	}
-	return f.partOf == f.parentID || taskapp.FindingDoneWhenHas(f.doneWhen, next) ||
+	return f.partOf == f.bindRoot() || taskapp.FindingDoneWhenHas(f.doneWhen, next) ||
 		taskapp.FindingTextBinding(f.title, next) || taskapp.FindingTextBinding(f.notes, next)
 }
 

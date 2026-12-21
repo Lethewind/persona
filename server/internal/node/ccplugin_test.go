@@ -1,3 +1,5 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
@@ -6,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -16,192 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/acceptloop"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// pluginSocket serves n's node socket at a short path of its own (the node's own path is the user's), and gives a
-// client for it: what the Persona plugin's $.http.fetch is, from this test's process (the claude whose sessions/<pid>.json
-// writeOutsideClaude writes).
-func pluginSocket(t *testing.T, n *Node) *http.Client {
-	t.Helper()
-	dir, err := os.MkdirTemp("", "ccp")
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "n.sock")
-	ln, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	conns := map[net.Conn]struct{}{}
-	acceptDone := make(chan struct{})
-	go func() {
-		defer close(acceptDone)
-		acceptloop.Run(ctx, ln, t.Logf, func(c net.Conn) {
-			mu.Lock()
-			conns[c] = struct{}{}
-			mu.Unlock()
-			wg.Add(1)
-			go func() {
-				defer func() {
-					mu.Lock()
-					delete(conns, c)
-					mu.Unlock()
-					wg.Done()
-				}()
-				n.serveSock(ctx, c)
-			}()
-		})
-	}()
-	t.Cleanup(func() {
-		cancel()
-		_ = ln.Close()
-		<-acceptDone // no handler can add a connection or outlive the test's cleanup now
-		mu.Lock()
-		for c := range conns {
-			_ = c.Close()
-		}
-		mu.Unlock()
-		wg.Wait()
-		_ = os.RemoveAll(dir)
-	})
-	return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true,
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", path)
-		}}}
-}
-
-// pluginPost is one request of the plugin's: the status and the JSON answer.
-func pluginPost(t *testing.T, c *http.Client, what string, body map[string]any) (int, map[string]any) {
-	t.Helper()
-	b, _ := json.Marshal(body)
-	res, err := c.Post("http://persona/claude-plugin/v1/"+what, "application/json", strings.NewReader(string(b)))
-	if err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-	defer res.Body.Close()
-	raw, _ := io.ReadAll(res.Body)
-	out := map[string]any{}
-	_ = json.Unmarshal(raw, &out)
-	return res.StatusCode, out
-}
-
-// fakePlugin is Persona's plugin in a session: it polls, and does with each message what its mode says. "submit"
-// writes the prompt into the transcript as Claude Code does for a plugin's asUser prompt, then says submitted;
-// "queue" writes the queue entry Claude Code writes for one submitted while a turn runs or a dialog waits, then says
-// submitted; "refuse" says it did not submit; "silent" takes the message and does nothing.
-type fakePlugin struct {
-	t          *testing.T
-	c          *http.Client
-	session    string
-	transcript string
-
-	mu    sync.Mutex
-	mode  string
-	got   []map[string]any
-	ready chan struct{} // the first authenticated HTTP poll completed
-}
-
-func startFakePlugin(t *testing.T, c *http.Client, session, transcript, mode string) *fakePlugin {
-	return startFakePluginAs(t, c, session, transcript, mode, "0.1.0", nil)
-}
-
-// startFakePluginAs is startFakePlugin for a plugin of version with capabilities (0.2.0: busy_input, interrupt).
-func startFakePluginAs(t *testing.T, c *http.Client, session, transcript, mode, version string, caps []string) *fakePlugin {
-	p := &fakePlugin{t: t, c: c, session: session, transcript: transcript, mode: mode, ready: make(chan struct{})}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	t.Cleanup(func() { cancel(); <-done })
-	go func() {
-		defer close(done)
-		var ready sync.Once
-		for ctx.Err() == nil {
-			b, _ := json.Marshal(map[string]any{"session_id": session, "plugin_version": version, "engine_version": "2.1.308", "capabilities": caps, "wait_ms": 1000})
-			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://persona/claude-plugin/v1/poll", strings.NewReader(string(b)))
-			res, err := c.Do(req)
-			if err != nil {
-				select {
-				case <-ctx.Done():
-				case <-time.After(20 * time.Millisecond):
-				}
-				continue
-			}
-			var answer struct {
-				Messages []map[string]any `json:"messages"`
-			}
-			decodeErr := json.NewDecoder(res.Body).Decode(&answer)
-			res.Body.Close()
-			if res.StatusCode == http.StatusOK && decodeErr == nil {
-				ready.Do(func() { close(p.ready) })
-			}
-			for _, m := range answer.Messages {
-				p.take(m)
-			}
-		}
-	}()
-	return p
-}
-
-func (p *fakePlugin) take(m map[string]any) {
-	p.mu.Lock()
-	p.got = append(p.got, m)
-	mode := p.mode
-	p.mu.Unlock()
-	text, _ := m["text"].(string)
-	switch mode {
-	case "submit":
-		line, _ := json.Marshal(map[string]any{"type": "user", "uuid": newUUID(), "sessionId": p.session,
-			"timestamp": time.Now().UTC().Format(time.RFC3339Nano), "message": map[string]any{"role": "user", "content": text},
-			"origin": map[string]any{"kind": "plugin", "name": "persona", "asUser": true}, "promptSource": "system"})
-		f, err := os.OpenFile(p.transcript, os.O_APPEND|os.O_WRONLY, 0o600)
-		if err == nil {
-			_, _ = f.Write(append(line, '\n'))
-			_ = f.Close()
-		}
-		pluginPost(p.t, p.c, "ack", map[string]any{"session_id": p.session, "id": m["id"], "submitted": true})
-	case "queue":
-		line, _ := json.Marshal(map[string]any{"type": "queue-operation", "operation": "enqueue", "sessionId": p.session,
-			"timestamp": time.Now().UTC().Format(time.RFC3339Nano), "content": text})
-		f, err := os.OpenFile(p.transcript, os.O_APPEND|os.O_WRONLY, 0o600)
-		if err == nil {
-			_, _ = f.Write(append(line, '\n'))
-			_ = f.Close()
-		}
-		pluginPost(p.t, p.c, "ack", map[string]any{"session_id": p.session, "id": m["id"], "submitted": true})
-	case "refuse":
-		pluginPost(p.t, p.c, "ack", map[string]any{"session_id": p.session, "id": m["id"], "submitted": false, "reason": "late"})
-	}
-}
-
-func (p *fakePlugin) messages() []map[string]any {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return append([]map[string]any(nil), p.got...)
-}
-
-// waitPolling waits until the node has the plugin's poll waiting.
-func waitPolling(t *testing.T, n *Node, session string) {
-	t.Helper()
-	waitFor(t, "the plugin's poll", func() bool {
-		n.ccPlugins.mu.Lock()
-		defer n.ccPlugins.mu.Unlock()
-		s := n.ccPlugins.sessions[session]
-		return s != nil && s.poll != nil
-	})
-}
-
-func shortPluginWaits(t *testing.T) {
-	oldPick, oldSubmit, oldConfirm := ccPluginPickupWait, ccPluginSubmitWait, ccPluginConfirmWait
-	ccPluginPickupWait, ccPluginSubmitWait, ccPluginConfirmWait = 500*time.Millisecond, 300*time.Millisecond, 600*time.Millisecond
-	t.Cleanup(func() { ccPluginPickupWait, ccPluginSubmitWait, ccPluginConfirmWait = oldPick, oldSubmit, oldConfirm })
-}
 
 // The owner's own message to a Claude at rest in the desktop app goes in through Persona's plugin, as the person's
 // input: the inbox gets nothing, the answer says so, and the session's row says the plugin is there.
@@ -415,9 +234,9 @@ func TestCCPluginDesktopEffortReadback(t *testing.T) {
 	n.mu.Lock()
 	delete(n.agents, sidA)
 	n.mu.Unlock()
-	n.ccPlugins.mu.Lock()
-	n.ccPlugins.sessions[sidA].effortSeen = now.Add(-ccPluginStale - time.Second)
-	n.ccPlugins.mu.Unlock()
+	n.ccPlugins.Mu.Lock()
+	n.ccPlugins.Sessions[sidA].EffortSeen = now.Add(-ccPluginStale - time.Second)
+	n.ccPlugins.Mu.Unlock()
 	check(sidA, "")
 
 	// Repeating a poll must not turn old evidence into a new step after an explicit pick.
@@ -428,21 +247,6 @@ func TestCCPluginDesktopEffortReadback(t *testing.T) {
 	check(sidA, "xhigh")
 	poll("auto", time.Now().Add(2*time.Second))
 	check(sidA, "auto")
-}
-
-func TestCCPluginSameEffortUpdatesTimeWithoutRebuildingList(t *testing.T) {
-	var r ccPluginRegistry
-	poll := func(level string, at int64) bool {
-		_, _, _, _, changed := r.polled(sidA, 1, "", "", ccPluginCaps{}, false, false, ccPluginEffort{Level: level, AtMS: at})
-		return changed
-	}
-	if !poll("high", 1) || poll("high", 2) || !poll("low", 3) {
-		t.Fatal("expected a list notification only for a new or changed level")
-	}
-	observed, _ := r.observedEffort(sidA)
-	if observed.Level != "low" || observed.AtMS != 3 {
-		t.Fatalf("last observation: %+v", observed)
-	}
 }
 
 func TestCCPluginDesktopEffortPollWhileListBlocked(t *testing.T) {
@@ -524,39 +328,8 @@ func TestCCPluginStatus(t *testing.T) {
 
 // Only Persona's own prompt submitted as the person's words counts as taken: not another plugin's, not one framed as
 // a plugin's message, not a peer's; Claude Code's queue entry for it does.
-func TestCCPluginLineSeen(t *testing.T) {
-	const needle = "merge it"
-	for _, c := range []struct {
-		line string
-		want bool
-	}{
-		{`{"type":"user","message":{"role":"user","content":"merge it now"},"origin":{"kind":"plugin","name":"persona","asUser":true}}`, true},
-		{`{"type":"user","message":{"role":"user","content":"The persona plugin sent a message:\nmerge it"},"origin":{"kind":"plugin","name":"persona"}}`, false},
-		{`{"type":"user","message":{"role":"user","content":"merge it"},"origin":{"kind":"plugin","name":"other","asUser":true}}`, false},
-		{`{"type":"user","message":{"role":"user","content":"merge it"},"isMeta":true,"origin":{"kind":"peer","name":"Persona"}}`, false},
-		{`{"type":"queue-operation","operation":"enqueue","content":"merge it"}`, true},
-		{`{"type":"queue-operation","operation":"dequeue","content":"merge it"}`, false},
-		{`{"type":"user","message":{"role":"user","content":"something else"},"origin":{"kind":"plugin","name":"persona","asUser":true}}`, false},
-	} {
-		if got := ccPluginLineSeen([]byte(c.line), needle); got != c.want {
-			t.Errorf("%s: %v", c.line, got)
-		}
-	}
-}
 
 // Only an HTTP request line is the plugin's; the JSON requests keep their way.
-func TestIsHTTPRequestLine(t *testing.T) {
-	for line, want := range map[string]bool{
-		"POST /claude-plugin/v1/poll HTTP/1.1\r\n": true,
-		"GET / HTTP/1.1\r\n":                       true,
-		`{"kind":"ping"}` + "\n":                   false,
-		"POSTAL\n":                                 false,
-	} {
-		if isHTTPRequestLine([]byte(line)) != want {
-			t.Errorf("%q", line)
-		}
-	}
-}
 
 // A 0.2.0 plugin advertising busy_input and interrupt queues owner follow-ups as user input while a turn runs (setting
 // queued: true without touching the peer inbox) and aborts the active turn on OwnerInterrupt.

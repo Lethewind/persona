@@ -27,7 +27,6 @@ func storageCall[R any](t *testing.T, n *Node, method string, params any) (R, er
 	}
 	return r, nil
 }
-
 func usageErrCode(err error) string {
 	var re *rpc.Error
 	if errors.As(err, &re) {
@@ -83,7 +82,6 @@ func TestStorageTrashUndoPurge(t *testing.T) {
 		t.Fatalf("usage %+v %v", r, err)
 	}
 	projBytes := r.Node.Bytes
-
 	paths := []string{"~/proj/big.bin", "~/.ssh", "~/proj/gone", "~/proj/old"}
 	preview, err := storageCall[proto.StorageTrashResult](t, n, proto.MethodMachineStorageTrash, proto.StorageTrashParams{Paths: paths, DryRun: true})
 	if err != nil || !preview.DryRun || preview.Items[0].Status != proto.StorageTrashPreview || preview.Items[0].Bytes <= 0 {
@@ -111,7 +109,6 @@ func TestStorageTrashUndoPurge(t *testing.T) {
 	if !r2.Cached || r2.Node.Bytes != projBytes-res.PendingBytes {
 		t.Errorf("after the trash: cached %v, %d bytes, want %d", r2.Cached, r2.Node.Bytes, projBytes-res.PendingBytes)
 	}
-
 	// Undo puts one back.
 	back, err := storageCall[proto.StorageUntrashResult](t, n, proto.MethodMachineStorageUntrash, proto.StorageUntrashParams{TrashIDs: []proto.StorageTrashID{res.Items[3].TrashID}})
 	if err != nil || len(back.Restored) != 1 {
@@ -120,7 +117,6 @@ func TestStorageTrashUndoPurge(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(home, "proj", "old", "x.bin")); err != nil {
 		t.Fatal("undo did not put the folder back")
 	}
-
 	// A made-up id, and one this flow did not issue, are never deleted.
 	files, _, _ := n.trashDirs()
 	makeFile(t, filepath.Join(files, "someone-elses.txt"), "theirs")
@@ -141,7 +137,6 @@ func TestStorageTrashUndoPurge(t *testing.T) {
 	}
 	notThere(t, filepath.Join(files, "big.bin"))
 }
-
 func TestStorageTrashRefusesProtected(t *testing.T) {
 	skipOnRecycleBin(t)
 	n, home := writeNode(t)
@@ -170,5 +165,21 @@ func TestStorageTrashRefusesProtected(t *testing.T) {
 	}
 	if res.PendingBytes != 0 {
 		t.Errorf("pending %d", res.PendingBytes)
+	}
+}
+
+func TestStorageUsageServiceConcurrentOnce(t *testing.T) {
+	n := &Node{}
+	start := make(chan struct{})
+	got := make(chan any, 32)
+	for range 32 {
+		go func() { <-start; got <- n.usageService() }()
+	}
+	close(start)
+	first := <-got
+	for range 31 {
+		if svc := <-got; svc != first {
+			t.Fatal("concurrent first calls built distinct usage services")
+		}
 	}
 }

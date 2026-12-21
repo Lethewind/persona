@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -135,6 +136,12 @@ type LauncherHealth struct {
 	// MissingFails: of those, the latest ones in a row that found no claude command ("command not found: claude"); any
 	// other outcome resets it. Readiness tells one such miss, which a Claude Code self-update can cause, from a removal.
 	MissingFails int `json:"missing_fails,omitempty"`
+	// RouteModel: Kind is model_route and this one model could not be routed (launcher_model_route.go, #35897): a
+	// start that asks for another model still finds the launcher usable. "": the failure holds against every model.
+	RouteModel string `json:"route_model,omitempty"`
+	// RouteWide: Kind is model_route and the failures in a row no longer stand against one model (two different ones
+	// failed, or one named none): the whole launcher is blocked, and a later failure naming one model does not narrow it.
+	RouteWide bool `json:"route_wide,omitempty"`
 	// Repairs are this run of failures' repair rounds; BlockedReason says why it was given up on.
 	Repairs       int            `json:"repairs,omitempty"`
 	Repair        *launcherFixed `json:"repair,omitempty"`
@@ -150,6 +157,16 @@ type LauncherHealth struct {
 	// ModelCooldowns keeps each AGY model's retry independent of other models and estimated resets.
 	ModelCooldowns   map[string]modelQuotaCooldown `json:"model_cooldowns,omitempty"`
 	ModelSucceededAt map[string]time.Time          `json:"model_succeeded_at,omitempty"`
+	// AccountScope, AccountSeenAt and AccountSince (native Antigravity, #36260). AccountScope is the signed-in account's
+	// scope as the computer last listed it (forgetPreviousAgyAccountQuota) or, before any listing, as the record's
+	// first evidence carried it. Evidence never moves it: the node labels a republished old turn with the scope in
+	// force when it publishes it. AccountSeenAt is the latest moment the hub knows that account was signed in: when it
+	// asked for a listing that named it, or the time of a turn it read under that label. AccountSince is that moment
+	// of the account before, taken over when a listing names another account: a turn no newer met an earlier
+	// account's quota, and a newer one is the current account's own even though the hub saw the switch only later.
+	AccountScope  string    `json:"account_scope,omitempty"`
+	AccountSeenAt time.Time `json:"account_seen_at,omitzero"`
+	AccountSince  time.Time `json:"account_since,omitempty"`
 	// LimitResets: when each of LimitModels resets, for those whose reset is known. Without it a known ResetsAt is every
 	// family's reset (limitResets: records from before it).
 	LimitResets map[string]time.Time `json:"limit_resets,omitempty"`
@@ -208,8 +225,9 @@ type HealthStore struct {
 }
 
 type healthBook struct {
-	Mu                sync.Mutex                                    `json:"-"`
-	Loaded            bool                                          `json:"-"`
+	Mu                sync.Mutex `json:"-"`
+	Loaded            bool       `json:"-"`
+	cachedRecs        atomic.Pointer[[]LauncherHealth]
 	QuotaLimits       map[AccountQuotaKey]AccountQuotaLimit         `json:"-"`
 	CapacityCooldowns map[capacityCooldownKey]modelCapacityCooldown `json:"-"`
 	ManualQuota       map[string]*manualQuotaRead                   `json:"-"`
@@ -529,6 +547,7 @@ func sanitizeLauncherHealth(r LauncherHealth) (LauncherHealth, bool) {
 		return c
 	}
 	r.QuotaScope = clean(r.QuotaScope)
+	r.AccountScope = clean(r.AccountScope)
 	r.Machine = clean(r.Machine)
 	r.Launcher = clean(r.Launcher)
 	r.Channel = clean(r.Channel)
@@ -538,6 +557,7 @@ func sanitizeLauncherHealth(r LauncherHealth) (LauncherHealth, bool) {
 	r.Kind = clean(r.Kind)
 	r.Error = clean(r.Error)
 	r.Model = clean(r.Model)
+	r.RouteModel = clean(r.RouteModel)
 	r.Source = clean(r.Source)
 	r.BlockedReason = clean(r.BlockedReason)
 
@@ -795,17 +815,47 @@ func (s *Component) HealthLoadLocked(ctx context.Context) {
 		}
 	}
 	b.Loaded = true
+	b.publishCachedRecsLocked()
 	if migrated {
 		s.healthSaveLocked(ctx)
 	}
 }
 
+func (b *healthBook) copyRecsLocked() []LauncherHealth {
+	recs := make([]LauncherHealth, 0, len(b.Recs))
+	for _, r := range b.Recs {
+		if r != nil {
+			recs = append(recs, *r)
+		}
+	}
+	return recs
+}
+
+func (b *healthBook) publishCachedRecsLocked() {
+	recs := b.copyRecsLocked()
+	b.cachedRecs.Store(&recs)
+}
+
+// LauncherHealthSnapshotNonBlocking returns the latest published launcher health slice without locking b.Mu.
+func (c *Component) LauncherHealthSnapshotNonBlocking() ([]LauncherHealth, bool) {
+	if c != nil {
+		if p := c.health.cachedRecs.Load(); p != nil {
+			return *p, true
+		}
+	}
+	return nil, false
+}
+
 // healthSaveLocked writes the records (b.mu held); no database keeps them in memory only.
 func (c *Component) healthSaveLocked(ctx context.Context) {
-	st := c.host.Store()
 	b := &c.health
-	if st == nil || !b.Loaded {
+	if !b.Loaded {
 		return // not over what could not be read
+	}
+	b.publishCachedRecsLocked()
+	st := c.host.Store()
+	if st == nil {
+		return
 	}
 	out := HealthStore{Records: make([]LauncherHealth, 0, len(b.Recs))}
 	for _, r := range b.Recs {
@@ -816,8 +866,7 @@ func (c *Component) healthSaveLocked(ctx context.Context) {
 			if out.TransientMisses == nil {
 				out.TransientMisses = make(map[string]map[string]transientHealthMiss)
 			}
-			misses, _ := sanitizeTransientMisses(r.TransientMisses)
-			out.TransientMisses[key] = misses
+			out.TransientMisses[key], _ = sanitizeTransientMisses(r.TransientMisses)
 		}
 		if rec.State == HealthNotLoggedIn && !r.SignedOutAt.IsZero() {
 			if out.SignedOut == nil {
@@ -826,9 +875,7 @@ func (c *Component) healthSaveLocked(ctx context.Context) {
 			out.SignedOut[key] = r.SignedOutAt
 		}
 	}
-	sort.Slice(out.Records, func(i, j int) bool {
-		return compareHealthRecords(out.Records[i], out.Records[j]) < 0
-	})
+	sort.Slice(out.Records, func(i, j int) bool { return compareHealthRecords(out.Records[i], out.Records[j]) < 0 })
 	for _, limit := range b.QuotaLimits {
 		if limit.Reset.After(time.Now()) {
 			cleanLimit, _ := sanitizeAccountQuotaLimit(limit)
@@ -837,10 +884,7 @@ func (c *Component) healthSaveLocked(ctx context.Context) {
 	}
 	sort.Slice(out.QuotaLimits, func(i, j int) bool {
 		a, b := out.QuotaLimits[i], out.QuotaLimits[j]
-		return cmp.Or(
-			cmp.Compare(a.Machine, b.Machine), cmp.Compare(a.Scope, b.Scope),
-			cmp.Compare(a.FallbackLauncher, b.FallbackLauncher), cmp.Compare(a.Model, b.Model),
-		) < 0
+		return cmp.Or(cmp.Compare(a.Machine, b.Machine), cmp.Compare(a.Scope, b.Scope), cmp.Compare(a.FallbackLauncher, b.FallbackLauncher), cmp.Compare(a.Model, b.Model)) < 0
 	})
 	for _, r := range b.Repairs {
 		cleanRep, _ := sanitizeMachineRepair(*r)
@@ -1145,26 +1189,15 @@ func (c *Component) healthRecordsFor(ctx context.Context, state, machine, channe
 			continue
 		}
 		rec = fresh
-		if state != "" {
-			if state == HealthFailing && rec.State == HealthNotLoggedIn {
-				continue
-			}
-			if rec.State != state {
-				continue
-			}
-		}
-		if machine != "" && rec.Machine != machine {
-			continue
-		}
-		if channel != "" && rec.Channel != channel && rec.Launcher != channel {
+		if state != "" && (state == HealthFailing && rec.State == HealthNotLoggedIn || rec.State != state) ||
+			machine != "" && rec.Machine != machine ||
+			channel != "" && rec.Channel != channel && rec.Launcher != channel {
 			continue
 		}
 		out = append(out, cleanHealth(rec))
 	}
 	b.Mu.Unlock()
-	sort.Slice(out, func(i, j int) bool {
-		return compareHealthRecords(out[i], out[j]) < 0
-	})
+	sort.Slice(out, func(i, j int) bool { return compareHealthRecords(out[i], out[j]) < 0 })
 	return out
 }
 
@@ -1175,12 +1208,7 @@ func (c *Component) LauncherHealthSnapshot(ctx context.Context) ([]LauncherHealt
 	b := &c.health
 	b.Mu.Lock()
 	c.HealthLoadLocked(ctx)
-	recs := make([]LauncherHealth, 0, len(b.Recs))
-	for _, r := range b.Recs {
-		if r != nil {
-			recs = append(recs, *r)
-		}
-	}
+	recs := b.copyRecsLocked()
 	limits := make([]AccountQuotaLimit, 0, len(b.QuotaLimits))
 	for _, limit := range b.QuotaLimits {
 		if limit.Model == "" {

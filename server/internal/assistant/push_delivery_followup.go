@@ -2,8 +2,6 @@ package assistant
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"slices"
 	"strings"
@@ -22,146 +20,27 @@ const (
 	// pushDeliveryFailedTool marks the manager's follow-up note sent to wake a conversation after a notify_user
 	// push finishes with zero accepted devices. Refused in turn, it leaves delivery without emitting another push.
 	pushDeliveryFailedTool = "push_delivery_failed"
-
-	// deliveryFollowupTurnTTL bounds how long a follow-up wake mark stays active if a turn-end status is missed.
-	deliveryFollowupTurnTTL = 30 * time.Minute
-	// feishuCopiedMaxAge bounds how long per-notification Feishu copy delivery marks are retained in memory.
-	feishuCopiedMaxAge = 15 * time.Minute
-	// p0FallbackClaimMaxAge bounds how long in-memory P0 Feishu fallback claims are retained.
-	p0FallbackClaimMaxAge = 24 * time.Hour
 	// maxFeishuFallbackBodyRunes bounds the body summary included in a P0 Feishu bot fallback DM.
 	maxFeishuFallbackBodyRunes = 400
 	// maxFollowupBodyExcerptRunes bounds the notification excerpt included in a conversation follow-up note.
 	maxFollowupBodyExcerptRunes = 160
 )
 
-type deliveryFollowupTurn struct {
-	sentAt  time.Time
-	started bool
-	endedAt time.Time
-}
-
-// deliveryFollowupTurnSent marks session as entering a turn woken by a push-delivery-failure follow-up.
-// The returned rollback function clears this exact mark if the send fails before delivery.
 func (s *Service) deliveryFollowupTurnSent(session string) func() {
-	if session == "" {
-		return func() {}
-	}
-	now := time.Now().UTC()
-	mark := &deliveryFollowupTurn{sentAt: now}
-	s.notifs.mu.Lock()
-	if s.notifs.followupTurns == nil {
-		s.notifs.followupTurns = map[string]*deliveryFollowupTurn{}
-	}
-	prev := s.notifs.followupTurns[session]
-	s.notifs.followupTurns[session] = mark
-	s.pruneFollowupTurnsLocked(now)
-	s.notifs.mu.Unlock()
-	return func() {
-		s.notifs.mu.Lock()
-		defer s.notifs.mu.Unlock()
-		if s.notifs.followupTurns[session] != mark || mark.started {
-			return
-		}
-		if prev != nil {
-			s.notifs.followupTurns[session] = prev
-		} else {
-			delete(s.notifs.followupTurns, session)
-		}
-	}
+	return s.notifs.followups.MarkTurnSent(session, time.Now().UTC())
 }
-
 func (s *Service) deliveryFollowupTurnStarted(session string, newTurn bool) {
-	if session == "" {
-		return
-	}
-	s.notifs.mu.Lock()
-	defer s.notifs.mu.Unlock()
-	t := s.notifs.followupTurns[session]
-	if t == nil {
-		return
-	}
-	switch {
-	case !t.started && t.endedAt.IsZero():
-		t.started = true
-	case !t.endedAt.IsZero() && newTurn:
-		delete(s.notifs.followupTurns, session)
-	}
+	s.notifs.followups.TurnStarted(session, newTurn)
 }
-
-func (s *Service) clearDeliveryFollowupTurn(session string) {
-	if session == "" {
-		return
-	}
-	s.notifs.mu.Lock()
-	delete(s.notifs.followupTurns, session)
-	s.notifs.mu.Unlock()
-}
-
+func (s *Service) clearDeliveryFollowupTurn(session string) { s.notifs.followups.ClearTurn(session) }
 func (s *Service) inDeliveryFollowupTurn(session string) bool {
-	if session == "" {
-		return false
-	}
-	now := time.Now().UTC()
-	s.notifs.mu.Lock()
-	defer s.notifs.mu.Unlock()
-	t := s.notifs.followupTurns[session]
-	if t == nil || !t.endedAt.IsZero() {
-		return false
-	}
-	if now.Sub(t.sentAt) > deliveryFollowupTurnTTL {
-		delete(s.notifs.followupTurns, session)
-		return false
-	}
-	return true
+	return s.notifs.followups.InTurn(session, time.Now().UTC())
 }
-
-func (s *Service) pruneFollowupTurnsLocked(now time.Time) {
-	cutoff := now.Add(-deliveryFollowupTurnTTL)
-	for sid, t := range s.notifs.followupTurns {
-		if t == nil || t.sentAt.Before(cutoff) {
-			delete(s.notifs.followupTurns, sid)
-		}
-	}
-}
-
-// markNotificationFeishuCopied records that notify_user's own Feishu copy already landed for notifID so a subsequent
-// P0 push.delivery_failed event does not post a duplicate Feishu DM.
 func (s *Service) markNotificationFeishuCopied(notifID string) {
-	if notifID == "" {
-		return
-	}
-	now := time.Now().UTC()
-	s.notifs.mu.Lock()
-	if s.notifs.feishuCopied == nil {
-		s.notifs.feishuCopied = map[string]time.Time{}
-	}
-	s.notifs.feishuCopied[notifID] = now
-	cutoff := now.Add(-feishuCopiedMaxAge)
-	for id, at := range s.notifs.feishuCopied {
-		if at.Before(cutoff) {
-			delete(s.notifs.feishuCopied, id)
-		}
-	}
-	s.notifs.mu.Unlock()
+	s.notifs.followups.MarkFeishuCopied(notifID, time.Now().UTC())
 }
-
 func (s *Service) notificationFeishuCopied(notifID string) bool {
-	if notifID == "" {
-		return false
-	}
-	now := time.Now().UTC()
-	s.notifs.mu.Lock()
-	defer s.notifs.mu.Unlock()
-	at, ok := s.notifs.feishuCopied[notifID]
-	if !ok {
-		return false
-	}
-	if now.Sub(at) > feishuCopiedMaxAge {
-		delete(s.notifs.feishuCopied, notifID)
-		return false
-	}
-	return true
+	return s.notifs.followups.FeishuCopied(notifID, time.Now().UTC())
 }
 
 func (s *Service) pushDeliveryFailedAsync(ctx context.Context, ev PushDeliveryFailed) {
@@ -188,35 +67,6 @@ func (s *Service) dispatchDeliveryFailureFollowupAsync(ctx context.Context, id a
 // waitPushDeliveryFailed waits for any in-flight asynchronous push.delivery_failed handlers (tests).
 func (s *Service) waitPushDeliveryFailed() {
 	s.notifs.deliveryWG.Wait()
-}
-
-func p0FallbackKey(id assistantwire.NotificationID, pushID assistantwire.PushID) string {
-	raw := string(id)
-	if raw == "" {
-		raw = string(pushID)
-	}
-	sum := sha256.Sum256([]byte("p0fb\x00" + raw))
-	return "p0fb_" + hex.EncodeToString(sum[:16])
-}
-
-func (s *Service) claimP0FallbackLocked(key string, now time.Time) bool {
-	if key == "" {
-		return false
-	}
-	if s.notifs.p0FallbackClaimed == nil {
-		s.notifs.p0FallbackClaimed = map[string]time.Time{}
-	}
-	cutoff := now.Add(-p0FallbackClaimMaxAge)
-	for k, at := range s.notifs.p0FallbackClaimed {
-		if at.Before(cutoff) {
-			delete(s.notifs.p0FallbackClaimed, k)
-		}
-	}
-	if _, exists := s.notifs.p0FallbackClaimed[key]; exists {
-		return false
-	}
-	s.notifs.p0FallbackClaimed[key] = now
-	return true
 }
 
 // processNotificationDeliveryFailure executes the owner-decided post-failure actions for notification id:
@@ -250,8 +100,8 @@ func (s *Service) processNotificationDeliveryFailure(ctx context.Context, id ass
 	}
 	rec := s.notifs.items[idx]
 	if rec.DeliveryFailed && rec.PushLevel == assistantwire.LevelP0 && rec.FallbackStatus == "" {
-		key := p0FallbackKey(rec.ID, rec.PushID)
-		if s.claimP0FallbackLocked(key, now) {
+		key := notifylog.P0FallbackKey(rec.ID, rec.PushID)
+		if s.notifs.followups.ClaimP0Fallback(key, now) {
 			doFallback = true
 			fbRec = rec
 			fbKey = key

@@ -68,6 +68,19 @@
           ]
         }
       }
+    },
+    {
+      "name": "protected_undo_operation",
+      "input": {
+        "recommendation": {"digest": "protected-undo", "baseline": []},
+        "patch": {
+          "owner": {"kind": "hub_public", "hub_scope": "example-hub", "manager_id": "layout-manager"},
+          "revision": "layout-b",
+          "operations": [
+            {"op": "undo_grouped_adoption", "revision": "layout-b"}
+          ]
+        }
+      }
     }
   ]
 }

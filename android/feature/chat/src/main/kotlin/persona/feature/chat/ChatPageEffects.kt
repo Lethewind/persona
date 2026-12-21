@@ -142,6 +142,7 @@ internal fun ChatPageListEffects(
     hasWithheld: State<Boolean>? = null,
     onRevealWithheld: (() -> Unit)? = null,
     onJumpToRow: ((String) -> Unit)? = null,
+    onExpandFold: ((Item) -> Unit)? = null,
 ) {
     val busy by rememberUpdatedState(headerBusy)
     LaunchedEffect(headerFold, foldsHeader, reduceMotion) {
@@ -170,7 +171,8 @@ internal fun ChatPageListEffects(
             try { repository.loadOlder(key) } catch (e: CancellationException) { throw e }
             catch (e: Exception) { if (feedback?.failure(e) != true) notice.value = persona.core.designsystem.operationFeedback(e).text.resolve(res) }
         })
-    ChatSearchNavigation(search, chatList, lines, foldErrors, navigationKey, onJumpToRow = onJumpToRow)
+    ChatSearchNavigation(search, chatList, lines, foldErrors, navigationKey, onJumpToRow = onJumpToRow,
+        onExpandServerFold = onExpandFold)
     JumpToDecisionSource(key, decisionSource, repository, offline = offline)
     ChatMessageJump(key, repository, chatList, lines, hasOlder, loading || loadingOlder, search,
         onItem = { jumpItem.value = it }, onNotice = { notice.value = it }, canonicalItemIds = canonicalItemIds,

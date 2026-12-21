@@ -778,9 +778,6 @@ func (s *Service) startVerifySeat(ctx context.Context, t Todo, p *assistantwire.
 	return out
 }
 
-func (s *Service) scheduleSeatTimeout(todoID string, stageIndex int, p *assistantwire.RolePipeline) {
-	s.scheduleSeatTimeoutFor(context.Background(), todoID, stageIndex, p)
-}
 func (s *Service) scheduleSeatTimeoutFor(ctx context.Context, todoID string, stageIndex int, p *assistantwire.RolePipeline) {
 	if !s.rolePipelineOn(ctx) {
 		return

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -14,34 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-type emptyStartInput struct {
-	Type    string `json:"type"`
-	Message struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-	} `json:"message"`
-}
-
-func emptyStartUserInputs(t *testing.T, stdin string) []emptyStartInput {
-	t.Helper()
-	var inputs []emptyStartInput
-	for line := range strings.SplitSeq(strings.TrimSpace(stdin), "\n") {
-		if line == "" {
-			continue
-		}
-		var input emptyStartInput
-		if err := json.Unmarshal([]byte(line), &input); err != nil {
-			t.Fatal(err)
-		}
-		if input.Type == "user" {
-			inputs = append(inputs, input)
-		}
-	}
-	return inputs
-}
 
 // Android allocates a conversation before draining its outbox. Allocation must not
 // consume a snapshot, acknowledge view errors, or send a context-only model turn.

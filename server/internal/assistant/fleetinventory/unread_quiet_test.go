@@ -500,6 +500,28 @@ func TestAssistantProtectedCompleteEvidencePinsAndSupervisor(t *testing.T) {
 	if !InboxChanged(map[string]bool{"i1": true}, map[string]bool{"i1": true, "i2": true}) || InboxChanged(map[string]bool{"i1": true}, map[string]bool{"i1": true}) {
 		t.Fatal("InboxChanged did not detect inbox change")
 	}
+	// With every rule off only the supervised tasks' quiet Unread is read of a snapshot; readiness, protection and
+	// inbox changes republish the lists only while a rule reads them.
+	supervised := &assistantwire.Profile{Main: "m1", SupervisedTasksQuietUnread: true}
+	inbox := map[string]bool{"i1": true}
+	if UnreadInputsChanged(false, false, true, nil, p2, nil, inbox) || UnreadInputsChanged(false, true, true, p1, p2, nil, nil) {
+		t.Fatal("a snapshot republished every list for inputs no rule reads")
+	}
+	if !UnreadInputsChanged(false, true, true, p1, supervised, nil, nil) || !UnreadInputsChanged(false, true, true, nil, supervised, nil, nil) {
+		t.Fatal("supervised quiet Unread changed without a republish")
+	}
+	for _, c := range []struct {
+		oldReady bool
+		old, cur *assistantwire.Profile
+		oldInbox map[string]bool
+	}{{false, p1, p1, inbox}, {true, p1, p2, inbox}, {true, p1, p1, nil}} {
+		if !UnreadInputsChanged(true, c.oldReady, true, c.old, c.cur, c.oldInbox, inbox) {
+			t.Fatalf("a rule on: %+v did not republish", c)
+		}
+	}
+	if UnreadInputsChanged(true, true, true, p1, p1, inbox, inbox) {
+		t.Fatal("an unchanged snapshot republished every list")
+	}
 }
 
 func TestUnreadSettleDueStripsMonotonicClock(t *testing.T) {

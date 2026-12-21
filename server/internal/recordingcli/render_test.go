@@ -46,7 +46,7 @@ func TestRenderTrimmedRecording(t *testing.T) {
 	detail := kbwire.Detail{
 		ID:       "old",
 		Meta:     json.RawMessage(`{"trimmed_at":"2026-01-25T00:00:00Z"}`),
-		Minutes:  json.RawMessage(`{"title":"A retained meeting","decisions":[{"text":"Pick Tuesday."}],"actions":[{"what":"Send invitation","who":"Jo","by":"Friday"}]}`),
+		Minutes:  json.RawMessage(`{"title":"A retained meeting","decisions":[{"text":"Pick Tuesday."},{"text":"Ship.","who":" Jo "}],"actions":[{"what":"Send invitation","who":"Jo","by":"Friday"}]}`),
 		Recent:   "Do not use this excerpt for captions.",
 		Segments: []kbwire.RecordingSegment{{Text: "obsolete segment"}},
 	}
@@ -55,7 +55,7 @@ func TestRenderTrimmedRecording(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := string(got)
-	for _, want := range []string{"# A retained meeting", "### Decisions\n\n- Pick Tuesday.", "Jo: Send invitation (Friday)", "transcript expired"} {
+	for _, want := range []string{"# A retained meeting", "### Decisions\n\n- Pick Tuesday.\n- Jo: Ship.", "Jo: Send invitation (Friday)", "transcript expired"} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("missing %q in %q", want, doc)
 		}

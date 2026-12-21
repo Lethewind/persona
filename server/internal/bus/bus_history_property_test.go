@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -352,7 +353,7 @@ func historyBackoff(t *testing.T) {
 			client := &Client{Hub: "http://hub.example", HelloMethod: "hello", Backoff: first, MaxBackoff: capDelay, probeOver: 3 * tick, probeEvery: tick}
 			client.Logf = func(format string, args ...any) {
 				if strings.Contains(format, "again in") {
-					delays = append(delays, args[len(args)-1].(time.Duration))
+					delays = append(delays, logRetryDelay(format, args))
 				}
 			}
 			client.HTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -519,7 +520,7 @@ func historyHello(t *testing.T) {
 			c := &Client{Hub: "http://hub.example", HelloMethod: "hello", HTTPClient: &http.Client{Transport: rt}, StopWhenRevoked: stop, StopWhenRejected: legacy,
 				Backoff: time.Millisecond, MaxBackoff: 2 * time.Millisecond, Logf: func(f string, a ...any) {
 					if strings.Contains(f, "again in") {
-						retryDelay = a[len(a)-1].(time.Duration)
+						retryDelay = logRetryDelay(f, a)
 					}
 				}}
 			err = c.Run(ctx)
@@ -566,7 +567,7 @@ func historyPeerFinished(t *testing.T) {
 				OnEvent: func(string, json.RawMessage) { close(entered); <-release },
 				Logf: func(f string, a ...any) {
 					if strings.Contains(f, "again in") {
-						logged <- fmt.Sprint(a[0])
+						logged <- logRetryReason(f, a)
 					}
 				}}
 			ran := make(chan error, 1)
@@ -634,4 +635,34 @@ func TestClosedConnDropsPartialLine(t *testing.T) {
 	if n, err := c.Write([]byte("unfinished")); n != 0 || !errors.Is(err, net.ErrClosed) || c.wbuf != nil {
 		t.Fatalf("closed write: %d %v, retained %d bytes", n, err, cap(c.wbuf))
 	}
+}
+
+func logRetryDelay(format string, args []any) time.Duration {
+	if len(args) > 0 {
+		if d, ok := args[len(args)-1].(time.Duration); ok {
+			return d
+		}
+	}
+	if _, rest, ok := strings.Cut(format, " wait="); ok {
+		tok, _, _ := strings.Cut(rest, " ")
+		if d, err := time.ParseDuration(tok); err == nil {
+			return d
+		}
+	}
+	return 0
+}
+
+func logRetryReason(format string, args []any) string {
+	if len(args) > 0 {
+		return fmt.Sprint(args[0])
+	}
+	if _, rest, ok := strings.Cut(format, " reason="); ok {
+		if strings.HasPrefix(rest, `"`) {
+			if u, err := strconv.Unquote(rest); err == nil {
+				return u
+			}
+		}
+		return rest
+	}
+	return format
 }

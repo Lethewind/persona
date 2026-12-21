@@ -577,7 +577,7 @@ fun DetachedAgentWindow(
             )
         }
 
-        val pendingForSession = state.actionableInteractions.filter { it.sessionKey == session.key }
+        val pendingForSession = slice.pendingForSession
         SpatialAgentModesTray(
             expanded = modesTrayOpen,
             state = state,
@@ -703,6 +703,16 @@ fun DetachedAgentWindow(
                         onRetryItems = { key ->
                             activeAttachGen?.let { gen -> controller.retrySessionItems(key, expectedHubGen = gen) }
                         },
+                        transcriptPagingActions = remember(controller, activeAttachGen) {
+                            TranscriptPagingActions(
+                                onLoadOlder = { key ->
+                                    activeAttachGen?.let { gen -> controller.loadOlderSessionItems(key, expectedHubGen = gen) }
+                                },
+                                onExpandFullItem = { key, itemId ->
+                                    activeAttachGen?.let { gen -> controller.expandFullItem(key, itemId, expectedHubGen = gen) }
+                                },
+                            )
+                        },
                         onLoadChatImage = { key, itemId ->
                             activeAttachGen?.let { gen -> controller.loadChatImage(key, itemId, expectedHubGen = gen) }
                         },
@@ -720,10 +730,18 @@ fun DetachedAgentWindow(
                     .fillMaxHeight()
                     .onFocusChanged { terminalFocused = it.hasFocus },
             ) {
+                val terminalFlow = remember(controller, session.key) {
+                    controller.terminalSnapshotFlow(session.key)
+                }
+                val initialTerminal = remember(controller, session.key) {
+                    controller.state.value.terminalSnapshots[session.key]
+                }
                 LiveTerminalPanel(
                     sessionKey = session.key,
                     role = TerminalPanelRole.Detached,
                     state = state,
+                    terminalSnapshotFlow = terminalFlow,
+                    initialTerminalSnapshot = initialTerminal,
                     onSendTerminalKeys = { key, keys, text ->
                         activeAttachGen?.let { gen ->
                             controller.sendTerminalKeys(key, keys, text, expectedHubGen = gen)

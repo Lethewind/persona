@@ -15,14 +15,14 @@ import {
   parseWidgetFormEvent,
   serializePendingTodoToggles,
   serializeWidgetCardsSnapshot,
-  toCardFormBindingObject
+  toCardFormBindingObject,
+  toOverviewWidgetBindingObject
 } from '../core/WidgetCards';
 import type { WidgetCardsSnapshot, WidgetFormName } from '../core/WidgetCards';
 import {
   buildWidgetSnapshot,
   parseWidgetSnapshot,
-  serializeWidgetSnapshot,
-  toFormBindingObject
+  serializeWidgetSnapshot
 } from '../core/WidgetSnapshot';
 import type { WidgetSnapshot } from '../core/WidgetSnapshot';
 import { widgetSharedStore } from '../platform/WidgetSharedStore';
@@ -109,7 +109,7 @@ export default class PersonaFormAbility extends FormExtensionAbility {
     cardsSnapshot: WidgetCardsSnapshot
   ): formBindingData.FormBindingData {
     if (formName === 'PersonaWidgetCard') {
-      return formBindingData.createFormBindingData(toFormBindingObject(legacySnapshot, dim));
+      return formBindingData.createFormBindingData(toOverviewWidgetBindingObject(legacySnapshot, cardsSnapshot, dim));
     }
     return formBindingData.createFormBindingData(toCardFormBindingObject(formName, cardsSnapshot, dim));
   }

@@ -20,7 +20,7 @@ func TestTerminalLoopCancelsContextOnNaturalEnd(t *testing.T) {
 			defer disconnect()
 			ctx, cancel := context.WithCancel(connection)
 			defer cancel()
-			stream := &termStream{cancel: cancel}
+			stream := newTestStream(cancel, nil)
 			const id = "ended-session"
 			n := &Node{terms: map[string]*termStream{id: stream}}
 			var current *termStream
@@ -29,7 +29,7 @@ func TestTerminalLoopCancelsContextOnNaturalEnd(t *testing.T) {
 				var stop context.CancelFunc
 				currentCtx, stop = context.WithCancel(connection)
 				defer stop()
-				current = &termStream{cancel: stop}
+				current = newTestStream(stop, nil)
 				// Registration precedes cancellation of the old stream in setTermStream.
 				n.terms[id] = current
 			}

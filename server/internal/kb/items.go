@@ -71,7 +71,15 @@ func (e *Engine) IngestItems(ctx context.Context, source string, items []kbwire.
 				if err != nil {
 					return res, err
 				}
-				if merged != old { // mergeCanonical wrote the merged item when something changed
+				changed := merged != old
+				merged, removed, err := e.convergeCanonicalNeighbors(merged, append([]string{it.ID}, it.Aliases...))
+				if err != nil {
+					return res, err
+				}
+				if removed > 0 {
+					changed = true
+				}
+				if changed { // mergeCanonical wrote the merged item when something changed
 					res.Updated++
 				} else {
 					res.Skipped++
@@ -105,6 +113,25 @@ func (e *Engine) IngestItems(ctx context.Context, source string, items []kbwire.
 				res.Skipped++
 				continue
 			}
+			if itemIsHollow(old) && itemIsHollow(&it) {
+				// A canonical record may already list this stub's ID as an alias (the reverse arrival order).
+				// Merge into that survivor instead of updating the hollow file, then deleting it.
+				if canonical, found := aligned.findCanonical(e.Store, &it); found && canonical.ID != old.ID {
+					merged, removed, err := e.convergeHollowPair(it.Kind, canonical.ID, old.ID, &it)
+					if err != nil {
+						return res, err
+					}
+					if merged != nil {
+						if removed {
+							aligned.repoint(it.Kind, old.ID, canonical.ID)
+							e.finishItemMerges([]itemRedirect{{kind: it.Kind, from: old.ID, to: canonical.ID, survivor: merged}})
+						}
+						aligned.add(merged)
+						res.Updated++
+						continue
+					}
+				}
+			}
 			if !it.bodyChanged(old) && old.Revision == it.Revision && old.Source == it.Source && old.Title == it.Title && old.At.Equal(it.At) {
 				if !slices.Equal(kbwire.CanonicalSignals(old.Signals), it.Signals) { // canonical: a reordering is no change
 					// Only why it concerns the owner moved: keep them as the source says now, without tagging it again.
@@ -132,6 +159,25 @@ func (e *Engine) IngestItems(ctx context.Context, source string, items []kbwire.
 				// Past its days already (an old document a source still lists): not written, as Prune would delete it.
 				if days, ok := sel.DocDays(DocFacts{Source: source, ID: it.ID, Signals: it.Signals}); ok && docExpired(&it, now, days) {
 					res.Skipped++
+					continue
+				}
+			}
+		}
+		if itemIsHollow(&it) && !ok {
+			// The canonical item was stored first and already knows this alias: never create the hollow file
+			// beside it. An unsaved sighting may add only the canonical fields another source may contribute.
+			if canonical, found := aligned.findCanonical(e.Store, &it); found {
+				if !e.restrictedSightingChanges(canonical, &it) {
+					res.Skipped++
+					continue
+				}
+				merged, _, err := e.convergeHollowPair(it.Kind, canonical.ID, "", &it)
+				if err != nil {
+					return res, err
+				}
+				if merged != nil {
+					aligned.add(merged)
+					res.Updated++
 					continue
 				}
 			}
@@ -184,7 +230,11 @@ func (e *Engine) CollectItems(ctx context.Context, src ItemSource, sources ...st
 func (e *Engine) FillCollectDocTitles(ctx context.Context, src ItemSource, source string) {
 	sel := e.selection()
 	n := 0
-	for _, it := range e.Store.Items(KindDoc) {
+	items, err := e.Store.ItemsContext(ctx, KindDoc)
+	if err != nil {
+		return
+	}
+	for _, it := range items {
 		if it.Title != "" || n >= 10 || ctx.Err() != nil || e.itemSource(it) != source {
 			continue
 		}
@@ -209,10 +259,28 @@ func (e *Engine) FillCollectDocTitles(ctx context.Context, src ItemSource, sourc
 // Unlike List, untitled stubs (such as link stubs written by noteDoc) are included. Results are ordered newest first
 // (At, falling back to Seen) and capped at limit.
 func (e *Engine) BodylessItems(kinds []string, excludeSource string, limit int) []*Item {
+	out, _ := e.BodylessItemsFiltered(context.Background(), kinds, excludeSource, limit, time.Time{}, nil)
+	return out
+}
+
+// BodylessItemsFiltered is BodylessItems with visibility and observation-time filtering applied before the cap.
+func (e *Engine) BodylessItemsFiltered(ctx context.Context, kinds []string, excludeSource string, limit int,
+	observedSince time.Time, hide func(sensitive bool, category string) bool) ([]*Item, error) {
 	if limit <= 0 {
-		return nil
+		return nil, nil
 	}
+	return e.bodylessItemsFiltered(ctx, kinds, excludeSource, limit, observedSince, hide)
+}
+
+// bodylessItemsFiltered implements the read; a negative limit keeps every match for total-and-page callers.
+func (e *Engine) bodylessItemsFiltered(ctx context.Context, kinds []string, excludeSource string, limit int,
+	observedSince time.Time, hide func(sensitive bool, category string) bool) ([]*Item, error) {
+	filter := bodylessFilter{observedSince: observedSince, hide: hide}
 	sel := e.selection()
+	var memo VisibilityMemo
+	// Only source filters need legacy chat attribution. Resolve each chat at most once per request.
+	needOwner := excludeSource != "" || (sel != nil && len(sel.Items) != 0)
+	owners := make(map[string]string)
 	var out []*Item
 	for _, k := range kinds {
 		switch k {
@@ -220,11 +288,25 @@ func (e *Engine) BodylessItems(kinds []string, excludeSource string, limit int) 
 		default:
 			continue
 		}
-		for _, it := range e.Store.Items(k) {
-			if strings.TrimSpace(it.URL) == "" || strings.TrimSpace(it.Content) != "" || it.BodyHash != "" {
+		items, err := e.Store.ItemsContext(ctx, k)
+		if err != nil {
+			return nil, err
+		}
+		for _, it := range items {
+			if it.Kind == "" {
+				it.Kind = k
+			}
+			if strings.TrimSpace(it.URL) == "" || itemHasBody(it) || it.BodyHash != "" {
 				continue
 			}
-			owner := e.itemSource(it)
+			owner := it.Source
+			if needOwner && owner == "" && it.Where != "" {
+				var known bool
+				if owner, known = owners[it.Where]; !known {
+					owner = e.itemSource(it)
+					owners[it.Where] = owner
+				}
+			}
 			if excludeSource != "" && owner == excludeSource {
 				continue
 			}
@@ -232,6 +314,9 @@ func (e *Engine) BodylessItems(kinds []string, excludeSource string, limit int) 
 				if x := sel.Item(owner, ItemDoc, it.ID); x != nil && !x.Read {
 					continue
 				}
+			}
+			if !filter.allows(k, it, &memo) {
+				continue
 			}
 			out = append(out, it)
 		}
@@ -252,10 +337,10 @@ func (e *Engine) BodylessItems(kinds []string, excludeSource string, limit int) 
 		}
 		return out[i].ID < out[j].ID
 	})
-	if len(out) > limit {
+	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
-	return out
+	return out, nil
 }
 
 // itemSource recovers legacy attribution only from an existing source chat.
@@ -301,7 +386,13 @@ func (e *Engine) TagItems(ctx context.Context, max int) (more bool, err error) {
 	var todo []*Item
 	due := map[string]bool{}
 	for _, k := range []string{KindEvent, KindMeeting, KindDoc} {
-		for _, it := range e.Store.Items(k) {
+		items, err := e.Store.ItemsContext(ctx, k)
+		if err != nil {
+			// Cancellation ends the scan as it already ended the model-call loop, without turning a shutdown into a
+			// tagging failure for the caller.
+			return len(todo) > 0, nil
+		}
+		for _, it := range items {
 			if !it.MetadataOnly() && it.TaggedAt.IsZero() && it.Title != "" && !it.Locked {
 				key := it.Kind + "/" + it.ID
 				due[key] = true
@@ -645,36 +736,37 @@ func (s *searcher) scanAll(l []*dirEnt, keep ...func(*dirEnt) bool) {
 				return
 			}
 			if want(d) {
-				s.scan(d.path)
+				s.scan(d.fullPath(s.e.Store.Dir))
 			}
 		}
 		return
 	}
 	workers := max(1, min(8, runtime.NumCPU()))
-	var out []bool
+	var paths []string
 	for n := 64; len(l) > 0 && !s.full(); n = min(2*n, 8192) {
 		part := l[:min(n, len(l))]
 		l = l[len(part):]
-		out = append(out[:0], make([]bool, len(part))...)
+		paths = append(paths[:0], make([]string, len(part))...)
 		each(len(part), workers, func(i int) {
 			d := part[i]
 			if !want(d) {
-				out[i] = true
 				return
 			}
+			paths[i] = d.fullPath(s.e.Store.Dir)
 			if recordingViewFile(d.rel) {
 				return // not read from disk (searchText): the index does not have it
 			}
 			// A file that is gone is left to scan, which finds it so.
-			st := statFile(d.path)
-			out[i] = st.ok && s.filter.skip(d.rel, st)
+			if st := statFile(paths[i]); st.ok && s.filter.skip(d.rel, st) {
+				paths[i] = ""
+			}
 		})
-		for i, d := range part {
+		for _, path := range paths {
 			if s.full() {
 				return
 			}
-			if !out[i] {
-				s.scan(d.path)
+			if path != "" {
+				s.scan(path)
 			}
 		}
 	}
@@ -721,38 +813,62 @@ var clip = textfmt.Clip
 
 // Rank orders by importance, then relevance, then recency.
 func Rank(list []Entry) {
+	sort.SliceStable(list, func(i, j int) bool { return rankedBefore(&list[i], &list[j]) })
+}
+
+func rankedBefore(a, b *Entry) bool {
 	imp := func(s string) int {
 		if s == "" {
 			return 4
 		}
 		return int(s[1] - '0')
 	}
-	sort.SliceStable(list, func(i, j int) bool {
-		a, b := list[i], list[j]
-		if imp(a.Importance) != imp(b.Importance) {
-			return imp(a.Importance) < imp(b.Importance)
-		}
-		if a.Relevance != b.Relevance {
-			return a.Relevance > b.Relevance
-		}
-		return a.Updated.After(b.Updated)
-	})
+	if imp(a.Importance) != imp(b.Importance) {
+		return imp(a.Importance) < imp(b.Importance)
+	}
+	if a.Relevance != b.Relevance {
+		return a.Relevance > b.Relevance
+	}
+	return a.Updated.After(b.Updated)
 }
 
 // List returns the entities of a kind as ranked entries; tag filters to those carrying it. The meetings leave out the
 // other join entries of a meeting a recording carries (meetingFold), so every list shows that meeting once.
 func (e *Engine) List(kind, tag string, includeUntitled ...bool) []Entry {
-	return e.ListByBodyState(kind, tag, len(includeUntitled) > 0 && includeUntitled[0], nil)
+	out, _ := e.ListContext(context.Background(), kind, tag, includeUntitled...)
+	return out
+}
+
+// ListContext is List with request cancellation.
+func (e *Engine) ListContext(ctx context.Context, kind, tag string, includeUntitled ...bool) ([]Entry, error) {
+	return e.listForToolContext(ctx, kind, tag, len(includeUntitled) > 0 && includeUntitled[0], nil, true)
 }
 
 // ListByBodyState filters at enumeration time, before ranking and paging.
 func (e *Engine) ListByBodyState(kind, tag string, includeUntitled bool, states []string) []Entry {
-	return e.ListForTool(kind, tag, includeUntitled, states, true)
+	out, _ := e.ListByBodyStateContext(context.Background(), kind, tag, includeUntitled, states)
+	return out
+}
+
+// ListByBodyStateContext is ListByBodyState with request cancellation.
+func (e *Engine) ListByBodyStateContext(ctx context.Context, kind, tag string, includeUntitled bool, states []string) ([]Entry, error) {
+	return e.listForToolContext(ctx, kind, tag, includeUntitled, states, true)
 }
 
 // ListForTool skips resolving linked project sources for navigation rows.
 // Other readers keep the full entry contract through ListByBodyState.
 func (e *Engine) ListForTool(kind, tag string, includeUntitled bool, states []string, provenance bool) []Entry {
+	out, _ := e.listForToolContext(context.Background(), kind, tag, includeUntitled, states, provenance)
+	return out
+}
+
+func (e *Engine) listForToolContext(ctx context.Context, kind, tag string, includeUntitled bool, states []string, provenance bool) ([]Entry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var out []Entry
 	has := func(t []string) bool {
 		if tag == "" {
@@ -767,9 +883,13 @@ func (e *Engine) ListForTool(kind, tag string, includeUntitled bool, states []st
 	}
 	switch kind {
 	case KindProject:
-		return e.listProjectEntries(has, provenance)
+		return e.listProjectEntriesContext(ctx, has, provenance)
 	case KindChat:
-		for _, c := range e.Store.Chats() {
+		chats, err := e.Store.ChatsContext(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range chats {
 			if has(c.Tags) {
 				en := Entry{Kind: kind, ID: c.ID, Name: c.Name, OneLine: c.OneLine, Importance: c.Importance,
 					Relevance: c.Relevance, Tags: c.Tags, Updated: c.LastAt, Extra: c.Kind, Source: c.Source}
@@ -779,17 +899,12 @@ func (e *Engine) ListForTool(kind, tag string, includeUntitled bool, states []st
 			}
 		}
 	case KindPerson:
-		for _, p := range e.Store.People() {
-			if p.Status != "ignored" && has(p.Tags) {
-				en := Entry{Kind: kind, ID: p.ID, Name: p.Name, OneLine: p.Note, Importance: p.Importance,
-					Relevance: p.Relevance, Tags: p.Tags, Updated: p.LastSeen}
-				sens, cat := SensitivityOfTagging(p.Tagging)
-				applyEntrySensitivity(&en, sens, cat)
-				out = append(out, en)
-			}
-		}
+		return e.copyIndexedEntries(ctx, kind, has)
 	case KindDoc, KindMeeting, KindEvent:
-		items := e.Store.Items(kind)
+		items, err := e.Store.ItemsContext(ctx, kind)
+		if err != nil {
+			return nil, err
+		}
 		var fold meetingFold
 		if kind == KindMeeting { // a meeting its app lists once per join is one entry, its recording's (#28748)
 			fold = e.meetingFold(items)
@@ -800,33 +915,65 @@ func (e *Engine) ListForTool(kind, tag string, includeUntitled bool, states []st
 			}
 		}
 	case KindRecording:
-		for _, r := range e.Store.Recordings() {
+		recordings, err := e.Store.RecordingsContext(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range recordings {
 			if has(r.Tags) {
 				out = append(out, e.recordingEntryOf(r))
 			}
 		}
 	case KindTopic:
-		return e.listTopics(has) // the biggest first: topics carry no importance of their own
+		return e.listTopicsContext(ctx, has)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	Rank(out)
-	return out
+	return out, nil
 }
 
 func (e *Engine) listProjectEntries(has func([]string) bool, provenance bool) []Entry {
+	out, _ := e.listProjectEntriesContext(context.Background(), has, provenance)
+	return out
+}
+
+func (e *Engine) listProjectEntriesContext(ctx context.Context, has func([]string) bool, provenance bool) ([]Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if provenance {
+		return e.copyIndexedEntries(ctx, KindProject, has)
+	}
 	e.Store.metaMu.Lock()
 	defer e.Store.metaMu.Unlock()
-	catalog := e.projectSourceLookup()
-	if !provenance {
-		catalog = nil
+	projects, err := e.Store.ProjectsContext(ctx)
+	if err != nil {
+		return nil, err
 	}
 	var out []Entry
-	for _, project := range e.Store.Projects() {
+	for _, project := range projects {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if has(project.Tags) && project.Live() {
-			out = append(out, e.projectEntry(project, catalog))
+			out = append(out, e.projectEntry(project, nil))
 		}
 	}
 	Rank(out)
-	return out
+	return out, nil
+}
+
+// Page applies an already validated offset and limit to total entries. next is set when another page starts at end.
+func Page(total, offset, limit int) (start, end int, next *int) {
+	start = min(offset, total)
+	end = start + min(total-start, limit)
+	if end < total {
+		n := end
+		next = &n
+	}
+	return start, end, next
 }
 
 // Tagged is entries, one kind's List, less those that do not carry tag, in their order: what List(kind, tag) returns,
@@ -856,6 +1003,7 @@ func itemEntry(kind string, it *Item) Entry {
 		Relevance:           it.Relevance,
 		Tags:                it.Tags,
 		Updated:             it.At,
+		Seen:                it.Seen,
 		ModifiedAt:          it.ModifiedAt,
 		BodyState:           it.BodyState,
 		BodyBytes:           it.BodyBytes,
@@ -891,6 +1039,10 @@ func recordingEntry(r *Recording) Entry {
 		MinutesVersion: r.MinutesVersion,
 		Extra:          r.Device,
 		RecordingKind:  string(cmp.Or(r.Kind, RecordingNote)),
+	}
+	if date := r.DateOnly(); date != "" {
+		e.RecordingDate = date
+		e.Extra = strings.TrimSpace(date + " (time unknown) " + r.Device)
 	}
 	if r.ImportedMeeting != nil {
 		e.MeetingID = string(r.ImportedMeeting.ID)

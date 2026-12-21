@@ -1,24 +1,20 @@
 package schedule
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -44,55 +40,11 @@ func writeBodyErr(w http.ResponseWriter, err, bad error) {
 	apierr.Write(w, http.StatusBadRequest, bad)
 }
 
-// marshalCanonicalJSON is v as JSON, nil when it does not marshal. The root's state_cas.go.
-func marshalCanonicalJSON(v any) []byte {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return nil
-	}
-	return b
-}
-
-// settingJSONEqual: a and b marshal to the same JSON. The root's state_cas.go.
-func settingJSONEqual(a, b any) bool {
-	return bytes.Equal(marshalCanonicalJSON(a), marshalCanonicalJSON(b))
-}
-
-// cloneViaJSON is a deep copy of v through JSON; v itself when it does not round-trip. The root's state_cas.go.
-func cloneViaJSON[T any](v T) T {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return v
-	}
-	var out T
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return v
-	}
-	return out
-}
-
-// mergeMapDelta applies the keys changed from base to target onto fresh: a key target dropped goes, one it added or
-// changed takes target's value. The root's state_cas.go.
+func marshalCanonicalJSON(v any) []byte { return scheduledrun.MarshalCanonicalJSON(v) }
+func settingJSONEqual(a, b any) bool    { return scheduledrun.SettingJSONEqual(a, b) }
+func cloneViaJSON[T any](v T) T         { return scheduledrun.CloneViaJSON(v) }
 func mergeMapDelta[V any](base, target, fresh map[string]V) map[string]V {
-	if len(base) == 0 && len(target) == 0 && len(fresh) == 0 {
-		return nil
-	}
-	out := maps.Clone(fresh)
-	if out == nil {
-		out = map[string]V{}
-	}
-	for k := range base {
-		if _, ok := target[k]; !ok {
-			delete(out, k)
-		}
-	}
-	for k, tv := range target {
-		bv, existed := base[k]
-		if !existed || !settingJSONEqual(bv, tv) {
-			out[k] = cloneViaJSON(tv)
-		}
-	}
-	return out
+	return scheduledrun.MergeMapDelta(base, target, fresh)
 }
 
 // settingRevisionCAS is the row-revision compare-and-set interface exposed by *db.DB and repositorystore.Store.
@@ -102,52 +54,20 @@ type settingRevisionCAS interface {
 	CompareSettingRevision(ctx context.Context, key string, expectedRev int64, value any) (int64, bool, error)
 }
 
-// splitLastTurn splits items at the last turn's prompt (the last user message not queued, as the node counts turns):
-// all of them are the last turn when no prompt is among them. The root's done.go.
 func splitLastTurn(items []proto.Item) (earlier, last []proto.Item) {
-	for i := len(items) - 1; i > 0; i-- {
-		if it := items[i]; it.Role == "user" && it.Kind == proto.KindText && !it.Queued && strings.TrimSpace(it.Text) != "" {
-			return items[:i], items[i:]
-		}
-	}
-	return nil, items
+	return scheduledrun.SplitLastTurn(items)
 }
 
-// turnExchange is what a turn's items say: the user's ask (its first user message; "" when none) and the agent's
-// last reply ("" when none). The root's done.go.
 func turnExchange(items []proto.Item) (ask, answer string) {
-	for _, it := range items {
-		if it.Kind == proto.KindText && it.Role == "user" && strings.TrimSpace(it.Text) != "" {
-			ask = strings.TrimSpace(it.Text)
-			break
-		}
-	}
-	reply := taskReplyItem(items)
-	return ask, turnReplyText(reply.Text, reply.FullSize > 0)
+	return scheduledrun.TurnExchange(items)
 }
 
-// taskReplyItem is the last assistant text in items, the zero item when none. The root's done.go.
 func taskReplyItem(items []proto.Item) proto.Item {
-	for i := len(items) - 1; i >= 0; i-- {
-		if it := items[i]; it.Kind == proto.KindText && it.Role == "assistant" && strings.TrimSpace(it.Text) != "" {
-			return it
-		}
-	}
-	return proto.Item{}
+	return scheduledrun.TaskReplyItem(items)
 }
 
-// Indentation is significant in a Markdown report. A clipped excerpt ending exactly at its rule
-// still has more text after it and cannot be read as the final report. The root's done.go.
 func turnReplyText(text string, clipped bool) string {
-	if !strings.Contains(text, "### Persona ") {
-		return strings.TrimSpace(text)
-	}
-	if clipped {
-		if _, ok := textfmt.FinalWorkReport(text); ok {
-			return text + "\n…"
-		}
-	}
-	return text
+	return scheduledrun.TurnReplyText(text, clipped)
 }
 
 // userStoppedNotice is the notice the transcript reader puts where the user stopped a turn (Claude Code's "[Request
@@ -163,30 +83,8 @@ func silentTurn(items []proto.Item) bool {
 	return none && !stopped // stopped: the user stopped it (Esc), no failure to report
 }
 
-// turnWithoutOutput: a turn the node could read (none: it has items, at least the prompt) in which the agent neither
-// replied nor called a tool, and whether the transcript says it was stopped (the interrupted notice). Thinking alone
-// is no output. The root's done.go.
 func turnWithoutOutput(items []proto.Item) (none, stopped bool) {
-	if len(items) == 0 {
-		return false, false // nothing to go by (an older node, a runtime that does not page items): not judged silent
-	}
-	for _, it := range items {
-		if it.Kind == proto.KindNotice && it.Text == userStoppedNotice {
-			stopped = true
-		}
-		if it.Role != "assistant" {
-			continue
-		}
-		switch it.Kind {
-		case proto.KindToolUse, proto.KindImage:
-			return false, stopped
-		case proto.KindText:
-			if strings.TrimSpace(it.Text) != "" {
-				return false, stopped
-			}
-		}
-	}
-	return true, stopped
+	return scheduledrun.TurnWithoutOutput(items)
 }
 
 // sameOptionalTime: a and b are both unset, or the same time. The root's receipt_rechecks.go.

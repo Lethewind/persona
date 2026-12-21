@@ -241,7 +241,7 @@ func (h *fakeTurnHost) PhysicalLogicalConversation(_ context.Context, _, _ strin
 }
 func (h *fakeTurnHost) AdoptOrdinary(_ context.Context, machine, id string, row proto.Session) (*db.LogicalConversation, error) {
 	h.adopted = true
-	engine := proto.AssistantExecutionIdentity(SessionEngineAgent(row), row.SourceKind, row.SourceInstanceID, row.Launcher)
+	engine := proto.AssistantExecutionIdentity(proto.SessionEngineAgent(row), row.SourceKind, row.SourceInstanceID, row.Launcher)
 	h.store.conv = &db.LogicalConversation{
 		MachineID: machine, SessionID: id, Epoch: 1,
 		Segments: []logwire.Segment{{
@@ -277,6 +277,107 @@ func (h *fakeTurnHost) Call(_ context.Context, _, method string, params, _ any) 
 func (h *fakeTurnHost) AppCall(_ context.Context, _, _ string, _, _ any) error {
 	h.appCalls++
 	return nil
+}
+
+// legacyTurnResumeSessionEngineAgent is the rule engine.go carried before it
+// moved to proto; it is the differential oracle for the owner adoption gate.
+func legacyTurnResumeSessionEngineAgent(row proto.Session) string {
+	if row.Agent == "" && row.SourceKind != proto.SourceRuntime {
+		return "claude"
+	}
+	return row.Agent
+}
+
+// TestSessionEngineAgentOwnerGateDifferential pins the exact expression
+// owner.go uses before adopting a history row, plus the segment the fake
+// AdoptOrdinary writes next to it: the shared proto rule must keep admitting
+// old rows and explicit engines while refusing a Runtime-empty row.
+func TestSessionEngineAgentOwnerGateDifferential(t *testing.T) {
+	external := proto.ExternalLauncherName("adapter", "target")
+	cases := []struct {
+		name       string
+		row        proto.Session
+		wantEngine string
+		wantID     string
+		adoptable  bool
+	}{
+		{
+			name:       "old non-runtime empty agent defaults to claude",
+			row:        proto.Session{Assistant: true},
+			wantEngine: "claude",
+			wantID:     "claude",
+			adoptable:  true,
+		},
+		{
+			name:       "runtime empty agent is refused even with an instance",
+			row:        proto.Session{Assistant: true, SourceKind: proto.SourceRuntime, SourceInstanceID: "engine-one"},
+			wantEngine: "",
+			wantID:     "",
+			adoptable:  false,
+		},
+		{
+			name:       "runtime agent keeps its runtime identity",
+			row:        proto.Session{Assistant: true, Agent: "agy", SourceKind: proto.SourceRuntime, SourceInstanceID: "antigravity", Launcher: "agy"},
+			wantEngine: "agy",
+			wantID:     "agy|runtime:antigravity",
+			adoptable:  true,
+		},
+		{
+			name:       "explicit codex agent and launcher",
+			row:        proto.Session{Assistant: true, Agent: "codex", Launcher: "codex"},
+			wantEngine: "codex",
+			wantID:     "codex",
+			adoptable:  true,
+		},
+		{
+			name:       "explicit external launcher folds into the identity suffix",
+			row:        proto.Session{Assistant: true, Agent: "claude", Launcher: external},
+			wantEngine: "claude",
+			wantID:     "claude|external:" + external,
+			adoptable:  true,
+		},
+		{
+			name:       "native launcher is preserved but not folded into identity",
+			row:        proto.Session{Assistant: true, Agent: "claude", Launcher: "gw"},
+			wantEngine: "claude",
+			wantID:     "claude",
+			adoptable:  true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := proto.SessionEngineAgent(tc.row)
+			if engine != tc.wantEngine {
+				t.Fatalf("SessionEngineAgent = %q, want %q", engine, tc.wantEngine)
+			}
+			if engine != legacyTurnResumeSessionEngineAgent(tc.row) {
+				t.Fatalf("proto rule %q diverges from legacy turnresume rule %q for %+v",
+					engine, legacyTurnResumeSessionEngineAgent(tc.row), tc.row)
+			}
+			// Mirrors owner.go's adoption gate and the fake AdoptOrdinary segment.
+			id := proto.AssistantExecutionIdentity(engine, tc.row.SourceKind, tc.row.SourceInstanceID, tc.row.Launcher)
+			if id != tc.wantID {
+				t.Fatalf("execution identity = %q, want %q", id, tc.wantID)
+			}
+			if (id != "") != tc.adoptable {
+				t.Fatalf("adoptable = %v, want %v (identity %q)", id != "", tc.adoptable, id)
+			}
+			host := &fakeTurnHost{store: newFakeTurnStore(nil)}
+			if _, err := host.AdoptOrdinary(context.Background(), "m1", "s1", tc.row); err != nil {
+				t.Fatalf("AdoptOrdinary: %v", err)
+			}
+			segments := host.store.conv.Segments
+			if len(segments) != 1 {
+				t.Fatalf("segments = %d, want 1", len(segments))
+			}
+			if segments[0].Engine != id {
+				t.Fatalf("segment engine = %q, want identity %q", segments[0].Engine, id)
+			}
+			if segments[0].Launcher != tc.row.Launcher {
+				t.Fatalf("segment launcher = %q, want row launcher %q", segments[0].Launcher, tc.row.Launcher)
+			}
+		})
+	}
 }
 
 func TestRecoverOneSupportsAgyAndCodexEngines(t *testing.T) {

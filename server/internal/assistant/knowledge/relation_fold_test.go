@@ -87,7 +87,7 @@ func TestCompactFoldPeopleCapsRelationSeatsAtFive(t *testing.T) {
 	links := []kb.Entry{{Kind: kb.KindPerson, ID: ids[1]}}
 	key := []string{ids[9], ids[8], ids[7], ids[6], ids[5], ids[4]}
 	self := []string{ids[3]}
-	out, note := compactMetaJSON(raw, links, key, self)
+	out, note := compactMetaJSON(raw, kb.KindProject, false, links, key, self)
 	people := decodedPeople(t, out)
 	wantFirst := []string{ids[9], ids[8], ids[7], ids[6], ids[5], ids[3], ids[1]}
 	for i, want := range wantFirst {
@@ -98,8 +98,8 @@ func TestCompactFoldPeopleCapsRelationSeatsAtFive(t *testing.T) {
 	if !strings.Contains(note, "5 relation-priority first") || !strings.Contains(note, "kb_graph entity=projects/big") {
 		t.Fatalf("compact note = %q", note)
 	}
-	oldOut, oldNote := compactMetaJSON(raw, links)
-	noKeyOut, noKeyNote := compactMetaJSON(raw, links, nil, self)
+	oldOut, oldNote := compactMetaJSON(raw, kb.KindProject, false, links)
+	noKeyOut, noKeyNote := compactMetaJSON(raw, kb.KindProject, false, links, nil, self)
 	if string(noKeyOut) != string(oldOut) || noKeyNote != oldNote {
 		t.Fatal("compact output changed without a visible key edge")
 	}

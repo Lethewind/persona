@@ -1,0 +1,17 @@
+{
+  "title": "Who handles requests for confirmation?",
+  "open_permissions": "Open Permissions to choose which agents ask a supervisor first.",
+  "supervisor": "Supervisor first",
+  "owner": "Ask me directly",
+  "scope_main_only": "Supervisor first: dispatched agents and main chat tasks (default)",
+  "scope_supervised": "Supervisor first: dispatched agents and supervised tasks",
+  "scope_all": "Supervisor first: all agents",
+  "scope_off": "Ask me directly",
+  "hint_main_only": "Agents started by Persona ask a supervisor first. Agents you start yourself do so only on supervised tasks from the main chat.",
+  "hint_supervised": "Agents started by Persona and agents on any supervised task ask a supervisor first. Other agents ask you directly.",
+  "hint_all": "All agents ask a supervisor first. The main chat handles requests from standalone agents.",
+  "hint_off": "Agents ask you directly. The supervisor no longer answers on your behalf.",
+  "boundary": "“{answered}” in a task chat means the agent already has a reply. You don’t need to confirm it again. Actions requiring your personal approval still come to you.",
+  "unknown": "This version doesn't recognize the current option",
+  "unconfirmed": "Couldn't confirm the new approval setting. Reload and try again."
+}

@@ -504,6 +504,12 @@ func EvaluateAgentCard(
 
 // AutonomousCardResolution builds the manager-attributed Resolution used when autonomous mode allows a card.
 func AutonomousCardResolution(kind string) proto.Resolution {
+	return AutonomousCardResolutionForMode(kind, proto.ModeDefault)
+}
+
+// AutonomousCardResolutionForMode builds an autonomous Resolution and preserves planMode on IxPlan approvals when
+// a valid non-plan mode is known (defaulting to "default" otherwise).
+func AutonomousCardResolutionForMode(kind, planMode string) proto.Resolution {
 	yes := true
 	r := proto.Resolution{
 		AnsweredBy: proto.AnsweredByAssistant,
@@ -511,7 +517,11 @@ func AutonomousCardResolution(kind string) proto.Resolution {
 	}
 	if kind == proto.IxPlan {
 		r.Approve = &yes
-		r.Mode = "default"
+		mode := proto.PlanAfterMode(planMode)
+		if mode == "" {
+			mode = proto.ModeDefault
+		}
+		r.Mode = mode
 		return r
 	}
 	r.Allow = &yes

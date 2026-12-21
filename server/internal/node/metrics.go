@@ -8,8 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/sysmon"
 )
 
-// The machine pages (docs/server/machines.md): what this machine is goes out once with node.info, how busy it is as a
-// "metrics" notification every proto.MetricEvery. The hub keeps the history; the node keeps nothing.
+// Machine monitoring (docs/server/machines.md): system goes out with node.info, metrics every proto.MetricEvery.
 
 func (n *Node) system(ctx context.Context) *proto.System {
 	n.sysOnce.Do(func() { n.sys = sysmon.ReadSystem(ctx) })
@@ -18,6 +17,7 @@ func (n *Node) system(ctx context.Context) *proto.System {
 }
 
 func (n *Node) sampleMetrics(ctx context.Context) {
+	epoch := n.resident.NextMetricsEpoch()
 	c := sysmon.NewCollector(ctx)
 	defer c.Close()
 	// On the tick's boundary, so samples of all machines line up (and a 10-second bucket gets exactly one).
@@ -43,8 +43,8 @@ func (n *Node) sampleMetrics(ctx context.Context) {
 		if i == 30 { // the cost, once per node start (docs/server/machines.md "Overhead")
 			n.logger.Printf("metrics: a sample takes %v on average", (took / 30).Round(10*time.Microsecond))
 		}
-		if n.peer != nil {
-			_ = n.peer.Notify("metrics", map[string]any{"sample": s})
+		if n.peer != nil && !n.peer.Lost() {
+			_ = n.peer.Notify("metrics", map[string]any{"sample": s, "seq": uint64(i), "conn_epoch": epoch})
 		}
 		select {
 		case <-ctx.Done():

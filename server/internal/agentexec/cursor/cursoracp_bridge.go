@@ -213,6 +213,7 @@ func (b *cursorACPBridge) run(ctx context.Context, version string) error {
 		"version":  version,
 		"instance": b.instance,
 		"caps": agentjson.Object{
+			"check_idle":     true,
 			"start":          true,
 			"send":           true,
 			"interrupt":      true,
@@ -547,6 +548,9 @@ func (s *cursorACPSession) queuedTextsLocked() []string {
 }
 
 func (b *cursorACPBridge) request(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	if method == "runtime.check_idle" {
+		return map[string]bool{"idle": b.checkIdle(ctx) && ctx.Err() == nil}, nil
+	}
 	switch method {
 	case "session.start":
 		return b.handleStart(ctx, params)
@@ -3259,4 +3263,59 @@ func mapCursorACPError(err error) error {
 			Message: err.Error(),
 		}
 	}
+}
+
+// The UI caps its recent rows. Check every native session, including hidden
+// and still-loading sessions, and the external writers behind disk records.
+func (b *cursorACPBridge) checkIdle(ctx context.Context) bool {
+	b.mu.Lock()
+	list := make([]*cursorACPSession, 0, len(b.sessions))
+	for _, s := range b.sessions {
+		list = append(list, s)
+	}
+	b.mu.Unlock()
+	// Every disk-backed session must be accounted for by the fresh directory read.
+	known := map[string]bool{}
+	for _, s := range list {
+		if ctx.Err() != nil || !s.opMu.TryLock() {
+			return false
+		}
+		s.mu.Lock()
+		ok := !s.loading && !s.stopping && !s.busy && s.turnDone == nil && s.activeAsks == 0 && len(s.pendingPerms) == 0 && len(s.queued) == 0 &&
+			!proto.BlocksPlannedSwitch(proto.Session{SessionID: s.id, Status: s.status})
+		if s.storeDB != "" {
+			known[filepath.Clean(s.storeDB)] = s.proc != nil && s.proc.Alive()
+		}
+		if s.externalOpenPID != 0 {
+			ok = false
+		}
+		s.mu.Unlock()
+		s.opMu.Unlock()
+		if !ok {
+			return false
+		}
+	}
+	root := cursorACPSessionsRoot(b.home)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return ctx.Err() == nil && os.IsNotExist(err) && len(known) == 0
+	}
+	var files []string
+	for _, e := range entries {
+		if !cursorUUID.MatchString(e.Name()) {
+			continue
+		}
+		if !e.IsDir() || ctx.Err() != nil {
+			return false
+		}
+		db := filepath.Join(root, e.Name(), "store.db")
+		if st, err := os.Stat(db); err != nil || !st.Mode().IsRegular() {
+			return false
+		}
+		if !known[db] {
+			files = append(files, db)
+		}
+		delete(known, db)
+	}
+	return ctx.Err() == nil && len(known) == 0 && (len(files) == 0 || cursorStoresQuiet(ctx, files))
 }

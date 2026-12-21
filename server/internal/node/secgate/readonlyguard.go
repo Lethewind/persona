@@ -405,6 +405,15 @@ func WorkspaceWrite(mode, tool string, raw json.RawMessage, cwd string) bool {
 	return false
 }
 
+// ReadPaths proves a Bash inspection where it runs, for a card asked from
+// cardCwd: loop covers fixed loop operands, read every path the command names.
+func ReadPaths(tool string, raw json.RawMessage, cwd, cardCwd string) (loop, read bool) {
+	if tool != "Bash" || cardCwd != cwd {
+		return false, false
+	}
+	return LoopPaths(tool, raw, cwd), readonlycmd.WorkspaceRead(raw, cwd)
+}
+
 // LoopPaths proves loop operands at the execution site. Other shell commands
 // keep their existing card policy.
 func LoopPaths(tool string, raw json.RawMessage, cwd string) bool {

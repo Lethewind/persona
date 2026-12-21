@@ -80,9 +80,9 @@ func (m *Machine) acceptSessionsListWithCompleteness(snapshot *sessionSnapshot, 
 	defer m.sessionsEventMu.Unlock()
 	accepted, forwardCurrent := m.installSessionsSnapshot(snapshot, list, complete, forward)
 	if !accepted {
-		sessions := m.sessionList()
+		sessions, currentComplete := m.sessionListSnapshot(time.Now())
 		if forwardCurrent {
-			m.d.forward(m.cfg.ID, "sessions.changed", map[string]any{"sessions": sessions})
+			m.d.forward(m.cfg.ID, "sessions.changed", sessionEventPayload(sessions, currentComplete))
 		}
 		return sessions, false
 	}
@@ -90,7 +90,15 @@ func (m *Machine) acceptSessionsListWithCompleteness(snapshot *sessionSnapshot, 
 	m.d.heldStartWake(m.cfg.ID) // held new-Agent starts for this computer go now (held_starts.go)
 	sessions := m.sessionList()
 	if forward {
-		m.d.forward(m.cfg.ID, "sessions.changed", map[string]any{"sessions": sessions})
+		m.d.forward(m.cfg.ID, "sessions.changed", sessionEventPayload(sessions, complete))
 	}
 	return sessions, true
+}
+
+func sessionEventPayload(list []proto.Session, complete bool) map[string]any {
+	payload := map[string]any{"sessions": list}
+	if !complete {
+		payload["incomplete"] = true
+	}
+	return payload
 }

@@ -1,10 +1,11 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,26 +17,6 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-var updateGolden = flag.Bool("update", false, "rewrite the golden files in testdata")
-
-// listT0 is when the fixtures' sessions were last used, give or take a few minutes: fixed, so their lists are too.
-var listT0 = time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC)
-
-// listID is the fixtures' session id number i.
-func listID(i int) string { return fmt.Sprintf("0e000000-0000-4000-8000-%012d", i) }
-
-// listNode is a node with one connected runtime and nothing else to list: no engine, no running Claude, no Codex.
-func listNode(tb testing.TB) (*Node, *runtimeConn) {
-	tb.Helper()
-	n, _ := testNode(tb)
-	n.runtimes = newRuntimeRegistry()
-	n.cdirs = newClaudeDirs()
-	n.cdirs.scan = func() map[int]procEnv { return nil }
-	n.metas, n.bgScans = map[string]quickMeta{}, map[string]*bgScan{}
-	n.modes = map[string]sessionModes{}
-	return n, n.runtimes.add(nil)
-}
 
 // runtimeListNode is a node whose list is rows sessions of one runtime, the fleet soak's machines (10 x 50 sessions,
 // one item and a busy toggle per machine every 2 s): rows tie on UpdatedAt in sevens, and none is filtered out.

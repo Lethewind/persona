@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -416,7 +417,7 @@ func (n *Node) continueInRuntime(ctx context.Context, id, text string, images []
 		n.invalidateRuntimeReadFlights(id)
 		defer n.invalidateRuntimeReadFlights(id)
 	}
-	err = h.peer.Call(cctx, "session.send", sendParams, nil)
+	err = h.peer.Call(runtimeextras.PropagateRuntimeTrace(cctx), "session.send", sendParams, nil)
 	if err != nil {
 		if !isRPCError(err) {
 			err = fmt.Errorf("%s: %w", h.label(), err)
@@ -451,7 +452,7 @@ func (n *Node) liveRuntimeModels(ctx context.Context, h *runtimeConn, name, requ
 	ctx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
 	defer cancel()
 	var out proto.LauncherModels
-	if err := h.peer.Call(ctx, "launchers.models", params, &out); err != nil {
+	if err := h.peer.Call(runtimeextras.PropagateRuntimeTrace(ctx), "launchers.models", params, &out); err != nil {
 		return proto.LauncherModels{}, err
 	}
 	// Apply the same bounds as runtime.launchers before exposing a native response.
@@ -497,7 +498,7 @@ func (n *Node) runtimeLauncherCheck(ctx context.Context, h *runtimeConn, name, c
 			params["channel"] = ch
 		}
 	}
-	if err := h.peer.Call(ctx, "launchers.check", params, &result); err != nil {
+	if err := h.peer.Call(runtimeextras.PropagateRuntimeTrace(ctx), "launchers.check", params, &result); err != nil {
 		result = proto.LauncherCheck{Error: err.Error()}
 	}
 	// The runtime's CLI may print colour and shell integration like any other: the record and the apps read it clean.

@@ -179,3 +179,39 @@ func setReclaimClosed(t *testing.T, st *repositorystore.Store, done bool, at tim
 		t.Fatal(err)
 	}
 }
+
+type startingWorkspaceHost struct{ workspaceTestHost }
+
+func (startingWorkspaceHost) TaskStartOnWay(id string) bool { return id == testTodoID }
+
+func TestReclaimClosedPreservesLaunchDuringSkip(t *testing.T) {
+	ctx := t.Context()
+	c, st := workspaceFixture(t, func(_ context.Context, _, method string, params any) (any, error) {
+		if method != "task.workspace.prepare" {
+			t.Fatalf("unexpected call during skip: %s", method)
+		}
+		return readyReceipt(params.(taskworkspace.Request)), nil
+	})
+	ready := prepareReclaimFixture(t, c)
+	if _, err := st.MutateTaskWorkspace(ctx, testTodoID, ready.OperationID, ready.Revision, "acquire", "launch_old"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	setReclaimRetention(t, c, st, taskworkspace.RetentionImmediate, now.Add(-time.Hour))
+	setReclaimClosed(t, st, true, now)
+	check := func(reason string) {
+		t.Helper()
+		c.ReclaimClosed(ctx, now.Add(time.Minute))
+		r, err := st.TaskWorkspace(ctx, testTodoID, ready.OperationID)
+		if err != nil || r == nil || r.ReclaimError == nil || r.ReclaimError.Code != reason ||
+			r.ReclaimClaim != nil || r.ReclaimFailures != nil || len(r.Uses) != 1 || r.Uses[0] != "launch_old" {
+			t.Fatalf("expected %s with the lease and retry budget intact: %+v %v", reason, r, err)
+		}
+	}
+	host := c.host.(workspaceTestHost)
+	host.SetDevices(assistantwire.Device{ID: "box"})
+	check("node_unavailable")
+	host.SetDevices(assistantwire.Device{ID: "box", Reachable: true})
+	c = New(startingWorkspaceHost{host})
+	check("worktree_in_use")
+}

@@ -205,6 +205,25 @@ export type OwnerAskLockscreen = string;
 export const OWNER_ASK_LOCKSCREENS: readonly string[] = ["answer", "open_only"];
 
 /**
+ * The manager's permission offer for a writable continuation of this specific read-only assignment. An empty
+ * allowed_modes blocks execution. Only the owner's explicit selection can authorize a new mode.
+ */
+export interface TodoExecutionPermission {
+  revision?: string;
+  role_handle?: string;
+  machine?: string;
+  agent?: string;
+  launcher?: string;
+  host?: string;
+  mode: string;
+  source: string;
+  allowed_modes: string[];
+  reason?: string;
+  workspace?: string;
+  role_label?: string;
+}
+
+/**
  * One option of a decision, as its card lists it.
  */
 export interface OwnerAskOption {
@@ -212,6 +231,7 @@ export interface OwnerAskOption {
   label: string;
   /** What choosing it leads to, in one line; absent when the ask did not say. */
   leads_to?: string;
+  execution_permission?: TodoExecutionPermission;
 }
 
 /**
@@ -659,6 +679,10 @@ export const TODO_ASK_ANSWER_OUTCOMES: readonly string[] = ["later", "decline", 
 export interface TodoAskAnswer {
   /** The label of one of a decision's options, as its ask lists it; the recommended one takes the recommendation. */
   option?: string;
+  /** With an option offering execution permission, the mode the owner chose for this continuation. */
+  execution_mode?: string;
+  /** The displayed execution permission revision, to reject a stale offer before recording any decision. */
+  execution_revision?: string;
   /**
    * A fixed answer to a decision that says the owner cannot answer it as asked: nothing is taken, and the to-do's
    * supervisor is told.

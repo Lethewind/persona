@@ -57,6 +57,7 @@ func (s *Service) inboxReady(ctx context.Context) error {
 	if !s.loadInbox(ctx) {
 		return errInboxUnavailable
 	}
+	syncExtRuleVis(ctx, s) // extension-created rules are judged by a live snapshot from the start, not an empty one
 	b.loaded.Store(true)
 	s.tellInboxNeedsYou() // the hub was told none while it was unread
 	return nil

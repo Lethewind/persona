@@ -1,6 +1,7 @@
 package noderecovery
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -46,33 +47,56 @@ func TestReportQueued(t *testing.T) {
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("QueuedNotes = %q, want %q", got, want)
 	}
-	if d, cut := r.Detail("base"); cut || d != "base" {
-		t.Fatalf("a queued wake alone adds nothing to the detail: %q, %v", d, cut)
+	if r.NeedsSignal() {
+		t.Fatal("queued wakes alone need no signal")
 	}
 }
 
 func TestReportDetail(t *testing.T) {
-	const resumable = "base; these Agents were interrupted by the reboot, not closed by the user or for being idle; " +
-		"they can be resumed with agent_send resume: true"
-	type note struct{ cutOff, listed bool }
+	const (
+		header    = "computer back after 20m"
+		resumable = "; these Agents were interrupted by the reboot, not closed by the user or for being idle; " +
+			"they can be resumed with agent_send resume: true"
+	)
+	restarted := proto.Session{Status: proto.StatusInterrupted, Capabilities: &proto.SessionCapabilities{StopCause: proto.StopRestart}}
+	userStopped := proto.Session{Status: proto.StatusInterrupted, Capabilities: &proto.SessionCapabilities{StopCause: proto.StopUser}}
 	for _, c := range []struct {
 		name     string
 		rebooted bool
-		notes    []note
+		notes    func(r *Report)
 		want     string
 		cut      bool
 	}{
-		{"every Agent cut off and listed", true, []note{{true, true}, {true, true}}, resumable, true},
-		{"one not listed again yet", true, []note{{true, true}, {true, false}}, resumable + " (a missing one only once its computer lists it again)", true},
-		{"one stopped otherwise", true, []note{{true, true}, {false, true}}, "base", false},
-		{"a failed wake", true, []note{{false, true}}, "base", false},
-		{"no reboot", false, []note{{false, true}}, "base", false},
+		{"every Agent cut off and listed", true, func(r *Report) {
+			r.NotWoken("compile", "interrupted", nil, true, restarted)
+			r.NotWoken("test", "interrupted", nil, true, restarted)
+		}, header + "; affected step: compile (interrupted); test (interrupted)" + resumable, true},
+		{"one not listed again yet", true, func(r *Report) {
+			r.NotWoken("compile", "interrupted", nil, true, restarted)
+			r.NotWoken("test", "missing", nil, false, proto.Session{})
+		}, header + "; affected step: compile (interrupted); test (missing)" + resumable + " (a missing one only once its computer lists it again)", true},
+		{"one stopped otherwise", true, func(r *Report) {
+			r.NotWoken("compile", "interrupted", nil, true, restarted)
+			r.NotWoken("test", "stopped", nil, true, userStopped)
+		}, header + "; affected step: compile (interrupted); test (stopped)", false},
+		{"a failed wake", true, func(r *Report) { r.WakeFailed("sync", errors.New("pane busy")) },
+			header + "; affected step: sync (auto-wake failed: pane busy)", false},
+		{"a failed freeze is not the reboot's doing", true, func(r *Report) {
+			r.NotWoken("compile", "interrupted", errors.New("interrupt rpc timeout"), true, restarted)
+		}, header + "; affected step: compile (freeze failed before resume (interrupt rpc timeout); interrupted)", false},
+		{"no reboot", false, func(r *Report) { r.NotWoken("compile", "interrupted", nil, true, restarted) },
+			header + "; affected step: compile (interrupted)", false},
+		{"a queued wake beside one cut off", true, func(r *Report) {
+			r.Queued("rebase")
+			r.NotWoken("compile", "interrupted", nil, true, restarted)
+		}, header + "; affected step: compile (interrupted); rebase (wake queued behind the current turn; delivery not confirmed — do not send it again)" + resumable, true},
 	} {
 		r := NewReport(c.rebooted)
-		for _, n := range c.notes {
-			r.Unresumable(n.cutOff, n.listed)
+		c.notes(r)
+		if !r.NeedsSignal() {
+			t.Errorf("%s: an Agent the sweep could not resume needs a signal", c.name)
 		}
-		if got, cut := r.Detail("base"); got != c.want || cut != c.cut {
+		if got, cut := r.Detail(header); got != c.want || cut != c.cut {
 			t.Errorf("%s: Detail = %q, %v; want %q, %v", c.name, got, cut, c.want, c.cut)
 		}
 	}

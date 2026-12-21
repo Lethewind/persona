@@ -1,3 +1,6 @@
+import os
+import subprocess
+import tempfile
 from pathlib import Path
 import re
 import unittest
@@ -118,6 +121,117 @@ class ComposeSecurityOptTests(unittest.TestCase):
         # Edge fronts TCP traffic only and must not receive the wider extension seccomp profile.
         self.assertIn("no-new-privileges:true", compose_opts.get("edge", []))
         self.assertNotIn("seccomp=./extension-seccomp.json", compose_opts.get("edge", []))
+
+
+class ManagerRollTests(unittest.TestCase):
+    def test_grace_and_loopback_entry(self):
+        text = COMPOSE.read_text(encoding="utf-8")
+        manager = text.split("\n  manager:\n")[1].split("\n  postgres:")[0]
+        edge = text.split("\n  edge:\n")[1].split("\n  hub-blue:")[0]
+        self.assertIn("stop_grace_period: ${PERSONA_MANAGER_STOP_GRACE:-30s}", manager)
+        self.assertIn("PERSONA_MANAGER_STOP_WAIT_SECONDS:", manager)
+        self.assertIn("http://edge:18660", manager)
+        self.assertIn(":18660", edge)
+        for service in (edge, manager):
+            self.assertIn("./data:/home/persona/.persona", service)
+
+    def switch(self, *args, failure="", success=True):
+        with tempfile.TemporaryDirectory() as tmp:
+            docker = Path(tmp) / "docker"
+            log = Path(tmp) / "log"
+            docker.write_text("""#!/bin/sh
+echo "$* image=$PERSONA_IMAGE" >> "$LOG"
+case "$*" in
+  *'switch --status') echo 'slot blue serving external_slots=true standby=green=standby' ;;
+  *'extension drain'*'--resume') exit 0 ;;
+  *'extension drain'*)
+    case "$FAIL" in
+      old) echo 'unknown extension command "drain"' >&2; exit 1 ;;
+      timeout) echo '{"timed_out":true}'; exit 1 ;;
+      auth) echo 'HTTP 403 forbidden' >&2; exit 1 ;;
+      offline*) echo '503 assistant_offline' >&2; exit 1 ;;
+      missing*) echo "The hub doesn't have this endpoint" >&2; exit 1 ;;
+      legacy*) echo "The hub doesn’t have this endpoint" >&2; exit 1 ;;
+      partial*) echo '{"all_safe":false,"timed_out":false,"detail":"HTTP 403"}'; exit 1 ;;
+      outer*) echo 'deadline expired' >&2; exit 124 ;;
+      other) echo 'unclassified transport error' >&2; exit 1 ;;
+    esac ;;
+  *'stop -t '*' manager') case "$FAIL" in *stop) exit 1 ;; esac ;;
+  *'--force-recreate manager') if [ "$FAIL" = up ]; then exit 1; fi ;;
+esac
+""", encoding="utf-8")
+            docker.chmod(0o755)
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], LOG=str(log), FAIL=failure)
+            result = subprocess.run(["bash", str(DOCKER / "switch.sh"), *args], cwd=tmp,
+                                    env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode == 0, success, result.stderr)
+            return log.read_text() if log.exists() else "", result.stderr
+
+    def test_switch_order(self):
+        log, _ = self.switch("--with-manager", "example:next")
+        calls = ["stop -t 15 hub-blue", "--to green --hub-only",
+                 "exec -T edge personad extension drain --timeout 30s --manager assistant",
+                 "stop -t 30 manager", "--force-recreate manager image=example:next"]
+        offsets = [log.index(call) for call in calls]
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertNotIn("--resume", log)
+        hub, _ = self.switch()
+        self.assertNotIn(" manager", hub)
+        self.assertNotIn("extension drain", hub)
+
+    def test_manager_only_and_skip(self):
+        log, _ = self.switch("--manager-only", "--drain-timeout", "2", "--manager-stop-timeout", "45")
+        self.assertIn("extension drain --timeout 2s", log)
+        self.assertIn("stop -t 45 manager", log)
+        self.assertNotIn("hub", log)
+        log, _ = self.switch("--manager-only", "--drain-timeout", "0")
+        self.assertNotIn("extension drain", log)
+        self.assertIn("stop -t 30 manager", log)
+
+    def test_old_image_and_deadline(self):
+        for failure in ("old", "timeout"):
+            log, err = self.switch("--manager-only", failure=failure)
+            self.assertIn("warning", err)
+            self.assertIn("--force-recreate manager", log)
+            self.assertNotIn("--resume", log)
+
+    def test_drain_diagnostics_never_block_recovery(self):
+        for failure, diagnostic in (("offline", "503 assistant_offline"),
+                                    ("partial", '{"all_safe":false,"timed_out":false'),
+                                    ("outer", "deadline expired"), ("other", "transport error"),
+                                    ("missing", "have this endpoint"), ("legacy", "have this endpoint")):
+            with self.subTest(failure=failure):
+                log, err = self.switch("--manager-only", failure=failure)
+                self.assertIn(diagnostic, err)
+                self.assertIn("warning", err)
+                self.assertIn("stop -t 30 manager", log)
+                self.assertIn("--force-recreate manager", log)
+                self.assertNotIn("--resume", log)
+
+    def test_unreachable_endpoint_disarms_resume(self):
+        for failure in ("offline-stop", "missing-stop", "legacy-stop"):
+            log, _ = self.switch("--manager-only", failure=failure, success=False)
+            self.assertIn("stop -t 30 manager", log)
+            self.assertNotIn("--resume", log)
+
+    def test_local_authorization_failure(self):
+        log, err = self.switch("--manager-only", failure="auth", success=False)
+        self.assertIn("HTTP 403", err)
+        self.assertNotIn("stop -t", log)
+        self.assertNotIn("--resume", log)
+
+    def test_resume_on_abort(self):
+        for failure in ("stop", "up", "partial-stop", "outer-stop"):
+            log, _ = self.switch("--manager-only", failure=failure, success=False)
+            self.assertIn("--manager assistant --resume", log.splitlines()[-1])
+            if failure != "up":
+                self.assertNotIn("--force-recreate manager", log)
+
+    def test_reject_invalid_flags(self):
+        for args in (("--manager-only", "--with-manager"), ("--manager-stop-timeout", "0"),
+                     ("--drain-timeout", "-1"), ("--drain-timeout", "bad")):
+            log, _ = self.switch(*args, success=False)
+            self.assertFalse(log)
 
 
 if __name__ == "__main__":

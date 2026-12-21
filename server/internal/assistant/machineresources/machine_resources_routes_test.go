@@ -34,6 +34,22 @@ func machineResourcesFixture() assistantwire.MachineResourcesResponse {
 }
 
 func (h *fakeHost) MachineResources(_ context.Context, query assistantwire.MachineResourcesQuery) (assistantwire.MachineResourcesResult, error) {
+	if query.Capabilities {
+		h.asked = append(h.asked, query.ExcludeSpaces)
+		if h.err != nil {
+			return assistantwire.MachineResourcesResult{}, h.err
+		}
+		if h.empty {
+			return assistantwire.MachineResourcesResult{Capabilities: assistantwire.MachineCapabilitiesResponse{Mode: assistantwire.ManifestPlacementObserve}}, nil
+		}
+		return assistantwire.MachineResourcesResult{Capabilities: assistantwire.MachineCapabilitiesResponse{
+			Mode: assistantwire.ManifestPlacementObserve,
+			Machines: []assistantwire.MachineCapabilityEntry{
+				{MachineID: wireids.MachineID("m1"), Name: "Studio", Online: true, Supported: true},
+			},
+			Drift: assistantwire.FleetCapabilityDriftSummary{Mode: assistantwire.ManifestPlacementObserve, NodesOnline: 1, NodesReported: 1},
+		}}, nil
+	}
 	if query.Recommendation != nil {
 		h.requests = append(h.requests, *query.Recommendation)
 		h.recommendExclude = append(h.recommendExclude, query.ExcludeSpaces)
@@ -196,5 +212,25 @@ func TestPlacementRecommendRouteRejectsInvalidInputWithoutCallingHost(t *testing
 		if rec.Code != http.StatusBadRequest || len(h.requests) != 0 {
 			t.Fatalf("body %q: status %d requests %+v response %s", body, rec.Code, h.requests, rec.Body)
 		}
+	}
+}
+
+func TestMachineCapabilitiesRoute(t *testing.T) {
+	h := &fakeHost{}
+	rec := serve(t, h, http.MethodGet, "/api/v1/assistant/machine-capabilities", "extension", "")
+	if rec.Code != http.StatusOK || !slices.Equal(h.asked, []bool{true}) {
+		t.Fatalf("status=%d asked=%v body=%s", rec.Code, h.asked, rec.Body)
+	}
+	var resp assistantwire.MachineCapabilitiesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Mode != assistantwire.ManifestPlacementObserve || len(resp.Machines) != 1 || resp.Machines[0].MachineID != "m1" {
+		t.Fatalf("unexpected capabilities response: %+v", resp)
+	}
+
+	emptyRec := serve(t, &fakeHost{empty: true}, http.MethodGet, "/api/v1/assistant/machine-capabilities", "full", "")
+	if emptyRec.Code != http.StatusOK || !strings.Contains(emptyRec.Body.String(), `"machines":[]`) {
+		t.Fatalf("empty capabilities body=%s", emptyRec.Body)
 	}
 }

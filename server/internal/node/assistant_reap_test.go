@@ -1,56 +1,12 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
 	"context"
-	"os/exec"
-	"sync"
 	"testing"
 	"time"
 )
-
-type reapHookStdin struct {
-	mu      sync.Mutex
-	closes  int
-	writes  int
-	onWrite func()
-}
-
-func (s *reapHookStdin) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	s.writes++
-	fn := s.onWrite
-	s.onWrite = nil
-	s.mu.Unlock()
-	if fn != nil {
-		fn()
-	}
-	return len(p), nil
-}
-
-func (s *reapHookStdin) Close() error {
-	s.mu.Lock()
-	s.closes++
-	s.mu.Unlock()
-	return nil
-}
-
-func (s *reapHookStdin) counts() (closes, writes int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.closes, s.writes
-}
-
-func reapTestProc(id string, idleFor time.Duration) (*assistantProc, *reapHookStdin) {
-	in := &reapHookStdin{}
-	return &assistantProc{
-		id:         id,
-		agent:      "claude",
-		stdin:      in,
-		cmd:        &exec.Cmd{},
-		exited:     make(chan struct{}),
-		lastActive: time.Now().Add(-idleFor),
-	}, in
-}
 
 // Reaping idle candidates after releasing n.mu must not kill a process that was replaced, became active, or is held
 // under assistantLife during the sweep window (for example while another conversation runs compactIdle).

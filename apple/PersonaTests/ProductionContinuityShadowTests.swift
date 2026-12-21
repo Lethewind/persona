@@ -285,13 +285,15 @@ struct ProductionContinuityShadowTests {
 
     @Test func shapeCountsAndPresenceFlagsNeverCarrySequences() {
         let input = NativeContinuityInput.batch(.pushed, items: [item(982451653)],
-            span: ItemSpan(history: "private-history", from: 1234567, to: 9876543), backlog: true, hasMore: nil, moreAfter: true)
+            span: ItemSpan(history: "private-history", from: 1234567, to: 9876543, committedToSeq: 456789), backlog: true, hasMore: nil, moreAfter: true)
         let shape = ProductionContinuityShadow.shape(input)
         #expect(shape.contains("kind=pushed"))
         #expect(shape.contains("items=1"))
         #expect(shape.contains("history=set"))
+        #expect(shape.contains("committed=set"))
         #expect(!shape.contains("private-history"))
         #expect(!shape.contains("1234567"))
+        #expect(!shape.contains("456789"))
         #expect(!shape.contains("982451653"))
     }
 
@@ -307,6 +309,149 @@ struct ProductionContinuityShadowTests {
         #expect(result.compared == 4)
         #expect(result.mismatches == 0)
         shadow.close(store)
+    }
+
+    @Test func committedToSeqRereadAndShrinkMatchCoreShadowWithoutMismatches() async throws {
+        let shadow = ProductionContinuityShadow.shared
+        let store = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "committed-shadow-\(UUID())"))
+        func user(_ id: String, seq: Int) -> Item {
+            var it = Item(id: id, seq: seq, ts: nil, role: "user", kind: .text, text: "question",
+                          toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil)
+            it.clientMsgID = "m-1"
+            return it
+        }
+        func step(_ id: String, seq: Int, kind: ItemKind = .thinking, text: String) -> Item {
+            Item(id: id, seq: seq, ts: nil, role: "assistant", kind: kind, text: text,
+                 toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil)
+        }
+
+        // Latest page with synthetic projection watermark committedToSeq=40, to=42.
+        #expect(store.apply(.batch(.latest, items: [
+            step("40#0", seq: 40, kind: .text, text: "previous"),
+            user("41@live#0", seq: 41),
+            step("42@live#0", seq: 42, text: "live step"),
+        ], span: ItemSpan(history: "h1", to: 42, committedToSeq: 40), backlog: true, hasMore: false)) == ChatStore.Gap.none)
+
+        // Push above the watermark preserves committedToSeq.
+        #expect(store.apply(.batch(.pushed, items: [
+            step("43@live#0", seq: 43, text: "next live"),
+        ], span: ItemSpan(history: "h1", from: 42, to: 43))) == ChatStore.Gap.none)
+
+        // Capped two-page re-read replaces same-seq/new-id user message and settles the watermark at tip.
+        #expect(store.apply(.batch(.after, items: [
+            user("41@disk#0", seq: 41),
+        ], span: ItemSpan(history: "h1", from: 40, to: 41), moreAfter: true)) == ChatStore.Gap.fill)
+        #expect(store.apply(.batch(.after, items: [
+            step("42@disk#0", seq: 42, text: "persisted step"),
+            step("43@disk#0", seq: 43, kind: .text, text: "persisted answer"),
+        ], span: ItemSpan(history: "h1", from: 41, to: 43), moreAfter: false)) == ChatStore.Gap.none)
+
+        // Re-enter a synthetic watermark, then trigger shrink reload and authoritative replacement with a non-nil watermark.
+        #expect(store.apply(.batch(.latest, items: [
+            step("43@disk#0", seq: 43, kind: .text, text: "persisted answer"),
+            step("44@live#0", seq: 44, text: "ephemeral 1"),
+            step("45@live#0", seq: 45, text: "ephemeral 2"),
+        ], span: ItemSpan(history: "h1", to: 45, committedToSeq: 43), backlog: true, hasMore: false)) == ChatStore.Gap.none)
+        #expect(store.apply(.batch(.pushed, items: [
+            step("44@disk#0", seq: 44, kind: .text, text: "short final"),
+        ], span: ItemSpan(history: "h1", from: 43, to: 44), moreAfter: false)) == ChatStore.Gap.reload)
+        _ = store.apply(.batch(.reloaded, items: [
+            step("43@disk#0", seq: 43, kind: .text, text: "persisted answer"),
+            step("44@disk#0", seq: 44, kind: .text, text: "short final"),
+            step("45@live#0", seq: 45, text: "new live projection"),
+        ], span: ItemSpan(history: "h1", to: 45, committedToSeq: 44), hasMore: false))
+        _ = store.apply(.event(.reconnected))
+        shadow.recordSubscribeCursor(44, for: store)
+
+        // Production WS backlog with `from == nil` and `committed_to_seq == 0` routed as `.latest` cleans superseded
+        // live projections in both native ChatStore and Rust shadow without mismatch.
+        let zeroStore = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "committed-zero-shadow-\(UUID())"))
+        #expect(zeroStore.apply(.batch(.latest, items: [
+            user("1@live#0", seq: 1),
+            step("2@live#0", seq: 2, text: "live step"),
+        ], span: ItemSpan(history: "h1", to: 2, committedToSeq: 0), backlog: true, hasMore: false)) == ChatStore.Gap.none)
+        _ = zeroStore.apply(.event(.reconnected))
+        shadow.recordSubscribeCursor(nil, for: zeroStore)
+        #expect(zeroStore.apply(.batch(.latest, items: [
+            user("1@disk#0", seq: 1),
+            step("2@disk#0", seq: 2, kind: .text, text: "persisted"),
+        ], span: ItemSpan(history: "h1", to: 2), backlog: true, hasMore: false)) == ChatStore.Gap.none)
+
+        let result = try await shadow.compare(store)
+        #expect(result.compared == 8)
+        #expect(result.mismatches == 0)
+        #expect(store.items.map(\.id) == ["43@disk#0", "44@disk#0", "45@live#0"])
+        #expect(store.covered == 45)
+        #expect(store.committedToSeq == 44)
+        shadow.close(store)
+
+        let zeroResult = try await shadow.compare(zeroStore)
+        #expect(zeroResult.compared == 3)
+        #expect(zeroResult.mismatches == 0)
+        #expect(zeroStore.items.map(\.id) == ["1@disk#0", "2@disk#0"])
+        #expect(zeroStore.committedToSeq == nil && zeroStore.covered == 2)
+        shadow.close(zeroStore)
+    }
+
+    @Test func shadowStartingAfterSyntheticProjectionSeedsWatermarkAndDetectsCursorDivergence() async throws {
+        // 1. A shadow attached after a live synthetic projection is already displayed seeds committedToSeq from the
+        // initial snapshot so actual outgoing subscribe (`since_seq=40`) and gap fill (`after_seq=40`) cursors match
+        // Rust's emitted effects with zero mismatches.
+        let healthyReports = MutexBox<[ProductionContinuityShadow.Report]>([])
+        let healthyShadow = ProductionContinuityShadow { report in healthyReports.withLock { $0.append(report) } }
+        let store = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "late-shadow-\(UUID())"))
+        store.setContinuityShadowEnabledForFixtureReplay(false)
+        _ = store.applyNativeOnly(.batch(.latest, items: [
+            item(40),
+            item(41),
+            item(42),
+        ], span: ItemSpan(history: "h1", to: 42, committedToSeq: 40), backlog: true, hasMore: false))
+        let initialSnapshot = store.nativeSnapshot()
+        #expect(initialSnapshot.committedToSeq == 40)
+
+        healthyShadow.accept(.event(.reconnected), into: store, snapshot: initialSnapshot,
+                             native: store.nativeResult(), gap: nil)
+        healthyShadow.recordSubscribeCursor(40, for: store)
+        let gapped = NativeContinuityInput.batch(.pushed, items: [item(45)], span: ItemSpan(history: "h1", from: 44, to: 45))
+        let gap = store.applyNativeOnly(gapped)
+        #expect(gap == .fill)
+        healthyShadow.accept(gapped, into: store, snapshot: initialSnapshot, native: store.nativeResult(), gap: gap)
+        healthyShadow.recordAfterCursor(40, for: store)
+        let healthyResult = try await healthyShadow.compare(store)
+        #expect(healthyResult.compared == 2)
+        #expect(healthyResult.mismatches == 0)
+        #expect(healthyReports.withLock { $0 }.isEmpty)
+        healthyShadow.close(store)
+
+        // 2. Sending inflated outgoing cursors (42 instead of 40) while native state is otherwise identical must
+        // trigger both subscribe-cursor and after-cursor diagnostics without leaking sequence numbers.
+        let mismatchReports = MutexBox<[ProductionContinuityShadow.Report]>([])
+        let mismatchShadow = ProductionContinuityShadow { report in mismatchReports.withLock { $0.append(report) } }
+        let divergedStore = ChatStore(key: SessionKey(machineID: "fixture", sessionID: "cursor-divergence-\(UUID())"))
+        divergedStore.setContinuityShadowEnabledForFixtureReplay(false)
+        _ = divergedStore.applyNativeOnly(.batch(.latest, items: [
+            item(40),
+            item(41),
+            item(42),
+        ], span: ItemSpan(history: "h1", to: 42, committedToSeq: 40), backlog: true, hasMore: false))
+        let seedSnapshot = divergedStore.nativeSnapshot()
+        mismatchShadow.accept(.event(.reconnected), into: divergedStore, snapshot: seedSnapshot,
+                              native: divergedStore.nativeResult(), gap: nil)
+        mismatchShadow.recordSubscribeCursor(42, for: divergedStore)
+        let gapPush = NativeContinuityInput.batch(.pushed, items: [item(45)], span: ItemSpan(history: "h1", from: 44, to: 45))
+        let pushGap = divergedStore.applyNativeOnly(gapPush)
+        #expect(pushGap == .fill)
+        mismatchShadow.accept(gapPush, into: divergedStore, snapshot: seedSnapshot,
+                              native: divergedStore.nativeResult(), gap: pushGap)
+        mismatchShadow.recordAfterCursor(42, for: divergedStore)
+        let mismatchResult = try await mismatchShadow.compare(divergedStore)
+        #expect(mismatchResult.mismatches == 2)
+        let recorded = mismatchReports.withLock { $0 }
+        #expect(recorded.contains { $0.rule == "subscribe-cursor" })
+        #expect(recorded.contains { $0.rule == "after-cursor" })
+        let encoded = try String(decoding: JSONEncoder().encode(recorded), as: UTF8.self)
+        #expect(!encoded.contains("40") && !encoded.contains("42"))
+        mismatchShadow.close(divergedStore)
     }
 }
 

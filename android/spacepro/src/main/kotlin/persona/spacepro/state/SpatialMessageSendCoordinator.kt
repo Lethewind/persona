@@ -695,6 +695,8 @@ internal class SpatialMessageSendCoordinator(
         cwd: String? = null,
         launcherName: String? = null,
         expectedHubGen: Long? = null,
+        workspaceId: String? = null,
+        host: String? = null,
     ) {
         val hubGen: Long
         val connection: OkHttpHubConnection?
@@ -746,7 +748,9 @@ internal class SpatialMessageSendCoordinator(
                     client = connection.http.client,
                     isCurrent = { runtime.isCurrentLiveConnection(hubGen, connection) },
                 )
-                val matchedLauncher = launcherName ?: creator.launchers(targetMachineId).firstOrNull { launcher ->
+                val targetHost = host?.trim()?.takeIf(String::isNotEmpty)
+                val targetWorkspaceId = workspaceId?.trim()?.takeIf(String::isNotEmpty)
+                val matchedLauncher = launcherName ?: creator.launcherList(targetMachineId, targetHost).launchers.firstOrNull { launcher ->
                     launcher.name.equals(normalizedAgent, ignoreCase = true) ||
                         launcher.agentType.equals(normalizedAgent, ignoreCase = true)
                 }?.name ?: normalizedAgent
@@ -763,8 +767,10 @@ internal class SpatialMessageSendCoordinator(
                         machineId = targetMachineId,
                         cwd = targetCwd,
                         launcher = matchedLauncher,
+                        workspaceId = targetWorkspaceId,
                         agentType = normalizedAgent,
                         async = true,
+                        host = targetHost,
                     ),
                     operationId = UUID.randomUUID().toString(),
                 )

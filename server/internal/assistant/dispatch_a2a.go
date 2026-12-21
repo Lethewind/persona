@@ -43,7 +43,7 @@ func (s *Service) dispatchTasks(ctx context.Context, ref a2aRef) ([]dispatchTask
 		if task.Launch == nil {
 			continue
 		}
-		if task.target() == ref {
+		if task.Target() == ref {
 			child = true
 		}
 		if task.Owner == caller.Owner && s.a2aTaskVisible(ctx, cfg, caller, task) {
@@ -73,7 +73,7 @@ func (s *Service) admitDispatchA2A(ctx context.Context, from a2aRef, target, req
 			row, err := decodeA2A(st.A2ARequest(ctx, caller.Owner, requestID))
 			if row != nil || err != nil {
 				cfg := s.a2aConfig(ctx)
-				if !s.a2aToolAllowed(ctx, cfg, from) || row != nil && !s.a2aTaskEndpointAllowed(ctx, cfg, row.target(), row) {
+				if !s.a2aToolAllowed(ctx, cfg, from) || row != nil && !s.a2aTaskEndpointAllowed(ctx, cfg, row.Target(), row) {
 					return nil, false, errA2AUnavailable
 				}
 				launch.Dispatch, launch.Subagent = true, true
@@ -91,7 +91,24 @@ func (s *Service) admitDispatchA2A(ctx context.Context, from a2aRef, target, req
 	if refused != nil {
 		return nil, false, refused
 	}
-	return s.prepareDispatchA2A(ctx, from, target, requestID, prompt, launch)
+	effLauncher, effModel := launch.Launcher, launch.Model
+	if launch.Resolved != nil {
+		effLauncher, effModel = cmp.Or(launch.Resolved.LegacyLauncher, effLauncher), cmp.Or(launch.Resolved.EffectiveModel(), effModel)
+	}
+	callerTodo := ""
+	if from.Session != "" {
+		if t, ok := s.taskOf(ctx, from.Machine, from.Session); ok {
+			callerTodo = t.ID
+		}
+	}
+	if err := checkStopLossStart(s, ctx, callerTodo, target, effLauncher, effModel); err != nil {
+		return nil, false, err
+	}
+	taskID := randomHex(16)
+	if err := budgetRuntime(s).ReserveDispatch(ctx, from.Machine, from.Session, taskID); err != nil {
+		return nil, false, err
+	}
+	return s.prepareDispatchA2A(ctx, from, target, requestID, taskID, prompt, launch)
 }
 
 func (s *Service) checkDispatchCapacity(ctx context.Context, from a2aRef, now time.Time, surface string) error {
@@ -137,7 +154,7 @@ func (s *Service) dispatchLimit(ctx context.Context) (int, string) {
 	return dispatchlimit.AdvertisedHeadroom(configured, free)
 }
 
-func (s *Service) prepareDispatchA2A(ctx context.Context, from a2aRef, target, requestID, prompt string, launch a2aLaunch) (*dispatchA2AStart, bool, error) {
+func (s *Service) prepareDispatchA2A(ctx context.Context, from a2aRef, target, requestID, taskID, prompt string, launch a2aLaunch) (*dispatchA2AStart, bool, error) {
 	st, err := s.a2aStore()
 	if err != nil {
 		// Managers without the A2A store retain the legacy dispatch path.
@@ -157,13 +174,14 @@ func (s *Service) prepareDispatchA2A(ctx context.Context, from a2aRef, target, r
 	}
 	launch.Dispatch, launch.Pending, launch.Subagent = true, true, true
 	now := time.Now().UTC()
+	ct := s.autonomyEngine().PropagateTaint(ctx, s.canonical(from.Machine), from.Session, nil, prompt, nil, "", true, now)
 	task := &a2aTask{
-		A2ARow: db.A2ARow{ID: randomHex(16), Owner: caller.Owner, Request: requestID, Context: randomHex(16),
+		A2ARow: db.A2ARow{ID: cmp.Or(taskID, randomHex(16)), Owner: caller.Owner, Request: requestID, Context: randomHex(16),
 			TargetMachine: to.Machine, TargetSession: to.Session, SourceMachine: from.Machine, SourceSession: from.Session},
-		a2aBody: a2aBody{Wake: true, Launch: &launch},
+		TaskBody: a2aBody{Wake: true, Launch: &launch, ContentTaint: ct},
 	}
-	task.append(a2aEvent{ID: requestID, Kind: "message", Text: relaypriority.CleanText(prompt), State: a2aSubmitted, Delivery: a2aSending, Attempted: now})
-	task.Body, err = json.Marshal(task.a2aBody)
+	task.Append(a2aEvent{ID: requestID, Kind: "message", Text: relaypriority.CleanText(prompt), State: a2aSubmitted, Delivery: a2aSending, Attempted: now})
+	task.Body, err = json.Marshal(task.TaskBody)
 	if err != nil {
 		return nil, false, err
 	}
@@ -209,35 +227,18 @@ func (s *Service) finishDispatchA2A(ctx context.Context, start *dispatchA2AStart
 }
 
 func dispatchA2AStatus(t *a2aTask) string {
-	if t.Disconnected && !relaypriority.A2ATerminal(t.State) {
-		return "computer offline"
-	}
-	switch t.State {
-	case a2aSubmitted, a2aWorking:
-		return "working"
-	case a2aInput:
-		return "waiting for your input"
-	case a2aAuth:
-		return "waiting for the user"
-	case a2aComplete:
-		return "stopped"
-	default:
-		return t.State
-	}
+	return dispatchlimit.A2AStatus(t.State, t.Disconnected, relaypriority.A2ATerminal(t.State))
 }
 
 func dispatchA2AResult(task *a2aTask, head string) string {
-	if task.State == a2aSubmitted && task.Events[0].Delivery == a2aUncertain {
-		head += " The start or first message is awaiting confirmation."
-	}
+	latest := ""
 	for i := len(task.Events) - 1; i >= 0; i-- {
-		e := task.Events[i]
-		if e.Kind == "status" && e.State == task.State && e.Text != "" {
-			head += "\n\n" + e.Text
+		if e := task.Events[i]; e.Kind == "status" && e.State == task.State && e.Text != "" {
+			latest = e.Text
 			break
 		}
 	}
-	return fmt.Sprintf("%s\n\nA2A task %s.", head, task.ID)
+	return dispatchlimit.A2AResult(task.ID, task.State, task.Events[0].Delivery, latest, head)
 }
 
 func (s *Service) readDispatchA2A(ctx context.Context, from a2aRef, task *a2aTask, wait time.Duration) (string, error) {

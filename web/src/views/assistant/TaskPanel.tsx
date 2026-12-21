@@ -2,7 +2,7 @@
 // agent's own chat — everything the Agents page does works here — and, with several agents, a switch between them. Opened
 // while Agents open in the side panel (lib/agent-open.ts, #5424); loaded with the first one (SidePanel).
 
-import { lazy, Suspense, useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { isCancelled, isClosedForHistory, isRemovable, isSupersededFailedStart, mostUrgentAgent, openAsk, TODO_STATUS_INFO, todoStatus, todoStatusLabel, type Todo } from "../../lib/todos";
 import { openTask, taskChatAgents } from "../../lib/handoff";
 import { supersededSummary } from "../../lib/todo-details";
@@ -11,7 +11,8 @@ import { reviewReportLab, subscribeReviewReportLab, useSidebarDerivedNav } from 
 import { decisionLaterKey } from "../../lib/assistant-entries";
 import { statusWord } from "../../lib/todo-wait-reason";
 import { TodoAskLine } from "../TodoAsk";
-import { decisionDismissed, progressLine, reportText, reviewState } from "../../lib/supervision";
+import { decisionDismissed, reviewState } from "../../lib/supervision";
+import { progressLine, reportText } from "../../lib/supervision-more";
 import { VerificationReport } from "./VerificationReport";
 import { getPanel, openPanel, useSidePanelHeader, type TaskPanelAgent } from "../../lib/panel";
 import { leaveChat } from "../../lib/handoff";
@@ -290,7 +291,7 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
           <PanelMore items={taskItems} />
         </>} />
         {banner}
-        <ChatView key={`${target.mid}/${target.sid}`} mid={target.mid} sid={target.sid} embedded embeddedPanel="task" swarmInHeader />
+        <ChatBox><ChatView key={`${target.mid}/${target.sid}`} mid={target.mid} sid={target.sid} embedded embeddedPanel="task" swarmInHeader /></ChatBox>
         {pipelineDialogElement}
       </div>
     );
@@ -519,6 +520,13 @@ function AgentSwitch({ agents }: { agents: MenuItem[] }) {
   );
 }
 
+/** An Agent's chat under the panel's own bar, a banner or the role rail: a box of its own that takes the height they
+ *  leave. The chat fills its box's whole height, so beside them it would be as tall as the panel and push its composer
+ *  past the panel's bottom once it is long enough to scroll (#32531). */
+function ChatBox({ children }: { children: ReactNode }) {
+  return <div className="flex min-h-0 flex-1 flex-col">{children}</div>;
+}
+
 /** The panel header's ⋯ while no agent's chat (and so no chat header) is there yet. */
 function PanelMore({ items }: { items: MenuItem[] }) {
   const more = useMenu();
@@ -562,13 +570,13 @@ export function AgentPanel({ mid, sid, onClose }: { mid: string; sid: string; on
           <PanelMore items={[openInWindow(page)]} />
         </>} />
       {pipelineRail}
-      <ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} embedded embeddedPanel="agent" swarmInHeader />
+      <ChatBox><ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} embedded embeddedPanel="agent" swarmInHeader /></ChatBox>
     </div>
   );
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {pipelineRail}
-      <ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} panel={{ kind: "agent", onClose, openPage: <OpenAgentPage page={page} onClose={onClose} />, items: [openInWindow(page)] }} />
+      <ChatBox><ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} panel={{ kind: "agent", onClose, openPage: <OpenAgentPage page={page} onClose={onClose} />, items: [openInWindow(page)] }} /></ChatBox>
     </div>
   );
 }

@@ -125,6 +125,42 @@ type textOp struct {
 	opacity float64
 }
 
+// shapeFill is a filled rect/circle's geometry and effective paint, used to keep
+// a label readable when a model puts default dark text on a dark filled shape.
+type shapeFill struct {
+	x, y, w, h float64 // rect: origin/size; circle: center x/y and r in w
+	circle     bool
+	color      color.NRGBA
+	opacity    float64
+}
+
+func (s shapeFill) contains(x, y float64) bool {
+	if s.circle {
+		dx, dy := x-s.x, y-s.y
+		return dx*dx+dy*dy <= s.w*s.w
+	}
+	return x >= s.x && x <= s.x+s.w && y >= s.y && y <= s.y+s.h
+}
+
+func (s shapeFill) area() float64 {
+	if s.circle {
+		return math.Pi * s.w * s.w
+	}
+	return s.w * s.h
+}
+
+// effectiveColor composites the fill over the white canvas, so a low-opacity
+// fill is correctly treated as light rather than as its saturated palette ink.
+func (s shapeFill) effectiveColor() color.NRGBA {
+	a := clamp01(s.opacity) * float64(s.color.A) / 255
+	return color.NRGBA{
+		R: uint8(math.Round(float64(s.color.R)*a + 255*(1-a))),
+		G: uint8(math.Round(float64(s.color.G)*a + 255*(1-a))),
+		B: uint8(math.Round(float64(s.color.B)*a + 255*(1-a))),
+		A: 255,
+	}
+}
+
 // RenderPNG renders d to a PNG. The component must be a validated diagram with
 // a four-number view_box and at least one node. Expression-bound fields
 // ($expr) are treated as absent because the renderer has no view model;
@@ -349,12 +385,14 @@ func buildSVG(vb viewBox, nodes []wire.DiagramNode, scale float64, texts *[]text
 	b.WriteByte(' ')
 	b.WriteString(num(vb.h))
 	b.WriteString(`">`)
-	emitNodes(&b, nodes, 1, scale, texts)
+	var fills []shapeFill
+	emitNodes(&b, nodes, 1, scale, texts, &fills)
 	b.WriteString(`</svg>`)
+	applyTextContrast(*texts, fills)
 	return b.String()
 }
 
-func emitNodes(b *strings.Builder, nodes []wire.DiagramNode, opacityMul, scale float64, texts *[]textOp) {
+func emitNodes(b *strings.Builder, nodes []wire.DiagramNode, opacityMul, scale float64, texts *[]textOp, fills *[]shapeFill) {
 	for i := range nodes {
 		n := &nodes[i]
 		opacity := clamp01(numberOr(n.Opacity, 1)) * opacityMul
@@ -391,6 +429,9 @@ func emitNodes(b *strings.Builder, nodes []wire.DiagramNode, opacityMul, scale f
 			writeStrokeWidth(b, n.StrokeWidth, 1, scale)
 			writeOpacity(b, opacity)
 			b.WriteString(`/>`)
+			if fill, ok := paintFromRaw(n.FillColor, n.FillTone, color.NRGBA{}); ok && fill.A > 0 && opacity > 0 {
+				*fills = append(*fills, shapeFill{x: x, y: y, w: w, h: h, color: fill, opacity: opacity})
+			}
 		case wire.DiagramNodeKindCircle:
 			r := math.Max(0, numberOr(n.R, 0))
 			if r == 0 {
@@ -408,6 +449,10 @@ func emitNodes(b *strings.Builder, nodes []wire.DiagramNode, opacityMul, scale f
 			writeStrokeWidth(b, n.StrokeWidth, 1, scale)
 			writeOpacity(b, opacity)
 			b.WriteString(`/>`)
+			cx, cy := numberOr(n.X, 0), numberOr(n.Y, 0)
+			if fill, ok := paintFromRaw(n.FillColor, n.FillTone, color.NRGBA{}); ok && fill.A > 0 && opacity > 0 {
+				*fills = append(*fills, shapeFill{x: cx, y: cy, w: r, circle: true, color: fill, opacity: opacity})
+			}
 		case wire.DiagramNodeKindLine:
 			b.WriteString(`<line x1="`)
 			b.WriteString(num(numberOr(n.X, 0)))
@@ -455,7 +500,7 @@ func emitNodes(b *strings.Builder, nodes []wire.DiagramNode, opacityMul, scale f
 		case wire.DiagramNodeKindGroup:
 			// Groups carry no transform in the wire; flatten with multiplied
 			// opacity so nested styles need no inherited <g> handling.
-			emitNodes(b, n.Children, opacity, scale, texts)
+			emitNodes(b, n.Children, opacity, scale, texts, fills)
 		default:
 			// Unknown kind: never emit anything (allowlist only).
 		}
@@ -513,6 +558,62 @@ func resolvePaint(colorRaw, toneRaw *json.RawMessage, fallback color.NRGBA) colo
 		return fallback
 	}
 	return c
+}
+
+// applyTextContrast keeps labels readable when a model draws default dark text
+// over a dark filled shape. The wire does not tie a text node to its box, so the
+// smallest containing filled rect/circle supplies the background; if the chosen
+// foreground has too little contrast against it, the higher-contrast of white
+// and the default ink is used. Labels outside shapes, on transparent fills and
+// on light fills keep their resolved paint.
+func applyTextContrast(texts []textOp, fills []shapeFill) {
+	for i := range texts {
+		t := &texts[i]
+		var bg *shapeFill
+		for j := range fills {
+			f := &fills[j]
+			if f.opacity <= 0 || f.color.A == 0 || !f.contains(t.x, t.y) {
+				continue // fully transparent shapes are not a visible background
+			}
+			if bg == nil || f.area() <= bg.area() {
+				bg = f // later shape wins ties: it is painted on top in SVG order
+			}
+		}
+		if bg == nil {
+			continue
+		}
+		back := bg.effectiveColor()
+		if contrastRatio(t.color, back) >= 3 {
+			continue
+		}
+		white := color.NRGBA{R: 255, G: 255, B: 255, A: t.color.A}
+		ink := color.NRGBA{R: paletteInk.R, G: paletteInk.G, B: paletteInk.B, A: t.color.A}
+		if contrastRatio(white, back) > contrastRatio(ink, back) {
+			t.color = white
+		} else {
+			t.color = ink
+		}
+	}
+}
+
+// contrastRatio is the WCAG relative-luminance contrast, clamped to sRGB.
+func contrastRatio(a, b color.NRGBA) float64 {
+	la, lb := relativeLuminance(a), relativeLuminance(b)
+	if la < lb {
+		la, lb = lb, la
+	}
+	return (la + 0.05) / (lb + 0.05)
+}
+
+func relativeLuminance(c color.NRGBA) float64 {
+	lin := func(v uint8) float64 {
+		s := float64(v) / 255
+		if s <= 0.04045 {
+			return s / 12.92
+		}
+		return math.Pow((s+0.055)/1.055, 2.4)
+	}
+	return 0.2126*lin(c.R) + 0.7152*lin(c.G) + 0.0722*lin(c.B)
 }
 
 // writeStrokeWidth emits stroke-width in device pixels. oksvg/rasterx does not

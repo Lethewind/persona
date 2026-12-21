@@ -932,7 +932,8 @@ nonisolated extension APIClient {
         var req = URLRequest(url: url(path), timeoutInterval: 60)
         authorize(&req)
         req.setValue(LanguageStore.shared.launched, forHTTPHeaderField: "Accept-Language")
-        let (data, resp) = try await Self.uncachedSession.data(for: req)
+        let (data, resp) = try await config.session(for: req, otherwise: Self.uncachedSession)
+            .data(for: req, delegate: config.spkiPin != nil ? HubOriginRedirects.strict : HubRedirects.shared)
         try CloudflareAccessError.check(resp, body: data, access: config.access)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {

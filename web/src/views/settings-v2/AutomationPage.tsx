@@ -12,7 +12,7 @@ import { lazyPage } from "../../lib/lazy-page";
 import { MANAGER_HEADER, useKnownDefault } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
 import { momentLabel, upcoming, type Task } from "../../lib/routines";
-import { integrationHref } from "../../lib/settings-href";
+import { integrationHref, settingsHref } from "../../lib/settings-href";
 import { githubAuthSettingsHref } from "../../lib/delivery-verification";
 import { useDeliveryGateAuthStatus } from "../../lib/useDeliveryGateAuthStatus";
 import { refreshAssistant, useStore } from "../../lib/store";
@@ -27,6 +27,7 @@ import type { AutoFreshSegmentSettings, GitHubAuthStatus, TodosV2AttentionPrefs 
 import { ConfigurationManager } from "../settings/ConfigurationManager";
 import { DeliveryGateAuthStatus } from "../../ui/DeliveryGateAuthStatus";
 import { Group, Row, settingsFieldClass, SettingsHint, settingsInputClass, Switch } from "../settings/SettingsParts";
+import { MainBackgroundDetachPreview } from "../settings/MainBackgroundDetachPreview";
 import { TaskAttentionSettingsCard } from "../settings/TaskAttentionSettingsCard";
 import { TaskTrust } from "../settings/TaskTrust";
 import { TriageSettings } from "../settings/TriageSettings";
@@ -50,8 +51,8 @@ interface AutomationProfile extends AgentAutoNamingState, AutoCompactProfile, To
   manager?: string;
   main_tasks_quiet?: boolean;
   main_background_folded?: boolean;
+  main_background_to_notifications?: boolean;
   interject_background?: boolean;
-  fold_routine_relay_replies?: boolean;
   recent_task_chats?: boolean;
   next_suggestions?: boolean;
   dashboards?: boolean;
@@ -107,8 +108,6 @@ const MAX_DONE_MINUTES = 525600;
 const DELIVERY_GATES = ["off", "merged", "live"] as const;
 const SUPERVISION_MODES = ["all", "outcomes", "off"] as const;
 const LEGACY_SUPERVISION_MODES = ["all", "off"] as const;
-const AGENT_CARD_SUPERVISION_SCOPES = ["main_only", "supervised", "all", "off"] as const;
-const LEGACY_AGENT_CARD_SUPERVISION_SCOPES = ["all", "off"] as const;
 const CACHE_KEEPALIVE_DEFAULTS = { cache_keepalive: false, cache_keepalive_minutes: 55, cache_keepalive_max: 24 } as const;
 const ROTATION_LIMITS = [
   { field: "idle_auto_rotate_minutes", max: 10080 },
@@ -140,12 +139,6 @@ const COMPACT_TOGGLE_FIELDS = Object.keys(COMPACT_IDLE_FIELDS) as CompactToggleF
 function supervisionModeOf(info: Pick<AutomationProfile, "auto_supervision_mode" | "auto_supervision_messages"> | null | undefined): string | undefined {
   if (typeof info?.auto_supervision_mode === "string") return info.auto_supervision_mode;
   if (typeof info?.auto_supervision_messages === "boolean") return info.auto_supervision_messages ? "all" : "off";
-  return undefined;
-}
-
-function agentCardSupervisionOf(info: Pick<AutomationProfile, "agent_card_supervision" | "agent_cards_to_owner"> | null | undefined): string | undefined {
-  if (typeof info?.agent_card_supervision === "string") return info.agent_card_supervision;
-  if (typeof info?.agent_cards_to_owner === "boolean") return info.agent_cards_to_owner ? "off" : "all";
   return undefined;
 }
 
@@ -196,7 +189,6 @@ function AutomationPageInner({
   const [busyField, setBusyField] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [inboxTwinEnabled, setInboxTwinEnabled] = useState<boolean>();
-  const relayHintId = useId();
   const inboxSignalsHintId = useId();
   const triageHintId = useId();
 
@@ -375,10 +367,7 @@ function AutomationPageInner({
   const inboxForwardHref = `${integrationHref({ kind: "data-flow", tab: "rules" }, manager)}#inbox-todo-forward`;
   const openTaskWorkspace = () => navigate(integrationHref({ kind: "builtin_module", id: "task-workspace" }, manager));
 
-  const agentCardSupervision = agentCardSupervisionOf(info);
-  const agentCardChoices: readonly string[] = typeof info?.agent_card_supervision === "string"
-    ? AGENT_CARD_SUPERVISION_SCOPES
-    : LEGACY_AGENT_CARD_SUPERVISION_SCOPES;
+  const hasAgentRouting = typeof info?.agent_card_supervision === "string" || typeof info?.agent_cards_to_owner === "boolean";
   const supervisionMode = supervisionModeOf(info);
   const routineMessagesOff = supervisionMode !== undefined && supervisionMode !== "all";
   const supervisionChoices: readonly string[] = typeof info?.auto_supervision_mode === "string"
@@ -395,7 +384,7 @@ function AutomationPageInner({
       supportsAgentAutoNaming(info)
       || typeof info.agent_tasks === "boolean"
       || typeof info.close_ended_terminals === "boolean"
-      || agentCardSupervision !== undefined
+      || hasAgentRouting
       || typeof info.inbox_signals === "boolean"
       || typeof info.inbox_todo_forward === "boolean"
       || typeof info.idle_close_hours === "number"
@@ -421,7 +410,6 @@ function AutomationPageInner({
   );
 
   const readOnly = !info || info.manager !== manager;
-  const relayNeedsBackground = info?.main_background_folded === false;
   const inboxSignalsNeedTwin = inboxTwinEnabled === false;
 
   return (
@@ -507,32 +495,35 @@ function AutomationPageInner({
               label={t("settings-assistantsettings.background_folded")}
             />
           </Row>
-          {typeof info.fold_routine_relay_replies === "boolean" && (
-            <Row
-              anchor="relay-replies"
-              label={t("settings-assistantsettings.relay_replies")}
-              hint={t(relayNeedsBackground ? "settings-assistantsettings.relay_replies_inactive_hint" : "settings-assistantsettings.relay_replies_footer")}
-              hintId={relayHintId}
-              indented
-              muted={relayNeedsBackground}
-              wrapHint
-              wrapLabel
-            >
-              <Switch
-                on={info.fold_routine_relay_replies}
-                disabled={busyField === "fold_routine_relay_replies"}
-                className={relayNeedsBackground ? "opacity-60" : undefined}
-                describedBy={relayHintId}
-                onChange={(on) => void patchConfirmed(
-                  "fold_routine_relay_replies",
-                  { fold_routine_relay_replies: on },
-                  (r) => r.fold_routine_relay_replies === on,
-                  "settings-assistantsettings.relay_unconfirmed",
-                  { refresh: true },
-                )}
-                label={t("settings-assistantsettings.relay_replies")}
-              />
-            </Row>
+          {typeof info.main_background_to_notifications === "boolean" && (
+            <div>
+              <Row
+                anchor="main-background-to-notifications"
+                label={t("settings-assistantsettings.main_background_to_notifications")}
+                hint={t("settings-assistantsettings.main_background_to_notifications_footer")}
+                wrapHint
+                wrapLabel
+              >
+                <Switch
+                  on={info.main_background_to_notifications}
+                  disabled={readOnlySession || readOnly || busyField === "main_background_to_notifications"}
+                  onChange={(on) => {
+                    if (readOnlySession || readOnly) return;
+                    void patchConfirmed(
+                      "main_background_to_notifications",
+                      { main_background_to_notifications: on },
+                      (r) => r.main_background_to_notifications === on,
+                      "settings-assistantsettings.main_background_to_notifications_unconfirmed",
+                      { refresh: true },
+                    );
+                  }}
+                  label={t("settings-assistantsettings.main_background_to_notifications")}
+                />
+              </Row>
+              <div className="px-4 pb-3 pt-0.5">
+                <MainBackgroundDetachPreview enabled={info.main_background_to_notifications} />
+              </div>
+            </div>
           )}
           {/* Unified follow-up delivery mode across Assistant and Agents (#32511): false = Queue (default), true = Steer. */}
           {typeof info.interject_background === "boolean" && (
@@ -813,42 +804,15 @@ function AutomationPageInner({
               />
             </Row>
           )}
-          {agentCardSupervision !== undefined && (
+          {hasAgentRouting && (
             <Row
               anchor="agent-card-supervision"
-              label={t("settings-assistantsettings.agent_card_supervision")}
-              hint={t("settings-assistantsettings.agent_card_supervision_hint")}
+              label={t("settings-agent-approval-routing.title")}
+              hint={t("settings-agent-approval-routing.open_permissions")}
               wrapHint
-              stackOnNarrow
-            >
-              <select
-                aria-label={t("settings-assistantsettings.agent_card_supervision")}
-                value={agentCardSupervision}
-                disabled={readOnly || busyField === "agent_card_supervision"}
-                className={settingsFieldClass}
-                onChange={(e) => {
-                  const scope = e.target.value;
-                  const body = typeof info.agent_card_supervision === "string"
-                    ? { agent_card_supervision: scope }
-                    : { agent_cards_to_owner: scope === "off" };
-                  void patchConfirmed(
-                    "agent_card_supervision",
-                    body,
-                    (r) => agentCardSupervisionOf(r) === scope,
-                    "settings-assistantsettings.agent_card_supervision_unconfirmed",
-                  );
-                }}
-              >
-                {!agentCardChoices.includes(agentCardSupervision) && (
-                  <option value={agentCardSupervision} disabled>{agentCardSupervision}</option>
-                )}
-                {agentCardChoices.map((scope) => (
-                  <option key={scope} value={scope}>
-                    {t(`settings-assistantsettings.agent_card_supervision_${scope}`)}
-                  </option>
-                ))}
-              </select>
-            </Row>
+              wrapLabel
+              onClick={() => navigate(settingsHref("safety", null, false, manager) + "#agent-approval-routing")}
+            />
           )}
           {typeof info.inbox_signals === "boolean" && (
             <Row

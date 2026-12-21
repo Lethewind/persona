@@ -123,7 +123,7 @@ func (b *spaceBackfill) takeLocked(ids []string, far map[string]string) bool {
 			continue
 		}
 		if _, _, leader := parseLeaderRef(id); leader {
-			continue // a task leader's agent: told by its run's directory (leaderSpace), never noted
+			continue // a task leader's agent: told by its links' and run's directories (leaderSpaces), never noted
 		}
 		if b.state == nil {
 			b.state = map[string]fillState{}

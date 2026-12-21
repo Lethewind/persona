@@ -1036,6 +1036,11 @@ func checkPlanTaskSettlementTx(ctx context.Context, tx pgx.Tx, planID string, in
 	var raw json.RawMessage
 	err := tx.QueryRow(ctx, `SELECT state, tasks->$2::integer FROM task_plans WHERE id = $1 FOR UPDATE`, planID, index).Scan(&state, &raw)
 	if errors.Is(err, pgx.ErrNoRows) {
+		// A missing plan supersedes only a keyed attempt (startAttemptSuperseded): an unkeyed start has no newer
+		// attempt that could settle its to-do, so its definite failure or its link must still land.
+		if attemptKey == "" {
+			return nil
+		}
 		return ErrStartAttemptSuperseded
 	}
 	if err != nil {

@@ -3,8 +3,6 @@ package assistant
 import (
 	"context"
 	"errors"
-	"fmt"
-	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
@@ -103,13 +101,20 @@ func (w *todoTopologyWrite) lockTodos(ctx context.Context, ids []string) error {
 	if w.pg == nil {
 		return nil
 	}
-	rows := make([]db.TodoRow, 0, len(ids))
+	selected := make(map[string]bool, len(ids))
 	for _, id := range cleanIDs(ids) {
-		cur, ok := w.s.todoNow(id)
-		if !ok {
-			return db.ErrTodoNotFound
-		}
-		rows = append(rows, todoRowOf(cur))
+		selected[id] = true
+	}
+	todos, err := w.s.todos.read(ctx, selected, nil, w.pg)
+	if err != nil {
+		return err
+	}
+	if len(todos) != len(selected) {
+		return db.ErrTodoNotFound
+	}
+	rows := make([]db.TodoRow, len(todos))
+	for i, t := range todos {
+		rows[i] = todoRowOf(t)
 	}
 	return w.pg.LockExpected(ctx, rows)
 }
@@ -252,7 +257,7 @@ func (w *todoTopologyWrite) createBoundTodo(ctx context.Context, row db.TodoRow,
 		}
 		row.PartOf, row.After = *links.PartOf, *links.After
 		ids := append([]string{row.PartOf}, row.After...)
-		if err := w.lockTodos(ctx, cleanIDs(ids)); err != nil {
+		if err := w.lockTodos(ctx, ids); err != nil {
 			return err
 		}
 	}
@@ -314,34 +319,6 @@ func (s *Service) insertToolTodo(ctx context.Context, row db.TodoRow, plan db.To
 	return updated[0], false, nil
 }
 
-// Require matching bindings before treating a title match as a retry.
 func checkTodoCreateRetry(ctx context.Context, list func(context.Context, string) ([]db.TodoBlockerRow, error), t Todo, requested db.TodoRow, bindings *repository.CreateBindings, blockers todoBlockerBindings) error {
-	if requested.PartOf != "" && requested.PartOf != t.PartOf {
-		return fmt.Errorf("to-do %s already exists with a different part_of", t.ID)
-	}
-	if bindings != nil {
-		return fmt.Errorf("to-do %s already exists; associations were not changed: read todo_repositories_get and edit with todo_repositories_set", t.ID)
-	}
-	conflict := fmt.Errorf("to-do %s already exists with different prerequisites or PR blockers", t.ID)
-	for _, dep := range requested.After {
-		if !slices.Contains(t.After, dep) {
-			return conflict
-		}
-	}
-	if len(blockers) == 0 {
-		return nil
-	}
-	rows, err := list(ctx, t.ID)
-	if err != nil {
-		return err
-	}
-	for _, ref := range blockers {
-		if !slices.ContainsFunc(rows, func(row db.TodoBlockerRow) bool {
-			return row.Kind == topology.PRMerged && topology.SameTarget(row.Kind, row.TargetRef, ref) &&
-				row.State != db.TodoBlockerStateCancelled
-		}) {
-			return conflict
-		}
-	}
-	return nil
+	return topology.CheckCreateRetry(ctx, list, todoRowOf(t), requested, bindings, blockers)
 }

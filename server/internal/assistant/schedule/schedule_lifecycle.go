@@ -84,14 +84,17 @@ func matchesRun(items []proto.Item, r ScheduleRun, key string) bool {
 	return src != nil && src.ScheduleRunID == "" && runKeyIn(items[0]) == key && currentTaskStateRun(items, key)
 }
 
-func (c *Component) runSucceeded(ctx context.Context, run ScheduleRun, s proto.Session, key string) bool {
+func (c *Component) runSucceeded(ctx context.Context, run ScheduleRun, s proto.Session, key string) ([]proto.Item, bool) {
 	items, ok := c.host.LastTurnItems(ctx, run.MachineID, run.SessionID)
 	if !ok || s.TurnError != "" || turnAPIError(items) != "" || !closedRun(s, items) {
-		return false
+		return nil, false
 	}
 	native := matchesRun(items, run, key) && runOutput(items)
 	mergedCurrent := key != "" && currentRunSuccessOutput(items, key)
-	return (native || mergedCurrent) && c.stillEnded(ctx, run.MachineID, run.SessionID, items)
+	if !(native || mergedCurrent) || !c.stillEnded(ctx, run.MachineID, run.SessionID, items) {
+		return nil, false
+	}
+	return items, true
 }
 
 func (c *Component) markRunWorking(ctx context.Context, run ScheduleRun, key string) bool {

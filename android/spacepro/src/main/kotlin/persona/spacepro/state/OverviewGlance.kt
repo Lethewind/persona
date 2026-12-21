@@ -76,9 +76,8 @@ data class OverviewGlance(
             zone: ZoneId = ZoneId.systemDefault(),
         ): OverviewGlance {
             val today = now.atZone(zone).toLocalDate()
-            val sessionsByKey = slice.sessions.associateBy(Session::key)
             val done = doneYesterday(slice.todos, today, zone)
-            val follow = followUps(slice.todos, today, zone) { key -> sessionsByKey[key] }
+            val follow = followUpsByFollowUpIndices(slice.todos, today, zone, followUpIndices = slice.openTodoFollowUpIndices)
             return OverviewGlance(
                 connected = slice.connected,
                 doneYesterday = done.take(MAX_DONE_ROWS),
@@ -121,11 +120,32 @@ data class OverviewGlance(
             zone: ZoneId,
             max: Int = MAX_FOLLOW_ROWS,
             sessionLookup: (SessionKey) -> Session?,
+        ): FollowList = followUpsInternal(todos, today, zone, max) { _, todo ->
+            todo.state(sessionLookup) == TodoState.FollowUp
+        }
+
+        private fun followUpsByFollowUpIndices(
+            todos: List<Todo>,
+            today: LocalDate,
+            zone: ZoneId,
+            max: Int = MAX_FOLLOW_ROWS,
+            followUpIndices: Set<Int>,
+        ): FollowList = followUpsInternal(todos, today, zone, max) { index, _ ->
+            index in followUpIndices
+        }
+
+        private inline fun followUpsInternal(
+            todos: List<Todo>,
+            today: LocalDate,
+            zone: ZoneId,
+            max: Int,
+            isFollowUpState: (Int, Todo) -> Boolean,
         ): FollowList {
             val overdue = mutableListOf<GlanceFollow>()
             val rest = mutableListOf<GlanceFollow>()
             var stale = 0
-            for (todo in todos) {
+            for (index in todos.indices) {
+                val todo = todos[index]
                 if (todo.isDone) continue
                 val day = dueDay(todo, zone)
                 val due = day?.let { dueOf(it, today) }
@@ -135,7 +155,7 @@ data class OverviewGlance(
                     due == GlanceDue.Overdue ->
                         if (ChronoUnit.DAYS.between(day, today) > STALE_AFTER_DAYS) stale++ else overdue += row
                     due != null && due != GlanceDue.Later -> rest += row
-                    waiting || todo.state(sessionLookup) == TodoState.FollowUp -> rest += row
+                    waiting || isFollowUpState(index, todo) -> rest += row
                 }
             }
             overdue.sortByDescending { it.dueDay }
@@ -173,31 +193,37 @@ data class OverviewGlance(
             machines: List<Machine>,
             machineLoads: Map<String, persona.core.contracts.MetricSample>,
             machineMetrics: Map<String, persona.core.contracts.MachineMetrics> = emptyMap(),
-        ): List<GlanceComputer> = machines
-            .sortedWith(compareBy<Machine>({ !it.online }, { it.displayName.lowercase() }))
-            .map { m ->
-                val full = machineMetrics[m.id]?.takeIf { m.online }
-                val sample = (full?.latest ?: machineLoads[m.id])?.takeIf { m.online }
-                val problems = SpatialMachineTelemetryModel.activeProblems(sample)
-                val criticalCount = problems.count { it.severity == persona.core.contracts.MachineProblemSeverity.Critical }
-                val warningCount = problems.count { it.severity == persona.core.contracts.MachineProblemSeverity.Warning }
-                GlanceComputer(
-                    id = m.id,
-                    name = m.displayName,
-                    online = m.online,
-                    cpuPercent = SpatialMachineTelemetryModel.cpuPercent(sample),
-                    memoryPercent = SpatialMachineTelemetryModel.memoryPercent(sample),
-                    diskPercent = SpatialMachineTelemetryModel.diskPercent(sample),
-                    tempCelsius = SpatialMachineTelemetryModel.tempCelsius(sample),
-                    loadAverage = SpatialMachineTelemetryModel.loadAverage(sample),
-                    sparkline = full?.let { SpatialMachineTelemetryModel.cpuSparklineValues(it.points, maxPoints = 18) }.orEmpty(),
-                    highestProblem = problems.firstOrNull()?.severity,
-                    problemCount = problems.size,
-                    criticalProblemCount = criticalCount,
-                    warningProblemCount = warningCount,
-                    todayTokens = full?.usage?.today?.total ?: 0L,
-                )
+        ): List<GlanceComputer> {
+            val deduplicated = LinkedHashMap<String, Machine>(machines.size)
+            for (machine in machines) {
+                deduplicated.putIfAbsent(machine.id, machine)
             }
+            return deduplicated.values
+                .sortedWith(compareBy<Machine>({ !it.online }, { it.displayName.lowercase() }))
+                .map { m ->
+                    val full = machineMetrics[m.id]?.takeIf { m.online }
+                    val sample = (full?.latest ?: machineLoads[m.id])?.takeIf { m.online }
+                    val problems = SpatialMachineTelemetryModel.activeProblems(sample)
+                    val criticalCount = problems.count { it.severity == persona.core.contracts.MachineProblemSeverity.Critical }
+                    val warningCount = problems.count { it.severity == persona.core.contracts.MachineProblemSeverity.Warning }
+                    GlanceComputer(
+                        id = m.id,
+                        name = m.displayName,
+                        online = m.online,
+                        cpuPercent = SpatialMachineTelemetryModel.cpuPercent(sample),
+                        memoryPercent = SpatialMachineTelemetryModel.memoryPercent(sample),
+                        diskPercent = SpatialMachineTelemetryModel.diskPercent(sample),
+                        tempCelsius = SpatialMachineTelemetryModel.tempCelsius(sample),
+                        loadAverage = SpatialMachineTelemetryModel.loadAverage(sample),
+                        sparkline = full?.let { SpatialMachineTelemetryModel.cpuSparklineValues(it.points, maxPoints = 18) }.orEmpty(),
+                        highestProblem = problems.firstOrNull()?.severity,
+                        problemCount = problems.size,
+                        criticalProblemCount = criticalCount,
+                        warningProblemCount = warningCount,
+                        todayTokens = full?.usage?.today?.total ?: 0L,
+                    )
+                }
+        }
     }
 }
 

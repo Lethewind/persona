@@ -1,4 +1,4 @@
-//go:build herdrlive && !windows
+//go:build herdrlive && !windows && (!node_shard || node_host)
 
 package node
 

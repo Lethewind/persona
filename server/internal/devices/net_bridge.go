@@ -414,11 +414,29 @@ func (d *Devices) netCutUnexposed(m *Machine, ports []int) {
 
 // netCutMachine cuts every live tunnel whose initiator or target is m with code.
 func (d *Devices) netCutMachine(m *Machine, code nodeproto.NetCode) {
+	_ = d.netCutMachinePeers(m, code)
+}
+
+// netCutMachinePeers cuts every live tunnel involving m with code and returns the distinct peer machines
+// on the other end of each cut tunnel (so callers can flush healthy peers without waiting on a revoked/blackholed m).
+func (d *Devices) netCutMachinePeers(m *Machine, code nodeproto.NetCode) []*Machine {
+	var peers []*Machine
+	seen := map[*Machine]bool{}
 	for _, tun := range d.net.snapshot() {
 		if tun.from == m || tun.to == m {
-			d.netCutTunnel(tun, code)
+			if d.netCutTunnel(tun, code) {
+				other := tun.to
+				if other == m {
+					other = tun.from
+				}
+				if other != nil && other != m && !seen[other] {
+					seen[other] = true
+					peers = append(peers, other)
+				}
+			}
 		}
 	}
+	return peers
 }
 
 // netCutAll cuts every live tunnel on this manager with code.
@@ -434,6 +452,8 @@ func (m *Machine) netOnDetach() {
 	switch {
 	case m.d.stopping.Load():
 		code = nodeproto.NetCutManagerRestart
+	case m.d.isMachineRevoked(m):
+		code = nodeproto.NetCutCredentialRevoked
 	case m.stopped() && m.d.machineByID(m.cfg.ID) == nil:
 		code = nodeproto.NetCutRemoved
 	}
@@ -545,9 +565,22 @@ func (d *Devices) netCredentialRevoked(tokenID string) {
 		}
 		return false
 	}
+	flush := map[*Machine]bool{}
 	for _, tun := range tunnels {
-		if hasRevokedLink(tun.from) || hasRevokedLink(tun.to) {
-			d.netCutTunnel(tun, nodeproto.NetCutCredentialRevoked)
+		fromRev := hasRevokedLink(tun.from)
+		toRev := hasRevokedLink(tun.to)
+		if fromRev || toRev {
+			if d.netCutTunnel(tun, nodeproto.NetCutCredentialRevoked) {
+				if fromRev {
+					flush[tun.from] = true
+				}
+				if toRev {
+					flush[tun.to] = true
+				}
+			}
 		}
+	}
+	for m := range flush {
+		m.waitBulkNotes(netFlushWait)
 	}
 }

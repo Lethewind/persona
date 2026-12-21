@@ -101,6 +101,8 @@ func TestExternalSourceToolsManageBindingsAndCompareApprovedState(t *testing.T) 
 	s, store := externalSourceHTTPFixture(t)
 	ctx := t.Context()
 	setSettings(t, s, func(cfg *Settings) { cfg.Main = "main" })
+	// main is listed, so each card is the prepared approval whose stale Allow answers 410 (#35410), not a one-shot ask.
+	s.hub.(*fakeHub).setSessions("server", proto.Session{MachineID: "server", SessionID: "main", Assistant: true})
 	call := func(name, args string) proto.ToolResult {
 		return s.mcpCall(ctx, "server", "main", name, json.RawMessage(args), true)
 	}

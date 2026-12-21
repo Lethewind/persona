@@ -235,10 +235,6 @@ type askDeadline = askround.Deadline
 // askDeadlineArgs are ask_user's deadline arguments.
 type askDeadlineArgs = askround.DeadlineArgs
 
-// askRecommend and keepAskDecision live with the deadline arguments in askround.
-var askRecommend = askround.Recommend
-var keepAskDecision = askround.KeepDecision
-
 var askDeadlineOf = askround.DeadlineOf
 
 // askTodoDeadlineDue: question a's to-do is past its deadline, unanswered and not handled yet, or its default was
@@ -451,7 +447,3 @@ func (s *Service) askExpiredResult(ctx context.Context, ix proto.Interaction, t 
 }
 
 var maxTime = askround.MaxTime
-
-// markRecommended notes on each question's recommended option that it is the recommendation and what its deadline
-// does, in the owner's language, so the card says it (the label, which is the answer, is untouched).
-var markRecommended = askround.MarkRecommended

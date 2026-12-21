@@ -47,7 +47,7 @@ func clearTestFixture(t *testing.T, status string, announced bool) (*Service, *d
 		{SessionID: "side-chat", Assistant: true, Cwd: "/home/u/.persona/assistant", Agent: "codex", Launcher: "codex", Status: proto.StatusIdle},
 		{SessionID: "empty-chat", Assistant: true, Cwd: "/home/u/.persona/assistant", Agent: "codex", Launcher: "codex", Model: "test-model", Status: proto.StatusIdle},
 	})
-	s.devs = &logicalDevices{Devices: devices, s: s}
+	s.devs = logicalTestDevices(devices, s)
 	node.call = func(method string, raw json.RawMessage) (any, error) {
 		var p struct {
 			Session string `json:"session_id"`
@@ -1244,7 +1244,7 @@ func TestDirectionClearFallbackNoticeLanguagesAndSecrets(t *testing.T) {
 		}
 		c, _ := r.d.LogicalConversation(ctx, "server", "lead-chat")
 		op := &db.ConversationSwitch{OperationID: "lost-intent", Phase: "rejected", Error: clearNotLoggedIn, Request: json.RawMessage(`{}`)}
-		if out, err := r.s.directionClearReceipt(ctx, r.d, c, op, assistantwire.DirectionClearResponse{OperationID: "lost-intent"}); err != nil || out.Code != clearNotLoggedIn || out.Launcher != "" {
+		if out, err := r.s.logicalHistory().DirectionClearReceipt(ctx, r.d, c, op, assistantwire.DirectionClearResponse{OperationID: "lost-intent"}); err != nil || out.Code != clearNotLoggedIn || out.Launcher != "" {
 			t.Fatalf("receipt of a refusal without its intent: %+v %v", out, err)
 		}
 	})

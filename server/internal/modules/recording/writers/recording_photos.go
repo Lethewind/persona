@@ -734,7 +734,7 @@ func fromAlgoMinuteActions(in []materialalgo.Action) []MinutesAction {
 func toAlgoDropMinutes(m *Minutes) *materialalgo.Minutes {
 	return &materialalgo.Minutes{
 		Points:    toAlgoMinutePoints(m.Points),
-		Decisions: toAlgoMinuteItems(m.Decisions),
+		Decisions: toAlgoMinutePoints(m.Decisions),
 		Actions:   toAlgoMinuteActions(m.Actions),
 		Open:      toAlgoMinuteItems(m.Open),
 		Overview:  toExtOverview(m.Overview),
@@ -744,7 +744,7 @@ func toAlgoDropMinutes(m *Minutes) *materialalgo.Minutes {
 
 func fromAlgoDropMinutes(am *materialalgo.Minutes, m *Minutes) {
 	m.Points = fromAlgoMinutePoints(am.Points)
-	m.Decisions = fromAlgoMinuteItems(am.Decisions)
+	m.Decisions = fromAlgoMinutePoints(am.Decisions)
 	m.Actions = fromAlgoMinuteActions(am.Actions)
 	m.Open = fromAlgoMinuteItems(am.Open)
 	m.Overview = fromExtOverview(am.Overview)

@@ -1,15 +1,12 @@
 package node
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"encoding/json"
-	"io"
 	"os"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -76,58 +73,13 @@ func (n *Node) setModelRestore(s *proto.Session, path string, m quickMeta) {
 	s.ModelRestore = &proto.ModelRestore{State: proto.ModelRestoreNextStart, To: mark.to, At: mark.at.UTC()}
 }
 
-// replyAfter: a real reply was written after the mark (or the file was rewritten, or too much to look through).
-// Advances mark.scanned over whole lines it has looked at.
+// replyAfter delegates the line scan to modelswitch, advancing mark.scanned.
 func replyAfter(path string, mark *restoreMark) bool {
-	st, err := os.Stat(path)
-	if err != nil || st.Size() < mark.size {
-		return true
-	}
-	if st.Size()-mark.size > restoreReplyScan {
-		return true
-	}
-	if st.Size() == mark.scanned {
-		return false
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return true
-	}
-	defer f.Close()
-	r := bufio.NewReaderSize(io.NewSectionReader(f, mark.scanned, st.Size()-mark.scanned), 64<<10)
-	off := mark.scanned
-	for {
-		line, err := r.ReadBytes('\n')
-		if err != nil { // the last line still being written: looked at again on the next read
-			return false
-		}
-		off += int64(len(line))
-		mark.scanned = off
-		if isModelReply(line) {
-			return true
-		}
-	}
+	return modelswitch.ReplyAfter(path, mark.size, &mark.scanned)
 }
 
-// isModelReply: line is the main conversation's assistant line from a named model, not an API error line Claude Code
-// writes itself (its model is "<synthetic>", or it is marked isApiErrorMessage) nor a subagent's.
-func isModelReply(line []byte) bool {
-	if !bytes.Contains(line, []byte(`"assistant"`)) {
-		return false
-	}
-	var e struct {
-		Type              string `json:"type"`
-		IsSidechain       bool   `json:"isSidechain"`
-		IsAPIErrorMessage bool   `json:"isApiErrorMessage"`
-		Message           *struct {
-			Model string `json:"model"`
-		} `json:"message"`
-	}
-	if json.Unmarshal(line, &e) != nil || e.Type != "assistant" || e.IsSidechain || e.IsAPIErrorMessage || e.Message == nil {
-		return false
-	}
-	return e.Message.Model != "" && e.Message.Model != "<synthetic>"
-}
+// isModelReply delegates to the leaf transcript-line classifier.
+func isModelReply(line []byte) bool { return modelswitch.IsModelReply(line) }
 
 // hookFlights counts each session's hook calls in progress (handleHook): a permission, question or plan card, or any
 // other hook Claude Code waits on, means its process is not idle, whatever its turn state says.
@@ -275,18 +227,9 @@ func (n *Node) restoreModel(ctx context.Context, id string) (map[string]any, err
 	return map[string]any{"restore": proto.ModelRestoreNextStart, "restore_to": exec.Model, "closed": p != nil}, nil
 }
 
-func errRestoreBusy() error {
-	return refusal(restoreBusy, "这个对话正在工作（这一轮、后台任务、压缩或等你回答的卡片还没结束），没有关闭任何东西；结束后再试", nil)
-}
+func errRestoreBusy() error { return modelswitch.ErrRestoreBusy() }
 
-// fallbackToRestore: m says the session runs on a refusal fallback. A transcript still being read in the background
-// is not taken for "no fallback".
+// fallbackToRestore classifies the quickMeta snapshot via the leaf rule.
 func fallbackToRestore(m quickMeta) error {
-	if m.modelFallback == nil && m.bgWait {
-		return refusal(restoreUnknown, "这个会话的记录还没读完，Persona 说不准它现在用哪个模型，所以没有关闭任何东西；稍后再试", nil)
-	}
-	if m.modelFallback == nil {
-		return refusal(restoreNothing, "这个会话没有在用拒绝后自动换的模型，不用恢复", nil)
-	}
-	return nil
+	return modelswitch.FallbackError(m.modelFallback, m.bgWait)
 }

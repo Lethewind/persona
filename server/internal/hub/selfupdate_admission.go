@@ -55,8 +55,8 @@ func claimEdgeRollback(dir string, build int64, controlled bool) error {
 }
 
 // AdmitDirectSwitch protects an operator using a new CLI against an Edge started by an older build.
-func AdmitDirectSwitch(ctx context.Context, binary string) error {
-	return updateprogram.AdmitDirectSwitch(ctx, binary)
+func AdmitDirectSwitch(ctx context.Context, binary string, allowClientIncompat bool) error {
+	return updateprogram.AdmitDirectSwitch(ctx, binary, allowClientIncompat)
 }
 
 // admitUpdate is shared by scheduled, HTTP and final switch admission. Recovery details on disk are private. Only

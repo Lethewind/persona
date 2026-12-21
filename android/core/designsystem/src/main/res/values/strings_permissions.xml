@@ -1,0 +1,33 @@
+<resources>
+    <string name="designsystem_perm_mode_default">Ask per request</string>
+    <string name="designsystem_perm_mode_auto">Auto</string>
+    <string name="designsystem_perm_mode_bypass">Full access</string>
+    <string name="designsystem_perm_mode_accept_edits">Accept edits</string>
+    <string name="designsystem_perm_mode_plan">Plan only</string>
+    <string name="designsystem_perm_desc_default">Follows the Agent\'s built-in mode and asks before risky actions.</string>
+    <string name="designsystem_perm_desc_auto">Follows the Agent\'s built-in automatic approval mode.</string>
+    <string name="designsystem_perm_desc_bypass">Follows the Agent\'s built-in full-access mode without asking.</string>
+    <string name="designsystem_perm_desc_accept_edits">Follows the Agent\'s built-in mode and accepts file edits automatically.</string>
+    <string name="designsystem_perm_desc_plan">Read-only planning mode. No files are edited.</string>
+    <string name="designsystem_perm_desc_unknown">Follows the Agent\'s built-in permission mode: %1$s.</string>
+    <string name="designsystem_perm_source_agent_default">From “Agent default permission”</string>
+    <string name="designsystem_perm_source_role">From role permission</string>
+    <string name="designsystem_perm_source_task">From task override</string>
+    <string name="designsystem_perm_source_model_config">From model configuration</string>
+    <string name="designsystem_perm_source_safety_boundary">Limited by read-only safety boundary</string>
+    <string name="designsystem_perm_source_launcher_default">From Agent runtime default</string>
+    <string name="designsystem_perm_source_named">From “%1$s”</string>
+    <string name="designsystem_perm_tool_permission">Tool permission</string>
+    <string name="designsystem_perm_role_label">Role</string>
+    <string name="designsystem_perm_runtime_label">Runtime</string>
+    <string name="designsystem_perm_workspace_label">Workspace</string>
+    <string name="designsystem_perm_adjust_once">Adjust once</string>
+    <string name="designsystem_perm_adjust_done">Done</string>
+    <string name="designsystem_perm_adjusted_once">Adjusted for this task only</string>
+    <string name="designsystem_perm_use_default_once">Use Ask per request for this task</string>
+    <string name="designsystem_perm_reason_readonly">This task is read-only and cannot switch to a writable permission mode.</string>
+    <string name="designsystem_perm_reason_unsupported">This runtime does not support the requested permission mode.</string>
+    <string name="designsystem_perm_reason_blocked_dependency">Blocked because a prerequisite task is not ready.</string>
+    <string name="designsystem_perm_reason_generic">Blocked by permission check: %1$s</string>
+    <string name="designsystem_perm_changed_notice">Permissions changed. Review the updated settings and confirm again.</string>
+</resources>

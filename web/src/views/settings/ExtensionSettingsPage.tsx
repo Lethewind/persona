@@ -37,8 +37,11 @@ export function Updates({ d, manager, busy, market, canCheck, automatic, reason,
   const [checkError, setCheckError] = useState("");
   const [checked, setChecked] = useState(false);
   const [candidate, setCandidate] = useState<CatalogItem | null>(null);
+  const [missing, setMissing] = useState(false);
   const [globalAuto, setGlobalAuto] = useState<boolean | null>(null);
-  useEffect(() => { setCandidate(null); setChecked(false); }, [d.version]);
+  useEffect(() => { setCandidate(null); setChecked(false); setMissing(false); }, [d.version]);
+  // Its market dropped it and the official market carries it: the hub offers that version for confirmation (#36381).
+  const moved = !!d.upgrade?.moved_from;
   useEffect(() => {
     if (!automatic) return;
     let live = true;
@@ -51,13 +54,19 @@ export function Updates({ d, manager, busy, market, canCheck, automatic, reason,
     setChecking(true);
     setCheckError("");
     setChecked(false);
+    setMissing(false);
     try {
       const catalog = await getCatalog(undefined, market, true, manager);
       const source = catalog.markets.find((m) => m.id === market);
       if (!source || source.error) throw new Error(t("settings-extensions.market_unavailable"));
       // A renamed extension is in its market under its new ID (#2511).
       const item = catalog.extensions.find((e) => e.market === market && e.id === d.id) ?? catalog.extensions.find((e) => e.market === market && e.rename_from === d.id);
-      if (!item) throw new Error(t("settings-extensions.market_extension_missing"));
+      if (!item) {
+        // The details read again say whether it moved to the official market (`moved_from`), which the market's list cannot.
+        await onChecked();
+        setMissing(true);
+        return;
+      }
       await onChecked();
       setCandidate(item);
       setChecked(true);
@@ -88,7 +97,8 @@ export function Updates({ d, manager, busy, market, canCheck, automatic, reason,
   const note = d.upgrade_note ? upgradeNote(d.upgrade_note) : null;
   const paused = d.auto_upgrade_paused;
   // A reason already in Update status's row stays there: the auto-upgrade row adds one only when it has its own.
-  const footer = !automatic ? (canCheck ? reason : null) : paused === "market_removed" ? t("settings-extensions.market_removed") : paused ? t("settings-extensions.upgrade_paused_footer") : t("settings-extensions.upgrade_footer");
+  const footer = !automatic ? (canCheck ? reason : null) : paused === "market_removed" ? t("settings-extensions.market_removed") : paused ? t("settings-extensions.upgrade_paused_footer")
+    : moved ? t("settings-extensions.upgrade_moved_footer") : t("settings-extensions.upgrade_footer");
   const autoNote = globalAuto === false ? t("settings-extensions.global_upgrade_off") : footer;
   const descriptionId = useId();
   return (
@@ -96,7 +106,7 @@ export function Updates({ d, manager, busy, market, canCheck, automatic, reason,
       <Row label={t("settings-extensions.update_status")} hint={!canCheck ? reason : u ? upgradeDetail(u) : checked && candidate?.upgradable === false ? t("settings-extensions.up_to_date") : t("settings-extensions.check_updates_hint")} wrapHint>
         <Button tone="secondary" icon="retry" busy={checking} disabled={busy || !canCheck} onClick={() => void check()}>{t("settings-extensions.check_updates")}</Button>
       </Row>
-      {checkError && <SettingsHint alert>{checkError}</SettingsHint>}
+      {(checkError || (missing && !moved)) && <SettingsHint alert>{checkError || t("settings-extensions.market_extension_missing")}</SettingsHint>}
       {u && (
         <Row label={t("settings-extensions.new_version", { version: u.to })} hint={upgradeDetail(u)} wrapHint>
           {action && <Button tone="secondary" disabled={busy || checking || !canCheck} onClick={() => onUpgrade(u.market, u.rename_to || u.id)}>{action}</Button>}

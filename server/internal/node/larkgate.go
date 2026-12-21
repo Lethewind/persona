@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -17,11 +16,11 @@ import (
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/larkgate"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
 	"github.com/nwverse/persona/server/internal/node/secgate/cmdrules"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/shellcmd"
 	"github.com/nwverse/persona/server/internal/voicelint"
 	"github.com/nwverse/persona/server/internal/writeboundary"
 )
@@ -95,6 +94,18 @@ func (n *Node) larkCheck(ctx context.Context, session, cwd, command string, ix p
 }
 
 func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command string, ix proto.Interaction) (larkCheckOutcome, error) {
+	out, err := n.larkCheckOutcomeCore(ctx, session, cwd, command, ix)
+	if err != nil || out.decision == "deny" || out.card.Kind == proto.LarkThroughCard {
+		return out, err
+	}
+	mode, _ := n.modesOf(session)
+	if tout, handled, terr := n.taintPivotOutcome(ctx, session, cwd, command, mode, ix); handled || terr != nil {
+		return tout, terr
+	}
+	return out, nil
+}
+
+func (n *Node) larkCheckOutcomeCore(ctx context.Context, session, cwd, command string, ix proto.Interaction) (larkCheckOutcome, error) {
 	// Cwd on the eventual card may be normalized to the conversation's display
 	// directory. Keep the actual execution directory separately for the
 	// manager's exact-call continuation fingerprint.
@@ -109,7 +120,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	inSpace := n.gates().spaceSession(session) || identity.InSpace(cwd)
 	remote := n.isRemoteRuntimeSession(session)
 	guest, _, _, _, _ := n.guestSessionInfo(session, cwd)
-	confirmWrites := inSpace || remote || guest
+	confirmWrites := inSpace || remote || guest || n.taintEnforcesSession(session)
 	mode, _ := n.modesOf(session)
 	bypassAssistant := !confirmWrites && mode == proto.ModeBypass && n.isAssistantSession(session)
 	origin, launchCwd := n.assistantOriginCwd(session)
@@ -314,6 +325,9 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 			}, nil
 		}
 	}
+	if reason := larkgate.ScriptedQueryDenial(command, v, cfg, write, bypass || remote || guest || origin == originInbox, i18n.From(ctx)); reason != "" {
+		return larkCheckOutcome{decision: "deny", reason: reason}, nil
+	}
 	// This exception is deliberately default-only. Check it before both the mixed-command and ordinary read paths:
 	// plan and bypass retain their normal permission flow even when every filter is already known to classifyLark.
 	if origin == originInbox && safe && len(v.Calls) == 1 && launchCwd != "" &&
@@ -364,7 +378,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 			ix.OutwardWrite = wholeCommandOutwardWrite(cfg.Gates, v, write, title)
 			ix.MessagePreview = n.larkMessagePreviewForVerdict(ctx, cfg, v)
 			describeLarkDownloadApproval(&ix, cfg.Gates, v, command, write, i18n.From(ctx))
-			if familyScope {
+			if familyScope && !confirmWrites {
 				ix.FamilyKeys = larkFamilyKeys(v.Calls, staticBound)
 			}
 			out, err := n.confirmLark(ctx, session, ix, nil, confirmWrites, cfg.OutboundVoiceGate == proto.OutboundVoiceGateModeStrict, title)
@@ -466,7 +480,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	}
 	// Coarse binary-plus-domain grants persist across conversations. The helper drops every message-send
 	// call and returns nil for a card that mixes one in, so a family can never cover a send.
-	if familyScope {
+	if familyScope && !confirmWrites {
 		ix.FamilyKeys = larkFamilyKeys(ask, staticBound)
 	}
 	ix.OutwardWrite = slices.ContainsFunc(ask, func(c larkCall) bool { return larkCallOutwardWrite(cfg.Gates, c) })
@@ -570,29 +584,7 @@ func canRelaxNonGatedBypassScript(
 	origin string,
 	gateWriteFound, boundary bool,
 ) bool {
-	if !policy.RelaxNonGatedBypassScripts || !bypass || origin == originInbox {
-		return false
-	}
-	if v.Deny != "" || gateWriteFound || boundary || v.CliWrite || len(v.Unread) > 0 {
-		return false
-	}
-	if len(v.Calls) > 0 && v.ExecutableEnv {
-		return false
-	}
-	for _, c := range v.Calls {
-		if c.Unverified || !larkCallRead(cfg.Gates, c) || larkDecision(cfg, c) != "allow" || !larkCallCanBypass(cfg.Gates, c) {
-			return false
-		}
-	}
-	if v.Unparsed {
-		return !textMentionsGateOrCLI(cfg.Gates, rawCommand) &&
-			!textMentionsGateOrCLI(cfg.Gates, analysisCommand)
-	}
-	if len(v.Calls) == 0 {
-		return !textMentionsGateOrCLI(cfg.Gates, rawCommand) &&
-			!textMentionsGateOrCLI(cfg.Gates, analysisCommand)
-	}
-	return !v.NonCallMentionsGateOrCLI && !strippedHeredocsMentionGateOrCLI(rawCommand, cfg.Gates)
+	return larkgate.CanRelaxNonGatedBypassScript(policy, cfg, v, rawCommand, analysisCommand, bypass, origin, gateWriteFound, boundary)
 }
 
 func (n *Node) grantGateCalls(snapshot execpolicy.Snapshot, cfg proto.AssistantLark, session string, calls []larkCall, through proto.LarkLetThrough) {
@@ -607,32 +599,12 @@ func (n *Node) grantGateCalls(snapshot execpolicy.Snapshot, cfg proto.AssistantL
 }
 
 // larkKnownWrite is display-routing metadata, not the execution gate's
-// conservative "not known to be a read" classification. Unknown CLI risk and a
-// variable HTTP method still require confirmation, but never opt into the
-// write-only owner routes.
-func larkKnownWrite(c larkCall) bool {
-	if c.CLI && c.Method == "CLI" {
-		if c.Risk == "write" || c.Risk == "high-risk-write" {
-			return true
-		}
-		if c.Risk != "" {
-			return false
-		}
-		// Risk discovery can be unavailable. Only an exact registered command
-		// path is a fallback; a verb-like suffix on an unknown command is not
-		// evidence that the operation is a known write.
-		return larkCLIKnownWrites[strings.Trim(c.Path, "/")]
-	}
-	switch strings.ToUpper(c.Method) {
-	case "POST", "PUT", "PATCH", "DELETE":
-		return true
-	default:
-		return false
-	}
-}
+// conservative "not known to be a read" classification. The rule lives with the
+// engine in internal/larkgate (W10-1d2).
+func larkKnownWrite(c larkCall) bool { return larkgate.LarkKnownWrite(c) }
 
 var (
-	larkCLIKnownWrites     = map[string]bool{"im/+messages-send": true, "im/+messages-reply": true}
+	larkCLIKnownWrites     = larkgate.LarkCLIKnownWrites
 	gateLiteralWriteMethod = lazyre.New(`(?i)(POST|PUT|PATCH|DELETE)\b`)
 )
 
@@ -643,103 +615,29 @@ func gateWrite(gates []proto.CommandGate, command string) (proto.CommandGate, bo
 }
 
 func gateWriteDepth(gates []proto.CommandGate, command string, depth int) (proto.CommandGate, bool, bool) {
-	if depth < 16 {
-		if segments, ok := shellcmd.Split(command); ok {
-			for _, segment := range segments {
-				words := segment.Words
-				for len(words) > 0 && isAssignment(words[0]) {
-					words = words[1:]
-				}
-				words, parsed := unwrapCommand(words)
-				if !parsed {
-					continue
-				}
-				script := ""
-				if i := shellScriptIndex(words); i >= 0 {
-					script = words[i]
-				}
-				if len(words) > 0 && words[0] == "eval" {
-					script = strings.Join(words[1:], " ")
-				}
-				if script != "" {
-					if g, write, known := gateWriteDepth(gates, script, depth+1); write {
-						return g, true, known
-					}
-				}
-			}
-		}
-	}
-	for _, g := range gates {
-		var names []string
-		if g.Command != "" {
-			names = append(names, regexp.QuoteMeta(g.Command))
-		}
-		if g.Script != "" {
-			names = append(names, `\S*/`+regexp.QuoteMeta(path.Base(g.Script)))
-		}
-		if len(names) == 0 {
-			continue
-		}
-		matches := gateWriteRe(strings.Join(names, "|")).FindAllString(command, -1)
-		if len(matches) == 0 {
-			continue
-		}
-		known := slices.ContainsFunc(matches, gateLiteralWriteMethod.MatchString)
-		return g, true, known
-	}
-	return proto.CommandGate{}, false, false
+	return larkgate.GateWriteDepth(gates, command, depth)
 }
 
 // gateWriteRes caches gateWrite's regexp by its alternation of names: gates come from config, so there are few.
 var gateWriteRes sync.Map // string -> *regexp.Regexp
 
 // gateWriteRe matches one of names (an alternation of quoted names) called with a write method.
-func gateWriteRe(names string) *regexp.Regexp {
-	if re, ok := gateWriteRes.Load(names); ok {
-		return re.(*regexp.Regexp)
-	}
-	re := regexp.MustCompile("(?i)(^|[\\s;&|(`])(" + names + ")\\s+((POST|PUT|PATCH|DELETE)\\b|\"?\\$)")
-	gateWriteRes.Store(names, re)
-	return re
-}
+func gateWriteRe(names string) *regexp.Regexp { return larkgate.GateWriteRe(names) }
 
 // callTitle is what the phone card names as the place a call acts on.
-func callTitle(gates []proto.CommandGate, c larkCall) string {
-	if c.Gate >= 0 && c.Gate < len(gates) && gates[c.Gate].Title != "" {
-		return gates[c.Gate].Title
-	}
-	if r := larkGateRules(); r != nil {
-		return r.DefaultTitle()
-	}
-	return ""
-}
+func callTitle(gates []proto.CommandGate, c larkCall) string { return larkgate.CallTitle(gates, c) }
 
 // wholeCommandReads checks the calls the gate identified for outward-write routing. The card's display risk
 // separately accounts for parts of the whole command the gate could not classify.
 func wholeCommandReads(gates []proto.CommandGate, v larkVerdict, write bool) bool {
-	if write || v.CliWrite || v.Dynamic || len(v.Calls) == 0 {
-		return false
-	}
-	return !slices.ContainsFunc(v.Calls, func(c larkCall) bool { return !larkCallRead(gates, c) || !larkBypassSafe(c) })
+	return larkgate.WholeCommandReads(gates, v, write)
 }
 
 // wholeCommandTitle is what a whole-command card names as the place the command acts on, from what the command
 // shows: the gate it writes through (g, write: gateWrite's), lark-cli named in it, or a gate call read off it. ""
 // when it shows none of them: the card names no service then (#4890).
 func wholeCommandTitle(gates []proto.CommandGate, v larkVerdict, command string, g proto.CommandGate, write bool) string {
-	if write {
-		return g.Title
-	}
-	if v.CliWrite || larkCLINamed.MatchString(command) || slices.ContainsFunc(v.Calls, func(c larkCall) bool { return c.CLI }) {
-		return callTitle(gates, larkCall{Gate: -1})
-	}
-	if len(v.Calls) > 0 {
-		return callTitle(gates, v.Calls[0])
-	}
-	if len(v.Unread) > 0 {
-		return callTitle(gates, larkCall{Gate: v.Unread[0]})
-	}
-	return ""
+	return larkgate.WholeCommandTitle(gates, v, command, g, write)
 }
 
 // confirmLark asks the phone after larkCheck has applied the permission mode and action classification.
@@ -748,6 +646,9 @@ func wholeCommandTitle(gates []proto.CommandGate, v larkVerdict, command string,
 // When it allows, card is how: the card, with who answered it, or that "Always allow" covered it (the manager's
 // answer says it kept one).
 func (n *Node) confirmLark(ctx context.Context, session string, ix proto.Interaction, ask []larkCall, confirmWrites, voiceGateStrict bool, title string) (larkCheckOutcome, error) {
+	if confirmWrites {
+		ix.AlwaysKeys, ix.FamilyKeys = nil, nil
+	}
 	if ix.ID == "" { // a gated tool's card has none yet: the ledger names the card by it
 		ix.ID = "ix_" + randHex(6)
 	}
@@ -826,20 +727,7 @@ func (n *Node) confirmLark(ctx context.Context, session string, ix proto.Interac
 }
 
 func larkCallHasVoiceHardBlocks(cfg proto.AssistantLark, c larkCall) bool {
-	if cfg.OutboundVoiceGate != proto.OutboundVoiceGateModeStrict {
-		return false
-	}
-	if c.CLI || c.Gate < 0 || c.Gate >= len(cfg.Gates) || cfg.Gates[c.Gate].Auth == nil || c.RelFile || c.FileBody || c.DataInQuery || c.QueryUnknown {
-		return false
-	}
-	if kind, _, _ := larkMessageTarget(c); kind == "" {
-		return false
-	}
-	_, text, ok := editableTextFields(c.Body)
-	if !ok || strings.TrimSpace(text) == "" {
-		return false
-	}
-	return len(voicelint.LintMessage(text, voicelint.WithHardBlocksOnly()).HardBlocks) > 0
+	return larkgate.LarkCallHasVoiceHardBlocks(cfg, c)
 }
 
 func preToolDecision(decision, reason string) any {

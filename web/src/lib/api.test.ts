@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../i18n";
 import {
-  api, apiBlob, ApiError, CLIENT_FEATURES, CLIENT_PROTOCOL, clientCompatRefusal, errorText, isTransient,
-  isWriteBlockedByCompat, MIN_HUB_PROTOCOL, resetClientCompatRefusal,
+  api, apiBlob, ApiError, CLIENT_FEATURES, CLIENT_PROTOCOL, clientCompatRefusal, errorText, isAppTooOld, isTransient,
+  isWriteBlockedByCompat, MIN_HUB_PROTOCOL, noteClientCompatRefusal, resetClientCompatRefusal,
 } from "./api";
 import { isOfflineError } from "./feedback";
 import { sessionLoadError } from "./session-link";
@@ -121,7 +121,7 @@ describe("readable hub errors", () => {
     expect(MIN_HUB_PROTOCOL).toBe(1);
   });
 
-  it("latches HTTP 409 app_too_old, stops subsequent non-GET business writes, and preserves recovery and auth escape routes", async () => {
+  it("latches HTTP 409 app_too_old, stops subsequent business reads and writes, and preserves recovery and auth escape routes", async () => {
     const fetcher = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({
         code: "app_too_old",
@@ -129,29 +129,154 @@ describe("readable hub errors", () => {
         hub_protocol: 2,
         min_client_protocol: 3,
       }), { status: 409 }))
-      .mockImplementation(() => Promise.resolve(new Response("{}", { status: 200 })));
+      .mockImplementation((url: string) => Promise.resolve(new Response(
+        String(url).endsWith("/api/v1/auth/tokens") ? JSON.stringify({ current: "dev-1", tokens: [{ id: "dev-1" }] }) : "{}",
+        { status: 200 },
+      )));
     vi.stubGlobal("fetch", fetcher);
 
     const refusalErr = await api("/todos", { method: "POST", json: { title: "hello" }, token: "test-token" }).catch((e: unknown) => e);
     expect(refusalErr).toBeInstanceOf(ApiError);
     expect((refusalErr as ApiError).code).toBe("app_too_old");
     expect(errorText(refusalErr)).toBe(t("app.hub_updated_refresh"));
+    expect(isAppTooOld()).toBe(true);
     expect(isWriteBlockedByCompat()).toBe(true);
     expect(clientCompatRefusal()).toMatchObject({ code: "app_too_old", message: "Hub updated. Reload this page to continue." });
 
-    // New business writes fail locally without touching the network.
-    const blocked = await api("/sessions/m/s/messages", { method: "POST", json: { text: "draft" }, token: "test-token" }).catch((e: unknown) => e);
-    expect(blocked).toBeInstanceOf(ApiError);
-    expect((blocked as ApiError).status).toBe(409);
-    expect((blocked as ApiError).code).toBe("app_too_old");
+    // Subsequent business writes, reads, and binary reads fail locally without touching the network.
+    for (const callPromise of [
+      api("/sessions/m/s/messages", { method: "POST", json: { text: "draft" }, token: "test-token" }),
+      api("/navigation", { token: "test-token" }),
+      api("/inbox?folded=1", { token: "test-token" }),
+      api("/assistant/conversations/c1/feed", { token: "test-token", dedupe: false }),
+      apiBlob("/sessions/m/s/items/i1/image", { token: "test-token" }),
+      api("/hub/update", { method: "POST", json: { target: "latest" }, token: "test-token" }),
+      api("/hub/update/cancel", { method: "POST", token: "test-token" }),
+      api("/hub/update/settings", { method: "PUT", json: { auto: true }, token: "test-token" }),
+      api("/hub/update/check/job-1", { token: "test-token" }),
+      api("/hub/update/backups/snap-1/apply/extra", { method: "POST", token: "test-token" }),
+    ]) {
+      const blocked = await callPromise.catch((e: unknown) => e);
+      expect(blocked).toBeInstanceOf(ApiError);
+      expect((blocked as ApiError).status).toBe(409);
+      expect((blocked as ApiError).code).toBe("app_too_old");
+    }
     expect(fetcher).toHaveBeenCalledTimes(1);
 
-    // Escape-hatch recovery and auth routes remain reachable while writes are blocked.
+    // Escape-hatch recovery and auth routes (reads, HEAD, writes, and self-token revoke) remain reachable.
+    // Revoking an unknown or foreign credential ID stays blocked locally during app_too_old.
+    const unverifiedDelete = await api("/auth/tokens/other-dev", { method: "DELETE", token: "test-token" }).catch((e: unknown) => e);
+    expect(unverifiedDelete).toBeInstanceOf(ApiError);
+    expect((unverifiedDelete as ApiError).code).toBe("app_too_old");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    await api("/health", { token: "test-token", dedupe: false });
+    await api("/health", { method: "HEAD", token: "test-token" });
+    await api("/auth/tokens", { token: "test-token", dedupe: false });
+    await api("/auth/tokens/dev-1", { method: "DELETE", token: "test-token" });
+    const foreignDelete = await api("/auth/tokens/other-dev", { method: "DELETE", token: "test-token" }).catch((e: unknown) => e);
+    expect(foreignDelete).toBeInstanceOf(ApiError);
+    expect((foreignDelete as ApiError).code).toBe("app_too_old");
+    await api("/auth/tokens", { method: "POST", json: {}, token: "test-token" });
+    await api("/auth/browser-login/start", { method: "POST", json: {}, token: "test-token" });
+    await api("/auth/browser-login/poll", { method: "POST", json: {}, token: "test-token" });
+    await api("/auth/browser-login/confirm", { method: "POST", json: {}, token: "test-token" });
+    await api("/auth/browser-login/approve", { method: "POST", json: {}, token: "test-token" });
+    await api("/hub/recovery", { token: "test-token", dedupe: false });
     await api("/hub/recovery/bundles/abc/inspect", { method: "POST", json: {}, token: "test-token" });
     await api("/hub/recovery/bundles/abc/verify", { method: "POST", json: {}, token: "test-token" });
+    await api("/hub/update", { token: "test-token", dedupe: false });
+    await api("/hub/update/history", { token: "test-token", dedupe: false });
+    await api("/hub/update/backup-scope?path=data", { token: "test-token", dedupe: false });
+    await api("/hub/update/backups", { token: "test-token", dedupe: false });
+    await api("/hub/update/backups/snap-1/entries?path=data", { token: "test-token", dedupe: false });
     await api("/hub/update/backups/snap-1/apply", { method: "POST", json: {}, token: "test-token" });
-    await api("/auth/tokens", { method: "POST", json: {}, token: "test-token" });
-    expect(fetcher).toHaveBeenCalledTimes(5);
+    await api("/app/android/latest", { token: "test-token", dedupe: false });
+    expect(fetcher).toHaveBeenCalledTimes(20);
+
+    // Real 409 metadata is preserved and hub_too_old cannot downgrade an active app_too_old latch.
+    expect((refusalErr as ApiError).body).toMatchObject({ min_client_protocol: 3, hub_protocol: 2 });
+    noteClientCompatRefusal("hub_too_old", "older hub");
+    expect(isAppTooOld()).toBe(true);
+    expect(clientCompatRefusal()?.code).toBe("app_too_old");
+
+    // Path traversal tricks cannot slip past the recovery allowlist.
+    for (const bypass of ["/hub/update/../todos", "/hub/recovery/../../inbox", "/auth/tokens/../sessions"]) {
+      const err = await api(bypass, { token: "test-token", dedupe: false }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).code).toBe("app_too_old");
+    }
+    expect(fetcher).toHaveBeenCalledTimes(20);
+  });
+
+  it("preserves AbortError instead of replacing it with app_too_old when an in-flight request is aborted", async () => {
+    const controller = new AbortController();
+    const fetcher = vi.fn().mockImplementation((_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+    }));
+    vi.stubGlobal("fetch", fetcher);
+
+    const p = api("/assistant", { token: "test-token", dedupe: false, signal: controller.signal }).catch((e: unknown) => e);
+    noteClientCompatRefusal("app_too_old", "Hub updated.");
+    controller.abort();
+    const err = await p;
+    expect(err).toBeInstanceOf(DOMException);
+    expect((err as DOMException).name).toBe("AbortError");
+  });
+
+  it("drops already-queued background reads and pending transient read retries once app_too_old latches", async () => {
+    const releases: (() => void)[] = [];
+    const fetcher = vi.fn().mockImplementation((url: string) => {
+      if (url.includes("/first") || url.includes("/second")) {
+        return new Promise<Response>((resolve) => {
+          releases.push(() => resolve(new Response(JSON.stringify({
+            code: "app_too_old",
+            error: "Hub updated.",
+            min_client_protocol: 3,
+          }), { status: 409 })));
+        });
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    // Fill the 2-slot background lane, then queue both a deduped GET and a non-deduped GET behind them.
+    const p1 = api("/first", { lane: "background", token: "test-token" }).catch((e: unknown) => e);
+    const p2 = api("/second", { lane: "background", token: "test-token" }).catch((e: unknown) => e);
+    const p3 = api("/third-queued", { lane: "background", token: "test-token" }).catch((e: unknown) => e);
+    const p4 = api("/fourth-queued", { lane: "background", dedupe: false, token: "test-token" }).catch((e: unknown) => e);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    // First completes with 409 app_too_old; queued reads must reject locally without calling fetch.
+    releases.shift()!();
+    releases.shift()!();
+    const [r1, r2, r3, r4] = await Promise.all([p1, p2, p3, p4]);
+    expect((r1 as ApiError).code).toBe("app_too_old");
+    expect((r2 as ApiError).code).toBe("app_too_old");
+    expect((r3 as ApiError).code).toBe("app_too_old");
+    expect((r4 as ApiError).code).toBe("app_too_old");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    // Also verify a pending transient retry halts if app_too_old latches during backoff.
+    resetClientCompatRefusal();
+    vi.stubEnv("MODE", "production");
+    vi.useFakeTimers();
+    try {
+      const retryFetcher = vi.fn().mockResolvedValueOnce(new Response("{}", { status: 503 }));
+      vi.stubGlobal("fetch", retryFetcher);
+      const retryPromise = api("/retrying", { token: "test-token", dedupe: false }).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(retryFetcher).toHaveBeenCalledTimes(1);
+      noteClientCompatRefusal("app_too_old", "Hub updated.");
+      await vi.advanceTimersByTimeAsync(10_000);
+      const retryErr = await retryPromise;
+      expect(retryErr).toBeInstanceOf(ApiError);
+      expect((retryErr as ApiError).code).toBe("app_too_old");
+      expect(retryFetcher).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("latches HTTP 409 hub_too_old with a readable message without blocking unrelated writes as app_too_old", async () => {

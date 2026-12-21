@@ -15,20 +15,11 @@ import (
 // stored failure text stay unchanged.
 var ErrMinutesUnusable = errors.New("no item of the answer cites a transcript line")
 
-// placedPoint is a point BuildMinutes kept with the answer topic it came from
+// placedPoint is a point or decision BuildMinutes kept with the answer topic it came from
 // (-1: outside topics), its bold places and the transcript line it cited (0
 // when it cited a photo).
 type placedPoint struct {
 	item   BuiltPoint
-	topic  int
-	strong []string
-	line   int
-}
-
-// placedItem is a decision BuildMinutes kept with its topic, bold places and
-// cited transcript line.
-type placedItem struct {
-	item   BuiltItem
 	topic  int
 	strong []string
 	line   int
@@ -155,7 +146,7 @@ func BuildMinutes(in BuildInput) (*Minutes, string, error) {
 	// bold places (StrongText). topic is the answer's topic it came in, -1
 	// outside topics.
 	var points []placedPoint
-	var decisions []placedItem
+	var decisions []placedPoint
 	point := func(x Point, topic int) {
 		if t, strong := StrongText(x.Text, MinutesTextRunes); t != "" {
 			if sec, photo, artifact, ok := line(x.Line, x.Photo, x.Artifact); ok && fresh("p", t) {
@@ -178,7 +169,7 @@ func BuildMinutes(in BuildInput) (*Minutes, string, error) {
 				if photo == 0 && at[x.Line] == sec && x.Line > 0 {
 					lineN = x.Line
 				}
-				decisions = append(decisions, placedItem{BuiltItem{Text: t, At: sec, Photo: photo, Artifact: artifact}, topic, strong, lineN})
+				decisions = append(decisions, placedPoint{BuiltPoint{Text: t, At: sec, Photo: photo, Artifact: artifact}, topic, strong, lineN})
 			}
 		}
 	}
@@ -222,13 +213,13 @@ func BuildMinutes(in BuildInput) (*Minutes, string, error) {
 		return nil, "", ErrMinutesUnusable
 	}
 	slices.SortStableFunc(points, func(x, y placedPoint) int { return cmp.Compare(x.item.At, y.item.At) })
-	slices.SortStableFunc(decisions, func(x, y placedItem) int { return cmp.Compare(x.item.At, y.item.At) })
+	slices.SortStableFunc(decisions, func(x, y placedPoint) int { return cmp.Compare(x.item.At, y.item.At) })
 	sort.SliceStable(m.Actions, func(i, j int) bool { return m.Actions[i].At < m.Actions[j].At })
 	sort.SliceStable(m.Open, func(i, j int) bool { return m.Open[i].At < m.Open[j].At })
-	points, decisions = capPlacedPoints(points), capPlacedItems(decisions)
+	points, decisions = capPlacedPoints(points), capPlacedPoints(decisions)
 	m.Actions, m.Open = capBuiltActions(m.Actions), capBuiltItems(m.Open)
 	m.Points = builtPoints(points)
-	m.Decisions = builtItems(decisions)
+	m.Decisions = builtPoints(decisions)
 	for i := range m.Actions {
 		m.Actions[i].ID = ActionID("a" + strconv.Itoa(i+1))
 	}
@@ -259,20 +250,11 @@ func BuildMinutes(in BuildInput) (*Minutes, string, error) {
 const MinutesTextRunes = 400
 
 func capPlacedPoints(s []placedPoint) []placedPoint { return SpreadN(s, MaxItems) }
-func capPlacedItems(s []placedItem) []placedItem    { return SpreadN(s, MaxItems) }
 func capBuiltActions(s []BuiltAction) []BuiltAction { return SpreadN(s, MaxItems) }
 func capBuiltItems(s []BuiltItem) []BuiltItem       { return SpreadN(s, MaxItems) }
 
 func builtPoints(list []placedPoint) []BuiltPoint {
 	var out []BuiltPoint
-	for _, p := range list {
-		out = append(out, p.item)
-	}
-	return out
-}
-
-func builtItems(list []placedItem) []BuiltItem {
-	var out []BuiltItem
 	for _, p := range list {
 		out = append(out, p.item)
 	}

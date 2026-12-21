@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"strings"
@@ -465,5 +466,134 @@ func TestRenderPNGNonZeroViewBoxOriginAlignsShapes(t *testing.T) {
 	// Top-left 12x12 window must be blue ink if the origin transform is right.
 	if n := darkPixels(img, image.Rect(2, 2, 14, 14)); n < 50 {
 		t.Fatalf("origin-offset rect not aligned to canvas corner, dark px=%d", n)
+	}
+}
+
+func TestApplyTextContrast(t *testing.T) {
+	ink := paletteInk
+	white := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	for _, tc := range []struct {
+		name string
+		fill shapeFill
+		text textOp
+		want color.NRGBA
+	}{
+		{name: "default ink on dark neutral fill becomes white",
+			fill: shapeFill{x: 0, y: 0, w: 100, h: 40, color: toneColorForTest("neutral"), opacity: 1},
+			text: textOp{x: 50, y: 20, color: ink}, want: white},
+		{name: "explicit neutral ink on dark fill still becomes white",
+			fill: shapeFill{x: 0, y: 0, w: 100, h: 40, color: toneColorForTest("danger"), opacity: 1},
+			text: textOp{x: 50, y: 20, color: ink}, want: white},
+		{name: "already white on dark fill unchanged",
+			fill: shapeFill{x: 0, y: 0, w: 100, h: 40, color: toneColorForTest("positive"), opacity: 1},
+			text: textOp{x: 50, y: 20, color: white}, want: white},
+		{name: "ink on light fill unchanged",
+			fill: shapeFill{x: 0, y: 0, w: 100, h: 40, color: color.NRGBA{R: 240, G: 240, B: 240, A: 255}, opacity: 1},
+			text: textOp{x: 50, y: 20, color: ink}, want: ink},
+		{name: "low opacity dark fill keeps ink",
+			fill: shapeFill{x: 0, y: 0, w: 100, h: 40, color: toneColorForTest("neutral"), opacity: 0.15},
+			text: textOp{x: 50, y: 20, color: ink}, want: ink},
+		{name: "transparent fill keeps ink",
+			fill: shapeFill{x: 0, y: 0, w: 100, h: 40, color: color.NRGBA{}, opacity: 1},
+			text: textOp{x: 50, y: 20, color: ink}, want: ink},
+		{name: "text outside shape unchanged",
+			fill: shapeFill{x: 0, y: 0, w: 100, h: 40, color: toneColorForTest("neutral"), opacity: 1},
+			text: textOp{x: 150, y: 60, color: ink}, want: ink},
+		{name: "smallest containing shape wins",
+			fill: shapeFill{x: 0, y: 0, w: 200, h: 100, color: toneColorForTest("neutral"), opacity: 1},
+			text: textOp{x: 50, y: 20, color: ink}, want: ink},
+		{name: "circle fill also triggers contrast",
+			fill: shapeFill{x: 50, y: 20, w: 20, circle: true, color: toneColorForTest("caution"), opacity: 1},
+			text: textOp{x: 50, y: 20, color: ink}, want: white},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fills := []shapeFill{tc.fill}
+			if tc.name == "smallest containing shape wins" {
+				fills = append(fills, shapeFill{x: 10, y: 5, w: 60, h: 30, color: color.NRGBA{R: 255, G: 255, B: 255, A: 255}, opacity: 1})
+			}
+			texts := []textOp{tc.text}
+			applyTextContrast(texts, fills)
+			if texts[0].color != tc.want {
+				t.Fatalf("color = %#v, want %#v", texts[0].color, tc.want)
+			}
+		})
+	}
+}
+
+func toneColorForTest(tone string) color.NRGBA {
+	c, ok := toneColor(tone)
+	if !ok {
+		panic(tone)
+	}
+	return c
+}
+
+// lightPixels counts near-white pixels, the signature of white text on a dark fill.
+func lightPixels(img image.Image, rect image.Rectangle) int {
+	count := 0
+	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		for x := rect.Min.X; x < rect.Max.X; x++ {
+			r, g, b, a := img.At(x, y).RGBA()
+			if a == 0 {
+				continue
+			}
+			lum := 0.299*float64(r>>8) + 0.587*float64(g>>8) + 0.114*float64(b>>8)
+			if lum > 230 {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+func TestRenderPNGTextOnDarkFillIsReadable(t *testing.T) {
+	font := FindFont()
+	if font == "" {
+		t.Skip("no CJK font on this host")
+	}
+	d := &wire.Component{Type: wire.ComponentDiagram, Alt: "contrast", ViewBox: []float64{0, 0, 100, 40}, DiagramNodes: []wire.DiagramNode{
+		{Kind: wire.DiagramNodeKindRect, X: fnum(0), Y: fnum(0), W: fnum(100), H: fnum(40), FillTone: ftone("neutral")},
+		{Kind: wire.DiagramNodeKindText, X: fnum(50), Y: fnum(24), Text: fstr("label"), TextAnchor: wire.DiagramTextAnchorMiddle, FillTone: ftone("neutral")},
+	}}
+	data, err := RenderPNG(d, Options{FontPath: font, TargetWidth: 500})
+	if err != nil {
+		t.Fatalf("RenderPNG: %v", err)
+	}
+	img := decodePNG(t, data)
+	// Interior away from the rect's own border: white glyphs must be present.
+	interior := image.Rect(30, 10, 470, 170)
+	if got := lightPixels(img, interior); got < 20 {
+		t.Fatalf("light glyph pixels on dark fill = %d, want >= 20", got)
+	}
+}
+
+func TestApplyTextContrastSkipsInvisibleShapes(t *testing.T) {
+	// A fully transparent shape (opacity 0, or inside an opacity-0 group) is not
+	// a background: the visible dark shape underneath still drives contrast.
+	fills := []shapeFill{
+		{x: 0, y: 0, w: 200, h: 100, color: toneColorForTest("neutral"), opacity: 1},
+		{x: 10, y: 5, w: 60, h: 30, color: toneColorForTest("neutral"), opacity: 0},
+	}
+	texts := []textOp{{x: 50, y: 20, color: paletteInk}}
+	applyTextContrast(texts, fills)
+	if texts[0].color != (color.NRGBA{R: 255, G: 255, B: 255, A: 255}) {
+		t.Fatalf("invisible small fill must not hide the dark shape: %#v", texts[0].color)
+	}
+}
+
+func TestApplyTextContrastEqualAreaUsesTopmostShape(t *testing.T) {
+	ink := paletteInk
+	dark := toneColorForTest("neutral")
+	light := color.NRGBA{R: 245, G: 245, B: 245, A: 255}
+	mk := func(c color.NRGBA) shapeFill { return shapeFill{x: 0, y: 0, w: 100, h: 40, color: c, opacity: 1} }
+	texts := []textOp{{x: 50, y: 20, color: ink}}
+	applyTextContrast(texts, []shapeFill{mk(dark), mk(light)})
+	if texts[0].color != ink {
+		t.Fatalf("topmost light fill should keep ink: %#v", texts[0].color)
+	}
+	texts = []textOp{{x: 50, y: 20, color: ink}}
+	applyTextContrast(texts, []shapeFill{mk(light), mk(dark)})
+	if texts[0].color != (color.NRGBA{R: 255, G: 255, B: 255, A: 255}) {
+		t.Fatalf("topmost dark fill should switch to white: %#v", texts[0].color)
 	}
 }

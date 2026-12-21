@@ -22,5 +22,6 @@
   "shell_env_unavailable": "助手无法设置可用命令，会话已停止。",
   "custom_rule_denied": "此命令被已配置的命令门禁规则阻止。",
   "custom_rule_confirm": "此命令命中已配置的命令门禁规则，需要你的批准后才能执行。",
-  "custom_rule_allowed": "已按配置的命令门禁规则放行。"
+  "custom_rule_allowed": "已按配置的命令门禁规则放行。",
+  "scripted_readonly_query": "不要用变量、命令替换、循环、内联脚本或未经允许的管道拼接 ol GET/HEAD 查询。请改写成一条直接执行的 `ol GET <字面路径>` 或 `ol HEAD <字面路径>`，把完整路径和查询参数全部写成字面量。需要计算时间或处理输出时请分开做，或只接 jq、head、grep 等只读过滤命令。"
 }

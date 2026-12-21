@@ -15,7 +15,8 @@ import { around, farFlight, fitView, fly, freeArea, FLY_MS, GLIDE_MS, inSight, r
 import { cubicPoints, grow, placeLabels, routeGraph, type Box, type RoutedLabel } from "../../lib/graph-route";
 import { toneOf, type UIAction, type UIItem, type UIGraphNode } from "../../lib/extension-ui";
 import { hue } from "../../lib/extension-ui-v6";
-import { linkHref, openLink, opensInApp } from "../../lib/links";
+import { openLink, opensInApp } from "../../lib/links";
+import { linkHref } from "../../lib/link-more";
 import { useLinkManager } from "../../lib/manager-choice";
 import { formatDuration } from "../../lib/turns";
 import { ownerContext } from "../../lib/extension-owner";

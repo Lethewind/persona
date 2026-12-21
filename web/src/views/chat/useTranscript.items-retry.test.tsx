@@ -238,6 +238,8 @@ describe("classifyItemsError", () => {
     expect(classifyItemsError(new ApiError(408, "Request Timeout", {}))).toEqual({ kind: "timeout", retryable: true });
     expect(classifyItemsError(new ApiError(500, "Internal", { code: "internal" }))).toEqual({ kind: "failed", retryable: true });
     expect(classifyItemsError(new ApiError(502, "Bad Gateway", {}))).toEqual({ kind: "failed", retryable: true });
+    // #35788: the hub refused the read while the computer is being updated.
+    expect(classifyItemsError(new ApiError(503, "This computer is updating Persona.", { code: "node_updating" }))).toEqual({ kind: "updating", retryable: true });
     expect(classifyItemsError(new ApiError(503, "Unavailable", {}))).toEqual({ kind: "failed", retryable: true });
     expect(classifyItemsError(new ApiError(429, "Rate limit", {}))).toEqual({ kind: "failed", retryable: true });
     expect(classifyItemsError(new HubUnreachableError(new TypeError("Failed to fetch")))).toEqual({ kind: "failed", retryable: true });

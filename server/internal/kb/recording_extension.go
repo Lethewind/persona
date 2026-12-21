@@ -45,9 +45,28 @@ func (e *Engine) PutExtensionRecording(w RecordingWrite, extension string, now t
 		return RecordingWriteResult{}, badRecording("id must be a UUID")
 	}
 	w.ID = recordingwire.ID(id)
+	key := strings.TrimSpace(w.IdempotencyKey)
+	if utf8.RuneCountInString(w.IdempotencyKey) > 256 {
+		return RecordingWriteResult{}, badRecording("idempotency_key exceeds 256 characters")
+	}
+	w.IdempotencyKey = ""
+	var keySum string
+	if key != "" {
+		keySum = fmt.Sprintf("%x", sha256.Sum256([]byte(key)))
+	}
+	w.Projects = slices.Clone(w.Projects)
 	segs, err := e.checkRecordingWrite(&w)
 	if err != nil {
 		return RecordingWriteResult{}, err
+	}
+	legacy := w
+	w.StartedAt, w.EndedAt = w.StartedAt.UTC(), w.EndedAt.UTC()
+	w.Title, w.Language = oneLine(w.Title), strings.TrimSpace(w.Language)
+	if w.Minutes != nil {
+		m := *w.Minutes
+		m.Title, m.Where = oneLine(m.Title), oneLine(m.Where)
+		m.Language, m.Markdown = strings.TrimSpace(m.Language), strings.TrimSpace(m.Markdown)
+		w.Minutes = &m
 	}
 	sum, err := recordingWriteSum(w)
 	if err != nil {
@@ -69,7 +88,16 @@ func (e *Engine) PutExtensionRecording(w RecordingWrite, extension string, now t
 	// A previously trimmed recording back within retention (or with forever text retention) must
 	// still restore its transcript when the extension replays the same write.
 	restoringTrimmed := exists && r.Trimmed() && hasTranscript && !pastRetention(w.StartedAt, now, e.RecordingDays())
-	if exists && r.Writer.Sum == sum && !restoringTrimmed {
+	same := exists && r.Writer.Sum == sum
+	if exists && !same && r.Writer.KeySum == "" {
+		// Older writers hashed the original time offsets and whitespace.
+		oldSum, err := recordingWriteSum(legacy)
+		same = err == nil && r.Writer.Sum == oldSum
+	}
+	if exists && !same && keySum != "" && r.Writer.KeySum == keySum {
+		return RecordingWriteResult{}, badRecording("idempotency_key reused with different content")
+	}
+	if same && !restoringTrimmed {
 		return RecordingWriteResult{ID: recordingwire.ID(id), Revision: r.Revision, Unchanged: true, MinutesVersion: r.MinutesVersion}, nil
 	}
 	if !exists {
@@ -80,8 +108,11 @@ func (e *Engine) PutExtensionRecording(w RecordingWrite, extension string, now t
 	if !w.EndedAt.IsZero() {
 		end := w.EndedAt.UTC()
 		r.EndedAt, r.Duration = &end, end.Sub(r.StartedAt).Seconds()
-	} else if n := len(segs); n > 0 {
-		r.Duration = segs[n-1].End
+	} else {
+		// Segments are ordered by start. An earlier segment can end last.
+		for _, sg := range segs {
+			r.Duration = max(r.Duration, sg.End)
+		}
 	}
 	r.Title, r.Language, r.Kind, r.Complete = oneLine(w.Title), strings.TrimSpace(w.Language), RecordingMeeting, true
 	r.Segments, r.Chars = len(segs), chars
@@ -113,7 +144,7 @@ func (e *Engine) PutExtensionRecording(w RecordingWrite, extension string, now t
 		}
 	}
 	r.Projects = addUnique(r.Projects, link...)
-	r.Writer = &recordingwire.RecordingWriter{By: by, Sum: sum, At: now.UTC()}
+	r.Writer = &recordingwire.RecordingWriter{By: by, KeySum: keySum, Sum: sum, At: now.UTC()}
 	r.Name = e.recordingName(r)
 	r.Updated = now.UTC()
 	var m *Minutes
@@ -238,8 +269,11 @@ func (e *Engine) extensionMinutes(r *Recording, in *recordingwire.RecordingWrite
 	if m.Title == "" {
 		m.Title = r.Name
 	}
-	m.When = fmt.Sprintf("%s – %s", start.Format("2006-01-02 15:04"), end.Format("15:04"))
-	if old, err := e.Store.ReadMinutes(string(r.ID)); err == nil {
+	m.When = r.DateOnly()
+	if m.When == "" {
+		m.When = fmt.Sprintf("%s – %s", start.Format("2006-01-02 15:04"), end.Format("15:04"))
+	}
+	if old, err := e.Store.storedMinutes(string(r.ID)); err == nil {
 		m.Version = max(m.Version, old.Version+1)
 		todos := map[string]string{} // an action the user made a to-do of keeps it
 		for _, a := range old.Actions {

@@ -40,6 +40,7 @@ type updatingNode struct {
 	busyCommit          bool
 	busySession         bool
 	sessionErr          error
+	incomplete          bool
 	background          bool
 	sessions            []proto.Session // when set, what sessions.list answers
 	updateBusy          *bool           // with sessions: the node's update_busy (nil leaves it out)
@@ -59,6 +60,9 @@ func (n *updatingNode) handle(_ context.Context, method string, params json.RawM
 	defer n.mu.Unlock()
 	switch method {
 	case "sessions.list":
+		if n.incomplete {
+			return map[string]any{"sessions": []proto.Session{}, "incomplete": true, "update_busy": false}, nil
+		}
 		if n.sessionErr != nil {
 			return nil, n.sessionErr
 		}
@@ -678,5 +682,69 @@ func TestLinkedDeployWaitsOnlyForWhatTheRestartCuts(t *testing.T) {
 				t.Fatalf("updated while busy: err=%v begin=%d", err, n.begin)
 			}
 		})
+	}
+}
+
+func TestIncompleteListNeverPermitsUpdate(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		_, m, n, _ := linkedDeployFixture(t, kindLink)
+		if own {
+			m.mu.Lock()
+			m.info.Capabilities = append(m.info.Capabilities, nodeproto.NodeUpdateIdle)
+			m.mu.Unlock()
+		}
+		n.mu.Lock()
+		n.incomplete = true
+		n.mu.Unlock()
+		if busy, err := m.nodeUpdateBusy(t.Context(), false); !busy && err == nil {
+			t.Errorf("incomplete node reply allowed commit (own=%t)", own)
+		}
+		if busy, _, err := m.stdioRestartHolders(t.Context()); !busy && err == nil {
+			t.Errorf("incomplete node reply allowed restart (own=%t)", own)
+		}
+		n.mu.Lock()
+		n.incomplete = false
+		n.mu.Unlock()
+		if busy, err := m.nodeUpdateBusy(t.Context(), false); busy || err != nil {
+			t.Errorf("fresh, empty response did not recover: %t %v", busy, err)
+		}
+	}
+}
+
+func TestUpdateUnrecognizedRowBlocksEvenNodeIdleReply(t *testing.T) {
+	for _, row := range []proto.Session{
+		{SessionID: "s", Status: "future-status", State: proto.StateIdle},
+		{SessionID: "s", Status: proto.StatusIdle, State: "future-state"},
+		{SessionID: "s", Status: proto.StatusUnknown, State: proto.StateIdle},
+		{SessionID: "s", Status: proto.StatusIdle, State: proto.StateUnknown},
+		{SessionID: "s"},
+	} {
+		_, m, n, _ := linkedDeployFixture(t, kindLink)
+		m.mu.Lock()
+		m.info.Capabilities = append(m.info.Capabilities, nodeproto.NodeUpdateIdle)
+		m.mu.Unlock()
+		n.mu.Lock()
+		n.sessions = []proto.Session{row}
+		n.updateBusy = new(false)
+		n.mu.Unlock()
+		if busy, err := m.nodeUpdateBusy(t.Context(), false); !busy && err == nil {
+			t.Errorf("accepted status %q and state %q", row.Status, row.State)
+		}
+	}
+}
+
+func TestStoppedSessionProjectionDoesNotHideWork(t *testing.T) {
+	s := proto.Session{SessionID: "s", Status: proto.StatusInterrupted, State: proto.StateUnknown}
+	if uncertainUpdateRow(s) {
+		t.Fatal("a known stopped session is not an unknown native status")
+	}
+	s.Queued = []string{"new turn"}
+	if !uncertainUpdateRow(s) {
+		t.Fatal("stopped status hid queued work")
+	}
+	s.Queued = nil
+	s.Status = proto.StatusUnknown
+	if !uncertainUpdateRow(s) {
+		t.Fatal("unknown native status accepted")
 	}
 }

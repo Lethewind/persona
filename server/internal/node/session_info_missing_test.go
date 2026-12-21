@@ -1,9 +1,10 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -12,17 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-func confirmedMissingFlag(err error) bool {
-	var re *rpc.Error
-	if !errors.As(err, &re) || re.Code != codeNotFound || len(re.Data) == 0 {
-		return false
-	}
-	var data struct {
-		ConfirmedMissing bool `json:"confirmed_missing"`
-	}
-	return json.Unmarshal(re.Data, &data) == nil && data.ConfirmedMissing
-}
 
 func TestSessionInfoReturnsStructuredNotFoundReasons(t *testing.T) {
 	n, home := testNode(t)

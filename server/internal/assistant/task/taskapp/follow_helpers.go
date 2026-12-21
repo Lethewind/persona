@@ -1,0 +1,394 @@
+package taskapp
+
+import (
+	"cmp"
+	"context"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/softfail"
+)
+
+// ResolveTaskSession resolves a stored session id on one machine, falling back to a full machine list
+// so proto.Session.Aliases are followed when a placeholder row moved to its companion row.
+func ResolveTaskSession(
+	ctx context.Context,
+	machine, id string,
+	lookup func(context.Context, string, string) (proto.Session, bool),
+	listFn func(context.Context, string) ([]proto.Session, error),
+) (proto.Session, string, bool) {
+	if c, ok := lookup(ctx, machine, id); ok {
+		return c, c.SessionID, true
+	}
+	if list, err := listFn(ctx, machine); err == nil {
+		if c, ok := FindListedSession(list, id); ok {
+			return c, c.SessionID, true
+		}
+	}
+	return proto.Session{}, id, false
+}
+
+// ShouldLogClosedTurn deduplicates ignored-turn diagnostic logs under a bounded map cap.
+func ShouldLogClosedTurn[K comparable](seen *map[K]struct{}, key K, capLimit int) bool {
+	if *seen == nil {
+		*seen = make(map[K]struct{})
+	}
+	if _, ok := (*seen)[key]; ok {
+		return false
+	}
+	if len(*seen) >= capLimit {
+		clear(*seen)
+	}
+	(*seen)[key] = struct{}{}
+	return true
+}
+
+// NewlyLinkedAgent returns the first active candidate session not present in prev.
+func NewlyLinkedAgent(prev [][2]string, candidates []proto.Session) (proto.Session, bool) {
+	seen := make(map[[2]string]bool, len(prev))
+	for _, p := range prev {
+		seen[p] = true
+	}
+	for _, c := range candidates {
+		if !seen[[2]string{c.MachineID, c.SessionID}] {
+			return c, true
+		}
+	}
+	return proto.Session{}, false
+}
+
+// EnsureSoftFailTracker lazily initializes and returns the atomic softfail.Tracker slot.
+func EnsureSoftFailTracker(slot *atomic.Pointer[softfail.Tracker]) *softfail.Tracker {
+	if tr := slot.Load(); tr != nil {
+		return tr
+	}
+	slot.CompareAndSwap(nil, softfail.New())
+	return slot.Load()
+}
+
+// SoftFailSuppressesRetry reports whether softfail already suppresses auto-retry for c, or triggers
+// suppression on a protocol error observation.
+func SoftFailSuppressesRetry(tr *softfail.Tracker, c proto.Session, observe func(proto.Session) softfail.Result) bool {
+	if tr.IsSuppressed(c.MachineID, c.SessionID) {
+		return true
+	}
+	if c.Assistant || !softfail.IsProtocolError(c.TurnErrorCode, c.TurnErrorKind, c.TurnError) {
+		return false
+	}
+	return observe(c).SuppressAutoLoop()
+}
+
+// TaskAgentsIn looks up active agent sessions across cached per-machine lists, fetching each machine once.
+func TaskAgentsIn(
+	ctx context.Context,
+	active [][2]string,
+	getCached func(string) ([]proto.Session, error, bool),
+	setCached func(string, []proto.Session, error),
+	fetch func(context.Context, string) ([]proto.Session, error),
+) []proto.Session {
+	var out []proto.Session
+	for _, a := range active {
+		list, err, ok := getCached(a[0])
+		if !ok {
+			list, err = fetch(ctx, a[0])
+			setCached(a[0], list, err)
+		}
+		if err != nil {
+			continue
+		}
+		if c, ok := FindListedSession(list, a[1]); ok {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// ReleaseReceiptOnly clears reserved from receipted[id] when it matches and reports whether it was cleared.
+func ReleaseReceiptOnly(receipted map[string]time.Time, id string, reserved time.Time) bool {
+	if !receipted[id].Equal(reserved) {
+		return false
+	}
+	delete(receipted, id)
+	return true
+}
+
+// AllActiveSessions collects listed sessions across all devices, ignoring unreachable machines.
+func AllActiveSessions(ctx context.Context, machineIDs []string, listFn func(context.Context, string) ([]proto.Session, error)) []proto.Session {
+	var out []proto.Session
+	for _, id := range machineIDs {
+		if list, err := listFn(ctx, id); err == nil {
+			out = append(out, list...)
+		}
+	}
+	return out
+}
+
+// SessionsReachedState retries listing sessions on one machine with exponential backoff, treating
+// isNoDevice as a definite empty list rather than a transient reach failure.
+func SessionsReachedState(
+	ctx context.Context,
+	attempts int,
+	backoff time.Duration,
+	listFn func(context.Context) ([]proto.Session, error),
+	isNoDevice func(error) bool,
+) (list []proto.Session, reached, gone bool) {
+	for attempt := 0; ; attempt++ {
+		list, err := listFn(ctx)
+		if err == nil {
+			return list, true, false
+		}
+		if isNoDevice != nil && isNoDevice(err) {
+			return nil, true, true
+		}
+		if attempt+1 >= attempts || ctx.Err() != nil {
+			return nil, false, false
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, false, false
+		case <-timer.C:
+		}
+		backoff *= 2
+	}
+}
+
+// TaskAgentsReached collects active agent sessions across distinct machines within one bounded timeout,
+// verifying unlisted active agents before treating them as absent.
+func TaskAgentsReached(
+	ctx context.Context,
+	maxWait time.Duration,
+	activeAgents [][2]string,
+	reachedState func(context.Context, string) ([]proto.Session, bool, bool),
+	unlistedNotMissing func(context.Context, string, string) bool,
+) (agents []proto.Session, reached bool) {
+	ctx, cancel := context.WithTimeout(ctx, maxWait)
+	defer cancel()
+	reached = true
+	lists, asked, gone := map[string][]proto.Session{}, map[string]bool{}, map[string]bool{}
+	for _, a := range activeAgents {
+		if asked[a[0]] {
+			continue
+		}
+		asked[a[0]] = true
+		list, ok, noDev := reachedState(ctx, a[0])
+		if !ok {
+			reached = false
+			continue
+		}
+		if noDev {
+			gone[a[0]] = true
+			continue
+		}
+		lists[a[0]] = list
+	}
+	for _, a := range activeAgents {
+		if c, ok := FindListedSession(lists[a[0]], a[1]); ok {
+			agents = append(agents, c)
+			continue
+		}
+		if !gone[a[0]] && reached && unlistedNotMissing(ctx, a[0], a[1]) {
+			reached = false
+		}
+	}
+	return agents, reached
+}
+
+// AnySessionWaiting reports whether any session in agents currently awaits owner input.
+func AnySessionWaiting(agents []proto.Session) bool {
+	for _, c := range agents {
+		if c.State == proto.StateNeedsYou || c.PendingInteractions > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// UnheardPeersSettled verifies every non-proven-stopped peer session has a closed native turn end.
+func UnheardPeersSettled(
+	ctx context.Context,
+	agents []proto.Session,
+	provenStopped map[[2]string]bool,
+	last proto.Session,
+	machineFresh func(string) bool,
+	lastTwoTurns func(context.Context, string, string) ([]proto.Item, []proto.Item, bool),
+	turnErr func(proto.Session) string,
+	noteOpen func(proto.Session),
+	now time.Time,
+) bool {
+	for _, c := range agents {
+		if c.MachineID == last.MachineID && c.SessionID == last.SessionID || provenStopped[[2]string{c.MachineID, c.SessionID}] {
+			continue
+		}
+		if !machineFresh(c.MachineID) {
+			return false
+		}
+		earlier, peerItems, peerRead := lastTwoTurns(ctx, c.MachineID, c.SessionID)
+		errText := turnErr(c)
+		if _, closed := UnheardPeerSettled(c, earlier, peerItems, peerRead, cmp.Or(strings.TrimSpace(c.TurnError), errText), now); !closed {
+			if peerRead && noteOpen != nil {
+				noteOpen(c)
+			}
+			return false
+		}
+	}
+	return true
+}
+
+// ObserveTaskSoftFail builds a softfail observation for a task session and feeds it into tr.
+func ObserveTaskSoftFail(
+	tr *softfail.Tracker,
+	sess proto.Session,
+	isMain, isLeader, isReadonly bool,
+	items []proto.Item,
+	isErr, skipZero bool,
+	reopenedAt *time.Time,
+) softfail.Result {
+	obs := softfail.SessionObservation(sess, isMain, isLeader, isReadonly, items, isErr)
+	if skipZero {
+		obs = obs.WithSkipZeroProgress(true)
+	}
+	if reopenedAt != nil {
+		obs = obs.WithReopenedAt(*reopenedAt)
+	}
+	return tr.Observe(obs)
+}
+
+type settleTimerEntry struct {
+	timer   *time.Timer
+	endedAt time.Time
+	fireAt  time.Time
+	seq     uint64
+}
+
+// SettleTimers manages per-key delayed settlement timers with replacement, cancellation, and graceful stop/drain.
+type SettleTimers[K comparable] struct {
+	mu      sync.Mutex
+	stopped bool
+	seq     uint64
+	timers  map[K]*settleTimerEntry
+	ctx     context.Context
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+}
+
+// Arm schedules or replaces the timer for key to run fn after delay.
+func (st *SettleTimers[K]) Arm(ctx context.Context, key K, endedAt, fireAt time.Time, delay time.Duration, fallbackCtx func() context.Context, fn func(context.Context, K)) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.stopped {
+		return
+	}
+	if st.timers == nil {
+		st.timers = make(map[K]*settleTimerEntry)
+	}
+	if prev := st.timers[key]; prev != nil && prev.timer.Stop() {
+		st.wg.Done()
+	}
+	st.scheduleLocked(ctx, key, endedAt, fireAt, delay, fallbackCtx, fn)
+}
+
+// Lookup returns the current pending timer metadata for key, if any.
+func (st *SettleTimers[K]) Lookup(key K) (seq uint64, endedAt, fireAt time.Time, ok bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	cur := st.timers[key]
+	if cur == nil || st.stopped {
+		return 0, time.Time{}, time.Time{}, false
+	}
+	return cur.seq, cur.endedAt, cur.fireAt, true
+}
+
+// ReplaceEarlier replaces key's timer only when its sequence matches expectedSeq and fireAt is strictly earlier.
+func (st *SettleTimers[K]) ReplaceEarlier(ctx context.Context, key K, expectedSeq uint64, endedAt, fireAt time.Time, delay time.Duration, fallbackCtx func() context.Context, fn func(context.Context, K)) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.stopped {
+		return
+	}
+	cur := st.timers[key]
+	if cur == nil || cur.seq != expectedSeq || !fireAt.Before(cur.fireAt) {
+		return
+	}
+	if cur.timer.Stop() {
+		st.wg.Done()
+	}
+	st.scheduleLocked(ctx, key, endedAt, fireAt, delay, fallbackCtx, fn)
+}
+
+func (st *SettleTimers[K]) scheduleLocked(ctx context.Context, key K, endedAt, fireAt time.Time, delay time.Duration, fallbackCtx func() context.Context, fn func(context.Context, K)) {
+	if st.ctx == nil {
+		st.ctx, st.cancel = context.WithCancel(context.Background())
+	}
+	settleCtx := st.ctx
+	st.seq++
+	seq := st.seq
+	st.wg.Add(1)
+	entry := &settleTimerEntry{endedAt: endedAt, fireAt: fireAt, seq: seq}
+	entry.timer = time.AfterFunc(max(delay, 0), func() {
+		defer st.wg.Done()
+		st.run(ctx, settleCtx, key, seq, fallbackCtx, fn)
+	})
+	st.timers[key] = entry
+}
+
+func (st *SettleTimers[K]) run(ctx, settleCtx context.Context, key K, seq uint64, fallbackCtx func() context.Context, fn func(context.Context, K)) {
+	st.mu.Lock()
+	cur := st.timers[key]
+	if st.stopped || cur == nil || cur.seq != seq {
+		st.mu.Unlock()
+		return
+	}
+	delete(st.timers, key)
+	st.mu.Unlock()
+	if ctx == nil && fallbackCtx != nil {
+		ctx = fallbackCtx()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if settleCtx != nil {
+		stop := context.AfterFunc(settleCtx, cancel)
+		defer stop()
+	}
+	if runCtx.Err() != nil {
+		return
+	}
+	fn(runCtx, key)
+}
+
+// Cancel stops and removes any pending timer for key.
+func (st *SettleTimers[K]) Cancel(key K) {
+	st.mu.Lock()
+	if cur := st.timers[key]; cur != nil {
+		delete(st.timers, key)
+		if cur.timer.Stop() {
+			st.wg.Done()
+		}
+	}
+	st.mu.Unlock()
+}
+
+// Stop cancels all pending and running settlement timers and waits for in-flight callbacks to drain.
+func (st *SettleTimers[K]) Stop() {
+	st.mu.Lock()
+	st.stopped = true
+	cancel := st.cancel
+	for key, entry := range st.timers {
+		delete(st.timers, key)
+		if entry.timer.Stop() {
+			st.wg.Done()
+		}
+	}
+	st.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	st.wg.Wait()
+}

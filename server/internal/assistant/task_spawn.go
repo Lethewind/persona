@@ -152,10 +152,14 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 		child.Launcher = firstNonEmpty(resolved.LegacyLauncher, parent.Launcher)
 		child.Model, child.Effort = firstNonEmpty(parentDefaults.Model, resolved.EffectiveModel()), resolved.Effort
 	}
+	if err := checkStopLossStart(s, ctx, t.ID, machine, child.Launcher, child.Model); err != nil {
+		return "", fmt.Errorf("task_spawn: %w", err)
+	}
 	// A caller disconnecting must not abandon a start before its ownership is recorded.
 	startCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
 	startCtx = context.WithValue(startCtx, taskSpawnLaunchKey{}, caller)
+	startCtx = budgetRuntime(s).WithChildTodoScope(startCtx, t.ID, t.Origin)
 	mid, sid, err := s.startTaskAgent(startCtx, &child, false)
 	// This path is not wrapped by runPlanTaskStart, so release the gate's claim itself once the child is linked or the
 	// start has failed for good (by then the ledger carries the linked agent, or nothing runs).

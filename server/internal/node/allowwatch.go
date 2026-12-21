@@ -122,7 +122,7 @@ func (n *Node) followAllow(session, pane string, gen int64, settle, every, lifet
 			n.logf("allow on %s not taken: %q still holds the terminal", pane, clipDialog(head, 80))
 		}
 		if was != head && n.events != nil {
-			n.events.poke(true) // a list rebuild carries it to the manager, which makes the screen card
+			n.events.Poke(true) // a list rebuild carries it to the manager, which makes the screen card
 		}
 		if endReason != "" {
 			return

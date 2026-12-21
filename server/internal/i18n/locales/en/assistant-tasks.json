@@ -1,4 +1,5 @@
 {
+  "review_permissions": "Review permissions before starting these tasks.",
   "result_waiting": "Result ready. Waiting because you recently messaged the Agent.",
   "result_owner_only": "Only the owner can send a task result.",
   "result_id_required": "Choose a current result to send.",
@@ -90,8 +91,8 @@
   "readonly_overlap_closed": "To-do {todo} is a closed read-only investigation whose brief cannot be changed with task_scope. Do not auto-dispatch or use agent_start to escalate a read-only investigation into writable work without owner approval. Plan a separate writable task with task_plan naming {todo} in distinct_from (if no owner decision is recorded on {todo} yet, also set owner_step=\"irreversible\" so the owner can approve and start it from its Start card). Nothing was dispatched.",
   "plan_launcher_unsupported": "{launcher} on {machine} runs {agent}, which cannot provide the initial plan phase, so nothing was started. Choose a Claude Code or Codex launcher that supports plan mode, or omit capability=plan and use capability=workspace for a writable start without mandatory planning. Plan-capable launchers here: {launchers}",
   "readonly_alias_blocked": "The options for {launcher} on {machine} prevent {agent} from enforcing read-only access. Nothing was started. Choose one of the compatible launchers: {launchers}",
-  "readonly_role_alias_blocked": "The options for {launcher} on {machine} prevent {agent} from enforcing read-only access. Nothing was started. Choose a collaboration role that supports read-only access.",
-  "readonly_role_unsupported": "{agent} cannot enforce read-only access on {machine}. Nothing was started. Choose a collaboration role that supports read-only access.",
+  "readonly_role_alias_blocked": "The options for {launcher} on {machine} prevent {agent} from enforcing read-only access. Nothing was started. Plan the task writable (readonly false), or choose a collaboration role whose agent can enforce read-only access, such as one that runs Claude Code or Codex.",
+  "readonly_role_unsupported": "{agent} cannot enforce read-only access on {machine}. Nothing was started. Plan the task writable (readonly false), or choose a collaboration role whose agent can enforce read-only access, such as one that runs Claude Code or Codex.",
   "readonly_launcher_unsupported": "{launcher} on {machine} starts {agent}, which has no read-only mode, so this read-only task was refused: nothing was started, and no other launcher runs in its place. Plan it writable (readonly false), or read-only on one of that computer’s Claude Code or Codex launchers: {launchers}",
   "readonly_launcher_unsupported_dispatch": "{launcher} on {machine} runs {agent}, which cannot enforce a read-only dispatch before its tools execute, so nothing was started and no other launcher runs in its place. Choose a read-only-capable Claude Code or Codex launcher: {launchers}. If your caller ceiling permits writes, use capability=workspace instead of readonly.",
   "start_identity_conflict": "The start response did not identify a session on the requested computer.",
@@ -204,7 +205,7 @@
   "placement_hit_capability_mismatch": "missing capability {capability}",
   "placement_hit_dedicated_machine": "dedicated to capabilities ({capabilities})",
   "placement_hit_assistant_workspace": "directory is the assistant workspace",
-  "placement_directory_missing": "The working directory {directory} does not exist on {machine}.",
+  "placement_directory_missing": "The working directory {directory} does not exist on {machine}. Nothing was planned. repositories_list shows the folders known on that computer; workspace \"scratch\" uses a temporary folder there.",
   "placement_directory_unknown": "Could not verify the working directory {directory} on {machine}.",
   "placement_hit_directory_missing": "directory missing",
   "placement_hit_directory_unknown": "could not verify directory",
@@ -234,5 +235,11 @@
   "placement_auto_selected_hub": "auto-selected the computer running the Persona server (no other eligible computer online): {headroom}",
   "placement_auto_selected_bare": "auto-selected",
   "placement_auto_selected_hub_bare": "auto-selected the computer running the Persona server (no other eligible computer online)",
-  "auto_machine_local_bound": "This task is bound to a local checkout, workspace, or terminal pane and cannot switch to automatic computer selection."
+  "auto_machine_local_bound": "This task is bound to a local checkout, workspace, or terminal pane and cannot switch to automatic computer selection.",
+  "placement_hit_manifest_unavailable": "capability manifest unavailable",
+  "placement_hit_cli_missing": "missing required CLI {required}",
+  "placement_hit_cli_version_mismatch": "CLI version {actual} does not satisfy {required}",
+  "placement_hit_repo_missing": "missing required repository {required}",
+  "placement_hit_egress_mismatch": "egress {actual} does not match required {required}",
+  "placement_hit_skill_fingerprint_mismatch": "skills fingerprint {actual} does not match required {required}"
 }

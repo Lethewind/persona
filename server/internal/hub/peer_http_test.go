@@ -23,11 +23,11 @@ func BenchmarkPeerMemberForward(b *testing.B) {
 	h.public.id = "member"
 	h.mesh.running = true
 	h.mesh.group.Center = "center"
-	l := &peerLink{h: h, hubID: "center", ctx: context.Background()}
+	l := &peerLink{H: h, HubID: "center", Ctx: context.Background()}
 	h.setupPeerHTTP(l)
 	h.mesh.links = map[string]*peerLink{"center": l}
 	h.mesh.view.Store(&meshView{self: "member", hubs: map[string]*viewHub{"center": {next: "center", reachable: true}}})
-	l.proxy.Transport = registrationTransport(func(*http.Request) (*http.Response, error) {
+	l.Proxy.Transport = registrationTransport(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ready"))}, nil
 	})
 	handler := h.memberForward(http.NotFoundHandler())
@@ -47,7 +47,7 @@ func TestPeerForwardHonorsIncomingNeighbor(t *testing.T) {
 	h := historyHub("member", newMeshStore())
 	out := historyLink(h, "neighbor", "member", "current")
 	h.setupPeerHTTP(out)
-	out.proxy.Transport = registrationTransport(func(*http.Request) (*http.Response, error) {
+	out.Proxy.Transport = registrationTransport(func(*http.Request) (*http.Response, error) {
 		t.Fatal("forwarded back toward the incoming neighbor")
 		return nil, nil
 	})
@@ -179,15 +179,15 @@ func TestMeshWorkersStopWithTheirGeneration(t *testing.T) {
 		h.startPairedDialer(h.mesh.peers["other"])
 		current := h.mesh.dialers["other"]
 		h.startPairedDialer(first) // an earlier committed readback arrived late
-		<-old.done
+		<-old.Done
 		if current == old || h.mesh.dialers["other"] != current {
 			t.Fatal("old dialer removed its successor")
 		}
 		h.mesh.mu.Lock()
 		delete(h.mesh.peers, "other")
 		h.mesh.mu.Unlock()
-		winner.cancel(nil)
-		<-current.done
+		winner.Cancel(nil)
+		<-current.Done
 		meshEqual(t, "dialer slots after exit", len(h.mesh.dialers), 0)
 	})
 }
@@ -198,13 +198,13 @@ func TestPeerFallbackRespondsAcrossPrimaryChange(t *testing.T) {
 			h := historyMember(historyHub("primary", newMeshStore()))
 			l := h.mesh.links["primary"]
 			entered, release := make(chan struct{}), make(chan struct{})
-			l.rpc, _ = testRPCPair(t, nil, func(context.Context, string, json.RawMessage) (any, error) {
+			l.RPC, _ = testRPCPair(t, nil, func(context.Context, string, json.RawMessage) (any, error) {
 				close(entered)
 				<-release
 				return nil, errors.New("stream ended")
 			}, nil)
 			defer close(release)
-			l.mux = streams.New(l.rpc.Notify)
+			l.Mux = streams.New(l.RPC.Notify)
 			w := httptest.NewRecorder()
 			ended := make(chan struct{})
 			go func() {

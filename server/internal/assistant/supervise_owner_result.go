@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/reviewgate"
 	"github.com/nwverse/persona/server/internal/assistant/task/supervision"
 	"github.com/nwverse/persona/server/internal/conversationlog/logread"
@@ -234,7 +235,7 @@ func (s *Service) ownerResultAgents(ctx context.Context, t Todo, turn taskTurn) 
 // wait for it, and its persisted last turn must close through the same proof
 // required of a listed session (or an exact unnamed turnDone receipt).
 func (s *Service) ownerResultArchivedAgent(ctx context.Context, t Todo, link TodoAgent, turn taskTurn) (ownerResultArchivedProof, bool) {
-	if s.physicalDevices() == nil || !s.physicalSessionMissing(ctx, link.MachineID, link.SessionID) ||
+	if s.logicalHistory().PhysicalDevices() == nil || !s.logicalHistory().PhysicalSessionMissing(ctx, link.MachineID, link.SessionID) ||
 		s.ownerResultArchivedInteractionPending(link.MachineID, link.SessionID) {
 		return ownerResultArchivedProof{}, false
 	}
@@ -410,7 +411,7 @@ func (s *Service) ownerResultDurableWakeReply(ctx context.Context, machine, conv
 	var histStore conversationHistoryStore
 	var targets []ownerResultDurableTarget
 	isLogical := false
-	if logicalStore, ok := s.store().(logicalConversationStore); ok {
+	if logicalStore, ok := s.store().(logicalhistory.LogicalConversationStore); ok {
 		c, err := s.physicalLogicalConversation(ctx, logicalStore, machine, conversation)
 		if err != nil {
 			return "", false, false
@@ -692,7 +693,7 @@ func (d *ownerResultDelivery) current(s *Service, t Todo) bool {
 		return false
 	}
 	for _, observed := range d.agents {
-		current, ok := s.nodeSessionNoDB(observed.Machine, observed.Session)
+		current, ok := s.logicalHistory().NodeSessionNoDB(observed.Machine, observed.Session)
 		if !ok || current.Starting || lookOf(current) != observed {
 			return false
 		}
@@ -702,7 +703,7 @@ func (d *ownerResultDelivery) current(s *Service, t Todo) bool {
 		// have a known list that omits the archived session; any reappearance,
 		// disconnect, reconnection grace or newly pending interaction refuses.
 		if proof.end.At.IsZero() ||
-			!physicalSessionUnlisted(s.physicalDevices(), proof.row.MachineID, proof.row.SessionID) ||
+			!logicalhistory.PhysicalSessionUnlisted(s.logicalHistory().PhysicalDevices(), proof.row.MachineID, proof.row.SessionID) ||
 			s.ownerResultArchivedInteractionPending(proof.row.MachineID, proof.row.SessionID) {
 			return false
 		}

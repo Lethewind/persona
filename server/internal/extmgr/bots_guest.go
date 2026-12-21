@@ -469,8 +469,8 @@ func (h *Manager) endGuest(ctx context.Context, id, outcome string) error {
 
 // hubHosts is the host of the hub's public URL, the one a guest's reply must not link to.
 func (h *Manager) hubHosts() []string {
-	if h.cfg == nil || h.cfg.PublicURL == "" {
-		return nil
+	if u := h.publicURL(); u != "" {
+		return []string{u}
 	}
-	return []string{h.cfg.PublicURL}
+	return nil
 }

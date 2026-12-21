@@ -104,7 +104,7 @@ func TestBriefLinesNameTheTrackOrItsSlug(t *testing.T) {
 		"cap_plain": none, "cap_gone": none, "cap_money": {{Category: "finance"}},
 	}}
 	l := i18n.En
-	lines := New(briefHost{st: st}, &Work{}).BriefLines(ctx, l, since)
+	lines := New(briefHost{st: st}).BriefLines(ctx, l, since)
 	want := []string{
 		i18n.T(l, "assistant-captures.waiting", i18n.Args{"count": 1}),
 		i18n.T(l, "assistant-captures.filed", i18n.Args{"track": "QA plain", "title": "Reading list"}),

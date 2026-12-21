@@ -19,20 +19,24 @@ type ConfirmationCount struct {
 
 // MarkConfirmationNotified keeps the first dispatch time, including across retries and restarts.
 func (d *DB) MarkConfirmationNotified(ctx context.Context, id string, created, at time.Time, todo string) error {
-	_, err := d.pool.Exec(ctx, `UPDATE interactions SET user_notified_at = COALESCE(user_notified_at, $3),
-		todo_id = CASE WHEN todo_id = '' THEN $4 ELSE todo_id END
-		WHERE id = $1 AND created_at = $2`, id, created, at, todo)
-	return err
+	return d.fencedWrite(ctx, "interactions", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `UPDATE interactions SET user_notified_at = COALESCE(user_notified_at, $3),
+			todo_id = CASE WHEN todo_id = '' THEN $4 ELSE todo_id END
+			WHERE id = $1 AND created_at = $2`, id, created, at, todo)
+		return err
+	})
 }
 
 // MarkConfirmationAutoAuthorized records successful automatic resolutions only; a
 // failed attempt has no automatic outcome to count.
 func (d *DB) MarkConfirmationAutoAuthorized(ctx context.Context, id string, created, at time.Time, todo, grant string) error {
-	_, err := d.pool.Exec(ctx, `UPDATE interactions SET auto_authorized_at = COALESCE(auto_authorized_at, $3),
-		todo_id = CASE WHEN todo_id = '' THEN $4 ELSE todo_id END,
-		authorization_id = CASE WHEN authorization_id = '' THEN $5 ELSE authorization_id END
-		WHERE id = $1 AND created_at = $2`, id, created, at, todo, grant)
-	return err
+	return d.fencedWrite(ctx, "interactions", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `UPDATE interactions SET auto_authorized_at = COALESCE(auto_authorized_at, $3),
+			todo_id = CASE WHEN todo_id = '' THEN $4 ELSE todo_id END,
+			authorization_id = CASE WHEN authorization_id = '' THEN $5 ELSE authorization_id END
+			WHERE id = $1 AND created_at = $2`, id, created, at, todo, grant)
+		return err
+	})
 }
 
 // ConfirmationCounts counts events in [since, until]. Creation time deliberately

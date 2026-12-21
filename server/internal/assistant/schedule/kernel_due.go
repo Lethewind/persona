@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -152,6 +153,49 @@ func (task *Task) advanceInterval(now time.Time) {
 	}
 }
 
+// CalendarDue returns the first outstanding occurrence (for owner holds) and the one the scheduler
+// consumes. A lost start can be reconstructed by replaying the same selection at its recorded start time.
+func (t Task) CalendarDue(now time.Time, loc *time.Location) (first, due time.Time) {
+	lookback := 24 * time.Hour
+	var nextFn func(time.Time) time.Time
+	if t.Repeat == RepeatDaily {
+		nextFn = func(after time.Time) time.Time {
+			return schedulebackoff.NextDailyRun(t.Time, t.Weekdays, after, loc)
+		}
+	} else {
+		rule, err := ParseCron(t.Cron)
+		if err != nil {
+			return time.Time{}, time.Time{} // checkTask refuses it; one stored before a stricter check never runs
+		}
+		lookback = 36 * time.Hour
+		nextFn = func(after time.Time) time.Time { return rule.Next(after, loc) }
+	}
+
+	last := cmp.Or(t.LastRun, t.ArmedAt) // evaluate the first occurrence after creation, even when discovered late
+	switch {
+	case last.IsZero():
+		last = now.Add(-2 * time.Minute) // legacy task without an arming stamp (#664)
+	case now.Sub(last) > 36*time.Hour:
+		last = now.Add(-lookback) // long outage or ancient arming: do not replay years (#3397)
+	}
+	if t.ArmedAt.After(last) {
+		last = t.ArmedAt // switched on or retimed since: a run due before that was not missed (#3816)
+	}
+	first = nextFn(last)
+	if first.IsZero() || first.After(now) {
+		return time.Time{}, time.Time{}
+	}
+	next := first
+	if t.Repeat == RepeatCron || t.CatchUpMinutes > 0 || t.LastRun.IsZero() {
+		// Times missed while the hub was down count once, as the latest of them. An opted-in daily rule may
+		// also cross more than one day; it still gets at most one run.
+		for n := nextFn(next); !n.IsZero() && !n.After(now); n = nextFn(n) {
+			next = n
+		}
+	}
+	return first, next
+}
+
 func (sc *Schedule) planDue(now time.Time, loc *time.Location, checks dueChecks) dueBatch {
 	// A run that goes into a conversation the owner is talking in waits (relay_drain.go runHold): it stays due,
 	// nothing of it is consumed or recorded, and nextDue looks again when the hold ends.
@@ -212,6 +256,7 @@ func (sc *Schedule) planDue(now time.Time, loc *time.Location, checks dueChecks)
 		if capped, backoff := checks.backoff(*t); capped || backoff {
 			continue // repeated empty answers (#26235): backing off or cooling down; Run now bypasses
 		}
+		emptyUntil := t.EmptyAnswerUntil // resetEmpty can erase the deadline before a late skip is recorded
 		if t.EmptyAnswerFails >= schedulebackoff.EmptyAnswerCap {
 			// The cooldown expired (or the owner changed the input): admit a fresh streak, even if its cadence is not due yet.
 			t.resetEmpty()
@@ -219,55 +264,21 @@ func (sc *Schedule) planDue(now time.Time, loc *time.Location, checks dueChecks)
 		}
 		switch t.Repeat {
 		case RepeatDaily, RepeatCron:
-			lookback := 24 * time.Hour
-			var nextFn func(time.Time) time.Time
-			if t.Repeat == RepeatDaily {
-				nextFn = func(after time.Time) time.Time {
-					return schedulebackoff.NextDailyRun(t.Time, t.Weekdays, after, loc)
-				}
-			} else {
-				rule, err := ParseCron(t.Cron)
-				if err != nil {
-					continue // checkTask refuses it; one stored before a stricter check never runs
-				}
-				lookback = 36 * time.Hour
-				nextFn = func(after time.Time) time.Time { return rule.Next(after, loc) }
-			}
-			last := t.LastRun
-			switch {
-			case last.IsZero():
-				last = now.Add(-2 * time.Minute) // never ran: only the last couple of minutes (#664)
-			case now.Sub(last) > 36*time.Hour:
-				last = now.Add(-lookback) // hub was down or skips days (#3397)
-			}
-			window := t.catchUpWindow()
-			if t.ArmedAt.After(last) {
-				last = t.ArmedAt // switched on or retimed since: a run due before that was not missed (#3816)
-			}
-			next := nextFn(last)
-			if next.IsZero() || next.After(now) {
-				continue
-			}
+			first, next := t.CalendarDue(now, loc)
 			// A source conversation already running a turn (or starting one) holds the due task without consuming
 			// Enabled or advancing At; SessionsUpdated wakes this loop the moment the session goes idle.
-			if busyHold(t) || (!t.LastRun.IsZero() && waits(t, next)) {
+			if next.IsZero() || busyHold(t) || (!t.LastRun.IsZero() && waits(t, first)) {
 				continue
-			}
-			if t.Repeat == RepeatCron || t.CatchUpMinutes > 0 {
-				// Times missed while the hub was down count once, as the latest of them. An opted-in daily rule may
-				// also cross more than one day; it still gets at most one run.
-				for n := nextFn(next); !n.IsZero() && !n.After(now); n = nextFn(n) {
-					next = n
-				}
 			}
 			t.Started(now)
 			changed = true
-			if now.Sub(next) < window {
+			if t.withinCatchUp(next, now) {
 				due = append(due, dueTask{t: *t, due: next})
 			} else { // missed by a long hub outage: skip rather than send a stale briefing
 				t.ended(RunSkipped, i18n.T(checks.lang(), "assistant-schedule.missed"), now)
 				skipped = append(skipped, ScheduleRun{Kind: t.Kind(), RefID: t.ID, Title: t.Label(), SpaceAtRun: new(t.Space), Due: next.UTC(), At: now.UTC(),
-					Status: RunSkipped, Error: t.LastError, Of: now.UTC()})
+					Status: RunSkipped, Error: t.LastError, Of: now.UTC(),
+					BackoffSkipped: next.Before(t.FailureBackoffUntil) || next.Before(emptyUntil)})
 			}
 		case RepeatOnce:
 			if t.At.After(now) || busyHold(t) || waits(t, t.At) {

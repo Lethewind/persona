@@ -159,6 +159,26 @@
     {
       "name": "shortcut_home_recent_2",
       "value": "前回のチャット"
+    },
+    {
+      "name": "widget_swarm_label",
+      "value": "スウォーム"
+    },
+    {
+      "name": "widget_meeting_live",
+      "value": "進行中"
+    },
+    {
+      "name": "widget_meeting_join",
+      "value": "参加"
+    },
+    {
+      "name": "widget_meeting_redacted",
+      "value": "予定された会議"
+    },
+    {
+      "name": "widget_meeting_auto_join",
+      "value": "自動参加"
     }
   ]
 }

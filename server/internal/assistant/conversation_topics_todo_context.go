@@ -29,7 +29,7 @@ func (s *Service) conversationTopicsRecoverySpace(ctx context.Context, p Context
 		if err != nil || c == nil || c.Deleted {
 			return "", false
 		}
-		space, known := s.logicalConversationSpace(readCtx, c)
+		space, known := s.logicalHistory().LogicalConversationSpace(readCtx, c)
 		if !known {
 			return "", false
 		}

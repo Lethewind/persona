@@ -44,7 +44,8 @@ vi.mock("../../lib/translate", () => ({ useTranslatePrefs: () => ({ enabled: fal
 
 import { ApiError } from "../../lib/api";
 import type { InboxItem } from "../../lib/inbox";
-import { getInbox, reloadInbox, resetInboxForTests } from "../../lib/inbox";
+import { reloadInbox, resetInboxForTests } from "../../lib/inbox";
+import { getInbox } from "../../lib/inbox-more";
 import { resetMailForTests } from "../../lib/mail";
 import { getState } from "../../lib/store";
 import { toast } from "../../ui/atoms";

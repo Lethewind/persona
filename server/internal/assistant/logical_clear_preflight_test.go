@@ -67,7 +67,7 @@ func newClearPreflightFixture(t *testing.T, row proto.Session, turnState map[str
 		cfg.Main = "main-chat"
 		cfg.Leaders = []string{"lead-chat"}
 	})
-	s.devs = &logicalDevices{Devices: devices, s: s}
+	s.devs = logicalTestDevices(devices, s)
 	return s, st, devices
 }
 

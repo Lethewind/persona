@@ -60,7 +60,7 @@ export function WorkbenchToolbar({
   onStepZoom,
   onResetView,
 }: WorkbenchToolbarProps) {
-  const { navigation, layout, restore, status, history, copyDiff, edits } = controller;
+  const { navigation, layout, restore, status, history, copyDiff, preset, edits } = controller;
   const {
     previewViewport,
     setPreviewViewport,
@@ -509,6 +509,24 @@ export function WorkbenchToolbar({
           <span className="uil-divider uil-topbar-secondary-divider" aria-hidden="true" />
 
           <div className="uil-topbar-actions-group">
+            {/* Curated Layout Preset trigger (hidden cleanly on older Hubs or read-only degradation) */}
+            {preset.available && (
+              <button
+                type="button"
+                className="uil-subtle-btn uil-preset-trigger-btn"
+                data-testid="uil-preset-trigger"
+                data-preset-id={preset.plan.presetId}
+                data-active={preset.open ? "true" : undefined}
+                disabled={!canWritePlacements || busy}
+                aria-haspopup="dialog"
+                title={t("settings-ui-layout.preset_compact_focus_hint")}
+                onClick={preset.expand}
+              >
+                <Icon name="sparkles" size={12} />
+                <span>{t("settings-ui-layout.preset_compact_focus_trigger")}</span>
+              </button>
+            )}
+
             {/* Copy to other device scope action (opens CopyDiffDialog before PATCH) */}
             <div className="uil-locate-wrap" ref={copyRef}>
               <button

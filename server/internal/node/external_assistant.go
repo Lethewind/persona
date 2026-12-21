@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -266,16 +267,5 @@ func (n *Node) externalSettingsModeCheck(cwd string, args, env []string) error {
 // externalStderrCode accepts only protocol diagnostics. Native or adapter stderr
 // may contain credentials, so unrecognized lines are never retained or logged.
 func externalStderrCode(line string) string {
-	switch strings.TrimSpace(line) {
-	case "adapter_source_options_ignored":
-		return ""
-	case "adapter_disabled", "adapter_scope_required", "adapter_sandbox_unsupported", "adapter_probe_unsupported", "adapter_busy",
-		"adapter_protocol_unsupported", "adapter_runtime_unsupported", "adapter_purpose_unsupported",
-		"adapter_platform_unsupported", "adapter_config_conflict", "adapter_credentials_missing",
-		"adapter_target_not_found", "adapter_model_not_found", "adapter_revision_mismatch",
-		"adapter_timeout", "adapter_inventory_invalid", "adapter_unavailable":
-		return strings.TrimSpace(line)
-	default:
-		return "adapter_unavailable"
-	}
+	return localext.AdapterStderrCode(line)
 }

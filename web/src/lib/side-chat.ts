@@ -8,7 +8,7 @@
 // it `origin: "aside"`; it is in no list of its own, only in the parent's Side sessions panel.
 import { api, enc, sessionPath } from "./api";
 import { isBackgroundSupervisor } from "./background-supervisor";
-import { ASIDE_ORIGIN, isAside } from "./conversation-origins";
+import { ASIDE_ORIGIN, isAside } from "./conversation-origin-reads";
 import { onDemand } from "./on-demand";
 import { hubHas } from "./store";
 import type { AssistantInfo, Session } from "./types";

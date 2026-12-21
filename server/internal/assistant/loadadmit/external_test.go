@@ -155,3 +155,63 @@ func TestNodeSnapshotToAdmissionConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestExternalFromFactsClockSkewSafe verifies [P2-2]: under +/-10m cross-machine wall-clock skew,
+// heavy/host external signals are judged by same-domain node age + manager receive age rather than
+// comparing node wall-clock directly against manager time.Now().
+func TestExternalFromFactsClockSkewSafe(t *testing.T) {
+	cfg := assistantwire.ExternalSignalConfig{
+		Enabled:                     true,
+		HostMemoryMinAvailableBytes: 3 * GiB,
+	}
+	for _, tc := range []struct {
+		name string
+		skew time.Duration
+	}{
+		{"node-10m-fast", 10 * time.Minute},
+		{"node-10m-slow", -10 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgrRecv := snapshotNow
+			nodeNow := mgrRecv.Add(tc.skew)
+			sample := &proto.MetricSample{
+				T:          nodeNow.Unix(),
+				ReceivedAt: mgrRecv,
+				MemTotal:   20 * GiB,
+				MemUsed:    10 * GiB,
+				External: &proto.ExternalSignalSample{
+					HeavyPresent:       true,
+					HeavyReservedBytes: 5 * GiB,
+					HeavySampleUnix:    nodeNow.Add(-5 * time.Second).Unix(),
+					HostPresent:        true,
+					HostAvailableBytes: 2 * GiB,
+					HostSampleUnix:     nodeNow.Add(-5 * time.Second).Unix(),
+				},
+			}
+			facts, reason := AssembleResourceFacts("linux", 8, sample, nil, nil, "")
+			if reason != "" {
+				t.Fatalf("AssembleResourceFacts: %s", reason)
+			}
+			// SampleT uses Manager ObservedAt() Unix seconds, not skewed node T.
+			if facts.SampleT() != mgrRecv.Unix() {
+				t.Fatalf("facts.SampleT() = %d, want manager receivedAt %d", facts.SampleT(), mgrRecv.Unix())
+			}
+			// 2s after receipt: total age = 5s node + 2s recv = 7s <= 30s -> fresh!
+			got := ExternalFromFacts(facts, cfg, mgrRecv.Add(2*time.Second))
+			if got.HeavyReservedBytes() != 5*GiB || !got.HostBlocked() {
+				t.Fatalf("skewed fresh external signal rejected: %+v", got)
+			}
+			// 26s after receipt: total age = 5s + 26s = 31s > 30s -> host stale, heavy still fresh (<=180s).
+			gotStaleHost := ExternalFromFacts(facts, cfg, mgrRecv.Add(26*time.Second))
+			if gotStaleHost.HostBlocked() || gotStaleHost.HeavyReservedBytes() != 5*GiB {
+				t.Fatalf("expected stale host / fresh heavy at 31s, got %+v", gotStaleHost)
+			}
+			// Node-domain future signal (>60s ahead of sample.T) is rejected.
+			sample.External.HostSampleUnix = nodeNow.Add(2 * time.Minute).Unix()
+			factsFuture, _ := AssembleResourceFacts("linux", 8, sample, nil, nil, "")
+			if gotFut := ExternalFromFacts(factsFuture, cfg, mgrRecv.Add(time.Second)); gotFut.HostBlocked() {
+				t.Fatalf("future node-domain host signal accepted: %+v", gotFut)
+			}
+		})
+	}
+}

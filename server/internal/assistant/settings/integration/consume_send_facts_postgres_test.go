@@ -1281,3 +1281,89 @@ func TestConsumeSendFactsSpaceSupervisorRefusedWakeAndAlternatingDedupPostgres(t
 		}
 	}
 }
+
+func TestConsumeSendFactsConfirmPaginationOver100InterveningSendsPostgres(t *testing.T) {
+	st, database := openGuidedPgStore(t)
+	if err := st.PutSetting(t.Context(), "assistant", map[string]any{
+		"main":       "main-1",
+		"machine_id": "server",
+		"timezone":   "UTC",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedAliasPostgres(t, database, connectorwire.TargetKindGroup, "feed_pag_100", "oc_pag_100")
+
+	// Baseline send so draftSeq > 0.
+	recordDeliveredSendPostgres(t, database, "lark", "feed_pag_100", "1", connectorwire.TargetKindGroup, "", "user")
+	draftSeq, err := database.CurrentSentAsUserSeq(t.Context())
+	if err != nil || draftSeq <= 0 {
+		t.Fatalf("CurrentSentAsUserSeq = (%d, %v), want > 0", draftSeq, err)
+	}
+
+	// Seed two open items on the same chat with DraftSeq = draftSeq:
+	//  1) it_pag_early: will receive an attributable group reply right at draftSeq+1, followed by 225 root sends!
+	//  2) it_pag_unmatched: never receives a matching reply -> must still confirm 200 OK cleanly!
+	seedInboxItemPostgres(t, database, "it_pag_early", "group", "feed_pag_100", "om_pag_early_1", "Draft early reply", draftSeq, true)
+	seedInboxItemPostgres(t, database, "it_pag_unmatched", "group", "feed_pag_100", "om_pag_unmatched_1", "Draft unmatched reply", draftSeq, true)
+
+	// Record the earliest attributable reply at draftSeq+1, then 225 unrelated root sends (> old 100 cap AND > 200 page size).
+	recordDeliveredSendPostgres(t, database, "larkcli", "oc_pag_100", "default", connectorwire.TargetKindGroup, "om_pag_early_1", "user")
+	for i := 1; i <= 225; i++ {
+		conn, chat, acct := "larkcli", "oc_pag_100", "default"
+		if i%3 == 0 {
+			conn, chat, acct = "lark", "feed_pag_100", "1"
+		}
+		recordDeliveredSendPostgres(t, database, conn, chat, acct, connectorwire.TargetKindGroup, "", "user")
+	}
+
+	hub := newSendFactsPgHub()
+	svc := newSendFactsPgService(t, st, hub)
+
+	runCtx, cancelRun := context.WithCancel(t.Context())
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		svc.Run(runCtx)
+	}()
+	t.Cleanup(func() {
+		cancelRun()
+		<-runDone
+	})
+
+	if !pollGuidedUntil(5*time.Second, func() bool {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/inbox", nil)
+		req.Header.Set("X-Persona-Role", "full")
+		w := httptest.NewRecorder()
+		svc.ServeHTTP(w, req)
+		return w.Code == http.StatusOK && strings.Contains(w.Body.String(), "it_pag_early") && strings.Contains(w.Body.String(), "it_pag_unmatched")
+	}) {
+		t.Fatal("timed out waiting for inbox to load paginated items")
+	}
+
+	// Confirming it_pag_early MUST still detect the seq=draftSeq+1 attributable reply despite 225 newer sends!
+	wEarly := confirmInboxSuggestionHTTP(t, svc, "it_pag_early", "Draft early reply")
+	if wEarly.Code != http.StatusConflict || !strings.Contains(wEarly.Body.String(), "suggestion_stale") {
+		t.Fatalf("early reply buried under 225 newer sends must return 409 suggestion_stale, got %d %s", wEarly.Code, wEarly.Body.String())
+	}
+	hub.sfMu.Lock()
+	sentAfterEarly := len(hub.legacyReplies)
+	hub.sfMu.Unlock()
+	if sentAfterEarly != 0 {
+		t.Fatalf("409 suggestion_stale dispatched %d sends, want 0", sentAfterEarly)
+	}
+	if cleared := readInboxItemFromPostgres(t, database, "it_pag_early"); cleared.Suggestion != nil {
+		t.Fatalf("it_pag_early suggestion was not cleared in Postgres: %+v", cleared.Suggestion)
+	}
+
+	// Confirming it_pag_unmatched on the exact same 226-send chat MUST still succeed (200 OK, 1 send dispatched).
+	wUnmatched := confirmInboxSuggestionHTTP(t, svc, "it_pag_unmatched", "Draft unmatched reply")
+	if wUnmatched.Code != http.StatusOK {
+		t.Fatalf("unmatched item on 226-send chat expected 200 OK, got %d %s", wUnmatched.Code, wUnmatched.Body.String())
+	}
+	hub.sfMu.Lock()
+	sentAfterUnmatched := len(hub.legacyReplies)
+	hub.sfMu.Unlock()
+	if sentAfterUnmatched != 1 {
+		t.Fatalf("unmatched item dispatched %d sends, want 1", sentAfterUnmatched)
+	}
+}

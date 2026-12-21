@@ -65,7 +65,7 @@ func managerCatalogKeys(t *testing.T) []assistantwire.SettingKey {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range append(settingsFiles, "../../modapi/owner_utterances.go") {
+	for _, path := range append(settingsFiles, "../../modapi/owner_utterances.go", "../scheduledrun/detach_policy.go") {
 		if strings.HasSuffix(path, "_test.go") {
 			continue
 		}

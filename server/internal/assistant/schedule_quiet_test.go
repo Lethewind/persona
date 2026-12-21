@@ -57,7 +57,7 @@ func quietUse(id, tool string) proto.Item {
 }
 
 func quietResult(id string, failed bool) proto.Item {
-	return proto.Item{ID: "res-" + id, Role: "user", Kind: proto.KindToolResult, ToolUseID: id, Text: "{}", IsError: failed}
+	return proto.Item{ID: "res-" + id, Role: "user", Kind: proto.KindToolResult, ToolUseID: id, Text: `{"quiet":true}`, IsError: failed}
 }
 
 func quietReply(text string) proto.Item {
@@ -290,13 +290,16 @@ func TestScheduleRunQuietWatcherRecordsTheRun(t *testing.T) {
 		quiet           bool
 		turnError, want string
 		relayOn         bool
+		closedState     string
 		kept            int // messages the main conversation keeps for the run
 	}{
-		{"quiet", "", true, "", "quiet", true, 0},
-		{"normal", "", false, "", "ok", false, 0},
-		{"normal, relayed", "", false, "", "ok", true, 1},
-		{"normal, autonomous", settings.OrchestrationAutonomous, false, "", "ok", false, 1},
-		{"failed after the call", "", true, "authentication failed", schedule.RunFailed, true, 1}, // not transient; only its failure notice
+		{"quiet", "", true, "", "quiet", true, "", 0},
+		{"normal", "", false, "", "ok", false, "", 0},
+		{"normal, relayed", "", false, "", "ok", true, "", 1},
+		{"normal, autonomous", settings.OrchestrationAutonomous, false, "", "ok", false, "", 1},
+		{"failed after the call", "", true, "authentication failed", schedule.RunFailed, true, "", 1}, // not transient; only its failure notice
+		{"failed after acceptance", "", true, "authentication failed", schedule.RunFailed, true, reviewAccepted, 1},
+		{"failed after cancellation", "", true, "authentication failed", schedule.RunFailed, true, reviewCancelled, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -308,7 +311,12 @@ func TestScheduleRunQuietWatcherRecordsTheRun(t *testing.T) {
 				})
 				s.schedule().SetTurnPoll(time.Second)
 				s.runRetry = time.Minute
-				x := newQuietFixture(t, s, f, nil)
+				x := newQuietFixture(t, s, f, func(task *schedule.Task) {
+					if c.closedState != "" {
+						task.TodoID = "closed"
+						putTodo(s, Todo{ID: task.TodoID, DoneAt: new(time.Now()), Supervision: &Supervision{Supervisor: "previous", State: c.closedState}})
+					}
+				})
 				if c.quiet {
 					if err := x.callQuiet(t, "CI on main passed"); err != nil {
 						t.Fatal(err)
@@ -348,6 +356,9 @@ func TestScheduleRunQuietWatcherRecordsTheRun(t *testing.T) {
 				}
 				if status != c.want || got.Quiet && got.Summary != "CI on main passed" {
 					t.Fatalf("recorded %s (%+v), want %s", status, got, c.want)
+				}
+				if len(s.relays.st.Later["previous"]) != 0 {
+					t.Fatal("a closed task received the failure in addition to the main conversation")
 				}
 				if kept := s.relays.st.Later["main-1"]; len(kept) != c.kept || c.kept > 0 && !strings.Contains(kept[0].Text, "task=rt_ci") {
 					t.Fatalf("the main conversation kept %+v, want %d", kept, c.kept)

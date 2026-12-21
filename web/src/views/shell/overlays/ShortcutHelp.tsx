@@ -2,7 +2,8 @@
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 import { errorText } from "../../../lib/api";
 import { closeHelp, openShortcutSettings, useHelpOpen } from "../../../lib/shortcut-help";
-import { chordParts, currentPlatform, useBindings, useShortcutPrefs, type Bindings, type LabeledLocalShortcut, type LabeledShortcutDef, type Platform, type ShortcutPrefs, type ShortcutScope } from "../../../lib/shortcuts";
+import { chordParts, currentPlatform, useBindings, type Bindings, type LabeledLocalShortcut, type LabeledShortcutDef, type Platform, type ShortcutPrefs, type ShortcutScope } from "../../../lib/shortcuts";
+import { useShortcutPrefs } from "../../../lib/shortcuts-edit";
 import { LOCAL_SHORTCUTS, SCOPE_LABEL, SHORTCUTS } from "../../../lib/shortcut-catalog";
 import { navigate } from "../../../lib/router";
 import { sameValue } from "../../../lib/stable-lines";

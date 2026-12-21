@@ -145,7 +145,7 @@ func (h *supervisionPolicyHost) LeaderDirectOn(ctx context.Context, id string) b
 // NodeAnnounced asks the physical devices, not the logical ones, which do not promote nodeAnnouncer
 // (TestOptionalDeviceCapabilitiesAreAskedOfThePhysicalDevices).
 func (h *supervisionPolicyHost) NodeAnnounced(machine, capability string) bool {
-	nodes, ok := h.s.physicalDevices().(nodeAnnouncer)
+	nodes, ok := h.s.logicalHistory().PhysicalDevices().(nodeAnnouncer)
 	return ok && nodes.NodeAnnounced(machine, capability)
 }
 

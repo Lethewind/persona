@@ -50,6 +50,8 @@ type SessionCapabilities struct {
 	EditInPlace bool `json:"edit_in_place,omitempty"`
 	// ModelQueue permits queuing an in-place model change while the session works.
 	ModelQueue bool `json:"model_queue,omitempty"`
+	// ReversibleClose reports that session.close suppresses the live row without archiving or blocking future sends.
+	ReversibleClose bool `json:"reversible_close,omitempty"`
 	// Close is independent of terminal access. Absent on older nodes, where clients retain terminal-only closing.
 	Close *bool `json:"close,omitempty"`
 	// Rename permits session.rename's title without a terminal (a runtime's session, #6294). Absent on older nodes,

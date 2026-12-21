@@ -1,3 +1,5 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
@@ -19,68 +21,10 @@ import (
 // herdr calls it takes to find them. They pin today's behaviour ahead of the terminal-host abstraction, so they go
 // through the node's requests (herdrfake_test.go has the few adapters that reach inside).
 
-const (
-	sidA = "0d000000-0000-4000-8000-00000000000a"
-	sidB = "0d000000-0000-4000-8000-00000000000b"
-	sidC = "0d000000-0000-4000-8000-00000000000c"
-
-	// a compatible CLI thread ids (placeholders).
-	thread1 = "0f000000-0000-4000-8000-000000000001"
-	thread2 = "0f000000-0000-4000-8000-000000000002"
-	thread3 = "0f000000-0000-4000-8000-000000000003"
-)
-
-func byID(list []proto.Session) map[string]proto.Session {
-	m := map[string]proto.Session{}
-	for _, s := range list {
-		m[s.SessionID] = s
-	}
-	return m
-}
-
-func ids(list []proto.Session) []string {
-	var out []string
-	for _, s := range list {
-		out = append(out, s.SessionID)
-	}
-	sort.Strings(out)
-	return out
-}
-
 func sorted(trace []string) []string {
 	out := append([]string(nil), trace...)
 	sort.Strings(out)
 	return out
-}
-
-// writeTranscript writes ~/.claude/projects/<cwd as claude names it>/<id>.jsonl with lines, modified at mtime.
-func writeTranscript(t *testing.T, home, cwd, id string, mtime time.Time, lines ...string) string {
-	t.Helper()
-	dir := filepath.Join(home, ".claude", "projects", nonAlnum.ReplaceAllString(cwd, "-"))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	p := filepath.Join(dir, id+".jsonl")
-	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(p, mtime, mtime); err != nil {
-		t.Fatal(err)
-	}
-	return p
-}
-
-// writeTraexOwner writes the thread-writer lock naming the pid that writes thread.
-func writeTraexOwner(t *testing.T, home, thread string, pid int) {
-	t.Helper()
-	dir := filepath.Join(home, ".trae", "cli", "thread-writer-locks")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	b, _ := json.Marshal(map[string]any{"pid": pid})
-	if err := os.WriteFile(filepath.Join(dir, thread+".owner.json"), b, 0o644); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func processInfo(pid int) map[string]any {

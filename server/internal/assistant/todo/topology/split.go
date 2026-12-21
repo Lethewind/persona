@@ -1,6 +1,8 @@
 package topology
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 )
@@ -50,4 +52,31 @@ func OrderChildren(after [][]int) ([]int, error) {
 		return nil, errors.New("after_indices contains a cycle")
 	}
 	return order, nil
+}
+
+func UniqueSplitIndices(indices []int) []int {
+	seen := make(map[int]bool, len(indices))
+	var unique []int
+	for _, id := range indices {
+		if !seen[id] {
+			seen[id] = true
+			unique = append(unique, id)
+		}
+	}
+	return unique
+}
+
+// SplitChildIDs gives an identical normalized split the same IDs, including across restarts.
+// The children are the durable record of the split even when its optional audit note is off.
+func SplitChildIDs[T any](sourceID string, children []T) ([]string, error) {
+	payload, err := json.Marshal(children)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(children))
+	for i := range ids {
+		sum := sha256.Sum256(fmt.Appendf(nil, "todo_split\x00%s\x00%d\x00%s", sourceID, i, payload))
+		ids[i] = fmt.Sprintf("todo_%x", sum[:8])
+	}
+	return ids, nil
 }

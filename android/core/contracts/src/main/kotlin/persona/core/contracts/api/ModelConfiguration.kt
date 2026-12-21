@@ -265,6 +265,22 @@ data class ResolvedBinding(
     @SerialName("orchestrator") val orchestrator: OrchestratorConfig? = null,
 )
 
+@Serializable
+data class ResolvedPermission(
+    val mode: String? = null,
+    @SerialName("source_kind") val sourceKind: String = "",
+    @SerialName("source_label") val sourceLabel: String = "",
+    @SerialName("source_purpose_id") val sourcePurposeId: String? = null,
+    @SerialName("parent_broken") val parentBroken: Boolean? = null,
+    @SerialName("broken_parent_id") val brokenParentId: String? = null,
+    @SerialName("broken_parent_name") val brokenParentName: String? = null,
+    @SerialName("implicit_bypass") val implicitBypass: Boolean? = null,
+    @SerialName("fallback_mode") val fallbackMode: String? = null,
+    @SerialName("fallback_source_kind") val fallbackSourceKind: String? = null,
+    @SerialName("fallback_source_label") val fallbackSourceLabel: String? = null,
+    @SerialName("fallback_implicit_bypass") val fallbackImplicitBypass: Boolean? = null,
+)
+
 @KeepGeneratedSerializer
 @Serializable(with = ModelBindingSerializer::class)
 data class ModelBinding(
@@ -322,6 +338,7 @@ data class ModelPurpose(
     /** Candidate chains for an extension's own purpose. Older hubs omit this field. */
     val candidates: ModelCandidates? = null,
     @SerialName("effective_resolved") val effectiveResolved: ResolvedBinding? = null,
+    @SerialName("effective_permission") val effectivePermission: ResolvedPermission? = null,
     @SerialName("inheritance") val inheritance: persona.core.contracts.generated.ModelPurposeInheritance? = null,
     @SerialName("launch") val launch: String? = null,
     @SerialName("category_id") val categoryId: String? = null,

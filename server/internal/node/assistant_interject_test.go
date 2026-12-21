@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -10,12 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/testkit"
 )
-
-func interjectLog(t *testing.T) string {
-	t.Helper()
-	b, _ := os.ReadFile(filepath.Join(os.Getenv("HOME"), "stdin.jsonl"))
-	return string(b)
-}
 
 // interjectSecond starts a conversation that stays busy answering "first", waits for its init, then sends "second".
 // It returns what the fake claude read after "first".

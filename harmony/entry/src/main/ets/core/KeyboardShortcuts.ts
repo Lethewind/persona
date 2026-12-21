@@ -324,3 +324,51 @@ export function resolvePaletteKeyAction(key: string, shift: boolean = false): Pa
   if (normalized === 'escape' || normalized === 'esc') return 'close';
   return 'none';
 }
+
+/**
+ * Filters grouped hardware keyboard shortcuts with case-insensitive multi-token matching
+ * across translated item titles, keycap labels, and category names/titles.
+ */
+export function filterShortcutCatalog(
+  groups: readonly ShortcutCatalogGroup[],
+  rawQuery: string,
+  translateTitle: (titleKey: string) => string
+): ShortcutCatalogGroup[] {
+  const cleaned = (rawQuery || '').trim().toLowerCase();
+  if (!cleaned) {
+    return groups.slice();
+  }
+  const tokens = cleaned.split(/\s+/).filter((token: string): boolean => token.length > 0);
+  const filtered: ShortcutCatalogGroup[] = [];
+  for (let i = 0; i < groups.length; i++) {
+    const group = groups[i];
+    const catText = (group.category + ' ' + translateTitle(group.titleKey)).toLowerCase();
+    const matchedItems: ShortcutCatalogItem[] = [];
+    for (let j = 0; j < group.items.length; j++) {
+      const item = group.items[j];
+      const haystack = (
+        translateTitle(item.titleKey) + ' ' +
+        item.keys.join(' ') + ' ' +
+        catText
+      ).toLowerCase();
+      let allMatch = true;
+      for (let k = 0; k < tokens.length; k++) {
+        if (!haystack.includes(tokens[k])) {
+          allMatch = false;
+          break;
+        }
+      }
+      if (allMatch) {
+        matchedItems.push(item);
+      }
+    }
+    if (matchedItems.length > 0) {
+      filtered.push({
+        category: group.category,
+        titleKey: group.titleKey,
+        items: matchedItems
+      });
+    }
+  }
+  return filtered;
+}

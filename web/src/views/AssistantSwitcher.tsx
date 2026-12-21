@@ -6,11 +6,12 @@
 // The current pick is kept per hub (lib/manager-choice.ts), including while its roster loads after a reload.
 import { memo, useId, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../i18n";
+import { errorText } from "../lib/api";
 import { useAssistantIdentity } from "../lib/assistant-identity";
 import { BREATHING, connStatus, phaseTone, type ConnPhase } from "../lib/connection";
 import { chooseManager, useShownManager } from "../lib/manager-choice";
 import { useManagerBadges } from "../lib/manager-attention";
-import { loadRoster, managerError, managerHostName, managerOf, renewCode, statusLine, switcherLine, switcherShowsSeveral, useRoster, type InstallCode, type Manager } from "../lib/managers";
+import { loadRoster, managerHostName, managerOf, statusLine, switcherLine, switcherShowsSeveral, useRoster, type InstallCode, type Manager } from "../lib/managers";
 import { refreshReadiness } from "../lib/readiness";
 import { navigate, type Route } from "../lib/router";
 import { routeAfterSwitch } from "../lib/persona-nav";
@@ -100,13 +101,16 @@ function useAssistantList(open: boolean) {
     const kept = codes.get(m.id);
     if (kept && Date.parse(kept.expires_at) > Date.now()) return setShown({ id: m.id, name: m.name, code: kept, fresh: true });
     setAsking(true);
+    let formatError = errorText;
     try {
+      const { renewCode, managerError } = await import("../lib/managers-admin");
+      formatError = managerError;
       const r = await renewCode(m.id, m.name, true);
       codes.set(r.id, r.code);
       setShown({ id: r.id, name: m.name, code: r.code, fresh: true });
       void loadRoster();
     } catch (e) {
-      toast(managerError(e), "error");
+      toast(formatError(e), "error");
     } finally {
       setAsking(false);
     }

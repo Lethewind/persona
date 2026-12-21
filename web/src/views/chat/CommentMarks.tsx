@@ -24,7 +24,7 @@ import { NumberDot } from "./CommentNumber";
 import { useChatActions } from "./chat-actions";
 import { currentLanguage, t } from "../../i18n";
 import { composing } from "../../lib/send-history";
-import { whenComposer } from "../../lib/links";
+import { whenComposer } from "../../lib/link-more";
 import type { DraftQuote } from "../../lib/drafts";
 
 interface Box {

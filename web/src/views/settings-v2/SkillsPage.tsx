@@ -21,6 +21,7 @@ import { Icon } from "../../ui/icons";
 import { SearchField } from "../../ui/SearchField";
 import { TabPanel, Tabs } from "../../ui/Tabs";
 import { ConfigurationManager } from "../settings/ConfigurationManager";
+import { useInstalledExtensionsForManager, type OpenIntegrationHandler } from "../settings/extension-detail-jump";
 import { SavedPrompts } from "../settings/SavedPrompts";
 import { Group, Pill, Row, RowFailed, SettingsHint } from "../settings/SettingsParts";
 import { SkillsGroup } from "../settings/Skills";
@@ -167,18 +168,34 @@ function configStatusLabel(status: CLIConfigStatus): string {
 export interface SkillsPageProps {
   manager?: string;
   onOpenWriteBoundary: () => void;
+  onOpenIntegration?: OpenIntegrationHandler;
 }
 
-export function SkillsPage({ manager, onOpenWriteBoundary }: SkillsPageProps) {
+export function SkillsPage({ manager, onOpenWriteBoundary, onOpenIntegration }: SkillsPageProps) {
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner);
   return (
     <ConfigurationManager manager={manager}>
-      {(target) => <SkillsPageInner key={JSON.stringify([target, owner])} manager={target} onOpenWriteBoundary={onOpenWriteBoundary} />}
+      {(target) => (
+        <SkillsPageInner
+          key={JSON.stringify([target, owner])}
+          manager={target}
+          onOpenWriteBoundary={onOpenWriteBoundary}
+          onOpenIntegration={onOpenIntegration}
+        />
+      )}
     </ConfigurationManager>
   );
 }
 
-function SkillsPageInner({ manager, onOpenWriteBoundary }: { manager: string; onOpenWriteBoundary: () => void }) {
+function SkillsPageInner({
+  manager,
+  onOpenWriteBoundary,
+  onOpenIntegration,
+}: {
+  manager: string;
+  onOpenWriteBoundary: () => void;
+  onOpenIntegration?: OpenIntegrationHandler;
+}) {
   const [windowRange, setWindowRange] = useState<CapabilityWindow>("7d");
   const [scene, setScene] = useState<CapabilityScene>("main");
 
@@ -271,6 +288,18 @@ function SkillsPageInner({ manager, onOpenWriteBoundary }: { manager: string; on
 
     return () => ac.abort();
   }, [manager, mcpTick]);
+
+  const hasEnabledExtensionMcp = useMemo(
+    () =>
+      Boolean(
+        onOpenIntegration &&
+          mcpState?.mcp_servers.some(
+            (srv) => srv.source === "extension" && srv.enabled && Boolean(srv.extension_id?.trim()),
+          ),
+      ),
+    [mcpState, onOpenIntegration],
+  );
+  const installedExtensions = useInstalledExtensionsForManager(manager, hasEnabledExtensionMcp, mcpTick);
 
   const toolEntries = useMemo(
     () => (usage?.items ?? []).filter((it) => it.kind === "tool"),
@@ -469,6 +498,7 @@ function SkillsPageInner({ manager, onOpenWriteBoundary }: { manager: string; on
       />
 
       <PersonaToolsMcpSection
+        manager={manager}
         scene={scene}
         usageLoading={usageLoading}
         usageError={usageError}
@@ -479,10 +509,12 @@ function SkillsPageInner({ manager, onOpenWriteBoundary }: { manager: string; on
         mcpLoading={mcpLoading}
         mcpError={mcpError}
         mcpUnsupported={mcpUnsupported}
+        installedExtensions={installedExtensions}
         busyKey={busyKey}
         onSetToolPin={handleSetToolPin}
         onToggleToolVisibility={handleToggleToolVisibility}
         onSaveMCPServer={handleSaveMCPServer}
+        onOpenIntegration={onOpenIntegration}
         onInspectTool={handleInspectTool}
         onRetryUsage={() => setUsageTick((n) => n + 1)}
         onRetryMcp={() => setMcpTick((n) => n + 1)}

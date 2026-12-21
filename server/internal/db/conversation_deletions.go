@@ -35,7 +35,7 @@ func (d *DB) PutConversationDeletionPages(ctx context.Context, machine, session 
 	}
 	row = sanitizedRow
 	var removed []string
-	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+	err = d.fencedWriteTx(ctx, "logical_conversations", func(ctx context.Context, tx pgx.Tx) error {
 		// The pages it kept for the owner go to Recently removed, and its drafts go, in the same transaction
 		// (Dashboards, #15017). First: the pages' lock comes before any setting row's (assistant_pages.go).
 		if machine != "" && session != "" {

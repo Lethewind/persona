@@ -11,6 +11,8 @@ internal data class ScrollTailFingerprint(
     val itemCount: Int,
     val tailLength: Int,
     val tailId: String,
+    val tailRevision: Int = 0,
+    val headId: String = "",
 )
 
 /** Pure JVM-testable follow-bottom scroll policy shared by [ConversationPane] and [LiveTerminalPanel] (Wave 4). */
@@ -60,9 +62,41 @@ internal object SpatialFollowBottomPolicy {
         if (current == null || current.itemCount <= 0) return false
         if (previous == null || previous.sessionKey != current.sessionKey) return true
         if (!wasPinnedToBottom) return false
+        val pureHeadPrepend = previous.headId.isNotEmpty() &&
+            current.headId.isNotEmpty() &&
+            current.headId != previous.headId &&
+            current.itemCount > previous.itemCount &&
+            current.tailId == previous.tailId &&
+            current.tailLength == previous.tailLength &&
+            current.tailRevision == previous.tailRevision
+        if (pureHeadPrepend) return false
         return current.itemCount > previous.itemCount ||
             current.tailId != previous.tailId ||
-            current.tailLength != previous.tailLength
+            current.tailLength != previous.tailLength ||
+            current.tailRevision != previous.tailRevision
+    }
+}
+
+/**
+ * Pure JVM-testable state machine tracking user bottom-pin intent across manual scrolling and
+ * asynchronous Markdown layout expansions (both tail and non-tail visible rows).
+ */
+internal class SpatialBottomPinTracker(initialPinned: Boolean = true) {
+    var stickToBottom: Boolean = initialPinned
+        private set
+    private var wasScrolling: Boolean = false
+
+    fun onScrollStateSample(isScrollInProgress: Boolean, isNearBottom: Boolean): Boolean {
+        if (isScrollInProgress || wasScrolling || isNearBottom) {
+            stickToBottom = isNearBottom
+        }
+        wasScrolling = isScrollInProgress
+        return stickToBottom
+    }
+
+    fun reset(pinned: Boolean = true) {
+        stickToBottom = pinned
+        wasScrolling = false
     }
 }
 

@@ -2,26 +2,8 @@
 // idempotent clientId, marked read on open; re-pulled when the hub broadcasts {"type":"agents"}.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AgentAvatar, type AvatarSession } from "./AgentAvatar";
-import {
-  blockView,
-  fetchMessages,
-  personalAgentDraftKey,
-  fetchAgentOutbox,
-  arrangeSessions,
-  togglePin,
-  updateAgentPrefs,
-  useAgentPrefs,
-  markRead,
-  mergeMessages,
-  onAgentsChanged,
-  pendingOutgoing,
-  providerLabel,
-  sendMessage,
-  setLocalRead,
-  useAgentList,
-  type AgentMessage,
-  type Outgoing,
-} from "../../lib/agents";
+import { arrangeSessions, togglePin, updateAgentPrefs, useAgentPrefs, pendingOutgoing, providerLabel, useAgentList, type AgentMessage, type Outgoing } from "../../lib/agents";
+import { blockView, fetchMessages, personalAgentDraftKey, fetchAgentOutbox, markRead, mergeMessages, onAgentsChanged, sendMessage, setLocalRead } from "../../lib/agent-more";
 import {
   applyPersonalOutbox,
   discardPersonalOutgoing,
@@ -43,7 +25,8 @@ import { SearchField } from "../../ui/SearchField";
 import { formatDate, t } from "../../i18n";
 import { composing } from "../../lib/send-history";
 import { storedPageDraft, storePageDraft } from "../../lib/drafts";
-import { fetchHiddenSessions, personalHideDeps, personalOrder, personalSessions, restoreAgentSession, type AgentSession } from "../../lib/agents";
+import { personalOrder, personalSessions, restoreAgentSession, type AgentSession } from "../../lib/agents";
+import { fetchHiddenSessions, personalHideDeps } from "../../lib/agent-more";
 import { SESSIONS_LIST_FEATURE } from "../../lib/session-list";
 import { hubHas, useStore } from "../../lib/store";
 import { remoteImageURL, REMOTE_IMAGES_FEATURE } from "../../lib/reply-images";

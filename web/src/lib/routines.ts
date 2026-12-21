@@ -60,6 +60,7 @@ export interface TaskExecution {
 export interface Task {
   tags?: string[];
   id: string;
+  page_id?: string;
   title: string;
   prompt: string;
   /** The task owns explicit picker selections. Unmarked prompt text stays literal. */
@@ -187,9 +188,12 @@ export interface Run {
   error?: string;
   manual?: boolean;
   owner_skipped?: boolean;
+  condition_skipped?: boolean;
+  ended?: boolean;
   /** The run ended as nothing to report (#20495): status stays "ok"; summary is its one line. */
   quiet?: boolean;
   summary?: string;
+  completed_at?: string;
   machine_id?: string;
   session_id?: string;
 }
@@ -775,6 +779,7 @@ export function runDetail(r: Run): string {
   if (phase === "accepted" || phase === "running" || phase === "unconfirmed") detail = runStatusWord(r);
   else if (phase === "failed" || phase === "skipped") detail = r.owner_skipped ? runStatusWord(r) : r.error || runStatusWord(r);
   else if (r.quiet) detail = r.summary ? `${runStatusWord(r)} · ${r.summary}` : runStatusWord(r);
+  else if (r.summary) detail = r.summary;
   else if (r.manual) detail = t("lib-routines.run_manual");
   else {
     const at = parseTime(r.at), due = parseTime(r.due);
@@ -810,16 +815,21 @@ export function runDays(runs: Run[], now: Date): { day: string; runs: Run[] }[] 
  *  conversation it came from ("Continue the original chat") is the user's own and stays out, and so is any the caller knows is the
  *  user's (`mine`: the main one, one the hub says the user opened), since `session_id` may have been cleared since
  *  runs went into it. */
-export function taskConversations(task: Task, runs: readonly Run[], n = 3, mine: (sid: string) => boolean = () => false): { sid: string; at?: string }[] {
-  const out: { sid: string; at?: string }[] = [];
-  const add = (sid?: string, at?: string) => {
+export function taskConversations(task: Task, runs: readonly Run[], n = 3, mine: (sid: string) => boolean = () => false): { sid: string; mid?: string; at?: string }[] {
+  const out: { sid: string; mid?: string; at?: string }[] = [];
+  const add = (sid?: string, at?: string, mid?: string) => {
     if (!sid || sid === task.session_id || (sid !== task.run_session_id && mine(sid))) return;
     const had = out.find((c) => c.sid === sid);
-    if (!had) out.push({ sid, at });
-    else if (!had.at) had.at = at;
+    if (!had) out.push({ sid, mid: mid || undefined, at });
+    else {
+      if (!had.at && at) had.at = at;
+      if (!had.mid && mid) had.mid = mid;
+    }
   };
-  add(task.run_session_id);
-  for (const r of runs) if (r.ref_id === task.id) add(r.session_id, r.at);
+  // Prefer historical run machine identity (run_machine_id / matching run.machine_id) over prospective execution machine (R9-19).
+  const runMachineFor = (sid?: string) => (sid ? runs.find((r) => r.ref_id === task.id && r.session_id === sid && r.machine_id)?.machine_id : undefined);
+  add(task.run_session_id, undefined, runMachineFor(task.run_session_id) || task.run_machine_id || task.execution?.machine_id || task.execution_machine_id);
+  for (const r of runs) if (r.ref_id === task.id) add(r.session_id, r.at, r.machine_id);
   if (out[0] && !out[0].at && out[0].sid === task.last_session_id) out[0].at = task.last_run;
   return out.slice(0, n);
 }

@@ -1,6 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
+# Give the prebuild's privacy step the same change range as the guards. Without a base, its wrapper
+# keeps the full tracked-tree scan; an already-passed gate may name a range through PRIVACY_GATE_RANGE.
+if [ -z "${PRIVACY_CHECK_RANGE:-}" ] && [ -z "${PRIVACY_GATE_RANGE:-}" ] && [ -n "${CI_BASE_SHA:-}" ]; then
+  export PRIVACY_CHECK_RANGE="${CI_BASE_SHA}..HEAD"
+fi
 ci_run 'Web install' 600 bash -c 'cd web && npm ci --no-audit --no-fund'
 ci_run 'Web lint' 300 bash -c 'cd web && npm run lint'
 # The typecheck and the build (whose own tsc -b then has the typecheck's build info) run beside the tests rather than

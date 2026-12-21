@@ -19,42 +19,9 @@ import (
 	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/managerconf"
-	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update/updatetest"
 	installupgrade "github.com/nwverse/persona/server/internal/upgrade"
 )
-
-func TestControlledTopologyFailsClosedOnlyForMatchingTransitions(t *testing.T) {
-	tests := []struct {
-		reason string
-		code   proto.HubUpgradeCode
-	}{
-		{"upgrade_split_database", proto.HubUpgradeCodeTopologyUnsupported},
-		{"upgrade_restart_edge", proto.HubUpgradeCodeTopologyUnsupported},
-		{"upgrade_split_node", proto.HubUpgradeCodeTopologyUnsupported},
-		{"upgrade_install_pg_dump", proto.HubUpgradeCodeBackupUnavailable},
-		{"upgrade_restore_permission", proto.HubUpgradeCodeBackupUnavailable},
-		{"upgrade_backup_space", proto.HubUpgradeCodeBackupUnavailable},
-	}
-	if got := checkControlledTopology(false, topologyProbes{}); got != "" {
-		t.Fatalf("ordinary update attempted a topology probe: %q", got)
-	}
-	for i, tc := range tests {
-		t.Run(tc.reason, func(t *testing.T) {
-			calls := 0
-			probe := func() bool { calls++; return calls != i+1 }
-			p := topologyProbes{Split: probe, Edge: probe, Exclusive: probe, Dump: probe, Restore: probe, Space: probe}
-			reason := checkControlledTopology(true, p)
-			if reason != tc.reason || calls != i+1 {
-				t.Fatalf("reason %q, probe calls %d", reason, calls)
-			}
-			finding := topologyFinding(reason)
-			if finding.Code != tc.code || finding.Severity != proto.HubUpgradeSeverityBlocking || !finding.NextStep.Valid() {
-				t.Fatalf("finding %+v", finding)
-			}
-		})
-	}
-}
 
 func TestControlledTopologyRecognizesLegacyAndMissingDumpInInstallation(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {

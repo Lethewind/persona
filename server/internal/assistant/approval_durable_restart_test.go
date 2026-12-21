@@ -466,7 +466,7 @@ func TestPreparedExtmgrConnectorCardSurvivesRestartAndInterruptedCrashFailsClose
 		ft.s.fleet.mu.Lock()
 		crashed := ft.s.fleet.interactions[live.ID].prepared
 		stopPreparedTimersLocked(crashed)
-		close(crashed.release) // release crashed process's goroutine cleanly inside synctest bubble without mutating store
+		close(crashed.Release) // release crashed process's goroutine cleanly inside synctest bubble without mutating store
 		ft.s.fleet.mu.Unlock()
 		<-done
 
@@ -538,7 +538,7 @@ func TestPreparedExtmgrConnectorCardSurvivesRestartAndInterruptedCrashFailsClose
 		ft.s.fleet.mu.Lock()
 		crashed := ft.s.fleet.interactions[ix.ID].prepared
 		stopPreparedTimersLocked(crashed)
-		close(crashed.release) // release crashed process's goroutine cleanly inside synctest bubble without mutating store
+		close(crashed.Release) // release crashed process's goroutine cleanly inside synctest bubble without mutating store
 		ft.s.fleet.mu.Unlock()
 		<-done
 

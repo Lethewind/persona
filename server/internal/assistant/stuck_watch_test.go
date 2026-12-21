@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue/integration"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -273,6 +274,26 @@ func TestStuckEscalationUsesOriginalWakeReceipt(t *testing.T) {
 			entry, ok := s.digestEntry(ctx, up[0], "")
 			if !ok || !strings.Contains(s.renderQueuedDigest(ctx, main.SessionID, []prompts.SuperviseEntry{entry}), tc.wording) {
 				t.Fatalf("main conversation escalation = %+v", entry)
+			}
+			if tc.name == "hub queue" {
+				g, _ := pendingSuperviseSignal(s, todo.ID, sigStuck)
+				lead.Status = proto.StatusIdle
+				integration.CheckDeadlineRelay(t, func() time.Time {
+					pending, ok := pendingSuperviseSignal(s, todo.ID, sigStuck)
+					stored := storedSupervisePending(t, s)[g.id()]
+					if !ok || !stored.NotBefore.Equal(pending.NotBefore) {
+						t.Fatal("pending deadline mismatch")
+					}
+					return pending.NotBefore
+				}, func() { s.releaseHolds([]proto.Session{lead}) }, func() {
+					s.restoreDeferred([]superviseSignal{g}, time.Now(), time.Time{}, lead.SessionID)
+				}, func() {
+					simulateSupervisionRestart(t, s)
+					s.restoreSupervisePending(ctx)
+				}, func() bool {
+					setSettings(t, s, func(v *Settings) { v.MainBackgroundHoldsTurn = new(true) })
+					return s.deliverDigest(ctx, s.settings(ctx), main.SessionID, up, "", time.Now(), time.Time{}) && f.sentTo(main.SessionID) == 1
+				})
 			}
 			if tc.name == "legacy node queue" {
 				// The receiving conversation resumes manually and writes the input, with its original relay ID.
@@ -614,6 +635,16 @@ func r3Deadline(t *testing.T, mode string) (*Service, Todo, time.Time) {
 }
 func r3Check(t *testing.T, mode string) {
 	s, todo, at := r3Deadline(t, mode)
+	if mode == "resume" {
+		g := superviseSignal{Todo: todo.ID, Kind: sigStuck, Key: "overdue@previous"}
+		s.updateStuckLedger(t.Context(), func(doc *stuckLedger) bool {
+			doc.Incidents = supervisequeue.Incidents{todo.ID: {Key: g.Key, Cause: stuckOverdue, WokeAt: time.Now().Add(-time.Minute)}}
+			return true
+		})
+		if s.stuckSignalHolds(t.Context(), g) {
+			t.Fatal("resumed auto deadline retained a stale wake")
+		}
+	}
 	for _, g := range s.stuckWatch(t.Context(), at, nil) {
 		if g.Todo == todo.ID && (strings.HasPrefix(g.Key, stuckOverdue+"@") || strings.HasPrefix(g.Key, stuckNoProgress+"@")) {
 			t.Fatal(mode + " reset missing")

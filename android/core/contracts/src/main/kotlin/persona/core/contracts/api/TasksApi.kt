@@ -158,6 +158,20 @@ interface TasksApi {
     suspend fun startPlan(id: String, remember: Boolean): TaskPlan
     /** "Start" after "Edit": [tasks] replaces the plan's tasks by index with what the user changed (null: as planned). */
     suspend fun startPlan(id: String, remember: Boolean, tasks: List<persona.core.contracts.PlanTask>?): TaskPlan = startPlan(id, remember)
+    /** Previews resolved per-task execution permissions before starting a plan or resuming deferred tasks. */
+    suspend fun previewPlanPermissions(
+        id: String,
+        tasks: List<persona.core.contracts.PlanTask>? = null,
+    ): persona.core.contracts.generated.PlanPermissionReview =
+        throw UnsupportedOperationException("Plan permission preview unavailable")
+    /** Starts a plan (or resumes deferred tasks) with a confirmed permission snapshot. */
+    suspend fun startPlanWithPermissions(
+        id: String,
+        remember: Boolean,
+        tasks: List<persona.core.contracts.PlanTask>? = null,
+        permissions: List<persona.core.contracts.generated.TaskPermissionPreview> = emptyList(),
+        startReadyOnly: Boolean = false,
+    ): TaskPlan = if (tasks == null) startPlan(id, remember) else startPlan(id, remember, tasks)
     suspend fun dismissPlan(id: String): TaskPlan
     /**
      * "Retry" on a task whose agent did not start (#1396): the hub starts the same task again in the same todo and answers
@@ -282,7 +296,11 @@ interface TasksApi {
 
 /** An owner's answer to a decision (`POST /api/v1/todos/{id}/accept`): an option by its label, or a fixed response. */
 sealed interface AskAnswer {
-    data class Option(val label: String) : AskAnswer
+    data class Option(
+        val label: String,
+        val executionMode: String? = null,
+        val executionRevision: String? = null,
+    ) : AskAnswer
 
     /** [code]: `decide_yourself`, `not_what_i_asked` or `explain_first`. */
     data class Response(val code: String) : AskAnswer

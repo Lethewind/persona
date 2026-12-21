@@ -23,53 +23,92 @@ persona.node.machine id
 persona.node.route enum assistant|codex_app|desktop_app|outside|runtime|terminal
 persona.node.t.agent_resolved int
 persona.node.t.auth_checked int
+persona.node.t.catalog_checked int
 persona.node.t.checkpoint_waited int
+persona.node.t.context_received int
 persona.node.t.files_selected int
 persona.node.t.input_written int
 persona.node.t.lifecycle_locked int
 persona.node.t.model_checked int
+persona.node.t.policy_checked int
 persona.node.t.preflight_done int
 persona.node.t.preparation_joined int
 persona.node.t.profile_selected int
+persona.node.t.runtime_answered int
+persona.node.t.runtime_called int
+persona.node.t.runtime_credentials int
+persona.node.t.runtime_process int
+persona.node.t.runtime_sent int
+persona.node.t.runtime_session int
+persona.node.t.runtime_turn int
+persona.node.t.runtime_worker int
 persona.node.t.start_attempt_failed int
+persona.node.t.transcript_confirmed int
+persona.node.t.transcript_unconfirmed int
 persona.node.t.typing_locked int
 persona.relay.outcome enum empty|error|ok|refused
 persona.send.outcome enum failed|ok|unfinished
 persona.send.trace id
 persona.traffic.action token
 persona.traffic.event token
+persona.web.age_s int
+persona.web.animations int
+persona.web.attempts int
 persona.web.blocking int
 persona.web.build hash
+persona.web.cause enum hidden|offline|other|restart
 persona.web.char_pos int
 persona.web.chunk chunk
+persona.web.composer_us int
+persona.web.counts_us int
+persona.web.down_ms int
 persona.web.dropped int
+persona.web.elements int
 persona.web.fn func
+persona.web.fonts int
+persona.web.fonts_loading int
 persona.web.frame_max int
 persona.web.frame_p50 int
 persona.web.frame_p95 int
 persona.web.frames int
 persona.web.from page
+persona.web.has_rules int
+persona.web.hidden_ms int
+persona.web.inbox int
 persona.web.input enum hub|key|pointer|route|wheel
 persona.web.invoker_type enum classic-script|event-listener|module-script|other|reject-promise|resolve-promise|user-callback
 persona.web.key_max int
 persona.web.key_p50 int
 persona.web.keys int
-persona.web.kind enum http|long_frame|op|page
+persona.web.kind enum http|long_frame|net|op|page|probe
 persona.web.layout int
+persona.web.layout_us int
 persona.web.long_frames int
 persona.web.measure enum dom_ready|inp|lcp|load|long_frame|ttfb
 persona.web.method enum DELETE|GET|HEAD|PATCH|POST|PUT
+persona.web.net.downlink_kbps int
+persona.web.net.effective_type enum 2g|3g|4g|slow-2g
+persona.web.net.rtt int
+persona.web.net.save_data enum off|on
+persona.web.net.state enum offline|online
+persona.web.net.type enum bluetooth|cellular|ethernet|mixed|none|other|unknown|wifi|wimax
+persona.web.offline_ms int
 persona.web.op op
 persona.web.ops int
 persona.web.page page
 persona.web.render int
 persona.web.requests int
+persona.web.retries int
 persona.web.route route
+persona.web.rules int
 persona.web.script_ms int
 persona.web.scripts int
+persona.web.sheets int
+persona.web.since_route_s int
 persona.web.source source
 persona.web.status enum cancelled|failed|hidden|ok|timeout
 persona.web.status_code int
+persona.web.style_us int
 persona.web.t.data int
 persona.web.t.echo int
 persona.web.t.first_paint int
@@ -107,5 +146,9 @@ message.send
 [web spans]
 http <METHOD> <route>
 long_frame long_frame
+net http.retry
+net net.change
+net net.offline
+net ws.drop
 op <op>
 page <page>

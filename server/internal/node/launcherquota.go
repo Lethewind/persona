@@ -2,7 +2,6 @@ package node
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -37,55 +36,49 @@ func (n *Node) launcherHTTP(ctx context.Context, name string, req *quota.Request
 	return launcherQuotaAnswer(ctx, p, req, quota.Do, func(ctx context.Context, p Probe) (string, error) { return runKeyHelper(ctx, p, n.home) })
 }
 
-// launcherQuotaProbeAnswer maps a probe failure to the quota RPC answer. errProbeUnseen means the launcher reaches an
-// agent through a script/absolute path the probe could not stand in for: nothing is known of its gateway, which is
-// the same unsupported condition as an empty base. Any other probe failure stays a hard error.
+// launcherQuotaProbeAnswer projects the domain probe classification to the
+// root RPC answer shape.
 func launcherQuotaProbeAnswer(err error) (any, error) {
-	if errors.Is(err, errProbeUnseen) {
-		return launcherQuotaUnsupported(), nil
+	meta, handled, perr := usagequota.ProbeAnswer(err)
+	if handled {
+		return quotaMetadataMap(meta), nil
 	}
-	return nil, err
+	return nil, perr
 }
 
-// launcherQuotaAnswer is the decision after a successful probe, split out so the gateway call and the key helper can be
-// faked in tests. The key is the environment's, else (a claude launcher whose --settings has an apiKeyHelper, #29714)
-// what the helper prints, run only when a request is sent and used for that request alone: never stored, logged or put
-// in an error. The metadata answer says there is a key when there is a helper, without running it.
-func launcherQuotaAnswer(ctx context.Context, p Probe, req *quota.Request, do launcherQuotaDo, helper keyHelperRun) (any, error) {
-	base, key := usagequota.LauncherGatewayEnv(p.Env)
-	if base == "" {
-		return launcherQuotaUnsupported(), nil
-	}
-	if req == nil {
-		root, err := quota.Root(base)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"base_url": root.String(), "has_key": key != "" || p.keyHelper != ""}, nil
-	}
-	if key == "" && p.keyHelper != "" && helper != nil {
-		k, err := helper(ctx, p)
-		if err != nil {
-			return nil, err
-		}
-		key = k
-	}
-	if key == "" {
-		return nil, errors.New("这个启动器没有 Key")
-	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	return do(ctx, &http.Client{Timeout: 25 * time.Second}, base, key, *req)
-}
-
-// launcherQuotaUnsupported is the req==nil metadata shape with no gateway: the manager (assistant/models/models_hub.go) turns
-// the empty base into the structured no_gateway answer, and the web shows the unsupported state.
-func launcherQuotaUnsupported() map[string]any {
-	return map[string]any{"base_url": "", "has_key": false}
+func quotaMetadataMap(m usagequota.QuotaMetadata) map[string]any {
+	return map[string]any{"base_url": m.BaseURL, "has_key": m.HasKey}
 }
 
 // keyHelperRun runs a launcher's apiKeyHelper and gives the key it prints (runKeyHelper; a test substitutes a fake).
 type keyHelperRun func(ctx context.Context, p Probe) (string, error)
+
+// launcherQuotaAnswer is the root map/Probe-shaped adapter for the typed
+// usagequota rule. The subprocess key helper stays a node concern.
+func launcherQuotaAnswer(ctx context.Context, p Probe, req *quota.Request, do launcherQuotaDo, helper keyHelperRun) (any, error) {
+	var domainDo usagequota.QuotaDo
+	if do != nil {
+		domainDo = func(ctx context.Context, client *http.Client, base, key string, r quota.Request) (quota.Response, error) {
+			return do(ctx, client, base, key, r)
+		}
+	}
+	var domainHelper usagequota.QuotaKeyHelper
+	if helper != nil {
+		domainHelper = func(ctx context.Context, keyHelper string) (string, error) {
+			pp := p
+			pp.keyHelper = keyHelper
+			return helper(ctx, pp)
+		}
+	}
+	result, err := usagequota.QuotaAnswer(ctx, p.Env, p.keyHelper, req, domainDo, domainHelper)
+	if err != nil {
+		return nil, err
+	}
+	if result.Response != nil {
+		return *result.Response, nil
+	}
+	return quotaMetadataMap(*result.Metadata), nil
+}
 
 // launcherKeyHelperTimeout is how long an apiKeyHelper may take to print a key (a password manager's command line can
 // ask the network first); a test shortens it.

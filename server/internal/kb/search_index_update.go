@@ -350,7 +350,7 @@ func (u *indexUpdate) look(ctx context.Context, ents []*dirEnt) (todo []int, sta
 			stopped.Store(true)
 			return
 		}
-		stats[i] = statFile(ents[i].path)
+		stats[i] = statFile(ents[i].fullPath(u.e.Store.Dir))
 	})
 	if stopped.Load() {
 		return nil, nil, cmp.Or(ctx.Err(), context.Canceled)
@@ -440,7 +440,7 @@ func (u *indexUpdate) read(ctx context.Context, ents []*dirEnt, todo []int, stat
 			// not pay an extra digest pass; the second read warms the digest, and later metadata-only rewrites can
 			// reuse the n-gram keys. Hash the indexable text, not just physical bytes, because recording replay can
 			// transform the same file through its journal.
-			textBytes := searchableReplayText(d.path, raw)
+			textBytes := searchableReplayText(d.rel, raw)
 			previous, known := u.ix.cachedContent(d.rel)
 			var digest [sha256.Size]byte
 			digestSet := false
@@ -487,7 +487,7 @@ func (u *indexUpdate) read(ctx context.Context, ents []*dirEnt, todo []int, stat
 	return u.appendLog(batch)
 }
 
-// readLooked reads the file at d.path if it is the file the look saw there as st, and for as long as it is read:
+// readLooked reads the file at d.rel if it is the file the look saw there as st, and for as long as it is read:
 // its bytes and ok, or gone when no file is there any more.
 //
 // The look and the read are two moments (in a first build the look at every file lies between them), and an entry
@@ -499,7 +499,7 @@ func (u *indexUpdate) read(ctx context.Context, ents []*dirEnt, todo []int, stat
 // cannot see is the index's first limit (docs/assistant/knowledge.md, "Search index (#1273)"): the same file
 // written to the same size and its mtime set back to what it was, here within the one read.
 func (u *indexUpdate) readLooked(d *dirEnt, st fileTime) (raw []byte, gone, ok bool) {
-	f, err := os.Open(d.path)
+	f, err := os.Open(d.fullPath(u.e.Store.Dir))
 	if err != nil {
 		return nil, errors.Is(err, fs.ErrNotExist), false
 	}

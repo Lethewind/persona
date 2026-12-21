@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && (!node_shard || node_host)
 
 package node
 

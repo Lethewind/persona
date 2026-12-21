@@ -7,274 +7,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-func TestFrameGateFlushDrainsWithoutDanglingTimer(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
-		inSend1 := make(chan struct{})
-		release1 := make(chan struct{})
-		inSend2 := make(chan struct{})
-		release2 := make(chan struct{})
-
-		var mu sync.Mutex
-		var sent []string
-		g := &frameGate{minGap: 50 * time.Millisecond, send: func(f host.Frame) {
-			raw, _ := base64.StdEncoding.DecodeString(f.Data)
-			s := string(raw)
-			mu.Lock()
-			sent = append(sent, s)
-			mu.Unlock()
-			switch s {
-			case "F1":
-				close(inSend1)
-				<-release1
-			case "F2":
-				close(inSend2)
-				<-release2
-			}
-		}}
-
-		g.put(host.Frame{Full: true, Data: b("F1")})
-		<-inSend1
-		g.put(host.Frame{Data: b("F2")})
-		close(release1)
-		synctest.Wait() // deliver("F1") finished within minGap and armed timer for "F2"
-
-		flushed := make(chan struct{})
-		go func() {
-			g.flush()
-			close(flushed)
-		}()
-		<-inSend2
-		// A frame arrives while flush is delivering "F2".
-		g.put(host.Frame{Data: b("F3")})
-		close(release2)
-		<-flushed
-
-		mu.Lock()
-		got := append([]string(nil), sent...)
-		mu.Unlock()
-		if want := []string{"F1", "F2", "F3"}; fmt.Sprint(got) != fmt.Sprint(want) {
-			t.Fatalf("after flush returned: sent = %v, want %v (dangling pending frame/timer left behind)", got, want)
-		}
-		g.mu.Lock()
-		hasTimer := g.timer != nil
-		hasPending := g.pending != nil
-		g.mu.Unlock()
-		if hasTimer || hasPending {
-			t.Fatalf("flush left dangling state: timer=%v pending=%v", hasTimer, hasPending)
-		}
-	})
-}
-
-func TestFrameGateCloseAndDiscardRejectLatePutsAndStaleTimers(t *testing.T) {
-	const gap = 50 * time.Millisecond
-
-	synctest.Test(t, func(t *testing.T) {
-		b := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
-		var mu sync.Mutex
-		var sent []string
-		g := &frameGate{minGap: gap, send: func(f host.Frame) {
-			raw, _ := base64.StdEncoding.DecodeString(f.Data)
-			mu.Lock()
-			sent = append(sent, string(raw))
-			mu.Unlock()
-		}}
-
-		g.put(host.Frame{Full: true, Data: b("A")})
-		synctest.Wait()
-		g.put(host.Frame{Data: b("B")}) // buffered behind timer
-		g.mu.Lock()
-		staleGen := g.timerGen
-		g.mu.Unlock()
-
-		// Manual flush drains B and invalidates staleGen.
-		g.flush()
-		// Buffer C behind a new timer (50ms).
-		g.put(host.Frame{Data: b("C")})
-		// A late callback from the invalidated timer generation must not flush C early.
-		g.onTimer(staleGen)
-		mu.Lock()
-		gotBefore := append([]string(nil), sent...)
-		mu.Unlock()
-		if want := []string{"A", "B"}; fmt.Sprint(gotBefore) != fmt.Sprint(want) {
-			t.Fatalf("stale timer flushed C early: sent = %v, want %v", gotBefore, want)
-		}
-
-		// Close drains C and permanently rejects later puts and timers.
-		g.close()
-		g.put(host.Frame{Data: b("LATE")})
-		<-time.After(2 * gap)
-		synctest.Wait()
-
-		mu.Lock()
-		gotAfter := append([]string(nil), sent...)
-		mu.Unlock()
-		if want := []string{"A", "B", "C"}; fmt.Sprint(gotAfter) != fmt.Sprint(want) {
-			t.Fatalf("after close: sent = %v, want %v", gotAfter, want)
-		}
-
-		// Discard drops buffered frames without sending them and cancels pending timers.
-		var discarded []string
-		g2 := &frameGate{minGap: gap, send: func(f host.Frame) {
-			raw, _ := base64.StdEncoding.DecodeString(f.Data)
-			mu.Lock()
-			discarded = append(discarded, string(raw))
-			mu.Unlock()
-		}}
-		g2.put(host.Frame{Full: true, Data: b("X")})
-		synctest.Wait()
-		g2.put(host.Frame{Data: b("DROP")})
-		g2.discard()
-		g2.put(host.Frame{Data: b("AFTER_DISCARD")})
-		<-time.After(2 * gap)
-		synctest.Wait()
-
-		mu.Lock()
-		gotDiscarded := append([]string(nil), discarded...)
-		mu.Unlock()
-		if want := []string{"X"}; fmt.Sprint(gotDiscarded) != fmt.Sprint(want) {
-			t.Fatalf("after discard: sent = %v, want %v", gotDiscarded, want)
-		}
-	})
-}
-
-func TestFrameGateInFlightCloseAndDiscard(t *testing.T) {
-	b := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
-
-	t.Run("close_while_busy_drains_pending_immediately", func(t *testing.T) {
-		inSend1 := make(chan struct{})
-		release1 := make(chan struct{})
-		var mu sync.Mutex
-		var sent []string
-		g := &frameGate{minGap: time.Hour, send: func(f host.Frame) {
-			raw, _ := base64.StdEncoding.DecodeString(f.Data)
-			s := string(raw)
-			mu.Lock()
-			sent = append(sent, s)
-			mu.Unlock()
-			if s == "F1" {
-				close(inSend1)
-				<-release1
-			}
-		}}
-
-		g.put(host.Frame{Full: true, Data: b("F1")})
-		<-inSend1
-		g.put(host.Frame{Data: b("F2")})
-
-		closed := make(chan struct{})
-		go func() {
-			g.close()
-			close(closed)
-		}()
-
-		// Wait deterministically until close() has acquired g.mu and marked g.closed = true.
-		for {
-			g.mu.Lock()
-			isClosed := g.closed
-			g.mu.Unlock()
-			if isClosed {
-				break
-			}
-			runtime.Gosched()
-		}
-		select {
-		case <-closed:
-			t.Fatal("close() returned while F1 was still in flight")
-		default:
-		}
-
-		// A concurrent put arriving after close() started must be ignored.
-		g.put(host.Frame{Data: b("F3")})
-		close(release1)
-		<-closed
-
-		mu.Lock()
-		got := append([]string(nil), sent...)
-		mu.Unlock()
-		if want := []string{"F1", "F2"}; fmt.Sprint(got) != fmt.Sprint(want) {
-			t.Fatalf("sent = %v, want %v", got, want)
-		}
-		g.mu.Lock()
-		hasTimer, hasPending := g.timer != nil, g.pending != nil
-		g.mu.Unlock()
-		if hasTimer || hasPending {
-			t.Fatalf("close while busy left dangling state: timer=%v pending=%v", hasTimer, hasPending)
-		}
-	})
-
-	t.Run("discard_while_busy_drops_pending_without_timer", func(t *testing.T) {
-		inSend1 := make(chan struct{})
-		release1 := make(chan struct{})
-		var mu sync.Mutex
-		var sent []string
-		g := &frameGate{minGap: time.Hour, send: func(f host.Frame) {
-			raw, _ := base64.StdEncoding.DecodeString(f.Data)
-			s := string(raw)
-			mu.Lock()
-			sent = append(sent, s)
-			mu.Unlock()
-			if s == "F1" {
-				close(inSend1)
-				<-release1
-			}
-		}}
-
-		g.put(host.Frame{Full: true, Data: b("F1")})
-		<-inSend1
-		g.put(host.Frame{Data: b("F2")})
-
-		discarded := make(chan struct{})
-		go func() {
-			g.discard()
-			close(discarded)
-		}()
-
-		// Wait deterministically until discard() has marked g.closed and cleared g.pending.
-		for {
-			g.mu.Lock()
-			doneMarking := g.closed && g.pending == nil
-			g.mu.Unlock()
-			if doneMarking {
-				break
-			}
-			runtime.Gosched()
-		}
-		select {
-		case <-discarded:
-			t.Fatal("discard() returned while F1 was still in flight")
-		default:
-		}
-
-		g.put(host.Frame{Data: b("F3")})
-		close(release1)
-		<-discarded
-
-		mu.Lock()
-		got := append([]string(nil), sent...)
-		mu.Unlock()
-		if want := []string{"F1"}; fmt.Sprint(got) != fmt.Sprint(want) {
-			t.Fatalf("sent = %v, want %v", got, want)
-		}
-		g.mu.Lock()
-		hasTimer, hasPending := g.timer != nil, g.pending != nil
-		g.mu.Unlock()
-		if hasTimer || hasPending {
-			t.Fatalf("discard while busy left dangling state: timer=%v pending=%v", hasTimer, hasPending)
-		}
-	})
-}
+// The frame-gate unit/race tests moved with the gate core into package termhost
+// (framegate_race_test.go / framegate_adaptive_test.go). This file keeps the two
+// node-level integration tests that drive the real RPC peer and the control loop.
 
 type fakeTermControl struct {
 	done    chan struct{}
@@ -440,27 +186,27 @@ func TestControlLoopNoFramesOrSendCallsAfterTerminalEndOnLeaseExpiry(t *testing.
 
 		b := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 		sctx, scancel := context.WithCancel(ctx)
-		s := &termStream{cancel: scancel, lease: time.Now(), leaseFor: lease}
+		s := termhost.NewLeasedStream(scancel, nil, termhost.NewSize(0, 0), 0, lease)
 
 		inFlushSend := make(chan struct{})
 		releaseFlushSend := make(chan struct{})
-		var gate *frameGate
+		var gate *termhost.FrameGate
 		ctrl := &fakeTermControl{
 			done: make(chan struct{}),
 			onClose: func() {
 				// Simulate a final frame arriving while control is tearing down.
-				gate.put(host.Frame{Data: b("ON_CLOSE")})
+				gate.Put(host.Frame{Data: b("ON_CLOSE")})
 			},
 		}
-		s.ctl = ctrl
+		s.SetControl(ctrl)
 		n.terms["s1"] = s
 
 		firstFlushFrame := true
-		gate = &frameGate{minGap: gap, send: func(f host.Frame) {
+		gate = termhost.NewFrameGate(nil, func(f host.Frame) {
 			if ended.Load() {
 				sendAfterEnd.Add(1)
 			}
-			if s.isLeaving() {
+			if s.IsLeaving() {
 				return
 			}
 			raw, _ := base64.StdEncoding.DecodeString(f.Data)
@@ -470,12 +216,13 @@ func TestControlLoopNoFramesOrSendCallsAfterTerminalEndOnLeaseExpiry(t *testing.
 				<-releaseFlushSend
 			}
 			_ = n.peer.Notify("terminal.frame", map[string]any{"session_id": "s1", "data": f.Data})
-		}}
+		})
+		gate.SetGap(gap)
 
 		// Prime F1 (sent immediately) and F2 (held behind the 200ms minGap timer).
-		gate.put(host.Frame{Full: true, Data: b("F1")})
+		gate.Put(host.Frame{Full: true, Data: b("F1")})
 		synctest.Wait()
-		gate.put(host.Frame{Data: b("F2")})
+		gate.Put(host.Frame{Data: b("F2")})
 
 		loopDone := make(chan struct{})
 		go func() {
@@ -485,14 +232,11 @@ func TestControlLoopNoFramesOrSendCallsAfterTerminalEndOnLeaseExpiry(t *testing.
 
 		// Wait for lease expiry at t=60ms to trigger controlLoop -> gate.close() draining F2.
 		<-inFlushSend
-		gate.mu.Lock()
-		closedDuringDrain := gate.closed
-		gate.mu.Unlock()
-		if !closedDuringDrain {
+		if !gate.Closed() {
 			t.Fatal("expected controlLoop -> gate.close() (not rate-limit timer) to drain F2")
 		}
 		// While controlLoop is draining F2 (before letGo runs), control emits F3; close() must drop it.
-		gate.put(host.Frame{Data: b("F3")})
+		gate.Put(host.Frame{Data: b("F3")})
 		close(releaseFlushSend)
 
 		<-endSeen

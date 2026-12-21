@@ -1,3 +1,5 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
@@ -21,27 +23,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// renameHost lists spaces and records the ones it renames.
-type renameHost struct {
-	bareHost
-	spaces  []string
-	renamed []string
-}
-
-func (h *renameHost) Spaces(context.Context) ([]host.Space, error) {
-	var out []host.Space
-	for _, id := range h.spaces {
-		out = append(out, host.Space{ID: id})
-	}
-	return out, nil
-}
-func (h *renameHost) RenameSpace(_ context.Context, space, name string) error {
-	h.renamed = append(h.renamed, space+"="+name)
-	return nil
-}
-func (h *renameHost) RenameSlot(context.Context, string, string) error          { return nil }
-func (h *renameHost) Close(context.Context, host.PaneRef, string, string) error { return nil }
 
 // stubTernHost is an in-memory host.Host of kind host.Tern for core node integration tests without importing the
 // engines-extra module.
@@ -301,7 +282,7 @@ func TestEnginesExtraRuntimeSwitch(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		t.Cleanup(cancel)
 		termContexts[id] = ctx
-		n.setTermStream(id, &termStream{cancel: cancel})
+		n.setTermStream(id, newTestStream(cancel, nil))
 	}
 	n.eng.mu.Lock()
 	n.resetSignals()
@@ -563,7 +544,7 @@ func TestEnginesExtraTerminalEndReleasesEngineLocks(t *testing.T) {
 	n.sessionListingPending.Store(true)
 	n.eng.name = proto.EngineTern
 	n.hosts = host.NewRegistry(&bareHost{kind: host.Tern})
-	n.setTermStream(panePrefix+"tern:11", &termStream{cancel: func() {}})
+	n.setTermStream(panePrefix+"tern:11", newTestStream(func() {}, nil))
 
 	reader, writer := io.Pipe()
 	n.peer = rpc.New("n", writer)

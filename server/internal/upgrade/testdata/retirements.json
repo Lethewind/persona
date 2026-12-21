@@ -193,6 +193,30 @@
       "consumers": [
         {"match": "route", "value": "GET /api/v1/todos"}
       ],
+      "fallback_consumers": [
+        {
+          "match": "route",
+          "value": "GET /api/v1/todos",
+          "min_supported_hub_protocol": 1,
+          "files": [
+            "apple/Mac/Sources/PersonaMacLoom/Screens/todos.loom",
+            "apple/Shared/Tasks.swift",
+            "apple/Shared/TodoModels.swift",
+            "harmony/entry/src/main/ets/models/AssistantFeed.ets",
+            "harmony/entry/src/main/ets/models/ClientModel.ets",
+            "harmony/entry/src/main/ets/models/HubRepository.ets",
+            "harmony/entry/src/main/ets/models/OverviewModel.ets",
+            "harmony/entry/src/main/ets/models/TaskRouteCompat.ets",
+            "harmony/entry/src/main/ets/models/TodoWorkspace.ets",
+            "sdk/go/ext/hub_http.go",
+            "web/src/features/tasks/board-reads.ts",
+            "web/src/features/tasks/closed-history.ts",
+            "web/src/features/tasks/todo-reads.ts",
+            "web/src/lib/store.ts",
+            "web/src/views/TodosLinkPages.tsx"
+          ]
+        }
+      ],
       "evidence": [],
       "state": "deprecated",
       "removed_in": ""
@@ -207,6 +231,28 @@
       ],
       "consumers": [
         {"match": "route", "value": "POST /api/v1/todos"}
+      ],
+      "fallback_consumers": [
+        {
+          "match": "route",
+          "value": "POST /api/v1/todos",
+          "min_supported_hub_protocol": 1,
+          "files": [
+            "apple/Mac/Sources/PersonaMacLoom/Screens/todos.loom",
+            "apple/Persona/Features/Todos/Data/TodosAPI.swift",
+            "apple/Shared/TodoModels.swift",
+            "harmony/entry/src/main/ets/models/AssistantFeed.ets",
+            "harmony/entry/src/main/ets/models/ClientModel.ets",
+            "harmony/entry/src/main/ets/models/HubRepository.ets",
+            "harmony/entry/src/main/ets/models/TaskRouteCompat.ets",
+            "harmony/entry/src/main/ets/models/TodoWorkspace.ets",
+            "harmony/entry/src/main/ets/xiaoyi/HeadlessHubService.ets",
+            "harmony/scripts/xiaoyi-openclaw-bridge.mjs",
+            "sdk/go/ext/hub_http.go",
+            "web/src/lib/task-repositories.ts",
+            "web/src/lib/todos.ts"
+          ]
+        }
       ],
       "evidence": [],
       "state": "deprecated",

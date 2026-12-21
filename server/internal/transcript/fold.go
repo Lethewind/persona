@@ -81,13 +81,13 @@ func (f *File) FoldPage(items []proto.Item, latest bool) []proto.Item {
 	for i, item := range items {
 		if item.Kind == proto.KindText && item.Role == "assistant" {
 			if i > start {
-				out = append(out, FoldWork(items[start:i])...)
+				out = append(out, foldWorkSlice(items, start, i, false, nil)...)
 			}
 			out = append(out, item)
 			start = i + 1
 		}
 	}
-	return append(out, FoldWork(items[start:])...)
+	return append(out, foldWorkSlice(items, start, len(items), false, nil)...)
 }
 
 // A call whose result is not in the page (still running) and a result whose call is not (on an older page) are not
@@ -97,6 +97,57 @@ func foldWork(items []proto.Item, latestPage bool) []proto.Item {
 }
 
 func foldWorkKeeping(items []proto.Item, latestPage bool, opening map[int]bool) []proto.Item {
+	return foldWorkSlice(items, 0, len(items), latestPage, opening)
+}
+
+// priorRawFailedOps returns tool operation keys that failed earlier in the same round prior to segStart
+// (outside the current fold slice) or in raw non-foldable items before index idx within the slice.
+func recoversPriorRawErrorIDs(fullItems []proto.Item, segStart, segEnd int, foldable func(int) bool) map[string]bool {
+	roundStart := 0
+	for k := segStart - 1; k >= 0; k-- {
+		if isErrorRecoveryRoundBoundary(fullItems[k]) {
+			roundStart = k + 1
+			break
+		}
+	}
+	useKey := make(map[string]string)
+	useIdx := make(map[string]int)
+	failedRaw := make(map[string]int)
+	recovers := make(map[string]bool)
+	for i := roundStart; i < segEnd; i++ {
+		it := fullItems[i]
+		if it.Kind == proto.KindToolUse && it.ToolUseID != "" {
+			useKey[it.ToolUseID] = canonicalToolOpKey(it)
+			useIdx[it.ToolUseID] = i
+			continue
+		}
+		if it.Kind != proto.KindToolResult {
+			if isErrorRecoveryRoundBoundary(it) {
+				clear(failedRaw)
+			}
+			continue
+		}
+		key := useKey[it.ToolUseID]
+		inSeg := i >= segStart && i < segEnd
+		isRaw := !inSeg || !foldable(i-segStart)
+		if it.IsError {
+			if isRaw && key != "" {
+				failedRaw[key] = i
+			}
+		} else if key != "" {
+			if errIdx, had := failedRaw[key]; had && useIdx[it.ToolUseID] > errIdx {
+				delete(failedRaw, key)
+				if inSeg && it.ToolUseID != "" {
+					recovers[it.ToolUseID] = true
+				}
+			}
+		}
+	}
+	return recovers
+}
+
+func foldWorkSlice(fullItems []proto.Item, segStart, segEnd int, latestPage bool, opening map[int]bool) []proto.Item {
+	items := fullItems[segStart:segEnd]
 	results, agents := map[string]*proto.Item{}, map[string]bool{}
 	taskUses := map[string]proto.Item{}
 	for i := range items {
@@ -124,7 +175,7 @@ func foldWorkKeeping(items []proto.Item, latestPage bool, opening map[int]bool) 
 			}
 		}
 	}
-	inFold := func(index int) bool {
+	baseFoldable := func(index int) bool {
 		it := items[index]
 		switch it.Kind {
 		case proto.KindThinking:
@@ -139,15 +190,50 @@ func foldWorkKeeping(items []proto.Item, latestPage bool, opening map[int]bool) 
 				return false
 			}
 			// Keep the silent receipt and its call so even a partial history replay can respect the disposition.
+			// Keep schedule_run_quiet pairs unfolded so contradictory or single quiet receipts are never hidden (R9-06).
 			// A successful notification's pair also stays: its input is the visible card's content after history reloads.
 			// Clients still collapse the tool execution itself (super rule 2).
 			name, _ := supervisionToolCall(use)
+			alertName, _ := PersonaToolCall(use)
 			keepNotification := !result.IsError && name == "notify_user"
-			return !keepNotification && !silentSupervisionFinish(name, *result) && use.ToolName != claudeDesktopWrapUp &&
+			keepPlan := !result.IsError && alertName == "task_plan"
+			keepQuiet := alertName == "schedule_run_quiet"
+			return !keepNotification && !keepPlan && !keepQuiet && !silentSupervisionFinish(name, *result) && use.ToolName != claudeDesktopWrapUp &&
 				(use.ToolName != claudeDesktopPlan || taskObject(use.ToolInput)["items"] != nil)
 		}
 		return false
 	}
+	// Compute which foldable runs actually collapse (>= foldMinItems or >= foldMinBytes), so any clean retry that
+	// recovers an earlier raw (unfolded) error in the same round stays visible and raw/folded agree (R9-21).
+	collapses := make([]bool, len(items))
+	for i := 0; i < len(items); {
+		if !baseFoldable(i) {
+			i++
+			continue
+		}
+		j, size := i, 0
+		for j < len(items) && baseFoldable(j) {
+			size += len(items[j].Text) + len(items[j].ToolInput)
+			j++
+		}
+		if j-i >= foldMinItems || size >= foldMinBytes {
+			for k := i; k < j; k++ {
+				collapses[k] = true
+			}
+		}
+		i = j
+	}
+	keepRecovery := recoversPriorRawErrorIDs(fullItems, segStart, segEnd, func(idx int) bool { return collapses[idx] })
+	inFold := func(index int) bool {
+		if !baseFoldable(index) {
+			return false
+		}
+		if id := items[index].ToolUseID; id != "" && keepRecovery[id] {
+			return false
+		}
+		return true
+	}
+	paired, ambiguous := PairedToolResults(fullItems)
 	out := make([]proto.Item, 0, len(items))
 	for i := 0; i < len(items); {
 		if !inFold(i) {
@@ -169,6 +255,18 @@ func foldWorkKeeping(items []proto.Item, latestPage bool, opening map[int]bool) 
 			it.Fold.Images = ViewedImages(items[i:j], taskUses)
 			it.Fold.ToolViews = FoldToolViews(items[i:j], taskUses)
 			it.Fold.SupervisionUser = supervisionUserAction(items[i:j], taskUses)
+			if hasOwnerAlertAttemptInRange(fullItems, segStart+i, segStart+j, paired, ambiguous) {
+				it.Fold.OwnerAlert = proto.FoldOwnerAlertAttempt
+			} else {
+				it.Fold.OwnerAlert = proto.FoldOwnerAlertNone
+			}
+			if it.Fold.Errors == 0 {
+				it.Fold.UnrecoveredError = proto.FoldErrorNone
+			} else if hasUnrecoveredErrorFromRangeInTurn(fullItems, segStart+i, segStart+j) {
+				it.Fold.UnrecoveredError = proto.FoldErrorUnrecovered
+			} else {
+				it.Fold.UnrecoveredError = proto.FoldErrorNone
+			}
 			out = append(out, it)
 		}
 		i = j

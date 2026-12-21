@@ -36,28 +36,41 @@ export interface InteractionTitleContext {
   session?: Session;
 }
 
+type RequestSource = Pick<Interaction, "machine_id" | "session_id" | "manager" | "cwd" | "private" | "secret"> & Pick<Session, "space">;
+
+// A summary, an open chat and the assistant's conversation can carry different parts of the same
+// session. Title precedence must never let an incomplete row override another row's privacy signal.
+export function interactionTitleSources(source: RequestSource, ctx: InteractionTitleContext) {
+  const { machine_id: mid, session_id: sid, manager } = source;
+  const matches = (s: Session) => s.session_id === sid && s.machine_id === mid && sameManager(s.manager, manager);
+  const exact = ctx.session && matches(ctx.session) ? ctx.session : undefined;
+  const chat = ctx.sessions?.[mid]?.find(matches);
+  const summary = ctx.sessionSummaries?.find(matches);
+  const assistant = ctx.assistant;
+  const conversation = assistant && sameManager(assistant.manager, manager)
+    ? assistant.conversations.find((c) => c.session_id === sid && (c.machine_id || assistant.machine_id) === mid
+      && sameManager(c.manager ?? assistant.manager, manager))
+    : undefined;
+  const isolated = source.private || source.secret || [source, exact, chat, summary, conversation].some(
+    (s) => s?.space === "health" || isIsolatedCwd(s?.cwd),
+  );
+  return { isolated, conversation, session: exact ?? chat ?? summary };
+}
+
 /**
  * Resolves a real non-generic title (direction > conversation/session > linked to-do) when
  * `ix.session_title` is empty or generic (e.g. "Persona"). Returns "" when `ix` already has a
  * real title, when `ix` is private/isolated/hidden/main, or when no real title is available.
  */
 export function resolveInteractionFallbackTitle(ix: Interaction, ctx: InteractionTitleContext): string {
-  if (realInteractionTitle(ix.session_title) || ix.private || !ix.session_id || isIsolatedCwd(ix.cwd)) return "";
+  if (realInteractionTitle(ix.session_title) || !ix.session_id) return "";
   const sid = ix.session_id;
   const mid = ix.machine_id;
   const assistant = ctx.assistant ?? null;
   const sameAssistant = Boolean(assistant && sameManager(ix.manager, assistant.manager));
   const isMain = Boolean(sameAssistant && assistant?.main && sid === assistant.main);
-  const conv = sameAssistant
-    ? assistant?.conversations.find((c) => c.session_id === sid && (!mid || !c.machine_id || c.machine_id === mid))
-    : undefined;
-  const row = (ctx.session && sameManager(ctx.session.manager, ix.manager) ? ctx.session : undefined)
-    ?? (ctx.sessions?.[mid] ?? []).find((s) => s.session_id === sid && sameManager(s.manager, ix.manager))
-    ?? ctx.sessionSummaries?.find((s) => s.machine_id === mid && s.session_id === sid && sameManager(s.manager, ix.manager));
-
-  // Respect isolated/redacting spaces (e.g. Health), hidden directories, and main chat: never pull cross-store titles.
-  const space = row?.space || conv?.space;
-  if (space === "health" || row?.hidden_by_directory || isIsolatedCwd(row?.cwd) || isIsolatedCwd(conv?.cwd) || isMain) return "";
+  const { isolated, conversation: conv, session: row } = interactionTitleSources(ix, ctx);
+  if (isolated || row?.hidden_by_directory || isMain) return "";
 
   // 1. Canonical direction name (when scoped to the current manager).
   const sameChosen = sameManager(ix.manager, chosenManager() ?? undefined);

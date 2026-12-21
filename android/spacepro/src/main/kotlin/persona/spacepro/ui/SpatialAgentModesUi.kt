@@ -70,13 +70,6 @@ class AgentModeActions(
     val onDismissError: (SessionKey) -> Unit = {},
 )
 
-/** WCAG AA+ (>= 6.3:1 with white ink in both Light & Dark Cloud Crystal) selected pill & primary action fill. */
-private val SELECTED_ACCENT_FILL = Color(0xFF005EC4)
-
-/** WCAG AA+ (>= 6.5:1 Light, >= 8.6:1 Dark) ink over `palette.dangerAccent`. */
-private fun dangerAccentOnInk(palette: SpatialPalette): Color =
-    if (palette.isDark) Color(0xFF1A0708) else Color.White
-
 /** Compact header toggle pill opening the native Agent mode control tray (strictly Agents-only, Super Rule 4). */
 @Composable
 internal fun SpatialAgentModesHeaderAction(
@@ -102,7 +95,7 @@ internal fun SpatialAgentModesHeaderAction(
             .spatialCompactHitTarget()
             .semantics { stateDescription = if (expanded) expandedLabel else collapsedLabel },
         colors = ButtonDefaults.buttonColors(
-            containerColor = if (expanded) SELECTED_ACCENT_FILL else palette.controlFill,
+            containerColor = if (expanded) palette.accentFill else palette.controlFill,
             contentColor = if (expanded) Color.White else palette.primaryInk,
         ),
     ) {
@@ -390,7 +383,7 @@ internal fun SpatialAgentModesTray(
                         size = ButtonDefaults.Regular,
                         modifier = Modifier.spatialCompactHitTarget(),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = SELECTED_ACCENT_FILL,
+                            containerColor = palette.accentFill,
                             contentColor = Color.White,
                         ),
                     ) {
@@ -432,7 +425,7 @@ internal fun SpatialAgentModesTray(
                             size = ButtonDefaults.Regular,
                             modifier = Modifier.spatialCompactHitTarget(),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = SELECTED_ACCENT_FILL,
+                                containerColor = palette.accentFill,
                                 contentColor = Color.White,
                             ),
                         ) {
@@ -625,7 +618,7 @@ internal fun SpatialAgentModesTray(
                                 modifier = Modifier.spatialCompactHitTarget(),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = palette.dangerAccent,
-                                    contentColor = if (palette.isDark) Color(0xFF1A0708) else Color.White,
+                                    contentColor = palette.onDangerAccent,
                                 ),
                             ) {
                                 Text(
@@ -860,17 +853,18 @@ private fun SpatialModeOptionPill(
     val shape = RoundedCornerShape(SpatialTokens.PillRadius)
     val bg = when {
         selected && elevated -> palette.dangerAccent
-        selected -> SELECTED_ACCENT_FILL
+        selected -> palette.accentFill
         elevated -> palette.dangerContainer
         else -> palette.controlFill
     }
     val fg = when {
-        selected && elevated -> dangerAccentOnInk(palette)
-        selected -> Color.White
+        selected && elevated -> palette.onDangerAccent
+        selected -> palette.onAccent
         elevated -> palette.dangerAccent
         else -> palette.primaryInk
     }
     val borderColor = when {
+        selected && !elevated && palette.isDark -> palette.strongAccentInk
         selected -> Color.Transparent
         elevated -> palette.dangerAccent.copy(alpha = 0.45f)
         else -> palette.subtleBorder

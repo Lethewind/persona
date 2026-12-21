@@ -834,7 +834,7 @@ describe("queued supervision absorption in leader full log", () => {
   const supervisor = (seq: number, extra: Partial<Item> = {}): Item =>
     u(seq, "Check the fictional release task.", { source: { kind: "supervision" }, ...extra });
 
-  it("clears emptyResponse on the absorbed owner segment when leaderFullLog is true", () => {
+  it("clears emptyResponse on the absorbed owner segment when the full-log view is on", () => {
     const items = [
       u(1, "Summarize the fictional report", { client_msg_id: "owner-request" }),
       tool(2, "call-read"),
@@ -842,12 +842,12 @@ describe("queued supervision absorption in leader full log", () => {
       supervisor(4, { queued: true }),
       a(5, "The fictional report has three sections."),
     ];
-    const full = chatLines(items, { background: true, leaderTimelineMode: "full" });
+    const full = chatLines(items, { background: true, fullLog: true });
     expect(full.map((line) => line.kind)).toEqual(["segment", "segment"]);
     expect(full[0].kind === "segment" && full[0].seg.emptyResponse).toBeUndefined();
     expect(full[1].kind === "segment" && full[1].seg.answer?.text).toBe("The fictional report has three sections.");
-    // Focused view keeps the same absorption behavior.
-    const focused = chatLines(items, { background: true, leaderTimelineMode: "focused" });
+    // Default direction fold keeps the same absorption behavior.
+    const focused = chatLines(items, { background: true, main: false });
     expect(allSegments(focused).some((seg) => seg.emptyResponse)).toBe(false);
   });
 
@@ -865,8 +865,8 @@ describe("queued supervision absorption in leader full log", () => {
       a(10, "Final answer."),
     ];
     for (const opts of [
-      { background: true, leaderTimelineMode: "full" } as const,
-      { background: true, leaderTimelineMode: "focused" } as const,
+      { background: true, fullLog: true } as const,
+      { background: true, main: false } as const,
       { background: true, main: true, pushGrading: true },
     ] as const) {
       const lines = chatLines(items, opts);

@@ -15,7 +15,7 @@ const plan: TaskPlan = {
 describe("改一下 on a plan card", () => {
   it("starts from every task's fields, an unset permission as 默认权限 and ultracode as the assistant chose", () => {
     expect(planEditsOf(plan)).toEqual([
-      { title: "补测试", machine: "m1", cwd: "/work/app", model: "", permission: "default", prompt: "给登录补测试", ultracode: false },
+      { title: "补测试", machine: "m1", cwd: "/work/app", model: "", permission: "", prompt: "给登录补测试", ultracode: false },
       { title: "改文档", machine: "m2", cwd: "/work/docs", model: "opus", permission: "acceptEdits", prompt: "更新文档", ultracode: true },
     ]);
   });
@@ -41,6 +41,8 @@ describe("改一下 on a plan card", () => {
     const sent = planEditsToSend(plan, edits);
     expect(sent[0]).toEqual({ title: "补登录测试", machine: "m1", cwd: "/work/app", model: "", prompt: "给登录补测试" });
     expect(sent[1].permission).toBe("acceptEdits");
+    edits[0] = { ...edits[0], permission: "default" };
+    expect(planEditsToSend(plan, edits)[0].permission).toBe("default");
     edits[0] = { ...edits[0], permission: "plan" };
     expect(planEditsToSend(plan, edits)[0].permission).toBe("plan");
   });

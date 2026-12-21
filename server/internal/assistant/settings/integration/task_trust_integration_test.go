@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 type trustSettingsTestHub struct {
@@ -148,7 +149,7 @@ func TestTaskTrustRemoveOfflineAndOnlineBoundaries(t *testing.T) {
 	}
 	approveNext := func(wantSummaryPrefix string) {
 		t.Helper()
-		go func() {
+		testkit.Go(t, func() {
 			select {
 			case card := <-hub.cards:
 				if wantSummaryPrefix != "" && !strings.HasPrefix(card.Summary, wantSummaryPrefix) {
@@ -162,7 +163,7 @@ func TestTaskTrustRemoveOfflineAndOnlineBoundaries(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Error("timed out waiting for approval card")
 			}
-		}()
+		})
 	}
 
 	en := i18n.En

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -38,7 +39,7 @@ type hintBucket struct {
 }
 
 func (p *jobProbes) channel() chan w.JobHint {
-	p.once.Do(func() { p.hints = make(chan w.JobHint, 128); p.buckets = make(map[string]*hintBucket) })
+	p.once.Do(func() { p.hints = make(chan w.JobHint, 128) })
 	return p.hints
 }
 func (h *Manager) JobHints() <-chan w.JobHint { return h.jobProbes.channel() }
@@ -54,6 +55,33 @@ func (h *Manager) JobHintConsumed(id wireids.ExtensionID) {
 	}
 }
 
+// JobProviders lists extensions known to use job status: either they emitted
+// jobs.changed or the manager has probed a registered line. Discovery thus
+// avoids probing every installed extension.
+func (h *Manager) JobProviders() []string {
+	p := &h.jobProbes
+	seen := map[string]bool{}
+	p.mu.Lock()
+	for id := range p.buckets {
+		if id != "" {
+			seen[id] = true
+		}
+	}
+	p.mu.Unlock()
+	p.gates.Range(func(key, _ any) bool {
+		if id, ok := key.(string); ok && id != "" {
+			seen[id] = true
+		}
+		return true
+	})
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 func (p *jobProbes) changed(id string, data json.RawMessage) {
 	var a w.JobsStatusParams
 	if len(data) > 4096 || json.Unmarshal(data, &a) != nil || a.JobKey == "" || len(a.JobKey) > 128 || strings.TrimSpace(a.JobKey) != a.JobKey || strings.ContainsAny(a.JobKey, "|\r\n\x00") {
@@ -63,6 +91,9 @@ func (p *jobProbes) changed(id string, data json.RawMessage) {
 	ch := p.channel()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.buckets == nil {
+		p.buckets = make(map[string]*hintBucket)
+	}
 	now := time.Now()
 	b := p.buckets[id]
 	if b == nil {

@@ -522,7 +522,7 @@ func TestAutoSupervisionOffKeepsLedgerReviewAndApprovals(t *testing.T) {
 	// An approval card is raised and answered as always, on an assistant that has the switch off too.
 	approver := newTestService(t, newFakeHub().withMachine())
 	putAutoSupervision(t, approver, false)
-	go func() {
+	testGo(t, func() {
 		q, ok := awaitCard(approver)
 		if !ok {
 			return
@@ -532,7 +532,7 @@ func TestAutoSupervisionOffKeepsLedgerReviewAndApprovals(t *testing.T) {
 		if _, err := approver.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
 			t.Errorf("approve: %v", err)
 		}
-	}()
+	})
 	res := approver.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(`{"action":"set","key":"assistant.supervision_batch_minutes","value":45}`), MachineID: "server", SessionID: "conv1"})
 	failSupervisionIf(t, res.IsError || !strings.Contains(res.Content[0].Text, "45"), "an approval card while off: %+v", res)
 }
@@ -576,7 +576,7 @@ func TestAutoSupervisionPersonaSettingsToolSwitchesAtOnce(t *testing.T) {
 	failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv1", []superviseSignal{g}, "", time.Now(), time.Time{}), "not queued")
 	tool := settingsToolAs(ctx, s, "c1")
 	decide := func(allow bool, wantCard string) {
-		go func() {
+		testGo(t, func() {
 			q, ok := awaitCard(s)
 			if !ok {
 				return
@@ -588,7 +588,7 @@ func TestAutoSupervisionPersonaSettingsToolSwitchesAtOnce(t *testing.T) {
 			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
 				t.Errorf("answer: %v", err)
 			}
-		}()
+		})
 	}
 	if got, isErr := tool(`{"action":"get","key":"assistant.auto_supervision_messages"}`); isErr || got != "true" {
 		t.Fatalf("default read: %q error=%v", got, isErr)
@@ -1005,7 +1005,7 @@ func TestAutoSupervisionModePersonaSettingsTool(t *testing.T) {
 	s, _ := newQuietServiceOn(t, &memStore{})
 	tool := settingsToolAs(ctx, s, "c1")
 	approve := func(wantCard string) {
-		go func() {
+		testGo(t, func() {
 			q, ok := awaitCard(s)
 			if !ok {
 				return
@@ -1018,7 +1018,7 @@ func TestAutoSupervisionModePersonaSettingsTool(t *testing.T) {
 			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
 				t.Errorf("answer: %v", err)
 			}
-		}()
+		})
 	}
 	if got, isErr := tool(`{"action":"get","key":"assistant.auto_supervision_mode"}`); isErr || got != "all" {
 		t.Fatalf("default read: %q error=%v", got, isErr)

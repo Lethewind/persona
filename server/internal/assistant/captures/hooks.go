@@ -1,31 +1,12 @@
 package captures
 
-import (
-	"context"
-	"slices"
+import "slices"
 
-	"github.com/nwverse/persona/server/internal/captureswire"
-)
-
-// Quick capture's test hooks (#7891): what only the root's tests take of it, because those tests still run it through
-// the whole Service (the fake hub's capture.sort answers and inbox writes, the track registry, the pushes and the
-// briefing's lines), and what the root's TestStorageChecksMatchTheCode holds to the manager migrations' CHECKs. Each
-// goes when the last root test that uses it moves into this package (docs/server/architecture.md "The assistant root
-// package"). The component's own code keeps its unexported names; a hook production code could name by accident can
-// never be deleted.
-
-// RoundBatch is how many captures a round takes up (captureBatch); AttemptsMost is how often a capture is tried before
-// it is left to the user (captureMaxAttempts).
-const (
-	RoundBatch   = captureBatch
-	AttemptsMost = captureMaxAttempts
-)
-
-// SortRound is one round of the loop on st, which keeps the captures: true when a whole batch was taken up and more may
-// be waiting. It takes the neutral captureswire.Store the root's tests drive through the same port production adapts.
-func (s *Component) SortRound(ctx context.Context, st captureswire.Store) bool {
-	return s.captureRound(ctx, st)
-}
+// Quick capture's test hooks (#7891): what only the root's storage-checks test takes of the read plane — the kinds
+// and statuses the POST validation and the GET filter accept, which the manager migrations' CHECK constraints must
+// match. The sort-round and batch hooks moved with the write engine into internal/modules/captures behind
+// internal/captureshost in PR-C3 (#35361). The root captures_test.go stays as the Service/HTTP wiring layer (route
+// binding, the fake hub, devices, pushes and the briefing); the pure engine cases live in modules/captures.
 
 // StoredKinds are the kinds a capture may have, a copy of what POST /api/v1/assistant/captures checks against.
 func StoredKinds() []string { return slices.Clone(captureKinds) }

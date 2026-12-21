@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { createRequire } from "node:module";
 import { posix } from "node:path";
@@ -10,6 +11,10 @@ const ts = createRequire(import.meta.url)(compiler);
 // disk read would both miss seam modules and mix base/merged contents. All repo paths are posix-style.
 
 const functionNode = node => ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node);
+const valueFunctionLike = node =>
+  functionNode(node) || ts.isMethodDeclaration(node) ||
+  ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node) ||
+  ts.isConstructorDeclaration(node);
 const jsx = node => ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node);
 const opening = node => node.openingElement ?? node;
 const independent = name => /(?:Dialog|Modal|Form)$|^(form|dialog)$/.test(name);
@@ -26,6 +31,80 @@ function unwrap(node) {
   while (node && (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) ||
          ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node) || ts.isJsxExpression(node))) node = node.expression;
   return node;
+}
+
+function bindsName(binding, name) {
+  if (!binding) return false;
+  if (ts.isIdentifier(binding)) return binding.text === name;
+  if (ts.isObjectBindingPattern(binding) || ts.isArrayBindingPattern(binding)) {
+    return binding.elements.some(element => !ts.isOmittedExpression(element) && bindsName(element.name, name));
+  }
+  return false;
+}
+
+function statementsBindName(statements, name) {
+  for (const statement of statements) {
+    if (ts.isVariableStatement(statement)) {
+      if (statement.declarationList.declarations.some(decl => bindsName(decl.name, name))) return true;
+    } else if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) ||
+                ts.isEnumDeclaration(statement)) && statement.name?.text === name) {
+      return true;
+    } else if (ts.isModuleDeclaration(statement) && ts.isIdentifier(statement.name) && statement.name.text === name) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hoistedVarBindsName(root, name) {
+  let found = false;
+  function scan(node) {
+    if (found) return;
+    if (node !== root && (valueFunctionLike(node) || ts.isClassLike(node))) return;
+    if (ts.isVariableDeclarationList(node) && !(node.flags & ts.NodeFlags.BlockScoped)) {
+      if (node.declarations.some(decl => bindsName(decl.name, name))) {
+        found = true;
+        return;
+      }
+    }
+    ts.forEachChild(node, scan);
+  }
+  scan(root);
+  return found;
+}
+
+// True when `local` is bound by a lexical or hoisted value declaration in an enclosing scope
+// between `node` and the `SourceFile`, shadowing any file-level import of the same name.
+function isShadowed(node, local) {
+  const name = local.split(".")[0];
+  if (!name) return false;
+  for (let child = node, parent = node.parent; parent; child = parent, parent = parent.parent) {
+    if (ts.isBlock(parent) || ts.isModuleBlock(parent) || ts.isSourceFile(parent)) {
+      if (statementsBindName(parent.statements, name)) return true;
+      if (ts.isSourceFile(parent) && hoistedVarBindsName(parent, name)) return true;
+    } else if (ts.isCaseBlock(parent)) {
+      if (parent.clauses.some(clause => statementsBindName(clause.statements, name))) return true;
+    } else if (ts.isCatchClause(parent)) {
+      if (parent.variableDeclaration && bindsName(parent.variableDeclaration.name, name)) return true;
+    } else if ((ts.isForStatement(parent) || ts.isForInStatement(parent) || ts.isForOfStatement(parent)) &&
+               parent.initializer && ts.isVariableDeclarationList(parent.initializer)) {
+      if (parent.initializer.declarations.some(decl => bindsName(decl.name, name))) return true;
+    } else if (valueFunctionLike(parent)) {
+      if ((ts.isFunctionDeclaration(parent) || ts.isFunctionExpression(parent)) &&
+          child !== parent.name && parent.name?.text === name) {
+        return true;
+      }
+      if (parent.parameters?.some(param => bindsName(param.name, name))) return true;
+      if (parent.body && ts.isBlock(parent.body) && hoistedVarBindsName(parent.body, name)) return true;
+    } else if (ts.isClassLike(parent)) {
+      if (child !== parent.name && parent.name?.text === name) return true;
+    } else if (ts.isClassStaticBlockDeclaration(parent)) {
+      if (hoistedVarBindsName(parent.body, name)) return true;
+    } else if (ts.isModuleDeclaration(parent)) {
+      if (child !== parent.name && ts.isIdentifier(parent.name) && parent.name.text === name) return true;
+    }
+  }
+  return false;
 }
 
 function ref(node) {
@@ -106,6 +185,25 @@ function bindings(source) {
     }
   }
   return { imports, exports, stars, functions };
+}
+
+// Module-level `const VIEWS = { claude: ClaudeView, codex: CodexView } as const`: a const object literal whose every
+// value is a component identifier. Only these tables are followed when a component is picked from one by key and
+// rendered through a variable (see tableChoice in analyze); any other object literal stays plain data.
+function componentTables(source) {
+  const tables = new Map();
+  for (const statement of source.statements) {
+    if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
+    for (const item of statement.declarationList.declarations) {
+      const value = unwrap(item.initializer);
+      if (!ts.isIdentifier(item.name) || !value || !ts.isObjectLiteralExpression(value) || !value.properties.length) continue;
+      const members = value.properties.map(field => ts.isShorthandPropertyAssignment(field) ? field.name :
+        ts.isPropertyAssignment(field) ? unwrap(field.initializer) : null);
+      if (members.every(member => member && ts.isIdentifier(member) && /^[A-Z]/.test(member.text)))
+        tables.set(item.name.text, [...new Set(members.map(member => member.text))]);
+    }
+  }
+  return tables;
 }
 
 // --- Seam / contract alias resolution -------------------------------------------------------------
@@ -574,6 +672,39 @@ function rowMark(node, rows, condition, claimedPlacements) {
   }
 }
 
+// A row's own title in another state is not a new entry on the row (#36345): `cond ? <Editor title={x} … /> :
+// <span …>{x}</span>`, the editor taking the place of a plain text span that shows `x` and editing that same `x`. The
+// editor must be a component of this file that draws one text <input /> and nothing else, and carry no spread,
+// placement, role or link of its own; the span may carry only styling and a ref. Anything else stays a row mark.
+const TITLE_SPAN_PROPS = new Set(["className", "ref", "style"]);
+const TITLE_EDITOR_REFUSED = new Set(["data-ui-placement", "placementId", "role", "href", "to", "id", "key"]);
+function inPlaceTitleEditor(node, functions) {
+  if (!ts.isJsxSelfClosingElement(node) || !/^[A-Z]/.test(ref(node.tagName))) return false;
+  let child = node, parent = node.parent;
+  while (parent && ts.isParenthesizedExpression(parent)) [child, parent] = [parent, parent.parent];
+  if (!parent || !ts.isConditionalExpression(parent) || parent.condition === child) return false;
+  const span = unwrap(parent.whenTrue === child ? parent.whenFalse : parent.whenTrue);
+  if (!span || !ts.isJsxElement(span) || ref(span.openingElement.tagName) !== "span") return false;
+  if (!span.openingElement.attributes.properties.every(field => ts.isJsxAttribute(field) && TITLE_SPAN_PROPS.has(field.name.getText()))) return false;
+  const text = span.children.filter(item => !(ts.isJsxText(item) && !item.text.trim()));
+  const shown = text.length === 1 && ts.isJsxExpression(text[0]) ? unwrap(text[0].expression) : undefined;
+  if (!shown || !ts.isIdentifier(shown)) return false;
+  const fields = node.attributes.properties;
+  if (fields.some(field => !ts.isJsxAttribute(field) || TITLE_EDITOR_REFUSED.has(field.name.getText()))) return false;
+  const title = fields.find(field => field.name.getText() === "title");
+  if (!title?.initializer || ref(title.initializer) !== shown.text) return false;
+  const editor = functions.get(ref(node.tagName));
+  if (!editor?.body) return false;
+  const drawn = [];
+  (function walk(n) {
+    if (jsx(n) || ts.isJsxFragment(n)) drawn.push(n);
+    ts.forEachChild(n, walk);
+  })(editor.body);
+  if (drawn.length !== 1 || !ts.isJsxSelfClosingElement(drawn[0]) || ref(drawn[0].tagName) !== "input") return false;
+  const type = props(drawn[0]).type;
+  return !type || (ts.isStringLiteralLike(type) && type.text === "text");
+}
+
 // The page owns the strips above the chat pane, including children supplied to the frame.
 // Do not treat the message stream or the dock as banners.
 function bannerOwner(node, banners) {
@@ -697,6 +828,7 @@ function discover(source, imports, line, offers, config, facts = {}) {
     }
   }
   const rows = config.rowHosts?.[source.fileName], banners = config.bannerHosts?.[source.fileName];
+  let localFunctions;
   const messages = config.messageHosts?.[source.fileName];
   const actions = config.actionHosts?.[source.fileName];
   const displays = config.displayHosts?.[source.fileName];
@@ -704,9 +836,99 @@ function discover(source, imports, line, offers, config, facts = {}) {
   const essential = config.essentialControls?.[source.fileName];
   const entries = [], filters = [];
   const claimedPlacements = new Set();
+  const helperCache = new Map();
   const projectionVars = facts.projectionVars || {};
   const lists = /(?:actions?|tools?|buttons?|filters?|options?|tabs?|shortcuts?|menus?|menuItems|commands?|categories|badges?|features?|toolbar|overflow)$/i;
   const component = /(?:Button|Toggle|Switch|Shortcut|MenuItem|Action|Link|Badge|FilterChip|Launcher)$/;
+  const uiObjectRole = /Menu|quit|close|reload|toggleDevTools|^(?:button|switch|link|menuitem|option|dialog|alertdialog|status|alert|banner|root-overlay)$/i;
+  // Enclosing top-level function helper descriptor (`{ name, digest, ui }`) used to keep
+  // pure cross-file moves of unchanged non-UI helpers neutral without weakening UI checks.
+  function helperInfo(node) {
+    let top = node;
+    while (top.parent && top.parent !== source) top = top.parent;
+    let decl = null, name = "", declKind = "";
+    if (ts.isFunctionDeclaration(top) && top.body && top.name) {
+      decl = top;
+      name = top.name.text;
+      declKind = "function";
+    } else if (ts.isVariableStatement(top)) {
+      let current = node;
+      while (current && current !== top) {
+        if (ts.isVariableDeclaration(current) && current.parent?.parent === top) {
+          if (ts.isIdentifier(current.name) && current.initializer && functionNode(unwrap(current.initializer))) {
+            decl = current;
+            name = current.name.text;
+            const flags = current.parent.flags & (ts.NodeFlags.Const | ts.NodeFlags.Let | (ts.NodeFlags.Using ?? 0));
+            declKind = "var:" + String(flags);
+          }
+          break;
+        }
+        current = current.parent;
+      }
+    }
+    if (!decl || !name) return null;
+    if (helperCache.has(decl)) return helperCache.get(decl);
+    const skip = new Set((decl.modifiers ?? []).filter(
+      m => m.kind === ts.SyntaxKind.ExportKeyword || m.kind === ts.SyntaxKind.DefaultKeyword));
+    const hash = createHash("sha256");
+    hash.update(declKind);
+    hash.update("\0");
+    let hasUI = false;
+    function scan(n) {
+      if (skip.has(n) || ts.isJSDoc(n)) return;
+      if (!hasUI) {
+        if (jsx(n) || ts.isJsxFragment(n)) {
+          hasUI = true;
+        } else if (ts.isCallExpression(n)) {
+          const callee = ref(n.expression);
+          if (callee.endsWith(".createElement") || callee.endsWith(".addEventListener") ||
+              callee.endsWith(".contextMenus.create") ||
+              /^(?:React\.)?(?:createElement|createPortal|createRoot|hydrateRoot)$/.test(callee) ||
+              /^(?:register(?:ContextCommands|SidePanelPreloader|(?:Global|Root|Shell)(?:Overlay|Entry))|useSidePanelHost|registerModule|useModuleSlot)$/.test(callee)) {
+            hasUI = true;
+          }
+        } else if (ts.isObjectLiteralExpression(n)) {
+          const obj = Object.create(null);
+          for (const field of n.properties) {
+            if (!field.name) continue;
+            let keyName = "";
+            if (ts.isComputedPropertyName(field.name)) {
+              const expr = unwrap(field.name.expression);
+              if (expr && ts.isStringLiteralLike(expr)) keyName = expr.text;
+            } else {
+              keyName = field.name.text;
+            }
+            if (keyName) obj[keyName] = unwrap(ts.isMethodDeclaration(field) ? field : field.initializer ?? field.name);
+          }
+          if (obj.click || obj.onClick || obj.onSelect || obj.onPress || obj.onToggle || obj.onChange || obj.onAction ||
+              obj.action || obj.run || obj.command || obj.execute || obj.handler ||
+              obj.href || obj.to || obj.url || obj.submenu ||
+              obj["data-ui-placement"] || obj.placementId ||
+              obj.chatSlots || obj.shellSlots || obj.newAgentSlots || obj.tasksSlots || obj.settingsRows ||
+              obj.role && uiObjectRole.test(ref(obj.role)) ||
+              (obj.label || obj.title) && (obj.path || obj.route || obj.icon || obj.shortcut || obj.role || obj.items) ||
+              (obj.id || obj.key || obj.value) && obj.items ||
+              obj.id && (obj.clients || obj.hosts || obj.surfaces || obj.positions || obj.platforms || obj.formFactors) ||
+              lists.test(collection(n)) && (obj.key || obj.id || obj.value || obj.label || obj.title)) {
+            hasUI = true;
+          }
+        }
+      }
+      const children = n.getChildren(source);
+      if (!children.length) {
+        hash.update(String(n.kind));
+        hash.update("\0");
+        hash.update(n.getText(source));
+        hash.update("\0");
+        return;
+      }
+      for (const child of children) scan(child);
+    }
+    scan(decl);
+    const info = { name, digest: hash.digest("hex"), ui: hasUI };
+    helperCache.set(decl, info);
+    return info;
+  }
   function add(node, kind, fields = {}, value = "", local = "", supplier = "", banner) {
     const id = key(fields, ["data-ui-placement", "placementId", "id", "key", "value", "command", "role"]);
     const owner = ts.findAncestor(node, p => ts.isFunctionDeclaration(p) || ts.isVariableDeclaration(p));
@@ -721,6 +943,9 @@ function discover(source, imports, line, offers, config, facts = {}) {
       ? rowMark(node, rows, condition, claimedPlacements) : undefined;
     const entry = { kind, id: id || value, owner: supplier || ref(owner?.name), position, condition, mark, banner, bannerGates,
       target: operation(fields), local, line: line(node) };
+    if (mark && inPlaceTitleEditor(node, localFunctions ??= bindings(source).functions)) entry.inPlaceTitle = true;
+    const helper = helperInfo(node);
+    if (helper) entry.helper = helper;
     // Cross-file projection correspondence is closed in Python from the parsed
     // binding module. Here we only record the raw references the checker can prove.
     const attr = fields["data-ui-placement"] ?? fields.placementId;
@@ -888,6 +1113,126 @@ function discover(source, imports, line, offers, config, facts = {}) {
   }
   // A mode can bypass its placement without mounting a control. Compare only display inputs,
   // leaving transcript data, the body, styles and labels out of the signature.
+  //
+  // The fold projection converged onto one derived `foldBackground` model
+  // (`assistant.main_background_folded`, #35466); the legacy leader-timeline and routine-relay
+  // option vocabulary is being retired. The guard therefore keeps the *semantic* contract rather
+  // than the old exact statement/option spelling: a retired option may be removed (a base-only
+  // identity), but its value may not be hard-coded and it may not be introduced into a host that
+  // never owned it. The core fold decision stays derived and can never become a literal.
+  //
+  // `background`, `main` and `pushGrading` are the retained fold inputs: dropping one from a
+  // chatLines options object silently disables folding, so each surviving call also emits a
+  // presence filter whose loss fails the ratchet. Only the two retired legacy options are
+  // removal-tolerant.
+  const retainedChatOptions = new Set(["background", "main", "pushGrading"]);
+  // A fold value is a hard-coded constant when its boolean outcome is fixed without runtime
+  // input: a literal keyword/primitive, the global `undefined`/`NaN`/`Infinity`, `void …`,
+  // a unary composition of constants (`!true`, `-1`), or a binary composition whose result is
+  // forced by a constant side (`true || isMain`, `isMain && false`, `0 ?? isMain`). A reference
+  // such as `isMain` stays derived, including `!isMain` and `isMain || other`.
+  function foldTruthiness(node) {
+    // Tri-state: true/false when syntax fixes a node's truthiness, undefined when it depends on
+    // a runtime reference or on a composition this guard does not fold.
+    const value = unwrap(node);
+    if (!value) return undefined;
+    if (value.kind === ts.SyntaxKind.TrueKeyword) return true;
+    if (value.kind === ts.SyntaxKind.FalseKeyword || value.kind === ts.SyntaxKind.NullKeyword) return false;
+    if (value.kind === ts.SyntaxKind.NumericLiteral) return Number(value.text) !== 0;
+    if (value.kind === ts.SyntaxKind.StringLiteral || value.kind === ts.SyntaxKind.NoSubstitutionTemplateLiteral)
+      return value.text.length > 0;
+    if (value.kind === ts.SyntaxKind.Identifier) {
+      if (value.text === "undefined" || value.text === "NaN") return false;
+      if (value.text === "Infinity") return true;
+      return undefined;
+    }
+    if (value.kind === ts.SyntaxKind.VoidExpression) return false;
+    if (value.kind === ts.SyntaxKind.PrefixUnaryExpression) {
+      if (value.operator === ts.SyntaxKind.ExclamationToken) {
+        const inner = foldTruthiness(value.operand);
+        return inner === undefined ? undefined : !inner;
+      }
+      if (value.operator === ts.SyntaxKind.MinusToken || value.operator === ts.SyntaxKind.PlusToken) {
+        const operand = unwrap(value.operand);
+        if (operand && operand.kind === ts.SyntaxKind.NumericLiteral) return Number(operand.text) !== 0;
+      }
+    }
+    return undefined;
+  }
+  function foldNullish(node) {
+    // Tri-state for a `??` left operand: true for null/undefined/void, false for a constant
+    // defined value (0, false, "", ...), undefined for a runtime reference.
+    const value = unwrap(node);
+    if (!value) return undefined;
+    if (value.kind === ts.SyntaxKind.NullKeyword || value.kind === ts.SyntaxKind.VoidExpression) return true;
+    if (value.kind === ts.SyntaxKind.Identifier && value.text === "undefined") return true;
+    if ([ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NumericLiteral,
+         ts.SyntaxKind.StringLiteral, ts.SyntaxKind.NoSubstitutionTemplateLiteral].includes(value.kind))
+      return false;
+    // A unary `!` result is always a defined boolean, hence never nullish.
+    if (value.kind === ts.SyntaxKind.PrefixUnaryExpression &&
+        value.operator === ts.SyntaxKind.ExclamationToken) return false;
+    return undefined;
+  }
+  function foldShortCircuitConstant(value) {
+    const op = value.operatorToken.kind;
+    if (op === ts.SyntaxKind.BarBarToken) {
+      // `a || b` is forced truthy by a truthy constant on either side; a falsy constant left
+      // drops out and leaves the right side to decide.
+      const left = foldTruthiness(value.left);
+      const right = foldTruthiness(value.right);
+      if (left === true || right === true) return true;
+      if (left === false) return foldIsConstant(value.right);
+      return false;
+    }
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
+      // `a && b` is forced falsy by a falsy constant on either side; a truthy constant left
+      // drops out and leaves the right side to decide.
+      const left = foldTruthiness(value.left);
+      const right = foldTruthiness(value.right);
+      if (left === false || right === false) return true;
+      if (left === true) return foldIsConstant(value.right);
+      return false;
+    }
+    // `a ?? b`: a defined constant left wins; a nullish constant left leaves the right to decide.
+    const leftNullish = foldNullish(value.left);
+    if (leftNullish === false) return true;
+    if (leftNullish === true) return foldIsConstant(value.right);
+    return false;
+  }
+  function foldIsConstant(node) {
+    const value = unwrap(node);
+    if (!value) return false;
+    if ([ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword,
+         ts.SyntaxKind.NumericLiteral, ts.SyntaxKind.StringLiteral, ts.SyntaxKind.NoSubstitutionTemplateLiteral]
+        .includes(value.kind)) return true;
+    if (value.kind === ts.SyntaxKind.Identifier && ["undefined", "NaN", "Infinity"].includes(value.text))
+      return true;
+    if (value.kind === ts.SyntaxKind.VoidExpression) return true;
+    if (value.kind === ts.SyntaxKind.PrefixUnaryExpression) return foldIsConstant(value.operand);
+    if (ts.isBinaryExpression(value)) {
+      const op = value.operatorToken.kind;
+      if (op === ts.SyntaxKind.AmpersandAmpersandToken ||
+          op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken)
+        return foldShortCircuitConstant(value);
+      return foldIsConstant(value.left) && foldIsConstant(value.right);
+    }
+    return false;
+  }
+  function foldClass(node) {
+    const value = unwrap(node);
+    if (!value) return "absent";
+    return foldIsConstant(value) ? "literal" : "derived";
+  }
+  // Value of an object-literal property; a shorthand `{ key }` resolves to the same-name reference.
+  function objectPropertyValue(expression, name) {
+    const object = unwrap(expression);
+    if (!object || !ts.isObjectLiteralExpression(object)) return undefined;
+    const property = object.properties.find(p =>
+      (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && ref(p.name) === name);
+    if (!property) return undefined;
+    return property.initializer ?? property.name;
+  }
   function displayMode(node) {
     const name = ts.isCallExpression(node) ? ref(node.expression) : "";
     const owner = ts.findAncestor(node, p => functionNode(p) && Object.hasOwn(displays, ref(p.name)));
@@ -895,17 +1240,53 @@ function discover(source, imports, line, offers, config, facts = {}) {
     const host = ref(owner.name);
     if (name === "chatLines" || name === "projectChatLines") {
       const options = unwrap(node.arguments[1]);
-      const inputs = options && ts.isObjectLiteralExpression(options)
-        ? options.properties.filter(p => ts.isSpreadAssignment(p) ||
-            /^(background|main|leaderTimelineMode|foldRoutineRelayReplies|pushGrading)$/.test(ref(p.name))).map(compact)
-        : options ? [compact(options)] : [];
-      add(node, "display mode", {}, inputs.join(",") || "legacy", "", host);
-    } else if (/^(projectMessageDisplayMode|useMessageDisplayMode|projectMessageProcessBlocks|useMessageProcessBlocks|showsTurnUsage)$/.test(name)) {
-      // Include the consuming expression so adding an override beside a retained call also fails.
+      if (options && ts.isObjectLiteralExpression(options)) {
+        // One identity per option. Changing a value or adding an option to another host adds a head
+        // identity (fails). Removing a retired option drops only that base-only identity (allowed);
+        // removing a retained fold input additionally loses its presence filter below (fails).
+        const props = options.properties.filter(p => ts.isSpreadAssignment(p) ||
+          /^(background|main|leaderTimelineMode|foldRoutineRelayReplies|pushGrading)$/.test(ref(p.name)));
+        if (props.length) {
+          for (const prop of props) add(node, "display mode", {}, compact(prop), "", host);
+        } else {
+          add(node, "display mode", {}, "legacy", "", host);
+        }
+        for (const prop of props) {
+          if (ts.isSpreadAssignment(prop)) continue;
+          const option = ref(prop.name);
+          if (retainedChatOptions.has(option)) filters.push(host + ":chat-option:" + option);
+        }
+      } else if (options) {
+        add(node, "display mode", {}, compact(options), "", host);
+      } else {
+        add(node, "display mode", {}, "legacy", "", host);
+      }
+    } else if (/^(projectMessageProcessBlocks|useMessageProcessBlocks|showsTurnUsage)$/.test(name)) {
+      // Stable placement gates keep their exact call text, including an added override wrapper.
       filters.push(host + ":" + compact(ts.isBinaryExpression(node.parent) ? node.parent : node));
-    } else if (/^(projectMessageDisplayMode|projectTurnDisplay|showsTurnUsage)$/.test(host) &&
-               (ts.isVariableDeclaration(node) || ts.isReturnStatement(node))) {
-      filters.push(host + ":" + compact(node));
+    } else if (/^(projectMessageDisplayMode|useMessageDisplayMode)$/.test(name)) {
+      // The projection chain's arguments evolve with the fold convergence, so pin presence and call
+      // shape only. Argument simplification keeps these tokens; deleting the call or wrapping it in
+      // `override || projection(...)` loses the direct token and fails.
+      filters.push(host + ":projection-call:" + name);
+      filters.push(host + ":projection-" + (branch(node.parent) ? "override" : "direct") + ":" + name);
+    } else if ((ts.isVariableDeclaration(node) || ts.isReturnStatement(node))) {
+      if (host === "showsTurnUsage") {
+        // The turn-usage gate is stable: pin its exact declaration and return.
+        filters.push(host + ":" + compact(node));
+      } else if (host === "projectMessageDisplayMode") {
+        if (ts.isVariableDeclaration(node) && ref(node.name) === "foldBackground") {
+          filters.push(host + ":foldBackground=" + foldClass(node.initializer));
+        } else if (ts.isReturnStatement(node) &&
+                   objectPropertyValue(node.expression, "foldBackground") !== undefined) {
+          filters.push(host + ":returns-foldBackground");
+        }
+      } else if (host === "projectTurnDisplay" && ts.isReturnStatement(node)) {
+        // `fullFold` is the projected fold decision. It must stay derived; replacing its value with
+        // a literal loses the derived token. Read from the return so inline and hoisted forms match.
+        const fullFold = objectPropertyValue(node.expression, "fullFold");
+        if (fullFold !== undefined) filters.push(host + ":fullFold=" + foldClass(fullFold));
+      }
     }
   }
   // Optional entries can acquire stricter gates. Required controls must keep their reachability
@@ -935,6 +1316,7 @@ function discover(source, imports, line, offers, config, facts = {}) {
         ts.isBinaryExpression(node) && ts.isStringLiteralLike(node.right) && node.right.text === "hidden")) messageAction(node);
     if (jsx(node)) {
       const local = ref(opening(node).tagName), fields = props(node);
+      const shadowed = Boolean(imports[local]) && isShadowed(node, local);
       const imported = imports[local]?.[1];
       const name = imported && imported !== "default" ? imported : local;
       if (essential) {
@@ -954,13 +1336,18 @@ function discover(source, imports, line, offers, config, facts = {}) {
             ts.isJsxExpression(child) && child.expression && ref(child.expression) !== "children" &&
               !branch(child.expression) && !jsx(child.expression))) &&
         bannerOwner(node, banners);
-      if (control || banner || /^[A-Z]/.test(local) || rows && (name === "img" || name === "svg"))
+      if (control || banner || /^[A-Z]/.test(local) || rows && (name === "img" || name === "svg")) {
         add(node, control ? name : "mount", fields, "", local, "", banner);
+        if (shadowed) entries.at(-1).shadowed = true;
+      }
       const placement = fields["data-ui-placement"];
       if (banner && placement && ts.isIdentifier(placement)) entries.at(-1).bannerImport = imports[placement.text];
       for (const prop of ["items", "actions", "more", "toolbar", "overflow"]) {
         const feed = fields[prop];
-        if (feed && ref(feed)) add(node, "feed " + prop, {}, ref(feed));
+        if (feed && ref(feed)) {
+          add(node, "feed " + prop, {}, ref(feed));
+          if (!shadowed) entries.at(-1).feedHost = local;
+        }
       }
     } else if (ts.isObjectLiteralExpression(node) && !offers.has(node)) {
       const fields = props(node), list = collection(node);
@@ -1057,6 +1444,7 @@ function analyze(path, text, config, optional, files = { [path]: text }, cache =
   const line = node => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
   if (error) throw new Error(`${path}:${source.getLineAndCharacterOfPosition(error.start).line + 1}: ${error.messageText}`);
   const { imports, exports, stars, functions } = bindings(source);
+  const tables = componentTables(source);
   // Resolve a seam alias only when a JSX binding actually queries it, memoised per analysis, so the snapshot
   // loader fetches just the hook chains the trace uses rather than every hook in a host file.
   const hookDescs = hookDescriptors(source, imports);
@@ -1083,6 +1471,27 @@ function analyze(path, text, config, optional, files = { [path]: text }, cache =
 
   function collect(body, slots, array) {
     const { values, writes, returns, projected } = scope(body, builders.offers);
+    // `const View = VIEWS[kind]; return <View {...props} />` mounts whichever component the key picks, so a tag bound
+    // to a lookup in a module-level component table mounts each of the table's components. Imports and local
+    // components named like the tag keep their usual meaning.
+    function tableChoice(local) {
+      if (!/^[A-Z]/.test(local) || imports[local] || functions.has(local) || !values.has(local)) return [];
+      const members = new Set();
+      (function pick(node) {
+        node = unwrap(node);
+        if (!node) return;
+        if (ts.isConditionalExpression(node)) {
+          pick(node.whenTrue);
+          pick(node.whenFalse);
+        } else if (branch(node)) {
+          if (node.operatorToken.kind !== ts.SyntaxKind.AmpersandAmpersandToken) pick(node.left);
+          pick(node.right);
+        } else if (ts.isElementAccessExpression(node) && ts.isIdentifier(unwrap(node.expression))) {
+          for (const member of tables.get(unwrap(node.expression).text) ?? []) members.add(member);
+        }
+      })(values.get(local));
+      return [...members];
+    }
     const entries = [], resolving = new Set();
     const roots = new Set([...builders.menu, builders.offers]);
     function walk(node, guarded = false, surface = "") {
@@ -1154,12 +1563,19 @@ function analyze(path, text, config, optional, files = { [path]: text }, cache =
         if (independent(name) && surface !== "panel launcher") return;
         const interactive = controls.has(name) || /^(a|input|select|textarea)$/.test(name) || !!fields.onClick;
         const children = node.children ?? [];
-        let mount;
+        const mounts = [];
         if (!transparent(name) && (interactive || /^[A-Z]/.test(name))) {
           const id = key(fields, ["data-ui-placement", "placementId", "id", "key"]);
           const primitive = controls.has(name) || [display.menu, display.toolbar, display.shell].includes(name);
-          mount = { name, local, id, target: operation(fields), condition: visibility(node), hint: key(fields, ["testId", "data-testid"]), interactive, primitive, guarded, bucket: surface || "toolbar", line: line(node) };
-          entries.push(mount);
+          const chosen = tableChoice(local);
+          for (const member of chosen.length ? chosen : [local]) {
+            const imported = imports[member]?.[1];
+            const mount = { name: !chosen.length ? name : imported && imported !== "default" ? imported : member,
+              local: member, id, target: operation(fields), condition: visibility(node), hint: key(fields, ["testId", "data-testid"]),
+              interactive, primitive, guarded: guarded || chosen.length > 0, bucket: surface || "toolbar", line: line(node) };
+            mounts.push(mount);
+            entries.push(mount);
+          }
         }
         if (name === display.shell) next(fields.end);
         if (name === display.toolbar) {
@@ -1172,7 +1588,7 @@ function analyze(path, text, config, optional, files = { [path]: text }, cache =
         const start = entries.length;
         if (name === display.menu) children.forEach(child => walk(child, guarded, "overflow"));
         else if (!controls.has(name)) children.forEach(child => next(child));
-        if (mount) mount.wrapper = entries.length > start;
+        for (const mount of mounts) mount.wrapper = entries.length > start;
       }
     }
     function variable(name, guarded, surface) {

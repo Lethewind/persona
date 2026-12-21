@@ -217,26 +217,9 @@ func (n *Node) notifyCall(ctx context.Context, req sockRequest, spoolID string) 
 	if n.peer == nil {
 		return nodeclient.NotifyReply{Error: "this node is not connected to a hub"}, nil
 	}
-	pushLevel := strings.TrimSpace(nr.PushLevel)
-	switch pushLevel {
-	case "", assistantwire.LevelP0, assistantwire.LevelP1, assistantwire.LevelP2:
-	default:
-		return nodeclient.NotifyReply{Error: "push_level must be P0, P1 or P2"}, nil
-	}
-	level := "active"
-	if nr.Error {
-		level = "time-sensitive"
-		nr.Title = "⚠️ " + nr.Title
-		if pushLevel == "" {
-			pushLevel = assistantwire.LevelP0
-		}
-	}
-	params := map[string]any{
-		"title": cutRunes(strings.TrimSpace(nr.Title), notifyTitleMost), "body": cutRunes(nr.Body, notifyBodyMost),
-		"level": level, "silent": nr.Silent,
-	}
-	if pushLevel != "" {
-		params["push_level"] = pushLevel
+	params, err := nodeclient.BuildNotifyRPCParams(nr, cutRunes, notifyTitleMost, notifyBodyMost)
+	if err != nil {
+		return nodeclient.NotifyReply{Error: err.Error()}, nil
 	}
 	if sid, _ := n.scriptSession(req.Pane, ""); sid != "" {
 		if n.sessionBlocked(sid, n.sessionCwd(sid)) {

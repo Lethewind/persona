@@ -3,9 +3,8 @@
 // extension disabled. Reordering the others keeps its saved place, so switched back on it is where the user put it; a page
 // that appears for the first time still lands where it would by default. A move is one change for the hub.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  arrangePages, getSidebarPrefs, keepAbsent, onSidebarPrefsSaved, ordered, placePage, resetSidebarPrefs, setPageOrder, setPageShown, undoSidebarReset, type SidebarPrefs,
-} from "./sidebar-pages";
+import { arrangePages, getSidebarPrefs, keepAbsent, onSidebarPrefsSaved, ordered, placePage, resetSidebarPrefs, setPageShown, undoSidebarReset, type SidebarPrefs } from "./sidebar-pages";
+import { setPageOrder } from "./sidebar-page-more";
 
 /** The pages there are by default, in the default order, with the health module on or off. */
 const DEFAULT_WITH_HEALTH = ["home", "inbox", "health", "todos", "routines", "kb", "settings"];

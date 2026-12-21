@@ -213,7 +213,7 @@ func (n *Node) withdrawn(id string, f *transcript.File, line string, at time.Tim
 	}
 	n.forgetMeta(n.transcriptPath(id)) // the session list's quick read: the turn is over
 	if n.events != nil {
-		n.events.poke(true)
+		n.events.Poke(true)
 	}
 	n.logf("session %s: Claude took back its newest message before answering it (%s)", id,
 		map[bool]string{true: "seen in the terminal", false: "as recorded"}[seen])

@@ -3,9 +3,8 @@ package assistant
 import (
 	"context"
 	"errors"
-	"sync"
-	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -24,7 +23,7 @@ type PhysicalCtx struct {
 	// (RetiredAtEpoch / MinSegmentEpoch); 0 sends none.
 	epoch int64
 	// lease is the execution lease a leased call runs under; its local validity is checked before dispatch.
-	lease *heldLease
+	lease *logicalhistory.HeldLease
 }
 
 type physicalBasis struct{ kind uint8 }
@@ -42,11 +41,6 @@ var (
 
 var errNoPhysicalBasis = errors.New("logical physical call without a basis")
 
-// physical is the PhysicalCtx of a call made under h.
-func (h *heldLease) physical() PhysicalCtx {
-	return PhysicalCtx{ctx: h.ctx, basis: physicalLeased, epoch: h.lease.Epoch, lease: h}
-}
-
 // switchProtocolPhysical is the PhysicalCtx of a switch-protocol step at epoch (0 when it names none).
 func switchProtocolPhysical(ctx context.Context, epoch int64) PhysicalCtx {
 	return PhysicalCtx{ctx: ctx, basis: physicalSwitchProtocol, epoch: epoch}
@@ -55,6 +49,12 @@ func switchProtocolPhysical(ctx context.Context, epoch int64) PhysicalCtx {
 // readOnlyPhysical is the PhysicalCtx of a call that changes no execution state.
 func readOnlyPhysical(ctx context.Context) PhysicalCtx {
 	return PhysicalCtx{ctx: ctx, basis: physicalReadOnly}
+}
+
+// leasedPhysical is the PhysicalCtx of a call running under a held execution lease; the lease owns the context and
+// its epoch fence.
+func leasedPhysical(lease *logicalhistory.HeldLease) PhysicalCtx {
+	return PhysicalCtx{ctx: lease.LeaseCtx(), basis: physicalLeased, epoch: lease.LeaseEpoch(), lease: lease}
 }
 
 // physicalMethods is what each basis may call besides a leased call, which may call anything.
@@ -80,8 +80,8 @@ func (pc PhysicalCtx) admit(method string) (context.Context, error) {
 		return nil, errNoPhysicalBasis
 	}
 	if pc.basis == physicalLeased {
-		if pc.lease == nil || !pc.lease.validNow() {
-			return nil, errLogicalLeaseLost
+		if pc.lease == nil || !pc.lease.ValidNow() {
+			return nil, logicalhistory.ErrLogicalLeaseLost
 		}
 		if err := context.Cause(pc.ctx); err != nil {
 			return nil, err
@@ -116,25 +116,4 @@ func (pc PhysicalCtx) fenceParams(method string, params any) any {
 	}
 	out["segment_epoch"] = pc.epoch
 	return out
-}
-
-// leaseClock is the holder's local view of its lease: a monotonic deadline a GC pause cannot stretch. It is set
-// from the local clock at the start of each acquire or renewal, which is never later than the database's expiry.
-type leaseClock struct {
-	mu    sync.Mutex
-	until time.Time
-}
-
-func (c *leaseClock) extend(from time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if t := from.Add(logicalLeaseTTL - logicalLeaseOpTimeout); t.After(c.until) {
-		c.until = t
-	}
-}
-
-func (c *leaseClock) valid(now time.Time) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return now.Before(c.until)
 }

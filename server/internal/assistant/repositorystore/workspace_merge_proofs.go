@@ -105,6 +105,10 @@ func (d *Store) SaveWorkspaceDeliveryMerge(ctx context.Context, manager, todo st
 				continue
 			}
 			r.DeliveryMerges = append(r.DeliveryMerges, proof)
+			// New merge evidence can resolve an earlier refusal.
+			if r.ReclaimError != nil && (r.ReclaimError.Code == "worktree_unmerged" || r.ReclaimError.Code == "upstream_unverified") {
+				r.ReclaimFailures = nil
+			}
 			if err := writeTaskWorkspace(ctx, tx, &r); err != nil {
 				return err
 			}

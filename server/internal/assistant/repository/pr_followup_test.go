@@ -1,6 +1,9 @@
 package repository
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestPRFollowupWatchStatusHelpers(t *testing.T) {
 	for _, tc := range []struct {
@@ -22,5 +25,26 @@ func TestPRFollowupWatchStatusHelpers(t *testing.T) {
 				t.Fatalf("IsUnwatched() = %v, want %v", got, tc.wantUnwatched)
 			}
 		})
+	}
+}
+
+func TestPRFollowupRecheck(t *testing.T) {
+	ten := 10 * time.Minute
+	for _, tc := range []struct {
+		name   string
+		reason string
+		every  time.Duration
+		want   time.Duration
+	}{
+		{"watched keeps the cadence", "", ten, ten},
+		{"a host that is not connected keeps the cadence", PRFollowupReasonHostNotConnected, ten, ten},
+		{"a host no code host reads waits an hour", PRFollowupReasonUnsupportedHost, ten, UnreadableRecheck},
+		{"a longer cadence stays", PRFollowupReasonUnsupportedHost, 2 * time.Hour, 2 * time.Hour},
+		{"no cadence polls on every sweep", PRFollowupReasonUnsupportedHost, 0, 0},
+	} {
+		f := PRFollowup{WatchStatus: PRFollowupWatchHostNotConnected, WatchReason: tc.reason}
+		if got := f.Recheck(tc.every); got != tc.want {
+			t.Errorf("%s: Recheck(%v) = %v, want %v", tc.name, tc.every, got, tc.want)
+		}
 	}
 }

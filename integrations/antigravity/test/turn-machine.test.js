@@ -7,6 +7,7 @@ import {
   settleEvidence,
   applyForegroundSettled,
   decideQueueDrive,
+  decideSendNowEscape,
   isReleased,
   BG_WAIT_GRACE_MS,
 } from "../lib/turn-machine.js";
@@ -155,4 +156,55 @@ test("queue driver waits on an incompatible head rather than skipping it", () =>
   const queue = [{ id: "q1", compatible: false, sendable: true }];
   const decision = decideQueueDrive(m, queue, { nativeOpen: true, finishPending: false, steerEnabled: true, procAlive: true });
   assert.equal(decision.op, "wait");
+});
+
+// #32423: Send Now behind a held background prompt. The old implementation threw
+// queuedPromptBusy() for every open, non-handoffable prompt. The escape instead
+// cancels a safely cancellable hold and lets the FIFO pump admit the preserved
+// head; busy survives only while an owner question/approval makes cancel unsafe.
+test("send-now escape matrix matches the safe-cancel policy", () => {
+  const base = {
+    hasHead: true,
+    waiting: true,
+    finishPending: false,
+    released: true,
+    nativeOpen: true,
+    handoffEligible: false,
+    cancelAvailable: true,
+  };
+  const cases = [
+    // No head: nothing to escape to.
+    [{ hasHead: false }, { op: "no_head" }],
+    // Outside the released waiting gate: fall through to the generic cancel path.
+    [{ waiting: false }, { op: "fallthrough_cancel" }],
+    [{ finishPending: true, released: false }, { op: "fallthrough_cancel" }],
+    // A deferred finish is safe to interrupt only once the turn is released.
+    [{ finishPending: true, released: true }, { op: "cancel_admit" }],
+    // Open native prompt that cannot hand off: cancel and admit when safe.
+    [{}, { op: "cancel_admit" }],
+    // A pending permission/question makes cancellation unsafe: stay busy.
+    [{ cancelAvailable: false }, { op: "busy", reason: "cancel_unavailable" }],
+    // The prompt is not open, or the head can hand off directly: wake the wait.
+    [{ nativeOpen: false }, { op: "wake" }],
+    [{ handoffEligible: true }, { op: "wake" }],
+    [{ nativeOpen: false, handoffEligible: false }, { op: "wake" }],
+  ];
+  for (const [patch, expected] of cases) {
+    const decision = decideSendNowEscape({ ...base, ...patch });
+    assert.deepEqual(decision, expected, JSON.stringify(patch));
+  }
+});
+
+test("send-now escape never cancels while an approval is outstanding", () => {
+  const decision = decideSendNowEscape({
+    hasHead: true,
+    waiting: true,
+    finishPending: false,
+    released: true,
+    nativeOpen: true,
+    handoffEligible: false,
+    cancelAvailable: false,
+  });
+  assert.equal(decision.op, "busy");
+  assert.equal(decision.reason, "cancel_unavailable");
 });

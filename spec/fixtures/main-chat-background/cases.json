@@ -1,0 +1,235 @@
+{
+  "description": "Shared fail-open classification cases for Main Chat background detachment (assistant.main_background_to_notifications). Verified identically by Go production classifier (server/internal/transcript) and Web production projection (web/src/lib/main-chat-fold.test.ts).",
+  "cases": [
+    {
+      "name": "owner direct message stays inline",
+      "evidence": { "has_items": true },
+      "expect": ""
+    },
+    {
+      "name": "quiet supervision detaches",
+      "evidence": { "has_items": true, "source_kind": "supervision" },
+      "expect": "supervision"
+    },
+    {
+      "name": "legacy injected supervision detaches",
+      "evidence": { "has_items": true, "injected_state": "supervise" },
+      "expect": "supervision"
+    },
+    {
+      "name": "supervision with visibility user stays inline",
+      "evidence": { "has_items": true, "source_kind": "supervision", "supervision_user": true },
+      "expect": ""
+    },
+    {
+      "name": "routine conversation relay detaches",
+      "evidence": { "has_items": true, "source_kind": "conversation", "source_title": "Direction lead" },
+      "expect": "conversation"
+    },
+    {
+      "name": "conversation relay with owner request context stays inline",
+      "evidence": { "has_items": true, "source_kind": "conversation", "owner_request_context": true },
+      "expect": ""
+    },
+    {
+      "name": "asked patrol detaches",
+      "evidence": { "has_items": true, "source_kind": "patrol", "source_title": "Health check", "source_push": "asked" },
+      "expect": "patrol"
+    },
+    {
+      "name": "quiet patrol without push asked detaches",
+      "evidence": { "has_items": true, "source_kind": "patrol", "source_title": "Health check", "quiet_scheduled_run": true },
+      "expect": "patrol"
+    },
+    {
+      "name": "unmarked non-quiet patrol stays inline",
+      "evidence": { "has_items": true, "source_kind": "patrol", "source_title": "Reminder" },
+      "expect": ""
+    },
+    {
+      "name": "owner-subscribed patrol stays inline",
+      "evidence": { "has_items": true, "source_kind": "patrol", "source_title": "Morning brief", "source_push": "asked", "owner_subscribed": true },
+      "expect": ""
+    },
+    {
+      "name": "titled asked followup detaches",
+      "evidence": { "has_items": true, "source_kind": "followup", "source_title": "Nightly check", "source_push": "asked" },
+      "expect": "patrol"
+    },
+    {
+      "name": "untitled followup stays inline even when asked",
+      "evidence": { "has_items": true, "source_kind": "followup", "source_push": "asked" },
+      "expect": ""
+    },
+    {
+      "name": "limit continue stays inline",
+      "evidence": { "has_items": true, "source_kind": "followup", "source_title": "Resume", "source_push": "asked", "injected_state": "limit_continue" },
+      "expect": ""
+    },
+    {
+      "name": "wake continuation stays inline",
+      "evidence": { "has_items": true, "source_kind": "followup", "source_title": "Wake", "source_push": "asked", "injected_state": "wake" },
+      "expect": ""
+    },
+    {
+      "name": "scheduled task detaches",
+      "evidence": { "has_items": true, "source_kind": "scheduled_task", "source_title": "Heartbeat" },
+      "expect": "scheduled_task"
+    },
+    {
+      "name": "scheduled task with explicit notify_user stays inline",
+      "evidence": { "has_items": true, "source_kind": "scheduled_task", "source_title": "Heartbeat", "has_notify_user": true },
+      "expect": ""
+    },
+    {
+      "name": "patrol with ask_user stays inline",
+      "evidence": { "has_items": true, "source_kind": "patrol", "source_push": "asked", "has_ask_user": true },
+      "expect": ""
+    },
+    {
+      "name": "patrol with urgent_call stays inline",
+      "evidence": { "has_items": true, "source_kind": "patrol", "source_push": "asked", "has_urgent_call": true },
+      "expect": ""
+    },
+    {
+      "name": "patrol with user-facing task_review stays inline",
+      "evidence": { "has_items": true, "source_kind": "patrol", "source_push": "asked", "has_user_facing_task_review": true },
+      "expect": ""
+    },
+    {
+      "name": "patrol with pending approval or waiting_on_owner stays inline",
+      "evidence": { "has_items": true, "source_kind": "patrol", "source_push": "asked", "waiting_on_owner": true },
+      "expect": ""
+    },
+    {
+      "name": "patrol with terminal error or refusal stays inline",
+      "evidence": { "has_items": true, "source_kind": "patrol", "source_push": "asked", "has_terminal_error_or_refusal": true },
+      "expect": ""
+    },
+    {
+      "name": "patrol with absorbed owner message stays inline",
+      "evidence": { "has_items": true, "source_kind": "patrol", "source_push": "asked", "absorbed_owner_message": true },
+      "expect": ""
+    },
+    {
+      "name": "extension info event detaches",
+      "evidence": { "has_items": true, "injected_kind": "extension_event", "injected_state": "info" },
+      "expect": "extension"
+    },
+    {
+      "name": "extension alert event stays inline",
+      "evidence": { "has_items": true, "injected_kind": "extension_event", "injected_state": "alert" },
+      "expect": ""
+    },
+    {
+      "name": "done task notice detaches",
+      "evidence": { "has_items": true, "injected_kind": "task_notice", "injected_state": "done" },
+      "expect": "notice"
+    },
+    {
+      "name": "failed task notice stays inline",
+      "evidence": { "has_items": true, "injected_kind": "task_notice", "injected_state": "failed" },
+      "expect": ""
+    },
+    {
+      "name": "unrecognized plain notice stays inline",
+      "evidence": { "has_items": true, "source_kind": "notice", "source_title": "Persona" },
+      "expect": ""
+    },
+    {
+      "name": "unknown future source kind stays inline",
+      "evidence": { "has_items": true, "source_kind": "future_kind" },
+      "expect": ""
+    },
+    {
+      "name": "ask_escalate receipt with extra error key stays inline",
+      "evidence": { "has_items": true, "source_kind": "conversation", "ask_escalate_receipt": "{\"background\":true,\"error\":\"owner delivery failed\"}" },
+      "expect": ""
+    },
+    {
+      "name": "ask_escalate array receipt stays inline",
+      "evidence": { "has_items": true, "source_kind": "conversation", "ask_escalate_receipt": "[{\"background\":true}]" },
+      "expect": ""
+    },
+    {
+      "name": "legacy node fold with ask_escalate tool and no owner_alert stays inline",
+      "evidence": { "has_items": true, "source_kind": "conversation", "legacy_fold_tool_names": ["mcp__persona__ask_escalate"] },
+      "expect": ""
+    },
+    {
+      "name": "task_plan plain-text needs Start stays inline",
+      "evidence": { "has_items": true, "source_kind": "patrol", "source_push": "asked", "task_plan_receipt": "Plan plan-42 needs the user's Start on its card; nothing has started through this call." },
+      "expect": ""
+    },
+    {
+      "name": "task_review parked converted to owner postponement consent stays inline",
+      "evidence": { "has_items": true, "source_kind": "supervision", "task_review_verdict": "parked", "task_review_receipt": "Task t-1: the requested internal postponement until 2026-12-20 09:00 was NOT parked. The owner was asked whether to postpone it." },
+      "expect": ""
+    },
+    {
+      "name": "task_review rework capped to needs_user stays inline",
+      "evidence": { "has_items": true, "source_kind": "supervision", "task_review_verdict": "rework", "task_review_receipt": "Task t-2 was sent back 3 times already: it now waits for the user (needs_user)." },
+      "expect": ""
+    },
+    {
+      "name": "legacy node fold capped at 10 tool names stays inline",
+      "evidence": { "has_items": true, "source_kind": "conversation", "legacy_fold_tool_names": ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "WebFetch", "TodoWrite", "LS", "NotebookEdit"] },
+      "expect": ""
+    },
+    {
+      "name": "legacy node fold with persona_call stays inline",
+      "evidence": { "has_items": true, "source_kind": "conversation", "legacy_fold_tool_names": ["mcp__persona__persona_call"] },
+      "expect": ""
+    },
+    {
+      "name": "ask_escalate receipt with duplicate background key stays inline",
+      "evidence": { "has_items": true, "source_kind": "conversation", "ask_escalate_receipt": "{\"background\":false,\"background\":true}" },
+      "expect": ""
+    },
+    {
+      "name": "task_review accepted receipt with non-string error stays inline",
+      "evidence": { "has_items": true, "source_kind": "supervision", "task_review_verdict": "accepted", "task_review_receipt": "{\"background\":true,\"error\":true}" },
+      "expect": ""
+    },
+    {
+      "name": "ask_escalate legacy internal custody-chain receipt detaches",
+      "evidence": { "has_items": true, "source_kind": "conversation", "ask_escalate_receipt": "The card went one level up its custody chain, to lead-1." },
+      "expect": "conversation"
+    },
+    {
+      "name": "supervision input with level user stays inline",
+      "evidence": { "has_items": true, "source_kind": "supervision", "supervision_level": "user" },
+      "expect": ""
+    },
+    {
+      "name": "historical notice with is_error true stays inline",
+      "evidence": { "has_items": true, "source_kind": "patrol", "source_push": "asked", "notice_error_text": "Session aborted unexpectedly." },
+      "expect": ""
+    },
+    {
+      "name": "legacy login refusal reply stays inline",
+      "evidence": { "has_items": true, "source_kind": "patrol", "source_push": "asked", "reply_text": "Please run /login · API Error: 403" },
+      "expect": ""
+    },
+    {
+      "name": "session usage limit reply stays inline",
+      "evidence": { "has_items": true, "source_kind": "patrol", "source_push": "asked", "reply_text": "You've hit your session limit · resets 4:20pm (UTC)" },
+      "expect": ""
+    },
+    {
+      "name": "agy individual quota reply stays inline",
+      "evidence": { "has_items": true, "source_kind": "patrol", "source_push": "asked", "reply_text": "Individual quota reached" },
+      "expect": ""
+    },
+    {
+      "name": "gateway quota error reply stays inline",
+      "evidence": { "has_items": true, "source_kind": "patrol", "source_push": "asked", "reply_text": "Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at 12:00Z" },
+      "expect": ""
+    },
+    {
+      "name": "task_review accepted receipt with null error stays inline",
+      "evidence": { "has_items": true, "source_kind": "supervision", "task_review_verdict": "accepted", "task_review_receipt": "{\"background\":true,\"error\":null}" },
+      "expect": ""
+    }
+  ]
+}

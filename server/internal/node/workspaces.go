@@ -18,6 +18,8 @@ import (
 
 const workspaceDirectoryCacheTTL = 30 * time.Second
 
+var errWorkspaceNotDirectory = errors.New("workspace path is not a directory")
+
 type workspaceDirectoryEntry struct {
 	cwd string
 	at  time.Time
@@ -261,7 +263,7 @@ func (n *Node) resolveWorkspace(asked string, terminal bool) (proto.Workspace, e
 		return proto.Workspace{}, fmt.Errorf("stat workspace directory: %w", err)
 	}
 	if !st.IsDir() {
-		return proto.Workspace{}, fmt.Errorf("workspace path is not a directory")
+		return proto.Workspace{}, errWorkspaceNotDirectory
 	}
 	cwd := real
 	if terminal {

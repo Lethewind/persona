@@ -371,7 +371,7 @@ func (e *Engine) projectFreshnessContext(ctx context.Context, p *Project, summar
 	}
 	timeline := e.Store.projectTimeline(&known, true)
 	in, pending := e.projectEvidenceContext(ctx, p, timeline)
-	current := append(slices.Clone(in.cutoff.Sources), pending...)
+	current := append(in.cutoff.Sources, pending...) // the input is local to this projection
 	result := &kbwire.ProjectFreshness{
 		TimelineEnd: timeline.end, TimelineHash: timeline.prefixHash,
 		Evidence: current, Fields: map[string]kbwire.ProjectFieldFreshness{},

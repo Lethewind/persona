@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Persona hub DR archive, retention and off-site copy (set a quiet local hour with a drop-in)
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=10m
+Persistent=true
+Unit=persona-backup-daily.service
+
+[Install]
+WantedBy=timers.target

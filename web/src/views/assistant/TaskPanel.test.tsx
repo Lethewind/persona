@@ -81,7 +81,7 @@ beforeEach(() => {
     if (servedTodo.pr_url && isLegacyOrTask("/repositories")) {
       return new Response("not found", { status: 404 });
     }
-    if (init?.method === "PATCH" && String(url).endsWith(`/todos/${servedTodo.id}`)) {
+    if (init?.method === "PATCH" && isLegacyOrTask("")) {
       const patch = JSON.parse(String(init.body)) as { done?: boolean };
       servedTodo = { ...servedTodo, done_at: patch.done ? at : null };
       return new Response(JSON.stringify({ todo: servedTodo }), { headers: { "Content-Type": "application/json" } });
@@ -170,7 +170,8 @@ it("renders notes, acceptance criteria, links, a deadline and quick actions with
   const done = [...details()!.querySelectorAll("button")].find((button) => button.textContent === t("todos.complete"));
   expect(done).toBeDefined();
   await act(async () => done!.click());
-  expect(vi.mocked(fetch).mock.calls.some(([url, init]) => String(url).endsWith(`/todos/${todo.id}`) && init?.method === "PATCH")).toBe(true);
+  // W2-S5a: the complete PATCH is sent to the canonical /tasks item twin first.
+  expect(vi.mocked(fetch).mock.calls.some(([url, init]) => String(url).endsWith(`/tasks/${todo.id}`) && init?.method === "PATCH")).toBe(true);
 });
 
 it("scopes duplicate task ids and detail reads to the panel's manager", async () => {
@@ -433,7 +434,7 @@ describe("verification report without a review round", () => {
     await vi.waitFor(() => {
       const writes = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PATCH");
       expect(writes.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
-        [`/api/v1/todos/${todo.id}`, { done: true }],
+        [`/api/v1/tasks/${todo.id}`, { done: true }],
       ]);
     });
     const undo = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === t("lib-agents.undo"));

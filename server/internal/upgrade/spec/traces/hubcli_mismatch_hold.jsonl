@@ -1,0 +1,2 @@
+{"scenario":"hubcli_mismatch_hold","seq":0,"actions":["Reserve","Prepare","Claim","Restore","RetireRollback","Crash"],"state":{"site":"Hub","phase":"resolved","marker":"reserved","image":"old","run":"off","receipt":"rollback","crashes":1}}
+{"scenario":"hubcli_mismatch_hold","seq":1,"actions":["MarkEvidenceMismatch","Boot"],"state":{"site":"Hub","phase":"resolved","marker":"reserved","image":"old","run":"hold","receipt":"rollback","evidence":"mismatch","crashes":1}}

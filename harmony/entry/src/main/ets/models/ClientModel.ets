@@ -49,6 +49,8 @@ import {
 import type { ShareHandoffEnvelope } from '../core/ShareExtensionFlow';
 import {
   PendingContinuationDraft,
+  matchesPendingContinuationDraft,
+  matchesPendingShareDraft,
   PhoneListRead,
   defaultClientTodosV2Prefs,
   emptyColdStartMetrics,
@@ -74,7 +76,7 @@ import type {
 } from './ClientBootstrap';
 import type { BotmuxAttachmentMeta, BotmuxDisplayMode, BotmuxMessage } from '../core/BotmuxPresentation';
 import type { BackgroundRound } from '../core/BackgroundActivity';
-import { activityFeedRound, splitBackgroundRounds } from '../core/BackgroundActivity';
+import { activePendingSignalsKey, type ActivePendingSignals, activityFeedRound, type BackgroundSeenState, BackgroundSeenStore, buildBackgroundSeenRequest, compareIsoNano, parseBackgroundSeen, splitBackgroundRounds } from '../core/BackgroundActivity';
 import type { TailBranchSummary, ViewerRole } from '../core/RewindEdit';
 import { isDuplicateMentionContext } from '../core/MentionMenu';
 import type { MentionContextPayload } from '../core/MentionMenu';
@@ -87,7 +89,16 @@ import {
 import type { CollaborationRoleCatalog, CollaborationRoleInput, CollaborationRoleTransport } from '../core/CollaborationRoles';
 import { parseBranchGroup } from '../core/RewindEdit';
 import type { HubAccess } from '../core/HubAccess';
-import { extractAssistantReplyFiles, liftedMessageWords, markdownVisibleText, parseMarkdown } from '../core/Markdown';
+import { ConversationMarkdownCache, extractAssistantReplyFiles, liftedMessageWords, markdownVisibleText, parseMarkdown } from '../core/Markdown';
+import {
+  BoundedLruMap,
+  COMPUTER_STATUS_CACHE_LIMIT,
+  EXPANDED_ATTACHMENTS_CACHE_LIMIT,
+  MESSAGE_METADATA_CACHE_LIMIT,
+  planMemoryTrim,
+  resolveListCachedCount
+} from '../core/RuntimeMemoryBudget';
+import type { ListCacheRole, MemoryPressureTier } from '../core/RuntimeMemoryBudget';
 import type { ConversationRecapItem } from './Wire';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AssistantViewModel } from './AssistantView';
@@ -186,7 +197,7 @@ import {
 import type { TraySyncDecision, TraySyncSnapshot } from './AssistantTrays';
 import type { ConversationTray } from './ConversationTrayWire';
 import { HubRepository, segment } from './HubRepository';
-import { composerModelVariantPatch, conversationHeaderPatch, conversationPlacementPatch, conversationPlacementReset } from '../core/ConversationPlacements';
+import { backgroundActivityFolded, backgroundActivityFoldPatch, backgroundActivityPlacementVisibility, composerModelVariantPatch, conversationHeaderPatch, conversationPlacementPatch, conversationPlacementReset } from '../core/ConversationPlacements';
 import type { ComposerModelChoice, ConversationHeaderAction, ConversationPlacementSection } from '../core/ConversationPlacements';
 import { savedPromptPlacementPatch, savedPromptPlacementReset } from '../core/SavedPromptPlacements';
 import { savedPromptsConcernsManager } from '../core/SavedPrompts';
@@ -427,6 +438,19 @@ export class SideLandingTarget {
   }
 }
 
+interface PlanAuthorityEntry {
+  open: boolean;
+  seq: number;
+  isFeed: boolean;
+  order: number;
+}
+
+interface PlanAliasReconciliation {
+  origCanonicalSet: ReadonlySet<string> | undefined;
+  baseSet: Set<string>;
+  changed: boolean;
+}
+
 @ObservedV2
 export class ClientModel {
   readonly ssh: SshTunnel = new SshTunnel();
@@ -443,6 +467,10 @@ export class ClientModel {
   private static memoryTrimHooks: Set<(level: number) => void> = new Set();
   static registerMemoryTrimHook(hook: (level: number) => void): void {
     ClientModel.memoryTrimHooks.add(hook);
+  }
+  private static activePaneCountProvider: (() => number) | undefined = undefined;
+  static registerActivePaneCountProvider(provider: (() => number) | undefined): void {
+    ClientModel.activePaneCountProvider = provider;
   }
   private static modelSyncHooks: Set<(model: ClientModel, context: common.Context) => void> = new Set();
   static registerModelSyncHook(hook: (model: ClientModel, context: common.Context) => void): void {
@@ -494,6 +522,7 @@ export class ClientModel {
   @Trace pendingShareTodoRevision: number = 0;
   @Trace pendingContinuation: string = '';
   @Trace continuationWorkbenchTab: number = 0;
+  @Trace continuationInspectorOpen: boolean = false;
   private pendingShareHandoff: ShareHandoffEnvelope | undefined = undefined;
   private pendingShareDraft: PendingContinuationDraft | undefined = undefined;
   private pendingShareTodo: ShareHandoffEnvelope | undefined = undefined;
@@ -506,6 +535,7 @@ export class ClientModel {
   @Trace publicPlacementEditorStatus: UIPlacementEditorStatus = 'offline';
   private readonly placementReads = new UIPlacementReads((value: UIPlacementRead | undefined) => {
     this.publicPlacementRead = value;
+    this.syncTranscriptBackgroundFold();
   }, (status: UIPlacementEditorStatus) => {
     this.publicPlacementEditorStatus = status;
   });
@@ -594,6 +624,22 @@ export class ClientModel {
   @Trace collaborationRolesConflict: boolean = false;
   @Trace collaborationRolesError: string = '';
   @Trace collaborationRoleCatalog: CollaborationRoleCatalog | null = null;
+  @Trace mainBackgroundToNotificationsSupported: boolean = false;
+  @Trace mainBackgroundToNotifications: boolean = false;
+  @Trace mainBackgroundToNotificationsRev: number = 0;
+  @Trace backgroundSeenRev: number = 0;
+  @Trace pendingSignalsRev: number = 0;
+  private rawPendingInteractions: Record<string, Object>[] = [];
+  private rawPendingInteractionsLoaded: boolean = false;
+  private openPlanIdsByConversation: Map<string, Set<string>> = new Map();
+  private planAuthoritySeq: number = 0;
+  private planWriteOrder: number = 0;
+  private wsPlanAuthorityByKey: Map<string, PlanAuthorityEntry> = new Map();
+  private publishedPendingSignalsKey: string = '';
+  private mainBackgroundOwnerManager: string = '';
+  private readonly backgroundSeenStore: BackgroundSeenStore = new BackgroundSeenStore();
+  private readonly mainBackgroundByManager: Map<string, boolean> = new Map();
+  private publishedMainBackgroundDetach: boolean = false;
   @Trace collaborationRoleLoading: boolean = false;
   @Trace collaborationRoleWriting: boolean = false;
   @Trace collaborationRoleError: string = '';
@@ -733,12 +779,13 @@ export class ClientModel {
     this.pendingShareHandoff = undefined;
     return current;
   }
-  setPendingShareDraft(profileScope: string, machineId: string, sessionId: string, draft: string): void {
+  setPendingShareDraft(profileScope: string, machineId: string, sessionId: string, draft: string, managerId?: string): void {
     if (!draft) {
       this.pendingShareDraft = undefined;
       return;
     }
-    this.pendingShareDraft = new PendingContinuationDraft(profileScope, machineId, sessionId, draft);
+    const resolvedManager = managerId !== undefined ? managerId : (this.demo ? '' : this.profile.manager);
+    this.pendingShareDraft = new PendingContinuationDraft(profileScope, machineId, sessionId, draft, resolvedManager);
   }
   clearPendingShareDraft(): void {
     this.pendingShareDraft = undefined;
@@ -750,12 +797,11 @@ export class ClientModel {
     const pending = this.pendingShareDraft;
     if (!pending) return false;
     const currentScope = this.demo ? 'demo' : this.profile.id;
+    const currentManager = this.demo ? '' : this.profile.manager;
     const rowSid = this.selected.session || this.selected.id;
-    const matchesMain = !pending.machineId && !pending.sessionId &&
-      this.selected.kind === 'conversation' && (!this.mainId || this.selected.id === this.mainId);
-    const matchesSession = !!pending.machineId && !!pending.sessionId &&
-      this.selected.machine === pending.machineId && rowSid === pending.sessionId;
-    if (pending.profileScope !== currentScope || this.draftLoading || (!matchesMain && !matchesSession)) {
+    if (this.draftLoading || !matchesPendingShareDraft(
+      pending, currentScope, currentManager, this.selected.kind, this.selected.machine, this.selected.id, rowSid, this.mainId
+    )) {
       return false;
     }
     this.pendingShareDraft = undefined;
@@ -792,13 +838,14 @@ export class ClientModel {
     profile.pin = saved.pin;
     profile.manager = targetManagerId || saved.manager;
     await this.selectProfile(profile, this.profile.id === saved.id && this.profile.manager === profile.manager, true);
-    return this.profile.id === targetProfileId;
+    return this.profile.id === targetProfileId && (!targetManagerId || this.profile.manager === targetManagerId);
   }
   async flushPendingShareTodo(): Promise<boolean> {
     if (this.flushingShareTodo || !this.pendingShareTodo) return false;
     if (!this.connected && !this.demo) return false;
     const todo = this.pendingShareTodo;
     if (todo.targetProfileId && !this.demo && this.profile.id !== todo.targetProfileId) return false;
+    if (todo.targetManagerId && !this.demo && this.profile.manager !== todo.targetManagerId) return false;
     if (this.forgettingProfiles.has(this.profile.id)) return false;
     const prefix = this.pendingShareTodoLocationPrefix;
     this.pendingShareTodo = undefined;
@@ -828,12 +875,13 @@ export class ClientModel {
     if (!decoded) return;
     this.pendingContinuation = JSON.stringify(decoded);
   }
-  setPendingContinuationDraft(profileScope: string, machineId: string, sessionId: string, draft: string): void {
+  setPendingContinuationDraft(profileScope: string, machineId: string, sessionId: string, draft: string, managerId?: string): void {
     if (!draft) {
       this.pendingContinuationDraft = undefined;
       return;
     }
-    this.pendingContinuationDraft = new PendingContinuationDraft(profileScope, machineId, sessionId, draft);
+    const resolvedManager = managerId !== undefined ? managerId : (this.demo ? '' : this.profile.manager);
+    this.pendingContinuationDraft = new PendingContinuationDraft(profileScope, machineId, sessionId, draft, resolvedManager);
   }
   clearPendingContinuationDraft(): void {
     this.pendingContinuationDraft = undefined;
@@ -955,8 +1003,11 @@ export class ClientModel {
   private pendingStreamTurnReset: boolean = false;
   @Trace localOutboxRevision: number = 0;
   private settlingWithdrawnQueued: Set<string> = new Set<string>();
-  private messageSideRequests: Map<string, SideRequestExtraction> = new Map<string, SideRequestExtraction>();
-  private messageCardReplies: Map<string, CardReplyParsed> = new Map<string, CardReplyParsed>();
+  @Trace memoryPressureTier: MemoryPressureTier = 'normal';
+  @Trace memoryTrimGeneration: number = 0;
+  private lastMemoryTrimLevel: number = -1;
+  private messageSideRequests: BoundedLruMap<string, SideRequestExtraction> = new BoundedLruMap<string, SideRequestExtraction>(MESSAGE_METADATA_CACHE_LIMIT);
+  private messageCardReplies: BoundedLruMap<string, CardReplyParsed> = new BoundedLruMap<string, CardReplyParsed>(MESSAGE_METADATA_CACHE_LIMIT);
   private cachedHeldReceiptKind(targetKey: string): 'conversation' | 'session' {
     try {
       const parts = JSON.parse(targetKey) as Object;
@@ -1029,6 +1080,12 @@ export class ClientModel {
   @Trace operationState: string = '';
   @Trace mainId: string = '';
   @Trace mainMachineId: string = '';
+  /** Legacy assistant profile fold switch; the server omits it for the default folded behavior. */
+  @Trace mainBackgroundFolded: boolean = true;
+  /** Device form factor used to resolve form-scoped placement layers; updated by the conversation shell. */
+  private backgroundFoldFormFactor: UIPlacementFormFactor = 'compact';
+  /** Last effective fold value already pushed to the transcript; the first sync only seeds it. */
+  private backgroundFoldApplied: boolean | undefined = undefined;
   private launchDisplayModels: Map<string, string> = new Map();
   @Trace launchDisplayRevision: number = 0;
   @Trace sidebarConfig: string = '';
@@ -1426,6 +1483,46 @@ export class ClientModel {
   @Trace terminalText: string = '';
   @Trace terminalControl: boolean = false;
   @Trace resourceRows: ResourceRow[] = [];
+  private activeResourceListKind: string = '';
+  private committedResourceListKind: string = '';
+  private committedResourceFiltered: boolean = false;
+  private committedKnowledgeKind: string = '';
+  private committedKnowledgeSearchQuery: string | undefined = undefined;
+  private committedResourceEpoch: number = 0;
+  private committedFilteredRefreshSeq: number = 0;
+  private committedFilteredRefreshInFlight: number = 0;
+  private committedFilteredRefreshCommittedSeq: number = 0;
+  private committedFilteredRefreshPendingSeq: number = 0;
+  private filteredSearchPendingSeq: number = 0;
+  private filteredSearchPendingKind: string = '';
+  private filteredSearchPendingQuery: string = '';
+  private committedFilteredRecoveryAfterSeq: number = -1;
+  private committedFilteredRecoveryAfterRefreshSeq: number = -1;
+  private committedFilteredRecoveryEpoch: number = -1;
+  private committedFilteredRecoveryFiltered: boolean = false;
+  private committedFilteredRecoveryGen: number = 0;
+  private committedFilteredRecoveryScope: string = '';
+  private committedFilteredRecoveryTarget: string = '';
+  private committedFilteredRecoveryKind: string = '';
+  private committedFilteredRecoveryQuery: string | undefined = undefined;
+  private resourceListSeq: number = 0;
+  private resourceListBusy: boolean = false;
+  private activeKnowledgeSearchQuery: string | undefined = undefined;
+  private knowledgeCacheSeq: number = 0;
+  private knowledgeMutationEpoch: number = 0;
+  private knowledgeCacheInFlight: number = 0;
+  private knowledgeCacheCommittedSeq: number = 0;
+  private knowledgeCacheCommittedKind: string = '';
+  private knowledgeCachePendingSeq: number = 0;
+  private knowledgeCachePendingKind: string = '';
+  private knowledgeCacheRecoveryAfterSeq: number = -1;
+  private knowledgeCacheRecoveryEpoch: number = -1;
+  private knowledgeRecoveryAttemptedKinds: Set<string> = new Set<string>();
+  private knowledgeCacheRecoveryGen: number = 0;
+  private knowledgeCacheRecoveryScope: string = '';
+  private knowledgeCacheRecoveryTarget: string = '';
+  private knowledgeCacheRecoveryKind: string = '';
+  private selectedRefreshSeq: number = 0;
   @Trace detail: string = '';
   @Trace hasMoreMessages: boolean = false;
   private deviceEvent: ((payload: string) => void) | undefined;
@@ -1461,7 +1558,7 @@ export class ClientModel {
   private publishedCollaborationRoles: boolean = false;
   private revisionItemsVersion: number = 0;
   get transcriptVersion(): number { return this.revisionItemsVersion; }
-  private expandedAttachments: Map<string, ExpandedAttachmentList> = new Map();
+  private expandedAttachments: BoundedLruMap<string, ExpandedAttachmentList> = new BoundedLruMap<string, ExpandedAttachmentList>(EXPANDED_ATTACHMENTS_CACHE_LIMIT);
   private planReplay: ConversationPlanReplay | undefined;
   private planFromStart: boolean = true;
   executionPlan(report?: JsonObject): ConversationPlan | undefined {
@@ -1528,7 +1625,8 @@ export class ClientModel {
       publish(this.demoRepository.historyItems(row) as Object as TranscriptItem[], false, true);
       return undefined;
     }
-    return new TranscriptModel(row, this.repo(), this.local, this.target(row), publish, failure, undefined, undefined, false);
+    return new TranscriptModel(row, this.repo(), this.local, this.target(row), publish, failure, undefined, undefined, false,
+      { backgroundFold: this.backgroundFoldEnabled() });
   }
 
   feedInBackground(kind: string, at: number): boolean {
@@ -1537,6 +1635,7 @@ export class ClientModel {
   private repository: HubRepository | undefined;
   private demoRepository: DemoRepository | undefined;
   private detached: boolean = false;
+  isDetached(): boolean { return this.detached; }
   private retired: boolean = false;
   private views: Map<string, ClientModel> = new Map();
   private viewTasks: Map<string, Promise<ClientModel>> = new Map();
@@ -1766,6 +1865,30 @@ export class ClientModel {
   private local: LocalStore = new LocalStore();
   private readonly offlineOutbox: OfflineOutboxQueue = new OfflineOutboxQueue(this.local);
   private context: common.UIAbilityContext | undefined;
+  widgetMeetings: Object[] = [];
+  widgetMeetingsScope: string = '';
+  private widgetMeetingsEpoch: number = 0;
+  currentWidgetOwnerScope(): string {
+    return `${this.profile?.id || ''}\0${this.profile?.manager || ''}\0${this.demo ? '1' : '0'}`;
+  }
+  currentWidgetMeetingEpoch(): number {
+    return this.widgetMeetingsEpoch;
+  }
+  private resetWidgetMeetings(): void {
+    this.widgetMeetings = [];
+    this.widgetMeetingsScope = '';
+    this.widgetMeetingsEpoch++;
+  }
+  updateWidgetMeetings(meetings: readonly Object[], sourceScope: string, sourceEpoch: number): void {
+    if (this.detached || !this.profile?.id) return;
+    const currentScope = this.currentWidgetOwnerScope();
+    if (sourceScope !== currentScope || sourceEpoch !== this.widgetMeetingsEpoch) return;
+    this.widgetMeetings = meetings.slice();
+    this.widgetMeetingsScope = currentScope;
+    if (this.context) {
+      scheduleWidgetSnapshotSync(this.context, this);
+    }
+  }
   private generation: number = 0;
   private selectionGeneration: number = 0;
   private newConversationSelection: number = -1;
@@ -2035,15 +2158,59 @@ export class ClientModel {
   }
   /** Trims truly disposable in-memory caches in response to `UIAbility.onMemoryLevel` without touching authoritative send/echo state. */
   trimMemory(level: number): void {
+    let activePaneCount = 1;
+    if (ClientModel.activePaneCountProvider) {
+      try { activePaneCount = ClientModel.activePaneCountProvider(); } catch (_) { activePaneCount = 1; }
+    }
+    const plan = planMemoryTrim(level, activePaneCount, this.chatVisible);
+    this.memoryPressureTier = plan.tier;
+    this.lastMemoryTrimLevel = level;
+    this.memoryTrimGeneration++;
     if (!this.detached) {
       for (const hook of ClientModel.memoryTrimHooks) {
         try { hook(level); } catch (_) {}
       }
     }
-    if (level >= 1 && !this.chatVisible && this.context && (this.profile.hubId || this.profile.id)) {
+    if (plan.clearComputerStatusCache) {
+      this.computerStatusCache.clear();
+    } else if (plan.pruneStaleComputerStatus) {
+      const curGen = this.generation;
+      const curScope = this.scope();
+      const now = Date.now();
+      this.computerStatusCache.pruneWhere((entry: CachedComputerStatus): boolean =>
+        entry.generation !== curGen || entry.scope !== curScope || now - entry.fetchedAt > 30000
+      );
+    }
+    if (plan.pruneInactiveMessageMetadata && (this.messageSideRequests.size > 0 || this.messageCardReplies.size > 0)) {
+      const activeIds = new Set<string>();
+      for (let i = 0; i < this.messages.length; i++) {
+        const msg = this.messages[i];
+        if (msg.id && (this.messageSideRequests.has(msg.id) || this.messageCardReplies.has(msg.id))) {
+          activeIds.add(msg.id);
+        }
+        if (msg.itemId && (this.messageSideRequests.has(msg.itemId) || this.messageCardReplies.has(msg.itemId))) {
+          activeIds.add(msg.itemId);
+        }
+      }
+      this.messageSideRequests.pruneNotIn(activeIds);
+      this.messageCardReplies.pruneNotIn(activeIds);
+    }
+    this.expandedAttachments.trimToCapacity(plan.expandedAttachmentsMaxEntries);
+    if (plan.clearImagePreviews && this.context && (this.profile.hubId || this.profile.id)) {
       try { clearImagePreviews(this.context, this.profile.hubId || this.profile.id); } catch (_) {}
     }
     for (const view of this.views.values()) view.trimMemory(level);
+  }
+  listCachedCount(role: ListCacheRole, activePaneCount: number = 1): number {
+    return resolveListCachedCount(role, activePaneCount, this.memoryPressureTier);
+  }
+  trimDocumentCache(
+    cache: ConversationMarkdownCache,
+    activePaneCount: number = 1,
+    chatVisible: boolean = this.chatVisible
+  ): number {
+    const plan = planMemoryTrim(this.lastMemoryTrimLevel, activePaneCount, chatVisible);
+    return cache.trimToBudget(plan.markdownDocMaxEntries, plan.markdownDocMaxChars);
   }
   private applyHubCompatRejection(compat: HubCompatState, detail: string = ''): void {
     if (compat === 'ok') return;
@@ -2102,16 +2269,71 @@ export class ClientModel {
     this.pendingDecisions = [];
     this.personaQuestions = [];
     this.decision = undefined;
+    this.rawPendingInteractions = [];
+    this.rawPendingInteractionsLoaded = this.demo;
+    this.pendingSignalsRev++;
+  }
+  private resetPendingSignalState(isDemo: boolean = false): void {
+    this.rawPendingInteractions = [];
+    this.rawPendingInteractionsLoaded = isDemo;
+    this.openPlanIdsByConversation.clear();
+    this.wsPlanAuthorityByKey.clear();
+    this.planAuthoritySeq = 0;
+    this.planWriteOrder = 0;
+    this.publishedPendingSignalsKey = '';
+    this.activeResourceListKind = '';
+    this.committedResourceListKind = '';
+    this.committedResourceFiltered = false;
+    this.committedKnowledgeKind = '';
+    this.committedKnowledgeSearchQuery = undefined;
+    this.committedResourceEpoch++;
+    this.committedFilteredRefreshSeq++;
+    this.committedFilteredRefreshCommittedSeq = 0;
+    this.committedFilteredRefreshPendingSeq = 0;
+    this.filteredSearchPendingSeq = 0;
+    this.filteredSearchPendingKind = '';
+    this.filteredSearchPendingQuery = '';
+    this.clearFilteredSearchRecovery();
+    this.activeKnowledgeSearchQuery = undefined;
+    this.resourceListSeq++;
+    this.knowledgeCacheSeq++;
+    this.knowledgeMutationEpoch++;
+    this.knowledgeRecoveryAttemptedKinds.clear();
+    this.knowledgeCacheCommittedSeq = 0;
+    this.knowledgeCacheCommittedKind = '';
+    this.knowledgeCachePendingSeq = 0;
+    this.knowledgeCachePendingKind = '';
+    this.clearKnowledgeCacheRecovery();
+    this.selectedRefreshSeq++;
+    if (this.resourceListBusy) {
+      this.resourceListBusy = false;
+      this.busy = false;
+    }
+    this.pendingSignalsRev++;
   }
   private async readInteractionSnapshot(): Promise<Record<string, Object>[]> {
     const generation = this.generation, scope = this.scope(), revision = ++this.attentionReadRevision;
-    const values = await this.repo().decisions();
-    if (revision === this.attentionReadRevision && this.owns(generation, scope)) {
-      this.attentionCards = agentAttentionCards(values, this.profile.manager);
-      this.attentionOwner = JSON.stringify([generation, scope]);
-      this.notifyStatusHooks();
+    try {
+      const values = await this.repo().decisions();
+      if (revision === this.attentionReadRevision && this.owns(generation, scope)) {
+        this.attentionCards = agentAttentionCards(values, this.profile.manager);
+        this.attentionOwner = JSON.stringify([generation, scope]);
+        this.rawPendingInteractions = values.slice();
+        this.rawPendingInteractionsLoaded = true;
+        this.pendingSignalsRev++;
+        this.refreshMainBackgroundProjection();
+        this.notifyStatusHooks();
+        return values;
+      }
+      return [];
+    } catch (error) {
+      if (revision === this.attentionReadRevision && this.owns(generation, scope)) {
+        this.rawPendingInteractionsLoaded = false;
+        this.pendingSignalsRev++;
+        this.refreshMainBackgroundProjection();
+      }
+      throw error as Error;
     }
-    return values;
   }
   // Old briefing rows name a waiting card without its chat. Resolve it only from this owner's current snapshot.
   briefWaitingSession(cardID: string): ResourceRow | undefined {
@@ -2213,6 +2435,8 @@ export class ClientModel {
     this.personaQuestions = next.filter((request: Decision): boolean => isPersonaAskUserQuestion(request, this.selected.kind));
     this.decision = firstBlockingDecision(next, this.selected.kind);
     this.decisionReadyTarget = target;
+    this.pendingSignalsRev++;
+    this.refreshMainBackgroundProjection();
     if (this.transcript?.liveActive || this.transcript?.liveThinking) this.publishMessages();
   }
   async refreshDecisions(): Promise<void> {
@@ -2625,7 +2849,7 @@ export class ClientModel {
     this.resetCollaborationRoles();
     this.clearPendingDecisions();
     this.unresolvedWrites = []; this.operationState = '';
-    if (!keep) { this.sidebarConfig = ''; this.navigationSyncStatus = 'unknown'; this.navigationError = ''; this.startPageKey = ''; this.navAuthoritativeConfig = ''; this.navPendingUpload = false; this.navPagesPendingUpload = false; this.navStartPendingUpload = false; this.navEditSequence++; this.todayTokens = 0; this.questionReadsBook.reset(); this.questionReadsRevision++; this.rosterDefaultId = ''; this.mainId = ''; this.mainMachineId = ''; this.features = []; this.rememberedHubModules = null; this.useHerdrTabName = false; this.agentsDisplaySupported = false; this.keepSeenUnread = false; this.keepSeenUnreadSupported = false; this.hideAgentIntroducedUnread = false; this.hideAgentIntroducedUnreadSupported = false; this.hideAgentIntroducedUnreadSaving = false; this.resetUnreadQuietState(); this.agentsDisplaySaving = false; this.agentsDisplayRevision++; this.showBotmux = true; this.showBotmuxSupported = false; this.botmuxOwnerUnionId = undefined; this.turnChangesShown = null; this.turnChangesConfigured = false; this.turnChangesCanWrite = false; this.turnChangesUnsupported = false; this.turnChangesSaving = false; this.turnChangesError = ''; this.turnChangesPendingWrite = undefined; this.turnChangesRevision++; this.conversationOrder = []; this.savedConversationOrder = []; this.conversationArrange.resetPending(); this.initialSessionsListHydrated = false; this.initialHydratedKey = ''; this.refreshStartedWithSessionsList = false; this.helloHydrationKey = ''; this.helloHydrationPromise = undefined; this.publishedImageLimits = {}; this.managers = []; this.pushGradingEnabled = undefined; this.error = ''; this.hubCompat = 'ok'; this.hubCompatNoticeDismissed = false; this.hubCompatDetail = ''; if (!this.detached) replyTranslationStore.resetAll(); }
+    if (!keep) { this.sidebarConfig = ''; this.navigationSyncStatus = 'unknown'; this.navigationError = ''; this.startPageKey = ''; this.navAuthoritativeConfig = ''; this.navPendingUpload = false; this.navPagesPendingUpload = false; this.navStartPendingUpload = false; this.navEditSequence++; this.todayTokens = 0; this.resetWidgetMeetings(); this.questionReadsBook.reset(); this.questionReadsRevision++; this.rosterDefaultId = ''; this.mainId = ''; this.mainMachineId = ''; this.features = []; this.rememberedHubModules = null; this.useHerdrTabName = false; this.agentsDisplaySupported = false; this.keepSeenUnread = false; this.keepSeenUnreadSupported = false; this.hideAgentIntroducedUnread = false; this.hideAgentIntroducedUnreadSupported = false; this.hideAgentIntroducedUnreadSaving = false; this.resetUnreadQuietState(); this.resetMainBackgroundState(true); this.resetPendingSignalState(false); this.agentsDisplaySaving = false; this.agentsDisplayRevision++; this.showBotmux = true; this.showBotmuxSupported = false; this.botmuxOwnerUnionId = undefined; this.turnChangesShown = null; this.turnChangesConfigured = false; this.turnChangesCanWrite = false; this.turnChangesUnsupported = false; this.turnChangesSaving = false; this.turnChangesError = ''; this.turnChangesPendingWrite = undefined; this.turnChangesRevision++; this.conversationOrder = []; this.savedConversationOrder = []; this.conversationArrange.resetPending(); this.initialSessionsListHydrated = false; this.initialHydratedKey = ''; this.refreshStartedWithSessionsList = false; this.helloHydrationKey = ''; this.helloHydrationPromise = undefined; this.publishedImageLimits = {}; this.managers = []; this.pushGradingEnabled = undefined; this.error = ''; this.hubCompat = 'ok'; this.hubCompatNoticeDismissed = false; this.hubCompatDetail = ''; if (!this.detached) replyTranslationStore.resetAll(); }
     void this.loadBotmuxDisplayMode();
     if (!keep && previousHub !== this.activeHubKey()) { this.countsViews = {}; this.countsRevision++; }
     this.demo = false; this.demoRepository = undefined;
@@ -3093,6 +3317,12 @@ export class ClientModel {
     }
     const sharedHubElsewhere = !!profileHubId && profileHubId !== id &&
       this.profiles.some((item: HubProfile) => item.id !== id && item.hubId === profileHubId);
+    this.backgroundSeenStore.clearHub(id);
+    this.clearMainBackgroundForHub(id);
+    if (profileHubId && profileHubId !== id && !sharedHubElsewhere) {
+      this.backgroundSeenStore.clearHub(profileHubId);
+      this.clearMainBackgroundForHub(profileHubId);
+    }
     let nextCounts = reduceCountsViews(this.countsViews, { event: 'signedOut', hub: id });
     if (profileHubId && profileHubId !== id && !sharedHubElsewhere) {
       nextCounts = reduceCountsViews(nextCounts, { event: 'signedOut', hub: profileHubId });
@@ -3137,8 +3367,8 @@ export class ClientModel {
       this.sessionsReady = false; this.sessions = []; this.conversations = []; this.machines = []; this.managers = []; this.todos = []; this.knowledge = []; this.inbox = [];
       this.clearPendingDecisions();
       this.clearDelegatedState();
-      this.messages = []; this.draft = ''; this.sourceContext = ''; this.draftRevision = ''; this.localMessages = []; this.renderedMessages = []; this.echoedMessages.clear(); this.offlineQueueItems = []; this.offlineQueueOptIn = false; this.offlineQueueBusy = false; this.detail = ''; this.reply = ''; this.mainId = ''; this.mainMachineId = ''; this.sidebarConfig = ''; this.navigationSyncStatus = 'unknown'; this.navigationError = ''; this.startPageKey = ''; this.navAuthoritativeConfig = ''; this.navPendingUpload = false; this.navPagesPendingUpload = false; this.navStartPendingUpload = false; this.todayTokens = 0; this.todayTokensRefreshing = false; this.todayTokensEpoch++; this.questionReadsBook.reset(); this.questionReadsRevision++;
-      this.unresolvedWrites = []; this.operationState = ''; this.notificationTarget = ''; this.pendingXiaoYiRoute = ''; this.pendingContinuation = ''; this.pendingContinuationDraft = undefined; this.draftLoading = false; this.features = []; this.rememberedHubModules = null; this.useHerdrTabName = false; this.agentsDisplaySupported = false; this.keepSeenUnread = false; this.keepSeenUnreadSupported = false; this.hideAgentIntroducedUnread = false; this.hideAgentIntroducedUnreadSupported = false; this.hideAgentIntroducedUnreadSaving = false; this.resetUnreadQuietState(); this.agentsDisplaySaving = false; this.agentsDisplayRevision++; this.showBotmux = true; this.showBotmuxSupported = false; this.botmuxOwnerUnionId = undefined; this.turnChangesShown = null; this.turnChangesConfigured = false; this.turnChangesCanWrite = false; this.turnChangesUnsupported = false; this.turnChangesSaving = false; this.turnChangesError = ''; this.turnChangesPendingWrite = undefined; this.turnChangesRevision++; this.conversationOrder = []; this.savedConversationOrder = []; this.conversationArrange.resetPending(); this.initialSessionsListHydrated = false; this.initialHydratedKey = ''; this.refreshStartedWithSessionsList = false; this.helloHydrationKey = ''; this.helloHydrationPromise = undefined; this.nextSuggestionsValue = null; this.nextSuggestionsLoaded = false; this.nextSuggestionsSaving = false; this.nextSuggestionsError = ''; this.nextSuggestionsRevision++;
+      this.messages = []; this.draft = ''; this.sourceContext = ''; this.draftRevision = ''; this.localMessages = []; this.renderedMessages = []; this.echoedMessages.clear(); this.offlineQueueItems = []; this.offlineQueueOptIn = false; this.offlineQueueBusy = false; this.detail = ''; this.reply = ''; this.mainId = ''; this.mainMachineId = ''; this.sidebarConfig = ''; this.navigationSyncStatus = 'unknown'; this.navigationError = ''; this.startPageKey = ''; this.navAuthoritativeConfig = ''; this.navPendingUpload = false; this.navPagesPendingUpload = false; this.navStartPendingUpload = false; this.todayTokens = 0; this.todayTokensRefreshing = false; this.todayTokensEpoch++; this.resetWidgetMeetings(); this.questionReadsBook.reset(); this.questionReadsRevision++;
+      this.unresolvedWrites = []; this.operationState = ''; this.notificationTarget = ''; this.pendingXiaoYiRoute = ''; this.pendingContinuation = ''; this.continuationInspectorOpen = false; this.continuationWorkbenchTab = 0; this.pendingContinuationDraft = undefined; this.draftLoading = false; this.features = []; this.rememberedHubModules = null; this.useHerdrTabName = false; this.agentsDisplaySupported = false; this.keepSeenUnread = false; this.keepSeenUnreadSupported = false; this.hideAgentIntroducedUnread = false; this.hideAgentIntroducedUnreadSupported = false; this.hideAgentIntroducedUnreadSaving = false; this.resetUnreadQuietState(); this.resetMainBackgroundState(true); this.resetPendingSignalState(false); this.agentsDisplaySaving = false; this.agentsDisplayRevision++; this.showBotmux = true; this.showBotmuxSupported = false; this.botmuxOwnerUnionId = undefined; this.turnChangesShown = null; this.turnChangesConfigured = false; this.turnChangesCanWrite = false; this.turnChangesUnsupported = false; this.turnChangesSaving = false; this.turnChangesError = ''; this.turnChangesPendingWrite = undefined; this.turnChangesRevision++; this.conversationOrder = []; this.savedConversationOrder = []; this.conversationArrange.resetPending(); this.initialSessionsListHydrated = false; this.initialHydratedKey = ''; this.refreshStartedWithSessionsList = false; this.helloHydrationKey = ''; this.helloHydrationPromise = undefined; this.nextSuggestionsValue = null; this.nextSuggestionsLoaded = false; this.nextSuggestionsSaving = false; this.nextSuggestionsError = ''; this.nextSuggestionsRevision++;
       this.todosV2Prefs = defaultClientTodosV2Prefs(); this.labsSeen = null; this.todosV2Saving = false; this.todosV2Error = ''; this.timelineHighlights = false; this.timelineHighlightsSupported = false; this.timelineHighlightsSaving = false; this.timelineHighlightsConflict = false; this.timelineHighlightsError = ''; this.timelineHighlightsEventConversation = ''; this.timelineHighlightsRevision++; this.dictationTranscriptionMode = ''; this.dictationTranscriptionExtension = ''; this.dictationTranscriptionReady = false; this.interjectBackground = false; this.interjectBackgroundSupported = false; this.interjectBackgroundSaving = false; this.interjectBackgroundError = ''; this.interjectBackgroundRevision++; this.assistantSettingsRevision++; this.assistantLabsRevision++; this.error = ''; this.hubCompat = 'ok'; this.hubCompatNoticeDismissed = false; this.hubCompatDetail = ''; if (!this.detached) replyTranslationStore.resetAll();
       this.namingAgentKeys = [];
       this.launchDisplayModels.clear();
@@ -3200,6 +3430,7 @@ export class ClientModel {
         try { await hook(id, this.context); } catch (_) {}
       }
       if (!this.detached && (!this.profile.id || this.profile.id === id)) {
+        this.resetWidgetMeetings();
         try { await clearWidgetSnapshot(this.context); } catch (_) {}
       }
     }
@@ -3460,12 +3691,21 @@ export class ClientModel {
           this.queueRefresh(true);
         }
       } else if (['interaction', 'interactions', 'interaction_resolved', 'session', 'sessions', 'sessions_delta', 'item', 'items', 'session_delta', 'todo', 'inbox', 'task_plan', 'assistant_feed', 'managers', 'machines'].includes(type)) {
+        if (type === 'interaction' || type === 'interactions') {
+          this.attentionReadRevision++;
+          this.decisionRefreshSequence++;
+          this.rawPendingInteractionsLoaded = false;
+          this.pendingSignalsRev++;
+          this.refreshMainBackgroundProjection();
+        }
         if (type === 'interaction_resolved') {
           const ixObj = Wire.object(data, 'interaction');
           const resolvedId = Wire.text(data, 'id') || Wire.text(ixObj, 'id');
           const resInfo = parseResolutionInfo(data);
           const viaWire = answeredViaToWire(parseAnsweredVia(data['answered_via']));
           if (resolvedId) {
+            this.attentionReadRevision++;
+            this.decisionRefreshSequence++;
             const matched = this.pendingDecisions.find((item: Decision) => item.id === resolvedId) ||
               (this.decision?.id === resolvedId ? this.decision : undefined) ||
               (Object.keys(ixObj).length > 0 ? decodeInteractionDecision(data) : undefined);
@@ -3477,9 +3717,69 @@ export class ClientModel {
             if (matched && resInfo.answered_by === 'assistant') {
               this.keepDelegatedAnswer(matched, resInfo.answered_by, resInfo.reason, resInfo.answers);
             }
+            if (matched) matched.status = 'resolved';
+            this.pendingDecisions = this.pendingDecisions.filter((item: Decision) => item.id !== resolvedId);
+            this.personaQuestions = this.personaQuestions.filter((item: Decision) => item.id !== resolvedId);
+            if (this.decision?.id === resolvedId) {
+              this.decision = firstBlockingDecision(this.pendingDecisions, this.selected.kind);
+            }
+            this.rawPendingInteractions = this.rawPendingInteractions.filter((item: Record<string, Object>) => {
+              const nested = Wire.object(item, 'interaction');
+              const itemId = Wire.text(item, 'id') || Wire.text(nested, 'id');
+              return itemId !== resolvedId;
+            });
+            this.pendingSignalsRev++;
+            this.refreshMainBackgroundProjection();
           }
         }
-        if (type === 'inbox') this.inboxRead.change++;
+        if (type === 'task_plan') {
+          const planObj = Wire.object(data, 'plan');
+          const planId = (Wire.text(planObj, 'id') || Wire.text(data, 'plan_id') || Wire.text(data, 'id')).trim();
+          const conv = (Wire.text(planObj, 'conversation') || Wire.text(data, 'conversation')).trim();
+          const planMgr = Wire.text(planObj, 'manager') || Wire.text(data, 'manager') || '';
+          const planState = (Wire.text(planObj, 'state') || Wire.text(data, 'state')).trim();
+          if (planId && conv) {
+            const canonicalConv = this.canonicalPlanConversationId(conv, planMgr);
+            const scopeKey = this.planScopeKey(canonicalConv, planMgr);
+            if (scopeKey) {
+              const prevMerged = this.reconcilePlanAliasKeys(canonicalConv, planMgr);
+              const planKey = scopeKey + '\u0000' + planId;
+              const nextSet = new Set<string>(prevMerged.baseSet);
+              let nextOpen: boolean | undefined;
+              if (planState === 'open') {
+                nextOpen = true;
+                nextSet.add(planId);
+              } else if (planState) {
+                nextOpen = false;
+                nextSet.delete(planId);
+              }
+              const prevAuth = this.wsPlanAuthorityByKey.get(planKey);
+              let authorityChanged = false;
+              if (nextOpen !== undefined) {
+                if (!prevAuth || prevAuth.open !== nextOpen) authorityChanged = true;
+                this.wsPlanAuthorityByKey.set(planKey, {
+                  open: nextOpen,
+                  seq: ++this.planAuthoritySeq,
+                  isFeed: false,
+                  order: ++this.planWriteOrder
+                });
+              }
+              const setChanged = prevMerged.changed || !this.setsEqual(prevMerged.origCanonicalSet, nextSet);
+              if (setChanged) {
+                if (nextSet.size > 0) this.openPlanIdsByConversation.set(scopeKey, nextSet);
+                else this.openPlanIdsByConversation.delete(scopeKey);
+              }
+              if (setChanged || authorityChanged) {
+                this.pendingSignalsRev++;
+                this.refreshMainBackgroundProjection();
+              }
+            }
+          }
+        }
+        if (type === 'inbox') {
+          this.inboxRead.change++;
+          this.repository?.invalidateInFlightGets?.('/api/v1/inbox');
+        }
         if (type === 'todo' || type === 'todos' || type === 'task' || type === 'tasks') {
           this.todoRead.change++;
           this.repository?.invalidateInFlightGets?.('/api/v1/todos');
@@ -3794,6 +4094,110 @@ export class ClientModel {
     return this.local.put(this.agentsDisplayKey(profileId), k.length ? JSON.stringify(Wire.payload(k, v)) : '{}').catch(() => {});
   }
   dismissAgentIntroducedUnreadHint(): void { this.agentIntroducedUnreadHintDismissed = true; this.local.put('agents-introduced-unread-hint-dismissed', '1').catch(() => {}); }
+  /**
+   * Effective background-round fold default (#36137): the governed `core/message.background-activity` placement
+   * leaf wins (hidden folds, pinned expands); a Hub snapshot without the leaf falls back to
+   * `assistant.main_background_folded`, and both absent default to folded.
+   */
+  backgroundFoldEnabled(): boolean {
+    return backgroundActivityFolded(this.publicPlacementRead, this.backgroundFoldFormFactor, this.mainBackgroundFolded);
+  }
+
+  /** Update the device form factor used for placement-layer resolution and re-sync the live transcript request. */
+  setPlacementFormFactor(formFactor: UIPlacementFormFactor): void {
+    if (this.backgroundFoldFormFactor === formFactor) return;
+    this.backgroundFoldFormFactor = formFactor;
+    this.syncTranscriptBackgroundFold();
+  }
+
+  private syncTranscriptBackgroundFold(): void {
+    const enabled = this.backgroundFoldEnabled();
+    this.transcript?.setBackgroundFoldEnabled?.(enabled);
+    // The first sync seeds the value the transcript was constructed with; only a real policy change
+    // re-reads the open chat with the new fold_background hint (mirrors Android
+    // HubChatRepository.setBackgroundFoldRequest: same value is a no-op, a change dispatches FetchLatest).
+    if (this.backgroundFoldApplied === undefined) {
+      this.backgroundFoldApplied = enabled;
+      return;
+    }
+    if (this.backgroundFoldApplied === enabled) return;
+    this.backgroundFoldApplied = enabled;
+    this.reloadOpenChatForBackgroundFold();
+  }
+
+  /**
+   * Re-fetch the currently open chat after a fold-policy change so the snapshot is rebuilt from the
+   * hub's answer: enabling gains server background placeholders, disabling drops them and restores the
+   * per-round view. This mirrors Android's existing-session check; a closed chat has no transcript and
+   * picks the value up on its next open via the new TranscriptModel.
+   */
+  private reloadOpenChatForBackgroundFold(): void {
+    if (!this.isChat() || !this.transcript) return;
+    if (this.transcriptKey !== this.target(this.selected)) return;
+    void this.loadChat(this.selected).catch((error: Error) => this.failure(error));
+  }
+
+  /**
+   * A remote `main_background_folded` edit (another device or a settings tool) can leave the cached
+   * governed leaf stale. When the incoming canonical value disagrees with the leaf projected for the
+   * current form factor, re-fetch the authoritative placements projection so the leaf cannot mask the
+   * new setting. An older Hub without the leaf is already governed by the canonical value and needs no
+   * refresh; the caller only invokes this for a value that actually changed, so a local optimistic echo
+   * of the same value does not trigger a redundant GET.
+   */
+  private refreshPlacementsForDivergentBackgroundFold(nextFolded: boolean): void {
+    const visibility = backgroundActivityPlacementVisibility(this.publicPlacementRead, this.backgroundFoldFormFactor);
+    if (visibility === undefined) return;
+    const leafFolded = visibility === 'hidden';
+    if (leafFolded === nextFolded) return;
+    void this.retryPublicPlacements();
+  }
+
+  /**
+   * User-facing Fold/Expand write (#36137). A Hub that manages the governed leaf takes the placement PATCH; the
+   * server bridge persists the canonical `main_background_folded`. An older Hub without the leaf receives the legacy
+   * assistant setting PUT directly. The transcript query switches immediately on the optimistic value. The settings
+   * sheet passes its own form factor because the chat shell is at its extraction line budget and does not push it.
+   */
+  async setBackgroundFolded(folded: boolean, formFactor?: UIPlacementFormFactor): Promise<boolean> {
+    if (this.demo) {
+      this.mainBackgroundFolded = folded;
+      if (formFactor) this.backgroundFoldFormFactor = formFactor;
+      this.syncTranscriptBackgroundFold();
+      return true;
+    }
+    if (!this.connected || !this.repository || this.viewerRole !== 'full') return false;
+    if (formFactor) this.backgroundFoldFormFactor = formFactor;
+    const generation = this.generation, scope = this.scope(), repo = this.repository;
+    const previous = this.mainBackgroundFolded;
+    const read = this.publicPlacementRead;
+    const patch = read ? backgroundActivityFoldPatch(read, this.backgroundFoldFormFactor, folded) : undefined;
+    this.mainBackgroundFolded = folded;
+    this.syncTranscriptBackgroundFold();
+    try {
+      if (patch) {
+        await this.placementReads.patch(patch);
+      } else {
+        const manager = this.profile.manager;
+        const path = '/api/v1/assistant' + (manager ? '?manager=' + segment(manager) : '');
+        const result = await repo.call(path, 'PUT', Wire.payload(['main_background_folded'], [folded]),
+          '', undefined, false, undefined, false, undefined, managerHeaderMap(manager));
+        if (!this.owns(generation, scope) || this.repository !== repo) return false;
+        this.acceptAssistantSettings(result, true);
+      }
+      this.assistantSettingsRevision++;
+      if (this.demo) this.refreshDemo();
+      return true;
+    } catch (error) {
+      if (this.owns(generation, scope) && this.repository === repo) {
+        this.mainBackgroundFolded = previous;
+        this.syncTranscriptBackgroundFold();
+        this.failure(error as Error);
+      }
+      return false;
+    }
+  }
+
   async editConversationHeader(formFactor: UIPlacementFormFactor, id: ConversationHeaderAction, edit: UIPlacementChoice): Promise<void> {
     const read = this.publicPlacementRead;
     if (!read || !this.connected || this.viewerRole !== 'full') return;
@@ -4725,6 +5129,443 @@ export class ClientModel {
     return this.profile.manager || this.collaborationRolesManagerId || this.rosterDefaultId;
   }
 
+  private resolveAssistantManager(explicit: string = ''): string {
+    return (explicit || this.profile.manager || this.rosterDefaultId || '').trim();
+  }
+
+  private mainBackgroundScopeKey(owner: string = ''): string {
+    const hubId = (this.profile.hubId || this.profile.id || '').trim();
+    const mgr = this.resolveAssistantManager(owner);
+    return hubId && mgr ? hubId + '\u0000' + mgr : '';
+  }
+
+  private clearMainBackgroundForHub(hubId: string): void {
+    const prefix = (hubId || '').trim() + '\u0000';
+    if (!prefix || prefix === '\u0000') return;
+    const keys = Array.from(this.mainBackgroundByManager.keys());
+    for (let i = 0; i < keys.length; i++) {
+      if (keys[i].startsWith(prefix)) this.mainBackgroundByManager.delete(keys[i]);
+    }
+  }
+
+  private resetMainBackgroundState(clearMap: boolean = true): void {
+    const hadMap = clearMap && this.mainBackgroundByManager.size > 0;
+    const changed = this.mainBackgroundToNotificationsSupported ||
+      this.mainBackgroundToNotifications ||
+      this.mainBackgroundOwnerManager !== '' ||
+      hadMap;
+    this.mainBackgroundToNotificationsSupported = false;
+    this.mainBackgroundToNotifications = false;
+    this.mainBackgroundOwnerManager = '';
+    if (clearMap) this.mainBackgroundByManager.clear();
+    if (changed) this.mainBackgroundToNotificationsRev++;
+  }
+
+  currentPlanAuthoritySeq(): number {
+    return this.planAuthoritySeq;
+  }
+
+  private planScopeKey(conversation: string, managerId: string = ''): string {
+    const conv = (conversation || '').trim();
+    if (!conv) return '';
+    return this.resolveAssistantManager(managerId) + '\u0000' + conv;
+  }
+
+  private canonicalPlanConversationId(idOrSession: string, managerId: string = ''): string {
+    const raw = (idOrSession || '').trim();
+    if (!raw) return '';
+    const mgr = this.resolveAssistantManager(managerId);
+    const convRows: ResourceRow[] = [];
+    const sessRows: ResourceRow[] = [];
+    if (this.selected && (this.selected.id || this.selected.session)) {
+      if (this.selected.kind === 'conversation') convRows.push(this.selected);
+      else sessRows.push(this.selected);
+    }
+    for (let i = 0; i < this.conversations.length; i++) convRows.push(this.conversations[i]);
+    for (let i = 0; i < this.sessions.length; i++) sessRows.push(this.sessions[i]);
+    const tiers: ResourceRow[][] = [convRows, sessRows];
+    for (let t = 0; t < tiers.length; t++) {
+      const rows = tiers[t];
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        if (!row || (row.manager && mgr && row.manager !== mgr)) continue;
+        if ((row.id || '').trim() === raw) return raw;
+      }
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        if (!row || (row.manager && mgr && row.manager !== mgr)) continue;
+        const cid = (row.id || '').trim();
+        const rsid = (row.session || '').trim();
+        if (rsid === raw && cid) return cid;
+      }
+    }
+    return raw;
+  }
+
+  private planAliasesFor(canonicalConv: string, managerId: string = ''): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const mgr = this.resolveAssistantManager(managerId);
+    const convRows: ResourceRow[] = [];
+    const sessRows: ResourceRow[] = [];
+    if (this.selected && (this.selected.id || this.selected.session)) {
+      if (this.selected.kind === 'conversation') convRows.push(this.selected);
+      else sessRows.push(this.selected);
+    }
+    for (let i = 0; i < this.conversations.length; i++) convRows.push(this.conversations[i]);
+    for (let i = 0; i < this.sessions.length; i++) sessRows.push(this.sessions[i]);
+    const tiers: ResourceRow[][] = [convRows, sessRows];
+    for (let t = 0; t < tiers.length; t++) {
+      const rows = tiers[t];
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        if (!row || (row.manager && mgr && row.manager !== mgr)) continue;
+        if ((row.id || '').trim() !== canonicalConv) continue;
+        const rsid = (row.session || '').trim();
+        if (rsid && rsid !== canonicalConv && !seen.has(rsid)) {
+          seen.add(rsid);
+          out.push(rsid);
+        }
+      }
+    }
+    return out;
+  }
+
+  private setsEqual(a: ReadonlySet<string> | undefined, b: ReadonlySet<string>): boolean {
+    const aSize = a ? a.size : 0;
+    if (aSize !== b.size) return false;
+    if (!a) return true;
+    let equal = true;
+    b.forEach((v: string) => {
+      if (!a.has(v)) equal = false;
+    });
+    return equal;
+  }
+
+  private isPlanAuthorityNewer(a: PlanAuthorityEntry, b: PlanAuthorityEntry): boolean {
+    if (a.seq !== b.seq) return a.seq > b.seq;
+    if (a.isFeed !== b.isFeed) return a.isFeed;
+    return a.order > b.order;
+  }
+
+  private reconcilePlanAliasKeys(canonicalConv: string, managerId: string = ''): PlanAliasReconciliation {
+    const canonicalScopeKey = this.planScopeKey(canonicalConv, managerId);
+    const origCanonicalSet = this.openPlanIdsByConversation.get(canonicalScopeKey);
+    const baseSet = new Set<string>(origCanonicalSet ? Array.from(origCanonicalSet) : []);
+    let changed = false;
+    const aliases = this.planAliasesFor(canonicalConv, managerId);
+    const candidatePids = new Set<string>();
+    baseSet.forEach((pid: string) => candidatePids.add(pid));
+    const canonPrefix = canonicalScopeKey + '\u0000';
+    const existingKeys = Array.from(this.wsPlanAuthorityByKey.keys());
+    for (let j = 0; j < existingKeys.length; j++) {
+      const sk = existingKeys[j];
+      if (sk.startsWith(canonPrefix)) candidatePids.add(sk.slice(canonPrefix.length));
+    }
+    for (let i = 0; i < aliases.length; i++) {
+      const aliasScopeKey = this.planScopeKey(aliases[i], managerId);
+      if (!aliasScopeKey || aliasScopeKey === canonicalScopeKey) continue;
+      const aliasSet = this.openPlanIdsByConversation.get(aliasScopeKey);
+      if (aliasSet) {
+        aliasSet.forEach((pid: string) => {
+          candidatePids.add(pid);
+          baseSet.add(pid);
+        });
+        this.openPlanIdsByConversation.delete(aliasScopeKey);
+        changed = true;
+      }
+      const aliasPrefix = aliasScopeKey + '\u0000';
+      const seqKeys = Array.from(this.wsPlanAuthorityByKey.keys());
+      for (let j = 0; j < seqKeys.length; j++) {
+        const sk = seqKeys[j];
+        if (!sk.startsWith(aliasPrefix)) continue;
+        const pid = sk.slice(aliasPrefix.length);
+        candidatePids.add(pid);
+        const aliasEntry = this.wsPlanAuthorityByKey.get(sk);
+        if (aliasEntry) {
+          const canonPlanKey = canonPrefix + pid;
+          const prevEntry = this.wsPlanAuthorityByKey.get(canonPlanKey);
+          if (!prevEntry || this.isPlanAuthorityNewer(aliasEntry, prevEntry)) {
+            this.wsPlanAuthorityByKey.set(canonPlanKey, aliasEntry);
+          }
+        }
+        this.wsPlanAuthorityByKey.delete(sk);
+      }
+    }
+    candidatePids.forEach((pid: string) => {
+      const canonAuth = this.wsPlanAuthorityByKey.get(canonPrefix + pid);
+      if (canonAuth) {
+        if (canonAuth.open) baseSet.add(pid);
+        else baseSet.delete(pid);
+      }
+    });
+    if (!this.setsEqual(origCanonicalSet, baseSet)) changed = true;
+    return { origCanonicalSet: origCanonicalSet, baseSet: baseSet, changed: changed };
+  }
+
+  recordFeedPlans(
+    conversation: string,
+    planIndex: Record<string, Record<string, Object>>,
+    managerId: string = '',
+    observedSeq: number = -1
+  ): void {
+    const rawConv = (conversation || '').trim();
+    if (!rawConv || !planIndex) return;
+    const conv = this.canonicalPlanConversationId(rawConv, managerId);
+    const scopeKey = this.planScopeKey(conv, managerId);
+    if (!scopeKey) return;
+    const keys = Object.keys(planIndex);
+    if (keys.length === 0) return;
+    const merged = this.reconcilePlanAliasKeys(conv, managerId);
+    const nextSet = new Set<string>(merged.baseSet);
+    const aliases = new Set<string>(this.planAliasesFor(conv, managerId));
+    let authorityChanged = false;
+    for (let i = 0; i < keys.length; i++) {
+      const plan = planIndex[keys[i]];
+      if (!plan) continue;
+      const planConv = Wire.text(plan, 'conversation').trim();
+      if (planConv && planConv !== conv && planConv !== rawConv && !aliases.has(planConv)) continue;
+      const pid = (Wire.text(plan, 'id') || keys[i]).trim();
+      const state = Wire.text(plan, 'state').trim();
+      if (!pid || !state) continue;
+      const planKey = scopeKey + '\u0000' + pid;
+      const prevAuth = this.wsPlanAuthorityByKey.get(planKey);
+      if (observedSeq >= 0 && prevAuth && prevAuth.seq > observedSeq) continue;
+      const isOpen = state === 'open';
+      if (!prevAuth || prevAuth.open !== isOpen) authorityChanged = true;
+      if (isOpen) nextSet.add(pid);
+      else nextSet.delete(pid);
+      const effSeq = observedSeq >= 0 ? observedSeq : this.planAuthoritySeq;
+      const nextSeq = prevAuth ? Math.max(prevAuth.seq, effSeq) : effSeq;
+      this.wsPlanAuthorityByKey.set(planKey, {
+        open: isOpen,
+        seq: nextSeq,
+        isFeed: true,
+        order: ++this.planWriteOrder
+      });
+    }
+    const setChanged = merged.changed || !this.setsEqual(merged.origCanonicalSet, nextSet);
+    if (setChanged) {
+      if (nextSet.size > 0) this.openPlanIdsByConversation.set(scopeKey, nextSet);
+      else this.openPlanIdsByConversation.delete(scopeKey);
+    }
+    if (setChanged || authorityChanged) {
+      this.pendingSignalsRev++;
+      this.refreshMainBackgroundProjection();
+    }
+  }
+
+  activePendingSignalsFor(row: ResourceRow): ActivePendingSignals {
+    const convId = (row.id || '').trim();
+    const sid = row.session || row.id;
+    const rowMgr = this.resolveAssistantManager(row.manager || Wire.text(row.data(), 'manager'));
+    const activeToolUseIds = new Set<string>();
+    const activeInteractionIds = new Set<string>();
+    const activePlanIds = new Set<string>();
+    const sideFold = this.features.includes('sessions_side_fold');
+    for (let i = 0; i < this.rawPendingInteractions.length; i++) {
+      const data = this.rawPendingInteractions[i];
+      const nested = Wire.object(data, 'interaction');
+      const status = Wire.text(data, 'status', Wire.text(nested, 'status'));
+      if (status === 'resolved') continue;
+      const manager = Wire.text(data, 'manager', Wire.text(data, 'manager_id', Wire.text(nested, 'manager', Wire.text(nested, 'manager_id'))));
+      if (manager && rowMgr && manager !== rowMgr) continue;
+      const machine = Wire.text(data, 'machine_id', Wire.text(nested, 'machine_id'));
+      const sessionId = Wire.text(data, 'session_id', Wire.text(nested, 'session_id'));
+      const matchesOwn = (!machine && !sessionId) || (machine === row.machine && sessionId === sid) || (!machine && sessionId === sid);
+      const home = matchesOwn ? undefined : requestHome(data, sideFold);
+      if (!matchesOwn && !(home && home.machine === row.machine && home.session === sid)) continue;
+      const iid = Wire.text(data, 'id', Wire.text(nested, 'id'));
+      if (iid) activeInteractionIds.add(iid);
+      const tid = Wire.text(data, 'tool_use_id', Wire.text(nested, 'tool_use_id'));
+      if (tid) activeToolUseIds.add(tid);
+    }
+    const rowTarget = this.target(row);
+    for (let i = 0; i < this.pendingDecisions.length; i++) {
+      const d = this.pendingDecisions[i];
+      if (d.status === 'resolved') continue;
+      if (this.pendingDecisionTarget !== rowTarget && d.session !== sid) continue;
+      if (d.id) activeInteractionIds.add(d.id);
+      try {
+        const parsed = Wire.parse(d.raw);
+        const tid = Wire.text(parsed, 'tool_use_id');
+        if (tid) activeToolUseIds.add(tid);
+      } catch (_) {}
+    }
+    const canonicalConv = this.canonicalPlanConversationId(convId || sid, rowMgr);
+    const planScopeKeys: string[] = [];
+    const seenPlanScopes = new Set<string>();
+    const pushPlanScope = (id: string): void => {
+      const sk = this.planScopeKey(id, rowMgr);
+      if (sk && !seenPlanScopes.has(sk)) {
+        seenPlanScopes.add(sk);
+        planScopeKeys.push(sk);
+      }
+    };
+    pushPlanScope(canonicalConv);
+    const aliases = this.planAliasesFor(canonicalConv, rowMgr);
+    for (let i = 0; i < aliases.length; i++) pushPlanScope(aliases[i]);
+    if (sid && sid !== canonicalConv) pushPlanScope(sid);
+    const candidatePlanIds = new Set<string>();
+    for (let i = 0; i < planScopeKeys.length; i++) {
+      const storedPlans = this.openPlanIdsByConversation.get(planScopeKeys[i]);
+      if (storedPlans) {
+        storedPlans.forEach((pid: string) => {
+          candidatePlanIds.add(pid);
+          activePlanIds.add(pid);
+        });
+      }
+    }
+    const authKeys = Array.from(this.wsPlanAuthorityByKey.keys());
+    for (let i = 0; i < planScopeKeys.length; i++) {
+      const prefix = planScopeKeys[i] + '\u0000';
+      for (let j = 0; j < authKeys.length; j++) {
+        const ak = authKeys[j];
+        if (ak.startsWith(prefix)) candidatePlanIds.add(ak.slice(prefix.length));
+      }
+    }
+    const resolvedPlanIds = new Set<string>();
+    candidatePlanIds.forEach((pid: string) => {
+      let winning: PlanAuthorityEntry | undefined;
+      for (let i = 0; i < planScopeKeys.length; i++) {
+        const entry = this.wsPlanAuthorityByKey.get(planScopeKeys[i] + '\u0000' + pid);
+        if (entry && (!winning || this.isPlanAuthorityNewer(entry, winning))) winning = entry;
+      }
+      if (winning) {
+        resolvedPlanIds.add(pid);
+        if (winning.open) activePlanIds.add(pid);
+        else activePlanIds.delete(pid);
+      }
+    });
+    const matchedPlanConvs = new Set<string>();
+    if (convId) matchedPlanConvs.add(convId);
+    if (sid) matchedPlanConvs.add(sid);
+    if (canonicalConv) matchedPlanConvs.add(canonicalConv);
+    for (let i = 0; i < aliases.length; i++) matchedPlanConvs.add(aliases[i]);
+    for (let i = 0; i < this.todos.length; i++) {
+      const todo = this.todos[i];
+      const tData = todo.data();
+      const tMgr = todo.manager || Wire.text(tData, 'manager');
+      if (tMgr && rowMgr && tMgr !== rowMgr) continue;
+      const tSid = Wire.text(tData, 'conversation', Wire.text(tData, 'session_id'));
+      if (tSid && !matchedPlanConvs.has(tSid)) continue;
+      const pid = Wire.text(tData, 'plan_id');
+      if (pid && !resolvedPlanIds.has(pid) && Wire.text(tData, 'plan_state') === 'open') activePlanIds.add(pid);
+    }
+    const rowData = row.data();
+    const pendingStateUnknown = !this.demo && (
+      !this.rawPendingInteractionsLoaded ||
+      ((Wire.number(rowData, 'pending_interactions') > 0 || row.state === 'needs_you') &&
+        activeInteractionIds.size === 0 && activeToolUseIds.size === 0)
+    );
+    return { activeToolUseIds, activeInteractionIds, activePlanIds, pendingStateUnknown };
+  }
+
+  mainBackgroundToNotificationsFor(owner: string): boolean {
+    if (this.demo) return false;
+    const targetMgr = this.resolveAssistantManager(owner);
+    if (!targetMgr) return false;
+    const scopeKey = this.mainBackgroundScopeKey(targetMgr);
+    if (scopeKey && this.mainBackgroundByManager.has(scopeKey)) {
+      return this.mainBackgroundByManager.get(scopeKey) === true;
+    }
+    if (this.mainBackgroundOwnerManager && targetMgr === this.mainBackgroundOwnerManager) {
+      return this.mainBackgroundToNotificationsSupported && this.mainBackgroundToNotifications;
+    }
+    return false;
+  }
+
+  mainBackgroundSeenAt(sessionId: string, managerId: string = ''): string {
+    const hubId = this.profile.hubId || this.profile.id;
+    return this.backgroundSeenStore.mainSeenForSession(hubId, this.resolveAssistantManager(managerId), sessionId);
+  }
+
+  unseenMainBackgroundCount(sessionId: string, managerId: string = '', timestamps: readonly string[] = []): number {
+    const hubId = this.profile.hubId || this.profile.id;
+    return this.backgroundSeenStore.countUnseenTimestamps(hubId, this.resolveAssistantManager(managerId), sessionId, timestamps);
+  }
+
+  async markBackgroundActivitySeen(
+    surface: 'main' | 'routines',
+    observedAt: string,
+    sessionId: string = '',
+    managerId: string = ''
+  ): Promise<boolean> {
+    if (this.demo || !this.connected || !this.repository) return false;
+    const body = buildBackgroundSeenRequest(surface, observedAt, sessionId);
+    if (!body) return false;
+    const hubId = this.profile.hubId || this.profile.id;
+    const manager = this.resolveAssistantManager(managerId);
+    const generation = this.generation;
+    const scope = this.scope();
+    const repo = this.repository;
+    const admits = (): boolean => this.owns(generation, scope) && this.repository === repo && this.connected && !this.demo;
+    try {
+      const payload = body.session_id
+        ? Wire.payload(['surface', 'session_id', 'observed_at'], [body.surface, body.session_id, body.observed_at])
+        : Wire.payload(['surface', 'observed_at'], [body.surface, body.observed_at]);
+      const result = await repo.call(
+        '/api/v1/assistant/notifications/seen',
+        'POST',
+        payload,
+        '',
+        admits,
+        false,
+        undefined,
+        false,
+        undefined,
+        managerHeaderMap(manager)
+      );
+      if (!admits()) return false;
+      const resultManager = Wire.text(result, 'manager').trim();
+      if (manager && resultManager && resultManager !== manager) return false;
+      const parent = this.directoryParent;
+      const syncParent = parent && parent.scope() === this.scope() && parent.profile.hubId === this.profile.hubId;
+      if (Wire.has(result, 'background_seen')) {
+        const merged = parseBackgroundSeen(Wire.object(result, 'background_seen'));
+        if (merged && hubId) {
+          this.backgroundSeenStore.merge(hubId, manager, merged);
+          this.backgroundSeenRev++;
+          if (syncParent && parent) {
+            parent.backgroundSeenStore.merge(hubId, manager, merged);
+            parent.backgroundSeenRev++;
+          }
+        }
+        if (surface === 'main') {
+          const ackTs = body.session_id && merged?.main_seen_by_session ? merged.main_seen_by_session[body.session_id] : '';
+          return Boolean(ackTs && compareIsoNano(ackTs, body.observed_at) >= 0);
+        }
+        const ackTs = merged?.routines_seen_at || '';
+        return Boolean(ackTs && compareIsoNano(ackTs, body.observed_at) >= 0);
+      }
+      if (hubId && surface === 'main' && body.session_id) {
+        const fallbackMap: Record<string, string> = {};
+        fallbackMap[body.session_id] = body.observed_at;
+        const patch: BackgroundSeenState = { main_seen_by_session: fallbackMap };
+        this.backgroundSeenStore.merge(hubId, manager, patch);
+        this.backgroundSeenRev++;
+        if (syncParent && parent) {
+          parent.backgroundSeenStore.merge(hubId, manager, patch);
+          parent.backgroundSeenRev++;
+        }
+        return true;
+      }
+      if (hubId && surface === 'routines') {
+        const patch: BackgroundSeenState = { routines_seen_at: body.observed_at };
+        this.backgroundSeenStore.merge(hubId, manager, patch);
+        this.backgroundSeenRev++;
+        if (syncParent && parent) {
+          parent.backgroundSeenStore.merge(hubId, manager, patch);
+          parent.backgroundSeenRev++;
+        }
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   collaborationRolesEnabledFor(owner: string): boolean {
     return this.collaborationRolesEnabled && this.viewerRole === 'full' &&
       (!owner || owner === this.collaborationRolesManager());
@@ -4917,6 +5758,17 @@ export class ClientModel {
 
   acceptAssistantSettings(assistant: Record<string, Object>, confirmedEdit: boolean = false, fullSnapshot: boolean = false): void {
     this.acceptConversationOrder(assistant, fullSnapshot);
+    if (fullSnapshot || Wire.has(assistant, 'main_background_folded')) {
+      const nextBackgroundFolded = Wire.bool(assistant, 'main_background_folded', true);
+      const previousBackgroundFolded = this.mainBackgroundFolded;
+      this.mainBackgroundFolded = nextBackgroundFolded;
+      this.syncTranscriptBackgroundFold();
+      // A real incoming change (the optimistic write already set the same value, so its echo is not a
+      // change) that disagrees with the cached governed leaf means the leaf is stale; re-fetch it.
+      if (nextBackgroundFolded !== previousBackgroundFolded) {
+        this.refreshPlacementsForDivergentBackgroundFold(nextBackgroundFolded);
+      }
+    }
     const tlSupported = typeof assistant['timeline_highlights'] === 'boolean';
     const nextTimelineHighlights = tlSupported ? assistant['timeline_highlights'] === true : false;
     const nextPrefs = resolveClientTodosV2Prefs(assistant, this.todosV2Prefs);
@@ -4965,10 +5817,50 @@ export class ClientModel {
     if (fullSnapshot || Wire.has(assistant, 'dictation_transcription_ready')) {
       this.dictationTranscriptionReady = Wire.bool(assistant, 'dictation_transcription_ready');
     }
+    const detachSupported = typeof assistant['main_background_to_notifications'] === 'boolean';
+    const mgrKey = this.resolveAssistantManager(Wire.text(assistant, 'manager'));
+    const detachScopeKey = this.mainBackgroundScopeKey(mgrKey);
+    let selfDetachChanged = false;
+    if (fullSnapshot || Wire.has(assistant, 'main_background_to_notifications') || detachSupported) {
+      const nextDetach = detachSupported && assistant['main_background_to_notifications'] === true;
+      const prevSupported = this.mainBackgroundToNotificationsSupported;
+      const prevDetach = this.mainBackgroundToNotifications;
+      const prevOwner = this.mainBackgroundOwnerManager;
+      const prevMapVal = detachScopeKey ? this.mainBackgroundByManager.get(detachScopeKey) : undefined;
+      this.mainBackgroundToNotificationsSupported = detachSupported;
+      this.mainBackgroundToNotifications = nextDetach;
+      this.mainBackgroundOwnerManager = detachSupported ? mgrKey : '';
+      let nextMapVal: boolean | undefined = prevMapVal;
+      if (detachSupported && detachScopeKey) {
+        this.mainBackgroundByManager.set(detachScopeKey, nextDetach);
+        nextMapVal = nextDetach;
+      } else if (detachScopeKey && fullSnapshot) {
+        this.mainBackgroundByManager.delete(detachScopeKey);
+        nextMapVal = undefined;
+      }
+      if (prevDetach !== nextDetach || prevSupported !== detachSupported || prevOwner !== this.mainBackgroundOwnerManager || prevMapVal !== nextMapVal) {
+        this.mainBackgroundToNotificationsRev++;
+        selfDetachChanged = true;
+      }
+    }
+    let parsedBgSeen: BackgroundSeenState | undefined = undefined;
+    const seenHub = this.profile.hubId || this.profile.id;
+    const seenMgr = mgrKey;
+    if (Wire.has(assistant, 'background_seen')) {
+      parsedBgSeen = parseBackgroundSeen(Wire.object(assistant, 'background_seen'));
+      if (parsedBgSeen && seenHub) {
+        this.backgroundSeenStore.merge(seenHub, seenMgr, parsedBgSeen);
+        this.backgroundSeenRev++;
+      }
+    }
+    if (selfDetachChanged) {
+      this.refreshMainBackgroundProjection();
+    }
     this.todosV2Prefs = nextPrefs;
     if (nextSeen !== null) this.labsSeen = nextSeen;
     const parent = this.directoryParent;
     if (confirmedEdit && parent && parent.scope() === this.scope() && parent.profile.hubId === this.profile.hubId) {
+      parent.assistantSettingsReadRev++;
       parent.todosV2Prefs = this.todosV2Prefs;
       parent.timelineHighlightsSupported = this.timelineHighlightsSupported;
       parent.timelineHighlights = this.timelineHighlights;
@@ -4983,8 +5875,40 @@ export class ClientModel {
       parent.intelligentUIV1 = this.intelligentUIV1;
       parent.visualAnswersDensitySupported = this.visualAnswersDensitySupported;
       parent.visualAnswersDensity = this.visualAnswersDensity;
+      let parentDetachChanged = false;
+      if (fullSnapshot || Wire.has(assistant, 'main_background_to_notifications') || detachSupported) {
+        const parentPrevSupported = parent.mainBackgroundToNotificationsSupported;
+        const parentPrevDetach = parent.mainBackgroundToNotifications;
+        const parentPrevOwner = parent.mainBackgroundOwnerManager;
+        const parentPrevMapVal = detachScopeKey ? parent.mainBackgroundByManager.get(detachScopeKey) : undefined;
+        parent.mainBackgroundToNotificationsSupported = this.mainBackgroundToNotificationsSupported;
+        parent.mainBackgroundToNotifications = this.mainBackgroundToNotifications;
+        parent.mainBackgroundOwnerManager = this.mainBackgroundOwnerManager;
+        let parentNextMapVal: boolean | undefined = parentPrevMapVal;
+        if (this.mainBackgroundToNotificationsSupported && detachScopeKey) {
+          parent.mainBackgroundByManager.set(detachScopeKey, this.mainBackgroundToNotifications);
+          parentNextMapVal = this.mainBackgroundToNotifications;
+        } else if (detachScopeKey && fullSnapshot) {
+          parent.mainBackgroundByManager.delete(detachScopeKey);
+          parentNextMapVal = undefined;
+        }
+        if (parentPrevDetach !== parent.mainBackgroundToNotifications ||
+          parentPrevSupported !== parent.mainBackgroundToNotificationsSupported ||
+          parentPrevOwner !== parent.mainBackgroundOwnerManager ||
+          parentPrevMapVal !== parentNextMapVal) {
+          parent.mainBackgroundToNotificationsRev++;
+          parentDetachChanged = true;
+        }
+      }
+      if (parsedBgSeen && seenHub) {
+        parent.backgroundSeenStore.merge(seenHub, seenMgr, parsedBgSeen);
+        parent.backgroundSeenRev++;
+      }
       if (this.labsSeen !== null) parent.labsSeen = this.labsSeen;
       parent.assistantSettingsRevision++;
+      if (parentDetachChanged) {
+        parent.refreshMainBackgroundProjection();
+      }
     }
   }
   async refreshAssistantSettings(): Promise<Record<string, Object>> {
@@ -5175,13 +6099,40 @@ export class ClientModel {
     const read = kind === 'todo' ? repo.todos() : repo.inbox();
     state.pending = read.then((rows: ResourceRow[]) => {
       if (!this.owns(generation, scope) || state.change !== change) return;
-      if (kind === 'todo') this.todos = rows;
-      else this.inbox = rows;
+      if (kind === 'todo') {
+        this.todos = rows;
+        this.syncSelectedFromResourceRows('todo', rows);
+        if (this.activeResourceListKind === 'todo') {
+          this.commitResourceRows(rows, 'todo', false);
+        } else {
+          this.reconcileCommittedResourceRows('todo', rows);
+        }
+        this.pendingSignalsRev++;
+        this.refreshMainBackgroundProjection();
+      } else {
+        this.inbox = rows;
+        this.syncSelectedFromResourceRows('inbox', rows);
+        if (this.activeResourceListKind === 'inbox') {
+          this.commitResourceRows(rows, 'inbox', false);
+        } else {
+          this.reconcileCommittedResourceRows('inbox', rows);
+        }
+      }
       state.snapshot = key;
     }).finally(() => {
       if (state.pendingKey === key) { state.pending = undefined; state.pendingKey = ''; }
     });
     return state.pending;
+  }
+  async refreshTodosSnapshot(force: boolean = true): Promise<ResourceRow[]> {
+    if (!this.connected || this.demo) return this.todos;
+    await this.refreshPhoneList('todo', this.repo(), this.generation, this.scope(), force);
+    return this.todos;
+  }
+  async refreshInboxSnapshot(force: boolean = true): Promise<ResourceRow[]> {
+    if (!this.connected || this.demo) return this.inbox;
+    await this.refreshPhoneList('inbox', this.repo(), this.generation, this.scope(), force);
+    return this.inbox;
   }
   phoneTodoBadge(): number {
     if (!this.connected) return 0;
@@ -5646,10 +6597,9 @@ export class ClientModel {
       if (this.pendingContinuationDraft) {
         const pending = this.pendingContinuationDraft;
         const currentScope = this.demo ? 'demo' : this.profile.id;
+        const currentManager = this.demo ? '' : this.profile.manager;
         const rowSid = row.session || row.id;
-        if (pending.profileScope === currentScope &&
-          (!pending.machineId || pending.machineId === row.machine) &&
-          (!pending.sessionId || pending.sessionId === rowSid)) {
+        if (matchesPendingContinuationDraft(pending, currentScope, currentManager, row.machine, rowSid)) {
           this.pendingContinuationDraft = undefined;
           if (!this.draft.trim() && pending.draft && utf8Bytes(pending.draft) <= 100000) {
             this.draft = pending.draft;
@@ -5661,12 +6611,9 @@ export class ClientModel {
       if (this.pendingShareDraft) {
         const pendingShare = this.pendingShareDraft;
         const currentScope = this.demo ? 'demo' : this.profile.id;
+        const currentManager = this.demo ? '' : this.profile.manager;
         const rowSid = row.session || row.id;
-        const matchesMain = !pendingShare.machineId && !pendingShare.sessionId &&
-          row.kind === 'conversation' && (!this.mainId || row.id === this.mainId);
-        const matchesSession = !!pendingShare.machineId && !!pendingShare.sessionId &&
-          pendingShare.machineId === row.machine && pendingShare.sessionId === rowSid;
-        if (pendingShare.profileScope === currentScope && (matchesMain || matchesSession)) {
+        if (matchesPendingShareDraft(pendingShare, currentScope, currentManager, row.kind, row.machine, row.id, rowSid, this.mainId)) {
           this.pendingShareDraft = undefined;
           if (pendingShare.draft && utf8Bytes(pendingShare.draft) <= 100000) {
             const existing = this.draft.trim();
@@ -6194,6 +7141,11 @@ export class ClientModel {
     if (!this.selected.id || (!this.publishedSource && !this.revisionItems.length)) return;
     this.publishTranscript(this.publishedSource || this.revisionItems, this.turnWorking(), !this.hasMoreMessages, true);
   }
+  private refreshMainBackgroundProjection(): void {
+    if (!this.selected.id || !this.isMainActivityRow(this.selected)) return;
+    if (!this.publishedSource && !this.revisionItems.length) return;
+    this.publishTranscript(this.publishedSource || this.revisionItems, this.turnWorking(), !this.hasMoreMessages, true);
+  }
   private publishTranscript(
     items: readonly TranscriptItem[],
     running: boolean,
@@ -6246,12 +7198,16 @@ export class ClientModel {
       }
     }
     const collaborationRoles = this.chatCollaborationRolesEnabled();
-    if (changed || this.publishedRunning !== working || this.publishedCollaborationRoles !== collaborationRoles) {
+    const detachMainBg = this.mainBackgroundToNotificationsFor(this.selected.manager || Wire.text(this.selected.data(), 'manager'));
+    const isMain = this.isMainActivityRow(this.selected);
+    const activeSignals = isMain && detachMainBg ? this.activePendingSignalsFor(this.selected) : undefined;
+    const pendingSignalsKey = activeSignals ? activePendingSignalsKey(activeSignals) : '';
+    if (changed || this.publishedRunning !== working || this.publishedCollaborationRoles !== collaborationRoles ||
+      this.publishedMainBackgroundDetach !== detachMainBg || this.publishedPendingSignalsKey !== pendingSignalsKey) {
       const liveSid = this.selected.session || this.selected.id;
       const historyLegs = this.selected.kind === 'session' ? Wire.rows(this.sessionRow().data(), 'engine_history') : [];
       const activeItems = historyLegs.length ? this.sliceLiveEngineStretch(rawVisible, historyLegs, liveSid) : rawVisible;
-      const isMain = this.isMainActivityRow(this.selected);
-      const projection = isMain ? splitBackgroundRounds(activeItems, running, collaborationRoles) : undefined;
+      const projection = isMain ? splitBackgroundRounds(activeItems, detachMainBg ? working : running, collaborationRoles, detachMainBg, activeSignals) : undefined;
       this.activityOwner = isMain ? this.target() : '';
       this.activityRounds = projection?.rounds || [];
       this.renderedMessages = this.projectMessages(projection?.timeline || activeItems, running);
@@ -6267,6 +7223,8 @@ export class ClientModel {
     }
     this.publishedRunning = working;
     this.publishedCollaborationRoles = collaborationRoles;
+    this.publishedMainBackgroundDetach = detachMainBg;
+    this.publishedPendingSignalsKey = pendingSignalsKey;
     this.reconcileMessageCopies();
   }
   private reconcileMessageCopies(): void {
@@ -6463,6 +7421,9 @@ export class ClientModel {
     }).catch((error: Error) => { if (current() && sequence === this.decisionRefreshSequence) this.failure(error); });
     if (!this.transcript || this.transcriptKey !== target) {
       this.closeTranscript(); this.transcriptKey = target;
+      const initialBackgroundFold = this.backgroundFoldEnabled();
+      // The new transcript is built with this hint, so it is the baseline for change detection.
+      this.backgroundFoldApplied = initialBackgroundFold;
       chatTrace.noteStoreMade(target, 0, 0);
       this.transcript = new TranscriptModel(row, this.repo(), this.local, target, (items: readonly TranscriptItem[], hasMore: boolean, historyReady: boolean) => {
         if (!this.owns(generation, scope) || this.target() !== target) return;
@@ -6491,6 +7452,7 @@ export class ClientModel {
         this.renderedMessages = this.projectMessages(this.revisionItems, this.turnWorking());
         this.publishMessages();
       }, true, {
+        backgroundFold: initialBackgroundFold,
         onLoadState: (state: TranscriptLoadState): void => {
           if (this.owns(generation, scope) && this.target() === target) this.applyTranscriptLoadState(state);
         }
@@ -7531,15 +8493,659 @@ export class ClientModel {
     // A refresh failure cannot turn an acknowledged approval into another sendable decision.
     try { await this.loadChat(row); } catch (error) { if (this.owns(generation, scope) && this.target() === target) this.failure(error as Error); }
   }
+  private commitResourceRows(
+    rows: ResourceRow[],
+    kind: string,
+    filtered: boolean,
+    knowledgeKind: string = '',
+    query: string | undefined = undefined
+  ): void {
+    this.resourceRows = rows;
+    this.committedResourceListKind = kind;
+    this.committedResourceFiltered = filtered;
+    this.committedKnowledgeKind = kind === 'knowledge' ? knowledgeKind : '';
+    this.committedKnowledgeSearchQuery = kind === 'knowledge' && filtered ? query : undefined;
+    this.committedResourceEpoch++;
+    this.committedFilteredRefreshSeq++;
+    this.clearFilteredSearchRecovery();
+  }
+  private reconcileCommittedResourceRows(kind: string, rows: readonly ResourceRow[], knowledgeKind: string = ''): void {
+    if (this.committedResourceListKind === kind && !this.committedResourceFiltered &&
+      (kind !== 'knowledge' || this.committedKnowledgeKind === knowledgeKind)) {
+      this.resourceRows = rows.slice();
+      if (kind === 'knowledge') {
+        const seq = ++this.committedFilteredRefreshSeq;
+        this.committedFilteredRefreshCommittedSeq = seq;
+        if (this.committedFilteredRecoveryEpoch === this.committedResourceEpoch &&
+          !this.committedFilteredRecoveryFiltered &&
+          this.committedFilteredRecoveryKind === knowledgeKind) {
+          this.clearFilteredSearchRecovery();
+        }
+      }
+      return;
+    }
+    if (kind === 'knowledge' && this.committedResourceListKind === 'knowledge') {
+      if (this.committedResourceFiltered) return;
+      if (this.committedKnowledgeKind && knowledgeKind && this.committedKnowledgeKind !== knowledgeKind) return;
+    }
+    if (!this.resourceRows.some((item: ResourceRow) => item.kind === kind)) return;
+    const byKey = new Map<string, ResourceRow>();
+    for (const item of rows) byKey.set(item.key(), item);
+    let changed = false;
+    const next = this.resourceRows.map((item: ResourceRow) => {
+      if (item.kind !== kind) return item;
+      if (kind === 'knowledge' && knowledgeKind && item.path && item.path !== knowledgeKind) return item;
+      const updated = byKey.get(item.key());
+      if (updated && updated !== item &&
+        (kind !== 'knowledge' || !item.path || !updated.path || item.path === updated.path)) {
+        changed = true;
+        return updated;
+      }
+      return item;
+    });
+    if (changed) this.resourceRows = next;
+  }
   async listResources(kind: string): Promise<void> {
-    this.error = ''; this.busy = true; const generation = this.generation, scope = this.scope();
+    this.error = ''; this.resourceListBusy = true; this.busy = true;
+    const generation = this.generation, scope = this.scope();
+    const listSeq = ++this.resourceListSeq;
+    this.activeResourceListKind = kind;
+    this.activeKnowledgeSearchQuery = undefined;
+    let uncommittedKnowledgeSeq = 0;
     try {
-      const rows = kind === 'todo' ? await this.repo().todos() : kind === 'knowledge' ? await this.repo().knowledge(this.knowledgeKind) : await this.repo().inbox();
+      if (kind === 'todo' || kind === 'inbox') {
+        if (this.demo) {
+          const rows = kind === 'todo' ? await this.repo().todos() : await this.repo().inbox();
+          if (!this.owns(generation, scope) || this.resourceListSeq !== listSeq) return;
+          this.commitResourceRows(rows, kind, false);
+          if (kind === 'todo') this.todos = rows;
+          else this.inbox = rows;
+        } else {
+          const readState = kind === 'todo' ? this.todoRead : this.inboxRead;
+          let attempts = 0;
+          while (this.owns(generation, scope) && this.resourceListSeq === listSeq && attempts < 3) {
+            attempts++;
+            const change = readState.change;
+            const rows = kind === 'todo' ? await this.refreshTodosSnapshot(true) : await this.refreshInboxSnapshot(true);
+            if (!this.owns(generation, scope) || this.resourceListSeq !== listSeq) return;
+            if (readState.change === change) {
+              this.commitResourceRows(rows, kind, false);
+              break;
+            }
+            if (readState.snapshot === JSON.stringify([generation, scope, readState.change])) {
+              this.commitResourceRows(kind === 'todo' ? this.todos : this.inbox, kind, false);
+              break;
+            }
+          }
+        }
+      } else {
+        const kKind = this.knowledgeKind;
+        const kSeq = ++this.knowledgeCacheSeq;
+        let rows: ResourceRow[];
+        this.knowledgeCacheInFlight++;
+        this.knowledgeCachePendingSeq = kSeq;
+        this.knowledgeCachePendingKind = kKind;
+        try {
+          rows = await this.repo().knowledge(kKind);
+        } catch (error) {
+          uncommittedKnowledgeSeq = kSeq;
+          throw (error instanceof Error ? error : new Error(String(error)));
+        } finally {
+          this.knowledgeCacheInFlight = Math.max(0, this.knowledgeCacheInFlight - 1);
+          if (this.knowledgeCachePendingSeq === kSeq) {
+            this.knowledgeCachePendingSeq = 0;
+            this.knowledgeCachePendingKind = '';
+          }
+        }
+        if (!this.commitUnfilteredKnowledgeSnapshot(rows, generation, scope, kKind, kSeq)) {
+          uncommittedKnowledgeSeq = kSeq;
+        }
+        if (!this.owns(generation, scope) || this.resourceListSeq !== listSeq) return;
+        if (this.knowledgeKind !== kKind) return;
+        this.commitResourceRows(rows, 'knowledge', false, kKind);
+      }
+    } catch (error) { if (this.owns(generation, scope) && this.resourceListSeq === listSeq) this.failure(error as Error); }
+    finally {
+      if (this.owns(generation, scope) && this.resourceListSeq === listSeq && this.resourceListBusy) {
+        this.resourceListBusy = false;
+        this.busy = false;
+      }
+      if (uncommittedKnowledgeSeq > 0) {
+        await this.recoverDelegatedKnowledgeCacheIfNeeded(uncommittedKnowledgeSeq);
+      }
+    }
+  }
+  private async refreshTodosAfterSupersededMutation(generation: number, scope: string, target: string): Promise<void> {
+    try {
+      await this.refreshTodosSnapshot(true);
+    } catch (error) {
+      if (this.owns(generation, scope) && this.target() === target) {
+        this.failure(error as Error);
+      }
+    }
+  }
+  private async refreshInboxAfterSupersededMutation(generation: number, scope: string, target: string): Promise<void> {
+    if (!this.connected || this.demo) return;
+    try {
+      await this.refreshInboxSnapshot(true);
+    } catch (error) {
+      if (this.owns(generation, scope) && this.target() === target) {
+        this.failure(error as Error);
+      }
+    }
+  }
+  private async reconcileActiveResourceAfterMutation(kind: string, generation: number, scope: string, target: string): Promise<void> {
+    if (kind === 'todo') this.todoRead.change++;
+    else if (kind === 'inbox') {
+      this.inboxRead.change++;
+      this.repository?.invalidateInFlightGets?.('/api/v1/inbox');
+    }
+    const activeKind = this.activeResourceListKind;
+    if (activeKind === '' || activeKind === kind) {
+      if (kind === 'knowledge' && this.activeKnowledgeSearchQuery !== undefined) {
+        await this.searchKnowledge(this.activeKnowledgeSearchQuery);
+      } else {
+        await this.listResources(kind);
+      }
+    } else if (kind === 'todo') {
+      await this.refreshTodosAfterSupersededMutation(generation, scope, target);
+    } else if (kind === 'inbox') {
+      await this.refreshInboxAfterSupersededMutation(generation, scope, target);
+    }
+  }
+  private syncSelectedFromResourceRows(kind: string, rows: readonly ResourceRow[], knowledgeKind: string = ''): void {
+    if (this.selected.kind !== kind) return;
+    if (kind === 'knowledge' && knowledgeKind && this.selected.path && this.selected.path !== knowledgeKind) return;
+    const matched = rows.find((item: ResourceRow) =>
+      item.key() === this.selected.key() &&
+      (kind !== 'knowledge' || !this.selected.path || !item.path || item.path === this.selected.path)
+    );
+    if (matched) this.selected = matched;
+  }
+  private armKnowledgeCacheRecovery(
+    afterSeq: number,
+    mutationEpoch: number,
+    generation: number,
+    scope: string,
+    target: string,
+    kind: string
+  ): void {
+    if (this.knowledgeCacheRecoveryEpoch < 0 ||
+      this.knowledgeCacheRecoveryGen !== generation ||
+      this.knowledgeCacheRecoveryScope !== scope ||
+      mutationEpoch > this.knowledgeCacheRecoveryEpoch ||
+      (mutationEpoch === this.knowledgeCacheRecoveryEpoch && afterSeq >= this.knowledgeCacheRecoveryAfterSeq)) {
+      this.knowledgeCacheRecoveryAfterSeq = afterSeq;
+      this.knowledgeCacheRecoveryEpoch = mutationEpoch;
+      this.knowledgeCacheRecoveryGen = generation;
+      this.knowledgeCacheRecoveryScope = scope;
+      this.knowledgeCacheRecoveryTarget = target;
+      this.knowledgeCacheRecoveryKind = kind;
+    }
+  }
+  private clearKnowledgeCacheRecovery(): void {
+    this.knowledgeCacheRecoveryAfterSeq = -1;
+    this.knowledgeCacheRecoveryEpoch = -1;
+    this.knowledgeCacheRecoveryGen = 0;
+    this.knowledgeCacheRecoveryScope = '';
+    this.knowledgeCacheRecoveryTarget = '';
+    this.knowledgeCacheRecoveryKind = '';
+  }
+  private async recoverDelegatedKnowledgeCacheIfNeeded(failedSeq: number): Promise<void> {
+    const afterSeq = this.knowledgeCacheRecoveryAfterSeq;
+    const recoveryEpoch = this.knowledgeCacheRecoveryEpoch;
+    if (afterSeq < 0 || recoveryEpoch < 0 || failedSeq <= afterSeq) return;
+    const gen = this.knowledgeCacheRecoveryGen;
+    const scope = this.knowledgeCacheRecoveryScope;
+    const target = this.knowledgeCacheRecoveryTarget;
+    if (!this.owns(gen, scope) || this.knowledgeMutationEpoch !== recoveryEpoch) {
+      this.clearKnowledgeCacheRecovery();
+      return;
+    }
+    const initialKind = this.knowledgeKind;
+    if (this.knowledgeCacheCommittedSeq > afterSeq && this.knowledgeCacheCommittedKind === initialKind) {
+      this.clearKnowledgeCacheRecovery();
+      return;
+    }
+    if (this.knowledgeRecoveryAttemptedKinds.has(initialKind)) {
+      this.clearKnowledgeCacheRecovery();
+      return;
+    }
+    const initialPending = this.knowledgeCachePendingSeq > afterSeq &&
+      this.knowledgeCachePendingSeq === this.knowledgeCacheSeq &&
+      this.knowledgeCachePendingKind === initialKind;
+    if (initialPending) return;
+    this.clearKnowledgeCacheRecovery();
+    for (let hop = 0; hop < 2; hop++) {
+      if (!this.owns(gen, scope) || this.knowledgeMutationEpoch !== recoveryEpoch) return;
+      const kind = this.knowledgeKind;
+      if (this.knowledgeCacheCommittedSeq > afterSeq && this.knowledgeCacheCommittedKind === kind) return;
+      if (this.knowledgeRecoveryAttemptedKinds.has(kind)) return;
+      const hasNewerPending = this.knowledgeCachePendingSeq > afterSeq &&
+        this.knowledgeCachePendingSeq === this.knowledgeCacheSeq &&
+        this.knowledgeCachePendingKind === kind;
+      if (hasNewerPending) {
+        if (this.knowledgeCacheRecoveryAfterSeq < 0) {
+          this.armKnowledgeCacheRecovery(afterSeq, recoveryEpoch, gen, scope, target, kind);
+        }
+        return;
+      }
+      this.knowledgeRecoveryAttemptedKinds.add(kind);
+      await this.refreshUnfilteredKnowledgeCache(gen, scope, target, kind);
+      if (!this.owns(gen, scope) || this.knowledgeMutationEpoch !== recoveryEpoch) return;
+      if (this.knowledgeKind === kind) return;
+    }
+  }
+  private commitUnfilteredKnowledgeSnapshot(
+    rows: ResourceRow[],
+    generation: number,
+    scope: string,
+    kind: string,
+    kSeq: number
+  ): boolean {
+    if (!this.owns(generation, scope) || this.knowledgeKind !== kind || this.knowledgeCacheSeq !== kSeq) return false;
+    this.knowledgeCacheCommittedSeq = kSeq;
+    this.knowledgeCacheCommittedKind = kind;
+    if (this.knowledgeCacheRecoveryAfterSeq >= 0 && kSeq > this.knowledgeCacheRecoveryAfterSeq) {
+      this.clearKnowledgeCacheRecovery();
+    }
+    this.knowledge = rows;
+    this.indexKnowledgeArchive(rows, kind);
+    this.syncSelectedFromResourceRows('knowledge', rows, kind);
+    this.reconcileCommittedResourceRows('knowledge', rows, kind);
+    return true;
+  }
+  private async refreshUnfilteredKnowledgeCache(
+    generation: number,
+    scope: string,
+    target: string,
+    kind: string,
+    ownAfterSeq: number = -1
+  ): Promise<ResourceRow[]> {
+    const kSeq = ++this.knowledgeCacheSeq;
+    this.knowledgeCacheInFlight++;
+    this.knowledgeCachePendingSeq = kSeq;
+    this.knowledgeCachePendingKind = kind;
+    let committed = false;
+    try {
+      const rows = await this.repo().knowledge(kind);
+      committed = this.commitUnfilteredKnowledgeSnapshot(rows, generation, scope, kind, kSeq);
+      return committed ? rows : [];
+    } catch (error) {
+      if (this.owns(generation, scope) && this.target() === target) this.failure(error as Error);
+      return [];
+    } finally {
+      this.knowledgeCacheInFlight = Math.max(0, this.knowledgeCacheInFlight - 1);
+      if (this.knowledgeCachePendingSeq === kSeq) {
+        this.knowledgeCachePendingSeq = 0;
+        this.knowledgeCachePendingKind = '';
+      }
+      if (!committed && this.knowledgeCacheRecoveryAfterSeq >= 0 &&
+        this.knowledgeCacheRecoveryAfterSeq !== ownAfterSeq) {
+        await this.recoverDelegatedKnowledgeCacheIfNeeded(kSeq);
+      }
+    }
+  }
+  private async ensurePostMutationKnowledgeCache(
+    afterSeq: number,
+    mutationEpoch: number,
+    startedUnfiltered: boolean,
+    generation: number,
+    scope: string,
+    target: string,
+    initialKind: string
+  ): Promise<void> {
+    let kind = initialKind;
+    let startedDirect = startedUnfiltered;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!this.owns(generation, scope) || this.knowledgeMutationEpoch !== mutationEpoch) return;
+      const hasCommit = this.knowledgeCacheCommittedSeq > afterSeq && this.knowledgeCacheCommittedKind === kind;
+      if (hasCommit || this.knowledgeRecoveryAttemptedKinds.has(kind)) return;
+      const hasCurrentPending = this.knowledgeCachePendingSeq > afterSeq &&
+        this.knowledgeCachePendingSeq === this.knowledgeCacheSeq &&
+        this.knowledgeCachePendingKind === kind;
+      const directUnfilteredFailed = startedDirect &&
+        this.knowledgeCacheSeq === afterSeq + 1 && !hasCurrentPending;
+      if (directUnfilteredFailed) {
+        this.knowledgeRecoveryAttemptedKinds.add(kind);
+        return;
+      }
+      if (hasCurrentPending) {
+        this.armKnowledgeCacheRecovery(afterSeq, mutationEpoch, generation, scope, target, kind);
+        return;
+      }
+      this.armKnowledgeCacheRecovery(afterSeq, mutationEpoch, generation, scope, target, kind);
+      const refreshSeq = this.knowledgeCacheSeq + 1;
+      await this.refreshUnfilteredKnowledgeCache(generation, scope, target, kind, afterSeq);
+      if (!this.owns(generation, scope) || this.knowledgeMutationEpoch !== mutationEpoch) return;
+      if (this.knowledgeKind !== kind) {
+        const nextKind = this.knowledgeKind;
+        if (this.knowledgeCacheCommittedSeq > afterSeq && this.knowledgeCacheCommittedKind === nextKind) return;
+        if (this.knowledgeRecoveryAttemptedKinds.has(nextKind)) return;
+        if (this.knowledgeCacheRecoveryAfterSeq === afterSeq &&
+          this.knowledgeCacheRecoveryEpoch === mutationEpoch &&
+          this.knowledgeCacheRecoveryGen === generation &&
+          this.knowledgeCacheRecoveryScope === scope &&
+          this.knowledgeCacheRecoveryKind === kind) {
+          this.clearKnowledgeCacheRecovery();
+        }
+        kind = nextKind;
+        startedDirect = false;
+        continue;
+      }
+      if (this.knowledgeCacheCommittedSeq > afterSeq && this.knowledgeCacheCommittedKind === kind) return;
+      if (this.knowledgeCacheRecoveryAfterSeq !== afterSeq ||
+        this.knowledgeCacheRecoveryEpoch !== mutationEpoch ||
+        this.knowledgeCacheRecoveryGen !== generation ||
+        this.knowledgeCacheRecoveryScope !== scope ||
+        this.knowledgeCacheRecoveryKind !== kind) {
+        return;
+      }
+      if (this.knowledgeCacheSeq > refreshSeq) {
+        const stillHasCurrentPending = this.knowledgeCachePendingSeq > afterSeq &&
+          this.knowledgeCachePendingSeq === this.knowledgeCacheSeq &&
+          this.knowledgeCachePendingKind === kind;
+        if (!stillHasCurrentPending && !this.knowledgeRecoveryAttemptedKinds.has(kind)) {
+          this.knowledgeRecoveryAttemptedKinds.add(kind);
+          this.clearKnowledgeCacheRecovery();
+          await this.refreshUnfilteredKnowledgeCache(generation, scope, target, kind);
+        }
+        return;
+      }
+      this.knowledgeRecoveryAttemptedKinds.add(kind);
+      this.clearKnowledgeCacheRecovery();
+      return;
+    }
+  }
+  private hasCurrentPendingFilteredRead(
+    afterListSeq: number,
+    afterRefreshSeq: number,
+    isFiltered: boolean,
+    kind: string,
+    query: string | undefined
+  ): boolean {
+    const foregroundPending = isFiltered && query !== undefined &&
+      this.filteredSearchPendingSeq > afterListSeq &&
+      this.filteredSearchPendingSeq === this.resourceListSeq &&
+      this.filteredSearchPendingKind === kind &&
+      this.filteredSearchPendingQuery === query;
+    const backgroundPending = this.committedFilteredRefreshPendingSeq > afterRefreshSeq &&
+      this.committedFilteredRefreshPendingSeq === this.committedFilteredRefreshSeq;
+    return foregroundPending || backgroundPending;
+  }
+  private async revalidateCommittedKnowledgeSearch(
+    generation: number,
+    scope: string,
+    target: string,
+    ownAfterRefreshSeq: number = -1
+  ): Promise<void> {
+    if (this.committedResourceListKind !== 'knowledge') return;
+    const isFiltered = this.committedResourceFiltered;
+    const query = isFiltered ? this.committedKnowledgeSearchQuery : undefined;
+    if (isFiltered && query === undefined) return;
+    const kKind = this.committedKnowledgeKind || this.knowledgeKind;
+    if (!isFiltered && !kKind) return;
+    const epoch = this.committedResourceEpoch;
+    const seq = ++this.committedFilteredRefreshSeq;
+    this.committedFilteredRefreshInFlight++;
+    this.committedFilteredRefreshPendingSeq = seq;
+    let committed = false;
+    try {
+      const rows = isFiltered && query !== undefined
+        ? await this.repo().knowledge(kKind, query)
+        : await this.repo().knowledge(kKind);
       if (!this.owns(generation, scope)) return;
+      if (this.committedResourceEpoch !== epoch || this.committedFilteredRefreshSeq !== seq) return;
+      if (this.committedResourceListKind !== 'knowledge' ||
+        this.committedResourceFiltered !== isFiltered ||
+        this.committedKnowledgeKind !== kKind ||
+        (isFiltered ? this.committedKnowledgeSearchQuery !== query : this.committedKnowledgeSearchQuery !== undefined)) {
+        return;
+      }
+      this.committedFilteredRefreshCommittedSeq = seq;
       this.resourceRows = rows;
-      if (kind === 'todo') this.todos = rows; else if (kind === 'knowledge') { this.knowledge = rows; this.indexKnowledgeArchive(rows, this.knowledgeKind); } else this.inbox = rows;
-    } catch (error) { if (this.owns(generation, scope)) this.failure(error as Error); }
-    finally { if (this.owns(generation, scope)) this.busy = false; }
+      if (!isFiltered) this.syncSelectedFromResourceRows('knowledge', rows, kKind);
+      committed = true;
+      if (this.committedFilteredRecoveryEpoch === epoch &&
+        this.committedFilteredRecoveryAfterRefreshSeq >= 0 &&
+        seq > this.committedFilteredRecoveryAfterRefreshSeq) {
+        this.clearFilteredSearchRecovery();
+      }
+    } catch (error) {
+      if (this.owns(generation, scope) && this.target() === target &&
+        this.committedResourceEpoch === epoch && this.committedFilteredRefreshSeq === seq) {
+        this.failure(error as Error);
+      }
+    } finally {
+      this.committedFilteredRefreshInFlight = Math.max(0, this.committedFilteredRefreshInFlight - 1);
+      if (this.committedFilteredRefreshPendingSeq === seq) this.committedFilteredRefreshPendingSeq = 0;
+      if (!committed && this.committedFilteredRecoveryAfterRefreshSeq >= 0 &&
+        this.committedFilteredRecoveryAfterRefreshSeq !== ownAfterRefreshSeq) {
+        await this.recoverDelegatedFilteredRefreshIfNeeded(seq);
+      }
+    }
+  }
+  private armFilteredSearchRecovery(
+    afterSeq: number,
+    afterRefreshSeq: number,
+    epoch: number,
+    isFiltered: boolean,
+    generation: number,
+    scope: string,
+    target: string,
+    kind: string,
+    query: string | undefined
+  ): void {
+    if (this.committedFilteredRecoveryAfterRefreshSeq < 0 ||
+      this.committedFilteredRecoveryEpoch !== epoch ||
+      this.committedFilteredRecoveryGen !== generation ||
+      this.committedFilteredRecoveryScope !== scope ||
+      afterRefreshSeq >= this.committedFilteredRecoveryAfterRefreshSeq) {
+      this.committedFilteredRecoveryAfterSeq = afterSeq;
+      this.committedFilteredRecoveryAfterRefreshSeq = afterRefreshSeq;
+      this.committedFilteredRecoveryEpoch = epoch;
+      this.committedFilteredRecoveryFiltered = isFiltered;
+      this.committedFilteredRecoveryGen = generation;
+      this.committedFilteredRecoveryScope = scope;
+      this.committedFilteredRecoveryTarget = target;
+      this.committedFilteredRecoveryKind = kind;
+      this.committedFilteredRecoveryQuery = query;
+    }
+  }
+  private clearFilteredSearchRecovery(): void {
+    this.committedFilteredRecoveryAfterSeq = -1;
+    this.committedFilteredRecoveryAfterRefreshSeq = -1;
+    this.committedFilteredRecoveryEpoch = -1;
+    this.committedFilteredRecoveryFiltered = false;
+    this.committedFilteredRecoveryGen = 0;
+    this.committedFilteredRecoveryScope = '';
+    this.committedFilteredRecoveryTarget = '';
+    this.committedFilteredRecoveryKind = '';
+    this.committedFilteredRecoveryQuery = undefined;
+  }
+  private async tryRecoverDelegatedFilteredSearch(afterSeq: number, afterRefreshSeq: number): Promise<void> {
+    const epoch = this.committedFilteredRecoveryEpoch;
+    const isFiltered = this.committedFilteredRecoveryFiltered;
+    const gen = this.committedFilteredRecoveryGen;
+    const scope = this.committedFilteredRecoveryScope;
+    const target = this.committedFilteredRecoveryTarget;
+    const kind = this.committedFilteredRecoveryKind;
+    const query = this.committedFilteredRecoveryQuery;
+    if (!this.owns(gen, scope) ||
+      this.committedResourceEpoch !== epoch ||
+      this.committedResourceListKind !== 'knowledge' ||
+      this.committedResourceFiltered !== isFiltered ||
+      this.committedKnowledgeKind !== kind ||
+      (isFiltered ? this.committedKnowledgeSearchQuery !== query : this.committedKnowledgeSearchQuery !== undefined)) {
+      this.clearFilteredSearchRecovery();
+      return;
+    }
+    if (this.committedFilteredRefreshCommittedSeq > afterRefreshSeq) {
+      this.clearFilteredSearchRecovery();
+      return;
+    }
+    if (this.hasCurrentPendingFilteredRead(afterSeq, afterRefreshSeq, isFiltered, kind, query)) return;
+    this.clearFilteredSearchRecovery();
+    await this.revalidateCommittedKnowledgeSearch(gen, scope, target);
+  }
+  private async recoverDelegatedFilteredSearchIfNeeded(failedListSeq: number): Promise<void> {
+    const afterSeq = this.committedFilteredRecoveryAfterSeq;
+    const afterRefreshSeq = this.committedFilteredRecoveryAfterRefreshSeq;
+    if (afterSeq < 0 || afterRefreshSeq < 0 || failedListSeq <= afterSeq) return;
+    await this.tryRecoverDelegatedFilteredSearch(afterSeq, afterRefreshSeq);
+  }
+  private async recoverDelegatedFilteredRefreshIfNeeded(failedRefreshSeq: number): Promise<void> {
+    const afterSeq = this.committedFilteredRecoveryAfterSeq;
+    const afterRefreshSeq = this.committedFilteredRecoveryAfterRefreshSeq;
+    if (afterSeq < 0 || afterRefreshSeq < 0 || failedRefreshSeq <= afterRefreshSeq) return;
+    await this.tryRecoverDelegatedFilteredSearch(afterSeq, afterRefreshSeq);
+  }
+  private async ensurePostMutationFilteredKnowledgeSearch(
+    afterListSeq: number,
+    afterRefreshSeq: number,
+    startEpoch: number,
+    startedSameFiltered: boolean,
+    mutatedKnowledgeKind: string,
+    generation: number,
+    scope: string,
+    target: string
+  ): Promise<void> {
+    if (!this.owns(generation, scope) ||
+      this.committedResourceEpoch !== startEpoch ||
+      this.committedResourceListKind !== 'knowledge') {
+      return;
+    }
+    const isFiltered = this.committedResourceFiltered;
+    const query = isFiltered ? this.committedKnowledgeSearchQuery : undefined;
+    if (isFiltered && query === undefined) return;
+    const kind = this.committedKnowledgeKind || this.knowledgeKind;
+    if (!isFiltered) {
+      if (!kind || kind === this.knowledgeKind) return;
+      if (mutatedKnowledgeKind && mutatedKnowledgeKind !== kind) return;
+    }
+    if (this.committedFilteredRefreshCommittedSeq > afterRefreshSeq) return;
+    const hasCurrentPending = this.hasCurrentPendingFilteredRead(afterListSeq, afterRefreshSeq, isFiltered, kind, query);
+    const directFilteredFailed = isFiltered && startedSameFiltered &&
+      this.resourceListSeq === afterListSeq + 1 && !hasCurrentPending;
+    if (directFilteredFailed) return;
+    if (hasCurrentPending) {
+      this.armFilteredSearchRecovery(afterListSeq, afterRefreshSeq, startEpoch, isFiltered, generation, scope, target, kind, query);
+      return;
+    }
+    this.armFilteredSearchRecovery(afterListSeq, afterRefreshSeq, startEpoch, isFiltered, generation, scope, target, kind, query);
+    const revalSeq = this.committedFilteredRefreshSeq + 1;
+    await this.revalidateCommittedKnowledgeSearch(generation, scope, target, afterRefreshSeq);
+    if (!this.owns(generation, scope) || this.committedResourceEpoch !== startEpoch ||
+      this.committedFilteredRefreshCommittedSeq > afterRefreshSeq) {
+      return;
+    }
+    if (this.committedFilteredRecoveryAfterRefreshSeq !== afterRefreshSeq ||
+      this.committedFilteredRecoveryAfterSeq !== afterListSeq ||
+      this.committedFilteredRecoveryEpoch !== startEpoch ||
+      this.committedFilteredRecoveryFiltered !== isFiltered ||
+      this.committedFilteredRecoveryGen !== generation ||
+      this.committedFilteredRecoveryScope !== scope ||
+      this.committedFilteredRecoveryKind !== kind ||
+      this.committedFilteredRecoveryQuery !== query) {
+      return;
+    }
+    if (this.committedFilteredRefreshSeq > revalSeq) {
+      if (!this.hasCurrentPendingFilteredRead(afterListSeq, afterRefreshSeq, isFiltered, kind, query)) {
+        this.clearFilteredSearchRecovery();
+        await this.revalidateCommittedKnowledgeSearch(generation, scope, target);
+      }
+      return;
+    }
+    this.clearFilteredSearchRecovery();
+  }
+  private affectsCommittedKnowledgeView(mutatedKnowledgeKind: string): boolean {
+    if (this.committedResourceListKind !== 'knowledge') return false;
+    if (this.committedResourceFiltered) return true;
+    const committedKind = this.committedKnowledgeKind || this.knowledgeKind;
+    return !mutatedKnowledgeKind || !committedKind || committedKind === mutatedKnowledgeKind;
+  }
+  private async reconcileAfterSave(row: ResourceRow, generation: number, scope: string, target: string): Promise<void> {
+    const selectedSeq = ++this.selectedRefreshSeq;
+    const expectedPhoneChange = row.kind === 'todo' ? this.todoRead.change + 1 : (row.kind === 'inbox' ? this.inboxRead.change + 1 : 0);
+    const mutatedKnowledgeKind = row.kind === 'knowledge' ? (row.path || '').trim() : '';
+    const affectsCommittedKnowledge = row.kind === 'knowledge' && this.affectsCommittedKnowledgeView(mutatedKnowledgeKind);
+    let postAckKnowledgeSeq = 0;
+    let postAckMutationEpoch = 0;
+    let postAckFilteredRefreshSeq = 0;
+    if (row.kind === 'knowledge') {
+      this.knowledgeCacheSeq++;
+      postAckKnowledgeSeq = this.knowledgeCacheSeq;
+      postAckMutationEpoch = ++this.knowledgeMutationEpoch;
+      this.knowledgeRecoveryAttemptedKinds.clear();
+      this.clearKnowledgeCacheRecovery();
+      if (affectsCommittedKnowledge) {
+        this.committedFilteredRefreshSeq++;
+        postAckFilteredRefreshSeq = this.committedFilteredRefreshSeq;
+        this.clearFilteredSearchRecovery();
+      }
+    }
+    const postAckListSeq = this.resourceListSeq;
+    const postAckCommittedEpoch = this.committedResourceEpoch;
+    const postAckKnowledgeKind = this.knowledgeKind;
+    const startedUnfilteredKnowledge = row.kind === 'knowledge' &&
+      (this.activeResourceListKind === '' || this.activeResourceListKind === 'knowledge') &&
+      this.activeKnowledgeSearchQuery === undefined;
+    const startedSameFilteredKnowledge = row.kind === 'knowledge' &&
+      this.committedResourceListKind === 'knowledge' &&
+      this.committedResourceFiltered &&
+      this.committedKnowledgeSearchQuery !== undefined &&
+      (this.activeResourceListKind === '' || this.activeResourceListKind === 'knowledge') &&
+      this.knowledgeKind === this.committedKnowledgeKind &&
+      this.activeKnowledgeSearchQuery === this.committedKnowledgeSearchQuery;
+    await this.reconcileActiveResourceAfterMutation(row.kind, generation, scope, target);
+    if (!this.owns(generation, scope)) return;
+    if (row.kind === 'knowledge') {
+      await this.ensurePostMutationKnowledgeCache(
+        postAckKnowledgeSeq,
+        postAckMutationEpoch,
+        startedUnfilteredKnowledge && this.knowledgeKind === postAckKnowledgeKind,
+        generation,
+        scope,
+        target,
+        this.knowledgeKind
+      );
+      if (affectsCommittedKnowledge) {
+        await this.ensurePostMutationFilteredKnowledgeSearch(
+          postAckListSeq, postAckFilteredRefreshSeq, postAckCommittedEpoch, startedSameFilteredKnowledge, mutatedKnowledgeKind, generation, scope, target
+        );
+      }
+      return;
+    }
+    if (row.kind === 'todo' || row.kind === 'inbox') {
+      const readState = row.kind === 'todo' ? this.todoRead : this.inboxRead;
+      let attempts = 0;
+      while (this.owns(generation, scope) && attempts < 3) {
+        const currentKey = JSON.stringify([generation, scope, readState.change]);
+        const currentPending = readState.pending !== undefined && readState.pendingKey === currentKey;
+        if (readState.change <= expectedPhoneChange || currentPending || readState.snapshot === currentKey) break;
+        attempts++;
+        const beforeChange = readState.change;
+        if (row.kind === 'todo') {
+          await this.refreshTodosAfterSupersededMutation(generation, scope, target);
+        } else {
+          await this.refreshInboxAfterSupersededMutation(generation, scope, target);
+        }
+        if (readState.change === beforeChange) break;
+      }
+      if (!this.owns(generation, scope)) return;
+    }
+    let refreshed: ResourceRow | undefined;
+    if (row.kind === 'todo') {
+      refreshed = this.todos.find((item: ResourceRow) => item.key() === row.key());
+    } else if (row.kind === 'inbox') {
+      refreshed = this.inbox.find((item: ResourceRow) => item.key() === row.key());
+    } else if (this.activeResourceListKind === '' || this.activeResourceListKind === row.kind) {
+      refreshed = this.resourceRows.find((item: ResourceRow) => item.key() === row.key());
+    }
+    if (refreshed && this.owns(generation, scope) && this.target() === target &&
+      this.selectedRefreshSeq === selectedSeq && this.selected.key() === row.key()) {
+      this.selected = refreshed;
+    }
   }
   async saveResource(row: ResourceRow, title: string, content: string, done?: boolean): Promise<boolean> {
     const generation = this.generation, scope = this.scope(), target = this.target();
@@ -7547,11 +9153,8 @@ export class ClientModel {
     try {
       const repo = this.repo(); await repo.save(row, title, content, done);
       if (!this.owns(generation, scope)) return false;
-      await this.listResources(row.kind);
-      if (!this.owns(generation, scope) || this.target() !== target) return false;
-      const refreshed = this.resourceRows.find((item: ResourceRow) => item.key() === row.key());
-      if (refreshed && this.selected.key() === row.key()) this.selected = refreshed;
-      return true;
+      await this.reconcileAfterSave(row, generation, scope, target);
+      return this.owns(generation, scope) && this.target() === target;
     } catch (error) { if (this.owns(generation, scope) && this.target() === target) this.failure(error as Error); return false; }
   }
   async deleteResource(row: ResourceRow): Promise<boolean> {
@@ -7560,7 +9163,88 @@ export class ClientModel {
     try {
       const repo = this.repo(); await repo.remove(row);
       if (!this.owns(generation, scope)) return false;
-      await this.listResources(row.kind); return this.owns(generation, scope) && this.target() === target;
+      let needsKnowledgeCacheReplacement = false;
+      let needsFilteredSearchReplacement = false;
+      let postDeleteKnowledgeSeq = 0;
+      let postDeleteMutationEpoch = 0;
+      let postDeleteFilteredRefreshSeq = 0;
+      const postDeleteListSeq = this.resourceListSeq;
+      const postDeleteCommittedEpoch = this.committedResourceEpoch;
+      const postDeleteKnowledgeKind = this.knowledgeKind;
+      const startedUnfilteredKnowledge = row.kind === 'knowledge' &&
+        (this.activeResourceListKind === '' || this.activeResourceListKind === 'knowledge') &&
+        this.activeKnowledgeSearchQuery === undefined;
+      const startedSameFilteredKnowledge = row.kind === 'knowledge' &&
+        this.committedResourceListKind === 'knowledge' &&
+        this.committedResourceFiltered &&
+        this.committedKnowledgeSearchQuery !== undefined &&
+        (this.activeResourceListKind === '' || this.activeResourceListKind === 'knowledge') &&
+        this.knowledgeKind === this.committedKnowledgeKind &&
+        this.activeKnowledgeSearchQuery === this.committedKnowledgeSearchQuery;
+      const deletedKey = row.key();
+      const deletedKnowledgeKind = row.kind === 'knowledge' ? (row.path || '').trim() : '';
+      const affectsCommittedKnowledge = row.kind === 'knowledge' && this.affectsCommittedKnowledgeView(deletedKnowledgeKind);
+      if (row.kind === 'knowledge') {
+        needsKnowledgeCacheReplacement = this.knowledgeCacheInFlight > 0 || this.knowledgeCacheRecoveryAfterSeq >= 0;
+        needsFilteredSearchReplacement = affectsCommittedKnowledge &&
+          (this.committedFilteredRefreshInFlight > 0 || this.committedFilteredRecoveryAfterSeq >= 0);
+        this.knowledgeCacheSeq++;
+        postDeleteKnowledgeSeq = this.knowledgeCacheSeq;
+        if (needsKnowledgeCacheReplacement) {
+          postDeleteMutationEpoch = ++this.knowledgeMutationEpoch;
+          this.knowledgeRecoveryAttemptedKinds.clear();
+          this.clearKnowledgeCacheRecovery();
+        }
+        if (affectsCommittedKnowledge) {
+          this.committedFilteredRefreshSeq++;
+          postDeleteFilteredRefreshSeq = this.committedFilteredRefreshSeq;
+          if (needsFilteredSearchReplacement) this.clearFilteredSearchRecovery();
+        }
+        const cacheMatchesRowKind = !deletedKnowledgeKind || !this.knowledgeCacheCommittedKind ||
+          this.knowledgeCacheCommittedKind === deletedKnowledgeKind;
+        if (cacheMatchesRowKind) {
+          const matchedCachedRow = this.knowledge.find((item: ResourceRow) =>
+            item.key() === deletedKey && (!deletedKnowledgeKind || !item.path || item.path === deletedKnowledgeKind));
+          if (matchedCachedRow) {
+            const cachedKind = this.knowledgeCacheCommittedKind || deletedKnowledgeKind ||
+              (matchedCachedRow.path || '').trim() || this.knowledgeKind;
+            this.knowledge = this.knowledge.filter((item: ResourceRow) =>
+              item.key() !== deletedKey || (!!deletedKnowledgeKind && !!item.path && item.path !== deletedKnowledgeKind));
+            this.indexKnowledgeArchive(this.knowledge, cachedKind);
+          }
+        }
+      } else if (row.kind === 'inbox') {
+        this.inbox = this.inbox.filter((item: ResourceRow) => item.key() !== row.key());
+      } else if (row.kind === 'todo') {
+        this.todos = this.todos.filter((item: ResourceRow) => item.key() !== row.key());
+        this.pendingSignalsRev++;
+        this.refreshMainBackgroundProjection();
+      }
+      if (this.resourceRows.some((item: ResourceRow) =>
+        item.kind === row.kind && item.key() === deletedKey &&
+        (!deletedKnowledgeKind || !item.path || item.path === deletedKnowledgeKind))) {
+        this.resourceRows = this.resourceRows.filter((item: ResourceRow) =>
+          item.kind !== row.kind || item.key() !== deletedKey ||
+          (!!deletedKnowledgeKind && !!item.path && item.path !== deletedKnowledgeKind));
+      }
+      await this.reconcileActiveResourceAfterMutation(row.kind, generation, scope, target);
+      if (needsKnowledgeCacheReplacement && this.owns(generation, scope)) {
+        await this.ensurePostMutationKnowledgeCache(
+          postDeleteKnowledgeSeq,
+          postDeleteMutationEpoch,
+          startedUnfilteredKnowledge && this.knowledgeKind === postDeleteKnowledgeKind,
+          generation,
+          scope,
+          target,
+          this.knowledgeKind
+        );
+      }
+      if (needsFilteredSearchReplacement && this.owns(generation, scope)) {
+        await this.ensurePostMutationFilteredKnowledgeSearch(
+          postDeleteListSeq, postDeleteFilteredRefreshSeq, postDeleteCommittedEpoch, startedSameFilteredKnowledge, deletedKnowledgeKind, generation, scope, target
+        );
+      }
+      return this.owns(generation, scope) && this.target() === target;
     } catch (error) { if (this.owns(generation, scope) && this.target() === target) this.failure(error as Error); return false; }
   }
   private draftContexts(context: string): Record<string, Object>[] {
@@ -8530,13 +10214,81 @@ export class ClientModel {
     try {
       const repo = this.repo(); await repo.saveKnowledge(row, tags.split(',').map((value: string) => value.trim()).filter((value: string) => !!value), importance);
       if (!this.owns(generation, scope)) return false;
-      await this.listResources('knowledge'); return this.owns(generation, scope) && this.target() === target;
+      await this.reconcileAfterSave(row, generation, scope, target);
+      return this.owns(generation, scope) && this.target() === target;
     } catch (error) { if (this.owns(generation, scope) && this.target() === target) this.failure(error as Error); return false; }
   }
   async searchKnowledge(query: string): Promise<void> {
     const generation = this.generation, scope = this.scope(), kind = this.knowledgeKind;
-    try { const repo = this.repo(), rows = await repo.knowledge(kind, query); if (this.owns(generation, scope) && this.knowledgeKind === kind) { this.resourceRows = rows; this.indexKnowledgeArchive(rows, kind); } }
-    catch (error) { if (this.owns(generation, scope) && this.knowledgeKind === kind) this.failure(error as Error); }
+    const listSeq = ++this.resourceListSeq;
+    const isUnfiltered = !query.trim();
+    const kSeq = isUnfiltered ? ++this.knowledgeCacheSeq : 0;
+    this.activeResourceListKind = 'knowledge';
+    this.activeKnowledgeSearchQuery = isUnfiltered ? undefined : query;
+    if (isUnfiltered) {
+      this.knowledgeCacheInFlight++;
+      this.knowledgeCachePendingSeq = kSeq;
+      this.knowledgeCachePendingKind = kind;
+    } else {
+      this.filteredSearchPendingSeq = listSeq;
+      this.filteredSearchPendingKind = kind;
+      this.filteredSearchPendingQuery = query;
+    }
+    let committed = false;
+    try {
+      const repo = this.repo(), rows = await repo.knowledge(kind, query);
+      if (isUnfiltered) {
+        committed = this.commitUnfilteredKnowledgeSnapshot(rows, generation, scope, kind, kSeq);
+      }
+      if (this.owns(generation, scope) && this.knowledgeKind === kind && this.resourceListSeq === listSeq) {
+        this.commitResourceRows(rows, 'knowledge', !isUnfiltered, kind, isUnfiltered ? undefined : query);
+        if (!isUnfiltered) committed = true;
+      }
+    } catch (error) {
+      if (this.owns(generation, scope) && this.knowledgeKind === kind && this.resourceListSeq === listSeq) this.failure(error as Error);
+    } finally {
+      if (isUnfiltered) {
+        this.knowledgeCacheInFlight = Math.max(0, this.knowledgeCacheInFlight - 1);
+        if (this.knowledgeCachePendingSeq === kSeq) {
+          this.knowledgeCachePendingSeq = 0;
+          this.knowledgeCachePendingKind = '';
+        }
+      } else if (this.filteredSearchPendingSeq === listSeq) {
+        this.filteredSearchPendingSeq = 0;
+        this.filteredSearchPendingKind = '';
+        this.filteredSearchPendingQuery = '';
+      }
+      if (this.owns(generation, scope) && this.resourceListSeq === listSeq && this.resourceListBusy) {
+        this.resourceListBusy = false;
+        this.busy = false;
+      }
+      if (!committed) {
+        if (isUnfiltered) {
+          await this.recoverDelegatedKnowledgeCacheIfNeeded(kSeq);
+        } else {
+          await this.recoverDelegatedFilteredSearchIfNeeded(listSeq);
+        }
+      }
+    }
+  }
+  private applyAcknowledgedInboxRow(row: ResourceRow, next: ResourceRow, target: string): void {
+    this.selectedRefreshSeq++;
+    const key = row.key();
+    if (this.target() === target && this.selected.key() === key) this.selected = next;
+    let matched = false;
+    const updatedInbox = this.inbox.map((item: ResourceRow) => {
+      if (item.key() === key) {
+        matched = true;
+        return next;
+      }
+      return item;
+    });
+    if (matched) {
+      this.inbox = updatedInbox;
+      this.reconcileCommittedResourceRows('inbox', this.inbox);
+    } else if (this.resourceRows.some((item: ResourceRow) => item.kind === 'inbox' && item.key() === key)) {
+      this.resourceRows = this.resourceRows.map((item: ResourceRow) => item.kind === 'inbox' && item.key() === key ? next : item);
+    }
   }
   async replyTo(row: ResourceRow, text: string): Promise<boolean> {
     const generation = this.generation, scope = this.scope(), target = this.target();
@@ -8544,8 +10296,9 @@ export class ClientModel {
     try {
       const repo = this.repo(), next = await repo.reply(row, text, util.generateRandomUUID());
       if (!this.owns(generation, scope)) return false;
-      if (this.target() === target && this.selected.key() === row.key()) this.selected = next;
-      this.inbox = this.inbox.map((item: ResourceRow) => item.key() === row.key() ? next : item); return true;
+      this.applyAcknowledgedInboxRow(row, next, target);
+      await this.reconcileActiveResourceAfterMutation('inbox', generation, scope, target);
+      return this.owns(generation, scope);
     } catch (error) { if (this.owns(generation, scope) && this.target() === target) this.failure(error as Error); return false; }
   }
   async processInbox(row: ResourceRow): Promise<void> {
@@ -8554,8 +10307,8 @@ export class ClientModel {
     try {
       const repo = this.repo(), next = await repo.processInbox(row);
       if (!this.owns(generation, scope)) return;
-      if (this.target() === target && this.selected.key() === row.key()) this.selected = next;
-      this.inbox = this.inbox.map((item: ResourceRow) => item.key() === row.key() ? next : item);
+      this.applyAcknowledgedInboxRow(row, next, target);
+      await this.reconcileActiveResourceAfterMutation('inbox', generation, scope, target);
     } catch (error) { if (this.owns(generation, scope) && this.target() === target) this.failure(error as Error); }
   }
   private refreshDemo(): void {
@@ -8569,6 +10322,7 @@ export class ClientModel {
       ));
     }
     this.todos = roster.todos; this.knowledge = roster.knowledge; this.inbox = roster.inbox;
+    this.knowledgeCacheCommittedKind = this.knowledgeKind;
     this.indexDirectoryArchive();
     this.indexKnowledgeArchive(this.knowledge, this.knowledgeKind);
     this.timelineHighlightsSupported = true;
@@ -8610,9 +10364,9 @@ export class ClientModel {
     this.namingAgentKeys = [];
     this.demo = true; this.pairingRequired = false; this.connected = true; this.hubCompat = 'ok'; this.hubCompatNoticeDismissed = false; this.hubCompatDetail = ''; if (!this.detached) replyTranslationStore.resetAll(); this.profile = new HubProfile('demo', tr('local_demo')); this.profile.hubId = 'demo'; this.profile.manager = 'demo';
     this.resetCollaborationRoles();
-    this.features = []; this.rememberedHubModules = null; this.sidebarConfig = ''; this.navigationSyncStatus = 'localOnly'; this.navigationError = ''; this.startPageKey = ''; this.navAuthoritativeConfig = ''; this.navPendingUpload = false; this.navPagesPendingUpload = false; this.navStartPendingUpload = false; this.todayTokens = 0; this.todayTokensRefreshing = false; this.todayTokensEpoch++; this.questionReadsBook.reset(); this.questionReadsRevision++;
+    this.features = []; this.rememberedHubModules = null; this.sidebarConfig = ''; this.navigationSyncStatus = 'localOnly'; this.navigationError = ''; this.startPageKey = ''; this.navAuthoritativeConfig = ''; this.navPendingUpload = false; this.navPagesPendingUpload = false; this.navStartPendingUpload = false; this.todayTokens = 0; this.todayTokensRefreshing = false; this.todayTokensEpoch++; this.resetWidgetMeetings(); this.questionReadsBook.reset(); this.questionReadsRevision++;
     this.countsViews = {}; this.countsRevision++; this.pushGradingEnabled = undefined;
-    this.useHerdrTabName = false; this.agentsDisplaySupported = false; this.keepSeenUnread = false; this.keepSeenUnreadSupported = true; this.hideAgentIntroducedUnread = false; this.hideAgentIntroducedUnreadSupported = false; this.hideAgentIntroducedUnreadSaving = false; this.resetUnreadQuietState(); this.agentsDisplaySaving = false; this.agentsDisplayRevision++; this.showBotmux = true; this.showBotmuxSupported = false; this.botmuxOwnerUnionId = undefined; this.turnChangesShown = null; this.turnChangesConfigured = false; this.turnChangesCanWrite = false; this.turnChangesUnsupported = false; this.turnChangesSaving = false; this.turnChangesError = ''; this.turnChangesPendingWrite = undefined; this.turnChangesRevision++; this.conversationOrder = []; this.savedConversationOrder = []; this.conversationArrange.resetPending(); this.initialSessionsListHydrated = false; this.initialHydratedKey = ''; this.refreshStartedWithSessionsList = false; this.helloHydrationKey = ''; this.helloHydrationPromise = undefined;
+    this.useHerdrTabName = false; this.agentsDisplaySupported = false; this.keepSeenUnread = false; this.keepSeenUnreadSupported = true; this.hideAgentIntroducedUnread = false; this.hideAgentIntroducedUnreadSupported = false; this.hideAgentIntroducedUnreadSaving = false; this.resetUnreadQuietState(); this.resetMainBackgroundState(true); this.resetPendingSignalState(true); this.agentsDisplaySaving = false; this.agentsDisplayRevision++; this.showBotmux = true; this.showBotmuxSupported = false; this.botmuxOwnerUnionId = undefined; this.turnChangesShown = null; this.turnChangesConfigured = false; this.turnChangesCanWrite = false; this.turnChangesUnsupported = false; this.turnChangesSaving = false; this.turnChangesError = ''; this.turnChangesPendingWrite = undefined; this.turnChangesRevision++; this.conversationOrder = []; this.savedConversationOrder = []; this.conversationArrange.resetPending(); this.initialSessionsListHydrated = false; this.initialHydratedKey = ''; this.refreshStartedWithSessionsList = false; this.helloHydrationKey = ''; this.helloHydrationPromise = undefined;
     void this.loadBotmuxDisplayMode();
     this.nextSuggestionsValue = true; this.nextSuggestionsLoaded = true; this.nextSuggestionsSaving = false; this.nextSuggestionsError = ''; this.nextSuggestionsRevision++;
     this.interjectBackground = false; this.interjectBackgroundSupported = false; this.interjectBackgroundSaving = false; this.interjectBackgroundError = ''; this.interjectBackgroundRevision++;
@@ -8658,7 +10412,7 @@ export class ClientModel {
     repository?.close();
     for (const view of this.views.values()) view.suspendBackgroundTransport();
   }
-  activateForeground(): void { this.foreground = true; this.scheduleCenterRecheck(); if (!this.detached) { nativeLiveView.setForeground(true); replyTranslationStore.resumeAll(); } this.feedbackChanged(); for (const view of this.views.values()) view.activateForeground(); }
+  activateForeground(): void { this.foreground = true; this.memoryPressureTier = 'normal'; this.lastMemoryTrimLevel = -1; this.scheduleCenterRecheck(); if (!this.detached) { nativeLiveView.setForeground(true); replyTranslationStore.resumeAll(); } this.feedbackChanged(); for (const view of this.views.values()) view.activateForeground(); }
   async foregrounded(): Promise<void> { if (this.retired) return; this.activateForeground(); await this.retryCleanup(); if (this.retired || !this.foreground) return; if (this.profile.id && !this.demo && !this.connected && this.hubCompat !== 'appTooOld') await this.selectProfile(this.profile, true); await this.flushNotification(); }
   async shutdown(): Promise<void> { await this.background(); this.retireViews(); if (!this.detached) { await this.local.close(); await this.archiveStore.close(); await this.localAiBridge.release(); } }
 
@@ -8749,16 +10503,20 @@ export class ClientModel {
     return true;
   }
 
-  private computerStatusCache: Map<string, CachedComputerStatus> = new Map();
+  private computerStatusCache: BoundedLruMap<string, CachedComputerStatus> = new BoundedLruMap<string, CachedComputerStatus>(COMPUTER_STATUS_CACHE_LIMIT);
   private computerStatusPending: Map<string, Promise<Record<string, Object> | undefined>> = new Map();
 
   cachedComputerStatus(row: ResourceRow, maxAgeMs: number = 30000): Record<string, Object> | undefined {
     if (!row || !row.id) return undefined;
     const key = (row.isLinuxDesktop() ? 'desktop:' : 'computer:') + row.id;
-    const entry = this.computerStatusCache.get(key);
+    const entry = this.computerStatusCache.peek(key);
     if (!entry) return undefined;
-    if (entry.generation !== this.generation || entry.scope !== this.scope()) return undefined;
+    if (entry.generation !== this.generation || entry.scope !== this.scope()) {
+      this.computerStatusCache.delete(key);
+      return undefined;
+    }
     if (Date.now() - entry.fetchedAt > maxAgeMs) return undefined;
+    this.computerStatusCache.get(key);
     return entry.data;
   }
 
@@ -8867,7 +10625,7 @@ export class ClientModel {
 
   private indexDemoArchive(): void {
     this.indexDirectoryArchive();
-    this.indexKnowledgeArchive(this.knowledge, this.knowledgeKind);
+    this.indexKnowledgeArchive(this.knowledge, this.knowledgeCacheCommittedKind || this.knowledgeKind);
   }
 
   private rowUpdatedTimestamp(row: ResourceRow): number {

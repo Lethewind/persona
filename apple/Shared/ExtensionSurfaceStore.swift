@@ -15,6 +15,13 @@ nonisolated struct ExtensionSurfaceCredential: Codable, Hashable, Sendable {
     var capabilities: [String]? = nil
     /// The hub's Cloudflare Access service token (`ServerConfig.access`), sent to `url`'s origin only.
     var access: HubAccess? = nil
+    /// The hub's self-signed SPKI pin(s) (`ServerConfig.spkiPin` / `spkiPinNext`), scoped to `url`'s origin.
+    var spkiPin: SPKIPin? = nil
+    var spkiPinNext: SPKIPin? = nil
+
+    var spkiPinSet: SPKIPinSet? {
+        spkiPin.map { SPKIPinSet(primary: $0, next: spkiPinNext) }
+    }
 
     var isAnswerOnly: Bool {
         #if os(watchOS)

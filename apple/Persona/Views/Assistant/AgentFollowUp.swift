@@ -337,38 +337,11 @@ struct DefaultPermissionPicker: View {
     }
 }
 
-/// A section with the hub's current value, an immediate local choice and a sparse confirmed write. A hub from before the
-/// setting leaves it out, as Agent Follow-Up's other optional rows do.
+/// Unified Settings › Permissions section backed by the manager's Agent default permission, supervisor approval
+/// routing, dispatch role exceptions, and Persona's own permissions.
 struct DefaultPermissionsSettingsSection: View {
-    @State private var page = AgentFollowUpModel()
-
     var body: some View {
-        Group {
-            if let mode = page.state?.defaultPermissionMode {
-                Section {
-                    DefaultPermissionPicker(page: page, mode: mode)
-                    if let option = SessionModes.assistantModes.first(where: { $0.id == mode }) {
-                        Text(option.detail).font(Theme.Font.caption)
-                            .foregroundStyle(mode == "bypassPermissions" ? Theme.danger : .secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                } header: {
-                    Text("Default Permissions")
-                } footer: {
-                    Text("Applies to new conversations without an explicit choice. Existing conversations keep their current permission mode.")
-                }
-            } else if page.state == nil {
-                Section {
-                    if let error = page.error {
-                        Label(error, systemImage: Theme.Icon.error).font(Theme.Font.label).foregroundStyle(Theme.danger)
-                        Button("Reload [Lark Chat Pins View 7bdd5c]") { Task { await page.load() } }.lineLimit(1)
-                    } else {
-                        ProgressView().frame(maxWidth: .infinity).padding(.vertical, Theme.Space.xl)
-                    }
-                }
-            }
-        }
-        .task { await page.load() }
+        AgentPermissionsSections()
     }
 }
 

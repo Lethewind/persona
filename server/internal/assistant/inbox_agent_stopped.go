@@ -222,7 +222,7 @@ func (s *Service) inboxAgentSession(ctx context.Context, machine, sid string) (s
 		return proto.Session{}, false, inboxreconcile.SessionSendGone(err)
 	}
 	if !res.OK {
-		if s.physicalDevices() == nil {
+		if s.logicalHistory().PhysicalDevices() == nil {
 			return proto.Session{}, false, true
 		}
 		if !s.currentConnectionListed(machine) {

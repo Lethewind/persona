@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
-	"github.com/nwverse/persona/server/internal/node/codexqueue"
 )
 
 func missingCodexDesktopBus(err error) bool {
@@ -245,129 +244,12 @@ var openCodexQueueThread = func(ctx context.Context, cli string, src codexSource
 	return exec.CommandContext(ctx, "/usr/bin/open", "-a", codexdesktop.AppBundle(cli), "codex://threads/"+src.thread).Run()
 }
 
-func (n *Node) enqueueCodexDesktop(ctx context.Context, cli string, src codexSource, input []map[string]any) (deliveryErr error) {
-	defer func() {
-		if deliveryErr != nil {
-			n.logf("codex app %s: native queue delivery failed: %v", src.thread, deliveryErr)
-			deliveryErr = codexDesktopDeliveryError(ctx, deliveryErr)
-		}
-	}()
-	ctx, cancel := context.WithTimeout(ctx, codexDesktopTimeout)
-	defer cancel()
-	if src.home == "" || !filepath.IsAbs(src.home) {
-		return refusal("codex_read_only", "The Codex thread's home is unavailable; reopen the thread before sending", nil)
-	}
-	if !rolloutUUID(src.thread) {
-		return refusal("codex_read_only", "Invalid Codex desktop thread ID", nil)
-	}
-	if n.codexDesktopQueuePaused(ctx, src) {
-		return errCodexDesktopQueuePaused
-	}
-	id, _ := ctx.Value(sendTraceKey{}).(string)
-	if id == "" {
-		id = newUUID()
-		ctx = context.WithValue(ctx, sendTraceKey{}, id)
-	}
-	cli = codexQueueThreadCLI(ctx, cli, src)
-	s, err := startCodexStdio(ctx, cli, src.home, os.TempDir())
-	if err != nil {
-		return n.fallbackCodexDesktopQueue(ctx, cli, src, input, err, false)
-	}
-	defer s.close()
-
-	// list verifies queue support before opening a window. A retry during a restart may
-	// refer to a submission that Codex already persisted but has not yet consumed.
-	pending, err := codexdesktop.SubmissionPending(ctx, s.call, src.thread, id)
-	if err != nil {
-		// Listing is read-only: no message was submitted even if its response was lost.
-		s.close()
-		return n.fallbackCodexDesktopQueue(ctx, cli, src, input, err, false)
-	}
-	if err := openCodexQueueThread(ctx, cli, src); err != nil && !pending {
-		return refusal("codex_read_only", fmt.Sprintf("Could not open the conversation in the Codex app: %v", err), nil)
-	}
-	if pending {
-		markSendQueued(ctx)
-		n.noteCodexQueued(n.codexSessionIDFor(src.home, src.thread), src.home, src.thread, id, codexqueue.SourceSQLite)
-		return nil
-	}
-	if err := codexdesktop.AddSubmission(ctx, s.call, src.thread, id, input); err != nil {
-		var rejected *codexAppServerError
-		if errors.As(err, &rejected) {
-			if rejected.Code == -32601 { // Method missing is a confirmed non-delivery, safe to fall back.
-				s.close()
-				return n.fallbackCodexDesktopQueue(ctx, cli, src, input, err, true)
-			}
-			return refusal("codex_read_only", err.Error(), nil)
-		}
-		return uncertain(err)
-	}
-	markSendQueued(ctx)
-	n.noteCodexQueued(n.codexSessionIDFor(src.home, src.thread), src.home, src.thread, id, codexqueue.SourceSQLite)
-	n.notifyCodex()
-	return nil
-}
-
-func (n *Node) fallbackCodexDesktopQueue(ctx context.Context, cli string, src codexSource, input []map[string]any, nativeErr error, opened bool) error {
-	if !opened {
-		if err := openCodexQueueThread(ctx, cli, src); err != nil {
-			return refusal("codex_read_only", err.Error(), nil)
-		}
-	}
-	err := n.enqueueCodexDesktopCLI(ctx, cli, src, input)
-	if err == nil {
-		return nil
-	}
-	message := fmt.Sprintf("Native Codex queue failed: %v; CLI queue fallback failed: %v", nativeErr, err)
-	if maybeDelivered(err) {
-		return uncertain(errors.New(message))
-	}
-	return refusal("codex_read_only", message, nil)
-}
-
-func (n *Node) enqueueCodexDesktopCLI(ctx context.Context, cli string, src codexSource, input []map[string]any) error {
-	help, err := codexQueueHelp(ctx, cli, src.home)
-	if err != nil {
-		return refusal("codex_read_only", err.Error(), nil)
-	}
-	id, _ := ctx.Value(sendTraceKey{}).(string)
-	var texts, images []string
-	for _, item := range input {
-		switch item["type"] {
-		case "text":
-			text, ok := item["text"].(string)
-			if !ok {
-				return refusal("codex_read_only", "Invalid Codex queue text input", nil)
-			}
-			texts = append(texts, text)
-		case "localImage":
-			path, ok := item["path"].(string)
-			if !ok {
-				return refusal("codex_read_only", "This Codex queue CLI cannot deliver these attachments; update Codex", nil)
-			}
-			images = append(images, path)
-		default:
-			return refusal("codex_read_only", "This Codex queue CLI cannot deliver this input type", nil)
-		}
-	}
-	args, err := codexdesktop.Args(help, src.thread, id, texts, images, func() bool { return codexQueueLegacyOwner(ctx, cli, src) })
-	if err != nil {
-		return refusal("codex_read_only", err.Error(), nil)
-	}
-	cmd, err := codexQueueCommand(ctx, cli, src.home, args...)
-	if err != nil {
-		return refusal("codex_read_only", err.Error(), nil)
-	}
-	if rejected, err := codexdesktop.Run(cmd, src.thread, id); err != nil {
-		if rejected {
-			return refusal("codex_read_only", err.Error(), nil)
-		}
-		return uncertain(err)
-	}
-	markSendQueued(ctx)
-	n.noteCodexQueued(n.codexSessionIDFor(src.home, src.thread), src.home, src.thread, id, codexqueue.SourceSQLite)
-	n.notifyCodex()
-	return nil
+// enqueueCodexDesktop is the node entry point for native-queue delivery. The
+// delivery state machine (pending/uncertain/receipt reconciliation and the CLI
+// fallback) lives once in the engine Driver; the map payload is the node
+// transport shape and is converted to typed inputs at this boundary.
+func (n *Node) enqueueCodexDesktop(ctx context.Context, cli string, src codexSource, input []map[string]any) error {
+	return n.cdxDriver().EnqueueCodexDesktop(ctx, cli, toCdxSource(src), cdxTurnInputsFromMaps(input))
 }
 
 func codexQueueLegacyOwner(ctx context.Context, cli string, src codexSource) bool {

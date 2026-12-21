@@ -68,6 +68,19 @@ func Cut(s string, n int) string { return textfmt.Cut(s, n) }
 // OneLine is s with every run of white space (line breaks among them) one space, trimmed.
 func OneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
+// LogIdent is s as a log line's key=value field writes it: bare when it is an identifier (at most 128 letters, digits
+// and ._:/@+-, or empty), quoted otherwise. An error report hides every quoted value as possibly the user's words
+// (errreport.Scrubber), so an identifier such as a purpose or a model id stays readable there, while any other text,
+// and anything that could pass for another field, stays quoted and hidden.
+func LogIdent(s string) string {
+	if len(s) > 128 || strings.ContainsFunc(s, func(r rune) bool {
+		return !(r < utf8.RuneSelf && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._:/@+-", r)))
+	}) {
+		return fmt.Sprintf("%q", s)
+	}
+	return s
+}
+
 // FirstNonEmpty is the first of s with more than white space in it, as given (not trimmed); "" when there is none.
 func FirstNonEmpty(s ...string) string {
 	for _, x := range s {

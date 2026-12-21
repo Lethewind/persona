@@ -206,9 +206,10 @@ internal fun trayProgress(todos: List<Todo>, plans: List<TaskPlan>, host: Assist
             pr = todo.prUrl?.takeIf(String::isNotBlank), whyNotDone = whyNotDone,
             orphaned = todo.orphanedLine.takeUnless { done || cancelled || todo.ask != null || state == TaskState.NeedsYou })
     }
-    val pending = plans.filter { it.conversation == host.conversation && it.state == "open" }.flatMap { plan ->
+    val pending = plans.filter { it.conversation == host.conversation && it.isPendingStart }.flatMap { plan ->
         plan.tasks.mapIndexedNotNull { index, task ->
-            if (task.todoId != null && task.todoId in todosById) null
+            if (plan.state == "started" && task.permissionDeferred != true) null
+            else if (task.todoId != null && task.todoId in todosById) null
             else TrayProgress("plan:${plan.id}:$index", task.title, plan = plan, text = task.why, blocked = task.error != null)
         }
     }

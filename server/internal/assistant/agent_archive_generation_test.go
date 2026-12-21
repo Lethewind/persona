@@ -303,8 +303,7 @@ func TestAgentArchiveGenerationForceRollbackFencingRestart(t *testing.T) {
 			closeStarted := make(chan struct{})
 			finishClose := make(chan struct{})
 			closeErr := errors.New("archive generation close refused")
-			ft.d.mu.Lock()
-			ft.d.machines["mac"].call = func(method string, _ json.RawMessage) (any, error) {
+			ft.d.setArchiveCall(row.MachineID, func(method string, _ json.RawMessage) (any, error) {
 				if method == "session.close" {
 					close(closeStarted)
 					<-finishClose
@@ -314,8 +313,7 @@ func TestAgentArchiveGenerationForceRollbackFencingRestart(t *testing.T) {
 					return map[string]any{"native": nativeArchiveDone}, nil
 				}
 				return map[string]any{}, nil
-			}
-			ft.d.mu.Unlock()
+			})
 			done := make(chan error, 1)
 			go func() { done <- ft.s.forceArchiveConfirmation(t.Context(), "mac", row.SessionID) }()
 			<-closeStarted
@@ -504,15 +502,13 @@ func TestAgentArchiveGenerationForcePublishUsesCompletionMark(t *testing.T) {
 	playNativeNode(ft, "mac")
 	closeStarted := make(chan struct{})
 	finishClose := make(chan struct{})
-	ft.d.mu.Lock()
-	ft.d.machines["mac"].call = func(method string, _ json.RawMessage) (any, error) {
+	ft.d.setArchiveCall(row.MachineID, func(method string, _ json.RawMessage) (any, error) {
 		if method == "session.close" {
 			close(closeStarted)
 			<-finishClose
 		}
 		return map[string]any{"native": nativeArchiveDone}, nil
-	}
-	ft.d.mu.Unlock()
+	})
 	done := make(chan error, 1)
 	go func() { done <- ft.s.forceArchiveConfirmation(t.Context(), "mac", row.SessionID) }()
 	<-closeStarted

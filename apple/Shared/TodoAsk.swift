@@ -13,21 +13,25 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
     nonisolated struct Option: Codable, Hashable, Sendable {
         var label: String
         var leadsTo: String?
+        var executionPermission: TodoExecutionPermission? = nil
 
         enum CodingKeys: String, CodingKey {
             case label
             case leadsTo = "leads_to"
+            case executionPermission = "execution_permission"
         }
 
-        init(label: String, leadsTo: String? = nil) {
+        init(label: String, leadsTo: String? = nil, executionPermission: TodoExecutionPermission? = nil) {
             self.label = label
             self.leadsTo = leadsTo
+            self.executionPermission = executionPermission
         }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
             leadsTo = try? c.decodeIfPresent(String.self, forKey: .leadsTo)
+            executionPermission = try? c.decodeIfPresent(TodoExecutionPermission.self, forKey: .executionPermission)
         }
     }
 
@@ -240,6 +244,10 @@ nonisolated extension TodoAsk {
         guard outcome == "decide", let options else { return [] }
         let list = options.filter { !$0.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         return list.count >= 2 ? list : []
+    }
+
+    var hasExecutionOffer: Bool {
+        decisionOptions.contains { $0.executionPermission != nil }
     }
 
     /// The fixed answers this hub takes, in the menu's order; none from a hub that does not know them.

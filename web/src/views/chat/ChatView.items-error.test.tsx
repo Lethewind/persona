@@ -450,6 +450,142 @@ describe("ChatView /items load error visibility and recovery", () => {
     expect(itemsCalls).toBe(2);
   });
 
+  // #35788: a read of a computer that is being updated answers 503 node_updating. The chat says the computer is
+  // updating, not that its history failed, and reads again once the machine list shows the update over.
+  it("says the computer is updating instead of an error, and reads again when the update ends", async () => {
+    hub = new FailingItemsHub(syncCase(), "web");
+    FakeSocket.hub = hub;
+    let updating = true;
+    let itemsCalls = 0;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (isNewestPageRead(url)) {
+        itemsCalls++;
+        if (updating) {
+          return new Response(JSON.stringify({ error: "This computer is updating Persona. Try again in a moment.", code: "node_updating",
+            retryable: true, delivered: "none", user_message: "Hub machine is updating Persona. Try again in a moment." }), {
+            status: 503,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+      }
+      return hub.fetch(input, init);
+    });
+    const machines = (update: object) => act(async () => {
+      hub.push({ type: "machines", machines: [{ id: MID, name: "Hub machine", online: true, ...update }] });
+    });
+
+    feedState.set(SID, feedCards);
+    store.connect();
+    await settle();
+    await machines({ deploying: true, deploy_phase: "transferring" });
+    root = createRoot(host);
+    await act(async () => root.render(<ChatView mid={MID} sid={SID} assistant />));
+    await settle(100);
+
+    expect(banner()?.getAttribute("data-error-kind")).toBe("updating");
+    expect(banner()?.getAttribute("role")).toBe("status");
+    expect(banner()?.textContent).toContain(t("chat-itemsupdatingnotice.title"));
+    expect(banner()?.textContent).toContain(t("chat-itemsupdatingnotice.detail"));
+    expect(banner()?.textContent).not.toContain("HTTP 503");
+    expect(host.querySelector('[data-testid="chat-items-auto-retry"]')).toBeNull();
+    expect(host.querySelector('[data-testid="chat-items-load-hint"]')?.textContent).toContain(t("chat-itemsupdatingnotice.hint"));
+    const calls = itemsCalls;
+
+    updating = false;
+    await machines({});
+    await settle(100);
+    expect(itemsCalls).toBe(calls + 1);
+    expect(banner()).toBeNull();
+    expect(host.textContent).toContain("Here is your weekly summary.");
+  });
+
+  // #35788, what "comes back by itself" really is: the newest page refused with node_updating is read again 3 times
+  // (2 s, 5 s, 10 s), then not until the machine list shows the update over, once; a read that then fails (the computer
+  // offline) is an ordinary failure with its own 3 tries, and then it stops. Nothing retries until it succeeds, so the
+  // notice asks for a Retry once the update finishes instead of promising the chat back.
+  it("reads a page refused while updating 3 times, once more when the update ends, and then stops", async () => {
+    hub = new FailingItemsHub(syncCase(), "web");
+    FakeSocket.hub = hub;
+    let answer: "updating" | "offline" = "updating";
+    let itemsCalls = 0;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (isNewestPageRead(url)) {
+        itemsCalls++;
+        const body = answer === "updating"
+          ? { error: "This computer is updating Persona. Try again in a moment.", code: "node_updating", retryable: true, delivered: "none" }
+          : { error: "This computer is offline.", code: "node_unreachable", retryable: true, delivered: "none" };
+        return new Response(JSON.stringify(body), { status: 503, headers: { "Content-Type": "application/json" } });
+      }
+      return hub.fetch(input, init);
+    });
+    const machines = (update: object) => act(async () => {
+      hub.push({ type: "machines", machines: [{ id: MID, name: "Hub machine", online: true, ...update }] });
+    });
+
+    feedState.set(SID, feedCards);
+    store.connect();
+    await settle();
+    await machines({ deploying: true, deploy_phase: "restarting" });
+    root = createRoot(host);
+    await act(async () => root.render(<ChatView mid={MID} sid={SID} assistant />));
+    await settle(100);
+    expect(itemsCalls).toBe(1);
+    expect(banner()?.getAttribute("data-error-kind")).toBe("updating");
+    await settle(2_000);
+    expect(itemsCalls).toBe(2);
+    await settle(5_000);
+    expect(itemsCalls).toBe(3);
+    await settle(10_000);
+    expect(itemsCalls).toBe(4);
+    await settle(5 * 60_000); // the update goes on: no more reads meanwhile
+    expect(itemsCalls).toBe(4);
+    expect(banner()?.getAttribute("data-error-kind")).toBe("updating");
+
+    answer = "offline";
+    await machines({ online: false });
+    await settle(100);
+    expect(itemsCalls).toBe(5); // the one read when the update ends
+    expect(banner()?.getAttribute("data-error-kind")).toBe("failed");
+    await settle(2_000);
+    await settle(5_000);
+    await settle(10_000);
+    expect(itemsCalls).toBe(8);
+    await settle(5 * 60_000);
+    expect(itemsCalls).toBe(8); // and then it stops
+    expect(retryBtn()?.disabled).toBe(false);
+  });
+
+  // Only the hub says a computer is updating (node_updating). A read that times out while the machine list shows an
+  // update (waiting for idle, say, when reads go on as usual) is an ordinary timeout.
+  it("keeps a timeout during an update an ordinary timeout", async () => {
+    hub = new FailingItemsHub(syncCase(), "web");
+    FakeSocket.hub = hub;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (isNewestPageRead(url)) {
+        return new Response(JSON.stringify({ error: "The request timed out.", code: "timeout" }), {
+          status: 502,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return hub.fetch(input, init);
+    });
+
+    feedState.set(SID, feedCards);
+    store.connect();
+    await settle();
+    await act(async () => {
+      hub.push({ type: "machines", machines: [{ id: MID, name: "Hub machine", online: true, deploying: true, deploy_phase: "waiting_idle" }] });
+    });
+    root = createRoot(host);
+    await act(async () => root.render(<ChatView mid={MID} sid={SID} assistant />));
+    await settle(100);
+    expect(banner()?.getAttribute("data-error-kind")).toBe("timeout");
+    expect(banner()?.textContent).toContain(t("chat-chatview.items_load_timeout"));
+  });
+
   it("stops bounded auto-retry after 3 attempts and keeps manual Retry available", async () => {
     hub = new FailingItemsHub(syncCase(), "web");
     FakeSocket.hub = hub;

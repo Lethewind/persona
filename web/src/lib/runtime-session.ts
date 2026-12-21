@@ -7,7 +7,7 @@ import { MANAGER_HEADER } from "./manager-choice";
 import { navigate } from "./router";
 import { SESSIONS_LOOKUP_FEATURE } from "./runtime-list";
 import { MIN_PREFIX } from "./session-link";
-import type { ListPage } from "./session-list";
+import { AWAY_HINT_MS, pageAway, type ListPage } from "./session-list";
 import type { Session } from "./types";
 import { t } from "../i18n";
 
@@ -94,6 +94,9 @@ const detailRetryMs = (failures: number) => Math.min(60_000, 2_000 * 2 ** Math.m
  *  again within moments. 2 s doubling, five times (about a minute), then only a list hint, a reconnect or Retry reads. */
 export const MISSING_RETRIES = 5;
 
+/** How long after a read a hint started the next one waits: a busy chat's hints share one read a window (#36064). */
+export const DETAIL_HINT_MS = 2_000;
+
 /** One request in flight, one trailing invalidation, and no writes from a prior chat/login generation. */
 export class SessionDetailLoader {
   private generation = 0;
@@ -109,6 +112,9 @@ export class SessionDetailLoader {
   private misses = 0;
   private ready = false;
   private retryTimer?: ReturnType<typeof setTimeout>;
+  /** A hint's read waiting for DETAIL_HINT_MS after the last one, and when that one went out. */
+  private paced?: ReturnType<typeof setTimeout>;
+  private hintedAt = 0;
   /** The index revision the exact lookup's last answer stands at: "" when there is none to build on. */
   private at = "";
   constructor(
@@ -202,16 +208,33 @@ export class SessionDetailLoader {
   }
   /** A `sessions_list` hint: read again, unless it starts where the last answer stands (`since`) and its `changed` does
    *  not name this chat. Then another session changed, the answer still holds, and it stands at the hint's revision
-   *  (#6685). A hint without them (an older hub, a change too big to list), a gap, or a read still out reads. */
+   *  (#6685). A hint without them (an older hub, a change too big to list), a gap, or a read still out reads: at once
+   *  after a quiet DETAIL_HINT_MS, else once when it ends, not once per hint while the chat's agent works (#36064). */
   hint(msg?: ListHint) {
     if (!this.inFlight && this.at !== "" && msg?.since === this.at && typeof msg.revision === "string" && Array.isArray(msg.changed)
       && !msg.changed.some((id) => Array.isArray(id) && id[0] === this.mid && id[1] === this.sid)) {
       this.at = msg.revision;
       return;
     }
-    void this.load();
+    if (this.paced) return;
+    const read = () => {
+      this.paced = undefined;
+      this.hintedAt = Date.now();
+      void this.load();
+    };
+    // nobody looking at the page (pageAway): AWAY_HINT_MS, until it is looked at again (back)
+    const wait = this.hintedAt + (pageAway() ? AWAY_HINT_MS : DETAIL_HINT_MS) - Date.now();
+    if (wait > 0) this.paced = setTimeout(read, wait);
+    else read();
   }
   /** The person's Retry: read now, and give a chat that is still missing its few quiet retries again. */
+  /** The page is looked at again: a hint's read waiting out the away wait goes at the shown pace. */
+  back() {
+    if (!this.paced) return;
+    clearTimeout(this.paced);
+    this.paced = undefined;
+    this.hint();
+  }
   retry() {
     if (this.stopped) return Promise.resolve();
     clearTimeout(this.retryTimer);
@@ -226,6 +249,8 @@ export class SessionDetailLoader {
     if (this.stopped) return;
     this.generation++;
     clearTimeout(this.retryTimer);
+    clearTimeout(this.paced);
+    this.paced = undefined;
     this.failures = 0;
     this.misses = 0;
     this.controller?.abort();
@@ -271,7 +296,9 @@ export function useRuntimeSession(mid: string, sid: string, enabled = true) {
     }
     const visible = () => { if (document.visibilityState === "visible") read(); };
     document.addEventListener("visibilitychange", visible);
-    return () => { live = false; loader.stop(); offHello(); offList(); offRow(); document.removeEventListener("visibilitychange", visible); };
+    const back = () => loader.back();
+    window.addEventListener("focus", back);
+    return () => { live = false; loader.stop(); offHello(); offList(); offRow(); document.removeEventListener("visibilitychange", visible); window.removeEventListener("focus", back); };
   }, [mid, sid, lookup, online, enabled]);
   const unavailable = detail.missing ? { ...session, machine_id: mid, session_id: sid, title: session?.title ?? sid, cwd: session?.cwd ?? "", status: "idle", state: "unknown", agent: session?.agent ?? "Agent", read_only_reason: detail.error } as Session : session;
   // `known`: this browser had a row for it, so a chat the hub no longer has still has something of it to show

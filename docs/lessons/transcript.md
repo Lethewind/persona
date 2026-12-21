@@ -368,10 +368,11 @@ A view that fetches once per id cannot recover when the store puts the same id b
   repo_root` is the main checkout. Read as written, one repository was two projects of the same name (91 sessions under
   one and 56 under the other on a real hub), and a main checkout whose host named its project was a linked worktree of
   itself.
-- Resolve the directory first and then walk up to `.git`, as git does (`physicalGitPlace` in `node/gitplace.go`):
-  walking up the path as written puts a link into a repository (`~/.config/nvim` → `~/dotfiles/nvim`) in no project,
-  and a link that leads out of one in the wrong project. Resolve what a host names too: only one side resolved is the
-  same split again. Leave `cwd` as recorded: it is what the session's own record says.
+- Resolve the directory first and then walk up to `.git`, as git does (`physicalGitPlace` in
+  `node/workspace/gitops/gitplace.go`): walking up the path as written puts a link into a repository (`~/.config/nvim` →
+  `~/dotfiles/nvim`) in no project, and a link that leads out of one in the wrong project. Resolve what a host names
+  too: only one side resolved is the same split again. Leave `cwd` as recorded: it is what the session's own record
+  says.
 - A test that makes a repository under `t.TempDir()` and compares paths needs the physical temporary directory
   (`physicalTempDir`): macOS's is behind a link, so the test passes on Linux and fails on a Mac.
 
@@ -529,14 +530,30 @@ the pane's own conversation and an index after the input.
 
 ## Antigravity's live steps and its export do not line up step for step (#35542)
 
-While a turn runs, the companion builds its steps from ACP updates: each thought run, text run and tool call becomes a
-`PLANNER_RESPONSE` of its own, and a tool call gets a synthetic `live_call_<turn>_<n>` id. The export can keep a whole
-model response in one step (`thinking`, `content` and `tool_calls` together) and names the call `call_<line>_<n>`.
-When the export replaces the live steps, match tool calls by pairing each live id with exactly one exported id, never
-by the literal id. A step the export merged, or one only it has, moves every later item to another slot: that is a
-real divergence, and the history token has to rotate. The rotation log names both kinds
-(`field=kind kinds=<shown>/<exported>`): `tool_use/tool_result` points at a merged step, `…/thinking` at thinking only
-the export has, `…/notice` at a system message the live turn did not show.
+While a turn runs, the companion builds its live steps from ACP updates: a tool call gets a synthetic
+`live_call_<turn>_<n>` id, while the export names it `call_<line>_<n>`. Keep one `PLANNER_RESPONSE` step per model
+response (`thinking`, `content`, and parallel `tool_calls` together, reserving each call's `GENERIC` result slot at
+`step_index + 1 + callIndex` so out-of-order completions still align; #35572). Concatenate streamed text chunks arriving
+across tool calls or in-flight sibling completions onto the open `PLANNER_RESPONSE` (preserving whitespace-only chunks
+when continuing existing `content`), and reserve the optional `content` sub-index before `tool_calls` in `map.js` (with
+`:tool-slots` in both CLI `historyOf` and Desktop `transcriptHistory`) so late post-tool text fills `#0`/`#1` without
+overwriting an already-pushed `tool_use` ID in client `mergeItems`. Close `PLANNER_RESPONSE` (`status: DONE`,
+`liveStep = null`) only once every known call on that step has a result: this keeps parallel siblings open on early
+completion while opening a fresh step for consecutive thoughtless/textless tool rounds (ACP carries no model-response
+delimiter). Flush deferred mid-turn steers only once the prior reply step is already committed (`completedReply`): an
+incoming `agent_thought_chunk` closes the prior reply before flushing, while uncommitted `streamingText` ahead of a tool
+call or text chunk stays intact until export (`publishSteeredInput`) because ACP has no response delimiter to tell a
+steered continuation apart from the prior round's pre-tool narration or reply continuation. Keep live
+`PERSONA_AUTONOMOUS_WAKE` at `nextStepIndex` (reserving a model-step gap only on unexported tool/thinking wakes and
+allowing exact-ID wake notices to advance `seq` forward at handoff): text-only wakes with 0, 1, or 2+ `SYSTEM_MESSAGE`
+steps and 1-notice thinking/tool wakes hand off without false `field=seq` rotations, while 0- or 2+-notice thinking/tool
+wakes safely rotate because ACP does not expose the final system-message count before export. In `pendingReplaced`, match
+earlier pre-tool narration steps strictly on `PLANNER_RESPONSE` with matching content (`matchesReply`, never `GENERIC`
+tool results) and release stalled `waitForInput` or partial exports after the settle window so rewritten narration,
+dropped steers, branch rewrites, and truncated tails still reach `projectedHandoff` and rotate history. When the export
+replaces the live steps, match tool calls by pairing each live id with exactly one exported id, never by the literal id.
+Any remaining shape mismatch moves items to other slots: that is a real divergence, and the history token has to rotate.
+The rotation log names both kinds (`field=kind kinds=<shown>/<exported>`).
 
 ## Fold range reads carry the source history generation (#22899)
 

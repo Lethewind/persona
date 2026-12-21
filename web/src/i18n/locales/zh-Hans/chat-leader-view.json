@@ -1,15 +1,4 @@
 {
-  "view_aria": "对话视图切换",
-  "focused": "精简视图",
-  "full_log": "完整日志",
-  "no_automated": "暂无自动化事件",
-  "folded_count_other": "已折叠 {count} 条自动化事件",
-  "attention_count_other": "显示 {count} 条需关注事件",
-  "showing_count_other": "显示全部 {count} 条自动化事件",
-  "only_folded_hint": "当前仅展示核心对话，可展开下方汇总条或切到完整日志查看自动化记录。",
-  "dismiss_bar": "关闭视图切换栏",
-  "show_bar": "显示顶部视图栏",
-  "hide_bar": "隐藏顶部视图栏",
   "bg_fold_loading": "正在加载后台明细…",
   "bg_fold_load_failed": "加载后台明细失败",
   "bg_fold_load_more": "继续展开更多"

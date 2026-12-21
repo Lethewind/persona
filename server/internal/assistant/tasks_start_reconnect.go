@@ -37,7 +37,7 @@ func (a *taskStartAttempt) KeyString() string {
 }
 
 func (s *Service) nodeCapability(m Device, cap string, fallback bool) bool {
-	if physical := s.physicalDevices(); physical != nil && physical.Has(m.ID) {
+	if physical := s.logicalHistory().PhysicalDevices(); physical != nil && physical.Has(m.ID) {
 		if d, ok := physical.(nodeAnnouncer); ok {
 			return d.NodeAnnounced(m.ID, cap)
 		}
@@ -160,7 +160,7 @@ func (s *Service) reconnectStartMachine(ctx context.Context, t PlanTask) (Device
 	if !ok || t.startAttempt != nil && m.ID != target {
 		return Device{}, false
 	}
-	if physical := s.physicalDevices(); physical != nil && physical.Has(m.ID) {
+	if physical := s.logicalHistory().PhysicalDevices(); physical != nil && physical.Has(m.ID) {
 		m.Reachable = slices.Contains(physical.ConnectedNodeIDs(), m.ID)
 	}
 	return m, true

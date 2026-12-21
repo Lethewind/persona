@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/hub/publicshare"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // sharingHost adapts *Hub to the publicshare.Host port. It is the only place
@@ -172,7 +173,7 @@ func (a sharingHost) ManagerCaller(id string) buswire.Caller {
 func (a sharingHost) BusIdentities(ctx context.Context) ([]db.BusIdentity, error) {
 	bs := a.h.busStore()
 	if bs == nil {
-		return nil, nil
+		return nil, publicshare.ErrNoBusStore
 	}
 	return bs.BusIdentities(ctx)
 }
@@ -193,6 +194,7 @@ func (a sharingHost) LocalMachine(id string) publicshare.MachineView {
 	}
 	return machineView{m}
 }
+func (a sharingHost) IsMachineRevoked(id wireids.MachineID) bool { return a.h.isMachineRevoked(id, "") }
 func (a sharingHost) MachinesNow() []publicshare.MachineView {
 	ms := a.h.machinesNow()
 	out := make([]publicshare.MachineView, 0, len(ms))

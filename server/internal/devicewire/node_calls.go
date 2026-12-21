@@ -27,6 +27,8 @@ var (
 	SessionsExistsMethod = buswire.Method[SessionsExistsParams, SessionsExistsReply]{Name: MethodSessionsExists}
 	// SessionWatchMethod asks the node to stream a session's items after a sequence number.
 	SessionWatchMethod = buswire.Method[SessionWatchParams, buswire.None]{Name: MethodSessionWatch}
+	// MachineCapabilityManifestMethod asks a node for its read-only declarative capability manifest.
+	MachineCapabilityManifestMethod = buswire.Method[proto.MachineCapabilityManifestParams, proto.MachineCapabilityManifest]{Name: proto.MethodMachineCapabilityManifest}
 )
 
 // SessionsListReply is a node's answer to sessions.list. Fields a newer node adds are ignored.

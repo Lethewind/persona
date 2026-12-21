@@ -1,8 +1,9 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,149 +13,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func TestAgyProfileIDs(t *testing.T) {
-	for _, id := range []string{"0", "work", "work_2-prod", strings.Repeat("a", 32)} {
-		if !validAgyProfileID(id) || !validNodeLauncherName("agy@"+id) {
-			t.Errorf("rejected valid profile ID %q", id)
-		}
-	}
-	for _, id := range []string{"", ".", "..", "../real", "work/other", `work\other`, "default", "native",
-		"Work", "_work", "work@example.com", "work\n", strings.Repeat("a", 33)} {
-		if validAgyProfileID(id) || validNodeLauncherName("agy@"+id) {
-			t.Errorf("accepted invalid profile ID %q", id)
-		}
-	}
-	if err := AddAgyProfile(t.TempDir(), "work", "user@example.com", 0); err == nil {
-		t.Fatal("display name accepted a plaintext email")
-	}
-}
-
-func writeAgyProfileFixture(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func addAgyProfileFixture(t *testing.T, home, id string) {
 	t.Helper()
 	if err := AddAgyProfile(home, id, "Profile "+id, 10); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestAgyProfileHomeMatrix(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix symlink and mode semantics")
-	}
-	home := t.TempDir()
-	sharedData := []string{"mcp", "persona-supervision", "builtin", "bin", "plugin_data", "plugin_cli_shims", "settings.json", "brain"}
-	sharedHome := []string{".ssh", ".gitconfig", ".config", ".local", ".agents", ".claude"}
-	private := []string{"antigravity-oauth-token", "cache", "jetski_state.pbtxt", "installation_id",
-		"conversations", "conversation_summaries.db", "conversation_summaries.db-wal", "conversation_summaries.db-shm",
-		"annotations", "daemon", "presence", "log", "crashes", "updater"}
-	for _, name := range append(append([]string{}, sharedData...), private...) {
-		writeAgyProfileFixture(t, filepath.Join(agyProfileData(home), name), "host")
-	}
-	for _, name := range sharedHome {
-		writeAgyProfileFixture(t, filepath.Join(home, name), "host")
-	}
-	writeAgyProfileFixture(t, filepath.Join(home, "Library", "Keychains", "login.keychain-db"), "host")
-
-	for _, id := range []string{"alpha", "beta"} {
-		addAgyProfileFixture(t, home, id)
-		virtual := agyProfileHome(home, id)
-		env, err := enabledAgyProfileEnv(home, id)
-		if err != nil || env["HOME"] != virtual || env["ANTIGRAVITY_CLI_CONFIG_DIR"] != agyProfileData(virtual) ||
-			env["PERSONA_AGY_PROFILE"] != id || env[agy.FileSignInEnv] != "1" {
-			t.Fatalf("profile %s env = %v, %v", id, env, err)
-		}
-		if st, err := os.Lstat(virtual); err != nil || !st.IsDir() || st.Mode().Perm() != 0o700 {
-			t.Fatalf("profile home mode = %v, err = %v", st, err)
-		}
-		for _, name := range []string{"Library", filepath.Join("Library", "Keychains")} {
-			if _, err := os.Lstat(filepath.Join(virtual, name)); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("unexpected virtual home entry %s: %v", name, err)
-			}
-		}
-		for _, name := range sharedHome {
-			assertAgyProfileSymlink(t, filepath.Join(virtual, name), filepath.Join(home, name))
-		}
-		for _, name := range sharedData {
-			assertAgyProfileSymlink(t, filepath.Join(agyProfileData(virtual), name), filepath.Join(agyProfileData(home), name))
-		}
-		for _, name := range private {
-			path := filepath.Join(agyProfileData(virtual), name)
-			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("profile %s inherited private entry %s: %v", id, name, err)
-			}
-			writeAgyProfileFixture(t, path, id)
-		}
-	}
-	for _, id := range []string{"alpha", "beta"} {
-		for _, name := range private {
-			if content, err := os.ReadFile(filepath.Join(agyProfileData(agyProfileHome(home, id)), name)); err != nil || string(content) != id {
-				t.Fatalf("profile %s private entry %s contents = %q, %v", id, name, content, err)
-			}
-		}
-	}
-	if st, err := os.Lstat(filepath.Join(home, ".persona", agyProfileDir, agyProfileRegistry)); err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("registry mode = %v, err = %v", st, err)
-	}
-}
-
-func assertAgyProfileSymlink(t *testing.T, path, want string) {
-	t.Helper()
-	if got, err := os.Readlink(path); err != nil || got != want {
-		t.Errorf("link %s = %q, %v, want %q", path, got, err, want)
-	}
-}
-
-func TestAgyProfilePurgeDoesNotFollowSymlinks(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix symlink semantics")
-	}
-	for _, relative := range []string{".", "home", "home/.gemini", "home/.gemini/antigravity-cli", "home/.gemini/antigravity-cli/cache/nested"} {
-		t.Run(relative, func(t *testing.T) {
-			home, outside := t.TempDir(), t.TempDir()
-			protected := filepath.Join(outside, "must-survive")
-			writeAgyProfileFixture(t, protected, "original")
-			addAgyProfileFixture(t, home, "work")
-			profile := filepath.Dir(agyProfileHome(home, "work"))
-			path := filepath.Join(profile, relative)
-			if err := os.RemoveAll(path); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(outside, path); err != nil {
-				t.Fatal(err)
-			}
-			if err := RemoveAgyProfile(home, "work", true); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := os.Lstat(profile); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("purged profile exists: %v", err)
-			}
-			if got, err := os.ReadFile(protected); err != nil || string(got) != "original" {
-				t.Fatalf("outside sentinel changed: %q, %v", got, err)
-			}
-		})
-	}
-	home, outside := t.TempDir(), t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(home, ".persona")); err != nil {
-		t.Fatal(err)
-	}
-	if err := RemoveAgyProfile(home, "work", true); err == nil {
-		t.Fatal("purge accepted a symlink at the registry root")
 	}
 }
 
@@ -179,7 +44,7 @@ func TestAgyProfileLauncherAndUsage(t *testing.T) {
 	for _, id := range []string{"alpha", "beta"} {
 		addAgyProfileFixture(t, home, id)
 		token := filepath.Join(agyProfileData(agyProfileHome(home, id)), agyProfileToken)
-		writeAgyProfileFixture(t, token, fmt.Sprintf(`{"token":{"refresh_token":"fixture-%s","expiry":"2999-01-01T00:00:00Z"}}`, id))
+		writeAgyProfileFixture(t, token, fmt.Sprintf(`{"id_token_email":"%[1]s@example.com","token":{"refresh_token":"fixture-%[1]s","expiry":"2999-01-01T00:00:00Z"}}`, id))
 	}
 	list := n.withAgyProfileLaunchers(original)
 	if len(list) != 3 || list[1].Name != "agy@alpha" || list[1].Source != "agy-profile" ||
@@ -227,7 +92,7 @@ printf '{"status":"SUCCESS","command":{"name":"usage","data":{"buckets":[{"windo
 	for id, used := range map[string]float64{"alpha": 75, "beta": 25} {
 		key := "agy-profile:" + id
 		sample := found[key]
-		if sample.SourceKey != key || sample.AccountKey == "" || len(sample.Windows) != 1 ||
+		if sample.SourceKey != key || sample.AccountKey != agyAccountKey(id+"@example.com") || sample.AccountLabel != id+"@example.com" || len(sample.Windows) != 1 ||
 			sample.Windows[0].UsedPercent != used || !reflect.DeepEqual(sample.Launchers, []string{"agy@" + id}) {
 			t.Errorf("profile %s sample = %+v", id, sample)
 		}
@@ -326,19 +191,17 @@ func TestAgyProfileWarmWorkersUseIndependentHomes(t *testing.T) {
 		}
 	}
 	pool := fx.node.agyPool()
-	pool.mu.Lock()
-	defer pool.mu.Unlock()
 	seen := map[string]string{}
-	for key, slot := range pool.slots {
-		if slot.worker == nil {
-			t.Fatalf("%s has no warm worker", key.launcherKey)
+	for launcherKey, w := range pool.WorkersByLauncher() {
+		worker := agyWarmWorkerFromMP(w)
+		if worker == nil {
+			t.Fatalf("%s has no warm worker", launcherKey)
 		}
-		worker := slot.worker
-		target, err := os.Readlink(filepath.Join(worker.isoData, agyProfileToken))
-		if err != nil || target != filepath.Join(worker.key.realDataRoot, agyProfileToken) {
-			t.Fatalf("worker %s token link = %q, %v", key.launcherKey, target, err)
+		target, err := os.Readlink(filepath.Join(worker.ISOData(), agyProfileToken))
+		if err != nil || target != filepath.Join(worker.Key().RealDataRoot(), agyProfileToken) {
+			t.Fatalf("worker %s token link = %q, %v", launcherKey, target, err)
 		}
-		seen[key.launcherKey] = worker.isoData
+		seen[launcherKey] = worker.ISOData()
 	}
 	if len(seen) != 2 || seen["agy-profile:alpha"] == "" || seen["agy-profile:beta"] == "" ||
 		seen["agy-profile:alpha"] == seen["agy-profile:beta"] {

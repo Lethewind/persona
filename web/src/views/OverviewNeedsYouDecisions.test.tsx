@@ -159,7 +159,7 @@ describe("OverviewNeedsYouDecisions", () => {
     expect(noCardEl.textContent).toContain("No chat card sent; confirm plan");
   });
 
-  it("falls back to detail review instead of posting accept when ask carries resume_terminal or terminal_option", async () => {
+  it("opens detail review for terminal actions and changes to execution permission", async () => {
     const fetchMock = vi.fn(async () => Response.json({}));
     vi.stubGlobal("fetch", fetchMock);
 
@@ -221,12 +221,21 @@ describe("OverviewNeedsYouDecisions", () => {
       view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 2 },
     };
 
-    act(() => root.render(<OverviewNeedsYouDecisions todos={[terminalResumeOption, resumeLinkOnly, terminalOptionOnly]} />));
+    const execution: Todo = {
+      ...terminalOptionOnly, id: "todo_execution", title: "Review fixes",
+      ask: { outcome: "decide", asked_at: at, verdict: "Begin fixes?", options: [
+        { label: "Start fixes", leads_to: "Local changes only", grants_execute: true,
+          execution_permission: { mode: "auto", source: "agent", allowed_modes: ["auto"] } },
+        { label: "Keep report", leads_to: "" },
+      ] },
+    };
+    act(() => root.render(<OverviewNeedsYouDecisions todos={[terminalResumeOption, resumeLinkOnly, terminalOptionOnly, execution]} />));
 
     for (const [id, hiddenOption] of [
       ["todo_term_opt", "Resume in terminal"],
       ["todo_term_link", "Continue"],
       ["todo_term_label_only", "Open terminal"],
+      ["todo_execution", "Start fixes"],
     ] as const) {
       const card = host.querySelector(`[data-overview-decision="${id}"]`)!;
       expect(card).not.toBeNull();

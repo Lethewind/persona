@@ -41,10 +41,26 @@ struct LiveViewLockScreenPage {
   private displayStatusText(): string {
     const clean = sanitizeLockScreenText(this.state.statusLabel);
     if (clean.text && !this.state.redacted) return clean.text;
-    if (this.state.workingCount === 0 && this.state.pendingCount === 0 && this.state.unreadCount === 0) {
+    if (
+      this.state.workingCount === 0 &&
+      this.state.pendingCount === 0 &&
+      this.state.unreadCount === 0 &&
+      this.state.swarmTotalCount === 0 &&
+      this.state.swarmWorkingCount === 0 &&
+      this.state.meetingPhase === 'none'
+    ) {
       return tr('xy2_lockscreen_all_clear');
     }
     return '';
+  }
+
+  private displayMeetingText(): string {
+    if (this.state.meetingPhase === 'none') return '';
+    const clean = sanitizeLockScreenText(this.state.meetingLabel);
+    if (clean.text && !this.state.redacted) return clean.text;
+    return this.state.meetingPhase === 'live'
+      ? tr('xy2_lockscreen_meeting_live')
+      : tr('xy2_lockscreen_meeting_upcoming');
   }
 
   @Builder countPill(label: string, tint: ResourceColor, bg: ResourceColor) {
@@ -95,9 +111,33 @@ struct LiveViewLockScreenPage {
             this.state.pendingCount > 0 ? Colors.needs : Colors.secondary,
             this.state.pendingCount > 0 ? Colors.needsWash : Colors.control
           )
-        }.margin({ bottom: Tokens.fine })
+        }.margin({ right: this.state.swarmTotalCount > 0 || this.state.swarmWorkingCount > 0 ? Tokens.spaceS : 0, bottom: Tokens.fine })
+        if (this.state.swarmTotalCount > 0 || this.state.swarmWorkingCount > 0) {
+          Column() {
+            this.countPill(
+              tr('xy2_lockscreen_swarm')
+                .replace('{working}', String(this.state.swarmWorkingCount))
+                .replace('{total}', String(Math.max(this.state.swarmTotalCount, this.state.swarmWorkingCount))),
+              Colors.action,
+              Colors.accentWell
+            )
+          }.margin({ bottom: Tokens.fine })
+        }
       }
       .width('100%')
+
+      if (this.displayMeetingText()) {
+        Text(this.displayMeetingText())
+          .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
+          .lineHeight(Tokens.typeLineHeightVp('caption', this.env.fontScale, this.env.isCompactSlab))
+          .fontColor(this.state.meetingPhase === 'live' ? Colors.positive : Colors.action)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+          .id('lockscreen.meeting')
+      }
 
       if (this.displayStatusText()) {
         Text(this.displayStatusText())

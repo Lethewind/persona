@@ -108,19 +108,7 @@ type escalatedCard struct {
 	whyOwner string
 	inApp    bool
 }
-type persistedEscalatedCard struct {
-	Todo     string    `json:"todo,omitempty"`
-	At       time.Time `json:"at"`
-	Explicit bool      `json:"explicit,omitempty"`
-	Level    string    `json:"level,omitempty"`
-	Key      string    `json:"key,omitempty"`
-	WhyOwner string    `json:"why_owner,omitempty"`
-	InApp    bool      `json:"in_app,omitempty"`
-}
-type persistedEscalatedState struct {
-	IDs          map[string]persistedEscalatedCard `json:"ids,omitempty"`
-	Fingerprints map[string]time.Time              `json:"fingerprints,omitempty"`
-}
+type persistedEscalatedState = cardburst.EscalatedSnapshot
 
 // maxDialogChoices is how many of a terminal dialog's choices its text names (the bot's card shows as many buttons).
 const maxDialogChoices = 8
@@ -165,49 +153,33 @@ func (s *Service) ensureEscalatedLoaded(ctx context.Context) {
 	if s.askUp.fingerprints == nil {
 		s.askUp.fingerprints = map[string]time.Time{}
 	}
-	for id, c := range stored.IDs {
-		if now.Sub(c.At) <= escalatedKeep {
-			if _, exists := s.askUp.escalated[id]; !exists {
-				// Persisted entries from earlier builds predate Explicit/InApp and came from ringAsks.
-				explicit := c.Explicit || !c.InApp && (c.Level != "" || c.Key != "" || c.WhyOwner != "" || c.Todo != "")
-				s.askUp.escalated[id] = escalatedCard{todo: c.Todo, at: c.At, explicit: explicit, level: c.Level, key: c.Key, whyOwner: c.WhyOwner, inApp: c.InApp}
-			}
-		}
-	}
-	for fp, at := range stored.Fingerprints {
-		if now.Sub(at) <= escalatedFPKeep {
-			if _, exists := s.askUp.fingerprints[fp]; !exists {
-				s.askUp.fingerprints[fp] = at
-			}
-		}
-	}
+	cardburst.RestoreEscalated(stored, now, escalatedKeep, escalatedFPKeep,
+		func(id string) bool { _, ok := s.askUp.escalated[id]; return ok },
+		func(id, todo string, at time.Time, explicit bool, level, key, whyOwner string, inApp bool) {
+			s.askUp.escalated[id] = escalatedCard{todo: todo, at: at, explicit: explicit, level: level, key: key, whyOwner: whyOwner, inApp: inApp}
+		},
+		func(fp string) bool { _, ok := s.askUp.fingerprints[fp]; return ok },
+		func(fp string, at time.Time) { s.askUp.fingerprints[fp] = at },
+	)
 	s.askUp.loaded = true
 }
 func (s *Service) snapshotEscalatedLocked(now time.Time) persistedEscalatedState {
-	for id, c := range s.askUp.escalated {
-		if now.Sub(c.at) > escalatedKeep {
-			delete(s.askUp.escalated, id)
-		}
-	}
-	for fp, at := range s.askUp.fingerprints {
-		if now.Sub(at) > escalatedFPKeep {
-			delete(s.askUp.fingerprints, fp)
-		}
-	}
-	snap := persistedEscalatedState{}
-	if len(s.askUp.escalated) > 0 {
-		snap.IDs = make(map[string]persistedEscalatedCard, len(s.askUp.escalated))
-		for id, c := range s.askUp.escalated {
-			snap.IDs[id] = persistedEscalatedCard{Todo: c.todo, At: c.at, Explicit: c.explicit, Level: c.level, Key: c.key, WhyOwner: c.whyOwner, InApp: c.inApp}
-		}
-	}
-	if len(s.askUp.fingerprints) > 0 {
-		snap.Fingerprints = make(map[string]time.Time, len(s.askUp.fingerprints))
-		for fp, at := range s.askUp.fingerprints {
-			snap.Fingerprints[fp] = at
-		}
-	}
-	return snap
+	return cardburst.PruneAndSnapshotEscalated(now, escalatedKeep, escalatedFPKeep, len(s.askUp.escalated), len(s.askUp.fingerprints),
+		func(keep func(string, string, time.Time, bool, string, string, string, bool) bool) {
+			for id, c := range s.askUp.escalated {
+				if !keep(id, c.todo, c.at, c.explicit, c.level, c.key, c.whyOwner, c.inApp) {
+					delete(s.askUp.escalated, id)
+				}
+			}
+		},
+		func(keep func(string, time.Time) bool) {
+			for fp, at := range s.askUp.fingerprints {
+				if !keep(fp, at) {
+					delete(s.askUp.fingerprints, fp)
+				}
+			}
+		},
+	)
 }
 func (s *Service) saveEscalatedAsks(ctx context.Context, snap persistedEscalatedState) {
 	st := s.store()
@@ -654,7 +626,7 @@ func (s *Service) signalAsk(todo, to string, ix proto.Interaction, step int) {
 	if !held.IsZero() {
 		ctx := context.Background()
 		text := routedCardRelay(ix, s.inputCardSource(ix, false), held, prompts.RoutedCard{Language: string(s.lang(ctx)), Supervisory: true}).Text
-		s.a2aInTurn.Hold(to, "card:"+ix.ID, time.Now(), inTurnNote{card: ix.ID, at: held, text: text})
+		s.a2aInTurn.Hold(to, "card:"+ix.ID, time.Now(), inTurnNote{Card: ix.ID, At: held, Text: text})
 		s.signalInTurn(ctx, machine, to)
 	}
 	if s.askAlreadyQueued(todo, to) {
@@ -785,8 +757,8 @@ func (s *Service) askTick(now time.Time) {
 	s.fleet.mu.Lock()
 	for id, p := range s.fleet.interactions {
 		r := p.route
-		if r == nil || p.claimed || p.ix.Kind == proto.IxScreen {
-			continue // A terminal question stays with its supervisor until an explicit escalation.
+		if r == nil || p.claimed {
+			continue
 		}
 		if !r.standaloneUntil.IsZero() {
 			if !now.Before(r.standaloneUntil) && now.Before(p.ix.ExpiresAt) {
@@ -797,6 +769,10 @@ func (s *Service) askTick(now time.Time) {
 			continue
 		}
 		if len(r.ladder) == 0 {
+			if p.ix.Kind == proto.IxScreen {
+				// Terminal questions stay with their supervisor until explicit escalation; never hand to user.
+				continue
+			}
 			if s.internalCard(p.ix) {
 				p.route = nil
 				p.ix.Delegating = false
@@ -1013,16 +989,7 @@ type escalation struct {
 	held                 bool
 }
 
-// quietPushWhys are the why_owner values whose escalation still pushes in low-distraction mode: what cannot be undone, what other
-var quietPushWhys = []string{whyIrreversible, whyVisible, whyOnlyOwnerKnow}
-
-// escalateLevel is the push level of an escalation that says why the owner must decide (why_owner) and whether the
-func escalateLevel(why string, p0 bool) string {
-	if p0 || slices.Contains(quietPushWhys, why) {
-		return assistantwire.LevelP0
-	}
-	return assistantwire.LevelP1
-}
+func escalateLevel(why string, p0 bool) string { return cardburst.EscalateLevel(why, p0) }
 
 // askEscalateArgs is what ask_escalate is called with, checked and trimmed (parseAskEscalateArgs).
 type askEscalateArgs struct {
@@ -1286,10 +1253,35 @@ func (s *Service) deliverAttribution(ctx context.Context, ix proto.Interaction, 
 	return sent, err
 }
 
+func (s *Service) planApprovalMode(ix proto.Interaction) string {
+	if ix.Kind != proto.IxPlan {
+		return proto.ModeDefault
+	}
+	s.fleet.mu.Lock()
+	ro, prevMode := s.sessionPlanStateLocked(ix.MachineID, ix.SessionID)
+	s.fleet.mu.Unlock()
+	var livePerm string
+	for _, m := range []string{ix.MachineID, s.canonical(ix.MachineID)} {
+		if sess, ok := s.nodeSession(m, ix.SessionID); ok && m != "" {
+			ro = ro || sess.ReadOnlyReason != ""
+			livePerm = cmp.Or(livePerm, sess.PermissionMode)
+		}
+	}
+	return cardanswer.ResolvePlanMode(ix.PlanThen, prevMode, livePerm, ro)
+}
+func (s *Service) sessionPlanStateLocked(machine, sid string) (bool, string) {
+	for _, m := range []string{machine, s.canonical(machine)} {
+		if cur := s.fleet.prev[m][sid]; m != "" && sid != "" && (cur.ReadOnly || cur.LastNonPlanMode != "") {
+			return cur.ReadOnly, cur.LastNonPlanMode
+		}
+	}
+	return false, ""
+}
+
 // answeredApproval records a supervisor decision; its result reports whether the attribution reached the runtime.
 func (s *Service) answeredApproval(ctx context.Context, todo, self string, ix proto.Interaction, allow bool, reason string) (bool, error) {
 	actor := s.cardAnswerActor(ctx, ix, self)
-	r := cardreceipt.Approval(s.lang(ctx), ix.Kind == proto.IxPlan, actor, allow, reason, autonomy.SanitizeSupervisorApprovalReason(reason))
+	r := cardreceipt.ApprovalForMode(s.lang(ctx), ix.Kind == proto.IxPlan, actor, allow, s.planApprovalMode(ix), reason, autonomy.SanitizeSupervisorApprovalReason(reason))
 	sent, err := s.resolveAttributed(ctx, ix, r, false, allow)
 	if err != nil {
 		return false, err

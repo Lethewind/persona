@@ -2,9 +2,9 @@
 # (docs/server/architecture.md "The assistant root package"). Which counts fail above their line and which are printed
 # only is the test's assistantRootKeys. python3 scripts/ci/lower_baselines.py --only assistant-root lowers the numbers;
 # python3 scripts/test/assistant_root_pending.py fold --write moves a landed allowance into them. Nothing raises them.
-src_files        837
-test_files       1752
-service_fields   280     # the fields declared in type Service
+src_files        832
+test_files       1727
+service_fields   279     # the fields declared in type Service
 service_methods  6462    # every build variant's methods with receiver Service or *Service; printed only
-src_lines        304921  # hard since the platform base and knowledge landed (#22547), from the merge base's count
-test_lines       617687  # hard since #22547; raised once to main's count on 2026-12-09 with the user's approval (#26783, #26830)
+src_lines        298487  # hard since the platform base and knowledge landed (#22547), from the merge base's count
+test_lines       616830  # hard since #22547; raised once to main's count on 2026-12-09 with the user's approval (#26783, #26830)

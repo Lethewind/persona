@@ -1,6 +1,7 @@
 package devices
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -107,6 +108,19 @@ func (m *Machine) writeNotes(n *nodeNotes) {
 		if p == nil {
 			continue
 		}
+		var releaseGate func()
+		if gate := m.d.opts.SideEffectGate; gate != nil {
+			nctx := m.ctx
+			if nctx == nil {
+				nctx = context.Background()
+			}
+			var gerr error
+			releaseGate, gerr = gate.Acquire(nctx, "devices.notify:"+e.event)
+			if gerr != nil {
+				m.d.logf("[%s] dropped hub %s: %v", m.cfg.ID, e.event, gerr)
+				continue
+			}
+		}
 		// While the connection waits to be resumed nothing is written (resume.go): the note is watched again from the
 		// resume, which counts as a write.
 		watch := watchNote(p.LastWrite, p.Lost, func() {
@@ -120,6 +134,9 @@ func (m *Machine) writeNotes(n *nodeNotes) {
 		})
 		_ = p.Notify(e.event, e.params)
 		watch.stop()
+		if releaseGate != nil {
+			releaseGate()
+		}
 	}
 }
 

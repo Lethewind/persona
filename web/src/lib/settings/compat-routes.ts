@@ -5,7 +5,7 @@ import { decodeURIComponentSafe } from "../uri";
 
 export const SETTINGS_CATEGORY_GROUPS = {
   preferences: ["general", "appearance", "interface-layout", "notifications", "shortcuts"],
-  intelligence: ["assistant", "memory", "knowledge", "automation", "safety"],
+  intelligence: ["assistant", "memory", "knowledge", "automation", "safety", "background-ai"],
   capabilities: ["models", "agents", "repositories", "skills", "integrations"],
   system: ["devices", "hub", "labs"],
 } as const;
@@ -81,8 +81,9 @@ const ANCHORED_CATEGORIES = {
   ],
   safety: [
     "default-permissions", "outward-confirmation", "readonly-mode", "approval-mirror-main", "owner-reply-approval",
-    "standing-authorizations", "assistant-write-boundary",
+    "standing-authorizations", "assistant-write-boundary", "coding-agent-permission", "coding-agent-role-permissions", "agent-approval-routing",
   ],
+  "background-ai": [],
   models: [
     "settings-providers", "settings-model-config", "settings-runtimes", "settings-execution-channels",
     "settings-model-groups", "model-profiles", "discovered-tools", "settings-discovered-tools", "execution-channels",

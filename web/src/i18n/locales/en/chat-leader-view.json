@@ -1,18 +1,4 @@
 {
-  "view_aria": "Conversation view filter",
-  "focused": "Focused",
-  "full_log": "Full log",
-  "no_automated": "No automated events",
-  "folded_count_one": "{count} automated event folded",
-  "folded_count_other": "{count} automated events folded",
-  "attention_count_one": "Showing {count} attention event",
-  "attention_count_other": "Showing {count} attention events",
-  "showing_count_one": "Showing {count} automated event",
-  "showing_count_other": "Showing all {count} automated events",
-  "only_folded_hint": "Showing key messages only. Open a summary below or switch to Full log to view automated activity.",
-  "dismiss_bar": "Hide view bar",
-  "show_bar": "Show top view bar",
-  "hide_bar": "Hide top view bar",
   "bg_fold_loading": "Loading background details…",
   "bg_fold_load_failed": "Failed to load background details",
   "bg_fold_load_more": "Load more details"

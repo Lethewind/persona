@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"io"
 	"net"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Node streams through a member (docs/server/mesh.md "Paths via members"): the center's manager reaches a computer a member has in
@@ -36,7 +38,7 @@ const nodeOpenWait = time.Minute
 // openThroughHub opens a stream to the node of machine mid in hub's hub.json, through that hub.
 func (h *Hub) openThroughHub(ctx context.Context, hub, mid string) (*nodePipe, error) {
 	l := h.nextLink(hub)
-	if l == nil || l.transport == nil {
+	if l == nil || l.Transport == nil {
 		return nil, i18n.Err("hub-peer_node.unreachable", i18n.Args{"name": h.hubNameOf(hub)})
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://peer/api/v1/peer/node", nil)
@@ -48,7 +50,7 @@ func (h *Hub) openThroughHub(ctx context.Context, hub, mid string) (*nodePipe, e
 	compat.SetHeader(req.Header, hdrPeerNode, hub+"/"+mid)
 	compat.SetHeader(req.Header, hdrPeerFrom, h.hubID())
 	compat.SetHeader(req.Header, hdrPeerTTL, itoa(meshTTL))
-	client := &http.Client{Transport: l.transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Transport: l.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -72,7 +74,7 @@ func (h *Hub) openThroughHub(ctx context.Context, hub, mid string) (*nodePipe, e
 		return nil, errors.New("the stream through the member is not writable")
 	}
 	var once sync.Once
-	return &nodePipe{r: rwc, w: rwc, close: func() { once.Do(func() { _ = rwc.Close() }) }}, nil
+	return &nodePipe{R: rwc, W: rwc, Close: func() { once.Do(func() { _ = rwc.Close() }) }}, nil
 }
 
 // serveNodeOpen is a member opening a stream to one of its computers for its center: the manager opens it the way
@@ -84,6 +86,10 @@ func (h *Hub) serveNodeOpen(w http.ResponseWriter, r *http.Request, from, mid st
 	}
 	if !h.isMember() || from == "" || from != h.centerID() {
 		writeErr(w, http.StatusForbidden, i18n.Err("hub-peer_node.center_only"))
+		return
+	}
+	if h.isMachineRevoked(wireids.MachineID(mid), "") {
+		writeErrCode(w, http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
 		return
 	}
 	if h.knownEntry(mid) == nil {
@@ -120,20 +126,20 @@ func (h *Hub) serveNodeOpen(w http.ResponseWriter, r *http.Request, from, mid st
 	octx, ocancel := context.WithCancel(context.Background())
 	defer ocancel()
 	nc := websocket.NetConn(octx, taken.conn, websocket.MessageBinary)
-	pipe := &nodePipe{r: nc, w: nc, close: func() { _ = nc.Close() }}
+	pipe := &nodePipe{R: nc, W: nc, Close: func() { _ = nc.Close() }}
 	hj, ok := w.(http.Hijacker)
 	if !ok {
-		pipe.close()
+		pipe.Close()
 		writeErr(w, http.StatusInternalServerError, errors.New("cannot take the connection over"))
 		return
 	}
 	conn, buf, err := hj.Hijack()
 	if err != nil {
-		pipe.close()
+		pipe.Close()
 		return
 	}
 	if _, err := io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+nodeUpgrade+"\r\n\r\n"); err != nil {
-		pipe.close()
+		pipe.Close()
 		conn.Close()
 		return
 	}
@@ -142,30 +148,10 @@ func (h *Hub) serveNodeOpen(w http.ResponseWriter, r *http.Request, from, mid st
 	h.logf("[%s] stream to the node for the center closed", mid)
 }
 
-// nodePipe is a byte stream to a node: the reading and the writing end, and how to end it.
-type nodePipe struct {
-	r     io.Reader
-	w     io.Writer
-	close func()
-}
+// nodePipe is the byte stream shape shared with the federation tunnel core.
+type nodePipe = federation.NodePipe
 
 // joinNode copies between the center's stream and the node until either ends.
 func joinNode(conn net.Conn, buf *bufio.ReadWriter, pipe *nodePipe) {
-	done := make(chan struct{}, 2)
-	go func() {
-		var src io.Reader = conn
-		if buf != nil && buf.Reader.Buffered() > 0 {
-			src = io.MultiReader(io.LimitReader(buf.Reader, int64(buf.Reader.Buffered())), conn)
-		}
-		_, _ = io.Copy(pipe.w, src)
-		done <- struct{}{}
-	}()
-	go func() {
-		_, _ = io.Copy(conn, pipe.r)
-		done <- struct{}{}
-	}()
-	<-done
-	pipe.close()
-	conn.Close()
-	<-done
+	federation.JoinNode(conn, buf, pipe)
 }

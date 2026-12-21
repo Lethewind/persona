@@ -420,6 +420,49 @@ func TestSendAnswersOnceTheTranscriptTookThePrompt(t *testing.T) {
 	}
 }
 
+// After the grace the box is looked at only every submitPoll, but the transcript is still read every graceLook in
+// between (#36087): a line Claude writes just after the grace answers the send soon after, not at the next look.
+func TestSendNoticesATranscriptLineBetweenLooks(t *testing.T) {
+	n, f, home, cwd := guideNode(t, true)
+	withSubmitGrace(t, 300*time.Millisecond)
+	withSubmitWindow(t, 10*time.Second, 3*time.Second)
+	enters := confirmPane(t, f, home, cwd, 0, false)
+	dir := filepath.Join(home, ".claude", "projects", nonAlnum.ReplaceAllString(cwd, "-"))
+	line := promptLine(cwd, "fix the flaky test", 0) + "\n"
+	wrote := make(chan error, 1)
+	f.after(func(c herdrCall) {
+		if c.Method != "agent.prompt" {
+			return
+		}
+		time.AfterFunc(600*time.Millisecond, func() { // after the grace, long before the next look at the box
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				wrote <- err
+				return
+			}
+			file, err := os.OpenFile(filepath.Join(dir, sidA+".jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+			if err == nil {
+				_, err = file.WriteString(line)
+				file.Close()
+			}
+			wrote <- err
+		})
+	})
+	start := time.Now()
+	if _, err := request(t, n, "session.send", map[string]any{"session_id": sidA, "text": "fix the flaky test"}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	took := time.Since(start)
+	if err := <-wrote; err != nil {
+		t.Fatal(err)
+	}
+	if took < 600*time.Millisecond || took > 2*time.Second {
+		t.Fatalf("send answered after %s: want soon after the line at 600 ms, before the next look at 3.3 s", took)
+	}
+	if enters() != 0 {
+		t.Fatalf("Enter pressed %d times for a prompt the box never showed", enters())
+	}
+}
+
 // Text whose escape would end herdr's paste and press the keys after it goes in inert, and the transcript taking the
 // inert text is the send going in: it answers as soon as the transcript has it.
 func TestSendCannotEndItsPaste(t *testing.T) {

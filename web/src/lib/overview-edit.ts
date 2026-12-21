@@ -1,6 +1,7 @@
 // Changing Overview's arrangement (#9745, #10905, lib/overview-cards.ts): what an arrangement writes and the edits
 // Overview's editor makes (views/extensions/OverviewArrange.tsx), in its chunk rather than the first screen's.
-import { arrangeOverview, entryKey, isSection, SECTIONS, type ArrangedItem, type CardSpan, type OverviewEntry } from "./overview-cards";
+import { isSection, SECTIONS, type ArrangedItem, type CardSpan, type OverviewEntry } from "./overview-cards";
+import { arrangeOverview, entryKey } from "./overview-card-more";
 
 /** How many cards and sections an arrangement holds at most (the hub's limit, server/internal/assistant/navigation.go). */
 export const OVERVIEW_MOST = 256;

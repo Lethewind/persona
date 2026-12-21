@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -14,32 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// paseoHello is a runtime running Claude Code and other agents through their SDKs (Paseo, docs/integrations/paseo.md).
-func paseoHello() map[string]any {
-	return map[string]any{"runtime": "paseo", "name": "Paseo", "version": "test",
-		"caps": map[string]any{"start": true, "send": true, "interrupt": true, "rename": true, "close": true}}
-}
-
-const sdkSession = "dddddddd-0000-4000-8000-000000000001"
-
-// freshOffline drops the cached scan of offline transcripts (20 s), so the next list sees the ones a test just wrote.
-func freshOffline() {
-	offlineCache.Lock()
-	offlineCache.at, offlineCache.list = time.Time{}, nil
-	offlineCache.Unlock()
-}
-
-// sdkTranscript writes the Claude transcript of session id in the test home: a prompt and an answer, padded past the
-// size under which a transcript is not listed offline. Returns its path.
-func sdkTranscript(t *testing.T, n *Node, id, answer string) string {
-	t.Helper()
-	t.Cleanup(freshOffline) // the scan is the package's: the next test must not list this test's transcript
-	return writeTranscript(t, n.home, "/w/app", id, time.Now().Add(-time.Minute),
-		`{"type":"user","uuid":"u1","timestamp":"2026-11-04T10:00:00Z","cwd":"/w/app","message":{"role":"user","content":"fix the build"}}`,
-		`{"type":"assistant","uuid":"a1","timestamp":"2026-11-04T10:00:05Z","message":{"role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"`+answer+`"}]}}`,
-		strings.Repeat(" ", 4096))
-}
 
 // runtimeSessionCall drives the real RPC connection, so watch lifetimes are tested against ConnContext rather than a
 // direct handler call's request context.

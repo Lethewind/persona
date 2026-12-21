@@ -1,7 +1,9 @@
 package uiplacementshttp
 
 import (
+	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -316,21 +318,12 @@ func TestHarmonyMenuAdoptionDoesNotReorderExistingTools(t *testing.T) {
 	}
 }
 
-func TestLeaderTimelineIsDefaultHiddenAndOptInPerScope(t *testing.T) {
+func TestLeaderTimelineRetiredFromRecommendationButLegacyOverrideTolerated(t *testing.T) {
 	const (
 		chromeRegion   assistantwire.UIPlacementRegionID = "core/conversation.chrome"
 		leaderTimeline assistantwire.UIPlacementID       = "core/conversation.leader-timeline"
 	)
-	existingEntries := []assistantwire.UIPlacementEntry{
-		web("core/conversation.nav-rail", pinned),
-		web("core/conversation.relation-bar", pinned),
-		web("core/conversation.topics-bar", pinned),
-		web("core/conversation.pinned-anchor-bar", pinned),
-		web("core/conversation.goal-bar", pinned),
-		web("core/conversation.running-status-bar", pinned),
-		web("core/conversation.queue-strip", pinned),
-	}
-	existingNames := []string{
+	liveNames := []string{
 		"core/conversation.nav-rail=pinned",
 		"core/conversation.relation-bar=pinned",
 		"core/conversation.topics-bar=pinned",
@@ -340,62 +333,45 @@ func TestLeaderTimelineIsDefaultHiddenAndOptInPerScope(t *testing.T) {
 		"core/conversation.queue-strip=pinned",
 	}
 
-	// 1. Fresh initialization exposes core/conversation.leader-timeline as hidden on web scopes and unhosted on native scopes.
+	// 1. The graduated leader-timeline leaf is no longer in the fresh recommendation on any scope.
 	fresh := composerFixture(t).get(t, presentationPath)
 	for _, scope := range publicScopes {
-		got := composerEntry(composerBucket(fresh.Effective, scope, chromeRegion), leaderTimeline)
-		want := web(leaderTimeline, hidden)
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("fresh %s: got %+v, want %+v", scope, got, want)
-		}
-		if host, _, device := strings.Cut(scope.String(), ":"); device && host != "web" {
-			if hosted := placementsOn(fresh.Effective, scope, chromeRegion, host); len(hosted) != 0 {
-				t.Errorf("fresh %s (%s): got hosted chrome entries %v, want none", scope, host, hosted)
-			}
+		if got := composerEntry(composerBucket(fresh.Effective, scope, chromeRegion), leaderTimeline); got.ID != "" {
+			t.Errorf("fresh %s still recommends retired leader-timeline: %+v", scope, got)
 		}
 	}
 
-	// 2. Pre-upgrade accepted layout without leader-timeline does not auto-enable or insert it.
-	client := composerFixture(t, assistantwire.UIPlacementBucket{
-		Scope: "global", RegionID: chromeRegion, Entries: existingEntries,
-	})
+	// 2. A historical layout whose frozen baseline JSON still carries the retired leaf is accepted (the
+	// GET below succeeds and the document round-trips). The current-domain projection prunes ids the
+	// catalog no longer knows, so the seven live chrome slots project unchanged for every web scope;
+	// the raw stored document is preserved rather than rewritten on read, so old client data survives.
+	legacyEntries := append([]assistantwire.UIPlacementEntry{
+		web("core/conversation.nav-rail", pinned),
+		web("core/conversation.relation-bar", pinned),
+		web("core/conversation.topics-bar", pinned),
+		web("core/conversation.pinned-anchor-bar", pinned),
+		web("core/conversation.goal-bar", pinned),
+		web("core/conversation.running-status-bar", pinned),
+		web("core/conversation.queue-strip", pinned),
+	}, web(leaderTimeline, pinned))
+	client := composerFixture(t)
+	client.store.SetRaw(settingKey(client.owner), encode(t, assistantwire.UIPlacementLayout{
+		Owner: client.owner, Revision: "first",
+		Baseline:  []assistantwire.UIPlacementBucket{{Scope: "global", RegionID: chromeRegion, Entries: legacyEntries}},
+		Overrides: []assistantwire.UIPlacementBucket{},
+	}))
 	before := client.get(t, presentationPath)
 	for _, scope := range []assistantwire.UIPlacementScope{"web:regular", "web:compact"} {
-		if got := placementsOn(before.Effective, scope, chromeRegion, "web"); !slices.Equal(got, existingNames) {
-			t.Fatalf("upgrade before adoption %s: got %v, want %v", scope, got, existingNames)
+		got := placementsOn(before.Effective, scope, chromeRegion, "web")
+		if !slices.Equal(got, liveNames) {
+			t.Fatalf("legacy layout %s: got %v, want live-only %v", scope, got, liveNames)
 		}
 	}
-
-	// 3. Explicit per-scope adoption + pin enables leader-timeline only on web:regular without touching web:compact or existing entries.
-	target := assistantwire.UIPlacementTarget{Scope: "web:regular", RegionID: chromeRegion, ID: leaderTimeline}
-	adopt := assistantwire.UIPlacementOp{
-		Op:                   "adopt_recommendation",
-		Revision:             before.Layout.Revision,
-		RecommendationDigest: before.Recommendation.Digest,
-		Confirmed:            []assistantwire.UIPlacementConfirmation{{Target: target, Leaf: "binding"}},
+	var raw json.RawMessage
+	if found, err := client.store.Setting(context.Background(), settingKey(client.owner), &raw); err != nil || !found {
+		t.Fatalf("legacy baseline store read: found=%v err=%v", found, err)
 	}
-	pin := assistantwire.UIPlacementOp{Op: "set_visibility", Target: &target, Visibility: pinned}
-	edited := client.patch(t, presentationPath, before.Layout.Revision, http.StatusOK, adopt, pin)
-
-	wantPinned := append(slices.Clone(existingNames), leaderTimeline.String()+"=pinned")
-	for _, path := range []string{presentationPath, legacyPath} {
-		after := client.get(t, path)
-		if got := placementsOn(after.Effective, "web:regular", chromeRegion, "web"); !slices.Equal(got, wantPinned) {
-			t.Errorf("%s web:regular after pin = %v, want %v", path, got, wantPinned)
-		}
-		if got := placementsOn(after.Effective, "web:compact", chromeRegion, "web"); !slices.Equal(got, existingNames) {
-			t.Errorf("%s web:compact after web:regular pin = %v, want %v", path, got, existingNames)
-		}
-	}
-
-	// 4. Setting visibility back to hidden cleanly hides leader-timeline again while preserving all existing entries.
-	hide := assistantwire.UIPlacementOp{Op: "set_visibility", Target: &target, Visibility: hidden}
-	client.patch(t, presentationPath, edited.Revision, http.StatusOK, hide)
-	wantHidden := append(slices.Clone(existingNames), leaderTimeline.String()+"=hidden")
-	for _, path := range []string{presentationPath, legacyPath} {
-		after := client.get(t, path)
-		if got := placementsOn(after.Effective, "web:regular", chromeRegion, "web"); !slices.Equal(got, wantHidden) {
-			t.Errorf("%s web:regular after hide = %v, want %v", path, got, wantHidden)
-		}
+	if !strings.Contains(string(raw), string(leaderTimeline)) {
+		t.Fatalf("stored legacy baseline was rewritten/dropped on read: %s", raw)
 	}
 }

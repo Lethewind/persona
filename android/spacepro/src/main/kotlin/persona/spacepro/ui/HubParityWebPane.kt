@@ -73,7 +73,7 @@ import persona.spacepro.state.SpatialAppController
 import persona.spacepro.state.SpatialUiState
 import persona.spacepro.state.TokenUsageSummary
 
-private enum class HubWebPinState {
+internal enum class HubWebPinState {
     Checking,
     Verified,
     Failed,
@@ -105,6 +105,24 @@ fun hubWebDestinationIconRes(destination: HubWebDestination): Int = when (destin
  * Shared SPKI TLS pin preflight gate used by both [HubParityWebPane] and [RemoteScreenWindow]:
  * blocks public cleartext HTTP origins and verifies SPKI fingerprints before any authenticated WebView loads.
  */
+internal fun resolveInitialPinnedHubTlsState(
+    hubUrl: String,
+    hubFingerprint: String?,
+    systemTrusted: Boolean,
+): Pair<HubWebPinState, String?> {
+    val trimmedUrl = hubUrl.trim()
+    val allowedUrl = HubScreenPage.isAllowedHubUrl(trimmedUrl)
+    if (!allowedUrl) return HubWebPinState.Failed to null
+    val expectedPin = hubFingerprint?.trim()?.takeIf(String::isNotEmpty)
+    val pinForPreflight = if (!systemTrusted && trimmedUrl.startsWith("https://", ignoreCase = true)) {
+        expectedPin
+    } else {
+        null
+    }
+    val initial = if (pinForPreflight != null) HubWebPinState.Checking else HubWebPinState.Verified
+    return initial to pinForPreflight
+}
+
 @Composable
 internal fun PinnedHubTlsGate(
     hubUrl: String,
@@ -117,25 +135,15 @@ internal fun PinnedHubTlsGate(
 ) {
     val palette = LocalSpatialPalette.current
     val allowedUrl = HubScreenPage.isAllowedHubUrl(hubUrl)
-    val expectedPin = hubFingerprint?.takeIf(String::isNotBlank)
-    val pinForPreflight = if (
-        allowedUrl &&
-        !systemTrusted &&
-        hubUrl.startsWith("https://", ignoreCase = true)
-    ) {
-        expectedPin
-    } else {
-        null
-    }
+    val expectedPin = hubFingerprint?.trim()?.takeIf(String::isNotEmpty)
+    val (initialPinState, pinForPreflight) = resolveInitialPinnedHubTlsState(
+        hubUrl = hubUrl,
+        hubFingerprint = hubFingerprint,
+        systemTrusted = systemTrusted,
+    )
 
     var pinState by remember(hubUrl, pinForPreflight, allowedUrl, reloadNonce) {
-        mutableStateOf(
-            when {
-                !allowedUrl -> HubWebPinState.Failed
-                pinForPreflight != null -> HubWebPinState.Checking
-                else -> HubWebPinState.Verified
-            },
-        )
+        mutableStateOf(initialPinState)
     }
 
     LaunchedEffect(hubUrl, pinForPreflight, allowedUrl, reloadNonce) {
@@ -200,15 +208,28 @@ internal class WebViewBootstrapHandoff(
 ) {
     private val consumed = AtomicBoolean(false)
 
-    fun interceptIfMatching(request: WebResourceRequest, allowedHubUrl: String): WebResourceResponse? {
-        if (!request.isForMainFrame || !request.method.equals("GET", ignoreCase = true)) return null
-        val requested = request.url?.toString() ?: return null
-        if (requested != bootstrapUrl) return null
+    internal fun consumeBootstrapHtml(
+        isForMainFrame: Boolean,
+        method: String?,
+        requestedUrl: String?,
+        allowedHubUrl: String,
+    ): String? {
+        if (!isForMainFrame || !method.equals("GET", ignoreCase = true)) return null
+        if (requestedUrl != bootstrapUrl) return null
         if (!HubScreenPage.isSameHubOrigin(bootstrapUrl, allowedHubUrl) ||
             !HubScreenPage.isSameHubOrigin(targetUrl, allowedHubUrl)
         ) return null
         if (!consumed.compareAndSet(false, true)) return null
-        val html = HubWebViewAuth.buildBootstrapHtml(targetUrl, session)
+        return HubWebViewAuth.buildBootstrapHtml(targetUrl, session)
+    }
+
+    fun interceptIfMatching(request: WebResourceRequest, allowedHubUrl: String): WebResourceResponse? {
+        val html = consumeBootstrapHtml(
+            isForMainFrame = request.isForMainFrame,
+            method = request.method,
+            requestedUrl = request.url?.toString(),
+            allowedHubUrl = allowedHubUrl,
+        ) ?: return null
         val headers = mapOf(
             "Cache-Control" to "no-store, no-cache, must-revalidate",
             "Pragma" to "no-cache",

@@ -297,7 +297,55 @@ class TimeoutFollowUpTests(unittest.TestCase):
     def test_no_panic_or_another_command_needs_nothing(self):
         self.assertIsNone(gtp.unfinished(self.PART, "--- FAIL: TestA (0.10s)\nFAIL\tp\t1.0s\n"))
         self.assertIsNone(gtp.unfinished(["go", "test", "-count=1", "./internal/hub"], "panic: test timed out: TestX"))
-        self.assertIsNone(gtp.unfinished(["go", "test", "-run", "^(TestA)$", "./internal/kb"], "panic: test timed out"))
+        self.assertEqual(gtp.unfinished(["go", "test", "-run", "^(TestA|TestB)$", "./internal/kb"],
+                                        "panic: test timed out: TestA ran too long\n"), ["TestB"])
+
+    def test_goroutine_late_t_error_panic_continues_remaining_tests(self):
+        out = "\n".join([
+            '{"Action":"run","Package":"p","Test":"TestA"}',
+            '{"Action":"pass","Package":"p","Test":"TestA","Elapsed":0.1}',
+            '{"Action":"run","Package":"p","Test":"TestB"}',
+            '{"Action":"pass","Package":"p","Test":"TestB","Elapsed":0.1}',
+            '{"Action":"output","Package":"p","Output":"panic: Fail in goroutine after TestB has completed\\n"}',
+            '{"Action":"fail","Package":"p","Elapsed":0.2}',
+        ])
+        self.assertEqual(gtp.unfinished(self.PART, out), ["TestC", "TestD"])
+
+    def test_runtime_panic_inside_test_excludes_panicking_test_and_continues(self):
+        out = "\n".join([
+            '{"Action":"run","Package":"p","Test":"TestA"}',
+            '{"Action":"pass","Package":"p","Test":"TestA","Elapsed":0.1}',
+            '{"Action":"run","Package":"p","Test":"TestB"}',
+            '{"Action":"output","Package":"p","Test":"TestB","Output":"panic: runtime error: invalid memory address\\n"}',
+            '{"Action":"fail","Package":"p","Elapsed":0.2}',
+        ])
+        self.assertEqual(gtp.unfinished(self.PART, out), ["TestC", "TestD"])
+
+    def test_unpartitioned_package_panic_lists_and_reruns_remaining_tests(self):
+        batch = ["go", "test", "-json", "-count=1", "./internal/kb", "./internal/hub"]
+        calls = []
+
+        def run_once(commands):
+            calls.append(commands)
+            if len(calls) == 1:
+                out = "\n".join([
+                    '{"Action":"run","Package":"example/server/internal/kb","Test":"TestOne"}',
+                    '{"Action":"pass","Package":"example/server/internal/kb","Test":"TestOne","Elapsed":0.1}',
+                    '{"Action":"run","Package":"example/server/internal/kb","Test":"TestTwo"}',
+                    '{"Action":"output","Package":"example/server/internal/kb","Test":"TestTwo","Output":"panic: boom\\n"}',
+                    '{"Action":"fail","Package":"example/server/internal/kb","Elapsed":0.2}',
+                    '{"Action":"pass","Package":"example/server/internal/hub","Elapsed":0.1}',
+                ])
+                return 1, [out]
+            return 0, ['{"Action":"pass","Package":"example/server/internal/kb","Test":"TestThree","Elapsed":0.1}\n']
+
+        listed = mock.Mock(return_value=["TestOne", "TestTwo", "TestThree"])
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            status = gtp.run([batch], run_once=run_once, list_pkg_tests=listed)
+        self.assertNotEqual(status, 0)
+        listed.assert_called_once_with(batch, "example/server/internal/kb")
+        self.assertEqual(calls[1], [["go", "test", "-json", "-count=1", "-run", "^(TestThree)$", "example/server/internal/kb"]])
+        self.assertIn("running their 1 test(s) that never ran", out.getvalue())
 
     def test_a_cut_partition_runs_once_more_with_only_its_unrun_tests_and_stays_failed(self):
         calls = []

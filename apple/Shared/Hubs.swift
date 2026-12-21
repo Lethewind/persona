@@ -15,23 +15,27 @@ nonisolated struct MeshHub: Codable, Hashable, Sendable {
     var endpoints: [String]?
     var tlsPort: Int?
     var fp: String?
+    var fpNext: String?
     /// The group's center (docs/archive/operations/plan-hub-center.md 5): the hub that serves the apps; the others pass requests on to it.
     /// nil from hubs before the single center.
     var center: Bool?
 
     enum CodingKeys: String, CodingKey {
         case name, online, endpoints, fp, center
-        case hubID = "hub_id", isSelf = "self", tlsPort = "tls_port"
+        case hubID = "hub_id", isSelf = "self", tlsPort = "tls_port", fpNext = "fp_next"
     }
 
     init(hubID: String, name: String? = nil, online: Bool? = nil, isSelf: Bool? = nil, endpoints: [String]? = nil,
-         center: Bool? = nil) {
+         center: Bool? = nil, tlsPort: Int? = nil, fp: String? = nil, fpNext: String? = nil) {
         self.hubID = hubID
         self.name = name
         self.online = online
         self.isSelf = isSelf
         self.endpoints = endpoints
         self.center = center
+        self.tlsPort = tlsPort
+        self.fp = fp
+        self.fpNext = fpNext
     }
 
     init(from decoder: Decoder) throws {
@@ -43,6 +47,7 @@ nonisolated struct MeshHub: Codable, Hashable, Sendable {
         endpoints = try? c.decodeIfPresent([String].self, forKey: .endpoints)
         tlsPort = try? c.decodeIfPresent(Int.self, forKey: .tlsPort)
         fp = try? c.decodeIfPresent(String.self, forKey: .fp)
+        fpNext = try? c.decodeIfPresent(String.self, forKey: .fpNext)
         center = try? c.decodeIfPresent(Bool.self, forKey: .center)
     }
 }
@@ -71,6 +76,8 @@ nonisolated struct HubHello: Hashable, Sendable {
     /// True when the authenticated socket credential is read-only (`wsHello.read_only`); defaults false on older hubs.
     var readOnly: Bool = false
     var uiPlacementsOwner: UIPlacementOwnerRef?
+    var fp: String? = nil
+    var fpNext: String? = nil
 }
 
 /// One hub this device paired with: its address, this device's credential there, and what the app learned about it.
@@ -139,7 +146,7 @@ nonisolated struct PairedHub: Codable, Hashable, Sendable, Identifiable {
     /// credential and only its own Cloudflare Access token.
     var configs: [ServerConfig] {
         [config] + (addresses ?? []).map {
-            ServerConfig(url: $0.url, token: config.token, access: $0.access, spkiPin: $0.spkiPin)
+            ServerConfig(url: $0.url, token: config.token, access: $0.access, spkiPin: $0.spkiPin, spkiPinNext: $0.spkiPinNext)
         }
     }
 
@@ -151,15 +158,48 @@ nonisolated struct PairedHub: Codable, Hashable, Sendable, Identifiable {
         for var address in addresses ?? [] where seen.insert(HubAddressInput.key(address.url)).inserted {
             if let candidate = direct.first(where: { HubAddressInput.key($0.url) == HubAddressInput.key(address.url) }) {
                 address.access = address.access ?? candidate.access
-                address.spkiPin = candidate.spkiPin ?? address.spkiPin
+                if let pin = candidate.spkiPin {
+                    address.spkiPin = pin
+                    address.spkiPinNext = candidate.spkiPinNext
+                }
             }
             merged.append(address)
         }
         for candidate in direct where seen.insert(HubAddressInput.key(candidate.url)).inserted {
-            merged.append(HubAddress(url: HubAddressInput.normalized(candidate.url), access: candidate.access, spkiPin: candidate.spkiPin))
+            merged.append(HubAddress(url: HubAddressInput.normalized(candidate.url), access: candidate.access,
+                                     spkiPin: candidate.spkiPin, spkiPinNext: candidate.spkiPinNext))
         }
         addresses = merged.isEmpty ? nil : merged
         automaticAddresses = !merged.isEmpty && mayUseAutomaticOrder ? true : nil
+    }
+
+    /// Applies an authenticated `wsHello` SPKI rotation announcement across every pinned endpoint of this hub.
+    mutating func applyPinRotation(fp: String?, fpNext: String?) {
+        if let current = config.spkiPinSet {
+            let rotated = current.applyingAnnouncement(fp: fp, fpNext: fpNext)
+            if rotated != current {
+                config.spkiPin = HubTLSPin(rotated.primary)
+                config.spkiPinNext = rotated.next.map(HubTLSPin.init)
+                if var w = watch, CloudflareAccess.sameOrigin(w.url, config.url) {
+                    w.spkiPin = config.spkiPin
+                    w.spkiPinNext = config.spkiPinNext
+                    watch = w
+                }
+            }
+        }
+        guard var list = addresses else { return }
+        var changed = false
+        for idx in list.indices {
+            guard let primary = list[idx].spkiPin else { continue }
+            let current = SPKIPinSet(primary: primary.spki, next: list[idx].spkiPinNext?.spki)
+            let rotated = current.applyingAnnouncement(fp: fp, fpNext: fpNext)
+            if rotated != current {
+                list[idx].spkiPin = HubTLSPin(rotated.primary)
+                list[idx].spkiPinNext = rotated.next.map(HubTLSPin.init)
+                changed = true
+            }
+        }
+        if changed { addresses = list }
     }
 }
 
@@ -168,6 +208,7 @@ nonisolated struct HubAddress: Codable, Hashable, Sendable {
     var url: URL
     var access: HubAccess?
     var spkiPin: HubTLSPin? = nil
+    var spkiPinNext: HubTLSPin? = nil
 }
 
 /// What Settings › hub › Addresses makes of the text typed (docs/operations/network.md "Client-added candidates"). Text
@@ -261,7 +302,10 @@ nonisolated struct HubRegistry: Codable, Hashable, Sendable {
             // The hub's Cloudflare Access token as it is now (set or cleared since the watch's token was issued), for the
             // same hub's address only.
             w.access = CloudflareAccess.sameOrigin(w.url, hub.config.url) ? hub.config.access : nil
-            if CloudflareAccess.sameOrigin(w.url, hub.config.url) { w.spkiPin = hub.config.spkiPin }
+            if CloudflareAccess.sameOrigin(w.url, hub.config.url) {
+                w.spkiPin = hub.config.spkiPin
+                w.spkiPinNext = hub.config.spkiPinNext
+            }
             configs[g] = w
         }
         return (configs, missing)
@@ -377,7 +421,9 @@ nonisolated struct PairingLink: Hashable, Sendable {
     /// Member hub relay addresses (`via=`), validated (`https` only; loopback `http` in DEBUG), deduplicated, and capped.
     var via: [URL] = []
     private var fingerprint: HubTLSPin?
+    private var fingerprintNext: HubTLSPin?
     private var tlsPort: Int?
+    private var viaPins: [URL: SPKIPinSet] = [:]
 
     /// True only when the link carries both a target `hub` id and at least one accepted `via` member address.
     var usesViaPairing: Bool {
@@ -419,29 +465,46 @@ nonisolated struct PairingLink: Hashable, Sendable {
             alt.append(HubAddressInput.normalized(candidate))
         }
 
+        let rawVia = items.filter { $0.name == "via" }.map { $0.value ?? "" }
+        let rawViaFP = items.filter { $0.name == "via_fp" }.map { $0.value ?? "" }
+        let rawViaFPNext = items.filter { $0.name == "via_fp_next" }.map { $0.value ?? "" }
         var via: [URL] = []
-        for item in items where item.name == "via" {
+        var viaPins: [URL: SPKIPinSet] = [:]
+        for (index, raw) in rawVia.enumerated() {
             if via.count >= Self.maxViaCandidates { break }
-            guard let raw = item.value,
-                  let candidate = HubAddressInput.validURL(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+            guard let candidate = HubAddressInput.validURL(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
                   Self.allowsCandidate(candidate, allowLANHTTP: false, allowDebugLoopbackHTTP: allowDebugLoopbackHTTP),
                   let key = Self.dedupeKey(candidate),
                   seen.insert(key).inserted
             else { continue }
-            via.append(HubAddressInput.normalized(candidate))
+            let normalized = HubAddressInput.normalized(candidate)
+            via.append(normalized)
+            if normalized.scheme?.lowercased() == "https",
+               index < rawViaFP.count,
+               let primary = SPKIPin(base64URL: rawViaFP[index]) {
+                let next = index < rawViaFPNext.count ? SPKIPin(base64URL: rawViaFPNext[index]) : nil
+                viaPins[normalized] = SPKIPinSet(primary: primary, next: next)
+            }
         }
 
         self.config = config
         self.hubID = hubID
         self.alt = alt
         self.via = via
-        fingerprint = items.first(where: { $0.name == "fp" })?.value.flatMap(HubTLSPin.init)
+        self.viaPins = viaPins
+        let fp = items.first(where: { $0.name == "fp" })?.value.flatMap(HubTLSPin.init)
+        let fpNext = items.first(where: { $0.name == "fp_next" })?.value.flatMap(HubTLSPin.init)
+        fingerprint = fp
+        fingerprintNext = (fp != nil && fpNext != fp) ? fpNext : nil
         tlsPort = items.first(where: { $0.name == "tls" })?.value.flatMap(Int.init).flatMap { (1...65535).contains($0) ? $0 : nil }
     }
 
-    private var pairingPrimary: ServerConfig {
+    var pairingPrimary: ServerConfig {
         var primary = config
-        primary.spkiPin = pin(for: primary.url) ?? primary.spkiPin
+        if let pin = pinSet(for: primary.url, isPrimary: true) {
+            primary.spkiPin = HubTLSPin(pin.primary)
+            primary.spkiPinNext = pin.next.map(HubTLSPin.init)
+        }
         return primary
     }
 
@@ -453,12 +516,18 @@ nonisolated struct PairingLink: Hashable, Sendable {
         ]
         for (i, u) in alt.enumerated() {
             let access = CloudflareAccess.sameOrigin(u, config.url) ? config.access : nil
-            out.append(HubRoute.Candidate(config: ServerConfig(url: u, token: config.token, access: access, spkiPin: pin(for: u)),
+            let pins = pinSet(for: u, isPrimary: false)
+            out.append(HubRoute.Candidate(config: ServerConfig(url: u, token: config.token, access: access,
+                                                               spkiPin: pins.map { HubTLSPin($0.primary) },
+                                                               spkiPinNext: pins?.next.map(HubTLSPin.init)),
                                           hub: nil, center: true, address: i + 1, hubID: hubID, allowCenter: usesViaPairing))
         }
         for u in usesViaPairing ? via : [] {
             let access = CloudflareAccess.sameOrigin(u, config.url) ? config.access : nil
-            out.append(HubRoute.Candidate(config: ServerConfig(url: u, token: config.token, access: access),
+            let pins = viaPins[u]
+            out.append(HubRoute.Candidate(config: ServerConfig(url: u, token: config.token, access: access,
+                                                               spkiPin: pins.map { HubTLSPin($0.primary) },
+                                                               spkiPinNext: pins?.next.map(HubTLSPin.init)),
                                           hub: nil, center: false, address: 0, hubID: hubID, allowCenter: true))
         }
         return out
@@ -474,11 +543,11 @@ nonisolated struct PairingLink: Hashable, Sendable {
         return (scheme == "https" || allowLANHTTP) && HubAddressScope.allowsAddedAddress(url)
     }
 
-    /// The hub's own listener uses `fp`. Reverse proxies and members with their own TLS use system trust.
-    private func pin(for url: URL) -> HubTLSPin? {
-        guard url.scheme?.lowercased() == "https",
-              HubAddressScope.isIPLiteral(url) || (url.port ?? 443) == tlsPort else { return nil }
-        return fingerprint
+    /// The hub's own listener uses `fp` / `fp_next`. Reverse proxies and unpinned members use system trust.
+    private func pinSet(for url: URL, isPrimary: Bool) -> SPKIPinSet? {
+        guard let fingerprint,
+              HubTLSPin.applies(to: url, tlsPort: tlsPort, fallbackWhenNoPort: isPrimary && !usesMultiAddressPairing) else { return nil }
+        return SPKIPinSet(primary: fingerprint.spki, next: fingerprintNext?.spki)
     }
 }
 
@@ -545,11 +614,16 @@ nonisolated enum HubRoute {
         let paired = Set(members.compactMap(\.hubID))
         for h in members {
             for m in h.mesh ?? [] where !paired.contains(m.hubID) && m.online != false {
+                let memberPin = m.fp.flatMap(HubTLSPin.init)
+                let memberPinNext = memberPin != nil ? m.fpNext.flatMap(HubTLSPin.init) : nil
                 for e in m.endpoints ?? [] {
                     guard let url = URL(string: e), url.scheme == "http" || url.scheme == "https" else { continue }
                     let via = m.hubID == "via-" + key(url)
-                    add(Candidate(config: ServerConfig(url: url, token: primary.config.token), hub: nil,
-                                  center: m.hubID == center, hubID: via ? center : m.hubID, allowCenter: via))
+                    let usePin = memberPin != nil && HubTLSPin.applies(to: url, tlsPort: m.tlsPort)
+                    add(Candidate(config: ServerConfig(url: url, token: primary.config.token,
+                                                       spkiPin: usePin ? memberPin : nil,
+                                                       spkiPinNext: usePin ? memberPinNext : nil),
+                                  hub: nil, center: m.hubID == center, hubID: via ? center : m.hubID, allowCenter: via))
                 }
             }
         }
@@ -885,7 +959,8 @@ nonisolated enum HubRoute {
     /// Ensures the paired center (`center: true`) and the member address used to reach it are present in `PairedHub.mesh`
     /// so cold start and routing reuse the existing mesh candidate storage without adding a separate store (#19592).
     static func meshWithMember(_ mesh: [MeshHub]?, centerID: String, centerName: String?,
-                               memberID: String?, memberName: String?, memberURL: URL) -> [MeshHub] {
+                               memberID: String?, memberName: String?, memberURL: URL,
+                               memberTLSPort: Int? = nil, memberFP: String? = nil, memberFPNext: String? = nil) -> [MeshHub] {
         var out = mesh ?? []
         if let ci = out.firstIndex(where: { $0.hubID == centerID }) {
             if out[ci].center != true { out[ci].center = true }
@@ -899,6 +974,10 @@ nonisolated enum HubRoute {
             m.hubID != centerID && m.endpoints?.contains { URL(string: $0).map(key) == targetKey } == true
         }) {
             if out[existing].online == false { out[existing].online = true }
+            if out[existing].tlsPort == nil { out[existing].tlsPort = memberTLSPort }
+            let hadFP = out[existing].fp
+            if hadFP == nil { out[existing].fp = memberFP }
+            if out[existing].fpNext == nil, hadFP == nil || hadFP == memberFP { out[existing].fpNext = memberFPNext }
             return out
         }
         let cleanMemberID = memberID?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -909,10 +988,15 @@ nonisolated enum HubRoute {
             out[mi].endpoints = endpoints
             if out[mi].online == false { out[mi].online = true }
             if out[mi].name == nil, let memberName, !memberName.isEmpty { out[mi].name = memberName }
+            if out[mi].tlsPort == nil { out[mi].tlsPort = memberTLSPort }
+            let hadFP = out[mi].fp
+            if hadFP == nil { out[mi].fp = memberFP }
+            if out[mi].fpNext == nil, hadFP == nil || hadFP == memberFP { out[mi].fpNext = memberFPNext }
             return out
         }
         out.append(MeshHub(hubID: usableMemberID ?? ("via-" + targetKey), name: memberName, online: true,
-                           endpoints: [memberURLString], center: false))
+                           endpoints: [memberURLString], center: false,
+                           tlsPort: memberTLSPort, fp: memberFP, fpNext: memberFPNext))
         return out
     }
 

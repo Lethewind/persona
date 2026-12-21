@@ -3,10 +3,10 @@
 import { api } from "./api";
 import { MANAGER_HEADER } from "./manager-choice";
 import { apiTaskTwin } from "./task-twin";
-import type { RolePipelineSeatState, RolePipelineState } from "./task-core-wire";
-export type { RolePipelineSeatState, RolePipelineState };
+import type { RolePipelineSeatState, RolePipelineStageKind, RolePipelineState } from "./task-core-wire";
+export type { RolePipelineSeatState, RolePipelineStageKind, RolePipelineState };
 
-export type RoleStageKind = "investigate" | "design" | "implement" | "verify" | "review" | "custom";
+export type RoleStageKind = RolePipelineStageKind;
 
 export interface RoleStageContract {
   commit?: boolean;

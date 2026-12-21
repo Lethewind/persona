@@ -35,7 +35,7 @@ func (s *Service) releasedCard(ix proto.Interaction) bool {
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	p := s.fleet.interactions[ix.ID]
-	return ix.Kind == proto.IxPermission && p != nil && p.prepared != nil && (p.prepared.waiting || p.prepared.terminal)
+	return ix.Kind == proto.IxPermission && p != nil && p.prepared != nil && (p.prepared.Waiting || p.prepared.Terminal)
 }
 
 // pendingIDs maps each waiting card's ID to its occurrence timestamp (nil when the hub could not be asked).

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -14,21 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// paseoEngineHello is the Paseo runtime with a launcher per provider, the phone's modes and session takeovers.
-func paseoEngineHello() map[string]any {
-	h := paseoHello()
-	h["caps"] = map[string]any{"start": true, "send": true, "interrupt": true, "rename": true, "close": true, "modes": true, "resume": true}
-	h["launchers"] = []map[string]any{
-		{"name": "paseo-claude", "agent": "claude", "model": "Opus 5.5", "models": []map[string]any{
-			{"id": "claude-opus-5-5", "name": "Opus 5.5", "default": true, "efforts": []string{"low", "high", "max", "turbo"}},
-			{"id": "", "name": "no id"}}},
-		{"name": "paseo-codex", "agent": "paseo", "model": "GPT"},
-		{"name": "bad name!", "agent": "claude"},
-		{"name": "paseo-claude", "agent": "claude"},
-	}
-	return h
-}
 
 // A runtime running several agents offers a launcher for each, with its agent and models; what the form chose with
 // one reaches the runtime when the session starts; runtime.launchers replaces them.

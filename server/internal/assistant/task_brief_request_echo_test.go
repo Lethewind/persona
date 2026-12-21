@@ -11,14 +11,22 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 )
 
 func TestRequestEchoIsNotAnExtraAcceptanceCriterion(t *testing.T) {
 	request := "Use the research agent; wait for my approval before closing."
 	original := Todo{Supervision: &Supervision{DoneWhen: []string{"Report opens", request}, Reviews: []TaskReview{{Checks: []ReviewCheck{{Criterion: request}, {Criterion: "Report opens", Met: true}}}}}}
+	original.Supervision.Criteria = db.AlignTodoCriteria(original.Supervision.DoneWhen, nil)
 	before, _ := json.Marshal(original)
 	brief := TaskBrief{briefRecord: briefRecord{Request: &BriefRequest{Text: request}}, Criteria: []string{"Report opens"}}
-	got := withoutRequestEcho(original, brief)
+	view := formatOwnedTodo(copyTodoLocked(&original))
+	view.Supervision.State = reviewPending
+	view.Supervision.Criteria[0].State = "met"
+	if &view.Supervision.Reviews[0] != &original.Supervision.Reviews[0] {
+		t.Fatal("read copied immutable reviews")
+	}
+	got := withoutRequestEcho(view, brief)
 	if len(got.Supervision.DoneWhen) != 1 || len(got.Supervision.Reviews[0].Checks) != 1 {
 		t.Fatalf("request rendered as criterion: %+v", got.Supervision)
 	}

@@ -58,7 +58,7 @@ func (k ArtifactKind) Valid() bool {
 	return false
 }
 
-// BuiltPoint is one kept minutes point after citation resolution and deduplication.
+// BuiltPoint is one kept point or decision after citation resolution and deduplication.
 type BuiltPoint struct {
 	Text     string
 	At       float64
@@ -67,7 +67,7 @@ type BuiltPoint struct {
 	Who      string
 }
 
-// BuiltItem is one kept decision or open question.
+// BuiltItem is one kept open question.
 type BuiltItem struct {
 	Text     string
 	At       float64
@@ -124,7 +124,7 @@ type Minutes struct {
 	Where              string
 	Attendees          []string
 	Points             []BuiltPoint
-	Decisions          []BuiltItem
+	Decisions          []BuiltPoint
 	Actions            []BuiltAction
 	Open               []BuiltItem
 	Overview           *Overview

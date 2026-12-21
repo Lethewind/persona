@@ -242,5 +242,29 @@
         }
       }
     }
+    ,
+    {
+      "name": "committed scalar write receipt carries the closed priority and v2 scalars (#34745)",
+      "schema": "task-core",
+      "expected": {
+        "definition": "TaskWritten",
+        "value": {
+          "id": "task-written-1",
+          "manager": "assistant",
+          "title": "Write the migration",
+          "notes": "Notes body",
+          "created_at": "2026-01-01T00:00:00Z",
+          "updated_at": "2026-01-02T00:00:00Z",
+          "done_at": "2026-01-03T00:00:00Z",
+          "reopened_at": "2026-01-04T00:00:00Z",
+          "seen_at": "2026-01-05T00:00:00Z",
+          "cancelled_at": "2026-01-06T00:00:00Z",
+          "due_at": "2026-02-01T00:00:00Z",
+          "project": "proj-x",
+          "priority": "high",
+          "quiet": true
+        }
+      }
+    }
   ]
 }

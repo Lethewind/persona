@@ -169,7 +169,7 @@
   "folded_chats": "已收起的对话：{list}",
   "unread_messages_count": "{count} 条未读消息",
   "inbox_badge_title": "收件箱有 {count} 条未读事项；任务验收请到主对话的「待验收」中查看",
-  "home_badge_title": "有 {count} 个 Agent 需要你处理",
+  "home_badge_title": "有 {count} 件事等你处理",
   "todos_badge_title": "有 {count} 个待办需要你处理",
   "tasks_badge_title": "有 {count} 个任务需要你处理",
   "list_menu": "Agent 列表选项",
@@ -272,5 +272,6 @@
   "open_todo": "查看待办",
   "locate_hidden_by_filter": "当前对话已被侧栏筛选隐藏",
   "conversation_menu": "Persona 对话选项",
-  "open_backing_todo": "打开待办：{title}"
+  "open_backing_todo": "打开待办：{title}",
+  "derived_open": "打开派生对话与任务（{count}）"
 }

@@ -1,6 +1,6 @@
 package node
 
-import "github.com/nwverse/persona/server/internal/proto"
+import "github.com/nwverse/persona/server/internal/agentexec/modelswitch"
 
 // mergeModelFallback uses the existing incremental scan: a session-scoped fallback can be far before the quick
 // tail, including on the first read after a node restart. A pending scan leaves the tail's evidence alone.
@@ -11,33 +11,35 @@ func (n *Node) mergeModelFallback(path string, m *quickMeta) {
 	}
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
-	if sc.pending || sc.off > m.size {
-		// The file may grow between the tail read and the scan; a later turn cannot explain this snapshot's error.
+	var fallbackModel string
+	if r := sc.meta.ModelFallback; r != nil {
+		fallbackModel = r.FallbackModel
+	}
+	view, apply := modelswitch.MergeFallback(modelswitch.QuickMetaView{
+		Size:          m.size,
+		ModelFallback: m.modelFallback,
+		Model:         m.model,
+		TurnErrText:   m.turnErr.text,
+		TurnErrCode:   m.turnErr.code,
+		TurnErrKind:   m.turnErr.kind,
+		Rewound:       m.rewound,
+	}, modelswitch.FallbackScanView{
+		Pending: sc.pending,
+		Off:     sc.off,
+		Meta: modelswitch.FallbackScanMeta{
+			ModelFallback: sc.meta.ModelFallback,
+			FallbackModel: fallbackModel,
+			TurnError:     sc.meta.TurnError,
+			TurnErrorCode: sc.meta.TurnErrorCode,
+		},
+	})
+	if !apply {
 		return
 	}
-	m.modelFallback = nil
-	if r := sc.meta.ModelFallback; r != nil {
-		copy := *r
-		m.modelFallback = &copy
-		m.model = r.FallbackModel
-	}
-	// Only the latest failed turn has a code. Never revive an error cleared by a new prompt or a successful reply.
+	m.modelFallback = view.ModelFallback
+	m.model = view.Model
 	if m.turnErr.text != "" {
-		// Preserve a rewound tail's upstream-unavailable code (sc.meta does not apply terminal rewinds), while still
-		// promoting from sc.meta when no rewind happened (for example when a large request blob pushed the previous
-		// failed turn before quickTail) and clearing any stale refusal-fallback code.
-		keepUpstream := m.turnErr.code == proto.TurnErrorUpstreamUnavailable
-		m.turnErr.code = ""
-		if m.turnErr.text == sc.meta.TurnError {
-			if sc.meta.TurnErrorCode == proto.TurnErrorModelFallbackUnavailable || len(m.rewound) == 0 {
-				m.turnErr.code = sc.meta.TurnErrorCode
-			}
-		}
-		if m.turnErr.code == "" && keepUpstream {
-			m.turnErr.code = proto.TurnErrorUpstreamUnavailable
-		}
-		if m.turnErr.code == proto.TurnErrorModelFallbackUnavailable {
-			m.turnErr.kind = proto.TurnErrorUser
-		}
+		m.turnErr.code = view.TurnErrCode
+		m.turnErr.kind = view.TurnErrKind
 	}
 }

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { initI18n } from "../i18n";
 import { evidenceAuthorLabel } from "./evidence-author";
-import { acceptanceStands, checkCount, checklist, latestReview, parkedLine, progressLine, reportLine, reportText, reviewBadge, reviewState, reviewVerdictLabel, type Supervision } from "./supervision";
+import { acceptanceStands, latestReview, reviewState, type Supervision } from "./supervision";
+import { checkCount, checklist, parkedLine, progressLine, reportLine, reportText, reviewBadge, reviewVerdictLabel } from "./supervision-more";
 import { makeSessionLookup, todoStatusLabel, type Todo } from "./todos";
 import type { Session } from "./types";
 

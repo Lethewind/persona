@@ -1222,6 +1222,15 @@ on upgrade; existing shared structured-question components and explicit decision
 - **A switch that mirrors another device** (#4741, the Recordings page's Today, `RecordingDayTodaySection`): the All-Day Recording switch is a `SettingsSwitchRow` whose value is the Apple Watch's reported state (on while it records or is paused, `RecordingDayWatchState.isOn`; off when it is off or stopped by itself, from low battery or storage, a failed write, an audio reset or the app ending, though a stopped day still continues with a tap on the watch and its line says "Stopped — tap Continue on your Apple Watch"), never the tap alone. Flipping it sends the watch a command. Until the watch's state answers it, for at most 2 minutes, the switch holds the asked value and its line says the command is on its way ("Tap Start on your Apple Watch to begin", "Stopping on your Apple Watch…"); after that the switch shows the watch's state again and the line says "Your Apple Watch hasn't answered. Open Persona on it." for 10 more minutes (`RecordingDayStatus.line`, `RecordingDaySwitch`). The line under the title always says where the action happens ("Paused — tap Continue on your Apple Watch"). Turning it on before the user agreed opens the consent sheet (3.6) instead, and the start goes once they agree. Why: the phone can't open the watch's microphone; a switch that flipped on the tap would claim a recording that hasn't started.
 - **Recap pages reuse the minutes' layout** (#4741, a recorded day's page, `RecordingDayView`): a compact header, then the recap drawn as a meeting's minutes are (`RecordingMinutesSections`, `docs/apple/recording.md` "Minutes"), then one last section: a **Transcript** link to the day's transcript on its own page (`RecordingDayTranscriptView`, by the hour), with the actions under it (**Erase Last 10 Minutes** on today's day while it is open, **Delete Recording**). A meeting's page instead shows its transcript inline, in a section of its own above its actions. The recap: summary with Copy and Share; the timeline as sections named for the time of day (Morning, Afternoon, Evening) with a meeting entry marked by `Theme.Icon.meetingMark` and its name; points and suggested to-dos as the minutes' items (a mark, the words, `RecordingMinutes.byline`, a time chip: `Chip` `.tint(Theme.accent)`, compact, with a 44 pt hit area, opening the transcript at that line and lighting it for 2 s). Before it exists the section says what it waits for, "Writing the recap…" with a spinner, or the failure with Retry, as minutes do. Suggested to-dos are read-only here, with a footer saying they are confirmed on the web.
 - Web rows: 32 px desktop, 44 px touch. Android rows: min 56 dp.
+- **Renaming a web sidebar row in place** (#36309): a double-click with a mouse or trackpad on the title of a Persona
+  chat's or an Agent's row turns the title into the web chat top bar's in-place field, with the whole title selected.
+  It takes the existing inline-name look (`rounded-control`, `bg-inset`, `shadow-hairline`, `text-meta`), is as wide
+  as the title's room, and is 24 px high, drawn over the row's padding so the 32 px row keeps its height. Enter or
+  leaving the field saves, as in the top bar (and Finder or Figma); Esc leaves without saving. An empty or unchanged
+  title saves nothing, and a failed save puts the old title back with the error. The first click of the double-click
+  opens the row as a single click does, so a single click never waits to see whether a second follows; the second
+  opens nothing. Only rows whose menu offers Rename and that show the title the rename writes; touch screens and the
+  keyboard keep the menu's **Rename…**.
 - **Directions and pinned chats** (#31269): people can keep a chat handy without asking it to supervise work.
   After Main, show **Directions**, then **Pinned** in the manager's pin order, before tag groups, Waiting for you
   and Recent where present. Omit empty Directions and Pinned sections. Show a chat once per navigation list;
@@ -1830,7 +1839,8 @@ Android's `JMenu` takes a choice list in groups: an action can open a group with
   visit). Tabs the user opens and closes (the side panel's side questions, #25791) pass `onClose`: a 20 px × in
   `--ink-3` after each tab's words, outside the tab so the row stays one keyboard stop; Delete closes the focused tab
   and the tab the page chooses next takes the focus. The chosen tab's bar runs under its ×, and its words (a title)
-  are cut at 12 rem, the whole title on hover.
+  are cut at 12 rem, the whole title on hover. A control that adds a tab (the right-hand workspace's +, #35847) is
+  `after`: right after the last tab, outside the tab list and its own keyboard stop, kept in view while the tabs scroll.
   A tab bar is only for panels of one page. Choosing a value (a view such as List / Board, a filter, a mode) is
   `Segmented`, a radio group; going to another page is a link marked `aria-current`. No page writes its own
   `role="tablist"`: `web/src/ui/Tabs.guard.test.ts` refuses one, and its list of places still to move only shrinks (three
@@ -6275,6 +6285,16 @@ own model). The everyday answer is the first page; each later page is one step m
   is enabled. The header shows a status mark, a short task summary, and a vertical chevron. The chevron opens the structured
   input in place and keeps the answer and interactive cards in the timeline. A folded background round uses the same status
   mark and binding chip in its compact outcome row. Both disclosures open on request and work without motion.
+
+## Coding Agent permissions (web)
+
+Settings › Permissions groups the existing modes for new Agents and dispatch roles. Each setting names which starts it
+applies to. Models and role editors link to those settings. The three common choices use the same wording here and on Web
+task plans. A role's read-only constraint describes the work that role can do.
+
+The same page shows who receives an ordinary Agent's pending requests. The current routing scope explains which requests
+go to a supervisor first. Automation links to the routing control. When a read-only task's execution authorization
+specifies the prompting mode, its decision card names it in the same terms as the tool permissions setting.
 
 ## Integrations & Extensions in web Settings
 

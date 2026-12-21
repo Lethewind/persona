@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/outboundhookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -358,19 +359,24 @@ func TestAutonomousMessageSendSenderGuardE2E(t *testing.T) {
 		<-done
 	})
 
+	// Since the enforce main route moved onto outboundhook (#34823), the composed text comes from the message-surface
+	// provider (outbound-style in production) and Core re-screens it through the visiblewrite airlock; the legacy Core
+	// model is never consulted on that route.
 	t.Run("autonomous_plus_airlock_enforce_runs_on_fallbacks_and_skips_active_bot", func(t *testing.T) {
-		var composeCalls atomic.Int32
+		var coreModelCalls atomic.Int32
 		const composedText = "SyncWorker retry boundary is fixed; please confirm merge."
 		modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			composeCalls.Add(1)
+			coreModelCalls.Add(1)
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"` + composedText + `"}],"stop_reason":"end_turn"}`))
+			_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"legacy core composer output"}],"stop_reason":"end_turn"}`))
 		}))
 		defer modelSrv.Close()
+		style := &outboundStyleProvider{text: composedText}
 
 		newEnforceEnv := func(t *testing.T, outboundIdentity string, prepFn func(assistantwire.InboxOutboundPrepareParams) (assistantwire.InboxOutboundPrepareResult, error)) (*assistant.Service, *autonomyTestHub) {
 			t.Helper()
 			svc, hub, st := seedTrustedService(t, settings.OrchestrationAutonomous)
+			svc.SetExtensions(outboundStyleExt{style})
 			rec := doHTTP(t, svc, http.MethodPut, "/api/v1/assistant", "full", `{"outbound_compose_mode":"enforce"}`)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("enable outbound_compose_mode=enforce: status=%d body=%s", rec.Code, rec.Body.String())
@@ -390,7 +396,7 @@ func TestAutonomousMessageSendSenderGuardE2E(t *testing.T) {
 		assertFallbackComposed := func(t *testing.T, name, outboundIdentity, target, wantDefault string, prepOpts []assistantwire.InboxOutboundOption, approveKey proto.SenderKey) {
 			t.Helper()
 			t.Run(name, func(t *testing.T) {
-				before := composeCalls.Load()
+				before, coreBefore := style.enforced.Load(), coreModelCalls.Load()
 				svc, hub := newEnforceEnv(t, outboundIdentity, func(assistantwire.InboxOutboundPrepareParams) (assistantwire.InboxOutboundPrepareResult, error) {
 					return assistantwire.InboxOutboundPrepareResult{
 						HasCapOutboundSend: true,
@@ -410,8 +416,11 @@ func TestAutonomousMessageSendSenderGuardE2E(t *testing.T) {
 					t.Fatalf("expected async Airlock enforce pending response, got %+v", res)
 				}
 				card := waitForCard(t, hub)
-				if got := composeCalls.Load() - before; got != 1 {
-					t.Fatalf("Airlock compose model calls = %d, want 1", got)
+				if got := style.enforced.Load() - before; got != 1 {
+					t.Fatalf("Airlock enforced compose calls = %d, want 1", got)
+				}
+				if got := coreModelCalls.Load() - coreBefore; got != 0 {
+					t.Fatalf("legacy Core compose model calls = %d, want 0 on the hook route", got)
 				}
 				if card.EditableText != composedText {
 					t.Fatalf("card.EditableText = %q, want composed %q", card.EditableText, composedText)
@@ -453,7 +462,7 @@ func TestAutonomousMessageSendSenderGuardE2E(t *testing.T) {
 
 		// 4. Active enabled larkcli:bot -> skips Airlock compose (0 model calls) and auto-sends cardlessly.
 		t.Run("active_enabled_bot_skips_airlock_and_auto_sends", func(t *testing.T) {
-			before := composeCalls.Load()
+			before, coreBefore := style.enforced.Load(), coreModelCalls.Load()
 			svc, hub := newEnforceEnv(t, "bot", func(assistantwire.InboxOutboundPrepareParams) (assistantwire.InboxOutboundPrepareResult, error) {
 				return assistantwire.InboxOutboundPrepareResult{
 					HasCapOutboundSend: true,
@@ -472,14 +481,14 @@ func TestAutonomousMessageSendSenderGuardE2E(t *testing.T) {
 			if res.IsError || !strings.Contains(toolResultText(res), `"sent":true`) {
 				t.Fatalf("expected cardless bot send, got %+v", res)
 			}
-			if got := composeCalls.Load() - before; got != 0 {
-				t.Fatalf("active bot must skip Airlock compose, got %d model calls", got)
+			if got, core := style.enforced.Load()-before, coreModelCalls.Load()-coreBefore; got != 0 || core != 0 {
+				t.Fatalf("active bot must skip Airlock compose, got %d enforced compose calls and %d Core model calls", got, core)
 			}
 			if hub.cardCount() != 0 {
 				t.Fatalf("active bot raised %d cards, want 0", hub.cardCount())
 			}
 			sends := hub.sentOutboundList()
-			if len(sends) != 1 || sends[0].Connector != "larkcli" || sends[0].OptionKey != "bot" {
+			if len(sends) != 1 || sends[0].Connector != "larkcli" || sends[0].OptionKey != "bot" || sends[0].Text == composedText {
 				t.Fatalf("unexpected sends: %+v", sends)
 			}
 		})
@@ -684,4 +693,58 @@ func TestAutonomousMessageSendSenderGuardE2E(t *testing.T) {
 			t.Fatalf("privacy model calls = %d, want 1 (must not screen identical WireText twice)", got)
 		}
 	})
+}
+
+// outboundStyleProvider is the message-surface outbound hook provider (outbound-style in production). Every
+// message_send also fans the draft out to providers as a discarded shadow observation; only the enforced compose
+// carries the audience register Core resolved for the envelope, so that is what enforced counts.
+type outboundStyleProvider struct {
+	text     string
+	enforced atomic.Int32
+}
+
+func (p *outboundStyleProvider) ID() string { return "outbound-style" }
+
+func (p *outboundStyleProvider) Prepare(_ context.Context, req outboundhookwire.PrepareRequest) (outboundhookwire.PrepareResult, error) {
+	if req.Surface != outboundhookwire.SurfaceMessage {
+		return outboundhookwire.PrepareResult{}, nil
+	}
+	if req.Audience != "" {
+		p.enforced.Add(1)
+	}
+	return outboundhookwire.PrepareResult{Text: p.text, Model: "test-style"}, nil
+}
+
+func (p *outboundStyleProvider) Observe(context.Context, outboundhookwire.ObserveEvent) error {
+	return nil
+}
+
+// outboundStyleExt is the extension manager with only that provider running and no tools.
+type outboundStyleExt struct{ p *outboundStyleProvider }
+
+func (e outboundStyleExt) OutboundProviders() []outboundhookwire.Provider {
+	return []outboundhookwire.Provider{e.p}
+}
+func (outboundStyleExt) ConnectorTool(string) bool { return false }
+func (outboundStyleExt) AgentTools(context.Context, bool) ([]proto.Tool, []proto.Tool) {
+	return nil, nil
+}
+func (outboundStyleExt) CallTool(context.Context, string, string, string, json.RawMessage, bool) (proto.ToolResult, bool) {
+	return proto.ToolResult{}, false
+}
+func (outboundStyleExt) ToolAccess(string) (bool, bool) { return false, false }
+func (outboundStyleExt) AssistantSummary(context.Context, string, string) (string, bool) {
+	return "", false
+}
+func (outboundStyleExt) AssistantLark(context.Context) (proto.AssistantLark, error) {
+	return proto.AssistantLark{}, nil
+}
+func (outboundStyleExt) AnswerComputerElicit(context.Context, string, json.RawMessage) (map[string]any, error) {
+	return nil, errors.New("not offered")
+}
+func (outboundStyleExt) RecordNodeSent(context.Context, string, json.RawMessage) (any, error) {
+	return nil, errors.New("not offered")
+}
+func (outboundStyleExt) MailAttachment(context.Context, proto.MailAttachmentRequest) (proto.MailAttachment, error) {
+	return proto.MailAttachment{}, errors.New("not offered")
 }

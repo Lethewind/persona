@@ -30,6 +30,7 @@ data class ModelRole(
     val tier: ModelProfileTier = ModelProfileTier(),
     @SerialName("built_in") val builtIn: Boolean = false,
     @SerialName("effective_resolved") val resolved: ResolvedBinding? = null,
+    @SerialName("effective_permission") val effectivePermission: ResolvedPermission? = null,
     @SerialName("inherited") val inherit: Boolean = false,
     @SerialName("role_kind") val roleKind: String? = null,
 ) {
@@ -43,7 +44,7 @@ data class ModelRole(
 
 /** The hub embeds the tier fields alongside the role's editor metadata. */
 object ModelRoleSerializer : JsonTransformingSerializer<ModelRole>(ModelRoleFieldsSerializer) {
-    private val roleFields = setOf("built_in", "effective_resolved", "inherited", "role_kind")
+    private val roleFields = setOf("built_in", "effective_resolved", "effective_permission", "inherited", "role_kind")
 
     override fun transformDeserialize(element: JsonElement): JsonElement {
         val row = element as? JsonObject ?: return element

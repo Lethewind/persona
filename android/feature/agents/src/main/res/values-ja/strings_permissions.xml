@@ -1,0 +1,3 @@
+<resources>
+    <string name="agents_perm_changed">権限が変更されました。最新の内容を確認して再承認してください。</string>
+</resources>

@@ -89,6 +89,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// The modules after a reset, each with its lazy half (lib/sidebar-page-more.ts, lib/overview-card-more.ts), as one.
+const loadPages = async () => ({ ...(await import("./sidebar-pages")), ...(await import("./sidebar-page-more")) });
+const loadCards = async () => ({ ...(await import("./overview-cards")), ...(await import("./overview-card-more")) });
 const flush = async () => {
   for (let i = 0; i < 6; i++) await Promise.resolve();
   await new Promise((r) => setTimeout(r, 0));
@@ -258,7 +261,7 @@ describe("sidebar entry visibility", () => {
     const pages = { order: ["inbox"], shown: ["inbox"], hidden: ["kb"], future: { mode: 2 } };
     hub = { start: "inbox", pages, sidebar_omitted: ["inbox", "settings", "knowledge", "kb", "schedules", "token_usage", TODAY, "future", null, ""] };
     const client = await load();
-    const { getSidebarOmitted, getSidebarPrefs, setPageShown } = await import("./sidebar-pages");
+    const { getSidebarOmitted, getSidebarPrefs, setPageShown } = await loadPages();
     const { setNavPageHidden, getHiddenNavPages } = await import("./sidebar-display");
     setNavPageHidden("home", true);
     await client.hello(capable);
@@ -277,7 +280,7 @@ describe("sidebar entry visibility", () => {
     client.store.disconnect();
     vi.resetModules();
     const next = await load();
-    const reloaded = await import("./sidebar-pages");
+    const reloaded = await loadPages();
     expect([...reloaded.getSidebarOmitted()]).toEqual(["home", "inbox"]);
     await next.hello({ ...capable, resumed: true });
     Socket.last.push({ type: "navigation", sidebar_omitted: [] });
@@ -288,7 +291,7 @@ describe("sidebar entry visibility", () => {
 
   it("does not let an earlier read overwrite an omission-only push or carry it into another login", async () => {
     const client = await load();
-    const { getSidebarOmitted, getSidebarPrefs } = await import("./sidebar-pages");
+    const { getSidebarOmitted, getSidebarPrefs } = await loadPages();
     let answer!: (response: Response) => void;
     vi.mocked(fetch).mockReturnValueOnce(new Promise<Response>((resolve) => { answer = resolve; }));
     await client.hello(capable);
@@ -307,7 +310,7 @@ describe("sidebar entry visibility", () => {
 
   it("negotiates edits, sends only one canonical operation and takes the changed field without a pages write", async () => {
     const client = await load();
-    const { getSidebarOmitted } = await import("./sidebar-pages");
+    const { getSidebarOmitted } = await loadPages();
     await client.hello({ features: ["navigation_tabs"] });
     expect(client.hasSidebarVisibility(features)).toBe(false);
     expect(await client.patchSidebarVisibility("omit_page", "inbox")).toBe("unsupported");
@@ -332,7 +335,7 @@ describe("sidebar entry visibility", () => {
 
   it("ignores stale PATCH responses, rejects missing receipts and falls back to local-only on a legacy hub", async () => {
     const client = await load();
-    const { getSidebarOmitted } = await import("./sidebar-pages");
+    const { getSidebarOmitted } = await loadPages();
     const { getHiddenNavPages, setNavPageHidden } = await import("./sidebar-display");
     setNavPageHidden("home", true);
     await client.hello(capable);
@@ -358,7 +361,7 @@ describe("sidebar entry visibility", () => {
     vi.mocked(fetch).mockClear().mockResolvedValueOnce(Response.json({ code: "refused" }, { status }));
     await expect(client.patchSidebarVisibility("restore_page", "kb")).rejects.toMatchObject({ status, code: "refused" });
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect([...(await import("./sidebar-pages")).getSidebarOmitted()]).toEqual(["kb"]);
+    expect([...(await loadPages()).getSidebarOmitted()]).toEqual(["kb"]);
   });
 });
 
@@ -368,7 +371,7 @@ describe("the sidebar's arrangement (groups, #9071)", () => {
   it("two devices: what one arranges, the other draws from its hello and on the push", async () => {
     const laptop = await load();
     await laptop.hello();
-    const pages = await import("./sidebar-pages");
+    const pages = await loadPages();
     const life = pages.addPageGroup([""], "生活");
     pages.setPageGroup("routines", life);
     await flush();
@@ -379,7 +382,7 @@ describe("the sidebar's arrangement (groups, #9071)", () => {
     localStorage.setItem("persona.token", "test-token");
     const phone = await load();
     await phone.hello();
-    const phonePages = await import("./sidebar-pages");
+    const phonePages = await loadPages();
     expect(phonePages.getSidebarPrefs().assign).toEqual({ routines: life });
     expect(JSON.parse(localStorage.getItem("sidebar.pages")!).groups[1]).toEqual({ id: life, title: "生活" });
     // another device renames it: the push brings it here
@@ -399,7 +402,7 @@ describe("the sidebar's arrangement (groups, #9071)", () => {
     hub = { pages: { order: [], shown: [], hidden: [] } };
     const { hello } = await load();
     await hello();
-    const pages = await import("./sidebar-pages");
+    const pages = await loadPages();
     vi.mocked(fetch).mockImplementationOnce(async () => Response.json({ error: "database down" }, { status: 503 }));
     pages.setPageShown("kb", false);
     await flush();
@@ -413,7 +416,7 @@ describe("the sidebar's arrangement (groups, #9071)", () => {
     hub = "missing";
     const { hello } = await load();
     await hello();
-    const pages = await import("./sidebar-pages");
+    const pages = await loadPages();
     pages.setPageShown("kb", false);
     await flush();
     expect(JSON.parse(localStorage.getItem("sidebar.pages")!).hidden).toEqual(["kb"]);
@@ -465,7 +468,7 @@ describe("Overview's cards (#9745)", () => {
   it("two devices: what one arranges, the other draws from its hello and on the push", async () => {
     const laptop = await load();
     await laptop.hello();
-    const cards = await import("./overview-cards");
+    const cards = await loadCards();
     cards.saveOverview(arrangement);
     await flush();
     expect(puts).toEqual([{ overview: arrangement }]);
@@ -477,7 +480,7 @@ describe("Overview's cards (#9745)", () => {
     localStorage.setItem("persona.token", "test-token");
     const phone = await load();
     await phone.hello();
-    const phoneCards = await import("./overview-cards");
+    const phoneCards = await loadCards();
     expect(phoneCards.getOverviewPrefs()).toEqual(arrangement);
     expect(JSON.parse(localStorage.getItem(await copyKey())!)).toEqual(arrangement);
     // another device puts the cards back as they were: the push brings it here
@@ -490,7 +493,7 @@ describe("Overview's cards (#9745)", () => {
     hub = { overview: arrangement };
     const { hello } = await load();
     await hello();
-    const cards = await import("./overview-cards");
+    const cards = await loadCards();
     Socket.last.push({ type: "navigation", start: "inbox" });
     expect(cards.getOverviewPrefs()).toEqual(arrangement);
   });
@@ -508,7 +511,7 @@ describe("Overview's cards (#9745)", () => {
     await keepHere(arrangement);
     const { hello } = await load();
     await hello();
-    const cards = await import("./overview-cards");
+    const cards = await loadCards();
     expect(cards.getOverviewPrefs()).toEqual([]);
     expect(puts).toEqual([]);
   });
@@ -518,7 +521,7 @@ describe("Overview's cards (#9745)", () => {
     hub = { start: "" };
     await keepHere(arrangement);
     const { hello } = await load();
-    const cards = await import("./overview-cards");
+    const cards = await loadCards();
     expect(cards.getOverviewPrefs()).toEqual(arrangement);
     // signed in again as someone else (or on another hub behind this origin)
     localStorage.setItem("persona.token", "another-token");
@@ -531,7 +534,7 @@ describe("Overview's cards (#9745)", () => {
     hub = { overview: [] };
     const { hello } = await load();
     await hello();
-    const cards = await import("./overview-cards");
+    const cards = await loadCards();
     for (const fail of [answer(503, { error: "database down" }), answer(403, { error: "only a device with full access" }), async () => Promise.reject(new TypeError("Failed to fetch"))]) {
       vi.mocked(fetch).mockImplementationOnce(fail as never);
       cards.saveOverview(arrangement);
@@ -551,7 +554,7 @@ describe("Overview's cards (#9745)", () => {
     hub = { overview: [] };
     const { hello } = await load();
     await hello();
-    const cards = await import("./overview-cards");
+    const cards = await loadCards();
     vi.mocked(fetch).mockImplementationOnce(answer(503, { error: "database down" }) as never);
     cards.saveOverview(arrangement);
     await flush();
@@ -567,7 +570,7 @@ describe("Overview's cards (#9745)", () => {
     hub = "missing";
     const { hello, startPageSynced } = await load();
     await hello();
-    const cards = await import("./overview-cards");
+    const cards = await loadCards();
     cards.saveOverview(arrangement);
     await flush();
     expect(startPageSynced()).toBe(false);
@@ -588,7 +591,7 @@ describe("Overview's cards (#9745)", () => {
     oldManager();
     const { hello, startPageSynced } = await load();
     await hello();
-    const cards = await import("./overview-cards");
+    const cards = await loadCards();
     cards.saveOverview(arrangement);
     await flush();
     expect(cards.overviewKept()).toBe(false);
@@ -605,7 +608,7 @@ describe("Overview's cards (#9745)", () => {
     oldManager("start is required");
     const { hello } = await load();
     await hello();
-    const cards = await import("./overview-cards");
+    const cards = await loadCards();
     cards.saveOverview(arrangement);
     await flush();
     expect(cards.overviewKept()).toBe(false);
@@ -617,7 +620,7 @@ describe("Overview's cards (#9745)", () => {
     oldManager();
     const { hello } = await load();
     await hello();
-    const cards = await import("./overview-cards");
+    const cards = await loadCards();
     cards.saveOverview(arrangement);
     await flush();
     expect(cards.overviewKept()).toBe(false);
@@ -637,7 +640,7 @@ describe("Overview's cards (#9745)", () => {
     hub = { overview: [] };
     const { hello } = await load();
     await hello();
-    const cards = await import("./overview-cards");
+    const cards = await loadCards();
     vi.mocked(fetch).mockImplementationOnce(answer(400, { error: "overview: a card's span is half or full" }) as never);
     cards.saveOverview(arrangement);
     await flush();
@@ -652,7 +655,7 @@ describe("Overview's cards (#9745)", () => {
     await keepHere(arrangement);
     const { hello } = await load();
     await hello();
-    const cards = await import("./overview-cards");
+    const cards = await loadCards();
     expect(puts$()).toHaveLength(1); // the hand-over
     expect(cards.overviewKept()).toBe(false);
     expect(cards.getOverviewPrefs()).toEqual(arrangement);
@@ -664,7 +667,7 @@ describe("Overview's cards (#9745)", () => {
       const { hello } = await load();
       hub = { overview: [] };
       await hello();
-      const cards = await import("./overview-cards");
+      const cards = await loadCards();
       let release!: () => void;
       const held = new Promise<void>((r) => (release = r));
       vi.mocked(fetch).mockImplementationOnce(async (_input, init) => {
@@ -722,7 +725,7 @@ describe("Overview's cards (#9745)", () => {
       const { cards, release } = await inFlight();
       Socket.last.push({ type: "navigation", start: "inbox", pages: { order: ["kb"], shown: [], hidden: [] } });
       const page = await import("./start-page");
-      const pages = await import("./sidebar-pages");
+      const pages = await loadPages();
       expect(page.startPage()).toBe("inbox");
       expect(pages.getSidebarPrefs().order).toEqual(["kb"]);
       await release();
@@ -808,7 +811,7 @@ describe("Overview's cards (#9745)", () => {
       vi.mocked(fetch).mockImplementation(async (input: string | URL | Request, init?: RequestInit) =>
         new URL(String(input), location.href).pathname === "/api/v1/navigation" && queue.length ? queue.shift()!(init) : made(input as string, init),
       );
-      return { hello, cards: await import("./overview-cards") };
+      return { hello, cards: await loadCards() };
     }
 
     it("one made while another is on its way goes once that one is answered, the newest as it is then", async () => {
@@ -915,7 +918,7 @@ describe("Overview's cards (#9745)", () => {
     it("nor are an overtaken read's start page and sidebar pages taken, nor its failure", async () => {
       const { hello } = await loaded();
       const page = await import("./start-page");
-      const pages = await import("./sidebar-pages");
+      const pages = await loadPages();
       hub = { overview: [], start: "inbox", pages: { order: ["kb"], shown: [], hidden: [] } };
       const first = holdNext();
       let refuse!: () => void;
@@ -1173,7 +1176,7 @@ describe("Overview's own sections (#10905)", () => {
   it("two devices: Knowledge moved first on one, the other draws it from its hello, and a change on the push", async () => {
     const laptop = await load();
     await laptop.hello();
-    const cards = await import("./overview-cards");
+    const cards = await loadCards();
     cards.saveOverview(KNOWLEDGE_FIRST);
     await flush();
     expect(puts).toEqual([{ overview: KNOWLEDGE_FIRST }]);
@@ -1184,7 +1187,7 @@ describe("Overview's own sections (#10905)", () => {
     localStorage.setItem("persona.token", "test-token");
     const phone = await load();
     await phone.hello();
-    const phoneCards = await import("./overview-cards");
+    const phoneCards = await loadCards();
     expect(phoneCards.getOverviewPrefs()).toEqual(KNOWLEDGE_FIRST);
     expect(JSON.parse(localStorage.getItem(await copyKey())!)).toEqual(KNOWLEDGE_FIRST);
     const items = phoneCards.arrangeOverview([{ extension: "example-quota", id: "left" }], phoneCards.getOverviewPrefs());
@@ -1213,7 +1216,7 @@ describe("Overview's own sections (#10905)", () => {
     cardsOnlyManager();
     const page = await load();
     await page.hello();
-    const cards = await import("./overview-cards");
+    const cards = await loadCards();
     cards.saveOverview(KNOWLEDGE_FIRST);
     await flush();
     Socket.last.push({ type: "navigation", overview: [QUOTA] }); // the hub's push of the cards it took
@@ -1264,7 +1267,7 @@ describe("Overview's own sections (#10905)", () => {
     vi.resetModules();
     const again = await load();
     await again.hello();
-    const reloaded = await import("./overview-cards");
+    const reloaded = await loadCards();
     expect(reloaded.sectionsLocal()).toBe(true);
     expect(reloaded.getOverviewPrefs()).toEqual(under([GATEWAY, QUOTA]));
     // the manager is updated meanwhile; the next hello hands it the sections
@@ -1305,7 +1308,7 @@ describe("Overview's own sections (#10905)", () => {
     cardsOnlyManager();
     const { hello } = await load();
     await hello();
-    const cards = await import("./overview-cards");
+    const cards = await loadCards();
     cards.saveOverview([{ extension: "example-quota", id: "left", span: "full" }]);
     await flush();
     expect(cards.overviewKept()).toBe(true);
@@ -1325,7 +1328,7 @@ it("an older reconnect writes navigation leaves and leaves explicit empty phone 
 
   const fetchNavigation = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation(async () => Response.json({ error: "offline" }, { status: 503 }));
-  const [{ restoreSidebarPrefs }, { saveOverview }] = await Promise.all([import("./sidebar-pages"), import("./overview-cards")]);
+  const [{ restoreSidebarPrefs }, { saveOverview }] = await Promise.all([loadPages(), loadCards()]);
   restoreSidebarPrefs(input.legacy_write.pages);
   saveOverview(input.legacy_write.overview);
   await flush();

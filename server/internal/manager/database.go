@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/pgdocker"
 )
 
@@ -49,7 +50,7 @@ func (e *env) pg(id string) *pgdocker.Container {
 // prepareDatabase checks the address it was given, or starts the Manager's own Postgres. The Docker path checks
 // an existing database before any reconfiguration, and provisions only when its container and volume are absent.
 // The caller admits the installation first. made: the container is new.
-func (e *env) prepareDatabase(ctx context.Context, dir string, c *assistant.ManagerConfig) (made bool, err error) {
+func (e *env) prepareDatabase(ctx context.Context, dir string, c *managerconf.ManagerConfig) (made bool, err error) {
 	if c.DatabaseURL != "" && c.DatabaseContainer == "" {
 		if hub := assistant.HubDatabaseURL(); hub != "" && assistant.SameDatabase(c.DatabaseURL, hub) {
 			return false, ConfigError{assistant.ErrHubDatabase}
@@ -80,13 +81,13 @@ func (e *env) prepareDatabase(ctx context.Context, dir string, c *assistant.Mana
 }
 
 // ownDatabase records the already admitted managed database in manager.json.
-func ownDatabase(dir string, c *assistant.ManagerConfig, database string) error {
+func ownDatabase(dir string, c *managerconf.ManagerConfig, database string) error {
 	container := dbContainer(c.ID)
 	if database == c.DatabaseURL && container == c.DatabaseContainer {
 		return nil
 	}
 	c.DatabaseURL, c.DatabaseContainer = database, container
-	return assistant.WriteManagerConfig(dir, *c)
+	return managerconf.WriteManagerConfig(dir, *c)
 }
 
 // volumeExists: manager id's database volume is there.
@@ -96,7 +97,7 @@ func (e *env) volumeExists(ctx context.Context, id string) bool {
 }
 
 // databaseLine says where the manager's database is, for install and status.
-func databaseLine(l i18n.Lang, c *assistant.ManagerConfig, made bool) string {
+func databaseLine(l i18n.Lang, c *managerconf.ManagerConfig, made bool) string {
 	switch {
 	case c.DatabaseContainer != "" && made:
 		return i18n.T(l.Or(i18n.En), "manager-cli.database_made", i18n.Args{"container": c.DatabaseContainer, "volume": dbVolume(c.ID)})

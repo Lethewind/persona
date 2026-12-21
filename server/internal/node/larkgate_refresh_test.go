@@ -1,3 +1,5 @@
+//go:build !node_shard || node_larkgate
+
 package node
 
 import (
@@ -429,17 +431,4 @@ func TestAssistantRulesKeepPermissionAndMixedCommandBoundaries(t *testing.T) {
 			}
 		})
 	}
-}
-
-// Fixtures publish detached configurations through the same store as a refresh.
-func (n *Node) setPolicy(cfg proto.AssistantLark, at time.Time) {
-	n.policy.Publish(n.policy.Snapshot(), cfg, at)
-}
-
-func (n *Node) policyConfig() proto.AssistantLark { return n.policy.Snapshot().Config() }
-func (n *Node) editPolicy(edit func(*proto.AssistantLark)) {
-	snapshot := n.policy.Snapshot()
-	cfg := snapshot.Config()
-	edit(&cfg)
-	n.policy.Publish(snapshot, cfg, snapshot.FetchedAt())
 }

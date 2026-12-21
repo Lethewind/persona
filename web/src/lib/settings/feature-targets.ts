@@ -136,6 +136,18 @@ export function isFeatureSettledAtTarget(
   return resolved.placement === "advanced" && resolved.target.target === target;
 }
 
+/** Feature ids that have settled out of Labs into a registered advanced Settings destination. Their Labs cards are
+ *  no longer rendered, so Labs unseen dots and seen-remnant tracking must not count them either (#35626 review). */
+export function settledAdvancedFeatureIds(
+  decisions?: readonly FeatureDecision[] | null,
+): ReadonlySet<string> {
+  const settled = new Set<string>();
+  for (const spec of FEATURE_SETTINGS_TARGETS) {
+    if (isFeatureSettledAtTarget(spec.target, decisions)) settled.add(spec.featureId);
+  }
+  return settled;
+}
+
 /** Resolves the single active Settings destination (category, anchor, path) for a registered named target. */
 export function resolveNamedSettingsLocation(
   target: NamedFeatureSettingsTargetId,

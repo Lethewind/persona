@@ -5,7 +5,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../i18n";
-import { markAllSeenLabel, STATE_LABEL, stateCount, stateName, waitName, waitSummary, type StateName, type WaitReason, type LegacyWaitReason } from "./state-labels";
+import { markAllSeenLabel, STATE_LABEL, stateCount, stateName, waitName, type StateName, type WaitReason, type LegacyWaitReason } from "./state-labels";
+import { waitSummary } from "./state-label-more";
 
 const ZH = join(__dirname, "../i18n/locales/zh-Hans");
 

@@ -75,7 +75,7 @@ func TestPersonaHubCommandLine(t *testing.T) {
 func TestUsageNamesEveryFlag(t *testing.T) {
 	home := t.TempDir()
 	flagLine := regexp.MustCompile(`(?m)^  -(\S+)`)
-	for _, command := range []string{"setup", "switch", "pair"} {
+	for _, command := range []string{"setup", "switch", "pair", "trace"} {
 		_, stderr, code := runHub(t, home, command, "-h")
 		names := flagLine.FindAllStringSubmatch(stderr, -1)
 		if code != 0 || len(names) == 0 {

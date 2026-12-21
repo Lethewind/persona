@@ -1,12 +1,9 @@
 package node
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,9 +15,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 const (
@@ -424,7 +421,7 @@ func (b *externalAdapterBuffer) Write(p []byte) (int, error) {
 }
 
 // No decoder, filesystem, exec, or adapter error is interpolated into a public error.
-func externalAdapterFailure(code string) error { return &rpc.Error{Code: code, Message: code} }
+func externalAdapterFailure(code string) error { return localext.ExternalAdapterFailure(code) }
 
 func externalAdapterContextError(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -433,65 +430,10 @@ func externalAdapterContextError(err error) error {
 	return externalAdapterFailure("adapter_unavailable")
 }
 
-func externalAdapterKnownCode(code string) bool {
-	switch code {
-	case "", "adapter_protocol_unsupported", "adapter_runtime_unsupported", "adapter_purpose_unsupported",
-		"adapter_platform_unsupported", "adapter_config_conflict", "adapter_credentials_missing", "adapter_target_not_found",
-		"adapter_model_not_found", "adapter_revision_mismatch", "adapter_timeout", "adapter_inventory_invalid", "adapter_unavailable":
-		return true
-	}
-	return false
-}
-
 // Decode the public DTO itself, not an extensible map: paths, URLs, env and args have no
 // place in inventory. Also reject duplicate members, extra JSON values and invalid UTF-8.
 func externalAdapterDecode(data []byte, dst any) error {
-	if !utf8.Valid(data) {
-		return errors.New("invalid adapter JSON")
-	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	if err := externalAdapterJSONValue(d, 0); err != nil {
-		return err
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return errors.New("invalid adapter JSON")
-	}
-	d = json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	return d.Decode(dst)
-}
-
-func externalAdapterJSONValue(d *json.Decoder, depth int) error {
-	if depth > 16 {
-		return errors.New("invalid adapter JSON")
-	}
-	t, err := d.Token()
-	if err != nil {
-		return err
-	}
-	kind, container := t.(json.Delim)
-	if !container {
-		return nil
-	}
-	keys := map[string]bool{}
-	for d.More() {
-		if kind == '{' {
-			key, err := d.Token()
-			if err != nil {
-				return err
-			}
-			s, ok := key.(string)
-			if !ok || s != strings.ToLower(s) || keys[s] {
-				return errors.New("invalid adapter JSON")
-			}
-			keys[s] = true
-		}
-		if err := externalAdapterJSONValue(d, depth+1); err != nil {
-			return err
-		}
-	}
-	_, err = d.Token()
-	return err
+	return localext.DecodeExternalAdapterJSON(data, dst)
 }
 
 // Paths are canonicalized once and rechecked before each process is prepared. A later
@@ -528,191 +470,17 @@ func externalAdapterPaths(config *externalAdapterConfig, normalize bool) error {
 }
 
 func externalAdapterValidateInventory(inv *proto.ExternalInventory) error {
-	invalid := func() error { return externalAdapterFailure("adapter_inventory_invalid") }
-	if inv.Targets == nil || len(inv.Targets) > externalAdapterTargetLimit {
-		return invalid()
-	}
-	ids, count := map[string]bool{}, 0
-	for i := range inv.Targets {
-		t := &inv.Targets[i]
-		if !externalAdapterToken(t.ID, 128, "_-.:") || ids[t.ID] || !externalAdapterText(t.Name, 160, false) ||
-			!externalAdapterToken(t.Engine, 32, "_-.") || !externalAdapterToken(t.Revision, 160, "_-.:") ||
-			!externalAdapterKnownCode(t.UnavailableCode) || t.Models == nil {
-			return invalid()
-		}
-		ids[t.ID] = true
-		switch t.CredentialState {
-		case "configured", "missing", "unknown":
-		default:
-			return invalid()
-		}
-		caps := &t.Capabilities
-		if !externalAdapterCapabilities(caps.Contexts) || !externalAdapterCapabilities(caps.Runtimes) ||
-			!externalAdapterCapabilities(caps.Platforms) {
-			return invalid()
-		}
-		caps.Contexts = externalAdapterIntersection(caps.Contexts, "main-chat")
-		caps.Runtimes = externalAdapterIntersection(caps.Runtimes, "cli")
-		caps.Platforms = externalAdapterIntersection(caps.Platforms, "posix")
-		if t.UnavailableCode == "" {
-			switch {
-			case t.Engine != "claude-code", len(caps.Runtimes) == 0:
-				t.UnavailableCode = "adapter_runtime_unsupported"
-			case len(caps.Contexts) == 0:
-				t.UnavailableCode = "adapter_purpose_unsupported"
-			case len(caps.Platforms) == 0:
-				t.UnavailableCode = "adapter_platform_unsupported"
-			case t.CredentialState == "missing":
-				t.UnavailableCode = "adapter_credentials_missing"
-			}
-		}
-		models, defaults := map[string]bool{}, 0
-		for _, m := range t.Models {
-			count++
-			if count > externalAdapterModelLimit || models[m.ID] || !externalAdapterValidateModel(m) {
-				return invalid()
-			}
-			models[m.ID] = true
-			if m.Default {
-				defaults++
-			}
-		}
-		if defaults > 1 {
-			return invalid()
-		}
-	}
-	return nil
-}
-
-func externalAdapterCapabilities(values []string) bool {
-	if values == nil || len(values) > 16 {
-		return false
-	}
-	seen := map[string]bool{}
-	for _, value := range values {
-		if !externalAdapterToken(value, 32, "_-.") || seen[value] {
-			return false
-		}
-		seen[value] = true
-	}
-	return true
-}
-
-func externalAdapterIntersection(values []string, supported string) []string {
-	if slices.Contains(values, supported) {
-		return []string{supported}
-	}
-	return []string{}
-}
-
-func externalAdapterValidateModel(m proto.AgentModel) bool {
-	if !externalAdapterModelID(m.ID) || !externalAdapterText(m.Name, 160, false) ||
-		!externalAdapterText(m.Description, 512, true) || (m.Resolved != "" && !externalAdapterModelID(m.Resolved)) ||
-		len(m.Efforts) > 8 || len(m.ServiceTiers) > 16 || m.Custom {
-		return false
-	}
-	seen := map[string]bool{}
-	for _, effort := range m.Efforts {
-		if !slices.Contains([]string{"low", "medium", "high", "xhigh", "max"}, effort) || seen[effort] {
-			return false
-		}
-		seen[effort] = true
-	}
-	if m.DefaultEffort != "" && !seen[m.DefaultEffort] {
-		return false
-	}
-	clear(seen)
-	for _, tier := range m.ServiceTiers {
-		if !externalAdapterToken(tier.ID, 64, "_-.") || seen[tier.ID] || !externalAdapterText(tier.Name, 160, false) ||
-			!externalAdapterText(tier.Description, 512, true) {
-			return false
-		}
-		seen[tier.ID] = true
-	}
-	if p := m.Price; p != nil {
-		valid := func(n float64) bool { return !math.IsNaN(n) && !math.IsInf(n, 0) && n >= 0 && n <= 1e6 }
-		if !valid(p.Input) || !valid(p.Output) {
-			return false
-		}
-		for _, n := range []*float64{p.CacheRead, p.CacheWrite, p.CacheWrite1h} {
-			if n != nil && !valid(*n) {
-				return false
-			}
-		}
-	}
-	return true
+	return localext.ValidateExternalInventory(inv)
 }
 
 func externalAdapterModelID(value string) bool {
-	if !proto.ValidModelID(value) || strings.Contains(value, "//") ||
-		strings.Contains(strings.ToLower(value), "www.") {
-		return false
-	}
-	for _, scheme := range []string{"http:", "https:", "file:", "mailto:", "data:", "ftp:", "ssh:"} {
-		if strings.HasPrefix(strings.ToLower(value), scheme) {
-			return false
-		}
-	}
-	return true
+	return localext.ExternalAdapterModelID(value)
 }
 
 func externalAdapterToken(value string, limit int, extra string) bool {
-	if value == "" || len(value) > limit || !externalAdapterAlnum(value[0]) {
-		return false
-	}
-	for i := range len(value) {
-		if !externalAdapterAlnum(value[i]) && !strings.ContainsRune(extra, rune(value[i])) {
-			return false
-		}
-	}
-	return true
-}
-
-func externalAdapterAlnum(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
-}
-
-func externalAdapterText(value string, limit int, optional bool) bool {
-	if value == "" {
-		return optional
-	}
-	if len(value) > limit || strings.TrimSpace(value) != value || !utf8.ValidString(value) ||
-		strings.ContainsAny(value, "=\\`$<>") || strings.Contains(value, "--") {
-		return false
-	}
-	lower := strings.ToLower(value)
-	for _, marker := range []string{"://", "www.", "https:", "http:", "file:", "mailto:", "data:"} {
-		if strings.Contains(lower, marker) {
-			return false
-		}
-	}
-	for _, c := range value {
-		if c == utf8.RuneError || !unicode.IsPrint(c) || unicode.Is(unicode.Cf, c) {
-			return false
-		}
-	}
-	return true
+	return localext.ExternalAdapterToken(value, limit, extra)
 }
 
 func externalAdapterCloneTarget(t proto.ExternalTarget) proto.ExternalTarget {
-	t.Capabilities.Contexts = slices.Clone(t.Capabilities.Contexts)
-	t.Capabilities.Runtimes = slices.Clone(t.Capabilities.Runtimes)
-	t.Capabilities.Platforms = slices.Clone(t.Capabilities.Platforms)
-	t.Models = slices.Clone(t.Models)
-	for i := range t.Models {
-		m := &t.Models[i]
-		m.Efforts = slices.Clone(m.Efforts)
-		m.ServiceTiers = slices.Clone(m.ServiceTiers)
-		if m.Price != nil {
-			p := *m.Price
-			for _, n := range []**float64{&p.CacheRead, &p.CacheWrite, &p.CacheWrite1h} {
-				if *n != nil {
-					v := **n
-					*n = &v
-				}
-			}
-			m.Price = &p
-		}
-	}
-	return t
+	return localext.CloneExternalTarget(t)
 }

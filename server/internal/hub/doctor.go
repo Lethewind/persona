@@ -11,7 +11,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -19,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hubhealth"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/managerconf"
@@ -40,6 +40,11 @@ func runDoctor(ctx context.Context, dir string, l i18n.Lang) *doctorReport {
 	var endpoints []Endpoint
 	if cfg != nil {
 		endpoints = d.running(ctx, cfg)
+		if port, err := doctorPort(cfg.Listen); d.reachable && err == nil && strings.TrimSpace(cfg.Token) != "" {
+			loopback := doctorLoopback(cfg, port)
+			hubhealth.ReportDoctorBreakers(ctx, loopback, d.l, d.ok, d.problem, d.info, d.note)
+			hubhealth.ReportDoctorDR(ctx, loopback, time.Now().UTC(), d.ok, d.problem, d.info, d.note)
+		}
 	}
 	d.credentials(dir)
 	addrs := d.ipv6()
@@ -86,9 +91,10 @@ type doctorItem struct {
 
 // doctorReport is a self-check's findings, worded in l.
 type doctorReport struct {
-	l     i18n.Lang
-	items []doctorItem
-	next  []string
+	l         i18n.Lang
+	reachable bool
+	items     []doctorItem
+	next      []string
 	// problems are the "Problem" lines, as "item: action" (`personad hub setup` prints only these).
 	problems []string
 }
@@ -128,29 +134,7 @@ func (d *doctorReport) nextOrEmpty() []string      { return append([]string{}, d
 
 // ipv6 checks this machine's global IPv6 addresses (for reaching the hub from outside) and returns every address.
 func (d *doctorReport) ipv6() []netaddr.Addr {
-	item := i18n.T(d.l, "hub-doctor.item_ipv6")
-	addrs, err := netaddr.List()
-	if err != nil {
-		d.problem(item, i18n.T(d.l, "hub-doctor.ipv6_unreadable"))
-	} else {
-		stable := 0
-		for _, a := range addrs {
-			if !a.IP.Is6() {
-				continue
-			}
-			if netaddr.Stable(a) {
-				stable++
-				d.ok(item, i18n.T(d.l, "hub-doctor.ipv6_stable", i18n.Args{"ip": a.IP.String(), "interface": a.Interface}))
-			} else {
-				d.note(i18n.T(d.l, "hub-doctor.ipv6_excluded", i18n.Args{"ip": a.IP.String(), "interface": a.Interface,
-					"reason": doctorAddressReason(d.l, a)}))
-			}
-		}
-		if stable == 0 {
-			d.problem(item, i18n.T(d.l, "hub-doctor.ipv6_none"))
-		}
-	}
-	return addrs
+	return hubhealth.ReportDoctorIPv6(d.l, d.ok, d.problem, d.note)
 }
 
 // setupDoctor is the check at the end of `personad hub setup` (docs/assistant/onboarding.md 4.1), in l: only what is
@@ -379,6 +363,7 @@ func (d *doctorReport) running(ctx context.Context, cfg *Config) []Endpoint {
 			continue
 		}
 		if path == "/api/v1/health" {
+			d.reachable = true
 			d.ok(item, i18n.T(l, "hub-doctor.running_ok"))
 			continue
 		}
@@ -508,16 +493,7 @@ func (d *doctorReport) pushRoutes(ctx context.Context, get func(context.Context,
 	}
 }
 
-// relayRefusalDetail is true for a named relay's HTTP refusal. A redirect starts with 3xx, a network error has no
-// status, and an older app's error-only detail has no relay marker: none gets the refusal-specific next step.
-func relayRefusalDetail(detail string) bool {
-	if !strings.Contains(detail, " (relay ") {
-		return false
-	}
-	status, _, _ := strings.Cut(detail, " ")
-	code, err := strconv.Atoi(status)
-	return err == nil && code >= 400 && code < 600
-}
+var relayRefusalDetail = hubhealth.RelayRefusalDetail
 
 // webPushRoutes reports the browsers with Web Push (#7459), when there are any: through which push service, and
 // whether the last push went out or the subscription was made with an earlier key.
@@ -553,152 +529,17 @@ func (d *doctorReport) webPushRoutes(web []webPushListed) {
 	}
 }
 
-// doctorAddressReasons are the address flags that keep an address out, with their words.
-var doctorAddressReasons = []struct {
-	bit netaddr.Flags
-	key string
-}{
-	{netaddr.FlagTemporary, "hub-doctor.reason_temporary"},
-	{netaddr.FlagDeprecated, "hub-doctor.reason_deprecated"},
-	{netaddr.FlagTentative, "hub-doctor.reason_tentative"},
-	{netaddr.FlagDADFailed, "hub-doctor.reason_dad_failed"},
-}
-
-func doctorAddressReason(l i18n.Lang, a netaddr.Addr) string {
-	var reasons []string
-	if class := netaddr.Classify(a.IP); class != netaddr.GlobalIPv6 {
-		reasons = append(reasons, i18n.T(l, "hub-doctor.reason_not_global", i18n.Args{"class": string(class)}))
-	}
-	if !a.FlagsKnown || !a.ScopeKnown {
-		reasons = append(reasons, i18n.T(l, "hub-doctor.reason_flags_unknown"))
-	}
-	if a.ScopeKnown && a.Scope != 0 {
-		reasons = append(reasons, i18n.T(l, "hub-doctor.reason_scope"))
-	}
-	if a.Virtual || a.InterfaceFlags&net.FlagLoopback != 0 {
-		reasons = append(reasons, i18n.T(l, "hub-doctor.reason_virtual"))
-	}
-	if a.InterfaceFlags&net.FlagUp == 0 {
-		reasons = append(reasons, i18n.T(l, "hub-doctor.reason_down"))
-	}
-	for _, flag := range doctorAddressReasons {
-		if a.Flags&flag.bit != 0 {
-			reasons = append(reasons, i18n.T(l, flag.key))
-		}
-	}
-	if a.LifetimesKnown && (a.PreferredLifetime == 0 || a.ValidLifetime == 0) {
-		reasons = append(reasons, i18n.T(l, "hub-doctor.reason_expired"))
-	}
-	return strings.Join(reasons, i18n.T(l, "hub-doctor.list_separator"))
-}
-
-func doctorCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(os.Environ(), "LC_ALL=C")
-	cmd.WaitDelay = time.Second
-	return cmd.Output()
-}
+var doctorAddressReason = hubhealth.DoctorAddressReason
 
 func (d *doctorReport) system(ctx context.Context) {
-	l := d.l
-	if runtime.GOOS != "linux" {
-		d.info(i18n.T(l, "hub-doctor.item_routes_firewall"), i18n.T(l, "hub-doctor.routes_not_linux"))
-		return
-	}
-	routeItem := i18n.T(l, "hub-doctor.item_route")
-	for _, item := range []struct {
-		path string
-		ipv6 bool
-	}{{"/proc/net/route", false}, {"/proc/net/ipv6_route", true}} {
-		b, err := os.ReadFile(item.path)
-		if err != nil {
-			d.info(routeItem, i18n.T(l, "hub-doctor.route_unreadable", i18n.Args{"path": item.path}))
-			continue
-		}
-		ifaces := doctorRouteInterfaces(string(b), item.ipv6)
-		if len(ifaces) == 0 {
-			d.info(routeItem, i18n.T(l, "hub-doctor.route_empty", i18n.Args{"path": item.path}))
-		}
-		for _, iface := range ifaces {
-			d.route(iface, item.path)
-		}
-	}
-	query := i18n.T(l, "hub-doctor.item_route_query")
-	if b, err := doctorCommand(ctx, "ip", "-6", "route", "get", "2001:db8::1"); err == nil {
-		fields := strings.Fields(string(b))
-		for i := 0; i+1 < len(fields); i++ {
-			if fields[i] == "dev" {
-				d.route(fields[i+1], query)
-				break
-			}
-		}
-	} else {
-		d.info(query, i18n.T(l, "hub-doctor.route_query_skipped"))
-	}
-	firewall := i18n.T(l, "hub-doctor.item_firewall")
-	for _, command := range [][]string{{"ufw", "status"}, {"nft", "list", "ruleset"}} {
-		b, err := doctorCommand(ctx, command[0], command[1:]...)
-		if err != nil {
-			d.info(firewall, i18n.T(l, "hub-doctor.firewall_skipped", i18n.Args{"command": command[0]}))
-			continue
-		}
-		if strings.Contains(string(b), "Status: inactive") || strings.TrimSpace(string(b)) == "" {
-			d.problem(firewall, i18n.T(l, "hub-doctor.firewall_off", i18n.Args{"command": command[0]}))
-		} else {
-			d.ok(i18n.T(l, "hub-doctor.item_firewall_read"), i18n.T(l, "hub-doctor.firewall_read", i18n.Args{"command": strings.Join(command, " ")}))
-			for _, line := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
-				d.note(strings.TrimRight(line, " \t\r"))
-			}
-		}
-	}
+	hubhealth.ReportDoctorSystem(ctx, d.l, d.ok, d.problem, d.info, d.note)
 }
 
 func (d *doctorReport) route(iface, source string) {
-	name := strings.ToLower(iface)
-	suspect := false
-	for _, prefix := range []string{"tun", "utun", "tap", "wg", "tailscale", "vpn", "ipsec"} {
-		suspect = suspect || strings.HasPrefix(name, prefix)
-	}
-	if target, err := filepath.EvalSymlinks(filepath.Join("/sys/class/net", iface)); err == nil {
-		suspect = suspect || strings.HasPrefix(target, "/sys/devices/virtual/") && iface != "lo"
-	}
-	item := i18n.T(d.l, "hub-doctor.item_route")
-	args := i18n.Args{"source": source, "interface": iface}
-	if suspect {
-		d.problem(item, i18n.T(d.l, "hub-doctor.route_suspect", args))
-	} else {
-		d.ok(item, i18n.T(d.l, "hub-doctor.route_ok", args))
-	}
+	hubhealth.ReportDoctorRoute(d.l, iface, source, d.ok, d.problem)
 }
 
-func doctorRouteInterfaces(raw string, ipv6 bool) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, line := range strings.Split(raw, "\n") {
-		f := strings.Fields(line)
-		var iface, flags string
-		if ipv6 {
-			if len(f) < 10 {
-				continue
-			}
-			iface, flags = f[9], f[8]
-		} else {
-			if len(f) < 11 || f[1] != "00000000" || f[7] != "00000000" {
-				continue
-			}
-			iface, flags = f[0], f[3]
-		}
-		bits, err := strconv.ParseUint(flags, 16, 32)
-		if err != nil || bits&1 == 0 || bits&0x200 != 0 || iface == "lo" || seen[iface] {
-			continue
-		}
-		seen[iface] = true
-		out = append(out, iface)
-	}
-	return out
-}
+var doctorRouteInterfaces = hubhealth.DoctorRouteInterfaces
 
 // pushRouteLine is a device's way in `hub doctor`'s words, in l.
 func pushRouteLine(l i18n.Lang, r pushRoute) string {

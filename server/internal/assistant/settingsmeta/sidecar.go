@@ -122,8 +122,9 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 		"promise_check", "idle_auto_compact", "agy_idle_auto_compact", "kb_topics", "tool_folding",
 		"auto_supervision_messages", "stale_todo_enabled",
 	)
+	assistant(advanced, medium, off, "idle_auto_compact_main_leads_only")
 	assistant(advanced, high, on, "start_requested_tasks")
-	assistant(basic, medium, off, "supervised_tasks_quiet_unread", "fold_routine_relay_replies", "interject_background")
+	assistant(basic, medium, off, "supervised_tasks_quiet_unread", "fold_routine_relay_replies", "main_background_to_notifications", "interject_background")
 	add(account, experimental, medium, "policy:disabled_segment_rotation", settings.AutoFreshSegmentKey)
 	assistant(advanced, medium, "int:30", "idle_auto_compact_minutes")
 	assistant(advanced, medium, "int:300000", "idle_auto_compact_tokens")
@@ -133,6 +134,7 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 	assistant(advanced, medium, "int:10", "agy_idle_auto_compact_minutes", "machine_fallback_minutes")
 	assistant(advanced, medium, "int:200000", "agy_idle_auto_compact_tokens")
 	assistant(advanced, medium, "int:20", "idle_release_minutes")
+	assistant(advanced, medium, "int:30", "done_close_minutes")
 	assistant(advanced, high, "choice:sandbox", "readonly_mode")
 	assistant(advanced, high, "choice:guided", "orchestration_policy")
 	add(account, advanced, medium, "empty:overrides", settings.CapabilityPinningKey)

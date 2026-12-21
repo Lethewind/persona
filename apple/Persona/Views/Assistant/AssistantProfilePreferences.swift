@@ -136,8 +136,8 @@ struct AssistantProfilePreferences: View {
     /// The main conversation and the leader conversations fold their background rounds (docs/apple/ios.md
     /// "Background rounds", #6595); nil (no switch) from a hub without the setting.
     private var backgroundFolded: Binding<Bool>? {
-        guard let on = model.assistantConfig?.mainBackgroundFolded else { return nil }
-        return Binding(get: { on }, set: { v in Task { await model.setMainBackgroundFolded(v) } })
+        guard model.assistantConfig?.mainBackgroundFolded != nil else { return nil }
+        return Binding(get: { model.mainBackgroundFolded }, set: { v in Task { await model.setMainBackgroundFolded(v) } })
     }
     /// Follow-ups in Assistant and Agents. Hidden when the hub omits the preference.
     private var followUpBehavior: Binding<Bool>? {

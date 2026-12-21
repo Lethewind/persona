@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/browsersite"
 	"github.com/nwverse/persona/server/internal/extension/negotiation"
 )
@@ -48,6 +49,7 @@ func hasManifest(dir string) bool {
 const (
 	MInitialize = "initialize"
 	MPing       = "ping"
+	MDrain      = "drain"
 	// MManifest answers persona-plugin.json, before initialize too: how the hub learns what a plugin elsewhere is
 	// (remote: installs). A program the hub starts from its package need not answer it.
 	MManifest = "manifest"
@@ -190,13 +192,25 @@ const (
 	HubAppointmentCalls     = "appointment_calls"
 	// HubModelCacheSystem accepts cache_system on model.complete.
 	HubModelCacheSystem = "model_cache_system"
+	HubExtensionDrain   = "extension_drain"
 )
 
 // HubCapabilities are this hub's.
 func HubCapabilities() []string {
 	return []string{HubInboxGroup, HubInboxGroupState, HubToolImages, HubToolViews, HubReleaseEntities,
-		HubMemoryApplicability, HubMemoryApplicabilityReincluded, HubAssistantSessionPlaces, HubStyleCards, HubAppointments, HubModelCandidateEffort, HubAppointmentCalls, HubModelCacheSystem}
+		HubMemoryApplicability, HubMemoryApplicabilityReincluded, HubAssistantSessionPlaces, HubStyleCards, HubAppointments, HubModelCandidateEffort, HubAppointmentCalls, HubModelCacheSystem, HubExtensionDrain}
 }
+
+// Drain is optional in protocol v1. Keep the process contract identical to the SDK.
+type DrainAction = wire.DrainAction
+type DrainParams = wire.DrainParams
+type DrainResult = wire.DrainResult
+
+const (
+	DrainActionDrain  = wire.DrainActionDrain
+	DrainActionResume = wire.DrainActionResume
+	DrainActionStatus = wire.DrainActionStatus
+)
 
 // ExtensionInfo is the plugin as the hub installed it.
 type ExtensionInfo struct {

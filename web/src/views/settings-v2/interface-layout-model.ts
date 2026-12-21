@@ -1,16 +1,8 @@
 // Pure projection and atomic-edit helpers for InterfaceLayoutPage (#28869 Phase 2-a2).
 // Connects directly to ui-placements-projection.ts, ui-placements-edits.ts, and ui-placements-client.ts
 // with Option A per-client default scopes (web:regular / web:compact) and zero fake local writes.
-import {
-  arrangeOverview,
-  entryKey,
-  isSection,
-  SECTIONS,
-  sectionKey,
-  type ArrangedSection,
-  type OverviewEntry,
-  type SectionId,
-} from "../../lib/overview-cards";
+import { isSection, SECTIONS, type ArrangedSection, type OverviewEntry, type SectionId } from "../../lib/overview-cards";
+import { arrangeOverview, entryKey, sectionKey } from "../../lib/overview-card-more";
 import { changeEntry, entriesOf, moveEntry, written } from "../../lib/overview-edit";
 import type { SavedPromptRowSnapshot } from "../../lib/saved-prompt-rows";
 import type { PrivatePlacements, PublicPlacements } from "../../lib/ui-placements-client";
@@ -55,6 +47,7 @@ import { CONVERSATION_CHROME_REGION } from "../chat/conversation-chrome-placemen
 import {
   CONVERSATION_HEADER_REGION, CONVERSATION_TASKS, projectHeaderBucket, type ProjectedConversationHeader,
 } from "../chat/conversation-header-placements";
+import { MESSAGE_BACKGROUND_ACTIVITY, MESSAGE_PROCESS_BLOCKS_REGION } from "../chat/message-process-blocks-placements";
 import { DEFAULT_SIDEBAR_HOVER_CARD, SIDEBAR_HOVER_CARD_REGION } from "../sidebar-hover-card-placements";
 import {
   CONVERSATION_ACTION_IDS,
@@ -363,6 +356,8 @@ function workbenchOrderGroups(regionId: string, ids: string[]): string[][] {
       return [slots(DEFAULT_USAGE_POPOVER.headerActionOrder)];
     case CONVERSATION_TASK_TRAY_REGION:
       return [ids.filter((id) => id !== CONVERSATION_TASK_TRAY_BAR)];
+    case MESSAGE_PROCESS_BLOCKS_REGION:
+      return [ids.filter((id) => id !== MESSAGE_BACKGROUND_ACTIVITY)];
     default:
       return [ids];
   }
@@ -967,18 +962,23 @@ export function applyOptimisticPlacementEdits(
   snapshot: PublicPlacements,
   scope: UIPlacementScope,
   operations: readonly UIPlacementEdit[],
+  previewScope: UIPlacementScope = scope,
 ): PublicPlacements {
   const baseline = snapshot.layout.baseline.map(cloneBucket);
   const overrides = snapshot.layout.overrides.map(cloneBucket);
   const effective = snapshot.effective?.map(cloneBucket);
 
-  const touchEffectiveEntry = (region_id: UIPlacementRegionID, id: UIPlacementID) => {
-    if (!effective) return undefined;
-    const bucket = ensureBucket(effective, scope, region_id);
-    return ensureEntry(bucket, id);
+  const touchEffectiveEntries = (region_id: UIPlacementRegionID, id: UIPlacementID) => {
+    if (!effective) return [];
+    const entries = [ensureEntry(ensureBucket(effective, scope, region_id), id)];
+    if (previewScope !== scope) {
+      entries.push(ensureEntry(ensureBucket(effective, previewScope, region_id), id));
+    }
+    return entries;
   };
 
   for (const op of operations) {
+    if (op.op === "undo_grouped_adoption") continue;
     if (op.op === "adopt_recommendation") {
       for (const conf of op.confirmed) {
         if (conf.leaf !== "binding" || !conf.target.id) continue;
@@ -992,8 +992,7 @@ export function applyOptimisticPlacementEdits(
         const baseEntry = ensureEntry(ensureBucket(baseline, scope, region_id), id);
         baseEntry.binding = { ...recBinding, hosts: [...recBinding.hosts] };
         if (!baseEntry.visibility && rec?.visibility) baseEntry.visibility = rec.visibility;
-        const effEntry = touchEffectiveEntry(region_id, id);
-        if (effEntry) {
+        for (const effEntry of touchEffectiveEntries(region_id, id)) {
           effEntry.binding = { ...recBinding, hosts: [...recBinding.hosts] };
           if (!effEntry.visibility && rec?.visibility) effEntry.visibility = rec.visibility;
           if (!effEntry.slot && rec?.slot) effEntry.slot = rec.slot;
@@ -1006,18 +1005,15 @@ export function applyOptimisticPlacementEdits(
     if (op.op === "set_visibility" && op.target.id) {
       const { region_id, id } = op.target;
       ensureEntry(ensureBucket(overrides, scope, region_id), id).visibility = op.visibility;
-      const effEntry = touchEffectiveEntry(region_id, id);
-      if (effEntry) effEntry.visibility = op.visibility;
+      for (const effEntry of touchEffectiveEntries(region_id, id)) effEntry.visibility = op.visibility;
     } else if (op.op === "set_slot" && op.target.id) {
       const { region_id, id } = op.target;
       ensureEntry(ensureBucket(overrides, scope, region_id), id).slot = op.slot;
-      const effEntry = touchEffectiveEntry(region_id, id);
-      if (effEntry) effEntry.slot = op.slot;
+      for (const effEntry of touchEffectiveEntries(region_id, id)) effEntry.slot = op.slot;
     } else if (op.op === "set_entry_variant" && op.target.id) {
       const { region_id, id } = op.target;
       ensureEntry(ensureBucket(overrides, scope, region_id), id).variant = op.variant;
-      const effEntry = touchEffectiveEntry(region_id, id);
-      if (effEntry) effEntry.variant = op.variant;
+      for (const effEntry of touchEffectiveEntries(region_id, id)) effEntry.variant = op.variant;
     } else if (op.op === "set_limit") {
       ensureBucket(overrides, scope, op.target.region_id).limit = op.limit;
       if (effective) ensureBucket(effective, scope, op.target.region_id).limit = op.limit;

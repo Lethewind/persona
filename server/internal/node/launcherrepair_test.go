@@ -1,3 +1,5 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
@@ -53,19 +55,3 @@ func TestLauncherRepairDropsRCNoise(t *testing.T) {
 }
 
 // Without a terminal an interactive bash warns about job control; those lines are dropped, the command's own stay.
-func TestDropShellStartupNoise(t *testing.T) {
-	out := "bash: cannot set terminal process group (-1): Inappropriate ioctl for device\n" +
-		"bash: no job control in this shell\n" +
-		"/usr/bin/bash: no job control in this shell\r\n" +
-		"To run a command as administrator (user \"root\"), use \"sudo <command>\".\n" +
-		"See \"man sudo_root\" for details.\n" +
-		"Successfully updated\n" +
-		"note: no job control in this shell, said the script\n" +
-		"exit\n" +
-		"no job control in this shell\n" +
-		"exit\n"
-	want := "Successfully updated\nnote: no job control in this shell, said the script\nexit\nno job control in this shell"
-	if got := dropShellStartupNoise(out); got != want {
-		t.Fatalf("got %q, want %q", got, want)
-	}
-}

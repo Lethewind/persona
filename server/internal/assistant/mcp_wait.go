@@ -15,7 +15,7 @@ type mcpWaitNotifier interface {
 // (logical_devices.go): without it the call keeps the unknown fallback.
 func (s *Service) mcpWaitContext(ctx context.Context, machine, callID string, enabled bool) context.Context {
 	var notify func(devicewire.NodeEvent)
-	if notifier, ok := s.physicalDevices().(mcpWaitNotifier); ok {
+	if notifier, ok := s.logicalHistory().PhysicalDevices().(mcpWaitNotifier); ok {
 		notify = notifier.Notify
 	}
 	return s.mcpWaits.Open(ctx, notify, machine, callID, enabled)

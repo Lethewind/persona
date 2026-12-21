@@ -41,12 +41,12 @@ func TestDocSignalsByDiscoverySource(t *testing.T) {
 		switch r.URL.Query().Get("folder_token") {
 		case "":
 			writeData(w, map[string]any{"files": []any{
-				map[string]any{"token": "doxDrive", "name": "Drive Doc", "type": "docx", "url": "https://tenant.feishu.cn/docx/doxDrive", "modified_time": secs(edited)},
+				map[string]any{"token": "dox000000000011xxxxxxxxxxxx", "name": "Drive Doc", "type": "docx", "url": "https://tenant.feishu.cn/docx/dox000000000011xxxxxxxxxxxx", "modified_time": secs(edited)},
 			}})
 		case "fldShared":
 			writeData(w, map[string]any{"files": []any{
-				map[string]any{"token": "doxFldOther", "name": "Folder Other", "type": "docx", "url": "https://tenant.feishu.cn/docx/doxFldOther", "owner_id": otherOwner, "modified_time": secs(edited)},
-				map[string]any{"token": "doxFldMine", "name": "Folder Mine", "type": "docx", "url": "https://tenant.feishu.cn/docx/doxFldMine", "owner_id": testOwner, "modified_time": secs(edited)},
+				map[string]any{"token": "dox000000000020xxxxxxxxxxxx", "name": "Folder Other", "type": "docx", "url": "https://tenant.feishu.cn/docx/dox000000000020xxxxxxxxxxxx", "owner_id": otherOwner, "modified_time": secs(edited)},
+				map[string]any{"token": "dox000000000019xxxxxxxxxxxx", "name": "Folder Mine", "type": "docx", "url": "https://tenant.feishu.cn/docx/dox000000000019xxxxxxxxxxxx", "owner_id": testOwner, "modified_time": secs(edited)},
 			}})
 		default:
 			writeData(w, map[string]any{"files": []any{}})
@@ -60,14 +60,14 @@ func TestDocSignalsByDiscoverySource(t *testing.T) {
 	}})
 	f.handle("/open-apis/wiki/v2/spaces/get_node", func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("token") {
-		case "wikViewed":
+		case "wik000000000016xxxxxxxxxxxx":
 			writeData(w, map[string]any{"node": map[string]any{
-				"node_token": "wikViewed", "obj_token": "doxWikiViewed", "obj_type": "docx",
+				"node_token": "wik000000000016xxxxxxxxxxxx", "obj_token": "doxWikiViewed", "obj_type": "docx",
 				"title": "Team Wiki Viewed", "owner": otherOwner, "obj_edit_time": secs(edited),
 			}})
-		case "wikOwned":
+		case "wik000000000008xxxxxxxxxxxx":
 			writeData(w, map[string]any{"node": map[string]any{
-				"node_token": "wikOwned", "obj_token": "doxWikiOwned", "obj_type": "docx",
+				"node_token": "wik000000000008xxxxxxxxxxxx", "obj_token": "doxWikiOwned", "obj_type": "docx",
 				"title": "Team Wiki Owned", "owner": testOwner, "obj_edit_time": secs(edited),
 			}})
 		default:
@@ -86,22 +86,22 @@ func TestDocSignalsByDiscoverySource(t *testing.T) {
 		}
 		if mode == "creator" {
 			writeData(w, map[string]any{"res_units": []any{
-				searchUnitWithMeta("DOC", "doxCreated", "DOCX", "https://tenant.feishu.cn/docx/doxCreated", testOwner, edited),
+				searchUnitWithMeta("DOC", "dox000000000009xxxxxxxxxxxx", "DOCX", "https://tenant.feishu.cn/docx/dox000000000009xxxxxxxxxxxx", testOwner, edited),
 			}})
 			return
 		}
 		writeData(w, map[string]any{"res_units": []any{
-			searchUnitWithMeta("DOC", "doxViewed", "DOCX", "https://tenant.feishu.cn/docx/doxViewed", otherOwner, edited),
-			searchUnitWithMeta("DOC", "doxOwnedOpen", "DOCX", "https://tenant.feishu.cn/docx/doxOwnedOpen", testOwner, edited),
-			searchUnitWithMeta("WIKI", "wikViewed", "", "https://tenant.feishu.cn/wiki/wikViewed", otherOwner, edited),
-			searchUnitWithMeta("WIKI", "wikOwned", "", "https://tenant.feishu.cn/wiki/wikOwned", "", edited),
+			searchUnitWithMeta("DOC", "dox000000000053xxxxxxxxxxxx", "DOCX", "https://tenant.feishu.cn/docx/dox000000000053xxxxxxxxxxxx", otherOwner, edited),
+			searchUnitWithMeta("DOC", "dox000000000046xxxxxxxxxxxx", "DOCX", "https://tenant.feishu.cn/docx/dox000000000046xxxxxxxxxxxx", testOwner, edited),
+			searchUnitWithMeta("WIKI", "wik000000000016xxxxxxxxxxxx", "", "https://tenant.feishu.cn/wiki/wik000000000016xxxxxxxxxxxx", otherOwner, edited),
+			searchUnitWithMeta("WIKI", "wik000000000008xxxxxxxxxxxx", "", "https://tenant.feishu.cn/wiki/wik000000000008xxxxxxxxxxxx", "", edited),
 			searchUnitWithMeta("DOC", "fldShared", "FOLDER", "", otherOwner, edited),
 		}})
 	})
 	f.handle("/open-apis/drive/v1/metas/batch_query", func(w http.ResponseWriter, r *http.Request) {
 		writeData(w, map[string]any{"metas": []any{
-			map[string]any{"doc_token": "doxLinkedOther", "doc_type": "docx", "title": "Linked Other", "owner_id": otherOwner, "latest_modify_time": secs(edited), "url": "https://tenant.feishu.cn/docx/doxLinkedOther"},
-			map[string]any{"doc_token": "doxLinkedMine", "doc_type": "docx", "title": "Linked Mine", "owner_id": testOwner, "latest_modify_time": secs(edited), "url": "https://tenant.feishu.cn/docx/doxLinkedMine"},
+			map[string]any{"doc_token": "dox000000000028xxxxxxxxxxxx", "doc_type": "docx", "title": "Linked Other", "owner_id": otherOwner, "latest_modify_time": secs(edited), "url": "https://tenant.feishu.cn/docx/dox000000000028xxxxxxxxxxxx"},
+			map[string]any{"doc_token": "dox000000000027xxxxxxxxxxxx", "doc_type": "docx", "title": "Linked Mine", "owner_id": testOwner, "latest_modify_time": secs(edited), "url": "https://tenant.feishu.cn/docx/dox000000000027xxxxxxxxxxxx"},
 		}})
 	})
 	f.handle(minuteSearchPath, func(w http.ResponseWriter, r *http.Request) {
@@ -112,22 +112,22 @@ func TestDocSignalsByDiscoverySource(t *testing.T) {
 		ct, _ := body.Filter["create_time"].(map[string]any)
 		if ct["start_time"] == testNow.Add(-minuteSearchWindow).UTC().Format(time.RFC3339) && body.Filter["owner_ids"] == nil && body.Filter["participant_ids"] == nil {
 			writeData(w, map[string]any{"items": []any{
-				map[string]any{"token": "obcnM1", "meta_data": map[string]any{"app_link": "https://tenant.feishu.cn/minutes/obcnM1"}},
+				map[string]any{"token": "obcnM10000000000", "meta_data": map[string]any{"app_link": "https://tenant.feishu.cn/minutes/obcnM10000000000"}},
 			}})
 			return
 		}
 		writeData(w, map[string]any{"items": []any{}})
 	})
-	f.data("/open-apis/minutes/v1/minutes/obcnM1", map[string]any{"minute": map[string]any{
-		"title": "Weekly Sync", "create_time": strconv.FormatInt(edited.UnixMilli(), 10), "url": "https://tenant.feishu.cn/minutes/obcnM1",
+	f.data("/open-apis/minutes/v1/minutes/obcnM10000000000", map[string]any{"minute": map[string]any{
+		"title": "Weekly Sync", "create_time": strconv.FormatInt(edited.UnixMilli(), 10), "url": "https://tenant.feishu.cn/minutes/obcnM10000000000",
 	}})
-	f.handle("/open-apis/minutes/v1/minutes/obcnM1/transcript", func(w http.ResponseWriter, _ *http.Request) {
+	f.handle("/open-apis/minutes/v1/minutes/obcnM10000000000/transcript", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("transcript text"))
 	})
 	for _, tok := range []string{
-		"doxDrive", "doxWiki", "doxCreated", "doxViewed", "doxOwnedOpen",
-		"doxWikiViewed", "doxWikiOwned", "doxFldOther", "doxFldMine",
-		"doxLinkedOther", "doxLinkedMine",
+		"dox000000000011xxxxxxxxxxxx", "doxWiki", "dox000000000009xxxxxxxxxxxx", "dox000000000053xxxxxxxxxxxx", "dox000000000046xxxxxxxxxxxx",
+		"doxWikiViewed", "doxWikiOwned", "dox000000000020xxxxxxxxxxxx", "dox000000000019xxxxxxxxxxxx",
+		"dox000000000028xxxxxxxxxxxx", "dox000000000027xxxxxxxxxxxx",
 	} {
 		docxDoc(f, tok, 2, "body "+tok)
 	}
@@ -135,8 +135,8 @@ func TestDocSignalsByDiscoverySource(t *testing.T) {
 	s := newTestSyncer(t, clk)
 	b := binding(f, "primary~a1", larksyncwire.TierDocs)
 	queueRaw, _ := marshalPendingLinksState("", []pendingLink{
-		{Token: "doxLinkedOther", ObjType: "docx", URL: "https://tenant.feishu.cn/docx/doxLinkedOther"},
-		{Token: "doxLinkedMine", ObjType: "docx", URL: "https://tenant.feishu.cn/docx/doxLinkedMine"},
+		{Token: "dox000000000028xxxxxxxxxxxx", ObjType: "docx", URL: "https://tenant.feishu.cn/docx/dox000000000028xxxxxxxxxxxx"},
+		{Token: "dox000000000027xxxxxxxxxxxx", ObjType: "docx", URL: "https://tenant.feishu.cn/docx/dox000000000027xxxxxxxxxxxx"},
 	})
 	res, err := s.Run(t.Context(), b, staticToken("tok"), map[string]string{larksyncwire.PendingLinksCursor: queueRaw}, newMemIndex())
 	if err != nil || len(res.Errors) != 0 {
@@ -144,18 +144,18 @@ func TestDocSignalsByDiscoverySource(t *testing.T) {
 	}
 
 	want := map[string][]string{
-		larksyncwire.KeyDoc + "doxDrive":       {kbwire.SignalAuthored},
-		larksyncwire.KeyDoc + "doxWiki":        {kbwire.SignalAuthored},
-		larksyncwire.KeyDoc + "doxCreated":     {kbwire.SignalAuthored},
-		larksyncwire.KeyDoc + "doxViewed":      {kbwire.SignalViewed},
-		larksyncwire.KeyDoc + "doxOwnedOpen":   {kbwire.SignalAuthored, kbwire.SignalViewed},
-		larksyncwire.KeyDoc + "doxWikiViewed":  {kbwire.SignalViewed},
-		larksyncwire.KeyDoc + "doxWikiOwned":   {kbwire.SignalAuthored, kbwire.SignalViewed},
-		larksyncwire.KeyDoc + "doxFldOther":    {kbwire.SignalViewed},
-		larksyncwire.KeyDoc + "doxFldMine":     {kbwire.SignalAuthored, kbwire.SignalViewed},
-		larksyncwire.KeyDoc + "doxLinkedOther": {kbwire.SignalMentions},
-		larksyncwire.KeyDoc + "doxLinkedMine":  {kbwire.SignalMentions, kbwire.SignalAuthored},
-		larksyncwire.KeyMinute + "obcnM1":      nil,
+		larksyncwire.KeyDoc + "dox000000000011xxxxxxxxxxxx": {kbwire.SignalAuthored},
+		larksyncwire.KeyDoc + "doxWiki":                     {kbwire.SignalAuthored},
+		larksyncwire.KeyDoc + "dox000000000009xxxxxxxxxxxx": {kbwire.SignalAuthored},
+		larksyncwire.KeyDoc + "dox000000000053xxxxxxxxxxxx": {kbwire.SignalViewed},
+		larksyncwire.KeyDoc + "dox000000000046xxxxxxxxxxxx": {kbwire.SignalAuthored, kbwire.SignalViewed},
+		larksyncwire.KeyDoc + "doxWikiViewed":               {kbwire.SignalViewed},
+		larksyncwire.KeyDoc + "doxWikiOwned":                {kbwire.SignalAuthored, kbwire.SignalViewed},
+		larksyncwire.KeyDoc + "dox000000000020xxxxxxxxxxxx": {kbwire.SignalViewed},
+		larksyncwire.KeyDoc + "dox000000000019xxxxxxxxxxxx": {kbwire.SignalAuthored, kbwire.SignalViewed},
+		larksyncwire.KeyDoc + "dox000000000028xxxxxxxxxxxx": {kbwire.SignalMentions},
+		larksyncwire.KeyDoc + "dox000000000027xxxxxxxxxxxx": {kbwire.SignalMentions, kbwire.SignalAuthored},
+		larksyncwire.KeyMinute + "obcnM10000000000":         nil,
 	}
 	for key, wantSigs := range want {
 		d, ok := docByKey(res.Docs, key)
@@ -178,8 +178,8 @@ func TestDocSignalsSingleRunMultiPhaseUnionAndScopeDeferral(t *testing.T) {
 	otherOwner := "ou_other"
 
 	f.data("/open-apis/drive/v1/files", map[string]any{"files": []any{
-		map[string]any{"token": "doxDriveAndOpen", "name": "Drive+Open", "type": "docx", "url": "https://tenant.feishu.cn/docx/doxDriveAndOpen", "modified_time": secs(edited)},
-		map[string]any{"token": "doxDriveAndLink", "name": "Drive+Link", "type": "docx", "url": "https://tenant.feishu.cn/docx/doxDriveAndLink", "modified_time": secs(edited)},
+		map[string]any{"token": "dox000000000013xxxxxxxxxxxx", "name": "Drive+Open", "type": "docx", "url": "https://tenant.feishu.cn/docx/dox000000000013xxxxxxxxxxxx", "modified_time": secs(edited)},
+		map[string]any{"token": "dox000000000012xxxxxxxxxxxx", "name": "Drive+Link", "type": "docx", "url": "https://tenant.feishu.cn/docx/dox000000000012xxxxxxxxxxxx", "modified_time": secs(edited)},
 	}})
 	f.data("/open-apis/wiki/v2/spaces", map[string]any{"items": []any{}})
 	w0Start := testNow.Add(-docSearchWindow).Unix()
@@ -194,31 +194,31 @@ func TestDocSignalsSingleRunMultiPhaseUnionAndScopeDeferral(t *testing.T) {
 		}
 		if mode == "creator" {
 			writeData(w, map[string]any{"res_units": []any{
-				searchUnitWithMeta("DOC", "doxOpenAndCreator", "DOCX", "https://tenant.feishu.cn/docx/doxOpenAndCreator", testOwner, edited),
+				searchUnitWithMeta("DOC", "dox000000000043xxxxxxxxxxxx", "DOCX", "https://tenant.feishu.cn/docx/dox000000000043xxxxxxxxxxxx", testOwner, edited),
 			}})
 			return
 		}
 		writeData(w, map[string]any{"res_units": []any{
-			searchUnitWithMeta("DOC", "doxDriveAndOpen", "DOCX", "https://tenant.feishu.cn/docx/doxDriveAndOpen", otherOwner, edited),
-			searchUnitWithMeta("DOC", "doxOpenAndLink", "DOCX", "https://tenant.feishu.cn/docx/doxOpenAndLink", otherOwner, edited),
-			searchUnitWithMeta("DOC", "doxOpenAndCreator", "DOCX", "https://tenant.feishu.cn/docx/doxOpenAndCreator", "", edited),
-			searchUnitWithMeta("DOC", "shtViewedDeferred", "SHEET", "https://tenant.feishu.cn/sheets/shtViewedDeferred", otherOwner, edited),
+			searchUnitWithMeta("DOC", "dox000000000013xxxxxxxxxxxx", "DOCX", "https://tenant.feishu.cn/docx/dox000000000013xxxxxxxxxxxx", otherOwner, edited),
+			searchUnitWithMeta("DOC", "dox000000000044xxxxxxxxxxxx", "DOCX", "https://tenant.feishu.cn/docx/dox000000000044xxxxxxxxxxxx", otherOwner, edited),
+			searchUnitWithMeta("DOC", "dox000000000043xxxxxxxxxxxx", "DOCX", "https://tenant.feishu.cn/docx/dox000000000043xxxxxxxxxxxx", "", edited),
+			searchUnitWithMeta("DOC", "sht000000000008xxxxxxx", "SHEET", "https://tenant.feishu.cn/sheets/sht000000000008xxxxxxx", otherOwner, edited),
 		}})
 	})
-	f.handle("/open-apis/sheets/v3/spreadsheets/shtViewedDeferred/sheets/query", func(w http.ResponseWriter, _ *http.Request) {
+	f.handle("/open-apis/sheets/v3/spreadsheets/sht000000000008xxxxxxx/sheets/query", func(w http.ResponseWriter, _ *http.Request) {
 		if !allowSheets {
 			writeCode(w, http.StatusForbidden, 99991672, "missing scope sheets:spreadsheet:readonly")
 			return
 		}
 		writeData(w, map[string]any{"sheets": []any{map[string]any{"sheet_id": "s1", "title": "S1", "resource_type": "sheet"}}})
 	})
-	f.data("/open-apis/sheets/v2/spreadsheets/shtViewedDeferred/values/s1!A1:T200", map[string]any{
+	f.data("/open-apis/sheets/v2/spreadsheets/sht000000000008xxxxxxx/values/s1!A1:T200", map[string]any{
 		"valueRange": map[string]any{"values": [][]any{{"A"}, {"1"}}},
 	})
 	f.handle("/open-apis/drive/v1/metas/batch_query", func(w http.ResponseWriter, _ *http.Request) {
 		writeData(w, map[string]any{"metas": []any{}})
 	})
-	for _, tok := range []string{"doxDriveAndOpen", "doxDriveAndLink", "doxOpenAndLink", "doxOpenAndCreator"} {
+	for _, tok := range []string{"dox000000000013xxxxxxxxxxxx", "dox000000000012xxxxxxxxxxxx", "dox000000000044xxxxxxxxxxxx", "dox000000000043xxxxxxxxxxxx"} {
 		docxDoc(f, tok, 3, "body "+tok)
 	}
 
@@ -227,8 +227,8 @@ func TestDocSignalsSingleRunMultiPhaseUnionAndScopeDeferral(t *testing.T) {
 	b.AuthorizedAt = testNow.Add(-time.Hour)
 	idx := newMemIndex()
 	queueRaw, _ := marshalPendingLinksState(authEpoch(b), []pendingLink{
-		{Token: "doxDriveAndLink", ObjType: "docx", URL: "https://tenant.feishu.cn/docx/doxDriveAndLink"},
-		{Token: "doxOpenAndLink", ObjType: "docx", URL: "https://tenant.feishu.cn/docx/doxOpenAndLink"},
+		{Token: "dox000000000012xxxxxxxxxxxx", ObjType: "docx", URL: "https://tenant.feishu.cn/docx/dox000000000012xxxxxxxxxxxx"},
+		{Token: "dox000000000044xxxxxxxxxxxx", ObjType: "docx", URL: "https://tenant.feishu.cn/docx/dox000000000044xxxxxxxxxxxx"},
 	})
 	res, err := s.Run(t.Context(), b, staticToken("tok"), map[string]string{larksyncwire.PendingLinksCursor: queueRaw}, idx)
 	if err != nil {
@@ -236,10 +236,10 @@ func TestDocSignalsSingleRunMultiPhaseUnionAndScopeDeferral(t *testing.T) {
 	}
 
 	want := map[string][]string{
-		larksyncwire.KeyDoc + "doxDriveAndOpen":   {kbwire.SignalAuthored, kbwire.SignalViewed},
-		larksyncwire.KeyDoc + "doxDriveAndLink":   {kbwire.SignalMentions, kbwire.SignalAuthored},
-		larksyncwire.KeyDoc + "doxOpenAndLink":    {kbwire.SignalMentions, kbwire.SignalViewed},
-		larksyncwire.KeyDoc + "doxOpenAndCreator": {kbwire.SignalAuthored, kbwire.SignalViewed},
+		larksyncwire.KeyDoc + "dox000000000013xxxxxxxxxxxx": {kbwire.SignalAuthored, kbwire.SignalViewed},
+		larksyncwire.KeyDoc + "dox000000000012xxxxxxxxxxxx": {kbwire.SignalMentions, kbwire.SignalAuthored},
+		larksyncwire.KeyDoc + "dox000000000044xxxxxxxxxxxx": {kbwire.SignalMentions, kbwire.SignalViewed},
+		larksyncwire.KeyDoc + "dox000000000043xxxxxxxxxxxx": {kbwire.SignalAuthored, kbwire.SignalViewed},
 	}
 	for key, wantSigs := range want {
 		d, ok := docByKey(res.Docs, key)
@@ -260,9 +260,9 @@ func TestDocSignalsSingleRunMultiPhaseUnionAndScopeDeferral(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sht, ok := docByKey(res2.Docs, larksyncwire.KeyDoc+"shtViewedDeferred")
+	sht, ok := docByKey(res2.Docs, larksyncwire.KeyDoc+"sht000000000008xxxxxxx")
 	if !ok {
-		t.Fatalf("expected shtViewedDeferred after scope grant, got %+v", res2.Docs)
+		t.Fatalf("expected sht000000000008xxxxxxx after scope grant, got %+v", res2.Docs)
 	}
 	if !slices.Equal(sht.Signals, []string{kbwire.SignalViewed}) {
 		t.Errorf("deferred viewed sheet signals = %v, want [viewed]", sht.Signals)
@@ -306,8 +306,8 @@ func TestDocSignalsScopeDeferredPreservesSignalsAcrossRevisions(t *testing.T) {
 		}
 		writeData(w, map[string]any{"files": []any{
 			map[string]any{
-				"token": "shtDriveDeferred", "name": "My Deferred Sheet", "type": "sheet",
-				"url": "https://tenant.feishu.cn/sheets/shtDriveDeferred", "modified_time": secs(edited1),
+				"token": "sht000000000003xxxxxxx", "name": "My Deferred Sheet", "type": "sheet",
+				"url": "https://tenant.feishu.cn/sheets/sht000000000003xxxxxxx", "modified_time": secs(edited1),
 			},
 		}})
 	})
@@ -330,8 +330,8 @@ func TestDocSignalsScopeDeferredPreservesSignalsAcrossRevisions(t *testing.T) {
 				return
 			}
 			writeData(w, map[string]any{"res_units": []any{
-				searchUnitWithMeta("DOC", "shtViewedDeferred", "SHEET", "https://tenant.feishu.cn/sheets/shtViewedDeferred", otherOwner, edited1),
-				searchUnitWithMeta("DOC", "shtDeferredAndLinked", "SHEET", "https://tenant.feishu.cn/sheets/shtDeferredAndLinked", otherOwner, edited1),
+				searchUnitWithMeta("DOC", "sht000000000008xxxxxxx", "SHEET", "https://tenant.feishu.cn/sheets/sht000000000008xxxxxxx", otherOwner, edited1),
+				searchUnitWithMeta("DOC", "sht000000000002xxxxxxx", "SHEET", "https://tenant.feishu.cn/sheets/sht000000000002xxxxxxx", otherOwner, edited1),
 			}})
 			return
 		}
@@ -341,26 +341,26 @@ func TestDocSignalsScopeDeferredPreservesSignalsAcrossRevisions(t *testing.T) {
 		}
 		// Incremental revision 2 discovered via open_time doc_search for all three sheets.
 		writeData(w, map[string]any{"res_units": []any{
-			searchUnitWithMeta("DOC", "shtViewedDeferred", "SHEET", "https://tenant.feishu.cn/sheets/shtViewedDeferred", otherOwner, edited2),
-			searchUnitWithMeta("DOC", "shtDriveDeferred", "SHEET", "https://tenant.feishu.cn/sheets/shtDriveDeferred", otherOwner, edited2),
-			searchUnitWithMeta("DOC", "shtDeferredAndLinked", "SHEET", "https://tenant.feishu.cn/sheets/shtDeferredAndLinked", otherOwner, edited2),
+			searchUnitWithMeta("DOC", "sht000000000008xxxxxxx", "SHEET", "https://tenant.feishu.cn/sheets/sht000000000008xxxxxxx", otherOwner, edited2),
+			searchUnitWithMeta("DOC", "sht000000000003xxxxxxx", "SHEET", "https://tenant.feishu.cn/sheets/sht000000000003xxxxxxx", otherOwner, edited2),
+			searchUnitWithMeta("DOC", "sht000000000002xxxxxxx", "SHEET", "https://tenant.feishu.cn/sheets/sht000000000002xxxxxxx", otherOwner, edited2),
 		}})
 	})
 	f.handle("/open-apis/drive/v1/metas/batch_query", func(w http.ResponseWriter, _ *http.Request) {
 		writeData(w, map[string]any{"metas": []any{
 			map[string]any{
-				"doc_token": "shtViewedDeferred", "doc_type": "sheet", "title": "shtViewedDeferred",
+				"doc_token": "sht000000000008xxxxxxx", "doc_type": "sheet", "title": "sht000000000008xxxxxxx",
 				"owner_id": otherOwner, "latest_modify_time": secs(edited2),
-				"url": "https://tenant.feishu.cn/sheets/shtViewedDeferred",
+				"url": "https://tenant.feishu.cn/sheets/sht000000000008xxxxxxx",
 			},
 			map[string]any{
-				"doc_token": "shtDeferredAndLinked", "doc_type": "sheet", "title": "shtDeferredAndLinked",
+				"doc_token": "sht000000000002xxxxxxx", "doc_type": "sheet", "title": "sht000000000002xxxxxxx",
 				"owner_id": otherOwner, "latest_modify_time": secs(edited1),
-				"url": "https://tenant.feishu.cn/sheets/shtDeferredAndLinked",
+				"url": "https://tenant.feishu.cn/sheets/sht000000000002xxxxxxx",
 			},
 		}})
 	})
-	for _, tok := range []string{"shtViewedDeferred", "shtDriveDeferred", "shtDeferredAndLinked"} {
+	for _, tok := range []string{"sht000000000008xxxxxxx", "sht000000000003xxxxxxx", "sht000000000002xxxxxxx"} {
 		tok := tok
 		f.handle("/open-apis/sheets/v3/spreadsheets/"+tok+"/sheets/query", func(w http.ResponseWriter, _ *http.Request) {
 			if !allowSheets {
@@ -382,7 +382,7 @@ func TestDocSignalsScopeDeferredPreservesSignalsAcrossRevisions(t *testing.T) {
 	// Run 1: sheets scope missing -> all three sheets are deferred via deferForScope; shtDeferredAndLinked is also
 	// queued from a message link before recovery.
 	seedQueue, _ := marshalPendingLinksState(authEpoch(b), []pendingLink{
-		{Token: "shtDeferredAndLinked", ObjType: "sheet", URL: "https://tenant.feishu.cn/sheets/shtDeferredAndLinked", Status: linkStatusScopeMissing, RetryAfter: testNow.Add(time.Hour).Unix()},
+		{Token: "sht000000000002xxxxxxx", ObjType: "sheet", URL: "https://tenant.feishu.cn/sheets/sht000000000002xxxxxxx", Status: linkStatusScopeMissing, RetryAfter: testNow.Add(time.Hour).Unix()},
 	})
 	res1, err := s.Run(t.Context(), b, staticToken("tok"), map[string]string{larksyncwire.PendingLinksCursor: seedQueue}, idx)
 	if err != nil {
@@ -393,14 +393,14 @@ func TestDocSignalsScopeDeferredPreservesSignalsAcrossRevisions(t *testing.T) {
 	for _, it := range q1.Items {
 		byTok[it.Token] = it
 	}
-	if got := pendingLinkEntries(ptr(byTok["shtViewedDeferred"])); !slices.Equal(got, []string{larksyncwire.EntryDocSearch}) {
-		t.Fatalf("run 1 shtViewedDeferred entries = %v, want [doc_search]", got)
+	if got := pendingLinkEntries(ptr(byTok["sht000000000008xxxxxxx"])); !slices.Equal(got, []string{larksyncwire.EntryDocSearch}) {
+		t.Fatalf("run 1 sht000000000008xxxxxxx entries = %v, want [doc_search]", got)
 	}
-	if got := pendingLinkEntries(ptr(byTok["shtDriveDeferred"])); !slices.Equal(got, []string{larksyncwire.EntryDrive}) {
-		t.Fatalf("run 1 shtDriveDeferred entries = %v, want [drive]", got)
+	if got := pendingLinkEntries(ptr(byTok["sht000000000003xxxxxxx"])); !slices.Equal(got, []string{larksyncwire.EntryDrive}) {
+		t.Fatalf("run 1 sht000000000003xxxxxxx entries = %v, want [drive]", got)
 	}
-	if got := pendingLinkEntries(ptr(byTok["shtDeferredAndLinked"])); !slices.Equal(got, []string{larksyncwire.EntryMessage, larksyncwire.EntryDocSearch}) {
-		t.Fatalf("run 1 shtDeferredAndLinked entries = %v, want [message_link doc_search]", got)
+	if got := pendingLinkEntries(ptr(byTok["sht000000000002xxxxxxx"])); !slices.Equal(got, []string{larksyncwire.EntryMessage, larksyncwire.EntryDocSearch}) {
+		t.Fatalf("run 1 sht000000000002xxxxxxx entries = %v, want [message_link doc_search]", got)
 	}
 
 	// Run 2: sheets scope granted -> queue drains and recovers all three sheets with their originating entries/signals.
@@ -413,20 +413,20 @@ func TestDocSignalsScopeDeferredPreservesSignalsAcrossRevisions(t *testing.T) {
 	if err != nil || len(res2.Errors) != 0 {
 		t.Fatalf("run 2: err=%v errors=%+v", err, res2.Errors)
 	}
-	if d, ok := docByKey(res2.Docs, larksyncwire.KeyDoc+"shtViewedDeferred"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalViewed}) {
-		t.Fatalf("run 2 shtViewedDeferred = %+v (ok=%v), want signals [viewed]", d, ok)
+	if d, ok := docByKey(res2.Docs, larksyncwire.KeyDoc+"sht000000000008xxxxxxx"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalViewed}) {
+		t.Fatalf("run 2 sht000000000008xxxxxxx = %+v (ok=%v), want signals [viewed]", d, ok)
 	}
-	if got := sourceEntries(idx.recs[larksyncwire.KeyDoc+"shtViewedDeferred"].Sources); !slices.Equal(got, []string{larksyncwire.EntryDocSearch}) {
-		t.Fatalf("run 2 index shtViewedDeferred sources = %v, want [doc_search]", got)
+	if got := sourceEntries(idx.recs[larksyncwire.KeyDoc+"sht000000000008xxxxxxx"].Sources); !slices.Equal(got, []string{larksyncwire.EntryDocSearch}) {
+		t.Fatalf("run 2 index sht000000000008xxxxxxx sources = %v, want [doc_search]", got)
 	}
-	if d, ok := docByKey(res2.Docs, larksyncwire.KeyDoc+"shtDriveDeferred"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalAuthored}) {
-		t.Fatalf("run 2 shtDriveDeferred = %+v (ok=%v), want signals [authored]", d, ok)
+	if d, ok := docByKey(res2.Docs, larksyncwire.KeyDoc+"sht000000000003xxxxxxx"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalAuthored}) {
+		t.Fatalf("run 2 sht000000000003xxxxxxx = %+v (ok=%v), want signals [authored]", d, ok)
 	}
-	if got := sourceEntries(idx.recs[larksyncwire.KeyDoc+"shtDriveDeferred"].Sources); !slices.Equal(got, []string{larksyncwire.EntryDrive}) {
-		t.Fatalf("run 2 index shtDriveDeferred sources = %v, want [drive]", got)
+	if got := sourceEntries(idx.recs[larksyncwire.KeyDoc+"sht000000000003xxxxxxx"].Sources); !slices.Equal(got, []string{larksyncwire.EntryDrive}) {
+		t.Fatalf("run 2 index sht000000000003xxxxxxx sources = %v, want [drive]", got)
 	}
-	if d, ok := docByKey(res2.Docs, larksyncwire.KeyDoc+"shtDeferredAndLinked"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalMentions, kbwire.SignalViewed}) {
-		t.Fatalf("run 2 shtDeferredAndLinked = %+v (ok=%v), want signals [mentions viewed]", d, ok)
+	if d, ok := docByKey(res2.Docs, larksyncwire.KeyDoc+"sht000000000002xxxxxxx"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalMentions, kbwire.SignalViewed}) {
+		t.Fatalf("run 2 sht000000000002xxxxxxx = %+v (ok=%v), want signals [mentions viewed]", d, ok)
 	}
 
 	// Run 3: a later revision arrives via incremental open_time doc_search.
@@ -441,17 +441,17 @@ func TestDocSignalsScopeDeferredPreservesSignalsAcrossRevisions(t *testing.T) {
 	if err != nil || len(res3.Errors) != 0 {
 		t.Fatalf("run 3: err=%v errors=%+v", err, res3.Errors)
 	}
-	if d, ok := docByKey(res3.Docs, larksyncwire.KeyDoc+"shtViewedDeferred"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalViewed}) {
-		t.Errorf("run 3 shtViewedDeferred = %+v (ok=%v), want signals [viewed] (no spurious mentions)", d, ok)
+	if d, ok := docByKey(res3.Docs, larksyncwire.KeyDoc+"sht000000000008xxxxxxx"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalViewed}) {
+		t.Errorf("run 3 sht000000000008xxxxxxx = %+v (ok=%v), want signals [viewed] (no spurious mentions)", d, ok)
 	}
-	if got := sourceEntries(idx.recs[larksyncwire.KeyDoc+"shtViewedDeferred"].Sources); slices.Contains(got, larksyncwire.EntryMessage) {
-		t.Errorf("run 3 index shtViewedDeferred unexpectedly carries message_link: %v", got)
+	if got := sourceEntries(idx.recs[larksyncwire.KeyDoc+"sht000000000008xxxxxxx"].Sources); slices.Contains(got, larksyncwire.EntryMessage) {
+		t.Errorf("run 3 index sht000000000008xxxxxxx unexpectedly carries message_link: %v", got)
 	}
-	if d, ok := docByKey(res3.Docs, larksyncwire.KeyDoc+"shtDriveDeferred"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalAuthored, kbwire.SignalViewed}) {
-		t.Errorf("run 3 shtDriveDeferred = %+v (ok=%v), want signals [authored viewed]", d, ok)
+	if d, ok := docByKey(res3.Docs, larksyncwire.KeyDoc+"sht000000000003xxxxxxx"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalAuthored, kbwire.SignalViewed}) {
+		t.Errorf("run 3 sht000000000003xxxxxxx = %+v (ok=%v), want signals [authored viewed]", d, ok)
 	}
-	if d, ok := docByKey(res3.Docs, larksyncwire.KeyDoc+"shtDeferredAndLinked"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalMentions, kbwire.SignalViewed}) {
-		t.Errorf("run 3 shtDeferredAndLinked = %+v (ok=%v), want signals [mentions viewed]", d, ok)
+	if d, ok := docByKey(res3.Docs, larksyncwire.KeyDoc+"sht000000000002xxxxxxx"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalMentions, kbwire.SignalViewed}) {
+		t.Errorf("run 3 sht000000000002xxxxxxx = %+v (ok=%v), want signals [mentions viewed]", d, ok)
 	}
 
 	// Run 4: shtViewedDeferred is now genuinely linked in a chat message at the same revision (edited2) and promotes
@@ -460,15 +460,15 @@ func TestDocSignalsScopeDeferredPreservesSignalsAcrossRevisions(t *testing.T) {
 	clk.advance(5 * time.Minute)
 	cursors = mergeTestCursors(cursors, res3.Cursors)
 	msgQueue, _ := marshalPendingLinksState(authEpoch(b), []pendingLink{
-		{Token: "shtViewedDeferred", ObjType: "sheet", URL: "https://tenant.feishu.cn/sheets/shtViewedDeferred"},
+		{Token: "sht000000000008xxxxxxx", ObjType: "sheet", URL: "https://tenant.feishu.cn/sheets/sht000000000008xxxxxxx"},
 	})
 	cursors[larksyncwire.PendingLinksCursor] = msgQueue
 	res4, err := s.Run(t.Context(), b, staticToken("tok"), cursors, idx)
 	if err != nil || len(res4.Errors) != 0 {
 		t.Fatalf("run 4: err=%v errors=%+v", err, res4.Errors)
 	}
-	if d, ok := docByKey(res4.Docs, larksyncwire.KeyDoc+"shtViewedDeferred"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalMentions}) {
-		t.Errorf("run 4 shtViewedDeferred = %+v (ok=%v), want promoted signals [mentions]", d, ok)
+	if d, ok := docByKey(res4.Docs, larksyncwire.KeyDoc+"sht000000000008xxxxxxx"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalMentions}) {
+		t.Errorf("run 4 sht000000000008xxxxxxx = %+v (ok=%v), want promoted signals [mentions]", d, ok)
 	}
 
 	// Verify savePendingLinks prunes a scope-deferred doc already fetched in the same run without injecting
@@ -517,9 +517,9 @@ func TestDocSignalsMultiRunPreservationAndPromotion(t *testing.T) {
 	edited := testNow.Add(-5 * time.Minute)
 	otherOwner := "ou_other"
 
-	docxDoc(f, "doxAuthoredBefore", 5, "authored rev 5")
-	docxDoc(f, "doxLinkedBefore", 5, "linked rev 5")
-	docxDoc(f, "doxViewedThenLinked", 4, "viewed rev 4")
+	docxDoc(f, "dox000000000007xxxxxxxxxxxx", 5, "authored rev 5")
+	docxDoc(f, "dox000000000026xxxxxxxxxxxx", 5, "linked rev 5")
+	docxDoc(f, "dox000000000054xxxxxxxxxxxx", 4, "viewed rev 4")
 	f.handle(docSearchPath, func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -529,35 +529,35 @@ func TestDocSignalsMultiRunPreservationAndPromotion(t *testing.T) {
 			return
 		}
 		writeData(w, map[string]any{"res_units": []any{
-			searchUnitWithMeta("DOC", "doxAuthoredBefore", "DOCX", "https://tenant.feishu.cn/docx/doxAuthoredBefore", otherOwner, edited),
-			searchUnitWithMeta("DOC", "doxLinkedBefore", "DOCX", "https://tenant.feishu.cn/docx/doxLinkedBefore", otherOwner, edited),
+			searchUnitWithMeta("DOC", "dox000000000007xxxxxxxxxxxx", "DOCX", "https://tenant.feishu.cn/docx/dox000000000007xxxxxxxxxxxx", otherOwner, edited),
+			searchUnitWithMeta("DOC", "dox000000000026xxxxxxxxxxxx", "DOCX", "https://tenant.feishu.cn/docx/dox000000000026xxxxxxxxxxxx", otherOwner, edited),
 		}})
 	})
 	f.handle("/open-apis/drive/v1/metas/batch_query", func(w http.ResponseWriter, _ *http.Request) {
 		writeData(w, map[string]any{"metas": []any{
-			map[string]any{"doc_token": "doxViewedThenLinked", "doc_type": "docx", "title": "Viewed Then Linked", "owner_id": otherOwner, "latest_modify_time": secs(edited), "url": "https://tenant.feishu.cn/docx/doxViewedThenLinked"},
+			map[string]any{"doc_token": "dox000000000054xxxxxxxxxxxx", "doc_type": "docx", "title": "Viewed Then Linked", "owner_id": otherOwner, "latest_modify_time": secs(edited), "url": "https://tenant.feishu.cn/docx/dox000000000054xxxxxxxxxxxx"},
 		}})
 	})
 
 	s := newTestSyncer(t, clk)
 	b := binding(f, "primary~a1", larksyncwire.TierDocs)
 	idx := newMemIndex()
-	idx.recs[larksyncwire.KeyDoc+"doxAuthoredBefore"] = larksyncwire.IndexRecord{
-		Key: larksyncwire.KeyDoc + "doxAuthoredBefore", Kind: recDoc, Revision: 4, BodyHash: hashOf("rev 4"),
+	idx.recs[larksyncwire.KeyDoc+"dox000000000007xxxxxxxxxxxx"] = larksyncwire.IndexRecord{
+		Key: larksyncwire.KeyDoc + "dox000000000007xxxxxxxxxxxx", Kind: recDoc, Revision: 4, BodyHash: hashOf("rev 4"),
 		Sources: []larksyncwire.SourceRef{{Channel: larksyncwire.ConnectorID, Binding: b.Key, Account: b.AccountID, Entry: larksyncwire.EntryDrive}},
 	}
-	idx.recs[larksyncwire.KeyDoc+"doxLinkedBefore"] = larksyncwire.IndexRecord{
-		Key: larksyncwire.KeyDoc + "doxLinkedBefore", Kind: recDoc, Revision: 4, BodyHash: hashOf("rev 4"),
+	idx.recs[larksyncwire.KeyDoc+"dox000000000026xxxxxxxxxxxx"] = larksyncwire.IndexRecord{
+		Key: larksyncwire.KeyDoc + "dox000000000026xxxxxxxxxxxx", Kind: recDoc, Revision: 4, BodyHash: hashOf("rev 4"),
 		Sources: []larksyncwire.SourceRef{{Channel: larksyncwire.ConnectorID, Binding: b.Key, Account: b.AccountID, Entry: larksyncwire.EntryMessage}},
 	}
-	idx.recs[larksyncwire.KeyDoc+"doxViewedThenLinked"] = larksyncwire.IndexRecord{
-		Key: larksyncwire.KeyDoc + "doxViewedThenLinked", Kind: recDoc, Revision: 4, BodyHash: hashOf("viewed rev 4"),
+	idx.recs[larksyncwire.KeyDoc+"dox000000000054xxxxxxxxxxxx"] = larksyncwire.IndexRecord{
+		Key: larksyncwire.KeyDoc + "dox000000000054xxxxxxxxxxxx", Kind: recDoc, Revision: 4, BodyHash: hashOf("viewed rev 4"),
 		Sources: []larksyncwire.SourceRef{{Channel: larksyncwire.ConnectorID, Binding: b.Key, Account: b.AccountID, Entry: larksyncwire.EntryDocSearch}},
 	}
 
 	searchDone, _ := json.Marshal(docSearchProgress{Version: searchProgressV2, Done: true, Since: testNow.Add(-time.Hour).Unix()})
 	queueRaw, _ := marshalPendingLinksState("", []pendingLink{
-		{Token: "doxViewedThenLinked", ObjType: "docx", URL: "https://tenant.feishu.cn/docx/doxViewedThenLinked"},
+		{Token: "dox000000000054xxxxxxxxxxxx", ObjType: "docx", URL: "https://tenant.feishu.cn/docx/dox000000000054xxxxxxxxxxxx"},
 	})
 	cursors := map[string]string{
 		larksyncwire.ResDocSearch:       string(searchDone),
@@ -568,18 +568,18 @@ func TestDocSignalsMultiRunPreservationAndPromotion(t *testing.T) {
 	if err != nil || len(res.Errors) != 0 {
 		t.Fatalf("run: err=%v errors=%+v", err, res.Errors)
 	}
-	if d, ok := docByKey(res.Docs, larksyncwire.KeyDoc+"doxAuthoredBefore"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalAuthored, kbwire.SignalViewed}) {
-		t.Errorf("doxAuthoredBefore = %+v (ok=%v), want signals [authored viewed]", d, ok)
+	if d, ok := docByKey(res.Docs, larksyncwire.KeyDoc+"dox000000000007xxxxxxxxxxxx"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalAuthored, kbwire.SignalViewed}) {
+		t.Errorf("dox000000000007xxxxxxxxxxxx = %+v (ok=%v), want signals [authored viewed]", d, ok)
 	}
-	if d, ok := docByKey(res.Docs, larksyncwire.KeyDoc+"doxLinkedBefore"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalMentions, kbwire.SignalViewed}) {
-		t.Errorf("doxLinkedBefore = %+v (ok=%v), want signals [mentions viewed]", d, ok)
+	if d, ok := docByKey(res.Docs, larksyncwire.KeyDoc+"dox000000000026xxxxxxxxxxxx"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalMentions, kbwire.SignalViewed}) {
+		t.Errorf("dox000000000026xxxxxxxxxxxx = %+v (ok=%v), want signals [mentions viewed]", d, ok)
 	}
-	if d, ok := docByKey(res.Docs, larksyncwire.KeyDoc+"doxViewedThenLinked"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalMentions}) {
-		t.Errorf("doxViewedThenLinked = %+v (ok=%v), want promoted with [mentions]", d, ok)
+	if d, ok := docByKey(res.Docs, larksyncwire.KeyDoc+"dox000000000054xxxxxxxxxxxx"); !ok || !slices.Equal(d.Signals, []string{kbwire.SignalMentions}) {
+		t.Errorf("dox000000000054xxxxxxxxxxxx = %+v (ok=%v), want promoted with [mentions]", d, ok)
 	}
-	blocksAfterPromotion := f.count("/open-apis/docx/v1/documents/doxViewedThenLinked/blocks")
+	blocksAfterPromotion := f.count("/open-apis/docx/v1/documents/dox000000000054xxxxxxxxxxxx/blocks")
 	if blocksAfterPromotion != 1 {
-		t.Fatalf("doxViewedThenLinked blocks fetched %d times, want 1", blocksAfterPromotion)
+		t.Fatalf("dox000000000054xxxxxxxxxxxx blocks fetched %d times, want 1", blocksAfterPromotion)
 	}
 
 	// Re-queuing the already-promoted document at the same revision must not re-fetch or re-emit it.
@@ -592,10 +592,10 @@ func TestDocSignalsMultiRunPreservationAndPromotion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, again := docByKey(res2.Docs, larksyncwire.KeyDoc+"doxViewedThenLinked"); again {
+	if _, again := docByKey(res2.Docs, larksyncwire.KeyDoc+"dox000000000054xxxxxxxxxxxx"); again {
 		t.Error("already-promoted doc was emitted again at the same revision")
 	}
-	if got := f.count("/open-apis/docx/v1/documents/doxViewedThenLinked/blocks"); got != blocksAfterPromotion {
+	if got := f.count("/open-apis/docx/v1/documents/dox000000000054xxxxxxxxxxxx/blocks"); got != blocksAfterPromotion {
 		t.Errorf("already-promoted doc body re-fetched: %d -> %d", blocksAfterPromotion, got)
 	}
 }
@@ -606,9 +606,9 @@ func TestOutboxRowsPropagateDocSignals(t *testing.T) {
 	res := larksyncwire.Result{
 		Docs: []larksyncwire.Doc{
 			{
-				Key:      larksyncwire.KeyDoc + "dox1",
+				Key:      larksyncwire.KeyDoc + "dox000000000001xxxxxxxxxxxx",
 				Kind:     "docs",
-				ObjToken: "dox1",
+				ObjToken: "dox000000000001xxxxxxxxxxxx",
 				ObjType:  "docx",
 				Title:    "Authored And Viewed",
 				Revision: 2,
@@ -617,9 +617,9 @@ func TestOutboxRowsPropagateDocSignals(t *testing.T) {
 				Signals:  []string{kbwire.SignalViewed, kbwire.SignalAuthored, kbwire.SignalViewed},
 			},
 			{
-				Key:      larksyncwire.KeyMinute + "obcn1",
+				Key:      larksyncwire.KeyMinute + "obcn100000000000",
 				Kind:     "meetings",
-				ObjToken: "obcn1",
+				ObjToken: "obcn100000000000",
 				ObjType:  "minutes",
 				Title:    "Weekly Sync",
 				Revision: 1,

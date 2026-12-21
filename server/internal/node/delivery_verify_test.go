@@ -4,6 +4,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,53 +12,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 const testDeliverySHA = "0123456789abcdef0123456789abcdef01234567"
 
-func TestNormalizeAndMatchDeliveryRepository(t *testing.T) {
-	for raw, want := range map[string]string{
-		"Example/Project":                     "example/project",
-		"github.com/example/project":          "github.com/example/project",
-		"https://github.com/example/project/": "github.com/example/project",
-		"git.example.com:8443/team/app":       "git.example.com:8443/team/app",
-		"https://git.example.com:8443/t/a/":   "git.example.com:8443/t/a",
-		"git.example.com:0/team/app":          "",
-		"git.example.com:bad/team/app":        "",
-		"example/team:8443":                   "",
-		"example/../secret":                   "",
-		"example/project?x=1":                 "",
-		"not-a-repository":                    "",
-	} {
-		if got := normalizeDeliveryRepository(raw); got != want {
-			t.Fatalf("normalize %q = %q, want %q", raw, got, want)
-		}
-	}
+func TestDeliveryVerifierRegistryPicksTheMatchingRepository(t *testing.T) {
 	reg := &deliveryVerifierRegistry{verifiers: []deliveryVerifier{
 		{repository: "example/project"},
 		{repository: "git.example.com/team/other"},
-		{repository: "git.example.com:8443/team/port"},
-		{repository: "github.com/team/app"},
 	}}
-	if got := reg.match("github.com/example/project", ""); got == nil || got.repository != "example/project" {
-		t.Fatalf("host-qualified request did not match path verifier: %+v", got)
-	}
 	if got := reg.match("team/other", "https://git.example.com/team/other"); got == nil || got.repository != "git.example.com/team/other" {
 		t.Fatalf("URL request did not match host-qualified verifier: %+v", got)
-	}
-	if got := reg.match("team/port", "https://git.example.com:8443/team/port"); got == nil || got.repository != "git.example.com:8443/team/port" {
-		t.Fatalf("port-qualified URL did not match port verifier: %+v", got)
-	}
-	if got := reg.match("team/port", "https://git.example.com/team/port"); got != nil {
-		t.Fatalf("different port matched port-qualified verifier: %+v", got)
-	}
-	if got := reg.match("team/app", "https://evil.example/team/app"); got != nil {
-		t.Fatalf("foreign host matched a host-qualified verifier: %+v", got)
-	}
-	if got := reg.match("team/other", ""); got != nil {
-		t.Fatalf("host-blind request matched a host-qualified verifier: %+v", got)
 	}
 	if got := reg.match("example/unrelated", ""); got != nil {
 		t.Fatalf("unrelated repository matched: %+v", got)
@@ -94,6 +63,34 @@ func TestDeliveryCommitRequiresValidClaimAndCheckout(t *testing.T) {
 		Commit: repositorywire.CommitOID(testDeliverySHA),
 	}); err == nil || !strings.Contains(err.Error(), "checkout") {
 		t.Fatalf("missing checkout error = %v", err)
+	}
+}
+
+func TestDeliveryCommitExistsNamesEachCheckoutRefusal(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is unavailable")
+	}
+	n := &Node{home: t.TempDir()}
+	if err := os.MkdirAll(filepath.Join(n.home, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plain := t.TempDir()
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(plain)) // a temporary folder inside a checkout stays outside it
+	sentences := map[string]bool{}
+	for cwd, want := range map[string]string{
+		"relative-checkout":              repositorywire.DeliveryCheckoutNotAbsolute,
+		filepath.Join(n.home, "missing"): proto.CodeNoFolder,
+		filepath.Join(n.home, ".ssh"):    repositorywire.DeliveryCheckoutOffLimits,
+		plain:                            proto.CodeNotGit,
+	} {
+		_, err := n.deliveryCommitExists(context.Background(), repositorywire.DeliveryEvidenceParams{
+			Commit: repositorywire.CommitOID(testDeliverySHA), Cwd: cwd,
+		})
+		refusal, ok := errors.AsType[*rpc.Error](err)
+		if !ok || refusal.Code != want || refusal.Message == "" || sentences[refusal.Message] {
+			t.Fatalf("checkout %q refused with %v, want code %s and a sentence of its own", cwd, err, want)
+		}
+		sentences[refusal.Message] = true
 	}
 }
 

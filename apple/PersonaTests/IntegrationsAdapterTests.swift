@@ -109,7 +109,7 @@ struct IntegrationsAdapterTests {
         let direct = try #require(IntegrationsHubScope.current(from: model))
         #expect(direct.config == active)
         let directClient = client(direct, expectedURL: "https://active.example.com/persona/api/v1/managers", token: "active",
-                                  session: pin.session, accessID: "cf-id")
+                                  session: active.session(for: activeURL, otherwise: IntegrationsNoRedirectDelegate.session), accessID: "cf-id")
         #expect(try await directClient.roster() != nil)
         await #expect(throws: IntegrationFailure.transport) { try await initialClient.roster() }
 

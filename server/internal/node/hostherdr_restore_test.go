@@ -261,7 +261,7 @@ func TestHerdrSendEvictsMissingPaneFromBusyNamedSession(t *testing.T) {
 	if got := fs.review.trace("session.snapshot"); len(got) != 0 {
 		t.Fatalf("send synchronously refreshed an unrelated session: %v", got)
 	}
-	if !n.events.drained() {
+	if !n.events.Drained() {
 		t.Fatal("send did not queue an asynchronous Herdr refresh")
 	}
 	checkPlacement := func() {

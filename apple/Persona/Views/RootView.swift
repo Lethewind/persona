@@ -268,6 +268,9 @@ struct RootView: View {
             #if DEBUG || PERF_SIGNPOST
             PerfTrace.firstFrame()
             #endif
+            #if os(iOS) && canImport(Sentry)
+            SDKTelemetry.firstFrameShown() // the Sentry SDK, when it is to run, starts once this frame is out (#35649)
+            #endif
         }
         #if os(iOS)
         // The interface's cap on the windows' text size, so sheets and covers are capped too (`WindowTextSize`).

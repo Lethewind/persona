@@ -34,4 +34,8 @@ type UILabs struct {
 	// HideLeaderViewBar hides the pinned Focused/Full log switch bar in direction (leader) conversations while
 	// keeping the default Focused view and the inline fold summary rows (#33228).
 	HideLeaderViewBar LabChoice `json:"hide_leader_view_bar"`
+	// SidebarDerivedClickPopover controls whether a plain click on a derived-sidebar conversation row also opens the
+	// derived work popover. Unset and explicit true keep the historical click-to-popover behavior; explicit false
+	// navigates only and leaves the count entry as the popover's keyboard-accessible opener.
+	SidebarDerivedClickPopover LabChoice `json:"sidebar_derived_click_popover"`
 }

@@ -60,11 +60,10 @@ func deliveryRecheckKey(at time.Time, delivery *reviewDelivery) string {
 	var keyDelivery *reviewDelivery
 	if delivery != nil {
 		cp := *delivery
-		// Pure metadata bumps (e.g. PR title refresh) increment RepoRevision without changing
-		// the substantive delivery. Key on the substantive delivery snapshot when available.
+		// Key on the substantive snapshot: metadata bumps (RepoRevision/Stage) and the
+		// audit-only OwnerAttestation (its facts are top-level fields) must not drift the key.
 		if cp.DeliverySnapshot {
-			cp.RepoRevision = nil
-			cp.Stage = nil
+			cp.RepoRevision, cp.Stage, cp.OwnerAttestation = nil, nil, nil
 		}
 		keyDelivery = &cp
 	}

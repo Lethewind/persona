@@ -706,6 +706,9 @@
         "grants_execute": {
           "type": "boolean"
         },
+        "execution_permission": {
+          "$ref": "todo-view.schema.json#/$defs/TodoExecutionPermission"
+        },
         "attests_delivery": {
           "type": "boolean",
           "description": "The owner's explicit option confirms an external deployment or release is live; used as an owner-attested deployment proof for the delivery gate."

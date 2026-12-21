@@ -55,6 +55,9 @@ func (s *Service) writeThread(ctx context.Context, id string, th *TodoThread, gu
 	s.todos.writing.Lock()
 	defer s.todos.writing.Unlock()
 
+	if err := s.todos.warm(ctx, id); err != nil {
+		return Todo{}, false, err
+	}
 	s.todos.mu.RLock()
 	cur, ok := s.todos.todos[id]
 	if !ok {

@@ -629,6 +629,31 @@ func (b *PurposeHealthBook) IsTripped(key PurposeHealthKey) bool {
 	return e != nil && (e.State == assistantwire.PurposeCircuitOpen || e.State == assistantwire.PurposeCircuitHalfOpen)
 }
 
+func (b *PurposeHealthBook) hasProviderModelCooling(provider, model string) bool {
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	now := b.clock()
+	for k, e := range b.Entries {
+		if k.Provider != provider {
+			continue
+		}
+		if model != "" && k.Model != "" && k.Model != model {
+			continue
+		}
+		switch e.State {
+		case assistantwire.PurposeCircuitOpen:
+			if now.Before(e.OpenUntil) {
+				return true
+			}
+		case assistantwire.PurposeCircuitHalfOpen:
+			if e.Probing && !e.probeStartedAt.IsZero() && now.Sub(e.probeStartedAt) < b.maxProbeDuration() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // PurposeHealthSnapshots are every API purpose's circuit as it stands (the self-check reads them).
 func (c *Component) PurposeHealthSnapshots() []assistantwire.PurposeModelHealth {
 	return c.purposeHealth.Snapshots("")
@@ -774,11 +799,8 @@ func (e *terminalCooldownError) Unwrap() []error {
 func (b *terminalCooldownBook) CooldownError(key terminalCooldownKey) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.disabled {
-		return nil
-	}
 	e := b.entries[key]
-	if e == nil {
+	if e == nil || (b.disabled && !e.canaryOnly) {
 		return nil
 	}
 	now := b.clock()

@@ -1,10 +1,10 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,20 +13,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
 )
-
-func newTestNode(t *testing.T) *Node {
-	t.Helper()
-	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
-	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
-	n, _ := testNode(t)
-	n.dir = filepath.Join(n.home, ".persona")
-	n.bin = "/opt/example/personad"
-	n.logger = log.New(io.Discard, "", 0)
-	if err := os.MkdirAll(n.dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
 
 func prepareAssistant(t *testing.T, n *Node, payload any) string {
 	t.Helper()

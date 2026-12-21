@@ -7,33 +7,21 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/nwverse/persona/server/internal/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 )
 
 const modelSourceEnv = "PERSONA_MODEL_SOURCE"
 
 func sourceSession(source modelhttp.Source, id string) modelhttp.Source {
-	if id != "" {
-		source.Session = id
-	}
-	return source.Safe()
+	return modelswitch.SourceSession(source, id)
 }
 
 func assistantModelSource(e modelExecution) modelhttp.Source {
 	if e.Source.Role != "" {
 		return e.Source.Safe()
 	}
-	role := "main"
-	switch {
-	case e.IsMain:
-	case e.Origin == originInbox:
-		role = "background"
-	case e.Strict:
-		role = "routine"
-	case e.Origin == "task":
-		role = "background"
-	}
-	return modelhttp.Source{Role: role}
+	return modelswitch.AssistantModelSource(e.IsMain, e.Strict, e.Origin)
 }
 
 // sourceClaudeSettings writes only Persona's generated settings. The effective launcher's

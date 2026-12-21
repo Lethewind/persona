@@ -4,54 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/startplan/startplantest"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// modelsNode is a machine whose node answers launchers.models and session.start with fn.
-func modelsNode(t *testing.T, h *Hub, cfg MachineConfig, fn func(method string, params map[string]any) (any, error)) {
-	t.Helper()
-	m := newMachine(h, cfg)
-	registerMachine(h, m)
-	hubIn, nodeOut := io.Pipe()
-	nodeIn, hubOut := io.Pipe()
-	hubPeer, nodePeer := rpc.New("h", hubOut), rpc.New("n", nodeOut)
-	nodePeer.OnRequest = func(_ context.Context, method string, raw json.RawMessage) (any, error) {
-		var p map[string]any
-		_ = json.Unmarshal(raw, &p)
-		return fn(method, p)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(func() {
-		cancel()
-		hubPeer.Close(io.EOF)
-		nodePeer.Close(io.EOF)
-		_ = hubIn.Close()
-		_ = nodeIn.Close()
-	})
-	go func() { _ = hubPeer.Serve(ctx, hubIn) }()
-	go func() { _ = nodePeer.Serve(ctx, nodeIn) }()
-	m.mu.Lock()
-	m.peer, m.online = hubPeer, true
-	m.mu.Unlock()
-}
-
-func modelsRequest(h *Hub, method, path, body string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, "https://example.com"+path, strings.NewReader(body))
-	r.RemoteAddr = netip.AddrFrom4([4]byte{127, 0, 0, 1}).String() + ":1234"
-	r.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
-	w := httptest.NewRecorder()
-	h.routes().ServeHTTP(w, r)
-	return w
-}
 
 // The machine config's word for what a launcher runs goes to the node, and so does a refresh.
 func TestLauncherModelsEndpoint(t *testing.T) {
@@ -191,4 +152,16 @@ func TestProviderModelsAsksAMachineWithTheLauncher(t *testing.T) {
 			t.Fatalf("%s: %d %s", id, w.Code, w.Body)
 		}
 	}
+}
+
+func TestSessionStartDirectoryRefusal(t *testing.T) {
+	startplantest.DirectoryRefusal(t, startWithModelsNode)
+}
+
+func TestSessionStartDirectoryPreflightRoundTrip(t *testing.T) {
+	startplantest.DirectoryPreflightRoundTrip(t, startWithModelsNode)
+}
+
+func TestSessionStartFolderOnStandaloneNode(t *testing.T) {
+	startplantest.FolderOnStandaloneNode(t, attachStartNode)
 }

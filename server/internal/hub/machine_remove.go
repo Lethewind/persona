@@ -7,9 +7,13 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/machineremove"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Removing a computer (docs/protocol/protocol.md "Removing a computer"): the admin page (DELETE /api/v1/admin/machines/{id})
@@ -35,7 +39,7 @@ func (h *Hub) serveMachineRemove(w http.ResponseWriter, r *http.Request, actor, 
 	writeJSON(w, out)
 }
 
-// machineRemoveRoutes: a signed-in full device removes a computer (the apps' machine details).
+// machineRemoveRoutes: a signed-in full device removes or revokes a computer (the apps' machine details).
 func (h *Hub) machineRemoveRoutes(api *http.ServeMux) {
 	api.HandleFunc("DELETE /api/v1/machines/{id}", func(w http.ResponseWriter, r *http.Request) {
 		p := principalOf(r.Context())
@@ -45,6 +49,140 @@ func (h *Hub) machineRemoveRoutes(api *http.ServeMux) {
 		}
 		h.serveMachineRemove(w, r, trustActor(p), "device")
 	})
+	api.HandleFunc("POST /api/v1/machines/{id}/revoke", func(w http.ResponseWriter, r *http.Request) {
+		p := principalOf(r.Context())
+		if !mayRemoveMachine(p) {
+			writeErrCode(w, http.StatusForbidden, "forbidden", i18n.Err("hub-machine_remove.forbidden"))
+			return
+		}
+		httpauth.ServeMachineRevoke(w, r, h.machineRevokeDeps(), trustActor(p), "device")
+	})
+}
+
+func (h *Hub) machineRevokeDeps() httpauth.MachineRevokeDeps {
+	return httpauth.MachineRevokeDeps{
+		Revoke: func(ctx context.Context, id wireids.MachineID, reason, actor, via string) (machineremove.RevokeResult, error) {
+			return machineremove.RevokeMachine(ctx, revokePort{h}, id, "", reason, actor, via)
+		},
+		Unrevoke: func(ctx context.Context, id wireids.MachineID, actor, via string) (machineremove.UnrevokeResult, error) {
+			return machineremove.UnrevokeMachine(ctx, revokePort{h}, id, actor, via)
+		},
+		List: func(ctx context.Context) ([]machineremove.RevocationRecord, error) {
+			if rs := h.revokeStore(); rs != nil {
+				list, err := rs.ListMachineRevocations(ctx)
+				return dbRevocationsToBook(list), err
+			}
+			return h.trust.revocations.List(), nil
+		},
+	}
+}
+
+type revokePort struct{ *Hub }
+
+func (p revokePort) Book() *machineremove.RevokeBook                    { return &p.trust.revocations }
+func (p revokePort) ResolveUID(id wireids.MachineID) devicewire.NodeUID { return p.machineUIDOf(id) }
+func (p revokePort) MachinesWithUID(u devicewire.NodeUID) []wireids.MachineID {
+	return p.machinesWithUID(u)
+}
+func (p revokePort) RetireShare(ctx context.Context, id wireids.MachineID) error {
+	return p.retireShareMachine(ctx, string(id))
+}
+func (p revokePort) RevokeCredential(id wireids.DeviceID)       { p.revoked(string(id)) }
+func (p revokePort) CloseMachineLinks(id wireids.MachineID) int { return p.closeMachineLinks(id) }
+func (p revokePort) NotifyManagersRevoke(ctx context.Context, id wireids.MachineID, u devicewire.NodeUID, reason string) {
+	p.notifyManagersRevoke(ctx, id, u, reason)
+}
+func (p revokePort) PushDevicesConfig() { p.pushDevicesConfigForce() }
+func (p revokePort) BroadcastChanged()  { p.broadcastMachines() }
+func (p revokePort) Audit(ctx context.Context, id wireids.MachineID, action, actor string, d json.RawMessage) {
+	p.machineAudit(ctx, string(id), action, actor, d)
+}
+func (p revokePort) Logf(f string, a ...any) { p.logf(f, a...) }
+func (p revokePort) IsCenter() bool          { return p.isCenter() }
+func (p revokePort) Primary(id wireids.HubID) bool {
+	return !p.isCenter() && string(id) == p.centerID()
+}
+func (p revokePort) CallMesh(ctx context.Context, hubID wireids.HubID, method string, params, out any) error {
+	return p.meshCall(ctx, string(hubID), method, params, out)
+}
+func (p revokePort) PersistRevoke(ctx context.Context, id wireids.MachineID, u devicewire.NodeUID, reason, actor string) (machineremove.RevocationRecord, []wireids.DeviceID, bool, bool, error) {
+	if rs := p.revokeStore(); rs != nil {
+		res, err := rs.RevokeMachine(ctx, id, u, reason, actor)
+		if err != nil {
+			return machineremove.RevocationRecord{}, nil, false, false, err
+		}
+		return machineremove.RevocationRecord{
+			MachineID: res.Record.MachineID, MachineUID: res.Record.MachineUID,
+			Reason: res.Record.Reason, RevokedBy: res.Record.RevokedBy, RevokedAt: res.Record.RevokedAt,
+		}, res.RevokedTokenIDs, res.ConnectorRevoked, res.AlreadyRevoked, nil
+	}
+	var creds []wireids.DeviceID
+	if cr, ok := p.store.(credentialRevoker); ok {
+		raw, err := cr.RevokeMachineCredentials(ctx, string(id))
+		if err != nil {
+			return machineremove.RevocationRecord{}, nil, false, false, err
+		}
+		for _, c := range raw {
+			creds = append(creds, wireids.DeviceID(c))
+		}
+	}
+	connRev := false
+	if cs := p.centerStore(); cs != nil {
+		var delErr error
+		connRev, delErr = cs.DeleteConnectorCredential(ctx, string(id))
+		if delErr != nil {
+			return machineremove.RevocationRecord{}, nil, false, false, delErr
+		}
+	}
+	already := p.trust.revocations.IsRevoked(id, "")
+	return machineremove.RevocationRecord{MachineID: id, MachineUID: u, Reason: reason, RevokedBy: actor, RevokedAt: time.Now().UTC()}, creds, connRev, already, nil
+}
+func (p revokePort) PersistUnrevoke(ctx context.Context, id wireids.MachineID) (bool, error) {
+	if rs := p.revokeStore(); rs != nil {
+		return rs.UnrevokeMachine(ctx, id)
+	}
+	return p.trust.revocations.IsRevoked(id, ""), nil
+}
+func (p revokePort) MemberTargets(id wireids.MachineID) []machineremove.MemberRevokeTarget {
+	if !p.isCenter() {
+		return nil
+	}
+	byHub := map[wireids.HubID]machineremove.MemberRevokeTarget{}
+	self := p.hubID()
+	v := p.meshView()
+	if m := p.localMachine(string(id)); m != nil {
+		for _, pi := range p.pathInfos(m) {
+			if pi.Via == "hub" && pi.HubID != "" && pi.HubID != self {
+				hid := wireids.HubID(pi.HubID)
+				byHub[hid] = machineremove.MemberRevokeTarget{HubID: hid, MachineID: wireids.MachineID(pi.ID), Online: v != nil && v.reachable(pi.HubID)}
+			}
+		}
+	}
+	p.mesh.mu.Lock()
+	for hid, rec := range p.mesh.records {
+		if hid == self || rec == nil || rec.Center != self {
+			continue
+		}
+		whid := wireids.HubID(hid)
+		if _, ok := byHub[whid]; !ok {
+			byHub[whid] = machineremove.MemberRevokeTarget{HubID: whid, Online: v != nil && v.reachable(hid)}
+		}
+	}
+	for hid := range p.mesh.peers {
+		if hid == self {
+			continue
+		}
+		whid := wireids.HubID(hid)
+		if _, ok := byHub[whid]; !ok {
+			byHub[whid] = machineremove.MemberRevokeTarget{HubID: whid, Online: v != nil && v.reachable(hid)}
+		}
+	}
+	p.mesh.mu.Unlock()
+	out := make([]machineremove.MemberRevokeTarget, 0, len(byHub))
+	for _, t := range byHub {
+		out = append(out, t)
+	}
+	return out
 }
 
 // removePort is the hub as a removal sees it (machineremove.Port): its own parts of one, and the mesh.

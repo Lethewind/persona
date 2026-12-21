@@ -59,6 +59,7 @@
   "role_optional": "可选模型",
   "err_scope_none": "{provider} 只留在 Persona 服务器上，不会把 Key 给任何电脑。请在 设置 › 模型供应商 里修改它的“电脑”，或换一个供应商",
   "err_scope_machine": "{provider} 没有给 {machine} 用。请在 设置 › 模型供应商 里把这台电脑加到它的“电脑”中，或换一个供应商",
+  "err_scope_loopback": "{provider} 没有下发给 {machine}：它在那台电脑上只有回环地址 {url}，只有 Persona 服务器本机能连上。请给这个供应商配置那台电脑能访问的远端 Base URL（remote_base_url），或换一个供应商",
   "err_own_service": "{machine} 已经有自己的 {harness} 服务，而 {provider} 设置为跳过这样的电脑。请在它的“电脑”里打开“已有登录的电脑也用”，或换一个供应商",
   "err_pull_unknown": "{provider} 已经不是 Persona 里的模型供应商了",
   "err_share": "“电脑”只能是 all、selected 或 none",

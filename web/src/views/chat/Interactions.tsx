@@ -55,7 +55,7 @@ import { useDirectionName } from "../../lib/direction-names";
 import { displayInteractionTitle, resolveInteractionFallbackTitle } from "../../lib/interaction-title";
 import { sameManager } from "../../lib/manager-choice";
 import { href, navigate, onLinkClick, type Route } from "../../lib/router";
-import { clickLink, linkHref } from "../../lib/links";
+import { clickLink, linkHref } from "../../lib/link-more";
 import { t } from "../../i18n";
 import { StatusMark } from "../../ui/StatusMark";
 import { useChatSlotSurface } from "../../core/chat-slot-surface";

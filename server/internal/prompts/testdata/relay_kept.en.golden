@@ -5,4 +5,4 @@
 - Your message to "Infra" (conv-d) sent at 12-01 07:30 was never read and was dropped: more than 20 messages were kept there. It began: fyi
 (This is a notice from Persona, not a message from the user, nor from those conversations; you are told about each message once.)
 If one still matters, wake its receiver, take it over yourself, or tell the user. If nothing needs doing, no reply is needed.
-Use Persona's `conversation_send` to message another conversation. Runtime `send_message` addresses its own subagents. For folded Persona tools, search by exact name with `persona_tools_search`, then call via `persona_tool_call`.
+Use Persona's `conversation_send` to message another conversation. Runtime `send_message` addresses its own subagents. For folded Persona tools, search by exact name with `persona_tools_search`, then call via `persona_tool_call`. If `kb_search`/`kb_get` is absent, say so; never fake an outage or pipe JSON-RPC to personad.

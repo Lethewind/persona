@@ -272,7 +272,7 @@ func (b *inboxBook) followMerged(changed []*InboxItem, now time.Time) []*InboxIt
 		}
 		b.roundWrite(sv)
 		if it.UpdatedAt.After(sv.UpdatedAt) {
-			sv.UpdatedAt, sv.Preview, sv.Sender = it.UpdatedAt, it.Preview, it.Sender
+			sv.UpdatedAt, sv.Preview, sv.Sender = it.UpdatedAt, it.sourcePreview(), it.Sender
 		}
 		if sv.DoneAt == nil {
 			sv.Read = false

@@ -83,10 +83,52 @@ func (p releaseTrack) needsBridge() bool {
 	return p.Read[0] > db.BaselineGeneration || p.Write[0] > db.BaselineGeneration || p.From > 0
 }
 
-func (p releasePolicy) bridgeSafe() bool {
-	hub, manager := [2]int64{1, 2}, [2]int64{1, 1}
-	return p.format == 1 && p.MinClientProtocol == 0 && p.MinAppBuild == 0 &&
-		p.Hub == (releaseTrack{Read: hub, Write: hub}) && p.Manager == (releaseTrack{Read: manager, Write: manager})
+// clientFloorRaised reports a tightening of the client compatibility floor.
+func clientFloorRaised(previous, current releasePolicy) bool {
+	return current.MinClientProtocol > previous.MinClientProtocol || current.MinAppBuild > previous.MinAppBuild
+}
+
+// databaseFloorRaised reports a tightening of either database track's read/write
+// minimum or its cutover predecessor. Widening a maximum window is deliberately
+// not a raise: that is the forward-compatible move a bridge release makes.
+func databaseFloorRaised(previous, current releasePolicy) bool {
+	return current.Hub.raisedSince(previous.Hub) || current.Manager.raisedSince(previous.Manager)
+}
+
+// transitionRaisesBoth is the single-axis iron rule: one release must never
+// tighten a client floor and a database floor/cutover together.
+func transitionRaisesBoth(previous, current releasePolicy) bool {
+	return clientFloorRaised(previous, current) && databaseFloorRaised(previous, current)
+}
+
+// windowPreservedSince reports whether current still serves every database
+// generation the source track served: its read/write minimum cannot rise and
+// its maximum cannot fall. Widening the maximum is the forward-compatible move
+// a bridge release carries; shrinking it would drop support the bridge exists
+// to preserve.
+func (t releaseTrack) windowPreservedSince(old releaseTrack) bool {
+	return t.Read[0] <= old.Read[0] && t.Write[0] <= old.Write[0] &&
+		t.Read[1] >= old.Read[1] && t.Write[1] >= old.Write[1]
+}
+
+// bridgeAnchorSafe judges whether current may be published as the self-bridge
+// waypoint after the verified source stable previous. It is relation-based
+// rather than a fingerprint of one historical release, so it supports a future
+// MinClientProtocol 2 -> 3 or database generation 2 -> 3 bridge: the bridge
+// keeps the source's client floor (the fleet the source represents can adopt
+// it), keeps every database generation the source covered, and carries no
+// active cutover. The pre-2 fleet is served by the earlier verified anchor
+// (v0.20.0) through the recommended-bridge chain, not by this later bridge.
+func bridgeAnchorSafe(previous, current releasePolicy) bool {
+	return current.format == preflightFormat &&
+		!clientFloorRaised(previous, current) &&
+		// A self-bridge introduces no controlled switch on either track. The
+		// cutover activation belongs to the later bridge=required release; an
+		// anchor that retains From>0 would make the old program unable to adopt
+		// it even when From did not increase relative to previous.
+		current.Hub.From == 0 && current.Manager.From == 0 &&
+		current.Hub.windowPreservedSince(previous.Hub) &&
+		current.Manager.windowPreservedSince(previous.Manager)
 }
 
 type releasePlan struct {
@@ -183,20 +225,30 @@ func LoadReleasePlan(path, commit string, build int64) (releaseIntent, error) {
 // from the continuing obligation to guide users who skipped that release.
 func ValidateReleaseTransition(previous *releasePolicy, current releasePolicy, intent releasePlan) (releaseIntent, error) {
 	stable := intent.Channel == update.ChannelStable && stableNumber.MatchString(intent.Version)
-	if !stable && !(intent.Channel == update.ChannelBeta && betaNumber.MatchString(intent.Version)) {
+	beta := intent.Channel == update.ChannelBeta && betaNumber.MatchString(intent.Version)
+	if !stable && !beta {
 		return releaseIntent{}, errors.New("release plan version and channel disagree")
 	}
 	if stable && previous == nil {
 		return releaseIntent{}, errors.New("stable release requires a verified previous_stable policy")
 	}
-	if previous != nil {
-		if previous.Schema != 1 || previous.Protocol < 1 || previous.MinClientProtocol < 0 || previous.MinAppBuild < 0 ||
-			!previous.Hub.valid() || !previous.Manager.valid() {
+	// A beta cut from main has no per-plan previous_stable file, but it still
+	// must obey the single-axis rule. Anchor the check to the newest release
+	// with complete ledger evidence instead of skipping it when previous is nil.
+	baseline := previous
+	if baseline == nil && beta {
+		ledgerPolicy, _, err := LatestVerifiedReleasePolicy()
+		if err != nil {
+			return releaseIntent{}, fmt.Errorf("beta transition needs the verified release ledger: %w", err)
+		}
+		baseline = &ledgerPolicy
+	}
+	if baseline != nil {
+		if baseline.Schema != 1 || baseline.Protocol < 1 || baseline.MinClientProtocol < 0 || baseline.MinAppBuild < 0 ||
+			!baseline.Hub.valid() || !baseline.Manager.valid() {
 			return releaseIntent{}, errors.New("invalid previous stable policy")
 		}
-		clientRaised := current.MinClientProtocol > previous.MinClientProtocol || current.MinAppBuild > previous.MinAppBuild
-		databaseRaised := current.Hub.raisedSince(previous.Hub) || current.Manager.raisedSince(previous.Manager)
-		if clientRaised && databaseRaised {
+		if transitionRaisesBoth(*baseline, current) {
 			return releaseIntent{}, errors.New("cannot raise client and database requirements in the same release")
 		}
 	}
@@ -208,7 +260,7 @@ func ValidateReleaseTransition(previous *releasePolicy, current releasePolicy, i
 			return releaseIntent{}, errors.New("breaking release requires bridge instructions")
 		}
 	case "self":
-		if !stable || !current.bridgeSafe() {
+		if !stable || previous == nil || !bridgeAnchorSafe(*previous, current) {
 			return releaseIntent{}, errors.New("only a stable release with the safe compatibility windows can be a bridge")
 		}
 		result.bridgeTag = "v" + intent.Version

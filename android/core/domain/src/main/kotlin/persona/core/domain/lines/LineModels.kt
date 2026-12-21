@@ -38,7 +38,16 @@ data class LineItem(
 data class Fold(
     val items: Int, val tools: Int, val thoughts: Int,
     val throughSeq: Int, val throughId: String, val until: Instant? = null,
+    /** `"background"` for a server cross-turn background summary; null/`"work"` is an ordinary work fold (#35466). */
+    val scope: String? = null,
+    /** Number of background rounds summarized; 0 when the wire omitted it. */
+    val rounds: Int = 0,
+    /** Category counts of a background fold, in wire order; empty for ordinary work folds. */
+    val categories: List<FoldCategory> = emptyList(),
 )
+
+/** One category count inside a server background fold (domain projection of [persona.core.contracts.FoldCategoryCount]). */
+data class FoldCategory(val kind: String, val count: Int)
 
 data class TaskNote(
     val kind: String, val title: String, val status: String? = null,

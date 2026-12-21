@@ -205,18 +205,12 @@ func (s *Store) recordingWindows() []*Recording {
 		if strings.HasPrefix(id, ".") {
 			continue
 		}
-		var r struct {
-			ID              recordingwire.ID          `json:"id"`
-			StartedAt       time.Time                 `json:"started_at"`
-			EndedAt         *time.Time                `json:"ended_at,omitempty"`
-			Duration        float64                   `json:"duration"`
-			ImportedMeeting *recordingwire.MeetingRef `json:"imported_meeting,omitempty"`
-		}
+		var r Recording
 		if ok, err := s.readEntityJSON(KindRecording, id, &r); !ok || err != nil {
 			continue
 		}
 		if m := r.ImportedMeeting; m != nil && m.Kind == recordingwire.MeetingRefMeetings {
-			out = append(out, &Recording{ID: r.ID, StartedAt: r.StartedAt, EndedAt: r.EndedAt, Duration: r.Duration, ImportedMeeting: m})
+			out = append(out, &r)
 		}
 	}
 	return out

@@ -14,13 +14,16 @@ nonisolated struct NativeContinuityInput: Sendable {
     var backlog = false
     var hasMore: Bool?
     var moreAfter = false
+    var batchMore = false
     var fallback = false
     var rangeMore = false
     var fold: Item?
 
     static func batch(_ kind: Kind, items: [Item], span: ItemSpan, backlog: Bool = false,
-                      hasMore: Bool? = nil, moreAfter: Bool = false, fallback: Bool = false) -> Self {
-        Self(kind: kind, items: items, span: span, backlog: backlog, hasMore: hasMore, moreAfter: moreAfter, fallback: fallback)
+                      hasMore: Bool? = nil, moreAfter: Bool = false, fallback: Bool = false,
+                      batchMore: Bool = false) -> Self {
+        Self(kind: kind, items: items, span: span, backlog: backlog, hasMore: hasMore,
+             moreAfter: moreAfter, batchMore: batchMore, fallback: fallback)
     }
 
     static func range(_ items: [Item], fold: Item, more: Bool) -> Self {
@@ -35,17 +38,41 @@ nonisolated struct NativeContinuityInput: Sendable {
 nonisolated struct NativeContinuityResult: Sendable {
     let items: [Item]
     let covered: Int
+    let committedToSeq: Int?
     let history: String?
     let hasMore: Bool
     let loadedOnce: Bool
+
+    var stableCovered: Int {
+        committedToSeq.map { min($0, covered) } ?? covered
+    }
+
+    init(items: [Item], covered: Int, committedToSeq: Int? = nil, history: String?, hasMore: Bool, loadedOnce: Bool) {
+        self.items = items
+        self.covered = covered
+        self.committedToSeq = committedToSeq
+        self.history = history
+        self.hasMore = hasMore
+        self.loadedOnce = loadedOnce
+    }
 }
 
 nonisolated struct NativeContinuitySnapshot: Sendable {
     let items: [Item]
     let covered: Int
+    let committedToSeq: Int?
     let history: String?
     let hasMore: Bool
     let loadedOnce: Bool
+
+    init(items: [Item], covered: Int, committedToSeq: Int? = nil, history: String?, hasMore: Bool, loadedOnce: Bool) {
+        self.items = items
+        self.covered = covered
+        self.committedToSeq = committedToSeq
+        self.history = history
+        self.hasMore = hasMore
+        self.loadedOnce = loadedOnce
+    }
 }
 
 nonisolated struct NativeContinuityObservation: Sendable {
@@ -104,16 +131,32 @@ extension ChatStore: ChatContinuityAdapting {
     #endif
 
     func apply(_ input: NativeContinuityInput) -> ChatStore.Gap? {
+        #if DEBUG
+        if initialContinuitySnapshot == nil, clearFloorSeq == nil, !input.fallback,
+           Self.shadowHook != nil, continuityShadowEnabled {
+            initialContinuitySnapshot = nativeSnapshot()
+        }
+        #endif
         switch input.kind {
-        case .latest, .pushed:
+        case .latest:
             let gap = applyNative(input.items, span: input.span, backlog: input.backlog,
-                                  hasMore: input.hasMore, moreAfter: input.moreAfter, fallback: input.fallback)
+                                  hasMore: input.hasMore, moreAfter: input.moreAfter, fallback: input.fallback,
+                                  authoritativeTail: true, batchMore: input.batchMore)
+            #if DEBUG
+            shadow(input, gap: gap)
+            #endif
+            return gap
+        case .pushed:
+            let gap = applyNative(input.items, span: input.span, backlog: input.backlog,
+                                  hasMore: input.hasMore, moreAfter: input.moreAfter, fallback: input.fallback,
+                                  authoritativeTail: false, batchMore: input.batchMore)
             #if DEBUG
             shadow(input, gap: gap)
             #endif
             return gap
         case .after:
-            let gap = applyNative(input.items, span: input.span, moreAfter: input.moreAfter, fallback: input.fallback)
+            let gap = applyNative(input.items, span: input.span, moreAfter: input.moreAfter, fallback: input.fallback,
+                                  authoritativeTail: false, batchMore: input.batchMore)
             #if DEBUG
             shadow(input, gap: gap)
             #endif
@@ -156,10 +199,10 @@ extension ChatStore: ChatContinuityAdapting {
     #endif
 
     func nativeResult() -> NativeContinuityResult {
-        .init(items: items, covered: covered, history: history, hasMore: hasMore, loadedOnce: loadedOnce)
+        .init(items: items, covered: covered, committedToSeq: committedToSeq, history: history, hasMore: hasMore, loadedOnce: loadedOnce)
     }
 
     func nativeSnapshot() -> NativeContinuitySnapshot {
-        .init(items: items, covered: covered, history: history, hasMore: hasMore, loadedOnce: loadedOnce)
+        .init(items: items, covered: covered, committedToSeq: committedToSeq, history: history, hasMore: hasMore, loadedOnce: loadedOnce)
     }
 }

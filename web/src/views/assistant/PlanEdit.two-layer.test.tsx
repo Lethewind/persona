@@ -116,4 +116,36 @@ describe("Plan Edit two-layer form", () => {
     expect(isOpen(rows[0]!)).toBe(true);
     expect(isOpen(rows[1]!)).toBe(true);
   });
+
+  it("places PlanPipelineChoice inside Advanced options and sends role_pipeline only when changed (#35771)", async () => {
+    Object.assign(getState(), { assistant: { manager: "assistant", collaboration_roles: true, conversations: [] } });
+    const withPipe: TaskPlan = {
+      ...plan,
+      tasks: [{ ...task, role_pipeline: { enabled: true } }],
+    };
+    await act(async () => root.render(<PlanEditDialog key="pipe" plan={withPipe} original={withPipe} manager="assistant" onStart={onStart} onClose={onClose} />));
+    await flush();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await flush();
+
+    // Closed by default: the radio lives inside the inert Advanced options disclosure.
+    expect(advancedOpen()).toBe(false);
+    expect(document.querySelector("[data-plan-pipeline-choice]")?.closest("[inert]")).not.toBeNull();
+    expect(advanced().textContent).toContain(t("role-pipeline.role_pipeline"));
+
+    await click(advanced());
+    expect(advancedOpen()).toBe(true);
+    const singleBtn = [...document.querySelectorAll<HTMLButtonElement>('[data-plan-pipeline-choice] [role="radio"]')]
+      .find((b) => b.textContent === t("role-pipeline.single_agent"))!;
+    await click(singleBtn);
+    await click([...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === t("assistant-tasks.plan_start"))!);
+    expect(onStart).toHaveBeenCalledWith([{
+      title: "Write a report",
+      prompt: "Summarize the notes",
+      machine: "computer",
+      cwd: "/work/report",
+      model: "",
+      role_pipeline: { enabled: false },
+    }]);
+  });
 });

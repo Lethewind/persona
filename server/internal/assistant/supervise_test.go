@@ -1083,9 +1083,8 @@ func TestOwnerResultDeliveryDuringSupervision(t *testing.T) {
 			requireSupervisionOK(t, err)
 			assertOwnerResultClosed(t, s, todo.ID, assistantwire.TodoPhaseDone)
 			assertOwnerResultNotice(t, s, todo, at)
-			if _, err := s.toolSupervisionFinish(ctx, self, silentOwnerResultFinish); err == nil {
-				t.Fatal("a promoted turn accepted a silent finish")
-			}
+			res, err := s.toolSupervisionFinish(ctx, self, silentOwnerResultFinish)
+			failSupervisionIf(t, !keptVisible(res, err), "a promoted turn accepted a silent finish: %q, %v", res, err)
 		})
 	}
 }
@@ -1163,9 +1162,8 @@ func TestOwnerResultDeliveryPersistsWithReview(t *testing.T) {
 	held := restarted.supervise.holds[todo.Origin]
 	restarted.supervise.mu.Unlock()
 	failSupervisionIf(t, err != nil || !held.active(time.Now()) || !held.Visible, "expected the active promotion from storage: %+v, %v", held, err)
-	if _, err := restarted.toolSupervisionFinish(t.Context(), todo.Origin, silentOwnerResultFinish); err == nil {
-		t.Fatal("the persisted promotion was lost across a manager restart")
-	}
+	res, err := restarted.toolSupervisionFinish(t.Context(), todo.Origin, silentOwnerResultFinish)
+	failSupervisionIf(t, !keptVisible(res, err), "the persisted promotion was lost across a manager restart: %q, %v", res, err)
 }
 
 func TestOwnerResultDeliveryRollsBackWhenAgentResumes(t *testing.T) {

@@ -15,7 +15,7 @@ import (
 
 // DirectoryMissing: the start's directory is not on that computer (node/control.go "directory %s does not exist").
 // Choosing another directory or computer helps; a plain retry starts in the same one and fails again.
-const DirectoryMissing = "directory_missing"
+const DirectoryMissing = proto.CodeDirectoryMissing
 
 // directoryMissingWords is the node's words for a missing start directory; its group is the directory.
 var directoryMissingWords = lazyre.New(`^directory (.+?) does not exist(?::|$)`)
@@ -90,7 +90,8 @@ func WordsText(l i18n.Lang, machine, launcher, text string) string {
 // hub suggests instead (retry_with) is a different start.
 func RetryCannotHelp(code string) bool {
 	switch code {
-	case DirectoryMissing, proto.CodeDirectoryUntypable, proto.CodeClaudeNotLoggedIn, proto.CodeCodexNotLoggedIn, proto.CodeAgyNotLoggedIn,
+	case DirectoryMissing, proto.CodeDirectoryUnavailable, proto.CodeDirectoryUntypable,
+		proto.CodeClaudeNotLoggedIn, proto.CodeCodexNotLoggedIn, proto.CodeAgyNotLoggedIn,
 		proto.CodeClaudeMissing, proto.CodeLauncherMissing, proto.CodeLauncherIncompatible:
 		return true
 	}
@@ -101,6 +102,36 @@ func RetryCannotHelp(code string) bool {
 // retry can get past. Not the Needs you ask's 48-hour window: the page is where the owner starts an older one again.
 func RetryHelps(failed, fromConversation bool, code string) bool {
 	return failed && fromConversation && !RetryCannotHelp(code)
+}
+
+// AdmissionWaitKey formats the durable supervision fingerprint for a queued admission stretch.
+func AdmissionWaitKey(planID string, queuedAt time.Time) string {
+	return planID + "@" + queuedAt.UTC().Format(time.RFC3339Nano)
+}
+
+// NextAdmissionQueue computes the next attempt counter, stretch timestamps, retry flag,
+// and gateway-wait preservation flag when parking an admission refusal.
+func NextAdmissionQueue(now time.Time, interval time.Duration, retry bool, continueStretch, resetStretch bool, beforeAttempt int, beforeQueuedAt time.Time, beforeRetry bool) (attempt int, queuedAt, nextAt time.Time, outRetry, keepGateway bool) {
+	attempt, queuedAt, nextAt, outRetry = 1, now, now.Add(interval), retry
+	if !continueStretch {
+		return attempt, queuedAt, nextAt, outRetry, false
+	}
+	queuedAt, attempt, outRetry, keepGateway = beforeQueuedAt, beforeAttempt+1, beforeRetry, true
+	if resetStretch {
+		queuedAt, attempt = now, 1
+	}
+	return attempt, queuedAt, nextAt, outRetry, keepGateway
+}
+
+// AdmissionQueueClaimRecoverable reports whether a persisted Claimed=true queue entry
+// is an ordinary admission-queue retry that startup recovery may unclaim.
+func AdmissionQueueClaimRecoverable(claimed, special, noReplay bool) bool {
+	return claimed && !special && !noReplay
+}
+
+// AdmissionQueueExpired reports whether a bounded admission-queue entry exceeded its attempt or duration cap.
+func AdmissionQueueExpired(bounded bool, attempt, maxAttempts int, queuedAt, now time.Time, maxWait time.Duration) bool {
+	return bounded && (attempt >= maxAttempts || now.Sub(queuedAt) >= maxWait)
 }
 
 // Failure is why a task's Agent did not start, for the task page: its code and details (Coded), the computer's name,

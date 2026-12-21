@@ -189,6 +189,14 @@ func ResumedWorkErrorWithDetail(todoID, waitDetail string) error {
 	return fmt.Errorf("task %s cannot be accepted: its agent started a new round of work that has not been judged yet (%s)", todoID, waitDetail)
 }
 
+// NotHandedOutError refuses a task_review from a conversation that does not supervise the task, with the way forward:
+// only the supervising conversation reviews it (task_get names it as review.supervisor), so a finding goes there (#36515).
+func NotHandedOutError(todoID string) error {
+	return fmt.Errorf("task %s was not handed out from this conversation: only the conversation supervising it can review it "+
+		"(task_get shows it as review.supervisor). Send what you found there with conversation_send, or leave the review to it; "+
+		"nothing was written", todoID)
+}
+
 // CloneTime returns a copy of p, or nil when p is nil.
 func CloneTime(p *time.Time) *time.Time {
 	if p == nil {

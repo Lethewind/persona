@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -125,7 +127,7 @@ func TestAgyLiveRepliesPokesWatchersOnChange(t *testing.T) {
 		t.Helper()
 		for kind, sig := range n.hostSig {
 			select {
-			case <-sig.kick:
+			case <-sig.KickChan():
 				if !want {
 					t.Fatalf("watcher %s was poked without a switch change", kind)
 				}

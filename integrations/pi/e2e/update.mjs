@@ -18,6 +18,7 @@ import { createServer as netServer } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { checks, startNode, until } from '../../runtime-sdk/testing/node-harness.mjs'
+import { runtimeConnectedPattern } from '../../runtime-sdk/testing/runtime-log.mjs'
 import { installCurrent, PACKAGES, packageHash, readShipped } from '../../runtime-sdk/lib/package.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -104,7 +105,7 @@ async function cleanup() {
   await llm.close?.()
   if (process.env.KEEP !== '1') rmSync(root, { recursive: true, force: true })
 }
-const connectedAs = (rt, version) => new RegExp(`runtime ${rt} ${version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} #\\d+ connected`)
+const connectedAs = (rt, version) => runtimeConnectedPattern(rt, version)
 const row = async (sid) => ((await node.call('sessions.list')).sessions ?? []).find((s) => s.session_id === sid)
 
 try {

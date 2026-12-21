@@ -183,20 +183,7 @@ class HubChatTransport internal constructor(
 
     override suspend fun items(session: SessionKey, query: ItemsQuery): ItemsResponse {
         val url = path("sessions", session.machineId, session.sessionId, "items").apply {
-            addQueryParameter("lazy_images", "1")
-            when {
-                query.afterSeq != null -> addQueryParameter("after_seq", query.afterSeq.toString())
-                query.fromSeq != null -> {
-                    addQueryParameter("from_seq", query.fromSeq.toString())
-                    addQueryParameter("through_seq", query.throughSeq.toString())
-                    query.history?.let { addQueryParameter("history", it) }
-                }
-                else -> {
-                    addQueryParameter("turns", "2")
-                    addQueryParameter("fold_work", "1")
-                    query.beforeSeq?.let { addQueryParameter("before_seq", it.toString()) }
-                }
-            }
+            itemsQueryParameters(query).forEach { (name, value) -> addQueryParameter(name, value) }
         }.build()
         return try { getPage(url.encodedPath + "?" + url.encodedQuery, ToolViewsHeader) }
         catch (failure: HubFailure) {
@@ -351,6 +338,31 @@ class HubChatTransport internal constructor(
 
     companion object {
         private const val PAGE_TOO_LARGE = "snapshot_page_too_large"
+
+        /**
+         * Ordered `/items` query parameters for [query] (#35466). The order is part of the wire contract asserted by the
+         * routing tests; keeping it a pure list lets the fold flags be unit-tested without a server.
+         */
+        internal fun itemsQueryParameters(query: ItemsQuery): List<Pair<String, String>> = buildList {
+            add("lazy_images" to "1")
+            when {
+                query.afterSeq != null -> add("after_seq" to query.afterSeq.toString())
+                query.fromSeq != null -> {
+                    add("from_seq" to query.fromSeq.toString())
+                    add("through_seq" to query.throughSeq.toString())
+                    query.history?.let { add("history" to it) }
+                    // Expanding a server background fold asks the hub to keep inner work folded (#35466).
+                    if (query.foldWork) add("fold_work" to "1")
+                }
+                else -> {
+                    add("turns" to "2")
+                    add("fold_work" to "1")
+                    // Server-side heterogeneous background folding for the default-folded main/direction chats.
+                    if (query.foldBackground) add("fold_background" to "1")
+                    query.beforeSeq?.let { add("before_seq" to it.toString()) }
+                }
+            }
+        }
         private val ToolViewsHeader = mapOf("X-Persona-Features" to ExtensionHubCapability.TOOL_VIEWS)
         private val MODE_CHANGE_KINDS = setOf("set", "restart_done", "restart_failed", "restart_dropped")
         const val OP_ID_HEADER = "X-Persona-Op-Id"

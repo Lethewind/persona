@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -11,22 +13,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
-
-func setupTaskCodexCLI(t *testing.T, n *Node) string {
-	t.Helper()
-	t.Setenv("HOME", n.home)
-	t.Setenv("USERPROFILE", n.home)
-	t.Setenv("ZDOTDIR", n.home)
-	t.Setenv("SHELL", "/bin/bash")
-	t.Setenv("CODEX_HOME", n.codexHome())
-	t.Setenv("CODEX_CONFIG_DIR", "")
-	if runtime.GOOS == "windows" {
-		bin := filepath.Join(n.home, "native-bin")
-		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-		return writeExecutable(t, filepath.Join(bin, "codex.exe"), "MZ")
-	}
-	return codexOnPath(t, n.home)
-}
 
 func TestTaskInstructionsCodexStartAndRestore(t *testing.T) {
 	withCodexLaunchers(t, map[string][]string{"codex": {"codex"}})

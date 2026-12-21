@@ -947,6 +947,7 @@ func (e *Engine) dropChatLines(id string, drop func(chatName, day string, dl day
 	var emptyDays []string
 	droppedTotal := 0
 	ledgerChanged := false
+	allDroppedIDs := map[string]bool{}
 
 	for _, day := range days {
 		p := s.path(KindChat, id, "messages", day+".md")
@@ -1001,6 +1002,7 @@ func (e *Engine) dropChatLines(id string, drop func(chatName, day string, dl day
 					gone[row] = true
 				}
 				if refs := byReceipt[k]; len(refs) > 0 {
+					allDroppedIDs[refs[0].ref] = true
 					delete(r.Lines, refs[0].ref)
 					byReceipt[k] = refs[1:]
 				}
@@ -1044,6 +1046,7 @@ func (e *Engine) dropChatLines(id string, drop func(chatName, day string, dl day
 
 	s.chatMu.Lock()
 	var finalChat Chat
+	refsRemoved := false
 	err = func() error {
 		defer s.chatMu.Unlock()
 		s.lockArchive()
@@ -1058,11 +1061,20 @@ func (e *Engine) dropChatLines(id string, drop func(chatName, day string, dl day
 		}
 		fresh.Messages = max(0, fresh.Messages-droppedTotal)
 		fresh.dropPending(droppedTotal)
+		for mid := range allDroppedIDs {
+			if nextRefs, removed := removeChatReactionRef(fresh.ReactionRefs, mid); removed {
+				fresh.ReactionRefs = nextRefs
+				refsRemoved = true
+			}
+		}
 		current := map[string]json.RawMessage{}
 		if _, err := readJSON(s.entityPath(KindChat, id), &current); err != nil {
 			return err
 		}
 		incoming := protectedEntity(&fresh, &fresh.Tagging, current, false)
+		if len(fresh.ReactionRefs) == 0 {
+			delete(incoming, "reaction_refs")
+		}
 		metaRaw, err := json.MarshalIndent(incoming, "", "  ")
 		if err != nil {
 			return err
@@ -1091,6 +1103,9 @@ func (e *Engine) dropChatLines(id string, drop func(chatName, day string, dl day
 	s.notify(KindChat, id, "metadata")
 	if finalChat.ID != "" {
 		e.index(KindChat, finalChat.ID, finalChat.Name, finalChat.Tagging, finalChat.OneLine, finalChat.LastAt)
+	}
+	if refsRemoved {
+		s.syncIndexIfExists()
 	}
 	return droppedTotal, nil
 }
@@ -1215,6 +1230,7 @@ func (e *Engine) repairLarkSyncSenders(src Source, sc SourceChat, cut time.Time,
 	droppedCount := 0
 	ledgerChanged := false
 	changed := false
+	refsRemoved := false
 	senderReplacer := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
 
 	for _, m := range matchedRepairs {
@@ -1260,6 +1276,10 @@ func (e *Engine) repairLarkSyncSenders(src Source, sc SourceChat, cut time.Time,
 					ds.gone[row] = true
 				}
 				delete(r.Lines, m.ID)
+				if nextRefs, removed := removeChatReactionRef(c.ReactionRefs, m.ID); removed {
+					c.ReactionRefs = nextRefs
+					refsRemoved = true
+				}
 				droppedCount++
 				if hasLedger && lerr == nil {
 					if _, ok := ledger.Lines[day][dl.key]; ok {
@@ -1350,6 +1370,9 @@ func (e *Engine) repairLarkSyncSenders(src Source, sc SourceChat, cut time.Time,
 			return err
 		}
 		incoming := protectedEntity(c, &c.Tagging, current, false)
+		if len(c.ReactionRefs) == 0 {
+			delete(incoming, "reaction_refs")
+		}
 		metaRaw, err := json.MarshalIndent(incoming, "", "  ")
 		if err != nil {
 			return err
@@ -1376,9 +1399,14 @@ func (e *Engine) repairLarkSyncSenders(src Source, sc SourceChat, cut time.Time,
 	}
 	s.notify(KindChat, id, "messages")
 	s.notify(KindChat, id, "metadata")
-	s.SearchIndexPurge()
+	if droppedCount > 0 {
+		s.SearchIndexPurge()
+	}
 	if finalChat.ID != "" {
 		e.index(KindChat, finalChat.ID, finalChat.Name, finalChat.Tagging, finalChat.OneLine, finalChat.LastAt)
+	}
+	if refsRemoved {
+		s.syncIndexIfExists()
 	}
 	return nil
 }

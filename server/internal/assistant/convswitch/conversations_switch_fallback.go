@@ -72,6 +72,21 @@ func (c *Component) SubmitIntent(ctx context.Context, state *ConversationSwitchS
 	if Pending(*state, q.scope.MachineID, q.scope.SessionID) {
 		return db.ErrConversationSwitchBusy
 	}
+	if q.machine != nil {
+		limit, window := c.conversationSwitches.machineFallbackRate.limits()
+		recent := countRecentMachineFallbacks(*state, q.createdAt, window)
+		reserved, total := c.conversationSwitches.machineFallbackRate.tryReserve(recent, limit)
+		if !reserved {
+			if machineFallbackRateObserve() {
+				c.host.Logf("machine fallback rate limit (observe): %d/%d in %s; allowing %s/%s", total, limit, window, q.scope.MachineID, q.scope.SessionID)
+			} else {
+				c.host.Logf("machine fallback rate limit (enforce): %d/%d in %s; deferring %s/%s", total, limit, window, q.scope.MachineID, q.scope.SessionID)
+				return ErrMachineFallbackRateLimited
+			}
+		} else {
+			defer c.conversationSwitches.machineFallbackRate.release()
+		}
+	}
 	var skipped []CandidateSkip
 	for _, target := range q.candidates {
 		if q.rotation == nil {

@@ -105,7 +105,7 @@ func TestLiveProbeCountsPastThePageLimit(t *testing.T) {
 		{"older unpositioned items", durablehistory.Page{Items: []proto.Item{{}, {}}}, 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			host := probeHost{fakeHost: fakeHost{FakeBase: platformtest.NewBase(t)}, history: logicalhistory.New(probeHistoryHost{t: t, page: tt.page})}
+			host := probeHost{fakeHost: fakeHost{FakeBase: platformtest.NewBase(t)}, history: logicalhistory.New(probeHistoryHost{t: t, page: tt.page}, nil)}
 			component := New(&host)
 			seg := segmentrotate.NewActiveSegment(segmentrotate.NewRef("server", "physical"), 0, time.Now())
 			policy := (segmentrotate.Config{}).Resolve()

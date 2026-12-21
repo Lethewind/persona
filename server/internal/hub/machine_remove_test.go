@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/machineremove"
+	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func diskMachineIDs(t *testing.T, h *Hub) []string {
@@ -135,4 +144,126 @@ func TestCenterRemovesAMembersComputer(t *testing.T) {
 	}
 	remove("lap", []string{"box"}, []string{"box2"})
 	remove("box", nil, nil)
+}
+
+func TestCompromisedNodeRevocationHubGuards(t *testing.T) {
+	h := renameHub(t)
+	h.devices.entries = append(h.devices.entries, MachineConfig{ID: "rev-link", Name: "Rev Link", Kind: kindLink}, MachineConfig{ID: "rev-ssh", Name: "RevSSH", Kind: kindSSH, SSHHost: "rev-ssh.local"})
+	h.trust.revocations.Add(machineremove.RevocationRecord{MachineID: "rev-link", MachineUID: "uid-rev", RevokedBy: "center"})
+	h.trust.revocations.Add(machineremove.RevocationRecord{MachineID: "rev-ssh", RevokedBy: "admin"})
+
+	// 1. [P0 #1 Bug B + Pass 2 P2] Relayed spoofed hubRecord must NOT sync, while direct duplicate from Center DOES sync.
+	h.public.id, h.mesh.running, h.mesh.group, h.mesh.groupUnread = "hub-member", true, meshGroup{Center: "hub-center", Term: 5}, false
+	h.mesh.peers, h.mesh.records, h.mesh.seenAt, h.mesh.changed = map[string]db.Peer{"hub-rogue": {HubID: "hub-rogue"}, "hub-center": {HubID: "hub-center"}}, map[string]*hubRecord{}, map[string]time.Time{}, make(chan struct{})
+	rogue, centerPeer := &peerLink{HubID: "hub-rogue", Ctx: t.Context()}, &peerLink{HubID: "hub-center", Ctx: t.Context()}
+	h.mesh.links = map[string]*peerLink{"hub-rogue": rogue}
+	triRec := &hubRecord{HubID: "hub-center", Center: "hub-center", Term: 5, Epoch: 99, Rev: 1, RevokedSync: true, RevokedMachines: []wireids.MachineID{"rev-link", "rev-ssh", "rev-tri"}}
+	h.meshRecord(rogue, triRec)
+	if h.mesh.records["hub-center"] == nil || h.isMachineRevoked("rev-tri", "") || !h.isMachineRevoked("rev-link", "") {
+		t.Fatal("relayed hubRecord failed to record or unexpectedly synced revocations")
+	}
+	h.mesh.links = map[string]*peerLink{"hub-center": centerPeer}
+	h.meshRecord(centerPeer, triRec)
+	eventually(t, 3*time.Second, "direct duplicate Center hubRecord syncs rev-tri", func() bool { return h.isMachineRevoked("rev-tri", "") })
+	h.mesh.running = false
+
+	// 2. [P0 #2] devicesConfigFor skips revoked machines so ShareAuthorities omits them and real PG share_machine_authorities stays retired.
+	if _, ok := h.devicesConfigFor(h.devicesOwner()).ShareAuthorities["rev-link"]; ok {
+		t.Fatal("devicesConfigFor exposed ShareAuthorities for revoked machine")
+	}
+	if dsn := strings.TrimSpace(os.Getenv("PERSONA_TEST_DATABASE_URL")); dsn != "" {
+		pgDB, err := db.Open(t.Context(), dsn, db.HubSet)
+		meshNoError(t, err)
+		t.Cleanup(func() { pgDB.Close() })
+		mgrID := h.devicesOwner()
+		meshNoError(t, pgDB.SaveBusIdentity(t.Context(), db.BusIdentity{ID: mgrID, Role: bus.RoleManager, Name: "Mgr"}, "hash-mgr-"+mgrID))
+		route, err := pgDB.ShareRouting(t.Context(), h.hubID(), "rev-link", mgrID)
+		meshNoError(t, err)
+		h.store = pgDB
+		_, err = machineremove.RevokeMachine(t.Context(), revokePort{h}, "rev-link", "uid-rev", "compromised", "admin", "admin")
+		meshNoError(t, err)
+		if cfg2 := h.devicesConfigFor(mgrID); cfg2.ShareAuthorities["rev-link"].Generation != "" {
+			t.Fatalf("devicesConfigFor exposed ShareAuthorities after PG revoke: %+v", cfg2.ShareAuthorities["rev-link"])
+		}
+		if err := pgDB.VerifyShareAuthority(t.Context(), mgrID, route.Authority); err == nil {
+			t.Fatal("CRITICAL: devicesConfigFor resurrected retired share_machine_authorities row in PG")
+		}
+		_, _ = pgDB.UnrevokeMachine(t.Context(), "rev-link")
+		h.trust.revocations.Add(machineremove.RevocationRecord{MachineID: "rev-link", MachineUID: "uid-rev", RevokedBy: "center"})
+	}
+
+	// 3. [P0 #3] All 5 Hub bypass paths reject revoked machines.
+	if _, err := h.newPairCodeAt(t.Context(), "rev-link", "https://hub.example"); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("newPairCodeAt = %v, want revoked", err)
+	}
+	if _, _, err := h.computerForScoped(t.Context(), "rev-link", nil, false, "admin", ""); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("computerForScoped(add==nil) = %v, want revoked", err)
+	}
+	if _, _, err := h.computerForScoped(t.Context(), "", &machineAddRequest{Name: "Rev Link"}, false, "admin", ""); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("computerForScoped(reuse by name) = %v, want revoked", err)
+	}
+	if err := h.addMachine(&MachineConfig{ID: "rev-link", Kind: kindLink}, "admin"); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("addMachine = %v, want revoked", err)
+	}
+	if err := h.addSSHMachine(t.Context(), &MachineConfig{ID: "rev-ssh", SSHHost: "rev-ssh.local"}, "admin"); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("addSSHMachine = %v, want revoked", err)
+	}
+	c := &busConn{ident: db.BusIdentity{ID: h.devicesOwner(), Role: bus.RoleManager}}
+	if err := h.linkSwitchReady(t.Context(), c, devicewire.LinkSwitchBegin{MachineID: "rev-ssh", SSHHost: "rev-ssh.local"}, "op-1"); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("linkSwitchReady = %v, want revoked", err)
+	}
+	var rpcErr *rpc.Error
+	if _, err := busMethods[devicewire.MethodRequest](h, t.Context(), c, json.RawMessage(`{"machine_id":"rev-link","method":"node.info"}`)); !errors.As(err, &rpcErr) || rpcErr.Code != "machine_revoked" {
+		t.Fatalf("RequestMethod = %v, want machine_revoked", err)
+	}
+	if _, err := busMethods[devicewire.MethodConnected](h, t.Context(), c, json.RawMessage(`{"machine_id":"rev-link"}`)); !errors.As(err, &rpcErr) || rpcErr.Code != "machine_revoked" {
+		t.Fatalf("ConnectedMethod = %v, want machine_revoked", err)
+	}
+	if _, err := busMethods[devicewire.MethodRename](h, t.Context(), c, json.RawMessage(`{"machine_id":"rev-link","name":"New"}`)); !errors.As(err, &rpcErr) || rpcErr.Code != "machine_revoked" {
+		t.Fatalf("RenameMethod = %v, want machine_revoked", err)
+	}
+	if err := (&busNode{h: h, id: "rev-link"}).Call(t.Context(), "session.start", nil, nil); !errors.As(err, &rpcErr) || rpcErr.Code != "machine_revoked" {
+		t.Fatalf("busNode.Call = %v, want machine_revoked", err)
+	}
+	busEvents[devicewire.EventNode](h, c, json.RawMessage(`{"machine_id":"rev-link","event":"x"}`))
+
+	// 4. [Pass 2 P0/P1] Revoked machines excluded from Assistant listing/calls, sessions/start, start-options, and share delegation.
+	revM := newMachine(h, MachineConfig{ID: "rev-link", Kind: kindLink})
+	h.machines, h.byID["rev-link"], h.devices.absorbed = append(h.machines, revM), revM, map[string]string{"rev-abs": "rev-link"}
+	h.trust.revocations.Add(machineremove.RevocationRecord{MachineID: "rev-abs"})
+	if ids := h.machineIDs(); slices.Contains(ids, "rev-link") || slices.Contains(ids, "rev-abs") {
+		t.Fatalf("machineIDs leaked revoked machine: %v", ids)
+	}
+	if raw, err := (assistantLink{h}).deviceCallFrom(t.Context(), h.devicesOwner(), assistantwire.DeviceCall{Device: assistantwire.DeviceAll, Method: assistantwire.DeviceDevicesList}); err != nil || strings.Contains(string(raw), `"id":"rev-link"`) {
+		t.Fatalf("DeviceDevicesList leaked revoked machine: err=%v raw=%s", err, raw)
+	}
+	if _, err := (assistantLink{h}).deviceCallFrom(t.Context(), h.devicesOwner(), assistantwire.DeviceCall{Device: "rev-link", Method: assistantwire.DeviceSessionsList}); err == nil {
+		t.Fatal("deviceCallFrom allowed revoked machine")
+	}
+	if got := h.verifyShareDelegation(t.Context(), h.devicesOwner(), "rev-link", devicewire.ShareDelegationRequest{Token: "t"}); got.Verified {
+		t.Fatal("verifyShareDelegation allowed revoked machine")
+	}
+	if code, out := call(t, h.routes(), http.MethodPost, "/api/v1/sessions", h.cfg.Token, `{"machine_id":"rev-link","cwd":"/tmp","prompt":"hi"}`); code != http.StatusForbidden || out["code"] != "machine_revoked" {
+		t.Fatalf("POST /api/v1/sessions revoked = %d %v, want 403 machine_revoked", code, out)
+	}
+	if code, out := call(t, h.routes(), http.MethodGet, "/api/v1/machines/rev-link/launchers/claude/start-options", h.cfg.Token, ""); code != http.StatusForbidden || out["code"] != "machine_revoked" {
+		t.Fatalf("start-options revoked = %d %v, want 403 machine_revoked", code, out)
+	}
+
+	// 5. [P2 #12, #14] POST /machines/{id}/confirm rejects revoked (403) and POST /machines/{id}/revoke rejects non-full principals (403).
+	mux := http.NewServeMux()
+	h.machineTrustRoutes(mux)
+	h.machineRemoveRoutes(mux)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/machines/rev-link/confirm", nil))
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"machine_revoked"`) {
+		t.Fatalf("confirm revoked = %d %s, want 403 machine_revoked", w.Code, w.Body.String())
+	}
+	for _, p := range []principal{{ID: "w", Role: roleAnswer}, {ID: "ro", Role: roleReadOnly}, {ID: "ext", Role: roleExtension}, {ID: "p", Role: roleFull, PairHash: "h"}} {
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/v1/machines/ren-a/revoke", nil).WithContext(context.WithValue(t.Context(), principalKey{}, p)))
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("revoke role=%s status=%d, want 403", p.Role, rr.Code)
+		}
+	}
 }

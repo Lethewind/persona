@@ -32,9 +32,6 @@ const (
 	idleArchiveAuditDefaultLim = 50
 	idleArchiveAuditMaxLim     = 200
 	idleArchiveMaxBodyBytes    = 8 << 10
-	idleArchiveMinMinutes      = 1
-	idleArchiveMaxMinutes      = 365 * 24 * 60
-	idleArchiveMaxReasonRunes  = 200
 
 	idleArchiveAuditActionSuccess = "session_idle_archive"
 	idleArchiveAuditActionRefused = "session_idle_archive_refused"
@@ -58,22 +55,15 @@ const (
 	idleArchiveCodeIdleUnverified           = "idle_unverified"
 	idleArchiveCodeNotIdleLongEnough        = "not_idle_long_enough"
 	idleArchiveCodeCloseRefused             = "close_refused"
-	idleArchiveCodeCloseOffline             = "close_offline"
 	idleArchiveCodeCloseFailed              = "close_failed"
 	idleArchiveCodeAuditFinalizationPending = "audit_finalization_pending"
 )
 
 // Audit outcome values persisted in sessions.idle_archive_audit and plugin_audit.
 const (
-	idleArchiveOutcomeCloseAttempted       = "close_attempted"
-	idleArchiveOutcomeArchivedAndClosed    = "archived_and_closed"
-	idleArchiveOutcomeArchivedNotRunning   = "archived_not_running"
-	idleArchiveOutcomeArchivedCloseRefused = "archived_close_refused"
-	idleArchiveOutcomeArchivedCloseOffline = "archived_close_offline"
-	idleArchiveOutcomeArchivedCloseFailed  = "archived_close_failed"
-	idleArchiveOutcomeArchivedOnly         = "archived_only"
-	idleArchiveOutcomeAlreadyArchived      = "already_archived"
-	idleArchiveOutcomeRefused              = "refused"
+	idleArchiveOutcomeCloseAttempted    = "close_attempted"
+	idleArchiveOutcomeArchivedAndClosed = "archived_and_closed"
+	idleArchiveOutcomeRefused           = "refused"
 )
 
 type extensionAuditWriter interface {
@@ -326,12 +316,12 @@ func decodeIdleArchiveRequest(r *http.Request) (assistantwire.IdleArchiveRequest
 	if err := dec.Decode(&extra); err != io.EOF {
 		return req, errors.New("unexpected trailing content in JSON body")
 	}
-	if req.IdleMinutes < idleArchiveMinMinutes || req.IdleMinutes > idleArchiveMaxMinutes {
-		return req, fmt.Errorf("idle_minutes must be between %d and %d", idleArchiveMinMinutes, idleArchiveMaxMinutes)
+	if req.IdleMinutes < idleclose.MinArchiveMinutes || req.IdleMinutes > idleclose.MaxArchiveMinutes {
+		return req, fmt.Errorf("idle_minutes must be between %d and %d", idleclose.MinArchiveMinutes, idleclose.MaxArchiveMinutes)
 	}
 	req.Reason = strings.TrimSpace(req.Reason)
-	if utf8.RuneCountInString(req.Reason) > idleArchiveMaxReasonRunes {
-		return req, fmt.Errorf("reason must be at most %d characters", idleArchiveMaxReasonRunes)
+	if utf8.RuneCountInString(req.Reason) > idleclose.MaxArchiveReasonRunes {
+		return req, fmt.Errorf("reason must be at most %d characters", idleclose.MaxArchiveReasonRunes)
 	}
 	if strings.ContainsFunc(req.Reason, func(r rune) bool { return unicode.Is(unicode.Cc, r) }) {
 		return req, errors.New("reason must not contain control characters")
@@ -542,7 +532,12 @@ func (svc *Service) ensureIdleArchiveAuditRecovered(ctx context.Context) error {
 		mid, sid := string(orphan.MachineID), string(orphan.SessionID)
 		rec, ok := records[runtimeListID(mid, sid)]
 		if !ok {
-			if raw, listed := svc.nodeSession(mid, sid); listed {
+			raw, listed, err := svc.readNodeSession(mid, sid)
+			if err != nil {
+				b.mu.Unlock()
+				return err
+			}
+			if listed {
 				if alt := archiveread.SessionIDOf(raw); alt != "" && alt != sid {
 					rec, ok = records[runtimeListID(mid, alt)]
 				}
@@ -1091,9 +1086,15 @@ func (svc *Service) evaluateIdleArchiveTarget(ctx context.Context, mid, sid stri
 			break
 		}
 	}
-	raw, listed := svc.nodeSession(mid, sid)
+	raw, listed, err := svc.readNodeSession(mid, sid)
+	if err != nil {
+		return idleArchiveEvaluation{storage: err}
+	}
 	if !listed && found && row.SessionID != sid {
-		raw, listed = svc.nodeSession(mid, row.SessionID)
+		raw, listed, err = svc.readNodeSession(mid, row.SessionID)
+		if err != nil {
+			return idleArchiveEvaluation{storage: err}
+		}
 	}
 
 	// Never reveal or act on a session in a privacy space hidden from this extension.
@@ -1449,7 +1450,7 @@ func (svc *Service) handleAgentIdleArchive(w http.ResponseWriter, r *http.Reques
 			IdleMinutes:         req.IdleMinutes,
 			ObservedIdleSeconds: &obsSec,
 			CloseTerminal:       closeTerminal,
-			Outcome:             idleArchiveOutcomeAlreadyArchived,
+			Outcome:             idleclose.OutcomeAlreadyArchived,
 			CloseOutcome:        closeOutcome,
 			Reason:              req.Reason,
 		})
@@ -1498,7 +1499,7 @@ func (svc *Service) handleAgentIdleArchive(w http.ResponseWriter, r *http.Reques
 				IdleMinutes:         req.IdleMinutes,
 				ObservedIdleSeconds: &obsSec,
 				CloseTerminal:       true,
-				Outcome:             idleArchiveOutcomeArchivedNotRunning,
+				Outcome:             idleclose.OutcomeArchivedNotRunning,
 				CloseOutcome:        archiveCloseNotRunning,
 				Reason:              req.Reason,
 			})
@@ -1575,7 +1576,7 @@ func (svc *Service) handleAgentIdleArchive(w http.ResponseWriter, r *http.Reques
 				IdleMinutes:         req.IdleMinutes,
 				ObservedIdleSeconds: &obsSec,
 				CloseTerminal:       true,
-				Outcome:             idleArchiveOutcomeArchivedNotRunning,
+				Outcome:             idleclose.OutcomeArchivedNotRunning,
 				CloseOutcome:        archiveCloseNotRunning,
 				Reason:              req.Reason,
 			})
@@ -1653,7 +1654,7 @@ func (svc *Service) handleAgentIdleArchive(w http.ResponseWriter, r *http.Reques
 				msg = "node refused to close session terminal"
 			case archiveCloseOffline:
 				status = http.StatusServiceUnavailable
-				code = idleArchiveCodeCloseOffline
+				code = idleclose.CodeCloseOffline
 				msg = "computer went offline before closing session terminal"
 			}
 			if res.Detail != "" {
@@ -1696,7 +1697,7 @@ func (svc *Service) handleAgentIdleArchive(w http.ResponseWriter, r *http.Reques
 		if res.ReasonKey != "" {
 			closeRes.Reason = i18n.T(i18n.OfWriter(w), res.ReasonKey)
 		}
-		outcome := idleArchiveOutcomeArchivedNotRunning
+		outcome := idleclose.OutcomeArchivedNotRunning
 		if res.Closed {
 			outcome = idleArchiveOutcomeArchivedAndClosed
 		}
@@ -1764,7 +1765,7 @@ func (svc *Service) handleAgentIdleArchive(w http.ResponseWriter, r *http.Reques
 		IdleMinutes:         req.IdleMinutes,
 		ObservedIdleSeconds: &obsSec,
 		CloseTerminal:       false,
-		Outcome:             idleArchiveOutcomeArchivedOnly,
+		Outcome:             idleclose.OutcomeArchivedOnly,
 		Reason:              req.Reason,
 	})
 	if !persisted {

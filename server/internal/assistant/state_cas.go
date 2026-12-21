@@ -1,42 +1,20 @@
 package assistant
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"maps"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 )
 
 const maxSettingCASAttempts = 16
 
 var errRelayCASConflict = errors.New("conversation relay update kept conflicting")
 
-func marshalCanonicalJSON(v any) []byte {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return nil
-	}
-	return b
-}
-
-func settingJSONEqual(a, b any) bool {
-	return bytes.Equal(marshalCanonicalJSON(a), marshalCanonicalJSON(b))
-}
-
-func cloneViaJSON[T any](v T) T {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return v
-	}
-	var out T
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return v
-	}
-	return out
-}
-
+func marshalCanonicalJSON(v any) []byte { return reconcile.MarshalCanonicalJSON(v) }
+func settingJSONEqual(a, b any) bool    { return reconcile.SettingJSONEqual(a, b) }
+func cloneViaJSON[T any](v T) T         { return reconcile.CloneViaJSON(v) }
 func cloneRelayState(in relayState) relayState {
 	out := cloneViaJSON(in)
 	normalizeRelayStateMaps(&out)
@@ -62,177 +40,85 @@ func normalizeRelayStateMaps(rs *relayState) {
 }
 
 func mergeMapDelta[V any](base, target, fresh map[string]V) map[string]V {
-	if len(base) == 0 && len(target) == 0 && len(fresh) == 0 {
-		return nil
-	}
-	out := maps.Clone(fresh)
-	if out == nil {
-		out = map[string]V{}
-	}
-	for k := range base {
-		if _, ok := target[k]; !ok {
-			delete(out, k)
-		}
-	}
-	for k, tv := range target {
-		bv, existed := base[k]
-		if !existed || !settingJSONEqual(bv, tv) {
-			out[k] = cloneViaJSON(tv)
-		}
-	}
-	return out
+	return reconcile.MergeMapDelta(base, target, fresh, cloneViaJSON[V], func(a, b V) bool { return settingJSONEqual(a, b) })
 }
-
-// mergeRelayQueueSlice replays per-message additions, updates, and removals from (base -> target) onto fresh.
 func mergeRelayQueueSlice(conv string, base, target, fresh []relayMsg) []relayMsg {
-	if settingJSONEqual(base, fresh) {
-		return cloneViaJSON(target)
-	}
-	keyOf := func(m relayMsg) string {
+	return reconcile.MergeRelayQueueSlice(base, target, fresh, cloneViaJSON[[]relayMsg], func(m relayMsg) string {
 		if id := relayMsgID(conv, m); id != "" {
 			return id
 		}
 		return string(marshalCanonicalJSON(m))
-	}
-	baseIdx := make(map[string]relayMsg, len(base))
-	for _, m := range base {
-		baseIdx[keyOf(m)] = m
-	}
-	targetIdx := make(map[string]relayMsg, len(target))
-	for _, m := range target {
-		targetIdx[keyOf(m)] = m
-	}
-	out := make([]relayMsg, 0, len(fresh)+len(target))
-	seen := make(map[string]bool, len(fresh)+len(target))
-	for _, fm := range fresh {
-		k := keyOf(fm)
-		bm, hadBase := baseIdx[k]
-		tm, hasTarget := targetIdx[k]
-		if hadBase && !hasTarget && sameRelayHeadContent(bm, fm) {
-			continue // remove only the content generation our mutation selected
-		}
-		seen[k] = true
-		if hadBase && hasTarget && !settingJSONEqual(bm, tm) {
-			out = append(out, tm)
-		} else {
-			out = append(out, fm)
-		}
-	}
-	for _, tm := range target {
-		k := keyOf(tm)
-		if _, hadBase := baseIdx[k]; !hadBase && !seen[k] {
-			out = append(out, tm)
-			seen[k] = true
-		}
-	}
-	return out
+	}, func(a, b []relayMsg) bool { return settingJSONEqual(a, b) }, func(a, b relayMsg) bool { return settingJSONEqual(a, b) }, sameRelayHeadContent)
 }
-
 func mergeRelayQueueMapDelta(base, target, fresh map[string][]relayMsg) map[string][]relayMsg {
-	out := make(map[string][]relayMsg, len(fresh))
-	for k, v := range fresh {
-		out[k] = cloneViaJSON(v)
-	}
-	for k, bq := range base {
-		tq, ok := target[k]
-		if !ok {
-			if fq, exists := out[k]; exists {
-				merged := mergeRelayQueueSlice(k, bq, nil, fq)
-				if len(merged) == 0 {
-					delete(out, k)
-				} else {
-					out[k] = merged
-				}
-			}
-			continue
-		}
-		if !settingJSONEqual(bq, tq) {
-			merged := mergeRelayQueueSlice(k, bq, tq, out[k])
-			if len(merged) == 0 {
-				delete(out, k)
-			} else {
-				out[k] = merged
-			}
-		}
-	}
-	for k, tq := range target {
-		if _, existed := base[k]; !existed {
-			merged := mergeRelayQueueSlice(k, nil, tq, out[k])
-			if len(merged) == 0 {
-				delete(out, k)
-			} else {
-				out[k] = merged
-			}
-		}
-	}
-	return out
+	return reconcile.MergeRelayQueueMapDelta(base, target, fresh, cloneViaJSON[[]relayMsg], func(a, b []relayMsg) bool { return settingJSONEqual(a, b) }, mergeRelayQueueSlice)
 }
-
 func mergeFanoutDelta(base, target, fresh map[string]map[string]time.Time) map[string]map[string]time.Time {
-	if len(base) == 0 && len(target) == 0 && len(fresh) == 0 {
-		return nil
-	}
-	out := make(map[string]map[string]time.Time, len(fresh))
-	for k, v := range fresh {
-		out[k] = maps.Clone(v)
-	}
-	keys := map[string]bool{}
-	for k := range base {
-		keys[k] = true
-	}
-	for k := range target {
-		keys[k] = true
-	}
-	for k := range keys {
-		merged := mergeMapDelta(base[k], target[k], out[k])
-		if len(merged) == 0 {
-			delete(out, k)
-		} else {
-			out[k] = merged
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return reconcile.MergeFanoutDelta(base, target, fresh, func(a, b time.Time) bool { return settingJSONEqual(a, b) })
 }
 
 // mergeRelayStateDelta replays only the per-key mutations from (base -> target) onto fresh.
 func mergeRelayStateDelta(base, target, fresh relayState) relayState {
 	normalizeRelayStateMaps(&fresh)
 	out := relayState{
-		DeploymentFailures: mergeMapDelta(base.DeploymentFailures, target.DeploymentFailures, fresh.DeploymentFailures),
-		CardWakes:          mergeMapDelta(base.CardWakes, target.CardWakes, fresh.CardWakes),
-		Queue:              mergeRelayQueueMapDelta(base.Queue, target.Queue, fresh.Queue),
-		Hops:               mergeMapDelta(base.Hops, target.Hops, fresh.Hops),
-		SupervisePending:   mergeMapDelta(base.SupervisePending, target.SupervisePending, fresh.SupervisePending),
-		LegacyBackground:   mergeMapDelta(base.LegacyBackground, target.LegacyBackground, fresh.LegacyBackground),
-		Spawned:            mergeMapDelta(base.Spawned, target.Spawned, fresh.Spawned),
-		Spoke:              mergeMapDelta(base.Spoke, target.Spoke, fresh.Spoke),
-		Later:              mergeRelayQueueMapDelta(base.Later, target.Later, fresh.Later),
-		LaterSends:         mergeMapDelta(base.LaterSends, target.LaterSends, fresh.LaterSends),
-		Handed:             mergeMapDelta(base.Handed, target.Handed, fresh.Handed),
-		Fanout:             mergeFanoutDelta(base.Fanout, target.Fanout, fresh.Fanout),
-		SetupNotified:      mergeMapDelta(base.SetupNotified, target.SetupNotified, fresh.SetupNotified),
+		DeploymentFailures:  mergeMapDelta(base.DeploymentFailures, target.DeploymentFailures, fresh.DeploymentFailures),
+		CardWakes:           mergeMapDelta(base.CardWakes, target.CardWakes, fresh.CardWakes),
+		Queue:               mergeRelayQueueMapDelta(base.Queue, target.Queue, fresh.Queue),
+		Hops:                mergeMapDelta(base.Hops, target.Hops, fresh.Hops),
+		SupervisePending:    mergeMapDelta(base.SupervisePending, target.SupervisePending, fresh.SupervisePending),
+		LegacyBackground:    mergeMapDelta(base.LegacyBackground, target.LegacyBackground, fresh.LegacyBackground),
+		Spawned:             mergeMapDelta(base.Spawned, target.Spawned, fresh.Spawned),
+		Spoke:               mergeMapDelta(base.Spoke, target.Spoke, fresh.Spoke),
+		Later:               mergeRelayQueueMapDelta(base.Later, target.Later, fresh.Later),
+		LaterSends:          mergeMapDelta(base.LaterSends, target.LaterSends, fresh.LaterSends),
+		Handed:              mergeMapDelta(base.Handed, target.Handed, fresh.Handed),
+		Fanout:              mergeFanoutDelta(base.Fanout, target.Fanout, fresh.Fanout),
+		SetupNotified:       mergeMapDelta(base.SetupNotified, target.SetupNotified, fresh.SetupNotified),
+		ConsumedConclusions: mergeMapDelta(base.ConsumedConclusions, target.ConsumedConclusions, fresh.ConsumedConclusions),
 	}
 	normalizeRelayStateMaps(&out)
 	return out
 }
 
-// commitRelayLocked persists candidate to assistant.relay using row-revision CAS when the store supports it,
-// re-reading and replaying the per-key delta on revision conflict rather than overwriting concurrent updates.
+// commitRelayLocked persists candidate to assistant.relay using row-revision CAS when the store supports it.
 // Caller must hold s.relays.mu and ensure s.relays.loaded is true.
 func (s *Service) commitRelayLocked(ctx context.Context, candidate relayState) (relayState, error) {
-	b := &s.relays
-	st := s.store()
-	if st == nil {
-		b.st = candidate
-		return candidate, nil
-	}
-	ls := s.relayLaterStore()
-	savedLater, savedLaterSends := candidate.Later, candidate.LaterSends
+	ls, base, target := s.relayLaterStore(), s.relays.persisted, cloneRelayState(candidate)
 	if ls != nil {
-		candidate.Later, candidate.LaterSends = nil, nil
+		base.Later, base.LaterSends, target.Later, target.LaterSends = nil, nil, nil, nil
+	}
+	return s.commitRelayWithLocked(ctx, candidate.Later, candidate.LaterSends, target, func(fresh relayState) relayState {
+		return mergeRelayStateDelta(base, target, fresh)
+	})
+}
+
+// commitRelayUpdateLocked applies mutate directly to the latest relayState under row-revision CAS,
+// re-running mutate on each fresh snapshot after a revision conflict so coalescing never drops wakes,
+// clobbers TriedAt/DeliveryQueued, or reuses a sent once_id. Caller must hold s.relays.mu and b.loaded.
+func (s *Service) commitRelayUpdateLocked(ctx context.Context, mutate func(*relayState)) (relayState, error) {
+	b, ls := &s.relays, s.relayLaterStore()
+	base, preTarget := b.persisted, cloneRelayState(b.st)
+	if ls != nil {
+		base.Later, base.LaterSends, preTarget.Later, preTarget.LaterSends = nil, nil, nil, nil
+	}
+	hasLocalDelta := !settingJSONEqual(base, preTarget)
+	apply := func(src relayState) relayState { out := cloneRelayState(src); mutate(&out); return out }
+	return s.commitRelayWithLocked(ctx, b.st.Later, b.st.LaterSends, apply(preTarget), func(fresh relayState) relayState {
+		if hasLocalDelta {
+			fresh = mergeRelayStateDelta(base, preTarget, fresh)
+		}
+		return apply(fresh)
+	})
+}
+
+func (s *Service) commitRelayWithLocked(ctx context.Context, savedLater map[string][]relayMsg, savedLaterSends map[string]relayLaterSend, initial relayState, onConflict func(relayState) relayState) (relayState, error) {
+	b, st, ls := &s.relays, s.store(), s.relayLaterStore()
+	if st == nil {
+		if ls != nil {
+			initial.Later, initial.LaterSends = savedLater, savedLaterSends
+		}
+		b.st = initial
+		return initial, nil
 	}
 	finish := func(cur relayState) relayState {
 		b.persisted = cloneRelayState(cur)
@@ -242,48 +128,34 @@ func (s *Service) commitRelayLocked(ctx context.Context, candidate relayState) (
 		b.st = cur
 		return cur
 	}
-	cas, ok := st.(settingRevisionCAS)
+	cas, ok := st.(reconcile.SettingCASStore)
 	if !ok {
-		if err := st.PutSetting(ctx, relayKey, candidate); err != nil {
+		if err := st.PutSetting(ctx, relayKey, initial); err != nil {
 			s.observeStoreWriteErr(err)
 			return relayState{}, err
 		}
-		return finish(candidate), nil
+		return finish(initial), nil
 	}
-	base := b.persisted
-	if ls != nil {
-		base.Later, base.LaterSends = nil, nil
-	}
-	target := cloneRelayState(candidate)
-	cur, rev := target, b.rev
-	for range maxSettingCASAttempts {
-		newRev, saved, err := cas.CompareSettingRevision(ctx, relayKey, rev, cur)
-		if err != nil {
-			s.observeStoreWriteErr(err)
-			return relayState{}, err
-		}
-		if saved {
-			b.rev = newRev
-			return finish(cur), nil
-		}
-		var fresh relayState
-		freshRev, _, err := cas.SettingWithRevision(ctx, relayKey, &fresh)
-		if err != nil {
-			return relayState{}, err
-		}
+	saved, newRev, err := reconcile.RunSettingCAS(ctx, cas, relayKey, maxSettingCASAttempts, b.rev, initial, s.observeStoreWriteErr, func(fresh relayState) (relayState, error) {
+		normalizeRelayStateMaps(&fresh)
 		if ls != nil {
 			if len(fresh.Later) > 0 || len(fresh.LaterSends) > 0 {
+				var err error
 				if savedLater, savedLaterSends, err = importLegacyRelayLater(ctx, s, ls, fresh.Later, fresh.LaterSends, savedLater, savedLaterSends); err != nil {
 					return relayState{}, err
 				}
 			}
 			fresh.Later, fresh.LaterSends = nil, nil
 		}
-		cur = mergeRelayStateDelta(base, target, fresh)
+		next := onConflict(fresh)
 		if ls != nil {
-			cur.Later, cur.LaterSends = nil, nil
+			next.Later, next.LaterSends = nil, nil
 		}
-		rev = freshRev
+		return next, nil
+	}, errRelayCASConflict)
+	if err != nil {
+		return relayState{}, err
 	}
-	return relayState{}, errRelayCASConflict
+	b.rev = newRev
+	return finish(saved), nil
 }

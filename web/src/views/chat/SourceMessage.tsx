@@ -1,6 +1,7 @@
 import { useRpgRoleIcons } from "../../ui/RpgRoleIcon";
 import { lazy, Suspense, useId, useMemo } from "react";
 import { replaceContextBlocks } from "../../lib/compatibility";
+import { injectedOf } from "../../lib/injected";
 import { inboxForwardFallback, isRelayContext, sourceLabel } from "../../lib/message-source";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { parseUserText } from "../../lib/turns";
@@ -180,13 +181,21 @@ function RelayedSourceMessage({ msg, mid, sid }: SourceProps) {
   const detail = useId();
   const ids = sourceItemIds(msg);
   const extEvent = msg.injected?.kind === "extension_event";
-  const cut = (!msg.injected || promoted) && !(compactAutomated && extEvent) ? msg.rawInput?.find((item) => item.kind === "text" && item.full_size) : undefined;
+  const reveal = msg.revealInput === true;
+  const cut = (!msg.injected || promoted || reveal) && !(compactAutomated && extEvent) ? msg.rawInput?.find((item) => item.kind === "text" && item.full_size) : undefined;
   const full = useFullText(cut, mid, sid);
-  const original = full.text || (promoted && msg.injected && !msg.injected.detail && !extEvent ? msg.rawInput?.[0]?.text : undefined);
+  const original = full.text || ((promoted || reveal) && msg.injected && !msg.injected.detail && !extEvent ? msg.rawInput?.[0]?.text : undefined);
   const parsed = !collapsed && original ? parseUserText(original) : undefined;
-  // A folded scheduled prompt stays hidden in its trace. Promoted sources disclose their original on request.
-  const prompt = msg.promptHidden && !promoted ? undefined : msg.injected?.detail;
-  const text = collapsed ? "" : compactAutomated && extEvent ? (msg.injected?.detail || msg.injected?.line || "") : parsed?.text ?? (prompt || (msg.injected?.line ?? msg.text));
+  const rawTexts = reveal && msg.rawInput && msg.rawInput.length > 1 ? msg.rawInput.filter((item) => item.kind === "text") : undefined;
+  const coalescedPrompt = rawTexts && rawTexts.length > 1
+    ? rawTexts.map((item) => {
+      const inj = injectedOf(item);
+      return inj?.detail || parseUserText(item.text ?? "").text || inj?.line || item.text || "";
+    }).filter(Boolean).join("\n\n")
+    : undefined;
+  // A folded scheduled prompt stays hidden in its trace. Promoted sources and Background Activity drawer disclose their original on request.
+  const prompt = msg.promptHidden && !promoted && !reveal ? undefined : (coalescedPrompt || msg.injected?.detail);
+  const text = collapsed ? "" : compactAutomated && extEvent ? (msg.injected?.detail || msg.injected?.line || "") : coalescedPrompt || parsed?.text || (prompt || (msg.injected?.line ?? msg.text));
   const hasSummary = !promoted && hasSystemEventSummary(text);
   // folded, the words are clamped to three whole lines (line-clamp counts them across the Markdown's paragraphs; a
   // height cut halved one, #23466); past them (measured, or by their length before a layout) the shared fold's "Show

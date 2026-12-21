@@ -128,7 +128,6 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
       "core/conversation.goal-bar",
       "core/conversation.running-status-bar",
       "core/conversation.queue-strip",
-      "core/conversation.leader-timeline",
     ),
     {
       ...items(
@@ -137,6 +136,14 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "core/conversation.checkpoint-fork-discard",
       ),
       migratedHosts: ["web/src/views/chat/CheckpointForkBar.tsx"],
+    },
+    {
+      ...items(
+        "core/conversation.background-drawer",
+        "core/conversation.background-mark-seen",
+        "core/conversation.background-open-routines",
+      ),
+      migratedHosts: ["web/src/views/chat/BackgroundActivity.tsx"],
     },
     items(
       "core/conversation.task-tray",
@@ -275,6 +282,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
   "conversation.message-overflow": [
     items(
       "core/message.process-blocks",
+      "core/message.background-activity",
       "core/message.thinking-block",
       "core/message.work-steps",
       "core/message.answer-body",
@@ -630,6 +638,20 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "web/src/views/subscriptions/SourcesGraph.tsx",
       ],
     },
+    {
+      ...items(
+        "core/schedules.attention",
+        "core/schedules.attention-open-chat",
+        "core/schedules.attention-discuss-main",
+        "core/schedules.attention-mark-handled",
+        "core/schedules.attention-mark-seen",
+        "core/schedules.attention-toggle-quiet",
+      ),
+      migratedHosts: [
+        "web/src/views/assistant/Routines.tsx",
+        "web/src/views/assistant/RoutinesAttentionSection.tsx",
+      ],
+    },
   ],
   "settings.directory-and-extension-placements": [
     protectedSurface("core/settings.directory"),
@@ -653,6 +675,10 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
   ],
   "shell.overlays-panels-and-widget-surfaces": [
     surface("core/shell.side-panel"),
+    {
+      ...items("core/shell.side-workspace", "core/shell.side-workspace-new-tab"),
+      migratedHosts: ["web/src/views/WorkspaceRow.tsx"],
+    },
     surface("core/shell.split-stage"),
     surface("core/shell.assistant-tray"),
     surface("core/shell.usage-popover"),

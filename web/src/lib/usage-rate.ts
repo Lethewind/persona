@@ -15,6 +15,11 @@ export function perMinute(n: number, u: Pick<MachineUsage, "step" | "at">, t: nu
   return Math.round(n / stepMinutes(u, t));
 }
 
+/** The approximate requests per minute of the step starting at t, keeping fractional rates for longer steps. */
+export function requestsPerMinute(req: number, u: Pick<MachineUsage, "step" | "at">, t: number): number {
+  return req / stepMinutes(u, t);
+}
+
 /** The stacked chart's layers: for each kind shown, every step's bottom and top (per minute), bottom up. */
 export function stackLayers(u: MachineUsage, kinds: UsageKind[]): { kind: UsageKind; points: { t: number; y0: number; y1: number }[] }[] {
   const base = u.points.map(() => 0);

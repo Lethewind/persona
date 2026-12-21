@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -40,11 +42,6 @@ func agyNode(t *testing.T, rows map[string][]host.Agent) *Node {
 		}
 	}
 	return n
-}
-
-func (n *Node) hookReport(pane, event, conv string) map[string]any {
-	in, _ := json.Marshal(nodeclient.AgyReport{Event: event, Conversation: conv})
-	return n.agyHookKind(sockRequest{Kind: nodeclient.AgyHookKind, Pane: pane, Input: in})
 }
 
 func TestAgyHookReportBindsEveryEngine(t *testing.T) {

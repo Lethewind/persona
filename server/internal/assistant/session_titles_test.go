@@ -47,26 +47,10 @@ func TestResolveInteractionSessionTitlePrioritizesRealTitles(t *testing.T) {
 	ft.s.todos.mu.Lock()
 	ft.s.todos.loaded = true
 	ft.s.todos.todos = map[string]*Todo{
-		"todo-1": {
-			ID:        "todo-1",
-			Title:     "Ship approval targeting",
-			Origin:    "dir-1",
-			CreatedAt: time.Now().UTC(),
-			UpdatedAt: time.Now().UTC(),
-			Agents:    []TodoAgent{{MachineID: "mac", SessionID: "agent-todo", LinkedAt: time.Now().UTC()}},
-		},
-		"todo-2": {
-			ID:        "todo-2",
-			Title:     "Audit release checklist",
-			CreatedAt: time.Now().UTC(),
-			UpdatedAt: time.Now().UTC(),
-			Agents:    []TodoAgent{{MachineID: "mac", SessionID: "agent-personal-todo", LinkedAt: time.Now().UTC()}},
-		},
+		"todo-1": {ID: "todo-1", Title: "Ship approval targeting", Origin: "dir-1", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(), Agents: []TodoAgent{{MachineID: "mac", SessionID: "agent-todo", LinkedAt: time.Now().UTC()}}},
+		"todo-2": {ID: "todo-2", Title: "Audit release checklist", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(), Agents: []TodoAgent{{MachineID: "mac", SessionID: "agent-personal-todo", LinkedAt: time.Now().UTC()}}},
 	}
-	ft.s.todos.activeBySession = map[[2]string]string{
-		{"mac", "agent-todo"}:          "todo-1",
-		{"mac", "agent-personal-todo"}: "todo-2",
-	}
+	ft.s.todos.activeBySession = map[[2]string]string{{"mac", "agent-todo"}: "todo-1", {"mac", "agent-personal-todo"}: "todo-2"}
 	ft.s.todos.mu.Unlock()
 	ft.s.fleetTakeSnapshot(ft.s.snapshotWithCards(ctx))
 

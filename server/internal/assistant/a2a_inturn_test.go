@@ -201,7 +201,7 @@ func TestConversationRelayMixedReport(t *testing.T) {
 			task, seq := seedHeldChildReport(t, s, st, parent, child.Ref, "mixed", a2aInput, "Need a decision")
 			var report string
 			s.a2aInTurn.HasMatching(id, func(n inTurnNote) bool {
-				report = n.text
+				report = n.Text
 				return true
 			})
 			m := relayMsg{From: "lead", Tool: "conversation_send", Text: "Next step", At: time.Now().UTC()}
@@ -238,7 +238,7 @@ func TestInTurnBlockWakePathLeavesConversationRelays(t *testing.T) {
 	if merged := s.inTurnBlock(ctx, "conv1", false, 1<<20); merged != "" {
 		t.Fatalf("inTurnBlock(includeConv=false) must not take conv relays: %q", merged)
 	}
-	if merged, claim := s.takeInTurnForWake(ctx, nil, "conv1"); merged != "" || !claim.empty() {
+	if merged, claim := s.takeInTurnForWake(ctx, nil, "conv1"); merged != "" || !claim.Empty() {
 		t.Fatalf("takeInTurnForWake must not take conv relays: merged=%q claim=%+v", merged, claim)
 	}
 	if out := s.a2aAttachInTurn(ctx, "conv1", proto.TextResult("ok", false)); len(out.Content) != 1 || s.queuedFor("conv1") != 1 {
@@ -252,9 +252,9 @@ func TestInTurnBlockWakePathLeavesConversationRelays(t *testing.T) {
 // C: receipt events stay in seq order; a later queued event waits while an earlier one is queued/sending.
 func TestA2ADeliverySequenceGate(t *testing.T) {
 	task := &a2aTask{}
-	task.append(a2aEvent{ID: "e0", Kind: "message", State: a2aSubmitted, Delivery: a2aDelivered})
-	task.append(a2aEvent{ID: "auth", Kind: "status", State: a2aAuth, Delivery: a2aSending})
-	task.append(a2aEvent{ID: "resumed", Kind: "status", State: a2aWorking, Delivery: a2aQueued})
+	task.Append(a2aEvent{ID: "e0", Kind: "message", State: a2aSubmitted, Delivery: a2aDelivered})
+	task.Append(a2aEvent{ID: "auth", Kind: "status", State: a2aAuth, Delivery: a2aSending})
+	task.Append(a2aEvent{ID: "resumed", Kind: "status", State: a2aWorking, Delivery: a2aQueued})
 	if !a2aEarlierDeliveryPending(task, 2) || a2aEarlierDeliveryPending(task, 1) {
 		t.Fatal("earlier-pending gate wrong")
 	}
@@ -281,7 +281,7 @@ func seedChildReport(t *testing.T, s *Service, st a2aStore, parent, child a2aRef
 	task := mustA2A(t, ctx, st, view.ID)
 	task.Events[0].Delivery = a2aDelivered
 	task.Wake = true
-	task.append(a2aReturn(task, a2aEvent{ID: msgID + "-report", Kind: "status", State: state, Text: text}))
+	task.Append(a2aReturn(task, a2aEvent{ID: msgID + "-report", Kind: "status", State: state, Text: text}))
 	if err := s.a2aSave(ctx, st, task); err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +317,7 @@ func seedChainCard(t *testing.T, s *Service, id, session, parent string, heldAt 
 	s.relayLocked(t.Context())
 	s.relays.st.Queue = map[string][]relayMsg{parent: {msg}}
 	s.relays.mu.Unlock()
-	s.a2aInTurn.Hold(parent, "card:"+ix.ID, time.Now(), inTurnNote{card: ix.ID, at: msg.At, text: text, relayed: true})
+	s.a2aInTurn.Hold(parent, "card:"+ix.ID, time.Now(), inTurnNote{Card: ix.ID, At: msg.At, Text: text, Relayed: true})
 	return ix, p
 }
 
@@ -390,7 +390,7 @@ func a2aDeliveryNow(st a2aStore, id string, seq int) string {
 func waitWakeDone(t *testing.T, s *Service, st a2aStore, parent a2aRef, id string, seq int, want string) {
 	t.Helper()
 	waitFor(t, id+" "+want+" with the wake done", func() bool {
-		return a2aDeliveryNow(st, id, seq) == want && !s.a2aWakes.isInFlight(parent)
+		return a2aDeliveryNow(st, id, seq) == want && !s.a2aWakes.IsInFlight(parent)
 	})
 }
 
@@ -416,7 +416,7 @@ func TestA2AWakeFailurePreservesPiggybackedReportAndCards(t *testing.T) {
 		_, chainPending := seedChainCard(t, s, "ix_wake_chain", "child-agent", parent.Session, heldAt, "chain card body")
 		supIX, supPending := seedWakePermissionCard(s, "ix_wake_sup", "child-agent-2")
 		supPending.route = &askRoute{todo: "todo-1", ladder: []string{parent.Session}, routedAt: heldAt, since: heldAt, held: heldAt}
-		s.a2aInTurn.Hold(parent.Session, "card:"+supIX.ID, time.Now(), inTurnNote{card: supIX.ID, at: heldAt, text: "supervisory card body"})
+		s.a2aInTurn.Hold(parent.Session, "card:"+supIX.ID, time.Now(), inTurnNote{Card: supIX.ID, At: heldAt, Text: "supervisory card body"})
 
 		// 3. Another task triggers an assistant wake that fails with a2aNoDelivery.
 		wakeTask := startWake(t, s, st, cfg, caller, parent, wh, "wake-fail-primary", "Primary wake request.")
@@ -562,7 +562,7 @@ func TestA2AWakeFailurePreservesPiggybackedReportAndCards(t *testing.T) {
 		heldAt := time.Now().Add(-time.Minute).UTC()
 		supIX, supPending := seedWakePermissionCard(s, "ix_sup_inflight", "child-agent")
 		supPending.route = &askRoute{todo: todo.ID, ladder: []string{parent.Session}, routedAt: heldAt, since: heldAt, held: heldAt}
-		s.a2aInTurn.Hold(parent.Session, "card:"+supIX.ID, time.Now(), inTurnNote{card: supIX.ID, at: heldAt, text: "sup card in flight"})
+		s.a2aInTurn.Hold(parent.Session, "card:"+supIX.ID, time.Now(), inTurnNote{Card: supIX.ID, At: heldAt, Text: "sup card in flight"})
 
 		sig := superviseSignal{Todo: todo.ID, Kind: sigAsk, To: parent.Session, Key: supIX.ID + "@0"}
 		queuedMsg := relayMsg{Tool: superviseTool, Signals: encodeDigestSignals([]superviseSignal{sig}), At: heldAt}

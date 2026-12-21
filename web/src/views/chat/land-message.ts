@@ -40,12 +40,18 @@ export interface MessageView {
   /** Opens a read-only archived branch when an item was moved off the active branch (#18238). */
   openBranch?: (ref: BranchRef) => Promise<boolean>;
   openEarlierItem?: (item: Item, current: () => boolean) => Promise<boolean>;
+  /** Routes hits located in detached Background activity to the drawer instead of falling back to a nearby timeline row. */
+  openDetached?: (itemId: string, fold?: Item) => boolean;
 }
 
-async function seekItem(view: MessageView, itemId: string, current: () => boolean, quiet = false, proof?: LandingProof) {
+async function seekItem(view: MessageView, itemId: string, current: () => boolean, quiet = false, proof?: LandingProof, fold?: Item) {
   if (!current()) return;
   const sourceMatches = () => !proof || proof.matches(view.transcript().items);
   if (!sourceMatches()) return proof?.unavailable();
+  if (view.openDetached?.(itemId, fold)) {
+    view.endSeek?.();
+    return;
+  }
   const sc = view.beginSeek();
   if (!sc) return;
   const finishReveal = revealItem(view.scope, itemId);
@@ -89,7 +95,7 @@ export async function landSearchHit(item: string, fold: Item | undefined, view: 
       return;
     }
   }
-  await seekItem(view, item, current);
+  await seekItem(view, item, current, false, undefined, fold);
 }
 
 interface Landing {
@@ -206,7 +212,7 @@ export async function landMessage({ target, mid, sid, view, fromLink, current, l
     matches: (items) => items.some((entry) => entry.id === item && entry.source_fingerprint === saved.fingerprint),
     unavailable: () => toast(t("starred.source_unavailable")),
   } : undefined;
-  const open = (quiet = false) => requestAnimationFrame(() => void seekItem(view, item, current, quiet, proof));
+  const open = (quiet = false, fold?: Item) => requestAnimationFrame(() => void seekItem(view, item, current, quiet, proof, fold));
   const holds = () => transcript().items.some((i) => i.id === item);
   let verified: Item | undefined;
   if (saved) {
@@ -267,7 +273,7 @@ export async function landMessage({ target, mid, sid, view, fromLink, current, l
     }
     openFoldRange(scope, fold.seq, fold.fold!.through_seq);
     await transcript().expandFold(fold);
-    open();
+    open(false, fold);
   } catch (error) {
     if (!current()) return;
     const unavailable = error instanceof ApiError && error.status === 404;

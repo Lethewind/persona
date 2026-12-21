@@ -21,7 +21,8 @@ func TestStorageReclaimRecoveryKeepsTheConfirmedSelection(t *testing.T) {
 		case taskworkspace.MethodPrefix + "prepare":
 			receipt = readyReceipt(req)
 		case taskworkspace.MethodPrefix + taskworkspace.ReclaimSelectedMethod:
-			if !slices.Equal(req.Reclaim.Targets, selected) || len(req.Reclaim.Targets) != 1 {
+			if !slices.Equal(req.Reclaim.Targets, selected) || len(req.Reclaim.Targets) != 1 ||
+				req.Reclaim.ReconcileLaunches == req.Reclaim.Abort {
 				t.Fatalf("reclaim widened the selection: %+v", req.Reclaim)
 			}
 			if !req.Reclaim.Abort {
@@ -38,7 +39,10 @@ func TestStorageReclaimRecoveryKeepsTheConfirmedSelection(t *testing.T) {
 	})
 	ready := prepareReclaimFixture(t, c)
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	setReclaimRetention(t, c, st, taskworkspace.RetentionImmediate, now.Add(-time.Minute))
+	setReclaimRetention(t, c, st, taskworkspace.RetentionImmediate, now.Add(time.Minute))
+	if _, err := st.MutateTaskWorkspace(ctx, testTodoID, ready.OperationID, ready.Revision, "acquire", "launch_old"); err != nil {
+		t.Fatal(err)
+	}
 	setReclaimClosed(t, st, true, now)
 	task, err := st.WorkspaceStorageTask(ctx, testTodoID, ready.OperationID)
 	record, _, closedAt, reopenEpoch, _ := task.Snapshot()
@@ -65,7 +69,8 @@ func TestStorageReclaimRecoveryKeepsTheConfirmedSelection(t *testing.T) {
 	}
 	c.ReclaimClosed(ctx, now.Add(3*time.Minute))
 	final, err := st.TaskWorkspace(ctx, testTodoID, ready.OperationID)
-	if err != nil || final.ReclaimClaim != nil || final.State != "ready" || recovered != 1 {
+	if err != nil || final.ReclaimClaim != nil || final.State != "ready" || recovered != 1 ||
+		final.LastSelection == nil || !final.LastSelection.ClosedAt.Equal(now) || !slices.Equal(final.Uses, []string{"launch_old"}) {
 		t.Fatalf("selected claim was not settled: %+v %v", final, err)
 	}
 }

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_extgate
+
 package node
 
 import (
@@ -27,13 +29,6 @@ func reclaimFixture(t *testing.T) worktreeFixture {
 	runPullGit(t, w.repo, "push", "-q", "origin", "main")
 	stubProcesses(t, func(context.Context, string) (bool, error) { return false, nil })
 	return w
-}
-
-func stubProcesses(t *testing.T, fn func(context.Context, string) (bool, error)) {
-	t.Helper()
-	old := processCwdsIn
-	processCwdsIn = fn
-	t.Cleanup(func() { processCwdsIn = old })
 }
 
 // taskWorktree makes the closed task todo's own worktree (task/<todo>) the way a task's new workspace has it.

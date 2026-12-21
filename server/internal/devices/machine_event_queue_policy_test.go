@@ -56,30 +56,42 @@ func TestEventQueueOverflowStateLoadReadsPersistedWrite(t *testing.T) {
 	t.Setenv(EnvAsyncEventQueue, "1")
 	synctest.Test(t, func(t *testing.T) {
 		store := newBlockingSettingsStore()
-		store.stallSetting.Store(true)
-		devices := New(Options{Hub: &fakeHost{}, Store: store})
+		entered := make(chan struct{}, 1)
+		release := make(chan struct{})
+		devices := New(Options{
+			Hub:   &fakeHost{},
+			Store: store,
+			OnEvent: func(_ string, event string, _ json.RawMessage) bool {
+				if event != "slow.gate" {
+					return false
+				}
+				select {
+				case entered <- struct{}{}:
+				default:
+				}
+				<-release
+				return true
+			},
+		})
 		m := newMachine(devices, MachineConfig{ID: "box-overflow", Kind: "ssh"})
 		m.ctx, m.stop = context.WithCancel(t.Context())
 		defer m.stop()
 
-		releaseStore := sync.OnceFunc(func() {
-			store.stallSetting.Store(false)
-			close(store.release)
-		})
-		defer releaseStore()
+		releaseGate := sync.OnceFunc(func() { close(release) })
+		defer releaseGate()
 
 		queue := m.ensureEventQueue()
 		queue.mu.Lock()
 		queue.maxDepth = 1
 		queue.mu.Unlock()
 
-		// Keep the real worker busy in a fake Store read so arrivals see a stable full session queue.
-		m.dispatchPeerEvent(nil, "claude.dirs", json.RawMessage(`{"dirs":["/work/a"]}`))
+		// Keep the real worker busy so subsequent arrivals see a stable full session queue.
+		m.dispatchPeerEvent(nil, "slow.gate", json.RawMessage(`{}`))
 		synctest.Wait()
 		select {
-		case <-store.entered:
+		case <-entered:
 		default:
-			t.Fatal("worker did not reach the fake Store gate")
+			t.Fatal("worker did not reach the slow event gate")
 		}
 		m.dispatchPeerEvent(nil, "state.put", json.RawMessage(`{"session_id":"A","state":{"launcher":"claude","cwd":"/work/a"}}`))
 		// Droppable session telemetry must be discarded rather than evicting state.put.
@@ -106,7 +118,7 @@ func TestEventQueueOverflowStateLoadReadsPersistedWrite(t *testing.T) {
 		default:
 		}
 
-		releaseStore()
+		releaseGate()
 		synctest.Wait()
 		select {
 		case got := <-loaded:

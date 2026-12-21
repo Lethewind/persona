@@ -1,6 +1,7 @@
 // Pure display formatters and thumbnail micro-component for the Interface Layout workbench (#28869 Phase 10-5).
 import { formatLocale, t } from "../../../i18n";
 import type { UIPlacementVisibility } from "../../../lib/ui-placements-wire";
+import { MESSAGE_BACKGROUND_ACTIVITY } from "../../chat/message-process-blocks-placements";
 import type {
   WorkbenchItemDef,
   WorkbenchManagementLink,
@@ -93,12 +94,20 @@ export function formatHistorySummary(entry: LayoutHistoryEntry): string {
 }
 
 export function visibilityModesFor(region: WorkbenchRegionDef, item?: WorkbenchItemDef): readonly UIPlacementVisibility[] {
+  if (item?.id === MESSAGE_BACKGROUND_ACTIVITY) return ["hidden", "pinned"];
   if (item?.menuOnly) return ["more", "hidden"];
   if (region.containerKind === "ordered_with_more") return ["pinned", "more", "hidden"];
   return ["pinned", "hidden"];
 }
 
-export function visibilityLabelFor(region: WorkbenchRegionDef, mode: UIPlacementVisibility): string {
+export function visibilityLabelFor(region: WorkbenchRegionDef, mode: UIPlacementVisibility, itemId?: string): string {
+  if (itemId === MESSAGE_BACKGROUND_ACTIVITY) {
+    return t(
+      mode === "pinned"
+        ? "settings-ui-layout.vis_background_pinned"
+        : "settings-ui-layout.vis_background_hidden",
+    );
+  }
   if (region.id === "core/navigation.mobile-tab-bar") {
     return t(mode === "pinned" ? "settings-ui-layout.vis_tab_pinned" : "settings-ui-layout.vis_tab_hidden");
   }

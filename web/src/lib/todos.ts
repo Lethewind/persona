@@ -1,7 +1,7 @@
 import type { TodoGoalReview } from "./criterion-evidence-wire";
 import type { DeliveryVerification } from "./delivery-verification";
 import { formatDate, t } from "../i18n";
-import { currentHeaders, noteItemManager, stampedHeaders } from "./manager-choice";
+import { currentHeaders, noteItemManager, sameManager } from "./manager-choice";
 import { acceptanceStands, decisionDismissed, linkedParkInteraction, linkedParkOwnerAsk, parkInteractionID, reviewState, type Supervision } from "./supervision";
 import type { LineageStep, TaskBrief } from "./brief";
 import type { TodoPrimaryWait, TodoWait } from "./todo-wait-wire";
@@ -16,7 +16,9 @@ import type {
   TodoWriteDelta,
 } from "./todo-board-wire";
 import { api, ApiError, credentialOwner, enc } from "./api";
-import { acceptTodoWrite } from "./store";
+import { getState, acceptTodoWrite } from "./store";
+import { normalizeTaskWriteReply } from "./task-write-ack";
+import { apiTaskTwin, taskOwnerHeaders } from "./task-twin";
 import { parseAPIError, retryable, unrecoverableError } from "./api-errors";
 import { activityOf, stateOf } from "./format";
 import { foldedState } from "./child-sessions";
@@ -379,12 +381,16 @@ export interface TodoAsk extends TodoDecisionAsk {
 /** The fixed answers of a decision the web app knows (`TodoAsk.responses`); views/assistant/DecisionRow lists them. */
 export type AskResponse = "decide_yourself" | "not_what_i_asked" | "explain_first";
 
-/** The options of a decision that can be answered on its row: a decision with at least two of them, each with a label.
- *  None for any other ask, which keeps its one button (askTake). */
+/** Compact actions cannot accept a writable continuation without showing its execution permissions. */
+export function hasExecutionOffer(ask?: TodoAsk | null): boolean {
+  return ask?.outcome === "decide" && Array.isArray(ask.options) && ask.options.some((option) => option?.execution_permission);
+}
+
+/** A decision normally needs at least two choices. Even a single execution option needs its permission preview. */
 export function askOptions(ask: TodoAsk): TodoDecisionOption[] {
   if (ask.outcome !== "decide" || !Array.isArray(ask.options)) return [];
   const list = ask.options.filter((o) => o && typeof o.label === "string" && o.label.trim());
-  return list.length >= 2 ? list : [];
+  return list.length >= 2 || list[0]?.execution_permission ? list : [];
 }
 
 /** What the one button of an ask does: take a decision's recommendation, acknowledge a conclusion that only tells, or
@@ -413,7 +419,7 @@ export function taskReviewDecisionAsk(todo: Todo): TodoAsk | undefined {
 /** What the ask's button does; none for a decision that recommends nothing: nothing for one tap to take, so it is
  *  answered in its conversation (or on its Lark card). */
 export function askTake(ask: TodoAsk): AskTake | undefined {
-  if (ask.outcome === "decide") return ask.recommend ? "take" : undefined;
+  if (ask.outcome === "decide") return ask.recommend || hasExecutionOffer(ask) ? "take" : undefined;
   return ask.outcome ? "ack" : "accept";
 }
 
@@ -1286,30 +1292,58 @@ export async function updateTodo(id: string, patch: TodoPatch, manager?: string)
   return (await updateTodoReply(id, patch, manager)).todo;
 }
 
+/** The loaded row a scalar `/tasks` receipt is folded onto, so projection-only fields survive the optimistic update. */
+function currentTodoForAck(id: string, manager?: string): Todo | undefined {
+  return getState().todos.find((t) => t.id === id && (!manager || sameManager(t.manager, manager)));
+}
+
+/**
+ * A Core `/tasks/{id}` write first with the strict pre-handler N-1 fallback to `/todos/{id}` (#34278, W2-S5a). `sub`
+ * is the item sub-resource suffix (`""` for the item itself, `"/seen"` for the seen route). The task route relays by
+ * the request manager selector only (unlike legacy `byTodo`), so the owner header is resolved explicitly from the
+ * argument or the list-read stamp. The twin helper is a tiny module whose `api`/`manager-choice` dependencies are
+ * already in this module's graph, so a static import keeps the write call synchronously dispatched (the double-click
+ * guard asserts the single call within the same act tick).
+ */
+function taskWriteTwin<T>(
+  id: string,
+  manager: string | undefined,
+  sub: "" | "/seen",
+  method: string,
+  init: { json?: unknown; signal?: AbortSignal } = {},
+): Promise<T> {
+  const encoded = enc(id);
+  const ownerHeaders = taskOwnerHeaders(encoded, manager);
+  return apiTaskTwin<T>(`/tasks/${encoded}${sub}`, `/todos/${encoded}${sub}`, {
+    method,
+    ...(ownerHeaders ? { headers: ownerHeaders } : {}),
+    ...init,
+  });
+}
+
 /** updateTodo with what the task's Agent still runs when the owner's Done closed it (#25811, lib/still-running.ts). */
 export async function updateTodoReply(id: string, patch: TodoPatch, manager?: string): Promise<{ todo: Todo; stillRunning?: TodoStillRunning | null }> {
   const owner = credentialOwner();
-  const r = await api<TodoWriteDelta & { todo: Todo }>(`/todos/${enc(id)}`, {
-    method: "PATCH",
-    ...(manager && { headers: stampedHeaders(manager) }),
-    json: patch,
-  });
-  return { todo: confirmedTodoWrite(r, owner, manager), stillRunning: r?.still_running };
+  const raw = await taskWriteTwin<unknown>(id, manager, "", "PATCH", { json: patch });
+  // The requested done transition drives invalidation of done_by/done_reason/start_error/cancellation in the narrow
+  // scalar receipt (W2-S5b review P2). Other patches carry no lifecycle transition.
+  const r = normalizeTaskWriteReply(raw, currentTodoForAck(id, manager), patch.done === undefined ? undefined : { done: patch.done });
+  // A successful PATCH always commits a row: the scalar receipt folds one and the legacy reply carries `todo`.
+  const todo = confirmedTodoWrite(r, owner, manager);
+  return { todo: todo as Todo, stillRunning: r?.still_running };
 }
 
 /** Clears `seen_at` and persists server-side `AutoSeenUndone` anti-rebound protection (#14658, #16100). */
 export async function unseeTodo(id: string, manager?: string): Promise<Todo | undefined> {
   const owner = credentialOwner();
-  const r = await api<TodoWriteDelta & { todo?: Todo }>(`/todos/${enc(id)}/seen`, {
-    method: "DELETE",
-    headers: manager ? stampedHeaders(manager) : currentHeaders(),
-  });
+  const raw = await taskWriteTwin<unknown>(id, manager, "/seen", "DELETE");
+  const r = normalizeTaskWriteReply(raw, currentTodoForAck(id, manager));
   return confirmedTodoWrite(r, owner, manager);
 }
 
 export async function deleteTodo(id: string, manager?: string): Promise<void> {
   const owner = credentialOwner();
-  const reply = await api<TodoWriteDelta & { ok: boolean }>(`/todos/${enc(id)}`, { method: "DELETE", ...(manager && { headers: stampedHeaders(manager) }) });
+  const reply = await taskWriteTwin<TodoWriteDelta & { ok: boolean }>(id, manager, "", "DELETE");
   if (owner !== credentialOwner()) return;
   if (reply) acceptTodoWrite(reply, manager);
   noteItemManager(`/todos/${encodeURIComponent(id)}`, undefined);

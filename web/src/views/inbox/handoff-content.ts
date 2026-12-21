@@ -1,5 +1,6 @@
 import { api, enc } from "../../lib/api";
-import { itemKey, itemRequest, type InboxItem } from "../../lib/inbox";
+import { itemKey, type InboxItem } from "../../lib/inbox";
+import { itemRequest } from "../../lib/inbox-more";
 import { mailReading } from "../../lib/mail";
 import { strippedHTML } from "../../lib/translate";
 import { readItemPage } from "./item-page";

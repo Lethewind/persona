@@ -1,23 +1,20 @@
 package node
 
 import (
-	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec"
+	"github.com/nwverse/persona/server/internal/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
 // Switching a running terminal Agent between Claude Code and Codex (#5054, docs/integrations/claude-integration.md
@@ -58,87 +55,23 @@ const engineSwitchBudget = switchBudget + 30*time.Second
 // started and the one it continues as two rows.
 type engineHistoryKey struct{}
 
-func withEngineHistory(ctx context.Context, legs []proto.EngineLeg) context.Context {
-	return context.WithValue(ctx, engineHistoryKey{}, legs)
-}
-
-// engineHistoryOf is the history withEngineHistory gave a start, ok false when it gave none.
-func engineHistoryOf(ctx context.Context) ([]proto.EngineLeg, bool) {
-	legs, ok := ctx.Value(engineHistoryKey{}).([]proto.EngineLeg)
-	return slices.Clone(legs), ok
-}
-
-// isSwitchEngine reports whether engine participates in terminal Agent cross-engine switching.
-func isSwitchEngine(engine string) bool {
-	return agentexec.SupportsEngineSwitch(agentexec.Family(engine))
-}
-
-// agentEngine is the engine a live agent runs: "claude", "codex", or "agy"; "" for any other.
-func agentEngine(a host.Agent) string {
-	if engine := cmp.Or(a.Agent, "claude"); isSwitchEngine(engine) {
-		return engine
-	}
-	return ""
-}
-
 // engineOwnLauncher is the launcher session id runs on with engine, and whether that is known: a Claude Code
 // session's as ownLauncher says, a Codex or Antigravity session's from its record (Persona started or resumed it);
 // else the engine's own name, not known.
 func (n *Node) engineOwnLauncher(id, engine string) (string, bool) {
-	if engine == "claude" {
-		return n.ownLauncher(id)
-	}
-	if st, ok := n.state.get(id); ok && st.Launcher != "" {
-		return st.Launcher, true
-	}
-	if engine == agyAgent {
-		return agyAgent, false
-	}
-	return "codex", false
-}
-
-// engineUnsupported is the refusal of an engine switch for a session that cannot have one, why in the node's words.
-func engineUnsupported(why string) error {
-	return refusal(proto.CodeSwitchUnsupported, "only a Claude Code, Codex, or Antigravity Agent running in a terminal Persona drives can switch to another engine: "+why, nil)
+	return modelswitch.EngineOwnLauncher(planHost(n), id, engine)
 }
 
 // hasAgyCLILauncher reports whether launcher can run the Antigravity CLI in a terminal pane on this computer.
 func (n *Node) hasAgyCLILauncher(ctx context.Context, launcher string) bool {
-	if n.agentKindOf(launcher, "") != agyAgent {
-		return false
-	}
-	list, err := n.launchers(ctx)
-	if err != nil {
-		return false
-	}
-	return slices.ContainsFunc(list, func(l proto.Launcher) bool {
-		return l.Name == launcher || (l.Name == agyAgent && l.Agent == agyAgent)
-	})
+	return modelswitch.HasAgyCLILauncher(ctx, planHost(n), launcher)
 }
 
 // launcherEngine is the agent launcher runs, for a pick (launcherModes): one this computer has, not a runtime's
 // (except the Antigravity CLI, which runs in a terminal pane when discovered alongside its companion).
 // Checked in this order so no word that is not a launcher is ever run by a probe.
 func (n *Node) launcherEngine(ctx context.Context, launcher string) (string, error) {
-	if !shellcmd.NameRe.MatchString(launcher) {
-		return "", fmt.Errorf("invalid launcher %q", launcher)
-	}
-	if err := n.ensureManaged(ctx, launcher); err != nil {
-		return "", err
-	}
-	if !n.knownLauncher(ctx, launcher) {
-		return "", refusal(proto.CodeSwitchLauncherMissing, fmt.Sprintf("launcher %s is not on this computer", launcher), nil)
-	}
-	if h, _ := n.startRuntime(launcher); h != nil {
-		if h.id() != agyAgent || !n.hasAgyCLILauncher(ctx, launcher) {
-			return "", refusal(proto.CodeSwitchOtherAgent, fmt.Sprintf("launcher %s belongs to a runtime", launcher), nil)
-		}
-	}
-	plan, err := n.resolveInteractivePlan(ctx, launcher)
-	if err != nil {
-		return "", err
-	}
-	return string(plan.Adapter.Family), nil
+	return modelswitch.LauncherEngine(ctx, planHost(n), launcher)
 }
 
 // resolveInteractivePlan classifies an interactive terminal launcher through
@@ -148,12 +81,7 @@ func (n *Node) launcherEngine(ctx context.Context, launcher string) (string, err
 // the probe, so its precedence and its never-fail Claude fallback are unchanged;
 // agentexec owns the purpose and the adapter key the start path converges on.
 func (n *Node) resolveInteractivePlan(ctx context.Context, launcher string) (agentexec.LaunchPlan, error) {
-	rules := agentexec.Rules{
-		Probe: func(ctx context.Context, _ agentexec.LaunchPurpose, l proto.Launcher) (agentexec.AdapterKey, error) {
-			return agentexec.AsAdapterKey(agentexec.Family(n.launcherModelsAgent(ctx, l.Name, ""))), nil
-		},
-	}
-	return rules.Resolve(ctx, agentexec.LaunchRequest{Purpose: agentexec.InteractiveSession, Launcher: proto.Launcher{Name: launcher}})
+	return modelswitch.ResolveInteractivePlan(ctx, planHost(n), launcher)
 }
 
 // enginePlan is what carrying out a switch to the other engine needs, all of it worked out before the agent is quit.
@@ -183,149 +111,26 @@ type enginePlan struct {
 // session (switchSession), its own launcher, the conversation's directory, the launcher picked and the parked
 // session to resume, when there is one that can be.
 func (n *Node) planEngineSwitch(ctx context.Context, id string, ps proto.PendingSwitch) (*enginePlan, error) {
-	to := ps.Agent
-	if !isSwitchEngine(to) {
-		return nil, fmt.Errorf("unknown engine %q", to)
-	}
-	if ps.Model != "" && !proto.ValidModelID(ps.Model) {
-		return nil, fmt.Errorf("invalid model %q", ps.Model)
-	}
-	if err := validEngineEffort(to, ps.Effort); err != nil {
-		return nil, err
-	}
-	a, h, ref, err := n.switchSession(ctx, id, true)
+	p, err := modelswitch.PlanEngineSwitch(ctx, planHost(n), id, ps)
 	if err != nil {
 		return nil, err
 	}
-	p := &enginePlan{a: a, h: h, ref: ref, from: agentEngine(a), to: to, parkedLeg: -1}
-	if p.from == to {
-		return nil, engineUnsupported("it runs " + engineName(to) + " already")
-	}
-	own, known := n.engineOwnLauncher(id, p.from)
-	if !known {
-		return nil, engineUnsupported("Persona cannot tell which launcher it runs on (it did not start it), so it could not bring it back on it")
-	}
-	if p.from == "codex" {
-		if _, ok := n.codexLauncher(ctx, own); !ok {
-			return nil, engineUnsupported(fmt.Sprintf("its launcher %s no longer runs Codex, so it could not be brought back on it", own))
-		}
-	}
-	if p.from == agyAgent && !n.hasAgyCLILauncher(ctx, own) {
-		return nil, engineUnsupported(fmt.Sprintf("its launcher %s no longer runs Antigravity in a terminal, so it could not be brought back on it", own))
-	}
-	p.own = own
-	switch p.from {
-	case "claude":
-		p.cwd = n.switchCwd(id, a)
-	case "codex":
-		p.cwd = n.codexCwd(id)
-	case agyAgent:
-		p.cwd = n.agyCwd(id, a)
-	}
-	if !dirExists(p.cwd) {
-		return nil, engineUnsupported("Persona cannot tell which folder its conversation belongs to")
-	}
-	if err := n.checkEngineLauncher(ctx, ps.Launcher, to, ps.Model); err != nil {
-		return nil, err
-	}
-	if st, ok := n.state.get(id); ok {
-		p.legs = slices.Clone(st.EngineHistory)
-	}
-	p.fresh = modelExecution{Model: ps.Model}
-	switch to {
-	case "codex":
-		if ps.Effort != effortAuto {
-			p.fresh.Effort = ps.Effort // -c model_reasoning_effort (control.go): "auto" is the launcher's own
-		}
-	case agyAgent:
-		effort := ps.Effort
-		if effort == effortAuto {
-			effort = ""
-		}
-		model, err := n.agyPaneStartModel(ctx, ps.Launcher, ps.Model, effort)
-		if err != nil {
-			return nil, refusal(proto.CodeSwitchModelLocked, fmt.Sprintf("launcher %s would not run model %s: %v", ps.Launcher, ps.Model, err), nil)
-		}
-		p.fresh = modelExecution{Model: model, Effort: effort}
-	}
-	p.resume = p.fresh
-	for k := len(p.legs) - 1; k >= 0; k-- {
-		if p.legs[k].Agent != to {
-			continue
-		}
-		parked := p.legs[k].SessionID
-		var why string
-		if to == agyAgent && n.launcherRemoteAgent(ps.Launcher) {
-			// A parked conversation is this computer's; agy on remote agents has its own. The new one gets the
-			// whole conversation handed over instead (docs/integrations/launchers.md, agy-remote-cli).
-			why = "the launcher runs Antigravity on remote agents"
-		} else {
-			p.parkedCwd, p.resume.Model, why = n.parkedEngine(ctx, p, parked, ps)
-		}
-		if why != "" {
-			n.logf("session %s: its earlier %s session %s is not resumed (%s): a fresh one takes the conversation", id, engineName(to), parked, why)
-		} else {
-			p.parked, p.parkedLeg = parked, k
-		}
-		break // only the most recent stretch of that engine
-	}
-	p.model = cmp.Or(p.fresh.Model, ps.Model, n.launcherDefaultModel(ps.Launcher))
-	return p, nil
-}
-
-// validEngineEffort refuses an effort the start of engine to cannot take ("" and "auto": the launcher's own).
-func validEngineEffort(to, effort string) error {
-	switch to {
-	case "codex":
-		if effort != "" && effort != effortAuto && !slices.Contains(codexEffortLevels, effort) {
-			return fmt.Errorf("unknown effort level %q", effort)
-		}
-		return nil
-	case agyAgent:
-		if effort != "" && effort != effortAuto && !slices.Contains(proto.EffortLevels, effort) {
-			return fmt.Errorf("unknown effort level %q", effort)
-		}
-		return nil
-	default:
-		return validModes("", effort)
-	}
+	return &enginePlan{
+		a: p.A, h: p.H, ref: p.Ref, from: p.From, to: p.To, own: p.Own, cwd: p.Cwd,
+		legs: p.Legs, parked: p.Parked, parkedLeg: p.ParkedLeg, parkedCwd: p.ParkedCwd,
+		model: p.Model, fresh: modelExecution{Execution: p.Fresh}, resume: modelExecution{Execution: p.Resume},
+	}, nil
 }
 
 // agyCwd is the directory an Antigravity terminal session runs in.
 func (n *Node) agyCwd(id string, a host.Agent) string {
-	if st, ok := n.state.get(id); ok && st.Cwd != "" {
-		return st.Cwd
-	}
-	return a.Cwd
+	return modelswitch.AgyCwd(planHost(n), id, a)
 }
 
 // agyParked says whether parked Antigravity leg id (agy-<uuid>) can be resumed in a terminal pane: its directory and
 // why not ("" when it can).
 func (n *Node) agyParked(ctx context.Context, id, fallbackCwd string) (cwd, why string) {
-	conv, ok := strings.CutPrefix(id, agyAgent+"-")
-	if !ok || !uuidRe.MatchString(conv) {
-		return "", "not an Antigravity conversation"
-	}
-	dir := n.agyRootFor(conv)
-	root, err := agyBrain(dir, conv)
-	if err != nil {
-		return "", "its Antigravity conversation is gone"
-	}
-	root.Close()
-	n.mu.Lock()
-	claimed := n.agyConversationClaimedElsewhereLocked("", conv)
-	n.mu.Unlock()
-	if claimed || agyPresenceHeld(dir, conv) {
-		return "", "an Antigravity process has it open"
-	}
-	cwd = fallbackCwd
-	if st, ok := n.state.get(id); ok && st.Cwd != "" && dirExists(st.Cwd) {
-		cwd = st.Cwd
-	}
-	if !dirExists(cwd) {
-		return "", "its folder cannot be told"
-	}
-	return cwd, ""
+	return modelswitch.AgyParked(planHost(n), id, fallbackCwd)
 }
 
 // codexCwd is the directory Codex session id runs in: its record's, else the one its rollout's session_meta names.
@@ -344,59 +149,12 @@ func (n *Node) codexCwd(id string) string {
 
 // checkEngineLauncher checks that launcher can start engine to on this computer (with model, when one is given).
 func (n *Node) checkEngineLauncher(ctx context.Context, launcher, to, model string) error {
-	agent, err := n.launcherEngine(ctx, launcher)
-	if err != nil {
-		return err
-	}
-	if agent != to {
-		return refusal(proto.CodeSwitchOtherAgent, fmt.Sprintf("launcher %s runs %s, not %s", launcher, agent, engineName(to)), nil)
-	}
-	switch to {
-	case "codex":
-		if _, ok := n.codexLauncher(ctx, launcher); !ok {
-			// a shell function that runs Codex: codex-start cannot run it without a shell (codex_start.go)
-			if err := n.codexFunctionLauncher(ctx, launcher, true); err != nil {
-				return engineUnsupported(err.Error())
-			}
-			return refusal(proto.CodeSwitchOtherAgent, fmt.Sprintf("launcher %s does not run Codex", launcher), nil)
-		}
-	case agyAgent:
-		if isDesktopLauncher(launcher) {
-			return refusal(proto.CodeSwitchOtherAgent, fmt.Sprintf("launcher %s does not run Antigravity in a terminal", launcher), nil)
-		}
-		return nil
-	default:
-		if err := n.codexFunctionLauncher(ctx, launcher, true); err != nil {
-			return refusal(proto.CodeSwitchOtherAgent, err.Error(), nil)
-		}
-	}
-	if model != "" {
-		if _, err := n.launcherModelCheck(ctx, launcher, model); err != nil {
-			return refusal(proto.CodeSwitchModelLocked, fmt.Sprintf("launcher %s would not run model %s: %v", launcher, model, err), nil)
-		}
-	}
-	return nil
+	return modelswitch.CheckEngineLauncher(ctx, planHost(n), launcher, to, model)
 }
 
 // launcherDefaultModel is the model launcher names for itself, as its list says ("" when it names none).
 func (n *Node) launcherDefaultModel(launcher string) string {
-	model := ""
-	if l, ok := n.managedLauncher(launcher); ok {
-		model = l.Model
-	} else {
-		launcherCache.Lock()
-		for _, l := range launcherCache.list {
-			if l.Name == launcher {
-				model = l.Model
-				break
-			}
-		}
-		launcherCache.Unlock()
-	}
-	if !proto.ValidModelID(model) {
-		return "" // the list's placeholder for a launcher that names no model (launchers.go), not one to show
-	}
-	return model
+	return modelswitch.LauncherDefaultModel(planHost(n), launcher)
 }
 
 // claudeParked says whether Claude Code session id, the conversation's earlier stretch, can be resumed through the
@@ -405,56 +163,14 @@ func (n *Node) launcherDefaultModel(launcher string) string {
 // (checkSwitchConfigDir); without a model picked, one the launcher runs by default that can be seen, unless the session
 // ran on that launcher (--resume brings back the model it ran last, #2487).
 func (n *Node) claudeParked(ctx context.Context, id string, ps proto.PendingSwitch) (cwd, model, why string) {
-	switch {
-	case !validID(id):
-		return "", "", "not a Claude Code session"
-	case n.transcriptPath(id) == "":
-		return "", "", "its transcript is gone"
-	}
-	if _, live := n.agent(id); live {
-		return "", "", "it runs"
-	}
-	if r := n.openElsewhereRefusal(id); r != nil {
-		return "", "", r.Error()
-	}
-	cwd = n.switchCwd(id, host.Agent{})
-	if !dirExists(cwd) {
-		return "", "", "its folder cannot be told"
-	}
-	dir, known := n.launcherClaudeDir(ctx, ps.Launcher)
-	if err := n.checkSwitchConfigDir(id, ps.Launcher, dir, known); err != nil {
-		return "", "", err.Error()
-	}
-	model = ps.Model
-	if model == "" {
-		m, ok := n.switchModel(ps.Launcher, cwd, dir, known)
-		st, _ := n.state.get(id)
-		if !ok && st.Launcher != ps.Launcher {
-			return "", "", "the model launcher " + ps.Launcher + " runs by default cannot be seen"
-		}
-		model = m
-	}
-	return cwd, model, ""
+	return modelswitch.ClaudeParked(ctx, planHost(n), id, ps)
 }
 
 // codexParked says whether Codex thread id, the conversation's earlier stretch, can be resumed through launcher: its
 // directory and why not ("" when it can). Nothing may have it open (codexResumable), and the launcher must run Codex
 // in the home the thread is in (codexResumeLauncher).
 func (n *Node) codexParked(ctx context.Context, id, launcher string) (cwd, why string) {
-	if !n.codexResumable(ctx, id) {
-		return "", "something has it open, or it is not a terminal Codex thread"
-	}
-	if n.codexResumeLauncher(ctx, launcher) != launcher {
-		return "", "launcher " + launcher + " runs Codex in another home"
-	}
-	if at, ok := codexResumes.Load(id); ok && time.Since(at.(time.Time)) < codexResumeHold {
-		return "", "a resume of it may still be coming up"
-	}
-	cwd = n.codexCwd(id)
-	if !dirExists(cwd) {
-		return "", "its folder cannot be told"
-	}
-	return cwd, ""
+	return modelswitch.CodexParked(ctx, planHost(n), id, launcher)
 }
 
 // engineBusy says why a switch of session id (on engine from) waits for a later message, "" when it can go now: a
@@ -462,47 +178,7 @@ func (n *Node) codexParked(ctx context.Context, id, launcher string) (cwd, why s
 // waits for the user, runs a turn on its app-server, or still starts; an Antigravity pane that works, waits for the
 // user, just received a message (workSent), or still starts.
 func (n *Node) engineBusy(ctx context.Context, id, from string) string {
-	if from == "claude" {
-		return n.switchBusy(ctx, id)
-	}
-	_ = n.refreshHosts(ctx)
-	a, ok := n.agent(id)
-	if !ok {
-		return ""
-	}
-	if from == agyAgent {
-		if a.AgentStatus == proto.StatusBlocked || a.AgentStatus == proto.StatusWorking || n.workSent.recent(a.PaneID, time.Now()) {
-			return "the agent is " + cmp.Or(a.AgentStatus, proto.StatusWorking)
-		}
-		if r := n.starts.get(id); r != nil && r.ended.IsZero() || n.switches().inFlight(id) {
-			return "the agent is starting"
-		}
-		return ""
-	}
-	if a.AgentStatus == proto.StatusBlocked || a.AgentStatus == proto.StatusWorking && !n.codexTurnOver(id, time.Now()) {
-		return "the agent is " + a.AgentStatus
-	}
-	if _, t, err := n.codexOwner(id); err == nil && t.turn != "" {
-		return "the agent is working"
-	}
-	if r := n.starts.get(id); r != nil && r.ended.IsZero() || n.switches().inFlight(id) {
-		return "the agent is starting"
-	}
-	return ""
-}
-
-// handoffSpans are the stretches a handoff covers, oldest first: those of legs after index after (-1: all of them),
-// each from the end of the one before it, then session cur's (on engine from) since the last.
-func handoffSpans(legs []proto.EngineLeg, after int, cur, from string) []handoffSpan {
-	var out []handoffSpan
-	var prev time.Time
-	for i, l := range legs {
-		if i > after {
-			out = append(out, handoffSpan{SessionID: l.SessionID, Agent: l.Agent, After: prev, Until: l.Until})
-		}
-		prev = l.Until
-	}
-	return append(out, handoffSpan{SessionID: cur, Agent: from, After: prev})
+	return modelswitch.EngineBusy(ctx, planHost(n), id, from)
 }
 
 // applyEngineSwitch carries out session id's pending switch ps to the other engine before the user's message is typed,
@@ -826,26 +502,15 @@ func (n *Node) waitTyping(ctx context.Context, id string) error {
 }
 
 func (n *Node) parkedEngine(ctx context.Context, plan *enginePlan, id string, ps proto.PendingSwitch) (cwd, model, why string) {
-	switch plan.to {
-	case "claude":
-		return n.claudeParked(ctx, id, ps)
-	case "codex":
-		cwd, why = n.codexParked(ctx, id, ps.Launcher)
-	case agyAgent:
-		cwd, why = n.agyParked(ctx, id, plan.cwd)
-	}
-	return cwd, plan.fresh.Model, why
+	pp := &modelswitch.EnginePlan{To: plan.to, Cwd: plan.cwd, Fresh: plan.fresh.Execution}
+	return modelswitch.ParkedEngine(ctx, planHost(n), pp, id, ps)
 }
 
 // parkedNow says why the parked session of plan is no longer to be resumed by the switch to ps ("" when it is): it
 // runs again, or its checks no longer pass (claudeParked, codexParked).
 func (n *Node) parkedNow(ctx context.Context, plan *enginePlan, ps proto.PendingSwitch) string {
-	_ = n.refreshHosts(ctx)
-	if _, live := n.agent(plan.parked); live {
-		return "it runs again"
-	}
-	_, _, why := n.parkedEngine(ctx, plan, plan.parked, ps)
-	return why
+	pp := &modelswitch.EnginePlan{To: plan.to, Cwd: plan.cwd, Fresh: plan.fresh.Execution, Parked: plan.parked}
+	return modelswitch.ParkedNow(ctx, planHost(n), pp, ps)
 }
 
 // unconfirmedSwitch ends a switch whose start in the pane may have the user's message (err, delivered "unknown"):
@@ -872,10 +537,13 @@ func (n *Node) unconfirmedSwitch(ctx context.Context, c *engineCarry, id, prompt
 // it up, and what a late end of that switch writes leaves it as it is.
 func (n *Node) tookUpAgain(id string, left time.Time) bool {
 	if _, live := n.agent(id); live {
-		return true
+		return modelswitch.TookUpAgain(true, time.Time{}, false, left)
 	}
 	ps := n.pendingSwitch(id)
-	return ps != nil && ps.At.After(left)
+	if ps == nil {
+		return modelswitch.TookUpAgain(false, time.Time{}, false, left)
+	}
+	return modelswitch.TookUpAgain(false, ps.At, true, left)
 }
 
 // lateCodexWait is how long the node keeps looking for the thread of a fresh Codex a switch did not see come up.
@@ -1149,39 +817,6 @@ func (h *pendingHandoff) message(message string) string {
 	return handoffMessage(h.Text, h.From, h.To, h.Model, h.Resumed, message)
 }
 
-// parkedRow: a row the list may leave out as an earlier stretch of a conversation (joinStretches): nothing runs it
-// (idle, done, offline or cut off by a restart, with no pane and no claude process that has it open), or it is the row
-// of a switch to the other engine moving the conversation on (listed as starting while the new session comes up). A
-// Codex thread an app-server keeps loaded after the switch is parked too: listed, a message to it would start a turn
-// on the conversation's old thread. A session that works, waits for the user, starts or runs in a pane (resumed by
-// hand) is listed whatever names it.
-func parkedRow(s *proto.Session) bool {
-	if s.Starting {
-		ps := s.PendingSwitchValue()
-		return ps != nil && ps.Agent != ""
-	}
-	if s.PaneID != "" {
-		return false
-	}
-	switch s.SourceKind {
-	case proto.SourceClaudeBg, proto.SourceClaudeDesktop, proto.SourceClaudeTerminal:
-		return false // a claude outside Persona's panes has it open (claudebg.go)
-	}
-	switch s.Status {
-	case proto.StatusIdle, proto.StatusDone, proto.StatusOffline, proto.StatusInterrupted:
-		return true
-	}
-	return false
-}
-
-// unconfirmedStart is err as the error of a start in a switch's pane that may have the user's message all the same:
-// codex-start read it (codexMessageMayHaveGone), or it was typed to a claude that did not say it took it. Delivered
-// "unknown": the switch goes no further with the message (unconfirmedSwitch).
-func unconfirmedStart(err error) error {
-	b, _ := json.Marshal(map[string]any{"delivered": deliveredUnknown})
-	return &rpc.Error{Message: err.Error(), Data: b}
-}
-
 // codexMessageMayHaveGone says, after a Codex start or resume in a switch's pane did not answer with its thread,
 // whether the message may be in that Codex all the same. Not when codex-start never claimed its file, which is
 // withdrawn here (renamed away first: codex-start claims it by a rename too, so exactly one of them has it, and a
@@ -1258,54 +893,236 @@ func (n *Node) codexHolds(path string) bool {
 // switch's (the agent quitting writes its transcript a moment after the first Ctrl+C).
 const stretchGrace = 2 * time.Minute
 
-// joinStretches gives the rows of list whose record carries earlier stretches (chains) those stretches, and returns
-// the sessions to leave out: every one named in another listed row's history that is parked there (parkedRow) and has
-// not been used since the conversation left it (stretchGrace), so a conversation that moved between engines is one row. A session that runs again or needs the user is never left out:
-// resumed by hand elsewhere, it is a row of its own once more. The most recent conversation counts first, and a row it
-// left out names none: two records that still name each other (a write that did not get through) keep the newer one,
-// unless the older one runs. A row that continues the conversation shows its first stretch's title, unless it has a
-// manual one of its own.
-func joinStretches(list []proto.Session, chains map[string][]proto.EngineLeg) map[string]bool {
-	var rows []int
-	for i := range list {
-		if legs := chains[list[i].SessionID]; legs != nil {
-			list[i].SetEngineHistory(legs)
-		}
-		if len(list[i].EngineHistory()) > 0 {
-			rows = append(rows, i)
+// --- modelswitch compatibility aliases ---
+// Compact compatibility aliases for the engine/launcher rule core sunk into
+// agentexec/modelswitch. The node root keeps the shell/process helpers and the
+// Node orchestration; these names preserve every existing call site and the
+// white-box test surface without copying the implementations back.
+var (
+	isSwitchEngine    = modelswitch.IsSwitchEngine
+	agentEngine       = modelswitch.AgentEngine
+	engineUnsupported = modelswitch.EngineUnsupported
+	validEngineEffort = modelswitch.ValidEngineEffort
+	switchUnsupported = modelswitch.SwitchUnsupported
+	switchUnderWay    = modelswitch.SwitchUnderWay
+	asSwitchError     = modelswitch.AsSwitchError
+	absConfigDir      = modelswitch.AbsConfigDir
+	parkedRow         = modelswitch.ParkedRow
+	joinStretches     = modelswitch.JoinStretches
+	engineName        = modelswitch.EngineName
+	handoffSpans      = modelswitch.HandoffSpans
+	engineHistoryOf   = modelswitch.EngineHistoryOf
+	cdFirst           = modelswitch.CdFirst
+)
+
+func unconfirmedStart(err error) error {
+	return modelswitch.UnconfirmedStart(err, deliveredUnknown)
+}
+
+func withEngineHistory(ctx context.Context, legs []proto.EngineLeg) context.Context {
+	return modelswitch.WithEngineHistory(ctx, legs)
+}
+
+func withCdFirst(ctx context.Context) context.Context { return modelswitch.WithCdFirst(ctx) }
+
+// cdThen keeps the root-owned PowerShell/OS shell quoting.
+func cdThen(dir, cmd string, shells ...string) string {
+	if powerShellPane(shells...) {
+		return "Set-Location -LiteralPath " + powerShellQuote(dir) + "; " + cmd
+	}
+	sep := " && "
+	for _, sh := range shells {
+		switch strings.TrimPrefix(filepath.Base(sh), "-") {
+		case "nu", "elvish":
+			sep = "; "
 		}
 	}
-	if len(rows) == 0 {
-		return nil
+	return "cd " + shellQuote(dir) + sep + cmd
+}
+
+// --- PlanHost adapter ---
+// planHostAdapter binds *Node to the modelswitch.PlanHost port. It is the only
+// place the leaf's snapshot DTOs are converted from root-only records.
+type planHostAdapter struct{ n *Node }
+
+func (a *planHostAdapter) Session(id string) (modelswitch.SessionView, bool) {
+	st, ok := a.n.state.get(id)
+	if !ok {
+		return modelswitch.SessionView{}, false
 	}
-	index := make(map[string]int, len(list)) // only now: this runs on every list, and most have no such row
-	for i := range list {
-		index[list[i].SessionID] = i
+	return modelswitch.SessionView{
+		Launcher:      st.Launcher,
+		Cwd:           st.Cwd,
+		Model:         st.Model,
+		ModelSource:   st.ModelSource,
+		PlanThen:      st.PlanThen,
+		EngineHistory: st.EngineHistory,
+	}, true
+}
+
+func (a *planHostAdapter) OwnLauncher(id string) (string, bool) { return a.n.ownLauncher(id) }
+func (a *planHostAdapter) Agent(id string) (host.Agent, bool)   { return a.n.agent(id) }
+func (a *planHostAdapter) SwitchSession(ctx context.Context, id string, engine bool) (host.Agent, host.Host, host.PaneRef, error) {
+	return a.n.switchSession(ctx, id, engine)
+}
+func (a *planHostAdapter) TranscriptPath(id string) string { return a.n.transcriptPath(id) }
+func (a *planHostAdapter) TranscriptCwd(path string) string {
+	st, err := os.Stat(path)
+	if err != nil {
+		return ""
 	}
-	last := func(i int) time.Time { legs := list[i].EngineHistory(); return legs[len(legs)-1].Until }
-	sort.SliceStable(rows, func(x, y int) bool { return last(rows[x]).After(last(rows[y])) })
-	hidden := map[string]bool{}
-	for _, i := range rows {
-		s := &list[i]
-		if hidden[s.SessionID] {
-			continue
-		}
-		until := map[string]time.Time{} // when the conversation last left each session it names
-		for _, l := range s.EngineHistory() {
-			until[l.SessionID] = l.Until
-		}
-		for id, left := range until {
-			// One used after the conversation left it (resumed by hand outside Persona's panes, in the Codex App) is a
-			// conversation of its own again: the switch itself quits it right then.
-			if j, listed := index[id]; listed && j != i && parkedRow(&list[j]) && !list[j].UpdatedAt.After(left.Add(stretchGrace)) {
-				hidden[id] = true
-			}
-		}
-		first, ok := index[s.EngineHistory()[0].SessionID]
-		if !ok || first == i || s.TitleManual || s.TitleSource == proto.TitleSourceManual || list[first].Title == "" {
-			continue
-		}
-		s.Title, s.TitleManual, s.TitleSource = list[first].Title, list[first].TitleManual, list[first].TitleSource
+	return a.n.meta(path, st).cwd
+}
+
+func (a *planHostAdapter) AgentKindOf(name, given string) string { return a.n.agentKindOf(name, given) }
+func (a *planHostAdapter) Launchers(ctx context.Context, refresh ...bool) ([]proto.Launcher, error) {
+	return a.n.launchers(ctx, refresh...)
+}
+func (a *planHostAdapter) EnsureManaged(ctx context.Context, name string) error {
+	return a.n.ensureManaged(ctx, name)
+}
+func (a *planHostAdapter) KnownLauncher(ctx context.Context, name string) bool {
+	return a.n.knownLauncher(ctx, name)
+}
+func (a *planHostAdapter) RuntimeEngineID(name string) string {
+	h, _ := a.n.startRuntime(name)
+	if h == nil {
+		return ""
 	}
-	return hidden
+	return h.id()
+}
+func (a *planHostAdapter) LauncherModelsAgent(ctx context.Context, name, agentType string) string {
+	return a.n.launcherModelsAgent(ctx, name, agentType)
+}
+func (a *planHostAdapter) LauncherRemoteAgent(name string) bool { return a.n.launcherRemoteAgent(name) }
+func (a *planHostAdapter) ResolveFamily(ctx context.Context, launcher string) (string, error) {
+	plan, err := a.n.resolveInteractivePlan(ctx, launcher)
+	if err != nil {
+		return "", err
+	}
+	return string(plan.Adapter.Family), nil
+}
+func (a *planHostAdapter) ManagedLauncher(name string) (proto.ManagedLauncher, bool) {
+	return a.n.managedLauncher(name)
+}
+func (a *planHostAdapter) CachedLauncherModel(name string) string {
+	if l, ok := a.n.managedLauncher(name); ok {
+		return l.Model
+	}
+	launcherCache.Lock()
+	defer launcherCache.Unlock()
+	for _, l := range launcherCache.list {
+		if l.Name == name {
+			return l.Model
+		}
+	}
+	return ""
+}
+func (a *planHostAdapter) LauncherProbeView(ctx context.Context, name string) (modelswitch.ProbeView, error) {
+	p, err := a.n.launcherProbe(ctx, name)
+	if err != nil {
+		return modelswitch.ProbeView{}, err
+	}
+	return modelswitch.ProbeView{Agent: p.Agent, Args: p.Args, Env: p.Env, Shell: p.Shell, Unset: p.Unset}, nil
+}
+func (a *planHostAdapter) LauncherClaudeDir(ctx context.Context, launcher string) (string, bool) {
+	return a.n.launcherClaudeDir(ctx, launcher)
+}
+func (a *planHostAdapter) SwitchModel(launcher, cwd, dir string, known bool) (string, bool) {
+	return a.n.switchModel(launcher, cwd, dir, known)
+}
+func (a *planHostAdapter) CheckSwitchConfigDir(id, launcher, dir string, known bool) error {
+	return a.n.checkSwitchConfigDir(id, launcher, dir, known)
+}
+
+func (a *planHostAdapter) CodexLauncher(ctx context.Context, launcher string) ([]string, bool) {
+	return a.n.codexLauncher(ctx, launcher)
+}
+func (a *planHostAdapter) CodexFunctionLauncher(ctx context.Context, launcher string, probe bool) error {
+	return a.n.codexFunctionLauncher(ctx, launcher, probe)
+}
+func (a *planHostAdapter) LauncherModelCheck(ctx context.Context, name, model string) (string, error) {
+	return a.n.launcherModelCheck(ctx, name, model)
+}
+func (a *planHostAdapter) CodexCwd(id string) string { return a.n.codexCwd(id) }
+func (a *planHostAdapter) CodexResumable(ctx context.Context, id string) bool {
+	return a.n.codexResumable(ctx, id)
+}
+func (a *planHostAdapter) CodexResumeLauncher(ctx context.Context, launcher string) string {
+	return a.n.codexResumeLauncher(ctx, launcher)
+}
+
+func (a *planHostAdapter) AgyRootFor(conversation string) string { return a.n.agyRootFor(conversation) }
+func (a *planHostAdapter) AgyPresence(dir, conversation string) (gone, held bool) {
+	root, err := agyBrain(dir, conversation)
+	if err != nil {
+		return true, false
+	}
+	root.Close()
+	a.n.mu.Lock()
+	claimed := a.n.agyConversationClaimedElsewhereLocked("", conversation)
+	a.n.mu.Unlock()
+	return false, claimed || agyPresenceHeld(dir, conversation)
+}
+func (a *planHostAdapter) AgyPaneStartModel(ctx context.Context, launcher, model, effort string) (string, error) {
+	return a.n.agyPaneStartModel(ctx, launcher, model, effort)
+}
+func (a *planHostAdapter) CodexResumeRecent(id string) bool {
+	at, ok := codexResumes.Load(id)
+	if !ok {
+		return false
+	}
+	return time.Since(at.(time.Time)) < codexResumeHold
+}
+
+func (a *planHostAdapter) BusyView(ctx context.Context, id string, now time.Time) modelswitch.BusyView {
+	_ = a.n.refreshHosts(ctx)
+	ag, ok := a.n.agent(id)
+	v := modelswitch.BusyView{Agent: ag, AgentStatus: ag.AgentStatus, Live: ok}
+	if !ok {
+		return v
+	}
+	v.WorkSent = a.n.workSent.recent(ag.PaneID, now)
+	if r := a.n.starts.get(id); r != nil && r.ended.IsZero() {
+		v.Starting = true
+	}
+	v.InFlight = a.n.switches().inFlight(id)
+	if _, t, err := a.n.codexOwner(id); err == nil {
+		v.CodexTurn = t.turn
+		v.CodexTurnOK = true
+	}
+	v.CodexTurnOver = a.n.codexTurnOver(id, now)
+	return v
+}
+func (a *planHostAdapter) SwitchBusy(ctx context.Context, id string) string {
+	return a.n.switchBusy(ctx, id)
+}
+func (a *planHostAdapter) RefreshHosts(ctx context.Context) error { return a.n.refreshHosts(ctx) }
+func (a *planHostAdapter) OpenElsewhereRefusal(id string) error {
+	return a.n.openElsewhereRefusal(id)
+}
+func (a *planHostAdapter) PlanThenSafe(id string) string   { return a.n.planThen(id) }
+func (a *planHostAdapter) OffLauncherSafe(id string) bool  { return a.n.offLauncher(id) }
+func (a *planHostAdapter) Logf(format string, args ...any) { a.n.logf(format, args...) }
+
+// planHost binds the Node to the leaf planning port.
+func planHost(n *Node) modelswitch.PlanHost { return &planHostAdapter{n: n} }
+
+func (a *planHostAdapter) RuntimeAssistant(id string) bool { return a.n.runtimeAssistant(id) }
+func (a *planHostAdapter) RuntimeRoute(route proto.SessionRouteRef) (string, string, bool) {
+	h, targetID, ok := a.n.runtimeForRoute(route)
+	if !ok {
+		return "", "", false
+	}
+	launcher := ""
+	if h != nil {
+		if row, exists := h.row(targetID); exists {
+			launcher = row.Launcher
+		}
+	}
+	return targetID, launcher, true
+}
+func (a *planHostAdapter) RuntimeBelongs(id string) bool {
+	_, _, known := a.n.runtimes.belongs(id)
+	return known
 }

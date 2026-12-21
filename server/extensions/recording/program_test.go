@@ -20,6 +20,7 @@ func TestManifestIsValidSkeleton(t *testing.T) {
 		Version         string `json:"version"`
 		Runtime         struct {
 			RPC     string            `json:"rpc"`
+			HTTP    bool              `json:"http"`
 			Command map[string]string `json:"command"`
 		} `json:"runtime"`
 		Permissions map[string]any  `json:"permissions"`
@@ -39,6 +40,9 @@ func TestManifestIsValidSkeleton(t *testing.T) {
 	}
 	if m.Runtime.RPC != "stdio" {
 		t.Errorf("runtime.rpc = %q, want stdio", m.Runtime.RPC)
+	}
+	if !m.Runtime.HTTP {
+		t.Error("runtime.http must be true so the shared SDK serves the socket /health probe")
 	}
 	if len(m.Runtime.Command) == 0 {
 		t.Error("runtime.command must name the packed binaries")

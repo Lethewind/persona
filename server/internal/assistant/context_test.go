@@ -102,34 +102,32 @@ func TestSnapshotAsksTheConnectorsOnce(t *testing.T) {
 	}
 }
 
-// The snapshot links agents to the hub's web app (public_url, its trailing slash dropped), and leaves the links out
-// when the hub does not say where that is; the assistant's own conversations are not among the agents (#2194).
+// The snapshot links agents to the hub's web app (public_url, its trailing slash dropped): the one the hub runs with
+// now (its hello), whatever this manager read at its own start (#36081), the manager's own from an older hub, and no
+// link when neither says where that is; the assistant's own conversations are not among the agents (#2194).
 func TestSnapshotLinksAgentsToTheWebApp(t *testing.T) {
 	agent := proto.Session{MachineID: "mac-a", SessionID: "b00502b8-82a3", State: proto.StateNeedsYou, Title: "修 CI", UpdatedAt: time.Now()}
 	mine := proto.Session{MachineID: "mac-a", SessionID: "c0ffee00-0001", State: proto.StateNeedsYou, Assistant: true, UpdatedAt: time.Now()}
-	snap := func(f *fakeHub) string {
+	snap := func(hub, own string, err error) (*Service, string) {
+		f := newFakeHub()
+		f.hello.PublicURL = hub
+		f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) { return FeishuStatus{PublicURL: own}, err })
 		f.setSessions("mac-a", agent, mine)
 		s := newStorelessService(t, f)
-		done := make(chan struct{})
-		s.takeSnapshot(done)
-		return prompts.RenderSnapshot(*s.live.snap)
+		s.takeSnapshot(make(chan struct{}))
+		return s, prompts.RenderSnapshot(*s.live.snap)
 	}
-
-	f := newFakeHub()
-	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
-		return FeishuStatus{PublicURL: "https://hub.example.com/"}, nil
-	})
-	got := snap(f)
-	if !strings.Contains(got, "链接 https://hub.example.com/s/mac-a/b00502b8-82a3）") {
-		t.Fatalf("no link to the agent:\n%s", got)
+	_, got := snap("", "https://hub.example.com/", nil)
+	if !strings.Contains(got, "链接 https://hub.example.com/s/mac-a/b00502b8-82a3）") || strings.Contains(got, "c0ffee00") {
+		t.Fatalf("no link to the agent, or the assistant's own conversation is listed:\n%s", got)
 	}
-	if strings.Contains(got, "c0ffee00") {
-		t.Fatalf("the assistant's own conversation is listed:\n%s", got)
+	// The hub listens on loopback only, and this manager's copy still says that address: the hub's public_url it is.
+	s, got := snap("https://hub.example.com:18662", "http://127.0.0.1:18660", nil)
+	if todo := todoLink(s.webBase(context.Background()), "todo_1"); todo != "https://hub.example.com:18662/todos/todo_1" ||
+		!strings.Contains(got, "链接 https://hub.example.com:18662/s/mac-a/b00502b8-82a3）") || strings.Contains(got, "127.0.0.1") {
+		t.Fatalf("links not at the hub's public_url: task %q\n%s", todo, got)
 	}
-
-	f = newFakeHub()
-	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) { return nil, errors.New("no app") })
-	if got := snap(f); strings.Contains(got, "链接") || !strings.Contains(got, "session_id=b00502b8") {
+	if _, got := snap("", "", errors.New("no app")); strings.Contains(got, "链接") || !strings.Contains(got, "session_id=b00502b8") {
 		t.Fatalf("a link without a web address, or the agent is gone:\n%s", got)
 	}
 }

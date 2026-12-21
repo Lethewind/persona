@@ -17,14 +17,15 @@ import { ForwardBar } from "./chat/ForwardBar";
 import { lazyPage } from "../lib/lazy-page";
 import { browserStartKeys, launchAgent, presetPrompt, type NewAgentPreset } from "../lib/new-agent";
 import {
-  firstStartBlocker, isResolvingTildeFolder, recentDirFolder, recentSessionFolder, validAbsoluteFolder,
+  firstStartBlocker, forgetMissingFolder, isResolvingTildeFolder, recentDirFolder, recentSessionFolder, usableProjectFolder, validAbsoluteFolder,
   type AdvancedBlockerField,
 } from "../lib/new-agent-start";
 import { whenStarted } from "../lib/new-agent-started";
 import { startCompare } from "../lib/compare-runner";
 import { MAX_RUNS } from "../lib/compare-runs";
 import type { WorkspaceTarget } from "../lib/workspace-target";
-import { useWorkspaceCatalog, workspaceTarget, type HostWorkspace } from "../lib/workspace-catalog";
+import { useWorkspaceCatalog, type HostWorkspace } from "../lib/workspace-catalog";
+import { workspaceTarget } from "../lib/workspace-catalog-more";
 import { directoryKey } from "../lib/workspace-directory";
 import { startChoices, startGroups } from "../lib/workspace-start";
 import { WorkspaceChoices } from "./NewAgentWorkspaces";
@@ -256,7 +257,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const [cwdPicked, setCwdPicked] = useState(false);
   // Tracks whether `cwd` for the current machine is still an automatic fallback (eligible to upgrade to a node-verified
   // recent project dir or home dir once `/dirs` resolves) versus an explicit choice/remembered value/manual clear (#21299).
-  type CwdAutoStage = "manual" | "empty" | "home" | "session" | "recent";
+  type CwdAutoStage = "manual" | "empty" | "home" | "session" | "saved" | "recent";
   const [cwdAutoStage, setCwdAutoStage] = useState<CwdAutoStage>("manual");
   const cwdAutoRef = useRef<{ mid: string; stage: CwdAutoStage }>({ mid: "", stage: "manual" });
   const setCwdAuto = (machineId: string, stage: CwdAutoStage) => {
@@ -811,10 +812,10 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
       setCwdPicked(true);
       setCwdAuto(mid, "manual");
       followFilled(p.cwd);
-    } else if (saved.trim()) {
+    } else if (saved.trim() && (!validAbsoluteFolder(saved) || usableProjectFolder(saved))) {
       setCwd(saved);
       setCwdPicked(false);
-      setCwdAuto(mid, "manual");
+      setCwdAuto(mid, validAbsoluteFolder(saved) ? "saved" : "manual");
       followFilled(saved);
     } else {
       // No remembered folder for this computer (#21299): default to its most recent project directory from session
@@ -1142,6 +1143,35 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
       });
     return () => controller.abort();
   }, [open, mid, windowsMachine, workspace, manager, credential, driveRootsRetry]);
+  // Session history and the last successful choice can outlive a folder.
+  // Only the owning node can confirm deletion. An old hub or a timeout must
+  // not forget a choice, and a late answer must never override a manual edit.
+  const checkDefault = !desktopScratch && !workspace && (cwdAutoStage === "saved" || cwdAutoStage === "session");
+  useEffect(() => {
+    if (!open || !mid || !checkDefault || cwdFor !== mid || dirsSettledFor !== mid || loadingDirs) return;
+    const controller = new AbortController();
+    const candidate = cwdAutoRef.current;
+    const path = cwd.trim();
+    type Stat = { path: string; kind: string; missing_confirmed?: boolean };
+    api<{ stats?: Stat[] }>(`/machines/${enc(mid)}/stat?path=${enc(path)}`, { signal: controller.signal, timeout: 2_000 })
+      .then((r) => r.stats?.find((s) => s.path === path))
+      .catch(() => undefined)
+      .then((stat) => {
+        if (controller.signal.aborted || candidate !== cwdAutoRef.current || candidate.mid !== mid) return;
+        if (stat?.kind !== "file" && !(stat?.kind === "missing" && stat.missing_confirmed)) {
+          setCwdAuto(mid, "manual");
+          return;
+        }
+        if (candidate.stage === "saved") forgetMissingFolder(mid, cwd);
+        const recent = recentDirFolder(dirs?.recent?.filter((r) => directoryKey(r.path) !== directoryKey(path)));
+        const home = validAbsoluteFolder(pickedMachine?.home) || (!listing ? validAbsoluteFolder(dirs?.path) : "");
+        const fallback = recent || home;
+        setCwd(fallback);
+        setCwdAuto(mid, recent ? "recent" : home ? "home" : "empty");
+        followFilled("");
+      });
+    return () => controller.abort();
+  }, [open, mid, checkDefault, cwdFor, dirsSettledFor, loadingDirs, cwd, dirs, pickedMachine?.home, listing, manager, credential]);
   // If `Machine.home` arrives after opening while still awaiting a default folder, fill it immediately.
   useEffect(() => {
     if (!open || !mid || workspace) return;
@@ -1169,7 +1199,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
         setDirs(dirs);
         setDirsPrefix(prefix);
         setResolvedFolder(prefix ? null : { key: folderRequestKey, path: dirs.path });
-        if (cwdAutoRef.current.mid === mid && cwdAutoRef.current.stage !== "manual") {
+        if (cwdAutoRef.current.mid === mid && cwdAutoRef.current.stage !== "manual" && cwdAutoRef.current.stage !== "saved") {
           const fromRecent = recentDirFolder(dirs.recent);
           if (fromRecent) {
             setCwd(fromRecent);
@@ -1341,8 +1371,8 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
     : !loadingDirs && !dirsPrefix && following?.path === cwd.trim() && listing === cwd.trim()
       && resolvedFolder?.key === folderRequestKey
       && directoryKey(resolvedFolder.path) !== null ? resolvedFolder.path : "";
-  const directoryBlocked = !desktopScratch && !launchDirectory;
-  const resolvingFolder = directoryBlocked && isResolvingTildeFolder(cwd.trim(), following?.path, loadingDirs);
+  const directoryBlocked = !desktopScratch && (!launchDirectory || checkDefault);
+  const resolvingFolder = checkDefault || (directoryBlocked && isResolvingTildeFolder(cwd.trim(), following?.path, loadingDirs));
   const startBlocker = firstStartBlocker({
     hasPickedMachine: Boolean(pickedMachine),
     targetOnline,

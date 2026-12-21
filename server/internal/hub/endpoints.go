@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/netaddr"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Endpoint is a hub URL, ordered by the preferred connection path.
@@ -329,8 +330,27 @@ func (h *Hub) refreshEndpoints(now time.Time) error {
 	return nil
 }
 
+type endpointsEvent struct {
+	Event     string     `json:"type"`
+	Endpoints []Endpoint `json:"endpoints"`
+	FP        string     `json:"fp,omitempty"`
+	FPNext    string     `json:"fp_next,omitempty"`
+}
+
+type endpointsReply struct {
+	HubID     wireids.HubID `json:"hub_id"`
+	TLSPort   int           `json:"tls_port"`
+	FP        string        `json:"fp"`
+	FPNext    string        `json:"fp_next,omitempty"`
+	Endpoints []Endpoint    `json:"endpoints"`
+}
+
 func (h *Hub) sendEndpoints(endpoints []Endpoint) {
-	b, _ := json.Marshal(map[string]any{"type": "endpoints", "endpoints": endpoints})
+	_, fp, fpNext := h.tlsPins()
+	if endpoints == nil {
+		endpoints = []Endpoint{}
+	}
+	b, _ := json.Marshal(endpointsEvent{Event: "endpoints", Endpoints: endpoints, FP: fp, FPNext: fpNext})
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for c := range h.clients {
@@ -344,6 +364,6 @@ func (h *Hub) sendEndpoints(endpoints []Endpoint) {
 }
 
 func (h *Hub) serveEndpoints(w http.ResponseWriter, r *http.Request) {
-	port, fp := h.tlsPin()
-	writeJSON(w, map[string]any{"hub_id": h.hubID(), "tls_port": port, "fp": fp, "endpoints": h.endpointList()})
+	port, fp, fpNext := h.tlsPins()
+	writeJSON(w, endpointsReply{HubID: wireids.HubID(h.hubID()), TLSPort: port, FP: fp, FPNext: fpNext, Endpoints: h.endpointList()})
 }

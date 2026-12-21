@@ -1,6 +1,7 @@
 package memoryapp
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -18,17 +19,17 @@ const relevantTerms = 2
 // used by hand-off and Inbox selection, moved here from the assistant root so
 // the root package only wires it.
 func EntryRelevant(e proto.AssistantEntry, query string) bool {
-	q := memoryTerms(query)
-	if len(q) == 0 {
+	terms := splitTerms(query, false)
+	if len(terms) < relevantTerms {
 		return false
 	}
-	n := 0
-	for t := range memoryTerms(e.Text + " " + strings.Join(e.Tag, " ")) {
-		if q[t] {
-			n++
-			if n >= relevantTerms {
-				return true
-			}
+	match := termMatch{terms: terms}
+	if scanTerms(e.Text, false, match.hit) {
+		return true
+	}
+	for _, tag := range e.Tag {
+		if scanTerms(tag, false, match.hit) {
+			return true
 		}
 	}
 	return false
@@ -58,7 +59,7 @@ func mostImportantWithinContiguous(entries []proto.AssistantEntry, most int) []p
 }
 
 // memoryStopwords are English words of three letters or more too common to
-// tell what a text is about: two texts sharing them share nothing (memoryTerms
+// tell what a text is about: two texts sharing them share nothing (scanTerms
 // leaves them out).
 var memoryStopwords = map[string]bool{
 	"the": true, "and": true, "for": true, "are": true, "but": true, "not": true, "you": true, "all": true, "any": true,
@@ -78,22 +79,43 @@ func acronym(w []rune) bool {
 
 // Body matches need two distinct CJK bigrams. Named subjects and canonical
 // topics have stronger evidence and go through the entity matcher first.
-func bodyMatch(terms map[string]bool, e Entry) bool {
-	hits := 0
-	for t := range sceneTerms(e.record.Text) {
-		if !terms[t] || memrecall.EntityStopwords[t] {
-			continue
-		}
-		hits++
-		if utf8.RuneCountInString(t) != 2 || acronym([]rune(t)) || hits >= relevantTerms {
-			return true
-		}
+func bodyMatch(terms []string, e Entry) bool {
+	if len(terms) == 0 {
+		return false
+	}
+	match := termMatch{terms: terms, scene: true}
+	if scanTerms(sceneFiller.Replace(e.record.Text), true, match.hit) {
+		return true
 	}
 	for _, subject := range e.subjects() {
-		if acronym([]rune(subject)) && terms[subject] {
-			return true
+		if acronym([]rune(subject)) {
+			if _, ok := slices.BinarySearch(terms, subject); ok {
+				return true
+			}
 		}
 	}
+	return false
+}
+
+// Two distinct hits suffice. Remembering the first avoids building a set for
+// every candidate, including repeated bigrams and terms shared with tags.
+type termMatch struct {
+	terms []string
+	first string
+	scene bool
+}
+
+func (m *termMatch) hit(t string) bool {
+	if t == m.first || m.scene && memrecall.EntityStopwords[t] {
+		return false
+	}
+	if _, ok := slices.BinarySearch(m.terms, t); !ok {
+		return false
+	}
+	if m.first != "" || m.scene && (utf8.RuneCountInString(t) != 2 || acronym([]rune(t))) {
+		return true
+	}
+	m.first = t
 	return false
 }
 
@@ -109,47 +131,56 @@ var sceneFiller = func() *strings.Replacer {
 	return strings.NewReplacer(pairs...)
 }()
 
-func sceneTerms(text string) map[string]bool {
+func sceneTerms(text string) []string {
 	return splitTerms(sceneFiller.Replace(text), true)
 }
 
-// memoryTerms are text's terms: its words of three letters or digits or more,
-// lower-cased, but for memoryStopwords, and every two characters in a row of
-// Chinese or Japanese.
-func memoryTerms(text string) map[string]bool {
-	return splitTerms(text, false)
+// Only the query needs a searchable set. Candidate terms are visited in place.
+func splitTerms(text string, allowAcronyms bool) []string {
+	var terms []string
+	scanTerms(text, allowAcronyms, func(term string) bool {
+		terms = append(terms, term)
+		return false
+	})
+	slices.Sort(terms)
+	return slices.Compact(terms)
 }
 
-func splitTerms(text string, allowAcronyms bool) map[string]bool {
-	out := map[string]bool{}
-	var word, cjk []rune
-	flush := func() {
-		if w := strings.ToLower(string(word)); len(word) >= 3 && !memoryStopwords[w] {
-			out[w] = true
-		} else if allowAcronyms && acronym(word) {
-			out[string(word)] = true
-		}
-		for i := 0; i+1 < len(cjk); i++ {
-			out[string(cjk[i:i+2])] = true
-		}
-		word, cjk = word[:0], cjk[:0]
-	}
-	for _, r := range text {
+func scanTerms(text string, allowAcronyms bool, visit func(string) bool) bool {
+	start, count, previous := 0, 0, -1
+	flush := func(end int) bool {
+		word := text[start:end]
 		switch {
-		case unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana):
-			if len(word) > 0 {
-				flush()
+		case count >= 3:
+			word = strings.ToLower(word)
+			return !memoryStopwords[word] && visit(word)
+		case count == 2 && allowAcronyms && acronym([]rune(word)):
+			return visit(word)
+		}
+		return false
+	}
+	for i, r := range text {
+		cjk := unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana)
+		if !cjk && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			if count == 0 {
+				start = i
 			}
-			cjk = append(cjk, r)
-		case unicode.IsLetter(r) || unicode.IsDigit(r):
-			if len(cjk) > 0 {
-				flush()
+			count++
+			previous = -1
+			continue
+		}
+		if count > 0 && flush(i) {
+			return true
+		}
+		count = 0
+		if cjk {
+			if previous >= 0 && visit(text[previous:i+utf8.RuneLen(r)]) {
+				return true
 			}
-			word = append(word, r)
-		default:
-			flush()
+			previous = i
+		} else {
+			previous = -1
 		}
 	}
-	flush()
-	return out
+	return count > 0 && flush(len(text))
 }

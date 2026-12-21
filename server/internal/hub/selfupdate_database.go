@@ -20,7 +20,7 @@ type (
 
 func databaseConfig(cfg *Config) *updateprogram.DatabaseConfig {
 	if cfg == nil {
-		return &updateprogram.DatabaseConfig{}
+		return nil
 	}
 	return &updateprogram.DatabaseConfig{
 		Dir:                    cfg.dir,

@@ -5,11 +5,11 @@ import { parse, type Route } from "../router";
 import type { LongFrameEntry } from "./frames";
 import { FLUSH_MS } from "./sender";
 import type { SendReply, WebSpan } from "./sender";
-import { NAME_WINDOW_MS, startRum, TYPING_PAUSE_MS } from "./rum";
+import { NAME_WINDOW_MS, PROBE_MS, startRum, SWITCH_MAX_MS, TYPING_PAUSE_MS, type RumDeps } from "./rum";
 
 type HubMsg = Record<string, unknown>;
 
-function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?: boolean } = {}) {
+function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?: boolean; idle?: boolean; link?: RumDeps["link"]; status?: (url: string) => number } = {}) {
   let t = 1_000;
   let ids = 0;
   const timers: { at: number; id: number; fn: () => void }[] = [];
@@ -61,7 +61,7 @@ function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?
   const requests: { url: string; headers: Headers }[] = [];
   const original = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     requests.push({ url: String(input), headers: new Headers(init?.headers) });
-    return new Response("{}", { status: init?.method === "POST" ? 202 : 200 });
+    return new Response("{}", { status: opts.status?.(String(input)) ?? (init?.method === "POST" ? 202 : 200) });
   });
   const scope = { fetch: original as unknown as typeof fetch };
 
@@ -86,6 +86,7 @@ function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?
     pathPattern,
     build: opts.build,
     sdk: () => opts.sdk ?? false,
+    link: opts.link,
     crumb: (op, status) => crumbs.push(`${op} ${status}`),
     errorContext: (fn) => (context = fn),
     doc: document,
@@ -98,6 +99,7 @@ function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?
     frame: (fn) => frames.push(fn),
     setTimer,
     clearTimer,
+    idle: opts.idle ? (fn) => setTimer(fn, 0) : null,
     observe: (type, fn) => {
       if (type !== "long-animation-frame") return null;
       longFrames = fn;
@@ -218,6 +220,22 @@ describe("the page's operations", () => {
     expect(JSON.stringify(h.spans())).not.toContain("Project");
   });
 
+  it("end a switch the person goes on from before its chat's items came as cancelled, not at the timeout", async () => {
+    const el = page(`<aside data-sidebar-root><a href="/s/mac-1/sess-2" id="first">One</a><a href="/s/mac-1/sess-3" id="second">Two</a></aside>`);
+    const h = harness();
+    await h.advance(0);
+    await h.press(el("first"));
+    h.go("/s/mac-1/sess-2", "view=chat");
+    await h.advance(700);
+    await h.press(el("second"));
+    h.go("/s/mac-1/sess-3", "view=chat");
+    h.hub("items", { machine_id: "mac-1", session_id: "sess-3", items: [] });
+    await h.advance(FLUSH_MS);
+    const switches = h.spans().filter((s) => s.name === "chat.switch");
+    expect(switches.map((s) => s.status)).toEqual(["cancelled", "ok"]);
+    expect(switches[0]!.duration).toBeLessThan(SWITCH_MAX_MS);
+  });
+
   it("name an input nothing else names by its region and action", async () => {
     const el = page(`<aside data-sidebar-root><button aria-expanded="false" id="group">Secret group</button></aside><main><p id="text">Words</p></main>`);
     const h = harness();
@@ -325,6 +343,30 @@ describe("the page's operations", () => {
     expect(JSON.stringify(ops)).not.toMatch(/"(?:h|i|x|y|q|Shift| )"/);
   });
 
+  it("put the connection on operations and page views, and count an operation's requests that were sent again", async () => {
+    const el = page(`<main><button id="b">Open</button></main>`);
+    let failures = 1;
+    const h = harness({
+      link: { nav: { onLine: true, connection: { effectiveType: "3g", rtt: 350, downlink: 0.7 } }, win: new EventTarget() },
+      status: (url) => (url.includes("/todos") && failures-- > 0 ? 503 : 200),
+    });
+    await h.advance(0);
+    await h.press(el("b"));
+    await h.fetch("/api/v1/todos");
+    await h.advance(300);
+    await h.fetch("/api/v1/todos");
+    await h.advance(FLUSH_MS);
+    h.go("/inbox");
+    await h.advance(FLUSH_MS);
+    const op = h.spans().find((s) => s.kind === "op")!;
+    expect(op.attrs).toMatchObject({ "net.state": "online", "net.effective_type": "3g", "net.rtt": 350, "net.downlink_kbps": 700, requests: 2, retries: 1 });
+    const view = h.spans().find((s) => s.kind === "page")!;
+    expect(view.attrs).toMatchObject({ "net.effective_type": "3g" });
+    const retry = h.spans().find((s) => s.kind === "net")!;
+    expect(retry).toMatchObject({ name: "http.retry", status: "ok" });
+    expect(retry.attrs).toMatchObject({ route: "/todos", method: "GET", attempts: 2, status_code: 200 });
+  });
+
   it("put the page's own build on every span", async () => {
     const el = page(`<main><button data-testid="composer-send" id="send">Send</button></main>`);
     const h = harness({ build: "AbC_d-12" });
@@ -338,5 +380,40 @@ describe("the page's operations", () => {
     const spans = h.spans();
     expect(new Set(spans.map((s) => s.kind))).toEqual(new Set(["op", "http", "page"]));
     for (const s of spans) expect(s.attrs?.build, s.name).toBe("AbC_d-12");
+  });
+});
+
+describe("the layout probe", () => {
+  it("sends one probe a minute at an idle moment of a sampled view, with the inbox seen and the time since the route", async () => {
+    page(`<main><div><textarea data-composer-input></textarea></div></main>`);
+    const h = harness({ idle: true });
+    await h.advance(1_000);
+    h.go("/inbox");
+    await h.advance(5_000);
+    h.go("/s/mac-1/sess-1", "view=chat");
+    await h.advance(PROBE_MS - 6_000 + FLUSH_MS);
+    const probes = h.spans().filter((s) => s.kind === "probe");
+    expect(probes).toHaveLength(1);
+    const p = probes[0]!;
+    expect(p.name).toBe("layout");
+    expect(p.parent_id).toMatch(/^[0-9a-f]{16}$/);
+    expect(p.attrs).toMatchObject({ inbox: 1, since_route_s: 54, age_s: 61 });
+    for (const key of ["layout_us", "style_us", "composer_us", "counts_us", "elements", "sheets", "rules", "has_rules", "fonts", "fonts_loading", "animations"]) {
+      expect(typeof p.attrs?.[key], key).toBe("number");
+    }
+    await h.advance(PROBE_MS);
+    expect(h.spans().filter((s) => s.kind === "probe")).toHaveLength(2);
+  });
+
+  it("sends none while an operation runs, and none without an idle callback", async () => {
+    const el = page(`<main><textarea data-composer-input id="c"></textarea></main>`);
+    const h = harness({ idle: true });
+    await h.advance(PROBE_MS - 500);
+    h.fire(el("c"), "keydown", { key: "a" });
+    await h.advance(500 + FLUSH_MS);
+    expect(h.spans().filter((s) => s.kind === "probe")).toHaveLength(0);
+    const quiet = harness({ idle: false });
+    await quiet.advance(2 * PROBE_MS + FLUSH_MS);
+    expect(quiet.spans().filter((s) => s.kind === "probe")).toHaveLength(0);
   });
 });

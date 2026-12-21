@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The hub journals SSH-to-Link changes so a manager can complete or undo its last switch after restart.
@@ -450,6 +451,8 @@ func (h *Hub) linkSwitchReady(ctx context.Context, c *busConn, p devicewire.Link
 		return linkSwitchRefusal(devicewire.LinkSwitchCodeNotSSH, "the computer is not reached over ssh")
 	case mc.SSHHost != p.SSHHost:
 		return linkSwitchRefusal(devicewire.LinkSwitchCodeChanged, "the computer's entry changed")
+	case h.isMachineRevoked(wireids.MachineID(mid), ""):
+		return linkSwitchRefusal("machine_revoked", "machine is revoked")
 	case h.machineUntrusted(mid):
 		return linkSwitchRefusal(devicewire.LinkSwitchCodePending, i18n.T(h.userLang(), "hub-machine_trust.pending"))
 	case !h.linkPairable():

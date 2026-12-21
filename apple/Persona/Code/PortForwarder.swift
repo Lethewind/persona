@@ -404,31 +404,32 @@ nonisolated final class PortForward: @unchecked Sendable {
 
     private func accept(_ conn: NWConnection) {
         Task { @MainActor [self] in
-            guard let request = currentRequest() else {
+            guard let cfg = config() else {
                 recordError(.hubUnreachable)
                 conn.cancel() // the group is gone: nothing to carry the bytes to
                 return
             }
+            let request = PortForwarder.connectRequest(key, config: cfg)
             #if DEBUG
             dialedForTests?(request)
             #endif
-            let ws = session.webSocketTask(with: request)
+            let ws = cfg.session(for: request, otherwise: session).webSocketTask(with: request)
             ws.maximumMessageSize = 1 << 20
-            Pump(conn: conn, ws: ws, forward: self, queue: queue).start()
+            Pump(conn: conn, ws: ws, forward: self, queue: queue, sameOriginOnly: cfg.spkiPin != nil).start()
         }
     }
 }
 
-/// Observes WebSocket handshake success or failure while preserving `HubRedirects` (Cloudflare Access + DevMode metrics).
-private nonisolated final class PortWebSocketDelegate: HubRedirects, URLSessionWebSocketDelegate, @unchecked Sendable {
+/// Observes WebSocket handshake success or failure while preserving `HubOriginRedirects` (same-origin pin guard + Cloudflare Access + DevMode metrics).
+private nonisolated final class PortWebSocketDelegate: HubOriginRedirects, URLSessionWebSocketDelegate, @unchecked Sendable {
     private let forward: PortForward
     private let onHandshakeFailure: @Sendable () -> Void
     private let state = OSAllocatedUnfairLock(initialState: (opened: false, reported: false))
 
-    init(forward: PortForward, onHandshakeFailure: @escaping @Sendable () -> Void) {
+    init(forward: PortForward, sameOriginOnly: Bool = false, onHandshakeFailure: @escaping @Sendable () -> Void) {
         self.forward = forward
         self.onHandshakeFailure = onHandshakeFailure
-        super.init()
+        super.init(sameOriginOnly: sameOriginOnly)
     }
 
     var didOpen: Bool { state.withLock { $0.opened } }
@@ -473,18 +474,20 @@ nonisolated private final class Pump: @unchecked Sendable {
     let ws: URLSessionWebSocketTask
     let forward: PortForward
     let queue: DispatchQueue
+    let sameOriginOnly: Bool
     private let done = RunOnce()
     private var delegate: PortWebSocketDelegate?
 
-    init(conn: NWConnection, ws: URLSessionWebSocketTask, forward: PortForward, queue: DispatchQueue) {
+    init(conn: NWConnection, ws: URLSessionWebSocketTask, forward: PortForward, queue: DispatchQueue, sameOriginOnly: Bool = false) {
         self.conn = conn
         self.ws = ws
         self.forward = forward
         self.queue = queue
+        self.sameOriginOnly = sameOriginOnly
     }
 
     func start() {
-        let del = PortWebSocketDelegate(forward: forward) { [self] in
+        let del = PortWebSocketDelegate(forward: forward, sameOriginOnly: sameOriginOnly) { [self] in
             finishLocal()
         }
         delegate = del

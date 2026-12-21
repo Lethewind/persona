@@ -143,6 +143,26 @@ describe("independent user-input metadata", () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
+  it("reloads the transcript once for a disagreement that lasts, and again for a new one", async () => {
+    // A long Antigravity turn (#36237) refreshed the index on every new input and highlight while it named another
+    // history than the chat's: each refresh reloaded the chat, which showed only its newest turn and paged back every
+    // couple of seconds.
+    const reload = vi.fn();
+    const { render, read } = mountIndex({ reload });
+    await act(async () => pending[0].resolve(answer("other")));
+    expect(reload).toHaveBeenCalledOnce();
+    for (const [i, newestInput] of ["u2", "u3", "u4"].entries()) {
+      render({ newestInput, reload });
+      await act(async () => pending[i + 1].resolve(answer("other")));
+    }
+    expect(pending).toHaveLength(4);
+    expect(reload).toHaveBeenCalledOnce();
+    expect(read().index).toBeNull();
+    render({ newestInput: "u5", reload });
+    await act(async () => pending[4].resolve(answer("another")));
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
+
   it("reloads the transcript and follows up when a read discovers rewritten history", async () => {
     const originalReload = vi.fn();
     const reload = vi.fn();

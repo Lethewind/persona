@@ -1,6 +1,9 @@
 import { api, enc } from "./api";
 import { uuid } from "./format";
 import { t } from "../i18n";
+// base64File and releaseAttachments, which the first screen reads (the composer's kept pictures and the store), are in
+// lib/attachment-reads.ts, so this module loads only with the composer's attach and send.
+export * from "./attachment-reads";
 
 export const MAX_IMAGE = 8 * 1024 * 1024;
 export const MAX_FILE = 200 * 1024 * 1024;
@@ -22,14 +25,6 @@ export function pickAttachment(file: File, imageLimit = MAX_IMAGE): LocalAttachm
   }
   return { id: uuid(), name: file.name || "image.png", mime: file.type || "application/octet-stream", file,
     url: image && file.size <= imageLimit ? URL.createObjectURL(file) : undefined };
-}
-
-/** A picture held as base64 (a forwarded or a draft one, lib/drafts.ts DraftImage) as a file, to send as a file. */
-export function base64File(name: string, mime: string, data: string): File {
-  const bin = atob(data);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new File([bytes], name, { type: mime });
 }
 
 export async function imagePayload(file: Blob): Promise<{ mime: string; data: string }> {
@@ -56,14 +51,4 @@ export async function sendFile(mid: string, file: File, opts: { name?: string; d
 
 export function quotePath(path: string) {
   return /[\s'"\\$`]/.test(path) ? `'${path.replace(/'/g, `'\\''`)}'` : path;
-}
-
-/** Frees the pictures' object URLs, an edited one's source too (lib/image-edit.ts EditedImage): the composer made
- *  every `blob:` source it holds (a picture in the chat edited from the viewer keeps its own URL, never a blob). */
-export function releaseAttachments(attachments: { url?: string; edited?: { source: string } }[], keep?: ReadonlySet<string>) {
-  for (const { url, edited } of attachments) {
-    if (url && !keep?.has(url)) URL.revokeObjectURL(url);
-    const source = edited?.source;
-    if (source?.startsWith("blob:") && source !== url && !keep?.has(source)) URL.revokeObjectURL(source);
-  }
 }

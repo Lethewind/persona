@@ -26,6 +26,17 @@ func SafeWorkspaceWrite(raw json.RawMessage, cwd string) bool {
 	return lexical.safeReadonlySegment(words, cwd) && physical.safeReadonlySegment(words, physical.root)
 }
 
+// WorkspaceRead runs on the executing computer: every path the inspection
+// names, loop operands included, must stay in cwd once links resolve.
+func WorkspaceRead(raw json.RawMessage, cwd string) bool {
+	physical, ok := localScope(cwd)
+	if !ok {
+		return false
+	}
+	physical.strictWorkspace = true
+	return physical.evaluatePaths(raw, physical.root, nil, func(file string) bool { return workspaceFile(file, cwd) }).Allowed
+}
+
 func outputQuery(raw json.RawMessage) ([]string, string, bool) {
 	value, ok := shellread.InputCommand(raw, false)
 	var line string

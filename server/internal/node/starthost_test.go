@@ -90,16 +90,16 @@ func TestStartOpensInTheNamedHost(t *testing.T) {
 	if hh.asked() != 1 || oh.asked() != 1 {
 		t.Errorf("default start: herdr asked %d, orca asked %d (%v)", hh.asked(), oh.asked(), err)
 	}
-	// A TRAE CLI resume named into Orca opens there as on herdr (#17044), and so does a Claude resume of a session this
-	// computer has a record of.
+	// A retired TRAE CLI resume is refused at the canonical gate before any host is asked, so it opens neither in Orca
+	// nor herdr; a Claude resume of a session this computer has a record of still opens in the named Orca host.
 	const id = "0d000000-0000-4000-8000-0000000000ee"
 	n.state.put(id, sessionState{Launcher: "claude", Cwd: t.TempDir()})
-	if _, err := n.start(withStartHost(context.Background(), "orca"), t.TempDir(), traexAgent, "", id, "", "", "", "", "", ""); isRefusal(err, "orca_resume") || oh.asked() != 2 || hh.asked() != 1 {
-		t.Errorf("TRAE CLI resume into Orca: orca asked %d, herdr asked %d (%v)", oh.asked(), hh.asked(), err)
+	if _, err := n.start(withStartHost(context.Background(), "orca"), t.TempDir(), traexAgent, "", id, "", "", "", "", "", ""); err == nil || !strings.Contains(err.Error(), `unsupported agent type "traex"`) || oh.asked() != 1 || hh.asked() != 1 {
+		t.Errorf("retired TRAE resume into Orca: orca asked %d, herdr asked %d (%v)", oh.asked(), hh.asked(), err)
 	}
 	_, err = n.start(withStartHost(context.Background(), "orca"), t.TempDir(), "", "", id, "", "", "", "", "", "")
-	if oh.asked() != 3 || hh.asked() != 1 {
-		t.Errorf("Claude resume into Orca: orca asked %d, herdr asked %d (%v)", oh.asked(), hh.asked(), err)
+	if oh.asked() != 2 || hh.asked() != 1 {
+		t.Errorf("Claude resume into Orca: orca asked %d, herdr asked %d", oh.asked(), hh.asked())
 	}
 }
 

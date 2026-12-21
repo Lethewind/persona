@@ -1,0 +1,2 @@
+{"scenario":"hubcli_boot_committed_unclaim","seq":0,"actions":[],"seed":true,"state":{"site":"Hub","phase":"committed","marker":"watch","run":"off","receipt":"none","count":1}}
+{"scenario":"hubcli_boot_committed_unclaim","seq":1,"actions":["Unclaim","Boot"],"state":{"site":"Hub","phase":"committed","marker":"ready","run":"up","receipt":"none","count":1}}

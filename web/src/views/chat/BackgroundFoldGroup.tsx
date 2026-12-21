@@ -108,7 +108,10 @@ function tallyBackgroundGroup(lines: FoldGroupLines, entries?: readonly Backgrou
   if (entries) {
     for (const entry of entries) {
       if (entry.kind === "chat" || entry.kind === "server_fold") count += addLine(entry.line);
-      else if (entry.kind === "feed") { bump(isInboxAutoForward(entry.item) ? "auto_forward" : "auto_routed"); count++; }
+      else if (entry.kind === "feed") {
+        bump(isInboxAutoForward(entry.item) ? "auto_forward" : entry.item.kind === "plan" || entry.item.kind === "task" ? "notice" : "auto_routed");
+        count++;
+      }
     }
   } else {
     for (const line of lines) count += addLine(line);

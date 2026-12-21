@@ -12,6 +12,7 @@ import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.ChatComposerService
 import persona.core.contracts.api.ChatTransport
+import persona.core.contracts.api.InboxActionsTransport
 import persona.core.contracts.api.InboxAssistantTransport
 import persona.core.contracts.api.MessageTransport
 import persona.core.contracts.api.ReviewApi
@@ -46,6 +47,7 @@ internal class SpatialHubRuntime(
     @Volatile var activeImageLimits: () -> ImageLimitsTable = { ImageLimitsTable.Standard }
     @Volatile var activeTerminalTransport: persona.core.contracts.api.TerminalTransport? = null
     var activeInboxTransport: InboxAssistantTransport? = null
+    var activeInboxActionsTransport: InboxActionsTransport? = null
     var activeTasksApi: TasksApi? = null
     @Volatile var activeReviewApi: ReviewApi? = null
     var reviewApiOverride: ReviewApi? = null
@@ -141,6 +143,10 @@ internal class SpatialHubRuntime(
     var nextRemoteScreenLaunchToken: Long = 0L
     var nextRemoteScreenAttachmentId: Long = 0L
     var remoteScreenFocusEpoch: Long = 0L
+    /** Monotonic workspace layout version fencing Overview/preset/restore operations; guarded by [hubStorageLock]. */
+    var workspaceLayoutVersion: Long = 0L
+    /** Monotonic preset/restore layout version (distinct from Overview recall) fencing companion window ownership; guarded by [hubStorageLock]. */
+    var presetLayoutVersion: Long = 0L
 
     /** Caller MUST hold [hubStorageLock]. Appends a pending launch for [machineId]. */
     fun recordPendingRemoteScreenLaunchLocked(machineId: String, owner: RemoteScreenLaunchOwnership) {
@@ -309,8 +315,13 @@ internal class SpatialHubRuntime(
         current: SpatialUiState,
         machines: List<persona.core.contracts.Machine>,
     ): SpatialUiState {
-        val machinesById = machines.associateBy { it.id }
-        val onlineIds = machines.asSequence().filter { it.online }.map { it.id }.toHashSet()
+        val machinesById = LinkedHashMap<String, persona.core.contracts.Machine>(machines.size)
+        val onlineIds = HashSet<String>(machines.size)
+        for (machine in machines) {
+            if (machinesById.putIfAbsent(machine.id, machine) == null && machine.online) {
+                onlineIds.add(machine.id)
+            }
+        }
         pendingRemoteScreenLaunches.entries.removeIf { it.key !in machinesById }
         relocalizedMountedRemoteScreens.removeAll { it.machineId !in machinesById }
         val nextRemoteTargets = buildMap(current.remoteScreenTargets.size) {
@@ -361,6 +372,9 @@ internal class SpatialHubRuntime(
 
     /** Synthetic Demo sessions created locally by Demo Fork/Restore (never known to `DemoHub`). */
     val demoSyntheticItems = LinkedHashMap<SessionKey, MutableList<Item>>()
+
+    /** Enriched or mutated Demo session overlays that survive `DemoHub` reconnect snapshots. */
+    val demoSessionOverrides = LinkedHashMap<SessionKey, Session>()
 
     /**
      * Monotonic per-session generation bumped under [hubStorageLock] whenever a session is created or
@@ -550,6 +564,7 @@ internal class SpatialHubRuntime(
         activeImageLimits = { ImageLimitsTable.Standard }
         activeTerminalTransport = null
         activeInboxTransport = null
+        activeInboxActionsTransport = null
         activeTasksApi = null
         activeReviewApi = null
         activeExtensionManagement = null
@@ -606,6 +621,7 @@ internal class SpatialHubRuntime(
         recentSessionMutations.clear()
         recentInteractionMutations.clear()
         demoSyntheticItems.clear()
+        demoSessionOverrides.clear()
         searchOpenedSessions.clear()
         readOnlyStubGenerationBySession.clear()
         return previousDemo to previousLive

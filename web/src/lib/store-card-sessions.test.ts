@@ -5,6 +5,7 @@ import { connect, getSession, getState, reset } from "./store";
 import { directoryVisibleCards, stateCounts } from "./sessions";
 import { runtimeSessions } from "./runtime-list";
 import { interactionCanAnswer } from "./format";
+import { overviewActions } from "../views/overview/overview-actions";
 import type { Interaction, Session } from "./types";
 
 class Socket {
@@ -77,6 +78,21 @@ afterEach(() => { reset(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 const settle = () => vi.advanceTimersByTimeAsync(200);
 
 describe("pending-card sessions on a paging hub", () => {
+  it("resolves an off-page hidden parent on another computer without hiding the issuer", async () => {
+    const ix = { ...card, folded_under_machine_id: "desk" };
+    exactRows = [{ ...child, folded_under_machine_id: "desk" },
+      { ...rootSession, machine_id: "desk", session_id: "lead", hidden_by_directory: true }];
+    connect();
+    Socket.last.push({ type: "hello", features: ["sessions_list", "sessions_lookup", "sessions_hierarchy", "sessions_cross_machine_hierarchy"] });
+    await settle();
+    Socket.last.push({ type: "interaction", interaction: ix });
+    await settle();
+    const result = overviewActions([], [ix], [], {}, { sessions: [], spaces: [] }, Date.now());
+    expect(result.cards).toEqual([ix]);
+    expect(result.standaloneCards.has(ix.id)).toBe(true);
+    expect(lookups.map((q) => q.searchParams.get("machine_id"))).toEqual(["demo", "desk"]);
+  });
+
   it("looks the card's session up once, so it can be answered outside its parent's page", async () => {
     connect();
     Socket.last.push({ type: "hello", features: ["sessions_list", "sessions_lookup", "sessions_hierarchy"] });

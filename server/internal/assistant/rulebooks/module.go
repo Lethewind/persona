@@ -30,6 +30,9 @@ func (Module) Name() seam.ModuleName { return seam.NewModuleName("rulebooks") }
 func (m Module) Register(k seam.Kernel) {
 	k.Tool(seam.NewTool(ReadToolName, m.answerRead))
 	k.Loop(seam.NewLoopName("rulebook-views"), m.c.ViewLoop)
+	if m.c.advisor != nil {
+		k.Loop(seam.NewLoopName("rulebook-advisor"), m.c.auditLoop)
+	}
 }
 
 // answerRead adapts the tool's raw arguments to Component.ToolRead. The model-tool entry tags the caller's machine

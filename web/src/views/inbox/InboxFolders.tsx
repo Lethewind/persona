@@ -2,7 +2,8 @@
 // picked, the folders under it as chips), "Move to folder…" from an item's menu, and the folder settings from the ⋯
 // menu (the model files items when on; the user's folder rules guide it).
 import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
-import { moveToFolder, useInbox, type InboxItem } from "../../lib/inbox";
+import { useInbox, type InboxItem } from "../../lib/inbox";
+import { moveToFolder } from "../../lib/inbox-writes";
 import { childFolders, folderCrumbs, knownFolders, normalizeFolder, saveFolderSettings, unfiledCount, UNFILED, useFolderSettings } from "../../lib/inbox-folders";
 import { errorText } from "../../lib/api";
 import { composing } from "../../lib/send-history";

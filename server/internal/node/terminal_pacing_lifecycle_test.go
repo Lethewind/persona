@@ -13,7 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-var pacingTestHome = termSize{120, 40}
+var pacingTestHome = newTestSize(120, 40)
 
 // pacingLifecycleHost provides both ways to watch a pane without starting an external process.
 type pacingLifecycleHost struct {
@@ -26,7 +26,7 @@ func (h *pacingLifecycleHost) CanObserve() bool { return true }
 func (h *pacingLifecycleHost) CanControl() bool { return true }
 
 func (h *pacingLifecycleHost) PaneSize(context.Context, host.PaneRef) (int, int, error) {
-	return pacingTestHome.cols, pacingTestHome.rows, nil
+	return pacingTestHome.Cols(), pacingTestHome.Rows(), nil
 }
 
 func (h *pacingLifecycleHost) Observe(ctx context.Context, _ host.PaneRef, _, _ int, put func(host.Frame)) error {
@@ -36,7 +36,7 @@ func (h *pacingLifecycleHost) Observe(ctx context.Context, _ host.PaneRef, _, _ 
 }
 
 func (h *pacingLifecycleHost) Control(_ context.Context, _ host.PaneRef, cols, rows int, _ bool, put func(host.Frame)) (host.Control, error) {
-	c := &pacingLifecycleControl{fakeTermControl: fakeTermControl{done: make(chan struct{})}, size: termSize{cols, rows}}
+	c := &pacingLifecycleControl{fakeTermControl: fakeTermControl{done: make(chan struct{})}, size: newTestSize(cols, rows)}
 	c.onClose = func() {
 		// A same-size or restoring resize can emit a final redraw while control releases the pane.
 		put(lifecycleFrame("restoring redraw", true))
@@ -52,7 +52,7 @@ type pacingLifecycleControl struct {
 }
 
 func (c *pacingLifecycleControl) CloseAt(cols, rows int) {
-	c.size = termSize{cols, rows}
+	c.size = newTestSize(cols, rows)
 	c.Close()
 }
 

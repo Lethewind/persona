@@ -4,7 +4,7 @@
 // quiet stretch reads at once, the hints of the next window share one read at its end, and a hint that lands while a
 // read is out gets one trailing read after it, so the last change of a burst is always read. Every follower of the
 // path gets each answer.
-import { api } from "./api";
+import { api, isAppTooOld } from "./api";
 import { isResumed } from "./reconnect";
 import { onShownHint } from "./shown-hints";
 import { onHubEvent } from "./store";
@@ -44,6 +44,7 @@ function read(key: string, reader: Reader, path: string): void {
   reader.timer = undefined;
   clearTimeout(reader.retryTimer);
   reader.retryTimer = undefined;
+  if (isAppTooOld()) return;
   reader.reading = true;
   reader.dirty = false;
   const settle = (last: ReadResult) => {
@@ -55,10 +56,14 @@ function read(key: string, reader: Reader, path: string): void {
       if ("value" in last) follower.value(last.value);
       else follower.error(last.error);
     }
+    if (isAppTooOld()) {
+      reader.dirty = false;
+      return;
+    }
     if (reader.dirty) hint(key, reader, path);
     else if ("error" in last && reader.page.visible()) {
       reader.retryTimer = setTimeout(() => {
-        if (reader.page.visible()) read(key, reader, path);
+        if (reader.page.visible() && !isAppTooOld()) read(key, reader, path);
       }, RETRY_MS);
     }
   };

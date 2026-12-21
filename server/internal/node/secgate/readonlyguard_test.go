@@ -190,6 +190,27 @@ func TestLoopPaths(t *testing.T) {
 	}
 }
 
+func TestReadPaths(t *testing.T) {
+	cwd := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(cwd, "elsewhere")); err != nil {
+		t.Fatal(err)
+	}
+	loopRaw := json.RawMessage(`{"command":"for f in a b; do cat $f; done"}`)
+	if loop, read := ReadPaths("Bash", loopRaw, cwd, cwd); !loop || !read {
+		t.Fatalf("loop=%v read=%v for a workspace loop", loop, read)
+	}
+	if loop, read := ReadPaths("Bash", json.RawMessage(`{"command":"ls"}`), cwd, cwd); loop || !read {
+		t.Fatalf("loop=%v read=%v for ls", loop, read)
+	}
+	for _, c := range []struct {
+		tool, input, cardCwd string
+	}{{"Bash", `{"command":"ls elsewhere"}`, cwd}, {"Bash", `{"command":"ls"}`, filepath.Dir(cwd)}, {"Read", `{"file_path":"a"}`, cwd}} {
+		if loop, read := ReadPaths(c.tool, json.RawMessage(c.input), cwd, c.cardCwd); loop || read {
+			t.Errorf("proved %s %s from %s", c.tool, c.input, c.cardCwd)
+		}
+	}
+}
+
 func TestLoopWithLeadingCommentAndTab(t *testing.T) {
 	if !LoopPaths("Bash", json.RawMessage(`{"command":"# inspect\nfor\tf in a b; do head -n 2 $f; done"}`), t.TempDir()) {
 		t.Fatal("fixed loop not recognized")

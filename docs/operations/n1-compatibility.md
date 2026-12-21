@@ -86,3 +86,21 @@ know (`db.Setting` decodes into the caller's type). `server/internal/settingshap
 Not covered: a build that is already released (N-1 itself) still drops unknown members when it writes a value. That is why
 the hot-rollback claim stays off until the N-1 release carries the wrapper. The registry does not run against that
 release's types.
+
+### Manager map cutover
+
+1. Deploy the reader to both slots with `PERSONA_SETTING_MAP_WRITES` unset. The migration seeds
+   `setting_map_entries`. Complete JSON objects in `settings` remain authoritative and readable by N-1.
+2. Only after all serving, draining and rollback processes understand both formats, set
+   `PERSONA_SETTING_MAP_WRITES=1` on the manager. The first update of each map reconciles the current
+   document under its parent lock. A string header then selects the member rows.
+
+Before returning to an older reader, disable split writes and release the active writer lease.
+After a crash, a reader-capable manager with the flag off restores the documents during lease takeover.
+Keep old readers stopped until the following query on the manager database returns no rows.
+
+```sql
+SELECT key FROM settings
+WHERE key IN ('sessions.archived', 'assistant.acceptance', 'assistant.todo_stages')
+  AND value = '"setting_map_entries"'::jsonb;
+```

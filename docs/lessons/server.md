@@ -1,5 +1,20 @@
 # Lessons: hub / node and networking
 
+## A lease renewed on the run's context lapses during the stop (#35996)
+
+The manager renewed its writer lease on its run context and released the lease at the end of its stop. A stop began
+by cancelling that context, so renewal ended first and the lease expired one TTL later, while the process still
+drained work and held machine connections; a waiting manager took the lease and delivered an approval result the old
+process was still sending. Renewing longer only narrows that window: no bound on the renewal covers every stop (the
+stop waits for background jobs without a deadline; a standalone manager's systemd unit allows 90 s; the hub edge never
+kills an old manager that outlives its hub), and a renewal can fail during the stop, when `onLost` has nothing left to
+stop. Fence the side effects instead: end a context the sends run in the moment renewal ends or stops succeeding, a
+third of the TTL before a successor can acquire the lease, and never deliver from memory a result the store refused
+to save because the lease was lost. Bind every send to that context, queued ones too, and do not queue what it
+refused. Measure its stretches from a renewal it timed itself, not from an answer that may have come late, and check
+them on each call. Test it by holding a send open while the lease lapses, is taken over, or its renewal fails. A save
+that fails for any other reason must still deliver: dropping that result reports a false failure after a restart.
+
 ## A live node.configure sent on the raw connection loses the node's Claude directories (#35540)
 
 The node takes a `node.configure` without `claude_dirs` as a full configuration unless it carries one of its partial
@@ -36,6 +51,56 @@ reconnect partial lists into repeated bulk mark deletions and recreations.
 ## Compare an applied Inbox delta with a fresh read (#34634)
 
 A tiny reply can still involve sorting the entire list, hashing each row and encoding the result twice at the Hub. Measure the first page, catch-up, idle refresh and edits separately. Check both bytes and CPU. Test a task change without an Inbox write, an item aging out without a write, and an edit between the first page and catch-up. Compare the resulting rows with a fresh list, including removals and manager identity. A fast empty reply can otherwise hide a missed update.
+
+## The OpenTelemetry SDK merges the environment's resource into what it records (2026-12-18, #34805)
+
+`WithResource` on the Go SDK's tracer, meter and logger providers merges `resource.Environment()` (from
+`OTEL_RESOURCE_ATTRIBUTES` and `OTEL_SERVICE_NAME`) into the resource it is given. An operator's environment can
+therefore add keys an allowlist never chose. Spans and metrics can have their resource replaced in an exporter wrapper.
+A log record cannot: the log SDK's `Record` (`go.opentelemetry.io/otel/sdk/log`) has no resource setter.
+`internal/telemetry` compares the merged resource with its own at start and keeps logs off when they differ.
+
+## OpenTelemetry Go v1.47's log API takes attribute values, and an error becomes attributes (2026-12-18, #34805)
+
+`go.opentelemetry.io/otel/log` v1.47 dropped `log.Value` and `log.KeyValue`: a record's body is an `attribute.Value`
+and its attributes are `attribute.KeyValue`. A record's `Err` is turned by the SDK into `exception.type` and
+`exception.message` attributes, the error's text. An egress that filters attributes by an allowlist drops them; one
+that passes attributes through would send the text.
+
+## A log writer's hook runs under the logger's lock (2026-12-18, #34805)
+
+`errreport.ObserveLines` hands each line to telemetry from inside `log.Logger`'s write. The observer must not log, block or call
+into code that may hold a lock while it logs. Asking the hub for its computers' names there would take the fleet lock
+that a machine's own logging can hold. So the names free text hides are read on the exporter's goroutine, for each
+export, never in the logging call (#34887).
+
+## A logger prefix before the time stamp hid every line from the parsers (2026-12-19, #35251)
+
+The hub's slot process logs with `log.New(os.Stderr, "[slot a] ", log.LstdFlags)`, so its lines start with the prefix
+and then the time stamp. `errreport` cut a time stamp only at the very start of a line. Telemetry's parsers, which
+expect a message to begin with `traffic minute=` or `send_timing`, then matched nothing. A live hub exported a metric
+request every minute with the resource and no point, and the error rules missed its request lines. A test fed lines
+without the prefix and passed. Feed parsers lines the way the real logger writes them, and take the logger's prefix
+and time stamp off in one place (`errreport.logMessage`) before anything reads the message.
+
+## Keyword error rules need exact counter-examples (2026-12-19, #35245, #35268)
+
+Judging a log line by its words reported `…, 0 failed, 0 put off` as an error. The fixes then had to be exact:
+- `level=` counts only as a line's own leading field. Further on it can be text, such as a quoted close reason.
+- A zero count is only a standalone integer 0. `failed=0` must not match inside `failed=0.5`, and a field's `0` must
+  not be read as the start of a count (`error=0 failure=0`).
+- Go's regexp has no lookahead, so a replacement that consumes the delimiter after one field leaves the next field
+  without the prefix its match needs. Keep the delimiter and repeat the replacement until nothing changes.
+
+Pin every counter-example in a test, the lines that must stay errors as well as the ones that must not.
+
+## One value read by two features (2026-12-19, #35282, #35295)
+
+`hubttft.Timing.Start()` was both the start the latencies count from and the cut-off delivery recovery compares
+transcript lines with (`TriedAt`). Starting a client operation's message timing at its admission was right for the
+latencies and moved recovery's cut-off earlier with it. With a slow admission, an identical earlier message could pass
+as this attempt's and a needed resend was not made. Before changing what a shared value means, find every reader. Two
+meanings get two fields (`Start`, `Sent`).
 
 ## Exercise upgrades with rows older than their checks (#33772)
 
@@ -1558,6 +1623,9 @@ Splitting a registry at its first colon reads `[::1]:5000` as `[`, selecting HTT
 The Hub traffic report kept only hourly totals, but capturing and splitting the complete journal still made peak
 memory grow with every record. Feed the binary pipe to the same line reader as an export. Keep the deadline active
 during reads and check the producer's exit status before publishing totals, even when the last line looks complete.
+
+Creating the final report before writing JSON can leave a truncated file that blocks retries. Close the private
+staged file first, then hard-link it to the requested path so concurrent exports cannot replace each other (#36512).
 
 ## Database-move diagnostic timestamps (#6212)
 

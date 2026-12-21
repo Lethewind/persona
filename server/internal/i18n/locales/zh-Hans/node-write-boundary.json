@@ -2,5 +2,6 @@
   "confirm": "是否仅这一次允许主对话执行超出写入范围的操作？",
   "profile_busy": "主对话的写入范围已变更。请在本轮结束后重试。",
   "unavailable": "Persona 无法验证此操作。请在本机节点恢复后重试。",
-  "policy_unknown": "这台电脑还没从 manager 拿到写入边界设置，Persona 暂时无法验证此操作。请稍后重试。"
+  "policy_unknown": "这台电脑还没从 manager 拿到写入边界设置，Persona 暂时无法验证此操作。请稍后重试。",
+  "personad_rpc_bypass": "已拦截：不要在 Bash 中手拼 JSON-RPC/MCP 帧或管道调用本机 personad/node 协议，也不要探测本地 Persona socket。请使用官方 persona MCP 工具或受支持的 CLI，例如 `personad tool <tool> <json>`、`personad status`。如果本轮工具列表缺少 kb_search/kb_get，如实告诉用户“本轮未拿到知识库工具”；严禁谎称知识库连不上、没有返回结果，或声称录音库搜索不到。"
 }

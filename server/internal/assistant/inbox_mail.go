@@ -69,7 +69,7 @@ func (s *Service) readMailBody(ctx context.Context, a assistantwire.InboxMailAcc
 		s.logf("inbox: read mail %s/%d: %v", a.Email, uid, err)
 		return false
 	}
-	text := strings.TrimSpace(m.Text)
+	text := strings.TrimSpace(inboxview.MailPreviewText(m.Text))
 	body := clip(text, 3000)
 	truncated := body != text
 	b.mu.Lock()
@@ -84,16 +84,8 @@ func (s *Service) readMailBody(ctx context.Context, a assistantwire.InboxMailAcc
 	}
 	it.MailBodyTruncated = &truncated
 	it.Preview = clip(oneLine(text), 200)
-	var to []string
-	for _, t := range m.To {
-		to = append(to, t.Email)
-	}
-	var cc []string
-	for _, t := range m.Cc {
-		cc = append(cc, t.Email)
-	}
 	context := fmt.Sprintf("邮箱 %s 收到的未读邮件（共 %d 封，下面是最新一封）：\n发件人：%s <%s>\n收件人：%s\n抄送：%s\n时间：%s\n主题：%s\n\n%s",
-		a.Email, len(it.Mail.UIDs), m.From.Name, m.From.Email, strings.Join(to, ", "), strings.Join(cc, ", "), m.Date, m.Subject, body)
+		a.Email, len(it.Mail.UIDs), m.From.Name, m.From.Email, inboxview.MailAddresses(m.To), inboxview.MailAddresses(m.Cc), m.Date, m.Subject, body)
 	b.replaceContextKeepingMergedMembers(it, context)
 	return true
 }
@@ -278,7 +270,7 @@ func (b *inboxBook) applyMailFolder(a assistantwire.InboxMailAccount, f assistan
 		fillMail(it, a, unseen)
 		it.Read = false
 		b.replaceContextKeepingMergedMembers(it, mailContext(a, unseen, false))
-		b.noteReceived(it, prev, mailMessages(unseen, prev.uids))
+		b.noteReceived(it, prev, inboxview.MailMessages(unseen, prev.uids, chainMessageText))
 		changed = append(changed, it)
 	}
 	return changed
@@ -296,25 +288,40 @@ func (m InboxMail) item(thread string, first uint32) *InboxItem {
 		Account: m.AccountID, Mail: &m}
 }
 
+// followMerged replaces the preview only for a strictly newer member.
+func (it *InboxItem) sourcePreview() string {
+	return inboxview.SourcePreview(it.Preview, func() bool {
+		for i := range it.Chain {
+			e := &it.Chain[i]
+			if e.Kind == ChainReceived && !e.At.IsZero() && e.At.Equal(it.UpdatedAt) {
+				return it.receivedMail(e)
+			}
+		}
+		return it.Mail != nil || it.Source == "mail"
+	})
+}
+
 // fillMail sets what a mail item shows and holds from its mails (oldest first, at least one).
 func fillMail(it *InboxItem, a assistantwire.InboxMailAccount, msgs []assistantwire.InboxMailSummary) {
 	newest := msgs[len(msgs)-1]
+	last := strconv.FormatUint(uint64(newest.UID), 10)
 	it.AccountName = a.Email
 	it.Title = cmp.Or(newest.Subject, inboxview.SubjectlessMailTitle)
 	it.Sender = cmp.Or(newest.From.Name, newest.From.Email)
-	it.Preview = clip(oneLine(newest.Snippet), 200)
+	// Older unread messages can fall off the page without changing Last.
+	// collectMail won't read that body again, so keep its readable preview.
+	if it.Last != last || it.BodyOf != last || strings.TrimSpace(inboxview.MailPreviewText(it.Preview)) == "" {
+		it.Preview = clip(oneLine(inboxview.MailPreviewText(newest.Snippet)), 200)
+	}
 	it.Count = len(msgs)
 	it.UpdatedAt, _ = time.Parse(time.RFC3339, newest.Date)
-	it.Last, it.LastAlias = strconv.FormatUint(uint64(newest.UID), 10), ""
+	it.Last, it.LastAlias = last, ""
 	it.Mail.UIDs, it.MailReceipts = inboxreconcile.RememberMail(it.MailReceipts, it.Mail.MessageID, msgs)
 	it.Mail.MessageID, it.Mail.From = newest.MessageID, newest.From
 	setInboxExternalPath(it, "", connector.InboxThing{})
-	it.Mail.Direct = false
-	for _, to := range newest.To {
-		if strings.EqualFold(to.Email, a.Email) {
-			it.Mail.Direct = true
-		}
-	}
+	it.Mail.Direct = slices.ContainsFunc(newest.To, func(to assistantwire.MailAddress) bool {
+		return strings.EqualFold(to.Email, a.Email)
+	})
 }
 
 // mailReadOnArrival files a thread's mail that was already read when the inbox first saw it (read in another client,
@@ -333,7 +340,7 @@ func (b *inboxBook) mailReadOnArrival(a assistantwire.InboxMailAccount, source I
 	it.Context = mailContext(a, seen, true)
 	it.Tier, it.Reason = b.ruleTier(it), b.byRules()
 	it.TriagedAt, it.TriageRev = it.Last, inboxTriageRev
-	b.noteReceived(it, inboxSeen{}, mailMessages(seen, nil))
+	b.noteReceived(it, inboxSeen{}, inboxview.MailMessages(seen, nil, chainMessageText))
 	b.file(it, now, "read")
 	return it
 }
@@ -493,27 +500,6 @@ func (b *inboxBook) supersedeSubjectless(index *threadIndex, msgs []assistantwir
 	return []*InboxItem{open}, nil
 }
 
-// mailMessages are the mails of a batch (those not in the item before) for its received entry.
-func mailMessages(unseen []assistantwire.InboxMailSummary, had []uint32) []InboxChainMessage {
-	var out []InboxChainMessage
-	for _, m := range unseen {
-		if slices.Contains(had, m.UID) {
-			continue
-		}
-		sender := m.From.Name
-		if sender == "" {
-			sender = m.From.Email
-		}
-		msg := InboxChainMessage{Sender: sender, Text: clip(oneLine(m.Snippet), chainMessageText)}
-		if d, err := time.Parse(time.RFC3339, m.Date); err == nil {
-			d = d.UTC()
-			msg.At = &d
-		}
-		out = append(out, msg)
-	}
-	return out
-}
-
 // mailContext is the item's mails as the models read them; read: they were already read when they came.
 func mailContext(a assistantwire.InboxMailAccount, msgs []assistantwire.InboxMailSummary, read bool) string {
 	var b strings.Builder
@@ -523,12 +509,8 @@ func mailContext(a assistantwire.InboxMailAccount, msgs []assistantwire.InboxMai
 	}
 	fmt.Fprintf(&b, head, a.Email)
 	for _, m := range msgs {
-		var to []string
-		for _, t := range m.To {
-			to = append(to, t.Email)
-		}
-		fmt.Fprintf(&b, "---\n发件人：%s <%s>\n收件人：%s\n时间：%s\n主题：%s\n%s\n", m.From.Name, m.From.Email, strings.Join(to, ", "),
-			m.Date, m.Subject, clip(oneLine(m.Snippet), inboxText))
+		fmt.Fprintf(&b, "---\n发件人：%s <%s>\n收件人：%s\n时间：%s\n主题：%s\n%s\n", m.From.Name, m.From.Email, inboxview.MailAddresses(m.To),
+			m.Date, m.Subject, clip(oneLine(inboxview.MailPreviewText(m.Snippet)), inboxText))
 	}
 	return strings.TrimSpace(b.String())
 }

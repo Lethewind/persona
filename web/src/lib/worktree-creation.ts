@@ -4,7 +4,7 @@ import { uuid } from "./format";
 import { worktreeCredentialDigest } from "./worktree-digest";
 import { defaultManager } from "./manager-choice";
 import { getState } from "./store";
-import { refreshWorkspaceCatalog } from "./workspace-catalog";
+import { refreshWorkspaceCatalog } from "./workspace-catalog-more";
 import { emitWorktreeRequest, branchProblem, formProblem, suggestedPath, isWorktreeCreated, sendWorktreeCreate, worktreeReceipt, worktreeAdmission,
   type WorktreeTarget, type WorktreeRequest, type WorktreePrepare, type WorktreeCreateBody, type WorktreeCreated, type WorktreeSource } from "./worktree";
 import type { WorkspaceTarget } from "./workspace-target";

@@ -16,16 +16,11 @@ import (
 // Finished task_spawn sub-sessions on a still-open to-do must retire after a short quiet window
 // instead of staying alive for the entire lifetime of the parent to-do (#13578).
 func TestSpawnedSessionsRetireOnOpenTodoAfterDone(t *testing.T) {
-	ctx := context.Background()
+	ctx, past := context.Background(), time.Now().Add(-2*time.Minute)
 	s, f, todo := spawnFixture(t, "codex", "plan")
-
 	const totalDone = 300
-	past := time.Now().Add(-2 * time.Minute)
 	leader := idleAgent(past)
-	leader.SessionID = todo.Agents[0].SessionID
-	leader.Agent = "codex"
-	leader.PaneID = "w1:p0"
-
+	leader.SessionID, leader.Agent, leader.PaneID = todo.Agents[0].SessionID, "codex", "w1:p0"
 	sessions := []proto.Session{leader}
 	doneIDs := make(map[string]bool, totalDone)
 	for i := range totalDone {
@@ -38,21 +33,17 @@ func TestSpawnedSessionsRetireOnOpenTodoAfterDone(t *testing.T) {
 			t.Fatalf("report done %s: %v", sid, err)
 		}
 		c := idleAgent(past)
-		c.SessionID = sid
-		c.Agent = "codex"
-		c.PaneID = fmt.Sprintf("w1:p%d", i+1)
+		c.SessionID, c.Agent, c.PaneID = sid, "codex", fmt.Sprintf("w1:p%d", i+1)
 		sessions = append(sessions, c)
 	}
-
-	// Control sessions on the same open to-do that MUST stay alive.
 	keepCases := []struct {
 		sid      string
 		report   bool
 		editRow  func(*proto.Session)
 		reportAt time.Time
 	}{
-		{sid: "spawn-working", report: true, reportAt: past, editRow: func(c *proto.Session) { c.Status = proto.StatusWorking; c.State = proto.StateWorking }},
-		{sid: "spawn-question", report: true, reportAt: past, editRow: func(c *proto.Session) { c.PendingInteractions = 1; c.State = proto.StateNeedsYou }},
+		{sid: "spawn-working", report: true, reportAt: past, editRow: func(c *proto.Session) { c.Status, c.State = proto.StatusWorking, proto.StateWorking }},
+		{sid: "spawn-question", report: true, reportAt: past, editRow: func(c *proto.Session) { c.PendingInteractions, c.State = 1, proto.StateNeedsYou }},
 		{sid: "spawn-bg", report: true, reportAt: past, editRow: func(c *proto.Session) { c.Background = []proto.BackgroundTask{{}} }},
 		{sid: "spawn-queued", report: true, reportAt: past, editRow: func(c *proto.Session) { c.Queued = []string{"follow-up"} }},
 		{sid: "spawn-unreported", report: false, reportAt: past},
@@ -70,34 +61,23 @@ func TestSpawnedSessionsRetireOnOpenTodoAfterDone(t *testing.T) {
 			}
 		}
 		c := idleAgent(past)
-		c.SessionID = kc.sid
-		c.Agent = "codex"
-		c.PaneID = fmt.Sprintf("w2:p%d", idx+1)
+		c.SessionID, c.Agent, c.PaneID = kc.sid, "codex", fmt.Sprintf("w2:p%d", idx+1)
 		if kc.editRow != nil {
 			kc.editRow(&c)
 		}
 		sessions = append(sessions, c)
 	}
 	f.setSessions("box", sessions...)
-
 	oldEvery := taskCloseEvery
 	taskCloseEvery = 5 * time.Millisecond
 	t.Cleanup(func() { taskCloseEvery = oldEvery })
-
 	loopCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		s.taskCloseLoop(loopCtx)
-	}()
-
-	waitFor(t, "300 finished spawned sessions retired", func() bool {
-		return len(f.retires()) >= totalDone
-	})
+	go func() { defer close(done); s.taskCloseLoop(loopCtx) }()
+	waitFor(t, "300 finished spawned sessions retired", func() bool { return len(f.retires()) >= totalDone })
 	cancel()
 	<-done
-
 	retired := map[string]bool{}
 	for _, sid := range f.retires() {
 		retired[sid] = true
@@ -112,22 +92,14 @@ func TestSpawnedSessionsRetireOnOpenTodoAfterDone(t *testing.T) {
 			t.Fatalf("protected session %s was wrongly retired", sid)
 		}
 	}
-	// Shared to-do stays open and retains every spawned link so transcripts remain resumable.
 	gotTodo, ok := s.todoNow(todo.ID)
-	if !ok || gotTodo.DoneAt != nil {
-		t.Fatalf("shared to-do closed unexpectedly: ok=%v todo=%+v", ok, gotTodo)
-	}
-	if len(gotTodo.Agents) != 1+totalDone+len(keepCases) {
-		t.Fatalf("spawned links lost: got %d, want %d", len(gotTodo.Agents), 1+totalDone+len(keepCases))
+	if !ok || gotTodo.DoneAt != nil || len(gotTodo.Agents) != 1+totalDone+len(keepCases) {
+		t.Fatalf("shared to-do unexpected: ok=%v todo=%+v", ok, gotTodo)
 	}
 }
 
-// Reusing a completed spawned session (via non-done report, user input, or resume) clears/cancels
-// retirement, WorkDone also qualifies once quiet, and close_ended_terminals is honored (#13578).
 func TestSpawnedSessionReuseWorkDoneAndTerminalSetting(t *testing.T) {
-	ctx := context.Background()
-	past := time.Now().Add(-2 * time.Minute)
-
+	ctx, past := context.Background(), time.Now().Add(-2*time.Minute)
 	t.Run("reuse clears done mark and resume stays alive", func(t *testing.T) {
 		s, f, todo := spawnFixture(t, "codex", "plan")
 		leaderID := todo.Agents[0].SessionID
@@ -139,56 +111,67 @@ func TestSpawnedSessionReuseWorkDoneAndTerminalSetting(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// 1. Progress report clears done mark.
 		if _, err := s.reportToSupervisor(ctx, "box", "spawn-reused-report", json.RawMessage(`{"kind":"progress","text":"round 2 rework"}`), past.Add(time.Second)); err != nil {
 			t.Fatal(err)
 		}
-		// 2. Owner speaking clears done mark.
 		s.UserSpoke(ctx, SessionRef{MachineID: "box", SessionID: "spawn-reused-user"})
-
 		mk := func(sid string) proto.Session {
 			c := idleAgent(past)
-			c.SessionID = sid
-			c.Agent = "codex"
-			c.PaneID = "w1:" + sid
+			c.SessionID, c.Agent, c.PaneID = sid, "codex", "w1:"+sid
 			return c
 		}
 		f.setSessions("box", mk("spawn-reused-report"), mk("spawn-reused-user"), mk("spawn-resumed"))
-
-		refused := taskCloseRefused{}
-		seen := doneSeen{}
+		refused, seen := taskCloseRefused{}, doneSeen{}
 		s.closeDoneSpawnedAgents(ctx, refused, seen)
 		if got := f.retires(); len(got) != 1 || got[0] != "spawn-resumed" {
 			t.Fatalf("first pass retired %v, want only [spawn-resumed]", got)
 		}
-		// If spawn-resumed is later brought back running without a new done report, it must not retire again.
 		s.closeDoneSpawnedAgents(ctx, refused, seen)
 		if got := f.retires(); len(got) != 1 {
 			t.Fatalf("resumed spawned session was re-retired: %v", got)
 		}
 	})
-
 	t.Run("work_done and close_ended_terminals", func(t *testing.T) {
 		for _, closeTerm := range []bool{false, true} {
 			s, f, todo := spawnFixture(t, "codex", "plan")
 			closeOnEnd(t, s, closeTerm)
-			leaderID := todo.Agents[0].SessionID
-			if err := s.linkTodoAgentWithSource(ctx, todo.ID, "box", "spawn-work-done", "verify", "/code/app", "codex", "", "spawned", "box/"+leaderID); err != nil {
+			if err := s.linkTodoAgentWithSource(ctx, todo.ID, "box", "spawn-work-done", "verify", "/code/app", "codex", "", "spawned", "box/"+todo.Agents[0].SessionID); err != nil {
 				t.Fatal(err)
 			}
-			c := idleAgent(past)
-			c.SessionID = "spawn-work-done"
-			c.Agent = "codex"
-			c.Work = &proto.WorkState{Phase: proto.WorkDone, TurnAt: past}
+			c, seen, key := idleAgent(past), doneSeen{}, [2]string{"box", "spawn-work-done"}
+			c.SessionID, c.Agent, c.Work = "spawn-work-done", "codex", &proto.WorkState{Phase: proto.WorkDone, TurnAt: past}
 			f.setSessions("box", c)
-			s.closeDoneSpawnedAgents(ctx, taskCloseRefused{}, doneSeen{})
-			calls := retireCalls(f)
-			if len(calls) != 1 {
-				t.Fatalf("closeTerm=%v: retire calls %v, want 1", closeTerm, calls)
+			s.closeDoneSpawnedAgents(ctx, taskCloseRefused{}, seen)
+			if calls := retireCalls(f); len(calls) != 0 {
+				t.Fatalf("closeTerm=%v: persisted WorkDone retired on first sight: %v", closeTerm, calls)
 			}
-			if closeTerm != strings.Contains(calls[0], "close_terminal=true") {
-				t.Fatalf("closeTerm=%v: call %q did not match setting", closeTerm, calls[0])
+			w := seen[key]
+			w.running = past
+			seen[key] = w
+			s.closeDoneSpawnedAgents(ctx, taskCloseRefused{}, seen)
+			if calls := retireCalls(f); len(calls) != 1 || closeTerm != strings.Contains(calls[0], "close_terminal=true") {
+				t.Fatalf("closeTerm=%v: retire calls %v", closeTerm, calls)
 			}
+		}
+	})
+	t.Run("startup_blocked spawned agent uses stopTaskStartup", func(t *testing.T) {
+		s, f, todo := spawnFixture(t, "codex", "plan")
+		const sid = "spawn-startup-blocked"
+		if err := s.linkTodoAgentWithSource(ctx, todo.ID, "box", sid, "startup", "/code/app", "codex", "", "spawned", "box/"+todo.Agents[0].SessionID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.reportToSupervisor(ctx, "box", sid, json.RawMessage(`{"kind":"done","text":"done"}`), past); err != nil {
+			t.Fatal(err)
+		}
+		c := startupBlockedAgent()
+		c.SessionID, c.PendingInteractions = sid, 1
+		f.setSessions("box", c)
+		s.fleet.mu.Lock()
+		s.ixMapLocked()["card-spawn-screen"] = &pending{ix: proto.Interaction{ID: "card-spawn-screen", MachineID: "box", SessionID: sid, Kind: proto.IxScreen}}
+		s.fleet.mu.Unlock()
+		s.closeDoneSpawnedAgents(ctx, taskCloseRefused{}, doneSeen{})
+		if calls := taskCloseCalls(f); len(calls) != 1 || calls[0].Method != deviceSessionStop || len(s.pendingInteractions()) != 0 {
+			t.Fatalf("startup-blocked spawned calls=%v cards=%v", calls, s.pendingInteractions())
 		}
 	})
 }

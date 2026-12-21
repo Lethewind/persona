@@ -41,5 +41,17 @@
   "today_title": "今日 Token",
   "tokens": "Token",
   "tokens_last_hour": "最近 1 小时 Token",
-  "today_value": "今日 {n}"
+  "today_value": "今日 {n}",
+  "live_tps_value": "{n} tok/s",
+  "live_rpm_value": "约 {n} 请求/分",
+  "live_output_tps": "实时输出 TPS",
+  "live_approx_rpm": "准 RPM",
+  "live_active_sessions": "活跃会话",
+  "live_state_live": "实时",
+  "live_state_idle": "空闲",
+  "live_basis_note": "实时输出 TPS 与准 RPM 基于已记录的会话日志统计，不包含网关重试与 429 限流请求。",
+  "chart_rpm": "准 RPM",
+  "rpm_title": "准每分钟请求数（RPM）",
+  "rpm_per_minute_value": "约 {n} 次/分",
+  "rpm_chart_summary": "准每分钟请求数：该时段共 {total} 次请求，峰值每分钟 {peak}"
 }

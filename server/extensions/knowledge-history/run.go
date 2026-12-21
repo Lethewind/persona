@@ -223,6 +223,21 @@ func (d *historyDriver) pick(w historyWork, mineSpan, mentionSpan int, mentionPr
 		f.MentionAnchor = mentionPred
 		f.MentionSpan = mentionSpan
 	}
+	if w.need.Mine && !whole {
+		ownerReacted := func(m history.SourceMessage) bool {
+			for _, r := range m.Reactions {
+				if r.Mine && strings.TrimSpace(r.Key) != "" {
+					return true
+				}
+			}
+			return false
+		}
+		if prevKeep := f.Keep; prevKeep != nil {
+			f.Keep = func(m history.SourceMessage) bool { return prevKeep(m) || ownerReacted(m) }
+		} else {
+			f.Keep = ownerReacted
+		}
+	}
 	f.NearMine = func(m history.SourceMessage) { nearMine[historyKey(m)] = true }
 	f.NearMention = func(m history.SourceMessage) { nearMention[historyKey(m)] = true }
 	if f.Anchor == nil && f.MentionAnchor == nil && f.Keep == nil {

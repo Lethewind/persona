@@ -6,9 +6,11 @@ import { formatList, t } from "../../i18n";
 import { isAbort } from "../../lib/api";
 import { ago } from "../../lib/format";
 import {
-  deleteBlocked, deleteManager, hideManager, listManagers, makeDefault, managerError, NAME_MAX, renameManager, renewCode, statusLine,
-  unsupported, validName, whereText, type BotConflict, type InstallCode, type Manager, type Tone,
+  listManagers, statusLine, unsupported, type BotConflict, type InstallCode, type Manager, type Tone,
 } from "../../lib/managers";
+import {
+  deleteBlocked, deleteManager, hideManager, makeDefault, managerError, NAME_MAX, renameManager, renewCode, validName, whereText,
+} from "../../lib/managers-admin";
 import { loadNotifyPrefs, managerMuted, saveManagerPush, useNotifyPrefs, useNotifyPrefsGeneration } from "../../lib/notify";
 import { onHubEvent, useStore } from "../../lib/store";
 import { Button, cx, Dialog, Loading, toast, useNow } from "../../ui/atoms";

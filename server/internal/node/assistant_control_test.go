@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -32,19 +34,6 @@ func controlStart(t *testing.T) (*cliFixture, string) {
 	f.idle(t, id)
 	controlTranscript(t, f, id)
 	return f, id
-}
-
-func controlTranscript(t *testing.T, f *cliFixture, id string) {
-	t.Helper()
-	// The fake claude emits events without writing a transcript. Give session listing the same
-	// transcript presence it has in production; saved settings must override even old transcript metadata.
-	path := filepath.Join(t.TempDir(), "session.jsonl")
-	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	f.n.mu.Lock()
-	f.n.paths[id] = path
-	f.n.mu.Unlock()
 }
 
 func checkControlState(t *testing.T, f *cliFixture, id, mode, effort string) {

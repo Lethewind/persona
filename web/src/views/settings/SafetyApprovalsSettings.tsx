@@ -1,14 +1,19 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { t } from "../../i18n";
+import { agentApprovalModeTitle, CODING_AGENT_PERMISSION_ANCHOR } from "../../lib/agent-permission-copy";
 import { api, ApiError, credentialOwner, errorText, invalidateInFlightGets, subscribeCredentialOwner } from "../../lib/api";
-import { MANAGER_HEADER, onDefaultManager, onManagerChoice, useShownManager } from "../../lib/manager-choice";
+import { MANAGER_HEADER, onDefaultManager, onManagerChoice, sameManager, useShownManager } from "../../lib/manager-choice";
 import { modelPurpose, providerAgent, type ModelConfigurationBody, type ModelProvider, type ModelPurpose } from "../../lib/model-config";
 import { modelInheritanceConfiguration, permissionModesForLauncher, permissionModesForProvider, saveModelPurpose, supportsField } from "../../lib/model-config-execution";
-import { BYPASS_MODE, bypassWarning, listedModeOption, modeTitle, permissionModes } from "../../lib/session-actions";
+import { BYPASS_MODE, bypassWarning, listedModeOption, permissionModes } from "../../lib/session-actions";
 import { Button, Dialog, Loading, Switch, toast } from "../../ui/atoms";
 import { onDemand } from "../../lib/on-demand";
-import { getState, onHubEvent, patchAssistant } from "../../lib/store";
+import { getState, onHubEvent, patchAssistant, useStore } from "../../lib/store";
+import { CodingAgentPermission } from "./CodingAgentPermission";
+import { RolePermissionSettings } from "./RolePermissionSettings";
+import { MODEL_ROLES_FEATURE } from "../../lib/model-profiles";
 import { Group, Row } from "./SettingsParts";
+import { DisclosureSection } from "../../ui/DisclosureSection";
 
 let managerGeneration = 0;
 const twinNotice = onDemand(() => import("../inbox/InboxTwinNotice"));
@@ -21,10 +26,10 @@ const subscribeProfileContext = (listener: () => void) => {
 };
 
 /** Independent safety settings, isolated by manager and credential context. */
-export function SafetyApprovalsSettings({ manager }: { manager?: string }) {
+export function SafetyApprovalsSettings({ manager, approvalRouting }: { manager?: string; approvalRouting?: ReactNode }) {
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   const context = useSyncExternalStore(subscribeProfileContext, profileContext, profileContext);
-  return <SafetyApprovalsForContext key={JSON.stringify([manager, context, owner])} manager={manager} owner={owner} context={context} />;
+  return <SafetyApprovalsForContext key={JSON.stringify([manager, context, owner])} manager={manager} owner={owner} context={context} approvalRouting={approvalRouting} />;
 }
 
 function permissionModeInEffect(p: ModelPurpose): string | undefined {
@@ -48,11 +53,14 @@ function permissionModesForSafety(p: ModelPurpose, chosen: ModelProvider | undef
 }
 
 /** Independent safety settings in the existing lazy module. The initial catalog GET coalesces with the model page's. */
-function SafetyApprovalsForContext({ manager, owner, context }: { manager?: string; owner: string; context: string }) {
+function SafetyApprovalsForContext({ manager, owner, context, approvalRouting }: { manager?: string; owner: string; context: string; approvalRouting?: ReactNode }) {
   const [data, setData] = useState<ModelConfigurationBody | null>(null);
   const [error, setError] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
   const [globalBusy, setGlobalBusy] = useState(false);
+  const [codingBusy, setCodingBusy] = useState(false);
+  const rolesEnabled = useStore(({ features, assistant }) => Boolean(manager) && features.includes(MODEL_ROLES_FEATURE)
+    && assistant?.collaboration_roles === true && sameManager(assistant.manager, manager));
   const loads = useRef(0);
   const current = () => credentialOwner() === owner && profileContext() === context;
   const load = async (fresh = false) => {
@@ -117,14 +125,59 @@ function SafetyApprovalsForContext({ manager, owner, context }: { manager?: stri
     }
   };
   const purposes = data?.purposes ?? [];
+  const providers = data?.providers ?? [];
   const editable = purposes.filter((p) => p.kind === "launcher" && p.id !== "meeting.room" && supportsField(p, "permission_mode"));
+  const coding = editable.find((p) => p.id === "agent.new");
+  const codingProvider = providers.find((provider) => provider.id === coding?.effective?.provider);
   const selected = editable.find((p) => p.id === openId);
   const globalMode = data?.default_permission_mode ?? "";
+  const saveCodingDefault = async (purpose: ModelPurpose, mode: string) => {
+    if (codingBusy || !manager || !current()) return;
+    setCodingBusy(true);
+    setError("");
+    try {
+      const result = await saveModelPurpose(purpose, { revision: purpose.revision, permission_mode: mode }, manager);
+      if (!current()) return;
+      if (result.purpose.id !== purpose.id || result.purpose.override?.permission_mode !== mode) {
+        throw new Error(t("settings-assistantsettings.default_permissions_unconfirmed"));
+      }
+      setData((previous) => previous && {
+        ...previous,
+        purposes: previous.purposes.map((item) => item.id === purpose.id ? result.purpose : item),
+      });
+      toast(t("settings-modelconfiguration.safety_approvals_saved"), "ok");
+      await load(true);
+    } catch (e) {
+      if (!current()) return;
+      if (e instanceof ApiError && e.status === 409) {
+        await load(true);
+        if (current()) setError(t("settings-modelconfiguration.conflict"));
+      } else {
+        setError(errorText(e));
+      }
+    } finally {
+      setCodingBusy(false);
+    }
+  };
 
   return (
     <div data-testid="safety-approvals" className="mb-5">
+      {(coding || (!data && !error)) && (
+        <Group anchor={CODING_AGENT_PERMISSION_ANCHOR} title={t("settings-agent-permissions.manual_title")}>
+          {coding ? <CodingAgentPermission
+            key={coding.revision}
+            purpose={coding}
+            modeOptions={permissionModesForSafety(coding, codingProvider, providerAgent(codingProvider, coding.effective?.provider))}
+            busy={codingBusy || !manager}
+            onSave={(mode) => void saveCodingDefault(coding, mode)}
+            onMore={() => void openPurpose(coding)}
+          /> : <Loading />}
+        </Group>
+      )}
+      {approvalRouting}
+      {rolesEnabled && data && manager && <RolePermissionSettings manager={manager} owner={owner} providers={providers} isCurrent={current}
+        defaultMode={coding ? (coding.effective_permission ? coding.effective_permission.mode : coding.effective?.permission_mode) || undefined : undefined} />}
       <Group title={t("settings-modelconfiguration.safety_approvals_title")} footer={t("settings-modelconfiguration.safety_approvals_hint")} anchor="safety-approvals">
-        {!data && !error && <Loading />}
         {error && (
           <div className="px-4 py-3">
             <p role="alert" className="mb-2 text-label text-red">{error}</p>
@@ -132,7 +185,26 @@ function SafetyApprovalsForContext({ manager, owner, context }: { manager?: stri
           </div>
         )}
         {data && (
-          <div data-testid="safety-global-default">
+          // Persona's own default sits folded under its current mode, so the page leads with the one Agent default;
+          // it opens by itself while unset, so the warning is never hidden.
+          <DisclosureSection
+            testId="safety-global-default"
+            headerTestId="safety-global-default-toggle"
+            defaultOpen={!globalMode}
+            bodyId="safety-global-default-body"
+            chevron="end"
+            chevronClassName="text-ink-3"
+            headerClassName="flex w-full min-w-0 items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover pointer-coarse:min-h-11"
+            header={<>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-meta text-ink">{t("settings-modelconfiguration.global_default_title")}</span>
+                <span className="mt-0.5 block whitespace-normal break-words text-submeta leading-snug text-ink-3">{t("settings-modelconfiguration.global_default_hint")}</span>
+              </span>
+              <span data-safety-global-default-summary className="shrink-0 text-submeta text-ink-2">
+                {globalMode ? agentApprovalModeTitle(globalMode) : t("settings-modelconfiguration.global_default_unset")}
+              </span>
+            </>}
+          >
             <Row
               label={t("settings-modelconfiguration.global_default_title")}
               hint={
@@ -140,12 +212,11 @@ function SafetyApprovalsForContext({ manager, owner, context }: { manager?: stri
                   <span data-testid="safety-global-default-warning" className="text-red">
                     {t("settings-modelconfiguration.global_default_unset_warning")}
                   </span>
-                ) : (
-                  t("settings-modelconfiguration.global_default_hint")
-                )
+                ) : undefined
               }
               wrapHint
               stackOnNarrow
+              indented
             >
               <select
                 data-testid="safety-global-default-select"
@@ -157,11 +228,11 @@ function SafetyApprovalsForContext({ manager, owner, context }: { manager?: stri
               >
                 <option value="" disabled>{t("settings-modelconfiguration.global_default_unset")}</option>
                 {permissionModes().map((mode) => (
-                  <option key={mode.id} value={mode.id}>{mode.title}</option>
+                  <option key={mode.id} value={mode.id}>{agentApprovalModeTitle(mode.id)}</option>
                 ))}
               </select>
             </Row>
-          </div>
+          </DisclosureSection>
         )}
         {manager && <>
           <ApprovalSwitch manager={manager} isCurrent={current} field="approval_plain_explain"
@@ -172,15 +243,11 @@ function SafetyApprovalsForContext({ manager, owner, context }: { manager?: stri
         {data && editable.length === 0 && (
           <p className="px-4 py-3 text-label text-ink-3">{t("settings-modelconfiguration.safety_approvals_empty")}</p>
         )}
-        {editable.map((p) => {
+        {editable.filter((p) => p.id !== "agent.new").map((p) => {
           const ep = p.effective_permission;
           const currentMode = ep ? ep.mode : permissionModeInEffect(p);
-          const displayText = currentMode ? modeTitle(currentMode) : (ep?.source_label || t("settings-modelconfiguration.follow_default"));
-          const label = p.id === "agent.new"
-            ? t("settings-modelconfiguration.overview_coding")
-            : p.id === "assistant"
-              ? t("settings-modelconfiguration.overview_assistant_default")
-              : p.name;
+          const displayText = currentMode ? agentApprovalModeTitle(currentMode) : (ep?.source_label || t("settings-modelconfiguration.follow_default"));
+          const label = p.id === "assistant" ? t("settings-modelconfiguration.overview_assistant_default") : p.name;
           const showSource = ep && (Boolean(currentMode) || ep.implicit_bypass || displayText !== ep.source_label);
           const showParentBroken = ep && ep.source_kind !== "explicit" && ep.parent_broken && ep.broken_parent_name;
           const hint = (showSource || showParentBroken) ? (
@@ -318,9 +385,9 @@ function SafetyPurposeEditor({ manager, purpose: p, purposes, providers, default
     ? (hasFallback ? Boolean(ep.fallback_implicit_bypass) : Boolean(ep.implicit_bypass))
     : false;
   const defaultOptionLabel = unpinnedResolvedMode && unpinnedSourceLabel && p.id !== "inbox.agent"
-    ? t("settings-modelconfiguration.safety_follow_resolved", { mode: modeTitle(unpinnedResolvedMode), source: unpinnedSourceLabel })
+    ? t("settings-modelconfiguration.safety_follow_resolved", { mode: agentApprovalModeTitle(unpinnedResolvedMode), source: unpinnedSourceLabel })
     : unpinnedResolvedMode
-      ? t("settings-modelconfiguration.permission_mode_inherit", { mode: modeTitle(unpinnedResolvedMode) })
+      ? t("settings-modelconfiguration.permission_mode_inherit", { mode: agentApprovalModeTitle(unpinnedResolvedMode) })
       : unpinnedSourceLabel && p.id !== "inbox.agent"
         ? t("settings-modelconfiguration.permission_mode_inherit", { mode: unpinnedSourceLabel })
         : t("settings-modelconfiguration.follow_default");
@@ -364,8 +431,8 @@ function SafetyPurposeEditor({ manager, purpose: p, purposes, providers, default
           onChange={(event) => { setDraft(event.target.value); setConflict(false); }}
         >
           <option value="">{defaultOptionLabel}</option>
-          {draft && !modes.some((mode) => mode.id === draft) && <option value={draft}>{modeTitle(draft)}</option>}
-          {modes.map((mode) => <option key={mode.id} value={mode.id}>{mode.title}</option>)}
+          {draft && !modes.some((mode) => mode.id === draft) && <option value={draft}>{agentApprovalModeTitle(draft)}</option>}
+          {modes.map((mode) => <option key={mode.id} value={mode.id}>{agentApprovalModeTitle(mode.id)}</option>)}
         </select>
         <span className={`mt-1 block text-submeta ${effectiveIsBypass ? "text-red" : "text-ink-3"}`}>
           {effectiveIsBypass

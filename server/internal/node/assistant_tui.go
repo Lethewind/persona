@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"os/exec"
 	"runtime"
-	"slices"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 // Interactive Claude Code for assistant conversations (#10058, docs/assistant/assistant.md "Interactive Claude Code").
@@ -55,35 +55,17 @@ type tuiSpec struct {
 	SubmitConfirm *bool `json:"submit_confirm,omitempty"`
 }
 
-// printOnlyFlags are the flags of a print-mode start that an interactive one goes without (with their values).
-var printOnlyFlags = map[string]int{"-p": 0, "--print": 0, "--verbose": 0, "--include-partial-messages": 0,
-	"--input-format": 1, "--output-format": 1}
+// printOnlyFlags aliases the node-free TUI argument rule (W10-1d3).
+var printOnlyFlags = assistant.PrintOnlyFlags
 
 // withStartModes are a start's flags with the permission mode and effort it starts in, for a process that takes no
 // control request to set them: an interactive one, and the print-mode one its bridge may run instead.
 func withStartModes(args []string, mode, effort string) []string {
-	out := slices.Clone(args)
-	if mode != "" && mode != "default" && !slices.Contains(out, "--permission-mode") {
-		out = append(out, "--permission-mode", mode)
-	}
-	if effort != "" && effort != effortAuto && !slices.Contains(out, "--effort") {
-		out = append(out, "--effort", effort)
-	}
-	return out
+	return assistant.WithStartModes(args, mode, effort)
 }
 
 // tuiArgs are a print-mode start's flags as an interactive start's: without the print-only ones.
-func tuiArgs(args []string) []string {
-	out := make([]string, 0, len(args))
-	for i := 0; i < len(args); i++ {
-		if n, ok := printOnlyFlags[args[i]]; ok {
-			i += n
-			continue
-		}
-		out = append(out, args[i])
-	}
-	return out
-}
+func tuiArgs(args []string) []string { return assistant.TUIArgs(args) }
 
 // assistantTUICommand is the bridge's command for a conversation whose interactive start is tui and whose print-mode
 // start is print (both from assistantCLICommand), and the spec line to write first on its stdin.

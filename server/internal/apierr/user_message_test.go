@@ -47,6 +47,7 @@ func TestCallUserMessageCovers5xxAndModeRefusals(t *testing.T) {
 		{"internal", errors.New("unexpected crash"), http.StatusBadGateway, "apierr-apierr.computer_failed", "apierr-apierr.computer_failed_here"},
 		{"delivery_unknown", &rpc.Error{Code: "delivery_unknown", Message: "uncertain", Data: json.RawMessage(`{"delivered":"unknown"}`)}, http.StatusBadGateway, "apierr-apierr.computer_delivery_unknown", "apierr-apierr.computer_delivery_unknown_here"},
 		{"terminal_not_ready", &rpc.Error{Code: proto.CodeTerminalNotReady, Message: "not ready", Data: json.RawMessage(`{"delivered":"none","retryable":true}`)}, http.StatusServiceUnavailable, "apierr-apierr.computer_terminal_not_ready", "apierr-apierr.computer_terminal_not_ready_here"},
+		{"updating", nodeUpdating, http.StatusServiceUnavailable, "apierr-apierr.computer_updating", "apierr-apierr.computer_updating_here"},
 	}
 
 	for _, tc := range cases {
@@ -103,6 +104,36 @@ func TestCallUserMessageCovers5xxAndModeRefusals(t *testing.T) {
 					t.Fatalf("body = %v, want user_message=%q machine_name=Linux Box", body, wantUM)
 				}
 			})
+		}
+	}
+}
+
+// nodeUpdating is a read refused while Persona updates the computer, as the manager answers it (devices deploy_reads.go).
+var nodeUpdating = &rpc.Error{Code: proto.CodeNodeUpdating, Message: "the computer is being updated", Data: json.RawMessage(`{"delivered":"none","retryable":true}`)}
+
+// A read refused while the computer updates (#35788) is a temporary 503 the apps read again later, worded in the
+// request's language, never a 502 or a 409 as an unknown coded refusal would be.
+func TestCallSaysTheComputerIsUpdating(t *testing.T) {
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		rec := httptest.NewRecorder()
+		body := call(t, WithMachine(langWriter{rec, lang}, "Studio"), rec, nodeUpdating)
+		if rec.Code != http.StatusServiceUnavailable || body["code"] != proto.CodeNodeUpdating ||
+			body["retryable"] != true || body["delivered"] != "none" {
+			t.Fatalf("%s: status %d body %v, want 503 node_updating retryable, delivered none", lang, rec.Code, body)
+		}
+		if want := i18n.T(lang, "rpc-errors.updating"); body["error"] != want {
+			t.Fatalf("%s: error = %q, want %q", lang, body["error"], want)
+		}
+		if body["detail"] != nodeUpdating.Message {
+			t.Fatalf("%s: detail = %v, want the manager's words", lang, body["detail"])
+		}
+		replayed := map[string]any{}
+		if err := json.Unmarshal(LocalizeErrorJSON(i18n.En, rec.Body.Bytes()), &replayed); err != nil {
+			t.Fatal(err)
+		}
+		if replayed["error"] != i18n.T(i18n.En, "rpc-errors.updating") ||
+			replayed["user_message"] != i18n.T(i18n.En, "apierr-apierr.computer_updating", i18n.Args{"machine": "Studio"}) {
+			t.Fatalf("%s: re-localized into en: %v", lang, replayed)
 		}
 	}
 }

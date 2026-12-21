@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/decisionbrief"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
@@ -218,8 +219,9 @@ func (s *Service) raiseScheduledTodo(ctx context.Context, task schedule.Task, ru
 		} else if supervisor == "" {
 			supervisor = t.Origin
 		}
-		// Marked as the check's: the owner's answer goes to the supervisor, not the Agent at work (checkDecided).
-		if _, err := s.toolTaskReview(withScheduledCheck(ctx, task.ID), supervisor, args); err != nil {
+		// Marked as the check's: the owner's answer goes to the supervisor, not the Agent at work (checkDecided). A new
+		// no-progress streak is a new round, so its decision is raised even when it reads like the last one.
+		if _, err := s.toolTaskReview(withScheduledCheck(ctx, task.ID, progress.EscalationRun), supervisor, args); err != nil {
 			s.logf("task %s: no-progress decision: %v", task.ID, err)
 		} else {
 			progress.Escalated = true
@@ -261,8 +263,8 @@ func (s *Service) scheduleAskAfter(t Todo) time.Duration {
 // keeps the schedule's ID on the ask (acceptAsk.Check), so the owner's answer goes to the supervisor (checkDecided).
 type scheduledCheckKey struct{}
 
-func withScheduledCheck(ctx context.Context, schedule string) context.Context {
-	return context.WithValue(ctx, scheduledCheckKey{}, schedule)
+func withScheduledCheck(ctx context.Context, schedule, streak string) context.Context {
+	return context.WithValue(decisionbrief.WithRound(ctx, streak), scheduledCheckKey{}, schedule)
 }
 
 func scheduledCheckOf(ctx context.Context) string {

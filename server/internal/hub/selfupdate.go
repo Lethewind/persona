@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -223,11 +225,9 @@ func newUpdater(h *Hub) *updater {
 	if h.slot != nil {
 		u.exec = u.slotExec
 		h.slot.SetIdle(u.canHandoverIdle)
+		h.slot.SetReleaseCheck(func() bool { return h.verifyIdleRoster(true) })
 		u.handover = func(ctx context.Context, target string, build int64) error {
-			u.mu.Lock()
-			now := u.now
-			u.mu.Unlock()
-			if now {
+			if u.forceRequested() {
 				return h.slot.Switch(ctx, target, "", hubedge.KindUpdate, build)
 			}
 			return h.slot.SwitchIfIdle(ctx, target, "", hubedge.KindUpdate, build)
@@ -238,15 +238,15 @@ func newUpdater(h *Hub) *updater {
 	return u
 }
 
+func (u *updater) forceRequested() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.running && u.now
+}
+
 // canHandoverIdle answers the edge's last-moment idle recheck before releasing this slot for an update.
 func (u *updater) canHandoverIdle() bool {
-	u.mu.Lock()
-	now := u.running && u.now
-	u.mu.Unlock()
-	if now {
-		return true
-	}
-	return len(u.h.updateBusy()) == 0
+	return u.forceRequested() || len(u.h.updateBusy()) == 0
 }
 
 // slotExec is how a slot (the edge started it, hub_edge.go) runs the binary at path instead of exec'ing it: once it
@@ -351,6 +351,11 @@ func (u *updater) boot() (bool, error) {
 		return false, err
 	}
 	phase := status.Phase()
+	// Restore a watchdog-claimed pending.json.watch before the Committed branch: a power loss can leave the claim
+	// behind after Committed, and that branch needs pending.json to resume confirmation.
+	if err := update.Unclaim(update.PendingPath(u.dir)); err != nil {
+		u.h.logf("update: put back the watchdog's claim on the pending marker: %v", err)
+	}
 	if phase == installupgrade.Committed() {
 		if p, ok := committedHubCandidate(u.dir, status); ok && p.ToBuild == u.h.build.Number {
 			u.confirmed = false
@@ -373,9 +378,6 @@ func (u *updater) boot() (bool, error) {
 	default:
 		return false, installupgrade.ErrInstallState
 	}
-	if err := update.Unclaim(update.PendingPath(u.dir)); err != nil {
-		u.h.logf("update: put back the watchdog's claim on the pending marker: %v", err)
-	}
 	var p update.Pending
 	ok, err := update.Load(update.PendingPath(u.dir), &p)
 	if !status.Intent().Cutover().Empty() {
@@ -392,11 +394,9 @@ func (u *updater) boot() (bool, error) {
 			return true, u.rollback(p, su(u.h.userLang(), "reason_went_back"))
 		}
 		u.controlledBoot = &p
-	} else if phase == installupgrade.NoAttempt() && p.RecoveryReady && !p.ControlledReady && p.ControlledAttempt != "" && p.FromBuild == u.h.build.Number && err == nil {
-		// The installer reserved pending.json but stopped before publishing the intent. No program was replaced.
-		_ = os.Remove(update.PendingPath(u.dir))
-		update.ClearDevelopmentAdoption(u.dir, p)
-		return false, nil
+	} else if handled, reconcileErr := installupgrade.ReconcileNoAttemptPending(status, u.dir, p, err, u.h.build.Number); handled {
+		// Retired pre-commit rollback (strict evidence) or the historical unpublished reserve.
+		return false, reconcileErr
 	}
 	if phase != installupgrade.NoAttempt() || p.ControlledAttempt != "" {
 		if err != nil || !ok || !matchesAttempt(status, p) || p.ToBuild != u.h.build.Number {
@@ -461,6 +461,12 @@ func (u *updater) boot() (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// BootRecoveryForTest runs the real startup recovery against a disposable update home; subpackage tests cannot
+// reach the unexported boot and updater. Production startup uses the same method.
+func BootRecoveryForTest(dir string, build int64) (bool, error) {
+	return (&updater{h: &Hub{build: update.Build{Number: build}, logger: log.New(io.Discard, "", 0)}, dir: dir}).boot()
 }
 
 func (u *updater) recoverInterruptedInstall(p update.Pending) (bool, error) {
@@ -618,7 +624,7 @@ func (u *updater) recordRolledBack(ctx context.Context) {
 		return
 	}
 	if err := u.record(ctx, updateRecord{FromVersion: rb.FromVersion, ToVersion: rb.ToVersion, ToBuild: rb.ToBuild, Started: rb.Started,
-		Ended: rb.At, Result: "rolled_back", Reason: rb.Reason, Auto: rb.Auto, Source: pendingSource(update.Pending{Development: rb.Development}), Commit: pendingCommit(update.Pending{Development: rb.Development}), Backup: rb.Backup}); err != nil {
+		Ended: rb.At, Result: "rolled_back", Reason: rb.Reason, Auto: rb.Auto, Source: update.Pending{Development: rb.Development}.HistorySource(), Commit: update.Pending{Development: rb.Development}.HistoryCommit(), Backup: rb.Backup}); err != nil {
 		return // Keep the marker until the history and bad-build list have been saved.
 	}
 	l := u.h.userLang()
@@ -745,7 +751,7 @@ func (u *updater) finishConfirmation(ctx context.Context, p update.Pending) {
 		u.h.logf("update: Hub confirmed, computer packages retained for recovery: %v", nodeErr)
 	}
 	err := u.record(ctx, updateRecord{FromVersion: p.FromVersion, ToVersion: p.ToVersion, ToBuild: p.ToBuild, Started: p.Started,
-		Ended: time.Now(), Result: "updated", Reason: why, Auto: p.Auto, Source: pendingSource(p), Commit: pendingCommit(p), Backup: p.Backup})
+		Ended: time.Now(), Result: "updated", Reason: why, Auto: p.Auto, Source: p.HistorySource(), Commit: p.HistoryCommit(), Backup: p.Backup})
 	if err != nil && (p.Development != nil || p.ControlledAttempt != "") {
 		u.h.logf("update: confirmation cleanup retained: %v", err)
 		return
@@ -897,7 +903,7 @@ func (u *updater) settleFailedRollback(ctx context.Context, p update.Pending, re
 	_ = u.record(ctx, updateRecord{
 		FromVersion: p.FromVersion, ToVersion: p.ToVersion, ToBuild: p.ToBuild,
 		Started: p.Started, Ended: time.Now(), Result: "failed", Reason: msg,
-		Auto: p.Auto, Source: pendingSource(p), Commit: pendingCommit(p), Backup: p.Backup,
+		Auto: p.Auto, Source: p.HistorySource(), Commit: p.HistoryCommit(), Backup: p.Backup,
 	})
 	u.mu.Lock()
 	u.confirmed = true

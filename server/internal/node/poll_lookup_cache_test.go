@@ -168,7 +168,7 @@ func TestAgyMetaCacheRechecksDirectoryReadPermissions(t *testing.T) {
 				t.Fatal(err)
 			}
 			files := probeAgyMetaFiles(dir, agyTestID, agyTranscriptPath)
-			if !cached.reusable(files.path, files.file, now) {
+			if !cached.reusable(files.Path(), files.File(), now) {
 				t.Fatal("the export must remain stat-able and match the cached file")
 			}
 			if _, ok := read(); ok {
@@ -230,11 +230,11 @@ func TestAgyMetaCacheRevalidatesDirectoryChangeTime(t *testing.T) {
 		return !fileChangeTime(info).Equal(fileChangeTime(original))
 	})
 	files := probeAgyMetaFiles(dir, agyTestID, agyTranscriptPath)
-	if !before.reusable(files.path, files.file, now) {
+	if !before.reusable(files.Path(), files.File(), now) {
 		t.Fatal("the export's file stamp changed")
 	}
 	after := read()
-	if after == before || !fileChangeTime(after.dirs[1]).Equal(fileChangeTime(files.dirs[1])) {
+	if after == before || !fileChangeTime(after.dirs[1]).Equal(fileChangeTime(files.Dirs()[1])) {
 		t.Fatal("the cache entry was not replaced with the new directory stamp")
 	}
 	if read() != after {
@@ -259,14 +259,14 @@ func TestAgyMetaProbeReportsMissingConversation(t *testing.T) {
 			if err := os.RemoveAll(path); err != nil {
 				t.Fatal(err)
 			}
-			if files := probeAgyMetaFiles(dir, agyTestID, agyTranscriptPath); !files.conversationMissing {
+			if files := probeAgyMetaFiles(dir, agyTestID, agyTranscriptPath); !files.ConversationMissing() {
 				t.Fatal("the probe did not report the missing conversation")
 			}
 			if _, ok := n.agyTranscriptMetaIn(dir, agyTestID, now, agyTranscriptPath); ok || n.cachedAgyMeta(key) != nil {
 				t.Fatal("a missing conversation is still readable or cached")
 			}
 			agyTestWrite(t, path, "")
-			if files := probeAgyMetaFiles(dir, agyTestID, agyTranscriptPath); files.conversationMissing || files.file != nil {
+			if files := probeAgyMetaFiles(dir, agyTestID, agyTranscriptPath); files.ConversationMissing() || files.File() != nil {
 				t.Fatal("the probe did not defer a non-directory to the rooted lookup")
 			}
 		})

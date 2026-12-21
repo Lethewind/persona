@@ -42,9 +42,12 @@
     { "name": "hover_deck_approved_toast", "value": "已发送允许" },
     { "name": "hover_deck_denied_toast", "value": "已拒绝操作" },
     { "name": "hover_deck_deny_confirm_title", "value": "拒绝此智能体操作？" },
+    { "name": "hover_deck_live_call", "value": "通话中 · {elapsed}" },
     { "name": "hover_deck_live_caught_up", "value": "全部智能体空闲" },
+    { "name": "hover_deck_live_recording", "value": "录制中 · {title}" },
     { "name": "hover_deck_live_waiting", "value": "{count} 项待审批" },
     { "name": "hover_deck_live_working", "value": "{count} 个运行中" },
+    { "name": "hover_deck_queue_more", "value": "+{count} 项待处理" },
     { "name": "hover_deck_quick_approve", "value": "允许" },
     { "name": "hover_deck_quick_deny", "value": "拒绝" },
     { "name": "hover_deck_quick_jump", "value": "跳转" },
@@ -91,6 +94,8 @@
     { "name": "workstation_shortcuts_cat_panes", "value": "分栏与焦点" },
     { "name": "workstation_shortcuts_cat_workbench", "value": "代码与工作台" },
     { "name": "workstation_shortcuts_subtitle", "value": "外接键盘与多栏工作站快捷键" },
+    { "name": "workstation_shortcuts_filter_placeholder", "value": "筛选快捷键" },
+    { "name": "workstation_shortcuts_filter_empty", "value": "没有匹配的快捷键" },
     { "name": "workstation_shortcuts_title", "value": "键盘快捷键" },
     { "name": "workstation_splitter_label", "value": "拖动调整工作台宽度" }
   ]

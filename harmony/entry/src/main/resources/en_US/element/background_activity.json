@@ -95,6 +95,54 @@
     {
       "name": "activity_list_separator",
       "value": ", "
+    },
+    {
+      "name": "bg_unified_summary",
+      "value": "{count} background activities"
+    },
+    {
+      "name": "bg_cat_supervision",
+      "value": "Supervision"
+    },
+    {
+      "name": "bg_cat_conversation",
+      "value": "Cross-chat relay"
+    },
+    {
+      "name": "bg_cat_patrol",
+      "value": "Patrol check"
+    },
+    {
+      "name": "bg_cat_scheduled_task",
+      "value": "Scheduled task"
+    },
+    {
+      "name": "bg_cat_internal_review",
+      "value": "Internal review"
+    },
+    {
+      "name": "bg_cat_settled_approval",
+      "value": "Resolved approval"
+    },
+    {
+      "name": "bg_cat_extension",
+      "value": "Extension"
+    },
+    {
+      "name": "bg_cat_notice",
+      "value": "Notice"
+    },
+    {
+      "name": "bg_cat_auto_forward",
+      "value": "Auto-forward"
+    },
+    {
+      "name": "bg_cat_auto_routed",
+      "value": "Auto-routed"
+    },
+    {
+      "name": "bg_cat_auto_section",
+      "value": "Auto-section"
     }
   ]
 }

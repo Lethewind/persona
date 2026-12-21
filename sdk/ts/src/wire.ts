@@ -1086,6 +1086,13 @@ export interface MemorySourceItem {
   id: string;
   /** What settings call the source (My memory). Not only spaces, no control characters. */
   name: string;
+  /**
+   * Optional memory methods this contribution implements in addition to the always-available memory.entries call.
+   * Known values are tension_brief and ledger_feedback. A missing or empty list means entries only. Unknown
+   * well-formed names are ignored by this hub for forward compatibility, never treated as permission to send data to
+   * an implementation that did not declare the method.
+   */
+  methods?: string[];
 }
 
 /**
@@ -1633,6 +1640,12 @@ export interface MCPToolItem {
    * one under extension dev. Without it only the assistant's conversations get it.
    */
   agents?: boolean;
+  /**
+   * What the tool returns is third-party content (messages, transcripts, feeds, web pages). Read and mixed tools
+   * only. After a call returns, the hub marks the calling turn as an external-data turn: until the owner speaks again
+   * or the turn ends, no write in it is approved without the owner, even under autonomous policy.
+   */
+  external_data?: boolean;
 }
 
 /**
@@ -2076,8 +2089,41 @@ export const ERROR_CODES = ["not_initialized", "unknown_method", "wrong_protocol
 /**
  * Methods of the base; every other method is <namespace>.<method>, the namespace an extension point's.
  */
-export type Method = "initialize" | "ping" | "manifest" | (string & {});
-export const METHODS = ["initialize", "ping", "manifest"] as const;
+export type Method = "initialize" | "ping" | "manifest" | "drain" | (string & {});
+export const METHODS = ["initialize", "ping", "manifest", "drain"] as const;
+
+export type DrainAction = "drain" | "resume" | "status";
+export const DRAIN_ACTIONS: readonly DrainAction[] = ["drain", "resume", "status"];
+
+/** A DrainAction this app does not know, kept as it came. */
+export interface UnknownDrainAction {
+  unknown: string;
+}
+
+/** A raw DrainAction: one this app knows, or UnknownDrainAction with the raw value. */
+export function parseDrainAction(raw: string): DrainAction | UnknownDrainAction {
+  const known = DRAIN_ACTIONS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownDrainAction = { unknown: raw };
+  return unknown;
+}
+
+export interface DrainParams {
+  action: DrainAction;
+  timeout_ms?: number;
+  reason?: string;
+}
+
+export interface DrainResult {
+  drained: boolean;
+  resumed?: boolean;
+  safe_to_cutover: boolean;
+  committing?: boolean;
+  estimated_drain_ms?: number;
+  detail?: string;
+}
 
 export type AuthState = "signed_out" | "pending" | "signed_in" | "expired" | "error" | (string & {});
 export const AUTH_STATES = ["signed_out", "pending", "signed_in", "expired", "error"] as const;
@@ -2196,8 +2242,8 @@ export interface SettingsCheckResult {
 export type HubRole = "center" | "member" | (string & {});
 export const HUB_ROLES = ["center", "member"] as const;
 
-export type HubCapability = "inbox_group" | "inbox_group_state" | "tool_images" | "tool_views" | "release_entities" | "memory_applicability" | "memory_applicability_reincluded" | "assistant_session_places" | "style_cards" | "appointments" | "model_candidate_effort" | "appointment_calls" | "model_cache_system" | (string & {});
-export const HUB_CAPABILITIES = ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system"] as const;
+export type HubCapability = "inbox_group" | "inbox_group_state" | "tool_images" | "tool_views" | "release_entities" | "memory_applicability" | "memory_applicability_reincluded" | "assistant_session_places" | "style_cards" | "appointments" | "model_candidate_effort" | "appointment_calls" | "model_cache_system" | "extension_drain" | (string & {});
+export const HUB_CAPABILITIES = ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system", "extension_drain"] as const;
 
 /**
  * What the hub sends first. The extension is under extension; hubs before the rename (#1844) send it as plugin, newer
@@ -7947,6 +7993,8 @@ export interface ConnectorMessageReaction {
   key: string;
   label?: string;
   count?: number;
+  /** Whether the owner placed this reaction, even when operator details are omitted or truncated. */
+  mine?: boolean;
   operators?: ConnectorReactionOperator[];
 }
 
@@ -8173,6 +8221,8 @@ export interface ConnectorKBItem {
   importance?: string;
   relevance?: number;
   tags?: string[];
+  /** Add-only sensitive-information categories attached by policy inspection, kept apart from tags. */
+  sensitive_categories?: string[];
   locked?: boolean;
   tagged_at?: string;
   pinned?: string;
@@ -8929,19 +8979,34 @@ export interface KBHandle {
 }
 
 /**
- * kb.list: one kind's entities, ranked; pages are not a snapshot (deduplicate, read again when needed).
+ * kb.list: one kind's entities, ranked; pages are not a snapshot (deduplicate, read again when needed). With
+ * bodyless_only, kind may be empty for docs and meetings or name docs, meetings or events; untitled link-only stubs
+ * are included, sensitive entries hidden from the caller are omitted before paging, and limit defaults to 500 and may
+ * be at most 2000. bodyless_only cannot be combined with body_state, tag or since; exclude_source is valid only with
+ * bodyless_only.
  */
 export interface KBListParams {
-  kind: KBKind;
+  kind?: KBKind;
   /** Match any listed body state before pagination. An empty list allows all states. */
   body_state?: string[];
   include_untitled?: boolean;
   tag?: string;
-  /** 0 is 30. */
+  /** 0 is 30, or 500 with bodyless_only. Ordinary lists reject more than 200; bodyless_only allows up to 2000. */
   limit?: number;
   offset?: number;
   /** An RFC 3339 time: only entities updated at or after it (a chat: its last message). */
   since?: string;
+  /** Return only URL-bearing items with no stored body content or body hash. */
+  bodyless_only?: boolean;
+  /**
+   * Both list modes include entries whose updated (event or update time) or seen (first discovery in the KB) is at or
+   * after this RFC 3339 time. Repeated links and edits that leave both times unchanged cannot move an entry past a
+   * newer cutoff. Periodically page through the full list with time filters omitted to reconcile current state. Empty
+   * disables this filter.
+   */
+  observed_since?: string;
+  /** With bodyless_only, an optional connector/source id to skip. */
+  exclude_source?: string;
 }
 
 export interface KBListResult {
@@ -8951,6 +9016,8 @@ export interface KBListResult {
   total: number;
   /** Where the next page starts; none at the end. */
   next_offset?: number;
+  /** True when this answer is a bodyless_only request; absent from older hubs and ordinary lists. */
+  bodyless_only?: boolean;
 }
 
 export interface KBEntry {
@@ -8964,6 +9031,8 @@ export interface KBEntry {
   relevance: number;
   tags?: string[];
   updated: string;
+  /** When the KB first stored this item. Later sightings preserve this time. Omitted when unknown. */
+  seen?: string;
   body_state?: string;
   body_bytes?: number;
   body_fetched_at?: string;
@@ -9031,17 +9100,29 @@ export interface KBRecentResult {
 }
 
 /**
- * kb.get: one entity, with its most recent messages (recent_chars, none is 12000; 0 leaves them out). Live agents are
- * not in it.
+ * kb.get: ordered document batches by ids with optional bodies, or one entity, with its most recent messages
+ * (recent_chars, none is 12000; 0 leaves them out). Live agents are not in it.
  */
-export interface KBGetParams {
+export type KBGetParams = {
   kind: KBKind;
-  id: string;
+  include_body?: boolean;
   recent_chars?: number;
-}
+} & (
+  | { id: string; ids?: never }
+  | { id?: never; ids: KBDocID[] }
+);
 
 export interface KBGetResult {
   detail: KBDetail;
+  documents?: KBGetDocument[];
+}
+
+export interface KBGetDocument {
+  id: KBDocID;
+  status: string;
+  title?: string;
+  revision?: number;
+  body?: string;
 }
 
 export interface KBDetail {
@@ -10011,6 +10092,7 @@ export interface KBRegenerateRecapResult {
  * recording_days, its minutes until minutes_days.
  */
 export interface KBPutRecordingParams {
+  idempotency_key?: string;
   /** A UUID the extension picks; one derived from its own source id makes a retry land on the same recording. */
   id: KBRecordingID;
   title?: string;
@@ -10040,7 +10122,7 @@ export interface KBRecordingMinutes {
   where?: string;
   attendees?: string[];
   points?: KBMinutesPoint[];
-  decisions?: KBMinutesItem[];
+  decisions?: KBMinutesPoint[];
   actions?: KBMinutesAction[];
   open?: KBMinutesItem[];
   /** An i18n code: what the minutes are written in. */
@@ -10050,7 +10132,7 @@ export interface KBRecordingMinutes {
 }
 
 /**
- * A decision or an open question of the minutes.
+ * An open question of the minutes.
  */
 export interface KBMinutesItem {
   text: string;
@@ -10062,7 +10144,7 @@ export interface KBMinutesItem {
 }
 
 /**
- * A point discussed; who only when the source names the person.
+ * A point or decision. Include who only when the source names the person.
  */
 export interface KBMinutesPoint {
   text: string;
@@ -13353,6 +13435,426 @@ export interface MemoryWhen {
   /** The window's start at day, month or year precision; left out when the entry has no stated start. */
   start?: string;
   end?: MemoryWhenEnd;
+}
+
+/**
+ * An opaque conversation or session coordinate for a brief request; never parsed by the extension protocol.
+ */
+export type MemoryBriefSessionID = string & { readonly __brand: "MemoryBriefSessionID" };
+/** A MemoryBriefSessionID from its raw string. */
+export function memoryBriefSessionID(raw: string): MemoryBriefSessionID {
+  return raw as MemoryBriefSessionID;
+}
+
+/**
+ * An opaque trace identifier used to correlate a brief response with platform-side diagnostics.
+ */
+export type MemoryTraceID = string & { readonly __brand: "MemoryTraceID" };
+/** A MemoryTraceID from its raw string. */
+export function memoryTraceID(raw: string): MemoryTraceID {
+  return raw as MemoryTraceID;
+}
+
+/**
+ * An opaque historical frame identifier.
+ */
+export type MemoryFrameID = string & { readonly __brand: "MemoryFrameID" };
+/** A MemoryFrameID from its raw string. */
+export function memoryFrameID(raw: string): MemoryFrameID {
+  return raw as MemoryFrameID;
+}
+
+/**
+ * An opaque position identifier inside a conflict pair.
+ */
+export type MemoryPositionID = string & { readonly __brand: "MemoryPositionID" };
+/** A MemoryPositionID from its raw string. */
+export function memoryPositionID(raw: string): MemoryPositionID {
+  return raw as MemoryPositionID;
+}
+
+/**
+ * An opaque paired-ruler identifier.
+ */
+export type MemoryRulerID = string & { readonly __brand: "MemoryRulerID" };
+/** A MemoryRulerID from its raw string. */
+export function memoryRulerID(raw: string): MemoryRulerID {
+  return raw as MemoryRulerID;
+}
+
+/**
+ * A stable feedback batch identifier. Retries of the same batch reuse it.
+ */
+export type MemoryBatchID = string & { readonly __brand: "MemoryBatchID" };
+/** A MemoryBatchID from its raw string. */
+export function memoryBatchID(raw: string): MemoryBatchID {
+  return raw as MemoryBatchID;
+}
+
+/**
+ * An opaque target of an explicit supersede event.
+ */
+export type MemoryLedgerTargetID = string & { readonly __brand: "MemoryLedgerTargetID" };
+/** A MemoryLedgerTargetID from its raw string. */
+export function memoryLedgerTargetID(raw: string): MemoryLedgerTargetID {
+  return raw as MemoryLedgerTargetID;
+}
+
+/**
+ * Why the platform asked for a tension brief. The platform's trigger may be approximate.
+ */
+export type MemoryTensionTrigger = "topic_open" | "topic_shift" | "fork_reopen";
+export const MEMORY_TENSION_TRIGGERS: readonly MemoryTensionTrigger[] = ["topic_open", "topic_shift", "fork_reopen"];
+
+/** A MemoryTensionTrigger this app does not know, kept as it came. */
+export interface UnknownMemoryTensionTrigger {
+  unknown: string;
+}
+
+/** A raw MemoryTensionTrigger: one this app knows, or UnknownMemoryTensionTrigger with the raw value. */
+export function parseMemoryTensionTrigger(raw: string): MemoryTensionTrigger | UnknownMemoryTensionTrigger {
+  const known = MEMORY_TENSION_TRIGGERS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryTensionTrigger = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The domain of the current fork.
+ */
+export type MemoryBriefDomain = "work" | "life" | "health" | "general";
+export const MEMORY_BRIEF_DOMAINS: readonly MemoryBriefDomain[] = ["work", "life", "health", "general"];
+
+/** A MemoryBriefDomain this app does not know, kept as it came. */
+export interface UnknownMemoryBriefDomain {
+  unknown: string;
+}
+
+/** A raw MemoryBriefDomain: one this app knows, or UnknownMemoryBriefDomain with the raw value. */
+export function parseMemoryBriefDomain(raw: string): MemoryBriefDomain | UnknownMemoryBriefDomain {
+  const known = MEMORY_BRIEF_DOMAINS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryBriefDomain = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * A platform-supplied body state for one evidence reference.
+ */
+export type MemoryKnownBodyState = "complete" | "pending_sync" | "truncated" | "denied_permission" | "restricted_l4" | "unsupported_type" | "no_minutes" | "not_found" | "too_large";
+export const MEMORY_KNOWN_BODY_STATES: readonly MemoryKnownBodyState[] = ["complete", "pending_sync", "truncated", "denied_permission", "restricted_l4", "unsupported_type", "no_minutes", "not_found", "too_large"];
+
+/** A MemoryKnownBodyState this app does not know, kept as it came. */
+export interface UnknownMemoryKnownBodyState {
+  unknown: string;
+}
+
+/** A raw MemoryKnownBodyState: one this app knows, or UnknownMemoryKnownBodyState with the raw value. */
+export function parseMemoryKnownBodyState(raw: string): MemoryKnownBodyState | UnknownMemoryKnownBodyState {
+  const known = MEMORY_KNOWN_BODY_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryKnownBodyState = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The program's brief status. An unknown future value is retained on the wire and treated as unavailable by
+ * consumers, not as a valid analogy.
+ */
+export type MemoryTensionBriefStatus = "ok" | "no_analogy" | "shadow_empty" | "degraded";
+export const MEMORY_TENSION_BRIEF_STATUSES: readonly MemoryTensionBriefStatus[] = ["ok", "no_analogy", "shadow_empty", "degraded"];
+
+/** A MemoryTensionBriefStatus this app does not know, kept as it came. */
+export interface UnknownMemoryTensionBriefStatus {
+  unknown: string;
+}
+
+/** A raw MemoryTensionBriefStatus: one this app knows, or UnknownMemoryTensionBriefStatus with the raw value. */
+export function parseMemoryTensionBriefStatus(raw: string): MemoryTensionBriefStatus | UnknownMemoryTensionBriefStatus {
+  const known = MEMORY_TENSION_BRIEF_STATUSES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryTensionBriefStatus = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The kind of one delayed ledger event.
+ */
+export type MemoryFeedbackEventType = "confirmed_decision" | "explicit_supersede" | "negative_transfer";
+export const MEMORY_FEEDBACK_EVENT_TYPES: readonly MemoryFeedbackEventType[] = ["confirmed_decision", "explicit_supersede", "negative_transfer"];
+
+/** A MemoryFeedbackEventType this app does not know, kept as it came. */
+export interface UnknownMemoryFeedbackEventType {
+  unknown: string;
+}
+
+/** A raw MemoryFeedbackEventType: one this app knows, or UnknownMemoryFeedbackEventType with the raw value. */
+export function parseMemoryFeedbackEventType(raw: string): MemoryFeedbackEventType | UnknownMemoryFeedbackEventType {
+  const known = MEMORY_FEEDBACK_EVENT_TYPES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryFeedbackEventType = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The actor role asserted by the platform. Only internally derived, hub-verified provenance is meaningful.
+ */
+export type MemoryFeedbackActorRole = "owner" | "assistant" | "system";
+export const MEMORY_FEEDBACK_ACTOR_ROLES: readonly MemoryFeedbackActorRole[] = ["owner", "assistant", "system"];
+
+/** A MemoryFeedbackActorRole this app does not know, kept as it came. */
+export interface UnknownMemoryFeedbackActorRole {
+  unknown: string;
+}
+
+/** A raw MemoryFeedbackActorRole: one this app knows, or UnknownMemoryFeedbackActorRole with the raw value. */
+export function parseMemoryFeedbackActorRole(raw: string): MemoryFeedbackActorRole | UnknownMemoryFeedbackActorRole {
+  const known = MEMORY_FEEDBACK_ACTOR_ROLES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryFeedbackActorRole = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The turn origin asserted by the platform.
+ */
+export type MemoryFeedbackOriginType = "direct_user_turn" | "assistant_summary" | "auto_compact";
+export const MEMORY_FEEDBACK_ORIGIN_TYPES: readonly MemoryFeedbackOriginType[] = ["direct_user_turn", "assistant_summary", "auto_compact"];
+
+/** A MemoryFeedbackOriginType this app does not know, kept as it came. */
+export interface UnknownMemoryFeedbackOriginType {
+  unknown: string;
+}
+
+/** A raw MemoryFeedbackOriginType: one this app knows, or UnknownMemoryFeedbackOriginType with the raw value. */
+export function parseMemoryFeedbackOriginType(raw: string): MemoryFeedbackOriginType | UnknownMemoryFeedbackOriginType {
+  const known = MEMORY_FEEDBACK_ORIGIN_TYPES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryFeedbackOriginType = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The delayed delivery trigger.
+ */
+export type MemoryFeedbackTrigger = "topic_close" | "pre_compact" | "explicit_confirm";
+export const MEMORY_FEEDBACK_TRIGGERS: readonly MemoryFeedbackTrigger[] = ["topic_close", "pre_compact", "explicit_confirm"];
+
+/** A MemoryFeedbackTrigger this app does not know, kept as it came. */
+export interface UnknownMemoryFeedbackTrigger {
+  unknown: string;
+}
+
+/** A raw MemoryFeedbackTrigger: one this app knows, or UnknownMemoryFeedbackTrigger with the raw value. */
+export function parseMemoryFeedbackTrigger(raw: string): MemoryFeedbackTrigger | UnknownMemoryFeedbackTrigger {
+  const known = MEMORY_FEEDBACK_TRIGGERS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMemoryFeedbackTrigger = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * A body-state snapshot the platform supplies for an evidence reference.
+ */
+export interface MemoryKnownEvidenceState {
+  ref: string;
+  body_state: MemoryKnownBodyState;
+  stale_fetched_at?: string;
+}
+
+/**
+ * memory.tension_brief: a read-only request for carefully gated historical analogies relevant to one current fork.
+ * The contribution id comes from the manifest item, not from caller-selected text. Unknown optional fields are
+ * ignored for forward compatibility.
+ */
+export interface MemoryTensionBriefParams {
+  /** The memory_sources item's id. */
+  contribution: string;
+  session_id?: MemoryBriefSessionID;
+  trigger?: MemoryTensionTrigger;
+  domain: MemoryBriefDomain;
+  space?: string;
+  is_owner_private_space?: boolean;
+  projects?: string[];
+  /** The current question or fork, not an entire conversation transcript. */
+  current_fork: string;
+  tension_poles?: string[];
+  hard_constraints?: string[];
+  known_evidence_states?: MemoryKnownEvidenceState[];
+  exclude_frame_ids?: MemoryFrameID[];
+  /**
+   * The program's serialized answer budget. The platform checks the final response bytes and does not promise which
+   * fields are trimmed first.
+   */
+  max_bytes?: number;
+  /** The program-side work budget in milliseconds. */
+  budget_ms?: number;
+}
+
+export interface MemoryConflictPair {
+  position_a_id: MemoryPositionID;
+  position_b_id: MemoryPositionID;
+  claim_a: string;
+  condition_a?: string;
+  at_a?: string;
+  claim_b: string;
+  condition_b?: string;
+  at_b?: string;
+  can_ask_user: boolean;
+}
+
+export interface MemoryEvidenceGap {
+  ref: string;
+  body_state: MemoryKnownBodyState;
+  note?: string;
+}
+
+/**
+ * A derived ruler that may only be shown together with its gated analogy.
+ */
+export interface MemoryPairedRuler {
+  ruler_id: MemoryRulerID;
+  principle: string;
+  failure_boundary: string;
+}
+
+export interface MemoryTensionBriefAnalogy {
+  frame_id: MemoryFrameID;
+  origin_domain: string;
+  life_personal_only?: boolean;
+  origin_space?: string;
+  /** Unknown, held or regretted; consumers treat unknown future values conservatively. */
+  outcome: string;
+  shared_structure: string;
+  /** Required non-empty warning about how the analogy may misapply. */
+  mismatch_risk: string;
+  do_not_transfer_if: string;
+  /**
+   * Opaque generic source handles. At most three values, each at most 128 UTF-8 bytes. The platform parses and
+   * rechecks authorization later; no prefix is assumed here.
+   */
+  source_refs: string[];
+  paired_ruler?: MemoryPairedRuler;
+}
+
+/**
+ * A bounded tension brief. mode includes off and may carry unknown future values; consumers must degrade an unknown
+ * mode to no visible analogy. The platform checks the final serialized size against max_bytes rather than relying on
+ * a particular trim order.
+ */
+export interface MemoryTensionBriefResult {
+  schema_version: string;
+  /**
+   * Known values include off, shadow and on. Unknown values are forward-compatible and produce no visible analogy.
+   */
+  mode: string;
+  status: MemoryTensionBriefStatus;
+  no_analogy_reason?: string;
+  trace_id: MemoryTraceID;
+  bytes: number;
+  fork: string;
+  conflict_pairs?: MemoryConflictPair[];
+  open_slots?: string[];
+  evidence_gaps?: MemoryEvidenceGap[];
+  analogies: MemoryTensionBriefAnalogy[];
+  warnings?: string[];
+}
+
+export interface MemoryFeedbackAuth {
+  actor_role: MemoryFeedbackActorRole;
+  origin_type: MemoryFeedbackOriginType;
+  hub_verified: boolean;
+}
+
+export interface MemoryConfirmedDecision {
+  topic: string;
+  proposition: string;
+  condition?: string;
+  /** hard_decision or conditional. */
+  commitment: string;
+  speech_act?: string;
+}
+
+export interface MemoryExplicitSupersede {
+  target_id: MemoryLedgerTargetID;
+  basis: string;
+  side_by_side_shown?: boolean;
+  new_proposition: string;
+  new_condition?: string;
+}
+
+export interface MemoryNegativeTransfer {
+  frame_id: MemoryFrameID;
+  target_tension: string;
+  reason: string;
+  break_condition?: string;
+  trace_id?: MemoryTraceID;
+}
+
+export interface MemoryLedgerFeedbackEvent {
+  idempotency_key: string;
+  event_type: MemoryFeedbackEventType;
+  domain: string;
+  origin_space?: string;
+  projects?: string[];
+  /** RFC 3339 timestamp. */
+  recorded_at: string;
+  source_ref?: string;
+  owner_quote?: string;
+  primed_by_frame_id?: MemoryFrameID;
+  confirmed_decision?: MemoryConfirmedDecision;
+  explicit_supersede?: MemoryExplicitSupersede;
+  negative_transfer?: MemoryNegativeTransfer;
+}
+
+/**
+ * memory.ledger_feedback: a delayed batch of ledger events. The contribution and session coordinates are filled by
+ * the platform. Retries reuse the same batch and idempotency keys.
+ */
+export interface MemoryLedgerFeedbackParams {
+  contribution: string;
+  batch_id: MemoryBatchID;
+  session_id: MemoryBriefSessionID;
+  trigger: MemoryFeedbackTrigger;
+  /** RFC 3339 timestamp. */
+  emitted_at: string;
+  auth: MemoryFeedbackAuth;
+  events: MemoryLedgerFeedbackEvent[];
+}
+
+export interface MemoryFeedbackRejection {
+  idempotency_key: string;
+  code: string;
+  detail?: string;
+}
+
+/**
+ * A deterministic per-batch receipt. mode may be off or a future value; consumers treat unknown modes as not applied.
+ * applied_to_live is authoritative for whether live memory changed.
+ */
+export interface MemoryLedgerFeedbackResult {
+  batch_id: MemoryBatchID;
+  mode: string;
+  applied_to_live: boolean;
+  accepted: number;
+  deduped: number;
+  rejected?: MemoryFeedbackRejection[];
 }
 
 /**

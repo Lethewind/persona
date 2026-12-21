@@ -451,7 +451,7 @@ final class Dictation {
         guard let config = model.assistantConfig,
               HubDictationWire.available(mode: config.dictationTranscriptionMode, ready: config.dictationTranscriptionReady),
               let api = model.api else { return nil }
-        return HubVoiceSocket(request: HubDictationEndpoint.request(api), session: api.session)
+        return HubVoiceSocket(request: HubDictationEndpoint.request(api), api: api)
     }
 
     /// A recognizer for the language the owner speaks (`DictationLanguage`): their choice, else the language of `hints`

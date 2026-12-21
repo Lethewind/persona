@@ -55,7 +55,8 @@ vi.mock("../../lib/extension-slots", () => ({ useInboxItemPlace: () => undefined
 vi.mock("../../lib/translate", () => ({ useTranslatePrefs: () => ({ enabled: false }), hubTranslation: () => undefined, translatesChat: () => false, translatesMail: () => false, languageName: () => "" }));
 
 import type { InboxItem } from "../../lib/inbox";
-import { getInbox, itemKey, replaceItem, resetInboxForTests, useInbox } from "../../lib/inbox";
+import { itemKey, resetInboxForTests, useInbox } from "../../lib/inbox";
+import { getInbox, replaceItem } from "../../lib/inbox-more";
 import { when, whenExact } from "../../lib/format";
 import { inboxReturnTo } from "../../lib/inbox-nav";
 import { sourceLine } from "../../lib/inbox-page";

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { assistantEntries } from "./assistant-entries";
-import { reviewBadge, reviewState } from "./supervision";
+import { reviewState } from "./supervision";
+import { reviewBadge } from "./supervision-more";
 import { todoChipState } from "./task-row-status";
 import { countsAsOpen, triage } from "./todo-triage";
 import { shownStatus, todoStatus, todoStatusLabel, type Todo } from "./todos";

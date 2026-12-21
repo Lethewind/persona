@@ -1,4 +1,4 @@
-//go:build orcalive
+//go:build orcalive && (!node_shard || node_host)
 
 package node
 

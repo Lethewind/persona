@@ -24,7 +24,7 @@ func SweepStaleAgyMCPAliasDirsFor(enabled bool, agyDataRoot string, logf func(st
 
 // SweepStaleAgyMCPAliasDirs removes stale hashed Persona MCP server schema directories
 // (persona_<8hex> and persona_a2a_<8hex>) accumulated under Antigravity's mcp/ directory.
-// Canonical server directories (persona, persona_a2a, persona-desktop), non-Persona servers,
+// Canonical server directories (persona, persona_a2a, persona-desktop, persona-agy), non-Persona servers,
 // symlinks, directories containing symlinks, and recently touched directories are left intact.
 func SweepStaleAgyMCPAliasDirs(mcpRoot string, maxAge time.Duration, now time.Time, logf func(string, ...any)) int {
 	if mcpRoot == "" {

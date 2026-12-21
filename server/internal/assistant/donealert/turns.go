@@ -1,6 +1,11 @@
 package donealert
 
 import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -166,4 +171,190 @@ func (t *Turns) Settle(key string, gen int, sess proto.Session, seen, muted, ass
 func CompletionChild(sess proto.Session) bool {
 	return sess.IsSubagent || sess.ParentSessionID != "" || sess.ParentThreadID != "" ||
 		(sess.RootSessionID != "" && sess.RootSessionID != sess.SessionID)
+}
+
+const (
+	turnsHandoverMaxEntries = 2048
+	turnsHandoverMaxAge     = 24 * time.Hour
+)
+
+type turnHandoverRecord struct {
+	Start         time.Time `json:"start"`
+	EndedAt       time.Time `json:"ended_at,omitzero"`
+	Gen           int       `json:"gen,omitempty"`
+	Background    bool      `json:"background,omitempty"`
+	SawBackground bool      `json:"saw_background,omitempty"`
+}
+
+// HandoverSnapshot encodes active/recent turn tracking records for restart recovery.
+func (t *Turns) HandoverSnapshot(now time.Time) ([]byte, error) {
+	if t == nil {
+		return []byte("{}"), nil
+	}
+	cutoff := now.Add(-turnsHandoverMaxAge)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make(map[string]turnHandoverRecord, min(len(t.turns), turnsHandoverMaxEntries))
+	for _, k := range slices.Sorted(maps.Keys(t.turns)) {
+		if len(out) >= turnsHandoverMaxEntries {
+			break
+		}
+		tr := t.turns[k]
+		if tr == nil || (tr.start.Before(cutoff) && tr.endedAt.Before(cutoff)) {
+			continue
+		}
+		out[k] = turnHandoverRecord{
+			Start: tr.start.UTC(), EndedAt: tr.endedAt.UTC(), Gen: tr.gen,
+			Background: tr.background, SawBackground: tr.sawBackground,
+		}
+	}
+	return json.Marshal(out)
+}
+
+// HandoverRestore merges non-expired turn tracking records into t.
+func (t *Turns) HandoverRestore(payload []byte, now time.Time) error {
+	if t == nil || len(payload) == 0 {
+		return nil
+	}
+	var in map[string]turnHandoverRecord
+	if err := json.Unmarshal(payload, &in); err != nil {
+		return err
+	}
+	cutoff := now.Add(-turnsHandoverMaxAge)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.turns == nil {
+		t.turns = map[string]*turn{}
+	}
+	for k, r := range in {
+		if r.Start.Before(cutoff) && r.EndedAt.Before(cutoff) {
+			continue
+		}
+		t.turns[k] = &turn{
+			start: r.Start.UTC(), endedAt: r.EndedAt.UTC(), gen: r.Gen,
+			background: r.Background, sawBackground: r.SawBackground,
+		}
+	}
+	return nil
+}
+
+// StopSigs tracks per-(machine, session) Stop reply signatures and already-pushed completion signatures.
+type StopSigs struct {
+	mu     sync.Mutex
+	stop   map[[2]string]string
+	pushed map[[2]string]string
+}
+
+func (s *StopSigs) NoteHook(machine, sid, event, sig string) {
+	k := [2]string{machine, sid}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch event {
+	case "UserPromptSubmit":
+		delete(s.pushed, k)
+		delete(s.stop, k)
+	case "Stop":
+		if sig == "" {
+			delete(s.stop, k)
+			return
+		}
+		if s.stop == nil {
+			s.stop = map[[2]string]string{}
+		}
+		s.stop[k] = sig
+	}
+}
+
+func (s *StopSigs) FinishedDuplicate(machine string, sess proto.Session) bool {
+	if (sess.Agent != "codex" && !strings.HasPrefix(sess.SourceKind, "codex_")) || sess.Rev <= 0 {
+		return s.StopDuplicate(machine, sess.SessionID)
+	}
+	k := [2]string{machine, sess.SessionID}
+	sig := fmt.Sprintf("codex-rev:%d", sess.Rev)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pushed[k] == sig {
+		return true
+	}
+	if s.pushed == nil {
+		s.pushed = map[[2]string]string{}
+	}
+	s.pushed[k] = sig
+	return false
+}
+
+func (s *StopSigs) StopDuplicate(machine, sid string) bool {
+	k := [2]string{machine, sid}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sig := s.stop[k]
+	if sig == "" {
+		return false
+	}
+	if s.pushed[k] == sig {
+		return true
+	}
+	if s.pushed == nil {
+		s.pushed = map[[2]string]string{}
+	}
+	s.pushed[k] = sig
+	return false
+}
+
+type stopSigsSnapV1 struct {
+	Stop   map[string]string `json:"stop,omitempty"`
+	Pushed map[string]string `json:"pushed,omitempty"`
+}
+
+func (s *StopSigs) HandoverSnapshot() ([]byte, error) {
+	pack := func(src map[[2]string]string) map[string]string {
+		if len(src) == 0 {
+			return nil
+		}
+		out := make(map[string]string, min(len(src), turnsHandoverMaxEntries))
+		for k, v := range src {
+			if v != "" {
+				b, _ := json.Marshal([2]string{k[0], k[1]})
+				out[string(b)] = v
+			}
+		}
+		if len(out) > turnsHandoverMaxEntries {
+			trimmed := make(map[string]string, turnsHandoverMaxEntries)
+			for _, k := range slices.Sorted(maps.Keys(out))[:turnsHandoverMaxEntries] {
+				trimmed[k] = out[k]
+			}
+			return trimmed
+		}
+		return out
+	}
+	s.mu.Lock()
+	snap := stopSigsSnapV1{Stop: pack(s.stop), Pushed: pack(s.pushed)}
+	s.mu.Unlock()
+	return json.Marshal(snap)
+}
+
+func (s *StopSigs) HandoverRestore(payload []byte) error {
+	if len(payload) == 0 {
+		return nil
+	}
+	var snap stopSigsSnapV1
+	if err := json.Unmarshal(payload, &snap); err != nil {
+		return err
+	}
+	unpack := func(dst *map[[2]string]string, src map[string]string) {
+		for k, v := range src {
+			var p [2]string
+			if json.Unmarshal([]byte(k), &p) == nil && v != "" {
+				if *dst == nil {
+					*dst = map[[2]string]string{}
+				}
+				(*dst)[p] = v
+			}
+		}
+	}
+	s.mu.Lock()
+	unpack(&s.stop, snap.Stop)
+	unpack(&s.pushed, snap.Pushed)
+	s.mu.Unlock()
+	return nil
 }

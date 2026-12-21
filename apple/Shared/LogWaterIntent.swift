@@ -40,7 +40,7 @@ nonisolated enum LogWaterFlow {
         guard let credential = snapshot.groups[group]?.credential else {
             throw LogWaterFailure(message: String(localized: "Open Persona to select and sync a hub before logging water."))
         }
-        var api = APIClient(config: ServerConfig(url: credential.url, token: credential.token, access: credential.access), group: group)
+        var api = APIClient(config: credential.serverConfig, group: group)
         api.clientMetadata = RequestClientMetadata(surface: .intent)
         return api
     }

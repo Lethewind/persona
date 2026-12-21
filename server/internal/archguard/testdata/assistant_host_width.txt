@@ -33,7 +33,7 @@ urgentcall            17   # embeds platform.Base, platform.Routes
 sessionreview         16   # embeds platform.Base, platform.Routes
 machinehandoff        16   # embeds nothing
 availability          15   # embeds platform.Base, platform.Routes, platform.SessionLookup
-captures              15   # embeds platform.Routes
+captures              7    # embeds platform.Routes
 fleetlive             15   # embeds platform.Base
 rulebooks             15   # embeds platform.Base
 task/records          15   # embeds platform.Base

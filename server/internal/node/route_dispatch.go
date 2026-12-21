@@ -1,13 +1,13 @@
 package node
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -71,19 +71,14 @@ func codexOwnerRefusal(err error, fallback string) error {
 	return refusal("codex_read_only", firstNonEmpty(err.Error(), fallback), nil)
 }
 
-// parseRouteParam extracts an optional manager-supplied `route` from RPC params without decoding params
-// on single-route calls that do not carry a route.
+// parseRouteParam extracts an optional manager-supplied `route` from RPC params.
 func parseRouteParam(params json.RawMessage) (proto.SessionRouteRef, bool) {
-	if !bytes.Contains(params, []byte(`"route"`)) {
-		return proto.SessionRouteRef{}, false
-	}
-	var p struct {
-		Route *proto.SessionRouteRef `json:"route"`
-	}
-	if json.Unmarshal(params, &p) != nil || p.Route == nil || !p.Route.Valid() {
-		return proto.SessionRouteRef{}, false
-	}
-	return *p.Route, true
+	r, present, valid := runtimeextras.ParseRouteParamStrict(params)
+	return r, present && valid
+}
+
+func parseRouteParamStrict(params json.RawMessage) (proto.SessionRouteRef, bool, bool) {
+	return runtimeextras.ParseRouteParamStrict(params)
 }
 
 func remoteRouteID(c *codexRemote) proto.SessionRouteID {
@@ -156,6 +151,9 @@ func (n *Node) runtimeCodexThreadOf(id string) string {
 	n.runtimes.mu.Lock()
 	conns := make([]*runtimeConn, 0, len(n.runtimes.conns))
 	for _, h := range n.runtimes.conns {
+		if h.superseded {
+			continue
+		}
 		conns = append(conns, h)
 	}
 	n.runtimes.mu.Unlock()
@@ -282,33 +280,41 @@ func (n *Node) codexLoadedSummary(id string) (remoteThread, bool) {
 
 // runtimeForRoute finds the specific connected runtime matching a manager-leased runtime route (#12604).
 func (n *Node) runtimeForRoute(route proto.SessionRouteRef) (*runtimeConn, string, bool) {
+	h, sid, _, ok := n.runtimeForRouteGen(route)
+	return h, sid, ok
+}
+
+func (n *Node) runtimeForRouteGen(route proto.SessionRouteRef) (*runtimeConn, string, uint64, bool) {
 	if n.runtimes == nil || route.Kind != proto.SessionRouteRuntime {
-		return nil, "", false
+		return nil, "", 0, false
 	}
 	n.runtimes.mu.Lock()
-	conns := make([]*runtimeConn, 0, len(n.runtimes.conns))
+	defer n.runtimes.mu.Unlock()
+	var best *runtimeConn
+	var bestSID string
+	var bestGen uint64
 	for _, h := range n.runtimes.conns {
-		conns = append(conns, h)
-	}
-	n.runtimes.mu.Unlock()
-
-	for _, h := range conns {
+		if h.superseded {
+			continue
+		}
 		h.mu.Lock()
-		rtID := h.hello.Runtime
+		if !h.ready {
+			h.mu.Unlock()
+			continue
+		}
+		rtID, gen := h.hello.Runtime, h.profileGen
 		for i := range h.sessions {
 			s := &h.sessions[i]
-			if s.SessionID == "" {
-				continue
-			}
-			if runtimeRouteID(rtID, s.SessionID) == route.ID && s.Status != proto.StatusOffline {
-				sid := s.SessionID
-				h.mu.Unlock()
-				return h, sid, true
+			if s.SessionID != "" && runtimeRouteID(rtID, s.SessionID) == route.ID && s.Status != proto.StatusOffline {
+				if best == nil || h.serial > best.serial {
+					best, bestSID, bestGen = h, s.SessionID, gen
+				}
+				break
 			}
 		}
 		h.mu.Unlock()
 	}
-	return nil, "", false
+	return best, bestSID, bestGen, best != nil
 }
 
 // paneForRoute resolves the exact live terminal pane named by a manager-leased terminal route (#12604).

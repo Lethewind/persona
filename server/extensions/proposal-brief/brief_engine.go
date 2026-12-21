@@ -21,6 +21,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -55,6 +56,7 @@ type composeOutcome struct {
 }
 
 type documentBriefEngine struct {
+	drain    ext.DrainGate
 	complete modelCompleter
 }
 
@@ -78,6 +80,11 @@ func (e *documentBriefEngine) compose(
 		return composeOutcome{}
 	}
 
+	finish, ok := e.drain.Begin()
+	if !ok {
+		return composeOutcome{}
+	}
+	defer finish()
 	excerpt, truncated := BuildDocBriefExcerpt(body, docBriefMaxInputRunes)
 	title := extractDocFirstHeadingTitle(body)
 	executive := briefExecutiveRegister(p.Audience)

@@ -103,4 +103,31 @@ describe("Persona's plan card", () => {
       t("assistant-tasks.plan_start"),
     ]);
   });
+
+  it("shows a read-only stage summary for planned pipelines without the single/pipeline radio (#35771)", async () => {
+    Object.assign(getState(), { assistant: { manager: "assistant", collaboration_roles: true, conversations: [] } });
+    const single = task("Fix typo", "box");
+    const piped: PlanTask = {
+      ...task("Ship feature", "studio"),
+      role_pipeline: {
+        enabled: true,
+        stages: [
+          { id: "investigate", kind: "investigate", role: "@codeinsight", contract: { artifact: true } },
+          { id: "implement", kind: "implement", role: "@dev", contract: { commit: true } },
+          { id: "review", kind: "review", role: "@review", contract: { commit: true, verdict: true } },
+        ],
+      },
+    };
+    await show(plan(single, piped));
+    expect(host.querySelector("[data-plan-pipeline-choice]")).toBeNull();
+    expect(host.querySelector('[role="radiogroup"]')).toBeNull();
+    expect(rows()[0]!.querySelector("[data-plan-pipeline-summary]")).toBeNull();
+    expect(rows()[1]!.querySelector("[data-plan-pipeline-summary]")?.textContent).toBe(
+      [t("role-pipeline.kind_investigate"), t("role-pipeline.kind_implement"), t("role-pipeline.kind_review")].join(" › "),
+    );
+    await act(async () => { footer().at(-1)!.click(); });
+    await flush();
+    expect(startPlan).toHaveBeenCalledTimes(1);
+    expect(startPlan.mock.calls[0]?.[2]).toBeUndefined();
+  });
 });

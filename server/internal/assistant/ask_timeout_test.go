@@ -436,7 +436,7 @@ func TestQuestionTimeoutSettingToolApprovalAndReadback(t *testing.T) {
 	if len(s.pendingQuestions()) != 0 {
 		t.Fatal("invalid values unexpectedly created approval cards")
 	}
-	go func() {
+	testGo(t, func() {
 		q, ok := awaitCard(s)
 		if !ok {
 			return
@@ -449,7 +449,7 @@ func TestQuestionTimeoutSettingToolApprovalAndReadback(t *testing.T) {
 		if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
 			t.Errorf("approve: %v", err)
 		}
-	}()
+	})
 	if out, isErr := tool(`{"action":"set","key":"assistant.question_timeout_minutes","value":30}`); isErr || !strings.Contains(out, "30") {
 		t.Fatalf("approved setting: %q error=%v", out, isErr)
 	}

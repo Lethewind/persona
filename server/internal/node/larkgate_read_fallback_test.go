@@ -1,3 +1,5 @@
+//go:build !node_shard || node_larkgate
+
 package node
 
 import (
@@ -41,15 +43,6 @@ var larkReadFallbackWrites = []struct {
 	{"api DELETE in loop with exit status", `for m in om_1 om_2; do lark-cli api DELETE /open-apis/im/v1/messages/$m; echo "$m exit=$?"; done`, 1},
 	{"send in loop with exit status", `for c in oc_1 oc_2; do lark-cli im +messages-send --chat-id $c --text hi; echo "exit=$?"; done`, 1},
 	{"exit status in a path", `for d in AAA; do lark-cli api GET /open-apis/docx/v1/documents/$d$?/raw_content; done`, 1},
-}
-
-func TestLarkReadFallbackBypass(t *testing.T) {
-	for _, tc := range larkReadFallbackReads {
-		t.Run("read/"+tc.name, func(t *testing.T) { assertAssistantBypassClassification(t, tc.command, 0) })
-	}
-	for _, tc := range larkReadFallbackWrites {
-		t.Run("write/"+tc.name, func(t *testing.T) { assertAssistantBypassClassification(t, tc.command, tc.bypassCards) })
-	}
 }
 
 // Outside bypassPermissions the gate lets the reads run (or leaves a loop to the conversation's own permission mode)

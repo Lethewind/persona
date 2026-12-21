@@ -1,6 +1,6 @@
 // Derived lists the sidebar, the home page and the palette share.
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { credentialOwner, errorText } from "./api";
+import { credentialOwner, errorText, isAppTooOld } from "./api";
 import { CompleteSessions } from "./complete-sessions";
 import { afterFirstMessages, isMainFirstScreenPending } from "./first-screen-gate";
 import { heldOnlyNeeds } from "./attention-reads";
@@ -21,7 +21,7 @@ import { foldRows } from "./folded-rows";
 import { sideFoldOn } from "./side-fold";
 import { heldLaunchRows, observeLaunchRows } from "./launch-handoff";
 import { cardSessionRow, getState, onHubEvent, subscribe, useStore, type State } from "./store";
-import { SESSIONS_LIST_FEATURE, type ListCounts } from "./session-list";
+import { AWAY_HINT_MS, onPageBack, pageAway, SESSIONS_LIST_FEATURE, type ListCounts } from "./session-list";
 import { runtimeAgents, runtimeSessions, supportsPagedAgents } from "./runtime-list";
 import { heldRows } from "./seen-outbox";
 import { holdNotedSeen } from "./seen-rows";
@@ -147,9 +147,10 @@ function createFullCache(owner: string) {
   const hidden = () => document.visibilityState === "hidden";
   const valid = () => !stopped && credentialOwner() === owner && getState().features.includes(SESSIONS_LIST_FEATURE);
   const read = async (immediate = false) => {
-    if (!started || !valid()) return;
+    if (!started || !valid() || isAppTooOld()) return;
     if (!consumers || pending || (!immediate && hidden())) { dirty = true; urgent ||= immediate; return; }
-    const delay = nextReadAt - Date.now();
+    // nobody looking at the page (pageAway): AWAY_HINT_MS after the last read, until it is looked at again (onVis)
+    const delay = nextReadAt + (pageAway() ? AWAY_HINT_MS - FULL_LIST_REFRESH_MS : 0) - Date.now();
     if (!immediate && delay > 0) {
       // Hints share one fixed trailing deadline, even across consumer handoffs.
       trailing ??= setTimeout(() => {
@@ -187,8 +188,10 @@ function createFullCache(owner: string) {
           fullSnapshot = { ...fullSnapshot, error };
           fullChanged();
         }
-        dirty = true;
-        if (consumers) retry = setTimeout(() => { retry = undefined; void read(true); }, FULL_LIST_RETRY_MS);
+        if (!isAppTooOld()) {
+          dirty = true;
+          if (consumers) retry = setTimeout(() => { retry = undefined; void read(true); }, FULL_LIST_RETRY_MS);
+        }
       }
     } finally {
       pending = false;
@@ -208,9 +211,14 @@ function createFullCache(owner: string) {
     void read(event === "hello");
   }));
   const onVis = () => {
+    if (trailing !== undefined && !pageAway()) { // looked at again: the away wait gives way to the shown one
+      clearTimeout(trailing);
+      trailing = undefined;
+      dirty = true;
+    }
     if (!hidden() && valid() && consumers && dirty && !pending && retry === undefined) void read(urgent);
   };
-  document.addEventListener("visibilitychange", onVis);
+  const offBack = onPageBack(onVis);
   const dispose = () => {
     if (stopped) return;
     stopped = true;
@@ -218,7 +226,7 @@ function createFullCache(owner: string) {
     clearTimeout(retry);
     clearTimeout(trailing);
     clearTimeout(expiry);
-    document.removeEventListener("visibilitychange", onVis);
+    offBack();
     off.forEach((unsubscribe) => unsubscribe());
     fullCache = undefined;
     fullSnapshot = { ...EMPTY_FULL_LIST, epoch: fullSnapshot.epoch + 1 };

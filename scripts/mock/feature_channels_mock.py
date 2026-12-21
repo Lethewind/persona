@@ -21,7 +21,7 @@ REGISTRY = (
     ("todo_detail_layout", "beta", "labs", False), ("review_report", "beta", "labs", False),
     ("code_projects", "beta", "labs", False), ("focused_directions", "beta", "labs", False),
     ("task_detail_tabs", "beta", "labs", False), ("rpg_role_icons", "beta", "labs", False),
-    ("main_context_menu", "beta", "labs", False), ("hide_leader_view_bar", "beta", "labs", False),
+    ("main_context_menu", "beta", "labs", False),
     ("timeline_highlights", "beta", "setting", True), ("agents_highlights", "beta", "setting", False),
     ("collaboration_roles", "beta", "setting", True), ("workspace_checkpoint_rewind", "beta", "setting", False),
     ("worktree_build_cache", "beta", "setting", False), ("readable_work_rows", "beta", "setting", False),
@@ -30,7 +30,7 @@ REGISTRY = (
     ("terminal_local_output", "beta", "device", False), ("graph_narrow", "beta", "device", False),
     ("kb_topic_tree", "beta", "device", False), ("side_workspace", "beta", "device", False),
     ("selection_menu", "beta", "device", False), ("session_insights", "beta", "device", False),
-    ("terminal_native_vt", "beta", "device", False),
+    ("terminal_native_vt", "beta", "device", False), ("meeting_echo_with_speaker", "beta", "device", False),
 )
 STAGES = {"stable": ("stable", "deprecated"), "beta": ("beta", "stable", "deprecated"), "dev": ("dev", "beta", "stable", "deprecated")}
 STATE = {}

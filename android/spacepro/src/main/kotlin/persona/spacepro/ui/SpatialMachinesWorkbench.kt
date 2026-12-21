@@ -48,6 +48,7 @@ internal fun SpatialMachinesWorkbench(
     onOpenRemoteScreen: (Machine) -> Unit,
     onStartQuickAgentOnMachine: (machineId: String) -> Unit,
     terminalPaneCallbacks: TerminalPaneCallbacks = TerminalPaneCallbacks(),
+    worktreeCallbacks: WorktreeManagerCallbacks = WorktreeManagerCallbacks(),
     onLoadMachineHistory: (machineId: String, range: MetricRange, expectedHubGen: Long) -> Unit = { _, _, _ -> },
     onAttachHistoryTrend: (machineId: String) -> Long = { 0L },
     onDetachHistoryTrend: (machineId: String, consumerId: Long) -> Unit = { _, _ -> },
@@ -64,15 +65,17 @@ internal fun SpatialMachinesWorkbench(
         }
     }
     val palette = LocalSpatialPalette.current
-    val cards = remember(state.machines, state.agentSessions, state.pendingInteractions, state.hubParity) {
+    val machines = state.deduplicatedMachines
+    val cards = remember(machines, state.agentSessions, state.pendingInteractions, state.hubParity) {
         SpatialWorkbenchModel.buildMachineCards(
-            machines = state.machines,
+            machines = machines,
             sessions = state.agentSessions,
             parity = state.hubParity,
             actionableCountBySession = state.actionableCountBySession,
         )
     }
     var expandedTerminalsMachineId by rememberSaveable { mutableStateOf<String?>(null) }
+    var expandedWorktreesMachineId by rememberSaveable { mutableStateOf<String?>(null) }
 
     Column(
         modifier = modifier,
@@ -93,7 +96,7 @@ internal fun SpatialMachinesWorkbench(
 
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(bottom = 84.dp),
+            contentPadding = PaddingValues(bottom = 140.dp),
             verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy),
         ) {
             items(cards, key = { it.machine.id }) { card ->
@@ -190,6 +193,7 @@ internal fun SpatialMachinesWorkbench(
                     }
 
                     val terminalsExpanded = expandedTerminalsMachineId == machine.id
+                    val worktreesExpanded = expandedWorktreesMachineId == machine.id
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -248,6 +252,16 @@ internal fun SpatialMachinesWorkbench(
                         },
                         state = state,
                         callbacks = terminalPaneCallbacks,
+                    )
+
+                    SpatialMachineWorktreesSection(
+                        machine = machine,
+                        expanded = worktreesExpanded,
+                        onToggleExpanded = {
+                            expandedWorktreesMachineId = if (worktreesExpanded) null else machine.id
+                        },
+                        state = state,
+                        callbacks = worktreeCallbacks,
                     )
                 }
             }

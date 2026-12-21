@@ -5,14 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/agentexec/claude"
 )
 
-const claudePowerShellToolEnv = "CLAUDE_CODE_USE_POWERSHELL_TOOL"
+const claudePowerShellToolEnv = claude.PowerShellToolEnv
 
-// claudePowerShellPolicy changes only the session overlay; the user's profile files stay untouched.
+// claudePowerShellPolicy changes only the session overlay; the user's profile files stay untouched. The map is the
+// typed JSON boundary: node validates and extracts PATH, the sink owns the path decision.
 func claudePowerShellPolicy(settings map[string]any, pwsh string) error {
 	env, ok := settings["env"].(map[string]any)
 	if settings["env"] != nil && !ok {
@@ -21,25 +23,20 @@ func claudePowerShellPolicy(settings map[string]any, pwsh string) error {
 	if env == nil {
 		env = map[string]any{}
 	}
-	path := os.Getenv("PATH")
+	settingsPath, hasSettingsPath := "", false
 	for key, value := range env {
 		if strings.EqualFold(key, "PATH") {
-			var valid bool
-			path, valid = value.(string)
+			path, valid := value.(string)
 			if !valid {
 				return errors.New("Claude settings PATH must be a string")
 			}
+			settingsPath, hasSettingsPath = path, true
 			delete(env, key)
 		}
 	}
 	env[claudePowerShellToolEnv] = "1"
-	prefix := filepath.Dir(pwsh)
-	if !strings.EqualFold(strings.Split(path, string(os.PathListSeparator))[0], prefix) {
-		path = prefix + string(os.PathListSeparator) + path
-	}
-	env["PATH"] = path
+	env["PATH"] = claude.ResolvePowerShellPath(settingsPath, os.Getenv("PATH"), pwsh, hasSettingsPath)
 	settings["env"], settings["defaultShell"] = env, "powershell"
-
 	return nil
 }
 
@@ -82,8 +79,7 @@ func (n *Node) claudePowerShellStartSettings(ctx context.Context, launcher, cwd,
 		return settings, nil
 	}
 	if _, managed := n.managedLauncher(launcher); !managed && launcher != "" && launcher != "claude" {
-		// An opaque launcher owns its settings/authentication. Prefer PowerShell
-		// through process environment without replacing its configuration.
+		// An opaque launcher owns its settings/auth: prefer PowerShell via process env, not replaced config.
 		return settings, nil
 	}
 
@@ -103,26 +99,5 @@ func claudePowerShellArgs(ctx context.Context, dir string, argv []string) ([]str
 	if err != nil {
 		return nil, err
 	}
-	out := make([]string, 0, len(argv)+2)
-	boundary := len(argv)
-	for i, arg := range argv {
-		if arg == "--" {
-			boundary = i
-			break
-		}
-	}
-	for i := 0; i < boundary; i++ {
-		if argv[i] == "--settings" {
-			if i+1 >= boundary {
-				return nil, errors.New("Claude --settings requires a value before the prompt separator")
-			}
-			i++
-			continue
-		}
-		if !strings.HasPrefix(argv[i], "--settings=") {
-			out = append(out, argv[i])
-		}
-	}
-	out = append(out, "--settings", path)
-	return append(out, argv[boundary:]...), nil
+	return claude.RewriteSettingsArgs(argv, path)
 }

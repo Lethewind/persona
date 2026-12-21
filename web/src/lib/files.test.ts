@@ -8,19 +8,17 @@ import {
   dirName,
   fileName,
   glyphOf,
-  inlineHTML,
   isMachineRef,
   joinPath,
   linkLine,
-  markdownChunks,
   parseDiff,
   resolveRef,
-  simplifyHTML,
   toolFile,
   type FileContent,
   type GitFile,
   type GitStatus,
 } from "./files";
+import { inlineHTML, markdownChunks, simplifyHTML } from "./markdown-doc";
 import {
   columns,
   diffTotals,

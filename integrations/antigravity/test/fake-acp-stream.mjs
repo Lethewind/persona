@@ -22,7 +22,7 @@ const timer = setInterval(() => {
         options: [{ optionId: 'allow', kind: 'allow_once' }],
       } })
     } else if (update.end) {
-      send({ id: prompt, result: { stopReason: 'end_turn' } })
+      send({ id: prompt, result: { stopReason: update.stopReason || 'end_turn' } })
       prompt = undefined
     } else if (update.error) {
       send({ id: prompt, error: update.error })

@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -28,10 +27,13 @@ import (
 // effects, and terminate active WebSockets and relayed streams immediately on expiry, revocation, or switch-off.
 
 const (
-	readOnlyDefaultTTL  = 30 * time.Minute
-	readOnlyMaxTTL      = 4 * time.Hour
-	readOnlyMaxActive   = 8
-	readOnlyDefaultName = "Read-only verification"
+	// The pure TTL/scope/label/route/command rules and their limits live in hub/httpauth
+	// (Phase 2a, #34788); these lowercase names stay as the root seam the handlers and the
+	// fixture-bound white-box tests use.
+	readOnlyDefaultTTL  = httpauth.ReadOnlyDefaultTTL
+	readOnlyMaxTTL      = httpauth.ReadOnlyMaxTTL
+	readOnlyMaxActive   = httpauth.ReadOnlyMaxActive
+	readOnlyDefaultName = httpauth.ReadOnlyDefaultName
 
 	readOnlyScopeHealth = httpauth.ReadOnlyScopeHealth
 	readOnlyScopeUsage  = httpauth.ReadOnlyScopeUsage
@@ -118,10 +120,6 @@ func (h *Hub) readOnlyPrincipalAllowed(kind string) bool {
 	return kind == tokenKindViewLink || h.readOnlySessionsAllowed()
 }
 
-func isReadOnlySessionsRoute(path string) bool {
-	return path == "/api/v1/auth/readonly-sessions" || strings.HasPrefix(path, "/api/v1/auth/readonly-sessions/")
-}
-
 func isReadOnlyAdminAuth(ctx context.Context) bool {
 	ok, _ := ctx.Value(readOnlyAdminAuthKey{}).(bool)
 	return ok
@@ -170,36 +168,8 @@ func (h *Hub) readOnlyCallerAllowed(w http.ResponseWriter, r *http.Request) bool
 	return false
 }
 
-func validReadOnlyScopes(scopes []string) bool {
-	for i, s := range scopes {
-		if (s != readOnlyScopeHealth && s != readOnlyScopeUsage) || slices.Contains(scopes[:i], s) {
-			return false
-		}
-	}
-	return true
-}
-
-func parseReadOnlyTTL(req readOnlySessionCreateRequest) (time.Duration, error) {
-	ttlStr := strings.TrimSpace(req.TTL)
-	if ttlStr != "" && req.TTLSeconds != nil {
-		return 0, errors.New("specify either ttl or ttl_seconds, not both")
-	}
-	ttl := readOnlyDefaultTTL
-	switch {
-	case ttlStr != "":
-		d, err := time.ParseDuration(ttlStr)
-		if err != nil {
-			return 0, errors.New("ttl must be a valid Go duration (e.g. 30m)")
-		}
-		ttl = d
-	case req.TTLSeconds != nil:
-		ttl = time.Duration(*req.TTLSeconds) * time.Second
-	}
-	if ttl <= 0 || ttl > readOnlyMaxTTL {
-		return 0, errors.New("ttl must be positive and at most 4h")
-	}
-	return ttl, nil
-}
+// readOnlySessionRoutes registers the management surface; the pure admission rules live in
+// hub/httpauth (ValidReadOnlyScopes/ParseReadOnlyTTL/ValidReadOnlyLabel/ReadOnlySocketCommand).
 
 func (h *Hub) readOnlySessionRoutes(api *http.ServeMux) {
 	api.HandleFunc("POST /api/v1/auth/readonly-sessions", h.createReadOnlySession)
@@ -243,11 +213,11 @@ func (h *Hub) createReadOnlySession(w http.ResponseWriter, r *http.Request) {
 	if label == "" {
 		label = readOnlyDefaultName
 	}
-	if utf8.RuneCountInString(label) > 80 || strings.ContainsAny(label, "\n\r\x00") {
+	if !httpauth.ValidReadOnlyLabel(label) {
 		writeReadOnlyError(w, http.StatusBadRequest, "invalid_label", "label must be at most 80 characters without control line breaks", "")
 		return
 	}
-	ttl, err := parseReadOnlyTTL(req)
+	ttl, err := httpauth.ParseReadOnlyTTL(req.TTL, req.TTLSeconds)
 	if err != nil {
 		writeReadOnlyError(w, http.StatusBadRequest, "invalid_ttl", err.Error(), "")
 		return
@@ -256,7 +226,7 @@ func (h *Hub) createReadOnlySession(w http.ResponseWriter, r *http.Request) {
 	if scopes == nil {
 		scopes = []string{}
 	}
-	if !validReadOnlyScopes(scopes) {
+	if !httpauth.ValidReadOnlyScopes(scopes) {
 		writeReadOnlyError(w, http.StatusBadRequest, "invalid_readonly_scopes", "scopes may contain only distinct values from [health, usage]", "")
 		return
 	}
@@ -509,16 +479,6 @@ func (h *Hub) authorizeReadOnly(w http.ResponseWriter, r *http.Request, p princi
 		writeReadOnlyError(w, http.StatusForbidden, "readonly_forbidden", "this read-only session cannot access this route", "")
 	}
 	return false
-}
-
-// readOnlySocketCommand is the strict uplink WS message allowlist for roleReadOnly.
-func readOnlySocketCommand(command string) bool {
-	switch command {
-	case "client_hello", "ping", "subscribe", "unsubscribe":
-		return true
-	default:
-		return false
-	}
 }
 
 // hiddenFromReadOnly returns true when an interaction card must not be disclosed to a read-only session

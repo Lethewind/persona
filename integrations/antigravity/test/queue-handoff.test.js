@@ -63,6 +63,23 @@ setInterval(() => {
       const id = update.replyTo
       promptIds = promptIds.filter(pending => pending !== id)
       send(update.error ? { id, error: update.error } : { id, result: { stopReason: 'end_turn' } })
+    } else if (update.raisePermission) {
+      // Simulate a background command inside the already-held prompt asking the owner
+      // for permission AFTER the foreground turn released (#32423 unsafe-cancel arm).
+      const permId = \`perm-late-\${nextPermId++}\`
+      openPerms.add(permId)
+      send({
+        id: permId,
+        method: 'session/request_permission',
+        params: {
+          sessionId: target,
+          toolCall: { toolCallId: \`call-\${permId}\`, title: 'run_command', rawInput: { command: 'ls' } },
+          options: [
+            { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+          ],
+        },
+      })
     } else if (!update.end) {
       send({ method: 'session/update', params: { sessionId: target, update } })
     }
@@ -4305,11 +4322,14 @@ test('compatible follow-up hands off immediately after an incompatible assistant
   await until('the native request ends', () => fx.runtime.idle(), SLOW)
 })
 
-// A message already answered queued stays queued behind the background work. Send now says why and changes nothing
-// (the owner may decline); Stop background tasks and send ends the held request, and the head goes in as a new turn.
-test('Send now behind background work is refused with its reason; stop_background ends the held request and sends the head', async (t) => {
-  for (const stop of [false, true]) {
-    await t.test(stop ? 'stop and send' : 'decline and wait', async (t) => {
+// #32423: a message already answered queued stays behind background work. A plain Send now no longer
+// throws background_tasks when the held prompt can be cancelled safely: it cancels the hold once and the
+// unchanged FIFO pump admits the preserved head as a new turn (the head carries its own model). The
+// explicit stop_background path converges on the same result. If the owner simply lets the work finish,
+// the natural completion releases the head with no cancellation.
+test('Send now behind background work cancels the safe hold and admits the FIFO head; stop_background and natural end converge', async (t) => {
+  for (const trigger of ['send_now', 'stop_background', 'natural_end']) {
+    await t.test(trigger, async (t) => {
       const fx = await startFixture(t, {}, {
         promptInactivityMs: 0, quietSettleMs: 70, exportPollMs: 20, interruptSettleMs: 120,
       })
@@ -4324,21 +4344,59 @@ test('Send now behind background work is refused with its reason; stop_backgroun
       await until('foreground releases with the head waiting', () => fx.row()?.status === 'done' && fx.row().queued?.[0] === text && history.marker())
       await new Promise(resolve => setTimeout(resolve, 200)) // past the settle window: the head cannot join
       assert.equal(fx.row().turn_error, undefined)
-      await assert.rejects(fx.n.peer.call('session.queue.send_now', { session_id: fx.pid }), BACKGROUND_BUSY)
-      assert.equal(fx.row().queued?.[0], text, 'a refused Send now keeps the message queued')
-      assert.equal(fx.calls().some(call => call.method === 'session/cancel'), false)
+      const cancelCount = () => fx.calls().filter(call => call.method === 'session/cancel').length
+      const cancelsBefore = cancelCount()
 
-      if (stop) await fx.n.peer.call('session.queue.send_now', { session_id: fx.pid, stop_background: true })
-      else history.respond(0)
+      if (trigger === 'send_now') {
+        // The #32423 escape: resolves instead of rejecting, cancels the held wait once.
+        await fx.n.peer.call('session.queue.send_now', { session_id: fx.pid })
+        await until('send_now records exactly one session/cancel', () => cancelCount() === cancelsBefore + 1, SLOW)
+      } else if (trigger === 'stop_background') {
+        await fx.n.peer.call('session.queue.send_now', { session_id: fx.pid, stop_background: true })
+        await until('stop_background records exactly one session/cancel', () => cancelCount() === cancelsBefore + 1, SLOW)
+      } else {
+        // Owner declines the forced stop: let the held native request finish naturally.
+        history.respond(0)
+      }
       await until('the head enters as a new turn', () => history.prompts().length === 2, SLOW)
       assert.deepEqual(history.prompts(), ['Start background work', text])
-      assert.equal(fx.calls().filter(call => call.method === 'session/cancel').length, stop ? 1 : 0)
+      assert.equal(cancelCount(),
+        trigger === 'natural_end' ? cancelsBefore : cancelsBefore + 1)
       assert.ok(fx.calls().some(call => call.method === 'session/set_model'), 'the head runs on its own model')
       history.input(text, 'q-other')
       history.reply('Now on the other model.')
       await until('the new turn settles', () => fx.row()?.status === 'done' && !fx.row().queued && !fx.row().turn_error, SLOW)
     })
   }
+})
+
+// The busy rejection survives only when the held wait cannot be cancelled safely, e.g. an owner question
+// is outstanding on the background-held prompt. The pure decision matrix is covered in turn-machine.test.js;
+// this pins the RPC contract. The head is enqueued before the foreground reply (so it carries no delivery
+// reject and survives the native compatibility timeout) and uses another model, so it cannot be handed off.
+test('Send now stays busy behind an unsafe-to-cancel held prompt with an open permission ask', async (t) => {
+  const fx = await startFixture(t, {}, {
+    promptInactivityMs: 0, quietSettleMs: 70, exportPollMs: 20, interruptSettleMs: 120,
+  })
+  const history = heldPromptExport(fx)
+  await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'Start a question' })
+  await until('initial prompt written', () => history.prompts().length === 1)
+  const text = 'Queued while the question waits.'
+  const queued = await fx.n.peer.call('session.send', { session_id: fx.pid, assistant: true, text, client_msg_id: 'q-ask', model: 'other-model' })
+  assert.equal(queued.queued, true)
+  history.input('Start a question')
+  history.reply('Foreground done; a background permission question is pending.')
+  await until('foreground releases with the held prompt open and the head queued', () =>
+    fx.row()?.status === 'done' && fx.row().queued?.[0] === text && history.marker(), SLOW)
+  // The held background request raises an owner question after release. Hang the hub answer so the ask
+  // remains in the runtime's permission map (cancel is unsafe while it is outstanding).
+  fx.n.resolve = () => new Promise(() => {})
+  fx.pushUpdate({ raisePermission: true })
+  await until('permission card raised for the held request', () => fx.n.asked.length === 1, SLOW)
+  await new Promise(resolve => setTimeout(resolve, 200))
+  await assert.rejects(fx.n.peer.call('session.queue.send_now', { session_id: fx.pid }), BACKGROUND_BUSY)
+  assert.equal(fx.row().queued?.[0], text, 'an unsafe Send now keeps the message queued')
+  assert.equal(fx.calls().some(call => call.method === 'session/cancel'), false)
 })
 
 // The hub keeps a refused Persona message, so the runtime's queue can be empty when the owner stops the background
@@ -4703,7 +4761,10 @@ test('keeps steering after a foreground reply settles while a background command
 
   const sendSteer = (text) => fx.n.peer.call('session.send', { session_id: fx.pid, text, steer: true, ...opts })
   const first = 'Tell me the next step.'
-  assert.deepEqual(await sendSteer(first), { ok: true })
+  // handed to the open prompt, it is answered once sent, with its marks on the way (#36136)
+  const { timing: steerTiming, ...steered } = await sendSteer(first)
+  assert.deepEqual(steered, { ok: true })
+  assert.equal(typeof steerTiming?.sent, 'number')
   await until('first steer reached ACP', () => prompts().length === 2)
   assert.equal(readFileSync(marker, 'utf8').trim(), '', 'the old reply must stop settling the resumed turn')
   const resumedReply = 'Review the output.'
@@ -4808,9 +4869,11 @@ test('publishes foreground completion after repeated background task wakes and a
   assert.equal(fx.runtime.idle(), false, 'the ACP request still owns the background command')
 
   const relay = 'Please summarize both reports.'
-  assert.deepEqual(await fx.n.peer.call('session.send', {
+  const { timing: relayTiming, ...relayed } = await fx.n.peer.call('session.send', {
     session_id: fx.pid, text: relay, client_msg_id: 'relay-example', ...opts,
-  }), { ok: true })
+  })
+  assert.deepEqual(relayed, { ok: true })
+  assert.equal(typeof relayTiming?.sent, 'number', 'handed to the open prompt, it is answered once sent (#36136)')
   await until('the relay reaches the same ACP as the first prompt', () => prompts().length === 2)
   const queued = ['Compare the reports.', 'List any follow-up actions.']
   for (const text of queued) {

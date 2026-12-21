@@ -82,9 +82,14 @@ func dialJob(t *testing.T, pl *Plugin) *manager {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { c.CloseNow() })
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		c.CloseNow()
+		<-done
+	})
 	m := &manager{t: t, c: c, frames: make(chan wire.TranscriptionFrame, 1024)}
 	go func() {
+		defer close(done)
 		defer close(m.frames)
 		for {
 			_, b, err := c.Read(ctx)

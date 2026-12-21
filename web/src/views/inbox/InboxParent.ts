@@ -1,6 +1,7 @@
 // Changing the two ends of a Trail relationship. The hub takes the parent object itself: null removes it.
 import { api, ApiError, errorText } from "../../lib/api";
-import { itemPath, itemRequest, replaceItem, type InboxItem, type InboxParent } from "../../lib/inbox";
+import { type InboxItem, type InboxParent } from "../../lib/inbox";
+import { itemPath, itemRequest, replaceItem } from "../../lib/inbox-more";
 import { t } from "../../i18n";
 import { toast } from "../../ui/atoms";
 

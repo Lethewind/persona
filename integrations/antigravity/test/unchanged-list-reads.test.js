@@ -66,7 +66,11 @@ function countReads(t, root) {
   const wrap = (target, name) => {
     const original = target[name]
     target[name] = function (path, ...args) {
-      if (on && String(path).startsWith(root)) reads.push(`${name} ${String(path).slice(root.length)}`)
+      // The rename used to trigger a list opens its title marker write-only.
+      // A read or read/write open still counts, including the very same path.
+      const writeOnly = (name === 'openSync' || name === 'open') &&
+        typeof args[0] === 'number' && (args[0] & fs.constants.O_WRONLY) !== 0
+      if (on && !writeOnly && String(path).startsWith(root)) reads.push(`${name} ${String(path).slice(root.length)}`)
       return original.call(this, path, ...args)
     }
     t.after(() => { target[name] = original })

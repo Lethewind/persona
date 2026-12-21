@@ -104,7 +104,8 @@ describe("a delivery held for the owner's OK in Needs you", () => {
     press();
     await act(async () => closeButton().click());
     expect(patches).toHaveLength(1);
-    expect(patches[0].path).toMatch(/\/todos\/todo_held$/);
+    // W2-S5a: the owner-close PATCH now hits the canonical /tasks twin first.
+    expect(patches[0].path).toMatch(/\/tasks\/todo_held$/);
     expect(patches[0].body).toEqual({ done: true });
     expect(getState().todos.find((x) => x.id === todo_held())?.done_at).toBe(at);
     const undo = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("assistant-tasks.undo_close"))!;

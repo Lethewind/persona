@@ -107,7 +107,9 @@ Candidates, with their current homes on the baseline:
   `server/internal/assistant/conversationtopics`.
 - **Dream and lab memory** in `server/internal/assistant/memorydream` and `server/internal/assistant/memorylab`,
   distinct from the knowledge-base core itself.
-- **Captures** in `server/internal/assistant/captures`.
+- **Captures** — the Core read plane in `server/internal/assistant/captures`; the write route and sort/file loop
+  reached L2 as the optional built-in module `server/internal/modules/captures` behind `server/internal/captureshost`
+  (tracking #35361).
 - The **`space*` business flows** (for example `server/internal/assistant/spaceorder`,
   `server/internal/assistant/spacework` and `server/internal/assistant/spacestore`), which are workflows on top of the
   core space and permission primitives.
@@ -147,20 +149,24 @@ Extraction is meant to reduce the root package's coupling, not to scatter it int
   call edges, so two root-touching slices in the same domain merge into a compile-clean-but-wrong result more often than
   a textual conflict.
 - **Mechanical ceilings that only shrink.** The prose rules above are enforced by `server/internal/archguard`
-  (tracking #34788). Each long-growing root subtree has a static ceiling on its *admitted direct child production
-  packages* — a child counts only when it directly contains a non-test `.go` file, so grouping dirs and nested
+  (tracking #34788; Wave 10 #33387). Each long-growing root subtree has a static ceiling on its *admitted direct child
+  production packages* — a child counts only when it directly contains a non-test `.go` file, so grouping dirs and nested
   `integration/` packages do not — plus a merge-base net-zero gate, so a PR cannot add a net new flat child even if
   it also edits the ceiling. The ceilings are the measured counts on `main` when the guards landed:
-  `internal/assistant` 344 and `internal/hub` 31 (`internal/node` already has its own 50-child ceiling). A coarse
+  `internal/assistant` 344 and `internal/hub` 31. Wave 10 re-based the `internal/node` guard from raw direct children
+  (the W8-0 line of 49) to **canonical device domain groups**: the same group is recognized at its legacy top-level
+  root (`internal/agentexec`, `internal/sessionexec`, `internal/hooks`, `internal/execpolicy`, `internal/machineops`,
+  `internal/larkgate`) and at its new `internal/node/<group>` home, so the W10-1/W10-2 hybrid relocation counts once
+  (ceiling 55 at W10-1a0). A coarse
   domain package is allowed only when it folds at least as many fragmented children; a convergence that lowers the
   count is what lowers the ceiling.
-- **No new fat extracted package.** Every single production package (one directory's direct non-test `.go` files,
-  excluding the three root packages already held by the root-size ratchets) under `internal/assistant`,
-  `internal/hub` and `internal/node` is capped at 25 files / 6,000 lines, just above the measured P98. The existing
-  over-cap packages are the one-time frozen grandfather list `server/internal/archguard/testdata/subpackage_size.txt`
-  (11 rows at landing): a row may only shrink, a package may not grow above its merge-base size, a package that
-  reaches the cap must drop its row, and no new grandfather row is accepted. Regenerate rows with
-  `SUBPACKAGE_SIZE_UPDATE=1`.
+- **Boundaries follow cohesion and ownership, not a size cap.** Split a subpackage only when it forms a clear bounded
+  context with high internal cohesion, low coupling to the root and a single business owner; do not split merely to
+  bring a file or line count under a number. There is deliberately no mechanical per-package limit on files or lines
+  and no grandfather list: a large, coherent package may stay together, while the flat-child ceilings and the
+  one-helper micro-package rule still refuse fragmentation. Size is a signal to inspect coupling and ownership, not
+  a threshold that forces a move. The retired 25-file / 6,000-line cap was removed by #35805 and reconfirmed by the
+  Wave 10 decision (#33387, user-approved) so whole device domains can sink under `internal/node/<domain>`.
 - **Carry violation baselines with the move.** A move that changes a package's recorded rule counts must not leave the
   baselines stale. Run `python3 scripts/test/name_freezes.py moves` to rewrite the source and target package lists along
   the packages moved since the merge base, and add a row to

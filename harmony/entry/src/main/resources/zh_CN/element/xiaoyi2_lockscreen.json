@@ -1,44 +1,236 @@
 {
   "string": [
-    { "name": "xy2_lockscreen_ability_desc", "value": "Persona 锁屏实况窗扩展" },
-    { "name": "xy2_liveform_ability_desc", "value": "Persona 互动卡片扩展" },
-    { "name": "xy2_risk_low", "value": "低风险" },
-    { "name": "xy2_risk_medium", "value": "常规操作" },
-    { "name": "xy2_risk_high", "value": "高风险" },
-    { "name": "xy2_risk_critical", "value": "需在应用内确认" },
-    { "name": "xy2_card_safety_bypass", "value": "跳过权限审批不可在小艺卡片中直接确认，请打开 Persona 处理。" },
-    { "name": "xy2_card_safety_root", "value": "提权操作不可在小艺卡片中直接确认，请打开 Persona 处理。" },
-    { "name": "xy2_card_safety_secret", "value": "密钥或凭据交接操作必须打开 Persona 直接确认。" },
-    { "name": "xy2_card_safety_owner_phrase", "value": "所有者口令审批必须在 Persona 应用内确认。" },
-    { "name": "xy2_card_safety_review", "value": "此请求需要在 Persona 内完整审阅后处理。" },
-    { "name": "xy2_card_plan_badge", "value": "计划" },
-    { "name": "xy2_card_plan_approve", "value": "批准计划" },
-    { "name": "xy2_card_plan_clarify", "value": "在 Persona 中补充说明" },
-    { "name": "xy2_card_question_badge", "value": "待回答" },
-    { "name": "xy2_card_question_confirm_prompt", "value": "确认发送“{choice}”作为回复？" },
-    { "name": "xy2_card_question_answered", "value": "已发送回复。" },
-    { "name": "xy2_card_question_freeform_hint", "value": "需要自定义回复？请打开 Persona 输入。" },
-    { "name": "xy2_watch_status_watching", "value": "监控中" },
-    { "name": "xy2_watch_status_paused", "value": "已暂停" },
-    { "name": "xy2_watch_matches_count", "value": "{count} 次命中" },
-    { "name": "xy2_watch_pause", "value": "暂停" },
-    { "name": "xy2_watch_resume", "value": "恢复" },
-    { "name": "xy2_watch_confirm_pause", "value": "确认暂停这条监控规则？" },
-    { "name": "xy2_watch_confirm_resume", "value": "确认恢复这条监控规则？" },
-    { "name": "xy2_watch_paused_receipt", "value": "已暂停监控：{name}" },
-    { "name": "xy2_watch_resumed_receipt", "value": "已恢复监控：{name}" },
-    { "name": "xy2_watch_not_found", "value": "未找到匹配的监控规则。" },
-    { "name": "xy2_watch_not_toggleable", "value": "已完成的监控规则无法暂停或恢复。" },
-    { "name": "xy2_watch_invalid_action", "value": "监控操作仅支持暂停、恢复或切换。" },
-    { "name": "xy2_lockscreen_title", "value": "Persona" },
-    { "name": "xy2_lockscreen_working", "value": "{count} 运行中" },
-    { "name": "xy2_lockscreen_pending", "value": "{count} 待确认" },
-    { "name": "xy2_lockscreen_all_clear", "value": "当前一切空闲" },
-    { "name": "xy2_lockscreen_unlock_hint", "value": "解锁设备以查看详情或确认请求" },
-    { "name": "xy2_liveform_title", "value": "Persona 快捷面板" },
-    { "name": "xy2_liveform_check_status", "value": "查看状态" },
-    { "name": "xy2_liveform_quick_ask", "value": "快速提问" },
-    { "name": "xy2_liveform_view_watches", "value": "查看监控" },
-    { "name": "xy2_liveform_watches_count", "value": "{count} 条监控" }
+    {
+      "name": "xy2_lockscreen_ability_desc",
+      "value": "Persona 锁屏实况窗扩展"
+    },
+    {
+      "name": "xy2_liveform_ability_desc",
+      "value": "Persona 互动卡片扩展"
+    },
+    {
+      "name": "xy2_risk_low",
+      "value": "低风险"
+    },
+    {
+      "name": "xy2_risk_medium",
+      "value": "常规操作"
+    },
+    {
+      "name": "xy2_risk_high",
+      "value": "高风险"
+    },
+    {
+      "name": "xy2_risk_critical",
+      "value": "需在应用内确认"
+    },
+    {
+      "name": "xy2_card_safety_bypass",
+      "value": "跳过权限审批不可在小艺卡片中直接确认，请打开 Persona 处理。"
+    },
+    {
+      "name": "xy2_card_safety_root",
+      "value": "提权操作不可在小艺卡片中直接确认，请打开 Persona 处理。"
+    },
+    {
+      "name": "xy2_card_safety_secret",
+      "value": "密钥或凭据交接操作必须打开 Persona 直接确认。"
+    },
+    {
+      "name": "xy2_card_safety_owner_phrase",
+      "value": "所有者口令审批必须在 Persona 应用内确认。"
+    },
+    {
+      "name": "xy2_card_safety_review",
+      "value": "此请求需要在 Persona 内完整审阅后处理。"
+    },
+    {
+      "name": "xy2_card_plan_badge",
+      "value": "计划"
+    },
+    {
+      "name": "xy2_card_plan_approve",
+      "value": "批准计划"
+    },
+    {
+      "name": "xy2_card_plan_clarify",
+      "value": "在 Persona 中补充说明"
+    },
+    {
+      "name": "xy2_card_question_badge",
+      "value": "待回答"
+    },
+    {
+      "name": "xy2_card_question_confirm_prompt",
+      "value": "确认发送“{choice}”作为回复？"
+    },
+    {
+      "name": "xy2_card_question_answered",
+      "value": "已发送回复。"
+    },
+    {
+      "name": "xy2_card_question_freeform_hint",
+      "value": "需要自定义回复？请打开 Persona 输入。"
+    },
+    {
+      "name": "xy2_watch_status_watching",
+      "value": "监控中"
+    },
+    {
+      "name": "xy2_watch_status_paused",
+      "value": "已暂停"
+    },
+    {
+      "name": "xy2_watch_matches_count",
+      "value": "{count} 次命中"
+    },
+    {
+      "name": "xy2_watch_pause",
+      "value": "暂停"
+    },
+    {
+      "name": "xy2_watch_resume",
+      "value": "恢复"
+    },
+    {
+      "name": "xy2_watch_confirm_pause",
+      "value": "确认暂停这条监控规则？"
+    },
+    {
+      "name": "xy2_watch_confirm_resume",
+      "value": "确认恢复这条监控规则？"
+    },
+    {
+      "name": "xy2_watch_paused_receipt",
+      "value": "已暂停监控：{name}"
+    },
+    {
+      "name": "xy2_watch_resumed_receipt",
+      "value": "已恢复监控：{name}"
+    },
+    {
+      "name": "xy2_watch_not_found",
+      "value": "未找到匹配的监控规则。"
+    },
+    {
+      "name": "xy2_watch_not_toggleable",
+      "value": "已完成的监控规则无法暂停或恢复。"
+    },
+    {
+      "name": "xy2_watch_invalid_action",
+      "value": "监控操作仅支持暂停、恢复或切换。"
+    },
+    {
+      "name": "xy2_lockscreen_title",
+      "value": "Persona"
+    },
+    {
+      "name": "xy2_lockscreen_working",
+      "value": "{count} 运行中"
+    },
+    {
+      "name": "xy2_lockscreen_pending",
+      "value": "{count} 待确认"
+    },
+    {
+      "name": "xy2_lockscreen_all_clear",
+      "value": "当前一切空闲"
+    },
+    {
+      "name": "xy2_lockscreen_unlock_hint",
+      "value": "解锁设备以查看详情或确认请求"
+    },
+    {
+      "name": "xy2_liveform_title",
+      "value": "Persona 快捷面板"
+    },
+    {
+      "name": "xy2_liveform_check_status",
+      "value": "查看状态"
+    },
+    {
+      "name": "xy2_liveform_quick_ask",
+      "value": "快速提问"
+    },
+    {
+      "name": "xy2_liveform_view_watches",
+      "value": "查看监控"
+    },
+    {
+      "name": "xy2_liveform_watches_count",
+      "value": "{count} 条监控"
+    },
+    {
+      "name": "xy2_lockscreen_swarm",
+      "value": "协作 {working}/{total}"
+    },
+    {
+      "name": "xy2_lockscreen_meeting_upcoming",
+      "value": "已预约会议"
+    },
+    {
+      "name": "xy2_lockscreen_meeting_live",
+      "value": "会议进行中"
+    },
+    {
+      "name": "xy2_meeting_joined_receipt",
+      "value": "已发起入会：{name}"
+    },
+    {
+      "name": "xy2_meeting_skipped_receipt",
+      "value": "已跳过会议：{name}"
+    },
+    {
+      "name": "xy2_meeting_not_found",
+      "value": "未找到匹配的会议。"
+    },
+    {
+      "name": "xy2_meeting_ambiguous",
+      "value": "匹配到多场会议，请说明具体会议。"
+    },
+    {
+      "name": "xy2_meeting_not_skippable",
+      "value": "仅已预约的会议支持跳过。"
+    },
+    {
+      "name": "xy2_meeting_not_joinable",
+      "value": "当前无法加入该会议。"
+    },
+    {
+      "name": "xy2_swarm_label",
+      "value": "Swarm 协作"
+    },
+    {
+      "name": "xy2_capture_todo_receipt",
+      "value": "已保存待办：{text}"
+    },
+    {
+      "name": "xy2_capture_draft_receipt",
+      "value": "已准备草稿（不会自动发送）：{text}"
+    },
+    {
+      "name": "xy2_meeting_invalid_action",
+      "value": "会议操作仅支持入会或跳过。"
+    },
+    {
+      "name": "xy2_capture_empty",
+      "value": "请先说出要速记的内容。"
+    },
+    {
+      "name": "xy2_meeting_joined_generic",
+      "value": "已发起入会。"
+    },
+    {
+      "name": "xy2_meeting_skipped_generic",
+      "value": "已跳过会议。"
+    },
+    {
+      "name": "xy2_capture_todo_redacted",
+      "value": "待办已保存，请在 Persona 中查看详情。"
+    },
+    {
+      "name": "xy2_capture_draft_redacted",
+      "value": "草稿包含敏感信息，请在 Persona 中查看。"
+    }
   ]
 }

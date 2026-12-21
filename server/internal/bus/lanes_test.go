@@ -183,3 +183,78 @@ func TestManagerLanesKeepaliveReplyActivity(t *testing.T) {
 		})
 	}
 }
+
+func TestClientGoroutineDumpBypassesOnRequestAndUsesControlLane(t *testing.T) {
+	for _, lanes := range []bool{true, false} {
+		name := "legacy"
+		if lanes {
+			name = "framed"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				hubPeerCh := make(chan *rpc.Peer, 1)
+				hubDone := make(chan struct{})
+				hub := busPipeTransport(func(w http.ResponseWriter, r *http.Request) {
+					defer close(hubDone)
+					ws, err := websocket.Accept(w, r, nil)
+					if err != nil {
+						return
+					}
+					defer ws.CloseNow()
+					conn := NewConn(ctx, ws)
+					p := rpc.New("h", conn)
+					if lanes {
+						EnableManagerLanes(p)
+					}
+					p.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+						if method == assistantwire.MethodHello {
+							return assistantwire.BusLanesHello{BusLanes: lanes}, nil
+						}
+						return struct{}{}, nil
+					}
+					hubPeerCh <- p
+					_ = p.Serve(ctx, conn)
+				})
+				blockHandler := make(chan struct{})
+				c := &Client{
+					Hub: "http://hub.example.com", Token: "test-token", HTTPClient: &http.Client{Transport: hub},
+					HelloMethod: assistantwire.MethodHello, ManagerLanes: lanes,
+					HelloParams: func() any {
+						return map[string]any{"capabilities": []string{assistantwire.CapabilityBusLanes}}
+					},
+					OnRequest: func(context.Context, string, json.RawMessage) (any, error) {
+						<-blockHandler
+						return nil, nil
+					},
+				}
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					_ = c.Run(ctx)
+				}()
+				defer func() {
+					close(blockHandler)
+					cancel()
+					<-done
+					<-hubDone
+				}()
+				requireNoError(t, c.Wait(ctx))
+				hubPeer := <-hubPeerCh
+				beforeControl := hubPeer.LaneStats().Lanes[rpc.LaneControl].SentFrames
+				var dump assistantwire.GoroutineDumpResult
+				requireNoError(t, hubPeer.Call(ctx, assistantwire.MethodDebugGoroutineDump, nil, &dump))
+				if !strings.Contains(dump.Stack, "goroutine ") || dump.Goroutines <= 0 || dump.CapturedAt.IsZero() {
+					t.Fatalf("unexpected goroutine dump: goroutines=%d captured=%v stackLen=%d", dump.Goroutines, dump.CapturedAt, len(dump.Stack))
+				}
+				if len(dump.Stack) > maxGoroutineDumpBytes {
+					t.Fatalf("goroutine dump exceeded cap: %d > %d", len(dump.Stack), maxGoroutineDumpBytes)
+				}
+				if lanes && hubPeer.LaneStats().Lanes[rpc.LaneControl].SentFrames <= beforeControl {
+					t.Fatal("expected assistant.debug.goroutine_dump to use control lane")
+				}
+			})
+		})
+	}
+}

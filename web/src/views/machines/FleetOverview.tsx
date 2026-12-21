@@ -7,9 +7,11 @@
 // In the Machines page's lazy chunk; its styles are fleet.css.
 import { useMemo, useState } from "react";
 import { formatNumber, t } from "../../i18n";
+import { formatRpm, formatTps, useLiveRate, type LiveRateWindow } from "../../lib/live-rate";
 import { level, memPercent, percent, type DetailPoint, type Level } from "../../lib/machine-detail";
 import { useMachineResources, type MachineResource, type PlacementRecommendation } from "../../lib/machine-resources";
 import type { Machine, MachineMetrics } from "../../lib/types";
+import { LiveRateCard, type LiveRateMetric } from "./LiveRateCard";
 import { MetricChart, type ChartSeries } from "./MetricChart";
 import "./fleet.css";
 
@@ -149,6 +151,15 @@ function Suggestions({ recs, color, onMachine }: { recs: PlacementRecommendation
 export function FleetOverview({ machines, metrics, onMachine }: { machines: Machine[]; metrics: MachineMetrics[] | null; onMachine: (id: string) => void }) {
   const res = useMachineResources();
   const [hover, setHover] = useState<number | null>(null);
+  const [liveWindow, setLiveWindow] = useState<LiveRateWindow>("3m");
+  const [liveMetric, setLiveMetric] = useState<LiveRateMetric>("tps");
+  const live = useLiveRate({ window: liveWindow });
+  const machineIdSet = useMemo(() => new Set(machines.map((m) => m.id)), [machines]);
+  const liveByMachine = useMemo(
+    () => new Map((live.report?.machines ?? []).map((m) => [m.machine, m])),
+    [live.report],
+  );
+  const showLive = Boolean(live.report && live.supported);
   // the hub's placement order (eligible best first, then the rest), then any computer it did not list
   const rows = useMemo(() => {
     const byId = new Map((res?.machines ?? []).map((r) => [r.id, r]));
@@ -169,20 +180,30 @@ export function FleetOverview({ machines, metrics, onMachine }: { machines: Mach
   const series: ChartSeries[] = online.map((r) => ({ name: r.name, color: color.get(r.id)!, read: (p) => (p as FleetPoint).by[r.id], now: r.cpu }));
   // the hub's suggestions for this page's computers (the assistant's own; another's are not drawn here)
   const recs = res?.recommendations?.filter((r) => machines.some((m) => m.id === r.machine_id));
+  const basisNote = t("machines-usage.live_basis_note");
   return (
     <div className="fl-grid" data-fleet-overview>
       <section className="fl-card fl-rows" data-fleet-rows>
         <h3>{t("machines.fleet_title")}</h3>
-        <div className="fl-table" role="table" aria-label={t("machines.fleet_title")}>
+        <div className="fl-table" role="table" aria-label={t("machines.fleet_title")} data-live-rate={showLive || undefined}>
           <div className="fl-head" role="row">
             <span role="columnheader" />
             <span role="columnheader">CPU</span>
             <span role="columnheader">{t("machines.memory")}</span>
             <span role="columnheader" className="fl-num">{t("machines.fleet_col_load")}</span>
             <span role="columnheader" className="fl-num">{t("machines.fleet_col_agents")}</span>
+            {showLive && (
+              <>
+                <span role="columnheader" className="fl-num" title={basisNote}>{t("machines.fleet_col_tps")}</span>
+                <span role="columnheader" className="fl-num" title={basisNote}>{t("machines.fleet_col_rpm")}</span>
+              </>
+            )}
           </div>
           {rows.map((r) => {
             const cl = level(r.cpu, 75, 90), ml = level(r.mem, 80, 90), pl = level(r.perCore, 1, 2);
+            const lr = liveByMachine.get(r.id);
+            const lrSupported = Boolean(lr?.supported);
+            const lrLive = Boolean(lrSupported && lr?.state === "live");
             return (
               <button key={r.id} type="button" role="row" className="fl-row" data-fleet-row={r.id} data-offline={r.online ? undefined : true} onClick={() => onMachine(r.id)}>
                 <span role="cell" className="fl-name">
@@ -209,7 +230,34 @@ export function FleetOverview({ machines, metrics, onMachine }: { machines: Mach
                       <span role="cell" className="fl-num fl-agents">
                         <span className="fl-cell-label">{t("machines.fleet_col_agents")}</span>
                         <span className="fl-value">{r.agents ?? "—"}</span>
-                    </span>
+                      </span>
+                      {showLive && (
+                        <>
+                          <span
+                            role="cell"
+                            className="fl-num fl-tps"
+                            data-fleet-tps={r.id}
+                            title={lrSupported ? basisNote : t("machines.fleet_live_unsupported")}
+                          >
+                            <span className="fl-cell-label">{t("machines.fleet_col_tps")}</span>
+                            <span className={lrLive ? "fl-value fl-rate-cell" : "fl-value fl-rate-cell fl-rate-muted"}>
+                              {lrLive && <i aria-hidden className="fl-live-dot fl-live-dot-active" />}
+                              {lrSupported ? formatTps(lr?.latest_tps) : "—"}
+                            </span>
+                          </span>
+                          <span
+                            role="cell"
+                            className="fl-num fl-rpm"
+                            data-fleet-rpm={r.id}
+                            title={lrSupported ? basisNote : t("machines.fleet_live_unsupported")}
+                          >
+                            <span className="fl-cell-label">{t("machines.fleet_col_rpm")}</span>
+                            <span className={lrLive ? "fl-value" : "fl-value fl-rate-muted"}>
+                              {lrSupported ? formatRpm(lr?.latest_rpm) : "—"}
+                            </span>
+                          </span>
+                        </>
+                      )}
                     </span>
                   </>
                 ) : (
@@ -234,6 +282,18 @@ export function FleetOverview({ machines, metrics, onMachine }: { machines: Mach
           axisFormat={(v) => `${v}%`}
           hover={hover}
           onHover={setHover}
+        />
+      )}
+      {showLive && live.report && (
+        <LiveRateCard
+          report={live.report}
+          window={liveWindow}
+          onWindow={setLiveWindow}
+          metric={liveMetric}
+          onMetric={setLiveMetric}
+          machineIds={machineIdSet}
+          color={color}
+          onMachine={onMachine}
         />
       )}
       {recs && recs.length > 0 && <Suggestions recs={recs} color={color} onMachine={onMachine} />}

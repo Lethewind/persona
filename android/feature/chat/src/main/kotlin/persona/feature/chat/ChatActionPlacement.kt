@@ -57,6 +57,34 @@ enum class ComposerTool(val id: UIPlacementID, @StringRes val label: Int, val de
     }
 }
 
+/**
+ * Process-block region registration (#36137). The unified non-user background-activity fold switch is a two-state
+ * control (hidden folds, pinned expands) and defaults hidden; the conversation canvas binds its control in a later
+ * phase. Only the leaf the server binds to Android is declared here, so the registry stays in exact parity.
+ */
+enum class MessageProcessBlock(
+    val id: UIPlacementID,
+    val defaultVisibility: UIPlacementVisibility = UIPlacementVisibility.Hidden,
+) {
+    BackgroundActivity(UIPlacementID("core/message.background-activity"));
+
+    companion object {
+        val region = UIPlacementRegion(
+            UIPlacementRegionID("core/message.process-blocks"), entries.mapTo(mutableSetOf()) { it.id },
+        )
+    }
+}
+
+/**
+ * Effective visibility of the background-activity fold leaf for [form], or null when the Hub does not advertise the
+ * leaf for Android (an older Hub). The chat fold prefers this governed value over the legacy
+ * `assistant.main_background_folded` boolean (#36137). This is a direct snapshot projection, not a shell action
+ * placement, so it needs no new governed host mount.
+ */
+fun UIPlacementSnapshot.backgroundActivityVisibility(form: UIPlacementFormFactor): UIPlacementVisibility? =
+    project(MessageProcessBlock.region, form)
+        .entries.firstOrNull { it.id == MessageProcessBlock.BackgroundActivity.id }?.visibility
+
 /** The accepted public layout is usable during a write. A read-only or unavailable Hub uses the native controls. */
 internal fun UIPlacementEditorState.chatActionsSnapshot(): UIPlacementSnapshot? =
     snapshot.takeIf { access == UIPlacementAccess.Ready || access == UIPlacementAccess.Saving }

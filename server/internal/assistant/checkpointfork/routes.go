@@ -10,6 +10,8 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 const (
@@ -40,8 +42,14 @@ func (c *Component) checkpointsHandler(w http.ResponseWriter, r *http.Request) {
 	var out assistantwire.CheckpointsResponse
 	if err := c.host.Call(r.Context(), mid, assistantwire.DeviceCheckpointList,
 		assistantwire.CheckpointListRequest{SessionID: assistantwire.CheckpointForkSessionID(sid)}, &out); err != nil {
-		apierr.Call(w, err)
-		return
+		if re, ok := errors.AsType[*rpc.Error](err); !ok || re.Code != proto.CodeNotGit {
+			apierr.Call(w, err)
+			return
+		}
+		out = assistantwire.CheckpointsResponse{} // a folder outside Git has no checkpoints, which is no failure (#35821)
+	}
+	if out.Checkpoints == nil {
+		out.Checkpoints = []assistantwire.CheckpointTurn{}
 	}
 	apierr.WriteJSON(w, out)
 }

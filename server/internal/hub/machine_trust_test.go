@@ -15,7 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/link"
+	"github.com/nwverse/persona/server/internal/hub/machinecards"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -120,7 +120,7 @@ func TestPendingComputer(t *testing.T) {
 		t.Fatalf("a call to it: %v", err)
 	}
 	m, ok := listed(h, "trust-new")
-	if !ok || m.Trust != "pending" || !strings.Contains(m.Error, "确认") || m.ErrorCode != errCodeNeverConnected {
+	if !ok || m.Trust != "pending" || !strings.Contains(m.Error, "确认") || m.ErrorCode != machinecards.ErrorCodeNeverConnected {
 		t.Fatalf("apps' list: %v %+v", ok, m)
 	}
 	rec := httptest.NewRecorder()
@@ -244,38 +244,6 @@ func TestPendingComputerExpires(t *testing.T) {
 		t.Fatalf("audit %+v", audit)
 	}
 	_ = database.ForgetMachineTrust(ctx, "trust-young")
-}
-
-func TestMachineErrorCode(t *testing.T) {
-	no := false
-	yes := true
-	seen := time.Now()
-	for _, c := range []struct {
-		name string
-		m    proto.Machine
-		kind string
-		want string
-	}{
-		{"online", proto.Machine{Online: true}, kindLink, ""},
-		{"online, another build it can update", proto.Machine{Online: true, NodeMismatch: true, CanDeploy: &yes}, kindLink, ""},
-		{"online, too old to update from here", proto.Machine{Online: true, NodeMismatch: true, CanDeploy: &no}, kindLink, errCodeNodeOutdated},
-		{"online, the hub has no build for it", proto.Machine{Online: true, NodeMismatch: true, CanDeploy: &no, DeployNoPackage: true}, kindLink, ""}, // #10566
-		{"online, incompatible, no build for it", proto.Machine{Online: true, NodeMismatch: true, CanDeploy: &no, DeployNoPackage: true,
-			NodeIncompatible: "node_protocol_old"}, kindLink, errCodeNodeOutdated},
-		{"the hub's own machine", proto.Machine{Online: true, NodeMismatch: true, CanDeploy: &no}, "local", ""},
-		{"node service down", proto.Machine{Error: "Persona Link: 本机的常驻 node 没在运行（/home/u/.persona/node-attach.sock 连不上）：persona-link node install",
-			LastSeen: seen}, kindLink, errCodeNodeServiceDown},
-		{"node service down, the link's own words", proto.Machine{Error: "Persona Link: 本机的" + link.NodeDownMarker + "（127.0.0.1:1 连不上）",
-			LastSeen: seen}, kindService, errCodeNodeServiceDown},
-		{"never connected", proto.Machine{Error: "等这台电脑的 Persona Link 连上来"}, kindLink, errCodeNeverConnected},
-		{"link went away", proto.Machine{Error: "link closed: failed to get reader", LastSeen: seen}, kindLink, errCodeLinkOffline},
-		{"service machine offline", proto.Machine{Error: "dial tcp: refused", LastSeen: seen}, kindService, errCodeLinkOffline},
-		{"ssh machine offline", proto.Machine{Error: "ssh: refused", LastSeen: seen}, "ssh", ""},
-	} {
-		if got := machineErrorCode(c.m, c.kind); got != c.want {
-			t.Errorf("%s: %q, want %q", c.name, got, c.want)
-		}
-	}
 }
 
 // failingTrust is the test database whose pending computers cannot be read until fail is false.

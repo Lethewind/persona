@@ -62,14 +62,16 @@ type hubL4 struct {
 	// runRetry is the Service's runRetry, which a test sets on it.
 	runRetry time.Duration
 	// conclusionRelay is assistant.schedule_conclusion_relay in effect; kept are the notices kept for a conversation.
-	conclusionRelay bool
-	kept            []keptL4
+	conclusionRelay               bool
+	mainBackgroundToNotifications bool
+	refuseKeep                    bool
+	kept                          []keptL4
 	// bases are the platform bases of the Services made on the hub, each told what the hub says now.
 	bases []*platformtest.FakeBase
 }
 
 // keptL4 is one notice the root's keepNoticeLater kept for conversation to (relay_later.go, wake: false).
-type keptL4 struct{ to, src, title, text string }
+type keptL4 struct{ to, src, title, text, onceID string }
 
 // newFakeHubL4 is the root's newFakeHub: no machine, nothing pushed.
 func newFakeHubL4() *hubL4 { return &hubL4{sessions: map[string][]proto.Session{}} }
@@ -281,14 +283,27 @@ func (h *hostL4) ScheduleConclusionRelay(context.Context) (string, *bool) {
 	return "", new(true)
 }
 
+func (h *hostL4) MainBackgroundToNotifications(context.Context) bool {
+	h.f.mu.Lock()
+	defer h.f.mu.Unlock()
+	return h.f.mainBackgroundToNotifications
+}
+
 // ConversationLink is the root's openLink: the hub here has no web address, so there is none.
 func (h *hostL4) ConversationLink(context.Context, string, string) (string, string) { return "", "" }
 
 // KeepNoticeLater is the root's keepNoticeLater: the notice is kept for conversation to, which never refuses here.
 func (h *hostL4) KeepNoticeLater(to, src, title, text string) (int, bool) {
+	return h.KeepConclusionLater(to, src, title, text, "")
+}
+
+func (h *hostL4) KeepConclusionLater(to, src, title, text, onceID string) (int, bool) {
 	h.f.mu.Lock()
 	defer h.f.mu.Unlock()
-	h.f.kept = append(h.f.kept, keptL4{to: to, src: src, title: title, text: text})
+	if h.f.refuseKeep {
+		return 0, false
+	}
+	h.f.kept = append(h.f.kept, keptL4{to: to, src: src, title: title, text: text, onceID: onceID})
 	return len(h.f.kept), true
 }
 

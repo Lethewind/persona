@@ -458,7 +458,7 @@ func newPeerVoiceTransport(l *peerLink, headerTimeout time.Duration) *http.Trans
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			dctx, cancel := context.WithTimeout(ctx, dialTimeout)
 			defer cancel()
-			return l.dialStream(dctx)
+			return l.DialStream(dctx)
 		},
 		DisableKeepAlives:     true,
 		DisableCompression:    true,
@@ -709,7 +709,7 @@ func (h *Hub) serveMemberVoiceRoute(w http.ResponseWriter, r, r2 *http.Request, 
 
 	c := h.centerID()
 	l := h.nextLink(c)
-	if l == nil || l.proxy == nil {
+	if l == nil || l.Proxy == nil {
 		centerUnreachable = true
 		fallbackNeeded = true
 	} else if meshTTLOf(r2.Context()) <= 1 {
@@ -886,7 +886,7 @@ func (h *Hub) serveMemberExtensionList(w http.ResponseWriter, r, r2 *http.Reques
 
 	c := h.centerID()
 	l := h.nextLink(c)
-	if l == nil || l.proxy == nil {
+	if l == nil || l.Proxy == nil {
 		centerUnreachable = true
 	} else if meshTTLOf(r2.Context()) <= 1 {
 		writeCode(w, http.StatusLoopDetected, "mesh_loop", i18n.T(h.requestLang(r), "hub-peer_http.loop"), nil)

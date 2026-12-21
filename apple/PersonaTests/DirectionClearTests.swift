@@ -169,7 +169,7 @@ struct DirectionClearTests {
         #expect(store.items.map(\.id) == [old.id])
         store.showLive("Earlier live reply")
         let frame = #"{"type":"items","machine_id":"computer","session_id":"direction","items":[],"history":"new","from_seq":41,"to_seq":41,"clear_floor_seq":41}"#
-        guard case .items(_, let page, _, _, let span, _, _, _) = ServerEvent.decode(Data(frame.utf8)) else {
+        guard case .items(_, let page, _, _, let span, _, _, _, _) = ServerEvent.decode(Data(frame.utf8)) else {
             Issue.record("Expected a zero-width items frame")
             return
         }

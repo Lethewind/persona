@@ -66,8 +66,18 @@ func TestMain(m *testing.M) {
 func fixtures(t *testing.T) (string, string) {
 	t.Helper()
 	fixtureOnce.Do(func() {
+		// The fixtures that run as a systemd-invoked node (INVOCATION_ID=fake-service) are user units, as they were
+		// before the watchdog read the cgroup (#35495): their fake systemd-run gets --user. Without this they would
+		// classify the test's own cgroup, and in a container or under a CI runner's system service an unprivileged
+		// node there refuses updates (systemdSystemUnsupervised) before the test begins one.
+		cgroup := filepath.Join(fixtureDir, "user-unit.cgroup")
+		if err := os.WriteFile(cgroup, []byte("0::/user.slice/user-1000.slice/user@1000.service/app.slice/persona-node.service\n"), 0o600); err != nil {
+			fixtureErr = err
+			return
+		}
 		for _, version := range []string{"old", "intermediate", "next"} {
-			cmd := exec.Command("go", "build", "-o", filepath.Join(fixtureDir, version), "-ldflags=-X main.version="+version, "./testdata")
+			ldflags := "-ldflags=-X main.version=" + version + " -X 'github.com/nwverse/persona/server/internal/nodeupdate.selfCgroup=" + cgroup + "'"
+			cmd := exec.Command("go", "build", "-o", filepath.Join(fixtureDir, version), ldflags, "./testdata")
 			if out, err := cmd.CombinedOutput(); err != nil {
 				fixtureErr = fmt.Errorf("build fixture: %w: %s", err, out)
 				return

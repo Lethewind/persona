@@ -149,7 +149,7 @@ func (n *Node) readDialogFor(pane string, p *paneDialog, codex bool) {
 	}
 	n.dialogs.mu.Unlock()
 	if changed && n.events != nil {
-		n.events.poke(true) // a list rebuild carries it to the hub
+		n.events.Poke(true) // a list rebuild carries it to the hub
 	}
 }
 

@@ -20,7 +20,7 @@ func TestKBRPCPutRecording(t *testing.T) {
 	e := kbEng(t, s)
 	id := "55555555-5555-4555-8555-555555555555"
 	start := time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)
-	params := `{"id":"` + id + `","title":"Weekly sync","started_at":"` + start + `","minutes":{"markdown":"# Weekly sync\n\n- Shipped the importer","points":[{"text":"Shipped the importer","at":0}]}}`
+	params := `{"idempotency_key":"example","id":"` + id + `","title":"Weekly sync","started_at":"` + start + `","minutes":{"markdown":"# Weekly sync\n\n- Shipped the importer","points":[{"text":"Shipped the importer","at":0}]}}`
 	ask := func(method, extension, params string) (string, error) {
 		raw, _ := json.Marshal(assistantwire.KBExtensionUpdate{Extension: extension, Params: json.RawMessage(params)})
 		if extension == "" {

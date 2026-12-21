@@ -26,14 +26,32 @@ internal enum class SpatialConnectionTone {
     Offline,
 }
 
+internal enum class SpatialConnectionRecoveryAction {
+    None,
+    Reconnect,
+    OpenNetworkSettings,
+    OpenAppSettings,
+    RepairConnection,
+}
+
+@StringRes
+internal fun SpatialConnectionRecoveryAction.labelRes(): Int? = when (this) {
+    SpatialConnectionRecoveryAction.None -> null
+    SpatialConnectionRecoveryAction.Reconnect -> R.string.spacepro_reconnect
+    SpatialConnectionRecoveryAction.OpenNetworkSettings -> R.string.spacepro_connection_action_wifi_settings
+    SpatialConnectionRecoveryAction.OpenAppSettings -> R.string.spacepro_connection_action_app_settings
+    SpatialConnectionRecoveryAction.RepairConnection -> R.string.spacepro_connection_action_repair
+}
+
 internal data class SpatialConnectionPresentation(
     val tone: SpatialConnectionTone,
     @StringRes val badgeRes: Int,
     @StringRes val statusRes: Int,
     @StringRes val guidanceRes: Int? = null,
+    val recoveryAction: SpatialConnectionRecoveryAction = SpatialConnectionRecoveryAction.None,
 ) {
-    val isCompatibilityBlocked: Boolean
-        get() = tone == SpatialConnectionTone.Warning
+    val showsRecoveryBanner: Boolean
+        get() = guidanceRes != null
 }
 
 internal fun ConnectionState.spatialPresentation(): SpatialConnectionPresentation = when (this) {
@@ -47,27 +65,52 @@ internal fun ConnectionState.spatialPresentation(): SpatialConnectionPresentatio
         badgeRes = R.string.spacepro_connecting_badge,
         statusRes = R.string.spacepro_connecting_badge,
     )
+    ConnectionState.Updating -> SpatialConnectionPresentation(
+        tone = SpatialConnectionTone.Connecting,
+        badgeRes = R.string.spacepro_connection_updating_badge,
+        statusRes = R.string.spacepro_connection_updating_status,
+    )
+    ConnectionState.WaitingForNetwork -> SpatialConnectionPresentation(
+        tone = SpatialConnectionTone.Offline,
+        badgeRes = R.string.spacepro_connection_waiting_network_badge,
+        statusRes = R.string.spacepro_connection_waiting_network_status,
+        guidanceRes = R.string.spacepro_connection_waiting_network_guidance,
+        recoveryAction = SpatialConnectionRecoveryAction.OpenNetworkSettings,
+    )
+    ConnectionState.NeedsLocalNetworkPermission -> SpatialConnectionPresentation(
+        tone = SpatialConnectionTone.Warning,
+        badgeRes = R.string.spacepro_connection_local_network_badge,
+        statusRes = R.string.spacepro_connection_local_network_status,
+        guidanceRes = R.string.spacepro_connection_local_network_guidance,
+        recoveryAction = SpatialConnectionRecoveryAction.OpenAppSettings,
+    )
     ConnectionState.AppTooOld -> SpatialConnectionPresentation(
         tone = SpatialConnectionTone.Warning,
         badgeRes = R.string.spacepro_connection_app_too_old,
         statusRes = R.string.spacepro_connection_app_too_old,
         guidanceRes = R.string.spacepro_connection_app_too_old_guidance,
+        recoveryAction = SpatialConnectionRecoveryAction.Reconnect,
     )
     ConnectionState.HubTooOld -> SpatialConnectionPresentation(
         tone = SpatialConnectionTone.Warning,
         badgeRes = R.string.spacepro_connection_hub_too_old,
         statusRes = R.string.spacepro_connection_hub_too_old,
         guidanceRes = R.string.spacepro_connection_hub_too_old_guidance,
+        recoveryAction = SpatialConnectionRecoveryAction.Reconnect,
     )
-    ConnectionState.Updating,
-    ConnectionState.WaitingForNetwork,
-    ConnectionState.NeedsLocalNetworkPermission,
-    ConnectionState.CertificateMismatch,
-    ConnectionState.Revoked,
-    -> SpatialConnectionPresentation(
-        tone = SpatialConnectionTone.Offline,
-        badgeRes = R.string.spacepro_offline_badge,
-        statusRes = R.string.spacepro_sessions_offline,
+    ConnectionState.CertificateMismatch -> SpatialConnectionPresentation(
+        tone = SpatialConnectionTone.Warning,
+        badgeRes = R.string.spacepro_connection_cert_mismatch_badge,
+        statusRes = R.string.spacepro_connection_cert_mismatch_status,
+        guidanceRes = R.string.spacepro_connection_cert_mismatch_guidance,
+        recoveryAction = SpatialConnectionRecoveryAction.RepairConnection,
+    )
+    ConnectionState.Revoked -> SpatialConnectionPresentation(
+        tone = SpatialConnectionTone.Warning,
+        badgeRes = R.string.spacepro_connection_revoked_badge,
+        statusRes = R.string.spacepro_connection_revoked_status,
+        guidanceRes = R.string.spacepro_connection_revoked_guidance,
+        recoveryAction = SpatialConnectionRecoveryAction.RepairConnection,
     )
 }
 
@@ -91,6 +134,41 @@ internal fun SpatialConnectionTone.labelColor(
     SpatialConnectionTone.Offline -> colorScheme.labelSecondary
 }
 
+internal fun SpatialConnectionTone.bannerSurfaceColor(palette: SpatialPalette): Color = when (this) {
+    SpatialConnectionTone.Warning -> palette.cautionContainer
+    SpatialConnectionTone.Online,
+    SpatialConnectionTone.Connecting,
+    SpatialConnectionTone.Offline,
+    -> palette.readingInset
+}
+
+internal fun SpatialConnectionTone.bannerTitleColor(
+    palette: SpatialPalette,
+    colorScheme: ColorScheme = palette.picoColorScheme,
+): Color = when (this) {
+    SpatialConnectionTone.Warning -> palette.cautionText
+    SpatialConnectionTone.Online,
+    SpatialConnectionTone.Connecting,
+    SpatialConnectionTone.Offline,
+    -> colorScheme.labelPrimary
+}
+
+internal fun SpatialConnectionTone.bannerGuidanceColor(
+    palette: SpatialPalette,
+    colorScheme: ColorScheme = palette.picoColorScheme,
+): Color = when (this) {
+    SpatialConnectionTone.Warning -> colorScheme.labelPrimary
+    SpatialConnectionTone.Online,
+    SpatialConnectionTone.Connecting,
+    SpatialConnectionTone.Offline,
+    -> colorScheme.labelSecondary
+}
+
+/**
+ * Pure read-only status banner surfaced across cockpit, Agents, and Settings whenever a live
+ * connection requires user attention (network offline, permission, compatibility, or re-pairing).
+ * Interactive recovery controls stay strictly in [SpatialConnectionRecoverySection] inside Settings.
+ */
 @Composable
 internal fun SpatialConnectionWarningBanner(
     presentation: SpatialConnectionPresentation,
@@ -98,16 +176,20 @@ internal fun SpatialConnectionWarningBanner(
 ) {
     val guidanceRes = presentation.guidanceRes ?: return
     val palette = LocalSpatialPalette.current
+    val colorScheme = PicoTheme.colorScheme
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .readingSurface(fill = palette.cautionContainer, radius = SpatialTokens.ControlRadius)
+            .readingSurface(
+                fill = presentation.tone.bannerSurfaceColor(palette),
+                radius = SpatialTokens.ControlRadius,
+            )
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy),
     ) {
         StatusDot(
-            color = presentation.tone.dotColor(palette, PicoTheme.colorScheme),
+            color = presentation.tone.dotColor(palette, colorScheme),
             size = 9.dp,
         )
         Column(
@@ -117,14 +199,14 @@ internal fun SpatialConnectionWarningBanner(
             Text(
                 text = stringResource(presentation.statusRes),
                 style = spatialSubtitleStyle(),
-                color = palette.cautionText,
+                color = presentation.tone.bannerTitleColor(palette, colorScheme),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = stringResource(guidanceRes),
                 style = spatialBodyStyle(),
-                color = PicoTheme.colorScheme.labelPrimary,
+                color = presentation.tone.bannerGuidanceColor(palette, colorScheme),
             )
         }
     }

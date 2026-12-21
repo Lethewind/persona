@@ -156,7 +156,7 @@ func TestTranslateSaysTheLauncherIsOutOfQuota(t *testing.T) {
 	}
 	s.waitWorkEvents()
 	got := logs.String()
-	if strings.Contains(got, "result=ok") || !strings.Contains(got, `route=cli provider="launcher.anti" model="m-run" result=error`) ||
+	if strings.Contains(got, "result=ok") || !strings.Contains(got, `ERROR model_usage purpose=translate operation= route=cli provider=launcher.anti model=m-run result=error`) ||
 		!strings.Contains(got, "Individual quota reached") {
 		t.Errorf("the model_usage line counts a quota line as an answer:\n%s", got)
 	}

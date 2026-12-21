@@ -70,6 +70,9 @@ vi.mock("../../lib/session-models", async (importOriginal) => ({
   assistantLaunchers: (...args: unknown[]) => mocks.assistantLaunchers(...args),
   modelList: (...args: unknown[]) => mocks.modelList(...args),
   readModels: (...args: unknown[]) => mocks.readModels(...args),
+}));
+vi.mock("../../lib/session-model-more", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/session-model-more")>()),
   forgetModel: (...args: unknown[]) => mocks.forgetModel(...args),
 }));
 vi.mock("../../lib/panel-quotas", () => ({

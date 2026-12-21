@@ -1,6 +1,8 @@
 import { useId, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { collaborationAgentName } from "../../lib/agent-kind";
+import { codingAgentPermissionHref, ROLE_PERMISSIONS_ANCHOR } from "../../lib/agent-permission-copy";
+import { BASE } from "../../lib/base";
 import { fallbackDiversityIssue, roleDelegationMode, roleFallbackPolicy, rolePipelineDefaults } from "../../lib/collaboration-roles";
 import { sameManager } from "../../lib/manager-choice";
 import { useStore } from "../../lib/store";
@@ -88,9 +90,7 @@ export function CollaborationRoleEditor({ manager, id, role, configuredDefault, 
   const availableOn = provider?.machines;
   const primaryAgent = provider ? modelProviderAgent(provider) : "";
   const permissionOptions = useMemo(() => permissionModesForLauncher(provider, primaryAgent || "claude"), [provider, primaryAgent]);
-  const canSetPermission = permissionOptions.length > 0;
   const readonlyPermission = permissionOptions.some((mode) => mode.id === "plan") ? "plan" : "";
-  const displayedPermission = readonly ? readonlyPermission : (bindings[0].fields.permission_mode ?? "");
   const diversity = useMemo(
     () => fallbackDiversityIssue(bindings.length > 1 ? bindings.map(({ fields }) => fields) : []),
     [bindings],
@@ -300,20 +300,10 @@ export function CollaborationRoleEditor({ manager, id, role, configuredDefault, 
                   </div>
                   <Switch label={t("settings-collaborationroles.readonly")} on={readonly} onChange={setReadonly} disabled={busy} />
                 </div>
-                {canSetPermission && (
-                  <label className="min-w-0">
-                    <span className={fieldTitle}>{t("settings-collaborationroles.permission")}</span>
-                    <select className={`${pickerInputClass} pointer-coarse:min-h-11`} value={displayedPermission} disabled={readonly}
-                      onChange={(event) => patchBinding(bindings[0].key, { permission_mode: event.target.value || undefined })}>
-                      <option value="">{t("settings-collaborationroles.permission_default")}</option>
-                      {(readonly ? permissionOptions.filter((mode) => mode.id === "plan") : permissionOptions)
-                        .map((mode) => <option key={mode.id} value={mode.id}>{mode.title}</option>)}
-                    </select>
-                    {readonly && <span className="mt-1 block text-submeta text-ink-2">{t("settings-collaborationroles.readonly_permission_hint")}</span>}
-                  </label>
-                )}
-                {readonly && !canSetPermission && (
-                  <p className="text-submeta text-ink-2">{t("settings-collaborationroles.readonly_permission_hint")}</p>
+                {!readonly && (
+                  <a href={BASE + codingAgentPermissionHref(manager, ROLE_PERMISSIONS_ANCHOR)} className="self-start rounded-control text-label text-accent-ink hover:underline focus-visible:outline-accent">
+                    {t("settings-agent-permissions.open_settings")}
+                  </a>
                 )}
               </div>
             </fieldset>

@@ -11,9 +11,11 @@
 // it open. Such a row is a start that failed and that its supervisor then cancelled, stored before #5322 without a
 // done_by: the hub's Todo.Cancelled reads it cancelled (#24264), the web's isCancelled does not. A row read in the last
 // LOOKUP_REMEMBER_MS is not read again: asked for once more, the row read is put back.
-import { api, ApiError, credentialOwner, enc } from "./api";
+import { ApiError, credentialOwner, enc } from "./api";
 import { noteItemManager } from "./manager-choice";
 import { getState, updateTodoCache } from "./store";
+import { apiTaskTwin, taskOwnerHeaders } from "./task-twin";
+import type { TaskDetailsResponse } from "../features/tasks/types";
 import type { Todo } from "./todos";
 
 /** Row reads out at once. */
@@ -77,6 +79,19 @@ function openBatch(owner: string): Batch {
   return batch;
 }
 
+/**
+ * Adapt the canonical `GET /tasks/{id}` detail envelope to the legacy `Todo` row the lookup cache/store consumes.
+ * The detail's `task` is the same row plus the live execution projection (`done_by`, `start_error`, agents, …); spread
+ * it onto a Todo so every field the hand-off card/status derivation reads is present. The detail has no legacy
+ * `view`/board projection, but the lookup is a cold closed-row fallback and the next full list read reconciles the
+ * view. Missing required-ish arrays default to empty.
+ */
+function taskDetailToTodo(detail: TaskDetailsResponse): Todo | undefined {
+  const row = detail?.task as (Todo & { agents?: Todo["agents"] }) | undefined;
+  if (!row || typeof row.id !== "string") return undefined;
+  return { agents: [], ...row };
+}
+
 function pump() {
   for (let next = queue.shift(); next; next = out < LOOKUP_CONCURRENCY ? queue.shift() : undefined) {
     if (out >= LOOKUP_CONCURRENCY) {
@@ -86,9 +101,19 @@ function pump() {
     const { id, key, batch } = next;
     out++;
     const current = () => batch.owner === credentialOwner();
-    api<{ todo?: Todo }>(`/todos/${enc(id)}`, { isAuthContextCurrent: current }).then(({ todo }) => {
-      if (!current() || todo?.id !== id) return;
-      if (todo.manager) noteItemManager(`/todos/${enc(id)}`, todo.manager);
+    const encodedId = enc(id);
+    // W2-S5b: canonical /tasks/{id} detail first with the strict pre-handler N-1 fallback to GET /todos/{id}. The
+    // owner header reuses the list-read stamp (taskOwnerHeaders), matching the legacy byTodo ownership for an
+    // unstamped cold row. The legacy envelope is `{ todo }`; the core envelope is `{ task }`.
+    const ownerHeaders = taskOwnerHeaders(encodedId);
+    apiTaskTwin<{ todo?: Todo } | TaskDetailsResponse>(`/tasks/${encodedId}`, `/todos/${encodedId}`, {
+      isAuthContextCurrent: current,
+      ...(ownerHeaders ? { headers: ownerHeaders } : {}),
+    }).then((body) => {
+      if (!current()) return;
+      const todo = "task" in body ? taskDetailToTodo(body) : body.todo;
+      if (!todo || todo.id !== id) return;
+      if (todo.manager) noteItemManager(`/todos/${encodedId}`, todo.manager);
       answered.set(key, { todo, at: Date.now() });
       batch.rows.push(todo);
     }, (reason) => {

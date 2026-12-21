@@ -26,6 +26,127 @@ webdev = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(webdev)
 
 
+class ProtocolFloorParsing(unittest.TestCase):
+    def test_reads_the_three_constants(self):
+        text = """package proto
+
+const (
+\tProtocol          = 1
+\tMinClientProtocol = 2
+\tMinAppBuild       = 0
+)
+"""
+        self.assertEqual(webdev.parse_protocol_floors(text),
+                         {"protocol": 1, "min_client_protocol": 2, "min_app_build": 0})
+
+    def test_accepts_go_integer_literal_forms(self):
+        text = "Protocol = 0x10\nMinClientProtocol = 0o10\nMinAppBuild = 0b1010\n"
+        self.assertEqual(webdev.parse_protocol_floors(text),
+                         {"protocol": 16, "min_client_protocol": 8, "min_app_build": 10})
+
+    def test_ignores_expressions_negatives_and_other_names(self):
+        text = """const (
+\tProtocol = proto.Major + 1
+\tMinClientProtocol = -3
+\tMinAppBuild = 9_000
+\tOther = 7
+\tProtocol = 42
+)
+"""
+        # Only the last plain literal for a recognized name wins; expressions
+        # and negatives are skipped without failing the whole read.
+        self.assertEqual(webdev.parse_protocol_floors(text),
+                         {"protocol": 42, "min_app_build": 9000})
+
+    def test_empty_or_garbage_yields_no_floors(self):
+        self.assertEqual(webdev.parse_protocol_floors(""), {})
+        self.assertEqual(webdev.parse_protocol_floors("not go at all\nProtocol = x\n"), {})
+
+    def test_rejects_expression_suffixes_and_accepts_trailing_comments(self):
+        # A leading literal must not be truncated from a larger expression.
+        self.assertEqual(webdev.parse_protocol_floors("MinClientProtocol = 2 + 1\n"), {})
+        self.assertEqual(webdev.parse_protocol_floors("Protocol = 1 << 1\n"), {})
+        self.assertEqual(webdev.parse_protocol_floors("Protocol = 2, extra\n"), {})
+        # A pure literal with an end-of-line comment still parses.
+        self.assertEqual(webdev.parse_protocol_floors("Protocol = 3 // comment\n"),
+                         {"protocol": 3})
+        self.assertEqual(webdev.parse_protocol_floors("Protocol = 3 /* block */\n"),
+                         {"protocol": 3})
+        # The three constants with trailing comments all resolve.
+        text = "Protocol = 1 // p\nMinClientProtocol = 2 /* c */\nMinAppBuild = 0\n"
+        self.assertEqual(webdev.parse_protocol_floors(text),
+                         {"protocol": 1, "min_client_protocol": 2, "min_app_build": 0})
+
+
+class ProtocolFloorResolve(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="persona-protocol-resolve-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.repo = self.root / "remote"
+        self.repo.mkdir()
+        env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.com",
+                   GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.com")
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=self.repo, env=env, check=True)
+        self.env = env
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.repo), *args], text=True,
+                                       env=self.env, stderr=subprocess.DEVNULL).strip()
+
+    def commit_protocol(self, content):
+        path = self.repo / "server/internal/proto/features_protocol.go"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "protocol")
+        return self.git("rev-parse", "HEAD")
+
+    def resolve(self):
+        repository = patch.object(webdev, "REPOSITORY", self.repo.as_uri())
+        repository.start()
+        self.addCleanup(repository.stop)
+        work = self.root / "resolve"
+        work.mkdir()
+        return webdev.resolve({"work": str(work)})
+
+    def test_resolve_attaches_valid_floors(self):
+        self.commit_protocol("""package proto
+const (
+\tProtocol = 3
+\tMinClientProtocol = 2
+\tMinAppBuild = 9
+)
+""")
+        selected = self.resolve()
+        self.assertEqual(selected["protocol"], 3)
+        self.assertEqual(selected["min_client_protocol"], 2)
+        self.assertEqual(selected["min_app_build"], 9)
+
+    def test_resolve_omits_floors_when_file_absent(self):
+        (self.repo / "readme").write_text("no protocol file")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "without protocol")
+        selected = self.resolve()
+        self.assertNotIn("protocol", selected)
+        self.assertNotIn("min_client_protocol", selected)
+        self.assertNotIn("min_app_build", selected)
+
+    def test_resolve_omits_unparseable_values(self):
+        self.commit_protocol("""package proto
+const (
+\tProtocol = someExpression
+\tMinClientProtocol = -1
+\tMinAppBuild = 9
+)
+""")
+        selected = self.resolve()
+        self.assertNotIn("protocol", selected)
+        self.assertNotIn("min_client_protocol", selected)
+        self.assertEqual(selected["min_app_build"], 9)
+
+
 class DevelopmentFixtures(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="persona-web-dev-")

@@ -133,8 +133,9 @@ type conversationSwitchBook struct {
 	scheduled bool
 	idle      bool
 	// due: when a usage-limit fallback next needs a look though nothing is under way (its restore); zero: none.
-	due       time.Time
-	autoFresh segmentrotate.Book
+	due                 time.Time
+	autoFresh           segmentrotate.Book
+	machineFallbackRate machineFallbackRateLimiter
 }
 
 // Cover the gap from observing no receipt to starting the operation. A

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/db"
@@ -85,7 +86,9 @@ func TestOutboxReplaysBothUnackedStatesPostgres(t *testing.T) {
 	_, outbox := openOutbox(t)
 	ctx := t.Context()
 	key := runtime.NewKey("todo_replay", "round-1", runtime.PREvent())
+	before := time.Now()
 	queued, _, err := outbox.Enqueue(ctx, key, "event")
+	after := time.Now()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +115,7 @@ func TestOutboxReplaysBothUnackedStatesPostgres(t *testing.T) {
 	if err != nil || !ok || acked.State() != runtime.Acked() || acked.Transport() != redirected {
 		t.Fatalf("acknowledged fallback = %+v, found %t, err %v", acked, ok, err)
 	}
-	if _, added, err := outbox.Enqueue(ctx, key, "repeated poll"); err != nil || added {
+	if replay, added, err := outbox.Enqueue(ctx, key, "repeated poll"); err != nil || added || replay.Predates(before) || !replay.Predates(after) {
 		t.Fatalf("repeat after ACK inserted = %t, err %v", added, err)
 	}
 }

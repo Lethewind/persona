@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 const (
@@ -243,6 +244,25 @@ func TestNodeFailuresAndOldNodeAreUnverified(t *testing.T) {
 		check := checkOf(t, report, kind)
 		if check.Status != assistantwire.DeliveryUnverified || check.Reason != "node_unsupported" {
 			t.Fatalf("%s = %+v, want unverified/node_unsupported", kind, check)
+		}
+	}
+}
+
+func TestCheckoutRefusalsNameTheirReason(t *testing.T) {
+	for _, tc := range []struct {
+		code, message, want string
+	}{
+		{repositorywire.DeliveryCheckoutNotAbsolute, "the task checkout path is not absolute", "checkout_not_absolute"},
+		{proto.CodeNoFolder, "the task checkout folder is not there", "checkout_missing"},
+		{repositorywire.DeliveryCheckoutOffLimits, "the task checkout is off limits on this computer", "checkout_off_limits"},
+		{proto.CodeNotGit, "the task checkout is not a readable Git repository", "checkout_not_git"},
+		{"invalid_params", "a trusted task checkout is required", "commit_unavailable"}, // a node from before the codes
+	} {
+		node := &nodeAnswer{err: &rpc.Error{Code: tc.code, Message: tc.message}}
+		report := runCheck(t, closeoutWith("yes", headSHA), repository.ReviewStatus{State: repository.ReviewMerged, HeadSHA: headSHA}, nil, node)
+		commit := checkOf(t, report, assistantwire.DeliveryCheckCommit)
+		if commit.Status != assistantwire.DeliveryUnverified || commit.Reason != tc.want || !strings.HasSuffix(commit.Summary, tc.message) {
+			t.Fatalf("%s: commit = %+v, want unverified/%s", tc.code, commit, tc.want)
 		}
 	}
 }

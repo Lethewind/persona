@@ -23,8 +23,15 @@ class SessionItemsCache(
     private val database: ItemsDatabase,
     private val scope: HubScope,
     private val budget: Long = CacheBudgets().items,
+    /**
+     * Maximum number of newest items retained per session in the contiguous tail window (#35466). Explicit
+     * `loadEarlier` pages accumulate in this window so reopening a conversation restores them at once and only
+     * `after_seq` fills deltas. Trimming happens only from the oldest end and forces `has_more`. The byte [budget]
+     * still evicts whole sessions LRU when the total grows.
+     */
+    private val maxWindowItems: Int = CONTINUOUS_WINDOW_MAX_ITEMS,
 ) : ChatItemsCache {
-    init { require(budget >= 0) }
+    init { require(budget >= 0); require(maxWindowItems > 0) }
     private val active = mutableMapOf<SessionKey, Int>()
     private val ledger = ItemsLedger()
     /** Held around every transaction that reads or changes [ledger], so a failed one drops it before the next uses it. */
@@ -218,7 +225,12 @@ class SessionItemsCache(
         // The last two turns the user started: a turn a background task's wake opened has no message to start from,
         // and goes with the turn before it (iOS `ChatCache.tail` counts the user's questions the same way).
         val first = turns.filter { it.users.isNotEmpty() }.takeLast(2).firstOrNull()?.users?.firstOrNull()?.item
-        var start = first?.let { item -> ordered.indexOfFirst { it.id == item.id }.coerceAtLeast(0) } ?: 0
+        val twoTurnStart = first?.let { item -> ordered.indexOfFirst { it.id == item.id }.coerceAtLeast(0) } ?: 0
+        // #35466: retain a bounded contiguous tail that includes explicit `loadEarlier` pages, not just the last two
+        // turns. The count boundary and the two-turn anchor both trim from the oldest end; take the earlier one so
+        // loaded history survives, while the agent-launch closure below can only extend the window backward.
+        val countStart = (ordered.size - maxWindowItems).coerceAtLeast(0)
+        var start = minOf(countStart, twoTurnStart)
         // A subagent can hand back after several user turns. Its reports cannot survive restart without the
         // launching call: keep that exchange too, including earlier reports, rather than orphaning the result.
         val taskCalls = persona.core.domain.lines.TaskIndex.build(lines).calls
@@ -273,6 +285,8 @@ class SessionItemsCache(
     private companion object {
         /** Ids per [ItemsDao.delete]: with its three key variables, under SQLite's 999 before 3.32 (API 30). */
         const val DELETE_CHUNK = 900
+        /** Per-session contiguous tail cap (#35466), aligned with the web feed-cache session item budget. */
+        const val CONTINUOUS_WINDOW_MAX_ITEMS = 2000
         val logger: Logger = Logger.getLogger(SessionItemsCache::class.java.name)
     }
 }

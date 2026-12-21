@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { linkHref } from "../lib/links";
+import { linkHref } from "../lib/link-more";
 import { Markdown, MermaidDiagram } from "./Markdown";
 import { loadReplyImages } from "./reply-images-lazy";
 

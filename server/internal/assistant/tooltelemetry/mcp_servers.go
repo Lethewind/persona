@@ -195,7 +195,7 @@ func readMCPMount(saved savedMCPServer, open func(string) (string, error), mount
 
 func validMCPUpdate(in assistantwire.MCPServerUpdate, extensions []proto.AssistantMCPServer) bool {
 	if !validName(in.Name) || in.Name == "." || in.Name == ".." || strings.Contains(in.Name, "__") ||
-		compat.IsMCPServer(in.Name) || in.Name == "persona-desktop" || !in.Enabled.Valid() {
+		compat.IsMCPServer(in.Name) || in.Name == "persona-desktop" || in.Name == "persona-agy" || !in.Enabled.Valid() {
 		return false
 	}
 	switch in.PinMode {

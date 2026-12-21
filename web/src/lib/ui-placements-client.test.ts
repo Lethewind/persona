@@ -12,7 +12,7 @@ import {
 import { copyUIPlacementRegion, type UIPlacementEdit } from "./ui-placements-edits";
 import { projectUIPlacements, webUIPlacementScope } from "./ui-placements-projection";
 import {
-  uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope, uIPlacementVariantID,
+  uIPlacementID, uIPlacementManagerID, uIPlacementPresetID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope, uIPlacementVariantID,
   type UIPlacementBucket, type UIPlacementID, type UIPlacementOwnerRef, type UIPlacementPatch,
 } from "./ui-placements-wire";
 
@@ -774,5 +774,218 @@ describe("assistant-private UI placements isolation and atomic writes", () => {
     } finally {
       unsub();
     }
+  });
+});
+
+describe("server-protected grouped adoption undo (#35732)", () => {
+  it("projects revision-matching protected_undo on GET, drops mismatched markers, and degrades cleanly on older Hubs", async () => {
+    // Older Hub response without protected_undo
+    const base = state("rev-old");
+    await load(base);
+    expect(publicPlacementsSnapshot()?.protected_undo).toBeUndefined();
+
+    // Newer Hub response with matching protected_undo
+    const adopted: PublicPlacements = {
+      ...state("rev-adopted"),
+      protected_undo: { revision: uIPlacementRevision("rev-adopted"), scopes: [webRegular] },
+    };
+    invalidate(Socket.last);
+    reads.at(-1)!.finish(Response.json(adopted));
+    await vi.waitFor(() => expect(revision()).toBe("rev-adopted"));
+    expect(publicPlacementsSnapshot()?.protected_undo).toEqual({
+      revision: "rev-adopted",
+      scopes: [webRegular],
+    });
+
+    // Fail-closed: mismatched protected_undo revision is stripped client-side too
+    const staleMarker: PublicPlacements = {
+      ...state("rev-newer"),
+      protected_undo: { revision: uIPlacementRevision("rev-adopted"), scopes: [webRegular] },
+    };
+    invalidate(Socket.last);
+    reads.at(-1)!.finish(Response.json(staleMarker));
+    await vi.waitFor(() => expect(revision()).toBe("rev-newer"));
+    expect(publicPlacementsSnapshot()?.protected_undo).toBeUndefined();
+  });
+
+  it("sends undo_grouped_adoption without a target field and refreshes canonical state after save", async () => {
+    const adopted: PublicPlacements = {
+      ...state("rev-adopted"),
+      protected_undo: { revision: uIPlacementRevision("rev-adopted"), scopes: [webRegular] },
+    };
+    await load(adopted);
+
+    const pending = patchPublicUIPlacements({
+      base: adopted,
+      formFactor: "regular",
+      scope: webRegular,
+      operations: [{ op: "undo_grouped_adoption", revision: adopted.layout.revision }],
+    });
+    expect(writes).toHaveLength(1);
+    const body = sent(0);
+    expect(body).toEqual({
+      owner,
+      revision: "rev-adopted",
+      operations: [{ op: "undo_grouped_adoption", revision: "rev-adopted" }],
+    });
+    expect("target" in body.operations[0]).toBe(false);
+
+    const restored = state("rev-restored");
+    writes[0].finish(Response.json({ layout: restored.layout }));
+    expect(await pending).toEqual({ status: "saved", revision: "rev-restored" });
+
+    // Canonical GET clears protected_undo and publishes restored layout
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2));
+    reads.at(-1)!.finish(Response.json(restored));
+    await vi.waitFor(() => expect(revision()).toBe("rev-restored"));
+    expect(publicPlacementsSnapshot()?.protected_undo).toBeUndefined();
+  });
+
+  it("rereads canonical state without replaying when undo_grouped_adoption conflicts with a concurrent edit", async () => {
+    const adopted: PublicPlacements = {
+      ...state("rev-adopted"),
+      protected_undo: { revision: uIPlacementRevision("rev-adopted"), scopes: [webRegular] },
+    };
+    await load(adopted);
+
+    const pending = patchPublicUIPlacements({
+      base: adopted,
+      formFactor: "regular",
+      scope: webRegular,
+      operations: [{ op: "undo_grouped_adoption", revision: adopted.layout.revision }],
+    });
+    expect(writes).toHaveLength(1);
+    writes[0].finish(reject("revision_conflict"));
+
+    await vi.waitFor(() => expect(reads).toHaveLength(2));
+    const concurrent = state("rev-concurrent", [
+      bucket(webRegular, { entries: [{ id: tasks, visibility: "hidden" }] }),
+    ]);
+    reads[1].finish(Response.json(concurrent));
+
+    expect(await pending).toEqual({
+      status: "conflict",
+      reason: "revision_conflict",
+      latest: concurrent,
+    });
+    // Must NEVER replay undo_grouped_adoption over concurrent edit
+    expect(writes).toHaveLength(1);
+    expect(publicPlacementsSnapshot()?.layout.revision).toBe("rev-concurrent");
+    expect(publicPlacementsSnapshot()?.protected_undo).toBeUndefined();
+  });
+
+  it("detects stale local revision before sending undo_grouped_adoption and rereads latest state", async () => {
+    const adopted: PublicPlacements = {
+      ...state("rev-adopted"),
+      protected_undo: { revision: uIPlacementRevision("rev-adopted"), scopes: [webRegular] },
+    };
+    await load(adopted);
+    const newer = state("rev-newer");
+    invalidate(Socket.last);
+    reads.at(-1)!.finish(Response.json(newer));
+    await vi.waitFor(() => expect(revision()).toBe("rev-newer"));
+
+    const pending = patchPublicUIPlacements({
+      base: adopted,
+      formFactor: "regular",
+      scope: webRegular,
+      operations: [{ op: "undo_grouped_adoption", revision: adopted.layout.revision }],
+    });
+    expect(writes).toHaveLength(0);
+    await vi.waitFor(() => expect(reads).toHaveLength(3));
+    reads[2].finish(Response.json(newer));
+    expect(await pending).toEqual({
+      status: "conflict",
+      reason: "revision_conflict",
+      latest: newer,
+    });
+    expect(writes).toHaveLength(0);
+  });
+
+  it("preserves protected_undo.preset_id on GET, forwards preset_id with mixed explicit op scopes, and never replays preset 409s (#36368)", async () => {
+    const presetId = uIPlacementPresetID("compact_focus");
+    const processRegion = uIPlacementRegionID("core/message.process-blocks");
+    const bgId = uIPlacementID("core/message.background-activity");
+    const globalScope = uIPlacementScope("global");
+
+    const base = state("rev-preset-base");
+    await load(base);
+
+    // 1. Sends preset_id and preserves explicit target.scope (global) alongside default client scope (web:regular).
+    const ops: UIPlacementEdit[] = [
+      { op: "set_limit", target: { region_id }, limit: 2 },
+      { op: "set_visibility", target: { region_id, id: tasks }, visibility: "more" },
+      { op: "set_visibility", target: { scope: globalScope, region_id: processRegion, id: bgId }, visibility: "hidden" },
+    ];
+    const applyPending = patchPublicUIPlacements({
+      base,
+      formFactor: "regular",
+      scope: webRegular,
+      presetId,
+      operations: ops,
+    });
+    expect(writes).toHaveLength(1);
+    expect(sent(0)).toEqual({
+      owner,
+      revision: "rev-preset-base",
+      preset_id: "compact_focus",
+      operations: [
+        { op: "set_limit", target: { scope: webRegular, region_id }, limit: 2 },
+        { op: "set_visibility", target: { scope: webRegular, region_id, id: tasks }, visibility: "more" },
+        { op: "set_visibility", target: { scope: globalScope, region_id: processRegion, id: bgId }, visibility: "hidden" },
+      ],
+    });
+
+    const applied: PublicPlacements = {
+      ...state("rev-preset-applied"),
+      protected_undo: {
+        revision: uIPlacementRevision("rev-preset-applied"),
+        scopes: [webRegular, globalScope],
+        preset_id: presetId,
+      },
+    };
+    writes[0].finish(Response.json({ layout: applied.layout, protected_undo: applied.protected_undo }));
+    expect(await applyPending).toEqual({ status: "saved", revision: "rev-preset-applied" });
+
+    // Canonical GET retains protected_undo.preset_id alongside revision and scopes.
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2));
+    reads.at(-1)!.finish(Response.json(applied));
+    await vi.waitFor(() => expect(revision()).toBe("rev-preset-applied"));
+    expect(publicPlacementsSnapshot()?.protected_undo).toEqual({
+      revision: "rev-preset-applied",
+      scopes: [webRegular, globalScope],
+      preset_id: "compact_focus",
+    });
+
+    // 2. Rejects combining presetId with undo_grouped_adoption without sending any request.
+    await expect(patchPublicUIPlacements({
+      base: applied,
+      formFactor: "regular",
+      scope: webRegular,
+      presetId,
+      operations: [{ op: "undo_grouped_adoption", revision: applied.layout.revision }],
+    })).rejects.toThrow(/preset_id/);
+    expect(writes).toHaveLength(1);
+
+    // 3. On 409 conflict, a preset batch MUST reread canonical state and fail closed without silently replaying,
+    //    even when the concurrent edit touched an unrelated scope.
+    const conflictPending = patchPublicUIPlacements({
+      base: applied,
+      formFactor: "regular",
+      scope: webRegular,
+      presetId,
+      operations: [{ op: "set_limit", target: { region_id }, limit: 2 }],
+    });
+    expect(writes).toHaveLength(2);
+    writes[1].finish(reject("revision_conflict"));
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(3));
+    const latestAfterOtherScope = state("rev-other-scope", [bucket(macRegular, { limit: 1 })]);
+    reads.at(-1)!.finish(Response.json(latestAfterOtherScope));
+    expect(await conflictPending).toEqual({
+      status: "conflict",
+      reason: "revision_conflict",
+      latest: latestAfterOtherScope,
+    });
+    expect(writes).toHaveLength(2);
   });
 });

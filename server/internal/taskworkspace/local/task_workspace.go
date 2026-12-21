@@ -644,6 +644,10 @@ func (e *Executor) inspectIdleWorkspace(ctx context.Context) *taskworkspace.Prob
 }
 
 func (e *Executor) InspectWorkspaceOccupancy(ctx context.Context) *taskworkspace.Problem {
+	return e.inspectOccupancy(ctx, false)
+}
+
+func (e *Executor) inspectOccupancy(ctx context.Context, reconcile bool) *taskworkspace.Problem {
 	j := &e.journal
 	root := j.Plan.RootPath
 	if id, cwd, ok := e.n.host.AgentRunningIn(root); ok {
@@ -661,6 +665,14 @@ func (e *Executor) InspectWorkspaceOccupancy(ctx context.Context) *taskworkspace
 	for _, row := range e.n.host.RuntimeSessions() {
 		if row.Cwd != "" && Within(realPath(filepath.Clean(row.Cwd)), physicalRoot) &&
 			(row.Starting || row.Status != proto.StatusOffline || !row.Archived && row.StartError == "") {
+			// A stopped runtime row can outlive its lease. A stale snapshot
+			// alone cannot override a live or starting session.
+			if reconcile && !row.Starting && row.SessionID != "" &&
+				(row.Status == proto.StatusInterrupted || row.Status == proto.StatusOffline ||
+					row.Status == proto.StatusIdle || row.Status == proto.StatusDone) &&
+				e.n.host.LaunchStopped(ctx, root, row.SessionID, false) {
+				continue
+			}
 			return taskworkspace.FailureReason("worktree_in_use", "inspect", j.OperationID, "", root,
 				fmt.Errorf("session %s is still active in %s", row.SessionID, row.Cwd))
 		}

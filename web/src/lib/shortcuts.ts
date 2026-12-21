@@ -291,10 +291,6 @@ export interface LocalShortcut {
 /** A terminal-fixed shortcut with its localized name and note, for the lazy help and settings UI. */
 export type LabeledLocalShortcut = LocalShortcut & { label: string; note?: string };
 
-export const LOCAL_SHORTCUTS: readonly LocalShortcut[] = [
-  { id: "terminal-find", chord: { mac: "Mod+F", other: "Mod+Shift+F" } },
-];
-
 // ── the user's bindings ──────────────────────────────────
 
 /** Only what differs from the defaults: command id → chord, "" for a command whose chord was cleared (no key, no default). */
@@ -326,12 +322,6 @@ export function activeBindings(prefs: ShortcutPrefs): Bindings {
   const out = bindingsOf(prefs.overrides);
   for (const id of Object.keys(out)) if (prefs.off || prefs.disabled.includes(id)) out[id] = "";
   return out;
-}
-
-/** The command that has `chord` (or one of the digits it stands for), other than `id`; chords set count, on or off. */
-export function conflictOf(id: string, chord: string, bindings: Bindings): ShortcutDef | undefined {
-  const mine = new Set(expandChord(chord));
-  return SHORTCUTS.find((other) => other.id !== id && expandChord(bindings[other.id] ?? other.chord).some((c) => mine.has(c)));
 }
 
 /** On a conflict, `with` is the command that has the chord and `chord` the chord pressed (the settings offer "Replace"). */
@@ -394,20 +384,20 @@ function load(): ShortcutPrefs {
   }
 }
 
-const isEmpty = (p: ShortcutPrefs) => !Object.keys(p.overrides).length && !p.disabled.length && !p.off;
+export const isEmptyShortcutPrefs = (p: ShortcutPrefs) => !Object.keys(p.overrides).length && !p.disabled.length && !p.off;
 
 let prefs: ShortcutPrefs = load();
 let configured: Bindings = bindingsOf(prefs.overrides);
 let snapshot: Bindings = activeBindings(prefs);
 const subscribers = new Set<() => void>();
 
-function commit(next: ShortcutPrefs, save = true) {
+export function commitShortcutPrefs(next: ShortcutPrefs, save = true) {
   prefs = next;
   configured = bindingsOf(next.overrides);
   snapshot = activeBindings(next);
   if (save) {
     try {
-      if (isEmpty(next)) localStorage.removeItem(STORAGE_KEY);
+      if (isEmptyShortcutPrefs(next)) localStorage.removeItem(STORAGE_KEY);
       else localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     } catch {
       // storage full or blocked: the bindings last until the page is closed
@@ -422,60 +412,7 @@ export const getBindings = (): Bindings => snapshot;
 export const getConfigured = (): Bindings => configured;
 export const getShortcutPrefs = (): ShortcutPrefs => prefs;
 
-/** Binds a command to a chord (the caller has checked it), or clears it with ""; the default chord drops the override. */
-export function setBinding(id: string, chord: string) {
-  const def = shortcutDef(id);
-  const canon = chord === "" ? "" : canonChord(chord);
-  if (!def || canon === null) return;
-  const overrides = { ...prefs.overrides };
-  if (canon === canonChord(def.chord)) delete overrides[id];
-  else overrides[id] = canon;
-  commit({ ...prefs, overrides });
-}
-
-/** Clears a command's chord: its key does nothing, and it does not fall back to its default. */
-export const clearBinding = (id: string) => setBinding(id, "");
-
-/** Binds `id` to `chord` and clears the command that had it (the settings' "Replace"). */
-export function replaceBinding(id: string, chord: string, other: string) {
-  const def = shortcutDef(id);
-  const canon = canonChord(chord);
-  if (!def || !canon || !shortcutDef(other) || other === id) return;
-  const overrides = { ...prefs.overrides, [other]: "" };
-  if (canon === canonChord(def.chord)) delete overrides[id];
-  else overrides[id] = canon;
-  commit({ ...prefs, overrides });
-}
-
-/** Turns one command on or off; off keeps its chord. */
-export function setShortcutEnabled(id: string, on: boolean) {
-  if (!shortcutDef(id) || on === !prefs.disabled.includes(id)) return;
-  commit({ ...prefs, disabled: on ? prefs.disabled.filter((d) => d !== id) : [...prefs.disabled, id] });
-}
-
-/** The switch for all: off, no shortcut fires (each one's own setting is kept for when it is back on). */
-export function setShortcutsOn(on: boolean) {
-  if (on === !prefs.off) return;
-  commit({ ...prefs, off: !on });
-}
-
-/** Whether a command is as it came: its default chord, and on. */
-export const isDefault = (id: string, p: ShortcutPrefs = prefs) => !(id in p.overrides) && !p.disabled.includes(id);
-
-/** Back to the default chord, and on. The caller checks the default is free (conflictOf), or the other one is cleared. */
-export function resetBinding(id: string) {
-  if (isDefault(id)) return;
-  const overrides = { ...prefs.overrides };
-  delete overrides[id];
-  commit({ ...prefs, overrides, disabled: prefs.disabled.filter((d) => d !== id) });
-}
-
-/** Every command back to its default chord and on, and the switch for all on. */
-export function resetAllBindings() {
-  if (!isEmpty(prefs)) commit({ ...EMPTY_PREFS });
-}
-
-function subscribe(f: () => void) {
+export function subscribeShortcuts(f: () => void) {
   subscribers.add(f);
   return () => void subscribers.delete(f);
 }
@@ -483,18 +420,13 @@ function subscribe(f: () => void) {
 // another tab rebinding
 if (typeof addEventListener !== "undefined") {
   addEventListener("storage", (e) => {
-    if (e.key === STORAGE_KEY || e.key === null) commit(load(), false);
+    if (e.key === STORAGE_KEY || e.key === null) commitShortcutPrefs(load(), false);
   });
 }
 
 /** The chords that fire, live. */
 export function useBindings(): Bindings {
-  return useSyncExternalStore(subscribe, getBindings, getBindings);
-}
-
-/** Everything the user set, live (the settings page). */
-export function useShortcutPrefs(): ShortcutPrefs {
-  return useSyncExternalStore(subscribe, getShortcutPrefs, getShortcutPrefs);
+  return useSyncExternalStore(subscribeShortcuts, getBindings, getBindings);
 }
 
 /** The hint on the sidebar's search box: the ⌘K it has always shown while "Go to" has its default chord, else the chord it has now. */

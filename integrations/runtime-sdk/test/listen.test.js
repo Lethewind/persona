@@ -150,7 +150,7 @@ test('a listening runtime serves its endpoint: the node dials in with the token 
   await until('hello', () => n.hello, 3000)
   assert.equal(n.hello.runtime, 'toy')
   assert.deepEqual(n.hello.caps, { start: true, send: true, interrupt: false, rename: false, close: false, assistant: false,
-    queue_edit: false, queue_send_now: false })
+    queue_edit: false, queue_send_now: false, check_idle: true })
   assert.deepEqual(await n.peer.call('session.start', { session_id: 's1', input_binding: 'unnegotiated' }),
     { session: { session_id: 's1' } })
   await rt.pushNow()

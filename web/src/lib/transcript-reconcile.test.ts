@@ -392,5 +392,35 @@ describe("reconcileHistoryTail", () => {
       pushes: [],
     });
     expect(boundaryAnswerDeleted).toEqual({ reconciled: false, reason: "prefix_removed" });
+
+    // P1-06: history reconciliation preserves inherited ownerAlertAttempt/supervisionUser/protectedSpan
+    // when an overlapping real item is refreshed by its unmarked wire copy.
+    const protectedItem: Item = {
+      id: "step-8#0", seq: 8, role: "assistant", kind: "thinking", text: "checking",
+      supervisionUser: true, ownerAlertAttempt: true,
+      protectedSpan: { from: { seq: 2, id: "fold-2-10" }, through: { seq: 10 } },
+    };
+    const wireCopy: Item = { id: "step-8#0", seq: 8, role: "assistant", kind: "thinking", text: "checking" };
+    const reconciledProtected = reconcileHistoryTail({
+      prevItems: [item("u1#0", 1, "relay", "user"), protectedItem, item("a1#0", 11, "done")],
+      prevHistory: "h1",
+      prevCommittedToSeq: 11,
+      prevHasMore: false,
+      expanded: emptyExpanded,
+      page: {
+        history: "h2",
+        to_seq: 11,
+        has_more: false,
+        items: [wireCopy, item("a1#0", 11, "done")],
+      },
+      pushes: [],
+    });
+    expect(reconciledProtected.reconciled).toBe(true);
+    if (reconciledProtected.reconciled) {
+      const kept = reconciledProtected.items.find((i) => i.id === "step-8#0");
+      expect(kept?.ownerAlertAttempt).toBe(true);
+      expect(kept?.supervisionUser).toBe(true);
+      expect(kept?.protectedSpan?.from.seq).toBe(2);
+    }
   });
 });

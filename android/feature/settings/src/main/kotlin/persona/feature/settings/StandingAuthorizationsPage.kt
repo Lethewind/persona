@@ -72,6 +72,8 @@ internal fun StandingAuthorizationsPage(
     source: StandingAuthorizationsSource?,
     machines: List<Machine>,
     onBack: () -> Unit,
+    models: persona.core.contracts.api.ModelConfiguration? = null,
+    assistantManagement: persona.core.contracts.api.AssistantManagement? = null,
 ) {
     if (source == null) {
         BackHandler(onBack = onBack)
@@ -85,11 +87,18 @@ internal fun StandingAuthorizationsPage(
     val pinned = remember(hubId) { source.pinned() }
     val model = remember(pinned) { StandingAuthorizationsModel(pinned) }
     val state by model.state.collectAsState()
+    val agentPermsModel = remember(hubId, models, assistantManagement) {
+        if (models != null || assistantManagement != null) AgentPermissionsModel(models, assistantManagement) else null
+    }
+    val agentPermsState = agentPermsModel?.state?.collectAsState()?.value
+    var personaExpanded by remember(hubId) { mutableStateOf(false) }
+    var permSheet by remember(hubId) { mutableStateOf<AgentPermissionSheet?>(null) }
     val scope = rememberCoroutineScope()
     var selectedId by remember(pinned) { mutableStateOf<String?>(null) }
     var confirming by remember(pinned) { mutableStateOf<StandingAuthorization?>(null) }
     var menu by remember(pinned) { mutableStateOf<StandingAuthorization?>(null) }
     LaunchedEffect(model) { model.load() }
+    LaunchedEffect(agentPermsModel) { agentPermsModel?.load() }
     LaunchedEffect(state.notice) {
         if (state.notice is StandingNotice.Revoked) {
             delay(REVOKED_NOTICE_MILLIS)
@@ -120,7 +129,10 @@ internal fun StandingAuthorizationsPage(
         }
         fun refresh() {
             model.dismissRevoked()
-            scope.launch { model.load() }
+            scope.launch {
+                model.load()
+                agentPermsModel?.load()
+            }
         }
         fun hold(grant: StandingAuthorization) {
             menu = grant
@@ -142,6 +154,13 @@ internal fun StandingAuthorizationsPage(
                         onCheckApproval = ::checkApproval,
                         onRefresh = ::refresh,
                         onBack = onBack,
+                        agentPermissions = agentPermsState,
+                        personaExpanded = personaExpanded,
+                        onTogglePersonaExpanded = { personaExpanded = !personaExpanded },
+                        onOpenPermSheet = { permSheet = it },
+                        onResetRolePermission = { roleId ->
+                            scope.launch { agentPermsModel?.saveRolePermission(roleId, null) }
+                        },
                     )
                 }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -158,6 +177,13 @@ internal fun StandingAuthorizationsPage(
                 onCheckApproval = ::checkApproval,
                 onRefresh = ::refresh,
                 onBack = onBack,
+                agentPermissions = agentPermsState,
+                personaExpanded = personaExpanded,
+                onTogglePersonaExpanded = { personaExpanded = !personaExpanded },
+                onOpenPermSheet = { permSheet = it },
+                onResetRolePermission = { roleId ->
+                    scope.launch { agentPermsModel?.saveRolePermission(roleId, null) }
+                },
             )
         }
     }
@@ -186,6 +212,17 @@ internal fun StandingAuthorizationsPage(
                 selectedId = null
                 scope.launch { model.revoke(grant) }
             },
+        )
+    }
+    if (agentPermsState != null && agentPermsModel != null) {
+        AgentPermissionActionSheets(
+            sheet = permSheet,
+            state = agentPermsState,
+            onDismiss = { permSheet = null },
+            onSelectAgentDefault = { mode -> scope.launch { agentPermsModel.saveAgentDefaultMode(mode) } },
+            onSelectSupervision = { scopeValue -> scope.launch { agentPermsModel.saveSupervisionScope(scopeValue) } },
+            onSelectRole = { roleId, mode -> scope.launch { agentPermsModel.saveRolePermission(roleId, mode) } },
+            onSelectPersonaDefault = { mode -> scope.launch { agentPermsModel.savePersonaDefaultMode(mode) } },
         )
     }
 }
@@ -253,6 +290,11 @@ private fun GrantList(
     onCheckApproval: () -> Unit,
     onRefresh: () -> Unit,
     onBack: () -> Unit,
+    agentPermissions: AgentPermissionsUiState? = null,
+    personaExpanded: Boolean = false,
+    onTogglePersonaExpanded: () -> Unit = {},
+    onOpenPermSheet: (AgentPermissionSheet) -> Unit = {},
+    onResetRolePermission: (String) -> Unit = {},
 ) {
     val grants = state.grants
     JListPage(
@@ -263,6 +305,21 @@ private fun GrantList(
         onRefresh = if (grants != null) onRefresh else null,
     ) {
         notice(state)
+        if (agentPermissions != null) {
+            agentPermissionsSections(
+                state = agentPermissions,
+                personaExpanded = personaExpanded,
+                onTogglePersonaExpanded = onTogglePersonaExpanded,
+                onPickAgentDefault = { onOpenPermSheet(AgentPermissionSheet.AgentDefault) },
+                onPickSupervision = { onOpenPermSheet(AgentPermissionSheet.Supervision) },
+                onPickRole = { roleId ->
+                    val role = agentPermissions.rolesView?.roles?.get(roleId)
+                    if (role != null) onOpenPermSheet(AgentPermissionSheet.Role(roleId, roleDisplayName(roleId, role)))
+                },
+                onResetRole = onResetRolePermission,
+                onPickPersonaDefault = { onOpenPermSheet(AgentPermissionSheet.PersonaDefault) },
+            )
+        }
         if (state.outboundSupported && !state.forbidden && grants != null) {
             agentCommunicationToggleSection(state, onToggleAgentComm, onCheckApproval)
         }

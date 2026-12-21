@@ -1,6 +1,7 @@
 package dispatchcap
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -111,13 +112,66 @@ func TestWorkspaceSettlement(t *testing.T) {
 	}
 }
 
+// Every proto.PermissionModes member is explicitly ranked; "auto" is never treated as "plan" and unknown modes fail
+// closed (moved from the assistant root's a2a subagent test).
+func TestPermissionModeRank(t *testing.T) {
+	for _, m := range proto.PermissionModes {
+		rank, ok := PermissionModeRank(m)
+		if !ok {
+			t.Fatalf("proto.PermissionModes entry %q missing from a2aPermissionRank", m)
+		}
+		if (m == "plan") != (rank == 0) {
+			t.Fatalf("mode %q rank=%d, only plan may have rank 0", m, rank)
+		}
+	}
+	if _, ok := PermissionModeRank("unknown_mode"); ok {
+		t.Fatal("unknown permission mode must fail closed")
+	}
+}
+
+func TestBashInspection(t *testing.T) {
+	bash := func(command string) proto.Interaction {
+		raw, _ := json.Marshal(map[string]string{"command": command})
+		return proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Cwd: "/code/app", ToolInput: raw}
+	}
+	gated := bash("git status")
+	gated.GatedCommand = &proto.GatedCommandSummary{}
+	loop := "for f in a b; do cat $f; done"
+	for _, c := range []struct {
+		name                         string
+		ix                           proto.Interaction
+		loop, read                   bool
+		inspection, ask, unconfirmed bool
+	}{
+		{"proven inspection", bash("git status"), false, true, true, false, false},
+		{"inspection its computer did not prove", bash("git status"), false, false, false, true, true},
+		{"proven loop", bash(loop), true, true, true, false, false},
+		{"loop without its operands proven", bash(loop), false, true, false, false, false},
+		{"no command", bash("  "), true, true, false, true, false},
+		{"write", bash("rm -rf build"), true, true, false, false, false},
+		{"unproven write", bash("rm -rf build"), false, false, false, false, false},
+		{"gated", gated, true, true, false, false, false},
+	} {
+		inspection, ask, unconfirmed := BashInspection(c.ix, c.loop, c.read)
+		if inspection != c.inspection || ask != c.ask || unconfirmed != c.unconfirmed {
+			t.Errorf("%s: inspection=%v ask=%v unconfirmed=%v, want %v %v %v", c.name, inspection, ask, unconfirmed, c.inspection, c.ask, c.unconfirmed)
+		}
+	}
+}
+
 func TestOnlyNativePermissionClaims(t *testing.T) {
 	for _, ix := range []proto.Interaction{
 		{Kind: proto.IxPlan}, {Kind: proto.IxPermission, Agent: "codex"}, {Kind: proto.IxPermission, OutwardWrite: true}, {Kind: proto.IxPermission, GatedCommand: &proto.GatedCommandSummary{}}, {Kind: proto.IxPermission, MCPServerName: "external"},
 	} {
-		ix.ToolName, ix.LoopPathsVerified, ix.WorkspaceWriteVerified = "Bash", true, true
-		if loop, write := NativeClaims(ix); loop || write {
+		ix.ToolName, ix.LoopPathsVerified, ix.WorkspaceWriteVerified, ix.ReadPathsVerified = "Bash", true, true, true
+		if loop, write, read := NativeClaims(ix); loop || write || read {
 			t.Fatalf("trusted external claim: %+v", ix)
 		}
+	}
+	if _, _, read := NativeClaims(proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", ReadPathsVerified: true}); !read {
+		t.Fatal("dropped a native read proof")
+	}
+	if _, _, read := NativeClaims(proto.Interaction{Kind: proto.IxPermission, ToolName: "Read", ReadPathsVerified: true}); read {
+		t.Fatal("trusted a read proof on a tool other than Bash")
 	}
 }

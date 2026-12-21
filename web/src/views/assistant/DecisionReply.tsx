@@ -5,8 +5,8 @@ import { reconcileTodoAnswerRow } from "../../lib/accept-brief";
 import { answerTaken, recordedRefusal } from "../../lib/answer-taken";
 import { preloadRoutedAnswer, sendRoutedAnswer } from "../../lib/feed";
 import { useComposition } from "../../lib/ime";
-import { MANAGER_HEADER } from "../../lib/manager-choice";
-import { apiOp } from "../../lib/ops";
+import { apiOpTaskTwin } from "../../lib/ops";
+import { taskOwnerHeaders } from "../../lib/task-twin";
 import { getState, hubHas, refreshTodos } from "../../lib/store";
 import type { TodoAskAnswered } from "../../lib/todo-view-wire";
 import type { Todo, TodoAsk } from "../../lib/todos";
@@ -239,12 +239,20 @@ export function DecisionReply({
     try {
       if ("askId" in target) {
         const owner = credentialOwner();
-        const result = await apiOp<TodoAskAnswered>(`/todos/${enc(todo.id)}/asks/${enc(target.askId)}/answer`, {
-          method: "POST",
-          headers: todo.manager ? { [MANAGER_HEADER]: todo.manager } : undefined,
-          json: { text },
-          isAuthContextCurrent: () => credentialOwner() === owner && isCurrent(),
-        });
+        const encodedTodo = enc(todo.id);
+        // W2-S5b: canonical /tasks twin first with the strict pre-handler N-1 fallback to /todos. The op id and
+        // owner selector are preserved across both attempts and gap retries (apiOpTaskTwin).
+        const ownerHeaders = taskOwnerHeaders(encodedTodo, todo.manager);
+        const result = await apiOpTaskTwin<TodoAskAnswered>(
+          `/tasks/${encodedTodo}/asks/${enc(target.askId)}/answer`,
+          `/todos/${encodedTodo}/asks/${enc(target.askId)}/answer`,
+          {
+            method: "POST",
+            headers: ownerHeaders,
+            json: { text },
+            isAuthContextCurrent: () => credentialOwner() === owner && isCurrent(),
+          },
+        );
         if (!isCurrent()) return;
         settled = true;
         if (ownedLock.current?.seq === runSeq) ownedLock.current.settled = true;

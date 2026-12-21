@@ -30,13 +30,13 @@ struct MarkdownRendererRecoveryTests {
         }
 
         func render(_ kind: MarkdownRenderer.Kind, _ source: String, dark: Bool, points: CGFloat,
-                    completion: @escaping (Result<CGRect, MarkdownRenderer.Failure>) -> Void) {
+                    completion: @escaping (Result<MarkdownRenderer.Drawing, MarkdownRenderer.Failure>) -> Void) {
             renderSources.append(source)
             if let firstFailure {
                 self.firstFailure = nil
                 completion(.failure(firstFailure))
             } else {
-                completeOrHold(.render) { completion(.success(CGRect(x: 0, y: 0, width: 2, height: 2))) }
+                completeOrHold(.render) { completion(.success(.init(rect: CGRect(x: 0, y: 0, width: 2, height: 2)))) }
             }
         }
 

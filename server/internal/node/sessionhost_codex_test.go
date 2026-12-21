@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -18,11 +20,12 @@ type codexHandoverTestStdin struct{ bytes.Buffer }
 func (*codexHandoverTestStdin) Close() error { return nil }
 
 func TestCodexRuntimesRegistered(t *testing.T) {
-	for _, agent := range []string{runnerRuntimeCodex, runnerRuntimeTraex} {
-		rt, ok := runnerRuntimes[agent].(codexRunner)
-		if !ok || rt.agent != agent {
-			t.Fatalf("runnerRuntimes[%q] = %#v, want the app-server adapter for it", agent, runnerRuntimes[agent])
-		}
+	rt, ok := runnerRuntimes[runnerRuntimeCodex].(codexRunner)
+	if !ok || rt.agent != runnerRuntimeCodex {
+		t.Fatalf("runnerRuntimes[%q] = %#v, want the app-server adapter for it", runnerRuntimeCodex, runnerRuntimes[runnerRuntimeCodex])
+	}
+	if rt, ok := runnerRuntimeOf(traexAgent).(codexRunner); !ok || rt.agent != traexAgent {
+		t.Fatalf("traex must stay a handover-only codexRunner for pre-upgrade sessions, got %#v", runnerRuntimeOf(traexAgent))
 	}
 	if _, ok := runnerRuntimes[runnerRuntimeClaude].(claudeRunner); !ok {
 		t.Fatal("the Claude runtime adapter was replaced")
@@ -118,7 +121,7 @@ func TestCodexHandOffRefusesAConversationWithoutAThread(t *testing.T) {
 	if _, err := (codexRunner{agent: runnerRuntimeCodex}).handOff("", p, 0, nil); err == nil {
 		t.Fatal("a conversation without a thread was handed over")
 	}
-	if _, err := (codexRunner{agent: runnerRuntimeTraex}).handOff("", p, 0, nil); err == nil {
+	if _, err := (codexRunner{agent: traexAgent}).handOff("", p, 0, nil); err == nil {
 		t.Fatal("a Codex conversation was handed over as a TRAE CLI one")
 	}
 }
@@ -128,7 +131,7 @@ func TestCodexRestoreRefusesForeignAdapterState(t *testing.T) {
 		Proc: runnerRecord{Conv: "0195aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee"}}
 	for name, change := range map[string]func(*codexHandover, *sessionhost.Hosted){
 		"version":      func(h *codexHandover, _ *sessionhost.Hosted) { h.Version++ },
-		"agent":        func(h *codexHandover, _ *sessionhost.Hosted) { h.Agent = runnerRuntimeTraex },
+		"agent":        func(h *codexHandover, _ *sessionhost.Hosted) { h.Agent = traexAgent },
 		"entry":        func(_ *codexHandover, e *sessionhost.Hosted) { e.Runtime = runnerRuntimeClaude },
 		"runner":       func(_ *codexHandover, e *sessionhost.Hosted) { e.Conv = "proc-fedcba9876543210" },
 		"conversation": func(h *codexHandover, _ *sessionhost.Hosted) { h.Proc.Conv = "" },

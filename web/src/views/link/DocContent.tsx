@@ -4,7 +4,7 @@
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "../../ui/remark-gfm-parse";
 import { bytes, safeWebURL } from "../../lib/format";
-import { clickLink, linkHref, prefetchLink } from "../../lib/links";
+import { clickLink, linkHref, prefetchLink } from "../../lib/link-more";
 import { fileOpenRoutePath, isHubApiURL, onDownloadLinkClick } from "../../lib/url-sign";
 import { SignedImg } from "../../ui/SignedImg";
 import { useLinkManager } from "../../lib/manager-choice";

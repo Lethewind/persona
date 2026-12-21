@@ -195,6 +195,84 @@ class InstallProgramHardeningTests(unittest.TestCase):
                         self.assertEqual(prev.read_text(encoding="utf-8"), "#!/bin/sh\necho rollback\n")
 
 
+class CheckHubUpgradeClientCompatTests(unittest.TestCase):
+    """check_hub_upgrade passes the client-compat override through and explains a client_compat_warning block."""
+
+    def setUp(self):
+        self.source = DEPLOY.read_text(encoding="utf-8")
+        self.guard = (
+            "hub_program_recovery_guard="
+            + self.source.split("hub_program_recovery_guard=", 1)[1].split("\n# Run the candidate", 1)[0]
+            + "\n"
+        )
+        self.check = extract_function(self.source, "check_hub_upgrade")
+
+    def _run(self, tmp, verdict, code, allow=False, env_extra=None):
+        root = Path(tmp)
+        work = root / "server"
+        work.mkdir()
+        scripts = root / "scripts"
+        scripts.symlink_to(ROOT / "scripts", target_is_directory=True)
+        state = root / "state"
+        state.mkdir()
+        trace = root / "args.log"
+        candidate = root / "personad-candidate"
+        candidate.write_text(
+            f"#!/bin/sh\n"
+            f"printf '%s\\n' \"$*\" >> {shlex.quote(str(trace))}\n"
+            f"printf '%s\\n' {shlex.quote(verdict)}\n"
+            f"exit {code}\n",
+            encoding="utf-8",
+        )
+        candidate.chmod(0o755)
+        script = (
+            "set -eu\n"
+            "is_here() { return 0; }\n"
+            f"PERSONA_HOME={shlex.quote(str(state))}\n"
+            + ("allow_client_incompat=1\n" if allow else "allow_client_incompat=0\n")
+            + self.guard
+            + self.check
+            + f"check_hub_upgrade hub {shlex.quote(str(candidate))}\n"
+        )
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(root),
+            "PERSONA_HOME": str(state),
+            "TMPDIR": str(root),
+        }
+        if env_extra:
+            env.update(env_extra)
+        return subprocess.run(
+            [BASH, "--noprofile", "--norc", "-c", script],
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ), trace
+
+    def test_warning_blocks_without_flag_and_points_at_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, trace = self._run(tmp, "client_compat_warning", 1)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("client_compat_warning", result.stdout)
+            self.assertIn("--allow-client-incompat", result.stderr)
+            self.assertIn("PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT=1", result.stderr)
+            self.assertEqual(trace.read_text().splitlines(), ["upgrade check"])
+
+    def test_override_forwards_flag_and_allows_direct_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, trace = self._run(tmp, "direct_start", 0, allow=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(trace.read_text().splitlines(), ["upgrade check --allow-client-incompat"])
+
+    def test_other_verdicts_are_not_misreported_as_client_compat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, _ = self._run(tmp, "unknown", 1)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("registered devices run apps too old", result.stderr)
+
+
 class LocalHubDeployTests(unittest.TestCase):
     """When is_here \"$HUB\" is true, deploy.sh runs all hub steps locally without invoking ssh."""
 
@@ -429,6 +507,117 @@ esac
         self.assertNotIn("unexpected ssh call", result.stderr)
         self.assertEqual((self.state / "web/index.html").read_text(encoding="utf-8"), "local hub web")
         self.assertEqual((self.state / "web/.assets-own").read_text(encoding="utf-8").splitlines(), ["assets/app-v1.js"])
+
+    def test_allow_client_incompat_flag_is_forwarded_to_upgrade_check(self):
+        env = dict(self.env, PERSONA_ALLOW_DROP_LIVE_COMMITS="unknown:local-hub")
+        result = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan",
+             "--platforms=darwin-arm64", "--skip-web", "--allow-client-incompat", "local-hub"],
+            env=env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
+        log_lines = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertIn("bin:personad upgrade check --allow-client-incompat", log_lines)
+
+        # Second deploy with unchanged units triggers blue-green hub switch and forwards the flag through hub-systemd.sh.
+        self.calls.write_text("", encoding="utf-8")
+        second = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan",
+             "--platforms=darwin-arm64", "--skip-web", "--allow-client-incompat", "local-hub"],
+            env=env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(second.returncode, 0, second.stdout + "\n" + second.stderr)
+        second_lines = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertIn("bin:personad upgrade check --allow-client-incompat", second_lines)
+        self.assertTrue(
+            any(line.startswith("bin:personad hub switch ") and line.endswith(" --allow-client-incompat") for line in second_lines),
+            second_lines,
+        )
+
+    def test_allow_client_incompat_env_is_forwarded_to_upgrade_check(self):
+        base_env = dict(self.env, PERSONA_ALLOW_DROP_LIVE_COMMITS="unknown:local-hub")
+        env = dict(base_env, PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT="1")
+        result = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan",
+             "--platforms=darwin-arm64", "--skip-web", "local-hub"],
+            env=env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
+        log_lines = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertIn("bin:personad upgrade check --allow-client-incompat", log_lines)
+
+        # Second deploy with unchanged units forwards the env override to hub switch; clearing it omits the flag.
+        self.calls.write_text("", encoding="utf-8")
+        second = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan",
+             "--platforms=darwin-arm64", "--skip-web", "local-hub"],
+            env=env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(second.returncode, 0, second.stdout + "\n" + second.stderr)
+        second_lines = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(
+            any(line.startswith("bin:personad hub switch ") and line.endswith(" --allow-client-incompat") for line in second_lines),
+            second_lines,
+        )
+
+        self.calls.write_text("", encoding="utf-8")
+        third = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--admin-access", "lan",
+             "--platforms=darwin-arm64", "--skip-web", "local-hub"],
+            env=base_env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(third.returncode, 0, third.stdout + "\n" + third.stderr)
+        third_lines = self.calls.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(
+            any(line.startswith("bin:personad hub switch ") and "--allow-client-incompat" not in line for line in third_lines),
+            third_lines,
+        )
+
+    def test_remote_hub_ssh_forwards_allow_client_incompat_env(self):
+        # Verify the remote SSH hub-systemd.sh branch explicitly forwards PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT=1/0.
+        source = (ROOT / "scripts/deploy/deploy.sh").read_text(encoding="utf-8")
+        hop = source.split('      hub_admin_access\n', 1)[1].split('\n      hub_state', 1)[0]
+        for allow_val in ("0", "1"):
+            with self.subTest(allow_val=allow_val), tempfile.TemporaryDirectory() as tmp:
+                trace = Path(tmp) / "ssh.log"
+                script = (
+                    "set -euo pipefail\n"
+                    "t=remote-hub\n"
+                    "PERSONA_HUB_SSH=mock-host\n"
+                    f"allow_client_incompat={allow_val}\n"
+                    "is_here() { return 1; }\n"
+                    f"ssh() {{ cat >/dev/null; printf '%s\\n' \"$*\" >> {shlex.quote(str(trace))}; }}\n"
+                    + hop + "\n"
+                )
+                res = subprocess.run(
+                    [BASH, "-c", script],
+                    cwd=ROOT / "server",
+                    env=dict(os.environ, PERSONA_HOME=tmp),
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(
+                    trace.read_text(encoding="utf-8").splitlines(),
+                    [f"mock-host env PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT={allow_val} bash -s"],
+                )
+
+    def test_invalid_allow_client_incompat_env_is_rejected(self):
+        env = dict(self.env, PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT="yes")
+        result = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "local-hub"],
+            env=env, capture_output=True, text=True, timeout=DEPLOY_TIMEOUT,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT must be 0 or 1", result.stderr)
+
+    def test_help_documents_allow_client_incompat(self):
+        result = subprocess.run(
+            [BASH, str(self.repo / "scripts/deploy/deploy.sh"), "--help"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--allow-client-incompat", result.stdout)
+        self.assertIn("PERSONA_DEPLOY_ALLOW_CLIENT_INCOMPAT=1", result.stdout)
 
     def test_local_hub_full_deploy_runs_all_hub_steps_without_ssh(self):
         result = subprocess.run(

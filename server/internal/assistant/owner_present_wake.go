@@ -18,6 +18,8 @@ import (
 const sigOwnerPresent = "owner_present"
 
 type ownerActionWait struct {
+	CardID     string
+	CreatedAt  time.Time
 	MatterKey  string
 	TodoID     string
 	Supervisor string
@@ -87,7 +89,7 @@ func (s *Service) noteOwnerActionCardExpired(ix proto.Interaction) {
 		return
 	}
 	key := ownerCardMatterKey(todoID, ix.SessionID, ix.ToolName)
-	w := ownerActionWait{MatterKey: key, TodoID: todoID, Supervisor: supervisor, MachineID: ix.MachineID, SessionID: ix.SessionID,
+	w := ownerActionWait{CardID: ix.ID, CreatedAt: ix.CreatedAt, MatterKey: key, TodoID: todoID, Supervisor: supervisor, MachineID: ix.MachineID, SessionID: ix.SessionID,
 		ToolName: ix.ToolName, Summary: clip(oneLine(ix.Summary), 160), ExpiredAt: time.Now().UTC()}
 	s.ownerWaits.mu.Lock()
 	s.ownerWaits.initLocked()

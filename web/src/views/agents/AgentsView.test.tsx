@@ -14,6 +14,9 @@ const state = vi.hoisted(() => ({
 vi.mock("../../lib/agents", async (original) => ({
   ...(await original<typeof import("../../lib/agents")>()),
   useAgentList: () => state.list,
+}));
+vi.mock("../../lib/agent-more", async (original) => ({
+  ...(await original<typeof import("../../lib/agent-more")>()),
   fetchHiddenSessions: async () => [],
   fetchMessages: (id: string) => state.messages(id),
   markRead: async () => {},

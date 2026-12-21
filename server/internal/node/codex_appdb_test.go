@@ -351,19 +351,6 @@ func TestCodexAppDatabaseItCannotReadListsNothingMore(t *testing.T) {
 	}
 }
 
-func TestCodexAppDBPathTakesTheNewestSchema(t *testing.T) {
-	home := t.TempDir()
-	for _, name := range []string{"state_5.sqlite", "state_12.sqlite", "state_x.sqlite", "logs_2.sqlite"} {
-		os.WriteFile(filepath.Join(home, name), nil, 0o600)
-	}
-	if got := codexAppDBPath(home); !strings.HasSuffix(got, "state_12.sqlite") {
-		t.Fatalf("db = %s", got)
-	}
-	if got := codexAppDBPath(t.TempDir()); got != "" {
-		t.Fatalf("db without one = %q", got)
-	}
-}
-
 // A chat the App keeps in no project, in the folder the App made for it, is under "Codex chats" as in the App's sidebar
 // (placeCodexDesktop, docs/integrations/codex.md), and so are its subagents; a chat in a project stays in it.
 func TestCodexAppChatsInNoProjectAreUnderCodexChats(t *testing.T) {

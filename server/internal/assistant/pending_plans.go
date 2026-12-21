@@ -49,7 +49,13 @@ func (s *Service) openTaskPlans(ctx context.Context) ([]*TaskPlan, error) {
 		if !ok {
 			return nil, errors.New("pending plans: store does not support open-plan reads")
 		}
-		rows, err := reader.OpenTaskPlans(ctx)
+		read := reader.OpenTaskPlans
+		if pending, ok := st.(interface {
+			PendingTaskPlans(context.Context) ([]db.TaskPlanRow, error)
+		}); ok {
+			read = pending.PendingTaskPlans
+		}
+		rows, err := read(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -65,7 +71,7 @@ func (s *Service) openTaskPlans(ctx context.Context) ([]*TaskPlan, error) {
 	defer s.tasks.mu.Unlock()
 	var out []*TaskPlan
 	for _, p := range s.tasks.plans {
-		if p.State != planOpen || p.directWorkerPlan() {
+		if (p.State != planOpen && !hasDeferredPermissions(p)) || p.directWorkerPlan() {
 			continue
 		}
 		cp := *p
@@ -98,7 +104,7 @@ func (s *Service) feedMainPendingPlans(ctx context.Context, tail bool, ids []str
 	}
 	plans := make([]*TaskPlan, 0, len(rows))
 	for _, row := range rows {
-		if p := planFromRow(row); row.State == planOpen && !p.directWorkerPlan() {
+		if p := planFromRow(row); (row.State == planOpen || hasDeferredPermissions(p)) && !p.directWorkerPlan() {
 			plans = append(plans, p)
 		}
 	}

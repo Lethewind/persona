@@ -355,7 +355,17 @@ internal fun rememberChatPageTrays(key: SessionKey, chrome: ChatChromeBindings, 
         persona.core.domain.tasks.BackgroundFolding.supervisesConversation(
             key.sessionId, resolvedMain, chrome.leaderConversations,
         )
-    val foldsBackground = supervisingConversation && foldSetting.on
+    // #36137: the governed core/message.background-activity leaf is the single fold switch on current hubs
+    // (hidden folds, pinned expands). A hub that does not advertise the leaf falls back to the legacy
+    // assistant.main_background_folded value read above.
+    val placementStateFlow = persona.core.moduleapi.LocalUIPlacementState.current
+    val placementEditorState = key(placementStateFlow) { placementStateFlow?.collectAsStateWithLifecycle()?.value }
+    val placementForm = persona.core.moduleapi.secondaryPlacementForm()
+    val backgroundActivityVisibility = remember(placementEditorState, placementForm) {
+        placementEditorState?.snapshot?.backgroundActivityVisibility(placementForm)
+    }
+    val foldsBackground = supervisingConversation &&
+        persona.core.domain.tasks.BackgroundActivityFold.folds(backgroundActivityVisibility, foldSetting.on)
     LaunchedEffect(chrome.inboxTrays, chrome.inboxScope, assistantTrays.expanded) {
         if (renderStyle == ChatRenderStyle.Assistant && assistantTrays.expanded == AssistantTray.NeedsYou) {
             try { chrome.inboxScope?.let { chrome.inboxTrays?.refresh(it) } }
@@ -388,15 +398,30 @@ internal fun rememberChatPageLines(key: SessionKey, renderStyle: ChatRenderStyle
     openWork: Set<String>, projection: persona.core.domain.lines.ChatSnapshot, feed: List<persona.core.contracts.FeedItem>,
     taskPlans: Map<String, TaskPlan>, taskCardProjection: Map<String, List<AssistantTaskCard>>,
     children: List<Session> = emptyList(), modeChanges: List<persona.core.contracts.ModeChange> = emptyList(),
-    modeChangesUntil: java.time.Instant? = null, collaborationRoles: Boolean = false): ChatPageLines {
+    modeChangesUntil: java.time.Instant? = null, collaborationRoles: Boolean = false,
+    pendingInteractions: List<persona.core.contracts.Interaction> = emptyList()): ChatPageLines {
     val jumpItemState = remember { mutableStateOf<String?>(null) }
     var jumpItem by jumpItemState
     // Every style draws the hub's task records among the lines (#4339 C13) and folds supervision rounds inline.
     val inlineRecords = true
     val resolvedJumpItem = jumpItem?.let(snapshot.canonicalItemIds::displayItemId)
     // Every Persona conversation folds a routed internal card review (web #22683), whatever the background rounds switch says.
+    // In default-folded main/direction conversations the heterogeneous rounds coalesce into one unified summary (#35466);
+    // live pending asks/plans/permission steps are passed so their rounds stay fail-visible. Open task plans must feed
+    // activePlanIds too, otherwise the "Start" card settles into settled_approval and is folded (#35946 follow-up).
+    val activeSignals = remember(pendingInteractions, taskPlans, key.sessionId) {
+        persona.core.domain.tasks.activePendingSignals(key.sessionId, pendingInteractions, taskPlans)
+    }
     val backgroundFolding = if (renderStyle.compactToolSummary)
-        persona.core.domain.tasks.BackgroundFolding(openWork, search.selected?.itemId ?: resolvedJumpItem, rounds = foldsBackground) else null
+        persona.core.domain.tasks.BackgroundFolding(
+            open = openWork,
+            reveal = search.selected?.itemId ?: resolvedJumpItem,
+            rounds = foldsBackground,
+            unified = foldsBackground,
+            active = activeSignals,
+            // The task coalesces every non-user background run; owner/active signals still promote via roundSignal.
+            leaderFocused = false,
+        ) else null
     val assistantPresentation = remember(projection, snapshot.items, feed, renderStyle, backgroundFolding, inlineRecords, supervisingConversation, collaborationRoles) {
         if (renderStyle.compactToolSummary) {
             val presentation = persona.core.domain.tasks.AssistantConversation.project(projection.lines, snapshot.items, backgroundFolding,

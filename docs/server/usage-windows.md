@@ -41,7 +41,11 @@ Discovered Antigravity wrapper launchers on `PATH` or in the login shell can eac
 A computer can be signed in to several Antigravity accounts: agy's own sign-in and each managed profile `agy@<id>`
 (docs/integrations/runtimes.md "Multiple Antigravity CLI accounts"). The node reads every enabled, signed-in profile on
 its own schedule, whether or not an agent works on it, so each account appears as its own row with its own 5h and 7d
-windows. On the way out, after same-account rows are folded and each row's launchers are known, the hub sets `use` on
+windows. The companion's after-turn quota read skips profiles, so the node also reads a profile one minute after it was
+used: a turn of one of its sessions that the node saw end, or a model request on it (`server/internal/node/usagewindows_agy_afteruse.go`).
+Uses within that minute share one read; the read never runs during a polling round, during the account's 30-minute
+error backoff, or less than two minutes after the account's last read, and it sets the account's next scheduled read as
+a polling round does. A busy account is therefore read at most every two minutes, an idle one exactly as before. On the way out, after same-account rows are folded and each row's launchers are known, the hub sets `use` on
 every Antigravity row read through agy's own sign-in or a profile (`server/internal/devices/usage_agy_use.go`):
 
 - `state`: `active` when a session on one of the row's computers runs on one of its account launchers and is starting

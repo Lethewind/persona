@@ -34,7 +34,7 @@ func (s *Service) agyReaderSpace(ctx context.Context, machine, recipient string)
 	}
 	row, ok := s.session(ctx, machine, recipient)
 	row.MachineID = machine
-	if !ok || !s.isAssistantRow(row) || s.isLogicalOfflineRow(row) || row.IsDeleted() || row.Archived || row.HiddenByDirectory() || !s.assistantCaller(ctx, machine, recipient) {
+	if !ok || !s.isAssistantRow(row) || s.logicalHistory().IsLogicalOfflineRow(row) || row.IsDeleted() || row.Archived || row.HiddenByDirectory() || !s.assistantCaller(ctx, machine, recipient) {
 		return "", false
 	}
 	// Meeting rooms and reply handoffs have a dedicated dispatcher ahead of ordinary tool calls.

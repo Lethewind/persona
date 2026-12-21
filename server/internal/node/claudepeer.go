@@ -94,15 +94,7 @@ func peerMessageAt(sessionID, text, priority, fromMode string) ([]byte, error) {
 	return peer.MessageAt(sessionID, text, priority, fromMode)
 }
 
-func peerMessageFor(sessionID, text, priority, fromMode, language string, voice peerVoice) ([]byte, error) {
-	return peer.MessageFor(sessionID, text, priority, fromMode, language, voice)
-}
-
-func peerEnvelope(text, fromMode string) string { return peer.Envelope(text, fromMode) }
-
 func marshalNoEscape(v any) ([]byte, error) { return peer.MarshalNoEscape(v) }
-
-func peerMsgID() string { return peer.MsgID() }
 
 var peerPipeRe = peer.PipeRe
 
@@ -126,13 +118,7 @@ func peerHeldNotice(path string, offset int64) (dialogwire.HeldCause, bool) {
 	return peer.HeldNotice(path, offset)
 }
 
-func heldCauseFromNotice(content string) dialogwire.HeldCause {
-	return peer.HeldCauseFromNotice(content)
-}
-
 func peerLine(br *bufio.Reader) ([]byte, error) { return peer.Line(br) }
-
-func peerLineSeen(l []byte, needle string) bool { return peer.LineSeen(l, needle) }
 
 func peerPathUsable(socket string) bool { return peer.PathUsable(socket) }
 

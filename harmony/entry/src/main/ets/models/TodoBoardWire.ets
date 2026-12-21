@@ -4,7 +4,7 @@
 import type { PendingCard } from "./CardActionsWire";
 import type { TodoCardLink } from "./CardLinksWire";
 import type { ConversationID, MachineID, SessionID, TodoID } from "./IDsWire";
-import type { TodoStillRunning, TodoSummary } from "./TodoViewWire";
+import type { TodoExecutionPermission, TodoStillRunning, TodoSummary } from "./TodoViewWire";
 import type { TodoBlockerID, TodoPrimaryWait, TodoRepositoryID } from "./TodoWaitWire";
 
 /**
@@ -370,6 +370,7 @@ export interface TodoDecisionOption {
   label: string;
   leads_to: string;
   grants_execute?: boolean;
+  execution_permission?: TodoExecutionPermission;
   /**
    * The owner's explicit option confirms an external deployment or release is live; used as an owner-attested
    * deployment proof for the delivery gate.

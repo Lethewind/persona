@@ -5,7 +5,15 @@
   "head_quiet": "今日の予定はありません。ゆっくり始めましょう",
   "head_separator": "、",
   "failed_other": "{count} 件が実行されませんでした",
-  "needs_other": "メインチャットで {count} 件があなたを待っています",
+  "needs_other": "対応が必要な項目 {count} 件",
+  "view_request": "リクエストを確認",
+  "answer_question": "質問に回答",
+  "review_request": "権限のリクエストを確認",
+  "view_plan": "計画を確認",
+  "view_prompt": "入力内容を確認",
+  "private_request": "非公開のリクエスト",
+  "open_terminal": "ターミナルを開く",
+  "open_session": "会話を開く",
   "decision_recheck_title": "再確認 · 古い可能性",
   "decision_recheck_other": "{count} 件は古い可能性があります",
   "decision_recheck_hint": "質問が回答なしで期限切れになった、宛先が無効になった、または 14 日以上待機している可能性があります。行を開いて確認してください。自動で閉じることはありません。",
@@ -80,5 +88,9 @@
   "todo_status_can_wait": "後で対応",
   "todo_status_todo": "未着手",
   "todo_status_someday": "いつかやる",
-  "todo_chart_detail": "完了 {done} · キャンセル {cancelled}"
+  "todo_chart_detail": "完了 {done} · キャンセル {cancelled}",
+  "live_now": "リアルタイム",
+  "live_tps": "{n} tok/s",
+  "live_rpm": "約 {n} 件/分",
+  "live_sessions_other": "アクティブ {count} 件"
 }

@@ -144,3 +144,23 @@ func TestBoundErrors(t *testing.T) {
 		t.Fatalf("invalid tool input returned %v", err)
 	}
 }
+
+func TestBoundPreservesOwnerProvenanceInSkeleton(t *testing.T) {
+	// B11: oversized durable user inputs must retain OwnerQuoted, OwnerSubscribed, Push, and ScheduleRunID.
+	big := proto.Item{
+		ID: "u-big", Seq: 1, Role: "user", Kind: proto.KindText,
+		Text: strings.Repeat("q", 70000),
+		Source: &proto.MessageSource{
+			Kind: proto.SourceConversation, ConversationID: "side-1", Title: "Lead",
+			Push: "asked", ScheduleRunID: "run-9", OwnerQuoted: true, OwnerSubscribed: true,
+		},
+	}
+	row, err := Bound(big)
+	if err != nil {
+		t.Fatalf("Bound: %v", err)
+	}
+	if row.Complete || row.Item.Source == nil || !row.Item.Source.OwnerQuoted || !row.Item.Source.OwnerSubscribed ||
+		row.Item.Source.Push != "asked" || row.Item.Source.ScheduleRunID != "run-9" {
+		t.Fatalf("B11: Bound dropped owner provenance on oversized skeleton: complete=%v source=%+v", row.Complete, row.Item.Source)
+	}
+}

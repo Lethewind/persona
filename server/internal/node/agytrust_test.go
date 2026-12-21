@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -9,31 +11,14 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// agyTrustScreen is agy's folder-trust dialog as the Antigravity CLI draws it in a folder it has not trusted (#11424).
-const agyTrustScreen = "Accessing workspace:\n\n/work/example-project\n\nDo you trust the contents of this project?\n\n" +
-	"Antigravity CLI requires permission to read, edit, and execute files here.\n\n> Yes, I trust this folder\n  No, exit\n\n" +
-	"  ↑/↓ Navigate · enter Confirm\n                                                   auto · Example model · medium\n"
 
 const (
 	agyTestRule         = "────────────────────────────────────────"
 	agyStatusLineScreen = agyTestRule + "\n>\n" + agyTestRule + "\nExample model │ Ctx 12%\n"
 )
-
-// withAgyTrustWait shortens how long a start watches for agy's trust dialog.
-func withAgyTrustWait(t *testing.T, wait time.Duration) {
-	t.Helper()
-	oldWait, oldInit, oldPoll := agyTrustWait, agyInitWait, agyTrustPoll
-	agyTrustWait, agyInitWait, agyTrustPoll = wait, wait, 10*time.Millisecond
-	t.Cleanup(func() { agyTrustWait, agyInitWait, agyTrustPoll = oldWait, oldInit, oldPoll })
-}
-
-// isEnter: c is a send_keys whose keys include enter.
-func isEnter(c herdrCall) bool {
-	return c.Method == "pane.send_keys" && slices.ContainsFunc(keysOf(c), func(k string) bool { return strings.EqualFold(k, "enter") })
-}
 
 func TestAgyTrustFolderScreenReadiness(t *testing.T) {
 	withAgyTrustWait(t, 5*time.Second)
@@ -312,20 +297,6 @@ func TestAgyPartialWelcomeCanFinishAfterTheColorGrace(t *testing.T) {
 	}
 }
 
-func TestAgyColorPickerWithNativePreview(t *testing.T) {
-	text := "Welcome to Antigravity CLI\nChoose your color scheme:\n" +
-		"> terminal (current)     ╭───────────────╮\n" +
-		"  light                  │ > you: sample │\n" +
-		"  solarized dark         │ example       │\n" +
-		"  colorblind-friendly dark ╰─────────────╯\nKeyboard: ↑/↓ Navigate  enter Save  esc Cancel"
-	if !agyColorPicker(text) {
-		t.Fatal("the preview column hid the native theme selection")
-	}
-	if agyColorPicker(text+"\nAccept the terms?") || agyColorPicker(strings.Replace(text, "> terminal (current)", "> Sign in", 1)) {
-		t.Fatal("a non-color selection received Enter")
-	}
-}
-
 func TestAgyColorPickerThatChangesBeforeConfirmationReceivesNoKey(t *testing.T) {
 	n, f, _ := herdrNode(t)
 	f.setScreen("w1:p2", agyIdleScreen)
@@ -351,25 +322,6 @@ func TestAgySetupLeavesOwnerDecisionsUntouched(t *testing.T) {
 		err := n.agyTrustFolder(t.Context(), "w1:p2", nil, &agyWelcomeWatch{})
 		if err != errAgySetup || len(f.trace("pane.send_keys")) != 0 {
 			t.Fatalf("owner setup received keys or was accepted: %v, keys %v", err, f.trace("pane.send_keys"))
-		}
-	}
-}
-
-// agyTrustKeys picks "Yes, I trust this folder" wherever the cursor is, and answers no other dialog.
-func TestAgyTrustKeys(t *testing.T) {
-	moved := strings.Replace(strings.Replace(agyTrustScreen, "> Yes", "  Yes", 1), "  No, exit", "> No, exit", 1)
-	other := strings.Replace(agyTrustScreen, "Do you trust the contents of this project?", "Run this command?", 1)
-	for name, tc := range map[string]struct {
-		screen string
-		want   []string
-	}{
-		"cursor on yes":  {agyTrustScreen, []string{"enter"}},
-		"cursor on no":   {moved, []string{"up", "enter"}},
-		"another dialog": {other, nil},
-		"input box":      {agyIdleScreen, nil},
-	} {
-		if got := agyTrustKeys(tc.screen); !slices.Equal(got, tc.want) {
-			t.Errorf("%s: keys %v, want %v", name, got, tc.want)
 		}
 	}
 }
@@ -415,10 +367,6 @@ func TestAgyStartWaitsForAgyScreenBeforeTheFirstMessage(t *testing.T) {
 		t.Errorf("keys sent with no dialog: %v", got)
 	}
 }
-
-// agyNoticeScreen is agy's input box under its start notice, which swallows typed input until Esc (#11437).
-const agyNoticeScreen = " Antigravity CLI\n\n ┃ Auto is now the default agent mode\n ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.\n" +
-	" ┃ esc to dismiss\n────────\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n────────\n? for shortcuts\n"
 
 // The start notice is dismissed with one Esc before the first message goes in.
 func TestAgyStartDismissesTheNoticeBeforeTheFirstMessage(t *testing.T) {
@@ -561,5 +509,31 @@ func TestAgySendReadsWorkingUntilHerdrShowsTheTurn(t *testing.T) {
 	}
 	if got := n.liveStatus(agyTestRow, a, time.Now()); got != proto.StatusWorking {
 		t.Errorf("right after the send: %q, want working", got)
+	}
+}
+
+func TestAgyEligibilityStopsFirstMessage(t *testing.T) {
+	const pane = "w1:p2"
+	const refusal = "⚠ Eligibility Check\n  ⎿  Eligibility check failed: private detail\n" + agyStatusLineScreen
+	x := newWorkFirstFixture(t, agyAgent, agentWithStatus(agyAgent, proto.StatusIdle))
+	x.f.setScreen(pane, refusal)
+	if err := x.n.agyTrustFolder(t.Context(), pane, nil, &agyWelcomeWatch{}); rpcCode(err) != notDelivered || strings.Contains(err.Error(), "private detail") {
+		t.Fatalf("want a safe refusal, got %v", err)
+	}
+	if err := x.n.workAgentFirst(i18n.With(t.Context(), i18n.En), pane, "example", agyAgent, agyFirstMessage); err != nil || x.submissions.Load() != 0 {
+		t.Fatalf("typed into a refused pane or lost its session: %v", err)
+	}
+	if p, ok := x.n.lostFirst.get("example"); !ok || p.why != i18n.T(i18n.Default, "rpc-errors.agy_eligibility") {
+		t.Fatalf("missing refusal for a registered pane: %q", p.why)
+	}
+	x.f.setScreen(pane, agyIdleScreen)
+	x.f.after(func(c herdrCall) {
+		if x.submissions.Load() > 0 {
+			x.f.setScreen(pane, "> "+agyFirstMessage+"\n"+refusal)
+		}
+	})
+	id := x.start(t, agyAgent)
+	if p, ok := x.n.lostFirst.get(id); x.submissions.Load() != 1 || !ok || p.why != i18n.T(i18n.Default, "hub-transcript_text.agy_first_eligibility") {
+		t.Fatalf("submissions = %d, lost = %t, reason = %q", x.submissions.Load(), ok, p.why)
 	}
 }

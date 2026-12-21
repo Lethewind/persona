@@ -83,20 +83,23 @@ type dirListing struct {
 
 // dirEnt is a directory's child with what the searches would otherwise work out for every file on every search.
 type dirEnt struct {
-	name string
-	dir  bool
-	path string // the directory's path joined with name
-	rel  string // relative to the data dir, with slashes
-	// kind and id: the entry of a file Find reads (entryOf, shown); "" for any other file.
-	kind, id string
+	rel      string // relative to the data dir, with slashes
+	name, id string // slices of rel
+	// The kind is a fixed directory name at the start of rel. Zero for files Find skips.
+	kindLen uint8
+	dir     bool
 	// day: under a messages/ directory. moment: under moments/posts/ (Search reads the .md ones last). file: any
 	// other file a search may read: searchable, .md or .json and not a recording's segments.json (transcript.md has
 	// the same text), or a Moments .md.
 	day, file, moment bool
 }
 
-func newDirEnt(dir, rel, name string, isDir bool) dirEnt {
-	d := dirEnt{dir: isDir, path: filepath.Join(dir, name), rel: name}
+func (d *dirEnt) kind() string { return d.rel[:d.kindLen] }
+
+func (d *dirEnt) fullPath(root string) string { return filepath.Join(root, d.rel) }
+
+func newDirEnt(rel, name string, isDir bool) dirEnt {
+	d := dirEnt{dir: isDir, rel: name}
 	if rel != "" {
 		d.rel = rel + "/" + name
 	}
@@ -113,7 +116,7 @@ func newDirEnt(dir, rel, name string, isDir bool) dirEnt {
 	md := strings.HasSuffix(name, ".md")
 	d.file = !d.day && searchable(d.rel) && (md || strings.HasSuffix(name, ".json"))
 	if kind, id, ok := entryOf(d.rel); ok && shown(kind, d.rel) {
-		d.kind, d.id = kind, id
+		d.kindLen, d.id = uint8(len(kind)), id
 	}
 	return d
 }
@@ -144,7 +147,7 @@ func (c *findCache) probeDir(dir, rel string) *dirListing {
 	des, err := os.ReadDir(dir)
 	ents := make([]dirEnt, len(des))
 	for i, d := range des {
-		ents[i] = newDirEnt(dir, rel, d.Name(), d.IsDir())
+		ents[i] = newDirEnt(rel, d.Name(), d.IsDir())
 	}
 	l := &dirListing{ents: ents}
 	if err == nil && !settling(st) {
@@ -183,7 +186,7 @@ func (e *Engine) searchText(p string, gen uint64, recording map[string]map[strin
 	if err == nil {
 		parts := strings.Split(filepath.ToSlash(rel), "/")
 		if len(parts) == 3 && parts[0] == KindRecording && (parts[2] == "meta.json" || parts[2] == "transcript.md") {
-			raw := recording[parts[1]][parts[2]]
+			raw := e.Store.recordingSearchText(recording[parts[1]], parts[2])
 			if raw == nil {
 				return nil, fileStat{}, false
 			}

@@ -1,0 +1,218 @@
+package codexhistory
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhome"
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexrewrite"
+)
+
+// opaqueRemoteRaw mirrors node.remoteRaw used by the root transcript suites.
+const opaqueRemoteRaw = "11111111-2222-3333-4444-555555555555"
+
+// writeOpaqueRollout writes one rollout under <home>/sessions/YYYY/MM/DD with
+// the same session_meta first line and timestamps as the node-root helper.
+func writeOpaqueRollout(t *testing.T, home, id, cwd string, day, written time.Time, events ...string) {
+	t.Helper()
+	dir := filepath.Join(home, "sessions", day.Format("2006"), day.Format("01"), day.Format("02"))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines := []string{`{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"` + id + `","cwd":"` + cwd + `"}}`}
+	lines = append(lines, events...)
+	p := filepath.Join(dir, "rollout-"+day.Format("2006-01-02T15-04-05")+"-"+id+".jsonl")
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(p, written, written); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// opaqueTestHomes reproduces the root test's legacy/other-home layout: the
+// node's legacy home is <nodeHome>/.codex while the configured home is
+// <base>/.codex, a different path, so its identity is the opaque c0de- form.
+func opaqueTestHomes(t *testing.T) (legacy, home string) {
+	t.Helper()
+	nodeHome := t.TempDir()
+	base := t.TempDir()
+	legacy = codexhome.CanonicalHome(filepath.Join(nodeHome, ".codex"), nodeHome, nil)
+	home = codexhome.CanonicalHome(filepath.Join(base, ".codex"), nodeHome, nil)
+	return legacy, home
+}
+
+func newOpaqueTestLookup(clock func() time.Time, glob func(string) ([]string, error)) (*OpaqueLookup, map[string]OpaqueEntry) {
+	cache := map[string]OpaqueEntry{}
+	var mu sync.Mutex
+	opts := []OpaqueOption{}
+	if clock != nil {
+		opts = append(opts, WithOpaqueClock(clock))
+	}
+	if glob != nil {
+		opts = append(opts, WithOpaqueGlob(glob))
+	}
+	return NewOpaqueLookup(cache, &mu, opts...), cache
+}
+
+func opaqueRolloutPath(t *testing.T, home, id string) string {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*.jsonl*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range matches {
+		if codexrewrite.RolloutID(p) == id {
+			return p
+		}
+	}
+	return ""
+}
+
+// TestOldCodexOpaqueTranscriptArchiveInvalidatesMiss is the exact-name move of
+// the node-root test; only the *Node assembly is replaced by the typed lookup.
+func TestOldCodexOpaqueTranscriptArchiveInvalidatesMiss(t *testing.T) {
+	legacy, home := opaqueTestHomes(t)
+	const raw = "aaaaaaaa-0000-4000-8000-000000000001"
+	id := codexhome.SourceID(home, raw, legacy)
+	lookup, _ := newOpaqueTestLookup(nil, nil)
+	scan := func(h string) ([]string, bool) { return lookup.ScanPatterns(h), false }
+	if got := lookup.Resolve(id, legacy, []string{home}, scan, true); got != "" {
+		t.Fatalf("missing lookup = %q", got)
+	}
+
+	// Creating this file in an old day does not change the recent-day stamps. Moving it into archived_sessions does.
+	old := time.Now().AddDate(0, 0, -30)
+	writeOpaqueRollout(t, home, raw, "/wanted", old, old)
+	from := opaqueRolloutPath(t, home, raw)
+	if from == "" {
+		t.Fatal("written rollout not globbed")
+	}
+	archived := filepath.Join(home, "archived_sessions", filepath.Base(from))
+	if err := os.MkdirAll(filepath.Dir(archived), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(from, archived); err != nil {
+		t.Fatal(err)
+	}
+	if got := lookup.Resolve(id, legacy, []string{home}, scan, true); got != archived {
+		t.Fatalf("lookup after archiving = %q, want %q", got, archived)
+	}
+}
+
+func TestOldCodexOpaqueTranscriptHitCacheBoundsRepeatedScans(t *testing.T) {
+	legacy, home := opaqueTestHomes(t)
+	old := time.Now().AddDate(0, 0, -30)
+	writeOpaqueRollout(t, home, opaqueRemoteRaw, "/wanted", old, old)
+	path := opaqueRolloutPath(t, home, opaqueRemoteRaw)
+	id := codexhome.SourceID(home, opaqueRemoteRaw, legacy)
+
+	calls := 0
+	realGlob := filepath.Glob
+	lookup, _ := newOpaqueTestLookup(nil, func(pattern string) ([]string, error) {
+		calls++
+		return realGlob(pattern)
+	})
+	scan := func(h string) ([]string, bool) { return lookup.ScanPatterns(h), false }
+
+	if got := lookup.Resolve(id, legacy, []string{home}, scan, true); got != path {
+		t.Fatalf("first lookup = %q, want %q", got, path)
+	}
+	first := calls
+	if first == 0 {
+		t.Fatal("the first hit did not inspect the home")
+	}
+	if got := lookup.Resolve(id, legacy, []string{home}, scan, true); got != path {
+		t.Fatalf("cached lookup = %q, want %q", got, path)
+	}
+	if calls != first {
+		t.Fatalf("unchanged hit globbed again: %d -> %d", first, calls)
+	}
+
+	// A cached path is still checked on every call. Its disappearance triggers a fresh lookup, not a stale answer.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := lookup.Resolve(id, legacy, []string{home}, scan, true); got != "" {
+		t.Fatalf("lookup after removing the cached path = %q, want missing", got)
+	}
+	if calls <= first {
+		t.Fatal("a missing cached path did not trigger a fresh lookup")
+	}
+}
+
+func TestOldCodexOpaqueTranscriptMissCacheBoundsRepeatedScans(t *testing.T) {
+	legacy, home := opaqueTestHomes(t)
+	id := codexhome.SourceID(home, opaqueRemoteRaw, legacy)
+
+	calls := 0
+	realGlob := filepath.Glob
+	lookup, cache := newOpaqueTestLookup(nil, func(pattern string) ([]string, error) {
+		calls++
+		return realGlob(pattern)
+	})
+	scan := func(h string) ([]string, bool) { return lookup.ScanPatterns(h), false }
+
+	if got := lookup.Resolve(id, legacy, []string{home}, scan, true); got != "" {
+		t.Fatalf("missing lookup = %q", got)
+	}
+	first := calls
+	if first == 0 {
+		t.Fatal("the first miss did not inspect the home")
+	}
+	if got := lookup.Resolve(id, legacy, []string{home}, scan, true); got != "" {
+		t.Fatalf("cached missing lookup = %q", got)
+	}
+	if calls != first {
+		t.Fatalf("unchanged miss globbed again: %d -> %d", first, calls)
+	}
+	other := filepath.Join(t.TempDir(), "other-codex")
+	homes := []string{home, other}
+	_ = lookup.Resolve(id, legacy, homes, scan, true)
+	if calls <= first {
+		t.Fatal("a different home set reused the old miss")
+	}
+	first = calls
+	_ = lookup.Resolve(id, legacy, homes, scan, true)
+	if calls != first {
+		t.Fatalf("the new home set did not settle its miss: %d -> %d", first, calls)
+	}
+
+	// Creating a rollout in a recent day invalidates the negative answer immediately.
+	now := time.Now()
+	writeOpaqueRollout(t, home, opaqueRemoteRaw, "/wanted", now, now)
+	path := opaqueRolloutPath(t, home, opaqueRemoteRaw)
+	if got := lookup.Resolve(id, legacy, homes, scan, true); got != path {
+		t.Fatalf("lookup after a recent rollout = %q, want %q", got, path)
+	}
+	if calls <= first {
+		t.Fatal("a new recent rollout did not invalidate the miss")
+	}
+	// The node-root assertion that the lookup registers no inventory source has
+	// no registry in this node-free package: the equivalent typed guarantee is
+	// that only the bounded cache entry is written (Resolve returns the path,
+	// never mutating any source registry).
+	if _, ok := cache[id]; !ok {
+		t.Fatal("the cache did not keep the resolved entry")
+	}
+
+	// The one-minute bound also expires a miss whose directory stamps stayed identical.
+	missing := codexhome.SourceID(home, "aaaaaaaa-0000-4000-8000-000000000000", legacy)
+	_ = lookup.Resolve(missing, legacy, homes, scan, true)
+	before := calls
+	_ = lookup.Resolve(missing, legacy, homes, scan, true)
+	if calls != before {
+		t.Fatalf("second independent miss globbed again: %d -> %d", before, calls)
+	}
+	entry := cache[missing]
+	entry.at = time.Now().Add(-2 * OpaqueLookupTTL)
+	cache[missing] = entry
+	_ = lookup.Resolve(missing, legacy, homes, scan, true)
+	if calls <= before {
+		t.Fatal("an expired miss was not checked again")
+	}
+}

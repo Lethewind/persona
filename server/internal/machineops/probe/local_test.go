@@ -17,6 +17,7 @@ func TestMachineOpsSurfaceIsStrictlyReadOnly(t *testing.T) {
 	}
 	slices.Sort(got)
 	want := []string{
+		"CapabilityManifest",
 		"Network",
 		"Ports",
 		"Processes",

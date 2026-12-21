@@ -26,20 +26,56 @@ export class SwarmBoardModel {
   @Trace errorText: string = '';
   @Trace errorCode: string = '';
   @Trace revision: number = 0;
+  consecutiveErrors: number = 0;
+  recoveryFailed: boolean = false;
   private serial: number = 0;
+  @Trace private inFlight: boolean = false;
   private activeTargetKey: string = '';
   private deliveredSeq: number = 0;
   private pendingDuplicateBoundarySeq: number = 0;
   private pendingDuplicateTailFallback: boolean = false;
 
+  get hasVisibleBoard(): boolean {
+    return !this.unavailable && !this.forbidden && ((this.board !== null && this.board.present) || this.errorCode !== '');
+  }
+
+  get refreshing(): boolean {
+    return this.inFlight;
+  }
+
+  /** Imperative polling helper (reads private non-`@Trace` cursor fields; do not bind directly in `build()`). */
+  get hasPendingCatchup(): boolean {
+    return this.pendingDuplicateBoundarySeq > 0 ||
+      this.pendingDuplicateTailFallback ||
+      (this.board !== null && this.board.present && this.board.hasMore && this.board.latestSeq > this.deliveredSeq);
+  }
+
+  /** Cancels in-flight reads without clearing the cached board or cursor when hiding a tab. */
+  detach(): void {
+    this.serial += 1;
+    this.loading = false;
+    this.inFlight = false;
+  }
+
+  private clearErrorText(): void {
+    this.errorText = '';
+    this.errorCode = '';
+  }
+
+  private clearError(): void {
+    this.clearErrorText();
+    this.consecutiveErrors = 0;
+    this.recoveryFailed = false;
+  }
+
   reset(): void {
     this.serial += 1;
+    this.inFlight = false;
     this.board = null;
     this.loading = false;
     this.unavailable = false;
     this.forbidden = false;
-    this.errorText = '';
-    this.errorCode = '';
+    this.clearError();
     this.activeTargetKey = '';
     this.deliveredSeq = 0;
     this.pendingDuplicateBoundarySeq = 0;
@@ -82,8 +118,7 @@ export class SwarmBoardModel {
       : 0;
     this.unavailable = false;
     this.forbidden = false;
-    this.errorText = '';
-    this.errorCode = '';
+    this.clearError();
     this.commitRevisionIfChanged(clearSnap);
     return this.board;
   }
@@ -181,22 +216,23 @@ export class SwarmBoardModel {
     model: ClientModel,
     target: SwarmBoardTarget,
     incremental: boolean = false,
-    limit: number = 200
+    limit: number = 200,
+    allowDemo: boolean = false
   ): Promise<SwarmBoardView | null> {
-    if (!model.connected || model.demo) {
+    if (!model.connected || (model.demo && !allowDemo)) {
       this.reset();
       return null;
     }
     const nextKey = this.targetKey(model, target);
     if (nextKey !== this.activeTargetKey) {
       this.serial += 1;
+      this.inFlight = false;
       this.activeTargetKey = nextKey;
       this.board = null;
       this.loading = false;
       this.unavailable = false;
       this.forbidden = false;
-      this.errorText = '';
-      this.errorCode = '';
+      this.clearError();
       this.deliveredSeq = 0;
       this.pendingDuplicateBoundarySeq = 0;
       this.pendingDuplicateTailFallback = false;
@@ -227,10 +263,12 @@ export class SwarmBoardModel {
     const path = swarmBoardPath(target, initialSinceSeq, safeLimit, false);
     if (!path) {
       this.serial += 1;
+      this.inFlight = false;
       this.board = null;
       this.loading = false;
       this.unavailable = false;
       this.forbidden = false;
+      this.clearError();
       this.deliveredSeq = 0;
       this.pendingDuplicateBoundarySeq = 0;
       this.pendingDuplicateTailFallback = false;
@@ -242,6 +280,7 @@ export class SwarmBoardModel {
     const seq = this.serial;
     const prevSnap = this.presentationSnapshotKey();
     // Every successful apply path, target identity change, and reset() explicitly clears errorText and errorCode.
+    this.inFlight = true;
     if (!useIncremental) {
       this.loading = true;
     }
@@ -260,8 +299,7 @@ export class SwarmBoardModel {
         this.pendingDuplicateTailFallback = false;
         this.unavailable = false;
         this.forbidden = false;
-        this.errorText = '';
-        this.errorCode = '';
+        this.clearError();
         this.commitRevisionIfChanged(prevSnap);
         return this.board;
       }
@@ -295,8 +333,7 @@ export class SwarmBoardModel {
           this.pendingDuplicateTailFallback = false;
           this.unavailable = false;
           this.forbidden = false;
-          this.errorText = '';
-          this.errorCode = '';
+          this.clearError();
           this.commitRevisionIfChanged(prevSnap);
           return this.board;
         }
@@ -321,8 +358,7 @@ export class SwarmBoardModel {
         };
         this.unavailable = false;
         this.forbidden = false;
-        this.errorText = '';
-        this.errorCode = '';
+        this.clearError();
         this.commitRevisionIfChanged(prevSnap);
         return this.board;
       }
@@ -337,8 +373,7 @@ export class SwarmBoardModel {
           this.pendingDuplicateTailFallback = false;
           this.unavailable = false;
           this.forbidden = false;
-          this.errorText = '';
-          this.errorCode = '';
+          this.clearError();
           this.commitRevisionIfChanged(prevSnap);
           return this.board;
         }
@@ -377,8 +412,7 @@ export class SwarmBoardModel {
         };
         this.unavailable = false;
         this.forbidden = false;
-        this.errorText = '';
-        this.errorCode = '';
+        this.clearError();
         this.commitRevisionIfChanged(prevSnap);
         return this.board;
       }
@@ -394,8 +428,7 @@ export class SwarmBoardModel {
         }
         this.unavailable = false;
         this.forbidden = false;
-        this.errorText = '';
-        this.errorCode = '';
+        this.clearError();
         this.commitRevisionIfChanged(prevSnap);
         return this.board;
       }
@@ -409,6 +442,7 @@ export class SwarmBoardModel {
       // resume cleanly from `pageMax - 1`. Deferred `pendingDuplicateTailFallback` runs only once forward
       // backlog catch-up has reached the known high-water mark so avoidable gaps are never introduced.
       let reconciledDuplicateTail = false;
+      let recoveryFailed = false;
       let nextCatchupSinceSeq = initialSinceSeq;
       for (let pageIndex = 0; pageIndex < SwarmBoardModel.MAX_CATCHUP_PAGES; pageIndex += 1) {
         const loopPrevSnap = this.presentationSnapshotKey();
@@ -430,8 +464,7 @@ export class SwarmBoardModel {
             this.pendingDuplicateTailFallback = false;
             this.unavailable = false;
             this.forbidden = false;
-            this.errorText = '';
-            this.errorCode = '';
+            this.clearError();
             this.commitRevisionIfChanged(loopPrevSnap);
             return this.board;
           }
@@ -477,8 +510,7 @@ export class SwarmBoardModel {
         };
         this.unavailable = false;
         this.forbidden = false;
-        this.errorText = '';
-        this.errorCode = '';
+        this.clearErrorText();
         this.commitRevisionIfChanged(loopPrevSnap);
         const detectableDuplicateBoundary = page.hasMore &&
           page.hasLatestSeqField &&
@@ -521,8 +553,7 @@ export class SwarmBoardModel {
               this.pendingDuplicateTailFallback = false;
               this.unavailable = false;
               this.forbidden = false;
-              this.errorText = '';
-              this.errorCode = '';
+              this.clearError();
               this.commitRevisionIfChanged(preTailSnap);
               return this.board;
             }
@@ -540,8 +571,7 @@ export class SwarmBoardModel {
               this.pendingDuplicateTailFallback = false;
               this.unavailable = false;
               this.forbidden = false;
-              this.errorText = '';
-              this.errorCode = '';
+              this.clearError();
               this.commitRevisionIfChanged(preTailSnap);
               return this.board;
             }
@@ -595,8 +625,7 @@ export class SwarmBoardModel {
             };
             this.unavailable = false;
             this.forbidden = false;
-            this.errorText = '';
-            this.errorCode = '';
+            this.clearErrorText();
             this.commitRevisionIfChanged(preTailSnap);
             if (useOverlapReplay && tailPage.hasMore &&
               (tailMax > pageMax || (tailPage.hasLatestSeqField && tailLatest > pageMax))) {
@@ -611,7 +640,7 @@ export class SwarmBoardModel {
           } catch (tailErr) {
             if (!current()) return null;
             if (identityChangeStarted) {
-              throw tailErr;
+              throw tailErr instanceof Error ? tailErr : new Error(String(tailErr));
             }
             if (tailErr instanceof HttpFailure && (tailErr.status === 403 || isSwarmUnavailableStatus(tailErr.status))) {
               throw tailErr;
@@ -638,10 +667,12 @@ export class SwarmBoardModel {
                 messages: this.board.messages
               };
             }
+            recoveryFailed = true;
+            this.recoveryFailed = true;
+            this.consecutiveErrors += 1;
             this.unavailable = false;
             this.forbidden = false;
-            this.errorText = '';
-            this.errorCode = '';
+            this.clearErrorText();
             this.commitRevisionIfChanged(preTailSnap);
             break;
           }
@@ -665,6 +696,10 @@ export class SwarmBoardModel {
           break;
         }
       }
+      if (!recoveryFailed) {
+        this.consecutiveErrors = 0;
+        this.recoveryFailed = false;
+      }
       return this.board;
     } catch (error) {
       if (!current()) return null;
@@ -675,8 +710,7 @@ export class SwarmBoardModel {
         this.deliveredSeq = 0;
         this.pendingDuplicateBoundarySeq = 0;
         this.pendingDuplicateTailFallback = false;
-        this.errorText = '';
-        this.errorCode = '';
+        this.clearError();
         this.commitRevisionIfChanged(prevSnap);
         return null;
       }
@@ -687,8 +721,7 @@ export class SwarmBoardModel {
         this.deliveredSeq = 0;
         this.pendingDuplicateBoundarySeq = 0;
         this.pendingDuplicateTailFallback = false;
-        this.errorText = '';
-        this.errorCode = '';
+        this.clearError();
         this.commitRevisionIfChanged(prevSnap);
         return null;
       }
@@ -700,10 +733,14 @@ export class SwarmBoardModel {
         this.errorText = '';
       }
       this.errorCode = 'swarm_load_failed';
+      this.consecutiveErrors += 1;
       this.commitRevisionIfChanged(prevSnap);
       return this.board;
     } finally {
-      if (this.serial === seq) this.loading = false;
+      if (this.serial === seq) {
+        this.loading = false;
+        this.inFlight = false;
+      }
     }
   }
 }

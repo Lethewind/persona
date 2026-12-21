@@ -309,6 +309,8 @@ func (s *Service) recordCardTodoDecisions(ctx context.Context, ix proto.Interact
 		s.signal(superviseSignal{Todo: todoID, Kind: sigOwnerWords, Key: ownerwait.CardAnswerWakeKey(ix.ID),
 			Detail: "The owner answered the task's ask_user card."})
 	}
+	var last time.Time
+	defer func() { s.observeRecoveryCard(ctx, ix, status, r, last) }()
 	todo, ok := askround.DecisionTodo(ix, r, status)
 	if !ok {
 		return
@@ -318,15 +320,14 @@ func (s *Service) recordCardTodoDecisions(ctx context.Context, ix proto.Interact
 	if st == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := s.ensureTodosLoaded(ctx); err != nil {
+	if err := s.ensureTodosLoaded(writeCtx); err != nil {
 		s.logf("decisions: card %s: todos not loaded: %v", ix.ID, err)
 		return
 	}
 	at := decisionNow()
-	insertCtx := s.cardThreadCtx(ctx, todoID, ix)
-	wrote, last := false, at
+	insertCtx := s.cardThreadCtx(writeCtx, todoID, ix)
 	for i, a := range proto.QuestionAnswers(ix, r) {
 		q, c := decisionText(a.Question), decisionText(a.Answer)
 		if q == "" || c == "" {
@@ -337,7 +338,7 @@ func (s *Service) recordCardTodoDecisions(ctx context.Context, ix proto.Interact
 			Question: q, Choice: c, Source: db.DecisionCard, SourceMachine: ix.MachineID, SourceSession: ix.SessionID,
 			SourceMessage: ix.ID, CreatedAt: at}
 		// A selected grants_execute option gets the strict-gate round provenance; plain options keep ix.ID. The
-		// component derives the deterministic stamp the two answer paths share; validContinuationDecision still gates.
+		// component derives the deterministic stamp the two answer paths share; continuationDecision still gates.
 		if _, ok := ownerwait.GrantOption(ix, a.Question, a.Answer); ok {
 			row.GrantsExecute = true
 			row.SourceMessage = ownerwait.DecisionSourceMessage(ix.CreatedAt, at)
@@ -348,11 +349,11 @@ func (s *Service) recordCardTodoDecisions(ctx context.Context, ix proto.Interact
 			return
 		}
 		if ok {
-			wrote, last = true, at
+			last = at
 		}
 	}
-	if wrote {
-		s.decisionsChanged(ctx, todoID, last)
+	if !last.IsZero() {
+		s.decisionsChanged(writeCtx, todoID, last)
 	}
 }
 
@@ -566,4 +567,17 @@ func (s *Service) withTodoDecisionsForAgent(ctx context.Context, todoID, agent, 
 		return agentprompt.WithContext(agent, text, c)
 	}
 	return text
+}
+
+// Permission and plan cards carry a session instead of a question binding.
+// A newer assignment must never inherit an older card.
+func (s *Service) observeRecoveryCard(ctx context.Context, ix proto.Interaction, status string, r proto.Resolution, last time.Time) {
+	if ix.TodoID == "" && (ix.Kind == proto.IxPermission || ix.Kind == proto.IxPlan || ix.Kind == proto.IxElicitation) {
+		if t, ok := s.taskOf(ctx, ix.MachineID, ix.SessionID); ok {
+			if at := taskRepositoryAgentLinkedAt(t, ix.MachineID, ix.SessionID); !at.IsZero() && !at.After(ix.CreatedAt) {
+				ix.TodoID = wireids.TodoID(t.ID)
+			}
+		}
+	}
+	s.autopull.ObserveCardAfter(ix, status, r, last)
 }

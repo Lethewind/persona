@@ -1,3 +1,5 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
@@ -10,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -19,94 +20,6 @@ import (
 	"github.com/nwverse/persona/server/internal/node/engineport"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// setHost is a host for the engine-set tests: its agents (or an error), the pids in each pane, and what it was sent.
-type setHost struct {
-	bareHost
-	mu      sync.Mutex
-	agents  []host.Agent
-	err     error
-	pids    map[string]int // pane ref → the claude's pid
-	sent    []string       // pane ref + ": " + text
-	calls   int
-	looks   int   // PaneProcesses calls
-	lookErr error // what PaneProcesses fails with, when set
-}
-
-func newSetHost(kind string, agents ...host.Agent) *setHost {
-	return &setHost{bareHost: bareHost{kind: kind}, agents: agents, pids: map[string]int{}}
-}
-
-func (h *setHost) Snapshot(context.Context) (*host.Layout, error) {
-	return nil, errors.New("no snapshot") // lookAt falls back to Agents
-}
-
-func (h *setHost) Agents(context.Context) ([]host.Agent, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.calls++
-	if h.err != nil {
-		return nil, h.err
-	}
-	return slices.Clone(h.agents), nil
-}
-
-func (h *setHost) PaneProcesses(_ context.Context, pane host.PaneRef) ([]int, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.looks++
-	if h.lookErr != nil {
-		return nil, h.lookErr
-	}
-	if pid := h.pids[pane.String()]; pid != 0 {
-		return []int{pid}, nil
-	}
-	return nil, nil
-}
-
-func (h *setHost) SendText(_ context.Context, pane host.PaneRef, text string) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.sent = append(h.sent, pane.String()+": "+text)
-	return nil
-}
-
-func (h *setHost) looked() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.looks
-}
-
-func (h *setHost) sentText() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return slices.Clone(h.sent)
-}
-
-const (
-	sidShared = "0d000000-0000-4000-8000-000000000001" // live in a herdr pane and an Orca pane at once
-	sidOnly   = "0d000000-0000-4000-8000-000000000002" // live in the Orca pane alone
-	herdrPane = "w1:p1"
-	orcaPane  = "orca:t1:l1"
-)
-
-func claudeIn(pane, id, status string) host.Agent {
-	return host.Agent{Agent: "claude", AgentSession: &host.AgentSession{Kind: "id", Value: id}, AgentStatus: status,
-		PaneID: pane, Cwd: "/work/repo"}
-}
-
-// setNode is a node driving the set {herdr, orca} (default herdr) through two setHosts.
-func setNode(t *testing.T) (*Node, *setHost, *setHost, string) {
-	t.Helper()
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	n, home := testNode(t)
-	hh := newSetHost(host.Herdr, claudeIn(herdrPane, sidShared, proto.StatusWorking))
-	oh := newSetHost(host.Orca, claudeIn(orcaPane, sidShared, proto.StatusIdle), claudeIn("orca:t2:l1", sidOnly, proto.StatusIdle))
-	n.hosts, n.panes, n.panePIDs = host.NewRegistry(hh, oh), map[string]string{}, map[string]panePID{}
-	c := proto.EngineChoice{Hosts: []string{"herdr", "orca"}, Default: "herdr"}
-	n.eng.name, n.eng.set = proto.LegacyEngine(c), &c
-	return n, hh, oh, home
-}
 
 // writePID makes pid's ~/.claude/sessions file say it runs session id.
 func writePID(t *testing.T, home string, pid int, id string) {

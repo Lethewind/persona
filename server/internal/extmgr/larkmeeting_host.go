@@ -173,10 +173,10 @@ func (a larkMeetingHost) UserLang() i18n.Lang { return a.h.userLang() }
 func (a larkMeetingHost) UserLocation() *time.Location { return a.h.userLocation() }
 
 func (a larkMeetingHost) WebBase() string {
-	if a.h == nil || a.h.cfg == nil {
+	if a.h == nil {
 		return ""
 	}
-	return strings.TrimRight(strings.TrimSpace(a.h.cfg.PublicURL), "/")
+	return strings.TrimRight(strings.TrimSpace(a.h.publicURL()), "/")
 }
 
 func (a larkMeetingHost) DecorateOwnerCard(ctx context.Context, cardJSON string) string {

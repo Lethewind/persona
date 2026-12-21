@@ -52,6 +52,9 @@ import {
 } from '../../../main/ets/core/ChatDiagnostics';
 
 import { TimelinePositionIndex } from '../../../main/ets/core/ConversationTimeline';
+import { BoundedLruMap, planMemoryTrim, resolveListCachedCount } from '../../../main/ets/core/RuntimeMemoryBudget';
+import { MarkdownRenderMemoryCache } from '../../../main/ets/core/MarkdownRenderCache';
+import { ConversationMarkdownCache } from '../../../main/ets/core/Markdown';
 
 interface BenchSnapshotRow {
   id: string;
@@ -584,6 +587,60 @@ export default function performanceAndLeaksTests(): void {
       expect(recorder.count('lru-0')).assertEqual(1);
       recorder.setEnabled('lru-0', false);
       expect(recorder.text('lru-0', '{count} entries')).assertEqual('');
+    });
+
+    it('wave78_runtime_memory_budget_and_caches', 0, () => {
+      const modPlan = planMemoryTrim(0, 2, true);
+      const critPlan = planMemoryTrim(2, 3, false);
+      expect(modPlan.tier).assertEqual('moderate');
+      expect(critPlan.tier).assertEqual('critical');
+      expect(critPlan.renderCacheTargetBytes).assertEqual(0);
+      expect(resolveListCachedCount('transcript', 1, 'normal')).assertLargerOrEqual(resolveListCachedCount('transcript', 3, 'normal'));
+      expect(resolveListCachedCount('transcript', 3, 'critical')).assertEqual(1);
+
+      const evicted: string[] = [];
+      const lru = new BoundedLruMap<string, number>(2, (key: string, _val: number): void => {
+        evicted.push(key);
+        if (key === 'a') {
+          lru.set(key, 100);
+        }
+      });
+      lru.set('a', 1);
+      lru.set('b', 2);
+      lru.set('c', 3);
+      expect(lru.size <= 2).assertTrue();
+      expect(evicted.indexOf('a') >= 0).assertTrue();
+
+      const replaceMap = new BoundedLruMap<string, number>(4);
+      replaceMap.set('k1', 1);
+      replaceMap.set('k2', 2);
+      const pruned = replaceMap.pruneWhere((value: number, key: string): boolean => {
+        if (key === 'k2') {
+          replaceMap.set('k1', 999);
+        }
+        return value < 10;
+      });
+      expect(pruned).assertEqual(1);
+      expect(replaceMap.get('k1')).assertEqual(999);
+      expect(replaceMap.has('k2')).assertFalse();
+
+      const renderCache = new MarkdownRenderMemoryCache(300, 4);
+      const okRes = renderCache.storeSuccessChecked({ key: '', kind: 'inlineMath', widthVp: 1, heightVp: 1, byteCost: 120 });
+      expect(okRes.admitted).assertTrue();
+      const nanRes = renderCache.storeSuccessChecked({ key: 'bad', kind: 'inlineMath', widthVp: 1, heightVp: 1, byteCost: Number.NaN });
+      expect(nanRes.admitted).assertFalse();
+      const bigRes = renderCache.storeSuccessChecked({ key: 'big', kind: 'mermaid', widthVp: 1, heightVp: 1, byteCost: 301 });
+      expect(bigRes.admitted).assertFalse();
+      expect(renderCache.trimToBytes(0).indexOf('') >= 0).assertTrue();
+      expect(renderCache.byteSize()).assertEqual(0);
+
+      const mdCache = new ConversationMarkdownCache();
+      mdCache.parse('keep', false);
+      let atLimit = '';
+      for (let i = 0; i < 128 * 1024; i++) atLimit += 'x';
+      const blocks = mdCache.parse(atLimit, true);
+      expect(blocks.length >= 1).assertTrue();
+      expect(mdCache.entryCount()).assertEqual(1);
     });
   });
 }

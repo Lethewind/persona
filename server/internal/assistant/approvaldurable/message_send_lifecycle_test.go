@@ -21,12 +21,13 @@ import (
 
 type lifecycleMemStore struct {
 	*platformtest.MemStore
-	rows      map[string]db.PreparedApprovalLifecycle
-	records   map[string]*db.InteractionRecord
-	logical   map[[2]string]*db.LogicalConversation
-	sent      []db.SentAsUser
-	getLCErr  error
-	getRecErr error
+	rows           map[string]db.PreparedApprovalLifecycle
+	records        map[string]*db.InteractionRecord
+	logical        map[[2]string]*db.LogicalConversation
+	sent           []db.SentAsUser
+	finishedRoutes []string
+	getLCErr       error
+	getRecErr      error
 }
 
 var (
@@ -34,6 +35,7 @@ var (
 	_ interactionRecords             = (*lifecycleMemStore)(nil)
 	_ logicalConversationReader      = (*lifecycleMemStore)(nil)
 	_ sentAsUserInteractionReader    = (*lifecycleMemStore)(nil)
+	_ logicalInteractionFinisher     = (*lifecycleMemStore)(nil)
 )
 
 func newLifecycleMemStore() *lifecycleMemStore {
@@ -234,6 +236,11 @@ func (s *lifecycleMemStore) InteractionRecord(_ context.Context, id string) (*db
 
 func (s *lifecycleMemStore) LogicalConversation(_ context.Context, machine, session string) (*db.LogicalConversation, error) {
 	return s.logical[[2]string{machine, session}], nil
+}
+
+func (s *lifecycleMemStore) FinishConversationInteraction(_ context.Context, id string) error {
+	s.finishedRoutes = append(s.finishedRoutes, id)
+	return nil
 }
 
 func (s *lifecycleMemStore) SentAsUsersForInteractions(_ context.Context, ids []string, _ time.Time) ([]db.SentAsUser, error) {
@@ -536,7 +543,7 @@ func TestPersistTrackedPrefersBaselineDraftHashAndNonMessageSendNoToolDisclosure
 	var abortedAt time.Time
 	if _, err := c.WithdrawNonLiveMessageSend(ctx, envIx.ID, "obsolete", nil, now.Add(time.Second), func(_ context.Context, ix proto.Interaction) {
 		abortedAt = ix.CreatedAt
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("WithdrawNonLiveMessageSend: %v", err)
 	}
 	if !abortedAt.Equal(envAt) {
@@ -567,7 +574,7 @@ func TestWithdrawMessageSendSettledTimeoutAndDBErrorPropagation(t *testing.T) {
 	neverClosed := make(chan struct{})
 	out, err := c.WithdrawMessageSend(ctx, ix.ID, "m1", "s1", "obsolete", nil, &ix, nil, func() (string, proto.Interaction, bool, <-chan struct{}, func(), func()) {
 		return "settled", ix, true, neverClosed, nil, nil
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatalf("WithdrawMessageSend(settled timeout): %v", err)
 	}
@@ -586,7 +593,7 @@ func TestWithdrawMessageSendSettledTimeoutAndDBErrorPropagation(t *testing.T) {
 		callCount++
 		st.getLCErr = dbBoom
 		return "settled", ix, true, closedWait, nil, nil
-	}, nil)
+	}, nil, nil)
 	if !errors.Is(err, dbBoom) {
 		t.Fatalf("WithdrawMessageSend(DB error) = (out=%q, err=%v), want %v", outErr, err, dbBoom)
 	}
@@ -747,5 +754,522 @@ func TestHandleAsyncReserveFailureConflictAndBoundaryFailClosedAndAliasLock(t *t
 	case <-acquired2:
 	case <-time.After(2 * time.Second):
 		t.Fatal("alias mac-a did not acquire lock after mac-z unlocked")
+	}
+}
+
+func TestWithdrawNonLiveMaterializedPendingCardFinalizesInteractionRouteAndTellResolved(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	// (a) Materialized pending card (owned by another manager, not in live fleet map):
+	// winning CAS must abort journal, RecordEndBy(cancelled, withdrawn), finish logical route,
+	// emit TellResolved, and invoke onFinalized.
+	h := newFakeHost(t)
+	st := newLifecycleMemStore()
+	h.SetStore(st)
+	c := New(h)
+
+	ix, d := sendCard(t, "ix_nonlive_pending", now, now.Add(time.Hour))
+	ix.Summary = "Release Group"
+	envBytes, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.rows[ix.ID] = db.PreparedApprovalLifecycle{
+		InteractionID: ix.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		Family: approvalops.FamilyMessageSend, ToolName: "message_send",
+		MachineID: "m1", SessionID: "s1", LogicalMachine: "m1", LogicalSession: "s1",
+		State: db.PreparedApprovalPending, Envelope: envBytes,
+	}
+	st.records[ix.ID] = &db.InteractionRecord{Interaction: ix, Status: "pending"}
+
+	var abortedIx proto.Interaction
+	var finalizedIx proto.Interaction
+	var finalizedRes proto.Resolution
+	out, err := c.WithdrawNonLiveMessageSend(ctx, ix.ID, "superseded", nil, now.Add(time.Second),
+		func(_ context.Context, got proto.Interaction) { abortedIx = got },
+		func(got proto.Interaction, r proto.Resolution) { finalizedIx, finalizedRes = got, r },
+	)
+	if err != nil {
+		t.Fatalf("WithdrawNonLiveMessageSend(materialized): %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil || parsed["status"] != WithdrawStatusWithdrawn || parsed["withdrawn"] != true {
+		t.Fatalf("outcome = %q (err=%v)", out, err)
+	}
+	if abortedIx.ID != ix.ID || !abortedIx.CreatedAt.Equal(now) {
+		t.Fatalf("abortJournal got %+v, want ID=%s CreatedAt=%v", abortedIx, ix.ID, now)
+	}
+	wantAsked := []string{"end ix_nonlive_pending cancelled by withdrawn", "resolved ix_nonlive_pending"}
+	if !slices.Equal(h.asked, wantAsked) {
+		t.Fatalf("host asked = %q, want %q", h.asked, wantAsked)
+	}
+	if !slices.Equal(st.finishedRoutes, []string{ix.ID}) {
+		t.Fatalf("finishedRoutes = %q, want [%s]", st.finishedRoutes, ix.ID)
+	}
+	if finalizedIx.ID != ix.ID || finalizedIx.Summary != "Release Group" || !finalizedRes.Dismiss || finalizedRes.Reason != proto.DismissedWithdrawn {
+		t.Fatalf("onFinalized got ix=%+v res=%+v", finalizedIx, finalizedRes)
+	}
+
+	// (b) Raw composing reservation (never materialized into an interaction card):
+	// winning CAS must abort placeholder journal ONLY — no RecordEndBy, route finish, or TellResolved.
+	h2 := newFakeHost(t)
+	st2 := newLifecycleMemStore()
+	h2.SetStore(st2)
+	c2 := New(h2)
+	compIx, _ := sendCard(t, "ix_nonlive_composing", now, now.Add(time.Hour))
+	st2.rows[compIx.ID] = db.PreparedApprovalLifecycle{
+		InteractionID: compIx.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		Family: approvalops.FamilyMessageSend, ToolName: "message_send",
+		MachineID: "m1", SessionID: "s1", LogicalMachine: "m1", LogicalSession: "s1",
+		State: db.PreparedApprovalComposing, Envelope: []byte(`{}`),
+	}
+	abortedComp := false
+	finalizedComp := false
+	if _, err := c2.WithdrawNonLiveMessageSend(ctx, compIx.ID, "changed mind", nil, now.Add(time.Second),
+		func(_ context.Context, got proto.Interaction) { abortedComp = got.ID == compIx.ID },
+		func(proto.Interaction, proto.Resolution) { finalizedComp = true },
+	); err != nil {
+		t.Fatalf("WithdrawNonLiveMessageSend(composing): %v", err)
+	}
+	if !abortedComp {
+		t.Fatal("composing placeholder journal was not aborted")
+	}
+	if finalizedComp || len(h2.asked) != 0 || len(st2.finishedRoutes) != 0 {
+		t.Fatalf("composing withdrawal unexpectedly finalized card: finalized=%v asked=%q routes=%q", finalizedComp, h2.asked, st2.finishedRoutes)
+	}
+}
+
+func TestFinalizeUnrestoredAndRetainWaitingAbortWithdrawnJournal(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	// (a) Crash right after WithdrawPreparedApproval CAS before approvalJournalAborted:
+	// FinalizeUnrestored (and FinalizeUnrestoredWithAbort) must finalize the interaction with
+	// EndedByWithdrawn, finish route, TellResolved, and abort the surviving journal entry cleanly
+	// WITHOUT calling FinishJournal with generic restart-cancellation text.
+	h := newFakeHost(t)
+	st := newLifecycleMemStore()
+	h.SetStore(st)
+	c := New(h)
+
+	ix, d := sendCard(t, "ix_crash_withdrawn", now, now.Add(time.Hour))
+	envBytes, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.rows[ix.ID] = db.PreparedApprovalLifecycle{
+		InteractionID: ix.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		Family: approvalops.FamilyMessageSend, ToolName: "message_send",
+		MachineID: "m1", SessionID: "s1", LogicalMachine: "m1", LogicalSession: "s1",
+		State: db.PreparedApprovalWithdrawn, WithdrawReason: "obsolete", Envelope: envBytes,
+	}
+	var jb JournalBook
+	if err := jb.Start(ctx, st, ix, now, "", now.Add(time.Hour)); err != nil {
+		t.Fatalf("jb.Start: %v", err)
+	}
+	h.journal = true
+	snap, err := c.ReadForRestore(ctx, st, ix)
+	if err != nil {
+		t.Fatalf("ReadForRestore: %v", err)
+	}
+	keep, _, cleanupState := c.RestoreLocked(ix, snap, func(approvalops.Operation, time.Time) {
+		t.Fatal("withdrawn card must never be restored")
+	})
+	if keep || cleanupState != db.PreparedApprovalWithdrawn {
+		t.Fatalf("RestoreLocked = (keep=%v, state=%q), want (false, withdrawn)", keep, cleanupState)
+	}
+	// Exercise fallback FinalizeUnrestored (nil abort hook -> aborts directly in JournalBook store).
+	c.FinalizeUnrestored(ctx, ix, snap, cleanupState)
+	wantAsked := []string{"end ix_crash_withdrawn cancelled by withdrawn", "resolved ix_crash_withdrawn"}
+	if !slices.Equal(h.asked, wantAsked) {
+		t.Fatalf("FinalizeUnrestored(withdrawn) asked = %q, want %q (must NOT call FinishJournal)", h.asked, wantAsked)
+	}
+	if !slices.Equal(st.finishedRoutes, []string{ix.ID}) {
+		t.Fatalf("finishedRoutes = %q, want [%s]", st.finishedRoutes, ix.ID)
+	}
+	var reloaded JournalBook
+	if err := reloaded.Load(ctx, st); err != nil {
+		t.Fatalf("reloaded.Load: %v", err)
+	}
+	if len(reloaded.List()) != 0 {
+		t.Fatalf("surviving journal entries after FinalizeUnrestored(withdrawn) = %+v, want empty", reloaded.List())
+	}
+
+	// (b) Restart order where recoverApprovalJournals runs BEFORE restoreInteractions:
+	// RetainWaitingWithAbort must abort the surviving journal entry and finalize the withdrawn card
+	// so RestartTerminalize cannot emit generic restart-cancellation text.
+	h2 := newFakeHost(t)
+	st2 := newLifecycleMemStore()
+	h2.SetStore(st2)
+	c2 := New(h2)
+	ix2, d2 := sendCard(t, "ix_crash_withdrawn_2", now, now.Add(time.Hour))
+	envBytes2, _ := json.Marshal(d2)
+	st2.rows[ix2.ID] = db.PreparedApprovalLifecycle{
+		InteractionID: ix2.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		Family: approvalops.FamilyMessageSend, ToolName: "message_send",
+		MachineID: "m1", SessionID: "s1", LogicalMachine: "m1", LogicalSession: "s1",
+		State: db.PreparedApprovalWithdrawn, WithdrawReason: "obsolete", Envelope: envBytes2,
+	}
+	st2.records[ix2.ID] = &db.InteractionRecord{Interaction: ix2, Status: "pending"}
+	var jb2 JournalBook
+	if err := jb2.Start(ctx, st2, ix2, now, "", now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	entry := jb2.List()[0]
+	abortedID := ""
+	keep2, err := c2.RetainWaitingWithAbort(ctx, entry, func() bool { return false }, func(actx context.Context, aix proto.Interaction) {
+		abortedID = aix.ID
+		_ = jb2.Aborted(actx, st2, aix)
+	})
+	if err != nil || keep2 {
+		t.Fatalf("RetainWaitingWithAbort = (keep=%v, err=%v), want (false, nil)", keep2, err)
+	}
+	if abortedID != ix2.ID || len(jb2.List()) != 0 {
+		t.Fatalf("RetainWaitingWithAbort did not abort journal: abortedID=%q list=%+v", abortedID, jb2.List())
+	}
+	wantAsked2 := []string{"end ix_crash_withdrawn_2 cancelled by withdrawn", "resolved ix_crash_withdrawn_2"}
+	if !slices.Equal(h2.asked, wantAsked2) {
+		t.Fatalf("RetainWaitingWithAbort asked = %q, want %q", h2.asked, wantAsked2)
+	}
+	if !slices.Equal(st2.finishedRoutes, []string{ix2.ID}) {
+		t.Fatalf("RetainWaitingWithAbort finishedRoutes = %q, want [%s]", st2.finishedRoutes, ix2.ID)
+	}
+}
+
+type occurrenceMemStore struct {
+	*lifecycleMemStore
+	finishErr error
+}
+
+func (s *occurrenceMemStore) FinishInteractionOccurrence(_ context.Context, ix proto.Interaction, status string, res *proto.Resolution) (bool, bool, error) {
+	if s.finishErr != nil {
+		return false, false, s.finishErr
+	}
+	rec := s.records[ix.ID]
+	if rec == nil {
+		rec = &db.InteractionRecord{Interaction: ix, Status: "pending"}
+		s.records[ix.ID] = rec
+	}
+	if !sameInteractionOrigin(ix, rec.Interaction) || !rec.Interaction.CreatedAt.Equal(ix.CreatedAt) {
+		return false, rec.Status != "pending", nil
+	}
+	if rec.Status == "pending" {
+		rec.Status = status
+		if res != nil {
+			cp := *res
+			rec.Resolution = &cp
+		}
+		return true, true, nil
+	}
+	if rec.Status != status {
+		return false, true, errors.New("interaction occurrence already has a different terminal status")
+	}
+	return true, true, nil
+}
+
+func TestWithdrawnRecoveryTransientWriteFailureKeepsJournalRetryable(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	dbDown := errors.New("transient pg write failure")
+
+	// (a) RetainWaitingWithAbort: transient FinishInteractionOccurrence failure keeps the
+	// journal entry intact (NOT aborted), leaves route/TellResolved/cardNotice untouched,
+	// and returns an error so recoverApprovalJournals retries cleanly; retry after recovery succeeds.
+	h := newFakeHost(t)
+	st := &occurrenceMemStore{lifecycleMemStore: newLifecycleMemStore(), finishErr: dbDown}
+	h.SetStore(st)
+	c := New(h)
+
+	ix, d := sendCard(t, "ix_retry_retain", now, now.Add(time.Hour))
+	envBytes, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.rows[ix.ID] = db.PreparedApprovalLifecycle{
+		InteractionID: ix.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		Family: approvalops.FamilyMessageSend, ToolName: "message_send",
+		MachineID: "m1", SessionID: "s1", LogicalMachine: "m1", LogicalSession: "s1",
+		State: db.PreparedApprovalWithdrawn, WithdrawReason: "obsolete", Envelope: envBytes,
+	}
+	st.records[ix.ID] = &db.InteractionRecord{Interaction: ix, Status: "pending"}
+	c.SetCardNotice(ix.ID, ix.CreatedAt, "concurrent update")
+	var jb JournalBook
+	if err := jb.Start(ctx, st, ix, now, "", now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	entry := jb.List()[0]
+
+	aborted := 0
+	keep, err := c.RetainWaitingWithAbort(ctx, entry, func() bool { return false }, func(actx context.Context, aix proto.Interaction) {
+		aborted++
+		_ = jb.Aborted(actx, st, aix)
+	})
+	if !errors.Is(err, dbDown) || keep {
+		t.Fatalf("RetainWaitingWithAbort(transient err) = (keep=%v, err=%v), want (false, dbDown)", keep, err)
+	}
+	if aborted != 0 || len(jb.List()) != 1 {
+		t.Fatalf("journal was aborted on transient write error: aborted=%d list=%+v", aborted, jb.List())
+	}
+	if len(st.finishedRoutes) != 0 || len(h.asked) != 0 {
+		t.Fatalf("route or TellResolved fired on transient write error: routes=%q asked=%q", st.finishedRoutes, h.asked)
+	}
+	if got := c.CardNotice(ix.ID, ix.CreatedAt); got == "" {
+		t.Fatal("card notice cleared before occurrence finalization succeeded")
+	}
+	if st.records[ix.ID].Status != "pending" {
+		t.Fatalf("interaction status = %q, want pending", st.records[ix.ID].Status)
+	}
+
+	// Transient InteractionRecord read failure also returns err without aborting journal.
+	st.getRecErr = dbDown
+	if keep, err := c.RetainWaitingWithAbort(ctx, entry, func() bool { return false }, func(context.Context, proto.Interaction) {
+		aborted++
+	}); !errors.Is(err, dbDown) || keep || aborted != 0 {
+		t.Fatalf("RetainWaitingWithAbort(read err) = (keep=%v, err=%v, aborted=%d), want (false, dbDown, 0)", keep, err, aborted)
+	}
+	st.getRecErr = nil
+
+	// Once DB recovers, retrying RetainWaitingWithAbort finalizes, aborts journal, closes route, and notifies.
+	st.finishErr = nil
+	keep, err = c.RetainWaitingWithAbort(ctx, entry, func() bool { return false }, func(actx context.Context, aix proto.Interaction) {
+		aborted++
+		_ = jb.Aborted(actx, st, aix)
+	})
+	if err != nil || keep {
+		t.Fatalf("RetainWaitingWithAbort(retry) = (keep=%v, err=%v), want (false, nil)", keep, err)
+	}
+	if aborted != 1 || len(jb.List()) != 0 {
+		t.Fatalf("retry did not abort journal: aborted=%d list=%+v", aborted, jb.List())
+	}
+	if st.records[ix.ID].Status != "cancelled" || !slices.Equal(st.finishedRoutes, []string{ix.ID}) || !slices.Equal(h.asked, []string{"resolved " + ix.ID}) {
+		t.Fatalf("retry post-state: rec=%+v routes=%q asked=%q", st.records[ix.ID], st.finishedRoutes, h.asked)
+	}
+	if got := c.CardNotice(ix.ID, ix.CreatedAt); got != "" {
+		t.Fatalf("card notice not cleared after retry: %q", got)
+	}
+
+	// (b) FinalizeUnrestoredWithAbort: transient error (both occurrence store & RecordEndBy fallback)
+	// keeps journal intact and returns err so restoreInteractionSnapshots retries.
+	h2 := newFakeHost(t)
+	h2.recordEndErr = dbDown
+	st2 := newLifecycleMemStore()
+	h2.SetStore(st2)
+	c2 := New(h2)
+	ix2, d2 := sendCard(t, "ix_retry_unrestored", now, now.Add(time.Hour))
+	env2, _ := json.Marshal(d2)
+	st2.rows[ix2.ID] = db.PreparedApprovalLifecycle{
+		InteractionID: ix2.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		Family: approvalops.FamilyMessageSend, ToolName: "message_send",
+		MachineID: "m1", SessionID: "s1", LogicalMachine: "m1", LogicalSession: "s1",
+		State: db.PreparedApprovalWithdrawn, WithdrawReason: "obsolete", Envelope: env2,
+	}
+	var jb2 JournalBook
+	if err := jb2.Start(ctx, st2, ix2, now, "", now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	h2.journal = true
+	snap2, err := c2.ReadForRestore(ctx, st2, ix2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aborted2 := 0
+	if err := c2.FinalizeUnrestoredWithAbort(ctx, ix2, snap2, db.PreparedApprovalWithdrawn, func(actx context.Context, aix proto.Interaction) {
+		aborted2++
+		_ = jb2.Aborted(actx, st2, aix)
+	}); !errors.Is(err, dbDown) {
+		t.Fatalf("FinalizeUnrestoredWithAbort(transient err) = %v, want dbDown", err)
+	}
+	if aborted2 != 0 || len(jb2.List()) != 1 || len(st2.finishedRoutes) != 0 {
+		t.Fatalf("FinalizeUnrestoredWithAbort mutated state on error: aborted=%d jb=%+v routes=%q", aborted2, jb2.List(), st2.finishedRoutes)
+	}
+	h2.recordEndErr = nil
+	if err := c2.FinalizeUnrestoredWithAbort(ctx, ix2, snap2, db.PreparedApprovalWithdrawn, func(actx context.Context, aix proto.Interaction) {
+		aborted2++
+		_ = jb2.Aborted(actx, st2, aix)
+	}); err != nil {
+		t.Fatalf("FinalizeUnrestoredWithAbort(retry) = %v, want nil", err)
+	}
+	if aborted2 != 1 || len(jb2.List()) != 0 || !slices.Equal(st2.finishedRoutes, []string{ix2.ID}) {
+		t.Fatalf("FinalizeUnrestoredWithAbort retry post-state: aborted=%d jb=%+v routes=%q", aborted2, jb2.List(), st2.finishedRoutes)
+	}
+
+	// (c) WithdrawNonLiveMessageSend: CAS commits 'withdrawn', transient FinishInteractionOccurrence
+	// error keeps journal intact for crash recovery and skips route finish / TellResolved / onFinalized.
+	h3 := newFakeHost(t)
+	st3 := &occurrenceMemStore{lifecycleMemStore: newLifecycleMemStore(), finishErr: dbDown}
+	h3.SetStore(st3)
+	c3 := New(h3)
+	ix3, d3 := sendCard(t, "ix_nonlive_transient", now, now.Add(time.Hour))
+	env3, _ := json.Marshal(d3)
+	st3.rows[ix3.ID] = db.PreparedApprovalLifecycle{
+		InteractionID: ix3.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		Family: approvalops.FamilyMessageSend, ToolName: "message_send",
+		MachineID: "m1", SessionID: "s1", LogicalMachine: "m1", LogicalSession: "s1",
+		State: db.PreparedApprovalPending, Envelope: env3,
+	}
+	st3.records[ix3.ID] = &db.InteractionRecord{Interaction: ix3, Status: "pending"}
+	aborted3, finalized3 := 0, 0
+	out3, err := c3.WithdrawNonLiveMessageSend(ctx, ix3.ID, "superseded", nil, now.Add(time.Second),
+		func(context.Context, proto.Interaction) { aborted3++ },
+		func(proto.Interaction, proto.Resolution) { finalized3++ },
+	)
+	if err != nil || !strings.Contains(out3, `"withdrawn":true`) {
+		t.Fatalf("WithdrawNonLiveMessageSend(transient err) = (%q, %v), want withdrawn outcome", out3, err)
+	}
+	if aborted3 != 0 || finalized3 != 0 || len(st3.finishedRoutes) != 0 || len(h3.asked) != 0 {
+		t.Fatalf("WithdrawNonLiveMessageSend cleared state despite write error: aborted=%d finalized=%d routes=%q asked=%q",
+			aborted3, finalized3, st3.finishedRoutes, h3.asked)
+	}
+}
+
+func TestWithdrawnRecoveryAndNonLivePreserveReplacedOccurrence(t *testing.T) {
+	ctx := context.Background()
+	t1 := time.Now().UTC().Truncate(time.Microsecond)
+	t2 := t1.Add(5 * time.Second)
+
+	setupReplaced := func(t *testing.T, id, rowState string) (*fakeHost, *occurrenceMemStore, *Component, proto.Interaction, proto.Interaction, *JournalBook) {
+		t.Helper()
+		h := newFakeHost(t)
+		st := &occurrenceMemStore{lifecycleMemStore: newLifecycleMemStore()}
+		h.SetStore(st)
+		c := New(h)
+
+		oldIx, oldD := sendCard(t, id, t1, t1.Add(time.Hour))
+		newIx, _ := sendCard(t, id, t2, t2.Add(time.Hour))
+		envBytes, err := json.Marshal(oldD)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.rows[id] = db.PreparedApprovalLifecycle{
+			InteractionID: id, CreatedAt: t1, ExpiresAt: t1.Add(time.Hour),
+			Family: approvalops.FamilyMessageSend, ToolName: "message_send",
+			MachineID: "m1", SessionID: "s1", LogicalMachine: "m1", LogicalSession: "s1",
+			State: rowState, WithdrawReason: "obsolete", Envelope: envBytes,
+		}
+		// Newer pending occurrence owns the interactions row under the same ID!
+		st.records[id] = &db.InteractionRecord{Interaction: newIx, Status: "pending"}
+		c.SetCardNotice(id, t1, "old notice")
+		c.SetCardNotice(id, t2, "new notice")
+
+		jb := &JournalBook{}
+		if err := jb.Start(ctx, st, oldIx, t1, "", t1.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if err := jb.Start(ctx, st, newIx, t2, "", t2.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		return h, st, c, oldIx, newIx, jb
+	}
+
+	verifyPreserved := func(t *testing.T, label string, h *fakeHost, st *occurrenceMemStore, c *Component, id string, jb *JournalBook) {
+		t.Helper()
+		rec := st.records[id]
+		if rec == nil || rec.Status != "pending" || !rec.Interaction.CreatedAt.Equal(t2) {
+			t.Fatalf("%s: replacement interaction corrupted: %+v", label, rec)
+		}
+		if len(st.finishedRoutes) != 0 {
+			t.Fatalf("%s: FinishConversationInteraction wiped replacement route: %q", label, st.finishedRoutes)
+		}
+		if len(h.asked) != 0 {
+			t.Fatalf("%s: TellResolved/RecordEnd emitted for superseded occurrence: %q", label, h.asked)
+		}
+		if got := c.CardNotice(id, t1); got != "" {
+			t.Fatalf("%s: old card notice not cleared: %q", label, got)
+		}
+		if got := c.CardNotice(id, t2); got != "new notice" {
+			t.Fatalf("%s: replacement card notice corrupted: %q", label, got)
+		}
+		if entries := jb.List(); len(entries) != 1 || !entries[0].CreatedAt.Equal(t2) {
+			t.Fatalf("%s: journal entries = %+v, want only replacement t2", label, entries)
+		}
+	}
+
+	// (a) RetainWaitingWithAbort
+	h1, st1, c1, _, _, jb1 := setupReplaced(t, "ix_rep_retain", db.PreparedApprovalWithdrawn)
+	oldEntry := jb1.List()[0]
+	keep, err := c1.RetainWaitingWithAbort(ctx, oldEntry, func() bool { return false }, func(actx context.Context, aix proto.Interaction) {
+		_ = jb1.Aborted(actx, st1, aix)
+	})
+	if err != nil || keep {
+		t.Fatalf("RetainWaitingWithAbort(replaced) = (keep=%v, err=%v), want (false, nil)", keep, err)
+	}
+	verifyPreserved(t, "RetainWaitingWithAbort", h1, st1, c1, "ix_rep_retain", jb1)
+
+	// (b) FinalizeUnrestoredWithAbort
+	h2, st2, c2, oldIx2, _, jb2 := setupReplaced(t, "ix_rep_unrestored", db.PreparedApprovalWithdrawn)
+	h2.journal = true
+	snap2, err := c2.ReadForRestore(ctx, st2, oldIx2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c2.FinalizeUnrestoredWithAbort(ctx, oldIx2, snap2, db.PreparedApprovalWithdrawn, func(actx context.Context, aix proto.Interaction) {
+		_ = jb2.Aborted(actx, st2, aix)
+	}); err != nil {
+		t.Fatalf("FinalizeUnrestoredWithAbort(replaced) = %v, want nil", err)
+	}
+	verifyPreserved(t, "FinalizeUnrestoredWithAbort", h2, st2, c2, "ix_rep_unrestored", jb2)
+
+	// (c) WithdrawNonLiveMessageSend
+	h3, st3, c3, _, _, jb3 := setupReplaced(t, "ix_rep_nonlive", db.PreparedApprovalPending)
+	finalized3 := false
+	out3, err := c3.WithdrawNonLiveMessageSend(ctx, "ix_rep_nonlive", "superseded", nil, t1.Add(time.Second),
+		func(actx context.Context, aix proto.Interaction) { _ = jb3.Aborted(actx, st3, aix) },
+		func(proto.Interaction, proto.Resolution) { finalized3 = true },
+	)
+	if err != nil || !strings.Contains(out3, `"withdrawn":true`) {
+		t.Fatalf("WithdrawNonLiveMessageSend(replaced) = (%q, %v)", out3, err)
+	}
+	if finalized3 {
+		t.Fatal("WithdrawNonLiveMessageSend fired onFinalized for superseded occurrence")
+	}
+	verifyPreserved(t, "WithdrawNonLiveMessageSend", h3, st3, c3, "ix_rep_nonlive", jb3)
+}
+
+func TestMessageSendLifecyclePrefersDBNowUnderSkewedGoClock(t *testing.T) {
+	ctx := context.Background()
+	dbNow := time.Date(2026, 12, 19, 16, 0, 0, 0, time.UTC)
+	fastGoNow := dbNow.Add(10 * time.Minute)
+	slowGoNow := dbNow.Add(-10 * time.Minute)
+
+	// 1. Go clock +10m fast vs Postgres: DBNow shows C1 active (+5m), so coalesce returns C1 instead of conflict.
+	liveRow := &db.PreparedApprovalLifecycle{
+		InteractionID:    "ix_live_dbnow",
+		State:            db.PreparedApprovalPending,
+		Family:           approvalops.FamilyMessageSend,
+		TargetKey:        `["larkcli","oc_1","",false,""]`,
+		DraftPayloadHash: "hash-1",
+		ExpiresAt:        dbNow.Add(5 * time.Minute),
+		DBNow:            dbNow,
+	}
+	cid, err := evaluateMessageSendCoalesce(liveRow, liveRow, liveRow.TargetKey, liveRow.DraftPayloadHash, fastGoNow, nil)
+	if err != nil || cid != liveRow.InteractionID {
+		t.Fatalf("evaluateMessageSendCoalesce(+10m fast Go, DBNow active) = (%q, %v), want (%q, nil)", cid, err, liveRow.InteractionID)
+	}
+
+	// 2. Go clock -10m slow vs Postgres: DBNow shows pending row expired (-5m), so ClassifyEndedMessageSend reports expired.
+	expRow := &db.PreparedApprovalLifecycle{
+		InteractionID: "ix_exp_dbnow",
+		State:         db.PreparedApprovalPending,
+		ExpiresAt:     dbNow.Add(-5 * time.Minute),
+		DBNow:         dbNow,
+	}
+	h := newFakeHost(t)
+	h.SetStore(newLifecycleMemStore())
+	c := New(h)
+	out, err := c.ClassifyEndedMessageSend(ctx, expRow.InteractionID, expRow, nil, slowGoNow)
+	if err != nil || !strings.Contains(out, `"status":"expired"`) {
+		t.Fatalf("ClassifyEndedMessageSend(-10m slow Go, DBNow expired) = (%q, %v), want expired", out, err)
+	}
+
+	// 3. Fallback when DBNow is zero (in-memory mock store): uses caller's now.
+	mockRow := &db.PreparedApprovalLifecycle{
+		InteractionID: "ix_mock_zero_dbnow",
+		State:         db.PreparedApprovalPending,
+		ExpiresAt:     dbNow.Add(5 * time.Minute),
+	}
+	out2, err := c.ClassifyEndedMessageSend(ctx, mockRow.InteractionID, mockRow, nil, dbNow)
+	if err != nil || !strings.Contains(out2, `"status":"execution_in_progress"`) {
+		t.Fatalf("ClassifyEndedMessageSend(zero DBNow, active) = (%q, %v), want execution_in_progress", out2, err)
 	}
 }

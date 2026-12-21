@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -30,7 +31,9 @@ func Program() ext.Program {
 		ID:       extensionID,
 		Version:  extensionVersion,
 		Manifest: Manifest,
-		Init: func(_ context.Context, _ *ext.Init, hub *ext.Hub) (map[string]any, error) {
+		Drain:    h.engine.drain.Handler(),
+		Init: func(_ context.Context, init *ext.Init, hub *ext.Hub) (map[string]any, error) {
+			h.engine.drain.Enable(init != nil && slices.Contains(init.Hub.Capabilities, wire.HubCapabilityExtensionDrain))
 			h.engine.complete = hub
 			return nil, nil
 		},

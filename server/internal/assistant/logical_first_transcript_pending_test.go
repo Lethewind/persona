@@ -28,10 +28,10 @@ func TestFirstTranscriptPendingSegmentReadsEarlierHistory(t *testing.T) {
 				t.Fatalf("load logical conversation: %+v %v", c, err)
 			}
 			active, _ := c.Active()
-			if rig.s.isZeroTurnPreparedSegment(ctx, c, active) {
+			if rig.s.logicalHistory().IsZeroTurnPreparedSegment(ctx, c, active) {
 				t.Fatal("a dispatched segment is no zero-turn placeholder; switch decisions must keep refusing it")
 			}
-			if !rig.s.isFirstTranscriptPendingSegment(ctx, c, active) {
+			if !rig.s.logicalHistory().IsFirstTranscriptPendingSegment(ctx, c, active) {
 				t.Fatalf("dispatched segment with no observed generation is pending its first transcript: %+v", active)
 			}
 			page, err := rig.s.logicalHistory().Page(ctx, rig.d, c, historyParams{Turns: 10, LazyImages: true})
@@ -75,7 +75,7 @@ func TestFirstTranscriptPendingNeedsNoObservedGeneration(t *testing.T) {
 		t.Fatalf("load logical conversation: %+v %v", c, err)
 	}
 	active, _ := c.Active()
-	if rig.s.isFirstTranscriptPendingSegment(ctx, c, active) {
+	if rig.s.logicalHistory().IsFirstTranscriptPendingSegment(ctx, c, active) {
 		t.Fatalf("an observed generation is not a pending first transcript: %+v", active)
 	}
 	if _, err := rig.s.logicalHistory().Page(ctx, rig.d, c, historyParams{Turns: 10, LazyImages: true}); err == nil {
@@ -96,7 +96,7 @@ func TestFirstTranscriptPendingNeedsALiveSession(t *testing.T) {
 		t.Fatalf("load logical conversation: %+v %v", c, err)
 	}
 	active, _ := c.Active()
-	if rig.s.isFirstTranscriptPendingSegment(ctx, c, active) {
+	if rig.s.logicalHistory().IsFirstTranscriptPendingSegment(ctx, c, active) {
 		t.Fatalf("a segment whose session is not listed is no pending first transcript: %+v", active)
 	}
 	if _, err := rig.s.logicalHistory().Page(ctx, rig.d, c, historyParams{Turns: 10, LazyImages: true}); err == nil {

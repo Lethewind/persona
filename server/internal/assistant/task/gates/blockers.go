@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -164,4 +165,17 @@ func ParseBlockedByPRs(raw []string) ([]string, error) {
 func LaterResolution(row, previous db.TodoBlockerRow) bool {
 	return row.ResolvedAt != nil && (previous.ResolvedAt == nil || row.ResolvedAt.After(*previous.ResolvedAt) ||
 		row.ResolvedAt.Equal(*previous.ResolvedAt) && row.ID > previous.ID)
+}
+
+// Record is a stored blocker row as the task API's gate record (moved from the assistant root, #36515).
+func Record(g db.TodoBlockerRow) assistantwire.TaskGateRecord {
+	gate := assistantwire.TaskGateRecord{
+		ID: assistantwire.TodoBlockerID(g.ID), Kind: assistantwire.TaskGateKind(g.Kind), Target: g.TargetRef,
+		Condition: assistantwire.TaskGateCondition(g.ConditionJSON), State: assistantwire.TaskGateState(g.State), EdgeEpoch: g.EdgeEpoch,
+		CreatedAt: g.CreatedAt, UpdatedAt: g.UpdatedAt,
+	}
+	if g.ResolvedAt != nil {
+		gate.ResolvedAt = *g.ResolvedAt
+	}
+	return gate
 }

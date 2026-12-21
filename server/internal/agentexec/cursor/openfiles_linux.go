@@ -23,3 +23,11 @@ func agyOpenFiles(_ context.Context, pid int) ([]string, bool) {
 	}
 	return files, true
 }
+
+func cursorStoresQuiet(ctx context.Context, files []string) bool {
+	info, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil || !procListsAll(info) {
+		return false
+	}
+	return procStoresQuiet(ctx, "/proc", files)
+}

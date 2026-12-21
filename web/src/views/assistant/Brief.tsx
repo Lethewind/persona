@@ -9,13 +9,14 @@ import { TaskGoal, GoalReturn } from "./TaskGoal";
 import { VerificationFollowUp } from "./VerificationFollowUp";
 import { EvidenceLinks } from "./EvidenceLink";
 import { leaveChat, openAgent, openTask } from "../../lib/handoff";
-import { clickLink, linkHref } from "../../lib/links";
+import { clickLink, linkHref } from "../../lib/link-more";
 import { conversationRoute } from "../../lib/conversation-page";
 import { type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { lazyPage } from "../../lib/lazy-page";
 import { ApiError, errorText } from "../../lib/api";
 import { getState, putTodo, refreshTodos, useStore } from "../../lib/store";
-import { updateTodo, type Todo } from "../../lib/todos";
+import { hasExecutionOffer, updateTodo, type Todo } from "../../lib/todos";
+import { navigate } from "../../lib/router";
 import { sameManager } from "../../lib/manager-choice";
 import { timeNs } from "../../lib/times";
 import { briefBody } from "../../lib/brief-rows";
@@ -131,10 +132,16 @@ export function AcceptRow({ row, handled = false, manager, verification, stacked
   // the primary button (and the settled word) on its own full-width line while the row is narrow
   const full = acceptance ? "" : stacked ? "w-full" : "@max-md:w-full";
   const deciding = row.outcome === "decide";
+  const [changed, setChanged] = useState(false);
+  const reviewPermissions = deciding && (changed || hasExecutionOffer(verification?.ask));
   const settled = state === "accepted" || state === "recorded" || state === "pending" || state === "handled" || state === "finished";
   // A decision with nothing recommended can still be finished, but has nothing to take.
-  const takes = !deciding || !!row.recommend;
+  const takes = !deciding || !!row.recommend || reviewPermissions;
   const accept = () => {
+    if (reviewPermissions) {
+      navigate({ name: "todos", id: row.id, manager: manager ?? verification?.manager });
+      return;
+    }
     if (!row.asked_at || admitted.current || state !== "idle" || reviewWaiting) return;
     admitted.current = true;
     onBusyChange?.(true);
@@ -145,7 +152,10 @@ export function AcceptRow({ row, handled = false, manager, verification, stacked
         admitted.current = false;
         onBusyChange?.(false);
         setState("idle");
-        if (e instanceof ApiError && e.code === "todo_accept_delivery_changed") {
+        if (e instanceof ApiError && e.code === "execution_permission_changed") {
+          setChanged(true);
+          toast(t("assistant-decisionrow.execution_changed"), "error");
+        } else if (e instanceof ApiError && e.code === "todo_accept_delivery_changed") {
           setAwaitingRecheck(true);
           void refreshTodos({ invalidate: true });
         } else if (recordedRefusal(e)) {
@@ -192,8 +202,8 @@ export function AcceptRow({ row, handled = false, manager, verification, stacked
         {t(state === "finished" ? "assistant-brief.finished" : state === "handled" ? "assistant-brief.handled" : state === "recorded" ? "assistant-brief.recorded_not_delivered" : state === "pending" ? "assistant-brief.recorded_pending_delivery" : deciding ? "assistant-brief.taken" : row.outcome ? "assistant-brief.noted" : "assistant-brief.accepted")}
       </span>
     ) : takes ? (
-      <Button tone="primary" size={acceptance ? "sm" : undefined} className={cx(full, acceptance && "font-normal!", verifyDrawerContent != null && "touch-hit")} busy={state === "busy"} disabled={blocked || reviewWaiting || !row.asked_at || state === "finishing" || returnBusy} title={button.title} onClick={accept}>
-        {verifyDrawerContent != null ? t("assistant-tasks.verify_pass") : button.label}
+      <Button tone="primary" size={acceptance ? "sm" : undefined} className={cx(full, acceptance && "font-normal!", verifyDrawerContent != null && "touch-hit")} busy={state === "busy"} disabled={blocked || (!reviewPermissions && (reviewWaiting || !row.asked_at || state === "finishing" || returnBusy))} title={reviewPermissions ? t("assistant-decisionrow.execution_review") : button.title} onClick={accept}>
+        {reviewPermissions ? t("assistant-decisionrow.execution_review") : verifyDrawerContent != null ? t("assistant-tasks.verify_pass") : button.label}
       </Button>
     ) : null}
     {!settled && acceptance && <GoalReturn todo={verification} disabled={blocked || state !== "idle"} onBusyChange={setReturnBusy} />}

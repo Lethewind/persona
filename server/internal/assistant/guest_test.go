@@ -6,16 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/proto"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/modelhttp"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // A guest conversation (#5195) starts in its own directory, with only its instructions there (none of the assistant's
@@ -216,7 +215,6 @@ func TestGuestConversationTools(t *testing.T) {
 	if out, _, _ := s.NodeRequest(ctx, "laptop", "mcp.tools", raw); len(out.(map[string]any)["tools"].([]proto.Tool)) < 2 {
 		t.Fatal("another machine's conversation was taken for the guest")
 	}
-
 	if res := call("g1", "lark_agent_reply", true); res.IsError {
 		t.Fatalf("its own tool: %+v", res)
 	}
@@ -273,7 +271,6 @@ func TestAssistantCapabilities(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 }
-
 func anyStrings(v any) []string {
 	var out []string
 	list, _ := v.([]any)
@@ -288,7 +285,6 @@ func anyStrings(v any) []string {
 	}
 	return out
 }
-
 func TestGoldenGuestClaudeMD(t *testing.T) {
 	f, s, _ := guestService(t)
 	f.hello.Owner = "示例用户"
@@ -336,13 +332,11 @@ func TestGuestConversationAdoptsGuestRuntimeSessionID(t *testing.T) {
 			ext := &guestExt{}
 			s.SetExtensions(ext)
 			ctx := context.Background()
-
 			placeholderID := ""
 			ft.f.assistantAnswer = func(a map[string]any) map[string]any {
 				placeholderID, _ = a["new_session_id"].(string)
 				return map[string]any{"session_id": runtimeSID, "guest_runtime": true}
 			}
-
 			w := postConversation(t, s, `{"prompt":"question","guest":{"tools":["lark_agent_reply"]}}`)
 			if w.Code != http.StatusOK {
 				t.Fatalf("%d %s", w.Code, w.Body)
@@ -359,7 +353,6 @@ func TestGuestConversationAdoptsGuestRuntimeSessionID(t *testing.T) {
 			if placeholderID == "" || placeholderID == runtimeSID {
 				t.Fatalf("placeholderID = %q, want distinct registered UUID", placeholderID)
 			}
-
 			// Both the adopted runtime session and the placeholder stay registered with identical tools.
 			for _, sid := range []string{runtimeSID, placeholderID} {
 				tools, ok, err := s.guestOf(ctx, "mac", sid)
@@ -376,7 +369,6 @@ func TestGuestConversationAdoptsGuestRuntimeSessionID(t *testing.T) {
 			if got := s.guestEffectiveSession(ctx, "other-machine", placeholderID); got != placeholderID {
 				t.Fatalf("guestEffectiveSession(other machine) = %q, want unchanged %q", got, placeholderID)
 			}
-
 			// Node MCP callbacks carrying either placeholderID or runtimeSID work and still refuse ungranted tools.
 			for _, sid := range []string{placeholderID, runtimeSID} {
 				raw, _ := json.Marshal(map[string]any{"assistant": true, "session_id": sid, "name": "lark_agent_reply", "args": map[string]any{}, "guest": true})
@@ -390,7 +382,6 @@ func TestGuestConversationAdoptsGuestRuntimeSessionID(t *testing.T) {
 					t.Fatalf("disallowed mcp.call(%s) was not refused: res=%+v err=%v", sid, resBad, err)
 				}
 			}
-
 			// Dropping either side cleans up both placeholder and adopted runtime mirror without leaks.
 			if err := s.guestDrop(ctx, runtimeSID); err != nil {
 				t.Fatalf("guestDrop(runtimeSID): %v", err)
@@ -402,7 +393,6 @@ func TestGuestConversationAdoptsGuestRuntimeSessionID(t *testing.T) {
 			}
 		})
 	}
-
 	t.Run("mismatched session_id without guest_runtime is refused and drops placeholder", func(t *testing.T) {
 		f, s, _ := guestService(t)
 		placeholderID := ""
@@ -423,7 +413,6 @@ func TestGuestConversationAdoptsGuestRuntimeSessionID(t *testing.T) {
 			}
 		}
 	})
-
 	t.Run("empty session_id with guest_runtime=true is refused and drops placeholder", func(t *testing.T) {
 		f, s, _ := guestService(t)
 		placeholderID := ""
@@ -440,7 +429,6 @@ func TestGuestConversationAdoptsGuestRuntimeSessionID(t *testing.T) {
 		}
 	})
 }
-
 func TestGuestAdoptRuntimeSecurityAndRollback(t *testing.T) {
 	t.Run("refuses overwriting existing runtime session and keeps original intact", func(t *testing.T) {
 		ft := newFleetTest(t)
@@ -451,7 +439,6 @@ func TestGuestAdoptRuntimeSecurityAndRollback(t *testing.T) {
 		setSettings(t, s, func(v *Settings) { v.ToolFolding = ptr(false) })
 		s.SetExtensions(&guestExt{})
 		ctx := context.Background()
-
 		// Start guest A and adopt agy-live-1 with lark_chats.
 		placeholderA := ""
 		ft.f.assistantAnswer = func(a map[string]any) map[string]any {
@@ -461,7 +448,6 @@ func TestGuestAdoptRuntimeSecurityAndRollback(t *testing.T) {
 		if w := postConversation(t, s, `{"prompt":"guest A","guest":{"tools":["lark_chats"]}}`); w.Code != http.StatusOK {
 			t.Fatalf("guest A start: %d %s", w.Code, w.Body)
 		}
-
 		// Start guest B with different tools; node tries to hijack agy-live-1.
 		placeholderB := ""
 		ft.f.assistantAnswer = func(a map[string]any) map[string]any {
@@ -475,7 +461,6 @@ func TestGuestAdoptRuntimeSecurityAndRollback(t *testing.T) {
 		if placeholderB == "" || placeholderB == placeholderA {
 			t.Fatalf("placeholderB = %q, want distinct from %q", placeholderB, placeholderA)
 		}
-
 		// Guest B's placeholder was dropped; guest A and agy-live-1 stay completely untouched.
 		if _, ok, err := s.guestOf(ctx, "mac", placeholderB); err != nil || ok {
 			t.Fatalf("guestOf(placeholderB) = (ok=%v, err=%v), want false", ok, err)
@@ -489,7 +474,6 @@ func TestGuestAdoptRuntimeSecurityAndRollback(t *testing.T) {
 		if got := s.guestEffectiveSession(ctx, "mac", placeholderA); got != "agy-live-1" {
 			t.Fatalf("guestEffectiveSession(placeholderA) = %q, want agy-live-1", got)
 		}
-
 		// Direct collision against a meeting room on another machine is also refused without clobbering it.
 		if err := s.guestSetRoom(ctx, "other-mac", "meeting-room-1", "rec-1"); err != nil {
 			t.Fatal(err)
@@ -508,19 +492,16 @@ func TestGuestAdoptRuntimeSecurityAndRollback(t *testing.T) {
 			t.Fatalf("guestEffectiveSession(placeholder-c) = %q, want unchanged placeholder-c", got)
 		}
 	})
-
 	t.Run("refuses rebinding placeholder to a different runtime session and allows idempotent same-id adopt", func(t *testing.T) {
 		ft := newFleetTest(t)
 		s := ft.s
 		ctx := context.Background()
-
 		if err := s.guestSet(ctx, "mac", "placeholder-1", []string{"lark_agent_reply"}); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.guestAdoptRuntime(ctx, "mac", "placeholder-1", "agy-1"); err != nil {
 			t.Fatal(err)
 		}
-
 		// Idempotent re-adoption of the same runtime session succeeds without writing to the store again.
 		putsBefore, _ := ft.st.PutsAndRaw(guestsKey)
 		if err := s.guestAdoptRuntime(ctx, "mac", "placeholder-1", "agy-1"); err != nil {
@@ -529,7 +510,6 @@ func TestGuestAdoptRuntimeSecurityAndRollback(t *testing.T) {
 		if putsAfter, _ := ft.st.PutsAndRaw(guestsKey); putsAfter != putsBefore {
 			t.Fatalf("idempotent guestAdoptRuntime wrote store: puts %d -> %d", putsBefore, putsAfter)
 		}
-
 		// Rebinding to a different runtime session is refused and leaves no orphan.
 		if err := s.guestAdoptRuntime(ctx, "mac", "placeholder-1", "agy-2"); err == nil || !strings.Contains(err.Error(), "already adopted") {
 			t.Fatalf("expected rebind refusal, got %v", err)
@@ -543,7 +523,6 @@ func TestGuestAdoptRuntimeSecurityAndRollback(t *testing.T) {
 		if _, ok, err := s.guestOf(ctx, "mac", "agy-2"); err != nil || ok {
 			t.Fatalf("guestOf(agy-2) = (ok=%v, err=%v), want false", ok, err)
 		}
-
 		// Chaining adoption off an already-adopted runtime session is refused.
 		if err := s.guestAdoptRuntime(ctx, "mac", "agy-1", "agy-3"); err == nil || !strings.Contains(err.Error(), "already an adopted runtime session") {
 			t.Fatalf("expected chain refusal, got %v", err)
@@ -552,19 +531,16 @@ func TestGuestAdoptRuntimeSecurityAndRollback(t *testing.T) {
 			t.Fatalf("guestOf(agy-3) = (ok=%v, err=%v), want false", ok, err)
 		}
 	})
-
 	t.Run("rolls back in-memory state when save fails in guestAdoptRuntime and guestDrop", func(t *testing.T) {
 		ft := newFleetTest(t)
 		s := ft.s
 		ctx := context.Background()
-
 		if err := s.guestSet(ctx, "mac", "placeholder-rollback", []string{"lark_agent_reply"}); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.guestSet(ctx, "mac", "unadopted-guest", []string{"lark_chats"}); err != nil {
 			t.Fatal(err)
 		}
-
 		// Save failure during guestAdoptRuntime rolls back RuntimeSession and the mirrored entry.
 		ft.st.FailPuts(errors.New("disk full"))
 		if err := s.guestAdoptRuntime(ctx, "mac", "placeholder-rollback", "agy-fail"); err == nil {
@@ -576,13 +552,11 @@ func TestGuestAdoptRuntimeSecurityAndRollback(t *testing.T) {
 		if _, ok, err := s.guestOf(ctx, "mac", "agy-fail"); err != nil || ok {
 			t.Fatalf("guestOf(agy-fail) after failed adopt = (ok=%v, err=%v), want false", ok, err)
 		}
-
 		// Succeed once writes recover, then verify guestDrop rolls back both halves when save fails.
 		ft.st.FailPuts(nil)
 		if err := s.guestAdoptRuntime(ctx, "mac", "placeholder-rollback", "agy-ok"); err != nil {
 			t.Fatal(err)
 		}
-
 		ft.st.FailPuts(errors.New("database down"))
 		if err := s.guestDrop(ctx, "agy-ok"); err == nil {
 			t.Fatal("expected guestDrop(runtimeID) to fail when store write fails")
@@ -596,7 +570,6 @@ func TestGuestAdoptRuntimeSecurityAndRollback(t *testing.T) {
 		if got := s.guestEffectiveSession(ctx, "mac", "placeholder-rollback"); got != "agy-ok" {
 			t.Fatalf("guestEffectiveSession after failed drop(runtime) = %q, want agy-ok", got)
 		}
-
 		if err := s.guestDrop(ctx, "placeholder-rollback"); err == nil {
 			t.Fatal("expected guestDrop(placeholder) to fail when store write fails")
 		}
@@ -606,7 +579,6 @@ func TestGuestAdoptRuntimeSecurityAndRollback(t *testing.T) {
 				t.Fatalf("guestOf(%q) after failed drop(placeholder) = (%v, %v, %v), want preserved", sid, tools, ok, err)
 			}
 		}
-
 		// Empty id drop is a no-op and never wipes non-adopted guests.
 		ft.st.FailPuts(nil)
 		if err := s.guestDrop(ctx, ""); err != nil {
@@ -615,7 +587,6 @@ func TestGuestAdoptRuntimeSecurityAndRollback(t *testing.T) {
 		if _, ok, err := s.guestOf(ctx, "mac", "unadopted-guest"); err != nil || !ok {
 			t.Fatalf("guestOf(unadopted-guest) after empty guestDrop = (ok=%v, err=%v), want true", ok, err)
 		}
-
 		// Dropping by placeholder once writes recover removes both halves and keeps unrelated guests.
 		if err := s.guestDrop(ctx, "placeholder-rollback"); err != nil {
 			t.Fatalf("guestDrop(placeholder): %v", err)
@@ -629,7 +600,6 @@ func TestGuestAdoptRuntimeSecurityAndRollback(t *testing.T) {
 			t.Fatalf("guestOf(unadopted-guest) = (ok=%v, err=%v), want true", ok, err)
 		}
 	})
-
 	t.Run("concurrent adopt, lookup, and drop are race-free", func(t *testing.T) {
 		ft := newFleetTest(t)
 		s := ft.s

@@ -21,6 +21,12 @@ import {
 } from '../core/FeedCacheSync';
 import { chatTrace, SnapshotIndexCache } from '../core/ChatDiagnostics';
 import { DELTA_PACER_WINDOW_MS, DeltaPacer } from '../core/DeltaPacer';
+import {
+  BackgroundFoldSessionCache,
+  backgroundFoldRangeQuery,
+  isServerBackgroundFold,
+  type ExpandedBackgroundFold,
+} from '../core/UnifiedBackgroundFold';
 import type { ItemsLoadFailure } from '../core/ItemsLoadRecovery';
 import {
   classifyItemsError,
@@ -42,6 +48,12 @@ export interface TranscriptModelOptions {
   readonly autoRetry?: boolean;
   readonly retryDelaysMs?: readonly number[];
   readonly continuityCoreFactory?: ContinuityCoreFactory | null;
+  /**
+   * Default folded mode requests server background folds (`fold_background=1`) on list reads.
+   * Incremental `after_seq`, range expansion and export/full-log reads never send it. Defaults
+   * to true; an older hub simply ignores the unknown query parameter.
+   */
+  readonly backgroundFold?: boolean;
 }
 
 // One full provider snapshot. The Hub transport's own connection state is tracked separately.
@@ -160,6 +172,12 @@ export class TranscriptModel {
   private paneThinking: boolean = false;
   private paneCompacting: boolean = false;
   get historyKey(): string { return this.currentHistory() || ''; }
+  /**
+   * Monotonic history-replacement generation. Bumped in `observeHistory` whenever the node reports
+   * a new transcript `history` (which can reuse session/seq/fold ids). UI caches keyed by fold id
+   * invalidate on this same boundary, matching the model's own background-fold cache clear.
+   */
+  get historyGeneration(): number { return this.historyEpoch; }
   get continuityMode(): 'rustcore' | 'fallback' { return this.driver.mode; }
   get continuityDriver(): CoreContinuityDriver { return this.driver; }
   get liveTools(): readonly LiveToolCall[] { return this.toolActivity.calls; }
@@ -193,6 +211,12 @@ export class TranscriptModel {
   private autoRetryTimer: number = -1;
   private traceResets: number = 0;
   private readonly foldItemsCache: SnapshotIndexCache<TranscriptItem> = new SnapshotIndexCache<TranscriptItem>();
+  // Default folded list reads ask the hub for server background folds (#35466). A temporary full-log
+  // read disables it; incremental/range reads never use it. Unknown param is ignored by old hubs.
+  private backgroundFoldEnabled: boolean = true;
+  // Session-memory-only expansion cache for scope="background" placeholders (never persisted).
+  private readonly backgroundFoldCache: BackgroundFoldSessionCache = new BackgroundFoldSessionCache();
+  private readonly backgroundFoldOps: Map<string, Promise<ExpandedBackgroundFold>> = new Map();
 
   get anchored(): boolean { return this._anchored; }
   get partial(): boolean { return this._partial; }
@@ -210,6 +234,7 @@ export class TranscriptModel {
     this.onLoadState = options?.onLoadState;
     this.autoRetryEnabled = options?.autoRetry ?? true;
     this.retryDelaysMs = options?.retryDelaysMs ?? ITEMS_AUTO_RETRY_DELAYS_MS;
+    this.backgroundFoldEnabled = options?.backgroundFold ?? true;
     const chatScope = row.machine + '/' + (row.session || row.id);
     this.driver = new CoreContinuityDriver(chatScope, {
       clientFactory: options?.continuityCoreFactory,
@@ -533,6 +558,21 @@ export class TranscriptModel {
   private path(query: string): string {
     return '/api/v1/sessions/' + segment(this.row.machine) + '/' + segment(this.row.session || this.row.id) + '/items?' + query;
   }
+  /**
+   * `fold_background=1` is only for default-folded list reads (latest page and before_seq pages).
+   * It is intentionally absent from after_seq increments, from_seq..through_seq range expansion
+   * (which carries fold_work=1) and from export/full-log reads. Older hubs ignore unknown params.
+   */
+  private backgroundFoldParam(): string {
+    return this.backgroundFoldEnabled ? '&fold_background=1' : '';
+  }
+  /** Temporarily switch list reads to the full-log shape (e.g. an explicit full transcript view). */
+  setBackgroundFoldEnabled(enabled: boolean): void {
+    this.backgroundFoldEnabled = enabled;
+  }
+  getBackgroundFoldExpansion(foldId: string): ExpandedBackgroundFold | undefined {
+    return this.backgroundFoldCache.get(foldId);
+  }
   private observeHistory(history?: string | null): boolean {
     const current = this.effectiveHistory();
     if (!history || history === current) return false;
@@ -543,6 +583,7 @@ export class TranscriptModel {
     this.pendingHistory = history;
     this.pendingAuthoritativeHistory = null;
     this.publishedVersion = -1; this.cachedStamp = ''; this.publishedItems = []; this.bufferedOlder = undefined; this.warmedBefore = -1;
+    this.backgroundFoldCache.clear(); this.backgroundFoldOps.clear();
     this.unanchoredReducer = null;
     this.historyEpoch++;
     this.fillOpId++;
@@ -643,7 +684,7 @@ export class TranscriptModel {
     const historyBefore = this.effectiveHistory();
     try {
       // Keep commentary in chronological order. A legacy work fold can contain several public paragraphs.
-      const data = await this.repository.call(this.path('limit=80&lazy_images=1'));
+      const data = await this.repository.call(this.path('limit=80&lazy_images=1' + this.backgroundFoldParam()));
       if (!this.active || gen !== this.driver.generation) return;
       // An unscoped latest page can still be current if a push established the same history in the meantime.
       if (epoch !== this.historyEpoch && Wire.text(data, 'history') !== this.effectiveHistory()) { this.refreshAgain = true; return; }
@@ -900,7 +941,7 @@ export class TranscriptModel {
       this.bufferedOlder?.ownerGen === this.driver.generation &&
       this.bufferedOlder.before === before) return this.bufferedOlder;
     const page: OlderPage = { ownerEpoch: this.historyEpoch, ownerGen: this.driver.generation, before,
-      request: this.repository.call(this.path('before_seq=' + before + '&turns=3&limit=160&fold_work=1&lazy_images=1')) };
+      request: this.repository.call(this.path('before_seq=' + before + '&turns=3&limit=160&fold_work=1&lazy_images=1' + this.backgroundFoldParam())) };
     this.bufferedOlder = page;
     page.request.catch(() => { if (this.bufferedOlder === page) this.bufferedOlder = undefined; });
     return page;
@@ -989,6 +1030,51 @@ export class TranscriptModel {
       return;
     }
     await waiter.promise;
+  }
+  /**
+   * On-demand lazy expansion of a server `scope="background"` placeholder (#35466). Fetches the
+   * next `from_seq..through_seq` page with `fold_work=1`, merges it into the session-memory cache
+   * keyed by `fold.id`, and keeps those rows out of the persistent transcript history budget.
+   * A `more === true` result carries `nextFrom`; call again to continue.
+   */
+  async expandBackgroundFold(foldId: string): Promise<ExpandedBackgroundFold | undefined> {
+    if (!this.active) return undefined;
+    const key = foldId || '';
+    const completed = this.backgroundFoldCache.get(key);
+    if (completed && !completed.more) return completed;
+    const inFlight = this.backgroundFoldOps.get(key);
+    if (inFlight) return inFlight;
+    const fold = this.currentItems().find(
+      (item: TranscriptItem): boolean => item.id === key && isServerBackgroundFold(item)
+    );
+    if (!fold) return completed;
+    const epoch = this.historyEpoch;
+    const gen = this.driver.generation;
+    const continueFrom = completed?.more ? completed.nextFrom : undefined;
+    const operation = (async (): Promise<ExpandedBackgroundFold> => {
+      const data = await this.repository.call(this.path(backgroundFoldRangeQuery(fold, continueFrom)));
+      if (!this.active || epoch !== this.historyEpoch || gen !== this.driver.generation) {
+        return this.backgroundFoldCache.get(key) ?? { items: [], more: false };
+      }
+      const batch = this.batch(data);
+      return this.backgroundFoldCache.mergePage(key, fold, batch.items, Wire.bool(data, 'more'));
+    })();
+    this.backgroundFoldOps.set(key, operation);
+    try {
+      return await operation;
+    } finally {
+      if (this.backgroundFoldOps.get(key) === operation) this.backgroundFoldOps.delete(key);
+    }
+  }
+  /** Expand every page of a background fold up to a bounded page count (defensive against loops). */
+  async expandAllBackgroundFold(foldId: string, maxPages: number = 20): Promise<ExpandedBackgroundFold | undefined> {
+    let expansion = await this.expandBackgroundFold(foldId);
+    let pages = 1;
+    while (expansion?.more === true && pages < maxPages) {
+      expansion = await this.expandBackgroundFold(foldId);
+      pages++;
+    }
+    return expansion;
   }
   private handleDriverEffect(request: Request, foldId: string | null): void {
     if (!this.active) return;
@@ -1210,7 +1296,13 @@ export class TranscriptModel {
       let failedError: Error | undefined = undefined;
       let expectsMorePages = false;
       try {
-        const data = await this.repository.call(this.path('from_seq=' + fromSeq + '&through_seq=' + throughSeq + '&lazy_images=1'));
+        // A server scope="background" placeholder needs fold_work=1 so its nested work folds
+        // come expanded; ordinary work folds keep the legacy range query unchanged (#35466).
+        const backgroundRange = foldId !== null &&
+          this.currentItems().some((item: TranscriptItem): boolean => item.id === foldId && isServerBackgroundFold(item));
+        const rangeQuery = 'from_seq=' + fromSeq + '&through_seq=' + throughSeq + '&lazy_images=1' +
+          (backgroundRange ? '&fold_work=1' : '');
+        const data = await this.repository.call(this.path(rangeQuery));
         if (!this.currentRead(epoch, gen)) return;
         const batch = this.batch(data);
         const more = Wire.bool(data, 'more');
@@ -1353,6 +1445,7 @@ export class TranscriptModel {
     this.pendingAuthoritativeHistory = null;
     this.unanchoredReducer = null;
     this.clearLive(); this.publishedItems = []; this.bufferedOlder = undefined;
+    this.backgroundFoldCache.clear(); this.backgroundFoldOps.clear();
     if (!this.liveSubscription) return flushed;
     try { this.repository.transport.send(JSON.stringify(Wire.payload(['type', 'machine_id', 'session_id'], ['unsubscribe', this.row.machine, this.row.session || this.row.id]))); } catch (_) {}
     return flushed;

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -6,8 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,66 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 )
-
-// historyRuntime answers sessions.history from rows the way the SDK's rt.history does (window by active_at, else
-// updated_at; newest first, ties by id), with an offset cursor of its own.
-func historyRuntime(rows []map[string]any) func(method string, params json.RawMessage) (any, error) {
-	at := func(r map[string]any) time.Time {
-		for _, k := range []string{"active_at", "updated_at"} {
-			if s, ok := r[k].(string); ok {
-				t, _ := time.Parse(time.RFC3339Nano, s)
-				return t
-			}
-		}
-		return time.Time{}
-	}
-	sorted := append([]map[string]any(nil), rows...)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		a, b := at(sorted[i]).UnixMilli(), at(sorted[j]).UnixMilli()
-		if a != b {
-			return a > b
-		}
-		return sorted[i]["session_id"].(string) < sorted[j]["session_id"].(string)
-	})
-	return func(method string, params json.RawMessage) (any, error) {
-		if method != "sessions.history" {
-			return map[string]any{"ok": true, "items": []any{}}, nil
-		}
-		var p struct {
-			Since, Until, Cursor string
-			Limit                int
-		}
-		_ = json.Unmarshal(params, &p)
-		since, _ := time.Parse(time.RFC3339Nano, p.Since)
-		until, _ := time.Parse(time.RFC3339Nano, p.Until)
-		var in []map[string]any
-		for _, r := range sorted {
-			if t := at(r).UnixMilli(); t >= since.UnixMilli() && t < until.UnixMilli() {
-				in = append(in, r)
-			}
-		}
-		from, _ := strconv.Atoi(p.Cursor)
-		to := min(len(in), from+p.Limit)
-		next := ""
-		if to < len(in) {
-			next = strconv.Itoa(to)
-		}
-		return map[string]any{"rows": in[from:to], "next_cursor": next, "complete": true}, nil
-	}
-}
-
-func historyCall(t *testing.T, n *Node, params map[string]any) historywire.Answer {
-	t.Helper()
-	raw, err := nodeCall(t, n, "sessions.history", params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ans historywire.Answer
-	if err := json.Unmarshal(raw, &ans); err != nil {
-		t.Fatal(err)
-	}
-	return ans
-}
 
 // A runtime that declares caps.history is listed in full over a 90-day window, page by page, far past what it pushes
 // (rt.recent: 7 days, 80); archived sessions are placed by when they were last active, deleted ones never come; a
@@ -200,19 +140,6 @@ func TestRuntimeHistoryBotmuxPreviewStaysInWindow(t *testing.T) {
 	}
 }
 
-func listedSessions(t *testing.T, n *Node) []proto.Session {
-	t.Helper()
-	raw, err := nodeCall(t, n, "sessions.list", map[string]any{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out struct {
-		Sessions []proto.Session `json:"sessions"`
-	}
-	_ = json.Unmarshal(raw, &out)
-	return out.Sessions
-}
-
 // A session found through history that its runtime never listed (archived there) is read the usual way: the node asks
 // the runtimes who has it and sends session.items to the one that answers.
 func TestHistoryRowItemsGoToTheRuntime(t *testing.T) {
@@ -264,21 +191,6 @@ func TestHistoryRowItemsGoToTheRuntime(t *testing.T) {
 	}
 	if len(asked) == 0 || asked[len(asked)-1] != archived {
 		t.Fatalf("session.items went to the runtime for it: %v", asked)
-	}
-}
-
-// writeHistoryTranscript writes a Claude transcript last active at `at` (its lines' times and its file time).
-func writeHistoryTranscript(t *testing.T, dir, id, prompt string, at time.Time) {
-	t.Helper()
-	ts := at.UTC().Format(time.RFC3339Nano)
-	body := fmt.Sprintf(`{"type":"user","uuid":"u1","timestamp":%q,"cwd":"/src/app","message":{"role":"user","content":[{"type":"text","text":%q}]}}`+"\n"+
-		`{"type":"assistant","uuid":"a1","timestamp":%q,"message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`+"\n", ts, prompt, ts)
-	p := filepath.Join(dir, id+".jsonl")
-	if err := os.WriteFile(p, []byte(body+strings.Repeat(" ", 4096)+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(p, at, at); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -381,15 +293,6 @@ func TestSessionsHistoryListsCodexRolloutsOlderThanTwoWeeks(t *testing.T) {
 	if strings.Join(got, ",") != old+","+archived {
 		t.Fatalf("history over 90 days: %v, want the 30-day one and the archived 45-day one", got)
 	}
-}
-
-func mustHistoryJSON(t *testing.T, v any) json.RawMessage {
-	t.Helper()
-	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
 }
 
 // A runtime's past session the live list leaves out for a blocked Agent folder is in no sessions.history page, as

@@ -1,7 +1,7 @@
 // Overview as the morning glance before work (docs/web/web.md "Overview"): what got done since yesterday and what did not
 // go through, what to follow up, what today holds. All of it is what the hub already sends: the briefing routines' `brief`
-// (docs/protocol/protocol.md, `facts` routines), the main chat's Today card, the to-dos and the routines. What needs you
-// right now is the main chat's (its Needs you tray), so the page only points there.
+// (docs/protocol/protocol.md, `facts` routines), the main chat's Today card, the to-dos and the routines. Home lists pending
+// requests separately before passing ordinary follow-ups to followRows.
 import type { BriefBody, FeedItem, TodayBody } from "./feed";
 import type { Task } from "./routines";
 import type { WaitReason } from "./state-labels";

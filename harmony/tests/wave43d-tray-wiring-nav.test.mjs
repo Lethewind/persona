@@ -364,7 +364,8 @@ test('Wave43D Area 2: Tab order #26012, Peer pan sign guard, Narrow fullscreen #
   assert.match(indexSrc, /spaces\.narrow_fullscreen/);
   assert.match(indexSrc, /filterSidebarConversationRows\(/);
   assert.match(indexSrc, /resolveSettingsRouteTarget\(/);
-  assert.match(indexSrc, /if \(this\.wide\(\) && this\.narrowFullscreen\)/);
+  assert.match(indexSrc, /if \(plan\.clearNarrowFullscreen\)/);
+  assert.match(readEts('core/TriFoldCockpit.ts'), /clearNarrowFullscreen:\s*input\.nextWide\s*&&\s*input\.narrowFullscreen/);
   assert.match(indexSrc + '\n' + readEts('pages/IndexRouteHelpers.ets'), /type === 'conversation_deleted'/);
   assert.match(indexSrc, /\.accessibilityText\(tr\(this\.narrowFullscreen \? 'sidebar_exit_fullscreen' : 'sidebar_enter_fullscreen'\)\)\.onClick\(\(\) => this\.toggleNarrowFullscreen\(scope\)\)\.id\('spaces\.narrow_fullscreen'\)/);
   assert.doesNotMatch(indexSrc, /this\.look\?\.phoneNavigation === 'tabs' \? 1 : -1/);

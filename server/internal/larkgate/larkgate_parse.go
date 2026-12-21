@@ -1873,6 +1873,8 @@ func IsLarkFilter(words []string) bool {
 		return false
 	}
 	switch words[0] {
+	case "nl":
+		return len(words) == 1 // number stdin only, with no file operands
 	case "head":
 		// Gate projections also accept a leading plus in a head count.
 		return shellread.StdinHeadTailArgs(words[1:])

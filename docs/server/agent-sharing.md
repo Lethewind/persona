@@ -53,7 +53,7 @@ opened Persona through a reverse proxy.
 The owner of a single-owner hub can also set an optional separate sharing
 address (or clear it to return to the hub's default address) in one step from
 Settings › Hub › Sharing links (`GET`/`PUT /api/v1/sharing/site`,
-`server/internal/hub/sharing_site.go`). The hub accepts what a person types (a
+`server/internal/hub/publicshare/sharing_site.go`). The hub accepts what a person types (a
 missing `https://`, one trailing slash), holds it to `canonicalShareOrigin`,
 and refuses private/local addresses (`site_private_address`), origins that
 conflict with published pages, previews, or the sandbox origin

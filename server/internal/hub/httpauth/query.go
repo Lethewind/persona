@@ -28,6 +28,7 @@ var loggedQueryValueNames = map[string]bool{
 	"cross_machine_hierarchy": true,
 	"facets":                  true,
 	"first":                   true,
+	"fold_background":         true,
 	"fold_work":               true,
 	"from_seq":                true,
 	"highlights":              true,

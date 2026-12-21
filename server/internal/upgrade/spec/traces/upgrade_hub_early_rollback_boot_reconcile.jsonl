@@ -1,0 +1,9 @@
+{"scenario":"upgrade_hub_early_rollback_boot_reconcile","seq":0,"actions":[],"state":{"site":"Hub","phase":"none","marker":"absent","image":"old","run":"up","receipt":"none"}}
+{"scenario":"upgrade_hub_early_rollback_boot_reconcile","seq":1,"actions":["Reserve","Prepare"],"state":{"site":"Hub","phase":"prepared","marker":"reserved","image":"old","run":"up","receipt":"none"}}
+{"scenario":"upgrade_hub_early_rollback_boot_reconcile","seq":2,"actions":["Claim"],"state":{"site":"Hub","phase":"rolling_back","marker":"reserved","image":"old","run":"up","receipt":"none"}}
+{"scenario":"upgrade_hub_early_rollback_boot_reconcile","seq":3,"actions":["RenameWatch"],"state":{"site":"Hub","phase":"rolling_back","marker":"watch","image":"old","run":"up","receipt":"none"}}
+{"scenario":"upgrade_hub_early_rollback_boot_reconcile","seq":4,"actions":["Restore","RetireRollback"],"state":{"site":"Hub","phase":"resolved","marker":"watch","image":"old","run":"up","receipt":"rollback"}}
+{"scenario":"upgrade_hub_early_rollback_boot_reconcile","seq":5,"actions":["Crash"],"state":{"site":"Hub","phase":"resolved","marker":"watch","image":"old","run":"off","receipt":"rollback","crashes":1}}
+{"scenario":"upgrade_hub_early_rollback_boot_reconcile","seq":6,"actions":["Unclaim"],"state":{"site":"Hub","phase":"resolved","marker":"reserved","image":"old","run":"off","receipt":"rollback","crashes":1}}
+{"scenario":"upgrade_hub_early_rollback_boot_reconcile","seq":7,"actions":["CleanupPending"],"state":{"site":"Hub","phase":"resolved","marker":"absent","image":"old","run":"off","receipt":"rollback","crashes":1}}
+{"scenario":"upgrade_hub_early_rollback_boot_reconcile","seq":8,"actions":["Boot","FinishRollback"],"state":{"site":"Hub","phase":"resolved","marker":"absent","image":"old","run":"end","receipt":"rollback","crashes":1}}

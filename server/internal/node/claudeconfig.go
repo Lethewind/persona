@@ -9,12 +9,14 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nwverse/persona/server/internal/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // ClaudeSetting is one Claude Code /config option the app may change. Only these keys are read or written;
-// everything else in settings.json (of each config directory, claudedirs.go) is preserved as is.
+// everything else in settings.json (of each config directory, claudedirs.go) is preserved as is. The shape is shared
+// with the agy/omp/grok/codex catalogs, so the node keeps this exported record; the canonical catalog data and the
+// validation/merge cores live in agentexec/claude/runflow_w9b.go.
 type ClaudeSetting struct {
 	Key          string   `json:"key"`
 	Title        string   `json:"title"`
@@ -26,22 +28,19 @@ type ClaudeSetting struct {
 	IgnoredValue string   `json:"ignored_value,omitempty"` // stored but not applied by Claude Code
 }
 
-var claudeSettings = []ClaudeSetting{
-	{Key: "awaySummaryEnabled", Title: "回来时先说进展", Detail: "离开 5 分钟以上再回来时，Claude 先简单说说这段时间做了什么", Type: "bool", Default: true},
-	{Key: "alwaysThinkingEnabled", Title: "每次都先想清楚", Detail: "每次回答前都先仔细想一想，更准，但更慢、更费额度", Type: "bool", Default: false},
-	{Key: "enableWorkflows", Title: "动态工作流", Detail: "允许 Claude 一次安排好几个 Agent 一起干活，开 ultracode 要先打开它。不设时由账号方案决定，组织策略也可能不让用", Type: "bool", Default: nil},
-	// settings.json accepts only low through xhigh; max belongs to session controls.
-	// "auto" removes the key so Claude Code uses the model's default.
-	{Key: "effortLevel", Type: "enum", Options: []string{effortAuto, "low", "medium", "high", "xhigh"}, Default: effortAuto},
-	// The mode a session starts in when nothing picks one: the Agents page's "Follow" and a planned task the assistant
-	// left unset (the hub reads it for the plan card, assistant/tasks_permission.go, #3026).
-	{Key: proto.ClaudeDefaultModeSetting, Type: "enum", Options: permissionModes, Default: "default"},
-	{Key: "language", Title: "回复语言", Detail: "Claude 回答用哪种语言，比如「中文」", Type: "string", Default: ""},
-	{Key: "promptSuggestionEnabled", Title: "猜你下一句", Detail: "在输入框里先替你写出可能要说的下一句", Type: "bool", Default: true},
-	{Key: "spinnerTipsEnabled", Title: "等待时的小提示", Detail: "Claude 干活时，在终端底部显示使用小技巧", Type: "bool", Default: true},
-	{Key: "prefersReducedMotion", Title: "减少动画", Detail: "终端里少放动画", Type: "bool", Default: false},
-	{Key: "autoUpdatesChannel", Title: "更新渠道", Detail: "Claude Code 自己更新时，装最新版还是稳定版", Type: "enum", Options: []string{"latest", "stable"}, Default: "latest"},
-}
+// claudeSettings is the node-shaped view of the sink catalog, kept as a package var because launcher model selection
+// and the config RPCs iterate it.
+var claudeSettings = func() []ClaudeSetting {
+	specs := claude.SettingsCatalog()
+	out := make([]ClaudeSetting, len(specs))
+	for i, s := range specs {
+		out[i] = ClaudeSetting{
+			Key: s.Key(), Title: s.Title(), Detail: s.Detail(), Type: s.Type(),
+			Options: s.Options(), Default: s.Default(),
+		}
+	}
+	return out
+}()
 
 // claudeSettingsPath is settings.json of the config directory most running claudes use (claudedirs.go).
 func (n *Node) claudeSettingsPath() string { return settingsFile(n.primaryClaudeDir()) }
@@ -59,7 +58,7 @@ func (n *Node) claudeSettingsPaths() []string {
 }
 
 func settingsFile(dir string) string {
-	p := filepath.Join(dir, "settings.json")
+	p := claude.SettingsFilePath(dir)
 	if real, err := filepath.EvalSymlinks(p); err == nil {
 		return real // the file may be a symlink into a dotfiles repo; edit the target
 	}
@@ -84,69 +83,35 @@ func readSettingsFile(path string) (map[string]any, error) {
 	return raw, nil
 }
 
-// getClaudeSettings returns the editable options with their current values.
+// getClaudeSettings returns the editable options with their current values. The catalog projection, legacy-effort
+// handling and localized copy live in agentexec/claude (settings_view_w10c1.go); this reads the one file and maps the
+// typed views onto the shared ClaudeSetting record.
 func (n *Node) getClaudeSettings(lang i18n.Lang) ([]ClaudeSetting, error) {
-	raw, err := n.readClaudeSettings()
-	if err != nil {
+	path := n.claudeSettingsPath()
+	b, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	out := make([]ClaudeSetting, len(claudeSettings))
-	for i, s := range claudeSettings {
-		s.Value = settingValue(raw, s.Key)
-		if s.Key == proto.ClaudeDefaultModeSetting {
-			s.Title = i18n.T(lang, "claude-settings.default_mode_title")
-			s.Detail = i18n.T(lang, "claude-settings.default_mode_detail")
+	views, err := claude.SettingViews(b, lang)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not valid JSON: %w", path, err)
+	}
+	out := make([]ClaudeSetting, len(views))
+	for i, v := range views {
+		out[i] = ClaudeSetting{
+			Key: v.Key(), Title: v.Title(), Detail: v.Detail(), Type: v.Type(),
+			Options: v.Options(), Default: v.Default(), Value: v.Value(), IgnoredValue: v.IgnoredValue(),
 		}
-		if s.Key == "effortLevel" {
-			s.Title = i18n.T(lang, "claude-settings.effort_title")
-			s.Detail = i18n.T(lang, "claude-settings.effort_detail")
-			if value, ok := s.Value.(string); ok && value == "max" {
-				// Reading must not rewrite the file or present an ignored default as applied.
-				s.Value = nil
-				s.IgnoredValue = value
-				s.Detail = i18n.T(lang, "claude-settings.effort_max_ignored")
-			}
-		}
-		out[i] = s
 	}
 	return out, nil
 }
 
 // setClaudeSetting validates and writes one option (value nil removes it, i.e. back to the default).
 func (n *Node) setClaudeSetting(key string, value any) error {
-	var def *ClaudeSetting
-	for i := range claudeSettings {
-		if claudeSettings[i].Key == key {
-			def = &claudeSettings[i]
-		}
+	if _, err := claude.ValidateSettingWrite(key, value); err != nil {
+		return err
 	}
-	if def == nil {
-		return fmt.Errorf("setting %q is not editable from the app", key)
-	}
-	if value != nil {
-		switch def.Type {
-		case "bool":
-			if _, ok := value.(bool); !ok {
-				return fmt.Errorf("%s must be true or false", key)
-			}
-		case "enum":
-			s, _ := value.(string)
-			valid := false
-			for _, o := range def.Options {
-				valid = valid || o == s
-			}
-			if !valid {
-				return fmt.Errorf("%s must be one of %v", key, def.Options)
-			}
-		case "string":
-			if _, ok := value.(string); !ok {
-				return fmt.Errorf("%s must be a string", key)
-			}
-		}
-	}
-	if key == "effortLevel" && value == effortAuto {
-		value = nil
-	}
+	value = claude.SettingWriteValue(key, value)
 	for _, path := range n.claudeSettingsPaths() {
 		if err := writeSetting(path, key, value); err != nil {
 			return err
@@ -155,7 +120,8 @@ func (n *Node) setClaudeSetting(key string, value any) error {
 	return nil
 }
 
-// settingValue is key's value in raw (nil unset); a dotted key is one inside an object.
+// settingValue is key's value in raw (nil unset); a dotted key is one inside an object. The node keeps this
+// map[string]any read helper because several node callers read generic settings maps.
 func settingValue(raw map[string]any, key string) any {
 	if obj, leaf, nested := strings.Cut(key, "."); nested {
 		m, _ := raw[obj].(map[string]any)
@@ -169,65 +135,23 @@ func settingValue(raw map[string]any, key string) any {
 var agentConfigMu sync.Mutex
 
 // writeConfigFile replaces path with data through a temp file of its own (so two writers never share one), keeping the
-// file's mode, or defMode for a new file.
+// file's mode, or defMode for a new file. The atomic write rule lives in agentexec/claude (WriteSettingsFile).
 func writeConfigFile(path string, data []byte, defMode os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	mode := defMode
-	if st, err := os.Stat(path); err == nil {
-		mode = st.Mode().Perm()
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.persona.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	err = f.Chmod(mode)
-	if err == nil {
-		_, err = f.Write(data)
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
-		os.Remove(tmp)
-	}
-	return err
+	return claude.WriteSettingsFile(path, data, defMode)
 }
 
+// writeSetting locks the shared settings write, reads the current bytes and delegates the pure map/JSON merge to the
+// sink, then atomically writes the result. The lock and filesystem IO stay in node because agy/omp/grok share this writer.
 func writeSetting(path, key string, value any) error {
 	agentConfigMu.Lock()
 	defer agentConfigMu.Unlock()
-	raw, err := readSettingsFile(path)
+	b, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	out, err := claude.EditSettingJSON(path, b, key, value)
 	if err != nil {
 		return err
 	}
-	if obj, leaf, nested := strings.Cut(key, "."); nested {
-		m, isObject := raw[obj].(map[string]any)
-		if raw[obj] != nil && !isObject {
-			return fmt.Errorf("%s: %s is not an object", path, obj)
-		}
-		if value == nil || value == "" {
-			delete(m, leaf) // the object stays, with whatever else it holds (permissions.allow …)
-		} else {
-			if m == nil {
-				m = map[string]any{}
-			}
-			m[leaf] = value
-			raw[obj] = m
-		}
-	} else if value == nil || value == "" {
-		delete(raw, key)
-	} else {
-		raw[key] = value
-	}
-	b, err := json.MarshalIndent(raw, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeConfigFile(path, append(b, '\n'), 0o644)
+	return writeConfigFile(path, append(out, '\n'), 0o644)
 }

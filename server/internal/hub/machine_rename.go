@@ -172,6 +172,9 @@ func init() {
 		if err := h.ownsMachine(c, p.MachineID); err != nil {
 			return devicewire.RenameReply{}, err
 		}
+		if h.isRevokedID(p.MachineID) {
+			return devicewire.RenameReply{}, &rpc.Error{Code: "machine_revoked", Message: "machine is revoked"}
+		}
 		if h.machineUntrusted(p.MachineID) {
 			return devicewire.RenameReply{}, &rpc.Error{Code: devicewire.RenameCodePending, Message: i18n.T(h.userLang(), "hub-machine_rename.pending")}
 		}

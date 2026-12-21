@@ -105,6 +105,38 @@ export const XIAOYI_INTENT_CATALOG: readonly XiaoYiIntentDescriptor[] = [
     srcEntry: './ets/xiaoyi/intents/TogglePersonaWatchIntent.ets',
     executeModes: ['background'],
     requiresUnlock: true
+  },
+  {
+    intentName: 'CheckNextMeeting',
+    domain: 'ProductivityDomain',
+    intentVersion: '1.0.0',
+    srcEntry: './ets/xiaoyi/intents/CheckNextMeetingIntent.ets',
+    executeModes: ['background'],
+    requiresUnlock: false
+  },
+  {
+    intentName: 'ManageMeetingJoin',
+    domain: 'ProductivityDomain',
+    intentVersion: '1.0.0',
+    srcEntry: './ets/xiaoyi/intents/ManageMeetingJoinIntent.ets',
+    executeModes: ['background'],
+    requiresUnlock: true
+  },
+  {
+    intentName: 'CheckSwarmStatus',
+    domain: 'ProductivityDomain',
+    intentVersion: '1.0.0',
+    srcEntry: './ets/xiaoyi/intents/CheckSwarmStatusIntent.ets',
+    executeModes: ['background'],
+    requiresUnlock: false
+  },
+  {
+    intentName: 'QuickVoiceCapture',
+    domain: 'ProductivityDomain',
+    intentVersion: '1.0.0',
+    srcEntry: './ets/xiaoyi/intents/QuickVoiceCaptureIntent.ets',
+    executeModes: ['background', 'foreground'],
+    requiresUnlock: true
   }
 ];
 
@@ -121,7 +153,12 @@ export interface SuggestionSeed {
 }
 
 /** Build privacy-safe, bounded XiaoYi Suggestion seeds (never containing tokens or private message bodies). */
-export function buildSafeSuggestionSeeds(pendingCount: number, workingCount: number): SuggestionSeed[] {
+export function buildSafeSuggestionSeeds(
+  pendingCount: number,
+  workingCount: number,
+  nextMeetingCount: number = 0,
+  swarmCount: number = 0
+): SuggestionSeed[] {
   const seeds: SuggestionSeed[] = [];
   if (pendingCount > 0) {
     seeds.push({
@@ -131,6 +168,26 @@ export function buildSafeSuggestionSeeds(pendingCount: number, workingCount: num
       entityId: 'pending-summary',
       title: `Review ${Math.min(pendingCount, 99)} pending items`,
       actionMode: 'status'
+    });
+  }
+  if (nextMeetingCount > 0) {
+    seeds.push({
+      intentName: 'CheckNextMeeting',
+      identifier: 'persona.suggest.meeting',
+      entityName: 'PersonaActionResult',
+      entityId: 'next-meeting',
+      title: 'Check next meeting',
+      actionMode: 'meeting'
+    });
+  }
+  if (swarmCount > 0) {
+    seeds.push({
+      intentName: 'CheckSwarmStatus',
+      identifier: 'persona.suggest.swarm',
+      entityName: 'PersonaActionResult',
+      entityId: 'swarm-status',
+      title: `Check ${Math.min(swarmCount, 99)} active Swarms`,
+      actionMode: 'swarm'
     });
   }
   if (workingCount > 0) {

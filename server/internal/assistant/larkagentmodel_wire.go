@@ -88,7 +88,7 @@ func (h larkagentmodelHost) LarkxChannelOrigin(ctx context.Context, machine stri
 	return h.s.larkAgentChannelOrigin(ctx, machine, sid)
 }
 
-func (h larkagentmodelHost) LogicalChanged() { h.s.logicalChanged() }
+func (h larkagentmodelHost) LogicalChanged() { h.s.logicalHistory().LogicalChanged() }
 
 // LogicalEngine is the execution identity the node resolves for launcher on machine (logicalTarget); ok when the
 // launcher is registered there and prepares a segment.

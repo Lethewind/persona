@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -701,6 +702,445 @@ func TestNativeArchiveFailedCapsRetries(t *testing.T) {
 		synctest.Wait()
 		if after, _ := record(c, key); after.State != Done || after.Archived {
 			t.Fatalf("after refreshed row: %+v", after)
+		}
+	})
+}
+
+func TestWantedWithTokenForwardsAndVetoesStaleRetirement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, h := newTest()
+		at := time.Now().UTC()
+		sid := "desktop-agy-14141414-2222-4222-8222-222222222222"
+		row := proto.Session{MachineID: "mac", SessionID: sid, SourceKind: proto.SourceRuntime, UpdatedAt: at}
+		key := archiveread.RuntimeListID("mac", sid)
+		h.list("mac", sid, row)
+
+		var gotCalls []nodeCall
+		h.answer = func(call nodeCall) (any, error) {
+			gotCalls = append(gotCalls, call)
+			return nil, &rpc.Error{Code: "stale_retirement", Message: "Desktop retirement token is no longer valid"}
+		}
+
+		c.WantedWithToken(row, true, "ret-tok-A")
+		synctest.Wait()
+		if len(gotCalls) != 1 || gotCalls[0].Method != SessionArchiveGuarded || gotCalls[0].Params["retirement_token"] != "ret-tok-A" {
+			t.Fatalf("forwarded calls = %+v, want %s with retirement_token=ret-tok-A", gotCalls, SessionArchiveGuarded)
+		}
+		rec, ok := record(c, key)
+		if !ok || rec.State != Unsupported || rec.Refusal != nil || !rec.TokenRequired {
+			t.Fatalf("after stale_retirement: rec=%+v ok=%v, want Unsupported with nil Refusal and TokenRequired=true", rec, ok)
+		}
+
+		// Replacement profile lists the same SID with a newer UpdatedAt: MUST NOT retry the stale retirement archive!
+		row.UpdatedAt = at.Add(time.Minute)
+		h.list("mac", sid, row)
+		c.Listed("mac")
+		synctest.Wait()
+		if len(gotCalls) != 1 {
+			t.Fatalf("stale retirement retried on replacement profile: calls=%d, want 1", len(gotCalls))
+		}
+
+		// not_found on a token-bound retirement archive also settles permanently without refusal retry.
+		sid2 := "desktop-agy-14141414-3333-4333-8333-333333333333"
+		row2 := proto.Session{MachineID: "mac", SessionID: sid2, SourceKind: proto.SourceRuntime, UpdatedAt: at}
+		key2 := archiveread.RuntimeListID("mac", sid2)
+		h.list("mac", sid2, row2)
+		h.answer = func(call nodeCall) (any, error) {
+			gotCalls = append(gotCalls, call)
+			return nil, &rpc.Error{Code: "not_found", Message: "no such session"}
+		}
+		c.WantedWithToken(row2, true, "ret-tok-B")
+		synctest.Wait()
+		if rec2, _ := record(c, key2); rec2.State != Unsupported || rec2.Refusal != nil {
+			t.Fatalf("token-bound not_found rec = %+v, want Unsupported with nil Refusal", rec2)
+		}
+		row2.UpdatedAt = at.Add(2 * time.Minute)
+		h.list("mac", sid2, row2)
+		c.Listed("mac")
+		synctest.Wait()
+		if len(gotCalls) != 2 {
+			t.Fatalf("token-bound not_found retried on replacement profile: calls=%d, want 2", len(gotCalls))
+		}
+
+		// Explicit user unarchive clears the stale RetirementToken and succeeds without forwarding it.
+		h.answer = func(call nodeCall) (any, error) {
+			gotCalls = append(gotCalls, call)
+			return map[string]any{"native": Done}, nil
+		}
+		c.Wanted(row, false)
+		synctest.Wait()
+		if len(gotCalls) != 3 || gotCalls[2].Method != SessionUnarchive {
+			t.Fatalf("expected unarchive call, got %+v", gotCalls)
+		}
+		if _, hasTok := gotCalls[2].Params["retirement_token"]; hasTok {
+			t.Fatalf("explicit unarchive unexpectedly forwarded retirement_token: %+v", gotCalls[2].Params)
+		}
+		if after, _ := record(c, key); after.State != Done || after.Archived || after.RetirementToken != "" || after.TokenRequired {
+			t.Fatalf("after user unarchive: %+v", after)
+		}
+
+		// R15 P1-15-05/06: WantedGuarded with empty token settles permanently to Unsupported with 0 node calls,
+		// and unknown method session.archive_guarded on an older node NEVER falls back to plain session.archive.
+		sid3 := "desktop-agy-14141414-4444-4444-8444-444444444444"
+		row3 := proto.Session{MachineID: "mac", SessionID: sid3, SourceKind: proto.SourceRuntime, UpdatedAt: at}
+		key3 := archiveread.RuntimeListID("mac", sid3)
+		h.list("mac", sid3, row3)
+		c.WantedGuarded(row3, "")
+		synctest.Wait()
+		if len(gotCalls) != 3 {
+			t.Fatalf("WantedGuarded with empty token called node: %+v", gotCalls[3:])
+		}
+		if rec3, _ := record(c, key3); rec3.State != Unsupported || rec3.Refusal != nil || !rec3.TokenRequired {
+			t.Fatalf("empty-token WantedGuarded rec = %+v, want Unsupported with TokenRequired", rec3)
+		}
+
+		sid4 := "desktop-agy-14141414-5555-4555-8555-555555555555"
+		row4 := proto.Session{MachineID: "mac", SessionID: sid4, SourceKind: proto.SourceRuntime, UpdatedAt: at}
+		key4 := archiveread.RuntimeListID("mac", sid4)
+		h.list("mac", sid4, row4)
+		h.answer = func(call nodeCall) (any, error) {
+			gotCalls = append(gotCalls, call)
+			return nil, &rpc.Error{Message: "unknown method session.archive_guarded"}
+		}
+		c.WantedGuarded(row4, "ret-tok-old-node")
+		synctest.Wait()
+		if len(gotCalls) != 4 || gotCalls[3].Method != SessionArchiveGuarded {
+			t.Fatalf("old-node guarded archive fell back or retried: %+v", gotCalls[3:])
+		}
+		if rec4, _ := record(c, key4); rec4.State != Unsupported || rec4.Refusal != nil {
+			t.Fatalf("old-node guarded archive rec = %+v, want Unsupported without Refusal", rec4)
+		}
+
+		// R15 P1-15-06: reconcileFromPersona CAS rejects stale wish & never replaces a TokenRequired archive with tokenless Wanted.
+		c.reconcileFromPersona(key, row, true, 0) // stale wish -> no-op
+		c.reconcileFromPersona(key3, row3, true, 999)
+		if after3, _ := record(c, key3); !after3.TokenRequired || after3.State != Unsupported {
+			t.Fatalf("reconcileFromPersona downgraded TokenRequired record: %+v", after3)
+		}
+
+		// R16 P1-16-07: Guarded wish persists token_required=true BEFORE NodeCall dispatch!
+		sid5 := "desktop-agy-16161616-6666-4666-8666-666666666666"
+		row5 := proto.Session{MachineID: "mac", SessionID: sid5, SourceKind: proto.SourceRuntime, UpdatedAt: at}
+		key5 := archiveread.RuntimeListID("mac", sid5)
+		h.list("mac", sid5, row5)
+		persistedBeforeCall := false
+		h.answer = func(call nodeCall) (any, error) {
+			gotCalls = append(gotCalls, call)
+			persistedBeforeCall = stored(t, h)[key5].TokenRequired
+			return map[string]any{"native": Done, "via": "runtime"}, nil
+		}
+		c.WantedGuarded(row5, "ret-tok-r16")
+		synctest.Wait()
+		if !persistedBeforeCall {
+			t.Fatal("P1-16-07: token_required=true was NOT persisted to store before NodeCall dispatch")
+		}
+	})
+}
+
+func TestPersistedTokenlessDesktopWishReconciledWithoutNodeCall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, h := newTest()
+		sid := "desktop-agy-16161616-7777-4777-8777-777777777777"
+		key := archiveread.RuntimeListID("mac", sid)
+		// Simulate a legacy/interrupted persisted pending wish lacking token_required and retirement_token.
+		if err := h.store.PutSetting(t.Context(), agentNativeArchivesKey, map[string]agentNativeArchive{
+			key: {MachineID: "mac", SessionID: sid, Archived: true, State: Pending},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		h.persona = personaRecords{
+			key: {session: proto.Session{MachineID: "mac", SessionID: sid, Agent: "antigravity-desktop"}, archived: true, personaOnly: true},
+		}
+		if err := c.load(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		c.Listed("mac")
+		synctest.Wait()
+		calls, _, _ := h.got()
+		if len(calls) != 0 {
+			t.Fatalf("P1-16-07: persisted tokenless Desktop wish dispatched node calls: %+v", calls)
+		}
+		rec, ok := record(c, key)
+		if !ok || !rec.TokenRequired || rec.State != Unsupported || rec.Refusal != nil {
+			t.Fatalf("P1-16-07: reconciled record = %+v (ok=%v), want TokenRequired=true State=Unsupported Refusal=nil", rec, ok)
+		}
+		if saved := stored(t, h)[key]; !saved.TokenRequired || saved.State != Unsupported {
+			t.Fatalf("P1-16-07: persisted record = %+v, want TokenRequired=true State=Unsupported", saved)
+		}
+	})
+}
+
+type failingSaveStore struct {
+	platform.Store
+	failPut bool
+}
+
+func (s *failingSaveStore) PutSetting(ctx context.Context, key string, v any) error {
+	if s.failPut {
+		return errors.New("disk unavailable")
+	}
+	return s.Store.PutSetting(ctx, key, v)
+}
+
+type hookPersonaHost struct {
+	*fakeHost
+	overrideStore platform.Store
+	onPersona     func() PersonaArchives
+}
+
+func (h *hookPersonaHost) Store() platform.Store {
+	if h.overrideStore != nil {
+		return h.overrideStore
+	}
+	return h.fakeHost.Store()
+}
+
+func (h *hookPersonaHost) PersonaArchives() PersonaArchives {
+	if h.onPersona != nil {
+		return h.onPersona()
+	}
+	return h.fakeHost.PersonaArchives()
+}
+
+func TestNativeArchiveR17Hardening(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// 1. Cold/nil PersonaArchives fails closed on Desktop sessions with zero NodeCalls.
+		cNil, hNil := newTest()
+		nilHost := &hookPersonaHost{fakeHost: hNil, onPersona: func() PersonaArchives { return nil }}
+		cNil = New(nilHost, cNil.book)
+		sidNil := "desktop-agy-17171717-1111-4111-8111-111111111111"
+		keyNil := archiveread.RuntimeListID("mac", sidNil)
+		if err := hNil.store.PutSetting(t.Context(), agentNativeArchivesKey, map[string]agentNativeArchive{
+			keyNil: {MachineID: "mac", SessionID: sidNil, Archived: true, State: Pending},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cNil.Wanted(proto.Session{MachineID: "mac", SessionID: sidNil}, true)
+		synctest.Wait()
+		if calls, _, _ := hNil.got(); len(calls) != 0 {
+			t.Fatalf("nil PersonaArchives dispatched node calls: %+v", calls)
+		}
+
+		// 2. In-backoff tokenless Desktop record bypasses backoff on upgrade and settles Unsupported with 0 calls.
+		cBackoff, hBackoff := newTest()
+		sidB := "desktop-agy-17171717-2222-4222-8222-222222222222"
+		keyB := archiveread.RuntimeListID("mac", sidB)
+		if err := hBackoff.store.PutSetting(t.Context(), agentNativeArchivesKey, map[string]agentNativeArchive{
+			keyB: {MachineID: "mac", SessionID: sidB, Archived: true, State: Pending, At: time.Now().UTC(), Tries: 3},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		hBackoff.persona = personaRecords{
+			keyB: {session: proto.Session{MachineID: "mac", SessionID: sidB, Agent: "antigravity-desktop"}, archived: true, personaOnly: true},
+		}
+		if err := cBackoff.load(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		cBackoff.Listed("mac")
+		synctest.Wait()
+		if calls, _, _ := hBackoff.got(); len(calls) != 0 {
+			t.Fatalf("in-backoff upgraded Desktop record called node: %+v", calls)
+		}
+		if rec, ok := record(cBackoff, keyB); !ok || !rec.TokenRequired || rec.State != Unsupported {
+			t.Fatalf("in-backoff Desktop record = %+v (ok=%v), want TokenRequired=true State=Unsupported", rec, ok)
+		}
+
+		// 3. CAS loss during guard upgrade restarts reconciliation with the newer guarded wish (never dispatching stale SessionArchive).
+		cCAS, hCAS := newTest()
+		sidCAS := "desktop-agy-17171717-3333-4333-8333-333333333333"
+		keyCAS := archiveread.RuntimeListID("mac", sidCAS)
+		if err := hCAS.store.PutSetting(t.Context(), agentNativeArchivesKey, map[string]agentNativeArchive{
+			keyCAS: {MachineID: "mac", SessionID: sidCAS, Archived: true, State: Pending},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := cCAS.load(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		hCAS.persona = personaRecords{
+			keyCAS: {session: proto.Session{MachineID: "mac", SessionID: sidCAS, Agent: "antigravity-desktop"}, archived: true, personaOnly: true},
+		}
+		injected := false
+		casHost := &hookPersonaHost{fakeHost: hCAS}
+		cCAS = New(casHost, cCAS.book)
+		casHost.onPersona = func() PersonaArchives {
+			if !injected {
+				injected = true
+				// Simulate a concurrent guarded retirement wish arriving during PersonaArchives lookup!
+				cCAS.book.mu.Lock()
+				cCAS.book.wishes++
+				cCAS.book.records[keyCAS] = agentNativeArchive{
+					MachineID: "mac", SessionID: sidCAS, Archived: true, State: Pending,
+					RetirementToken: "fresh-tok-r17", TokenRequired: true, guardDirty: true, wish: cCAS.book.wishes,
+				}
+				cCAS.book.mu.Unlock()
+			}
+			return hCAS.persona
+		}
+		cCAS.nativeArchiveOnce(t.Context(), keyCAS)
+		calls, _, _ := hCAS.got()
+		if len(calls) != 1 || calls[0].Method != SessionArchiveGuarded || calls[0].Params["retirement_token"] != "fresh-tok-r17" {
+			t.Fatalf("CAS-loss reconciliation dispatched %+v, want single SessionArchiveGuarded with fresh-tok-r17", calls)
+		}
+
+		// 4. Failed guard persistence fails closed with zero NodeCalls and keeps guardDirty for next retry.
+		cSave, hSave := newTest()
+		failStore := &failingSaveStore{Store: hSave.store, failPut: true}
+		cSave = New(&hookPersonaHost{fakeHost: hSave, overrideStore: failStore}, cSave.book)
+		sidS := "desktop-agy-17171717-4444-4444-8444-444444444444"
+		cSave.WantedGuarded(proto.Session{MachineID: "mac", SessionID: sidS}, "tok-save-fail")
+		synctest.Wait()
+		if calls, _, _ := hSave.got(); len(calls) != 0 {
+			t.Fatalf("failed guard save still dispatched NodeCall: %+v", calls)
+		}
+		failStore.failPut = false
+		cSave.Listed("mac")
+		synctest.Wait()
+		if calls, _, _ := hSave.got(); len(calls) != 1 || calls[0].Method != SessionArchiveGuarded {
+			t.Fatalf("retry after save recovery got %+v, want 1 SessionArchiveGuarded", calls)
+		}
+	})
+}
+
+type blockingPutStore struct {
+	platform.Store
+	mu         sync.Mutex
+	blockFirst bool
+	firstInPut chan struct{}
+	releasePut chan struct{}
+	putCount   int
+}
+
+func (s *blockingPutStore) PutSetting(ctx context.Context, key string, v any) error {
+	s.mu.Lock()
+	s.putCount++
+	block := s.blockFirst && s.putCount == 1
+	s.mu.Unlock()
+	if block {
+		close(s.firstInPut)
+		<-s.releasePut
+	}
+	return s.Store.PutSetting(ctx, key, v)
+}
+
+func TestNativeArchiveR18ColdListedSerializedSaveAndNoRefusalSpin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// 1. Cold Listed() automatically loads persisted pending Desktop records without a prior load()/Wanted().
+		cCold, hCold := newTest()
+		sidTokenless := "desktop-agy-18181818-1111-4111-8111-111111111111"
+		sidGuarded := "desktop-agy-18181818-2222-4222-8222-222222222222"
+		kTokenless := archiveread.RuntimeListID("mac", sidTokenless)
+		kGuarded := archiveread.RuntimeListID("mac", sidGuarded)
+		if err := hCold.store.PutSetting(t.Context(), agentNativeArchivesKey, map[string]agentNativeArchive{
+			kTokenless: {MachineID: "mac", SessionID: sidTokenless, Archived: true, State: Pending, At: time.Now().UTC(), Tries: 2},
+			kGuarded:   {MachineID: "mac", SessionID: sidGuarded, Archived: true, State: Pending, RetirementToken: "tok-cold-r18", TokenRequired: true},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		hCold.persona = personaRecords{
+			kTokenless: {session: proto.Session{MachineID: "mac", SessionID: sidTokenless, Agent: "antigravity-desktop"}, archived: true, personaOnly: true},
+			kGuarded:   {session: proto.Session{MachineID: "mac", SessionID: sidGuarded, Agent: "antigravity-desktop"}, archived: true, personaOnly: true},
+		}
+		// Never call cCold.load() or Wanted() — first Listed("mac") after cold restart must load and reconcile both!
+		cCold.Listed("mac")
+		synctest.Wait()
+		calls, _, _ := hCold.got()
+		if len(calls) != 1 || calls[0].Method != SessionArchiveGuarded || calls[0].Params["session_id"] != sidGuarded || calls[0].Params["retirement_token"] != "tok-cold-r18" {
+			t.Fatalf("cold Listed() calls = %+v, want single SessionArchiveGuarded for %s", calls, sidGuarded)
+		}
+		if rec, ok := record(cCold, kTokenless); !ok || !rec.TokenRequired || rec.State != Unsupported {
+			t.Fatalf("cold Listed() tokenless record = %+v (ok=%v), want TokenRequired=true Unsupported", rec, ok)
+		}
+		if rec, ok := record(cCold, kGuarded); !ok || rec.State != Done {
+			t.Fatalf("cold Listed() guarded record = %+v (ok=%v), want State=Done", rec, ok)
+		}
+
+		// 3. Deferred guard check on a record with an already-cleared Refusal exits cleanly without spinning.
+		cSpin, hSpin := newTest()
+		sidSpin := "desktop-agy-18181818-4444-4444-8444-444444444444"
+		kSpin := archiveread.RuntimeListID("mac", sidSpin)
+		hSpin.list("mac", sidSpin, proto.Session{
+			MachineID: "mac", SessionID: sidSpin, SourceKind: "runtime",
+			UpdatedAt: time.Now().UTC().Add(time.Minute),
+		})
+		loaded(cSpin, map[string]agentNativeArchive{
+			kSpin: {
+				MachineID: "mac", SessionID: sidSpin, Archived: true, State: Unsupported, wish: 1,
+				Refusal: &nativeArchiveRefusal{Listed: true, SourceKind: "runtime", UpdatedAt: time.Now().UTC()},
+			},
+		})
+		personaCalls := 0
+		spinHost := &hookPersonaHost{fakeHost: hSpin, onPersona: func() PersonaArchives {
+			personaCalls++
+			return nil
+		}}
+		cSpin = New(spinHost, cSpin.book)
+		cSpin.nativeArchiveKick(kSpin)
+		synctest.Wait()
+		if personaCalls != 1 {
+			t.Fatalf("deferred refusal spun: personaCalls = %d, want 1", personaCalls)
+		}
+		cSpin.book.mu.Lock()
+		running := len(cSpin.book.running)
+		cSpin.book.mu.Unlock()
+		if running != 0 {
+			t.Fatalf("worker still running after deferred refusal: %d", running)
+		}
+	})
+
+	// 2. saveNativeArchives serializes snapshot + PutSetting via saveMu so an older write cannot overwrite a newer guarded save.
+	// Run outside synctest because sync.Mutex.Lock is not a durably-blocking synctest operation.
+	t.Run("serialized_save", func(t *testing.T) {
+		cSer, hSer := newTest()
+		bStore := &blockingPutStore{
+			Store:      hSer.store,
+			blockFirst: true,
+			firstInPut: make(chan struct{}),
+			releasePut: make(chan struct{}),
+		}
+		cSer = New(&hookPersonaHost{fakeHost: hSer, overrideStore: bStore}, cSer.book)
+		kA := archiveread.RuntimeListID("mac", "s-ser-a")
+		kB := archiveread.RuntimeListID("mac", "desktop-agy-18181818-3333-4333-8333-333333333333")
+		loaded(cSer, map[string]agentNativeArchive{
+			kA: {MachineID: "mac", SessionID: "s-ser-a", Archived: true, State: Done, wish: 1},
+		})
+		saveADone := make(chan error, 1)
+		go func() { saveADone <- cSer.saveNativeArchives(t.Context()) }()
+		<-bStore.firstInPut
+		// While A's PutSetting is blocked, update memory with guarded record B and start save B.
+		cSer.book.mu.Lock()
+		recs := maps.Clone(cSer.book.records)
+		recs[kB] = agentNativeArchive{MachineID: "mac", SessionID: "desktop-agy-18181818-3333-4333-8333-333333333333", Archived: true, State: Pending, RetirementToken: "tok-b", TokenRequired: true, wish: 2}
+		cSer.book.records = recs
+		cSer.book.mu.Unlock()
+		saveBStarted := make(chan struct{})
+		saveBDone := make(chan error, 1)
+		go func() {
+			close(saveBStarted)
+			saveBDone <- cSer.saveNativeArchives(t.Context())
+		}()
+		<-saveBStarted
+		select {
+		case err := <-saveBDone:
+			t.Fatalf("save B completed while save A held saveMu (err=%v)", err)
+		default:
+		}
+		bStore.mu.Lock()
+		putsBeforeRelease := bStore.putCount
+		bStore.mu.Unlock()
+		if putsBeforeRelease != 1 {
+			t.Fatalf("concurrent PutSetting entered before saveMu released: putCount=%d", putsBeforeRelease)
+		}
+		close(bStore.releasePut)
+		if err := <-saveADone; err != nil {
+			t.Fatalf("save A: %v", err)
+		}
+		if err := <-saveBDone; err != nil {
+			t.Fatalf("save B: %v", err)
+		}
+		gotStored := stored(t, hSer)
+		if gotStored[kB].RetirementToken != "tok-b" || !gotStored[kB].TokenRequired || gotStored[kA].State != Done {
+			t.Fatalf("serialized store missing guarded record B or A: %+v", gotStored)
 		}
 	})
 }

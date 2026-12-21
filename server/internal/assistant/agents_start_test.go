@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/agentnaming"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -299,5 +301,112 @@ func TestSetPlanThen(t *testing.T) {
 		if _, set := p["plan_then"]; set {
 			t.Fatalf("mode %q got a plan_then", mode)
 		}
+	}
+}
+
+func TestNewAgentRejectsMissingDirectoryBeforeModelResolution(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind        string
+		confirmed, reject bool
+	}{
+		{"deleted", "missing", true, true}, {"file", "file", false, true}, {"unknown", "missing", false, false}, {"denied", "denied", false, false}, {"exists", "dir", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHub().withMachine()
+			s := newTestService(t, f)
+			var stats, discovery atomic.Int32
+			s.hub = &hubOver{Hub: f, deviceCall: func(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+				switch call.Method {
+				case "fs.stat":
+					stats.Add(1)
+					var req struct{ Paths []string }
+					if json.Unmarshal(call.Params, &req) != nil || len(req.Paths) != 1 || req.Paths[0] != "/work/old" || call.Device != "server" {
+						t.Errorf("wrong directory probe %s %s", call.Device, call.Params)
+					}
+					return json.Marshal(map[string]any{"stats": []map[string]any{{"path": "/work/old", "kind": tc.kind, "missing_confirmed": tc.confirmed}}})
+				case "launchers.list", "launchers.models":
+					discovery.Add(1)
+				}
+				return f.DeviceCall(ctx, call)
+			}}
+			for _, typed := range []bool{false, true} {
+				params := AgentStartParams{MachineID: "server", Params: map[string]any{"cwd": "/work/old", "launcher": "agy", "model": "gemini-test"}}
+				if typed {
+					params.Plan = &assistantwire.AgentStartIntent{Cwd: "/work/old", AgentStartSelection: assistantwire.AgentStartSelection{Launcher: "agy", Model: "gemini-test"}}
+				}
+				_, err := s.AgentStartParams(context.Background(), params)
+				var re *rpc.Error
+				rejected := errors.As(err, &re) && re.Code == "directory_missing"
+				if rejected != tc.reject || (rejected && (!strings.Contains(string(re.Data), `"delivered":"none"`) || discovery.Load() != 0)) {
+					t.Fatalf("typed=%v err=%v, discovery calls=%d, want rejected=%v", typed, err, discovery.Load(), tc.reject)
+				}
+			}
+			if stats.Load() != 2 {
+				t.Errorf("stat calls = %d", stats.Load())
+			}
+		})
+	}
+}
+
+func TestAgentStartDirectoryOwnedByLauncher(t *testing.T) {
+	for _, tc := range []struct {
+		name, launcher, agent, source string
+		remote                        bool
+	}{
+		{"claude desktop", models.ClaudeDesktopLauncher, "claude", proto.SourceClaudeDesktop, false},
+		{"codex desktop", "codex-app", "codex", "codex_app", false},
+		{"remote", "cloud-project", "agy", "zshrc", true},
+		{"remote daemon", "acme", "claude", "acme", false},
+		{"companion", "cloud-companion", "agy", "agy", false},
+		{"implicit desktop", "", "claude", proto.SourceClaudeDesktop, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHub().withMachine()
+			name := tc.launcher
+			if name == "" {
+				name = models.ClaudeDesktopLauncher
+			}
+			f.launcherList = []proto.Launcher{{Name: name, Agent: tc.agent, Source: tc.source, RemoteAgent: tc.remote}}
+			f.zshrc = map[string][]proto.Launcher{"server": f.launcherList}
+			s := newTestService(t, f)
+			if tc.launcher == "" {
+				setModel(t, s, "agent.new", ModelBinding{Provider: "launcher." + name})
+			}
+			_ = s.models().ZshrcLaunchers(t.Context(), true)
+			var stats atomic.Int32
+			s.hub = &hubOver{Hub: f, deviceCall: func(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+				if call.Method == "fs.stat" {
+					stats.Add(1)
+					return json.RawMessage(`{"stats":[{"path":"/work/new","kind":"missing","missing_confirmed":true}]}`), nil
+				}
+				return f.DeviceCall(ctx, call)
+			}}
+			got, err := s.AgentStartParams(t.Context(), AgentStartParams{MachineID: "server", Params: map[string]any{"launcher": tc.launcher, "cwd": "/work/new"}})
+			if err != nil || got["cwd"] != "/work/new" || got["launcher"] != name || stats.Load() != 0 {
+				t.Fatalf("launcher owns the directory, got %v err %v, stat calls=%d", got, err, stats.Load())
+			}
+		})
+	}
+}
+
+func TestAgentStartDirectoryProbeTimeoutDoesNotVetoLaunch(t *testing.T) {
+	f := newFakeHub().withMachine()
+	s := newTestService(t, f)
+	var stats atomic.Int32
+	s.hub = &hubOver{Hub: f, deviceCall: func(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+		if call.Method == "fs.stat" {
+			stats.Add(1)
+			// The underlying stat call can be shared with a placement probe.
+			// The start must stop waiting even if that call has a longer budget.
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return f.DeviceCall(ctx, call)
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	got, err := s.AgentStartParams(ctx, AgentStartParams{MachineID: "server", Params: map[string]any{"launcher": "claude", "cwd": "/work"}})
+	if err != nil || ctx.Err() != nil || got["cwd"] != "/work" || stats.Load() != 1 {
+		t.Fatalf("probe stalled the start: %v, %v, calls=%d", got, err, stats.Load())
 	}
 }

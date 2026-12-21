@@ -1,3 +1,5 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
@@ -6,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
@@ -18,75 +22,6 @@ import (
 // probe): the box's prompt row comes back as its bare ❯ and the box's text as the read's draft, the same for a typed
 // draft and for Claude's grey suggestion. Text in the box is probed before a command goes in (boxprobe.go): Claude's
 // suggestion gives way to a typed key, a draft keeps its text.
-
-var orcaRule = strings.Repeat("─", 120)
-
-// orcaClaudeScreen is a resting Claude Code 2.1.331 on Orca 1.4.277: its last turn, the box (its prompt row as Orca
-// leaves it, the bare ❯) and the footer.
-func orcaClaudeScreen(footer string) string {
-	return " ▐▛███▛█   Claude Code v2.1.331\n▝▜██████▀  Opus 5.5 · API Usage Billing\n ▝▝   ▝▝   /work/repo\n" +
-		"❯ again\n● Hello there, all done.\n✻ Churned for 0s · done 9:16 AM\n" + orcaRule + "\n❯\n" + orcaRule + "\n" + footer + "\n"
-}
-
-const (
-	orcaManualFooter = "  ⏸ manual mode on · ? for shortcuts"
-	orcaEffortPicker = "❯ /effort\n" + "────────────────────────────────────────\n" + "  Effort\n" +
-		"                             Faster                             Smarter\n" +
-		"                             ──────────▲───────────────────────────────      Ultracode  off\n" +
-		"                             low     medium     high     xhigh      max      Tab to toggle\n" +
-		"  ←/→ to adjust · s to use this session only · Enter to save · Esc to cancel\n"
-	orcaEffortDone = "❯ /effort\n  ⎿  Set effort level to medium (this session only): Balanced approach with standard implementation and testing\n"
-)
-
-// orcaWritten is what went into term_1 so far, one string per write.
-func orcaWritten(o *orcarttest.Fake) []string {
-	var out []string
-	for _, w := range o.Writes() {
-		if w.Handle == "term_1" && !w.Close {
-			out = append(out, w.Text)
-		}
-	}
-	return out
-}
-
-// orcaRead answers terminal.read with text and Orca's draft.
-func orcaRead(text, draft string) map[string]any {
-	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-	t := map[string]any{"handle": "term_1", "status": "running", "source": "screen", "tail": lines}
-	if draft != "" {
-		t["draft"] = draft
-	}
-	return map[string]any{"terminal": t}
-}
-
-// orcaBoxShown is what Claude's box shows after the writes, as Claude Code 2.1.331 takes them (checked live on Orca
-// 1.4.284, #17042): suggestion shows (grey) while nothing is typed; a key or a paste goes in after the typed text;
-// a backspace (DEL) deletes its last character; ctrl+k at the end changes nothing and ctrl+u deletes the last row
-// (#19340); a carriage return submits the box and empties it, the suggestion gone.
-func orcaBoxShown(writes []string, suggestion, typed string) string {
-	for _, w := range writes {
-		switch {
-		case w == "\x7f":
-			if r := []rune(typed); len(r) > 0 {
-				typed = string(r[:len(r)-1])
-			}
-		case w == "\x0b":
-		case w == "\x15":
-			typed = typed[:strings.LastIndex(typed, "\n")+1]
-		case w == "\r":
-			typed, suggestion = "", ""
-		case strings.HasPrefix(w, pasteStart):
-			typed += strings.TrimSuffix(strings.TrimPrefix(w, pasteStart), pasteEnd)
-		case strings.HasPrefix(w, "\x1b") || w == "\t":
-		default:
-			typed += w
-		}
-	}
-	if typed == "" {
-		return suggestion
-	}
-	return strings.TrimSpace(typed)
-}
 
 // orcaBoxReads answers terminal.read with Claude's box after what went into term_1 so far (orcaBoxShown), over a
 // resting Claude Code; after then answers once its result is non-empty (the screen a command left).
@@ -127,7 +62,7 @@ func orcaEffortScreens(o *orcarttest.Fake, suggestion, typed string) {
 // the session-only key.
 func orcaEffortKeys() []string {
 	want := []string{"/effort", "\r"}
-	for _, k := range effortPickerKeys("medium") {
+	for _, k := range modelpool.EffortPickerKeys("medium") {
 		b, _ := orcaKeyBytes(k)
 		want = append(want, b)
 	}

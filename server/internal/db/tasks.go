@@ -90,6 +90,17 @@ func (d *DB) OpenTaskPlans(ctx context.Context) ([]TaskPlanRow, error) {
 	return scanTaskPlans(rows)
 }
 
+// PendingTaskPlans also returns partially admitted batches. They keep the
+// started state for existing agents and never enter automatic release again.
+func (d *DB) PendingTaskPlans(ctx context.Context) ([]TaskPlanRow, error) {
+	rows, err := d.pool.Query(ctx, `SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans
+ WHERE state = 'open' OR (state = 'started' AND tasks @> '[{"permission_deferred":true}]'::jsonb) ORDER BY created_at, id`)
+	if err != nil {
+		return nil, err
+	}
+	return scanTaskPlans(rows)
+}
+
 // TaskPlansForAutomaticRelease finds the conversation's undecided plans and failures before a to-do was created.
 func (d *DB) TaskPlansForAutomaticRelease(ctx context.Context, conversation string) ([]TaskPlanRow, error) {
 	rows, err := d.pool.Query(ctx, `SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans

@@ -75,6 +75,40 @@ public final class UIPlacementReader {
         public let feedback: Feedback?
     }
 
+    /// The outcome of `applyPreset(_:)`.
+    public enum PresetApplyOutcome: Equatable, Sendable {
+        /// The single tagged batch committed and the receipt was installed.
+        case applied
+        /// Every preset leaf already matched; no PATCH was sent.
+        case noChange
+        /// No ready snapshot, the Hub omitted the preset catalog or ID, or the state is not editable.
+        case unavailable
+        /// The layout cannot be written on this pairing.
+        case readOnly
+        /// A 409 or revision/recommendation conflict refreshed the snapshot; nothing was replayed.
+        case conflict
+        /// The write failed without a conflict.
+        case failed
+    }
+
+    /// The outcome of `undoProtectedChange()`.
+    public enum ProtectedUndoOutcome: Equatable, Sendable {
+        /// The single-slot protected undo restored the pre-image and was consumed.
+        case restored
+        /// No protected undo is bound to the current revision or the state is not editable.
+        case unavailable
+        /// The layout cannot be written on this pairing.
+        case readOnly
+        /// A conflict rejected the undo and refreshed the snapshot; nothing was replayed.
+        case conflict
+        /// The write failed without a conflict.
+        case failed
+    }
+
+    private enum CommitOutcome: Sendable {
+        case saved, conflict, readOnly, unavailable, failed
+    }
+
     public struct HTTPFailure: Error, Sendable {
         let status: Int
         let code: UIPlacementRejectCode
@@ -90,6 +124,10 @@ public final class UIPlacementReader {
     }
 
     public var projection: UIPlacementProjection? { projection(in: defaultRegion) }
+    /// The built-in layout presets advertised by the current recommendation; empty on older Hubs.
+    public private(set) var presets: [UIPlacementPreset] = []
+    /// The server-protected single-step undo bound to the current layout revision; nil when absent or stale.
+    public private(set) var protectedUndo: UIPlacementProtectedUndo?
     private var projections: [UIPlacementRegionID: UIPlacementProjection] = [:]
     @ObservationIgnored public var onProjectionChanged: (() -> Void)?
     @ObservationIgnored public var onEditorChanged: (() -> Void)?
@@ -118,7 +156,7 @@ public final class UIPlacementReader {
     @ObservationIgnored private var canRead = false
     @ObservationIgnored private var entryPresentation = false
     @ObservationIgnored private var refresh: Task<Void, Never>?
-    @ObservationIgnored private var save: Task<Void, Never>?
+    @ObservationIgnored private var save: Task<CommitOutcome, Never>?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var pendingRevision: UIPlacementRevision?
     @ObservationIgnored private var readAfterSave = false
@@ -272,6 +310,59 @@ public final class UIPlacementReader {
             + [.moveBefore(UIPlacementMoveBefore(target: target(id, in: region), beforeId: anchor))])
     }
 
+    /// Plan applying a server-advertised preset (default: `compact_focus`) in this client's scope from the current
+    /// snapshot. Returns an unavailable plan before a snapshot is ready or when the recommendation omits the preset.
+    public func planPresetApply(_ presetId: UIPlacementPresetID = .compactFocus) -> UIPlacementPresetPlan {
+        guard let document else {
+            return UIPlacementPresetPlan(available: false, presetId: presetId,
+                                         scope: UIPlacementScope(scope.rawValue),
+                                         revision: UIPlacementRevision(""))
+        }
+        return UIPlacementProjection.planPresetApply(layout: document.layout,
+                                                      recommendation: document.recommendation,
+                                                      scope: scope, presetId: presetId)
+    }
+
+    /// Apply a preset as one atomic PATCH tagged with its `preset_id`. A matching layout is a no-op without a PATCH;
+    /// a 409 or revision conflict is rejected fail-closed, refreshes the snapshot and is never replayed.
+    @discardableResult
+    public func applyPreset(_ presetId: UIPlacementPresetID = .compactFocus) async -> PresetApplyOutcome {
+        if status == .readOnly { return .readOnly }
+        guard let document else { return .unavailable }
+        guard status == .ready else { return .unavailable }
+        guard write != nil else { return .readOnly }
+        let plan = UIPlacementProjection.planPresetApply(layout: document.layout,
+                                                          recommendation: document.recommendation,
+                                                          scope: scope, presetId: presetId)
+        guard plan.available else { return .unavailable }
+        guard !plan.operations.isEmpty else { return .noChange }
+        switch await apply(plan.operations, presetId: plan.presetId) {
+        case .saved: return .applied
+        case .conflict: return .conflict
+        case .readOnly: return .readOnly
+        case .unavailable: return .unavailable
+        case .failed: return .failed
+        }
+    }
+
+    /// Execute the single protected undo advertised for the current revision. The PATCH carries only
+    /// `undo_grouped_adoption` and never a `preset_id`; a conflict refreshes the snapshot and is never replayed.
+    @discardableResult
+    public func undoProtectedChange() async -> ProtectedUndoOutcome {
+        if status == .readOnly { return .readOnly }
+        guard let document else { return .unavailable }
+        guard status == .ready else { return .unavailable }
+        guard write != nil else { return .readOnly }
+        guard let undo = document.protectedUndo, undo.revision == document.layout.revision else { return .unavailable }
+        switch await apply([.undoGroupedAdoption(UIPlacementUndoGroupedAdoption(revision: document.layout.revision))]) {
+        case .saved: return .restored
+        case .conflict: return .conflict
+        case .readOnly: return .readOnly
+        case .unavailable: return .unavailable
+        case .failed: return .failed
+        }
+    }
+
     private func adoption(in region: UIPlacementRegion, editing id: UIPlacementID, document: Document) -> [UIPlacementOp] {
         let ids = region.defaultOrder.isEmpty ? [id] : region.defaultOrder
         let missing = ids.filter { entries[region.id]?[$0]?.requiresAdoption == true }
@@ -311,31 +402,37 @@ public final class UIPlacementReader {
         }
     }
 
-    private func apply(_ operations: [UIPlacementOp]) async {
-        guard !operations.isEmpty, status == .ready, let write, let read, let document else { return }
+    @discardableResult
+    private func apply(_ operations: [UIPlacementOp], presetId: UIPlacementPresetID? = nil) async -> CommitOutcome {
+        guard !operations.isEmpty, status == .ready, let write, let read, let document else { return .unavailable }
         let generation = self.generation
-        let patch = UIPlacementPatch(owner: document.layout.owner, revision: document.layout.revision, operations: operations)
+        let patch = UIPlacementPatch(owner: document.layout.owner, revision: document.layout.revision,
+                                     operations: operations, presetId: presetId)
         feedback = nil
         status = .saving
-        let task = Task {
-            await commit(patch, recommendation: document.recommendation, generation: generation, read: read, write: write)
+        let task = Task { () -> CommitOutcome in
+            let outcome = await commit(patch, recommendation: document.recommendation, generation: generation,
+                                       read: read, write: write)
             if generation == self.generation { save = nil }
+            return outcome
         }
         save = task
-        await task.value
+        return await task.value
     }
 
     private func commit(_ patch: UIPlacementPatch, recommendation: UIPlacementRecommendation, generation: Int,
-                        read: Read, write: Write) async {
+                        read: Read, write: Write) async -> CommitOutcome {
+        let outcome: CommitOutcome
         do {
             try Task.checkCancellation()
             let data = try await write(patch)
             let answer = try await snapshot(data, for: patch.owner, using: recommendation)
-            guard generation == self.generation, !Task.isCancelled else { return }
+            guard generation == self.generation, !Task.isCancelled else { return .unavailable }
             install(answer)
             status = .ready
+            outcome = .saved
         } catch {
-            guard generation == self.generation, !Task.isCancelled else { return }
+            guard generation == self.generation, !Task.isCancelled else { return .unavailable }
             if let failure = error as? HTTPFailure, failure.requiresReread {
                 // Write conflicts require a fresh GET, followed by another explicit choice from the user.
                 pendingRevision = nil
@@ -343,19 +440,22 @@ public final class UIPlacementReader {
                 do {
                     let data = try await read()
                     let answer = try await snapshot(data, for: patch.owner)
-                    guard generation == self.generation, !Task.isCancelled else { return }
+                    guard generation == self.generation, !Task.isCancelled else { return .unavailable }
                     install(answer)
                     status = .ready
                     feedback = .conflict
                 } catch {
-                    guard generation == self.generation, !Task.isCancelled else { return }
+                    guard generation == self.generation, !Task.isCancelled else { return .unavailable }
                     status = Self.readFailure(error)
                 }
+                outcome = .conflict
             } else if let failure = error as? HTTPFailure, [403, 404, 405, 503].contains(failure.status) {
                 status = Self.readFailure(failure)
+                outcome = failure.status == 403 ? .readOnly : .unavailable
             } else {
                 status = .ready
                 feedback = .saveFailed
+                outcome = .failed
             }
         }
         let revision = pendingRevision
@@ -363,6 +463,7 @@ public final class UIPlacementReader {
         pendingRevision = nil
         readAfterSave = false
         if needsRead { reread() }
+        return outcome
     }
 
     @discardableResult
@@ -399,6 +500,9 @@ public final class UIPlacementReader {
     private func install(_ answer: Snapshot?) {
         document = answer?.document
         entries = answer?.entries ?? [:]
+        let presets = answer?.document.recommendation.presets ?? []
+        if self.presets != presets { self.presets = presets }
+        if protectedUndo != answer?.document.protectedUndo { protectedUndo = answer?.document.protectedUndo }
         let value = answer?.projections ?? [:]
         guard value != projections else { return }
         projections = value
@@ -408,6 +512,29 @@ public final class UIPlacementReader {
     private struct Document: Decodable, Sendable {
         let layout: UIPlacementLayout
         let recommendation: UIPlacementRecommendation
+        let protectedUndo: UIPlacementProtectedUndo?
+
+        init(layout: UIPlacementLayout, recommendation: UIPlacementRecommendation,
+             protectedUndo: UIPlacementProtectedUndo? = nil) {
+            self.layout = layout
+            self.recommendation = recommendation
+            // A stale marker never binds to a different revision.
+            self.protectedUndo = protectedUndo.flatMap { $0.revision == layout.revision ? $0 : nil }
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case layout
+            case recommendation
+            case protectedUndo = "protected_undo"
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let layout = try c.decode(UIPlacementLayout.self, forKey: .layout)
+            let recommendation = try c.decode(UIPlacementRecommendation.self, forKey: .recommendation)
+            let protectedUndo: UIPlacementProtectedUndo? = try? c.decodeIfPresent(UIPlacementProtectedUndo.self, forKey: .protectedUndo)
+            self.init(layout: layout, recommendation: recommendation, protectedUndo: protectedUndo)
+        }
     }
 
     private struct Snapshot: Sendable {
@@ -428,7 +555,8 @@ public final class UIPlacementReader {
         let document: Document
         if let recommendation {
             let receipt = try JSON.decoder.decode(UIPlacementReceipt.self, from: data)
-            document = Document(layout: receipt.layout, recommendation: recommendation)
+            document = Document(layout: receipt.layout, recommendation: recommendation,
+                                protectedUndo: receipt.protectedUndo)
         } else {
             document = try JSON.decoder.decode(Document.self, from: data)
         }

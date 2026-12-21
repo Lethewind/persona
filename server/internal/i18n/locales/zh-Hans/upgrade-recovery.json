@@ -23,5 +23,20 @@
   "check_write_window": "此版本无法读写第 {generation} 代的 {track} 数据库。",
   "check_controlled": "此版本需要切换数据库。请通过 Hub 的受控更新安装。",
   "check_contract_ddl": "内嵌迁移 {migration} 包含破坏 N-1 兼容性的非 expand-only DDL（{rule}）。",
-  "check_candidate": "候选版本无法报告启动兼容性。请使用支持 upgrade check 的版本执行检查。"
+  "check_candidate": "候选版本无法报告启动兼容性。请使用支持 upgrade check 的版本执行检查。",
+  "client_compat_title_one": "有 1 台已注册设备的客户端版本低于此构建的要求：",
+  "client_compat_title_other": "有 {count} 台已注册设备的客户端版本低于此构建的要求：",
+  "client_compat_next_step": "请先在上述设备上更新 Persona 应用，然后重新运行检查。若仍要启动此构建，请加上 --allow-client-incompat 重新运行。",
+  "client_compat_unnamed": "未命名设备",
+  "client_compat_never": "从未上报",
+  "client_compat_reason_app": "客户端应用过旧",
+  "client_compat_reason_hub": "客户端需要更新的服务器协议",
+  "client_compat_field_name": "名称",
+  "client_compat_field_platform": "平台",
+  "client_compat_field_version": "版本",
+  "client_compat_field_build": "构建号",
+  "client_compat_field_protocol": "客户端协议",
+  "client_compat_field_seen": "最近活跃",
+  "client_compat_field_reason": "原因",
+  "check_client_inventory": "无法读取已注册客户端的版本清单。"
 }

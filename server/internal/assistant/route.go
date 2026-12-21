@@ -489,7 +489,7 @@ func (s *Service) editPin(ctx context.Context, command convpins.Command) (receip
 			if direction.Outside != nil {
 				return "", convpins.ErrRole
 			}
-			logical, _, err := s.readLogicalIndex(false)
+			logical, _, err := s.logicalHistory().ReadLogicalIndex(false)
 			if err != nil {
 				return "", convpins.ErrUnavailable
 			}
@@ -513,7 +513,7 @@ func (s *Service) editPin(ctx context.Context, command convpins.Command) (receip
 			machine := row.MachineID
 			_, guest, guestErr := s.guestOf(ctx, machine, id)
 			origin, ref, _, _, recorded, err := s.conversationOriginOf(ctx, machine, id)
-			space, known := s.conversationRowSpace(ctx, row)
+			space, known := s.logicalHistory().ConversationRowSpace(ctx, row)
 			if !known || err != nil || guestErr != nil {
 				return "", convpins.ErrUnavailable
 			}

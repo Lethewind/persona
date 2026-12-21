@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
@@ -465,12 +466,12 @@ func (n *Node) applySpaceClaudeLaunch(ctx context.Context, launcher, cwd, settin
 		filepath.Join(receipt.SpaceDir, ".claude", "**"),
 		filepath.Join(receipt.SpaceDir, ".agents", "**"),
 	}
-	settings["claudeMdExcludes"] = mergeUniqueStrings(stringSlice(settings["claudeMdExcludes"]), excludes)
+	settings["claudeMdExcludes"] = runtimeextras.MergeUniqueStrings(stringSlice(settings["claudeMdExcludes"]), excludes)
 	permissions, _ := settings["permissions"].(map[string]any)
 	if permissions == nil {
 		permissions = map[string]any{}
 	}
-	permissions["additionalDirectories"] = mergeUniqueStrings(stringSlice(permissions["additionalDirectories"]), []string{receipt.SpaceDir})
+	permissions["additionalDirectories"] = runtimeextras.MergeUniqueStrings(stringSlice(permissions["additionalDirectories"]), []string{receipt.SpaceDir})
 	deny := stringSlice(permissions["deny"])
 	for _, file := range []string{"CLAUDE.md", "AGENTS.md", "SPACE.md"} {
 		for _, tool := range []string{"Edit", "Write", "MultiEdit"} {

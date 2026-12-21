@@ -591,6 +591,7 @@ type SendFactQuery struct {
 	since              time.Time
 	until              time.Time
 	afterSettledSeq    int64
+	afterRowID         int64
 	deliveredOnly      bool
 	includePending     bool
 	excludeRecalled    bool
@@ -623,6 +624,12 @@ func (q SendFactQuery) WithWindow(since, until time.Time) SendFactQuery {
 }
 func (q SendFactQuery) WithAfterSettledSeq(seq int64) SendFactQuery {
 	q.afterSettledSeq = seq
+	q.afterRowID = 0
+	return q
+}
+func (q SendFactQuery) WithAfterCursor(seq, rowID int64) SendFactQuery {
+	q.afterSettledSeq = seq
+	q.afterRowID = rowID
 	return q
 }
 func (q SendFactQuery) WithDeliveredOnly(v bool) SendFactQuery   { q.deliveredOnly = v; return q }
@@ -632,10 +639,16 @@ func (q SendFactQuery) WithNewestFirst(v bool) SendFactQuery     { q.newestFirst
 func (q SendFactQuery) WithLimit(limit int) SendFactQuery        { q.limit = limit; return q }
 
 func (c *Component) buildDBSendFactQuery(ctx context.Context, q SendFactQuery) (db.SendFactQuery, error) {
+	dbq, _, err := c.buildDBSendFactQueryWithPeers(ctx, q)
+	return dbq, err
+}
+
+func (c *Component) buildDBSendFactQueryWithPeers(ctx context.Context, q SendFactQuery) (db.SendFactQuery, []TargetKey, error) {
 	dbq := db.SendFactQuery{
 		Since:           q.since,
 		Until:           q.until,
 		AfterSettledSeq: q.afterSettledSeq,
+		AfterRowID:      q.afterRowID,
 		DeliveredOnly:   q.deliveredOnly,
 		IncludePending:  q.includePending,
 		ExcludeRecalled: q.excludeRecalled,
@@ -643,10 +656,10 @@ func (c *Component) buildDBSendFactQuery(ctx context.Context, q SendFactQuery) (
 		Limit:           q.limit,
 	}
 	if !q.hasTarget {
-		return dbq, nil
+		return dbq, nil, nil
 	}
 	if !q.target.Valid() {
-		return db.SendFactQuery{}, ErrInvalidTargetAlias
+		return db.SendFactQuery{}, nil, ErrInvalidTargetAlias
 	}
 	dbq.AccountScope = q.target.accountScope
 	dbq.TargetKind = q.target.kind
@@ -655,13 +668,13 @@ func (c *Component) buildDBSendFactQuery(ctx context.Context, q SendFactQuery) (
 	if q.expandAliases {
 		expanded, err := c.ExpandTargetAliasesSymmetric(ctx, q.target)
 		if err != nil {
-			return db.SendFactQuery{}, err
+			return db.SendFactQuery{}, nil, err
 		}
 		keys = append(keys, expanded...)
 		if q.target.IsThreadScoped() && q.includeChatAliases {
 			chatExpanded, err := c.ExpandTargetAliasesSymmetric(ctx, q.target.ChatOnly())
 			if err != nil {
-				return db.SendFactQuery{}, err
+				return db.SendFactQuery{}, nil, err
 			}
 			for _, ck := range chatExpanded {
 				if !slices.Contains(keys, ck) {
@@ -689,7 +702,7 @@ func (c *Component) buildDBSendFactQuery(ctx context.Context, q SendFactQuery) (
 			AllowDefaultAccount: k.accountScope == "default" || (targetAcct == "" && k.connector != q.target.connector && q.target.accountScope != "default"),
 		})
 	}
-	return dbq, nil
+	return dbq, keys, nil
 }
 
 // QuerySendFacts executes an authoritative Postgres query over sent_as_user,

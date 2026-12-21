@@ -3,7 +3,7 @@
 // A click shows the page in the preview panel (docs/web/preview.md): a browser on that computer draws it, since this
 // computer's localhost is not the agent's.
 import { useMemo } from "react";
-import { isHubPortLink } from "../../lib/links";
+import { isHubPortLink } from "../../lib/link-more";
 import { openPanel } from "../../lib/panel";
 import { portLabel, portLinks, portURL, type PortLink } from "../../lib/port-links";
 import { usePortStates, type PortState } from "../../lib/port-presence";

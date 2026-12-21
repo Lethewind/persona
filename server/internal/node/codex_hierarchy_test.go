@@ -3,64 +3,13 @@ package node
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func TestCodexProjectRootRealWorktrees(t *testing.T) {
-	base := t.TempDir()
-	repo := filepath.Join(base, "one", "project")
-	if err := os.MkdirAll(repo, 0700); err != nil {
-		t.Fatal(err)
-	}
-	run := func(dir string, args ...string) {
-		t.Helper()
-		if out, err := git(context.Background(), dir, args...); err != nil {
-			t.Fatalf("git %v: %s %v", args, out, err)
-		}
-	}
-	run(repo, "init")
-	run(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "Initial")
-	cache := map[string]string{}
-	for _, name := range []string{"tree-one", "tree-two"} {
-		tree := filepath.Join(base, name)
-		run(repo, "worktree", "add", "--detach", tree)
-		nested := filepath.Join(tree, "src")
-		if err := os.Mkdir(nested, 0700); err != nil {
-			t.Fatal(err)
-		}
-		if got := codexProjectRoot(nested, cache); got != realPath(repo) {
-			t.Fatalf("%s root=%s", tree, got)
-		}
-	}
-	other := filepath.Join(base, "two", "project")
-	if err := os.MkdirAll(other, 0700); err != nil {
-		t.Fatal(err)
-	}
-	run(other, "init")
-	if got := codexProjectRoot(other, cache); got == codexProjectRoot(repo, cache) {
-		t.Fatal("same basename merged independent repositories")
-	}
-	t.Run("symlink", func(t *testing.T) {
-		alias := filepath.Join(base, "alias")
-		if err := os.Symlink(repo, alias); err != nil {
-			if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
-				t.Skip("Windows symlink creation requires Developer Mode or the symlink privilege")
-			}
-			t.Fatal(err)
-		}
-		if codexProjectRoot(alias, cache) != realPath(repo) {
-			t.Fatal("symlink did not resolve")
-		}
-	})
-}
 
 func TestCodexHistoricalHierarchyWithoutDesktop(t *testing.T) {
 	n := remoteTestNode(t)
@@ -166,35 +115,8 @@ func TestCodexListLeavesOutGuardianReviews(t *testing.T) {
 	}
 }
 
-func TestCodexHierarchyCycleTerminates(t *testing.T) {
-	list := []proto.Session{{SessionID: "a", ParentSessionID: "b", IsSubagent: true}, {SessionID: "b", ParentSessionID: "a", IsSubagent: true}}
-	resolveCodexHierarchy(list)
-	for _, s := range list {
-		if s.RootSessionID != "" {
-			t.Fatalf("cycle has root: %+v", s)
-		}
-	}
-}
-
 // A sub-Agent takes its root's whole place: a Codex CLI's sub-Agent (no pane, no place of its own) under a root in a
 // home space tab says it is in the home space, and one placed elsewhere loses its own role and parent with its space.
-func TestCodexSubagentTakesItsRootsSpaceRole(t *testing.T) {
-	list := []proto.Session{
-		{SessionID: "root", SpaceKind: "herdr", SpaceID: "w3", SpaceName: homeSpaceLabel, SpaceIndex: 3, SpaceRole: proto.SessionSpaceHome},
-		{SessionID: "sub", ParentSessionID: "root", IsSubagent: true},
-		{SessionID: "other", SpaceKind: "orca", SpaceID: "child", SpaceName: "child", ParentSpaceID: "parent"},
-		{SessionID: "placed", ParentSessionID: "other", IsSubagent: true, SpaceKind: "herdr", SpaceID: "w3",
-			SpaceName: homeSpaceLabel, SpaceRole: proto.SessionSpaceHome, ParentSpaceID: "w0"},
-	}
-	resolveCodexHierarchy(list)
-	if s := list[1]; s.SpaceID != "w3" || s.SpaceName != homeSpaceLabel || s.SpaceRole != proto.SessionSpaceHome {
-		t.Errorf("sub-Agent of a root in the home space: %q %q role %q", s.SpaceID, s.SpaceName, s.SpaceRole.PaneSpaceRole())
-	}
-	if s := list[3]; s.SpaceID != "child" || s.SpaceRole != proto.SessionSpaceOrdinary || s.ParentSpaceID != "parent" {
-		t.Errorf("sub-Agent of a root elsewhere: %q under %q role %q", s.SpaceID, s.ParentSpaceID, s.SpaceRole.PaneSpaceRole())
-	}
-}
-
 func TestCodexDesktopProjectsSharingDirectoryKeepTheirAssignments(t *testing.T) {
 	n := &Node{}
 	home := t.TempDir()

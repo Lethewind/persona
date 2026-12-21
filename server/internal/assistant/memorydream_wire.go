@@ -90,7 +90,7 @@ func (h memoryDreamHost) ConversationIDAvailable(ctx context.Context, id string)
 }
 
 func (h memoryDreamHost) ConversationRowSpace(ctx context.Context, row proto.Session) (string, bool) {
-	return h.s.conversationRowSpace(ctx, row)
+	return h.s.logicalHistory().ConversationRowSpace(ctx, row)
 }
 
 func (h memoryDreamHost) HasBotInboxItem(ctx context.Context, target ownerstyle.Target, chats []*kb.Chat, targetIDs map[string]bool) bool {
@@ -101,10 +101,7 @@ func (h memoryDreamHost) HistorySession(ctx context.Context, machine, sid string
 	return h.s.historySession(ctx, machine, sid)
 }
 
-func (h memoryDreamHost) HoldDeletes() func() {
-	h.s.conversationWrites.RLock()
-	return h.s.conversationWrites.RUnlock
-}
+func (h memoryDreamHost) HoldDeletes() func() { return h.s.conversationGuard.HoldRead() }
 
 func (h memoryDreamHost) InboxConfigFresh(ctx context.Context) (assistantwire.InboxConfig, error) {
 	return h.s.inboxConfigFresh(ctx)
@@ -123,7 +120,7 @@ func (h memoryDreamHost) KBWriteAllowed(ctx context.Context, text, session strin
 func (h memoryDreamHost) Knowledge() *knowledge.Component { return h.s.knowledge }
 
 func (h memoryDreamHost) LogicalIndex() (map[[2]string]*db.LogicalConversation, error) {
-	_, rows, err := h.s.readLogicalIndex(false)
+	_, rows, err := h.s.logicalHistory().ReadLogicalIndex(false)
 	return rows, err
 }
 
@@ -232,7 +229,7 @@ func (s *Service) checkDreamStyleOriginBlocked(
 			if spaceOf(c) != "" || runSpace(c) != "" {
 				return true
 			}
-			if !(s.isLogicalOfflineRow(c) && c.Space == "" && c.Cwd == "") &&
+			if !(s.logicalHistory().IsLogicalOfflineRow(c) && c.Space == "" && c.Cwd == "") &&
 				!(c.Status == proto.StatusOffline && c.Space == "" && c.Cwd == "") {
 				verifiedPersonal = true
 			}
@@ -353,7 +350,7 @@ func (s *Service) memoryDreamStyleKBWriteAllowed(ctx context.Context, text, sess
 	if strings.TrimSpace(text) == "" {
 		return false
 	}
-	if check := knowledge.KBWriteCheckOf(ctx); check != nil {
+	if check := kb.WriteCheckOf(ctx); check != nil {
 		if err := check(text); err != nil {
 			return false
 		}

@@ -182,6 +182,9 @@ type Record struct {
 	Uses                []string                     `json:"uses"`
 	ReclaimClaim        *ReclaimClaim                `json:"reclaim_claim,omitempty"`   // Manager only
 	ReclaimAttempt      int64                        `json:"reclaim_attempt,omitempty"` // Node acknowledgement
+	ReconciledAttempt   int64                        `json:"reconciled_attempt,omitempty"`
+	LastSelection       *selectionReceipt            `json:"last_selection,omitempty"`   // Manager only
+	ReclaimFailures     *reclaimFailures             `json:"reclaim_failures,omitempty"` // Manager only
 	ReclaimError        *Problem                     `json:"reclaim_error,omitempty"`
 	StoragePreview      []repository.StorageResource `json:"storage_preview,omitempty"`  // Node reply only
 	StorageRemovals     []repository.StorageRemoval  `json:"storage_removals,omitempty"` // Node reply only

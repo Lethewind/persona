@@ -35,6 +35,18 @@
     },
     {
       "srcEntry": "./ets/xiaoyi/intents/TogglePersonaWatchIntent.ets"
+    },
+    {
+      "srcEntry": "./ets/xiaoyi/intents/CheckNextMeetingIntent.ets"
+    },
+    {
+      "srcEntry": "./ets/xiaoyi/intents/ManageMeetingJoinIntent.ets"
+    },
+    {
+      "srcEntry": "./ets/xiaoyi/intents/CheckSwarmStatusIntent.ets"
+    },
+    {
+      "srcEntry": "./ets/xiaoyi/intents/QuickVoiceCaptureIntent.ets"
     }
   ]
 }

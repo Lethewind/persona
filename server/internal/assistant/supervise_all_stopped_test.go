@@ -283,16 +283,16 @@ func TestGoldenAllStopped(t *testing.T) {
 		t.Fatal("missing diagnosis")
 	}
 	clause, _, _ = strings.Cut(clause, " (box/leader")
-	facts, action, ok := strings.Cut(clause, " Check each")
+	facts, action, ok := strings.Cut(clause, " Verify waits")
 	if !ok {
 		t.Fatal("missing task-leader action")
 	}
-	action = "Check each" + action
+	action = "verify waits" + action // the policy's sentence follows "`all_stopped`:", so it starts lower-case
 	supervisor := prompts.RenderSupervise(prompts.Supervise{Entries: entries})
 	if !strings.Contains(supervisor, "all participants"+facts) || !strings.Contains(supervisor, entries[0].Detail) {
 		t.Fatalf("supervisor lost the shared diagnosis or member statements: %s", supervisor)
 	}
-	if strings.Contains(supervisor, action) {
+	if strings.Contains(strings.ToLower(supervisor), strings.ToLower(action)) {
 		t.Fatal("supervision event repeated the handling policy")
 	}
 	if !strings.Contains(prompts.RenderSupervisionInstructions(), action) {

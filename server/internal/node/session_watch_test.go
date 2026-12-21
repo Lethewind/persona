@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -16,20 +18,6 @@ import (
 )
 
 const watchedSession = "aaaaaaaa-0000-0000-0000-000000000003"
-
-func appendLines(t *testing.T, path string, lines ...string) {
-	t.Helper()
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	for _, l := range lines {
-		if _, err := f.WriteString(l + "\n"); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
 
 // A chat's live view of a Claude session: after the hub's session.watch is answered, a new message, the work it starts
 // and the reply are all pushed, the message first. Every node shipped with #2645 and without #3219 answered the watch

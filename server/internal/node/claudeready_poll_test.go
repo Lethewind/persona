@@ -1,3 +1,5 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
@@ -11,28 +13,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 )
-
-// Reuse the in-memory screen host: virtual-time tests must not wrap a real socket.
-// Each read observes a complete captured screen, with a working frame between ready ones.
-type readinessFrames struct {
-	stateless
-	frames  []string
-	reads   []time.Time
-	missing bool
-}
-
-func (h *readinessFrames) Read(context.Context, host.PaneRef, host.ReadOpts) (string, error) {
-	frame := h.frames[min(len(h.reads), len(h.frames)-1)]
-	h.reads = append(h.reads, time.Now())
-	return frame, nil
-}
-
-func (h *readinessFrames) Agent(ctx context.Context, pane host.PaneRef) (*host.Agent, error) {
-	if h.missing {
-		return &host.Agent{}, nil
-	}
-	return h.stateless.Agent(ctx, pane)
-}
 
 func TestReadyPollKeepsFixtureAndProductionCadence(t *testing.T) {
 	empty := screenFixture(t, "claude-2.1.312-empty-162.txt")

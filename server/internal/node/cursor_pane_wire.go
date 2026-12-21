@@ -103,7 +103,7 @@ func (n *Node) cursorHookKind(req sockRequest) map[string]any {
 	c.mu.Unlock()
 	if prev.Conversation() != next.Conversation() || prev.TurnAt().IsZero() != next.TurnAt().IsZero() || prev.Command() != next.Command() {
 		if sig, ok := n.watcherSignal(host.ParsePane(pane).Kind); ok {
-			sig.poke(false)
+			sig.Poke(false)
 		}
 		n.notifySessionsSoon()
 	}

@@ -38,13 +38,17 @@ vi.mock("../lib/shortcuts", async (original) => ({
     mocks.useBindings();
     return mocks.bindings;
   },
-  useShortcutPrefs: () => {
-    mocks.useShortcutPrefs();
-    return mocks.prefs;
-  },
   currentPlatform: () => {
     mocks.currentPlatform();
     return mocks.platform;
+  },
+}));
+
+vi.mock("../lib/shortcuts-edit", async (original) => ({
+  ...(await original<typeof import("../lib/shortcuts-edit")>()),
+  useShortcutPrefs: () => {
+    mocks.useShortcutPrefs();
+    return mocks.prefs;
   },
 }));
 

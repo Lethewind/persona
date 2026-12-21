@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -96,25 +98,6 @@ func TestTUIIdleWaitsForMainThreadAPIRequest(t *testing.T) {
 	idle(0) // the command's own newer request is not stale
 }
 
-// An interactive start goes without claude -p's flags and takes its permission mode and effort as flags.
-func TestTUIArgsDropPrintFlagsAndCarryTheStartModes(t *testing.T) {
-	print := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-		"--include-partial-messages", "--append-system-prompt", "be kind", "--settings", "{}", "--session-id", "s1"}
-	full := withStartModes(print, "acceptEdits", "high")
-	got := tuiArgs(full)
-	want := []string{"--append-system-prompt", "be kind", "--settings", "{}", "--session-id", "s1",
-		"--permission-mode", "acceptEdits", "--effort", "high"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("tui args %q", got)
-	}
-	if !slices.Contains(full, "-p") || !slices.Contains(full, "--effort") {
-		t.Fatalf("the print-mode fallback lost its flags or modes: %q", full)
-	}
-	if got := withStartModes([]string{"--permission-mode", "bypassPermissions"}, "bypassPermissions", effortAuto); len(got) != 2 {
-		t.Fatalf("a mode already given or auto effort was added again: %q", got)
-	}
-}
-
 // Mode and effort are fixed at start; a fallen-back process accepts control requests again.
 func TestTUIProcessRestartsForModeAndEffort(t *testing.T) {
 	p := &assistantProc{agent: "claude", tui: true, mode: "bypassPermissions", effort: "high", canBypass: true}
@@ -150,17 +133,6 @@ func fakeTUIBridge(t *testing.T, n *Node) (specFile string) {
 	}
 	n.bin = bin
 	return specFile
-}
-
-func resetTUICooldown(t *testing.T) {
-	t.Helper()
-	reset := func() {
-		tuiCooldown.Lock()
-		tuiCooldown.until, tuiCooldown.reason = time.Time{}, ""
-		tuiCooldown.Unlock()
-	}
-	reset()
-	t.Cleanup(reset)
 }
 
 // claude_interactive starts through the bridge; its fallback appears in the execution report and cooldown.
@@ -553,19 +525,6 @@ func TestATmuxThatRefusesToStartSaysWhy(t *testing.T) {
 	err := b.launch()
 	if err == nil || !strings.Contains(err.Error(), "tmux exited before Claude Code was ready (status 1): tmux: unknown option -- D") {
 		t.Fatalf("start failed with %v", err)
-	}
-}
-
-// The pane's script runs the command word for word, whatever its arguments hold.
-func TestTUIScriptQuotesEveryArgument(t *testing.T) {
-	skipPOSIXOnWindows(t, "the pane script run by /bin/sh")
-	args := []string{"printf", `%s|`, "it's", `$HOME`, "a b", "`id`", "", "line\nbreak"}
-	out, err := exec.Command("/bin/sh", "-c", tuiScript(args, "", false)).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "it's|$HOME|a b|`id`||line\nbreak|"; string(out) != want {
-		t.Fatalf("got %q, want %q", out, want)
 	}
 }
 

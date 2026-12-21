@@ -2,7 +2,8 @@
 // PolicyDialog (the tier its items get, what the AI twin does with them); "Rules" in the Inbox's ⋯ menu lists them
 // (RulesDialog) with Edit and Remove. The hub decides in code; this only sets and lists.
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { saveInboxPolicy, type InboxItem, type InboxMuteOption, type InboxPolicy, type PolicyAutoAgent, type PolicyTier, type PolicyTwin } from "../../lib/inbox";
+import type { InboxItem, InboxMuteOption, InboxPolicy, PolicyAutoAgent, PolicyTier, PolicyTwin } from "../../lib/inbox";
+import { saveInboxPolicy } from "../../lib/inbox-writes";
 import { listInboxPolicies, muteLine, muteShortName, policyAutoAgentName, policySummary, policyTierName, policyTwinName, removeInboxPolicy } from "../../lib/inbox-page";
 import { errorText } from "../../lib/api";
 import { otherManager, useKnownDefault } from "../../lib/manager-choice";

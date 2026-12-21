@@ -47,9 +47,15 @@
 .rs-foot { display: flex; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); }
 .rs-foot > div { flex: 1; min-width: 0; padding-right: 12px; }
 .rs-foot > div + div { border-left: 1px solid var(--line); padding-left: 14px; }
+.rs-foot[data-live-rate] { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px 0; }
+@container (max-width: 560px) {
+  .rs-foot[data-live-rate] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rs-foot[data-live-rate] > div:nth-child(odd) { border-left: 0; padding-left: 0; }
+}
 .rs-foot-value { display: flex; align-items: center; gap: 6px; font-size: var(--text-card-title); font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
 .rs-foot-label { margin-top: 1px; font-size: var(--text-submeta); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rs-live { width: 7px; height: 7px; border-radius: 999px; background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 22%, transparent); }
+.rs-live-idle { width: 7px; height: 7px; border-radius: 999px; background: var(--line-strong); }
 
 .rs-rings { flex: 1; display: flex; align-items: center; justify-content: space-around; margin-top: 4px; }
 .rs-flags { display: flex; flex-direction: column; gap: 2px; margin-top: auto; padding-top: 6px; border-top: 1px solid var(--line); }

@@ -169,8 +169,8 @@ func TestPreparedApproval24hExpiryAndStrictDeadlineCheck(t *testing.T) {
 			// Simulate a delayed timer callback: deadline has already elapsed while timer is stopped.
 			ft.s.fleet.mu.Lock()
 			p := ft.s.fleet.interactions["ix_deadline_race"]
-			p.prepared.decisionTimer.Stop()
-			p.prepared.decisionDeadline = time.Now().Add(-time.Second).UTC()
+			p.prepared.DecisionTimer.Stop()
+			p.prepared.DecisionDeadline = time.Now().Add(-time.Second).UTC()
 			ft.s.fleet.mu.Unlock()
 
 			allow := true

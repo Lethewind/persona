@@ -855,6 +855,9 @@ type switchSettlement struct {
 // An idle acceptance keeps its handoff for the conversation's next input. Accepting a switch discards
 // the handoff an earlier idle acceptance kept for the newly retired source.
 func resolveConversationSwitch(ctx context.Context, tx pgx.Tx, machine, session, operation, outcome, reason string, settlement switchSettlement) error {
+	if err := checkFencedWriterTx(ctx, tx, "logical_conversations"); err != nil {
+		return err
+	}
 	var epoch int64
 	if err := tx.QueryRow(ctx, `SELECT epoch FROM logical_conversations WHERE machine_id=$1 AND session_id=$2 AND deleted_at IS NULL FOR UPDATE NOWAIT`, machine, session).Scan(&epoch); err != nil {
 		return err
@@ -966,10 +969,12 @@ func (d *DB) CancelConversationSwitch(ctx context.Context, machine, session, ope
 // NoteConversationSwitchError keeps the latest failure of an operation that has not activated, so the outcome of
 // one that never finishes names its real cause. A settled or activated operation keeps its own error.
 func (d *DB) NoteConversationSwitchError(ctx context.Context, machine, session, operation, reason string) error {
-	_, err := d.pool.Exec(ctx, `UPDATE conversation_switches s SET error=$4 FROM logical_conversations c
-	 WHERE s.logical_machine=$1 AND s.logical_session=$2 AND s.operation_id=$3 AND s.phase IN ('preparing','prepared','in_doubt')
-	 AND c.machine_id=s.logical_machine AND c.session_id=s.logical_session AND c.epoch=s.expected_epoch`, machine, session, operation, reason)
-	return err
+	return d.fencedWrite(ctx, "logical_conversations", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `UPDATE conversation_switches s SET error=$4 FROM logical_conversations c
+		 WHERE s.logical_machine=$1 AND s.logical_session=$2 AND s.operation_id=$3 AND s.phase IN ('preparing','prepared','in_doubt')
+		 AND c.machine_id=s.logical_machine AND c.session_id=s.logical_session AND c.epoch=s.expected_epoch`, machine, session, operation, reason)
+		return err
+	})
 }
 
 // FreshSessionBoundary marks a deliberate restart, excluding ordinary execution switches.
@@ -1129,8 +1134,10 @@ func (d *DB) observeConversationSource(ctx context.Context, machine, session, hi
 }
 
 func (d *DB) ConversationSegmentClosed(ctx context.Context, id string) error {
-	_, err := d.pool.Exec(ctx, `UPDATE conversation_segments SET close_pending=false WHERE id=$1 AND state IN ('retired','abandoned')`, id)
-	return err
+	return d.fencedWrite(ctx, "logical_conversations", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `UPDATE conversation_segments SET close_pending=false WHERE id=$1 AND state IN ('retired','abandoned')`, id)
+		return err
+	})
 }
 
 func (d *DB) ObserveConversationRevision(ctx context.Context, machine, session string, revision int64) error {
@@ -1421,8 +1428,10 @@ func (d *DB) ResolveConversationInput(ctx context.Context, machine, session, id,
 	if state != "accepted" && state != "rejected" && state != "in_doubt" {
 		return errors.New("invalid input outcome")
 	}
-	_, err := d.pool.Exec(ctx, `UPDATE conversation_inputs SET state=$4,payload=CASE WHEN $4='accepted' THEN '{}'::bytea ELSE payload END WHERE logical_machine=$1 AND logical_session=$2 AND client_msg_id=$3 AND state IN ('sending','in_doubt')`, machine, session, id, state)
-	return err
+	return d.fencedWrite(ctx, "logical_conversations", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `UPDATE conversation_inputs SET state=$4,payload=CASE WHEN $4='accepted' THEN '{}'::bytea ELSE payload END WHERE logical_machine=$1 AND logical_session=$2 AND client_msg_id=$3 AND state IN ('sending','in_doubt')`, machine, session, id, state)
+		return err
+	})
 }
 
 type ConversationInteractionRoute struct {
@@ -1431,14 +1440,17 @@ type ConversationInteractionRoute struct {
 }
 
 func (d *DB) PutConversationInteraction(ctx context.Context, id, machine, session, physicalMachine, physicalSession string, epoch int64) error {
-	_, err := d.pool.Exec(ctx, `INSERT INTO conversation_interaction_routes(interaction_id,logical_machine,logical_session,machine_id,session_id,epoch)
-	 VALUES($1,$2,$3,$4,$5,$6)
-	 ON CONFLICT (interaction_id) DO UPDATE SET pending = true
-	 WHERE conversation_interaction_routes.logical_machine = EXCLUDED.logical_machine
-	   AND conversation_interaction_routes.logical_session = EXCLUDED.logical_session
-	   AND conversation_interaction_routes.machine_id = EXCLUDED.machine_id
-	   AND conversation_interaction_routes.session_id = EXCLUDED.session_id
-	   AND conversation_interaction_routes.epoch = EXCLUDED.epoch`, id, machine, session, physicalMachine, physicalSession, epoch)
+	err := d.fencedWrite(ctx, "logical_conversations", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `INSERT INTO conversation_interaction_routes(interaction_id,logical_machine,logical_session,machine_id,session_id,epoch)
+		 VALUES($1,$2,$3,$4,$5,$6)
+		 ON CONFLICT (interaction_id) DO UPDATE SET pending = true
+		 WHERE conversation_interaction_routes.logical_machine = EXCLUDED.logical_machine
+		   AND conversation_interaction_routes.logical_session = EXCLUDED.logical_session
+		   AND conversation_interaction_routes.machine_id = EXCLUDED.machine_id
+		   AND conversation_interaction_routes.session_id = EXCLUDED.session_id
+		   AND conversation_interaction_routes.epoch = EXCLUDED.epoch`, id, machine, session, physicalMachine, physicalSession, epoch)
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -1469,8 +1481,10 @@ func (d *DB) PutConversationHandoff(ctx context.Context, machine, session, opera
 	if !json.Valid(raw) || len(raw) > 262144 {
 		return errors.New("invalid conversation handoff")
 	}
-	_, err := d.pool.Exec(ctx, `UPDATE conversation_switches SET handoff=coalesce(handoff,$4),updated_at=now() WHERE logical_machine=$1 AND logical_session=$2 AND operation_id=$3 AND phase='preparing'`, machine, session, operation, []byte(raw))
-	return err
+	return d.fencedWrite(ctx, "logical_conversations", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `UPDATE conversation_switches SET handoff=coalesce(handoff,$4),updated_at=now() WHERE logical_machine=$1 AND logical_session=$2 AND operation_id=$3 AND phase='preparing'`, machine, session, operation, []byte(raw))
+		return err
+	})
 }
 
 // ConversationPendingHandoff is the handoff an idle acceptance kept for segment, the conversation's active one: the
@@ -1486,10 +1500,12 @@ func (d *DB) ConversationPendingHandoff(ctx context.Context, machine, session, s
 
 // ClearConversationPreparedSupervision settles the policy used by an accepted direct input without a queue receipt.
 func (d *DB) ClearConversationPreparedSupervision(ctx context.Context, machine, session, segment string) error {
-	_, err := d.pool.Exec(ctx, `UPDATE conversation_switches SET handoff=convert_to((convert_from(handoff,'UTF8')::jsonb - 'prepared_supervision')::text,'UTF8')
-	 WHERE logical_machine=$1 AND logical_session=$2 AND target_segment=$3 AND phase='accepted'
-	 AND convert_from(handoff,'UTF8')::jsonb ? 'prepared_supervision'`, machine, session, segment)
-	return err
+	return d.fencedWrite(ctx, "logical_conversations", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `UPDATE conversation_switches SET handoff=convert_to((convert_from(handoff,'UTF8')::jsonb - 'prepared_supervision')::text,'UTF8')
+		 WHERE logical_machine=$1 AND logical_session=$2 AND target_segment=$3 AND phase='accepted'
+		 AND convert_from(handoff,'UTF8')::jsonb ? 'prepared_supervision'`, machine, session, segment)
+		return err
+	})
 }
 
 func (d *DB) ConversationPreparation(ctx context.Context, machine, session, operation string) (json.RawMessage, bool, error) {
@@ -1502,13 +1518,21 @@ func (d *DB) ConversationPreparation(ctx context.Context, machine, session, oper
 // ClaimConversationPreparation saves the policy sent by the winning preparation alongside its first-turn handoff.
 // A retry can recover the prepared session without guessing which policy its preparation saw.
 func (d *DB) ClaimConversationPreparation(ctx context.Context, machine, session, operation, policy string) (bool, error) {
-	tag, err := d.pool.Exec(ctx, `UPDATE conversation_switches SET start_claimed=true,updated_at=now(),
-	 handoff=CASE WHEN $4::text='' AND NOT (convert_from(handoff,'UTF8')::jsonb ? 'prepared_supervision') THEN handoff
-	 ELSE convert_to(((convert_from(handoff,'UTF8')::jsonb - 'prepared_supervision') ||
-	 jsonb_strip_nulls(jsonb_build_object('prepared_supervision',NULLIF($4::text,''))))::text,'UTF8') END
-	 WHERE logical_machine=$1 AND logical_session=$2 AND operation_id=$3 AND phase='preparing' AND handoff IS NOT NULL AND NOT start_claimed`,
-		machine, session, operation, policy)
-	return tag.RowsAffected() == 1, err
+	var claimed bool
+	err := d.fencedWrite(ctx, "logical_conversations", func(ctx context.Context, q writerFenceQuerier) error {
+		tag, err := q.Exec(ctx, `UPDATE conversation_switches SET start_claimed=true,updated_at=now(),
+		 handoff=CASE WHEN $4::text='' AND NOT (convert_from(handoff,'UTF8')::jsonb ? 'prepared_supervision') THEN handoff
+		 ELSE convert_to(((convert_from(handoff,'UTF8')::jsonb - 'prepared_supervision') ||
+		 jsonb_strip_nulls(jsonb_build_object('prepared_supervision',NULLIF($4::text,''))))::text,'UTF8') END
+		 WHERE logical_machine=$1 AND logical_session=$2 AND operation_id=$3 AND phase='preparing' AND handoff IS NOT NULL AND NOT start_claimed`,
+			machine, session, operation, policy)
+		if err != nil {
+			return err
+		}
+		claimed = tag.RowsAffected() == 1
+		return nil
+	})
+	return claimed, err
 }
 
 // ConversationPreparedSession returns a saved positive receipt for a current preparation,
@@ -1547,8 +1571,10 @@ func (d *DB) ConversationClosures(ctx context.Context) ([][2]string, error) {
 	return out, rows.Err()
 }
 func (d *DB) ConversationClosureDone(ctx context.Context, machine, session string) error {
-	_, err := d.pool.Exec(ctx, `DELETE FROM conversation_segment_closures WHERE machine_id=$1 AND session_id=$2`, machine, session)
-	return err
+	return d.fencedWrite(ctx, "logical_conversations", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `DELETE FROM conversation_segment_closures WHERE machine_id=$1 AND session_id=$2`, machine, session)
+		return err
+	})
 }
 
 func (d *DB) ConversationInputPending(ctx context.Context, machine, session string) (bool, error) {
@@ -1583,11 +1609,19 @@ func (d *DB) MarkConversationSegmentDispatched(ctx context.Context, machine, ses
 	if d.sets&ManagerSet == 0 {
 		return errors.New("manager database unavailable")
 	}
-	tag, err := d.pool.Exec(ctx, `UPDATE conversation_segments SET dispatched=true WHERE id=$1 AND logical_machine=$2 AND logical_session=$3 AND state='active'`, segment, machine, session)
+	var affected int64
+	err := d.fencedWrite(ctx, "logical_conversations", func(ctx context.Context, q writerFenceQuerier) error {
+		tag, err := q.Exec(ctx, `UPDATE conversation_segments SET dispatched=true WHERE id=$1 AND logical_machine=$2 AND logical_session=$3 AND state='active'`, segment, machine, session)
+		if err != nil {
+			return err
+		}
+		affected = tag.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() != 1 {
+	if affected != 1 {
 		return ErrConversationEpoch
 	}
 	return nil
@@ -1627,14 +1661,16 @@ func (d *DB) FinishConversationInteraction(ctx context.Context, id string) error
 	if d.sets&ManagerSet == 0 {
 		return nil
 	}
-	_, err := d.pool.Exec(ctx, `UPDATE conversation_interaction_routes SET pending=false WHERE interaction_id=$1`, id)
-	return err
+	return d.fencedWrite(ctx, "logical_conversations", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `UPDATE conversation_interaction_routes SET pending=false WHERE interaction_id=$1`, id)
+		return err
+	})
 }
 
 // conversationTransaction runs fn in one transaction; fn's ctx is the transaction's, so a query through d on it is
 // counted as a re-entrant acquire (guardedpool.go).
 func conversationTransaction(ctx context.Context, d *DB, fn func(context.Context, pgx.Tx) error) error {
-	return rowLockedOr(d.pool.txFunc(ctx, pgx.TxOptions{}, fn))
+	return rowLockedOr(d.fencedWriteTx(ctx, "logical_conversations", fn))
 }
 
 // PickVersion identifies the last write, including a clear. Only a switch
@@ -1751,8 +1787,10 @@ func (d *DB) SetConversationPick(ctx context.Context, machine, session string, e
 type ConversationPreparedCandidate struct{ MachineID, SessionID, LogicalMachine, LogicalSession, OperationID string }
 
 func (d *DB) RecordConversationPreparedCandidate(ctx context.Context, c ConversationPreparedCandidate) error {
-	_, err := d.pool.Exec(ctx, `INSERT INTO conversation_prepared_candidates(machine_id,session_id,logical_machine,logical_session,operation_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, c.MachineID, c.SessionID, c.LogicalMachine, c.LogicalSession, c.OperationID)
-	return err
+	return d.fencedWrite(ctx, "logical_conversations", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `INSERT INTO conversation_prepared_candidates(machine_id,session_id,logical_machine,logical_session,operation_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, c.MachineID, c.SessionID, c.LogicalMachine, c.LogicalSession, c.OperationID)
+		return err
+	})
 }
 func (d *DB) ConversationPreparedCandidates(ctx context.Context) ([]ConversationPreparedCandidate, error) {
 	rows, err := d.pool.Query(ctx, `SELECT machine_id,session_id,logical_machine,logical_session,operation_id FROM conversation_prepared_candidates`)
@@ -1771,8 +1809,10 @@ func (d *DB) ConversationPreparedCandidates(ctx context.Context) ([]Conversation
 	return out, rows.Err()
 }
 func (d *DB) ConversationPreparedCandidateDone(ctx context.Context, machine, session string) error {
-	_, err := d.pool.Exec(ctx, `DELETE FROM conversation_prepared_candidates WHERE machine_id=$1 AND session_id=$2`, machine, session)
-	return err
+	return d.fencedWrite(ctx, "logical_conversations", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `DELETE FROM conversation_prepared_candidates WHERE machine_id=$1 AND session_id=$2`, machine, session)
+		return err
+	})
 }
 
 // The caller holds a control execution lease (#18578) through the physical

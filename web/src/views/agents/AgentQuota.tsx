@@ -1,10 +1,11 @@
-// A personal Agent's allowance as a charge (lib/agents.ts quotaGauge), as the account pages show "70% left": a ring
+// A personal Agent's allowance as a charge (lib/agent-more.ts quotaGauge), as the account pages show "70% left": a ring
 // around its avatar, filled clockwise from the top, and a small battery with the percentage beside its name. Green while
 // there is plenty, amber at 20% or less, red when it is used up, muted grey for an old reading. Nothing is drawn without
 // a figure, so a Lark chat or an Agent whose source reports no quota looks as before.
 import type { ReactNode } from "react";
 import { formatDate, t } from "../../i18n";
-import { quotaGauge, type AgentQuota, type QuotaGauge, type QuotaTone } from "../../lib/agents";
+import { type AgentQuota, type QuotaGauge, type QuotaTone } from "../../lib/agents";
+import { quotaGauge } from "../../lib/agent-more";
 import { cx } from "../../ui/atoms";
 
 const TONE: Record<QuotaTone, string> = { ok: "var(--green)", low: "var(--orange)", exhausted: "var(--red)", stale: "var(--ink-3)" };

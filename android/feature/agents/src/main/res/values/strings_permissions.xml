@@ -1,0 +1,3 @@
+<resources>
+    <string name="agents_perm_changed">Permissions changed. Review the updated settings and confirm again.</string>
+</resources>

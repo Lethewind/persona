@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
@@ -53,6 +54,32 @@ func triageOperation(id string) ModelPurpose {
 // TriageOperation says whether id is one of Sorting's operations.
 func TriageOperation(id string) bool { return slices.Contains(assistantwire.TriageOperations, id) }
 
+// inboxTriagePurpose covers Sorting's own legacy purpose and each of its Inbox operations. Drafts, translation and
+// Agent naming are separate actions and do not follow the inbox triage switch.
+func inboxTriagePurpose(purpose string) bool {
+	return purpose == "inbox.triage" || purpose == "inbox.judge" || strings.HasPrefix(purpose, "inbox.triage.")
+}
+
+type inboxTriageCallKey struct{}
+
+// WithInboxTriageCall marks ctx as a call of the Inbox's own model wrappers (InboxTriageModelAllowed).
+func WithInboxTriageCall(ctx context.Context) context.Context {
+	return context.WithValue(ctx, inboxTriageCallKey{}, true)
+}
+
+// InboxTriageModelAllowed keeps the shared legacy purpose available to todo categorization and changelog summaries;
+// only the Inbox's own wrappers mark that use. The operation-specific purposes belong only to the Inbox. enabled is the
+// assistant profile's inbox triage switch (inbox_triage_enabled), which the root's ModelPurposeAllowed gate reads.
+func InboxTriageModelAllowed(ctx context.Context, enabled bool, purpose string) bool {
+	if !inboxTriagePurpose(purpose) {
+		return true
+	}
+	if purpose == "inbox.triage" && ctx.Value(inboxTriageCallKey{}) == nil {
+		return true
+	}
+	return enabled
+}
+
 // disabledPurposes reads the purposes the owner switched off. A setting that cannot be read leaves every purpose on:
 // a switch nobody can read must not stop the Inbox.
 func (c *Component) disabledPurposes(ctx context.Context) []string {
@@ -68,9 +95,16 @@ func (c *Component) disabledPurposes(ctx context.Context) []string {
 	return ids
 }
 
-// PurposeDisabled says whether the owner switched purpose id off; only a purpose that may be switched off can be.
+// PurposeDisabled says whether purpose id must not call a model. Besides the purpose's own switch, an optional host
+// gate carries the assistant's background master switches. Hosts without that gate keep their existing behavior.
 func (c *Component) PurposeDisabled(ctx context.Context, id string) bool {
-	return assistantwire.PurposeCanDisable(id) && slices.Contains(c.disabledPurposes(ctx), id)
+	if assistantwire.PurposeCanDisable(id) && slices.Contains(c.disabledPurposes(ctx), id) {
+		return true
+	}
+	gate, ok := c.host.(interface {
+		ModelPurposeAllowed(context.Context, string) bool
+	})
+	return ok && !gate.ModelPurposeAllowed(ctx, id)
 }
 
 // switchedPurposes is ids, the purposes switched off, with id switched off or back on, sorted.

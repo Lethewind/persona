@@ -2,16 +2,16 @@ package assistant
 
 import (
 	"context"
-	"errors"
-	"strings"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // Stopping the agents of finished tasks (docs/assistant/todos.md "Stop Agents of completed tasks"). Once a task opened from an
@@ -59,6 +59,12 @@ type doneSeenAgent struct {
 	// lastStop is when this pass last confirmed a stop. A stale row older than it is retired for workspace cleanup;
 	// newer activity is a resume and keeps the workspace open.
 	lastStop time.Time
+	// archivePending tracks an already-stopped A2A subagent whose archive write failed so later sweeps retry only
+	// persistence at its original archive generation without re-retiring.
+	archivePending                     bool
+	archiveChangedAt, archiveExpectGen time.Time
+	archiveRetireToken                 string
+	archiveRow                         proto.Session
 	// resumed: running again after that. Someone brought it back on purpose (the owner's Resume, a message that
 	// resumed it): this pass leaves it to the idle rule (tasks_idle.go), which covers resumed agents.
 	resumed bool
@@ -147,83 +153,121 @@ func (s *Service) closeDoneTaskAgents(ctx context.Context, refused taskCloseRefu
 	agents := s.doneTaskAgents()
 	if len(agents) == 0 {
 		clear(seen)
-		stops.prune(nil)
+		stops.Prune(nil)
 		return
 	}
-	now := time.Now()
-	reachable := map[string]bool{}
-	for _, d := range s.devices(ctx) {
-		reachable[d.ID] = d.Reachable
+	now, reachable, lists := time.Now(), s.reachableDeviceMap(ctx), map[string]map[string]proto.Session{}
+	done, completions := make(map[[2]string]bool, len(agents)), make(map[string]time.Time, len(agents))
+	type seenRow struct {
+		a   doneTaskAgent
+		key [2]string
+		id  string
+		c   proto.Session
+		w   doneSeenAgent
 	}
-	lists := map[string]map[string]proto.Session{}
-	done := make(map[[2]string]bool, len(agents))
-	completions := make(map[string]time.Time, len(agents))
+	var ready []seenRow
 	for _, a := range agents {
-		key := [2]string{a.machine, a.session}
-		done[key] = true // an unreachable machine keeps what was seen
-		id := a.stopKey()
-		completions[id] = a.doneAt
-		if !reachable[a.machine] {
+		key, id := [2]string{a.machine, a.session}, a.stopKey()
+		done[key], completions[id] = true, a.doneAt
+		if _, ok := reachable[a.machine]; !ok {
 			continue
 		}
 		c, ok := s.doneTaskAgentRow(ctx, lists, a)
 		if !ok {
 			continue
 		}
-		stopped := sameTaskCompletion(stops.completions[id], a.doneAt) || s.archivedStopAfterTaskDone(a)
+		stopped := sameTaskCompletion(stops.Recorded(id), a.doneAt) || s.archivedStopAfterTaskDone(a)
 		w := seen.see(key, a.doneAt, c, now, stopped)
 		if w.stopped {
-			stops.note(id, a.doneAt)
+			stops.Note(id, a.doneAt)
 		}
-		if w.resumed || w.running.IsZero() {
+		ready = append(ready, seenRow{a: a, key: key, id: id, c: c, w: w})
+	}
+	for _, item := range ready {
+		a, key, id, c, w := item.a, item.key, item.id, item.c, item.w
+		if seen.resumedFor(a.machine, c, w) {
 			continue
 		}
-		since := a.doneAt
-		if w.running.After(since) {
-			since = w.running
-		}
-		startupBlocked := now.Sub(a.doneAt) >= taskCloseIdle && blockedAtTaskStartup(c)
-		if !startupBlocked && (!idleclose.RetirableAfter(c, since, now, taskCloseIdle) || (runtimeCanClose(c) && !s.closeEndedTerminals(ctx))) {
+		since := seen.sinceFor(a.machine, c, a.doneAt, "")
+		startupBlocked := now.Sub(seen.sinceFor(a.machine, c, a.doneAt, a.session)) >= taskCloseIdle && idleclose.BlockedAtTaskStartup(c)
+		if (!startupBlocked && !idleclose.RetirableAfter(c, since, now, taskCloseIdle)) ||
+			s.autoRetireBlocked(ctx, refused, a.machine, c, now, "") || !s.doneTaskAgentStillLinked(a) {
 			continue
 		}
-		if s.sessionActivityReason(ctx, a.machine, a.session, now) != "" {
-			continue
+		var expectArchiveGen time.Time
+		if !startupBlocked {
+			var gerr error
+			expectArchiveGen, gerr = s.agentArchiveChangedAt(ctx, a.machine, archiveread.SessionIDOf(c))
+			if gerr != nil {
+				continue
+			}
 		}
-		if r, ok := refused[key]; ok && r.updated.Equal(c.UpdatedAt) && now.Sub(r.at) < taskCloseRetry {
-			continue
-		}
-		if !s.doneTaskAgentStillLinked(a) {
-			continue
-		}
+		var retireToken string
 		if startupBlocked {
 			cards := s.taskStartupScreenCards(a.machine, a.session)
 			if len(cards) == 0 || len(cards) < c.PendingInteractions || !s.stopTaskStartup(ctx, refused, a, c, cards, now) {
 				continue
 			}
-		} else if !s.retireAgent(ctx, refused, "task "+a.todo, a.machine, c, now) {
+		} else if !s.retireAgent(ctx, refused, "task "+a.todo, a.machine, c, now, &retireToken) {
 			continue
 		}
 		// Stopped by this pass: running again before a pass sees it stopped is a resume too.
 		w.stopped, w.running, w.lastStop = true, time.Time{}, now
 		seen[key] = w
-		stops.note(id, a.doneAt)
+		stops.Note(id, a.doneAt)
 		s.saveTaskCloseStops(ctx)
-		if !startupBlocked {
-			s.archiveRetiredTaskAgent(ctx, a, c)
+		if !startupBlocked && !s.sessionTodoProtection(a.machine, c).HasActiveOrUnknownTask() {
+			s.archiveRetiredTaskAgent(idleclose.WithAutoArchiveGuard(ctx, expectArchiveGen, retireToken), a, c)
 		}
 	}
-	for k := range seen {
-		if !done[k] { // its task reopened, or the agent left it
-			delete(seen, k)
-		}
-	}
-	stops.prune(completions)
+	seen.prune(done)
+	stops.Prune(completions)
 }
 
-func blockedAtTaskStartup(c proto.Session) bool {
-	return c.StartedByPersona && !c.Assistant && c.SourceKind == "" && !c.Starting && c.PaneID != "" &&
-		c.Status == proto.StatusBlocked && c.State != proto.StateWorking && c.UpdatedAt.IsZero() &&
-		!c.BackgroundWorking && !c.BackgroundWaiting && !idleclose.HasUnfinishedWork(c)
+func (s *Service) reachableDeviceMap(ctx context.Context) map[string]Device {
+	out := map[string]Device{}
+	for _, d := range s.devices(ctx) {
+		if d.Reachable {
+			out[d.ID] = d
+		}
+	}
+	return out
+}
+
+func (seen doneSeen) resumedFor(machine string, c proto.Session, w doneSeenAgent) bool {
+	return w.resumed || w.running.IsZero() || idleclose.AnySessionID(c, func(sid string) bool { return seen[[2]string{machine, sid}].resumed })
+}
+
+func (seen doneSeen) sinceFor(machine string, c proto.Session, doneAt time.Time, skipRunSID string) time.Time {
+	return idleclose.LatestSeenRunning(doneAt, c, func(sid string) time.Time {
+		sw := seen[[2]string{machine, sid}]
+		if skipRunSID != "" && sid == skipRunSID {
+			return sw.done
+		}
+		return idleclose.MaxTime(sw.done, sw.running)
+	})
+}
+
+func (seen doneSeen) clearPending(key [2]string) {
+	if prev := seen[key]; prev.archivePending {
+		prev.archivePending, prev.archiveChangedAt, prev.archiveExpectGen, prev.archiveRetireToken, prev.archiveRow = false, time.Time{}, time.Time{}, "", proto.Session{}
+		seen[key] = prev
+	}
+}
+
+func (seen doneSeen) prune(keep map[[2]string]bool) {
+	maps.DeleteFunc(seen, func(k [2]string, _ doneSeenAgent) bool { return !keep[k] })
+}
+
+func (s *Service) autoRetireBlocked(ctx context.Context, refused taskCloseRefused, machine string, c proto.Session, now time.Time, excludeTodo string) bool {
+	if (runtimeCanClose(c) && !idleclose.RuntimeCanAutoRetire(c)) ||
+		s.assistantsConversation(ctx, machine, c) || s.sessionTodoProtection(machine, c, excludeTodo).HasActiveOrUnknownTask() ||
+		idleclose.SessionOrAliasPinned(machine, c, s.pinsNow().Sessions, s.settings(ctx).PinnedConversations, s.sameMachine) ||
+		idleclose.AnySessionID(c, func(sid string) bool { return s.sessionActivityReason(ctx, machine, sid, now) != "" }) {
+		return true
+	}
+	r, ok := refused[[2]string{machine, c.SessionID}]
+	return ok && idleclose.RefusalActive(r.updated, c.UpdatedAt, r.at, now, taskCloseRetry)
 }
 
 // doneTaskAgentStillLinked rechecks ownership after fetching the agent's row.
@@ -235,12 +279,9 @@ func (s *Service) doneTaskAgentStillLinked(a doneTaskAgent) bool {
 	if open || t == nil || t.Origin == "" || t.DoneAt == nil || !sameTaskCompletion(*t.DoneAt, a.doneAt) {
 		return false
 	}
-	for _, link := range t.Agents {
-		if link.MachineID == a.machine && link.SessionID == a.session && link.ReleasedAt == nil && link.DismissedAt == nil {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(t.Agents, func(link TodoAgent) bool {
+		return link.MachineID == a.machine && link.SessionID == a.session && link.ReleasedAt == nil && link.DismissedAt == nil
+	})
 }
 
 // taskStartupScreenCards requires positive evidence of a startup screen and preserves work or sensitive cards.
@@ -253,7 +294,7 @@ func (s *Service) taskStartupScreenCards(machine, session string) []string {
 		if ix.SessionID != session || !s.sameMachine(ix.MachineID, machine) {
 			continue
 		}
-		if ix.Kind != proto.IxScreen || ix.Private || ix.Secret || len(ix.Fields) > 0 || p.claimed || p.prepared != nil {
+		if !idleclose.StartupScreenCard(ix, p.claimed, p.prepared != nil) {
 			return nil
 		}
 		ids = append(ids, id)
@@ -262,7 +303,7 @@ func (s *Service) taskStartupScreenCards(machine, session string) []string {
 }
 
 func (s *Service) stopTaskStartup(ctx context.Context, refused taskCloseRefused, a doneTaskAgent, c proto.Session, cards []string, now time.Time) bool {
-	cctx, cancel := s.retirementContext(ctx, a.machine, a.session)
+	cctx, cancel := s.retirementContext(ctx, a.machine, idleclose.SessionIDs(c)...)
 	defer cancel()
 	if cctx.Err() != nil {
 		return false
@@ -273,6 +314,8 @@ func (s *Service) stopTaskStartup(ctx context.Context, refused taskCloseRefused,
 		return false
 	}
 	delete(refused, [2]string{a.machine, a.session})
+	s.tasks.softFail.Load().Reset(s.canonical(a.machine), a.session)
+	s.autonomyEngine().ClearSessionPivotBreaker(s.canonical(a.machine), a.session)
 	s.endSessionCards(a.machine, a.session, cards...)
 	s.logf("task %s: stopped agent %s/%s at its startup screen", a.todo, a.machine, a.session)
 	return true
@@ -284,19 +327,7 @@ func (seen doneSeen) see(key [2]string, done time.Time, c proto.Session, now tim
 	if !sameTaskCompletion(w.done, done) {
 		w = doneSeenAgent{done: done}
 	}
-	w.stopped = w.stopped || stopped
-	switch {
-	case c.Starting: // still launching (the task was done before it started, #2954): neither stopped nor running yet
-	case c.Status == proto.StatusOffline || (!runtimeCanClose(c) && c.PaneID == ""):
-		w.stopped, w.running = true, time.Time{}
-	default:
-		if w.stopped {
-			w.resumed = true
-		}
-		if w.running.IsZero() {
-			w.running = now
-		}
-	}
+	w.done, w.running, w.stopped, w.resumed = idleclose.StepDoneSeen(w.done, w.running, w.stopped, w.resumed, done, c, now, stopped)
 	seen[key] = w
 	return w
 }
@@ -307,19 +338,18 @@ func (seen doneSeen) see(key [2]string, done time.Time, c proto.Session, now tim
 // list (#3197). Otherwise each machine is listed once a pass, into lists.
 func (s *Service) doneTaskAgentRow(ctx context.Context, lists map[string]map[string]proto.Session, a doneTaskAgent) (proto.Session, bool) {
 	if s.fleetOn() && a.machine != DeviceAll {
-		m, ok := s.fleetMachine(a.machine)
-		if !ok {
-			return proto.Session{}, false // sessions.list: no such machine, no sessions
+		if m, ok := s.fleetMachine(a.machine); ok {
+			return s.listedSession(m.ID, a.session)
 		}
-		return s.listedSession(m.ID, a.session)
+		return proto.Session{}, false // sessions.list: no such machine, no sessions
 	}
 	list, ok := lists[a.machine]
 	if !ok {
-		list = map[string]proto.Session{}
-		got, _ := s.sessions(ctx, a.machine)
-		for _, c := range got {
-			list[c.SessionID] = c
+		got, err := s.sessions(ctx, a.machine)
+		if err != nil {
+			return proto.Session{}, false
 		}
+		list = taskapp.IndexSessionsByID(got)
 		lists[a.machine] = list
 	}
 	c, ok := list[a.session]
@@ -328,133 +358,108 @@ func (s *Service) doneTaskAgentRow(ctx context.Context, lists map[string]map[str
 
 // retireAgent asks c's node for a guarded automatic stop and remembers a
 // refusal; who names the reason in the log. True when the node confirmed the agent is no longer running.
-func (s *Service) retireAgent(ctx context.Context, refused taskCloseRefused, who, machine string, c proto.Session, now time.Time) bool {
+func (s *Service) retireAgent(ctx context.Context, refused taskCloseRefused, who, machine string, c proto.Session, now time.Time, outToken ...*string) bool {
 	key := [2]string{machine, c.SessionID}
 	var res struct {
-		Stopped bool `json:"stopped"`
-		Closed  bool `json:"closed"`
+		Stopped, Closed bool
 	}
-	cctx, cancel := s.retirementContext(ctx, machine, c.SessionID)
+	cctx, cancel := s.retirementContext(ctx, machine, idleclose.SessionIDs(c)...)
 	defer cancel()
-	cause := proto.StopTaskCompleted
-	if who == "idle" {
-		cause = proto.StopIdle
-	}
-	if cctx.Err() != nil {
+	cause, excludeTodo := idleclose.RetireCauseAndExclude(who)
+	tp := s.sessionTodoProtection(machine, c, excludeTodo)
+	if cctx.Err() != nil || s.assistantsConversation(ctx, machine, c) || tp.BlocksIdle() || (who != "idle" && tp.HasActiveOrUnknownTask()) ||
+		idleclose.SessionOrAliasPinned(machine, c, s.pinsNow().Sessions, s.settings(ctx).PinnedConversations, s.sameMachine) || idleclose.Busy(c) {
 		return false
 	}
-	if runtimeCanClose(c) {
-		if archiveread.CloseBusy(c) || !s.closeEndedTerminals(ctx) {
+	if idleclose.RuntimeCanAutoRetire(c) {
+		if archiveread.CloseBusy(c) || (c.Status != proto.StatusIdle && c.Status != proto.StatusDone) {
 			return false
 		}
-		closed, err := s.closeEndedTerminal(cctx, machine, c.SessionID, cause)
-		if err != nil {
+		gctx, gcancel := context.WithTimeout(cctx, agentArchiveCloseTimeout)
+		defer gcancel()
+		var out struct {
+			Closed          bool   `json:"closed"`
+			GuardVerified   bool   `json:"guard_verified"`
+			RetirementToken string `json:"retirement_token"`
+		}
+		if err := s.call(gctx, machine, deviceSessionRetireGuarded, idleclose.RetireGuardedParams(c, cause), &out); err != nil {
 			s.noteTaskCloseError(refused, who, machine, c, now, err)
 			return false
-		}
-		if !closed {
+		} else if !out.Closed || !out.GuardVerified {
 			return false
 		}
+		if len(outToken) > 0 && outToken[0] != nil {
+			*outToken[0] = out.RetirementToken
+		}
 		delete(refused, key)
-		s.logf("%s: closed runtime agent %s/%s via session.retire (close_ended_terminals)", who, machine, c.SessionID)
+		s.tasks.softFail.Load().Reset(s.canonical(machine), c.SessionID)
+		s.autonomyEngine().ClearSessionPivotBreaker(s.canonical(machine), c.SessionID)
+		s.logf("%s: closed reversible runtime agent %s/%s via session.retire_guarded", who, machine, c.SessionID)
 		return true
 	}
-	// Both task and long-idle retirement honor close-on-end (#10355) through the guarded stop RPC.
-	closeIt := !archiveread.CloseBusy(c) && s.closeEndedTerminals(ctx)
-	params := map[string]any{"session_id": c.SessionID, "retire": true, "stop_cause": cause}
-	if closeIt {
-		params["close_terminal"] = true
+	if runtimeCanClose(c) {
+		return false
 	}
+	params := idleclose.StopIfIdleParams(c.SessionID, cause, !archiveread.CloseBusy(c) && s.closeEndedTerminals(ctx))
 	if err := s.call(cctx, machine, nodeproto.StopIfIdle, params, &res); err != nil && !retirementPaneMissing(err) {
 		s.noteTaskCloseError(refused, who, machine, c, now, err)
 		return false
 	}
 	delete(refused, key)
-	switch {
-	case res.Closed:
-		s.logf("%s: closed agent %s/%s and its terminal (close_ended_terminals)", who, machine, c.SessionID)
-	case res.Stopped:
-		s.logf("%s: stopped agent %s/%s (its terminal stays)", who, machine, c.SessionID)
+	s.tasks.softFail.Load().Reset(s.canonical(machine), c.SessionID)
+	s.autonomyEngine().ClearSessionPivotBreaker(s.canonical(machine), c.SessionID)
+	if msg := taskapp.RetireOutcomeLog(who, machine, c.SessionID, res.Stopped, res.Closed); msg != "" {
+		s.logf("%s", msg)
 	}
 	return true
 }
 
-func retirementPaneMissing(err error) bool {
-	var re *rpc.Error
-	if !errors.As(err, &re) {
-		return false
-	}
-	if re.Code != "" {
-		return re.Code == "pane_not_found"
-	}
-	// Older nodes sent herdr.Error as an uncoded RPC error, starting with the engine's exact code.
-	return strings.HasPrefix(re.Message, "pane_not_found: ")
-}
+var retirementPaneMissing = taskapp.RetirementPaneMissing
 
 func (s *Service) noteTaskCloseError(refused taskCloseRefused, who, machine string, c proto.Session, now time.Time, err error) {
-	var re *rpc.Error
-	if errors.As(err, &re) { // a refusal, including an old peer without guarded stop: not again for a while
-		key := [2]string{machine, c.SessionID}
-		if prev, ok := refused[key]; !ok || prev.why != err.Error() {
-			s.logf("%s: agent %s/%s left open: %v", who, machine, c.SessionID, err)
-		}
+	key := [2]string{machine, c.SessionID}
+	prev, had := refused[key]
+	msg, isRefusal := taskapp.TaskCloseErrorLog(who, machine, c.SessionID, err, prev.why, had)
+	if msg != "" {
+		s.logf("%s", msg)
+	}
+	if isRefusal {
 		refused[key] = taskCloseRefusal{updated: c.UpdatedAt, at: now, why: err.Error()}
-	} else {
-		s.logf("%s: close agent %s/%s: %v", who, machine, c.SessionID, err)
 	}
 }
 
 func (s *Service) archiveRetiredTaskAgent(ctx context.Context, a doneTaskAgent, c proto.Session) {
-	// The inventory row predates session.stop. Read the node's saved result before
-	// native archival removes that row; neither the request nor task closure proves a stop cause.
+	mid := firstNonEmpty(c.MachineID, a.machine)
+	expectGen, hasExpect := idleclose.ExpectedArchiveGen(ctx)
+	if !hasExpect {
+		var gerr error
+		if expectGen, gerr = s.agentArchiveChangedAt(ctx, mid, archiveread.SessionIDOf(c)); gerr != nil {
+			return
+		}
+	}
 	var info struct {
 		StopCause proto.StopCause `json:"stop_cause"`
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	err := s.call(cctx, a.machine, "session.info", map[string]any{"session_id": a.session}, &info)
+	err := s.call(cctx, mid, "session.info", map[string]any{"session_id": a.session}, &info)
 	cancel()
-	caps := &proto.SessionCapabilities{Read: true}
-	if c.Capabilities != nil {
-		caps.Terminal = c.Capabilities.Terminal
-	}
-	if err == nil {
-		caps.StopCause = info.StopCause
-	} else {
-		s.logf("closed task agent %s/%s: stop provenance unavailable: %v", a.machine, short(a.session), err)
-	}
-	c.Capabilities = caps
-
-	// session.stop can take seconds; new ownership or owner activity wins over
-	// archiving the session the earlier snapshot said was safe to retire, including during the provenance read.
-	t, ok := s.todoNow(a.todo)
-	if !ok || t.DoneAt == nil || !sameTaskCompletion(*t.DoneAt, a.doneAt) {
-		return
-	}
-	if open, _, _ := s.openTaskOf([2]string{a.machine, a.session}); open {
-		return
-	}
-	if s.sessionActivityReason(ctx, a.machine, a.session, time.Now()) != "" {
-		return
-	}
-	if !a.superseded { // the takeover stopped it, not the task's close: its row says what it says
-		c.ReadOnlyReason = i18n.T(s.lang(ctx), "hub-agent_archives.task_closed")
-	}
-	rctx := withArchiveSource(ctx, &proto.ArchiveSource{
-		Kind:   proto.ArchiveSourceTaskRetired,
-		Action: proto.ArchiveActionTaskRetired,
-		TodoID: proto.ArchiveTodoID(a.todo),
-	})
-	changedAt, err := s.noteAgentArchiveAt(rctx, c, true)
 	if err != nil {
-		s.logf("closed task agent %s/%s: archive: %v", c.MachineID, short(c.SessionID), err)
+		s.logf("closed task agent %s/%s: stop provenance unavailable: %v", mid, short(a.session), err)
+	}
+	c.Capabilities = idleclose.RetiredCapabilities(c.Capabilities, info.StopCause, err == nil)
+	rctx, rcancel := s.retirementContext(ctx, mid, idleclose.SessionIDs(c)...)
+	defer rcancel()
+	linked := s.doneTaskAgentStillLinked(a)
+	if a.superseded {
+		linked = s.supersededStillLinked(a)
+	}
+	if rctx.Err() != nil || !linked || s.sessionTodoProtection(mid, c).HasActiveOrUnknownTask() ||
+		idleclose.AnySessionID(c, func(sid string) bool { return s.sessionActivityReason(rctx, mid, sid, time.Now()) != "" }) {
 		return
 	}
-	c.ArchiveChangedAt = archiveread.ChangedAt(changedAt)
-	publishMark, err := s.noteAgentArchiveClosed(ctx, c, time.Now().UTC(), false)
-	if err != nil {
-		s.logf("closed task agent %s/%s: archive close reason: %v", c.MachineID, short(c.SessionID), err)
-		s.publishList(c.MachineID) // the archive committed even when recording its close metadata failed
-	} else if publishMark != 0 {
-		s.publishListAtArchiveMark(c.MachineID, publishMark)
+	if !a.superseded {
+		c.ReadOnlyReason = i18n.T(s.lang(rctx), "hub-agent_archives.task_closed")
 	}
+	rctx = idleclose.WithAutoArchiveGuard(withArchiveSource(rctx, taskapp.TaskRetiredArchiveSource(a.todo)), expectGen, idleclose.RetirementToken(ctx))
+	_, _ = s.persistRetiredArchive(rctx, mid, c, "closed task agent", time.Time{})
 }

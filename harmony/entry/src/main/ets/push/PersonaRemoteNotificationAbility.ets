@@ -3,6 +3,7 @@ import { RemoteNotificationExtensionAbility } from '@kit.PushKit';
 import type { pushCommon } from '@kit.PushKit';
 import { parsePushPayload } from '../platform/NativePushKit';
 import { MEETING_GUARD_CATEGORY } from '../core/MeetingGuard';
+import { sanitizePushDisplayText, sanitizePushLink } from '../core/PushNotificationPolicy';
 
 /**
  * Lightweight child-process extension for Push Kit remote notifications.
@@ -23,8 +24,15 @@ export default class PersonaRemoteNotificationAbility extends RemoteNotification
     remoteNotificationInfo: pushCommon.RemoteNotificationInfo
   ): Promise<pushCommon.RemoteNotificationContent> {
     const parsed = parsePushPayload('DEFAULT', remoteNotificationInfo);
-    const title = parsed.title || this.readLocalizedString('push_remote_notification_title', 'Persona');
-    const text = parsed.body || this.readLocalizedString('push_remote_notification_body', 'Open Persona for the latest update.');
+    // Oversized payloads and silent invalidations must never render a visible lock-screen notification.
+    // PushKit delivers true background syncs through the BACKGROUND channel lifecycle.
+    if (parsed.oversized === true || parsed.actionKind === 'silent_invalidate' || parsed.silent === true) {
+      return {} as pushCommon.RemoteNotificationContent;
+    }
+    const fallbackTitle = this.readLocalizedString('push_remote_notification_title', 'Persona');
+    const fallbackBody = this.readLocalizedString('push_remote_notification_body', 'Open Persona for the latest update.');
+    const title = sanitizePushDisplayText(parsed.title, fallbackTitle, 120);
+    const text = sanitizePushDisplayText(parsed.body, fallbackBody, 256);
     const params: Record<string, Object> = {};
     if (parsed.profile) params['profile'] = parsed.profile;
     if (parsed.manager) params['manager'] = parsed.manager;
@@ -33,19 +41,27 @@ export default class PersonaRemoteNotificationAbility extends RemoteNotification
     if (parsed.category) params['notificationCategory'] = parsed.category;
     if (parsed.recordingId) params['recording_id'] = parsed.recordingId;
     if (parsed.relatedKey) params['related_key'] = parsed.relatedKey;
-    if (parsed.link) params['link'] = parsed.link;
+    const safeLink = sanitizePushLink(parsed.link);
+    if (safeLink) params['link'] = safeLink;
     if (parsed.category === MEETING_GUARD_CATEGORY) {
       if (!params['link']) params['link'] = '/meetings';
       if (parsed.recordingId) params['meeting_guard_recording_id'] = parsed.recordingId;
     }
     const content: pushCommon.RemoteNotificationContent = {
-      title: title.slice(0, 120),
-      text: text.slice(0, 256),
+      title: title,
+      text: text,
       wantAgent: {
         abilityName: 'EntryAbility',
         parameters: params
       }
     };
+    if (typeof parsed.badgeNumber === 'number') {
+      if (parsed.badgeNumber === 0) {
+        content.setBadgeNumber = 0;
+      } else if (parsed.badgeNumber > 0) {
+        content.badgeNumber = parsed.badgeNumber;
+      }
+    }
     return content;
   }
 

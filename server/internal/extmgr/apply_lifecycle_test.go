@@ -195,9 +195,16 @@ func TestUpgradeRollbackOnlyRestoresAfterCommit(t *testing.T) {
 				upgrade("1.2.0")
 				wantVersion = "1.2.0"
 			}
-			rolledBack, _ := ps.rollBackUpgrade(ctx, p, hp, &pendingBackup{from: "1.0.0", to: "1.1.0", backup: archive}, "test failure")
-			if rolledBack != (name == "committed") {
-				t.Fatalf("rolled back = %v", rolledBack)
+			verdict, _ := ps.rollBackUpgrade(ctx, p, hp, &pendingBackup{from: "1.0.0", to: "1.1.0", backup: archive}, "test failure")
+			wantVerdict := watchRollbackFailed
+			switch name {
+			case "committed":
+				wantVerdict = watchRolledBack
+			case "superseded before callback":
+				wantVerdict = watchSuperseded
+			}
+			if verdict != wantVerdict {
+				t.Fatalf("rollback verdict = %v, want %v", verdict, wantVerdict)
 			}
 			if version, data := installedVersion(h), readUIData(h, "memory.json"); version != wantVersion || data != wantData {
 				t.Fatalf("version/data = %q/%q, want %q/%q", version, data, wantVersion, wantData)

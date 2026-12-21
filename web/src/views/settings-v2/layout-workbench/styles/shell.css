@@ -12,6 +12,7 @@
 .uil-status-banner {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 8px 12px;
   border-radius: var(--radius-control);
@@ -19,6 +20,56 @@
   background: var(--inset);
   color: var(--ink-2);
   font-size: var(--text-label);
+}
+
+.uil-protected-undo-banner {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: color-mix(in srgb, var(--accent-tint) 55%, var(--surface));
+  color: var(--ink);
+}
+
+.uil-protected-undo-copy {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.uil-protected-undo-scopes {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.uil-protected-undo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--accent-ink);
+  font-size: var(--text-submeta);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.uil-protected-undo-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+}
+
+.uil-protected-undo-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 /* Fullscreen Figma-style zero-scroll side-by-side shell

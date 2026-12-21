@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -12,17 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/testkit"
 )
-
-func writeFakeClaudeTranscript(t *testing.T, n *Node, id string) {
-	t.Helper()
-	dir := filepath.Join(n.home, ".claude", "projects", "-assistant")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(`{"type":"user"}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func TestAssistantCrossEngineResumeKeepsCompatibleSettingFollowingModel(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", "")

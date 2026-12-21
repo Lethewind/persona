@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"bufio"
 	"bytes"
 	"html"
 	"io"
@@ -22,11 +23,22 @@ func Snippet(header, body []byte, cut bool, maxRunes int) string {
 	if cut {
 		body = dropSplitQPEscape(body)
 	}
-	raw := append(append([]byte{}, header...), body...)
-	text := textFromRawCut(raw, cut)
-	if text == "" {
-		text = textFromRawCut(body, cut) // no usable header: try the body alone
+	e, err := gomessage.Read(io.MultiReader(bytes.NewReader(header), bytes.NewReader(body)))
+	if e == nil && len(header) != 0 {
+		// Only a failed header parse justifies trying a self-contained body.
+		// An empty result from a valid multipart is not a parse failure.
+		e, err = gomessage.Read(bytes.NewReader(body))
 	}
+	if e == nil {
+		// The IMAP sections are separate. Even if the header is missing or
+		// malformed we know where the body starts.
+		e, err = gomessage.New(gomessage.Header{}, bytes.NewReader(body))
+	}
+	if err != nil && !gomessage.IsUnknownCharset(err) {
+		return ""
+	}
+	scanLeft := maxBodyBytes
+	text := textFromEntity(e, 0, cut, &scanLeft)
 	if cut {
 		text = dropSplitRune(text)
 	}
@@ -84,21 +96,85 @@ func dropSplitReference(s string) string {
 }
 
 // TextFromRaw extracts readable text from a possibly truncated raw message.
-func TextFromRaw(raw []byte) string { return textFromRawCut(raw, false) }
+func TextFromRaw(raw []byte) string {
+	e, err := gomessage.Read(bytes.NewReader(raw))
+	if e == nil || (err != nil && !gomessage.IsUnknownCharset(err)) {
+		return ""
+	}
+	scanLeft := maxBodyBytes
+	return textFromEntity(e, 0, false, &scanLeft)
+}
 
-// textFromRawCut is TextFromRaw for a raw message that was cut where cut says so: a character reference the cut left
-// unfinished at the end of an HTML part is dropped (dropSplitReference).
-func textFromRawCut(raw []byte, cut bool) string {
-	if len(raw) == 0 {
-		return ""
+// Require both a delimiter line (RFC 2046 section 5.1.1) and a part
+// header. A signature, a dashed separator or a mention of MIME is text.
+var partStart = lazyRegexp(`(?i)^--([a-z0-9'()+_,./:=? -]{1,70})[ \t]*\r?\n(?:content-(?:type|transfer-encoding|disposition)|mime-version)[ \t]*:`)
+
+// recoverMultipart gives both body walkers the same view of a part whose
+// enclosing Content-Type is missing, mislabeled or has a broken boundary.
+// Leave transfer decoding, charset conversion and nesting to go-message.
+func recoverMultipart(e *gomessage.Entity, scanLeft *int, cut bool) *gomessage.Entity {
+	mt := headerToken(e.Header.Get("Content-Type"))
+	if mt != "" && !strings.HasPrefix(mt, "multipart/") && mt != "text/plain" && mt != "text/html" {
+		return e
 	}
-	// Tolerate truncation and unknown charsets: message.Read still returns a
-	// usable entity for the leading bytes.
-	e, _ := gomessage.Read(bytes.NewReader(raw))
-	if e == nil {
-		return ""
+	const lookahead = 256
+	r := bufio.NewReaderSize(e.Body, lookahead)
+	e.Body = r
+	prefix, _ := r.Peek(lookahead)
+	prefix = bytes.TrimLeft(prefix, " \t\r\n")
+	if !bytes.HasPrefix(prefix, []byte("--")) {
+		return e
 	}
-	return textFromEntity(e, 0, cut)
+	match := partStart().FindSubmatch(prefix)
+	if match == nil {
+		return e
+	}
+	boundary := strings.TrimRight(string(match[1]), " ")
+	if boundary == "" {
+		return e // signature separator
+	}
+	if strings.HasPrefix(mt, "multipart/") {
+		_, params, _ := e.Header.ContentType()
+		if declared := params["boundary"]; declared != "" {
+			if declared == boundary {
+				return e
+			}
+			// The observed part may be a preamble. Check complete delimiter
+			// lines, then replay every byte to the chosen parser. Share the
+			// scan budget across the walk. A nested part may need to inspect
+			// bytes already replayed by its parent, so the shared limit is
+			// independent of the fetched prefix length.
+			if *scanLeft <= 0 {
+				return e
+			}
+			body, err := io.ReadAll(io.LimitReader(r, int64(*scanLeft)+1))
+			e.Body = io.MultiReader(bytes.NewReader(body), r)
+			*scanLeft -= len(body)
+			if err != nil || *scanLeft < 0 || hasDelimiter(body, declared, false) ||
+				(cut && !hasDelimiter(body, boundary, true)) {
+				return e
+			}
+		}
+	}
+	if mt != "multipart/alternative" {
+		mt = "multipart/mixed"
+	}
+	var h gomessage.Header
+	h.SetContentType(mt, map[string]string{"boundary": boundary})
+	recovered, _ := gomessage.New(h, e.Body)
+	return recovered
+}
+
+// A longer boundary sharing a prefix is a different delimiter.
+func hasDelimiter(body []byte, boundary string, closingOnly bool) bool {
+	open, closeLine := []byte("--"+boundary), []byte("--"+boundary+"--")
+	for line := range bytes.Lines(body) {
+		line = bytes.TrimRight(line, " \t\r\n")
+		if bytes.Equal(line, closeLine) || (!closingOnly && bytes.Equal(line, open)) {
+			return true
+		}
+	}
+	return false
 }
 
 // TextFromEntityMaxDepth bounds MIME nesting for previews and full messages.
@@ -106,10 +182,11 @@ const TextFromEntityMaxDepth = 20
 
 // textFromEntity returns the first non-empty text/* part, depth-first; multipart parts (e.g. alternative inside mixed)
 // are descended into.
-func textFromEntity(e *gomessage.Entity, depth int, cut bool) string {
-	if depth > TextFromEntityMaxDepth {
+func textFromEntity(e *gomessage.Entity, depth int, cut bool, scanLeft *int) string {
+	if depth > TextFromEntityMaxDepth || isFilePart(e.Header) {
 		return ""
 	}
+	e = recoverMultipart(e, scanLeft, cut)
 	if mr := e.MultipartReader(); mr != nil {
 		for {
 			p, err := mr.NextPart()
@@ -120,17 +197,12 @@ func textFromEntity(e *gomessage.Entity, depth int, cut bool) string {
 			if p == nil || (err != nil && !gomessage.IsUnknownCharset(err)) {
 				return "" // end of this multipart (or a truncated tail)
 			}
-			if text := textFromEntity(p, depth+1, cut); text != "" {
+			if text := textFromEntity(p, depth+1, cut, scanLeft); strings.TrimSpace(text) != "" {
 				return text
 			}
 		}
 	}
-	mt, _, err := e.Header.ContentType()
-	if err != nil {
-		// On a malformed parameter go-message returns the entire field.
-		mt, _, _ = strings.Cut(mt, ";")
-		mt = strings.ToLower(strings.TrimSpace(mt))
-	}
+	mt := contentMediaType(e.Header)
 	if !strings.HasPrefix(mt, "text/") {
 		return ""
 	}

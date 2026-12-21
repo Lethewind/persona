@@ -2,7 +2,7 @@
 // not send the reader's address to a host the message names. The hub's own images load inline as before. Only the
 // consent gate for an off-hub image is lazy: same-origin and relative attachments draw immediately.
 import { lazy, Suspense, type ComponentProps } from "react";
-import { isOwnImageURL } from "../lib/links";
+import { isOwnImageURL } from "../lib/link-more";
 import { SignedImg } from "./SignedImg";
 
 const ExternalImageGate = lazy(() => import("./ExternalImageGate").then((m) => ({ default: m.ExternalImageGate })));

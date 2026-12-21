@@ -65,6 +65,28 @@ func Children(procs map[int]Proc) map[int][]int {
 	return children
 }
 
+// FrontBelow names the processes in procs below pid, outermost first: pid's
+// only child, that one's only child, and so on to a process with no child. ok
+// is false when a process on the way, pid included, has more than one child. A
+// cycle (the sole child is already on the walk) stops and reports ok.
+func FrontBelow(procs map[int]Proc, pid int) (names []string, ok bool) {
+	children := Children(procs)
+	for seen := map[int]bool{pid: true}; ; {
+		kids := children[pid]
+		switch {
+		case len(kids) == 0:
+			return names, true
+		case len(kids) > 1:
+			return nil, false
+		case seen[kids[0]]:
+			return names, true
+		}
+		pid = kids[0]
+		seen[pid] = true
+		names = append(names, procs[pid].Cmd())
+	}
+}
+
 // AgentBelow is the nearest supported agent process below pid, breadth first; 0
 // when there is none. It never descends through a nested classic herdr client.
 func AgentBelow(procs map[int]Proc, children map[int][]int, pid int) int {

@@ -234,14 +234,12 @@ func TestSupervisionFinishVisibility(t *testing.T) {
 	failSupervisionIf(t, !s.supervising("conv1"), "silent finish released automatic notifications")
 	res, err = s.toolSupervisionFinish(ctx, "conv1", json.RawMessage(`{"visibility":"user","summary":"A decision is needed."}`))
 	failSupervisionIf(t, err != nil || json.Unmarshal([]byte(res), &body) != nil || body["level"] != supervisionUser, "visible finish: %q, %v", res, err)
-	if _, err := s.toolSupervisionFinish(ctx, "conv1", args); err == nil {
-		t.Fatal("a promoted turn was hidden again")
-	}
+	res, err = s.toolSupervisionFinish(ctx, "conv1", args)
+	failSupervisionIf(t, !keptVisible(res, err), "a promoted turn was hidden again: %q, %v", res, err)
 	s.holdPushes(ctx, "conv2")
 	s.promoteSupervision("conv2")
-	if _, err := s.toolSupervisionFinish(ctx, "conv2", args); err == nil {
-		t.Fatal("a user notification or question could be hidden")
-	}
+	res, err = s.toolSupervisionFinish(ctx, "conv2", args)
+	failSupervisionIf(t, !keptVisible(res, err), "a user notification or question could be hidden: %q, %v", res, err)
 }
 
 func TestInternalAcceptedReviewDisposition(t *testing.T) {
@@ -346,9 +344,9 @@ func TestInternalAcceptedReviewDisposition(t *testing.T) {
 			if receipt.Background != tc.wantBackground {
 				t.Fatalf("task_review background=%v, want %v: %s", receipt.Background, tc.wantBackground, res)
 			}
-			_, err := s.toolSupervisionFinish(ctx, "conv1", json.RawMessage(`{"visibility":"silent","summary":"Handled internally."}`))
-			failSupervisionIf(t, tc.wantBackground && err != nil, "internal accepted review still promoted the round: %v", err)
-			failSupervisionIf(t, !tc.wantBackground && err == nil, "a user-visible review could be hidden by a silent finish")
+			fin, err := s.toolSupervisionFinish(ctx, "conv1", json.RawMessage(`{"visibility":"silent","summary":"Handled internally."}`))
+			failSupervisionIf(t, tc.wantBackground && (err != nil || !strings.Contains(fin, `"visibility":"silent"`)), "internal accepted review still promoted the round: %q, %v", fin, err)
+			failSupervisionIf(t, !tc.wantBackground && !keptVisible(fin, err), "a user-visible review could be hidden by a silent finish: %q, %v", fin, err)
 		})
 	}
 }

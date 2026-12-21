@@ -69,7 +69,20 @@ type extensionUpgradeSettings struct {
 	// SkippedBy: plugin → skippedByUser when its skipped version is one the user rolled back from (absent: it did not
 	// come up).
 	SkippedBy map[string]string `json:"skipped_by,omitempty"`
+	// Blocked: storage key → a stable reason when automatic attempts must stop
+	// for the whole slot after a rollback commit or data restore failed. Unlike
+	// Skipped (one withdrawn version), this survives a newer market release and
+	// restarts until the owner retries explicitly.
+	Blocked map[string]string `json:"blocked,omitempty"`
 }
+
+// blockedRestoreFailed and blockedRollbackFailed are stable reasons stored in
+// ExtensionUpgradeSettings.Blocked and shown as the failure detail.
+const (
+	blockedRollbackFailed = "rollback_failed"
+	blockedRestoreFailed  = "restore_failed"
+	blockedStartupUnknown = "startup_unknown"
+)
 
 // autoOff: automatic upgrades are off for plugin id (its storage key), by the switch for all or by its own.
 func (s *extensionUpgradeSettings) autoOff(id string) bool {
@@ -99,6 +112,9 @@ type ExtensionUpgrade struct {
 	Detail           string                     `json:"detail,omitempty"`
 	// SkippedBy is "user" for a skipped version the user rolled back from (absent: it did not come up).
 	SkippedBy string `json:"skipped_by,omitempty"`
+	// MovedFrom is the market the plugin was installed from when that market no longer lists it and Market, the official
+	// market, does (movedToOfficial): the version always waits for the owner's confirmation.
+	MovedFrom string `json:"moved_from,omitempty"`
 }
 
 type extensionUpgrades struct {
@@ -235,7 +251,7 @@ func (u *extensionUpgrades) change(ctx context.Context, f func(s *extensionUpgra
 func (s extensionUpgradeSettings) clone() extensionUpgradeSettings {
 	s.Off = slices.Clone(s.Off)
 	s.Skipped, s.Notified, s.Last = maps.Clone(s.Skipped), maps.Clone(s.Notified), maps.Clone(s.Last)
-	s.SkippedBy = maps.Clone(s.SkippedBy)
+	s.SkippedBy, s.Blocked = maps.Clone(s.SkippedBy), maps.Clone(s.Blocked)
 	return s
 }
 
@@ -267,8 +283,9 @@ func (u *extensionUpgrades) forget(ctx context.Context, id string) {
 	_, skippedBy := u.settings.SkippedBy[id]
 	_, notified := u.settings.Notified[id]
 	_, last := u.settings.Last[id]
+	_, blocked := u.settings.Blocked[id]
 	u.mu.Unlock()
-	if !skipped && !skippedBy && !notified && !last {
+	if !skipped && !skippedBy && !notified && !last && !blocked {
 		return
 	}
 	if err := u.change(ctx, func(s *extensionUpgradeSettings) {
@@ -276,9 +293,45 @@ func (u *extensionUpgrades) forget(ctx context.Context, id string) {
 		delete(s.SkippedBy, id)
 		delete(s.Notified, id)
 		delete(s.Last, id)
+		delete(s.Blocked, id)
 	}); err != nil {
 		u.h.logf("plugin %s: forgetting its upgrades: %v", id, err)
 	}
+}
+
+// blockDetail localizes the stable block reason.
+func blockDetail(l i18n.Lang, reason string) string {
+	switch reason {
+	case blockedRestoreFailed:
+		return i18n.T(l, "hub-extension_autoupgrade.restore_failed")
+	case blockedStartupUnknown:
+		return i18n.T(l, "hub-extension_autoupgrade.startup_unknown")
+	default:
+		return i18n.T(l, "hub-extension_autoupgrade.rollback_failed")
+	}
+}
+
+// blockSlot persists a hard stop on automatic attempts for key. It keeps the
+// artifacts and diagnostic state in place; only an explicit owner action
+// clears it (manual retry/rollback).
+func (u *extensionUpgrades) blockSlot(ctx context.Context, key, reason, detail string) {
+	_ = u.change(ctx, func(s *extensionUpgradeSettings) {
+		if s.Blocked == nil {
+			s.Blocked = map[string]string{}
+		}
+		s.Blocked[key] = reason
+		n := ExtensionUpgradeNote{Kind: upgradeFailed, Detail: detail, At: time.Now()}
+		s.note(key, n)
+	})
+}
+
+// clearBlock drops a slot's hard stop once the owner explicitly retries or
+// rolls the slot back by hand.
+func (u *extensionUpgrades) clearBlock(ctx context.Context, key string) {
+	if u == nil {
+		return
+	}
+	_ = u.change(ctx, func(s *extensionUpgradeSettings) { delete(s.Blocked, key) })
 }
 
 // rolledBackByUser keeps version, which the user rolled back from by hand (the admin page, the extension API that
@@ -339,8 +392,20 @@ func (u *extensionUpgrades) readMarkets(ctx context.Context) {
 		} else {
 			delete(u.fails, v.ID)
 			for id := range u.failed { // a fresh index: what failed may be tried again
-				if p := h.extensions.reg.Get(id); p == nil || extension.FromMarket(p.Record.Origin) == v.ID {
+				p := h.extensions.reg.Get(id)
+				switch {
+				case p == nil:
 					delete(u.failed, id)
+				case extension.FromMarket(p.Record.Origin) == v.ID:
+					delete(u.failed, id)
+				case p.Record.Source == extension.SourceBuiltin:
+					// A SourceBuiltin row has no market origin; its first
+					// handoff resolves to the official market. Clear the marker
+					// when that market refreshes; eligibility is rechecked when
+					// the candidate is built.
+					if official, ok := h.builtinAutoHandoffMarket(); ok && official == v.ID {
+						delete(u.failed, id)
+					}
 				}
 			}
 		}
@@ -369,28 +434,55 @@ func (u *extensionUpgrades) candidate(p *extension.Extension) (up ExtensionUpgra
 }
 
 func (u *extensionUpgrades) candidateIn(p *extension.Extension, l i18n.Lang) (up ExtensionUpgrade, rec extension.MarketRecord, e *extension.MarketEntry, ok bool) {
-	mid := upgradesFrom(p)
-	if mid == "" {
+	mid, fromBuiltin, ok := u.h.upgradeMarketFor(p)
+	if !ok {
 		return up, rec, nil, false
 	}
+	movedFrom := ""
 	rec, e, err := u.h.marketEntry(mid, p.Record.ID)
-	if err != nil || p.Record.MarketKey != "" && !rec.HasTrustedSignature() {
+	if err != nil {
+		// Gone from its market because the official market carries it now: offered from there, for the owner to confirm.
+		var moved bool
+		if rec, e, moved = u.h.movedToOfficial(mid, p); !moved {
+			return up, rec, nil, false
+		}
+		movedFrom, mid = mid, rec.ID
+	}
+	if p.Record.MarketKey != "" && !rec.HasTrustedSignature() {
 		return up, rec, nil, false
 	}
 	m := e.Parsed
 	version, engineProblem := m.Version, e.EngineProblem(u.h.build.Number)
-	if !extension.NewerVersion(version, p.Record.Version) {
+	// The first SourceBuiltin -> official-market handoff does not order the
+	// host's built-in version against the package SemVer: a same-or-lower
+	// market release still replaces the compiled implementation. Version
+	// ordering applies again only after the row is a market installation.
+	newer := fromBuiltin
+	if !fromBuiltin {
+		newer = extension.NewerVersion(version, p.Record.Version)
+	}
+	if !newer {
 		// The active release is already installed. A later release can still explain how to get an update.
 		version, engineProblem = e.LatestIncompatible()
-		if engineProblem == nil || !extension.NewerVersion(version, p.Record.Version) {
+		if engineProblem == nil || (!fromBuiltin && !extension.NewerVersion(version, p.Record.Version)) {
 			return up, rec, nil, false
 		}
 	}
-	if m.ID != p.Record.ID && (e.Replaces != p.Record.ID || p.Record.Origin != "market:"+mid+"/"+p.Record.ID || u.h.extensions.reg.Get(m.ID) != nil) {
+	if m.ID != p.Record.ID {
+		// A rename is never automatic. The origin check applies to an existing
+		// market install; a SourceBuiltin first handoff has a builtin: origin.
+		marketOriginOK := p.Record.Source == extension.SourceBuiltin || p.Record.Origin == "market:"+mid+"/"+p.Record.ID
+		if e.Replaces != p.Record.ID || !marketOriginOK || u.h.extensions.reg.Get(m.ID) != nil {
+			return up, rec, nil, false
+		}
+	}
+	if fromBuiltin && !u.h.builtinAutoMarketUpgrade(rec, e) {
+		// Same contribution/runtime/grant compatibility the explicit catalog
+		// handoff requires; an incompatible offer is not an automatic candidate.
 		return up, rec, nil, false
 	}
 	id := p.Record.StorageKey()
-	up = ExtensionUpgrade{ID: p.Record.ID, Name: p.Manifest.Name, Market: mid, From: p.Record.Version, To: version}
+	up = ExtensionUpgrade{ID: p.Record.ID, Name: p.Manifest.Name, Market: mid, From: p.Record.Version, To: version, MovedFrom: movedFrom}
 	if m.ID != p.Record.ID {
 		up.RenameFrom, up.RenameTo = p.Record.ID, m.ID
 	}
@@ -417,6 +509,10 @@ func (u *extensionUpgrades) candidateIn(p *extension.Extension, l i18n.Lang) (up
 		up.State, up.Detail = upgradeIncompatible, i18n.T(l, "hub-extension_autoupgrade.no_package", i18n.Args{"platform": extension.Platform()})
 	case u.h.cantRunHere(m) != nil:
 		up.State, up.Detail = upgradeIncompatible, i18n.Localize(u.h.cantRunHere(m), l)
+	case s.Blocked[id] != "":
+		// A failed rollback commit or data restore left the slot unsafe:
+		// never try another unattended version until the owner acts.
+		up.State, up.Detail = upgradeFailed, blockDetail(l, s.Blocked[id])
 	case s.Skipped[id] == m.Version:
 		up.State, up.Detail = upgradeSkipped, i18n.T(l, "hub-extension_autoupgrade.skipped")
 		if s.SkippedBy[id] == skippedByUser {
@@ -428,6 +524,10 @@ func (u *extensionUpgrades) candidateIn(p *extension.Extension, l i18n.Lang) (up
 		up.State = upgradeOff
 	case up.RenameFrom != "":
 		up.State, up.Detail = upgradeNeedsConsent, i18n.T(l, "extension-identity.confirmation", i18n.Args{"from": up.RenameFrom, "to": up.RenameTo})
+	case up.MovedFrom != "" && s.autoOff(id):
+		up.State, up.Detail = upgradeOff, i18n.T(l, "hub-extension_autoupgrade.moved_to_official")
+	case up.MovedFrom != "":
+		up.State, up.Detail = upgradeNeedsConsent, i18n.T(l, "hub-extension_autoupgrade.moved_to_official")
 	case extension.AutoUpgradeNeedsConsent(p, m):
 		up.State, up.AddedPermissions = upgradeNeedsConsent, extension.AddedWith(l, p.Full, m, saved)
 	case bundleConsent:
@@ -507,6 +607,9 @@ func upgradeConsentText(l i18n.Lang, up ExtensionUpgrade) string {
 	if up.RenameFrom != "" {
 		return i18n.T(l, "extension-identity.confirmation", i18n.Args{"from": up.RenameFrom, "to": up.RenameTo})
 	}
+	if up.MovedFrom != "" {
+		return i18n.T(l, "hub-extension_autoupgrade.moved_to_official")
+	}
 	if up.Detail != "" {
 		return i18n.T(l, "hub-extension_autoupgrade.bundle_confirmation")
 	}
@@ -538,9 +641,9 @@ func morePermissionsText(l i18n.Lang, added []extension.PermissionLine) string {
 
 // install upgrades p to up.To from its market (watchUpgrade then says whether it came up: watched).
 func (u *extensionUpgrades) install(ctx context.Context, p *extension.Extension, rec extension.MarketRecord, e *extension.MarketEntry, up ExtensionUpgrade) {
-	if e.Parsed.ID != p.Record.ID || up.RenameFrom != "" {
+	if e.Parsed.ID != p.Record.ID || up.RenameFrom != "" || up.MovedFrom != "" {
 		return
-	} // Identity changes never install automatically.
+	} // Identity changes and moves to another market never install automatically.
 	h, reg, id := u.h, u.h.extensions.reg, p.Record.ID
 	key := p.Record.StorageKey()
 	op := h.startOp(opUpgrade, id, extensionUpgradeActor, h.contextLang(ctx), true) // the apps see it go (#3277)
@@ -571,10 +674,16 @@ func (u *extensionUpgrades) install(ctx context.Context, p *extension.Extension,
 		u.inflight[key] = up.To
 		u.mu.Unlock()
 		h.opPreviewed(op, pv, nil)
-		h.installing(op, pv, "")
+		h.installing(op, pv, pv.Digest)
 		h.opStep(op, extension.StepConsent, extension.StepSkipped) // nothing more than was granted: nobody is asked
 		var np *extension.Extension
-		if np, err = reg.UpgradePlan(ctx, id, pv.ID, "", nil, extensionUpgradeActor); err != nil {
+		// The digest binds the commit to the exact verified preview; the
+		// registry rechecks identity, enablement and grants under the lock.
+		plan := reg.UpgradePlan
+		if p.Record.Source == extension.SourceBuiltin {
+			plan = reg.AutoUpgradePlan
+		}
+		if np, err = plan(ctx, id, pv.ID, pv.Digest, nil, extensionUpgradeActor); err != nil {
 			// A refused plan keeps its preview for a retry, but nobody retries this one: the next try waits for a
 			// fresh index and previews again, so its staged package is dropped now instead of waiting to expire.
 			reg.Discard(pv.ID)
@@ -605,9 +714,10 @@ func (u *extensionUpgrades) install(ctx context.Context, p *extension.Extension,
 	h.broadcastExtension("upgrade", id, map[string]any{"note": n})
 }
 
-// watched is how an upgrade of plugin id from one version to another ended: rolled back (that version is skipped from
-// now on, whoever upgraded it), or up (told when the hub upgraded it).
-func (u *extensionUpgrades) watched(ctx context.Context, id, from, to string, rolledBack bool, why string) {
+// watched is how an upgrade of plugin id from one version to another ended.
+// The verdict keeps a failed rollback commit or data restore from being
+// recorded as a successful upgrade and pauses automatic attempts on the slot.
+func (u *extensionUpgrades) watched(ctx context.Context, id, from, to string, verdict int, why string) {
 	if u == nil {
 		return
 	}
@@ -623,7 +733,8 @@ func (u *extensionUpgrades) watched(ctx context.Context, id, from, to string, ro
 	if cur != nil {
 		name = cur.Manifest.Name
 	}
-	if rolledBack {
+	switch verdict {
+	case watchRolledBack:
 		n := ExtensionUpgradeNote{Kind: "rolled_back", From: from, To: to, Detail: why, At: time.Now()}
 		_ = u.change(ctx, func(s *extensionUpgradeSettings) {
 			if s.Skipped == nil {
@@ -631,20 +742,62 @@ func (u *extensionUpgrades) watched(ctx context.Context, id, from, to string, ro
 			}
 			s.Skipped[key] = to
 			delete(s.SkippedBy, key) // this one did not come up
+			delete(s.Blocked, key)   // a clean rollback leaves the slot eligible for a newer release
 			s.note(key, n)
 		})
 		u.tell(id, n, "rolled_back", func(i18n.Lang) i18n.Args { return i18n.Args{"name": name, "version": to, "from": from} })
+		return
+	case watchRestoreFailed:
+		// The package rollback committed but the snapshot restore failed: the
+		// old program runs on the new version's data. Preserve artifacts and
+		// block further automatic attempts until the owner repairs the slot.
+		n := ExtensionUpgradeNote{Kind: upgradeFailed, From: from, To: to, Detail: why, At: time.Now()}
+		u.blockSlot(ctx, key, blockedRestoreFailed, why)
+		_ = u.change(ctx, func(s *extensionUpgradeSettings) { s.note(key, n) })
+		u.tell(id, n, "rolled_back", func(i18n.Lang) i18n.Args { return i18n.Args{"name": name, "version": to, "from": from} })
+		return
+	case watchRollbackFailed:
+		// The rollback commit failed: the row may still be the new version.
+		// Do not claim success; preserve diagnostics and stop auto attempts.
+		n := ExtensionUpgradeNote{Kind: upgradeFailed, From: from, To: to, Detail: why, At: time.Now()}
+		u.blockSlot(ctx, key, blockedRollbackFailed, why)
+		_ = u.change(ctx, func(s *extensionUpgradeSettings) { s.note(key, n) })
+		u.tell(id, n, "rolled_back", func(i18n.Lang) i18n.Args { return i18n.Args{"name": name, "version": to, "from": from} })
+		return
+	case watchUncertain:
+		// The new version never confirmed and no rollback happened. Record the
+		// honest failure and retry after a fresh market read; do not mark the
+		// version skipped (it may be a lazy process nobody held).
+		n := ExtensionUpgradeNote{Kind: upgradeFailed, From: from, To: to, Detail: why, At: time.Now()}
+		u.mu.Lock()
+		if u.failed == nil {
+			u.failed = map[string]string{}
+		}
+		u.failed[key] = to
+		u.mu.Unlock()
+		_ = u.change(ctx, func(s *extensionUpgradeSettings) { s.note(key, n) })
+		return
+	case watchSuperseded:
 		return
 	}
 	if cur == nil || cur.Record.Version != to {
 		return // superseded by a newer upgrade, manual rollback, or uninstall
 	}
 	if !auto {
-		_ = u.change(ctx, func(s *extensionUpgradeSettings) { delete(s.Last, key) })
+		// A manual owner retry that the watch confirmed also resumes the slot:
+		// an earlier rollback/restore failure's Blocked marker must not survive
+		// a successful retry and keep suppressing later automatic upgrades.
+		_ = u.change(ctx, func(s *extensionUpgradeSettings) {
+			delete(s.Last, key)
+			delete(s.Blocked, key)
+		})
 		return
 	}
 	n := ExtensionUpgradeNote{Kind: "upgraded", From: from, To: to, At: time.Now()}
-	_ = u.change(ctx, func(s *extensionUpgradeSettings) { s.note(key, n) })
+	_ = u.change(ctx, func(s *extensionUpgradeSettings) {
+		s.note(key, n)
+		delete(s.Blocked, key) // a confirmed upgrade clears an earlier slot block
+	})
 	u.tell(id, n, "upgraded", func(i18n.Lang) i18n.Args { return i18n.Args{"name": name, "version": to} })
 }
 
@@ -672,7 +825,18 @@ func (u *extensionUpgrades) storageKey(id string) string {
 	return id
 }
 
-// auto says whether plugin id upgrades itself (both switches on).
+// isInflight reports whether the hub's automatic loop installed version v of
+// key and has not yet recorded its watch verdict.
+func (u *extensionUpgrades) isInflight(key, v string) bool {
+	if u == nil {
+		return false
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.inflight[key] == v
+}
+
+// isInflight reports whether the hub's automatic loop installed version v of
 func (u *extensionUpgrades) auto(id string) (global, own bool) {
 	id = u.storageKey(id)
 	u.mu.Lock()
@@ -682,10 +846,14 @@ func (u *extensionUpgrades) auto(id string) (global, own bool) {
 
 // decorate adds to a market plugin's view its switch (and why it is paused), its newer version and what happened last.
 func (u *extensionUpgrades) decorate(ctx context.Context, v *ExtensionView, p *extension.Extension) {
-	if u == nil || upgradesFrom(p) == "" {
+	if u == nil {
 		return
 	}
-	v.Market = upgradesFrom(p)
+	mid, _, ok := u.h.upgradeMarketFor(p)
+	if !ok {
+		return
+	}
+	v.Market = mid
 	if !p.Record.Enabled {
 		v.AutoUpgradePaused = autoUpgradePausedDisabled
 	}
@@ -693,7 +861,7 @@ func (u *extensionUpgrades) decorate(ctx context.Context, v *ExtensionView, p *e
 	if u.h.marketsLoad(ctx) == nil {
 		ms := u.h.marketsState()
 		ms.mu.Lock()
-		if ms.byID[upgradesFrom(p)] == nil {
+		if ms.byID[mid] == nil {
 			v.AutoUpgradePaused = autoUpgradePausedMarketRemoved
 		}
 		ms.mu.Unlock()
@@ -808,7 +976,7 @@ func (h *Manager) upgradeRoutes(api *http.ServeMux) {
 			writeErrCode(w, http.StatusNotFound, "not_found", errors.New("no such plugin"))
 			return
 		}
-		if upgradesFrom(p) == "" {
+		if _, _, ok := h.upgradeMarketFor(p); !ok {
 			writeErrCode(w, http.StatusBadRequest, "not_from_market", i18n.Err("hub-extension_autoupgrade.not_from_market"))
 			return
 		}

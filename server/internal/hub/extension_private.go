@@ -8,8 +8,8 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/extterminal/extsocket"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionlist"
@@ -93,19 +93,9 @@ func (h *Hub) withoutSpaceSessions(r *http.Request, list []proto.Session) []prot
 	return list
 }
 
-// hiddenFromExtensions: an extension's token is not shown card ix: a private one (a Just me turn's), one of a space
-// (its directory or its conversation's), or one whose space cannot be told (no directory, a conversation the hub
-// does not list).
+// hiddenFromExtensions: an extension's token is not shown card ix (extsocket.HiddenFromExtensions).
 func (h *Hub) hiddenFromExtensions(ix proto.Interaction) bool {
-	if ix.Private || identity.InSpace(ix.Cwd) {
-		return true
-	}
-	if m := h.localMachine(ix.MachineID); m != nil {
-		if s, ok := m.session(ix.SessionID); ok {
-			return spaceSession(&s)
-		}
-	}
-	return ix.Cwd == ""
+	return extsocket.HiddenFromExtensions(ix, h.extensionSessionSpace)
 }
 
 // pendingCardHiddenFromExtensions says whether pending card id is one an extension's token may not act on (resolve,
@@ -124,34 +114,31 @@ func (h *Hub) pendingCardHiddenFromExtensions(id string) (proto.Interaction, boo
 	return ix, h.actionCardHiddenFromExtensions(ix)
 }
 
-// actionCardHiddenFromExtensions is the definitive "an extension must not act on this card" rule, with no
-// cannot-tell branch: a private card, a card whose directory is in a space, or one whose listed session is a space's
-// conversation.
+// actionCardHiddenFromExtensions is the definitive "an extension must not act on this card" rule (extsocket.ActionCardHidden).
 func (h *Hub) actionCardHiddenFromExtensions(ix proto.Interaction) bool {
-	if ix.Private || identity.InSpace(ix.Cwd) {
-		return true
-	}
-	if m := h.localMachine(ix.MachineID); m != nil {
-		if s, ok := m.session(ix.SessionID); ok {
-			return spaceSession(&s)
-		}
-	}
-	return false
+	return extsocket.ActionCardHidden(ix, h.extensionSessionSpace)
 }
 
-// sessionHiddenFromExtensions: the extensions are not told of session sid of computer machine (agent.finished): one of
-// a space, or one the hub does not list, whose space cannot be told. A push about no session is the manager's
-// own.
+// sessionHiddenFromExtensions: the extensions are not told of session sid of computer machine (extsocket.SessionHiddenFromExtensions).
 func (h *Hub) sessionHiddenFromExtensions(machine, sid string) bool {
-	if sid == "" {
-		return false
+	return extsocket.SessionHiddenFromExtensions(machine, sid, h.extensionSessionSpace)
+}
+
+// extensionSessionSpace reports whether machine lists conversation sid and whether it runs in a space.
+func (h *Hub) extensionSessionSpace(machine, sid string) (listed, inSpace bool) {
+	m := h.localMachine(machine)
+	if m == nil {
+		return false, false
 	}
-	if m := h.localMachine(machine); m != nil {
-		if s, ok := m.session(sid); ok {
-			return spaceSession(&s)
-		}
-	}
-	return true
+	s, ok := m.session(sid)
+	return ok, ok && spaceSession(&s)
+}
+
+// socketSubscribed reports whether the connection subscribes to conversation sid on machine.
+func (c *client) socketSubscribed(machine, sid string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.subs[[2]string{machine, sid}]
 }
 
 // extensionResume answers whether an extension's token may resume conversation id on computer m (POST

@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/herdr"
 	"github.com/nwverse/persona/server/internal/compat"
 )
 
@@ -37,14 +38,9 @@ const (
 )
 
 // agentMCPPolicy is one launch's exposure of third-party MCP configuration. nil on an older session means the
-// historical behavior (inherit), not persona-only.
-type agentMCPPolicy struct {
-	Mode    string   `json:"mode,omitempty"`
-	Servers []string `json:"servers,omitempty"`
-	// ConfigFile is the exact Claude global config (.claude.json) resolved for this launch. nil means the historical
-	// default (~/.claude.json); a pointer to "" means profile discovery failed and no user-level file is trusted.
-	ConfigFile *string `json:"config_file,omitempty"`
-}
+// historical behavior (inherit), not persona-only. The shape lives in the execution-domain core as herdr.MCPPolicy
+// (an alias to its unexported record); the node keeps this name so its policy file and helpers are unchanged.
+type agentMCPPolicy = herdr.MCPPolicy
 
 // agentMCPolicyFileConfig is the optional agent-mcp-policy.json in the Node directory. An absent file keeps the
 // secure default for newly started sessions; an explicit {"default":{"mode":"inherit"}} preserves the old behavior
@@ -63,18 +59,7 @@ type agentMCPWorkspaceRule struct {
 	Servers []string `json:"servers,omitempty"`
 }
 
-func cloneAgentMCPPolicy(p *agentMCPPolicy) *agentMCPPolicy {
-	if p == nil {
-		return nil
-	}
-	out := *p
-	out.Servers = append([]string(nil), p.Servers...)
-	if p.ConfigFile != nil {
-		value := *p.ConfigFile
-		out.ConfigFile = &value
-	}
-	return &out
-}
+func cloneAgentMCPPolicy(p *agentMCPPolicy) *agentMCPPolicy { return herdr.CloneMCPPolicy(p) }
 
 func normalizeAgentMCPPolicy(p *agentMCPPolicy) error {
 	if p.Mode == "" {

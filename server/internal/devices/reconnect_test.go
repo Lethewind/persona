@@ -18,6 +18,7 @@ func TestRequestedReconnectPreservesRealFailureBackoff(t *testing.T) {
 	pathRetry = time.Second
 	t.Cleanup(func() { pathRetry = oldRetry })
 	d := newTestDevices(t)
+	d.jitterFn = func(max time.Duration) time.Duration { return max }
 	n := &testNode{}
 	m := newMachine(d, MachineConfig{ID: "box", Name: "box", Kind: "ssh"})
 	p := cfgPath(m)

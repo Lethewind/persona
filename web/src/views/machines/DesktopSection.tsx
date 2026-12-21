@@ -1,5 +1,6 @@
-// "Desktop" on a Linux computer's page while the live screen (module screen-share) is on (#18142, docs/extensions/computer-use.md
-// "Linux desktops"; the iOS app's DesktopSection): what its node read of its VNC server, never signing in. VNC that answered
+// "Desktop" on a Linux or Windows computer's page while the live screen (module screen-share) is on
+// (docs/extensions/computer-use.md "Linux and Windows desktops"; the iOS app's DesktopSection): what its node read of
+// its VNC server, never signing in. VNC that answered
 // with a sign-in this page can do opens the live screen (/screen/<mid>) on the port it greeted on; otherwise the section
 // says how to set one up, or why the server's sign-in can't be used. Nothing offline or with the module off (desktopEntry).
 import { screenPath } from "../../lib/computer";

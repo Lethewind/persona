@@ -767,7 +767,7 @@ func TestMemoryDreamStylePrivacyVisibilitySensitivityAndOriginIsolation(t *testi
 		addWithOrigin(70, "server", "main", "Dear team, formal draft 1", "Casual edit 1")
 		addWithOrigin(71, "server", "main", "Dear team, formal draft 2", "SENSITIVE_MARKER casual edit 2")
 
-		checkedCtx := knowledge.WithKBWriteCheck(ctx, func(text string) error {
+		checkedCtx := kb.WithWriteCheck(ctx, func(text string) error {
 			if strings.Contains(text, "SENSITIVE_MARKER") {
 				return errors.New("sensitive blocked")
 			}

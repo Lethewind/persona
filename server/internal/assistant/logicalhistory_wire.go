@@ -30,7 +30,8 @@ func (s *Service) logicalHistory() *logicalhistory.Component {
 	if c := s.branches.Load(); c != nil {
 		return c
 	}
-	s.branches.CompareAndSwap(nil, logicalhistory.New(logicalHistoryHost{s, s, s}))
+	h := logicalHistoryHost{s, s, s}
+	s.branches.CompareAndSwap(nil, logicalhistory.New(h, h, logicalhistory.WithPendingInteractions(s.pendingInteractionsForSession), logicalhistory.WithOpenPlanIDs(s.openPlanIDsForSession)))
 	return s.branches.Load()
 }
 
@@ -101,9 +102,9 @@ func (h logicalHistoryHost) ListedSession(ctx context.Context, machine string, s
 	return h.s.historySession(ctx, machine, sid)
 }
 
-func (h logicalHistoryHost) LogicalChanged() { h.s.logicalChanged() }
+func (h logicalHistoryHost) LogicalChanged() { h.s.logicalHistory().LogicalChanged() }
 
-func (h logicalHistoryHost) LogicalConversation(ctx context.Context, st logicalConversationStore, machine string, session string) (*db.LogicalConversation, error) {
+func (h logicalHistoryHost) LogicalConversation(ctx context.Context, st logicalhistory.LogicalConversationStore, machine string, session string) (*db.LogicalConversation, error) {
 	return h.s.physicalLogicalConversation(ctx, st, machine, session)
 }
 
@@ -111,9 +112,11 @@ func (h logicalHistoryHost) LogicalRewind(ctx context.Context, machine string, c
 	return h.s.logicalCall(context.WithValue(ctx, logicalTransportKey{}, call), machine, call.Method, call.Params)
 }
 
-func (h logicalHistoryHost) MissingTranscript(err error) bool { return isMissingTranscriptErr(err) }
+func (h logicalHistoryHost) MissingTranscript(err error) bool {
+	return logicalhistory.IsMissingTranscriptErr(err)
+}
 
-func (h logicalHistoryHost) PhysicalDevices() Devices { return h.s.physicalDevices() }
+func (h logicalHistoryHost) PhysicalDevices() Devices { return h.s.logicalHistory().PhysicalDevices() }
 
 func (h logicalHistoryHost) PresentFeed(ctx context.Context, items []FeedItem) {
 	for i, item := range items {
@@ -144,7 +147,7 @@ func (h logicalHistoryHost) Supervises(ctx context.Context, id string) bool {
 }
 
 func (h logicalHistoryHost) UnwrittenSegmentReadable(ctx context.Context, c *db.LogicalConversation, seg logwire.Segment) bool {
-	return h.s.isUnwrittenSegmentReadable(ctx, c, seg)
+	return h.s.logicalHistory().IsUnwrittenSegmentReadable(ctx, c, seg)
 }
 
 // Forwarders for the files the move leaves unchanged that still use logical history's old root names; they are the
@@ -160,7 +163,7 @@ func visibleSegments(c *db.LogicalConversation) []logwire.Segment {
 func (s *Service) physicalHistoryCall(ctx context.Context, machine, method string, p any, out any) error {
 	return s.logicalHistory().PhysicalCall(ctx, machine, method, p, out)
 }
-func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversationStore, c *db.LogicalConversation, p historyParams) (historyPage, error) {
+func (s *Service) logicalHistoryPage(ctx context.Context, st logicalhistory.LogicalConversationStore, c *db.LogicalConversation, p historyParams) (historyPage, error) {
 	return s.logicalHistory().Page(ctx, st, c, p)
 }
 func (s *Service) logicalFullItem(ctx context.Context, c *db.LogicalConversation, method string, p historyParams) (json.RawMessage, error) {

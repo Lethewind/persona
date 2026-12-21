@@ -26,11 +26,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
-import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import persona.spacepro.R
 import persona.spacepro.remote.ScreenKeysyms
 import persona.spacepro.remote.ScreenPhase
@@ -69,13 +67,6 @@ object SpatialRemoteScreenErgonomics {
     fun isLiveInputActive(target: RemoteScreenTarget): Boolean =
         inputState(target) == RemoteScreenInputState.LiveActive
 }
-
-private fun SpatialPalette.ergonomicsStrongAccentFill(): Color =
-    if (isDark) Color(0xFF0A54B8) else Color(0xFF0056B8)
-
-@Composable
-private fun Modifier.ergonomicsHover(palette: SpatialPalette, radius: Dp = SpatialTokens.PillRadius): Modifier =
-    this.spatialControlFocus(radius).then(if (palette.isDark) Modifier else Modifier.spatialHoverEffect())
 
 /**
  * Standalone relaxed ergonomics bar for `RemoteScreenWindow`:
@@ -148,14 +139,14 @@ fun RemoteScreenErgonomicsStrip(
             ) {
                 SpatialRemoteScreenErgonomics.ZOOM_PRESETS.forEach { preset ->
                     val selected = SpatialRemoteScreenErgonomics.isNearPreset(zoom, preset)
-                    val fill = if (selected) palette.ergonomicsStrongAccentFill() else palette.controlFill
-                    val ink = if (selected) Color.White else palette.primaryInk
+                    val fill = if (selected) palette.accentFill else palette.controlFill
+                    val ink = if (selected) palette.onAccent else palette.primaryInk
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(SpatialTokens.PillRadius))
                             .background(fill)
                             .spatialCompactHitTarget()
-                            .ergonomicsHover(palette)
+                            .spatialAdaptiveHover(SpatialTokens.PillRadius)
                             .selectable(
                                 selected = selected,
                                 role = Role.RadioButton,
@@ -177,9 +168,9 @@ fun RemoteScreenErgonomicsStrip(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(SpatialTokens.PillRadius))
-                    .background(if (showShortcuts) palette.ergonomicsStrongAccentFill() else palette.controlFill)
+                    .background(if (showShortcuts) palette.accentFill else palette.controlFill)
                     .spatialCompactHitTarget()
-                    .ergonomicsHover(palette)
+                    .spatialAdaptiveHover(SpatialTokens.PillRadius)
                     .toggleable(
                         value = showShortcuts,
                         role = Role.Checkbox,
@@ -191,7 +182,7 @@ fun RemoteScreenErgonomicsStrip(
                 Text(
                     text = stringResource(R.string.spacepro_remote_ergo_shortcuts_toggle, modifierBadge),
                     style = spatialMetaStyle(),
-                    color = if (showShortcuts) Color.White else palette.primaryInk,
+                    color = if (showShortcuts) palette.onAccent else palette.primaryInk,
                     maxLines = 1,
                 )
             }

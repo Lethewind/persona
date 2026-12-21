@@ -590,6 +590,30 @@ func ValidateA2ALaunchParams(callerSession, targetMachine, targetSession, contex
 	return proto.ExpandHome(rawCWD, machineHome), strings.TrimSpace(rawPermissionMode), nil
 }
 
+// A2AAliasTarget returns the currently listed id for a session reference. A direct listing returns
+// session without calling rows. A unique alias owner supplies the current id; no match or two
+// claimants return the original session unchanged.
+func A2AAliasTarget(session string, listed bool, rows func() []proto.Session) string {
+	if listed {
+		return session
+	}
+	found := ""
+	ambiguous := false
+	for _, row := range rows() {
+		if row.SessionID == session {
+			return session
+		}
+		if slices.Contains(row.Aliases(), session) {
+			ambiguous = ambiguous || found != "" && found != row.SessionID
+			found = row.SessionID
+		}
+	}
+	if ambiguous || found == "" {
+		return session
+	}
+	return found
+}
+
 // ParseA2AListParams validates ListTasks paging and status filter parameters.
 func ParseA2AListParams(pageSize int, pageToken, status string, errInvalid error) (int, string, error) {
 	limit := pageSize

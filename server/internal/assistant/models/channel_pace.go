@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/channelpace"
 	"github.com/nwverse/persona/server/internal/assistant/devicelist"
+	"github.com/nwverse/persona/server/internal/assistant/models/pace"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -192,7 +192,7 @@ func (c *Component) AcquireWorkerWake(
 	cfg assistantwire.TriageConfig,
 	now time.Time,
 ) assistantwire.ChannelPaceDecision {
-	if !isTransientRateLimit && !channelpace.DispatchPacingEnabled(cfg.Channel429) {
+	if !isTransientRateLimit && !pace.DispatchPacingEnabled(cfg.Channel429) {
 		return assistantwire.ChannelPaceDecision{
 			Action: assistantwire.ChannelPaceAdmit,
 			State:  assistantwire.ChannelPaceNormal,
@@ -241,7 +241,7 @@ func (c *Component) StartRetryWait(
 		}
 		return delay
 	}
-	if channelpace.DispatchPacingEnabled(cfg.Channel429) {
+	if pace.DispatchPacingEnabled(cfg.Channel429) {
 		dec := c.ratePace.Acquire(key, cfg.Channel429, now)
 		if dec.Action == assistantwire.ChannelPaceDefer && dec.RetryAt.After(now) {
 			if wait := dec.RetryAt.Sub(now); wait > delay {

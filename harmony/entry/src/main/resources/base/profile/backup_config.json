@@ -1,3 +1,16 @@
 {
-  "allowToBackupRestore": true
+  "allowToBackupRestore": true,
+  "excludes": [
+    "/data/storage/el2/database/*",
+    "/data/storage/el2/base/haps/entry/cache/*",
+    "/data/storage/el2/base/haps/entry/temp/*",
+    "/data/storage/el2/base/haps/entry/files/attachments/*",
+    "/data/storage/el2/base/haps/entry/files/recordings/*",
+    "/data/storage/el2/base/haps/entry/files/share_handoff/*",
+    "/data/storage/el2/base/haps/entry/files/share_ext/*",
+    "/data/storage/el2/base/haps/entry/preferences/persona_health_kit_sync*",
+    "/data/storage/el2/base/haps/entry/preferences/persona_widget_store*",
+    "/data/storage/el2/base/haps/entry/preferences/persona.device-features*",
+    "/data/storage/el2/base/haps/entry/preferences/persona_clipboard_offer*"
+  ]
 }

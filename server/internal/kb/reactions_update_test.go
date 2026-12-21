@@ -2,7 +2,9 @@ package kb
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -360,5 +362,475 @@ func TestInitialIngestStructuredReactionsAndFallbackFormatting(t *testing.T) {
 	})
 	if small != "[Reactions] Alice Smith: OK; Bob: OK" {
 		t.Fatalf("small fallback = %q", small)
+	}
+
+	// Operatorless owner reaction emits an explicit (mine) marker.
+	mineOnly := formatFallbackReactionsLine([]history.SourceReaction{
+		{Key: "THUMBSUP", Count: 1, Mine: true},
+	})
+	if mineOnly != "[Reactions] THUMBSUP (mine)" {
+		t.Fatalf("mine-only fallback = %q", mineOnly)
+	}
+
+	// Truncated non-empty operator group with Mine=true preserves the mine marker.
+	mineTruncated := formatFallbackReactionsLine([]history.SourceReaction{
+		{
+			Key: "THUMBSUP", Count: 12, Mine: true,
+			Operators: []history.ReactionOperator{
+				{UserID: "u1", UserName: "Alice"},
+				{UserID: "u2", UserName: "Bob"},
+				{UserID: "u3", UserName: "Carol"},
+				{UserID: "u4", UserName: "Dave"},
+			},
+		},
+	})
+	if mineTruncated != "[Reactions] THUMBSUP ×12 (mine; Alice, Bob, Carol +9)" {
+		t.Fatalf("mine-truncated fallback = %q", mineTruncated)
+	}
+}
+
+func TestOwnerReactionReferencesInChatSelectionAndIndex(t *testing.T) {
+	e := testEngine(t, nil)
+	st := e.Store
+	dir := st.Dir
+	st.zone = time.UTC
+	e.Selection = func() *Selection { sel := Defaults(); return &sel }
+
+	src := &bytesDownloadSource{named: "lark"}
+	mutedGroup := SourceChat{ID: "g-muted", Name: "Research Group", Kind: "group", Muted: true}
+	now := time.Now().UTC().Truncate(time.Minute)
+	day := now.Format("2006-01-02")
+
+	// 1. In a muted group where third-party chatter is normally dropped, an owner-reacted message is
+	//    archived directly into the chat's normal day file and recorded in Chat.ReactionRefs.
+	n, err := e.Ingest(context.Background(), src, mutedGroup, []SourceMessage{
+		{
+			ID:         "m-noise",
+			SenderID:   "u-bob",
+			SenderName: "Bob",
+			Type:       "TEXT",
+			Text:       "Unrelated chatter",
+			At:         now.Add(-2 * time.Minute),
+		},
+		{
+			ID:         "m-marked",
+			SenderID:   "u-alice",
+			SenderName: "Alice",
+			Type:       "TEXT",
+			Text:       "Key protocol design note",
+			At:         now.Add(-time.Minute),
+			Reactions:  []history.SourceReaction{{Key: "THUMBSUP", Count: 1, Mine: true}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("initial ingest: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("archived count = %d, want 1 (only owner-reacted message)", n)
+	}
+	chatID := ChatID("lark", "g-muted")
+	dayBytes, err := os.ReadFile(filepath.Join(dir, KindChat, chatID, "messages", day+".md"))
+	if err != nil {
+		t.Fatalf("read day file: %v", err)
+	}
+	dayText := string(dayBytes)
+	if strings.Contains(dayText, "Unrelated chatter") {
+		t.Fatalf("unreacted third-party message should be skipped in muted group:\n%s", dayText)
+	}
+	if !strings.Contains(dayText, "Alice: Key protocol design note\n  [Reactions] THUMBSUP (mine)\n") {
+		t.Fatalf("expected archived owner-reacted message with (mine) line, got:\n%s", dayText)
+	}
+	ch, ok := st.Chat(chatID)
+	if !ok || len(ch.ReactionRefs) != 1 {
+		t.Fatalf("chat reaction_refs = %+v (ok=%v), want 1 entry", ch, ok)
+	}
+	ref := ch.ReactionRefs[0]
+	if ref.MessageID != "m-marked" || ref.Sender != "Alice" || ref.Snippet != "Key protocol design note" || len(ref.Reactions) != 1 || ref.Reactions[0] != "THUMBSUP" {
+		t.Fatalf("unexpected ReactionRef: %+v", ref)
+	}
+
+	// 2. WriteIndex emits a ## References section linking directly to the normal chat day file, verified by VerifyIndex.
+	changed, err := e.WriteIndex()
+	if err != nil || !changed {
+		t.Fatalf("WriteIndex = (%v, %v), want (true, nil)", changed, err)
+	}
+	idxRaw, err := os.ReadFile(filepath.Join(dir, IndexFile))
+	if err != nil {
+		t.Fatalf("read INDEX.md: %v", err)
+	}
+	idxText := string(idxRaw)
+	wantLink := fmt.Sprintf("(chats/%s/messages/%s.md)", chatID, day)
+	if !strings.Contains(idxText, "## References\n") || !strings.Contains(idxText, wantLink) || !strings.Contains(idxText, "THUMBSUP · Alice: Key protocol design note") {
+		t.Fatalf("INDEX.md missing References entry:\n%s", idxText)
+	}
+	if dead, err := e.VerifyIndex(); err != nil || len(dead) != 0 {
+		t.Fatalf("VerifyIndex = (%v, %v), want empty", dead, err)
+	}
+
+	// 3. Updating reactions in place (adding a second owner reaction, even with empty Text) updates the ref
+	//    while preserving the archived snippet, and refreshes INDEX.md automatically.
+	if _, err := e.Ingest(context.Background(), src, mutedGroup, []SourceMessage{
+		{
+			ID:               "m-marked",
+			At:               now.Add(-time.Minute),
+			ReactionsUpdated: true,
+			Reactions: []history.SourceReaction{
+				{Key: "THUMBSUP", Count: 1, Mine: true},
+				{Key: "FIRE", Count: 1, Mine: true},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("update reaction ref: %v", err)
+	}
+	ch, _ = st.Chat(chatID)
+	if len(ch.ReactionRefs) != 1 || len(ch.ReactionRefs[0].Reactions) != 2 || ch.ReactionRefs[0].Snippet != "Key protocol design note" {
+		t.Fatalf("updated ReactionRefs = %+v", ch.ReactionRefs)
+	}
+	idxRaw, _ = os.ReadFile(filepath.Join(dir, IndexFile))
+	if !strings.Contains(string(idxRaw), "THUMBSUP, FIRE") {
+		t.Fatalf("INDEX.md was not refreshed with updated reaction keys:\n%s", string(idxRaw))
+	}
+
+	// 4. Replaying the exact same reaction state is strictly idempotent (zero pending bump).
+	pendingBefore := ch.Pending
+	if _, err := e.Ingest(context.Background(), src, mutedGroup, []SourceMessage{
+		{
+			ID:               "m-marked",
+			At:               now.Add(-time.Minute),
+			ReactionsUpdated: true,
+			Reactions: []history.SourceReaction{
+				{Key: "THUMBSUP", Count: 1, Mine: true},
+				{Key: "FIRE", Count: 1, Mine: true},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("idempotent replay: %v", err)
+	}
+	ch, _ = st.Chat(chatID)
+	if ch.Pending != pendingBefore {
+		t.Fatalf("idempotent replay bumped pending %d -> %d", pendingBefore, ch.Pending)
+	}
+
+	// 5. Removing owner's reaction (while keeping someone else's) removes the ref from Chat.ReactionRefs and INDEX.md.
+	if _, err := e.Ingest(context.Background(), src, mutedGroup, []SourceMessage{
+		{
+			ID:               "m-marked",
+			At:               now.Add(-time.Minute),
+			ReactionsUpdated: true,
+			Reactions: []history.SourceReaction{
+				{Key: "THUMBSUP", Count: 1, Mine: false, Operators: []history.ReactionOperator{{UserID: "u-bob", UserName: "Bob"}}},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("remove owner reaction: %v", err)
+	}
+	ch, _ = st.Chat(chatID)
+	if len(ch.ReactionRefs) != 0 {
+		t.Fatalf("expected ReactionRefs cleared after owner removed reaction, got %+v", ch.ReactionRefs)
+	}
+	idxRaw, _ = os.ReadFile(filepath.Join(dir, IndexFile))
+	if strings.Contains(string(idxRaw), "## References") {
+		t.Fatalf("INDEX.md should omit ## References when none remain:\n%s", string(idxRaw))
+	}
+
+	// 6. Late owner reaction on a message previously skipped into mineWindow (m-noise) recovers the staged body,
+	//    archives it chronologically, escapes Markdown links in INDEX.md, and passes VerifyIndex.
+	if _, err := e.Ingest(context.Background(), src, mutedGroup, []SourceMessage{
+		{
+			ID:         "m-link",
+			SenderID:   "u-carol",
+			SenderName: "Carol",
+			Type:       "TEXT",
+			Text:       "Read [secret](../outside.md) and [pic](attachments/missing.png)",
+			At:         now.Add(-3 * time.Minute),
+		},
+	}); err != nil {
+		t.Fatalf("stage m-link in mineWindow: %v", err)
+	}
+	nLate, err := e.Ingest(context.Background(), src, mutedGroup, []SourceMessage{
+		{
+			ID:               "m-link",
+			At:               now.Add(-3 * time.Minute),
+			ReactionsUpdated: true,
+			Reactions:        []history.SourceReaction{{Key: "STAR", Count: 1, Mine: true}},
+		},
+	})
+	if err != nil || nLate != 1 {
+		t.Fatalf("late reaction on staged window msg = (%d, %v), want (1, nil)", nLate, err)
+	}
+	if dead, err := e.VerifyIndex(); err != nil || len(dead) != 0 {
+		t.Fatalf("VerifyIndex with Markdown link in reacted snippet = (%v, %v), want empty", dead, err)
+	}
+	if searchable(IndexFile) {
+		t.Fatalf("searchable(%q) = true, want false to prevent sensitive chat leaks", IndexFile)
+	}
+
+	// 7. cloneChat deep-clones ReactionRefs and nested Reactions slices.
+	chA, _ := st.Chat(chatID)
+	chA.ReactionRefs[0].Reactions[0] = "MUTATED"
+	chB, _ := st.Chat(chatID)
+	if chB.ReactionRefs[0].Reactions[0] != "STAR" {
+		t.Fatalf("cloneChat leaked ReactionRefs mutation into cache: %+v", chB.ReactionRefs)
+	}
+
+	// 8. Replacing owner's reaction with someone else's snapshot (even with ReactionsUpdated=false) clears the ref.
+	if _, err := e.Ingest(context.Background(), src, mutedGroup, []SourceMessage{
+		{
+			ID:        "m-link",
+			At:        now.Add(-3 * time.Minute),
+			Reactions: []history.SourceReaction{{Key: "STAR", Count: 1, Mine: false, Operators: []history.ReactionOperator{{UserID: "u-bob", UserName: "Bob"}}}},
+		},
+	}); err != nil {
+		t.Fatalf("replace snapshot without ReactionsUpdated: %v", err)
+	}
+	chB, _ = st.Chat(chatID)
+	if len(chB.ReactionRefs) != 0 {
+		t.Fatalf("expected ref removed on replacement snapshot, got %+v", chB.ReactionRefs)
+	}
+
+	// 9. Prune drops expired ReactionRefs from meta.json & INDEX.md, and ForgetSource refreshes chat-only INDEX.md.
+	if _, err := e.Ingest(context.Background(), src, mutedGroup, []SourceMessage{
+		{
+			ID:               "m-link",
+			At:               now.Add(-3 * time.Minute),
+			ReactionsUpdated: true,
+			Reactions:        []history.SourceReaction{{Key: "THUMBSUP", Count: 1, Mine: true}},
+		},
+	}); err != nil {
+		t.Fatalf("re-mark m-link: %v", err)
+	}
+	if removed := st.Prune(now.AddDate(0, 0, 10), 1, 1); removed == 0 {
+		t.Fatalf("expected Prune to remove expired day")
+	}
+	chPruned, _ := st.Chat(chatID)
+	if len(chPruned.ReactionRefs) != 0 {
+		t.Fatalf("expected ReactionRefs pruned with expired day, got %+v", chPruned.ReactionRefs)
+	}
+	if dead, err := e.VerifyIndex(); err != nil || len(dead) != 0 {
+		t.Fatalf("VerifyIndex after Prune = (%v, %v), want empty", dead, err)
+	}
+
+	// Re-add a fresh reacted message and forget the chat-only source: INDEX.md must drop it with zero dead links.
+	if _, err := e.Ingest(context.Background(), src, mutedGroup, []SourceMessage{
+		{
+			ID:         "m-forget",
+			SenderID:   "u-alice",
+			SenderName: "Alice",
+			Type:       "TEXT",
+			Text:       "To be forgotten",
+			At:         now,
+			Reactions:  []history.SourceReaction{{Key: "THUMBSUP", Count: 1, Mine: true}},
+		},
+	}); err != nil {
+		t.Fatalf("ingest m-forget: %v", err)
+	}
+	if _, err := e.ForgetSourceWithIndex("lark", nil, nil); err != nil {
+		t.Fatalf("ForgetSourceWithIndex: %v", err)
+	}
+	idxRaw, _ = os.ReadFile(filepath.Join(dir, IndexFile))
+	if strings.Contains(string(idxRaw), "To be forgotten") || strings.Contains(string(idxRaw), "## References") {
+		t.Fatalf("INDEX.md retained forgotten chat ref:\n%s", string(idxRaw))
+	}
+	if dead, err := e.VerifyIndex(); err != nil || len(dead) != 0 {
+		t.Fatalf("VerifyIndex after ForgetSource = (%v, %v), want empty", dead, err)
+	}
+}
+
+func TestReactionsUpdatedUnseenDoesNotBackfillOthersOrPerturbMineWindow(t *testing.T) {
+	e := testEngine(t, nil)
+	s := e.Store
+	dir := s.Dir
+	s.zone = time.UTC
+	e.Selection = func() *Selection { sel := Defaults(); return &sel }
+	src := &bytesDownloadSource{named: "lark"}
+	sc := SourceChat{ID: "chat-unseen-rx", Name: "Team Room", Kind: "group", Muted: true}
+	now := time.Now().UTC().Truncate(time.Minute)
+
+	// Stage one ordinary unarchived message in mineWindow and archive one newer anchor so LastAt is set.
+	if _, err := e.Ingest(context.Background(), src, sc, []SourceMessage{
+		{ID: "m-staged", SenderID: "u-a", SenderName: "Alice", Type: "TEXT", Text: "Staged context", At: now.Add(-10 * time.Minute)},
+		{ID: "m-mention", SenderID: "u-b", SenderName: "Bob", Type: "TEXT", Text: "@owner ping", Mentioned: true, At: now.Add(-5 * time.Minute)},
+	}); err != nil {
+		t.Fatalf("seed ingest: %v", err)
+	}
+
+	// Someone else reacts to an older pre-bootstrap message (unseen, Mine: false): must NOT be archived.
+	if n, err := e.Ingest(context.Background(), src, sc, []SourceMessage{
+		{
+			ID:               "m-old-other",
+			SenderID:         "u-c",
+			SenderName:       "Carol",
+			Type:             "TEXT",
+			Text:             "Old historical message",
+			At:               now.Add(-24 * time.Hour),
+			ReactionsUpdated: true,
+			Reactions:        []history.SourceReaction{{Key: "THUMBSUP", Count: 1, Mine: false}},
+		},
+	}); err != nil || n != 0 {
+		t.Fatalf("non-owner ReactionsUpdated on unseen message = (%d, %v), want (0, nil)", n, err)
+	}
+
+	// Owner reacts to an older unseen message (even with Mine: true as sender): archives ONLY that message,
+	// without flushing unrelated mineWindow messages (m-staged).
+	if n, err := e.Ingest(context.Background(), src, sc, []SourceMessage{
+		{
+			ID:               "m-old-owner-like",
+			SenderID:         "u-owner",
+			SenderName:       "Owner",
+			Mine:             true,
+			Type:             "TEXT",
+			Text:             "Old important note",
+			At:               now.Add(-48 * time.Hour),
+			ReactionsUpdated: true,
+			Reactions:        []history.SourceReaction{{Key: "THUMBSUP", Count: 1, Mine: true}},
+		},
+	}); err != nil || n != 1 {
+		t.Fatalf("owner ReactionsUpdated on unseen message = (%d, %v), want (1, nil)", n, err)
+	}
+
+	chatID := ChatID("lark", sc.ID)
+	c, ok := s.Chat(chatID)
+	if !ok {
+		t.Fatal("chat not found")
+	}
+	if len(c.ReactionRefs) != 1 || c.ReactionRefs[0].MessageID != "m-old-owner-like" {
+		t.Fatalf("ReactionRefs = %+v, want only m-old-owner-like", c.ReactionRefs)
+	}
+	// Ensure m-staged was NOT flushed into today's day file and m-old-other was NOT archived.
+	todayPath := filepath.Join(dir, "chats", chatID, "messages", now.Format("2006-01-02")+".md")
+	todayRaw, _ := os.ReadFile(todayPath)
+	if strings.Contains(string(todayRaw), "Staged context") {
+		t.Fatalf("out-of-band ReactionsUpdated flushed unrelated mineWindow entry:\n%s", string(todayRaw))
+	}
+	otherDayPath := filepath.Join(dir, "chats", chatID, "messages", now.Add(-24*time.Hour).Format("2006-01-02")+".md")
+	if _, err := os.Stat(otherDayPath); !os.IsNotExist(err) {
+		t.Fatalf("non-owner reaction refresh should not create %s", otherDayPath)
+	}
+}
+
+func TestPruneReactionRefsPreservesHistoryAndDropsAlignmentDeletedLines(t *testing.T) {
+	e := testEngine(t, nil)
+	s := e.Store
+	dir := s.Dir
+	s.zone = time.UTC
+	src := &bytesDownloadSource{named: "lark"}
+	sc := SourceChat{ID: "chat-hist-align", Name: "Mixed Chat", Kind: "group"}
+	now := time.Now().UTC().Truncate(time.Minute)
+	histAt := now.Add(-48 * time.Hour)
+	liveAt := now.Add(-10 * time.Minute)
+
+	// 1. Live ingest creates receipts (.receipts.json) and a live owner-reacted ref.
+	if _, err := e.Ingest(context.Background(), src, sc, []SourceMessage{
+		{
+			ID:         "m-live-dup",
+			SenderID:   "u-alice",
+			SenderName: "Alice",
+			Type:       "TEXT",
+			Text:       "Duplicate gateway message",
+			At:         liveAt,
+			Reactions:  []history.SourceReaction{{Key: "THUMBSUP", Count: 1, Mine: true}},
+		},
+	}); err != nil {
+		t.Fatalf("live ingest: %v", err)
+	}
+
+	// 2. WriteHistory imports an older owner-reacted message (including own+media rendering with custom Owner)
+	//    without adding its ID to .receipts.json.
+	e.Owner = "CustomOwner"
+	chatID := ChatID("lark", sc.ID)
+	liveChat, ok := s.Chat(chatID)
+	if !ok {
+		t.Fatal("chat missing after live ingest")
+	}
+	if _, err := e.WriteHistory(context.Background(), liveChat, []SourceMessage{
+		{
+			ID:         "m-hist-gem",
+			SenderID:   "u-bob",
+			SenderName: "Bob",
+			Type:       "TEXT",
+			Text:       "Historical decision",
+			At:         histAt,
+			Reactions:  []history.SourceReaction{{Key: "STAR", Count: 1, Mine: true}},
+		},
+		{
+			ID:         "m-hist-own-media",
+			SenderID:   "u-owner",
+			SenderName: "CustomOwner",
+			Mine:       true,
+			Type:       "IMAGE",
+			Text:       "Whiteboard capture",
+			Media:      []string{"/media/board.png"},
+			At:         histAt.Add(time.Minute),
+			Reactions:  []history.SourceReaction{{Key: "THUMBSUP", Count: 1, Mine: true}},
+		},
+	}, HistoryWrite{}); err != nil {
+		t.Fatalf("WriteHistory: %v", err)
+	}
+	if _, err := e.WriteIndex(); err != nil {
+		t.Fatalf("WriteIndex: %v", err)
+	}
+
+	ch, ok := s.Chat(chatID)
+	if !ok || len(ch.ReactionRefs) != 3 {
+		t.Fatalf("before prune ReactionRefs = %+v, want 3", ch)
+	}
+
+	// 3. PruneSelected while both day files are retained must KEEP both history-backed refs (including own+media)
+	//    even when .receipts.json exists and records an ID-only duplicate receipt for m-hist-gem.
+	if err := e.receiveOnly(src, sc, time.Time{}, map[string]time.Time{"m-hist-gem": histAt}); err != nil {
+		t.Fatalf("receiveOnly m-hist-gem: %v", err)
+	}
+	sel := Defaults()
+	s.PruneSelected(now, &sel, Retention{TextDays: 30, AttachmentDays: 30})
+	ch, _ = s.Chat(chatID)
+	if len(ch.ReactionRefs) != 3 {
+		t.Fatalf("history-backed or ID-only retained ref wrongly pruned: %+v", ch.ReactionRefs)
+	}
+
+	// 4. dropChatLines removes m-live-dup (retaining its receipt ID while deleting r.Lines["m-live-dup"]),
+	//    removes its ReactionRef immediately, and refreshes INDEX.md.
+	dropped, err := e.dropChatLines(chatID, func(_, day string, dl dayLine, _ string, _ bool, _ time.Time) bool {
+		return day == liveAt.Format("2006-01-02") && strings.Contains(dl.text, "Duplicate gateway message")
+	})
+	if err != nil || dropped != 1 {
+		t.Fatalf("dropChatLines = (%d, %v), want (1, nil)", dropped, err)
+	}
+	ch, _ = s.Chat(chatID)
+	if len(ch.ReactionRefs) != 2 {
+		t.Fatalf("after dropChatLines ReactionRefs = %+v, want 2 history refs", ch.ReactionRefs)
+	}
+	idxRaw, _ := os.ReadFile(filepath.Join(dir, IndexFile))
+	if strings.Contains(string(idxRaw), "Duplicate gateway message") || !strings.Contains(string(idxRaw), "Historical decision") {
+		t.Fatalf("INDEX.md not refreshed after dropChatLines:\n%s", string(idxRaw))
+	}
+
+	// 5. Even if a stale ref whose r.IDs exists without r.Lines remained on meta.json, pruneChatReactionRefsLocked drops it
+	//    when its archived message block is absent from the day file.
+	ch.ReactionRefs = append(ch.ReactionRefs, ReactionRef{
+		MessageID: "m-live-dup",
+		At:        liveAt,
+		Sender:    "Alice",
+		Snippet:   "Duplicate gateway message",
+		Reactions: []string{"THUMBSUP"},
+	})
+	if err := s.PutChat(ch); err != nil {
+		t.Fatalf("PutChat stale ref: %v", err)
+	}
+	// Recreate the day file with another line so the day file exists while m-live-dup's block is absent.
+	if err := os.WriteFile(s.path(KindChat, chatID, "messages", liveAt.Format("2006-01-02")+".md"),
+		[]byte("## "+liveAt.Format("2006-01-02")+"\n- "+liveAt.Format("15:04")+" Carol: Other msg\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.chatMu.Lock()
+	s.lockArchive()
+	pruned := s.pruneChatReactionRefsLocked(chatID, time.UTC)
+	s.unlockArchive()
+	s.chatMu.Unlock()
+	if !pruned {
+		t.Fatal("pruneChatReactionRefsLocked should prune ref whose block is absent")
+	}
+	ch, _ = s.Chat(chatID)
+	if len(ch.ReactionRefs) != 2 {
+		t.Fatalf("after pruneChatReactionRefsLocked ReactionRefs = %+v, want 2 history refs", ch.ReactionRefs)
 	}
 }

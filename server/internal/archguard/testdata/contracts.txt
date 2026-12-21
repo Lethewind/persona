@@ -15,6 +15,7 @@ extensions/recording/livealgo/wire
 extensions/recording/materialalgo/wire
 extensions/recording/minutesalgo/wire
 extensions/recording/recapalgo/wire
+internal/agentdesc
 internal/agentexec
 internal/agentexec/builtin
 internal/agentexec/termhost/orcahost/orcawire

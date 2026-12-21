@@ -45,6 +45,8 @@ type Config struct {
 	TrustedExtensionMarkets []string `json:"trusted_extension_markets,omitempty"`
 	// ExtensionMarket configures outbound marketplace reads and package downloads.
 	ExtensionMarket ExtensionMarketConfig `json:"extension_market,omitempty"`
+	// ExtensionEgress configures the sandbox egress proxy's outbound resolution.
+	ExtensionEgress ExtensionEgressConfig `json:"extension_egress,omitempty"`
 	// ExtensionResources configures per-extension soft memory limits (GOMEMLIMIT) and Linux OOM eviction priority.
 	ExtensionResources extensionResourcesConfig `json:"extension_resources,omitempty"`
 	// ExtensionSandboxGrants are the paths the owner lets one extension's macOS sandbox read, and the helper programs
@@ -79,6 +81,13 @@ type ExtensionMarketConfig struct {
 	Proxy string `json:"proxy,omitempty"`
 	// CAFile is the path to a PEM bundle appended to the system roots for the marketplace HTTP client only.
 	CAFile string `json:"ca_file,omitempty"`
+}
+
+// ExtensionEgressConfig configures the sandbox egress proxy's outbound resolution.
+type ExtensionEgressConfig struct {
+	// DoH is an optional DNS-over-HTTPS JSON endpoint (e.g. https://dns.google/resolve) queried through the hub's
+	// upstream proxy when one is active (#36332). Empty (default) uses the local resolver.
+	DoH string `json:"doh,omitempty"`
 }
 
 // RemoteImagesConfig is manager.json's remote_images: DoH is the DNS-over-HTTPS JSON API asked for a host's real

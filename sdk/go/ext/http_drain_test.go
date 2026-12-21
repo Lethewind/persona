@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 // sockDir is a temporary directory with a short path: t.TempDir() can be too long for a unix socket (104 bytes on
@@ -95,6 +97,14 @@ func TestServeHTTPWaitsForInFlightRequests(t *testing.T) {
 	}()
 	<-started
 	cancel()
+	// The lifecycle handler can report an outstanding HTTP request while the listener closes.
+	s := &server{prog: Program{Drain: func(context.Context, wire.DrainParams) (wire.DrainResult, error) {
+		return wire.DrainResult{SafeToCutover: finished.Load()}, nil
+	}}}
+	s.initialized.Store(true)
+	if result, err := s.handle(t.Context(), wire.MethodDrain, []byte(`{"action":"status"}`)); err != nil || result.(wire.DrainResult).SafeToCutover {
+		t.Fatalf("in-flight status: %v %v", result, err)
+	}
 
 	select {
 	case err := <-returned:

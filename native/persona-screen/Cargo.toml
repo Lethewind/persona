@@ -1,0 +1,53 @@
+# Persona Screen: the capture-and-encode helper for the live-screen video channel (docs/extensions/computer-use.md
+# "Live screen video (#3954)"). On Windows it captures with DXGI desktop duplication, Windows.Graphics.Capture or GDI
+# (native/persona-screen/src/capture/) and encodes with Media Foundation (src/encode/mf.rs); everything else here is
+# portable and tested on any host.
+[package]
+name = "persona-screen"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+description = "Persona Screen: the live-screen capture and encode helper"
+
+[lib]
+name = "persona_screen"
+path = "src/lib.rs"
+
+[[bin]]
+name = "persona-screen"
+path = "src/bin/persona-screen.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+# The #[implement] macro expands to ::windows_core:: paths; it is already in the tree through windows.
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

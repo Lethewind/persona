@@ -148,12 +148,16 @@ nonisolated struct ExtensionUpgrade: Codable, Hashable, Sendable, Identifiable {
     var skippedBy: String?
     /// The new version's ID when it changes the extension's ID (`id` stays the installed one).
     var renameTo: String?
+    /// The market it was installed from, when that market no longer lists it and `market` (the official one) does:
+    /// the move waits for the owner's confirmation (#36381).
+    var movedFrom: String?
 
     enum CodingKeys: String, CodingKey {
         case id, name, market, from, to, state, detail
         case addedPermissions = "added_permissions"
         case skippedBy = "skipped_by"
         case renameTo = "rename_to"
+        case movedFrom = "moved_from"
     }
 }
 
@@ -802,6 +806,10 @@ enum ExtensionText {
     /// The Update section's line for a newer version: what happens to it (docs/extensions/extensions.md「Auto-upgrade」).
     static func upgradeDetail(_ u: ExtensionUpgrade) -> String {
         let why = u.detail.flatMap { $0.isEmpty ? nil : $0 }
+        // A move to the official market is confirmed for its new source, whatever else changed (#36381).
+        if u.movedFrom != nil, u.state == "needs_permission" || u.state == "off" {
+            return why ?? String(localized: "Now provided by the official extension market")
+        }
         switch u.state {
         case "needs_permission":
             // A rename is confirmed for the ID change, not for permissions: the hub's words, or ours for a version

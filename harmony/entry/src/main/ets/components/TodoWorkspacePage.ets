@@ -3595,7 +3595,7 @@ export struct TodoWorkspacePage {
             })
           }
         }
-      }.cachedCount(5).lanes(this.todoColumns(), workspaceGridGutter(this.todoColumns()))
+      }.cachedCount(this.model.listCachedCount('todos', this.env.activePaneCount)).lanes(this.todoColumns(), workspaceGridGutter(this.todoColumns()))
         .width('100%').height('100%').padding({ left: this.todoSidePadding(), right: this.todoSidePadding(), bottom: this.batchSelection.active ? 156 : Tokens.inset })
       }.layoutWeight(1).width('100%').onRefreshing(() => {
         this.refreshing = true;

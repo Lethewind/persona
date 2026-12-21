@@ -101,6 +101,10 @@ type memorySourcesTracker struct {
 	now             func() time.Time
 	caller          func(extension string) memoryCaller
 	procGen         func(*hubExtension) uint64
+
+	// methodMu guards optional-method downgrades and confirmations, keyed by process generation.
+	methodMu    sync.Mutex
+	methodCache map[memoryMethodCacheKey]memoryMethodCacheState
 }
 
 func (t *memorySourcesTracker) procGeneration(hp *hubExtension) uint64 {
@@ -122,13 +126,15 @@ func (t *memorySourcesTracker) clock() time.Time {
 
 func (t *memorySourcesTracker) dropExtension(ids ...string) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	t.targetedPending = false
 	for key := range t.entries {
 		if slices.Contains(ids, key.extension) {
 			delete(t.entries, key)
 		}
 	}
+	t.mu.Unlock()
+	// Take the method cache lock only after releasing the entry lock; the two caches never nest.
+	t.dropMethods(ids...)
 }
 
 func (t *memorySourcesTracker) markChanged(hp *hubExtension, keys []memorySourceKey, dataGen uint64) bool {

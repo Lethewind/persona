@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -11,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
@@ -20,57 +21,6 @@ import (
 	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
-
-func workspaceGit(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = taskworkspace.GitEnv(os.Environ())
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v: %s", args, err, out)
-	}
-	return string(out)
-}
-
-func workspaceRemote(t *testing.T, branch string) string {
-	t.Helper()
-	dir := workspaceTemp(t)
-	workspaceGit(t, dir, "init", "-b", branch)
-	workspaceGit(t, dir, "config", "user.name", "Example")
-	workspaceGit(t, dir, "config", "user.email", "me@example.com")
-	if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte("base\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	workspaceGit(t, dir, "add", ".")
-	workspaceGit(t, dir, "commit", "-m", "Initial")
-	return dir
-}
-
-func workspacePlan(t *testing.T, home string, layout repository.Layout, urls ...string) workspacenaming.Plan {
-	t.Helper()
-	rows := []repository.PreparationRepository{}
-	for i, url := range urls {
-		id := []string{"web", "api"}[i]
-		identity, _ := repository.Parse("https://github.com/example/"+id, "")
-		rows = append(rows, repository.PreparationRepository{RepoID: id, RequestedRef: repository.RequestedRef{Kind: "default"}, SourceSnapshot: repository.SourceSnapshot{Identity: identity, CloneURL: url}})
-	}
-	source := workspacenaming.Source{Manager: "example", TodoID: "todo_example", MachineID: "node_example", Title: "Example", PlannedAt: time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC), Timezone: "UTC", Rules: workspacenaming.Defaults(), Layout: layout, Repositories: repository.PreparationSnapshot{SchemaVersion: 1, Manager: "example", TodoID: "todo_example", Repositories: rows}}
-	preview := workspacenaming.Resolve(source, workspacenaming.NodeContext{Home: home, PersonaHome: filepath.Join(home, ".persona")})
-	if preview.Plan == nil {
-		t.Fatal(preview)
-	}
-	return *preview.Plan
-}
-
-func workspaceCall(t *testing.T, n *Node, method string, req taskworkspace.Request) taskworkspace.Record {
-	t.Helper()
-	raw, _ := json.Marshal(req)
-	out, err := n.handle(t.Context(), "task.workspace."+method, raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out.(taskworkspace.Record)
-}
 
 func TestBackendWorkspaceWithoutRepositories(t *testing.T) {
 	home := workspaceTemp(t)
@@ -459,15 +409,6 @@ func TestBackendWorkspaceLegacyResumesBranchCreatedBeforeCheckout(t *testing.T) 
 	}
 }
 
-func workspaceTemp(t *testing.T) string {
-	t.Helper()
-	path, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
 func TestBackendWorkspaceSecondSourceTransientFailureKeepsSameOperation(t *testing.T) {
 	home := workspaceTemp(t)
 	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
@@ -778,18 +719,6 @@ exec "$WORKSPACE_TEST_GIT" "$@"
 			}
 		})
 	}
-}
-
-// Decode the durable receipt independently of the local executor. This is
-// also the shape older nodes can leave behind on a rolling upgrade.
-type workspaceJournal struct {
-	taskworkspace.Record
-	Identities           map[string]string `json:"identities"`
-	Tombstones           []string          `json:"tombstones"`
-	InFlight             bool              `json:"in_flight"`
-	LocalGitIdentity     string            `json:"local_git_identity,omitempty"`
-	SharedGitIdentities  map[string]string `json:"shared_git_identities,omitempty"`
-	LastGitStderrSummary string            `json:"last_git_stderr_summary,omitempty"`
 }
 
 func TestModuleSwitchPreservesWorkspaceAndClaim(t *testing.T) {

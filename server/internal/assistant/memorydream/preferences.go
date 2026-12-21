@@ -8,10 +8,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/memorycontrols/provenance"
 	"github.com/nwverse/persona/server/internal/assistant/spaceborrow"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 const (
@@ -163,6 +166,12 @@ func (p Preferences) Run(ctx context.Context, machine, session, cwd, assistant s
 	}
 	if body != "" {
 		change.Before, change.After = snapshot.Body, body
+		if snapshot.Note != nil {
+			change.BeforeRaw = *snapshot.Note
+		} else if snapshot.Body != "" {
+			change.BeforeRaw = renderDreamNoteContent(nil, snapshot.Body)
+		}
+		change.AfterRaw = renderDreamNoteContent(snapshot.Note, body)
 		change.Summary = Summary(change.Before, change.After)
 		change.Sources = conversationSources(target, sources)
 		if p.evidence {
@@ -177,13 +186,160 @@ func (p Preferences) Run(ctx context.Context, machine, session, cwd, assistant s
 		finish(assistantwire.MemoryDreamStateNoChange, "")
 		return
 	}
+	provReq := dreamProvenanceRequest(run.ID, machine, session, change)
+	pStore, hasProv := provenance.StoreOf(p.store)
+	if hasProv {
+		if berr := ensureDreamBaseline(ctx, pStore, machine, session, change); berr != nil {
+			p.host.Log("memory dreaming: seed baseline provenance: %v", berr)
+			finish(assistantwire.MemoryDreamStateFailed, assistantwire.MemoryDreamReasonMemory)
+			return
+		}
+		decision, gerr := provenance.GuardAutomatedWrite(ctx, pStore, provReq, p.host.Log)
+		if gerr != nil {
+			p.host.Log("memory dreaming: provenance guard: %v", gerr)
+			finish(assistantwire.MemoryDreamStateFailed, assistantwire.MemoryDreamReasonMemory)
+			return
+		}
+		if !decision.Allowed() {
+			finish(assistantwire.MemoryDreamStateNoChange, "")
+			return
+		}
+	}
 	// Once the journal commits, never run the model again for this operation. A lost reply is reconciled by ID.
 	state, err := p.host.Apply(ctx, run, change, !p.host.CanWrite(ctx, machine, session))
 	if err != nil {
 		p.host.Log("memory dreaming: awaiting write receipt: %v", err)
 		return
 	}
+	if hasProv && state == Applied {
+		if rerr := recordDreamProvenanceDedup(ctx, pStore, provReq, run.ID, dreamAfterRaw(change)); rerr != nil {
+			p.host.Log("memory dreaming: record provenance: %v", rerr)
+		}
+	}
 	finish(Outcome(state))
+}
+
+const dreamNoteHeader = "---\ntitle: User preferences and corrections\ndescription: Background summary of stable user preferences and corrections\nmetadata:\n  type: user\n---\n\n"
+
+// renderDreamNoteContent matches localext.dreamUpdatedPair byte-for-byte so provenance snapshots
+// and rollback/approve writes preserve dreaming.md YAML frontmatter and line endings identically.
+func renderDreamNoteContent(beforeRaw *string, body string) string {
+	cleanBody := strings.TrimSpace(strings.ReplaceAll(body, "\r\n", "\n"))
+	if beforeRaw == nil || *beforeRaw == "" {
+		if cleanBody == "" {
+			return ""
+		}
+		return dreamNoteHeader + cleanBody + "\n"
+	}
+	raw := *beforeRaw
+	if cleanBody == "" {
+		return raw
+	}
+	open, header, closeDelim, oldBody := splitDreamFrontmatter(raw)
+	b := cleanBody
+	leading := oldBody[:len(oldBody)-len(strings.TrimLeft(oldBody, "\r\n"))]
+	trailing := ""
+	if middle := strings.TrimLeft(oldBody, "\r\n"); middle != "" {
+		trailing = middle[len(strings.TrimRight(middle, "\r\n")):]
+	}
+	if strings.Contains(open+oldBody, "\r\n") {
+		b = strings.ReplaceAll(b, "\n", "\r\n")
+	}
+	first, _, _ := strings.Cut(b, "\n")
+	if open == "" && strings.TrimRight(strings.TrimPrefix(first, "\ufeff"), " \t\r") == "---" && leading == "" {
+		open, closeDelim = "---\n", "---\n"
+	}
+	if closeDelim != "" && !strings.HasSuffix(closeDelim, "\n") {
+		closeDelim += "\n"
+	}
+	return open + header + closeDelim + leading + b + trailing
+}
+
+func splitDreamFrontmatter(raw string) (open, header, closeDelim, body string) {
+	first, rest, found := strings.Cut(raw, "\n")
+	if !found || strings.TrimRight(strings.TrimPrefix(first, "\ufeff"), " \t\r") != "---" {
+		return "", "", "", raw
+	}
+	start := 0
+	for line := range strings.SplitAfterSeq(rest, "\n") {
+		marker := strings.TrimRight(line, " \t\r\n")
+		if marker != "---" && marker != "..." {
+			start += len(line)
+			continue
+		}
+		return first + "\n", rest[:start], line, rest[start+len(line):]
+	}
+	return "", "", "", raw
+}
+
+func dreamBeforeRaw(change Change) string {
+	if change.BeforeRaw != "" {
+		return change.BeforeRaw
+	}
+	if change.Before != "" {
+		return renderDreamNoteContent(nil, change.Before)
+	}
+	return ""
+}
+
+func dreamAfterRaw(change Change) string {
+	if change.AfterRaw != "" {
+		return change.AfterRaw
+	}
+	if change.BeforeRaw != "" {
+		before := change.BeforeRaw
+		return renderDreamNoteContent(&before, change.After)
+	}
+	return renderDreamNoteContent(nil, change.After)
+}
+
+func dreamProvenanceRequest(runID assistantwire.MemoryDreamOperationID, machine, session string, change Change) provenance.WriteRequest {
+	return provenance.NewWriteRequest(
+		assistantwire.ArtifactKindMemoryFile, "", "dreaming.md",
+		assistantwire.ProvenanceSourceAutomatedRetro, dreamAfterRaw(change),
+	).WithAuthor("memory_dream").
+		WithMachine(wireids.MachineID(machine)).
+		WithSessionRef(session).
+		WithLineage(assistantwire.ProvenanceLineageID(runID)).
+		WithNote(change.Summary)
+}
+
+// ensureDreamBaseline records a pre-existing dreaming.md file as v1 (owner_manual) when PG has no
+// prior provenance history yet, so pre-W7-3b owner files are never overwritten without a rollback target.
+func ensureDreamBaseline(ctx context.Context, pStore provenance.Store, machine, session string, change Change) error {
+	baseline := dreamBeforeRaw(change)
+	if baseline == "" {
+		return nil
+	}
+	artID := assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindMemoryFile, "", "dreaming.md")
+	_, err := pStore.LatestArtifactProvenanceVersion(ctx, artID)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, db.ErrArtifactProvenanceNotFound) {
+		return err
+	}
+	req := provenance.NewWriteRequest(
+		assistantwire.ArtifactKindMemoryFile, "", "dreaming.md",
+		assistantwire.ProvenanceSourceOwnerManual, baseline,
+	).WithAuthor("owner").
+		WithMachine(wireids.MachineID(machine)).
+		WithSessionRef(session).
+		WithNote("legacy baseline before automated memory dream")
+	_, err = provenance.RecordVersion(ctx, pStore, req)
+	return err
+}
+
+func recordDreamProvenanceDedup(ctx context.Context, pStore provenance.Store, req provenance.WriteRequest, runID assistantwire.MemoryDreamOperationID, content string) error {
+	latest, err := pStore.LatestArtifactProvenanceVersion(ctx, req.ArtifactID())
+	if err == nil && latest.LineageID == assistantwire.ProvenanceLineageID(runID) && latest.ContentDigest == db.ArtifactContentDigest(content) {
+		return nil
+	}
+	if err != nil && !errors.Is(err, db.ErrArtifactProvenanceNotFound) {
+		return err
+	}
+	_, err = provenance.RecordVersion(ctx, pStore, req)
+	return err
 }
 
 func PreferenceCheckpoint(_ context.Context, run Run) (string, any, error) {

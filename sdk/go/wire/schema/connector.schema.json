@@ -1407,6 +1407,7 @@
         "key": {"type": "string"},
         "label": {"type": "string"},
         "count": {"type": "integer", "minimum": 0},
+        "mine": {"type": "boolean", "description": "Whether the owner placed this reaction, even when operator details are omitted or truncated."},
         "operators": {"type": "array", "items": {"$ref": "#/$defs/ConnectorReactionOperator"}}
       },
       "required": ["key"]
@@ -1564,7 +1565,7 @@
         "sources": {"type": "array", "items": {"$ref": "#/$defs/ConnectorKBSourceRef"}, "description": "Every place the content was read from."},
         "importance": {"type": "string"},
         "relevance": {"type": "integer"},
-        "tags": {"type": "array", "items": {"type": "string"}},
+        "tags": {"type": "array", "items": {"type": "string"}}, "sensitive_categories": {"type": "array", "items": {"type": "string"}, "description": "Add-only sensitive-information categories attached by policy inspection, kept apart from tags."},
         "locked": {"type": "boolean"},
         "tagged_at": {"type": "string", "format": "date-time"},
         "pinned": {"type": "string"},

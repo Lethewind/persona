@@ -1,44 +1,236 @@
 {
   "string": [
-    { "name": "xy2_lockscreen_ability_desc", "value": "Persona ロック画面ライブビュー拡張" },
-    { "name": "xy2_liveform_ability_desc", "value": "Persona インタラクティブウィジェット拡張" },
-    { "name": "xy2_risk_low", "value": "低リスク" },
-    { "name": "xy2_risk_medium", "value": "標準" },
-    { "name": "xy2_risk_high", "value": "高リスク" },
-    { "name": "xy2_risk_critical", "value": "アプリ内確認が必要" },
-    { "name": "xy2_card_safety_bypass", "value": "権限バイパスは小芸カードから承認できません。Persona を開いて確認してください。" },
-    { "name": "xy2_card_safety_root", "value": "管理者権限の昇格は小芸カードから承認できません。Persona を開いて確認してください。" },
-    { "name": "xy2_card_safety_secret", "value": "シークレットやキーチェーン連携は Persona を開いて直接確認してください。" },
-    { "name": "xy2_card_safety_owner_phrase", "value": "オーナー承認フレーズは Persona アプリ内で確認してください。" },
-    { "name": "xy2_card_safety_review", "value": "このリクエストは Persona 内で詳細を確認してください。" },
-    { "name": "xy2_card_plan_badge", "value": "プラン" },
-    { "name": "xy2_card_plan_approve", "value": "プランを承認" },
-    { "name": "xy2_card_plan_clarify", "value": "Persona で詳細を調整" },
-    { "name": "xy2_card_question_badge", "value": "質問" },
-    { "name": "xy2_card_question_confirm_prompt", "value": "「{choice}」を返信として送信しますか？" },
-    { "name": "xy2_card_question_answered", "value": "返信を送信しました。" },
-    { "name": "xy2_card_question_freeform_hint", "value": "自由入力で返信する場合は Persona を開いてください。" },
-    { "name": "xy2_watch_status_watching", "value": "監視中" },
-    { "name": "xy2_watch_status_paused", "value": "一時停止" },
-    { "name": "xy2_watch_matches_count", "value": "{count} 件ヒット" },
-    { "name": "xy2_watch_pause", "value": "一時停止" },
-    { "name": "xy2_watch_resume", "value": "再開" },
-    { "name": "xy2_watch_confirm_pause", "value": "このウォッチルールを一時停止しますか？" },
-    { "name": "xy2_watch_confirm_resume", "value": "このウォッチルールを再開しますか？" },
-    { "name": "xy2_watch_paused_receipt", "value": "ウォッチを一時停止しました: {name}" },
-    { "name": "xy2_watch_resumed_receipt", "value": "ウォッチを再開しました: {name}" },
-    { "name": "xy2_watch_not_found", "value": "一致するウォッチルールが見つかりませんでした。" },
-    { "name": "xy2_watch_not_toggleable", "value": "完了したウォッチルールは一時停止や再開ができません。" },
-    { "name": "xy2_watch_invalid_action", "value": "ウォッチ操作は一時停止、再開、または切替のみ対応しています。" },
-    { "name": "xy2_lockscreen_title", "value": "Persona" },
-    { "name": "xy2_lockscreen_working", "value": "{count} 実行中" },
-    { "name": "xy2_lockscreen_pending", "value": "{count} 確認待ち" },
-    { "name": "xy2_lockscreen_all_clear", "value": "待機中" },
-    { "name": "xy2_lockscreen_unlock_hint", "value": "詳細の確認や承認にはロック解除が必要です" },
-    { "name": "xy2_liveform_title", "value": "Persona クイック操作" },
-    { "name": "xy2_liveform_check_status", "value": "状況確認" },
-    { "name": "xy2_liveform_quick_ask", "value": "クイック質問" },
-    { "name": "xy2_liveform_view_watches", "value": "ウォッチ一覧" },
-    { "name": "xy2_liveform_watches_count", "value": "{count} 件監視" }
+    {
+      "name": "xy2_lockscreen_ability_desc",
+      "value": "Persona ロック画面ライブビュー拡張"
+    },
+    {
+      "name": "xy2_liveform_ability_desc",
+      "value": "Persona インタラクティブウィジェット拡張"
+    },
+    {
+      "name": "xy2_risk_low",
+      "value": "低リスク"
+    },
+    {
+      "name": "xy2_risk_medium",
+      "value": "標準"
+    },
+    {
+      "name": "xy2_risk_high",
+      "value": "高リスク"
+    },
+    {
+      "name": "xy2_risk_critical",
+      "value": "アプリ内確認が必要"
+    },
+    {
+      "name": "xy2_card_safety_bypass",
+      "value": "権限バイパスは小芸カードから承認できません。Persona を開いて確認してください。"
+    },
+    {
+      "name": "xy2_card_safety_root",
+      "value": "管理者権限の昇格は小芸カードから承認できません。Persona を開いて確認してください。"
+    },
+    {
+      "name": "xy2_card_safety_secret",
+      "value": "シークレットやキーチェーン連携は Persona を開いて直接確認してください。"
+    },
+    {
+      "name": "xy2_card_safety_owner_phrase",
+      "value": "オーナー承認フレーズは Persona アプリ内で確認してください。"
+    },
+    {
+      "name": "xy2_card_safety_review",
+      "value": "このリクエストは Persona 内で詳細を確認してください。"
+    },
+    {
+      "name": "xy2_card_plan_badge",
+      "value": "プラン"
+    },
+    {
+      "name": "xy2_card_plan_approve",
+      "value": "プランを承認"
+    },
+    {
+      "name": "xy2_card_plan_clarify",
+      "value": "Persona で詳細を調整"
+    },
+    {
+      "name": "xy2_card_question_badge",
+      "value": "質問"
+    },
+    {
+      "name": "xy2_card_question_confirm_prompt",
+      "value": "「{choice}」を返信として送信しますか？"
+    },
+    {
+      "name": "xy2_card_question_answered",
+      "value": "返信を送信しました。"
+    },
+    {
+      "name": "xy2_card_question_freeform_hint",
+      "value": "自由入力で返信する場合は Persona を開いてください。"
+    },
+    {
+      "name": "xy2_watch_status_watching",
+      "value": "監視中"
+    },
+    {
+      "name": "xy2_watch_status_paused",
+      "value": "一時停止"
+    },
+    {
+      "name": "xy2_watch_matches_count",
+      "value": "{count} 件ヒット"
+    },
+    {
+      "name": "xy2_watch_pause",
+      "value": "一時停止"
+    },
+    {
+      "name": "xy2_watch_resume",
+      "value": "再開"
+    },
+    {
+      "name": "xy2_watch_confirm_pause",
+      "value": "このウォッチルールを一時停止しますか？"
+    },
+    {
+      "name": "xy2_watch_confirm_resume",
+      "value": "このウォッチルールを再開しますか？"
+    },
+    {
+      "name": "xy2_watch_paused_receipt",
+      "value": "ウォッチを一時停止しました: {name}"
+    },
+    {
+      "name": "xy2_watch_resumed_receipt",
+      "value": "ウォッチを再開しました: {name}"
+    },
+    {
+      "name": "xy2_watch_not_found",
+      "value": "一致するウォッチルールが見つかりませんでした。"
+    },
+    {
+      "name": "xy2_watch_not_toggleable",
+      "value": "完了したウォッチルールは一時停止や再開ができません。"
+    },
+    {
+      "name": "xy2_watch_invalid_action",
+      "value": "ウォッチ操作は一時停止、再開、または切替のみ対応しています。"
+    },
+    {
+      "name": "xy2_lockscreen_title",
+      "value": "Persona"
+    },
+    {
+      "name": "xy2_lockscreen_working",
+      "value": "{count} 実行中"
+    },
+    {
+      "name": "xy2_lockscreen_pending",
+      "value": "{count} 確認待ち"
+    },
+    {
+      "name": "xy2_lockscreen_all_clear",
+      "value": "待機中"
+    },
+    {
+      "name": "xy2_lockscreen_unlock_hint",
+      "value": "詳細の確認や承認にはロック解除が必要です"
+    },
+    {
+      "name": "xy2_liveform_title",
+      "value": "Persona クイック操作"
+    },
+    {
+      "name": "xy2_liveform_check_status",
+      "value": "状況確認"
+    },
+    {
+      "name": "xy2_liveform_quick_ask",
+      "value": "クイック質問"
+    },
+    {
+      "name": "xy2_liveform_view_watches",
+      "value": "ウォッチ一覧"
+    },
+    {
+      "name": "xy2_liveform_watches_count",
+      "value": "{count} 件監視"
+    },
+    {
+      "name": "xy2_lockscreen_swarm",
+      "value": "Swarm {working}/{total}"
+    },
+    {
+      "name": "xy2_lockscreen_meeting_upcoming",
+      "value": "予定された会議"
+    },
+    {
+      "name": "xy2_lockscreen_meeting_live",
+      "value": "会議中"
+    },
+    {
+      "name": "xy2_meeting_joined_receipt",
+      "value": "会議への参加を開始しました：{name}"
+    },
+    {
+      "name": "xy2_meeting_skipped_receipt",
+      "value": "会議をスキップしました：{name}"
+    },
+    {
+      "name": "xy2_meeting_not_found",
+      "value": "該当する会議が見つかりません。"
+    },
+    {
+      "name": "xy2_meeting_ambiguous",
+      "value": "複数の会議が一致しました。対象を指定してください。"
+    },
+    {
+      "name": "xy2_meeting_not_skippable",
+      "value": "スキップできるのは予約済みの会議のみです。"
+    },
+    {
+      "name": "xy2_meeting_not_joinable",
+      "value": "現在この会議には参加できません。"
+    },
+    {
+      "name": "xy2_swarm_label",
+      "value": "Swarm 連携"
+    },
+    {
+      "name": "xy2_capture_todo_receipt",
+      "value": "ToDo を保存しました：{text}"
+    },
+    {
+      "name": "xy2_capture_draft_receipt",
+      "value": "下書きを準備しました（自動送信されません）：{text}"
+    },
+    {
+      "name": "xy2_meeting_invalid_action",
+      "value": "会議の操作は参加またはスキップのみ指定できます。"
+    },
+    {
+      "name": "xy2_capture_empty",
+      "value": "先に記録する内容を話してください。"
+    },
+    {
+      "name": "xy2_meeting_joined_generic",
+      "value": "会議への参加を開始しました。"
+    },
+    {
+      "name": "xy2_meeting_skipped_generic",
+      "value": "会議をスキップしました。"
+    },
+    {
+      "name": "xy2_capture_todo_redacted",
+      "value": "ToDo を保存しました。詳細は Persona で確認してください。"
+    },
+    {
+      "name": "xy2_capture_draft_redacted",
+      "value": "下書きは Persona 内で確認してください。"
+    }
   ]
 }

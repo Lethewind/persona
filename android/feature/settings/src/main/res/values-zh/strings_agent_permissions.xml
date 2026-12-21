@@ -1,0 +1,28 @@
+<resources>
+    <string name="settings_agent_perm_default_header">Agent 默认权限</string>
+    <string name="settings_agent_perm_default_row">默认模式</string>
+    <string name="settings_agent_perm_default_caption">适用于新建 Agent 以及跟随默认权限的角色，使用 Agent 自带的权限模式。</string>
+    <string name="settings_agent_perm_supervision_header">谁来处理确认请求？</string>
+    <string name="settings_agent_perm_supervision_row">确认请求处理方式</string>
+    <string name="settings_agent_perm_supervision_main_only">主对话任务由督导处理，其余交给你</string>
+    <string name="settings_agent_perm_supervision_supervised">有督导的任务先处理，其余交给你</string>
+    <string name="settings_agent_perm_supervision_all">督导先尝试处理全部请求</string>
+    <string name="settings_agent_perm_supervision_off">始终直接交给你确认</string>
+    <string name="settings_agent_perm_supervision_caption">决定运行中 Agent 发出的确认请求是先由督导处理，还是直接交给你。</string>
+    <string name="settings_agent_perm_roles_header">角色权限</string>
+    <string name="settings_agent_perm_role_follows">跟随默认 · %1$s</string>
+    <string name="settings_agent_perm_role_exception">例外</string>
+    <string name="settings_agent_perm_role_stricter">比默认更严格</string>
+    <string name="settings_agent_perm_role_follow_default">跟随默认</string>
+    <string name="settings_agent_perm_role_readonly">只读角色</string>
+    <string name="settings_agent_perm_persona_header">Persona 自身权限</string>
+    <string name="settings_agent_perm_persona_row">Persona 默认权限</string>
+    <string name="settings_agent_perm_persona_unset">未设置</string>
+    <string name="settings_agent_perm_persona_unset_warning">尚未设置 Persona 自身的默认权限。请为新的 Persona 对话选择一种模式。</string>
+    <string name="settings_agent_perm_persona_caption">单独控制 Persona 自身对话的权限，与派发出去的 Agent 分开。</string>
+    <string name="settings_agent_perm_conflict">设置已在其他设备上更新，已为你刷新最新值。</string>
+    <string name="settings_agent_perm_save_failed">无法保存权限设置。</string>
+    <string name="settings_agent_perm_sheet_role_title">角色权限：%1$s</string>
+    <string name="settings_agent_perm_sheet_default_title">Agent 默认权限</string>
+    <string name="settings_agent_perm_sheet_persona_title">Persona 默认权限</string>
+</resources>

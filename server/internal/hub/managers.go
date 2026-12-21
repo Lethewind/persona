@@ -1047,6 +1047,13 @@ func (h *Hub) managerJoinRoutes(mux *http.ServeMux) {
 			writeErr(w, http.StatusServiceUnavailable, errJoinUnavailable)
 			return
 		}
-		writeJSON(w, map[string]any{"id": id, "name": name, "token": tok, "hub_id": h.hubID()})
+		reply := map[string]any{"id": id, "name": name, "token": tok, "hub_id": h.hubID()}
+		if _, fp, fpNext := h.tlsPins(); fp != "" {
+			reply["fp"] = fp
+			if fpNext != "" {
+				reply["fp_next"] = fpNext
+			}
+		}
+		writeJSON(w, reply)
 	})
 }

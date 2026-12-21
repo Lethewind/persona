@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/managerconf"
 )
 
 // search-reindex finds the manager the way run does (--dir, else the only one here) and empties the index in the
@@ -24,9 +25,9 @@ func TestSearchReindexUsesTheManagersOwnDatabase(t *testing.T) {
 	if err := cmdSearchReindex(ctx, e, nil); !errors.As(err, &ce) || !strings.Contains(err.Error(), "--dir") {
 		t.Fatalf("no manager here: %v", err)
 	}
-	dir := assistant.DefaultManagerDir("m-0a1b2c")
-	c := assistant.ManagerConfig{ID: "m-0a1b2c", Hub: "http://[fd00::20]:18660", Token: "t"}
-	if err := assistant.WriteManagerConfig(dir, c); err != nil {
+	dir := managerconf.DefaultManagerDir("m-0a1b2c")
+	c := managerconf.ManagerConfig{ID: "m-0a1b2c", Hub: "http://[fd00::20]:18660", Token: "t"}
+	if err := managerconf.WriteManagerConfig(dir, c); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmdSearchReindex(ctx, e, nil); !errors.As(err, &ce) || !strings.Contains(err.Error(), "no database yet") {
@@ -35,7 +36,7 @@ func TestSearchReindexUsesTheManagersOwnDatabase(t *testing.T) {
 
 	// manager.json's database: the one it attaches to (nothing listens there, and the error names it)
 	c.DatabaseURL = "postgres://mgr:pw@127.0.0.1:1/persona_mgr_work?sslmode=disable&connect_timeout=2"
-	if err := assistant.WriteManagerConfig(dir, c); err != nil {
+	if err := managerconf.WriteManagerConfig(dir, c); err != nil {
 		t.Fatal(err)
 	}
 	short, cancel := context.WithTimeout(ctx, 3*time.Second) // not the 30 s a database coming up is given
@@ -54,7 +55,7 @@ func TestSearchReindexUsesTheManagersOwnDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.DatabaseURL = "postgres://hub:pw@localhost/persona"
-	if err := assistant.WriteManagerConfig(dir, c); err != nil {
+	if err := managerconf.WriteManagerConfig(dir, c); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmdSearchReindex(ctx, e, nil); !errors.As(err, &ce) || !errors.Is(err, assistant.ErrHubDatabase) {

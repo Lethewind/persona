@@ -8,6 +8,7 @@
 // in ResourcesSummary.css (utility classes new to the app would land on every first screen).
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { formatNumber, t } from "../../i18n";
+import { formatRpm, formatTps, useLiveRate } from "../../lib/live-rate";
 import { level, memPercent, usedOfTotal, type Level } from "../../lib/machine-detail";
 import { useUsageAlertAt } from "../../lib/sidebar-usage";
 import { addTokens, formatTokens, hitRate, totalTokens, type UsageTokens } from "../../lib/tokens";
@@ -103,6 +104,7 @@ function cardsToday(machines: Machine[], metrics?: MachineMetrics[]): { tokens: 
 
 function TodayCard({ machines, metrics, onSection }: { machines: Machine[]; metrics?: MachineMetrics[]; onSection: (s: ResourcesSection) => void }) {
   const hours = useHours();
+  const live = useLiveRate();
   const cards = cardsToday(machines, metrics);
   const pace = hours?.pace;
   const day = hours?.hours.at(-1)?.date;
@@ -111,6 +113,9 @@ function TodayCard({ machines, metrics, onSection }: { machines: Machine[]; metr
   const used = pace?.today ?? (hours ? fromHours : totalTokens(cards.tokens));
   const ahead = pace && pace.usual_by_now > 0 ? Math.round((pace.today / pace.usual_by_now - 1) * 100) : undefined;
   const hits = hitRate(cards.tokens);
+  const showLive = Boolean(live.report && live.supported);
+  const isLive = live.report?.state === "live";
+  const basisNote = t("machines-usage.live_basis_note");
   return (
     <section className="rs-card rs-today" aria-labelledby="rs-today-title">
       <div className="rs-head">
@@ -136,14 +141,31 @@ function TodayCard({ machines, metrics, onSection }: { machines: Machine[]; metr
         )}
       </div>
       {hours && <TodayChart hours={hours} today={today} used={used} />}
-      <div className="rs-foot">
+      <div className="rs-foot" data-live-rate={showLive || undefined}>
         <div>
           <div className="rs-foot-value">
-            {cards.known && <i aria-hidden className="rs-live" />}
+            {cards.known && !showLive && <i aria-hidden className="rs-live" />}
             {cards.known ? formatTokens(cards.perMinute) : "—"}
           </div>
           <div className="rs-foot-label">{t("machines.res_per_minute")}</div>
         </div>
+        {showLive && live.report && (
+          <>
+            <div data-rs-live-tps title={basisNote}>
+              <div className="rs-foot-value">
+                <i aria-hidden className={isLive ? "rs-live" : "rs-live-idle"} />
+                {formatTps(live.report.latest_tps)}
+              </div>
+              <div className="rs-foot-label">{t("machines.res_live_tps")}</div>
+            </div>
+            <div data-rs-live-rpm title={basisNote}>
+              <div className="rs-foot-value">
+                {`~${formatRpm(live.report.latest_rpm)}`}
+              </div>
+              <div className="rs-foot-label">{t("machines.res_live_rpm")}</div>
+            </div>
+          </>
+        )}
         <div>
           <div className="rs-foot-value">{hits === undefined ? "—" : formatNumber(hits, { style: "percent" })}</div>
           <div className="rs-foot-label">{t("machines.res_hits")}</div>

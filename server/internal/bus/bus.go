@@ -347,6 +347,10 @@ func DialAt(ctx context.Context, hub, token string, client *http.Client, path, q
 }
 
 func upgrade(ctx context.Context, hub, token string, client *http.Client, path, query string, mode websocket.CompressionMode, relay bool) (*websocket.Conn, error) {
+	return upgradeWithInstance(ctx, hub, token, client, path, query, mode, relay, "")
+}
+
+func upgradeWithInstance(ctx context.Context, hub, token string, client *http.Client, path, query string, mode websocket.CompressionMode, relay bool, instanceTag string) (*websocket.Conn, error) {
 	target, err := hubURL(hub, path)
 	if err != nil {
 		return nil, err
@@ -364,9 +368,13 @@ func upgrade(ctx context.Context, hub, token string, client *http.Client, path, 
 	hc := *cmp.Or(client, http.DefaultClient)
 	transport := &frameTransport{RoundTripper: cmp.Or(hc.Transport, http.DefaultTransport)}
 	hc.Transport = transport
+	hdr := http.Header{"Authorization": {"Bearer " + token}}
+	if tag := SanitizeInstanceTag(instanceTag); tag != "" {
+		hdr.Set(HeaderBusInstance, tag)
+	}
 	ws, resp, err := websocket.Dial(ctx, target.String(), &websocket.DialOptions{
 		HTTPClient:      &hc,
-		HTTPHeader:      http.Header{"Authorization": {"Bearer " + token}},
+		HTTPHeader:      hdr,
 		CompressionMode: mode,
 	})
 	if err == nil || resp == nil {

@@ -1,4 +1,5 @@
-// Called by the app (`MarkdownRenderer`): draws into #out and returns its size in points or a source error.
+// Called by the app (`MarkdownRenderer`): draws into #out and returns its size in points (a formula in a line of text
+// also where its line is, `line`) or a source error.
 // Rejected calls are environment or rendering failures, so the app can retry them.
 let count = 0;
 
@@ -15,6 +16,24 @@ function size(el) {
   if (!isFinite(x0)) return [0, 0, 0, 0];
   const sx = window.scrollX, sy = window.scrollY;
   return [Math.floor(x0 + sx), Math.floor(y0 + sy), Math.ceil(x1 - x0) + 1, Math.ceil(y1 - y0) + 1];
+}
+
+// A formula in a line of text: where its baseline is, and the top and bottom of its TeX box (KaTeX's struts: its
+// height above the baseline and depth below), in the page. The box `size` measures is the page's line box around the
+// formula, much taller than the formula, so the app crops to this and sets the formula on the line's baseline.
+function line(el) {
+  const mark = document.createElement("span");
+  mark.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline";
+  el.appendChild(mark); // an empty inline-block's bottom is its baseline
+  const sy = window.scrollY, baseline = mark.getBoundingClientRect().bottom + sy;
+  mark.remove();
+  let top = baseline, bottom = baseline;
+  for (const strut of el.querySelectorAll(".strut")) {
+    const r = strut.getBoundingClientRect();
+    top = Math.min(top, r.top + sy);
+    bottom = Math.max(bottom, r.bottom + sy);
+  }
+  return [baseline, top, bottom];
 }
 
 // Two frames, so what was just drawn is laid out and painted; or a short wait where no frames come (the Mac's
@@ -56,7 +75,7 @@ window.renderMath = async (tex, display, points) => {
   out.getBoundingClientRect(); // lay it out, so any font it still needs starts loading
   await document.fonts.ready;
   await frame();
-  return size(out);
+  return display ? size(out) : [...size(out), ...line(out)];
 };
 
 // Mermaid (5.5 MB) is loaded on the first diagram, so a page that draws only formulas never parses it. A failed load

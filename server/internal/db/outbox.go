@@ -25,13 +25,15 @@ type OutboxItem struct {
 // before staleBefore go now (they would not be handed over), and of it.Kind only the newest keep are kept: the oldest
 // go first, and one kind never crowds out the other.
 func (d *DB) OutboxAdd(ctx context.Context, it OutboxItem, keep int, staleBefore time.Time) error {
-	if err := insertOutbox(ctx, d.pool, it); err != nil {
-		return err
-	}
-	if _, err := d.pool.Exec(ctx, `DELETE FROM manager_outbox WHERE kind = 'broadcast' AND created_at < $1`, staleBefore); err != nil {
-		return err
-	}
-	return boundOutbox(ctx, d.pool, it.Kind, keep)
+	return d.fencedWrite(ctx, "manager_outbox", func(ctx context.Context, q writerFenceQuerier) error {
+		if err := insertOutbox(ctx, q, it); err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, `DELETE FROM manager_outbox WHERE kind = 'broadcast' AND created_at < $1`, staleBefore); err != nil {
+			return err
+		}
+		return boundOutbox(ctx, q, it.Kind, keep)
+	})
 }
 
 func boundOutbox(ctx context.Context, q execer, kind string, keep int) error {
@@ -64,6 +66,9 @@ func insertOutboxPushes(ctx context.Context, tx pgx.Tx, at time.Time, items []as
 	if len(items) == 0 {
 		return nil
 	}
+	if err := checkFencedWriterTx(ctx, tx, "manager_outbox"); err != nil {
+		return err
+	}
 	for _, item := range items {
 		body, err := json.Marshal(item)
 		if err != nil {
@@ -82,9 +87,11 @@ func (d *DB) OutboxDropSourcePushes(ctx context.Context, prefix string, knownAt 
 	if keep == nil {
 		keep = []string{}
 	}
-	_, err := d.pool.Exec(ctx, `DELETE FROM manager_outbox WHERE kind = 'push' AND starts_with(id, $1)
-		AND created_at < $2 AND NOT (id = ANY($3))`, prefix, knownAt, keep)
-	return err
+	return d.fencedWrite(ctx, "manager_outbox", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `DELETE FROM manager_outbox WHERE kind = 'push' AND starts_with(id, $1)
+			AND created_at < $2 AND NOT (id = ANY($3))`, prefix, knownAt, keep)
+		return err
+	})
 }
 
 // OutboxItems are the oldest limit items kept, in order.
@@ -122,8 +129,10 @@ func (d *DB) OutboxDone(ctx context.Context, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	_, err := d.pool.Exec(ctx, `DELETE FROM manager_outbox WHERE id = ANY($1)`, ids)
-	return err
+	return d.fencedWrite(ctx, "manager_outbox", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `DELETE FROM manager_outbox WHERE id = ANY($1)`, ids)
+		return err
+	})
 }
 
 // ---- what managers handed the hub (handed_over) ----

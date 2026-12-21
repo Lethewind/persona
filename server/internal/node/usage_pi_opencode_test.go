@@ -44,21 +44,21 @@ func TestUsageMeterPiAndOmp(t *testing.T) {
 	}
 	m := newUsageMeter()
 	sessions := map[string]bool{}
-	m.launcherOf = func(s string) string { sessions[s] = true; return "l" }
+	m.LauncherOf = func(s string) string { sessions[s] = true; return "l" }
 	cutoff := now.Add(-time.Hour)
 	listed := 0
 	for _, f := range n.usageFiles(cutoff) {
 		listed++
-		m.scan(f, cutoff)
+		m.Scan(f, cutoff)
 	}
 	if listed != 3 {
 		t.Fatalf("listed %d files, want pi's two and omp's one", listed)
 	}
 	minute := now.Unix() / 60 * 60
-	if b := m.buckets[usageKey{minute, "model-a", "l", tokenuse.Pi, ""}]; b == nil || b.Requests != 2 || b.Output != 42 || b.CacheRead != 500 {
+	if b := m.Buckets[usageKey{Minute: minute, Model: "model-a", Launcher: "l", Agent: tokenuse.Pi, Dir: ""}]; b == nil || b.Requests != 2 || b.Output != 42 || b.CacheRead != 500 {
 		t.Fatalf("pi = %+v, want a1 once and a2", b)
 	}
-	if b := m.buckets[usageKey{minute, "model-b", "l", tokenuse.Omp, ""}]; b == nil || b.Requests != 1 || b.Input != 5 {
+	if b := m.Buckets[usageKey{Minute: minute, Model: "model-b", Launcher: "l", Agent: tokenuse.Omp, Dir: ""}]; b == nil || b.Requests != 1 || b.Input != 5 {
 		t.Fatalf("omp = %+v", b)
 	}
 	for _, s := range []string{"0f1e2d3c", "4b5a6978", "019a7c00-0000-7000-8000-000000000001"} {
@@ -122,13 +122,13 @@ func TestUsageOpencode(t *testing.T) {
 	}
 	// Through the meter: the session's launcher, the agent.
 	m := newUsageMeter()
-	m.launcherOf = func(s string) string { return "launcher-of-" + s }
+	m.LauncherOf = func(s string) string { return "launcher-of-" + s }
 	for _, r := range (&opencodeUsage{}).poll(ctx, n, cutoff) {
-		m.add(&usageFile{}, r, cutoff)
+		m.Add(&usageFile{}, r, cutoff)
 	}
 	var total int64
-	for k, b := range m.buckets {
-		if k.agent != tokenuse.Opencode || k.launcher != "launcher-of-ses_1" || k.model != "model-o" {
+	for k, b := range m.Buckets {
+		if k.Agent != tokenuse.Opencode || k.Launcher != "launcher-of-ses_1" || k.Model != "model-o" {
 			t.Fatalf("bucket %+v", k)
 		}
 		total += int64(b.Requests)
@@ -138,13 +138,13 @@ func TestUsageOpencode(t *testing.T) {
 	}
 	// Each session's directory (#16530): none without a session table, while its usage is read all the same; with
 	// one, read once for the sessions the rows name.
-	if q.dir("ses_1") != "" {
-		t.Fatalf("dir without a session table = %q", q.dir("ses_1"))
+	if q.Dir("ses_1") != "" {
+		t.Fatalf("dir without a session table = %q", q.Dir("ses_1"))
 	}
 	sql(`CREATE TABLE session (id text PRIMARY KEY, directory text NOT NULL)`, `INSERT INTO session VALUES ('ses_1', '/work/shop')`)
 	withDirs := &opencodeUsage{}
-	if recs := withDirs.poll(ctx, n, cutoff); len(recs) != 3 || withDirs.dir("ses_1") != "/work/shop" {
-		t.Fatalf("poll = %d records, dir %q", len(recs), withDirs.dir("ses_1"))
+	if recs := withDirs.poll(ctx, n, cutoff); len(recs) != 3 || withDirs.Dir("ses_1") != "/work/shop" {
+		t.Fatalf("poll = %d records, dir %q", len(recs), withDirs.Dir("ses_1"))
 	}
 	// The backfill: a span by the steps' times; the earliest step.
 	old, err := q.between(ctx, n, now.Add(-31*time.Hour), now.Add(-29*time.Hour))
@@ -196,17 +196,17 @@ func TestUsageCodexSegmentsAndOldRollouts(t *testing.T) {
 
 	m := newUsageMeter()
 	sessions := map[string]bool{}
-	m.launcherOf = func(s string) string { sessions[s] = true; return "codex" }
+	m.LauncherOf = func(s string) string { sessions[s] = true; return "codex" }
 	cutoff := now.Add(-usageWindow)
 	listed := map[string]bool{}
 	for _, f := range n.usageFiles(cutoff) {
-		listed[filepath.Base(f.path)] = true
-		m.scan(f, cutoff)
+		listed[filepath.Base(f.Path)] = true
+		m.Scan(f, cutoff)
 	}
 	if len(listed) != 2 || listed[filepath.Base(old)] {
 		t.Fatalf("listed %v, want the thread's two segments", listed)
 	}
-	if b := m.buckets[usageKey{now.Unix() / 60 * 60, "codex", "codex", tokenuse.Codex, ""}]; b == nil || b.Requests != 2 || b.Output != 60 {
+	if b := m.Buckets[usageKey{Minute: now.Unix() / 60 * 60, Model: "codex", Launcher: "codex", Agent: tokenuse.Codex, Dir: ""}]; b == nil || b.Requests != 2 || b.Output != 60 {
 		t.Fatalf("bucket = %+v, want both segments' requests", b)
 	}
 	if len(sessions) != 1 || !sessions[thread] {
@@ -214,7 +214,7 @@ func TestUsageCodexSegmentsAndOldRollouts(t *testing.T) {
 	}
 	found := false
 	for _, f := range n.usageFiles(now.Add(-60 * 24 * time.Hour)) {
-		found = found || f.path == old
+		found = found || f.Path == old
 	}
 	if !found {
 		t.Fatal("a backfill reaching back 60 days does not read a rollout written 40 days ago")

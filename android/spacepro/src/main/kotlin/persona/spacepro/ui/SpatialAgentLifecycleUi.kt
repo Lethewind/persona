@@ -159,10 +159,10 @@ internal fun SpatialAgentLifecycleTray(
         val currentSession = session ?: return@AnimatedVisibility
         val key = currentSession.key
         val busy = lifecycle.isBusy(key)
-        val pinned = lifecycle.isPinned(currentSession)
-        val muted = lifecycle.isMuted(currentSession)
+        val pinned = state.isSessionPinned(currentSession)
+        val muted = state.isSessionMuted(currentSession)
         // Exact parity with Android Agents: ANY pending interaction (including supervisor-held/mirror) blocks archive.
-        val hasPending = state.pendingInteractions.any { it.sessionKey == key }
+        val hasPending = key in state.rawPendingSessionKeys
         val canRename = SpatialAgentLifecycleModel.canRename(currentSession)
         val canFork = SpatialAgentLifecycleModel.canFork(currentSession)
         val canArchive = SpatialAgentLifecycleModel.canArchive(

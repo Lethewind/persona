@@ -165,7 +165,8 @@ import SwiftUI
     /// A tap on option `index`. A step that cannot be undone, or that other people will see, takes two: the first
     /// arms the option ("Confirm: …"), the second on the same one sends it. Any other decision sends at once (V1:
     /// holds it).
-    func choose(_ index: Int, of ask: TodoAsk, todo: String, group: String, manager: String? = nil) async {
+    func choose(_ index: Int, of ask: TodoAsk, todo: String, group: String, manager: String? = nil,
+                executionMode: String? = nil, executionRevision: String? = nil) async {
         let options = ask.decisionOptions
         guard options.indices.contains(index) else { return }
         let key = Self.key(todo: todo, ask: ask, group: group)
@@ -177,13 +178,15 @@ import SwiftUI
         let label = options[index].label
         if let hold = hold() {
             let answer = TodoOutbox.AskAnswer(ask: hold.askID(todo, ask.askedAt), kind: OwnerAskKind.decision, round: ask.askedAt,
-                                              option: label, label: String(localized: "You chose \(label) [To-dos Answers]"))
+                                              option: label, label: String(localized: "You chose \(label) [To-dos Answers]"),
+                                              executionMode: executionMode, executionRevision: executionRevision)
             held(answer, todo: todo, group: group, key: key, hold)
             return
         }
         await send(key, todo: todo, manager: manager, group: group, answer: "option:\(index)",
                    done: .answered(String(localized: "Answered: \(label)"))) {
-            try await $0.acceptTodo(todo, askedAt: ask.askedAt, option: label)
+            try await $0.acceptTodo(todo, askedAt: ask.askedAt, option: label,
+                                    executionMode: executionMode, executionRevision: executionRevision)
         }
     }
 
@@ -212,7 +215,8 @@ import SwiftUI
                 _ = try await $0.retryTodo(target)
             } else if let round = answer.round {
                 // an OK that passed it while its Agent still runs something (#25811): the hub says so only then
-                if let work = try await $0.acceptTodo(target, askedAt: round, option: answer.option, response: answer.response) {
+                if let work = try await $0.acceptTodo(target, askedAt: round, option: answer.option, response: answer.response,
+                                                      executionMode: answer.executionMode, executionRevision: answer.executionRevision) {
                     StillRunningNotice.show(work, title: "", todoID: target, passed: true, group: group)
                 }
             } else {
@@ -376,6 +380,11 @@ import SwiftUI
             states[key] = done
             armed[key] = nil
             taken()
+        } catch let e as APIError where e.status == 409 && e.code == TodoAskRefusal.executionPermissionChanged {
+            states[key] = before
+            armed[key] = nil
+            failed(String(localized: "Permissions changed. Check them and choose again."))
+            taken()
         } catch let e as APIError where e.status == 409 {
             states[key] = .alreadyHandled
             armed[key] = nil
@@ -445,6 +454,12 @@ struct DecisionRow: View {
     /// The round's answer in the owner's own words (#24485): what Other… unfolds in the card.
     var replies: DecisionReplies = .shared
     @State private var showSecondOpinion = false
+    @State private var executionModes: [Int: String] = [:]
+
+    private func executionChoice(for option: TodoAsk.Option, index: Int) -> ExecutionPermissionChoice? {
+        guard let offer = option.executionPermission else { return nil }
+        return ExecutionPermissionChoice(offer: offer, selectedMode: executionModes[index])
+    }
 
     private var secondOpinionEnabled: Bool {
         AppModel.shared.features(group).contains(CrossModelReviewWire.secondOpinionFeature)
@@ -524,8 +539,8 @@ struct DecisionRow: View {
                 RuleSuggestionLine(suggestion: ask.suggestion, card: .todo(todo.id, round: ask.askedAt), group: group)
             }
             .padding(.vertical, Theme.Space.xs)
-            .onChange(of: todo.id) { _, _ in showSecondOpinion = false }
-            .onChange(of: ask.askedAt) { _, _ in showSecondOpinion = false }
+            .onChange(of: todo.id) { _, _ in showSecondOpinion = false; executionModes = [:] }
+            .onChange(of: ask.askedAt) { _, _ in showSecondOpinion = false; executionModes = [:] }
             .accessibilityElement(children: .contain)
         }
     }
@@ -638,6 +653,20 @@ struct DecisionRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("decision.sent-back.\(todo.id)")
             }
+            let offerIndices = options.indices.filter { options[$0].executionPermission != nil }
+            if !offerIndices.isEmpty {
+                ForEach(offerIndices, id: \.self) { index in
+                    if let choice = executionChoice(for: options[index], index: index) {
+                        ExecutionPermissionBox(
+                            choice: choice,
+                            optionLabel: offerIndices.count > 1 ? options[index].label : nil,
+                            leadsTo: nil,
+                            disabled: busy,
+                            onSelectMode: { mode in executionModes[index] = mode }
+                        )
+                    }
+                }
+            }
             ViewThatFits(in: .horizontal) {
                 ForEach(Array(stride(from: options.count, to: 1, by: -1)), id: \.self) { shown in
                     HStack(spacing: Theme.Space.s) { controls(shown: shown) }
@@ -744,8 +773,12 @@ struct DecisionRow: View {
 
     private func optionButton(_ option: TodoAsk.Option, index: Int) -> some View {
         let sending = state == .busy(answer: "option:\(index)")
+        let choice = executionChoice(for: option, index: index)
         return Button {
-            Task { await answers.choose(index, of: ask, todo: todo.id, group: group, manager: todo.manager) }
+            Task {
+                await answers.choose(index, of: ask, todo: todo.id, group: group, manager: todo.manager,
+                                     executionMode: choice?.mode, executionRevision: choice?.offer.revision)
+            }
         } label: {
             // Its own height kept: a minimum-height frame alone gives way to a short proposal (the one column at the
             // accessibility sizes) and the words spill out of the capsule; Other… and ⋯ are fixed whole.
@@ -755,7 +788,7 @@ struct DecisionRow: View {
         }
         .font(Theme.Font.captionStrong)
         .themedButton(prominent: index == 0)
-        .disabled(busy)
+        .disabled(busy || choice?.blocked == true)
         .accessibilityLabel(index == 0 ? String(localized: "Choose \(option.label), the recommended option, for \(todo.title)")
                                        : String(localized: "Choose \(option.label) for \(todo.title)"))
         .accessibilityValue(armed == index ? String(localized: "Tap again to confirm") : "")
@@ -834,12 +867,17 @@ struct DecisionRow: View {
         }
         ForEach(options.indices.filter { !shown.contains($0) }, id: \.self) { index in
             let option = options[index]
+            let choice = executionChoice(for: option, index: index)
             Button {
-                Task { await answers.choose(index, of: ask, todo: todo.id, group: group, manager: todo.manager) }
+                Task {
+                    await answers.choose(index, of: ask, todo: todo.id, group: group, manager: todo.manager,
+                                         executionMode: choice?.mode, executionRevision: choice?.offer.revision)
+                }
             } label: {
                 Text(label(option, index: index))
                 if let leadsTo = option.leadsTo, !leadsTo.isEmpty { Text(leadsTo) }
             }
+            .disabled(busy || choice?.blocked == true)
         }
     }
 

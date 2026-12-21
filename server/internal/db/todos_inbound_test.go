@@ -202,6 +202,7 @@ reference todos.merged_into
 reference todos.part_of
 reference todos.source
 reference todos.split_from
+reference workflow_budgets.root_todo_id
 table pt_handoff_receipts
 table pt_items
 task_brief_todos.task_brief_todos_brief_id_fkey FOREIGN KEY (brief_id) REFERENCES task_briefs(id) ON DELETE CASCADE

@@ -141,7 +141,7 @@ func minutesMisses(m *recordingwire.Minutes, tail float64) []string {
 		{"2.5 ms", has("2.5", "ms|millisecond")},
 		{"owner", has("ben", "end to end|end-to-end|owns|owner")},
 		{"process change", has("data team", "themselves|directly|nobody|no one|no longer|without|instead")},
-		{"tail decision", slices.ContainsFunc(m.Decisions, func(d recordingwire.MinutesItem) bool {
+		{"tail decision", slices.ContainsFunc(m.Decisions, func(d recordingwire.MinutesPoint) bool {
 			return d.At >= tail && strings.Contains(strings.ToLower(d.Text), "default index")
 		})},
 		{"tail action", slices.ContainsFunc(m.Actions, func(a recordingwire.MinutesAction) bool { return a.At >= tail && a.Who == "Cleo" })},

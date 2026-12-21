@@ -8,6 +8,14 @@ const (
 	MethodDeliveryCommitExists = "delivery.commit_exists"
 )
 
+// The rpc.Error codes delivery.commit_exists refuses a task checkout with that git.review has no code for. A checkout
+// folder that is not there is proto.CodeNoFolder and one outside a readable Git repository proto.CodeNotGit, as in
+// git.review. A node from before these codes answers every refusal of the checkout invalid_params.
+const (
+	DeliveryCheckoutNotAbsolute = "checkout_not_absolute" // the checkout path is relative, after ~ is expanded
+	DeliveryCheckoutOffLimits   = "checkout_off_limits"   // the folder or its repository root is off limits to the node
+)
+
 // DeliveryEvidenceParams names the repository and exact commit. Cwd is the Agent checkout when the manager knows
 // it; a node-local verifier may instead supply its own checkout. Repository is the host-independent path (for
 // example owner/name), RepositoryURL the canonical repository URL when available.

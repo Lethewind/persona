@@ -79,7 +79,13 @@ func (s *Component) routes() {
 		}
 		// The tags offered are this kind's (all of them, not only the filtered list's): a tag from another kind
 		// filtered to nothing.
-		all := e.List(kind, "")
+		all, listErr := e.ListContext(r.Context(), kind, "")
+		if listErr != nil {
+			if !kb.IsCanceled(listErr) {
+				apierr.Write(w, http.StatusServiceUnavailable, listErr)
+			}
+			return
+		}
 		hideEntry, hidden := extHide(r, e)
 		all = kb.FilterVisibleSensitive(all, hideEntry)
 		list := kb.ScrubEntryEvidence(kb.Tagged(all, r.URL.Query().Get("tag")), hidden)

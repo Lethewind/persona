@@ -152,17 +152,9 @@ func (h *Hub) writeArtifactOwnerStateErr(w http.ResponseWriter, r *http.Request,
 	}
 }
 
-// artifactStateScopeParam reads ?scope=: one of the scopes, or, when all is allowed, "all" or nothing for every scope
-// (returned as "").
+// artifactStateScopeParam is a one-line forwarder to artifactrules.ParseStateScope.
 func artifactStateScopeParam(q url.Values, allowAll bool) (string, bool) {
-	scope := q.Get("scope")
-	switch {
-	case db.ValidArtifactStateScope(scope):
-		return scope, true
-	case allowAll && (scope == "" || scope == "all"):
-		return "", true
-	}
-	return "", false
+	return artifactrules.ParseStateScope(q, allowAll)
 }
 
 type artifactStateUsageDTO struct {
@@ -237,7 +229,7 @@ func (h *Hub) listArtifactStateForOwner(w http.ResponseWriter, r *http.Request) 
 	limits := h.artifactStateLimits()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, artifactOwnerStateListResponse{
-		artifactStateListDTO: artifactStateListOf(page, true),
+		artifactStateListDTO: artifactrules.StateListOf(page, true),
 		Usage:                artifactStateUsageOf(usage),
 		OwnerBytes:           ownerBytes,
 		Limits:               artifactStateLimitsDTO{MaxValueBytes: limits.MaxValueBytes, MaxPageBytes: limits.MaxPageBytes, MaxPageKeys: limits.MaxPageKeys, MaxOwnerBytes: limits.MaxOwnerBytes},
@@ -268,7 +260,7 @@ func (h *Hub) getArtifactStateItemForOwner(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, map[string]artifactStateItemDTO{"item": artifactStateItemOf(it, true)})
+	writeJSON(w, map[string]artifactStateItemDTO{"item": artifactrules.StateItemOf(it, true)})
 }
 
 // deleteArtifactStateItemForOwner deletes one key from the data panel; the read-only lock does not stop the owner.

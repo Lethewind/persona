@@ -42,7 +42,7 @@ func TestReadonlyTaskSafeBashNoCard(t *testing.T) {
 				raw, _ := json.Marshal(map[string]string{"command": cmd})
 				ix := proto.Interaction{
 					ID: "ro-bash-" + cmd, MachineID: agent.MachineID, SessionID: agent.SessionID,
-					Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "Bash", ToolInput: raw,
+					Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "Bash", ToolInput: raw, ReadPathsVerified: true,
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 				r, err := s.nodeInteraction(ctx, ix)
@@ -66,20 +66,21 @@ func TestReadonlyTaskSafeBashNoCard(t *testing.T) {
 	})
 
 	// Step 1 of a card's route (card_route.go capabilityDecide): a read-only task's write is refused at once with the
-	// reason and never becomes a card; a command with no text and an inbox-origin command are not the level's to
-	// settle, so they still ask. (A writable agent's level: card_route_test.go TestCapabilityDecidesBeforeACard.)
+	// reason and never becomes a card; a command with no text, an inbox-origin command and an inspection its computer did
+	// not check are not the level's to settle, so they still ask. (A writable agent's level: card_route_test.go TestCapabilityDecidesBeforeACard.)
 	t.Run("unsafe bash is refused, inbox origin still asks", func(t *testing.T) {
 		for _, tc := range []struct {
-			name      string
-			inbox     bool
-			cmd, want string
+			name            string
+			inbox, unproven bool
+			cmd, want       string
 		}{ // want "deny" or "card"
-			{"git commit", false, `git commit -m "x"`, "deny"},
-			{"gh pr merge", false, `gh pr merge 123 --squash`, "deny"},
-			{"redirect write", false, `git show HEAD > /tmp/out`, "deny"},
-			{"credential cat", false, `cat .env`, "deny"},
-			{"empty command", false, ``, "card"},
-			{"inbox origin git diff", true, `git diff`, "card"},
+			{"git commit", false, false, `git commit -m "x"`, "deny"},
+			{"gh pr merge", false, false, `gh pr merge 123 --squash`, "deny"},
+			{"redirect write", false, false, `git show HEAD > /tmp/out`, "deny"},
+			{"credential cat", false, false, `cat .env`, "deny"},
+			{"empty command", false, false, ``, "card"},
+			{"inbox origin git diff", true, false, `git diff`, "card"},
+			{"unchecked git diff", false, true, `git diff`, "card"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
@@ -100,7 +101,7 @@ func TestReadonlyTaskSafeBashNoCard(t *testing.T) {
 					}
 					ix := proto.Interaction{
 						ID: "guarded-bash", MachineID: agent.MachineID, SessionID: agent.SessionID,
-						Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "Bash", ToolInput: raw,
+						Cwd: "/code/app", Kind: proto.IxPermission, ToolName: "Bash", ToolInput: raw, ReadPathsVerified: !tc.unproven,
 					}
 					callCtx, cancel := context.WithCancel(ctx)
 					defer cancel()
@@ -114,7 +115,7 @@ func TestReadonlyTaskSafeBashNoCard(t *testing.T) {
 					}()
 					synctest.Wait()
 					s.fleet.mu.Lock()
-					pending := s.fleet.interactions[ix.ID] != nil
+					card := s.fleet.interactions[ix.ID]
 					s.fleet.mu.Unlock()
 					switch tc.want {
 					case "deny":
@@ -124,7 +125,7 @@ func TestReadonlyTaskSafeBashNoCard(t *testing.T) {
 						default:
 							t.Fatalf("bash %q waited for a card, want refused at once", tc.cmd)
 						}
-						if pending {
+						if card != nil {
 							t.Fatalf("bash %q registered a card", tc.cmd)
 						}
 						if r.Allow == nil || *r.Allow || r.Message == "" {
@@ -136,8 +137,8 @@ func TestReadonlyTaskSafeBashNoCard(t *testing.T) {
 							t.Fatalf("guarded bash %q returned directly: %+v", tc.cmd, r)
 						default:
 						}
-						if !pending {
-							t.Fatalf("guarded bash %q did not register an approval card", tc.cmd)
+						if card == nil || card.ix.ReadPathsUnconfirmed != tc.unproven {
+							t.Fatalf("guarded bash %q did not register an approval card (or got the wrong unconfirmed note)", tc.cmd)
 						}
 						cancel()
 						synctest.Wait()

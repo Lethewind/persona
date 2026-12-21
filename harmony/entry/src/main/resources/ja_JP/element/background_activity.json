@@ -95,6 +95,54 @@
     {
       "name": "activity_list_separator",
       "value": "、"
+    },
+    {
+      "name": "bg_unified_summary",
+      "value": "{count} 件のバックグラウンド活動"
+    },
+    {
+      "name": "bg_cat_supervision",
+      "value": "監督"
+    },
+    {
+      "name": "bg_cat_conversation",
+      "value": "会話間リレー"
+    },
+    {
+      "name": "bg_cat_patrol",
+      "value": "巡回確認"
+    },
+    {
+      "name": "bg_cat_scheduled_task",
+      "value": "定時タスク"
+    },
+    {
+      "name": "bg_cat_internal_review",
+      "value": "内部レビュー"
+    },
+    {
+      "name": "bg_cat_settled_approval",
+      "value": "処理済み承認"
+    },
+    {
+      "name": "bg_cat_extension",
+      "value": "拡張"
+    },
+    {
+      "name": "bg_cat_notice",
+      "value": "通知"
+    },
+    {
+      "name": "bg_cat_auto_forward",
+      "value": "自動転送"
+    },
+    {
+      "name": "bg_cat_auto_routed",
+      "value": "自動ルーティング"
+    },
+    {
+      "name": "bg_cat_auto_section",
+      "value": "自動セクション"
     }
   ]
 }

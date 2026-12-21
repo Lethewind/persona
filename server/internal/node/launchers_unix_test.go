@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && (!node_shard || node_launcher)
 
 package node
 
@@ -20,17 +20,11 @@ import (
 // list comes back once the shell is done, not when that child is (the hub gives up on the computer after 30 s, and
 // every ask after it waited behind this one), and it is cached for the next ask within the minute.
 func TestLaunchersDoNotWaitForWhatTheRcFileLeavesRunning(t *testing.T) {
-	if _, err := exec.LookPath("zsh"); err != nil {
-		t.Skip("no zsh")
-	}
-	home := t.TempDir()
+	home := zshHome(t)
 	pidFile := filepath.Join(home, "pid")
 	if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte("sleep 300 &\necho $! > "+pidFile+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
-	t.Setenv("ZDOTDIR", home)
-	t.Setenv("SHELL", "/bin/zsh")
 	killPidFileAtCleanup(t, pidFile)
 
 	launcherCache.Lock()
@@ -452,10 +446,7 @@ func TestLaunchersListShellDiscoveryErrorWithRuntimeOnlyWhenForced(t *testing.T)
 // of plain claude alone for a minute (#11580); with no list yet, the read is an error. Forced recovery reads are covered
 // separately above and must return the error even when an older list exists.
 func TestLaunchersKeepTheLastListWhenTheShellEndsBeforeListing(t *testing.T) {
-	if _, err := exec.LookPath("zsh"); err != nil {
-		t.Skip("no zsh")
-	}
-	home := t.TempDir()
+	home := zshHome(t)
 	rc := filepath.Join(home, ".zshrc")
 	write := func(defs string) {
 		t.Helper()
@@ -463,9 +454,6 @@ func TestLaunchersKeepTheLastListWhenTheShellEndsBeforeListing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("HOME", home)
-	t.Setenv("ZDOTDIR", home)
-	t.Setenv("SHELL", "/bin/zsh")
 
 	launcherCache.Lock()
 	at, list := launcherCache.at, launcherCache.list

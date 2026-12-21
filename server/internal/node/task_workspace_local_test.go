@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -11,41 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
-	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
-
-func localWorkspaceSource(t *testing.T, n *Node, cwd, branch string) taskworkspace.LocalSource {
-	t.Helper()
-	raw, err := json.Marshal(taskworkspace.LocalSourceRequest{Cwd: cwd, TaskBranch: branch})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := n.handle(t.Context(), taskworkspace.LocalSourceMethod, raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out.(taskworkspace.LocalSource)
-}
-
-func localWorkspacePlan(t *testing.T, n *Node, source taskworkspace.LocalSource, branch string) workspacenaming.Plan {
-	t.Helper()
-	if source.Error != "" || source.Repository == nil {
-		t.Fatalf("source lookup: %+v", source)
-	}
-	s := workspacePlan(t, n.home, repository.LayoutContainer).Source
-	s.Layout, s.TaskBranch = repository.LayoutRoot, branch
-	s.Rules = workspacenaming.Rules{BaseDirectory: "{home}/workspace", TaskDirectoryTemplate: "isolated/{task-id}", BranchTemplate: "review/{base-branch}/{task-id}"}
-	var err error
-	s.Repositories, err = repository.LocalSnapshot(s.Manager, s.TodoID, *source.Repository)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := namingGuardPreview(t, n, s)
-	if got.Plan == nil {
-		t.Fatal(got)
-	}
-	return *got.Plan
-}
 
 func TestWorkspaceLocalSourceAcceptsPlainFolderWithoutGit(t *testing.T) {
 	home := workspaceTemp(t)

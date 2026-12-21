@@ -66,7 +66,7 @@ func (lab *uiLabField) effective(choice assistantwire.LabChoice) bool {
 	if lab == mainContextMenu {
 		return ResolveMenu(choice).Effective()
 	}
-	return choice == assistantwire.LabOn
+	return choice == assistantwire.LabOn || lab.id == "sidebar_derived_click_popover" && choice == assistantwire.LabUnset
 }
 
 // Density builds the visual answers density entry, including its unset restore value.

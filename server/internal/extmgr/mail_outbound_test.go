@@ -258,7 +258,11 @@ func TestMailOutboundReceiptsPostgres(t *testing.T) {
 			if _, err := h.ExecuteDurableApproval(ctx, restored.WithExpiresAt(time.Now().Add(-time.Minute)), answer); !errors.Is(err, approval.ErrNotApplied) {
 				t.Fatalf("expired approval: %v", err)
 			}
-			if claimed, _, err := store.ClaimPreparedApprovalExecution(ctx, card.ID, created, expires); err != nil || claimed || attempts.Load() != 0 {
+			expiredID := card.ID + ":expired"
+			if err := store.SavePreparedApproval(ctx, expiredID, created, time.Now().UTC().Add(-time.Minute), d.Family(), d.ToolName(), d.MachineID(), d.SessionID(), key+":expired", envelope); err != nil {
+				t.Fatal(err)
+			}
+			if claimed, _, err := store.ClaimPreparedApprovalExecution(ctx, expiredID, created, expires); err != nil || claimed || attempts.Load() != 0 {
 				t.Fatalf("expired claim: %v %v", claimed, err)
 			}
 			if claimed, _, err := store.ClaimPreparedApprovalExecution(ctx, card.ID, created, time.Now()); err != nil || !claimed {

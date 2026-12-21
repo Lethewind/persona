@@ -9,6 +9,7 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/exttools"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -87,8 +88,13 @@ func NewCaptureHooks(
 }
 
 // ExecuteHubCard evaluates and executes an askHub/AskSetting autonomous cardless permission,
-// recording a structured (redacted where required) audit entry when allowed.
-func ExecuteHubCard(ctx context.Context, engine *Engine, st SettingStore, caller TrustDecision, ix proto.Interaction, hasAuthLink bool, privacySpace func() bool) (proto.Resolution, bool) {
+// recording a structured (redacted where required) audit entry when allowed. The card of an outward write among
+// extensions' offered tools (exttools.OwnerOnlyWrite; its prepared operation is approval.Operation.OwnerOnly) is the
+// owner's own to answer: it is never allowed here and leaves no audit entry, so it goes up to the owner.
+func ExecuteHubCard(ctx context.Context, engine *Engine, st SettingStore, caller TrustDecision, ix proto.Interaction, hasAuthLink bool, privacySpace func() bool, extensions any) (proto.Resolution, bool) {
+	if exttools.OwnerOnlyWrite(extensions, ix.ToolName) {
+		return proto.Resolution{}, false
+	}
 	gate := EvaluateHubCard(caller, ix, hasAuthLink, privacySpace)
 	if !gate.Allowed() {
 		return proto.Resolution{}, false
@@ -115,7 +121,7 @@ func ExecuteAgentCard(ctx context.Context, engine *Engine, st SettingStore, call
 	if _, err := engine.Record(ctx, st, NewCardAuditInput(caller, gate, ix)); err != nil {
 		return proto.Resolution{}, false
 	}
-	return AutonomousCardResolution(ix.Kind), true
+	return AutonomousCardResolutionForMode(ix.Kind, ix.PlanThen), true
 }
 
 // ExecuteParkWatch evaluates a park_watch command and records its audit entry when allowed.

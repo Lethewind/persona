@@ -17,8 +17,32 @@ type SnapshotRole struct {
 	FallbackModels                 []string
 	// Readonly is the role's hard read-only contract; DelegationMode is "always" when its work should be handed to
 	// an Agent on it rather than done in the conversation ("prefer", the default, is left out of the snapshot).
+	PipelineKind   string
 	Readonly       bool
 	DelegationMode string
+}
+
+// snapshotRoleKind derives the role's default pipeline stage kind without altering the stored direct-dispatch
+// read-only contract (tier.Readonly).
+func snapshotRoleKind(handle string, tier assistantwire.ModelTier) assistantwire.RolePipelineStageKind {
+	if tier.PipelineKind.Valid() {
+		return tier.PipelineKind
+	}
+	switch handle {
+	case "codeinsight":
+		return assistantwire.RolePipelineStageKindInvestigate
+	case "review":
+		return assistantwire.RolePipelineStageKindReview
+	case "qa", "verify":
+		return assistantwire.RolePipelineStageKindVerify
+	case "architect", "design":
+		return assistantwire.RolePipelineStageKindDesign
+	default:
+		if tier.Readonly {
+			return assistantwire.RolePipelineStageKindInvestigate
+		}
+		return assistantwire.RolePipelineStageKindImplement
+	}
 }
 
 func snapshotFallbackModels(cands []assistantwire.TierCandidate, includeExecution bool) []string {
@@ -71,11 +95,12 @@ func (out *Snapshot) SetRoleCatalog(profile assistantwire.ModelProfile, defaultR
 		if strings.EqualFold(display, handle) {
 			display = ""
 		}
+		kind := snapshotRoleKind(handle, tier)
 		out.Roles = append(out.Roles, SnapshotRole{
 			Handle: handle, Name: display, Description: textfmt.Clip(textfmt.OneLine(tier.Description), 100),
 			Launcher: textfmt.Clip(textfmt.OneLine(binding.Launcher), 32), Model: textfmt.Clip(textfmt.OneLine(binding.Model), 44),
 			Effort: binding.Effort, Speed: binding.Speed, FallbackModels: snapshotFallbackModels(tier.List(), true),
-			Readonly: tier.Readonly, DelegationMode: textfmt.OneLine(tier.Delegation()),
+			PipelineKind: string(kind), Readonly: tier.Readonly, DelegationMode: textfmt.OneLine(tier.Delegation()),
 		})
 	}
 }
