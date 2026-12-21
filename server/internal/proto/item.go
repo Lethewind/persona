@@ -442,6 +442,9 @@ type Item struct {
 	// TTFTMS is the observed time-to-first-token in milliseconds from turn send/request start to the first
 	// assistant token/chunk during live streaming execution. Nil when not observed (such as historical replays).
 	TTFTMS *int64 `json:"ttft_ms,omitempty"`
+	// StreamTextSpanMS sums first-to-last text chunk intervals within uninterrupted
+	// runs on a live item. This includes transport delays, not provider decode time.
+	StreamTextSpanMS *int64 `json:"stream_text_span_ms,omitempty"`
 	// ToolViews are out-of-band declarative views attached to a tool_result by the node when recording the turn,
 	// rendered inline in conversation UIs and never included in model context.
 	ToolViews []wire.View `json:"tool_views,omitempty"`

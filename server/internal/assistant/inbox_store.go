@@ -144,6 +144,7 @@ func (b *inboxBook) stored(it *InboxItem) {
 	}
 	if it.ArrivedOf == "" { // stored before arrivals were stamped
 		it.ArrivedOf, it.ArrivedAt = it.Last, it.UpdatedAt
+		it.timing.Unobserved(it.Last)
 	}
 	if len(it.Chain) == 0 { // stored before chains: received and triaged, from its fields
 		it.Chain = synthesizedChain(b.userLang(), it)
@@ -194,10 +195,10 @@ func (s *Service) saveInboxUndo(ctx context.Context, changed []*InboxItem, undo 
 // (inbox_list_memo.go): first, before waiting for another save, so a GET meanwhile lists what memory holds; as the rows
 // are taken; and after finish, which may undo a change.
 func (s *Service) saveInboxPrepared(ctx context.Context, changed []*InboxItem, prepare func(*InboxItem) *InboxItem, finish func(map[string]bool)) map[string]bool {
-	return s.saveInboxRows(ctx, changed, nil, prepare, finish, nil, false)
+	return s.saveInboxRows(ctx, changed, nil, prepare, finish, nil, false, nil)
 }
 
-func (s *Service) saveInboxRows(ctx context.Context, changed, silent []*InboxItem, prepare func(*InboxItem) *InboxItem, finish func(map[string]bool), merge map[string]InboxItem, replay bool) map[string]bool {
+func (s *Service) saveInboxRows(ctx context.Context, changed, silent []*InboxItem, prepare func(*InboxItem) *InboxItem, finish func(map[string]bool), merge map[string]InboxItem, replay bool, receipt *inboxreconcile.WriteReceipt) map[string]bool {
 	visible := len(changed)
 	changed = append(changed, silent...)
 	b := &s.inbox
@@ -254,6 +255,7 @@ func (s *Service) saveInboxRows(ctx context.Context, changed, silent []*InboxIte
 			rollback = append(rollback, db.InboxRow{ID: it.ID, Data: raw, UpdatedAt: prev.UpdatedAt, DoneAt: prev.DoneAt})
 		}
 		raw, _ := json.Marshal(row)
+		receipt.Snapshot(row.SuggestSeq, len(changed) == 1 && len(raw) > 0)
 		rows = append(rows, db.InboxRow{ID: row.ID, Data: raw, UpdatedAt: row.UpdatedAt, DoneAt: row.DoneAt})
 		if i < min(visible, 50) { // a first round's hundreds: the plugin reads the inbox if it wants them all
 			told = append(told, assistantwire.InboxChangedItem{ID: it.ID, Source: it.Source, Kind: it.Kind, Title: it.Title})
@@ -268,6 +270,7 @@ func (s *Service) saveInboxRows(ctx context.Context, changed, silent []*InboxIte
 	if st := s.inboxDB(); st != nil {
 		routing, _ := st.(externalInboxStore)
 		failed = inboxreconcile.PutRows(ctx, st, routing, source, post, s.logf, rollback, rows, events, now)
+		receipt.Confirm(failed[rows[0].ID])
 	}
 	var plans []inboxautoagent.HardBrakeTarget
 	released := false

@@ -76,6 +76,7 @@ func (b *inboxBook) restore(w *inboxWrite) {
 		return
 	}
 	cur, agent, handling := w.it, w.it.Agent, w.it.Handling
+	cur.timing.Unobserved(p.Last) // The JSON rollback cannot restore observed intervals.
 	if cur.Last != p.Last {
 		// An Inbox version whose transaction failed cannot leave a receipt
 		// behind for a later, unrelated save.

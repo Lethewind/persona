@@ -22,7 +22,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/task/links/linksadapt"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -376,18 +375,9 @@ func inboxChatCooldownKey(it *InboxItem) string {
 	if it == nil {
 		return ""
 	}
-	var acc int
-	var feed, gThread, cThread string
-	if it.Lark != nil {
-		acc, feed = it.Lark.AccountID, it.Lark.FeedID
-	}
-	if it.Group != nil {
-		gThread = it.Group.Thread
-	}
-	if it.Connector != nil {
-		cThread = it.Connector.Thread
-	}
-	return inboxautoagent.ChatCooldownKey(it.Source, it.Kind, acc, feed, gThread, cThread,
+	lark := cmp.Or(it.Lark, &InboxLark{})
+	return inboxautoagent.ChatCooldownKey(it.Source, it.Kind, lark.AccountID, lark.FeedID,
+		cmp.Or(it.Group, &InboxGroup{}).Thread, cmp.Or(it.Connector, &InboxConnector{}).Thread,
 		it.Lark != nil, it.Lark != nil && it.Lark.IsGroup, it.Group != nil, it.Mail != nil, it.Doc != nil, it.Moment != nil)
 }
 func inboxItemCooldownRemaining(b *inboxBook, it *InboxItem, cfg InboxAgentConfig, now time.Time) time.Duration {
@@ -476,6 +466,7 @@ func (b *inboxBook) escalateWithPolicyAndDebounce(since, now time.Time, policy r
 			b.tell(it, note, true, now)
 		}
 		a.DebounceUntil = deadline
+		it.timing.Queue(it.Last, !deadline.IsZero())
 		b.setHandling(it, HandlingLooking, "", now)
 		b.settle(w)
 		changed = append(changed, w)
@@ -610,6 +601,7 @@ func (s *Service) deliverNotes(ctx context.Context, it *InboxItem) {
 	}
 	debounceOn := inboxItemDebounceEnabled(b, it, fullCfg.Agent, nowCheck)
 	if a != nil && inboxautoagent.ChatDebounceExpired(a.DebounceUntil, nowCheck, debounceOn) {
+		it.timing.Released(it.Last)
 		a.DebounceUntil, stateCleaned = time.Time{}, true
 	}
 	if a == nil || a.SessionID == "" || a.savingRetry {
@@ -640,21 +632,34 @@ func (s *Service) deliverNotes(ctx context.Context, it *InboxItem) {
 		b.mu.Unlock()
 		return
 	}
-	turn, told := "", a.told
-	if it.open() {
-		turn = rand.Text()
+	// Prepare on a copy. A blocked send must leave the current suggestion and its clocks usable.
+	last, seq, gen := it.Last, it.SuggestSeq, b.mark[it.ID]
+	prior, told, batch := a.ProcessingTurn, a.told, slices.Clone(a.Pending)
+	attempt, turn := it.timing.Prepare(it.Last, it.ArrivedOf, it.ArrivedAt, it.open(), seq)
+	b.mu.Unlock()
+	// Reauthorize the current item and merged members after any quarantine rollback.
+	allowed, visibilityErr := s.inboxVisibilityModelAllowed(ctx, it)
+	if visibilityErr != nil || !allowed || ctx.Err() != nil {
+		return
+	}
+	texts := inboxcontext.MapStrings(notes, func(n inboxNote) string { return renderNoteIn(n, owner, language) })
+	prompt := inboxProcessingPrompt(turn, strings.Join(texts, "\n\n---\n\n"))
+	b.mu.Lock()
+	if b.items[it.ID] != it || b.mark[it.ID] != gen || it.Last != last || it.SuggestSeq != seq || it.open() != (turn != "") ||
+		it.Agent != a || a.MachineID != machine || a.SessionID != sid || a.savingRetry || a.ProcessingTurn != prior ||
+		a.told != told || !slices.Equal(a.Pending, batch) || (b.filing[it.ID] != nil && b.holdsFiling(b.filing[it.ID])) ||
+		!attempt.Commit(ctx, &it.timing) {
+		b.mu.Unlock()
+		return
+	}
+	if turn != "" {
 		a.ProcessingTurn = turn
 		a.turnDraftSeq, a.turnDraftSeqKnown, a.turnDraftSeqFor = turnDraftSeq, turnDraftSeqErr == nil, turn
 	}
 	b.mu.Unlock()
-	// A failed quarantine write can roll an item back to its former pending notes and session ids. Reauthorize the
-	// current item, including merged members, immediately before those notes can enter an AI conversation.
-	allowed, visibilityErr := s.inboxVisibilityModelAllowed(ctx, it)
-	if visibilityErr != nil || !allowed {
-		return
-	}
-	texts := inboxcontext.MapStrings(notes, func(n inboxNote) string { return renderNoteIn(n, owner, language) })
-	err := s.sendToSession(ctx, machine, sid, inboxProcessingPrompt(turn, strings.Join(texts, "\n\n---\n\n")))
+	timing := attempt.Sample()
+	err := s.sendToSession(timing.Dispatch(ctx), machine, sid, prompt)
+	b.timings.Sent(ctx, timing, machine, sid, true, err)
 	gone := false
 	if err != nil {
 		gone = inboxreconcile.SessionSendGone(err) || inboxSessionDeleted(ctx, s, machine, sid)
@@ -966,25 +971,12 @@ func inboxTodoHasUnmergedPR(ctx context.Context, s *Service, t Todo) bool {
 
 // richContextSnapshotLocked captures an immutable InboxItem snapshot under b.mu for first-turn AI twin enrichment.
 func (b *inboxBook) richContextSnapshotLocked(it *InboxItem, chatID string) inboxcontext.ItemSnapshot {
-	var larkSender, mailFrom, replyTo, linkedTodo string
-	var tags []connector.Tag
-	if it.Lark != nil {
-		larkSender = it.Lark.SenderID
-	}
-	if it.Mail != nil {
-		mailFrom = it.Mail.From.Email
-	}
-	if it.Connector != nil {
-		replyTo = it.Connector.ReplyTo
-		tags = it.Connector.Tags
-	}
-	if it.Agent != nil {
-		linkedTodo = it.Agent.TodoID
-	}
-	personID := inboxcontext.ResolvePersonID(it.Source, larkSender, mailFrom, tags)
+	conn := cmp.Or(it.Connector, &InboxConnector{})
+	personID := inboxcontext.ResolvePersonID(it.Source, cmp.Or(it.Lark, &InboxLark{}).SenderID,
+		cmp.Or(it.Mail, &InboxMail{}).From.Email, conn.Tags)
 	return inboxcontext.NewItemSnapshot(
 		it.ID, it.Source, it.Kind, it.Title, it.Sender, it.Preview, it.Context,
-		chatID, personID, replyTo, linkedTodo, it.UpdatedAt,
+		chatID, personID, conn.ReplyTo, cmp.Or(it.Agent, &InboxAgent{}).TodoID, it.UpdatedAt,
 	)
 }
 

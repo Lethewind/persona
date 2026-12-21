@@ -491,6 +491,7 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 		}
 		previousState, previousStarted, previousAttempts := it.Agent.State, it.Agent.StartedAt, it.Agent.Attempts
 		previousRetry, previousTurn := it.Agent.RetryAfter, it.Agent.ProcessingTurn
+		it.timing.Released(it.Last)
 		it.Agent.State, it.Agent.StartedAt, it.Agent.Attempts, it.Agent.RetryAfter, it.Agent.DebounceUntil = AgentRunning, &now, it.Agent.Attempts+1, nil, time.Time{}
 		b.listMemo.forget(it.ID) // saved once the start returns: listed as running meanwhile (inbox_list_memo.go)
 		turn := rand.Text()
@@ -535,6 +536,7 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 		// Only the legacy empty profile receives automatic KB context. source_only and every unknown profile fail closed.
 		allowKBContext := jobCfg.Agent.ReadProfile == ""
 		turnDraftSeq, turnDraftSeqErr := s.approvalDurable().CurrentGlobalSeq(ctx)
+		var timing *inboxreconcile.Timing
 		ready, pending, visibilityExcluded := false, false, false
 		var releaseWrite *inboxWrite
 		b.lockAfterClosure(j.it)
@@ -555,6 +557,7 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 			default:
 				// Rebuild from live state immediately before the outward call, including the carried-note cursor and
 				// policy scope captured in the prompt.
+				timing = j.it.timing.Begin(j.it.Last, j.it.ArrivedOf, j.it.ArrivedAt, j.turn, j.it.SuggestSeq)
 				promptAgent := b.inboxAgentForIn(j.it, owner, linked[a.TodoID], larkDefault, loc, language)
 				promptAgent.ResponseTier = string(j.it.ResponseTier)
 				promptAgent.ReplyPolicy = replyPolicyItemApplies(jobCfg.ReplyPolicy, j.it)
@@ -583,26 +586,7 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 				}
 				j.carried = a.told
 				j.contentVersion = replyPolicyContentVersion(j.it)
-				j.prompt = func(kbc *prompts.KBContext, richCtx *prompts.InboxAgentRichContext, allowKBContext bool, targets []prompts.InboxHandoffTarget, agents []prompts.InboxLinkedAgent, style ownerstyle.Guidance, suggested []prompts.InboxSuggestedTask, reused bool, prevTitle string) string {
-					if allowKBContext {
-						promptAgent.KnowledgeDir = s.knowledge.Dir()
-						if len(style.Samples) > 0 {
-							promptAgent.OwnerStyleSamples = style.Samples
-							promptAgent.OwnerStyleTag = ownerstyle.NewTag(style.Samples, style.Profile)
-						}
-						if style.Profile != "" {
-							promptAgent.OwnerStyleProfile = style.Profile
-							promptAgent.OwnerStyleProfileTag = ownerstyle.NewProfileTag(promptAgent.OwnerStyleTag, style.Samples, style.Profile)
-						}
-						promptAgent.RichContext = richCtx
-					}
-					promptAgent.KB, promptAgent.ToneCard = kbc, style.Card
-					promptAgent.HandoffTargets = targets
-					promptAgent.LinkedAgents = agents
-					promptAgent.SuggestedTasks = suggested
-					promptAgent.ReusedFromChat, promptAgent.PreviousTitle = reused, prevTitle
-					return inboxProcessingPrompt(turn, prompts.RenderInboxAgent(promptAgent))
-				}
+				j.prompt = inboxreconcile.ProcessingPrompt(turn, promptAgent, inboxProcessingSource())
 				ready = true
 			}
 		}
@@ -636,7 +620,11 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 			return prompts.InboxLinkedAgent{Machine: ca.MachineID(), Session: ca.SessionID(), Title: ca.Title()}, !inboxSessionDeleted(ctx, s, ca.MachineID(), ca.SessionID())
 		})
 		suggested := s.inboxSuggestedTasks(ctx, j.it.ID, j.todoID, linked)
-		cctx, cancel := context.WithTimeout(ctx, inboxAgentStartWait)
+		if ctx.Err() != nil {
+			restoreReservation(j)
+			continue
+		}
+		cctx, cancel := context.WithTimeout(timing.Dispatch(ctx), inboxAgentStartWait)
 		promptCfg := cfg
 		promptCfg.ReadProfile = jobCfg.Agent.ReadProfile // the profile that actually governed this rebuilt prompt
 		machineID, sessionID, reused, authChanged := tryReuseInboxChatSession(cctx, s, promptCfg, jobCfg, j.it, j.chatKey, j.contentVersion, j.turn, j.prevSugSeq, now,
@@ -646,9 +634,12 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 		var err error
 		if authChanged {
 			err = errInboxStartAuthorization
+		} else if !reused && cctx.Err() != nil {
+			err = cctx.Err()
 		} else if !reused {
 			machineID, sessionID, err = s.startInboxAgentAuthorized(cctx, promptCfg, j.it, j.prompt(kbc, richCtx, allowKBContext, targets, linkedAgents, style, suggested, false, ""), j.contentVersion, j.turn)
 		}
+		b.timings.Sent(cctx, timing, machineID, sessionID, reused, err)
 		cancel()
 		if errors.Is(err, errInboxStartAuthorization) {
 			// No outward session was created. Return the reservation to queued without consuming its attempt budget.
@@ -755,10 +746,7 @@ func (s *Service) startInboxAgent(ctx context.Context, cfg InboxAgentConfig, it 
 	b := &s.inbox
 	b.mu.Lock()
 	contentVersion := replyPolicyContentVersion(it)
-	turn := ""
-	if it.Agent != nil {
-		turn = it.Agent.ProcessingTurn
-	}
+	turn := cmp.Or(it.Agent, &InboxAgent{}).ProcessingTurn
 	b.mu.Unlock()
 	return s.startInboxAgentAuthorized(ctx, cfg, it, prompt, contentVersion, turn)
 }

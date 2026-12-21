@@ -732,6 +732,7 @@ func clearInboxDebouncesForCfg(ctx context.Context, s *Service, cfg InboxAgentCo
 			return nil, false
 		}
 		w := beginWrite(it)
+		it.timing.Released(it.Last)
 		it.Agent.DebounceUntil = time.Time{}
 		b.settle(w)
 		return w, true

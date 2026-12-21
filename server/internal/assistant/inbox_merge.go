@@ -398,7 +398,7 @@ func (s *Service) mergeInbox(ctx context.Context, targets []inboxBulkTarget, now
 			}
 		}
 		b.forgetListed(changed)
-	}, before, false)
+	}, before, false, nil)
 	if len(failed) > 0 {
 		return out, errMergeFailed
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/answerlang"
 	"github.com/nwverse/persona/server/internal/assistant/availability"
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/instprep"
 	"github.com/nwverse/persona/server/internal/assistant/larkxdm"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -238,7 +239,9 @@ func (s *Service) prepareSpaceOnce(ctx context.Context, machine, space string, o
 	var skillPins assistantwire.PinnedSkillSelection
 	nodes, ok := s.logicalHistory().PhysicalDevices().(nodeAnnouncer)
 	if ok && nodes.NodeAnnounced(machine, nodeproto.AssistantCapabilitySetup) {
+		began := time.Now()
 		mounts = s.fleet.telemetry.MCPMounts(ctx, s.models().OpenKey)
+		inboxreconcile.ObserveMounts(ctx, began)
 		skillPins = s.fleet.telemetry.PinnedSkills(ctx, tmpl == trackTemplateSpace, s.lang(ctx).Name())
 	}
 	given := preparedState{md: md, supervisionRef: supervisionRef, skills: digests, nodeVersion: node.Version, workGuide: assembled.WorkGuideMD() != "", workGuideFeatures: workGuideFeatures,
