@@ -1,6 +1,7 @@
 package views
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -287,7 +288,7 @@ func (c *Component) runTimelineImportanceJob(job timelineImportanceJob) {
 	defer c.timelineImportanceWorkers.wg.Done()
 	key := timelineImportanceWorkerKey(job.machine, job.session)
 	for {
-		ctx, cancel := context.WithTimeout(context.Background(), timelineImportanceJobTimeout)
+		ctx, cancel := context.WithTimeout(c.host.RunCtx(), timelineImportanceJobTimeout)
 		if c.timelineImportanceWorkers.acquireSlot(ctx) {
 			c.executeTimelineImportanceJob(ctx, job)
 			c.timelineImportanceWorkers.releaseSlot()
@@ -371,10 +372,13 @@ func (c *Component) maybeEnqueueTimelineBackfill(ctx context.Context, machine, s
 
 func (c *Component) executeTimelineImportanceJob(ctx context.Context, job timelineImportanceJob) {
 	jst, ok := c.host.Store().(timelineTurnJudgmentStore)
-	if !ok || !c.host.TimelineHighlightsEnabled(ctx) {
+	if !ok || ctx.Err() != nil || !c.host.TimelineHighlightsEnabled(ctx) {
 		return
 	}
 	c.maybePruneTimelineJudgments(ctx, jst)
+	if ctx.Err() != nil {
+		return
+	}
 
 	wantTail := 3
 	if job.backfill {
@@ -438,7 +442,7 @@ func (c *Component) executeTimelineImportanceJob(ctx context.Context, job timeli
 			Reason:        reason,
 			JudgedAt:      time.Now().UTC(),
 		}
-		if err := jst.UpsertTimelineTurnJudgments(context.WithoutCancel(ctx), []db.TimelineTurnJudgment{row}); err != nil {
+		if err := jst.UpsertTimelineTurnJudgments(ctx, []db.TimelineTurnJudgment{row}); err != nil {
 			c.host.Logf("timeline importance: store %s: %v", textfmt.Short(string(job.session)), err)
 			return
 		}
@@ -479,7 +483,7 @@ func (c *Component) executeTimelineImportanceJob(ctx context.Context, job timeli
 			break
 		}
 		if len(rows) > 0 {
-			if err := jst.UpsertTimelineTurnJudgments(context.WithoutCancel(ctx), rows); err != nil {
+			if err := jst.UpsertTimelineTurnJudgments(ctx, rows); err != nil {
 				batchErr = err
 				c.host.Logf("timeline importance: store batch %s: %v", textfmt.Short(string(job.session)), err)
 				break
@@ -534,7 +538,7 @@ func (c *Component) maybePruneTimelineJudgments(ctx context.Context, jst timelin
 	b.lastPrune = now
 	b.mu.Unlock()
 
-	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if _, err := jst.PruneTimelineTurnJudgments(pctx, now.Add(-timelineImportanceRetention)); err != nil {
 		c.host.Logf("timeline importance: prune: %v", err)
@@ -900,6 +904,9 @@ func (c *Component) callTimelineImportanceJSON(ctx context.Context, system, user
 	room := maxTokens
 	var lastErr error
 	for attempt := 0; attempt <= timelineImportanceMaxRetries; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		cctx, cancel := context.WithTimeout(ctx, timelineImportanceCallTimeout)
 		reply, err := model.Chat(cctx, ai.Request{
 			System:          system,
@@ -908,6 +915,8 @@ func (c *Component) callTimelineImportanceJSON(ctx context.Context, system, user
 			DisableThinking: true,
 			BoundOutput:     true,
 		})
+		// A provider may return a successful reply after its deadline.
+		err = cmp.Or(err, cctx.Err())
 		cancel()
 		if err != nil {
 			lastErr = err
