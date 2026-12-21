@@ -168,7 +168,7 @@ func EvaluatePreparedCard(caller TrustDecision, ix proto.Interaction, privacySpa
 			}
 			return allowGate(assistantwire.AutonomousActionPersonaSettings, "extension."+id, "runtime_patch")
 		}
-		return evaluatePersonaSettingsCard(ix)
+		return evaluatePersonaSettingsCard(ix, !caller.Allowed())
 	case "schedule_followup":
 		return allowGate(assistantwire.AutonomousActionScheduleFollowup, extractScheduleTarget(ix.ToolInput), "autonomous_schedule_followup")
 	case "schedule_routine":
@@ -234,7 +234,7 @@ func EvaluateHubCard(caller TrustDecision, ix proto.Interaction, hasAuthLink boo
 		return denyGate("missing_tool_name")
 	}
 	if inner == settings.ToolName {
-		return evaluatePersonaSettingsCard(ix)
+		return evaluatePersonaSettingsCard(ix, !caller.Allowed())
 	}
 	if inner == "schedule_routine" {
 		return evaluateScheduleRoutineCard(ix, defaultRoutineCommandRisk)
@@ -293,7 +293,7 @@ func denyRoutineCommandRisk(risk string) string {
 	}
 }
 
-func evaluatePersonaSettingsCard(ix proto.Interaction) GateDecision {
+func evaluatePersonaSettingsCard(ix proto.Interaction, tainted bool) GateDecision {
 	trimmed := bytes.TrimSpace(ix.ToolInput)
 	if len(trimmed) == 0 {
 		return denyGate("missing_settings_payload")
@@ -323,8 +323,15 @@ func evaluatePersonaSettingsCard(ix proto.Interaction) GateDecision {
 			return "", "cross_space_borrow_owner_approval_required"
 		}
 		action := strings.ToLower(strings.TrimSpace(it.Action))
-		if action != "get" && action != "list" && settings.BatchConflictGroup(strings.ToLower(key)) == settings.ParkWatchAutoApproveKey {
-			return "", "park_watch_auto_approve_owner_approval_required"
+		if action != "get" && action != "list" {
+			if tainted {
+				if _, ok := settings.DirectionPromptID(strings.ToLower(key)); ok {
+					return "", "direction_prompt_owner_approval_required"
+				}
+			}
+			if settings.BatchConflictGroup(strings.ToLower(key)) == settings.ParkWatchAutoApproveKey {
+				return "", "park_watch_auto_approve_owner_approval_required"
+			}
 		}
 		if strings.EqualFold(key, settings.OrchestrationPolicyKey) {
 			val := bytes.TrimSpace(it.Value)
@@ -446,7 +453,7 @@ func EvaluateAgentCard(
 	inner := canonicalInnerTool(ix.ToolName)
 	switch inner {
 	case settings.ToolName:
-		return evaluatePersonaSettingsCard(ix)
+		return evaluatePersonaSettingsCard(ix, !caller.Allowed())
 	case "schedule_routine":
 		return evaluateScheduleRoutineCard(ix, defaultRoutineCommandRisk)
 	}

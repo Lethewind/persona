@@ -48,4 +48,32 @@ func TestDirectionPromptAllowedInAutonomousModeWithRedlines(t *testing.T) {
 			}
 		}
 	}
+	taintedCallers := map[string]TrustDecision{
+		"tainted_lead": EvaluateCaller(NewCallerContext(settings.OrchestrationAutonomous, "srv", "conv_lead").WithRoles(false, true, false, false).WithExternalDataTurn(true)),
+		"tainted_main": EvaluateCaller(NewCallerContext(settings.OrchestrationAutonomous, "srv", "main").WithRoles(true, false, false, false).WithExternalDataTurn(true)),
+	}
+	for role, caller := range taintedCallers {
+		for _, key := range []string{"direction.conv_lead.prompt", " DIRECTION.CONV_LEAD.PROMPT "} {
+			for _, action := range []string{"get", "list", "set", "restore", "reset", ""} {
+				item := fmt.Sprintf(`{"key":%q,"action":%q}`, key, action)
+				wantAllow := action == "get" || action == "list"
+				for _, payload := range []string{
+					item,
+					`{"changes":[` + item + `]}`,
+					`{"action":"batch","changes":[{"key":"assistant.task_lessons","action":"set","value":true},` + item + `]}`,
+				} {
+					card := proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(payload)}
+					for gate, decision := range map[string]GateDecision{
+						"prepared": EvaluatePreparedCard(caller, card, privacy(false), defaultRoutineCommandRisk),
+						"hub":      EvaluateHubCard(caller, card, false, privacy(false)),
+						"agent":    EvaluateAgentCard(caller, card, false, privacy(false)),
+					} {
+						if decision.Allowed() != wantAllow || (!wantAllow && decision.Reason() != "direction_prompt_owner_approval_required") {
+							t.Errorf("%s %s %s: allowed=%t (%s), want allowed=%t", role, gate, payload, decision.Allowed(), decision.Reason(), wantAllow)
+						}
+					}
+				}
+			}
+		}
+	}
 }
