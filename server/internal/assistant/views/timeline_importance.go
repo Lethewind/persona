@@ -380,7 +380,8 @@ func (c *Component) executeTimelineImportanceJob(ctx context.Context, job timeli
 		return
 	}
 
-	wantTail := 3
+	// Validate the two preceding summaries against their own two-turn windows.
+	wantTail := 5
 	if job.backfill {
 		wantTail = timelineImportanceBackfillMax + 4
 	}
@@ -414,16 +415,23 @@ func (c *Component) executeTimelineImportanceJob(ctx context.Context, job timeli
 		if err == nil {
 			modelFP = fp
 		}
+	} else {
+		modelFP = c.timelineImportanceChatFP
 	}
 
+	valid := timelineCacheRows(turns, cached, modelFP)
+	matches := func(i int) bool {
+		r, ok := valid[turns[i].item]
+		return ok && timelineContextMatches(turns, i, valid, r.ContentHash)
+	}
 	if !job.backfill {
 		latestIdx := len(turns) - 1
 		latest := turns[latestIdx]
 		c.timelineImportanceWorkers.unskipItem(job.machine, job.session, history, latest.item)
-		if existing, hit := cached[latest.item]; hit && existing.PromptVersion == TimelineImportancePromptVer && existing.ContentHash == latest.hash {
+		if matches(latestIdx) {
 			return
 		}
-		prev := buildTimelinePrevSummary(turns, latestIdx, cached)
+		prev := buildTimelinePrevSummary(turns, latestIdx, valid)
 		marks, reason, err := c.judgeTimelineTurnSingle(ctx, latest, prev)
 		if err != nil {
 			c.handleTimelineImportanceErr(job.machine, job.session, err)
@@ -435,7 +443,7 @@ func (c *Component) executeTimelineImportanceJob(ctx context.Context, job timeli
 			History:       history,
 			ItemID:        latest.item,
 			Seq:           latest.seq,
-			ContentHash:   latest.hash,
+			ContentHash:   timelineContextKey(turns, latestIdx, valid, nil),
 			PromptVersion: TimelineImportancePromptVer,
 			ModelFP:       modelFP,
 			Marks:         marks,
@@ -466,7 +474,7 @@ func (c *Component) executeTimelineImportanceJob(ctx context.Context, job timeli
 		if len(wanted) > 0 && !wanted[t.item] {
 			continue
 		}
-		if existing, hit := cached[t.item]; hit && existing.PromptVersion == TimelineImportancePromptVer && existing.ContentHash == t.hash {
+		if matches(i) {
 			continue
 		}
 		todo = append(todo, i)
@@ -476,7 +484,7 @@ func (c *Component) executeTimelineImportanceJob(ctx context.Context, job timeli
 	for off := 0; off < len(todo); off += TimelineImportanceBatchSize {
 		end := min(off+TimelineImportanceBatchSize, len(todo))
 		batchIdxs := todo[off:end]
-		rows, err := c.judgeTimelineTurnsBatch(ctx, job.machine, job.session, history, modelFP, turns, batchIdxs, cached)
+		rows, err := c.judgeTimelineTurnsBatch(ctx, job.machine, job.session, history, modelFP, turns, batchIdxs, valid)
 		if err != nil {
 			batchErr = err
 			c.handleTimelineImportanceErr(job.machine, job.session, err)
@@ -489,7 +497,7 @@ func (c *Component) executeTimelineImportanceJob(ctx context.Context, job timeli
 				break
 			}
 			for _, r := range rows {
-				cached[r.ItemID] = r
+				cached[r.ItemID], valid[r.ItemID] = r, r
 			}
 			wroteAny = true
 		}
@@ -642,7 +650,7 @@ func extractTimelineImportanceTurns(items []proto.Item) []timelineTurnMaterial {
 			ask:    ask,
 			answer: answer,
 			card:   card,
-			hash:   timelineTurnContentHash(ask, answer, card),
+			hash:   timelineTurnContentHash(ask, answer, card, out[max(0, len(out)-2):]...),
 		})
 	}
 	return out
@@ -689,41 +697,15 @@ func extractTurnPayload(turn []proto.Item) (ask, answer, card string) {
 	return ask, answer, card
 }
 
-func timelineTurnContentHash(ask, answer, card string) string {
-	sum := sha256.Sum256([]byte(ask + "\x00" + answer + "\x00" + card))
+// Include the two source turns used for prev, independent of batch boundaries.
+func timelineTurnContentHash(ask, answer, card string, prev ...timelineTurnMaterial) string {
+	inputs := [][3]string{{ask, answer, card}}
+	for _, t := range prev {
+		inputs = append(inputs, [3]string{t.ask, t.answer, t.card})
+	}
+	raw, _ := json.Marshal(inputs)
+	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:16])
-}
-
-func buildTimelinePrevSummary(turns []timelineTurnMaterial, idx int, cached map[proto.UserInputItemID]db.TimelineTurnJudgment) []string {
-	start := max(0, idx-2)
-	if start >= idx {
-		return nil
-	}
-	var out []string
-	used := 0
-	for i := start; i < idx; i++ {
-		t := turns[i]
-		askBit := firstSentenceRunes(t.ask, timelinePrevAskRunes)
-		ansBit := firstSentenceRunes(t.answer, timelinePrevAnsRunes)
-		if j, ok := cached[t.item]; ok && len(j.Marks) > 0 && strings.TrimSpace(j.Reason) != "" {
-			ansBit = "[" + strings.Join(j.Marks, ",") + "] " + clipRunes(j.Reason, timelinePrevAnsRunes)
-		}
-		line := strings.TrimSpace("U: " + askBit + " | A: " + ansBit)
-		if line == "U:  | A:" {
-			continue
-		}
-		n := utf8.RuneCountInString(line)
-		if used+n > timelinePrevMaxRunes {
-			line = clipRunes(line, max(0, timelinePrevMaxRunes-used))
-			if line != "" {
-				out = append(out, line)
-			}
-			break
-		}
-		used += n
-		out = append(out, line)
-	}
-	return out
 }
 
 type timelineSingleInput struct {
@@ -870,6 +852,9 @@ func (c *Component) judgeTimelineTurnsBatch(ctx context.Context, machine wireids
 		}
 	}
 	now := time.Now().UTC()
+	// Keep the request snapshot immutable. New peers are tracked separately
+	// so we can detect later edits without attributing their replies to this request.
+	peers := make(map[proto.UserInputItemID]db.TimelineTurnJudgment, len(idxs))
 	rows := make([]db.TimelineTurnJudgment, 0, len(idxs))
 	for _, idx := range idxs {
 		t := turns[idx]
@@ -882,19 +867,23 @@ func (c *Component) judgeTimelineTurnsBatch(ctx context.Context, machine wireids
 		if len(marks) > 0 {
 			reason = clipRunes(collapseSpaces(res.Reason), timelineReasonMaxRunes)
 		}
-		rows = append(rows, db.TimelineTurnJudgment{
+		row := db.TimelineTurnJudgment{
 			MachineID:     machine,
 			SessionID:     session,
 			History:       history,
 			ItemID:        t.item,
 			Seq:           t.seq,
-			ContentHash:   t.hash,
+			ContentHash:   timelineContextKey(turns, idx, cached, peers),
 			PromptVersion: TimelineImportancePromptVer,
 			ModelFP:       modelFP,
 			Marks:         marks,
 			Reason:        reason,
 			JudgedAt:      now,
-		})
+		}
+		if _, existed := cached[t.item]; !existed {
+			peers[t.item] = row
+		}
+		rows = append(rows, row)
 	}
 	return rows, nil
 }

@@ -152,6 +152,7 @@ type Component struct {
 	inlineReconcile           inlineReconcileState        // views_inline.go: coalesced working-session inline-view reconciles and bounded retries
 	pages                     pagesRuntime                // pages_actions.go, pages_events.go: the pages' events, taps and turns (Dashboards)
 	timelineImportanceChat    timelineImportanceChatModel // nil: purposeModel("timeline.importance"); tests may supply one
+	timelineImportanceChatFP  string                      // valid only for the lifetime of the installed chat override
 	timelineImportanceEvents  timelineHighlightsNotifications
 	timelineImportanceWorkers timelineImportanceWorkerBook
 	viewActions               viewActionWakeBook // view_actions.go: pending card actions waiting for their conversation
