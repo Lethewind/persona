@@ -463,7 +463,7 @@ struct SDKTelemetryTests {
         return out
     }
 
-    @Test func aGzippedEnvelopeIsReadAndSentPlain() async throws {
+    @Test func aSmallGzippedEnvelopeIsReadAndSentPlain() async throws {
         let plain = envelope(["event_id": "e"], [(["type": "session"], json(["sid": "s", "did": "d"]), true)])
         #expect(SDKEnvelope.gunzipped(try gzip(plain)) == plain)
         #expect(SDKEnvelope.gunzipped(try gzip(plain, named: true)) == plain)
@@ -472,8 +472,47 @@ struct SDKTelemetryTests {
         let hub = FakeHub()
         hub.on("POST", SDKTelemetry.path, json: #"{"enabled":true}"#)
         #expect(await SDKTelemetry.send(try gzip(plain), encoding: "gzip", via: hub.client) == .response(200, [:]))
-        let sent = try #require(hub.sent("POST", SDKTelemetry.path).first?.body)
+        let request = try #require(hub.sent("POST", SDKTelemetry.path).first)
+        let sent = try #require(request.body)
+        #expect(sent.count <= SDKTelemetry.gzipFrom && request.headers["Content-Encoding"] == nil)
         #expect(try read(sent).items.first?.1["did"] == nil)
+    }
+
+    /// #38013: a profile chunk holds 60 s of samples, some 6 to 7 MB plain, and the server's 6 MiB limit is on the bytes
+    /// as sent: past `gzipFrom` the scrubbed envelope goes gzipped, saying so.
+    @Test func aBigEnvelopeIsSentGzipped() async throws {
+        let samples: [[String: Any]] = (0..<120_000).map {
+            ["stack_id": $0 % 600, "thread_id": "\(259 + $0 % 15)", "timestamp": 1_800_000_000.0 + Double($0) / 101]
+        }
+        let chunk: [String: Any] = ["chunk_id": "c1", "profiler_id": "p1", "platform": "cocoa",
+                                    "profile": ["frames": [], "samples": samples, "stacks": [], "thread_metadata": [:]]]
+        let plain = envelope(["event_id": "e"], [(["type": "profile_chunk"], json(chunk), true)])
+        #expect(plain.count > 6 << 20)
+
+        let hub = FakeHub()
+        hub.on("POST", SDKTelemetry.path, json: #"{"enabled":true}"#)
+        #expect(await SDKTelemetry.send(try gzip(plain), encoding: "gzip", via: hub.client) == .response(200, [:]))
+        let request = try #require(hub.sent("POST", SDKTelemetry.path).first)
+        let sent = try #require(request.body)
+        #expect(request.headers["Content-Encoding"] == "gzip")
+        #expect(sent.count < plain.count / 5)
+        let items = try read(try #require(SDKEnvelope.gunzipped(sent))).items
+        #expect(items.map(\.0) == ["profile_chunk"])
+        #expect(((items.first?.1["profile"] as? [String: Any])?["samples"] as? [Any])?.count == samples.count)
+    }
+
+    /// What `gzipped` writes is a gzip member any reader takes: the header, and a trailer of the CRC-32 and the size
+    /// (little-endian), the CRC being the standard one (its check value for "123456789" is 0xCBF43926).
+    @Test func theAppsGzipIsAWholeMember() throws {
+        #expect(SDKEnvelope.crc32(Data("123456789".utf8)) == 0xCBF4_3926)
+        #expect(SDKEnvelope.crc32(Data()) == 0)
+        let data = Data((0..<50_000).map { UInt8(truncatingIfNeeded: $0 &* 7 / 3) })
+        let member = try #require(SDKEnvelope.gzipped(data))
+        #expect(Array(member.prefix(4)) == [0x1F, 0x8B, 8, 0])
+        let trailer = [UInt8](member.suffix(8))
+        let le = { (b: ArraySlice<UInt8>) in b.reversed().reduce(UInt32(0)) { $0 << 8 | UInt32($1) } }
+        #expect(le(trailer[0..<4]) == SDKEnvelope.crc32(data) && le(trailer[4..<8]) == UInt32(data.count))
+        #expect(SDKEnvelope.gunzipped(member) == data)
     }
 
     // MARK: Answers

@@ -48,7 +48,7 @@ final class FolderTransfers {
             if !files.isEmpty || !bytes.isEmpty { return files + bytes }
             return item.kind == .copy ? String(localized: "Copying on the computer…") : String(localized: "Compressing on the computer…")
         case .upload, .download:
-            return "\(item.done.storageText) / \(item.size.storageText)"
+            return item.size > 0 ? "\(item.done.storageText) / \(item.size.storageText)" : item.done.storageText
         }
     }
 
@@ -401,6 +401,9 @@ final class FolderTransfers {
         guard let api = model.api(ref.group) else { return }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("save-" + UUID().uuidString, isDirectory: true)
         let url = directory.appendingPathComponent((name as NSString).lastPathComponent)
+        // The half minute or so iOS gives an app leaving the screen, for the download to go on in (#37542).
+        let lease = BackgroundTaskLease.begin(named: "save-download")
+        defer { lease.end() }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try await api.download("/api/v1/machines/\(ref.machineID)/file/download",
@@ -477,7 +480,7 @@ struct FolderTransfersBar: View {
         VStack(spacing: Theme.Space.sm) {
             ForEach(transfers.visibleItems) { item in
                 AttachmentRow(symbol: symbol(item), name: item.name, status: item.status,
-                              progress: item.asking || item.zipping ? nil : item.size > 0 ? Double(min(item.done, item.size)) / Double(item.size) : 0,
+                              progress: item.asking || item.zipping || item.size <= 0 ? nil : Double(min(item.done, item.size)) / Double(item.size),
                               removeLabel: removeLabel(item)) { transfers.cancel(item.id) }
             }
         }

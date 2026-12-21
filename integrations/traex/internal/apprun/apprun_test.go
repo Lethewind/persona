@@ -140,3 +140,69 @@ func TestStartDrainsBufferedStdoutAfterChildExits(t *testing.T) {
 		t.Fatal("timed out waiting for buffered turn/completed notification")
 	}
 }
+
+func TestCloseReturnsBoundedWhenEventHandlerBlocks(t *testing.T) {
+	inHandler := make(chan struct{})
+	releaseHandler := make(chan struct{})
+	var enteredOnce, releasedOnce atomic.Bool
+	release := func() {
+		if releasedOnce.CompareAndSwap(false, true) {
+			close(releaseHandler)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	srv, err := Start(ctx, Config{
+		Bin:          os.Args[0],
+		Args:         []string{"-test.run=^TestHelperAppServer$", "--"},
+		Env:          []string{"APPRUN_HELPER_MODE=exit_after_initialized"},
+		StartTimeout: 5 * time.Second,
+		NewClient: func(tr appserver.Transport) *appserver.Client {
+			return appserver.NewClient(tr, appserver.WithEventHandler(func(method string, p *appserver.EventParams) {
+				if method == appserver.NotifyTurnCompleted {
+					if enteredOnce.CompareAndSwap(false, true) {
+						close(inHandler)
+					}
+					<-releaseHandler
+				}
+			}))
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	t.Cleanup(func() {
+		release()
+		select {
+		case <-srv.runDone:
+		case <-time.After(5 * time.Second):
+		}
+	})
+
+	select {
+	case <-inHandler:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for event handler entry")
+	}
+	if err := srv.WaitExit(5 * time.Second); err != nil {
+		t.Fatalf("WaitExit: %v", err)
+	}
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- srv.Close()
+	}()
+
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Close returned error: %v", err)
+		}
+	case <-time.After(6 * time.Second):
+		release()
+		<-closeDone
+		t.Fatal("Server.Close hung indefinitely on runDone while synchronous event handler was blocked")
+	}
+}

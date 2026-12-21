@@ -285,5 +285,11 @@
   "locate_hidden_by_filter": "Current conversation is hidden by sidebar filters",
   "conversation_menu": "Persona chat options",
   "open_backing_todo": "Open to-do: {title}",
-  "derived_open": "Open derived chats and tasks ({count})"
+  "derived_open": "Open derived chats and tasks ({count})",
+  "drop_to_agents": "Drop to move to Agents",
+  "drop_to_persona_chats": "Drop to move back to Persona chats",
+  "moved_to_agents": "Moved to Agents",
+  "moved_to_persona_chats": "Moved back to Persona chats",
+  "move_to_agents_failed": "Could not move to Agents: {error}",
+  "move_to_persona_chats_failed": "Could not move back to Persona chats: {error}"
 }

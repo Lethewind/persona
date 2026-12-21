@@ -559,7 +559,7 @@ const (
 // own sends (GET /api/v1/ops/{id}).
 func (h *Hub) extensionAPIs(next http.Handler, mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/api/v1/") {
+		if !strings.HasPrefix(r.URL.Path, "/api/v1/") || assistantwire.CoreReservedRecordingRoute(r.Method, r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -567,7 +567,7 @@ func (h *Hub) extensionAPIs(next http.Handler, mux *http.ServeMux) http.Handler 
 		var api *extwire.APIPrefix
 		rep := h.extReport()
 		for i := range rep.APIs {
-			if rep.APIs[i].Prefix == seg {
+			if rep.APIs[i].Prefix == seg && rep.APIs[i].MatchesRoute(r.Method, r.URL.Path) {
 				api = &rep.APIs[i]
 				break
 			}
@@ -582,7 +582,7 @@ func (h *Hub) extensionAPIs(next http.Handler, mux *http.ServeMux) http.Handler 
 			next.ServeHTTP(w, r)
 			return
 		}
-		if !slices.Contains(migratablePrefixes, seg) && hubOwns(mux, seg) {
+		if !slices.Contains(migratablePrefixes, seg) && !assistantwire.MigratableRecordingRoute(r.Method, r.URL.Path) && hubOwns(mux, seg) {
 			next.ServeHTTP(w, r)
 			return
 		}

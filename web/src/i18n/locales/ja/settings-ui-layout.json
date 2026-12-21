@@ -596,6 +596,8 @@
   "item_schedules_edit_routine_desc": "行アクションからルーチン編集画面を開きます。",
   "item_schedules_filter_sources": "ソース絞り込み",
   "item_schedules_filter_sources_desc": "状態や配信先でソース関連図を絞り込みます。",
+  "item_schedules_usage_task_outcomes": "タスク成果スイッチ行",
+  "item_schedules_usage_task_outcomes_desc": "「設定 → 自動化」にタスク成果スイッチを表示します。成果ブロックは「リソース → 今日のトークン」にあります。",
   "item_schedules_new_routine": "新規ルーチン",
   "item_schedules_new_routine_desc": "テンプレートまたは白紙から定期タスクを作成します。",
   "item_schedules_refresh_subscriptions": "ソースを更新",

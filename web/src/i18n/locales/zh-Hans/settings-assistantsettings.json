@@ -403,5 +403,7 @@
   "rework_escalation_action_retry": "重试",
   "rework_escalation_action_effort": "加一档强度",
   "rework_escalation_action_next": "下一候选",
-  "rework_escalation_action_stay": "保持"
+  "rework_escalation_action_stay": "保持",
+  "usage_task_outcomes": "用量明细中的任务效果",
+  "usage_task_outcomes_hint": "在「资源 → 今日 Token → 用量明细」中按任务展示归因、请求与实际模型对照及返工结果。默认关闭，不改变调度和 token 总量；关闭时隐藏入口且不发起额外查询。"
 }

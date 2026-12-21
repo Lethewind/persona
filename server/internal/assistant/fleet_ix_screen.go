@@ -166,7 +166,7 @@ func (s *Service) createScreenInteraction(machine string, sess proto.Session) {
 	}
 	ix := screencard.CleanTitle(screencard.Interaction(machine, cur, text, d, time.Now().UTC()))
 	id := ix.ID
-	ix.DecisionClass = screenDecisionClass(ix)
+	ix.DecisionClass = s.screenDecisionClassFor(ctx, cur, ix)
 	var approval *screen.CodexApprovalDialog
 	var rows map[string]*proto.Session
 	idle := d == nil && screen.LimitAutoContinue(text) // Claude Code waits out its usage limit and goes on by itself

@@ -155,13 +155,6 @@ func (b *relayBook) holdLocked(to string, msg relayMsg, now time.Time, urgentRel
 func (b *relayBook) recordMsgFailedLocked(to string, msg relayMsg, at time.Time) {
 	supervisequeue.SetNested(&b.msgFailedAt, to, relayMsgID(to, msg), at)
 }
-func (b *relayBook) recordMsgBackoffLocked(to string, msg relayMsg, d time.Duration) {
-	supervisequeue.SetNested(&b.msgBackoff, to, relayMsgID(to, msg), d)
-}
-func (b *relayBook) clearMsgFailedLocked(to, msgID string) {
-	supervisequeue.DeleteNested(b.msgFailedAt, to, msgID)
-	supervisequeue.DeleteNested(b.msgBackoff, to, msgID)
-}
 
 // msgBackoffLocked returns how long msg in conversation to still waits under relayRetryGap before it may be retried
 func (b *relayBook) clock() time.Time {
@@ -357,12 +350,8 @@ func (b *relayBook) endInflight() {
 
 // sameRelayHeadContent compares the message generation, ignoring only the attempt progress the draining writer saves
 func sameRelayHeadContent(a, b relayMsg) bool {
-	a.TriedAt, b.TriedAt = time.Time{}, time.Time{}
-	a.Looks, b.Looks = 0, 0
-	a.LookAfter, b.LookAfter = time.Time{}, time.Time{}
-	a.DoubtedAt, b.DoubtedAt = time.Time{}, time.Time{}
-	a.ConfirmFails, b.ConfirmFails = 0, 0
-	a.DeliveryQueued, b.DeliveryQueued = false, false
+	a.clearAttemptState()
+	b.clearAttemptState()
 	a.QueueAlerted, b.QueueAlerted = false, false
 	return sameRelayValue(a, b)
 }
@@ -453,7 +442,8 @@ func (s *Service) takeRelayHeadLocked(id string, msg relayMsg, replayOK bool) (r
 	delete(b.doubted, msgID) // durable and in-memory delivery evidence leave only with the actual head
 	delete(b.placeholderGone, msgID)
 	delete(b.permanentFails, msgID)
-	b.clearMsgFailedLocked(id, msgID)
+	supervisequeue.DeleteNested(b.msgFailedAt, id, msgID)
+	supervisequeue.DeleteNested(b.msgBackoff, id, msgID)
 	if len(b.st.Queue[id]) == 0 {
 		delete(b.st.Queue, id)
 		delete(b.msgFailedAt, id)
@@ -600,10 +590,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 		last, stuck := b.stuck[id]
 		if waiting || (stuck && b.st.Queue[id][i] == last) {
 			// A role-change refusal belongs to the conversation: pickLocked passing over b.stuck must not let two
-			want := relayRetryGap
-			if d := b.msgBackoff[id][relayMsgID(id, b.st.Queue[id][i])]; d > want {
-				want = d
-			}
+			want := max(relayRetryGap, b.msgBackoff[id][relayMsgID(id, b.st.Queue[id][i])])
 			if gap := want - now.Sub(b.failedAt[id]); gap > 0 {
 				held[id] = gap
 				continue
@@ -751,8 +738,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 					retry = relayRetryGap
 				}
 			}
-			compactDeferred := false
-			compactTracked := false
+			var compactDeferred, compactTracked bool
 			if !stale && !keep && !landed && !mainBackgroundHoldApplies(s.settings(ctx), id, msg) {
 				if wait, hold, tracked := s.maybeCompactMainBeforeRelay(ctx, machine, id, msg, true); hold {
 					keep, retry, compactDeferred, compactTracked = true, wait, true, tracked
@@ -938,7 +924,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 					}
 				}
 				if backoff > 0 {
-					b.recordMsgBackoffLocked(id, msg, backoff)
+					supervisequeue.SetNested(&b.msgBackoff, id, relayMsgID(id, msg), backoff)
 				} else {
 					supervisequeue.DeleteNested(b.msgBackoff, id, relayMsgID(id, msg))
 				}
@@ -1043,7 +1029,10 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 					s.drainRelays(machine, list) // a message queued behind the stale, refused, or already-finished turn is due as well
 				}
 			} else if !keep && err != nil && !refused { // relayRefused logged a refusal
-				if line := supervisequeue.RelayFailureLog(short(id), err, offlineHandled, offlineLog); line != "" {
+				if failure == supervisequeue.FailureOriginUnavailable && backoff == relayRetryGap {
+					s.reconcileRelayOrigin(machine, id)
+				}
+				if line := supervisequeue.RelayFailureLog(short(id), err, offlineHandled, offlineLog, backoff, relayRetryGap); line != "" {
 					s.logf("%s", line)
 				}
 			}

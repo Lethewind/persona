@@ -347,6 +347,13 @@ func IsSensitiveApp(bundleID, name string) bool {
 	return Is(bundleID, name) || isVaultApp(bundleID, name) || isTerminalApp(bundleID, name)
 }
 
+// IsProtectedOrVaultApp reports whether bundleID or name identifies a protected system app or authorization prompt,
+// password manager, or Keychain app (resistant to Unicode homoglyph and invisible-character spoofing). Developer
+// terminals are excluded so per-app approval can remember them when the owner explicitly selects Always allow.
+func IsProtectedOrVaultApp(bundleID, name string) bool {
+	return Is(bundleID, name) || isVaultApp(bundleID, name)
+}
+
 // isVaultApp reports whether bundleID or name identifies a password manager or Keychain app.
 func isVaultApp(bundleID, name string) bool {
 	return matchNormalizedApp(bundleID, name, sensitiveVaultIDs, sensitiveVaultNames)

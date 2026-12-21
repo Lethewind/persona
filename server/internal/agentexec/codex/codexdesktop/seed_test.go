@@ -165,6 +165,38 @@ func TestSubmissionPendingClientIDAndPaginationBounds(t *testing.T) {
 				found, err, pages, codexQueueMaxPages)
 		}
 	})
+
+	t.Run("mid-pagination failure wraps ErrQueuePaginationIncomplete", func(t *testing.T) {
+		transient := errors.New("connection reset mid-pagination")
+		pages := 0
+		call := func(_ context.Context, _ string, _ any, result any) error {
+			pages++
+			if pages == 1 {
+				return json.Unmarshal([]byte(`{"data":[{"id":"q1","client_id":"other"}],"nextCursor":"c2"}`), result)
+			}
+			return transient
+		}
+		found, err := SubmissionPending(t.Context(), call, "thread", "wanted")
+		if found || !errors.Is(err, ErrQueuePaginationIncomplete) || !errors.Is(err, transient) || pages != 2 {
+			t.Fatalf("mid-pagination transient = (%v, %v) after %d pages, want (false, ErrQueuePaginationIncomplete wrapping transient) after 2 pages",
+				found, err, pages)
+		}
+
+		pages = 0
+		unsupported := NewRPCError(-32601, "method not found")
+		callUnsupported := func(_ context.Context, _ string, _ any, result any) error {
+			pages++
+			if pages == 1 {
+				return json.Unmarshal([]byte(`{"data":[],"nextCursor":"c2"}`), result)
+			}
+			return unsupported
+		}
+		found, err = SubmissionPending(t.Context(), callUnsupported, "thread", "wanted")
+		if found || !errors.Is(err, ErrQueuePaginationIncomplete) || !errors.Is(err, unsupported) || pages != 2 {
+			t.Fatalf("mid-pagination -32601 = (%v, %v) after %d pages, want ErrQueuePaginationIncomplete wrapping unsupported error after 2 pages",
+				found, err, pages)
+		}
+	})
 }
 
 func TestEnqueueCodexDesktopNoFallbackOnIncompletePagination(t *testing.T) {
@@ -227,6 +259,23 @@ func TestEnqueueCodexDesktopNoFallbackOnIncompletePagination(t *testing.T) {
 					*pages++
 					reply := fmt.Sprintf(`{"data":[],"nextCursor":"cursor-%d"}`, *pages)
 					return json.Unmarshal([]byte(reply), out)
+				}
+			},
+			wantFallback: false,
+			wantUncert:   true,
+		},
+		{
+			name: "mid-pagination transport failure does not fall back to blind CLI enqueue",
+			callFn: func(pages *int) func(context.Context, string, any, any) error {
+				return func(_ context.Context, method string, _ any, out any) error {
+					if method != "thread/queue/list" {
+						t.Fatalf("unexpected RPC method %q", method)
+					}
+					*pages++
+					if *pages == 1 {
+						return json.Unmarshal([]byte(`{"data":[{"id":"q1","client_id":"other"}],"nextCursor":"cursor-2"}`), out)
+					}
+					return errors.New("rpc timeout on page 2")
 				}
 			},
 			wantFallback: false,

@@ -472,6 +472,17 @@
       "trademark_owner": "Persona / nwverse",
       "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
     },
+    "feishu-bots": {
+      "path": "assets/icon.png",
+      "source_id": "raycast",
+      "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/lark/assets/logo.png",
+      "sha256": "50fd95485ea08de428ca0c1e61133dbe8a23580f8b09c1ceba721d1d4a26b330",
+      "format": "png",
+      "width": 512,
+      "height": 512,
+      "trademark_owner": "Feishu / Lark",
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+    },
     "feishu-sidebar": {
       "path": "assets/icon.png",
       "source_id": "raycast",
@@ -1565,6 +1576,17 @@
       "usage": "Official HPC Mail logo asset used to identify the corresponding public service."
     },
     "model-relay": {
+      "path": "assets/icon.png",
+      "source_id": "persona",
+      "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
+      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "format": "png",
+      "width": 1024,
+      "height": 1024,
+      "trademark_owner": "Persona / nwverse",
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+    },
+    "traelitex": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",

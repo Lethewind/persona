@@ -95,10 +95,12 @@ func PendingToolUseIDsFromInteractions(interactions []proto.Interaction) []strin
 	return out
 }
 
-// FoldBackground compresses consecutive heterogeneous background rounds between real user turns into one
-// KindFold(scope="background") placeholder. Real user prompts (IsPagePrompt), owner-quoted/owner-subscribed input
-// and every fail-visible hard boundary stay in place and split runs. The function is pure: it never mutates its
-// input. Existing KindFold items pass through untouched (a fold is already compressed).
+// FoldBackground compresses each foldable heterogeneous background round between real user turns into its own
+// KindFold(scope="background", Rounds=1) placeholder. Real user prompts (IsPagePrompt), owner-quoted/owner-subscribed
+// input and every fail-visible hard boundary stay in place and split runs. One anchor per round keeps the intervals
+// between rounds available to timeline cards and section dividers; a round whose ordering evidence is incomplete stays
+// raw rather than claiming a span it cannot prove. The function is pure: it never mutates its input. Existing KindFold
+// items pass through untouched (a fold is already compressed).
 func FoldBackground(items []proto.Item, opts BackgroundFoldOptions) []proto.Item {
 	if len(items) == 0 {
 		return nil
@@ -108,27 +110,27 @@ func FoldBackground(items []proto.Item, opts BackgroundFoldOptions) []proto.Item
 	rounds := partitionBackgroundRounds(items)
 
 	out := make([]proto.Item, 0, len(items))
-	for i := 0; i < len(rounds); {
-		r := rounds[i]
-		if !r.foldable || r.kind == "" || (opts.tailLive && r.tail) || roundHasHardBoundary(items[r.start:r.end], pending, plans) {
-			out = append(out, items[r.start:r.end]...)
-			i++
+	for _, r := range rounds {
+		roundItems := items[r.start:r.end]
+		if !r.foldable || r.kind == "" || (opts.tailLive && r.tail) || roundHasHardBoundary(roundItems, pending, plans) ||
+			!backgroundRoundAnchorsValid(roundItems) {
+			out = append(out, roundItems...)
 			continue
 		}
-		// Extend the run over consecutive foldable rounds.
-		j := i + 1
-		for j < len(rounds) {
-			nr := rounds[j]
-			if !nr.foldable || nr.kind == "" || (opts.tailLive && nr.tail) || roundHasHardBoundary(items[nr.start:nr.end], pending, plans) {
-				break
-			}
-			j++
-		}
-		runStart, runEnd := rounds[i].start, rounds[j-1].end
-		out = append(out, backgroundFoldItem(items[runStart:runEnd], rounds[i:j]))
-		i = j
+		out = append(out, backgroundFoldItem(roundItems, []backgroundRound{r}))
 	}
 	return out
+}
+
+// backgroundRoundAnchorsValid reports whether the round can publish exact ordering anchors. A missing start time or
+// sequence, or an end before the start, would make the placeholder and its through-range ambiguous across pages and
+// logical history segments. Such a round stays raw within the caller's existing bounded scan; no extra read is attempted.
+func backgroundRoundAnchorsValid(round []proto.Item) bool {
+	if len(round) == 0 {
+		return false
+	}
+	first, last := round[0], round[len(round)-1]
+	return !first.TS.IsZero() && first.Seq > 0 && last.Seq >= first.Seq
 }
 
 // backgroundRound is one turn-sized group of items. start/end index the input slice; tail marks the final group.
@@ -710,7 +712,7 @@ func toolInputCarriesOwnerQuote(use proto.Item) bool {
 	return json.Unmarshal(raw, &in) == nil && strings.TrimSpace(in.OwnerQuote) != ""
 }
 
-// backgroundFoldItem builds the single placeholder for a run of merged rounds.
+// backgroundFoldItem builds the placeholder for one round. Callers only pass validated ordering anchors.
 func backgroundFoldItem(run []proto.Item, rounds []backgroundRound) proto.Item {
 	first, last := run[0], run[len(run)-1]
 	fo := &proto.Fold{
@@ -805,7 +807,7 @@ type requestFoldOptions struct {
 }
 
 // FoldNodePage applies the optional background fold followed by the legacy in-turn work fold for one enriched node
-// page. It is the single node call-site entry point for the composition order: background rounds merge first, then
+// page. It is the single node call-site entry point for the composition order: background rounds fold first, then
 // FoldWork runs on the surviving real turns. Background folding is only honored for turn-windowed requests
 // (turns > 0); limit/after/range/strict reads bypass it by construction. pending is invoked only when the fold is
 // requested, so ordinary pages pay no live-card ledger scan.

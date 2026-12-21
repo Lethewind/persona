@@ -1511,13 +1511,13 @@ func (s *Service) toolConversationRead(ctx context.Context, self string, args js
 	if err != nil {
 		return "", err
 	}
-	items, segments, err := s.logicalHistory().ReadConversation(ctx, c, a.Turns, a.IncludeSegments, a.Segment, a.Query)
+	items, notice, segments, err := s.logicalHistory().ReadConversation(ctx, c, a.Turns, a.IncludeSegments, a.Segment, a.Query)
 	if err != nil {
 		return "", err
 	}
 	head := fmt.Sprintf("「%s」 %s (%s)", conversationName(c, s.settings(ctx).Main), c.SessionID, stateNames[c.State]) +
 		s.conversationExecutionView(c.MachineID, c.SessionID, c, false).ReadHeaderSuffix(c.State)
-	return readTranscriptText(ctx, head, s.logicalHistory().ReadLink(ctx, c.SessionID, a.Query), items, a.transcriptReadOptions) + segments, nil
+	return readTranscriptText(ctx, notice+head, s.logicalHistory().ReadLink(ctx, c.SessionID, a.Query), items, a.transcriptReadOptions) + segments, nil
 }
 func (s *Service) toolConversationRename(ctx context.Context, self string, args json.RawMessage) (string, error) {
 	var a struct {
@@ -1952,7 +1952,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	}
 	f := relayFailureOf(err)
 	msg.InterruptAttempted = msg.InterruptAttempted || supervisequeue.IsSteerTimeout(err) // persisted for retry; watcher armed in sendRelay (#33624 Q5/Q6)
-	if !msg.DeliveryQueued && f != relayFailedInDoubt && f != relayFailedNotNow && !(interject && f == relayFailedBusy) {
+	if !msg.DeliveryQueued && f != relayFailedInDoubt && f != relayFailedNotNow && f != supervisequeue.FailureOriginUnavailable && !(interject && f == relayFailedBusy) {
 		return "", err
 	}
 	if !interject && msg.TriedAt.IsZero() {

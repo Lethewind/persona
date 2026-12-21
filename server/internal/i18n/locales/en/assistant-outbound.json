@@ -1,6 +1,7 @@
 {
   "privacy_title": "Outbound privacy screening",
   "privacy_change": "Change outbound privacy screening from {before} to {after}.",
+  "off": "Off",
   "rules_only": "Rules only",
   "model_only": "Model only",
   "rules_and_model": "Rules and model",

@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/connectorwire"
+	"net/http"
 	"net/url"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -331,12 +333,23 @@ func validateModelChannelItem(raw json.RawMessage) (string, error) {
 type APIItem struct {
 	ID     string `json:"id"`
 	Prefix string `json:"prefix"`
+	// Routes optionally limits the prefix to these "<METHOD> /<subpath>" routes, relative to /api/v1/<prefix>.
+	// Empty keeps the whole prefix, as older manifests did.
+	Routes []string `json:"routes,omitempty"`
 	// Features are added to the hub's (hello, /health): the apps show what needs them.
 	Features []string `json:"features,omitempty"`
 	// Events are the types of the events it pushes to the apps (api.broadcast).
 	Events []string `json:"events,omitempty"`
 	// Receipts are its sends the hub keeps a receipt of (GET /api/v1/ops/{id}): a retry reaches the plugin once.
 	Receipts []APIReceipt `json:"receipts,omitempty"`
+}
+
+func validAPIRouteMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	}
+	return false
 }
 
 // AssistantItem is a contribution to assistant: skills and a part of the assistant's instructions, in the package
@@ -729,6 +742,14 @@ var Points = map[string]Point{
 			if rc.Method != "POST" && rc.Method != "PUT" && rc.Method != "PATCH" && rc.Method != "DELETE" || !strings.HasPrefix(rc.Path, "/") ||
 				!regexp.MustCompile(`^[a-z][a-z0-9_]{0,47}$`).MatchString(rc.Kind) {
 				return a.ID, fmt.Errorf("api %s: receipt %+v: a write method, a path from /, a kind (a-z0-9_)", a.ID, rc)
+			}
+		}
+		for _, route := range a.Routes {
+			method, path, ok := strings.Cut(route, " ")
+			if !ok || !validAPIRouteMethod(method) || !strings.HasPrefix(path, "/") ||
+				strings.Contains(path, "?") || strings.Contains(path, "#") || strings.ContainsFunc(path, unicode.IsSpace) ||
+				strings.Contains(path, "..") {
+				return a.ID, fmt.Errorf("api %s: route %q: <GET|HEAD|POST|PUT|PATCH|DELETE> /<path> under the prefix, without .., query or whitespace", a.ID, route)
 			}
 		}
 		return a.ID, nil

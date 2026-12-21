@@ -760,7 +760,9 @@ function evalCall(arr: Object[], ctx: EvalContext, item: ExprValue, depth: numbe
       const d = toFiniteNumber(vals[1]);
       if (d !== undefined) digits = d;
     }
-    return { ok: true, value: formatFixedNumber(n * 100, digits) + '%', error: '', timedOut: false };
+    const scaled = n * 100;
+    if (!Number.isFinite(scaled)) return { ok: true, value: '', error: '', timedOut: false };
+    return { ok: true, value: formatFixedNumber(scaled, digits) + '%', error: '', timedOut: false };
   }
 
   if (op === 'get') {
@@ -955,6 +957,11 @@ function deepCloneJson(value: Object | null | undefined): Object {
   return JSON.parse(JSON.stringify(value)) as Object;
 }
 
+function deepCloneJsonValue(value: Object | null | undefined): Object {
+  if (value === null || value === undefined) return null as Object;
+  return JSON.parse(JSON.stringify(value)) as Object;
+}
+
 /** RFC 7396 JSON Merge Patch subset for `patch_model`. */
 export function mergeDataModelPatch(
   base: Record<string, Object>,
@@ -965,13 +972,16 @@ export function mergeDataModelPatch(
   for (let i = 0; i < baseKeys.length; i++) {
     const key = baseKeys[i];
     if (isForbiddenProtoKey(key)) continue;
-    out[key] = deepCloneJson(base[key]);
+    const bv = base[key];
+    if (bv === undefined) continue;
+    out[key] = deepCloneJsonValue(bv);
   }
   const patchKeys = Object.keys(patch);
   for (let i = 0; i < patchKeys.length; i++) {
     const key = patchKeys[i];
     if (isForbiddenProtoKey(key)) continue;
     const pv = patch[key];
+    if (pv === undefined) continue;
     if (pv === null) {
       delete out[key];
       continue;
@@ -982,7 +992,7 @@ export function mergeDataModelPatch(
       out[key] = mergeDataModelPatch(curRec, pRec);
       continue;
     }
-    out[key] = deepCloneJson(pv);
+    out[key] = deepCloneJsonValue(pv);
   }
   return out;
 }
@@ -1056,7 +1066,7 @@ export class ViewDataModelStore {
       if (!key || runeLength(key) > 128 || isForbiddenProtoKey(key)) return false;
       const evaluated = evalExprNode(setTarget[key], this.data, options);
       if (!evaluated.ok) return false;
-      next[key] = (evaluated.value === undefined ? null : evaluated.value) as Object;
+      next[key] = deepCloneJsonValue(evaluated.value as Object | null | undefined);
     }
     const checked = validateDataModel(next);
     if (!checked.ok) return false;

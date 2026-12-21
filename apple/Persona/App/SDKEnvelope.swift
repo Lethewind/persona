@@ -506,4 +506,35 @@ nonisolated enum SDKEnvelope {
         let deflated = Data(bytes[i..<(bytes.count - 8)])
         return try? (deflated as NSData).decompressed(using: .zlib) as Data
     }
+
+    /// `data` as one gzip member (RFC 1952): the header, raw DEFLATE (what `.zlib` writes), then the CRC-32 and the size;
+    /// nil when it does not compress. The app sends a scrubbed envelope this way (#38013): the server's 6 MiB limit is
+    /// on the bytes as sent, and a 60 s profile chunk is some 6 to 7 MB plain and a tenth of that gzipped.
+    static func gzipped(_ data: Data) -> Data? {
+        guard let deflated = try? (data as NSData).compressed(using: .zlib) as Data else { return nil }
+        var out = Data(capacity: deflated.count + 18)
+        out.append(contentsOf: [0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 0xFF]) // no flags, no time, unknown system
+        out.append(deflated)
+        let size = UInt32(truncatingIfNeeded: data.count)
+        for value in [crc32(data), size] {
+            out.append(contentsOf: (0..<4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) })
+        }
+        return out
+    }
+
+    /// The CRC-32 gzip's trailer holds (ISO-HDLC: reflected 0xEDB88320, all ones in and out).
+    static func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        let table = crcTable
+        data.withUnsafeBytes { raw in
+            for byte in raw.bindMemory(to: UInt8.self) {
+                crc = table[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
+            }
+        }
+        return crc ^ 0xFFFF_FFFF
+    }
+
+    private static let crcTable: [UInt32] = (0..<256).map { n in
+        (0..<8).reduce(UInt32(n)) { c, _ in c & 1 == 1 ? 0xEDB8_8320 ^ (c >> 1) : c >> 1 }
+    }
 }

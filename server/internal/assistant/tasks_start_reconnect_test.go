@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol"
+	"github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol/plancheck"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -96,6 +98,8 @@ func TestPlannedStartReconnectKeepsKeyAcrossManagerRestart(t *testing.T) {
 	reconnectDevice(old, h, true)
 	p := reconnectPlan(t, old)
 	task := p.Tasks[0]
+	setSettings(t, old, func(v *Settings) { on := true; v.UsageTaskOutcomes = &on })
+	task.dispatchActionKey = dispatchcontrol.Digest("original proposal")
 	var launchedKey proto.StartIdempotencyKey
 	h.mu.Lock()
 	h.nodes = map[string]nodeAnswer{DeviceSessionStart: func(_ string, raw json.RawMessage) (any, error) {
@@ -116,7 +120,10 @@ func TestPlannedStartReconnectKeepsKeyAcrossManagerRestart(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	restarted, freshHub := newTaskServiceOn(t, database)
+	// Preserve the stored opt-in on restart. newTaskServiceOn replaces the profile.
+	freshHub := newFakeHub()
+	freshHub.settings, freshHub.sessions["box"] = nil, nil
+	restarted := newServiceOn(t, freshHub, database)
 	reconnectDevice(restarted, freshHub, true)
 	var replays int
 	freshHub.mu.Lock()
@@ -139,6 +146,7 @@ func TestPlannedStartReconnectKeepsKeyAcrossManagerRestart(t *testing.T) {
 	if replays != 1 || len(got.Agents) != 1 || got.Agents[0].SessionID != "already-launched" || got.DoneAt != nil {
 		t.Fatalf("replays=%d todo=%+v", replays, got)
 	}
+	plancheck.Recovered(t, database, task.dispatchActionKey)
 }
 
 func TestPlannedStartReconnectLeavesPermanentFailureAlone(t *testing.T) {

@@ -499,6 +499,64 @@ machines, and one project's breakdown (`devices/usage_projects.go`, `devicewire/
   The routes are not open to extension tokens or read-only sessions: project names and places are more than
   counts.
 
+### Task outcomes (#33440)
+
+The dispatch work needs task-level usage and model evidence without a second ledger. `GET /api/v1/usage/task-outcomes`,
+`/task-outcomes/detail` and `/coverage-gaps` project the **same `machine_usage` rows** the usage page reads into tasks
+and report the reconciliation. They are owner-only and are off by default behind `assistant.usage_task_outcomes`
+(the hub registers the setting into `GET /api/v1/assistant`; with it off an authorised direct call answers 404). Only
+`days=1|3|7` are accepted, in the owner's zone.
+
+- **Binding intervals**: every `todo_agents` link is a half-open interval `[linked_at, min(released_at, dismissed_at))`
+  (open when both are absent). Deterministic attribution requires a session identity: a conserved minute session
+  shard matches `(machine, session)` to exactly one todo whose interval fully covers the whole minute
+  `[minute, minute+60s)`. Aggregate `machine_usage` buckets and session-less shards carry no request/session identity;
+  even a unique machine/time candidate is recorded as `missing_evidence`, never attributed. Records matching several
+  todos are `multi_binding` and are never split; no match is `no_binding`; unsplittable totals are `summary_only`.
+- **Reconciliation**: for every token kind, `source_total = attributed + unattributed` with a zero `diff`; the answer
+  carries the per-reason partitions. A web view must not publish task cost conclusions while `reconciled` is false.
+- **Rates**: first-pass, rework, upgrade-resolution, route-fulfilment and cache-hit rates carry
+  numerator/denominator and a null value at denominator zero. Cache hit uses the canonical
+  `cache_read / (input + cache_write + cache_read)` formula over attributed tokens. `duration_p50_seconds` /
+  `duration_p95_seconds` are nearest-rank percentiles over positive created→delivery durations of
+  window-delivered tasks (`duration_sample_count`; null percentiles with no sample); per-task
+  `duration_seconds` is null without a created time and durable delivery evidence, and
+  `active_duration_seconds` stays null until wait-excluded active time is sourced. Tasks are grouped by their
+  durable first-delivery time inside the window: the earliest `accepted` supervision review, else a
+  `done_by=review`/`auto` completion. `done_by=""` owner manual closes, cancellations, reports and bare rework
+  verdicts are not deliveries; the agent's progress report is in-memory only. Window consumption without an
+  in-window delivery stays in `open_tasks` and out of outcome denominators, while token/cache/cost consumption
+  still covers every attributed window record. Quality hand-offs are counted per executed
+  `rework_escalated` event (emitted only after a successful continuation, with `todo`/`round`); each hand-off is
+  anchored to the triggering in-cycle rework and matched to the first ordered ledger review in its exclusive
+  interval up to the next escalation/reopen/window end, so a first rework verdict fails that hand-off even if a
+  later review accepts, and a hand-off without a unique first re-verification is unresolved/ambiguous and stays
+  out of the resolution denominator. The cycle start uses the FULL append-only ledger (a pre-window accepted
+  review) plus durable `todos.reopened_at`, so a pre-window acceptance/reopen closes the prior cycle and an
+  in-window escalation without a new trigger stays unknown; provable cross-window pairs still conclude.
+  `detail.round` is the ladder failure count after the last acceptance with configurable kind exclusions, so it
+  is only a falsifiable bound, never an equality/unique key. Same-timestamp opposite verdicts are ambiguous.
+  `handoff_taken` is message-delivery latency with no todo correlation and is not a quality hand-off;
+  `todo_reopened` is a lifecycle reopen, not a proven same-route retry, so `retries` serializes as null
+  (unknown) until a dedicated retry source exists. Review-derived `first_pass`/`quality_reworks`/
+  `acceptance_count` are null when the supervision ledger row is absent; with a present but empty review list
+  the counters are zero while `first_pass` stays null.
+  Dispatch duration starts from the batched window-independent earliest active `model_routing` row
+  (`FirstActiveDispatches`); without it dispatch/duration are null rather than using `created_at`.
+  Review/rework counts come from the supervision ledger and the other counters from `session_work_events`;
+  events are retained 30 days, which covers the 1/3/7-day windows.
+- **Model evidence**: the Agent/transcript-reported model is exposed only as `reported_model` for model-dimension
+  grouping. Minute buckets and session shards have no request identity, so they are not proof of the gateway-served
+  model: `served_model`/`served_effort` stay null and `evidence` is `none` until a same-request receipt exists.
+  `machine_usage` stores the Agent-reported model but no same-request served model/effort and no cost, so those
+  fields are null and appear in `field_missing_rates`; native Antigravity step rows without a correlation receipt
+  are a `known_missing`/`unknown` coverage gap that is never added to the total. Magpie is only a verification
+  mirror and is deduplicated, never metered twice.
+- **Limits in v1**: minute session shards are the finest persisted session identity (request-level rows need the
+  dispatch slice's same-request evidence); task type/complexity/drill classification and per-attempt `action_key`
+  arrive with the plan and dispatch assembly, so they are `unknown` until then. The full wire contract lives in
+  the dispatch scratch `usage-contract.md` v1.2 and the route shapes are in `docs/protocol/protocol.md`.
+
 ### Backfill
 
 The history starts the day the manager began keeping it; the days before are only in the transcripts on each computer. Once a computer (#9484, `node/usage_backfill.go`,

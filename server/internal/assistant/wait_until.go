@@ -5,20 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	dc "github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol"
 	"github.com/nwverse/persona/server/internal/assistant/parkwaitguard"
 	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -29,6 +27,7 @@ import (
 // names the exact worker and tracks the deterministic wake. It is persisted with the supervision ledger so a hub
 // restart neither loses nor duplicates the wake.
 type agentWaitState struct {
+	Background     string    `json:"background_task,omitempty"`
 	ID             string    `json:"id"`
 	Machine        string    `json:"machine"`
 	Session        string    `json:"session"`
@@ -79,6 +78,7 @@ func (w *agentWaitState) due(now time.Time) bool {
 
 // waitUntilArgs mirrors the MCP schema. Exactly one condition form is admitted.
 type waitUntilArgs struct {
+	Background     string          `json:"background_task,omitempty"`
 	Reason         string          `json:"reason"`
 	Until          string          `json:"until"`
 	Target         string          `json:"target,omitempty"`
@@ -175,6 +175,12 @@ func (s *Service) toolWaitUntil(ctx context.Context, machine, session string, ra
 		}
 		a.Watch.Machine = resolved
 	}
+	if a.Background != "" {
+		mixed := a.Watch != nil || a.URL != "" || a.PREvent != "" || a.DeployContains != nil || a.RecheckURL != nil
+		if err := dc.AdmitBackground(ctx, s.store(), t.Project, t.ID, t.Supervision.Supervisor, a.Background, mixed); err != nil {
+			return "", errors.New("background wait unavailable or job not bound to this task")
+		}
+	}
 	p, err := s.waitUntilPark(a, now)
 	if err != nil {
 		return "", waitUntilArgumentError(a, err)
@@ -203,10 +209,13 @@ func (s *Service) toolWaitUntil(ctx context.Context, machine, session string, ra
 			previousKind, previousOn = prior.AgentWait.PreviousKind, prior.AgentWait.PreviousOn
 		}
 	}
-	w := &agentWaitState{ID: fmt.Sprintf("%s@%d", session, now.UnixNano()), Machine: machine, Session: session,
+	w := &agentWaitState{Background: a.Background, ID: fmt.Sprintf("%s@%d", session, now.UnixNano()), Machine: machine, Session: session,
 		PreviousKind: previousKind, PreviousOn: previousOn, NotifySupervisor: notifySupervisor}
 	if err := s.admitAgentWait(ctx, t, p, w, now, supersedeAt); err != nil {
 		return "", err
+	}
+	if w.Background != "" {
+		s.startAgentWaitSweep(ctx, now)
 	}
 	if p.Evidence.isScheduledRecheck() {
 		return parkwatch.RecheckAnswer(t.ID, p.Until, assistantwire.WaitRecheckWaiting, "Scheduled recheck registered. End this turn. The hub will resume this session at the recheck time."), nil
@@ -220,48 +229,14 @@ func (s *Service) toolWaitUntil(ctx context.Context, machine, session string, ra
 // The watch runner routes by canonical configured id; an unknown value must fail at admission rather than park and
 // fail later with an offline/unsupported observation.
 func (s *Service) resolveWaitMachine(ctx context.Context, caller, requested string) (string, error) {
-	requested = strings.TrimSpace(requested)
-	if requested == "" {
-		requested = caller
-	}
-	requested = s.canonical(requested)
-	if requested != "" {
-		if _, ok := s.fleetMachineByID(requested, true); ok {
-			return requested, nil
-		}
-	}
-	if s.devs == nil {
-		if requested != "" && requested == s.canonical(caller) {
-			return requested, nil
-		}
-		return "", fmt.Errorf("unknown watch computer %q; omit machine to use the calling Agent's computer", requested)
-	}
-	available := make([]string, 0)
-	for _, m := range s.devs.List() {
-		available = append(available, m.ID)
-		if m.Name != "" {
-			if m.Name == requested {
-				return m.ID, nil
-			}
-			available = append(available, m.Name)
-		}
-	}
-	if views, ok := s.logicalHistory().PhysicalDevices().(interface{ Views() []devices.View }); ok {
-		for _, v := range views.Views() {
-			if v.Info.MachineUID != "" && v.Info.MachineUID == requested {
-				return v.ID, nil
-			}
-		}
-	}
-	sort.Strings(available)
-	available = slices.Compact(available)
-	if len(available) == 0 {
-		return "", fmt.Errorf("unknown watch computer %q; no registered computers are available (omit machine to use the calling Agent's computer)", requested)
-	}
-	return "", fmt.Errorf("unknown watch computer %q; use a registered computer id or name: %s (or omit machine for the calling Agent's computer)", requested, strings.Join(available, ", "))
+	return dc.ResolveWaitMachine(caller, requested, s.canonical, func(id string) bool { _, ok := s.fleetMachineByID(id, true); return ok }, s.devs, s.logicalHistory().PhysicalDevices())
 }
 
 func (s *Service) waitUntilPark(a waitUntilArgs, now time.Time) (Parked, error) {
+	if a.Background != "" {
+		p, err := dc.BuildBackgroundPark(dc.NewBackgroundParkArgs(a.Background, a.Reason, a.Until, defaultAgentWait, now, clipOneLine, parseParkUntil))
+		return Parked{Reason: p.Reason(), Until: p.Until(), WaitingOn: parkExternalEvent, Evidence: &ParkEvidence{Kind: "external_event", Target: p.Target(), Wake: p.Evidence(), NextActor: nextActorExternal}}, err
+	}
 	watchMachine, deployCommit := "", ""
 	if a.Watch != nil {
 		watchMachine = a.Watch.Machine
@@ -512,6 +487,9 @@ func (s *Service) sweepAgentWaits(ctx context.Context, now time.Time) {
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return
 	}
+	if err := dc.RecoverBackground(ctx, s.store()); err != nil {
+		s.logf("background wait recovery: %T", err)
+	}
 	s.todos.mu.RLock()
 	tasks := make([]Todo, 0)
 	for _, t := range s.todos.todos {
@@ -540,15 +518,21 @@ func (s *Service) sweepAgentWaits(ctx context.Context, now time.Time) {
 			s.restoreAgentWaitTodo(ctx, t, r)
 			continue
 		}
-		if w.Outcome == "" && agentWaitConditionMet(t, r) {
-			if _, _, err := s.updateAgentWait(ctx, t.ID, r.At, func(p *TaskReview) bool {
-				if p.AgentWait.Outcome != "" {
+		hit, skip := dc.BackgroundSweepHit(ctx, s.store(), w.Outcome == "" && w.Background != "", t.ID, t.Supervision.Supervisor, w.ID, w.Background, r.Until, s.logf)
+		if skip {
+			continue
+		}
+		if w.Outcome == "" && (hit || w.Background == "" && agentWaitConditionMet(t, r)) {
+			if _, changed, err := s.updateAgentWait(ctx, t.ID, r.At, func(p *TaskReview) bool {
+				if p.AgentWait.Outcome != "" || p.AgentWait.ID != w.ID || !p.AgentWait.WakeSentAt.IsZero() {
 					return false
 				}
 				p.AgentWait.Outcome = agentWaitOutcomeHit
 				return true
 			}); err != nil {
 				s.logf("wait_until: task %s: record condition hit: %v", t.ID, err)
+				continue
+			} else if !changed {
 				continue
 			}
 			w.Outcome = agentWaitOutcomeHit
@@ -580,7 +564,7 @@ func (s *Service) sweepAgentWaits(ctx context.Context, now time.Time) {
 			defer mu.Unlock()
 			current, ok := s.todoNow(t.ID)
 			latest := agentWaitReviewAt(current, r.At)
-			if !ok || latest == nil || latest.AgentWait == nil || !latest.AgentWait.WakeSentAt.IsZero() || latest.AgentWait.Fallback || !latest.AgentWait.due(now) {
+			if !ok || latest == nil || latest.AgentWait == nil || latest.AgentWait.ID != w.ID || latest.AgentWait.Outcome != w.Outcome || !latest.AgentWait.WakeSentAt.IsZero() || latest.AgentWait.Fallback || !latest.AgentWait.due(now) {
 				return
 			}
 			r = latest
@@ -745,7 +729,7 @@ func (s *Service) sendAgentWaitWake(ctx context.Context, t Todo, r *TaskReview) 
 		if !ok || !am.Reachable {
 			return fmt.Errorf("%w: computer is offline", errAgentWaitTransient)
 		}
-		if err := schedule.SendAgentWaitWake(withLiveHistoryRead(ctx), s, c, msgID, text, w.LastError != ""); err != nil {
+		if err := schedule.SendAgentWaitWake(withLiveHistoryRead(ctx), s, c, msgID, text, w.LastError != "" || w.Background != ""); err != nil {
 			return fmt.Errorf("%w: %w", errAgentWaitTransient, err)
 		}
 		s.progressMade(w.Machine, sid, time.Now())

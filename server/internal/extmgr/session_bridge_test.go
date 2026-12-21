@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -235,26 +236,165 @@ func TestSessionBridgeJustMeReleaseIsGrantScopedAndIdempotent(t *testing.T) {
 	}
 }
 
-func TestSessionBridgeJustMeMarkReplacesSameSession(t *testing.T) {
+func TestSessionBridgeJustMeMarksSameSessionAreIndependent(t *testing.T) {
 	h := newSessionBridgeHarness(t)
 	c := h.client(t, h.token)
 	machine, session := "machine-replace", "session-replace"
 	var seqs []uint64
+	var rollbacks []func()
+	var lastSeq uint64
 	for i := 0; i < 3; i++ {
-		_ = c.SessionJustMeMark(machine, session)
+		rollbacks = append(rollbacks, c.SessionJustMeMark(machine, session))
 		marks := h.marksSnapshot()
-		if len(marks) != 1 {
-			t.Fatalf("mark %d left %d entries, want 1", i+1, len(marks))
+		if len(marks) != i+1 {
+			t.Fatalf("mark %d left %d entries, want %d", i+1, len(marks), i+1)
 		}
 		for _, mark := range marks {
 			if mark.machine != machine || mark.session != session {
 				t.Fatalf("mark identity = %q/%q", mark.machine, mark.session)
 			}
-			seqs = append(seqs, mark.seq)
+			if mark.seq > lastSeq {
+				seqs = append(seqs, mark.seq)
+				lastSeq = mark.seq
+			}
 		}
 	}
 	if seqs[0] >= seqs[1] || seqs[1] >= seqs[2] {
 		t.Fatalf("mark sequences not increasing: %v", seqs)
+	}
+
+	before := h.marksSnapshot()
+	var secondID string
+	for id, mark := range before {
+		if mark.seq == seqs[1] {
+			secondID = id
+		}
+	}
+	rollbacks[1]()
+	after := h.marksSnapshot()
+	if len(after) != 2 {
+		t.Fatalf("rollback one mark left %d entries, want 2", len(after))
+	}
+	if _, ok := after[secondID]; ok {
+		t.Fatal("rolled-back mark id is still retained")
+	}
+	for id := range before {
+		if id != secondID {
+			if _, ok := after[id]; !ok {
+				t.Fatalf("rollback removed unrelated mark %q", id)
+			}
+		}
+	}
+}
+
+// controlledJustMeBackend holds the first mark after its backend entry until
+// the test lets it finish, so the second request installs first.
+type controlledJustMeBackend struct {
+	sessionBridgeBackend
+	firstStarted chan struct{}
+	releaseFirst chan struct{}
+	releaseOnce  sync.Once
+	calls        atomic.Int32
+
+	mu      sync.Mutex
+	active  map[int]bool
+	settled []int
+}
+
+func (b *controlledJustMeBackend) SessionJustMeMark(_, _ string) func() {
+	n := int(b.calls.Add(1))
+	if n == 1 {
+		close(b.firstStarted)
+		<-b.releaseFirst
+	}
+	b.mu.Lock()
+	if b.active == nil {
+		b.active = map[int]bool{}
+	}
+	b.active[n] = true
+	b.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.mu.Lock()
+			delete(b.active, n)
+			b.settled = append(b.settled, n)
+			b.mu.Unlock()
+		})
+	}
+}
+
+func (b *controlledJustMeBackend) releaseFirstMark() {
+	b.releaseOnce.Do(func() { close(b.releaseFirst) })
+}
+
+func (b *controlledJustMeBackend) settlement() (active map[int]bool, settled []int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	active = make(map[int]bool, len(b.active))
+	for id := range b.active {
+		active[id] = true
+	}
+	return active, append([]int(nil), b.settled...)
+}
+
+func TestSessionBridgeConcurrentMarksSameSessionKeepBothHandles(t *testing.T) {
+	svc := meetingsessionapp.NewService(nil)
+	adapter := meetingsessionapp.NewPortAdapter(svc, nil)
+	backend := &controlledJustMeBackend{
+		sessionBridgeBackend: adapter,
+		firstStarted:         make(chan struct{}),
+		releaseFirst:         make(chan struct{}),
+	}
+	path := filepath.Join(t.TempDir(), "session.sock")
+	b, err := startSessionBridge(path, backend, nil, "recording")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Close)
+	_, token := b.issue("recording")
+	h := &sessionBridgeHarness{t: t, bridge: b, svc: svc, port: adapter, path: path, token: token}
+	t.Cleanup(backend.releaseFirstMark)
+
+	firstClient := h.client(t, token)
+	secondClient := h.client(t, token)
+	machine, session := "machine-concurrent", "session-concurrent"
+	firstRollback := make(chan func(), 1)
+	go func() { firstRollback <- firstClient.SessionJustMeMark(machine, session) }()
+	<-backend.firstStarted
+
+	// The second mark completes and registers while the first is still held
+	// inside the backend.
+	rollbackSecond := secondClient.SessionJustMeMark(machine, session)
+	secondMarks := h.marksSnapshot()
+	if len(secondMarks) != 1 {
+		t.Fatalf("second mark left %d entries, want 1", len(secondMarks))
+	}
+	var secondID string
+	for id := range secondMarks {
+		secondID = id
+	}
+
+	backend.releaseFirstMark()
+	rollbackFirst := <-firstRollback
+	bothMarks := h.marksSnapshot()
+	if len(bothMarks) != 2 {
+		t.Fatalf("overlapping marks left %d entries, want 2", len(bothMarks))
+	}
+	if _, ok := bothMarks[secondID]; !ok {
+		t.Fatal("the late first mark deleted the second request's handle")
+	}
+
+	rollbackSecond()
+	active, settled := backend.settlement()
+	if len(settled) != 1 || settled[0] != 2 || len(active) != 1 || !active[1] || active[2] {
+		t.Fatalf("after second rollback: active=%v settled=%v", active, settled)
+	}
+
+	rollbackFirst()
+	active, settled = backend.settlement()
+	if len(settled) != 2 || active[1] || active[2] {
+		t.Fatalf("after first rollback: active=%v settled=%v", active, settled)
 	}
 }
 

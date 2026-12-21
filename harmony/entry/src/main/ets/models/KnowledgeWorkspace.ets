@@ -158,6 +158,7 @@ export class KnowledgeWorkspace {
   private detailInitialized: boolean = false;
   private artifactsKnownRev: number = -1;
   private artifactsReadSerial: number = 0;
+  private trashSeq: number = 0;
 
   async open(client: ClientModel, row?: ResourceRow, seed: ResourceRow[] = [], initialKind: string = ''): Promise<void> {
     const revision = ++this.revision, readRevision = ++this.readRevision;
@@ -172,6 +173,7 @@ export class KnowledgeWorkspace {
     this.inboxItems = []; this.supportsExpectedPinned=false; this.matches = []; this.agents = []; this.momentText = ''; this.momentTarget = ''; this.results = []; this.entries = [];
     this.agentDraft = ''; this.agentLauncher = ''; this.directoryTargets = []; this.targetMachines = []; this.selectedDirectory = 0;
     this.tags = [];
+    this.trashItems = []; this.trashLoading = false; this.trashError = ''; this.lastTrashedProject = undefined; this.trashSeq++;
     this.recordingPage = !row && initialKind === 'recordings';
     this.transientMeetingList = !row && initialKind === 'meetings';
     this.listRows = seed.slice();
@@ -215,6 +217,7 @@ export class KnowledgeWorkspace {
     this.revision++; this.readRevision++; this.client = undefined; this.editorClient = undefined; this.listRows = []; this.detail = {};
     this.artifactsRaw = {}; this.artifactsLoaded = false; this.artifactsKnownRev = -1; this.artifactsReadSerial++;
     this.inboxItems = []; this.supportsExpectedPinned=false; this.matches = []; this.agents = [];
+    this.trashItems = []; this.trashLoading = false; this.trashError = ''; this.lastTrashedProject = undefined; this.trashSeq++;
     this.detailInitialized = false;
     if (this.searchTimer !== -1) clearTimeout(this.searchTimer);
     this.searchTimer = -1;
@@ -411,6 +414,7 @@ export class KnowledgeWorkspace {
       const raw = await owner.repository.call(path, 'DELETE', {}, shortOperation());
       if (!this.current(owner, revision) || this.selected.key() !== targetKey) return undefined;
       this.readRevision++; this.loading = false;
+      this.trashSeq++; this.trashLoading = false;
       this.writeState = 'deleted';
       this.entries = this.entries.filter((item: ResourceRow) => item.key() !== targetKey);
       const parsed = parseKBTrashEntry(raw);
@@ -430,26 +434,27 @@ export class KnowledgeWorkspace {
   async loadTrash(): Promise<KBTrashEntry[]> {
     const client = this.client;
     if (!client) return [];
-    const revision = this.revision;
+    const revision = this.revision, trashSeq = ++this.trashSeq;
     this.trashLoading = true; this.trashError = '';
     let owner: KnowledgeOwner | undefined;
     try {
       owner = await this.capture(client, this.owner, 'trash');
-      if (!this.current(owner, revision)) return [];
+      if (!this.current(owner, revision) || this.trashSeq !== trashSeq) return [];
       const raw = await owner.repository.call(kbTrashListPath(), 'GET');
-      if (!this.current(owner, revision)) return [];
+      if (!this.current(owner, revision) || this.trashSeq !== trashSeq) return [];
       const items = parseKBTrashList(raw);
       this.trashItems = items;
       return items;
     } catch (failure) {
-      if (this.revision === revision && this.client === client) this.trashError = this.errorCode(failure as Error);
+      if (this.revision === revision && this.client === client && this.trashSeq === trashSeq) this.trashError = this.errorCode(failure as Error);
       return [];
-    } finally { if (this.revision === revision && this.client === client) this.trashLoading = false; }
+    } finally { if (this.revision === revision && this.client === client && this.trashSeq === trashSeq) this.trashLoading = false; }
   }
 
   async restoreTrashedProject(id: string): Promise<KBTrashRestoreOutcome> {
     const client = this.client;
     if (!client || !id.trim()) return { conflict: false, error: 'offline' };
+    if (this.busy) return { conflict: false, error: 'pending_action' };
     const revision = this.revision, path = kbTrashRestorePath(id);
     this.busy = true; this.trashError = '';
     let owner: KnowledgeOwner | undefined;
@@ -458,6 +463,7 @@ export class KnowledgeWorkspace {
       if (!this.current(owner, revision)) return { conflict: false, error: 'request_updated' };
       const raw = await owner.repository.call(path, 'POST', {}, shortOperation());
       if (!this.current(owner, revision)) return { conflict: false, error: 'request_updated' };
+      this.trashSeq++; this.trashLoading = false;
       const parsed = parseKBTrashEntry(raw);
       const restored: KBTrashEntry | undefined = parsed ? parsed : undefined;
       this.trashItems = this.trashItems.filter((item: KBTrashEntry) => item.id !== id);

@@ -256,8 +256,8 @@ type queueListParams struct {
 }
 
 // ErrQueuePaginationIncomplete reports that thread/queue/list stopped before
-// reaching the end of the queue (repeated cursor or page cap), so an existing
-// submission matching the target client ID cannot be ruled out.
+// reaching the end of the queue (repeated cursor, page cap, or list failure),
+// so an existing submission matching the target client ID cannot be ruled out.
 var ErrQueuePaginationIncomplete = errors.New("Codex queue pagination incomplete")
 
 // SubmissionPending searches up to codexQueueMaxPages pages for an earlier
@@ -268,12 +268,20 @@ func SubmissionPending(ctx context.Context, call codex.ModelCall, thread, id str
 	target := strings.TrimSpace(id)
 	params := queueListParams{ThreadID: thread}
 	seen := map[string]bool{}
-	for range codexQueueMaxPages {
+	for pageNum := range codexQueueMaxPages {
 		var page struct {
 			Data []QueueEntry `json:"data"`
 			Next string       `json:"nextCursor"`
 		}
 		if err := call(ctx, "thread/queue/list", params, &page); err != nil {
+			var rejected *codexError
+			methodMissing := errors.As(err, &rejected) && rejected.Code == -32601
+			if pageNum == 0 && strings.Contains(strings.ToLower(err.Error()), "method not found") {
+				methodMissing = true
+			}
+			if pageNum > 0 || !methodMissing {
+				return false, fmt.Errorf("%w: %w", ErrQueuePaginationIncomplete, err)
+			}
 			return false, err
 		}
 		if target == "" {

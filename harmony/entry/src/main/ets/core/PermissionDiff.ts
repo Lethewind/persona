@@ -60,10 +60,25 @@ export function permissionDiffToolBaseName(rawName: string): string {
 
 function splitDiffLines(text: string): string[] {
   if (!text) return [];
-  const normalized = text.replace(/\r\n/g, '\n');
+  const normalized = text.replace(/\r\n?/g, '\n');
   const lines = normalized.split('\n');
   if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
   return lines;
+}
+
+function isUnifiedFileMetadataHeader(line: string): boolean {
+  return line.startsWith('index ') ||
+    line.startsWith('old mode ') ||
+    line.startsWith('new mode ') ||
+    line.startsWith('new file mode ') ||
+    line.startsWith('deleted file mode ') ||
+    line.startsWith('rename from ') ||
+    line.startsWith('rename to ') ||
+    line.startsWith('copy from ') ||
+    line.startsWith('copy to ') ||
+    line.startsWith('similarity index ') ||
+    line.startsWith('dissimilarity index ') ||
+    line.startsWith('Binary files ');
 }
 
 function foldUnchangedRuns(lines: readonly PermissionDiffLine[]): PermissionDiffLine[] {
@@ -195,6 +210,7 @@ export function buildUnifiedDiffContent(diffText: string): PermissionDiffContent
     }
     const isFileHeader = line.startsWith('diff --git ') ||
       (oldRemaining === 0 && newRemaining === 0 && (
+        isUnifiedFileMetadataHeader(line) ||
         (line.startsWith('--- ') && (rawLines[i + 1] ?? '').startsWith('+++ ')) ||
         (line.startsWith('+++ ') && (rawLines[i - 1] ?? '').startsWith('--- '))
       ));
@@ -216,6 +232,10 @@ export function buildUnifiedDiffContent(diffText: string): PermissionDiffContent
       if (oldRemaining > 0) oldRemaining--;
       if (newRemaining > 0) newRemaining--;
       lines.push({ kind: 'context', text: line.slice(1) });
+    } else if (line.length === 0) {
+      if (oldRemaining > 0) oldRemaining--;
+      if (newRemaining > 0) newRemaining--;
+      lines.push({ kind: 'context', text: '' });
     } else {
       lines.push({ kind: 'context', text: line });
     }

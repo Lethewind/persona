@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/decisionbrief"
 	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
 	"github.com/nwverse/persona/server/internal/assistant/directionwake"
+	dc "github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol"
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistant/matter/gate"
 	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
@@ -742,9 +743,19 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		decisionDeadline = time.Now().Add(decisionDefaultAfter).UTC()
 		reversible = a.Reversible == nil || *a.Reversible
 	}
+	// In autonomous orchestration mode, routine reversible decisions without an irreversible, outward-visible,
+	// or explicit only-owner-knows reason hold for the briefing instead of sending a blocking real-time push.
+	autoHoldReversible := modelLed && mayRaiseDecision && !parkDelayConsent && reversible &&
+		!neverDefault(decision.WhyOwner) && decision.WhyOwner != whyOnlyOwnerKnow
 	held, notHeld := false, ""
-	if a.CanWait && mayRaiseDecision {
+	if (a.CanWait || autoHoldReversible) && mayRaiseDecision {
 		held, notHeld = s.decisionWaits(ctx, decision.WhyOwner, decisionDeadline, reversible, time.Now())
+		if !a.CanWait {
+			if !held && !cannotUndo(decision.WhyOwner, decisionDeadline, reversible) {
+				held = true
+			}
+			notHeld = ""
+		}
 	}
 	var preparedVisual map[int]preparedVisualShot
 	visualPreflightNotice := ""
@@ -1447,11 +1458,12 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	text := prompts.RenderSuperviseRework(prompts.SuperviseRework{Round: v.Round, Max: displayMax, Checks: taskapp.ReworkChecks(checks), Note: note})
 	// The task's origin still owns delivery. Attribute an owner-only refusal to the supervisor who tried this rework.
 	deliveryCtx := context.WithValue(ctx, reworkReviewerKey{}, beginResumeReview(self))
-	if action, done := s.reworkEscalate(deliveryCtx, t, v, reworkescalation.LadderKind(a.ReworkKind, a.QualityDefect), text); done {
+	action, handled, retryCtx := s.reworkEscalate(deliveryCtx, t, v, reworkescalation.LadderKind(a.ReworkKind, a.QualityDefect), text)
+	if handled {
 		stalled := v.stalledReworkRounds()
 		return reworkescalation.Reply(v.Round, reworkCap, maxTotalReworkRounds, reworkescalation.SentNote(action), a.ReworkKind, stalled, modelLed), nil
 	}
-	sent, err := s.sendToTask(deliveryCtx, t, text)
+	sent, err := s.sendToTask(retryCtx, t, text)
 	if err != nil {
 		return "", fmt.Errorf("recorded rework round %d, but sending it to the agent failed: %v (send it with agent_send)", v.Round, err)
 	}
@@ -1459,21 +1471,16 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	return reworkescalation.Reply(v.Round, reworkCap, maxTotalReworkRounds, sent, a.ReworkKind, stalled, modelLed), nil
 }
 
-// reworkEscalate reports the ladder action taken and whether it handled delivery or an owner handoff.
-func (s *Service) reworkEscalate(ctx context.Context, t Todo, v Supervision, kind, text string) (string, bool) {
-	cfg, err := reworkescalation.Load(ctx, s.store())
-	if err != nil || !cfg.Enabled() {
-		return "", false
-	}
-	vs, ks := make([]string, len(v.Reviews)), make([]string, len(v.Reviews))
-	for i, r := range v.Reviews {
-		vs[i], ks[i] = r.Verdict, reworkescalation.LadderKind(r.ReworkKind, r.QualityDefect)
-	}
-	action, done, err := reworkescalation.NewBridge(s).Run(ctx, cfg, t.ID, "", kind, text, vs, ks)
-	if err != nil {
-		s.logf("task %s: rework escalation fell back to ordinary send: %v", t.ID, err)
-	}
-	return action, done
+// reworkEscalate reports the ladder action taken, whether it handled delivery or an owner handoff,
+// and the labeled context for a fallback ordinary send. The orchestration lives in dispatchcontrol so
+// the root package keeps only the thin review projection and delegation.
+func (s *Service) reworkEscalate(ctx context.Context, t Todo, v Supervision, kind, text string) (string, bool, context.Context) {
+	_, publishSamples := ctx.Value(reworkReviewerKey{}).(resumeReview)
+	reviews := v.Reviews
+	return dc.ReworkEscalate(ctx, s.store(), s, t.ID, t.Project, t.ReopenedAt, len(reviews), func(i int) dc.ReworkReview {
+		r := reviews[i]
+		return dc.NewReworkReview(r.Verdict, r.ReworkKind, r.QualityDefect, r.Round, r.At, r.Checks)
+	}, kind, text, publishSamples, s.logf)
 }
 
 func (s *Service) ReworkRouting(ctx context.Context, id string) (*db.ModelRoutingRow, error) {
@@ -1488,8 +1495,8 @@ func (s *Service) ReworkProfile(ctx context.Context) (*models.ModelProfile, erro
 	return s.models().ActiveTiers(ctx)
 }
 
-func (s *Service) ReworkHandoff(ctx context.Context, id, _, launcher, model, effort, tier, prompt, _ string, nextIndex, _ int) error {
-	req := todoHandoffPostRequest{Launcher: launcher, Tier: tier, Model: model, Effort: effort, Prompt: prompt}
+func (s *Service) ReworkHandoff(ctx context.Context, id, _, launcher, model, effort, tier, prompt, action string, nextIndex, count int) error {
+	req := todoHandoffPostRequest{Launcher: launcher, Tier: tier, Model: model, Effort: effort, Prompt: prompt, qualityNext: dc.QualityNext(ctx, id, action, nextIndex, count)}
 	var pick *models.TierPick
 	var err error
 	if nextIndex >= 0 && !s.collaborationRolesEnabled(ctx) {
@@ -1943,6 +1950,7 @@ func (s *Service) sendTaskInputTo(ctx context.Context, t Todo, c proto.Session, 
 		if err := s.call(ctx, c.MachineID, DeviceSessionSend, map[string]any{"session_id": c.SessionID, "text": text, "message_source": prompts.TaskInputSource(cmp.Or(t.Origin, supervisorOf(t)), text)}, nil); err != nil { // Persona's words, not the owner typing there (#28883)
 			return err
 		}
+		dc.RetrySent(ctx, s.store(), t.ID, c.MachineID, c.SessionID)
 		_, err := s.appendFeed(ctx, cmp.Or(t.Origin, supervisorOf(t)), feedRouted, t.ID, map[string]string{"text": text, "from": routedFromAssistant,
 			"machine_id": c.MachineID, "session_id": c.SessionID}) // the run it told (#10465)
 		if err != nil && event != nil {

@@ -1766,6 +1766,16 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
       { id: "core/schedules.remove-watch", titleKey: "settings-ui-layout.item_schedules_remove_watch", descKey: "settings-ui-layout.item_schedules_remove_watch_desc", icon: "trash", defaultVisibility: "pinned" },
       { id: "core/schedules.refresh-subscriptions", titleKey: "settings-ui-layout.item_schedules_refresh_subscriptions", descKey: "settings-ui-layout.item_schedules_refresh_subscriptions_desc", icon: "retry", defaultVisibility: "pinned" },
       { id: "core/schedules.filter-sources", titleKey: "settings-ui-layout.item_schedules_filter_sources", descKey: "settings-ui-layout.item_schedules_filter_sources_desc", icon: "filter", defaultVisibility: "pinned" },
+      {
+        // The Automation settings row owning the task-outcomes switch; one row is one
+        // hidden-by-default entry, pinned explicitly in this same Automation scene.
+        id: "core/schedules.usage-task-outcomes",
+        titleKey: "settings-ui-layout.item_schedules_usage_task_outcomes",
+        descKey: "settings-ui-layout.item_schedules_usage_task_outcomes_desc",
+        icon: "gauge",
+        defaultVisibility: "hidden",
+        management: { labelKey: "settings-ui-layout.link_automation", route: { category: "automation" } },
+      },
     ],
   },
   {

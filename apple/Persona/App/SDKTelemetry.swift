@@ -85,8 +85,12 @@ nonisolated enum SDKTelemetry {
 
     static func setClient(_ api: APIClient?) { client.withLock { $0 = api } }
 
+    /// Above this many bytes a scrubbed envelope goes gzipped, as the web app's transport sends one (#38013).
+    static let gzipFrom = 16_384
+
     /// Sends one envelope the SDK handed over (gzip-compressed when `encoding` says so) through `api` (the hub-level
-    /// group's client) and says what to answer it. Without a server yet it is kept for later; an envelope that cannot
+    /// group's client) and says what to answer it: scrubbed, then gzipped again past `gzipFrom`, since the server's
+    /// 6 MiB limit is on the bytes as sent (#38013). Without a server yet it is kept for later; an envelope that cannot
     /// be read is dropped.
     static func send(_ body: Data?, encoding: String?) async -> Answer {
         await send(body, encoding: encoding, via: client.withLock { $0 })
@@ -98,8 +102,9 @@ nonisolated enum SDKTelemetry {
         guard let plain, let kept = SDKEnvelope.scrubbed(plain, bundleID: Bundle.main.bundleIdentifier) else {
             return .response(400, [:])
         }
+        let gzipped = kept.count > gzipFrom ? SDKEnvelope.gzipped(kept) : nil
         do {
-            let (status, headers) = try await api.postEnvelope(path, body: kept)
+            let (status, headers) = try await api.postEnvelope(path, body: gzipped ?? kept, gzipped: gzipped != nil)
             return answer(status: status, headers: headers)
         } catch {
             return .retry

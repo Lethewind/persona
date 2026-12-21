@@ -124,21 +124,30 @@ export function classifyItemsLoadFailure(input: ItemsErrorInput): ItemsLoadFailu
     };
   }
 
+  if (NON_RETRYABLE_ITEM_STATUSES.includes(status) || (status >= 400 && status < 500 && status !== 408 && status !== 429)) {
+    return {
+      kind: 'unavailable',
+      retryable: false,
+      headlineKey: itemsErrorHeadlineKey('unavailable'),
+      detail: safeDetailMessage(userMessage)
+    };
+  }
+
+  if (status === 0 && (code === 'request_updated' || code === 'invalid_path' || code === 'invalid_endpoint')) {
+    return {
+      kind: 'failed',
+      retryable: false,
+      headlineKey: itemsErrorHeadlineKey('failed'),
+      detail: ''
+    };
+  }
+
   if (status === 408 || status === 504 || code === 'timeout' || isTimeoutText(code) || isTimeoutText(rawMessage) || isTimeoutText(rawBody)) {
     return {
       kind: 'timeout',
       retryable: true,
       headlineKey: itemsErrorHeadlineKey('timeout'),
       detail: ''
-    };
-  }
-
-  if (NON_RETRYABLE_ITEM_STATUSES.includes(status) || (status >= 400 && status < 500 && status !== 429)) {
-    return {
-      kind: 'unavailable',
-      retryable: false,
-      headlineKey: itemsErrorHeadlineKey('unavailable'),
-      detail: safeDetailMessage(userMessage)
     };
   }
 
@@ -153,14 +162,6 @@ export function classifyItemsLoadFailure(input: ItemsErrorInput): ItemsLoadFailu
 
   // Network/transport failure (status === 0) or generic read failure.
   if (status === 0) {
-    if (code === 'request_updated' || code === 'invalid_path' || code === 'invalid_endpoint') {
-      return {
-        kind: 'failed',
-        retryable: false,
-        headlineKey: itemsErrorHeadlineKey('failed'),
-        detail: ''
-      };
-    }
     return {
       kind: 'failed',
       retryable: true,

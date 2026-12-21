@@ -1153,3 +1153,72 @@ func TestHandleWatchResetsOnHistoryChangeAndSkipsEmptyIdleBatch(t *testing.T) {
 		t.Fatalf("rewind batch = %+v, want empty items with history=%q from_seq=5 to_seq=2", rewind, h1)
 	}
 }
+
+func TestHandleCloseSettlesActiveTurnAndForgetsAliasedThread(t *testing.T) {
+	d, _ := newHandlerTestDriver(t)
+	const (
+		nodeSID  = "node-close-active"
+		threadID = "thread-close-active"
+		turnID   = "turn-close-active"
+	)
+	d.identity.Bind(nodeSID, threadID, true, ownedStarted)
+	st := d.stateFor(nodeSID)
+	d.mu.Lock()
+	st.AppThread = threadID
+	st.turnID = turnID
+	d.mu.Unlock()
+	d.turns.register(turnID)
+
+	idleBefore, err := d.handleIdle(context.Background(), runtimesdk.MethodRuntimeCheckIdle, nil)
+	if err != nil {
+		t.Fatalf("handleIdle before close: %v", err)
+	}
+	if idleBefore.(map[string]bool)["idle"] {
+		t.Fatal("expected idle=false while turn is active")
+	}
+
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer waitCancel()
+	waitDone := make(chan bool, 1)
+	go func() {
+		waitDone <- d.turns.wait(waitCtx, turnID)
+	}()
+
+	if _, err := d.handleClose(context.Background(), runtimesdk.MethodSessionClose, mustJSON(map[string]any{
+		"session_id": nodeSID,
+	})); err != nil {
+		t.Fatalf("handleClose: %v", err)
+	}
+
+	if settled := <-waitDone; !settled {
+		t.Fatal("concurrent waiter on active turn did not settle on session.close")
+	}
+	idleAfter, err := d.handleIdle(context.Background(), runtimesdk.MethodRuntimeCheckIdle, nil)
+	if err != nil {
+		t.Fatalf("handleIdle after close: %v", err)
+	}
+	if !idleAfter.(map[string]bool)["idle"] {
+		t.Fatalf("expected idle=true after closing the only active session, got %+v", idleAfter)
+	}
+
+	// Closing an aliased session without cached sessionState must still resolve
+	// its canonical thread and forget it from turnTracker.
+	const (
+		aliasSID  = "node-close-alias"
+		aliasTID  = "thread-close-alias"
+		activeGen = uint64(7)
+	)
+	d.identity.Bind(aliasSID, aliasTID, true, ownedStarted)
+	d.turns.markThreadLoaded(activeGen, aliasTID)
+	if !d.turns.isThreadLoaded(activeGen, aliasTID) {
+		t.Fatal("precondition: aliased thread should be marked loaded")
+	}
+	if _, err := d.handleClose(context.Background(), runtimesdk.MethodSessionClose, mustJSON(map[string]any{
+		"session_id": aliasSID,
+	})); err != nil {
+		t.Fatalf("handleClose(alias): %v", err)
+	}
+	if d.turns.isThreadLoaded(activeGen, aliasTID) {
+		t.Fatal("handleClose did not resolve and forget aliased thread when sessionState was absent")
+	}
+}

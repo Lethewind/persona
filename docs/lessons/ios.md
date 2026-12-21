@@ -267,6 +267,12 @@ the fix and 448 KB after; the Assistant page went from 906 to 573 KB and a conve
   own brought the sidebar to 252, the shell to 498 and the session to 496 KB. The
   deepest path moves as one is cut (here to the composer's notes, then to `ChatLines.flatLines`): probe after each round.
 
+## The async `URLSession.download(for:delegate:)` never reports progress (2026-12-21, #37542)
+
+- **What happened**: every download of a file to the iPhone read its progress from the task delegate it gave the async `download(for:delegate:)` (`urlSession(_:downloadTask:didWriteData:…)`). The bar of a 300 MB video stood at its start until the whole file was there. A standalone 40 MB download with a Content-Length got 0 calls on the iOS 27.0 simulator and on macOS; the same delegate on a session's own `downloadTask(with:)` got 179.
+- **Rule**: the delegate passed to the async `download(for:delegate:)` is documented for life-cycle and authentication callbacks, and the download callbacks never reach it (measured; the other async methods were not). For progress, make the task yourself (`session.dataTask(with:)`, `task.delegate = …`, `resume()`: a task delegate set that way gets every `didReceive data`, and challenges still reach the session's delegate), or watch `countOfBytesReceived` of the task `urlSession(_:didCreateTask:)` hands you.
+- **Testing it**: a URLProtocol stub that calls `didFailWithError` right after `didLoad` loses those bytes before the delegate sees them; let it pause first, as a network would.
+
 ## A closure as a lock's whole state grows on every read (2026-11-22, #12624)
 
 A TestFlight iPhone with Developing Persona on crashed in the stack guard of a URLSession delegate-queue thread: ICU and

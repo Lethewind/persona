@@ -163,6 +163,9 @@ export class LocalAiBridge {
   private writeQueue: Promise<void> = Promise.resolve();
   private localChatInitialized: boolean = false;
   private visionInitialized: boolean = false;
+  private releaseEpoch: number = 0;
+  private localChatInitPending: Promise<boolean> | undefined = undefined;
+  private visionInitPending: Promise<boolean> | undefined = undefined;
   private nextQuestionIdValue: number = 1;
   private lastError: string = '';
 
@@ -465,14 +468,27 @@ export class LocalAiBridge {
   private async ensureLocalChatModelReady(): Promise<boolean> {
     if (!this.isLocalChatModelSupported()) return false;
     if (this.localChatInitialized) return true;
+    if (this.localChatInitPending) return await this.localChatInitPending;
+    const epoch = this.releaseEpoch;
+    const task = (async (): Promise<boolean> => {
+      try {
+        const ok = await withTimeout(this.callChatInit(), LOCAL_AI_TIMEOUT_MS, 'local_chat_init_timeout');
+        if (this.releaseEpoch !== epoch) return false;
+        this.localChatInitialized = !!ok;
+        return this.localChatInitialized;
+      } catch (err) {
+        if (this.releaseEpoch === epoch) {
+          this.lastError = errorSummary(err as Object);
+          this.localChatInitialized = false;
+        }
+        return false;
+      }
+    })();
+    this.localChatInitPending = task;
     try {
-      const ok = await withTimeout(this.callChatInit(), LOCAL_AI_TIMEOUT_MS, 'local_chat_init_timeout');
-      this.localChatInitialized = !!ok;
-      return this.localChatInitialized;
-    } catch (err) {
-      this.lastError = errorSummary(err as Object);
-      this.localChatInitialized = false;
-      return false;
+      return await task;
+    } finally {
+      if (this.localChatInitPending === task) this.localChatInitPending = undefined;
     }
   }
 
@@ -647,14 +663,32 @@ export class LocalAiBridge {
   private async ensureVisionReady(): Promise<boolean> {
     if (!this.isVisionSearchSupported()) return false;
     if (this.visionInitialized) return true;
+    if (this.visionInitPending) return await this.visionInitPending;
+    const epoch = this.releaseEpoch;
+    const task = (async (): Promise<boolean> => {
+      try {
+        const ok = await withTimeout(this.callVisionInit(), LOCAL_AI_TIMEOUT_MS, 'vision_init_timeout');
+        if (this.releaseEpoch !== epoch) {
+          if (ok && this.isVisionSearchSupported()) {
+            try { await this.callVisionRelease(); } catch (_) {}
+          }
+          return false;
+        }
+        this.visionInitialized = !!ok;
+        return this.visionInitialized;
+      } catch (err) {
+        if (this.releaseEpoch === epoch) {
+          this.lastError = errorSummary(err as Object);
+          this.visionInitialized = false;
+        }
+        return false;
+      }
+    })();
+    this.visionInitPending = task;
     try {
-      const ok = await withTimeout(this.callVisionInit(), LOCAL_AI_TIMEOUT_MS, 'vision_init_timeout');
-      this.visionInitialized = !!ok;
-      return this.visionInitialized;
-    } catch (err) {
-      this.lastError = errorSummary(err as Object);
-      this.visionInitialized = false;
-      return false;
+      return await task;
+    } finally {
+      if (this.visionInitPending === task) this.visionInitPending = undefined;
     }
   }
 
@@ -779,6 +813,10 @@ export class LocalAiBridge {
     const normalized = normalizeVisualQuery(query);
     if (!cleanHub || !normalized || this.retiredHubs.has(cleanHub)) return [];
 
+    const epoch = this.hubEpoch(cleanHub);
+    await this.writeQueue;
+    if (!this.isHubCurrent(cleanHub, epoch)) return [];
+
     const scope = toAlphanumericVisionScope(cleanHub, cleanMgr);
     const manifestEntries = (this.manifestByHub.get(cleanHub) || []).slice();
     let visionHits: VisualVisionRawHit[] = [];
@@ -786,7 +824,7 @@ export class LocalAiBridge {
     if (this.isVisionSearchSupported()) {
       try {
         const ready = await this.ensureVisionReady();
-        if (ready && !this.retiredHubs.has(cleanHub)) {
+        if (ready && this.isHubCurrent(cleanHub, epoch)) {
           const topKey = Math.min(100, Math.max(1, Math.floor(limit)));
           const rawHits = await withTimeout(
             this.callVisionSearch(normalized, scope, topKey),
@@ -802,7 +840,7 @@ export class LocalAiBridge {
       }
     }
 
-    if (this.retiredHubs.has(cleanHub)) return [];
+    if (!this.isHubCurrent(cleanHub, epoch)) return [];
 
     return rankVisualSearchHits({
       query: normalized,
@@ -836,6 +874,9 @@ export class LocalAiBridge {
   }
 
   async release(): Promise<void> {
+    this.releaseEpoch += 1;
+    this.visionInitPending = undefined;
+    this.localChatInitPending = undefined;
     await this.writeQueue;
     if (this.visionInitialized && this.isVisionSearchSupported()) {
       try {

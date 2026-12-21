@@ -89,3 +89,35 @@ test('styles skip invalid indices and bound badge text reads the current model',
   assert.equal(initial.stylesByRow.get(2).get(0).badge.text, 'Waiting');
   assert.deepEqual(updated.stylesByRow.get(2).get(0).badge, { text: 'Complete', tone: 'positive', color: '' });
 });
+
+test('cell styles evaluate bindable tone expressions and validate badge colors against the palette allowlist', () => {
+  const source = {
+    columns: [{ title: 'Metric' }, { title: 'State' }],
+    rows: [['Latency', 'ok']],
+    cell_styles: [
+      {
+        row: 0,
+        col: 0,
+        tone: { $expr: ['if', ['gt', ['get', 'ms'], 200], 'danger', 'positive'] }
+      },
+      {
+        row: 0,
+        col: 1,
+        badge: {
+          text: 'Status',
+          tone: { $expr: ['get', 'tone'] },
+          color: { $expr: ['get', 'badgeColor'] }
+        }
+      }
+    ]
+  };
+  const options = { nowMs: () => 0 };
+
+  const healthy = resolveViewTable(source, { ms: 80, tone: 'positive', badgeColor: 'teal' }, options);
+  assert.equal(healthy.stylesByRow.get(0).get(0).tone, 'positive');
+  assert.deepEqual(healthy.stylesByRow.get(0).get(1).badge, { text: 'Status', tone: 'positive', color: 'teal' });
+
+  const degraded = resolveViewTable(source, { ms: 450, tone: 'danger', badgeColor: '#ff0000' }, options);
+  assert.equal(degraded.stylesByRow.get(0).get(0).tone, 'danger');
+  assert.deepEqual(degraded.stylesByRow.get(0).get(1).badge, { text: 'Status', tone: 'danger', color: '' });
+});

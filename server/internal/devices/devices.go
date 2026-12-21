@@ -271,6 +271,11 @@ type Devices struct {
 	ringMu      sync.Mutex
 	ring        chan struct{}
 
+	// usageTaskCache holds short-TTL read-only task-outcome and coverage replies
+	// with singleflight coalescing (usage_task_cache.go). Checked only after
+	// usageTaskOutcomesEnabled succeeds.
+	usageTaskCache usageTaskCache
+
 	packages nodePackages // the node builds for the machines' platforms (packages.go)
 	switches linkSwitches // the switches of ssh computers to Persona Link (link_switch.go)
 

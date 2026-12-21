@@ -504,6 +504,39 @@ func TestSessionLineageWireRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSessionListedInAgentsWireRoundTrip(t *testing.T) {
+	plain := Session{SessionID: "conv-plain", Assistant: true}
+	pb, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(pb, []byte(`"listed_in_agents"`)) {
+		t.Fatalf("plain assistant session unexpectedly emitted listed_in_agents: %s", pb)
+	}
+
+	moved := Session{SessionID: "conv-lark", Assistant: true, Origin: "lark_agent"}
+	moved.SetListedInAgents(true)
+	checkWire(t, "listed_in_agents session", moved)
+	b, err := json.Marshal(moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(b, []byte(`"listed_in_agents":true`)) {
+		t.Fatalf("marshaled moved session missing listed_in_agents: %s", b)
+	}
+	var decoded Session
+	if err := json.Unmarshal(b, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !decoded.IsListedInAgents() || !decoded.Assistant || decoded.Origin != "lark_agent" {
+		t.Fatalf("decoded moved session = %+v (listed=%v)", decoded, decoded.IsListedInAgents())
+	}
+	decoded.SetListedInAgents(false)
+	if decoded.IsListedInAgents() || decoded.Hierarchy != nil {
+		t.Fatalf("clearing listed_in_agents should release empty hierarchy: %+v", decoded.Hierarchy)
+	}
+}
+
 func TestProjectUnreadQuietMatrix(t *testing.T) {
 	mk := func(intro bool) Session {
 		s := Session{SessionID: "s1", State: StateUnread, Status: StatusDone}

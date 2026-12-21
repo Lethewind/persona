@@ -273,5 +273,11 @@
   "locate_hidden_by_filter": "当前对话已被侧栏筛选隐藏",
   "conversation_menu": "Persona 对话选项",
   "open_backing_todo": "打开待办：{title}",
-  "derived_open": "打开派生对话与任务（{count}）"
+  "derived_open": "打开派生对话与任务（{count}）",
+  "drop_to_agents": "松开移动到 Agents",
+  "drop_to_persona_chats": "松开移回 Persona 对话",
+  "moved_to_agents": "已移动到 Agents",
+  "moved_to_persona_chats": "已移回 Persona 对话",
+  "move_to_agents_failed": "移动到 Agents 失败：{error}",
+  "move_to_persona_chats_failed": "移回 Persona 对话失败：{error}"
 }

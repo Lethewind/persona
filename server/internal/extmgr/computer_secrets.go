@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/protectedapps"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -128,7 +129,7 @@ func (h *Manager) callComputerWithSecrets(ctx context.Context, m *Machine, sessi
 		return fail("Cua Driver on %s does not know an app %q: name it as computer_state lists it (open it first)", m.name(), clip(c.app, 80))
 	case isBrowserApp(app.BundleID):
 		return fail("%s is a browser: fill a page with browser_run, which checks the page's site against the item", app.Name)
-	case askedEveryTime(app):
+	case askedEveryTime(app) || protectedapps.IsSensitiveApp(app.BundleID, app.Name):
 		return fail("Persona does not fill secrets into %s", app.Name)
 	}
 	facts := make([]fillFact, 0, len(refs))

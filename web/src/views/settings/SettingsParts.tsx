@@ -273,7 +273,7 @@ const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([t
  *  `muted` softens the label. The control still owns its disabled state.
  *  `anchor` is the row's `data-settings-row`, where a settings search result scrolls to. */
 export function Row({
-  label, hint, children, onClick, mono, icon, wrapHint, wrapValue, stackOnNarrow, wrapLabel, anchor, indented, muted, hintId,
+  label, hint, children, onClick, mono, icon, wrapHint, wrapValue, stackOnNarrow, wrapLabel, anchor, indented, muted, hintId, "data-ui-placement": dataUiPlacement,
 }: {
   label: React.ReactNode;
   hint?: React.ReactNode;
@@ -289,6 +289,8 @@ export function Row({
   indented?: boolean;
   muted?: boolean;
   hintId?: string;
+  /** Stable UI-placement identity for governed optional rows; forwarded to the root element. */
+  "data-ui-placement"?: string;
 }) {
   const compactHints = useContext(CompactRowHints);
   const wraps = wrapHint || !compactHints;
@@ -315,12 +317,13 @@ export function Row({
       {onClick && <Icon name="chevronRight" size={12} stroke={2} className="shrink-0 text-ink-3" />}
     </>
   );
+  const placementProps = dataUiPlacement ? { "data-ui-placement": dataUiPlacement } : {};
   return onClick ? (
-    <button type="button" onClick={onClick} data-row="" data-settings-row={anchor} className="flex w-full items-center gap-3 whitespace-nowrap px-4 py-2.5 text-left transition-colors hover:bg-hover pointer-coarse:min-h-11">
+    <button type="button" onClick={onClick} data-row="" data-settings-row={anchor} {...placementProps} className="flex w-full items-center gap-3 whitespace-nowrap px-4 py-2.5 text-left transition-colors hover:bg-hover pointer-coarse:min-h-11">
       {body}
     </button>
   ) : (
-    <div data-row="" data-settings-row={anchor} className={cx("flex gap-3 px-4 py-2.5", stackOnNarrow ? "flex-col items-stretch sm:flex-row sm:items-center" : "items-center", indented && "pl-7")}>{body}</div>
+    <div data-row="" data-settings-row={anchor} {...placementProps} className={cx("flex gap-3 px-4 py-2.5", stackOnNarrow ? "flex-col items-stretch sm:flex-row sm:items-center" : "items-center", indented && "pl-7")}>{body}</div>
   );
 }
 

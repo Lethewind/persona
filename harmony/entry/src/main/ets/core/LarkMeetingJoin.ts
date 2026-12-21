@@ -203,6 +203,80 @@ export function parseLarkMeetingJoin(raw: Object | undefined | null): LarkMeetin
   };
 }
 
+function isValidGrantAuthority(authority: string): boolean {
+  if (!authority || authority.includes('@') || authority.includes('\\')) return false;
+  if (authority.startsWith('[')) {
+    const close = authority.indexOf(']');
+    if (close <= 1) return false;
+    const inner = authority.slice(1, close);
+    if (!inner.includes(':') || !/^[0-9a-fA-F:.]+$/.test(inner)) return false;
+    const tail = authority.slice(close + 1);
+    if (tail) {
+      if (!tail.startsWith(':')) return false;
+      const portStr = tail.slice(1);
+      if (!/^\d+$/.test(portStr)) return false;
+      const port = Number(portStr);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+    }
+    return true;
+  }
+  if (authority.includes('[') || authority.includes(']')) return false;
+  const firstColon = authority.indexOf(':');
+  let host = authority;
+  if (firstColon >= 0) {
+    if (authority.indexOf(':', firstColon + 1) >= 0) return false;
+    const portStr = authority.slice(firstColon + 1);
+    if (!/^\d+$/.test(portStr)) return false;
+    const port = Number(portStr);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+    host = authority.slice(0, firstColon);
+  }
+  if (!host || host.startsWith('.') || host.endsWith('.') || host.includes('..') || host.includes('%')) {
+    return false;
+  }
+  return /^[A-Za-z0-9.-]+$/.test(host);
+}
+
+function sanitizeLarkGrantUrl(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || /[\u0000-\u001f\u007f\s\\]/.test(trimmed)) return '';
+  if (!trimmed.toLowerCase().startsWith('https://')) return '';
+  const afterScheme = trimmed.slice(8);
+  if (!afterScheme) return '';
+  let authEnd = afterScheme.length;
+  for (let i = 0; i < afterScheme.length; i += 1) {
+    const ch = afterScheme[i];
+    if (ch === '/' || ch === '?' || ch === '#') {
+      authEnd = i;
+      break;
+    }
+  }
+  return isValidGrantAuthority(afterScheme.slice(0, authEnd)) ? trimmed : '';
+}
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function encodeSafeRecordingIdSegment(recordingId: string): string {
+  const clean = (recordingId || '').trim();
+  if (!clean || clean === '.' || clean === '..') return '';
+  if (clean.includes('/') || clean.includes('\\') || /[\u0000-\u001f\u007f]/.test(clean) || hasLoneSurrogate(clean)) {
+    return '';
+  }
+  return encodeURIComponent(clean);
+}
+
 export function parseLarkUpcomingMeetings(raw: Object | undefined | null): LarkUpcomingMeetingsResult {
   const rec = asRecord(raw);
   const rawCalendar = readText(rec, 'calendar');
@@ -240,7 +314,7 @@ export function parseLarkUpcomingMeetings(raw: Object | undefined | null): LarkU
     calendar: calendar,
     events: events,
     grantPending: grantPending,
-    grantLink: grantPending ? readText(rec, 'grant_link') : ''
+    grantLink: grantPending ? sanitizeLarkGrantUrl(readText(rec, 'grant_link')) : ''
   };
 }
 
@@ -257,13 +331,13 @@ export function shouldHideLarkMeetingJoinForError(code: LarkMeetingJoinErrorCode
 }
 
 export function larkMeetingJoinPollPath(recordingId: string): string {
-  const clean = recordingId.trim();
-  return clean ? LARK_MEETING_JOIN_PATH + '/' + encodeURIComponent(clean) : '';
+  const encoded = encodeSafeRecordingIdSegment(recordingId);
+  return encoded ? LARK_MEETING_JOIN_PATH + '/' + encoded : '';
 }
 
 export function larkMeetingJoinStopPath(recordingId: string): string {
-  const clean = recordingId.trim();
-  return clean ? '/api/v1/recordings/' + encodeURIComponent(clean) + '/stop' : '';
+  const encoded = encodeSafeRecordingIdSegment(recordingId);
+  return encoded ? '/api/v1/recordings/' + encoded + '/stop' : '';
 }
 
 /** Persist active/waiting join metadata across relaunch without ever storing passwords. */

@@ -228,11 +228,8 @@ func (h *Hub) extReport() extwire.Report {
 				out.Features = append(out.Features, f)
 			}
 		}
-		for _, a := range r.APIs {
-			if !slices.ContainsFunc(out.APIs, func(b extwire.APIPrefix) bool { return b.Prefix == a.Prefix }) {
-				out.APIs = append(out.APIs, a)
-			}
-		}
+		// Keep every item: one prefix can declare several method+path routes.
+		out.APIs = append(out.APIs, r.APIs...)
 		for mid, x := range r.Machines {
 			if h.machineOwner(mid) == id { // a machine's extras are its manager's only (ownership.go)
 				out.Machines[mid] = x

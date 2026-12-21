@@ -287,6 +287,7 @@ LOCK_HELD=0
 LOCK_INHERITED=0
 LOCK_META_WRITTEN=0
 RECLAIM_HELD=0
+RECLAIM_TAKEOVER_PATH=""
 LOCK_TOKEN=""
 RESUME_ARMED=0
 CHILD_PID=""
@@ -366,29 +367,114 @@ EOF
   mv "$tmp" "${LOCK_PATH}/meta"
 }
 
+write_lock_child_pid() {
+  local child_pid="$1" tmp
+  if [ "$LOCK_HELD" -ne 1 ] || [ "$LOCK_INHERITED" -eq 1 ]; then
+    return 0
+  fi
+  tmp="${LOCK_PATH}/child_pid.tmp.$$"
+  if printf '%s\n' "$child_pid" > "$tmp" 2>/dev/null; then
+    if ! mv "$tmp" "${LOCK_PATH}/child_pid" 2>/dev/null; then
+      rm -f "$tmp" 2>/dev/null || true
+    fi
+  else
+    rm -f "$tmp" 2>/dev/null || true
+  fi
+}
+
+clear_lock_child_pid() {
+  if [ "$LOCK_HELD" -ne 1 ] || [ "$LOCK_INHERITED" -eq 1 ]; then
+    return 0
+  fi
+  rm -f "${LOCK_PATH}/child_pid" 2>/dev/null || true
+}
+
+lock_child_is_alive() {
+  local child_pid_file="${LOCK_PATH}/child_pid"
+  local cpid=""
+  cpid="$(cat "$child_pid_file" 2>/dev/null || true)"
+  cpid="${cpid%%$'\n'*}"
+  [[ $cpid =~ ^[1-9][0-9]*$ ]] && pid_is_alive "$cpid"
+}
+
+release_reclaim_takeover() {
+  if [ -n "$RECLAIM_TAKEOVER_PATH" ]; then
+    rmdir "$RECLAIM_TAKEOVER_PATH" 2>/dev/null || true
+    RECLAIM_TAKEOVER_PATH=""
+  fi
+}
+
 release_reclaim_guard() {
   if [ "$RECLAIM_HELD" -eq 1 ]; then
     RECLAIM_HELD=0
     rmdir "$RECLAIM_LOCK_PATH" 2>/dev/null || true
   fi
+  release_reclaim_takeover
 }
 
 try_acquire_reclaim_guard() {
-  local now="$1" guard_mtime
+  local now="$1" guard_mtime check_now bucket takeover_dir tk tk_mtime stale_tmp
   if mkdir "$RECLAIM_LOCK_PATH" 2>/dev/null; then
     RECLAIM_HELD=1
     return 0
   fi
-  if [ -d "$RECLAIM_LOCK_PATH" ]; then
+  if [ ! -d "$RECLAIM_LOCK_PATH" ] || [ -L "$RECLAIM_LOCK_PATH" ]; then
+    return 1
+  fi
+  guard_mtime="$(path_mtime "$RECLAIM_LOCK_PATH")"
+  if [ "$guard_mtime" -le 0 ] || [ $((now - guard_mtime)) -lt "$STALE_LOCK_GRACE" ]; then
+    return 1
+  fi
+
+  # Serialize stale .reclaim.d takeover via a time-bucketed latch so a slow waiter
+  # can never move away a fresh .reclaim.d created by a concurrent winner.
+  for tk in "${RECLAIM_LOCK_PATH}".takeover.*.d; do
+    if [ ! -d "$tk" ] || [ -L "$tk" ]; then continue; fi
+    tk_mtime="$(path_mtime "$tk")"
+    if [ "$tk_mtime" -gt 0 ] && [ $((now - tk_mtime)) -ge "$STALE_LOCK_GRACE" ]; then
+      rmdir "$tk" 2>/dev/null || true
+    else
+      return 1
+    fi
+  done
+
+  bucket=$((now / STALE_LOCK_GRACE))
+  takeover_dir="${RECLAIM_LOCK_PATH}.takeover.${bucket}.d"
+  mkdir "$takeover_dir" 2>/dev/null || return 1
+  RECLAIM_TAKEOVER_PATH="$takeover_dir"
+
+  check_now="$(date +%s)"
+  for tk in "${RECLAIM_LOCK_PATH}".takeover.*.d; do
+    if [ ! -d "$tk" ] || [ -L "$tk" ] || [ "$tk" = "$takeover_dir" ]; then continue; fi
+    tk_mtime="$(path_mtime "$tk")"
+    if [ "$tk_mtime" -le 0 ] || [ $((check_now - tk_mtime)) -lt "$STALE_LOCK_GRACE" ]; then
+      release_reclaim_takeover
+      return 1
+    fi
+  done
+
+  if [ -d "$RECLAIM_LOCK_PATH" ] && [ ! -L "$RECLAIM_LOCK_PATH" ]; then
     guard_mtime="$(path_mtime "$RECLAIM_LOCK_PATH")"
-    if [ "$guard_mtime" -gt 0 ] && [ $((now - guard_mtime)) -ge "$STALE_LOCK_GRACE" ]; then
-      rmdir "$RECLAIM_LOCK_PATH" 2>/dev/null || true
-      if mkdir "$RECLAIM_LOCK_PATH" 2>/dev/null; then
-        RECLAIM_HELD=1
-        return 0
+    if [ "$guard_mtime" -gt 0 ] && [ $((check_now - guard_mtime)) -ge "$STALE_LOCK_GRACE" ]; then
+      stale_tmp="${RECLAIM_LOCK_PATH}.stale.$$.${RANDOM:-0}"
+      if mv "$RECLAIM_LOCK_PATH" "$stale_tmp" 2>/dev/null; then
+        rm -rf "$stale_tmp" 2>/dev/null || true
+        if mkdir "$RECLAIM_LOCK_PATH" 2>/dev/null; then
+          RECLAIM_HELD=1
+          release_reclaim_takeover
+          return 0
+        fi
       fi
     fi
+  elif [ ! -e "$RECLAIM_LOCK_PATH" ] && [ ! -L "$RECLAIM_LOCK_PATH" ]; then
+    if mkdir "$RECLAIM_LOCK_PATH" 2>/dev/null; then
+      RECLAIM_HELD=1
+      release_reclaim_takeover
+      return 0
+    fi
   fi
+
+  release_reclaim_takeover
   return 1
 }
 
@@ -407,12 +493,12 @@ try_reclaim_dead_pid_lock() {
   label1="$(lock_field_from_snapshot "$snap1" label)"
 
   if [ -n "$token1" ] && [ -n "$host1" ] && [ "$host1" = "$host" ] && \
-     [[ $pid1 =~ ^[1-9][0-9]*$ ]] && ! pid_is_alive "$pid1"; then
-    # Re-read token after confirming pid1 is dead: pid1 can no longer release the lock,
-    # and the reclaim guard serializes all reclaimers, preventing ABA deletion of a live lock.
+     [[ $pid1 =~ ^[1-9][0-9]*$ ]] && ! pid_is_alive "$pid1" && ! lock_child_is_alive; then
+    # Re-read token after confirming pid1 and any tracked --run-locked child are dead:
+    # the reclaim guard serializes all reclaimers, preventing ABA deletion of a live lock.
     snap2="$(read_lock_meta_snapshot "$meta_file")"
     token2="$(lock_field_from_snapshot "$snap2" token)"
-    if [ -n "$token2" ] && [ "$token2" = "$token1" ]; then
+    if [ -n "$token2" ] && [ "$token2" = "$token1" ] && ! lock_child_is_alive; then
       tombstone="${LOCK_PATH}.stale.$$.${RANDOM:-0}"
       if mv "$LOCK_PATH" "$tombstone" 2>/dev/null; then
         echo "switch: reclaimed stale maintenance lock from dead pid=${pid1} op=${op1:-unknown} label=${label1:-unknown}" >&2
@@ -533,6 +619,7 @@ handle_signal() {
       kill -0 "$CHILD_PID" 2>/dev/null || break
     done
     CHILD_PID=""
+    clear_lock_child_pid
   fi
   exit "$code"
 }
@@ -634,7 +721,7 @@ acquire_maintenance_lock() {
       holder_token="$(lock_field_from_snapshot "$meta_snapshot" token)"
 
       if [ -n "$holder_token" ] && [ -n "$holder_host" ] && [ "$holder_host" = "$host" ] && \
-         [[ $holder_pid =~ ^[1-9][0-9]*$ ]] && ! pid_is_alive "$holder_pid"; then
+         [[ $holder_pid =~ ^[1-9][0-9]*$ ]] && ! pid_is_alive "$holder_pid" && ! lock_child_is_alive; then
         if try_reclaim_dead_pid_lock "$host" "$now"; then
           continue
         fi
@@ -805,9 +892,11 @@ if [ "$RUN_LOCKED" -eq 1 ]; then
   PERSONA_MAINTENANCE_LOCK_TOKEN="$LOCK_TOKEN" \
     "${LOCKED_CMD[@]}" &
   CHILD_PID=$!
+  write_lock_child_pid "$CHILD_PID"
   rc=0
   wait "$CHILD_PID" || rc=$?
   CHILD_PID=""
+  clear_lock_child_pid
   exit "$rc"
 fi
 

@@ -110,6 +110,11 @@ func (prior usageSnapshot) removeMissing(b *pgx.Batch, w UsageWrite) map[int64]b
 		}
 		b.Queue(`DELETE FROM machine_usage WHERE machine_id = $1 AND ts = to_timestamp($2) AND step = 60
 			AND model = $3 AND launcher = $4 AND agent = $5 AND dir = $6`, w.Machine, k.minute, k.model, k.launcher, k.agent, k.dir)
+		// The session shards are the same minute key's decomposition; remove
+		// them with the stale parent so a full replay never keeps ghosts.
+		b.Queue(`DELETE FROM usage_session_shards WHERE machine_id = $1 AND ts = to_timestamp($2)
+			AND model = $3 AND launcher = $4 AND agent = $5 AND dir = $6`,
+			w.Machine, k.minute, k.model, k.launcher, k.agent, k.dir)
 		delete(prior, k)
 		moved[k.minute] = true
 	}

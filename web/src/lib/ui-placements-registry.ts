@@ -635,12 +635,14 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
     {
       ...items("core/schedules.automation-toolbar", "core/schedules.new-routine", "core/schedules.run-routine",
         "core/schedules.skip-next", "core/schedules.edit-routine", "core/schedules.delete-routine",
-        "core/schedules.remove-watch", "core/schedules.refresh-subscriptions", "core/schedules.filter-sources"),
+        "core/schedules.remove-watch", "core/schedules.refresh-subscriptions", "core/schedules.filter-sources",
+        "core/schedules.usage-task-outcomes"),
       migratedHosts: [
         "web/src/views/assistant/Routines.tsx",
         "web/src/views/assistant/ExternalWatches.tsx",
         "web/src/views/subscriptions/SubscriptionsPage.tsx",
         "web/src/views/subscriptions/SourcesGraph.tsx",
+        "web/src/views/settings-v2/AutomationPage.tsx",
       ],
     },
     {
@@ -696,6 +698,19 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
       "core/usage.reset-timeline",
       "core/usage.unconnected",
     ),
+    {
+      ...items(
+        "core/usage.task-outcomes",
+        "core/usage.task-outcomes.filter-all",
+        "core/usage.task-outcomes.filter-upgraded",
+        "core/usage.task-outcomes.filter-unknown",
+        "core/usage.task-outcomes.filter-open",
+        "core/usage.task-outcomes.nature-filter",
+        "core/usage.task-outcomes.type-filter",
+        "core/usage.task-outcomes.open-detail",
+      ),
+      migratedHosts: ["web/src/views/assistant/TaskOutcomesSection.tsx"],
+    },
     surface("core/shell.widget-surface"),
     protectedSurface("core/shell.navigation-and-connection"),
   ],

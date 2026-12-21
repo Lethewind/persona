@@ -87,11 +87,65 @@ function sanitizeText(raw: string, maxLen: number): string {
   return chars.length > maxLen ? chars.slice(0, maxLen).join('') : cleaned;
 }
 
+function isValidTcpPort(port: string): boolean {
+  if (!/^\d{1,5}$/.test(port)) return false;
+  const num = Number(port);
+  return Number.isInteger(num) && num >= 1 && num <= 65535;
+}
+
+function isValidHttpAuthority(authority: string): boolean {
+  if (!authority || authority.includes('@')) return false;
+  if (authority.startsWith('[')) {
+    const close = authority.indexOf(']');
+    if (close <= 1) return false;
+    const inner = authority.slice(1, close);
+    if (!inner.includes(':') || !/^[0-9a-fA-F:.%]+$/.test(inner)) return false;
+    const tail = authority.slice(close + 1);
+    if (tail && (!tail.startsWith(':') || !isValidTcpPort(tail.slice(1)))) return false;
+    return true;
+  }
+  if (authority.includes('[') || authority.includes(']')) return false;
+  const colonIdx = authority.indexOf(':');
+  let host = authority;
+  if (colonIdx >= 0) {
+    if (!isValidTcpPort(authority.slice(colonIdx + 1))) return false;
+    host = authority.slice(0, colonIdx);
+  }
+  return !!host && !host.startsWith('.') && !host.endsWith('.') && !host.includes('..') &&
+    /^[a-zA-Z0-9.-]+$/.test(host);
+}
+
 function sanitizeHttpUrl(raw: string): string {
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > MAX_URL_LENGTH || hasAnyControlChars(trimmed)) return '';
-  if (!/^https?:\/\/[^\s/?#]+/i.test(trimmed)) return '';
+  if (!trimmed || trimmed.length > MAX_URL_LENGTH || hasAnyControlChars(trimmed) || /\s/.test(trimmed) || trimmed.includes('\\')) {
+    return '';
+  }
+  const match = /^https?:\/\/([^/?#]+)/i.exec(trimmed);
+  if (!match || !isValidHttpAuthority(match[1])) return '';
   return trimmed;
+}
+
+function safeEncodeURIComponent(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          out += value[i] + value[i + 1];
+          i++;
+          continue;
+        }
+      }
+      out += '\uFFFD';
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[i];
+    }
+  }
+  return encodeURIComponent(out);
 }
 
 function decodeQueryValue(raw: string): string | undefined {
@@ -236,52 +290,65 @@ export function parseXiaoYiWant(uri: string, parameters?: Record<string, Object>
   const dest = normalizeDestination(rawDest);
   if (!dest) return undefined;
 
+  const rawProfile = readParamString(parameters, 'profile');
+  const rawManager = readParamString(parameters, 'manager');
+  const rawMachine = readParamString(parameters, 'machine');
+  const rawSession = readParamString(parameters, 'session');
+  const rawFocus = readParamString(parameters, 'focus');
+  if ((rawProfile && !sanitizeId(rawProfile)) ||
+    (rawManager && !sanitizeId(rawManager)) ||
+    (rawMachine && !sanitizeId(rawMachine)) ||
+    (rawSession && !sanitizeId(rawSession)) ||
+    (rawFocus && !sanitizeId(rawFocus))) {
+    return undefined;
+  }
+
   const route = createXiaoYiRoute(dest);
-  route.profile = sanitizeId(readParamString(parameters, 'profile'));
-  route.manager = sanitizeId(readParamString(parameters, 'manager'));
-  route.machine = sanitizeId(readParamString(parameters, 'machine'));
-  route.session = sanitizeId(readParamString(parameters, 'session'));
+  route.profile = sanitizeId(rawProfile);
+  route.manager = sanitizeId(rawManager);
+  route.machine = sanitizeId(rawMachine);
+  route.session = sanitizeId(rawSession);
   route.autoStart = readParamBool(parameters, 'autoStart');
   route.text = sanitizeText(readParamString(parameters, 'text'), MAX_TEXT_LENGTH);
   route.title = sanitizeText(readParamString(parameters, 'title'), MAX_TITLE_LENGTH);
   route.url = sanitizeHttpUrl(readParamString(parameters, 'url'));
-  route.focus = sanitizeId(readParamString(parameters, 'focus'));
+  route.focus = sanitizeId(rawFocus);
   if (route.dest === 'session' && (!route.machine || !route.session)) return undefined;
   return route;
 }
 
 /** Build a validated `persona://open?...` URI suitable for Intents, A2A artifacts, and AgentUI cards. */
 export function buildXiaoYiRouteUri(route: XiaoYiRoute): string {
-  const coreParts: string[] = ['dest=' + encodeURIComponent(route.dest)];
+  const coreParts: string[] = ['dest=' + safeEncodeURIComponent(route.dest)];
   const safeProfile = sanitizeId(route.profile);
-  if (safeProfile) coreParts.push('profile=' + encodeURIComponent(safeProfile));
+  if (safeProfile) coreParts.push('profile=' + safeEncodeURIComponent(safeProfile));
   const safeManager = sanitizeId(route.manager);
-  if (safeManager) coreParts.push('manager=' + encodeURIComponent(safeManager));
+  if (safeManager) coreParts.push('manager=' + safeEncodeURIComponent(safeManager));
   const safeMachine = sanitizeId(route.machine);
-  if (safeMachine) coreParts.push('machine=' + encodeURIComponent(safeMachine));
+  if (safeMachine) coreParts.push('machine=' + safeEncodeURIComponent(safeMachine));
   const safeSession = sanitizeId(route.session);
-  if (safeSession) coreParts.push('session=' + encodeURIComponent(safeSession));
+  if (safeSession) coreParts.push('session=' + safeEncodeURIComponent(safeSession));
   const safeFocus = sanitizeId(route.focus);
-  if (safeFocus) coreParts.push('focus=' + encodeURIComponent(safeFocus));
+  if (safeFocus) coreParts.push('focus=' + safeEncodeURIComponent(safeFocus));
   if (route.autoStart) coreParts.push('autoStart=1');
 
   const base = 'persona://open?' + coreParts.join('&');
   if (base.length > MAX_URI_LENGTH) {
-    return 'persona://open?dest=' + encodeURIComponent(route.dest);
+    return 'persona://open?dest=' + safeEncodeURIComponent(route.dest);
   }
 
   const optionalParts: string[] = [];
   if (route.title) {
     const safeTitle = sanitizeText(route.title, MAX_TITLE_LENGTH);
-    if (safeTitle) optionalParts.push('title=' + encodeURIComponent(safeTitle));
+    if (safeTitle) optionalParts.push('title=' + safeEncodeURIComponent(safeTitle));
   }
   if (route.url) {
     const safeUrl = sanitizeHttpUrl(route.url);
-    if (safeUrl) optionalParts.push('url=' + encodeURIComponent(safeUrl));
+    if (safeUrl) optionalParts.push('url=' + safeEncodeURIComponent(safeUrl));
   }
   if (route.text) {
     const safeText = sanitizeText(route.text, MAX_TEXT_LENGTH);
-    if (safeText && !hasControlChars(safeText)) optionalParts.push('text=' + encodeURIComponent(safeText));
+    if (safeText && !hasControlChars(safeText)) optionalParts.push('text=' + safeEncodeURIComponent(safeText));
   }
 
   let built = base;

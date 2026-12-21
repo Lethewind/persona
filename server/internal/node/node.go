@@ -364,8 +364,8 @@ type Node struct {
 	agyReadLocks     [32]sync.Mutex // per-conversation striped lock for agyRead (agypane.go), decoupled from pushLock
 	ttft             turnTTFTTracker
 	toolViews        toolViewTracker
-	// foldGrants is the process-memory "session × original tool name" grant table
-	// for folded meta-tool cards (#23568); see fold_grants.go.
+	// foldGrants is the node-local "session × original tool name" grant table
+	// for folded meta-tool cards (#23568); persisted to fold-grants.json when dir is set.
 	foldGrants nodekit.FoldGrantTable
 	// profileSeedMu orders a new/empty assistant profile's hook seed across concurrent starts of one launcher.
 	profileSeedMu    sync.Mutex
@@ -786,6 +786,11 @@ func New(version string, args ...any) (*Node, error) {
 	}
 	n.loadBlockedAgentDirs()     // before the first hook or replay: the hub tells them again once connected (agentdirs.go)
 	n.loadBlockedHerdrSessions() // before the first host scan or hook (herdrsessions.go)
+	if n.dir != "" {
+		if err := n.foldGrants.BindFile(filepath.Join(n.dir, foldGrantsFile)); err != nil {
+			n.logger.Printf("fold grants: %v", err)
+		}
+	}
 	// Persona Screen/Phone Screen wiring (the macOS video helper starter, Phone Screen cluster and leftover restore)
 	// happens inside the screen-share module's Service.New when this is macOS; the node core only supplies the host.
 	// Screen sessions (#6398), from the screen-share module (internal/node/screenport): with direct routes, a listener
@@ -1044,6 +1049,9 @@ func (n *Node) startState(ctx context.Context, adopted []*assistantProc) {
 		}()
 	}
 }
+
+// foldGrantsFile keeps node-local per-session "Always" grants for non-sensitive folded MCP tools.
+const foldGrantsFile = "fold-grants.json"
 
 // stateLoadTimeout bounds one try of state.load.
 const stateLoadTimeout = 20 * time.Second

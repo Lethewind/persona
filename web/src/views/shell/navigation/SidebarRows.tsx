@@ -12,12 +12,14 @@ import { activityOf, backgroundWaiting, baseName, externalLink, sessionCanRename
 import { useHerdrTabName } from "../../../lib/agents-display";
 import { useSidebarConversationTreeEnabled } from "../../../lib/sidebar-conversation-tree";
 import { firstAndCurrent } from "../../../lib/persona-nav";
+import { conversationPage } from "../../../lib/conversation-page";
 import { executionMachineId, isSwitchedMachine, machineWithHub } from "../../../lib/mesh";
 import { pickMainChat } from "../../../lib/handoff";
 import { stripBase } from "../../../lib/base";
 import { href, mainChatHref, parse, routePath, type Route } from "../../../lib/router";
 import { recordSmartSessionFocus } from "../../../lib/smart-agent-sort";
 import { endSplitDrag, startSplitDrag } from "../../../lib/split-drag";
+import { endPlacementDrag, isLarkOriginatedConversation, isMovedToAgents, startPlacementDrag } from "../../../lib/conversation-placement";
 import { getState, rememberSessionRow, useStore } from "../../../lib/store";
 import { isBackgroundSupervisor } from "../../../lib/background-supervisor";
 import { conversationTitle } from "../../../lib/conversations";
@@ -555,7 +557,9 @@ type SessionRowProps = { spawned?: boolean; menuLabel?: string; /** The mark at 
   /** Older-hub scheduled-task fallback when `Session.origin` is absent (#25038). */
   taskChats?: TaskChatFallback;
   /** Align trailing metadata with a parent pinned direction row's end slot (`sidebar-direction-end`). */
-  alignDirectionEnd?: boolean };
+  alignDirectionEnd?: boolean;
+  /** Allow dragging this eligible Lark-originated conversation from Persona chats into Agents (#37843). */
+  moveToAgents?: boolean };
 
 // Every sessions push re-renders the sidebar and the Agents list, while lib/sessions-delta.ts keeps the object of each
 // session that did not change: a row renders again only when one of its props did. The props compare by identity
@@ -601,7 +605,7 @@ function RowTitleEditor({ session, title, onDone }: { session: Session; title: s
   );
 }
 
-export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, hover, active, to, go, tab, tabFallback, label, prefix, prefixClass, arrangeId, hint, hintFull, host, showState = true, showTodoTag, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, keepTrailing = false, hideTitleDetail, leading, directionId, subline, onRowClick, hasPopover = false, popoverOpen = false, hintAction, pinned = false, isDirection = false, noNativeDrag = false, background, taskChats, alignDirectionEnd = false }: SessionRowProps) {
+export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, hover, active, to: rawTo, go, tab, tabFallback, label, prefix, prefixClass, arrangeId, hint, hintFull, host, showState = true, showTodoTag, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, keepTrailing = false, hideTitleDetail, leading, directionId, subline, onRowClick, hasPopover = false, popoverOpen = false, hintAction, pinned = false, isDirection = false, noNativeDrag = false, background, taskChats, alignDirectionEnd = false, moveToAgents = false }: SessionRowProps) {
   // a parent of child sessions in its folded state (#5120): one of them waiting makes it need you, one working makes it
   // work; the rows of the paged list come as the hub sends them, the other lists' folded already (lib/folded-rows.ts)
   // its side sessions' part from their rows when an open chat holds them (#7944): a side seen here shows at once
@@ -628,8 +632,10 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
   const keptBySide = marked.state !== given.state && activityOf(given) === "unread" && foldedStateWith(ownSeen, sides && countSides(sides)) === "unread";
   const base = heldLaunchWorking(keptBySide ? { ...marked, state: "unread" } : marked, launch, nowHandoff);
   const s = !base.view && heldOnly && stateOf(base) === "needs_you" ? { ...base, state: "working" as const, pending_interactions: 0 } : base;
+  const movedLark = isMovedToAgents(row);
+  const to = movedLark ? conversationPage(row.session_id, row.machine_id, row.manager) : rawTo;
   const preferTab = useHerdrTabName();
-  const title = sessionTitle(s, preferTab);
+  const title = movedLark ? conversationTitle(s) : sessionTitle(s, preferTab);
   // Auto Rename asked (#32843): the row says so until the server's new name arrives
   const naming = useAgentNaming(row.machine_id, row.session_id);
   const displayTitle = naming ? t("chat-chatview.auto_renaming") : label ?? title;
@@ -658,7 +664,7 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
   // terminal by definition, each pane's row under it says so, and the mark's room is the title's
   const source = showState && !s.assistant && !endRoom ? sessionSource(s) : undefined;
   // a Persona conversation the hub opened by itself (#3758, #5195, #25038): what opened it, in the source mark's place
-  const origin = source ? undefined : autoOrigin(s, background, taskChats);
+  const origin = source ? undefined : autoOrigin(s, background, taskChats) ?? (movedLark && isLarkOriginatedConversation(s) ? "lark_agent" : undefined);
   const hasTabAssociation = !!(s.slot_id?.trim() || s.tab_id?.trim());
   const primaryTab = sessionDisplayTab(s, preferTab);
   const associatedTab = hasTabAssociation && !primaryTab ? tabLabel(s) : "";
@@ -675,7 +681,7 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
   const withDetail = details && showState && !s.assistant;
   // The row ends in when it last moved (<When>, which keeps its own clock) unless something waits on you there; the
   // detail line then leaves its age out rather than say the same thing twice.
-  const endsInTime = showState && !s.assistant && pendingCount === 0 && !awaiting && !!s.updated_at;
+  const endsInTime = showState && (!s.assistant || movedLark) && pendingCount === 0 && !awaiting && !!s.updated_at;
   // The clock only updates rows with time-sensitive inline details or active work.
   const showsAge = withDetail && !!s.updated_at && !endsInTime;
   const now = useNow(60_000, showsAge || runningWorkflows(s).length > 0 || s.turn_error_kind === "usage_limit" || Boolean(s.background_stalled_since));
@@ -783,7 +789,7 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
   // The time outlives the capsule and the decorations: it is what the row's end says (S-D4), so it leaves last.
   const timeGiveWay = "@max-[250px]:hidden";
   // Conversation origin icons (fork / Feishu / task) sit right after the title text so short timestamps never leave a gap.
-  const hasInlineOrigin = Boolean(isConvRow && rowDisplay.originMark && origin);
+  const hasInlineOrigin = Boolean((isConvRow ? rowDisplay.originMark : movedLark) && origin);
   // a tab's name or a pane's code (#2, perf) after the title, not before it: the title is what a row is read by. A long
   // title no longer squeezes the name away (the owner, 2026-12-02): the name keeps its width up to 40% of the line,
   // truncated past that, and the title gives way
@@ -880,6 +886,30 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
     },
     onDragEnd: () => {
       endSplitDrag();
+    },
+  } : !noNativeDrag && movedLark ? {
+    draggable: true,
+    "data-placement-drag": "agents",
+    onDragStart: (event: React.DragEvent) => {
+      startPlacementDrag(
+        { sid: row.session_id, mid: row.machine_id, from: "agents", title: displayTitle },
+        event.dataTransfer,
+      );
+    },
+    onDragEnd: () => {
+      endPlacementDrag();
+    },
+  } : !noNativeDrag && moveToAgents ? {
+    draggable: true,
+    "data-placement-drag": "chats",
+    onDragStart: (event: React.DragEvent) => {
+      startPlacementDrag(
+        { sid: row.session_id, mid: row.machine_id, from: "chats", title: displayTitle },
+        event.dataTransfer,
+      );
+    },
+    onDragEnd: () => {
+      endPlacementDrag();
     },
   } : noNativeDrag ? { draggable: false } : {};
   const link = (

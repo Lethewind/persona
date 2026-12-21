@@ -104,3 +104,48 @@ test('parseXiaoYiUri preserves literal + in /notifications/<id> path segment foc
   assert.equal(parsed.dest, 'inbox_history');
   assert.equal(parsed.focus, 'notif+42');
 });
+
+test('XiaoYiRoutes rejects unsafe HTTP URLs, fails closed on invalid Want IDs, and encodes lone surrogates safely', () => {
+  const unsafeUrls = [
+    'https://user:secret@example.com/private',
+    'https://admin@example.com/admin',
+    'https://example.com/path with spaces',
+    'https://evil.example/foo\\bar',
+    'https://example.com:0/doc',
+    'https://example.com:65536/doc',
+    'https://[2001:db8::1]:70000/doc',
+    'https://[invalid]/doc'
+  ];
+  for (const bad of unsafeUrls) {
+    assert.equal(formatSharedDraftText('Title', '', bad), 'Title', `expected rejected URL in draft: ${bad}`);
+    const parsed = parseXiaoYiUri('persona://open?dest=share&url=' + encodeURIComponent(bad));
+    assert.ok(parsed);
+    assert.equal(parsed.url, '', `expected rejected URL in URI: ${bad}`);
+  }
+
+  for (const good of [
+    'https://example.com:8443/doc?q=1',
+    'https://[2001:db8::1]:8443/doc',
+    'https://example.com/@alice/post'
+  ]) {
+    const parsed = parseXiaoYiUri('persona://open?dest=share&url=' + encodeURIComponent(good));
+    assert.ok(parsed);
+    assert.equal(parsed.url, good, `expected allowed URL: ${good}`);
+  }
+
+  // parseXiaoYiWant must fail closed on invalid explicit profile/manager/focus instead of stripping to ''
+  assert.equal(parseXiaoYiWant('', { personaDest: 'todos', profile: 'hub\u0000bad' }), undefined);
+  assert.equal(parseXiaoYiWant('', { personaDest: 'todos', manager: 'm'.repeat(300) }), undefined);
+  assert.equal(parseXiaoYiWant('', { personaDest: 'todos', focus: 'f\n1' }), undefined);
+  assert.equal(parseXiaoYiWant('', { personaDest: 'session', machine: 'm\t1', session: 's1' }), undefined);
+
+  // buildXiaoYiRouteUri must not throw URIError on unpaired UTF-16 surrogates
+  const route = createXiaoYiRoute('share');
+  route.title = 'Note \uD800 title';
+  route.text = 'Body \uDC00 text';
+  const uri = buildXiaoYiRouteUri(route);
+  const reparsed = parseXiaoYiUri(uri);
+  assert.ok(reparsed);
+  assert.equal(reparsed.title, 'Note \uFFFD title');
+  assert.equal(reparsed.text, 'Body \uFFFD text');
+});

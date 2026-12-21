@@ -596,6 +596,8 @@
   "item_schedules_edit_routine_desc": "从任务行操作打开编辑窗口。",
   "item_schedules_filter_sources": "来源筛选栏",
   "item_schedules_filter_sources_desc": "按状态或去向筛选来源关系图。",
+  "item_schedules_usage_task_outcomes": "任务效果开关行",
+  "item_schedules_usage_task_outcomes_desc": "在「设置 → 自动化」中显示任务效果开关；效果区块本身位于「资源 → 今日 Token」。",
   "item_schedules_new_routine": "新建定时任务",
   "item_schedules_new_routine_desc": "从模板或空白表单创建新的定时任务。",
   "item_schedules_refresh_subscriptions": "刷新来源与订阅",

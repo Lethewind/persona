@@ -72,6 +72,11 @@ func TestRuleReadsWhoseToolItIs(t *testing.T) {
 		want    string
 	}{
 		{"persona_tools_search", true, "allow"}, {"persona_tools_search", false, "defer"}, {"todo_decisions", true, "allow"}, {"todo_repositories_get", true, "allow"},
+		{"a2a_read", true, "allow"}, {"a2a_read", false, "defer"},
+		{"a2a_sessions", true, "allow"}, {"a2a_sessions", false, "defer"},
+		{"a2a_send", true, "defer"}, {"a2a_cancel", true, "defer"},
+		{"persona_settings", true, "defer"}, {"task_plan", true, "defer"},
+		{"todo_delete", true, "defer"}, {"secret_run", true, "defer"}, {"message_send", true, "defer"},
 		{"report_to_supervisor", true, "allow"},
 		{"report_to_supervisor", false, "defer"},
 		{"Bash", true, "defer"},

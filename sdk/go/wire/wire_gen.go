@@ -1510,8 +1510,10 @@ type ModelChannelItem struct {
 }
 
 type APIItem struct {
-	ID       string       `json:"id"`
-	Prefix   string       `json:"prefix"`
+	ID     string `json:"id"`
+	Prefix string `json:"prefix"`
+	// Optional "<METHOD> /<subpath>" routes relative to /api/v1/<prefix>; empty keeps the whole prefix.
+	Routes   []string     `json:"routes,omitempty"`
 	Features []string     `json:"features,omitempty"`
 	Events   []string     `json:"events,omitempty"`
 	Receipts []APIReceipt `json:"receipts,omitempty"`

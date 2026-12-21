@@ -244,8 +244,8 @@ struct DispatchHandoffCard: View {
             return .failed(StartFailureWords.cardLine(fallbackFailure, canOpen: entry.detailTodoID != nil))
         }
         if todo?.doneAt != nil { return .closedEarly }
-        if let reason = entry.placementWait, !reason.isEmpty { return .placementWait(reason) }
         if let waitingFor { return .waitingPrerequisites(waitingFor) }
+        if let reason = entry.placementWait, !reason.isEmpty { return .placementWait(reason) }
         if todo == nil, entry.todoID != nil, Self.confirmedMissing(entry: entry, sync: sync) { return .gone }
         return .starting
     }

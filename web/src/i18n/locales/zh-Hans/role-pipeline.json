@@ -97,11 +97,10 @@
   "parallel_single": "仅单角色",
   "dock_single_stage": "{stage} {current}/{total}",
   "dock_queued": "排队中 · {current}/{total}",
-  "dock_starting": "启动中 · {current}/{total}",
   "dock_handoff": "{from}完成 → {to}",
   "dock_multi_needs": " · {count} 项待处理",
   "dock_multi_rework": " · {count} 处返工",
-  "dock_view_details": "查看详情",
+  "dock_view_details": "详情",
   "dock_collapse": "收起流水线",
   "dock_expand": "展开流水线",
   "dock_title_multi": "{count} 条协作流水线",
@@ -111,7 +110,5 @@
   "dock_pulse_queued": "已排队，等待启动",
   "dock_pulse_review": "各阶段已完成，等待验收",
   "dock_pulse_completed": "所有阶段已完成",
-  "receipt_label": "协作流水线",
-  "receipt_launched": "已启动",
   "receipt_stage_ratio": "{current}/{total}"
 }

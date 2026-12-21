@@ -16,17 +16,18 @@ import (
 
 const (
 	outboundPrivacyKey = "assistant.outbound_privacy"
-	privacyCombined    = "rules_and_model"
-	privacyRules       = "rules_only"
-	privacyModel       = "model_only"
+	privacyOff         = outboundtext.PrivacyModeOff
+	privacyCombined    = outboundtext.PrivacyModeCombined
+	privacyRules       = outboundtext.PrivacyModeRules
+	privacyModel       = outboundtext.PrivacyModeModel
 )
 
 // outboundPrivacyTimeout bounds the synchronous send gate independently of asynchronous turn tagging.
-// A timeout requires owner confirmation; a var so tests can compress the budget without sleeping.
+// A timeout logs and fails open so slow screening never deadlocks sends; a var so tests can shorten it.
 var outboundPrivacyTimeout = 30 * time.Second
 
 func validOutboundPrivacyMode(mode string) bool {
-	return mode == privacyCombined || mode == privacyRules || mode == privacyModel
+	return outboundtext.ValidOutboundPrivacyMode(mode)
 }
 
 func (s *Service) outboundPrivacyMode(ctx context.Context) (string, error) {
@@ -36,7 +37,7 @@ func (s *Service) outboundPrivacyMode(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
-	if !validOutboundPrivacyMode(mode) {
+	if !outboundtext.ValidOutboundPrivacyMode(mode) {
 		return "", errors.New("invalid stored outbound privacy mode")
 	}
 	return mode, nil
@@ -44,8 +45,8 @@ func (s *Service) outboundPrivacyMode(ctx context.Context) (string, error) {
 
 func (s *Service) setOutboundPrivacy(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
 	var mode string
-	if json.Unmarshal(raw, &mode) != nil || !validOutboundPrivacyMode(mode) {
-		return nil, errors.New("outbound privacy mode must be rules_only, model_only or rules_and_model")
+	if json.Unmarshal(raw, &mode) != nil || !outboundtext.ValidOutboundPrivacyMode(mode) {
+		return nil, errors.New("outbound privacy mode must be off, rules_only, model_only or rules_and_model")
 	}
 	before, err := s.outboundPrivacyMode(ctx)
 	if err != nil {
@@ -83,13 +84,16 @@ func (s *Service) outboundPrivacyNeedsOwner(ctx context.Context, text string) (c
 	if err != nil {
 		return true
 	}
+	if mode == privacyOff {
+		result = "off"
+		return false
+	}
 	if strings.TrimSpace(text) == "" {
 		result = "empty"
 		return false
 	}
 	if mode != privacyModel {
-		hit := outboundtext.PrivacySignal(text)
-		if !hit {
+		if !outboundtext.PrivacySignal(text) {
 			result = "rules_clear"
 			return false
 		}
@@ -98,11 +102,9 @@ func (s *Service) outboundPrivacyNeedsOwner(ctx context.Context, text string) (c
 			return true
 		}
 	}
-
-	result = "model_uncertain"
-	// Never clear a send based on a clipped excerpt or fall back to another turn.
 	if len(text) > outboundtext.MaxMessageBytes || s.noInfoTag {
-		return true
+		result = "model_skipped"
+		return false
 	}
 	modelCtx, cancel := context.WithTimeout(ctx, outboundPrivacyTimeout)
 	defer cancel()
@@ -111,19 +113,14 @@ func (s *Service) outboundPrivacyNeedsOwner(ctx context.Context, text string) (c
 	}
 	err = s.models().PurposeModel(models.PurposeInfoTag).JSON(modelCtx,
 		prompts.RenderInfoTag(prompts.InfoTag{Outbound: true}), text, &out)
-	if err != nil || modelCtx.Err() != nil || out.Categories == nil {
-		return true
+	unavailable := err != nil || modelCtx.Err() != nil || out.Categories == nil
+	var categories []string
+	var known bool
+	if !unavailable {
+		categories, known = normalCategories(out.Categories)
 	}
-	categories, known := normalCategories(out.Categories)
-	if !known {
-		return true
-	}
-	if len(categories) > 0 {
-		result = "model_sensitive"
-		return true
-	}
-	result = "model_clear"
-	return false
+	result, confirm = outboundtext.ResolveOutboundModelVerdict(text, unavailable, categories, known)
+	return confirm
 }
 
 // sanitizeOwnerDenyNote cleans an owner's deny note for the agent and bounds it to the clarify question bound, as it

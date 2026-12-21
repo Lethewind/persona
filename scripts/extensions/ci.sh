@@ -53,6 +53,8 @@ python3 -I scripts/test-docs.py
 
 step layout
 python3 -I scripts/extensions/check-layout.py
+python3 -I scripts/extensions/check-isolation.py
+python3 -I scripts/extensions/test-isolation.py
 python3 -I scripts/extensions/test-layout.py
 python3 -I scripts/extensions/test-ci-pkg.py
 

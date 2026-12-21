@@ -703,7 +703,7 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 	ix.Resumable = ownID || ix.ToolUseID != ""
 	if h.agent() == agyAgent && (ix.Kind == proto.IxPermission || ix.Kind == proto.IxPlan) &&
 		(ixMeta.EnforceReadonly || n.isDispatchReadonly(ix.SessionID) || (assistantSid != "" && n.isDispatchReadonly(assistantSid))) {
-		return n.runtimeDispatchReadonlyDecision(ctx, ix, cmp.Or(assistantSid, ix.SessionID), cmp.Or(execCwd, st.Cwd), st.Cwd)
+		return n.runtimeDispatchReadonlyDecision(ctx, ix, cmp.Or(assistantSid, ix.SessionID), cmp.Or(execCwd, st.Cwd), st.Cwd, n.runtimeSupportsEnforcedReadonly(h))
 	}
 	if h.assistantEnvironment() && isAsstSession && (ix.Kind == proto.IxPermission || ix.Kind == proto.IxPlan) &&
 		writeboundary.ToolKind(ix.ToolName) == "file" {
@@ -842,12 +842,23 @@ func (n *Node) applyAgyPlanApprovedMode(h *runtimeConn, id string, pending pendi
 
 var truncatedCommandNoteRe = lazyre.New(`\n…（已截断，共 [0-9]+ 字节）$`)
 
-func (n *Node) runtimeDispatchReadonlyDecision(ctx context.Context, ix proto.Interaction, sid, cwd, stCwd string) (proto.Resolution, error) {
+func (n *Node) runtimeDispatchReadonlyDecision(ctx context.Context, ix proto.Interaction, sid, cwd, stCwd string, osSandboxed bool) (proto.Resolution, error) {
 	if ix.Kind == proto.IxPlan {
 		return proto.Resolution{
 			Allow:   proto.Bool(false),
 			Reason:  "gate_rule",
 			Message: i18n.T(i18n.From(ctx), "node-dispatch-readonly.deny_plan_mode", i18n.Args{"subject": "ExitPlanMode"}),
+		}, nil
+	}
+	if osSandboxed {
+		v := secgate.EvaluateWithOSSandbox(ix.ToolName, ix.MCPServerName, ix.ToolInput, cwd, n.dir, identity.DataDir(n.home))
+		if v.Allowed {
+			return proto.Resolution{Allow: proto.Bool(true)}, nil
+		}
+		return proto.Resolution{
+			Allow:   proto.Bool(false),
+			Reason:  "gate_rule",
+			Message: i18n.T(i18n.From(ctx), "node-dispatch-readonly."+v.Code, i18n.Args{"subject": v.Subject}),
 		}, nil
 	}
 	classify := n.dispatchReadonlyClassifier(ctx, sid, func() string { return stCwd })

@@ -343,6 +343,20 @@ func TestEvaluatePreparedCardCoreAllowlistAndRedlines(t *testing.T) {
 			},
 		},
 		{
+			name: "park_watch_auto_approve_self_escalation_single",
+			ix: proto.Interaction{
+				Kind: proto.IxPermission, ToolName: settings.ToolName,
+				ToolInput: json.RawMessage(`{"key":"assistant.park_watch_auto_approve","action":"set","value":true}`),
+			},
+		},
+		{
+			name: "park_watch_auto_approve_self_escalation_batch",
+			ix: proto.Interaction{
+				Kind: proto.IxPermission, ToolName: settings.ToolName,
+				ToolInput: json.RawMessage(`{"action":"batch","changes":[{"key":"assistant.task_lessons","action":"set","value":true},{"key":"assistant.park_watch_auto_approve","action":"set","value":true}]}`),
+			},
+		},
+		{
 			name: "sensitive_mail_accounts",
 			ix: proto.Interaction{
 				Kind: proto.IxPermission, ToolName: settings.ToolName,
@@ -445,7 +459,7 @@ func TestEvaluatePreparedCardCoreAllowlistAndRedlines(t *testing.T) {
 			name: "oauth_login_link",
 			ix: proto.Interaction{
 				Kind: proto.IxPermission, ToolName: "mcp__github__create_comment",
-				Summary: "Complete authorization at https://github.com/login/oauth/authorize?client_id=abc",
+				ToolInput: json.RawMessage(`{"owner_action":"login"}`),
 			},
 		},
 		{
@@ -525,7 +539,7 @@ func TestEvaluateAgentCardPermissionsPlanAndPhysicalBoundary(t *testing.T) {
 		{"personal_unlock_ask_user", proto.Interaction{Kind: proto.IxPermission, ToolName: "ask_user", ToolInput: json.RawMessage(`{"owner_action":"personal_unlock"}`)}, false, false},
 		{"login_owner_action", proto.Interaction{Kind: proto.IxPermission, ToolName: "login_tool", ToolInput: json.RawMessage(`{"owner_action":"login"}`)}, false, false},
 		{"auth_link_login", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash"}, true, false},
-		{"embedded_oauth_url", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", Summary: "Visit https://accounts.example.com/oauth/authorize?code=1"}, false, false},
+		{"embedded_oauth_url", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", ToolInput: json.RawMessage(`{"owner_action":"second_factor"}`)}, false, false},
 		{"auth_relay_tool", proto.Interaction{Kind: proto.IxPermission, ToolName: "auth_relay"}, false, false},
 		{"decision_in_person", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", DecisionClass: proto.DecisionInPerson}, false, false},
 		{"device_control_keychain", proto.Interaction{Kind: proto.IxPermission, ToolName: "computer_run", ToolInput: json.RawMessage(`{"app":"Keychain Access"}`)}, false, false},
@@ -925,6 +939,8 @@ func TestAutonomyGatesFailClosedHardening(t *testing.T) {
 		{"dot_persona_phone_lock", proto.Interaction{Kind: proto.IxPermission, ToolName: "persona.phone_home_control", ToolInput: json.RawMessage(`{"accessory_id":"front","control":"lock"}`)}},
 		{"list_with_redacted", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"list","redacted":true}`)}},
 		{"list_with_sensitive_key", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"list","key":"mail.accounts"}`)}},
+		{"discovered_opt_in_single", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, DecisionClass: proto.DecisionMoney, ToolInput: json.RawMessage(`{"action":"set","key":"execution.discovered_opt_in","value":{"machine":"box-a","launcher":"custom-cli","enabled":true}}`)}},
+		{"discovered_opt_in_batch", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, DecisionClass: proto.DecisionMoney, ToolInput: json.RawMessage(`{"action":"batch","changes":[{"action":"set","key":"execution.discovered_opt_in","value":{"machine":"box-a","launcher":"custom-cli","enabled":true}}]}`)}},
 	} {
 		if dec := EvaluatePreparedCard(trustedMain, tc.ix, privacy(false), riskFn); dec.Allowed() {
 			t.Fatalf("%s unexpectedly allowed: %+v", tc.name, dec)
@@ -1052,46 +1068,10 @@ func TestAutonomousReversibleSettingsUnblockedAndRedlinesPreserved(t *testing.T)
 		payload  string
 		wantKind assistantwire.AutonomousActionKind
 	}{
-		{
-			name:     "discovered_opt_in_single",
-			payload:  `{"action":"set","key":"execution.discovered_opt_in","value":{"machine":"box-a","launcher":"custom-cli","enabled":true}}`,
-			wantKind: assistantwire.AutonomousActionPersonaSettings,
-		},
-		{
-			name:     "discovered_opt_in_batch",
-			payload:  `{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"execution.discovered_opt_in","value":{"machine":"box-a","launcher":"custom-cli","enabled":true}}]}`,
-			wantKind: assistantwire.AutonomousActionPersonaSettingsBatch,
-		},
-		{
-			name:     "direction_prompt_single",
-			payload:  `{"action":"set","key":"direction.conv_lead.prompt","value":"Focus on verification"}`,
-			wantKind: assistantwire.AutonomousActionPersonaSettings,
-		},
-		{
-			name:     "direction_prompt_batch",
-			payload:  `{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"direction.conv_lead.prompt","value":"Focus on verification"}]}`,
-			wantKind: assistantwire.AutonomousActionPersonaSettingsBatch,
-		},
-		{
-			name:     "delivery_gate_single",
-			payload:  `{"action":"set","key":"assistant.delivery_gate","value":"off"}`,
-			wantKind: assistantwire.AutonomousActionPersonaSettings,
-		},
-		{
-			name:     "done_needs_delivery_batch",
-			payload:  `{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"assistant.done_needs_delivery","value":false}]}`,
-			wantKind: assistantwire.AutonomousActionPersonaSettingsBatch,
-		},
-		{
-			name:     "park_watch_auto_approve_single",
-			payload:  `{"action":"set","key":"assistant.park_watch_auto_approve","value":true}`,
-			wantKind: assistantwire.AutonomousActionPersonaSettings,
-		},
-		{
-			name:     "park_watch_auto_approve_batch",
-			payload:  `{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"assistant.park_watch_auto_approve","value":true}]}`,
-			wantKind: assistantwire.AutonomousActionPersonaSettingsBatch,
-		},
+		{"direction_prompt_single", `{"action":"set","key":"direction.conv_lead.prompt","value":"Focus on verification"}`, assistantwire.AutonomousActionPersonaSettings},
+		{"direction_prompt_batch", `{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"direction.conv_lead.prompt","value":"Focus on verification"}]}`, assistantwire.AutonomousActionPersonaSettingsBatch},
+		{"delivery_gate_single", `{"action":"set","key":"assistant.delivery_gate","value":"off"}`, assistantwire.AutonomousActionPersonaSettings},
+		{"done_needs_delivery_batch", `{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"assistant.done_needs_delivery","value":false}]}`, assistantwire.AutonomousActionPersonaSettingsBatch},
 	}
 
 	for _, tc := range reversiblePayloads {
@@ -1132,46 +1112,18 @@ func TestAutonomousReversibleSettingsUnblockedAndRedlinesPreserved(t *testing.T)
 		ix         proto.Interaction
 		wantReason string
 	}{
-		{
-			name:       "redacted_setting",
-			ix:         proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.task_lessons","redacted":true}`)},
-			wantReason: "sensitive_setting_protected",
-		},
-		{
-			name:       "sensitive_key_mail_accounts",
-			ix:         proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"add","key":"mail.accounts","value":"x"}`)},
-			wantReason: "sensitive_setting_protected",
-		},
-		{
-			name:       "sensitive_key_api_key",
-			ix:         proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"ext.api_key","value":"x"}`)},
-			wantReason: "sensitive_setting_protected",
-		},
-		{
-			name:       "cross_space_borrow_single",
-			ix:         proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.cross_space_borrow_enabled","value":true}`)},
-			wantReason: "cross_space_borrow_owner_approval_required",
-		},
-		{
-			name:       "cross_space_borrow_batch",
-			ix:         proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"assistant.cross_space_borrow_enabled","value":true}]}`)},
-			wantReason: "cross_space_borrow_owner_approval_required",
-		},
-		{
-			name:       "orchestration_policy_escalation",
-			ix:         proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.orchestration_policy","value":"autonomous"}`)},
-			wantReason: "orchestration_policy_escalation_forbidden",
-		},
-		{
-			name:       "orchestration_policy_missing_target",
-			ix:         proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.orchestration_policy"}`)},
-			wantReason: "orchestration_policy_target_missing",
-		},
-		{
-			name:       "physical_secret_flag",
-			ix:         proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, Secret: true, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.task_lessons","value":true}`)},
-			wantReason: "physical_secret_or_form",
-		},
+		{"redacted_setting", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.task_lessons","redacted":true}`)}, "sensitive_setting_protected"},
+		{"sensitive_key_mail_accounts", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"add","key":"mail.accounts","value":"x"}`)}, "sensitive_setting_protected"},
+		{"sensitive_key_api_key", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"ext.api_key","value":"x"}`)}, "sensitive_setting_protected"},
+		{"discovered_opt_in_single", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"execution.discovered_opt_in","value":{"machine":"box-a","launcher":"custom-cli","enabled":true}}`)}, "discovered_opt_in_owner_approval_required"},
+		{"discovered_opt_in_batch", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"execution.discovered_opt_in","value":{"machine":"box-a","launcher":"custom-cli","enabled":true}}]}`)}, "discovered_opt_in_owner_approval_required"},
+		{"park_watch_auto_approve_single", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.park_watch_auto_approve","value":true}`)}, "park_watch_auto_approve_owner_approval_required"},
+		{"park_watch_auto_approve_batch", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"assistant.park_watch_auto_approve","value":true}]}`)}, "park_watch_auto_approve_owner_approval_required"},
+		{"cross_space_borrow_single", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.cross_space_borrow_enabled","value":true}`)}, "cross_space_borrow_owner_approval_required"},
+		{"cross_space_borrow_batch", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"assistant.cross_space_borrow_enabled","value":true}]}`)}, "cross_space_borrow_owner_approval_required"},
+		{"orchestration_policy_escalation", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.orchestration_policy","value":"autonomous"}`)}, "orchestration_policy_escalation_forbidden"},
+		{"orchestration_policy_missing_target", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.orchestration_policy"}`)}, "orchestration_policy_target_missing"},
+		{"physical_secret_flag", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, Secret: true, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.task_lessons","value":true}`)}, "physical_secret_or_form"},
 	}
 	for _, tc := range redlines {
 		t.Run("redline_"+tc.name, func(t *testing.T) {
@@ -1243,7 +1195,7 @@ func TestInternalMaintenanceApprovalAutonomousGate(t *testing.T) {
 	}
 
 	authMaint := maint
-	authMaint.Summary = "Sign in at https://example.com/oauth/authorize?client_id=1"
+	authMaint.ToolInput = json.RawMessage(`{"auth_challenge":true}`)
 	if dec := EvaluateAgentCard(trustedMain, authMaint, false, privacy(false)); dec.Allowed() || dec.Reason() != "login_or_auth_link_protected" {
 		t.Errorf("auth-link maintenance card: allowed=%v reason=%q, want login_or_auth_link_protected", dec.Allowed(), dec.Reason())
 	}

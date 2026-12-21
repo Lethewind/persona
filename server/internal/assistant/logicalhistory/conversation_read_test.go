@@ -76,9 +76,9 @@ func TestReadConversationPersisted(t *testing.T) {
 	base.SetStore(store)
 	read := func(segment, query string, turns int) []proto.Item {
 		t.Helper()
-		items, extra, err := s.ReadConversation(t.Context(), c, turns, false, segment, query)
-		if err != nil || extra != "" {
-			t.Fatalf("segment=%q query=%q: %q %v", segment, query, extra, err)
+		items, notice, extra, err := s.ReadConversation(t.Context(), c, turns, false, segment, query)
+		if err != nil || extra != "" || notice != "" {
+			t.Fatalf("segment=%q query=%q notice=%q: %q %v", segment, query, notice, extra, err)
 		}
 		return items
 	}
@@ -93,12 +93,12 @@ func TestReadConversationPersisted(t *testing.T) {
 	}
 	store.reads = nil
 	for _, selector := range []string{"foreign", "missing", "4"} {
-		if items, _, err := s.ReadConversation(t.Context(), c, 0, false, selector, "needle"); err == nil || !strings.Contains(err.Error(), "segment") || len(items) > 0 {
+		if items, _, _, err := s.ReadConversation(t.Context(), c, 0, false, selector, "needle"); err == nil || !strings.Contains(err.Error(), "segment") || len(items) > 0 {
 			t.Fatalf("%q: %+v %v", selector, items, err)
 		}
 	}
 	conv.SessionID = "different-root"
-	if _, _, err := s.ReadConversation(t.Context(), c, 0, false, "", "needle"); err == nil || err.Error() != "private_segment" {
+	if _, _, _, err := s.ReadConversation(t.Context(), c, 0, false, "", "needle"); err == nil || err.Error() != "private_segment" {
 		t.Fatalf("physical alias used as public root: %v", err)
 	}
 	conv.SessionID = c.SessionID
@@ -132,7 +132,7 @@ func TestReadConversationPersisted(t *testing.T) {
 
 	conv.ClearFloorOrdinal, conv.ClearFloorSeq = 3, new(5)
 	store.reads = nil
-	if _, _, err := s.ReadConversation(t.Context(), c, 0, false, "old", ""); err == nil {
+	if _, _, _, err := s.ReadConversation(t.Context(), c, 0, false, "old", ""); err == nil {
 		t.Fatal("read cleared segment")
 	}
 	if got := read("", "needle", 0); len(got) != 1 || got[0].Seq != 6 || !slices.Equal(store.reads, []string{"current"}) {
@@ -165,11 +165,18 @@ func TestReadConversationMatchLimitAndBorrowedTurns(t *testing.T) {
 	}
 	store := &readStore{MemStore: base.MemStore(), inputStore: inputStore{conv: conv}, rows: map[string][]logwire.Item{"current": rows}}
 	base.SetStore(store)
-	if got, _, err := s.ReadConversation(t.Context(), c, 0, false, "", "private"); err != nil || len(got) != 0 {
+	if got, _, _, err := s.ReadConversation(t.Context(), c, 0, false, "", "private"); err != nil || len(got) != 0 {
 		t.Fatalf("borrow: %+v %v", got, err)
 	}
-	if got, _, err := s.ReadConversation(t.Context(), c, 0, false, "", "public"); err != nil || len(got) != maxSearchMatches || got[0].Seq != 11 || got[len(got)-1].Seq != 30 {
+	got, notice, _, err := s.ReadConversation(t.Context(), c, 0, false, "", "public")
+	if err != nil || len(got) != maxSearchMatches || got[0].Seq != 11 || got[len(got)-1].Seq != 30 {
 		t.Fatalf("cap: %+v %v", got, err)
+	}
+	for _, offset := range []int{-1, 0} {
+		text := textfmt.FormatTranscriptRead(notice+strings.Repeat("title", 60), got, false, 256, offset, "", nil, nil)
+		if !strings.Contains(text, "Partial search, 20 matches") || len(text) > 256 {
+			t.Fatalf("match limit at offset %d: %s", offset, text)
+		}
 	}
 	// A page can split a borrowed turn on either side of the envelope. Neither the owner's
 	// question nor the assistant's reply may be searched before the whole turn is checked.
@@ -178,7 +185,7 @@ func TestReadConversationMatchLimitAndBorrowedTurns(t *testing.T) {
 	}
 	for _, end := range []int{2001, 2002} {
 		store.rows["current"] = rows[:end]
-		if got, _, err := s.ReadConversation(t.Context(), c, 0, false, "", "private"); err != nil || len(got) != 0 {
+		if got, _, _, err := s.ReadConversation(t.Context(), c, 0, false, "", "private"); err != nil || len(got) != 0 {
 			t.Errorf("borrow split at %d: %v %v", end, got, err)
 		}
 	}
@@ -187,7 +194,7 @@ func TestReadConversationMatchLimitAndBorrowedTurns(t *testing.T) {
 	for i := 3; i < len(rows); i++ {
 		rows[i].Item.Kind = proto.KindToolResult
 	}
-	if got, _, err := s.ReadConversation(t.Context(), c, 0, false, "1", ""); err != nil || len(got) != 0 {
+	if got, _, _, err := s.ReadConversation(t.Context(), c, 0, false, "1", ""); err != nil || len(got) != 0 {
 		t.Fatalf("incomplete borrowed turn: %v %v", got, err)
 	}
 	// The only match is older than a full page of tool output containing the same word.
@@ -198,7 +205,58 @@ func TestReadConversationMatchLimitAndBorrowedTurns(t *testing.T) {
 		rows = append(rows, row)
 	}
 	store.rows["current"] = rows
-	if got, _, err := s.ReadConversation(t.Context(), c, 0, false, "", "remember this"); err != nil || len(got) != 1 || got[0].Seq != 1 {
+	if got, _, _, err := s.ReadConversation(t.Context(), c, 0, false, "", "remember this"); err != nil || len(got) != 1 || got[0].Seq != 1 {
 		t.Fatalf("older page: %+v %v", got, err)
+	}
+}
+
+func TestReadConversationSearchWordsAndScanLimit(t *testing.T) {
+	base := platformtest.NewBase(t)
+	s := New(conversationReadHost{fakeHost{base}}, nil)
+	c := proto.Session{MachineID: "origin", SessionID: "logical"}
+	conv := &db.LogicalConversation{MachineID: c.MachineID, SessionID: c.SessionID, Segments: []logwire.Segment{
+		{Ordinal: 1, State: "active", MachineID: "source", SessionID: "current"},
+	}}
+	store := &readStore{MemStore: base.MemStore(), inputStore: inputStore{conv: conv}, rows: map[string][]logwire.Item{
+		"current": {
+			message(1, "user", "Release candidate STATUS"),
+			message(2, "user", "release only"),
+			message(3, "assistant", "just the status"),
+			message(4, "user", "eight seven six five four three two one"),
+			message(5, "user", "one two three four five six seven nine"),
+		},
+	}}
+	base.SetStore(store)
+	for query, want := range map[string]int{
+		"release status": 1,
+		"one ONE two three four five six seven eight nine": 4,
+	} {
+		got, notice, _, err := s.ReadConversation(t.Context(), c, 0, false, "", query)
+		if err != nil || notice != "" || len(got) != 1 || got[0].Seq != want {
+			t.Errorf("query=%q got %v notice=%q err=%v", query, got, notice, err)
+		}
+	}
+
+	rows := make([]logwire.Item, maxSearchRows+1)
+	rows[0] = message(1, "user", "only match")
+	for i := 1; i < len(rows); i++ {
+		rows[i] = message(i+1, "user", "other")
+	}
+	store.rows["current"] = rows
+	got, notice, segments, err := s.ReadConversation(t.Context(), c, 0, true, "1", "only match")
+	if err != nil || len(got) != 0 || !strings.Contains(notice, "Partial search, 10000 rows") || !strings.Contains(segments, `"segments"`) {
+		t.Fatalf("partial scan: %v notice=%q segments=%q err=%v", got, notice, segments, err)
+	}
+	// Hitting either cap exactly at the end of history leaves nothing unexamined.
+	store.rows["current"] = rows[:maxSearchRows]
+	got, notice, _, err = s.ReadConversation(t.Context(), c, 0, false, "", "missing")
+	if err != nil || len(got) != 0 || notice != "" {
+		t.Fatalf("complete scan: %v notice=%q err=%v", got, notice, err)
+	}
+	rows[0] = message(1, "user", "other")
+	store.rows["current"] = rows[:maxSearchMatches]
+	got, notice, _, err = s.ReadConversation(t.Context(), c, 0, false, "", "other")
+	if err != nil || len(got) != maxSearchMatches || notice != "" {
+		t.Fatalf("complete matches: %v notice=%q err=%v", got, notice, err)
 	}
 }

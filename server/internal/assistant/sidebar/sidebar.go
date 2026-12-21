@@ -34,7 +34,7 @@ func Append(out []proto.Session, rows []proto.Session, machine, space string, wi
 func Count(rows []proto.Session, manager string) assistantwire.Sidebar {
 	seen := make(map[string]bool, len(rows))
 	for _, c := range rows {
-		if c.Assistant && !c.Archived && !c.IsDeleted() && !c.IsAgentIntroduced() && c.Space == "" && c.Origin != "aside" && (c.Manager == "" || c.Manager == manager) {
+		if c.Assistant && !c.Archived && !c.IsDeleted() && !c.IsAgentIntroduced() && !c.IsListedInAgents() && c.Space == "" && c.Origin != "aside" && (c.Manager == "" || c.Manager == manager) {
 			seen[c.SessionID] = true
 		}
 	}

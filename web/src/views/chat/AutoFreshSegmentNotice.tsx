@@ -89,6 +89,17 @@ function firstLineSeq(line: ChatLine): number {
   return Math.min(line.seg.user?.rawInput?.[0]?.seq ?? Infinity, stepSeq ?? Infinity, line.seg.answer?.seq ?? Infinity);
 }
 
+/** The sequence before which a boundary must be inserted for this row. A server background fold is an opaque span:
+ *  when an older hub merged rounds and `afterSeq` falls inside it, the divider goes before the whole placeholder.
+ *  Collapsing earlier sessions must not drop that row (and the new section inside it) with `next === 0`. */
+function dividerBeforeSeq(line: ChatLine): number {
+  if (line.kind === "background_fold") {
+    const through = line.item.fold?.through_seq;
+    if (typeof through === "number" && Number.isSafeInteger(through) && through >= line.item.seq) return through;
+  }
+  return firstLineSeq(line);
+}
+
 // On a partial page, wait until it reaches the boundary or starts with the first possible item after it.
 // Keep the divider at the end while the new section is empty. Insert before grouping so folds respect the boundary.
 function insertDivider(
@@ -125,7 +136,7 @@ function insertDivider(
     }
   };
   for (const row of lines) {
-    if (row.kind === "chat") insertThrough(firstLineSeq(row.line));
+    if (row.kind === "chat") insertThrough(dividerBeforeSeq(row.line));
     // Feed cards have a time but no sequence. Keep new cards visible before the first message.
     if (row.kind === "feed") insertThrough(0, Date.parse(row.item.at));
     if (!collapsed || next > 0) result.push(row);

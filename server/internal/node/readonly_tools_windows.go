@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -115,8 +116,11 @@ func readonlySocketRestricted(c net.Conn) (bool, error) {
 }
 
 func readonlyToolName(name string) bool {
+	if assistantwire.IsReadonlyReportTool(name) {
+		return true
+	}
 	switch name {
-	case "report_to_supervisor", "task_spawn", "todo_decisions", "todo_decision_add":
+	case "task_spawn", "todo_decision_add":
 		return true
 	}
 	return false

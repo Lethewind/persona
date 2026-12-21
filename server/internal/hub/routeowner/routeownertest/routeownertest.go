@@ -1,5 +1,5 @@
-// Package routeownertest checks, through a real Hub fixture owned by the Hub integration tests, that the execution
-// checks naming a computer reach the manager that owns it (#33685).
+// Package routeownertest checks Hub route ownership through fixtures owned by the Hub integration tests: execution
+// checks naming a computer reach its manager (#33685), and declared API method+path routes preserve Core and receipts.
 //
 //persona:layer testkit
 package routeownertest

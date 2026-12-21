@@ -226,7 +226,7 @@ export function rowBelongsToAssistant(
 export function heldChatCount(assistant: Pick<AssistantInfo, "conversations"> & Partial<Pick<AssistantInfo, "manager">>): number {
   const ids = new Set<string>();
   for (const c of assistant.conversations) {
-    if (c.assistant === false || c.archived || c.deleted || c.agent_introduced || c.space || isAside(c)) continue;
+    if (c.assistant === false || c.archived || c.deleted || c.agent_introduced || c.listed_in_agents || c.space || isAside(c)) continue;
     if (c.manager && assistant.manager && c.manager !== assistant.manager) continue;
     ids.add(c.session_id);
   }
@@ -243,7 +243,7 @@ export function unlistedConversations(
   assistant: Pick<AssistantInfo, "main" | "background_supervisor" | "conversations"> & Partial<Pick<AssistantInfo, "machine_id" | "manager">>,
   rows: readonly Session[],
 ): string[] {
-  const candidates = rows.filter((s) => s.assistant && !s.archived && !s.deleted && !s.space && !s.agent_introduced && !s.is_subagent && !isAside(s));
+  const candidates = rows.filter((s) => s.assistant && !s.archived && !s.deleted && !s.space && !s.agent_introduced && !s.listed_in_agents && !s.is_subagent && !isAside(s));
   if (!candidates.length) return [];
   const host = assistant.machine_id?.trim() ?? "";
   const machineOf = (row: Session) => row.machine_id?.trim() || host;

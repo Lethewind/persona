@@ -538,13 +538,13 @@ func TestAPIAndAssistantPoints(t *testing.T) {
 	m, err := Parse(with(t, func(m map[string]any) {
 		m["runtime"].(map[string]any)["http"] = true
 		m["contributes"] = map[string]any{
-			"api":       []any{map[string]any{"id": "feed", "prefix": "examplefeed", "features": []any{"example_feed"}, "events": []any{"examplefeed"}}},
+			"api":       []any{map[string]any{"id": "feed", "prefix": "examplefeed", "routes": []any{"GET /", "PUT /{id}"}, "features": []any{"example_feed"}, "events": []any{"examplefeed"}}},
 			"assistant": []any{map[string]any{"id": "feed", "skills": []any{"skills/feed"}, "instructions": "assistant.md"}}}
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a := m.APIs(); len(a) != 1 || a[0].Prefix != "examplefeed" || len(m.Assistants()) != 1 {
+	if a := m.APIs(); len(a) != 1 || a[0].Prefix != "examplefeed" || !slices.Equal(a[0].Routes, []string{"GET /", "PUT /{id}"}) || len(m.Assistants()) != 1 {
 		t.Fatalf("%+v", a)
 	}
 	for name, change := range map[string]func(m map[string]any){
@@ -559,6 +559,34 @@ func TestAPIAndAssistantPoints(t *testing.T) {
 		"prefix with a slash": func(m map[string]any) {
 			m["runtime"].(map[string]any)["http"] = true
 			m["contributes"] = map[string]any{"api": []any{map[string]any{"id": "x", "prefix": "a/b"}}}
+		},
+		"route method": func(m map[string]any) {
+			m["runtime"].(map[string]any)["http"] = true
+			m["contributes"] = map[string]any{"api": []any{map[string]any{"id": "x", "prefix": "x", "routes": []any{"TRACE /{id}"}}}}
+		},
+		"route lowercase method": func(m map[string]any) {
+			m["runtime"].(map[string]any)["http"] = true
+			m["contributes"] = map[string]any{"api": []any{map[string]any{"id": "x", "prefix": "x", "routes": []any{"get /{id}"}}}}
+		},
+		"route relative path": func(m map[string]any) {
+			m["runtime"].(map[string]any)["http"] = true
+			m["contributes"] = map[string]any{"api": []any{map[string]any{"id": "x", "prefix": "x", "routes": []any{"GET {id}"}}}}
+		},
+		"route query": func(m map[string]any) {
+			m["runtime"].(map[string]any)["http"] = true
+			m["contributes"] = map[string]any{"api": []any{map[string]any{"id": "x", "prefix": "x", "routes": []any{"GET /{id}?x=1"}}}}
+		},
+		"route dotdot": func(m map[string]any) {
+			m["runtime"].(map[string]any)["http"] = true
+			m["contributes"] = map[string]any{"api": []any{map[string]any{"id": "x", "prefix": "x", "routes": []any{"GET /../secret"}}}}
+		},
+		"route dotdot substring": func(m map[string]any) {
+			m["runtime"].(map[string]any)["http"] = true
+			m["contributes"] = map[string]any{"api": []any{map[string]any{"id": "x", "prefix": "x", "routes": []any{"GET /a..b"}}}}
+		},
+		"route whitespace": func(m map[string]any) {
+			m["runtime"].(map[string]any)["http"] = true
+			m["contributes"] = map[string]any{"api": []any{map[string]any{"id": "x", "prefix": "x", "routes": []any{"GET /a b"}}}}
 		},
 		"feature name": func(m map[string]any) {
 			m["runtime"].(map[string]any)["http"] = true

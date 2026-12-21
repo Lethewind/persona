@@ -1,0 +1,180 @@
+{
+  "manifest_version": 1,
+  "id": "feishu-bots",
+  "name": "飞书多机器人",
+  "version": "0.1.2",
+  "description": "在一台 Persona 上发布并管理多只独立飞书自建应用机器人：每只机器人拥有专属系统提示词、模型/执行器与隔离会话（默认不进入主对话）；支持群聊四级主动分诊（L1 暗中预研、L2 确认卡外发、L2.5 智能分诊 NO_REPLY、L3 自动回复）、动态通配群与进群首轮分诊、非 Owner 分级放行卡与出站脱敏，并支持按规则自动加入飞书会议并沉淀纪要。",
+  "icon": "assets/icon.png",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona/tree/main/extensions/feishu-bots",
+  "tags": ["飞书", "机器人", "多实例", "会议", "主动分诊"],
+  "engines": {
+    "persona": ">=202612141557",
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "mode": "process",
+    "rpc": "stdio",
+    "command": {
+      "linux-amd64": "bin/feishu-bots-linux-amd64",
+      "linux-arm64": "bin/feishu-bots-linux-arm64",
+      "darwin-arm64": "bin/feishu-bots-darwin-arm64",
+      "darwin-amd64": "bin/feishu-bots-darwin-amd64"
+    }
+  },
+  "activation_events": ["on_startup"],
+  "contributes": {
+    "ui": [
+      {
+        "id": "feishu-bots",
+        "title": "飞书多机器人",
+        "placement": "nav_page",
+        "icon": "robot"
+      }
+    ],
+    "mcp_tools": [
+      {
+        "id": "feishubots_list",
+        "description": "List all configured Feishu bot instances, their connection status, custom system prompt summaries, proactive trigger rules, group permits, and meeting auto-join rules.",
+        "access": "read",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "bot_id": {
+              "type": "string",
+              "description": "Optional bot ID to inspect in detail."
+            }
+          }
+        }
+      },
+      {
+        "id": "feishubots_upsert_bot",
+        "description": "Create or update a Feishu bot instance's non-secret settings (name, App ID, domain, dedicated system prompt, routing mode, model/launcher, owner open_id, permit policy, and meeting auto-join rules). Credentials (App Secret and optional calendar user token) are never passed through tool arguments; enter them in the extension UI or settings where they are sealed with the hub-managed encryption key.",
+        "access": "write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["bot_id"],
+          "properties": {
+            "bot_id": {"type": "string", "minLength": 1, "maxLength": 48},
+            "name": {"type": "string", "maxLength": 80},
+            "enabled": {"type": "boolean"},
+            "app_id": {"type": "string", "maxLength": 80},
+            "domain": {"type": "string", "enum": ["feishu", "lark"]},
+            "owner_open_id": {"type": "string", "maxLength": 80},
+            "system_prompt": {"type": "string", "maxLength": 16000},
+            "space": {"type": "string", "maxLength": 64},
+            "launcher": {"type": "string", "maxLength": 64},
+            "machine_id": {"type": "string", "maxLength": 64},
+            "route_mode": {"type": "string", "enum": ["per_thread", "per_chat", "new_each"]},
+            "permit_mode": {"type": "string", "enum": ["owner_only", "ask_owner", "allow_all"]},
+            "default_shadow": {"type": "boolean"},
+            "meeting_auto_join": {"type": "boolean"},
+            "meeting_accept_invites": {"type": "boolean"},
+            "meeting_title_keywords": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {"type": "string", "maxLength": 64}
+            },
+            "meeting_exclude_keywords": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {"type": "string", "maxLength": 64}
+            },
+            "meeting_greeting": {"type": "string", "maxLength": 400},
+            "meeting_summary_prompt": {"type": "string", "maxLength": 4000}
+          }
+        }
+      },
+      {
+        "id": "feishubots_delete_bot",
+        "description": "Stop and remove a configured Feishu bot instance and its sealed credentials.",
+        "access": "write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["bot_id"],
+          "properties": {
+            "bot_id": {"type": "string", "minLength": 1, "maxLength": 48}
+          }
+        }
+      },
+      {
+        "id": "feishubots_set_rule",
+        "description": "Create, update, or remove a proactive group trigger rule on a Feishu bot (mode: shadow|confirm|triage|reply; supports exact chat_id or wildcard '*' with chat_name_pattern, chat_desc_pattern, chat_exclude_pattern, trigger_on_join, and cooldown_sec).",
+        "access": "write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["bot_id", "rule_id"],
+          "properties": {
+            "bot_id": {"type": "string", "minLength": 1, "maxLength": 48},
+            "rule_id": {"type": "string", "minLength": 1, "maxLength": 48},
+            "delete": {"type": "boolean"},
+            "name": {"type": "string", "maxLength": 80},
+            "chat_id": {"type": "string", "maxLength": 100},
+            "chat_name_pattern": {"type": "string", "maxLength": 256},
+            "chat_desc_pattern": {"type": "string", "maxLength": 256},
+            "chat_exclude_pattern": {"type": "string", "maxLength": 256},
+            "pattern": {"type": "string", "maxLength": 256},
+            "prompt": {"type": "string", "maxLength": 4000},
+            "mode": {"type": "string", "enum": ["shadow", "confirm", "triage", "reply"]},
+            "enabled": {"type": "boolean"},
+            "trigger_on_join": {"type": "boolean"},
+            "include_bots": {"type": "boolean"},
+            "cooldown_sec": {"type": "integer", "minimum": 0, "maximum": 86400}
+          }
+        }
+      },
+      {
+        "id": "feishubots_join_meeting",
+        "description": "Have a specific Feishu bot join a live Feishu meeting by meeting number (with optional password), or list active/recent meeting sessions for a bot.",
+        "access": "write",
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["bot_id"],
+          "properties": {
+            "bot_id": {"type": "string", "minLength": 1, "maxLength": 48},
+            "meeting_no": {"type": "string", "maxLength": 32},
+            "password": {"type": "string", "maxLength": 32},
+            "leave_meeting_id": {"type": "string", "maxLength": 64}
+          }
+        }
+      }
+    ],
+    "schedules": [
+      {
+        "id": "meeting-auto-join",
+        "title": "检查日历并按规则自动加入飞书会议",
+        "cron": "*/5 * * * *",
+        "durable": true
+      }
+    ]
+  },
+  "secrets": [
+    {
+      "name": "bot_secrets_key",
+      "title": "本地凭证加密密钥",
+      "description": "默认由 Persona 宿主自动托管的 32 字节 AES-256-GCM 密钥（64 位十六进制），用于加密保存每只飞书机器人的 App Secret 和日历令牌，绝不以明文落盘。"
+    }
+  ],
+  "permissions": {
+    "secrets": {
+      "keys": ["bot_secrets_key"]
+    },
+    "network": [
+      "open.feishu.cn",
+      "*.feishu.cn",
+      "open.larksuite.com",
+      "*.larksuite.com"
+    ],
+    "hub": [
+      "assistant.ask",
+      "agents.read",
+      "agents.control",
+      "notify"
+    ]
+  }
+}

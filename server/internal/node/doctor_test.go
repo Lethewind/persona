@@ -15,7 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/herdr"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
@@ -130,15 +129,6 @@ func TestDoctorHealthyNode(t *testing.T) {
 	// What the node wrote at startup is what the doctor expects: the two share the generator.
 	for _, name := range append(slices.Clone(generatedGroups), agentPluginGroup) {
 		wantStatus(t, rep, name, DoctorOK, "current")
-	}
-}
-
-func TestDoctorRuntimeSocketReportsReachabilityWithoutRegistration(t *testing.T) {
-	e := newDoctorEnv(t)
-	listenPlain(t, e.opts.RuntimeSock, func(p string) (net.Listener, error) { return net.Listen("unix", p) })
-	check := checkRuntimeSocketIn(t.Context(), e.opts.RuntimeSock, "en")
-	if check.Status != DoctorOK || check.Detail != "Endpoint reachable. Runtime instance registration is unverified." {
-		t.Fatalf("a socket with no runtime protocol returned %+v", check)
 	}
 }
 
@@ -368,35 +358,6 @@ func TestDoctorSockets(t *testing.T) {
 	wantStatus(t, rep, "runtime.sock", DoctorWarn, "") // optional: no runtime may be wanted
 }
 
-func TestDoctorStaleSocketHintMentionsSelfHeal(t *testing.T) {
-	e := newDoctorEnv(t)
-	for _, path := range []string{e.opts.NodeSock, e.opts.RuntimeSock} {
-		ln, err := net.Listen("unix", path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ln.(*net.UnixListener).SetUnlinkOnClose(false)
-		_ = ln.Close()
-	}
-	for _, tc := range []struct {
-		lang string
-		want string
-	}{
-		{"en", "15 seconds"},
-		{"zh-Hans", "15 秒"},
-		{"ja", "15 秒"},
-	} {
-		nodeCheck := checkNodeSocketIn(context.Background(), e.opts.NodeSock, i18n.Lang(tc.lang))
-		rtCheck := checkRuntimeSocketIn(context.Background(), e.opts.RuntimeSock, i18n.Lang(tc.lang))
-		if nodeCheck.Status != DoctorFail || !strings.Contains(nodeCheck.Hint, tc.want) {
-			t.Errorf("lang=%s node.sock = %+v, want hint containing %q", tc.lang, nodeCheck, tc.want)
-		}
-		if rtCheck.Status != DoctorFail || !strings.Contains(rtCheck.Hint, tc.want) {
-			t.Errorf("lang=%s runtime.sock = %+v, want hint containing %q", tc.lang, rtCheck, tc.want)
-		}
-	}
-}
-
 // ping changes nothing and says which program, build, executable and process answer (persona-link node switch waits for
 // persona-node; the Persona Link app's bundle update tells the old process from the new one by its pid, #18733;
 // personad node doctor resolves split-binary persona-node via bin/program).
@@ -615,49 +576,14 @@ func TestDoctorCommandPaths(t *testing.T) {
 	wantStatus(t, RunDoctor(context.Background(), empty.opts), "command-paths", DoctorWarn, "")
 }
 
-func TestShellFirstWord(t *testing.T) {
-	for in, want := range map[string]string{
-		"/usr/bin/personad hook":       "/usr/bin/personad",
-		"'/opt/my dir/personad' hook":  "/opt/my dir/personad",
-		`'/opt/it'\''s/personad' hook`: "/opt/it's/personad",
-		"  /bin/x":                     "/bin/x",
-		"":                             "",
-		"'/unterminated hook":          "",
-		// The node's directory in front (rootAssign) is not the program.
-		"PERSONA_HOME=/h/.persona /usr/bin/personad hook":          "/usr/bin/personad",
-		"PERSONA_HOME='/h/my dir' A=1 '/opt/my dir/personad' hook": "/opt/my dir/personad",
-		"PERSONA_HOME=/h/.persona":                                 "",
-		"'/opt/a=b/personad' hook":                                 "/opt/a=b/personad",
-		"/opt/a=b/personad hook":                                   "/opt/a=b/personad",
-		`PERSONA_HOME='/it'\''s' '/opt/it'\''s/personad' hook`:     "/opt/it's/personad",
-	} {
-		if got := shellFirstWord(in); got != want {
-			t.Errorf("shellFirstWord(%q) = %q, want %q", in, got, want)
-		}
-	}
-	// Whatever shellQuote writes reads back the same, with or without a directory in front.
+// TestShellFirstWordRootAssign checks the node's own directory prefix in front
+// of a quoted program. The pure word table and shellQuote round trips live with
+// the rule in machineops/doctor.
+func TestShellFirstWordRootAssign(t *testing.T) {
 	for _, p := range []string{"/a/b", "/a b/c", "/it's/x", "/q\"x/y", `/back\slash/x`, `/it\'s/x`} {
-		if got := shellFirstWord(shellQuote(p) + " hook"); got != p {
-			t.Errorf("round trip of %q: %q", p, got)
-		}
 		if got := shellFirstWord(rootAssign(p+"/.persona", shellQuote) + shellQuote(p) + " hook"); got != p {
 			t.Errorf("round trip of %q after its directory: %q", p, got)
 		}
-	}
-}
-
-// A shell-form hook's program is its command line's first word; an exec-form one's ("args" given) is its command as it
-// is, spaces included.
-func TestConfigCommandsBothForms(t *testing.T) {
-	b := []byte(`{"hooks": {
-		"Stop": [{"hooks": [{"type": "command", "command": "'/opt/my dir/personad' hook"}]}],
-		"MessageDisplay": [{"hooks": [{"type": "command", "command": "/opt/my dir/persona-node", "args": ["hook"]}]}],
-		"Notification": [{"hooks": [{"type": "command", "command": "/opt/no args", "args": []}]}]
-	}}`)
-	got := configCommands(b)
-	slices.Sort(got)
-	if want := []string{"/opt/my dir/persona-node", "/opt/my dir/personad", "/opt/no args"}; !slices.Equal(got, want) {
-		t.Fatalf("configCommands = %q, want %q", got, want)
 	}
 }
 

@@ -80,7 +80,7 @@ const assistantBuiltinTools = "Bash,Read,Write,Edit,Monitor,Skill,Agent,ListAgen
 // cross-Agent resume or message. Inbox handling keeps the investigation tools but must finish through inbox_suggest.
 const assistantInboxBuiltinTools = "Bash,Read,Write,Edit,Monitor,Skill,Agent,ListAgents,TaskStop,WebFetch,WebSearch,ToolSearch"
 
-var errAssistantOriginUnknown = errors.New("manager origin attestation unavailable; resume refused")
+var errAssistantOriginUnknown = errors.New(assistantwire.OriginUnavailableMessage)
 var errAssistantOriginBusy = errors.New("conversation origin changed while the previous assistant process is busy")
 
 type assistantProc struct {
@@ -885,12 +885,11 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	if resume && requested.OriginDecisionRequired && !originKnown && guest == nil {
 		// A pre-upgrade record has no ordinary-origin decision. Neither an older manager's send nor a non-empty caller
 		// origin proves one; wait for the new manager's explicit origin_known instead of starting ordinary built-ins.
-		return "", errAssistantOriginUnknown
+		return "", assistantStartupRefusal(errAssistantOriginUnknown)
 	}
 	if mode == "" && guest == nil {
-		running := false
-		onRuntime := false
-		runtimeAgent := ""
+		var running, onRuntime bool
+		var runtimeAgent string
 		if resume {
 			n.mu.Lock()
 			p := n.processes.Session(id)
@@ -932,10 +931,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			mode = st.AppMode
 		}
 		if mode == "" {
-			mode = n.assistantModeOf(id)
-		}
-		if mode == "" {
-			mode = proto.ModeBypass
+			mode = cmp.Or(n.assistantModeOf(id), proto.ModeBypass)
 		}
 	}
 	if origin == originInbox && guest == nil {
@@ -1063,7 +1059,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 				)
 			}
 			if resume && !originKnown {
-				return "", errAssistantOriginUnknown
+				return "", assistantStartupRefusal(errAssistantOriginUnknown)
 			}
 			if mode == "auto" || mode == proto.ModePlan {
 				mode = proto.ModeDefault

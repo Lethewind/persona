@@ -352,7 +352,7 @@ export function Pill({ children, tone, animated, wrap, size, className, title, .
  *  that needs its grayed state drawn more clearly); without it the switch is as before. */
 /** The one on/off switch, iOS-style (#3675): a green or grey track and a white knob with a soft shadow and no ring
  *  (`--switch-on`, `--switch-off`, `--shadow-knob`). The `switch` class gives it a pill-shaped ring on keyboard focus only. */
-export function Switch({ on, onChange, disabled, label, className, describedBy, title }: { on: boolean; onChange: (on: boolean) => void; disabled?: boolean; label: string; className?: string; describedBy?: string; title?: string }) {
+export function Switch({ on, onChange, disabled, label, className, describedBy, title, "data-ui-placement": dataUiPlacement }: { on: boolean; onChange: (on: boolean) => void; disabled?: boolean; label: string; className?: string; describedBy?: string; title?: string; "data-ui-placement"?: string }) {
   return (
     <button
       type="button"
@@ -362,6 +362,7 @@ export function Switch({ on, onChange, disabled, label, className, describedBy, 
       aria-describedby={describedBy}
       title={title}
       disabled={disabled}
+      {...(dataUiPlacement ? { "data-ui-placement": dataUiPlacement } : {})}
       onClick={() => onChange(!on)}
       className={cx("switch touch-hit relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors duration-100 disabled:opacity-50", on ? "bg-switch-on" : "bg-switch-off", className)}
     >

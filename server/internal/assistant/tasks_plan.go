@@ -1284,12 +1284,6 @@ func (s *Service) previewTaskPermission(ctx context.Context, t PlanTask, request
 	if t.backendWorkspace() && t.backendHost() != "" && t.backendHost() != p.Host {
 		return p
 	}
-	if fit.Agent == "" || fit.Snapshot == "" {
-		if managed() {
-			permconfirm.MarkAgentManaged(&p)
-		}
-		return p
-	}
 	permconfirm.EvaluateResolvedPermission(&p, m.ID, m.Engine, r, fit, readonly, t.Readonly, t.Permission, t.Capability, t.ExecutionDecisionID, t.PermissionSource, requested, s.settings(ctx).DefaultPermissionMode, t.CallerPermission, func() string { return s.taskPermission(ctx, m.ID, nil) }, managed)
 	return p
 }

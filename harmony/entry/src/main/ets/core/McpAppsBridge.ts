@@ -34,12 +34,10 @@ const MAX_RPC_PAYLOAD_LENGTH: number = 32768;
 const MAX_SANITIZE_DEPTH: number = 16;
 const FORBIDDEN_PROTO_KEYS: Set<string> = new Set<string>(['__proto__', 'constructor', 'prototype']);
 const STRIPPED_CREDENTIAL_KEYS: Set<string> = new Set<string>([
-  'cookie', 'cookies', 'authorization', 'hub_token', 'hub-token', 'hubtoken', 'x-persona-token',
-  'token', 'password', 'passwd', 'pwd', 'passcode', 'secret',
-  'api_key', 'api-key', 'apikey', 'x-api-key',
-  'access_token', 'access-token', 'refresh_token', 'refresh-token', 'id_token', 'id-token',
-  'auth_token', 'auth-token', 'session_token', 'session-token',
-  'client_secret', 'client-secret', 'private_key', 'private-key', 'secret_key', 'secret-key'
+  'cookie', 'cookies', 'setcookie', 'authorization', 'proxyauthorization',
+  'hubtoken', 'xpersonatoken', 'token', 'password', 'passwd', 'pwd', 'passcode', 'secret',
+  'apikey', 'xapikey', 'accesstoken', 'refreshtoken', 'idtoken',
+  'authtoken', 'xauthtoken', 'sessiontoken', 'clientsecret', 'privatekey', 'secretkey'
 ]);
 
 export interface McpAppsHostContext {
@@ -131,7 +129,8 @@ function sanitizeToolArgs(raw: Record<string, Object>, depth: number = 0): Recor
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
     const lower = key.toLowerCase();
-    if (FORBIDDEN_PROTO_KEYS.has(lower) || STRIPPED_CREDENTIAL_KEYS.has(lower)) continue;
+    const compact = lower.replace(/[-_]/g, '');
+    if (FORBIDDEN_PROTO_KEYS.has(lower) || STRIPPED_CREDENTIAL_KEYS.has(compact)) continue;
     const val = raw[key];
     out[key] = sanitizeToolValue(val, depth);
   }
@@ -321,8 +320,13 @@ export class McpAppsHostBridge {
       if (this.writesLocked) {
         return { kind: 'none', response: makeRpcError(id, -32001, 'streaming_write_locked') };
       }
-      const targetUrl = text(params, 'url');
-      if (!targetUrl || targetUrl.length > HTML_CARD_MAX_URL || !urlAllowed(targetUrl)) {
+      const targetUrl = text(params, 'url').trim();
+      if (
+        !targetUrl ||
+        targetUrl.length > HTML_CARD_MAX_URL ||
+        /[\u0000-\u001F\u007F\s]/.test(targetUrl) ||
+        !urlAllowed(targetUrl)
+      ) {
         return { kind: 'none', response: makeRpcError(id, -32602, 'url_not_allowed') };
       }
       return {
@@ -356,6 +360,7 @@ export class McpAppsHostBridge {
   /** Builds `ui/notifications/tool-input` and unlocks write actions once full tool input arrives. */
   buildToolInputNotification(args: Record<string, Object>): JsonRpcNotification {
     this.writesLocked = false;
+    this.lastPartialPushMs = 0;
     return {
       jsonrpc: '2.0',
       method: 'ui/notifications/tool-input',

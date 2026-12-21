@@ -1,9 +1,13 @@
 package nodekit
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Folded-call grants (#23568): the in-memory session × original-tool grant table must be
@@ -116,5 +120,174 @@ func TestFoldGrantTableBounds(t *testing.T) {
 	}
 	if g.Len() > foldGrantMaxSessions {
 		t.Fatalf("sessions = %d, must be bounded by %d", g.Len(), foldGrantMaxSessions)
+	}
+}
+
+func TestFoldGrantTablePersistenceAndRedLines(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "fold-grants.json")
+
+	// Missing file binds cleanly with no error.
+	var g1 FoldGrantTable
+	if err := g1.BindFile(path); err != nil {
+		t.Fatalf("BindFile on missing file: %v", err)
+	}
+
+	g1.Grant("s1", "todo_list")
+	g1.Grant("s1", "mail_send")
+	g1.Grant("s2", "todo_create")
+
+	// Exact reject set, SensitiveWriteName, and unlock/disarm tools are never recorded or persisted.
+	blocked := []string{
+		"secret_run", "secret_handoff", "secret_store", "command_input",
+		"personal_unlock", "auth_relay", "ask_user", "ui_confirm",
+		"urgent_call", "phone_home_control", "computer_run", "browser_run",
+		"iphone_do", "cloud_host_action", "machine_redeploy",
+		"launcher_import", "skill_import",
+		"mail_set_password", "api_token_create", "oauth_login", "pin_verify", "otp_check",
+		"vault_unlock", "alarm_disarm", "SECRET_RUN",
+	}
+	for _, tool := range blocked {
+		g1.Grant("s1", tool)
+		if g1.Allow("s1", tool) {
+			t.Fatalf("blocked tool %q was allowed in memory", tool)
+		}
+	}
+
+	// Verify file exists with 0600 permissions and versioned format.
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("file mode = %04o, want 0600", perm)
+	}
+
+	// Fresh table reloads valid grants across restart.
+	var g2 FoldGrantTable
+	if err := g2.BindFile(path); err != nil {
+		t.Fatalf("BindFile reload: %v", err)
+	}
+	if !g2.Allow("s1", "todo_list") || !g2.Allow("s1", "mail_send") || !g2.Allow("s2", "todo_create") {
+		t.Fatal("reloaded table missing valid grants")
+	}
+	for _, tool := range blocked {
+		if g2.Allow("s1", tool) {
+			t.Fatalf("blocked tool %q survived reload", tool)
+		}
+	}
+
+	// ClearSession persists removal to disk.
+	g2.ClearSession("s1")
+	var g3 FoldGrantTable
+	if err := g3.BindFile(path); err != nil {
+		t.Fatalf("BindFile after ClearSession: %v", err)
+	}
+	if g3.Allow("s1", "todo_list") || g3.Allow("s1", "mail_send") {
+		t.Fatal("ClearSession did not persist removal")
+	}
+	if !g3.Allow("s2", "todo_create") {
+		t.Fatal("ClearSession removed unrelated session s2")
+	}
+
+	// Clear persists full wipe to disk.
+	g3.Clear()
+	var g4 FoldGrantTable
+	if err := g4.BindFile(path); err != nil {
+		t.Fatalf("BindFile after Clear: %v", err)
+	}
+	if g4.Len() != 0 {
+		t.Fatalf("Clear did not persist wipe: len=%d", g4.Len())
+	}
+
+	// Hand-crafted disk file with blocked tools + stale session + over-cap names/sessions: BindFile enforces all guards.
+	now := time.Now().UTC()
+	staleAt := now.Add(-(foldGrantStale + time.Hour))
+	injected := map[string]any{
+		"version": 1,
+		"sessions": map[string]any{
+			"live": map[string]any{
+				"touched": now,
+				"names":   append([]string{"todo_list"}, blocked...),
+			},
+			"stale": map[string]any{
+				"touched": staleAt,
+				"names":   []string{"todo_list"},
+			},
+		},
+	}
+	raw, _ := json.Marshal(injected)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var g5 FoldGrantTable
+	if err := g5.BindFile(path); err != nil {
+		t.Fatalf("BindFile injected: %v", err)
+	}
+	if !g5.Allow("live", "todo_list") {
+		t.Fatal("valid grant dropped from injected file")
+	}
+	if g5.Allow("stale", "todo_list") {
+		t.Fatal("stale session (>7d) was not dropped on load")
+	}
+	for _, tool := range blocked {
+		if g5.Allow("live", tool) {
+			t.Fatalf("blocked tool %q loaded from disk", tool)
+		}
+	}
+
+	// Corrupt JSON fails closed: clears existing memory and returns error without panic.
+	if err := os.WriteFile(path, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := g5.BindFile(path); err == nil {
+		t.Fatal("corrupt JSON returned nil error")
+	}
+	if g5.Len() != 0 || g5.Allow("live", "todo_list") {
+		t.Fatal("corrupt JSON did not fail closed")
+	}
+
+	// Unsupported version fails closed.
+	g5.Grant("s1", "todo_list")
+	if err := os.WriteFile(path, []byte(`{"version":99,"sessions":{"s1":{"touched":"2026-12-21T00:00:00Z","names":["todo_list"]}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := g5.BindFile(path); err == nil {
+		t.Fatal("unsupported version returned nil error")
+	}
+	if g5.Len() != 0 {
+		t.Fatal("unsupported version did not fail closed")
+	}
+}
+
+func TestFoldGrantTablePersistedConcurrent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fold-grants.json")
+	var g FoldGrantTable
+	if err := g.BindFile(path); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := range 6 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for j := range 20 {
+				sid := "s-" + strconv.Itoa(j%4)
+				g.Grant(sid, "todo_"+strconv.Itoa(worker)+"_"+strconv.Itoa(j))
+				_ = g.Allow(sid, "todo_"+strconv.Itoa(worker)+"_"+strconv.Itoa(j))
+				if j%11 == 0 {
+					g.ClearSession(sid)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	g.Grant("final", "todo_list")
+	var reloaded FoldGrantTable
+	if err := reloaded.BindFile(path); err != nil {
+		t.Fatalf("reload after concurrent writes: %v", err)
+	}
+	if !reloaded.Allow("final", "todo_list") {
+		t.Fatal("final grant missing after concurrent persisted use")
 	}
 }

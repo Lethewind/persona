@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/closeout"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -1180,6 +1181,11 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	if !ok {
 		return "Nobody receives this: your work is not a task Persona supervises. Ask the user what you need the usual way.", errNoSupervisor
 	}
+
+	ctx, err = db.AuthorizeDispatchReport(ctx, s.store(), t.ID, s.canonical(machine), session)
+	if err != nil {
+		return "", err
+	}
 	var rejectionKey string
 	var reserved bool
 	defer func() {
@@ -1456,7 +1462,7 @@ func (s *Service) reportLater(ctx context.Context, t Todo, machine, session, tex
 				return "Nobody receives this: your reporting conversation was stopped. Ask the user what you need the usual way.", true
 			}
 			body := reportBody{Kind: upReportQuestion, Text: text, Evidence: evidence, Later: true}
-			if err := s.appendReportFeed(ctx, t.Origin, t.ID, body); err != nil {
+			if err := s.appendReportFeed(db.WithDispatchWriter(ctx, t.ID, s.canonical(machine), session), t.Origin, t.ID, body); err != nil {
 				s.logf("task %s: reporting question feed: %v", t.ID, err)
 				return notKept("the reporting conversation could not keep the question"), false
 			}
@@ -1475,7 +1481,7 @@ func (s *Service) reportLater(ctx context.Context, t Todo, machine, session, tex
 		return "Already queued: the owner sees this question in the next morning or evening briefing. Go on with other work.", true
 	}
 	body := reportBody{Kind: upReportQuestion, Text: text, Evidence: evidence, Later: true}
-	if err := s.appendReportFeed(ctx, t.Supervision.Supervisor, t.ID, body); err != nil {
+	if err := s.appendReportFeed(db.WithDispatchWriter(ctx, t.ID, s.canonical(machine), session), t.Supervision.Supervisor, t.ID, body); err != nil {
 		s.logf("task %s: report feed: %v", t.ID, err)
 	}
 	s.logf("task %s: %s reports a question that can wait", t.ID, short(session))
@@ -1581,7 +1587,10 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 	// What it asks, what blocks it and its finish show in the supervisor's conversation too, so the user can follow
 	if effectiveKind != upReportProgress {
 		body := reportBody{Kind: effectiveKind, Text: text, Evidence: evidence, Step: step, Steps: steps}
-		if err := s.appendReportFeed(ctx, t.Supervision.Supervisor, t.ID, body); err != nil {
+		if err := s.appendReportFeed(db.WithDispatchWriter(ctx, t.ID, s.canonical(machine), session), t.Supervision.Supervisor, t.ID, body); err != nil {
+			if errors.Is(err, db.ErrTodoRunChanged) {
+				return "", err
+			}
 			if ctx.Value(queuedReportDeliveryKey{}) != nil {
 				return "", errors.Join(supervisequeue.ErrReportPending, err)
 			}

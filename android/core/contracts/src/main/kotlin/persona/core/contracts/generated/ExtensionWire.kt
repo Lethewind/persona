@@ -2212,6 +2212,10 @@ data class ExtensionModelChannelItem(
 data class ExtensionAPIItem(
     val id: String = "",
     val prefix: String = "",
+    /**
+     * Optional "<METHOD> /<subpath>" routes relative to /api/v1/<prefix>; empty keeps the whole prefix.
+     */
+    val routes: List<String>? = null,
     val features: List<String>? = null,
     val events: List<String>? = null,
     val receipts: List<ExtensionAPIReceipt>? = null,

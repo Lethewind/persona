@@ -397,3 +397,46 @@ test('DemoRichMediaFixtures, DemoRepository, RemoteDocument, and 4 locales are c
   assert.ok(htmlViewSrc.includes('.blockNetwork(!this.networkEnabled)'), 'HTMLFileView keeps network blocked when disabled');
   assert.ok(htmlViewSrc.includes('isAllowedSandboxSubresourceUrl'), 'HTMLFileView filters subresources via allowlist');
 });
+
+test('NotebookFile sanitizes HTML snippets against meta-refresh, active tags, and handlers, and hardens HTML-to-text', () => {
+  const malicious = [
+    '<meta http-equiv="refresh" content="0;url=https://evil.example">',
+    '<base href="https://evil.example/">',
+    '<link rel="stylesheet" href="https://evil.example/x.css">',
+    '<script>alert(1)</script >',
+    '<iframe src="https://evil.example/frame">bad</iframe>',
+    '<object data="https://evil.example/obj">obj</object>',
+    '<embed src="https://evil.example/emb">',
+    '</body></html>',
+    '<a href="javascript:alert(1)" onclick="alert(2)">Click</a>',
+    '<img src="data:image/png;base64,AA==" onerror=alert(3) alt="chart">',
+    '<table><tr><th>Metric</th><td>42</td></tr></table>'
+  ].join('');
+
+  const snippet = buildNotebookHtmlSnippet(malicious, false);
+  const bodyStart = snippet.indexOf('<body>') + '<body>'.length;
+  const bodyEnd = snippet.lastIndexOf('</body>');
+  const body = snippet.slice(bodyStart, bodyEnd);
+
+  assert.equal(/<meta\b/i.test(body), false, 'meta refresh must be stripped from notebook body');
+  assert.equal(/<base\b/i.test(body), false, 'base tag must be stripped');
+  assert.equal(/<link\b/i.test(body), false, 'link tag must be stripped');
+  assert.equal(/<script\b/i.test(body), false, 'script tag must be stripped');
+  assert.equal(body.includes('alert(1)'), false, 'script contents must be stripped');
+  assert.equal(/<iframe\b/i.test(body), false, 'iframe must be stripped');
+  assert.equal(/<object\b/i.test(body), false, 'object must be stripped');
+  assert.equal(/<embed\b/i.test(body), false, 'embed must be stripped');
+  assert.equal(/<\/?(?:html|head|body)\b/i.test(body), false, 'wrapper breakout tags must be stripped');
+  assert.equal(/\bon(?:click|error)\s*=/i.test(body), false, 'inline event handlers must be stripped');
+  assert.equal(/javascript:/i.test(body), false, 'javascript: URLs must be stripped');
+  assert.equal(body.includes('data:image/png;base64,AA=='), true, 'inline data:image should remain');
+  assert.equal(body.includes('<table><tr><th>Metric</th><td>42</td></tr></table>'), true, 'safe table HTML should remain');
+
+  // stripNotebookHtmlToText handles spaced closing tags, unclosed blocks/comments, and quoted '>' in attributes
+  assert.equal(
+    stripNotebookHtmlToText('<p>Hello</p><script>secret()</script ><style>.x{color:red}</style ><img alt="a>b" onerror="x"><p>World</p>'),
+    'Hello\nWorld'
+  );
+  assert.equal(stripNotebookHtmlToText('Visible<script>unclosed_secret()'), 'Visible');
+  assert.equal(stripNotebookHtmlToText('Visible<!-- unclosed comment'), 'Visible');
+});

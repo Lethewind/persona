@@ -31,19 +31,64 @@ export interface MarkdownRenderJobSpec {
   readonly points: number;
 }
 
+function decodeNextPercentLayer(value: string): string {
+  return value.replace(/(?:%[0-9a-fA-F]{2})+/g, (chunk: string): string => {
+    try {
+      return decodeURIComponent(chunk);
+    } catch (_) {
+      return chunk.replace(/%[0-9a-fA-F]{2}/g, (single: string): string => {
+        const code = parseInt(single.slice(1), 16);
+        return code < 0x80 ? String.fromCharCode(code) : single;
+      });
+    }
+  });
+}
+
+function isSafeRawfilePath(rawTail: string): boolean {
+  if (!rawTail || /[\u0000-\u001f\u007f\s\\]/.test(rawTail)) return false;
+  const rawPath = rawTail.split(/[?#]/)[0];
+  if (!rawPath) return false;
+  const rawSegments = rawPath.split('/');
+  for (let i = 0; i < rawSegments.length; i++) {
+    const seg = rawSegments[i];
+    if (seg === '..' || seg === '.') return false;
+    let decodedSeg: string;
+    try {
+      decodedSeg = decodeURIComponent(seg);
+    } catch (_) {
+      return false;
+    }
+    if (decodedSeg.includes('/') || decodedSeg.includes('\\')) return false;
+  }
+  let current: string;
+  try {
+    current = decodeURIComponent(rawPath);
+  } catch (_) {
+    return false;
+  }
+  for (let pass = 0; pass < 4; pass++) {
+    if (/[\u0000-\u001f\u007f\s\\]/.test(current)) return false;
+    const parts = current.split('/');
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i] === '..' || parts[i] === '.') return false;
+    }
+    const next = decodeNextPercentLayer(current);
+    if (next === current) return true;
+    current = next;
+  }
+  return false;
+}
+
 export function isAllowedMarkdownRenderUrl(rawUrl: string): boolean {
   const trimmed = (rawUrl || '').trim();
-  if (!trimmed) return false;
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return false;
   const lower = trimmed.toLowerCase();
   if (lower === 'about:blank') return true;
   if (lower.startsWith('data:')) {
     return lower.startsWith('data:image/') || lower.startsWith('data:font/') || lower.startsWith('data:application/font');
   }
   if (lower.startsWith('resource://rawfile/')) {
-    const tail = trimmed.slice('resource://rawfile/'.length);
-    if (!tail || /[\u0000-\u001f\u007f\\]/.test(tail)) return false;
-    const segments = tail.split('/');
-    return !segments.some((part: string) => part === '..' || part === '.');
+    return isSafeRawfilePath(trimmed.slice('resource://rawfile/'.length));
   }
   return false;
 }
@@ -52,12 +97,20 @@ function encodeUtf8Bytes(input: string): Uint8Array {
   const out: number[] = [];
   for (let i = 0; i < input.length; i++) {
     let cp = input.charCodeAt(i);
-    if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < input.length) {
-      const next = input.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        cp = 0x10000 + ((cp - 0xd800) << 10) + (next - 0xdc00);
-        i++;
+    if (cp >= 0xd800 && cp <= 0xdbff) {
+      if (i + 1 < input.length) {
+        const next = input.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          cp = 0x10000 + ((cp - 0xd800) << 10) + (next - 0xdc00);
+          i++;
+        } else {
+          cp = 0xfffd;
+        }
+      } else {
+        cp = 0xfffd;
       }
+    } else if (cp >= 0xdc00 && cp <= 0xdfff) {
+      cp = 0xfffd;
     }
     if (cp < 0x80) {
       out.push(cp);
@@ -487,7 +540,9 @@ export function extractMathAlphaFromWhiteMatte(
   rowStride: number,
   isBgra: boolean
 ): Uint8Array {
-  if (width <= 0 || height <= 0) return new Uint8Array(0);
+  if (width <= 0 || height <= 0 || rowStride < width * 4) return new Uint8Array(0);
+  const requiredBytes = (height - 1) * rowStride + width * 4;
+  if (pixels.length < requiredBytes) return new Uint8Array(0);
   const out = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y++) {
     const rowBase = y * rowStride;
@@ -521,7 +576,9 @@ export function extractRgbaFromWhiteBlackMatte(
   rowStride: number,
   isBgra: boolean
 ): Uint8Array {
-  if (width <= 0 || height <= 0) return new Uint8Array(0);
+  if (width <= 0 || height <= 0 || rowStride < width * 4) return new Uint8Array(0);
+  const requiredBytes = (height - 1) * rowStride + width * 4;
+  if (whitePixels.length < requiredBytes || blackPixels.length < requiredBytes) return new Uint8Array(0);
   const out = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y++) {
     const rowBase = y * rowStride;

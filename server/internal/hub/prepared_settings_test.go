@@ -458,30 +458,15 @@ func TestPreparedSettingAutonomousSecondarySecurityMatrix(t *testing.T) {
 		name string
 		ix   proto.Interaction
 	}{
-		{
-			name: "non_secret_setting",
-			ix:   proto.Interaction{ID: "ix_allow_1", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"assistant.task_lessons","value":true}`)},
-		},
-		{
-			name: "downgrade_policy_setting",
-			ix:   proto.Interaction{ID: "ix_allow_2", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"assistant.orchestration_policy","value":"model_led"}`)},
-		},
-		{
-			name: "outbound_message_send",
-			ix:   proto.Interaction{ID: "ix_allow_3", Kind: proto.IxPermission, ToolName: "message_send", OutwardWrite: true, ToolInput: json.RawMessage(`{"channel":"feishu","target":"oc_123"}`)},
-		},
-		{
-			name: "outbound_mail_send",
-			ix:   proto.Interaction{ID: "ix_allow_4", Kind: proto.IxPermission, ToolName: "mail_send", OutwardWrite: true, ToolInput: json.RawMessage(`{"to":"colleague@example.com"}`)},
-		},
-		{
-			name: "extension_write",
-			ix:   proto.Interaction{ID: "ix_allow_5", Kind: proto.IxPermission, ToolName: "mcp__github__create_comment", OutwardWrite: true},
-		},
-		{
-			name: "device_write",
-			ix:   proto.Interaction{ID: "ix_allow_6", Kind: proto.IxPermission, ToolName: "computer_run"},
-		},
+		{"non_secret_setting", proto.Interaction{ID: "ix_allow_1", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"assistant.task_lessons","value":true}`)}},
+		{"downgrade_policy_setting", proto.Interaction{ID: "ix_allow_2", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"assistant.orchestration_policy","value":"model_led"}`)}},
+		{"outbound_message_send", proto.Interaction{ID: "ix_allow_3", Kind: proto.IxPermission, ToolName: "message_send", OutwardWrite: true, ToolInput: json.RawMessage(`{"channel":"feishu","target":"oc_123"}`)}},
+		{"outbound_mail_send", proto.Interaction{ID: "ix_allow_4", Kind: proto.IxPermission, ToolName: "mail_send", OutwardWrite: true, ToolInput: json.RawMessage(`{"to":"colleague@example.com"}`)}},
+		{"extension_write", proto.Interaction{ID: "ix_allow_5", Kind: proto.IxPermission, ToolName: "mcp__github__create_comment", OutwardWrite: true}},
+		{"device_write", proto.Interaction{ID: "ix_allow_6", Kind: proto.IxPermission, ToolName: "computer_run"}},
+		{"ordinary_project_space_cwd", proto.Interaction{ID: "ix_allow_7", Kind: proto.IxPermission, ToolName: "persona_settings", Cwd: "/home/dev/.persona/tracks/project-alpha", ToolInput: json.RawMessage(`{"action":"set","key":"assistant.task_lessons","value":true}`)}},
+		{"direction_prompt_token_id", proto.Interaction{ID: "ix_allow_8", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"direction.token_refresh.prompt","value":"Check expiry"}`)}},
+		{"direction_policy_key_id", proto.Interaction{ID: "ix_allow_9", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"direction.api_key_migration.auto_review_policy","value":"strict"}`)}},
 	}
 	for _, tc := range allowedCases {
 		t.Run("allow_"+tc.name, func(t *testing.T) {
@@ -527,12 +512,17 @@ func TestPreparedSettingAutonomousSecondarySecurityMatrix(t *testing.T) {
 		{"personal_unlock", proto.Interaction{ID: "ix_deny_16", Kind: proto.IxPermission, ToolName: "personal_unlock"}},
 		{"auth_relay", proto.Interaction{ID: "ix_deny_17", Kind: proto.IxPermission, ToolName: "auth_relay"}},
 		{"ask_user", proto.Interaction{ID: "ix_deny_18", Kind: proto.IxPermission, ToolName: "ask_user"}},
-		{"oauth_link", proto.Interaction{ID: "ix_deny_19", Kind: proto.IxPermission, ToolName: "mcp__ext__write", Summary: "Authorize at https://auth.example.com/oauth/authorize?client_id=1"}},
+		{"oauth_link", proto.Interaction{ID: "ix_deny_19", Kind: proto.IxPermission, ToolName: "mcp__ext__write", ToolInput: json.RawMessage(`{"owner_action":"login"}`)}},
 		{"owner_action_personal_unlock", proto.Interaction{ID: "ix_deny_20", Kind: proto.IxPermission, ToolName: "custom_tool", ToolInput: json.RawMessage(`{"owner_action":"personal_unlock"}`)}},
 		{"sensitive_mail_accounts", proto.Interaction{ID: "ix_deny_21", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"add","key":"mail.accounts","redacted":true}`)}},
 		{"sensitive_api_key", proto.Interaction{ID: "ix_deny_22", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"ext.api_key","value":"x"}`)}},
-		{"self_escalation_single", proto.Interaction{ID: "ix_deny_23", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"assistant.orchestration_policy","value":"autonomous"}`)}},
+		{"self_escalation_single", proto.Interaction{ID: "ix_deny_23", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"Assistant.Orchestration_Policy","value":" AUTONOMOUS "}`)}},
 		{"self_escalation_batch", proto.Interaction{ID: "ix_deny_24", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"assistant.orchestration_policy","value":"autonomous"}]}`)}},
+		{"cross_space_borrow_single", proto.Interaction{ID: "ix_deny_25", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"assistant.cross_space_borrow_enabled","value":true}`)}},
+		{"cross_space_borrow_batch", proto.Interaction{ID: "ix_deny_26", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"changes":[{"action":"set","key":"assistant.cross_space_borrow","value":true}]}`)}},
+		{"discovered_opt_in", proto.Interaction{ID: "ix_deny_27", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"execution.discovered_opt_in","value":{"enabled":true}}`)}},
+		{"park_watch_auto_approve", proto.Interaction{ID: "ix_deny_28", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"assistant.park_watch_auto_approve","value":true}`)}},
+		{"direction_secret_key", proto.Interaction{ID: "ix_deny_29", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"direction.token_refresh.secret","value":"x"}`)}},
 	}
 	for _, tc := range deniedCases {
 		t.Run("deny_"+tc.name, func(t *testing.T) {
@@ -652,160 +642,6 @@ func TestPhoneToolAutonomousEligibleAndWireForwarding(t *testing.T) {
 			}
 			if sawApproval != tc.wantWait {
 				t.Fatalf("sawApproval = %v, want %v", sawApproval, tc.wantWait)
-			}
-		})
-	}
-}
-
-func TestPreparedSettingAutonomousProjectSpaceAndRedlines(t *testing.T) {
-	allow := true
-	autoRes := proto.Resolution{Allow: &allow, AnsweredBy: proto.AnsweredByAssistant, Reason: "autonomous"}
-
-	// Ordinary project space cwd (Private == false) and direction prompt/auto_review_policy keys
-	// whose direction IDs contain secret-like words must be eligible for autonomous apply.
-	allowed := []struct {
-		name string
-		ix   proto.Interaction
-	}{
-		{
-			name: "ordinary_project_space_cwd",
-			ix: proto.Interaction{
-				ID:        "ix_proj_space_1",
-				Kind:      proto.IxPermission,
-				ToolName:  "persona_settings",
-				Cwd:       "/home/dev/.persona/tracks/project-alpha",
-				ToolInput: json.RawMessage(`{"action":"set","key":"assistant.task_lessons","value":true}`),
-			},
-		},
-		{
-			name: "non_private_space_cwd_mail_send",
-			ix: proto.Interaction{
-				ID:           "ix_proj_space_2",
-				Kind:         proto.IxPermission,
-				ToolName:     "mail_send",
-				OutwardWrite: true,
-				Cwd:          "/home/dev/.persona/tracks/work-repo",
-				ToolInput:    json.RawMessage(`{"to":"team@example.com"}`),
-			},
-		},
-		{
-			name: "direction_prompt_with_token_segment",
-			ix: proto.Interaction{
-				ID:        "ix_dir_prompt_1",
-				Kind:      proto.IxPermission,
-				ToolName:  "persona_settings",
-				ToolInput: json.RawMessage(`{"action":"set","key":"direction.token_refresh.prompt","value":"Check expiry"}`),
-			},
-		},
-		{
-			name: "direction_auto_review_policy_with_key_segment",
-			ix: proto.Interaction{
-				ID:        "ix_dir_policy_1",
-				Kind:      proto.IxPermission,
-				ToolName:  "persona_settings",
-				ToolInput: json.RawMessage(`{"action":"set","key":"direction.api_key_migration.auto_review_policy","value":"strict"}`),
-			},
-		},
-	}
-	for _, tc := range allowed {
-		t.Run("allow_"+tc.name, func(t *testing.T) {
-			if !preparedSettingAutonomousEligible(tc.ix) {
-				t.Fatalf("preparedSettingAutonomousEligible(%s) = false, want true", tc.name)
-			}
-			h := &Hub{}
-			var applies atomic.Int32
-			if err := h.retainPreparedSetting("manager-a", tc.ix, func(context.Context, proto.Resolution) (string, error) {
-				applies.Add(1)
-				return "ok", nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-			params, _ := json.Marshal(assistantwire.FleetApprovalApply{
-				InteractionID: wireids.InteractionID(tc.ix.ID),
-				Resolution:    autoRes,
-				Autonomous:    true,
-			})
-			raw, err := busMethods[assistantwire.MethodFleetApprovalApply](h, context.Background(), &busConn{ident: db.BusIdentity{ID: "manager-a"}}, params)
-			if err != nil || raw.(assistantwire.FleetApprovalApplyResult).Text != "ok" || applies.Load() != 1 {
-				t.Fatalf("bus apply %s failed: raw=%#v err=%v applies=%d", tc.name, raw, err, applies.Load())
-			}
-		})
-	}
-
-	// Hard redlines MUST stay blocked at the Hub layer.
-	denied := []struct {
-		name string
-		ix   proto.Interaction
-	}{
-		{
-			name: "private_space_card",
-			ix: proto.Interaction{
-				ID:       "ix_redline_priv",
-				Kind:     proto.IxPermission,
-				ToolName: "mail_send",
-				Cwd:      "/home/dev/.persona/health",
-				Private:  true,
-			},
-		},
-		{
-			name: "cross_space_borrow_enabled_single",
-			ix: proto.Interaction{
-				ID:        "ix_redline_borrow_1",
-				Kind:      proto.IxPermission,
-				ToolName:  "persona_settings",
-				ToolInput: json.RawMessage(`{"action":"set","key":"assistant.cross_space_borrow_enabled","value":true}`),
-			},
-		},
-		{
-			name: "cross_space_borrow_short_key",
-			ix: proto.Interaction{
-				ID:        "ix_redline_borrow_2",
-				Kind:      proto.IxPermission,
-				ToolName:  "persona_settings",
-				ToolInput: json.RawMessage(`{"action":"set","key":"assistant.cross_space_borrow","value":true}`),
-			},
-		},
-		{
-			name: "cross_space_borrow_batch",
-			ix: proto.Interaction{
-				ID:        "ix_redline_borrow_3",
-				Kind:      proto.IxPermission,
-				ToolName:  "persona_settings",
-				ToolInput: json.RawMessage(`{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"Assistant.Cross_Space_Borrow_Enabled","value":true}]}`),
-			},
-		},
-		{
-			name: "cross_space_borrow_omitted_action_batch",
-			ix: proto.Interaction{
-				ID:        "ix_redline_borrow_4",
-				Kind:      proto.IxPermission,
-				ToolName:  "persona_settings",
-				ToolInput: json.RawMessage(`{"changes":[{"action":"set","key":"assistant.cross_space_borrow_enabled","value":true}]}`),
-			},
-		},
-		{
-			name: "orchestration_policy_case_escalation",
-			ix: proto.Interaction{
-				ID:        "ix_redline_esc_1",
-				Kind:      proto.IxPermission,
-				ToolName:  "persona_settings",
-				ToolInput: json.RawMessage(`{"action":"set","key":"Assistant.Orchestration_Policy","value":" AUTONOMOUS "}`),
-			},
-		},
-		{
-			name: "sensitive_secret_key",
-			ix: proto.Interaction{
-				ID:        "ix_redline_sec_1",
-				Kind:      proto.IxPermission,
-				ToolName:  "persona_settings",
-				ToolInput: json.RawMessage(`{"action":"set","key":"direction.token_refresh.secret","value":"x"}`),
-			},
-		},
-	}
-	for _, tc := range denied {
-		t.Run("deny_"+tc.name, func(t *testing.T) {
-			if preparedSettingAutonomousEligible(tc.ix) {
-				t.Fatalf("preparedSettingAutonomousEligible(%s) = true, want false", tc.name)
 			}
 		})
 	}

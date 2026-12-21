@@ -139,7 +139,7 @@ func unseen(ids []string, seen map[string]bool) []string {
 func evaluateTurn(reply string, items []proto.Item) turnCheck {
 	var list, sentences []string
 	if !reminderTurn(items) {
-		list = listPromises(reply)
+		list, reply = splitListPromises(reply)
 		sentences = untrackedPromises(reply)
 	}
 	// Do not spend the same write on both a current promise and a prior

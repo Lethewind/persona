@@ -24,6 +24,7 @@ import { copyText, toast, type MenuItem } from "../ui/atoms";
 import { archiveCloseItems, runControlled } from "./agent-menu-layout";
 import { isSpatialUi, openAgentSpatial, type AgentRowMenuItemsOptions, type AgentRowMenuProps, type NoticeTone } from "./AgentMenus";
 import { AGENT_ROW_PROMOTE_UNREAD, applyAgentRowMenuPlacements, projectAgentRowMenu } from "./agents/agent-row-menu-placements";
+import { isMovedToAgents } from "../lib/conversation-placement";
 import { preloadSessionDialogs } from "./chat/SessionDialogs";
 import { NodeMenu } from "./NodeMenu";
 
@@ -109,10 +110,21 @@ export function agentRowMenuItems(
     // projected core/agents.row-mute menu row
     { key: "mute", label: o.muted ? t("agentmenus.unmute") : t("agentmenus.mute"), icon: o.muted ? "bell" : "bellOff", onSelect: () => (o.onToggleMute ? runControlled(() => o.onToggleMute!(s), o.onNotice) : void flipMute(s)) },
     // projected core/agents.row-hand-off menu row
-    { key: "persona", label: t("agentmenus.hand_to_persona"), icon: "spark", onSelect: () => {
-      const machine = o.machineName !== undefined ? o.machineName : (o.onHandToPersona ? undefined : machineWithHub(s.machine_id, getState().machines));
-      if (o.onHandToPersona) runControlled(() => o.onHandToPersona!(s, machine), o.onNotice); else void handToPersona(s, machine);
-    } },
+    {
+      key: "persona",
+      label: isMovedToAgents(s) ? t("agentmenus.move_to_persona_chats") : t("agentmenus.hand_to_persona"),
+      icon: isMovedToAgents(s) ? "chat" : "spark",
+      onSelect: () => {
+        if (isMovedToAgents(s)) {
+          void import("../lib/conversation-placement-save").then((m) =>
+            m.moveConversationPlacement(s, "chats", o.onNotice),
+          );
+          return;
+        }
+        const machine = o.machineName !== undefined ? o.machineName : (o.onHandToPersona ? undefined : machineWithHub(s.machine_id, getState().machines));
+        if (o.onHandToPersona) runControlled(() => o.onHandToPersona!(s, machine), o.onNotice); else void handToPersona(s, machine);
+      },
+    },
     // on a todo, the same dialog moves it to another (the hub releases the old link), so it says so (#2348)
     ...(onLinkTodo ? [
       // projected core/agents.row-link-todo menu row

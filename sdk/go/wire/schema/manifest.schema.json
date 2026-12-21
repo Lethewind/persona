@@ -1441,6 +1441,15 @@
       "properties": {
         "id": {"$ref": "#/$defs/ID"},
         "prefix": {"$ref": "#/$defs/ID"},
+        "routes": {
+          "type": "array",
+          "description": "Optional \"<METHOD> /<subpath>\" routes relative to /api/v1/<prefix>; empty keeps the whole prefix.",
+          "items": {
+            "type": "string",
+            "pattern": "^(GET|HEAD|POST|PUT|PATCH|DELETE) /[^?#\\s]*$",
+            "not": {"pattern": "\\.\\."}
+          }
+        },
         "features": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$"}},
         "events": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$"}},
         "receipts": {"type": "array", "items": {"$ref": "#/$defs/APIReceipt"}}

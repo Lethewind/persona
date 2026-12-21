@@ -49,3 +49,6 @@ ci_run 'No CallKit in Apple sources and build settings' 120 python3 scripts/test
 # Generated wire types (schema/extension, schema/wire) match their schemas; fixture samples hold to schema/wire; no
 # hand-written copy of a generated type returns (#7891 stage 5).
 ci_run 'Generated wire types' 120 python3 scripts/test/test_wire_schema.py
+# Standalone extensions under extensions/<id>/ may only depend on sdk/go, sdk/ts, and pluginkit —
+# never outer repository directories or sibling extensions.
+ci_run 'Extension import isolation' 60 python3 scripts/extensions/check-isolation.py

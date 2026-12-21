@@ -161,7 +161,11 @@ func assistantStartupRefusal(err error) error {
 	if errors.As(err, &coded) && coded.Code != "" {
 		return err
 	}
-	return host.Mark(refusal(assistantwire.CodeAssistantStartFailed, err.Error(), nil), err)
+	var data map[string]any
+	if errors.Is(err, errAssistantOriginUnknown) {
+		data = map[string]any{"reason": assistantwire.ReasonOriginUnavailable}
+	}
+	return host.Mark(refusal(assistantwire.CodeAssistantStartFailed, err.Error(), data), err)
 }
 
 // zshNotFound and bashNotFound find the command a shell could not find: zsh's "zsh:1: command not found: x", bash's

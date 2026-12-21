@@ -619,6 +619,8 @@ internal/turnerr refactor-split turn-error transient/code classification extract
 internal/update legacy
 internal/updatelayers legacy
 internal/upgrade legacy
+internal/usageattrib core-capability storage-free task usage attribution, reconciliation and outcome-rate core for read-only task-outcomes API (issue-33440, PR-33504)
+internal/usageattribwire core-capability pure contract types and stable codes for task usage attribution shared between devices and usageattrib (issue-33440, PR-33504)
 internal/usagemeter legacy
 internal/usagesource legacy
 internal/visiblewrite legacy

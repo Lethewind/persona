@@ -519,7 +519,7 @@ func (s *Service) ownersOwnCard(ctx context.Context, ix proto.Interaction) bool 
 	case proto.IxPermission:
 		return devicecontrol.OwnerRefusalRequired(ix, userApproval(ix)) != ""
 	case proto.IxScreen:
-		return userScreen(ix) != ""
+		return s.userScreenFor(ctx, ix) != ""
 	}
 	return false
 }

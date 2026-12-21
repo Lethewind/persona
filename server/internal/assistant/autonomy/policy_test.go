@@ -78,7 +78,7 @@ func TestGuidedTier1GateBoundaries(t *testing.T) {
 	for _, tool := range []string{"todo_reopen", "todo_complete", "todo_delete"} {
 		card := todoCard(tool, `{"id":"item"}`)
 		for _, private := range []bool{true, false} {
-			got := EvaluateTodoManage(caller, card, "item", privacy(false), func(string) (bool, bool) { return private, true })
+			got := EvaluateTodoManage(caller, card, "item", privacy(false), func(string) (bool, bool, bool) { return private, true, false })
 			if got.Allowed() != (tool == "todo_reopen" && !private) {
 				t.Fatalf("%s private=%t", tool, private)
 			}

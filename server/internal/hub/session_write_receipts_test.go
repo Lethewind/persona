@@ -41,6 +41,7 @@ var sessionWritesWithoutReceipts = map[string]string{
 	"DELETE /api/v1/sessions/{mid}/{sid}":             "records the deletion time: done twice, the session stays deleted",
 	"POST /api/v1/machines/{mid}/spaces/{wid}/rename": "sets the name it carries: done twice, the same name",
 	"POST /api/v1/sessions/{mid}/{sid}/screen/before": "reads the scrollback above an anchor; changes nothing",
+	"POST /api/v1/sessions/{mid}/{sid}/focus":         "controls the private outbox: a repeat with the same id and revision keeps its state",
 }
 
 var sessionWriteRoute = regexp.MustCompile(`api\.HandleFunc\("((?:POST|PUT|PATCH|DELETE) [^"]+)"`)

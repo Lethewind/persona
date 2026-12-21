@@ -42,9 +42,11 @@ func (h *Turns) ReadonlyDecision(ctx context.Context, in hookwire.Input, verdict
 	reply := &readonlyResponse{Decision: readonlyHookDecision{Event: "PreToolUse", Decision: "deny", Reason: reason}}
 	sid, agent, use := string(in.SessionID), string(in.AgentID), string(in.ToolUseID)
 	messages := readonlyguard.ReadToolMessages(in.TranscriptPath, sid, agent, use)
-	if stop, alert := h.readonlyDenied(sid, agent, use, messages, readonlyguard.RefusalKey(in.ToolName, verdict, json.RawMessage(in.ToolInput)), time.Now()); stop {
-		reply.Continue = new(false)
-		reply.StopReason = i18n.T(lang, "node-dispatch-readonly.retry_stopped")
+	if stop, alert := h.readonlyDenied(sid, agent, use, messages, readonlyguard.RefusalKey(in.ToolName, verdict, json.RawMessage(in.ToolInput)), time.Now()); stop || alert {
+		if stop {
+			reply.Continue = new(false)
+			reply.StopReason = i18n.T(lang, "node-dispatch-readonly.retry_stopped")
+		}
 		if alert {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

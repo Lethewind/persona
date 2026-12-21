@@ -1275,3 +1275,93 @@ func TestResolveProjectPlacementSegmentBoundariesAndWindowsPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveProjectPlacementDisplayNamesColonAndDriveRoot(t *testing.T) {
+	h := newFakeHost(t)
+	svc := New(h)
+	ctx := context.Background()
+
+	if code, body := callRoute(t, svc, http.MethodPut, "/api/v1/execution/pools/coding", `{"spec":{"runtime":"codex","channel":"gw","model":"m1"}}`, "full"); code != http.StatusOK {
+		t.Fatalf("PUT pool = %d %s", code, body)
+	}
+	if code, body := callRoute(t, svc, http.MethodPut, "/api/v1/execution/topology", `{
+		"revision": 0,
+		"zones": [
+			{"id": "general", "name": "General", "machines": ["m1"]},
+			{"id": "secure", "name": "Secure", "machines": ["m2"]}
+		],
+		"project_routes": [
+			{"id": "root", "name": "All Paths", "match": "/", "zone": "general"},
+			{"id": "secret", "name": "Secret", "zone": "secure"},
+			{"id": "sec-zone", "name": "Confidential", "zone": "secure"},
+			{"id": "api", "name": "API", "zone": "secure"}
+		]
+	}`, "full"); code != http.StatusOK {
+		t.Fatalf("PUT topology = %d %s", code, body)
+	}
+
+	for _, tc := range []struct {
+		name        string
+		project     string
+		wantMatched proto.ProjectRouteID
+		wantMachine string
+	}{
+		{
+			name:        "non_path_display_name_matches_route_id_and_name",
+			project:     "Secret Project",
+			wantMatched: "secret",
+			wantMachine: "m2",
+		},
+		{
+			name:        "non_path_display_name_matches_route_name_when_id_differs",
+			project:     "Confidential Ops",
+			wantMatched: "sec-zone",
+			wantMachine: "m2",
+		},
+		{
+			name:        "non_path_display_name_does_not_match_mid_word_or_root",
+			project:     "Rapid Prototype",
+			wantMatched: "",
+		},
+		{
+			name:        "posix_path_with_colon_does_not_match_api_segment",
+			project:     "/home/dev/rapid:api",
+			wantMatched: "root",
+			wantMachine: "m1",
+		},
+		{
+			name:        "posix_path_with_drive_like_colon_inside_segment_does_not_match_api",
+			project:     "/home/dev/c:api",
+			wantMatched: "root",
+			wantMachine: "m1",
+		},
+		{
+			name:        "windows_drive_root_backslash_matches_root_route",
+			project:     `C:\`,
+			wantMatched: "root",
+			wantMachine: "m1",
+		},
+		{
+			name:        "windows_drive_root_slash_matches_root_route",
+			project:     "C:/",
+			wantMatched: "root",
+			wantMachine: "m1",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := svc.resolveExecutionPool(ctx, proto.ExecutionPoolResolveRequest{
+				Pool:    "coding",
+				Project: tc.project,
+			}, i18n.En)
+			if err != nil {
+				t.Fatalf("resolveExecutionPool(%q): %v", tc.project, err)
+			}
+			if res.MatchedProject != tc.wantMatched {
+				t.Fatalf("Project=%q MatchedProject=%q (Machine=%q), want MatchedProject=%q", tc.project, res.MatchedProject, res.Machine, tc.wantMatched)
+			}
+			if tc.wantMachine != "" && res.Machine != tc.wantMachine {
+				t.Fatalf("Project=%q Machine=%q, want %q", tc.project, res.Machine, tc.wantMachine)
+			}
+		})
+	}
+}

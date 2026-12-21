@@ -97,11 +97,10 @@
   "parallel_single": "単一ロール",
   "dock_single_stage": "{stage} {current}/{total}",
   "dock_queued": "待機中 · {current}/{total}",
-  "dock_starting": "開始中 · {current}/{total}",
   "dock_handoff": "{from}完了 → {to}",
   "dock_multi_needs": " · {count} 件の対応が必要",
   "dock_multi_rework": " · 手戻り {count} 件",
-  "dock_view_details": "詳細を見る",
+  "dock_view_details": "詳細",
   "dock_collapse": "パイプラインを折りたたむ",
   "dock_expand": "パイプラインを展開",
   "dock_title_multi": "{count} 本のコラボレーション・パイプライン",
@@ -111,7 +110,5 @@
   "dock_pulse_queued": "開始待ちで待機中",
   "dock_pulse_review": "全ステージ完了、確認待ち",
   "dock_pulse_completed": "全ステージ完了",
-  "receipt_label": "コラボレーション・パイプライン",
-  "receipt_launched": "開始済み",
   "receipt_stage_ratio": "{current}/{total}"
 }

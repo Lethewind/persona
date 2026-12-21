@@ -397,12 +397,19 @@ func TestAgyEnforcedReadonlyNodeFlow(t *testing.T) {
 		if resRead.Allow == nil || !*resRead.Allow {
 			t.Fatalf("readonly git status = %+v, want allow=true", resRead)
 		}
-		resDeny := ask(map[string]any{
-			"id": "ix-ro-rm", "session_id": sid, "kind": proto.IxPermission,
-			"tool_name": "Bash", "cwd": work, "tool_input": map[string]any{"command": "rm -rf " + work},
+		resDenyWrite := ask(map[string]any{
+			"id": "ix-ro-write", "session_id": sid, "kind": proto.IxPermission,
+			"tool_name": "Write", "cwd": work, "tool_input": map[string]any{"file_path": filepath.Join(work, "x.txt"), "content": "x"},
 		})
-		if resDeny.Allow == nil || *resDeny.Allow || resDeny.Reason != "gate_rule" {
-			t.Fatalf("readonly rm -rf = %+v, want allow=false reason=gate_rule", resDeny)
+		if resDenyWrite.Allow == nil || *resDenyWrite.Allow || resDenyWrite.Reason != "gate_rule" {
+			t.Fatalf("readonly Write = %+v, want allow=false reason=gate_rule", resDenyWrite)
+		}
+		resDenyCred := ask(map[string]any{
+			"id": "ix-ro-cred", "session_id": sid, "kind": proto.IxPermission,
+			"tool_name": "Bash", "cwd": work, "tool_input": map[string]any{"command": "cat ~/.persona/hub.json"},
+		})
+		if resDenyCred.Allow == nil || *resDenyCred.Allow || resDenyCred.Reason != "gate_rule" {
+			t.Fatalf("readonly credential read = %+v, want allow=false reason=gate_rule", resDenyCred)
 		}
 		resPlan := ask(map[string]any{
 			"id": "ix-ro-plan", "session_id": sid, "kind": proto.IxPlan,

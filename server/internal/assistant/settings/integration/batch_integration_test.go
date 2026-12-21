@@ -934,7 +934,11 @@ func TestPersonaSettingsBatchNotes(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			answerCard(t, ctx, s, card.ID, true)
+			if stale {
+				answerCardExpectEnded(t, ctx, s, card.ID, true)
+			} else {
+				answerCard(t, ctx, s, card.ID, true)
+			}
 			got := <-done
 			var saved assistant.Settings
 			revs, err := st.SettingsWithRevisions(ctx, map[string]any{"assistant": &saved})
@@ -975,7 +979,11 @@ func TestPersonaSettingsBatchChatRelay(t *testing.T) {
 					}
 				}
 			}
-			answerCard(t, ctx, s, card.ID, true)
+			if conflict {
+				answerCardExpectEnded(t, ctx, s, card.ID, true)
+			} else {
+				answerCard(t, ctx, s, card.ID, true)
+			}
 			got := <-done
 			var relay struct {
 				Queue map[string][]struct{ Tool string }

@@ -415,16 +415,23 @@ func (d *Driver) handleClose(ctx context.Context, _ string, raw json.RawMessage)
 	}
 	d.mu.Lock()
 	st := d.resolveStateLocked(p.SessionID)
-	var stID, threadID string
+	var stID, threadID, turnID string
 	if st != nil {
 		stID = st.ID
 		threadID = st.AppThread
+		turnID = st.turnID
 		if stID != "" {
 			delete(d.sessions, stID)
 		}
 	}
 	delete(d.sessions, p.SessionID)
 	d.mu.Unlock()
+	if threadID == "" {
+		threadID = d.identity.ResolveThread(p.SessionID)
+	}
+	if turnID != "" {
+		d.turns.complete(turnID)
+	}
 	d.watchMu.Lock()
 	delete(d.watches, p.SessionID)
 	if stID != "" {
@@ -432,6 +439,7 @@ func (d *Driver) handleClose(ctx context.Context, _ string, raw json.RawMessage)
 	}
 	d.watchMu.Unlock()
 	if threadID != "" {
+		d.clearThreadPendingFileChanges(threadID)
 		d.turns.forgetThread(threadID)
 		if app := d.currentApp(); app != nil {
 			_ = app.Client().Notify(appserver.MethodThreadClose, map[string]any{"threadId": threadID})

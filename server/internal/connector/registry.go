@@ -110,6 +110,14 @@ func (r *Registry) SetAutoAllowed(f func(ctx context.Context, ruleID, connector,
 	r.mu.Unlock()
 }
 
+// SetBatchGrantStore binds s for WritePolicy batch grant persistence and immediately loads valid unexpired grants.
+func (r *Registry) SetBatchGrantStore(s BatchGrantStore) {
+	if r == nil {
+		return
+	}
+	r.batches.setStore(s, batchNow())
+}
+
 func (r *Registry) autoAllowedHook() func(ctx context.Context, ruleID, connector, action string) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

@@ -79,23 +79,28 @@ func reminderTurn(items []proto.Item) bool {
 
 // Only an adjacent, unquoted lead-in can own a block. Never carry ownership
 // across a different heading, a quotation or a code fence.
-func listPromises(reply string) []string {
+func splitListPromises(reply string) ([]string, string) {
+	lines := strings.Split(reply, "\n")
 	var result, block []string
+	var rows []int
 	unique := make(map[string]bool)
 	owned, timed, fenced := false, false, false
 	flush := func() {
 		if len(block) >= 2 && (owned || timed && hasTimedItems(block)) {
-			for _, item := range block {
+			// Exclude exactly the accepted rows before sentence splitting can
+			// strip numbering or punctuation from a recurring list item.
+			for i, item := range block {
+				lines[rows[i]] = ""
 				if !unique[item] {
 					unique[item] = true
 					result = append(result, item)
 				}
 			}
 		}
-		block = nil
+		block, rows = nil, nil
 		owned, timed = false, false
 	}
-	for _, raw := range strings.Split(reply, "\n") {
+	for row, raw := range lines {
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
@@ -114,6 +119,7 @@ func listPromises(reply string) []string {
 				item := strings.ToLower(strings.Join(strings.Fields(match[1]), " "))
 				if owned || eligibleListText(item) && !deliveryResult.MatchString(item) {
 					block = append(block, item)
+					rows = append(rows, row)
 				}
 			}
 			continue
@@ -125,5 +131,8 @@ func listPromises(reply string) []string {
 		timed = eligible && !owned && timedListLead.MatchString(strings.TrimLeft(lead, "#* _"))
 	}
 	flush()
-	return result
+	if len(result) < 2 {
+		return result, reply
+	}
+	return result, strings.Join(lines, "\n")
 }

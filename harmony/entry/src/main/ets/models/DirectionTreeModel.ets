@@ -24,6 +24,8 @@ export class DirectionTreeModel {
   private scope: string = '';
   private stopEvents: (() => void) | undefined = undefined;
   private pending: Promise<void> | undefined = undefined;
+  private pendingGeneration: number = -1;
+  private pendingTransport: Object | undefined = undefined;
   private sequence: number = 0;
   private requestedConversationHomes: boolean = false;
   private connected: boolean = false;
@@ -66,7 +68,15 @@ export class DirectionTreeModel {
       this.owner = owner;
       this.scope = scope;
       this.stopEvents = owner.observeEvents((_payload: string, type: string): void => {
-        if (type === 'hello' || type === 'directions') void this.refreshDirectionTree(true);
+        if (type === 'hello') {
+          Promise.resolve().then((): void => {
+            if (this.owner === owner && this.scope === scope) {
+              void this.refreshDirectionTree(true);
+            }
+          });
+          return;
+        }
+        if (type === 'directions') void this.refreshDirectionTree(true);
       });
     }
     const reconnected = owner.connected && !this.connected;
@@ -82,6 +92,8 @@ export class DirectionTreeModel {
     this.connected = false;
     this.sequence++;
     this.pending = undefined;
+    this.pendingGeneration = -1;
+    this.pendingTransport = undefined;
     this.directionTree = emptyDirectionTree();
     this.directionTreeConversationHomes = false;
     this.directionTreeStatus = 'idle';
@@ -98,11 +110,21 @@ export class DirectionTreeModel {
       return Promise.resolve();
     }
     const conversationHomes = this.sidebarConversationTreesEnabled();
-    if (!invalidate && this.pending && this.requestedConversationHomes === conversationHomes) return this.pending;
+    const generation = owner.connectionGeneration(), scope = this.scope, transport = repo.transport;
+    if (
+      !invalidate &&
+      this.pending &&
+      this.requestedConversationHomes === conversationHomes &&
+      this.pendingGeneration === generation &&
+      this.pendingTransport === transport
+    ) {
+      return this.pending;
+    }
 
     this.requestedConversationHomes = conversationHomes;
+    this.pendingGeneration = generation;
+    this.pendingTransport = transport;
     const sequence = ++this.sequence;
-    const generation = owner.connectionGeneration(), scope = this.scope, transport = repo.transport;
     const current = (): boolean => this.owner === owner && owner.owns(generation, scope) && owner.connected &&
       owner.repo() === repo && repo.transport === transport && sequence === this.sequence &&
       conversationHomes === this.sidebarConversationTreesEnabled();
@@ -128,7 +150,11 @@ export class DirectionTreeModel {
       this.directionTreeError = error.message || 'failed';
       this.directionTreeStatus = 'error';
     }).finally((): void => {
-      if (sequence === this.sequence) this.pending = undefined;
+      if (sequence === this.sequence) {
+        this.pending = undefined;
+        this.pendingGeneration = -1;
+        this.pendingTransport = undefined;
+      }
     });
     this.pending = read;
     return read;

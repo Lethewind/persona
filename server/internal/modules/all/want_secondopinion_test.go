@@ -21,7 +21,7 @@ func TestSecondOpinionHasOneStandardProducer(test *testing.T) {
 		}
 		count++
 		manifest, err := extension.Parse(program.Manifest)
-		if err != nil || !slices.Equal(manifest.Permissions.Hub, []string{extension.ScopeReviewRun}) || len(manifest.MCPTools()) != 1 || manifest.ID != program.Module || program.Subcommand != manifest.ID || program.Run == nil || !program.EnabledByDefault || len(program.Locales) != 3 {
+		if err != nil || !slices.Equal(manifest.Permissions.Hub, []string{extension.ScopeReviewRun, extension.ScopeModelsCatalogRead}) || len(manifest.MCPTools()) != 1 || manifest.ID != program.Module || program.Subcommand != manifest.ID || program.Run == nil || !program.EnabledByDefault || len(program.Locales) != 3 {
 			test.Fatalf("invalid standard review program: %v", err)
 		}
 	}

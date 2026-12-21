@@ -138,6 +138,33 @@ test('ItemsLoadRecovery classifies timeouts, 5xx, network errors, and all NON_RE
 
   assert.equal(classifyItemsError(new Error('EOF')).retryable, true);
   assert.equal(classifyItemsError(new Error('EOF')).detail, '');
+
+  // Permanent 4xx statuses (except 408/429) and superseded local requests must NEVER become retryable timeouts even if body/message mentions "timeout".
+  for (const input of [
+    { status: 403, code: 'session_expired', message: 'session token timeout', rawBody: '{"error":"token timed out"}' },
+    { status: 404, code: 'missing_archive', rawBody: '{"message":"timed out reading deleted session"}' },
+    { status: 400, code: 'bad_request', message: 'invalid timeout parameter' },
+    { status: 401, code: 'expired_token', rawBody: '{"detail":"auth timeout"}' },
+    { status: 410, code: 'gone', message: 'session expired after timeout' }
+  ]) {
+    const out = classifyItemsLoadFailure(input);
+    assert.equal(out.kind, 'unavailable', `status ${input.status} must remain unavailable`);
+    assert.equal(out.retryable, false, `status ${input.status} must never auto-retry`);
+    assert.equal(out.headlineKey, 'items_load_unavailable');
+  }
+
+  const cancelled = classifyItemsLoadFailure({
+    status: 0,
+    code: 'request_updated',
+    message: 'previous request timed out before update'
+  });
+  assert.equal(cancelled.kind, 'failed');
+  assert.equal(cancelled.retryable, false);
+
+  // 408 Request Timeout and 504 Gateway Timeout still classify as retryable timeout.
+  assert.equal(classifyItemsLoadFailure({ status: 408, code: '' }).kind, 'timeout');
+  assert.equal(classifyItemsLoadFailure({ status: 408, code: '' }).retryable, true);
+  assert.equal(classifyItemsLoadFailure({ status: 429, code: 'rate_limited' }).retryable, true);
 });
 
 test('Invariant 1: NON_RETRYABLE_ITEM_CODES (e.g. 404, 409, not_loaded, assistant_offline) schedule 0 automatic retries', async () => {

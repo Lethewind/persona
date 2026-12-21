@@ -78,7 +78,7 @@ describe("Main chat sidebar menu parity (nwverse/persona#16294)", () => {
     });
     expect(items.find((i) => i.key === "newmain")).toMatchObject({
       label: t("assistant-assistantchat.new_main_ellipsis"),
-      icon: "compose",
+      icon: "repeat",
       keepOpen: true,
     });
     expect(items.find((i) => i.key === "copy")?.divider).toBe(true);

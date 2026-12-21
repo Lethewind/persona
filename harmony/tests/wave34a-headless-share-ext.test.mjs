@@ -704,3 +704,46 @@ test('7. Review regressions: authority-@ / double-encoded traversal / host-file 
   assert.match(sheetSrc, /this\.bridge = undefined;\s*this\.session = undefined;/);
   assert.match(sheetSrc, /canDispatchConfirmedSend\(candidate, true\)/);
 });
+
+test('8. ShareExtensionFlow percent-encoded %25 filenames, canonical protected paths, HTTP URL host/port/backslash, and target ID dedupe', () => {
+  // Valid literal %25 filenames must not be rejected by repeated decoding
+  assert.equal(flow.isSafeSharedMediaUri('file://docs/storage/Users/currentUser/report%25.pdf'), true);
+  assert.equal(flow.isSafeSharedMediaUri('file://media/Photo/1/10%25aa.png'), true);
+  assert.equal(flow.isSafeSharedMediaUri('file://com.example.app/data/storage/el2/base/haps/discount%25.png'), true);
+
+  // Malformed original escape & %25-assisted traversal/separator/NUL must still be rejected
+  assert.equal(flow.isSafeSharedMediaUri('file://media/Photo/1/bad%zz.png'), false);
+  assert.equal(flow.isSafeSharedMediaUri('file://docs/100%25%2f%252e%252e/secret.txt'), false);
+  assert.equal(flow.isSafeSharedMediaUri('file://media/Photo/%255c..%255csecret.txt'), false);
+  assert.equal(flow.isSafeSharedMediaUri('file://media/Photo/a%2500.png'), false);
+
+  // Duplicate slashes and '.' segments must not bypass protected directory checks
+  assert.equal(flow.isSafeSharedMediaUri('file://docs/data//local/tmp/secret'), false);
+  assert.equal(flow.isSafeSharedMediaUri('file://docs/data/./local/tmp/secret'), false);
+  assert.equal(flow.isSafeSharedMediaUri('file:///data//local/tmp/x'), false);
+  assert.equal(flow.isSafeSharedMediaUri('file:///data/./system/x'), false);
+  assert.equal(flow.isSafeSharedMediaUri('file://docs/./etc/passwd'), false);
+  assert.equal(flow.isSafeSharedMediaUri('file://docs//etc/passwd'), false);
+
+  // HTTP URL validation must reject backslashes, malformed hosts, and out-of-range TCP ports
+  assert.equal(flow.isSafeShareHttpUrl('https://example.com/a\\b'), false);
+  assert.equal(flow.isSafeShareHttpUrl('https://evil.example\\@good.example/path'), false);
+  assert.equal(flow.isSafeShareHttpUrl('https://example.com:0/path'), false);
+  assert.equal(flow.isSafeShareHttpUrl('https://example.com:65536/path'), false);
+  assert.equal(flow.isSafeShareHttpUrl('https://example.com:99999/path'), false);
+  assert.equal(flow.isSafeShareHttpUrl('https://..bad../path'), false);
+  assert.equal(flow.isSafeShareHttpUrl('https://[bad]/path'), false);
+  assert.equal(flow.isSafeShareHttpUrl('https://example.com:8443/path?x=1'), true);
+  assert.equal(flow.isSafeShareHttpUrl('https://[2001:db8::1]:8443/path'), true);
+
+  // buildDefaultShareTargets must clean IDs before deduplicating and skip control/blank IDs
+  const targets = flow.buildDefaultShareTargets('hub-1', 'Studio', 'personal', [
+    { id: '   ', kind: 'session', label: 'Blank ID', subtitle: '', profileId: 'hub-1', managerId: 'personal', machineId: 'm1', sessionId: 's-blank' },
+    { id: 'session:m1\n:s-ctrl', kind: 'session', label: 'Ctrl ID', subtitle: '', profileId: 'hub-1', managerId: 'personal', machineId: 'm1', sessionId: 's-ctrl' },
+    { id: ' assistant:main ', kind: 'session', label: 'Dup Main', subtitle: '', profileId: 'hub-1', managerId: 'personal', machineId: 'm1', sessionId: 's-main' },
+    { id: 'session:m1:s1', kind: 'session', label: 'First S1', subtitle: 'Mac', profileId: 'hub-1', managerId: 'personal', machineId: 'm1', sessionId: 's1' },
+    { id: ' session:m1:s1 ', kind: 'session', label: 'Dup S1', subtitle: 'Mac', profileId: 'hub-1', managerId: 'personal', machineId: 'm1', sessionId: 's1' }
+  ]);
+  assert.deepEqual(targets.map((t) => t.id), ['assistant:main', 'session:m1:s1']);
+  assert.equal(targets[1].label, 'First S1');
+});

@@ -1,0 +1,2 @@
+# No third-party dependencies: this extension runs on the Python 3.9+ standard library alone (sqlite3, urllib).
+# The file marks it as a Python extension for scripts/package.sh; there is nothing to install.

@@ -5,12 +5,16 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
-import android_apk_atomic as atomic
-import publish_android_apk as publisher
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "test"))
+import fake_exe  # noqa: E402
+
+import android_apk_atomic as atomic  # noqa: E402
+import publish_android_apk as publisher  # noqa: E402
 
 CERT = "a" * 64
 BADGING = "package: name='test.persona' versionCode='42' versionName='1.2'\nsdkVersion:'26'\n"
@@ -264,8 +268,7 @@ class ApkValidationTests(unittest.TestCase):
             for version in versions:
                 tool_path = root / "build-tools" / version / "apksigner"
                 tool_path.parent.mkdir(parents=True, exist_ok=True)
-                tool_path.write_text("#!/bin/sh\n")
-                tool_path.chmod(0o644 if version in non_exec else 0o755)
+                fake_exe.write(tool_path, "#!/bin/sh\n", mode=0o644 if version in non_exec else 0o755)
             return root
 
         with tempfile.TemporaryDirectory() as tmp:

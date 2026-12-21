@@ -7,6 +7,9 @@ import { t } from "../../i18n";
 import { FRESH_SESSION_EVENT, type FreshSessionChange } from "../../lib/compaction";
 import { ApiError } from "../../lib/api";
 import type { ItemsEvent } from "../../lib/store";
+import type { DisplayLine, FeedItem } from "../../lib/feed";
+import type { ChatLine } from "../../lib/turns";
+import type { Item } from "../../lib/types";
 import {
   AutoFreshSegmentNotice,
   shouldShowCollapseEarlierPill,
@@ -91,6 +94,68 @@ it("keeps manual and automatic dividers in order, including an empty session and
   })).toEqual(["reference", "auto", "none"]);
   expect(labels(0, true)).toEqual([fresh]);
   expect(labels(32)).toEqual([]);
+});
+
+const foldRow = (id: string, seq: number, through: number): DisplayLine => ({
+  kind: "chat",
+  id,
+  line: {
+    kind: "background_fold",
+    id,
+    item: {
+      id, seq, role: "assistant", kind: "fold",
+      fold: { items: 4, tools: 1, thoughts: 0, through_seq: through, through_id: `r${through}`, scope: "background", rounds: 1 },
+    } as Item,
+  } as ChatLine,
+});
+
+const feedRow = (id: string, at: string): DisplayLine => {
+  const item: FeedItem = { id, conversation: "main", at, kind: "message", body: { text: id } };
+  return { kind: "feed", id: `feed-${id}`, item };
+};
+
+const rowIds = (rows: DisplayLine[]) => rows.map((row) => (row.kind === "auto_section" ? "divider" : row.id));
+
+it("puts a divider between per-round fold anchors and keeps a legacy merged fold visible when collapsed", async () => {
+  read.mockResolvedValueOnce({
+    ...section,
+    fresh_sessions: [{ ordinal: 3, after_seq: 15, kind: "none" }],
+  });
+  await watch();
+  const a = foldRow("fold-a", 10, 13);
+  const b = foldRow("fold-b", 20, 23);
+
+  expect(rowIds(result!.insertDivider([a, b], 15, result!))).toEqual(["fold-a", "divider", "fold-b"]);
+  for (const oldestSeq of [15, 16]) {
+    expect(rowIds(result!.insertDivider([a, b], oldestSeq, result!, true))).toEqual(["divider", "fold-b"]);
+  }
+
+  // An older hub merged A+B into one span. The boundary lies inside [seq, through_seq), so the divider goes before
+  // that row and collapsed mode must retain both the divider and the row containing the new section.
+  const legacy = foldRow("fold-legacy", 10, 23);
+  expect(rowIds(result!.insertDivider([legacy], 15, result!, true))).toEqual(["divider", "fold-legacy"]);
+});
+
+it("places a feed card arriving after the transcript on the correct side of the divider exactly once", async () => {
+  read.mockResolvedValueOnce({
+    ...section,
+    fresh_sessions: [{ ordinal: 3, after_seq: 15, kind: "none", started_at: "2026-12-21T10:00:15Z" }],
+  });
+  await watch();
+  const a = foldRow("fold-a", 10, 13);
+  const b = foldRow("fold-b", 20, 23);
+
+  const earlier = feedRow("card-earlier", "2026-12-21T10:00:14Z");
+  const beforeStart = result!.insertDivider([a, earlier, b], 0, result!);
+  expect(rowIds(beforeStart)).toEqual(["fold-a", "feed-card-earlier", "divider", "fold-b"]);
+
+  const onStart = feedRow("card-on-start", "2026-12-21T10:00:15Z");
+  const afterArrival = result!.insertDivider([a, onStart, b], 0, result!);
+  expect(rowIds(afterArrival)).toEqual(["fold-a", "divider", "feed-card-on-start", "fold-b"]);
+  expect(new Set(afterArrival.map((row) => row.id)).size).toBe(afterArrival.length);
+
+  const collapsed = result!.insertDivider([a, onStart, b], 15, result!, true);
+  expect(rowIds(collapsed)).toEqual(["divider", "feed-card-on-start", "fold-b"]);
 });
 
 it("restores the previous section on failure and ignores events from other chats", async () => {

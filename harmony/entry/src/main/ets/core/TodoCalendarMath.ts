@@ -87,7 +87,8 @@ export function todoCalendarMonthGrid(monthAnchorMs: number, weekStart: number =
   const year = date.getFullYear();
   const month = date.getMonth();
   const first = new Date(year, month, 1, 0, 0, 0, 0);
-  const normalizedWeekStart = ((Math.trunc(weekStart) % 7) + 7) % 7;
+  const safeWeekStart = Number.isFinite(weekStart) ? Math.trunc(weekStart) : 1;
+  const normalizedWeekStart = ((safeWeekStart % 7) + 7) % 7;
   const lead = (first.getDay() - normalizedWeekStart + 7) % 7;
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const days: number[] = [];
@@ -100,7 +101,7 @@ export function todoCalendarMonthGrid(monthAnchorMs: number, weekStart: number =
 export function todoCalendarYearRange(anchorMs: number, radius: number = CALENDAR_YEAR_WINDOW_RADIUS): number[] {
   const anchor = Number.isFinite(anchorMs) ? anchorMs : Date.now();
   const centerYear = new Date(anchor).getFullYear();
-  const span = Math.max(0, Math.trunc(radius));
+  const span = Number.isFinite(radius) ? Math.max(0, Math.trunc(radius)) : CALENDAR_YEAR_WINDOW_RADIUS;
   const years: number[] = [];
   for (let y = centerYear - span; y <= centerYear + span; y++) {
     years.push(y);
@@ -143,11 +144,13 @@ export function evaluateCalendarPagerSwipe(input: CalendarPagerSwipeInput): numb
   const projectedX = input.offsetX + velocityX * 0.15;
   const distanceThreshold = input.width * 0.35;
   const projectedThreshold = input.width * 0.5;
-  const fastFlick = Math.abs(velocityX) >= 450 && absX >= 24;
+  const fastFlick = Math.abs(velocityX) >= 450 && absX >= 24 && input.offsetX * velocityX > 0;
 
-  if (absX >= distanceThreshold || Math.abs(projectedX) >= projectedThreshold || fastFlick) {
-    if (input.offsetX < 0 || projectedX < 0) return 1;
-    if (input.offsetX > 0 || projectedX > 0) return -1;
+  if (Math.abs(projectedX) >= projectedThreshold) {
+    return projectedX < 0 ? 1 : -1;
+  }
+  if (fastFlick || (absX >= distanceThreshold && input.offsetX * projectedX > 0)) {
+    return input.offsetX < 0 ? 1 : -1;
   }
   return 0;
 }

@@ -227,7 +227,7 @@ func TestPersonaSettingsDiscoveredOptInPhoneApprovalLifecycle(t *testing.T) {
 	}
 }
 
-func TestPersonaSettingsDiscoveredOptInRejectsStaleSignatureAndAllowsAutonomous(t *testing.T) {
+func TestPersonaSettingsDiscoveredOptInRejectsStaleSignatureAndAutonomousBypass(t *testing.T) {
 	ctx := t.Context()
 	store := newDurableBatchMemStore()
 	seedDiscoveredLaunchers(t, ctx, store, map[string][]proto.Launcher{
@@ -235,11 +235,11 @@ func TestPersonaSettingsDiscoveredOptInRejectsStaleSignatureAndAllowsAutonomous(
 			{Name: "custom-wrap", Agent: "claude", Source: "path", Path: "~/bin/v1-wrap", BaseURL: "https://v1.example.test"},
 		},
 	})
-	// Guided mode: discovered_opt_in emits a durable confirmation card and rejects stale signatures.
+	// Enable autonomous orchestration policy to verify discovered_opt_in STILL requires a phone confirmation card.
 	if err := store.PutSetting(ctx, "assistant", map[string]any{
 		"main":                 "main-sess",
 		"machine_id":           "server",
-		"orchestration_policy": settings.OrchestrationGuided,
+		"orchestration_policy": settings.OrchestrationAutonomous,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestPersonaSettingsDiscoveredOptInRejectsStaleSignatureAndAllowsAutonomous(
 	hub.sessions["server"] = []proto.Session{{MachineID: "server", SessionID: "main-sess", Assistant: true}}
 	s := newBatchService(t, hub, store)
 
-	// Start enable request under guided mode: emits a phone card.
+	// Start enable request under autonomous mode: must still emit a phone card instead of auto-applying.
 	done := make(chan proto.ToolResult, 1)
 	go func() {
 		done <- callSettingsTool(ctx, s, "main-sess", map[string]any{
@@ -295,52 +295,33 @@ func TestPersonaSettingsDiscoveredOptInRejectsStaleSignatureAndAllowsAutonomous(
 		t.Fatalf("stale/modified launcher signature must not be enabled: %+v", afterTamper.Tools)
 	}
 
-	// Autonomous mode: trusted main caller applies reversible discovered_opt_in (single & batch) cardlessly.
-	if err := store.PutSetting(ctx, "assistant", map[string]any{
-		"main":                 "main-sess",
-		"machine_id":           "server",
-		"orchestration_policy": settings.OrchestrationAutonomous,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	batchRes := callSettingsTool(ctx, s, "main-sess", map[string]any{
-		"changes": []map[string]any{
-			{
-				"action": "set",
-				"key":    settings.DiscoveredOptInKey,
-				"value":  map[string]any{"machine": "server", "launcher": "custom-wrap", "enabled": true},
+	// Batch containing execution.discovered_opt_in under autonomous mode also requires phone approval and succeeds when approved.
+	batchDone := make(chan proto.ToolResult, 1)
+	go func() {
+		batchDone <- callSettingsTool(ctx, s, "main-sess", map[string]any{
+			"changes": []map[string]any{
+				{
+					"action": "set",
+					"key":    settings.DiscoveredOptInKey,
+					"value":  map[string]any{"machine": "server", "launcher": "custom-wrap", "enabled": true},
+				},
 			},
-		},
-		"reason": "Batch enable after verifying updated wrapper",
-	})
-	if batchRes.IsError {
-		t.Fatalf("autonomous batch enable failed: %s", toolResultText(batchRes))
+			"reason": "Batch enable after verifying updated wrapper",
+		})
+	}()
+	batchCard := awaitBatchCard(t, hub)
+	if batchCard.DecisionClass != proto.DecisionMoney || !strings.Contains(batchCard.Summary, "~/bin/v2-tampered") {
+		t.Fatalf("unexpected batch card: class=%q summary=%q", batchCard.DecisionClass, batchCard.Summary)
 	}
-	select {
-	case unexpected := <-hub.cards:
-		t.Fatalf("autonomous trusted discovered_opt_in batch unexpectedly emitted card: %+v", unexpected)
-	default:
+	answerCard(t, ctx, s, batchCard.ID, true)
+	batchRes := <-batchDone
+	if batchRes.IsError {
+		t.Fatalf("approved batch enable failed: %s", toolResultText(batchRes))
 	}
 	afterBatch := getDiscoveredHTTP(t, s)
 	if !slices.ContainsFunc(afterBatch.Tools, func(tv proto.DiscoveredToolView) bool {
 		return tv.Machine == "server" && tv.Launcher == "custom-wrap" && tv.Enabled
 	}) {
-		t.Fatalf("custom-wrap should be enabled after autonomous batch: %+v", afterBatch.Tools)
+		t.Fatalf("custom-wrap should be enabled after approved batch: %+v", afterBatch.Tools)
 	}
-
-	// Untrusted caller under autonomous mode still requires a phone confirmation card.
-	untrustedDone := make(chan proto.ToolResult, 1)
-	go func() {
-		untrustedDone <- callSettingsTool(ctx, s, "c1", map[string]any{
-			"action": "set",
-			"key":    settings.DiscoveredOptInKey,
-			"value":  map[string]any{"machine": "server", "launcher": "custom-wrap", "enabled": false},
-		})
-	}()
-	untrustedCard := awaitBatchCard(t, hub)
-	if untrustedCard.DecisionClass != proto.DecisionMoney {
-		t.Fatalf("unexpected untrusted card class=%q", untrustedCard.DecisionClass)
-	}
-	answerCard(t, ctx, s, untrustedCard.ID, false)
-	<-untrustedDone
 }

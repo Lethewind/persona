@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestAccountTrouble(t *testing.T) {
@@ -540,5 +542,56 @@ echo "    \"mdat\"<timedate>=0x00  \"${mdat}\\000\""
 	setState("none", "", "", "")
 	if got := c.read(program); got != "keychain:none" {
 		t.Fatalf("sign-out = %q, want keychain:none", got)
+	}
+}
+
+// On Linux and Windows the default account's agy sign-in usually lives in the system keyring (Secret Service,
+// Credential Manager), which is not read: without a valid token file its state is unknown, never "not signed in" with
+// file isolation (#37938). A valid file, forced file storage and the macOS login keychain still answer.
+func TestDefaultSignInIsUnknownWhereTheKeyringIsUnread(t *testing.T) {
+	t.Setenv(FileSignInEnv, "")
+	if err := os.Unsetenv(FileSignInEnv); err != nil {
+		t.Fatal(err)
+	}
+	valid := `{"id_token_email":"fixture` + "@" + `example.test","refresh_token":"secret-marker"}`
+	for _, tc := range []struct {
+		name, goos, token, keychain string
+		env                         []string
+		identity                    string
+		signedIn                    proto.OptionalBool
+		storage                     string
+	}{
+		{name: "linux keyring, no token file", goos: "linux", signedIn: proto.BoolUnset},
+		{name: "windows credential manager, empty token file", goos: "windows", token: "-", signedIn: proto.BoolUnset},
+		{name: "linux, file storage turned off", goos: "linux", env: []string{FileSignInEnv + "=0"}, signedIn: proto.BoolUnset},
+		{name: "linux valid token file", goos: "linux", token: valid, signedIn: proto.BoolTrue, storage: "file"},
+		{name: "windows valid token file", goos: "windows", token: valid, signedIn: proto.BoolTrue, storage: "file"},
+		{name: "windows forced file storage, no token file", goos: "windows", env: []string{FileSignInEnv + "=1"}, signedIn: proto.BoolFalse, storage: "file"},
+		{name: "macOS keychain signed in", goos: "darwin", keychain: "keychain:fixture-account", identity: "fixture-account", signedIn: proto.BoolTrue, storage: "keychain"},
+		{name: "macOS keychain empty", goos: "darwin", keychain: "keychain:none", signedIn: proto.BoolFalse, storage: "file"},
+		{name: "macOS keychain unreadable", goos: "darwin", signedIn: proto.BoolFalse, storage: "file"},
+		{name: "macOS valid token file", goos: "darwin", token: valid, keychain: "keychain:other", signedIn: proto.BoolTrue, storage: "file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "antigravity-oauth-token")
+			switch tc.token {
+			case "":
+			case "-":
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err := os.WriteFile(path, []byte(tc.token), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			identity, signedIn, storage := DefaultSignIn(path, tc.env, tc.goos, func() string { return tc.keychain })
+			if fileID, valid, _ := ReadTokenFileState(path); valid {
+				tc.identity = fileID
+			}
+			if signedIn != tc.signedIn || storage != tc.storage || signedIn == proto.BoolTrue && (identity == "" || identity != tc.identity) {
+				t.Fatalf("DefaultSignIn = %q, %v, %q; want %q, %v, %q", identity, signedIn, storage, tc.identity, tc.signedIn, tc.storage)
+			}
+		})
 	}
 }

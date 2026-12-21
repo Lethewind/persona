@@ -146,9 +146,43 @@ export function buildLikePatterns(query: string): string[] {
   return patterns;
 }
 
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+interface LowerTextMap {
+  readonly lower: string;
+  readonly startOffsets: number[];
+  readonly endOffsets: number[];
+}
+
+function buildLowerTextMap(text: string): LowerTextMap {
+  let lower = '';
+  const startOffsets: number[] = [];
+  const endOffsets: number[] = [];
+  for (let i = 0; i < text.length; ) {
+    const code = text.charCodeAt(i);
+    const step = isHighSurrogate(code) && i + 1 < text.length && isLowSurrogate(text.charCodeAt(i + 1)) ? 2 : 1;
+    const origEnd = i + step;
+    const low = text.slice(i, origEnd).toLowerCase();
+    for (let k = 0; k < low.length; k++) {
+      startOffsets.push(i);
+      endOffsets.push(origEnd);
+    }
+    lower += low;
+    i = origEnd;
+  }
+  return { lower, startOffsets, endOffsets };
+}
+
 export function archiveHitSearchRanges(text: string, tokens: readonly string[]): number[][] {
   if (!text || tokens.length === 0) return [];
-  const lower = text.toLowerCase();
+  const mapped = buildLowerTextMap(text);
+  const lower = mapped.lower;
   const rawRanges: number[][] = [];
   for (let t = 0; t < tokens.length; t++) {
     const tok = tokens[t].toLowerCase();
@@ -157,7 +191,8 @@ export function archiveHitSearchRanges(text: string, tokens: readonly string[]):
     while (from < lower.length) {
       const idx = lower.indexOf(tok, from);
       if (idx < 0) break;
-      rawRanges.push([idx, idx + tok.length]);
+      const lastIdx = idx + tok.length - 1;
+      rawRanges.push([mapped.startOffsets[idx], mapped.endOffsets[lastIdx]]);
       from = idx + tok.length;
     }
   }
@@ -195,14 +230,18 @@ export function extractArchiveSnippet(
       ranges: archiveHitSearchRanges(clean, tokens)
     };
   }
-  const lower = clean.toLowerCase();
+  const mapped = buildLowerTextMap(clean);
+  const lower = mapped.lower;
   let firstMatch = -1;
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i].toLowerCase();
     if (!tok) continue;
     const idx = lower.indexOf(tok);
-    if (idx >= 0 && (firstMatch < 0 || idx < firstMatch)) {
-      firstMatch = idx;
+    if (idx >= 0) {
+      const origIdx = mapped.startOffsets[idx];
+      if (firstMatch < 0 || origIdx < firstMatch) {
+        firstMatch = origIdx;
+      }
     }
   }
   const lead = Math.floor(cap * 0.3);
@@ -211,6 +250,12 @@ export function extractArchiveSnippet(
   if (end > clean.length) {
     end = clean.length;
     start = Math.max(0, end - cap);
+  }
+  if (start > 0 && start < clean.length && isLowSurrogate(clean.charCodeAt(start)) && isHighSurrogate(clean.charCodeAt(start - 1))) {
+    start++;
+  }
+  if (end > start && end < clean.length && isLowSurrogate(clean.charCodeAt(end)) && isHighSurrogate(clean.charCodeAt(end - 1))) {
+    end--;
   }
   let slice = clean.slice(start, end);
   if (start > 0) slice = '…' + slice;
@@ -281,7 +326,7 @@ export function rankArchiveHits(
     if (score <= 0) continue;
     const excerptSource = c.body || c.title;
     const extracted = extractArchiveSnippet(excerptSource, tokens);
-    const dedupKey = c.scope + '|' + c.kind + '|' + c.chatKey + '|' + c.refId;
+    const dedupKey = JSON.stringify([c.scope, c.kind, c.chatKey, c.refId]);
     const existing = deduped.get(dedupKey);
     if (!existing || score > existing.score || (score === existing.score && c.timestamp > existing.timestamp)) {
       deduped.set(dedupKey, {

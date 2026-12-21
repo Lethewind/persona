@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 // OfflineBackoffMax caps exponential retry backoff when a relay target's machine is offline
@@ -112,11 +113,23 @@ func FormatOfflineRelayLog(convLabel string, err error, nextRetry time.Duration,
 	return fmt.Sprintf("relay to %s: %v", convLabel, err)
 }
 
+// originRetryLog reports the first refusal and then only retries at the cap.
+// Never include the node's message or the pending answer.
+func originRetryLog(delay, gap time.Duration) string {
+	if delay != gap && delay < relayRetryLimit {
+		return ""
+	}
+	return fmt.Sprintf("relay outcome=held reason=%s retry_in=%s", assistantwire.ReasonOriginUnavailable, delay)
+}
+
 // RelayFailureLog returns the log message for a failed relay delivery, returning "" when offlineHandled
 // suppressed the log line.
-func RelayFailureLog(convLabel string, err error, offlineHandled bool, offlineLog string) string {
+func RelayFailureLog(convLabel string, err error, offlineHandled bool, offlineLog string, delay, gap time.Duration) string {
 	if offlineHandled {
 		return offlineLog
+	}
+	if OriginUnavailable(err) {
+		return originRetryLog(delay, gap)
 	}
 	return fmt.Sprintf("relay to %s: %v", convLabel, err)
 }

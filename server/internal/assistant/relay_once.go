@@ -349,7 +349,6 @@ func (s *Service) tryQueuedRelayText(ctx context.Context, machine, to string, he
 	}
 	previous := msg
 	if supervisequeue.PrepareRetryAttempt(&msg.TriedAt, &msg.DoubtedAt, s.relays.clock().UTC()) {
-		s.logf("relay to %s: no match after %d transcript checks; trying again", short(to), relayLookLimit)
 		s.handoverRetried(msg.Handover)
 	}
 	msg.Looks, msg.LookAfter, msg.DeliveryQueued = 0, time.Time{}, false
@@ -382,6 +381,9 @@ func (s *Service) tryQueuedRelayText(ctx context.Context, machine, to string, he
 		return msg, 0, nil
 	}
 	res, round, err := s.sendRelay(ctx, machine, to, msg)
+	if !previous.TriedAt.IsZero() && !supervisequeue.OriginUnavailable(err) {
+		s.logf("relay to %s: no match after %d transcript checks; retried", short(to), relayLookLimit)
+	}
 	if err != nil && !relayInDoubt(err) {
 		if relayFailureOf(err) == relayFailedSetup && sendNotTaken(err) {
 			previous.clearAttemptState()

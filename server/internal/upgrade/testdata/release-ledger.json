@@ -149,6 +149,43 @@
         },
         "recommended_bridge": "v0.20.0"
       }
+    },
+    {
+      "tag": "v0.24.0",
+      "commit": "652962f74467430e62f032b6b11c7fa2f93e418f",
+      "evidence": "committed-isomorphic-release-policy-snapshot",
+      "snapshot_sha256": "1c60a7abad9bcf947bf3c50bbe4fdda9ce7f6a4432a8b8ab6c307375efca57df",
+      "preflight_format": 1,
+      "bridge_role": "release",
+      "policy": {
+        "schema": 1,
+        "protocol": 1,
+        "min_client_protocol": 2,
+        "min_app_build": 0,
+        "hub": {
+          "read": [
+            1,
+            2
+          ],
+          "write": [
+            1,
+            2
+          ],
+          "from": 0
+        },
+        "manager": {
+          "read": [
+            1,
+            1
+          ],
+          "write": [
+            1,
+            1
+          ],
+          "from": 0
+        },
+        "recommended_bridge": "v0.20.0"
+      }
     }
   ],
   "missing_evidence": [

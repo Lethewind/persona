@@ -64,8 +64,10 @@ func TestEvaluateCallerOwnerConversationAndTrustedScheduleMatrix(t *testing.T) {
 	}
 	for _, tc := range taints {
 		for name, cc := range map[string]CallerContext{"owner": owner(settings.OrchestrationAutonomous), "schedule": sched(settings.OrchestrationAutonomous)} {
-			if d := EvaluateCaller(tc.taint(cc)); d.Allowed() || d.Reason() != tc.reason || d.Role() != "" {
-				t.Fatalf("%s %s: allowed=%v role=%q reason=%q, want %q", name, tc.name, d.Allowed(), d.Role(), d.Reason(), tc.reason)
+			d := EvaluateCaller(tc.taint(cc))
+			wantEmptyRole := tc.name != "external_data_turn"
+			if d.Allowed() || d.Reason() != tc.reason || (wantEmptyRole && d.Role() != "") || (!wantEmptyRole && !d.AllowedForInternalLowRisk()) {
+				t.Fatalf("%s %s: allowed=%v lowRisk=%v role=%q reason=%q, want %q", name, tc.name, d.Allowed(), d.AllowedForInternalLowRisk(), d.Role(), d.Reason(), tc.reason)
 			}
 		}
 	}

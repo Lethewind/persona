@@ -43,5 +43,6 @@
   "section_conversation": "会話",
   "section_view": "表示",
   "section_terminal": "ターミナル",
-  "section_organize": "整理"
+  "section_organize": "整理",
+  "move_to_persona_chats": "Persona チャットに戻す"
 }

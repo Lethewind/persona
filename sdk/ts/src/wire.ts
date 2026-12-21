@@ -1568,6 +1568,8 @@ export interface ModelChannelItem {
 export interface APIItem {
   id: string;
   prefix: string;
+  /** Optional "<METHOD> /<subpath>" routes relative to /api/v1/<prefix>; empty keeps the whole prefix. */
+  routes?: string[];
   features?: string[];
   events?: string[];
   receipts?: APIReceipt[];

@@ -7,6 +7,7 @@ import (
 	"runtime/debug"
 
 	"github.com/nwverse/persona/server/internal/assistant/bgjob"
+	dc "github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/bgjobwire"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
@@ -98,6 +99,9 @@ func (s *Service) JobRoute(ctx context.Context, id string) (main, parent string,
 	return main, parent, private, toolAllowed
 }
 func (s *Service) JobSignal(kind, to string, wake bgjobwire.Wake) bool {
+	if kind == bgjob.Completed {
+		dc.CompleteBackgroundSignal(s.runCtx(), s.store(), wake.JobID, s.logf, s.startAgentWaitSweep)
+	}
 	return s.signalReplacing(nil, superviseSignal{Kind: kind, Key: "bgjob:" + string(wake.JobID), To: to, BgJob: &wake})
 }
 func (s *Service) JobLink(_ context.Context, web, id string) string {

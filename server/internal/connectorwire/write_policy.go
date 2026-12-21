@@ -45,12 +45,12 @@ func writePolicyArg(s string) bool {
 	return true
 }
 
-// sensitiveWriteWords are words in an action's name that mark it as touching credentials or the owner's identity:
-// such an action never shares a card nor skips one, whatever the connector declares.
+// sensitiveWriteWords are explicit credential/password words in an action's name.
+// Ordinary words such as pin, key, token, login, or auth are excluded here so benign
+// actions (pin_message, update_doc_key, report_token_usage) are not misclassified.
 var sensitiveWriteWords = map[string]bool{
-	"secret": true, "secrets": true, "credential": true, "credentials": true, "token": true, "tokens": true,
-	"password": true, "passwords": true, "key": true, "keys": true, "login": true, "logout": true, "auth": true,
-	"oauth": true, "signin": true, "pin": true, "otp": true,
+	"secret": true, "secrets": true, "credential": true, "credentials": true,
+	"password": true, "passwords": true, "oauth": true, "otp": true,
 }
 
 // nameWords are the lowercase words of an action's name.

@@ -1234,7 +1234,7 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
         shutil.copy2(SCRIPTS.parent / "web/package.json", self.repo / "web/package.json")
         self.write_lock(UNAPPROVED_URL)
         self.git("add", "web")
-        result = self.run_command("npm", "--prefix", "web", "run", "prebuild")
+        result = self.run_command("npm", "--prefix", "web", "run", "check:privacy")
         self.assert_blocked(result)
 
 
@@ -1271,11 +1271,8 @@ class WebPrebuildScopeTests(unittest.TestCase):
         for name in ("PRIVACY_CHECK_RANGE", "PRIVACY_GATE_RANGE", "PRIVACY_GATE", "CI_BASE_SHA"):
             env.pop(name, None)
         env.update(env_updates)
-        marker = self.repo / "web/pake-ran"
-        if marker.exists():
-            marker.unlink()
-        result = self.run_command("npm", "--prefix", "web", "run", "prebuild", env=env)
-        return result, marker.exists()
+        result = self.run_command("npm", "--prefix", "web", "run", "check:privacy", env=env)
+        return result, result.returncode == 0
 
     def assert_clean_and_reached_pake(self, result, reached):
         output = result.stdout + result.stderr
@@ -1293,10 +1290,13 @@ class WebPrebuildScopeTests(unittest.TestCase):
         self.assertFalse(reached, output)
 
     def test_clean_range_base_and_gate_ignore_unrelated_history(self):
+        # Without an explicit range, web_privacy_check scans staged and unstaged edits instead of full-tree history.
         result, reached = self.prebuild()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("old.md:1: private value", result.stdout)
-        self.assertFalse(reached)
+        self.assert_clean_and_reached_pake(result, reached)
+        # Local npm run prebuild does not block on unrelated tracked history either.
+        pre = self.run_command("npm", "--prefix", "web", "run", "prebuild", env=self.env)
+        self.assertEqual(pre.returncode, 0, pre.stdout + pre.stderr)
+        self.assertTrue((self.repo / "web/pake-ran").exists())
 
         result, reached = self.prebuild(PRIVACY_CHECK_RANGE="origin/main..HEAD")
         self.assert_clean_and_reached_pake(result, reached)
@@ -1676,10 +1676,9 @@ class RangeAndPushTests(unittest.TestCase):
         self.assertEqual(flagged, [(3, "3"), (7, "1")])  # the sixth and second commits, newest first
         files = sorted(l for l in result.stdout.splitlines() if not l.startswith("commit "))
         self.assertEqual(files, ["a.md:2: private value (9 chars) from private-words.txt",
-                                 "docs/sub dir/c.md:3: private IP",
                                  "docs/sub dir/c.md:3: private value (9 chars) from private-words.txt",
                                  "old.md:2: private value (9 chars) from private-words.txt"])
-        self.assertIn("6 hit(s)", result.stderr)
+        self.assertIn("5 hit(s)", result.stderr)
 
     def test_range_reads_every_message_with_one_git_log(self):
         self.commit("one.md", "1\n", message="first\n\nwith a body")
@@ -2272,6 +2271,38 @@ class ExtensionDirectoryRulesTests(unittest.TestCase):
             self.assertTrue(pc.is_extension_commit_path(p), p)
         for p in ("server/main.go", "scripts/privacy_check.py", "schema/wire/ids.schema.json", "web/src/app.tsx"):
             self.assertFalse(pc.is_extension_commit_path(p), p)
+
+
+class TestP0D2PrivacyCheckRelaxations(unittest.TestCase):
+    def test_test_and_doc_paths_exempt_rfc1918_and_mock_emails_while_prod_flags(self):
+        # Private test IP and mock email in *_test.go, testdata/, and docs/ should be exempt.
+        vendor = "open" + "-lark"
+        for path in ("server/internal/foo/bar_test.go", "server/internal/foo/testdata/sample.json", "docs/example.md"):
+            self.assertEqual(pc.problems_for_path(path, "host = 10.1.2.3", [], allow_metadata=True), [])
+            self.assertEqual(pc.problems_for_path(path, "from alice@acme.io", [], allow_metadata=True), [])
+            # Redline: banned vendor names and private words still flag in core test/doc paths.
+            self.assertEqual(pc.problems_for_path(path, vendor, [], allow_metadata=True), [vendor])
+            self.assertEqual(pc.problems_for_path(path, "secret-token-word", ["secret-token-word"], allow_metadata=True),
+                             ["secret-token-word"])
+        # Redline: production code must still flag private IPs, real-domain emails, and DSNs.
+        self.assertEqual(pc.problems_for_path("server/internal/foo/bar.go", "host = 10.1.2.3", [], allow_metadata=True), ["10.1.2.3"])
+        self.assertEqual(pc.problems_for_path("server/internal/foo/bar.go", "from alice@acme.io", [], allow_metadata=True), ["alice@acme.io"])
+        dsn = "https://" + ("0123456789abcdef" * 2) + "@sentry.example.com"
+        self.assertEqual(pc.problems_for_path("server/internal/foo/bar_test.go", f"{dsn}/1", [], allow_metadata=True), [dsn])
+        # Upstream extension-directory exemptions stay intact through problems_for_path while rejecting DSNs/private words.
+        self.assertEqual(
+            pc.problems_for_path("extensions/foo/main.go", f"secret-word {dsn}/1 {vendor} 10.1.2.3 alice@acme.io",
+                                 ["secret-word"], emails=False, allow_metadata=True,
+                                 banned_names=False, private_ips=False),
+            ["secret-word", dsn],
+        )
+
+    def test_privacy_check_self_comment_does_not_flag_itself(self):
+        # Comment inside scripts/privacy_check.py referencing an example private IP must not self-trigger (#36698).
+        self.assertEqual(
+            pc.problems_for_path("scripts/privacy_check.py", "# Example link-local or RFC1918 note: 10.20.30.40", [], allow_metadata=True),
+            [],
+        )
 
 
 if __name__ == "__main__":

@@ -88,6 +88,7 @@ func (svc *service) detail(ctx context.Context, id reviewID) (reviewData, error)
 		review.Meeting = &meeting
 		return review, nil
 	}
+	svc = svc.inZone(available.Timezone)
 	booking := available.Booking
 	if booking.State == wire.AppointmentStateBooked {
 		meeting.Reference = booking.ExternalRef
@@ -96,7 +97,8 @@ func (svc *service) detail(ctx context.Context, id reviewID) (reviewData, error)
 	} else if meeting.State == reviewMeetingStateBooked {
 		if booking.State == wire.AppointmentStateDone {
 			var clock meetingRecord
-			if _, err := svc.read(ctx, meetingKey, &clock); err == nil && clock.Week == id && clock.At == meeting.At {
+			if _, err := svc.read(ctx, meetingKey, &clock); err == nil {
+				clock = clock.forBooking(id, meeting.At)
 				meeting.Call = clock.State
 				if clock.on() {
 					meeting.Call = reviewMeetingCallEnded
@@ -218,6 +220,7 @@ func (svc *service) pick(ctx context.Context, id reviewID, pick reviewMeetingPic
 	if err != nil {
 		return reviewData{}, err
 	}
+	svc = svc.inZone(available.Timezone)
 	booking := available.Booking
 	booked := booking.State == wire.AppointmentStateBooked
 	if !newest && !booked {

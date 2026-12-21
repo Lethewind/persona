@@ -403,5 +403,7 @@
   "rework_escalation_action_retry": "再試行",
   "rework_escalation_action_effort": "強度を上げる",
   "rework_escalation_action_next": "次の候補",
-  "rework_escalation_action_stay": "維持"
+  "rework_escalation_action_stay": "維持",
+  "usage_task_outcomes": "トークン使用量のタスク成果",
+  "usage_task_outcomes_hint": "「リソース → 今日のトークン → 使用量の明細」にタスク別の帰属、要求/実際モデル、やり直し結果を表示します。既定オフで、ルートやトークン合計は変更しません。オフ時は入口を隠し追加クエリも送信しません。"
 }

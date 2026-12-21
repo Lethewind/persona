@@ -347,6 +347,9 @@ func (h *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w = &localeWriter{ResponseWriter: w, lang: h.requestLang(r)}
 	w.Header().Set("Cache-Control", "no-store")
 	if socket {
+		if h.serveMigratableExtensionSocket(w, r) {
+			return
+		}
 		h.assistantSocket(w, r)
 		return
 	}
@@ -932,7 +935,7 @@ func (h *Manager) report() extwire.Report {
 				continue
 			}
 			for _, a := range p.Manifest.APIs() {
-				r.APIs = append(r.APIs, extwire.APIPrefix{Prefix: a.Prefix, Receipts: a.Receipts, Events: a.Events})
+				r.APIs = append(r.APIs, extwire.APIPrefix{Prefix: a.Prefix, Routes: a.Routes, Receipts: a.Receipts, Events: a.Events})
 			}
 		}
 		slices.Sort(r.PushGradingExtensions)

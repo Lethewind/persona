@@ -29,6 +29,11 @@ func (c *countingPlanHistoryStore) TaskPlansMadeSince(ctx context.Context, since
 	return c.Store.TaskPlansMadeSince(ctx, since)
 }
 
+func (c *countingPlanHistoryStore) TaskPlansMadeSinceWindow(ctx context.Context, since time.Time, limit int) ([]db.TaskPlanRow, error) {
+	c.reads.Add(1)
+	return c.Store.TaskPlansMadeSinceWindow(ctx, since, limit)
+}
+
 func (c *countingPlanHistoryStore) StartedTaskPlansForTodo(ctx context.Context, todoID string) ([]db.TaskPlanRow, error) {
 	c.bindingReads.Add(1)
 	return c.Store.StartedTaskPlansForTodo(ctx, todoID)

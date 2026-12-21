@@ -369,11 +369,17 @@ type historyGeneration struct {
 
 var historyTokens = &historyTokenRegistry{seens: map[string]*historyGeneration{}}
 
+// ProjectionVersion identifies the rollout-to-SessionItem projection schema.
+// Bump this whenever projection changes add, remove, or re-render items for an
+// unchanged rollout file so HistoryToken invalidates stale client since_seq /
+// after_seq cursors and cached transcript pages across plugin upgrades.
+const ProjectionVersion = 2
+
 func (r *historyTokenRegistry) token(path string) string {
 	base := fnv.New64a()
 	_, _ = base.Write([]byte(path))
 	pathPart := base.Sum64()
-	pathToken := fmt.Sprintf("traex-hist-%016x", pathPart)
+	pathToken := fmt.Sprintf("traex-hist-p%d-%016x", ProjectionVersion, pathPart)
 
 	r.mu.Lock()
 	prev := r.seens[path]
@@ -438,7 +444,7 @@ func (r *historyTokenRegistry) token(path string) string {
 
 	// The body hash is the first record's CRC (the canonical firstHash), so a
 	// pure append leaves every token component stable; gen carries rewrites.
-	return fmt.Sprintf("traex-hist-%016x.%x.%08x.r%d", pathPart, ino, firstCRC, gen)
+	return fmt.Sprintf("traex-hist-p%d-%016x.%x.%08x.r%d", ProjectionVersion, pathPart, ino, firstCRC, gen)
 }
 
 // hashHistoryFile streams the rollout once. It returns the CRC of the whole

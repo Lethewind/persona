@@ -69,6 +69,7 @@ export class AssistantNotificationsStore {
   private inFlight: boolean = false;
   private inFlightTask: Promise<void> | undefined = undefined;
   private pendingReload: boolean = false;
+  private pushGradingVersion: number = 0;
   private visible: boolean = false;
   private foreground: boolean = true;
   private pollTimer: number = -1;
@@ -110,6 +111,7 @@ export class AssistantNotificationsStore {
       this.inFlight = false;
       this.inFlightTask = undefined;
       this.pendingReload = false;
+      this.pushGradingVersion++;
       this.records = [];
       this.intercepts = [];
       this.interactionRecords = [];
@@ -158,6 +160,7 @@ export class AssistantNotificationsStore {
     this.inFlight = false;
     this.inFlightTask = undefined;
     this.pendingReload = false;
+    this.pushGradingVersion++;
     this.records = [];
     this.intercepts = [];
     this.interactionRecords = [];
@@ -179,8 +182,12 @@ export class AssistantNotificationsStore {
     const changed = this.visible !== visible;
     this.visible = visible;
     this.syncPollTimer();
-    if (changed && this.visible && this.foreground && this.boundModel && (this.boundModel.connected || this.boundModel.demo) && !this.inFlight) {
-      void this.load(this.boundModel);
+    if (changed && this.visible && this.foreground && this.boundModel && (this.boundModel.connected || this.boundModel.demo)) {
+      if (this.inFlight) {
+        this.pendingReload = true;
+      } else {
+        void this.load(this.boundModel);
+      }
     }
   }
 
@@ -188,8 +195,12 @@ export class AssistantNotificationsStore {
     const changed = this.foreground !== foreground;
     this.foreground = foreground;
     this.syncPollTimer();
-    if (changed && this.visible && this.foreground && this.boundModel && (this.boundModel.connected || this.boundModel.demo) && !this.inFlight) {
-      void this.load(this.boundModel);
+    if (changed && this.visible && this.foreground && this.boundModel && (this.boundModel.connected || this.boundModel.demo)) {
+      if (this.inFlight) {
+        this.pendingReload = true;
+      } else {
+        void this.load(this.boundModel);
+      }
     }
   }
 
@@ -248,6 +259,7 @@ export class AssistantNotificationsStore {
 
   handlePushGradingChanged(model: ClientModel, enabled: boolean, bypassConnectedGate: boolean = false): void {
     this.configureIfNeeded(model);
+    this.pushGradingVersion++;
     if (this.lowDistractionEnabled !== enabled) {
       this.lowDistractionEnabled = enabled;
       if (!enabled) {
@@ -265,11 +277,15 @@ export class AssistantNotificationsStore {
 
   async load(model: ClientModel = this.boundModel!, limit: number = 150, bypassConnectedGate: boolean = false): Promise<void> {
     if (!model) return;
+    const prevTask = this.inFlightTask;
     this.configureIfNeeded(model);
     if (!model.profile.id || (!bypassConnectedGate && !model.connected && !model.demo)) {
       return;
     }
     if (this.inFlightTask) {
+      if (this.inFlightTask === prevTask) {
+        this.pendingReload = true;
+      }
       await this.inFlightTask;
       return;
     }
@@ -332,6 +348,7 @@ export class AssistantNotificationsStore {
       while (current()) {
         this.pendingReload = false;
         const preLoadVersions = new Map<string, number>(this.ackVersions);
+        const preGradingVer = this.pushGradingVersion;
         try {
           const repo = model.repo();
           const settled = await Promise.allSettled([
@@ -374,8 +391,10 @@ export class AssistantNotificationsStore {
             }
           }
 
-          this.lowDistractionEnabled = nextLnEnabled;
-          this.intercepts = nextIntercepts;
+          if (this.pushGradingVersion === preGradingVer) {
+            this.lowDistractionEnabled = nextLnEnabled;
+            this.intercepts = nextIntercepts;
+          }
 
           if (notifRes.status === 'fulfilled') {
             this.fallbackMode = false;
@@ -517,6 +536,7 @@ export class AssistantNotificationsStore {
       const gradingEnabled = hasPushGrading ? Wire.bool(parsed, 'push_grading') : this.lowDistractionEnabled;
       const epoch = this.scopeEpoch;
       if (hasPushGrading && this.lowDistractionEnabled !== gradingEnabled) {
+        this.pushGradingVersion++;
         this.lowDistractionEnabled = gradingEnabled;
         if (!gradingEnabled) {
           this.intercepts = [];

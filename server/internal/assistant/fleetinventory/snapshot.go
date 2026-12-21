@@ -35,7 +35,7 @@ func ChangedMachines(old, now map[string]assistantwire.SessionView) []string {
 // SameListView compares the fields that drive session list refreshes for a matched session ID.
 // Direction changes are published by the direction tree.
 func SameListView(a, b assistantwire.SessionView) bool {
-	return a.MachineID == b.MachineID && a.Title == b.Title && a.Archived == b.Archived &&
+	return a.MachineID == b.MachineID && a.Title == b.Title && a.Archived == b.Archived && a.ListedInAgents == b.ListedInAgents &&
 		a.Origin == b.Origin && a.OriginRef == b.OriginRef && a.OpenedBy == b.OpenedBy && a.Supervising == b.Supervising &&
 		(a.Direction != nil) == (b.Direction != nil) &&
 		slices.Equal(a.Tags, b.Tags) && slices.Equal(a.Queued, b.Queued) &&

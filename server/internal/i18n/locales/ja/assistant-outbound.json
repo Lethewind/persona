@@ -1,6 +1,7 @@
 {
   "privacy_title": "送信時のプライバシーチェック",
   "privacy_change": "送信時のプライバシーチェックを「{before}」から「{after}」に変更します。",
+  "off": "オフ",
   "rules_only": "ルールのみ",
   "model_only": "モデルのみ",
   "rules_and_model": "ルールとモデル",

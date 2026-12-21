@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -1275,4 +1276,72 @@ func TestEngineSwitchToCodexAcceptsMinimalAndUltraEffort(t *testing.T) {
 			t.Fatalf("switch to Claude accepted Codex-only effort %q", level)
 		}
 	}
+}
+
+func TestEngineSwitchToClaudePreservesBypassAndClampsReadonly(t *testing.T) {
+	t.Run("non_readonly_codex_bypass_to_claude_resumed", func(t *testing.T) {
+		useSignedInClaudeProbe(t)
+		n, f, _, cwd, _ := codexSwitchNode(t)
+		n.state.update(sidB, func(v *sessionState) bool {
+			v.AppMode = proto.ModeBypass
+			v.DispatchReadonly = false
+			return true
+		})
+		f.reset()
+		n.state.setPendingSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
+		quitsOn(f, "w1:p1", sidB, nil, shellPane("w1:p1", "w1:t1", "w1", cwd, sidB))
+		claudeComesUp(t, f, cwd, func(string) bool { return true })
+		if err := tellTo(t, n, sidB, "continue with bypass"); err != nil {
+			t.Fatalf("send: %v\n%s", err, strings.Join(f.trace(), "\n"))
+		}
+		starts := typedStarts(f, "w1:p1")
+		if len(starts) != 1 || !strings.Contains(starts[0], "--permission-mode "+proto.ModeBypass) {
+			t.Fatalf("Claude resume did not preserve bypassPermissions: %q", starts)
+		}
+		if st, _ := n.state.get(sidA); st.AppMode != proto.ModeBypass || st.DispatchReadonly {
+			t.Fatalf("resumed Claude state = %+v, want AppMode=%q DispatchReadonly=false", st, proto.ModeBypass)
+		}
+	})
+
+	t.Run("readonly_codex_never_escalates_to_claude_bypass", func(t *testing.T) {
+		useSignedInClaudeProbe(t)
+		n, f, _, cwd, _ := codexSwitchNode(t)
+		if err := os.WriteFile(filepath.Join(n.dir, "claude-settings.json"), []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		n.state.update(sidB, func(v *sessionState) bool {
+			v.AppMode = proto.ModeBypass
+			v.DispatchReadonly = true
+			return true
+		})
+		f.reset()
+		n.state.setPendingSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
+		quitsOn(f, "w1:p1", sidB, nil, shellPane("w1:p1", "w1:t1", "w1", cwd, sidB))
+		claudeComesUp(t, f, cwd, func(string) bool { return true })
+		if err := tellTo(t, n, sidB, "audit only"); err != nil {
+			t.Fatalf("send: %v\n%s", err, strings.Join(f.trace(), "\n"))
+		}
+		starts := typedStarts(f, "w1:p1")
+		if len(starts) != 1 || strings.Contains(starts[0], proto.ModeBypass) || !strings.Contains(starts[0], "--permission-mode "+proto.ModeDefault) {
+			t.Fatalf("redline: read-only switch escalated or dropped default mode: %q", starts)
+		}
+		if st, _ := n.state.get(sidA); st.AppMode != proto.ModePlan || !st.DispatchReadonly {
+			t.Fatalf("redline: read-only Claude state = %+v, want AppMode=%q DispatchReadonly=true", st, proto.ModePlan)
+		}
+	})
+
+	t.Run("engine_switched_to_codex_keeps_bypass_app_mode", func(t *testing.T) {
+		n, _, _, cwd, _ := codexSwitchNode(t)
+		const freshCodex = "01a19a00-0000-7000-8000-00000000c0df"
+		c := &engineCarry{
+			id:   sidA,
+			ps:   proto.PendingSwitch{Launcher: "cx", Agent: "codex"},
+			plan: &enginePlan{from: "claude", to: "codex", cwd: cwd, a: host.Agent{PaneID: "w1:p1", Cwd: cwd}},
+			mode: proto.ModeBypass,
+		}
+		n.engineSwitchedTo(context.Background(), c, freshCodex, false)
+		if st, _ := n.state.get(freshCodex); st.AppMode != proto.ModeBypass {
+			t.Fatalf("codex state after bypass switch = %+v, want AppMode=%q", st, proto.ModeBypass)
+		}
+	})
 }

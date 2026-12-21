@@ -31,7 +31,7 @@ func (h *Manager) larkAvatar(ctx context.Context, caller, value, account string,
 	if n == 0 || (!extwire.AvatarAddress(value) && !extwire.LarkMediaKey(value)) {
 		return nil, &remoteimage.Error{Status: http.StatusNotFound, Code: remoteimage.CodeBadURL}
 	}
-	hp, _ := h.extensions.apiRoute("/api/v1/lark/media/")
+	hp, _ := h.extensions.apiRoute(http.MethodGet, "/api/v1/lark/media/")
 	if hp == nil {
 		return nil, &remoteimage.Error{Status: http.StatusNotFound, Code: remoteimage.CodeBadURL}
 	}

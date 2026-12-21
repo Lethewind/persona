@@ -979,6 +979,148 @@ esac
                     self.assertFalse(log.exists())
                     self.assertFalse(lock.exists())
 
+    def test_sigkill_run_locked_wrapper_protects_live_child_until_exit(self):
+        import signal
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lock, ready, release = root / "maint.lock", root / "child.ready", root / "child.release"
+            protected, acquired, err_path = root / "child.ok", root / "waiter.ok", root / "waiter.err"
+            self._write_mock_docker(tmp)
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"])
+            child_cmd = (
+                f'echo "$$" > "{ready}"; while [ ! -f "{release}" ]; do sleep 0.02; done; '
+                f'test -f "{lock}/meta" && : > "{protected}"'
+            )
+            wrapper = subprocess.Popen(
+                ["bash", str(self.SWITCH), "--lock-file", str(lock), "--lock-label", "killed-wrapper",
+                 "--run-locked", "--", "bash", "-c", child_cmd],
+                cwd=tmp, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            child_pid, waiter, err_f = None, None, None
+            try:
+                self._wait_for_path(ready)
+                self._wait_for_path(lock / "child_pid")
+                child_pid = int(ready.read_text(encoding="utf-8").strip())
+                self.assertEqual(int((lock / "child_pid").read_text(encoding="utf-8").strip()), child_pid)
+
+                # Abruptly SIGKILL the outer --run-locked shell while its child stays alive.
+                wrapper.kill()
+                wrapper.wait(timeout=5)
+
+                fast_res = self._run(tmp, "--lock-file", str(lock), "--lock-wait", "0", "--reload-manager")
+                self.assertNotEqual(fast_res.returncode, 0)
+                self.assertIn("timed out", fast_res.stderr)
+                self.assertNotIn("reclaimed", fast_res.stderr)
+                self.assertTrue((lock / "meta").is_file())
+
+                err_f = err_path.open("w", encoding="utf-8")
+                waiter = subprocess.Popen(
+                    ["bash", str(self.SWITCH), "--lock-file", str(lock), "--lock-wait", "10",
+                     "--lock-label", "post-kill-waiter", "--run-locked", "--", "bash", "-c", f': > "{acquired}"'],
+                    cwd=tmp, env=env, stdout=subprocess.PIPE, stderr=err_f, text=True,
+                )
+                self._wait_for_stderr_text(err_path, "waiting for maintenance lock")
+                self.assertFalse(acquired.exists())
+                self.assertTrue((lock / "meta").is_file())
+
+                release.write_text("go\n", encoding="utf-8")
+                waiter_out, _ = waiter.communicate(timeout=10)
+            finally:
+                release.write_text("go\n", encoding="utf-8")
+                if wrapper.poll() is None:
+                    wrapper.kill()
+                    wrapper.wait(timeout=5)
+                if waiter is not None and waiter.poll() is None:
+                    waiter.kill()
+                    waiter.communicate(timeout=5)
+                if err_f is not None:
+                    err_f.close()
+                if child_pid is not None:
+                    try:
+                        os.kill(child_pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+            waiter_err = err_path.read_text(encoding="utf-8")
+            self.assertEqual(waiter.returncode, 0, waiter_err + waiter_out)
+            self.assertTrue(protected.is_file(), "lock was reclaimed before orphaned child exited")
+            self.assertTrue(acquired.is_file())
+            self.assertIn("reclaimed stale maintenance lock", waiter_err)
+            self.assertFalse(lock.exists())
+
+    def test_expired_reclaim_guard_concurrent_waiters_never_double_reclaim(self):
+        import socket
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lock, guard, trace = root / "maint.lock", root / "maint.lock.reclaim.d", root / "race.trace"
+            self._write_mock_docker(tmp)
+            dead_proc = subprocess.Popen(["true"])
+            dead_proc.wait()
+
+            lock.mkdir()
+            (lock / "meta").write_text(
+                f"pid={dead_proc.pid}\nhost={socket.gethostname()}\nuser=ops\nop=hub-switch\nlabel=stale\ntoken=tok\n",
+                encoding="utf-8",
+            )
+            guard.mkdir()
+            guard_ino = guard.stat().st_ino
+            # 1. Fresh .reclaim.d must never be moved, stolen, or polluted with nested directories.
+            res = self._run(tmp, "--lock-file", str(lock), "--lock-wait", "0", "--reload-manager")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual(guard.stat().st_ino, guard_ino)
+            self.assertEqual(list(guard.iterdir()), [])
+            self.assertTrue((lock / "meta").is_file())
+
+            # 2. Expired .reclaim.d with an active fresh takeover latch must yield without touching .reclaim.d.
+            old_ts = time.time() - 60
+            os.utime(guard, (old_ts, old_ts))
+            fresh_tk = root / "maint.lock.reclaim.d.takeover.999999.d"
+            fresh_tk.mkdir()
+            res = self._run(tmp, "--lock-file", str(lock), "--lock-wait", "0", "--reload-manager")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual(guard.stat().st_ino, guard_ino)
+            self.assertEqual(list(guard.iterdir()), [])
+            self.assertTrue(fresh_tk.is_dir())
+            fresh_tk.rmdir()
+
+            # 3. Expired takeover latch + expired .reclaim.d with 4 concurrent waiters: single reclaim, zero residue.
+            stale_tk = root / "maint.lock.reclaim.d.takeover.0.d"
+            stale_tk.mkdir()
+            os.utime(stale_tk, (old_ts, old_ts))
+
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"])
+            procs = [
+                subprocess.Popen(
+                    ["bash", str(self.SWITCH), "--lock-file", str(lock), "--lock-wait", "15",
+                     "--lock-label", f"guard-racer-{idx}", "--run-locked", "--",
+                     "bash", "-c", f'echo start:{idx} >> "{trace}"; sleep 0.15; echo end:{idx} >> "{trace}"'],
+                    cwd=tmp, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                for idx in (1, 2, 3, 4)
+            ]
+            try:
+                outputs = [p.communicate(timeout=15) for p in procs]
+            finally:
+                for p in procs:
+                    if p.poll() is None:
+                        p.kill()
+                        p.communicate(timeout=5)
+
+            reclaims = sum(1 for _, err in outputs if "reclaimed stale maintenance lock" in err)
+            for p, (out, err) in zip(procs, outputs):
+                self.assertEqual(p.returncode, 0, err + out)
+            self.assertEqual(reclaims, 1, f"expected single reclamation across 4 racers, got {reclaims}")
+
+            events = trace.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(events), 8, events)
+            for i in range(0, 8, 2):
+                kind, wid = events[i].split(":", 1)
+                self.assertEqual((kind, events[i + 1]), ("start", f"end:{wid}"), events)
+            self.assertEqual(list(root.glob("maint.lock*")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

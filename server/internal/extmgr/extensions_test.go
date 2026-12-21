@@ -231,6 +231,10 @@ func TestMain(m *testing.M) {
 		serveLiveExtensionForTest()
 		return
 	}
+	if os.Getenv("PERSONA_TEST_PLUGIN") == "dispatchpolicy" {
+		serveDispatchForTest()
+		return
+	}
 	if os.Getenv("PERSONA_TEST_PLUGIN") == "mcptools" { // assistant_tools_test.go: the mcp_tools read-tool fixture
 		serveMCPToolsExtensionForTest()
 		return

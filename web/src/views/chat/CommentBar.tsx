@@ -413,7 +413,10 @@ export function CommentBar({
     anchor ? placeCommentBar(anchor, floatingWidth, 44, viewportWidth, viewportHeight, bounds) : { left: EDGE, top: EDGE },
   );
 
+  const lastInitial = useRef(initialValue);
   useEffect(() => {
+    if (lastInitial.current === initialValue) return;
+    lastInitial.current = initialValue;
     setBody(initialValue);
   }, [initialValue]);
 

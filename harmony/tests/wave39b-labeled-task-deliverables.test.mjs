@@ -584,3 +584,34 @@ test('UI components wire CardLinksView and DelegateNotes across escalated permis
     'CardLinks.ts must not redeclare generated CardLinksWire types');
   assert.equal(existsSync(resolve(etsRoot.pathname, 'components/CardLinksView.ets')), true);
 });
+
+test('CardLinks security: blocks %25-assisted double-encoded traversal/separator bypasses and invalid TCP ports while allowing literal %25 names', () => {
+  const bypasses = [
+    'persona://file/m1/%2Ftmp%2F100%25%2F%252e%252e%2Fetc%2Fpasswd',
+    'persona://file/m1/%2Ftmp%2F100%25%255c..%255cpasswd',
+    'persona://file/m1/%2Ftmp%2F100%25%2500.md',
+    'persona://task/100%25%252f..%252fsecret',
+    'persona://kb/docs/100%25%252fhidden',
+    'persona://session/m1/100%25%252fother',
+    'https://example.com:0/report',
+    'https://example.com:65536/report',
+    'https://example.com:999999/report',
+    'https://[2001:db8::1]:0/dashboard',
+    'https://[2001:db8::1]:70000/dashboard'
+  ];
+  for (const bad of bypasses) {
+    assert.equal(sanitizeCardDeliverableUrl(bad, 'todo-42'), '', `expected rejected URL: ${bad}`);
+  }
+
+  const validLiteralPercent = [
+    'persona://file/m1/%2Ftmp%2Freport%25.md',
+    'persona://file/m1/%2Ftmp%2Fsales-10%252026.md',
+    'persona://task/rate-10%25',
+    'https://example.com:1/ok',
+    'https://example.com:65535/ok',
+    'https://[2001:db8::1]:65535/ok'
+  ];
+  for (const ok of validLiteralPercent) {
+    assert.equal(sanitizeCardDeliverableUrl(ok, 'todo-42'), ok, `expected allowed URL: ${ok}`);
+  }
+});

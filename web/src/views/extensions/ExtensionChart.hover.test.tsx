@@ -97,14 +97,14 @@ describe("a line chart's hover read-out", () => {
     const card = tip()!;
     const cross = svg().querySelector<SVGLineElement>("g[pointer-events='none'] line")!;
     const before = cross.style.transform;
-    expect(card.style.transition).toContain("140ms");
-    expect(cross.style.transition).toContain("140ms");
+    expect(card.style.transition).toContain("90ms");
+    expect(cross.style.transition).toContain("90ms");
     hoverAt(xAt(2));
     // the same elements, moved: a transition can run between the two places
     expect(tip()).toBe(card);
     expect(svg().querySelector("g[pointer-events='none'] line")).toBe(cross);
     expect(cross.style.transform).not.toBe(before);
-    for (const dot of svg().querySelectorAll<SVGCircleElement>("g[pointer-events='none'] circle")) expect(dot.style.transition).toContain("140ms");
+    for (const dot of svg().querySelectorAll<SVGCircleElement>("g[pointer-events='none'] circle")) expect(dot.style.transition).toContain("90ms");
   });
 
   it("moves at once with reduced motion", () => {

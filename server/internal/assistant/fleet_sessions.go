@@ -707,6 +707,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		fleetinventory.NormalizeAssistantSubagent(&list[i], dir, m.manager, v.Origin == OriginSubagent)
 		if list[i].Assistant {
 			list[i].Archived, list[i].Tags = v.Archived, convtags.RowTags(v.Tags)
+			list[i].SetListedInAgents(v.ListedInAgents && list[i].Space == "" && list[i].Origin != OriginAside)
 			fleetinventory.RestoreAsideParent(&list[i])
 			list[i].ModelPick = v.ModelPick // what its next messages run on (model_pick.go)
 			models.FillRequestedModel(&list[i])

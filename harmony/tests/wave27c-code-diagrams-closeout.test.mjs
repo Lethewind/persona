@@ -68,7 +68,7 @@ const readEts = (rel) => readFile('entry/src/main/ets/' + rel);
 const readResource = (locale, file) => JSON.parse(readFile('entry/src/main/resources/' + locale + '/element/' + file));
 
 const { chatCodeLanguageLabel, chatCodeRuns } = await import('../entry/src/main/ets/core/ChatCode.ts');
-const { rewriteMathMarkdown, texFromMathUri, mathUriForTex } = await import('../entry/src/main/ets/core/MathMarkdown.ts');
+const { inlineMathSpans, rewriteMathMarkdown, texFromMathUri, mathUriForTex } = await import('../entry/src/main/ets/core/MathMarkdown.ts');
 const { parseMarkdown, markdownInlineText, markdownCodeSelection } = await import('../entry/src/main/ets/core/Markdown.ts');
 const {
   RENDER_CACHE_VERSION,
@@ -618,4 +618,92 @@ test('8. Wave 27C review regressions: Closeout found=false, transient abandonAct
   assert.match(idxSrc, /isSubagentChat/);
   const cmSrc = readEts('models/ClientModel.ets');
   assert.match(cmSrc, /canAutoRenameAgent[\s\S]*?subagent_transcript/);
+});
+
+test('MathMarkdown encodes parentheses in persona-math URIs, handles lone surrogates, and skips escaped backslashes in \\( ... \\)', () => {
+  const halfOpenRight = rewriteMathMarkdown('Range $[0, 1)$ and $\\left[0, \\infty\\right)$ here.');
+  const rightBlocks = parseMarkdown(halfOpenRight);
+  assert.equal(rightBlocks.length, 1);
+  const rightMath = rightBlocks[0].inlines.filter((n) => n.kind === 'math').map((n) => n.text);
+  assert.deepEqual(rightMath, ['[0, 1)', '\\left[0, \\infty\\right)']);
+  assert.equal(markdownInlineText(rightBlocks[0].inlines), 'Range [0, 1) and \\left[0, \\infty\\right) here.');
+
+  const halfOpenLeft = rewriteMathMarkdown('Domain $(0, 1]$ and $(-\\infty, 0]$ only.');
+  const leftBlocks = parseMarkdown(halfOpenLeft);
+  assert.equal(leftBlocks.length, 1);
+  const leftMath = leftBlocks[0].inlines.filter((n) => n.kind === 'math').map((n) => n.text);
+  assert.deepEqual(leftMath, ['(0, 1]', '(-\\infty, 0]']);
+  assert.equal(markdownInlineText(leftBlocks[0].inlines), 'Domain (0, 1] and (-\\infty, 0] only.');
+
+  const uri = mathUriForTex('[0, 1)');
+  assert.equal(uri.includes('(') || uri.includes(')'), false);
+  assert.equal(texFromMathUri(uri), '[0, 1)');
+
+  const surrogateUri = mathUriForTex('x=\uD800+1');
+  assert.equal(texFromMathUri(surrogateUri), 'x=\uFFFD+1');
+
+  const spansBreak = inlineMathSpans('Line \\(a \\\\) + b\\) end');
+  assert.equal(spansBreak.length, 1);
+  assert.equal(spansBreak[0].tex, 'a \\\\) + b');
+
+  const spansTrailingBreak = inlineMathSpans('End \\(a \\\\\\) ok');
+  assert.equal(spansTrailingBreak.length, 1);
+  assert.equal(spansTrailingBreak[0].tex, 'a \\\\');
+});
+
+test('MarkdownRenderCache blocks percent-encoded/query rawfile traversals, validates matte buffer bounds, and encodes lone surrogates as U+FFFD in sha256Hex', async () => {
+  const { createHash } = await import('node:crypto');
+
+  const unsafeRawfileUrls = [
+    'resource://rawfile/render/%2e%2e/secret',
+    'resource://rawfile/render/%252e%252e/secret',
+    'resource://rawfile/render/100%25%2f%252e%252e/secret',
+    'resource://rawfile/render/katex.min.js%2f..%2fsecret',
+    'resource://rawfile/render/%5c..%5csecret',
+    'resource://rawfile/render/x%00.js',
+    'resource://rawfile/render/..?x=1',
+    'resource://rawfile/render/..#frag',
+    'resource://rawfile/render/bad%zz.js',
+    'resource://rawfile/render/has space.js'
+  ];
+  for (const bad of unsafeRawfileUrls) {
+    assert.equal(isAllowedMarkdownRenderUrl(bad), false, `expected rejected rawfile URL: ${bad}`);
+  }
+  assert.equal(isAllowedMarkdownRenderUrl('resource://rawfile/render/render.html'), true);
+  assert.equal(isAllowedMarkdownRenderUrl('resource://rawfile/render/katex.min.js'), true);
+  assert.equal(isAllowedMarkdownRenderUrl('about:blank'), true);
+  assert.equal(isAllowedMarkdownRenderUrl('data:font/woff2;base64,AAA'), true);
+
+  const lone = 'a\uD800b\uDC00c';
+  const expected = createHash('sha256').update(new TextEncoder().encode(lone)).digest('hex');
+  assert.equal(sha256Hex(lone), expected);
+
+  assert.equal(extractMathAlphaFromWhiteMatte(new Uint8Array(8), 2, 2, 4, false).length, 0);
+  assert.equal(extractMathAlphaFromWhiteMatte(new Uint8Array(8), 2, 2, 8, false).length, 0);
+  assert.equal(extractRgbaFromWhiteBlackMatte(new Uint8Array(8), new Uint8Array(16), 2, 2, 8, false).length, 0);
+  assert.equal(extractRgbaFromWhiteBlackMatte(new Uint8Array(16), new Uint8Array(8), 2, 2, 8, false).length, 0);
+  assert.equal(extractRgbaFromWhiteBlackMatte(new Uint8Array(16), new Uint8Array(16), 2, 2, 4, false).length, 0);
+});
+
+test('Closeout workArtifactLink rejects backslashes, Unicode whitespace, malformed hosts/IPv6, and invalid TCP ports', () => {
+  const unsafeRefs = [
+    'https://evil.example\\@good.example/pull/1',
+    'https://example.com/a\\b',
+    'https://example.com/pull\u00a0/1',
+    'https://example.com:0/pull/1',
+    'https://example.com:65536/pull/1',
+    'https://example.com:abc/pull/1',
+    'https://example.com:1:2/pull/1',
+    'https://a..b/pull/1',
+    'https://host%20name/pull/1',
+    'https://[bad]/pull/1',
+    'https://[2001:db8::1/pull/1',
+    'https://[2001:db8::1]:99999/pull/1'
+  ];
+  for (const ref of unsafeRefs) {
+    assert.equal(workArtifactLink(ref), undefined, `expected rejected artifact link: ${ref}`);
+  }
+  assert.equal(workArtifactLink('https://example.com:8443/org/repo/pull/42'), 'https://example.com:8443/org/repo/pull/42');
+  assert.equal(workArtifactLink('https://[2001:db8::1]:8443/org/repo/pull/42'), 'https://[2001:db8::1]:8443/org/repo/pull/42');
+  assert.equal(workArtifactLabel('pr', 'https://example.com:8443/org/repo/pull/42'), 'PR #42');
 });

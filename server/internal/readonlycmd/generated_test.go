@@ -245,8 +245,7 @@ func TestGeneratedCDChainIsolation(t *testing.T) {
 		"./.ssh/id_rsa", // credential file, not a directory
 		"../../../../etc",
 		"../../../etc",
-		"sub", // bare relative without ./: CDPATH
-		"links/inside-dir",
+		// Bare relative "sub" and "links/inside-dir" are permitted when resolved cleanly inside the workspace.
 		"./links/inside-dir/..", // symlink crossed by lexical ..: model disagreement
 		"./does-not-exist",
 		"./README.md", // not a directory

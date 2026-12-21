@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -711,13 +712,12 @@ func TestLegacyManagerSendRequiresExplicitOriginDecision(t *testing.T) {
 				f.n.state.put(id, sessionState{Launcher: "claude", Cwd: cwd, AppMode: "default"})
 				inboxResumeTranscript(t, f.n, id)
 				params := map[string]any{"session_id": id, "text": "Continue"}
-				for k, v := range tc.params {
-					params[k] = v
-				}
+				maps.Copy(params, tc.params)
 				_, err := nodeCallWithoutAttestation(t, f.n, method, params)
 				if !tc.wantStart {
-					if !errors.Is(err, errAssistantOriginUnknown) {
-						t.Fatalf("legacy send error=%v, want errAssistantOriginUnknown", err)
+					if !errors.Is(err, errAssistantOriginUnknown) || rpcCode(err) != "assistant_start_failed" ||
+						refusalData(t, err) != `{"delivered":"none","reason":"origin_attestation_unavailable"}` {
+						t.Fatalf("legacy send did not return the origin refusal: %+v", err)
 					}
 					st, _ := f.n.state.get(id)
 					if st.OriginKnown || f.proc(id) != nil || f.file("cli-argv") != "" {

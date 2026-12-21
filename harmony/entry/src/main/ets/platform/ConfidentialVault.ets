@@ -87,6 +87,10 @@ export class ConfidentialVault {
   private readonly context: common.Context | undefined;
   private enclaveAppPath: string = '';
   private lastProbeError: string = '';
+  private readonly pendingKeys: Map<string, Promise<string>> = new Map();
+  private readonly removeEpochs: Map<string, number> = new Map();
+  private readonly lastWriteSeqs: Map<string, number> = new Map();
+  private nextWriteSeq: number = 0;
 
   constructor(context?: common.Context, enclaveAppPath: string = '') {
     this.context = context;
@@ -128,7 +132,15 @@ export class ConfidentialVault {
     }
   }
 
-  async putSecret(hubId: string, secretValue: string): Promise<void> {
+  private claimWriteSeq(hubId: string): number {
+    this.nextWriteSeq += 1;
+    if (hubId) {
+      this.lastWriteSeqs.set(hubId, this.nextWriteSeq);
+    }
+    return this.nextWriteSeq;
+  }
+
+  private async writeSecretRaw(hubId: string, secretValue: string): Promise<void> {
     if (!this.context) throw new Error('storage_unavailable');
     if (!secretValue || secretValue.length > 8192 || /[\r\n\u0000]/.test(secretValue)) {
       throw new Error('invalid_credential');
@@ -137,23 +149,92 @@ export class ConfidentialVault {
     await upsertScopedAssetSecret(RAG_VAULT_PREFIX, hubId, encoded);
   }
 
+  async putSecret(hubId: string, secretValue: string): Promise<void> {
+    if (!this.context) throw new Error('storage_unavailable');
+    if (!secretValue || secretValue.length > 8192 || /[\r\n\u0000]/.test(secretValue)) {
+      throw new Error('invalid_credential');
+    }
+    const clean = (hubId || '').trim();
+    if (clean) {
+      this.claimWriteSeq(clean);
+      this.pendingKeys.delete(clean);
+    }
+    await this.writeSecretRaw(hubId, secretValue);
+  }
+
   async ensureProtectionKey(hubId: string): Promise<string> {
     if (!this.context) return '';
+    const key = (hubId || '').trim();
+    if (!key) {
+      await this.getSecret(hubId);
+      return '';
+    }
+    const inflight = this.pendingKeys.get(key);
+    if (inflight) return inflight;
+
+    const remEpoch = this.removeEpochs.get(key) || 0;
+    const initialWriteSeq = this.lastWriteSeqs.get(key) || 0;
+    const task = this.resolveProtectionKey(hubId, key, remEpoch, initialWriteSeq);
+    this.pendingKeys.set(key, task);
+    try {
+      return await task;
+    } finally {
+      if (this.pendingKeys.get(key) === task) {
+        this.pendingKeys.delete(key);
+      }
+    }
+  }
+
+  private async resolveProtectionKey(
+    hubId: string,
+    key: string,
+    remEpoch: number,
+    initialWriteSeq: number
+  ): Promise<string> {
     const existing = await this.getSecret(hubId);
+    if ((this.removeEpochs.get(key) || 0) !== remEpoch) return '';
     if (existing) return existing;
-    return this.rotateProtectionKey(hubId);
+    if ((this.lastWriteSeqs.get(key) || 0) !== initialWriteSeq) {
+      const raced = await this.getSecret(hubId);
+      if ((this.removeEpochs.get(key) || 0) !== remEpoch) return '';
+      if (raced) return raced;
+    }
+    const myWriteSeq = this.claimWriteSeq(key);
+    const generated = util.generateRandomUUID(true);
+    await this.writeSecretRaw(hubId, generated);
+    if ((this.removeEpochs.get(key) || 0) !== remEpoch) {
+      if ((this.lastWriteSeqs.get(key) || 0) === myWriteSeq) {
+        try { await removeScopedAssetSecret(RAG_VAULT_PREFIX, key); } catch (_) {}
+      }
+      return '';
+    }
+    return generated;
   }
 
   async rotateProtectionKey(hubId: string): Promise<string> {
     if (!this.context) throw new Error('storage_unavailable');
+    const clean = (hubId || '').trim();
+    const remEpoch = clean ? (this.removeEpochs.get(clean) || 0) : 0;
+    const myWriteSeq = clean ? this.claimWriteSeq(clean) : 0;
+    if (clean) {
+      this.pendingKeys.delete(clean);
+    }
     const generated = util.generateRandomUUID(true);
-    await this.putSecret(hubId, generated);
+    await this.writeSecretRaw(hubId, generated);
+    if (clean && (this.removeEpochs.get(clean) || 0) !== remEpoch) {
+      if ((this.lastWriteSeqs.get(clean) || 0) === myWriteSeq) {
+        try { await removeScopedAssetSecret(RAG_VAULT_PREFIX, clean); } catch (_) {}
+      }
+      throw new Error('scope_retired');
+    }
     return generated;
   }
 
   async remove(hubId: string): Promise<void> {
     const clean = (hubId || '').trim();
     if (!clean) return;
+    this.removeEpochs.set(clean, (this.removeEpochs.get(clean) || 0) + 1);
+    this.pendingKeys.delete(clean);
     await removeScopedAssetSecret(RAG_VAULT_PREFIX, clean);
   }
 

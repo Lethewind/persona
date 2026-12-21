@@ -252,8 +252,14 @@ const SECRET_REDACTION_RULES: readonly RedactionRule[] = [
   },
   {
     category: 'secret_assignment',
-    pattern: /\b(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)\s*([:=])\s*(['"]?)([^\s'"\n,;]{4,})\3/gi,
-    replace: (_m: string, name: string, sep: string): string => `${name}${sep}[REDACTED:secret_assignment]`
+    pattern: /\b(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*([:=])\s*(?:"([^"\r\n]{4,})"|'([^'\r\n]{4,})'|([^\s'"\r\n,;]{4,}))/gi,
+    replace: (match: string, ...groups: string[]): string => {
+      const name = groups[0] || '';
+      const sep = groups[1] || '';
+      const val = groups[2] || groups[3] || groups[4] || '';
+      if (val.startsWith('[REDACTED:')) return match;
+      return `${name}${sep}[REDACTED:secret_assignment]`;
+    }
   }
 ];
 
@@ -270,9 +276,11 @@ export function redactSecretsForLocalInference(text: string): SecretRedactionRes
     const rule = SECRET_REDACTION_RULES[i];
     rule.pattern.lastIndex = 0;
     current = current.replace(rule.pattern, (...args: string[]): string => {
+      const replaced = rule.replace(args[0], ...args.slice(1));
+      if (replaced === args[0]) return args[0];
       redactionCount++;
       categories.add(rule.category);
-      return rule.replace(args[0], ...args.slice(1));
+      return replaced;
     });
   }
 
@@ -315,10 +323,21 @@ export function filterScopedArchiveHits(
   return { accepted, rejectedCount };
 }
 
+function safeSliceUtf16(text: string, maxLen: number): string {
+  if (maxLen <= 0) return '';
+  if (text.length <= maxLen) return text;
+  let end = maxLen;
+  const lastCode = text.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end--;
+  }
+  return text.slice(0, end);
+}
+
 function cleanSingleLine(text: string, maxChars: number): string {
   const collapsed = (text || '').replace(/\s+/g, ' ').trim();
   if (collapsed.length <= maxChars) return collapsed;
-  return collapsed.slice(0, Math.max(1, maxChars - 1)) + '…';
+  return safeSliceUtf16(collapsed, Math.max(1, maxChars - 1)) + '…';
 }
 
 function buildCitationFromHit(
@@ -480,7 +499,9 @@ function scoreSentenceForQuery(sentence: string, tokens: readonly string[], hitS
 
 export function synthesizeExtractiveAnswer(options: SynthesizeExtractiveOptions): LocalRagAnswer {
   const assembled = assembleLocalRagPrompt(options);
-  const queryClean = (options.query || '').trim();
+  const scrubSecrets = options.scrubSecrets !== false;
+  const rawQuery = (options.query || '').trim();
+  const queryClean = scrubSecrets ? redactSecretsForLocalInference(rawQuery).redactedText : rawQuery;
   if (assembled.citations.length === 0) {
     return {
       query: queryClean,
@@ -498,7 +519,6 @@ export function synthesizeExtractiveAnswer(options: SynthesizeExtractiveOptions)
   const scoped = filterScopedArchiveHits(options.hits, options.hubId, options.managerId, options.expectedEpoch);
   const rankedSentences: RankedSentence[] = [];
   const seenText = new Set<string>();
-  const scrubSecrets = options.scrubSecrets !== false;
 
   for (let i = 0; i < assembled.citations.length && i < scoped.accepted.length; i++) {
     const cit = assembled.citations[i];
@@ -561,7 +581,7 @@ export function normalizeVisualQuery(query: string): string {
     .trim();
   if (!cleaned) return '';
   if (cleaned.length <= VISION_QUERY_MAX_LEN) return cleaned;
-  return cleaned.slice(0, VISION_QUERY_MAX_LEN).trim();
+  return safeSliceUtf16(cleaned, VISION_QUERY_MAX_LEN).trim();
 }
 
 function metadataScoreForEntry(entry: VisualIndexedImageEntry, tokens: readonly string[]): number {
@@ -603,11 +623,14 @@ export function rankVisualSearchHits(options: RankVisualSearchOptions): VisualSe
     const meta = manifestByPath.get(raw.imagePath);
     if (requireManifest && !meta) continue;
     const clampedSim = Number.isFinite(raw.similarity) ? Math.max(-1, Math.min(1, raw.similarity)) : 0;
+    const roundedSim = Math.round(clampedSim * 1000) / 1000;
+    const existing = merged.get(raw.imagePath);
+    if (existing && existing.similarity >= roundedSim) continue;
     const fileLabel = raw.imagePath.split('/').pop() || raw.imagePath;
     merged.set(raw.imagePath, {
       imagePath: raw.imagePath,
       scope: expectedScope,
-      similarity: Math.round(clampedSim * 1000) / 1000,
+      similarity: roundedSim,
       source: 'vision_kit',
       sessionId: meta?.sessionId || '',
       machineId: meta?.machineId || '',

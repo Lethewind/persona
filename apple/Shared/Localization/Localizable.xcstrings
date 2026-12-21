@@ -16371,6 +16371,29 @@
         }
       }
     },
+    "%lld%% downloaded · Tap to resume": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld%% downloaded · Tap to resume"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld%% ダウンロード済み・タップで再開"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已下载 %lld%% · 轻点继续"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "%lld%% left": {
       "localizations": {
         "en": {
@@ -87717,6 +87740,29 @@
       },
       "extractionState": "manual"
     },
+    "Downloading %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloading %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ダウンロード中 %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在下载 %@"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "Downloading %lld%%": {
       "localizations": {
         "en": {
@@ -87735,6 +87781,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在下载 %1$lld%%"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "Downloading %lld%% · %@ left": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloading %1$lld%% · %2$@ left"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ダウンロード中 %1$lld%%・残り %2$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在下载 %1$lld%% · 还剩 %2$@"
           }
         }
       },
@@ -139020,6 +139089,29 @@
         }
       }
     },
+    "The download stopped at %@ of %@. Try again to continue from there.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The download stopped at %1$@ of %2$@. Try again to continue from there."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ダウンロードは %1$@ / %2$@ で止まりました。もう一度試すと、そこから続けます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载停在了 %1$@ / %2$@。再试一次会从这里接着下。"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "The layout changed. Review the latest setting and try again.": {
       "extractionState": "manual",
       "localizations": {
@@ -188458,6 +188550,29 @@
           }
         }
       }
+    },
+    "Resume download": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume download"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ダウンロードを再開"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续下载"
+          }
+        }
+      },
+      "extractionState": "manual"
     },
     "Resume writers": {
       "localizations": {

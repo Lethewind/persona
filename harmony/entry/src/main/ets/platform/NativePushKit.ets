@@ -187,6 +187,7 @@ export class NativePushKit {
   private callbacks: PushKitCallbacks | undefined;
   private tokenListener: ((token: string) => void) | undefined;
   private initialized: boolean = false;
+  private tokenSeq: number = 0;
   private dedupeCache: PushDedupeCache = new PushDedupeCache();
 
   async initialize(ability: UIAbility, callbacks?: PushKitCallbacks): Promise<boolean> {
@@ -200,16 +201,19 @@ export class NativePushKit {
   }
 
   async refreshToken(): Promise<boolean> {
+    const seq = ++this.tokenSeq;
     this.lastCheckedAtMs = Date.now();
     try {
       const raw = await pushService.getToken();
+      if (seq !== this.tokenSeq) return false;
       const token = typeof raw === 'string' ? raw.trim() : '';
       if (!token) {
         this.setUnavailable();
         return false;
       }
-      return await this.applyToken(token);
+      return await this.applyToken(token, seq);
     } catch (_) {
+      if (seq !== this.tokenSeq) return false;
       this.setUnavailable();
       return false;
     }
@@ -221,9 +225,11 @@ export class NativePushKit {
    * never forwards the raw token to Hub and never logs it.
    */
   async inspectToken(): Promise<PushKitDiagnosticsSnapshot> {
+    const seq = this.tokenSeq;
     this.lastCheckedAtMs = Date.now();
     try {
       const raw = await pushService.getToken();
+      if (seq !== this.tokenSeq) return this.diagnosticsSnapshot();
       const next = typeof raw === 'string' ? raw.trim() : '';
       if (!next) {
         if (!this.token && !this.registered) {
@@ -234,6 +240,7 @@ export class NativePushKit {
           this.status = this.registered ? 'registered' : 'token_ready';
         }
       } else if (next !== this.token) {
+        this.tokenSeq++;
         const wasRegistered = this.registered;
         this.token = next;
         this.registered = false;
@@ -247,6 +254,7 @@ export class NativePushKit {
         this.status = this.registered ? 'registered' : 'token_ready';
       }
     } catch (_) {
+      if (seq !== this.tokenSeq) return this.diagnosticsSnapshot();
       if (!this.token && !this.registered) {
         this.token = '';
         this.registered = false;
@@ -284,17 +292,21 @@ export class NativePushKit {
     return this.applyToken(this.token);
   }
 
-  private async applyToken(token: string): Promise<boolean> {
+  private async applyToken(token: string, expectedSeq?: number): Promise<boolean> {
+    const seq = expectedSeq !== undefined ? expectedSeq : ++this.tokenSeq;
+    if (seq !== this.tokenSeq) return false;
     this.token = token;
     this.status = 'token_ready';
     let registered = false;
-    if (this.callbacks?.registerToken) {
+    const registerFn = this.callbacks?.registerToken;
+    if (registerFn) {
       try {
-        registered = (await this.callbacks.registerToken(token)) === true;
+        registered = (await registerFn(token)) === true;
       } catch (_) {
         registered = false;
       }
     }
+    if (seq !== this.tokenSeq) return false;
     this.registered = registered;
     this.status = registered ? 'registered' : 'token_ready';
     try {
@@ -304,6 +316,7 @@ export class NativePushKit {
   }
 
   private setUnavailable(): void {
+    this.tokenSeq++;
     this.token = '';
     this.registered = false;
     this.status = 'unavailable';
@@ -367,6 +380,7 @@ export class NativePushKit {
   }
 
   shutdown(): void {
+    this.tokenSeq++;
     this.initialized = false;
     this.dedupeCache.clear();
     if (this.tokenListener) {

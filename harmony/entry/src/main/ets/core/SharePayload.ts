@@ -32,10 +32,41 @@ function cleanText(raw: string, maxChars: number): string {
   return chars.length > maxChars ? chars.slice(0, maxChars).join('') : stripped;
 }
 
+function isValidTcpPort(port: string): boolean {
+  if (!/^\d{1,5}$/.test(port)) return false;
+  const num = Number(port);
+  return Number.isInteger(num) && num >= 1 && num <= 65535;
+}
+
+function isValidHttpAuthority(authority: string): boolean {
+  if (!authority || authority.includes('@') || authority.includes('\\')) return false;
+  if (authority.startsWith('[')) {
+    const close = authority.indexOf(']');
+    if (close <= 1) return false;
+    const inner = authority.slice(1, close);
+    if (!inner.includes(':') || !/^[0-9a-fA-F:.]+$/.test(inner)) return false;
+    const tail = authority.slice(close + 1);
+    if (tail && (!tail.startsWith(':') || !isValidTcpPort(tail.slice(1)))) return false;
+    return true;
+  }
+  if (authority.includes('[') || authority.includes(']')) return false;
+  const colonIdx = authority.indexOf(':');
+  let host = authority;
+  if (colonIdx >= 0) {
+    if (authority.indexOf(':', colonIdx + 1) >= 0) return false;
+    if (!isValidTcpPort(authority.slice(colonIdx + 1))) return false;
+    host = authority.slice(0, colonIdx);
+  }
+  return !!host && !host.startsWith('.') && !host.endsWith('.') && !host.includes('..') &&
+    /^[a-zA-Z0-9.-]+$/.test(host);
+}
+
 function cleanHttpUrl(raw: string): string {
   const trimmed = (raw || '').trim();
-  if (!trimmed || trimmed.length > MAX_URL || /[\u0000-\u001f\u007f\s]/.test(trimmed)) return '';
-  return /^https?:\/\/[^/?#]+/i.test(trimmed) ? trimmed : '';
+  if (!trimmed || trimmed.length > MAX_URL || /[\u0000-\u001f\u007f\s\\]/.test(trimmed)) return '';
+  const match = /^https?:\/\/([^/?#]+)/i.exec(trimmed);
+  if (!match || !isValidHttpAuthority(match[1])) return '';
+  return trimmed;
 }
 
 function isUrlText(value: string): boolean {

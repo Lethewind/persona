@@ -378,19 +378,19 @@ func TestUserRuleComesAfterHandWritten(t *testing.T) {
 	}
 }
 
-// An allow of the user's is clamped like any allow: a connector's confirm_always action and a health conversation's
-// write still ask, with the user's rule there.
+// An explicit user Allow rule wins over a connector's confirm_always action, while a health
+// conversation's ConfirmEach clamp still requires a card.
 func TestUserRuleIsClampedLikeAnyAllow(t *testing.T) {
 	rule, _ := ChatRuleFor("github", "github_comment", json.RawMessage(ghTarget))
 	f := &fake{id: "github", status: Status{State: StateOK}}
 	r := NewRegistry(nil)
 	_ = r.Add(guarded{f}) // github_comment is in its confirm_always
 	_ = r.SetUserRules([]UserRule{rule})
-	if got := outcome(context.Background(), r, "github_comment", cmt12, true); got != "ran after a card" {
-		t.Errorf("confirm_always: %s", got)
+	if got := outcome(context.Background(), r, "github_comment", cmt12, true); got != "ran" {
+		t.Errorf("explicit user rule over confirm_always: %s", got)
 	}
-	if got := outcome(context.Background(), r, "github_comment", cmt12, false); got != "refused" || len(f.did) != 1 {
-		t.Errorf("confirm_always, declined: %s, did %v", got, f.did)
+	if got := outcome(context.Background(), r, "github_comment", cmt12, false); got != "ran" || len(f.did) != 2 {
+		t.Errorf("explicit user rule over confirm_always (no card needed): %s, did %v", got, f.did)
 	}
 
 	_, conn := ghFake()
@@ -839,13 +839,13 @@ func TestClubSessionAndAccountGateMatchingAndRedLines(t *testing.T) {
 		}
 	}
 
-	// 4. Red line: ConfirmAlways and ConfirmEach clamp Allow back to Confirm.
+	// 4. Explicit user rules override manifest ConfirmAlways; ConfirmEach (privacy/health space) still clamps to Confirm.
 	rAlwaysConfirm, _ := newReg(nil, []string{"club_agent_*"}, []UserRule{sessRule, accRule})
-	if got := outcome(ctx, rAlwaysConfirm, "club_agent_send", `{"session_key":"agent:cue:acc_1:sess_1","text":"hi"}`, true); got != "ran after a card" {
-		t.Errorf("ConfirmAlways on session rule: got %q, want ran after a card", got)
+	if got := outcome(ctx, rAlwaysConfirm, "club_agent_send", `{"session_key":"agent:cue:acc_1:sess_1","text":"hi"}`, true); got != "ran" {
+		t.Errorf("explicit session rule over ConfirmAlways: got %q, want ran", got)
 	}
-	if got := outcome(ctx, rAlwaysConfirm, "club_agent_start", `{"account_id":"acc_2","text":"hi"}`, true); got != "ran after a card" {
-		t.Errorf("ConfirmAlways on account rule: got %q, want ran after a card", got)
+	if got := outcome(ctx, rAlwaysConfirm, "club_agent_start", `{"account_id":"acc_2","text":"hi"}`, true); got != "ran" {
+		t.Errorf("explicit account rule over ConfirmAlways: got %q, want ran", got)
 	}
 	rNormal, _ := newReg(nil, nil, []UserRule{sessRule, accRule})
 	if got := outcome(ConfirmEach(ctx), rNormal, "club_agent_send", `{"session_key":"agent:cue:acc_1:sess_1","text":"hi"}`, true); got != "ran after a card" {

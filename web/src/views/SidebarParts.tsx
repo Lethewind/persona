@@ -334,7 +334,8 @@ export function useGroupFoldItem({ groups, onAction, block, flat }: { groups: Re
 
 export type RegFn = (k: string) => (el: HTMLElement | null) => void;
 /** An agent row's key in the sidebar (highlight, active): sidebarActiveKey's for a session. */
-export const rowKey = (s: Pick<Session, "machine_id" | "session_id">) => `s:${agentKey(s)}`;
+export const rowKey = (s: Pick<Session, "machine_id" | "session_id" | "assistant" | "listed_in_agents">) =>
+  s.assistant && s.listed_in_agents ? `j:${s.session_id}` : `s:${agentKey(s)}`;
 /** Whether the open row (`activeKey`) is one of these agents': its group opens for it (useFolded). */
 export const holdsRow = (sessions: readonly Session[], activeKey: string) => sessions.some((s) => rowKey(s) === activeKey);
 /** A row's click: goes to `to`, unless `open` opened what the row stands for itself (true). */

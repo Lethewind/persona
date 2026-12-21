@@ -64,15 +64,16 @@ func TestReadonlyDecisionPowerShellCopyAndCrossBatchStop(t *testing.T) {
 		}
 	}
 
-	// Next assistant message retrying PowerShell stops the turn and sends one supervisor alert.
+	// Next assistant message retrying PowerShell does NOT kill the turn (Continue stays nil)
+	// while still sending one advisory supervisor alert.
 	writeTranscript(
 		`{"type":"assistant","message":{"id":"msg-1","content":[{"type":"tool_use","id":"u1"},{"type":"tool_use","id":"u2"}]}}`,
 		`{"type":"assistant","message":{"id":"msg-2","content":[{"type":"tool_use","id":"u3"}]}}`,
 	)
 	in := hookwire.Input{SessionID: "sess-1", ToolName: "PowerShell", ToolUseID: "u3", TranscriptPath: transcript}
 	reply, blocked := turns.ReadonlyDecision(context.Background(), in, verdict, report)
-	if !blocked || reply == nil || reply.Continue == nil || *reply.Continue {
-		t.Fatalf("expected cross-batch stop, got %+v", reply)
+	if !blocked || reply == nil || reply.Continue != nil {
+		t.Fatalf("expected non-killing denial on cross-batch retry, got %+v", reply)
 	}
 	select {
 	case raw := <-reported:

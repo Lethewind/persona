@@ -512,7 +512,7 @@ func (e *edge) switchTo(r switchReq) error {
 
 // unconfirmed restores the preceding build unless the serving candidate has committed.
 func (e *edge) unconfirmed() error {
-	build := e.confirmBuild
+	build, gen := e.confirmBuild, e.confirmHandoverGen
 	e.clearConfirm()
 	if e.ctx.Err() != nil || e.o.RestoreUpdate == nil {
 		return nil
@@ -531,8 +531,6 @@ func (e *edge) unconfirmed() error {
 	}
 	e.o.Logf("hub edge: the update to build %d was not confirmed within %s: going back", build, e.o.ConfirmWait)
 	e.retry, e.retryBinary, e.failures = nil, "", 0
-	gen := e.confirmHandoverGen
-	e.confirmHandoverGen = 0
 	e.setRollbackWithHandover(binary, e.previousBuild, gen)
 	return e.restart(binary)
 }

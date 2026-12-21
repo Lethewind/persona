@@ -505,6 +505,7 @@ type WebShellsResponse struct {
 // own (GET /api/v1/ops/{id}).
 type APIPrefix struct {
 	Prefix   string       `json:"prefix"`
+	Routes   []string     `json:"routes,omitempty"`
 	Receipts []APIReceipt `json:"receipts,omitempty"`
 	// Events are the types its api.broadcast sends the apps: the hub passes on a manager's message of such a type
 	// (besides the managers' own types) only from the manager whose extension declares it.

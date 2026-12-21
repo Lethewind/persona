@@ -18,20 +18,20 @@ func todoCard(tool, input string) proto.Interaction {
 		Summary: "Delete \"Water the plants\"?", ToolInput: json.RawMessage(input), DecisionClass: proto.DecisionDirection}
 }
 
-type todoState struct{ private, active bool }
+type todoState struct{ private, active, externalRun bool }
 
 func guardOf(m map[string]todoState) TodoGuard {
-	return func(id string) (bool, bool) {
+	return func(id string) (bool, bool, bool) {
 		s, ok := m[id]
 		if !ok {
-			return true, true // a to-do that is gone, as the root's guard answers it
+			return true, true, true // a to-do that is gone, as the root's guard answers it
 		}
-		return s.private, s.active
+		return s.private, s.active, s.externalRun
 	}
 }
 
 func TestEvaluateTodoManageMatrix(t *testing.T) {
-	plain := guardOf(map[string]todoState{"t1": {}, "t2": {}, "live": {active: true}, "health": {private: true}})
+	plain := guardOf(map[string]todoState{"t1": {}, "t2": {}, "live": {active: true}, "extRun": {externalRun: true}, "health": {private: true}})
 	noBoundary := func() bool { return false }
 	trusted := map[string]TrustDecision{
 		"main":     EvaluateCaller(NewCallerContext(settings.OrchestrationAutonomous, "srv", "main-1").WithRoles(true, false, false, false)),
@@ -78,6 +78,8 @@ func TestEvaluateTodoManageMatrix(t *testing.T) {
 		reason string
 	}{
 		{"delete_live_agent", todoCard("todo_delete", `{"ids":["t1","live"]}`), "", noBoundary, plain, "todo_active_work_protected"},
+		{"delete_running_external_run", todoCard("todo_delete", `{"id":"extRun"}`), "extRun", noBoundary, plain, "todo_active_work_protected"},
+		{"complete_running_external_run", todoCard("todo_complete", `{"id":"extRun"}`), "extRun", noBoundary, plain, "todo_active_work_protected"},
 		{"complete_unknown_todo", todoCard("todo_complete", `{"id":"gone"}`), "gone", noBoundary, plain, "privacy_space_outbound_protected"},
 		{"delete_private_space_todo", todoCard("todo_delete", `{"id":"health"}`), "", noBoundary, plain, "privacy_space_outbound_protected"},
 		{"reopen_private_space_todo", todoCard("todo_reopen", `{"id":"health"}`), "health", noBoundary, plain, "privacy_space_outbound_protected"},
@@ -95,8 +97,7 @@ func TestEvaluateTodoManageMatrix(t *testing.T) {
 			return ix
 		}(), "", noBoundary, plain, "physical_secret_or_form"},
 		{"auth_link", func() proto.Interaction {
-			ix := todoCard("todo_complete", `{"id":"t1"}`)
-			ix.Summary = "Sign in at https://example.com/oauth/authorize first"
+			ix := todoCard("todo_complete", `{"id":"t1","auth_challenge":true}`)
 			return ix
 		}(), "t1", noBoundary, plain, "login_or_auth_link_protected"},
 		{"not_permission", func() proto.Interaction {
@@ -194,6 +195,7 @@ func TestTodoCompleteActiveWorkAutonomousAllowedAndRedlinesPreserved(t *testing.
 	ctx := context.Background()
 	plain := guardOf(map[string]todoState{
 		"live":        {active: true},
+		"extRun":      {externalRun: true},
 		"privateLive": {private: true, active: true},
 	})
 	noBoundary := func() bool { return false }
@@ -204,7 +206,7 @@ func TestTodoCompleteActiveWorkAutonomousAllowedAndRedlinesPreserved(t *testing.
 	guidedTrust := EvaluateCallerTrust(NewCallerContext(settings.OrchestrationGuided, "srv", "main-1").WithRoles(true, false, false, false))
 	guestCaller := EvaluateCaller(NewCallerContext(settings.OrchestrationAutonomous, "srv", "guest-1").WithGuest(true).WithRoles(true, false, false, false))
 
-	// Autonomous trusted callers may complete a to-do with active work (100% reversible via todo_reopen).
+	// Autonomous trusted callers may complete a to-do with live Agents (reversible via todo_reopen).
 	for name, caller := range map[string]TrustDecision{"main": trustedMain, "owner": trustedOwner} {
 		g := EvaluateTodoManage(caller, todoCard("todo_complete", `{"id":"live"}`), "live", noBoundary, plain)
 		if !g.Allowed() || g.ActionKind() != assistantwire.AutonomousActionTodoManage || g.Target() != "live" || g.Reason() != "autonomous_todo_complete" {
@@ -212,49 +214,40 @@ func TestTodoCompleteActiveWorkAutonomousAllowedAndRedlinesPreserved(t *testing.
 		}
 	}
 
-	// ExecuteTodoManage records autonomous_audit_v1 with before/after before running cardless.
+	// ExecuteTodoManage audits before running cardless and fails closed if audit fails.
 	st := newMemSettingStore()
 	eng := NewEngine().WithClock(func() time.Time { return time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC) })
 	if !ExecuteTodoManage(ctx, eng, st, trustedMain, todoCard("todo_complete", `{"id":"live"}`), "live", noBoundary, plain) {
 		t.Fatal("ExecuteTodoManage did not allow autonomous active todo_complete")
 	}
-	list, err := eng.List(ctx, st, NewListFilter(1).WithActionKind(assistantwire.AutonomousActionTodoManage))
-	if err != nil || len(list.Entries) != 1 {
-		t.Fatalf("audit list = %+v err=%v", list, err)
-	}
-	e := list.Entries[0]
-	if e.ToolName != "todo_complete" || e.Target != "live" || e.BeforeSummary != "pending_card" ||
-		e.AfterSummary != "executed_cardless (reversible with todo_reopen)" || e.Tier != settings.OrchestrationAutonomous {
-		t.Fatalf("unexpected audit entry: %+v", e)
+	if list, err := eng.List(ctx, st, NewListFilter(1).WithActionKind(assistantwire.AutonomousActionTodoManage)); err != nil || len(list.Entries) != 1 || list.Entries[0].ToolName != "todo_complete" {
+		t.Fatalf("unexpected audit list: %+v err=%v", list, err)
 	}
 	if ExecuteTodoManage(ctx, eng, failingStore{}, trustedMain, todoCard("todo_complete", `{"id":"live"}`), "live", noBoundary, plain) {
-		t.Fatal("audit-first guarantee broken: failing store still executed cardless")
+		t.Fatal("audit-first guarantee broken")
 	}
 
-	// Redlines MUST remain denied.
-	if g := EvaluateTodoManage(trustedMain, todoCard("todo_delete", `{"id":"live"}`), "live", noBoundary, plain); g.Allowed() || g.Reason() != "todo_active_work_protected" {
-		t.Fatalf("todo_delete active work: allowed=%v reason=%q, want todo_active_work_protected", g.Allowed(), g.Reason())
-	}
-	if !guidedTrust.CanAudit() || guidedTrust.Allowed() {
-		t.Fatalf("expected guidedTrust.CanAudit()=true and Allowed()=false, got %+v", guidedTrust)
-	}
-	for name, caller := range map[string]TrustDecision{"guided_eval": guidedEval, "guided_trust": guidedTrust, "guest": guestCaller} {
-		if g := EvaluateTodoManage(caller, todoCard("todo_complete", `{"id":"live"}`), "live", noBoundary, plain); g.Allowed() {
-			t.Fatalf("%s unexpectedly allowed cardless todo_complete: %+v", name, g)
+	// Redlines: running ExternalRun, active todo_delete, non-autonomous/guest, privacy space, secret card.
+	for _, tc := range []struct {
+		name   string
+		caller TrustDecision
+		ix     proto.Interaction
+		id     string
+		priv   func() bool
+		reason string
+	}{
+		{"complete_external_run", trustedMain, todoCard("todo_complete", `{"id":"extRun"}`), "extRun", noBoundary, "todo_active_work_protected"},
+		{"delete_live_agent", trustedMain, todoCard("todo_delete", `{"id":"live"}`), "live", noBoundary, "todo_active_work_protected"},
+		{"guided_eval", guidedEval, todoCard("todo_complete", `{"id":"live"}`), "live", noBoundary, "policy_not_autonomous"},
+		{"guided_trust", guidedTrust, todoCard("todo_complete", `{"id":"live"}`), "live", noBoundary, "trusted_main"},
+		{"guest", guestCaller, todoCard("todo_complete", `{"id":"live"}`), "live", noBoundary, "guest_session"},
+		{"private_todo", trustedMain, todoCard("todo_complete", `{"id":"privateLive"}`), "privateLive", noBoundary, "privacy_space_outbound_protected"},
+		{"privacy_outbound", trustedMain, todoCard("todo_complete", `{"id":"live"}`), "live", func() bool { return true }, "privacy_space_outbound_protected"},
+		{"secret_card", trustedMain, func() proto.Interaction { ix := todoCard("todo_complete", `{"id":"live"}`); ix.Secret = true; return ix }(), "live", noBoundary, "physical_secret_or_form"},
+		{"unresolved", trustedMain, todoCard("todo_complete", `{}`), "", noBoundary, "unresolved_todo_target"},
+	} {
+		if g := EvaluateTodoManage(tc.caller, tc.ix, tc.id, tc.priv, plain); g.Allowed() || g.Reason() != tc.reason {
+			t.Fatalf("%s: allowed=%v reason=%q, want %q", tc.name, g.Allowed(), g.Reason(), tc.reason)
 		}
-	}
-	if g := EvaluateTodoManage(trustedMain, todoCard("todo_complete", `{"id":"privateLive"}`), "privateLive", noBoundary, plain); g.Allowed() || g.Reason() != "privacy_space_outbound_protected" {
-		t.Fatalf("private active todo_complete: allowed=%v reason=%q, want privacy_space_outbound_protected", g.Allowed(), g.Reason())
-	}
-	if g := EvaluateTodoManage(trustedMain, todoCard("todo_complete", `{"id":"live"}`), "live", func() bool { return true }, plain); g.Allowed() || g.Reason() != "privacy_space_outbound_protected" {
-		t.Fatalf("privacy space outbound todo_complete: allowed=%v reason=%q, want privacy_space_outbound_protected", g.Allowed(), g.Reason())
-	}
-	secretIx := todoCard("todo_complete", `{"id":"live"}`)
-	secretIx.Secret = true
-	if g := EvaluateTodoManage(trustedMain, secretIx, "live", noBoundary, plain); g.Allowed() || g.Reason() != "physical_secret_or_form" {
-		t.Fatalf("secret todo_complete: allowed=%v reason=%q, want physical_secret_or_form", g.Allowed(), g.Reason())
-	}
-	if g := EvaluateTodoManage(trustedMain, todoCard("todo_complete", `{}`), "", noBoundary, plain); g.Allowed() || g.Reason() != "unresolved_todo_target" {
-		t.Fatalf("unresolved target todo_complete: allowed=%v reason=%q, want unresolved_todo_target", g.Allowed(), g.Reason())
 	}
 }

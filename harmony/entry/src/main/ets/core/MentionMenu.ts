@@ -503,12 +503,12 @@ export function buildWorkspaceMentionContext(
 ): MentionContextPayload {
   const title = mentionWorkspaceTitle(workspace);
   const lines: string[] = [
-    labels.workspaceTitle.replace('{title}', title),
-    labels.workspaceMachine.replace('{machine}', machineName),
-    labels.quoteCwd.replace('{cwd}', workspace.cwd),
+    labels.workspaceTitle.replace('{title}', () => title),
+    labels.workspaceMachine.replace('{machine}', () => machineName),
+    labels.quoteCwd.replace('{cwd}', () => workspace.cwd),
   ];
   if (workspace.branch) {
-    lines.push(labels.workspaceBranch.replace('{branch}', workspace.branch));
+    lines.push(labels.workspaceBranch.replace('{branch}', () => workspace.branch));
   }
   const payload: MentionContextPayload = workspace.branch
     ? {
@@ -538,18 +538,20 @@ export function buildSessionMentionContext(
   const title = mentionSessionTitle(session, labels.untitled);
   const agent = mentionAgentLabel(session);
   const lines: string[] = [
-    labels.quoteSession.replace('{title}', title).replace('{agent}', agent),
-    labels.quoteCwd.replace('{cwd}', session.cwd),
+    labels.quoteSession.replace(/\{title\}|\{agent\}/g, (token: string): string =>
+      token === '{title}' ? title : agent
+    ),
+    labels.quoteCwd.replace('{cwd}', () => session.cwd),
   ];
   const last = session.lastText.trim();
   if (last) {
     const clipped = Array.from(last).slice(0, 600).join('');
-    lines.push(labels.quoteLast.replace('{text}', clipped));
+    lines.push(labels.quoteLast.replace('{text}', () => clipped));
   }
   return {
     kind: 'context',
     title,
-    url: 'persona://session/' + session.machineId + '/' + session.sessionId,
+    url: 'persona://session/' + encodeURIComponent(session.machineId) + '/' + encodeURIComponent(session.sessionId),
     text: lines.join('\n'),
   };
 }
@@ -567,7 +569,9 @@ export function buildDirectionMentionContext(direction: MentionDirectionItem, la
 }
 
 function normPath(value: string): string {
-  return value.replace(/\/+$/, '');
+  if (!value) return '';
+  const stripped = value.replace(/\/+$/, '');
+  return stripped || '/';
 }
 
 /** Checks whether `existing` draft contexts already contain `candidate` to avoid duplicate attachments. */

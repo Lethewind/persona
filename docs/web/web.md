@@ -3472,6 +3472,15 @@ when a hello no longer says it. The first screen and the early catalogs carry no
   credentials; the server forwards it. The page has a placeholder DSN only: the backend's address and key stay on the
   server. The SDK's `tunnel` is that same URL, so it never traces or breadcrumbs its own posts. A `429` and its
   `Retry-After` back it off; `{"enabled": false}` stops it.
+- **Spans in batches** (#38015): the SDK streams spans (`traceLifecycle: "stream"`, its default), and left as it is
+  sends a trace's spans 500 ms after each segment ends. A request the page makes outside a page load or a navigation is
+  a segment of its own, so busy minutes ran into the server's 120 envelopes per device. `spanStreaming()`
+  (`spanStreamingIntegration({ flushOnSegmentEnd: false })`) sends each trace's spans every 5 s instead, or at 1,000
+  spans or 5 MB. The SDK still sends what it holds when the page is hidden: its client flushes on `visibilitychange`,
+  and `browserTracingIntegration` on `pagehide`. Measured on the mock hub over two runs each of the same six-minute drive
+  (clicks every 3 s, then idle, then leaving the page): span envelopes while in use went from 40.0 to 19.6 a minute, and
+  all envelopes from 49.6 to 29.1. The spans were the same, 837 against 835 and 837. The spans of the last click before
+  leaving arrived either way, the last envelope 9 ms after leaving.
 - **Profiling permission**: while the hub itself has `PERSONA_SENTRY_DSN` in its environment, it sends the app shell
   with `Document-Policy: js-profiling` (`server/internal/hub/web.go`), without which a Chromium page cannot start the
   JS Self-Profiling API the SDK's profiling uses. Measured in headless Chromium on the mock data: the first contentful

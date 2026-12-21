@@ -107,13 +107,20 @@ struct AttachedDocumentCard: View {
 
 /// A video sent with a message: name, size and length; a tap plays it in the system's player — this phone's copy
 /// when there is one (`AttachedVideos`), else downloaded from the machine first (the card shows how far; a second
-/// tap stops it).
+/// tap stops it). A download stopped or cut off keeps its bytes, and the card says how far it got: the next tap goes
+/// on from there (#37542).
 struct AttachedVideoCard: View {
     @Environment(AppModel.self) private var model
     var file: AttachedFile
     var machine: MachineRef?
     @State private var received: Int64?
+    /// The size the hub gave for the download, else the one the message carries.
+    @State private var expected: Int64?
+    /// Bytes an unfinished download kept, nil when none.
+    @State private var kept: Int64?
     @State private var task: Task<Void, Never>?
+    /// The tap whose download `task` is: an older one ending does not clear a newer one.
+    @State private var run = 0
 
     var body: some View {
         Button(action: tap) {
@@ -131,6 +138,7 @@ struct AttachedVideoCard: View {
                     Text(file.name).font(Theme.Font.secondaryMedium).foregroundStyle(Color.primary)
                         .lineLimit(1).truncationMode(.middle)
                     Text(status).font(Theme.Font.label.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                        .contentTransition(.numericText()) // the percent rolls as bytes come, not a cross-fade ten times a second
                 }
                 Spacer(minLength: 0)
             }
@@ -143,21 +151,40 @@ struct AttachedVideoCard: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Video \(file.name)")
         .accessibilityValue(status)
-        .accessibilityHint(received == nil ? String(localized: "Play") : String(localized: "Stop download"))
+        .accessibilityHint(received != nil ? String(localized: "Stop download")
+            : kept != nil ? String(localized: "Resume download") : String(localized: "Play"))
         .accessibilityIdentifier("video-card")
+        .task(id: file.path) { await lookForKept() }
         .onDisappear { task?.cancel() }
     }
 
+    private static let route = "file/download"
+    private var query: [String: String] { ["path": file.path, "cwd": ""] }
+
     private var status: String {
-        guard let received else { return file.detail }
-        let total = max(file.size, 1)
-        return String(localized: "Downloading \(Int(Double(min(received, total)) / Double(total) * 100))%")
+        let total = expected ?? file.size
+        if let received {
+            guard total > 0 else { return String(localized: "Downloading \(received.storageText)") }
+            let left = max(total - received, 0)
+            return String(localized: "Downloading \(Self.percent(received, of: total))% · \(left.storageText) left")
+        }
+        if let kept, total > 0 { return String(localized: "\(Self.percent(kept, of: total))% downloaded · Tap to resume") }
+        return file.detail
+    }
+
+    private static func percent(_ part: Int64, of total: Int64) -> Int { Int(Double(min(part, total)) / Double(total) * 100) }
+
+    /// What an earlier download of this video kept (read off the main actor).
+    private func lookForKept() async {
+        guard received == nil, let machine, let api = model.api(machine.group) else { return }
+        kept = await api.keptDownload("/api/v1/machines/\(machine.id)/\(Self.route)", query: query)?.received
     }
 
     private func tap() {
-        if let task { // downloading: stop
+        if let task { // downloading: stop, keeping what came (the card says how far it got)
             task.cancel()
             self.task = nil
+            kept = received.flatMap { $0 > 0 ? $0 : nil }
             received = nil
             return
         }
@@ -167,20 +194,29 @@ struct AttachedVideoCard: View {
             model.toast = Toast(String(localized: "Not connected to the hub [App Model 93d955]"), style: .error)
             return
         }
-        received = 0
+        received = kept ?? 0
+        run += 1
+        let mine = run
         let file = file
+        let route = "/api/v1/machines/\(machine.id)/\(Self.route)"
+        let query = query
         task = Task {
+            // The half minute or so iOS gives an app leaving the screen, for the download to go on in.
+            let lease = BackgroundTaskLease.begin(named: "video-download")
             let dir = FileManager.default.temporaryDirectory.appending(path: "attached-video-" + UUID().uuidString)
             defer {
                 try? FileManager.default.removeItem(at: dir)
-                task = nil
-                received = nil
+                lease.end()
             }
             do {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 let dest = dir.appending(path: (file.path as NSString).lastPathComponent)
-                try await api.download("/api/v1/machines/\(machine.id)/file/download", query: ["path": file.path, "cwd": ""], to: dest) { got, _ in
-                    Task { @MainActor in if received != nil { received = got } }
+                try await api.download(route, query: query, to: dest) { got, total in
+                    Task { @MainActor in
+                        guard run == mine, received != nil else { return }
+                        received = got
+                        if total > 0 { expected = total }
+                    }
                 }
                 try Task.checkCancellation()
                 guard try await AVURLAsset(url: dest).load(.isPlayable) else {
@@ -191,6 +227,11 @@ struct AttachedVideoCard: View {
             } catch {
                 if !error.isCancellation, let shown = error.shown { model.toast = Toast(String(localized: "Can't play “\(file.name)”: \(shown)"), style: .error) }
             }
+            let left = await api.keptDownload(route, query: query)?.received
+            guard run == mine else { return }
+            kept = left
+            task = nil
+            received = nil
         }
     }
 

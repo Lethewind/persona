@@ -292,6 +292,49 @@ test('CronSchedule enforces strict 5-field server rules, rejects forbidden synta
   assert.equal('tz' in payload, false, 'MUST NEVER emit tz');
 });
 
+test('CronSchedule matches server cronrule 7-7 Sunday range and DST wall-clock next-run semantics', () => {
+  // Server sundaySeven() accepts 7-7 as Sunday (0) while rejecting stepped 7-7/2
+  assert.equal(validateCronExpression('0 9 * * 7-7').valid, true);
+  assert.equal(validateCronExpression('0 9 * * 7-7/2').valid, false);
+
+  const prevTz = process.env.TZ;
+  process.env.TZ = 'America/New_York';
+  try {
+    // Verify host ICU/V8 applied America/New_York dynamically
+    assert.equal(new Date(Date.UTC(2025, 0, 15, 12, 0)).getTimezoneOffset(), 300);
+    assert.equal(new Date(Date.UTC(2025, 6, 15, 12, 0)).getTimezoneOffset(), 240);
+
+    // Fall-back DST (2025-11-02): 59 1 * * * must fire once at first pass (01:59 EDT = 05:59Z), never twice
+    assert.deepEqual(
+      computeLocalNextRuns('59 1 * * *', 2, Date.parse('2025-11-02T04:50:00Z')),
+      ['2025-11-02T05:59:00.000Z', '2025-11-03T06:59:00.000Z']
+    );
+    // Starting inside second pass (01:05 EST = 06:05Z) must not re-fire 01:30 that already ran in EDT
+    assert.deepEqual(
+      computeLocalNextRuns('30 1 * * *', 1, Date.parse('2025-11-02T06:05:00Z')),
+      ['2025-11-03T06:30:00.000Z']
+    );
+
+    // Spring-forward DST (2025-03-09): skipped 02:30 shifts forward by the 1h gap to 03:30 EDT (07:30Z)
+    assert.deepEqual(
+      computeLocalNextRuns('30 2 * * *', 2, Date.parse('2025-03-09T06:00:00Z')),
+      ['2025-03-09T07:30:00.000Z', '2025-03-10T06:30:00.000Z']
+    );
+    // When both skipped 02:30 and 03:30 are scheduled, 03:30 EDT runs at most once
+    assert.deepEqual(
+      computeLocalNextRuns('30 2,3 * * *', 2, Date.parse('2025-03-09T06:00:00Z')),
+      ['2025-03-09T07:30:00.000Z', '2025-03-10T06:30:00.000Z']
+    );
+  } finally {
+    if (prevTz === undefined) delete process.env.TZ;
+    else process.env.TZ = prevTz;
+  }
+
+  // Non-finite count must not loop unboundedly
+  assert.deepEqual(computeLocalNextRuns('0 9 * * *', Number.NaN, Date.UTC(2026, 0, 1)), []);
+  assert.deepEqual(computeLocalNextRuns('0 9 * * *', Number.POSITIVE_INFINITY, Date.UTC(2026, 0, 1)), []);
+});
+
 // ============================================================================
 // 2. Task Workspace v2 Kanban Board & Directions UI
 // ============================================================================

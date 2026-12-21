@@ -1668,6 +1668,9 @@ func (d *DB) autoLinkTodoAgent(ctx context.Context, todoID, machineID, sessionID
 			return alreadyLinked // Roll back any releases if an unexpected target appeared.
 		}
 		inserted = true
+		if err := checkDispatchLink(ctx, tx, todoID, machineID, sessionID); err != nil {
+			return err
+		}
 		return d.linkTodoRunTx(ctx, tx, todoID, startError, linkedAt, run, source == "assistant_start")
 	})
 	if errors.Is(err, alreadyLinked) {
@@ -1778,6 +1781,9 @@ func (d *DB) linkTodoAgentWithSource(ctx context.Context, todoID, machineID, ses
 			return err
 		}
 
+		if err := checkDispatchLink(ctx, tx, todoID, machineID, sessionID); err != nil {
+			return err
+		}
 		return d.linkTodoRunTx(ctx, tx, todoID, startError, linkedAt, expected, false)
 	})
 	if err != nil {

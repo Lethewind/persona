@@ -1055,11 +1055,11 @@ func todoCompleteCrossSession(t Todo, self string) bool {
 }
 
 // todoManageGuard is autonomy.TodoGuard over the to-dos now: a to-do todoPolicyBlocked keeps behind the owner is private,
-// one with a live Agent or an active external run is active, and one that is gone is both.
+// one with a live Agent is active, one with an active external run sets externalRun, and one that is gone sets all three.
 func (s *Service) todoManageGuard(ctx context.Context, hintMachine string) autonomy.TodoGuard {
-	return func(id string) (bool, bool) {
+	return func(id string) (bool, bool, bool) {
 		t, ok := s.todoNow(id)
-		return !ok || s.todoPolicyBlocked(ctx, hintMachine, t), !ok || externalRunActive(t.ExternalRun) || s.todoHasActiveAgents(ctx, t)
+		return !ok || s.todoPolicyBlocked(ctx, hintMachine, t), !ok || s.todoHasActiveAgents(ctx, t), !ok || externalRunActive(t.ExternalRun)
 	}
 }
 

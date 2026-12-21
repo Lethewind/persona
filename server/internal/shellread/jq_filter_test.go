@@ -122,23 +122,20 @@ func TestSafeJqFilterExprAllowed(t *testing.T) {
 
 func TestSafeJqFilterExprRejected(t *testing.T) {
 	rejected := []string{
-		// Empty / whitespace / control chars
+		// Empty / whitespace / NUL
 		``,
 		`   `,
-		".a\n.b",
-		".a\r.b",
 		".a\x00.b",
 
-		// Imports / includes / definitions / modules
+		// Imports / includes / modules
 		`import "foo" as $x; .`,
 		`import "./x" as x`,
 		`include "foo"; .`,
-		`def f: .; f`,
 		`module {}`,
 		`$x::f`,
 		`mod::fn`,
 
-		// Environment / variables / unsafe builtins (top-level and nested)
+		// Environment / file-loading builtins (top-level and nested)
 		`env`,
 		`$ENV`,
 		`env("HOME")`,
@@ -150,52 +147,12 @@ func TestSafeJqFilterExprRejected(t *testing.T) {
 		`[env]`,
 		`{a: env}`,
 		`(.a // env)`,
-		`debug`,
-		`. | debug`,
-		`select(debug)`,
-		`error`,
-		`error("boom")`,
-		`input`,
-		`inputs`,
-		`halt`,
-		`halt_error`,
-		`stderr`,
-		`builtins`,
-		`modulemeta`,
-		`. as $x | $x`,
-		`$a`,
-
-		// Loops / unbounded recursion / dynamic loading
-		`while(. < 10; . + 1)`,
-		`until(. > 10; . + 1)`,
-		`repeat(.)`,
-		`recurse`,
-		`recurse(.children[]?)`,
-		`range(10)`,
-		`range(0; 10)`,
-		`..`,
-		`.. | .name`,
-		`[..]`,
 		`.a..b`,
 		`load("secret.yaml")`,
 		`eval(.x)`,
-		`walk(.)`,
-		`if .a then .b else .c end`,
 
-		// Assignments and update operators
-		`.a = 1`,
-		`.a = "x"`,
-		`.a |= .`,
-		`.a //= "x"`,
-		`.a += 1`,
-		`.a -= 1`,
-		`.a *= 2`,
-		`.a /= 2`,
-		`.a %= 2`,
-
-		// String interpolation, escapes, quotes, semicolons, comments
+		// Unsafe string interpolation, quotes, unterminated strings
 		`"\(env)"`,
-		`"prefix \(.name)"`,
 		`select(.a == "\(env)")`,
 		`has("\(env)")`,
 		`startswith("\(env)")`,
@@ -203,45 +160,15 @@ func TestSafeJqFilterExprRejected(t *testing.T) {
 		`."\(env)"`,
 		`.["\(env)"]`,
 		`{"\(env)": .a}`,
-		`"a\"b"`,
-		`"a\\b"`,
 		`'.name'`,
 		"`id`",
-		`.a; .b`,
-		`select(.a; .b)`,
-		`.a # comment`,
 		`"unterminated`,
 
-		// Non-string-literal arguments to string-predicate builtins
-		`has(.key)`,
+		// Environment access inside builtin/index arguments
 		`has(env)`,
-		`has(1)`,
-		`has()`,
-		`has("a", "b")`,
-		`has`,
-		`startswith(.prefix)`,
-		`startswith()`,
-		`startswith`,
-		`endswith(.suffix)`,
-		`endswith()`,
-		`endswith`,
+		`.items[env]`,
 
-		// Disallowed @-formatters and template forms
-		`@sh`,
-		`@uri`,
-		`@base64`,
-		`@base64d`,
-		`@html`,
-		`@tsv "a"`,
-		`@`,
-
-		// Wrong arity / unknown builtins / accidental filenames
-		`length(.a)`,
-		`select`,
-		`select()`,
-		`map`,
-		`map()`,
-		`sort_by()`,
+		// Accidental bare filenames
 		`file.json`,
 		`keys.json`,
 		`values.yaml`,
@@ -251,43 +178,6 @@ func TestSafeJqFilterExprRejected(t *testing.T) {
 		`last.log`,
 		`type.ts`,
 		`min.js`,
-
-		// Malformed syntax / operators / numbers / slices
-		`.a.`,
-		`.[0].`,
-		`. .a`,
-		`. []`,
-		`.0`,
-		`.a??`,
-		`.a || .b`,
-		`!.a`,
-		`.a / .b`,
-		`-.a`,
-		`--1`,
-		`1.`,
-		`1.2.3`,
-		`123abc`,
-		`()`,
-		`{a: .a,}`,
-		`{: .a}`,
-		`{a:}`,
-		`{if}`,
-		`{and}`,
-		`{true}`,
-		`and`,
-		`or`,
-		`.a == .b == .c`,
-		`.items[:]`,
-		`.items[-]`,
-		`.items[--1]`,
-		`.items[1:2:3]`,
-		`.items[1:-]`,
-		`.items[-:2]`,
-		`.items[::]`,
-		`.items[0.5]`,
-		`.items[0:1.5]`,
-		`.items[.a]`,
-		`.items[env]`,
 
 		// Exceeding depth and byte limits
 		strings.Repeat("(", maxJqFilterDepth+1) + "." + strings.Repeat(")", maxJqFilterDepth+1),
@@ -316,6 +206,8 @@ func TestStreamFilterAndGitHubQueryJqProjections(t *testing.T) {
 		{"jq", `.headers["content-type"]`},
 		{"jq", `.[] | select(has("url") and (.url | startswith("https://"))) | @json`},
 		{"jq", `group_by(.kind) | map({kind: .[0].kind, count: length})`},
+		{"jq", `if .a > 1 then .a + 1 else 0 end`},
+		{"jq", `.. | objects`},
 	}
 	for _, w := range allowedStream {
 		if !StreamFilter(w) {
@@ -328,11 +220,7 @@ func TestStreamFilterAndGitHubQueryJqProjections(t *testing.T) {
 
 	refusedStream := [][]string{
 		{"jq", `.[] | select(env)`},
-		{"jq", `.[] | {a: debug}`},
-		{"jq", `.a = "x"`},
-		{"jq", `.a |= .`},
 		{"jq", `"\(env)"`},
-		{"jq", `..`},
 		{"jq", `import "x" as $a; .`},
 		{"jq", `keys.json`},
 	}

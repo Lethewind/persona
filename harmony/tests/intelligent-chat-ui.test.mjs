@@ -1192,6 +1192,42 @@ test('Phase 2: ViewExpr fmt performs single-pass substitution, caps fmt/concat a
   assert.equal(expr.evalExprNode({ $expr: ['eq', ['get', 'metaA'], ['get', 'metaDiff']] }, model).value, false);
 });
 
+test('ViewExpr mergeDataModelPatch preserves existing null fields, avoids aliasing in applySetAction, and guards percent overflow', () => {
+  const store = new expr.ViewDataModelStore({
+    selected: null,
+    count: 1,
+    filter: { tag: null, active: true },
+    nested: { label: 'orig' }
+  });
+
+  // Unrelated RFC 7396 merge patch must preserve root & nested null values instead of turning them into {}
+  assert.equal(store.applyMergePatch({ count: 2, filter: { active: false } }), true);
+  assert.equal(store.get('selected'), null);
+  assert.equal(store.get('count'), 2);
+  assert.deepEqual(store.get('filter'), { tag: null, active: false });
+  assert.equal(
+    expr.evalExprNode({ $expr: ['eq', ['get', 'selected'], null] }, store.snapshot()).value,
+    true
+  );
+
+  // Explicit null in patch still deletes the key per RFC 7396
+  assert.equal(store.applyMergePatch({ count: null }), true);
+  assert.equal(store.get('count'), undefined);
+
+  // Undefined property in merge patch must not throw in JSON.parse(JSON.stringify(undefined))
+  assert.deepEqual(expr.mergeDataModelPatch({ a: 1, b: null }, { c: undefined }), { a: 1, b: null });
+
+  // applySetAction clones non-null values rather than aliasing nested objects in model
+  assert.equal(store.applySetAction({ copy: { $expr: ['get', 'nested'] } }), true);
+  assert.deepEqual(store.get('copy'), { label: 'orig' });
+  assert.notEqual(store.get('copy'), store.get('nested'));
+
+  // percent scaling overflow returns "" instead of "Infinity%" (matching sdk/go/wire/expr.go)
+  const pctOverflow = expr.evalExprNode({ $expr: ['percent', 1e308, 1] }, {});
+  assert.equal(pctOverflow.ok, true);
+  assert.equal(pctOverflow.value, '');
+});
+
 test('Phase 3: McpAppsBridge sanitizes credentials inside tool-arg arrays, strips partial <script tags while streaming, and enforces availableDisplayModes', () => {
   const nonce = 'nonce-mcp-sec';
   const lightTheme = htmlCard.resolveHTMLCardThemeTokens(false);

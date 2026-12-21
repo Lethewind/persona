@@ -80,6 +80,9 @@ func globalSecondaryPageBuckets() []assistantwire.UIPlacementBucket {
 				web("core/schedules.remove-watch", pinned),
 				web("core/schedules.refresh-subscriptions", pinned),
 				web("core/schedules.filter-sources", pinned),
+				// The Automation settings row owning the task-outcomes switch is a new
+				// optional Core entry, hidden until the owner pins it in the layout editor.
+				web("core/schedules.usage-task-outcomes", hidden),
 			},
 		},
 		{

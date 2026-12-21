@@ -53,13 +53,26 @@ func (policy scope) evaluatePaths(raw json.RawMessage, cwd string, external Exte
 	if shellread.PersonadJSONRPCBypass(line) {
 		return Verdict{Code: "deny_command_unproven", Subject: "personad"}
 	}
-	segments, ok := shellread.CheckedPipeline(line, stdinStage, check)
+	var inputCheck func(string) bool
+	sawRelInputRedir := false
+	if policy.local() {
+		inputCheck = func(target string) bool {
+			if !filepath.IsAbs(target) {
+				sawRelInputRedir = true
+			}
+			return policy.readPath(target, cwd, false)
+		}
+	}
+	segments, ok := shellread.CheckedPipelineWithOptions(line, stdinStage, check, inputCheck, policy.local())
 	verdict := syntax
 	if ok {
 		// Node-local dispatch can propagate a validated literal `cd` through the
 		// ordered segments. Card/remote scopes (no local filesystem) keep the
 		// historical per-segment evaluation against the supplied cwd.
 		if policy.local() && containsCDSegment(segments) {
+			if sawRelInputRedir {
+				return Verdict{Code: "deny_cd_chain", Subject: "cd"}
+			}
 			if result, handled := policy.evaluateCDChain(segments, line, cwd, external); handled {
 				return result
 			}
@@ -332,8 +345,22 @@ func (policy scope) safeReadonlyGit(args []string, cwd string) bool {
 			i += 2
 			continue
 		}
+		if a == "-c" {
+			if i+1 >= len(args) || !safeReadonlyGitConfigFlag(args[i+1]) {
+				return false
+			}
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(a, "-c") && len(a) > 2 {
+			if !safeReadonlyGitConfigFlag(a[2:]) {
+				return false
+			}
+			i++
+			continue
+		}
 		if strings.HasPrefix(a, "-") {
-			// Reject -c, --config-env, --exec-path, --git-dir, --work-tree, --paginate, etc.
+			// Reject --config-env, --exec-path, --git-dir, --work-tree, --paginate, etc.
 			return false
 		}
 		break
@@ -398,7 +425,11 @@ func (policy scope) safeReadonlyGit(args []string, cwd string) bool {
 		return policy.safeReadonlyGitSubmodule(args[i+1:], curCwd)
 	case "count-objects":
 		return safeReadonlyGitCountObjects(args[i+1:])
-	case "show", "diff", "diff-tree", "diff-index", "diff-files", "range-diff", "log", "status", "rev-parse", "rev-list", "merge-base", "ls-files", "ls-tree", "cat-file", "grep", "blame", "annotate", "describe", "shortlog", "show-ref", "name-rev", "for-each-ref", "cherry":
+	case "apply":
+		return policy.safeReadonlyGitApplyCheck(args[i+1:], curCwd)
+	case "notes":
+		return safeReadonlyGitNotes(args[i+1:])
+	case "show", "diff", "diff-tree", "diff-index", "diff-files", "range-diff", "log", "status", "rev-parse", "rev-list", "merge-base", "ls-files", "ls-tree", "cat-file", "grep", "blame", "annotate", "describe", "shortlog", "show-ref", "name-rev", "for-each-ref", "cherry", "check-ignore", "check-attr", "fsck", "verify-commit":
 	default:
 		return false
 	}
@@ -460,6 +491,10 @@ func (policy scope) safeReadonlyGit(args []string, cwd string) bool {
 					}
 				case "rev-parse":
 					if matchesLongFlagPrefix(flag, "--resolve-git-dir", len("--resolve-g")) {
+						return false
+					}
+				case "fsck":
+					if matchesLongFlagPrefix(flag, "--lost-found", len("--lost")) {
 						return false
 					}
 				case "diff", "diff-tree", "diff-index", "diff-files":
@@ -1654,25 +1689,207 @@ func (policy scope) safeReadonlyFile(args []string, cwd string) bool {
 	}, nil, -1)
 }
 
+// safeReadonlyGitConfigFlag allows strictly read-only display/formatting `-c key=value`
+// options while rejecting executable, hook, credential, pager-command, or file-loading keys.
+func safeReadonlyGitConfigFlag(kv string) bool {
+	key, val, hasVal := strings.Cut(kv, "=")
+	k := strings.ToLower(strings.TrimSpace(key))
+	if k == "" || !hasVal {
+		return false
+	}
+	if strings.HasPrefix(k, "advice.") {
+		return true
+	}
+	if strings.HasPrefix(k, "pager.") {
+		v := strings.ToLower(strings.TrimSpace(val))
+		return v == "false" || v == "0" || v == "no" || v == "off"
+	}
+	switch k {
+	case "core.quotepath", "core.autocrlf", "core.ignorecase", "core.filemode",
+		"core.abbrev", "core.bare", "core.symlinks", "core.precomposeunicode",
+		"core.eol", "core.safecrlf", "core.checkstat", "core.untrackedcache",
+		"color.ui", "color.diff", "color.status", "color.branch", "color.grep",
+		"color.interactive", "color.pager", "color.decorate",
+		"diff.algorithm", "diff.renames", "diff.renamelimit", "diff.mnemonicprefix",
+		"diff.noprefix", "diff.colormoved", "diff.colormovedws", "diff.context",
+		"diff.interhunkcontext", "diff.statgraphwidth", "diff.statnamewidth",
+		"diff.statwidth", "diff.dirstat", "diff.ignoresubmodules", "diff.submodule",
+		"diff.wserrorhighlight",
+		"log.abbrevcommit", "log.date", "log.decorate", "log.follow",
+		"log.graphcolors", "log.showsignature", "log.initialdecoration",
+		"status.showuntrackedfiles", "status.submodulesummary", "status.branch",
+		"status.short", "status.aheadbehind", "status.relativepaths",
+		"status.renames", "status.renamelimit",
+		"grep.linenumber", "grep.patterntype", "grep.extendedregexp",
+		"grep.fallbacktonoindex", "grep.fullname", "grep.threads", "grep.column",
+		"merge.conflictstyle", "merge.renamelimit",
+		"i18n.logoutputencoding", "i18n.commitencoding",
+		"format.pretty", "format.subjectprefix", "format.numbered",
+		"column.ui", "column.status", "column.branch", "column.tag",
+		"tag.sort", "branch.sort", "versionsort.suffix":
+		return true
+	}
+	return false
+}
+
+func (policy scope) safeReadonlyGitApplyCheck(args []string, cwd string) bool {
+	hasCheck := false
+	afterEnd := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !afterEnd && a == "--" {
+			afterEnd = true
+			continue
+		}
+		if !afterEnd && strings.HasPrefix(a, "-") {
+			switch a {
+			case "--check", "--stat", "--numstat", "--summary", "-v", "--verbose", "-q", "--quiet",
+				"--reverse", "-R", "--3way", "-3", "--ignore-space-change", "--ignore-whitespace",
+				"--whitespace=nowarn", "--whitespace=warn", "--whitespace=error", "--whitespace=error-all":
+				if a == "--check" || a == "--stat" || a == "--numstat" || a == "--summary" {
+					hasCheck = true
+				}
+				continue
+			case "-p", "--directory":
+				if i+1 >= len(args) {
+					return false
+				}
+				i++
+				continue
+			default:
+				if strings.HasPrefix(a, "-p") || strings.HasPrefix(a, "--directory=") {
+					continue
+				}
+				return false
+			}
+		}
+		if !policy.readPath(a, cwd, false) {
+			return false
+		}
+	}
+	return hasCheck
+}
+
+func safeReadonlyGitNotes(args []string) bool {
+	if len(args) == 0 {
+		return true
+	}
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		if a == "--ref" {
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				return false
+			}
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(a, "--ref=") {
+			i++
+			continue
+		}
+		break
+	}
+	if i >= len(args) {
+		return true
+	}
+	switch args[i] {
+	case "list", "show":
+		for _, a := range args[i+1:] {
+			if strings.HasPrefix(a, "-") {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
 func (policy scope) safeReadonlyChecksum(cmd string, args []string, cwd string) bool {
-	// Hashing workspace files only: rejects -c/--check (which reads paths from inside the checksum file).
+	// Allow hashing and -c/--check over any non-protected readable file (including /tmp artifacts),
+	// while strictly preserving credential path isolation via policy.readPath.
+	if readonlyGuardedDir(policy.mask(cwd)) {
+		return false
+	}
+	var shortBool, shortVal string
+	var longFlags map[string]bool
 	switch cmd {
 	case "shasum":
-		return policy.safeReadonlyStrictFileTool(args, cwd, "btU0", "a", map[string]bool{
+		shortBool, shortVal = "btU0cws", "a"
+		longFlags = map[string]bool{
 			"--algorithm": true, "--binary": false, "--text": false,
 			"--UNIVERSAL": false, "--01": false, "--tag": false,
-		}, nil, -1)
+			"--check": false, "--warn": false, "--status": false, "--quiet": false, "--strict": false, "--ignore-missing": false,
+		}
 	case "b2sum":
-		return policy.safeReadonlyStrictFileTool(args, cwd, "btz", "l", map[string]bool{
+		shortBool, shortVal = "btzcw", "l"
+		longFlags = map[string]bool{
 			"--binary": false, "--text": false, "--tag": false, "--zero": false, "--length": true,
-		}, nil, -1)
+			"--check": false, "--warn": false, "--status": false, "--quiet": false, "--strict": false, "--ignore-missing": false,
+		}
 	case "md5":
-		return policy.safeReadonlyStrictFileTool(args, cwd, "qrp", "s", nil, nil, -1)
+		shortBool, shortVal = "qrp", "s"
 	default:
-		return policy.safeReadonlyStrictFileTool(args, cwd, "btz", "", map[string]bool{
+		shortBool = "btzcw"
+		longFlags = map[string]bool{
 			"--binary": false, "--text": false, "--tag": false, "--zero": false,
-		}, nil, -1)
+			"--check": false, "--warn": false, "--status": false, "--quiet": false, "--strict": false, "--ignore-missing": false,
+		}
 	}
+	afterEnd := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !afterEnd && arg == "--" {
+			afterEnd = true
+			continue
+		}
+		if !afterEnd && strings.HasPrefix(arg, "--") {
+			key, _, inline := strings.Cut(arg, "=")
+			takesVal, ok := longFlags[key]
+			if !ok {
+				return false
+			}
+			if takesVal && !inline {
+				if i+1 >= len(args) {
+					return false
+				}
+				i++
+			} else if !takesVal && inline {
+				return false
+			}
+			continue
+		}
+		if !afterEnd && strings.HasPrefix(arg, "-") && len(arg) > 1 {
+			for j := 1; j < len(arg); j++ {
+				ch := rune(arg[j])
+				if strings.ContainsRune(shortBool, ch) {
+					continue
+				}
+				if strings.ContainsRune(shortVal, ch) {
+					if j+1 == len(arg) {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+					}
+					break
+				}
+				return false
+			}
+			continue
+		}
+		if arg == "-" && !afterEnd {
+			continue
+		}
+		if policy.stdinOnly {
+			return false
+		}
+		if !policy.readPath(arg, cwd, false) {
+			return false
+		}
+	}
+	return true
 }
 
 func safeReadonlyPathNameUtil(cmd string, args []string) bool {

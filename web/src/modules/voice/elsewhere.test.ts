@@ -31,7 +31,7 @@ vi.mock("../../lib/api", async (orig) => {
   };
 });
 
-import { api } from "../../lib/api";
+import { ApiError, api, setToken } from "../../lib/api";
 import { callsElsewhere, deviceLabel, endCallElsewhere, readCallsElsewhere, resetCallsElsewhere, useCallsElsewhere } from "./elsewhere";
 
 const call = (id: string, more: Record<string, unknown> = {}) => ({
@@ -51,7 +51,10 @@ beforeEach(() => {
   hub.posts = [];
   vi.mocked(api).mockClear();
 });
-afterEach(() => resetCallsElsewhere());
+afterEach(() => {
+  resetCallsElsewhere();
+  setToken("");
+});
 
 describe("calls on the owner's other devices", () => {
   it("shows only the calls not here, and reads again on live_calls and hello", async () => {
@@ -123,5 +126,60 @@ describe("calls on the owner's other devices", () => {
     expect(deviceLabel(call("a", { device: { id: "d", kind: "phone" } }))).toBe(t("voice.device_phone"));
     expect(deviceLabel(call("a", { device: { id: "d", name: "  ", kind: "web" } }))).toBe(t("voice.device_web"));
     expect(deviceLabel(call("a", { device: { id: "d" } }))).toBe(t("voice.device_other"));
+  });
+
+  it("ignores a stale 404 rejection from a superseded read without latching missing", async () => {
+    let rejectFirst!: (err: unknown) => void;
+    const first = new Promise<never>((_resolve, reject) => {
+      rejectFirst = reject;
+    });
+    vi.mocked(api).mockImplementationOnce(() => first);
+
+    const p1 = readCallsElsewhere();
+    hub.calls = [call("voice-2")];
+    await readCallsElsewhere();
+    expect(callsElsewhere().map((c) => c.id)).toEqual(["voice-2"]);
+
+    rejectFirst(new ApiError(404, "not found", {}));
+    await p1;
+    expect(callsElsewhere().map((c) => c.id)).toEqual(["voice-2"]);
+
+    hub.calls = [call("voice-3")];
+    await readCallsElsewhere();
+    expect(callsElsewhere().map((c) => c.id)).toEqual(["voice-3"]);
+  });
+
+  it("clears calls, drops stale in-flight reads, and resets the 404 latch on credential change", async () => {
+    setToken("owner-a");
+    hub.calls = [call("voice-a")];
+    callsElsewhere();
+    await settle();
+    expect(callsElsewhere().map((c) => c.id)).toEqual(["voice-a"]);
+
+    let resolveStale!: (value: { calls: unknown[] }) => void;
+    const stale = new Promise<{ calls: unknown[] }>((resolve) => {
+      resolveStale = resolve;
+    });
+    vi.mocked(api).mockImplementationOnce(() => stale);
+    const pending = readCallsElsewhere();
+
+    setToken("owner-b");
+    expect(callsElsewhere()).toEqual([]);
+
+    resolveStale({ calls: [call("voice-stale")] });
+    await pending;
+    expect(callsElsewhere()).toEqual([]);
+
+    // Latch 404 on an older hub, then switch credentials to a newer hub.
+    hub.status = 404;
+    await readCallsElsewhere();
+    expect(callsElsewhere()).toEqual([]);
+
+    hub.status = 200;
+    hub.calls = [call("voice-c")];
+    setToken("owner-c");
+    tell("hello");
+    await settle();
+    expect(callsElsewhere().map((c) => c.id)).toEqual(["voice-c"]);
   });
 });

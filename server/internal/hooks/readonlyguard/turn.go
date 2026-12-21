@@ -64,6 +64,7 @@ func (t *Turn) Refuse(agent, use string, messages ToolMessages, key DenialKey) (
 	prior := t.workers[agent]
 	batch := messages.byUse[use]
 	next := refusal{key: key, use: use, batch: batch, unknownCount: 1}
+	repeated := false
 	if prior.unknownCount > 0 && prior.key == key && (key.tool != "Bash" || key.command != [32]byte{}) {
 		confirmed := messages.byUse[prior.use]
 		priorBatch := prior.batch
@@ -83,14 +84,17 @@ func (t *Turn) Refuse(agent, use string, messages ToolMessages, key DenialKey) (
 			next.previousUse = prior.previousUse
 			next.previousBatch = previousBatch
 			next.unknownCount = prior.unknownCount
-			stop = delayed
+			repeated = delayed
 		} else {
 			next.previousUse = prior.use
 			next.previousBatch = priorBatch
 			next.unknownCount = prior.unknownCount + 1
-			stop = crossed || delayed || next.unknownCount >= unknownBatchRefusalLimit
+			repeated = crossed || delayed || next.unknownCount >= unknownBatchRefusalLimit
 		}
 	}
+	// Never forcibly kill the agent turn on repeated read-only denials; keep emitting one
+	// advisory alert per denial key so supervisors can observe loops without aborting work.
+	stop = false
 	if t.workers == nil {
 		t.workers = make(map[string]refusal)
 	}
@@ -101,7 +105,7 @@ func (t *Turn) Refuse(agent, use string, messages ToolMessages, key DenialKey) (
 		}
 		t.replays[event] = stop
 	}
-	alert = stop && !t.alerted[key]
+	alert = repeated && !t.alerted[key]
 	if alert {
 		if t.alerted == nil {
 			t.alerted = make(map[DenialKey]bool)

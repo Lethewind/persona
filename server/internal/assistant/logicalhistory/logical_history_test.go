@@ -72,13 +72,13 @@ func TestReadConversationSegments(t *testing.T) {
 	base.SetStore(store)
 	read := func(include bool, want string) {
 		t.Helper()
-		items, got, err := s.ReadConversation(t.Context(), c, 0, include, "", "")
-		if err != nil || len(items) != 1 || items[0].Text != "answer" || got != want {
-			t.Fatalf("items=%v segments=%q err=%v, want %q", items, got, err, want)
+		items, notice, got, err := s.ReadConversation(t.Context(), c, 0, include, "", "")
+		if err != nil || len(items) != 1 || items[0].Text != "answer" || got != want || notice != "" {
+			t.Fatalf("items=%v notice=%q segments=%q err=%v, want %q", items, notice, got, err, want)
 		}
 	}
 	read(false, "")
-	if _, got, err := s.ReadConversation(t.Context(), c, 0, true, "", ""); !errors.Is(err, errStoreRead) || got != "" {
+	if _, _, got, err := s.ReadConversation(t.Context(), c, 0, true, "", ""); !errors.Is(err, errStoreRead) || got != "" {
 		t.Fatalf("store error replaced with a synthetic segment: %q, %v", got, err)
 	}
 	store.LogicalConversationStore = inputStore{}

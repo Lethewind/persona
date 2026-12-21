@@ -278,3 +278,26 @@ func TestHashHistoryFileLongFirstLineIncludesFullPrefix(t *testing.T) {
 		t.Fatalf("distinct >64 KiB first lines collided on firstCRC %08x", gotA)
 	}
 }
+
+func TestHistoryTokenIncludesProjectionRevision(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "rollout.jsonl")
+	body := `{"timestamp":"2026-12-21T10:00:00Z","type":"session_meta","payload":{"id":"t1"}}` + "\n" +
+		`{"timestamp":"2026-12-21T10:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"hi"}}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tok := HistoryToken(path)
+	if !strings.HasPrefix(tok, "traex-hist-p2-") {
+		t.Fatalf("HistoryToken = %q, want projection-versioned prefix %q so pre-upgrade cursors reset", tok, "traex-hist-p2-")
+	}
+	if !strings.HasSuffix(tok, ".r0") {
+		t.Fatalf("HistoryToken = %q, want .r0 suffix preserved", tok)
+	}
+
+	missing := HistoryToken(filepath.Join(dir, "missing.jsonl"))
+	if !strings.HasPrefix(missing, "traex-hist-p2-") {
+		t.Fatalf("missing path HistoryToken = %q, want projection-versioned prefix %q", missing, "traex-hist-p2-")
+	}
+}

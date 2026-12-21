@@ -181,6 +181,7 @@ DOMAINS = [
     "approvals_mock",  # card submission counts and a blocked task decision, MOCK_APPROVALS
     "sharing_mock",  # first-use conversation links and document reviews, MOCK_SHARING
     "swarm_mock",  # main Assistant and widget worker Live Swarm Board, MOCK_SWARM
+    "big_download_mock",  # downloads of hundreds of MB from disk, Range / If-Range and their faults (#37542), MOCK_BIG_DOWNLOAD
 ]
 
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")

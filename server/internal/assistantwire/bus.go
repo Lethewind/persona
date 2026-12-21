@@ -381,6 +381,9 @@ const (
 	CodeConversationCompacting = "compacting"
 	// CodeAssistantStartFailed means the assistant could not start before its input was sent.
 	CodeAssistantStartFailed = "assistant_start_failed"
+	// Keep the retryable start code for older managers. The reason distinguishes an unattested resume.
+	ReasonOriginUnavailable  = "origin_attestation_unavailable"
+	OriginUnavailableMessage = "manager origin attestation unavailable; resume refused"
 	// CodeCodexWriterBusy means Codex refused to open a thread that has a writer. No input was delivered.
 	CodeCodexWriterBusy = "codex_writer_busy"
 	// CodeTaskDirectoryMissing distinguishes a missing directory from permission and validation failures.
@@ -499,7 +502,7 @@ const (
 
 // Routes are the routes the assistant answers (net/http patterns): the hub relays the apps' requests on them as
 // http.request. The assistant registers exactly these (assistant.TestRoutesAreTheWireOnes).
-var Routes = []string{
+var Routes = append([]string{
 	"POST /api/v1/skills/import",
 	"POST /api/v1/assistant/health/workouts",
 	"GET /api/v1/sessions/archived",
@@ -719,33 +722,7 @@ var Routes = []string{
 	"GET /api/v1/kb/selection",
 	"PUT /api/v1/kb/selection",
 	"GET /api/v1/kb/selection/candidates",
-	// The phone's recordings (kb_recordings.go there, docs/protocol/protocol.md "Recording sync").
-	"PUT /api/v1/recordings/{id}",
-	"DELETE /api/v1/recordings/{id}",
-	"GET /api/v1/recordings",
-	"POST /api/v1/recordings/{id}/minutes",
-	"POST /api/v1/recordings/{id}/minutes/todos",
-	// The owner's name from the web (#8877).
-	"PUT /api/v1/recordings/{id}/title",
-	// All-day recordings' appends (kb_day.go there, #4741).
-	"POST /api/v1/recordings/{id}/segments",
-	// Attending a meeting (meeting_live.go there, docs/assistant/meeting-minutes.md "Attending a meeting").
-	"POST /api/v1/recordings/{id}/live",
-	"GET /api/v1/recordings/{id}/live",
-	"POST /api/v1/recordings/{id}/ask",
-	// The meeting conversation (meeting_room.go there, docs/assistant/meeting-minutes.md "Meeting conversation (#3862)").
-	"PUT /api/v1/recordings/{id}/private",
-	"POST /api/v1/recordings/{id}/just-me",
-	"POST /api/v1/recordings/{id}/followup",
-	// A meeting handed to an Agent after it (meeting_handoff.go there, #8852).
-	"POST /api/v1/recordings/{id}/handoff",
-	// Its photo writes (the read-only GETs are the knowledge base's own, kb_recordings.go).
-	"POST /api/v1/recordings/{id}/photos",
-	"DELETE /api/v1/recordings/{id}/photos/{n}",
-	// Hub transcription's gap uploads (meeting_transcribe.go there, "Phase 5: hub transcription"); its audio socket is
-	// one of SocketRoutes.
-	"PUT /api/v1/recordings/{id}/audio",
-}
+}, recordingBusinessRoutes...)
 
 // SocketRoutes are the assistant's routes that upgrade to a WebSocket. The hub relays them over a relay stream
 // (extwire.MethodAccept) to the default manager, as it relays the extensions' routes, never as http.request; the
@@ -757,4 +734,4 @@ const (
 	A2ACard         = "GET /api/v1/a2a/{mid}/{sid}/.well-known/agent-card.json"
 )
 
-var SocketRoutes = []string{"GET /api/v1/recordings/{id}/audio", DictationSocket, A2ARPC, A2ACard}
+var SocketRoutes = []string{RecordingAudioSocketRoute, DictationSocket, A2ARPC, A2ACard}

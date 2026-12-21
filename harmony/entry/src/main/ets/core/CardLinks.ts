@@ -123,6 +123,19 @@ function safePersonaPart(value: string): boolean {
   return !!value && value !== '.' && value !== '..' && !/[\\\u0000-\u001f\u007f]/.test(value);
 }
 
+function decodeNextPercentLayer(value: string): string {
+  return value.replace(/(?:%[0-9a-fA-F]{2})+/g, (chunk: string): string => {
+    try {
+      return decodeURIComponent(chunk);
+    } catch (_) {
+      return chunk.replace(/%[0-9a-fA-F]{2}/g, (single: string): string => {
+        const code = parseInt(single.slice(1), 16);
+        return code < 0x80 ? String.fromCharCode(code) : single;
+      });
+    }
+  });
+}
+
 function hasUnsafePersonaPath(value: string): boolean {
   let current = value;
   for (let depth = 0; depth < 3; depth++) {
@@ -131,12 +144,9 @@ function hasUnsafePersonaPath(value: string): boolean {
     for (let i = 0; i < parts.length; i++) {
       if (parts[i] === '.' || parts[i] === '..') return true;
     }
-    if (!/%[0-9a-fA-F]{2}/.test(current)) return false;
-    try {
-      current = decodeURIComponent(current);
-    } catch (_) {
-      return false;
-    }
+    const next = decodeNextPercentLayer(current);
+    if (next === current) return false;
+    current = next;
   }
   if (/[\\\u0000-\u001f\u007f]/.test(current)) return true;
   const tail = current.split('/');
@@ -150,12 +160,9 @@ function hasEncodedSeparator(value: string): boolean {
   let current = value;
   for (let depth = 0; depth < 3; depth++) {
     if (current.includes('/')) return true;
-    if (!/%[0-9a-fA-F]{2}/.test(current)) return false;
-    try {
-      current = decodeURIComponent(current);
-    } catch (_) {
-      return false;
-    }
+    const next = decodeNextPercentLayer(current);
+    if (next === current) return false;
+    current = next;
   }
   return current.includes('/');
 }
@@ -284,6 +291,12 @@ export function sanitizeCardDeliverableUrl(raw: string, todoId: string = ''): st
   return canonical;
 }
 
+function isValidTcpPort(port: string): boolean {
+  if (!/^\d{1,5}$/.test(port)) return false;
+  const num = Number(port);
+  return Number.isInteger(num) && num >= 1 && num <= 65535;
+}
+
 function extractAuthorityHost(authority: string): string {
   if (!authority) return '';
   if (authority.startsWith('[')) {
@@ -292,7 +305,7 @@ function extractAuthorityHost(authority: string): string {
     const inner = authority.slice(1, close);
     if (!inner.includes(':') || !/^[0-9a-fA-F:.%]+$/.test(inner)) return '';
     const tail = authority.slice(close + 1);
-    if (tail && !/^:\d+$/.test(tail)) return '';
+    if (tail && (!tail.startsWith(':') || !isValidTcpPort(tail.slice(1)))) return '';
     return authority.slice(0, close + 1).toLowerCase();
   }
   if (authority.includes('[') || authority.includes(']')) return '';
@@ -300,7 +313,7 @@ function extractAuthorityHost(authority: string): string {
   let host = authority;
   if (colonIdx >= 0) {
     const port = authority.slice(colonIdx + 1);
-    if (!/^\d+$/.test(port)) return '';
+    if (!isValidTcpPort(port)) return '';
     host = authority.slice(0, colonIdx);
   }
   if (!host || host.startsWith('.') || host.endsWith('.') || host.includes('..') || !/^[a-zA-Z0-9.-]+$/.test(host)) {

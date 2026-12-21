@@ -486,3 +486,59 @@ test('sanitizeShareMarkdown downgrades spaced promoted fences, ignores backtick 
   assert.equal(htmlInLink.includes('<script>'), false);
   assert.equal(htmlInLink.includes('&lt;script&gt;'), true);
 });
+
+test('AgentSharing rejects invalid host/port/whitespace links and closes HTML/fence/ref-def sanitization bypasses', () => {
+  // Invalid ports, malformed hosts/IPv6 brackets, and Unicode whitespace must fail isSafeShareLink
+  const unsafeLinks = [
+    'https://example.com:0/path',
+    'https://example.com:65536/path',
+    'https://example.com:abc/path',
+    'https://example.com:1:2/path',
+    'https://[not-ipv6/path',
+    'https://[bad]/path',
+    'https://[2001:db8::1]:99999/path',
+    'https://a..b/path',
+    'https://host%20name/path',
+    'https://example.com/a\u00a0b'
+  ];
+  for (const url of unsafeLinks) {
+    assert.equal(share.isSafeShareLink(url), false, `expected unsafe link to be rejected: ${url}`);
+  }
+  assert.equal(share.isSafeShareLink('https://example.com:8443/path'), true);
+  assert.equal(share.isSafeShareLink('https://[2001:db8::1]:8443/path'), true);
+
+  // Unsanitized HTML injected after a safe link destination must not pass through rawTarget
+  const linkTargetXss = share.sanitizeShareMarkdown('[click](https://example.com <script>alert(1)</script>)');
+  assert.equal(linkTargetXss.includes('<script>'), false);
+  assert.equal(linkTargetXss, '[click](https://example.com)');
+
+  const angleTargetXss = share.sanitizeShareMarkdown('[click](<https://example.com> <img src=x onerror=alert(1)>)');
+  assert.equal(angleTargetXss.includes('<img'), false);
+  assert.equal(angleTargetXss, '[click](https://example.com)');
+
+  // Safe quoted titles stay intact
+  assert.equal(
+    share.sanitizeShareMarkdown('[Docs](https://example.com "Guide")'),
+    '[Docs](https://example.com "Guide")'
+  );
+
+  // Multiline opening HTML tags and comments must be neutralized at the opening line
+  const multilineTag = share.sanitizeShareMarkdown('<img\nsrc=x onerror=alert(1)>\n<!--\nsecret\n-->');
+  assert.equal(multilineTag.includes('<img'), false);
+  assert.equal(multilineTag.includes('&lt;img'), true);
+  assert.equal(multilineTag.includes('<!--'), false);
+  assert.equal(multilineTag.includes('&lt;!--'), true);
+
+  // Blockquote-prefixed promoted fences must still be downgraded to text
+  const quotedMermaid = share.sanitizeShareMarkdown('> ```mermaid\n> graph TD\n> ```\n> > ~~~persona-view\n> > {}\n> > ~~~');
+  assert.equal(quotedMermaid, '> ```text\n> graph TD\n> ```\n> > ~~~text\n> > {}\n> > ~~~');
+
+  // CommonMark multiline reference definitions with unsafe destinations must be stripped
+  const multilineBadRef = share.sanitizeShareMarkdown('[x]:\n  javascript:alert(1)\nkeep me');
+  assert.equal(multilineBadRef.includes('javascript:'), false);
+  assert.equal(multilineBadRef.includes('[x]:'), false);
+  assert.equal(multilineBadRef.includes('keep me'), true);
+
+  const multilineSafeRef = share.sanitizeShareMarkdown('[ok]:\n  https://example.com/doc\n[ok]');
+  assert.equal(multilineSafeRef, '[ok]:\n  https://example.com/doc\n[ok]');
+});

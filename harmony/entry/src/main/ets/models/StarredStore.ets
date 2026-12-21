@@ -50,6 +50,7 @@ export class StarredStore {
   private boundStarredRev: number = -1;
   private indexSeq: number = 0;
   private pageSeq: number = 0;
+  private activePageSeq: number = 0;
   private readers: number = 0;
   private scopeEpoch: number = 0;
   private loadedIndexForScope: boolean = false;
@@ -69,6 +70,7 @@ export class StarredStore {
       this.scopeEpoch++;
       this.indexSeq++;
       this.pageSeq++;
+      this.activePageSeq = 0;
       this.boundScope = scope;
       this.boundGeneration = generation;
       this.boundOffered = offered;
@@ -122,6 +124,7 @@ export class StarredStore {
   private clearUnavailable(): void {
     this.indexSeq++;
     this.pageSeq++;
+    this.activePageSeq = 0;
     this.canWrite = false;
     this.indexMap = new Map();
     this.seqMap = new Map();
@@ -175,6 +178,7 @@ export class StarredStore {
     }
     const epoch = this.scopeEpoch;
     const seq = ++this.pageSeq;
+    this.activePageSeq = seq;
     const generation = model.connectionGeneration();
     const scope = model.scope();
     if (this.snapshots.length === 0) this.state = 'loading';
@@ -198,6 +202,10 @@ export class StarredStore {
       } else {
         this.state = 'failed';
       }
+    } finally {
+      if (this.activePageSeq === seq) {
+        this.activePageSeq = 0;
+      }
     }
   }
 
@@ -214,6 +222,7 @@ export class StarredStore {
     this.readers = Math.max(0, this.readers - 1);
     if (this.readers > 0) return;
     this.pageSeq++;
+    this.activePageSeq = 0;
     this.snapshots = [];
     this.state = this.boundOffered ? 'idle' : 'unsupported';
   }
@@ -325,6 +334,7 @@ export class StarredStore {
         toastCenter.error(tr('failed'));
         return false;
       }
+      const invalidatedPageLoad = this.activePageSeq !== 0 && this.activePageSeq === this.pageSeq;
       this.indexSeq++;
       this.pageSeq++;
       const nextMap = new Map(this.indexMap);
@@ -344,6 +354,9 @@ export class StarredStore {
         this.snapshots = [saved, ...this.snapshots];
       }
       this.indexRevision++;
+      if (this.readers > 0 && (invalidatedPageLoad || this.state === 'loading')) {
+        void this.loadPage(model);
+      }
       Haptics.success();
       toastCenter.success(tr('starred_saved_toast'));
       return true;
@@ -399,6 +412,7 @@ export class StarredStore {
         () => model.owns(generation, scope)
       );
       if (!this.matchesBound(model, epoch)) return false;
+      const invalidatedPageLoad = this.activePageSeq !== 0 && this.activePageSeq === this.pageSeq;
       this.indexSeq++;
       this.pageSeq++;
       if (this.indexMap.get(key) === id) {
@@ -413,6 +427,9 @@ export class StarredStore {
       }
       this.snapshots = this.snapshots.filter((item: StarredSnapshot) => item.id !== id);
       this.indexRevision++;
+      if (this.readers > 0 && (invalidatedPageLoad || this.state === 'loading')) {
+        void this.loadPage(model);
+      }
       Haptics.selection();
 
       const removed = parseStarredSnapshot(response['removed']);

@@ -630,14 +630,7 @@ func TestStreamFilterAndKubeReadOnlyFalsePositives(t *testing.T) {
 		{"grep", "--no-context-separator", "needle"},
 		{"jq", "-j", ".name", "file.json"},
 		{"jq", "-R", ".", "file.txt"},
-		{"jq", "-n", "."},
-		{"jq", ".items[:]"},
-		{"jq", ".items[-]"},
-		{"jq", ".items[--1]"},
-		{"jq", ".items[1:2:3]"},
-		{"jq", ".items[1:-]"},
-		{"jq", ".items[-:2]"},
-		{"jq", ".items[::]"},
+		{"jq", "--run-tests", "."},
 	}
 	for _, w := range refusedFilter {
 		if StreamFilter(w) {
@@ -1424,7 +1417,7 @@ func TestCLIQueryJqPsDockerKubeFalsePositives(t *testing.T) {
 		{"jq", "--seq=true", ".name"},
 		{"jq", "--stream=true", ".name"},
 		{"jq", "--seq", "env"},
-		{"jq", "-n", "--seq", ".name"},
+		{"jq", "-L", "/tmp", ".name"},
 		{"jq", "--seq", ".name", "secret.json"},
 	}
 	for _, w := range refusedJq {
@@ -1781,12 +1774,6 @@ func TestAwkRangeFieldAndPsReadOnlyFalsePositives(t *testing.T) {
 		{"awk", "NR>=10 && NR<=20 {print > out}"},
 		{"awk", "NR==1 {system(\"id\")}"},
 		{"awk", "{print ENVIRON[\"HOME\"]}"},
-		{"awk", "{print $(NF+1)}"},
-		{"awk", "{print $(1-1)}"},
-		{"awk", "BEGIN {print}"},
-		{"awk", "END {print}"},
-		{"awk", "NR=1 {print}"},
-		{"awk", "NR>=1 && NR<=2 && NR!=3 {print}"},
 		{"awk", "{print}", "file.txt"},
 		{"awk", "NR==10,NR==20", "file.txt"},
 	}

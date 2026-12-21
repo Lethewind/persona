@@ -681,6 +681,8 @@ type SessionView struct {
 	Direction *proto.Direction `json:"direction,omitempty"`
 	// ModelPick: what the user set the conversation to run on (assistant/models/model_pick.go, #5033); nil follows the default.
 	ModelPick *proto.ModelPick `json:"model_pick,omitempty"`
+	// ListedInAgents: an eligible Lark-originated assistant conversation placed in the Agents sidebar section (#37843).
+	ListedInAgents bool `json:"listed_in_agents,omitempty"`
 }
 
 // ErrStaleSnapshot is manager.snapshot's stale_snapshot: a newer one came in first (two changes reported at once).

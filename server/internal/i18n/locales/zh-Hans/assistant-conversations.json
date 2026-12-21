@@ -1,6 +1,9 @@
 {
   "inactive_direction": "请先从归档中恢复这段对话。",
   "pin_role": "无法置顶此对话。",
+  "placement_invalid": "请选择 Persona 对话或 Agents。",
+  "placement_role": "此对话不能移动到 Agents。",
+  "placement_origin": "只有飞书发起的对话可以移动到 Agents。",
   "pin_limit": "请先将置顶对话数量减至 50 个以下，再置顶新对话。",
   "pin_stale": "这段对话已不再是方向。",
   "reporting_direction_supervisor": "此方向用于汇报进展。请选择一个 Persona 对话来督办此任务。",

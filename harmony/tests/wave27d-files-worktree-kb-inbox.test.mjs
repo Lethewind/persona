@@ -624,3 +624,22 @@ test('NativeNotifications hello features, zero chained .bindSheet(), UI wiring, 
     }
   }
 });
+
+test('RemoteFileEdit preserves root and Windows drive-root paths, avoids CRLF double-CR, and encodes lone surrogates as U+FFFD in SHA-256', async () => {
+  const { createHash } = await import('node:crypto');
+
+  assert.deepEqual(fileEdit.resolveMachineFilePath('etc/hosts', '/'), { path: '/etc/hosts', root: '' });
+  assert.deepEqual(fileEdit.resolveMachineFilePath('src\\app.ts', 'C:\\'), { path: 'C:\\src\\app.ts', root: '' });
+  assert.deepEqual(fileEdit.splitMkdirTarget('sub/leaf', '/'), { dir: '/sub', name: 'leaf' });
+  assert.deepEqual(fileEdit.splitMkdirTarget('///newdir', '/work'), { dir: '/', name: 'newdir' });
+  assert.deepEqual(fileEdit.splitMkdirTarget('C:\\newdir', 'D:\\work'), { dir: 'C:\\', name: 'newdir' });
+  assert.deepEqual(fileEdit.splitMkdirTarget('C:/newdir', 'D:/work'), { dir: 'C:/', name: 'newdir' });
+
+  const meta = fileEdit.normalizeEditText('line1\r\nline2\r\n');
+  assert.equal(fileEdit.restoreEditText('pasted\r\nline\nnext', meta), 'pasted\r\nline\r\nnext');
+
+  const withLoneSurrogates = 'head\uD800mid\uDC00tail';
+  const expectedSha = createHash('sha256').update(new TextEncoder().encode(withLoneSurrogates)).digest('hex');
+  assert.equal(fileEdit.sha256HexUtf8(withLoneSurrogates), expectedSha);
+  assert.equal(fileEdit.utf8ByteLength(withLoneSurrogates), new TextEncoder().encode(withLoneSurrogates).length);
+});

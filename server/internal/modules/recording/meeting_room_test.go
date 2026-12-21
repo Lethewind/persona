@@ -894,4 +894,103 @@ func TestMeetingRoomRetryUsesUpdatedAssistantMachine(t *testing.T) {
 			t.Fatalf("starting room = %+v, want starting+pending on backup", m.Room)
 		}
 	})
+
+	t.Run("same-machine retry after roomCannotAnswer preserves adopted runtime session id", func(t *testing.T) {
+		r := newRoomFixture(t)
+		const adoptedRec = "45454545-4545-4545-8545-454545454545"
+		const adoptedSID = "agy-room-adopted-1"
+		placeholder := meetingSessionID(adoptedRec, partRoom)
+		isValidNewSessionID := func(id string) bool {
+			if len(id) < 8 || len(id) > 64 {
+				return false
+			}
+			for i := 0; i < len(id); i++ {
+				c := id[i]
+				if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F' || c == '-') {
+					return false
+				}
+			}
+			return true
+		}
+		failSend := false
+		var sendIDs []string
+		guestRooms := map[string]string{}
+		r.f.mu.Lock()
+		r.f.nodes[DeviceAssistantSend] = func(machine string, params json.RawMessage) (any, error) {
+			var p struct {
+				NewSessionID string `json:"new_session_id"`
+			}
+			if err := json.Unmarshal(params, &p); err != nil {
+				return nil, err
+			}
+			sendIDs = append(sendIDs, p.NewSessionID)
+			// Mirror node.go:3041 validation before idempotent guest-room lookup.
+			if !isValidNewSessionID(p.NewSessionID) {
+				return nil, errors.New("bad new_session_id")
+			}
+			if failSend {
+				return nil, errors.New("transient send failure")
+			}
+			if existing, ok := guestRooms[p.NewSessionID]; ok {
+				return map[string]any{"session_id": existing, "existed": true, "guest_runtime": true}, nil
+			}
+			guestRooms[p.NewSessionID] = adoptedSID
+			return map[string]any{"session_id": adoptedSID, "guest_runtime": true}, nil
+		}
+		r.f.mu.Unlock()
+
+		r.upload(adoptedRec, 1, map[string]any{"room": map[string]any{"attendance": "listener"}, "title": "Adopted room"})
+		r.look(adoptedRec)
+		m := r.meeting(adoptedRec)
+		if m.Room.State != recordingwire.RoomReady || !m.Room.Started || m.Room.SessionID != adoptedSID {
+			t.Fatalf("initial adopted room = %+v, want ready+started with %q", m.Room, adoptedSID)
+		}
+
+		// Simulate roomCannotAnswer moving the adopted room to unavailable (Pending=false, Started=true).
+		w := writersOf(r.engine())
+		r.s.roomCannotAnswer(w, adoptedRec)
+		if _, err := w.MeetingUpdate(adoptedRec, func(m *recordingwire.Meeting, _ recordingwire.Recording) error {
+			m.Room.RetryAt = time.Now().Add(-time.Second)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// First retry hits a transient assistant.send failure: must keep adopted SessionID for RoomView,
+		// send the deterministic hex-and-hyphen room ID as new_session_id, and leave no orphan placeholder origin.
+		r.f.mu.Lock()
+		failSend = true
+		r.f.mu.Unlock()
+		r.look(adoptedRec)
+		m = r.meeting(adoptedRec)
+		if m.Room.State != recordingwire.RoomStarting || !m.Room.Pending || m.Room.SessionID != adoptedSID {
+			t.Fatalf("same-machine retrying room = %+v, want starting+pending preserving SessionID %q", m.Room, adoptedSID)
+		}
+		if view := m.RoomView(); view == nil || view.SessionID != adoptedSID {
+			t.Fatalf("RoomView during retry = %+v, want SessionID %q", view, adoptedSID)
+		}
+		if len(sendIDs) != 2 || sendIDs[1] != placeholder {
+			t.Fatalf("retry new_session_id = %v, want second call with deterministic %q", sendIDs, placeholder)
+		}
+		if origins := r.s.originsOf(context.Background(), OriginMeeting); len(origins) != 1 || origins[0].session != adoptedSID {
+			t.Fatalf("originsOf(OriginMeeting) during failed retry = %+v, want only %q", origins, adoptedSID)
+		}
+
+		// Next retry succeeds through assistant.send: node validates hex-and-hyphen new_session_id and
+		// returns the existing adopted guest runtime session, recovering the room to RoomReady.
+		r.f.mu.Lock()
+		failSend = false
+		r.f.mu.Unlock()
+		r.look(adoptedRec)
+		m = r.meeting(adoptedRec)
+		if m.Room.State != recordingwire.RoomReady || m.Room.Pending || m.Room.SessionID != adoptedSID {
+			t.Fatalf("recovered room = %+v, want ready with SessionID %q", m.Room, adoptedSID)
+		}
+		if len(sendIDs) != 3 || sendIDs[2] != placeholder {
+			t.Fatalf("recovery new_session_id = %v, want third call with deterministic %q", sendIDs, placeholder)
+		}
+		if origins := r.s.originsOf(context.Background(), OriginMeeting); len(origins) != 1 || origins[0].session != adoptedSID {
+			t.Fatalf("originsOf(OriginMeeting) after recovery = %+v, want only %q", origins, adoptedSID)
+		}
+	})
 }

@@ -52,10 +52,73 @@ func TestOwnerConfirmsAnUnverifiedRowOnTheReview(t *testing.T) {
 	if err := permconfirm.CheckConfirmedReview(permconfirm.MarkOwnerConfirmed(rows, []int{0}), rows, 0, 1, false); err == nil {
 		t.Fatal("an unresolved row started on the owner's confirmation")
 	}
+	// A client from before owner_confirmable sends the preview back without it: the ready rows still start.
+	ready := unverifiedRow()
+	ready.Reason, ready.Effective, ready.AllowedModes, ready.Agent = "", proto.ModeBypass, []string{proto.ModeBypass}, "codex"
+	offered := unverifiedRow()
+	offered.OwnerConfirmable = true
+	if err := permconfirm.CheckConfirmedReview([]assistantwire.TaskPermissionPreview{ready, unverifiedRow()},
+		[]assistantwire.TaskPermissionPreview{ready, offered}, 1, 1, true); err != nil {
+		t.Fatalf("an older client's start of the ready row was refused: %v", err)
+	}
 	unsupported := unverifiedRow()
 	unsupported.Reason = "unsupported"
 	if got := permconfirm.MarkOwnerConfirmed([]assistantwire.TaskPermissionPreview{unsupported}, []int{0}); got[0].Source == permconfirm.OwnerConfirmedSource {
 		t.Fatal("a row blocked for another reason was marked as confirmed")
+	}
+}
+
+// A resolved target whose launcher's agent nothing proves previews as unverified at the mode the task asks for, so
+// the owner may confirm it without editing the task first; a read-only task's row is not offered, a task with no
+// permission intent stays on the agent's own default, and a mode above a workspace-capped task's ceiling reads
+// unsupported, as on the verified path, so no confirmation can start it there.
+func TestUnprovenAgentRowNamesTheTasksMode(t *testing.T) {
+	r := assistantwire.ResolvedLaunchWire{LegacyLauncher: "cc-wrap", Preset: "dev", LegacyMode: proto.ModeBypass}
+	wrapper := models.StartAgent{Agent: "claude", Source: "zshrc"} // no Snapshot: what the launcher runs is unproven
+	preview := func(readonly bool, taskPerm, taskCap string, managed bool) assistantwire.TaskPermissionPreview {
+		p := assistantwire.TaskPermissionPreview{Source: "device", Reason: "unverified", AllowedModes: []string{}, Workspace: "/Users/me"}
+		permconfirm.FillTarget(&p, "mac", proto.EngineHerdr, r, wrapper)
+		permconfirm.EvaluateResolvedPermission(&p, "mac", proto.EngineHerdr, r, wrapper, readonly, false, taskPerm, taskCap, "", "", "", "", nil,
+			func() string { return proto.ModeDefault }, func() bool { return managed })
+		return p
+	}
+	if p := preview(false, proto.ModeBypass, "", false); p.Reason != "unverified" || p.Requested != proto.ModeBypass || p.Effective != "" ||
+		len(p.AllowedModes) != 0 || !permconfirm.OwnerConfirmable(p) {
+		t.Fatalf("the unproven wrapper's row = %+v, want unverified at %s and confirmable", p, proto.ModeBypass)
+	}
+	if p := preview(true, proto.ModePlan, "", false); p.Reason != "unverified" || permconfirm.OwnerConfirmable(p) {
+		t.Fatalf("a read-only task's row = %+v, want unverified and not confirmable", p)
+	}
+	if p := preview(false, "", "", true); p.Reason != "" || p.Source != "native" || permconfirm.OwnerConfirmable(p) {
+		t.Fatalf("a task with no permission intent = %+v, want the agent's own default", p)
+	}
+	if p := preview(false, proto.ModeBypass, "workspace", false); p.Reason != "unsupported" || p.Requested != proto.ModeBypass ||
+		permconfirm.OwnerConfirmable(p) {
+		t.Fatalf("a workspace-capped task asking for Full access = %+v, want unsupported and not confirmable", p)
+	}
+	if p := preview(false, "acceptEdits", "workspace", false); p.Reason != "unverified" || !permconfirm.OwnerConfirmable(p) {
+		t.Fatalf("a workspace-capped task asking for a mode under its ceiling = %+v, want unverified and confirmable", p)
+	}
+
+	// Rows no start would take are not offered either: a mode the launcher's agent does not take, and any mode of a
+	// continuation bound to an execution grant, whose start needs a proven agent.
+	cursorWrap := models.StartAgent{Agent: "cursor", Source: "zshrc"}
+	if models.PermissionModeSupported("cursor", 0, "auto") {
+		t.Fatal("the fixture needs a mode the cursor agent does not take")
+	}
+	p := assistantwire.TaskPermissionPreview{Source: "device", Reason: "unverified", AllowedModes: []string{}, Workspace: "/Users/me"}
+	permconfirm.FillTarget(&p, "mac", proto.EngineHerdr, r, cursorWrap)
+	permconfirm.EvaluateResolvedPermission(&p, "mac", proto.EngineHerdr, r, cursorWrap, false, false, "auto", "", "", "", "", "", nil,
+		func() string { return proto.ModeDefault }, func() bool { return false })
+	if p.Reason != "unsupported" || permconfirm.OwnerConfirmable(p) {
+		t.Fatalf("a cursor wrapper asking for auto = %+v, want unsupported and not confirmable", p)
+	}
+	p = assistantwire.TaskPermissionPreview{Source: "device", Reason: "unverified", AllowedModes: []string{}, Workspace: "/Users/me"}
+	permconfirm.FillTarget(&p, "mac", proto.EngineHerdr, r, wrapper)
+	permconfirm.EvaluateResolvedPermission(&p, "mac", proto.EngineHerdr, r, wrapper, false, false, proto.ModeBypass, "", "dec_1", "owner", "", "", nil,
+		func() string { return proto.ModeDefault }, func() bool { return false })
+	if p.Reason != "unsupported" || permconfirm.OwnerConfirmable(p) {
+		t.Fatalf("a continuation bound to an execution grant = %+v, want unsupported and not confirmable", p)
 	}
 }
 

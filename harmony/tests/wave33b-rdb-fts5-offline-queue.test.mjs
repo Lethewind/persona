@@ -365,6 +365,38 @@ test('OfflineArchiveSearch: scope isolation, FTS5 query building, LIKE escaping,
   assert.equal(ranked[0].refId, 'c2');
   assert.ok(ranked[0].ranges.length >= 1);
   assert.ok(ranked[1].snippet.includes('deploy'));
+
+  // Surrogate pairs must never be split in half when slicing snippets
+  const hasLoneSurrogate = (s) => {
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff) {
+        const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+        if (next < 0xdc00 || next > 0xdfff) return true;
+        i++;
+      } else if (c >= 0xdc00 && c <= 0xdfff) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const emojiText = 'a' + '😀'.repeat(30) + ' needle ' + '🚀'.repeat(30);
+  const emojiSnippet = archiveSearchCore.extractArchiveSnippet(emojiText, ['needle'], 40);
+  assert.equal(hasLoneSurrogate(emojiSnippet.snippet), false, 'snippet must not split UTF-16 surrogate pairs');
+  assert.ok(emojiSnippet.snippet.includes('needle'));
+
+  // Highlight ranges must align to original UTF-16 indices even when toLowerCase() expands length (e.g. Turkish İ U+0130)
+  const dottedText = 'İİİ deploy İ';
+  const dottedRanges = archiveSearchCore.archiveHitSearchRanges(dottedText, ['deploy']);
+  assert.deepEqual(dottedRanges, [[4, 10]]);
+  assert.equal(dottedText.slice(dottedRanges[0][0], dottedRanges[0][1]), 'deploy');
+
+  // rankArchiveHits must not collide distinct chatKey/refId pairs that contain '|'
+  const pipeRanked = archiveSearchCore.rankArchiveHits([
+    { scope: s1, kind: 'message', refId: 'c', chatKey: 'a|b', title: 'Alpha', body: 'deploy one', timestamp: 1000 },
+    { scope: s1, kind: 'message', refId: 'b|c', chatKey: 'a', title: 'Beta', body: 'deploy two', timestamp: 2000 }
+  ], 'deploy', 10, 3000);
+  assert.equal(pipeRanked.length, 2);
 });
 
 test('IndexedArchiveStore: real SQLite WAL + FTS5 search, scope isolation, purgeHub, clearOnDemo, and retention cap', async () => {

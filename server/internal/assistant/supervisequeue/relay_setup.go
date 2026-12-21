@@ -176,7 +176,7 @@ func SetupErrorCode(err error) string {
 // JSON-RPC -32600 Invalid Request, or the node's code-less invalid-session answer) that should back off
 // exponentially and stop after the retry cap.
 func PermanentRPCError(err error) (code string, permanent bool) {
-	if err == nil {
+	if err == nil || OriginUnavailable(err) {
 		return "", false
 	}
 	var re *rpc.Error

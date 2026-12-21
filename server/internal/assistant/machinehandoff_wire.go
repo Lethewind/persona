@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	dc "github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol"
 	"github.com/nwverse/persona/server/internal/assistant/machinehandoff"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -106,18 +107,5 @@ func (s *Service) handoffMain(ctx context.Context) (string, error) {
 // The single-Agent handoff stops every active predecessor of a to-do. A batch selection authorizes moving only
 // the Agent named by that row, so a missing, closed or newly shared binding requires a fresh choice.
 func machineHandoffOwnsAgent(todo Todo, machine, session string) bool {
-	if todo.DoneAt != nil {
-		return false
-	}
-	found := false
-	for _, agent := range todo.Agents {
-		if !agent.active() {
-			continue
-		}
-		if found || agent.MachineID != machine || agent.SessionID != session {
-			return false
-		}
-		found = true
-	}
-	return found
+	return dc.OwnsAgent(todo.DoneAt != nil, settledTodoView(todo).Agents(), machine, session)
 }

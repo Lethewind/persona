@@ -534,6 +534,12 @@ func feedBody(f FeedRow) []byte {
 }
 
 func insertFeed(ctx context.Context, tx pgx.Tx, f FeedRow) error {
+	if f.Kind == "report" && f.Ref != "" {
+		w, _ := ctx.Value(dispatchWriter{}).(dispatchWriter)
+		if err := checkDispatchWriter(ctx, tx, f.Ref, w.machine, w.session); err != nil {
+			return err
+		}
+	}
 	// sent_at mirrors body.sent_at (0390) so that Feed finds the sent cards by index.
 	_, err := tx.Exec(ctx, `INSERT INTO assistant_feed (id, conversation, at, kind, ref, body, sent_at)
 		VALUES ($1, $2, $3, $4, $5, $6, ($6::jsonb->>'sent_at')::timestamptz)`,

@@ -87,6 +87,26 @@ function asTimestampMs(value: Object | undefined): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function parseFractionalNanos(text: string): number {
+  const match = /\.(\d+)(?:Z|[+-]\d{2}:?\d{2})?$/i.exec(text);
+  if (!match) return 0;
+  const padded = (match[1] + '000000000').slice(0, 9);
+  return Number.parseInt(padded, 10);
+}
+
+function comparePlanTimestamps(aValue: Object | undefined, bValue: Object | undefined): number {
+  const aText = asString(aValue).trim();
+  const bText = asString(bValue).trim();
+  const aMs = asTimestampMs(aText);
+  const bMs = asTimestampMs(bText);
+  if (aMs !== bMs) return aMs > bMs ? 1 : -1;
+  if (aMs === 0) return 0;
+  const aNanos = parseFractionalNanos(aText);
+  const bNanos = parseFractionalNanos(bText);
+  if (aNanos !== bNanos) return aNanos > bNanos ? 1 : -1;
+  return 0;
+}
+
 /** Clamps a requested `tail` count to the server-enforced `[1, 500]` range. */
 export function clampFeedTailLimit(tail: number): number {
   if (!Number.isFinite(tail)) return DEFAULT_FEED_TAIL_LIMIT;
@@ -179,10 +199,9 @@ export function resolveFeedItemPlan(
 
   if (embedded && indexed) {
     if (!sameConversation) return embedded;
-    const embeddedUpdated = asTimestampMs(embedded['updated_at']);
-    const indexedUpdated = asTimestampMs(indexed['updated_at']);
-    if (indexedUpdated > embeddedUpdated) return indexed;
-    if (indexedUpdated === embeddedUpdated && asString(indexed['state']) && asString(indexed['state']) !== asString(embedded['state'])) {
+    const cmp = comparePlanTimestamps(indexed['updated_at'], embedded['updated_at']);
+    if (cmp > 0) return indexed;
+    if (cmp === 0 && asString(indexed['state']) && asString(indexed['state']) !== asString(embedded['state'])) {
       return indexed;
     }
     return embedded;
@@ -323,7 +342,12 @@ function mergePlanIndex(
   const keys = Object.keys(incoming);
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
-    next[key] = incoming[key];
+    const prev = next[key];
+    const inc = incoming[key];
+    if (prev && comparePlanTimestamps(inc['updated_at'], prev['updated_at']) < 0) {
+      continue;
+    }
+    next[key] = inc;
   }
   return next;
 }
@@ -346,13 +370,16 @@ export function advanceTailReadState(
   let olderCursor = state.olderCursor;
   let pendingCursor = state.pendingCursor;
   let watermark = state.watermark;
+  let pendingComplete = state.pendingComplete;
 
   if (lane === 'initial') {
     olderCursor = snapshot.olderCursor;
     pendingCursor = snapshot.pendingCursor;
+    pendingComplete = pendingCursor === '';
     if (snapshot.watermark) watermark = snapshot.watermark;
   } else if (lane === 'pending') {
     pendingCursor = snapshot.pendingCursor;
+    pendingComplete = pendingCursor === '';
   } else if (lane === 'older') {
     olderCursor = snapshot.olderCursor;
   } else if (lane === 'since') {
@@ -366,7 +393,7 @@ export function advanceTailReadState(
     olderCursor,
     pendingCursor,
     watermark,
-    pendingComplete: pendingCursor === '',
+    pendingComplete,
     planIndex
   };
 }

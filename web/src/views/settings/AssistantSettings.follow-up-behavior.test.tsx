@@ -10,6 +10,11 @@ vi.mock("../../lib/managers", () => ({
   managerOrder: (r: { managers: unknown[] }) => r.managers,
   managerOf: () => null,
 }));
+// AutomationPage reads UI placements at module scope; this follow-up setting test
+// does not exercise the hidden task-outcomes row, so present the unloaded snapshot.
+vi.mock("../../lib/ui-placements-client", () => ({
+  usePublicUIPlacements: () => undefined,
+}));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null }));
 vi.mock("./Skills", () => ({ SkillsGroup: () => null }));
 vi.mock("../../ui/atoms", async (original) => ({ ...await original<typeof import("../../ui/atoms")>(), toast: vi.fn() }));

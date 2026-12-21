@@ -264,6 +264,79 @@ test('MentionMenu 3-group ordering shows Workspaces only for assistant chats and
   assert.equal(isDuplicateMentionContext([sessCtx], wsCtx), false);
 });
 
+test('MentionMenu preserves $-replacement tokens, encodes session URLs, and keeps root workspace distinct from empty cwd', () => {
+  const ctxLabels = {
+    workspaceTitle: 'Workspace: {title}',
+    workspaceMachine: 'Computer: {machine}',
+    quoteCwd: 'Folder: {cwd}',
+    workspaceBranch: 'Branch: {branch}',
+    quoteSession: 'Another session: {title} ({agent})',
+    quoteLast: 'Last said: {text}',
+    untitled: 'Untitled',
+  };
+
+  const wsCtx = buildWorkspaceMentionContext(
+    {
+      id: 'ws-dollar',
+      title: 'Price $$100 $& Demo',
+      machineId: 'm1',
+      cwd: '/repo/$&/dir',
+      branch: "feat/$'quote",
+      available: true,
+    },
+    'Mac $`1',
+    ctxLabels,
+  );
+  assert.equal(
+    wsCtx.text,
+    [
+      'Workspace: Price $$100 $& Demo',
+      'Computer: Mac $`1',
+      'Folder: /repo/$&/dir',
+      "Branch: feat/$'quote",
+    ].join('\n'),
+  );
+
+  const sessCtx = buildSessionMentionContext(
+    {
+      machineId: 'one desk',
+      sessionId: 'trip/a?b#c',
+      title: 'Fix {agent} $& parser',
+      cwd: '/repo/$$cwd',
+      agent: 'custom',
+      agentLabel: 'Agent $$',
+      sourceKind: '',
+      lastText: "Cost is $$50 ($& / $')",
+      updatedAt: '2026-12-21T00:00:00Z',
+      assistant: false,
+    },
+    ctxLabels,
+  );
+  assert.equal(sessCtx.url, 'persona://session/one%20desk/trip%2Fa%3Fb%23c');
+  assert.equal(
+    sessCtx.text,
+    [
+      'Another session: Fix {agent} $& parser (Agent $$)',
+      'Folder: /repo/$$cwd',
+      "Last said: Cost is $$50 ($& / $')",
+    ].join('\n'),
+  );
+
+  const rootWs = buildWorkspaceMentionContext(
+    { id: 'ws-root', title: 'Root', machineId: 'm1', cwd: '/', branch: '', available: true },
+    'My Mac',
+    ctxLabels,
+  );
+  const emptyCwdWs = buildWorkspaceMentionContext(
+    { id: 'ws-empty', title: 'Unbound', machineId: 'm1', cwd: '', branch: '', available: true },
+    'My Mac',
+    ctxLabels,
+  );
+  assert.equal(isDuplicateMentionContext([rootWs], emptyCwdWs), false);
+  assert.equal(isDuplicateMentionContext([emptyCwdWs], rootWs), false);
+  assert.equal(isDuplicateMentionContext([rootWs], { ...rootWs, cwd: '///' }), true);
+});
+
 test('MentionMenuModel enforces 120ms debounce, 32-entry folder LRU cache, hub workspaces cache, and epoch fence', async () => {
   const calls = [];
   let resolveSlow;

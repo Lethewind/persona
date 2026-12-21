@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/server/internal/assistant/bgjob"
+	"github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol/waitcheck"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/db"
@@ -111,45 +113,53 @@ func TestWaitUntilResolvesWatchMachineAndDefaultsToCaller(t *testing.T) {
 	}
 }
 
+func waitSubmit(t *testing.T, s *Service) func(json.RawMessage) proto.ToolResult {
+	enableWaitUntilForTest(t, s)
+	return func(args json.RawMessage) proto.ToolResult {
+		return s.agentTool(t.Context(), "box", "s1", "wait_until", args)
+	}
+}
+
 func TestWaitUntilRejectsAmbiguousCondition(t *testing.T) {
 	s, _, _ := newSupervisedService(t)
-	enableWaitUntilForTest(t, s)
-	for _, rawText := range []string{
-		`{"reason":"x"}`,
-		`{"reason":"x","url":"https://github.com/acme/widgets/pull/1","pr_event":"merged","watch":{"machine":"box","command":"git status","trigger":"changed"}}`,
-		`{"reason":"x","watch":{"machine":"box","command":"rm -rf /","trigger":"changed"}}`,
-	} {
-		if res := s.agentTool(context.Background(), "box", "s1", "wait_until", json.RawMessage(rawText)); !res.IsError {
-			t.Fatalf("invalid condition admitted: %+v", res)
-		}
-	}
+	waitcheck.Ambiguous(t, waitSubmit(t, s))
 }
 
 func TestWaitUntilDefaultsTimeoutAndExplainsRegistrationErrors(t *testing.T) {
 	s, _, task := newSupervisedService(t)
-	enableWaitUntilForTest(t, s)
-	for _, tc := range []struct{ raw, example string }{
-		{`{"watch":{"command":"gh run list","trigger":"changed"}}`, callerror.WaitWatchChangedExample},
-		{`{"reason":"CI","watch":{"trigger":"changed"}}`, callerror.WaitWatchChangedExample},
-		{`{"reason":"CI","watch":{"command":"gh run list","trigger":"match","match":"succeeded|failed"}}`, callerror.WaitWatchAnyExample},
-		{`{"reason":"CI","watch":{"command":"gh run list","trigger":"changed"},"pr_event":"merged"}`, callerror.WaitWatchAnyExample},
-		{`{"reason":"PR","pr_event":"merged"}`, callerror.WaitPRExample},
-		{`{"reason":"deploy","deploy_contains":{"environment":"local_hub"}}`, callerror.WaitDeployExample},
-	} {
-		res := s.agentTool(t.Context(), "box", "s1", "wait_until", json.RawMessage(tc.raw))
-		if !res.IsError || !strings.Contains(resultText(res), tc.example) || !json.Valid([]byte(tc.example)) {
-			t.Fatalf("%s: %s", tc.raw, resultText(res))
+	waitcheck.Defaults(t, waitSubmit(t, s), resultText, func() time.Time {
+		if park := todoNow(s, task.ID).Supervision.parking(); park != nil {
+			return park.Until
 		}
-	}
-	before := time.Now()
-	res := s.agentTool(t.Context(), "box", "s1", "wait_until", json.RawMessage(callerror.WaitPRExample))
-	if res.IsError {
-		t.Fatal(resultText(res))
-	}
-	park := todoNow(s, task.ID).Supervision.parking()
-	if park == nil || park.Until.Before(before.Add(2*time.Hour)) || park.Until.After(time.Now().Add(2*time.Hour)) {
-		t.Fatalf("missing two-hour default: %+v", park)
-	}
+		return time.Time{}
+	})
+}
+
+func TestDispatchBackgroundRealProbePollToAgentSend(t *testing.T) {
+	database := taskRecoveryDatabase(t)
+	waitcheck.WriterLease(t, database)
+	s, f, task := newSupervisedServiceOn(t, database)
+	f.setSessions("box", reviewWorker(proto.StatusIdle))
+	setSettings(t, s, func(v *Settings) {
+		v.Main = "conv1"
+		v.MachineID = "server"
+		v.MainMachineID = "server"
+	})
+	reg := seam.NewRegistry(seamRoutes{s}, seamAccess{}, seamBodies{}, seamDefects{s})
+	history := waitcheck.NewHistory()
+	reg.Register(bgjob.New(s, history))
+	reg.Seal()
+	waitcheck.Probe(t, database, task.ID, reg, history, withToolCaller(t.Context(), "server", "conv1"),
+		waitSubmit(t, s), s.agentWaitWg.Wait, waitFor, func() bool {
+			r := todoNow(s, task.ID).Supervision
+			return r == nil || r.parking() == nil
+		}, func() []map[string]any {
+			return sentWakes(f, "ended (hit)")
+		}, func() int {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.modelRequests
+		})
 }
 
 func TestWaitUntilDialogRetryKeepsOriginalWake(t *testing.T) {

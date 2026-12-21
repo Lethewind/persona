@@ -326,6 +326,9 @@ type NativeLoopID string
 
 // Item is one content block of a Claude Code transcript.
 type Item struct {
+	// AssistantRound binds blocks emitted by one native assistant message.
+	// Absent when the source cannot prove the boundary. Never a tool-call id.
+	AssistantRound string `json:"assistant_round,omitempty"`
 	// Stored identifies an incomplete durable copy. Its source can be requested from
 	// the existing full-item/image routes; availability still depends on the runtime.
 	Stored    *StoredItem     `json:"stored,omitempty"`

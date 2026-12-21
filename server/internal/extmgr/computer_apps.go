@@ -1,11 +1,12 @@
 package extmgr
 
 // Per-app approval for the assistant operating a Mac (docs/extensions/computer-use.md "Lock screen, staying awake, per-app
-// approval" c, #1507): the first time it operates an app on a Mac (or reads its whole screen) the phone asks once,
-// "Allow once" / "Always allow" / "Deny". Apps always allowed are kept by bundle id for that Mac in the hub's settings
-// (computerAppsKey) and listed, and removable, on the machine's page. Some are never remembered and asked about every
-// time (askedEveryTime), and so is a call whose apps cannot all be told (a script naming them by expression, a step
-// with no app, a launch naming none). An app a call opens counts as one it operates.
+// approval" c, #1507): the first time it operates an app on a Mac the phone asks once, "Allow once" / "Always allow" /
+// "Deny", while read-only whole-screen computer_state observations run without an approval card and are audited. Apps
+// always allowed (including explicitly approved developer terminals) are kept by bundle id for that Mac in the hub's
+// settings (computerAppsKey) and listed, and removable, on the machine's page. Sensitive apps are never remembered and
+// asked about every time (askedEveryTime), and so is a call whose apps cannot all be told (a script naming them by
+// expression, a step with no app, a launch naming none). An app a call opens counts as one it operates.
 
 import (
 	"cmp"
@@ -25,7 +26,10 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-const computerAppsKey = "computer.apps"
+const (
+	computerAppsKey                 = "computer.apps"
+	auditComputerStateScreenAllowed = "computer_state_screen_allowed"
+)
 
 // wholeScreen stands for computer_state with no app: everything on the Mac's screen.
 // i18n-ignore: canonical stored screen name, localized only in presentation copies.
@@ -40,8 +44,9 @@ type approvedApp struct {
 
 var computerAppsMu sync.Mutex
 
-// askedEveryTime: terminals, System Settings, Keychain Access, password managers and Persona, by bundle id or by the
-// name macOS shows (English or Chinese), case aside, normalized against Unicode confusable spoofing.
+// askedEveryTime: System Settings, system authorization prompts, Keychain Access, password managers and Persona, by
+// bundle id or by the name macOS shows (English or Chinese), case aside, normalized against Unicode confusable spoofing.
+// Developer terminals are excluded here so owners can explicitly remember them and revoke them later.
 func askedEveryTime(a approvedApp) bool {
 	if askedEveryTimeIDs[strings.ToLower(a.BundleID)] {
 		return true
@@ -49,7 +54,7 @@ func askedEveryTime(a approvedApp) bool {
 	if slices.Contains(askedEveryTimeNames, strings.ToLower(strings.TrimSpace(a.Name))) {
 		return true
 	}
-	if protectedapps.IsSensitiveApp(a.BundleID, a.Name) {
+	if protectedapps.IsProtectedOrVaultApp(a.BundleID, a.Name) {
 		return true
 	}
 	skel := protectedapps.AppNameSkeleton(a.Name)
@@ -57,8 +62,6 @@ func askedEveryTime(a approvedApp) bool {
 }
 
 var askedEveryTimeIDs = map[string]bool{
-	"com.apple.terminal": true, "com.googlecode.iterm2": true, "dev.warp.warp-stable": true, "com.mitchellh.ghostty": true,
-	"io.alacritty": true, "net.kovidgoyal.kitty": true, "com.github.wez.wezterm": true,
 	"com.apple.systempreferences": true, "com.apple.settings": true, "com.apple.keychainaccess": true,
 	"com.apple.passwords": true, "com.1password.1password": true, "com.agilebits.onepassword7": true,
 	"com.bitwarden.desktop": true, "com.lastpass.lastpass": true, "com.dashlane.dashlane": true,
@@ -66,7 +69,6 @@ var askedEveryTimeIDs = map[string]bool{
 }
 
 var askedEveryTimeNames = []string{
-	"terminal", "终端", "iterm", "iterm2", "warp", "ghostty", "alacritty", "kitty", "wezterm",
 	"system settings", "系统设置", "system preferences", "系统偏好设置", "keychain access", "钥匙串访问",
 	"passwords", "密码", "1password", "bitwarden", "lastpass", "dashlane", "keepassxc", "enpass",
 	"persona", "persona link",
@@ -199,6 +201,15 @@ func (h *Manager) approveAppsResolution(ctx context.Context, m *Machine, by aske
 		appNames = append(appNames, a.Name)
 	}
 	class := devicecontrol.ComputerDecisionClass(tool, bundleIDs, appNames, args)
+	if tool == "computer_state" && whole && len(apps) == 1 && apps[0].BundleID == "screen" && apps[0].Name == wholeScreen && !class.Valid() && !askedEveryTime(apps[0]) {
+		h.logf("[%s] computer_state whole-screen observation allowed without approval card", m.cfg.ID)
+		h.audit(ctx, cuaExtensionID, auditComputerStateScreenAllowed, actorAssistant, map[string]any{
+			"machine_id": m.cfg.ID,
+			"tool":       tool,
+			"bundle_id":  apps[0].BundleID,
+		})
+		return false, true, proto.Resolution{}
+	}
 	var need []approvedApp
 	remember := whole && !class.Valid()
 	for _, a := range apps {

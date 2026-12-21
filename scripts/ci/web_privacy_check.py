@@ -51,7 +51,7 @@ def main():
     span = selected_range()
     if not span:
         staged = run_scanner(["--staged"])
-        return staged or run_scanner([])
+        return staged or run_scanner(["--unstaged"])
     print("web prebuild privacy: scanning the selected range plus staged and unstaged edits")
     for args in (["--range", span], ["--staged"], ["--unstaged"]):
         code = run_scanner(args)

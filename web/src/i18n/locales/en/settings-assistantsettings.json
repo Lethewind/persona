@@ -407,5 +407,7 @@
   "rework_escalation_action_retry": "Retry",
   "rework_escalation_action_effort": "Raise effort",
   "rework_escalation_action_next": "Next candidate",
-  "rework_escalation_action_stay": "Stay"
+  "rework_escalation_action_stay": "Stay",
+  "usage_task_outcomes": "Task outcomes in token usage",
+  "usage_task_outcomes_hint": "Show per-task attribution, requested versus served models and rework outcomes in Resources → Today Token → Usage details. Off by default; does not change routing or token totals. The section stays hidden and sends no extra queries while off."
 }

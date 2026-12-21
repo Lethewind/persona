@@ -269,6 +269,53 @@ func TestRunChildHandoverSwitchPass2Regressions(t *testing.T) {
 	}
 }
 
+func TestUnconfirmedRollbackPropagatesHandoverTakeBackEnv(t *testing.T) {
+	t.Setenv(assistantwire.EnvHotHandover, "on")
+
+	te, o := edgeFixture(t, "v1")
+	requireNoError(t, os.MkdirAll(o.RunDir, 0o700))
+	restored := slotScript(t, te.dir, "restored-v1", `
+printf '%s' "$PERSONA_MANAGER_HANDOVER" > "$0.handover_env"
+printf '%s\n' '{"t":"hello","proto":1,"build":1}' '{"t":"standby"}' >&4
+if [ "$PERSONA_HUB_SLOT_ROLE" = standby ]; then IFS= read -r frame <&3 || exit 1; fi
+printf '%s\n' '{"t":"ready"}' >&4
+IFS= read -r frame <&3
+`)
+	o.ConfirmWait = time.Second
+	o.RestoreUpdate = func(build int64, cause error) (string, bool, error) {
+		return restored, true, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	e := &edge{
+		ctx:                ctx,
+		gate:               make(chan struct{}),
+		held:               true,
+		confirmBuild:       2,
+		restoreBuild:       2,
+		previousBuild:      1,
+		confirmHandoverGen: 42,
+		confirmBy:          time.NewTimer(time.Hour),
+		o:                  o,
+	}
+	t.Cleanup(func() {
+		cancel()
+		requireNoError(t, e.stop())
+		requireReaped(t, e.current())
+	})
+
+	if err := e.unconfirmed(); err != nil {
+		t.Fatalf("unconfirmed() returned %v, want nil", err)
+	}
+	raw, err := os.ReadFile(restored + ".handover_env")
+	if err != nil {
+		t.Fatalf("read handover env capture: %v", err)
+	}
+	if got := strings.TrimSpace(string(raw)); got != "42:takeback" {
+		t.Fatalf("restored binary received PERSONA_MANAGER_HANDOVER=%q, want %q", got, "42:takeback")
+	}
+}
+
 func TestChildProbationTrackerFailFastAndConfirmedRespawn(t *testing.T) {
 	t.Setenv(assistantwire.EnvHotHandover, "on")
 	t.Setenv(assistantwire.EnvManagerHandover, "7")

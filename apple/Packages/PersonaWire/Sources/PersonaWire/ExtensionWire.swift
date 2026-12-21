@@ -3918,13 +3918,16 @@ public nonisolated struct ExtensionModelChannelItem: Codable, Hashable, Sendable
 public nonisolated struct ExtensionAPIItem: Codable, Hashable, Sendable {
     public var id: String
     public var prefix: String
+    /// Optional "<METHOD> /<subpath>" routes relative to /api/v1/<prefix>; empty keeps the whole prefix.
+    public var routes: [String]?
     public var features: [String]?
     public var events: [String]?
     public var receipts: [ExtensionAPIReceipt]?
 
-    public init(id: String = "", prefix: String = "", features: [String]? = nil, events: [String]? = nil, receipts: [ExtensionAPIReceipt]? = nil) {
+    public init(id: String = "", prefix: String = "", routes: [String]? = nil, features: [String]? = nil, events: [String]? = nil, receipts: [ExtensionAPIReceipt]? = nil) {
         self.id = id
         self.prefix = prefix
+        self.routes = routes
         self.features = features
         self.events = events
         self.receipts = receipts
@@ -3933,6 +3936,7 @@ public nonisolated struct ExtensionAPIItem: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id
         case prefix
+        case routes
         case features
         case events
         case receipts
@@ -3942,6 +3946,7 @@ public nonisolated struct ExtensionAPIItem: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? ""
         self.prefix = (try? c.decodeIfPresent(String.self, forKey: .prefix)) ?? ""
+        self.routes = try? c.decodeIfPresent([String].self, forKey: .routes)
         self.features = try? c.decodeIfPresent([String].self, forKey: .features)
         self.events = try? c.decodeIfPresent([String].self, forKey: .events)
         self.receipts = try? c.decodeIfPresent([ExtensionAPIReceipt].self, forKey: .receipts)

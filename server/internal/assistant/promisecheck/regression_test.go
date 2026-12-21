@@ -22,6 +22,11 @@ import (
 const timedPlan = "Next steps:\n- Review today\n- Submit tomorrow"
 const ordinaryPair = "I'll check the draft. I'll review the summary."
 
+func listPromises(reply string) []string {
+	list, _ := splitListPromises(reply)
+	return list
+}
+
 func TestPromiseDetection(t *testing.T) {
 	for _, group := range []struct {
 		name         string
@@ -371,6 +376,32 @@ func TestReminderLoopGuard(t *testing.T) {
 	}
 }
 
+func TestChecklistCadenceAccounting(t *testing.T) {
+	const daily = `{"every":"24h"}`
+	const weekly = `{"every":"7d"}`
+	const checklist = "I'll handle these:\n- I'll check logs daily.\n- Send the summary."
+	const separate = "\nI'll review results weekly."
+	for _, tc := range []struct {
+		name, reply string
+		items       []proto.Item
+		want        coverage
+	}{
+		{"bullet", checklist, trackingCalls(1, daily), coverage{}},
+		{"numbered", "I'll handle these:\n1. I'll   check logs DAILY at 09:00.\n2. Send the summary.", trackingCalls(1, daily), coverage{}},
+		{"timed", "Next steps:\n* I'll review weekly at 09:00.\n* Submit tomorrow.", trackingCalls(1, weekly), coverage{}},
+		{"separate missing", checklist + separate, trackingCalls(1, daily), coverage{1, 0}},
+		{"separate covered", checklist + separate, trackingCalls(1, daily, weekly), coverage{1, 1}},
+		{"same wording outside", checklist + "\nI'll check logs daily.", trackingCalls(2), coverage{1, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := evaluateTurn(tc.reply, tc.items)
+			if len(c.list) != 2 || c.recorded != 2 || c.cadences != tc.want || len(c.single) != tc.want.total-tc.want.covered || len(c.resolved) != 2+tc.want.covered {
+				t.Fatalf("list %d recorded %d cadence %+v pending %d resolved %d", len(c.list), c.recorded, c.cadences, len(c.single), len(c.resolved))
+			}
+		})
+	}
+}
+
 func TestLaterCoverageAndSpacePrivacy(t *testing.T) {
 	ctx := t.Context()
 	url := os.Getenv(dbtest.Env)
@@ -383,6 +414,30 @@ func TestLaterCoverageAndSpacePrivacy(t *testing.T) {
 	}
 	defer d.Close()
 	store := repositorystore.New(d)
+	for _, tc := range []struct {
+		session, extra string
+		want           int
+	}{
+		{"covered-bullet", "", 0},
+		{"independent-weekly", "\nI'll review results weekly.", 1},
+	} {
+		t.Run(tc.session, func(t *testing.T) {
+			reply := "I'll handle these:\n- I'll check logs daily.\n- Send the summary." + tc.extra
+			initial, b, h := testModule(t, reply, trackingCalls(1, `{"every":"24h"}`), true)
+			b.SetStore(store)
+			b.SetSessions("box", proto.Session{MachineID: "box", SessionID: tc.session, Assistant: true, Status: proto.StatusDone})
+			for range 2 {
+				NewModule(b, h, initial.ids).Check(ctx, "box", tc.session)
+			}
+			n, _, labels, err := store.PromiseReceipts(ctx, digest("box/"+tc.session))
+			if err != nil || n != tc.want || h.count() != tc.want || len(b.Logs()) != tc.want {
+				t.Fatalf("receipts %d notices %d logs %d want %d, err %v", n, h.count(), len(b.Logs()), tc.want, err)
+			}
+			if tc.want == 1 && (!slices.Equal(labels, []string{"weekly check"}) || h.queued[0] != prompts.RenderCadenceCheck(string(b.Lang(ctx)))) {
+				t.Fatal("expected only the independent weekly check")
+			}
+		})
+	}
 	for _, tc := range []struct {
 		session, extra, label, rule string
 		todos                       int

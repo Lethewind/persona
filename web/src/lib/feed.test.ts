@@ -474,6 +474,42 @@ describe("the assistant's feed among the chat's lines (docs/assistant/unified-en
     expect(ids.filter((i) => !i.startsWith("day-"))).toEqual(["s1", "feed-early", "s2", "feed-mid"]);
   });
 
+  it("keeps a standalone card between two background folds at nanosecond and same-instant boundaries", () => {
+    const fold = (id: string, seq: number, ts: string, through: number): Extract<ChatLine, { kind: "background_fold" }> => ({
+      kind: "background_fold",
+      id,
+      item: {
+        id, seq, role: "assistant", kind: "fold", ts,
+        fold: { items: 4, tools: 1, thoughts: 0, through_seq: through, through_id: `r${through}`, scope: "background", rounds: 1 },
+      } as Item,
+    });
+    const card = (id: string, at: string): FeedItem => ({
+      id, conversation: "c1", at, kind: "message", body: { text: `standalone ${id}` },
+    });
+    const ids = (lines: ChatLine[], cards: FeedItem[], from?: number) =>
+      displayLines(lines, cards, from).filter((row) => row.kind !== "day").map((row) => row.id);
+
+    const a = fold("fold-a", 10, "2026-12-21T10:00:00.100000001Z", 13);
+    const b = fold("fold-b", 20, "2026-12-21T10:00:00.100000003Z", 23);
+    const between = card("card-between", "2026-12-21T10:00:00.100000002Z");
+    // Date.parse rounds all three to the same millisecond; timeNs keeps the card between A and B.
+    expect(ids([a, b], [between])).toEqual(["fold-a", "feed-card-between", "fold-b"]);
+
+    const same = "2026-12-21T10:00:00.200000000Z";
+    const sameA = fold("fold-same-a", 30, same, 33);
+    const sameB = fold("fold-same-b", 40, same, 43);
+    const sameCard = card("card-same", same);
+    expect(ids([sameA, sameB], [sameCard])).toEqual(["fold-same-a", "feed-card-same", "fold-same-b"]);
+
+    // An older page supplies A and a card older than A within the same millisecond. `from` is a millisecond floor,
+    // so it must not drop that card; each row is emitted once after the page load.
+    const oldCard = card("card-old", "2026-12-21T10:00:00.100000000Z");
+    const from = Date.parse(a.item.ts!);
+    const loaded = ids([a, b], [oldCard, between], from);
+    expect(loaded).toEqual(["feed-card-old", "fold-a", "feed-card-between", "fold-b"]);
+    expect(new Set(loaded).size).toBe(loaded.length);
+  });
+
   it("holds back feed items older than the loaded page until that page loads, so the newest page never reads as the start", () => {
     // The main conversation shows its newest page; the feed holds the whole history. Days-old cards and their day lines
     // used to stack on top of that page, as if the conversation began there with its messages gone.

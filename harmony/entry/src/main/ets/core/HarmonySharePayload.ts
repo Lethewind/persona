@@ -122,28 +122,39 @@ function decodePercentSafe(raw: string): string {
   return current;
 }
 
+function decodeNextPercentLayer(raw: string): string {
+  return raw.replace(PERCENT_BYTES_RE, (chunk: string): string => {
+    try {
+      return decodeURIComponent(chunk);
+    } catch (_) {
+      return chunk.replace(/%[0-9A-Fa-f]{2}/g, (single: string): string => {
+        const code = parseInt(single.slice(1), 16);
+        return code < 0x80 ? String.fromCharCode(code) : single;
+      });
+    }
+  });
+}
+
 /**
  * Decode a URI repeatedly up to 4 passes and require fixed-point convergence.
- * Returns `undefined` if malformed or still changing after the pass budget.
+ * Pass 0 runs strict `decodeURIComponent()` to reject malformed raw percent escapes;
+ * subsequent passes decode only valid `%XX` runs so literal percents produced by `%25`
+ * do not falsely reject valid filenames or URLs.
  */
 function decodeUriRepeatedly(raw: string): string | undefined {
   let current = raw;
-  for (let pass = 0; pass < 4; pass++) {
-    let next = current;
-    try {
-      next = decodeURIComponent(current);
-    } catch (_) {
-      return undefined;
-    }
-    if (next === current) return current;
-    current = next;
-  }
-  // Verify fixed-point convergence within budget.
   try {
-    return decodeURIComponent(current) === current ? current : undefined;
+    current = decodeURIComponent(raw);
   } catch (_) {
     return undefined;
   }
+  if (current === raw) return current;
+  for (let pass = 1; pass < 4; pass++) {
+    const next = decodeNextPercentLayer(current);
+    if (next === current) return current;
+    current = next;
+  }
+  return decodeNextPercentLayer(current) === current ? current : undefined;
 }
 
 function matchesAnyShareSensitivePattern(candidate: string): boolean {
@@ -223,6 +234,32 @@ function hasValidShareUrlSchemeAndAuthority(candidate: string): boolean {
   return false;
 }
 
+function extractDecodedSchemeAndAuthority(candidate: string): string {
+  const sepIdx = candidate.indexOf('://');
+  if (sepIdx < 0) return candidate;
+  const afterScheme = candidate.slice(sepIdx + 3);
+  const endIdx = afterScheme.search(/[/?#]/);
+  return endIdx >= 0 ? candidate.slice(0, sepIdx + 3 + endIdx) : candidate;
+}
+
+function canonicalizeFileUriPath(uri: string): string {
+  const sepIdx = uri.indexOf('://');
+  if (sepIdx < 0) return uri;
+  const scheme = uri.slice(0, sepIdx + 3);
+  const rest = uri.slice(sepIdx + 3).split(/[?#]/)[0];
+  const slashIdx = rest.indexOf('/');
+  if (slashIdx < 0) return scheme + rest;
+  const authority = rest.slice(0, slashIdx);
+  const rawSegments = rest.slice(slashIdx).split('/');
+  const cleanSegments: string[] = [];
+  for (let i = 0; i < rawSegments.length; i++) {
+    const seg = rawSegments[i];
+    if (!seg || seg === '.') continue;
+    cleanSegments.push(seg);
+  }
+  return scheme + authority + '/' + cleanSegments.join('/');
+}
+
 export function sanitizeShareUrl(raw: string): string {
   const trimmed = (raw || '').trim();
   if (!trimmed || trimmed.length > 1024 || /[\u0000-\u001f\u007f\s\\]/.test(trimmed)) return '';
@@ -232,10 +269,12 @@ export function sanitizeShareUrl(raw: string): string {
 
   const decoded = decodeUriRepeatedly(trimmed);
   if (decoded === undefined) return '';
-  if (/[\u0000-\u001f\u007f\s\\]/.test(decoded)) return '';
+  if (/[\u0000-\u001f\u007f\\\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/.test(decoded)) return '';
   if (SHARE_AUTHORITY_AT_RE.test(decoded)) return '';
   if (containsSensitiveShareData(decoded)) return '';
-  if (!hasValidShareUrlSchemeAndAuthority(decoded)) return '';
+  const decodedHead = extractDecodedSchemeAndAuthority(decoded);
+  if (/\s/.test(decodedHead)) return '';
+  if (!hasValidShareUrlSchemeAndAuthority(decodedHead)) return '';
   return trimmed;
 }
 
@@ -262,7 +301,8 @@ export function isSafeHarmonyShareFileUri(raw: string, allowedBundleName: string
 
   const lower = decoded.toLowerCase();
   if (/^(javascript|data|vbscript|about|blob|ftp|ftps|smb|ssh|tel|mailto|http|https|content):/i.test(lower)) return false;
-  if (SHARE_FORBIDDEN_SYS_PATH_RE.test(lower)) return false;
+  const canonicalLower = canonicalizeFileUriPath(lower);
+  if (SHARE_FORBIDDEN_SYS_PATH_RE.test(lower) || SHARE_FORBIDDEN_SYS_PATH_RE.test(canonicalLower)) return false;
 
   if (/^fd:\/\/\d+$/i.test(lower)) return true;
   if (lower.startsWith('file://media/')) return true;

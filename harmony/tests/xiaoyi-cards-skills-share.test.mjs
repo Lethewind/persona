@@ -115,6 +115,40 @@ test('parseShareRecords extracts bounded text/title/url and rejects unsafe URI s
   assert.equal(fallback.hasContent, true);
   assert.equal(fallback.url, 'https://example.com/page');
   assert.equal(fallback.text, 'Excerpt');
+
+  // Reject credentialed, backslash, malformed-host, and invalid-port HTTP(S) URLs so route.url never diverges from draftText
+  const unsafeUrls = [
+    'https://user:secret@example.com/private',
+    'https://example.com/a\\b',
+    'https://evil.example\\@good.example/path',
+    'https://example.com:0/path',
+    'https://example.com:65536/path',
+    'https://example.com:abc/path',
+    'https://..bad../path',
+    'https://[bad]/path'
+  ];
+  for (const badUrl of unsafeUrls) {
+    const withTitle = parseShareRecords([{ title: 'Note', uri: badUrl }]);
+    assert.equal(withTitle.hasContent, true);
+    assert.equal(withTitle.url, '', `expected unsafe uri to be rejected: ${badUrl}`);
+    assert.equal(withTitle.route?.url, '', `expected route.url to reject: ${badUrl}`);
+
+    const urlOnly = parseShareRecords([], badUrl);
+    assert.equal(urlOnly.hasContent, false, `expected fallbackUri alone to reject: ${badUrl}`);
+  }
+
+  // Preserve valid HTTP(S) URLs with valid ports, IPv6 brackets, and path/query @
+  const validUrls = [
+    'https://example.com:8443/path?x=1',
+    'https://[2001:db8::1]:8443/guide',
+    'https://example.com/@alice/post?email=me@example.com'
+  ];
+  for (const okUrl of validUrls) {
+    const parsed = parseShareRecords([{ uri: okUrl }]);
+    assert.equal(parsed.hasContent, true);
+    assert.equal(parsed.url, okUrl);
+    assert.equal(parsed.route?.url, okUrl);
+  }
 });
 
 test('module.json5 skillProfiles enforce 3-way match with skills/<name>/SKILL.md and srcEntries', () => {

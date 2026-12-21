@@ -977,6 +977,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     ["core/navigation.sidebar-agents", "core/navigation.sidebar-agents-mark-all-seen", "pinned"],
     ["core/tasks.detail-toolbar", "core/tasks.add-gate", "more"],
     ["core/tasks.detail-toolbar", "core/tasks.split", "more"],
+    ["core/schedules.automation-toolbar", "core/schedules.usage-task-outcomes", "hidden"],
   ])("adopts only the selected action in %s and can reset %s", async (regionId, itemId, position) => {
     const id = uIPlacementID(itemId);
     const target = { scope: uIPlacementScope("web:regular"), region_id: uIPlacementRegionID(regionId) };
@@ -2343,8 +2344,10 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     await flush();
 
     const hiddenToggle = host.querySelector<HTMLButtonElement>('[data-testid="uil-show-hidden-toggle"]')!;
-    // Adding core/message.background-activity (default hidden = folded, #36137) brings the default-hidden total from 13 to 14.
-    expect(hiddenToggle.textContent).toContain("(14)");
+    // The leader timeline retirement (#35466) leaves 13 default-hidden controls; the
+    // task outcomes settings row and core/message.background-activity (default hidden =
+    // folded, #36137) each add one, so the merged total is 15.
+    expect(hiddenToggle.textContent).toContain("(15)");
     expect(host.querySelector('[data-vis-btn="core/conversation.new-segment:more"]')?.getAttribute("aria-pressed")).toBe("true");
     // Auto Rename, the row direction badge, the direction view switcher, inbox hand-off images, and Keep in Unread are all opt-in.
     expect(host.querySelector('[data-vis-btn="core/agents.row-promote-unread:hidden"]')?.getAttribute("aria-pressed")).toBe("true");

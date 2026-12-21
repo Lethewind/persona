@@ -205,23 +205,36 @@ func (s *Server) Close() error {
 	}
 	if client != nil {
 		_ = client.Close()
+		drainTimer := time.NewTimer(2 * time.Second)
 		select {
 		case <-s.runDone:
-		case <-time.After(2 * time.Second):
+		case <-drainTimer.C:
 		}
+		drainTimer.Stop()
 	}
 	if cmd != nil && cmd.Process != nil {
 		killProcessGroup(cmd)
+		exitTimer := time.NewTimer(3 * time.Second)
 		select {
 		case <-s.exitDone:
-		case <-time.After(3 * time.Second):
+		case <-exitTimer.C:
 			killProcessGroupForce(cmd)
 			<-s.exitDone
 		}
+		exitTimer.Stop()
 	}
 	s.closeStdout()
 	if client != nil {
-		<-s.runDone
+		// Closing stdout unblocks a pending ReadFrame immediately, while a
+		// synchronous event handler blocked on downstream I/O cannot be
+		// cancelled by closing stdout; keep the final drain bounded so Close
+		// and crash recovery never hang.
+		finalTimer := time.NewTimer(time.Second)
+		select {
+		case <-s.runDone:
+		case <-finalTimer.C:
+		}
+		finalTimer.Stop()
 	}
 	return nil
 }

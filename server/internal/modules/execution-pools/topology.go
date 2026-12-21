@@ -206,12 +206,28 @@ func (s *Service) resolveProjectPlacement(ctx context.Context, projectOrPath str
 	if matched == nil {
 		normNeedle := normalizeProjectPath(needle)
 		bestLen := 0
-		for i := range cfg.ProjectRoutes {
-			r := &cfg.ProjectRoutes[i]
-			pattern := normalizeProjectPath(cmp.Or(r.Match, r.ID.String()))
-			if len(pattern) > bestLen && projectPathMatchesPattern(normNeedle, pattern) {
-				matched = r
-				bestLen = len(pattern)
+		if isProjectPath(normNeedle) {
+			for i := range cfg.ProjectRoutes {
+				r := &cfg.ProjectRoutes[i]
+				pattern := normalizeProjectPath(cmp.Or(r.Match, r.ID.String()))
+				if len(pattern) > bestLen && projectPathMatchesPattern(normNeedle, pattern) {
+					matched = r
+					bestLen = len(pattern)
+				}
+			}
+		} else {
+			for i := range cfg.ProjectRoutes {
+				r := &cfg.ProjectRoutes[i]
+				candidates := []string{strings.ToLower(strings.TrimSpace(cmp.Or(r.Match, r.ID.String())))}
+				if name := strings.ToLower(strings.TrimSpace(r.Name)); name != "" {
+					candidates = append(candidates, name)
+				}
+				for _, pattern := range candidates {
+					if !isProjectPath(pattern) && len(pattern) > bestLen && projectNameMatchesPattern(needle, pattern) {
+						matched = r
+						bestLen = len(pattern)
+					}
+				}
 			}
 		}
 	}
@@ -240,12 +256,25 @@ func normalizeProjectPath(raw string) string {
 	return s
 }
 
-func projectPathMatchesPattern(needle, pattern string) bool {
+func hasWindowsDrivePrefix(s string) bool {
+	return len(s) >= 2 && 'a' <= s[0] && s[0] <= 'z' && s[1] == ':' && (len(s) == 2 || s[2] == '/')
+}
+
+func isWindowsDriveColon(s string, idx int) bool {
+	return idx == 1 && len(s) >= 2 && 'a' <= s[0] && s[0] <= 'z' && s[1] == ':'
+}
+
+func isProjectPath(normalized string) bool {
+	return strings.Contains(normalized, "/") || hasWindowsDrivePrefix(normalized)
+}
+
+func isProjectNameIdentByte(b byte) bool {
+	return ('a' <= b && b <= 'z') || ('0' <= b && b <= '9') || b == '-' || b == '_'
+}
+
+func projectNameMatchesPattern(needle, pattern string) bool {
 	if needle == "" || pattern == "" {
 		return false
-	}
-	if pattern == "/" {
-		return strings.HasPrefix(needle, "/") || strings.Contains(needle, ":/")
 	}
 	for offset := 0; offset <= len(needle)-len(pattern); {
 		idx := strings.Index(needle[offset:], pattern)
@@ -254,7 +283,31 @@ func projectPathMatchesPattern(needle, pattern string) bool {
 		}
 		start := offset + idx
 		end := start + len(pattern)
-		beforeOK := start == 0 || pattern[0] == '/' || needle[start-1] == '/' || needle[start-1] == ':'
+		beforeOK := start == 0 || !isProjectNameIdentByte(needle[start-1])
+		afterOK := end == len(needle) || !isProjectNameIdentByte(needle[end])
+		if beforeOK && afterOK {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
+}
+
+func projectPathMatchesPattern(needle, pattern string) bool {
+	if needle == "" || pattern == "" {
+		return false
+	}
+	if pattern == "/" {
+		return strings.HasPrefix(needle, "/") || hasWindowsDrivePrefix(needle)
+	}
+	for offset := 0; offset <= len(needle)-len(pattern); {
+		idx := strings.Index(needle[offset:], pattern)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(pattern)
+		beforeOK := start == 0 || pattern[0] == '/' || needle[start-1] == '/' || isWindowsDriveColon(needle, start-1)
 		afterOK := end == len(needle) || needle[end] == '/'
 		if beforeOK && afterOK {
 			return true

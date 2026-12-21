@@ -92,7 +92,8 @@ func TestPublicRecommendationProjectsWebSecondaryPages(t *testing.T) {
 		{"core/schedules.automation-toolbar", `
 			core/schedules.new-routine=pinned core/schedules.run-routine=more core/schedules.skip-next=more
 			core/schedules.edit-routine=more core/schedules.delete-routine=more core/schedules.remove-watch=pinned
-			core/schedules.refresh-subscriptions=pinned core/schedules.filter-sources=pinned`, ""},
+			core/schedules.refresh-subscriptions=pinned core/schedules.filter-sources=pinned
+			core/schedules.usage-task-outcomes=hidden`, ""},
 		{"core/devices.actions", `
 			core/devices.view-mode=pinned core/devices.load-definition=pinned core/devices.add-computer=pinned
 			core/devices.copy-setup=pinned core/devices.share-setup=pinned core/devices.connection-details=pinned

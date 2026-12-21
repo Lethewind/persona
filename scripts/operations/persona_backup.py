@@ -223,6 +223,7 @@ CLASSIFICATION: dict[str, object] = {
     "node_plugins": Skip("node-plugins/", DEVICE),
     "node_usage": Skip("usage/", DEVICE),
     "node_sandbox_status": Skip("agent-sandbox-status.json", DEVICE),
+    "node_fold_grants": Skip("fold-grants.json", DEVICE),
     "codex_start": Skip("codex-start-*/", DEVICE),
     "desktop_seen": Skip("desktop-seen.json", DEVICE),
     "agy_proxy": Skip("agy-proxy", DEVICE),

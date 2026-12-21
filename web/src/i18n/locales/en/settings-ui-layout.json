@@ -602,6 +602,8 @@
   "item_schedules_edit_routine_desc": "Open the routine editor from its row actions.",
   "item_schedules_filter_sources": "Source Filters",
   "item_schedules_filter_sources_desc": "Filter the source relationship graph by status or destination.",
+  "item_schedules_usage_task_outcomes": "Task outcomes switch row",
+  "item_schedules_usage_task_outcomes_desc": "Reveal the task-outcomes switch in Settings → Automation; the block itself lives in Resources → Token usage.",
   "item_schedules_new_routine": "New Routine",
   "item_schedules_new_routine_desc": "Create a scheduled routine from a template or blank form.",
   "item_schedules_refresh_subscriptions": "Refresh Subscriptions",

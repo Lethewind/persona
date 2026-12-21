@@ -3,57 +3,88 @@
 package assistant
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol"
+	"github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol/plancheck"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/testkit"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// TestTaskPlanSchemaStructAndDocParity holds the task_plan schema to this package's types and validators. Its doc
-// (task-plan.md) and the enums other packages own are assistantskills' TestTaskPlanSchemaMatchesItsDoc.
 func TestTaskPlanSchemaStructAndDocParity(t *testing.T) {
-	items := testkit.SchemaItems(t, prompts.Tool("task_plan").InputSchema, "tasks")
-	props := items.Properties
-	// Every JSON field of planTaskIn (PlanTask and taskContractInput) is in exactly one bucket: the schema, hub-owned
-	// (taskPlanFrom always clears or sets it; supervisor comes from the top-level task_plan.supervisor), or left out of
-	// the default schema (blocked_by_pr, changed_files, force_parallel, write_prefixes: behind todos_v2; force_machine,
-	// force_reason: the audited blocked-verdict override; unlock_contracts, unlock_stage: saved-plan history;
-	// role_pipeline and pool: only with collaboration roles and execution pools, respectively).
-	items.CheckFields(t, reflect.TypeFor[planTaskIn](), `attach_from backend_start_digest delegated_read_scopes brief caller_permission close_tab_on_accept
-		confirm_outbound covered_by dispatch due_source error error_args error_code estimate_calibration estimate_evidence
-		estimate_source execution_decision_id handoff_id handoff_operation_id inbox_candidates inbox_handoff inbox_match inbox_match_text
-		inbox_notice inbox_opt_out launch_claim_id launcher_default_model memory_topic mentioned native_permission owner_delivery owner_requested_verified owner_started parent permission_confirmation permission_deferred permission_source placement
-		prerequisites queue readonly_scope_change repo request_gate reserved_todo_id resolved retry_from_agent
-		retry_from_allow_all retry_with reroute reuse_todo schedule schedule_basis schedule_title skipped standing_confirmed_scopes standing_hold_plan_id start start_op_id
-		start_permission supervisor terminal_authorized terminal_cleanup terminal_target todo_write_seq wait_input_id workspace_error
-		workspace_inferred workspace_resolved write_scope origin proposal_digest`, "blocked_by_pr changed_files force_machine force_parallel force_reason pool role_pipeline unlock_contracts unlock_stage write_prefixes")
-	props["placement_constraints"].CheckFields(t, reflect.TypeFor[assistantwire.PlacementConstraints]())
-	props["distinct_from"].ItemSchema(t, "distinct_from").CheckFields(t, reflect.TypeFor[TaskDistinctFrom]())
+	plancheck.Check(t, prompts.Tool("task_plan").InputSchema, reflect.TypeFor[planTaskIn](), reflect.TypeFor[TaskDistinctFrom](), machineFixed, machineFlexible, ownerStepMoney, ownerStepOutward, ownerStepIrreversible,
+		func(v string) bool { return (&PlanTask{MachinePolicy: v}).normalizeMachinePolicy() == nil },
+		func(v string) bool { return (&PlanTask{Role: v}).checkRole(false) == nil }, validOwnerStep, func(v string) bool { _, err := todoAudience(v); return err == nil })
+}
+func TestDispatchPlanTypeRoundTrip(t *testing.T) {
+	plancheck.PlanTypes(t, prompts.Tool("task_plan").InputSchema, func(input string) (string, string, string) {
+		var in planTaskIn
+		if err := json.Unmarshal([]byte(input), &in); err != nil {
+			t.Fatal(err)
+		}
+		in.PlanTask.TodoID = "t"
+		p := planFromRow(db.TaskPlanRow{ID: "p", State: planStarted, Tasks: marshalPlanTasks([]PlanTask{in.PlanTask})})
+		task := p.Tasks[0]
+		task.planID = p.ID
+		kindOf := func(p *TaskPlan, t *PlanTask) string {
+			return dispatchcontrol.PlanKindOf(p.State, p.ID, t.planID, t.planIndex, t.TodoID, t.TaskType, p.Tasks[t.planIndex].TodoID, p.Tasks[t.planIndex].TaskType)
+		}
+		got := kindOf(p, &task)
+		task.TaskType = "visual"
+		return got, task.Tier, kindOf(p, &task)
+	})
+}
+func TestDispatchOutcomesSwitchIndependent(t *testing.T) {
+	s := newTestService(t, newFakeHub().withMachine())
+	setSettings(t, s, func(v *Settings) { v.Main = "main-1"; v.MachineID = "server" })
+	plancheck.UsageSwitch(t, func(body string, targeted bool) (int, []byte) {
+		rec := putAssistantSettingsReq(s, body, targeted)
+		return rec.Code, rec.Body.Bytes()
+	})
+	if _, err := s.setDispatchMode(t.Context(), json.RawMessage(`{"mode":"live","projects":["p"],"provider":"dispatch-policy"}`)); err != nil {
+		t.Fatalf("production now prepares whitelisted live mode: %v", err)
+	}
+}
 
-	props["machine_policy"].CheckEnum(t, "machine_policy", []string{machineFixed, machineFlexible}, func(v string) bool { return (&PlanTask{MachinePolicy: v}).normalizeMachinePolicy() == nil })
-	props["role"].CheckEnum(t, "role", []string{"worker", "leader"}, func(v string) bool { return (&PlanTask{Role: v}).checkRole(false) == nil })
-	props["owner_step"].CheckEnum(t, "owner_step", []string{ownerStepMoney, ownerStepOutward, ownerStepIrreversible}, validOwnerStep)
-	props["audience"].CheckEnum(t, "audience", []string{"human", "autonomous"}, func(v string) bool { _, err := todoAudience(v); return err == nil })
+type dispatchReportStore struct {
+	*memStore
+	plancheck.SampleCAS
+}
 
-	variants := props["workspace"].Variants(t, "workspace", []string{workspaceNew, workspaceNone, workspaceScratch},
-		[]string{workspaceNone, workspaceScratch, workspaceBackend, workspaceContainer, workspaceExisting, workspaceNew})
-	for _, key := range []string{workspaceNone, workspaceScratch} {
-		if variants[key].Const != true {
-			t.Errorf("workspace.oneOf %q shorthand must require const:true, got %+v", key, variants[key])
+func (s dispatchReportStore) ReadTodoRun(context.Context, string) (db.TodoRun, error) {
+	return db.TodoRun{RunEpoch: 1}, nil
+}
+func TestDispatchRealSupervisionReports(t *testing.T) {
+	s, _, todo := newSupervisedService(t)
+	m := memStoreOf(map[string][]byte{"assistant.dispatch_mode": []byte(`{"mode":"shadow","provider":"dispatch-policy"}`)})
+	st := dispatchReportStore{m, plancheck.NewSampleCAS(m.Setting, m.PutSetting)}
+	s.setStore(func() Store { return st })
+	a := todo.Agents[0]
+	start := time.Now().UTC()
+	for i := 0; i < 3; i++ {
+		current, _ := s.todoNow(todo.ID)
+		if _, err := s.reportNow(t.Context(), current, a.MachineID, a.SessionID, upReportProgress, "same private finding", nil, 1, 3, start.Add(time.Duration(i)*time.Second), true); err != nil {
+			t.Fatal(err)
 		}
 	}
-	variants[workspaceBackend].CheckFields(t, reflect.TypeFor[BackendWorkspaceSelection]())
-	variants[workspaceContainer].CheckFields(t, reflect.TypeFor[ContainerWorkspaceSelection]())
-	for raw, wantMode := range map[string]string{`"new"`: workspaceNew, `"none"`: workspaceNone, `"scratch"`: workspaceScratch,
-		`{"none": true}`: workspaceNone, `{"scratch": true}`: workspaceScratch, `{"new": {"branch": "task/example"}}`: workspaceNew,
-		`{"existing": "/path/to/checkout", "queue": false}`: workspaceExisting, `{"backend": {"operation_id": "op-example"}}`: workspaceBackend,
-		`{"container": {"selected_repo_ids": ["repo-example"]}}`: workspaceContainer} {
-		var ws TaskWorkspace
-		if err := json.Unmarshal([]byte(raw), &ws); err != nil || ws.Mode != wantMode {
-			t.Errorf("TaskWorkspace(%s) = mode %q, err %v; want mode %q", raw, ws.Mode, err, wantMode)
+	var items []proto.Item
+	s.devs = &devicesOver{Devices: newFleetDevs(), callNode: func(_ context.Context, id, method string, _ json.RawMessage) (json.RawMessage, error) {
+		if id != a.MachineID || method != DeviceSessionItems {
+			return nil, ErrNoDevice
 		}
+		return json.Marshal(SessionItems{SessionID: a.SessionID, Items: items})
+	}}
+	plancheck.Settled(t, start, dispatchcontrol.Digest, func() (string, error) { return dispatchcontrol.Samples(t.Context(), st) }, func(page []proto.Item) {
+		items = page
+		s.observeSettledToolItems(t.Context(), a.MachineID, a.SessionID)
+	})
+	current, _ := s.todoNow(todo.ID)
+	if current.Supervision.Round != 0 || len(current.Agents) != 1 || current.Agents[0].SessionID != a.SessionID || current.WaitState != nil {
+		t.Fatal("observation changed execution")
 	}
 }

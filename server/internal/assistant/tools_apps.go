@@ -412,7 +412,7 @@ func (s *Service) answerScreenCard(ctx context.Context, self string, ix proto.In
 	if !routed || !supervisedScreen(ix) {
 		return "", fmt.Errorf("interaction %s is a screen (a terminal dialog) that was not handed to you as its task's supervisor: only the user can answer it in the app", ix.ID)
 	}
-	if why := userScreen(ix); why != "" {
+	if why := s.userScreenFor(ctx, ix); why != "" {
 		return "", fmt.Errorf("interaction %s %s: only the user decides it; hand it to them with ask_escalate (todo_id %s), with your recommendation", ix.ID, why, todo)
 	}
 	picked, err := screenPick(ix, answers, allow)

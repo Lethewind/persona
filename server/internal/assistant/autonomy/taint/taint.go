@@ -675,6 +675,25 @@ func (e *Tracker) ownerSpokeLocked(machine, session, keep string) {
 // (ownerSpokeLocked) when a verified owner message is accepted by SendParams, and records clientMsgID (or a text digest
 // when no client_msg_id was provided) so a delayed session.user_spoke for that same message cannot end the mark of a
 // message shared after it.
+// clearAllExternalMarksLocked clears prior session external-data turn marks when the
+// authenticated owner starts a clean new turn (preserving queued future third-party relays
+// in extDataLines that have not yet started, and preserving keep if non-empty).
+func (e *Tracker) clearAllExternalMarksLocked(machine, session, keep string) {
+	ends := func(m externalDataMark) bool { return keep == "" || m.id != keep }
+	for _, marks := range []map[externalDataKey]externalDataMark{e.extDataShares, e.extDataTaken, e.extDataTurns} {
+		forTurnKeys(marks, machine, session, func(k externalDataKey, m externalDataMark) {
+			if ends(m) {
+				delete(marks, k)
+			}
+		})
+	}
+	if line := e.extDataLines[session]; len(line) > 0 {
+		e.setLineLocked(session, slices.DeleteFunc(line, func(m externalDataMark) bool {
+			return m.on(machine) && m.reason == reasonShareVia && ends(m)
+		}), e.nowUTC())
+	}
+}
+
 func (e *Tracker) ClearExternalDataTurnForHumanSend(machine, session, clientMsgID, text string, now time.Time) {
 	if e == nil {
 		return
@@ -687,9 +706,11 @@ func (e *Tracker) ClearExternalDataTurnForHumanSend(machine, session, clientMsgI
 	machine = strings.TrimSpace(machine)
 	token := handledHumanToken(clientMsgID, text)
 	e.mu.Lock()
-	e.ownerSpokeLocked(machine, session, "")
 	if DetectExternalDataTurn(text, nil, false) == "" {
+		e.clearAllExternalMarksLocked(machine, session, "")
 		e.clearSessionContentTaintLocked(machine, session, now)
+	} else {
+		e.ownerSpokeLocked(machine, session, "")
 	}
 	if token != "" {
 		if e.handledHumanMsgs == nil {
@@ -746,9 +767,11 @@ func (e *Tracker) ClearExternalDataTurnForUserSpoke(ctx context.Context, machine
 	if token != "" && e.isHandledHumanMsgLocked(machine, session, token, consume, now) {
 		return
 	}
-	e.ownerSpokeLocked(machine, session, strings.TrimSpace(clientMsgID))
 	if DetectExternalDataTurn(text, nil, false) == "" {
+		e.clearAllExternalMarksLocked(machine, session, strings.TrimSpace(clientMsgID))
 		e.clearSessionContentTaintLocked(machine, session, now)
+	} else {
+		e.ownerSpokeLocked(machine, session, strings.TrimSpace(clientMsgID))
 	}
 }
 

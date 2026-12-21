@@ -12,7 +12,10 @@ import traceback
 import unittest
 from unittest import mock
 
-import android_signing_worker as worker
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "test"))
+import fake_exe  # noqa: E402
+
+import android_signing_worker as worker  # noqa: E402
 
 CERT = "a" * 64
 
@@ -244,8 +247,7 @@ class SigningWorkerTests(unittest.TestCase):
         for version in ("9.0.0", "35.0.2", "35.0.10", "36.0.0-rc2", "36.0.0-rc10", "36.0.0", "VanillaIceCream"):
             tool_path = sdk / "build-tools" / version / "apksigner"
             tool_path.parent.mkdir(parents=True, exist_ok=True)
-            tool_path.write_text("#!/bin/sh\n")
-            tool_path.chmod(0o755)
+            fake_exe.write(tool_path, "#!/bin/sh\n")
         config = dict(self.config, sdk_dir=str(sdk))
         self.assertEqual(Path(worker.sdk_tool(config, "apksigner")).parent.name, "36.0.0")
 
@@ -253,8 +255,7 @@ class SigningWorkerTests(unittest.TestCase):
         for version in ("36.0.0-rc2", "36.0.0-rc10"):
             tool_path = rc_sdk / "build-tools" / version / "apksigner"
             tool_path.parent.mkdir(parents=True, exist_ok=True)
-            tool_path.write_text("#!/bin/sh\n")
-            tool_path.chmod(0o755)
+            fake_exe.write(tool_path, "#!/bin/sh\n")
         rc_config = dict(self.config, sdk_dir=str(rc_sdk))
         self.assertEqual(Path(worker.sdk_tool(rc_config, "apksigner")).parent.name, "36.0.0-rc10")
 
@@ -268,8 +269,7 @@ class SigningWorkerTests(unittest.TestCase):
         for version in ("36.0.0-rc1", "36.0.0", "VanillaIceCream"):
             tool_path = sdk / "build-tools" / version / "apksigner"
             tool_path.parent.mkdir(parents=True, exist_ok=True)
-            tool_path.write_text("#!/bin/sh\n")
-            tool_path.chmod(0o755)
+            fake_exe.write(tool_path, "#!/bin/sh\n")
         probe = (
             "import pathlib, sys; "
             f"sys.path.insert(0, {str(deploy_dir)!r}); "

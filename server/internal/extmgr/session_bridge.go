@@ -548,13 +548,11 @@ func (b *sessionBridge) handleJustMeMark(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	b.markSeq++
-	for id, previous := range b.marks {
-		if previous.grant == g && previous.machine == req.Machine && previous.session == req.Session {
-			// The Service replaced the earlier provisional mark, so its
-			// rollback is already a no-op; forgetting the handle is enough.
-			delete(b.marks, id)
-		}
-	}
+	// Every mark keeps its own handle. Deduplicating by (grant, machine,
+	// session) here races concurrent requests: the backend calls finish before
+	// this lock, so an older request can install after a newer one and delete
+	// the newer handle. Explicit release/rollback and the per-grant bound
+	// converge retained marks instead.
 	b.marks[markID] = sessionMark{
 		grant:    g,
 		rollback: rollback,

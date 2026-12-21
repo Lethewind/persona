@@ -154,13 +154,60 @@ function cleanSingleLineId(raw: string): string {
   return trimmed;
 }
 
-/** Validate an HTTP(S) share URL, rejecting control characters, whitespace, and any `@` in authority. */
+function isValidShareHttpAuthority(authority: string): boolean {
+  if (!authority || authority.includes('@') || authority.includes('\\')) return false;
+  if (authority.startsWith('[')) {
+    const close = authority.indexOf(']');
+    if (close <= 1) return false;
+    const inner = authority.slice(1, close);
+    if (!inner.includes(':') || !/^[0-9a-fA-F:.]+$/.test(inner)) return false;
+    const tail = authority.slice(close + 1);
+    if (tail) {
+      if (!tail.startsWith(':')) return false;
+      const portStr = tail.slice(1);
+      if (!/^\d+$/.test(portStr)) return false;
+      const port = Number(portStr);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+    }
+    return true;
+  }
+  if (authority.includes('[') || authority.includes(']')) return false;
+  const firstColon = authority.indexOf(':');
+  let host = authority;
+  if (firstColon >= 0) {
+    if (authority.indexOf(':', firstColon + 1) >= 0) return false;
+    const portStr = authority.slice(firstColon + 1);
+    if (!/^\d+$/.test(portStr)) return false;
+    const port = Number(portStr);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+    host = authority.slice(0, firstColon);
+  }
+  if (!host || host.startsWith('.') || host.endsWith('.') || host.includes('..') || host.includes('%')) {
+    return false;
+  }
+  return /^[A-Za-z0-9.-]+$/.test(host);
+}
+
+/** Validate an HTTP(S) share URL, rejecting control characters, whitespace, backslashes, authority `@`, and invalid hosts/ports. */
 export function isSafeShareHttpUrl(raw: string): boolean {
   const trimmed = (raw || '').trim();
   if (!trimmed || trimmed.length > MAX_SHARE_EXT_URL) return false;
-  if (/[\u0000-\u001f\u007f\s]/.test(trimmed)) return false;
+  if (/[\u0000-\u001f\u007f\s\\]/.test(trimmed)) return false;
   if (AUTHORITY_AT_RE.test(trimmed)) return false;
-  return /^https?:\/\/[^/?#]+/i.test(trimmed);
+  const lower = trimmed.toLowerCase();
+  const prefixLen = lower.startsWith('https://') ? 8 : (lower.startsWith('http://') ? 7 : 0);
+  if (!prefixLen) return false;
+  const afterScheme = trimmed.slice(prefixLen);
+  if (!afterScheme) return false;
+  let authEnd = afterScheme.length;
+  for (let i = 0; i < afterScheme.length; i++) {
+    const ch = afterScheme[i];
+    if (ch === '/' || ch === '?' || ch === '#') {
+      authEnd = i;
+      break;
+    }
+  }
+  return isValidShareHttpAuthority(afterScheme.slice(0, authEnd));
 }
 
 export function sanitizeShareHttpUrl(raw: string): string {
@@ -168,23 +215,52 @@ export function sanitizeShareHttpUrl(raw: string): string {
   return isSafeShareHttpUrl(trimmed) ? trimmed : '';
 }
 
-function decodeUriRepeatedly(raw: string): string | undefined {
-  let current = raw;
-  for (let pass = 0; pass < 4; pass++) {
-    let next = current;
+function decodeNextPercentLayer(input: string): string {
+  return input.replace(/(?:%[0-9a-fA-F]{2})+/g, (chunk: string): string => {
     try {
-      next = decodeURIComponent(current);
+      return decodeURIComponent(chunk);
     } catch (_) {
-      return undefined;
+      return chunk.replace(/%[0-9a-fA-F]{2}/g, (pair: string): string => {
+        const code = parseInt(pair.slice(1), 16);
+        return code < 0x80 ? String.fromCharCode(code) : pair;
+      });
     }
-    if (next === current) return current;
-    current = next;
-  }
+  });
+}
+
+function decodeUriRepeatedly(raw: string): string | undefined {
+  let current: string;
   try {
-    return decodeURIComponent(current) === current ? current : undefined;
+    current = decodeURIComponent(raw);
   } catch (_) {
     return undefined;
   }
+  if (current === raw) return current;
+  for (let pass = 1; pass < 4; pass++) {
+    const next = decodeNextPercentLayer(current);
+    if (next === current) return current;
+    current = next;
+  }
+  return decodeNextPercentLayer(current) === current ? current : undefined;
+}
+
+function canonicalizeUriPathForSystemCheck(lowerUri: string): string {
+  const queryOrHash = lowerUri.search(/[?#]/);
+  const withoutSuffix = queryOrHash >= 0 ? lowerUri.slice(0, queryOrHash) : lowerUri;
+  const schemeSep = withoutSuffix.indexOf('://');
+  if (schemeSep < 0) return withoutSuffix;
+  const afterScheme = withoutSuffix.slice(schemeSep + 3);
+  const slashIdx = afterScheme.indexOf('/');
+  if (slashIdx < 0) return '';
+  const rawPath = afterScheme.slice(slashIdx);
+  const parts = rawPath.split('/');
+  const normalized: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const seg = parts[i];
+    if (!seg || seg === '.') continue;
+    normalized.push(seg);
+  }
+  return '/' + normalized.join('/');
 }
 
 /**
@@ -211,7 +287,7 @@ export function isSafeSharedMediaUri(raw: string): boolean {
   if (/^(javascript|data|vbscript|about|blob|ftp|ftps|smb|ssh|tel|mailto|http|https):/i.test(lower)) {
     return false;
   }
-  if (FORBIDDEN_SYSTEM_PATH_RE.test(lower)) {
+  if (FORBIDDEN_SYSTEM_PATH_RE.test(lower) || FORBIDDEN_SYSTEM_PATH_RE.test(canonicalizeUriPathForSystemCheck(lower))) {
     return false;
   }
 
@@ -811,18 +887,22 @@ export function buildDefaultShareTargets(
   const seenIds = new Set<string>(['assistant:main']);
   for (let i = 0; i < sessions.length && out.length < 8; i++) {
     const item = sessions[i];
-    if (!item || !item.id || seenIds.has(item.id)) continue;
-    if (!cleanSingleLineId(item.machineId) || !cleanSingleLineId(item.sessionId)) continue;
-    seenIds.add(item.id);
+    if (!item) continue;
+    const cleanId = cleanSingleLineId(item.id);
+    if (!cleanId || seenIds.has(cleanId)) continue;
+    const cleanMachineId = cleanSingleLineId(item.machineId);
+    const cleanSessionId = cleanSingleLineId(item.sessionId);
+    if (!cleanMachineId || !cleanSessionId) continue;
+    seenIds.add(cleanId);
     out.push({
-      id: cleanSingleLineId(item.id),
+      id: cleanId,
       kind: 'session',
-      label: cleanBoundedText(item.label, 80) || item.sessionId,
+      label: cleanBoundedText(item.label, 80) || cleanSessionId,
       subtitle: cleanBoundedText(item.subtitle, 80),
       profileId: cleanSingleLineId(item.profileId) || profileId,
       managerId: cleanSingleLineId(item.managerId) || managerId,
-      machineId: cleanSingleLineId(item.machineId),
-      sessionId: cleanSingleLineId(item.sessionId)
+      machineId: cleanMachineId,
+      sessionId: cleanSessionId
     });
   }
 

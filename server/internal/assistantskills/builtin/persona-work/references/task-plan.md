@@ -47,6 +47,7 @@ For a new worker, set `read_scopes` on its task only when needed. For example, u
 
 ## Brief and completion
 
+- `task_type` describes this stage's deliverable. Use `architecture` for architectural decisions, `complex_plan` for a complex implementation plan, `plan` for routine planning, `research` for investigation without a diagnosis, `development` or `frontend` for implementation, `review` for code review, `visual` for visual design and `diagnose` for troubleshooting. Omit it when uncertain. Reassess each stage independently of the role. It cannot override an explicit model or grant permission.
 - `title` names the deliverable. `prompt` holds the goal, bounds and new facts, and the manager adds project context, criteria and rules. `context` holds extra facts outside project background. `skip_project_memory: true` leaves project and direction memory out of the prompt.
 - `agent_notes`: project or topic note slugs whose full text joins the Agent's first message when the owner has turned on `assistant.agent_notes_dispatch`, within that block's byte budget; with the switch off it adds nothing.
 - Writable tasks need `done_when` (up to 6 checkable results, shared with the Agent; ignored with `continues`). Read-only tasks need `goal`; a writable task's goal defaults to its title.

@@ -105,6 +105,7 @@ const {
   exportTranscriptText,
   filterTranscriptBookmarks,
   findTranscriptMatches,
+  formatRecordingClock,
   splitTranscriptMatchParts,
   stepTranscriptMatch
 } = await import('../entry/src/main/ets/core/TranscriptSearch.ts');
@@ -410,6 +411,35 @@ test('TranscriptSearch (#16509) handles search, cycling, bookmarks, expiration, 
   const clientSrc = readEts('models/ClientModel.ets');
   assert.match(clientSrc, /canPreviewDemoRecordings\(\):\s*boolean\s*\{\s*return this\.demo;\s*\}/);
   assert.match(clientSrc, /isRecordingModuleAllowed\(\):\s*boolean\s*\{\s*return isRecordingModuleAllowed\(this\.features,\s*this\.rememberedHubModules\);\s*\}/);
+});
+
+test('TranscriptSearch aligns NFD, Hangul Jamo, and mixed-length Unicode highlights and clamps non-finite clock seconds', () => {
+  // NFD decomposed accents contract under NFC; subsequent matches must not shift left
+  assert.deepEqual(splitTranscriptMatchParts('cafe\u0301 latte', 'latte'), [
+    { text: 'cafe\u0301 ', hit: false },
+    { text: 'latte', hit: true }
+  ]);
+  // Matching an NFD accented word must keep the combining accent inside the hit
+  assert.deepEqual(splitTranscriptMatchParts('cafe\u0301 latte', 'caf\u00e9'), [
+    { text: 'cafe\u0301', hit: true },
+    { text: ' latte', hit: false }
+  ]);
+  // Korean Hangul Jamo NFD (3 code units -> 1 NFC syllable)
+  assert.deepEqual(splitTranscriptMatchParts('\u1100\u1161\u11a8 notes', 'notes'), [
+    { text: '\u1100\u1161\u11a8 ', hit: false },
+    { text: 'notes', hit: true }
+  ]);
+  // Offsetting NFD contraction (e+\u0301 -> \u00e9, -1) and case-fold expansion (\u0130 -> i\u0307, +1)
+  // keep text.length === haystack.length while shifting middle offsets
+  assert.deepEqual(splitTranscriptMatchParts('e\u0301 abc \u0130', 'abc'), [
+    { text: 'e\u0301 ', hit: false },
+    { text: 'abc', hit: true },
+    { text: ' \u0130', hit: false }
+  ]);
+  // Non-finite seconds must clamp to 0 instead of producing NaN:NaN:NaN
+  const zeroClock = formatRecordingClock('2026-11-27T08:00:00Z', 0);
+  assert.equal(formatRecordingClock('2026-11-27T08:00:00Z', Number.NaN), zeroClock);
+  assert.equal(formatRecordingClock('2026-11-27T08:00:00Z', Number.POSITIVE_INFINITY), zeroClock);
 });
 
 test('UI wiring, >=44vp touch targets, zero hex literals, and trilingual string keys are complete', () => {

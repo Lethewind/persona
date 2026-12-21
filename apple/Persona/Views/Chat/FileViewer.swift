@@ -226,8 +226,9 @@ struct FileViewer: View {
                 }
                 .safeAreaInset(edge: .bottom) {
                     if let p = saver.progress {
-                        AttachmentRow(symbol: Theme.Icon.save, name: p.name, status: "\(p.done.storageText) / \(p.total.storageText)",
-                                      progress: p.total > 0 ? Double(min(p.done, p.total)) / Double(p.total) : 0,
+                        AttachmentRow(symbol: Theme.Icon.save, name: p.name,
+                                      status: p.total > 0 ? "\(p.done.storageText) / \(p.total.storageText)" : p.done.storageText,
+                                      progress: p.total > 0 ? Double(min(p.done, p.total)) / Double(p.total) : nil,
                                       removeLabel: String(localized: "Cancel download of \(p.name)")) { saver.cancel() }
                             .padding(.horizontal, Theme.Space.l)
                             .padding(.bottom, Theme.Space.s)

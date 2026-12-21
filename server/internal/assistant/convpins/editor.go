@@ -221,6 +221,8 @@ type Command struct {
 
 func Cleanup(id string) Command { return Command{id: id, internal: true} }
 
+func (cmd Command) IsInternal() bool { return cmd.internal }
+
 func (cmd Command) Apply(ctx context.Context, write settings.ProfileEdit, pins *[]assistantwire.ConversationPin, leaders *[]string,
 	main, background string, sameMachine func(string, string) bool, resolve func(string) (string, error)) (assistantwire.ConversationPinReceipt, error) {
 	receipt := assistantwire.ConversationPinReceipt{ConversationID: wireids.ConversationID(cmd.id), Pinned: cmd.pin}

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	dc "github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol"
 	"github.com/nwverse/persona/server/internal/assistant/relayfold"
 	"github.com/nwverse/persona/server/internal/assistant/urgentcall"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -281,7 +282,7 @@ func (s *Service) quoteCandidate(ctx context.Context, self string, it proto.Item
 	if it.Role != "user" || it.Kind != proto.KindText || it.Task != nil || it.Wake {
 		return nil
 	}
-	if words := ownerMessageText(it); words != "" {
+	if words := dc.OwnerMessageText(it, stripContext); words != "" {
 		// Keep the full text available for selection. Only the selected words are clipped for the brief.
 		return &relayRequest{BriefRequest: BriefRequest{Text: words, At: it.TS.UTC(), Conversation: self, MessageID: it.ID}}
 	}
@@ -339,7 +340,7 @@ func (s *Service) quoteByIDOrWords(ctx context.Context, self string, items []pro
 			if it.ID == selector {
 				return nil, errPrivateQuote
 			}
-			private = append(private, ownerMessageText(it))
+			private = append(private, dc.OwnerMessageText(it, stripContext))
 			continue
 		}
 		q := s.quoteCandidate(ctx, self, it)

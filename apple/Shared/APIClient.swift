@@ -694,17 +694,20 @@ nonisolated struct APIClient: Sendable {
         return (status, data)
     }
 
-    /// POSTs a Sentry SDK envelope as it is (`application/x-sentry-envelope`, #35649, `SDKTelemetry`) and returns the
-    /// status and the headers the SDK reads (`Retry-After`, `X-Sentry-Rate-Limits`), whatever the status. It carries no
-    /// `traceparent`: sending a trace is not part of one. The fake transport's answer is a 200, or its `APIError`'s status.
-    nonisolated(nonsending) func postEnvelope(_ path: String, body: Data, timeout: TimeInterval = 30) async throws
+    /// POSTs a Sentry SDK envelope as it is (`application/x-sentry-envelope`, #35649, `SDKTelemetry`), with
+    /// `Content-Encoding: gzip` when `gzipped` (#38013), and returns the status and the headers the SDK reads
+    /// (`Retry-After`, `X-Sentry-Rate-Limits`), whatever the status. It carries no `traceparent`: sending a trace is not
+    /// part of one. The fake transport's answer is a 200, or its `APIError`'s status.
+    nonisolated(nonsending) func postEnvelope(_ path: String, body: Data, gzipped: Bool = false, timeout: TimeInterval = 30) async throws
         -> (status: Int, headers: [String: String]) {
         let routed = try await preparedForRequest()
-        return try await routed.sendEnvelope(path, body: body, timeout: timeout)
+        return try await routed.sendEnvelope(path, body: body, gzipped: gzipped, timeout: timeout)
     }
 
-    private func sendEnvelope(_ path: String, body: Data, timeout: TimeInterval) async throws -> (status: Int, headers: [String: String]) {
-        let headers = clientMetadata.headers.merging(routing(path, [:])) { _, manager in manager }
+    private func sendEnvelope(_ path: String, body: Data, gzipped: Bool, timeout: TimeInterval) async throws
+        -> (status: Int, headers: [String: String]) {
+        var headers = clientMetadata.headers.merging(routing(path, [:])) { _, manager in manager }
+        if gzipped { headers["Content-Encoding"] = "gzip" }
         if let answer = transport ?? (config.isDemo ? Self.local : nil) {
             do {
                 _ = try await answer(LocalRequest(method: "POST", path: path, query: [:], body: body, headers: headers, timeout: timeout))
@@ -936,21 +939,50 @@ nonisolated struct APIClient: Sendable {
         return try JSON.decoder.decode(UploadedFile.self, from: try checked(data, resp, requestID: requestID))
     }
 
-    func download(_ path: String, query: [String: String], to destination: URL,
-                  progress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
-        if requestRoute != nil {
-            let routed = try await preparedForRequest()
-            return try await routed.download(path, query: query, to: destination, progress: progress)
-        }
-        let query = larkScoped(path, query)
-        try Self.refuseReplayed(path, query)
+    /// The file at `path` saved to `destination` (which must not exist), with the bytes so far and the total (-1: not
+    /// known) as they arrive. It goes on from what an earlier try kept, tries again after a lost network, a timeout or a
+    /// restarting hub (`DownloadRetry`), and fails only with the file whole and as large as the hub said (#37542,
+    /// `ResumableDownload.swift`). A cancelled or interrupted download keeps its bytes for the next one.
+    @concurrent func download(_ path: String, query: [String: String], to destination: URL,
+                              progress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
+        let scoped = larkScoped(path, query)
+        try Self.refuseReplayed(path, scoped)
         if transport != nil || config.isDemo {
-            let data = try await request("GET", path, query: query)
+            let data = try await request("GET", path, query: scoped)
             try Task.checkCancellation()
             try data.write(to: destination, options: .atomic)
             progress(Int64(data.count), Int64(data.count))
             return
         }
+        let lease = DownloadParts.lease(.init(group: group, path: path, query: scoped))
+        defer { lease.release() }
+        var failures = 0
+        var best = lease.resumePoint()?.received ?? 0
+        while true {
+            do {
+                // The route again on every try: after a lost network the app may reach the hub another way.
+                return try await preparedForRequest().downloadOnce(path, query: scoped, lease: lease, to: destination, progress: progress)
+            } catch {
+                if error.isCancellation || Task.isCancelled { throw error }
+                guard DownloadRetry.retries(error) else {
+                    lease.discard()
+                    throw error
+                }
+                if error is DownloadRetry.Restart { best = 0 } // from the first byte again: what comes now is progress
+                let kept = lease.resumePoint()
+                failures = (kept?.received ?? 0) > best ? 1 : failures + 1
+                best = max(best, kept?.received ?? 0)
+                guard failures <= DownloadRetry.limit else {
+                    throw kept.map { DownloadInterrupted(received: $0.received, total: $0.total) } ?? error
+                }
+                if !(error is DownloadRetry.Restart) { try await DownloadRetry.pause(after: failures, offline: error.isOffline) }
+            }
+        }
+    }
+
+    /// One request of `download`: the rest of the file after what the lease keeps.
+    private func downloadOnce(_ path: String, query: [String: String], lease: DownloadParts.Lease, to destination: URL,
+                              progress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
         var req = URLRequest(url: url(path, query: query), timeoutInterval: 120)
         config.authorize(&req)
         req.setValue(LanguageStore.shared.launched, forHTTPHeaderField: "Accept-Language")
@@ -958,22 +990,44 @@ nonisolated struct APIClient: Sendable {
         let requestID = String(UUID().uuidString.prefix(8)).lowercased()
         req.setValue(requestID, forHTTPHeaderField: "X-Client-Request-Id")
         for (name, value) in routing(path, query) { req.setValue(value, forHTTPHeaderField: name) }
-        let (temp, response) = try await config.session(for: req, otherwise: Self.uncachedSession)
-            .download(for: req, delegate: DownloadProgress(progress, sameOriginOnly: sameOriginOnly))
-        defer { try? FileManager.default.removeItem(at: temp) }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if !(200..<300).contains(status) {
-            let handle = try FileHandle(forReadingFrom: temp)
-            defer { try? handle.close() }
-            _ = try checked(handle.read(upToCount: 64 << 10) ?? Data(), response, requestID: requestID, path: path)
+        // The bytes as they are on the computer: a compressed answer has no length to show and no strong ETag to go
+        // on from (the hub gzips text types).
+        req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        let kept = lease.resumePoint()
+        if let kept {
+            req.setValue("bytes=\(kept.received)-", forHTTPHeaderField: "Range")
+            req.setValue(kept.etag, forHTTPHeaderField: "If-Range")
         }
-        try Task.checkCancellation()
-        let size = (try FileManager.default.attributesOfItem(atPath: temp.path)[.size] as? NSNumber)?.int64Value ?? 0
-        if response.expectedContentLength >= 0, size != response.expectedContentLength {
-            throw APIError(status: 0, message: String(localized: "The file didn't fully download. Try again."))
+        let attempt = DownloadAttempt(lease: lease, kept: kept, sameOriginOnly: sameOriginOnly, report: progress)
+        switch await attempt.run(req, on: config.session(for: req, otherwise: downloadSession)) {
+        case .restart:
+            lease.discard()
+            throw DownloadRetry.Restart()
+        case .refused(let body, let response):
+            _ = try checked(body, response, requestID: requestID, path: path)
+            throw APIError(status: (response as? HTTPURLResponse)?.statusCode ?? 0, message: String(localized: "The file didn't fully download. Try again."))
+        case .failed(let error):
+            throw error
+        case .done(let received, let total):
+            try Task.checkCancellation()
+            if total >= 0, received != total { throw DownloadRetry.Short() }
+            try lease.finish(to: destination)
+            progress(received, received)
         }
-        try FileManager.default.moveItem(at: temp, to: destination)
-        progress(size, size)
+    }
+
+    /// Downloads go through the hub's pinned session when it has one (`ServerConfig.session`), else this: a client
+    /// made with a session of its own (tests) uses that one.
+    private var downloadSession: URLSession { session === URLSession.shared ? Self.uncachedSession : session }
+
+    /// How far an unfinished `download` of `path` got, nil when it kept nothing (or is running now).
+    @concurrent func keptDownload(_ path: String, query: [String: String]) async -> DownloadParts.Kept? {
+        DownloadParts.resumePoint(.init(group: group, path: path, query: larkScoped(path, query)))
+    }
+
+    /// Drops what an unfinished `download` of `path` kept: the user gave it up.
+    @concurrent func forgetDownload(_ path: String, query: [String: String]) async {
+        DownloadParts.discard(.init(group: group, path: path, query: larkScoped(path, query)))
     }
 
     func get<T: Decodable>(_ path: String, query: [String: String] = [:], as: T.Type = T.self) async throws -> T {
@@ -4068,19 +4122,6 @@ private nonisolated final class HubNoRedirects: HubRedirects, @unchecked Sendabl
     override func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                              newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
-    }
-}
-
-private nonisolated final class DownloadProgress: HubOriginRedirects, URLSessionDownloadDelegate, @unchecked Sendable {
-    let report: @Sendable (Int64, Int64) -> Void
-    init(_ report: @escaping @Sendable (Int64, Int64) -> Void, sameOriginOnly: Bool) {
-        self.report = report
-        super.init(sameOriginOnly: sameOriginOnly)
-    }
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
-                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        report(totalBytesWritten, totalBytesExpectedToWrite)
     }
 }
 

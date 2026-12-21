@@ -165,6 +165,9 @@ type SessionHierarchy struct {
 	ArchiveSource *ArchiveSource `json:"archive_source,omitempty"`
 	// AgentIntroduced marks Agent-introduced sessions (#19545); encoded as top-level "agent_introduced" when true.
 	AgentIntroduced bool `json:"agent_introduced,omitempty"`
+	// ListedInAgents marks an eligible Lark-originated assistant conversation moved from Persona chats into the Agents
+	// sidebar section (#37843); encoded as top-level "listed_in_agents" when true.
+	ListedInAgents bool `json:"listed_in_agents,omitempty"`
 	// ScheduledRun is a runtime hint about a structured scheduler launch, never a session identity.
 	ScheduledRun bool `json:"scheduled_run,omitempty"`
 	// RuntimeDispatch is a one-turn worker template corroborated by its independent title.
@@ -349,7 +352,7 @@ func (h *SessionHierarchy) empty() bool {
 		h.ParentMachineID == "" && h.A2ATaskID == "" && h.SubagentOrigin == "" &&
 		h.Children == nil && len(h.EngineHistory) == 0 && h.CompletedTodo == nil && len(h.Aliases) == 0 &&
 		len(h.BackgroundEnded) == 0 && h.ContextBreakdown == nil && h.OutputTokens == 0 && len(h.QueuedUnconfirmed) == 0 && len(h.WithdrawnQueuedIDs) == 0 && !h.Deleted && h.View == nil && !h.BotmuxExternalTrigger &&
-		h.BotmuxExternalTriggerReason == "" && h.PromptCache == nil && h.ContextSampleAt.IsZero() && len(h.Routes) == 0 && h.RouteLease == nil && !h.ExternalTurn && !h.GoalTurn && h.ArchiveSource == nil && !h.AgentIntroduced && !h.ScheduledRun && !h.RuntimeDispatch && !h.RuntimeFollowup && h.BackgroundUnread == BoolUnset && h.TopicSummary == nil && h.ExecutionMachineID == "" &&
+		h.BotmuxExternalTriggerReason == "" && h.PromptCache == nil && h.ContextSampleAt.IsZero() && len(h.Routes) == 0 && h.RouteLease == nil && !h.ExternalTurn && !h.GoalTurn && h.ArchiveSource == nil && !h.AgentIntroduced && !h.ListedInAgents && !h.ScheduledRun && !h.RuntimeDispatch && !h.RuntimeFollowup && h.BackgroundUnread == BoolUnset && h.TopicSummary == nil && h.ExecutionMachineID == "" &&
 		h.ActivitySummary == "" && h.ActivityOriginal == "" &&
 		h.CurrentCwd == "" && h.CurrentWorktree == "" && h.CurrentBranch == ""
 }
@@ -861,6 +864,21 @@ func (s *Session) SetAgentIntroduced(introduced bool) {
 	}
 	h := s.hierarchy()
 	h.AgentIntroduced = introduced
+	s.setHierarchy(h)
+}
+
+// IsListedInAgents reports whether an assistant conversation is placed in the Agents sidebar section (#37843).
+func (s *Session) IsListedInAgents() bool {
+	return s != nil && s.Hierarchy != nil && s.Hierarchy.ListedInAgents
+}
+
+// SetListedInAgents sets whether an assistant conversation is placed in the Agents sidebar section (#37843).
+func (s *Session) SetListedInAgents(listed bool) {
+	if s.IsListedInAgents() == listed {
+		return
+	}
+	h := s.hierarchy()
+	h.ListedInAgents = listed
 	s.setHierarchy(h)
 }
 

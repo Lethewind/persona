@@ -39,6 +39,7 @@ import {
   init,
   linkedErrorsIntegration,
   reportingObserverIntegration,
+  spanStreamingIntegration,
   startInactiveSpan,
   uiProfiler,
   userTimingIntegration,
@@ -90,6 +91,17 @@ async function prepared(body: string | Uint8Array, s: Scrubbers): Promise<{ body
     return { body: gz, size: gz.byteLength, gzip: true };
   }
   return { body: bytes as BodyInit, size: bytes.length, gzip: false };
+}
+
+/**
+ * The SDK streams spans (`traceLifecycle: "stream"`, its default) and, left as it is, sends a trace's spans 500 ms after
+ * each segment ends. A request the page makes outside a page load or a navigation is a segment of its own, so that is
+ * an envelope per request, and a busy minute ran into the server's 120 envelopes a minute (#38015). Without
+ * `flushOnSegmentEnd` a trace's spans go every 5 s, or at 1,000 spans or 5 MB; the SDK still sends what it holds when the
+ * page is hidden (its client flushes on `visibilitychange`, browserTracingIntegration on `pagehide`).
+ */
+export function spanStreaming() {
+  return spanStreamingIntegration({ flushOnSegmentEnd: false });
 }
 
 /** What the page hands the SDK: the error reporter's scrubbing (passed in so this chunk shares none of its code). */
@@ -233,6 +245,8 @@ export async function startSentry(deps: SentryDeps): Promise<SentryHandle | null
         httpContextIntegration(),
         fetchStreamPerformanceIntegration(),
         bfcacheMetricsIntegration(),
+        // a trace's spans every 5 s (#38015), not one envelope per request
+        spanStreaming(),
         // the app's own marks and measures only (scrub.ts)
         userTimingIntegration({ ignore: [FOREIGN_USER_TIMING] }),
         elementTimingIntegration(),

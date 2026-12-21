@@ -18,6 +18,10 @@ export const SCHEDULES_REMOVE_WATCH = "core/schedules.remove-watch" satisfies We
 export const SCHEDULES_REFRESH_SUBSCRIPTIONS =
   "core/schedules.refresh-subscriptions" satisfies WebUIPlacementEntryID;
 export const SCHEDULES_FILTER_SOURCES = "core/schedules.filter-sources" satisfies WebUIPlacementEntryID;
+// The Automation settings row that owns the task-outcomes feature switch. It is a
+// hidden-by-default optional entry, pinned explicitly in the layout editor.
+export const SCHEDULES_USAGE_TASK_OUTCOMES =
+  "core/schedules.usage-task-outcomes" satisfies WebUIPlacementEntryID;
 
 export const schedulesAutomationToolbarPlacementBinding = {
   region: SCHEDULES_AUTOMATION_TOOLBAR_REGION,
@@ -30,6 +34,7 @@ export const schedulesAutomationToolbarPlacementBinding = {
     [SCHEDULES_REMOVE_WATCH]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [SCHEDULES_REFRESH_SUBSCRIPTIONS]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [SCHEDULES_FILTER_SOURCES]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [SCHEDULES_USAGE_TASK_OUTCOMES]: { defaultVisibility: "hidden" as UIPlacementVisibility },
   },
 } as const;
 
@@ -84,6 +89,9 @@ const BUNDLED_VISIBILITY: Readonly<Record<SchedulesAutomationToolbarEntryID, UIP
   [SCHEDULES_REMOVE_WATCH]: "pinned",
   [SCHEDULES_REFRESH_SUBSCRIPTIONS]: "pinned",
   [SCHEDULES_FILTER_SOURCES]: "pinned",
+  // The task-outcomes settings row is a new optional entry: absent snapshot/region
+  // keeps it hidden rather than showing a control the owner has not enabled.
+  [SCHEDULES_USAGE_TASK_OUTCOMES]: "hidden",
 };
 
 const EMPTY_HIDDEN: ReadonlySet<SchedulesAutomationToolbarEntryID> = new Set<SchedulesAutomationToolbarEntryID>();
@@ -157,4 +165,30 @@ export function projectSchedulesAutomationToolbar(
     routineRowMore: more.filter((id): id is RoutineRowActionID => ROUTINE_ROW_SET.has(id)),
     limit: bucket.limit,
   };
+}
+
+export interface ProjectedUsageTaskOutcomesRow {
+  usageTaskOutcomesRowVisible: boolean;
+}
+
+// Dedicated fail-closed gate for the Settings → Automation task-outcomes switch row.
+// The entry is hidden by default: only an explicit pinned projection (layout editor
+// adopt + pin) reveals it. A missing snapshot / region / entry stays false, so the
+// row never flashes before the owner's hidden baseline arrives.
+export function projectUsageTaskOutcomesRow(
+  placements: PublicPlacements | undefined,
+  formFactor: UIPlacementFormFactor,
+): ProjectedUsageTaskOutcomesRow {
+  if (!placements) return { usageTaskOutcomesRowVisible: false };
+  const bucket = projectUIPlacements(
+    placements.layout,
+    placements.recommendation,
+    webUIPlacementScope(formFactor),
+  ).find((item) => item.region_id === SCHEDULES_AUTOMATION_TOOLBAR_REGION);
+  if (!bucket) return { usageTaskOutcomesRowVisible: false };
+  const visById = new Map<string, UIPlacementVisibility>();
+  for (const entry of bucket.entries ?? []) {
+    if (entry.binding?.hosts.includes("web") && entry.visibility) visById.set(entry.id, entry.visibility);
+  }
+  return { usageTaskOutcomesRowVisible: visById.get(SCHEDULES_USAGE_TASK_OUTCOMES) === "pinned" };
 }

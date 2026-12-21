@@ -30,7 +30,7 @@ func OutputQuery(line string) ([]string, string, bool) {
 		return nil, "", false
 	}
 	st.Redirs = nil
-	words, ok := splitStatements(file.Stmts, StreamFilter)
+	words, ok := splitStatements(file.Stmts, StreamFilter, nil, false)
 	if !ok {
 		return nil, "", false
 	}

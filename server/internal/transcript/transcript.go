@@ -1178,7 +1178,15 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 			}
 		}
 		meta.claudeReply(&e, blocks, len(out) > 0)
+		var round string
+		if mid := strings.TrimSpace(e.Message.ID); mid != "" && !e.IsAPIErrorMessage && !e.IsSidechain && !meta.Sidechain {
+			sum := sha256.Sum256([]byte("claude-message\x00" + mid))
+			round = hex.EncodeToString(sum[:])
+		}
 		for i := range out {
+			if out[i].Kind == proto.KindToolUse || out[i].Kind == proto.KindText {
+				out[i].AssistantRound = round
+			}
 			out[i].Model = model
 		}
 		if len(out) > 0 {

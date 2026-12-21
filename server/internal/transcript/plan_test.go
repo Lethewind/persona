@@ -224,3 +224,17 @@ func TestPlanItemsWindowingAndItemOnlyChange(t *testing.T) {
 		t.Fatalf("item-only update did not advance plan: %+v", m.Plan)
 	}
 }
+
+func TestDispatchNativeMessageIdentity(t *testing.T) {
+	var meta Meta
+	var p planLines
+	read := func(id, mid string) proto.Item {
+		line := p.call(id, "Read", `{"file_path":"a"}`, time.Unix(1, 0))
+		line = strings.Replace(line, fmt.Sprintf(`"id":"m%d"`, p.n), fmt.Sprintf(`"id":%q`, mid), 1)
+		return ParseLine(p.n, []byte(line), &meta)[0]
+	}
+	a, b, c, d := read("a", "msg_private"), read("b", "msg_private"), read("c", "different"), read("d", "")
+	if a.AssistantRound == "" || a.AssistantRound != b.AssistantRound || a.AssistantRound == c.AssistantRound || d.AssistantRound != "" || strings.Contains(a.AssistantRound, "private") {
+		t.Fatal("unproven message boundary")
+	}
+}
