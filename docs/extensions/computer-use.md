@@ -461,7 +461,7 @@ Where the layout comes from (`VNCDisplays`), most trusted first:
 1. **The server's screens**: the client asks for ExtendedDesktopSize (-308); a server that supports it sends every screen's rectangle in
    framebuffer pixels with the first full update and on changes. Used when it lists two or more screens that lie on the framebuffer.
 2. **The node's arrangement**: macOS's server is not known to send ExtendedDesktopSize, so while Screen Sharing answers the node reads
-   `NSScreen` through `osascript -l JavaScript` (about 0.2 s; `server/internal/node/displays/displays.go`) and reports `displays` in
+   `NSScreen` through `osascript -l JavaScript` (about 0.2 s; `server/internal/machineops/displays/displays.go`) and reports `displays` in
    `computer.status` / `browser.status`: id (macOS's display number), x, y, width, height in points in the global display space (origin
    at the main display's top-left corner, y down), `main`. No display names. The app scales the arrangement's bounding box onto the
    framebuffer; when the box's aspect ratio is more than 2% off the framebuffer's (a display changed since the last status, or a server

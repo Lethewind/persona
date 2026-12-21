@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/extensions/recording/transcribeport"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
 )
 
@@ -1058,15 +1059,26 @@ func TestTranscriptionBridgeUpgradeFailureClosesUpstream(t *testing.T) {
 	x.waitProcIdle("cw")
 }
 
-// TestTranscriptionBridgeDefaultTargetPinsInstall proves the nil-injected
-// resolver path no longer returns an empty pin for a non-empty external ref: it
-// derives the real installation identity from the same registry storage the
-// assistant pins against, and fails closed when the ref is not installed.
-func TestTranscriptionBridgeDefaultTargetPinsInstall(t *testing.T) {
+// TestTranscriptionBridgeDefaultTargetFailsClosedExternal locks the P2 left by
+// PR #36503: with no authoritative TranscriptionBridgeTarget injected, the bus
+// choice carries only the ref. The default resolver must NOT mint a pin from
+// the live registry via TranscriptionInstall(ref), because that self-stamps the
+// newest install identity and lets an uninstall/reinstall of the same id inherit
+// the owner's choice without re-selection. A non-empty external ref fails closed
+// even when the registry currently reports a non-empty pin; only the empty
+// built-in/device-default ref stays unpinned.
+func TestTranscriptionBridgeDefaultTargetFailsClosedExternal(t *testing.T) {
 	x := newC2CHarness(t, c2cEchoConfig("tx"))
 	x.waitReady("tx")
 	// Force the default resolver; the harness normally injects a target hook.
 	x.h.opts.TranscriptionBridgeTarget = nil
+
+	// Setup sanity: the registry DOES have a current pin, so the fail-closed
+	// result below is a deliberate refusal, not a missing-install fallback.
+	currentPin := x.h.TranscriptionInstall("tx/tx")
+	if currentPin == "" {
+		t.Fatal("test setup: TranscriptionInstall(tx/tx) is empty")
+	}
 
 	choice := func(ext string) func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
 		return func(_ context.Context, method string, _ json.RawMessage) (json.RawMessage, error) {
@@ -1080,35 +1092,89 @@ func TestTranscriptionBridgeDefaultTargetPinsInstall(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	// An installed external ref is refused at resolution even though the
+	// registry-derived pin is non-empty and would have been accepted by the
+	// old self-stamping path.
 	x.h.opts.Assistant = choice("tx/tx")
-	ref, pin, err := x.b.resolveTarget(ctx)
-	if err != nil {
-		t.Fatalf("resolve tx/tx: %v", err)
+	if ref, pin, err := x.b.resolveTarget(ctx); !errors.Is(err, ErrBridgeTargetUnavailable) {
+		t.Fatalf("external ref resolve = ref=%q pin=%q err=%v, want ErrBridgeTargetUnavailable", ref, pin, err)
+	} else if pin != "" {
+		t.Fatalf("external ref must not return a registry-minted pin, got %q", pin)
 	}
-	if ref != "tx/tx" {
-		t.Fatalf("ref = %q, want tx/tx", ref)
-	}
-	wantPin := x.h.TranscriptionInstall("tx/tx")
-	if wantPin == "" {
-		t.Fatal("test setup: TranscriptionInstall(tx/tx) is empty")
-	}
-	if pin == "" || pin != wantPin {
-		t.Fatalf("default pin = %q, want the real install identity %q", pin, wantPin)
+
+	// End-to-end: an authorized run token still receives 503 (not the 200 the
+	// old path produced by stamping the current install pin).
+	token := x.grant("recording")
+	if code := c2cUnixStatus(t, x.b.path, "Bearer "+token); code != http.StatusServiceUnavailable {
+		t.Fatalf("default resolver external choice status = %d, want 503", code)
 	}
 
 	// The empty ref is the built-in/device-default choice and stays unpinned.
 	x.h.opts.Assistant = choice("")
-	ref, pin, err = x.b.resolveTarget(ctx)
-	if err != nil || ref != "" || pin != "" {
+	if ref, pin, err := x.b.resolveTarget(ctx); err != nil || ref != "" || pin != "" {
 		t.Fatalf("built-in default resolved as ref=%q pin=%q err=%v, want empty/empty/nil", ref, pin, err)
 	}
 
-	// A non-empty ref that names no installed contribution must fail closed
-	// rather than hand back the empty pin checkInstall treats as unpinned.
+	// A non-empty ref that names no installed contribution also fails closed.
 	x.h.opts.Assistant = choice("ghost/ghost")
-	if _, pin, err = x.b.resolveTarget(ctx); !errors.Is(err, ErrBridgeTargetUnavailable) {
+	if _, pin, err := x.b.resolveTarget(ctx); !errors.Is(err, ErrBridgeTargetUnavailable) {
 		t.Fatalf("uninstalled external ref err = %v, want ErrBridgeTargetUnavailable", err)
 	} else if pin != "" {
 		t.Fatalf("uninstalled external ref pin = %q, want empty", pin)
+	}
+}
+
+// TestTranscriptionBridgeSameIDReinstallStalePinRejected proves the install
+// isolation the fail-closed default protects: a same-id external reinstall
+// rotates the persisted installation identity, so the owner's pre-reinstall
+// pin no longer matches the current install and the authoritative target path
+// rejects it with 409 while the current pin is accepted.
+func TestTranscriptionBridgeSameIDReinstallStalePinRejected(t *testing.T) {
+	x := newC2CHarness(t, c2cEchoConfig("tx"))
+	x.waitReady("tx")
+
+	// A market-style external install identity includes the install timestamp.
+	// Uninstall + reinstall of the same id/storage key at a later instant mints
+	// a different pin (transcriptionInstallOf), which is the identity the owner
+	// choice must be re-pinned to.
+	base := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	oldRecord := extension.Record{ID: "tx", Source: extension.SourceInstalled, InstalledAt: base}
+	newRecord := extension.Record{ID: "tx", Source: extension.SourceInstalled, InstalledAt: base.Add(time.Hour)}
+	oldPin := transcriptionInstallOf(oldRecord)
+	newPin := transcriptionInstallOf(newRecord)
+	if oldPin == "" || newPin == "" || oldPin == newPin {
+		t.Fatalf("same-id reinstall must rotate the pin: old=%q new=%q", oldPin, newPin)
+	}
+
+	// The bridge's authoritative path compares the persisted pin against the
+	// live install. A stale (pre-reinstall) pin mismatches; the current pin is
+	// accepted. The harness tx extension is a hub.json test install, so its live
+	// pin differs from both market pins; the mismatch branch is identical to a
+	// reinstalled market install whose timestamp moved.
+	livePin := x.h.TranscriptionInstall("tx/tx")
+	if livePin == "" {
+		t.Fatal("test setup: live tx pin empty")
+	}
+	if err := x.b.checkInstall("tx/tx", oldPin); !errors.Is(err, ErrBridgeInstallMismatch) {
+		t.Fatalf("stale reinstall pin check err = %v, want ErrBridgeInstallMismatch", err)
+	}
+	if err := x.b.checkInstall("tx/tx", livePin); err != nil {
+		t.Fatalf("current pin check: %v", err)
+	}
+
+	// Over HTTP the stale persisted pin is a 409 before any upstream dial.
+	x.setTarget("tx/tx", oldPin)
+	token := x.grant("recording")
+	cl := x.client(token)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := cl.Info(ctx); transcribeport.StatusCode(err) != http.StatusConflict {
+		t.Fatalf("stale reinstall pin info status = %v, want 409", transcribeport.StatusCode(err))
+	}
+
+	// The authoritative target supplying the live pin is accepted.
+	x.setTarget("tx/tx", livePin)
+	if _, err := cl.Info(ctx); err != nil {
+		t.Fatalf("live pin info after re-pin: %v", err)
 	}
 }

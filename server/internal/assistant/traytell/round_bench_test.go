@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -74,4 +75,235 @@ func BenchmarkRoundNewList(b *testing.B) {
 			})
 		}
 	}
+}
+
+const (
+	benchTotalTodos       = 5244
+	benchClosedHistorical = 5103
+	benchOpenAndRecent    = benchTotalTodos - benchClosedHistorical // 141
+	benchMachines         = 10
+	benchSessionsPerHost  = 20
+	benchConversations    = 24 // plus main-chat = 25
+)
+
+func buildBenchFixture(tb testing.TB, now time.Time) (
+	todos []assistantwire.TrayTodo,
+	sessions []*proto.Session,
+	interactions []proto.Interaction,
+) {
+	tb.Helper()
+	todos = make([]assistantwire.TrayTodo, 0, benchTotalTodos)
+	sessions = make([]*proto.Session, 0, benchMachines*benchSessionsPerHost)
+
+	for m := range benchMachines {
+		machineID := fmt.Sprintf("host-%02d", m)
+		for s := range benchSessionsPerHost {
+			sessID := fmt.Sprintf("sess-%02d-%02d", m, s)
+			state := "idle"
+			status := "idle"
+			switch s % 5 {
+			case 0:
+				state, status = "working", "working"
+			case 1:
+				state, status = "unread", "done"
+			case 2:
+				state, status = "needs_you", "blocked"
+			}
+			sess := &proto.Session{
+				MachineID:  machineID,
+				SessionID:  sessID,
+				State:      state,
+				Status:     status,
+				UpdatedAt:  now.Add(-time.Duration(s) * time.Minute),
+				StateSince: now.Add(-time.Duration(s+1) * time.Minute),
+				LastText:   "streaming tool output...",
+			}
+			if s == 19 {
+				sess.Hierarchy = &proto.SessionHierarchy{
+					FoldedUnder: fmt.Sprintf("sess-%02d-00", m),
+					FoldedAs:    "side",
+				}
+			}
+			sessions = append(sessions, sess)
+		}
+	}
+
+	// 5,103 historical closed to-dos (older than 25h).
+	for i := range benchClosedHistorical {
+		conv := fmt.Sprintf("conv-%02d", (i%benchConversations)+1)
+		if i%5 == 0 {
+			conv = "main-chat"
+		}
+		doneAt := now.Add(-time.Duration(30+i%720) * time.Hour)
+		td := assistantwire.TrayTodo{
+			ID:        wireids.TodoID(fmt.Sprintf("todo_hist_%05d", i)),
+			Title:     fmt.Sprintf("Historical task %d for repo cleanup", i),
+			Origin:    conv,
+			CreatedAt: doneAt.Add(-2 * time.Hour),
+			UpdatedAt: doneAt,
+			DoneAt:    doneAt,
+			SeenAt:    doneAt.Add(time.Minute),
+		}
+		if i%17 == 0 {
+			td.CancelledAt = doneAt
+			td.DoneBy = "cancelled"
+		}
+		if i%11 == 0 {
+			td.PRURL = fmt.Sprintf("https://example.com/org/repo/pull/%d", i+1000)
+		}
+		if i%13 == 0 && i > 0 {
+			td.PartOf = wireids.TodoID(fmt.Sprintf("todo_hist_%05d", i-1))
+		}
+		todos = append(todos, td)
+	}
+
+	// 141 open and recently finished to-dos (80 open + 61 finished within 24h).
+	const openCount = 80
+	for i := range benchOpenAndRecent {
+		conv := fmt.Sprintf("conv-%02d", (i%benchConversations)+1)
+		if i%4 == 0 {
+			conv = "main-chat"
+		}
+		id := wireids.TodoID(fmt.Sprintf("todo_live_%03d", i))
+		if i < openCount {
+			sess := sessions[i%len(sessions)]
+			td := assistantwire.TrayTodo{
+				ID:        id,
+				Title:     fmt.Sprintf("Active task %d in %s", i, conv),
+				Origin:    conv,
+				CreatedAt: now.Add(-time.Duration(i+1) * time.Hour),
+				UpdatedAt: now.Add(-time.Duration(i%12) * time.Minute),
+				Agents: []assistantwire.TrayAgent{{
+					MachineID: wireids.MachineID(sess.MachineID),
+					SessionID: wireids.SessionID(sess.SessionID),
+				}},
+			}
+			switch i % 8 {
+			case 0:
+				td.Supervision = &assistantwire.TraySupervision{
+					Supervisor: fmt.Sprintf("conv-%02d", ((i+1)%benchConversations)+1),
+					State:      "pending_review",
+					UpdatedAt:  now.Add(-5 * time.Minute),
+				}
+			case 1:
+				td.Supervision = &assistantwire.TraySupervision{
+					Supervisor: conv,
+					State:      "parked",
+					Parked:     &assistantwire.TrayParked{},
+					UpdatedAt:  now.Add(-10 * time.Minute),
+				}
+			case 2:
+				td.Supervision = &assistantwire.TraySupervision{
+					Supervisor: conv,
+					State:      "user_check",
+					UpdatedAt:  now.Add(-2 * time.Minute),
+				}
+			case 3:
+				// Shelved candidate (>48h idle).
+				td.Agents = nil
+				td.CreatedAt = now.Add(-72 * time.Hour)
+				td.UpdatedAt = now.Add(-60 * time.Hour)
+			case 4:
+				// Not started parent with subtask.
+				td.Agents = nil
+			case 5:
+				// Subtask of i-1.
+				if i > 0 {
+					td.PartOf = wireids.TodoID(fmt.Sprintf("todo_live_%03d", i-1))
+				}
+			case 6:
+				// Failed start.
+				td.Agents = nil
+				td.StartError = "host offline"
+			}
+			todos = append(todos, td)
+		} else {
+			recentIdx := i - openCount
+			doneAt := now.Add(-time.Duration(10+recentIdx*15) * time.Minute)
+			td := assistantwire.TrayTodo{
+				ID:        id,
+				Title:     fmt.Sprintf("Recently finished task %d", recentIdx),
+				Origin:    conv,
+				CreatedAt: doneAt.Add(-time.Hour),
+				UpdatedAt: doneAt,
+				DoneAt:    doneAt,
+			}
+			if recentIdx%2 == 0 {
+				td.SeenAt = doneAt.Add(time.Minute)
+			}
+			todos = append(todos, td)
+		}
+	}
+
+	// 10 pending interactions across hosts.
+	interactions = make([]proto.Interaction, 0, 10)
+	for i := range 10 {
+		sess := sessions[i*5+2]
+		interactions = append(interactions, proto.Interaction{
+			ID:         fmt.Sprintf("ix-%02d", i),
+			MachineID:  sess.MachineID,
+			SessionID:  sess.SessionID,
+			Kind:       "question",
+			CreatedAt:  now.Add(-time.Duration(10-i) * time.Second),
+			Delegating: i%3 == 0,
+		})
+	}
+	return todos, sessions, interactions
+}
+
+func BenchmarkTellerRound5244(b *testing.B) {
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	todos, sessions, interactions := buildBenchFixture(b, now)
+	rows := trayRowsJSON(b, todos)
+	in := assistantwire.TrayInput{
+		Main:                 "main-chat",
+		BackgroundSupervisor: "bg-sup",
+		Interactions:         interactions,
+		Now:                  now,
+	}
+
+	b.Run("steady_state_unchanged", func(b *testing.B) {
+		var tl Teller
+		tl.Round(1, rows, nil, in, sessions, time.UTC)
+		cur := in
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := range b.N {
+			cur.Now = now.Add(time.Duration(i+1) * time.Millisecond)
+			_ = tl.Round(1, rows, nil, cur, sessions, time.UTC)
+		}
+	})
+
+	b.Run("steady_state_irrelevant_session_churn", func(b *testing.B) {
+		var tl Teller
+		tl.Round(1, rows, nil, in, sessions, time.UTC)
+		cur := in
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := range b.N {
+			sessions[0].Rev = int64(i + 1)
+			sessions[0].LastText = "streaming..."
+			sessions[0].ContextTokens = int32(i % 100000)
+			sessions[0].UpdatedAt = now.Add(time.Duration(i+1) * time.Millisecond)
+			cur.Now = now.Add(time.Duration(i+1) * time.Millisecond)
+			_ = tl.Round(1, rows, nil, cur, sessions, time.UTC)
+		}
+	})
+
+	b.Run("session_state_changed", func(b *testing.B) {
+		var tl Teller
+		tl.Round(1, rows, nil, in, sessions, time.UTC)
+		cur := in
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := range b.N {
+			if i%2 == 0 {
+				sessions[0].State, sessions[0].Status = "idle", "idle"
+			} else {
+				sessions[0].State, sessions[0].Status = "working", "working"
+			}
+			cur.Now = now.Add(time.Duration(i+1) * time.Millisecond)
+			_ = tl.Round(1, rows, nil, cur, sessions, time.UTC)
+		}
+	})
 }

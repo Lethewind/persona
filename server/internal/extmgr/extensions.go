@@ -1116,6 +1116,7 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		// one comes with its next start.
 		ps.h.extTokens.revoke(id, why)
 		ps.h.revokeTranscriptionBridge(id)
+		ps.h.revokeAudioBridge(id)
 	}
 	ps.forgetEgress(id) // the same for its proxy credential (extension_sandbox.go)
 	if ps.h != nil {
@@ -1134,6 +1135,7 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		// Stop waits for the old start/initialize callbacks too: a token minted during shutdown must not survive.
 		ps.h.extTokens.revoke(id, why)
 		ps.h.revokeTranscriptionBridge(id)
+		ps.h.revokeAudioBridge(id)
 	}
 	if restore != nil {
 		// The restore runs before the old program is constructed or started;
@@ -1204,6 +1206,8 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		// bridge is started.
 		if ps.h != nil {
 			ps.h.bindTranscriptionBridge(id, &spec)
+			// Wave C2b: the same per-run grant pattern for the in-place audio range binary stream.
+			ps.h.bindAudioBridge(id, &spec)
 		}
 		if ps.h != nil {
 			name := func(l i18n.Lang) string { return p.L10n.Name(l, p.Full.Name) }

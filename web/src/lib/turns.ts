@@ -36,6 +36,7 @@ import {
 import { sourceKey, sourceOf, userSourceSentinel } from "./message-source";
 import { canonicalMcpToolName, isPersonaMcpServer, readPersonaToolCall } from "./persona-tool-call";
 import { isNoopReviewReceipt, parseInternalCardReview, REVIEW_CLOSURE_TOOL_BARE_NAMES } from "./internal-card-review";
+import { stabilizeById } from "./stable-lines";
 import { attachedAgentNotices, taskCalls } from "./task-association";
 import { addUsage, countUsage, itemUsage, markFirstUsage, type TurnUsage } from "./turn-usage";
 import type { Botmux, Injected, Item, MessageSource, ModelRefusal, Session, TokenUsage } from "./types";
@@ -368,7 +369,14 @@ const foldCoversSpan = (outer: Item, span?: ProtectedSpan) =>
 
 // Merge a batch into what we have, by id. A fold stands for a range of work: once any real step of that range
 // (within the same user segment before any subsequent real user boundary) is here, the fold goes.
+// An item that comes out the same keeps its old object, and a batch that changes nothing returns `have` itself: a new
+// array re-renders the whole chat and re-runs every effect on its items, and in production one chat merged the same
+// items again eight to ten times a second, each time laying the page out (docs/lessons/web.md).
 export function mergeItems(have: Item[], batch: Item[]): Item[] {
+  return stabilizeById(have, mergeBatch(have, batch));
+}
+
+function mergeBatch(have: Item[], batch: Item[]): Item[] {
   const byId = new Map(have.map((i) => [i.id, i]));
   for (const it of batch) {
     const old = byId.get(it.id);

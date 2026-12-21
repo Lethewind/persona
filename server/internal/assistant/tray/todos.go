@@ -445,6 +445,20 @@ func (b *book) activeSubtaskStatus(parent wireids.TodoID, todos []*todo) string 
 	return rolled
 }
 
+// activeSubtaskStatusOf rolls up working or waiting from a parent's pre-filtered open direct subtasks.
+func (b *book) activeSubtaskStatusOf(children []*todo) string {
+	rolled := ""
+	for _, child := range children {
+		switch b.status(child) {
+		case statusWorking:
+			return statusWorking
+		case statusWaiting:
+			rolled = statusWaiting
+		}
+	}
+	return rolled
+}
+
 // taskBackgroundWork says one of the open task's Agents has background work (lib/background-work.ts).
 func (b *book) taskBackgroundWork(t *todo) bool {
 	if t == nil || !t.DoneAt.IsZero() {

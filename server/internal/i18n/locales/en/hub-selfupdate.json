@@ -98,6 +98,7 @@
   "err_development_backup_retain": "Keep between 1 and {max} snapshots.",
   "err_development_backup_recovery": "The current snapshot folder needs recovery before it can be changed: {error}",
   "err_quiesced": "The Persona server is pausing its writers for a backup. Try again in a moment.",
+  "err_restarting": "The Persona server is restarting. Try again in a moment.",
   "err_quiesce_timeout": "The built-in manager did not stop in time for the backup.",
   "err_development_docker": "Web development updates aren't available when the Persona server runs in Docker; update it with a new image.",
   "upgrade_bridge": "Your version is too old to update directly. Install the intermediate release listed in the release notes, then update to the latest version.",

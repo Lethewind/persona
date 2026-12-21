@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/acceptlanding"
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -49,39 +50,7 @@ func (s *Service) taskCloseWorkSnapshot(t Todo, now time.Time) *taskCloseWork {
 		r.mu.RLock()
 		reported := r.work[[2]string{a.MachineID, a.SessionID}]
 		r.mu.RUnlock()
-		var items, kinds []string
-		if c.Loop != nil && (c.Loop.Kind != "wakeup" || c.Loop.NextAt.After(now)) {
-			items, kinds = append(items, "loop ("+c.Loop.Kind+")"), append(kinds, assistantwire.TodoStillRunningKindLoop)
-		}
-		background, monitor := false, false
-		for bg := range c.BlockingBackground() {
-			if bg.EndedAt != nil || bg.ExpiresAt != nil && !bg.ExpiresAt.After(now) {
-				continue
-			}
-			if bg.Kind == "monitor" {
-				monitor = true
-			} else {
-				background = true
-			}
-		}
-		for _, sub := range c.Subagents {
-			background = background || sub.Running
-		}
-		if background {
-			items, kinds = append(items, "background work"), append(kinds, assistantwire.TodoStillRunningKindBackground)
-		}
-		if monitor {
-			items, kinds = append(items, "monitor"), append(kinds, assistantwire.TodoStillRunningKindMonitor)
-		}
-		wakeAt := reported.WakeAt
-		if c.Work != nil && c.Work.WakeAt.After(now) {
-			wakeAt = c.Work.WakeAt
-		} else if !wakeAt.After(now) || !sameTurn(c, reported.TurnAt) {
-			wakeAt = time.Time{}
-		}
-		if !wakeAt.IsZero() {
-			items, kinds = append(items, "scheduled wake"), append(kinds, assistantwire.TodoStillRunningKindWake)
-		}
+		items, kinds, wakeAt := acceptlanding.SessionActiveWork(c, reported.WakeAt, sameTurn(c, reported.TurnAt), now)
 		if len(items) != 0 {
 			b := &s.taskActivity
 			b.mu.Lock()
@@ -187,17 +156,29 @@ func (s *Service) unconfirmedTaskClose(ctx context.Context, t Todo) *taskCloseWo
 // still runs something closes at once, and the result says what still runs for the app to say.
 func (s *Service) acceptTryFromApp(ctx context.Context, id, askedAt string) (acceptResult, error) {
 	var work *taskCloseWork
-	t, ok := s.todoNow(id)
-	if ok && t.DoneAt == nil && userCheckAsked(t) {
-		a, found := s.askCopy(id)
-		at, err := time.Parse(timeKeyLayout, askedAt)
-		if err == nil && found && a.AskedAt.Equal(at) && a.AcceptedAt.IsZero() && !acceptAskStale(&a, t) {
-			work, ctx = s.taskCloseWorkSnapshot(t, time.Now()), ownerPressedClose(ctx, t)
+	if nextCtx := ownerPassContext(s, ctx, id, "", askedAt); nextCtx != ctx {
+		if t, ok := s.todoNow(id); ok {
+			work = s.taskCloseWorkSnapshot(t, time.Now())
 		}
+		ctx = nextCtx
 	}
 	result, err := s.acceptReviewRound(ctx, id, askedAt)
 	result.stillRunning = work // read only on a taken Pass
 	return result, err
+}
+
+// ownerPassContext records ownerPressedClose when an owner presses or replies Pass on an active
+// verification round, matching acceptTryFromApp for Feishu cards, briefing buttons, and card text replies.
+func ownerPassContext(s *Service, ctx context.Context, id, card, askedAt string) context.Context {
+	t, ok := s.todoNow(id)
+	a, found := s.askCopy(id)
+	if !ok || !found || !acceptlanding.ShouldConfirmOwnerPass(
+		t.DoneAt != nil, userCheckAsked(t), a.AcceptedAt.IsZero(), acceptAskStale(&a, t),
+		a.AskedAt, a.MessageID, a.Messages, card, askedAt, timeKeyLayout,
+	) {
+		return ctx
+	}
+	return ownerPressedClose(ctx, t)
 }
 
 // ownerPressedClose is the proof that the owner pressed Done or Pass on task t in an app (#25811, replacing a permission

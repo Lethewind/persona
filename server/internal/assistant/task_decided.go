@@ -145,6 +145,11 @@ func (s *Service) toolTaskDecidedUserCheck(ctx context.Context, machine, self, i
 	}
 	result, err := s.acceptTryAsDismissalLocked(ctx, id, "", asked.AskedAt, false)
 	if err != nil {
+		if errors.Is(err, errCloseNotConfirmed) {
+			if work := s.taskCloseWorkSnapshot(t, decisionNow()); work != nil {
+				return "", s.taskCloseToolError(ctx, &taskCloseHoldError{todo: id, work: work}, taskCloseGuideAccepted)
+			}
+		}
 		return "", err
 	}
 	if !result.taken {

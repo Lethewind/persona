@@ -203,6 +203,10 @@ Rewind menu loads the session's checkpoints (`GET /api/v1/sessions/{mid}/{sid}/c
 conversation (checkpoint)** beside **Conversation only**. Choosing it sends `checkpoint_turn` with
 `restore: "code_and_conversation"`.
 
+Opening a chat does not read them (#36533). The web asks once a message menu that can rewind opens, or when the optional
+**Fork from checkpoint** shortcut shows on the message bar, and the open menu updates when they arrive. It reads once per
+chat and again only after a new prompt; a failed read waits for the next prompt (`web/src/lib/rewind-checkpoints.ts`).
+
 The hub makes the order safe:
 
 1. The target turn is proved to exist on the node before anything moves.

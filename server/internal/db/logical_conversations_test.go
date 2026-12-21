@@ -755,6 +755,34 @@ func TestAliasDeletionPreventsAdoptionUnderAnotherDeviceName(t *testing.T) {
 	}
 }
 
+func TestConversationInputReceiptLegacyRouteConflict(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := t.Context()
+	prepareLogicalSwitch(t, d)
+	legacy := json.RawMessage(`{"method":"assistant.send","params":{"once_id":"same","text":"hello","launcher":"old"}}`)
+	canonical := json.RawMessage(`{"method":"assistant.send","params":{"once_id":"same","text":"hello"}}`)
+	if err := d.EnqueueConversationInput(ctx, "root-machine", "root-chat", "legacy", 1, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ConversationInputReceipt(ctx, "root-machine", "root-chat", "legacy", canonical); !errors.Is(err, ErrMessageIdentityReused) {
+		t.Fatalf("legacy receipt conflict = %v", err)
+	}
+	enqueue := WithConversationInputIdentity(ctx, canonical)
+	if err := d.EnqueueConversationInput(enqueue, "root-machine", "root-chat", "legacy", 1, legacy); !errors.Is(err, ErrMessageIdentityReused) {
+		t.Fatalf("concurrent enqueue conflict = %v", err)
+	}
+	if err := d.EnqueueConversationInput(enqueue, "root-machine", "root-chat", "new", 1, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := d.ConversationInputReceipt(ctx, "root-machine", "root-chat", "new", canonical); err != nil || state == "" {
+		t.Fatalf("canonical receipt = %q, %v", state, err)
+	}
+	var stored []byte
+	if err := d.pool.QueryRow(ctx, `SELECT payload FROM conversation_inputs WHERE client_msg_id='new'`).Scan(&stored); err != nil || string(stored) != string(legacy) {
+		t.Fatalf("dispatch payload = %s, %v", stored, err)
+	}
+}
+
 func TestAcceptedInputKeepsOnlyDigestAndCannotReplayAfterPayloadCleanup(t *testing.T) {
 	d, _ := historyDB(t)
 	ctx := t.Context()
@@ -793,8 +821,8 @@ func TestAcceptedInputKeepsOnlyDigestAndCannotReplayAfterPayloadCleanup(t *testi
 	if err := d.EnqueueConversationInput(ctx, "root-machine", "root-chat", "receipt", 2, payload); err != nil {
 		t.Fatalf("same input after cleanup: %v", err)
 	}
-	if _, err := d.ConversationInputReceipt(ctx, "root-machine", "root-chat", "receipt", json.RawMessage(`{"text":"different"}`)); err == nil {
-		t.Fatal("reused identity changed content")
+	if _, err := d.ConversationInputReceipt(ctx, "root-machine", "root-chat", "receipt", json.RawMessage(`{"text":"different"}`)); !errors.Is(err, ErrMessageIdentityReused) {
+		t.Fatalf("reused identity changed content: %v", err)
 	}
 }
 

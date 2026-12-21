@@ -38,7 +38,7 @@ import type { RewindRestore } from "../../../lib/rewind";
 import { rewindBlockReasonText } from "../../../lib/rewind-edit";
 import { addQuote } from "../../../lib/drafts";
 import { whenComposer } from "../../../lib/link-more";
-import { checkpointInSession, chooseCheckpointTurn, clearCheckpointTurn } from "../../../lib/rewind-checkpoints";
+import { checkpointInSession, checkpointsVersion, chooseCheckpointTurn, clearCheckpointTurn, requestCheckpoints, subscribeCheckpoints } from "../../../lib/rewind-checkpoints";
 
 export { TurnUsage };
 
@@ -52,6 +52,18 @@ function shownLeft(el: HTMLElement): number {
 }
 
 /** Place the hover bar beside your bubble (0.375rem away) only when it still exists and fits inside the chat. */
+const noCheckpoints = () => () => {};
+const noCheckpointsVersion = () => 0;
+
+/** Asks for the chat's checkpoints while `ask` holds, and re-renders when they arrive (#36533). */
+function useCheckpointsOnRequest(key: string | undefined, ask: boolean): void {
+  const listen = Boolean(key && ask);
+  useSyncExternalStore(listen ? subscribeCheckpoints : noCheckpoints, listen ? checkpointsVersion : noCheckpointsVersion);
+  useEffect(() => {
+    if (key && ask) requestCheckpoints(key);
+  }, [key, ask]);
+}
+
 export function placeSideBar(row: HTMLElement, bar: HTMLElement, setBelow: (below: boolean) => void): void {
   if (!row.isConnected || !bar.isConnected) return;
   const gap = 0.375 * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
@@ -496,6 +508,7 @@ export function MessageMenu({ anchor, onClose, primary: actions, itemId, text, r
     side: sideReadAction(pin, text, ts, loadStar, chat), surface: more ? "side" : "context",
   });
   const rewind = isUser && !chat?.viewingHistory ? chat?.rewind : undefined;
+  useCheckpointsOnRequest(chat?.draftKey, Boolean(rewind && messageId));
   const liveBlock = useWhileOpen(rewind?.block, true, "");
   const rewindBlock = retiredSegment ? "retired_segment" : beforeCompact ? "before_compact" : liveBlock;
   const liveBlockText = liveBlock ? rewindBlockReasonText(liveBlock) : "";
@@ -676,6 +689,7 @@ export function SideBarExtraButton({
   const rewindBlockText = rewindBlock ? rewindBlockReasonText(rewindBlock) : "";
   const canRewindText = Boolean(messageId && rewind && (rewindText.trim() || (imageOnly && rewind.editInPlace)));
   const canRewindCode = Boolean(canRewindText && rewind && rewind.code !== false && !(rewind.assistant ?? chat?.assistant));
+  useCheckpointsOnRequest(chat?.draftKey, id === "core/message.rewind-fork" && Boolean(canRewindText && rewind?.checkpointFork));
   const [confirmAnchor, setConfirmAnchor] = useState<HTMLElement | null>(null);
 
   if (id === "core/message.pin") {

@@ -39,6 +39,7 @@ import {
   init,
   linkedErrorsIntegration,
   reportingObserverIntegration,
+  startInactiveSpan,
   uiProfiler,
   userTimingIntegration,
   type BrowserOptions,
@@ -101,6 +102,8 @@ export interface SentryDeps {
 export interface SentryHandle {
   capture(error: unknown, how: { mechanism?: string; level?: SeverityLevel; componentStack?: string | null }): void;
   crumb(category: string, message: string, level: SeverityLevel): void;
+  /** A span of the page's own (lib/rum/sheet-bisect.ts, a temporary diagnostic), from start to end in epoch ms. */
+  span(name: string, attrs: Record<string, string | number>, start: number, end: number): void;
   stop(): void;
 }
 
@@ -137,6 +140,9 @@ function apiTransport(off: () => void, s: Scrubbers): NonNullable<BrowserOptions
         return { statusCode: 200 };
       } catch (e) {
         if (!(e instanceof ApiError)) throw e; // no answer: the SDK counts it as a network error
+        // the Persona server could not reach its backend: no answer either, which a replay sends again (after 5, 10 and
+        // 30 s), where for a status it ends for good (extmgr/sdk_envelope.go: 502 is for an SDK to try again)
+        if (e.status === 502) throw e;
         return { statusCode: e.status, headers: { "retry-after": e.retryAfter === undefined ? null : String(e.retryAfter), "x-sentry-rate-limits": null } };
       }
     });
@@ -286,6 +292,15 @@ export async function startSentry(deps: SentryDeps): Promise<SentryHandle | null
       },
       crumb(category, message, level) {
         if (!stopped) addBreadcrumb({ category, message, level });
+      },
+      span(name, attrs, start, end) {
+        if (stopped) return;
+        try {
+          const attributes = Object.fromEntries(Object.entries(attrs).map(([k, v]) => [`persona.probe.${k}`, v]));
+          startInactiveSpan({ name, op: "ui.probe", startTime: start / 1000, attributes, forceTransaction: true }).end(end / 1000);
+        } catch {
+          // a diagnostic is never worth an error
+        }
       },
       stop,
     };

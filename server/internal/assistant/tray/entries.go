@@ -234,10 +234,10 @@ func byAsked(a, b *proto.Interaction) int {
 // routing is where each pending card is homed: one task per card (lib/assistant-entries.ts taskRequestRouting).
 type routing struct {
 	b       *book
-	listing map[string][]wireids.TodoID
-	asksOf  map[string][]*proto.Interaction
+	listing map[agentKey][]wireids.TodoID
+	asksOf  map[agentKey][]*proto.Interaction
 	// askOrder is asksOf's keys in the order their first card came, as the web's Map keeps them.
-	askOrder []string
+	askOrder []agentKey
 }
 
 // request is one task's cards: its to-do (its park card dropped when homed elsewhere), its active Agents, those whose
@@ -250,7 +250,7 @@ type request struct {
 }
 
 func (b *book) taskRequestRouting(todos []*todo, conversation, conversationMachine string) *routing {
-	r := &routing{b: b, listing: map[string][]wireids.TodoID{}, asksOf: map[string][]*proto.Interaction{}}
+	r := &routing{b: b, listing: make(map[agentKey][]wireids.TodoID, len(todos))}
 	for _, t := range todos {
 		if !t.DoneAt.IsZero() {
 			continue
@@ -260,28 +260,25 @@ func (b *book) taskRequestRouting(todos []*todo, conversation, conversationMachi
 			if !a.ReleasedAt.IsZero() && (linked == nil || string(a.MachineID) != linked.MachineID || string(a.SessionID) != linked.SessionID) {
 				continue
 			}
-			k := sessionKey(string(a.MachineID), string(a.SessionID))
+			k := agentKey{string(a.MachineID), string(a.SessionID)}
 			if !slices.Contains(r.listing[k], t.ID) {
 				r.listing[k] = append(r.listing[k], t.ID)
 			}
 		}
 	}
-	conversationKey := ""
-	if conversationMachine != "" {
-		conversationKey = sessionKey(conversationMachine, conversation)
+	if len(b.sortedInteractions) == 0 {
+		return r
 	}
-	sorted := make([]*proto.Interaction, len(b.interactions))
-	for i := range b.interactions {
-		sorted[i] = &b.interactions[i]
-	}
-	slices.SortStableFunc(sorted, byAsked)
-	for _, ix := range sorted {
+	r.asksOf = make(map[agentKey][]*proto.Interaction, len(b.sortedInteractions))
+	hasConversationKey := conversationMachine != ""
+	conversationKey := agentKey{conversationMachine, conversation}
+	for _, ix := range b.sortedInteractions {
 		home := b.homeKey(ix)
-		origin := sessionKey(ix.MachineID, ix.SessionID)
+		origin := agentKey{ix.MachineID, ix.SessionID}
 		key := home
 		_, homeListed := r.listing[home]
 		_, originListed := r.listing[origin]
-		if conversationKey != "" && home == conversationKey && origin != conversationKey && !homeListed && originListed {
+		if hasConversationKey && home == conversationKey && origin != conversationKey && !homeListed && originListed {
 			key = origin
 		}
 		if _, ok := r.asksOf[key]; !ok {
@@ -295,7 +292,7 @@ func (b *book) taskRequestRouting(todos []*todo, conversation, conversationMachi
 // homeOf is the task an Agent's cards are homed under: the task the hub ties its session to when it lists it, else
 // the first that lists it; "" for none.
 func (r *routing) homeOf(machine, session string) wireids.TodoID {
-	ids := r.listing[sessionKey(machine, session)]
+	ids := r.listing[agentKey{machine, session}]
 	if s := r.b.session(machine, session); s != nil && s.Todo != nil && slices.Contains(ids, wireids.TodoID(s.Todo.ID)) {
 		return wireids.TodoID(s.Todo.ID)
 	}
@@ -322,8 +319,10 @@ func (r *routing) requestsFor(source *todo) request {
 		}
 	}
 	q.linked = r.b.linkedParkInteraction(t)
-	for _, a := range q.own {
-		q.routed = append(q.routed, r.asksOf[sessionKey(string(a.MachineID), string(a.SessionID))]...)
+	if len(r.asksOf) > 0 {
+		for _, a := range q.own {
+			q.routed = append(q.routed, r.asksOf[agentKey{string(a.MachineID), string(a.SessionID)}]...)
+		}
 	}
 	for _, ix := range q.routed {
 		if !ix.Delegating {
@@ -357,19 +356,21 @@ type dockRow struct {
 
 // dockAgents are the Agents going on that no task stands for, in the main conversation only: asking first, then the
 // newest in its state (lib/todos.ts dockAgents).
-func (b *book) dockAgents(sessions []*proto.Session, todos []*todo, conversation, main string) []dockRow {
+func (b *book) dockAgents(sessions []*proto.Session, todos []*todo, manual map[string]bool, taskAgents map[agentKey]bool, conversation, main string) []dockRow {
 	if main == "" || conversation != main {
 		return nil
 	}
-	taskAgents := map[string]bool{}
-	manual := map[string]bool{}
-	for _, t := range todos {
-		if t.Origin == "" {
-			manual[string(t.ID)] = true
-		} else if t.DoneAt.IsZero() {
-			for _, a := range t.Agents {
-				if a.ReleasedAt.IsZero() {
-					taskAgents[sessionKey(string(a.MachineID), string(a.SessionID))] = true
+	if manual == nil || taskAgents == nil {
+		taskAgents = map[agentKey]bool{}
+		manual = map[string]bool{}
+		for _, t := range todos {
+			if t.Origin == "" {
+				manual[string(t.ID)] = true
+			} else if t.DoneAt.IsZero() {
+				for _, a := range t.Agents {
+					if a.ReleasedAt.IsZero() {
+						taskAgents[agentKey{string(a.MachineID), string(a.SessionID)}] = true
+					}
 				}
 			}
 		}
@@ -380,7 +381,7 @@ func (b *book) dockAgents(sessions []*proto.Session, todos []*todo, conversation
 		if s.Assistant || (shown.state != stateNeedsYou && shown.state != stateWorking) {
 			continue
 		}
-		if taskAgents[sessionKey(s.MachineID, s.SessionID)] {
+		if taskAgents[agentKey{s.MachineID, s.SessionID}] {
 			continue
 		}
 		if s.Todo != nil && !manual[s.Todo.ID] {
@@ -403,37 +404,55 @@ func (b *book) dockAgents(sessions []*proto.Session, todos []*todo, conversation
 	return out
 }
 
-// taskRoots assigns each task row to its highest ancestor among the rows, through ancestors the rows do not hold;
-// the members of a part_of cycle stay their own, and a tail joins the first member it reaches
+// taskRootsByID assigns each task row across slices a and b to its highest ancestor among the rows, through ancestors
+// the rows do not hold; the members of a part_of cycle stay their own, and a tail joins the first member it reaches
 // (lib/parked-task-roots.ts trayTaskRoots).
-func taskRoots(items []*row, todos []*todo) map[wireids.TodoID]wireids.TodoID {
-	roots := map[wireids.TodoID]wireids.TodoID{}
-	var order []wireids.TodoID
-	for _, it := range items {
-		if it.task == nil {
-			continue
+func taskRootsByID(a, b []*row, byID map[wireids.TodoID]*todo) map[wireids.TodoID]wireids.TodoID {
+	roots := make(map[wireids.TodoID]wireids.TodoID, len(a)+len(b))
+	order := make([]wireids.TodoID, 0, len(a)+len(b))
+	add := func(items []*row) {
+		for _, it := range items {
+			if it.task == nil {
+				continue
+			}
+			if _, ok := roots[it.task.ID]; !ok {
+				order = append(order, it.task.ID)
+			}
+			roots[it.task.ID] = it.task.ID
 		}
-		if _, ok := roots[it.task.ID]; !ok {
-			order = append(order, it.task.ID)
-		}
-		roots[it.task.ID] = it.task.ID
 	}
+	add(a)
+	add(b)
 	if len(roots) < 2 {
 		return roots
 	}
-	parents := map[wireids.TodoID]wireids.TodoID{}
-	for _, it := range items {
-		if it.task != nil {
-			parents[it.task.ID] = wireids.TodoID(strings.TrimSpace(string(it.task.PartOf)))
+	var fallback map[wireids.TodoID]wireids.TodoID
+	collectFallback := func(items []*row) {
+		for _, it := range items {
+			if it.task != nil && byID[it.task.ID] == nil {
+				if fallback == nil {
+					fallback = map[wireids.TodoID]wireids.TodoID{}
+				}
+				fallback[it.task.ID] = wireids.TodoID(strings.TrimSpace(string(it.task.PartOf)))
+			}
 		}
 	}
-	for _, t := range todos {
-		parents[t.ID] = wireids.TodoID(strings.TrimSpace(string(t.PartOf)))
+	collectFallback(a)
+	collectFallback(b)
+	parentOf := func(id wireids.TodoID) wireids.TodoID {
+		if t := byID[id]; t != nil {
+			return wireids.TodoID(strings.TrimSpace(string(t.PartOf)))
+		}
+		if fallback != nil {
+			return fallback[id]
+		}
+		return ""
 	}
+	path := make([]wireids.TodoID, 0, 8)
 	for _, id := range order {
-		path := []wireids.TodoID{id}
+		path = append(path[:0], id)
 		root := id
-		parent := parents[id]
+		parent := parentOf(id)
 		for parent != "" {
 			if cycle := slices.Index(path, parent); cycle >= 0 {
 				if cycle == 0 {
@@ -447,7 +466,7 @@ func taskRoots(items []*row, todos []*todo) map[wireids.TodoID]wireids.TodoID {
 			if _, ok := roots[parent]; ok {
 				root = parent
 			}
-			parent = parents[parent]
+			parent = parentOf(parent)
 		}
 		roots[id] = root
 	}
@@ -459,54 +478,80 @@ func taskRoots(items []*row, todos []*todo) map[wireids.TodoID]wireids.TodoID {
 func (b *book) splitAnalysis(in *assistantwire.TrayInput, loc *time.Location, analysis *Analysis) entries {
 	conversation, main := string(in.Conversation), string(in.Main)
 	backgroundSupervisor := string(in.BackgroundSupervisor)
-	todos := make([]*todo, len(in.Todos))
-	for i := range in.Todos {
-		todos[i] = &in.Todos[i]
-	}
 	now := ms(in.Now)
 	conversationMachine := string(in.ConversationMachine)
 	if conversationMachine == "" {
-		for _, s := range b.list {
-			if s.SessionID == conversation {
-				conversationMachine = s.MachineID
-				break
-			}
-		}
+		conversationMachine = b.machineBySession[conversation]
 	}
 	isMain := main != "" && main == conversation
-	byID := make(map[wireids.TodoID]*todo, len(todos))
-	for _, t := range todos {
-		byID[t.ID] = t // the last of an id, as the web's Map keeps it
+	indexed := analysis.matches(in.Todos)
+	var todos []*todo
+	var byID map[wireids.TodoID]*todo
+	if indexed {
+		todos, byID = analysis.ptrs, analysis.byID
+	} else {
+		todos = make([]*todo, len(in.Todos))
+		byID = make(map[wireids.TodoID]*todo, len(in.Todos))
+		for i := range in.Todos {
+			t := &in.Todos[i]
+			todos[i] = t
+			byID[t.ID] = t // the last of an id, as the web's Map keeps it
+		}
 	}
 	superseded := analysis.superseded
 	var asking, deciding, verify, open, shelved, parked, review, finished []*row
 	idle := map[wireids.TodoID]bool{}
-	folded := map[string]bool{}
-	slots := taskSlots(conversation, in.Cards, in.Feed, in.Plans, todos, byID, isMain)
+	folded := map[agentKey]bool{}
+	slotSource := todos
+	if indexed && analysis.canPruneAt(now) {
+		if isMain || conversation == "" {
+			slotSource = analysis.candidates
+		} else {
+			slotSource = analysis.byConv[conversation]
+		}
+	}
+	slots := taskSlots(conversation, in.Cards, in.Feed, in.Plans, slotSource, byID, isMain)
 	openOf := openByView(byID)
 	// The hub counts a parent once: its waiting steps are its rows, even from another conversation.
 	carried := map[wireids.TodoID]wireids.TodoID{}
 	stepRows := map[wireids.TodoID][]*row{}
 	var stepOrder []wireids.TodoID
-	slotIDs := map[wireids.TodoID]bool{}
+	slotIDs := make(map[wireids.TodoID]bool, len(slots))
 	for _, s := range slots {
 		slotIDs[s.todo] = true
 	}
-	for _, step := range todos {
-		parent := visibleWaitingParent(step, slotIDs, byID, openOf)
-		if parent == "" {
-			continue
+	if indexed {
+		for _, step := range analysis.waitingSteps {
+			parent := step.PartOf
+			if !slotIDs[parent] {
+				continue
+			}
+			if _, ok := stepRows[parent]; !ok {
+				stepRows[parent] = nil
+				stepOrder = append(stepOrder, parent)
+			}
+			carried[step.ID] = parent
+			if !slotIDs[step.ID] {
+				slots = append(slots, &slot{id: "task:" + string(step.ID), todo: step.ID, at: step.CreatedAt, updated: step.UpdatedAt})
+			}
 		}
-		if _, ok := stepRows[parent]; !ok {
-			stepRows[parent] = nil
-			stepOrder = append(stepOrder, parent)
-		}
-		carried[step.ID] = parent
-		if !slotIDs[step.ID] {
-			slots = append(slots, &slot{id: "task:" + string(step.ID), todo: step.ID, at: step.CreatedAt, updated: step.UpdatedAt})
+	} else {
+		for _, step := range todos {
+			parent := visibleWaitingParent(step, slotIDs, byID, openOf)
+			if parent == "" {
+				continue
+			}
+			if _, ok := stepRows[parent]; !ok {
+				stepRows[parent] = nil
+				stepOrder = append(stepOrder, parent)
+			}
+			carried[step.ID] = parent
+			if !slotIDs[step.ID] {
+				slots = append(slots, &slot{id: "task:" + string(step.ID), todo: step.ID, at: step.CreatedAt, updated: step.UpdatedAt})
+			}
 		}
 	}
-	var slotTodos []*todo
+	slotTodos := make([]*todo, 0, len(slots))
 	for _, s := range slots {
 		if t := byID[s.todo]; s.todo != "" && t != nil {
 			slotTodos = append(slotTodos, t)
@@ -525,13 +570,23 @@ func (b *book) splitAnalysis(in *assistantwire.TrayInput, loc *time.Location, an
 			status = withNeeds(status, b.status(withAgents(t, q.own)))
 		}
 		if status == statusNotStarted && t.DoneAt.IsZero() {
-			if rolled := b.activeSubtaskStatus(t.ID, todos); rolled != "" {
+			var rolled string
+			if indexed {
+				rolled = b.activeSubtaskStatusOf(analysis.activeSubtasks[t.ID])
+			} else {
+				rolled = b.activeSubtaskStatus(t.ID, todos)
+			}
+			if rolled != "" {
 				status = rolled
 			}
 		}
 		key := "task:" + string(t.ID)
 		isSuperseded := superseded[t.ID] || supersededByView(t)
-		bkt := b.cardBucket(card, t, in.Plans, now, loc, isSuperseded)
+		tr, usedLast := b.triageDetail(t, now, loc, isSuperseded)
+		if usedLast {
+			b.noteUpdatedAtSensitive(t)
+		}
+		bkt := bucket(t, tr)
 		if bkt == bucketShelved && status == statusWorking {
 			bkt = bucketOpen // a parent's own time can be stale while a child works
 		}
@@ -582,7 +637,7 @@ func (b *book) splitAnalysis(in *assistantwire.TrayInput, loc *time.Location, an
 			open = append(open, item)
 		case underReview(t, status):
 			review = append(review, item)
-		case reviewNow != reviewPending && !internalPrerequisiteHandoff(t, byID) && b.triage(t, now, loc, isSuperseded).section == sectionParked:
+		case reviewNow != reviewPending && !internalPrerequisiteHandoff(t, byID) && tr.section == sectionParked:
 			parked = append(parked, item)
 		case bkt == bucketOpen || reviewNow == reviewPending:
 			item.activity = b.taskBackgroundWork(t)
@@ -595,7 +650,6 @@ func (b *book) splitAnalysis(in *assistantwire.TrayInput, loc *time.Location, an
 			shelved = append(shelved, item)
 		default:
 			// finished work the conversation handed out, for a day after it finished, seen or not (#10922)
-			tr := b.triage(t, now, loc, isSuperseded)
 			ended := finishedAt(t, tr)
 			seenAt := ms(t.SeenAt)
 			if (tr.section == sectionJustDone || tr.section == sectionDone) && status != statusFailed && t.Origin != "" && ended > 0 &&
@@ -607,26 +661,31 @@ func (b *book) splitAnalysis(in *assistantwire.TrayInput, loc *time.Location, an
 			continue
 		}
 		for _, a := range q.active {
-			folded[sessionKey(string(a.MachineID), string(a.SessionID))] = true
+			folded[agentKey{string(a.MachineID), string(a.SessionID)}] = true
 		}
 		if q.linked != nil {
-			folded[sessionKey(q.linked.MachineID, q.linked.SessionID)] = true
+			folded[agentKey{q.linked.MachineID, q.linked.SessionID}] = true
 		}
 	}
 
 	// A parked task's idle open subtasks wait with it: filed under Parked, where they fold under that ancestor.
 	if len(parked) > 0 && len(idle) > 0 {
-		parkedIDs := map[wireids.TodoID]bool{}
+		parkedIDs := make(map[wireids.TodoID]bool, len(parked))
 		for _, it := range parked {
 			parkedIDs[it.task.ID] = true
 		}
-		childrenOf := map[wireids.TodoID][]*todo{}
-		for _, t := range todos {
-			parent := wireids.TodoID(strings.TrimSpace(string(t.PartOf)))
-			if parent == "" || closed(t) {
-				continue
+		var childrenOf map[wireids.TodoID][]*todo
+		if indexed {
+			childrenOf = analysis.openChildren
+		} else {
+			childrenOf = map[wireids.TodoID][]*todo{}
+			for _, t := range todos {
+				parent := wireids.TodoID(strings.TrimSpace(string(t.PartOf)))
+				if parent == "" || closed(t) {
+					continue
+				}
+				childrenOf[parent] = append(childrenOf[parent], t)
 			}
-			childrenOf[parent] = append(childrenOf[parent], t)
 		}
 		live := map[wireids.TodoID]bool{}
 		liveOf := func(t *todo) bool {
@@ -688,20 +747,25 @@ func (b *book) splitAnalysis(in *assistantwire.TrayInput, loc *time.Location, an
 
 	// Agents that belong to no task, the main conversation's only: asking ones wait on the user, working ones run.
 	var agentsAsking, agentsRunning []*row
-	for _, dock := range b.dockAgents(b.list, todos, conversation, main) {
+	var manualIDs map[string]bool
+	var taskAgents map[agentKey]bool
+	if indexed {
+		manualIDs, taskAgents = analysis.manualIDs, analysis.taskAgents
+	}
+	for _, dock := range b.dockAgents(b.list, todos, manualIDs, taskAgents, conversation, main) {
 		s := dock.session
-		sk := sessionKey(s.MachineID, s.SessionID)
-		if folded[sk] || s.SessionID == backgroundSupervisor {
+		ak := agentKey{s.MachineID, s.SessionID}
+		if folded[ak] || s.SessionID == backgroundSupervisor {
 			continue
 		}
-		agentAsks := route.asksOf[sk]
+		agentAsks := route.asksOf[ak]
 		var userAsks []*proto.Interaction
 		for _, ix := range agentAsks {
 			if !ix.Delegating {
 				userAsks = append(userAsks, ix)
 			}
 		}
-		it := &row{key: "agent:" + sk, session: s, asks: userAsks}
+		it := &row{key: "agent:" + sessionKey(s.MachineID, s.SessionID), session: s, asks: userAsks}
 		if dock.state == stateNeedsYou && (len(agentAsks) == 0 || len(userAsks) > 0) {
 			if len(userAsks) > 0 {
 				it.firstAsk = userAsks[0].CreatedAt
@@ -712,35 +776,37 @@ func (b *book) splitAnalysis(in *assistantwire.TrayInput, loc *time.Location, an
 		}
 	}
 	if isMain && backgroundSupervisor != "" && backgroundSupervisor != conversation {
-		for _, sk := range route.askOrder {
-			if folded[sk] {
+		for _, ak := range route.askOrder {
+			if folded[ak] {
 				continue
 			}
 			var asks []*proto.Interaction
-			for _, ix := range route.asksOf[sk] {
-				if !ix.Delegating && ix.SessionID == backgroundSupervisor && sessionKey(ix.MachineID, ix.SessionID) == sk {
+			for _, ix := range route.asksOf[ak] {
+				if !ix.Delegating && ix.SessionID == backgroundSupervisor && (agentKey{ix.MachineID, ix.SessionID}) == ak {
 					asks = append(asks, ix)
 				}
 			}
 			if len(asks) > 0 {
-				agentsAsking = append(agentsAsking, &row{key: "agent:" + sk, asks: asks, firstAsk: asks[0].CreatedAt})
+				agentsAsking = append(agentsAsking, &row{key: "agent:" + sessionKey(ak.machine, ak.session), asks: asks, firstAsk: asks[0].CreatedAt})
 			}
 		}
 	}
 
 	var plansWaiting []*row
-	for _, id := range slices.Sorted(maps.Keys(in.Plans)) {
-		p := in.Plans[id]
-		if ((isMain && p.Space != "health") || p.Conversation == conversation) && p.State == "open" {
-			plansWaiting = append(plansWaiting, &row{key: "plan:" + string(p.ID), createdAt: p.CreatedAt})
+	if len(in.Plans) > 0 {
+		for _, id := range slices.Sorted(maps.Keys(in.Plans)) {
+			p := in.Plans[id]
+			if ((isMain && p.Space != "health") || p.Conversation == conversation) && p.State == "open" {
+				plansWaiting = append(plansWaiting, &row{key: "plan:" + string(p.ID), createdAt: p.CreatedAt})
+			}
 		}
+		slices.SortStableFunc(plansWaiting, func(a, c *row) int {
+			if d := sign(byTime(a.createdAt, c.createdAt)); d != 0 {
+				return d
+			}
+			return localeCompare(a.key, c.key)
+		})
 	}
-	slices.SortStableFunc(plansWaiting, func(a, c *row) int {
-		if d := sign(byTime(a.createdAt, c.createdAt)); d != 0 {
-			return d
-		}
-		return localeCompare(a.key, c.key)
-	})
 	var messages []*row
 	for i := range in.Feed {
 		if messageWaits(&in.Feed[i]) {
@@ -768,7 +834,7 @@ func (b *book) splitAnalysis(in *assistantwire.TrayInput, loc *time.Location, an
 	slices.SortStableFunc(open, newest)
 	running := append(open, agentsRunning...)
 	slices.SortStableFunc(shelved, byAnchor)
-	runningRoots := taskRoots(slices.Concat(running, shelved), todos)
+	runningRoots := taskRootsByID(running, shelved, byID)
 	counted := map[wireids.TodoID]bool{}
 	for _, it := range running {
 		if it.task != nil && it.countsOpen && !notStartedTask(it, byID, in.Plans) {

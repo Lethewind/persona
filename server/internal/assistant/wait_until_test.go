@@ -18,9 +18,9 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-func newWaitUntilFixture(t *testing.T) (*Service, *fakeHub, Todo) {
+func newWaitUntilFixture(t *testing.T, devs Devices) (*Service, *fakeHub, Todo) {
 	t.Helper()
-	s, f, task := newSupervisedService(t)
+	s, f, task := newSupervisedServiceWithOpts(t, nil, Options{Devices: devs})
 	holdDigest(s)
 	enableWaitUntilForTest(t, s)
 	f.setSessions("box", reviewWorker(proto.StatusIdle))
@@ -155,7 +155,7 @@ func TestWaitUntilDefaultsTimeoutAndExplainsRegistrationErrors(t *testing.T) {
 func TestWaitUntilDialogRetryKeepsOriginalWake(t *testing.T) {
 	for _, outcome := range []string{agentWaitOutcomeHit, agentWaitOutcomeTimeout} {
 		t.Run(outcome, func(t *testing.T) {
-			s, f, task := newWaitUntilFixture(t)
+			s, f, task := newWaitUntilFixture(t, nil)
 			f.setSessions("box", reviewWorker(proto.StatusDone))
 			if outcome == agentWaitOutcomeHit {
 				mustUpdateSup(t, s, task.ID, func(v *Supervision) bool {
@@ -238,7 +238,7 @@ func TestWaitUntilDialogRetryKeepsOriginalWake(t *testing.T) {
 }
 
 func TestAgentWaitSuppressesFollowUpNudges(t *testing.T) {
-	s, _, task := newWaitUntilFixture(t)
+	s, _, task := newWaitUntilFixture(t, nil)
 	got := todoNow(s, task.ID)
 	agent := proto.Session{SessionID: "s1", MachineID: "box", Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now().Add(-time.Hour)}
 	if signals := supervisorFollowUpSignals(got, []proto.Session{agent}, time.Now()); len(signals) != 0 {
@@ -282,7 +282,7 @@ func TestWaitUntilRealMCPDispatchAndSecondWorkerRefused(t *testing.T) {
 }
 
 func TestAgentWaitCancelledByOtherWork(t *testing.T) {
-	s, _, task := newWaitUntilFixture(t)
+	s, _, task := newWaitUntilFixture(t, nil)
 	s.cancelAgentWaitOnWork(context.Background(), todoNow(s, task.ID))
 	got := todoNow(s, task.ID)
 	if r := latestAgentWaitReview(got); r != nil {
@@ -294,7 +294,7 @@ func TestAgentWaitCancelledByOtherWork(t *testing.T) {
 }
 
 func TestAgentWaitExpiredBelowNewerReviewStillWakes(t *testing.T) {
-	s, f, task := newWaitUntilFixture(t)
+	s, f, task := newWaitUntilFixture(t, nil)
 	expireWaitUntil(t, s, task.ID)
 	mustUpdateSup(t, s, task.ID, func(v *Supervision) bool {
 		v.State = reviewRework
@@ -313,7 +313,7 @@ func TestAgentWaitExpiredBelowNewerReviewStillWakes(t *testing.T) {
 }
 
 func TestAgentWaitCancelledByOtherWorkStillWakesOriginalSession(t *testing.T) {
-	s, f, task := newWaitUntilFixture(t)
+	s, f, task := newWaitUntilFixture(t, nil)
 	s.cancelAgentWaitOnWork(context.Background(), todoNow(s, task.ID))
 	mustUpdateSup(t, s, task.ID, func(v *Supervision) bool {
 		v.State = reviewRework
@@ -333,7 +333,7 @@ func TestAgentWaitCancelledByOtherWorkStillWakesOriginalSession(t *testing.T) {
 }
 
 func TestAgentWaitSkipsGenericPRRouter(t *testing.T) {
-	s, _, task := newWaitUntilFixture(t)
+	s, _, task := newWaitUntilFixture(t, nil)
 	cur := todoNow(s, task.ID)
 	routes, err := s.routePREvents(context.Background(), cur, todoStage{}, cur.Supervision.parking(), TodoPRStatus{URL: "https://github.com/acme/widgets/pull/42", State: "closed", Conflicts: true})
 	if err != nil {
@@ -350,7 +350,7 @@ func TestSweepAgentWaitsReleasesWakeMutexOnStoreError(t *testing.T) {
 		hit  bool
 	}{{"hit", true}, {"timeout", false}} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, f, task := newWaitUntilFixture(t)
+			s, f, task := newWaitUntilFixture(t, nil)
 			ctx := context.Background()
 			if tc.hit {
 				mustUpdateSup(t, s, task.ID, func(v *Supervision) bool {
@@ -378,7 +378,7 @@ func TestSweepAgentWaitsReleasesWakeMutexOnStoreError(t *testing.T) {
 // A wake refused for a permanent cause is reported once and not replayed (#32334): the same request cannot get past it,
 // so the wait records the cause and stops instead of looping on it.
 func TestAgentWaitPermanentWakeRefusalIsNotReplayed(t *testing.T) {
-	s, f, task := newWaitUntilFixture(t)
+	s, f, task := newWaitUntilFixture(t, nil)
 	expireWaitUntil(t, s, task.ID)
 	sends := 0
 	f.beforeNodeCall("session.send", func(context.Context, DeviceCall) error {
@@ -408,7 +408,7 @@ func TestAgentWaitPermanentWakeRefusalIsNotReplayed(t *testing.T) {
 
 // The ordinary retry stays: a transient upstream refusal keeps its one-minute retry (#32334).
 func TestAgentWaitTransientWakeRefusalKeepsRetrying(t *testing.T) {
-	s, f, task := newWaitUntilFixture(t)
+	s, f, task := newWaitUntilFixture(t, nil)
 	expireWaitUntil(t, s, task.ID)
 	sends := 0
 	f.beforeNodeCall("session.send", func(context.Context, DeviceCall) error {
@@ -431,7 +431,7 @@ func TestAgentWaitTransientWakeRefusalKeepsRetrying(t *testing.T) {
 }
 
 func TestWaitUntilAfterTimeoutRegistersANewRound(t *testing.T) {
-	s, _, task := newWaitUntilFixture(t)
+	s, _, task := newWaitUntilFixture(t, nil)
 	ctx := context.Background()
 	first := todoNow(s, task.ID).Supervision.parking()
 	expireWaitUntil(t, s, task.ID)
@@ -451,7 +451,7 @@ func TestWaitUntilAfterTimeoutRegistersANewRound(t *testing.T) {
 }
 
 func TestWaitUntilSupersedingDecidedWaitFencesOldWake(t *testing.T) {
-	s, f, task := newWaitUntilFixture(t)
+	s, f, task := newWaitUntilFixture(t, nil)
 	ctx := context.Background()
 	expireWaitUntil(t, s, task.ID)
 	s.sweepAgentWaits(ctx, time.Now()) // outcome=timeout, wake not committed yet
@@ -504,7 +504,7 @@ func TestWaitUntilWorkerAdoptsSupervisorPark(t *testing.T) {
 }
 
 func TestLinkedAgentWaitNotifiesSupervisorOnce(t *testing.T) {
-	s, f, task := newWaitUntilFixture(t)
+	s, f, task := newWaitUntilFixture(t, nil)
 	mustUpdateSup(t, s, task.ID, func(v *Supervision) bool {
 		p := v.parking()
 		p.AgentWait.NotifySupervisor = true
@@ -531,7 +531,7 @@ func TestLinkedAgentWaitNotifiesSupervisorOnce(t *testing.T) {
 	}
 
 	// An ordinary worker-owned wait keeps the existing silent-on-hit behavior.
-	s2, _, task2 := newWaitUntilFixture(t)
+	s2, _, task2 := newWaitUntilFixture(t, nil)
 	mustUpdateSup(t, s2, task2.ID, func(v *Supervision) bool {
 		p := v.parking()
 		p.ExternalPR = &externalPRObservation{URL: p.Evidence.URL, State: "merged", CheckedAt: time.Now()}
@@ -546,12 +546,10 @@ func TestLinkedAgentWaitNotifiesSupervisorOnce(t *testing.T) {
 }
 
 func TestWaitUntilCanonicalMachineAndConcurrentSupervisorGuard(t *testing.T) {
-	s, _, task := newWaitUntilFixture(t)
 	ctx := context.Background()
-	d := newFleetDevs()
-	d.add("box", "Box")
+	d := newOwnerDeliveryDevs()
 	d.add("box2", "Box 2")
-	s.devs = &aliasDevs{fleetDevs: d, alias: map[string]string{"old-box": "box"}}
+	s, _, task := newWaitUntilFixture(t, &aliasDevs{fleetDevs: d, alias: map[string]string{"old-box": "box"}})
 	if err := s.linkTodoAgentWithSource(ctx, task.ID, "box", "leader-1", "Leader", "/code/app", "claude", "", sourceLeader, ""); err != nil {
 		t.Fatal(err)
 	}

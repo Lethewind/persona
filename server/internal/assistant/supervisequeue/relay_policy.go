@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -108,10 +110,22 @@ func RelayInDoubt(err error) bool {
 
 var relayAuthRequiredRe = lazyre.New(`(?i)\bauth(?:entication)?[ _-]required\b`)
 
+// TerminalInputRefusal identifies a receipt that cannot accept this message again.
+func TerminalInputRefusal(err error, code string) bool {
+	if code == "message_identity_reused" || code == "input_dismissed" || errors.Is(err, db.ErrMessageIdentityReused) {
+		return true
+	}
+	// Older managers may forward only the original store error, possibly wrapped.
+	return (code == "" || code == "internal") && strings.HasSuffix(err.Error(), db.ErrMessageIdentityReused.Error())
+}
+
 // ClassifyRelayFailure classifies a non-nil relay send error into one of the Failure* classes.
 func ClassifyRelayFailure(err error, code string, coded bool, switchingReason, machineOfflineCode, nodeClosedCode string) int {
 	if RelayInDoubt(err) {
 		return FailureInDoubt
+	}
+	if TerminalInputRefusal(err, code) {
+		return FailureRefused
 	}
 	if retryableStartup(code) {
 		return FailureNotNow
@@ -595,6 +609,29 @@ func RenderRelayQueueTimeout(
 		At: queuedAt.In(loc).Format("15:04"), Waited: relaypriority.FormatWait(waited, lang),
 		Reason: reason, Excerpt: excerpt,
 	})
+}
+
+// RelayRetryDelay advances one message's consecutive retry delay. Local errors
+// never consume the permanent failure budget or retire a recoverable message.
+// The caller holds the queue lock and drops both records on success.
+func RelayRetryDelay(permanentFails *map[string]int, id string, failure int, permanent bool, gap, previous time.Duration) (time.Duration, int) {
+	if permanent {
+		if *permanentFails == nil {
+			*permanentFails = make(map[string]int)
+		}
+		(*permanentFails)[id]++
+		n := (*permanentFails)[id]
+		return SetupDelay(gap, math.MaxInt64, n), n
+	}
+	if (*permanentFails)[id] > 0 {
+		delete(*permanentFails, id)
+		previous = 0
+	}
+	if failure != FailureLocal || gap <= 0 {
+		return 0, 0
+	}
+	const limit = 30 * time.Minute
+	return max(gap, 2*min(previous, limit/2)), 0
 }
 
 // MsgBackoff returns how long a queued relay still waits under setup backoff or per-message retry backoff.

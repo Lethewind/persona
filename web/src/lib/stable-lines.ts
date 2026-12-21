@@ -38,9 +38,9 @@ export function sameValue(a: unknown, b: unknown): boolean {
   return true;
 }
 
-/** `next`, with each line that is the same as the line of that id in `prev` replaced by `prev`'s object; `prev`
- *  itself when nothing changed at all. */
-export function stabilizeLines(prev: readonly ChatLine[] | undefined, next: ChatLine[]): ChatLine[] {
+/** `next`, with each entry that is the same as the entry of that id in `prev` replaced by `prev`'s object; `prev`
+ *  itself when nothing changed at all. For lines, and for the transcript's items (turns.ts mergeItems). */
+export function stabilizeById<T extends { id: string }>(prev: readonly T[] | undefined, next: T[]): T[] {
   if (!prev?.length) return next;
   const before = new Map(prev.map((l) => [l.id, l]));
   let all = prev.length === next.length;
@@ -50,7 +50,11 @@ export function stabilizeLines(prev: readonly ChatLine[] | undefined, next: Chat
     if (kept !== prev[i]) all = false;
     return kept;
   });
-  return all ? (prev as ChatLine[]) : out;
+  return all ? (prev as T[]) : out;
+}
+
+export function stabilizeLines(prev: readonly ChatLine[] | undefined, next: ChatLine[]): ChatLine[] {
+  return stabilizeById(prev, next);
 }
 
 /** The previous value when the next one is the same (sameValue): for what the chat hands its rows through context. */

@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/todo/visual"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
@@ -54,6 +55,8 @@ type taskOutcome struct {
 	} `json:"decisions"`
 	Pitfalls []string `json:"pitfalls"`
 }
+
+func (*taskOutcome) JSONOutputSchema() *ai.Schema { return models.TodoOutcomeSchema() }
 
 // outcomeAgent is one of the task's agents as its outcome is written: where it worked and what it said last.
 type outcomeAgent struct {
@@ -370,21 +373,18 @@ func (s *Service) pullOutcome(ctx context.Context, t Todo, agents []outcomeAgent
 // fallbackOutcome is the outcome without the model's, on one line, and what it was taken from: the newest reply's text
 // as the receipt shows it, else the agent's done report, else the accepted review's note; "" when there is none.
 func fallbackOutcome(agents []outcomeAgent, closing outcomeClose) (text, from string) {
+	first := ""
+	if len(agents) > 0 {
+		first = agents[0].Text
+	}
 	for _, c := range []struct{ text, from string }{
-		{firstReply(agents), "the latest reply"}, {closing.Report, "the done report"}, {closing.Note, "the review's note"},
+		{first, "the latest reply"}, {closing.Report, "the done report"}, {closing.Note, "the review's note"},
 	} {
 		if text = clip(oneLine(clipMarkdown(c.text, 600)), outcomeTextMax); text != "" {
 			return text, c.from
 		}
 	}
 	return "", ""
-}
-
-func firstReply(agents []outcomeAgent) string {
-	if len(agents) == 0 {
-		return ""
-	}
-	return agents[0].Text
 }
 
 // replyLinks are the pull requests the replies name, the newest last (as the receipt picks its PR).

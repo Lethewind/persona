@@ -450,6 +450,10 @@ func chunkItems(items []proto.Item, maxItems int) [][]proto.Item {
 // applyPageChunks writes one fetched page into the index in bounded chunks, advancing its cursor after every chunk
 // so a yield mid-page never loses or duplicates progress. It returns whether the conversation reached its end.
 func (s *Component) applyPageChunks(ctx context.Context, st indexStore, c proto.Session, cur searchCursor, page searchPage, staging bool, backfill bool) (searchCursor, bool, error) {
+	return s.applyPageChunksCursor(ctx, st, c, cur, page, staging, backfill, cur != (searchCursor{}))
+}
+
+func (s *Component) applyPageChunksCursor(ctx context.Context, st indexStore, c proto.Session, cur searchCursor, page searchPage, staging bool, backfill, hasCursor bool) (searchCursor, bool, error) {
 	k := searchKey{c.MachineID, c.SessionID}
 	raw := slices.Clone(page.Items)
 	slices.SortStableFunc(raw, func(a, b proto.Item) int { return cmp.Compare(a.Seq, b.Seq) })
@@ -496,24 +500,28 @@ func (s *Component) applyPageChunks(ctx context.Context, st indexStore, c proto.
 			history = cur.history
 		}
 		after := max(cur.afterSeq, last)
-		fence := s.host.DeletionFence()
-		fence.Lock()
-		err := s.host.ConversationAvailable(ctx, c.MachineID, c.SessionID)
-		if err == nil {
-			writeCtx, cancel := backgroundWriteCtx(ctx)
-			if staging {
-				err = st.PutSearchStagePage(writeCtx, s.currentRebuildGeneration(), c.MachineID, c.SessionID, history, after, chain, rows)
-			} else {
-				err = st.PutSearchPage(writeCtx, c.MachineID, c.SessionID, history, after, chain, rows)
-			}
+		skipWrite := hasCursor && len(rows) == 0 && after == cur.afterSeq && history == cur.history
+		if !skipWrite {
+			fence := s.host.DeletionFence()
+			fence.Lock()
+			err := s.host.ConversationAvailable(ctx, c.MachineID, c.SessionID)
 			if err == nil {
-				s.host.OwnerLines(writeCtx, c, rows, chunkFiltered)
+				writeCtx, cancel := backgroundWriteCtx(ctx)
+				if staging {
+					err = st.PutSearchStagePage(writeCtx, s.currentRebuildGeneration(), c.MachineID, c.SessionID, history, after, chain, rows)
+				} else {
+					err = st.PutSearchPage(writeCtx, c.MachineID, c.SessionID, history, after, chain, rows)
+				}
+				if err == nil {
+					s.host.OwnerLines(writeCtx, c, rows, chunkFiltered)
+				}
+				cancel()
 			}
-			cancel()
-		}
-		fence.Unlock()
-		if err != nil {
-			return cur, false, err
+			fence.Unlock()
+			if err != nil {
+				return cur, false, err
+			}
+			hasCursor = true
 		}
 		cur = searchCursor{history: history, afterSeq: after}
 		s.setCursorPrefix(k, chain)
@@ -533,6 +541,10 @@ func (s *Component) applyPageChunks(ctx context.Context, st indexStore, c proto.
 // searchReadIncremental is searchRead on an indexStore: history-token changes verify and prune only the diverged
 // suffix, pages are bounded and paced, and foreground reads / database pressure yield with the cursor persisted.
 func (s *Component) searchReadIncremental(ctx context.Context, st searchStore, ist indexStore, c proto.Session, cur searchCursor, backfill bool) (searchCursor, bool, error) {
+	return s.searchReadIncrementalCursor(ctx, st, ist, c, cur, backfill, cur != (searchCursor{}))
+}
+
+func (s *Component) searchReadIncrementalCursor(ctx context.Context, st searchStore, ist indexStore, c proto.Session, cur searchCursor, backfill, hasCursor bool) (searchCursor, bool, error) {
 	machine, session := c.MachineID, c.SessionID
 	k := searchKey{machine, session}
 	staging := s.staging()
@@ -563,6 +575,7 @@ func (s *Component) searchReadIncremental(ctx context.Context, st searchStore, i
 			}
 			page = fetched
 		}
+		reconciled := false
 		if cur.history != "" && page.History != "" && page.History != cur.history {
 			outcome, nextState, err := s.reconcileHistory(ctx, ist, c, cur, &page, staging)
 			if err != nil {
@@ -576,6 +589,7 @@ func (s *Component) searchReadIncremental(ctx context.Context, st searchStore, i
 				return cur, false, err
 			}
 			s.saveVerifyState(k, nil)
+			reconciled = true // persist the replacement history and any verified raw-tail rewind even when no rows change
 			if outcome.identical {
 				cur.history = outcome.history
 				s.setCursorPrefix(k, outcome.chain)
@@ -600,7 +614,7 @@ func (s *Component) searchReadIncremental(ctx context.Context, st searchStore, i
 				continue
 			}
 		}
-		newCur, done, err := s.applyPageChunks(ctx, ist, c, cur, page, staging, backfill)
+		newCur, done, err := s.applyPageChunksCursor(ctx, ist, c, cur, page, staging, backfill, hasCursor && !reconciled)
 		cur = newCur
 		if err != nil {
 			if !errors.Is(err, errSearchYielded) && !errors.Is(err, errSearchBudget) && ctx.Err() == nil {
@@ -611,6 +625,7 @@ func (s *Component) searchReadIncremental(ctx context.Context, st searchStore, i
 			}
 			return cur, false, err
 		}
+		hasCursor = true
 		if done {
 			if s.paused(ctx) {
 				return cur, false, errSearchYielded

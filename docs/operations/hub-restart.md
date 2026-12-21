@@ -115,7 +115,10 @@ One switch (self-update, `personad hub switch`, deploy.sh), in order:
    That holds however many switches fail in a row: a new slot takes the name (a or b) the slot that served last is not using, so a standby never shares the serving slot's sockets,
    and when a slot exits the edge removes only socket files that slot left, never one that was already there when it started (#6024).
 2. The edge starts to **hold**: new connections queue at the edge instead of being refused. Then it tells the old slot to **release**, and it stops through the planned-shutdown flow: `hub_restarting`, hand over machines and the event log, 1001.
+   The hold only covers new connections: a connection a client already has (HTTP keep-alive, HTTP/2) stays on the slot it was made to. So the released slot first drains its HTTP servers (`hubedge.Slot.Drain`, #36386): it stops listening, sends HTTP/2 GOAWAY, closes idle HTTP/1 connections and closes an answering one after its answer, so a client's next request opens a new connection that the edge holds for the next slot.
+   It waits up to 2 seconds (`hubedge.DrainWait`) for the requests already under way to be answered while its manager is still up, then goes on with the stop. A request that still reaches it after that is answered 503 "restarting".
 3. It tells the new slot to **activate**: migrate the database, take over machines, start listening, report ready. The edge switches routing over and releases the queued connections to it.
+   The built-in manager dials the hub through the edge's port, so it can only connect after this step. Until its first bus connection, the new slot's client requests wait for it, up to 5 seconds after the first one waited (`hubedge.Slot.AwaitManager`), instead of getting `assistant_offline`. The app's event WebSocket, the bus, nodes, Persona Link, peers and extensions do not wait, and neither does a hub that listens itself (no edge).
 4. If the new slot fails to take over (migration failure, exit, timeout), it switches back to the previous version: `--prev`, or during self-update the edge swaps back the files recorded in the pending marker.
 
 Other points:

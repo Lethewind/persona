@@ -52,6 +52,13 @@ extensions.call:{id} /api/v1/extensions/{id}/
 -                    /api/v1/telemetry/web
 -                    /api/v1/text-lookup
 -                    /api/v1/text-lookup/
+-                    /audio/append
+-                    /audio/delete
+-                    /audio/final
+-                    /audio/put-range
+-                    /audio/read
+-                    /audio/state
+-                    /audio/sync
 -                    /public-review/
 -                    /r
 -                    /r/

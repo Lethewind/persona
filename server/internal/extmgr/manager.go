@@ -296,13 +296,16 @@ type Manager struct {
 	// transcriptionBridge is the controlled per-run-instance transcription stream seam (Wave C2c); nil until
 	// StartTranscriptionBridge. It grants the recording extension run a bearer token over a local Unix socket.
 	transcriptionBridge *transcriptionBridge
-	legacyCalls         legacyCalls
-	lastLeaseRenewAt    atomic.Int64 // unix nanos of last extensionLeaseLoop round (#18578)
-	uiPages             pageSessions
-	uploads             uploads // files on their way to an extension's page (extension_uploads.go)
-	uiDelivery          pageDelivery
-	extTerms            extTerminalManager
-	agents              *agents.Service
+	// audioBridge is the Wave C2b in-place PCM range stream seam; nil until StartAudioBridge. Same per-run grant
+	// pattern, backed by the Core kb audio-range primitives.
+	audioBridge      *audioBridge
+	legacyCalls      legacyCalls
+	lastLeaseRenewAt atomic.Int64 // unix nanos of last extensionLeaseLoop round (#18578)
+	uiPages          pageSessions
+	uploads          uploads // files on their way to an extension's page (extension_uploads.go)
+	uiDelivery       pageDelivery
+	extTerms         extTerminalManager
+	agents           *agents.Service
 	// orcaBots are the Orca bots found on the computers (orcabots.go, #16891), each an Agents → Bots source.
 	orcaBots orcaBotDiscovery
 	bots     botHub

@@ -556,7 +556,7 @@ describe("cache freshness pill", () => {
   });
 });
 
-describe("cache updating pill offsets", () => {
+describe("cache updating pill stacking", () => {
   const UPDATED = "2026-01-02T03:04:05Z";
   const stalePage = () => {
     const scope = feedCacheScope()!;
@@ -566,25 +566,32 @@ describe("cache updating pill offsets", () => {
     return scope;
   };
   const updating = () => host.querySelector('[data-testid="chat-cache-updating"]');
+  const expectInStack = (element: Element | null | undefined) => {
+    expect(element).not.toBeNull();
+    expect(host.querySelector("[data-chat-top-overlays]")?.contains(element!)).toBe(true);
+  };
+  const expectAbove = (above: Element | null | undefined, below: Element | null | undefined) => {
+    expectInStack(above);
+    expectInStack(below);
+    expect(above!.compareDocumentPosition(below!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  };
 
-  it("sits at top-3 alone and moves to top-14 below a visible not-live pill", async () => {
+  it("stacks alone and below a visible not-live pill", async () => {
     await connectHub([question, search, found, reply]);
     const scope = stalePage();
     hub.hold("/items");
     root = createRoot(host);
     await act(async () => root.render(<ChatView mid={MID} sid={SID} assistant mainCache={{ scope }} />));
     await settle(100);
-    expect(updating()?.classList.contains("top-3")).toBe(true);
+    expectInStack(updating());
     await act(async () => root.render(<ChatView mid={MID} sid={SID} assistant mainCache={{ scope }} refreshError="offline" />));
     await settle();
-    expect(host.querySelector('[data-testid="chat-not-live"]')).not.toBeNull();
-    expect(updating()?.classList.contains("top-14")).toBe(true);
-    expect(updating()?.classList.contains("top-3")).toBe(false);
+    expectAbove(host.querySelector('[data-testid="chat-not-live"]'), updating());
     await act(async () => hub.release("/items"));
     await settle();
   });
 
-  it("moves to top-16 below the reading-position pill and top-28 when a not-live pill is stacked above it", async () => {
+  it("stacks below the reading-position pill and a visible not-live pill", async () => {
     await connectHub([question, search, found, reply]);
     const scope = stalePage();
     history.replaceState({ chatPlace: { end: false, line: `seg:${question.id}`, offset: -450 } }, "");
@@ -592,18 +599,17 @@ describe("cache updating pill offsets", () => {
     root = createRoot(host);
     await act(async () => root.render(<ChatView mid={MID} sid={SID} assistant mainCache={{ scope }} />));
     await settle(100);
-    expect(host.textContent).toContain(t("chat-chatview.return_to_reading_position"));
-    expect(updating()?.classList.contains("top-16")).toBe(true);
+    const readingPosition = () => [...host.querySelectorAll("button")].find((button) => button.textContent === t("chat-chatview.return_to_reading_position"));
+    expectAbove(readingPosition(), updating());
     await act(async () => root.render(<ChatView mid={MID} sid={SID} assistant mainCache={{ scope }} refreshError="offline" />));
     await settle();
-    expect(host.querySelector('[data-testid="chat-not-live"]')).not.toBeNull();
-    expect(host.textContent).toContain(t("chat-chatview.return_to_reading_position"));
-    expect(updating()?.classList.contains("top-28")).toBe(true);
+    expectAbove(host.querySelector('[data-testid="chat-not-live"]'), readingPosition());
+    expectAbove(readingPosition(), updating());
     await act(async () => hub.release("/items"));
     await settle();
   });
 
-  it("moves to top-28 when a search return pill and a not-live pill are stacked above it", async () => {
+  it("stacks below a search return pill and a not-live pill", async () => {
     await connectHub([question, search, found, reply]);
     store.upsertSession({ machine_id: MID, session_id: SID, title: "Chat", cwd: "/w", status: "idle", state: "idle" } as never);
     const scope = stalePage();
@@ -633,9 +639,8 @@ describe("cache updating pill offsets", () => {
     expect(hit).toBeTruthy();
     await act(async () => { hit!.click(); await vi.dynamicImportSettled(); });
     await settle();
-    expect(host.querySelector("[data-search-return]")).not.toBeNull();
-    expect(host.querySelector('[data-testid="chat-not-live"]')).not.toBeNull();
-    expect(updating()?.classList.contains("top-28")).toBe(true);
+    expectAbove(host.querySelector("[data-search-return]"), host.querySelector('[data-testid="chat-not-live"]'));
+    expectAbove(host.querySelector('[data-testid="chat-not-live"]'), updating());
     await act(async () => hub.release("/items"));
     await settle();
   });

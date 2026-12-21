@@ -120,10 +120,10 @@ afterEach(async () => {
 });
 
 describe("Settings v2 information architecture", () => {
-  it.each(["en", "zh-Hans", "ja"])("keeps 18 categories in four groups with zero compound labels or collisions in %s", async (lang) => {
+  it.each(["en", "zh-Hans", "ja"])("keeps 19 categories in four groups with zero compound labels or collisions in %s", async (lang) => {
     await initI18n(lang);
     expect(V2_GROUPS).toHaveLength(4);
-    expect(V2_CATEGORIES).toHaveLength(18);
+    expect(V2_CATEGORIES).toHaveLength(19);
     expect(V2_CATEGORIES.filter(({ group }) => group === "system").map(({ id }) => id)).toEqual(["devices", "hub", "labs"]);
 
     const groupNames = new Set(V2_GROUPS.map((g) => groupLabel(g)));
@@ -171,7 +171,7 @@ describe("Settings v2 shell behavior", () => {
     expect(appShell.hasAttribute("data-settings-focused")).toBe(false);
     expect(host.querySelectorAll("[data-settings-nav-group]")).toHaveLength(4);
     const navTabs = [...host.querySelectorAll<HTMLButtonElement>("[data-settings-v2-tab]")];
-    expect(navTabs).toHaveLength(18);
+    expect(navTabs).toHaveLength(19);
     // Sidebar items expose each category's concise mental-model summary on hover (categoryHint, never repeating label).
     for (const cat of V2_CATEGORIES) {
       const tab = host.querySelector<HTMLButtonElement>(`[data-settings-v2-tab="${cat.id}"]`)!;
@@ -367,7 +367,7 @@ describe("Settings v2 shell behavior", () => {
     expect(filterBtn.getAttribute("aria-pressed")).toBe("true");
     const filteredTabs = [...host.querySelectorAll<HTMLElement>("[data-settings-v2-tab]")].map((el) => el.dataset.settingsV2Tab);
     expect(filteredTabs).toContain("appearance");
-    expect(filteredTabs.length).toBeLessThan(18);
+    expect(filteredTabs.length).toBeLessThan(19);
   });
 
   it("defaults to paginated mode and lazily mounts sections in optional continuous-scroll mode", async () => {
@@ -396,7 +396,7 @@ describe("Settings v2 shell behavior", () => {
     const stream = host.querySelector("[data-settings-v2-stream]");
     expect(stream).not.toBeNull();
     expect(host.querySelectorAll("[data-settings-v2-stream-group]")).toHaveLength(4);
-    expect(host.querySelectorAll("[data-settings-v2-stream-section]")).toHaveLength(18);
+    expect(host.querySelectorAll("[data-settings-v2-stream-section]")).toHaveLength(19);
 
     // Progressive mounting: only initial category ('appearance') is mounted; off-screen 'shortcuts' stays placeholder
     expect(host.querySelector('[data-settings-v2-stream-section="appearance"]')?.getAttribute("data-settings-v2-mounted")).toBe("true");
@@ -706,7 +706,7 @@ describe("Settings v2 shell behavior", () => {
 
     // Filter turns off automatically, hidden section mounts in the DOM, and sidebar highlights shortcuts.
     expect(host.querySelector<HTMLButtonElement>("[data-settings-modified-filter]")?.getAttribute("aria-pressed")).toBe("false");
-    expect(host.querySelectorAll("[data-settings-v2-stream-section]")).toHaveLength(18);
+    expect(host.querySelectorAll("[data-settings-v2-stream-section]")).toHaveLength(19);
     expect(host.querySelector('[data-settings-v2-stream-section="shortcuts"]')?.getAttribute("data-settings-v2-mounted")).toBe("true");
     expect(host.querySelector('[data-settings-v2-tab="shortcuts"]')?.getAttribute("aria-current")).toBe("page");
   });

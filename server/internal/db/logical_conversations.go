@@ -18,6 +18,7 @@ import (
 )
 
 var (
+	ErrMessageIdentityReused  = errors.New("message identity reused for different input")
 	ErrConversationEpoch      = errors.New("conversation activation changed")
 	ErrConversationSwitchBusy = errors.New("conversation switch is unfinished")
 	// ErrConversationRowLocked is a lock conflict, not an unfinished switch: another transaction held a row this one
@@ -1191,12 +1192,23 @@ type ConversationInput struct {
 	ClaimedAt time.Time `json:"claimed_at,omitzero"`
 }
 
+type conversationInputIdentityKey struct{}
+
+// WithConversationInputIdentity binds the receipt digest for one enqueue. The
+// queued payload still carries dispatch policy that can change between attempts.
+func WithConversationInputIdentity(ctx context.Context, canonical json.RawMessage) context.Context {
+	return context.WithValue(ctx, conversationInputIdentityKey{}, sha256.Sum256(canonical))
+}
+
 // Enqueue is idempotent by the original client message ID, not its text.
 func (d *DB) EnqueueConversationInput(ctx context.Context, machine, session, id string, epoch int64, payload json.RawMessage) error {
 	if id == "" || len(id) > 512 || len(payload) > 1048576 || !json.Valid(payload) {
 		return errors.New("invalid conversation input")
 	}
-	digest := sha256.Sum256(payload)
+	digest, ok := ctx.Value(conversationInputIdentityKey{}).([sha256.Size]byte)
+	if !ok {
+		digest = sha256.Sum256(payload)
+	}
 	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		var current int64
 		if err := tx.QueryRow(ctx, `SELECT epoch FROM logical_conversations WHERE machine_id=$1 AND session_id=$2 AND deleted_at IS NULL FOR SHARE`, machine, session).Scan(&current); err != nil {
@@ -1214,7 +1226,7 @@ func (d *DB) EnqueueConversationInput(ctx context.Context, machine, session, id 
 			return err
 		}
 		if !bytes.Equal(old, digest[:]) {
-			return errors.New("message identity reused for different input")
+			return ErrMessageIdentityReused
 		}
 		return nil
 	})
@@ -1234,7 +1246,7 @@ func (d *DB) ConversationInputReceipt(ctx context.Context, machine, session, id 
 	}
 	digest := sha256.Sum256(payload)
 	if !bytes.Equal(hash, digest[:]) {
-		return "", errors.New("message identity reused for different input")
+		return "", ErrMessageIdentityReused
 	}
 	return state, nil
 }

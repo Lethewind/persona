@@ -290,7 +290,7 @@ describe("Settings v2 System & Integrations pages", () => {
     await act(async () => vi.dynamicImportSettled());
     await flush();
 
-    expect(host.querySelectorAll("[data-settings-v2-tab]")).toHaveLength(18);
+    expect(host.querySelectorAll("[data-settings-v2-tab]")).toHaveLength(19);
     expect(host.querySelector('[data-settings-v2-tab="modules"]')).toBeNull();
     const clickIntegration = async (id: string) => {
       const row = host.querySelector<HTMLButtonElement>(`[data-integration-id="${id}"]`);

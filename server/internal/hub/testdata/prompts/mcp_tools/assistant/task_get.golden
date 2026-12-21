@@ -1,15 +1,19 @@
 {
   "name": "task_get",
-  "description": "按 ID 读任务；默认 summary，full 完整。",
+  "description": "按 ID 读任务；默认 summary，full 完整。ids: up to 20 compact rows.",
   "input_schema": {
     "type": "object",
     "additionalProperties": false,
-    "required": [
-      "id"
-    ],
     "properties": {
       "id": {
         "type": "string"
+      },
+      "ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 20
       },
       "view": {
         "type": "string",

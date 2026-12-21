@@ -1,6 +1,7 @@
 package toolfold
 
 import (
+	"errors"
 	"slices"
 	"testing"
 )
@@ -81,6 +82,44 @@ func TestDecideFoldingEngagesSceneCore(t *testing.T) {
 		t.Errorf("EagerNames len=%d want %d", len(got), len(core))
 	}
 }
+
+// An ordinary or Space conversation that supervises an open task keeps the four supervision tools direct; without
+// open supervision, or when the read failed, they fold as before; Main is unchanged either way (#36518).
+func TestDecideFoldingSupervisingSupplement(t *testing.T) {
+	extras := []string{"inbox_move", "view_show", "mail_send", "calendar_create", "extension_foo", "kb_update", "agent_modes"}
+	for _, scene := range []Scene{SceneOrdinary, SceneSpace, SceneMain} {
+		names := append(append(slices.Clone(extras), SupervisingCoreTools...), Core(scene)...)
+		names = slices.Compact(slices.Sorted(slices.Values(names)))
+		for _, tc := range []struct {
+			name       string
+			opt        Option
+			wantDirect bool
+		}{
+			{"supervising", WithSupervising(true, nil), true},
+			{"not supervising", WithSupervising(false, nil), scene == SceneMain},
+			{"read failed", WithSupervising(true, errSupervisingRead), scene == SceneMain},
+		} {
+			plan := Decide(NewInput(scene, names, WithFolding(true), WithSizes(sizesMap(names, 4000)), tc.opt))
+			if !plan.Fold() {
+				t.Fatalf("%s %s: over-budget list must fold", scene.Name(), tc.name)
+			}
+			for i, name := range names {
+				switch {
+				case slices.Contains(SupervisingCoreTools, name):
+					if plan.DeferAt(i) == tc.wantDirect {
+						t.Errorf("%s %s: %s deferred=%v, want direct=%v", scene.Name(), tc.name, name, plan.DeferAt(i), tc.wantDirect)
+					}
+				case slices.Contains(extras, name):
+					if !plan.DeferAt(i) {
+						t.Errorf("%s %s: %s must stay folded", scene.Name(), tc.name, name)
+					}
+				}
+			}
+		}
+	}
+}
+
+var errSupervisingRead = errors.New("to-do book unavailable")
 
 func TestDecideFoldingTaskToolsRespectVisibility(t *testing.T) {
 	for _, scene := range []Scene{SceneMain, SceneOrdinary, SceneSpace} {

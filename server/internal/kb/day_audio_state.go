@@ -39,24 +39,30 @@ func (c recordingCore) ReadDayAudioState(id recordingwire.ID, now time.Time) (re
 func (c recordingCore) AckDayAudioState(id recordingwire.ID, held [][2]float64, now time.Time) error {
 	s := c.e.Store
 	s.recFilesMu.Lock()
-	defer s.recFilesMu.Unlock()
 	due, err := s.dayAudioDeadlineLocked(id)
 	if err != nil {
+		s.recFilesMu.Unlock()
 		return err
 	}
 	if due.IsZero() {
+		s.recFilesMu.Unlock()
 		return recordingwire.ErrNoDayAudio
 	}
 	if now.Before(due) {
 		current, err := s.dayAudioHeldSpans(id)
 		if err != nil {
+			s.recFilesMu.Unlock()
 			return err
 		}
 		if len(held) == 0 || !slices.Equal(held, current) {
+			s.recFilesMu.Unlock()
 			return recordingwire.ErrAudioChanged
 		}
 	}
-	return s.closeDayAudioLocked(id)
+	err = s.closeDayAudioLocked(id)
+	s.recFilesMu.Unlock()
+	s.audioRangeClosed(string(id))
+	return err
 }
 
 func (s *Store) readDayAudioState(id recordingwire.ID, now time.Time) (recordingwire.AudioStagingMeta, error) {

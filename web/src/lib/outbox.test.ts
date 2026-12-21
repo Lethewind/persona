@@ -1069,6 +1069,32 @@ describe("messages kept across a reload", () => {
     expect(outbox()["m/s"]).toMatchObject([{ id: "other-tab", state: "failed", restored: true }]);
   });
 
+  it("reads localStorage again only once what it keeps, the store's list or the sends in flight changed", () => {
+    restoreOutbox("m", "s");
+    const reads = vi.spyOn(fakeStorage, "length", "get");
+    restoreOutbox("m", "s");
+    restoreOutbox("m", "s");
+    expect(reads).not.toHaveBeenCalled();
+
+    // another tab's send, accepted: its stored copy changes, and the next transcript update brings it back
+    keepOutgoing("m/s", entry({ id: "other-tab", text: "Sent from another tab", state: "sent", acceptedAt: Date.now(), at: Date.now() }));
+    restoreOutbox("m", "s");
+    expect(reads).toHaveBeenCalled();
+    expect(outbox()["m/s"]).toMatchObject([{ id: "other-tab", state: "sent", restored: true }]);
+
+    reads.mockClear();
+    restoreOutbox("m", "s");
+    expect(reads).not.toHaveBeenCalled();
+    restoreOutbox("m", "s", ["sending-here"]);
+    expect(reads).toHaveBeenCalled();
+
+    reads.mockClear();
+    delete outbox()["m/s"];
+    restoreOutbox("m", "s", ["sending-here"]);
+    expect(reads).toHaveBeenCalled();
+    reads.mockRestore();
+  });
+
   it("restores a newly accepted entry after the first visit and again on navigation without resending", async () => {
     const fetcher = vi.fn();
     vi.stubGlobal("fetch", fetcher);

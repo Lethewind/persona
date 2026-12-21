@@ -300,7 +300,16 @@ type Store struct {
 	// The order of the six: recMu, meetMu, liveMu, audio mutex, recFilesMu, metaMu.
 	// recordings is the recording module's write side once it hooked a knowledge base on this store (recording_port.go:
 	// the audio touch points of delete, retention and the trim); nil without the module.
-	recordings        atomic.Pointer[recordingwire.Provider]
+	recordings atomic.Pointer[recordingwire.Provider]
+	// audioRanges is the Core-owned in-place PCM range store (Wave C2b, Tracking #36339): one state per logical
+	// recording id for the extension bridge's sample-offset reads and writes. It shares the same attachments/audio
+	// layout and recFilesMu as the module writers; its dropped/final state is independent of the module's audioRec.
+	audioRangeMapMu sync.Mutex
+	audioRanges     map[string]*audioRangeRec
+	// audioRangeSyncPCM / audioRangeSyncDir are test-only durability fault seams; nil uses the real fsync. They let
+	// tests prove a failed PCM or directory sync is returned instead of a false persistent confirmation.
+	audioRangeSyncPCM func(*os.File) error
+	audioRangeSyncDir func(string) error
 	recordingWrite    func(string, []byte) error // per-store candidate fault injection
 	recordingReadWait func()                     // per-store read-entry observation for concurrency tests
 	itemMetaReadDone  func()                     // per-store metadata-miss observation for cancellation tests

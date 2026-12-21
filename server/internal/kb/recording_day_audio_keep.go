@@ -73,6 +73,7 @@ func (s *Store) closeDayAudioLocked(id recordingwire.ID) error {
 		}
 	}
 	s.recordingAudio().AudioDropped(id, recordingwire.ErrTranscriptionFinal)
+	s.audioRangeDropped(string(id), recordingwire.ErrTranscriptionFinal)
 	var result error
 	for _, file := range files {
 		if file.Name() != recordingwire.DayAudioDeadlineFile {
@@ -89,12 +90,17 @@ func (s *Store) closeDayAudioLocked(id recordingwire.ID) error {
 // The exclusive files lock excludes readers and uploads, which close PCM before releasing it.
 func (s *Store) expireDayAudio(id recordingwire.ID, now time.Time) error {
 	s.recFilesMu.Lock()
-	defer s.recFilesMu.Unlock()
 	due, err := s.dayAudioDeadlineLocked(id)
 	if err != nil || due.IsZero() || now.Before(due) {
+		s.recFilesMu.Unlock()
 		return err
 	}
-	return s.closeDayAudioLocked(id)
+	err = s.closeDayAudioLocked(id)
+	s.recFilesMu.Unlock()
+	// The directory is gone: close the Core range store's open chunk handle
+	// after releasing recFilesMu (the range mutex comes before it in lock order).
+	s.audioRangeClosed(string(id))
+	return err
 }
 
 func (c recordingCore) DayAudioDeadlineLocked(id recordingwire.ID) (time.Time, error) {

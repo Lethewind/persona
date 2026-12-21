@@ -9,8 +9,8 @@ import { COMPOSER_INPUT } from "../../lib/dock-focus";
 import { EDIT_SEND_SETTLE_MS } from "../../lib/edit-last-key";
 import type { FeedItem } from "../../lib/feed";
 import { uuid } from "../../lib/format";
-import type { CheckpointTurn, RewindRestore } from "../../lib/rewind";
-import { clearCheckpointSession, loadCheckpoints, registerCheckpointSession } from "../../lib/rewind-checkpoints";
+import type { RewindRestore } from "../../lib/rewind";
+import { clearCheckpointSession, loadCheckpoints, registerCheckpointSession, setCheckpointItems, watchCheckpointSession } from "../../lib/rewind-checkpoints";
 import {
   fetchBranch,
   lastEditableInPlaceMessage,
@@ -153,8 +153,6 @@ export default function RewindEditController({
   const [branchLoading, setBranchLoading] = useState(false);
   const [branchError, setBranchError] = useState("");
   const branchFetchCtl = useRef<AbortController | null>(null);
-  const checkpointTurns = useRef<readonly CheckpointTurn[]>([]);
-  const [checkpointVersion, setCheckpointVersion] = useState(0);
 
   const chatKeyRef = useRef(draftKey);
   chatKeyRef.current = draftKey;
@@ -551,27 +549,19 @@ export default function RewindEditController({
     return map;
   }, [projection.switchers, branchLoading, onSelectBranch]);
 
-  useEffect(() => {
-    checkpointTurns.current = [];
-    setCheckpointVersion((n) => n + 1);
-    if (!checkpointRewind || !canRewind || detached) return;
-    let cancelled = false;
-    void loadCheckpoints(mid, sid)
-      .then((points) => {
-        if (cancelled) return;
-        checkpointTurns.current = points;
-        setCheckpointVersion((n) => n + 1);
-      })
-      .catch(() => { if (!cancelled) checkpointTurns.current = []; });
-    return () => { cancelled = true; };
-  }, [checkpointRewind, canRewind, detached, mid, sid]);
-
   // The menu chunk reads this registry: items and checkpoints of this chat, and the turn a row picked for the rewind.
+  // Opening the chat reads nothing from its computer; a menu that can rewind asks for the checkpoints (#36533).
+  const checkpointsReadable = checkpointRewind && canRewind && !detached;
   useEffect(() => {
     if (!checkpointRewind) return;
-    registerCheckpointSession(draftKey, liveItems, checkpointTurns.current);
+    if (checkpointsReadable) watchCheckpointSession(draftKey, itemsRef.current, (signal) => loadCheckpoints(mid, sid, signal));
+    else registerCheckpointSession(draftKey, itemsRef.current, []);
     return () => clearCheckpointSession(draftKey);
-  }, [checkpointRewind, draftKey, liveItems, checkpointVersion]);
+  }, [checkpointRewind, checkpointsReadable, draftKey, mid, sid]);
+
+  useEffect(() => {
+    if (checkpointRewind) setCheckpointItems(draftKey, liveItems);
+  }, [checkpointRewind, draftKey, liveItems]);
 
   const snapshot = useMemo<RewindEditSnapshot>(() => ({
     key: draftKey,

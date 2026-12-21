@@ -362,8 +362,9 @@ func TestEvaluateKBWriteAndObservableDenyErrors(t *testing.T) {
 	if _, err := EvaluateKBWrite(wire, InfoUse{SourceTrack: "qa-unknown"}, nil); err == nil ||
 		!strings.Contains(err.Error(), "scene: kb_write") ||
 		!strings.Contains(err.Error(), "rule: deny") ||
-		!strings.Contains(err.Error(), "categories: unknown") {
-		t.Fatalf("unknown track refusal = %v, want observable scene/rule/categories", err)
+		!strings.Contains(err.Error(), "categories: unknown") ||
+		!strings.Contains(err.Error(), "retrying or rewording gets the same answer") {
+		t.Fatalf("unknown track refusal = %v, want observable scene/rule/categories and that a retry gets the same answer", err)
 	}
 
 	// Track with explicit kb_write deny rule (such as Health) is denied with observable categories.

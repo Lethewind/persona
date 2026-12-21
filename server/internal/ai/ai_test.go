@@ -468,6 +468,55 @@ func TestUnmarshalReplyRepairsMalformedUnicodeEscapes(t *testing.T) {
 	}
 }
 
+func TestUnmarshalReplyRepairsUnescapedInteriorQuotes(t *testing.T) {
+	for _, tc := range []struct {
+		name, in string
+		want     string
+	}{
+		{"cjk interior quotes", `{"s":"已完成"报告"输出"}`, `已完成"报告"输出`},
+		{"interior comma not followed by key", `{"s":"看到 "foo", bar 这样写"}`, `看到 "foo", bar 这样写`},
+		{"interior quoted key-like prose", `{"s":"包含 "a", "b" 说明"}`, `包含 "a", "b" 说明`},
+		{"interior key with colon", `{"s":"a"b":"c"}`, ""},
+	} {
+		if tc.name == "interior key with colon" {
+			var out map[string]string
+			if err := unmarshalReply([]byte(`{"a"b":"c"}`), &out); err != nil || out[`a"b`] != "c" {
+				t.Errorf("%s: out = %+v, %v", tc.name, out, err)
+			}
+			continue
+		}
+		var out struct{ S string }
+		if err := unmarshalReply([]byte(tc.in), &out); err != nil || out.S != tc.want {
+			t.Errorf("%s: unmarshalReply(%q) = %q, %v; want %q", tc.name, tc.in, out.S, err, tc.want)
+		}
+	}
+
+	var arrOut struct {
+		Items []string `json:"items"`
+	}
+	arrJSON := `{"items":["第一条 "测试", 继续","第二条"]}`
+	if err := unmarshalReply([]byte(arrJSON), &arrOut); err != nil || len(arrOut.Items) != 2 ||
+		arrOut.Items[0] != `第一条 "测试", 继续` || arrOut.Items[1] != "第二条" {
+		t.Fatalf("array unmarshalReply = %+v, %v", arrOut, err)
+	}
+}
+
+func TestJSONRequestToleratesInteriorQuotesWrappingBraces(t *testing.T) {
+	for _, reply := range []string{
+		`{"summary":"修复 "foo}" 逻辑"} trailing chatter`,
+		`prefix {"summary":"修复 "foo" 缺少闭括号" } trailing`,
+	} {
+		c, seen := truncatingServer(t, map[string]any{"text": reply, "stop": "end_turn"})
+		var out struct{ Summary string }
+		if err := c.JSONMax(context.Background(), "sys", "user", 100, &out); err != nil || out.Summary == "" {
+			t.Fatalf("reply %q -> out = %+v, %v", reply, out, err)
+		}
+		if len(*seen) != 1 {
+			t.Errorf("requests = %v, want 1", *seen)
+		}
+	}
+}
+
 func TestUnmarshalReplyKeepsTheFirstErrorWhenTheRepairDoesNotHelp(t *testing.T) {
 	var out struct{ S string }
 	err := unmarshalReply([]byte(`{"s":"it\'s",}`), &out) // the trailing comma is still wrong after the repair

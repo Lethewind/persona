@@ -203,7 +203,7 @@ On the node (`server/internal/node/codex_goal_sync.go`):
   `usage_limited` or `budget_limited`.
 
 Codex records a goal's status, not who set it, so the node keeps its own durable ledger in the session state
-(`server/internal/node/goalpause`). It either holds a pause the guard made (the wait generation and the rollout
+(`server/internal/sessionexec/goalpause`). It either holds a pause the guard made (the wait generation and the rollout
 update's digest), or it is **released**: the guard saw the goal active with no pause of its own, or confirmed its own
 resume. A pause found after a release was made by somebody else and is the owner's manual pause. No ledger at all
 means nothing is known: the guard never looked at this goal, or its record was lost. A release is stored rather than

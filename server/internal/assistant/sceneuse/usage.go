@@ -227,9 +227,13 @@ func FormatKBWriteDeny(space string, info InfoUse) error {
 		return FormatDenyError(SceneKBWrite, UsageDeny, info,
 			"the health space doesn't write the knowledge base: health information stays in its conversations and memory")
 	}
-	return fmt.Errorf("%s. Nothing was saved", FormatDenyError(SceneKBWrite, UsageDeny, info,
-		"this space doesn't write the knowledge base: blocked by policy"))
+	return fmt.Errorf("%s. %s", FormatDenyError(SceneKBWrite, UsageDeny, info,
+		"this space doesn't write the knowledge base: blocked by policy"), kbWriteDeniedNext)
 }
+
+// kbWriteDeniedNext follows a policy refusal of a knowledge-base write: what a retry gets, and the way forward (#36517).
+const kbWriteDeniedNext = "Nothing was saved, and retrying or rewording gets the same answer: this space's policy keeps it out of " +
+	"the knowledge base. Keep it in this conversation; only the owner can let this space write the knowledge base"
 
 // EvaluateKBWrite decides a knowledge-base write: plaintext credentials are always hard-denied with their matched
 // credential kinds disclosed; otherwise Usage(info, SceneKBWrite) decides whether the write is allowed (returning any
@@ -243,8 +247,8 @@ func EvaluateKBWrite(t Tables, info InfoUse, credentialKinds []string) ([]string
 			strings.Join(kinds, ", ") + "; policy: credentials are never written to the knowledge base). Nothing was saved")
 	}
 	if rule := t.Usage(info, SceneKBWrite, nil); rule == UsageDeny {
-		return nil, fmt.Errorf("%s. Nothing was saved", FormatDenyError(SceneKBWrite, rule, info,
-			"this isn't written to the knowledge base: blocked by policy"))
+		return nil, fmt.Errorf("%s. %s", FormatDenyError(SceneKBWrite, rule, info,
+			"this isn't written to the knowledge base: blocked by policy"), kbWriteDeniedNext)
 	}
 	if len(info.Categories) == 0 {
 		return nil, nil

@@ -83,6 +83,9 @@ func TestMain(m *testing.M) {
 	case "c2cclosewatch":
 		serveC2CCloseWatchProviderForTest()
 		return
+	case "audioclient":
+		serveAudioClientForTest()
+		return
 	}
 	if run, ok := builtinext.LookupProgram("voice"); ok && len(os.Args) > 1 && os.Args[1] == "voice" { // the built-in voice extension run by the hub (voice_extension_test.go)
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

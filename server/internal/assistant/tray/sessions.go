@@ -25,51 +25,98 @@ const usageLimitGrace = 10 * time.Minute
 // sessionKey is a session's key, machine/session (the web's agentKey).
 func sessionKey(machine, session string) string { return machine + "/" + session }
 
+// agentKey is a zero-allocation map key for a (machine, session) pair.
+type agentKey struct {
+	machine string
+	session string
+}
+
 // book is what one sort reads sessions and pending cards from: the web's SessionLookup with its interaction index
 // (makeSessionLookup, withInteractionLookup), and whether the hub folds side sessions.
 type book struct {
-	now          time.Time
-	sideFold     bool
-	list         []*proto.Session // the sessions, in the order the caller gave them
-	sessions     map[string]*proto.Session
-	interactions []proto.Interaction
-	byID         map[string]*proto.Interaction
-	runs         map[string][]*proto.Interaction
+	now                time.Time
+	sideFold           bool
+	list               []*proto.Session // the sessions, in the order the caller gave them
+	sessions           map[agentKey]*proto.Session
+	machineBySession   map[string]string
+	interactions       []proto.Interaction
+	sortedInteractions []*proto.Interaction
+	byID               map[string]*proto.Interaction
+	runs               map[agentKey][]*proto.Interaction
+	trackUpdatedAt     bool
+	updatedAtSensitive map[agentKey]bool
 }
 
 func newBook(sessions []*proto.Session, interactions []proto.Interaction, now time.Time, sideFold bool) *book {
-	b := &book{now: now, sideFold: sideFold, list: sessions, sessions: make(map[string]*proto.Session, len(sessions)),
-		interactions: interactions, byID: make(map[string]*proto.Interaction, len(interactions)),
-		runs: map[string][]*proto.Interaction{}}
+	b := &book{
+		now:              now,
+		sideFold:         sideFold,
+		list:             sessions,
+		sessions:         make(map[agentKey]*proto.Session, len(sessions)),
+		machineBySession: make(map[string]string, len(sessions)),
+		interactions:     interactions,
+	}
+	if len(interactions) > 0 {
+		b.byID = make(map[string]*proto.Interaction, len(interactions))
+		b.runs = make(map[agentKey][]*proto.Interaction, len(interactions))
+		b.sortedInteractions = make([]*proto.Interaction, len(interactions))
+	}
 	for _, s := range sessions {
-		b.sessions[sessionKey(s.MachineID, s.SessionID)] = s
+		b.sessions[agentKey{s.MachineID, s.SessionID}] = s
+		if _, seen := b.machineBySession[s.SessionID]; !seen {
+			b.machineBySession[s.SessionID] = s.MachineID
+		}
 	}
 	for i := range interactions {
 		ix := &interactions[i]
+		b.sortedInteractions[i] = ix
 		if _, seen := b.byID[ix.ID]; !seen {
 			b.byID[ix.ID] = ix
 		}
 		if ix.MirrorOf != "" {
 			continue
 		}
-		origin := sessionKey(ix.MachineID, ix.SessionID)
+		origin := agentKey{ix.MachineID, ix.SessionID}
 		home := b.homeKey(ix)
 		b.runs[origin] = append(b.runs[origin], ix)
 		if home != origin {
 			b.runs[home] = append(b.runs[home], ix)
 		}
 	}
+	if len(b.sortedInteractions) > 1 {
+		slices.SortStableFunc(b.sortedInteractions, byAsked)
+	}
 	return b
+}
+
+// noteUpdatedAtSensitive marks a to-do's unreleased Agents as sensitive to Session.UpdatedAt changes
+// during the current round.
+func (b *book) noteUpdatedAtSensitive(t *todo) {
+	if !b.trackUpdatedAt || len(t.Agents) == 0 {
+		return
+	}
+	for _, a := range t.Agents {
+		if !a.ReleasedAt.IsZero() {
+			continue
+		}
+		if b.updatedAtSensitive == nil {
+			b.updatedAtSensitive = map[agentKey]bool{}
+		}
+		b.updatedAtSensitive[agentKey{string(a.MachineID), string(a.SessionID)}] = true
+	}
 }
 
 // session is the session machine/session, nil when the list does not hold it.
 func (b *book) session(machine, session string) *proto.Session {
-	return b.sessions[sessionKey(machine, session)]
+	return b.sessions[agentKey{machine, session}]
 }
 
 // pendingCards are a run's own pending cards and the ones folded under it.
 func (b *book) pendingCards(machine, session string) []*proto.Interaction {
-	return b.runs[sessionKey(machine, session)]
+	if len(b.runs) == 0 {
+		return nil
+	}
+	return b.runs[agentKey{machine, session}]
 }
 
 // hierarchy is s's hierarchy, never nil.
@@ -97,7 +144,7 @@ func (b *book) foldsUnder(foldedUnder, foldedAs, foldedSide string) string {
 
 // homeKey is the key of the session a card belongs to in lists and counts: the parent a child's card folds under
 // (across machines too), else its own (lib/folded-rows.ts homeKey).
-func (b *book) homeKey(ix *proto.Interaction) string {
+func (b *book) homeKey(ix *proto.Interaction) agentKey {
 	under := b.foldsUnder(ix.FoldedUnder, ix.FoldedAs, ix.FoldedSide)
 	machine := ix.MachineID
 	if under != "" && under == ix.FoldedUnder && ix.FoldedUnderMachineID != "" {
@@ -106,7 +153,7 @@ func (b *book) homeKey(ix *proto.Interaction) string {
 	if under == "" {
 		under = ix.SessionID
 	}
-	return sessionKey(machine, under)
+	return agentKey{machine, under}
 }
 
 // hostState is a session's state from an old hub that sent only its status (lib/legacy-agent-view.ts hostState).
@@ -244,24 +291,24 @@ type shownRow struct {
 
 // foldRows is the list without its subagents and folded children, each parent in its folded state.
 func (b *book) foldRows(rows []*proto.Session) []shownRow {
-	listed := make(map[string]bool, len(rows))
+	listed := make(map[agentKey]bool, len(rows))
 	for _, s := range rows {
-		listed[sessionKey(s.MachineID, s.SessionID)] = true
+		listed[agentKey{s.MachineID, s.SessionID}] = true
 	}
-	foldsIn := func(s *proto.Session) (string, bool) {
+	foldsIn := func(s *proto.Session) (agentKey, bool) {
 		h := hierarchy(s)
 		under := b.foldsUnder(h.FoldedUnder, h.FoldedAs, h.FoldedSide)
 		if under == "" {
-			return "", false
+			return agentKey{}, false
 		}
 		machine := s.MachineID
 		if under == h.FoldedUnder && h.FoldedUnderMachineID != "" {
 			machine = h.FoldedUnderMachineID
 		}
-		key := sessionKey(machine, under)
+		key := agentKey{machine, under}
 		return key, listed[key]
 	}
-	sides := map[string]*sideRollup{}
+	var sides map[agentKey]*sideRollup
 	for _, s := range rows {
 		h := hierarchy(s)
 		if !(b.sideFold && h.FoldedAs == "side" && h.FoldedUnder != "") {
@@ -270,6 +317,9 @@ func (b *book) foldRows(rows []*proto.Session) []shownRow {
 		key, in := foldsIn(s)
 		if !in {
 			continue
+		}
+		if sides == nil {
+			sides = map[agentKey]*sideRollup{}
 		}
 		r := sides[key]
 		if r == nil {
@@ -296,8 +346,8 @@ func (b *book) foldRows(rows []*proto.Session) []shownRow {
 		state := activity(s)
 		if h.View == nil && h.Children != nil {
 			var mine *sideRollup
-			if h.Children.Sides > 0 {
-				mine = sides[sessionKey(s.MachineID, s.SessionID)]
+			if h.Children.Sides > 0 && sides != nil {
+				mine = sides[agentKey{s.MachineID, s.SessionID}]
 			}
 			state = b.foldedStateWith(s, mine)
 		}

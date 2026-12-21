@@ -21,24 +21,28 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-// kept is a conversation's last tray and its entries as JSON, to tell a new tray from a repeat, and whether it was
-// empty. A conversation stays kept for the run, so its rev only goes up.
+// kept is a conversation's last tray and whether it was empty. A conversation stays kept for the run, so its rev only
+// goes up.
 type kept struct {
-	tray    assistantwire.ConversationTray
-	entries []byte
-	empty   bool
+	tray  assistantwire.ConversationTray
+	empty bool
 }
 
 // Teller keeps this run's trays. The zero Teller is ready: it draws its epoch at its first round.
 type Teller struct {
-	mu       sync.Mutex
-	epoch    assistantwire.ConversationTrayEpoch
-	known    bool // a round has sorted the trays since the manager started
-	gen      uint64
-	todos    []assistantwire.TrayTodo
-	plans    map[string]assistantwire.TrayPlan
-	analysis *tray.Analysis
-	trays    map[wireids.ConversationID]*kept
+	mu            sync.Mutex
+	epoch         assistantwire.ConversationTrayEpoch
+	known         bool // a round has sorted the trays since the manager started
+	gen           uint64
+	todos         []assistantwire.TrayTodo
+	plans         map[string]assistantwire.TrayPlan
+	analysis      *tray.Analysis
+	stamp         *tray.RoundStamp
+	stampBuf      []byte
+	liveConvReady bool
+	liveConvAt    time.Time
+	liveConvTodos []*assistantwire.TrayTodo
+	trays         map[wireids.ConversationID]*kept
 
 	// rowSums are each of todos' list row's SHA-256, in order, and planSums each of plans' JSON's: a new list decodes
 	// only the rows and plans whose bytes changed (#34657), and a list whose rows are all the same keeps its analysis.
@@ -62,6 +66,8 @@ func (t *Teller) Round(gen uint64, rows func() []byte, plans func([]string) []by
 	if rows == nil {
 		return nil
 	}
+	// Cached conversation membership must follow wall time on rollback, never the monotonic reading used by Before/Sub.
+	in.Now = in.Now.Round(0)
 	if t.trays == nil {
 		t.epoch, t.trays = assistantwire.ConversationTrayEpoch(rand.Text()), map[wireids.ConversationID]*kept{}
 	}
@@ -75,24 +81,36 @@ func (t *Teller) Round(gen uint64, rows func() []byte, plans func([]string) []by
 		}
 		t.gen = gen
 		t.plans = t.loadPlans(in.Now, plans)
+		t.stamp = nil
+		t.liveConvReady = false
+		t.liveConvTodos = nil
 	} else if !t.planUntil.IsZero() && in.Now.After(t.planUntil) {
 		t.livePlans(in.Now) // age out the decoded plans and their encodings without another store read
+		t.stamp = nil
 	}
 	t.known = true
 	in.SideFold, in.Todos, in.Plans = true, t.todos, t.plans
 	if !t.analysis.ValidAt(in.Now) {
 		t.analysis = tray.Analyze(t.todos, in.Now)
+		t.stamp = nil
 	}
+	if t.stamp.ValidAt(in.Now) {
+		var matched bool
+		matched, t.stampBuf = t.stamp.Matches(t.stampBuf, in, sessions, zone)
+		if matched {
+			return nil
+		}
+	}
+	if !t.liveConvReady {
+		t.buildLiveConvTodos(in.Now)
+	}
+	round := tray.NewRound(sessions, in.Interactions, in.Now, in.SideFold, t.analysis)
 	var out []assistantwire.ConversationTrayEvent
 	for _, c := range t.conversations(in.Main, in.Now) {
 		in.Conversation = c
-		entries := tray.SortWithAnalysis(in, sessions, zone, t.analysis)
-		b, err := json.Marshal(entries)
-		if err != nil {
-			continue
-		}
+		entries := round.Sort(in, zone)
 		k := t.trays[c]
-		if k != nil && string(k.entries) == string(b) {
+		if k != nil && entriesEqual(k.tray.Entries, entries) {
 			continue
 		}
 		if k == nil {
@@ -100,9 +118,10 @@ func (t *Teller) Round(gen uint64, rows func() []byte, plans func([]string) []by
 			t.trays[c] = k
 		}
 		k.tray = assistantwire.ConversationTray{Epoch: t.epoch, Rev: k.tray.Rev + 1, AsOf: in.Now.UnixMilli(), Entries: entries}
-		k.entries, k.empty = b, emptyEntries(entries)
+		k.empty = emptyEntries(entries)
 		out = append(out, assistantwire.ConversationTrayEvent{Type: assistantwire.ConversationTrayChanged, Conversation: c, Tray: k.tray})
 	}
+	t.stamp, t.stampBuf = round.Stamp(t.stampBuf, in, sessions, zone)
 	return out
 }
 
@@ -141,6 +160,23 @@ func live(doneAt, now time.Time) bool {
 	return doneAt.IsZero() || now.Sub(doneAt) <= liveFor
 }
 
+// buildLiveConvTodos records the subset of t.todos that may still contribute a conversation at or after now.
+func (t *Teller) buildLiveConvTodos(now time.Time) {
+	t.liveConvTodos = t.liveConvTodos[:0]
+	for i := range t.todos {
+		td := &t.todos[i]
+		if !td.DoneAt.IsZero() && now.Sub(td.DoneAt) > liveFor {
+			continue
+		}
+		if td.Origin == "" && (td.Supervision == nil || td.Supervision.Supervisor == "") {
+			continue
+		}
+		t.liveConvTodos = append(t.liveConvTodos, td)
+	}
+	t.liveConvAt = now
+	t.liveConvReady = true
+}
+
 // conversations are the ones whose trays the round sorts, in a stable order: the main conversation, every
 // conversation an open or lately closed to-do came from or is supervised by, and every one whose last tray had rows
 // (its tasks may have gone).
@@ -152,14 +188,26 @@ func (t *Teller) conversations(main wireids.ConversationID, now time.Time) []wir
 		}
 	}
 	add(main)
-	for i := range t.todos {
-		td := &t.todos[i]
-		if !live(td.DoneAt, now) {
-			continue
+	if t.liveConvReady && !now.Before(t.liveConvAt) {
+		for _, td := range t.liveConvTodos {
+			if !td.DoneAt.IsZero() && now.Sub(td.DoneAt) > liveFor {
+				continue
+			}
+			add(wireids.ConversationID(td.Origin))
+			if s := td.Supervision; s != nil {
+				add(wireids.ConversationID(s.Supervisor))
+			}
 		}
-		add(wireids.ConversationID(td.Origin))
-		if s := td.Supervision; s != nil {
-			add(wireids.ConversationID(s.Supervisor))
+	} else {
+		for i := range t.todos {
+			td := &t.todos[i]
+			if !td.DoneAt.IsZero() && now.Sub(td.DoneAt) > liveFor {
+				continue
+			}
+			add(wireids.ConversationID(td.Origin))
+			if s := td.Supervision; s != nil {
+				add(wireids.ConversationID(s.Supervisor))
+			}
 		}
 	}
 	for c, k := range t.trays {
@@ -173,6 +221,28 @@ func (t *Teller) conversations(main wireids.ConversationID, now time.Time) []wir
 	}
 	slices.Sort(out)
 	return out
+}
+
+// entriesEqual reports whether two sorted tray entries serialize to the same wire JSON.
+func entriesEqual(a, b assistantwire.ConversationTrayEntries) bool {
+	return entryEqual(a.Running, b.Running) &&
+		entryEqual(a.Verify, b.Verify) &&
+		entryEqual(a.Parked, b.Parked) &&
+		entryEqual(a.Review, b.Review) &&
+		entryEqual(a.Finished, b.Finished)
+}
+
+func entryEqual(a, b *assistantwire.ConversationTrayEntry) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.N == b.N &&
+		a.More == b.More &&
+		slices.Equal(a.Rows, b.Rows) &&
+		slices.Equal(a.Shelved, b.Shelved)
 }
 
 // emptyEntries says no entry lists a row or draws a number.

@@ -35,8 +35,11 @@ func (h *Hub) admitClient(w http.ResponseWriter, r *http.Request, who principal)
 		if h.recoveryRequest(r) {
 			return r
 		}
-		writeErr(w, http.StatusServiceUnavailable, i18n.Err("hub-selfupdate.err_quiesced"))
+		writeErr(w, http.StatusServiceUnavailable, i18n.Err("hub-selfupdate.err_restarting"))
 		return nil
+	}
+	if r.URL.Path != "/api/v1/ws" { // the app's events show what the hub has at once; its requests need the manager
+		h.slot.AwaitManager(r.Context()) // a slot that just started: its built-in manager is not on the bus yet
 	}
 	code, err := client.incompatibility(proto.MinAppBuild, proto.MinClientProtocol)
 	if err == nil || h.recoveryRequest(r) || h.scopedDeviceRoute(r) == assistantwire.ScopeA2A {

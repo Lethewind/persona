@@ -141,7 +141,7 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 		}
 		// Free-text pass words ("ok"/"好的"/thumbs-up) do not inspect a button's
 		// outbound preview; fail closed and never mint a composite one-shot grant.
-		if result, err := s.acceptTry(withoutCompositeOneShot(ctx), id, ids[card]); errors.Is(err, errAcceptStore) {
+		if result, err := s.acceptTry(ownerPassContext(s, withoutCompositeOneShot(ctx), id, ids[card], ""), id, ids[card]); errors.Is(err, errAcceptStore) {
 			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "http-status.unavailable"))
 		} else if errors.Is(err, errAcceptDeliveryHost) || errors.Is(err, errAcceptDeliveryQuery) {
 			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.Localize(err, l))

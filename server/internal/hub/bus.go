@@ -719,6 +719,7 @@ func (h *Hub) busAccept(ctx context.Context, c *busConn, p busPresence) error {
 	h.busSeen(ctx, c.ident.ID, p.where())
 	h.busRosterChanged(ctx, c)
 	if c.ident.ID == assistantwire.AssistantID {
+		h.slot.ManagerArrived()
 		go h.assistantConnected()
 	} else {
 		h.managerReconnected(c.ident.ID) // its tools are asked for again (manager_state.go)

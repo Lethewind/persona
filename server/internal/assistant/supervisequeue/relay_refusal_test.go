@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -57,6 +58,13 @@ func TestRelayFailureClassification(t *testing.T) {
 		{"the manager's pick is gone", errors.New("the picked model is gone"), FailureGone},
 		{"not_found", coded("not_found"), FailureGone},
 
+		{"input identity conflict", coded("message_identity_reused"), FailureRefused},
+		{"dismissed input", coded("input_dismissed"), FailureRefused},
+		{"store conflict", db.ErrMessageIdentityReused, FailureRefused},
+		{"wrapped store conflict", fmt.Errorf("receipt: %w", db.ErrMessageIdentityReused), FailureRefused},
+		{"legacy receipt", errors.New("message identity reused for different input"), FailureRefused},
+		{"legacy manager", &rpc.Error{Code: "internal", Message: "receipt: message identity reused for different input"}, FailureRefused},
+		{"ambiguous delivery", errors.Join(db.ErrMessageIdentityReused, rpc.ErrDropped), FailureInDoubt},
 		{"the manager's own refusal", errors.New("the model pick cannot be read"), FailureLocal},
 		{"the manager's own localized refusal", i18n.Err("external-adapter.scope_required"), FailureLocal},
 

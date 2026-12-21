@@ -307,7 +307,7 @@ only the prompt and the answer travel.
     top-level `--gemini_dir` for `agy -p`, `--gemini-dir` for `agy acp`; shell launchers get it on their command line
     and pass it on, and the login shell, a wrapper's `$HOME` paths and the macOS keychain sign-in resolve as usual. Whether
     an agy takes the flag is asked once per binary (path, mtime, size) or per shell launcher for an hour with
-    `agy acp --help` (`server/internal/node/agygeminidir`; at most 10 seconds and a quarter of the request's remaining
+    `agy acp --help` (`server/internal/agentexec/agy/agygeminidir`; at most 10 seconds and a quarter of the request's remaining
     time, so a wrapper that hangs cannot use up the run's own time); an agy that does not list it, or refuses it at run time (`flags provided but not defined`, which
     also drops the cached answer), gets the folder as `HOME/.gemini` under a replaced `HOME` (and `USERPROFILE` on
     Windows) with a macOS `Library/Keychains` link, as before. The auto-updater stays off through

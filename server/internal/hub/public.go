@@ -407,6 +407,7 @@ func (h *Hub) serveHTTP(ctx context.Context) error {
 		srv.BaseContext = plain.BaseContext
 		srv.ConnContext = plain.ConnContext
 		servers = append(servers, srv)
+		h.slot.Serve(srv) // a release drains it first (restart.go beginStop)
 		go func() { errs <- srv.ServeTLS(h.public.listener, "", "") }()
 	}
 	ln := injected
@@ -422,6 +423,7 @@ func (h *Hub) serveHTTP(ctx context.Context) error {
 	}
 	ln = h.proxyListener(ln, func(p *proxyPolicy) bool { return p.http })
 	servers = append(servers, plain)
+	h.slot.Serve(plain)
 	listeners = append(listeners, ln)
 	go func() { errs <- plain.Serve(ln) }()
 	h.logf("personad hub %s listening on %s (%s)", h.version, h.cfg.Listen, h.cfg.PublicURL)
@@ -439,6 +441,7 @@ func (h *Hub) serveHTTP(ctx context.Context) error {
 		return nil
 	case err := <-errs:
 		if err == http.ErrServerClosed {
+			h.slot.AfterDrain(ctx) // a release closed the servers first (restart.go): the stop goes on in its own order
 			return nil
 		}
 		return err

@@ -186,14 +186,31 @@ func (b *book) waitingForMerge(t *todo, now int64) bool {
 // (docs/assistant/todo-status-sop.md, lib/todo-triage.ts triage). superseded: a failed start whose work finished in a
 // related to-do.
 func (b *book) triage(t *todo, now int64, loc *time.Location, superseded bool) placed {
-	last := b.lastActivity(t)
+	p, _ := b.triageDetail(t, now, loc, superseded)
+	return p
+}
+
+// triageDetail runs triage and also reports whether the result or finishedAt(t, p) depends on lastActivity(t)
+// (the only place Session.UpdatedAt is read).
+func (b *book) triageDetail(t *todo, now int64, loc *time.Location, superseded bool) (placed, bool) {
+	var last int64
+	var lastComputed bool
+	getLast := func() int64 {
+		if !lastComputed {
+			last = b.lastActivity(t)
+			lastComputed = true
+		}
+		return last
+	}
 	status := b.status(t)
 	review := reviewState(t)
 	seenAt := ms(t.SeenAt)
 	seen := func(at int64) bool { return seenAt > 0 && seenAt >= at }
 	fresh := func(at int64) bool { return now-at < justDone.Milliseconds() && !seen(at) }
 	ask := openAsk(t)
-	at := func(section, rule string) placed { return placed{section: section, rule: rule, last: last} }
+	at := func(section, rule string) (placed, bool) {
+		return placed{section: section, rule: rule, last: last}, lastComputed
+	}
 	done := !t.DoneAt.IsZero()
 	concern := t.Kind == "concern" && !done
 
@@ -203,8 +220,11 @@ func (b *book) triage(t *todo, now int64, loc *time.Location, superseded bool) p
 	if status == statusFailed {
 		switch {
 		case superseded:
+			if t.DoneAt.IsZero() {
+				getLast()
+			}
 			return at(sectionDone, ruleSuperseded)
-		case now-last < shelveAfter.Milliseconds():
+		case now-getLast() < shelveAfter.Milliseconds():
 			return at(sectionWaiting, ruleFailedStart)
 		case concern:
 			return at(sectionOther, ruleRest)
@@ -233,8 +253,11 @@ func (b *book) triage(t *todo, now int64, loc *time.Location, superseded bool) p
 	acceptanceRequired := review == reviewPending || (t.Supervision != nil && t.Supervision.Supervisor != "")
 	live := t.Delivery != nil && t.Delivery.State == "live"
 	settled := !concern && (acceptanceStands(t) || live)
-	if !settled && !(finished && (!seen(last) || acceptanceRequired) && review != reviewParked) && b.waitingForMerge(t, now) {
-		return at(sectionParked, rulePROpen)
+	if !settled && b.waitingForMerge(t, now) {
+		unseenFinished := finished && review != reviewParked && (acceptanceRequired || seenAt == 0 || !seen(getLast()))
+		if !unseenFinished {
+			return at(sectionParked, rulePROpen)
+		}
 	}
 	if status == statusWorking || status == statusWaiting {
 		return at(sectionWorking, ruleAgentRunning)
@@ -255,17 +278,23 @@ func (b *book) triage(t *todo, now int64, loc *time.Location, superseded bool) p
 		return at(sectionDone, ruleAccepted)
 	}
 	if !concern && live {
+		if ms(t.Delivery.At) == 0 {
+			getLast()
+		}
 		return at(sectionJustDone, ruleFinishedUnseen)
 	}
-	if finished && (!seen(last) || acceptanceRequired) {
+	if finished && (acceptanceRequired || !seen(getLast())) {
+		getLast()
 		return at(sectionJustDone, ruleFinishedUnseen)
 	}
-	if shelvable(t, now, loc) && now-last >= shelveAfter.Milliseconds() {
+	if shelvable(t, now, loc) && now-getLast() >= shelveAfter.Milliseconds() {
 		return at(sectionShelved, ruleStale)
 	}
 	if finished && !concern {
+		getLast()
 		return at(sectionCheck, ruleSeen)
 	}
+	getLast()
 	return at(sectionOther, ruleRest)
 }
 
@@ -470,10 +499,53 @@ func bestByRoot(todos []*todo, u unionFind, qualifies func(*todo) bool) map[wire
 	return best
 }
 
-// Analysis is the conversation-independent triage of one to-do list. It is immutable once built.
+// Analysis is the conversation-independent triage and structural index of one to-do list. It is immutable once built.
 type Analysis struct {
-	superseded  map[wireids.TodoID]bool
-	at, expires int64 // Unix milliseconds; 0 expires means no deadline
+	superseded     map[wireids.TodoID]bool
+	at, expires    int64 // Unix milliseconds; 0 expires means no deadline
+	base           *assistantwire.TrayTodo
+	count          int
+	ptrs           []*todo
+	byID           map[wireids.TodoID]*todo
+	candidates     []*todo                    // non-inert to-dos at/after at (open, failed start, undelivered report, or within 24h Finished window)
+	byConv         map[string][]*todo         // candidates indexed by Origin and Supervision.Supervisor in list order
+	activeSubtasks map[wireids.TodoID][]*todo // direct open non-cancelled non-od subtasks by PartOf
+	openChildren   map[wireids.TodoID][]*todo // direct non-closed children by trimmed PartOf
+	waitingSteps   []*todo                    // to-dos matching the list-wide part of visibleWaitingParent
+	manualIDs      map[string]bool            // to-do ids with Origin == ""
+	taskAgents     map[agentKey]bool          // unreleased Agents on open to-dos with Origin != ""
+}
+
+// matches reports whether this analysis's prebuilt indexes belong to todos.
+func (a *Analysis) matches(todos []assistantwire.TrayTodo) bool {
+	if a == nil || len(todos) != a.count {
+		return false
+	}
+	if len(todos) == 0 {
+		return true
+	}
+	return &todos[0] == a.base
+}
+
+// canPruneAt reports whether the candidate subset pruned at a.at is provably complete at now.
+func (a *Analysis) canPruneAt(now int64) bool {
+	return a.at == now || (a.at > 0 && now > a.at)
+}
+
+// inertClosedTodo reports whether a closed to-do with no duplicate ID is provably dropped by every tray entry
+// at now and all later timestamps.
+func inertClosedTodo(t *todo, now int64) bool {
+	if t.DoneAt.IsZero() || t.StartError != "" {
+		return false
+	}
+	if t.ResultReport != nil && t.ResultReport.State != "delivered" {
+		return false
+	}
+	if cancelled(t) || t.Origin == "" {
+		return true
+	}
+	done := ms(t.DoneAt)
+	return done <= 0 || (now > 0 && now-done >= justDone.Milliseconds())
 }
 
 // ValidAt reports whether the analysis still applies to the same unchanged list at now.
@@ -486,19 +558,83 @@ func (a *Analysis) ValidAt(now time.Time) bool {
 	return at == a.at || a.at > 0 && at > a.at && (a.expires == 0 || at < a.expires)
 }
 
-// Analyze works out the list-wide facts every conversation's tray shares.
+// Analyze works out the list-wide facts and indexes every conversation's tray shares.
 func Analyze(todos []assistantwire.TrayTodo, now time.Time) *Analysis {
-	a := &Analysis{at: ms(now)}
-	ptrs := make([]*todo, len(todos))
+	a := &Analysis{
+		at:             ms(now),
+		count:          len(todos),
+		ptrs:           make([]*todo, len(todos)),
+		byID:           make(map[wireids.TodoID]*todo, len(todos)),
+		byConv:         map[string][]*todo{},
+		activeSubtasks: map[wireids.TodoID][]*todo{},
+		openChildren:   map[wireids.TodoID][]*todo{},
+		manualIDs:      map[string]bool{},
+		taskAgents:     map[agentKey]bool{},
+	}
+	if len(todos) > 0 {
+		a.base = &todos[0]
+	}
+	var dup map[wireids.TodoID]bool
+	hasFailedStart := false
 	for i := range todos {
-		ptrs[i] = &todos[i]
+		t := &todos[i]
+		a.ptrs[i] = t
+		if _, exists := a.byID[t.ID]; exists {
+			if dup == nil {
+				dup = map[wireids.TodoID]bool{}
+			}
+			dup[t.ID] = true
+		}
+		a.byID[t.ID] = t // the last of an id, as the web's Map keeps it
 		// SomedayUntil is the only time-dependent input to supersession. A deadline may affect the result
 		// at its exact millisecond, even if no to-do update arrives.
-		if until := ms(todos[i].SomedayUntil); until > 0 && until > a.at && (a.expires == 0 || until < a.expires) {
+		if until := ms(t.SomedayUntil); until > 0 && until > a.at && (a.expires == 0 || until < a.expires) {
 			a.expires = until
 		}
+		if !hasFailedStart && failedStartForSupersede(t) && !cancelledForSupersede(t) {
+			hasFailedStart = true
+		}
+		if t.Origin == "" {
+			a.manualIDs[string(t.ID)] = true
+		} else if t.DoneAt.IsZero() {
+			for _, ag := range t.Agents {
+				if ag.ReleasedAt.IsZero() {
+					a.taskAgents[agentKey{string(ag.MachineID), string(ag.SessionID)}] = true
+				}
+			}
+		}
+		if t.PartOf != "" {
+			if t.PartOf != t.ID && t.DoneAt.IsZero() && !cancelled(t) && !strings.HasPrefix(string(t.ID), "todo_od_") {
+				a.activeSubtasks[t.PartOf] = append(a.activeSubtasks[t.PartOf], t)
+			}
+			if parent := wireids.TodoID(strings.TrimSpace(string(t.PartOf))); parent != "" && !closed(t) {
+				a.openChildren[parent] = append(a.openChildren[parent], t)
+			}
+		}
 	}
-	a.superseded = supersededFailedStarts(ptrs, a.at)
+	openOf := openByView(a.byID)
+	for _, t := range a.ptrs {
+		if id := t.PartOf; id != "" && id != t.ID && t.View != nil && t.View.Section == assistantwire.TodoListSectionNeedsYou &&
+			!strings.HasPrefix(string(t.ID), "todo_od_") {
+			if parent := a.byID[id]; parent != nil && parent.View != nil && parent.View.Steps != nil {
+				if needs, _ := hubNeedsYou(parent, openOf); needs {
+					a.waitingSteps = append(a.waitingSteps, t)
+				}
+			}
+		}
+		if (dup != nil && dup[t.ID]) || !inertClosedTodo(t, a.at) {
+			a.candidates = append(a.candidates, t)
+			if t.Origin != "" {
+				a.byConv[t.Origin] = append(a.byConv[t.Origin], t)
+			}
+			if t.Supervision != nil && t.Supervision.Supervisor != "" && t.Supervision.Supervisor != t.Origin {
+				a.byConv[t.Supervision.Supervisor] = append(a.byConv[t.Supervision.Supervisor], t)
+			}
+		}
+	}
+	if hasFailedStart {
+		a.superseded = supersededFailedStarts(a.ptrs, a.at)
+	}
 	return a
 }
 

@@ -18,6 +18,7 @@ import type { Route } from "../router";
 import { hookFetch, type RequestHook } from "./fetch-hook";
 import { frameStats, keyStats, LONG_FRAME_MS, longFrameAttrs, MAX_FRAMES, type LongFrameEntry } from "./frames";
 import { pageCounts, probeLayout, ruleCounts, sheetCount, type RuleCounts } from "./layout-probe";
+import { BISECT_RUNS, bisectAttributes, bisectOrder, bisectSheets, browserBrand, pageSheets } from "./sheet-bisect";
 import { startLink, type LinkDeps } from "./link";
 import { actionOf, chatOf, controlOf, inComposer, OP_BY_REQUEST, pageType, regionOf, REQUEST_OP, testidOp, typingTarget } from "./names";
 import { SpanSender, type SendReply, type WebSpan } from "./sender";
@@ -140,6 +141,8 @@ export interface RumDeps {
   /** Whether the Sentry SDK runs (lib/sentry/sentry-start.ts): it then traces the page loads, navigations and requests
    *  itself, so no page view or request span is sent here and no `traceparent` added; operations and long frames are. */
   sdk?(): boolean;
+  /** A span the Sentry SDK sends as it is (epoch milliseconds), while it runs; for sheet-bisect.ts, a temporary diagnostic. */
+  sdkSpan?(name: string, attrs: Record<string, string | number>, start: number, end: number): void;
   base?: string;
   /** The page's own build (names.ts entryBuild), on every span; none for a development build. */
   build?: string;
@@ -750,6 +753,30 @@ export function startRum(deps: RumDeps): () => void {
       duration: ms(end - at),
       attrs: { page: v.page, ...measured, ...rules, ...counts, counts_us: Math.round((end - counted) * 1000), inbox: inboxSeen ? 1 : 0, since_route_s: Math.round((at - routeAt) / 1000), age_s: Math.round(at / 1000) },
     });
+    // Temporary diagnostic (sheet-bisect.ts): once the sheets have changed, a run at the next idle moment, at most
+    // BISECT_RUNS a page session, sent through the Sentry SDK while it runs.
+    const sheets = sheetCount(doc);
+    if (sheets !== bisectAt && bisectRuns < BISECT_RUNS && !bisectWaiting && idleSoon && deps.sdkSpan && deps.sdk?.()) {
+      bisectAt = sheets;
+      bisectWaiting = true;
+      idleSoon(bisect);
+    }
+  };
+  const bisectSeen = new WeakSet<object>();
+  let bisectAt = -1, bisectRuns = 0, bisectWaiting = false;
+  const idleSoon = deps.idle === undefined
+    ? (typeof requestIdleCallback === "function" ? (fn: () => void) => requestIdleCallback(() => fn(), { timeout: 10_000 }) : null)
+    : deps.idle;
+  const bisect = () => {
+    bisectWaiting = false;
+    if (stopped || !deps.sdkSpan || !deps.sdk?.() || doc.visibilityState === "hidden" || open.some((o) => o.name)) return;
+    const order = bisectOrder(pageSheets(doc), bisectSeen, origin);
+    if (!order.length) return;
+    bisectRuns++;
+    const at = now();
+    const run = bisectSheets(doc, now, order, bisectSeen, origin);
+    const brand = browserBrand(globalThis.navigator as Parameters<typeof browserBrand>[0]);
+    deps.sdkSpan("layout.sheets", bisectAttributes(run, brand, { run: bisectRuns, elements: doc.getElementsByTagName("*").length }), epoch(at), epoch(now()));
   };
   if (idle) {
     let probeTimer: unknown = null;

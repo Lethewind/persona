@@ -97,6 +97,7 @@
   "err_development_backup_retain": "スナップショットの保持数は1〜{max}にしてください。",
   "err_development_backup_recovery": "現在のスナップショットフォルダーは、変更する前に復旧が必要です：{error}",
   "err_quiesced": "Persona サーバーはバックアップのために書き込みを停止しています。少し待ってからもう一度お試しください。",
+  "err_restarting": "Persona サーバーを再起動しています。少し待ってからもう一度お試しください。",
   "err_quiesce_timeout": "バックアップのために内蔵アシスタントを時間内に停止できませんでした。",
   "err_development_docker": "Docker内の Persona サーバーでは開発版の更新を使えません。新しいイメージで更新してください。",
   "upgrade_bridge": "現在のバージョンからは直接更新できません。リリースノートに記載の中間バージョンに更新してから、最新版に更新してください。",

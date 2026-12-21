@@ -121,10 +121,9 @@ func TestRoutedScheduledPermissionAfterTurnReclassification(t *testing.T) {
 	}
 }
 
-// TestRoutedScheduledPermissionToMainAllows locks the report's normal topology:
-// no leader is configured, the main conversation conv1 is the sole supervisor,
-// and a schedule-bound routine's patrol turn keeps its unattended provenance.
-// Main's Allow is the assistant reviewer's decision and reaches the agent.
+// TestRoutedScheduledPermissionToMainAllows locks the report's normal topology: no leader is configured, the main
+// conversation conv1 is the sole supervisor, and a schedule-bound routine's patrol turn keeps its unattended
+// provenance. Main's Allow is the assistant reviewer's decision and reaches the agent.
 func TestRoutedScheduledPermissionToMainAllows(t *testing.T) {
 	e := newRouteEnv(t, nil, false)
 	listOnServer(e, "routine-run", proto.StatusWorking)
@@ -158,12 +157,10 @@ func TestRoutedScheduledPermissionToMainAllows(t *testing.T) {
 	}
 }
 
-// TestTaskLadderRoutedRoutineCardAnswerable covers the other route builder: a
-// schedule-origin routine conversation linked to a supervised to-do reaches its
-// leader through askLadder while the live turn reads as owner input, so the
-// activeInternalCard admission is false at answer time. The durable ladder route
-// still names the leader; the call must reach the routed decision checks instead
-// of the assistant-conversation rejection. Allow stays blocked by the current
+// TestTaskLadderRoutedRoutineCardAnswerable covers the other route builder: a schedule-origin routine conversation
+// linked to a supervised to-do reaches its leader through askLadder while the live turn reads as owner input, so the
+// activeInternalCard admission is false at answer time. The durable ladder route still names the leader; the call must
+// reach the routed decision checks instead of the assistant-conversation rejection. Allow stays blocked by the current
 // unattended proof; Deny resolves as the reviewer's decision.
 func TestTaskLadderRoutedRoutineCardAnswerable(t *testing.T) {
 	e, ix := unattendedPermissionEnv(t, OriginTask)
@@ -502,13 +499,13 @@ func unansweredCard(t *testing.T, s *Service, id string, done <-chan proto.Resol
 }
 
 // TestRoutedApprovalOfUnlistedSourceAnswersFromCard is the reported dead end: a desktop runtime started a headless
-// child that the Agent list does not show, and the child's permission went to its task's reviewer, the main
-// conversation. The answer looked the child up in the Agent list ("no agent ..."), so the reviewer it was handed to
-// could neither allow nor deny it. The card now names its source: a call naming it as the tool names an agent (the
-// computer's id or name, the session id or its 8-character prefix) answers it. A call naming anything else (another
-// computer whose name is the card's machine id too), a caller it was not handed to and a private, Just me, hidden-folder
-// (or folderless while folders hide) or expired source keep their refusal, exactly the lookup's, so it does not tell
-// that a hidden session exists. A conversation this manager started is the user's whatever its folder (#20844).
+// child that the Agent list does not show, and its permission went to its task's reviewer, the main conversation. The
+// answer looked the child up in the Agent list ("no agent ..."), so that reviewer could neither allow nor deny it. A
+// call naming the card's source as the tool names an agent (computer id or name, session id or 8-character prefix)
+// now answers it. Naming anything else (a computer whose name is the card's machine id), a caller it was not handed
+// to and a private, Just me, unattended, hidden-folder (or folderless while folders hide) or expired source keep their
+// refusal, exactly the lookup's, so it does not tell that a hidden session exists; an unattended Allow still needs the
+// routine's current input. A conversation this manager started is the user's whatever its folder (#20844).
 func TestRoutedApprovalOfUnlistedSourceAnswersFromCard(t *testing.T) {
 	dirs := newMemAgentDirs()
 	e := newRouteEnvWithAgentDirs(t, nil, false, dirs)
@@ -563,8 +560,12 @@ func TestRoutedApprovalOfUnlistedSourceAnswersFromCard(t *testing.T) {
 	e.s.invalidateDevicesList()
 	e.s.justMeSent("mac", "unlisted-justme-01")
 	e.s.justMeStarted("mac", "unlisted-justme-01", true, false)
+	sc := e.s.schedule().LoadSchedule(t.Context()) // a routine's run on a computer no list shows, which this manager did not start
+	run := schedule.Task{ID: "task_unlisted", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true, RunMachineID: "mac", RunSessionID: "unlisted-routine-01"}
+	func() { sc.Mu.Lock(); defer sc.Mu.Unlock(); sc.Tasks = append(sc.Tasks, run) }()
 	for what, edit := range map[string]func(*proto.Interaction){"hidden": func(ix *proto.Interaction) { ix.Cwd = "/code/hidden" },
-		"no folder": func(ix *proto.Interaction) { ix.Cwd = "" }, "private": func(ix *proto.Interaction) { ix.Private = true },
+		"private": func(ix *proto.Interaction) { ix.Private = true }, "unattended": func(ix *proto.Interaction) { ix.SessionID = "unlisted-routine-01" },
+		"no folder": func(ix *proto.Interaction) { ix.Cwd = "" }, "unattended plan": func(ix *proto.Interaction) { ix.SessionID, ix.Kind = "unlisted-routine-01", proto.IxPlan },
 		"just me": func(ix *proto.Interaction) { ix.SessionID = "unlisted-justme-01" }, "expired": func(ix *proto.Interaction) { ix.ExpiresAt = ix.CreatedAt },
 		"other computer": func(ix *proto.Interaction) { ix.MachineID = "mac-old" }, "assistant": func(ix *proto.Interaction) { ix.MachineID, ix.Cwd = "server", assistantHome },
 		"started": func(ix *proto.Interaction) { ix.MachineID, ix.SessionID = "server", "started-custom-0001" }, "started, no folder": func(ix *proto.Interaction) {
@@ -575,9 +576,6 @@ func TestRoutedApprovalOfUnlistedSourceAnswersFromCard(t *testing.T) {
 		edit(&ix)
 		p := &pending{ix: ix, done: make(chan proto.Resolution, 1), route: &askRoute{ladder: []string{"conv1"}}}
 		putPending(e.s, p)
-		if _, held := e.s.routedTo(ix.ID, "conv1", true); !held {
-			t.Fatalf("setup: the %s card is not routed to conv1", what)
-		}
 		machine := map[bool]string{true: "other-box", false: ix.MachineID}[what == "other computer"] // the computer named mac-old
 		_, _, want := e.s.findAgent(t.Context(), machine, ix.SessionID)
 		switch {
@@ -585,10 +583,12 @@ func TestRoutedApprovalOfUnlistedSourceAnswersFromCard(t *testing.T) {
 			want = errors.New("interaction " + ix.ID + " expired")
 		case what == "assistant" || strings.HasPrefix(what, "started"):
 			want = errors.New("that interaction belongs to an assistant conversation; only the user answers it")
+		case what == "unattended": // its Allow is checked again against the routine's current turn
+			want = errors.New("cannot approve this interaction without its current unattended input")
 		case what == "just me" && e.s.rec == nil:
 			want = nil // this build has no recording module, so no Just me turn
 		}
-		if err := answer("conv1", machine, ix.SessionID, ix, false); want != nil && (err == nil || err.Error() != want.Error()) {
+		if err := answer("conv1", machine, ix.SessionID, ix, what == "unattended"); want != nil && (err == nil || err.Error() != want.Error()) {
 			t.Errorf("the %s card's answer error = %v, want %v", what, err, want)
 		} else if want != nil {
 			unansweredCard(t, e.s, ix.ID, p.done)

@@ -317,13 +317,19 @@ func (h *Manager) revokeTranscriptionBridge(id string) {
 	}
 }
 
+// bridgeRevoker is the per-run grant revocation both the transcription and
+// audio bridges implement.
+type bridgeRevoker interface {
+	revokeExtension(extID string)
+}
+
 // bridgeRunObserver revokes the run's grant when its process ends (crash, idle
 // stop or restart). Explicit stop/disable is covered by the manager's reconcile
 // path calling revokeTranscriptionBridge directly. It implements host.Observer
 // explicitly so a nil next observer can never be promoted to a nil-method call.
 type bridgeRunObserver struct {
 	next   host.Observer
-	bridge *transcriptionBridge
+	bridge bridgeRevoker
 	id     string
 }
 
@@ -350,15 +356,14 @@ func (o *bridgeRunObserver) Log(source, line string) {
 
 // resolveTarget returns the owner's chosen ref and its pinned install. The
 // injected resolver is the production seam to the assistant, which supplies the
-// installation identity the owner's choice is stored against. The default asks
-// the assistant over the bus; that wire choice carries the ref but not the
-// stored pin, so for a non-empty ref it resolves the current installation
-// identity from the same registry storage the assistant pins against
-// (assistant.transcriptionRefOf -> Manager.TranscriptionInstall). It must never
-// hand back the empty pin for an external ref: checkInstall treats an empty pin
-// as the unpinned choice and would accept any reinstall. A ref that no longer
-// names an installed transcription contribution fails closed. The empty ref is
-// the built-in/device-default choice and stays unpinned.
+// installation identity the owner's choice is stored against. When it is absent
+// the bus wire choice carries only the ref, never the persisted pin; resolving
+// that pin from the live registry would self-stamp the current installation
+// identity and let an uninstall/reinstall of the same id inherit the owner's
+// choice without re-selection, violating install isolation (extmgr AGENTS.md).
+// A non-empty external ref therefore fails closed and must arrive through the
+// authoritative injected target. The empty ref is the built-in/device-default
+// choice and stays unpinned.
 func (b *transcriptionBridge) resolveTarget(ctx context.Context) (ref, pinnedInstall string, err error) {
 	if b.h.opts.TranscriptionBridgeTarget != nil {
 		return b.h.opts.TranscriptionBridgeTarget(ctx)
@@ -367,15 +372,10 @@ func (b *transcriptionBridge) resolveTarget(ctx context.Context) (ref, pinnedIns
 	if !ok {
 		return "", "", ErrBridgeTargetUnavailable
 	}
-	ref = choice.Extension
-	if ref == "" {
+	if choice.Extension == "" {
 		return "", "", nil
 	}
-	pinnedInstall = b.h.TranscriptionInstall(ref)
-	if pinnedInstall == "" {
-		return ref, "", fmt.Errorf("%w: %q is not an installed transcription contribution", ErrBridgeTargetUnavailable, ref)
-	}
-	return ref, pinnedInstall, nil
+	return "", "", fmt.Errorf("%w: external transcription extension %q must be resolved with its persisted installation pin via the authoritative target", ErrBridgeTargetUnavailable, choice.Extension)
 }
 
 // checkInstall enforces the pinned installation identity. An empty pin means

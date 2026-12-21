@@ -348,6 +348,13 @@ func formatFoldEnvelopeKeys(keys []string) string {
 	return string(raw)
 }
 
+// foldEnvelopeNameAliases and foldEnvelopeArgsAliases are the keys models send for the envelope's name and arguments:
+// Antigravity's own call_mcp_tool spelling (#35463) and the snake-case and short forms seen after it (#36517).
+var (
+	foldEnvelopeNameAliases = []string{"Name", "ToolName", "tool_name", "tool"}
+	foldEnvelopeArgsAliases = []string{"Arguments", "args"}
+)
+
 func normalizeFoldCallEnvelope(rawArgs json.RawMessage) (json.RawMessage, string) {
 	trimmed := bytes.TrimSpace(rawArgs)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
@@ -357,14 +364,14 @@ func normalizeFoldCallEnvelope(rawArgs json.RawMessage) (json.RawMessage, string
 	if err := json.Unmarshal(trimmed, &top); err != nil {
 		return rawArgs, ""
 	}
-	_, hasCapName := top["Name"]
-	_, hasToolName := top["ToolName"]
-	_, hasCapArgs := top["Arguments"]
-	if !hasCapName && !hasToolName && !hasCapArgs {
+	if !slices.ContainsFunc(append(slices.Clone(foldEnvelopeNameAliases), foldEnvelopeArgsAliases...), func(k string) bool {
+		_, ok := top[k]
+		return ok
+	}) {
 		return rawArgs, ""
 	}
 	canonRaw, hasCanonName := top["name"]
-	for _, alias := range []string{"Name", "ToolName"} {
+	for _, alias := range foldEnvelopeNameAliases {
 		aliasRaw, ok := top[alias]
 		if !ok {
 			continue
@@ -378,19 +385,23 @@ func normalizeFoldCallEnvelope(rawArgs json.RawMessage) (json.RawMessage, string
 		}
 		delete(top, alias)
 	}
-	if capArgsRaw, ok := top["Arguments"]; ok {
+	for _, alias := range foldEnvelopeArgsAliases {
+		capArgsRaw, ok := top[alias]
+		if v := bytes.TrimSpace(capArgsRaw); !ok || alias == "args" && (len(v) == 0 || v[0] != '{' && v[0] != '"') {
+			continue // a non-object args is a flattened tool parameter, refused as an extra key below
+		}
 		unwrapped, errMsg := unwrapFoldEnvelopeArguments(capArgsRaw)
 		if errMsg != "" {
-			return nil, errMsg
+			return nil, alias + strings.TrimPrefix(errMsg, "Arguments")
 		}
 		if lowerArgsRaw, hasLower := top["arguments"]; hasLower {
 			if !foldEnvelopeJSONEqual(lowerArgsRaw, unwrapped) {
-				return nil, `conflicting top-level arguments keys (Arguments vs arguments)`
+				return nil, `conflicting top-level arguments keys (` + alias + ` vs arguments)`
 			}
 		} else {
 			top["arguments"] = unwrapped
 		}
-		delete(top, "Arguments")
+		delete(top, alias)
 	}
 	norm, err := json.Marshal(top)
 	if err != nil {
@@ -433,6 +444,50 @@ func foldEnvelopeJSONEqual(a, b json.RawMessage) bool {
 	return errA == nil && errB == nil && bytes.Equal(ca, cb)
 }
 
+// advertisedSchema is the input schema the snapshot advertises for the direct tool name, nil when it lists none.
+func advertisedSchema(tools []map[string]any, name string) []byte {
+	for _, tool := range tools {
+		if tool["name"] != name {
+			continue
+		}
+		if raw, err := json.Marshal(tool["inputSchema"]); err == nil && string(raw) != "null" {
+			return raw
+		}
+		return nil
+	}
+	return nil
+}
+
+// foldGuessTool is the one folded tool whose parameters a nameless envelope's top-level keys are: every key is one of
+// its properties and every required property is there (#36517). "" when the session has no folding snapshot, or when
+// no tool or more than one fits.
+func foldGuessTool(ctx context.Context, keys []string) string {
+	snap, err := foldSnapshot(ctx)
+	if err != nil || snap.Fold == nil || len(keys) == 0 {
+		return ""
+	}
+	guess := ""
+	for _, e := range snap.Fold.entries {
+		var schema struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+			Required   []string                   `json:"required"`
+		}
+		if json.Unmarshal(e.Schema(), &schema) != nil || len(schema.Properties) == 0 {
+			continue
+		}
+		fits := !slices.ContainsFunc(keys, func(k string) bool { _, ok := schema.Properties[k]; return !ok }) &&
+			!slices.ContainsFunc(schema.Required, func(k string) bool { return !slices.Contains(keys, k) })
+		if !fits || e.Name() == guess {
+			continue
+		}
+		if guess != "" {
+			return ""
+		}
+		guess = e.Name()
+	}
+	return guess
+}
+
 func foldCallRoute(ctx context.Context, metaName string, rawArgs json.RawMessage) foldRoute {
 	// Syntactic validation first, before any node round trip: the meta envelope is {name, arguments}.
 	var normErr string
@@ -457,6 +512,10 @@ func foldCallRoute(ctx context.Context, metaName string, rawArgs json.RawMessage
 		msg := metaName + ": name is required"
 		if len(extraKeys) > 0 {
 			msg += " (received unexpected top-level keys " + formatFoldEnvelopeKeys(extraKeys) + ` instead of "name")`
+		}
+		if guess := foldGuessTool(ctx, extraKeys); guess != "" {
+			quotedName, _ := json.Marshal(guess)
+			msg += "; these keys are " + guess + `'s parameters: send {"name": ` + string(quotedName) + `, "arguments": {...}} with them inside "arguments"`
 		}
 		msg += "; expected " + foldCallEnvelopeExample + ". Call persona_tools_search first if unsure of the exact tool name."
 		return foldRoute{matched: true, rpcErr: &rpcError{Code: -32602, Message: msg}}
@@ -498,10 +557,14 @@ func foldCallRoute(ctx context.Context, metaName string, rawArgs json.RawMessage
 		return foldRoute{matched: true, answer: toolResult(proto.TextResult(
 			inner+" is a discovery or dispatch meta-tool and cannot be invoked through persona_tool_call; call it directly.", true))}
 	}
-	// ⑤ Direct core tools must be called by their own names (preserves the client's per-name rules and cards).
-	if st.core[inner] {
+	// ⑤ Direct core tools must be called by their own names (preserves the client's per-name rules and cards), except
+	// the supervising supplement's, which come and go with the conversation's open tasks (toolfold.FoldCallableCore).
+	if st.core[inner] && !toolfold.FoldCallableCore(inner) {
 		return foldRoute{matched: true, answer: toolResult(proto.TextResult(
 			inner+" is a core tool advertised directly in tools/list; call "+inner+" directly instead of through persona_tool_call.", true))}
+	} else if st.core[inner] {
+		return foldRoute{matched: true, inner: inner, args: innerArgs, schema: advertisedSchema(snap.Tools, inner), via: assistantwire.MCPCallViaFold,
+			compactSurface: snap.SOTA != nil}
 	}
 	// ③ The inner name must be in this session's permitted folded set.
 	entry, ok := st.byName[inner]

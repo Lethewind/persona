@@ -763,7 +763,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 					s.reportSupervisionUnconfirmed(ctx, machine, id)
 				}
 			}
-			var permBackoff time.Duration
+			var backoff time.Duration
 			if err != nil && !keep {
 				failure = relayFailureOf(err)
 				msg.InterruptAttempted = msg.InterruptAttempted || supervisequeue.IsSteerTimeout(err) // persist for dequeue retry (#33624 R2-Q6)
@@ -771,24 +771,19 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 					refused = true
 					stays, then = s.relayRefused(machine, id, msg, err)
 				} else if failure != relayFailedInDoubt && failure != relayFailedGone {
-					if permCode, perm := relayPermanentRPCError(err); perm {
-						msgID := relayMsgID(id, msg)
-						b.mu.Lock()
-						if b.permanentFails == nil {
-							b.permanentFails = map[string]int{}
-						}
-						b.permanentFails[msgID]++
-						fails := b.permanentFails[msgID]
-						b.mu.Unlock()
-						if fails >= relayPermanentMaxRetries {
-							s.logf("relay to %s: permanent RPC error (%s) persisted after %d attempts (%v); stopping delivery", short(id), permCode, fails, err)
-							failure = relayFailedRefused
-							refused = true
-							stays, then = s.relayRefused(machine, id, msg, &rpc.Error{Code: permCode, Message: err.Error()})
-						} else if relayRetryGap > 0 {
-							permBackoff = relayRetryGap << (fails - 1)
-							retry = max(retry, permBackoff)
-						}
+					permCode, perm := relayPermanentRPCError(err)
+					msgID := relayMsgID(id, msg)
+					b.mu.Lock()
+					delay, fails := supervisequeue.RelayRetryDelay(&b.permanentFails, msgID, failure, perm, relayRetryGap, b.msgBackoff[id][msgID])
+					b.mu.Unlock()
+					if perm && fails >= relayPermanentMaxRetries {
+						s.logf("relay to %s: permanent RPC error (%s) persisted after %d attempts (%v); stopping delivery", short(id), permCode, fails, err)
+						failure = relayFailedRefused
+						refused = true
+						stays, then = s.relayRefused(machine, id, msg, &rpc.Error{Code: permCode, Message: err.Error()})
+					} else {
+						backoff = delay
+						retry = max(retry, delay)
 					}
 				}
 			}
@@ -889,8 +884,10 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 						retry, offlineLog, offlineHandled = max(retry, d), line, true
 					}
 				}
-				if permBackoff > 0 {
-					b.recordMsgBackoffLocked(id, msg, permBackoff)
+				if backoff > 0 {
+					b.recordMsgBackoffLocked(id, msg, backoff)
+				} else {
+					supervisequeue.DeleteNested(b.msgBackoff, id, relayMsgID(id, msg))
 				}
 				if placeholder {
 					if b.placeholderWait == nil {

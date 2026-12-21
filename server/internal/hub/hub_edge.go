@@ -227,7 +227,7 @@ func RunRegisteredSlot(ctx context.Context, b update.Build, slotName string, sta
 func runSlot(ctx context.Context, b update.Build, slot *hubedge.Slot) error {
 	defer slot.Close()
 	slot.Hello(b.Version, b.Number)
-	logger := slotLogger(slot)
+	logger := slot.Logger()
 	// An update that keeps failing goes back before anything else can fail, the config included (selfupdate.go).
 	fail := func(err error) error {
 		slot.Failed(err.Error())
@@ -277,13 +277,4 @@ func runSlot(ctx context.Context, b update.Build, slot *hubedge.Slot) error {
 		return fail(err)
 	}
 	return nil
-}
-
-// slotLogger prefixes a slot's lines with its name: two slots write to the same journal while they hand over.
-func slotLogger(slot *hubedge.Slot) *log.Logger {
-	prefix := ""
-	if slot != nil {
-		prefix = "[slot " + slot.Name + "] "
-	}
-	return log.New(os.Stderr, prefix, log.LstdFlags)
 }

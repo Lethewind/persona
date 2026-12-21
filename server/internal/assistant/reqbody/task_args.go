@@ -83,3 +83,66 @@ func FormatTaskArgsError(prefix string, err error, params string) error {
 	}
 	return fmt.Errorf("%s: %w\nparams: %s", prefix, err, params)
 }
+
+// taskListFilterKeys are the keys the model sends in place of task_list's filter (#36517).
+var taskListFilterKeys = []string{"status", "state", "phase"}
+
+// taskListFilterValues maps the status words sent under those keys onto the filter's values.
+var taskListFilterValues = map[string]string{
+	"open": "active", "in_progress": "active", "running": "active", "pending": "active", "todo": "active",
+	"done": "closed", "completed": "closed", "complete": "closed", "finished": "closed", "cancelled": "closed",
+	"waiting": "needs_you", "needs_user": "needs_you", "any": "all",
+}
+
+// DecodeTaskListArgs is DecodeTaskArgs for task_list: a status, state or phase key becomes filter, its common
+// status words mapped onto the filter's values (open → active, done → closed, waiting → needs_you); a filter
+// given as well must agree. filter's own values stay strict.
+func DecodeTaskListArgs(args json.RawMessage, input any, params string) error {
+	norm, err := foldTaskListFilter(args)
+	if err != nil {
+		return FormatTaskArgsError("arguments", err, params)
+	}
+	return DecodeTaskArgs(norm, input, params)
+}
+
+func foldTaskListFilter(args json.RawMessage) (json.RawMessage, error) {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(args, &top) != nil {
+		return args, nil
+	}
+	folded := false
+	for _, key := range taskListFilterKeys {
+		raw, ok := top[key]
+		if !ok {
+			continue
+		}
+		var word string
+		if json.Unmarshal(raw, &word) != nil {
+			continue // not a string: the strict decoder reports the unknown field
+		}
+		word = strings.ToLower(strings.TrimSpace(word))
+		if v, ok := taskListFilterValues[word]; ok {
+			word = v
+		}
+		value, _ := json.Marshal(word)
+		if prev, ok := top["filter"]; ok && !bytes.Equal(prev, value) {
+			return nil, fmt.Errorf("%q and filter disagree; send filter alone: active, needs_you, closed or all", key)
+		}
+		top["filter"] = value
+		delete(top, key)
+		folded = true
+	}
+	if !folded {
+		return args, nil
+	}
+	return json.Marshal(top)
+}
+
+// TaskListPageError is task_list's refusal for a page it cannot read: code first, and for a filter outside the four
+// values, the four values.
+func TaskListPageError(code string, err error) error {
+	if code == "invalid_task_filter" {
+		return fmt.Errorf("%s: %w: filter takes active, needs_you, closed or all", code, err)
+	}
+	return fmt.Errorf("%s: %w", code, err)
+}

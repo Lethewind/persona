@@ -10,7 +10,7 @@ import { entryBuild } from "./names";
 import { RUM_FEATURE, startRum, type RumDeps } from "./rum";
 import type { SendReply } from "./sender";
 
-export function startPageRum(reports: Pick<RumDeps, "pathPattern" | "crumb" | "errorContext" | "sdk">): () => void {
+export function startPageRum(reports: Pick<RumDeps, "pathPattern" | "crumb" | "errorContext" | "sdk" | "sdkSpan">): () => void {
   return startRum({
     ...reports,
     send: (spans, keepalive) => api<SendReply>("/telemetry/web", { method: "POST", json: { spans }, keepalive }),

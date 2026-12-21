@@ -28,7 +28,7 @@ func (s *Service) toolKernelTask(ctx context.Context, machine, self, name string
 	case "task_list":
 		return s.toolTaskList(ctx, args)
 	case "task_get":
-		return s.toolTaskGet(ctx, self, args)
+		return taskview.TaskGet(args, func(one json.RawMessage) (string, error) { return s.toolTaskGet(ctx, self, one) }) // ids (#36519)
 	case "task_create":
 		return s.toolTaskCreate(ctx, machine, self, args)
 	case "task_update":
@@ -57,7 +57,7 @@ func (s *Service) toolTaskList(ctx context.Context, args json.RawMessage) (strin
 		Limit  *int                          `json:"limit"`
 		Cursor *assistantwire.TaskPageCursor `json:"cursor"`
 	}
-	if err := reqbody.DecodeTaskArgs(args, &in, "filter, query, limit, cursor"); err != nil {
+	if err := reqbody.DecodeTaskListArgs(args, &in, "filter, query, limit, cursor"); err != nil {
 		return "", err
 	}
 	filter := in.Filter
@@ -76,7 +76,7 @@ func (s *Service) toolTaskList(ctx context.Context, args json.RawMessage) (strin
 	}
 	page, err := assistantwire.ReadTaskPage(q)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", assistantwire.TaskPageErrorCode(err), err)
+		return "", reqbody.TaskListPageError(assistantwire.TaskPageErrorCode(err), err)
 	}
 
 	cfg, _ := s.settingsLastGood(ctx)

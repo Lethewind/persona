@@ -93,6 +93,8 @@ func (s *Service) relayRefused(machine, to string, msg relayMsg, err error) (sta
 			s.markRelayTaskResultOutcome(ctx, msg, outcome)
 			push(ctx)
 		}
+	case msg.Tool == askAnswerTool && supervisequeue.TerminalInputRefusal(err, code) && s.settings(ctx).Main == to:
+		return false, push
 	case msg.Tool == askAnswerTool && strings.HasPrefix(msg.From, approvalResultFrom):
 		// It waits for the conversation the approval came from: it has no fallback (deliverApprovalResults). A
 		if supervisionRefusalCode(code) {

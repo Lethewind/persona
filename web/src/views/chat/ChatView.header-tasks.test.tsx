@@ -406,19 +406,19 @@ describe("Review changes in the header", () => {
   });
 });
 
-it("draws Loading earlier messages out of the flow, over the chat's top padding", async () => {
+it("stacks Loading earlier messages in the chat's top overlays", async () => {
   media.phone = true;
   upsertSession(agent);
   Object.assign(transcript, { hasMore: true, loadingEarlier: true });
   act(() => root.render(<ChatView mid="mac" sid="s1" inPage />));
   await flush();
-  const status = [...host.querySelectorAll('[data-chat-scroll] [role="status"]')].find((s) => s.textContent?.includes(t("chat-chatview.loading_earlier")))!;
+  const status = [...host.querySelectorAll('[data-chat-top-overlays] [role="status"]')].find((s) => s.textContent?.includes(t("chat-chatview.loading_earlier")))!;
   expect(status).toBeDefined();
   const row = status.parentElement!;
   expect(row.hasAttribute("data-loading-earlier")).toBe(true);
-  expect(row.className.split(" ")).toEqual(expect.arrayContaining(["absolute", "pointer-events-none", "top-1"]));
-  // nothing positioned between it and the scroller, its containing block, which scrolls it with the chat
-  expect(row.parentElement!.hasAttribute("data-chat-content")).toBe(true);
-  expect(row.parentElement!.className.split(" ")).not.toContain("relative");
-  expect(row.parentElement!.parentElement!.matches("[data-chat-scroll].relative")).toBe(true);
+  expect(row.className.split(" ")).toContain("pointer-events-none");
+  expect(row.className).not.toMatch(/\b(?:absolute|top-\d+)\b/);
+  expect(row.parentElement!.hasAttribute("data-chat-top-overlays")).toBe(true);
+  // The shared overlay stack floats above the view instead of scrolling with transcript content.
+  expect(row.closest("[data-chat-scroll]")).toBeNull();
 });

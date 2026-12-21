@@ -406,9 +406,10 @@ func (h larkHost) AcceptAction(ctx context.Context, a *botcard.CardAction) (stri
 			ask.Chosen = "" // the recommended one: taken as OK takes it
 		}
 	} else if at := a.Str("asked_at"); at != "" { // a button of a briefing card: it accepts the round it was asked in (briefing.go)
-		result, err = s.acceptReviewRound(withOwnerDecisionAnswer(withoutCompositeOneShot(ctx)), id, at)
+		passCtx := ownerPassContext(s, withOwnerDecisionAnswer(withoutCompositeOneShot(ctx)), id, "", at)
+		result, err = s.acceptReviewRound(passCtx, id, at)
 	} else {
-		result, err = s.acceptTry(answerCtx, id, card)
+		result, err = s.acceptTry(ownerPassContext(s, answerCtx, id, card, ""), id, card)
 	}
 	if errors.Is(err, errAcceptStore) { // the asks could not be read or saved: not accepted, the button works again
 		return "error", i18n.T(l, "http-status.unavailable")

@@ -2,6 +2,7 @@ package reqbody
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -127,5 +128,35 @@ func TestDecodeTaskArgsWithAliasAndParamsHint(t *testing.T) {
 	err = DecodeTaskArgsWithAlias(json.RawMessage(`{"todo_id":"todo_1","bogus":true}`), &unknown, "id", "todo_id", "id*, view")
 	if err == nil || !strings.Contains(err.Error(), `unknown field "bogus"`) || !strings.Contains(err.Error(), "\nparams: id*, view") {
 		t.Fatalf("unknown field error = %v, want unknown field and params hint", err)
+	}
+}
+
+func TestDecodeTaskListArgsFoldsStatusIntoFilter(t *testing.T) {
+	type listIn struct {
+		Filter string `json:"filter"`
+		Query  string `json:"query"`
+	}
+	for args, want := range map[string]string{
+		`{"status": "open"}`:                       "active",
+		`{"state": "done", "query": "x"}`:          "closed",
+		`{"phase": "waiting"}`:                     "needs_you",
+		`{"status": "closed", "filter": "closed"}`: "closed",
+		`{"filter": "all"}`:                        "all",
+		`{"status": "mystery"}`:                    "mystery", // left for the page reader to refuse with the four values
+	} {
+		var in listIn
+		if err := DecodeTaskListArgs(json.RawMessage(args), &in, "filter, query"); err != nil || in.Filter != want {
+			t.Errorf("%s: filter %q err %v, want %q", args, in.Filter, err, want)
+		}
+	}
+	var in listIn
+	if err := DecodeTaskListArgs(json.RawMessage(`{"status": "done", "filter": "active"}`), &in, "filter, query"); err == nil || !strings.Contains(err.Error(), "disagree") {
+		t.Fatalf("disagreeing keys: %v", err)
+	}
+	if err := DecodeTaskListArgs(json.RawMessage(`{"filter": "active", "owner": "me"}`), &in, "filter, query"); err == nil || !strings.Contains(err.Error(), "params: filter, query") {
+		t.Fatalf("unknown field: %v", err)
+	}
+	if err := TaskListPageError("invalid_task_filter", errors.New("Bad Request")); !strings.Contains(err.Error(), "active, needs_you, closed or all") || !strings.HasPrefix(err.Error(), "invalid_task_filter: ") {
+		t.Fatalf("filter refusal: %v", err)
 	}
 }

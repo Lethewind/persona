@@ -1404,6 +1404,70 @@ func TestFoldCallNormalizesPascalCaseWrapperKeys(t *testing.T) {
 	})
 }
 
+// A supervision tool that is direct because its conversation now supervises an open task still dispatches through
+// persona_tool_call: a client that listed tools before keeps its older list (#36518). Other core tools stay refused.
+func TestFoldCallStillDispatchesTheSupervisingSupplement(t *testing.T) {
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	tools := append(foldMainLikeTools(), foldNodeTool{Name: "agent_read", Description: "Read an Agent.", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)})
+	body := foldReplyBody(t, "r", true, tools)
+	rec := installFoldRecorder(t, body, []byte(`{"content":[{"type":"text","text":"read"}]}`))
+	res, rerr := handle(context.Background(), "test", foldCallRequest(t, foldCallTool, map[string]any{"name": "agent_read", "arguments": map[string]any{}}))
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if text, isError := foldResultText(t, res); isError || text != "read" {
+		t.Fatalf("agent_read through the fold: isError=%v text=%q", isError, text)
+	}
+	if calls := rec.callRequests(); len(calls) != 1 || calls[0]["name"] != "agent_read" {
+		t.Fatalf("forwarded %+v", calls)
+	}
+}
+
+// The snake-case and short envelope keys models send after #35463 normalize too, and a nameless envelope whose keys are
+// exactly one folded tool's parameters is refused with that tool's name (#36517).
+func TestFoldCallNormalizesShortWrapperKeysAndNamesAFlattenedTool(t *testing.T) {
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	tools := foldMainLikeTools()
+	tools = append(tools,
+		foldNodeTool{Name: "todo_create", Description: "Create.", InputSchema: json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"}}}`), DeferLoading: true},
+		foldNodeTool{Name: "flat_probe", Description: "Probe.", InputSchema: json.RawMessage(`{"type":"object","required":["zz_flat_key"],"properties":{"zz_flat_key":{"type":"string"},"zz_flat_opt":{"type":"string"}}}`), DeferLoading: true})
+	body := foldReplyBody(t, "r", true, tools)
+	for _, args := range []map[string]any{
+		{"tool_name": "todo_create", "arguments": map[string]any{"title": "ok"}},
+		{"name": "todo_create", "args": map[string]any{"title": "ok"}},
+		{"tool": "todo_create", "args": `{"title":"ok"}`},
+	} {
+		rec := installFoldRecorder(t, body, []byte(`{"content":[{"type":"text","text":"created"}]}`))
+		res, rerr := handle(context.Background(), "test", foldCallRequest(t, foldCallTool, args))
+		if rerr != nil {
+			t.Fatalf("%v: unexpected rpc error: %+v", args, rerr)
+		}
+		if text, isError := foldResultText(t, res); isError || text != "created" {
+			t.Fatalf("%v: isError=%v text=%q", args, isError, text)
+		}
+		if calls := rec.callRequests(); len(calls) != 1 || calls[0]["name"] != "todo_create" {
+			t.Fatalf("%v: forwarded %+v", args, calls)
+		}
+	}
+	for _, tc := range []struct {
+		args          map[string]any
+		want, notWant string
+	}{
+		{map[string]any{"zz_flat_key": "x", "zz_flat_opt": "y"}, `flat_probe's parameters: send {"name": "flat_probe"`, ""},
+		{map[string]any{"zz_flat_opt": "y"}, "name is required", "flat_probe's parameters"}, // its required key is missing
+		{map[string]any{"name": "todo_create", "args": []any{"x"}}, `unexpected top-level keys ["args"]`, ""},
+	} {
+		rec := installFoldRecorder(t, body, nil)
+		_, rerr := handle(context.Background(), "test", foldCallRequest(t, foldCallTool, tc.args))
+		if rerr == nil || rerr.Code != -32602 || !strings.Contains(rerr.Message, tc.want) || tc.notWant != "" && strings.Contains(rerr.Message, tc.notWant) {
+			t.Fatalf("%v: rerr = %+v, want %q", tc.args, rerr, tc.want)
+		}
+		if len(rec.callRequests()) != 0 {
+			t.Fatalf("%v: a refused envelope reached the node", tc.args)
+		}
+	}
+}
+
 // --- Matrix 9 (quantitative): Main catalog fixture replay. ---
 
 // TestFoldingMainFixtureByteReduction replays a Main-session catalog through the server tools/list path with a

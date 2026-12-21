@@ -786,8 +786,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			} else if err := s.resumeAllowed(ctx, self, am, c, resume, a.Task, review); err != nil {
 				return "", err
 			}
-		} else if strings.TrimSpace(a.ResumeTodoID) != "" {
-			return "", errors.New("todo_id on agent_send is for a stopped agent: this one is running, send it without todo_id")
+		} else if cur, _ := s.todoOfSession(ctx, am.ID, c.SessionID); strings.TrimSpace(a.ResumeTodoID) != "" && cur.ID != strings.TrimSpace(a.ResumeTodoID) { // its own to-do: send (#36517)
+			return "", errors.New("todo_id on agent_send is for a stopped agent: this one is running, not on that to-do; send it without todo_id")
 		}
 		atts, err := cleanAttachments(a.Attachments)
 		if err == nil {
@@ -1222,7 +1222,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 	case "agent_transfer":
 		return s.toolAgentTransfer(ctx, self, args) // agent_route.go: the App's Move to path
 	case "agent_archive", "agent_unarchive":
-		return s.toolAgentArchive(ctx, machine, self, args, name == "agent_archive") // agent_archive_tools.go
+		return reqbody.EachOf(args, "session_id", "session_ids", 50, func(one json.RawMessage) (string, error) {
+			return s.toolAgentArchive(ctx, machine, self, one, name == "agent_archive")
+		}) // agent_archive_tools.go; session_ids (#36519)
 	case "agent_autoname":
 		return s.agentNaming().ToolAutoname(ctx, machine, self, args) // agentnaming/agent_naming_tool.go
 	case "agent_autoname_receipt":

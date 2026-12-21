@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -23,34 +24,36 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-func hookSocketPath(t *testing.T, n *Node) string {
+func hookSocketPath(t *testing.T, n *Node) (string, func()) {
 	t.Helper()
 	ln, err := net.Listen("unix", filepath.Join(shortTempDir(t), "s"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
+	mustErr(t, err)
 	ctx := t.Context()
-	go func() {
+	// Count the accept loop too, so it cannot start a handler after Wait returns.
+	var wg sync.WaitGroup
+	wg.Go(func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go n.serveSock(ctx, c)
+			wg.Go(func() { n.serveSock(ctx, c) })
 		}
-	}()
-	return ln.Addr().String()
+	})
+	stop := sync.OnceFunc(func() {
+		_ = ln.Close()
+		wg.Wait()
+	})
+	t.Cleanup(stop)
+	return ln.Addr().String(), stop
 }
 
 func hookSock(t *testing.T, n *Node) func(req map[string]any) map[string]any {
-	path := hookSocketPath(t, n)
+	path, _ := hookSocketPath(t, n)
 	return func(req map[string]any) map[string]any {
 		t.Helper()
 		line, err := nodeclient.DialAt(t.Context(), path, req)
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		var out map[string]any
 		if err := json.Unmarshal(line, &out); err != nil {
 			t.Fatalf("%s: %v", line, err)
@@ -62,7 +65,8 @@ func hookSock(t *testing.T, n *Node) func(req map[string]any) map[string]any {
 func TestCompactDiscussionSocketOwnership(t *testing.T) {
 	n, sid := assistantNode(t), reportSession
 	n.dir = t.TempDir()
-	events, path := hookHub(t, n), hookSocketPath(t, n)
+	events := hookHub(t, n)
+	path, stop := hookSocketPath(t, n)
 	proc, _ := reapTestProc(sid, 0)
 	proc.cmd.Process = &os.Process{Pid: os.Getpid()}
 	n.processes.Register(sid, "", proc)
@@ -81,7 +85,11 @@ func TestCompactDiscussionSocketOwnership(t *testing.T) {
 	if text, _ := call("PreCompact", 0).(string); !strings.Contains(text, "Scope?") {
 		t.Fatal("verified socket lost evidence", text)
 	}
+	// Join the verified handler before swapping the peer lookup. Register the
+	// second listener after swap so cleanup joins its handlers before restoring it.
+	stop()
 	swap(t, &hookPeerPID, func(net.Conn) (int, error) { return 0, localrpc.ErrNoPeer })
+	path, _ = hookSocketPath(t, n)
 	n.receipts.Save(proto.Interaction{ID: "card", SessionID: sid, CanAttachReceipt: true}, proto.Resolution{AttachReceipt: true, AnsweredBy: proto.AnsweredByAssistant, ReceiptMessage: "receipt"}, sid, "key")
 	if call("PreCompact", os.Getpid()) != nil || call("SessionStart", os.Getpid()) != nil {
 		t.Fatal("unverified caller received recovery")
@@ -124,9 +132,7 @@ func TestMCPGateToolsOnTheHookSocketForARuntimesAssistant(t *testing.T) {
 		t.Skip("no peer process here")
 	}
 	// This test is the runtime's process and its MCP server's (TestMCPAssistantFromARuntime).
-	lineageWas := nodeLineage
-	t.Cleanup(func() { nodeLineage = lineageWas })
-	nodeLineage = func() []int { return nil }
+	swap(t, &nodeLineage, func() []int { return nil })
 	n, hub := runtimeNode(t)
 	calls := assistantHub(hub)
 	skills := filepath.Join(n.home, ".persona", "skills")
@@ -164,16 +170,12 @@ func TestMCPGateToolsOnTheHookSocketForARuntimesAssistant(t *testing.T) {
 	}
 	tools := func(extra map[string]any) map[string]any {
 		req := map[string]any{"kind": "mcp.tools", "assistant": true, "session_id": sid}
-		for k, v := range extra {
-			req[k] = v
-		}
+		maps.Copy(req, extra)
 		return ask(req)
 	}
 	call := func(extra map[string]any, args ...string) map[string]any {
 		req := map[string]any{"kind": "mcp.call", "name": gated, "args": map[string]any{"args": args}, "assistant": true, "session_id": sid}
-		for k, v := range extra {
-			req[k] = v
-		}
+		maps.Copy(req, extra)
 		return ask(req)
 	}
 
@@ -324,9 +326,7 @@ func newMCPGateProxyRig(t *testing.T, pathPrefix string, rules ...proto.LarkRule
 	}
 	t.Cleanup(func() { larkContextFromCLI = oldCtx })
 
-	lineageWas := nodeLineage
-	t.Cleanup(func() { nodeLineage = lineageWas })
-	nodeLineage = func() []int { return nil }
+	swap(t, &nodeLineage, func() []int { return nil })
 
 	api := newFakeAPI(t)
 	n, hub := runtimeNode(t)

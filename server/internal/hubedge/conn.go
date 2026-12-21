@@ -57,6 +57,8 @@ type Slot struct {
 	releaseCheck func() bool
 	switchMu     sync.Mutex
 	pending      *switchReceipt // owned until its reply, even if its caller leaves
+	drain        drain          // the HTTP servers a release closes first (handover.go)
+	arrival      arrival        // the built-in manager's first bus connection (handover.go)
 }
 
 // FromEnv is the slot this process is, or nil when the edge did not start it.

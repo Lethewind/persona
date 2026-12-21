@@ -1421,7 +1421,22 @@ func (c *Client) JSONRequest(ctx context.Context, req Request, out any) error {
 		}
 		obj, err := FirstObject(r.Text)
 		if err == nil {
-			return unmarshalReply([]byte(obj), out)
+			uerr := unmarshalReply([]byte(obj), out)
+			if uerr == nil {
+				return nil
+			}
+			var syntax *json.SyntaxError
+			if errors.As(uerr, &syntax) {
+				if alt, aerr := tolerantFirstObject(r.Text); aerr == nil && alt != obj && unmarshalReply([]byte(alt), out) == nil {
+					return nil
+				}
+			}
+			return uerr
+		}
+		if err == ErrUnterminated && !r.Truncated {
+			if alt, aerr := tolerantFirstObject(r.Text); aerr == nil && unmarshalReply([]byte(alt), out) == nil {
+				return nil
+			}
 		}
 		if !r.Truncated {
 			return err
@@ -1486,11 +1501,235 @@ func FirstObject(s string) (string, error) {
 	return "", ErrUnterminated
 }
 
+// tolerantFirstObject mirrors FirstObject using container-aware string boundary detection
+// when an unescaped interior quote inside a string field caused FirstObject to lose brace parity.
+func tolerantFirstObject(s string) (string, error) {
+	start := strings.IndexByte(s, '{')
+	if start < 0 {
+		return "", ErrNoObject
+	}
+	data := []byte(s)
+	var stack []jsonFrame
+	inStr, inKey, esc := false, false, false
+	for i := start; i < len(data); i++ {
+		ch := data[i]
+		if esc {
+			esc = false
+			continue
+		}
+		if inStr {
+			if ch == '\\' {
+				esc = true
+				continue
+			}
+			if ch == '"' && closesJSONString(data, i, inKey, stack) {
+				inStr = false
+				finishJSONString(&stack, inKey)
+				inKey = false
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			inStr = true
+			inKey = expectingObjectKey(stack)
+		case '{', '[':
+			stepJSONContainerOpen(&stack, ch)
+			if len(stack) == 0 {
+				return "", ErrUnterminated
+			}
+		case '}', ']':
+			stepJSONContainerClose(&stack)
+			if len(stack) == 0 {
+				return s[start : i+1], nil
+			}
+		case ':':
+			if n := len(stack); n > 0 && stack[n-1].kind == '{' {
+				stack[n-1].phase = jsonPhaseValue
+			}
+		case ',':
+			stepJSONComma(&stack)
+		case ' ', '\t', '\r', '\n':
+		default:
+			stepJSONScalar(&stack)
+		}
+	}
+	return "", ErrUnterminated
+}
+
+type jsonFrame struct {
+	kind  byte
+	phase uint8
+}
+
+const (
+	jsonPhaseKeyOrEnd uint8 = iota
+	jsonPhaseColon
+	jsonPhaseValue
+	jsonPhaseCommaOrEnd
+)
+
+func expectingObjectKey(stack []jsonFrame) bool {
+	n := len(stack)
+	return n > 0 && stack[n-1].kind == '{' && stack[n-1].phase == jsonPhaseKeyOrEnd
+}
+
+func finishJSONString(stack *[]jsonFrame, inKey bool) {
+	n := len(*stack)
+	if n == 0 {
+		return
+	}
+	if inKey && (*stack)[n-1].kind == '{' {
+		(*stack)[n-1].phase = jsonPhaseColon
+		return
+	}
+	(*stack)[n-1].phase = jsonPhaseCommaOrEnd
+}
+
+func stepJSONContainerOpen(stack *[]jsonFrame, kind byte) {
+	if n := len(*stack); n > 0 {
+		(*stack)[n-1].phase = jsonPhaseCommaOrEnd
+	}
+	phase := jsonPhaseValue
+	if kind == '{' {
+		phase = jsonPhaseKeyOrEnd
+	}
+	*stack = append(*stack, jsonFrame{kind: kind, phase: phase})
+}
+
+func stepJSONContainerClose(stack *[]jsonFrame) {
+	if len(*stack) == 0 {
+		return
+	}
+	*stack = (*stack)[:len(*stack)-1]
+	if n := len(*stack); n > 0 {
+		(*stack)[n-1].phase = jsonPhaseCommaOrEnd
+	}
+}
+
+func stepJSONComma(stack *[]jsonFrame) {
+	n := len(*stack)
+	if n == 0 {
+		return
+	}
+	if (*stack)[n-1].kind == '{' {
+		(*stack)[n-1].phase = jsonPhaseKeyOrEnd
+		return
+	}
+	(*stack)[n-1].phase = jsonPhaseValue
+}
+
+func stepJSONScalar(stack *[]jsonFrame) {
+	n := len(*stack)
+	if n > 0 && (*stack)[n-1].phase == jsonPhaseValue {
+		(*stack)[n-1].phase = jsonPhaseCommaOrEnd
+	}
+}
+
+func skipJSONSpace(data []byte, i int) int {
+	for i < len(data) {
+		switch data[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+// looksLikeObjectKeyAt reports whether data[k:] starts with `"key":` for a JSON object entry.
+func looksLikeObjectKeyAt(data []byte, k int) bool {
+	if k >= len(data) || data[k] != '"' {
+		return false
+	}
+	esc := false
+	for i := k + 1; i < len(data); i++ {
+		if esc {
+			esc = false
+			continue
+		}
+		switch data[i] {
+		case '\\':
+			esc = true
+		case '\n', '\r':
+			return false
+		case '"':
+			next := skipJSONSpace(data, i+1)
+			return next < len(data) && data[next] == ':'
+		}
+	}
+	return false
+}
+
+func looksLikeArrayValueOrClose(data []byte, k int) bool {
+	if k >= len(data) {
+		return false
+	}
+	switch ch := data[k]; ch {
+	case ']', '"', '{', '[', '-':
+		return true
+	case 't':
+		return bytes.HasPrefix(data[k:], []byte("true")) && isJSONTokenEnd(data, k+4)
+	case 'f':
+		return bytes.HasPrefix(data[k:], []byte("false")) && isJSONTokenEnd(data, k+5)
+	case 'n':
+		return bytes.HasPrefix(data[k:], []byte("null")) && isJSONTokenEnd(data, k+4)
+	default:
+		return ch >= '0' && ch <= '9'
+	}
+}
+
+func isJSONTokenEnd(data []byte, pos int) bool {
+	if pos >= len(data) {
+		return true
+	}
+	switch data[pos] {
+	case ' ', '\t', '\r', '\n', ',', ']':
+		return true
+	}
+	return false
+}
+
+func closesJSONString(data []byte, quoteAt int, inKey bool, stack []jsonFrame) bool {
+	j := skipJSONSpace(data, quoteAt+1)
+	if inKey {
+		return j < len(data) && data[j] == ':'
+	}
+	if len(stack) == 0 {
+		return j == len(data)
+	}
+	if j >= len(data) {
+		return false
+	}
+	switch stack[len(stack)-1].kind {
+	case '{':
+		if data[j] == '}' {
+			return true
+		}
+		if data[j] == ',' {
+			k := skipJSONSpace(data, j+1)
+			return k < len(data) && (data[k] == '}' || looksLikeObjectKeyAt(data, k))
+		}
+		return false
+	case '[':
+		if data[j] == ']' {
+			return true
+		}
+		if data[j] == ',' {
+			return looksLikeArrayValueOrClose(data, skipJSONSpace(data, j+1))
+		}
+		return false
+	}
+	return false
+}
+
 // unmarshalReply is json.Unmarshal for a model's object, whose strings may hold what JSON does not allow there: an
-// escape JSON lacks (#2151: \' as JavaScript and Python write a quote, a lone backslash as in a Windows path), or a
-// control character written as it is (#4872: the line breaks of a summary in paragraphs, a tab). Those are repaired
-// only when the object does not parse as it is, so valid JSON is never touched; when the repair does not help, the
-// first error stands, as it is the one that says what the model wrote.
+// escape JSON lacks (#2151: \' as JavaScript and Python write a quote, a lone backslash as in a Windows path), a
+// control character written as it is (#4872: the line breaks of a summary in paragraphs, a tab), or an unescaped
+// interior double quote inside a string. Those are repaired only when the object does not parse as it is, so valid
+// JSON is never touched; when the repair does not help, the first error stands, as it is the one that says what the
+// model wrote.
 func unmarshalReply(data []byte, out any) error {
 	err := json.Unmarshal(data, out)
 	var syntax *json.SyntaxError
@@ -1504,19 +1743,50 @@ func unmarshalReply(data []byte, out any) error {
 }
 
 // fixEscapes rewrites, inside strings, what JSON does not allow there: \' becomes a quote, any other unknown \x a
-// literal backslash followed by x, and a control character (U+0000–U+001F) written as it is its escape. The escapes
-// JSON has are kept as they are, and so is everything outside strings (line breaks and tabs are whitespace there).
+// literal backslash followed by x, a control character (U+0000–U+001F) written as it is its escape, and unescaped
+// interior double quotes become \". The escapes JSON has are kept as they are, and so is everything outside strings
+// (line breaks and tabs are whitespace there).
 func fixEscapes(data []byte) ([]byte, bool) {
 	var b bytes.Buffer
-	b.Grow(len(data) + 8)
-	changed, inStr := false, false
+	b.Grow(len(data) + 16)
+	var stack []jsonFrame
+	changed, inStr, inKey := false, false, false
 	for i := 0; i < len(data); i++ {
 		ch := data[i]
+		if !inStr {
+			switch ch {
+			case '"':
+				inStr = true
+				inKey = expectingObjectKey(stack)
+			case '{', '[':
+				stepJSONContainerOpen(&stack, ch)
+			case '}', ']':
+				stepJSONContainerClose(&stack)
+			case ':':
+				if n := len(stack); n > 0 && stack[n-1].kind == '{' {
+					stack[n-1].phase = jsonPhaseValue
+				}
+			case ',':
+				stepJSONComma(&stack)
+			case ' ', '\t', '\r', '\n':
+			default:
+				stepJSONScalar(&stack)
+			}
+			b.WriteByte(ch)
+			continue
+		}
 		switch {
-		case !inStr:
-			inStr = ch == '"'
 		case ch == '"':
-			inStr = false
+			if closesJSONString(data, i, inKey, stack) {
+				inStr = false
+				finishJSONString(&stack, inKey)
+				inKey = false
+				b.WriteByte(ch)
+			} else {
+				b.WriteString(`\"`)
+				changed = true
+			}
+			continue
 		case ch == '\\' && i+1 < len(data):
 			switch next := data[i+1]; next {
 			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':

@@ -8,6 +8,7 @@ import { ERROR_REPORTS_FEATURE, opCrumb, pathPattern, reportFreeze, scrubText, s
 import { startFreezeWatch } from "./freeze-watch";
 import { devModeSince, watchSockets } from "./dev-probe";
 import type { ErrorReport } from "./extension-wire";
+import type { SentryHandle } from "./sentry/sentry-start";
 import { uuid } from "./format";
 import { getState, subscribe } from "./store";
 
@@ -65,6 +66,7 @@ export function startDiagnostics() {
   // longer says it.
   let sdk: Promise<{ stop(): void } | null> | null = null;
   let sdkOn = false;
+  let sdkSpan: SentryHandle["span"] | null = null;
   const watchSdk = () => {
     const on = getState().features.includes("telemetry_sdk");
     if (on && !sdk) {
@@ -74,6 +76,7 @@ export function startDiagnostics() {
           if (h && sdk) {
             setSdkReporter(h);
             sdkOn = true;
+            sdkSpan = h.span;
           }
           return h;
         })
@@ -82,6 +85,7 @@ export function startDiagnostics() {
       const running = sdk;
       sdk = null;
       sdkOn = false;
+      sdkSpan = null;
       setSdkReporter(null);
       void running.then((h) => h?.stop());
     }
@@ -95,7 +99,7 @@ export function startDiagnostics() {
   const watchRum = () => {
     const on = getState().features.includes("telemetry_rum");
     if (on && !rum) {
-      rum = import("./rum/rum-start").then((m) => m.startPageRum({ pathPattern, crumb: opCrumb, errorContext: setErrorContext, sdk: () => sdkOn })).catch(() => null);
+      rum = import("./rum/rum-start").then((m) => m.startPageRum({ pathPattern, crumb: opCrumb, errorContext: setErrorContext, sdk: () => sdkOn, sdkSpan: (...a) => sdkSpan?.(...a) })).catch(() => null);
     } else if (!on && rum) {
       const running = rum;
       rum = null;
