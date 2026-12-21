@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext/history"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
 	"github.com/nwverse/persona/server/internal/assistant/task/links"
 	"github.com/nwverse/persona/server/internal/assistant/task/links/linksadapt"
@@ -1093,7 +1094,7 @@ func (s *Service) linkTaskFor(ctx context.Context, it *InboxItem, tasks []prompt
 		}
 	}
 	routing := s.inboxTodoForwardOn(ctx)
-	id, conf, _, err := s.judgeInboxAssociation(ctx, it, tasks, routing)
+	id, conf, _, err := s.judgeInboxAssociation(ctx, it, tasks, routing, "link_auto")
 	if err != nil {
 		if paused, _ := modelPaused(err); ctx.Err() == nil && !paused {
 			s.logf("inbox: link %s to a task: %v", it.ID, err)
@@ -1141,11 +1142,11 @@ func (s *Service) linkTaskFor(ctx context.Context, it *InboxItem, tasks []prompt
 
 // judgeInboxTask is the task the judge links item it to, among tasks (inbox_task_scope.go).
 func (s *Service) judgeInboxTask(ctx context.Context, it *InboxItem, tasks []prompts.InboxTask) (string, error) {
-	id, _, _, err := s.judgeInboxAssociation(ctx, it, tasks, false)
+	id, _, _, err := s.judgeInboxAssociation(ctx, it, tasks, false, "link_auto")
 	return id, err
 }
 
-func (s *Service) judgeInboxAssociation(ctx context.Context, it *InboxItem, tasks []prompts.InboxTask, routing bool) (string, string, bool, error) {
+func (s *Service) judgeInboxAssociation(ctx context.Context, it *InboxItem, tasks []prompts.InboxTask, routing bool, operation string) (string, string, bool, error) {
 	b := &s.inbox
 	b.mu.Lock()
 	if !inboxTaskLinkEligible(it) {
@@ -1180,16 +1181,18 @@ func (s *Service) judgeInboxAssociation(ctx context.Context, it *InboxItem, task
 		EventEvidence string `json:"event_evidence"`
 	}
 	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	err := s.inboxModelJSON(cctx, purposeJudge, system, input, 0, &out)
+	judgeCtx, j := s.models().BeginJudge(models.WithInboxTriageCall(cctx), operation, "first")
+	err := j.Model().JSON(judgeCtx, system, input, &out)
 	cancel()
 	if err != nil {
+		j.Finish(err, "unjudged", false)
 		return "", "", false, err
 	}
-	return inboxreconcile.MatchJudgedTask(tasks, func(t prompts.InboxTask) string { return t.ID },
+	id, conf, high, err := inboxreconcile.MatchJudgedTask(tasks, func(t prompts.InboxTask) string { return t.ID },
 		out.TaskID, out.Evidence, out.Confidence, foldSpace(out.EventEvidence), eventText, prs, routing, judgeEvidenceMin,
 		judgeEvidence,
 		func(taskID, prKey string) bool { return s.inboxTaskDeliversPR(ctx, taskID, prKey) },
-		func(taskID string) {
-			s.logf("inbox: %s: the judge named task %s without evidence from it (%q): not linked", it.ID, taskID, clip(oneLine(out.Evidence), 80))
-		})
+		func(string) { s.logf("inbox: judge evidence rejected") })
+	j.Finish(err, "judged", strings.TrimSpace(out.TaskID) != "" && (id == "" || routing && conf == "high" && !high))
+	return id, conf, high, err
 }

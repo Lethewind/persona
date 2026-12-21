@@ -269,6 +269,19 @@ only the prompt and the answer travel.
   prompt or the answer. A call that never ran (paused, nothing configured) is not logged. Extensions' `model.complete` calls are logged the same way, one
   line per request to the model. Each logged call is also added to the manager's `model_usage` table, one row per UTC
   day, purpose, route, provider and model (calls, failures, the four token sums); a write drops the days older than 60.
+  For `inbox.judge`, the manager also keeps `inbox_judge_hourly` for the current UTC day and seven
+  complete days, pruned on writes. Only `state = 'counted'` sums to daily calls and failures for
+  hours recorded since migration. Group by operation (`done_auto`, `done_manual`, `link_auto`,
+  `link_manual`, `dispatch_reuse`, `acceptance`, or `other`). Each concrete fallback attempt follows
+  the same counting rules. Excluded calls have their own state. The last effort encoded for HTTP or
+  sent to the launcher is observed at the manager. A node may ignore an optional lowering
+  (`low_optional`), and `default` leaves the effort to the provider.
+  Other states count outcomes separately. A successful call can still fail JSON decoding or
+  evidence checks. A negative match without a proposed candidate is a valid decision.
+  Immediate, deferred, truncated JSON and recovery retries do not count as final failures.
+  Automatic completion records `unjudged` only when saved on the turn, which can still recover later.
+  Each row holds only the hour, bounded categories (including elapsed time bands), and counters.
+  No prompt, answer, identifier or error text is stored in this breakdown.
   `GET /api/v1/model-config` gives each listed purpose its last 7 UTC days as `usage` (its own calls and those of the
   unlisted uses under it: Information processing's titles, translation and the rest), and the web's Settings › Models
   shows "Last 7 days: N calls · M tokens" under a purpose with calls (#10498), then the failure rate and count when any

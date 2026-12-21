@@ -227,25 +227,20 @@ func (s *Service) acceptLines(ctx context.Context, t Todo, machine, session, rep
 		add(sessionLink(web, machine, session, false))
 	}
 	a := acceptAsk{Changed: clip(oneLine(t.Title), 40), Link: todoLink(web, t.ID), How: i18n.T(l, "assistant-reports.accept_how_default")}
-	var out struct {
-		Changed string `json:"changed"`
-		Link    string `json:"link"`
-		How     string `json:"how"`
-	}
-	input := prompts.RenderAcceptanceInput(prompts.Acceptance{Title: t.Title, Prompt: clipMiddle(strings.TrimSpace(t.Notes), 800),
+	changed, link, how, err := s.models().JudgeAcceptance(ctx, prompts.Acceptance{Title: t.Title, Prompt: clipMiddle(strings.TrimSpace(t.Notes), 800),
 		Reply: clipMiddle(reply, 2000), Links: links})
-	if err := s.models().PurposeModel("inbox.judge").JSON(ctx, prompts.RenderAcceptance(), input, &out); err != nil {
+	if err != nil {
 		s.logf("task %s: acceptance lines: %v (plain ones)", t.ID, err)
 		return a
 	}
-	if c := clip(oneLine(out.Changed), 60); c != "" {
-		a.Changed = c
+	if changed != "" {
+		a.Changed = changed
 	}
-	if slices.Contains(links, strings.TrimSpace(out.Link)) {
-		a.Link = strings.TrimSpace(out.Link) // only one it was given: never a link it made up
+	if link != "" {
+		a.Link = link
 	}
-	if h := clip(oneLine(out.How), 120); h != "" {
-		a.How = h
+	if how != "" {
+		a.How = how
 	}
 	return a
 }

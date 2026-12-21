@@ -62,7 +62,7 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 			s.purposeHealth.releaseShared(shared)
 		})
 	}
-	return client.WithCallResult(func(reply ai.Reply, err error, shortBudget bool) {
+	report := func(reply ai.Reply, err error, shortBudget bool, sample db.JudgeSample) {
 		u := reply.Usage
 		var cliQuota *ModelQuotaError
 		var cliRateLimit *modelRateLimitError
@@ -76,6 +76,10 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 				s.terminalCooldown.ReleaseProbe(terminalKey, terminalToken)
 			}
 			s.purposeHealth.releaseShared(shared)
+			if purpose == judgePurpose {
+				sample.State = "excluded"
+				s.writeJudge(sample)
+			}
 			return
 		}
 		// Best-effort calls with a short timeout budget (< ai.MinNormalTimeoutBudget) have a
@@ -108,6 +112,10 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 			level, textfmt.LogIdent(purpose), textfmt.LogIdent(operation), route, textfmt.LogIdent(provider), textfmt.LogIdent(model), result, u != (ai.Usage{}),
 			u.InputTokens, u.OutputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens, modelUsageError(err))
 		if bestEffortTimeout && u == (ai.Usage{}) {
+			if purpose == judgePurpose {
+				sample.State = "excluded"
+				s.writeJudge(sample)
+			}
 			return
 		}
 		st := s.ModelUsageStore()
@@ -115,7 +123,7 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 			return
 		}
 		at := time.Now()
-		call := db.ModelCall{Purpose: purpose, Route: route, Provider: provider, Model: model,
+		call := db.ModelCall{Judge: sample, Purpose: purpose, Route: route, Provider: provider, Model: model,
 			Failed: err != nil && !bestEffortTimeout, InputTokens: int64(u.InputTokens), OutputTokens: int64(u.OutputTokens),
 			CacheReadInputTokens: int64(u.CacheReadInputTokens), CacheCreationInputTokens: int64(u.CacheCreationInputTokens)}
 		s.host.StartEventWrite(func() {
@@ -125,7 +133,11 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 				s.host.Logf("model_usage: count: %v", err)
 			}
 		})
-	})
+	}
+	if purpose == judgePurpose {
+		return judgeClient(client, operation, report)
+	}
+	return client.WithCallResult(func(reply ai.Reply, err error, short bool) { report(reply, err, short, db.JudgeSample{}) })
 }
 
 // recordTerminalOutcome feeds a finished call into the cross-purpose (provider, model) terminal cooldown. A

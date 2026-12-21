@@ -110,6 +110,13 @@ func (s *Component) modelRunOnce(ctx context.Context, c ai.Config, r ai.Request)
 		}).Normalized()
 	}
 	p.Effort, p.EffortOptional = s.modelRunEffort(ctx, c, r)
+	if judgment(ctx) != nil && r.OnEffort != nil {
+		if p.EffortOptional {
+			r.OnEffort("low_optional")
+		} else {
+			r.OnEffort(p.Effort)
+		}
+	}
 	_, p.Configured = s.ConfiguredLauncher(ctx, c.ViaMachine, c.RunLauncher)
 	d, _ := ctx.Deadline()
 	p.TimeoutMS = max(time.Until(d).Milliseconds(), 1)

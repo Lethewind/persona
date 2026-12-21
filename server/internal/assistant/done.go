@@ -320,7 +320,7 @@ func (s *Service) judgeTaskDone(ctx context.Context, t Todo) (taskDoneCheck, err
 		// Spot-checking on: the judge records each criterion as delivery evidence; it never accepts or closes the task.
 		in.Checks = len(in.Criteria) > 0 && s.reviewSamplePercent(ctx) < 100
 	}
-	c, err := judgeTaskDoneWith(ctx, s.models().PurposeModel("inbox.judge"), in)
+	c, err := judgeTaskDoneWith(ctx, s.models().DoneModel(ctx), in)
 	c.claimCurrent, c.claimEarlier = collectReplyClaims(replies)
 	return c, err
 }
@@ -500,7 +500,8 @@ func (s *Service) autoFinishTaskMode(t Todo, work time.Time, worked bool, immedi
 		s.tasks.turns.judging.Stopped() { // closed meanwhile: nothing is released (Close)
 		return
 	}
-	if e, ok := s.turnOf(ctx, t.ID); ok && e.Work.Equal(work) && e.deferredAction() != nil {
+	e, ok := s.turnOf(ctx, t.ID)
+	if ok && e.Work.Equal(work) && e.deferredAction() != nil {
 		s.resumeDeferredTaskAction(ctx, t, e)
 		return
 	}
@@ -512,13 +513,17 @@ func (s *Service) autoFinishTaskMode(t Todo, work time.Time, worked bool, immedi
 	if s.tasks.turns.judging.Stopped() { // closed meanwhile: no model is asked, and the next service judges the turn
 		return
 	}
-	c, err := s.judgeTaskDone(ctx, t)
+	judgeCtx, j := s.models().BeginJudge(ctx, "done_auto", models.DoneRound(e.JudgeFailures, recovery != nil))
+	c, err := s.judgeTaskDone(judgeCtx, t)
+	defer func() { j.CloseAuto(err, c.Verdict == verdictNeedsUser, c.Verdict == verdictUnsure) }()
 	if immediateRetry && err != nil && !ai.IsPaused(err) && !ai.IsNotConfigured(err) && ctx.Err() == nil && !s.tasks.turns.judging.Stopped() {
 		// One failed call (a model service hiccup, a reply that was no verdict) is asked once more before the task is
 		// left unjudged (#3111); no model at all is not asked again.
 		s.logf("task %s: done judge: %v (asked again)", t.ID, err)
 		if s.tasks.turns.judging.After(ctx, taskDoneRetryAfter) { // a stop ends the wait: not asked (drainInflight)
-			c, err = s.judgeTaskDone(ctx, t)
+			j.Finish(err, "retrying", false)
+			judgeCtx, j = s.models().BeginJudge(ctx, "done_auto", "immediate")
+			c, err = s.judgeTaskDone(judgeCtx, t)
 		}
 	}
 	if s.tasks.turns.judging.Stopped() { // stopped while judged: no failure is counted or deferred, the next service judges
@@ -547,15 +552,19 @@ func (s *Service) autoFinishTaskMode(t Todo, work time.Time, worked bool, immedi
 		}
 		if (err != nil && c.Verdict != verdictNeedsUser) || c.reasonKey == checkReasonNoReply || c.reasonKey == checkReasonAgyUnlinked {
 			s.deferFailedJudgmentProbe(stateCtx, t.ID, recovery.Judged)
+			j.Finish(err, "retrying", false)
 			return
 		}
 	} else if deferred, judgedErr := s.deferTaskDoneJudgment(stateCtx, t, work, err); deferred {
+		if !s.tasks.turns.judging.Stopped() {
+			j.Finish(err, "retrying", false)
+		}
 		return
 	} else {
 		err = judgedErr
 	}
 	if !s.tasks.turns.judging.Stopped() { // a service closed applies none: the next one judges the turn (Close)
-		s.applyTaskDone(stateCtx, t, work, worked, c, err)
+		s.applyTaskDone(j.Context(stateCtx), t, work, worked, c, err)
 	}
 }
 
@@ -768,7 +777,9 @@ func (s *Service) doneCheckRoute() {
 				return
 			}
 		}
-		c, err := s.judgeTaskDone(ctx, t)
+		judgeCtx, j := s.models().BeginJudge(ctx, "done_manual", "first")
+		c, err := s.judgeTaskDone(judgeCtx, t)
+		j.Done(err, c.Verdict == verdictNeedsUser, c.Verdict == verdictUnsure)
 		c.run = run
 		if err != nil && c.Verdict != verdictNeedsUser {
 			// An explicit owner action is deterministic and must still be applied; every other model error leaves the

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
@@ -749,6 +750,9 @@ func (s *Service) turnJudged(ctx context.Context, todo string, c taskDoneCheck, 
 		return j != nil && j.At.Equal(at) || doc.RoundsClosed[todo].Equal(at)
 	}) {
 		return time.Time{}, false
+	}
+	if skip == "" {
+		models.MarkJudgeSaved(ctx)
 	}
 	return closed, true
 }
