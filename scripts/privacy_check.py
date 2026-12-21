@@ -534,6 +534,33 @@ def only_in_camel_joins(text, w):
     return bool(hits) and all(CAMEL_JOIN.search(h) for h in hits)
 
 
+def is_test_or_doc_path(path):
+    """Return True for test fixtures, unit test files, and docs where synthetic RFC1918 IPs
+    or mock example emails are routine placeholders rather than production leaks."""
+    norm = path.replace("\\", "/")
+    base = os.path.basename(norm)
+    if norm.startswith("docs/") or "/docs/" in norm or "/testdata/" in norm or norm.startswith("testdata/"):
+        return True
+    stem, _ = os.path.splitext(base)
+    return stem.startswith("test_") or stem.endswith("_test") or stem.endswith(".test") or ".test." in base
+
+
+def problems_for_path(path, text, words, emails=True, allow_metadata=False, *, banned_names=True, private_ips=True):
+    norm = path.replace("\\", "/")
+    # Never self-flag comment lines inside scripts/privacy_check.py itself (#36698).
+    if norm == "scripts/privacy_check.py" and text.lstrip().startswith("#"):
+        return []
+    exempt_examples = is_test_or_doc_path(norm)
+    return problems(
+        text,
+        words,
+        emails=emails and not exempt_examples,
+        allow_metadata=allow_metadata,
+        banned_names=banned_names,
+        private_ips=private_ips and not exempt_examples,
+    )
+
+
 def problems(text, words, emails=True, allow_metadata=False, *, banned_names=True, private_ips=True):
     # allow_metadata is opted into by the repository scanner only. problems() is also shared by the release
     # bundle scanner (scripts/release/check_bundle_privacy.py), which keeps its own context rules and must
@@ -1379,11 +1406,11 @@ def main():
             (n, part) for n, line in enumerate(text.split("\n"), 1) if n in lines for part in line.splitlines())
         for n, line in numbered:
             line_words = governance_words(f, line, allowed, sources, published_lines)
-            for w in problems(line, line_words,
-                              emails=not public and not public_attribution and not ext_file,
-                              allow_metadata=True,
-                              banned_names=not ext_file,
-                              private_ips=not ext_file):
+            for w in problems_for_path(f, line, line_words,
+                                       emails=not public and not public_attribution and not ext_file,
+                                       allow_metadata=True,
+                                       banned_names=not ext_file,
+                                       private_ips=not ext_file):
                 report(f, n, w)
     if span:
         try:

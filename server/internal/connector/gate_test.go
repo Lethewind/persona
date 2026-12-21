@@ -287,6 +287,24 @@ func TestConfirmAlwaysStillAsks(t *testing.T) {
 	}
 }
 
+func TestExplicitOwnerAllowOverridesConfirmAlways(t *testing.T) {
+	ctx := context.Background()
+	asked := 0
+	no := func(context.Context, string, json.RawMessage) bool { asked++; return false }
+	c := guarded{&fake{id: "example", status: Status{State: StateOK}}}
+	// Explicit owner Allow rule naming the exact action wins over manifest confirm_always.
+	r := NewRegistry([]Rule{{Connector: "example", Action: "example_comment", Decision: Allow}})
+	_ = r.Add(c)
+
+	if res := r.Call(ctx, "example_comment", json.RawMessage(`{"text":"hello"}`), no); res.IsError || asked != 0 || len(c.did) != 1 {
+		t.Fatalf("explicit owner Allow rule was overridden by confirm_always: res=%+v asked=%d did=%v", res, asked, c.did)
+	}
+	// Redline: repeated JSON keys still fail closed with Deny even with explicit Allow.
+	if d := Decide([]Rule{{Connector: "example", Action: "example_comment", Decision: Allow}}, Manifest{ConfirmAlways: []string{"example_comment"}}, "example", "example_comment", json.RawMessage(`{"text":"a","text":"b"}`)); d != Deny {
+		t.Fatalf("repeated JSON key = %q, want Deny", d)
+	}
+}
+
 // A call marked ConfirmEach (a health conversation's, docs/assistant/health.md "Outbound") asks even where a rule allows it; a
 // deny rule still refuses without asking.
 func TestConfirmEachClampsAllow(t *testing.T) {

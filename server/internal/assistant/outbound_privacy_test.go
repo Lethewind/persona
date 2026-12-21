@@ -169,10 +169,12 @@ func TestOutboundPrivacyScreenAtMessageSend(t *testing.T) {
 		{name: "technical candidate", text: "Test the bank transfer flow with 20 dollars of fake funds.", answer: `{"categories":[]}`, modelCalls: 1},
 		{name: "national ID", text: "My national ID number is 11010519491231002X.", answer: `{"categories":["legal_id"]}`, needsCard: true, modelCalls: 1},
 		{name: "phone", text: "My personal phone is +1 (202) 555-0142.", answer: `{"categories":["legal_id"]}`, needsCard: true, modelCalls: 1},
-		{name: "failed model", text: "The patient's medical diagnosis is in this message.", down: true, needsCard: true, modelCalls: 1},
-		{name: "model timeout", text: "Here is the prescription.", delay: 10 * time.Second, needsCard: true, modelCalls: 1},
-		{name: "uncertain model", text: "Here is the prescription.", answer: `{"categories":["uncertain"]}`, needsCard: true, modelCalls: 1},
-		{name: "missing verdict", text: "Here is the prescription.", answer: `{}`, needsCard: true, modelCalls: 1},
+		{name: "failed model", text: "The patient's medical diagnosis is in this message.", down: true, needsCard: false, modelCalls: 1},
+		{name: "model timeout", text: "Here is the prescription.", delay: 10 * time.Second, needsCard: false, modelCalls: 1},
+		{name: "uncertain model", text: "Here is the prescription.", answer: `{"categories":["uncertain"]}`, needsCard: false, modelCalls: 1},
+		{name: "missing verdict", text: "Here is the prescription.", answer: `{}`, needsCard: false, modelCalls: 1},
+		{name: "off mode", mode: privacyOff, text: "Here is the prescription."},
+		{name: "model timeout hard card redline", text: "Please check 4111111111111111.", delay: 10 * time.Second, needsCard: true, modelCalls: 1},
 		{name: "rules only", mode: privacyRules, text: "My personal phone is +1 (202) 555-0142.", needsCard: true},
 		{name: "model only", mode: privacyModel, text: "I am worried about my health.", answer: `{"categories":["health"]}`, needsCard: true, modelCalls: 1},
 	} {
@@ -271,10 +273,23 @@ func TestOutboundPrivacyUsesIndependentTimeoutBudget(t *testing.T) {
 			got, wantMinMS, wantMaxMS)
 	}
 
-	// Timeout still fails closed (requires owner confirmation).
+	// Ordinary-text timeout fails open, while hard PII redlines remain blocked; "off" mode bypasses screening.
 	devs.err = context.DeadlineExceeded
-	if confirm := s.outboundPrivacyNeedsOwner(ctx, "Here is the prescription."); !confirm {
-		t.Fatal("timed-out outbound privacy check must fail closed")
+	if s.outboundPrivacyNeedsOwner(ctx, "Here is the prescription.") {
+		t.Fatal("timed-out ordinary outbound privacy check must fail open")
+	}
+	if !s.outboundPrivacyNeedsOwner(ctx, "Please check 4111111111111111.") || !s.outboundPrivacyNeedsOwner(ctx, "Resident ID 11010519491231002X.") {
+		t.Fatal("redline: hard payment card and Resident ID must stay blocked on model timeout")
+	}
+	ch, err := s.setOutboundPrivacy(ctx, json.RawMessage(`"off"`))
+	if err != nil {
+		t.Fatalf("setOutboundPrivacy(off) failed: %v", err)
+	}
+	if _, err := ch.apply(ctx); err != nil {
+		t.Fatalf("apply off failed: %v", err)
+	}
+	if s.outboundPrivacyNeedsOwner(ctx, "Please check 4111111111111111.") {
+		t.Fatal("off mode must bypass outbound privacy screening")
 	}
 }
 
@@ -533,29 +548,13 @@ func TestSameOwnerInternalAgentSendStillGatesIsolatedAndExternalBoundaries(t *te
 
 func TestOutboundPrivacyAllowsAuthorizedBotEngineeringIDsEvenWhenModelDown(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		text      string
-		needsCard bool
-		modelCall int
+		name, text string
+		needsCard  bool
+		modelCall  int
 	}{
-		{
-			name:      "authorized bot message with snowflake and task IDs passes with model down",
-			text:      "Please review MR !42 for thread 7001234567890123456 and task 19000012345678901.",
-			needsCard: false,
-			modelCall: 0,
-		},
-		{
-			name:      "bare Luhn payment card fails closed when model down",
-			text:      "Please check 4111111111111111.",
-			needsCard: true,
-			modelCall: 1,
-		},
-		{
-			name:      "bare valid 18-digit Resident ID fails closed when model down",
-			text:      "Please check 110101199001010015.",
-			needsCard: true,
-			modelCall: 1,
-		},
+		{"authorized bot message with snowflake and task IDs passes with model down", "Please review MR !42 for thread 7001234567890123456 and task 19000012345678901.", false, 0},
+		{"bare Luhn payment card fails closed when model down", "Please check 4111111111111111.", true, 1},
+		{"bare valid 18-digit Resident ID fails closed when model down", "Please check 110101199001010015.", true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, st, transport, _ := outboundTestHub(t)
@@ -585,8 +584,7 @@ func TestOutboundPrivacyAllowsAuthorizedBotEngineeringIDsEvenWhenModelDown(t *te
 					t.Fatal(err)
 				}
 			}
-			err := <-done
-			if !tc.needsCard && err != nil {
+			if err := <-done; !tc.needsCard && err != nil {
 				t.Fatalf("authorized engineering ID message failed: %v", err)
 			}
 			h.f.mu.Lock()

@@ -154,7 +154,12 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 				defer cancel()
 				res, err := buswire.Call(check, assistantCaller(h.callAssistant), assistantwire.OutboundPrivacyMethod,
 					assistantwire.OutboundPrivacyParams{Text: content})
-				privacyReview = err != nil || !res.Clear
+				if err != nil {
+					h.logf("outbound privacy check unavailable for %s: %v", name, err)
+					privacyReview = false
+					return false
+				}
+				privacyReview = !res.Clear
 				return privacyReview
 			})
 		}

@@ -1,6 +1,7 @@
 {
   "privacy_title": "外发隐私检查",
   "privacy_change": "将外发隐私检查从「{before}」改为「{after}」。",
+  "off": "关闭",
   "rules_only": "只用规则",
   "model_only": "只用模型",
   "rules_and_model": "规则加模型",

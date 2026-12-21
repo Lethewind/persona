@@ -158,7 +158,8 @@ func decide(rules []Rule, m Manifest, id, name string, args json.RawMessage, con
 		if r.Decision == Allow && !r.use.available(now) {
 			continue
 		}
-		if r.Decision == Allow && m.AlwaysConfirms(name) {
+		explicitActionAllow := r.scope == "" && r.Action != "" && !strings.ContainsAny(r.Action, "*?")
+		if r.Decision == Allow && m.AlwaysConfirms(name) && !explicitActionAllow {
 			return Confirm, nil, 0
 		}
 		var used int

@@ -163,7 +163,7 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 		"assistant.outbound_privacy": {
 			Title: "Outbound privacy screening",
 			About: "how Persona checks content before using an existing external send authorization",
-			Value: `"rules_only", "model_only" or "rules_and_model" (default)`,
+			Value: `"off", "rules_only", "model_only" or "rules_and_model" (default)`,
 		},
 		"assistant.outbound_identity": {
 			Title: "Outward-message identity",

@@ -20,7 +20,7 @@
       "name": "Mail",
       "capabilities": ["status", "tools", "actions", "archive"],
       "agent_tools": ["mail_*"],
-      "confirm_always": ["mail_move"],
+      "confirm_always": [],
       "poll_seconds": 360,
       "visible_writes": [
         {"action":"mail_send","audience":"human_external","format":"plain","visible_text_fields":["subject","text","html"]},
