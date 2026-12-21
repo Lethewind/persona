@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -26,9 +27,7 @@ import (
 func hookSocketPath(t *testing.T, n *Node) (string, func()) {
 	t.Helper()
 	ln, err := net.Listen("unix", filepath.Join(shortTempDir(t), "s"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	ctx := t.Context()
 	// Count the accept loop too, so it cannot start a handler after Wait returns.
 	var wg sync.WaitGroup
@@ -54,9 +53,7 @@ func hookSock(t *testing.T, n *Node) func(req map[string]any) map[string]any {
 	return func(req map[string]any) map[string]any {
 		t.Helper()
 		line, err := nodeclient.DialAt(t.Context(), path, req)
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		var out map[string]any
 		if err := json.Unmarshal(line, &out); err != nil {
 			t.Fatalf("%s: %v", line, err)
@@ -135,9 +132,7 @@ func TestMCPGateToolsOnTheHookSocketForARuntimesAssistant(t *testing.T) {
 		t.Skip("no peer process here")
 	}
 	// This test is the runtime's process and its MCP server's (TestMCPAssistantFromARuntime).
-	lineageWas := nodeLineage
-	t.Cleanup(func() { nodeLineage = lineageWas })
-	nodeLineage = func() []int { return nil }
+	swap(t, &nodeLineage, func() []int { return nil })
 	n, hub := runtimeNode(t)
 	calls := assistantHub(hub)
 	skills := filepath.Join(n.home, ".persona", "skills")
@@ -175,16 +170,12 @@ func TestMCPGateToolsOnTheHookSocketForARuntimesAssistant(t *testing.T) {
 	}
 	tools := func(extra map[string]any) map[string]any {
 		req := map[string]any{"kind": "mcp.tools", "assistant": true, "session_id": sid}
-		for k, v := range extra {
-			req[k] = v
-		}
+		maps.Copy(req, extra)
 		return ask(req)
 	}
 	call := func(extra map[string]any, args ...string) map[string]any {
 		req := map[string]any{"kind": "mcp.call", "name": gated, "args": map[string]any{"args": args}, "assistant": true, "session_id": sid}
-		for k, v := range extra {
-			req[k] = v
-		}
+		maps.Copy(req, extra)
 		return ask(req)
 	}
 
@@ -335,9 +326,7 @@ func newMCPGateProxyRig(t *testing.T, pathPrefix string, rules ...proto.LarkRule
 	}
 	t.Cleanup(func() { larkContextFromCLI = oldCtx })
 
-	lineageWas := nodeLineage
-	t.Cleanup(func() { nodeLineage = lineageWas })
-	nodeLineage = func() []int { return nil }
+	swap(t, &nodeLineage, func() []int { return nil })
 
 	api := newFakeAPI(t)
 	n, hub := runtimeNode(t)
