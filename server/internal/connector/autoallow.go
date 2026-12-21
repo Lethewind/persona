@@ -25,10 +25,10 @@ import (
 //
 // What no rule lifts (AutoAllowBlocked, autoAllowSensitiveArgs): an action whose name touches credentials or the
 // owner's identity (connectorwire.SensitiveWriteName), money (pay, buy, subscribe, transfer…) or an irreversible verb
-// (delete, cancel, revoke…); an argument named like a password, a token or a card number; Lark (its writes go through
-// the node's gate and have per-chat rules), mail (it goes to people) and club (the extension keeps its own leases, see
-// AutoAllowDelegateArg). A conversation rule only matches a call that carries that conversation in its verified call
-// context, and any auto-allow rule only matches an owner assistant caller (OwnerCallerOf).
+// (delete, cancel, revoke…); an argument named like a password, a token or a card number; and actions whose extension
+// keeps its own leases via AutoAllowDelegateArg (handled by delegated options). A conversation rule only matches a call
+// that carries that conversation in its verified call context, and any auto-allow rule only matches an owner assistant
+// caller (OwnerCallerOf). Auto-allow rules are never exported to the node's Lark/command gates (LarkRules, GateRules).
 //
 // A write a rule let through says so (LetThrough.Rule.UserRuleID), so the ledger and the audit name the rule, never a
 // tap on a card.
@@ -74,14 +74,9 @@ var autoAllowExtraWords = map[string]bool{
 	"privatekey": true, "seed": true, "mnemonic": true, "ssn": true,
 }
 
-// AutoAllowBlocked reports whether action of connector id is one no auto-allow rule may ever let through: the
-// connectors with rules of their own or none (Lark, mail, club) and actions whose name touches credentials, money or
-// an irreversible change.
-func AutoAllowBlocked(id, action string) bool {
-	switch id {
-	case Lark, "mail", clubConnector:
-		return true
-	}
+// AutoAllowBlocked reports whether action of connector id is one no auto-allow rule may ever let through: actions
+// whose name touches credentials, money or an irreversible change.
+func AutoAllowBlocked(_, action string) bool {
 	if connectorwire.SensitiveWriteName(action) {
 		return true
 	}

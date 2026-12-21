@@ -3,6 +3,8 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -312,5 +314,73 @@ func TestFoldHookPlainAgentToolStillAddsRules(t *testing.T) {
 	}
 	if n.foldGrants.Len() != 0 {
 		t.Fatal("plain tools must not touch fold grants")
+	}
+}
+
+func TestFoldGrantsPersistAcrossNodeRestartAndBlockSensitiveTools(t *testing.T) {
+	dir := t.TempDir()
+	grantsPath := filepath.Join(dir, foldGrantsFile)
+
+	n1 := codexTestNode(t)
+	n1.dir = dir
+	if err := n1.foldGrants.BindFile(grantsPath); err != nil {
+		t.Fatalf("BindFile n1: %v", err)
+	}
+	fh1 := withFakeHub(t, n1)
+	fh1.mu.Lock()
+	fh1.answer = func(proto.Interaction) proto.Resolution {
+		yes := true
+		return proto.Resolution{Allow: &yes, Always: true}
+	}
+	fh1.mu.Unlock()
+
+	// Grant safe inner tool and attempt to Always-grant a blocked sensitive tool.
+	runFoldHook(t, n1, foldHookInput(t, foldHookAgentSession,
+		"mcp__persona__"+compat.FoldCallTool, foldEnvelope(t, "todo_list", map[string]any{}), "p1"))
+	runFoldHook(t, n1, foldHookInput(t, foldHookAgentSession,
+		"mcp__persona__"+compat.FoldCallTool, foldEnvelope(t, "secret_run", map[string]any{}), "p2"))
+	if _, err := os.Stat(grantsPath); err != nil {
+		t.Fatalf("expected persisted %s: %v", grantsPath, err)
+	}
+	if n1.foldGrants.Allow(foldHookAgentSession, "secret_run") {
+		t.Fatal("secret_run must never be stored in foldGrants")
+	}
+
+	// Simulate node restart binding the same fold-grants.json file.
+	n2 := codexTestNode(t)
+	n2.dir = dir
+	if err := n2.foldGrants.BindFile(grantsPath); err != nil {
+		t.Fatalf("BindFile n2: %v", err)
+	}
+	fh2 := withFakeHub(t, n2)
+	fh2.mu.Lock()
+	fh2.answer = func(proto.Interaction) proto.Resolution {
+		yes := true
+		return proto.Resolution{Allow: &yes}
+	}
+	fh2.mu.Unlock()
+
+	// todo_list is auto-allowed across restart with zero cards.
+	runFoldHook(t, n2, foldHookInput(t, foldHookAgentSession,
+		"mcp__persona__"+compat.FoldCallTool, foldEnvelope(t, "todo_list", map[string]any{}), "p3"))
+	if len(fh2.interactions()) != 0 {
+		t.Fatalf("persisted todo_list asked for a card after restart: %d", len(fh2.interactions()))
+	}
+	// secret_run still requires a card after restart.
+	runFoldHook(t, n2, foldHookInput(t, foldHookAgentSession,
+		"mcp__persona__"+compat.FoldCallTool, foldEnvelope(t, "secret_run", map[string]any{}), "p4"))
+	if len(fh2.interactions()) != 1 {
+		t.Fatalf("secret_run must still card after restart, got %d cards", len(fh2.interactions()))
+	}
+
+	// ClearSession drops persisted grant so a third node asks again.
+	n2.foldGrants.ClearSession(foldHookAgentSession)
+	n3 := codexTestNode(t)
+	n3.dir = dir
+	if err := n3.foldGrants.BindFile(grantsPath); err != nil {
+		t.Fatalf("BindFile n3: %v", err)
+	}
+	if n3.foldGrants.Allow(foldHookAgentSession, "todo_list") {
+		t.Fatal("cleared session grant came back after restart")
 	}
 }

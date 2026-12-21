@@ -80,6 +80,7 @@ func (h *Manager) newConnectors(rules []connector.Rule) *connector.Registry {
 	r.SetUserRuleUsed(h.recordUserRuleUsed)
 	r.SetAutoAllowed(h.recordAutoAllowed)
 	r.SetLedgerGuard(h.ledgerGuard)
+	r.SetBatchGrantStore(&settingBatchGrantStore{h: h})
 	return r
 }
 

@@ -88,8 +88,20 @@ func TestAutoAllowRuleShapes(t *testing.T) {
 		{"payment word", "ext", "ext_payment_create", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
 		{"credential", "ext", "ext_set_password", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
 		{"irreversible", "ext", "ext_delete", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
-		{"mail", "mail", "mail_draft", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
-		{"club keeps its own leases", "club", "club_agent_action_resolve", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
+		{"mail non-sensitive draft", "mail", "mail_draft", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, true},
+		{"mail non-sensitive label", "mail", "mail_label", AutoAllowToolTarget, "", "account_id", "acc_1", AutoAllowDay, true},
+		{"mail outward send scoped", "mail", "mail_send", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, true},
+		{"mail irreversible archive", "mail", "mail_archive", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
+		{"mail irreversible delete", "mail", "mail_delete", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
+		{"mail irreversible move", "mail", "mail_move", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
+		{"lark non-sensitive doc update", "lark", "lark_doc_update", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, true},
+		{"lark target doc update", "lark", "lark_doc_update", AutoAllowToolTarget, "", "account_id", "acc_1", AutoAllowWeek, true},
+		{"lark credential secret", "lark", "lark_secret_set", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
+		{"lark irreversible revoke", "lark", "lark_revoke", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
+		{"club non-sensitive follow", "club", "club_follow", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, true},
+		{"club money pay", "club", "club_pay", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
+		{"club credential token", "club", "club_token_rotate", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
+		{"club irreversible cancel", "club", "club_cancel", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
 		{"conversation for 7d", "ext", "ext_update", AutoAllowConversation, "conv_1", "", "", AutoAllowWeek, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,13 +232,26 @@ func TestAutoAllowNeverBeatsHandWrittenRulesOrConfirmAlways(t *testing.T) {
 }
 
 func TestAutoAllowRulesStayOutOfTheNodesGates(t *testing.T) {
-	rule := mustAutoRule(t, AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation)
-	r := autoRegistry(t, nil, nil, rule)
+	extRule := mustAutoRule(t, AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation)
+	larkRule, err := AutoAllowRule("lark", "lark_doc_update", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, time.Now())
+	if err != nil {
+		t.Fatalf("lark AutoAllowRule: %v", err)
+	}
+	r := autoRegistry(t, nil, nil, extRule, larkRule)
 	if got := GateRules(r.UserRules(), "ext"); len(got) != 0 {
 		t.Fatalf("GateRules gave an auto-allow rule to a command gate: %+v", got)
 	}
+	if got := GateRules(r.UserRules(), "lark"); len(got) != 0 {
+		t.Fatalf("GateRules gave a lark auto-allow rule to a command gate: %+v", got)
+	}
+	if got := LarkRules(r.UserRules(), nil); len(got) != 0 {
+		t.Fatalf("LarkRules exported a lark auto-allow rule to the node's Lark gate: %+v", got)
+	}
 	if Decide(r.UserRules(), Manifest{}, "ext", "ext_update", json.RawMessage(`{}`)) != Confirm {
 		t.Fatal("Decide without a caller let an auto-allow rule through")
+	}
+	if Decide(r.UserRules(), Manifest{}, "lark", "lark_doc_update", json.RawMessage(`{}`)) != Confirm {
+		t.Fatal("Decide without a caller let a lark auto-allow rule through")
 	}
 }
 
@@ -398,4 +423,123 @@ func TestApplyDelegatedAlwaysAllowHardening(t *testing.T) {
 			t.Fatalf("Describe/Do ran on unknown action: describe=%d do=%d", spy.describeCalls, spy.doCalls)
 		}
 	})
+
+	t.Run("payload hash I1 tamper fails closed before Describe or Do", func(t *testing.T) {
+		r, spy := newSpy(t, Status{State: StateOK}, nil)
+		approvedHash := PayloadHash("ext", "ext_resolve", json.RawMessage(`{"account_id":"a"}`))
+		if _, err := r.ApplyDelegatedAlwaysAllowVerified(context.Background(), "ext", "ext_resolve", json.RawMessage(`{"account_id":"tampered"}`), approvedHash, always); !errors.Is(err, ErrPrecheckFailed) {
+			t.Fatalf("tampered payload err = %v, want ErrPrecheckFailed", err)
+		}
+		if spy.describeCalls != 0 || spy.doCalls != 0 {
+			t.Fatalf("Describe/Do ran on tampered payload: describe=%d do=%d", spy.describeCalls, spy.doCalls)
+		}
+	})
+}
+
+type unblockedTestConn struct {
+	*fake
+	actions       []string
+	confirmAlways []string
+}
+
+func (c unblockedTestConn) Manifest() Manifest {
+	m := c.fake.Manifest()
+	m.ConfirmAlways = c.confirmAlways
+	return m
+}
+
+func (c unblockedTestConn) Actions() []proto.Tool {
+	out := make([]proto.Tool, len(c.actions))
+	for i, name := range c.actions {
+		out[i] = proto.Tool{Name: name}
+	}
+	return out
+}
+
+func (c unblockedTestConn) Describe(_ context.Context, name string, args json.RawMessage) (Action, string, error) {
+	return Action{Name: name}, name + " " + string(args), nil
+}
+
+func (c unblockedTestConn) Do(_ context.Context, _ string, _ json.RawMessage) (string, error) {
+	return "done", nil
+}
+
+func TestAutoAllowUnblockedConnectorsEnforceRedLines(t *testing.T) {
+	for _, tc := range []struct {
+		connector string
+		action    string
+	}{
+		{"lark", "lark_doc_update"},
+		{"mail", "mail_label"},
+		{"club", "club_follow"},
+	} {
+		t.Run(tc.connector+"/"+tc.action, func(t *testing.T) {
+			convRule, err := AutoAllowRule(tc.connector, tc.action, AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, time.Now())
+			if err != nil {
+				t.Fatalf("AutoAllowRule: %v", err)
+			}
+			targetRule, err := AutoAllowRule(tc.connector, tc.action, AutoAllowToolTarget, "", "account_id", "acc_1", AutoAllowDay, time.Now())
+			if err != nil {
+				t.Fatalf("AutoAllowRule target: %v", err)
+			}
+			r := NewRegistry(nil)
+			if err := r.Add(unblockedTestConn{
+				fake:    &fake{id: tc.connector, status: Status{State: StateOK}},
+				actions: []string{tc.action},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.SetUserRules([]UserRule{convRule, targetRule}); err != nil {
+				t.Fatal(err)
+			}
+			if got := outcome(ownerInConv("conv_1"), r, tc.action, `{"account_id":"acc_other"}`, true); got != "ran" {
+				t.Fatalf("owner in conv_1 got %q, want ran", got)
+			}
+			if got := outcome(ownerInConv("conv_2"), r, tc.action, `{"account_id":"acc_1"}`, true); got != "ran" {
+				t.Fatalf("owner tool_target in conv_2 got %q, want ran", got)
+			}
+			// Red lines that must always fail closed even for unblocked connectors.
+			guestCtx := WithCallContext(context.Background(), CallContext{ConversationID: "conv_1"})
+			if got := outcome(guestCtx, r, tc.action, `{"account_id":"acc_1"}`, true); got != "ran after a card" {
+				t.Fatalf("guest caller got %q, want ran after a card", got)
+			}
+			if got := outcome(ConfirmEach(ownerInConv("conv_1")), r, tc.action, `{"account_id":"acc_1"}`, true); got != "ran after a card" {
+				t.Fatalf("ConfirmEach got %q, want ran after a card", got)
+			}
+			privacyCtx := WithOutboundPrivacy(ownerInConv("conv_1"), func(context.Context) bool { return true })
+			if got := outcome(privacyCtx, r, tc.action, `{"account_id":"acc_1"}`, true); got != "ran after a card" {
+				t.Fatalf("outbound privacy review got %q, want ran after a card", got)
+			}
+			if got := outcome(ownerInConv("conv_1"), r, tc.action, `{"account_id":"acc_1","nested":{"api_key":"secret"}}`, true); got != "ran after a card" {
+				t.Fatalf("nested sensitive arg got %q, want ran after a card", got)
+			}
+			if got := outcome(ownerInConv("conv_1"), r, tc.action, `{"account_id":"acc_1","Account_ID":"acc_2"}`, true); got != "refused" {
+				t.Fatalf("repeated field got %q, want refused", got)
+			}
+			// ConfirmAlways and hand-written Confirm/Deny beat auto-allow.
+			rConfirmAlways := NewRegistry(nil)
+			if err := rConfirmAlways.Add(unblockedTestConn{
+				fake:          &fake{id: tc.connector, status: Status{State: StateOK}},
+				actions:       []string{tc.action},
+				confirmAlways: []string{tc.action},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			_ = rConfirmAlways.SetUserRules([]UserRule{convRule})
+			if got := outcome(ownerInConv("conv_1"), rConfirmAlways, tc.action, `{"account_id":"acc_1"}`, true); got != "ran after a card" {
+				t.Fatalf("ConfirmAlways got %q, want ran after a card", got)
+			}
+			rDeny := NewRegistry([]Rule{{Connector: tc.connector, Action: tc.action, Decision: Deny}})
+			if err := rDeny.Add(unblockedTestConn{
+				fake:    &fake{id: tc.connector, status: Status{State: StateOK}},
+				actions: []string{tc.action},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			_ = rDeny.SetUserRules([]UserRule{convRule})
+			if got := outcome(ownerInConv("conv_1"), rDeny, tc.action, `{"account_id":"acc_1"}`, true); got != "refused" {
+				t.Fatalf("hand-written Deny got %q, want refused", got)
+			}
+		})
+	}
 }
