@@ -243,7 +243,11 @@ func TestTodoCompleteActiveWorkAutonomousAllowedAndRedlinesPreserved(t *testing.
 		{"guest", guestCaller, todoCard("todo_complete", `{"id":"live"}`), "live", noBoundary, "guest_session"},
 		{"private_todo", trustedMain, todoCard("todo_complete", `{"id":"privateLive"}`), "privateLive", noBoundary, "privacy_space_outbound_protected"},
 		{"privacy_outbound", trustedMain, todoCard("todo_complete", `{"id":"live"}`), "live", func() bool { return true }, "privacy_space_outbound_protected"},
-		{"secret_card", trustedMain, func() proto.Interaction { ix := todoCard("todo_complete", `{"id":"live"}`); ix.Secret = true; return ix }(), "live", noBoundary, "physical_secret_or_form"},
+		{"secret_card", trustedMain, func() proto.Interaction {
+			ix := todoCard("todo_complete", `{"id":"live"}`)
+			ix.Secret = true
+			return ix
+		}(), "live", noBoundary, "physical_secret_or_form"},
 		{"unresolved", trustedMain, todoCard("todo_complete", `{}`), "", noBoundary, "unresolved_todo_target"},
 	} {
 		if g := EvaluateTodoManage(tc.caller, tc.ix, tc.id, tc.priv, plain); g.Allowed() || g.Reason() != tc.reason {
