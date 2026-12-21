@@ -23,28 +23,34 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-func hookSocketPath(t *testing.T, n *Node) string {
+func hookSocketPath(t *testing.T, n *Node) (string, func()) {
 	t.Helper()
 	ln, err := net.Listen("unix", filepath.Join(shortTempDir(t), "s"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = ln.Close() })
 	ctx := t.Context()
-	go func() {
+	// Count the accept loop too, so it cannot start a handler after Wait returns.
+	var wg sync.WaitGroup
+	wg.Go(func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go n.serveSock(ctx, c)
+			wg.Go(func() { n.serveSock(ctx, c) })
 		}
-	}()
-	return ln.Addr().String()
+	})
+	stop := sync.OnceFunc(func() {
+		_ = ln.Close()
+		wg.Wait()
+	})
+	t.Cleanup(stop)
+	return ln.Addr().String(), stop
 }
 
 func hookSock(t *testing.T, n *Node) func(req map[string]any) map[string]any {
-	path := hookSocketPath(t, n)
+	path, _ := hookSocketPath(t, n)
 	return func(req map[string]any) map[string]any {
 		t.Helper()
 		line, err := nodeclient.DialAt(t.Context(), path, req)
@@ -62,7 +68,8 @@ func hookSock(t *testing.T, n *Node) func(req map[string]any) map[string]any {
 func TestCompactDiscussionSocketOwnership(t *testing.T) {
 	n, sid := assistantNode(t), reportSession
 	n.dir = t.TempDir()
-	events, path := hookHub(t, n), hookSocketPath(t, n)
+	events := hookHub(t, n)
+	path, stop := hookSocketPath(t, n)
 	proc, _ := reapTestProc(sid, 0)
 	proc.cmd.Process = &os.Process{Pid: os.Getpid()}
 	n.processes.Register(sid, "", proc)
@@ -81,7 +88,11 @@ func TestCompactDiscussionSocketOwnership(t *testing.T) {
 	if text, _ := call("PreCompact", 0).(string); !strings.Contains(text, "Scope?") {
 		t.Fatal("verified socket lost evidence", text)
 	}
+	// Join the verified handler before swapping the peer lookup. Register the
+	// second listener after swap so cleanup joins its handlers before restoring it.
+	stop()
 	swap(t, &hookPeerPID, func(net.Conn) (int, error) { return 0, localrpc.ErrNoPeer })
+	path, _ = hookSocketPath(t, n)
 	n.receipts.Save(proto.Interaction{ID: "card", SessionID: sid, CanAttachReceipt: true}, proto.Resolution{AttachReceipt: true, AnsweredBy: proto.AnsweredByAssistant, ReceiptMessage: "receipt"}, sid, "key")
 	if call("PreCompact", os.Getpid()) != nil || call("SessionStart", os.Getpid()) != nil {
 		t.Fatal("unverified caller received recovery")
