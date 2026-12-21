@@ -597,6 +597,9 @@ func (policy scope) readPath(arg, cwd string, recursive bool) (allowed bool) {
 	if !policy.local() {
 		return policy.workspacePath(arg, cwd)
 	}
+	if strings.ContainsRune(arg, '*') && !strings.ContainsAny(arg, "?[]{}$~\\") {
+		return policy.readGlobPath(arg, cwd, recursive)
+	}
 	if !policy.validPathSyntax(arg, cwd, true) {
 		return false
 	}
@@ -625,6 +628,71 @@ func (policy scope) readPath(arg, cwd string, recursive bool) (allowed bool) {
 	}
 	remaining := 100000
 	return policy.inspectTree(target, target, &remaining, 0)
+}
+
+// readGlobPath validates a non-leading `*`-only glob pattern on the local
+// filesystem, refusing credential patterns/segments and requiring every
+// matched file to satisfy policy.readPath.
+func (policy scope) readGlobPath(arg, cwd string, recursive bool) bool {
+	if arg == "" || strings.ContainsRune(arg, '\x00') || strings.HasPrefix(arg, "-") ||
+		strings.HasPrefix(arg, "*") || hasWindowsDrivePrefix(arg) || isUnsafeCrossOSOrUNCPath(arg) {
+		return false
+	}
+	norm := normalizeReadonlySlash(arg)
+	segs := strings.Split(norm, "/")
+	for i, seg := range segs {
+		if seg == ".." {
+			return false
+		}
+		if seg == "." && i == 0 {
+			continue
+		}
+		if strings.HasPrefix(seg, ".") || readonlyCredentialSegment(seg) {
+			return false
+		}
+		if strings.ContainsRune(seg, '*') {
+			lower := strings.ToLower(seg)
+			for _, bad := range []string{".env", ".pem", ".key", ".cred", ".p12", ".pfx", ".keychain", "hub.json", "credentials", "secrets", "id_rsa", "id_ed25519", "id_ecdsa", ".ssh", ".aws", ".persona"} {
+				if strings.Contains(lower, bad) {
+					return false
+				}
+			}
+		}
+	}
+	// Resolve the static parent directory prefix before the first wildcard segment.
+	var prefixSegs []string
+	for _, seg := range segs {
+		if strings.ContainsRune(seg, '*') {
+			break
+		}
+		prefixSegs = append(prefixSegs, seg)
+	}
+	dir := strings.Join(prefixSegs, "/")
+	if dir == "" {
+		dir = "."
+	}
+	if !policy.readPath(dir, cwd, false) {
+		return false
+	}
+	absPattern := arg
+	if !filepath.IsAbs(absPattern) {
+		absPattern = filepath.Join(cwd, arg)
+	}
+	matches, err := filepath.Glob(absPattern)
+	if err != nil {
+		return false
+	}
+	if len(matches) == 0 {
+		// Unmatched glob is allowed only when its leaf has a fixed non-credential suffix (e.g. `*.go`).
+		leaf := segs[len(segs)-1]
+		return leaf != "*" && strings.Contains(leaf, ".")
+	}
+	for _, m := range matches {
+		if !policy.readPath(m, cwd, recursive) {
+			return false
+		}
+	}
+	return true
 }
 
 // Limit both directory fan-out and depth. Never treat a partial scan,

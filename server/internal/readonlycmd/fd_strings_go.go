@@ -311,6 +311,66 @@ func (policy scope) safeReadonlyGo(args []string, cwd string) bool {
 			}
 		}
 		return posCount <= 2
+	case "list":
+		if !policy.readPath(".", cwd, false) {
+			return false
+		}
+		afterEnd := false
+		for i := 1; i < len(args); i++ {
+			a := args[i]
+			if !afterEnd && a == "--" {
+				afterEnd = true
+				continue
+			}
+			if !afterEnd && strings.HasPrefix(a, "-") {
+				flag, val, hasVal := strings.Cut(a, "=")
+				switch flag {
+				case "-e", "-deps", "-test", "-json", "-m", "-find", "-export=false":
+					if hasVal && flag != "-export=false" && val != "true" && val != "false" {
+						return false
+					}
+				case "-f", "-tags":
+					if !hasVal {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+					}
+				case "-mod":
+					if !hasVal {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+						val = args[i]
+					}
+					if val != "readonly" && val != "vendor" {
+						return false
+					}
+				default:
+					return false
+				}
+				continue
+			}
+			if strings.HasPrefix(a, "~") || strings.ContainsRune(a, '\\') || strings.ContainsRune(a, '\x00') {
+				return false
+			}
+			for _, seg := range strings.Split(normalizeReadonlySlash(a), "/") {
+				if readonlyCredentialSegment(seg) {
+					return false
+				}
+			}
+			if strings.HasPrefix(a, "/") || strings.HasPrefix(a, ".") {
+				target := strings.TrimSuffix(a, "/...")
+				if target == "" || target == "." {
+					target = "."
+				}
+				if !policy.readPath(target, cwd, false) {
+					return false
+				}
+			}
+		}
+		return true
 	default:
 		return false
 	}

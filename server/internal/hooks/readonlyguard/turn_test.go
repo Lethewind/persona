@@ -29,7 +29,7 @@ func TestTurnSameBatchSiblingsNeverStop(t *testing.T) {
 		}
 	}
 
-	// Next assistant message retrying PowerShell stops immediately and alerts once.
+	// Next assistant message retrying PowerShell alerts once without forcibly killing the turn.
 	nextMsgs := ToolMessages{
 		latest: "msg-2",
 		byUse: map[string]string{
@@ -38,13 +38,13 @@ func TestTurnSameBatchSiblingsNeverStop(t *testing.T) {
 		},
 	}
 	stop, alert := turn.Refuse("", "u6", nextMsgs, psKey)
-	if !stop || !alert {
-		t.Fatalf("cross-batch retry stopped=%v alert=%v; want true, true", stop, alert)
+	if stop || !alert {
+		t.Fatalf("cross-batch retry stopped=%v alert=%v; want false, true", stop, alert)
 	}
 	// Replaying the same tool_use_id does not re-alert.
 	stop, alert = turn.Refuse("", "u6", nextMsgs, psKey)
-	if !stop || alert {
-		t.Fatalf("replay stopped=%v alert=%v; want true, false", stop, alert)
+	if stop || alert {
+		t.Fatalf("replay stopped=%v alert=%v; want false, false", stop, alert)
 	}
 }
 
@@ -61,19 +61,19 @@ func TestTurnDelayedTranscriptBoundaryAndFallbackCap(t *testing.T) {
 		latest: "msg-2",
 		byUse:  map[string]string{"u1": "msg-1", "u2": "msg-2"},
 	}
-	if stop, alert := turn.Refuse("", "u2", msgs, editKey); !stop || !alert {
-		t.Fatalf("delayed cross-batch refusal stopped=%v alert=%v; want true, true", stop, alert)
+	if stop, alert := turn.Refuse("", "u2", msgs, editKey); stop || !alert {
+		t.Fatalf("delayed cross-batch refusal stopped=%v alert=%v; want false, true", stop, alert)
 	}
 
-	// Without any transcript, fall back conservatively at unknownBatchRefusalLimit (4).
+	// Without any transcript, emit an advisory alert at unknownBatchRefusalLimit (4) without killing the turn.
 	var blind Turn
 	for i := 1; i < unknownBatchRefusalLimit; i++ {
 		if stop, alert := blind.Refuse("", fmt.Sprintf("b%d", i), ToolMessages{}, editKey); stop || alert {
 			t.Fatalf("blind call %d stopped=%v alert=%v; want false, false", i, stop, alert)
 		}
 	}
-	if stop, alert := blind.Refuse("", "b4", ToolMessages{}, editKey); !stop || !alert {
-		t.Fatalf("blind call %d stopped=%v alert=%v; want true, true", unknownBatchRefusalLimit, stop, alert)
+	if stop, alert := blind.Refuse("", "b4", ToolMessages{}, editKey); stop || !alert {
+		t.Fatalf("blind call %d stopped=%v alert=%v; want false, true", unknownBatchRefusalLimit, stop, alert)
 	}
 }
 

@@ -90,7 +90,7 @@ func TestDispatchReadScope(t *testing.T) {
 		"rg --pre-glob '*.txt' pat .",
 		"rg --hostname-bin evil pat .",
 		"ls 2>out",
-		"cat <out",
+		"cat <.env",
 		"ls >/dev/null.old",
 		"ls >/dev/null\u00a0",
 	} {

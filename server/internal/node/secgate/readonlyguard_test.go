@@ -23,7 +23,7 @@ func TestShouldDenyMatrix(t *testing.T) {
 		check("Bash", cmd, false)
 	}
 	for _, cmd := range []string{
-		"ls > out", "cat < input", "ls 2>out", "touch out", "sed -i s/a/b/ input", "ls | tee out",
+		"cat < .env", "cat < ~/.ssh/id_ed25519", "ls > out", "ls 2>out", "touch out", "sed -i s/a/b/ input", "ls | tee out",
 		`python -c 'open("out","w").write("x")'`, "git checkout main", "git --version && touch out", "git --help checkout",
 		"git diff --output=out", "python help run", "find . -delete", "find . -exec touch out ';'", "find . -fprint out",
 		"find . -ok touch out ';'", "find . -fls out", "find -L .", "rg --pre tool pattern .", "grep x $(touch out)",
