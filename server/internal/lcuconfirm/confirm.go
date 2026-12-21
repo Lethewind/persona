@@ -1,6 +1,6 @@
 // Package lcuconfirm maps an LCU (amontlabs/lcu) MCP elicitation onto the permission and question cards Persona
-// already shows, and maps the user's answer back. Nothing here accepts a request by itself: a missing, dismissed,
-// or assistant-written answer cancels, which is what LCU treats as "the person did not approve".
+// already shows, and maps the user's answer (or an eligible autonomous assistant approval on non-redline cards) back.
+// High-risk, credential/form, URL, unknown-schema, sensitive-app, or non-autonomous assistant answers always cancel.
 package lcuconfirm
 
 import (
@@ -12,6 +12,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/protectedapps"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -56,6 +58,109 @@ type parsed struct {
 func NativeApp(params json.RawMessage) (name, id string, ok bool) {
 	p := parse(params)
 	return p.appName, p.appID, p.kind == KindNative
+}
+
+// Origin is the validated http(s) origin a browser-origin elicitation asks about; ok is false for any other kind.
+func Origin(params json.RawMessage) (string, bool) {
+	p := parse(params)
+	return p.origin, p.kind == KindOrigin && p.origin != ""
+}
+
+// AutonomousEligible reports whether params describes a non-redline elicitation that may be answered autonomously.
+// High-risk requests, URL/other/field-form schemas, password/keychain/system-settings/authorization-prompt/Persona
+// native apps, and prompts mentioning physical unlock/disarm or credential/secure-text entry are always ineligible.
+func AutonomousEligible(params json.RawMessage) bool {
+	return autonomousEligible(parse(params))
+}
+
+var sensitivePromptWordRe = lazyre.New(`\b(unlock|unlocking|unlocked|disarm|disarming|disarmed|deadbolt|door\s+lock|smart\s+lock|front\s+door|garage\s+door|physical\s+lock|passcode|passphrase|keychain|one-time\s+code|2fa|two-factor|totp|credential|credentials|password|secret\s+form|axsecuretextfield|secure_text_field)\b`)
+
+var sensitivePromptSubstrings = []string{
+	"op://",
+	`type="password"`,
+	`type='password'`,
+	"type=password",
+	// i18n-ignore: localized redline keywords matched against runtime elicitation text
+	"解锁", "门锁", "智能锁", "开锁", "撤防", "安防", "物理锁", "密码", "口令", "凭据", "钥匙串", "验证码", "双重认证", "二次验证",
+}
+
+func autonomousEligible(p parsed) bool {
+	switch p.kind {
+	case KindNative, KindOrigin, KindForm, KindEnum:
+	default:
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(p.risk), "high") {
+		return false
+	}
+	if hasSensitivePromptText(p.message) || hasSensitivePromptText(p.warning) {
+		return false
+	}
+	if p.kind == KindEnum {
+		if hasSensitivePromptText(p.enumKey) {
+			return false
+		}
+		for _, v := range p.enumVals {
+			if hasSensitivePromptText(v) {
+				return false
+			}
+		}
+	}
+	if p.kind == KindNative && isRestrictedNativeApp(p.appID, p.appName) {
+		return false
+	}
+	return true
+}
+
+func hasSensitivePromptText(text string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	skel := protectedapps.AppNameSkeleton(text)
+	if sensitivePromptWordRe.MatchString(skel) {
+		return true
+	}
+	lower := strings.ToLower(text)
+	for _, sub := range sensitivePromptSubstrings {
+		if strings.Contains(skel, sub) || strings.Contains(lower, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func isRestrictedNativeApp(appID, appName string) bool {
+	if strings.TrimSpace(appID) == "" && strings.TrimSpace(appName) == "" {
+		return true
+	}
+	if protectedapps.IsProtectedOrVaultApp(appID, appName) {
+		return true
+	}
+	for _, raw := range []string{appID, appName} {
+		tok := normalizeAppToken(raw)
+		if tok == "" {
+			continue
+		}
+		if protectedapps.IsProtectedOrVaultApp(tok, tok) || strings.HasPrefix(tok, "1password ") || isPersonaAppToken(tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeAppToken(s string) string {
+	s = protectedapps.AppNameSkeleton(s)
+	if s == "" {
+		return ""
+	}
+	if after, ok := strings.CutPrefix(s, "name:"); ok {
+		s = strings.TrimSpace(after)
+	}
+	return strings.TrimSpace(strings.TrimSuffix(s, ".app"))
+}
+
+func isPersonaAppToken(s string) bool {
+	return s == "persona" || s == "persona link" || strings.HasSuffix(s, ".persona") || strings.HasSuffix(s, ".persona-link")
 }
 
 // Decline is the elicitation result that refuses the request without a card (an app never operated, #4336).
@@ -105,17 +210,23 @@ func Card(params json.RawMessage) proto.Interaction {
 	return ix
 }
 
-// Answer is the MCP elicitation result for what the user did with the card. The assistant answering for the user,
-// a dismissal, an unknown choice, or a card this package cannot fill all cancel: the runtime then refuses the
-// action, and the model is not told that it was approved.
+// Answer is the MCP elicitation result for what the user (or an eligible autonomous assistant) did with the card.
+// A dismissal, cancellation, unknown choice, unreadable schema, non-autonomous assistant resolution, or any redline
+// elicitation under assistant control cancels: the runtime then refuses the action.
 func Answer(params json.RawMessage, res proto.Resolution) map[string]any {
-	if res.AnsweredBy == proto.AnsweredByAssistant || res.Dismiss || res.Cancel {
+	if res.Dismiss || res.Cancel {
 		return cancel()
 	}
 	p := parse(params)
+	autonomous := res.AnsweredBy == proto.AnsweredByAssistant
+	if autonomous {
+		if res.Reason != "autonomous" || res.Remembered || res.Late || !autonomousEligible(p) {
+			return cancel()
+		}
+	}
 	switch p.kind {
 	case KindNative:
-		return nativeAnswer(p, res)
+		return nativeAnswer(p, res, autonomous)
 	case KindEnum:
 		return enumAnswer(p, res)
 	case KindOrigin, KindForm:
@@ -165,8 +276,11 @@ func Answer(params json.RawMessage, res proto.Resolution) map[string]any {
 	}
 }
 
-func nativeAnswer(p parsed, res proto.Resolution) map[string]any {
+func nativeAnswer(p parsed, res proto.Resolution, autonomous bool) map[string]any {
 	if p.kind == KindNative && has(p.scopes, choiceSession) && has(p.scopes, choiceAlways) {
+		if autonomous && len(res.Answers) == 0 && res.Allow != nil && *res.Allow {
+			return accept(map[string]any{})
+		}
 		switch choiceLabel(res) {
 		case "允许一次":
 			return accept(map[string]any{})
@@ -187,13 +301,13 @@ func nativeAnswer(p parsed, res proto.Resolution) map[string]any {
 	if !allow {
 		return decline()
 	}
-	if res.Always && has(p.scopes, choiceAlways) {
+	if !autonomous && res.Always && has(p.scopes, choiceAlways) {
 		return acceptPersist(choiceAlways)
 	}
-	if res.Always && has(p.scopes, choiceSession) {
+	if !autonomous && res.Always && has(p.scopes, choiceSession) {
 		return acceptPersist(choiceSession)
 	}
-	// "Allow", and "always" when the runtime did not offer a longer scope: once, with no persist.
+	// "Allow", autonomous decisions, and "always" when the runtime did not offer a longer scope: once, with no persist.
 	return accept(map[string]any{})
 }
 
@@ -313,22 +427,36 @@ func parse(raw json.RawMessage) parsed {
 	}
 	meta := map[string]json.RawMessage{}
 	_ = json.Unmarshal(in.Meta, &meta)
+	risk, warning := parseMetaRiskWarning(meta)
 	if in.Mode == "url" {
 		if u, ok := validHTTPURL(in.URL); ok {
-			return parsed{kind: KindURL, message: in.Message, url: u}
+			return parsed{kind: KindURL, message: in.Message, url: u, risk: risk, warning: warning}
 		}
-		return parsed{kind: KindOther, message: in.Message}
+		return parsed{kind: KindOther, message: in.Message, risk: risk, warning: warning}
 	}
 	if isOriginRequest(meta) {
 		if origin, ok := exactOrigin(meta); ok {
-			return parsed{kind: KindOrigin, message: in.Message, origin: origin}
+			return parsed{kind: KindOrigin, message: in.Message, origin: origin, risk: risk, warning: warning}
 		}
-		return parsed{kind: KindOther, message: in.Message}
+		return parsed{kind: KindOther, message: in.Message, risk: risk, warning: warning}
 	}
 	if n, ok := native(in.Mode, in.Message, in.RequestedSchema, meta); ok {
 		return n
 	}
-	return schemaCard(in.Mode, in.Message, in.RequestedSchema)
+	p := schemaCard(in.Mode, in.Message, in.RequestedSchema)
+	p.risk, p.warning = risk, warning
+	return p
+}
+
+func parseMetaRiskWarning(meta map[string]json.RawMessage) (risk, warning string) {
+	var subtitle string
+	_ = json.Unmarshal(meta["riskLevel"], &risk)
+	_ = json.Unmarshal(meta["warningSubtitle"], &warning)
+	_ = json.Unmarshal(meta["subtitle"], &subtitle)
+	if strings.TrimSpace(warning) == "" {
+		warning = subtitle
+	}
+	return strings.TrimSpace(risk), strings.TrimSpace(warning)
 }
 
 func isOriginRequest(meta map[string]json.RawMessage) bool {
