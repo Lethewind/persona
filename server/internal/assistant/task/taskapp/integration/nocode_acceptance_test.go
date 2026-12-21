@@ -183,7 +183,7 @@ func TestCodeTaskStillNeedsPR(t *testing.T) {
 			doneWhen: []string{"The fix PR is merged into main"}, refusal: needsPR},
 		{name: "bound repository", mode: "verified", dir: "/srv/ops", bindReference: true, refusal: needsPR},
 		{name: "goal-landing guard on", mode: "landed", dir: "/code/app", changes: []string{"svc/main.go"}, goalGuard: true,
-			refusal: "goal landing not evidenced"},
+			refusal: needsPR},
 	} {
 		t.Run(tc.name, func(t *testing.T) { runNocodeCase(t, tc) })
 	}

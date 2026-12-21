@@ -73,13 +73,13 @@ func PermissionWorkspace(resolvedPath, resolvedMachine, taskMachine, cwd string,
 // Generic runtimes can degrade auto to bypass, and terminal Codex uses local config for modes
 // other than plan and bypass.
 func SupportsConfirmedMode(machineEngine string, launch assistantwire.ResolvedLaunchWire, fit models.StartAgent, mode string) bool {
-	if mode == "" || fit.Snapshot == "" || fit.Snapshot != fit.Agent || !fit.SupportsPermissionMode(mode) || fit.PermissionModes != 0 && !fit.PermissionModes.Has(mode) ||
-		proto.IsExternalLauncher(launch.LegacyLauncher) {
+	if mode == "" || fit.Snapshot == "" || fit.Snapshot != fit.Agent || !fit.SupportsPermissionMode(mode) || fit.PermissionModes != 0 && !fit.PermissionModes.Has(mode) {
 		return false
 	}
 	host := cmp.Or(launch.Host, machineEngine)
-	terminal := models.IsTerminalLauncherSource(fit.Source, fit.Agent) &&
-		(host == "" || host == proto.EngineHerdrBoth || proto.IsEngineHost(host) && !proto.RuntimeEngine(host))
+	isExternal := proto.IsExternalLauncher(launch.LegacyLauncher) || fit.Source == proto.ExternalLauncherSource
+	terminalHost := host == "" || host == proto.EngineHerdrBoth || proto.IsEngineHost(host) && !proto.RuntimeEngine(host)
+	terminal := (models.IsTerminalLauncherSource(fit.Source, fit.Agent) || isExternal) && terminalHost
 	if mode == proto.ModeBypass {
 		return terminal && (fit.Agent == "claude" || fit.Agent == "codex" || fit.Agent == "agy") ||
 			fit.Agent == "agy" && (host == proto.HostAgy || host == "companion")
@@ -407,6 +407,11 @@ func BlockDependents(previews []assistantwire.TaskPermissionPreview, afters [][]
 		blocked = blocked[1:]
 		blockedCount++
 		readyCount--
+		// An unverified or owner-confirmable upstream row is not a hard-blocked invalid target;
+		// keep ready downstream tasks unblocked so confirming the upstream row starts the batch cleanly.
+		if previews[idx].Reason == "unverified" || previews[idx].OwnerConfirmable || OwnerConfirmable(previews[idx]) {
+			continue
+		}
 		for _, id := range []string{reservedIDs[idx], reuseIDs[idx]} {
 			if id == "" {
 				continue

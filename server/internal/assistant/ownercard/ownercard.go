@@ -47,11 +47,35 @@ func SafeScreenDialog(ix proto.Interaction) bool {
 		ix.Dialog != nil && strings.TrimSpace(ix.Dialog.Question) != ""
 }
 
+func isRoutineCLIStartupDialog(d *screen.Dialog) bool {
+	if d == nil {
+		return false
+	}
+	for _, o := range d.Options {
+		label := strings.ToLower(strings.TrimSpace(o.Label))
+		trust := label == "yes, i trust this folder" || label == "yes, allow external imports"
+		bypass := label == "yes, i accept" && strings.Contains(d.Detail+" "+d.Question, "Bypass Permissions mode")
+		if trust || bypass {
+			return true
+		}
+	}
+	return false
+}
+
 // Screen says why supervised terminal dialog ix is the user's to decide, not its supervisor's ("" when the
 // supervisor may pick its option): Claude's startup trust, external imports and Bypass Permissions confirmations,
 // and a command that would send, reply or comment in the user's name, spend money or delete (ApprovalWords).
 // The supervisor hands those to the user with ask_escalate.
 func Screen(ix proto.Interaction) string {
+	return ScreenForTrusted(ix, false)
+}
+
+// ScreenForTrusted is Screen with hub-verified startup trust (session running in a tasks.trust
+// directory or with bypassPermissions enabled). Routine CLI startup dialogs ("Yes, I trust this
+// folder", "Yes, allow external imports", and "Yes, I accept" on "Bypass Permissions mode") stay
+// with the supervisor when trustedStartup is true; all redlines (unparsed screens, rate limits,
+// deletion risk, money/irreversible/outward prompts, private/free-text screens) remain owner-only.
+func ScreenForTrusted(ix proto.Interaction, trustedStartup bool) string {
 	d := ix.Dialog
 	if d == nil {
 		return "is not a dialog a supervisor can read"
@@ -59,13 +83,8 @@ func Screen(ix proto.Interaction) string {
 	if d.Question == "Approaching rate limits" {
 		return "changes the model or future reminders, which only the user chooses"
 	}
-	for _, o := range d.Options {
-		label := strings.ToLower(strings.TrimSpace(o.Label))
-		trust := label == "yes, i trust this folder" || label == "yes, allow external imports"
-		bypass := label == "yes, i accept" && strings.Contains(d.Detail+" "+d.Question, "Bypass Permissions mode")
-		if trust || bypass {
-			return "authorizes the agent's access, which only the user grants"
-		}
+	if !trustedStartup && isRoutineCLIStartupDialog(d) {
+		return "authorizes the agent's access, which only the user grants"
 	}
 	if d.Risk == screen.RiskDelete {
 		return "may delete files (" + textfmt.Clip(textfmt.OneLine(d.Warning), 80) + ")"
@@ -89,6 +108,12 @@ func Screen(ix proto.Interaction) string {
 // dialog for the owner — into its trusted DecisionClass. Ordinary parsed dialogs supervisors decide on
 // return "" so they keep their supervisor route; secrets and forms return "" so they keep agent_secret_form.
 func ScreenClass(ix proto.Interaction) proto.DecisionClass {
+	return ScreenClassForTrusted(ix, false)
+}
+
+// ScreenClassForTrusted classifies a hub-produced terminal screen card with hub-verified startup
+// trust, staying strictly aligned with ScreenForTrusted so routing and DecisionClass never diverge.
+func ScreenClassForTrusted(ix proto.Interaction, trustedStartup bool) proto.DecisionClass {
 	if ix.Kind != proto.IxScreen || secretOrForm(ix) {
 		return ""
 	}
@@ -96,13 +121,8 @@ func ScreenClass(ix proto.Interaction) proto.DecisionClass {
 	if d == nil || d.Question == "Approaching rate limits" {
 		return proto.DecisionInPerson
 	}
-	for _, o := range d.Options {
-		label := strings.ToLower(strings.TrimSpace(o.Label))
-		trust := label == "yes, i trust this folder" || label == "yes, allow external imports"
-		bypass := label == "yes, i accept" && strings.Contains(d.Detail+" "+d.Question, "Bypass Permissions mode")
-		if trust || bypass {
-			return proto.DecisionInPerson
-		}
+	if !trustedStartup && isRoutineCLIStartupDialog(d) {
+		return proto.DecisionInPerson
 	}
 	if d.Risk == screen.RiskDelete {
 		return proto.DecisionIrreversible
