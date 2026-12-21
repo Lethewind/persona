@@ -36,10 +36,8 @@ func Check(ctx context.Context, args json.RawMessage, a Call, report *Report, re
 	return nil
 }
 
-// checkAskBriefFindings keeps the full decision-brief gate for irreversible owner decisions while allowing routine
-// owner asks to omit bureaucratic prior_decision/new_context fields. Explicit prior_decision/new_context values are
-// still validated by decisionbrief (catching repeated question text or placeholders), and any supplied recommend must
-// still match an exact option label.
+// checkAskBriefFindings enforces the full decision brief only for irreversible owner decisions; routine owner asks
+// omit prior_decision/new_context and only verify that any supplied recommend matches an exact option label.
 func checkAskBriefFindings(ctx context.Context, args json.RawMessage, a Call) []error {
 	if !decisionbrief.AskUserRequired(a.DecisionScope, a.OwnerAction) {
 		return nil
@@ -48,10 +46,7 @@ func checkAskBriefFindings(ctx context.Context, args json.RawMessage, a Call) []
 		return decisionbrief.ForAsk(ctx).CheckAskUserFindings(args, a.DecisionScope, a.OwnerAction)
 	}
 	var wire struct {
-		PriorDecision string `json:"prior_decision"`
-		NewContext    string `json:"new_context"`
-		Reason        string `json:"reason"`
-		Questions     []struct {
+		Questions []struct {
 			Recommend string `json:"recommend"`
 			Options   []struct {
 				Label string `json:"label"`
@@ -60,26 +55,6 @@ func checkAskBriefFindings(ctx context.Context, args json.RawMessage, a Call) []
 	}
 	if err := json.Unmarshal(args, &wire); err != nil {
 		return []error{fmt.Errorf("invalid decision brief: use text for prior_decision, new_context, reason and recommend")}
-	}
-	hasPrior := strings.TrimSpace(wire.PriorDecision) != ""
-	hasNew := strings.TrimSpace(wire.NewContext) != ""
-	if hasPrior || hasNew {
-		checkArgs := args
-		if !hasPrior || !hasNew {
-			var obj map[string]json.RawMessage
-			if json.Unmarshal(args, &obj) == nil && obj != nil {
-				if !hasPrior {
-					obj["prior_decision"] = json.RawMessage(`"none"`)
-				}
-				if !hasNew {
-					obj["new_context"] = json.RawMessage(`"routine owner check"`)
-				}
-				if patched, err := json.Marshal(obj); err == nil {
-					checkArgs = patched
-				}
-			}
-		}
-		return decisionbrief.ForAsk(ctx).CheckAskUserFindings(checkArgs, a.DecisionScope, a.OwnerAction)
 	}
 	var errs []error
 	for i, q := range wire.Questions {
@@ -101,17 +76,33 @@ func checkAskBriefFindings(ctx context.Context, args json.RawMessage, a Call) []
 	return errs
 }
 
-// StoredInput removes previews already carried by the interaction and fixes relative deadlines.
+// StoredInput removes previews already carried by the interaction, syncs normalized decision scope/reason, and fixes relative deadlines.
 func StoredInput(args json.RawMessage, a Call, deadline Deadline, now time.Time, wait time.Duration) (json.RawMessage, time.Time, error) {
 	expires := now.Add(wait)
-	if len(a.ContextView) > 0 || a.HasPreview || !deadline.At.IsZero() {
+	var rawMeta struct {
+		DecisionScope string `json:"decision_scope"`
+		WhyOwner      string `json:"why_owner"`
+	}
+	_ = json.Unmarshal(args, &rawMeta)
+	syncScope := a.DecisionScope != "" && rawMeta.DecisionScope != a.DecisionScope
+	syncWhy := a.WhyOwner != "" && rawMeta.WhyOwner != a.WhyOwner
+	if len(a.ContextView) > 0 || a.HasPreview || !deadline.At.IsZero() || syncScope || syncWhy {
 		var m map[string]json.RawMessage
 		if err := json.Unmarshal(args, &m); err != nil {
 			return nil, time.Time{}, fmt.Errorf("arguments: %v", err)
 		}
 		maps.DeleteFunc(m, func(key string, _ json.RawMessage) bool {
-			return strings.EqualFold(key, "context_view") || a.HasPreview && strings.EqualFold(key, "questions")
+			return strings.EqualFold(key, "context_view") ||
+				a.HasPreview && strings.EqualFold(key, "questions") ||
+				syncScope && strings.EqualFold(key, "decision_scope") ||
+				syncWhy && strings.EqualFold(key, "why_owner")
 		})
+		if syncScope {
+			m["decision_scope"], _ = json.Marshal(a.DecisionScope)
+		}
+		if syncWhy {
+			m["why_owner"], _ = json.Marshal(a.WhyOwner)
+		}
 		if a.HasPreview {
 			// The display preview lives in ix.Questions. Keep the rest of the arguments, including recommendations.
 			var raw struct {

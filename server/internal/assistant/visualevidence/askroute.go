@@ -152,7 +152,11 @@ func AskUserRedirect(raw []byte, taskHasDecisionEvidence bool) string {
 			}
 		}
 	}
-	if !RedirectAskUser(strings.TrimSpace(a.TodoID), a.WhyOwner, a.DecisionScope, text.String(), a.ContextView, taskHasDecisionEvidence) {
+	scope := a.DecisionScope
+	if scope == "internal" && strings.TrimSpace(a.WhyOwner) != "" {
+		scope = "owner"
+	}
+	if !RedirectAskUser(strings.TrimSpace(a.TodoID), a.WhyOwner, scope, text.String(), a.ContextView, taskHasDecisionEvidence) {
 		return ""
 	}
 	return TaskReviewSkeleton(a.TodoID, headline, recommend, a.PriorDecision, a.NewContext, options)

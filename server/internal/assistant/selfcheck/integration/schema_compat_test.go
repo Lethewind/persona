@@ -43,7 +43,7 @@ func TestMCPDecisionSchemaAdmission(t *testing.T) {
 		{"required", old, "", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			args := map[string]any{"client_schema_hash": old, "why_owner": "priority", "wait": false, "questions": []any{map[string]any{"question": "Continue the rollout?", "recommend": tc.rec, "options": []map[string]string{{"label": "Proceed"}, {"label": "Pause"}}}}}
+			args := map[string]any{"client_schema_hash": old, "why_owner": "irreversible", "wait": false, "questions": []any{map[string]any{"question": "Continue the rollout?", "recommend": tc.rec, "options": []map[string]string{{"label": "Proceed"}, {"label": "Pause"}}}}}
 			raw, _ := json.Marshal(map[string]any{"name": "ask_user", "session_id": "conv1", "assistant": true, "args": args, "client_schema_hash": tc.hash, "client_schema_sota": tc.name == "surface"})
 			out, handled, err := svc.NodeRequest(t.Context(), "server", "mcp.call", raw)
 			result, ok := out.(proto.ToolResult)

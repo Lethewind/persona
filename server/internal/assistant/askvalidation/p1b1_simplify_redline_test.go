@@ -28,6 +28,27 @@ func TestP1B1NonRedlineWhyOwnerWithInternalScopeNormalizesToOwner(t *testing.T) 
 	if a.DecisionScope != "owner" {
 		t.Fatalf("DecisionScope = %q, want %q", a.DecisionScope, "owner")
 	}
+	stored, _, err := StoredInput(raw, a, Deadline{}, time.Now(), time.Minute)
+	if err != nil {
+		t.Fatalf("StoredInput: %v", err)
+	}
+	var persisted struct {
+		DecisionScope string `json:"decision_scope"`
+		WhyOwner      string `json:"why_owner"`
+	}
+	if err := json.Unmarshal(stored, &persisted); err != nil || persisted.DecisionScope != "owner" {
+		t.Fatalf("StoredInput did not sync normalized decision_scope: %s (%v)", stored, err)
+	}
+	// Explicit decision_scope=owner without why_owner gets a default owner classification without rejecting.
+	ownerBare := json.RawMessage(`{"decision_scope":"owner","questions":[{"question":"Which option?","options":[{"label":"A"},{"label":"B"}]}]}`)
+	a2, _, _, r2 := Parse(ownerBare, time.Now())
+	if err := r2.Err(); err != nil || a2.WhyOwner != "only_owner_knows" {
+		t.Fatalf("bare owner scope err=%v why_owner=%q, want nil and only_owner_knows", err, a2.WhyOwner)
+	}
+	stored2, _, err := StoredInput(ownerBare, a2, Deadline{}, time.Now(), time.Minute)
+	if err != nil || json.Unmarshal(stored2, &persisted) != nil || persisted.WhyOwner != "only_owner_knows" {
+		t.Fatalf("StoredInput did not sync defaulted why_owner: %s (%v)", stored2, err)
+	}
 }
 
 func TestP1B1ReversibleVisibleToOthersAllowsDeadlineDefault(t *testing.T) {

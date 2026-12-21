@@ -56,11 +56,16 @@ func Parse(args json.RawMessage, now time.Time) (Call, DeadlineArgs, Deadline, *
 	if a.DecisionScope != "" && a.DecisionScope != "internal" && a.DecisionScope != "owner" {
 		r.AddText("decision_scope must be internal or owner")
 	}
-	if a.WhyOwner == "" && a.OwnerAction == "" && a.DecisionScope == "" {
-		if hasPersonalUnlockCue(args) {
-			r.AddText("personal unlocks must use owner_action=personal_unlock, never provide a private key")
-		} else {
-			a.DecisionScope = "internal"
+	if a.WhyOwner == "" && a.OwnerAction == "" {
+		switch a.DecisionScope {
+		case "":
+			if hasPersonalUnlockCue(args) {
+				r.AddText("personal unlocks must use owner_action=personal_unlock, never provide a private key")
+			} else {
+				a.DecisionScope = "internal"
+			}
+		case "owner":
+			a.WhyOwner = "only_owner_knows"
 		}
 	}
 	if a.DecisionScope == "internal" && (a.WhyOwner != "" || a.OwnerAction != "") {

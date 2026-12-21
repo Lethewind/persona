@@ -239,6 +239,12 @@ func requireStartUnknownState(t *testing.T, s *Service, todoID string, want bool
 	}
 }
 
+func resetTaskTurns(s *Service) {
+	s.tasks.turns.mu.Lock()
+	s.tasks.turns.loaded, s.tasks.turns.doc = false, taskTurnsDoc{}
+	s.tasks.turns.mu.Unlock()
+}
+
 // Exact creation-id confirmation can arrive after the acknowledged outbox was cleared but before the first
 // post-restart ledger load. The ledger-only signal must be told without being gathered into a new outbox (#5732).
 func TestExactCreationConfirmationRetractsLedgerOnlyStartUnknownAfterRestart(t *testing.T) {
@@ -258,10 +264,8 @@ func TestExactCreationConfirmationRetractsLedgerOnlyStartUnknownAfterRestart(t *
 	}
 
 	simulateSupervisionRestart(t, s)
+	resetTaskTurns(s)
 	turns := &s.tasks.turns
-	turns.mu.Lock()
-	turns.loaded, turns.doc = false, taskTurnsDoc{}
-	turns.mu.Unlock()
 	session := proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude",
 		Hierarchy: &proto.SessionHierarchy{CreationID: todo.ID}, StartedByPersona: true, Status: proto.StatusDone,
 		State: proto.StateUnread, UpdatedAt: time.Now()}
@@ -335,10 +339,7 @@ func TestAgentStartConfirmationRetriesIncompleteLedgerRetraction(t *testing.T) {
 			markLeaderTurnSignalled(t, s, g)
 			s.signal(g)
 			simulateSupervisionRestart(t, s)
-			turns := &s.tasks.turns
-			turns.mu.Lock()
-			turns.loaded, turns.doc = false, taskTurnsDoc{}
-			turns.mu.Unlock()
+			resetTaskTurns(s)
 			if mode == "read" {
 				st.readFailure.Store(true)
 			} else {
@@ -358,9 +359,7 @@ func TestAgentStartConfirmationRetriesIncompleteLedgerRetraction(t *testing.T) {
 			st.readFailure.Store(false)
 			st.writeFailure.Store(false)
 			simulateSupervisionRestart(t, s)
-			turns.mu.Lock()
-			turns.loaded, turns.doc = false, taskTurnsDoc{}
-			turns.mu.Unlock()
+			resetTaskTurns(s)
 			s.watchTurn(ctx, todoNow(s, todo.ID), []proto.Session{session})
 			if got := storedSupervisePending(t, s)[g.id()]; got.Key == g.Key {
 				t.Errorf("the confirmed start-unknown replayed after the %s failure recovered", mode)
@@ -392,10 +391,7 @@ func TestAgentStartConfirmationCleansOutboxWhenToldPredatesRestart(t *testing.T)
 	}
 	// The process stopped after the ledger receipt but before the outbox cleanup. The exact link remains confirmed.
 	simulateSupervisionRestart(t, s)
-	turns := &s.tasks.turns
-	turns.mu.Lock()
-	turns.loaded, turns.doc = false, taskTurnsDoc{}
-	turns.mu.Unlock()
+	resetTaskTurns(s)
 	session := proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusDone,
 		State: proto.StateUnread, UpdatedAt: time.Now()}
 	s.watchTurn(ctx, todoNow(s, todo.ID), []proto.Session{session})
@@ -429,10 +425,7 @@ func TestSessionsChangedRetractsToldStartUnknownBeforeRelayDrain(t *testing.T) {
 		t.Fatal("the crash-boundary fixture did not persist told")
 	}
 	simulateSupervisionRestart(t, s)
-	turns := &s.tasks.turns
-	turns.mu.Lock()
-	turns.loaded, turns.doc = false, taskTurnsDoc{}
-	turns.mu.Unlock()
+	resetTaskTurns(s)
 	idle := proto.Session{SessionID: "conv1", MachineID: "box", Assistant: true, Status: proto.StatusIdle}
 	confirmed := proto.Session{SessionID: "s-confirmed", MachineID: "box", Cwd: "/code/app", Agent: "claude",
 		Hierarchy: &proto.SessionHierarchy{CreationID: todo.ID}, StartedByPersona: true, Status: proto.StatusDone, UpdatedAt: time.Now()}
@@ -472,9 +465,7 @@ func TestSessionsChangedDoesNotDrainAfterARelayReadFailure(t *testing.T) {
 		t.Fatal("the crash-boundary fixture did not persist told")
 	}
 	simulateSupervisionRestart(t, s)
-	s.tasks.turns.mu.Lock()
-	s.tasks.turns.loaded, s.tasks.turns.doc = false, taskTurnsDoc{}
-	s.tasks.turns.mu.Unlock()
+	resetTaskTurns(s)
 	idle := proto.Session{SessionID: "conv1", MachineID: "box", Assistant: true, Status: proto.StatusIdle}
 	confirmed := proto.Session{SessionID: "s-confirmed", MachineID: "box", Cwd: "/code/app", Agent: "claude",
 		Hierarchy: &proto.SessionHierarchy{CreationID: todo.ID}, StartedByPersona: true, Status: proto.StatusDone, UpdatedAt: time.Now()}
@@ -531,9 +522,7 @@ func TestToldOutboxRetractedBeforeDigest(t *testing.T) {
 				t.Fatal("the crash-boundary fixture did not persist told")
 			}
 			simulateSupervisionRestart(t, s)
-			s.tasks.turns.mu.Lock()
-			s.tasks.turns.loaded, s.tasks.turns.doc = false, taskTurnsDoc{}
-			s.tasks.turns.mu.Unlock()
+			resetTaskTurns(s)
 			idle := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
 			if tc.startup {
 				s.todos.mu.Lock()
