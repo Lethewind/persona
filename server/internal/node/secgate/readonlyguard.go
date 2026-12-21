@@ -357,7 +357,7 @@ func EngineSwitchMode(to, mode string, readonly bool) string {
 	case proto.ModePlan:
 		return mode
 	case proto.ModeBypass:
-		if to == "codex" {
+		if to == "codex" || to == "claude" {
 			return mode
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -14,12 +15,78 @@ import (
 )
 
 func isReadonlyPersonaTool(name string) bool {
-	switch name {
-	case "report_to_supervisor", "a2a_report", "a2a_get", "expand_event":
-		return true
-	default:
+	return assistantwire.IsReadonlyReportTool(name)
+}
+
+func safeScratchRel(rel string) bool {
+	if rel == "" || rel == "." || !filepath.IsLocal(rel) {
 		return false
 	}
+	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+		if readonlyCredentialSegment(seg) || strings.HasPrefix(strings.ToLower(seg), "manager.json") {
+			return false
+		}
+	}
+	return true
+}
+
+// safePersonaScratchJSONFile permits a read-only internal tool --json-file operand pointing strictly
+// inside a Persona scratch directory, while keeping every other .persona file (such as hub.json or
+// admin.cred), symlink escapes, traversal segments, and credential names denied.
+func (policy scope) safePersonaScratchJSONFile(pathArg, cwd string) bool {
+	if pathArg == "" || strings.ContainsRune(pathArg, '\\') || strings.ContainsRune(pathArg, '\x00') || hasDotDotSegment(pathArg) {
+		return false
+	}
+	if !policy.local() {
+		for _, stateDir := range []string{".persona", compat.StateDir} {
+			prefix := "~/" + stateDir + "/" + scratchDirName + "/"
+			if rel, ok := strings.CutPrefix(pathArg, prefix); ok {
+				return safeScratchRel(filepath.FromSlash(rel))
+			}
+		}
+		return false
+	}
+	target := pathArg
+	if strings.HasPrefix(target, "~/") {
+		if policy.home == "" {
+			return false
+		}
+		target = filepath.Join(policy.home, target[2:])
+	} else if !filepath.IsAbs(target) {
+		target = filepath.Join(cwd, target)
+	}
+	physical, ok := physicalPath(target)
+	if !ok {
+		return false
+	}
+	var scratchRoots []string
+	for _, dir := range policy.state {
+		if dir != "" {
+			scratchRoots = append(scratchRoots, filepath.Join(dir, scratchDirName))
+		}
+	}
+	if policy.home != "" {
+		scratchRoots = append(scratchRoots,
+			filepath.Join(policy.home, ".persona", scratchDirName),
+			filepath.Join(policy.home, compat.StateDir, scratchDirName),
+		)
+	}
+	for _, scratchRoot := range scratchRoots {
+		realRoot, ok := physicalPath(scratchRoot)
+		if !ok || realRoot != scratchRoot {
+			continue
+		}
+		rel, err := filepath.Rel(scratchRoot, physical)
+		if err != nil || !safeScratchRel(rel) {
+			continue
+		}
+		if info, err := os.Stat(physical); err != nil {
+			return os.IsNotExist(err)
+		} else {
+			return info.Mode().IsRegular()
+		}
+	}
+	return false
 }
 
 // safeReadonlyPersonaTool allows CLI-form invocations of internal Persona reporting tools that
@@ -48,7 +115,7 @@ func (policy scope) safeReadonlyPersonaTool(args []string, cwd string) bool {
 			return true
 		}
 		if pathArg, ok := strings.CutPrefix(arg, "--json-file="); ok {
-			return pathArg == "-" || policy.readPath(pathArg, cwd, false) && policy.inWorkspace(pathArg, cwd)
+			return pathArg == "-" || policy.readPath(pathArg, cwd, false) && policy.inWorkspace(pathArg, cwd) || policy.safePersonaScratchJSONFile(pathArg, cwd)
 		}
 		if strings.HasPrefix(arg, "-") {
 			return false
@@ -60,7 +127,7 @@ func (policy scope) safeReadonlyPersonaTool(args []string, cwd string) bool {
 			return false
 		}
 		pathArg := toolArgs[1]
-		return pathArg == "-" || policy.readPath(pathArg, cwd, false) && policy.inWorkspace(pathArg, cwd)
+		return pathArg == "-" || policy.readPath(pathArg, cwd, false) && policy.inWorkspace(pathArg, cwd) || policy.safePersonaScratchJSONFile(pathArg, cwd)
 	default:
 		return false
 	}

@@ -41,7 +41,7 @@ import (
 //
 // Only text goes over: a message with photos is refused (switch_unsupported) and the switch waits, rather than the
 // photos being lost on the way. Effort is the one picked only (the engines' levels differ); the permission mode goes
-// where the other engine has it (plan, and bypassPermissions to Codex).
+// where the other engine has it (plan, and bypassPermissions between Claude Code and Codex).
 
 // engineSwitchBudget bounds a switch to the other engine from the first Ctrl+C on: up to three starts where the
 // launcher switch has two (the parked session, a fresh one, the agent back on its own launcher), each within
@@ -632,7 +632,7 @@ func (n *Node) resumeParkedCodex(ctx context.Context, c *engineCarry, prompt str
 	if had && !prev.StartedAt.IsZero() {
 		st.StartedAt = prev.StartedAt
 	}
-	if c.mode == "plan" {
+	if c.mode == proto.ModePlan || c.mode == proto.ModeBypass {
 		st.AppMode = c.mode
 	}
 	n.state.put(id, st)
@@ -739,7 +739,7 @@ func (n *Node) engineSwitchedTo(ctx context.Context, c *engineCarry, newID strin
 		}
 		if p.to == "codex" {
 			st.Model, st.ModelEffort = c.ps.Model, p.fresh.Effort
-			if c.mode == "plan" {
+			if c.mode == proto.ModePlan || c.mode == proto.ModeBypass {
 				st.AppMode = c.mode
 			}
 		}

@@ -81,8 +81,21 @@ const ScopeA2A = "agents.a2a"
 
 const ReadonlyReportsToolSet = "readonly_reports"
 
+// ReadonlyReportToolNames are the internal reporting and read-only task-context tools
+// permitted for read-only workers across MCP, CLI, and restricted sockets.
+var ReadonlyReportToolNames = []string{
+	"a2a_report",
+	"report_to_supervisor",
+	"a2a_get",
+	"a2a_read",
+	"a2a_sessions",
+	"expand_event",
+	"todo_decisions",
+	"todo_repositories_get",
+}
+
 func IsReadonlyReportTool(name string) bool {
-	return name == "a2a_report" || name == "report_to_supervisor"
+	return slices.Contains(ReadonlyReportToolNames, name)
 }
 
 // A2AToolNames are the A2A tools every session in scope gets, whatever its harness: the node binds their caller

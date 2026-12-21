@@ -26,12 +26,13 @@ func (n *Node) localReadonlyReports(launcher string, argv []string, mode string)
 
 func readonlyReportArgs(binary string) []string {
 	command, _ := json.Marshal(binary)
+	enabledTools, _ := json.Marshal(assistantwire.ReadonlyReportToolNames)
 	return []string{
 		"-c", "mcp_servers.persona_reports.command=" + string(command),
 		"-c", `mcp_servers.persona_reports.args=["mcp"]`,
 		"-c", `mcp_servers.persona_reports.env={PERSONA_TOOL_SET="readonly_reports",PERSONA_ASSISTANT="0",PERSONA_SESSION_ID="",PERSONA_A2A_TOKEN="",PERSONA_MCP_EXCLUDE_A2A="0"}`,
 		"-c", `mcp_servers.persona_reports.env_vars=["PERSONA_HOME","` + nodeclient.ReadonlyReportTokenEnv + `"]`,
-		"-c", `mcp_servers.persona_reports.enabled_tools=["a2a_report","report_to_supervisor"]`,
+		"-c", `mcp_servers.persona_reports.enabled_tools=` + string(enabledTools),
 		"-c", `shell_environment_policy.set.` + nodeclient.ReadonlyReportTokenEnv + `=""`,
 	}
 }

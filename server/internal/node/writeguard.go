@@ -32,6 +32,34 @@ func errReadOnly(path string) error {
 	return &rpc.Error{Code: proto.CodeReadOnly, Message: fmt.Sprintf("%s is read-only from the phone (only folders in the home are writable)", path)}
 }
 
+func isPersonaScratchRel(rel string) bool {
+	for _, stateDir := range []string{".persona", strings.ToLower(compat.StateDir)} {
+		scratch := stateDir + "/scratch"
+		if rel == scratch || strings.HasPrefix(rel, scratch+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func isPersonaScratchRoot(rel string) bool {
+	for _, stateDir := range []string{".persona", strings.ToLower(compat.StateDir)} {
+		if rel == stateDir+"/scratch" {
+			return true
+		}
+	}
+	return false
+}
+
+func isDataDirScratch(p, dir string) bool {
+	scratch := dir + "/scratch"
+	return p == scratch || strings.HasPrefix(p, scratch+"/")
+}
+
+func isDataDirScratchRoot(p, dir string) bool {
+	return p == dir+"/scratch"
+}
+
 // writable says whether real (absolute, clean, links already followed) is a place a client may change.
 func (n *Node) writable(real string) error {
 	if err := n.offLimitsResolved(real); err != nil {
@@ -68,6 +96,9 @@ func (n *Node) writable(real string) error {
 	}
 	for _, d := range noWriteDirs {
 		if d = strings.ToLower(d); rel == d || strings.HasPrefix(rel, d+"/") {
+			if isPersonaScratchRel(rel) {
+				continue
+			}
 			return errReadOnly(real)
 		}
 	}
@@ -75,10 +106,10 @@ func (n *Node) writable(real string) error {
 	// finds it (#5694). With PERSONA_HOME=~ it is the home itself, which stays writable.
 	for _, dir := range n.dataDirs() {
 		if !isHome(dir, n.home) {
-			if p == dir || strings.HasPrefix(p, dir+"/") {
+			if (p == dir || strings.HasPrefix(p, dir+"/")) && !isDataDirScratch(p, dir) {
 				return errReadOnly(real)
 			}
-			if drel, ok := homeRel(dir, n.home); ok && (rel == drel || strings.HasPrefix(rel, drel+"/")) {
+			if drel, ok := homeRel(dir, n.home); ok && (rel == drel || strings.HasPrefix(rel, drel+"/")) && !isDataDirScratch(rel, drel) {
 				return errReadOnly(real)
 			}
 		}
@@ -176,15 +207,18 @@ func (n *Node) hasProtectedDescendant(real string) bool {
 					return true
 				}
 			}
+			if isPersonaScratchRoot(rel) {
+				return true
+			}
 		}
 	}
 	for _, dir := range n.dataDirs() {
 		if !isHome(dir, n.home) {
-			if pathIsOrContains(p, dir) {
+			if pathIsOrContains(p, dir) || isDataDirScratchRoot(p, dir) {
 				return true
 			}
 			if hasRel {
-				if drel, ok := homeRel(dir, n.home); ok && pathIsOrContains(rel, drel) {
+				if drel, ok := homeRel(dir, n.home); ok && (pathIsOrContains(rel, drel) || isDataDirScratchRoot(rel, drel)) {
 					return true
 				}
 			}
