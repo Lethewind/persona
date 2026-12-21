@@ -141,8 +141,31 @@ func TestAskUserOwnerDecisionSources(t *testing.T) {
 		}
 	}
 	e := newRouteEnv(t, nil, true)
-	if _, err := e.s.toolAskUser(context.Background(), "server", "lead1", json.RawMessage(`{"questions":[{"question":"Unclassified"}]}`)); err == nil {
-		t.Fatal("unclassified ask_user reached a card")
+	if _, err := e.s.toolAskUser(context.Background(), "server", "lead1", json.RawMessage(`{"questions":[{"question":"Please share your 1Password private key"}]}`)); err == nil {
+		t.Fatal("unclassified private-key ask_user reached a card")
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.s.toolAskUser(context.Background(), "server", "lead1", json.RawMessage(`{"questions":[{"question":"Unclassified"}]}`))
+		done <- err
+	}()
+	var ix proto.Interaction
+	waitFor(t, "bare execution ask routes internally without owner push", func() bool {
+		qs := e.s.pendingQuestions()
+		if len(qs) != 1 {
+			return false
+		}
+		ix = qs[0]
+		return e.s.internalCard(ix)
+	})
+	if e.pushesOf(ix.ID) != 0 {
+		t.Fatalf("bare execution ask pushed to owner: pushes=%d", e.pushesOf(ix.ID))
+	}
+	if err := e.s.resolve(ix.ID, proto.Resolution{Cancel: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 

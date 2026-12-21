@@ -1421,12 +1421,25 @@ func TestParseAskUserQuestionBody(t *testing.T) {
 }
 
 func TestOwnerAskUserRefusesMissingDecisionBrief(t *testing.T) {
-	raw := []byte(`{"why_owner":"priority","questions":[{"question":"Proceed?","options":[{"label":"Yes"},{"label":"No"}]}]}`)
+	// Irreversible redline owner decisions still enforce the full decision brief.
+	raw := []byte(`{"why_owner":"irreversible","questions":[{"question":"Proceed?","options":[{"label":"Yes"},{"label":"No"}]}]}`)
 	_, err := (&Service{}).toolAskUser(context.Background(), "server", "s", raw)
 	for _, want := range []string{"prior_decision", "new_context", "questions[0].recommend"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("error = %v, want %s", err, want)
 		}
+	}
+}
+
+func TestBareAskUserStillRefusedDuringPrivateJustMeTurn(t *testing.T) {
+	needsRecordingModule(t)
+	s := newTestService(t, newFakeHub())
+	s.justMeSent("server", "s-priv")
+	s.justMeStarted("server", "s-priv", true, false)
+	raw := []byte(`{"questions":[{"question":"Pick option?","options":[{"label":"A"},{"label":"B"}]}]}`)
+	_, err := s.toolAskUser(context.Background(), "server", "s-priv", raw)
+	if err == nil || !strings.Contains(err.Error(), "private (Just me)") {
+		t.Fatalf("bare ask_user during private turn must be blocked by justMeNow isolation, got err=%v", err)
 	}
 }
 

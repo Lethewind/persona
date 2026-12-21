@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/decisionbrief"
+	"github.com/nwverse/persona/server/internal/assistant/ownerwait"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -19,20 +20,85 @@ func Check(ctx context.Context, args json.RawMessage, a Call, report *Report, re
 	// When argument parsing already rejects the call, merge the independent decision-brief findings into the same
 	// report so the model gets every missing/conflicting item in one retry. A single finding stays its original error.
 	if report.Len() > 0 {
-		return Combine(report, decisionbrief.ForAsk(ctx).CheckAskUserFindings(args, a.DecisionScope, a.OwnerAction))
+		return Combine(report, checkAskBriefFindings(ctx, args, a))
 	}
 	// A syntactically complete call keeps the #30819 order: the task-acceptance redirect runs before the brief gate,
 	// so an acceptance ask is redirected to task_review with its skeleton instead of being told to add brief fields.
 	if err := redirect(); err != nil {
 		return err
 	}
-	briefErrs := decisionbrief.ForAsk(ctx).CheckAskUserFindings(args, a.DecisionScope, a.OwnerAction)
+	briefErrs := checkAskBriefFindings(ctx, args, a)
 	if len(briefErrs) > 0 {
 		// The brief gate is the only failure left: attach the mode's required-combination list so one retry is enough,
 		// while preserving every brief leaf for stale-schema classification.
 		return CombineBrief(ModeHint(a), briefErrs)
 	}
 	return nil
+}
+
+// checkAskBriefFindings keeps the full decision-brief gate for irreversible owner decisions while allowing routine
+// owner asks to omit bureaucratic prior_decision/new_context fields. Explicit prior_decision/new_context values are
+// still validated by decisionbrief (catching repeated question text or placeholders), and any supplied recommend must
+// still match an exact option label.
+func checkAskBriefFindings(ctx context.Context, args json.RawMessage, a Call) []error {
+	if !decisionbrief.AskUserRequired(a.DecisionScope, a.OwnerAction) {
+		return nil
+	}
+	if a.WhyOwner == ownerwait.WhyIrreversible {
+		return decisionbrief.ForAsk(ctx).CheckAskUserFindings(args, a.DecisionScope, a.OwnerAction)
+	}
+	var wire struct {
+		PriorDecision string `json:"prior_decision"`
+		NewContext    string `json:"new_context"`
+		Reason        string `json:"reason"`
+		Questions     []struct {
+			Recommend string `json:"recommend"`
+			Options   []struct {
+				Label string `json:"label"`
+			} `json:"options"`
+		} `json:"questions"`
+	}
+	if err := json.Unmarshal(args, &wire); err != nil {
+		return []error{fmt.Errorf("invalid decision brief: use text for prior_decision, new_context, reason and recommend")}
+	}
+	hasPrior := strings.TrimSpace(wire.PriorDecision) != ""
+	hasNew := strings.TrimSpace(wire.NewContext) != ""
+	if hasPrior || hasNew {
+		checkArgs := args
+		if !hasPrior || !hasNew {
+			var obj map[string]json.RawMessage
+			if json.Unmarshal(args, &obj) == nil && obj != nil {
+				if !hasPrior {
+					obj["prior_decision"] = json.RawMessage(`"none"`)
+				}
+				if !hasNew {
+					obj["new_context"] = json.RawMessage(`"routine owner check"`)
+				}
+				if patched, err := json.Marshal(obj); err == nil {
+					checkArgs = patched
+				}
+			}
+		}
+		return decisionbrief.ForAsk(ctx).CheckAskUserFindings(checkArgs, a.DecisionScope, a.OwnerAction)
+	}
+	var errs []error
+	for i, q := range wire.Questions {
+		rec := strings.TrimSpace(q.Recommend)
+		if rec == "" || len(q.Options) == 0 {
+			continue
+		}
+		matched := false
+		for _, o := range q.Options {
+			if strings.TrimSpace(o.Label) == rec {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			errs = append(errs, fmt.Errorf("questions[%d].recommend must be the exact label of one of its options, so the card can mark it", i))
+		}
+	}
+	return errs
 }
 
 // StoredInput removes previews already carried by the interaction and fixes relative deadlines.
