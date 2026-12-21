@@ -518,7 +518,7 @@ func TestPreparedSettingAutonomousSecondarySecurityMatrix(t *testing.T) {
 		{"private_flag", proto.Interaction{ID: "ix_deny_7", Kind: proto.IxPermission, ToolName: "message_send", Private: true}},
 		{"owner_proposal", proto.Interaction{ID: "ix_deny_8", Kind: proto.IxPermission, ToolName: "confirm_outbound", OwnerProposal: true}},
 		{"decision_in_person", proto.Interaction{ID: "ix_deny_9", Kind: proto.IxPermission, ToolName: "computer_run", DecisionClass: proto.DecisionInPerson}},
-		{"privacy_space_cwd", proto.Interaction{ID: "ix_deny_10", Kind: proto.IxPermission, ToolName: "mail_send", Cwd: "/home/dev/.persona/health"}},
+		{"privacy_space_private_flag", proto.Interaction{ID: "ix_deny_10", Kind: proto.IxPermission, ToolName: "mail_send", Cwd: "/home/dev/.persona/health", Private: true}},
 		{"secret_run", proto.Interaction{ID: "ix_deny_11", Kind: proto.IxPermission, ToolName: proto.SecretRunTool}},
 		{"mcp_secret_run", proto.Interaction{ID: "ix_deny_12", Kind: proto.IxPermission, ToolName: "mcp__persona__secret_run"}},
 		{"secret_handoff", proto.Interaction{ID: "ix_deny_13", Kind: proto.IxPermission, ToolName: proto.SecretHandoffTool}},
@@ -652,6 +652,160 @@ func TestPhoneToolAutonomousEligibleAndWireForwarding(t *testing.T) {
 			}
 			if sawApproval != tc.wantWait {
 				t.Fatalf("sawApproval = %v, want %v", sawApproval, tc.wantWait)
+			}
+		})
+	}
+}
+
+func TestPreparedSettingAutonomousProjectSpaceAndRedlines(t *testing.T) {
+	allow := true
+	autoRes := proto.Resolution{Allow: &allow, AnsweredBy: proto.AnsweredByAssistant, Reason: "autonomous"}
+
+	// Ordinary project space cwd (Private == false) and direction prompt/auto_review_policy keys
+	// whose direction IDs contain secret-like words must be eligible for autonomous apply.
+	allowed := []struct {
+		name string
+		ix   proto.Interaction
+	}{
+		{
+			name: "ordinary_project_space_cwd",
+			ix: proto.Interaction{
+				ID:        "ix_proj_space_1",
+				Kind:      proto.IxPermission,
+				ToolName:  "persona_settings",
+				Cwd:       "/home/dev/.persona/tracks/project-alpha",
+				ToolInput: json.RawMessage(`{"action":"set","key":"assistant.task_lessons","value":true}`),
+			},
+		},
+		{
+			name: "non_private_space_cwd_mail_send",
+			ix: proto.Interaction{
+				ID:           "ix_proj_space_2",
+				Kind:         proto.IxPermission,
+				ToolName:     "mail_send",
+				OutwardWrite: true,
+				Cwd:          "/home/dev/.persona/tracks/work-repo",
+				ToolInput:    json.RawMessage(`{"to":"team@example.com"}`),
+			},
+		},
+		{
+			name: "direction_prompt_with_token_segment",
+			ix: proto.Interaction{
+				ID:        "ix_dir_prompt_1",
+				Kind:      proto.IxPermission,
+				ToolName:  "persona_settings",
+				ToolInput: json.RawMessage(`{"action":"set","key":"direction.token_refresh.prompt","value":"Check expiry"}`),
+			},
+		},
+		{
+			name: "direction_auto_review_policy_with_key_segment",
+			ix: proto.Interaction{
+				ID:        "ix_dir_policy_1",
+				Kind:      proto.IxPermission,
+				ToolName:  "persona_settings",
+				ToolInput: json.RawMessage(`{"action":"set","key":"direction.api_key_migration.auto_review_policy","value":"strict"}`),
+			},
+		},
+	}
+	for _, tc := range allowed {
+		t.Run("allow_"+tc.name, func(t *testing.T) {
+			if !preparedSettingAutonomousEligible(tc.ix) {
+				t.Fatalf("preparedSettingAutonomousEligible(%s) = false, want true", tc.name)
+			}
+			h := &Hub{}
+			var applies atomic.Int32
+			if err := h.retainPreparedSetting("manager-a", tc.ix, func(context.Context, proto.Resolution) (string, error) {
+				applies.Add(1)
+				return "ok", nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			params, _ := json.Marshal(assistantwire.FleetApprovalApply{
+				InteractionID: wireids.InteractionID(tc.ix.ID),
+				Resolution:    autoRes,
+				Autonomous:    true,
+			})
+			raw, err := busMethods[assistantwire.MethodFleetApprovalApply](h, context.Background(), &busConn{ident: db.BusIdentity{ID: "manager-a"}}, params)
+			if err != nil || raw.(assistantwire.FleetApprovalApplyResult).Text != "ok" || applies.Load() != 1 {
+				t.Fatalf("bus apply %s failed: raw=%#v err=%v applies=%d", tc.name, raw, err, applies.Load())
+			}
+		})
+	}
+
+	// Hard redlines MUST stay blocked at the Hub layer.
+	denied := []struct {
+		name string
+		ix   proto.Interaction
+	}{
+		{
+			name: "private_space_card",
+			ix: proto.Interaction{
+				ID:       "ix_redline_priv",
+				Kind:     proto.IxPermission,
+				ToolName: "mail_send",
+				Cwd:      "/home/dev/.persona/health",
+				Private:  true,
+			},
+		},
+		{
+			name: "cross_space_borrow_enabled_single",
+			ix: proto.Interaction{
+				ID:        "ix_redline_borrow_1",
+				Kind:      proto.IxPermission,
+				ToolName:  "persona_settings",
+				ToolInput: json.RawMessage(`{"action":"set","key":"assistant.cross_space_borrow_enabled","value":true}`),
+			},
+		},
+		{
+			name: "cross_space_borrow_short_key",
+			ix: proto.Interaction{
+				ID:        "ix_redline_borrow_2",
+				Kind:      proto.IxPermission,
+				ToolName:  "persona_settings",
+				ToolInput: json.RawMessage(`{"action":"set","key":"assistant.cross_space_borrow","value":true}`),
+			},
+		},
+		{
+			name: "cross_space_borrow_batch",
+			ix: proto.Interaction{
+				ID:        "ix_redline_borrow_3",
+				Kind:      proto.IxPermission,
+				ToolName:  "persona_settings",
+				ToolInput: json.RawMessage(`{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"Assistant.Cross_Space_Borrow_Enabled","value":true}]}`),
+			},
+		},
+		{
+			name: "cross_space_borrow_omitted_action_batch",
+			ix: proto.Interaction{
+				ID:        "ix_redline_borrow_4",
+				Kind:      proto.IxPermission,
+				ToolName:  "persona_settings",
+				ToolInput: json.RawMessage(`{"changes":[{"action":"set","key":"assistant.cross_space_borrow_enabled","value":true}]}`),
+			},
+		},
+		{
+			name: "orchestration_policy_case_escalation",
+			ix: proto.Interaction{
+				ID:        "ix_redline_esc_1",
+				Kind:      proto.IxPermission,
+				ToolName:  "persona_settings",
+				ToolInput: json.RawMessage(`{"action":"set","key":"Assistant.Orchestration_Policy","value":" AUTONOMOUS "}`),
+			},
+		},
+		{
+			name: "sensitive_secret_key",
+			ix: proto.Interaction{
+				ID:        "ix_redline_sec_1",
+				Kind:      proto.IxPermission,
+				ToolName:  "persona_settings",
+				ToolInput: json.RawMessage(`{"action":"set","key":"direction.token_refresh.secret","value":"x"}`),
+			},
+		},
+	}
+	for _, tc := range denied {
+		t.Run("deny_"+tc.name, func(t *testing.T) {
+			if preparedSettingAutonomousEligible(tc.ix) {
+				t.Fatalf("preparedSettingAutonomousEligible(%s) = true, want false", tc.name)
 			}
 		})
 	}

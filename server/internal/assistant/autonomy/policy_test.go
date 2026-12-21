@@ -34,7 +34,8 @@ func TestTier3HardRedLine(t *testing.T) {
 			{ToolName: "secret_handoff"},
 			{ToolName: "ask_user"},
 			{ToolName: "secret_store"},
-			{ToolName: "persona_settings", ToolInput: []byte(`{"key":"assistant.delivery_gate","action":"set"}`)},
+			{ToolName: "persona_settings", DecisionClass: proto.DecisionInPerson, ToolInput: []byte(`{"key":"assistant.delivery_gate","action":"set"}`)},
+			{ToolName: "persona_settings", ToolInput: []byte(`{"key":"assistant.cross_space_borrow_enabled","action":"set","value":true}`)},
 			{ToolName: "persona_settings", ToolInput: []byte(`{"key":"assistant.orchestration_policy","action":"set","value":"autonomous"}`)},
 			{ToolName: "schedule_routine", Private: true},
 		} {

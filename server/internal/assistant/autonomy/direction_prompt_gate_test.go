@@ -9,11 +9,12 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestDirectionPromptNeedsOwnerInAutonomousMode(t *testing.T) {
+func TestDirectionPromptAllowedInAutonomousModeWithRedlines(t *testing.T) {
 	callers := map[string]TrustDecision{
 		"lead": EvaluateCaller(NewCallerContext(settings.OrchestrationAutonomous, "srv", "conv_lead").WithRoles(false, true, false, false)),
 		"main": EvaluateCaller(NewCallerContext(settings.OrchestrationAutonomous, "srv", "main").WithRoles(true, false, false, false)),
 	}
+	guided := EvaluateCaller(NewCallerContext(settings.OrchestrationGuided, "srv", "main").WithRoles(true, false, false, false))
 	for role, caller := range callers {
 		if !caller.Allowed() {
 			t.Fatalf("%s caller not autonomous-allowed: %+v", role, caller)
@@ -33,13 +34,15 @@ func TestDirectionPromptNeedsOwnerInAutonomousMode(t *testing.T) {
 						"hub":      EvaluateHubCard(caller, card, false, privacy(false)),
 						"agent":    EvaluateAgentCard(caller, card, false, privacy(false)),
 					} {
-						wantAllow := action == "get" || action == "list"
-						if decision.Allowed() != wantAllow {
-							t.Errorf("%s %s %s: allowed=%t (%s), want %t", role, gate, payload, decision.Allowed(), decision.Reason(), wantAllow)
+						if !decision.Allowed() {
+							t.Errorf("%s %s %s: allowed=%t (%s), want true", role, gate, payload, decision.Allowed(), decision.Reason())
 						}
-						if !wantAllow && decision.Reason() != "direction_prompt_owner_approval_required" {
-							t.Errorf("%s %s %s: reason=%q, want direction_prompt_owner_approval_required", role, gate, payload, decision.Reason())
-						}
+					}
+					if decision := EvaluatePreparedCard(guided, card, unasked(t), defaultRoutineCommandRisk); decision.Allowed() {
+						t.Errorf("guided %s: unexpectedly allowed (%s)", payload, decision.Reason())
+					}
+					if decision := EvaluatePreparedCard(caller, card, privacy(true), defaultRoutineCommandRisk); decision.Allowed() || decision.Reason() != "privacy_space_outbound_protected" {
+						t.Errorf("%s privacy %s: allowed=%t (%s), want privacy_space_outbound_protected", role, payload, decision.Allowed(), decision.Reason())
 					}
 				}
 			}

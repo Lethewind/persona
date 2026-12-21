@@ -51,8 +51,9 @@ func plainReopen(ix proto.Interaction) bool {
 //
 // It never takes a card off the phone for an untrusted caller (EvaluateCaller), a physical-secret or form card, a
 // privacy-space boundary (the caller's conversation or any target to-do's space), a card with no to-do it can name,
-// or a todo_complete / todo_delete whose to-do still has a live Agent or external run: closing those stays the
-// owner's decision. privacySpaceOutbound is asked only once the checks before it pass.
+// or a todo_delete whose to-do still has a live Agent or external run: deleting active work stays the owner's
+// decision, while reversible todo_complete and todo_reopen may run cardless under autonomous mode.
+// privacySpaceOutbound is asked only once the checks before it pass.
 func EvaluateTodoManage(caller TrustDecision, ix proto.Interaction, todoID string, privacySpaceOutbound func() bool, guard TodoGuard) GateDecision {
 	if !caller.Allowed() && !(caller.CanAudit() && plainReopen(ix)) {
 		return denyGate(caller.Reason())
@@ -85,7 +86,7 @@ func EvaluateTodoManage(caller TrustDecision, ix proto.Interaction, todoID strin
 		if private {
 			return denyGate("privacy_space_outbound_protected")
 		}
-		if active && tool != "todo_reopen" {
+		if active && tool == "todo_delete" {
 			return denyGate("todo_active_work_protected")
 		}
 	}

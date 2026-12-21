@@ -343,20 +343,6 @@ func TestEvaluatePreparedCardCoreAllowlistAndRedlines(t *testing.T) {
 			},
 		},
 		{
-			name: "park_watch_auto_approve_self_escalation_single",
-			ix: proto.Interaction{
-				Kind: proto.IxPermission, ToolName: settings.ToolName,
-				ToolInput: json.RawMessage(`{"key":"assistant.park_watch_auto_approve","action":"set","value":true}`),
-			},
-		},
-		{
-			name: "park_watch_auto_approve_self_escalation_batch",
-			ix: proto.Interaction{
-				Kind: proto.IxPermission, ToolName: settings.ToolName,
-				ToolInput: json.RawMessage(`{"action":"batch","changes":[{"key":"assistant.task_lessons","action":"set","value":true},{"key":"assistant.park_watch_auto_approve","action":"set","value":true}]}`),
-			},
-		},
-		{
 			name: "sensitive_mail_accounts",
 			ix: proto.Interaction{
 				Kind: proto.IxPermission, ToolName: settings.ToolName,
@@ -939,8 +925,6 @@ func TestAutonomyGatesFailClosedHardening(t *testing.T) {
 		{"dot_persona_phone_lock", proto.Interaction{Kind: proto.IxPermission, ToolName: "persona.phone_home_control", ToolInput: json.RawMessage(`{"accessory_id":"front","control":"lock"}`)}},
 		{"list_with_redacted", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"list","redacted":true}`)}},
 		{"list_with_sensitive_key", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"list","key":"mail.accounts"}`)}},
-		{"discovered_opt_in_single", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, DecisionClass: proto.DecisionMoney, ToolInput: json.RawMessage(`{"action":"set","key":"execution.discovered_opt_in","value":{"machine":"box-a","launcher":"custom-cli","enabled":true}}`)}},
-		{"discovered_opt_in_batch", proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, DecisionClass: proto.DecisionMoney, ToolInput: json.RawMessage(`{"action":"batch","changes":[{"action":"set","key":"execution.discovered_opt_in","value":{"machine":"box-a","launcher":"custom-cli","enabled":true}}]}`)}},
 	} {
 		if dec := EvaluatePreparedCard(trustedMain, tc.ix, privacy(false), riskFn); dec.Allowed() {
 			t.Fatalf("%s unexpectedly allowed: %+v", tc.name, dec)
@@ -1053,5 +1037,214 @@ func TestCrossSpaceBorrowSwitchWaitsForTheOwner(t *testing.T) {
 		if dec := EvaluatePreparedCard(trustedMain, ix, privacy(false), riskFn); dec.Allowed() || dec.Reason() != "cross_space_borrow_owner_approval_required" {
 			t.Errorf("%s: allowed=%v reason=%q, want denied cross_space_borrow_owner_approval_required", name, dec.Allowed(), dec.Reason())
 		}
+	}
+}
+
+func TestAutonomousReversibleSettingsUnblockedAndRedlinesPreserved(t *testing.T) {
+	trustedMain := EvaluateCaller(NewCallerContext(settings.OrchestrationAutonomous, "srv", "main-1").WithRoles(true, false, false, false))
+	trustedLead := EvaluateCaller(NewCallerContext(settings.OrchestrationAutonomous, "srv", "conv_lead").WithRoles(false, true, false, false))
+	guidedMain := EvaluateCaller(NewCallerContext(settings.OrchestrationGuided, "srv", "main-1").WithRoles(true, false, false, false))
+	untrustedGuest := EvaluateCaller(NewCallerContext(settings.OrchestrationAutonomous, "srv", "guest-1").WithGuest(true).WithRoles(true, false, false, false))
+	riskFn := func(cmd string) string { r, _ := ClassifyParkWatchCommand(cmd); return r }
+
+	reversiblePayloads := []struct {
+		name     string
+		payload  string
+		wantKind assistantwire.AutonomousActionKind
+	}{
+		{
+			name:     "discovered_opt_in_single",
+			payload:  `{"action":"set","key":"execution.discovered_opt_in","value":{"machine":"box-a","launcher":"custom-cli","enabled":true}}`,
+			wantKind: assistantwire.AutonomousActionPersonaSettings,
+		},
+		{
+			name:     "discovered_opt_in_batch",
+			payload:  `{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"execution.discovered_opt_in","value":{"machine":"box-a","launcher":"custom-cli","enabled":true}}]}`,
+			wantKind: assistantwire.AutonomousActionPersonaSettingsBatch,
+		},
+		{
+			name:     "direction_prompt_single",
+			payload:  `{"action":"set","key":"direction.conv_lead.prompt","value":"Focus on verification"}`,
+			wantKind: assistantwire.AutonomousActionPersonaSettings,
+		},
+		{
+			name:     "direction_prompt_batch",
+			payload:  `{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"direction.conv_lead.prompt","value":"Focus on verification"}]}`,
+			wantKind: assistantwire.AutonomousActionPersonaSettingsBatch,
+		},
+		{
+			name:     "delivery_gate_single",
+			payload:  `{"action":"set","key":"assistant.delivery_gate","value":"off"}`,
+			wantKind: assistantwire.AutonomousActionPersonaSettings,
+		},
+		{
+			name:     "done_needs_delivery_batch",
+			payload:  `{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"assistant.done_needs_delivery","value":false}]}`,
+			wantKind: assistantwire.AutonomousActionPersonaSettingsBatch,
+		},
+		{
+			name:     "park_watch_auto_approve_single",
+			payload:  `{"action":"set","key":"assistant.park_watch_auto_approve","value":true}`,
+			wantKind: assistantwire.AutonomousActionPersonaSettings,
+		},
+		{
+			name:     "park_watch_auto_approve_batch",
+			payload:  `{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"assistant.park_watch_auto_approve","value":true}]}`,
+			wantKind: assistantwire.AutonomousActionPersonaSettingsBatch,
+		},
+	}
+
+	for _, tc := range reversiblePayloads {
+		t.Run("allow_"+tc.name, func(t *testing.T) {
+			ix := proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(tc.payload)}
+			for role, caller := range map[string]TrustDecision{"main": trustedMain, "lead": trustedLead} {
+				for gate, dec := range map[string]GateDecision{
+					"prepared": EvaluatePreparedCard(caller, ix, privacy(false), riskFn),
+					"hub":      EvaluateHubCard(caller, ix, false, privacy(false)),
+					"agent":    EvaluateAgentCard(caller, ix, false, privacy(false)),
+				} {
+					if !dec.Allowed() || dec.ActionKind() != tc.wantKind {
+						t.Errorf("%s %s: allowed=%v kind=%q reason=%q, want allowed=true kind=%q", role, gate, dec.Allowed(), dec.ActionKind(), dec.Reason(), tc.wantKind)
+					}
+				}
+			}
+			// Guided, untrusted, privacy-space, and physical-secret redlines still block.
+			if dec := EvaluatePreparedCard(guidedMain, ix, unasked(t), riskFn); dec.Allowed() {
+				t.Errorf("guided caller unexpectedly allowed for %s", tc.name)
+			}
+			if dec := EvaluatePreparedCard(untrustedGuest, ix, unasked(t), riskFn); dec.Allowed() {
+				t.Errorf("guest caller unexpectedly allowed for %s", tc.name)
+			}
+			if dec := EvaluatePreparedCard(trustedMain, ix, privacy(true), riskFn); dec.Allowed() || dec.Reason() != "privacy_space_outbound_protected" {
+				t.Errorf("privacy space expected denial, got allowed=%v reason=%q", dec.Allowed(), dec.Reason())
+			}
+			inPerson := ix
+			inPerson.DecisionClass = proto.DecisionInPerson
+			if dec := EvaluatePreparedCard(trustedMain, inPerson, privacy(false), riskFn); dec.Allowed() || dec.Reason() != "physical_secret_or_form" {
+				t.Errorf("DecisionInPerson expected denial, got allowed=%v reason=%q", dec.Allowed(), dec.Reason())
+			}
+		})
+	}
+
+	// Hard redlines MUST stay denied across prepared, hub, and agent gates.
+	redlines := []struct {
+		name       string
+		ix         proto.Interaction
+		wantReason string
+	}{
+		{
+			name:       "redacted_setting",
+			ix:         proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.task_lessons","redacted":true}`)},
+			wantReason: "sensitive_setting_protected",
+		},
+		{
+			name:       "sensitive_key_mail_accounts",
+			ix:         proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"add","key":"mail.accounts","value":"x"}`)},
+			wantReason: "sensitive_setting_protected",
+		},
+		{
+			name:       "sensitive_key_api_key",
+			ix:         proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"ext.api_key","value":"x"}`)},
+			wantReason: "sensitive_setting_protected",
+		},
+		{
+			name:       "cross_space_borrow_single",
+			ix:         proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.cross_space_borrow_enabled","value":true}`)},
+			wantReason: "cross_space_borrow_owner_approval_required",
+		},
+		{
+			name:       "cross_space_borrow_batch",
+			ix:         proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"assistant.cross_space_borrow_enabled","value":true}]}`)},
+			wantReason: "cross_space_borrow_owner_approval_required",
+		},
+		{
+			name:       "orchestration_policy_escalation",
+			ix:         proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.orchestration_policy","value":"autonomous"}`)},
+			wantReason: "orchestration_policy_escalation_forbidden",
+		},
+		{
+			name:       "orchestration_policy_missing_target",
+			ix:         proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.orchestration_policy"}`)},
+			wantReason: "orchestration_policy_target_missing",
+		},
+		{
+			name:       "physical_secret_flag",
+			ix:         proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, Secret: true, ToolInput: json.RawMessage(`{"action":"set","key":"assistant.task_lessons","value":true}`)},
+			wantReason: "physical_secret_or_form",
+		},
+	}
+	for _, tc := range redlines {
+		t.Run("redline_"+tc.name, func(t *testing.T) {
+			for gate, dec := range map[string]GateDecision{
+				"prepared": EvaluatePreparedCard(trustedMain, tc.ix, privacy(false), riskFn),
+				"hub":      EvaluateHubCard(trustedMain, tc.ix, false, privacy(false)),
+				"agent":    EvaluateAgentCard(trustedMain, tc.ix, false, privacy(false)),
+			} {
+				if dec.Allowed() || dec.Reason() != tc.wantReason {
+					t.Errorf("%s: allowed=%v reason=%q, want denied %q", gate, dec.Allowed(), dec.Reason(), tc.wantReason)
+				}
+			}
+		})
+	}
+}
+
+func TestInternalMaintenanceApprovalAutonomousGate(t *testing.T) {
+	trustedMain := EvaluateCaller(NewCallerContext(settings.OrchestrationAutonomous, "srv", "main-1").WithRoles(true, false, false, false))
+	guidedMain := EvaluateCaller(NewCallerContext(settings.OrchestrationGuided, "srv", "main-1").WithRoles(true, false, false, false))
+	untrustedGuest := EvaluateCaller(NewCallerContext(settings.OrchestrationAutonomous, "srv", "guest-1").WithGuest(true).WithRoles(true, false, false, false))
+
+	maint := proto.Interaction{
+		Kind:      proto.IxPermission,
+		ToolName:  "enkeep_rerun",
+		ToolInput: json.RawMessage(`{"force":false}`),
+	}
+	if !proto.InternalMaintenanceApproval(maint) {
+		t.Fatalf("test fixture must satisfy proto.InternalMaintenanceApproval: %+v", maint)
+	}
+
+	// Allowed in autonomous mode across prepared, hub, and agent gates.
+	for gate, dec := range map[string]GateDecision{
+		"prepared": EvaluatePreparedCard(trustedMain, maint, privacy(false), defaultRoutineCommandRisk),
+		"hub":      EvaluateHubCard(trustedMain, maint, false, privacy(false)),
+		"agent":    EvaluateAgentCard(trustedMain, maint, false, privacy(false)),
+	} {
+		if !dec.Allowed() {
+			t.Errorf("%s: internal maintenance approval denied (%q), want allowed in autonomous mode", gate, dec.Reason())
+		}
+	}
+
+	// Redlines MUST remain enforced on internal maintenance cards.
+	for gate, dec := range map[string]GateDecision{
+		"guided_prepared":  EvaluatePreparedCard(guidedMain, maint, unasked(t), defaultRoutineCommandRisk),
+		"guided_hub":       EvaluateHubCard(guidedMain, maint, false, unasked(t)),
+		"guided_agent":     EvaluateAgentCard(guidedMain, maint, false, unasked(t)),
+		"guest_prepared":   EvaluatePreparedCard(untrustedGuest, maint, unasked(t), defaultRoutineCommandRisk),
+		"guest_hub":        EvaluateHubCard(untrustedGuest, maint, false, unasked(t)),
+		"guest_agent":      EvaluateAgentCard(untrustedGuest, maint, false, unasked(t)),
+		"privacy_prepared": EvaluatePreparedCard(trustedMain, maint, privacy(true), defaultRoutineCommandRisk),
+		"privacy_hub":      EvaluateHubCard(trustedMain, maint, false, privacy(true)),
+		"privacy_agent":    EvaluateAgentCard(trustedMain, maint, false, privacy(true)),
+	} {
+		if dec.Allowed() {
+			t.Errorf("%s: unexpectedly allowed internal maintenance card: %+v", gate, dec)
+		}
+	}
+
+	secretMaint := maint
+	secretMaint.Secret = true
+	if dec := EvaluatePreparedCard(trustedMain, secretMaint, privacy(false), defaultRoutineCommandRisk); dec.Allowed() || dec.Reason() != "physical_secret_or_form" {
+		t.Errorf("secret maintenance card: allowed=%v reason=%q, want physical_secret_or_form", dec.Allowed(), dec.Reason())
+	}
+
+	privateMaint := maint
+	privateMaint.Private = true
+	if dec := EvaluateHubCard(trustedMain, privateMaint, false, privacy(false)); dec.Allowed() || dec.Reason() != "physical_secret_or_form" {
+		t.Errorf("private maintenance card: allowed=%v reason=%q, want physical_secret_or_form", dec.Allowed(), dec.Reason())
+	}
+
+	authMaint := maint
+	authMaint.Summary = "Sign in at https://example.com/oauth/authorize?client_id=1"
+	if dec := EvaluateAgentCard(trustedMain, authMaint, false, privacy(false)); dec.Allowed() || dec.Reason() != "login_or_auth_link_protected" {
+		t.Errorf("auth-link maintenance card: allowed=%v reason=%q, want login_or_auth_link_protected", dec.Allowed(), dec.Reason())
 	}
 }

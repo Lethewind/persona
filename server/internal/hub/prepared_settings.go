@@ -11,7 +11,6 @@ import (
 	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
-	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -70,9 +69,9 @@ var hubAuthURLRe = lazyre.New(`https?://\S+`)
 
 // preparedSettingAutonomousEligible performs the hub's independent secondary security validation
 // for retained prepared approvals. Even if a manager sends Autonomous=true, the hub refuses any
-// physical secret/form, elicitation, Private card, OwnerProposal, DecisionInPerson, privacy-space
-// boundary, protected secret/auth tool, OAuth/login link, sensitive setting key, or attempt to
-// self-escalate assistant.orchestration_policy to autonomous.
+// physical secret/form, elicitation, Private card, OwnerProposal, DecisionInPerson, protected
+// secret/auth tool, OAuth/login link, sensitive setting key, cross-space borrow toggle, or attempt
+// to self-escalate assistant.orchestration_policy to autonomous.
 func preparedSettingAutonomousEligible(ix proto.Interaction) bool {
 	if ix.Kind != "" && ix.Kind != proto.IxPermission {
 		return false
@@ -81,9 +80,6 @@ func preparedSettingAutonomousEligible(ix proto.Interaction) bool {
 		return false
 	}
 	if ix.DecisionClass == proto.DecisionInPerson {
-		return false
-	}
-	if ix.Cwd != "" && identity.InSpace(ix.Cwd) {
 		return false
 	}
 	tool := strings.TrimSpace(ix.ToolName)
@@ -186,18 +182,25 @@ func hubPersonaSettingsAutonomousEligible(raw json.RawMessage) bool {
 		if it.Redacted || hubSensitiveSettingKey(it.Key) {
 			return false
 		}
-		if strings.TrimSpace(it.Key) == "assistant.orchestration_policy" {
+		key := strings.TrimSpace(it.Key)
+		if strings.EqualFold(key, "assistant.cross_space_borrow_enabled") || strings.EqualFold(key, "assistant.cross_space_borrow") {
+			return false
+		}
+		if strings.EqualFold(key, "assistant.orchestration_policy") {
 			var next string
-			if len(it.Value) > 0 && json.Unmarshal(it.Value, &next) == nil && strings.TrimSpace(next) == "autonomous" {
+			if len(it.Value) > 0 && json.Unmarshal(it.Value, &next) == nil && strings.EqualFold(strings.TrimSpace(next), "autonomous") {
 				return false
 			}
-			if strings.TrimSpace(it.After) == "autonomous" {
+			if strings.EqualFold(strings.TrimSpace(it.After), "autonomous") {
 				return false
 			}
 		}
 		return true
 	}
-	if payload.Action == "batch" && len(payload.Changes) > 0 {
+	if strings.EqualFold(strings.TrimSpace(payload.Action), "batch") || len(payload.Changes) > 0 {
+		if payload.Redacted || len(payload.Changes) == 0 {
+			return false
+		}
 		for _, ch := range payload.Changes {
 			if !check(ch) {
 				return false
@@ -206,6 +209,19 @@ func hubPersonaSettingsAutonomousEligible(raw json.RawMessage) bool {
 		return true
 	}
 	return check(payload)
+}
+
+func isDirectionNonSensitiveSettingKey(key string) bool {
+	lower := strings.ToLower(key)
+	if !strings.HasPrefix(lower, "direction.") {
+		return false
+	}
+	for _, suffix := range []string{".prompt", ".auto_review_policy"} {
+		if strings.HasSuffix(lower, suffix) && len(lower) > len("direction.")+len(suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 func hubSensitiveSettingKey(key string) bool {
@@ -218,6 +234,9 @@ func hubSensitiveSettingKey(key string) bool {
 		return false
 	case "mail.accounts":
 		return true
+	}
+	if isDirectionNonSensitiveSettingKey(key) {
+		return false
 	}
 	if proto.SecretKey(key) {
 		return true

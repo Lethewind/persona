@@ -159,9 +159,6 @@ func EvaluatePreparedCard(caller TrustDecision, ix proto.Interaction, privacySpa
 	if ix.Kind != proto.IxPermission {
 		return denyGate("not_permission_card")
 	}
-	if proto.InternalMaintenanceApproval(ix) {
-		return denyGate("internal_maintenance_approval")
-	}
 	if isPhysicalSecretOrForm(ix) {
 		return denyGate("physical_secret_or_form")
 	}
@@ -236,9 +233,6 @@ func EvaluateHubCard(caller TrustDecision, ix proto.Interaction, hasAuthLink boo
 	}
 	if ix.Kind != proto.IxPermission {
 		return denyGate("not_permission_card")
-	}
-	if proto.InternalMaintenanceApproval(ix) {
-		return denyGate("internal_maintenance_approval")
 	}
 	if isPhysicalSecretOrForm(ix) {
 		return denyGate("physical_secret_or_form")
@@ -342,24 +336,10 @@ func evaluatePersonaSettingsCard(ix proto.Interaction) GateDecision {
 		if settings.SensitiveKey(key) || settings.SensitiveKey(strings.ToLower(key)) {
 			return "", "sensitive_setting_protected"
 		}
-		if strings.EqualFold(key, settings.DiscoveredOptInKey) {
-			return "", "discovered_opt_in_owner_approval_required"
-		}
 		if strings.EqualFold(key, settings.CrossSpaceBorrowKey) {
 			return "", "cross_space_borrow_owner_approval_required"
 		}
 		action := strings.ToLower(strings.TrimSpace(it.Action))
-		if action != "get" && action != "list" {
-			if _, ok := settings.DirectionPromptID(strings.ToLower(key)); ok {
-				return "", "direction_prompt_owner_approval_required"
-			}
-			switch settings.BatchConflictGroup(strings.ToLower(key)) {
-			case settings.DeliveryGateKey:
-				return "", "delivery_gate_owner_approval_required"
-			case settings.ParkWatchAutoApproveKey:
-				return "", "park_watch_auto_approve_owner_approval_required"
-			}
-		}
 		if strings.EqualFold(key, settings.OrchestrationPolicyKey) {
 			val := bytes.TrimSpace(it.Value)
 			after := strings.TrimSpace(it.After)
@@ -452,9 +432,6 @@ func EvaluateAgentCard(
 	}
 	if ix.Kind != proto.IxPermission && ix.Kind != proto.IxPlan {
 		return denyGate("not_agent_permission_or_plan")
-	}
-	if proto.InternalMaintenanceApproval(ix) {
-		return denyGate("internal_maintenance_approval")
 	}
 	if isPhysicalSecretOrForm(ix) {
 		return denyGate("physical_secret_or_form")

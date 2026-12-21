@@ -75,14 +75,10 @@ func TestDirectionPromptSettingLeadSelfEditAndBoundaries(t *testing.T) {
 	const before, otherBefore = "# Rules\n\nVerify on a real phone.", "# Infra\n\nCheck backups."
 	s, f := directionPromptEnv(t, before)
 	f.hello.Assistant.AutoApproveReversibleSettings = true
-	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = settings.OrchestrationAutonomous })
-	if !s.autonomousCaller(context.Background(), "server", "conv_lead").Allowed() {
-		t.Fatal("expected conv_lead to be a trusted autonomous caller")
-	}
 	if _, _, err := s.setDirectionNotes(context.Background(), "conv_other", otherBefore, nil); err != nil {
 		t.Fatal(err)
 	}
-	// Active trusted lead in autonomous mode must still get an owner confirmation card for both single and batch edits.
+	// Guided mode: active lead self-edit still requires an owner confirmation card.
 	const singleEdit = `{"action":"set","key":"direction.conv_lead.prompt","value":{"old":"Verify on a real phone.","new":"Verify on phone and web."}}`
 	got := runDirectionSettingCard(t, s, "server", "conv_lead", singleEdit, false, func(card proto.Interaction) {
 		if card.Kind != proto.IxPermission || !strings.Contains(card.Summary, "Weather") || directionSettingNotes(s) != before {
@@ -92,24 +88,18 @@ func TestDirectionPromptSettingLeadSelfEditAndBoundaries(t *testing.T) {
 	if got.isErr || !strings.Contains(got.text, "declined") || directionSettingNotes(s) != before {
 		t.Fatalf("denied lead self-edit = %+v, notes=%q", got, directionSettingNotes(s))
 	}
-	got = runDirectionSettingCard(t, s, "server", "conv_lead", singleEdit, true, func(card proto.Interaction) {
-		if card.Kind != proto.IxPermission || directionSettingNotes(s) != before {
-			t.Fatalf("expected owner card for autonomous lead self-edit: card=%+v notes=%q", card, directionSettingNotes(s))
-		}
-	})
+
+	// Autonomous mode: active trusted lead applies reversible single and batch self-edits cardlessly under audit.
+	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = settings.OrchestrationAutonomous })
+	if !s.autonomousCaller(context.Background(), "server", "conv_lead").Allowed() {
+		t.Fatal("expected conv_lead to be a trusted autonomous caller")
+	}
+	got = callDirectionSettingOn(s, "server", "conv_lead", singleEdit)
 	const after = "# Rules\n\nVerify on phone and web."
-	if got.isErr || !strings.Contains(got.text, "direction.conv_lead.prompt") || directionSettingNotes(s) != after {
-		t.Fatalf("approved lead self-edit = %+v, notes=%q", got, directionSettingNotes(s))
+	if got.isErr || !strings.Contains(got.text, "direction.conv_lead.prompt") || directionSettingNotes(s) != after || len(s.pendingQuestions()) != 0 {
+		t.Fatalf("autonomous lead self-edit = %+v, pending=%d, notes=%q", got, len(s.pendingQuestions()), directionSettingNotes(s))
 	}
-	const batchEdit = `{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"direction.conv_lead.prompt","value":{"old":"Verify on phone and web.","new":"Verify on phone, web, and watch."}}]}`
-	got = runDirectionSettingCard(t, s, "server", "conv_lead", batchEdit, false, func(card proto.Interaction) {
-		if card.Kind != proto.IxPermission || directionSettingNotes(s) != after {
-			t.Fatalf("autonomous batch self-edit card=%+v notes=%q", card, directionSettingNotes(s))
-		}
-	})
-	if got.isErr || !strings.Contains(got.text, "declined") || directionSettingNotes(s) != after {
-		t.Fatalf("denied batch lead self-edit = %+v, notes=%q", got, directionSettingNotes(s))
-	}
+
 	// Cross-direction, side-chat, worker/wrong-machine (including spoofed main ID), standing auth, and auto-review stay refused.
 	for _, tc := range []struct{ name, machine, session, args, want string }{
 		{"cross-direction", "server", "conv_lead", `{"action":"set","key":"direction.conv_other.prompt","value":"hijacked"}`, "own active lead"},
@@ -129,9 +119,10 @@ func TestDirectionPromptSettingLeadSelfEditAndBoundaries(t *testing.T) {
 	if directionSettingNotes(s) != after || s.directionOf("conv_other").Notes != otherBefore {
 		t.Fatalf("refused edits mutated notes: lead=%q other=%q", directionSettingNotes(s), s.directionOf("conv_other").Notes)
 	}
-	got = runDirectionSettingCard(t, s, "server", "conv_lead", batchEdit, true, nil)
-	if got.isErr || directionSettingNotes(s) != "# Rules\n\nVerify on phone, web, and watch." || !s.taskLessons(t.Context()) {
-		t.Fatalf("approved batch lead self-edit = %+v, notes=%q", got, directionSettingNotes(s))
+	const batchEdit = `{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"direction.conv_lead.prompt","value":{"old":"Verify on phone and web.","new":"Verify on phone, web, and watch."}}]}`
+	got = callDirectionSettingOn(s, "server", "conv_lead", batchEdit)
+	if got.isErr || directionSettingNotes(s) != "# Rules\n\nVerify on phone, web, and watch." || !s.taskLessons(t.Context()) || len(s.pendingQuestions()) != 0 {
+		t.Fatalf("autonomous batch lead self-edit = %+v, pending=%d, notes=%q", got, len(s.pendingQuestions()), directionSettingNotes(s))
 	}
 	// Main routed on a non-default host keeps scope for direction prompts and standing authorizations; the new default host is rejected.
 	setSettings(t, s, func(v *Settings) { v.MachineID, v.MainMachineID = "other", "server" })
@@ -143,13 +134,9 @@ func TestDirectionPromptSettingLeadSelfEditAndBoundaries(t *testing.T) {
 			t.Fatalf("default host spoofed main (%s) = %+v, pending=%d, want %q", tc.args, got, len(s.pendingQuestions()), tc.want)
 		}
 	}
-	got = runDirectionSettingCard(t, s, "server", "main_chat", `{"action":"set","key":"direction.conv_other.prompt","value":"# Infra\n\nCheck daily backups."}`, true, func(card proto.Interaction) {
-		if !strings.Contains(card.Summary, "Infra") {
-			t.Fatalf("main edit on conv_other card=%+v", card)
-		}
-	})
-	if got.isErr || s.directionOf("conv_other").Notes != "# Infra\n\nCheck daily backups." {
-		t.Fatalf("main edit on conv_other = %+v, notes=%q", got, s.directionOf("conv_other").Notes)
+	got = callDirectionSettingOn(s, "server", "main_chat", `{"action":"set","key":"direction.conv_other.prompt","value":"# Infra\n\nCheck daily backups."}`)
+	if got.isErr || s.directionOf("conv_other").Notes != "# Infra\n\nCheck daily backups." || len(s.pendingQuestions()) != 0 {
+		t.Fatalf("main edit on conv_other = %+v, pending=%d, notes=%q", got, len(s.pendingQuestions()), s.directionOf("conv_other").Notes)
 	}
 	standingArgs := `{"action":"set","key":"assistant.standing_authorizations","value":{"revision":0,"authorizations":[]}}`
 	if got := callDirectionSettingOn(s, "server", "main_chat", standingArgs); got.isErr || !strings.Contains(got.text, "unchanged") {
