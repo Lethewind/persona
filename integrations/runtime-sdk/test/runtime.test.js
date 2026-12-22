@@ -227,6 +227,21 @@ test('assistant worker PID snapshots report updates and replay only live workers
   await until('empty snapshot', () => Object.keys(node.last('runtime.assistant_pids').pids).length === 0)
 })
 
+test('assistantPid reports write_sandboxed snapshot when assistantWriteBoundary is enabled', async (t) => {
+  const node = await startFakeNode(t, { features: ['assistant_pids'] })
+  const rt = createRuntime(minimal({ start: async () => ({}), send: async () => {} }), { runtime: 'toy', assistant: true, assistantEnvironment: true, assistantWriteBoundary: true, socketPath: node.path, refreshMs: 0 })
+  t.after(() => rt.stop())
+  await rt.start()
+  rt.assistantPid('s1', 110, { writeSandboxed: true })
+  await until('sandboxed worker', () => node.last('runtime.assistant_pids')?.write_sandboxed?.s1 === true)
+  assert.deepEqual(node.last('runtime.assistant_pids'), { pids: { s1: 110 }, write_sandboxed: { s1: true } })
+  rt.assistantPid('s1', 110, { writeSandboxed: false })
+  await until('unsandboxed clears', () => node.last('runtime.assistant_pids')?.write_sandboxed?.s1 === undefined)
+  rt.assistantPid('s1', 0)
+  await until('exit clears both', () => Object.keys(node.last('runtime.assistant_pids').pids).length === 0)
+  assert.deepEqual(node.last('runtime.assistant_pids'), { pids: {}, write_sandboxed: {} })
+})
+
 test('the last assistant worker exiting while the hub is down replays an empty snapshot when it returns', async (t) => {
   const node = await startFakeNode(t, { features: ['assistant_pids'] })
   const rt = createRuntime(minimal({ start: async () => ({}), send: async () => {} }), {

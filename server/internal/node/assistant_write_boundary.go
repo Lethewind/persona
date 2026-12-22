@@ -39,24 +39,15 @@ func withWriteBoundaryVouched(ctx context.Context) context.Context {
 	return hooks.WithWriteBoundaryVouched(ctx)
 }
 
-// codexBoundaryApplies says a main Codex process runs under the write boundary: the node's policy has it on, or the
-// process was started with it (launched) and the node has no policy to say it is off now.
 func (n *Node) codexBoundaryApplies(ctx context.Context, launched proto.AssistantWriteBoundary) bool {
 	cfg, known := n.assistantLarkKnown(ctx)
 	return !cfg.WriteBoundary.IsZero() || (!known && !launched.IsZero())
 }
 
-// writeBoundaryTarget: session is a conversation the write boundary applies to, and its own directory (its memory is
-// writable under it): the main conversation by this node's session state, or one the hook on ctx vouches for while
-// that state does not say so (not loaded, or the main mark lost when this node adopted the conversation). A vouched
-// conversation with no directory on record gets none, so only the assistant directory and the configured roots are
-// writable for it. vouched says only the hook says so: the boundary may then refuse, never let through (tighten).
 func (n *Node) writeBoundaryTarget(ctx context.Context, session string) (cwd string, vouched, ok bool) {
-	st, main := n.writeBoundaryMain(session)
-	if main {
+	if st, main := n.writeBoundaryMain(session); main {
 		return st.Cwd, false, true
-	}
-	if protectedHook(ctx) {
+	} else if protectedHook(ctx) {
 		return st.Cwd, true, true
 	}
 	return "", false, false
@@ -108,8 +99,6 @@ func (n *Node) hookWriteBoundary(ctx context.Context, in hookInput, ix proto.Int
 	return nil, false, nil
 }
 
-// resolveWriteBoundary returns false for a decision that should flow through
-// the existing permissions. A confirmation never creates an Always grant.
 func (n *Node) resolveWriteBoundary(ctx context.Context, ix proto.Interaction, decision writeboundary.Decision) (proto.Resolution, bool, error) {
 	if decision.Action() != writeboundary.Confirm && decision.Action() != writeboundary.Deny {
 		return proto.Resolution{}, false, nil
@@ -120,21 +109,18 @@ func (n *Node) resolveWriteBoundary(ctx context.Context, ix proto.Interaction, d
 	}
 	n.logf("assistant_write_boundary action=%s kind=%q session=%s", action, decision.Kind(), short(ix.SessionID))
 	refused := proto.Resolution{Allow: proto.Bool(false), Reason: assistantWriteBoundaryReason, Message: decision.Reason()}
-	mode, _ := n.modesOf(ix.SessionID)
-	if decision.Action() == writeboundary.Deny || ix.ContinueApprovalID != "" || mode == proto.ModePlan {
+	if mode, _ := n.modesOf(ix.SessionID); decision.Action() == writeboundary.Deny || ix.ContinueApprovalID != "" || mode == proto.ModePlan {
 		return refused, true, nil
 	}
 	ix.Kind, ix.Summary = proto.IxPermission, i18n.T(i18n.From(ctx), "node-write-boundary.confirm")
 	ix.AlwaysKeys, ix.AlwaysLabel, ix.EditableText, ix.WriteOperation = nil, "", "", true
-	resp, ok, err := n.ask(ctx, ix)
-	if err != nil || !ok || resp.Allow == nil || !*resp.Allow {
+	if resp, ok, err := n.ask(ctx, ix); err != nil || !ok || resp.Allow == nil || !*resp.Allow {
 		return refused, true, err
 	}
 	return proto.Resolution{Allow: proto.Bool(true)}, true, nil
 }
 
 type runtimeMainConversationKey struct{}
-
 type runtimeWriteProfile = writeboundary.RuntimeProfile
 
 func (h *runtimeConn) supportsWriteProfiles() bool {
@@ -162,13 +148,12 @@ func (n *Node) runtimeWriteBoundary(ctx context.Context, h *runtimeConn, cwd str
 	if h.agent() != agyAgent || !h.assistantEnvironment() || !supported {
 		return profile, errors.New("main conversation write boundary requires a compatible local Antigravity runtime")
 	}
-	sandbox, err := n.agyWriteSandbox(cfg, cwd)
-	if err != nil {
+	if sandbox, err := n.agyWriteSandbox(cfg, cwd); err != nil {
 		return profile, err
+	} else {
+		return writeboundary.NewRuntimeProfile(true, verified, generation, sandbox), nil
 	}
-	return writeboundary.NewRuntimeProfile(true, verified, generation, sandbox), nil
 }
-
 func (n *Node) applyRuntimeWriteProfile(ctx context.Context, h *runtimeConn, id, cwd string, st sessionState, params map[string]any) error {
 	p, err := n.runtimeWriteBoundary(ctx, h, n.runtimeAssistantCwd(id, cwd, st), true)
 	if err != nil {
@@ -179,6 +164,34 @@ func (n *Node) applyRuntimeWriteProfile(ctx context.Context, h *runtimeConn, id,
 		h.writeSandboxed.Delete(id)
 	}
 	return nil
+}
+
+func (n *Node) syncRuntimeWriteSandboxed(h *runtimeConn, pids map[string]int, reported map[string]bool) {
+	if h == nil || h.agent() != agyAgent || !h.assistantEnvironment() {
+		return
+	}
+	h.mu.Lock()
+	ok := h.ready && h.hello.Caps.AssistantWriteBoundary
+	h.mu.Unlock()
+	if !ok {
+		return
+	}
+	allow := false
+	if n != nil {
+		cfg, _, known := n.policy.Snapshot().Boundary()
+		allow = known && !cfg.IsZero() && cfg.OSSandbox
+	}
+	h.writeSandboxed.Range(func(k, _ any) bool {
+		if id, _ := k.(string); !allow || !reported[id] || pids[id] <= 0 {
+			h.writeSandboxed.Delete(k)
+		}
+		return true
+	})
+	for id, confined := range reported {
+		if allow && confined && pids[id] > 0 && runtimeSessionID(id) {
+			h.writeSandboxed.Store(id, true)
+		}
+	}
 }
 
 func (n *Node) agyWriteSandbox(cfg proto.AssistantWriteBoundary, cwd string) ([]string, error) {
@@ -231,11 +244,10 @@ func (n *Node) refreshRuntimeWriteProfiles(cfg proto.AssistantWriteBoundary, gen
 			h.writeSandboxed.Delete(id)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		err := h.peer.Call(ctx, "session.modes", params, nil)
-		cancel()
-		if err != nil {
+		if err := h.peer.Call(ctx, "session.modes", params, nil); err != nil {
 			n.logf("main conversation %s: Antigravity write policy refresh: %v", short(id), err)
 		}
+		cancel()
 	}
 }
 
@@ -264,25 +276,16 @@ func (n *Node) assistantWriteLaunchPolicy(ctx context.Context, execution modelEx
 	policy, _ := n.assistantWriteLaunchPolicyKnown(ctx, execution)
 	return policy
 }
-
-// assistantWriteLaunchPolicyKnown is assistantWriteLaunchPolicy, and whether it comes from a fetched, current policy
-// (assistantLarkKnown): an empty one that does not is "no policy to go by", not "the boundary is off".
 func (n *Node) assistantWriteLaunchPolicyKnown(ctx context.Context, execution modelExecution) (proto.AssistantWriteBoundary, bool) {
 	policy, known, _ := n.assistantWriteLaunchPolicyCurrent(ctx, execution)
 	return policy, known
 }
-
-// assistantWriteLaunchPolicyCurrent is assistantWriteLaunchPolicyKnown, and whether the node's policy is current
-// (assistantLarkKnown), from the same read: a non-empty one that is not (invalidated, handed over from an earlier
-// connection, or taken from the record, write_boundary_seed.go) counts as the policy, but no process is started or
-// kept with less OS confinement than it had because of it (sandboxKeptWhileUnverified).
 func (n *Node) assistantWriteLaunchPolicyCurrent(ctx context.Context, execution modelExecution) (policy proto.AssistantWriteBoundary, known, current bool) {
 	if !execution.IsMain || execution.Origin == originInbox {
 		return proto.AssistantWriteBoundary{}, true, true
 	}
 	return n.policySnapshot(ctx).LaunchPolicy()
 }
-
 func keepLaunch(store interface {
 	Keep(string, proto.AssistantWriteBoundary)
 }, p *assistantProc) {
@@ -290,7 +293,6 @@ func keepLaunch(store interface {
 		store.Keep(p.id, p.writeLaunchPolicy)
 	}
 }
-
 func (n *Node) launchWritePolicy(ctx context.Context, id string, execution modelExecution) proto.AssistantWriteBoundary {
 	if !execution.IsMain || execution.Origin == originInbox {
 		return proto.AssistantWriteBoundary{}
@@ -298,18 +300,14 @@ func (n *Node) launchWritePolicy(ctx context.Context, id string, execution model
 	n.policySnapshot(ctx)
 	return n.policy.Launch(id)
 }
-
 func (n *Node) hasWriteLaunchKept(id string) bool { return n.policy.HasLaunch(id) }
 func (n *Node) currentWritePolicy(ctx context.Context) (proto.AssistantWriteBoundary, int64, bool) {
 	return n.policySnapshot(ctx).Boundary()
 }
-
 func (n *Node) forgetWriteLaunchKept(id string) {
 	n.policy.Forget(id)
 	n.noteWriteBoundaryStart(id, proto.AssistantWriteBoundary{})
 }
-
-// unknownPolicyReason is why a protected conversation's write is refused while the node has no policy to go by.
 func unknownPolicyReason(ctx context.Context) string {
 	return i18n.T(i18n.From(ctx), "node-write-boundary.policy_unknown")
 }
@@ -320,8 +318,7 @@ func (n *Node) claudeWriteBoundarySettings(cwd, base string) (string, error) {
 	settings := map[string]any{}
 	if base != "" {
 		var err error
-		settings, err = readLauncherSettings(base, cwd, n.home)
-		if err != nil {
+		if settings, err = readLauncherSettings(base, cwd, n.home); err != nil {
 			return "", fmt.Errorf("read main conversation settings for the write boundary: %w", err)
 		}
 	}
@@ -330,26 +327,22 @@ func (n *Node) claudeWriteBoundarySettings(cwd, base string) (string, error) {
 	}
 	command := rootAssign(n.dir, shellQuote) + shellQuote(n.bin) + " hook"
 	entry := map[string]any{"matcher": claudeWriteMatcher, "hooks": []any{claudeNodeHook(runtime.GOOS, n.bin, n.dir, command, 86400)}}
-	settings = mergeClaudeSettings(settings, map[string]any{"hooks": map[string]any{"PreToolUse": []any{entry}}})
-	out, err := marshalJSON(settings)
+	out, err := marshalJSON(mergeClaudeSettings(settings, map[string]any{"hooks": map[string]any{"PreToolUse": []any{entry}}}))
 	if err != nil {
 		return "", err
 	}
 	return writeModelSettings(n.dir, "assistant-write-boundary", out)
 }
-
 func (n *Node) confineClaudeStart(cfg proto.AssistantWriteBoundary, cwd string, cmd *exec.Cmd) (*exec.Cmd, error) {
 	if !cfg.OSSandbox {
 		return cmd, nil
 	}
-	config := firstNonEmpty(envValue(cmd.Env, "CLAUDE_CONFIG_DIR"), n.defaultClaudeDir())
-	prefix, err := n.writeSandboxPrefix(cfg, cwd, writeboundary.ClaudeSandboxRoots(config, memoryKey(cwd)))
+	prefix, err := n.writeSandboxPrefix(cfg, cwd, writeboundary.ClaudeSandboxRoots(firstNonEmpty(envValue(cmd.Env, "CLAUDE_CONFIG_DIR"), n.defaultClaudeDir()), memoryKey(cwd)))
 	if err != nil {
 		return nil, err
 	}
 	return writeboundary.WrapSandboxCmd(prefix, cmd), nil
 }
-
 func (n *Node) confineCodexStart(config proto.AssistantWriteBoundary, cwd string, cmd *exec.Cmd) (*exec.Cmd, error) {
 	if !config.OSSandbox {
 		return cmd, nil

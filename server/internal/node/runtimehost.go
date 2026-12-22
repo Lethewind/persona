@@ -1292,7 +1292,8 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 	}
 	if event == "runtime.assistant_pids" {
 		var p struct {
-			PIDs map[string]int `json:"pids"`
+			PIDs           map[string]int  `json:"pids"`
+			WriteSandboxed map[string]bool `json:"write_sandboxed"`
 		}
 		if json.Unmarshal(params, &p) == nil {
 			rh.mu.Lock()
@@ -1304,6 +1305,10 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 			rh.reg.setAssistantPIDs(h, p.PIDs, func(id string) bool {
 				return n != nil && (!n.recordsLoaded() || n.runtimeWorkerBoundToSession(h, id))
 			})
+			if p.WriteSandboxed != nil {
+				node, _ := n.(*Node)
+				node.syncRuntimeWriteSandboxed(h, p.PIDs, p.WriteSandboxed)
+			}
 		}
 		return
 	}
