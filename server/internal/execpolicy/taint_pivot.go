@@ -739,11 +739,11 @@ func (in *taintShellInspector) inspectWords(words []string, scope *shellVarScope
 	}
 	if isScriptRunner(prog) {
 		if code, ok := extractInlineCode(prog, args); ok {
-			rc, sn := in.inspectInlineCode(prog, code)
+			rc, sn := in.inspectInlineCode(prog, code, wrapperScope, depth)
 			return rc, sn, ""
 		}
 		for _, payload := range stdinPayloads {
-			rc, sn := in.inspectInlineCode(prog, payload)
+			rc, sn := in.inspectInlineCode(prog, payload, wrapperScope, depth)
 			readsCred, sendsNet = readsCred || rc, sendsNet || sn
 		}
 		return readsCred, sendsNet, ""
@@ -1007,9 +1007,179 @@ func containsAny(s string, needles ...string) bool {
 	return false
 }
 
-func (in *taintShellInspector) inspectInlineCode(prog, code string) (readsCred, sendsNet bool) {
-	lower := strings.ToLower(code)
-	hasNet := containsAny(lower,
+func skipInlineQuote(s string, i int, isPy bool) int {
+	ch, q := s[i], s[i:i+1]
+	if isPy && i+2 < len(s) && (ch == '"' || ch == '\'') && s[i+1] == ch && s[i+2] == ch {
+		q = s[i : i+3]
+	}
+	for j := i + len(q); j < len(s); j++ {
+		if s[j] == '\\' {
+			j++
+		} else if strings.HasPrefix(s[j:], q) {
+			return j + len(q)
+		}
+	}
+	return len(s)
+}
+
+func stripInlineCodeComments(prog, code string) string {
+	isJS, isPy := prog == "node" || prog == "nodejs", prog == "python" || prog == "python3" || prog == "python2"
+	var b strings.Builder
+	b.Grow(len(code))
+	for i := 0; i < len(code); {
+		if ch := code[i]; ch == '"' || ch == '\'' || (ch == '`' && !isPy) {
+			end := skipInlineQuote(code, i, isPy)
+			b.WriteString(code[i:end])
+			i = end
+		} else if (isJS && strings.HasPrefix(code[i:], "//")) || (!isJS && ch == '#' && !(prog == "perl" && i > 0 && code[i-1] == '$')) {
+			if nl := strings.IndexByte(code[i:], '\n'); nl >= 0 {
+				i += nl
+			} else {
+				break
+			}
+		} else if isJS && strings.HasPrefix(code[i:], "/*") {
+			if end := strings.Index(code[i+2:], "*/"); end >= 0 {
+				b.WriteByte(' ')
+				i += end + 4
+			} else {
+				break
+			}
+		} else {
+			b.WriteByte(ch)
+			i++
+		}
+	}
+	return b.String()
+}
+
+var inlineHomeReplacer = strings.NewReplacer(
+	"${process.env.HOME}", "$HOME", "${os.homedir()}", "$HOME", "${HOME}", "$HOME", `{os.environ["HOME"]}`, "$HOME", `{os.environ['HOME']}`, "$HOME",
+	`{os.getenv("HOME")}`, "$HOME", `{os.getenv('HOME')}`, "$HOME", `{os.path.expanduser("~")}`, "$HOME", `{os.path.expanduser('~')}`, "$HOME", `{Path.home()}`, "$HOME",
+	"pathlib.Path.home()", `"$HOME"`, "Path.home()", `"$HOME"`, "os.homedir()", `"$HOME"`, "Dir.home", `"$HOME"`, "process.env.HOME", `"$HOME"`,
+	`process.env["HOME"]`, `"$HOME"`, `process.env['HOME']`, `"$HOME"`, `os.environ["HOME"]`, `"$HOME"`, `os.environ['HOME']`, `"$HOME"`, `os.environ.get("HOME")`, `"$HOME"`,
+	`os.getenv("HOME")`, `"$HOME"`, `os.getenv('HOME')`, `"$HOME"`, `ENV["HOME"]`, `"$HOME"`, `ENV['HOME']`, `"$HOME"`, "$ENV{HOME}", `"$HOME"`,
+)
+
+func inlineQuotedStrings(expr string, isPy bool) []string {
+	s, out := inlineHomeReplacer.Replace(expr), []string(nil)
+	for i := 0; i < len(s); i++ {
+		if s[i] == '"' || s[i] == '\'' || (s[i] == '`' && !isPy) {
+			end, q := skipInlineQuote(s, i, isPy), 1
+			if isPy && end-i >= 6 && s[i+1] == s[i] && s[i+2] == s[i] {
+				q = 3
+			}
+			if end >= i+2*q {
+				out = append(out, s[i+q:end-q])
+			}
+			i = end - 1
+		}
+	}
+	return out
+}
+
+func extractInlineCallArgs(s string, open int, isPy bool) []string {
+	var args []string
+	for i, start, depth := open+1, open+1, 1; i < len(s); i++ {
+		if s[i] == '"' || s[i] == '\'' || (s[i] == '`' && !isPy) {
+			i = skipInlineQuote(s, i, isPy) - 1
+		} else if strings.IndexByte("([{", s[i]) >= 0 {
+			depth++
+		} else if strings.IndexByte(")]}", s[i]) >= 0 {
+			if depth--; depth == 0 {
+				if p := strings.TrimSpace(s[start:i]); p != "" || len(args) > 0 {
+					args = append(args, p)
+				}
+				return args
+			}
+		} else if depth == 1 && s[i] == ',' {
+			args, start = append(args, strings.TrimSpace(s[start:i])), i+1
+		}
+	}
+	return nil
+}
+
+func (in *taintShellInspector) inspectInlineDestructive(prog, code string, scope *shellVarScope, depth int) (readsCred, sendsNet bool) {
+	isPy, isJS := prog == "python" || prog == "python3" || prog == "python2", prog == "node" || prog == "nodejs"
+	hasChildProc := isJS && strings.Contains(strings.ToLower(code), "child_process")
+	for i := 0; i < len(code) && !in.budgetHit; {
+		if ch := code[i]; ch == '"' || ch == '\'' || (ch == '`' && !isPy) {
+			end := skipInlineQuote(code, i, isPy)
+			if ch == '`' && (prog == "ruby" || prog == "perl") && end > i+2 {
+				rc, sn := in.inspectScript(code[i+1:end-1], scope.clone(), depth+1)
+				readsCred, sendsNet = readsCred || rc, sendsNet || sn
+			}
+			i = end
+			continue
+		} else if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_') {
+			i++
+			continue
+		}
+		start := i
+		for i < len(code) && ((code[i] >= 'a' && code[i] <= 'z') || (code[i] >= 'A' && code[i] <= 'Z') || (code[i] >= '0' && code[i] <= '9') || code[i] == '_' || code[i] == '.') {
+			i++
+		}
+		tok, k, args := code[start:i], i, []string(nil)
+		base := tok[strings.LastIndexByte(tok, '.')+1:]
+		for k < len(code) && (code[k] == ' ' || code[k] == '\t') {
+			k++
+		}
+		if k < len(code) && code[k] == '(' {
+			args = extractInlineCallArgs(code, k, isPy)
+		} else if prog == "ruby" && k < len(code) && (code[k] == '"' || code[k] == '\'') && slices.Contains([]string{"rm_rf", "rm_r", "rmtree"}, base) {
+			args = []string{code[k:skipInlineQuote(code, k, false)]}
+		}
+		if len(args) == 0 {
+			continue
+		}
+		switch {
+		case slices.Contains([]string{"rmtree", "rmSync", "rmdirSync", "rm_rf", "rm_r", "remove_tree"}, base) || tok == "fs.rm" || tok == "promises.rm" || strings.HasSuffix(tok, ".promises.rm") || (isJS && tok == "rm" && (strings.HasSuffix(code[:start], `("fs").`) || strings.HasSuffix(code[:start], `('fs').`))):
+			if parts := inlineQuotedStrings(args[0], isPy); len(parts) > 0 {
+				tgt := filepath.Join(parts...)
+				if strings.Contains(args[0], "+") && !strings.Contains(args[0], "join") {
+					tgt = strings.Join(parts, "")
+				}
+				if isDestructiveRMTarget(tgt, in.cwd, in.home) {
+					in.record(proto.PivotDeployOrDestructiveShell, prog+"_inline_destructive")
+				}
+			}
+		case (isPy && (tok == "os.system" || tok == "os.popen" || strings.HasPrefix(tok, "subprocess.") || strings.HasPrefix(tok, "os.exec") ||
+			(strings.Contains(code, "subprocess") && slices.Contains([]string{"run", "call", "check_call", "check_output", "Popen"}, tok)) ||
+			(strings.Contains(code, "os") && (tok == "system" || tok == "popen")))) ||
+			(isJS && (slices.Contains([]string{"execSync", "spawnSync", "execFileSync", "execFile"}, base) || (hasChildProc && (base == "exec" || base == "spawn")))) ||
+			((prog == "ruby" || prog == "perl") && (tok == "system" || tok == "exec")):
+			var argv []string
+			for idx, a := range args {
+				if idx > 0 && (strings.HasPrefix(a, "{") || (len(a) > 0 && !strings.ContainsAny(a[:1], "\"'`[") && strings.Contains(a, "="))) {
+					break
+				}
+				argv = append(argv, inlineQuotedStrings(a, isPy)...)
+			}
+			var rc, sn bool
+			if len(argv) == 1 || (len(argv) > 1 && !strings.HasPrefix(args[0], "[") && strings.Contains(args[0], "+")) {
+				rc, sn = in.inspectScript(strings.Join(argv, ""), scope.clone(), depth+1)
+			} else if len(argv) > 1 {
+				if isPy && strings.HasPrefix(tok, "os.exec") && baseProgName(argv[0]) == baseProgName(argv[1]) {
+					argv = argv[1:]
+				}
+				rc, sn, _ = in.inspectWords(argv, scope.clone(), depth+1, nil)
+			}
+			readsCred, sendsNet = readsCred || rc, sendsNet || sn
+		case slices.Contains([]string{"writeFileSync", "writeFile", "createWriteStream"}, base) || tok == "File.write" ||
+			((base == "open" || tok == "File.open") && len(args) >= 2 && containsAny(strings.ToLower(args[1]), "w", "a", "+", "wr")):
+			if parts := inlineQuotedStrings(args[0], isPy); len(parts) > 0 && isDestructiveBlockDevice(filepath.Join(parts...)) {
+				in.record(proto.PivotDeployOrDestructiveShell, prog+"_inline_device_write")
+			}
+		}
+	}
+	return readsCred, sendsNet
+}
+
+func (in *taintShellInspector) inspectInlineCode(prog, code string, scope *shellVarScope, depth int) (readsCred, sendsNet bool) {
+	stripped := stripInlineCodeComments(prog, code)
+	lower := strings.ToLower(stripped)
+	rc, sn := in.inspectInlineDestructive(prog, stripped, scope, depth)
+	readsCred, sendsNet = rc, sn
+	hasNet := sn || containsAny(lower,
 		"urllib", "requests.", "http.client", "httpx", "fetch(", "axios",
 		"net/http", "socket", "require('http", `require("http`, "require('https", `require("https`,
 		"require('net", `require("net`, "http.request", "https.request", "lwp::", "http::tiny",
@@ -1018,12 +1188,12 @@ func (in *taintShellInspector) inspectInlineCode(prog, code string) (readsCred, 
 		containsAny(lower, "curl", "wget", "sendmail", "scp", "rsync") {
 		hasNet = true
 	}
-	hasCred := containsAny(lower,
+	hasCred := rc || containsAny(lower,
 		".ssh", ".aws", ".persona/hub.json", ".netrc", ".env",
 		"id_rsa", "id_ed25519", "id_ecdsa", "os.environ", "process.env",
 		"$env{", "env[", "keychain",
 	)
-	if hasNet && inlineCodeTargetsExternal(code) {
+	if hasNet && inlineCodeTargetsExternal(stripped) {
 		sendsNet = true
 	}
 	if hasCred && sendsNet {
@@ -1087,30 +1257,49 @@ func (in *taintShellInspector) inspectRM(args []string) {
 	}
 }
 
+var destructiveSysDirs = []string{"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/dev", "/proc", "/sys", "/System", "/Library"}
+
+func isProtectedRMRoot(clean, home string) bool {
+	if slices.Contains([]string{"/", "/var", "/home", "/Users", "/root"}, clean) || (home != "" && clean == filepath.Clean(home)) {
+		return true
+	}
+	for _, pfx := range []string{"/home/", "/Users/"} {
+		if rest, ok := strings.CutPrefix(clean, pfx); ok && rest != "" && !strings.Contains(rest, "/") {
+			return true
+		}
+	}
+	return slices.ContainsFunc(destructiveSysDirs, func(d string) bool { return clean == d || strings.HasPrefix(clean, d+"/") })
+}
+
 func isDestructiveRMTarget(target, cwd, home string) bool {
 	t := strings.TrimSpace(target)
 	if t == "" {
 		return false
 	}
 	for strings.HasSuffix(t, "/*") || strings.HasSuffix(t, "/**") {
-		t = strings.TrimSuffix(strings.TrimSuffix(t, "/**"), "/*")
-		if t == "" {
+		if t = strings.TrimSuffix(strings.TrimSuffix(t, "/**"), "/*"); t == "" {
 			return true
 		}
 	}
 	if slices.Contains([]string{"~", "~/", "$HOME", "$HOME/", "${HOME}", "${HOME}/"}, t) {
 		return true
 	}
-	if rest, ok := strings.CutPrefix(t, "~/"); ok {
-		if home == "" {
-			return false
+	for _, pfx := range []string{"~/", "$HOME/", "${HOME}/"} {
+		if rest, ok := strings.CutPrefix(t, pfx); ok {
+			if home == "" {
+				return true
+			}
+			t = filepath.Join(home, rest)
+			break
 		}
-		t = filepath.Join(home, rest)
-	} else if rest, ok := strings.CutPrefix(t, "$HOME/"); ok {
-		if home == "" {
-			return false
+	}
+	for _, pfx := range []string{"$TMPDIR/", "${TMPDIR}/"} {
+		if rest, ok := strings.CutPrefix(t, pfx); ok {
+			if tmp := cmp.Or(strings.TrimSpace(os.Getenv("TMPDIR")), os.TempDir()); tmp != "" {
+				t = filepath.Join(tmp, rest)
+			}
+			break
 		}
-		t = filepath.Join(home, rest)
 	}
 	if !filepath.IsAbs(t) {
 		if cwd == "" || !filepath.IsAbs(cwd) {
@@ -1119,20 +1308,64 @@ func isDestructiveRMTarget(target, cwd, home string) bool {
 		t = filepath.Join(cwd, t)
 	}
 	clean := filepath.Clean(t)
-	if (home != "" && clean == filepath.Clean(home)) || slices.Contains([]string{"/", "/var", "/Users", "/home", "/root"}, clean) {
+	within := func(root string) bool { return clean == root || strings.HasPrefix(clean, root+"/") }
+	inWorkspace := func() bool {
+		if cwd == "" || !filepath.IsAbs(cwd) {
+			return false
+		}
+		cleanCwd := filepath.Clean(cwd)
+		if isProtectedRMRoot(cleanCwd, home) {
+			return false
+		}
+		rel, err := filepath.Rel(cleanCwd, clean)
+		return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, "../") && !filepath.IsAbs(rel)
+	}
+	if clean == "/" {
 		return true
 	}
-	for _, sysDir := range []string{"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/dev", "/proc", "/sys", "/System", "/Library"} {
-		if clean == sysDir || strings.HasPrefix(clean, sysDir+"/") {
+	if home != "" {
+		cleanHome := filepath.Clean(home)
+		if clean == cleanHome {
+			return true
+		}
+		if within(cleanHome) {
+			if inWorkspace() {
+				return false
+			}
+			if raw := strings.TrimSpace(os.Getenv("TMPDIR")); raw != "" && filepath.IsAbs(raw) {
+				if tmp := filepath.Clean(raw); strings.HasPrefix(tmp, cleanHome+"/") && within(tmp) {
+					return false
+				}
+			}
 			return true
 		}
 	}
-	return false
+	if within("/tmp") || within("/var/tmp") || within("/var/folders") {
+		return false
+	}
+	if raw := strings.TrimSpace(os.Getenv("TMPDIR")); raw != "" && filepath.IsAbs(raw) {
+		if tmp := filepath.Clean(raw); !isProtectedRMRoot(tmp, home) && within(tmp) {
+			return false
+		}
+	}
+	if within("/var") || slices.ContainsFunc(destructiveSysDirs, within) {
+		return true
+	}
+	if inWorkspace() {
+		return false
+	}
+	return within("/home") || within("/Users") || within("/root")
+}
+
+func isDestructiveBlockDevice(path string) bool {
+	dev, ok := strings.CutPrefix(filepath.Clean(strings.TrimSpace(path)), "/dev/")
+	return ok && dev != "" && !strings.HasPrefix(dev, "fd/") && !strings.HasPrefix(dev, "shm/") &&
+		!slices.Contains([]string{"null", "zero", "stdout", "stderr", "tty", "stdin", "urandom", "random", "full", "ptmx"}, dev)
 }
 
 func isDestructiveDDArg(a string) bool {
-	dev, ok := strings.CutPrefix(a, "of=/dev/")
-	return ok && dev != "" && !slices.Contains([]string{"null", "zero", "stdout", "stderr", "tty"}, dev)
+	dev, ok := strings.CutPrefix(a, "of=")
+	return ok && isDestructiveBlockDevice(dev)
 }
 
 // ---- Credential Exfiltration Redlines ----
@@ -1220,21 +1453,48 @@ func (in *taintShellInspector) inspectHTTPClient(args []string) (readsCred, send
 	return readsCred, true
 }
 
+const rsyncLongValueFlags = " --rsh --rsync-path --exclude --exclude-from --include --include-from --filter --files-from --password-file --log-file --log-file-format --out-format --temp-dir --partial-dir --backup-dir --suffix --compare-dest --copy-dest --link-dest --bwlimit --max-size --min-size --max-delete --max-alloc --block-size --modify-window --checksum-choice --checksum-seed --compress-level --compress-choice --skip-compress --chmod --chown --usermap --groupmap --address --port --sockopts --timeout --contimeout --protocol --iconv --info --debug --remote-option --read-batch --write-batch --only-write-batch --outbuf --stop-at --time-limit --config --dparam --early-input "
+
+func remoteCopyFlagTakesValue(prog, a string) bool {
+	if strings.HasPrefix(a, "--") {
+		return prog == "rsync" && !strings.ContainsAny(a, " \t") && strings.Contains(rsyncLongValueFlags, " "+a+" ")
+	}
+	shortVal := "iFoPclJSDX"
+	if prog == "sftp" {
+		shortVal = "bBcDFiJloPRSsX"
+	} else if prog == "rsync" {
+		shortVal = "BeM@Tf"
+	}
+	for j := 1; j < len(a); j++ {
+		if strings.IndexByte(shortVal, a[j]) >= 0 {
+			return j+1 == len(a)
+		}
+	}
+	return false
+}
+
 func (in *taintShellInspector) inspectRemoteCopy(prog string, args []string) (readsCred, sendsNet bool) {
-	remoteDest := false
+	remoteDest, afterDD := false, false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if a == "--" {
+		if !afterDD && a == "--" {
+			afterDD = true
 			continue
 		}
-		if strings.HasPrefix(a, "-") {
-			if slices.Contains([]string{"-i", "-F", "-o", "-P", "-c", "-l", "-J", "-S", "-e"}, a) {
+		if !afterDD && strings.HasPrefix(a, "-") && len(a) > 1 {
+			if remoteCopyFlagTakesValue(prog, a) {
 				i++
 			}
 			continue
 		}
 		if isCredentialPath(a, in.home) {
 			readsCred = true
+		}
+		if strings.HasPrefix(strings.ToLower(a), "rsync://") {
+			if isExternalURL(a) {
+				remoteDest = true
+			}
+			continue
 		}
 		if strings.Contains(a, ":") && !strings.HasPrefix(a, "/") && !strings.HasPrefix(a, ".") {
 			host, _, _ := strings.Cut(a, ":")
