@@ -170,50 +170,6 @@ func TestP0D1AcceptanceGapAllowsMetChecksAndRawCloseoutText(t *testing.T) {
 	})
 }
 
-func TestP0D1AcceptLandingGuardsDowngradedToAdvisory(t *testing.T) {
-	on := true
-	t.Run("G1 advisory only", func(t *testing.T) {
-		s, _, todo := acceptanceGapTask(t, "local commit.")
-		setSettings(t, s, func(v *Settings) { v.AcceptGoalLandingCheck = &on })
-		setBriefGoal(t, s, todo.ID, "merge upstream")
-		if _, err := s.runTool(t.Context(), "server", "conv1", "task_review", reviewRaw(t, todo.ID, map[string]any{
-			"verdict": reviewAccepted, "note": "local", "checks": metChecks(),
-		})); err != nil {
-			t.Fatalf("G1 hard-blocked all-met acceptance: %v", err)
-		}
-		if cur := todoNow(s, todo.ID); cur.DoneAt == nil {
-			t.Fatalf("task did not close")
-		}
-	})
-
-	t.Run("G2 advisory only", func(t *testing.T) {
-		s, _, todo := acceptanceGapTask(t, "local commit.")
-		setSettings(t, s, func(v *Settings) { v.AcceptUnlandedFollowupRequired = &on })
-		setBriefGoal(t, s, todo.ID, "merge upstream")
-		if _, err := s.runTool(t.Context(), "server", "conv1", "task_review", reviewRaw(t, todo.ID, map[string]any{
-			"verdict": reviewAccepted, "note": "I committed locally on a feature branch", "checks": metChecks(),
-		})); err != nil {
-			t.Fatalf("G2 hard-blocked all-met acceptance: %v", err)
-		}
-		if cur := todoNow(s, todo.ID); cur.DoneAt == nil {
-			t.Fatalf("task did not close")
-		}
-	})
-
-	t.Run("G3 advisory only", func(t *testing.T) {
-		s, _, todo := acceptanceGapTask(t, "Handed off to the other conversation via chat.")
-		setSettings(t, s, func(v *Settings) { v.HandoffRequiresStructure = &on })
-		if _, err := s.runTool(t.Context(), "server", "conv1", "task_review", reviewRaw(t, todo.ID, map[string]any{
-			"verdict": reviewAccepted, "note": "Handed off in chat to another conversation", "checks": metChecks(),
-		})); err != nil {
-			t.Fatalf("G3 hard-blocked all-met acceptance: %v", err)
-		}
-		if cur := todoNow(s, todo.ID); cur.DoneAt == nil {
-			t.Fatalf("task did not close")
-		}
-	})
-}
-
 func TestP0D1AutonomousReversibleNeedsUserDoesNotPushRealTime(t *testing.T) {
 	s, f, todo, posts, _ := conclusionService(t, false)
 	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
