@@ -4,11 +4,13 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { compactDraftRoom, composerReadingSize, restingComposerSize } from '../entry/src/main/ets/core/ComposerSize.ts';
 
-const source = readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets', import.meta.url), 'utf8');
+const host = readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets', import.meta.url), 'utf8');
+const dock = readFileSync(new URL('../entry/src/main/ets/models/ConversationDecisionDockModel.ets', import.meta.url), 'utf8');
 const tokens = readFileSync(new URL('../entry/src/main/ets/design/Tokens.ets', import.meta.url), 'utf8');
 const Tokens = new Function('return (' + stripTypeScriptTypes(tokens.replace('export class', 'class')) + ')')();
 function method(name) {
-  const match = new RegExp('  private ' + name + '\\(').exec(source);
+  const source = ['revealOverflowingActions', 'focusInlineEditor', 'releaseInlineLayout', 'pageToolbarSize', 'pageSendSize', 'pageSheetHeight', 'measurePageSheet'].includes(name) ? host : dock;
+  const match = new RegExp('^  (?:private )?' + name + '\\(', 'm').exec(source);
   assert.ok(match, name);
   const start = match.index, body = source.indexOf('{', start);
   let depth = 1, i = body + 1;
@@ -19,14 +21,14 @@ function method(name) {
   assert.equal(depth, 0, name);
   return source.slice(start, i);
 }
-const Composer = new Function('Tokens', 'Edge', 'restingComposerSize', 'composerReadingSize', 'return ' + stripTypeScriptTypes('class Composer { get readingSize() { return composerReadingSize(this.environment.fontScale); } get restingSize() { return restingComposerSize(this.environment.fontScale); }' +
+const Composer = new Function('Tokens', 'Edge', 'restingComposerSize', 'composerReadingSize', 'return ' + stripTypeScriptTypes('class Composer { get dock() { return this; } get host() { return {talkMode: () => this.voiceHost?.talkMode}; } get readingSize() { return composerReadingSize(this.environment.fontScale); } get restingSize() { return restingComposerSize(this.environment.fontScale); }' +
   ['hasComposerAction', 'hasInlineDictation', 'trailingActionWidth', 'leftActionWidth', 'expandedComposer', 'composerColumns', 'sendColumns',
     'restingComposer', 'composerActionSize', 'restingStrokePx', 'composerPadding', 'controlsPadding', 'composerAvailable',
     'leftColumns', 'inlineKeyboardAction', 'verticalActions', 'maxControlsHeight', 'inlineEditorMaxHeight', 'revealOverflowingActions'].map(method).join('\n') + '}'))(Tokens, { Bottom: 'bottom' }, restingComposerSize, composerReadingSize);
 function fixture(density = 3, width = 372) {
   return Object.assign(new Composer(), {
     composerWidth: width, orderedComposerTools: [], composerPinned: () => true, fieldFocused: false, primaryStop: () => false, sending: false, active: true,
-    composerStroke: Number(source.match(/private readonly composerStroke: number = ([\d.]+);/)[1]),
+    composerStroke: Number(dock.match(/readonly composerStroke: number = ([\d.]+);/)[1]),
     model: { demo: false, draft: '', selected: {kind:'session'}, canCompose: () => true, decisionBlocksMessage: () => true },
     attachments: { attachments: [] }, environment: { fontScale: 1, keyboardHeightPx: 0 }, showContextMenu: true,
     availableHeight: 800, editorHeight: 0, controlsHeight: 80,
@@ -256,7 +258,10 @@ test('pending Agent cards derive the half page from the compact portrait window 
   const win={WindowStatusType:{FULL_SCREEN:1},findWindow:()=>({getWindowStatus:()=>mode,
     getWindowProperties:()=>({windowRect:{width:width*3,height:height*3,top:origin*3}})})};
   const Page=new Function('window','Tokens','return '+stripTypeScriptTypes('class Page {'+method('agentCardsRoom')+'}'))(win,Tokens);
-  const view=Object.assign(new Page(),{getUIContext:()=>({px2vp:x=>x/3,getWindowName:()=>'main'}),
+  const view=Object.assign(new Page(),{host: {windowRect: name => {
+    const owner = win.findWindow(name);
+    return { ...owner.getWindowProperties().windowRect, fullScreen: owner.getWindowStatus() === win.WindowStatusType.FULL_SCREEN };
+  }},getUIContext:()=>({px2vp:x=>x/3,getWindowName:()=>'main'}),
     availableHeight:741,availableWidth:402,contentTop:133,agentComposerHeight:68.33,agentCountHeight:15.33,
     restingSize:{target:48.3},model:{pendingDecisions:[{},{}],decision:{kind:'permission'}},environment:{}});
   const insets=()=>Object.assign(view.environment,{safeTopPx:insetTop*3,safeBottomPx:(origin+height-insetBottom)*3,keyboardHeightPx:0,nativeHoverAvailable:false});
@@ -276,8 +281,8 @@ test('pending Agent cards derive the half page from the compact portrait window 
 
 test('draft wrapping uses the full text width and measures before reserving the corner button', () => {
   const methods = ['offersDraftEditor','hasInlineDraftExpand','expandedFieldHeight','nativeDraftLines'].map(method).join('\n')+
-    source.match(/@Computed (get unreservedDraftLines\(\): number \{[^}]+\})/)[1]+
-    source.match(/@Computed (get visibleDraftLines\(\): number \{[\s\S]*?\n  \})/)[1];
+    dock.match(/@Computed (get unreservedDraftLines\(\): number \{[^}]+\})/)[1]+
+    dock.match(/@Computed (get visibleDraftLines\(\): number \{[\s\S]*?\n  \})/)[1];
   const Editor = new Function('Tokens', 'WordBreak', 'return '+stripTypeScriptTypes('class Editor {'+methods+'}'))(Tokens,{BREAK_WORD:'break-word'});
   const calls = [];
   const state = Object.assign(new Editor(), {composerWidth:370, model:{draft:'Review note 42'}, fieldFocused:false,
@@ -336,7 +341,7 @@ test('the full draft uses capped navigation controls, shell-sized send and the n
   const source=readFileSync(new URL('../entry/src/main/ets/design/PhoneStyle.ets',import.meta.url),'utf8');
   const styleClass=source.slice(source.indexOf('export class PhoneStyle'),source.indexOf('@ComponentV2')).replace('export class','class');
   const style=new Function('Tokens','return ('+stripTypeScriptTypes(styleClass)+')')(Tokens);
-  const Page=new Function('PhoneStyle','SheetSize','Tokens','return '+stripTypeScriptTypes('class Page {'+
+  const Page=new Function('PhoneStyle','SheetSize','Tokens','return '+stripTypeScriptTypes('class Page { get dock() { return this; }'+
     ['pageToolbarSize','pageSendSize','pageSheetHeight','measurePageSheet'].map(method).join('\n')+'}'))(style,{LARGE:'large'},Tokens);
   for (const [scale,top] of [[1,44],[3.2,57.7]]) {
     const page=Object.assign(new Page(),{compactDraftSpace:{},environment:{fontScale:scale,windowHeightPx:2622,safeTopPx:117},restingSize:restingComposerSize(scale),getUIContext:()=>({px2vp:v=>v/3,vp2px:v=>v*3})});
@@ -347,15 +352,16 @@ test('the full draft uses capped navigation controls, shell-sized send and the n
 });
 
 test('empty chat prompts use one fitted shell line while the editable draft keeps its reading size', () => {
+  const source = host;
   const field = source.slice(source.indexOf('TextArea({ text: this.model.draft, controller:this.inlineField'),
     source.indexOf("}.width('100%').constraintSize", source.indexOf(".id('chat.input')")));
-  assert.match(field, /placeholder:this\.composerPlaceholder\(\)/);
+  assert.match(field, /placeholder:this\.dock\.composerPlaceholder\(\)/);
   assert.match(field, /placeholderColor\(Color\.Transparent\)/);
-  assert.match(field, /fontSize\(this\.expandedComposer\(\) \? String\(this\.readingSize\.points\)/);
+  assert.match(field, /fontSize\(this\.expandedComposer\(\) \? String\(this\.dock\.readingSize\.points\)/);
   const prompt = field.slice(field.indexOf('if (!this.model.draft)'));
-  assert.match(prompt, /Text\(this\.composerPlaceholder\(\)\).*maxLines\(1\)/);
-  assert.match(prompt, /minFontSize\(String\(this\.restingSize\.promptPoints \/ 2\)/);
-  assert.match(prompt, /maxFontSize\(String\(this\.restingSize\.promptPoints\)/);
+  assert.match(prompt, /Text\(this\.dock\.composerPlaceholder\(\)\).*maxLines\(1\)/);
+  assert.match(prompt, /minFontSize\(String\(this\.dock\.restingSize\.promptPoints \/ 2\)/);
+  assert.match(prompt, /maxFontSize\(String\(this\.dock\.restingSize\.promptPoints\)/);
   assert.match(prompt, /hitTestBehavior\(HitTestMode\.None\)\.accessibilityLevel\('no'\)/);
   assert.equal(restingComposerSize(1).promptPoints, 56 / 3);
   assert.equal(restingComposerSize(3.2).promptPoints, 79 / 3);
@@ -364,8 +370,8 @@ test('empty chat prompts use one fitted shell line while the editable draft keep
 
 
 test('focused composer uses native line counts and releases its own observer on blur', () => {
-  const callback=source.match(/  private readonly readInlineLayout = [\s\S]*?\n  \};/)[0];
-  const Editor=new Function('return '+stripTypeScriptTypes('class Editor {'+callback+'\n'+
+  const callback=host.match(/  private readonly readInlineLayout = [\s\S]*?\n  \};/)[0];
+  const Editor=new Function('return '+stripTypeScriptTypes('class Editor { get dock() { return this; }'+callback+'\n'+
     ['focusInlineEditor','releaseInlineLayout','expandedComposer','primaryStop'].map(method).join('\n')+'}'))();
   const editor=new Editor();let count=1, listener, attach=0, detach=0;
   const observer={on(event,cb){assert.equal(event,'didLayout');listener=cb;attach++;},

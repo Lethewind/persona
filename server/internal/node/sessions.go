@@ -994,6 +994,7 @@ func (n *Node) decorateIn(s *proto.Session, pass *codexListPass) {
 	n.setTerminalQuotaScope(s)
 	n.normalizeSessionRowModel(s) // keep the echoed model for display, clearing stand-in markers ("<synthetic>")
 	n.applyLauncherContextWindow(s, pass)
+	n.addContextInventory(s, pass)
 	if s.Title == "" && s.HerdrTabName() == "" {
 		s.Title = filepath.Base(s.Cwd)
 	}

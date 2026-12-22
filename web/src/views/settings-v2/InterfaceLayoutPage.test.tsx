@@ -344,6 +344,15 @@ function assertValidWireOp(op: UIPlacementOp) {
     expect(op.revision.length).toBeGreaterThan(0);
     return;
   }
+  if (op.op === "adopt_timeline_baseline") {
+    expect(op.revision.length).toBeGreaterThan(0);
+    expect(op.recommendation_digest.length).toBeGreaterThan(0);
+    return;
+  }
+  if (op.op === "set_timeline_position" || op.op === "set_timeline_scene" || op.op === "clear_timeline_override") {
+    expect(op.scope.length).toBeGreaterThan(0);
+    return;
+  }
   expect(op.target.scope.length).toBeGreaterThan(0);
   expect(op.target.region_id.length).toBeGreaterThan(0);
   switch (op.op) {

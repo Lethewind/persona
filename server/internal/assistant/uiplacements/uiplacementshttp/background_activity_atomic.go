@@ -29,6 +29,7 @@ const backgroundPatchAttempts = 8
 func (h handler) patchChecked(w http.ResponseWriter, ctx context.Context, st checkedSettingsStore, owner assistantwire.UIPlacementOwnerRef,
 	view placementView, req assistantwire.UIPlacementPatch) {
 	layoutKey := settingKey(owner)
+	var timelineFold *bool
 	for attempt := 1; ; attempt++ {
 		var beforeRaw json.RawMessage
 		revisions, err := st.SettingsWithRevisions(ctx, map[string]any{layoutKey: &beforeRaw})
@@ -48,7 +49,16 @@ func (h handler) patchChecked(w http.ResponseWriter, ctx context.Context, st che
 			return
 		}
 
-		update, err := uiplacementsadapt.Patch(view.record(beforeRaw), view.recommendation, req, newRevision())
+		if hasTimelineAdoption(req.Operations) {
+			timelineFold, err = h.readTimelineFold(ctx, beforeRaw, timelineFold)
+			if err != nil {
+				unavailable(w)
+				return
+			}
+		}
+		record := view.record(beforeRaw)
+		record.TimelineFold = timelineFold
+		update, err := uiplacementsadapt.Patch(record, view.recommendation, req, newRevision())
 		if err != nil {
 			unavailable(w)
 			return
@@ -64,7 +74,7 @@ func (h handler) patchChecked(w http.ResponseWriter, ctx context.Context, st che
 
 		targetVis, sync := backgroundCommittedSync(beforeRaw, update.Stored, view, req.Operations)
 		requestedVis, explicitSet := backgroundActivityVisibility(req.Operations)
-		writeFold := sync || explicitSet
+		writeFold := !update.TimelineOnly && (sync || explicitSet)
 		values := map[string]any{layoutKey: update.Stored}
 		expected := map[string]int64{layoutKey: revisions[layoutKey]}
 		if writeFold {

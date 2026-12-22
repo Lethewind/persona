@@ -9,8 +9,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/actionbatch"
-	"github.com/nwverse/persona/server/internal/execpolicy"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/execpolicy"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 

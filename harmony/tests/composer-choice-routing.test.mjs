@@ -27,13 +27,14 @@ const { ComposerChoice, composerAttachmentChoices, separateReferenceChoices, Nat
 const { conversationActionLayout } = await import('../entry/src/main/ets/core/ConversationPlacements.ts');
 const {ComposerOverlayWorkspace}=await import('../entry/src/main/ets/models/ComposerOverlayWorkspace.ets');
 const createWorkspace = testFixture(ComposerOverlayWorkspace, workspace => workspace.close());
-const source=readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets',import.meta.url),'utf8');
-function block(pattern){const match=pattern.exec(source);assert.ok(match);const start=match.index,body=source.indexOf('{',start);let depth=1,quote='',escape=false,i=body+1;for(;i<source.length&&depth;i++){const c=source[i];if(quote){if(escape)escape=false;else if(c==='\\')escape=true;else if(c===quote)quote='';}else if(c==='"'||c==="'"||c==='`')quote=c;else if(c==='{')depth++;else if(c==='}')depth--;}return source.slice(start,i);}
+const host=readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets',import.meta.url),'utf8');
+const dock = readFileSync(new URL('../entry/src/main/ets/models/ConversationDecisionDockModel.ets', import.meta.url), 'utf8');
+function block(pattern, source = host){const match=pattern.exec(source);assert.ok(match);const start=match.index,body=source.indexOf('{',start);let depth=1,quote='',escape=false,i=body+1;for(;i<source.length&&depth;i++){const c=source[i];if(quote){if(escape)escape=false;else if(c==='\\')escape=true;else if(c===quote)quote='';}else if(c==='"'||c==="'"||c==='`')quote=c;else if(c==='{')depth++;else if(c==='}')depth--;}return source.slice(start,i);}
 const methods=['preserveInput','composerMore','canShowDictation','assignChooser',
   'openAttachmentChooser','openComposerChooser','composerOwnerKey','composerAvailable','requestComposerActions','openFallbackActions','syncChooser','closeChooser','finishChooser','chooseItem','itemEnabled','nativeChooser','recordChooserHeight'];
 const native = 'const SourceType = { TouchScreen: 2 }; const Tokens = { input: 56 }; const tr = key => key; const Symbols = {};';
 const routeCode = stripTypeScriptTypes(block(/class ComposerActionIntent /)) + stripTypeScriptTypes(
-  'class Route {' + methods.map(name => block(new RegExp('  private ' + name + '\\('))).join('\n') + '}');
+  'class Route { get dock() { return this; }' + methods.map(name => ['composerOwnerKey', 'composerAvailable'].includes(name) ? block(new RegExp('  ' + name + '\\('), dock) : block(new RegExp('  private ' + name + '\\('))).join('\n') + '}');
 const Route = new Function('ComposerChoice', 'composerAttachmentChoices', 'separateReferenceChoices',
   native + routeCode + '; return Route;')(ComposerChoice, composerAttachmentChoices, separateReferenceChoices);
 function fixture(){const p=new Route(),repo={},effects=[];let allowed=true,generation=1;const model={connected:true,draftLoading:false,selected:{kind:'conversation'},scope:()=> 'hub/manager',connectionGeneration:()=>generation,target:()=> 'chat',owns:(g,s)=>g===generation&&s==='hub/manager',isChat:()=>true,canCompose:()=>allowed,repo(){if(!this.connected)throw Error('offline');return repo;}};Object.assign(p,{model,composerPlacements:conversationActionLayout(undefined, 'compact', 'composer'),voiceHost:{talkMode:false},expandedComposer:()=>false,active:true,showContextMenu:true,fieldFocused:true,chooser:createWorkspace(),chooserItems:[],chooserHeights:[],environment:{fontScale:1},actionsVisible:false,actionsRequest:0,actionItems:[],attachments:{busy:false,choosePhotos:()=>effects.push('photos'),chooseFiles:()=>effects.push('files')},onHideActions:request=>{if(request===p.actionsRequest)p.actionsVisible=false;},onShowActions:()=>{p.actionsRequest++;p.actionsVisible=true;p.actionItems=[{title:'History',action:()=>effects.push('history')}];}});return{p,model,effects,capability:value=>allowed=value,bump:()=>generation++};}
@@ -208,7 +209,8 @@ test('hiding all optional tools leaves the host send and stop action intact', ()
   p.showContextMenu = false;
   p.openAttachmentChooser({ source: 2 });
   assert.equal(p.chooser.shown, false);
+  const source = host;
   const primary = source.slice(source.lastIndexOf('.onClick(', source.indexOf(".id('chat.send')")), source.indexOf(".id('chat.send')"));
   assert.doesNotMatch(primary, /composerPlacements|composerMore|composerPinned/);
-  assert.match(primary, /if \(this\.primaryStop\(\)\).*this\.model\.stop\([\s\S]*?else .*this\.sendDraft\(\)/);
+  assert.match(primary, /if \(this\.dock\.primaryStop\(\)\).*this\.model\.stop\([\s\S]*?else .*this\.dock\.sendDraft\(\)/);
 });

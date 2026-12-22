@@ -34,7 +34,7 @@ func (c *channelsBook) threadTopic(r threadBindingRef) (channelTopic, bool) {
 }
 
 func (c *channelsBook) bindingCurrent(r threadBindingRef) bool {
-	if c.bindings.generation(r.channel) != r.channelGeneration {
+	if c.bindings.Generation(r.channel) != r.channelGeneration {
 		return false
 	}
 	if !r.isThread() {
@@ -57,7 +57,7 @@ func (s *Service) resolveThreadBindingLocked(ctx context.Context, id string, m c
 		return threadBindingRef{}, errChannelsUnread
 	}
 	p := c.prefsForUpdate(id)
-	ref := threadBindingRef{channel: id, channelGeneration: c.bindings.generation(id), idleTTL: channelroute.ThreadIdleTTL(p.ThreadIdleHours)}
+	ref := threadBindingRef{channel: id, channelGeneration: c.bindings.Generation(id), idleTTL: channelroute.ThreadIdleTTL(p.ThreadIdleHours)}
 	keys := channelroute.For(v, p.ThreadMode).Keys(m)
 	if keys.Primary() == "" {
 		return ref, nil

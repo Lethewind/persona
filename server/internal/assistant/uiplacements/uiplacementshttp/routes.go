@@ -87,6 +87,12 @@ func (h handler) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		owner.Kind = assistantwire.UIPlacementOwnerKindAssistantPrivate
 	}
+	query := r.URL.Query()
+	timelineRequested := query.Has(assistantwire.UIPlacementTimelineQuery)
+	if timelineRequested && (owner.Kind != assistantwire.UIPlacementOwnerKindHubPublic || !assistantwire.ValidUIPlacementTimelineQuery(query)) {
+		reject(w, assistantwire.UIPlacementRejection{Code: assistantwire.UIPlacementRejectCodeInvalidOperation})
+		return
+	}
 	st := h.store()
 	if owner.HubScope == "" || st == nil {
 		unavailable(w)
@@ -107,6 +113,10 @@ func (h handler) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if timelineRequested {
+		view.timeline = true
+		view.recommendation = timelineRecommendation(view.recommendation)
+	}
 	if r.Method == http.MethodPatch {
 		h.patch(w, r, st, owner, view)
 	} else {
@@ -117,10 +127,11 @@ func (h handler) serve(w http.ResponseWriter, r *http.Request) {
 type placementView struct {
 	recommendation assistantwire.UIPlacementRecommendation
 	unified        bool
+	timeline       bool
 }
 
 func (view placementView) record(raw json.RawMessage) uiplacementsadapt.Record {
-	return uiplacementsadapt.Record{Stored: raw, EntryPresentation: view.unified}
+	return uiplacementsadapt.Record{Stored: raw, EntryPresentation: view.unified, IncludeTimeline: view.timeline}
 }
 
 // backgroundScopeVisibilityMap resolves the managed leaf's effective visibility in a committed placement row for
@@ -328,6 +339,16 @@ func (h handler) patch(w http.ResponseWriter, r *http.Request, st Store, owner a
 		reject(w, assistantwire.UIPlacementRejection{Code: assistantwire.UIPlacementRejectCodeInvalidOperation})
 		return
 	}
+	if hasTimelineOperations(req.Operations) {
+		if owner.Kind != assistantwire.UIPlacementOwnerKindHubPublic {
+			reject(w, assistantwire.UIPlacementRejection{Code: assistantwire.UIPlacementRejectCodeInvalidOperation})
+			return
+		}
+		if !view.timeline {
+			view.timeline = true
+			view.recommendation = timelineRecommendation(view.recommendation)
+		}
+	}
 	// The settings-row bridge can stage the canonical profile fold in the same checked transaction as the layout.
 	// Other Store implementations keep the historical single-row path below.
 	if owner.Kind == assistantwire.UIPlacementOwnerKindHubPublic && h.backgroundActivity.commitsProfileRow() {
@@ -338,6 +359,22 @@ func (h handler) patch(w http.ResponseWriter, r *http.Request, st Store, owner a
 	}
 	var result uiplacementsadapt.Record
 	var beforeRaw json.RawMessage
+	var timelineFold *bool
+	if hasTimelineAdoption(req.Operations) && h.backgroundActivity != nil {
+		var current json.RawMessage
+		found, err := st.Setting(r.Context(), settingKey(owner), &current)
+		if err != nil {
+			unavailable(w)
+			return
+		}
+		if found {
+			timelineFold, err = h.readTimelineFold(r.Context(), current, timelineFold)
+			if err != nil {
+				unavailable(w)
+				return
+			}
+		}
+	}
 	_, err = st.UpdateSetting(r.Context(), settingKey(owner), func(current json.RawMessage) (json.RawMessage, error) {
 		switch {
 		case req.Owner != owner:
@@ -350,7 +387,9 @@ func (h handler) patch(w http.ResponseWriter, r *http.Request, st Store, owner a
 			// Capture the pre-commit row bytes the adapter patches, so the post-commit sync can diff every scope
 			// (including legacy narrower sheets) and tell a leaf move (clear/adopt/undo) from an unrelated edit.
 			beforeRaw = append(json.RawMessage(nil), current...)
-			update, err := uiplacementsadapt.Patch(view.record(current), view.recommendation, req, newRevision())
+			record := view.record(current)
+			record.TimelineFold = timelineFold
+			update, err := uiplacementsadapt.Patch(record, view.recommendation, req, newRevision())
 			if err != nil {
 				return nil, err
 			}
@@ -382,7 +421,7 @@ func (h handler) patch(w http.ResponseWriter, r *http.Request, st Store, owner a
 		// expresses intent (including a same-value rewrite that must win over an out-of-band canonical change); every
 		// other batch syncs only when a committed leaf actually moved, so an unrelated layout edit never clobbers a
 		// fold value changed from another surface.
-		if h.backgroundActivity != nil && owner.Kind == assistantwire.UIPlacementOwnerKindHubPublic {
+		if h.backgroundActivity != nil && owner.Kind == assistantwire.UIPlacementOwnerKindHubPublic && !result.TimelineOnly {
 			targetVis, sync := backgroundCommittedSync(beforeRaw, result.Stored, view, req.Operations)
 			requestedVis, explicitSet := backgroundActivityVisibility(req.Operations)
 			if sync {

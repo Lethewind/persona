@@ -59,6 +59,7 @@ type failure struct {
 	logid   string // X-Tt-Logid: what the service's support asks for
 	msg     string
 	err     error // a network error
+	request bool  // an error frame answering the session's request: the service refused what was asked
 }
 
 func (f *failure) Error() string {
@@ -112,23 +113,34 @@ func transcriptionCode(err error) string {
 // few of its refusals, so the words are read too: "not granted" and the like mean a model the project has not turned
 // on; quota and concurrency, busy.
 func classify(status, code int, msg string) string {
+	return classifyKind(status, code, msg, true)
+}
+
+// classifyASR is classify for recognition: a refusal there that names a speaker is about telling speakers apart,
+// never a synthesis voice, so voice-only rules are skipped without hiding busy or auth errors.
+func classifyASR(status, code int, msg string) string {
+	return classifyKind(status, code, msg, false)
+}
+
+func classifyKind(status, code int, msg string, allowVoice bool) string {
 	m := strings.ToLower(msg)
 	switch {
 	case code == 45000030, strings.Contains(m, "not granted"), strings.Contains(m, "not open"), strings.Contains(m, "未开通"),
 		strings.Contains(m, "not activated"), strings.Contains(m, "resource id"):
 		return failNotEnabled
-	case strings.Contains(m, "speaker"), strings.Contains(m, "voice_type"), strings.Contains(m, "voice type"),
-		code == 45000000 && strings.Contains(m, "voice"):
-		return failVoice
 	case status == http.StatusTooManyRequests, code == 55000031, strings.Contains(m, "quota"), strings.Contains(m, "concurren"),
-		strings.Contains(m, "exceeded"), strings.Contains(m, "insufficient"), strings.Contains(m, "balance"):
+		strings.Contains(m, "exceeded"), strings.Contains(m, "insufficient"), strings.Contains(m, "balance"),
+		status == http.StatusServiceUnavailable, status == http.StatusBadGateway, status == http.StatusGatewayTimeout:
 		return failBusy
-	case status == http.StatusUnauthorized, status == http.StatusForbidden, strings.Contains(m, "unauthorized"),
-		strings.Contains(m, "invalid api key"), strings.Contains(m, "invalid key"), strings.Contains(m, "authenticate"),
-		strings.Contains(m, "access denied"), strings.Contains(m, "auth"):
+	case status == http.StatusUnauthorized, strings.Contains(m, "invalid api key"), strings.Contains(m, "invalid key"),
+		strings.Contains(m, "authenticate"):
 		return failForbidden
-	case status == http.StatusServiceUnavailable, status == http.StatusBadGateway, status == http.StatusGatewayTimeout:
-		return failBusy
+	case allowVoice && (strings.Contains(m, "speaker") || strings.Contains(m, "voice_type") || strings.Contains(m, "voice type") ||
+		code == 45000000 && strings.Contains(m, "voice")):
+		return failVoice
+	case status == http.StatusForbidden, strings.Contains(m, "unauthorized"), strings.Contains(m, "access denied"),
+		strings.Contains(m, "auth"):
+		return failForbidden
 	}
 	return failFailed
 }

@@ -546,14 +546,21 @@ describe("latestPlan", () => {
       expect(withSessionPlan(latestPlan(supTail), timedInfo, { segs: supTail, hasMore: true, working: true, pendingOwner: true }))
         .toMatchObject({ id: "session-plan", superseded: false });
 
-      // 8. A genuine non-notice sourced round newer than info.at also supersedes the scrolled-off Session.plan.
+      // 8. Genuine wake/owner-answer and non-notice sourced rounds newer than info.at also supersede the scrolled-off Session.plan.
       const laterRelayTail = [plain("relay", user("r1", { source: { kind: "conversation" }, ts: "2026-12-21T04:20:25Z" }))];
       expect(withSessionPlan(latestPlan(laterRelayTail), timedInfo, { segs: laterRelayTail, hasMore: true, working: false }))
         .toMatchObject({ id: "session-plan", superseded: true });
+      const lostTasksTail = [plain("lost", user("w1", { injected: { kind: "system", state: "lost_tasks", line: "Restarted" }, ts: "2026-12-21T04:20:25Z" }))];
+      expect(withSessionPlan(latestPlan(lostTasksTail), timedInfo, { segs: lostTasksTail, hasMore: true, working: false }))
+        .toMatchObject({ id: "session-plan", superseded: true });
+      const ownerNoticeTail = [plain("ans", user("a1", { source: { kind: "notice", owner_subscribed: true }, ts: "2026-12-21T04:20:25Z" }))];
+      expect(withSessionPlan(latestPlan(ownerNoticeTail), timedInfo, { segs: ownerNoticeTail, hasMore: true, working: false }))
+        .toMatchObject({ id: "session-plan", superseded: true });
 
-      // 9. Ordinary injected task notices, other-session messages, and queued owner sends newer than info.at never supersede Session.plan at idle.
+      // 9. Ordinary informational notices, other-session messages, and queued owner sends newer than info.at never supersede Session.plan at idle.
       const syntheticNonTurnTail = [
         plain("notice", user("n1", { injected: { kind: "task_notice", state: "done", line: "Task done" }, ts: "2026-12-21T04:20:25Z" })),
+        plain("plain-notice", user("n2", { source: { kind: "notice" }, ts: "2026-12-21T04:20:25Z" })),
         plain("other", user("o1", { from: "other-session", ts: "2026-12-21T04:20:26Z" })),
         plain("queued", user("q1", { queued: true, ts: "2026-12-21T04:20:27Z" })),
       ];

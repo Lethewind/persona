@@ -33,7 +33,7 @@ type channelAdmissionPayload struct {
 type channelAdmission struct {
 	store       channelAdmissionStore
 	seq         int64
-	reservation threadBindingReservation
+	reservation channelpace.Reservation
 }
 
 var _ channelpace.AdmissionBook = channelPorts{}
@@ -66,15 +66,10 @@ func (s *Service) admitChannelMessage(ctx context.Context, id string, m channel.
 	if err != nil || !ticket.Accepted() {
 		return nil, err
 	}
-	r := ticket.Reservation()
 	return &channelAdmission{
-		store: st,
-		seq:   ticket.Seq(),
-		reservation: threadBindingReservation{
-			key:  threadBindingQueueKey{channel: r.Channel(), topic: channelTopicID(r.Topic()), channelGeneration: r.ChannelGeneration()},
-			prev: r.Prev(),
-			done: r.Done(),
-		},
+		store:       st,
+		seq:         ticket.Seq(),
+		reservation: ticket.Reservation(),
 	}, nil
 }
 func (h *admissionHost) Prepare(ctx context.Context, id string) (channel.View, error) {
@@ -114,11 +109,11 @@ func (h *admissionHost) ResolveBinding(ctx context.Context, id string, m channel
 	h.prefs = prefs
 	return channelpace.NewBinding(binding.channel, string(binding.topic), binding.channelGeneration, binding.generation, binding.idleTTL), nil
 }
-func (h *admissionHost) Insert(ctx context.Context, id string, m channel.Message, action string, nextSeen []string, b channelpace.Binding) (int64, channelpace.ReservationHandle, error) {
+func (h *admissionHost) Insert(ctx context.Context, id string, m channel.Message, action string, nextSeen []string, b channelpace.Binding) (int64, channelpace.Reservation, error) {
 	c := &h.s.chans
 	payload, err := json.Marshal(channelAdmissionPayload{Message: m, Action: action})
 	if err != nil {
-		return 0, channelpace.ReservationHandle{}, err
+		return 0, channelpace.Reservation{}, err
 	}
 	state := c.st
 	state.Seen = maps.Clone(state.Seen)
@@ -128,35 +123,25 @@ func (h *admissionHost) Insert(ctx context.Context, id string, m channel.Message
 	if h.prefs != nil {
 		settings[channelsKey] = h.prefs
 	}
-	ref := threadBindingRef{
-		channel:           id,
-		topic:             channelTopicID(b.Topic()),
-		channelGeneration: b.ChannelGeneration(),
-		generation:        b.Generation(),
-		idleTTL:           b.IdleTTL(),
-	}
-	reservation := c.bindings.reserve(ref)
+	key := channelpace.NewBindingKey(id, channelTopicID(b.Topic()), b.ChannelGeneration())
+	reservation := c.bindings.Reserve(key)
 	seq, err := h.st.InsertChannelAdmission(ctx, db.ChannelAdmission{
 		ChannelAdmissionRef: db.ChannelAdmissionRef{Channel: id, Topic: b.Topic()},
 		MessageID:           m.ID, Generation: b.Generation(), IdleTTL: b.IdleTTL(), Payload: payload,
 	}, settings)
-	return seq, channelpace.NewReservationHandle(id, b.Topic(), b.ChannelGeneration(), reservation.prev, reservation.done), err
+	return seq, reservation, err
 }
 func (h *admissionHost) Reread(ctx context.Context, seq int64) (channelpace.RereadRow, error) {
 	row, err := h.st.ChannelAdmission(ctx, seq)
 	return channelpace.NewRereadRow(row.Channel, row.MessageID), err
 }
-func (h *admissionHost) Abort(r channelpace.ReservationHandle) {
-	// A marshal failure returns before reserve, so the handle has no done channel.
+func (h *admissionHost) Abort(r channelpace.Reservation) {
+	// A marshal failure returns before reserve, so the reservation has no done channel.
 	if r.Done() == nil {
 		return
 	}
 	c := &h.s.chans
-	c.bindings.rollback(threadBindingReservation{
-		key:  threadBindingQueueKey{channel: r.Channel(), topic: channelTopicID(r.Topic()), channelGeneration: r.ChannelGeneration()},
-		prev: r.Prev(),
-		done: r.Done(),
-	})
+	c.bindings.Rollback(r)
 	// The connection can drop after COMMIT. Re-read the queue and preferences
 	// before another admission can overtake a receipt whose reply was lost.
 	c.admissionsLoaded = false
@@ -182,7 +167,7 @@ func (h *admissionHost) PendingRows(ctx context.Context) ([]channelpace.PendingR
 	}
 	out := make([]channelpace.PendingRow, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, channelpace.NewPendingRow(row.Seq, row.Channel, row.Topic, c.bindings.generation(row.Channel)))
+		out = append(out, channelpace.NewPendingRow(row.Seq, row.Channel, row.Topic, c.bindings.Generation(row.Channel)))
 	}
 	return out, nil
 }
@@ -192,8 +177,8 @@ func (h *admissionHost) AdmissionActive(seq int64) bool {
 }
 func (h *admissionHost) LaunchPending(row channelpace.PendingRow) {
 	c := &h.s.chans
-	ref := threadBindingRef{channel: row.Channel(), topic: channelTopicID(row.Topic()), channelGeneration: row.ChannelGeneration()}
-	a := channelAdmission{store: h.st, seq: row.Seq(), reservation: c.bindings.reserve(ref)}
+	key := channelpace.NewBindingKey(row.Channel(), channelTopicID(row.Topic()), row.ChannelGeneration())
+	a := channelAdmission{store: h.st, seq: row.Seq(), reservation: c.bindings.Reserve(key)}
 	c.admissions[row.Seq()] = struct{}{}
 	go a.run(h.s)
 }
@@ -211,12 +196,12 @@ func (a channelAdmission) run(s *Service) {
 	defer func() {
 		c.mu.Lock()
 		delete(c.admissions, a.seq)
-		c.bindings.release(a.reservation)
+		c.bindings.Release(a.reservation)
 		c.mu.Unlock()
 	}()
-	delivery := channelDelivery{store: a.store, sequence: a.seq, key: a.reservation.key}
+	delivery := channelDelivery{store: a.store, sequence: a.seq, key: a.reservation.Key()}
 	loop := channelpace.NewDeliveryLoop()
-	loop.Run(ctx, a.reservation.prev,
+	loop.Run(ctx, a.reservation.Prev(),
 		func(ctx context.Context) error { return s.deliverChannelAdmission(ctx, &delivery) },
 		func(err error) bool { return errors.Is(err, errChannelAdmissionChanged) },
 		func(err error) { s.logf("channels: deliver admission %d: %v", a.seq, err) },
@@ -253,57 +238,7 @@ func channelFailureNotice(lang i18n.Lang, err error) string {
 	return i18n.T(lang, "assistant-channels_plugin.not_sent", i18n.Args{"error": clip(oneLine(err.Error()), 200)})
 }
 
-// threadBindingIndex owns in-memory queue tails and account generations. The channels book lock protects both.
-type threadBindingIndex struct {
-	generations map[string]uint64
-	pending     map[threadBindingQueueKey]chan struct{}
-}
-
-func (i *threadBindingIndex) generation(id string) uint64 { return i.generations[id] }
-func (i *threadBindingIndex) invalidate(id string) {
-	if i.generations == nil {
-		i.generations = make(map[string]uint64)
-	}
-	i.generations[id]++
-}
-
-type threadBindingQueueKey struct {
-	channel           string
-	topic             channelTopicID
-	channelGeneration uint64
-}
-
 func (c *channelsBook) topicQueued(channel string, topic channelTopicID) bool {
-	key := threadBindingQueueKey{channel: channel, topic: topic, channelGeneration: c.bindings.generation(channel)}
-	return c.bindings.pending[key] != nil
-}
-
-type threadBindingReservation struct {
-	key        threadBindingQueueKey
-	prev, done chan struct{}
-}
-
-func (i *threadBindingIndex) reserve(r threadBindingRef) threadBindingReservation {
-	if i.pending == nil {
-		i.pending = make(map[threadBindingQueueKey]chan struct{})
-	}
-	key := threadBindingQueueKey{channel: r.channel, topic: r.topic, channelGeneration: r.channelGeneration}
-	q := threadBindingReservation{key: key, prev: i.pending[key], done: make(chan struct{})}
-	i.pending[key] = q.done
-	return q
-}
-
-// rollback runs under the book lock before a later reservation can join this one.
-func (i *threadBindingIndex) rollback(q threadBindingReservation) {
-	if q.prev == nil {
-		delete(i.pending, q.key)
-	} else {
-		i.pending[q.key] = q.prev
-	}
-}
-func (i *threadBindingIndex) release(q threadBindingReservation) {
-	if i.pending[q.key] == q.done {
-		delete(i.pending, q.key)
-	}
-	close(q.done)
+	key := channelpace.NewBindingKey(channel, topic, c.bindings.Generation(channel))
+	return c.bindings.Queued(key)
 }

@@ -392,6 +392,17 @@ func writeContextBreakdownKey(w *keyWriter, bd *proto.ContextBreakdown) {
 			w.int(int64(*p), '/')
 		}
 	}
+	for _, server := range bd.MCPServers {
+		w.quote(server.Name, '/')
+		w.int(int64(server.EagerTools), '/')
+		w.int(int64(server.LazyTools), '/')
+		w.int(int64(server.EstimatedTokens), '/')
+		w.str(strconv.FormatBool(server.ConfiguredOnly), '/')
+	}
+	for _, source := range bd.RuleSources {
+		w.quote(source.Label, '/')
+		w.int(int64(source.EstimatedTokens), '/')
+	}
 	w.b.WriteByte('\n')
 }
 

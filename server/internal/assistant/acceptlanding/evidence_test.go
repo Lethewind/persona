@@ -1,66 +1,6 @@
 package acceptlanding
 
-import (
-	"testing"
-
-	"github.com/nwverse/persona/server/internal/assistantwire"
-)
-
-func clipRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) > n {
-		return string(r[:n])
-	}
-	return s
-}
-
-func gapReport(field, value string) string {
-	return "The analysis is ready.\n\n### Persona 工作报告\n\n- Status: done\n- Merged: n/a\n- Deployed: n/a\n- " + field + ": " + value + "\n\n---" // i18n-ignore: real report headings
-}
-
-func TestHasLandingEvidence(t *testing.T) {
-	facts := guardFacts(func(f *ReviewFacts) {
-		f.otherReviewLink = func(s string) bool { return s == "https://example.com/reviews/1" }
-	})
-	if facts.hasLandingEvidence() {
-		t.Fatal("empty delivery must have no landing evidence")
-	}
-	if !facts.Delivery("https://github.com/o/r/pull/7", "", nil, nil).hasLandingEvidence() {
-		t.Fatal("task PRURL must count")
-	}
-	if !facts.Delivery("", "https://github.com/o/r/pull/8", nil, nil).hasLandingEvidence() {
-		t.Fatal("review link PR must count")
-	}
-	if facts.Delivery("", "https://example.com/docs", nil, nil).hasLandingEvidence() {
-		t.Fatal("an unrelated link must not count")
-	}
-	if !facts.Delivery("", "", []string{"https://example.com/reviews/1"}, nil).hasLandingEvidence() {
-		t.Fatal("a non-PR review in the link list must count")
-	}
-	withArtifact := []assistantwire.ReviewCheck{{Criterion: "c", Met: true, Artifacts: []assistantwire.CriterionArtifact{{
-		Kind: assistantwire.CriterionArtifactKindPr, URL: "https://github.com/o/r/pull/9",
-	}}}}
-	if !facts.Delivery("", "", nil, withArtifact).hasLandingEvidence() {
-		t.Fatal("pr criterion artifact must count")
-	}
-	deployArtifact := []assistantwire.ReviewCheck{{Criterion: "c", Met: true, Artifacts: []assistantwire.CriterionArtifact{{
-		Kind: assistantwire.CriterionArtifactKindDeploy, Build: "b-1",
-	}}}}
-	if !facts.Delivery("", "", nil, deployArtifact).hasLandingEvidence() {
-		t.Fatal("deploy criterion artifact must count")
-	}
-}
-
-func TestWeakCloseoutArtifact(t *testing.T) {
-	report := gapReport("Artifact", "commit abc1234")
-	if weak, phrase := WeakCloseoutArtifact(report, clipRunes); !weak {
-		t.Fatalf("commit artifact must be weak, phrase=%q", phrase)
-	}
-	prReport := "The PR is merged.\n\n### Persona 工作报告\n\n- Status: done\n- Merged: yes\n- Deployed: n/a\n- Artifact: pr https://github.com/o/r/pull/1\n\n---" // i18n-ignore: fixture report
-	if weak, _ := WeakCloseoutArtifact(prReport, clipRunes); weak {
-		t.Fatal("merged PR artifact must not be weak")
-	}
-}
+import "testing"
 
 func TestEvidenceHasGapBoundaries(t *testing.T) {
 	for _, tc := range []struct {

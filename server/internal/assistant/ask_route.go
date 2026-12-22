@@ -232,13 +232,12 @@ func terminalQuestion(ix proto.Interaction) bool {
 }
 
 // The owner's own cards by what they say (ownercard), and a node's shell card whose command only reads (shellread).
-func userApproval(ix proto.Interaction) string                     { return ownercard.Approval(ix) }
-func permissionClass(ix proto.Interaction) proto.DecisionClass     { return ownercard.PermissionClass(ix) }
-func readOnlyCommand(ix proto.Interaction) bool                    { return shellread.PermissionCard(ix) }
-func userScreen(ix proto.Interaction) string                       { return ownercard.Screen(ix) }
-func screenDecisionClass(ix proto.Interaction) proto.DecisionClass { return ownercard.ScreenClass(ix) }
-func supervisedScreen(ix proto.Interaction) bool                   { return ownercard.SupervisedScreen(ix) }
-func safeScreenDialog(ix proto.Interaction) bool                   { return ownercard.SafeScreenDialog(ix) }
+func userApproval(ix proto.Interaction) string                 { return ownercard.Approval(ix) }
+func permissionClass(ix proto.Interaction) proto.DecisionClass { return ownercard.PermissionClass(ix) }
+func readOnlyCommand(ix proto.Interaction) bool                { return shellread.PermissionCard(ix) }
+func userScreen(ix proto.Interaction) string                   { return ownercard.Screen(ix) }
+func supervisedScreen(ix proto.Interaction) bool               { return ownercard.SupervisedScreen(ix) }
+func safeScreenDialog(ix proto.Interaction) bool               { return ownercard.SafeScreenDialog(ix) }
 
 // screenTrustedStartup reports hub-verified startup trust for ix: the session already runs with
 // bypassPermissions enabled or inside a directory covered by tasks.trust.

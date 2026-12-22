@@ -575,8 +575,8 @@ test('Wave 29B review regressions B1-B7 & P1-P8: text focus guard, hover safety,
 
   const conv = readEts('components/Conversation.ets');
   const convControllers = readEts('components/ConversationControllers.ets');
-  assert.match(conv, /this\.environment\.enterTextInput\(\)/);
-  assert.match(conv, /this\.environment\.leaveTextInput\(\)/);
+  assert.match(readEts('models/ConversationDecisionDockModel.ets'), /this\.environment\.enterTextInput\(\)/);
+  assert.match(readEts('models/ConversationDecisionDockModel.ets'), /this\.environment\.leaveTextInput\(\)/);
   assert.match(convControllers, /const totalRejected = norm\.rejectedCount;/);
   assert.match(readEts('core/DragDropPayload.ts'), /extracted\.rejectedCount \+ sanitized\.rejectedCount/);
   assert.match(conv, /droppedChipsTargetKey/);

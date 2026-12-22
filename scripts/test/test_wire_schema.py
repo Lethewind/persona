@@ -444,6 +444,9 @@ def ui_placements():
     for case in cases("ui-placements/entry-presentation.json"):
         yield "UIPlacementRecommendation", f"{case['name']}.input.recommendation", case["input"]["recommendation"]
         yield "UIPlacementPatch", f"{case['name']}.input.patch", case["input"]["patch"]
+    for case in cases("ui-placements/timeline.json"):
+        for key, definition in (("layout", "UIPlacementLayout"), ("recommendation", "UIPlacementRecommendation"), ("patch", "UIPlacementPatch")):
+            yield definition, f"{case['name']}.input.{key}", case["input"][key]
 
 
 SAMPLES = {"agent-engine-switch.schema.json": agent_engine_switch,

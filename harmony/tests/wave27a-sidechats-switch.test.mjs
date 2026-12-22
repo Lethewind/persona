@@ -723,7 +723,7 @@ test('Track 27A resources match across 4 locales and ArkTS UI files satisfy hygi
   // The "/" list lives in core/SlashCommands.ts; the composer draws it (tests/slash-commands.test.mjs).
   const slashSrc = readFileSync(new URL('../entry/src/main/ets/core/SlashCommands.ts', import.meta.url), 'utf8');
   assert.ok(slashSrc.includes("name: '/model'") && slashSrc.includes("name: '/switch'"));
-  assert.ok(convSrc.includes('slashMatches(this.slashContext(), this.model.draft)'));
+  assert.ok(readFileSync(new URL('../entry/src/main/ets/models/ConversationDecisionDockModel.ets', import.meta.url), 'utf8').includes('slashMatches(this.slashContext(), this.model.draft)'));
   assert.ok(convSrc.includes('enableOutsideInteractive: true'));
 
   // Zero chained .bindSheet() modifiers on any single node across Conversation / SideSessionsViews / AssistantModelSheet

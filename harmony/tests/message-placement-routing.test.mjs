@@ -43,7 +43,7 @@ function fixture() {
     isTranslationCandidate: () => true,
     effectiveReplyUsage: () => ({ output: 10 }),
     liftEditLabelKey: () => '',
-    captureRevisionMenuLease: message => events.push(['lease', message.id]),
+    messages: { captureRevisionMenuLease: message => events.push(['lease', message.id]) },
     openRewindConfirmation: (message, variant) => events.push([variant, message.id]),
     copyMessage: message => events.push(['copy', message.id]),
   });

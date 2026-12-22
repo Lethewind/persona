@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -143,10 +146,10 @@ func TestPrepareInboxSessionSendModelSyncAndDivergence(t *testing.T) {
 			t.Fatalf("expected explicit model_pick in params, got %v", params)
 		}
 		// Twin reuse must skip closed sessions carrying an explicit model_pick.
-		if s.InboxSessionEngineCompatible(ctx, "server", proto.Session{
+		if compat, compatErr := s.InboxSessionEngineCompatible(ctx, "server", proto.Session{
 			MachineID: "server", SessionID: "s-picked", Agent: "claude", Launcher: "claude",
-		}) {
-			t.Fatalf("twin reuse must skip closed session with explicit model_pick")
+		}); compatErr != nil || compat {
+			t.Fatalf("twin reuse must skip closed session with explicit model_pick: compat=%v err=%v", compat, compatErr)
 		}
 	})
 
@@ -256,8 +259,8 @@ func TestPrepareInboxSessionSendModelSyncAndDivergence(t *testing.T) {
 		if err != nil || !cross {
 			t.Fatalf("leaving managed private profile must require fresh session: cross=%v err=%v", cross, err)
 		}
-		if s.InboxSessionEngineCompatible(ctx, "server", privSess) {
-			t.Fatalf("twin reuse must reject session leaving managed private profile")
+		if compat, compatErr := s.InboxSessionEngineCompatible(ctx, "server", privSess); compatErr != nil || compat {
+			t.Fatalf("twin reuse must reject session leaving managed private profile: compat=%v err=%v", compat, compatErr)
 		}
 
 		// Runtime-sourced session switching to another launcher requires fresh session.
@@ -271,8 +274,8 @@ func TestPrepareInboxSessionSendModelSyncAndDivergence(t *testing.T) {
 		if err != nil || !cross {
 			t.Fatalf("runtime-to-native launcher switch must require fresh session: cross=%v err=%v", cross, err)
 		}
-		if s.InboxSessionEngineCompatible(ctx, "server", rtSess) {
-			t.Fatalf("twin reuse must reject runtime session switching launchers")
+		if compat, compatErr := s.InboxSessionEngineCompatible(ctx, "server", rtSess); compatErr != nil || compat {
+			t.Fatalf("twin reuse must reject runtime session switching launchers: compat=%v err=%v", compat, compatErr)
 		}
 	})
 
@@ -332,17 +335,156 @@ func TestPrepareInboxSessionSendModelSyncAndDivergence(t *testing.T) {
 				if _, exists := params["launcher"]; exists {
 					t.Fatalf("crossEngine detection must leave params untouched, got %v", params)
 				}
-				if s.InboxSessionEngineCompatible(ctx, "server", sess) {
-					t.Fatalf("expected closed claude twin session to be incompatible with %s", target)
+				if compat, compatErr := s.InboxSessionEngineCompatible(ctx, "server", sess); compatErr != nil || compat {
+					t.Fatalf("expected closed claude twin session to be incompatible with %s: compat=%v err=%v", target, compat, compatErr)
 				}
-				compat := proto.Session{
+				compatSess := proto.Session{
 					MachineID: "server", SessionID: "s-matching", Assistant: true,
 					Agent: target, Launcher: target,
 				}
-				if !s.InboxSessionEngineCompatible(ctx, "server", compat) {
-					t.Fatalf("expected %s twin session to be compatible with %s", target, target)
+				if compat, compatErr := s.InboxSessionEngineCompatible(ctx, "server", compatSess); compatErr != nil || !compat {
+					t.Fatalf("expected %s twin session to be compatible with %s: compat=%v err=%v", target, target, compat, compatErr)
 				}
 			})
+		}
+	})
+
+	t.Run("model_picks_store_read_failure_fails_closed_for_send_and_twin_reuse", func(t *testing.T) {
+		wantErr := i18n.Err("assistant-model_pick.err_unreadable").Error()
+
+		for _, tc := range []struct {
+			name       string
+			binding    assistantwire.ModelBinding
+			seedPick   *ModelPick
+			wantCross  bool
+			wantModel  string
+			wantCompat bool
+		}{
+			{
+				name:    "cross_engine_default_with_explicit_pick",
+				binding: assistantwire.ModelBinding{Provider: "launcher.codex", Model: "gpt-5.4"},
+				seedPick: &ModelPick{
+					MachineID: "server", Launcher: "claude", Model: "claude-haiku-4-5", Effort: "low", At: time.Now().UTC(),
+				},
+				wantCross:  false,
+				wantModel:  "claude-haiku-4-5",
+				wantCompat: false,
+			},
+			{
+				name:       "same_engine_default_without_pick",
+				binding:    assistantwire.ModelBinding{Provider: "launcher.claude", Model: "claude-opus-4-6", Effort: "high"},
+				seedPick:   nil,
+				wantCross:  false,
+				wantModel:  "claude-opus-4-6",
+				wantCompat: true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				st := &inboxPickErrStore{MemStore: &platformtest.MemStore{}}
+				if tc.seedPick != nil {
+					if err := st.PutSetting(ctx, ModelPicksKey, map[string]ModelPick{"s-fail-store": *tc.seedPick}); err != nil {
+						t.Fatalf("PutSetting model_picks: %v", err)
+					}
+				}
+				f := newFakeHub().withMachine()
+				s := newServiceOnM8(t, f, st)
+				setModel(t, s, PurposeAgent, tc.binding)
+				sess := proto.Session{
+					MachineID: "server", SessionID: "s-fail-store", Assistant: true,
+					Agent: "claude", Launcher: "claude", Model: "claude-sonnet-4-5",
+					RequestedModel: strPtr("claude-sonnet-4-5"),
+				}
+				f.setSessions("server", sess)
+
+				// Inject store read failure on ModelPicksKey: both PrepareInboxSessionSend and
+				// InboxSessionEngineCompatible must fail closed without applying inbox.agent or detaching.
+				st.setPickReadErr(errors.New("db temporarily unavailable"))
+				params := map[string]any{"session_id": "s-fail-store", "text": "retry"}
+				cross, err := s.PrepareInboxSessionSend(ctx, "server", "s-fail-store", params)
+				if err == nil || err.Error() != wantErr {
+					t.Fatalf("PrepareInboxSessionSend err = %v, want %q", err, wantErr)
+				}
+				if cross {
+					t.Fatalf("PrepareInboxSessionSend on unreadable pick must not signal crossEngine detach")
+				}
+				for _, k := range []string{"launcher", "model", "effort", "exec", "model_fingerprint", "proc_fingerprint"} {
+					if _, exists := params[k]; exists {
+						t.Fatalf("unreadable pick must not mutate params[%q]: %v", k, params)
+					}
+				}
+				compat, compatErr := s.InboxSessionEngineCompatible(ctx, "server", sess)
+				if compatErr == nil || compatErr.Error() != wantErr || compat {
+					t.Fatalf("InboxSessionEngineCompatible = (%v, %v), want (false, %q)", compat, compatErr, wantErr)
+				}
+
+				// Once store recovers, PrepareInboxSessionSend and InboxSessionEngineCompatible resume normally.
+				st.setPickReadErr(nil)
+				params = map[string]any{"session_id": "s-fail-store", "text": "retry"}
+				cross, err = s.PrepareInboxSessionSend(ctx, "server", "s-fail-store", params)
+				if err != nil || cross != tc.wantCross {
+					t.Fatalf("recovered PrepareInboxSessionSend = (%v, %v), want (%v, nil)", cross, err, tc.wantCross)
+				}
+				if gotModel, _ := params["model"].(string); gotModel != tc.wantModel {
+					t.Fatalf("recovered params[model] = %q, want %q (params=%v)", gotModel, tc.wantModel, params)
+				}
+				compat, compatErr = s.InboxSessionEngineCompatible(ctx, "server", sess)
+				if compatErr != nil || compat != tc.wantCompat {
+					t.Fatalf("recovered InboxSessionEngineCompatible = (%v, %v), want (%v, nil)", compat, compatErr, tc.wantCompat)
+				}
+			})
+		}
+	})
+
+	t.Run("logical_pick_lookup_failure_fails_closed_even_when_pick_book_loaded", func(t *testing.T) {
+		wantErr := i18n.Err("assistant-model_pick.err_unreadable").Error()
+		s, f := newInboxModelTestComponent(t)
+		setModel(t, s, PurposeAgent, assistantwire.ModelBinding{
+			Provider: "launcher.codex", Model: "gpt-5.4",
+		})
+		sess := proto.Session{
+			MachineID: "server", SessionID: "s-logical-err", Assistant: true,
+			Agent: "claude", Launcher: "claude", Model: "claude-sonnet-4-5",
+			RequestedModel: strPtr("claude-sonnet-4-5"),
+		}
+		f.setSessions("server", sess)
+		if err := s.SetModelPick(ctx, "s-logical-err", &ModelPick{
+			MachineID: "server", Launcher: "claude", Model: "claude-haiku-4-5", Effort: "low", At: time.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("SetModelPick: %v", err)
+		}
+		// Wrap host so LogicalPickConversation fails even though modelPicks book is already loaded in memory.
+		errHost := &inboxPickErrHost{Host: s.host, logicalErr: errors.New("logical lookup unavailable")}
+		s.host = errHost
+
+		params := map[string]any{"session_id": "s-logical-err", "text": "retry"}
+		cross, err := s.PrepareInboxSessionSend(ctx, "server", "s-logical-err", params)
+		if err == nil || err.Error() != wantErr {
+			t.Fatalf("PrepareInboxSessionSend logical err = %v, want %q", err, wantErr)
+		}
+		if cross {
+			t.Fatalf("logical lookup failure must not report crossEngine=true")
+		}
+		if gotModel, _ := params["model"].(string); gotModel != "" {
+			t.Fatalf("logical lookup failure must not apply default model, got %q", gotModel)
+		}
+		if _, exists := params["launcher"]; exists {
+			t.Fatalf("logical lookup failure must leave params untouched, got %v", params)
+		}
+
+		compat, compatErr := s.InboxSessionEngineCompatible(ctx, "server", sess)
+		if compatErr == nil || compatErr.Error() != wantErr || compat {
+			t.Fatalf("InboxSessionEngineCompatible logical err = (%v, %v), want (false, %q)", compat, compatErr, wantErr)
+		}
+
+		// Recovery honors the persisted explicit pick.
+		errHost.logicalErr = nil
+		params = map[string]any{"session_id": "s-logical-err", "text": "retry"}
+		cross, err = s.PrepareInboxSessionSend(ctx, "server", "s-logical-err", params)
+		if err != nil || cross {
+			t.Fatalf("recovered PrepareInboxSessionSend = (%v, %v), want (false, nil)", cross, err)
+		}
+		if params["launcher"] != "claude" || params["model"] != "claude-haiku-4-5" || params["effort"] != "low" {
+			t.Fatalf("recovered params did not apply explicit pick: %v", params)
 		}
 	})
 }
@@ -541,4 +683,40 @@ func (stubInboxPoolPort) LookupNodePool(_ context.Context, idOrAlias string) (pr
 
 func (p stubInboxPoolPort) ResolvePurposePool(ctx context.Context, poolID, machine string) (proto.ExecutionPoolResolveResult, error) {
 	return p.resolve(ctx, poolID, machine)
+}
+
+type inboxPickErrStore struct {
+	*platformtest.MemStore
+	mu          sync.Mutex
+	pickReadErr error
+}
+
+func (s *inboxPickErrStore) setPickReadErr(err error) {
+	s.mu.Lock()
+	s.pickReadErr = err
+	s.mu.Unlock()
+}
+
+func (s *inboxPickErrStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if key == ModelPicksKey {
+		s.mu.Lock()
+		err := s.pickReadErr
+		s.mu.Unlock()
+		if err != nil {
+			return false, err
+		}
+	}
+	return s.MemStore.Setting(ctx, key, out)
+}
+
+type inboxPickErrHost struct {
+	Host
+	logicalErr error
+}
+
+func (h *inboxPickErrHost) LogicalPickConversation(ctx context.Context, machine, sid string) (*db.LogicalConversation, error) {
+	if h.logicalErr != nil {
+		return nil, h.logicalErr
+	}
+	return h.Host.LogicalPickConversation(ctx, machine, sid)
 }

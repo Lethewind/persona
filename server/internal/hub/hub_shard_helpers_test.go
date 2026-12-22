@@ -54,14 +54,9 @@ func disablePushGradingForTest(t *testing.T, p *Pusher) {
 		}
 		return
 	}
-	v := false
-	p.gradingMu.Lock()
-	p.gradingCached = &v
-	p.gradingExplicit = true
-	p.gradingCachedAt = p.now()
-	p.gradingVersion++
-	p.gradingMu.Unlock()
-	p.effectiveCache().invalidate()
+	sw, cache := p.gradingRuntimes()
+	sw.Override(false, true)
+	cache.invalidate()
 }
 
 func gradingNotification(level, key, title string) assistantwire.Notification {

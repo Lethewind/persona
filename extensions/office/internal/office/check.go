@@ -150,6 +150,8 @@ func checkDocx(files map[string]*zip.File) (map[string]any, error) {
 
 var refRE = lazyre.New(`^\$?([A-Z]+)\$?(\d+)$`)
 
+const firstRowLimit = 30
+
 func checkXlsx(files map[string]*zip.File) (map[string]any, error) {
 	type sheet struct {
 		Name string `xml:"name,attr"`
@@ -187,7 +189,7 @@ func checkSheet(files map[string]*zip.File, name string, shared []string) (map[s
 		return nil, err
 	}
 	defer done()
-	cells, formulas, maxCol, maxRow, curRow, curCol := 0, 0, 0, 0, 0, 0
+	cells, formulas, maxCol, maxRow, curRow, curCol, firstCols := 0, 0, 0, 0, 0, 0, 0
 	var first []string
 	var ref, typ string
 	var val, inline strings.Builder
@@ -250,45 +252,69 @@ func checkSheet(files map[string]*zip.File, name string, shared []string) (map[s
 						continue
 					}
 					col, row = colNumber(m[1]), atoi(m[2])
+					if col <= 0 || row <= 0 {
+						continue
+					}
 					curCol = col
 				} else if row <= 0 {
 					row = 1
 				}
-				if col <= 0 || row <= 0 {
+				if col <= 0 || col > maxCols || row <= 0 {
 					continue
 				}
 				maxCol, maxRow = max(maxCol, col), max(maxRow, row)
 				if row == 1 {
-					s := val.String()
-					switch typ {
-					case "s":
-						if i := atoi(s); i >= 0 && i < len(shared) {
-							s = shared[i]
-						} else {
-							s = ""
+					firstCols = max(firstCols, col)
+					if col <= firstRowLimit {
+						s := val.String()
+						switch typ {
+						case "s":
+							if i := atoi(s); i >= 0 && i < len(shared) {
+								s = shared[i]
+							} else {
+								s = ""
+							}
+						case "inlineStr":
+							s = inline.String()
 						}
-					case "inlineStr":
-						s = inline.String()
+						for len(first) < col {
+							first = append(first, "")
+						}
+						first[col-1] = s
 					}
-					for len(first) < col {
-						first = append(first, "")
-					}
-					first[col-1] = s
 				}
 			}
 		}
 	}
 	info := map[string]any{"cells": cells, "formulas": formulas, "first_row": capped(first, 30)}
+	if firstCols > firstRowLimit {
+		// firstCols counts the columns' positions, so a sparse far-right cell reports the omitted span even though
+		// only the retained prefix was built.
+		info["first_row"] = cappedCount(first, firstRowLimit, firstCols)
+	}
 	if maxRow > 0 {
 		info["range"] = "A1:" + cellRef(maxCol-1, maxRow-1)
 	}
 	return info, nil
 }
 
+// colNumber is the 1-based column index of an OOXML column name (A=1..XFD=16384),
+// or 0 when s is empty, contains non-A..Z bytes, or exceeds maxCols.
 func colNumber(s string) int {
+	if s == "" {
+		return 0
+	}
 	n := 0
-	for _, r := range s {
-		n = n*26 + int(r-'A'+1)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 'A' || c > 'Z' {
+			return 0
+		}
+		d := int(c-'A') + 1
+		if n > (maxCols-d)/26 {
+			return 0
+		}
+		n = n*26 + d
 	}
 	return n
 }
@@ -480,8 +506,15 @@ func attr(t xml.StartElement, local string) string {
 }
 
 func capped(s []string, n int) []string {
-	if len(s) > n {
-		return append(s[:n:n], fmt.Sprintf("…（还有 %d 个）", len(s)-n))
+	return cappedCount(s, n, len(s))
+}
+
+func cappedCount(s []string, n, total int) []string {
+	if total > n {
+		out := make([]string, n+1)
+		copy(out, s[:min(len(s), n)])
+		out[n] = fmt.Sprintf("…（还有 %d 个）", total-n)
+		return out
 	}
 	return s
 }

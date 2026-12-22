@@ -13,6 +13,9 @@ type storedLayout struct {
 	Revision  assistantwire.UIPlacementRevision                          `json:"revision"`
 	Baseline  []settingshape.Preserving[storedBucket]                    `json:"baseline"`
 	Overrides []settingshape.Preserving[storedBucket]                    `json:"overrides"`
+	// Timeline is an optional scene section in the same row and revision. Legacy writes carry the pointer forward
+	// unchanged; timeline writes replace it through the preserving merge in timeline.go.
+	Timeline *settingshape.Preserving[storedTimelineSection] `json:"timeline,omitempty"`
 	// ProtectedUndo is the single latest grouped-adoption restore record. It is written in the same row update as
 	// the layout, so the pre-image and the committed revision can never diverge.
 	ProtectedUndo *storedProtectedUndo `json:"protected_undo,omitempty"`
@@ -25,6 +28,8 @@ type storedProtectedUndo struct {
 	PresetID          assistantwire.UIPlacementPresetID `json:"preset_id,omitempty"`
 	Scopes            []assistantwire.UIPlacementScope  `json:"scopes,omitempty"`
 	Previous          json.RawMessage                   `json:"previous"`
+	// TimelineOnly marks an adoption that touched no legacy background leaf, so its undo bypasses the profile bridge.
+	TimelineOnly bool `json:"timeline_only,omitempty"`
 }
 
 type storedBucket struct {
@@ -49,6 +54,7 @@ type storedEntry struct {
 func (r storedLayout) wire() assistantwire.UIPlacementLayout {
 	return assistantwire.UIPlacementLayout{
 		Owner: r.Owner.Value(), Revision: r.Revision, Baseline: bucketValues(r.Baseline), Overrides: bucketValues(r.Overrides),
+		Timeline: timelineSectionWire(r.Timeline),
 	}
 }
 

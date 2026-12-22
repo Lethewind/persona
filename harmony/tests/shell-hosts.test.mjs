@@ -67,22 +67,24 @@ test('the shell follows the current owner, accepted window and legacy defaults',
 
 const conversation = source('components/Conversation.ets');
 // Exercise the actual ArkUI getters and click handler without loading the device runtime.
-function member(name) {
-  const start = conversation.indexOf('  ' + name + '(');
+const dock = source('models/ConversationDecisionDockModel.ets');
+function member(input, name) {
+  const start = input.indexOf('  ' + name + '(');
   assert.ok(start >= 0, name);
-  const line = conversation.slice(start, conversation.indexOf('\n', start));
-  return (line.endsWith('}') ? line : conversation.slice(start, conversation.indexOf('\n  }', start) + 4))
+  const line = input.slice(start, input.indexOf('\n', start));
+  return (line.endsWith('}') ? line : input.slice(start, input.indexOf('\n  }', start) + 4))
     .replace('@Computed ', '');
 }
 const methods = [
-  '@Computed get shellPlacements', '@Computed get composerPlacements', '@Computed get messagePlacements',
-  '@Computed get pendingHost', 'private composerAvailable', 'private primaryStop', 'private primaryEnabled',
-  'private hasComposerAction', 'private sendCurrent'
-].map(member);
+  ...['shellPlacements', 'composerPlacements', 'messagePlacements', 'pendingHost']
+    .map(name => member(conversation, '@Computed get ' + name)),
+  ...['composerAvailable', 'primaryStop', 'primaryEnabled', 'hasComposerAction', 'sendCurrent']
+    .map(name => member(dock, name))
+];
 const button = conversation.slice(0, conversation.indexOf(".id('chat.send')"));
 const click = button.slice(button.lastIndexOf('.onClick(') + '.onClick('.length, -1);
 const Host = new Function('ShellPlacements', 'decisionHost', 'Haptics', 'return ' +
-  stripTypeScriptTypes('class Host {\n' + methods.join('\n') + '\n click = ' + click + ';\n}'))(
+  stripTypeScriptTypes('class Host { get dock() { return this; } get host() { return this; }\n' + methods.join('\n') + '\n click = ' + click + ';\n}'))(
   ShellPlacements, decisionHost, { warning() {}, impactMedium() {} });
 
 test('hiding every optional action leaves send, stop, pending decisions and recovery with the host', () => {
@@ -120,8 +122,8 @@ test('hiding every optional action leaves send, stop, pending decisions and reco
     host.viewingHistory = true;
     assert.equal(host.pendingHost, 'none');
   }
-  assert.equal(conversation.match(/if \(this\.pendingHost !== 'none'\) this\.blockingContent\(\)/g).length, 2);
-  assert.match(conversation, /if \(this\.pendingHost === 'agent'\)\s*\{\s*AgentPendingCards\(/);
+  assert.equal(conversation.match(/if \(this\.pendingHost !== 'none'\) this\.decisionDock\(\)/g).length, 2);
+  assert.match(source('components/ConversationDecisionDock.ets'), /if \(this\.pendingHost === 'agent'\)\s*\{\s*AgentPendingCards\(/);
   assert.match(conversation, /if \(this\.model\.itemsPageError\)\s*\{\s*this\.itemsLoadErrorBanner\(/);
   const interaction = source('components/ConversationInteractionHost.ets');
   assert.match(interaction, /\.enabled\(!this\.model\.itemsRetrying && this\.model\.connected\)[\s\S]*?this\.model\.retryTranscriptLoad\(\)/);

@@ -330,8 +330,9 @@ test('Pillar A3: ClientModel dictation fields, reset, owner-fenced openHubDictat
   assert.ok(clientSrc.includes('dictation_transcription_mode'));
   assert.ok(clientSrc.includes('dictation_transcription_extension'));
   assert.ok(clientSrc.includes('dictation_transcription_ready'));
-  assert.ok(clientSrc.includes('isHubDictationAvailable(this.dictationTranscriptionMode, this.dictationTranscriptionReady)'));
-  assert.ok(clientSrc.includes('repo.transport.stream(HUB_DICTATION_PATH)'));
+  const messagingSrc = readFileSync(resolve(repoRoot, 'harmony/entry/src/main/ets/models/ClientMessagingController.ets'), 'utf8');
+  assert.ok(messagingSrc.includes('isHubDictationAvailable(this.model.dictationTranscriptionMode, this.model.dictationTranscriptionReady)'));
+  assert.ok(messagingSrc.includes('repo.transport.stream(HUB_DICTATION_PATH)'));
   // Reset at both sites
   const connectionSrc = readFileSync(resolve(repoRoot, 'harmony/entry/src/main/ets/models/ClientConnectionController.ets'), 'utf8');
   const resetMatches = connectionSrc.match(/this\.model\.dictationTranscriptionMode = '';/g) || [];

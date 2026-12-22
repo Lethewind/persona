@@ -11,15 +11,14 @@ import (
 type Kind = string
 
 const (
-	KindFindingsReviewRequired Kind = "findings_review_required"
-	KindFindingOpen            Kind = "finding_open"
-	KindDoneUnscoped           Kind = "done_unscoped"
-	KindDoneEvidenceWeak       Kind = "done_evidence_weak"
-	KindFollowUpUnbound        Kind = "follow_up_unbound"
-	KindFollowUpUnsupervised   Kind = "follow_up_unsupervised"
-	KindDecisionMissing        Kind = "decision_missing"
-	KindDropMissing            Kind = "drop_missing"
-	KindAcceptanceGap          Kind = "acceptance_gap"
+	KindFindingOpen          Kind = "finding_open"
+	KindDoneUnscoped         Kind = "done_unscoped"
+	KindDoneEvidenceWeak     Kind = "done_evidence_weak"
+	KindFollowUpUnbound      Kind = "follow_up_unbound"
+	KindFollowUpUnsupervised Kind = "follow_up_unsupervised"
+	KindDecisionMissing      Kind = "decision_missing"
+	KindDropMissing          Kind = "drop_missing"
+	KindAcceptanceGap        Kind = "acceptance_gap"
 )
 
 // Gap is one concrete, independently actionable closeout problem. Its fields
@@ -112,17 +111,6 @@ func (b *FactsBuilder) BriefClosed(closed bool) *FactsBuilder {
 }
 func (b *FactsBuilder) Build() Facts { return b.f }
 
-// ReviewFacts describes the report version state.
-type ReviewFacts struct {
-	present, current, confirmed bool
-	supervisor                  string
-}
-
-// NewReviewFacts builds the report-version fact set.
-func NewReviewFacts(present, current, confirmed bool, supervisor string) ReviewFacts {
-	return ReviewFacts{present: present, current: current, confirmed: confirmed, supervisor: supervisor}
-}
-
 // UnreportedInvestigation reports whether an investigation_findings payload is
 // an empty legacy placeholder without an active opt-in or report (no version,
 // confirmation, round, stale or required marker, report timestamp, reporting
@@ -138,24 +126,6 @@ func UnreportedInvestigation(version, confirmed uint64, round int, stale, requir
 		workerMachine == "" &&
 		workerSession == "" &&
 		itemCount == 0
-}
-
-// ReviewRequired returns the single version gate gap when the findings report
-// itself must be reviewed before closeout state is judged; zero Gap otherwise.
-func ReviewRequired(in ReviewFacts) Gap {
-	if !in.present || in.current && in.confirmed {
-		return Gap{}
-	}
-	who := ""
-	if in.supervisor != "" {
-		who = " by " + in.supervisor
-	}
-	if !in.current {
-		return NewGap(KindFindingsReviewRequired, "", "investigation findings report is stale or changed", "",
-			fmt.Sprintf("Call task_review(verdict=%q, findings_review={version:<current>, dispositions:[...]}) to re-confirm the current report%s; or have the worker re-report fresh findings.", "findings", who))
-	}
-	return NewGap(KindFindingsReviewRequired, "", "investigation findings were reported but not reviewed", "",
-		fmt.Sprintf("Call task_review(verdict=%q, findings_review={version:<report version>, dispositions:[...]}) and dispose of every finding%s.", "findings", who))
 }
 
 // ForFinding evaluates one finding against every disposition rule and returns

@@ -643,7 +643,7 @@ func (p channelPorts) Unlock()                           { p.s.chans.mu.Unlock()
 func (p channelPorts) LoadState(ctx context.Context)     { p.s.loadChannelStateLocked(ctx) }
 func (p channelPorts) StateLoaded() bool                 { return p.s.chans.stLoaded }
 func (p channelPorts) Runs(id string) []channel.Run      { return p.s.channelRuns(id) }
-func (p channelPorts) GenerationLocked(id string) uint64 { return p.s.chans.bindings.generation(id) }
+func (p channelPorts) GenerationLocked(id string) uint64 { return p.s.chans.bindings.Generation(id) }
 func (p channelPorts) EndedForLocked(ix proto.Interaction) bool {
 	return p.s.interactionEndedForLocked(ix)
 }

@@ -125,7 +125,9 @@ test('chat components remove raw Image(Symbols.more) and apply flagship HarmonyO
   assert.match(darkColors, /"persona_message_surface_own"[\s\S]{0,60}"#2A2A2E"/);
 
   // Floating composer and glass controls use PhoneStyle floating elevation/border and COMPONENT_THICK blur; demo leading control uses +.
-  const composerBlock = conversation.slice(conversation.indexOf('private composerSurface('), conversation.indexOf('@Builder taskDock('));
+  const end = conversation.indexOf('@LocalBuilder taskDock(');
+  assert.ok(end > conversation.indexOf('private composerSurface('));
+  const composerBlock = conversation.slice(conversation.indexOf('private composerSurface('), end);
   assert.ok(composerBlock.includes('PhoneStyle.floatingElevation'));
   assert.ok(composerBlock.includes('PhoneStyle.floatingBorder'));
   assert.ok(composerBlock.includes('BlurStyle.COMPONENT_THICK'));

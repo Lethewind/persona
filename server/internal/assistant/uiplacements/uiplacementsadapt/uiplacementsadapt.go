@@ -17,10 +17,16 @@ import (
 // scopes (the protected undo restores scopes stored with the consumed marker).
 type Record struct {
 	EntryPresentation bool
-	Stored            json.RawMessage
-	Receipt           *assistantwire.UIPlacementReceipt
-	Rejection         *assistantwire.UIPlacementRejection
-	Scopes            []assistantwire.UIPlacementScope
+	// IncludeTimeline projects the optional layout.timeline member in a read or receipt. Legacy requests leave it false.
+	IncludeTimeline bool
+	Stored          json.RawMessage
+	Receipt         *assistantwire.UIPlacementReceipt
+	Rejection       *assistantwire.UIPlacementRejection
+	Scopes          []assistantwire.UIPlacementScope
+	// TimelineOnly tells the HTTP bridge that this committed batch (or protected undo) must not read or write the
+	// legacy profile fold field. TimelineFold is an optional first-adoption input; nil keeps the historical default.
+	TimelineOnly bool
+	TimelineFold *bool
 }
 
 // Initialize takes the initial baseline supplied by the owner when the row is absent. Call from the owner's
@@ -43,6 +49,16 @@ func Initialize(current Record, owner assistantwire.UIPlacementOwnerRef, revisio
 // Patch evaluates a batch on the row read inside a transaction, returning a replacement only on success.
 // Unknown members in the row stay attached to their original region and entry IDs.
 func Patch(current Record, recommendation assistantwire.UIPlacementRecommendation, request assistantwire.UIPlacementPatch, next assistantwire.UIPlacementRevision) (Record, error) {
+	folded := true
+	if current.TimelineFold != nil {
+		folded = *current.TimelineFold
+	}
+	timelineTouched := requestTouchesTimeline(request.Operations)
+	if timelineTouched {
+		// Decode the section only for a write that changes it. A legacy PATCH carries the preserving pointer through
+		// untouched, so future timeline members cannot make an old client's write fail or round-trip through the domain.
+		current.IncludeTimeline = true
+	}
 	row, layout, err := decodeRow(current)
 	if err != nil {
 		return Record{}, err
@@ -74,7 +90,7 @@ func Patch(current Record, recommendation assistantwire.UIPlacementRecommendatio
 	if op, ok := singletonUndo(request); ok {
 		return patchProtectedUndo(current, row, request, op, next)
 	}
-	d := decoder{}
+	d := decoder{timelineSeed: timelineFoldSeed(folded)}
 	batch := d.batch(request)
 	if d.err != nil {
 		return Record{Rejection: &assistantwire.UIPlacementRejection{Code: assistantwire.UIPlacementRejectCodeInvalidOperation}}, nil
@@ -88,19 +104,28 @@ func Patch(current Record, recommendation assistantwire.UIPlacementRecommendatio
 	// Snapshot the semantic sheets Decide starts from so marker creation only happens on a real layout change.
 	before := layoutWire{value: assistantwire.UIPlacementLayout{Owner: row.Value().Owner.Value()}}
 	layout.Accept(&before)
+	beforeTimeline := timelineSectionWire(row.Value().Timeline)
 	result, failure := outcome.Unpack(uiplacements.Decide(layout, rec, batch, fresh))
 	if failure != nil {
 		return Record{Rejection: rejection(failure)}, nil
 	}
 	wire := layoutWire{value: assistantwire.UIPlacementLayout{Owner: row.Value().Owner.Value()}}
 	result.Accept(&wire)
+	timelineWire := newTimelineWireVisitor()
+	result.AcceptTimeline(timelineWire)
+	timelineChanged := timelineTouched &&
+		!reflect.DeepEqual(beforeTimeline, &timelineWire.value)
 	var stored storedLayout
 	if current.EntryPresentation {
 		stored = row.Value().mergeComposer(wire.value)
 	} else {
 		stored = row.Value().merge(wire.value)
 	}
-	if err := maintainProtectedUndo(&stored, current.Stored, request.Operations, request.PresetID, before.value, wire.value, next); err != nil {
+	if timelineTouched {
+		stored.Timeline = mergeTimeline(row.Value().Timeline, timelineWire.value)
+	}
+	layoutChanged := !sameLayoutSheets(before.value, wire.value) || timelineChanged
+	if err := maintainProtectedUndo(&stored, current.Stored, request.Operations, request.PresetID, layoutChanged, next); err != nil {
 		return Record{}, err
 	}
 	encoded, err := json.Marshal(row.With(stored))
@@ -109,7 +134,12 @@ func Patch(current Record, recommendation assistantwire.UIPlacementRecommendatio
 	}
 	receipt := &assistantwire.UIPlacementReceipt{Layout: stored.receipt(current.EntryPresentation)}
 	receipt.ProtectedUndo = ProtectedUndoProjection(stored)
-	return Record{EntryPresentation: current.EntryPresentation, Stored: encoded, Receipt: receipt}, nil
+	includeTimeline := current.IncludeTimeline
+	projectTimelineMembership(&receipt.Layout, includeTimeline)
+	return Record{
+		EntryPresentation: current.EntryPresentation, Stored: encoded, Receipt: receipt,
+		TimelineOnly: timelineOnlyOperations(request.Operations),
+	}, nil
 }
 
 // singletonUndo recognizes a batch containing exactly one protected-undo operation.
@@ -129,8 +159,8 @@ func singletonUndo(request assistantwire.UIPlacementPatch) (assistantwire.UIPlac
 // advances the revision and invalidates the prior record, which is cleared to avoid residue. The captured image has its
 // own top-level protected-undo marker removed so repeated adoptions/presets cannot nest older snapshots inside the new
 // one. A no-op write (sheets unchanged) leaves no undo record.
-func maintainProtectedUndo(stored *storedLayout, previous json.RawMessage, operations []assistantwire.UIPlacementOp, presetID assistantwire.UIPlacementPresetID, before, after assistantwire.UIPlacementLayout, next assistantwire.UIPlacementRevision) error {
-	if (hasGroupedAdoption(operations) || presetID != "") && !sameLayoutSheets(before, after) {
+func maintainProtectedUndo(stored *storedLayout, previous json.RawMessage, operations []assistantwire.UIPlacementOp, presetID assistantwire.UIPlacementPresetID, layoutChanged bool, next assistantwire.UIPlacementRevision) error {
+	if (hasGroupedAdoption(operations) || presetID != "") && layoutChanged {
 		image, err := stripProtectedUndo(previous)
 		if err != nil {
 			return err
@@ -140,6 +170,7 @@ func maintainProtectedUndo(stored *storedLayout, previous json.RawMessage, opera
 			PresetID:          presetID,
 			Scopes:            OperationScopes(operations),
 			Previous:          image,
+			TimelineOnly:      timelineOnlyOperations(operations),
 		}
 		return nil
 	}
@@ -188,7 +219,17 @@ func decodeRow(current Record) (settingshape.Preserving[storedLayout], uiplaceme
 		return row, layout, err
 	}
 	layout, err := restore(row.Value().layout(current.EntryPresentation))
-	return row, layout, err
+	if err != nil {
+		return row, layout, err
+	}
+	if current.IncludeTimeline && row.Value().Timeline != nil {
+		timeline, timelineErr := restoreStoredTimeline(row.Value().Timeline.Value())
+		if timelineErr != nil {
+			return row, layout, timelineErr
+		}
+		layout = layout.WithTimeline(timeline)
+	}
+	return row, layout, nil
 }
 
 func failureError(where string, failure uiplacements.Fail) error {

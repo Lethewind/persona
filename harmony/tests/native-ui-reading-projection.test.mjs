@@ -500,7 +500,7 @@ test('the dock fits long translated headings before a separate source button and
 
 test('the main plan budgets fixed siblings independently of its own rendered edge', () => {
   const read = file => readFileSync(new URL('../entry/src/main/ets/components/' + file, import.meta.url), 'utf8');
-  const conversation = read('Conversation.ets');
+  const conversation = read('../models/ConversationDecisionDockModel.ets');
   const dockSource = read('AssistantApprovalCard.ets');
   const tokens = { compactStatusInset: 62, gap: 8, page: 16, fine: 4, footer: 4, touch: 44 };
   const harness = (name, file) => new Function('Tokens',
@@ -690,7 +690,7 @@ test('known plans open as checklists and refill their rows immediately on a seco
 });
 
 test('next-step buttons send once and retain the accepted choice on the original card', async () => {
-  const chat = readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets',import.meta.url),'utf8');
+  const chat = readFileSync(new URL('../entry/src/main/ets/models/ConversationDecisionDockModel.ets', import.meta.url), 'utf8');
   const methods = ['selectedNextStep','nextStepCurrent','canSendNextStep','sendAnchor','useNextStep'].map(name => method(name,chat)).join('\n');
   const View = new Function('return '+stripTypeScriptTypes('class V {'+methods+'}'))();
   for (const outcome of ['accepted','failed','switch','updated','pending','readonly']) {

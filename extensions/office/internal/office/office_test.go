@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // writePNG makes a w×h picture in dir.
@@ -812,5 +813,133 @@ func TestDocxNestedOrderedListStart(t *testing.T) {
 	}
 	if len(seen) != len(want) {
 		t.Fatalf("matched %d/%d items: %v", len(seen), len(want), seen)
+	}
+}
+
+func TestParseDoubleTildeStrikethroughOnly(t *testing.T) {
+	blocks, err := parse([]byte("Remaining ~14~16 ms gap and ~~old~~"), "")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(blocks) != 1 || blocks[0].kind != bPara {
+		t.Fatalf("unexpected blocks: %+v", blocks)
+	}
+	want := []run{
+		{text: "Remaining ~14~16 ms gap and "},
+		{text: "old", strike: true},
+	}
+	if !slices.Equal(blocks[0].runs, want) {
+		t.Fatalf("runs = %+v, want %+v", blocks[0].runs, want)
+	}
+}
+
+func TestEmailAutoLinkUsesMailtoInDocxAndPptx(t *testing.T) {
+	md := []byte("# Contact\n\nWrite <alice@example.com> or bob@example.com or visit <https://example.com>.\n")
+
+	docxBytes, err := Docx(md, "", "Contact")
+	if err != nil {
+		t.Fatalf("Docx: %v", err)
+	}
+	dp := parts(t, docxBytes)
+	docRels := dp["word/_rels/document.xml.rels"]
+	if !strings.Contains(docRels, `Target="mailto:alice@example.com" TargetMode="External"`) {
+		t.Fatalf("docx rels missing mailto: for angle-bracket email:\n%s", docRels)
+	}
+	if !strings.Contains(docRels, `Target="mailto:bob@example.com" TargetMode="External"`) {
+		t.Fatalf("docx rels missing mailto: for bare email:\n%s", docRels)
+	}
+	if !strings.Contains(docRels, `Target="https://example.com" TargetMode="External"`) {
+		t.Fatalf("docx rels altered URL autolink:\n%s", docRels)
+	}
+	if strings.Contains(dp["word/document.xml"], ">mailto:alice@example.com<") {
+		t.Fatalf("docx label text should stay bare email, got:\n%s", dp["word/document.xml"])
+	}
+
+	pptxBytes, err := Pptx(md, "", "Contact")
+	if err != nil {
+		t.Fatalf("Pptx: %v", err)
+	}
+	pp := parts(t, pptxBytes)
+	slideRels := pp["ppt/slides/_rels/slide1.xml.rels"]
+	if !strings.Contains(slideRels, `Target="mailto:alice@example.com" TargetMode="External"`) {
+		t.Fatalf("pptx rels missing mailto: for angle-bracket email:\n%s", slideRels)
+	}
+	if !strings.Contains(slideRels, `Target="mailto:bob@example.com" TargetMode="External"`) {
+		t.Fatalf("pptx rels missing mailto: for bare email:\n%s", slideRels)
+	}
+	if !strings.Contains(slideRels, `Target="https://example.com" TargetMode="External"`) {
+		t.Fatalf("pptx rels altered URL autolink:\n%s", slideRels)
+	}
+}
+
+func TestXlsxSheetNameSanitizationAndUTF16Limit(t *testing.T) {
+	emojiName := strings.Repeat("📊", 20) // 20 runes, 40 UTF-16 code units (> 31 Excel limit)
+	spec := workbookSpec{
+		Sheets: []sheetSpec{
+			{Name: emojiName, Rows: [][]any{{"a"}}},
+			{Name: emojiName, Rows: [][]any{{"b"}}},
+			{Name: "\x00", Rows: [][]any{{"c"}}},
+			{Name: "Summary\x00", Rows: [][]any{{"d"}}},
+			{Name: "Summary", Rows: [][]any{{"e"}}},
+			{Name: "'   '", Rows: [][]any{{"f"}}},
+			{Name: "' History '", Rows: [][]any{{"g"}}},
+		},
+	}
+	rawSpec, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatalf("marshal spec: %v", err)
+	}
+	data, err := Xlsx(rawSpec, "Sheet Names")
+	if err != nil {
+		t.Fatalf("Xlsx: %v", err)
+	}
+	wbXML := parts(t, data)["xl/workbook.xml"]
+	var wb struct {
+		Sheets []struct {
+			Name string `xml:"name,attr"`
+		} `xml:"sheets>sheet"`
+	}
+	if err := xml.Unmarshal([]byte(wbXML), &wb); err != nil {
+		t.Fatalf("unmarshal workbook.xml: %v\n%s", err, wbXML)
+	}
+	if len(wb.Sheets) != 7 {
+		t.Fatalf("sheets = %d, want 7", len(wb.Sheets))
+	}
+	seen := map[string]bool{}
+	for i, s := range wb.Sheets {
+		name := s.Name
+		if strings.TrimSpace(name) == "" {
+			t.Errorf("sheet %d has blank name %q", i, name)
+		}
+		if n := excelLen(name); n > 31 {
+			t.Errorf("sheet %d name %q has %d UTF-16 code units, want <= 31", i, name, n)
+		}
+		if strings.HasPrefix(name, "'") || strings.HasSuffix(name, "'") {
+			t.Errorf("sheet %d name %q has leading or trailing apostrophe", i, name)
+		}
+		if strings.EqualFold(strings.TrimSpace(name), "history") {
+			t.Errorf("sheet %d name %q uses reserved History name", i, name)
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			t.Errorf("sheet %d duplicates case-insensitive sheet name %q", i, name)
+		}
+		seen[key] = true
+	}
+}
+
+func TestSheetNameUTF16Boundary(t *testing.T) {
+	cases := []struct{ name, want string }{
+		{strings.Repeat("a", 31), strings.Repeat("a", 31)},
+		{strings.Repeat("a", 32), strings.Repeat("a", 31)},
+		{strings.Repeat("📊", 15) + "a", strings.Repeat("📊", 15) + "a"},
+		{strings.Repeat("📊", 15) + "ab", strings.Repeat("📊", 15) + "a"},
+	}
+	for _, tc := range cases {
+		got := sheetName(tc.name, 0, map[string]bool{})
+		if got != tc.want || excelLen(got) > 31 || !utf8.ValidString(got) {
+			t.Errorf("sheetName(%q) = %q (UTF-16 %d, valid %v), want %q",
+				tc.name, got, excelLen(got), utf8.ValidString(got), tc.want)
+		}
 	}
 }

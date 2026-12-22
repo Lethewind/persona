@@ -16,6 +16,17 @@ func executionDomain(pkg string) bool {
 	return slices.ContainsFunc(executionDomains, func(root string) bool { return under(pkg, root) })
 }
 
+// executionDomainRoot returns the recognized domain root containing pkg. Node homes live below internal/node, so
+// their own subtree must not be mistaken for the forbidden node root.
+func executionDomainRoot(pkg string) string {
+	for _, root := range executionDomains {
+		if under(pkg, root) {
+			return root
+		}
+	}
+	return ""
+}
+
 // Inspect the local import graph across build tags and platforms. Domain tests
 // must stand alone too. Tests of unrelated dependencies do not enter the graph.
 func executionImportProblems(files []goFile) []string {
@@ -37,23 +48,25 @@ func executionImportProblems(files []goFile) []string {
 	forbidden := slices.Concat([]string{"internal/node", "internal/nodecmd"}, hubPart, managerPart)
 	var problems []string
 	seen := make(map[string]bool)
-	var visit func(string, string)
-	visit = func(pkg, path string) {
+	var visit func(string, string, string)
+	visit = func(pkg, path, ownDomain string) {
 		if seen[pkg] {
 			return
 		}
 		seen[pkg] = true
 		for _, dep := range imports[pkg] {
 			next := path + " -> " + dep
-			if slices.ContainsFunc(forbidden, func(root string) bool { return under(dep, root) }) {
+			if slices.ContainsFunc(forbidden, func(root string) bool {
+				return under(dep, root) && (ownDomain == "" || !under(dep, ownDomain))
+			}) {
 				problems = append(problems, next)
 				continue
 			}
-			visit(dep, next)
+			visit(dep, next, ownDomain)
 		}
 	}
 	for _, root := range roots {
-		visit(root, root)
+		visit(root, root, executionDomainRoot(root))
 	}
 	return problems
 }
@@ -61,6 +74,26 @@ func executionImportProblems(files []goFile) []string {
 func TestExecutionDomainsDoNotImportNode(t *testing.T) {
 	for _, path := range executionImportProblems(serverGoFiles(t)) {
 		t.Errorf("execution domain imports a node or management package: %s; depend on contracts and inject implementations from nodecmd", path)
+	}
+}
+
+// A node-home domain may import itself from an external test and its own subpackages, but the exemption stops at that
+// domain: the node root, node kits and sibling execution domains stay forbidden.
+func TestExecutionNodeHomeAllowsOnlyItsOwnSubtree(t *testing.T) {
+	own := "internal/node/execpolicy"
+	files := []goFile{
+		{pkg: own, test: true, imports: []string{modulePath + own}},
+		{pkg: own, imports: []string{modulePath + own + "/records"}},
+	}
+	if got := executionImportProblems(files); len(got) != 0 {
+		t.Fatalf("own-subtree imports = %v, want none", got)
+	}
+	for _, dep := range []string{"internal/node", "internal/node/nodekit", "internal/node/sessionexec"} {
+		got := executionImportProblems([]goFile{{pkg: own, imports: []string{modulePath + dep}}})
+		want := []string{own + " -> " + dep}
+		if !slices.Equal(got, want) {
+			t.Errorf("forbidden import %s problems = %v, want %v", dep, got, want)
+		}
 	}
 }
 

@@ -433,3 +433,28 @@ func TestTopLevelPermissionMode(t *testing.T) {
 		}
 	}
 }
+
+func TestContextBreakdownObservedInventory(t *testing.T) {
+	var m Meta
+	for i, line := range []string{
+		`{"type":"attachment","uuid":"a","attachment":{"type":"instructions","files":[{"path":"/private/project/CLAUDE.md","content":"abcd1234"}]}}`,
+		`{"type":"attachment","uuid":"b","attachment":{"type":"skill_listing","content":"long listing"}}`,
+		`{"type":"attachment","uuid":"c","attachment":{"type":"deferred_tools_delta","addedLines":["Read","mcp__docs__read","mcp__docs__read","mcp__docs__write"]}}`,
+	} {
+		ParseLine(i, []byte(line), &m)
+	}
+	snapshot := m.clone()
+	ParseLine(4, []byte(`{"type":"attachment","uuid":"d","attachment":{"type":"deferred_tools_delta","removedNames":["mcp__docs__write"]}}`), &m)
+	b := BuildContextBreakdown(m.ContextStats, 1000, 2000, 0, true)
+	if b == nil || len(b.RuleSources) != 2 || b.RuleSources[0].Label != "CLAUDE.md" || b.RuleSources[0].EstimatedTokens != 2 || b.RuleSources[1].Label != "skills" || len(b.MCPServers) != 1 || b.MCPServers[0].Name != "docs" || b.MCPServers[0].LazyTools != 1 || b.MCPServers[0].EstimatedTokens != 4 {
+		t.Fatalf("observations: %+v", b)
+	}
+	if len(snapshot.ContextStats.inventory.deferred) != 2 {
+		t.Fatal("snapshot changed")
+	}
+	m.ContextStats.ResetCompacted()
+	m.ContextStats.ConversationBytes = 10
+	if got := BuildContextBreakdown(m.ContextStats, 1000, 2000, 0, true); len(got.RuleSources)+len(got.MCPServers) != 0 {
+		t.Fatal(got)
+	}
+}

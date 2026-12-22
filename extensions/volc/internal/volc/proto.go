@@ -118,19 +118,24 @@ func parseServerFrame(b []byte) (serverFrame, error) {
 		if uint64(n) > uint64(len(rest)) {
 			return f, errShortFrame
 		}
-		f.payload = rest[:n] // the message is plain text
-		return f, nil
+		rest = rest[:n]
 	default:
 		return f, fmt.Errorf("a frame of type %#x", f.msgType)
 	}
-	if comp == compGzip && len(rest) > 0 {
-		out, err := gunzipBytes(rest)
-		if err != nil {
-			return f, err
+	switch comp {
+	case compNone:
+	case compGzip:
+		if len(rest) > 0 {
+			out, err := gunzipBytes(rest)
+			if err != nil {
+				return f, err
+			}
+			rest = out
 		}
-		rest = out
+	default:
+		return f, fmt.Errorf("a payload compressed as %#x", comp)
 	}
-	if ser != serJSON && ser != serNone {
+	if f.msgType != msgError && ser != serJSON && ser != serNone {
 		return f, fmt.Errorf("a payload serialized as %#x", ser)
 	}
 	f.payload = rest

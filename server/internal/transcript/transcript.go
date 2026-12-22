@@ -108,9 +108,11 @@ type attachment struct {
 		Name string `json:"name"` // kind "peer": the Claude session that sent it
 		Body string `json:"body"`
 	} `json:"origin"`
-	Content      json.RawMessage `json:"content"`      // skill listing, nested memory, hook context
-	Files        json.RawMessage `json:"files"`        // instruction files
-	AddedBlocks  json.RawMessage `json:"addedBlocks"`  // MCP instruction deltas
+	Content      json.RawMessage `json:"content"`     // skill listing, nested memory, hook context
+	Files        json.RawMessage `json:"files"`       // instruction files
+	AddedBlocks  json.RawMessage `json:"addedBlocks"` // MCP instruction deltas
+	AddedNames   json.RawMessage `json:"addedNames"`
+	RemovedNames json.RawMessage `json:"removedNames"`
 	AddedLines   json.RawMessage `json:"addedLines"`   // agent/tool listing deltas
 	SystemPrompt json.RawMessage `json:"systemPrompt"` // prompt snapshot
 	Context      json.RawMessage `json:"context"`      // session context

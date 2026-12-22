@@ -6,6 +6,8 @@ import { AutoEarlierFillBudget, DirectionReadingCoordinator, DirectionReadingMem
 
 const read = path => readFileSync(new URL('../entry/src/main/ets/' + path, import.meta.url), 'utf8');
 const host = read('components/Conversation.ets');
+const dock = read('models/ConversationDecisionDockModel.ets');
+const surface = read('components/ConversationDecisionDock.ets');
 const list = read('components/ConversationTranscriptList.ets');
 const reader = read('models/ConversationTranscriptReading.ets');
 const tokens = read('design/Tokens.ets');
@@ -46,7 +48,9 @@ test('Conversation delegates one virtual list, retaining the governed controls a
   assert.match(list, /\.onScrollIndex\(.*this\.reading\.visibleRangeChanged\(start, end\)/);
   assert.match(list, /\.onReachEnd\(.*this\.reading\.reachedLatest\(\)/);
   assert.match(list, /\.onDidScroll\(.*this\.reading\.sampleDragAnchor\(\)/);
-  assert.equal(host.match(/this\.controlsHeight = height;\s*this\.reading\.dockHeightChanged\(\)/g)?.length, 2);
+  assert.equal(dock.match(/this\.controlsHeight = height;\s*this\.reading\.dockHeightChanged\(\)/g)?.length, 1);
+  assert.match(dock, /this\.measuredDecision = this\.model\.decision\.id;\s*this\.measureControls\(height\)/);
+  for (const method of ['measureDecision', 'measureControls']) assert.equal(surface.split(`this.dock.${method}(Number(area.height))`).length, 2);
   assert.match(list, /\.onAreaChange\(.*this\.reading\.transcriptViewportChanged\(Number\(area.height\)\)/);
 });
 
@@ -68,9 +72,9 @@ const Reader = new Function('FrameCallback', 'Scroller', 'ScrollSource', 'Edge',
   class {}, class {}, ScrollSource, { Bottom: 'bottom' }, { CENTER: 'center' }, Tokens,
   AutoEarlierFillBudget, DirectionReadingCoordinator, DirectionReadingMemory);
 const queueSend = read('components/ConversationControllers.ets').match(/async function runConversationQueueSendNow\([\s\S]*?^\}/m)[0];
-const sendMethods = ['sendCurrent', 'sendAnchor', 'sendDraft', 'sendQueuedNow'].map(name =>
-  host.match(new RegExp(`^  private (?:async )?${name}\\(.*?(?=\\n  private )`, 'ms'))[0]);
-const Composer = new Function(stripTypeScriptTypes(`${queueSend}\nclass Composer {\n${sendMethods.join('\n')}\n}`) + '\nreturn Composer;')();
+const sendMethods = ['captureOwner', 'ownerCurrent', 'sendCurrent', 'sendAnchor', 'sendDraft', 'sendQueuedNow'].map(name =>
+  (name === 'sendQueuedNow' ? host : dock).match(new RegExp(`^  (?:private )?(?:async )?${name}\\(.*?(?=\\n  [a-zA-Z@])`, 'ms'))[0]);
+const Composer = new Function(stripTypeScriptTypes(`${queueSend}\nclass Composer { get dock() { return this; } get host() { return this; }\n${sendMethods.join('\n')}\n}`) + '\nreturn Composer;')();
 const latestVisible = new Function('return ' + host.match(/if \((this\.reading\.jumpAvailable \|\| this\.reading\.unseenLatest .*?)\) \{/)[1]);
 
 function fixture(kind = 'session', diameter = 54) {
@@ -217,6 +221,8 @@ test('local staging never overrides motion or navigation during attachment prepa
     const f = fixture();
     const gate = Promise.withResolvers();
     f.reading.atEnd = false;
+    f.composer.attachmentOwner = f.composer.captureOwner();
+    f.composer.attachmentReady = true;
     f.composer.attachments = { attachments: [{ kind: 'image' }], prepareSend: () => gate.promise };
     f.model.prepareMessageText = text => text;
     f.model.sendPrepared = async (_prepared, _draft, _context, _current, staged) => { staged(); return true; };
@@ -287,7 +293,7 @@ test('a handled slash command, blocked draft or duplicate queue request leaves h
 });
 
 test('the trailing progress row clears the scaled latest button, above the entire sibling dock exactly once', () => {
-  assert.match(host, /Column\(\) \{ this\.readingSection\(\) \}\.width\('100%'\)\.layoutWeight\(1\)\.clip\(true\)[\s\S]*?else Column\(\) \{ this\.interactionContent\(\) \}/);
+  assert.match(host, /Column\(\) \{ this\.readingSection\(\) \}\.width\('100%'\)\.layoutWeight\(1\)\.clip\(true\)[\s\S]*?else Column\(\) \{ this\.interactionPane\(\) \}/);
   assert.equal(host.match(/bottom: this\.reading\.latestBottom/g)?.length, 2);
   assert.match(list, /\.contentEndOffset\(this\.reading\.transcriptEndInset\(\)\)/);
   for (const kind of ['session', 'conversation']) for (const diameter of [54, 66.7]) {

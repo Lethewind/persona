@@ -273,7 +273,7 @@ test('ComposerTopStrip, Conversation, MarkdownText, WorkStepsCard, and localized
   assert.ok(syncFeedMatch);
   assert.doesNotMatch(syncFeedMatch[0], /this\.model\.demo/);
   assert.ok(conversation.includes('ComposerTopStrip'));
-  assert.ok(conversation.includes('extractComposerQueue'));
+  assert.ok(read('models/ConversationDecisionDockModel.ets').includes('extractComposerQueue'));
   assert.ok(conversation.includes('this.model.conversations'));
   assert.ok(conversation.includes('this.model.sessions'));
   const convBundle = conversation + '\n' + read('components/ConversationControllers.ets');

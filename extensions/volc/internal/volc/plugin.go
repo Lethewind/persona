@@ -141,9 +141,32 @@ func (pl *Plugin) Handler() http.Handler {
 	return mux
 }
 
+// roleHeaderValues returns all values sent for X-Persona-Role, including any non-canonical map keys.
+func roleHeaderValues(h http.Header) []string {
+	roles := h.Values(wire.HeaderRole)
+	var merged []string
+	for k, vals := range h {
+		if k == wire.HeaderRole || !strings.EqualFold(k, wire.HeaderRole) {
+			continue
+		}
+		if merged == nil {
+			merged = append([]string(nil), roles...)
+		}
+		merged = append(merged, vals...)
+	}
+	if merged != nil {
+		return merged
+	}
+	return roles
+}
+
 // fullCaller refuses a request from anyone but a full device or the manager itself (which names no role).
 func fullCaller(w http.ResponseWriter, r *http.Request) bool {
-	if role := r.Header.Get(wire.HeaderRole); role != "" && role != "full" {
+	roles := roleHeaderValues(r.Header)
+	if len(roles) == 0 {
+		return true
+	}
+	if len(roles) != 1 || strings.TrimSpace(roles[0]) != "full" {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "only a full device or the manager", "code": "forbidden"})
 		return false
 	}

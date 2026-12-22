@@ -10,41 +10,119 @@ func secToBytes(s float64) int64 { return int64(math.Round(s*sampleRate)) * 2 }
 
 func bytesToSec(n int64) float64 { return float64(n/2) / sampleRate }
 
-// ring is the job's recent audio: contiguous PCM from at, at most most bytes (older audio drops off the front).
-type ring struct {
-	at   float64 // recording second of buf[0]
-	buf  []byte
-	most int
+type span struct {
+	at  float64 // recording second of buf[0]
+	buf []byte
 }
 
-func (r *ring) end() float64 { return r.at + bytesToSec(int64(len(r.buf))) }
+// ring is the job's recent audio: contiguous PCM spans in recording order, at most most bytes across all spans
+// (older audio drops off the front while keeping pre-hole spans available to sessions still draining them).
+type ring struct {
+	at    float64 // recording second of the oldest sample held (or where the empty ring starts)
+	most  int
+	spans []span
+}
+
+func (r *ring) end() float64 {
+	if len(r.spans) == 0 {
+		return r.at
+	}
+	last := r.spans[len(r.spans)-1]
+	return last.at + bytesToSec(int64(len(last.buf)))
+}
 
 // add appends pcm, which begins at r.end(), and drops what is past the limit (in steps of a quarter of it, so the
 // buffer is not copied on every packet).
 func (r *ring) add(pcm []byte) {
-	r.buf = append(r.buf, pcm...)
-	if len(r.buf) > r.most+r.most/4 {
-		over := len(r.buf) - r.most
+	if len(pcm) == 0 {
+		return
+	}
+	if len(r.spans) == 0 {
+		r.spans = []span{{at: r.at}}
+	}
+	last := &r.spans[len(r.spans)-1]
+	last.buf = append(last.buf, pcm...)
+	total := 0
+	for i := range r.spans {
+		total += len(r.spans[i].buf)
+	}
+	if total > r.most+r.most/4 {
+		over := total - r.most
 		over += over & 1
-		r.at += bytesToSec(int64(over))
-		r.buf = append(r.buf[:0:0], r.buf[over:]...)
+		for over > 0 && len(r.spans) > 0 {
+			if over < len(r.spans[0].buf) {
+				r.spans[0].at += bytesToSec(int64(over))
+				r.spans[0].buf = append(r.spans[0].buf[:0:0], r.spans[0].buf[over:]...)
+				break
+			}
+			over -= len(r.spans[0].buf)
+			r.spans = r.spans[1:]
+		}
+		for len(r.spans) > 1 && len(r.spans[0].buf) == 0 {
+			r.spans = r.spans[1:]
+		}
+		if len(r.spans) > 0 {
+			r.at = r.spans[0].at
+		}
 	}
 }
 
-// reset empties the ring, which next holds audio from at (a hole).
+// reset starts a new contiguous span at at after a hole while retaining earlier spans within most bytes.
 func (r *ring) reset(at float64) {
-	r.at, r.buf = at, r.buf[:0]
+	if n := len(r.spans); n == 0 {
+		r.at = at
+	} else if len(r.spans[n-1].buf) == 0 {
+		r.spans[n-1].at = at
+		if n == 1 {
+			r.at = at
+		}
+	} else {
+		r.spans = append(r.spans, span{at: at})
+	}
 }
 
-// slice is the audio from a to b (clipped to what the ring holds).
-func (r *ring) slice(a, b float64) []byte {
-	i, j := secToBytes(a-r.at), secToBytes(b-r.at)
-	i = max(i, 0)
-	j = min(j, int64(len(r.buf)))
-	if i >= j {
-		return nil
+// from is the earliest retained position at or after pos (or r.end() when nothing at or after pos is held).
+func (r *ring) from(pos float64) float64 {
+	for _, sp := range r.spans {
+		if len(sp.buf) == 0 {
+			if pos <= sp.at {
+				return sp.at
+			}
+			continue
+		}
+		spEnd := sp.at + bytesToSec(int64(len(sp.buf)))
+		if pos < spEnd {
+			return max(pos, sp.at)
+		}
 	}
-	return r.buf[i:j]
+	return r.end()
+}
+
+// spanEnd is the end of the contiguous audio that holds pos (r.end() when none does).
+func (r *ring) spanEnd(pos float64) float64 {
+	for _, sp := range r.spans {
+		if spEnd := sp.at + bytesToSec(int64(len(sp.buf))); pos >= sp.at-0.0005 && pos < spEnd {
+			return spEnd
+		}
+	}
+	return r.end()
+}
+
+// slice is the audio from a to b within the span covering it (clipped to what the ring holds).
+func (r *ring) slice(a, b float64) []byte {
+	for _, sp := range r.spans {
+		spEnd := sp.at + bytesToSec(int64(len(sp.buf)))
+		if spEnd <= a || sp.at >= b {
+			continue
+		}
+		i, j := secToBytes(a-sp.at), secToBytes(b-sp.at)
+		i = max(i, 0)
+		j = min(j, int64(len(sp.buf)))
+		if i < j {
+			return sp.buf[i:j]
+		}
+	}
+	return nil
 }
 
 // level is the root mean square of a 20 ms frame of PCM16.

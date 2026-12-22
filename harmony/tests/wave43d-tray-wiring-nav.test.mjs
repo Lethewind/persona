@@ -88,6 +88,7 @@ function readResource(locale, file) {
 test('Wave43D Area 1: Live ConversationTray wiring in AssistantFeed, AssistantCards & ClientModel (#26059 + Wave 42A)', async () => {
   const { AssistantFeedModel } = await import('../entry/src/main/ets/models/AssistantFeed.ets');
   const feed = new AssistantFeedModel();
+  const feedRepository = { call: async () => ({ items: [], has_more: false }) };
   let mirroredConv = '';
   let mirroredTray = null;
   const mockModel = {
@@ -103,9 +104,7 @@ test('Wave43D Area 1: Live ConversationTray wiring in AssistantFeed, AssistantCa
       mirroredTray = rawTray;
       return rawTray && rawTray.epoch ? { tray: rawTray } : undefined;
     },
-    repo: () => ({
-      call: async () => ({ items: [], has_more: false })
-    })
+    repo: () => feedRepository
   };
   await feed.open(mockModel, { kind: 'conversation', id: 'main', manager: 'work', machine: 'm1' }, false);
 
@@ -562,6 +561,9 @@ test('Wave43D Area 4: BotMux timestamp wiring + remaining 5.8 TimeRule call site
   // Zero hex literals & zero JSON.stringify ForEach keys across owned touched files
   const ownedUiFiles = [
     'models/AssistantFeed.ets',
+    'models/AssistantFeedActions.ets',
+    'models/AssistantPlanController.ets',
+    'models/AssistantTodoController.ets',
     'components/AssistantCards.ets',
     'components/AssistantApprovalCard.ets',
     'components/AssistantPlanCard.ets',

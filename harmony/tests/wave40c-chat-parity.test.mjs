@@ -465,8 +465,9 @@ test('8. Harmony UI wiring, Conversation.ets line budget <7050, Design System & 
   assert.match(quoteBarSrc, /@Monitor\('messageId'\)/);
 
   const clientModelSrc = readEts('models/ClientModel.ets');
-  assert.match(clientModelSrc, /OwnSendsBook/);
-  assert.match(clientModelSrc, /restorableTextForOwnSend/);
+  const messagingSrc = readEts('models/ClientMessagingController.ets');
+  assert.match(messagingSrc, /OwnSendsBook/);
+  assert.match(messagingSrc, /restorableTextForOwnSend/);
   assert.match(clientModelSrc, /filterWithdrawnItems/);
   assert.match(clientModelSrc, /parseAssistantActionSource/);
   assert.match(clientModelSrc, /extractSideRequest/);

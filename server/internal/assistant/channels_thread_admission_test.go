@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/channelpace"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -238,11 +239,11 @@ func TestChannelOrdinaryReceiptsReserveTheSameOrderedRoute(t *testing.T) {
 		t.Fatalf("first ordinary receipt: %v %v", first, err)
 	}
 	second, err := s.admitChannelMessage(ctx, "examplechat", channel.Message{ID: "second", Thread: " "}, "")
-	if err != nil || second == nil || first.reservation.done == nil || second.reservation.prev != first.reservation.done {
+	if err != nil || second == nil || first.reservation.Done() == nil || second.reservation.Prev() != first.reservation.Done() {
 		t.Fatalf("the second ordinary receipt did not follow the first: %v %v", second, err)
 	}
 	topic, err := s.admitChannelMessage(ctx, "examplechat", channel.Message{ID: "topic", Thread: "independent"}, "")
-	if err != nil || topic == nil || topic.reservation.prev != nil {
+	if err != nil || topic == nil || topic.reservation.Prev() != nil {
 		t.Fatalf("an independent topic waited on the ordinary route: %v %v", topic, err)
 	}
 }
@@ -300,11 +301,10 @@ func TestChannelReceiveLegacyResetOrdersStructuredTopic(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("structured delivery did not reach the node")
 	}
-	queue := threadBindingQueueKey{channel: before.channel, topic: before.topic, channelGeneration: before.channelGeneration}
-	tail := func() chan struct{} {
+	tail := func() <-chan struct{} {
 		s.chans.mu.Lock()
 		defer s.chans.mu.Unlock()
-		return s.chans.bindings.pending[queue]
+		return s.chans.bindings.Tail(channelpace.NewBindingKey(before.channel, before.topic, before.channelGeneration))
 	}
 	start := tail()
 	receive(channel.Message{ID: "legacy-reset", Text: "/new", Thread: testLegacyThreadKey})
@@ -470,7 +470,7 @@ func TestChannelReceiveClaimReservesBeforePersistence(t *testing.T) {
 		if row.MessageID == "first" {
 			once.Do(func() {
 				// saveChannelStateLocked holds the book lock: the durable claim must already have its queue position.
-				observed <- len(s.chans.bindings.pending) == 1
+				observed <- s.chans.bindings.PendingCount() == 1
 				<-release
 			})
 		}
@@ -533,7 +533,7 @@ func TestChannelReceiveFailedClaimCanBeRedelivered(t *testing.T) {
 		t.Fatal("failed durable claim was acknowledged")
 	}
 	s.chans.mu.Lock()
-	reserved := len(s.chans.bindings.pending)
+	reserved := s.chans.bindings.PendingCount()
 	seen := slices.Contains(s.chans.st.Seen["examplechat"], "retryable")
 	s.chans.mu.Unlock()
 	if reserved != 0 || seen || f.sent() != 0 {

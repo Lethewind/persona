@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -20,7 +19,8 @@ import (
 // stretch of audio. Live jobs use the optimized two-way endpoint with the second pass on (bigmodel_async with
 // enable_nonstream: interim text as it is heard, and each sentence recognized again by the non-streaming model once it
 // ends, marked definite); the final pass uses the streaming-input endpoint (bigmodel_nostream, more accurate, results
-// once the audio ends).
+// once the audio ends). A final pass that tells speakers apart asks the streaming-input endpoint for speaker ids and
+// incremental results (asrAsk).
 
 // asrBase is the service's recognition address; tests point it at a fake.
 var asrBase = "wss://openspeech.bytedance.com/api/v3/sauc/"
@@ -38,10 +38,12 @@ const (
 	lastPacketMS = 100 // the silence the last packet carries (a last packet with no audio may be refused as empty)
 )
 
-// asrAnswerWait bounds the wait for the service's answer to the request, and asrFinalWait for its final result once
-// the last packet went (variables: tests shorten them).
+// asrAnswerWait bounds the wait for the service's answer to the request, asrWriteWait bounds one WebSocket frame write
+// to the service, and asrFinalWait bounds the wait for its final result once the last packet went (variables: tests
+// shorten them).
 var (
 	asrAnswerWait = 10 * time.Second
+	asrWriteWait  = 15 * time.Second
 	asrFinalWait  = 15 * time.Second
 )
 
@@ -72,14 +74,24 @@ type asrAudio struct {
 }
 
 type asrParams struct {
-	ModelName       string     `json:"model_name"`
-	EnableITN       bool       `json:"enable_itn"`
-	EnablePunc      bool       `json:"enable_punc"`
-	ShowUtterances  bool       `json:"show_utterances"`
-	ResultType      string     `json:"result_type,omitempty"`
-	EnableNonstream bool       `json:"enable_nonstream,omitempty"`
-	EndWindowSize   int        `json:"end_window_size,omitempty"`
-	Corpus          *asrCorpus `json:"corpus,omitempty"`
+	ModelName       string `json:"model_name"`
+	EnableITN       bool   `json:"enable_itn"`
+	EnablePunc      bool   `json:"enable_punc"`
+	ShowUtterances  bool   `json:"show_utterances"`
+	ResultType      string `json:"result_type,omitempty"`
+	EnableNonstream bool   `json:"enable_nonstream,omitempty"`
+	EndWindowSize   int    `json:"end_window_size,omitempty"`
+	// Speaker ids on definite sentences (with show_utterances); ssd_version "200" turns on the large-model separation
+	// on the pages that name it.
+	EnableSpeakerInfo bool       `json:"enable_speaker_info,omitempty"`
+	SSDVersion        string     `json:"ssd_version,omitempty"`
+	Corpus            *asrCorpus `json:"corpus,omitempty"`
+}
+
+// asrAsk is what a session asks for besides the text: speaker ids, with ssd_version when ssd (and then results as
+// they come, result_type single, which only a session that reads every result can use).
+type asrAsk struct {
+	speakers, ssd bool
 }
 
 type asrCorpus struct {
@@ -98,10 +110,27 @@ type asrResult struct {
 }
 
 type utterance struct {
-	Text     string `json:"text"`
-	Start    int    `json:"start_time"`
-	End      int    `json:"end_time"`
-	Definite bool   `json:"definite"`
+	Text      string `json:"text"`
+	Start     int    `json:"start_time"`
+	End       int    `json:"end_time"`
+	Definite  bool   `json:"definite"`
+	Additions struct {
+		SpeakerID json.RawMessage `json:"speaker_id"`
+	} `json:"additions"`
+}
+
+// speaker is the utterance's speaker id as the service wrote it (a string, "0", in its documentation; a number is
+// read the same), "" without one.
+func (u utterance) speaker() string {
+	var s string
+	if json.Unmarshal(u.Additions.SpeakerID, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	var n json.Number
+	if json.Unmarshal(u.Additions.SpeakerID, &n) == nil {
+		return n.String()
+	}
+	return ""
 }
 
 // asrEvent is what a session's reader hands on: a result, or the error that ended the session; last marks the
@@ -115,11 +144,12 @@ type asrEvent struct {
 // asrSession is one recognition session. send and finish are the writer's (one goroutine); events is read by one
 // reader and closed once the session is over.
 type asrSession struct {
-	c      *websocket.Conn
-	logid  string
-	seq    int32
-	events chan asrEvent
-	quit   chan struct{} // closed by close: the reader stops handing on
+	c         *websocket.Conn
+	logid     string
+	seq       int32
+	writeWait time.Duration
+	events    chan asrEvent
+	quit      chan struct{} // closed by close: the reader stops handing on
 
 	mu       sync.Mutex
 	finished bool
@@ -134,6 +164,13 @@ var asrDial = func(ctx context.Context, url string, h http.Header) (*websocket.C
 // dialASR opens a session on endpoint with resource, sends the request and waits for the service's answer to it: a
 // refused key, a model not turned on or a bad request comes back here as a failure.
 func dialASR(ctx context.Context, cred credentials, resource, endpoint string, hotwords []string) (*asrSession, error) {
+	return dialASRAt(ctx, asrBase, cred, resource, endpoint, hotwords, asrAsk{})
+}
+
+func dialASRAt(ctx context.Context, base string, cred credentials, resource, endpoint string, hotwords []string, ask asrAsk) (*asrSession, error) {
+	if base == "" {
+		base = asrBase
+	}
 	h := http.Header{}
 	cred.asrHeaders(h)
 	h.Set("X-Api-Resource-Id", resource)
@@ -142,19 +179,19 @@ func dialASR(ctx context.Context, cred credentials, resource, endpoint string, h
 	h.Set("X-Api-Connect-Id", id)
 	dctx, cancel := context.WithTimeout(ctx, asrAnswerWait)
 	defer cancel()
-	c, res, err := asrDial(dctx, asrBase+endpoint, h)
+	c, res, err := asrDial(dctx, base+endpoint, h)
 	if err != nil {
 		f := &failure{service: "asr", kind: failNetwork, err: err}
 		if res != nil {
 			f.status = res.StatusCode
 			f.logid = res.Header.Get("X-Tt-Logid")
 			f.code, f.msg = answerOf(res.Body)
-			f.kind, f.err = classify(f.status, f.code, f.msg), nil
+			f.kind, f.err = classifyASR(f.status, f.code, f.msg), nil
 		}
 		return nil, f
 	}
 	c.SetReadLimit(frameMost + 64)
-	s := &asrSession{c: c, events: make(chan asrEvent, 64), quit: make(chan struct{})}
+	s := &asrSession{c: c, writeWait: asrWriteWait, events: make(chan asrEvent, 64), quit: make(chan struct{})}
 	if res != nil {
 		s.logid = res.Header.Get("X-Tt-Logid")
 	}
@@ -163,6 +200,12 @@ func dialASR(ctx context.Context, cred credentials, resource, endpoint string, h
 	if endpoint == endpointLive {
 		req.Request.ResultType = "single"
 		req.Request.EnableNonstream = true // the second pass: each sentence again by the non-streaming model, marked definite
+	}
+	if ask.speakers {
+		req.Request.EnableSpeakerInfo, req.Request.ResultType = true, "single"
+		if ask.ssd {
+			req.Request.SSDVersion = "200"
+		}
 	}
 	if len(hotwords) > 0 {
 		req.Request.Corpus = &asrCorpus{Context: hotwordContext(hotwords)}
@@ -181,7 +224,9 @@ func dialASR(ctx context.Context, cred credentials, resource, endpoint string, h
 	}
 	if f.msgType == msgError {
 		c.CloseNow()
-		return nil, s.refusal(f)
+		r := s.refusal(f)
+		r.request = true
+		return nil, r
 	}
 	go s.reader(context.WithoutCancel(ctx))
 	return s, nil
@@ -199,9 +244,9 @@ func (s *asrSession) read(ctx context.Context) (serverFrame, error) {
 	return f, nil
 }
 
-func (s *asrSession) refusal(f serverFrame) error {
+func (s *asrSession) refusal(f serverFrame) *failure {
 	msg := string(f.payload)
-	return &failure{service: "asr", kind: classify(0, int(f.code), msg), code: int(f.code), msg: msg, logid: s.logid}
+	return &failure{service: "asr", kind: classifyASR(0, int(f.code), msg), code: int(f.code), msg: msg, logid: s.logid}
 }
 
 // reader hands each result on until the final one, an error frame or the socket's end.
@@ -211,9 +256,9 @@ func (s *asrSession) reader(ctx context.Context) {
 		f, err := s.read(ctx)
 		if err != nil {
 			s.mu.Lock()
-			finished := s.finished
+			closed := s.closed
 			s.mu.Unlock()
-			if !finished || !isClosed(err) {
+			if !closed {
 				s.emit(asrEvent{err: err})
 			}
 			return
@@ -253,21 +298,36 @@ func (s *asrSession) emit(ev asrEvent) bool {
 	}
 }
 
-func isClosed(err error) bool {
-	var f *failure
-	if errors.As(err, &f) && f.err != nil {
-		err = f.err
+func (s *asrSession) writeTimeout() time.Duration {
+	if s.writeWait > 0 {
+		return s.writeWait
 	}
-	return websocket.CloseStatus(err) != -1 || errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "closed")
+	return asrWriteWait
+}
+
+// write sends one binary frame bounded by s.writeTimeout(). If the write times out or ctx is cancelled, the socket is
+// closed immediately so subsequent frames cannot be sent out of order and the reader exits instead of hanging on a
+// half-open peer.
+func (s *asrSession) write(ctx context.Context, frame []byte) error {
+	if err := ctx.Err(); err != nil {
+		s.c.CloseNow()
+		return &failure{service: "asr", kind: failNetwork, err: err, logid: s.logid}
+	}
+	wctx, cancel := context.WithTimeout(ctx, s.writeTimeout())
+	defer cancel()
+	if err := s.c.Write(wctx, websocket.MessageBinary, frame); err != nil {
+		if wctx.Err() != nil {
+			s.c.CloseNow()
+		}
+		return &failure{service: "asr", kind: failNetwork, err: err, logid: s.logid}
+	}
+	return nil
 }
 
 // send sends one packet of audio.
 func (s *asrSession) send(ctx context.Context, pcm []byte) error {
 	s.seq++
-	if err := s.c.Write(ctx, websocket.MessageBinary, clientFrame(msgAudioOnly, s.seq, pcm)); err != nil {
-		return &failure{service: "asr", kind: failNetwork, err: err, logid: s.logid}
-	}
-	return nil
+	return s.write(ctx, clientFrame(msgAudioOnly, s.seq, pcm))
 }
 
 // finish sends the last packet (a moment of silence): the service then sends its final result and ends the session.
@@ -281,10 +341,7 @@ func (s *asrSession) finish(ctx context.Context) error {
 	s.mu.Unlock()
 	s.seq++
 	silence := make([]byte, bytesPerSec*lastPacketMS/1000)
-	if err := s.c.Write(ctx, websocket.MessageBinary, clientFrame(msgAudioOnly, -s.seq, silence)); err != nil {
-		return &failure{service: "asr", kind: failNetwork, err: err, logid: s.logid}
-	}
-	return nil
+	return s.write(ctx, clientFrame(msgAudioOnly, -s.seq, silence))
 }
 
 // close ends the session at once (its results not waited for).

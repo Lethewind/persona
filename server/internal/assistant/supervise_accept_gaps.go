@@ -3,20 +3,14 @@ package assistant
 import (
 	"context"
 	"slices"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/acceptgap"
 	"github.com/nwverse/persona/server/internal/assistant/acceptlanding"
-	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
-	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 var acceptanceEvidenceHasGap = acceptlanding.EvidenceHasGap
-
-var acceptanceReportLabels = acceptlanding.ReportLabels
 
 const acceptanceGapCriterionSource = "unmet criterion"
 
@@ -120,65 +114,4 @@ func completeGapReviewCriteriaError(doneWhen []string, checks []assistantwire.Re
 		}
 	}
 	return taskapp.CompleteReviewCriteriaError(doneWhen, proof)
-}
-
-func (s *Service) acceptLandingGuards(ctx context.Context, t Todo, a taskReviewArgs, checks []ReviewCheck, readonly bool) error {
-	cfg := s.settings(ctx)
-	on := func(p *bool) bool { return p != nil && *p }
-	brief, _ := s.committedBriefOfTodo(t.ID)
-	links := make([]string, len(a.Links))
-	for i, l := range a.Links {
-		links[i] = l.URL
-	}
-	facts := func(rep string, items []proto.Item, code bool) acceptlanding.ReviewFacts {
-		return acceptlanding.NewReviewFacts(t.ID, brief.Goal, brief.CompletionModeNow).Delivery(t.PRURL, a.Link, links, checks).Review(a.Note, a.Reason, a.DeferredScope, a.FollowUpTodoID).Turn(rep, items, code, ciPRURL.MatchString, repository.OtherReviewLink, clip)
-	}
-	if !readonly && on(cfg.AcceptGoalLandingCheck) {
-		if err := acceptlanding.G1Refusal(facts("", nil, false).Code(func() bool { return s.codeDelivery(ctx, t) }), true); err != nil {
-			s.logf("task %s: advisory landing guard (G1): %v", t.ID, err)
-		}
-	}
-	checkLanding := !readonly && on(cfg.AcceptUnlandedFollowupRequired)
-	if checkLanding || on(cfg.HandoffRequiresStructure) {
-		rep, items := s.landingReportItems(ctx, t)
-		if checkLanding {
-			criteria := []string{}
-			if t.Supervision != nil {
-				for _, c := range t.Supervision.Criteria {
-					criteria = append(criteria, c.Criterion)
-				}
-			}
-			rp, _, _, _, _ := s.todoLinkedDeliveryRefs(context.Background(), t.ID, t.PRURL)
-			code := acceptlanding.CodeContext(brief.Goal, criteria, t.PRURL, t.PRs, len(rp))
-			if err := acceptlanding.G2Refusal(facts(rep, nil, code), true); err != nil {
-				s.logf("task %s: advisory landing guard (G2): %v", t.ID, err)
-			}
-		}
-		if on(cfg.HandoffRequiresStructure) {
-			if err := acceptlanding.G3Refusal(facts(rep, items, false), true); err != nil {
-				s.logf("task %s: advisory landing guard (G3): %v", t.ID, err)
-			}
-		}
-	}
-	return nil
-}
-
-func (s *Service) landingReportItems(ctx context.Context, t Todo) (string, []proto.Item) {
-	for _, ag := range t.Agents {
-		if ag.ReleasedAt != nil || ag.DismissedAt != nil {
-			continue
-		}
-		c, cancel := context.WithTimeout(ctx, 2*time.Second)
-		items, _, _, ok := s.attributedTaskTurn(c, t, ag)
-		ans := ""
-		if ok {
-			_, prev := turnread.Exchange(items)
-			ans = s.taskAnswer(c, ag.MachineID, ag.SessionID, items, prev)
-		}
-		cancel()
-		if ok {
-			return deliveryCloseout(acceptanceReportLabels.Replace(ans)), items
-		}
-	}
-	return "", nil
 }

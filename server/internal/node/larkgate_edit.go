@@ -9,8 +9,8 @@ import (
 
 	"mvdan.cc/sh/v3/syntax"
 
-	"github.com/nwverse/persona/server/internal/execpolicy"
 	larkgate "github.com/nwverse/persona/server/internal/larkgate"
+	"github.com/nwverse/persona/server/internal/node/execpolicy"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 

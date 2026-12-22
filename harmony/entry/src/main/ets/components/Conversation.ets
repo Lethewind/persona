@@ -1,3 +1,5 @@
+import { ConversationDecisionDock, ConversationInteractionDock } from './ConversationDecisionDock';
+import { ConversationDecisionDockModel, type DockWindowRect } from '../models/ConversationDecisionDockModel';
 import { ConversationMessages } from '../models/ConversationMessages';
 import { ConversationMessageRow, ConversationMessageBubble, ConversationReplyAttribution } from './ConversationMessageRow';
 import { ConversationStreamOverlay, ConversationLatestOverlay, ConversationStreamActivity } from './ConversationStreamOverlay';
@@ -8,31 +10,26 @@ import { ComposerAttachmentChoiceList, ComposerAttachmentChoicesMenu, ComposerAt
 import type { ComposerAttachmentSurface } from './ConversationComposerTools';
 import { ConversationMessageFooter, ReplyTranslationMenuOptions, translationActionLabel } from './ConversationMessageFooter';
 import type { MessageActionChoice } from './ConversationMessageFooter';
-import { inputMethod } from '@kit.IMEKit';
-import { KeyCode } from '@kit.InputKit';
 import { uniformTypeDescriptor } from '@kit.ArkData';
 import { PhoneComposerGlow } from './PhoneComposerGlow';
 import { PhoneChatForward } from '../models/PhoneChatForward';
 import { PhoneChatPickBar, PhoneChatForwardTray } from './PhoneChatForward';
 import { SessionComposerModeChip } from './SessionComposerModeChip';
-import { ComposerSize, restingComposerSize, ComposerReadingSize, composerReadingSize, composerTypeSample, CompactDraftRoom, compactDraftRoom } from '../core/ComposerSize';
 import { PhoneMessageLift, PhoneMessageLiftHost, PhoneLiftPresentation } from './PhoneMessageLift';
 import { MessageLiftFrame } from '../core/MessageLift';
 import { AssistantWelcome } from './AssistantWelcome';
 import { agentBrand, agentBrandColor } from '../design/AgentBrand';
-import { ComposerIdentity, sessionComposerIdentity } from '../core/ComposerIdentity';
 import { composerModelVariant } from '../core/ConversationPlacements';
 import { decisionHost, ShellPlacements } from '../core/ShellHosts';
 import type { DecisionHost } from '../core/ShellHosts';
 import { nativeActionOrder } from '../core/UIPlacementProjection';
 import type { NativePlacementActions, UIPlacementFormFactor } from '../core/UIPlacementProjection';
 import { SavedPromptShortcuts } from './SavedPromptShortcuts';
-import { answerableHere, messageSentTime, pendingDesktopProposal, waitsOnClaudeDesktop } from '../core/ConversationMetadata';
-import type { DesktopSessionProposal } from '../core/ConversationMetadata';
+import { messageSentTime } from '../core/ConversationMetadata';
 import { IconActions } from '../design/IconActions';
 import { UIContext, UIObserver, SymbolGlyphModifier, FoldSplitContainer, HoverModeStatus, window, promptAction } from '@kit.ArkUI';
 import { ComposerOverlayWorkspace, ComposerOverlaySession } from '../models/ComposerOverlayWorkspace';
-import { composerPopupLayout, ComposerPopupLayout } from '../core/ComposerPopupLayout';
+import type { ComposerPopupLayout } from '../core/ComposerPopupLayout';
 import { util } from '@kit.ArkTS';
 import type { AgentReadingHeader } from '../models/AgentReadingHeader';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -45,14 +42,10 @@ import { SessionRevision, SessionRevisionOutcome } from '../models/SessionRevisi
 import type { SessionRevisionRestore } from '../core/SessionRevision';
 import { blockReasonToStringKey } from '../core/RewindEdit';
 import type { BranchGroupMeta, RewindEligibility } from '../core/RewindEdit';
-import { ConversationRevisionLease, restoreAcknowledgedSessionDraft } from '../core/ConversationRevisionLease';
-import { insertMentionTrigger } from '../core/MentionMenu';
-import type { MentionGroupKind, MentionRowItem } from '../core/MentionMenu';
-import { MentionMenuModel } from '../models/MentionMenuModel';
+import { ConversationRevisionLease } from '../core/ConversationRevisionLease';
+import type { MentionRowItem } from '../core/MentionMenu';
 import { MentionDraftChips } from './MentionReferences';
 import { MentionMenuOverlay } from './MentionMenuOverlay';
-import { computeContextUsage } from '../core/ContextUsage';
-import type { UnifiedContextUsage } from '../core/ContextUsage';
 import { ContextUsagePill, contextLocations } from './ContextUsageGauge';
 import type { ContextLine } from './ContextUsageGauge';
 import { InPlaceEditBubble } from './InPlaceEditBubble';
@@ -64,20 +57,17 @@ import { attachmentFileName } from '../core/MessageImageGallery';
 import type { LoadedMessageImage, ConversationPhotoRequest } from '../core/MessageImageGallery';
 import { ReplyTranslationEntry } from '../models/ReplyTranslationStore';
 import { AssistantCards } from './AssistantCards';
-import { canDirectSendSuggestion, ComposerSuggestionChip, extractSessionSuggestions } from '../core/NextSuggestions';
+import { canDirectSendSuggestion, ComposerSuggestionChip } from '../core/NextSuggestions';
 import { DecisionPager } from '../models/DecisionPager';
 import { QuestionWorkspace, QuestionSheet } from '../models/QuestionWorkspace';
 import { InteractionDecisionForm } from './InteractionDecisionForm';
 import { ConversationQuestionCard } from './QuestionContextCard';
-import { AgentPendingCards } from './AgentPendingCards';
 import { ReanswerSession } from '../models/InteractionHistory';
 import { ReanswerSheet } from './DelegateViews';
 import type { DelegatedAnswer } from '../core/DelegateDecisions';
 import { AssistantFeedModel } from '../models/AssistantFeed';
 import { ChatAttachments, ChatAttachment } from '../models/ChatAttachments';
 import { AttachmentStrip } from './AttachmentStrip';
-import { common } from '@kit.AbilityKit';
-import { previewAttachment } from '../platform/NativePreview';
 import { TimelinePositionIndex } from '../core/ConversationTimeline';
 import { ClientModel } from '../models/ClientModel';
 import { ChatMessage, Decision, ResourceRow, Wire } from '../models/Wire';
@@ -92,9 +82,7 @@ import { EngineSwitchDivider } from './ModelChangeDivider';
 import { AskOnSideSheetContent, SideSessionPage, SideSessionsSheet } from './SideSessionsViews';
 import { AssistantModelSheet } from './AssistantModelSheet';
 import { Disclosure, DisclosureChevron } from './Disclosure';
-import { InlinePasteOffer, resolveInlinePasteOffer } from '../core/ComposerPastePrompt';
-import { clipboardOfferWatcher, NativeClipboardOfferWatcher } from '../platform/NativeClipboardOffer';
-import { contextMeter } from '../core/ModelDisplay';
+import { InlinePasteOffer } from '../core/ComposerPastePrompt';
 import { ReplyCostSheet } from './ReplyCostSheet';
 import { ConversationComposerPasteSlot } from './ConversationComposerPasteSlot';
 import { ConversationSpaceCategoriesStrip } from './ConversationSpaceCategoriesStrip';
@@ -107,13 +95,11 @@ import { CardReplyAttachedList } from './CardReplyNote';
 import { isHandoverTaskFeedItem } from '../core/PinnedProgressModel';
 import type { CardReplyPlacementItem, CardReplyPlacementPlan } from '../core/CardReplyPlace';
 import { ConversationCompactionPill } from './ConversationCompactionPill';
-import { executeInlinePasteAction } from '../models/ConversationWave38Support';
 import { Tokens } from '../design/Tokens';
 import { CraftDualShadowUnderlay, CraftSpecularTopRim, PhoneStyle } from '../design/PhoneStyle';
 import { tr, trError } from '../design/Strings';
 import { Colors } from '../design/Colors';
-import { matchingSlashCommands as slashMatches, SlashCommandChoice, SlashContext } from '../core/SlashCommands';
-import { sessionModeAvailable } from '../models/SessionModes';
+import { SlashCommandChoice, SlashContext } from '../core/SlashCommands';
 import { Symbols } from '../design/Symbols';
 import { ButtonStyles } from '../design/Controls';
 import { nativeSheetInset } from '../platform/NativeInsets';
@@ -134,9 +120,8 @@ import type { EdgeScrubMark, EdgeScrubSourceLine } from '../core/EdgeScrub';
 import { ImportantTurnsSheet } from './ImportantTurnsSheet';
 import type { HighlightTurnItem } from '../core/TimelineHighlights';
 import { TimelineHighlightsStore, type HighlightJumpHost } from '../models/TimelineHighlightsStore';
-import { composerQueueRow, RelayDelivery, relayDeliveryKey } from '../models/RelayDelivery';
-import { extractComposerQueue, hasVisibleComposerQueue } from '../core/ComposerQueue';
-import type { ComposerQueueState } from '../core/ComposerQueue';
+import { RelayDelivery, relayDeliveryKey } from '../models/RelayDelivery';
+import { hasVisibleComposerQueue } from '../core/ComposerQueue';
 import { ComposerTopStrip, showRelayNotice } from './ComposerTopStrip';
 import { starredStore, StarredStore } from '../models/StarredStore';
 import { toastCenter } from '../models/ToastCenter';
@@ -290,14 +275,11 @@ export struct Conversation {
   @Local feed: AssistantFeedModel = new AssistantFeedModel();
   @Local look: DeviceLook = deviceLook;
   @Local attachments: ChatAttachments = new ChatAttachments();
-  @Local sending: boolean = false;
   @Local takingOver: boolean = false;
   @Local private dropHighlighted: boolean = false;
   @Local private droppedRefChips: CrossPaneDropPayload[] = [];
   private droppedRefSnippets: Map<string, string> = new Map();
   private droppedChipsTargetKey: string = '';
-  private inlineTextInputActive: boolean = false;
-  private pageTextInputActive: boolean = false;
   @Local private voiceHost: ConversationVoiceCoordinator = new ConversationVoiceCoordinator();
   @Local private fieldPressPressed: boolean = false;
   private fieldHoldCtrl: CollapsedFieldHoldController = new CollapsedFieldHoldController();
@@ -310,19 +292,9 @@ export struct Conversation {
   private docScannerTarget: string = '';
   private harmonyShareProviderId: string = 'conversation:' + util.generateRandomUUID();
   @Local revisions: SessionRevision = new SessionRevision();
-  @Local revisionResult: string = '';
-  @Local revisionCacheError: string = '';
   @Local private branchPickerOpen: boolean = false;
   @Local private branchPickerGroup: BranchGroupMeta | undefined = undefined;
-  @Local private mentionMenu: MentionMenuModel = new MentionMenuModel();
-  private revisionKey: string = '';
-  private revisionVersion: number = -1;
-  private revisionContextKey: string = '';
-  private revisionVisibilityRevision: number = 0;
-  private revisionMenuLease: ConversationRevisionLease | undefined = undefined;
-  private attachmentKey: string = '';
   private mounted: boolean = false;
-  private focusTimer: number = -1;
   @Local private messages: ConversationMessages = new ConversationMessages({
     model: (): ClientModel => this.model,
     feed: (): AssistantFeedModel => this.feed,
@@ -330,10 +302,10 @@ export struct Conversation {
     mounted: (): boolean => this.mounted,
     reading: (): ConversationTranscriptReading => this.reading,
     environment: (): NativeEnvironment => this.environment,
-    availableWidth: (): number => this.availableWidth,
+    availableWidth: (): number => this.dock.availableWidth,
     revisions: (): SessionRevision => this.revisions,
     engineStretches: (): EngineStretchesLoader => this.engineStretches,
-    dismissedNextStep: (): string => this.dismissedNextStep,
+    dismissedNextStep: (): string => this.dock.dismissedNextStep,
     look: (): DeviceLook => this.look,
     starred: (): StarredStore => this.starred,
     readAloud: (): NativeReadAloudController => this.readAloud,
@@ -346,6 +318,36 @@ export struct Conversation {
         Wire.text(item, 'kind') !== 'task' || isHandoverTaskFeedItem(item) || directStartIds.has(Wire.text(item, 'id'))),
     displayLines: (styled: ConversationLine[]): ConversationLine[] =>
       styled.filter((line: ConversationLine) => !this.cardReplyPlan.hiddenUserIds.has(line.message?.id || ''))
+  });
+  @Local private dock: ConversationDecisionDockModel = new ConversationDecisionDockModel({
+    messages: (): ConversationMessages => this.messages,
+    attachments: (): ChatAttachments => this.attachments,
+    chooser: (): ComposerOverlayWorkspace => this.chooser,
+    inlineField: (): TextAreaController => this.inlineField,
+    pageField: (): TextAreaController => this.pageField,
+    actionsVisible: (): boolean => this.actionsVisible,
+    showContextMenu: (): boolean => this.showContextMenu,
+    attachmentSheet: (): boolean => this.attachmentSheet,
+    orderedComposerTools: (): string[] => this.orderedComposerTools,
+    getUIContext: (): UIContext | undefined => { try { return this.getUIContext(); } catch (_) { return undefined; } },
+    windowRect: (name: string): DockWindowRect | undefined => {
+      try {
+        const owner = window.findWindow(name), rect = owner.getWindowProperties().windowRect;
+        return { width: rect.width, height: rect.height, top: rect.top, fullScreen: owner.getWindowStatus() === window.WindowStatusType.FULL_SCREEN };
+      } catch (_) { return undefined; }
+    },
+    stopEditor: (): void => this.stopField(this.editorController),
+    closeAttachmentSheet: (): void => { this.attachmentSheet = false; },
+    retireAnnotation: (): void => this.retireAnnotation(),
+    editAttachmentImage: (id: string): void => this.editAttachmentImage(id),
+    notifyOverflow: (key: string): void => {
+      try { this.getUIContext().getPromptAction().showToast({ message: tr(key) }); } catch (_) { /* Detached after send. */ }
+    },
+    composerPinned: (id: string): boolean => this.composerPinned(id),
+    tryHandleSlashSubmit: (draft: string): boolean => this.tryHandleSlashSubmit(draft),
+    admission: (): boolean => this.admission(),
+    talkMode: (): boolean => this.voiceHost.talkMode,
+    shouldAutoRestoreFocus: (): boolean => this.shouldAutoRestoreFocus()
   });
   private get cardReplyPlan(): CardReplyPlacementPlan { return this.messages.cardReplyPlan; }
   private get lines(): ConversationLine[] { return this.messages.lines; }
@@ -382,7 +384,6 @@ export struct Conversation {
   }
   @Local private replyCostSheetOpen: boolean = false;
   @Local private replyCostTarget: ChatMessage | undefined = undefined;
-  @Local private clipboardOffer: NativeClipboardOfferWatcher = clipboardOfferWatcher;
   @Local private turnReviewOpen: boolean = false;
   @Local private turnReviewChanges: TurnChangeSet | undefined = undefined;
   @Local private turnReviewTargetPath: string = '';
@@ -397,46 +398,6 @@ export struct Conversation {
     this.reading.searchedHit = ''; this.reading.seekingHit = ''; this.reading.failedHit = '';
     this.reading.clearSearchHighlight(); this.reading.scheduleReading();
   }
-  private welcomeCanAsk(): boolean {
-    return this.composerAvailable() && !this.model.draftLoading && !this.model.draft && !this.model.sourceContext &&
-      !this.attachments.busy && !this.attachments.attachments.length && !this.sending;
-  }
-  @Local dismissedNextStep: string = '';
-  @Local answeredNextStepId: string = '';
-  @Local nextStepAnswer: string = '';
-  @Local nextStepStateReady: boolean = false;
-  private selectedNextStep(message: ChatMessage): string {
-    return message.nextStep?.selected || (message.id === this.answeredNextStepId ? this.nextStepAnswer : '');
-  }
-  private nextStepCurrent(message: ChatMessage): boolean {
-    return this.sendCurrent() && !this.selectedNextStep(message) && this.dismissedNextStep !== message.id && message.ownerTarget === this.model.target() &&
-      this.model.messages.some((row: ChatMessage) => row.id === message.id && !!row.nextStep &&
-        JSON.stringify(row.nextStep) === JSON.stringify(message.nextStep));
-  }
-  private dismissNextStep(message: ChatMessage): void {
-    if (!this.nextStepCurrent(message)) return;
-    this.dismissedNextStep = message.id;
-    this.syncTimeline();
-    void this.model.captureView('next-step:' + this.model.target()).write(message.id).catch(() => {});
-  }
-  private canSendNextStep(): boolean {
-    return this.nextStepStateReady && !this.sending && !this.model.draftLoading && !this.model.decision && this.model.canSend() &&
-      !['pending', 'unknown'].includes(this.model.operationState);
-  }
-  private async useNextStep(message: ChatMessage, label: string): Promise<void> {
-    if (!this.canSendNextStep() || !this.nextStepCurrent(message)) return;
-    const model = this.model, owner = this.composerOwnerKey(), epoch = this.reading.readingEpoch;
-    const current = (): boolean => this.model === model && this.composerOwnerKey() === owner &&
-      this.reading.readingEpoch === epoch && this.nextStepCurrent(message);
-    this.sending = true;
-    try {
-      if (await model.send(current, label, this.sendAnchor()) && current()) {
-        this.answeredNextStepId = message.id; this.nextStepAnswer = label;
-        void model.captureView('next-step:' + model.target()).write(JSON.stringify({id:message.id,answer:label})).catch(() => {});
-      }
-    } catch (error) { if (current()) model.reportError(error as Error); }
-    finally { this.sending = false; }
-  }
   private resetReadingUI(position: RelatedReadingPosition | undefined, epoch: number, key: string): void {
     this.voiceHost?.reset();
     this.messages.documents.clear();
@@ -448,18 +409,8 @@ export struct Conversation {
     this.messages.timeMessageId = '';
     this.branchPickerOpen = false;
     this.branchPickerGroup = undefined;
-    this.mentionMenu?.close();
-    this.dismissedNextStep = ''; this.answeredNextStepId = ''; this.nextStepAnswer = ''; this.nextStepStateReady = false;
-    const saved = this.model.captureView('next-step:' + this.model.target());
-    const current = (): boolean => saved.valid() && this.reading.readingEpoch === epoch && this.reading.readingKey === key;
-    void saved.read().then((value: string) => {
-      if (!value || !current() || this.dismissedNextStep) return;
-      if (value.startsWith('{')) {
-        const record = Wire.parse(value);
-        this.answeredNextStepId = Wire.text(record,'id'); this.nextStepAnswer = Wire.text(record,'answer');
-      } else this.dismissedNextStep = value;
-      this.syncTimeline();
-    }).catch(() => {}).finally(() => { if (current()) this.nextStepStateReady = true; });
+    this.dock.mentionMenu?.close();
+    this.dock.restoreNextStep(epoch, key);
   }
   @Monitor('model.chatHistoryLoading') chatHistoryLoaded(): void {
     if (!this.model.chatHistoryLoading) this.reading.restoreRelationAnchor();
@@ -480,8 +431,8 @@ export struct Conversation {
     return this.mounted && this.active && this.admission() && this.model.selected.kind === 'session' && this.model.isForegroundChat() &&
       this.reading.manuallyReading && !!this.reading.lastManualAnchor && this.jumpAvailable && !this.atEnd && !this.reading.scrollingByHand && !this.reading.readingRestoring && !this.readingLoading &&
       !this.searchPresented && !this.searchHitId && !this.reading.seekingHit && !this.reading.highlightedLine && this.decisionTool === undefined &&
-      !this.reading.selectedReadingLine && !this.reading.readingMenuLine && !this.fieldFocused && !this.draftEditorOpen &&
-      this.selectionStart === this.selectionEnd && !this.environment.keyboardHeightPx && !this.model.draftLoading && !this.model.draft &&
+      !this.reading.selectedReadingLine && !this.reading.readingMenuLine && !this.dock.fieldFocused && !this.dock.draftEditorOpen &&
+      this.dock.selectionStart === this.dock.selectionEnd && !this.environment.keyboardHeightPx && !this.model.draftLoading && !this.model.draft &&
       !this.model.sourceContext && !this.attachments.attachments.length && !this.attachmentSheet && !this.chooser.session && !this.actionsVisible;
   }
   @Monitor('environment.fontScale') readingTextSizeChanged(change: IMonitor): void {
@@ -503,13 +454,13 @@ export struct Conversation {
     headerOwner: (): string => this.headerOwner,
     searchHitId: (): string => this.searchHitId,
     decisionTool: (): string | undefined => this.decisionTool,
-    fieldFocused: (): boolean => this.fieldFocused,
-    draftEditorOpen: (): boolean => this.draftEditorOpen,
+    fieldFocused: (): boolean => this.dock.fieldFocused,
+    draftEditorOpen: (): boolean => this.dock.draftEditorOpen,
     searchPresented: (): boolean => this.searchPresented,
     actionsVisible: (): boolean => this.actionsVisible,
     photoOpen: (): boolean => this.photoOpen,
-    availableWidth: (): number => this.availableWidth,
-    assistantDockVisible: (): boolean => this.assistantDockVisible,
+    availableWidth: (): number => this.dock.availableWidth,
+    assistantDockVisible: (): boolean => this.dock.assistantDockVisible,
     latestDiameter: (): number => this.latestDiameter,
     getUIContext: (): UIContext => this.getUIContext(),
     showWelcome: (): boolean => this.messages.showWelcome(),
@@ -518,7 +469,7 @@ export struct Conversation {
     syncTimeline: (): void => this.syncTimeline(),
     takeReturnAnchor: (): RelatedReadingPosition | undefined => this.takeReturnAnchor(),
     resetReadingUI: (position: RelatedReadingPosition | undefined, epoch: number, key: string): void => this.resetReadingUI(position, epoch, key),
-    stopEditing: (): void => this.inlineField.stopEditing()
+    stopEditing: (): void => this.stopField(this.inlineField)
   });
   @Computed get atEnd(): boolean { return this.reading.atEnd; }
   @Computed get unseenLatest(): boolean { return this.reading.unseenLatest; }
@@ -536,86 +487,49 @@ export struct Conversation {
     Haptics.tap();
     this.reading.jumpToLatest();
   }
-  @Monitor('questions.shown','attachmentSheet','draftEditorOpen','modeMenuOpen','searchPresented','fieldFocused','headerOwner')
+  @Monitor('questions.shown','attachmentSheet','dock.draftEditorOpen','dock.modeMenuOpen','searchPresented','dock.fieldFocused','headerOwner')
   readingOverlayChanged():void {
-    this.readingHeader?.overlay(this.headerOwner,'chat-editor',this.questions.shown || this.attachmentSheet || this.draftEditorOpen ||
-      this.modeMenuOpen || this.searchPresented || this.fieldFocused || !!this.reading.selectedReadingLine);
+    this.readingHeader?.overlay(this.headerOwner,'chat-editor',this.questions.shown || this.attachmentSheet || this.dock.draftEditorOpen ||
+      this.dock.modeMenuOpen || this.searchPresented || this.dock.fieldFocused || !!this.reading.selectedReadingLine);
   }
-  @Local availableHeight: number = 800;
-  @Local availableWidth: number = 360;
   @Local environment: NativeEnvironment = nativeEnvironment;
   // Keep native input, IME composition and transcript nodes stable for this view.
   // Re-entering the conversation may sample a newly available native capability.
   private useNativeHover: boolean = nativeEnvironment.nativeHoverAvailable;
-  @Local controlsHeight: number = 80;
   private controlsScroller: Scroller = new Scroller();
-  @Local measuredDecision: string = '';
-  @Local fieldFocused: boolean = false;
-  @Local draftEditorOpen: boolean = false;
-  @Local modeMenuOpen:boolean=false;
-  @Local draftEditorFocused: boolean = false;
   private inlineField: TextAreaController = new TextAreaController();
-  @Local private inlineDraftLines: number = 1;
+  private stopField(field: TextAreaController): void {
+    try { field.stopEditing(); } catch (_) { /* Detached. */ }
+  }
   private inlineLayoutObserver?: UIObserver;
   private readonly readInlineLayout = (): void => {
-    if (!this.fieldFocused || this.draftEditorOpen || !this.active) return;
-    const count = this.inlineField.getTextContentLineCount();
+    if (!this.dock.fieldFocused || this.dock.draftEditorOpen || !this.active) return;
+    let count: number;
+    try { count = this.inlineField.getTextContentLineCount(); } catch (_) { return; }
     if (Number.isFinite(count) && count >= 0) {
       const lines = Math.max(1, Math.min(7, count));
-      if (lines !== this.inlineDraftLines) this.inlineDraftLines = lines;
+      if (lines !== this.dock.inlineDraftLines) this.dock.inlineDraftLines = lines;
     }
   };
-  private setComposerTextInputFocus(page: boolean, focused: boolean): void {
-    if (page) {
-      if (this.pageTextInputActive === focused) return;
-      this.pageTextInputActive = focused;
-    } else {
-      if (this.inlineTextInputActive === focused) return;
-      this.inlineTextInputActive = focused;
-      this.clipboardOffer.setInlineComposerFocus(focused);
-    }
-    if (focused) this.environment.enterTextInput();
-    else this.environment.leaveTextInput();
-  }
   private focusInlineEditor(): void {
-    this.fieldFocused = true;
+    this.dock.fieldFocused = true;
     if (!this.inlineLayoutObserver) {
       // Nested conversation pages share the accessibility id. Read only this focused
       // controller after the window's layout; never select a text field by that shared id.
-      this.inlineLayoutObserver = this.getUIContext().getUIObserver();
-      this.inlineLayoutObserver.on('didLayout', this.readInlineLayout);
+      try {
+        const observer = this.getUIContext().getUIObserver();
+        observer.on('didLayout', this.readInlineLayout);
+        this.inlineLayoutObserver = observer;
+      } catch (_) { /* Detached before layout. */ }
     }
     this.readInlineLayout();
   }
   private releaseInlineLayout(): void {
-    this.inlineLayoutObserver?.off('didLayout', this.readInlineLayout);
+    try { this.inlineLayoutObserver?.off('didLayout', this.readInlineLayout); } catch (_) { /* Detached. */ }
     this.inlineLayoutObserver = undefined;
   }
-  private composingReturn: boolean = false;
-  private allowLineBreak: boolean = false;
-  private returnKeyMode: string = '';
-  private modifierRevision: number = 0;
-  private returnDispatching: boolean = false;
-  private inputRevision: number = 0;
   private pageField: TextAreaController = new TextAreaController();
-  private draftEditorOwner: string = '';
-  private selectionStart: number = 0;
-  private selectionEnd: number = 0;
-  private parkedStart: number = 0;
-  private parkedEnd: number = 0;
-  private refocusInline: boolean = false;
-  @Local editorDismissed: boolean = false;
   private editorController: TextAreaController = new TextAreaController();
-  private dismissEditor(): void {
-    if (!this.fieldFocused) return;
-    this.editorDismissed = true;
-    this.editorController.stopEditing();
-    this.getUIContext().getFocusController().clearFocus();
-    this.fieldFocused = false;
-  }
-  @Local composerWidth: number = 360;
-  @Local composerFrameWidth: number = 0;
-  @Local composerFrameHeight: number = 0;
   @Local private queueSendNowTarget: string = '';
   @Local private relayDelivery: RelayDelivery = new RelayDelivery();
   @Local private starred: StarredStore = starredStore;
@@ -631,237 +545,49 @@ export struct Conversation {
   @Local chooserItems: ComposerChoice[] = [];
   @Local chooserHeights: number[] = [];
   private actionIntent: ComposerActionIntent | undefined;
-  @Local editorLeft: number = 0;
-  @Local editorTop: number = 0;
-  @Local editorWidth: number = 0;
-  @Local editorHeight: number = 0;
-  @Local contentTop: number = 0;
   private editorAnchorId: string = 'chat.editor.' + util.generateRandomUUID();
   @Local attachmentSheet: boolean = false;
   @Local contextKind: string = '';
   @Local attachmentInset: number = 0;
   private attachmentNodeId: string = 'chat.attachment.' + util.generateRandomUUID();
   private attachmentLayoutReady: boolean = false;
-  @Computed get restingSize(): ComposerSize { return restingComposerSize(this.environment.fontScale, this.environment.isCompactSlab); }
-  private composerActionSize(): number { return this.composerAvailable() ? this.restingSize.target : Tokens.touch; }
-  private inlineKeyboardAction(): boolean { return this.fieldFocused || this.environment.keyboardHeightPx > 0; }
-  private leftActionWidth(size: number): number { return this.orderedComposerTools.length ? 0 : size; }
-  private hasInlineDictation(): boolean {
-    return !this.orderedComposerTools.length && this.composerPinned('module/voice/dictation');
-  }
-  private hasInlineDraftExpand(): boolean {
-    return !this.orderedComposerTools.length && this.composerPinned('core/composer.expand') && this.offersDraftEditor();
-  }
-  private hasComposerAction(): boolean {
-    return this.sending || !!this.model.draft.trim() || this.attachments.attachments.length > 0 || !!this.model.sourceContext || this.primaryStop();
-  }
-  private trailingActionWidth(size: number): number {
-    const explicitlyExpanded = this.fieldFocused || this.modeMenuOpen || this.model.draft.length > 0 ||
-      this.attachments.attachments.length > 0 || !!this.model.sourceContext;
-    const micWidth = !this.hasInlineDictation() ||
-      (this.voiceHost?.talkMode && !explicitlyExpanded && this.composerAvailable()) ? 0 : size;
-    return micWidth + (this.hasComposerAction() ? Tokens.touch : 0);
-  }
-  private expandedComposer(): boolean {
-    if (this.fieldFocused || this.modeMenuOpen || (!this.editorDismissed && this.model.draft.length > 0) ||
-      this.attachments.attachments.length > 0 || !!this.model.sourceContext) return true;
-    const candidate = this.environment.keyboardHeightPx === 0 && this.composerAvailable() ? this.restingSize.target : Tokens.touch;
-    const leading = this.leftActionWidth(candidate);
-    const available = this.composerWidth - leading - this.trailingActionWidth(candidate) - (leading ? 2 : 1) * Tokens.gap;
-    return available < Tokens.minimumInput;
-  }
-  private restingComposer(): boolean {
-    return this.environment.keyboardHeightPx === 0 && !this.expandedComposer() && this.composerAvailable();
-  }
-  private readonly composerStroke: number = 0.7;
-  private restingStrokePx(): number {
-    return Math.max(1, Math.round(this.getUIContext().vp2px(this.composerStroke)));
-  }
-  private composerPadding(): Padding {
-    if (!this.restingComposer() && !this.expandedComposer()) return { left: 5, right: 5, top: 3, bottom: 3 };
-    // ArkUI lays out the border and padding separately. Round their combined
-    // 4vp / 2vp insets once so the stroke cannot cost either edge a device pixel.
-    const ui = this.getUIContext(), stroke = this.restingStrokePx();
-    const side = String(Math.max(0, Math.round(ui.vp2px(Tokens.fine)) - stroke)) + 'px';
-    const end = String(Math.max(0, Math.round(ui.vp2px(this.expandedComposer() ? Tokens.gap : 2)) - stroke)) + 'px';
-    return { left: side, right: side, top: this.expandedComposer() ? 0 : end, bottom: end };
-  }
-  @Computed get compactDraftSpace(): CompactDraftRoom | undefined {
-    const env = this.environment;
-    if (!env.isFullScreen || !env.windowWidthPx || !env.windowHeightPx || !env.safeBottomPx) return undefined;
-    const ui = this.getUIContext(), height = ui.px2vp(env.windowHeightPx);
-    return compactDraftRoom(ui.px2vp(env.windowWidthPx),height,this.availableWidth,ui.px2vp(env.safeTopPx),
-      Math.max(0,height-ui.px2vp(env.safeBottomPx)),ui.px2vp(env.keyboardHeightPx),env.isFullScreen,env.nativeHoverAvailable);
-  }
-  private stackedAgentDraft(): boolean {
-    return this.active && !!this.model.draft && !!this.model.decision && this.model.selected.kind === 'session' &&
-      this.model.pendingDecisions.length > 1 && !this.attachments.attachments.length && !this.model.sourceContext;
-  }
-  private preferredCardSpace(room: CompactDraftRoom): number {
-    return this.environment.keyboardHeightPx > 0 ? 44 : room.page / 2;
-  }
-  private sharedDraftLimit(room: CompactDraftRoom): number {
-    // One unit of list remains. The count has an 8vp gap below it. From the
-    // card viewport to the field are 12vp of group spacing and 16vp of text inset.
-    const fixed = 1 + this.agentCountHeight + Tokens.gap + Tokens.inset + Tokens.page + this.composerActionSize() + Tokens.page;
-    return Math.max(this.readingSize.height(1), room.visible - fixed - this.preferredCardSpace(room));
-  }
-  @Computed get floatsDraftHeader(): boolean {
-    if (!this.stackedAgentDraft() || !this.compactDraftSpace) return false;
-    return this.readingSize.height(Math.min(6,this.visibleDraftLines)) > this.sharedDraftLimit(this.compactDraftSpace);
-  }
+  @Computed get floatsDraftHeader(): boolean { return this.dock.floatsDraftHeader; }
   private announcedFloatingHeader: boolean = false;
   @Monitor('floatsDraftHeader') publishDraftHeader(): void {
     const next = this.floatsDraftHeader;
     if (next !== this.announcedFloatingHeader) { this.announcedFloatingHeader = next; this.onLongDraftHeader(next); }
   }
-  private controlsPadding(): Padding {
-    const resting = this.restingComposer(), side = resting || this.expandedComposer() ? Tokens.inset : Tokens.page;
-    const space = this.expandedComposer() || this.assistantDockVisible && resting ? this.compactDraftSpace : undefined;
-    const stack = space && this.stackedAgentDraft();
-    // The native Agent tray has two units of bottom padding when its keyboard is closed.
-    const top = stack ? Math.max(0, Tokens.fine - (this.environment.keyboardHeightPx > 0 ? 0 : 2) -
-      this.getUIContext().px2vp(this.restingStrokePx())) : Tokens.gap;
-    return { left: side, right: side, top: top, bottom: (resting || this.expandedComposer() ? Tokens.gap : Tokens.footer) + (space?.bottomLift ?? 0) };
-  }
-  private verticalActions(): boolean {
-    // The tools are icon buttons with vp touch targets. Only wrap when their actual slots cannot fit.
-    if (this.composerWidth < Tokens.composerNarrowActions) return true;
-    const middle = this.composerColumns() - this.leftColumns() - this.sendColumns();
-    return this.expandedComposer() && middle * this.composerWidth / this.composerColumns() < Tokens.page;
-  }
-  // The native grid keeps one editor mounted in both layouts. Pixel columns place each
-  // control at its measured target even when it is wider than one twelfth of a phone.
-  private composerColumns(): number { return Math.max(1, Math.round(this.getUIContext().vp2px(this.composerWidth))); }
-  private sendColumns(): number {
-    const size = this.composerActionSize();
-    const trailing = this.trailingActionWidth(size);
-    if (!this.expandedComposer() && trailing <= 0) return 0;
-    const width = this.expandedComposer() ? Tokens.fine + (this.hasInlineDictation() ? size : 0) + (this.hasComposerAction() ? Tokens.fine + size : 0) :
-      trailing + Tokens.gap;
-    return Math.ceil(width * this.composerColumns() / this.composerWidth);
-  }
-  private leftColumns(): number {
-    const size = this.composerActionSize(), leading = this.leftActionWidth(size);
-    const width = this.expandedComposer() ? Tokens.fine + leading + (this.inlineKeyboardAction() ? size + (leading ? Tokens.fine : 0) : 0) :
-      leading + (leading ? Tokens.gap : 0);
-    return Math.ceil(width * this.composerColumns() / this.composerWidth);
-  }
-  private primaryStop(): boolean {
-    return !this.model.draft.trim() && !this.attachments.attachments.length && this.composerAvailable() &&
-      !this.model.hasSendableContext() && this.model.canStop();
-  }
-  @Computed get stopActionVisible(): boolean { return this.active && this.primaryStop(); }
+  @Computed get stopActionVisible(): boolean { return this.active && this.dock.primaryStop(); }
   @Monitor('stopActionVisible')
   primaryStopChanged(): void { this.onPrimaryStop(this.stopActionVisible); }
-  private maxControlsHeight(): number {
-    // The shell already resizes this view to the top of the IME.
-    if (this.environment.keyboardHeightPx > 0) return this.availableHeight;
-    if (this.assistantDockVisible && this.model.selected.kind==='conversation') return this.availableHeight;
-    if (!this.model.decision) return this.availableHeight*0.8;
-    if (this.model.selected.kind === 'session') return this.availableHeight;
-    const half = this.availableHeight * Tokens.decisionFraction;
-    return this.model.decision.kind === 'question' ? Math.max(half, this.availableHeight - 72) : half;
-  }
-  @Local agentComposerHeight: number = 0;
-  @Local private assistantFooterHeight: number = 0;
-  @Local private assistantDockVisible: boolean = false;
-  private mainDockSpace():number {
-    const row=this.model.selected, env=this.environment, ui=this.getUIContext();
-    if (!this.model.mainId || row.kind!=='conversation' || row.id!==this.model.mainId ||
-      this.model.mainMachineId && row.machine!==this.model.mainMachineId ||
-      row.group && row.group!==this.model.profile.id || row.manager && row.manager!==this.model.profile.manager ||
-      !env.isFullScreen || env.nativeHoverAvailable || env.keyboardHeightPx>0) return -1;
-    const width=ui.px2vp(env.windowWidthPx), height=ui.px2vp(env.windowHeightPx);
-    if (!(width>0 && width<600 && height>=600 && height>width && this.availableHeight>0 && this.contentTop>0)) return -1;
-    const paneTop=(env.safeBottomPx>0 ? ui.px2vp(env.safeBottomPx) : height)-this.availableHeight;
-    const safeHeaderTop=Math.max(Tokens.compactStatusInset,ui.px2vp(env.safeTopPx)+Tokens.gap);
-    // AssistantTopBar reserves 70 points below the safe area. Ark navigation
-    // already took most of this space before offering the conversation its pane.
-    const header = Math.max(0,70-Math.max(0,paneTop-safeHeaderTop));
-    if (this.model.decision) {
-      const fallbackAction = this.showContextMenu && !this.composerAvailable() ? Tokens.touch + Tokens.gap : 0;
-      return this.availableHeight - header - Tokens.footer - fallbackAction;
-    }
-    if (this.assistantFooterHeight <= 0) return -1;
-    return this.availableHeight - header - Number(this.controlsPadding().bottom) - this.assistantFooterHeight - Tokens.gap;
-  }
-  @Local agentCountHeight: number = 0;
-  private agentCardsRoom(): number {
-    if (this.floatsDraftHeader && this.compactDraftSpace) return this.preferredCardSpace(this.compactDraftSpace);
-    const ui=this.getUIContext(), keyboard=this.environment.keyboardHeightPx>0;
-    let visibleBody=this.availableHeight, page=this.availableHeight;
-    const windowName=ui.getWindowName();
-    if (windowName) {
-      try {
-        const owner=window.findWindow(windowName), rect=owner.getWindowProperties().windowRect;
-        const height=ui.px2vp(rect.height), width=ui.px2vp(rect.width), origin=ui.px2vp(rect.top);
-        const topInset=Math.max(0,ui.px2vp(this.environment.safeTopPx));
-        const bottomInset=this.environment.safeBottomPx>0 ? Math.max(0,ui.px2vp(rect.top+rect.height-this.environment.safeBottomPx)) : 0;
-        const bottom=origin+height-Math.max(bottomInset,ui.px2vp(this.environment.keyboardHeightPx));
-        // The Ark navigation header is outside Conversation. Its visible body already starts below that header.
-        visibleBody=Math.max(0,Math.min(this.availableHeight,bottom-this.contentTop));
-        const compact=owner.getWindowStatus()===window.WindowStatusType.FULL_SCREEN && !this.environment.nativeHoverAvailable &&
-          width<600 && height>width && Math.abs(width-this.availableWidth)<2;
-        if (compact) {
-          // The compact phone chat's half-page budget includes its header and excludes its safe areas.
-          // Larger native cutouts and navigation indicators still take precedence.
-          page=height-Math.max(Tokens.compactStatusInset,topInset)-Math.max(34,bottomInset);
-        } else page=visibleBody;
-      } catch (_) { /* Before the window attaches, use the measured conversation pane. */ }
-    }
-    const composer=Math.max(this.agentComposerHeight,this.restingSize.target+Tokens.footer);
-    const cards=this.model.pendingDecisions, loneQuestion=cards.length<=1 && this.model.decision?.kind==='question';
-    const countRoom=cards.length>1 ? this.agentCountHeight+Tokens.gap : 0;
-    const remaining=visibleBody-composer-Tokens.gap-countRoom;
-    const floor=Tokens.gap+1, half=page/2;
-    const cap=keyboard ? remaining-floor : loneQuestion ? Math.max(half,remaining-72-floor) : half;
-    return Math.max(0,Math.min(remaining,Math.max(44,cap)));
-  }
-  private inlineEditorMaxHeight(): number {
-    if (!this.expandedComposer()) return this.composerActionSize();
-    if (this.floatsDraftHeader && this.compactDraftSpace) return this.sharedDraftLimit(this.compactDraftSpace);
-    const line = this.readingSize.advance;
-    const actions = this.composerActionSize() * (this.verticalActions() ? 2 : 1);
-    // Include the outer spacing and both borders before the first native measurement.
-    // After layout this also reserves the measured quote, attachment strip and Persona task dock.
-    // Session requests have a separate scroll viewport that yields room to the composer.
-    // Counting the cards in its own overhead makes an oversized editor shrink and grow on successive layouts.
-    const height = this.model.decision && this.model.selected.kind === 'session' ? this.agentComposerHeight : this.controlsHeight;
-    const chrome = Math.max(actions + Tokens.gap + Tokens.footer + 8, this.editorHeight > 0 ? height - this.editorHeight : 0);
-    const room = Math.max(this.readingSize.height(1), this.maxControlsHeight() - chrome - Tokens.page);
-    const lines = Math.max(1, Math.min(6, Math.floor(room / line)));
-    return this.readingSize.height(lines);
-  }
   private revealOverflowingActions(): void {
     // A long attachment error or a short split window can be taller than even a one-line editor.
-    if (this.active && this.fieldFocused && !this.draftEditorOpen && this.environment.keyboardHeightPx > 0 &&
-      this.controlsHeight > this.maxControlsHeight() + 1) this.controlsScroller.scrollEdge(Edge.Bottom);
+    if (this.active && this.dock.fieldFocused && !this.dock.draftEditorOpen && this.environment.keyboardHeightPx > 0 &&
+      this.dock.controlsHeight > this.dock.maxControlsHeight() + 1) this.controlsScroller.scrollEdge(Edge.Bottom);
   }
   private measureAttachment(): void {
     if (!this.attachmentLayoutReady) return;
-    const inset = nativeSheetInset(this.getUIContext(), this.attachmentNodeId, this.environment.safeBottomPx);
-    if (Math.abs(inset - this.attachmentInset) > 0.1) this.attachmentInset = inset;
+    try {
+      const inset = nativeSheetInset(this.getUIContext(), this.attachmentNodeId, this.environment.safeBottomPx);
+      if (Math.abs(inset - this.attachmentInset) > 0.1) this.attachmentInset = inset;
+    } catch (_) { /* Detached before layout. */ }
   }
   @Monitor('environment.safeBottomPx') safeBottomChanged(): void { this.measureAttachment(); this.measureQuestion(); this.measurePageSheet(); }
   private async selectContext(row: ResourceRow): Promise<void> {
     const generation = this.model.connectionGeneration(), scope = this.model.scope(), target = this.model.target();
-    if (this.sending || !this.attachmentSheet || !this.active) return;
-    this.sending = true;
+    if (this.dock.sending || !this.attachmentSheet || !this.active) return;
+    this.dock.sending = true;
     try {
       if (await this.model.addDraftContext(row, target, generation, scope) && this.active && this.model.owns(generation, scope) && this.model.target() === target) this.attachmentSheet = false;
-    } finally { this.sending = false; }
+    } finally { this.dock.sending = false; }
   }
   private chooserLayout(): ComposerPopupLayout {
-    const heights = this.chooser.session?.kind === 'actions' ? sessionActionsChooserHeights(this.chooserHeights, this.sessionReviewMenu, this.model, this.environment.fontScale) : (this.chooserHeights.length ? this.chooserHeights : [Tokens.input]), context = this.getUIContext();
-    const naturalHeight = context.px2vp(heights.reduce((sum: number, value: number) => sum + Math.round(context.vp2px(value)), 0) + Math.max(0, heights.length - 1) * Math.round(context.vp2px(Tokens.divider)));
-    return composerPopupLayout({ left: this.editorLeft, top: this.editorTop, width: this.editorWidth, height: this.editorHeight },
-      { width: this.getUIContext().px2vp(this.environment.windowWidthPx) || this.availableWidth,
-        top: this.getUIContext().px2vp(this.environment.safeTopPx), bottom: this.contentTop + this.availableHeight },
-      Math.max(...heights), naturalHeight, this.environment.fontScale,
-      { ordinaryWidth: Tokens.popupWidth, maximumWidth: Tokens.readingMax, margin: Tokens.page });
+    const heights = this.chooser.session?.kind === 'actions' ?
+      sessionActionsChooserHeights(this.chooserHeights, this.sessionReviewMenu, this.model, this.environment.fontScale) :
+      (this.chooserHeights.length ? this.chooserHeights : [Tokens.input]);
+    return this.dock.chooserLayout(heights);
   }
-  private preserveInput(event: ClickEvent): boolean { return this.fieldFocused && event.source === SourceType.TouchScreen; }
+  private preserveInput(event: ClickEvent): boolean { return this.dock.fieldFocused && event.source === SourceType.TouchScreen; }
   @Computed get shellPlacements(): ShellPlacements {
     return new ShellPlacements(this.model.publicPlacementRead, this.placementFormFactor);
   }
@@ -882,7 +608,7 @@ export struct Conversation {
   private composerModelAvailable(): boolean {
     if (this.model.decision) return false;
     if (this.isAssistantConversationRow()) return pickerAvailable(true, this.model.features);
-    const identity = this.sessionIdentity;
+    const identity = this.dock.sessionIdentity;
     return this.model.selected.kind === 'session' && !!(identity.model || identity.effort || identity.speed ||
       this.model.features.includes('engine_switch') || this.model.features.includes('launcher_switch'));
   }
@@ -890,7 +616,7 @@ export struct Conversation {
     this.chooserItems = session.kind === 'attachments' ?
       composerAttachmentChoices(session, surface, this.composerPlacements,
         this.composerMore('core/composer.model') && this.composerModelAvailable(),
-        this.composerMore('core/composer.expand') && this.offersDraftEditor(), this.canShowDictation()) :
+        this.composerMore('core/composer.expand') && this.dock.offersDraftEditor(), this.canShowDictation()) :
       this.actionItems.map((item: SheetInfo, index: number) => new ComposerChoice(session, String(index), item.title, undefined, item.action));
     if (session.kind === 'attachments' && surface === 'tools' && this.showContextMenu) {
       this.chooserItems = this.chooserItems.concat([new ComposerChoice(session, 'actions', tr('more'), Symbols.apps)]);
@@ -902,20 +628,16 @@ export struct Conversation {
     this.openComposerChooser(this.preserveInput(event), surface);
   }
   private openComposerChooser(preserveInput: boolean, surface: ComposerAttachmentSurface): void {
-    if (!this.composerAvailable() || this.sending || this.attachments.busy || this.model.draftLoading) return;
+    if (!this.composerAvailable() || this.dock.sending || this.attachments.busy || this.model.draftLoading) return;
     this.actionIntent = undefined;
     this.attachmentContinuation = undefined;
     this.contextKind = ''; this.attachmentSheet = false;
     const session = this.chooser.open(this.model, this.active, 'attachments', 0, preserveInput);
     if (session) this.assignChooser(session, surface);
   }
-  private composerOwnerKey(): string { return JSON.stringify([this.model.scope(), this.model.connectionGeneration(), this.model.target()]); }
-  private composerAvailable(): boolean {
-    return this.active && !this.viewingHistory && (!this.model.decision || this.model.selected.kind === 'session' && !this.model.decisionBlocksMessage()) && this.model.canCompose();
-  }
   private requestComposerActions(preserveInput: boolean): void {
     if (!this.composerAvailable() || !this.showContextMenu || this.nativeChooser('actions')) return;
-    this.actionIntent = new ComposerActionIntent(this.composerOwnerKey(), preserveInput, this.actionsRequest);
+    this.actionIntent = new ComposerActionIntent(this.dock.composerOwnerKey(), preserveInput, this.actionsRequest);
     this.onShowActions();
   }
   private openFallbackActions(): void { if (!this.active || !this.showContextMenu || this.composerAvailable()) return; this.actionIntent = undefined; this.chooser.retire(); this.onShowActions(); }
@@ -927,20 +649,20 @@ export struct Conversation {
       this.attachmentContinuation = undefined;
       this.attachmentSheet = false; this.contextKind = '';
       if (previous?.kind === 'actions') this.onHideActions(previous.request);
-      if (intent && intent.owner === this.composerOwnerKey() && this.actionsVisible) this.onHideActions(this.actionsRequest);
+      if (intent && intent.owner === this.dock.composerOwnerKey() && this.actionsVisible) this.onHideActions(this.actionsRequest);
       return;
     }
     if (!this.showContextMenu) {
       const previous = this.chooser.session, intent = this.actionIntent; this.actionIntent = undefined;
       if (previous?.kind === 'actions') { this.chooser.retire(); this.onHideActions(previous.request); }
-      if (intent && intent.owner === this.composerOwnerKey() && this.actionsVisible) this.onHideActions(this.actionsRequest);
+      if (intent && intent.owner === this.dock.composerOwnerKey() && this.actionsVisible) this.onHideActions(this.actionsRequest);
     }
     this.chooser.sync(this.model, true);
     const current = this.chooser.session;
     if (current?.kind === 'actions' && (!this.actionsVisible || current.request !== this.actionsRequest)) this.closeChooser(current);
     const intent = this.actionIntent;
     if (!intent) return;
-    if (!this.actionsVisible || intent.owner !== this.composerOwnerKey()) { this.actionIntent = undefined; return; }
+    if (!this.actionsVisible || intent.owner !== this.dock.composerOwnerKey()) { this.actionIntent = undefined; return; }
     if (intent.request < 0) { if (intent.previous === this.actionsRequest) return; intent.request = this.actionsRequest; }
     if (intent.request !== this.actionsRequest) { this.actionIntent = undefined; return; }
     if (this.chooser.shown && this.chooser.session) { this.closeChooser(this.chooser.session); }
@@ -957,7 +679,7 @@ export struct Conversation {
     const continuation = this.attachmentContinuation;
     if (continuation?.session === session) {
       this.attachmentContinuation = undefined;
-      if (finished && continuation.owner === this.composerOwnerKey() && this.composerMore('core/composer.open-attachments')) {
+      if (finished && continuation.owner === this.dock.composerOwnerKey() && this.composerMore('core/composer.open-attachments')) {
         this.openComposerChooser(session.preserveInput, 'attachment-submenu');
       }
     }
@@ -970,19 +692,19 @@ export struct Conversation {
     if (session.owner !== this.model || !this.chooser.current(session) || session.kind === 'actions' && (!this.actionsVisible || session.request !== this.actionsRequest)) return;
     if (session.kind === 'actions') { this.closeChooser(session); choice.action?.(); return; }
     if (!this.itemEnabled(choice)) return;
-    if (choice.key === 'open-attachments') this.attachmentContinuation = { session, owner: this.composerOwnerKey() };
+    if (choice.key === 'open-attachments') this.attachmentContinuation = { session, owner: this.dock.composerOwnerKey() };
     this.closeChooser(session);
     if (choice.key === 'actions') this.requestComposerActions(session.preserveInput);
     else if (choice.key === 'ask_side') { this.askSideOpen = true; }
     else if (choice.key === 'photos') this.attachments.choosePhotos();
     else if (choice.key === 'files') this.attachments.chooseFiles();
     else if (choice.key === 'demo_annotate') { this.openDemoAnnotateEditor(); }
-    else if (choice.key === 'mention') { this.triggerMentionInput(separateReferenceChoices(this.composerPlacements) ? ['roles', 'directions', 'workspaces'] : undefined); }
-    else if (choice.key === 'core/composer.reference-file') this.triggerMentionInput(['files']);
-    else if (choice.key === 'core/composer.reference-session') this.triggerMentionInput(['sessions']);
+    else if (choice.key === 'mention') { this.dock.triggerMentionInput(separateReferenceChoices(this.composerPlacements) ? ['roles', 'directions', 'workspaces'] : undefined); }
+    else if (choice.key === 'core/composer.reference-file') this.dock.triggerMentionInput(['files']);
+    else if (choice.key === 'core/composer.reference-session') this.dock.triggerMentionInput(['sessions']);
     else if (choice.key === 'core/composer.model') this.modeMenuRequest++;
     else if (choice.key === 'module/voice/dictation') this.dictationRequest++;
-    else if (choice.key === 'core/composer.expand') this.expandDraftEditor();
+    else if (choice.key === 'core/composer.expand') this.dock.expandDraftEditor();
     else if (choice.key === 'open-attachments') return;
     else if (choice.key === 'ocr') { void this.runComposerOcr(); }
     else if (choice.key === 'doc_scan') { this.openDocScanner(); }
@@ -1042,12 +764,6 @@ export struct Conversation {
       .onAreaChange(() => this.measureAttachment())
   }
 
-  @Local foldContainerHeight: number = 0;
-  private ordinarySplitRatio(): number {
-    const firstMeasure = this.model.decision && this.measuredDecision !== this.model.decision.id;
-    const secondary = firstMeasure ? this.maxControlsHeight() : Math.max(1, Math.min(this.controlsHeight, this.maxControlsHeight()));
-    return Math.max(1, (this.foldContainerHeight || this.availableHeight) - secondary) / secondary;
-  }
   @Monitor('model.messages', 'model.transcriptHistoryReady', 'model.tailBranches') messagesChanged(): void {
     this.syncRevision(); this.refreshFeed();
     if (this.reading.userScrolling && !this.atEnd && this.active && this.model.selected.kind === 'session' &&
@@ -1140,17 +856,8 @@ export struct Conversation {
   }
   private shownSideSession(): string { const s = this.activeSideRow; return s && (this.sideSheetOpen || this.usesSideSplitPane) ? (s.session || s.id) : ''; }
   @Computed get usesSideSplitPane(): boolean {
-    return (!!this.activeSideRow || !!this.activeSideTabId) && shouldUseSideSplitPane(this.environment.foldPosture, this.availableWidth || this.environment.windowWidthVp);
+    return (!!this.activeSideRow || !!this.activeSideTabId) && shouldUseSideSplitPane(this.environment.foldPosture, this.dock.availableWidth || this.environment.windowWidthVp);
   }
-  private slashContext(): SlashContext {
-    const sel = this.model.selected, data: Record<string, Object> = sel.kind === 'session' ? sel.data() : {};
-    const machine = this.model.machines.find((m: ResourceRow) => m.id === sel.machine), md: Record<string, Object> = machine ? machine.data() : {};
-    return { assistant: this.isAssistantConversationRow(), assistantPicker: pickerAvailable(true, this.model.features),
-      session: sel.kind === 'session', features: this.model.features, canAskSide: this.model.canAskOnTheSide(sel),
-      permissions: sessionModeAvailable(sel, 'permission_mode'), data, state: sel.state || Wire.text(data, 'status'),
-      machineOnline: Wire.bool(md, 'online'), machineClear: Wire.text(md, 'session_clear') };
-  }
-  private matchingSlashCommands(): SlashCommandChoice[] { return slashMatches(this.slashContext(), this.model.draft); }
   private executeSlashCommand(cmd: SlashCommandChoice): void {
     this.model.updateDraft(cmd.action === 'insert' ? cmd.text : '');
     if (cmd.action === 'insert') return;
@@ -1163,7 +870,7 @@ export struct Conversation {
     }
     if (this.model.selected.kind !== 'session') return;
     this.modeMenuRequest++;
-    this.requestFocusSafely('chat.composer.mode');
+    this.dock.requestFocusSafely('chat.composer.mode');
   }
   /** `/clear` forgets the Agent's earlier context, so it asks first (web cmd_clear_confirm). */
   private confirmClearSession(): void {
@@ -1180,7 +887,7 @@ export struct Conversation {
       model: this.model,
       usesSideSplitPane: this.usesSideSplitPane,
       isAssistantConversationRow: (): boolean => this.isAssistantConversationRow(),
-      slashContext: (): SlashContext => this.slashContext(),
+      slashContext: (): SlashContext => this.dock.slashContext(),
       executeSlashCommand: (local: SlashCommandChoice): void => this.executeSlashCommand(local),
       setActiveSide: (created: ResourceRow, tabId: string): void => {
         this.activeSideRow = created;
@@ -1194,12 +901,12 @@ export struct Conversation {
       },
       openSessionModeMenu: (): void => {
         this.modeMenuRequest++;
-        this.requestFocusSafely('chat.composer.mode');
+        this.dock.requestFocusSafely('chat.composer.mode');
       }
     }, draftText);
   }
   @Monitor('feed.items', 'feed.plans', 'feed.hasLoaded', 'feed.feedUnavailable', 'feed.views', 'feed.viewBlocks', 'feed.todos') feedChanged(): void { this.syncTimeline(); this.reading.timelinePositionChanged(); }
-  @Monitor('active', 'model.selected', 'model.connected') feedContextChanged(): void {
+  @Monitor('active', 'model', 'model.profile', 'model.selected', 'model.connected') feedContextChanged(): void {
     this.turnReviewOpen = false;
     this.turnReviewChanges = undefined;
     this.turnReviewTargetPath = '';
@@ -1233,7 +940,7 @@ export struct Conversation {
       this.assistantModelSheetOpen = false;
       if (this.reading.resumeHistory) this.reading.releaseHistoryRendering();
     }
-    this.syncFeed(); this.syncAttachments(); this.syncRevision();
+    this.syncFeed(); this.dock.syncAttachments(); this.syncRevision();
   }
   @Monitor('active', 'model.selected', 'model.connected') harmonyShareContextChanged(): void {
     this.syncHarmonyShare();
@@ -1243,7 +950,7 @@ export struct Conversation {
       this.docScannerSheet = false;
     }
   }
-  @Monitor('model.decision') decisionChanged(): void { this.measuredDecision = ''; this.refreshFeed(); this.reading.scheduleReading(); }
+  @Monitor('model.decision') decisionChanged(): void { this.dock.measuredDecision = ''; this.refreshFeed(); this.reading.scheduleReading(); }
   @Monitor('active', 'model.selected', 'model.profile', 'model.connected', 'model.personaQuestions')
   questionsContextChanged(): void {
     if (this.reanswerOpen && (!this.active || !this.reanswerTarget?.matches(this.model))) this.reanswerOpen = false;
@@ -1267,241 +974,20 @@ export struct Conversation {
     if (!this.active || !this.feedKey || this.feedTimer !== -1) return;
     this.feedTimer = setTimeout(() => { this.feedTimer = -1; if (this.active && this.feedKey) this.feed.refresh(); }, 200);
   }
-  private syncAttachments(): void {
-    if (!this.active) this.attachmentSheet = false;
-    if (!this.active && this.attachments.picking && !this.model.demo && this.model.isChat() && this.attachmentKey === this.model.target()) return;
-    if (!this.active || !this.model.isChat()) {
-      this.retireAnnotation();
-      this.attachmentKey = '';
-      this.attachments.close();
-      return;
-    }
-    // System pickers may pause the ability and reconnect its transport; the local draft keeps its owner.
-    const key = this.model.target(); if (key === this.attachmentKey) return;
-    this.retireAnnotation();
-    const host = this.getUIContext().getHostContext(); if (!host) return;
-    this.attachmentKey = key;
-    if (this.model.demo) {
-      this.attachments.openDemo(this.model, host as common.UIAbilityContext, this.model.selected);
-      return;
-    }
-    const row = this.model.selected; this.attachments.busy = true;
-    this.model.restoreLocalDelivery().then(async (): Promise<void> => {
-      if (!this.active || this.attachmentKey !== key || this.model.target() !== key) return;
-      await this.attachments.open(this.model, host as common.UIAbilityContext, row);
-    }).catch(() => { if (this.attachmentKey === key) { this.attachments.errorKey = 'chat_attachment_storage_unavailable'; this.attachments.busy = true; } });
-  }
-  private primaryActionKey(): string {
-    if (this.primaryStop()) return 'stop';
-    if (this.model.stopPending() || this.sending || this.model.operationState === 'pending') return 'pending';
-    return this.model.operationState === 'unknown' ? 'result_unknown' : 'send';
-  }
-  @Computed get readingSize(): ComposerReadingSize { return composerReadingSize(this.environment.fontScale); }
-  @Computed get draftTracking(): number {
-    const ui = this.getUIContext(), size = this.readingSize;
-    const nativeWidth = ui.px2vp(ui.getMeasureUtils().measureText({ textContent: composerTypeSample, fontSize: String(size.points) + 'vp' }));
-    return Math.min(0, (size.sampleWidth - nativeWidth) / composerTypeSample.length);
-  }
-  private nativeDraftLines(width: number): number {
-    const ui = this.getUIContext(), text = this.model.draft;
-    if (!text) return 1;
-    let offset = -1;
-    for (let breaks = 0; breaks < 6; breaks++) {
-      offset = text.indexOf('\n', offset + 1);
-      if (offset < 0) break;
-      if (breaks === 5) return 7;
-    }
-    const value = text.endsWith('\n') ? text + ' ' : text;
-    const metrics = ui.getMeasureUtils().measureTextSize({ textContent: value, constraintWidth: String(Math.max(1, width)) + 'vp',
-      fontSize: String(this.readingSize.points) + 'vp', lineHeight: String(this.readingSize.advance) + 'vp',
-      letterSpacing: String(this.draftTracking) + 'vp', maxLines: 7, wordBreak: WordBreak.BREAK_WORD });
-    return Math.max(1, Math.min(7, Math.round(ui.px2vp(Number(metrics.height)) / this.readingSize.advance)));
-  }
-  @Computed get unreservedDraftLines(): number { return this.fieldFocused || this.draftEditorOpen ? this.inlineDraftLines : this.nativeDraftLines(this.composerWidth - 2 * Tokens.inset); }
-  private offersDraftEditor(): boolean {
-    if (this.fieldFocused || this.draftEditorOpen) return true;
-    const text = this.model.draft;
-    return !!text && (text.includes('\n') || this.unreservedDraftLines >= 6);
-  }
-  @Computed get visibleDraftLines(): number {
-    // The focused editor already lays out committed text and IME previews at the reserved width.
-    if (this.fieldFocused || this.draftEditorOpen) return this.inlineDraftLines;
-    if (!this.hasInlineDraftExpand()) return this.unreservedDraftLines;
-    return this.nativeDraftLines(this.composerWidth - 2 * Tokens.inset - this.restingSize.target);
-  }
-  private expandedFieldHeight(): number {
-    return Math.min(this.inlineEditorMaxHeight(), this.readingSize.height(this.visibleDraftLines));
-  }
-  private draftEditorCurrent(): boolean {
-    return !!this.draftEditorOwner && this.sendCurrent() && this.composerAvailable() &&
-      this.draftEditorOwner === this.composerOwnerKey();
-  }
-  private rememberSelection(start: number, end: number): void {
-    if (start >= 0 && end >= start) { this.selectionStart = start; this.selectionEnd = end; }
-  }
-  private parkSelection(): void { this.parkedStart = this.selectionStart; this.parkedEnd = this.selectionEnd; }
-  private restoreSelection(field: TextAreaController): void {
-    const length = this.model.draft.length;
-    field.setTextSelection(Math.min(this.parkedStart, length), Math.min(this.parkedEnd, length));
-  }
-  private finishPageInput(): void { this.parkSelection(); this.pageField.stopEditing(); }
-  private expandDraftEditor(): void {
-    if (!this.sendCurrent() || !this.composerAvailable() || this.sending || this.model.draftLoading) return;
-    this.draftEditorOwner = this.composerOwnerKey();
-    this.refocusInline = this.fieldFocused;
-    this.parkSelection();
-    this.inlineField.stopEditing();
-    this.draftEditorOpen = true;
-  }
-  private clearFocusTimer(): void {
-    if (this.focusTimer !== -1) {
-      clearTimeout(this.focusTimer);
-      this.focusTimer = -1;
-    }
-  }
-  private requestFocusSafely(id: string, delayMs: number = 0): void {
-    this.clearFocusTimer();
-    if (delayMs > 0) {
-      this.focusTimer = setTimeout(() => {
-        this.focusTimer = -1;
-        if (!this.mounted || !this.active || !this.admission()) return;
-        try { this.getUIContext().getFocusController().requestFocus(id); } catch (_) {}
-      }, delayMs);
-      return;
-    }
-    try { this.getUIContext().getFocusController().requestFocus(id); } catch (_) {}
-  }
-  private focusDraftPage(): void {
-    const owner = this.draftEditorOwner;
-    this.getUIContext().postFrameCallback(new ConversationFrame(() => {
-      if (this.draftEditorOpen && this.draftEditorOwner === owner && this.draftEditorCurrent()) {
-        this.requestFocusSafely('chat.editor.input');
-        this.restoreSelection(this.pageField);
-      }
-    }));
-  }
-  private draftPageGone(): void {
-    const owner = this.draftEditorOwner;
-    const focus = this.refocusInline && this.draftEditorCurrent();
-    this.draftEditorFocused = false; this.refocusInline = false; this.draftEditorOwner = '';
-    if (focus) this.getUIContext().postFrameCallback(new ConversationFrame(() => {
-      if (!this.draftEditorOpen && this.sendCurrent() && this.composerAvailable() && owner === this.composerOwnerKey()) {
-        this.requestFocusSafely('chat.input');
-        this.restoreSelection(this.inlineField);
-      }
-    }));
-  }
   @Monitor('active', 'model.selected', 'model.profile', 'model.connected', 'model.decision')
-  draftEditorContextChanged(): void {
-    if (this.draftEditorOpen && !this.draftEditorCurrent()) { this.refocusInline = false; this.draftEditorOpen = false; }
-  }
-  private canOfflineStageTextDraft(): boolean {
-    return !this.model.connected && !this.model.demo && this.model.isChat() && this.model.canCompose() &&
-      !this.model.decisionBlocksMessage() && !this.attachments.busy && !this.model.draftLoading &&
-      !this.attachments.attachments.length && !this.model.sourceContext && this.model.draft.trim().length > 0 &&
-      this.model.operationState !== 'pending' && this.model.operationState !== 'unknown';
-  }
-  private primaryEnabled(): boolean {
-    const preparing = typeof this.attachments.hasPreparing === 'function' && this.attachments.hasPreparing();
-    const onlineReady = this.model.canSend() && !this.model.stopPending() && !this.sending &&
-      !this.attachments.busy && !preparing && !this.model.draftLoading &&
-      (this.model.draft.trim().length > 0 || this.attachments.attachments.length > 0 || this.model.hasSendableContext()) &&
-      this.model.operationState !== 'pending' && this.model.operationState !== 'unknown';
-    const offlineOptInReady = this.model.offlineQueueOptIn && !this.sending && this.canOfflineStageTextDraft();
-    return this.sendCurrent() && (this.primaryStop() || onlineReady || offlineOptInReady);
-  }
-  private sendCurrent(): boolean { return this.mounted && this.active && this.admission(); }
-  private sendAnchor(): () => void {
-    // Preparing attachments or staging the outbox can outlive the current viewport.
-    const owner = this.model, epoch = this.reading.readingEpoch, motion = this.reading.sendAnchorMotion;
-    return (): void => {
-      if (this.sendCurrent() && this.model === owner && epoch === this.reading.readingEpoch && motion === this.reading.sendAnchorMotion) {
-        this.reading.jumpToLatest();
-      }
-    };
-  }
-  private async sendDraft(): Promise<void> {
-    if (typeof this.attachments.hasPreparing === 'function' && this.attachments.hasPreparing()) {
-      toastCenter.info(tr('chat_preparing_images'));
-      return;
-    }
-    if (!this.sendCurrent() || this.sending || this.attachments.busy) return;
-    if (!this.model.connected && this.model.offlineQueueOptIn && this.canOfflineStageTextDraft()) {
-      const anchor = this.sendAnchor(), target = this.model.target(), scope = this.model.scope();
-      if (await this.model.queueOfflineMessage(this.model.draft, false) && this.model.scope() === scope && this.model.target() === target) anchor();
-      return;
-    }
-    if (!this.model.canSend()) return;
-    if (!this.attachments.attachments.length && !this.model.sourceContext && this.tryHandleSlashSubmit(this.model.draft)) {
-      return;
-    }
-    const anchor = this.sendAnchor();
-    const owner = this.model, generation = owner.connectionGeneration(), scope = owner.scope(), target = owner.target(), draft = owner.draft, context = owner.sourceContext;
-    const current = (): boolean => this.sendCurrent() && this.model === owner && owner.owns(generation, scope) && owner.target() === target;
-    if (!this.attachments.attachments.length) {
-      const sent = await owner.send(current, undefined, anchor);
-      if (sent && owner.demo && current() && typeof owner.refresh === 'function') void owner.refresh();
-      return;
-    }
-    if (owner.demo) {
-      const names = this.attachments.attachments.map((item: ChatAttachment) => item.name).join(', ');
-      const messageText = draft.trim() ? owner.prepareMessageText(draft, 'chat_context_image_note') : '[' + tr('annotate') + ': ' + names + ']';
-      const sent = await owner.send(current, messageText, anchor);
-      if (sent && current()) {
-        this.attachments.clearDemo();
-        owner.sourceContext = '';
-        owner.updateDraft('');
-        if (typeof owner.refresh === 'function') void owner.refresh();
-      }
-      return;
-    }
-    this.sending = true;
-    try {
-      const hasImage=this.attachments.attachments.some((item:ChatAttachment)=>item.kind==='image');
-      const attachmentNote=hasImage ? 'chat_context_image_note' : 'chat_context_files_note';
-      const prepared = await this.attachments.prepareSend(owner.prepareMessageText(draft,attachmentNote), current);
-      const sent = await owner.sendPrepared(prepared, draft, context, current, anchor);
-      if (sent && current() && prepared.overflowNoticeKey) {
-        this.getUIContext().getPromptAction().showToast({ message: tr(prepared.overflowNoticeKey) });
-      }
-    } catch (error) { if (current()) this.attachments.errorKey = error instanceof Error && error.message.startsWith('chat_attachment_') ? error.message : 'chat_attachment_send_failed'; }
-    finally { this.sending = false; }
-  }
-  private async preview(item: ChatAttachment): Promise<void> {
-    if (this.model.demo && item.kind === 'image') {
-      this.editAttachmentImage(item.id);
-      return;
-    }
-    const host = this.getUIContext().getHostContext(), key = this.attachmentKey; if (!host) return;
-    try { await previewAttachment(host as common.UIAbilityContext, item.localPath, item.name, item.mime); }
-    catch (_) { if (key === this.attachmentKey) this.attachments.errorKey = 'preview_unavailable'; }
-  }
+  draftEditorContextChanged(): void { this.dock.draftEditorContextChanged(); }
+  private expandedComposer(): boolean { return this.dock.expandedComposer(); }
+  private composerAvailable(): boolean { return this.dock.composerAvailable(); }
+  private sendCurrent(): boolean { return this.dock.sendCurrent(); }
   private syncRevision(): void {
     this.starred.configure(this.model);
-    this.mentionMenu.syncOwner(this.model, this.active && this.composerAvailable() && !this.draftEditorOpen);
-    if (!this.active || !this.model.connected || !this.model.isChat()) {
-      if (this.revisionContextKey) this.invalidateRevisionMenuContext();
-      this.revisionContextKey = '';
-      this.revisions.hide(); this.revisionKey = ''; return;
-    }
-    const key = JSON.stringify([this.model.connectionGeneration(), this.model.scope(), this.model.target()]);
-    if (key !== this.revisionContextKey) {
-      this.revisionContextKey = key;
-      this.invalidateRevisionMenuContext();
-    }
-    if (key !== this.revisionKey) {
-      this.revisionKey = key; this.revisionResult = ''; this.revisionCacheError = '';
-      this.revisions.open(this.model, this.model.selected, this.model.transcriptItems(), true, this.model.transcriptHistory(), this.model.tailBranches);
-      this.revisionVersion = this.model.transcriptVersion;
-    } else if (this.revisionVersion !== this.model.transcriptVersion) {
-      this.revisions.updateItems(this.model.transcriptItems(), this.model.transcriptHistory(), this.model.tailBranches);
-      this.revisionVersion = this.model.transcriptVersion;
-    }
+    this.dock.mentionMenu.syncOwner(this.model, this.active && this.composerAvailable() && !this.dock.draftEditorOpen);
+    this.messages.syncRevision();
   }
   @Monitor('model.collaborationRolesEnabled', 'model.collaborationRoleCatalog', 'model.collaborationRoleLoading', 'model.viewerRole',
     'model.sidebarConfig', 'model.conversations', 'model.sessions', 'model.directorySessions')
   collaborationMentionsChanged(): void {
-    this.mentionMenu.syncRoleCandidates();
+    this.dock.mentionMenu.syncRoleCandidates();
   }
   private canStarMessage(message: ChatMessage): boolean { return this.messages.canStarMessage(message); }
   private messageEligibility(message: ChatMessage): RewindEligibility { return this.messages.messageEligibility(message); }
@@ -1523,12 +1009,12 @@ export struct Conversation {
       return;
     }
     Haptics.tap();
-    this.revisionResult = '';
-    this.revisionCacheError = '';
+    this.messages.revisionResult = '';
+    this.messages.revisionCacheError = '';
     if (this.revisions.beginEdit(message.itemId, message.text)) {
       this.getUIContext().postFrameCallback(new ConversationFrame(() => {
         if (this.active && this.revisions.editState === 'editing') {
-          this.requestFocusSafely('chat.inline_edit.input');
+          this.dock.requestFocusSafely('chat.inline_edit.input');
         }
       }));
     }
@@ -1542,72 +1028,28 @@ export struct Conversation {
       (): boolean => this.active && this.admission(),
       (): void => {
         this.getUIContext().postFrameCallback(new ConversationFrame(() => {
-          if (this.active && this.admission()) this.requestFocusSafely('chat.input');
+          if (this.active && this.admission()) this.dock.requestFocusSafely('chat.input');
         }));
       },
-      (): void => { this.revisionCacheError = 'cache_unavailable'; }
+      (): void => { this.messages.revisionCacheError = 'cache_unavailable'; }
     );
   }
-  private async submitInPlaceEdit(): Promise<void> {
-    const owner = this.model, generation = owner.connectionGeneration(), scope = owner.scope(), target = owner.target();
-    const ok = await this.revisions.submitEdit();
-    if (ok && this.active && this.model === owner && owner.owns(generation, scope) && owner.target() === target) {
-      Haptics.success();
-      owner.loadChat(owner.selected).catch(() => {});
-    }
-  }
-  private async retryInPlaceEditSend(): Promise<void> {
-    const owner = this.model, generation = owner.connectionGeneration(), scope = owner.scope(), target = owner.target();
-    const ok = await this.revisions.retryEditSend();
-    if (ok && this.active && this.model === owner && owner.owns(generation, scope) && owner.target() === target) {
-      Haptics.success();
-      owner.loadChat(owner.selected).catch(() => {});
-    }
-  }
-  private invalidateRevisionMenuContext(): void { this.revisionVisibilityRevision++; this.revisionMenuLease = undefined; }
-  private captureRevisionMenuLease(message: ChatMessage): void {
-    this.revisionMenuLease = undefined;
-    const id = message.itemId, target = this.model.target(), generation = this.model.connectionGeneration(), scope = this.model.scope();
-    if (!id || message.ownerTarget !== target || !this.active || !this.model.connected || !this.model.isChat() ||
-      !this.model.owns(generation, scope) || !this.revisions.isCurrent()) return;
-    const fingerprint = this.revisions.fingerprint(id);
-    if (!fingerprint || (!this.revisions.canFork(id) && !this.revisions.canRewind(id))) return;
-    this.revisionMenuLease = new ConversationRevisionLease(this.model, generation, scope, target, this.revisionVisibilityRevision,
-      id, fingerprint, message.ownerTarget);
-  }
-  private revisionOwnerCurrent(lease: ConversationRevisionLease, message: ChatMessage): boolean {
-    const generation = this.model.connectionGeneration(), scope = this.model.scope(), target = this.model.target();
-    const currentSession = this.revisions.isCurrent() && this.model.owns(lease.generation, lease.scope);
-    return lease.owns(this.model, this.active, this.model.connected, this.model.demo, generation, scope, target,
-      this.revisionVisibilityRevision, message.itemId, message.ownerTarget, currentSession);
-  }
-  private revisionLeaseCurrent(lease: ConversationRevisionLease, message: ChatMessage): boolean {
-    const generation = this.model.connectionGeneration(), scope = this.model.scope(), target = this.model.target();
-    const currentSession = this.revisions.isCurrent() && this.model.owns(lease.generation, lease.scope);
-    return lease.matches(this.model, this.active, this.model.connected, this.model.demo, generation, scope, target,
-      this.revisionVisibilityRevision, message.itemId, this.revisions.fingerprint(lease.itemId), message.ownerTarget, currentSession);
-  }
-  private takeRevisionMenuLease(message: ChatMessage): ConversationRevisionLease | undefined {
-    const lease = this.revisionMenuLease;
-    this.revisionMenuLease = undefined;
-    return lease && this.revisionLeaseCurrent(lease, message) ? lease : undefined;
-  }
   private openForkConfirmation(message: ChatMessage): void {
-    const lease = this.takeRevisionMenuLease(message);
+    const lease = this.messages.takeRevisionMenuLease(message);
     if (lease) this.confirmFork(message, lease);
   }
   private openRewindConfirmation(message: ChatMessage, restore: SessionRevisionRestore): void {
-    const lease = this.takeRevisionMenuLease(message);
+    const lease = this.messages.takeRevisionMenuLease(message);
     if (lease) this.confirmRewind(message, restore, lease);
   }
   private confirmFork(message: ChatMessage, lease: ConversationRevisionLease): void {
     const id = lease.itemId, fingerprint = lease.fingerprint;
-    if (!this.revisionLeaseCurrent(lease, message) || !this.revisions.canFork(id)) return;
+    if (!this.messages.revisionLeaseCurrent(lease, message) || !this.revisions.canFork(id)) return;
     this.getUIContext().showAlertDialog({ title: tr('branch_chat'), message: this.model.selected.title + '\n' + this.model.machineName(this.model.selected.machine),
       primaryButton: { value: tr('cancel'), action: () => {} }, secondaryButton: { value: tr('branch_chat'), action: () => {
-        if (!this.revisionLeaseCurrent(lease, message) || !this.revisions.canFork(id)) return;
+        if (!this.messages.revisionLeaseCurrent(lease, message) || !this.revisions.canFork(id)) return;
         this.revisions.fork(id, fingerprint).then((row: ResourceRow | undefined) => {
-          if (row && this.revisionOwnerCurrent(lease, message)) this.onOpenResource(row);
+          if (row && this.messages.revisionOwnerCurrent(lease, message)) this.onOpenResource(row);
         });
       } } });
   }
@@ -1617,39 +1059,30 @@ export struct Conversation {
       model: this.model,
       revisions: this.revisions,
       isAssistantConversationRow: (): boolean => this.isAssistantConversationRow(),
-      revisionLeaseCurrent: (l: ConversationRevisionLease, m: ChatMessage): boolean => this.revisionLeaseCurrent(l, m),
-      clearRevisionNotices: (): void => { this.revisionResult = ''; this.revisionCacheError = ''; },
+      revisionLeaseCurrent: (l: ConversationRevisionLease, m: ChatMessage): boolean => this.messages.revisionLeaseCurrent(l, m),
+      clearRevisionNotices: (): void => { this.messages.revisionResult = ''; this.messages.revisionCacheError = ''; },
       onRewindFinished: (outcome: SessionRevisionOutcome, l: ConversationRevisionLease, m: ChatMessage): Promise<void> =>
         this.rewindFinished(outcome, l, m)
     }, message, restore, lease);
   }
   private async rewindFinished(outcome: SessionRevisionOutcome, lease: ConversationRevisionLease, message: ChatMessage): Promise<void> {
-    if (!this.revisionOwnerCurrent(lease, message) || outcome.state !== 'done') return;
-    this.revisionResult = outcome.codeRestored ? 'rewind_code_done' : 'rewind_chat_done';
-    if (!outcome.inputCleared) this.revisionResult = 'rewind_input_kept';
+    if (!this.messages.revisionOwnerCurrent(lease, message) || outcome.state !== 'done') return;
+    this.messages.revisionResult = outcome.codeRestored ? 'rewind_code_done' : 'rewind_chat_done';
+    if (!outcome.inputCleared) this.messages.revisionResult = 'rewind_input_kept';
     else if (outcome.canFillDraft) {
-      await this.restoreRevisionDraft(outcome, lease, message);
-      if (this.revisionOwnerCurrent(lease, message)) this.model.loadChat(this.model.selected).catch(() => {});
+      await this.messages.restoreRevisionDraft(outcome, lease, message);
+      if (this.messages.revisionOwnerCurrent(lease, message)) this.model.loadChat(this.model.selected).catch((): void => {});
       return;
     }
     else if (outcome.draftUnchanged && outcome.prompt) {
       this.getUIContext().showAlertDialog({ title: tr('restore_draft'), message: tr('replace_draft'), primaryButton: { value: tr('cancel'), action: () => {
-        if (this.revisionOwnerCurrent(lease, message)) this.model.loadChat(this.model.selected).catch(() => {});
+        if (this.messages.revisionOwnerCurrent(lease, message)) this.model.loadChat(this.model.selected).catch((): void => {});
       } }, secondaryButton: { value: tr('confirm'), action: () => {
-        void this.finishRewindDraftConfirmation(outcome, lease, message);
+        void this.messages.finishRewindDraftConfirmation(outcome, lease, message);
       } } });
       return;
     }
-    if (this.revisionOwnerCurrent(lease, message)) this.model.loadChat(this.model.selected).catch(() => {});
-  }
-  private async restoreRevisionDraft(outcome: SessionRevisionOutcome, lease: ConversationRevisionLease, message: ChatMessage): Promise<void> {
-    await restoreAcknowledgedSessionDraft(this.model, outcome, (): boolean => this.revisionOwnerCurrent(lease, message), (): void => {
-      this.revisionCacheError = 'cache_unavailable';
-    });
-  }
-  private async finishRewindDraftConfirmation(outcome: SessionRevisionOutcome, lease: ConversationRevisionLease, message: ChatMessage): Promise<void> {
-    if (this.revisionOwnerCurrent(lease, message)) await this.restoreRevisionDraft(outcome, lease, message);
-    if (this.revisionOwnerCurrent(lease, message)) this.model.loadChat(this.model.selected).catch(() => {});
+    if (this.messages.revisionOwnerCurrent(lease, message)) this.model.loadChat(this.model.selected).catch((): void => {});
   }
   private async copyMessage(message: ChatMessage, text?: string): Promise<void> {
     if (message.ownerTarget !== this.model.target()) return;
@@ -1668,7 +1101,7 @@ export struct Conversation {
     if (!this.canStarMessage(message)) return;
     const source = this.messages.starSourceFor(message);
     if (!source) return;
-    await runConversationToggleMessageStar(this.model, this.starred, source, message, this.composerAgentName());
+    await runConversationToggleMessageStar(this.model, this.starred, source, message, this.dock.composerAgentName());
   }
   @Computed get messagePlacements(): NativePlacementActions {
     return this.shellPlacements.messages(this.look.hiddenChatTools);
@@ -1749,13 +1182,13 @@ export struct Conversation {
     const offered = pinned ? this.messagePlacements.visibility.get(id) === 'pinned' :
       id === 'core/message.translate' ? this.showMenuTranslation(message) : this.messageMore(id);
     if (!offered || !this.messageAction(message, id)?.enabled) return;
-    if (pinned && (id === 'core/message.fork' || id.startsWith('core/message.rewind-'))) this.captureRevisionMenuLease(message);
+    if (pinned && (id === 'core/message.fork' || id.startsWith('core/message.rewind-'))) this.messages.captureRevisionMenuLease(message);
     switch (id) {
       case 'core/message.copy': void this.copyMessage(message); break;
       case 'core/message.use-as-context': void this.model.useMessageContext(message); break;
       case 'core/message.ask-on-side':
         this.openSelectionSideQuestion(this.messages.copyTextForMessage(message), message.role === 'user' ? tr('chat_lift_me') :
-          (this.model.selected.title || this.composerAgentName()), message.itemId || message.id); break;
+          (this.model.selected.title || this.dock.composerAgentName()), message.itemId || message.id); break;
       case 'core/message.send-to-main': this.quoteSideReply(message); break;
       case 'read-aloud': this.readMessageAloud(message); break;
       case 'core/message.translate': this.messages.toggleMessageTranslation(message); break;
@@ -1765,7 +1198,7 @@ export struct Conversation {
       case 'core/message.fork': this.openForkConfirmation(message); break;
       case 'core/message.rewind-conversation': this.openRewindConfirmation(message, 'conversation'); break;
       case 'core/message.rewind-code': this.openRewindConfirmation(message, 'code_and_conversation'); break;
-      case 'core/message.quote': this.quoteSelectionFromMessage(message, this.messages.copyTextForMessage(message)); break;
+      case 'core/message.quote': this.dock.quoteSelectionFromMessage(message, this.messages.copyTextForMessage(message)); break;
       case 'core/message.select-text':
         if (entry) this.showLift(entry, undefined, true);
         break;
@@ -1833,7 +1266,7 @@ export struct Conversation {
           }
         }
       }, (id: string) => id)
-    }.onAppear(() => this.captureRevisionMenuLease(message))
+    }.onAppear((): void => this.messages.captureRevisionMenuLease(message))
   }
   @Monitor('model.sessions') sessionReportChanged(): void {
     if (JSON.stringify(this.currentSessionData?.plan ?? null) !== this.messages.shownPlanReport) this.syncTimeline();
@@ -1854,10 +1287,11 @@ export struct Conversation {
   }
   @Monitor('model.memoryTrimGeneration') onMemoryTrim(): void { this.model.trimDocumentCache(this.messages.documents, this.environment.activePaneCount, this.active); }
   aboutToAppear(): void {
-    this.onLongDraftHeader(this.floatsDraftHeader);
     this.mounted = true;
+    this.dock.attach();
+    this.onLongDraftHeader(this.floatsDraftHeader);
     this.questions.sync(this.model, this.active); this.chooser.sync(this.model, this.active);
-    this.reading.syncReading(); this.syncFeed(); this.syncAttachments(); this.syncRevision(); this.syncTimeline(); this.primaryStopChanged();
+    this.reading.syncReading(); this.syncFeed(); this.dock.syncAttachments(); this.syncRevision(); this.syncTimeline(); this.primaryStopChanged();
     this.syncHarmonyShare();
     this.messages.syncWork();
     this.highlightsStore.refresh(this.model, () => this.active, () => this.mounted, false);
@@ -1866,9 +1300,9 @@ export struct Conversation {
     this.highlightsStore.dispose();
     this.relayDelivery.invalidate();
     this.reanswerOpen = false;
-    this.setComposerTextInputFocus(false, false);
-    this.setComposerTextInputFocus(true, false);
-    this.clipboardOffer.setInlineComposerFocus(false);
+    this.dock.setComposerTextInputFocus(false, false);
+    this.dock.setComposerTextInputFocus(true, false);
+    this.dock.clipboardOffer.setInlineComposerFocus(false);
     this.fieldHoldCtrl.cancel((p: boolean) => { this.fieldPressPressed = p; }, this.voiceHost.fieldHoldCatcher, this.fieldHoldCallbacks(), false);
     this.voiceHost.cancelFieldHold();
     this.releaseInlineLayout();
@@ -1876,7 +1310,7 @@ export struct Conversation {
     this.reading.inspectionRevision++; this.reading.inspectingWork = false;
     this.messages.retireWork();
     this.closeOwnedLift();
-    this.clearFocusTimer();
+    this.dock.clearFocusTimer();
     this.reading.seekingHit = ''; this.reading.clearSearchHighlight();
     this.docScannerSheet = false;
     nativeHarmonyShare.unregister(this.harmonyShareProviderId);
@@ -1887,8 +1321,7 @@ export struct Conversation {
     this.onPrimaryStop(false); this.reading.saveReading(); this.reading.readingKey = ''; this.reading.readingEpoch++;
     this.model.pauseTranscriptAutoRetry();
     if (this.feedTimer !== -1) clearTimeout(this.feedTimer); this.feedTimer = -1; this.feed.close(); this.feedKey = '';
-    this.attachmentKey = ''; this.attachments.close(); this.invalidateRevisionMenuContext(); this.revisionContextKey = '';
-    this.revisions.hide(); this.revisionKey = '';
+    this.dock.closeAttachments(); this.messages.retireRevision();
   }
   @Monitor('model', 'model.selected', 'model.profile', 'model.connected') workContextChanged(): void {
     if (this.mounted) {
@@ -1906,8 +1339,8 @@ export struct Conversation {
       secondaryButton: { value: tr('confirm'), action: () => { if (this.model.owns(generation, scope) && this.model.target() === target) this.model.restoreMessageDraft(message.localOperation); } } });
   }
   private editReceivedImage(image: LoadedMessageImage): void {
-    if (!this.active || this.sending || image.target !== this.model.target()) return;
-    if (!this.model.demo && this.attachmentKey !== image.target) return;
+    if (!this.active || this.dock.sending || image.target !== this.model.target()) return;
+    if (!this.model.demo && this.dock.attachmentKey !== image.target) return;
     const name = image.source.remotePath ? attachmentFileName(image.source.remotePath) : 'image.png';
     this.openAnnotationEditor(image.data, image.mime, name, undefined);
   }
@@ -1925,40 +1358,8 @@ export struct Conversation {
       )
     );
   }
-  private quoteSelectionFromMessage(message: ChatMessage, selectedText: string): void {
-    const model = this.model, generation = model.connectionGeneration(), scope = model.scope();
-    const author = message.role === 'user' ? tr('chat_lift_me') : this.composerAgentName();
-    model.quoteMessageContext(message, author, selectedText).then((stored: boolean): void => {
-      if (!stored || !this.active || this.model !== model || !model.owns(generation, scope) ||
-        model.target() !== message.ownerTarget || !model.sourceContext) return;
-      this.getUIContext().postFrameCallback(new ConversationFrame((): void => {
-        if (this.active && this.admission() && model.owns(generation, scope) && model.target() === message.ownerTarget &&
-          this.shouldAutoRestoreFocus()) {
-          this.requestFocusSafely('chat.input');
-        }
-      }));
-    });
-  }
   private async createTodoFromSelection(selectedText: string): Promise<void> {
     await runConversationCreateTodoFromSelection(this.model, selectedText);
-  }
-  private insertTextIntoDraft(text: string): void {
-    const clean = (text || '').trim();
-    if (!clean || !this.composerAvailable() || this.sending || this.model.draftLoading) return;
-    const prev = this.model.draft.trim();
-    const next = prev ? prev + '\n\n' + clean : clean;
-    this.model.updateDraft(next.slice(0, Tokens.maxMessage));
-    this.getUIContext().postFrameCallback(new ConversationFrame((): void => {
-      if (this.active && this.admission() && this.shouldAutoRestoreFocus()) {
-        this.requestFocusSafely('chat.input');
-      }
-    }));
-  }
-  private quoteTextFromImage(text: string): void {
-    const clean = (text || '').trim();
-    if (!clean) return;
-    const quoted = clean.split(/\r?\n/).map((line: string): string => '> ' + line).join('\n');
-    this.insertTextIntoDraft(quoted);
   }
   private async runComposerOcr(): Promise<void> {
     const owner = this.model;
@@ -1966,7 +1367,7 @@ export struct Conversation {
       owner,
       (generation: number, scope: string, target: string): boolean => this.mounted && this.active && this.model === owner &&
         owner.owns(generation, scope) && owner.target() === target,
-      (text: string): void => this.insertTextIntoDraft(text)
+      (text: string): void => this.dock.insertTextIntoDraft(text)
     );
   }
   private openDocScanner(): void {
@@ -2011,7 +1412,7 @@ export struct Conversation {
     return Tokens.fine;
   }
   private canLiftMessage(message: ChatMessage): boolean {
-    return this.availableWidth > 0 && this.availableWidth < 600 && !this.useNativeHover &&
+    return this.dock.availableWidth > 0 && this.dock.availableWidth < 600 && !this.useNativeHover &&
       this.model.selected.kind === 'session' && this.canSelectMessageText(message);
   }
   private showLift(entry: RepeatItem<ConversationLine>, point?: number, select: boolean = false, touchArea?: Area): void {
@@ -2028,7 +1429,7 @@ export struct Conversation {
     const y=pos ? pos.y : Number(touchArea?.globalPosition.y)+3;
     if (!(width>0 && height>0 && Number.isFinite(x) && Number.isFinite(y))) return;
     const left=Math.max(4,x-8),top=y-12;
-    this.liftFrame={left:left,top:top,width:Math.min(width+16,this.availableWidth-left-4),height:height+24,
+    this.liftFrame={left:left,top:top,width:Math.min(width+16,this.dock.availableWidth-left-4),height:height+24,
       press:Math.max(0,(point ?? y+height/2)-top),fontScale:this.environment.fontScale};
     this.liftMessage=message; this.liftSelectOnOpen=select; this.liftGeneration=this.model.connectionGeneration();
     this.liftScope=this.model.scope();
@@ -2054,12 +1455,12 @@ export struct Conversation {
   private quoteLiftedText(text?: string): void {
     const message=this.currentLift(), model=this.model, generation=this.liftGeneration, scope=this.liftScope;
     if (!message || this.messagePlacements.visibility.get('core/message.quote') === 'hidden') return;
-    model.quoteMessageContext(message,message.role==='user' ? tr('chat_lift_me') : this.composerAgentName(),text).then((stored:boolean): void => {
+    model.quoteMessageContext(message,message.role==='user' ? tr('chat_lift_me') : this.dock.composerAgentName(),text).then((stored:boolean): void => {
       if (!stored || !this.active || this.model!==model || !model.owns(generation,scope) || model.target()!==message.ownerTarget || !model.sourceContext) return;
       this.getUIContext().postFrameCallback(new ConversationFrame((): void => {
         if (this.active && this.admission() && model.owns(generation,scope) && model.target()===message.ownerTarget &&
           this.shouldAutoRestoreFocus())
-          this.requestFocusSafely('chat.input');
+          this.dock.requestFocusSafely('chat.input');
       }));
     });
   }
@@ -2204,29 +1605,6 @@ export struct Conversation {
       })
     }
   }
-  @Computed get desktopWait(): boolean {
-    if (!this.active || !this.model.connected || this.model.demo || this.model.decision || this.model.personaQuestions.length) return false;
-    const row = this.model.selected;
-    const live = this.model.sessions.find(item => item.machine === row.machine && (item.session || item.id) === (row.session || row.id));
-    return row.kind === 'session' && !!live && waitsOnClaudeDesktop(live.data() as Object as JsonObject);
-  }
-  @Computed get desktopProposal(): DesktopSessionProposal | undefined {
-    if (!this.desktopWait) return undefined;
-    const rows = this.model.messages;
-    for (let i = rows.length - 1; i >= 0; i--) {
-      const row = rows[i];
-      if (row.ownerTarget !== this.model.target() || row.held || row.localOperation) continue;
-      if (row.work) return pendingDesktopProposal(row.work);
-      if (row.role === 'user' || row.role === 'assistant') break;
-    }
-    return undefined;
-  }
-  @Computed get desktopQuestionHere(): boolean {
-    return this.desktopWait && this.canSendNextStep() && answerableHere(this.model.messages, this.model.target(), (row: ChatMessage) => this.nextStepCurrent(row));
-  }
-  @Computed get handoffComputer(): ResourceRow | undefined {
-    return this.model.selectedScreenMachine();
-  }
   private showPhoto(request: ConversationPhotoRequest): void {
     const item = request.gallery.entries[request.gallery.selectedIndex];
     if (this.photoDialog || !this.active || !item || item.target !== this.model.target() || request.scope !== this.model.scope() ||
@@ -2272,21 +1650,16 @@ export struct Conversation {
     })
   }
   private openDemoAnnotateEditor(): void {
-    if (!this.active || this.sending || !this.model.isChat()) return;
-    if (!this.attachmentKey) {
-      const host = this.getUIContext().getHostContext();
-      if (host && this.model.demo) {
-        this.attachmentKey = this.model.target();
-        this.attachments.openDemo(this.model, host as common.UIAbilityContext, this.model.selected);
-      }
-    }
+    if (!this.active || this.dock.sending || !this.model.isChat()) return;
+    this.dock.syncAttachments();
+    if (!this.model.demo || !this.dock.attachmentKey) return;
     const sample = buildDemoAnnotationSamplePng();
     const buf = new ArrayBuffer(sample.byteLength);
     new Uint8Array(buf).set(sample);
     this.openAnnotationEditor(buf, 'image/png', 'demo-sample.png', undefined);
   }
   private editAttachmentImage(id: string): void {
-    if (!this.active || this.sending || this.attachments.busy) return;
+    if (!this.active || this.dock.sending || this.attachments.busy) return;
     const item = this.attachments.attachments.find((entry: ChatAttachment) => entry.id === id);
     if (!item || item.kind !== 'image') return;
     const bytes = this.attachments.readAttachmentBytes(id);
@@ -2392,8 +1765,8 @@ export struct Conversation {
       onLink: (address: string): void => this.onLink(address),
       onOpenResource: (row: ResourceRow): void => this.onOpenResource(row),
       createTodoFromSelection: (text: string): Promise<void> => this.createTodoFromSelection(text),
-      insertTextIntoDraft: (text: string): void => this.insertTextIntoDraft(text),
-      quoteTextFromImage: (text: string): void => this.quoteTextFromImage(text),
+      insertTextIntoDraft: (text: string): void => this.dock.insertTextIntoDraft(text),
+      quoteTextFromImage: (text: string): void => this.dock.quoteTextFromImage(text),
       onForwardOrigin: (row: ResourceRow, item: string): void => this.onForwardOrigin(row, item),
       openSubagentSession: (session: string): void => this.openSubagentSession(session),
       handleTurnReview: (changes: TurnChangeSet): void => this.handleTurnReview(changes),
@@ -2460,28 +1833,6 @@ export struct Conversation {
     if (ids.length > 0 && this.model.connected && !this.model.demo) void this.messages.fetchCatalogPrices(ids);
   }
 
-  private inlinePastePromptOffer(): InlinePasteOffer | null {
-    return resolveInlinePasteOffer({
-      focused: this.fieldFocused && !this.draftEditorOpen && !this.sending && !this.model.draftLoading,
-      draft: this.model.draft,
-      changeCount: this.clipboardOffer.inlineChangeCount,
-      consumedChangeCount: this.clipboardOffer.inlineConsumedCount,
-      detectedKind: this.clipboardOffer.inlineKind,
-      supportsImagePaste: !this.model.agentInputNotice() && !this.messages.isCodexWaiting() && this.composerAvailable()
-    });
-  }
-
-  private async executeInlinePaste(offer: InlinePasteOffer): Promise<void> {
-    const owner = this.model, target = owner.target();
-    await executeInlinePasteAction(
-      owner,
-      this.attachments,
-      this.clipboardOffer,
-      offer,
-      (): boolean => this.mounted && this.model === owner && owner.target() === target
-    );
-  }
-
   @LocalBuilder transcriptNoticeSlot() {
     if ((this.feed.error && this.feed.error !== this.model.error) || this.readingFailed) {
       TranscriptNotice({
@@ -2492,11 +1843,11 @@ export struct Conversation {
     }
   }
   @LocalBuilder transcriptWelcomeSlot() {
-    AssistantWelcome({ model: this.model, canAsk: this.welcomeCanAsk(), onPlace: (name: string): void => this.onPlace(name),
+    AssistantWelcome({ model: this.model, canAsk: this.dock.welcomeCanAsk(), onPlace: (name: string): void => this.onPlace(name),
       onOpenResource: (row: ResourceRow): void => this.onOpenResource(row),
-      onFocusComposer: (): void => this.requestFocusSafely('chat.input'),
+      onFocusComposer: (): void => this.dock.requestFocusSafely('chat.input'),
       onAsk: (prompt: string): void => {
-        if (this.sendCurrent() && this.welcomeCanAsk()) { this.model.updateDraft(prompt); this.sendDraft(); }
+        if (this.sendCurrent() && this.dock.welcomeCanAsk()) { this.model.updateDraft(prompt); this.dock.sendDraft(); }
       } })
   }
   // The history and header slots retain their registered conversation-tools container names.
@@ -2556,10 +1907,10 @@ export struct Conversation {
       showWelcome: (): boolean => this.messages.showWelcome(),
       isCodexWaiting: (): boolean => this.messages.isCodexWaiting(),
       codexWaitingComputer: (): string => this.messages.codexWaitingComputer(),
-      selectedNextStep: (message: ChatMessage): string => this.selectedNextStep(message),
-      canSendNextStep: (): boolean => this.canSendNextStep(),
-      useNextStep: (message: ChatMessage, label: string): Promise<void> => this.useNextStep(message, label),
-      dismissNextStep: (message: ChatMessage): void => this.dismissNextStep(message),
+      selectedNextStep: (message: ChatMessage): string => this.dock.selectedNextStep(message),
+      canSendNextStep: (): boolean => this.dock.canSendNextStep(),
+      useNextStep: (message: ChatMessage, label: string): Promise<void> => this.dock.useNextStep(message, label),
+      dismissNextStep: (message: ChatMessage): void => this.dock.dismissNextStep(message),
       cardReplyAttached: (lineId: string): readonly CardReplyPlacementItem[] => this.messages.cardReplyAttached(lineId),
       jumpToEdgeMark: (mark: EdgeScrubMark): void => this.jumpToEdgeMark(mark),
       onPreviewMark: (mark: EdgeScrubMark): void => {
@@ -2622,9 +1973,9 @@ export struct Conversation {
 
   @LocalBuilder inlineEditBubble() {
     InPlaceEditBubble({ revisions: this.revisions, noticeText: this.messages.inlineEditNoticeText(),
-      maxBubbleWidth: Math.max(Tokens.touch, Math.min(this.availableWidth, Tokens.readingMax) - Tokens.page * 2),
+      maxBubbleWidth: Math.max(Tokens.touch, Math.min(this.dock.availableWidth, Tokens.readingMax) - Tokens.page * 2),
       inputId: 'chat.inline_edit.input', cancelId: 'chat.inline_edit.cancel', sendId: 'chat.inline_edit.send',
-      onSubmit: (): void => { void this.submitInPlaceEdit(); } })
+      onSubmit: (): void => { void this.messages.submitInPlaceEdit(); } })
   }
   @Builder branchSwitcherPill(entry: RepeatItem<ConversationLine>) {
     BranchSwitcherPill({ itemId: entry.item.message!.itemId || entry.item.message!.id, switcher: this.messages.switcherForMessage(entry.item.message!)!, loading: this.revisions.branchLoading,
@@ -2638,7 +1989,7 @@ export struct Conversation {
       archivedNoticeTotal: this.revisions.archivedNoticeTotal, bannerId: 'chat.branch.banner', returnId: 'chat.branch.return',
       onRetry: () => { void this.revisions.retrySelectedBranch(); }, onReturn: () => this.revisions.returnToCurrentBranch() })
   }
-  @Builder branchReadOnlyComposer() {
+  @LocalBuilder branchReadOnlyComposer() {
     HistoryReadOnlyComposer({ surfaceFill: this.composerSurface(), rimColor: this.composerRim(), onReturn: () => this.revisions.returnToCurrentBranch() })
   }
   @Builder branchHistorySheetContent() {
@@ -2660,7 +2011,7 @@ export struct Conversation {
             onOpenFile: (path: string): void => this.onOpenFile(path),
             handleChatLink: (address: string): void => this.handleChatLink(address),
             onOpenResource: (row: ResourceRow): void => this.onOpenResource(row),
-            quoteSelectionFromMessage: (message: ChatMessage, text: string): void => this.quoteSelectionFromMessage(message, text),
+            quoteSelectionFromMessage: (message: ChatMessage, text: string): void => this.dock.quoteSelectionFromMessage(message, text),
             createTodoFromSelection: (text: string): Promise<void> => this.createTodoFromSelection(text)
           })
         }
@@ -2718,7 +2069,7 @@ export struct Conversation {
               .constraintSize({ minHeight: Tokens.controlCompact })
               .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
               .labelStyle({ maxLines: 1, minFontSize: 10, maxFontSize: Tokens.typeSize('label', this.environment.isCompactSlab), overflow: TextOverflow.Ellipsis })
-              .onClick(() => { Haptics.tap(); void this.retryInPlaceEditSend(); })
+              .onClick((): void => { Haptics.tap(); void this.messages.retryInPlaceEditSend(); })
               .id('chat.inline_edit.retry_send')
           }.alignItems(VerticalAlign.Center)
         }.alignItems(HorizontalAlign.End).id('chat.inline_edit.send_failed')
@@ -2774,8 +2125,8 @@ export struct Conversation {
   }
   @Builder actionsMenu() { SessionActionsMenu({ model: this.model, reviewMenu: this.sessionReviewMenu, actionItems: this.actionItems, actionsRequest: this.actionsRequest }) }
   private confirmHeldDelete(message: ChatMessage): void {
-    const model = this.model, generation = model.connectionGeneration(), scope = model.scope(), visibility = this.revisionVisibilityRevision;
-    const current = (): boolean => this.sendCurrent() && this.model === model && model.owns(generation, scope) && this.revisionVisibilityRevision === visibility;
+    const model = this.model, generation = model.connectionGeneration(), scope = model.scope(), visibility = this.messages.revisionVisibilityRevision;
+    const current = (): boolean => this.sendCurrent() && this.model === model && model.owns(generation, scope) && this.messages.revisionVisibilityRevision === visibility;
     if (!current() || !model.canActOnHeld(message, false)) return;
     const photos = message.localImageCount > 0 ? tr('photos') + ' · ' + message.localImageCount : '';
     const body = [message.text, photos].filter((part: string) => !!part).join('\n');
@@ -2826,8 +2177,8 @@ export struct Conversation {
     })
   }
   private async takeOver(continuation: boolean): Promise<void> {
-    const model = this.model, key = this.composerOwnerKey(), visibility = this.revisionVisibilityRevision;
-    const current = (): boolean => this.sendCurrent() && this.model === model && this.composerOwnerKey() === key && this.revisionVisibilityRevision === visibility;
+    const model = this.model, key = this.dock.composerOwnerKey(), visibility = this.messages.revisionVisibilityRevision;
+    const current = (): boolean => this.sendCurrent() && this.model === model && this.dock.composerOwnerKey() === key && this.messages.revisionVisibilityRevision === visibility;
     const setBusy = (v: boolean): void => { this.takingOver = v; };
     if (continuation) {
       await runConversationTakeOverContinue(this.getUIContext(), model, () => this.sendCurrent(), this.takingOver, setBusy, current, (r) => this.onOpenResource(r));
@@ -2839,17 +2190,14 @@ export struct Conversation {
     showConversationClaudeForkFallbackDialog(this.getUIContext(), this.model, messageKey, current, () => { void this.forkClaudeFallback(); });
   }
   private async takeOverClaude(): Promise<void> {
-    const model = this.model, key = this.composerOwnerKey(), visibility = this.revisionVisibilityRevision;
-    const current = (): boolean => this.sendCurrent() && this.model === model && this.composerOwnerKey() === key && this.revisionVisibilityRevision === visibility;
+    const model = this.model, key = this.dock.composerOwnerKey(), visibility = this.messages.revisionVisibilityRevision;
+    const current = (): boolean => this.sendCurrent() && this.model === model && this.dock.composerOwnerKey() === key && this.messages.revisionVisibilityRevision === visibility;
     await runConversationTakeOverClaude(this.getUIContext(), model, () => this.sendCurrent(), this.takingOver, (v: boolean): void => { this.takingOver = v; }, current, (r) => this.onOpenResource(r), () => { void this.forkClaudeFallback(); });
   }
   private async forkClaudeFallback(): Promise<void> {
-    const model = this.model, key = this.composerOwnerKey(), visibility = this.revisionVisibilityRevision;
-    const current = (): boolean => this.sendCurrent() && this.model === model && this.composerOwnerKey() === key && this.revisionVisibilityRevision === visibility;
+    const model = this.model, key = this.dock.composerOwnerKey(), visibility = this.messages.revisionVisibilityRevision;
+    const current = (): boolean => this.sendCurrent() && this.model === model && this.dock.composerOwnerKey() === key && this.messages.revisionVisibilityRevision === visibility;
     await runConversationForkClaudeFallback(model, () => this.sendCurrent(), this.takingOver, (v: boolean): void => { this.takingOver = v; }, current, (r) => this.onOpenResource(r));
-  }
-  private agentNotice(): string {
-    return tr(this.model.agentInputNotice()).replace('{computer}', () => this.model.machineName(this.model.selected.machine));
   }
   private actionMenuOptions(request: number): MenuOptions {
     return { onDisappear: () => this.onHideActions(request) };
@@ -2878,7 +2226,7 @@ export struct Conversation {
   @Builder itemsLoadErrorBanner() { ConversationItemsLoadErrorBanner({ model: this.model }) }
 
   @LocalBuilder streamNavigation() {
-    TranscriptNavigation({ messages: this.messages, handoffComputer: this.handoffComputer,
+    TranscriptNavigation({ messages: this.messages, handoffComputer: this.dock.handoffComputer,
       admission: (): boolean => this.admission(), onOpenInChatScreen: (row: ResourceRow): void => this.onOpenInChatScreen(row) })
   }
   @LocalBuilder readingContent() {
@@ -2900,8 +2248,8 @@ export struct Conversation {
       compactSlab: this.environment.isCompactSlab
     })
     ConversationStreamOverlay({
-      messages: this.messages, revisionResult: this.revisionResult, revisionCacheError: this.revisionCacheError,
-      showHandoff: !!this.handoffComputer && !this.viewingHistory, navigation: this.streamNavigation,
+      messages: this.messages, revisionResult: this.messages.revisionResult, revisionCacheError: this.messages.revisionCacheError,
+      showHandoff: !!this.dock.handoffComputer && !this.viewingHistory, navigation: this.streamNavigation,
       onLink: (address: string): void => this.onLink(address),
       openSubagentSession: (sessionId: string): void => this.openSubagentSession(sessionId)
     })
@@ -2955,7 +2303,7 @@ export struct Conversation {
       this.readingContent()
       this.readingPane()
     }.width('100%').constraintSize({ maxWidth: Tokens.readingMax }).height('100%')
-      .parallelGesture(TapGesture().onAction((): void => this.dismissEditor()))
+      .parallelGesture(TapGesture().onAction((): void => this.dock.dismissEditor()))
   }
 
   // The iPhone glass button has a circular face inside a slightly wider native hit area.
@@ -3051,201 +2399,58 @@ export struct Conversation {
   @Builder composerRound(size: number = 44, inline: boolean = false) {
     Stack() {
       Circle().width(inline ? size * 36 / 44 : 40).height(inline ? size * 36 / 44 : 40).fill(this.roundInk())
-      if (IconActions.busy(this.primaryActionKey())) LoadingProgress().width(size * 20 / 44).height(size * 20 / 44).color(this.roundSymbol())
-      else SymbolGlyph(this.primaryStop() ? Symbols.stop : Symbols.send).fontSize(String(inline ? this.readingSize.shellPoints : 22) + 'vp').fontWeight(FontWeight.Bold).fontColor([this.roundSymbol()])
+      if (IconActions.busy(this.dock.primaryActionKey())) LoadingProgress().width(size * 20 / 44).height(size * 20 / 44).color(this.roundSymbol())
+      else SymbolGlyph(this.dock.primaryStop() ? Symbols.stop : Symbols.send).fontSize(String(inline ? this.dock.readingSize.shellPoints : 22) + 'vp').fontWeight(FontWeight.Bold).fontColor([this.roundSymbol()])
     }.width(size).height(size)
   }
   private pageToolbarSize(): number {
-    return this.compactDraftSpace ? PhoneStyle.formSize(44,57.7,this.environment.fontScale) : 44;
+    return this.dock.compactDraftSpace ? PhoneStyle.formSize(44,57.7,this.environment.fontScale) : 44;
   }
   private pageSendSize(): number {
-    if (!this.compactDraftSpace) return 44;
+    if (!this.dock.compactDraftSpace) return 44;
     // Round the shared row and its button together; independent rounding costs a pixel from the editor.
-    const ui=this.getUIContext();
-    return ui.px2vp(Math.round(ui.vp2px(this.restingSize.target)));
+    try {
+      const ui = this.getUIContext();
+      return ui.px2vp(Math.round(ui.vp2px(this.dock.restingSize.target)));
+    } catch (_) { return this.dock.restingSize.target; }
   }
   private pageSymbolSize(): number { return PhoneStyle.formSize(15,21,this.environment.fontScale); }
   private pageSheetHeight(): number | SheetSize {
-    if (!this.compactDraftSpace) return SheetSize.LARGE;
-    const ui=this.getUIContext(), env=this.environment;
-    return ui.px2vp(env.windowHeightPx) - Math.max(Tokens.compactStatusInset,ui.px2vp(env.safeTopPx)+Tokens.gap);
+    if (!this.dock.compactDraftSpace) return SheetSize.LARGE;
+    try {
+      const ui = this.getUIContext(), env = this.environment;
+      return ui.px2vp(env.windowHeightPx) - Math.max(Tokens.compactStatusInset, ui.px2vp(env.safeTopPx) + Tokens.gap);
+    } catch (_) { return SheetSize.LARGE; }
   }
   @Local pageSheetInset: number = 0;
   private pageSheetNodeId: string = 'chat.draft-page.' + util.generateRandomUUID();
   private measurePageSheet(): void {
-    if (!this.draftEditorOpen) return;
-    const inset=nativeSheetInset(this.getUIContext(),this.pageSheetNodeId,this.environment.safeBottomPx);
-    if (Math.abs(inset-this.pageSheetInset)>.1) this.pageSheetInset=inset;
+    if (!this.dock.draftEditorOpen) return;
+    try {
+      const inset=nativeSheetInset(this.getUIContext(),this.pageSheetNodeId,this.environment.safeBottomPx);
+      if (Math.abs(inset-this.pageSheetInset)>.1) this.pageSheetInset=inset;
+    } catch (_) { /* Detached before layout. */ }
   }
   @Builder hideKeyboard(page: boolean) {
     Button({type:ButtonType.Circle}) {
       Column({space:0}) {
-        SymbolGlyph($r('sys.symbol.keyboard')).fontSize(String(page ? this.pageSymbolSize() : this.readingSize.shellPoints) + 'vp').fontColor([this.toolInk()])
-        SymbolGlyph(Symbols.down).fontSize(String((page ? this.pageSymbolSize() : this.readingSize.shellPoints) * 7 / 19) + 'vp').fontWeight(FontWeight.Medium).fontColor([this.toolInk()])
+        SymbolGlyph($r('sys.symbol.keyboard')).fontSize(String(page ? this.pageSymbolSize() : this.dock.readingSize.shellPoints) + 'vp').fontColor([this.toolInk()])
+        SymbolGlyph(Symbols.down).fontSize(String((page ? this.pageSymbolSize() : this.dock.readingSize.shellPoints) * 7 / 19) + 'vp').fontWeight(FontWeight.Medium).fontColor([this.toolInk()])
       }
-    }.width(page ? this.pageToolbarSize() : this.composerActionSize()).height(page ? this.pageToolbarSize() : this.composerActionSize()).padding(0)
-      .responseRegion(ButtonStyles.touchRegion(page ? this.pageToolbarSize() : this.composerActionSize())).backgroundColor(Color.Transparent).accessibilityText(tr('phone_chat_hide_keyboard'))
+    }.width(page ? this.pageToolbarSize() : this.dock.composerActionSize()).height(page ? this.pageToolbarSize() : this.dock.composerActionSize()).padding(0)
+      .responseRegion(ButtonStyles.touchRegion(page ? this.pageToolbarSize() : this.dock.composerActionSize())).backgroundColor(Color.Transparent).accessibilityText(tr('phone_chat_hide_keyboard'))
       .bindTips(tr('phone_chat_hide_keyboard')).id(page ? 'chat.editor.keyboard' : 'chat.keyboard')
       .onClick(() => {
-        if (page) { this.pageField.stopEditing(); this.draftEditorFocused=false; }
-        else this.inlineField.stopEditing();
+        if (page) { this.stopField(this.pageField); this.dock.draftEditorFocused=false; }
+        else this.stopField(this.inlineField);
       })
   }
-  private returnActive():boolean {
-    return this.look.returnSends && this.fieldFocused && this.sendCurrent() && !this.draftEditorOpen &&
-      !this.modeMenuOpen && !this.actionsVisible && !this.chooser.session && !this.attachmentSheet && this.composerAvailable();
-  }
-  private shortcutSendAllowed(): boolean {
-    return (this.fieldFocused || this.draftEditorOpen) && this.sendCurrent() &&
-      !this.modeMenuOpen && !this.actionsVisible && !this.chooser.session && !this.attachmentSheet && this.composerAvailable();
-  }
-  private triggerShortcutSend(): boolean {
-    if (!this.shortcutSendAllowed() || this.composingReturn || this.returnDispatching ||
-      this.primaryStop() || !this.primaryEnabled()) return false;
-    if (this.draftEditorOpen) {
-      this.refocusInline = false;
-      this.pageField?.stopEditing?.();
-      this.draftEditorOpen = false;
-    }
-    this.returnDispatching = true;
-    this.sendDraft().finally(() => { this.returnDispatching = false; });
-    return true;
-  }
-  private allowNextLineBreak():void {
-    const revision=++this.inputRevision;
-    this.allowLineBreak=true;
-    setTimeout(() => { if (this.inputRevision===revision) this.allowLineBreak=false; },0);
-  }
-  private observeComposition(preview?: PreviewText): void {
-    const composing = !!preview?.value;
-    if (this.composingReturn && !composing) this.allowNextLineBreak();
-    this.composingReturn = composing;
-  }
-  private inputChanged(value: string, preview?: PreviewText): void {
-    this.observeComposition(preview);
-    if (!this.draftEditorOpen && value !== this.model.draft) {
-      const prev = this.model.draft;
-      this.model.updateDraft(value);
-      this.syncMentionForDraft?.(prev, value);
-    }
-  }
-  private returnSend():void {
-    if (!this.returnActive() || this.allowLineBreak || this.composingReturn || this.returnDispatching ||
-      this.primaryStop() || !this.primaryEnabled()) return;
-    this.returnDispatching=true;
-    this.sendDraft().finally(() => { this.returnDispatching=false; });
-  }
-  private softwareImeMayOwnReturn(): boolean {
-    if (this.environment.keyboardHeightPx <= 0) return false;
-    // The built-in English direct-entry subtype commits each letter to the field. The Chinese subtype holds
-    // Pinyin privately and still delivers a hardware Return as submit. Unknown subtypes keep the safer IME path.
-    try {
-      const subtype = inputMethod.getCurrentInputMethodSubtype();
-      return !(subtype.id === 'InputEnLowerService' && subtype.language === 'english' && subtype.mode === 'lower');
-    } catch (_) { return true; }
-  }
-  private observeReturnModifiers(event:KeyEvent):boolean {
-    // Leave the actual key event to the editor and its IME, except Ctrl/Cmd+Enter which sends unconditionally.
-    if (event.type===KeyType.Down) {
-      this.modifierRevision++;
-      this.returnKeyMode='';
-    }
-    if (event.keyCode!==KeyCode.KEYCODE_ENTER && event.keyCode!==KeyCode.KEYCODE_NUMPAD_ENTER) return false;
-    const modified=(key:string):boolean => event.getModifierKeyState?.([key]) ?? false;
-    if (event.type===KeyType.Down && (event.metaKey || modified('Ctrl'))) {
-      this.returnKeyMode = 'shortcut';
-      return this.triggerShortcutSend();
-    }
-    if (event.type===KeyType.Down && this.returnActive()) {
-      // A visible software keyboard can keep a private candidate strip without publishing marked text.
-      // ArkUI still submits an external Return in that state. Keep Return with an IME that may own such a candidate strip.
-      if (modified('Shift') || modified('Alt')) {
-        this.returnKeyMode = 'line';
-        if (this.composingReturn || this.softwareImeMayOwnReturn()) return false;
-        this.allowNextLineBreak();
-        this.inlineField.addText('\n');
-        return true;
-      }
-      else if (this.softwareImeMayOwnReturn()) this.returnKeyMode = 'ime';
-    } else if (event.type===KeyType.Up && this.returnKeyMode) {
-      const revision=this.modifierRevision;
-      setTimeout(() => { if (revision===this.modifierRevision) this.returnKeyMode=''; },0);
-    }
-    return false;
-  }
-  private submittedInline(key:EnterKeyType,event?:SubmitEvent):void {
-    if (key!==EnterKeyType.Send || !this.returnActive()) return;
-    event?.keepEditableState();
-    if (this.composingReturn || this.allowLineBreak || this.returnKeyMode) return;
-    this.returnSend();
-  }
   @Builder replyGlow() {
-    if (this.active && this.look.composerGlow && this.model.assistantReplyWorking() && !this.draftEditorOpen &&
-        this.composerFrameWidth > 0 && this.composerFrameHeight > 0) {
-      PhoneComposerGlow({barWidth:this.composerFrameWidth,barHeight:this.composerFrameHeight})
+    if (this.active && this.look.composerGlow && this.model.assistantReplyWorking() && !this.dock.draftEditorOpen &&
+        this.dock.composerFrameWidth > 0 && this.dock.composerFrameHeight > 0) {
+      PhoneComposerGlow({barWidth:this.dock.composerFrameWidth,barHeight:this.dock.composerFrameHeight})
     }
   }
-  private syncMentionForDraft(prev: string, next: string): void {
-    const caret = this.inferCaretAfterEdit(prev, next);
-    this.rememberSelection(caret, caret);
-    this.mentionMenu.onDraftChange(this.model, next, caret);
-  }
-  private inferCaretAfterEdit(prev: string, next: string): number {
-    if (this.selectionStart >= 0 && this.selectionEnd >= this.selectionStart && this.selectionEnd <= prev.length) {
-      const prefix = prev.slice(0, this.selectionStart);
-      const suffix = prev.slice(this.selectionEnd);
-      if (next.startsWith(prefix) && next.endsWith(suffix)) {
-        return Math.max(this.selectionStart, next.length - suffix.length);
-      }
-    }
-    return next.length;
-  }
-  private triggerMentionInput(groups?: readonly MentionGroupKind[]): void {
-    const caret = this.fieldFocused ? this.selectionEnd : this.model.draft.length;
-    const triggered = insertMentionTrigger(this.model.draft, caret);
-    this.model.updateDraft(triggered.text);
-    this.rememberSelection(triggered.caret, triggered.caret);
-    this.mentionMenu.onDraftChange(this.model, triggered.text, triggered.caret, groups);
-    this.getUIContext().postFrameCallback(new ConversationFrame(() => {
-      if (this.active && this.admission()) {
-        this.requestFocusSafely('chat.input');
-        try { this.inlineField.setTextSelection(triggered.caret, triggered.caret); } catch (_) {}
-      }
-    }));
-  }
-  private async pickMentionRow(row: MentionRowItem): Promise<void> {
-    const owner = this.model, generation = owner.connectionGeneration(), scope = owner.scope(), target = owner.target();
-    const draft = owner.draft;
-    const outcome = await this.mentionMenu.pickRow(owner, row, draft);
-    if (!this.active || this.model !== owner || !owner.owns(generation, scope) || owner.target() !== target || owner.draft !== draft) return;
-    if (outcome.nextDraft !== undefined) {
-      owner.updateDraft(outcome.nextDraft);
-      const caret = outcome.nextCaret ?? outcome.nextDraft.length;
-      this.rememberSelection(caret, caret);
-      this.getUIContext().postFrameCallback(new ConversationFrame(() => {
-        if (this.active && this.model === owner && owner.target() === target && this.shouldAutoRestoreFocus()) {
-          this.requestFocusSafely('chat.input');
-          try { this.inlineField.setTextSelection(caret, caret); } catch (_) {}
-        }
-      }));
-    }
-  }
-  private composerPlaceholder():string {
-    if (this.model.agentInputNotice()==='agent_computer_holds') return this.agentNotice();
-    if (this.model.selected.kind==='conversation') return tr('chat_ask_persona');
-    if (this.model.agentQueuesMessages()) return tr('chat_queued_followup');
-    if (this.messages.isCodexWaiting()) {
-      return tr('codex_first_message_placeholder').replace('{computer}', (): string => this.messages.codexWaitingComputer());
-    }
-    return tr('session_message_to_agent').replace('{agent}',this.composerAgentName());
-  }
-  private composerAgentName():string {
-    const data=this.model.selected.data(), raw=Wire.text(data,'agent_label') || Wire.text(data,'launcher') || Wire.text(data,'agent') || Wire.text(data,'agent_type');
-    const agent=raw.toLowerCase();
-    const label=agent==='codex' ? 'Codex' : !agent || ['claude','claude-code','claude code'].includes(agent) ? 'Claude' : raw;
-    return label;
-  }
-
   @Builder draftPage() {
     Column() {
       Column({space:Tokens.gap}) {
@@ -3254,9 +2459,9 @@ export struct Conversation {
             SymbolGlyph($r('sys.symbol.arrow_down_right_and_arrow_up_left')).fontSize(String(this.pageSymbolSize())+'vp').fontColor([Colors.ink])
           }.width(this.pageToolbarSize()).height(this.pageToolbarSize()).padding(0).backgroundColor(Color.Transparent)
             .responseRegion(ButtonStyles.touchRegion(this.pageToolbarSize())).accessibilityText(tr('phone_chat_close_editor'))
-            .onClick(() => { this.finishPageInput(); this.draftEditorOpen=false; }).id('chat.editor.collapse')
+            .onClick((): void => { this.dock.finishPageInput(); this.dock.draftEditorOpen=false; }).id('chat.editor.collapse')
           Blank().layoutWeight(1)
-          if (this.draftEditorFocused || this.environment.keyboardHeightPx > 0) this.hideKeyboard(true)
+          if (this.dock.draftEditorFocused || this.environment.keyboardHeightPx > 0) this.hideKeyboard(true)
         }.width('100%').height(this.pageToolbarSize()).padding({left:Tokens.page,right:Tokens.page})
         Column({space:8}) {
           if (this.model.sourceContext) Text(this.model.contextTitle())
@@ -3265,17 +2470,17 @@ export struct Conversation {
             .maxFontScale(Tokens.typeMaxScale('secondary'))
             .fontColor(Colors.secondary)
             .maxLines(this.environment.keyboardHeightPx > 0 ? 1 : 2).textOverflow({overflow:TextOverflow.Ellipsis}).width('100%')
-          TextArea({text:this.model.draft,placeholder:this.composerPlaceholder(),controller:this.pageField})
+          TextArea({text:this.model.draft,placeholder:this.dock.composerPlaceholder(),controller:this.pageField})
             .keyboardAppearance(this.environment.dark ? KeyboardAppearance.DARK_IMMERSIVE : KeyboardAppearance.LIGHT_IMMERSIVE)
-            .maxLength(Tokens.maxMessage).layoutWeight(1).width('100%').fontSize(String(this.readingSize.points)+'vp')
-            .placeholderFont({size:String(this.readingSize.shellPoints)+'vp'}).fontColor(Colors.ink)
-            .lineHeight(String(this.readingSize.advance)+'vp').letterSpacing(String(this.draftTracking)+'vp').wordBreak(WordBreak.BREAK_WORD).backgroundColor(Color.Transparent).caretColor(Colors.link)
-            .padding({left:6,right:6,top:Tokens.gap,bottom:Tokens.gap}).enabled(!this.sending && !this.model.draftLoading)
-            .onFocus(() => { this.draftEditorFocused=true; this.setComposerTextInputFocus(true, true); })
-            .onBlur(() => { this.draftEditorFocused=false; this.setComposerTextInputFocus(true, false); })
-            .onKeyPreIme((event: KeyEvent) => this.observeReturnModifiers(event))
-            .onTextSelectionChange((start:number,end:number) => { if (this.draftEditorOpen && this.draftEditorCurrent()) this.rememberSelection(start,end); })
-            .onChange((text:string) => { if (this.draftEditorOpen && text !== this.model.draft && this.draftEditorCurrent()) this.model.updateDraft(text); })
+            .maxLength(Tokens.maxMessage).layoutWeight(1).width('100%').fontSize(String(this.dock.readingSize.points)+'vp')
+            .placeholderFont({size:String(this.dock.readingSize.shellPoints)+'vp'}).fontColor(Colors.ink)
+            .lineHeight(String(this.dock.readingSize.advance)+'vp').letterSpacing(String(this.dock.draftTracking)+'vp').wordBreak(WordBreak.BREAK_WORD).backgroundColor(Color.Transparent).caretColor(Colors.link)
+            .padding({left:6,right:6,top:Tokens.gap,bottom:Tokens.gap}).enabled(!this.dock.sending && !this.model.draftLoading)
+            .onFocus((): void => { this.dock.draftEditorFocused=true; this.dock.setComposerTextInputFocus(true, true); })
+            .onBlur((): void => { this.dock.draftEditorFocused=false; this.dock.setComposerTextInputFocus(true, false); })
+            .onKeyPreIme((event: KeyEvent): boolean => this.dock.observeReturnModifiers(event))
+            .onTextSelectionChange((start:number,end:number): void => { if (this.dock.draftEditorOpen && this.dock.draftEditorCurrent()) this.dock.rememberSelection(start,end); })
+            .onChange((text:string): void => { if (this.dock.draftEditorOpen && text !== this.model.draft && this.dock.draftEditorCurrent()) this.model.updateDraft(text); })
             .id('chat.editor.input')
         }.layoutWeight(1).width('100%').padding({left:Tokens.inset,right:Tokens.inset}).clip(true)
         Row() {
@@ -3283,80 +2488,53 @@ export struct Conversation {
           Button({type:ButtonType.Circle}) {
             this.composerRound(this.pageSendSize(),true)
           }.width(this.pageSendSize()).height(this.pageSendSize()).padding(0).backgroundColor(Color.Transparent)
-            .responseRegion(ButtonStyles.touchRegion(this.pageSendSize())).accessibilityText(tr(this.primaryActionKey()))
-            .enabled(this.draftEditorCurrent() && this.primaryEnabled()).id('chat.editor.send')
+            .responseRegion(ButtonStyles.touchRegion(this.pageSendSize())).accessibilityText(tr(this.dock.primaryActionKey()))
+            .enabled(this.dock.draftEditorCurrent() && this.dock.primaryEnabled()).id('chat.editor.send')
             .onClick(() => {
-              if (!this.draftEditorCurrent() || !this.primaryEnabled()) return;
-              if (this.primaryStop()) { Haptics.warning(); this.model.stop(() => this.draftEditorCurrent()); return; }
+              if (!this.dock.draftEditorCurrent() || !this.dock.primaryEnabled()) return;
+              if (this.dock.primaryStop()) { Haptics.warning(); this.model.stop((): boolean => this.dock.draftEditorCurrent()); return; }
               Haptics.impactMedium();
-              this.refocusInline=false; this.pageField.stopEditing(); this.draftEditorOpen=false; this.sendDraft();
+              this.dock.refocusInline=false; this.stopField(this.pageField); this.dock.draftEditorOpen=false; this.dock.sendDraft();
             })
         }.width('100%').height(this.pageSendSize()+2*Tokens.gap)
           .padding({left:Tokens.page,right:Tokens.page,top:Tokens.gap,bottom:Tokens.gap})
       }.width('100%').height('100%').constraintSize({maxWidth:Tokens.readingMax})
-        .padding({top:Tokens.gap,bottom:this.pageSheetInset+(this.compactDraftSpace?.bottomLift ?? 0)})
+        .padding({top:Tokens.gap,bottom:this.pageSheetInset+(this.dock.compactDraftSpace?.bottomLift ?? 0)})
         .animation(Motion.keyboard(this.environment))
         .id('chat.editor')
     }.width('100%').height('100%').backgroundColor(Colors.surface).id(this.pageSheetNodeId)
       .onAreaChange(() => this.measurePageSheet())
   }
-  @Computed get composerQueueState(): ComposerQueueState {
-    if (!this.model.selected.id) return extractComposerQueue({});
-    return extractComposerQueue(composerQueueRow(this.model).readData(), typeof this.model.pendingQueuedFollowUpCount === 'function' ? this.model.pendingQueuedFollowUpCount() : 0);
-  }
-
   @Computed get relayKey(): string { return this.composerAvailable() ? relayDeliveryKey(this.model) : ''; }
   @Monitor('active', 'model', 'model.connected', 'model.selected', 'model.profile', 'model.viewerRole')
   relayDestinationChanged(): void { this.relayDelivery.rebind(this.model, this.active); }
 
-  @Computed get composerSuggestions(): ComposerSuggestionChip[] {
-    if (!this.active || !this.composerAvailable() || this.model.draftLoading || !!this.model.draft.trim() ||
-      this.sending || !!this.model.decision || this.model.canStop() || this.model.assistantReplyWorking()) {
-      return [];
-    }
-    if (this.model.demo && this.model.nextSuggestionsValue === false) return [];
-    const selected = this.model.selected;
-    if (!selected || !selected.id) return [];
-    const targetSession = selected.session || selected.id;
-    const pool = selected.kind === 'conversation' ? this.model.conversations : this.model.sessions;
-    const matched = pool.find((row: ResourceRow) =>
-      (row.session || row.id) === targetSession &&
-      (!selected.machine || row.machine === selected.machine) &&
-      (!selected.manager || row.manager === selected.manager)
-    );
-    const source = matched || selected;
-    return extractSessionSuggestions(source.data());
-  }
   private fillSuggestion(chip: ComposerSuggestionChip): void {
-    if (!this.sendCurrent() || !this.composerAvailable() || this.sending) return;
+    if (!this.sendCurrent() || !this.composerAvailable() || this.dock.sending) return;
     Haptics.tap();
     this.model.updateDraft(chip.text);
-    this.requestFocusSafely('chat.input');
+    this.dock.requestFocusSafely('chat.input');
   }
   private sendSuggestionNow(chip: ComposerSuggestionChip): void {
-    if (!canDirectSendSuggestion(chip) || !this.sendCurrent() || !this.composerAvailable() || this.sending) return;
+    if (!canDirectSendSuggestion(chip) || !this.sendCurrent() || !this.composerAvailable() || this.dock.sending) return;
     Haptics.success();
     this.model.updateDraft(chip.text);
-    this.sendDraft().catch(() => undefined);
+    this.dock.sendDraft().catch((): void => {});
   }
   @Builder suggestionChipMenu() {
     ConversationSuggestionChipsBar({
-      suggestions: this.composerSuggestions,
-      availableWidth: this.availableWidth,
+      suggestions: this.dock.composerSuggestions,
+      availableWidth: this.dock.availableWidth,
       onFill: (chip: ComposerSuggestionChip) => this.fillSuggestion(chip),
       onSendNow: (chip: ComposerSuggestionChip) => this.sendSuggestionNow(chip)
     })
-  }
-  private queueSendNowKey(owner: ClientModel = this.model, row: ResourceRow = this.model.selected): string {
-    if (!row || !row.id) return '';
-    return JSON.stringify([owner.scope(), row.machine, row.session || row.id]);
   }
   private async sendQueuedNow(): Promise<void> {
     if (!this.sendCurrent()) return;
     const owner = this.model, row = owner.selected;
     const stillCurrent = (gen: number, scope: string, target: string): boolean =>
       this.active && this.model === owner && owner.owns(gen, scope) && owner.target() === target;
-    await runConversationQueueSendNow(owner, row, this.queueSendNowKey(owner, row),
+    await runConversationQueueSendNow(owner, row, this.dock.queueSendNowKey(owner, row),
       (): string => this.queueSendNowTarget, (v: string): void => {
         this.queueSendNowTarget = v;
         if (v) this.reading.jumpToLatest();
@@ -3367,11 +2545,11 @@ export struct Conversation {
     const owner = this.model, row = owner.selected;
     const stillCurrent = (gen: number, scope: string, target: string): boolean =>
       this.active && this.model === owner && owner.owns(gen, scope) && owner.target() === target;
-    await runConversationMutateQueued(owner, row, this.composerQueueState, index, action, delta, this.queueSendNowKey(owner, row),
+    await runConversationMutateQueued(owner, row, this.dock.composerQueueState, index, action, delta, this.dock.queueSendNowKey(owner, row),
       () => this.queueSendNowTarget, (v: string) => { this.queueSendNowTarget = v; }, stillCurrent);
   }
   private canAcceptDrop(): boolean {
-    return this.composerAvailable() && !this.sending && !this.model.draftLoading;
+    return this.composerAvailable() && !this.dock.sending && !this.model.draftLoading;
   }
   private dropChipKey(payload: CrossPaneDropPayload): string { return conversationDropChipKey(payload); }
   private dropChipSymbol(payload: CrossPaneDropPayload): Resource { return conversationDropChipSymbol(payload); }
@@ -3417,54 +2595,35 @@ export struct Conversation {
       dropChipKey: (item: CrossPaneDropPayload) => this.dropChipKey(item)
     }, event);
   }
-  @Computed get quoteRemoveSize(): number { return Math.min(68,44*this.environment.fontScale); }
-  @Computed get sessionIdentity(): ComposerIdentity {
-    return sessionComposerIdentity(this.currentSessionData, this.model.optimisticLaunchDisplayModel());
-  }
-  @Computed get unifiedContextUsage(): UnifiedContextUsage | null {
-    const row = this.model.selected;
-    if (!this.isAssistantConversationRow()) return row.kind === 'session' ? computeContextUsage(this.currentSessionData) : null;
-    const usage = computeContextUsage(row.data() as Object as JsonObject);
-    if (usage || !row.session || !row.machine) return usage;
-    const session = this.model.sessions.find((item: ResourceRow) => item.machine === row.machine && (item.session || item.id) === row.session);
-    return session ? computeContextUsage(session.data() as Object as JsonObject) : null;
-  }
-  @Computed get contextWithoutWindow(): string {
-    if (this.unifiedContextUsage) return '';
-    const row = this.model.selected;
-    const data = row.data(), session = this.model.revisionSessionRow().data();
-    if (Wire.bool(data, 'usage_unknown') || Wire.bool(session, 'usage_unknown')) return '';
-    return contextMeter(Wire.number(data, 'context_tokens') || Wire.number(session, 'context_tokens'), 0, tr);
-  }
   @Builder identityOptions() {
     Row({space:Tokens.fine}) {
-      if (this.sessionIdentity.effort) Text(this.sessionIdentity.effort).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Colors.secondary)
+      if (this.dock.sessionIdentity.effort) Text(this.dock.sessionIdentity.effort).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Colors.secondary)
         .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).flexShrink(1)
-      if (this.sessionIdentity.speed && this.sessionIdentity.effort) Text('·').fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Colors.secondary)
-      if (this.sessionIdentity.speed) Text(this.sessionIdentity.speed).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Colors.secondary)
+      if (this.dock.sessionIdentity.speed && this.dock.sessionIdentity.effort) Text('·').fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Colors.secondary)
+      if (this.dock.sessionIdentity.speed) Text(this.dock.sessionIdentity.speed).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Colors.secondary)
         .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).flexShrink(1)
     }.constraintSize({ maxWidth:'48%' })
   }
   @Builder composerIdentity() {
     Row({space:Tokens.gap}) {
-      if (this.sessionIdentity.agent) {
-        if (agentBrand(this.sessionIdentity.brand)) {
-          Image(agentBrand(this.sessionIdentity.brand)).width(Tokens.page).height(Tokens.page).objectFit(ImageFit.Contain)
-            .fillColor(agentBrandColor(this.sessionIdentity.brand))
-            .accessibilityText(this.sessionIdentity.agent)
+      if (this.dock.sessionIdentity.agent) {
+        if (agentBrand(this.dock.sessionIdentity.brand)) {
+          Image(agentBrand(this.dock.sessionIdentity.brand)).width(Tokens.page).height(Tokens.page).objectFit(ImageFit.Contain)
+            .fillColor(agentBrandColor(this.dock.sessionIdentity.brand))
+            .accessibilityText(this.dock.sessionIdentity.agent)
         } else {
-          SymbolGlyph(Symbols.agents).fontSize(String(Tokens.page) + 'vp').fontColor([Colors.teal]).accessibilityText(this.sessionIdentity.agent)
+          SymbolGlyph(Symbols.agents).fontSize(String(Tokens.page) + 'vp').fontColor([Colors.teal]).accessibilityText(this.dock.sessionIdentity.agent)
         }
       }
-      if (this.sessionIdentity.model) {
-        Text(this.sessionIdentity.model).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Colors.secondary)
+      if (this.dock.sessionIdentity.model) {
+        Text(this.dock.sessionIdentity.model).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Colors.secondary)
           .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1)
       } else { Blank().layoutWeight(1) }
-      if (this.sessionIdentity.effort || this.sessionIdentity.speed) this.identityOptions()
-      if (this.unifiedContextUsage || this.contextWithoutWindow) {
+      if (this.dock.sessionIdentity.effort || this.dock.sessionIdentity.speed) this.identityOptions()
+      if (this.dock.unifiedContextUsage || this.dock.contextWithoutWindow) {
         ContextUsagePill({
-          model: this.model, active: this.active && !this.viewingHistory, usage: this.unifiedContextUsage,
-          fallback: this.contextWithoutWindow, language: this.messages.displayLanguage(), reduceMotion: this.environment.reduceMotion,
+          model: this.model, active: this.active && !this.viewingHistory, usage: this.dock.unifiedContextUsage,
+          fallback: this.dock.contextWithoutWindow, language: this.messages.displayLanguage(), reduceMotion: this.environment.reduceMotion,
           onLocations: (): Map<string, string> => contextLocations(this.model, this.lines.map((line: ConversationLine): ContextLine => {
             return { id: line.id, message: line.message, workBatch: line.workBatch };
           }), this.messages.hiddenProcessAnchors),
@@ -3472,35 +2631,35 @@ export struct Conversation {
         })
       }
     }.width('100%').alignItems(VerticalAlign.Center).padding({left:Tokens.gap,right:Tokens.gap})
-      .accessibilityGroup(this.unifiedContextUsage === null && !this.contextWithoutWindow).accessibilityText([this.sessionIdentity.agent, this.sessionIdentity.model,
-        this.sessionIdentity.effort ? tr('effort') + ' ' + this.sessionIdentity.effort : '',
-        this.sessionIdentity.speed ? tr('composer_speed') + ' ' + this.sessionIdentity.speed : '', this.contextWithoutWindow].filter(s => !!s).join(', '))
+      .accessibilityGroup(this.dock.unifiedContextUsage === null && !this.dock.contextWithoutWindow).accessibilityText([this.dock.sessionIdentity.agent, this.dock.sessionIdentity.model,
+        this.dock.sessionIdentity.effort ? tr('effort') + ' ' + this.dock.sessionIdentity.effort : '',
+        this.dock.sessionIdentity.speed ? tr('composer_speed') + ' ' + this.dock.sessionIdentity.speed : '', this.dock.contextWithoutWindow].filter((s: string): boolean => !!s).join(', '))
       .id('chat.composer.identity')
   }
 
   private collapsedFieldHoldEnabled(): boolean {
-    return !this.fieldFocused && !this.voiceHost.talkMode && this.composerAvailable() && !this.sending && !this.model.draftLoading && !this.draftEditorOpen;
+    return !this.dock.fieldFocused && !this.voiceHost.talkMode && this.composerAvailable() && !this.dock.sending && !this.model.draftLoading && !this.dock.draftEditorOpen;
   }
   private showsCollapsedHoldHint(): boolean { return this.collapsedFieldHoldEnabled() && !this.model.draft; }
   private handleCollapsedFieldTouch(event: TouchEvent): void {
     this.fieldHoldCtrl.handleTouch(event, (): boolean => this.mounted && this.collapsedFieldHoldEnabled(),
       (pressed: boolean): void => { this.fieldPressPressed = pressed; },
-      (): void => { this.clearFocusTimer(); this.inlineField.stopEditing(); },
-      (): void => { this.requestFocusSafely('chat.input'); },
+      (): void => { this.dock.clearFocusTimer(); this.stopField(this.inlineField); },
+      (): void => { this.dock.requestFocusSafely('chat.input'); },
       this.voiceHost.fieldHoldCatcher, (): ComposerFieldHoldCallbacks => this.fieldHoldCallbacks());
   }
 
   private fieldHoldCallbacks(): ComposerFieldHoldCallbacks {
     return this.voiceHost.makeFieldHoldCallbacks(
       this.model,
-      (): boolean => this.active && !this.draftEditorOpen && !this.sending && !this.model.draftLoading && this.composerAvailable(),
+      (): boolean => this.active && !this.dock.draftEditorOpen && !this.dock.sending && !this.model.draftLoading && this.composerAvailable(),
       (): boolean => this.sendCurrent(),
       (): boolean => this.composerAvailable(),
       (): boolean => this.admission(),
       (): boolean => this.mounted,
       (): Object | undefined => this.getUIContext().getHostContext(),
-      (): void => { void this.sendDraft(); },
-      (): void => { this.requestFocusSafely('chat.input', 60); }
+      (): void => { void this.dock.sendDraft(); },
+      (): void => { this.dock.requestFocusSafely('chat.input', 60); }
     );
   }
 
@@ -3508,7 +2667,7 @@ export struct Conversation {
     CraftDualShadowUnderlay({ radius: 25, fillColor: this.dropHighlighted ? Colors.selection : this.composerSurface(), tier: 'floating' })
   }
   @Builder composerSpecularTopRim() { CraftSpecularTopRim({ radius: 25 }) }
-  @Builder composer() {
+  @LocalBuilder composer() {
     // The shell measures the decorated editor. Its extra paint area never changes editing layout or hit targets.
     ConversationVoiceHost({
       model: this.model,
@@ -3516,24 +2675,24 @@ export struct Conversation {
       composerBody: () => { this.composerContent(); },
       replyGlowOverlay: () => { this.replyGlow(); },
       onComposerAreaChange: (width: number, height: number): void => {
-        this.composerFrameWidth = width;
-        this.composerFrameHeight = height;
+        this.dock.composerFrameWidth = width;
+        this.dock.composerFrameHeight = height;
       },
       onOpenVoiceSettings: (page: string, row: ResourceRow): void => this.onOpenVoiceSettings(page, row)
     })
   }
   @Builder composerAttachmentGlyph() {
     if (this.composerPinned('core/composer.open-attachments')) {
-      SymbolGlyph(Symbols.plus).fontSize(String(this.restingSize.plus) + 'vp').fontWeight(FontWeight.Regular).fontColor([this.toolInk()])
+      SymbolGlyph(Symbols.plus).fontSize(String(this.dock.restingSize.plus) + 'vp').fontWeight(FontWeight.Regular).fontColor([this.toolInk()])
     } else {
       this.moreDotsGlyph(this.toolInk())
     }
   }
   @Builder composerAttachmentLauncher() {
     ComposerAttachmentLauncher({
-      actionSize: this.composerActionSize(),
+      actionSize: this.dock.composerActionSize(),
       label: tr(this.composerPinned('core/composer.open-attachments') ? 'attach' : 'more'),
-      launcherEnabled: !this.sending && !this.attachments.busy && !this.model.draftLoading,
+      launcherEnabled: !this.dock.sending && !this.attachments.busy && !this.model.draftLoading,
       bindLongPress: this.showContextMenu || !this.model.demo,
       attachmentShown: this.nativeChooser('attachments'), actionsShown: this.nativeChooser('actions'),
       attachmentOptions: this.attachmentMenuOptions(), actionsOptions: this.actionContextMenuOptions(),
@@ -3543,9 +2702,9 @@ export struct Conversation {
     })
   }
   @Builder composerModeControl(showButton: boolean) {
-    SessionComposerModeChip({ model: this.model, active: this.active && !this.draftEditorOpen,
+    SessionComposerModeChip({ model: this.model, active: this.active && !this.dock.draftEditorOpen,
       showButton, compact: composerModelVariant(this.composerPlacements) === 'compact', openMenuRequest: this.modeMenuRequest,
-      onMenu: (open: boolean) => { this.modeMenuOpen = open; }
+      onMenu: (open: boolean): void => { this.dock.modeMenuOpen = open; }
     }).layoutWeight(1)
   }
   @Builder composerDictationControl(showButton: boolean) {
@@ -3553,47 +2712,47 @@ export struct Conversation {
       model: this.model,
       coordinator: this.voiceHost,
       ink: this.toolInk(),
-      actionSize: this.composerActionSize(),
-      microphoneSize: this.restingSize.microphone,
+      actionSize: this.dock.composerActionSize(),
+      microphoneSize: this.dock.restingSize.microphone,
       resting: this.composerAvailable(),
-      controlsActive: this.active && !this.draftEditorOpen && !this.sending && !this.model.draftLoading,
-      sending: this.sending,
+      controlsActive: this.active && !this.dock.draftEditorOpen && !this.dock.sending && !this.model.draftLoading,
+      sending: this.dock.sending,
       showButton,
       openRequest: this.dictationRequest,
       canSendCurrent: (): boolean => this.sendCurrent(),
       isComposerAvailable: (): boolean => this.composerAvailable(),
-      onRequestInputFocus: (): void => this.requestFocusSafely('chat.input')
+      onRequestInputFocus: (): void => this.dock.requestFocusSafely('chat.input')
     })
   }
   @Builder inlineExpandButton() {
     Button({ type: ButtonType.Circle }) {
       SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right')).fontSize('17vp').fontColor([Colors.ink])
-    }.width(this.restingSize.target).height(this.restingSize.target).padding(0).backgroundColor(Color.Transparent)
-      .responseRegion(ButtonStyles.touchRegion(this.restingSize.target))
+    }.width(this.dock.restingSize.target).height(this.dock.restingSize.target).padding(0).backgroundColor(Color.Transparent)
+      .responseRegion(ButtonStyles.touchRegion(this.dock.restingSize.target))
       .accessibilityText(tr('phone_chat_expand_editor')).bindTips(tr('phone_chat_expand_editor'))
-      .onClick(() => this.expandDraftEditor()).id('chat.expand')
+      .onClick((): void => this.dock.expandDraftEditor()).id('chat.expand')
   }
   @Builder orderedComposerToolRow() {
     ComposerPinnedTools({
-      ordered: this.orderedComposerTools, actionSize: this.composerActionSize(), ink: this.toolInk(), showExtraTools: !this.model.demo,
-      modelAvailable: this.composerModelAvailable(), expandAvailable: this.offersDraftEditor(), dictationAvailable: this.canShowDictation(),
-      attachmentsEnabled: this.composerAvailable() && !this.sending && !this.attachments.busy && !this.model.draftLoading,
-      referencesEnabled: this.composerAvailable() && this.model.connected && !this.sending && !this.model.draftLoading,
+      ordered: this.orderedComposerTools, actionSize: this.dock.composerActionSize(), ink: this.toolInk(), showExtraTools: !this.model.demo,
+      modelAvailable: this.composerModelAvailable(), expandAvailable: this.dock.offersDraftEditor(), dictationAvailable: this.canShowDictation(),
+      attachmentsEnabled: this.composerAvailable() && !this.dock.sending && !this.attachments.busy && !this.model.draftLoading,
+      referencesEnabled: this.composerAvailable() && this.model.connected && !this.dock.sending && !this.model.draftLoading,
       attachments: () => { this.composerAttachmentLauncher(); }, model: () => { this.composerModeControl(true); },
       dictation: () => { this.composerDictationControl(true); }, expand: () => { this.inlineExpandButton(); },
       onPick: (id: string, event: ClickEvent): void => {
-        if (!this.composerAvailable() || !this.composerPinned(id) || this.sending || this.model.draftLoading) return;
+        if (!this.composerAvailable() || !this.composerPinned(id) || this.dock.sending || this.model.draftLoading) return;
         if (id === 'core/composer.attach-local') this.openAttachmentChooser(event, 'local');
-        else if (this.model.connected) this.triggerMentionInput(id === 'core/composer.reference-file' ? ['files'] : ['sessions']);
+        else if (this.model.connected) this.dock.triggerMentionInput(id === 'core/composer.reference-file' ? ['files'] : ['sessions']);
       }
     })
   }
 
   @Builder composerContent() {
     Column({ space: Tokens.gap }) {
-      if (hasVisibleComposerQueue(this.composerQueueState)) {
+      if (hasVisibleComposerQueue(this.dock.composerQueueState)) {
         ComposerTopStrip({
-          queue: this.composerQueueState,
+          queue: this.dock.composerQueueState,
           relayKey: this.relayKey,
           delivering: this.relayDelivery.busy(this.relayKey),
           onDeliverRelays: (key: string) => {
@@ -3601,7 +2760,7 @@ export struct Conversation {
             void this.relayDelivery.deliver(owner, key,
               (): boolean => owner === this.model && this.sendCurrent() && !this.viewingHistory, showRelayNotice);
           },
-          busy: this.queueSendNowTarget !== '' && this.queueSendNowTarget === this.queueSendNowKey(),
+          busy: this.queueSendNowTarget !== '' && this.queueSendNowTarget === this.dock.queueSendNowKey(),
           onSendNow: () => { void this.sendQueuedNow(); },
           onEditQueued: (index: number) => { void this.mutateQueued(index, 'edit'); },
           onDeleteQueued: (index: number) => { void this.mutateQueued(index, 'delete'); },
@@ -3609,38 +2768,39 @@ export struct Conversation {
         })
       }
       if (this.model.hasForwardContext()) PhoneChatForwardTray({model:this.model})
-      if (!this.draftEditorOpen && !this.voiceHost.talkMode) SavedPromptShortcuts({ model: this.model,
-        formFactor: this.placementFormFactor, fillEnabled: !this.sending,
-        admit: () => this.sendCurrent() && this.composerAvailable() && !this.sending && !this.draftEditorOpen && !this.voiceHost.talkMode })
-      AttachmentStrip({ attachments: this.attachments.attachments, errorKey: this.attachments.errorKey, actionsEnabled: !this.sending && !this.attachments.busy,
-          onRemove: (id: string) => this.attachments.remove(id), onEdit: (id: string) => this.editAttachmentImage(id), onPreview: (item: ChatAttachment) => this.preview(item) })
+      if (!this.dock.draftEditorOpen && !this.voiceHost.talkMode) SavedPromptShortcuts({ model: this.model,
+        formFactor: this.placementFormFactor, fillEnabled: !this.dock.sending,
+        admit: (): boolean => this.sendCurrent() && this.composerAvailable() && !this.dock.sending && !this.dock.draftEditorOpen && !this.voiceHost.talkMode })
+      AttachmentStrip({ attachments: this.attachments.attachments, errorKey: this.attachments.errorKey, actionsEnabled: !this.dock.sending && !this.attachments.busy,
+        onRemove: (id: string): void => { void this.attachments.remove(id); },
+        onEdit: (id: string): void => this.editAttachmentImage(id), onPreview: (item: ChatAttachment): void => { void this.dock.preview(item); } })
       ForEach(this.model.draftMessageQuotes(), (ref: Record<string, Object>) => {
         ComposerQuoteBarRow({
-          quoteRef: ref, sending: this.sending, canAskSide: this.model.canAskOnTheSide(this.model.selected),
-          beautifulStyle: this.model.style === 'beautiful', quoteRemoveSize: this.quoteRemoveSize,
+          quoteRef: ref, sending: this.dock.sending, canAskSide: this.model.canAskOnTheSide(this.model.selected),
+          beautifulStyle: this.model.style === 'beautiful', quoteRemoveSize: this.dock.quoteRemoveSize,
           compactSlab: this.environment.isCompactSlab,
           onAskSide: () => { this.model.removeMessageQuote(ref); this.openSelectionSideQuestion(Wire.text(ref, 'text'), Wire.text(ref, 'title'), Wire.text(ref, 'msg')); },
           onRemove: () => this.model.removeMessageQuote(ref)
         })
       }, (ref: Record<string, Object>, index: number) => Wire.text(ref, 'msg', Wire.text(ref, 'item_id')) + ':' + String(index))
-      MentionDraftChips({ model: this.model, sending: this.sending })
+      MentionDraftChips({ model: this.model, sending: this.dock.sending })
       if (this.model.nonMentionOtherContextTitle()) Row({ space: Tokens.gap }) {
         Text(this.model.nonMentionOtherContextTitle())
           .fontSize(Tokens.typeSize('secondary', this.environment.isCompactSlab))
           .minFontScale(Tokens.typeMinScale('secondary'))
           .maxFontScale(Tokens.typeMaxScale('secondary'))
           .fontColor(Colors.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-        Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('remove')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('remove', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('remove')).bindTips(tr('remove')).enabled(!this.sending).onClick(() => this.model.removeNonMentionOtherContexts())
+        Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('remove')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('remove', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('remove')).bindTips(tr('remove')).enabled(!this.dock.sending).onClick((): void => this.model.removeNonMentionOtherContexts())
       }.width('100%')
-      if (this.mentionMenu.open && this.composerAvailable() && !this.draftEditorOpen) {
+      if (this.dock.mentionMenu.open && this.composerAvailable() && !this.dock.draftEditorOpen) {
         MentionMenuOverlay({
-          state: this.mentionMenu,
-          onPick: (row: MentionRowItem) => { void this.pickMentionRow(row); }
+          state: this.dock.mentionMenu,
+          onPick: (row: MentionRowItem): void => { void this.dock.pickMentionRow(row); }
         })
       }
-      if (this.matchingSlashCommands().length > 0 && this.composerAvailable() && !this.draftEditorOpen && !this.mentionMenu.open) {
+      if (this.dock.matchingSlashCommands().length > 0 && this.composerAvailable() && !this.dock.draftEditorOpen && !this.dock.mentionMenu.open) {
         Column({ space: Tokens.spaceXs }) {
-          ForEach(this.matchingSlashCommands(), (cmd: SlashCommandChoice) => {
+          ForEach(this.dock.matchingSlashCommands(), (cmd: SlashCommandChoice): void => {
             Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
               Row({ space: Tokens.gap }) {
                 Text(cmd.name)
@@ -3740,141 +2900,141 @@ export struct Conversation {
         .id('chat.composer.drop_hint')
       }
       if (this.orderedComposerTools.length > 0) this.orderedComposerToolRow()
-      GridRow({ columns: this.composerColumns(), gutter: { x: 0, y: 0 } }) {
-        GridCol({ span: this.expandedComposer() ? this.composerColumns() : this.composerColumns() - this.leftColumns() - this.sendColumns(), order: this.expandedComposer() ? 0 : 1 }) {
+      GridRow({ columns: this.dock.composerColumns(), gutter: { x: 0, y: 0 } }) {
+        GridCol({ span: this.expandedComposer() ? this.dock.composerColumns() : this.dock.composerColumns() - this.dock.leftColumns() - this.dock.sendColumns(), order: this.expandedComposer() ? 0 : 1 }) {
           Row({ space: Tokens.spaceXs }) {
             if (!this.expandedComposer() && this.composerAvailable()) {
               ConversationTalkModeControl({
                 coordinator: this.voiceHost,
                 ink: this.toolInk(),
-                actionSize: this.composerActionSize(),
-                microphoneSize: this.restingSize.microphone,
-                controlsActive: this.active && !this.draftEditorOpen && !this.sending && !this.model.draftLoading,
+                actionSize: this.dock.composerActionSize(),
+                microphoneSize: this.dock.restingSize.microphone,
+                controlsActive: this.active && !this.dock.draftEditorOpen && !this.dock.sending && !this.model.draftLoading,
                 onStopEditing: () => {
-                  this.clearFocusTimer();
-                  this.inlineField.stopEditing();
+                  this.dock.clearFocusTimer();
+                  this.stopField(this.inlineField);
                 },
-                onRequestInputFocus: () => this.requestFocusSafely('chat.input', 60)
+                onRequestInputFocus: (): void => this.dock.requestFocusSafely('chat.input', 60)
               })
             }
             if (this.voiceHost.talkMode && !this.expandedComposer() && this.composerAvailable()) {
               ConversationTalkCapsuleStrip({
                 model: this.model,
                 coordinator: this.voiceHost,
-                actionSize: this.composerActionSize(),
-                controlsActive: this.active && !this.draftEditorOpen && !this.sending && !this.model.draftLoading,
+                actionSize: this.dock.composerActionSize(),
+                controlsActive: this.active && !this.dock.draftEditorOpen && !this.dock.sending && !this.model.draftLoading,
                 canSendCurrent: (): boolean => this.sendCurrent(),
                 canAdmission: (): boolean => this.admission(),
                 isMounted: (): boolean => this.mounted,
                 isComposerAvailable: (): boolean => this.composerAvailable(),
-                onSendDraft: (): void => { void this.sendDraft(); },
-                onRequestInputFocus: (): void => this.requestFocusSafely('chat.input', 60)
+                onSendDraft: (): void => { void this.dock.sendDraft(); },
+                onRequestInputFocus: (): void => this.dock.requestFocusSafely('chat.input', 60)
               })
                 .layoutWeight(1)
             } else {
           Stack({alignContent:Alignment.TopEnd}) {
             Stack({alignContent:Alignment.Start}) {
-              TextArea({ text: this.model.draft, controller:this.inlineField, placeholder:this.composerPlaceholder() })
+              TextArea({ text: this.model.draft, controller:this.inlineField, placeholder:this.dock.composerPlaceholder() })
                 .keyboardAppearance(this.environment.dark ? KeyboardAppearance.DARK_IMMERSIVE : KeyboardAppearance.LIGHT_IMMERSIVE)
                 .maxLength(Tokens.maxMessage).width('100%')
-                .fontSize(this.expandedComposer() ? String(this.readingSize.points) + 'vp' : Tokens.body)
+                .fontSize(this.expandedComposer() ? String(this.dock.readingSize.points) + 'vp' : Tokens.body)
                 .minFontScale(Tokens.typeMinScale('bodyReading'))
                 .maxFontScale(Tokens.typeMaxScale('bodyReading'))
-                .placeholderFont({size:String(this.restingSize.promptPoints) + 'vp'})
+                .placeholderFont({size:String(this.dock.restingSize.promptPoints) + 'vp'})
                 .fontColor(Colors.ink).placeholderColor(Color.Transparent).caretColor(Colors.action).backgroundColor(Color.Transparent)
-                .lineHeight(this.expandedComposer() ? String(this.readingSize.advance) + 'vp' : String(Tokens.lineHeight) + 'fp')
-                .letterSpacing(this.expandedComposer() ? String(this.draftTracking) + 'vp' : 0).wordBreak(WordBreak.BREAK_WORD)
+                .lineHeight(this.expandedComposer() ? String(this.dock.readingSize.advance) + 'vp' : String(Tokens.lineHeight) + 'fp')
+                .letterSpacing(this.expandedComposer() ? String(this.dock.draftTracking) + 'vp' : 0).wordBreak(WordBreak.BREAK_WORD)
                 .padding(this.expandedComposer() ? 0 : { left: Tokens.gap, right: Tokens.gap, top: Tokens.inset, bottom: Tokens.inset })
-                .height(this.expandedComposer() ? this.expandedFieldHeight() : this.composerActionSize())
-                .enabled(!this.sending && !this.model.draftLoading && !this.voiceHost.fieldHoldActive)
+                .height(this.expandedComposer() ? this.dock.expandedFieldHeight() : this.dock.composerActionSize())
+                .enabled(!this.dock.sending && !this.model.draftLoading && !this.voiceHost.fieldHoldActive)
                 .hitTestBehavior(this.voiceHost.fieldHoldActive ? HitTestMode.None : HitTestMode.Default)
-                .onFocus(() => { this.focusInlineEditor(); this.setComposerTextInputFocus(false, true); this.voiceHost.talkMode = false; })
-                .onBlur(() => { this.setComposerTextInputFocus(false, false); this.releaseInlineLayout(); this.fieldFocused=false;this.composingReturn=false;this.returnKeyMode='';this.modifierRevision++;this.allowLineBreak=false;this.inputRevision++; })
+                .onFocus((): void => { this.focusInlineEditor(); this.dock.setComposerTextInputFocus(false, true); this.voiceHost.talkMode = false; })
+                .onBlur((): void => { this.dock.setComposerTextInputFocus(false, false); this.releaseInlineLayout(); this.dock.blurInline(); })
                 .enterKeyType(this.look.returnSends ? EnterKeyType.Send : EnterKeyType.NEW_LINE).enablePreviewText(true)
-                .onKeyPreIme((event:KeyEvent) => this.observeReturnModifiers(event))
-                .onWillChange((change:EditableTextChangeValue) => { this.observeComposition(change.previewText); return true; })
-                .onPaste(() => this.allowNextLineBreak())
-                .onSubmit((key:EnterKeyType,event?:SubmitEvent) => this.submittedInline(key,event))
-                .onTextSelectionChange((start:number,end:number) => { if (!this.draftEditorOpen) { this.rememberSelection(start,end); if (this.fieldFocused && start === end) this.mentionMenu.onDraftChange(this.model, this.model.draft, end); } })
-                .onChange((value:string,preview?:PreviewText) => this.inputChanged(value,preview)).accessibilityDescription(tr('talk_field_accessibility_hint')).id('chat.input')
+                .onKeyPreIme((event:KeyEvent): boolean => this.dock.observeReturnModifiers(event))
+                .onWillChange((change:EditableTextChangeValue): boolean => { this.dock.observeComposition(change.previewText); return true; })
+                .onPaste((): void => this.dock.allowNextLineBreak())
+                .onSubmit((key:EnterKeyType,event?:SubmitEvent): void => this.dock.submittedInline(key,event))
+                .onTextSelectionChange((start:number,end:number): void => { if (!this.dock.draftEditorOpen) { this.dock.rememberSelection(start,end); if (this.dock.fieldFocused && start === end) this.dock.mentionMenu.onDraftChange(this.model, this.model.draft, end); } })
+                .onChange((value:string,preview?:PreviewText): void => this.dock.inputChanged(value,preview)).accessibilityDescription(tr('talk_field_accessibility_hint')).id('chat.input')
               // The native editor keeps its accessible hint and reading size. Its visible prompt uses the shell's single line.
               if (!this.model.draft) {
-                if (this.inlinePastePromptOffer() !== null) {
+                if (this.dock.inlinePastePromptOffer() !== null) {
                   ConversationComposerPasteSlot({
-                    offer: this.inlinePastePromptOffer()!,
-                    placeholder: this.composerPlaceholder(),
-                    promptPoints: this.restingSize.promptPoints,
-                    minActionHeight: this.composerActionSize(),
+                    offer: this.dock.inlinePastePromptOffer()!,
+                    placeholder: this.dock.composerPlaceholder(),
+                    promptPoints: this.dock.restingSize.promptPoints,
+                    minActionHeight: this.dock.composerActionSize(),
                     reduceMotion: this.environment.reduceMotion,
-                    onPaste: (offer: InlinePasteOffer): void => { void this.executeInlinePaste(offer); }
+                    onPaste: (offer: InlinePasteOffer): void => { void this.dock.executeInlinePaste(offer); }
                   })
                 } else if (this.showsCollapsedHoldHint()) {
-                  ComposerHoldHint({ queued: this.model.agentQueuesMessages(), pressed: this.fieldPressPressed, minHeight: this.expandedComposer() ? this.expandedFieldHeight() : Math.max(Tokens.touch, this.composerActionSize()) })
+                  ComposerHoldHint({ queued: this.model.agentQueuesMessages(), pressed: this.fieldPressPressed, minHeight: this.expandedComposer() ? this.dock.expandedFieldHeight() : Math.max(Tokens.touch, this.dock.composerActionSize()) })
                 } else {
-                  Text(this.composerPlaceholder()).width('100%').maxLines(1)
-                    .minFontSize(String(this.restingSize.promptPoints / 2) + 'vp').maxFontSize(String(this.restingSize.promptPoints) + 'vp')
+                  Text(this.dock.composerPlaceholder()).width('100%').maxLines(1)
+                    .minFontSize(String(this.dock.restingSize.promptPoints / 2) + 'vp').maxFontSize(String(this.dock.restingSize.promptPoints) + 'vp')
                     .textOverflow({overflow:TextOverflow.Ellipsis}).fontColor(Colors.tertiary)
                     .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
                 }
               }
-            }.width('100%').constraintSize({minHeight:this.expandedComposer() ? this.composerActionSize() * (this.hasInlineDraftExpand() ? 48 : 44) / 44 : this.composerActionSize()})
-              .padding(this.expandedComposer() ? {left:Tokens.inset, right:Tokens.inset + (this.hasInlineDraftExpand() ? this.restingSize.target : 0), top:Tokens.page} : 0)
-            Stack().width('100%').height(this.expandedComposer() ? this.expandedFieldHeight() : Math.max(Tokens.touch, this.composerActionSize()))
-              .constraintSize({ minHeight: Math.max(Tokens.touch, this.composerActionSize()) }).backgroundColor(Color.Transparent).zIndex(1)
+            }.width('100%').constraintSize({minHeight:this.expandedComposer() ? this.dock.composerActionSize() * (this.dock.hasInlineDraftExpand() ? 48 : 44) / 44 : this.dock.composerActionSize()})
+              .padding(this.expandedComposer() ? {left:Tokens.inset, right:Tokens.inset + (this.dock.hasInlineDraftExpand() ? this.dock.restingSize.target : 0), top:Tokens.page} : 0)
+            Stack().width('100%').height(this.expandedComposer() ? this.dock.expandedFieldHeight() : Math.max(Tokens.touch, this.dock.composerActionSize()))
+              .constraintSize({ minHeight: Math.max(Tokens.touch, this.dock.composerActionSize()) }).backgroundColor(Color.Transparent).zIndex(1)
               .hitTestBehavior(this.collapsedFieldHoldEnabled() || this.voiceHost.fieldHoldActive ? HitTestMode.Block : HitTestMode.None)
               .onTouch((event: TouchEvent) => this.handleCollapsedFieldTouch(event)).accessibilityLevel('no').id('chat.composer.hold_catcher')
-            if (this.hasInlineDraftExpand()) {
+            if (this.dock.hasInlineDraftExpand()) {
               Stack() { this.inlineExpandButton() }
                 .margin({ right: Tokens.fine, top: Tokens.fine }).zIndex(2)
             }
             if (!this.composerPinned('core/composer.model')) this.composerModeControl(false)
             if (this.composerMore('module/voice/dictation') && this.canShowDictation()) this.composerDictationControl(false)
-          }.layoutWeight(1).constraintSize({minHeight:this.expandedComposer() ? this.restingSize.target : this.composerActionSize()}).bindSheet($$this.draftEditorOpen,this.draftPage(),
+          }.layoutWeight(1).constraintSize({minHeight:this.expandedComposer() ? this.dock.restingSize.target : this.dock.composerActionSize()}).bindSheet($$this.dock.draftEditorOpen,this.draftPage(),
             {height:this.pageSheetHeight(),showClose:false,dragBar:false,backgroundColor:Colors.surface,keyboardAvoidMode:SheetKeyboardAvoidMode.RESIZE_ONLY,
-              onAppear:() => { this.measurePageSheet(); this.focusDraftPage(); },onWillDismiss:(action:DismissSheetAction) => { this.finishPageInput(); action.dismiss(); },
-              onDisappear:() => this.draftPageGone()})
+              onAppear:(): void => { this.measurePageSheet(); this.dock.focusDraftPage(); },onWillDismiss:(action:DismissSheetAction): void => { this.dock.finishPageInput(); action.dismiss(); },
+              onDisappear:(): void => this.dock.draftPageGone()})
             }
             if (!this.expandedComposer() && !this.voiceHost.talkMode && this.composerAvailable() && this.voiceHost.canStartVoiceInChat(this.model)) {
               ConversationVoiceStartButton({
                 model: this.model,
                 ink: this.toolInk(),
-                actionSize: this.composerActionSize(),
-                controlsActive: this.active && !this.draftEditorOpen && !this.sending,
+                actionSize: this.dock.composerActionSize(),
+                controlsActive: this.active && !this.dock.draftEditorOpen && !this.dock.sending,
                 onStopEditing: () => {
-                  this.clearFocusTimer();
-                  this.inlineField.stopEditing();
+                  this.dock.clearFocusTimer();
+                  this.stopField(this.inlineField);
                 }
               })
             }
           }.width('100%').alignItems(VerticalAlign.Center)
         }.id(this.editorAnchorId)
-          .onAreaChange((_old: Area, area: Area) => { this.editorLeft = Number(area.globalPosition.x); this.editorTop = Number(area.globalPosition.y); this.editorWidth = Number(area.width); this.editorHeight = Number(area.height); })
+          .onAreaChange((_old: Area, area: Area): void => { this.dock.editorLeft = Number(area.globalPosition.x); this.dock.editorTop = Number(area.globalPosition.y); this.dock.editorWidth = Number(area.width); this.dock.editorHeight = Number(area.height); })
           .bindPopup(this.chooser.shown && this.chooser.session?.preserveInput === true, this.chooserPopupOptions())
-        if (this.leftColumns() > 0) GridCol({ span: this.verticalActions() ? this.composerColumns() : this.leftColumns(), order: this.expandedComposer() ? this.verticalActions() ? 2 : 1 : 0 }) {
+        if (this.dock.leftColumns() > 0) GridCol({ span: this.dock.verticalActions() ? this.dock.composerColumns() : this.dock.leftColumns(), order: this.expandedComposer() ? this.dock.verticalActions() ? 2 : 1 : 0 }) {
           Row({ space: this.expandedComposer() ? Tokens.fine : Tokens.gap }) {
             if (!this.orderedComposerTools.length) this.composerAttachmentLauncher()
-            if (this.expandedComposer() && this.inlineKeyboardAction()) this.hideKeyboard(false)
-          }.width('100%').padding({left:this.expandedComposer() ? Tokens.fine : 0}).constraintSize({ minHeight: this.composerActionSize() }).alignItems(VerticalAlign.Center)
+            if (this.expandedComposer() && this.dock.inlineKeyboardAction()) this.hideKeyboard(false)
+          }.width('100%').padding({left:this.expandedComposer() ? Tokens.fine : 0}).constraintSize({ minHeight: this.dock.composerActionSize() }).alignItems(VerticalAlign.Center)
         }
-        if (this.expandedComposer() && !this.verticalActions() && !this.orderedComposerTools.length &&
-          this.composerPinned('core/composer.model')) GridCol({ span: this.composerColumns() - this.leftColumns() - this.sendColumns(), order: 3 }) {
+        if (this.expandedComposer() && !this.dock.verticalActions() && !this.orderedComposerTools.length &&
+          this.composerPinned('core/composer.model')) GridCol({ span: this.dock.composerColumns() - this.dock.leftColumns() - this.dock.sendColumns(), order: 3 }) {
           Row() {
             this.composerModeControl(true)
-          }.width('100%').constraintSize({ minHeight: this.composerActionSize() })
+          }.width('100%').constraintSize({ minHeight: this.dock.composerActionSize() })
         }
-        if (this.sendColumns() > 0 || this.verticalActions()) GridCol({ span: this.verticalActions() ? this.composerColumns() : this.sendColumns(), order: this.expandedComposer() ? this.verticalActions() ? 1 : 4 : 2 }) {
+        if (this.dock.sendColumns() > 0 || this.dock.verticalActions()) GridCol({ span: this.dock.verticalActions() ? this.dock.composerColumns() : this.dock.sendColumns(), order: this.expandedComposer() ? this.dock.verticalActions() ? 1 : 4 : 2 }) {
           Row({space:this.expandedComposer() ? Tokens.fine : 0}) {
-          if (this.verticalActions() && !this.orderedComposerTools.length && this.composerPinned('core/composer.model')) this.composerModeControl(true)
-          if (this.hasInlineDictation() && this.canShowDictation()) {
+          if (this.dock.verticalActions() && !this.orderedComposerTools.length && this.composerPinned('core/composer.model')) this.composerModeControl(true)
+          if (this.dock.hasInlineDictation() && this.canShowDictation()) {
             this.composerDictationControl(true)
           }
-          if (this.hasComposerAction()) Button({ type: ButtonType.Circle }) {
-            this.composerRound(this.expandedComposer() ? this.composerActionSize() : 44, this.expandedComposer())
-          }.accessibilityText(tr(this.primaryActionKey())).buttonStyle(ButtonStyleMode.TEXTUAL).padding(0)
-            .width(this.expandedComposer() ? this.composerActionSize() : 44).height(this.expandedComposer() ? this.composerActionSize() : 44)
-            .responseRegion(ButtonStyles.touchRegion(this.expandedComposer() ? this.composerActionSize() : 44))
+          if (this.dock.hasComposerAction()) Button({ type: ButtonType.Circle }) {
+            this.composerRound(this.expandedComposer() ? this.dock.composerActionSize() : 44, this.expandedComposer())
+          }.accessibilityText(tr(this.dock.primaryActionKey())).buttonStyle(ButtonStyleMode.TEXTUAL).padding(0)
+            .width(this.expandedComposer() ? this.dock.composerActionSize() : 44).height(this.expandedComposer() ? this.dock.composerActionSize() : 44)
+            .responseRegion(ButtonStyles.touchRegion(this.expandedComposer() ? this.dock.composerActionSize() : 44))
             .backgroundColor(Color.Transparent)
-            .enabled(this.primaryEnabled())
+            .enabled(this.dock.primaryEnabled())
             .scale({ x: this.sendPressed ? 0.90 : 1, y: this.sendPressed ? 0.90 : 1 })
             .animation(Motion.release(this.environment.reduceMotion))
             .transition(Motion.fadeScale(this.environment.reduceMotion, 0.8))
@@ -3884,18 +3044,18 @@ export struct Conversation {
             })
             .onClick(() => {
               if (!this.sendCurrent()) return;
-              if (this.primaryStop()) { Haptics.warning(); this.model.stop(() => this.sendCurrent()); }
-              else { Haptics.impactMedium(); this.sendDraft(); }
+              if (this.dock.primaryStop()) { Haptics.warning(); this.model.stop((): boolean => this.sendCurrent()); }
+              else { Haptics.impactMedium(); this.dock.sendDraft(); }
             }).id('chat.send')
-          }.width('100%').height(this.composerActionSize()).alignItems(VerticalAlign.Center).justifyContent(FlexAlign.End)
+          }.width('100%').height(this.dock.composerActionSize()).alignItems(VerticalAlign.Center).justifyContent(FlexAlign.End)
             .padding({ right: this.expandedComposer() ? Tokens.fine : 0 })
         }
-      }.width('100%').onAreaChange((_old: Area, area: Area) => { const width = Number(area.width); if (Number.isFinite(width) && width > 0) this.composerWidth = width; })
-    }.padding(this.composerPadding()).backgroundColor(this.dropHighlighted ? Colors.selection : this.composerSurface())
+      }.width('100%').onAreaChange((_old: Area, area: Area): void => { const width = Number(area.width); if (Number.isFinite(width) && width > 0) this.dock.composerWidth = width; })
+    }.padding(this.dock.composerPadding()).backgroundColor(this.dropHighlighted ? Colors.selection : this.composerSurface())
       .backgroundBlurStyle(PhoneStyle.usesBlurMaterial(this.model.style === 'beautiful' ? 'beautiful' : Colors.styleID) && !this.legacyInterface ? BlurStyle.COMPONENT_THICK : BlurStyle.NONE)
       .background(this.composerDualShadowUnderlay)
       .overlay(this.composerSpecularTopRim(), { align: Alignment.Top })
-      .border({width:this.dropHighlighted ? 1.5 : this.restingComposer() ? String(this.restingStrokePx()) + 'px' : this.composerStroke,
+      .border({width:this.dropHighlighted ? 1.5 : this.dock.restingComposer() ? String(this.dock.restingStrokePx()) + 'px' : this.dock.composerStroke,
         color:this.dropHighlighted ? Colors.link : this.composerRim(),radius:25}).borderRadius(25).width('100%').id('chat.composer')
       .allowDrop([
         uniformTypeDescriptor.UniformDataType.PLAIN_TEXT,
@@ -3910,121 +3070,106 @@ export struct Conversation {
       .shadow(PhoneStyle.floatingElevation(this.environment.dark))
   }
 
-  @Builder taskDock(horizontalInset: number = 0) {
+  @LocalBuilder taskDock() {
     if (this.isAssistantConversationRow() && this.model.connected) {
-          AssistantCards({ model: this.model, feed: this.feed, active: this.active && this.model.connected, onOpenResource: (row: ResourceRow) => this.onOpenResource(row), dockOnly: true, decisionPager:this.decisionPager, dockRoom:this.availableHeight, composerHeight:this.assistantFooterHeight, mainDockSpace:this.mainDockSpace(), onDockVisibility:(shown:boolean):void => { this.assistantDockVisible=shown; }, onOpenCard: (itemId: string, kind: string) => this.onOpenCard(itemId, kind), onOpenSession: (row: ResourceRow) => this.onOpenResource(row),
-            onOpenTodo: (row: ResourceRow) => this.onOpenResource(row), onOpenInbox: (row: ResourceRow) => this.onOpenResource(row), onLink: (address: string) => this.onLink(address), onScopedLink: (address: string, manager: string) => this.forwardScopedLink(address, manager) })
-            .width('100%').padding({ left: horizontalInset, right: horizontalInset })
+      AssistantCards({
+        model: this.model, feed: this.feed, active: this.active && this.model.connected, dockOnly: true,
+        decisionPager: this.decisionPager, dockRoom: this.dock.availableHeight, composerHeight: this.dock.assistantFooterHeight,
+        mainDockSpace: this.dock.mainDockSpace(), onDockVisibility: (shown: boolean): void => { this.dock.assistantDockVisible = shown; },
+        onOpenResource: (row: ResourceRow): void => this.onOpenResource(row),
+        onOpenCard: (itemId: string, kind: string): void => this.onOpenCard(itemId, kind),
+        onOpenSession: (row: ResourceRow): void => this.onOpenResource(row),
+        onOpenTodo: (row: ResourceRow): void => this.onOpenResource(row),
+        onOpenInbox: (row: ResourceRow): void => this.onOpenResource(row),
+        onLink: (address: string): void => this.onLink(address),
+        onScopedLink: (address: string, manager: string): void => this.forwardScopedLink(address, manager)
+      }).width('100%').padding({ left: 0, right: 0 })
     }
   }
   @Computed get pendingHost(): DecisionHost {
     return decisionHost(!!this.model.decision, this.viewingHistory, this.model.selected.kind === 'session');
   }
-  @Builder blockingContent() {
-    Column({ space: Tokens.gap }) {
-      if (this.pendingHost === 'agent') {
-        AgentPendingCards({ model: this.model, room: this.agentCardsRoom(), keyboard: this.environment.keyboardHeightPx > 0, shownSide: this.shownSideSession(),
-          onCountHeight:(height:number) => { if (Math.abs(height-this.agentCountHeight)>.5) this.agentCountHeight=height; }, admission: () => this.sendCurrent(), onLink: (address: string) => this.onLink(address), onScopedLink: (address: string, manager: string) => this.forwardScopedLink(address, manager), onViewTerminal: () => this.onOpenTerminal() })
-          .padding({ left: 12, right: 12 })
-        if (this.viewingHistory) Column() { this.branchReadOnlyComposer() }.width('100%').padding(this.controlsPadding()).animation(Motion.keyboard(this.environment))
-        else if (this.composerAvailable()) Column() { this.composer() }.width('100%').padding(this.controlsPadding()).animation(Motion.keyboard(this.environment))
-          .onAreaChange((_old: Area, area: Area) => {
-            const h = Number(area.height);
-            if (Number.isFinite(h) && Math.abs(h - this.agentComposerHeight) > 0.5) this.agentComposerHeight = h;
-          })
-      } else {
-        this.taskDock()
-      }
-      if (this.showContextMenu && !this.composerAvailable()) Button({ type: ButtonType.Circle }) { this.moreDotsGlyph(Colors.ink) }
-        .attributeModifier(ButtonStyles.quiet).width(Tokens.touch).height(Tokens.touch).padding(0).accessibilityText(tr('more')).onClick(() => { Haptics.tap(); this.openFallbackActions(); })
-        .bindMenu(this.actionsVisible, this.actionsMenu, this.actionMenuOptions(this.actionsRequest)).id('chat.more.fallback')
-    }.width('100%').constraintSize({ maxWidth: Tokens.readingMax, maxHeight: this.maxControlsHeight() })
-      .padding(this.model.selected.kind === 'session' ? 0 : { left: Tokens.inset, right: Tokens.inset, bottom: Tokens.footer, top: Tokens.gap })
-      .onAreaChange((_before: Area, area: Area) => {
-        const height = Number(area.height);
-        if (this.model.decision && Number.isFinite(height) && height > 0) {
-          this.measuredDecision = this.model.decision.id;
-          if (Math.abs(height - this.controlsHeight) > 1) {
-            this.controlsHeight = height;
-            this.reading.dockHeightChanged();
-          }
-        }
-      })
+  @LocalBuilder blockingContent() {
+    if (this.showContextMenu && !this.composerAvailable()) Button({ type: ButtonType.Circle }) { this.moreDotsGlyph(Colors.ink) }
+      .attributeModifier(ButtonStyles.quiet).width(Tokens.touch).height(Tokens.touch).padding(0).accessibilityText(tr('more')).onClick((): void => { Haptics.tap(); this.openFallbackActions(); })
+      .bindMenu(this.actionsVisible, this.actionsMenu, this.actionMenuOptions(this.actionsRequest)).id('chat.more.fallback')
   }
-  @Builder interactionContent() {
-    if (this.pendingHost !== 'none') this.blockingContent()
-    else Scroll(this.controlsScroller) {
-      Column({ space: Tokens.gap }) {
-      if (this.showContextMenu && (this.model.decision || !this.model.canCompose())) Button({ type: ButtonType.Circle }) { this.moreDotsGlyph(Colors.ink) }
-        .attributeModifier(ButtonStyles.quiet).width(Tokens.touch).height(Tokens.touch).padding(0).accessibilityText(tr('more')).onClick(() => { Haptics.tap(); this.openFallbackActions(); })
-        .bindMenu(this.actionsVisible, this.actionsMenu, this.actionMenuOptions(this.actionsRequest)).id('chat.more.fallback')
-      if (!this.viewingHistory) this.taskDock()
-      Column({ space: Tokens.gap }) {
-        if (!this.viewingHistory && this.desktopWait && !this.desktopQuestionHere) {
-          ConversationDesktopWaitCard({
-            proposal: this.desktopProposal,
-            handoffComputer: this.handoffComputer,
-            onOpenComputer: (computer: ResourceRow): void => {
-              if (this.admission() && this.desktopWait) this.onOpenComputer(computer);
-            }
-          })
-        }
-        if (!this.viewingHistory && (this.unifiedContextUsage !== null || !!this.contextWithoutWindow || (this.model.canCompose() && this.sessionIdentity.agent))) this.composerIdentity()
-        if (this.viewingHistory) {
-          this.branchReadOnlyComposer()
-        } else if (this.model.canCompose() && !this.model.decision) {
-          ConversationFallbackSlot({
-            model: this.model,
-            sessionData: this.currentSessionData as Object as Record<string, Object> | undefined,
-            viewingHistory: this.viewingHistory,
-            active: this.active && this.mounted
-          })
-          if (this.attachments.busy && !this.sending && (this.attachments.errorKey === 'chat_attachment_storage_unavailable' || this.model.error === 'cache_unavailable')) Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('retry')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('retry', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('retry')).bindTips(tr('retry')).onClick(() => { this.attachmentKey = ''; this.syncAttachments(); })
-          this.suggestionChipMenu()
-          ConversationOfflineQueueHost({
-            model: this.model,
-            sending: this.sending,
-            canStageDraft: this.canOfflineStageTextDraft()
-          })
-          if (!this.model.demo) ConversationCompactionPill({ model: this.model, active: this.active && this.mounted })
-          if (!this.model.demo) BackgroundTasksBlockerBanner({ model: this.model, active: this.active && this.mounted })
-          if (!this.model.demo) PromptCacheExpiryBanner({ model: this.model, sessionData: this.currentSessionData as Object as Record<string, Object> | undefined, catalogPrices: this.messages.replyCostPrices, pricesRevision: this.messages.replyCostPricesRevision, canCompact: this.sendCurrent() && this.model.canSend(), active: this.active && this.mounted, onCompact: async (): Promise<boolean> => await this.model.send(() => this.sendCurrent(), '/compact') })
-          this.composer()
-        } else if (!this.model.canSend() && !this.model.decision) {
-          if (this.model.takeoverOffered()) Row({space:Tokens.gap}) {
-            if (this.model.takeoverCanResume()) Button(tr('agent_resume_session')).attributeModifier(ButtonStyles.secondary).enabled(!this.takingOver)
-              .onClick(() => { void this.takeOver(false); }).id('chat.takeover')
-            Button(tr('agent_continue_session')).attributeModifier(ButtonStyles.quiet).enabled(!this.takingOver)
-              .onClick(() => { void this.takeOver(true); }).id('chat.continue')
-          }.width('100%').justifyContent(FlexAlign.Center)
-          if (this.model.claudeTakeoverOffered()) {
-            ConversationClaudeTakeoverPanel({
-              model: this.model,
-              takingOver: this.takingOver,
-              onTakeOver: (): void => { void this.takeOverClaude(); },
-              onForkFallback: (): void => { void this.forkClaudeFallback(); }
-            })
+  @Builder decisionDock() {
+    ConversationDecisionDock({
+      dock: this.dock, pendingHost: this.pendingHost, shownSide: this.shownSideSession(),
+      history: this.branchReadOnlyComposer, editor: this.composer, tasks: this.taskDock, fallback: this.blockingContent,
+      onLink: (address: string): void => this.onLink(address),
+      onScopedLink: (address: string, manager: string): void => this.forwardScopedLink(address, manager),
+      onViewTerminal: (): void => this.onOpenTerminal()
+    })
+  }
+  @LocalBuilder interactionContent() {
+    if (this.showContextMenu && (this.model.decision || !this.model.canCompose())) Button({ type: ButtonType.Circle }) { this.moreDotsGlyph(Colors.ink) }
+      .attributeModifier(ButtonStyles.quiet).width(Tokens.touch).height(Tokens.touch).padding(0).accessibilityText(tr('more')).onClick((): void => { Haptics.tap(); this.openFallbackActions(); })
+      .bindMenu(this.actionsVisible, this.actionsMenu, this.actionMenuOptions(this.actionsRequest)).id('chat.more.fallback')
+    if (!this.viewingHistory) this.taskDock()
+    Column({ space: Tokens.gap }) {
+      if (!this.viewingHistory && this.dock.desktopWait && !this.dock.desktopQuestionHere) {
+        ConversationDesktopWaitCard({
+          proposal: this.dock.desktopProposal,
+          handoffComputer: this.dock.handoffComputer,
+          onOpenComputer: (computer: ResourceRow): void => {
+            if (this.admission() && this.dock.desktopWait) this.onOpenComputer(computer);
           }
-          if (this.model.canAttach()) Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('attach_live')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('attach_live', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('attach_live')).bindTips(tr('attach_live')).onClick(() => this.model.attach(() => this.sendCurrent()))
-          Text(this.model.agentInputNotice() ? this.agentNotice() : tr('read_only'))
-            .fontSize(Tokens.typeSize('secondary', this.environment.isCompactSlab)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
-            .padding(Tokens.page)
+        })
+      }
+      if (!this.viewingHistory && (this.dock.unifiedContextUsage !== null || !!this.dock.contextWithoutWindow || (this.model.canCompose() && this.dock.sessionIdentity.agent))) this.composerIdentity()
+      if (this.viewingHistory) {
+        this.branchReadOnlyComposer()
+      } else if (this.model.canCompose() && !this.model.decision) {
+        ConversationFallbackSlot({
+          model: this.model,
+          sessionData: this.currentSessionData as Object as Record<string, Object> | undefined,
+          viewingHistory: this.viewingHistory,
+          active: this.active && this.mounted
+        })
+        if (this.attachments.busy && !this.dock.sending && (this.attachments.errorKey === 'chat_attachment_storage_unavailable' || this.model.error === 'cache_unavailable')) Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('retry')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('retry', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('retry')).bindTips(tr('retry')).onClick((): void => this.dock.syncAttachments(true))
+        this.suggestionChipMenu()
+        ConversationOfflineQueueHost({
+          model: this.model,
+          sending: this.dock.sending,
+          canStageDraft: this.dock.canOfflineStageTextDraft()
+        })
+        if (!this.model.demo) ConversationCompactionPill({ model: this.model, active: this.active && this.mounted })
+        if (!this.model.demo) BackgroundTasksBlockerBanner({ model: this.model, active: this.active && this.mounted })
+        if (!this.model.demo) PromptCacheExpiryBanner({ model: this.model, sessionData: this.currentSessionData as Object as Record<string, Object> | undefined, catalogPrices: this.messages.replyCostPrices, pricesRevision: this.messages.replyCostPricesRevision, canCompact: this.sendCurrent() && this.model.canSend(), active: this.active && this.mounted, onCompact: async (): Promise<boolean> => await this.model.send((): boolean => this.sendCurrent(), '/compact') })
+        this.composer()
+      } else if (!this.model.canSend() && !this.model.decision) {
+        if (this.model.takeoverOffered()) Row({space:Tokens.gap}) {
+          if (this.model.takeoverCanResume()) Button(tr('agent_resume_session')).attributeModifier(ButtonStyles.secondary).enabled(!this.takingOver)
+            .onClick((): void => { void this.takeOver(false); }).id('chat.takeover')
+          Button(tr('agent_continue_session')).attributeModifier(ButtonStyles.quiet).enabled(!this.takingOver)
+            .onClick((): void => { void this.takeOver(true); }).id('chat.continue')
+        }.width('100%').justifyContent(FlexAlign.Center)
+        if (this.model.claudeTakeoverOffered()) {
+          ConversationClaudeTakeoverPanel({
+            model: this.model,
+            takingOver: this.takingOver,
+            onTakeOver: (): void => { void this.takeOverClaude(); },
+            onForkFallback: (): void => { void this.forkClaudeFallback(); }
+          })
         }
-      }.width('100%').onAreaChange((_before:Area,area:Area):void => {
-        if (!this.isAssistantConversationRow()) return;
-        const h=Number(area.height);if (h>0 && Math.abs(h-this.assistantFooterHeight)>0.5) this.assistantFooterHeight=h;
-      })
-      }.width('100%').constraintSize({ maxWidth: Tokens.readingMax }).padding(this.controlsPadding())
-        .animation(Motion.keyboard(this.environment))
-        .onAreaChange((_before: Area, area: Area): void => {
-        const height = Number(area.height);
-        if (Number.isFinite(height) && height > 0 && Math.abs(height - this.controlsHeight) > 1) {
-          this.controlsHeight = height;
-          this.reading.dockHeightChanged();
-          this.revealOverflowingActions();
-        }
-      })
-    }.width('100%').height('100%').enableScrollInteraction(!this.assistantDockVisible || this.controlsHeight>this.maxControlsHeight()+1)
+        if (this.model.canAttach()) Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('attach_live')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('attach_live', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('attach_live')).bindTips(tr('attach_live')).onClick((): void => { void this.model.attach((): boolean => this.sendCurrent()); })
+        Text(this.model.agentInputNotice() ? this.dock.agentNotice() : tr('read_only'))
+          .fontSize(Tokens.typeSize('secondary', this.environment.isCompactSlab)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
+          .padding(Tokens.page)
+      }
+    }.width('100%').onAreaChange((_before:Area,area:Area):void => {
+      if (!this.isAssistantConversationRow()) return;
+      const h=Number(area.height);if (h>0 && Math.abs(h-this.dock.assistantFooterHeight)>0.5) this.dock.assistantFooterHeight=h;
+    })
+  }
+  @Builder interactionPane() {
+    if (this.pendingHost !== 'none') this.decisionDock()
+    else Scroll(this.controlsScroller) {
+      ConversationInteractionDock({ dock: this.dock, controls: this.interactionContent,
+        onOverflow: (): void => this.revealOverflowingActions() })
+    }.width('100%').height('100%').enableScrollInteraction(!this.dock.assistantDockVisible || this.dock.controlsHeight>this.dock.maxControlsHeight()+1)
       .onAreaChange(() => this.revealOverflowingActions())
   }
 
@@ -4048,7 +3193,7 @@ export struct Conversation {
           splitMode: this.usesSideSplitPane, active: this.active && (this.sideSheetOpen || this.usesSideSplitPane),
           onSelectSide: (entry: ResourceRow) => { this.activeSideRow = entry; this.activeSideTabId = sideQuestionTabsStore.rememberLiveTab(this.model, this.model.selected, entry); },
           onSentToParent: () => { if (!this.usesSideSplitPane && this.environment.isCompactSlab) this.sideSheetOpen = false; },
-          onInsertToMain: (text: string) => { if (!this.usesSideSplitPane) this.sideSheetOpen = false; this.insertTextIntoDraft(text); },
+          onInsertToMain: (text: string): void => { if (!this.usesSideSplitPane) this.sideSheetOpen = false; this.dock.insertTextIntoDraft(text); },
           onClose: () => { this.sideSheetOpen = false; this.activeSideRow = undefined; this.activeSideTabId = ''; }, onLink: (address: string) => this.onLink(address), onScopedLink: (address: string, manager: string) => this.forwardScopedLink(address, manager) }).layoutWeight(1)
       }
     }.width('100%').height('100%')
@@ -4090,20 +3235,20 @@ export struct Conversation {
             })
           }
           if (this.useNativeHover) {
-            FoldSplitContainer({ primary: (): void => this.readingSection(), secondary: (): void => this.interactionContent(),
-              expandedLayoutOptions: { verticalSplitRatio: this.ordinarySplitRatio() },
-              foldedLayoutOptions: { verticalSplitRatio: this.ordinarySplitRatio() },
+            FoldSplitContainer({ primary: (): void => this.readingSection(), secondary: (): void => this.interactionPane(),
+              expandedLayoutOptions: { verticalSplitRatio: this.dock.ordinarySplitRatio() },
+              foldedLayoutOptions: { verticalSplitRatio: this.dock.ordinarySplitRatio() },
               hoverModeLayoutOptions: { showExtraRegion: false }, animationOptions: null,
               onHoverStatusChange: (status: HoverModeStatus): void => {
                 hilog.info(0x0000, 'PersonaLayout', 'fold=%{public}d hover=%{public}s rotation=%{public}d window=%{public}d',
                   status.foldStatus, String(status.isHoverMode), status.appRotation, status.windowStatusType);
-              } }).onAreaChange((_old: Area, area: Area): void => { const height = Number(area.height); if (Number.isFinite(height) && height > 0 && Math.abs(height - this.foldContainerHeight) > 0.1) this.foldContainerHeight = height; })
+              } }).onAreaChange((_old: Area, area: Area): void => { const height = Number(area.height); if (Number.isFinite(height) && height > 0 && Math.abs(height - this.dock.foldContainerHeight) > 0.1) this.dock.foldContainerHeight = height; })
           } else {
             Column() { this.readingSection() }.width('100%').layoutWeight(1).clip(true)
             if (this.forwardState.isPicking(this.model)) PhoneChatPickBar({source:this.model,state:this.forwardState})
-            else if (this.pendingHost !== 'none') this.blockingContent()
-            else Column() { this.interactionContent() }.width('100%')
-              .height(Math.max(1, Math.min(this.controlsHeight, this.maxControlsHeight())))
+            else if (this.pendingHost !== 'none') this.decisionDock()
+            else Column() { this.interactionPane() }.width('100%')
+              .height(Math.max(1, Math.min(this.dock.controlsHeight, this.dock.maxControlsHeight())))
           }
         }.layoutWeight(1).height('100%')
 
@@ -4180,11 +3325,11 @@ export struct Conversation {
         .bindSheet($$this.docScannerSheet, this.docScannerContent(), { title: { title: tr('vision_scan_document') }, height: SheetSize.LARGE, showClose: true, onDisappear: () => { this.docScannerSheet = false; } })
       Column().width(0).height(0)
         .bindSheet($$this.branchPickerOpen, this.branchHistorySheetContent(), { height: SheetSize.MEDIUM, showClose: false, dragBar: true, backgroundColor: Colors.sheetBackground, onDisappear: () => { this.branchPickerOpen = false; this.branchPickerGroup = undefined; } })
-      Column().width(0).height(0).bindSheet($$this.importantTurnsOpen, this.importantTurnsSheetContent(), { height: SheetSize.LARGE, detents: [SheetSize.MEDIUM, SheetSize.LARGE], preferType: this.availableWidth >= 600 ? SheetType.CENTER : SheetType.BOTTOM, dragBar: true, showClose: false, backgroundColor: Colors.sheetBackground, onDisappear: (): void => { this.importantTurnsOpen = false; } })
+      Column().width(0).height(0).bindSheet($$this.importantTurnsOpen, this.importantTurnsSheetContent(), { height: SheetSize.LARGE, detents: [SheetSize.MEDIUM, SheetSize.LARGE], preferType: this.dock.availableWidth >= 600 ? SheetType.CENTER : SheetType.BOTTOM, dragBar: true, showClose: false, backgroundColor: Colors.sheetBackground, onDisappear: (): void => { this.importantTurnsOpen = false; } })
       Column().width(0).height(0).bindSheet($$this.replyCostSheetOpen, this.replyCostSheetBuilder(), {
         height: SheetSize.MEDIUM,
         detents: [SheetSize.MEDIUM, SheetSize.LARGE],
-        preferType: this.availableWidth >= 600 ? SheetType.CENTER : SheetType.BOTTOM,
+        preferType: this.dock.availableWidth >= 600 ? SheetType.CENTER : SheetType.BOTTOM,
         dragBar: true,
         showClose: false,
         backgroundColor: Colors.sheetBackground,
@@ -4195,7 +3340,7 @@ export struct Conversation {
       })
       Column().width(0).height(0).bindSheet($$this.turnReviewOpen, this.turnReviewSheetContent(), {
         height: SheetSize.LARGE,
-        preferType: this.availableWidth >= 600 ? SheetType.CENTER : SheetType.BOTTOM,
+        preferType: this.dock.availableWidth >= 600 ? SheetType.CENTER : SheetType.BOTTOM,
         dragBar: true,
         showClose: false,
         backgroundColor: Colors.sheetBackground,
@@ -4212,9 +3357,9 @@ export struct Conversation {
       .onAreaChange((_before: Area, area: Area): void => {
       const height = Number(area.height);
       const width = Number(area.width);
-      this.contentTop = Number(area.globalPosition.y);
-      if (Number.isFinite(width) && width > 0 && Math.abs(width - this.availableWidth) > 1) this.availableWidth = width;
-      if (Number.isFinite(height) && height > 0 && Math.abs(height - this.availableHeight) > 1) this.availableHeight = height;
+      this.dock.contentTop = Number(area.globalPosition.y);
+      if (Number.isFinite(width) && width > 0 && Math.abs(width - this.dock.availableWidth) > 1) this.dock.availableWidth = width;
+      if (Number.isFinite(height) && height > 0 && Math.abs(height - this.dock.availableHeight) > 1) this.dock.availableHeight = height;
     })
   }
 }

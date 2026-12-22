@@ -95,6 +95,7 @@ export function ContextInspector({ data, selected, assistant, lab, onSelect, onB
   const bucket = data.buckets.find((b) => b.key === selected) ?? data.buckets[0];
   const activeKey = bucket?.key ?? selected;
   const bucketSegments = bucket?.segments ?? [];
+  const inventory = bucket?.inventory;
   const topSegments = data.top.filter((segment) =>
     segment.bucket ? segment.bucket === activeKey : activeKey === "turns_and_outputs",
   );
@@ -147,13 +148,38 @@ export function ContextInspector({ data, selected, assistant, lab, onSelect, onB
     <div className="min-h-0 overflow-y-auto overscroll-contain px-4 py-3" key={activeKey}>
       {!lab && <h3 className="font-medium">{inspectorLabel(activeKey)}</h3>}
       <p className={cx("text-submeta text-ink-3", lab ? "mb-2.5" : "my-2")}>
-        {t(lab ? "chat-sessioninsights.inspector_scope_short" : "chat-sessioninsights.inspector_scope")}
+        {inventory ? t("chat-sessioninsights.inspector_inventory_scope")
+          : t(lab ? "chat-sessioninsights.inspector_scope_short" : "chat-sessioninsights.inspector_scope")}
       </p>
       {bucketUnavailable && (
         <p className="mb-2.5 rounded-lg bg-inset px-2.5 py-2 text-submeta text-ink-3" data-inspector-unavailable>
           {t("chat-sessioninsights.inspector_unavailable")}
         </p>
       )}
+      {inventory && <div className="mb-2" data-inspector-inventory>
+        <dl className="divide-y divide-line">
+          {inventory.map((entry, index) => {
+            const server = "name" in entry ? entry : null;
+            const label = "name" in entry ? entry.name
+              : entry.label === "skills" ? t("chat-sessioninsights.inspector_skills")
+              : entry.label.startsWith("global ") ? t("chat-sessioninsights.inspector_global", { file: entry.label.slice(7) }) : entry.label;
+            return <div key={index} className="flex items-center justify-between gap-2 px-2 py-2">
+              <dt className="min-w-0 [overflow-wrap:anywhere]">
+                {label}
+                {server && <span className="block text-submeta text-ink-3">
+                  {server.configured_only ? t("chat-sessioninsights.inspector_configured")
+                    : t("chat-sessioninsights.inspector_tool_counts", { eager: server.eager_tools, lazy: server.lazy_tools })}
+                </span>}
+              </dt>
+              <dd className="shrink-0 text-submeta tabular-nums text-ink-2">
+                {server?.configured_only ? t("chat-sessioninsights.inspector_unmeasured")
+                  : t("chat-sessioninsights.inspector_size", { tokens: formatTokens(entry.estimated_tokens) })}
+              </dd>
+            </div>;
+          })}
+        </dl>
+        {activeKey === "tools_and_mcp" && <p className="mt-2 text-submeta text-ink-3">{t("chat-sessioninsights.inspector_trim")}</p>}
+      </div>}
       {showTop && <section className="mb-3 rounded-lg bg-inset p-2" data-inspector-top>
         <h4 className="mb-1 px-1 font-medium">{t("chat-sessioninsights.inspector_top")}</h4>
         {topSegments.map((segment) => (
@@ -183,7 +209,7 @@ export function ContextInspector({ data, selected, assistant, lab, onSelect, onB
           ))}
         </div>
       )}
-      {!bucketSegments.length && (
+      {!inventory && !bucketSegments.length && (
         <p className="py-3 text-ink-3">{t("chat-sessioninsights.inspector_empty")}</p>
       )}
       {data.limited && <p className="mt-2 text-submeta text-ink-3">{t("chat-sessioninsights.inspector_limited")}</p>}

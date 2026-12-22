@@ -529,9 +529,12 @@ test('Pillar 5 (#34432): blocked decision card controls and execution-time mutua
   );
 
   // AssistantFeed checks both busy and sending synchronously before dispatching
-  const feedSrc = readText('entry/src/main/ets/models/AssistantFeed.ets');
-  assert.match(feedSrc, /answerTodoDecision[\s\S]*?decisionReplyState\(key\) === 'sending'/);
-  assert.match(feedSrc, /dismissTodoDecision[\s\S]*?decisionReplyState\(key\) === 'sending'/);
+  const feedSrc = readText('entry/src/main/ets/models/AssistantTodoController.ets');
+  assert.match(feedSrc, /private replyPending\(key: string\)[^}]*state === 'sending' \|\| state === 'unsure'/);
+  for (const method of ['answerTodoDecision', 'sendTodoDecisionWords', 'dismissTodoDecision']) {
+    const body = feedSrc.split(`async ${method}(`)[1].split('\n  }')[0];
+    assert.match(body, /decisionOutcomes\[key\] === 'busy' \|\| this\.replyPending\(key\)/);
+  }
   const cardsSrc = readText('entry/src/main/ets/components/AssistantCards.ets');
   assert.match(cardsSrc, /private dismiss\(entryId: string, todo: Record<string, Object>\): void/);
   assert.match(cardsSrc, /accessibilityText\(tr\('card_action_dismiss'\)/);

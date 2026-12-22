@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
-	"unicode/utf8"
 )
 
 // A workbook from JSON or CSV. JSON: {"sheets":[{"name":"Sales","header":["Month","Revenue"],"rows":[["Jan",1200],["Total","=SUM(B2:B2)"]],
@@ -135,29 +134,58 @@ func writeXlsx(spec workbookSpec, title string) ([]byte, error) {
 	}, parts...))
 }
 
-// sheetName is a name Excel takes: at most 31 characters, none of []:*?/\, no leading/trailing ', not History, not used yet.
+// sheetName is a name Excel takes: at most 31 UTF-16 code units, none of []:*?/\ or control characters,
+// no leading/trailing ' or surrounding whitespace, not History, and unique case-insensitively.
 func sheetName(name string, i int, used map[string]bool) string {
 	name = strings.Map(func(r rune) rune {
-		if strings.ContainsRune(`[]:*?/\`, r) {
+		switch {
+		case strings.ContainsRune(`[]:*?/\`, r):
 			return '_'
+		case r == '\t' || r == '\n' || r == '\r':
+			return ' '
+		case r < 0x20 || r == 0x7f || (r >= 0xD800 && r < 0xE000) || r == 0xFFFE || r == 0xFFFF || r > 0x10FFFF:
+			return -1
+		default:
+			return r
 		}
-		return r
-	}, strings.TrimSpace(name))
-	name = strings.Trim(name, "'")
-	if utf8.RuneCountInString(name) > 31 {
-		name = strings.TrimRight(string([]rune(name)[:31]), "'")
-	}
+	}, name)
+	name = trimSheetEdges(trimExcelLen(trimSheetEdges(name), 31))
 	if name == "" || strings.EqualFold(name, "history") {
 		name = fmt.Sprintf("Sheet%d", i+1)
 	}
 	base := name
 	for n := 2; used[strings.ToLower(name)]; n++ {
 		suffix := fmt.Sprintf(" (%d)", n)
-		prefix := strings.TrimRight(string([]rune(base)[:min(utf8.RuneCountInString(base), 31-len(suffix))]), "'")
+		prefix := trimSheetEdges(trimExcelLen(base, max(31-len(suffix), 0)))
 		name = strings.TrimSpace(prefix + suffix)
 	}
 	used[strings.ToLower(name)] = true
 	return name
+}
+
+func trimSheetEdges(s string) string {
+	for {
+		next := strings.Trim(strings.TrimSpace(s), "'")
+		if next == s {
+			return s
+		}
+		s = next
+	}
+}
+
+func trimExcelLen(s string, maxUnits int) string {
+	units := 0
+	for i, r := range s {
+		n := utf16.RuneLen(r)
+		if n < 0 {
+			n = 1
+		}
+		if units+n > maxUnits {
+			return s[:i]
+		}
+		units += n
+	}
+	return s
 }
 
 // grid is a sheet's cells as written: its rows, each cell's style, and the cells formulas read (sheet).

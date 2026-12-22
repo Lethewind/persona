@@ -37,7 +37,7 @@ registerHooks({
         '../core/TransportPolicy',
         '../core/SurfaceStream', '../core/DecisionEvidenceState',
         '../core/ViewExpr',
-        '../core/FeedTailProtocol'
+        '../core/FeedTailProtocol', '../core/ExecutionPermission'
       ].includes(specifier)
     ) {
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
@@ -436,7 +436,7 @@ test('AssistantFeedModel handles put-aside, recorded pending/refused decision ro
   const askEndpointReq = requests.find((r) => r.method === 'POST' && (r.path.includes('/api/v1/tasks/todo-4/asks/ask-id-4/answer') || r.path.includes('/api/v1/todos/todo-4/asks/ask-id-4/answer')));
   assert.ok(askEndpointReq, 'expected real askId routed through /asks/{askId}/answer');
   await feed.refreshDecisionReplyStatus(unsureKey);
-  assert.equal(feed.decisionReplyState(unsureKey), '');
+  assert.equal(feed.decisionReplyState(unsureKey), 'unsure', 'an empty directory cannot settle this round');
 });
 
 test('wave40_card_actions.json has 4-locale parity and zero duplicate or colliding keys', () => {
@@ -484,6 +484,9 @@ test('UI source guards: zero hex literals, zero JSON.stringify ForEach keys, D4 
     'components/AssistantTaskBoard.ets',
     'components/AssistantBriefCard.ets',
     'models/AssistantFeed.ets',
+    'models/AssistantFeedActions.ets',
+    'models/AssistantPlanController.ets',
+    'models/AssistantTodoController.ets',
     'components/ShellNeedsYou.ets',
     'components/VerifyDrawerSheet.ets'
   ];

@@ -159,3 +159,56 @@ func TestContextBreakdownValidationAndSanitize(t *testing.T) {
 		t.Fatal("all-negative breakdown must sanitize to nil")
 	}
 }
+
+func TestContextBreakdownInventory(t *testing.T) {
+	b := &ContextBreakdown{Source: ContextBreakdownEstimated, ToolsAndMCP: Int(33),
+		MCPServers:  []ContextMCPServer{{Name: "docs", LazyTools: 2, EstimatedTokens: 12}, {Name: "bad", EagerTools: -2}, {Name: "https://secret.invalid"}, {Name: "KEY=value"}, {Name: "Bearer private"}},
+		RuleSources: []ContextRuleSource{{Label: "AGENTS.md", EstimatedTokens: 8}, {Label: "/private/work/rules.md"}, {Label: `C:\work\rules.md`}, {Label: "bad", EstimatedTokens: -1}}}
+	clean := b.Sanitized()
+	if b.Valid() || !clean.Valid() || len(clean.MCPServers) != 1 || len(clean.RuleSources) != 1 {
+		t.Fatal(clean)
+	}
+	clone := clean.Clone()
+	if !clone.Equal(clean) {
+		t.Fatal("clone differs")
+	}
+	clone.MCPServers[0].LazyTools++
+	if clone.Equal(clean) || clean.MCPServers[0].LazyTools != 2 {
+		t.Fatal("shared or ignored server")
+	}
+	clone = clean.Clone()
+	clone.RuleSources[0].EstimatedTokens++
+	if clone.Equal(clean) || clean.RuleSources[0].EstimatedTokens != 8 {
+		t.Fatal("shared or ignored rule")
+	}
+	raw, err := json.Marshal(clean)
+	var decoded ContextBreakdown
+	if err != nil || json.Unmarshal(raw, &decoded) != nil || !decoded.Equal(clean) || !bytes.Contains(raw, []byte(`"eager_tools":0`)) {
+		t.Fatal(string(raw), err)
+	}
+	for range 40 {
+		clean.MCPServers = append(clean.MCPServers, clean.MCPServers[0])
+		clean.RuleSources = append(clean.RuleSources, clean.RuleSources[0])
+	}
+	if got := clean.Sanitized(); len(got.MCPServers) != ContextInventoryLimit || len(got.RuleSources) != ContextInventoryLimit {
+		t.Fatal(got)
+	}
+}
+
+func TestContextBreakdownRejectsFreeText(t *testing.T) {
+	b := &ContextBreakdown{
+		Source: ContextBreakdownExact, SystemAndRules: Int(100),
+		MCPServers: []ContextMCPServer{
+			{Name: "docs-search"}, {Name: "node --token private"}, {Name: "read the private prompt"},
+		},
+		RuleSources: []ContextRuleSource{
+			{Label: "global AGENTS.md"}, {Label: "global rules"}, {Label: "global sk-example.md"},
+			{Label: "run the following command"}, {Label: "global /home/private/CLAUDE.md"},
+		},
+	}
+	got := b.Sanitized()
+	if len(got.MCPServers) != 1 || got.MCPServers[0].Name != "docs-search" ||
+		len(got.RuleSources) != 2 || got.RuleSources[0].Label != "global AGENTS.md" || got.RuleSources[1].Label != "global rules" {
+		t.Fatalf("unexpected display identifiers: %+v", got)
+	}
+}

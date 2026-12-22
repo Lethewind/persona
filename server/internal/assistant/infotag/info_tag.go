@@ -364,25 +364,24 @@ func (c *Component) tagResolved(ctx context.Context, text string, focus []string
 }
 
 // ExitTag classifies text leaving conversation sid of space within budget when enabled.
-// It reports the resolved categories, whether the space is registered (known), whether synchronous tagging completed
-// (tagged), and whether synchronous tagging was intentionally skipped for a main-space CLI launcher (cliSkipped).
-// When !tagged && !cliSkipped, synchronous tagging timed out or failed.
-func (c *Component) ExitTag(ctx context.Context, text, sid, space string, budget time.Duration, enabled bool) (cats []string, known, tagged, cliSkipped bool) {
+// It reports the resolved categories, whether the space is registered (known), whether a main-space CLI launcher
+// skipped tagging, and any synchronous tagging failure. Never expose the model error to callers of a tool.
+func (c *Component) ExitTag(ctx context.Context, text, sid, space string, budget time.Duration, enabled bool) (cats []string, known, cliSkipped bool, tagErr error) {
 	floor, known := c.host.TrackFloor(ctx, space)
 	text = strings.TrimSpace(text)
 	if !known || len(floor) > 0 || text == "" || !enabled {
-		return floor, known, true, false
+		return floor, known, false, nil
 	}
 	b, err := c.host.Models().ResolveModel(ctx, models.PurposeInfoTag)
 	if err != nil {
-		return floor, true, true, false
+		return floor, true, false, nil
 	}
 	cfg, err := c.host.Models().ApiConfig(ctx, b)
 	if err != nil || !cfg.Configured() {
-		return floor, true, true, false
+		return floor, true, false, nil
 	}
 	if space == "" && cfg.RunLauncher != "" {
-		return floor, true, false, true
+		return floor, true, true, nil
 	}
 	clipped := text
 	if r := []rune(text); len(r) > TurnText {
@@ -391,10 +390,10 @@ func (c *Component) ExitTag(ctx context.Context, text, sid, space string, budget
 	got, err := c.Tag(ctx, clipped, c.Focus(ctx, space), budget)
 	if err == nil || ai.IsNotConfigured(err) {
 		out, _ := c.normalize(append(got, floor...))
-		return out, true, true, false
+		return out, true, false, nil
 	}
 	c.host.Logf("info tag: a text leaving %q: %v", sid, Failure(err))
-	return floor, true, false, false
+	return floor, true, false, err
 }
 
 // KBWriteTag classifies text for a kb_update/kb_relations write in conversation sid of space:
@@ -402,21 +401,18 @@ func (c *Component) ExitTag(ctx context.Context, text, sid, space string, budget
 //   - main-space CLI launcher skip falls back to the conversation's known CategoryState (allowing normal text when no
 //     sensitive category is attached, preserving known sensitive categories, and failing closed on store read errors);
 //   - real tagging timeout or model failure returns known=false so EvaluateKBWrite fails closed.
-func (c *Component) KBWriteTag(ctx context.Context, text, sid, space string, budget time.Duration, enabled bool) (cats []string, known bool) {
-	cats, known, tagged, cliSkipped := c.ExitTag(ctx, text, sid, space, budget, enabled)
-	if tagged {
-		return cats, known
+func (c *Component) KBWriteTag(ctx context.Context, text, sid, space string, budget time.Duration, enabled bool) (cats []string, known bool, tagErr error) {
+	cats, known, cliSkipped, tagErr := c.ExitTag(ctx, text, sid, space, budget, enabled)
+	if tagErr != nil {
+		return cats, false, tagErr
 	}
-	if !cliSkipped {
-		return cats, false
-	}
-	if sid == "" {
-		return cats, known
+	if !cliSkipped || sid == "" {
+		return cats, known, nil
 	}
 	stateCats, _, ok := c.CategoryStateIn(ctx, sid, space, known)
 	if !ok {
-		return cats, false
+		return cats, false, nil
 	}
 	out, _ := c.normalize(append(stateCats, cats...))
-	return out, true
+	return out, true, nil
 }

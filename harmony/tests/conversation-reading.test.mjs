@@ -44,6 +44,7 @@ test('unusable saved reading positions fall back to newest without admitting inv
 import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 const source=readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets',import.meta.url),'utf8');
+const dockSource = readFileSync(new URL('../entry/src/main/ets/models/ConversationDecisionDockModel.ets', import.meta.url), 'utf8');
 const messageSource=readFileSync(new URL('../entry/src/main/ets/models/ConversationMessages.ets',import.meta.url),'utf8');
 const overlaySource=readFileSync(new URL('../entry/src/main/ets/components/ConversationStreamOverlay.ets',import.meta.url),'utf8');
 const readerSource=readFileSync(new URL('../entry/src/main/ets/models/ConversationTranscriptReading.ets',import.meta.url),'utf8');
@@ -118,8 +119,8 @@ function sourceTextBetween(start, end) {
 }
 class Frame {constructor(action){this.action=action;}onFrame(){this.action();}}
 const Reading = new Function('ConversationMarkdownCache', 'ConversationFrame', 'Edge', 'ScrollAlign', 'LengthMetrics', 'DirectionReadingCoordinator', 'DirectionReadingMemory',
-  'return ' + stripTypeScriptTypes('class Reading { get reading() { return this; } get messages() { return this; }' +
-    ['retirePhoto','finishPhoto','resetReadingUI','relatedReadingPosition','feedContextChanged'].map(hostMethod).join('\n') +
+  'return ' + stripTypeScriptTypes('class Reading { get dock() { return this; } get reading() { return this; } get messages() { return this; }' +
+    extractMethod(dockSource, 'restoreNextStep') + ['retirePhoto','finishPhoto','resetReadingUI','relatedReadingPosition','feedContextChanged'].map(hostMethod).join('\n') +
     ['readingPrefix','syncReading','restoreRelationAnchor','reachedLatest','followReading','cancelReadingRestore','jumpToLatest','visibleReadingAnchor','loadEarlier'].map(readerMethod).join('\n') + '}')
 )(class Cache {}, Frame, { Bottom: 1 }, { START: 1 }, { vp: value => value }, DirectionReadingCoordinator, DirectionReadingMemory);
 function fixture() {
@@ -146,7 +147,7 @@ test('only a transition between standard and accessibility reading sizes changes
 
 test('reflow targets only an undisturbed manual reader in this foreground chat',()=>{
  const Reflow=new Function('readingSizeClassChanges','ConversationFrame','ScrollAlign','LengthMetrics','return '+stripTypeScriptTypes(
-   'class Reflow { get reading() { return this; }'+hostMethod('canReflowManualHistory')+['keepSelectedReadingVisible','readingFrameForSize','dockInset','distanceFromTranscriptEnd','settleReadingBoundary','reflowReadingSize'].map(readerMethod).join('\n')+'}'))(
+   'class Reflow { get dock() { return this; } get reading() { return this; }'+hostMethod('canReflowManualHistory')+['keepSelectedReadingVisible','readingFrameForSize','dockInset','distanceFromTranscriptEnd','settleReadingBoundary','reflowReadingSize'].map(readerMethod).join('\n')+'}'))(
      readingSizeClassChanges,Frame,{END:'end',START:'start'},{vp:value=>value});
  const frames=[],seen=[],posted=[],landings=[];
  const observer={on:(event,handler)=>{assert.equal(event,'didLayout');frames.push(handler);},
@@ -214,8 +215,8 @@ test('reflow targets only an undisturbed manual reader in this foreground chat',
  make().reflowReadingSize(1,3.2);assert.equal(seen.length,0);frames[0]();assert.equal(frames.length,0);assert.equal(seen.length,1);
 });
 const SavedReading = new Function('readingAnchorIndex','ConversationFrame','Edge','ScrollAlign','LengthMetrics',
-  'DirectionReadingCoordinator','DirectionReadingMemory','return '+stripTypeScriptTypes('class Reading { get reading() { return this; } get messages() { return this; }' +
-    messageMethod('showWelcome') + ['retirePhoto','resetReadingUI','feedContextChanged'].map(hostMethod).join('\n') +
+  'DirectionReadingCoordinator','DirectionReadingMemory','return '+stripTypeScriptTypes('class Reading { get dock() { return this; } get reading() { return this; } get messages() { return this; }' +
+    messageMethod('showWelcome') + extractMethod(dockSource, 'restoreNextStep') + ['retirePhoto','resetReadingUI','feedContextChanged'].map(hostMethod).join('\n') +
     ['readingProgress','readingPrefix','saveReading','syncReading','scheduleReading','restoreReading','visibleReadingAnchor','loadEarlier'].map(readerMethod).join('\n') + '}'))(
       readingAnchorIndex,Frame,{Bottom:1},{START:1},{vp:v=>v},DirectionReadingCoordinator,DirectionReadingMemory);
 
@@ -882,12 +883,13 @@ test('dragging within a single tall last log row holds incoming updates until re
 
 test('talkMode unmounts trailing dictation control and releases full composer width', () => {
   const voiceHostSource = readFileSync(new URL('../entry/src/main/ets/components/ConversationVoiceHost.ets', import.meta.url), 'utf8');
-  assert.match(source, /restingComposerSize\(this\.environment\.fontScale,\s*this\.environment\.isCompactSlab\)/);
-  assert.match(source, /if\s*\(this\.hasInlineDictation\(\) && this\.canShowDictation\(\)\)\s*\{\s*this\.composerDictationControl\(true\)/);
+  assert.match(dockSource, /restingComposerSize\(this\.environment\.fontScale,\s*this\.environment\.isCompactSlab\)/);
+  assert.match(source, /if\s*\(this\.dock\.hasInlineDictation\(\) && this\.canShowDictation\(\)\)\s*\{\s*this\.composerDictationControl\(true\)/);
   assert.match(source, /canShowDictation\(\): boolean \{ return !this\.voiceHost\.talkMode \|\| this\.expandedComposer\(\) \|\| !this\.composerAvailable\(\); \}/);
   assert.match(voiceHostSource, /PhoneDictationControl\(/);
-  assert.match(source, /const micWidth = !this\.hasInlineDictation\(\) \|\|\s*\(this\.voiceHost\?\.talkMode && !explicitlyExpanded && this\.composerAvailable\(\)\) \? 0 : size;/);
-  assert.match(source, /if\s*\(!this\.expandedComposer\(\)\s*&&\s*trailing\s*<=\s*0\)\s*return\s*0;/);
+  assert.match(source, /talkMode: \(\): boolean => this\.voiceHost\.talkMode/);
+  assert.match(dockSource, /const micWidth = !this\.hasInlineDictation\(\) \|\|\s*\(this\.host\.talkMode\(\) && !explicitlyExpanded && this\.composerAvailable\(\)\) \? 0 : size;/);
+  assert.match(dockSource, /if\s*\(!this\.expandedComposer\(\)\s*&&\s*trailing\s*<=\s*0\)\s*return\s*0;/);
   assert.match(source, /constraintSize\(\{\s*minHeight:\s*Tokens\.controlCompact\s*\}\)/);
 });
 

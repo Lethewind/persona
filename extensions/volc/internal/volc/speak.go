@@ -1,10 +1,12 @@
 package volc
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -77,7 +79,15 @@ func (pl *Plugin) serveSpeak(w http.ResponseWriter, r *http.Request) {
 		Voice string `json:"voice"`
 		Lang  string `json:"lang"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+	if body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10)); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			speakError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "the request body exceeds 64 KB")
+			return
+		}
+		speakError(w, http.StatusBadRequest, "bad_request", "the body is JSON: {text, voice?, lang?}")
+		return
+	} else if dec := json.NewDecoder(bytes.NewReader(body)); dec.Decode(&req) != nil || dec.Decode(&struct{}{}) != io.EOF {
 		speakError(w, http.StatusBadRequest, "bad_request", "the body is JSON: {text, voice?, lang?}")
 		return
 	}

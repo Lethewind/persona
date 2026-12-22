@@ -11,7 +11,8 @@ import { transcriptRecord } from '../core/Domain';
 import type { JsonObject, TranscriptItem, ToolTurnProjection, WorkInspectionStep } from '../core/Domain';
 import { onlyPlanUpdates, planPinned, planPosition } from '../core/ConversationPlan';
 import type { ConversationPlan } from '../core/ConversationPlan';
-import { SessionRevision } from './SessionRevision';
+import { ConversationRevisionLease, restoreAcknowledgedSessionDraft } from '../core/ConversationRevisionLease';
+import { SessionRevision, SessionRevisionOutcome } from './SessionRevision';
 import type { BranchBannerState, BranchSwitcherState, RewindEligibility, TailDisclosureState } from '../core/RewindEdit';
 import { conversationImageEntries, conversationImageKey } from '../core/MessageImageGallery';
 import type { MessageImageGalleryEntry } from '../core/MessageImageGallery';
@@ -664,6 +665,93 @@ export class ConversationMessages {
   codexWaitingComputer(): string {
     return codexWaitingComputerName(this.model.machineName(this.model.selected.machine), tr('codex_waiting_computer_fallback'));
   }
+  @Trace revisionResult: string = '';
+  @Trace revisionCacheError: string = '';
+  private revisionKey: string = '';
+  private revisionVersion: number = -1;
+  private revisionContextKey: string = '';
+  revisionVisibilityRevision: number = 0;
+  private revisionMenuLease: ConversationRevisionLease | undefined = undefined;
+  syncRevision(): void {
+    if (!this.active || !this.model.connected || !this.model.isChat()) {
+      if (this.revisionContextKey) this.invalidateRevisionMenuContext();
+      this.revisionContextKey = '';
+      this.revisions.hide(); this.revisionKey = ''; return;
+    }
+    const key = JSON.stringify([this.model.connectionGeneration(), this.model.scope(), this.model.target()]);
+    if (key !== this.revisionContextKey) {
+      this.revisionContextKey = key;
+      this.invalidateRevisionMenuContext();
+    }
+    if (key !== this.revisionKey) {
+      this.revisionKey = key; this.revisionResult = ''; this.revisionCacheError = '';
+      this.revisions.open(this.model, this.model.selected, this.model.transcriptItems(), true, this.model.transcriptHistory(), this.model.tailBranches);
+      this.revisionVersion = this.model.transcriptVersion;
+    } else if (this.revisionVersion !== this.model.transcriptVersion) {
+      this.revisions.updateItems(this.model.transcriptItems(), this.model.transcriptHistory(), this.model.tailBranches);
+      this.revisionVersion = this.model.transcriptVersion;
+    }
+  }
+  async submitInPlaceEdit(): Promise<void> {
+    const owner = this.model, generation = owner.connectionGeneration(), scope = owner.scope(), target = owner.target();
+    const ok = await this.revisions.submitEdit();
+    if (ok && this.active && this.model === owner && owner.owns(generation, scope) && owner.target() === target) {
+      Haptics.success();
+      owner.loadChat(owner.selected).catch((): void => {});
+    }
+  }
+  async retryInPlaceEditSend(): Promise<void> {
+    const owner = this.model, generation = owner.connectionGeneration(), scope = owner.scope(), target = owner.target();
+    const ok = await this.revisions.retryEditSend();
+    if (ok && this.active && this.model === owner && owner.owns(generation, scope) && owner.target() === target) {
+      Haptics.success();
+      owner.loadChat(owner.selected).catch((): void => {});
+    }
+  }
+  retireRevision(): void {
+    this.invalidateRevisionMenuContext();
+    this.revisionContextKey = '';
+    this.revisions.hide();
+    this.revisionKey = '';
+  }
+  private invalidateRevisionMenuContext(): void { this.revisionVisibilityRevision++; this.revisionMenuLease = undefined; }
+  captureRevisionMenuLease(message: ChatMessage): void {
+    this.revisionMenuLease = undefined;
+    const id = message.itemId, target = this.model.target(), generation = this.model.connectionGeneration(), scope = this.model.scope();
+    if (!id || message.ownerTarget !== target || !this.active || !this.model.connected || !this.model.isChat() ||
+      !this.model.owns(generation, scope) || !this.revisions.isCurrent()) return;
+    const fingerprint = this.revisions.fingerprint(id);
+    if (!fingerprint || (!this.revisions.canFork(id) && !this.revisions.canRewind(id))) return;
+    this.revisionMenuLease = new ConversationRevisionLease(this.model, generation, scope, target, this.revisionVisibilityRevision,
+      id, fingerprint, message.ownerTarget);
+  }
+  revisionOwnerCurrent(lease: ConversationRevisionLease, message: ChatMessage): boolean {
+    const generation = this.model.connectionGeneration(), scope = this.model.scope(), target = this.model.target();
+    const currentSession = this.revisions.isCurrent() && this.model.owns(lease.generation, lease.scope);
+    return lease.owns(this.model, this.active, this.model.connected, this.model.demo, generation, scope, target,
+      this.revisionVisibilityRevision, message.itemId, message.ownerTarget, currentSession);
+  }
+  revisionLeaseCurrent(lease: ConversationRevisionLease, message: ChatMessage): boolean {
+    const generation = this.model.connectionGeneration(), scope = this.model.scope(), target = this.model.target();
+    const currentSession = this.revisions.isCurrent() && this.model.owns(lease.generation, lease.scope);
+    return lease.matches(this.model, this.active, this.model.connected, this.model.demo, generation, scope, target,
+      this.revisionVisibilityRevision, message.itemId, this.revisions.fingerprint(lease.itemId), message.ownerTarget, currentSession);
+  }
+  takeRevisionMenuLease(message: ChatMessage): ConversationRevisionLease | undefined {
+    const lease = this.revisionMenuLease;
+    this.revisionMenuLease = undefined;
+    return lease && this.revisionLeaseCurrent(lease, message) ? lease : undefined;
+  }
+  async restoreRevisionDraft(outcome: SessionRevisionOutcome, lease: ConversationRevisionLease, message: ChatMessage): Promise<void> {
+    await restoreAcknowledgedSessionDraft(this.model, outcome, (): boolean => this.revisionOwnerCurrent(lease, message), (): void => {
+      this.revisionCacheError = 'cache_unavailable';
+    });
+  }
+  async finishRewindDraftConfirmation(outcome: SessionRevisionOutcome, lease: ConversationRevisionLease, message: ChatMessage): Promise<void> {
+    if (this.revisionOwnerCurrent(lease, message)) await this.restoreRevisionDraft(outcome, lease, message);
+    if (this.revisionOwnerCurrent(lease, message)) this.model.loadChat(this.model.selected).catch((): void => {});
+  }
+
   messageEligibility(message: ChatMessage): RewindEligibility {
     const empty: RewindEligibility = {
       showEditAction: false,

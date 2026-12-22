@@ -462,34 +462,6 @@ func TestAcceptanceGapsDeclineRequiresRationale(t *testing.T) {
 	}
 }
 
-// === Accept-landing wiring smoke; full rule matrix is in acceptlanding ===
-func setBriefGoal(t *testing.T, s *Service, id, goal string) {
-	t.Helper()
-	s.tbriefs.mu.Lock()
-	defer s.tbriefs.mu.Unlock()
-	if tb := s.tbriefs.briefs[s.tbriefs.links[id].Brief]; tb != nil {
-		tb.rec.Goal = goal
-	}
-}
-
-func TestAcceptLandingGuardsWired(t *testing.T) {
-	ptr := func(v bool) *bool { return &v }
-	review := func(s *Service, id string, f map[string]any) error {
-		_, err := s.runTool(t.Context(), "server", "conv1", "task_review", reviewRaw(t, id, f))
-		return err
-	}
-	s0, _, t0 := acceptanceGapTask(t, "done.") // default off: goal-only task closes as before
-	setBriefGoal(t, s0, t0.ID, "merge upstream")
-	requireSupervisionOK(t, review(s0, t0.ID, map[string]any{"verdict": reviewAccepted, "checks": metChecks()}))
-	s, _, todo := acceptanceGapTask(t, "local commit.") // G1 on, goal demands merge, no PR -> advisory only when checks are met
-	setSettings(t, s, func(v *Settings) { v.AcceptGoalLandingCheck = ptr(true) })
-	setBriefGoal(t, s, todo.ID, "可合入上游")
-	if err := review(s, todo.ID, map[string]any{"verdict": reviewAccepted, "note": "local", "checks": metChecks()}); err != nil {
-		t.Fatalf("G1 advisory guard hard-blocked all-met acceptance: %v", err)
-	}
-	failSupervisionIf(t, todoNow(s, todo.ID).DoneAt == nil, "advisory G1 did not close task")
-}
-
 // multiScopeReviewTask creates a supervised task and drives its agent to pending review.
 func multiScopeReviewTask(t *testing.T, title, prompt string, doneWhen []string, lastText string) (*Service, *fakeHub, Todo) {
 	t.Helper()
@@ -580,23 +552,5 @@ func TestGoalAcceptanceMatrix(t *testing.T) {
 				})
 			}
 		})
-	}
-}
-
-func TestAcceptLandingGuardsForWritableInvestigation(t *testing.T) {
-	s, _, todo := acceptanceGapTask(t, "local commit.")
-	on := true
-	setSettings(t, s, func(v *Settings) { v.AcceptGoalLandingCheck = &on })
-	setBriefGoal(t, s, todo.ID, "merge upstream")
-	optIntoFindingReports(t, s, todo.ID)
-	// G1/G2 are advisory-only; structural investigation findings review still gates closure.
-	_, err := s.runTool(t.Context(), "server", "conv1", "task_review", reviewRaw(t, todo.ID, map[string]any{"verdict": reviewAccepted, "checks": metChecks()}))
-	if err == nil || strings.Contains(err.Error(), "goal landing not evidenced") || todoNow(s, todo.ID).DoneAt != nil {
-		t.Fatalf("expected structural investigation findings gate (not G1 text refusal): %v", err)
-	}
-	setSettings(t, s, func(v *Settings) { v.AcceptGoalLandingCheck = nil; v.AcceptUnlandedFollowupRequired = &on })
-	_, err = s.runTool(t.Context(), "server", "conv1", "task_review", reviewRaw(t, todo.ID, map[string]any{"verdict": reviewAccepted, "note": "I committed locally on a feature branch", "checks": metChecks()}))
-	if err == nil || strings.Contains(err.Error(), "unlanded delivery needs a follow-up") || todoNow(s, todo.ID).DoneAt != nil {
-		t.Fatalf("expected structural investigation findings gate (not G2 text refusal): %v", err)
 	}
 }

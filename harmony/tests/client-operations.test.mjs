@@ -677,6 +677,7 @@ test('opening a transcript starts its history read without waiting for Hub decis
   model.repository.decisions=()=>decisions.promise;
   model.transcriptKey=model.target();
   let reads=0;
+  model.transcriptOwner=()=>true;
   model.transcript={latest(){reads++;return history.promise;},close(){}};
   const loading=model.showConversation(model.selected);
   assert.equal(reads,1);
@@ -894,6 +895,7 @@ test('the phone drawer reads current non-quiet open to-dos before opening the li
   const {model} = fixture();
   const reads = [], repo = {todos() { const result = deferred(); reads.push(result); return result.promise; }};
   const row = (id, extra={}) => ResourceRow.from({id,manager:'personal',...extra},'todo');
+  model.repository = repo;
   const refresh = () => model.refreshPhoneList('todo', repo, model.generation, model.scope(), false);
   const first = refresh(), concurrent = refresh();
   assert.equal(reads.length, 1);
@@ -943,7 +945,7 @@ function heldDeleteView(model, translate = key => key) {
   assert.ok(method);
   const View = new Function('tr','return '+stripTypeScriptTypes('class HeldView { '+method[0]+' }'))(translate);
   const view = new View();
-  view.model=model; view.sendCurrent=()=>true; view.revisionVisibilityRevision=1;
+  view.model=model; view.sendCurrent=()=>true; view.messages={revisionVisibilityRevision:1};
   view.getUIContext=()=>({showAlertDialog:dialog=>{view.dialog=dialog;}});
   return view;
 }
@@ -974,7 +976,7 @@ test('held Agent native delete confirmation rechecks manager state, ownership an
     if(change==='row')update([held('x','failed','Not sent.')]);
     if(change==='removed')update([]);
     if(change==='reconnect')model.generation++;
-    if(change==='hidden-and-shown')view.revisionVisibilityRevision++;
+    if(change==='hidden-and-shown')view.messages.revisionVisibilityRevision++;
     if(change==='route')view.sendCurrent=()=>false;
     if(change==='read-only')update([entry],{read_only:true});
     if(change==='model')view.model=heldFixture().model;
@@ -3056,6 +3058,7 @@ test('a cold archived deep link restores its own family, including after the act
   const root={...child,session_id:'root',parent_session_id:''};
   model.selected=ResourceRow.from(child,'session'); model.selected.group=model.profile.id;
   model.features=['agent_session_archives'];
+  model.transcriptOwner=()=>true;
   model.transcript={latest:async()=>{}}; model.transcriptKey=model.target();
   const reads=[];
   model.repository={

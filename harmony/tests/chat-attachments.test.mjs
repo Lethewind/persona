@@ -262,6 +262,74 @@ test('an unknown upload remains blocked after reopening and does not upload twic
   assert.equal(repo.uploads.length, 1);
 });
 
+test('a retired restore cannot publish its recovery transaction to another live collection', async () => {
+  resetRuntime();
+  const runtime = globalThis.__attachmentRuntime;
+  const uri = 'document://picker/recovery.txt';
+  runtime.files.set(uri, new Uint8Array([1])); runtime.pickedFiles = [uri];
+  const session = row(), client = model(session, repository()), live = new ChatAttachments();
+  await live.open(client, context(), session); await live.chooseFiles();
+  const [key, raw] = [...runtime.db.entries()][0];
+  const saved = JSON.parse(raw);
+  saved.attachments[0].status = 'uploading';
+  runtime.db.set(key, JSON.stringify(saved));
+  const restoring = new ChatAttachments(), entered = deferred(), release = deferred();
+  runtime.putAckGate = { entered: entered.resolve, promise: release.promise };
+  let admitted = true;
+  const pending = restoring.open(client, context(), session, () => admitted);
+  await entered.promise;
+  admitted = false;
+  await restoring.close();
+  release.resolve(); await pending;
+  assert.equal(live.attachments[0].status, 'selected');
+  await live.close();
+});
+
+test('a queued image paste cannot follow a reconnect or a reopened chat with the same target', async () => {
+  for (const reopen of [false, true]) {
+    resetRuntime();
+    const session = row(), client = model(session, repository()), attachments = new ChatAttachments();
+    await attachments.open(client, context(), session);
+    const queued = deferred();
+    attachments.pasteQueue = queued.promise;
+    const pending = attachments.attachPastedPixelMap({ options: { desiredSize: { width: 1, height: 1 } } });
+    assert.equal(attachments.hasPreparing(), true);
+    if (reopen) await attachments.open(client, context(), session); else client.epoch++;
+    const current = attachments.attachments;
+    queued.resolve(true);
+    assert.equal(await pending, false);
+    assert.equal(attachments.hasPreparing(), false);
+    if (reopen) assert.equal(attachments.attachments, current);
+    assert.deepEqual(globalThis.__attachmentRuntime.packed, []);
+    await attachments.close();
+  }
+});
+
+test('a late demo image decode cannot insert into or settle another chat', async () => {
+  for (const fails of [false, true]) {
+    resetRuntime();
+    const runtime = globalThis.__attachmentRuntime, attachments = new ChatAttachments();
+    const client = model(row(), repository()), decoding = Promise.withResolvers();
+    client.demo = true;
+    attachments.openDemo(client, { cacheDir: '/app/cache' }, client.selected);
+    attachments.inspectImage = () => decoding.promise;
+    const pending = attachments.attachAnnotatedImageBytes(new Uint8Array([1, 2, 3]).buffer, 'image/png', 'old.png');
+    const staged = [...runtime.files.keys()][0];
+    assert.ok(staged);
+    await attachments.close();
+    client.selected = row('session-b');
+    attachments.openDemo(client, { cacheDir: '/app/other-cache' }, client.selected);
+    attachments.busy = true;
+    if (fails) decoding.reject(new Error('old image')); else decoding.resolve({ mime: 'image/png', width: 1, height: 1 });
+    assert.equal(await pending, undefined);
+    assert.deepEqual(attachments.attachments, []);
+    assert.equal(attachments.busy, true);
+    assert.equal(attachments.errorKey, '');
+    assert.equal(runtime.files.has(staged), false);
+    await attachments.close();
+  }
+});
+
 test('photos resolve picker URIs through getAssets, validate decoded MIME, and send inline base64', async () => {
   resetRuntime();
   const runtime = globalThis.__attachmentRuntime;

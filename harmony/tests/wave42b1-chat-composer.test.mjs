@@ -237,7 +237,7 @@ test('#25881 & #25856 Assistant conversation detection and supervised running la
   const switchModelSrc = readEts('models/AssistantModelSwitch.ets');
   const clientModelSrc = readEts('models/ClientModel.ets');
   assert.match(convSrc, /isAssistantConversationRow\(/);
-  assert.match(convSrc, /optimisticLaunchDisplayModel\(/);
+  assert.match(readEts('models/ConversationDecisionDockModel.ets'), /optimisticLaunchDisplayModel\(/);
   assert.match(switchModelSrc, /isLauncherPickableUnderSupervision\(/);
   assert.match(clientModelSrc, /optimisticLaunchDisplayModel\(/);
 });
@@ -249,7 +249,7 @@ test('#25881 & #25856 Assistant conversation detection and supervised running la
 test('#25990 ChatAttachments, AttachmentStrip, and Conversation wire preparing placeholders and send guard', () => {
   const attachmentsSrc = readEts('models/ChatAttachments.ets');
   const stripSrc = readEts('components/AttachmentStrip.ets');
-  const convSrc = readEts('components/Conversation.ets');
+  const dockSrc = readEts('models/ConversationDecisionDockModel.ets');
 
   assert.match(attachmentsSrc, /export const ATTACHMENT_STATUS_PREPARING:\s*string\s*=\s*'preparing'/);
   assert.match(attachmentsSrc, /hasPreparing\(\):\s*boolean/);
@@ -263,9 +263,9 @@ test('#25990 ChatAttachments, AttachmentStrip, and Conversation wire preparing p
   assert.match(stripSrc, /attachment_cancel/);
   assert.match(stripSrc, /attachment_preparing/);
 
-  assert.match(convSrc, /this\.attachments\.hasPreparing\(\)/);
-  assert.match(convSrc, /!preparing/);
-  assert.match(convSrc, /chat_preparing_images/);
+  assert.match(dockSrc, /this\.attachments\.hasPreparing\(\)/);
+  assert.match(dockSrc, /!preparing/);
+  assert.match(dockSrc, /chat_preparing_images/);
 });
 
 // ============================================================================
@@ -508,12 +508,12 @@ test('Fix 3-7: Attachment batch/paste queue, collapsed field hold, supervision p
 
   // Fix 4 & Minor 7b: Bounded hold_catcher height, expand button zIndex, unfocused draft hold, Pen sourceTool
   const conv = readEts('components/Conversation.ets');
-  assert.ok(conv.includes("private collapsedFieldHoldEnabled(): boolean {\n    return !this.fieldFocused && !this.voiceHost.talkMode"));
+  assert.ok(conv.includes("private collapsedFieldHoldEnabled(): boolean {\n    return !this.dock.fieldFocused && !this.voiceHost.talkMode"));
   assert.equal(conv.includes("Stack().width('100%').height('100%')"), false);
   assert.ok(conv.includes("id('chat.composer.hold_catcher')"));
   assert.ok(conv.includes(".zIndex(1)"));
   assert.ok(conv.includes("this.inlineExpandButton()"));
-  assert.ok(conv.includes(".onClick(() => this.expandDraftEditor()).id('chat.expand')"));
+  assert.ok(conv.includes(".onClick((): void => this.dock.expandDraftEditor()).id('chat.expand')"));
   assert.ok(conv.includes('SourceTool.Pen'));
   assert.ok(readEts('components/ConversationMessageRow.ets').includes('if (this.line.message!.role === \'assistant\') AssistantMessage('));
   assert.ok(conv.includes('handleChatLink('));

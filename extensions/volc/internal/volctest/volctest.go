@@ -5,12 +5,17 @@
 // Its recognition hears sentences in the audio by their level (PCM): a 20 ms frame at level 1000+100·n is sentence n's
 // speech, a quiet one silence; a sentence ends after 0.4 s of silence. On the two-pass live endpoint (bigmodel_async)
 // it answers every packet, with each sentence definite once it ended and the one being said as interim text; on the
-// streaming-input endpoint (bigmodel_nostream) it answers once, at the last packet. Times are session milliseconds.
+// streaming-input endpoint (bigmodel_nostream) it answers once, at the last packet, or, asked for result_type single,
+// every packet with the sentences that ended since. Asked for speakers (enable_speaker_info), a definite sentence
+// carries additions.speaker_id. Times are session milliseconds.
 // Synthesis answers 10 ms of silence (480 bytes at 24 kHz) per character of the text.
+//
+//persona:layer testkit
 package volctest
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/binary"
@@ -23,14 +28,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 )
 
-// EnvService names the stand-in's address for the program (volc.EnvService, which a test of the module keeps equal):
-// a core test sets it without importing the module (docs/architecture/core-and-modules.md "Guards").
+// EnvService names the stand-in's address for the program (volc.EnvService, which a test of the module keeps equal).
 const EnvService = "PERSONA_VOLC_SERVICE"
 
 // Script is how the stand-in misbehaves; Set changes it while it runs.
@@ -50,6 +55,16 @@ type Script struct {
 	TTSBody        string          //
 	TTSLineCode    int             // a line with this code in place of the audio (0: none), with TTSLineMessage
 	TTSLineMessage string          //
+	RefuseOnly     string          // RefuseRequest answers only a request with this parameter: "ssd_version" or "enable_speaker_info"
+	Voices         map[int]string  // the speaker id of sentence n (Line.N) on definite sentences, when asked for speakers ("0" if absent)
+	VoiceNumbers   bool            // speaker ids as JSON numbers, not strings
+	NoVoices       bool            // definite sentences carry no speaker id, even when asked
+	Full           bool            // a session asking for result_type single gets every sentence again in each answer
+	Quiet          bool            // the streaming-input endpoint answers nothing before the last packet, even for single
+	PacketWait     time.Duration   // a session with no packet for this long ends with error 45000081 (0: never)
+	// Answers, if set, are what a session answers in place of what it hears (results as the service documents them):
+	// the i-th after the i-th audio packet, those left with the last packet, the final one flagged last.
+	Answers []json.RawMessage
 }
 
 // Session is one recognition session as the service saw it.
@@ -60,6 +75,7 @@ type Session struct {
 	Audio    []byte
 	Packets  int
 	Last     bool // it got the last packet
+	TimedOut bool // it ended for a packet that did not come within Script.PacketWait
 }
 
 // Request is a session's request as sent.
@@ -75,13 +91,15 @@ type Request struct {
 		Channel int    `json:"channel"`
 	} `json:"audio"`
 	Request struct {
-		ModelName       string `json:"model_name"`
-		EnableITN       bool   `json:"enable_itn"`
-		EnablePunc      bool   `json:"enable_punc"`
-		ShowUtterances  bool   `json:"show_utterances"`
-		ResultType      string `json:"result_type"`
-		EnableNonstream bool   `json:"enable_nonstream"`
-		Corpus          *struct {
+		ModelName         string `json:"model_name"`
+		EnableITN         bool   `json:"enable_itn"`
+		EnablePunc        bool   `json:"enable_punc"`
+		ShowUtterances    bool   `json:"show_utterances"`
+		ResultType        string `json:"result_type"`
+		EnableNonstream   bool   `json:"enable_nonstream"`
+		EnableSpeakerInfo bool   `json:"enable_speaker_info"`
+		SSDVersion        string `json:"ssd_version"`
+		Corpus            *struct {
 			Context string `json:"context"`
 		} `json:"corpus"`
 	} `json:"request"`
@@ -110,14 +128,19 @@ type Service struct {
 
 // New starts a stand-in, closed when the test ends.
 func New(t testing.TB) *Service {
-	s := &Service{t: t}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v3/sauc/", s.serveASR)
-	mux.HandleFunc("/api/v3/tts/unidirectional", s.serveTTS)
-	srv := httptest.NewServer(mux)
+	service, handler := NewHandler(t)
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	s.URL = srv.URL
-	return s
+	service.URL = srv.URL
+	return service
+}
+
+func NewHandler(t testing.TB) (*Service, http.Handler) {
+	service := &Service{t: t}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v3/sauc/", service.serveASR)
+	mux.HandleFunc("/api/v3/tts/unidirectional", service.serveTTS)
+	return service, mux
 }
 
 // ASRBase is the recognition address (ws://…/api/v3/sauc/), endpoints after it.
@@ -278,35 +301,95 @@ func (s *Service) serveASR(w http.ResponseWriter, r *http.Request) {
 		s.t.Errorf("volctest: the request: %v", err)
 		return
 	}
-	if sc.RefuseRequest != 0 {
+	req := sess.Request.Request
+	if sc.RefuseRequest != 0 && (sc.RefuseOnly == "" || sc.RefuseOnly == "ssd_version" && req.SSDVersion != "" ||
+		sc.RefuseOnly == "enable_speaker_info" && req.EnableSpeakerInfo) {
 		_ = c.Write(ctx, websocket.MessageBinary, errorFrame(sc.RefuseRequest, sc.RefuseMessage))
 		return
 	}
 	_ = c.Write(ctx, websocket.MessageBinary, result(1, false, []byte(`{"result":{"text":""}}`)))
 	live := sess.Endpoint == "bigmodel_async"
+	each := live || req.ResultType == "single" && !sc.Quiet
 	var h hearing
 	handed := map[int]bool{}
 	dropLineHeard := false
+	answers := sc.Answers
 	answer := func(seq int32, last bool) error {
+		if sc.Answers != nil { // the recorded answers: one a packet, the rest with the last
+			var raw json.RawMessage
+			switch {
+			case len(answers) == 0 && !last:
+				return nil
+			case last:
+				for len(answers) > 1 {
+					if err := c.Write(ctx, websocket.MessageBinary, result(seq, false, answers[0])); err != nil {
+						return err
+					}
+					answers = answers[1:]
+				}
+				raw = json.RawMessage(`{"result":{"text":""}}`)
+				if len(answers) == 1 {
+					raw = answers[0]
+				}
+			default:
+				raw, answers = answers[0], answers[1:]
+			}
+			return c.Write(ctx, websocket.MessageBinary, result(seq, last, raw))
+		}
 		all := h.utterances(last)
-		var out []map[string]any
+		var out []wireUtterance
 		var text strings.Builder
 		for _, u := range all {
 			text.WriteString(u.text)
-			if u.definite && handed[u.start] {
+			if u.definite && handed[u.start] && !(sc.Full && !live) {
 				continue
 			}
 			if u.definite {
 				handed[u.start] = true
 			}
-			out = append(out, map[string]any{"text": u.text, "start_time": u.start, "end_time": u.end, "definite": u.definite})
+			m := wireUtterance{Text: u.text, Start: u.start, End: u.end, Definite: u.definite}
+			if u.definite && req.EnableSpeakerInfo && !sc.NoVoices {
+				id := cmp.Or(sc.Voices[u.n], "0")
+				speaker, _ := json.Marshal(id)
+				if sc.VoiceNumbers {
+					speaker = json.RawMessage(id)
+				}
+				m.Additions = &wireUtteranceAdditions{Source: "stream", SpeakerID: speaker}
+			}
+			out = append(out, m)
 		}
 		raw, _ := json.Marshal(map[string]any{"audio_info": map[string]any{"duration": h.ms()},
 			"result": map[string]any{"text": text.String(), "utterances": out}})
 		return c.Write(ctx, websocket.MessageBinary, result(seq, last, raw))
 	}
+	var lastPacket atomic.Int64
+	lastPacket.Store(time.Now().UnixNano())
+	if sc.PacketWait > 0 { // the service's rule: a session that gets no packet for a while ends
+		stop := make(chan struct{})
+		defer close(stop)
+		go func() {
+			t := time.NewTicker(sc.PacketWait / 10)
+			defer t.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-t.C:
+					if time.Since(time.Unix(0, lastPacket.Load())) > sc.PacketWait {
+						s.mu.Lock()
+						sess.TimedOut = true
+						s.mu.Unlock()
+						_ = c.Write(ctx, websocket.MessageBinary, errorFrame(45000081, "waiting next packet timeout"))
+						c.CloseNow()
+						return
+					}
+				}
+			}
+		}()
+	}
 	for {
 		_, raw, err := c.Read(ctx)
+		lastPacket.Store(time.Now().UnixNano())
 		if err != nil {
 			return
 		}
@@ -350,7 +433,7 @@ func (s *Service) serveASR(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		if live && answer(seq, false) != nil {
+		if each && answer(seq, false) != nil {
 			return
 		}
 	}
@@ -358,8 +441,23 @@ func (s *Service) serveASR(w http.ResponseWriter, r *http.Request) {
 
 type utterance struct {
 	text       string
+	n          int // the sentence's number (Line.N)
 	start, end int
 	definite   bool
+}
+
+// wireUtterance is one sentence in the service's JSON result.
+type wireUtterance struct {
+	Text      string                  `json:"text"`
+	Start     int                     `json:"start_time"`
+	End       int                     `json:"end_time"`
+	Definite  bool                    `json:"definite"`
+	Additions *wireUtteranceAdditions `json:"additions,omitempty"`
+}
+
+type wireUtteranceAdditions struct {
+	Source    string          `json:"source"`
+	SpeakerID json.RawMessage `json:"speaker_id"`
 }
 
 // hearing hears PCM's sentences, by 20 ms frames.
@@ -413,7 +511,7 @@ func (h *hearing) utterances(last bool) []utterance {
 		for k := j; k < len(h.frames) && h.frames[k] < 0; k++ {
 			quiet++
 		}
-		u := utterance{text: Sentence(n), start: i * 20, end: j * 20, definite: last || quiet >= 20}
+		u := utterance{text: Sentence(n), n: n, start: i * 20, end: j * 20, definite: last || quiet >= 20}
 		if !u.definite {
 			u.text = strings.TrimSuffix(u.text, "。") // i18n-ignore: test data
 		}

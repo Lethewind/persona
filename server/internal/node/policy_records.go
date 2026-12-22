@@ -1,7 +1,7 @@
 package node
 
 import (
-	"github.com/nwverse/persona/server/internal/execpolicy"
+	"github.com/nwverse/persona/server/internal/node/execpolicy"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 

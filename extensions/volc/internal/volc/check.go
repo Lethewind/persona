@@ -321,29 +321,36 @@ func (pl *Plugin) checkSettings(ctx context.Context, f Form, key string, client 
 	print := fingerprint(cred, f)
 	if !needASR && !needTTS {
 		pl.board.put(print, serviceASR, asr)
-		pl.board.put(print, serviceTTS, tts)
+		if f.voice() == pl.form.voice() {
+			pl.board.put(print, serviceTTS, tts)
+		}
 		return wire.SettingsCheckResult{Ok: true}
 	}
+	pctx, cancel := context.WithTimeout(ctx, checkMost)
+	defer cancel()
 	var r probeResult
 	if needASR {
-		r = probe(ctx, client, cred, f, needTTS)
+		r = probe(pctx, client, cred, f, needTTS)
 	} else {
 		r.tts = true
-		r.ttsLat, r.ttsErr = probeTTS(ctx, client, cred, f.voice())
+		r.ttsLat, r.ttsErr = probeTTS(pctx, client, cred, f.voice())
 	}
-	if needASR {
-		pl.board.record(print, serviceASR, r.asrErr, r.asrLat, sourceTest)
-	} else {
-		pl.board.put(print, serviceASR, asr)
-	}
-	if r.tts {
-		pl.board.record(print, serviceTTS, r.ttsErr, r.ttsLat, sourceTest)
-	} else if f.readAnswers() {
-		pl.board.put(print, serviceTTS, tts)
+	why := pl.failureText(pl.lang, f, r)
+	if !errors.Is(ctx.Err(), context.Canceled) && (why == "" || print == pl.board.currentPrint()) {
+		if needASR {
+			pl.board.record(print, serviceASR, r.asrErr, r.asrLat, sourceTest)
+		} else {
+			pl.board.put(print, serviceASR, asr)
+		}
+		if r.tts {
+			pl.board.record(print, serviceTTS, r.ttsErr, r.ttsLat, sourceTest)
+		} else if f.readAnswers() {
+			pl.board.put(print, serviceTTS, tts)
+		}
 	}
 	pl.logf("settings check: recognition %s, synthesis %s", map[bool]string{true: outcomeOf(r.asrErr, r.asrLat), false: "not tried"}[needASR],
 		map[bool]string{true: outcomeOf(r.ttsErr, r.ttsLat), false: "not tried"}[r.tts])
-	if why := pl.failureText(pl.lang, f, r); why != "" {
+	if why != "" {
 		return wire.SettingsCheckResult{Ok: false, Error: why}
 	}
 	return wire.SettingsCheckResult{Ok: true}
@@ -470,18 +477,31 @@ func (pl *Plugin) statusAction(ctx context.Context, r *ext.UIRequest) (*wire.Act
 	if r.Action != "test" || !pl.cred.set() {
 		return &wire.ActionResult{View: pl.statusView(l)}, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	now := time.Now()
 	pl.board.mu.Lock()
-	recent := time.Since(pl.board.last) < testInterval
+	recent := now.Sub(pl.board.last) < testInterval
+	prevLast := pl.board.last
 	if !recent {
-		pl.board.last = time.Now()
+		pl.board.last = now
 	}
 	pl.board.mu.Unlock()
 	if recent {
 		return &wire.ActionResult{View: pl.statusView(l)}, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, checkMost)
+	pctx, cancel := context.WithTimeout(ctx, checkMost)
 	defer cancel()
-	res := probe(ctx, pl.client, pl.cred, pl.form, pl.form.readAnswers())
+	res := probe(pctx, pl.client, pl.cred, pl.form, pl.form.readAnswers())
+	if errors.Is(ctx.Err(), context.Canceled) {
+		pl.board.mu.Lock()
+		if pl.board.last.Equal(now) {
+			pl.board.last = prevLast
+		}
+		pl.board.mu.Unlock()
+		return nil, ctx.Err()
+	}
 	n := pl.tests.Add(1)
 	pl.board.set(serviceASR, res.asrErr, res.asrLat, sourceTest)
 	if res.tts {

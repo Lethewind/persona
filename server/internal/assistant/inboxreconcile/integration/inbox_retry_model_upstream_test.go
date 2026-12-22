@@ -25,16 +25,18 @@ import (
 )
 
 type inboxModelTestHub struct {
-	mu             sync.Mutex
-	locale         string
-	concurrency    int
-	reuseWindowMin int
-	sessions       map[string][]proto.Session
-	sentParams     []map[string]any
-	startParams    []map[string]any
-	startErr       error
-	startCalls     int
-	nextID         int
+	mu              sync.Mutex
+	locale          string
+	concurrency     int
+	reuseWindowMin  int
+	agentDisabled   bool
+	sessions        map[string][]proto.Session
+	sentParams      []map[string]any
+	startParams     []map[string]any
+	startErr        error
+	startCalls      int
+	sessionGetCalls int
+	nextID          int
 }
 
 func newInboxModelTestHub(sessions ...proto.Session) *inboxModelTestHub {
@@ -65,13 +67,14 @@ func (h *inboxModelTestHub) AppCall(_ context.Context, call assistant.AppCall) (
 		h.mu.Lock()
 		conc := h.concurrency
 		reuse := h.reuseWindowMin
+		disabled := h.agentDisabled
 		h.mu.Unlock()
 		if conc <= 0 {
 			conc = 4
 		}
 		cfg := w.InboxConfig{
 			Agent: w.InboxAgentConfig{
-				Enabled:        true,
+				Enabled:        !disabled,
 				Concurrency:    conc,
 				TimeoutMinutes: 15,
 			},
@@ -100,6 +103,7 @@ func (h *inboxModelTestHub) DeviceCall(_ context.Context, call assistant.DeviceC
 	case assistant.DeviceSessionsList:
 		return json.Marshal(map[string]any{"sessions": h.sessions[call.Device]})
 	case assistant.DeviceSessionGet:
+		h.sessionGetCalls++
 		var args struct {
 			SessionID string `json:"session_id"`
 		}
@@ -1075,6 +1079,355 @@ func TestServiceInboxUpstreamTurnAndStartFailuresSurfacedInAllLocales(t *testing
 		}
 		if len(healthResp.Records) != 0 {
 			t.Fatalf("definite local start refusal must not record upstream health: %+v", healthResp.Records)
+		}
+	})
+}
+
+type pickReadFailStore struct {
+	*failingReconcileStore
+	pickMu      sync.Mutex
+	pickReadErr error
+	pickReads   int
+}
+
+func (s *pickReadFailStore) setPickReadErr(err error) {
+	s.pickMu.Lock()
+	s.pickReadErr = err
+	s.pickMu.Unlock()
+}
+
+func (s *pickReadFailStore) pickReadCount() int {
+	s.pickMu.Lock()
+	defer s.pickMu.Unlock()
+	return s.pickReads
+}
+
+func (s *pickReadFailStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if key == models.ModelPicksKey {
+		s.pickMu.Lock()
+		s.pickReads++
+		err := s.pickReadErr
+		s.pickMu.Unlock()
+		if err != nil {
+			return false, err
+		}
+	}
+	return s.failingReconcileStore.Setting(ctx, key, out)
+}
+
+func disarmInboxModelDeliveryWake(t *testing.T, hub *inboxModelTestHub, svc *assistant.Service) {
+	t.Helper()
+	t.Cleanup(func() {
+		hub.mu.Lock()
+		hub.agentDisabled = true
+		hub.mu.Unlock()
+		_ = svc.InboxCollected(context.Background(), w.InboxRound{Epoch: "ep-cleanup", Seq: 9999, Round: w.RoundFull})
+	})
+}
+
+func inboxAgentPurposeHealthRecords(t *testing.T, svc *assistant.Service) []w.PurposeModelHealth {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/model-config/health?purpose=inbox.agent", nil)
+	req.Header.Set(assistant.RoleHeader, "full")
+	svc.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/model-config/health: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp w.PurposeHealthResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode purpose health response: %v", err)
+	}
+	return resp.Records
+}
+
+func TestServiceInboxModelPickReadOutageFailsClosedAndRecovers(t *testing.T) {
+	t.Run("retry_outage_keeps_session_attached_and_recovers_with_explicit_pick", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			binding w.ModelBinding
+		}{
+			{
+				name:    "cross_engine_default",
+				binding: w.ModelBinding{Provider: "launcher.codex", Model: "gpt-5.4"},
+			},
+			{
+				name:    "same_engine_default",
+				binding: w.ModelBinding{Provider: "launcher.claude", Model: "claude-opus-4-6", Effort: "high"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				now := time.Now().UTC()
+				baseStore := &failingReconcileStore{}
+				st := &pickReadFailStore{failingReconcileStore: baseStore}
+				oldModel := "claude-sonnet-4-5"
+				sid := "s-pick-outage-" + tc.name
+				itemID := "lark:f1:pick-outage:" + tc.name
+				hub := newInboxModelTestHub(proto.Session{
+					MachineID: "server", SessionID: sid, Assistant: true,
+					Agent: "claude", Launcher: "claude", Model: oldModel,
+					RequestedModel: &oldModel, Status: proto.StatusIdle,
+					Capabilities: &proto.SessionCapabilities{Read: true, Send: true},
+				})
+				seedFailedInboxItem(t, baseStore, itemID, sid, now)
+				seedInboxAgentModelSetting(t, baseStore, tc.binding)
+				seedSessionModelPickSetting(t, baseStore, sid, models.ModelPick{
+					MachineID: "server", Launcher: "claude", Model: "claude-haiku-4-5", Effort: "low", At: now,
+				})
+				st.setPickReadErr(errors.New("model_picks store temporarily unavailable"))
+
+				var logMu sync.Mutex
+				var logs []string
+				logf := safeTestLogf(t)
+				svc := assistant.New(assistant.Options{
+					Hub:     hub,
+					Store:   func() assistant.Store { return st },
+					Modules: []modapi.Module{},
+					Logf: func(format string, args ...any) {
+						msg := fmt.Sprintf(format, args...)
+						logMu.Lock()
+						logs = append(logs, msg)
+						logMu.Unlock()
+						logf("%s", msg)
+					},
+				})
+				disarmInboxModelDeliveryWake(t, hub, svc)
+
+				postInboxRetry(t, svc, itemID)
+
+				waitUntil(t, 5*time.Second, "delivery fails closed on unreadable model_picks", func() bool {
+					if st.pickReadCount() < 1 {
+						return false
+					}
+					logMu.Lock()
+					defer logMu.Unlock()
+					for _, line := range logs {
+						if strings.Contains(line, "inbox: tell the conversation of "+itemID) && strings.Contains(line, "(gone: false)") {
+							return true
+						}
+					}
+					return false
+				})
+
+				hub.mu.Lock()
+				earlySends := len(hub.sentParams)
+				earlyStarts := hub.startCalls
+				earlyGets := hub.sessionGetCalls
+				hub.mu.Unlock()
+				if earlySends != 0 {
+					t.Fatalf("pick-read outage silently delivered %d sends instead of failing closed", earlySends)
+				}
+				if earlyStarts != 0 {
+					t.Fatalf("pick-read outage detached session and started %d fresh sessions", earlyStarts)
+				}
+				if earlyGets != 0 {
+					t.Fatalf("pick-read outage unexpectedly probed session.get %d times", earlyGets)
+				}
+				it := readStoredInboxItem(t, baseStore, itemID)
+				if it.Agent == nil || it.Agent.SessionID != sid || len(it.Agent.Lost) != 0 {
+					t.Fatalf("pick-read outage detached or modified session binding: %+v", it.Agent)
+				}
+				if it.Handling == nil || it.Handling.State != assistant.HandlingLooking {
+					t.Fatalf("pick-read outage settled handling out of Looking: %+v", it.Handling)
+				}
+				if recs := inboxAgentPurposeHealthRecords(t, svc); len(recs) != 0 {
+					t.Fatalf("pick-read outage misclassified as upstream health failure: %+v", recs)
+				}
+
+				// Recover pick store: automatic deliveryWake retry must deliver with the explicit model_pick.
+				st.setPickReadErr(nil)
+				waitUntil(t, 9*time.Second, "recovered retry delivers with explicit model_pick", func() bool {
+					hub.mu.Lock()
+					defer hub.mu.Unlock()
+					return len(hub.sentParams) == 1
+				})
+
+				hub.mu.Lock()
+				sent := hub.sentParams[0]
+				finalStarts := hub.startCalls
+				hub.mu.Unlock()
+				if finalStarts != 0 {
+					t.Fatalf("recovered retry should stay on original session, got %d starts", finalStarts)
+				}
+				if sent["session_id"] != sid || sent["launcher"] != "claude" ||
+					sent["model"] != "claude-haiku-4-5" || sent["effort"] != "low" {
+					t.Fatalf("recovered delivery did not honor explicit model_pick: %v", sent)
+				}
+				if recs := inboxAgentPurposeHealthRecords(t, svc); len(recs) != 0 {
+					t.Fatalf("pick-read recovery recorded unexpected upstream health failure: %+v", recs)
+				}
+			})
+		}
+	})
+
+	t.Run("resume_outage_with_cache_miss_never_detaches", func(t *testing.T) {
+		ctx := t.Context()
+		now := time.Now().UTC()
+		baseStore := &failingReconcileStore{}
+		st := &pickReadFailStore{failingReconcileStore: baseStore}
+		// Omit s-resume-miss from hub sessions so a spurious DeviceSessionGet probe would return ok=false.
+		hub := newInboxModelTestHub()
+		const (
+			itemID = "lark:f1:resume-pick-outage"
+			sid    = "s-resume-miss"
+		)
+		seedInboxItemJSON(t, baseStore, map[string]any{
+			"id": itemID, "source": "lark", "kind": "dm", "title": "Resume outage",
+			"context": "Follow up message", "tier": assistant.TierAction, "last": "m2",
+			"updated_at": now, "arrived_at": now,
+			"handling": map[string]any{
+				"owner": "ai", "state": assistant.HandlingLooking, "machine_id": "server", "session_id": sid, "since": now,
+			},
+			"agent": map[string]any{
+				"state": assistant.AgentRunning, "machine_id": "server", "session_id": sid,
+				"of": "m2", "wake": true, "started_at": now,
+				"pending": []map[string]any{{"name": prompts.NoteNewMessages, "context": "Follow up message"}},
+			},
+		})
+		seedInboxAgentModelSetting(t, baseStore, w.ModelBinding{Provider: "launcher.codex", Model: "gpt-5.4"})
+		st.setPickReadErr(errors.New("model_picks store temporarily unavailable"))
+
+		var logMu sync.Mutex
+		var logs []string
+		logf := safeTestLogf(t)
+		svc := assistant.New(assistant.Options{
+			Hub:     hub,
+			Store:   func() assistant.Store { return st },
+			Modules: []modapi.Module{},
+			Logf: func(format string, args ...any) {
+				msg := fmt.Sprintf(format, args...)
+				logMu.Lock()
+				logs = append(logs, msg)
+				logMu.Unlock()
+				logf("%s", msg)
+			},
+		})
+		disarmInboxModelDeliveryWake(t, hub, svc)
+
+		triggerInboxPass(t, ctx, svc, 1)
+
+		waitUntil(t, 5*time.Second, "resume delivery fails closed without probing missing cache", func() bool {
+			logMu.Lock()
+			defer logMu.Unlock()
+			for _, line := range logs {
+				if strings.Contains(line, "inbox: tell the conversation of "+itemID) && strings.Contains(line, "(gone: false)") {
+					return true
+				}
+			}
+			return false
+		})
+
+		hub.mu.Lock()
+		sends, starts, gets := len(hub.sentParams), hub.startCalls, hub.sessionGetCalls
+		hub.mu.Unlock()
+		if sends != 0 || starts != 0 || gets != 0 {
+			t.Fatalf("cache-miss pick outage caused sends=%d starts=%d gets=%d, want 0/0/0", sends, starts, gets)
+		}
+		it := readStoredInboxItem(t, baseStore, itemID)
+		if it.Agent == nil || it.Agent.SessionID != sid || len(it.Agent.Lost) != 0 {
+			t.Fatalf("cache-miss pick outage detached session: %+v", it.Agent)
+		}
+		if it.Handling == nil || it.Handling.State != assistant.HandlingLooking {
+			t.Fatalf("cache-miss pick outage altered handling state: %+v", it.Handling)
+		}
+		if recs := inboxAgentPurposeHealthRecords(t, svc); len(recs) != 0 {
+			t.Fatalf("cache-miss pick outage misclassified as upstream health failure: %+v", recs)
+		}
+	})
+
+	t.Run("closed_twin_reuse_skips_candidate_when_pick_store_unreadable", func(t *testing.T) {
+		ctx := t.Context()
+		now := time.Now().UTC()
+		baseStore := &failingReconcileStore{}
+		st := &pickReadFailStore{failingReconcileStore: baseStore}
+		hub := newInboxModelTestHub(proto.Session{
+			MachineID: "server", SessionID: "s-closed-outage", Assistant: true,
+			Agent: "claude", Launcher: "claude", Model: "claude-haiku-4-5",
+			Status: proto.StatusIdle, Capabilities: &proto.SessionCapabilities{Read: true, Send: true},
+		})
+		hub.reuseWindowMin = 60
+		seedInboxAgentModelSetting(t, baseStore, w.ModelBinding{Provider: "launcher.claude", Model: "claude-opus-4-6"})
+		seedSessionModelPickSetting(t, baseStore, "s-closed-outage", models.ModelPick{
+			MachineID: "server", Launcher: "claude", Model: "claude-haiku-4-5", At: now.Add(-4 * time.Minute),
+		})
+		seedInboxItemJSON(t, baseStore, map[string]any{
+			"id": "lark:f-reuse-outage:1", "source": "lark", "kind": "dm", "title": "Old picked",
+			"context": "Old message", "tier": assistant.TierAction, "last": "m1",
+			"updated_at": now.Add(-5 * time.Minute), "arrived_at": now.Add(-5 * time.Minute),
+			"done_at": now.Add(-2 * time.Minute), "done_by": "replied",
+			"lark":  map[string]any{"account_id": 1, "feed_id": "f-reuse-outage"},
+			"agent": map[string]any{"state": assistant.AgentDrafted, "machine_id": "server", "session_id": "s-closed-outage"},
+		})
+		seedInboxItemJSON(t, baseStore, map[string]any{
+			"id": "lark:f-reuse-outage:2", "source": "lark", "kind": "dm", "title": "New matter",
+			"context": "Follow up message", "tier": assistant.TierAction, "last": "m2",
+			"updated_at": now, "arrived_at": now,
+			"lark":  map[string]any{"account_id": 1, "feed_id": "f-reuse-outage"},
+			"agent": map[string]any{"state": assistant.AgentQueued, "of": "m2"},
+		})
+		st.setPickReadErr(errors.New("model_picks store temporarily unavailable"))
+
+		svc := assistant.New(assistant.Options{
+			Hub: hub, Store: func() assistant.Store { return st }, Modules: []modapi.Module{}, Logf: safeTestLogf(t),
+		})
+		disarmInboxModelDeliveryWake(t, hub, svc)
+		triggerInboxPass(t, ctx, svc, 1)
+
+		waitUntil(t, 5*time.Second, "fresh session starts instead of reusing closed twin during pick outage", func() bool {
+			hub.mu.Lock()
+			defer hub.mu.Unlock()
+			return hub.startCalls == 1
+		})
+
+		hub.mu.Lock()
+		sends := len(hub.sentParams)
+		start := hub.startParams[0]
+		hub.mu.Unlock()
+		if sends != 0 {
+			t.Fatalf("closed twin session was reused during pick-store outage: %d sends", sends)
+		}
+		if start["launcher"] != "claude" || start["model"] != "claude-opus-4-6" {
+			t.Fatalf("fresh session did not use inbox.agent default: %v", start)
+		}
+		prev := readStoredInboxItem(t, baseStore, "lark:f-reuse-outage:1")
+		if prev.Agent == nil || prev.Agent.SessionID != "s-closed-outage" {
+			t.Fatalf("closed predecessor session ownership was mutated during pick outage: %+v", prev.Agent)
+		}
+	})
+
+	t.Run("delivery_and_start_helpers_classify_unreadable_pick_as_transient_non_gone", func(t *testing.T) {
+		unreadable := i18n.Err("assistant-model_pick.err_unreadable")
+		otherKind := &rpc.Error{Code: w.CodeLauncherOtherKind, Message: "explicit conversation model pick requires a new session"}
+		otherKindMsg := i18n.Err("assistant-start.launcher_other_kind")
+
+		for _, err := range []error{unreadable, otherKind, otherKindMsg} {
+			if inboxreconcile.SessionSendGone(err) {
+				t.Fatalf("SessionSendGone(%v) = true, want false", err)
+			}
+			if inboxreconcile.ShouldProbeSessionAfterSendError(err) {
+				t.Fatalf("ShouldProbeSessionAfterSendError(%v) = true, want false", err)
+			}
+			probed := false
+			if inboxreconcile.SessionSendErrorGone(err, func() bool { return false }, func() (proto.Session, bool, bool) {
+				probed = true
+				return proto.Session{}, false, true
+			}) {
+				t.Fatalf("SessionSendErrorGone(%v) = true, want false", err)
+			}
+			if probed {
+				t.Fatalf("SessionSendErrorGone(%v) unexpectedly invoked probe callback", err)
+			}
+		}
+		if inboxreconcile.DefiniteStartError(unreadable) {
+			t.Fatalf("DefiniteStartError(err_unreadable) = true, want false")
+		}
+		retryAt, errKey := inboxreconcile.StartFailureDecision(unreadable, 1, 3, []time.Duration{time.Minute}, time.Now(), true, nil)
+		if retryAt == nil || errKey != "" {
+			t.Fatalf("StartFailureDecision(err_unreadable, 1/3) = (%v, %q), want retryable backoff", retryAt, errKey)
+		}
+		if _, exhaustedKey := inboxreconcile.StartFailureDecision(unreadable, 3, 3, []time.Duration{time.Minute}, time.Now(), true, nil); exhaustedKey != "assistant-inbox_agent.start_gave_up" {
+			t.Fatalf("StartFailureDecision(err_unreadable, 3/3) key = %q, want start_gave_up (transient non-upstream)", exhaustedKey)
 		}
 	})
 }

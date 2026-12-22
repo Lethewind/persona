@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -183,9 +184,26 @@ func isTransportOrOfflineError(err error) bool {
 		errors.Is(err, assistantwire.ErrStaleSnapshot)
 }
 
+func isLocalModelPickKey(key string) bool {
+	return key == "assistant-model_pick.err_unreadable" || key == "assistant-start.launcher_other_kind"
+}
+
+func isLocalModelPickError(err error) bool {
+	var msg *i18n.Message
+	if errors.As(err, &msg) && isLocalModelPickKey(msg.Key) {
+		return true
+	}
+	var carrier interface{ Message() error }
+	if errors.As(err, &carrier) && errors.As(carrier.Message(), &msg) && isLocalModelPickKey(msg.Key) {
+		return true
+	}
+	return false
+}
+
 func isExplicitNonGoneCode(code string) bool {
 	switch code {
 	case proto.CodeLauncherIncompatible,
+		assistantwire.CodeLauncherOtherKind,
 		"runtime_away",
 		assistantwire.CodeMachineOffline,
 		assistantwire.CodeNodeClosed,
@@ -219,7 +237,7 @@ func SessionSendGone(err error) bool {
 	if errors.Is(err, db.ErrConversationDeleted) {
 		return true
 	}
-	if isTransportOrOfflineError(err) {
+	if isTransportOrOfflineError(err) || isLocalModelPickError(err) {
 		return false
 	}
 	if code, raw, msg, ok := extractWireError(err); ok {
@@ -264,7 +282,7 @@ func SessionInfoConfirmedMissing(err error) bool {
 	if errors.Is(err, db.ErrConversationDeleted) {
 		return true
 	}
-	if isTransportOrOfflineError(err) {
+	if isTransportOrOfflineError(err) || isLocalModelPickError(err) {
 		return false
 	}
 	code, raw, _, ok := extractWireError(err)
@@ -293,7 +311,7 @@ func SessionInfoConfirmedMissing(err error) bool {
 // Explicit transient/offline/busy/away/incompatible refusals and already-classified gone errors
 // return false so a local cache miss never overrides an explicit non-gone send rejection.
 func ShouldProbeSessionAfterSendError(err error) bool {
-	if err == nil || SessionSendGone(err) || isTransportOrOfflineError(err) {
+	if err == nil || SessionSendGone(err) || isTransportOrOfflineError(err) || isLocalModelPickError(err) {
 		return false
 	}
 	if code, raw, _, ok := extractWireError(err); ok {

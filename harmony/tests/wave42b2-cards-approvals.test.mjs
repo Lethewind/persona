@@ -736,7 +736,10 @@ test('wave42b2_cards_approvals.json has 4-locale parity, zero collisions, and UI
     'components/PhoneAlarmsSettings.ets',
     'components/CardDetailsSheet.ets',
     'components/AssistantBriefCard.ets',
-    'models/AssistantFeed.ets'
+    'models/AssistantFeed.ets',
+    'models/AssistantFeedActions.ets',
+    'models/AssistantPlanController.ets',
+    'models/AssistantTodoController.ets'
   ]) {
     const src = readEts(rel).replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
     assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(src), false, `${rel} must not contain raw #hex color literals`);

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 )
@@ -60,11 +61,30 @@ func TestInboxKBUpdateAllowedWithSensitivityCheckNoCard(t *testing.T) {
 	h.f.mu.Unlock()
 	toRes := h.Service.mcpCallWithOrigin(t.Context(), "server", "s1", "kb_update",
 		json.RawMessage(`{"kind":"projects","id":"beta","log":"Untagged fallback write."}`), true, OriginInbox)
-	if !toRes.IsError || !strings.Contains(toolText(toRes), "scene: kb_write") || !strings.Contains(toolText(toRes), "categories: unknown") {
+	if !toRes.IsError || !strings.Contains(toolText(toRes), "scene: kb_write") || !strings.Contains(toolText(toRes), "categories: unknown") ||
+		!strings.Contains(toolText(toRes), "category tagging model failed") || !strings.Contains(toolText(toRes), "retry later") {
 		t.Fatalf("expected info.tag failure to fail closed with observable unknown category, got: %+v", toRes)
 	}
 	h.f.mu.Lock()
 	h.f.infoTagFails = false
+	h.f.infoTagModelDelay = 300 * time.Millisecond
+	h.f.mu.Unlock()
+	shorten(t, &infoTagExitTimeout, 50*time.Millisecond)
+	timedOut := h.Service.mcpCallWithOrigin(t.Context(), "server", "s1", "kb_update",
+		json.RawMessage(`{"kind":"projects","id":"delta","log":"Delayed tagging."}`), true, OriginInbox)
+	if !timedOut.IsError || !strings.Contains(toolText(timedOut), "category tagging timed out") ||
+		!strings.Contains(toolText(timedOut), "Nothing was saved. You can retry later.") {
+		t.Fatalf("expected retryable tagging timeout, got: %+v", timedOut)
+	}
+	engine, err := h.Service.knowledge.Get(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if engine.FindProject("beta") != nil || engine.FindProject("delta") != nil {
+		t.Fatal("a failed tagging check saved a project")
+	}
+	h.f.mu.Lock()
+	h.f.infoTagModelDelay = 0
 	h.f.hello.Models.AI.ViaMachine, h.f.hello.Models.AI.RunLauncher = "server", "claude"
 	h.f.mu.Unlock()
 	if cliRes := h.Service.mcpCallWithOrigin(t.Context(), "server", "s1", "kb_update",
