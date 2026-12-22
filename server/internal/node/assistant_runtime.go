@@ -654,7 +654,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		} else {
 			bindEnv(id)
 			if main && isAgy {
-				h.writeSandboxed.Store(id, writeProfile.Sandboxed())
+				writeboundary.StoreConfinement(&h.writeSandboxed, id, writeProfile.ConfinementKey())
 			}
 			if n.state != nil {
 				if persisted, ok := n.state.get(id); ok {
@@ -1042,8 +1042,8 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		n.clearAgyStopped(id, sentAt)
 	}
 	queued := runtimeAnswerFlag(said, "queued")
-	if main && isAgy && writeProfile.Sandboxed() && !queued && params["steer"] != true {
-		h.writeSandboxed.Store(id, true)
+	if main && isAgy && !queued && params["steer"] != true {
+		writeboundary.StoreConfinement(&h.writeSandboxed, id, writeProfile.ConfinementKey())
 	}
 	if queued {
 		if !command {

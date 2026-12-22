@@ -75,15 +75,17 @@ func TestUnknownPolicyProtectsFilesUntilVerifiedOff(t *testing.T) {
 	}
 	noSB, _, _ := store.Publish(off, proto.AssistantLark{WriteBoundary: proto.AssistantWriteBoundary{Mode: proto.AssistantWriteEnforce}}, time.Now())
 	withSB, _, _ := store.Publish(noSB, proto.AssistantLark{WriteBoundary: proto.AssistantWriteBoundary{Mode: proto.AssistantWriteEnforce, OSSandbox: true}}, time.Now())
+	roots := []string{filepath.Join(home, "allowed")}
+	key := writeboundary.ConfinementKey(home, true, true, roots)
 	for _, tc := range []struct {
-		snap     Snapshot
-		confined bool
-		want     writeboundary.Action
+		snap Snapshot
+		key  string
+		want writeboundary.Action
 	}{
-		{unknown, true, writeboundary.Deny}, {noSB, true, writeboundary.Deny}, {withSB, false, writeboundary.Deny}, {withSB, true, writeboundary.Pass},
+		{unknown, key, writeboundary.Deny}, {noSB, key, writeboundary.Deny}, {withSB, "", writeboundary.Deny}, {withSB, key, writeboundary.Pass},
 	} {
-		if d := tc.snap.CheckWithOSConfinement(true, false, tc.confined, home, func(proto.AssistantWriteBoundary) []string { return nil }, "unknown", shell); d.Action() != tc.want {
-			t.Fatalf("confined=%v want=%v got=%+v", tc.confined, tc.want, d)
+		if d := tc.snap.CheckWithOSConfinement(true, false, tc.key, home, func(proto.AssistantWriteBoundary) []string { return roots }, "unknown", shell); d.Action() != tc.want {
+			t.Fatalf("key=%q want=%v got=%+v", tc.key, tc.want, d)
 		}
 	}
 }

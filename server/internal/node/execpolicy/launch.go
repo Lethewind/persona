@@ -10,21 +10,24 @@ import (
 // Check applies the same unknown-policy protection to files and commands.
 // A launch marker alone can tighten a decision but never authorize a write.
 func (p Snapshot) Check(protected, vouched bool, home string, roots func(proto.AssistantWriteBoundary) []string, unknownReason string, check func(writeboundary.Boundary) writeboundary.Decision) writeboundary.Decision {
-	return p.CheckWithOSConfinement(protected, vouched, false, home, roots, unknownReason, check)
+	return p.CheckWithOSConfinement(protected, vouched, "", home, roots, unknownReason, check)
 }
 
-func (p Snapshot) CheckWithOSConfinement(protected, vouched, osConfined bool, home string, roots func(proto.AssistantWriteBoundary) []string, unknownReason string, check func(writeboundary.Boundary) writeboundary.Decision) writeboundary.Decision {
+func (p Snapshot) CheckWithOSConfinement(protected, vouched bool, confinementKey, home string, roots func(proto.AssistantWriteBoundary) []string, unknownReason string, check func(writeboundary.Boundary) writeboundary.Decision) writeboundary.Decision {
 	policy, _, known := p.Boundary()
 	if policy.IsZero() && (known || !protected) {
 		return writeboundary.Decision{}
 	}
 	var writable []string
+	confined := false
 	if known {
 		writable = roots(policy)
+		wantKey := writeboundary.ConfinementKey(home, !policy.IsZero(), policy.OSSandbox, writable)
+		confined = wantKey != "" && confinementKey != "" && confinementKey == wantKey
 	} else {
 		policy.Mode = proto.AssistantWriteEnforce
 	}
-	d := check(writeboundary.New(string(policy.Mode), home, writable).WithOSConfinement(known && policy.OSSandbox && osConfined))
+	d := check(writeboundary.New(string(policy.Mode), home, writable).WithOSConfinement(confined))
 	if !known && (d.Action() == writeboundary.Confirm || d.Action() == writeboundary.Deny) {
 		return d.AsDenied().WithReason(unknownReason)
 	}

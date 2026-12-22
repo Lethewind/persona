@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -53,21 +54,22 @@ func (n *Node) writeBoundaryTarget(ctx context.Context, session string) (cwd str
 	return "", false, false
 }
 
-func (n *Node) writeBoundaryOSConfined(ctx context.Context, session string) bool {
-	if c, _ := ctx.Value(codexApprovalOwner{}).(*codexConn); c != nil && c.p != nil {
-		return c.p.writeLaunchPolicy.OSSandbox
+func (n *Node) writeBoundaryConfinementKey(ctx context.Context, session, convCwd string) string {
+	var p *assistantProc
+	if c, _ := ctx.Value(codexApprovalOwner{}).(*codexConn); c != nil {
+		p = c.p
+	} else {
+		n.mu.Lock()
+		p = n.processes.Session(session)
+		n.mu.Unlock()
 	}
-	n.mu.Lock()
-	p := n.processes.Session(session)
-	n.mu.Unlock()
 	if p != nil {
-		return p.writeLaunchPolicy.OSSandbox
+		return writeboundary.ConfinementKey(n.home, !p.writeLaunchPolicy.IsZero(), p.writeLaunchPolicy.OSSandbox, n.writeBoundaryRoots(p.writeLaunchPolicy, cmp.Or(p.cwd, convCwd)))
 	}
 	if h := n.runtimes.ownerOf(session); h != nil {
-		v, _ := h.writeSandboxed.Load(session)
-		return v == true
+		return writeboundary.LoadConfinement(&h.writeSandboxed, session)
 	}
-	return false
+	return ""
 }
 
 func (n *Node) fileBoundaryDecision(ctx context.Context, session, cwd, tool string, raw json.RawMessage, explicitPaths []string) writeboundary.Decision {
@@ -75,7 +77,7 @@ func (n *Node) fileBoundaryDecision(ctx context.Context, session, cwd, tool stri
 	if !ok {
 		return writeboundary.Decision{}
 	}
-	return n.policySnapshot(ctx).CheckWithOSConfinement(protectedHook(ctx), vouched, n.writeBoundaryOSConfined(ctx, session), n.home, func(b proto.AssistantWriteBoundary) []string {
+	return n.policySnapshot(ctx).CheckWithOSConfinement(protectedHook(ctx), vouched, n.writeBoundaryConfinementKey(ctx, session, convCwd), n.home, func(b proto.AssistantWriteBoundary) []string {
 		return n.writeBoundaryRoots(b, convCwd)
 	}, unknownPolicyReason(ctx), func(b writeboundary.Boundary) writeboundary.Decision {
 		if explicitPaths != nil {
@@ -151,7 +153,8 @@ func (n *Node) runtimeWriteBoundary(ctx context.Context, h *runtimeConn, cwd str
 	if sandbox, err := n.agyWriteSandbox(cfg, cwd); err != nil {
 		return profile, err
 	} else {
-		return writeboundary.NewRuntimeProfile(true, verified, generation, sandbox), nil
+		key := writeboundary.ConfinementKey(n.home, true, cfg.OSSandbox && len(sandbox) > 0, n.writeBoundaryRoots(cfg, cwd))
+		return writeboundary.NewRuntimeProfile(true, verified, generation, sandbox).WithConfinementKey(key), nil
 	}
 }
 func (n *Node) applyRuntimeWriteProfile(ctx context.Context, h *runtimeConn, id, cwd string, st sessionState, params map[string]any) error {
@@ -166,7 +169,7 @@ func (n *Node) applyRuntimeWriteProfile(ctx context.Context, h *runtimeConn, id,
 	return nil
 }
 
-func (n *Node) syncRuntimeWriteSandboxed(h *runtimeConn, pids map[string]int, reported map[string]bool) {
+func (n *Node) syncRuntimeWriteSandboxed(h *runtimeConn, pids map[string]int, reported map[string]bool, profiles map[string]string) {
 	if h == nil || h.agent() != agyAgent || !h.assistantEnvironment() {
 		return
 	}
@@ -181,17 +184,7 @@ func (n *Node) syncRuntimeWriteSandboxed(h *runtimeConn, pids map[string]int, re
 		cfg, _, known := n.policy.Snapshot().Boundary()
 		allow = known && !cfg.IsZero() && cfg.OSSandbox
 	}
-	h.writeSandboxed.Range(func(k, _ any) bool {
-		if id, _ := k.(string); !allow || !reported[id] || pids[id] <= 0 {
-			h.writeSandboxed.Delete(k)
-		}
-		return true
-	})
-	for id, confined := range reported {
-		if allow && confined && pids[id] > 0 && runtimeSessionID(id) {
-			h.writeSandboxed.Store(id, true)
-		}
-	}
+	writeboundary.SyncConfinementMap(&h.writeSandboxed, allow, pids, reported, profiles, runtimeSessionID)
 }
 
 func (n *Node) agyWriteSandbox(cfg proto.AssistantWriteBoundary, cwd string) ([]string, error) {
@@ -232,8 +225,10 @@ func (n *Node) refreshRuntimeWriteProfiles(cfg proto.AssistantWriteBoundary, gen
 		if h == nil || !h.supportsWriteProfiles() || h.agent() != agyAgent || !h.assistantEnvironment() {
 			continue
 		}
-		sandbox, sandboxErr := n.agyWriteSandbox(cfg, n.runtimeAssistantCwd(id, "", st))
-		policy := writeboundary.NewRuntimeProfile(!cfg.IsZero(), true, generation, sandbox)
+		cwd := n.runtimeAssistantCwd(id, "", st)
+		sandbox, sandboxErr := n.agyWriteSandbox(cfg, cwd)
+		policy := writeboundary.NewRuntimeProfile(!cfg.IsZero(), true, generation, sandbox).
+			WithConfinementKey(writeboundary.ConfinementKey(n.home, !cfg.IsZero(), cfg.OSSandbox && len(sandbox) > 0, n.writeBoundaryRoots(cfg, cwd)))
 		params := map[string]any{"session_id": id, "assistant": true}
 		writeboundary.ApplyRuntimeProfile(params, policy, h.supportsWriteProfiles())
 		if sandboxErr != nil {
