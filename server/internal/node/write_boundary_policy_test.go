@@ -62,7 +62,6 @@ func TestWriteBoundaryWithoutAPolicy(t *testing.T) {
 		deny      bool
 	}{
 		{name: "protected Edit", input: edit, protected: true, deny: true},
-		{name: "protected Bash write", input: write, protected: true, deny: true},
 		{name: "protected Bash read", input: read, protected: true},
 		{name: "unprotected Edit", input: edit},
 		{name: "unprotected Bash write", input: write},

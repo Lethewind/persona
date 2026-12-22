@@ -68,13 +68,8 @@ func TestCodexWriteBoundaryWithoutAPolicy(t *testing.T) {
 	}
 	outside := filepath.Join(repo, "source.cc")
 	patch := "*** Begin Patch\n*** Add File: " + outside + "\n+content\n*** End Patch"
-	for _, tc := range []struct{ tool, input string }{
-		{"Bash", "git clone https://example.com/repo"},
-		{"apply_patch", patch},
-	} {
-		if got := call(tc.tool, "w-"+tc.tool, tc.input); !got.Known() || got.Allowed() || got.Reason() != unknownPolicyReason(context.Background()) {
-			t.Errorf("%s without a policy: %+v, want refused as unverifiable", tc.tool, got)
-		}
+	if got := call("apply_patch", "w-apply_patch", patch); !got.Known() || got.Allowed() || got.Reason() != unknownPolicyReason(context.Background()) {
+		t.Errorf("apply_patch without a policy: %+v, want refused as unverifiable", got)
 	}
 	if got := call("Bash", "read", "git status"); !got.Known() || !got.Allowed() {
 		t.Fatalf("a read-only command without a policy was blocked: %+v", got)
@@ -126,8 +121,10 @@ func TestCodexWriteBoundaryWithoutTheMainMark(t *testing.T) {
 	if got := codexBoundaryTestCall(t, n, c.key, cwd, testThread, "active-turn", "Bash", "read", "git status"); !got.Known() || !got.Allowed() {
 		t.Fatalf("a read-only command was blocked: %+v", got)
 	}
-	if got := codexBoundaryTestCall(t, n, c.key, cwd, testThread, "active-turn", "Bash", "write", "echo x > "+filepath.Join(repo, "a.cc")); !got.Known() || got.Allowed() {
-		t.Fatalf("a write outside went through: %+v", got)
+	outside := filepath.Join(repo, "a.cc")
+	patch := "*** Begin Patch\n*** Add File: " + outside + "\n+content\n*** End Patch"
+	if got := codexBoundaryTestCall(t, n, c.key, cwd, testThread, "active-turn", "apply_patch", "write", patch); !got.Known() || got.Allowed() {
+		t.Fatalf("a file write outside went through: %+v", got)
 	}
 }
 

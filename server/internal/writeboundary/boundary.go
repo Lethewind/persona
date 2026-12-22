@@ -94,43 +94,24 @@ func ToolKind(name string) string {
 	}
 }
 
-// CheckTool evaluates engine file and shell input. Callers scope it to main assistant sessions and run it after L0.
+// CheckTool evaluates engine file-write input. Shell commands are enforced by the OS sandbox rather than
+// a handwritten static shell allowlist. Callers scope it to main assistant sessions and run it after L0.
 func (b Boundary) CheckTool(name, cwd string, raw json.RawMessage) Decision {
 	if !b.active() {
 		return Decision{}
 	}
-	switch ToolKind(name) {
-	case "shell":
-		var input struct {
-			Command string `json:"command"`
-			Cmd     string `json:"cmd"`
-		}
-		if json.Unmarshal(raw, &input) != nil {
-			return b.violation("unverified shell command", name)
-		}
-		if input.Command != "" && input.Cmd != "" && input.Command != input.Cmd {
-			return b.violation("conflicting shell commands", name)
-		}
-		if input.Command == "" {
-			input.Command = input.Cmd
-		}
-		if strings.EqualFold(strings.TrimSpace(name), "PowerShell") {
-			return b.checkPowerShell(input.Command)
-		}
-		return b.CheckCommand(cwd, input.Command)
-	case "file":
-		var input map[string]json.RawMessage
-		if json.Unmarshal(raw, &input) != nil {
-			return b.violation("unverified file path", name)
-		}
-		var paths []string
-		if !collectPaths(input, &paths, 0) {
-			return b.violation("unverified file path", name)
-		}
-		return b.CheckPaths(cwd, paths)
-	default:
+	if ToolKind(name) != "file" {
 		return Decision{}
 	}
+	var input map[string]json.RawMessage
+	if json.Unmarshal(raw, &input) != nil {
+		return b.violation("unverified file path", name)
+	}
+	var paths []string
+	if !collectPaths(input, &paths, 0) {
+		return b.violation("unverified file path", name)
+	}
+	return b.CheckPaths(cwd, paths)
 }
 
 func collectPaths(input map[string]json.RawMessage, paths *[]string, depth int) bool {

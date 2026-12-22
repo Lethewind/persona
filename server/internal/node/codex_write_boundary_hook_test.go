@@ -136,13 +136,11 @@ func TestCodexWriteBoundaryPreToolSocket(t *testing.T) {
 		return "*** Begin Patch\n*** Add File: " + path + "\n+content\n*** End Patch"
 	}
 	outside := filepath.Join(repo, "source.cc")
-	for _, tc := range []struct{ tool, input string }{
-		{"Bash", "git clone https://example.com/repo"},
-		{"apply_patch", edit(outside)},
-	} {
-		if got := call(testThread, tc.tool, tc.tool, tc.input); !got.Known() || got.Allowed() || !strings.Contains(got.Reason(), "task_plan") {
-			t.Errorf("%s enforce reply: %+v", tc.tool, got)
-		}
+	if got := call(testThread, "apply_patch", "apply_patch", edit(outside)); !got.Known() || got.Allowed() || !strings.Contains(got.Reason(), "task_plan") {
+		t.Errorf("apply_patch enforce reply: %+v", got)
+	}
+	if got := call(testThread, "Bash", "Bash", "git clone https://example.com/repo"); !got.Known() || !got.Allowed() {
+		t.Errorf("Bash shell command should delegate to OS sandbox, got: %+v", got)
 	}
 	if got := fh.interactions(); len(got) != 0 {
 		t.Fatalf("enforce issued a card: %v", got)
@@ -162,14 +160,6 @@ func TestCodexWriteBoundaryPreToolSocket(t *testing.T) {
 	fh.mu.Lock()
 	fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: proto.Bool(true)} }
 	fh.mu.Unlock()
-	if got := call(testThread, "Bash", "confirm-bash", "git commit -m test"); !got.Known() || !got.Allowed() {
-		t.Fatalf("phone confirmation did not allow shell write: %+v", got)
-	}
-	if reply := f.request(5, "item/commandExecution/requestApproval", map[string]any{
-		"threadId": testThread, "turnId": "active-turn", "itemId": "confirm-bash", "command": "git commit -m test", "cwd": cwd,
-	}); reply["decision"] != "accept" {
-		t.Fatalf("continuing the confirmed shell write: %v", reply)
-	}
 	if got := call(testThread, "apply_patch", "confirm-edit", edit(outside)); !got.Known() || !got.Allowed() {
 		t.Fatalf("phone confirmation did not allow file write: %+v", got)
 	}
@@ -181,13 +171,13 @@ func TestCodexWriteBoundaryPreToolSocket(t *testing.T) {
 	}); reply["decision"] != "accept" {
 		t.Fatalf("continuing the confirmed file write: %v", reply)
 	}
-	if cards := fh.interactions(); len(cards) != 2 || len(cards[0].AlwaysKeys) != 0 || len(cards[1].AlwaysKeys) != 0 {
-		t.Fatalf("wanted one-time cards for two original requests: %+v", cards)
+	if cards := fh.interactions(); len(cards) != 1 || len(cards[0].AlwaysKeys) != 0 {
+		t.Fatalf("wanted one one-time card for original file request: %+v", cards)
 	}
 	n.mu.Lock()
 	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteOff })
 	n.mu.Unlock()
-	if got := call(testThread, "Bash", "after-rollback", "git commit -m test"); !got.Known() || !got.Allowed() {
+	if got := call(testThread, "apply_patch", "after-rollback", edit(outside)); !got.Known() || !got.Allowed() {
 		t.Fatalf("old hook did not pass through after rollback: %+v", got)
 	}
 }

@@ -33,26 +33,12 @@ func TestMainWriteBoundaryClaudeHooks(t *testing.T) {
 	if err := os.Symlink(repo, filepath.Join(cwd, "out")); err != nil {
 		t.Fatal(err)
 	}
-	for _, command := range []string{
-		"git clone ./repo ./copy", "git rebase origin/dev && git push -f", "sh -c 'git commit -m x'",
-		"echo x > " + filepath.Join(repo, "a.cc"),
-	} {
-		out := handle("Bash", cwd, map[string]string{"command": command})
-		if !strings.Contains(out, `"permissionDecision":"deny"`) ||
-			!strings.Contains(out, "agent_send") || !strings.Contains(out, "task_plan") {
-			t.Fatalf("%s: %s", command, out)
-		}
-	}
-	for _, command := range []string{"git status", "git log -n 5", "git diff", "gh pr view"} {
+	// Shell commands delegate write isolation to the OS sandbox rather than a static shell allowlist.
+	for _, command := range []string{"git status", "git log -n 5", "git diff", "gh pr view", "git clone ./repo ./copy"} {
 		out := handle("Bash", repo, map[string]string{"command": command})
 		if strings.Contains(out, `"permissionDecision":"deny"`) {
 			t.Fatalf("%s: %s", command, out)
 		}
-	}
-	read := handle("PowerShell", repo, map[string]string{"command": "git status"})
-	write := handle("PowerShell", repo, map[string]string{"command": "git checkout main"})
-	if read != `{"continue":true}` || !strings.Contains(write, `"permissionDecision":"deny"`) || !strings.Contains(write, "task_plan") {
-		t.Fatalf("PowerShell boundary: read=%s write=%s", read, write)
 	}
 	for _, path := range []string{filepath.Join(repo, "a.cc"), "out/a.cc"} {
 		out := handle("edit_file", cwd, map[string]string{"file_path": path})
@@ -75,11 +61,8 @@ func TestMainWriteBoundaryClaudeHooks(t *testing.T) {
 	n.mu.Lock()
 	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteOff })
 	n.mu.Unlock()
-	if out := handle("Bash", cwd, map[string]string{"command": "git clone ./repo ./copy"}); strings.Contains(out, "deny") {
+	if out := handle("Edit", repo, map[string]string{"file_path": filepath.Join(repo, "a.cc")}); strings.Contains(out, "deny") {
 		t.Fatalf("rollback changed the legacy response %s", out)
-	}
-	if out := handle("PowerShell", cwd, map[string]string{"command": "git checkout main"}); out != `{"continue":true}` {
-		t.Fatalf("rollback changed the legacy PowerShell response: %s", out)
 	}
 	n.mu.Lock()
 	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteEnforce })
@@ -156,41 +139,25 @@ func TestMainWriteBoundaryClaudeLaunchProfile(t *testing.T) {
 }
 
 func TestMainWriteBoundaryCodexApprovalAndConfirm(t *testing.T) {
-	n, fh, cwd, repo := newMainWriteBoundaryNode(t, proto.AssistantWriteEnforce)
+	n, _, cwd, repo := newMainWriteBoundaryNode(t, proto.AssistantWriteEnforce)
 	p, c, f := newFakeCodex(t, n, cwd)
 	p.id, c.threadID, c.turnID = testThread, testThread, "turn-1"
-	result := f.request(1, "item/commandExecution/requestApproval", map[string]any{
-		"threadId": testThread, "turnId": "turn-1", "itemId": "bash", "command": "git rebase origin/dev && git push -f", "cwd": repo,
-	})
-	if result["decision"] != "decline" {
-		t.Fatalf("bypass accepted a write: %v", result)
-	}
-	waitFor(t, "guided refusal on Codex turn", func() bool {
-		sent := f.sent("turn/steer")
-		return len(sent) > 0 && strings.Contains(string(sent[0].Params), "task_plan")
-	})
 	c.mu.Lock()
 	c.files["edit"] = []string{filepath.Join(cwd, "notes.md"), filepath.Join(repo, "a.cc")}
 	c.mu.Unlock()
-	result = f.request(2, "item/fileChange/requestApproval", map[string]any{
+	result := f.request(2, "item/fileChange/requestApproval", map[string]any{
 		"threadId": testThread, "turnId": "turn-1", "itemId": "edit",
 	})
 	if result["decision"] != "decline" {
 		t.Fatalf("bypass ignored one of several edited files: %v", result)
 	}
+	waitFor(t, "guided refusal on Codex turn", func() bool {
+		sent := f.sent("turn/steer")
+		return len(sent) > 0 && strings.Contains(string(sent[0].Params), "task_plan")
+	})
 	n.mu.Lock()
 	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteConfirm })
 	n.mu.Unlock()
-	fh.mu.Lock()
-	fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: proto.Bool(true)} }
-	fh.mu.Unlock()
-	out := autoApproveCheck(t, n, repo, "git commit -m x")
-	if out.decision != "allow" {
-		t.Fatalf("one-time user confirmation did not reach the command: %v", out)
-	}
-	if cards := fh.interactions(); len(cards) != 1 || len(cards[0].AlwaysKeys) > 0 || !cards[0].WriteOperation {
-		t.Fatalf("wrong confirmation card: %+v", cards)
-	}
 	invalid := n.fileBoundaryDecision(context.Background(), testThread, repo, "Edit", nil, []string{"a.cc"})
 	if invalid.Action() != writeboundary.Confirm || !strings.Contains(invalid.Reason(), "task_plan") {
 		t.Fatalf("rollback delegation tool or confirmation is wrong: %s", invalid.Reason())
@@ -234,8 +201,6 @@ func TestMainWriteBoundaryAntigravityRuntime(t *testing.T) {
 	}
 	refused := []proto.Resolution{
 		ask("Write", map[string]any{"file_path": filepath.Join(repo, "code.go")}),
-		ask("Bash", map[string]any{"command": "sh -c 'git commit -m x'"}),
-		ask("Bash", map[string]any{"command": ""}),
 	}
 	for _, res := range refused {
 		if res.Allow == nil || *res.Allow || res.Reason != assistantWriteBoundaryReason || !strings.Contains(res.Message, "task_plan") {
@@ -245,6 +210,7 @@ func TestMainWriteBoundaryAntigravityRuntime(t *testing.T) {
 	allowed := []proto.Resolution{
 		ask("Write", map[string]any{"file_path": "notes.md"}),
 		ask("Bash", map[string]any{"command": "git status"}),
+		ask("Bash", map[string]any{"command": "sh -c 'git commit -m x'"}),
 	}
 	for _, res := range allowed {
 		if res.Allow == nil || !*res.Allow {
@@ -266,13 +232,10 @@ func TestMainWriteBoundaryAntigravityRuntime(t *testing.T) {
 	if res := ask("Write", map[string]any{"file_path": filepath.Join(repo, "confirmed.go")}); res.Allow == nil || !*res.Allow || res.Always {
 		t.Fatalf("one-time file approval did not reach the runtime: %+v", res)
 	}
-	if res := ask("Bash", map[string]any{"command": "git commit -m test"}); res.Allow == nil || *res.Allow || res.Reason != assistantWriteBoundaryReason {
-		t.Fatalf("one-time shell denial did not reach the runtime: %+v", res)
-	}
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
-	if len(hub.asked) != 2 {
-		t.Fatalf("want two one-time approval cards, got %d", len(hub.asked))
+	if len(hub.asked) != 1 {
+		t.Fatalf("want one one-time approval card, got %d", len(hub.asked))
 	}
 	for _, card := range hub.asked {
 		if card.SessionID != thread || card.Kind != proto.IxPermission || card.Summary == "" || !card.WriteOperation || len(card.AlwaysKeys) != 0 || card.AlwaysLabel != "" {

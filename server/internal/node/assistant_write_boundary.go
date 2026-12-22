@@ -107,14 +107,6 @@ func (n *Node) checkWrite(ctx context.Context, policy execpolicy.Snapshot, cwd s
 	}, unknownPolicyReason(ctx), check)
 }
 
-func (n *Node) writeBoundaryBash(ctx context.Context, policy execpolicy.Snapshot, session, cwd, command string) writeboundary.Decision {
-	convCwd, vouched, ok := n.writeBoundaryTarget(ctx, session)
-	if !ok {
-		return writeboundary.Decision{}
-	}
-	return n.checkWrite(ctx, policy, convCwd, vouched, func(b writeboundary.Boundary) writeboundary.Decision { return b.CheckCommand(cwd, command) })
-}
-
 type runtimeMainConversationKey struct{}
 
 type runtimeWriteProfile = writeboundary.RuntimeProfile
@@ -364,26 +356,4 @@ func (n *Node) codexBoundaryRoots(ctx context.Context, isMain bool, cwd string, 
 	return writeboundary.ValidateCodexBoundaryRoots(n.home, cwd, n.writeBoundaryRoots(cfg, cwd), func(name string) error {
 		return refusal("codex_writable_symlink", i18n.T(i18n.From(ctx), "rpc-errors.codex_writable_symlink", i18n.Args{"name": name}), nil)
 	})
-}
-
-// writeBoundaryBashOnly answers a Bash call of a conversation that only its hook says was started with the write
-// boundary (the node does not know it as the assistant's): the boundary's refusal or confirmation alone, without the
-// assistant's command gate, whose own allows and cards are for the assistant's conversations. A command the boundary
-// lets through gets no answer, so the flag can only make the call stricter.
-func (n *Node) writeBoundaryBashOnly(ctx context.Context, in hookInput, ix proto.Interaction) (any, error) {
-	var a struct {
-		Command string `json:"command"`
-	}
-	if json.Unmarshal(in.ToolInput, &a) != nil || a.Command == "" {
-		return nil, nil
-	}
-	decision := n.writeBoundaryBash(ctx, n.policySnapshot(ctx), string(in.SessionID), in.Cwd, a.Command)
-	res, handled, err := n.resolveWriteBoundary(ctx, ix, decision)
-	if !handled {
-		return nil, err
-	}
-	if res.Allow != nil && *res.Allow && in.PermissionMode != proto.ModePlan {
-		return preToolDecision("allow", ""), nil // what the user approved
-	}
-	return preToolDecision("deny", res.Message), nil
 }

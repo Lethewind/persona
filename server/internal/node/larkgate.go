@@ -19,7 +19,6 @@ import (
 	"github.com/nwverse/persona/server/internal/node/secgate/cmdrules"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/voicelint"
-	"github.com/nwverse/persona/server/internal/writeboundary"
 )
 
 // The assistant's skills call HTTP APIs as the user through commands (`<command> METHOD PATH [BODY]`, the
@@ -143,8 +142,6 @@ func (n *Node) larkCheckOutcomeCore(ctx context.Context, session, cwd, command s
 	ownerLocalCustomRules := len(effectivePolicy.Rules) > 0 &&
 		access.LocalNonInbox() &&
 		!n.assistantLarkInvalid() && n.isAssistantSession(session)
-	writeBoundary := n.writeBoundaryBash(ctx, snapshot, session, cwd, command)
-	writeRestricted := writeBoundary.Action() == writeboundary.Confirm || writeBoundary.Action() == writeboundary.Deny
 	downloadOpts := larkDownloadOpts{
 		Remote:      remote,
 		RelaxedPath: effectivePolicy.AllowLocalDownloadPaths && access.LocalNonInbox(),
@@ -208,7 +205,7 @@ func (n *Node) larkCheckOutcomeCore(ctx context.Context, session, cwd, command s
 		verdict, ok := evalCustomRule()
 		return ok && (verdict.Action() == proto.CommandGateActionDeny || verdict.Action() == proto.CommandGateActionConfirm)
 	}
-	if !writeRestricted && !remote && v.Deny == "" && !v.Unparsed && !v.Unsure && len(v.Calls) == 0 && len(v.Unread) == 1 && !customRuleTightens() {
+	if !remote && v.Deny == "" && !v.Unparsed && !v.Unsure && len(v.Calls) == 0 && len(v.Unread) == 1 && !customRuleTightens() {
 		g := cfg.Gates[v.Unread[0]]
 		if gateUsagePipeline(command, cfg.Gates, g.Command) {
 			if launchCwd == "" && bypass && n.state != nil {
@@ -229,7 +226,7 @@ func (n *Node) larkCheckOutcomeCore(ctx context.Context, session, cwd, command s
 	}
 	// Prepared CLI-only scripts defer to actual argv checks. Keep any identified
 	// explicit deny here; other shell-dependent validation belongs to execution.
-	if !writeRestricted && n.larkCLIRuntimeSession(session) && larkCLIOnlyCommand(cfg, v, command) {
+	if n.larkCLIRuntimeSession(session) && larkCLIOnlyCommand(cfg, v, command) {
 		for _, c := range v.Calls {
 			if larkDecision(cfg, c) == "deny" {
 				return larkCheckOutcome{decision: "deny", reason: i18n.T(i18n.From(ctx), "node-larkgate.runtime_denied")}, nil
@@ -301,22 +298,6 @@ func (n *Node) larkCheckOutcomeCore(ctx context.Context, session, cwd, command s
 					"或者用 -o 写到 /tmp。这样手机上能逐条确认，确认过的才发得出去。"}, nil
 			}
 		}
-	}
-	if writeRestricted {
-		if verdict, ok := evalCustomRule(); ok && verdict.Action() == proto.CommandGateActionDeny {
-			return larkCheckOutcome{decision: "deny", reason: cmdrules.FormatDenyReason(i18n.From(ctx), verdict.Rule()),
-				reasonCode: "custom_rule_denied"}, nil
-		}
-		// Connector policy still owns outward calls. Layer 1 may tighten the
-		// request but its approval never grants connector authority.
-		if len(v.Calls) > 0 || len(v.Unread) > 0 || v.CliWrite || v.Unknown {
-			writeBoundary = writeBoundary.AsDenied()
-		}
-		res, _, err := n.resolveWriteBoundary(ctx, ix, writeBoundary)
-		if res.Allow != nil && *res.Allow {
-			return larkCheckOutcome{decision: "allow", reason: res.Message}, err
-		}
-		return larkCheckOutcome{decision: "deny", reason: res.Message, reasonCode: res.Reason}, err
 	}
 	// Level 2: operator-defined assistant.command_gate.rules (first applicable match wins), evaluated after
 	// Level 0/1 hard security redlines and before Full access auto-approve and CanRelaxNonGatedBypassScript.
