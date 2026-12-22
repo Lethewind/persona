@@ -5,6 +5,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -170,19 +171,15 @@ func TestMainWriteBoundaryAntigravityRuntime(t *testing.T) {
 	n, hub := runtimeNode(t)
 	n.dir = filepath.Join(n.home, ".persona")
 	assistantHub(hub)
-	companion, conn := dialBuiltinAgyForInbox(t, n, "builtin-write-boundary", nil)
+	companion, conn := dialBuiltinAgyForInbox(t, n, "builtin-write-boundary", map[string]any{"assistant_write_boundary": true})
 	const thread = "agy-11111111-2222-4333-8444-555555555555"
 	cwd := filepath.Join(n.dir, "assistant")
 	if err := os.MkdirAll(cwd, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	repo := t.TempDir()
-	n.state.put(thread, sessionState{
-		Launcher: agyAgent, Cwd: cwd, AppMode: proto.ModeBypass, IsMain: true, RuntimeAssistant: true,
-	})
-	n.runtimes.setSessions(conn, []proto.Session{
-		{SessionID: thread, Agent: agyAgent, Cwd: cwd, Status: proto.StatusWorking, PermissionMode: proto.ModeBypass},
-	})
+	n.state.put(thread, sessionState{Launcher: agyAgent, Cwd: cwd, AppMode: proto.ModeBypass, IsMain: true, RuntimeAssistant: true})
+	n.runtimes.setSessions(conn, []proto.Session{{SessionID: thread, Agent: agyAgent, Cwd: cwd, Status: proto.StatusWorking, PermissionMode: proto.ModeBypass}})
 	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = proto.AssistantWriteEnforce })
 	n.setPolicy(n.policyConfig(), time.Now())
 	ask := func(tool string, args map[string]any) proto.Resolution {
@@ -212,14 +209,59 @@ func TestMainWriteBoundaryAntigravityRuntime(t *testing.T) {
 	if res := ask("Write", map[string]any{"file_path": "notes.md"}); res.Allow == nil || !*res.Allow {
 		t.Fatalf("runtime refused safe write: %+v", res)
 	}
-	defer ossandbox.SetSupportedForTest(func() bool { return true })()
-	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.OSSandbox = true })
-	conn.writeSandboxed.Store(thread, true)
-	if res := ask("Bash", map[string]any{"command": "git status"}); res.Allow == nil || !*res.Allow {
-		t.Fatalf("confined runtime refused Bash: %+v", res)
+	if runtime.GOOS != "windows" {
+		n.bin = filepath.Join(n.dir, "persona-node")
+		defer ossandbox.SetSupportedForTest(func() bool { return true })()
+		n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.OSSandbox = true })
+		send := func(ctx context.Context, id, text string) error {
+			_, err := n.assistantSendRuntime(context.WithValue(ctx, runtimeMainConversationKey{}, true), conn, id, cwd, agyAgent, text, nil, proto.ModeBypass, true, false, false, "", true, nil, 0)
+			return err
+		}
+		if err := send(t.Context(), thread, ""); err != nil || n.writeBoundaryOSConfined(t.Context(), thread) || ask("Bash", map[string]any{"command": "git status"}).Reason != assistantWriteBoundaryReason {
+			t.Fatalf("no-input prepare confined worker: err=%v", err)
+		}
+		allowSend, inSend, releaseSend, done := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan error, 1)
+		setRuntimeAnswer(companion, func(m string, _ json.RawMessage) (any, error) {
+			if m != "session.start" && m != "session.send" {
+				return map[string]any{"ok": true}, nil
+			}
+			select {
+			case <-allowSend:
+			default:
+				return nil, errors.New("rpc failed")
+			}
+			select {
+			case <-inSend:
+				return map[string]any{"queued": true}, nil
+			default:
+				close(inSend)
+				<-releaseSend
+				return map[string]any{"ok": true}, nil
+			}
+		})
+		cancelled, cancel := context.WithCancel(t.Context())
+		cancel()
+		for _, err := range []error{send(t.Context(), "", "hi"), send(cancelled, thread, "hi"), send(t.Context(), thread, "hi")} {
+			if err == nil || n.writeBoundaryOSConfined(t.Context(), thread) {
+				t.Fatalf("failed start/send confined worker: err=%v", err)
+			}
+		}
+		close(allowSend)
+		go func() { done <- send(t.Context(), thread, "hi") }()
+		<-inSend
+		if n.writeBoundaryOSConfined(t.Context(), thread) || send(t.Context(), thread, "hi") != nil || n.writeBoundaryOSConfined(t.Context(), thread) {
+			t.Fatal("in-flight or queued send confined worker before delivery")
+		}
+		close(releaseSend)
+		if err, res := <-done, ask("Bash", map[string]any{"command": "git status"}); err != nil || !n.writeBoundaryOSConfined(t.Context(), thread) || res.Allow == nil || !*res.Allow {
+			t.Fatalf("delivered sandboxed send did not confine worker: err=%v res=%+v", err, res)
+		}
+		setRuntimeAnswer(companion, nil)
+		n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.OSSandbox = false })
+		if err := send(t.Context(), thread, "hi"); err != nil || n.writeBoundaryOSConfined(t.Context(), thread) {
+			t.Fatalf("unsandboxed send left worker confined: err=%v", err)
+		}
 	}
-	conn.writeSandboxed.Delete(thread)
-	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.OSSandbox = false })
 	hub.mu.Lock()
 	cardCount := len(hub.asked)
 	hub.resolve = func(ix proto.Interaction) proto.Resolution {

@@ -653,6 +653,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			releaseEnv()
 		} else {
 			bindEnv(id)
+			if main && isAgy {
+				h.writeSandboxed.Store(id, writeProfile.Sandboxed())
+			}
 			if n.state != nil {
 				if persisted, ok := n.state.get(id); ok {
 					st = persisted
@@ -700,9 +703,6 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		if m := n.assistantModeOf(id); m != "" {
 			turn["mode"] = m
 		}
-	}
-	if main && isAgy && id != "" {
-		h.writeSandboxed.Store(id, writeProfile.Sandboxed())
 	}
 	originStateChanged := !deferOriginPersist && (st.Origin != origin || st.OriginKnown != originKnown)
 	if startedNew || !known || !st.RuntimeAssistant || st.IsMain != main || st.Launcher != launcher || st.Cwd != cwd || hasInput && st.TaskExecution != strict || (remote && !wasRemote) || originStateChanged || (isGuest && (st.Guest == nil || st.GuestKind == "")) {
@@ -923,6 +923,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	sendAutoDegraded := false
 	n.invalidateRuntimeReadFlights(id)
 	defer n.invalidateRuntimeReadFlights(id)
+	if main && isAgy && !writeProfile.Sandboxed() {
+		h.writeSandboxed.Delete(id)
+	}
 	finishAgy := n.runtimes.agyWorkBegin(h, "session.send", id)
 	err := telemetry.NodeSendOf(ctx).Runtime(&said, func() error { return h.peer.Call(cctx, "session.send", params, &said) })
 	if err != nil && revision && !revisionDeferred && supportsPolicy && !isGuest && rpcCode(err) == assistantwire.CodeConversationBusy {
@@ -1039,6 +1042,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		n.clearAgyStopped(id, sentAt)
 	}
 	queued := runtimeAnswerFlag(said, "queued")
+	if main && isAgy && writeProfile.Sandboxed() && !queued && params["steer"] != true {
+		h.writeSandboxed.Store(id, true)
+	}
 	if queued {
 		if !command {
 			n.ttft.disarmOwned(ttftKey, h.serial, ttftGen, sentAt)
