@@ -1257,10 +1257,20 @@ func (in *taintShellInspector) inspectRM(args []string) {
 	}
 }
 
-var destructiveSysDirs = []string{"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/dev", "/proc", "/sys", "/System", "/Library"}
+var destructiveSysDirs = []string{"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/dev", "/proc", "/sys", "/System", "/Library", "/private"}
+
+func normalizeRMPath(p string) string {
+	clean := filepath.Clean(p)
+	for _, alias := range []string{"/etc", "/var", "/tmp"} {
+		if rest, ok := strings.CutPrefix(clean, "/private"+alias); ok && (rest == "" || rest[0] == '/') {
+			return alias + rest
+		}
+	}
+	return clean
+}
 
 func isProtectedRMRoot(clean, home string) bool {
-	if slices.Contains([]string{"/", "/var", "/home", "/Users", "/root"}, clean) || (home != "" && clean == filepath.Clean(home)) {
+	if slices.Contains([]string{"/", "/var", "/home", "/Users", "/root"}, clean) || (home != "" && clean == normalizeRMPath(home)) {
 		return true
 	}
 	for _, pfx := range []string{"/home/", "/Users/"} {
@@ -1303,28 +1313,29 @@ func isDestructiveRMTarget(target, cwd, home string) bool {
 	}
 	if !filepath.IsAbs(t) {
 		if cwd == "" || !filepath.IsAbs(cwd) {
-			return false
+			rel := filepath.Clean(t)
+			return rel == "." || rel == ".."
 		}
 		t = filepath.Join(cwd, t)
 	}
-	clean := filepath.Clean(t)
+	clean := normalizeRMPath(t)
+	cleanCwd := ""
+	if cwd != "" && filepath.IsAbs(cwd) {
+		cleanCwd = normalizeRMPath(cwd)
+	}
 	within := func(root string) bool { return clean == root || strings.HasPrefix(clean, root+"/") }
 	inWorkspace := func() bool {
-		if cwd == "" || !filepath.IsAbs(cwd) {
-			return false
-		}
-		cleanCwd := filepath.Clean(cwd)
-		if isProtectedRMRoot(cleanCwd, home) {
+		if cleanCwd == "" || isProtectedRMRoot(cleanCwd, home) {
 			return false
 		}
 		rel, err := filepath.Rel(cleanCwd, clean)
 		return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, "../") && !filepath.IsAbs(rel)
 	}
-	if clean == "/" {
+	if clean == "/" || (cleanCwd != "" && (clean == cleanCwd || strings.HasPrefix(cleanCwd, clean+"/"))) {
 		return true
 	}
 	if home != "" {
-		cleanHome := filepath.Clean(home)
+		cleanHome := normalizeRMPath(home)
 		if clean == cleanHome {
 			return true
 		}
@@ -1333,7 +1344,7 @@ func isDestructiveRMTarget(target, cwd, home string) bool {
 				return false
 			}
 			if raw := strings.TrimSpace(os.Getenv("TMPDIR")); raw != "" && filepath.IsAbs(raw) {
-				if tmp := filepath.Clean(raw); strings.HasPrefix(tmp, cleanHome+"/") && within(tmp) {
+				if tmp := normalizeRMPath(raw); strings.HasPrefix(tmp, cleanHome+"/") && within(tmp) {
 					return false
 				}
 			}
@@ -1344,7 +1355,7 @@ func isDestructiveRMTarget(target, cwd, home string) bool {
 		return false
 	}
 	if raw := strings.TrimSpace(os.Getenv("TMPDIR")); raw != "" && filepath.IsAbs(raw) {
-		if tmp := filepath.Clean(raw); !isProtectedRMRoot(tmp, home) && within(tmp) {
+		if tmp := normalizeRMPath(raw); !isProtectedRMRoot(tmp, home) && within(tmp) {
 			return false
 		}
 	}

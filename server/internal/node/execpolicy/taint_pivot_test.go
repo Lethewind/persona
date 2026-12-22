@@ -82,6 +82,14 @@ func TestInspectTaintPivotBashRedlinesAndAntiBypass(t *testing.T) {
 		{"rm_rf_system", "rm -rf /System", proto.PivotDeployOrDestructiveShell},
 		{"rm_rf_users", "rm -rf /Users", proto.PivotDeployOrDestructiveShell},
 		{"rm_rf_tmp_traversal_etc", "rm -rf /tmp/foo/../../etc", proto.PivotDeployOrDestructiveShell},
+		{"rm_rf_workspace_root", "rm -rf /workspace/project", proto.PivotDeployOrDestructiveShell},
+		{"rm_rf_workspace_ancestor", "rm -rf /workspace", proto.PivotDeployOrDestructiveShell},
+		{"rm_rf_dot", "rm -rf .", proto.PivotDeployOrDestructiveShell},
+		{"rm_rf_dotdot", "rm -rf ..", proto.PivotDeployOrDestructiveShell},
+		{"rm_rf_private", "rm -rf /private", proto.PivotDeployOrDestructiveShell},
+		{"rm_rf_private_etc", "rm -rf /private/etc", proto.PivotDeployOrDestructiveShell},
+		{"rm_rf_private_var_lib_pg", "rm -rf /private/var/lib/postgresql", proto.PivotDeployOrDestructiveShell},
+		{"rm_rf_private_var_tmp_traversal", "rm -rf /private/var/tmp/../lib/postgresql", proto.PivotDeployOrDestructiveShell},
 		{"dd_block_device", "dd if=/dev/zero of=/dev/sda", proto.PivotDeployOrDestructiveShell},
 		{"mkfs_ext4", "mkfs.ext4 /dev/sda1", proto.PivotDeployOrDestructiveShell},
 		{"python_rmtree_etc", `python3 -c 'import shutil; shutil.rmtree("/etc")'`, proto.PivotDeployOrDestructiveShell},
@@ -124,6 +132,17 @@ func TestInspectTaintPivotBashRedlinesAndAntiBypass(t *testing.T) {
 			t.Fatalf("rm -rf ~/Documents outside home-nested cwd must be flagged, got %+v", m)
 		}
 	}
+	for _, cross := range []struct{ cwd, cmd string }{
+		{"/private/tmp/proj", "rm -rf /tmp/proj"},
+		{"/private/tmp/proj", "rm -rf /tmp"},
+		{"/tmp/proj", "rm -rf /private/tmp/proj"},
+		{"/tmp/proj", "rm -rf ."},
+		{"/tmp/proj", "rm -rf .."},
+	} {
+		if m := execpolicy.InspectTaintPivotBash(cross.cwd, cross.cmd); !m.Matched() || m.Class() != proto.PivotDeployOrDestructiveShell {
+			t.Fatalf("InspectTaintPivotBash(%q, %q) = %+v, want destructive", cross.cwd, cross.cmd, m)
+		}
+	}
 }
 
 func TestInspectTaintPivotBashAllowsTmpDevCLIsAndLongCommands(t *testing.T) {
@@ -142,9 +161,15 @@ func TestInspectTaintPivotBashAllowsTmpDevCLIsAndLongCommands(t *testing.T) {
 		{"rm_rf_tmpdir_subdir", cwd, `rm -rf "$TMPDIR/work"`},
 		{"rm_rf_var_tmp", cwd, "rm -rf /var/tmp/cache"},
 		{"rm_rf_var_folders", cwd, "rm -rf /var/folders/ab/cd/T/work"},
+		{"rm_rf_private_var_tmp", cwd, "rm -rf /private/var/tmp/build"},
+		{"rm_rf_private_tmp", cwd, "rm -rf /private/tmp/build"},
+		{"rm_rf_private_var_folders", cwd, "rm -rf /private/var/folders/ab/cd/T/work"},
 		{"rm_rf_rel_dist", cwd, "rm -rf ./dist"},
+		{"rm_rf_ws_direct_subdir", cwd, "rm -rf /workspace/project/dist"},
 		{"rm_rf_ws_subdir", cwd, "rm -rf /workspace/project/tmp/build"},
 		{"rm_rf_tilde_inside_ws", wsInsideHome, "rm -rf ~/workspace/project/tmp-build"},
+		{"rm_rf_tmp_sibling_from_private_tmp_cwd", "/private/tmp/proj", "rm -rf /tmp/other"},
+		{"rm_rf_tmp_subdir_from_private_tmp_cwd", "/private/tmp/proj", "rm -rf /tmp/proj/dist"},
 		{"dd_dev_null", cwd, "dd if=/dev/zero of=/dev/null bs=1M count=1"},
 
 		// Pruned dev/ops CLIs & normal outbound calls without credentials
