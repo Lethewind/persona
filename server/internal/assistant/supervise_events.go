@@ -433,34 +433,13 @@ func taskWorkingSince(s *Service, id string) time.Time {
 	return at
 }
 
-// resumeRoundView reads the latest turn-ledger round for the stale-accept rule (#33827).
-func (s *Service) resumeRoundView(id string) (work time.Time, closed, judged bool) {
-	e, ok := s.turnOf(context.Background(), id)
-	if !ok {
-		return time.Time{}, false, false
-	}
-	return e.Work, e.State == turnDone || e.State == turnInterrupted, e.Judged != nil
-}
-
-// staleAcceptRefusalWithDetail is the lock-free pre-check. The authoritative
-// revalidation inside the serialized write boundary is staleAcceptRefusalAtWork.
-func (s *Service) staleAcceptRefusalWithDetail(id, verdict string, snap, now bool, at *time.Time, detail string) error {
-	if verdict != reviewAccepted || at == nil {
-		return nil
-	}
-	work, closed, judged := s.resumeRoundView(id)
-	if taskapp.ResumeMarkerSuperseded(at, work, closed, judged, s.taskWorkCurrent(id, work)) {
-		return nil
-	}
-	return taskapp.ResumedWorkErrorWithDetail(id, detail)
-}
-
 // staleAcceptRefusalAtWork revalidates the round ledger and work edge while the
 // caller holds completionMu (the same lock taskWorks takes before publishing a
 // new working edge), closing the snapshot-to-write TOCTOU (#33827 P1 review).
 func (s *Service) staleAcceptRefusalAtWork(id, verdict string, snap, now bool, at *time.Time) error {
-	work, closed, judged := s.resumeRoundView(id)
-	return taskapp.StaleAcceptRefusalWithRound(id, verdict, snap, now, at, work, closed, judged, s.taskWorkCurrent(id, work))
+	e, ok := s.turnOf(context.Background(), id)
+	closed := ok && (e.State == turnDone || e.State == turnInterrupted)
+	return taskapp.StaleAcceptRefusalWithRound(id, verdict, snap, now, at, e.Work, closed, e.Judged != nil, s.taskWorkCurrent(id, e.Work))
 }
 
 // supervisedWorking: one of supervised task t's agents started a turn: a review waiting is moot (the work goes on),

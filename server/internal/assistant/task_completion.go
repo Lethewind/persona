@@ -267,9 +267,42 @@ func taskSettleHolders(t Todo, agents []proto.Session, proven map[[2]string]bool
 	})
 }
 
-func (s *Service) resumedAcceptWaitDetail(ctx context.Context, t Todo) string {
+// Review may answer a stranded round only while the same links and work
+// edge are current. Collect evidence outside completionMu, then check again
+// inside it. ApplySupervisedWorking stores the edge at microsecond precision.
+func (s *Service) resumedReview(ctx context.Context, t Todo) (stillStopped func() bool, blocked bool) {
+	if t.Supervision == nil || t.DoneAt != nil || t.Supervision.ResumedAt == nil {
+		return nil, false
+	}
+	at := *t.Supervision.ResumedAt
+	if s.staleAcceptRefusalAtWork(t.ID, reviewAccepted, true, true, &at) == nil {
+		return nil, false
+	}
+	active, mark := activeUnsupersededAgents(t, nil), s.archiveMark()
+	check := taskapp.ReviewStops(ctx, len(active), func(i int) (string, string) {
+		a := active[i]
+		return a.MachineID, a.SessionID
+	}, s.sessionsMutedWithCompleteness, s.readNodeSession, s.machineFresh, s.machineProofEpoch, s.queuedFor, func(c proto.Session) bool {
+		return limitTakenUp(c, time.Now()) || transientRateLimited(c) || s.endHeld(ctx, c.MachineID, c.SessionID)
+	})
+	if check == nil {
+		return nil, true
+	}
+	current := func() bool {
+		cur, ok := s.todoNow(t.ID)
+		return ok && cur.Supervision != nil && cur.Supervision.ResumedAt != nil && cur.Supervision.ResumedAt.Equal(at) &&
+			slices.Equal(active, activeUnsupersededAgents(cur, nil)) && s.archiveMark() == mark && !s.taskStartOnWay(t.ID) &&
+			s.taskWorkCurrent(t.ID, at.Add(time.Microsecond-time.Nanosecond)) && check()
+	}
+	return current, !current()
+}
+
+func (s *Service) resumedAcceptError(ctx context.Context, t Todo) error {
+	if cur, ok := s.todoNow(t.ID); ok {
+		t = cur
+	}
 	if t.Supervision == nil || t.Supervision.ResumedAt == nil {
-		return ""
+		return taskapp.ResumedWorkError(t.ID)
 	}
 	lists := machineSessions{}
 	rawAgents := s.withPersonWait(s.taskAgentsIn(ctx, t, lists))
@@ -278,23 +311,12 @@ func (s *Service) resumedAcceptWaitDetail(ctx context.Context, t Todo) string {
 	cur, active, now := s.proveStoppedAgents(ctx, t, cur), activeUnsupersededAgents(t, gone), time.Now()
 	e, known := s.turnOf(ctx, t.ID)
 	lastRoundInterrupted := known && e.State == turnInterrupted && !e.At.Before(t.Supervision.ResumedAt.Add(-time.Second))
-	return taskapp.FormatResumedAcceptWaitForRound(len(active), func(i int) (string, string, string, bool, bool, bool, bool, string, proto.Session) {
+	return taskapp.ResumedReviewError(t.ID, rawAgents, cur, lastRoundInterrupted, len(active), func(i int) (string, string, string, bool) {
 		a := active[i]
-		if !s.machineFresh(a.MachineID) || lists[a.MachineID].err != nil {
-			return a.MachineID, a.SessionID, a.Title, false, true, false, false, "", proto.Session{}
-		}
-		c, ok := taskapp.FindListedMachineSession(cur, a.MachineID, a.SessionID)
-		if !ok {
-			return a.MachineID, a.SessionID, a.Title, false, false, false, false, "", proto.Session{}
-		}
-		limitWait, rateWait, override := limitTakenUp(c, now), transientRateLimited(c), ""
-		if limitWait {
-			override = "usage_limit"
-		} else if rateWait {
-			override = "rate_limited"
-		}
-		return a.MachineID, a.SessionID, a.Title, true, false, taskAgentSettledIn(t, cur, c) && !limitWait && !rateWait, taskapp.SessionActiveWork(c), override, c
-	}, lastRoundInterrupted)
+		return a.MachineID, a.SessionID, a.Title, !s.machineFresh(a.MachineID) || lists[a.MachineID].err != nil
+	}, func(c proto.Session) (bool, bool, bool) {
+		return taskAgentSettledIn(t, cur, c), limitTakenUp(c, now), transientRateLimited(c)
+	})
 }
 
 // A turn that starts before this lock invalidates the judgment. One that starts
